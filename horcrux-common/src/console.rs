@@ -647,6 +647,12 @@ pub struct ConsoleSettings {
     /// does not try again for this long (s), so a guest whose install
     /// fails is not hammered on every viewer. The API action ignores it.
     pub guest_tools_auto_install_retry_secs: u32,
+    /// Horcrux virtual display (Windows guest tools' virtual monitors):
+    /// `auto` = when the VM's passed-through GPU had no monitor attached or
+    /// has no display outputs at all (recorded at the GPU hand-off), so the
+    /// guest still gets a desktop at the viewer's size and refresh rate;
+    /// `always`; `never`.
+    pub virtual_display: String,
     /// Largest clipboard text carried in either direction (bytes).
     pub clipboard_max_bytes: u32,
     /// What the classic (VNC) console's Paste button does: `type` (send
@@ -735,6 +741,7 @@ impl Default for ConsoleSettings {
             guest_tools_auto_install: true,
             guest_tools_install_timeout_secs: 600,
             guest_tools_auto_install_retry_secs: 600,
+            virtual_display: "auto".into(),
             clipboard_max_bytes: 1 << 20,
             paste_mode: "type".into(),
             paste_delay_ms: 20,
@@ -760,6 +767,9 @@ impl Default for ConsoleSettings {
 
 /// What the classic console's Paste button may do.
 pub const PASTE_MODES: [&str; 3] = ["type", "clipboard", "both"];
+
+/// Values of [`ConsoleSettings::virtual_display`].
+pub const VIRTUAL_DISPLAY_POLICIES: [&str; 3] = ["auto", "always", "never"];
 
 /// Codecs the C1 encoder pipeline can produce.
 pub const KNOWN_CODECS: [&str; 2] = ["h264", "vp8"];
@@ -861,6 +871,12 @@ impl ConsoleSettings {
         }
         if self.guest_tools_retry_secs > 3600 {
             return Err("guest_tools_retry_secs must be at most 3600".into());
+        }
+        if !VIRTUAL_DISPLAY_POLICIES.contains(&self.virtual_display.as_str()) {
+            return Err(format!(
+                "virtual_display must be one of {}",
+                VIRTUAL_DISPLAY_POLICIES.join(", ")
+            ));
         }
         if !(1..=64 * 1024 * 1024).contains(&self.clipboard_max_bytes) {
             return Err("clipboard_max_bytes must be 1..=67108864".into());

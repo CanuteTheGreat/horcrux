@@ -699,6 +699,10 @@ mod qemu {
                 qga_socket: Some(crate::vm::display::DisplayRuntime::qga_socket(&disk)),
                 guest_tools_cd: rt.guest_tools_iso.is_some(),
                 relay_tag: (!t.relay_tag.is_empty()).then(|| t.relay_tag.clone()),
+                virtual_display: crate::vm::handoff::wants_virtual_display(
+                    &settings.virtual_display,
+                    crate::vm::handoff::load_record(&disk).as_ref(),
+                ),
             };
             match session::start(req).await {
                 Ok((handle, answer)) => {
