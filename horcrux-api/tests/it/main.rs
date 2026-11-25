@@ -47,6 +47,7 @@ mod security_activity_tests;
 mod security_runtime_tests;
 mod security_tests;
 mod storage_content_tests;
+mod storage_plugin_tests;
 mod storage_volume_tests;
 mod vm_clone_tests;
 mod vm_create_form_tests;
