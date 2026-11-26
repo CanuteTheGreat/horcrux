@@ -25,6 +25,10 @@ class Nic:
     guest_ip: Optional[str] = None         # user NICs: guest address the forwards point at (default: the DHCP lease)
     model: str = "virtio-net-pci"
     slot: Optional[int] = None             # PCI slot on the root bus (q35 pcie.0); default = first free. Moving it between boots renames the port (enpXsN) and keeps the MAC
+    # link speed (Mb/s) + duplex the NIC reports to the guest. virtio-net reports none by default, and Linux 802.3ad bonding keeps a
+    # member without speed/duplex DOWN ("failed to get link speed/duplex"): LACP scenarios set e.g. speed=1000, duplex="full".
+    speed: Optional[int] = None
+    duplex: Optional[str] = None
 
 
 @dataclass
@@ -33,6 +37,7 @@ class Network:
     kind: str = "hub"             # hub: user-space switch with fault injection; bridge: host bridge (root, no faults)
     bridge: Optional[str] = None
     pcap: bool = True
+    vlans: tuple = ()             # hub only: carry only these 802.1Q VLAN ids (+ LACP/STP control frames); untagged frames dropped
 
 
 @dataclass
