@@ -40,6 +40,10 @@ pub async fn gather(state: &Arc<AppState>) -> Live {
         backup_jobs: state.backup_manager.list_jobs().await.unwrap_or_default(),
         #[cfg(not(feature = "backup"))]
         backup_jobs: Vec::new(),
+        management_network: tokio::fs::read_to_string(&state.config.management_network.record_path)
+            .await
+            .ok()
+            .and_then(|t| serde_json::from_str(&t).ok()),
         kernel_line: crate::api::system_admin::kernel_line::load().line,
         ceph_major: ceph.installed_major,
         ceph_pinned: ceph.pinned,
@@ -332,6 +336,16 @@ async fn run_change(
                 )
             }))
         }
+        ("management_network", Action::Update) => {
+            let w = spec.management_network.clone().ok_or("not in spec")?;
+            crate::api::mgmt_net::run_tool(&state.config.management_network, &w, false)
+                .await
+                .map_err(|e| format!("{e:?}"))?;
+            Ok(Some(
+                "written for the node's init system; takes effect at the next boot".into(),
+            ))
+        }
+
         ("remote_play", Action::Update) => {
             let w = spec.remote_play.clone().ok_or("not in spec")?;
             crate::api::remote_play::set_settings(state, w).await?;

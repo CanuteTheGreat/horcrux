@@ -50,9 +50,11 @@ def free_port():
     raise VmtestError("no free host port")
 
 
-def nic_device_arg(model, i, mac, slot=None):
-    """-device value for NIC #i; `slot` pins the PCI address (hex slot on the root bus) so a test can move a NIC between boots with its MAC unchanged."""
-    return f"{model},netdev=n{i},mac={mac}" + (f",bus=pcie.0,addr={slot:#x}" if slot is not None else "")
+def nic_device_arg(model, i, mac, slot=None, speed=None, duplex=None):
+    """-device value for NIC #i; `slot` pins the PCI address (hex slot on the root bus) so a test can move a NIC between boots with its MAC unchanged;
+    `speed`/`duplex` set the link the NIC reports (802.3ad bonding needs both)."""
+    link = (f",speed={speed}" if speed else "") + (f",duplex={duplex}" if duplex else "")
+    return f"{model},netdev=n{i},mac={mac}{link}" + (f",bus=pcie.0,addr={slot:#x}" if slot is not None else "")
 
 
 class Node:
@@ -143,7 +145,7 @@ class Node:
                     net.register(mac, self.name)
                 else:
                     a += ["-netdev", f"bridge,id=n{i},br={net}"]
-            a += ["-device", nic_device_arg(model, i, mac, nic.slot)]
+            a += ["-device", nic_device_arg(model, i, mac, nic.slot, nic.speed, nic.duplex)]
         if s.rtc_base:
             a += ["-rtc", f"base={s.rtc_base}"]
         # PCI topology must not differ between the live boot (ISO + answer drive) and the installed boot: the installer records NIC
@@ -260,7 +262,9 @@ class Node:
                 if not q.alive():
                     raise VmtestError(f"{self.name}: QEMU exited while waiting for a shell\n{q.serial_tail()}")
                 tail = q.serial_tail(300)
-                if time.time() - last_poke > 4:
+                # never type while the boot menu is on screen: the poke's "e" opens GRUB's editor and the boot stalls there
+                at_boot_menu = re.search(r"executed automatically in \d+s|Press enter to boot the selected OS", tail)
+                if time.time() - last_poke > 4 and not at_boot_menu:
                     q.send("\necho @@RDY@@$((20+22))\n")
                     last_poke = time.time()
                 if q.expect(r"@@RDY@@42", 1.5):

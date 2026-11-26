@@ -1633,6 +1633,10 @@ jobs:
         env:
           BASE_URL: https://localhost:8006
         run: /tmp/pw/bin/python horcrux-api/horcrux-ui/e2e/node_maintenance_ui_e2e.py
+      - name: Management link page (empty state, live warnings, NIC picker, save)
+        env:
+          BASE_URL: https://localhost:8006
+        run: /tmp/pw/bin/python horcrux-api/horcrux-ui/e2e/mgmt_link_e2e.py
 
       - name: UX crawl (every nav page, desktop + phone, light + dark; no JS errors, overlays, dead stat cards, private text)
         # ci/ux-qa/ux_crawl.py: the owner kept finding these by hand (docs/qa/owner-findings.md). Known, tracked
