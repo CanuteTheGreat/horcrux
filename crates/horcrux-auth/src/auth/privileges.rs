@@ -446,6 +446,14 @@ pub fn requirement(method: &str, path: &str) -> Requirement {
         // Live log stream: the ticket is a POST but only reads the log, so
         // it needs Sys.Audit like the log itself (the upgrade GET too).
         "system" if arg(1) == "logs" && arg(2) == "stream" => need(P::SysAudit, "/nodes"),
+        // Maintenance of one cluster member (`/api/nodes/<node>/maintenance`
+        // and its `/plan`): Sys.Audit / Sys.Modify on that node.
+        "nodes"
+            if arg(2) == "maintenance"
+                && !matches!(arg(1), "" | "maintenance" | "guest-power" | "shell") =>
+        {
+            read_write(m, P::SysAudit, P::SysModify, format!("/nodes/{}", arg(1)))
+        }
         "gpu" | "system" | "nodes" | "host-agent" => {
             read_write(m, P::SysAudit, P::SysModify, "/nodes")
         }
@@ -751,6 +759,32 @@ mod tests {
                 (P::SysAudit, "/nodes".into()),
                 "{p}"
             );
+        }
+    }
+
+    #[test]
+    fn per_node_maintenance_routes_map_to_that_node() {
+        for (m, p, want, path) in [
+            ("GET", "/api/nodes/nb/maintenance", P::SysAudit, "/nodes/nb"),
+            (
+                "POST",
+                "/api/nodes/nb/maintenance",
+                P::SysModify,
+                "/nodes/nb",
+            ),
+            (
+                "GET",
+                "/api/nodes/nb/maintenance/plan",
+                P::SysAudit,
+                "/nodes/nb",
+            ),
+            // the local node's own routes keep their node-wide rule
+            ("POST", "/api/nodes/maintenance", P::SysModify, "/nodes"),
+            ("GET", "/api/nodes/maintenance/plan", P::SysAudit, "/nodes"),
+            ("GET", "/api/cluster/maintenance", P::SysAudit, "/cluster"),
+            ("PUT", "/api/cluster/maintenance", P::SysModify, "/cluster"),
+        ] {
+            assert_eq!(priv_of(requirement(m, p)), (want, path.into()), "{m} {p}");
         }
     }
 
