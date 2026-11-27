@@ -1438,3 +1438,17 @@ fieldset.event-rule { border: 1px solid var(--border); border-radius: 6px; margi
 .security-tabs { flex-wrap: wrap; }
 .security-page .help-text a, .security-page p a:not(.btn) { color: var(--primary); }
 a.sev-badge { text-decoration: none; }
+/* Security > Events */
+.security-page .checkbox-row { display: flex; flex-wrap: wrap; gap: .25rem 1rem; }
+.security-page .checkbox-row label { display: inline-flex; align-items: center; margin: 0; font-weight: normal; }
+.security-page .ids-card .actions { display: flex; flex-wrap: wrap; gap: .5rem; margin-top: .5rem; }
+.security-page .pagination { display: flex; gap: .5rem; align-items: center; justify-content: flex-end; margin-top: .75rem; }
+.ids-events-table td { vertical-align: top; overflow-wrap: anywhere; }
+@media (max-width: 600px) {
+    /* Phone: one card per event, labels from data-label, no sideways scrolling. */
+    .security-page table.ids-events-table, .ids-events-table tbody, .ids-events-table tr, .ids-events-table td { display: block; width: 100%; }
+    .ids-events-table thead { display: none; }
+    .ids-events-table tr { border-bottom: 1px solid var(--border); padding: .5rem 0; }
+    .ids-events-table td { border: 0; padding: .15rem .25rem; }
+    .ids-events-table td[data-label="Time"], .ids-events-table td[data-label="Severity"], .ids-events-table td[data-label="Source"] { display: inline-block; width: auto; }
+}
