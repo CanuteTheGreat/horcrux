@@ -27,6 +27,8 @@ IUSE="systemd"
 #   (/etc/portage/package.mask/zfs, unowned, only the two >=2.4 lines) is moved to /var/lib/horcrux-autoupdate/migrated/ and the retired
 #   sys-fs/zfs-kmod is deselected once the tree offers sys-fs/zfs >= 2.4; never a pool upgrade. With a source-built kernel installed
 #   (gentoo-kernel, vanilla-kernel) the kernel-module packages (KMOD_PACKAGES) are never taken from a binhost (built against another kernel build).
+# -r6: maintenance hold (/run/horcrux-autoupdate.hold, /etc/horcrux/autoupdate.hold): the scheduled run waits while it exists, so test labs can keep
+# an update from starting under a running test.
 RDEPEND="
 	dev-lang/python
 	sys-apps/portage
