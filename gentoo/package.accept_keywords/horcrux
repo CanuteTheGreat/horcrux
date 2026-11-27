@@ -121,3 +121,4 @@ app-emulation/horcrux ~amd64 ~arm64 ~riscv
 # SECURITY TOOLING (USE=security: Security > Vulnerabilities)
 # =============================================================================
 app-containers/falco-bin ~amd64 ~arm64
+app-forensics/aide ~arm64
