@@ -224,10 +224,15 @@ pub fn facts(argv: &[String]) -> BTreeMap<String, String> {
                         .unwrap_or_default()
                         .to_ascii_lowercase();
                     f.insert(format!("net{nics}"), format!("{dev} {mac}"));
-                    // the card's slot on the root bus (pci.0 on i440FX,
-                    // pcie.0 on q35: bus 0 either way): the guest's PCI path
-                    if let Some(slot) = root_bus_slot(&m) {
-                        f.insert(format!("net{nics}-pci-slot"), format!("0x{slot:02x}"));
+                    // the card's PCI position (the guest's PCI path): the
+                    // slot on the legacy bus, or `pci.1:` + the slot on that bridge
+                    if let Some((bridge, slot)) = nic_pci_pos(&m) {
+                        let v = if bridge == 0 {
+                            format!("0x{slot:02x}")
+                        } else {
+                            format!("pci.{bridge}:0x{slot:02x}")
+                        };
+                        f.insert(format!("net{nics}-pci-slot"), v);
                     }
                     nics += 1;
                 }
@@ -351,16 +356,19 @@ pub struct DiffRow {
     pub note: String,
 }
 
-/// The root-bus slot a `-device` pins itself to (`bus=pci.0,addr=0x12`), if
-/// it names one.
-fn root_bus_slot(m: &BTreeMap<String, String>) -> Option<u8> {
-    if !matches!(m.get("bus").map(String::as_str), Some("pci.0" | "pcie.0")) {
-        return None;
-    }
+/// The PCI position a `-device` pins itself to: `(bridge, slot)` with bridge
+/// 0 = the legacy bus (`pci.0`, or `pcie.0` on ARM) and 1 = `pci.1`.
+fn nic_pci_pos(m: &BTreeMap<String, String>) -> Option<(u8, u8)> {
+    let bridge = match m.get("bus").map(String::as_str) {
+        Some("pci.0" | "pcie.0") => 0,
+        Some("pci.1") => 1,
+        _ => return None,
+    };
     let a = m.get("addr")?;
     let a = a.strip_prefix("0x").unwrap_or(a);
     // `addr=0x12` is slot 0x12; `addr=0x12.0` the same, function 0
-    u8::from_str_radix(a.strip_suffix(".0").unwrap_or(a), 16).ok()
+    let slot = u8::from_str_radix(a.strip_suffix(".0").unwrap_or(a), 16).ok()?;
+    Some((bridge, slot))
 }
 
 /// Side-by-side facts; `expected` explains known, deliberate differences

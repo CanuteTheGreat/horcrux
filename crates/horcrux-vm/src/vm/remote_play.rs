@@ -1146,6 +1146,7 @@ mod tests {
             vlan: None,
             rate_mbps: None,
             pci_slot: None,
+            pci_bus: None,
         };
         assert!(matches!(
             nic_reach(&[nic("vmbr0", NicAttach::Bridge)], d.path()),
