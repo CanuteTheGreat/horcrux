@@ -89,5 +89,10 @@ class GithubWorkflows(unittest.TestCase):
         self.assertEqual(len(gw.check(self.repo(wf, "release.yml  # removal in flight (until 2000-01-01)\n"))), 1)
 
 
+    def test_this_repo_has_no_auto_running_github_workflow(self):
+        # The live gate: runs in CI through the existing `unittest discover -s ci/ux-qa` step (owner-findings row 39).
+        root = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+        self.assertEqual(gw.check(root), [])
+
 if __name__ == "__main__":
     unittest.main()
