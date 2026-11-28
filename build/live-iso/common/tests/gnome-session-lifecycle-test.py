@@ -61,7 +61,10 @@ class VM:
         return [x if x != "LogLevel=ERROR" else f"LogLevel={loglevel}" for x in self.base] + [f"{user}@{self.a.host}", cmd]
 
     def sh(self, cmd, user="root", timeout=120, inp=None):
-        r = subprocess.run(self.ssh_argv(user, cmd), capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout, input=inp)
+        try:
+            r = subprocess.run(self.ssh_argv(user, cmd), capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout, input=inp)
+        except subprocess.TimeoutExpired:
+            return 124, f"(timed out after {timeout}s: {cmd[:80]})"
         return r.returncode, (r.stdout + r.stderr).strip()
 
     def out(self, cmd, **kw):
@@ -437,8 +440,9 @@ print(json.dumps({"applied": applied, "mode": [w, h], "was": logical[0][2]}))
             return
         if self.systemd:
             # start Xwayland by connecting an X11 client (GTK3 on the X11 backend), then wait for the process
-            self.as_user(f"GDK_BACKEND=x11 DISPLAY={disp} python3 -c {shq(self.GDK_PROBE)}")
-            self.wait(lambda: vm.out(f"pgrep -u {self.uid} -x Xwayland | head -n1").strip() or None, 40, step=2)
+            # in the background: the client blocks until mutter owns its X11 display (can take minutes on a slow VM)
+            self.as_user(f"(GDK_BACKEND=x11 DISPLAY={disp} timeout 200 python3 -c {shq(self.GDK_PROBE)} >/dev/null 2>&1 &) ; true")
+            self.wait(lambda: vm.out(f"pgrep -u {self.uid} -x Xwayland | head -n1").strip() or None, 200, step=3)
         # gnome-settings-daemon wants the gsd-xsettings service: the SERVICE STATE must be started, not only the process
         # alive (seen on a real session: supervise-daemon ran it while rc-service printed "eend: command not found", reported "failed to
         # start" and left no started/ symlink, so `rc-service -U gsd-xsettings status` said stopped and the next restart/stop skipped it)
