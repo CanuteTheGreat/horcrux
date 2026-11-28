@@ -658,6 +658,7 @@ pub struct SecuritySettings {
     pub hardening: HardeningSettings,
     pub host_cve: HostCveSettings,
     pub runtime: RuntimeSettings,
+    pub detection: crate::security_activity::DetectionSettings,
 }
 
 impl SecuritySettings {
@@ -665,7 +666,8 @@ impl SecuritySettings {
         self.vuln_scan.validate()?;
         self.hardening.validate()?;
         self.host_cve.validate()?;
-        self.runtime.validate()
+        self.runtime.validate()?;
+        self.detection.validate()
     }
 }
 
