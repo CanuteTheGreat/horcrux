@@ -50,6 +50,11 @@ def free_port():
     raise VmtestError("no free host port")
 
 
+def nic_device_arg(model, i, mac, slot=None):
+    """-device value for NIC #i; `slot` pins the PCI address (hex slot on the root bus) so a test can move a NIC between boots with its MAC unchanged."""
+    return f"{model},netdev=n{i},mac={mac}" + (f",bus=pcie.0,addr={slot:#x}" if slot is not None else "")
+
+
 class Node:
     def __init__(self, spec: NodeSpec, idx: int, m):
         self.spec, self.idx, self.m = spec, idx, m
@@ -138,7 +143,7 @@ class Node:
                     net.register(mac, self.name)
                 else:
                     a += ["-netdev", f"bridge,id=n{i},br={net}"]
-            a += ["-device", f"{model},netdev=n{i},mac={mac}"]
+            a += ["-device", nic_device_arg(model, i, mac, nic.slot)]
         if s.rtc_base:
             a += ["-rtc", f"base={s.rtc_base}"]
         # PCI topology must not differ between the live boot (ISO + answer drive) and the installed boot: the installer records NIC
@@ -178,6 +183,11 @@ class Node:
             self.ssh = guest.SshChannel(self.ports["ssh"], self.spec.ssh_key, self.spec.ssh_user)
         self.log(f"started pid={self.q.p.pid} accel={'kvm' if kvm_available(self.spec.arch) else 'tcg'}")
         return self
+
+    def move_nics(self, slots):
+        """{nic index: PCI slot} for the NEXT start(): same MACs and networks, different PCI addresses (a different port name in the guest)."""
+        for i, slot in slots.items():
+            self.spec.nics[i].slot = slot
 
     def eject_media(self):
         """Take the install ISO and the extra drives away; the next start() boots the disk (first-boot of installed system)."""
