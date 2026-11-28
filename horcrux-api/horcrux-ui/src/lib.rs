@@ -267,6 +267,7 @@ pub fn App() -> impl IntoView {
                     <Route path="/security/runtime" view=crate::pages::security::SecurityRuntimePage/>
                     <Route path="/security/activity" view=crate::pages::security_activity::SecurityActivityPage/>
                     <Route path="/security/templates" view=crate::pages::security_templates::SecurityTemplatesPage/>
+                    <Route path="/security/secrets" view=crate::pages::security::SecuritySecretsPage/>
                     <Route path="/security/settings" view=crate::pages::security::SecuritySettingsPage/>
                     <Route path="/audit" view=crate::pages::AuditLogPage/>
                     <Route path="/system/logs" view=crate::pages::system::logs::SystemLogsPage/>

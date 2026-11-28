@@ -660,6 +660,8 @@ pub struct SecuritySettings {
     pub runtime: RuntimeSettings,
     pub detection: crate::security_activity::DetectionSettings,
     pub pentest: crate::pentest::PentestSettings,
+    /// Guest provisioning secrets (encrypted store, seed disc handling).
+    pub guest_secrets: crate::guest_secrets::GuestSecretsSettings,
 }
 
 impl SecuritySettings {
@@ -669,7 +671,8 @@ impl SecuritySettings {
         self.host_cve.validate()?;
         self.runtime.validate()?;
         self.detection.validate()?;
-        self.pentest.validate()
+        self.pentest.validate()?;
+        self.guest_secrets.validate()
     }
 }
 
