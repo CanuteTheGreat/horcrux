@@ -4,8 +4,8 @@
 //! actions Shutdown / Reboot / Reset).
 use crate::api::{self, VmConfigUpdate, VmHostOptions};
 use horcrux_common::{
-    BootDevice, Firmware, MachineType, NicAttach, NicModel, TpmModel, VmConfig, VmDisk, VmHardware,
-    VmHypervisor, VmNic, VmStatus,
+    BootDevice, Firmware, MachineType, NicAttach, NicModel, PciLayout, TpmModel, VmConfig, VmDisk,
+    VmHardware, VmHypervisor, VmNic, VmStatus,
 };
 use leptos::*;
 use leptos_router::*;
@@ -495,6 +495,20 @@ pub fn SystemFields(
                     </select>
                 </div>
                 <div class="form-group">
+                    <label for="vm-pci-layout">"PCI layout"</label>
+                    <select id="vm-pci-layout" disabled={move || running.get()} on:change=move |ev| {
+                        let l = PciLayout::parse(&event_target_value(&ev)).unwrap_or_default();
+                        hardware.update(|h| h.pci_layout = l);
+                    }>
+                        <option value="horcrux" selected={move || hardware.get().pci_layout == PciLayout::Horcrux}>"Horcrux (default)"</option>
+                        <option value="proxmox-q35" disabled={move || hardware.get().machine != MachineType::Q35}
+                            selected={move || hardware.get().pci_layout == PciLayout::ProxmoxQ35}>"Proxmox VE, q35"</option>
+                        <option value="proxmox-i440fx" disabled={move || hardware.get().machine != MachineType::I440fx}
+                            selected={move || hardware.get().pci_layout == PciLayout::ProxmoxI440fx}>"Proxmox VE, i440FX"</option>
+                    </select>
+                    <small class="form-help">"Proxmox VE: the same PCI bridges and slots Proxmox gives this VM, so a moved guest keeps its interface names (ens18) and disk paths. Set by the Proxmox importer."</small>
+                </div>
+                <div class="form-group">
                     <label for="vm-firmware">"Firmware"</label>
                     <select id="vm-firmware" disabled={move || running.get()} on:change=move |ev| {
                         let f = if event_target_value(&ev) == "ovmf" { Firmware::Ovmf } else { Firmware::Seabios };
@@ -699,6 +713,11 @@ fn VmDisks(
                         discard: (next.discard != cur.discard).then_some(next.discard),
                         ssd: (next.ssd != cur.ssd).then_some(next.ssd),
                         iothread: (next.iothread != cur.iothread).then_some(next.iothread),
+                        pci: ((next.pci_slot, next.pci_bus) != (cur.pci_slot, cur.pci_bus)).then(|| {
+                            next.pci_slot
+                                .map(|s| horcrux_common::format_nic_pci_pos(next.pci_bus, s))
+                                .unwrap_or_default()
+                        }),
                     };
                     let id = vm_id.get_untracked();
                     spawn_local(async move {
@@ -731,6 +750,18 @@ fn VmDisks(
                             on:input=move |ev| size.set(event_target_value(&ev).parse().unwrap_or(0))/>
                         " GB "
                         <DiskOptionFields disk=row prefix=format!("vm-disk{i}")/>
+                        <input class="vm-disk-pci" type="text" size="10" placeholder="PCI (auto)"
+                            title="Guest PCI position of a virtio/scsi disk with a Proxmox PCI layout: 0x0a or pci.3:0x01 (empty = the layout's default)"
+                            disabled={move || running.get()}
+                            prop:value=d.pci_slot.map(|s| horcrux_common::format_nic_pci_pos(d.pci_bus, s)).unwrap_or_default()
+                            on:change=move |ev| {
+                                let v = event_target_value(&ev);
+                                match horcrux_common::parse_nic_pci_pos(&v) {
+                                    _ if v.trim().is_empty() => row.update(|r| { r.pci_slot = None; r.pci_bus = None; }),
+                                    Ok((b, s)) => row.update(|r| { r.pci_bus = b; r.pci_slot = Some(s); }),
+                                    Err(e) => { set_notice.set(None); set_error.set(Some(e)); }
+                                }
+                            }/>
                         <button type="button" class="btn btn-sm btn-primary vm-disk-apply" on:click=apply>"Apply"</button>
                         {(i > 0).then(|| view! {
                             <label><input type="checkbox" class="vm-disk-delete-file" prop:checked=delete_file

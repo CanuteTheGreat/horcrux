@@ -531,7 +531,8 @@ mod tests {
     fn qemu_gets_the_balloon_agent_and_usb_devices() {
         let d = Path::new("/vms/a.qcow2");
         assert!(
-            super::super::qemu::device_args(&VmHardware::default(), d).is_empty(),
+            super::super::qemu::device_args(&VmHardware::default(), d, &Default::default())
+                .is_empty(),
             "nothing by default"
         );
         let hw = VmHardware {
@@ -543,7 +544,7 @@ mod tests {
             }],
             ..Default::default()
         };
-        let a = super::super::qemu::device_args(&hw, d).join(" ");
+        let a = super::super::qemu::device_args(&hw, d, &Default::default()).join(" ");
         assert!(a.contains("-device virtio-balloon-pci,id=balloon0"));
         assert!(a.contains("-chardev socket,id=qga0,path=/vms/a.qga.sock,server=on,wait=off"));
         assert!(a.contains("-device virtserialport,chardev=qga0,name=org.qemu.guest_agent.0"));
@@ -556,7 +557,7 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(
-            super::super::qemu::device_args(&ctrl, d),
+            super::super::qemu::device_args(&ctrl, d, &Default::default()),
             vec!["-device".to_string(), "qemu-xhci,id=hxusb".into()]
         );
     }
