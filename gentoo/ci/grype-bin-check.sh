@@ -1,6 +1,6 @@
 #!/bin/bash
 # Real-Portage + real-scan check of app-containers/grype-bin (the Security > Vulnerabilities scanner), inside a stage3 container
-# (never on the control host; run on an AWS rw-man host):
+# (never on the control host; run on an AWS CI build host):
 #   docker run --rm -v <checkout>:/src:ro --memory=4g gentoo/stage3:latest bash /src/gentoo/ci/grype-bin-check.sh
 # 1) the overlay ebuild + Manifest resolve and install (digests verified by Portage), `grype version` runs, the package owns /usr/bin/grype;
 # 2) the OFFLINE database recipe from docs/SECURITY-SUITE.md works: download the database archive, `grype db import` it, then scan with
