@@ -7,6 +7,7 @@ pub mod guest_secrets;
 pub mod lxc;
 pub mod pci_layout;
 pub mod pentest;
+pub mod notify;
 pub mod remote_play;
 pub mod security;
 pub mod security_activity;

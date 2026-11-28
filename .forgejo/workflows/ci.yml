@@ -1713,6 +1713,13 @@ jobs:
         env:
           BASE_URL: https://localhost:8006
         run: /tmp/pw/bin/python horcrux-api/horcrux-ui/e2e/san_wizard_e2e.py
+      - name: Notification routing tree editor (build, drag between groups, save, reload, test panel)
+        env:
+          BASE_URL: https://localhost:8006
+          HORCRUX_CA_FILE: /tmp/horcrux-ca.pem
+        run: |
+          bash "$GITHUB_WORKSPACE/ci/mem-probe.sh" mark "Notification routing e2e"
+          /tmp/pw/bin/python horcrux-api/horcrux-ui/e2e/notification_matchers_e2e.py
 
       - name: Ceph install wizard, kernel line and platform versions (release cards, live task log, desktop + phone)
         env:
