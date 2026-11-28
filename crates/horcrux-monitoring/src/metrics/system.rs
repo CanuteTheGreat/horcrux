@@ -137,6 +137,107 @@ pub fn read_memory_stats() -> io::Result<MemoryStats> {
     })
 }
 
+/// Memory in use from a /proc/meminfo snapshot: MemTotal - MemAvailable
+/// (what the kernel can't hand to a new workload without reclaim/swap).
+/// Falls back to total - free - buffers - cached on kernels without
+/// MemAvailable.
+pub fn memory_in_use(mem: &MemoryStats) -> u64 {
+    if mem.available > 0 {
+        mem.total.saturating_sub(mem.available)
+    } else {
+        mem.used()
+    }
+}
+
+/// "No limit" as cgroup v1 reports it (page-rounded i64::MAX) and anything
+/// above it.
+const CGROUP_V1_UNLIMITED: u64 = 0x7FFF_FFFF_FFFF_F000;
+
+fn read_u64(p: &std::path::Path) -> Option<u64> {
+    std::fs::read_to_string(p).ok()?.trim().parse().ok()
+}
+
+fn stat_field(p: &std::path::Path, key: &str) -> u64 {
+    std::fs::read_to_string(p)
+        .ok()
+        .and_then(|s| {
+            s.lines().find_map(|l| {
+                let (k, v) = l.split_once(' ')?;
+                (k == key).then(|| v.trim().parse().ok()).flatten()
+            })
+        })
+        .unwrap_or(0)
+}
+
+/// This process's cgroup memory limit and usage (bytes), when it runs
+/// under a limit: cgroup v2 `memory.max` (the smallest one up the
+/// hierarchy) / `memory.current`, or v1 `memory.limit_in_bytes` /
+/// `memory.usage_in_bytes`; usage excludes inactive page cache like
+/// MemAvailable does. `root` is the cgroup mount (/sys/fs/cgroup),
+/// `self_cgroup` the text of /proc/self/cgroup. `None` = no limit.
+pub fn cgroup_memory(root: &std::path::Path, self_cgroup: &str) -> Option<(u64, u64)> {
+    // cgroup v2: "0::/path"
+    if let Some(path) = self_cgroup.lines().find_map(|l| l.strip_prefix("0::")) {
+        let mut dir = root.join(path.trim().trim_start_matches('/'));
+        if !dir.join("memory.max").exists() {
+            dir = root.to_path_buf(); // cgroup namespace: we are at the root
+        }
+        let mut limit: Option<u64> = None;
+        let mut d = dir.clone();
+        loop {
+            if let Some(v) = read_u64(&d.join("memory.max")) {
+                limit = Some(limit.map_or(v, |l: u64| l.min(v)));
+            }
+            if d == root || !d.pop() || !d.starts_with(root) {
+                break;
+            }
+        }
+        let limit = limit?;
+        let current = read_u64(&dir.join("memory.current"))?;
+        let inactive = stat_field(&dir.join("memory.stat"), "inactive_file");
+        return Some((limit, current.saturating_sub(inactive).min(limit)));
+    }
+    // cgroup v1: "N:memory:/path" (or "N:...,memory,...:/path")
+    let path = self_cgroup.lines().find_map(|l| {
+        let mut parts = l.splitn(3, ':');
+        let (_, ctrls, path) = (parts.next()?, parts.next()?, parts.next()?);
+        ctrls.split(',').any(|c| c == "memory").then_some(path)
+    })?;
+    let base = root.join("memory");
+    let mut dir = base.join(path.trim().trim_start_matches('/'));
+    if !dir.join("memory.limit_in_bytes").exists() {
+        dir = base;
+    }
+    let limit = read_u64(&dir.join("memory.limit_in_bytes"))?;
+    if limit >= CGROUP_V1_UNLIMITED {
+        return None;
+    }
+    let usage = read_u64(&dir.join("memory.usage_in_bytes"))?;
+    let inactive = stat_field(&dir.join("memory.stat"), "total_inactive_file");
+    Some((limit, usage.saturating_sub(inactive).min(limit)))
+}
+
+/// Host memory (total, in use), narrowed to this process's cgroup limit
+/// when that is smaller than the host's RAM (a containerised node can only
+/// place workloads within its limit).
+pub fn effective_memory(host_total: u64, host_used: u64, cgroup: Option<(u64, u64)>) -> (u64, u64) {
+    match cgroup {
+        Some((limit, used)) if limit > 0 && limit < host_total => (limit, used.min(limit)),
+        _ => (host_total, host_used),
+    }
+}
+
+/// This node's memory (total, in use): MemTotal - MemAvailable, narrowed to
+/// this process's cgroup limit when it runs under one. Every view of node
+/// memory (the dashboard gauge, the cluster node list, placement) uses this,
+/// so they never disagree about the same node.
+pub fn effective_node_memory(mem: &MemoryStats) -> (u64, u64) {
+    let cgroup = fs::read_to_string("/proc/self/cgroup")
+        .ok()
+        .and_then(|c| cgroup_memory(std::path::Path::new("/sys/fs/cgroup"), &c));
+    effective_memory(mem.total, memory_in_use(mem), cgroup)
+}
+
 /// Load average from /proc/loadavg
 #[derive(Debug, Clone)]
 pub struct LoadAverage {

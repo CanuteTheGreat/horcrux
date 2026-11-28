@@ -616,30 +616,11 @@ impl MonitoringManager {
     }
 
     async fn read_memory_info() -> Result<MemoryMetrics> {
-        let meminfo = tokio::fs::read_to_string("/proc/meminfo").await?;
-
-        let mut total = 0u64;
-        let mut available = 0u64;
-
-        for line in meminfo.lines() {
-            if line.starts_with("MemTotal:") {
-                total = line
-                    .split_whitespace()
-                    .nth(1)
-                    .and_then(|s| s.parse().ok())
-                    .unwrap_or(0)
-                    * 1024; // Convert from KB to bytes
-            } else if line.starts_with("MemAvailable:") {
-                available = line
-                    .split_whitespace()
-                    .nth(1)
-                    .and_then(|s| s.parse().ok())
-                    .unwrap_or(0)
-                    * 1024;
-            }
-        }
-
-        let used = total.saturating_sub(available);
+        // Same numbers as the cluster node list (crate::metrics::system::effective_node_memory):
+        // the dashboard gauge used to read host /proc/meminfo while the node row honoured the
+        // cgroup limit, so a containerised node showed two different memory figures.
+        let mem = crate::metrics::system::read_memory_stats()?;
+        let (total, used) = crate::metrics::system::effective_node_memory(&mem);
         let usage_percent = if total > 0 {
             (used as f64 / total as f64) * 100.0
         } else {
@@ -649,7 +630,7 @@ impl MonitoringManager {
         Ok(MemoryMetrics {
             total_bytes: total,
             used_bytes: used,
-            free_bytes: available,
+            free_bytes: total.saturating_sub(used),
             usage_percent,
         })
     }
@@ -770,5 +751,17 @@ mod tests {
         assert!(result.is_ok());
         let mem = result.unwrap();
         assert!(mem.total_bytes > 0);
+    }
+
+    /// The dashboard gauge and the cluster node list report the same total for this node
+    /// (both honour a cgroup limit), so the two can't show different memory % any more.
+    #[tokio::test]
+    async fn node_gauge_total_matches_the_node_list() {
+        let gauge = MonitoringManager::read_memory_info().await.unwrap();
+        let stats = crate::metrics::system::read_memory_stats().unwrap();
+        let (total, used) = crate::metrics::system::effective_node_memory(&stats);
+        assert_eq!(gauge.total_bytes, total);
+        assert!(used <= total && gauge.used_bytes <= gauge.total_bytes);
+        assert_eq!(gauge.free_bytes, gauge.total_bytes - gauge.used_bytes);
     }
 }
