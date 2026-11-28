@@ -6763,6 +6763,9 @@ pub struct VmDiskUpdate {
     pub ssd: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub iothread: Option<bool>,
+    /// Guest PCI position (`0x0a`, `pci.3:0x01`); `""` clears it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pci: Option<String>,
 }
 
 pub async fn add_vm_disk(vm_id: &str, spec: &VmDiskSpec) -> Result<VmConfig, ApiError> {

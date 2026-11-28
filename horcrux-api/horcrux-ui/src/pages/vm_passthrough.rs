@@ -83,6 +83,19 @@ pub fn HostPciPanel(hardware: RwSignal<VmHardware>, running: Signal<bool>) -> im
                                     }/>
                                 " hand over at start"
                             </label>
+                            <label title="With a Proxmox PCI layout on q35: seat the device on its own PCIe root port, as Proxmox does for pcie=1 (else on the PCI bridge pci.0)">
+                                <input type="checkbox" class="vm-hostpci-pcie" disabled={move || running.get()}
+                                    prop:checked=d.pcie
+                                    on:change=move |ev| {
+                                        let on = event_target_checked(&ev);
+                                        hardware.update(|h| {
+                                            if let Some(x) = h.hostpci.get_mut(i) {
+                                                x.pcie = on;
+                                            }
+                                        });
+                                    }/>
+                                " PCIe port"
+                            </label>
                             <button type="button" class="btn btn-sm btn-danger vm-hostpci-remove" disabled={move || running.get()}
                                 on:click=move |_| hardware.update(|h| { h.hostpci.remove(i); })>"Remove"</button>
                         </li>
