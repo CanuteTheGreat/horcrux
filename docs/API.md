@@ -443,21 +443,40 @@ Authorization: Bearer <token>
 - Each NIC is a tap device (`tap<hash>i<n>`) plugged into the host bridge; `vlan`
   sets the tap's PVID and needs a VLAN-aware bridge. A missing `mac` is generated
   (locally administered). `model`: `virtio` (default), `e1000`, `rtl8139`.
-- `pci_slot` (optional, 3-28 / `0x03`-`0x1c`; 1-31 with `pci_bus` 1) pins the
-  card to that slot on the machine's legacy PCI bus (`pci.0`: the root bus on
-  i440FX, behind the DMI-to-PCI bridge on q35 as Proxmox lays it out, `pcie.0`
-  on ARM/RISC-V `virt`). `pci_bus` (optional, 0 or 1) picks the PCI bridge
-  `pci.1` instead (added to the machine when a card uses it; Proxmox seats net6
-  and up there). Number or string (`18`, `"0x12"`, `"00:12.0"`); unset = QEMU
-  picks a free slot. The position decides the guest's PCI path, so the
-  interface name (`enp0s18`) and a systemd-networkd DHCP client-id IAID stay
-  the same for a VM that moved from another hypervisor (the Proxmox importer
-  carries Proxmox's positions: net0 = `0x12` ... net5 = `0x17`, net6 = `pci.1`
-  slot 1 ...). Two cards can't share a position. On q35 the first pinned card
-  adds Proxmox's PCIe root ports and DMI-to-PCI bridge to the machine. UI: the
-  "PCI slot" box on the VM Hardware page (`pci.1:0x01` selects a bridge slot);
-  declarative: `hardware.nets[].pci_slot` / `pci_bus` in the spec. Applies at
-  the next start.
+- `pci_slot` (optional, 3-28 / `0x03`-`0x1c`; 1-31 behind a bridge) pins the
+  card to that slot of Proxmox's PCI bridge `pci_bus` (optional, 0-4: `pci.0`
+  is the root bus on i440FX and the bridge behind the DMI-to-PCI bridge on
+  q35; on ARM/RISC-V `virt` the slot is on `pcie.0` and only `pci.1` exists).
+  Number or string (`18`, `"0x12"`, `"00:12.0"`). On x86 a pinned card puts the
+  VM on Proxmox's PCI layout (see `pci_layout`); unset = the layout's position
+  for the card's index, or with the Horcrux layout whatever QEMU picks. The
+  position decides the guest's PCI path, so the interface name (`ens18` /
+  `enp6s18`) and a systemd-networkd DHCP client-id IAID stay the same for a VM
+  that moved from another hypervisor (the Proxmox importer carries Proxmox's
+  positions: net0 = `0x12` ... net5 = `0x17`, net6 = `pci.1` slot 1 ...). Two
+  cards can't share a position. UI: the "PCI slot" box on the VM Hardware page
+  (`pci.1:0x01` selects a bridge slot); declarative: `hardware.nets[].pci_slot`
+  / `pci_bus` in the spec. Applies at the next start.
+- `pci_layout` (optional): the guest's PCI bus tree. `horcrux` (default):
+  QEMU's own machine, cards on the root bus. `proxmox-q35` (needs
+  `machine: q35`) / `proxmox-i440fx` (needs i440FX): exactly the bridges and
+  slots Proxmox VE (qemu-server) gives the same VM, so a moved guest keeps its
+  interface names, `/dev/disk/by-path` links and DHCP identity. q35: four PCIe
+  root ports (0x1c.0-3), the DMI-to-PCI bridge (0x1e) with the PCI bridges
+  `pci.0`-`pci.3` behind it, `pci.4` behind `pci.1`; i440FX: `pci.1`/`pci.2`
+  at 0x1e/0x1f, `pci.3` at 0x5 for virtio-scsi controllers, `pci.4` behind
+  `pci.1`. Unpinned cards get qemu-server's position for their index: NICs as
+  above, virtio disk N = `pci.0` 0x0a+N (N >= 6: `pci.2`), the virtio-scsi
+  controller of SCSI disk N = `pci.3` slot N+1, SATA controller `pci.0` 0x7,
+  balloon 0x3, guest agent channel 0x8, a passed-through device with
+  `hostpci[].pcie: true` on its own root port `ich9-pcie-port-N+1` (q35),
+  otherwise `pci.0` 0x10/0x11/0x1b/0x1c (`pci.2` from the fifth). Disks take
+  an explicit position with `disks[].pci_slot` / `pci_bus` (or
+  `PUT /api/vms/:id/disks/:index {"pci": "pci.3:0x01"}`, `""` clears it).
+  Conflicts (two cards at one position, a position a bridge owns, a layout
+  that doesn't match the chipset) are refused. UI: "PCI layout" on the VM
+  Hardware page, the PCI box of each disk, "PCIe port" of a host device.
+  Applies at the next start. The Proxmox importer sets it for every VM.
 - `rate_mbps` (1-400000, optional) caps the NIC's bandwidth in Mbit/s in both
   directions: at start Horcrux sets a `tc` token-bucket filter on the tap (towards
   the guest) and an ingress policer (from the guest). Unset = unlimited; applies

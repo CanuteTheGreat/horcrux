@@ -763,6 +763,17 @@ jobs:
           bash "$GITHUB_WORKSPACE/ci/mem-probe.sh" mark "VM networking + hardware"
           bash horcrux-api/tests/vm_nic_e2e.sh target/debug/horcrux-api
 
+      - name: "Guest PCI layout (Proxmox q35/i440FX bus tree and card slots equal qemu-server's, real QEMU query-pci)"
+        # pci_layout_e2e.sh starts VMs with pci_layout proxmox-q35 and
+        # proxmox-i440fx through the API (real taps, QEMU TCG) and compares
+        # the PCI tree QEMU shows the guest (bridges, bus numbers after the
+        # firmware ran, virtio NIC / virtio-scsi / agent channel slots) with
+        # the same VM started with qemu-server's command line; the default
+        # Horcrux layout is the negative control.
+        run: |
+          bash "$GITHUB_WORKSPACE/ci/mem-probe.sh" mark "Guest PCI layout"
+          bash horcrux-api/tests/pci_layout_e2e.sh target/debug/horcrux-api
+
       - name: "Remote Play ready (Wake-on-LAN start, Steam discovery relay, scoped port forwards)"
         # remote_play_e2e.sh: real QEMU + nftables in a privileged sibling
         # with "lan" (allowed) and "other" network namespaces: a magic packet
