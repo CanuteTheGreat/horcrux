@@ -320,7 +320,8 @@ pub fn qemu_command(
             args.extend([
                 "-drive".into(),
                 format!(
-                    "if=pflash,unit=0,format=raw,readonly=on,file={}",
+                    "if=pflash,unit=0,format={},readonly=on,file={}",
+                    ovmf.code_format(),
                     escape(&ovmf.code.to_string_lossy())
                 ),
                 "-drive".into(),
@@ -1652,12 +1653,7 @@ impl QemuManager {
         super::advanced::run_hook(&vm.hardware.adv, &vm.id, "pre-start").await?;
         // UEFI: OVMF must be installed; the VM gets its variable store.
         let ovmf = if uses_ovmf(vm) {
-            let o = if vm.hardware.secure_boot {
-                super::firmware::find_ovmf_for(true)
-                    .ok_or_else(super::firmware::ovmf_secboot_missing)?
-            } else {
-                super::firmware::find_ovmf().ok_or_else(super::firmware::ovmf_missing)?
-            };
+            let o = super::firmware::find_ovmf_matching(vm.hardware.secure_boot, &vm.disk_path)?;
             super::firmware::ensure_efivars(&vm.disk_path, &o).await?;
             Some(o)
         } else {

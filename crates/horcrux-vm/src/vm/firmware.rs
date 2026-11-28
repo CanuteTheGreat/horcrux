@@ -23,6 +23,23 @@ pub struct Ovmf {
     pub vars_template: PathBuf,
 }
 
+impl Ovmf {
+    pub fn code_format(&self) -> &str {
+        if self.code.extension().is_some_and(|e| e == "qcow2") {
+            "qcow2"
+        } else {
+            "raw"
+        }
+    }
+    pub fn vars_format(&self) -> &str {
+        if self.vars_template.extension().is_some_and(|e| e == "qcow2") {
+            "qcow2"
+        } else {
+            "raw"
+        }
+    }
+}
+
 /// Known OVMF locations, best first: (code, vars template). Ubuntu/Debian
 /// `ovmf`, Gentoo `sys-firmware/edk2-bin` and the older `edk2-ovmf(-bin)`,
 /// Fedora/Arch `edk2-ovmf`, and QEMU's own bundled EDK2 build.
@@ -30,6 +47,14 @@ const OVMF_CANDIDATES: &[(&str, &str)] = &[
     (
         "/usr/share/OVMF/OVMF_CODE_4M.fd",
         "/usr/share/OVMF/OVMF_VARS_4M.fd",
+    ),
+    (
+        "/usr/share/edk2/OvmfX64/OVMF_CODE_4M.qcow2",
+        "/usr/share/edk2/OvmfX64/OVMF_VARS_4M.qcow2",
+    ),
+    (
+        "/usr/share/edk2/x64/OVMF_CODE.4m.fd",
+        "/usr/share/edk2/x64/OVMF_VARS.4m.fd",
     ),
     (
         "/usr/share/OVMF/OVMF_CODE.fd",
@@ -48,10 +73,6 @@ const OVMF_CANDIDATES: &[(&str, &str)] = &[
         "/usr/share/edk2-ovmf/x64/OVMF_VARS.fd",
     ),
     (
-        "/usr/share/edk2/x64/OVMF_CODE.4m.fd",
-        "/usr/share/edk2/x64/OVMF_VARS.4m.fd",
-    ),
-    (
         "/usr/share/edk2/ovmf/OVMF_CODE.fd",
         "/usr/share/edk2/ovmf/OVMF_VARS.fd",
     ),
@@ -66,6 +87,10 @@ const OVMF_SECBOOT_CANDIDATES: &[(&str, &str)] = &[
     (
         "/usr/share/OVMF/OVMF_CODE_4M.ms.fd",
         "/usr/share/OVMF/OVMF_VARS_4M.ms.fd",
+    ),
+    (
+        "/usr/share/edk2/OvmfX64/OVMF_CODE_4M.secboot.qcow2",
+        "/usr/share/edk2/OvmfX64/OVMF_VARS_4M.secboot.qcow2",
     ),
     (
         "/usr/share/OVMF/OVMF_CODE.secboot.fd",
@@ -126,6 +151,79 @@ pub fn find_ovmf_for(secure_boot: bool) -> Option<Ovmf> {
             vars_template: v.to_path_buf(),
         })
     })
+}
+
+/// Read the virtual size without trusting the extension: imported sidecars can
+/// have a qcow2 filename even when a caller supplied a raw image.
+fn image_virtual_size(path: &Path) -> std::io::Result<u64> {
+    use std::io::Read;
+    let mut file = std::fs::File::open(path)?;
+    let len = file.metadata()?.len();
+    let mut header = [0u8; 32];
+    let n = file.read(&mut header)?;
+    if n >= 4 && &header[..4] == b"QFI\xfb" {
+        if n < 32 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "short qcow2 header",
+            ));
+        }
+        Ok(u64::from_be_bytes(header[24..32].try_into().unwrap()))
+    } else {
+        Ok(len)
+    }
+}
+
+/// Select firmware for the existing store, refusing mismatched pflash layouts.
+pub fn find_ovmf_matching(secure: bool, disk0: &Path) -> Result<Ovmf> {
+    let vars = efivars_path(disk0);
+    let preferred = find_ovmf_for(secure).ok_or_else(|| {
+        if secure {
+            ovmf_secboot_missing()
+        } else {
+            ovmf_missing()
+        }
+    })?;
+    if !vars.exists() {
+        return Ok(preferred);
+    }
+    let size = image_virtual_size(&vars).map_err(|e| {
+        Error::Validation(format!(
+            "cannot read EFI variable store {}: {e}",
+            vars.display()
+        ))
+    })?;
+    if image_virtual_size(&preferred.vars_template).ok() == Some(size) {
+        return Ok(preferred);
+    }
+    // An explicit override is authoritative and must never silently fall back.
+    let override_set = if secure {
+        std::env::var_os("HORCRUX_OVMF_SECBOOT_CODE").is_some()
+            && std::env::var_os("HORCRUX_OVMF_SECBOOT_VARS").is_some()
+    } else {
+        std::env::var_os("HORCRUX_OVMF_CODE").is_some()
+            && std::env::var_os("HORCRUX_OVMF_VARS").is_some()
+    };
+    if !override_set {
+        let candidates = if secure {
+            OVMF_SECBOOT_CANDIDATES
+        } else {
+            OVMF_CANDIDATES
+        };
+        for (code, template) in candidates {
+            let (code, template) = (Path::new(code), Path::new(template));
+            if code.is_file()
+                && template.is_file()
+                && image_virtual_size(template).ok() == Some(size)
+            {
+                return Ok(Ovmf {
+                    code: code.to_path_buf(),
+                    vars_template: template.to_path_buf(),
+                });
+            }
+        }
+    }
+    Err(Error::Validation(format!("no matching {}OVMF firmware for EFI variable store {} (virtual size {size} bytes); install a matching firmware build", if secure { "Secure Boot " } else { "" }, vars.display())))
 }
 
 /// Why a Secure Boot VM can't start here.
@@ -190,7 +288,7 @@ pub async fn ensure_efivars(disk0: &Path, ovmf: &Ovmf) -> Result<PathBuf> {
         return Ok(vars);
     }
     let out = Command::new("qemu-img")
-        .args(["convert", "-f", "raw", "-O", "qcow2"])
+        .args(["convert", "-f", ovmf.vars_format(), "-O", "qcow2"])
         .arg(&ovmf.vars_template)
         .arg(&vars)
         .output()
@@ -660,6 +758,29 @@ mod tests {
         assert_eq!(efivars_path(d), PathBuf::from("/vms/vm-1.efivars.qcow2"));
         assert_eq!(tpm_state_dir(d), PathBuf::from("/vms/vm-1.tpm"));
         assert_eq!(tpm_socket(d), PathBuf::from("/vms/vm-1.tpm.sock"));
+    }
+
+    #[test]
+    fn firmware_image_virtual_size_handles_raw_and_qcow2() {
+        let d = tempfile::tempdir().unwrap();
+        for size in [131072u64, 540672] {
+            let raw = d.path().join(format!("{size}.fd"));
+            let f = std::fs::File::create(&raw).unwrap();
+            f.set_len(size).unwrap();
+            assert_eq!(image_virtual_size(&raw).unwrap(), size);
+            let qcow = d.path().join(format!("{size}.qcow2"));
+            let mut header = [0u8; 32];
+            header[..4].copy_from_slice(b"QFI\xfb");
+            header[24..32].copy_from_slice(&size.to_be_bytes());
+            std::fs::write(&qcow, header).unwrap();
+            assert_eq!(image_virtual_size(&qcow).unwrap(), size);
+            let ovmf = Ovmf {
+                code: qcow.clone(),
+                vars_template: qcow,
+            };
+            assert_eq!(ovmf.code_format(), "qcow2");
+            assert_eq!(ovmf.vars_format(), "qcow2");
+        }
     }
 
     #[test]
