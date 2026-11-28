@@ -108,14 +108,15 @@ def flatten(devices, out):
 
 def tree(sock_path):
     """(kind, bus, slot, function, detail) of every bridge and virtio card,
-    once the firmware has numbered the buses (all bridges have a secondary
-    bus number other than 0)."""
-    rows = None
-    for _ in range(120):
+    once the firmware has numbered the buses: every bridge has a secondary
+    bus number other than 0 and 255 (SeaBIOS sets 255 while it is still
+    scanning behind a bridge) and two reads in a row agree."""
+    last = None
+    for _ in range(240):
         r = qmp(sock_path, "query-pci")["return"]
         devs = flatten([d for b in r for d in b["devices"]], [])
         bridges = [d for d in devs if d.get("pci_bridge")]
-        if all(d["pci_bridge"]["bus"]["secondary"] for d in bridges):
+        if all(d["pci_bridge"]["bus"]["secondary"] not in (0, 255) for d in bridges):
             rows = []
             for d in devs:
                 key = (d["bus"], d["slot"], d["function"])
@@ -123,7 +124,12 @@ def tree(sock_path):
                     rows.append(("bridge",) + key + (d["pci_bridge"]["bus"]["secondary"],))
                 elif d["id"]["vendor"] == 0x1AF4:
                     rows.append(("virtio",) + key + (d["id"]["device"],))
-            return sorted(rows)
+            rows = sorted(rows)
+            if rows == last:
+                return rows
+            last = rows
+        else:
+            last = None
         time.sleep(0.5)
     raise SystemExit(f"FAIL firmware never numbered the PCI buses ({sock_path})")
 
