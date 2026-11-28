@@ -213,6 +213,10 @@ def library_dirs(root):
     return libs
 
 
+# Valve apps that install like games but are never launched as one (no toolmanifest.vdf either)
+NON_GAME_APPIDS = {"228980"}   # Steamworks Common Redistributables
+
+
 def installed_games(root):
     """{appid: name} of installed apps that are games (tools such as Proton / Steam Linux Runtime carry a toolmanifest.vdf)."""
     games = {}
@@ -223,7 +227,7 @@ def installed_games(root):
             except (OSError, VdfError):
                 continue
             appid, name, inst = get(st, "appid"), get(st, "name") or "", get(st, "installdir") or ""
-            if not appid or not inst:
+            if not appid or not inst or appid in NON_GAME_APPIDS:
                 continue
             if os.path.exists(os.path.join(lib, "steamapps", "common", inst, "toolmanifest.vdf")):
                 continue
