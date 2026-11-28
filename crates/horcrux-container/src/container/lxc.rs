@@ -8,6 +8,7 @@
 //! directory or, with a disk size, an ext4 image that can be grown.
 use super::lxc_config::{self, ConfigInput, GuestNet, HostEnv, RootfsKind};
 use super::lxc_template::{TemplateRef, TemplateStore, DEFAULT_IMAGES_URL};
+use super::spawn_cgroup::{lxc_spawn_cgroup_in, remove_spawn_cgroup};
 use super::Container;
 use horcrux_common::{
     ContainerConfig, ContainerOptions, ContainerRuntime, ContainerStatus, Error, LxcOptions,
@@ -406,64 +407,6 @@ fn lxc_spawn_cgroup(name: &str) -> Option<PathBuf> {
     let pid1 = std::fs::read_to_string("/proc/1/cgroup").unwrap_or_default();
     let mode = std::env::var("HORCRUX_LXC_SPAWN_CGROUP").ok();
     lxc_spawn_cgroup_in(Path::new("/sys/fs/cgroup"), &pid1, name, mode.as_deref())
-}
-
-fn lxc_spawn_cgroup_in(
-    root: &Path,
-    pid1_cgroup: &str,
-    name: &str,
-    mode: Option<&str>,
-) -> Option<PathBuf> {
-    if mode == Some("0") || !root.join("cgroup.controllers").exists() {
-        return None;
-    }
-    if mode != Some("1") {
-        let base = pid1_cgroup
-            .lines()
-            .find_map(|l| l.strip_prefix("0::"))?
-            .trim();
-        let base = base.strip_suffix("/init.scope").unwrap_or(base);
-        let rel = base.trim_start_matches('/');
-        if rel.is_empty() {
-            return None;
-        }
-        let procs =
-            std::fs::read_to_string(root.join(rel).join("cgroup.procs")).unwrap_or_default();
-        if procs.trim().is_empty() {
-            return None;
-        }
-    }
-    // Delegate what the root offers (LXC writes memory/cpu/io/pids limits in
-    // the payload cgroup): root, then the empty horcrux.lxc parent.
-    let parent = root.join("horcrux.lxc");
-    std::fs::create_dir_all(&parent).ok()?;
-    let ctl = std::fs::read_to_string(root.join("cgroup.controllers")).unwrap_or_default();
-    for dir in [root, parent.as_path()] {
-        for c in ctl.split_whitespace() {
-            let _ = std::fs::write(dir.join("cgroup.subtree_control"), format!("+{c}"));
-        }
-    }
-    // Always a FRESH cgroup: after a start LXC has enabled controllers in it
-    // (cgroup.subtree_control), and a cgroup with delegated controllers
-    // takes no process (EBUSY): the next start would fail. The container is
-    // stopped here, so its old cgroup and LXC's leftovers (lxc.pivot) are empty.
-    remove_spawn_cgroup(root, name);
-    let dir = parent.join(name);
-    std::fs::create_dir_all(&dir).ok()?;
-    Some(dir)
-}
-
-/// Remove a container's spawn cgroup (and the empty cgroups LXC left in it).
-fn remove_spawn_cgroup(root: &Path, name: &str) {
-    let dir = root.join("horcrux.lxc").join(name);
-    if let Ok(rd) = std::fs::read_dir(&dir) {
-        for e in rd.flatten() {
-            if e.path().is_dir() {
-                let _ = std::fs::remove_dir(e.path());
-            }
-        }
-    }
-    let _ = std::fs::remove_dir(&dir);
 }
 
 /// Whether the installed LXC accepts `lxc.apparmor.*` config keys: liblxc is

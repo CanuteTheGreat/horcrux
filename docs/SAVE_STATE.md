@@ -216,6 +216,27 @@ What each runtime needs from the container, found by running real checkpoints
   container stops and the kernel forgets it at reboot), and it runs `criu dump`
   itself for a container that was already restored once (`lxc-checkpoint` fails
   with "Failed getting freezer path" on those).
+  `lxc-checkpoint` (dump and restore) first moves CRIU into LXC's base cgroup, the
+  cgroup of PID 1, and LXC puts a container's own cgroups below that base too.
+  On systemd hosts that is the root cgroup and works. On OpenRC hosts the
+  `cgroups` service moves PID 1 and every root process into `/openrc`, and on a
+  node nested in a container the base is the namespace root, which has controllers
+  enabled for its children: in both the base cannot take controllers (cgroup2's
+  no-internal-process rule), so a plain `lxc-start` fails with "Could not enable
+  controllers ... Device or resource busy". There Horcrux starts every container
+  from its own fresh cgroup `horcrux.lxc/<name>` with `lxc.cgroup.relative = 1`
+  (making that cgroup LXC's base), and does the same for the save and the resume:
+  the dump runs from `horcrux.lxc/<name>.ck` with the key added to the container's
+  config only for the duration of the dump; the restore runs from
+  `horcrux.lxc/<name>` (the cgroup the start used, so the cgroups CRIU recreates
+  are the ones LXC looks in for lxc-attach, limits and stop) with the key in a
+  copy of the config passed as `--rcfile`. Resume returns once LXC reports the
+  restored container's init pid. `HORCRUX_LXC_SPAWN_CGROUP=0|1` (default: detect)
+  forbids or forces that mode; with `0` on such a node the guest shows the blocker
+  with the real reason. A host kernel that gives every new network namespace
+  fallback tunnel devices (`erspan0` once `ip_gre` is loaded) makes CRIU fail with
+  `Unsupported link ... erspan`: the error carries the fix, the sysctl
+  `net.core.fb_tunnels_only_for_init_net=1`.
 * **Incus / LXD** instances must be **privileged with no console**:
   `incus config set NAME security.privileged=true raw.lxc="lxc.console.path = none"`
   (and `migration.stateful=true`, set by Horcrux) before they are started;

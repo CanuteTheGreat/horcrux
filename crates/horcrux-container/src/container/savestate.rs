@@ -290,13 +290,15 @@ fn lxc_blocker(name: &str) -> Option<String> {
 
 /// lxc-checkpoint (dump AND restore) first moves CRIU into LXC's base cgroup
 /// (`cgfsng_criu_escape`): the cgroup of PID 1 with a trailing `/init.scope`
-/// dropped. On a host that is the real root cgroup, which may hold processes.
-/// On a node inside a container (Horcrux nested in Docker/LXC/Incus, CI) it is
-/// a child cgroup with controllers enabled for its children, and the kernel's
+/// dropped. On a host that is the real root cgroup (systemd) or `/openrc`
+/// (OpenRC's `cgroups` service moves PID 1 there); neither has controllers
+/// enabled for its children, so the move works. On a node inside a container
+/// (Horcrux nested in Docker/LXC/Incus, CI) the base is the namespace root, a
+/// child cgroup with controllers enabled for its children, and the kernel's
 /// no-internal-processes rule refuses the move (EBUSY, "Failed to escape to
-/// cgroup"): neither checkpoint nor restore can work there. Only the real root
+/// cgroup"). Returns that base when it is such a cgroup. Only the real root
 /// cgroup has no `cgroup.type` file.
-fn cgroup_escape_blocker(cgroup_mount: &Path, pid1_cgroup: &str) -> Option<String> {
+fn escape_base_conflict(cgroup_mount: &Path, pid1_cgroup: &str) -> Option<String> {
     let base = pid1_cgroup
         .lines()
         .find_map(|l| l.strip_prefix("0::"))?
@@ -310,13 +312,181 @@ fn cgroup_escape_blocker(cgroup_mount: &Path, pid1_cgroup: &str) -> Option<Strin
     if sub.trim().is_empty() {
         return None;
     }
-    Some(format!(
-        "this node runs inside a container (cgroup namespace): LXC moves CRIU into its base \
-         cgroup {} before every checkpoint and restore, and the kernel refuses that for a \
-         non-root cgroup with controllers enabled. Run Horcrux on the host itself (or in a VM) to \
-         save LXC container state",
-        if base.is_empty() { "/" } else { base }
+    Some(if base.is_empty() {
+        "/".into()
+    } else {
+        base.into()
+    })
+}
+
+/// How `lxc-checkpoint` has to be run on this node.
+#[derive(Debug, Clone, PartialEq)]
+enum CheckpointCgroup {
+    /// LXC's own base cgroup works (systemd hosts).
+    Default,
+    /// LXC's base cgroup is unusable (OpenRC host, node nested in a
+    /// container; see `spawn_needed`): the container was started from its own
+    /// fresh cgroup with `lxc.cgroup.relative = 1`, and `lxc-checkpoint` runs
+    /// from one the same way. A restore must use the SAME cgroup the start
+    /// used: CRIU recreates the cgroups recorded in the dump, and LXC finds
+    /// the restored container (lxc-attach, limits, stop) only below its own
+    /// base.
+    Relative,
+    /// Cannot work, with the reason to show.
+    Blocked(String),
+}
+
+/// `mode` is `HORCRUX_LXC_SPAWN_CGROUP` (`0` forbids the fresh-cgroup mode, `1`
+/// forces it).
+fn checkpoint_cgroup_plan(
+    cgroup_mount: &Path,
+    pid1_cgroup: &str,
+    mode: Option<&str>,
+) -> CheckpointCgroup {
+    if super::spawn_cgroup::spawn_needed(cgroup_mount, pid1_cgroup, mode) {
+        return CheckpointCgroup::Relative;
+    }
+    let Some(base) = escape_base_conflict(cgroup_mount, pid1_cgroup) else {
+        return CheckpointCgroup::Default;
+    };
+    let can_relative = cgroup_mount.join("cgroup.controllers").exists();
+    CheckpointCgroup::Blocked(format!(
+        "LXC moves CRIU into its base cgroup {base} before every checkpoint and restore, and \
+         the kernel refuses that for a non-root cgroup with controllers enabled for its \
+         children{}",
+        if can_relative {
+            ": unset HORCRUX_LXC_SPAWN_CGROUP=0 so Horcrux runs LXC from its own cgroup, or run \
+             Horcrux on the host itself (or in a VM)"
+        } else {
+            " and this node has no unified cgroup mount to make its own: run Horcrux on the \
+             host itself (or in a VM) to save LXC container state"
+        }
     ))
+}
+
+fn checkpoint_cgroup_now() -> CheckpointCgroup {
+    let pid1 = std::fs::read_to_string("/proc/1/cgroup").unwrap_or_default();
+    let mode = std::env::var("HORCRUX_LXC_SPAWN_CGROUP").ok();
+    checkpoint_cgroup_plan(Path::new("/sys/fs/cgroup"), &pid1, mode.as_deref())
+}
+
+/// The verdict `instance_blocker` shows: only when no way around the base
+/// cgroup exists.
+fn cgroup_escape_blocker(cgroup_mount: &Path, pid1_cgroup: &str) -> Option<String> {
+    let mode = std::env::var("HORCRUX_LXC_SPAWN_CGROUP").ok();
+    match checkpoint_cgroup_plan(cgroup_mount, pid1_cgroup, mode.as_deref()) {
+        CheckpointCgroup::Blocked(why) => Some(why),
+        _ => None,
+    }
+}
+
+const RELATIVE_KEY: &str = "lxc.cgroup.relative";
+
+/// `lxc-checkpoint`'s command line, run from the fresh cgroup `cgroup_name`
+/// (below `horcrux.lxc`) when the node needs [`CheckpointCgroup::Relative`]
+/// (returns the cgroup so the caller can remove it afterwards). A dump uses
+/// `<name>.ck` (the running container owns `<name>`); a restore uses `<name>`,
+/// where the start put the container, because a restore recreates the
+/// recorded cgroups.
+fn checkpoint_command(cgroup_name: &str) -> (Command, Option<PathBuf>) {
+    if checkpoint_cgroup_now() == CheckpointCgroup::Relative {
+        let pid1 = std::fs::read_to_string("/proc/1/cgroup").unwrap_or_default();
+        if let Some(cg) = super::spawn_cgroup::lxc_spawn_cgroup_in(
+            Path::new("/sys/fs/cgroup"),
+            &pid1,
+            cgroup_name,
+            Some("1"),
+        ) {
+            let mut c = Command::new("sh");
+            c.arg("-c")
+                .arg(r#"echo $$ > "$0/cgroup.procs" && exec "$@""#)
+                .arg(&cg)
+                .arg("lxc-checkpoint");
+            return (c, Some(cg));
+        }
+    }
+    (Command::new("lxc-checkpoint"), None)
+}
+
+/// Wait (up to 20 s) until LXC reports the init pid of container `name`.
+async fn wait_lxc_init_pid(lxcpath: &Path, name: &str) -> Result<()> {
+    for _ in 0..80 {
+        let out = Command::new("lxc-info")
+            .arg("-P")
+            .arg(lxcpath)
+            .args(["-n", name, "-p", "-H"])
+            .output()
+            .await;
+        if let Ok(o) = out {
+            if String::from_utf8_lossy(&o.stdout).trim().parse::<u32>().is_ok() {
+                return Ok(());
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    Err(Error::System(format!(
+        "container {name} was restored but LXC does not report its init process"
+    )))
+}
+
+/// Whether container `name`'s spawn cgroup is gone (tries to remove it).
+fn lxc_cgroup_gone(name: &str) -> bool {
+    if checkpoint_cgroup_now() != CheckpointCgroup::Relative {
+        return true;
+    }
+    let root = Path::new("/sys/fs/cgroup");
+    super::spawn_cgroup::remove_spawn_cgroup(root, name);
+    !root.join("horcrux.lxc").join(name).exists()
+}
+
+fn drop_checkpoint_cgroup(cg: Option<PathBuf>) {
+    if let Some(cg) = cg {
+        super::spawn_cgroup::remove_empty_tree(&cg);
+    }
+}
+
+/// `config` with `lxc.cgroup.relative = 1` (replacing any other value).
+fn with_relative_key(config: &str) -> String {
+    let mut out: Vec<&str> = config
+        .lines()
+        .filter(|l| l.split('=').next().map(str::trim) != Some(RELATIVE_KEY))
+        .collect();
+    let line = format!("{RELATIVE_KEY} = 1");
+    out.push(&line);
+    out.join("\n") + "\n"
+}
+
+/// Serialises the temporary config edit of [`DumpConfigGuard`].
+static CONFIG_EDIT: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// `lxc-checkpoint -s` reads `lxc.cgroup.relative` only from the container's
+/// config file (it has no option for it), so a relative-mode dump adds the
+/// key for the duration of the dump and puts the file back as it was.
+struct DumpConfigGuard {
+    path: PathBuf,
+    original: String,
+    _lock: tokio::sync::MutexGuard<'static, ()>,
+}
+
+impl DumpConfigGuard {
+    async fn new(config: &Path) -> Result<Self> {
+        let lock = CONFIG_EDIT.lock().await;
+        let original = std::fs::read_to_string(config)
+            .map_err(|e| Error::System(format!("{}: {e}", config.display())))?;
+        std::fs::write(config, with_relative_key(&original))
+            .map_err(|e| Error::System(format!("{}: {e}", config.display())))?;
+        Ok(Self {
+            path: config.to_path_buf(),
+            original,
+            _lock: lock,
+        })
+    }
+}
+
+impl Drop for DumpConfigGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::write(&self.path, &self.original);
+    }
 }
 
 /// Run `cmd` for at most `timeout` with stdout/stderr going to files, not
@@ -518,9 +688,14 @@ impl ContainerManager {
                 let (name, lxcpath) = self.lxc_name_and_path(&c);
                 prepare_dir(dir).await?;
                 keep_apparmor_profile(&lxcpath, &name, dir);
+                let (mut cmd, ck_cgroup) = checkpoint_command(&format!("{name}.ck"));
+                let _cfg = if ck_cgroup.is_some() {
+                    Some(DumpConfigGuard::new(&lxcpath.join(&name).join("config")).await?)
+                } else {
+                    None
+                };
                 let r = run(
-                    Command::new("lxc-checkpoint")
-                        .arg("--lxcpath")
+                    cmd.arg("--lxcpath")
                         .arg(&lxcpath)
                         .arg("-n")
                         .arg(&name)
@@ -531,6 +706,8 @@ impl ContainerManager {
                     timeout,
                 )
                 .await;
+                drop(_cfg);
+                drop_checkpoint_cgroup(ck_cgroup);
                 // A container that was itself restored by lxc-checkpoint has
                 // no cgroup information in LXC's command handler, and
                 // lxc-checkpoint cannot dump it again ("Failed getting
@@ -544,7 +721,7 @@ impl ContainerManager {
                 };
                 if let Err(e) = r {
                     let extra = criu_log_errors(dir, &["dump.log"]);
-                    return Err(Error::System(format!("{e}{extra}")));
+                    return Err(Error::System(format!("{e}{extra}{}", dump_hint(&extra))));
                 }
                 Some(dir_size(dir))
             }
@@ -626,9 +803,28 @@ impl ContainerManager {
                     "lxc restore of {name}: AppArmor profile named explicitly: {}",
                     fix.is_some()
                 );
+                // The dump that saved this container stopped it, and LXC's monitor
+                // removes the container's cgroups a moment later; the fresh cgroup the
+                // restore runs from is made at the same path.
+                for _ in 0..50 {
+                    if lxc_cgroup_gone(&name) {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(200)).await;
+                }
+                let (mut cmd, ck_cgroup) = checkpoint_command(&name);
+                // Relative mode: the restore reads its config from a copy
+                // that carries the key (no edit of the container's own file).
+                let rcfile = lxcpath.join(&name).join("restore.rcfile");
+                if ck_cgroup.is_some() {
+                    let text = std::fs::read_to_string(lxcpath.join(&name).join("config"))
+                        .unwrap_or_default();
+                    std::fs::write(&rcfile, with_relative_key(&text))
+                        .map_err(|e| Error::System(format!("{}: {e}", rcfile.display())))?;
+                    cmd.arg("--rcfile").arg(&rcfile);
+                }
                 let r = run_detached(
-                    Command::new("lxc-checkpoint")
-                        .arg("--lxcpath")
+                    cmd.arg("--lxcpath")
                         .arg(&lxcpath)
                         .arg("-n")
                         .arg(&name)
@@ -646,10 +842,17 @@ impl ContainerManager {
                 if let Some((cfg, original)) = fix {
                     let _ = tokio::fs::write(cfg, original).await;
                 }
+                // The restored container lives in `ck_cgroup`, as after a start: it stays.
+                drop(ck_cgroup);
                 if let Err(e) = r {
                     let extra = criu_log_errors(dir, &["restore.log"]);
                     return Err(Error::System(format!("{e}{extra}")));
                 }
+                // lxc-checkpoint returns while the restored container's monitor is still
+                // coming up; until it answers (init pid) lxc-attach and lxc-stop fail.
+                let up = wait_lxc_init_pid(&lxcpath, &name).await;
+                let _ = std::fs::remove_file(&rcfile);
+                up?;
             }
             ContainerRuntime::Docker => {
                 // `docker start --checkpoint-dir` is refused by current
@@ -722,6 +925,17 @@ impl ContainerManager {
                     .await;
             }
         }
+    }
+}
+
+/// What to do about a CRIU dump failure that has a known cause on the node.
+fn dump_hint(criu_errors: &str) -> &'static str {
+    if criu_errors.contains("Unsupported link") {
+        " (CRIU cannot dump the container's network namespace because the kernel created fallback \
+         tunnel devices in it, e.g. erspan0 when ip_gre is loaded: set the sysctl \
+         net.core.fb_tunnels_only_for_init_net=1 and restart the container)"
+    } else {
+        ""
     }
 }
 
@@ -1040,21 +1254,42 @@ mod tests {
     use super::*;
 
     #[test]
-    fn lxc_checkpoint_is_blocked_only_where_criu_cannot_enter_the_base_cgroup() {
+    fn checkpoint_cgroup_plan_per_host_shape() {
+        use CheckpointCgroup::*;
         let d = tempfile::tempdir().unwrap();
         let w = |p: &str, t: &str| {
             let f = d.path().join(p);
             std::fs::create_dir_all(f.parent().unwrap()).unwrap();
             std::fs::write(f, t).unwrap();
         };
-        // A host: PID 1 in /init.scope, base = the real root (no cgroup.type).
+        let plan = |pid1: &str, mode: Option<&str>| checkpoint_cgroup_plan(d.path(), pid1, mode);
+        w("cgroup.controllers", "cpu memory pids\n");
+        // systemd host: PID 1 in /init.scope, base = the real root (no cgroup.type).
         w("cgroup.subtree_control", "cpu memory pids\n");
-        assert!(cgroup_escape_blocker(d.path(), "0::/init.scope\n").is_none());
-        // Docker, private cgroup namespace: base = the namespace root = a real child cgroup.
+        w("cgroup.procs", "");
+        assert_eq!(plan("0::/init.scope\n", None), Default);
+        // OpenRC host: the cgroups service moved PID 1 and every root process into
+        // /openrc. That cgroup holds processes, so LXC cannot make cgroups below it
+        // and runs from its own (the start does the same): the restore must too.
+        w("openrc/cgroup.type", "domain\n");
+        w("openrc/cgroup.subtree_control", "\n");
+        w("openrc/cgroup.procs", "1\n412\n");
+        assert_eq!(plan("0::/openrc\n", None), Relative);
+        assert!(cgroup_escape_blocker(d.path(), "0::/openrc\n").is_none());
+        // ... unless the operator forbade it: the verdict names the real reason. An
+        // empty /openrc takes CRIU as it is.
+        assert_eq!(plan("0::/openrc\n", Some("0")), Default);
+        w("openrc/cgroup.procs", "");
+        assert_eq!(plan("0::/openrc\n", None), Default);
+        // A node nested in Docker (private cgroup namespace): the base is the
+        // namespace root, a child cgroup with controllers enabled for its children.
         w("cgroup.type", "domain\n");
-        let why = cgroup_escape_blocker(d.path(), "0::/init.scope\n").unwrap();
+        assert_eq!(plan("0::/init.scope\n", None), Relative);
+        let Blocked(why) = plan("0::/init.scope\n", Some("0")) else {
+            panic!("expected a blocker");
+        };
         assert!(
-            why.contains("cgroup namespace") && why.contains("cgroup / "),
+            why.contains("base cgroup /") && why.contains("HORCRUX_LXC_SPAWN_CGROUP"),
             "{why}"
         );
         // Docker, host cgroup namespace: base = the container's scope.
@@ -1063,14 +1298,44 @@ mod tests {
             "system.slice/docker-x.scope/cgroup.subtree_control",
             "memory\n",
         );
-        let why = cgroup_escape_blocker(d.path(), "0::/system.slice/docker-x.scope/init.scope\n")
-            .unwrap();
-        assert!(why.contains("/system.slice/docker-x.scope"), "{why}");
-        // A child cgroup without controllers for its children can take CRIU.
+        assert_eq!(
+            plan("0::/system.slice/docker-x.scope/init.scope\n", None),
+            Relative
+        );
+        // A child cgroup without controllers for its children (and no processes) can take CRIU.
         w("system.slice/docker-x.scope/cgroup.subtree_control", "\n");
-        assert!(cgroup_escape_blocker(d.path(), "0::/system.slice/docker-x.scope\n").is_none());
+        assert_eq!(plan("0::/system.slice/docker-x.scope\n", None), Default);
         // cgroup v1 only (no 0:: line): nothing to say.
-        assert!(cgroup_escape_blocker(d.path(), "4:memory:/\n").is_none());
+        assert_eq!(plan("4:memory:/\n", None), Default);
+        // No unified mount to make a cgroup in: the blocker names that.
+        std::fs::remove_file(d.path().join("cgroup.controllers")).unwrap();
+        let Blocked(why) = plan("0::/init.scope\n", None) else {
+            panic!("expected a blocker");
+        };
+        assert!(why.contains("no unified cgroup mount"), "{why}");
+    }
+
+    #[test]
+    fn relative_key_is_added_once_and_replaces_other_values() {
+        let c = "lxc.uts.name = a\nlxc.cgroup.relative = 0\nlxc.tty.max = 0\n";
+        let t = with_relative_key(c);
+        assert_eq!(t.matches("lxc.cgroup.relative").count(), 1);
+        assert!(t.ends_with("lxc.cgroup.relative = 1\n") && t.contains("lxc.tty.max = 0"));
+        assert_eq!(with_relative_key(&t), t);
+    }
+
+    #[tokio::test]
+    async fn dump_config_edit_is_undone() {
+        let d = tempfile::tempdir().unwrap();
+        let f = d.path().join("config");
+        std::fs::write(&f, "lxc.uts.name = a\n").unwrap();
+        {
+            let _g = DumpConfigGuard::new(&f).await.unwrap();
+            assert!(std::fs::read_to_string(&f)
+                .unwrap()
+                .contains("relative = 1"));
+        }
+        assert_eq!(std::fs::read_to_string(&f).unwrap(), "lxc.uts.name = a\n");
     }
 
     #[test]
