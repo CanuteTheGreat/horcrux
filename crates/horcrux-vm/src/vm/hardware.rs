@@ -35,6 +35,12 @@ pub fn prepare_hardware(config: &mut VmConfig) -> Result<()> {
         .hardware
         .validate_for(&config.architecture, config.cpus)
         .map_err(Error::Validation)?;
+    horcrux_common::pci_layout::check(
+        &config.hardware,
+        &config.disks,
+        config.architecture == horcrux_common::VmArchitecture::X86_64,
+    )
+    .map_err(Error::Validation)?;
     let mut used: Vec<String> = Vec::new();
     for nic in &mut config.hardware.nets {
         if let Some(m) = &nic.mac {
@@ -400,10 +406,18 @@ impl VmManager {
             iothread: spec.iothread,
             storage: spec.storage.clone(),
             throttle: spec.throttle,
+            pci_slot: None,
+            pci_bus: None,
         };
         disk.validate(disks.len()).map_err(Error::Validation)?;
         disks.push(disk);
         qemu::validate_disk_set(&disks).map_err(Error::Validation)?;
+        horcrux_common::pci_layout::check(
+            &vm.hardware,
+            &disks,
+            vm.architecture == horcrux_common::VmArchitecture::X86_64,
+        )
+        .map_err(Error::Validation)?;
         if super::rbd::is_rbd(&path) {
             super::rbd::create(&path, spec.size_gb).await?;
         } else {
@@ -459,6 +473,16 @@ impl VmManager {
             if let Some(t) = upd.throttle {
                 next.throttle = t;
             }
+            if let Some(p) = &upd.pci {
+                if p.trim().is_empty() {
+                    next.pci_slot = None;
+                    next.pci_bus = None;
+                } else {
+                    let (b, s) = horcrux_common::parse_nic_pci_pos(p).map_err(Error::Validation)?;
+                    next.pci_bus = b;
+                    next.pci_slot = Some(s);
+                }
+            }
             next.validate(index).map_err(Error::Validation)?;
             let options_changed = {
                 let mut a = next.clone();
@@ -488,6 +512,12 @@ impl VmManager {
             };
             disks[index] = next.clone();
             qemu::validate_disk_set(&disks).map_err(Error::Validation)?;
+            horcrux_common::pci_layout::check(
+                &vm.hardware,
+                &disks,
+                vm.architecture == horcrux_common::VmArchitecture::X86_64,
+            )
+            .map_err(Error::Validation)?;
             if let Some(s) = grow {
                 if !running {
                     if super::rbd::is_rbd(&next.path) {
@@ -684,6 +714,11 @@ pub struct DiskUpdate {
     /// I/O limits (bytes/s, operations/s); all-empty = unlimited.
     #[serde(default)]
     pub throttle: Option<horcrux_common::DiskThrottle>,
+    /// Guest PCI position of the disk's own PCI function (Proxmox PCI
+    /// layouts): `0x0a`, `pci.3:0x01`; an empty string clears it (the
+    /// layout's default position for the disk's index).
+    #[serde(default)]
+    pub pci: Option<String>,
 }
 
 /// Insert (`Some`) or eject (`None`) the medium of a running VM's CD-ROM.

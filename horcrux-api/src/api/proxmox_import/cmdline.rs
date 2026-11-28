@@ -108,6 +108,12 @@ pub fn facts(argv: &[String]) -> BTreeMap<String, String> {
     let mut disks: Vec<String> = Vec::new();
     let mut throttles: Vec<String> = Vec::new();
     let mut hostpci: Vec<String> = Vec::new();
+    // guest PCI tree: bridge/root-port ids, and the positions of the
+    // PCI functions a guest names things after (disk controllers, passed
+    // through devices, agent channel, balloon)
+    let mut buses: Vec<String> = Vec::new();
+    let mut disk_pci: Vec<String> = Vec::new();
+    let mut hostpci_pci: Vec<String> = Vec::new();
     let mut serial = 0;
     let mut discard = 0;
     let mut iothreads = 0;
@@ -217,6 +223,25 @@ pub fn facts(argv: &[String]) -> BTreeMap<String, String> {
             "-device" => {
                 let m = kv(v);
                 let dev = m.get("").cloned().unwrap_or_default();
+                let pos = pci_pos_label(&m);
+                match dev.as_str() {
+                    "pci-bridge" | "pcie-root-port" | "i82801b11-bridge" => {
+                        if let Some(id) = m.get("id") {
+                            buses.push(format!("{id}@{}", pos.clone().unwrap_or_default()));
+                        }
+                    }
+                    "virtio-scsi-pci" | "virtio-blk-pci" | "ahci" => {
+                        disk_pci.extend(pos.clone());
+                    }
+                    "vfio-pci" => hostpci_pci.extend(pos.clone()),
+                    "virtio-serial" | "virtio-serial-pci" => {
+                        f.insert("agent-channel-pci".into(), pos.clone().unwrap_or_default());
+                    }
+                    d if d.starts_with("virtio-balloon") => {
+                        f.insert("balloon-pci".into(), pos.clone().unwrap_or_default());
+                    }
+                    _ => {}
+                }
                 if NIC_MODELS.contains(&dev.as_str()) {
                     let mac = m
                         .get("mac")
@@ -332,7 +357,64 @@ pub fn facts(argv: &[String]) -> BTreeMap<String, String> {
     f.insert("iothreads".into(), iothreads.to_string());
     f.insert("serial-ports".into(), serial.to_string());
     f.insert("hostpci".into(), hostpci.join(" "));
+    buses.sort();
+    disk_pci.sort();
+    hostpci_pci.sort();
+    f.insert("pci-buses".into(), buses.join(" "));
+    f.insert("disk-controllers-pci".into(), disk_pci.join(" "));
+    f.insert("hostpci-pci".into(), hostpci_pci.join(" "));
     f
+}
+
+/// The `-readconfig` file Proxmox VE loads for q35 guests, as the
+/// `-device` arguments it defines (only its PCI bus tree: the guest-visible
+/// USB/HDA functions it also adds are not compared).
+pub const PVE_Q35_READCONFIG: [&str; 9] = [
+    "pcie-root-port,id=ich9-pcie-port-1,bus=pcie.0,addr=1c.0,port=1,chassis=1",
+    "pcie-root-port,id=ich9-pcie-port-2,bus=pcie.0,addr=1c.1,port=2,chassis=2",
+    "pcie-root-port,id=ich9-pcie-port-3,bus=pcie.0,addr=1c.2,port=3,chassis=3",
+    "pcie-root-port,id=ich9-pcie-port-4,bus=pcie.0,addr=1c.3,port=4,chassis=4",
+    "i82801b11-bridge,id=pcidmi,bus=pcie.0,addr=1e.0",
+    "pci-bridge,id=pci.0,bus=pcidmi,addr=1.0,chassis_nr=1",
+    "pci-bridge,id=pci.1,bus=pcidmi,addr=2.0,chassis_nr=2",
+    "pci-bridge,id=pci.2,bus=pcidmi,addr=3.0,chassis_nr=3",
+    "pci-bridge,id=pci.3,bus=pcidmi,addr=4.0,chassis_nr=4",
+];
+
+/// `qm showcmd` argv with its q35 `-readconfig` expanded into the
+/// `-device` arguments it stands for, so [`facts`] sees the whole tree.
+pub fn expand_pve_readconfig(argv: &[String]) -> Vec<String> {
+    let mut out = Vec::with_capacity(argv.len());
+    let mut i = 0;
+    while i < argv.len() {
+        if argv[i] == "-readconfig" && argv.get(i + 1).is_some_and(|f| f.contains("pve-q35")) {
+            for d in PVE_Q35_READCONFIG {
+                out.push("-device".into());
+                out.push(d.into());
+            }
+            i += 2;
+            continue;
+        }
+        out.push(argv[i].clone());
+        i += 1;
+    }
+    out
+}
+
+/// `bus:0xSS` of a `-device` with an explicit position (function 0 only;
+/// `addr=1c.2` style multifunction addresses keep their function).
+fn pci_pos_label(m: &BTreeMap<String, String>) -> Option<String> {
+    let bus = m.get("bus")?;
+    let a = m.get("addr")?;
+    let a = a.strip_prefix("0x").unwrap_or(a);
+    let (slot, func) = a.split_once('.').unwrap_or((a, "0"));
+    let slot = u8::from_str_radix(slot, 16).ok()?;
+    let func = u8::from_str_radix(func, 16).ok()?;
+    Some(if func == 0 {
+        format!("{bus}:0x{slot:02x}")
+    } else {
+        format!("{bus}:0x{slot:02x}.{func}")
+    })
 }
 
 fn throttle_of(l: &serde_json::Value) -> Option<String> {
@@ -361,8 +443,11 @@ pub struct DiffRow {
 fn nic_pci_pos(m: &BTreeMap<String, String>) -> Option<(u8, u8)> {
     let bridge = match m.get("bus").map(String::as_str) {
         Some("pci.0" | "pcie.0") => 0,
-        Some("pci.1") => 1,
-        _ => return None,
+        Some(b) => match b.strip_prefix("pci.").and_then(|n| n.parse::<u8>().ok()) {
+            Some(n) if (1..=horcrux_common::NIC_PCI_BUS_MAX).contains(&n) => n,
+            _ => return None,
+        },
+        None => return None,
     };
     let a = m.get("addr")?;
     let a = a.strip_prefix("0x").unwrap_or(a);

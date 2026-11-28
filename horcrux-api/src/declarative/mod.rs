@@ -295,6 +295,13 @@ pub struct DiskSpec {
     /// I/O limits (bytes/s, operations/s).
     #[serde(default, skip_serializing_if = "horcrux_common::DiskThrottle::is_none")]
     pub throttle: horcrux_common::DiskThrottle,
+    /// Guest PCI slot of a virtio/scsi disk with a Proxmox `pci_layout`
+    /// (`hardware.pci_layout`); unset = the layout's default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pci_slot: Option<u8>,
+    /// Proxmox PCI bridge `pci.N` of `pci_slot`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pci_bus: Option<u8>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -555,6 +562,8 @@ pub fn to_disk(d: &DiskSpec, pool_id: Option<String>) -> VmDisk {
         iothread: d.iothread,
         storage: pool_id,
         throttle: d.throttle,
+        pci_slot: d.pci_slot,
+        pci_bus: d.pci_bus,
     }
 }
 
@@ -1635,6 +1644,14 @@ fn vm_diff(w: &VmSpec, l: &VmConfig, pools: &[crate::storage::StoragePool]) -> V
             for (i, (a, b)) in live_disks.iter().zip(&w.disks).enumerate() {
                 diff(&mut d, &format!("disk{i}.size_gb"), &a.size_gb, &b.size_gb);
                 diff(&mut d, &format!("disk{i}.bus"), &a.bus, &b.bus);
+                if b.pci_slot.is_some() {
+                    diff(
+                        &mut d,
+                        &format!("disk{i}.pci"),
+                        &(a.pci_bus.unwrap_or(0), a.pci_slot),
+                        &(b.pci_bus.unwrap_or(0), b.pci_slot),
+                    );
+                }
                 diff(&mut d, &format!("disk{i}.storage"), &a.storage, &b.storage);
             }
         }
@@ -1685,6 +1702,7 @@ fn vm_diff(w: &VmSpec, l: &VmConfig, pools: &[crate::storage::StoragePool]) -> V
         if hw.cdrom.is_some() {
             diff(&mut d, "cdrom", &l.hardware.cdrom, &hw.cdrom);
         }
+        diff(&mut d, "pci_layout", &l.hardware.pci_layout, &hw.pci_layout);
     }
     d
 }
@@ -1707,6 +1725,8 @@ fn disk_of(d: &VmDisk, pools: &[crate::storage::StoragePool]) -> DiskSpec {
         ssd: d.ssd,
         iothread: d.iothread,
         throttle: d.throttle,
+        pci_slot: d.pci_slot,
+        pci_bus: d.pci_bus,
     }
 }
 
