@@ -143,6 +143,11 @@ enum Commands {
         #[command(subcommand)]
         command: AuthCommands,
     },
+    /// Import guests from another hypervisor (Proxmox VE)
+    Import {
+        #[command(subcommand)]
+        command: commands::import::ImportCommands,
+    },
     /// Manage containers
     Container {
         #[command(subcommand)]
@@ -1363,6 +1368,9 @@ async fn main() -> Result<()> {
         Commands::Versions => commands::platform::handle_versions(&api_client, &cli.output).await?,
         Commands::Power { command } => {
             commands::power::handle_power_command(command, &api_client, &cli.output).await?
+        }
+        Commands::Import { command } => {
+            commands::import::handle_import_command(command, &api_client, &cli.output).await?
         }
         Commands::Vm { command } => {
             commands::vm::handle_vm_command(command, &api_client, &cli.output).await?
