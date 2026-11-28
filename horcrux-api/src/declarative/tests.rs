@@ -291,7 +291,7 @@ fn nic_pci_slot_is_declarative_validated_and_drift_checked() {
     // a slot behind the bridge pci.1 is its own position, and bridge drift counts
     let far = "vms: [{name: a, memory: 512, cpus: 2, hardware: {nets: [{bridge: b, pci_slot: 0x12}, {bridge: b, pci_slot: 1, pci_bus: 1}]}}]";
     assert!(parse(far).is_ok());
-    assert!(parse(&far.replace("pci_bus: 1", "pci_bus: 2")).is_err());
+    assert!(parse(&far.replace("pci_bus: 1", "pci_bus: 5")).is_err());
     assert!(parse(&far.replace(", pci_bus: 1", "")).is_err()); // slot 1 on the legacy bus
     let mut vm = live_vm("a", VmStatus::Stopped);
     vm.hardware.nets = vec![

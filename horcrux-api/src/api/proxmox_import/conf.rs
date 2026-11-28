@@ -779,6 +779,7 @@ pub fn plan_vm(vmid: u32, conf: &PveConf, resolve: Resolver, host: &HostCtx) -> 
                             primary_gpu: m.get("x-vga").is_some_and(|x| on(x)),
                             managed: true,
                             allow_display_loss: false,
+                            pcie: m.get("pcie").is_some_and(|x| on(x)),
                         });
                         let extra: Vec<&str> = m.keys().map(String::as_str).filter(|k| !matches!(*k, "" | "host" | "x-vga" | "pcie")).collect();
                         let mut note = format!("IOMMU group {g}; Horcrux binds it to vfio-pci when the VM starts and gives it back when it stops");
@@ -847,7 +848,6 @@ pub fn plan_vm(vmid: u32, conf: &PveConf, resolve: Resolver, host: &HostCtx) -> 
     if ostype.starts_with("win") && conf.get("localtime").is_none_or(on) {
         p.row("localtime", "(windows default)", Carry::NotCarried, "", "Proxmox runs Windows guests on local time; Horcrux keeps UTC: set HKLM\\SYSTEM\\CurrentControlSet\\Control\\TimeZoneInformation RealTimeIsUniversal=1 in the guest before the first boot here, or its clock is off by the UTC offset");
     }
-    let _ = &scsihw;
 
     // disks, ordered: the first boot disk first
     let first_boot = boot_order.iter().find(|b| drive_key(b).is_some()).cloned();
@@ -864,7 +864,7 @@ pub fn plan_vm(vmid: u32, conf: &PveConf, resolve: Resolver, host: &HostCtx) -> 
         (rank, bus_rank, *n)
     });
     let mut hdisks: Vec<VmDisk> = Vec::new();
-    for (bus, _n, key, vol) in &disks {
+    for (bus, n, key, vol) in &disks {
         let spec = vol.spec();
         if vol.is_empty_drive() {
             continue;
@@ -903,7 +903,31 @@ pub fn plan_vm(vmid: u32, conf: &PveConf, resolve: Resolver, host: &HostCtx) -> 
                 && matches!(bus.as_str(), "virtio" | "scsi"),
             storage: None,
             throttle: DiskThrottle::default(),
+            pci_slot: None,
+            pci_bus: None,
         };
+        // Proxmox's PCI position of the disk's own PCI function (qemu-server
+        // PCI.pm): virtioN, or the per-disk controller virtioscsiN of
+        // virtio-scsi-single; a shared SCSI controller (virtio-scsi-pci, lsi)
+        // sits at pci.0:0x5, where Horcrux puts the first SCSI disk's own
+        // controller (the others get one each, so their by-path differs).
+        let pos = match bus.as_str() {
+            "virtio" => horcrux_common::pci_layout::proxmox_virtio_blk_addr(*n),
+            "scsi" if scsihw == "virtio-scsi-single" => {
+                horcrux_common::pci_layout::proxmox_virtio_scsi_single_addr(*n)
+            }
+            "scsi" if scsihw != "virtio-scsi-single" => {
+                // shared controller: Proxmox's controller positions
+                // scsihw0-4, one per Horcrux SCSI disk
+                let k = hdisks.iter().filter(|x| x.disk_type == "scsi").count();
+                [(0u8, 5u8), (0, 6), (4, 1), (4, 2), (4, 3)].get(k).copied()
+            }
+            _ => None,
+        };
+        if let Some((b, s)) = pos {
+            d.pci_bus = (b != 0).then_some(b);
+            d.pci_slot = Some(s);
+        }
         if !horcrux_common::DISK_CACHE_MODES.contains(&d.cache.as_str()) {
             d.cache = "none".into();
         }
@@ -942,6 +966,20 @@ pub fn plan_vm(vmid: u32, conf: &PveConf, resolve: Resolver, host: &HostCtx) -> 
             lost.push("ssd (virtio-blk has no rotation rate)".into());
         }
         let mut note = format!("disk {} on {bus}", hdisks.len());
+        match (d.pci_slot, bus.as_str()) {
+            (Some(s), "scsi") if scsihw != "virtio-scsi-single" => note.push_str(&format!(
+                "; own virtio-scsi controller at pci.{}:0x{s:02x} (Proxmox's shared {scsihw} controller position): the disk's /dev/disk/by-path name may change (mount by UUID/label)",
+                d.pci_bus.unwrap_or(0)
+            )),
+            (Some(s), _) => note.push_str(&format!(
+                "; PCI position pci.{}:0x{s:02x} kept (same /dev/disk/by-path name)",
+                d.pci_bus.unwrap_or(0)
+            )),
+            (None, "scsi") => note.push_str(
+                "; no Proxmox controller position left for it: its /dev/disk/by-path name changes (mount by UUID/label)",
+            ),
+            _ => {}
+        }
         if vol.opts.get("backup").map(String::as_str) == Some("0") {
             note.push_str("; backup=0: leave it out of Horcrux backup jobs");
         }
@@ -1139,6 +1177,20 @@ pub fn plan_vm(vmid: u32, conf: &PveConf, resolve: Resolver, host: &HostCtx) -> 
         hw.sockets = Some(sockets);
     }
     let disk0 = hdisks.first().map(|d| d.size_gb).unwrap_or(1);
+    // Proxmox's PCI bus tree and card positions, so the guest sees every
+    // card at the same PCI path (interface names like ens18, disk by-path
+    // links, DHCP client-ids).
+    hw.pci_layout = horcrux_common::PciLayout::proxmox_for(hw.machine);
+    p.row(
+        "(pci layout)",
+        if hw.machine == MachineType::Q35 { "pve-q35-4.0.cfg" } else { "i440fx bridges" },
+        Carry::Carried,
+        &format!("hardware.pci_layout = {}", hw.pci_layout.as_str()),
+        "same PCI bridges and slots as on Proxmox VE: the guest keeps its interface names (ens18, ...), disk by-path links and DHCP identity",
+    );
+    if let Err(e) = horcrux_common::pci_layout::check(&hw, &hdisks, true) {
+        p.blockers.push(format!("PCI layout: {e}"));
+    }
     p.vm = Some(VmConfig {
         id: p.target_id.clone(),
         name,
