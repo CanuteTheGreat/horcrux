@@ -199,6 +199,7 @@ async fn lan_nic(
             vlan: None,
             rate_mbps: None,
             macvtap_multicast: Default::default(),
+            pci_slot: None,
         }),
     }
     crate::api::vm_hw::check_host_hardware(&state, &hw).await?;
