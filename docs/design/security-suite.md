@@ -157,7 +157,7 @@ falcoctl and the driver sources are not), pulled by the `runtime-detection` USE 
 `app-emulation/horcrux`. Horcrux runs it as a child process with a generated `falco.yaml` and
 its own curated rule file; nothing is linked into Horcrux and the node's /etc/falco is not read.
 
-**Spike (2026-11-27, rw-man-06: 8 vCPU AWS, kernel 7.0.0-1018-aws, Docker 29, shared with CI).**
+**Spike (2026-11-27, a CI build host: 8 vCPU AWS, kernel 7.0.0-1018-aws, Docker 29, shared with CI).**
 Workload: 4 workers in a container running `true`, `echo > file`, `cat`, `rm` in a loop (a
 fork/exec/open-heavy worst case, 25k-175k kernel events/s; a normal node is a few hundred).
 Falco in a container with `--privileged --cpus=1 --memory=1g`.
