@@ -434,7 +434,9 @@ fn qemu_command_lines_match_for_carried_settings() {
             Some(&ovmf),
         );
         assert!(!hx.is_empty());
-        let pve = cmdline::facts(&cmdline::shell_words(&dumps[&vmid]));
+        let pve = cmdline::facts(&cmdline::expand_pve_readconfig(&cmdline::shell_words(
+            &dumps[&vmid],
+        )));
         let rows = cmdline::diff(
             &pve,
             &cmdline::facts(&hx),
@@ -463,7 +465,79 @@ fn qemu_command_lines_match_for_carried_settings() {
                 "VM {vmid}: {must} not compared: {rows:#?}"
             );
         }
+        // the guest PCI tree: every VM has bridges, and the router (q35,
+        // virtio-scsi-single, guest agent, Wi-Fi card with pcie=1) has every
+        // card where qemu-server puts it
+        let fact = |k: &str| {
+            rows.iter()
+                .find(|r| r.fact == k)
+                .map(|r| (r.same, r.proxmox.clone()))
+                .unwrap_or_default()
+        };
+        assert!(
+            fact("pci-buses").0 && !fact("pci-buses").1.is_empty(),
+            "VM {vmid}: {rows:#?}"
+        );
+        if vmid == 203 {
+            assert!(
+                fact("pci-buses").1.contains("pci.4@pci.1:0x1c"),
+                "{rows:#?}"
+            );
+            assert!(
+                fact("pci-buses").1.contains("pcidmi@pcie.0:0x1e"),
+                "{rows:#?}"
+            );
+            assert_eq!(fact("disk-controllers-pci"), (true, "pci.3:0x01".into()));
+            assert_eq!(fact("hostpci-pci"), (true, "ich9-pcie-port-1:0x00".into()));
+            assert_eq!(fact("agent-channel-pci"), (true, "pci.0:0x08".into()));
+        }
     }
+}
+
+#[test]
+fn router_vm_gets_the_proxmox_pci_layout() {
+    let p = plan_vm(203, &parse_conf(VM_ROUTER), &resolve_all, &host());
+    assert!(p.blockers.is_empty(), "{:?}", p.blockers);
+    let vm = p.vm.clone().unwrap();
+    assert_eq!(
+        vm.hardware.pci_layout,
+        horcrux_common::PciLayout::ProxmoxQ35
+    );
+    assert_eq!(
+        (vm.disks[0].pci_bus, vm.disks[0].pci_slot),
+        (Some(3), Some(1))
+    );
+    assert!(vm.hardware.hostpci[0].pcie);
+    assert!(row(&p, "(pci layout)").horcrux.contains("proxmox-q35"));
+    assert!(
+        row(&p, "scsi0").note.contains("pci.3:0x01 kept"),
+        "{:?}",
+        row(&p, "scsi0")
+    );
+    // i440FX guest: its layout, and a shared SCSI controller is placed at
+    // Proxmox's controller position with the by-path caveat
+    let legacy = "name: old\nmachine: pc\nscsihw: virtio-scsi-pci\nscsi0: local-zfs:vm-9-disk-0,size=4G\nscsi1: local-zfs:vm-9-disk-1,size=4G\nvirtio0: local-zfs:vm-9-disk-2,size=4G\nnet0: virtio=52:54:00:00:00:09,bridge=vmbr0\n";
+    let p = plan_vm(9, &parse_conf(legacy), &resolve_all, &host());
+    assert!(p.blockers.is_empty(), "{:?}", p.blockers);
+    let vm = p.vm.clone().unwrap();
+    assert_eq!(
+        vm.hardware.pci_layout,
+        horcrux_common::PciLayout::ProxmoxI440fx
+    );
+    let pos: Vec<_> = vm
+        .disks
+        .iter()
+        .map(|d| (d.disk_type.as_str(), d.pci_bus, d.pci_slot))
+        .collect();
+    assert_eq!(
+        pos,
+        [
+            ("scsi", None, Some(5)),
+            ("scsi", None, Some(6)),
+            ("virtio", None, Some(0x0a))
+        ]
+    );
+    assert!(row(&p, "scsi1").note.contains("by-path name may change"));
 }
 
 #[test]

@@ -453,7 +453,7 @@ fn with_diff(
     let argv = horcrux_argv(state, &vm);
     let line = argv.join(" ");
     let diff = g.showcmd.as_ref().map(|s| {
-        let pve = cmdline::facts(&cmdline::shell_words(s));
+        let pve = cmdline::facts(&cmdline::expand_pve_readconfig(&cmdline::shell_words(s)));
         let hx = cmdline::facts(&argv);
         cmdline::diff(&pve, &hx, &expected_differences())
     });
