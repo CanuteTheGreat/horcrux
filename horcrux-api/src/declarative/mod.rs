@@ -1640,7 +1640,14 @@ fn vm_diff(w: &VmSpec, l: &VmConfig, pools: &[crate::storage::StoragePool]) -> V
         }
     }
     if let Some(hw) = &w.hardware {
-        type NicComparison = (String, String, Option<u16>, Option<String>, Option<u8>);
+        type NicComparison = (
+            String,
+            String,
+            Option<u16>,
+            Option<String>,
+            Option<u8>,
+            Option<u8>,
+        );
         let nets = |v: &[VmNic], keep_mac: bool| -> Vec<NicComparison> {
             v.iter()
                 .map(|n| {
@@ -1650,6 +1657,7 @@ fn vm_diff(w: &VmSpec, l: &VmConfig, pools: &[crate::storage::StoragePool]) -> V
                         n.vlan,
                         if keep_mac { n.mac.clone() } else { None },
                         n.pci_slot,
+                        n.pci_bus,
                     )
                 })
                 .collect()
@@ -1666,6 +1674,7 @@ fn vm_diff(w: &VmSpec, l: &VmConfig, pools: &[crate::storage::StoragePool]) -> V
                 }
                 if w.pci_slot.is_none() {
                     a.4 = None;
+                    a.5 = None;
                 }
                 a
             })

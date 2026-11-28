@@ -204,6 +204,7 @@ def main():
     macs = [n["mac"] for n in v["hardware"]["nets"]]
     check(macs == VM_MACS, f"MACs kept: {macs}")
     check([n["bridge"] for n in v["hardware"]["nets"]] == ["hxbr0", "hxbr1"], "bridges mapped")
+    check([n.get("pci_slot") for n in v["hardware"]["nets"]] == [0x12, 0x13], "NIC PCI slots follow Proxmox (net0 0x12, net1 0x13)")
     check(v["hardware"]["nets"][1].get("rate_mbps") == 40, "net1 rate 5 MB/s = 40 Mbit/s")
     efivars = d0[: -len(".qcow2")] + ".efivars.qcow2"
     sh(f"qemu-img convert -f qcow2 -O raw {efivars} /tmp/efivars.raw")
@@ -218,7 +219,10 @@ def main():
     argv = wait_for("QEMU", lambda: sh("ps -eo args | grep '[q]emu-system.*pve-e2e-vm' || true"), timeout=60)
     check("x86-64-v2" not in argv, "QEMU is not given a Proxmox-only CPU model")
     for want in ["-cpu qemu64,", "+aes", f"mac={VM_MACS[0]}", f"mac={VM_MACS[1]}", f"uuid={UUID}", f"guid={GENID}",
-                 "throttling.bps-read=52428800", "throttling.bps-write=20971520", "if=pflash", "q35"]:
+                 "throttling.bps-read=52428800", "throttling.bps-write=20971520", "if=pflash", "q35",
+                 # the guest's PCI path as Proxmox seats it on q35: net0/net1 on the legacy bus pci.0
+                 # (a PCI bridge behind the DMI-to-PCI bridge), slots 0x12/0x13
+                 "id=pcidmi", "id=pci.0", "bus=pci.0,addr=0x12", "bus=pci.0,addr=0x13"]:
         check(want in argv, f"QEMU runs with {want}")
     serial_log = d0[: -len(".qcow2")] + ".serial.log"
     out = wait_for("the bootloader marker on the serial console",
