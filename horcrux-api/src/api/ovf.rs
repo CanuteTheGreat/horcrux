@@ -993,6 +993,7 @@ async fn run_import(
                 items,
                 source_verified_at: None,
                 verify_method: None,
+                guest: None,
             },
         );
     }
