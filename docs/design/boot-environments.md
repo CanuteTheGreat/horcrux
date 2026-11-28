@@ -121,3 +121,13 @@ probe package is 1.0, every VM/user file is byte-identical, the old BE is still 
    boot-time health check that auto-selects the previous BE after N failed boots (GRUB `grubenv` fallback counter);
    `/var/lib/horcrux` (config DB) split decision: today it rolls back with root so DB and binary stay consistent.
 3. ZFSBootMenu as an optional loader (EFI), systemd installer path, per-BE `etc` diff view in the UI.
+
+## Boot watchdog: a boot environment that never gets healthy falls back by itself
+
+A boot environment whose userspace hangs (init removed, dracut stuck) used to leave a headless host unreachable until someone chose another BE in GRUB on a console. Now:
+
+- GRUB appends an `x` to `hx_be_tries` (its environment block) on every automatic boot; `horcrux-be mark-good` (a booted, healthy system, `GOOD_DELAY` seconds up) clears it.
+- With `BE_BOOT_TRIES` (default 3) unconfirmed boots in a row, the menu boots the known-good kernel of the other BE that was proven healthy most recently. When `mark-good` then runs in that BE, it becomes the active BE (`horcrux-be activate <broken>` retries the broken one).
+- A hang has to restart the machine for the count to advance, so the kernel command line gets `panic=BOOT_PANIC` (default 30), `rd.shell=0` and `rd.emergency=reboot` unless the operator set those words in `CMDLINE`.
+- `/etc/horcrux/be.conf`: `BOOT_WATCHDOG=no` turns all of it off, `BE_BOOT_TRIES`, `BOOT_PANIC` tune it. No other BE with a known-good kernel means no fallback block is written.
+- Tests: `build/live-iso/common/tests/test_be_watchdog.py`.
