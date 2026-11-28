@@ -87,9 +87,14 @@ the adoption on the Horcrux side.
   "rpool/data"}` overrides it). `node` picks the node of a cluster database
   (default: the root's `etc/hostname`, or the only node).
 * `snapshot`: taken once the guests are stopped, e.g. `zfs snapshot -r
-  rpool/data@hx-cutover`. A volume that changed after it (`written@<snap>`
-  not 0) is refused, in the plan and again at apply, so a clone never misses
-  writes. Without a snapshot the request is refused unless
+  rpool/data@hx-cutover`. A volume that changed after it is refused, in the
+  plan and again at apply, so a clone never misses writes. "Changed" means
+  guest data: `written@<snap>` is not 0 AND the incremental send stream from
+  the snapshot to a temporary one (`zfs send -i`, counted with `zstream
+  dump`, binary from `HORCRUX_ZSTREAM`) holds an OBJECT, WRITE or FREE
+  record. A pool import (every reboot between the snapshot and the adopt)
+  rewrites one metadata block per dataset, so `written@<snap>` alone reads
+  8192 on every volume although no guest byte moved. Without a snapshot the request is refused unless
   `allow_no_snapshot` is set: then the Proxmox datasets themselves are
   renamed under `target_parent_dataset` and the guests write Proxmox's data
   (booting Proxmox again no longer finds them).
