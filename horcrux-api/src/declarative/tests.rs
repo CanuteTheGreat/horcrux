@@ -226,6 +226,7 @@ fn generated_macs_are_not_drift() {
         vlan: None,
         rate_mbps: None,
         pci_slot: None,
+        pci_bus: None,
     }];
     let live = Live {
         vms: vec![vm],
@@ -250,6 +251,7 @@ fn nic_pci_slot_is_declarative_validated_and_drift_checked() {
         vlan: None,
         rate_mbps: None,
         pci_slot: Some(0x12),
+        pci_bus: None,
     }];
     let live = Live {
         vms: vec![vm],
@@ -285,6 +287,41 @@ fn nic_pci_slot_is_declarative_validated_and_drift_checked() {
         "vms: [{name: a, memory: 1, cpus: 1, hardware: {nets: [{bridge: b, pci_slot: 0x12}, {bridge: b, pci_slot: 0x12}]}}]",
     );
     assert!(two.unwrap_err().contains("two cards"));
+    // a slot behind the bridge pci.1 is its own position, and bridge drift counts
+    let far = "vms: [{name: a, memory: 512, cpus: 2, hardware: {nets: [{bridge: b, pci_slot: 0x12}, {bridge: b, pci_slot: 1, pci_bus: 1}]}}]";
+    assert!(parse(far).is_ok());
+    assert!(parse(&far.replace("pci_bus: 1", "pci_bus: 2")).is_err());
+    assert!(parse(&far.replace(", pci_bus: 1", "")).is_err()); // slot 1 on the legacy bus
+    let mut vm = live_vm("a", VmStatus::Stopped);
+    vm.hardware.nets = vec![
+        VmNic {
+            model: Default::default(),
+            bridge: "b".into(),
+            attach: Default::default(),
+            mac: None,
+            vlan: None,
+            rate_mbps: None,
+            pci_slot: Some(0x12),
+            pci_bus: None,
+        },
+        VmNic {
+            model: Default::default(),
+            bridge: "b".into(),
+            attach: Default::default(),
+            mac: None,
+            vlan: None,
+            rate_mbps: None,
+            pci_slot: Some(1),
+            pci_bus: Some(1),
+        },
+    ];
+    let live = Live {
+        vms: vec![vm],
+        ..Default::default()
+    };
+    assert!(plan(&parse(far).unwrap(), &live, false).in_sync());
+    let moved = far.replace("pci_slot: 1, pci_bus: 1", "pci_slot: 2, pci_bus: 1");
+    assert!(!plan(&parse(&moved).unwrap(), &live, false).in_sync());
 }
 
 #[test]

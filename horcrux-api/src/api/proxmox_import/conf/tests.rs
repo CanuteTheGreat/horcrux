@@ -295,7 +295,7 @@ fn raw_args_and_windows_clock_are_reported() {
 }
 
 #[test]
-fn nic_slots_follow_proxmox_and_bridged_nics_are_not_pinned() {
+fn nic_slots_follow_proxmox_net6_and_up_sit_on_the_pci_1_bridge() {
     let conf = (0..8)
         .map(|n| format!("net{n}: virtio=52:54:00:aa:00:0{n},bridge=vmbr0"))
         .collect::<Vec<_>>()
@@ -313,12 +313,16 @@ fn nic_slots_follow_proxmox_and_bridged_nics_are_not_pinned() {
             Some(0x15),
             Some(0x16),
             Some(0x17),
-            None,
-            None
+            Some(1),
+            Some(2)
         ]
     );
-    // the plan says so for the unpinned ones instead of staying silent
-    assert!(row(&p, "net6").note.contains("PCI slot not kept"));
+    let buses: Vec<_> = vm.hardware.nets.iter().map(|n| n.pci_bus).collect();
+    assert_eq!(
+        buses,
+        vec![None, None, None, None, None, None, Some(1), Some(1)]
+    );
+    assert!(row(&p, "net6").note.contains("PCI slot pci.1:0x01 kept"));
     assert!(vm.hardware.validate().is_ok());
 }
 
@@ -627,4 +631,9 @@ fn showcmd_facts_carry_the_nic_root_bus_slot() {
         "kvm -device virtio-net-pci,mac=52:54:00:10:20:30,netdev=net0,id=nic0",
     ));
     assert!(!none.contains_key("net0-pci-slot"));
+    // net6+: the bridge pci.1 (qemu-server PCI.pm: net6 = pci.1 slot 1)
+    let far = cmdline::facts(&w(
+        "kvm -device 'virtio-net-pci,mac=52:54:00:10:20:30,netdev=net6,bus=pci.1,addr=0x1,id=net6'",
+    ));
+    assert_eq!(far["net0-pci-slot"], "pci.1:0x01");
 }
