@@ -246,9 +246,7 @@ pub fn validate_vnet(v: &VNet, z: &Zone) -> Result<(), String> {
         ("vlan", Some(t)) if (1..=4094).contains(&t) => {}
         ("vlan", _) => return Err("a vlan zone needs a tag between 1 and 4094".into()),
         ("qinq", Some(t)) if (1..=4094).contains(&t) => {}
-        ("qinq", _) => {
-            return Err("a qinq zone needs an inner VLAN tag between 1 and 4094".into())
-        }
+        ("qinq", _) => return Err("a qinq zone needs an inner VLAN tag between 1 and 4094".into()),
         ("vxlan", Some(t)) if (1..=16_777_215).contains(&t) => {}
         ("vxlan", _) => return Err("a vxlan zone needs a VNI between 1 and 16777215".into()),
         _ => {}
