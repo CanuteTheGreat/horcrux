@@ -431,6 +431,104 @@ pub fn exists(ds: &str) -> bool {
         .unwrap_or(false)
 }
 
+/// Bytes the guest changed in `ds` since `ds@snap`, as far as the guest can
+/// see. ZFS's `written@snap` is not enough on its own: importing the pool
+/// (every boot between the snapshot and the adopt) rewrites one metadata
+/// block of every dataset, so it reads 8192 although no guest byte moved.
+/// When `written@snap` is not 0, a temporary snapshot is taken and the
+/// incremental send stream between the two is counted: no OBJECT, WRITE or
+/// FREE record means the guest's data is exactly the snapshot's (0 is
+/// returned); otherwise `written@snap` is. None: no such dataset/snapshot.
+/// Any failure of the stream check keeps the `written` figure (refuse).
+pub fn changed_since(ds: &str, snap: &str) -> Option<u64> {
+    let w = zfs_props(ds, &[&format!("written@{snap}")])
+        .and_then(|m| m.values().next().cloned())
+        .and_then(|x| x.parse::<u64>().ok())?;
+    if w == 0 {
+        return Some(0);
+    }
+    match stream_records_since(ds, snap) {
+        Some(0) => Some(0),
+        _ => Some(w),
+    }
+}
+
+/// Data records (objects, writes, frees) in the incremental send stream
+/// from `ds@snap` to a temporary snapshot of `ds` taken now.
+fn stream_records_since(ds: &str, snap: &str) -> Option<u64> {
+    let tmp = format!(
+        "{snap}-hxverify-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0)
+    );
+    let tmp_full = format!("{ds}@{tmp}");
+    let ok = zfs()
+        .args(["snapshot", &tmp_full])
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false);
+    if !ok {
+        return None;
+    }
+    let n = (|| {
+        let mut send = zfs()
+            .args(["send", "-i", &format!("@{snap}"), &tmp_full])
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .ok()?;
+        let out = std::process::Command::new(
+            std::env::var("HORCRUX_ZSTREAM").unwrap_or_else(|_| "zstream".into()),
+        )
+        .arg("dump")
+        .stdin(send.stdout.take()?)
+        .stderr(std::process::Stdio::null())
+        .output();
+        let sent = send.wait().map(|s| s.success()).unwrap_or(false);
+        let out = out.ok()?;
+        if !sent || !out.status.success() {
+            return None;
+        }
+        stream_data_records(&String::from_utf8_lossy(&out.stdout))
+    })();
+    let _ = zfs().args(["destroy", &tmp_full]).output();
+    n
+}
+
+/// Sum of the data record totals in `zstream dump` output (None: the
+/// summary is missing or unreadable, e.g. a truncated stream).
+pub fn stream_data_records(dump: &str) -> Option<u64> {
+    const DATA: [&str; 7] = [
+        "DRR_OBJECT",
+        "DRR_FREEOBJECTS",
+        "DRR_WRITE",
+        "DRR_WRITE_BYREF",
+        "DRR_WRITE_EMBEDDED",
+        "DRR_FREE",
+        "DRR_SPILL",
+    ];
+    let mut seen = 0;
+    let mut total = 0u64;
+    for l in dump.lines() {
+        let Some(rest) = l.trim().strip_prefix("Total ") else {
+            continue;
+        };
+        let Some((kind, rest)) = rest.split_once(" records = ") else {
+            continue;
+        };
+        if !DATA.contains(&kind) {
+            continue;
+        }
+        let n: u64 = rest.split_whitespace().next()?.parse().ok()?;
+        seen += 1;
+        total += n;
+    }
+    (seen >= 3).then_some(total)
+}
+
 /// Properties set locally on the source that a clone must get again
 /// (clones inherit from their NEW parent): acltype/xattr of a container
 /// subvolume, volblocksize is kept by ZFS itself. Size limits are set from
@@ -571,7 +669,9 @@ pub struct AdoptVol {
     /// The Proxmox size limit (`size=`), set as refquota on file systems.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub size_bytes: Option<u64>,
-    /// Bytes the source changed since the snapshot (must be 0 to adopt).
+    /// Bytes the guest changed since the snapshot (must be 0 to adopt):
+    /// `written@snap`, or 0 when the send stream since the snapshot holds
+    /// no data record (a pool import alone dirties one metadata block).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub written_since: Option<u64>,
     /// The exact command apply runs.
@@ -629,9 +729,7 @@ pub fn volumes(
         let (from, written, command) = match &a.snapshot {
             Some(s) => {
                 let snap = format!("{ds}@{s}");
-                let w = zfs_props(&ds, &[&format!("written@{s}")])
-                    .and_then(|m| m.values().next().cloned())
-                    .and_then(|x| x.parse::<u64>().ok());
+                let w = changed_since(&ds, s);
                 if !exists(&snap) {
                     blockers.push(format!(
                         "{}: snapshot {snap} does not exist: take it once the guest is stopped (zfs snapshot -r {}@{s})",
@@ -789,9 +887,7 @@ pub async fn materialize(
 ) -> Result<String, ApiError> {
     // the source must not have moved on since the plan
     if let (Some(s), Some(snap)) = (&a.snapshot, &v.from_snapshot) {
-        let w = zfs_props(&v.source_dataset, &[&format!("written@{s}")])
-            .and_then(|m| m.values().next().cloned())
-            .and_then(|x| x.parse::<u64>().ok());
+        let w = changed_since(&v.source_dataset, s);
         if matches!(w, Some(n) if n > 0) {
             return Err(ApiError::Conflict(format!(
                 "{}: {} changed after {snap}: stop the guest and take the snapshot again",
@@ -873,6 +969,24 @@ pub struct AdoptRecord {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn stream_records_ignore_import_metadata_and_count_data() {
+        use super::stream_data_records;
+        // `zstream dump` summary of a stream across a pool import only
+        let import_only = "BEGIN record\n\tTotal DRR_BEGIN records = 1 (0 bytes)\n\tTotal DRR_OBJECT records = 0 (0 bytes)\n\tTotal DRR_FREEOBJECTS records = 0 (0 bytes)\n\tTotal DRR_WRITE records = 0 (0 bytes)\n\tTotal DRR_WRITE_BYREF records = 0 (0 bytes)\n\tTotal DRR_WRITE_EMBEDDED records = 0 (0 bytes)\n\tTotal DRR_FREE records = 0 (0 bytes)\n\tTotal DRR_END records = 1 (0 bytes)\n\tTotal DRR_SPILL records = 0 (0 bytes)\n";
+        assert_eq!(stream_data_records(import_only), Some(0));
+        // one 512-byte file append
+        let data = "\tTotal DRR_OBJECT records = 2 (176 bytes)\n\tTotal DRR_FREEOBJECTS records = 1 (0 bytes)\n\tTotal DRR_WRITE records = 1 (512 bytes)\n\tTotal DRR_FREE records = 3 (0 bytes)\n";
+        assert_eq!(stream_data_records(data), Some(7));
+        assert_eq!(stream_data_records("BEGIN record\n"), None);
+        assert_eq!(
+            stream_data_records(
+                "\tTotal DRR_WRITE records = x (0 bytes)\n\tTotal DRR_FREE records = 0 (0 bytes)\n\tTotal DRR_OBJECT records = 0 (0 bytes)\n"
+            ),
+            None
+        );
+    }
+
     use super::*;
 
     fn src() -> AdoptSource {
