@@ -778,9 +778,16 @@ def main():
             err = page.locator("p.error")
             banner = err.first.inner_text() if err.count() else "(no error banner)"
             btn = page.locator("button[type=submit]").first
+            # A form the browser refuses to submit (HTML5 validation) shows no banner and
+            # sends no request: list the fields it rejected and the name the page holds.
+            invalid = page.evaluate(
+                "() => [...document.querySelectorAll('form :invalid')].map(e => "
+                "`${e.id || e.name || e.tagName}=${JSON.stringify(e.value)}: ${e.validationMessage}`)")
+            name_now = page.locator("#vm-name").input_value() if page.locator("#vm-name").count() else "(no #vm-name)"
             raise AssertionError(
                 f"Create VM did not navigate to /vms from {page.url}: banner={banner!r}; "
                 f"submit disabled={btn.is_disabled()}; text={btn.inner_text()!r}; "
+                f"invalid fields={invalid or 'none'}; #vm-name={name_now!r}; "
                 f"POST /api/vms seen: {vm_posts or 'none'}") from None
         dvm = next(v for v in api_get("/api/vms", token()) if v["name"] == DISP_VM)
         vid = dvm["id"]
