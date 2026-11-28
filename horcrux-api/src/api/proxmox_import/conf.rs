@@ -7,7 +7,7 @@
 //! form) or not carried, with the reason.
 use horcrux_common::lxc::{LxcFeatures, LxcIoLimit, LxcMount, LxcNet, LxcOptions};
 use horcrux_common::{
-    proxmox_nic_pci_slot, BootDevice, ContainerConfig, ContainerRuntime, ContainerStatus,
+    proxmox_nic_pci_addr, BootDevice, ContainerConfig, ContainerRuntime, ContainerStatus,
     DiskThrottle, Firmware, MachineType, NicModel, TpmModel, UsbDevice, VideoDevice, VmAdvanced,
     VmArchitecture, VmConfig, VmDisk, VmDisplay, VmHardware, VmHostPci, VmHypervisor, VmNic,
     VmSerialPort, VmSmbios, VmStatus,
@@ -1075,15 +1075,19 @@ pub fn plan_vm(vmid: u32, conf: &PveConf, resolve: Resolver, host: &HostCtx) -> 
             mac: (!mac.is_empty()).then(|| mac.to_ascii_lowercase()),
             vlan: m.get("tag").and_then(|t| t.parse().ok()),
             rate_mbps: m.get("rate").and_then(|r| mb_s_to_mbit(r)),
-            pci_slot: proxmox_nic_pci_slot(*n),
+            pci_slot: proxmox_nic_pci_addr(*n).map(|(_, s)| s),
+            pci_bus: proxmox_nic_pci_addr(*n).and_then(|(b, _)| (b != 0).then_some(b)),
         };
         let mut note = format!("MAC {} kept", nic.mac.clone().unwrap_or_default());
-        match nic.pci_slot {
-            Some(slot) => note.push_str(&format!(
+        match (nic.pci_slot, nic.pci_bus) {
+            (Some(slot), None) => note.push_str(&format!(
                 "; PCI slot 0x{slot:02x} kept (the guest sees the same PCI path, so its interface name and DHCP client-id IAID do not change)"
             )),
-            None => note.push_str(&format!(
-                "; PCI slot not kept (Proxmox puts net{n} behind a PCI bridge): the guest's PCI path, interface name and path-derived DHCP client-id may change"
+            (Some(slot), Some(b)) => note.push_str(&format!(
+                "; PCI slot pci.{b}:0x{slot:02x} kept (Proxmox puts net{n} on the PCI bridge pci.{b}; Horcrux adds the same bridge, so the guest's PCI path, interface name and DHCP client-id IAID do not change)"
+            )),
+            (None, _) => note.push_str(&format!(
+                "; PCI slot not kept (net{n} is beyond Proxmox's 32 card positions): the guest's PCI path may change"
             )),
         }
         if bridge != src_bridge {

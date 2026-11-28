@@ -3057,6 +3057,7 @@ async fn vm_hardware_iso_library_and_bridges_read_into_ui_types() {
             rate_mbps: None,
             macvtap_multicast: Default::default(),
             pci_slot: None,
+            pci_bus: None,
         });
     }
     let upd = api::VmConfigUpdate {
