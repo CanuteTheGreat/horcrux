@@ -138,7 +138,7 @@ pub fn load_record(disk: &Path) -> Option<HandoffRecord> {
 }
 
 pub fn record_file(disk: &Path) -> PathBuf {
-    disk.with_extension("handoff.json")
+    super::sidecar::anchor(disk).with_extension("handoff.json")
 }
 
 /// Sysfs/procfs/devfs roots (fixtures in tests).

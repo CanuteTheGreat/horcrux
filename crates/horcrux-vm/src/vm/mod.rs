@@ -29,6 +29,7 @@ pub mod replication;
 pub mod rxfilter;
 pub mod savestate;
 pub mod scope;
+pub mod sidecar;
 pub mod snapshot;
 pub mod snapshot_quota;
 pub mod snapshot_scheduler;
