@@ -579,6 +579,14 @@ fn speed_label(mbps: u32) -> String {
     }
 }
 
+fn split_list(s: &str) -> Vec<String> {
+    s.split([',', ' '])
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .map(String::from)
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -600,12 +608,4 @@ mod tests {
         i.state = "lowerlayerdown".into();
         assert_eq!(iface_state(&i), "no link");
     }
-}
-
-fn split_list(s: &str) -> Vec<String> {
-    s.split([',', ' '])
-        .map(str::trim)
-        .filter(|p| !p.is_empty())
-        .map(String::from)
-        .collect()
 }
