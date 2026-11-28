@@ -571,9 +571,9 @@ pub fn plan_vm(vmid: u32, conf: &PveConf, resolve: Resolver, host: &HostCtx) -> 
                 let pre = vol.opts.get("pre-enrolled-keys").is_some_and(|x| on(x));
                 hw.secure_boot = pre;
                 let note = if vol.opts.get("efitype").map(String::as_str) == Some("2m") {
-                    "a 2 MB (old layout) variable store: Horcrux's OVMF uses the 4 MB layout, so a fresh store is created unless the layouts match (boot entries are re-discovered)"
+                    "a 2 MB (old layout) variable store: it is carried as it is and run with the host's 2 MB OVMF build (a fresh store is created only when this host has no 2 MB build); boot entries and Secure Boot keys stay"
                 } else {
-                    "the UEFI variable store (boot entries, Secure Boot keys) is copied into the VM's own store"
+                    "the UEFI variable store (boot entries, Secure Boot keys) is copied into the VM's own store and run with the matching 4 MB OVMF build"
                 };
                 p.row(k, v, Carry::Carried, if pre { "UEFI variables + secure_boot" } else { "UEFI variables" }, note);
                 p.volumes.push(PlanVol {

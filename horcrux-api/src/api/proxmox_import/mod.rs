@@ -1056,11 +1056,11 @@ async fn carry_sidecars(
             .clone()
             .ok_or_else(|| ApiError::BadRequest(format!("efidisk0: volume {label} not found")))?;
         let head = read_small(src, &r, 8 << 20).await?;
-        let tpl_len = crate::vm::firmware::find_ovmf_for(secure)
-            .and_then(|o| std::fs::metadata(o.vars_template).ok())
-            .map(|m| m.len());
-        match (ovmf_vars_len(&head), tpl_len) {
-            (Some(n), Some(t)) if n == t && head.len() as u64 >= n => {
+        // The store's own layout (2M or 4M) decides which OVMF build runs it:
+        // carried when this host has a firmware pair with that layout.
+        let have = |n: u64| crate::vm::firmware::find_ovmf_for_size(secure, n).is_some();
+        match ovmf_vars_len(&head) {
+            Some(n) if head.len() as u64 >= n && have(n) => {
                 let raw = crate::vm::sidecar::anchor(disk0).with_extension("efivars.import.raw");
                 undo.files.push(raw.clone());
                 std::fs::write(&raw, &head[..n as usize])?;
@@ -1072,10 +1072,10 @@ async fn carry_sidecars(
                 .await?;
                 let _ = std::fs::remove_file(&raw);
             }
-            (n, t) => warnings.push(format!(
-                "the UEFI variable store ({} bytes) does not match this host's OVMF layout ({} bytes): a fresh store is used; the firmware finds the boot disk itself (custom boot entries and enrolled keys must be added again)",
+            n => warnings.push(format!(
+                "the UEFI variable store ({} bytes) has a layout this host's OVMF builds do not provide (installed: {}): a fresh store is used; the firmware finds the boot disk itself (custom boot entries and enrolled keys must be added again). Install an OVMF build with that layout to carry the store",
                 n.map(|x| x.to_string()).unwrap_or_else(|| "unreadable".into()),
-                t.map(|x| x.to_string()).unwrap_or_else(|| "?".into())
+                if secure { "Secure Boot builds" } else { "standard builds" }
             )),
         }
     }
