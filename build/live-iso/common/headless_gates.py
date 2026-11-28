@@ -136,7 +136,7 @@ def admin_tools_gate(sh, step):
 # neovim when the owner chose it), and the tools that open an editor really start it: crontab -e and `git commit` as the administrator, visudo and
 # sudoedit as root. Each probe runs under a pty (an editor needs a terminal), looks for the editor process, then kills the whole group.
 EDITOR_PROBE = r'''
-import glob, os, pty, pwd, signal, subprocess, sys, time
+import glob, os, pty, pwd, shlex, shutil, signal, subprocess, sys, time
 USER = "@USER@"
 EDITORS = {"vim", "vi", "nvim", "nano", "emacs", "ed", "pico", "joe", "mcedit", "micro", "view"}
 def comms():
@@ -147,16 +147,24 @@ def comms():
         except OSError:
             pass
     return r
+def as_user(user, argv):
+    """run argv as `user`: setpriv when the image has it, else su (some images ship no setpriv)"""
+    pw = pwd.getpwnam(user)
+    if shutil.which("setpriv"):
+        return ["setpriv", "--reuid=%d" % pw.pw_uid, "--regid=%d" % pw.pw_gid, "--init-groups"] + argv
+    return ["su", "-s", "/bin/sh", user, "-c", " ".join(shlex.quote(a) for a in argv)]
 def login(user, what):
     cmd = "echo $" + what
     if user == "root":
         argv = ["env", "-i", "HOME=/root", "TERM=xterm", "sh", "-lc", cmd]
     else:
-        pw = pwd.getpwnam(user)
-        argv = ["setpriv", "--reuid=%d" % pw.pw_uid, "--regid=%d" % pw.pw_gid, "--init-groups", "env", "-i", "HOME=" + pw.pw_dir, "TERM=xterm", "sh", "-lc", cmd]
+        argv = as_user(user, ["env", "-i", "HOME=" + pwd.getpwnam(user).pw_dir, "TERM=xterm", "sh", "-lc", cmd])
     return subprocess.run(argv, capture_output=True, text=True, timeout=30).stdout.strip()
 for u in ("root", USER):
-    print("EDITOR-LOGIN", u, "EDITOR=" + login(u, "EDITOR"), "VISUAL=" + login(u, "VISUAL"))
+    try:
+        print("EDITOR-LOGIN", u, "EDITOR=" + login(u, "EDITOR"), "VISUAL=" + login(u, "VISUAL"))
+    except Exception as e:    # report why instead of dying silently (the verdict then shows the cause)
+        print("EDITOR-ERROR login", u, type(e).__name__, str(e)[:120].replace("\n", " "))
 def probe(label, user, shcmd):
     before = set(comms())
     pid, fd = pty.fork()
@@ -164,8 +172,7 @@ def probe(label, user, shcmd):
         if user == "root":
             argv = ["env", "-i", "HOME=/root", "TERM=xterm", "SHELL=/bin/sh", "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", "sh", "-lc", shcmd]
         else:
-            pw = pwd.getpwnam(user)
-            argv = ["setpriv", "--reuid=%d" % pw.pw_uid, "--regid=%d" % pw.pw_gid, "--init-groups", "env", "-i", "HOME=" + pw.pw_dir, "TERM=xterm", "SHELL=/bin/sh", "PATH=/usr/local/bin:/usr/bin:/bin", "sh", "-lc", shcmd]
+            argv = as_user(user, ["env", "-i", "HOME=" + pwd.getpwnam(user).pw_dir, "TERM=xterm", "SHELL=/bin/sh", "PATH=/usr/local/bin:/usr/bin:/bin", "sh", "-lc", shcmd])
         os.execvp(argv[0], argv)
     found = ""
     end = time.time() + 12
@@ -194,7 +201,7 @@ def probe(label, user, shcmd):
     print("EDITOR-PROBE", label, "->", found or "none")
 os.makedirs("/tmp/hx-editor-probe", exist_ok=True)
 os.system("rm -rf /tmp/hx-editor-probe/git /tmp/hx-editor-probe/f; mkdir -p /tmp/hx-editor-probe/git; chown -R %s /tmp/hx-editor-probe; chmod 777 /tmp/hx-editor-probe; touch /tmp/hx-editor-probe/f" % USER)
-os.system("cd /tmp/hx-editor-probe/git && setpriv --reuid=$(id -u %s) --regid=$(id -g %s) --init-groups git init -q . 2>/dev/null" % (USER, USER))
+subprocess.run(as_user(USER, ["git", "init", "-q", "/tmp/hx-editor-probe/git"]), capture_output=True)
 probe("crontab-e", USER, "crontab -e")
 probe("git-commit", USER, "cd /tmp/hx-editor-probe/git && git -c user.name=x -c user.email=x@example.invalid commit -q --allow-empty")
 probe("visudo", "root", "visudo -f /tmp/hx-editor-probe/sudoers")
@@ -213,7 +220,8 @@ def editor_verdict(o, want=("vim", "nvim")):
     login_ok = len(logins) >= 2 and all(os.path.basename(e) in want and os.path.basename(v) in want for _, e, v in logins)
     probe_ok = len(probes) >= 4 and all(c in want for _, c in probes)
     ok = "EDITOR-DONE" in o and login_ok and probe_ok and "nano" not in names
-    info = "logins " + " ".join(f"{u}:{e}/{v}" for u, e, v in logins) + " | probes " + " ".join(f"{l}={c}" for l, c in probes)
+    errs = re.findall(r"(?m)^EDITOR-ERROR (.*)$", o)
+    info = "logins " + " ".join(f"{u}:{e}/{v}" for u, e, v in logins) + " | probes " + " ".join(f"{l}={c}" for l, c in probes) + (" | errors " + "; ".join(errs) if errs else "") + ("" if "EDITOR-DONE" in o else " | tail " + o.strip()[-120:].replace("\n", " "))
     return ok, info[:400]
 
 
@@ -231,7 +239,10 @@ def editor_gate(sh, step, user, want=("vim", "nvim"), choice=None):
             return False
         name = "default-editor-set-%s-login-shell-crontab-git-visudo-sudoedit" % choice
     try:
-        rc, o = sh(b64("python3", EDITOR_PROBE.replace("@USER@", user)))
+        # the probe runs from a FILE with stdin closed: fed through `python3` on a pipe, the login shells and tools it starts inherited that
+        # pipe and swallowed the rest of the script (the gate printed one login line and no probes)
+        enc = base64.b64encode(EDITOR_PROBE.replace("@USER@", user).encode()).decode()
+        rc, o = sh(f"echo {enc} | base64 -d > /tmp/hx-editor-probe.py; python3 /tmp/hx-editor-probe.py </dev/null 2>&1; rm -f /tmp/hx-editor-probe.py")
         ok, info = editor_verdict(o, want)
     finally:
         if choice and choice != "vim":
