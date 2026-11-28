@@ -19,6 +19,7 @@ class BootSyncSpace(unittest.TestCase):
         self.assertLess(s.index("if sync_tree /boot"), s.index("grub.cfg.new"))
 
     @unittest.skipUnless(PKG.exists(), "no horcrux-be package copy in this repo (Patronus vendors common/ only)")
+    @unittest.skipUnless(PKG.exists(), "the sys-apps/horcrux-be copy exists only in the Horcrux repository (common/ is vendored into Patronus)")
     def test_package_copy_identical(self):
         self.assertEqual(SCRIPT.read_text(), PKG.read_text())
 
