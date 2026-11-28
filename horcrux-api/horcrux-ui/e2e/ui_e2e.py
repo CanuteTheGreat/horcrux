@@ -64,9 +64,14 @@ def totp_code(secret_b32, t=None):
     h = hmac.new(key, struct.pack(">Q", counter), hashlib.sha1).digest()
     o = h[19] & 15
     return "%06d" % ((struct.unpack(">I", h[o:o + 4])[0] & 0x7FFFFFFF) % 1000000)
-CT = "e2e-ui-ct"
-STACK = "e2e-ui-stack"
-EV_CT = "e2e-ui-events"
+# These names live in the runner's SHARED docker daemon: several UI E2E jobs (main + feature
+# branches) run on one host at once, so fixed names collided ("Conflict. The container name
+# /e2e-ui-ct is already in use", main run 32010) and cleanup() removed the other job's
+# containers. Suffix them per run/attempt/task (a local run falls back to the pid).
+_RUN = "-".join(filter(None, (os.environ.get("GITHUB_RUN_ID"), os.environ.get("GITHUB_RUN_ATTEMPT")))) or str(os.getpid())
+CT = f"e2e-ui-ct-{_RUN}"
+STACK = f"e2e-ui-stack-{_RUN}"
+EV_CT = f"e2e-ui-events-{_RUN}"
 SDN_NET = "e2esdn0"
 REP_VM = "e2e-rep-vm"
 REP_CLONE = "e2e-rep-linked"
