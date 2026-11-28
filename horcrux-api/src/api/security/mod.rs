@@ -20,9 +20,9 @@
 //! Reads need Sys.Audit, changes Sys.Modify (privileges.rs area `security`).
 pub mod hardening;
 pub mod host_cve;
-pub mod runtime;
 pub mod ids;
 pub mod ids_api;
+pub mod runtime;
 pub mod vmscan;
 pub mod vulnscan;
 

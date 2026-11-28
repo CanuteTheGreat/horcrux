@@ -8034,7 +8034,10 @@ pub async fn delete_boot_environment(path: &str) -> Result<(), ApiError> {
 // ============================================================================
 
 pub use horcrux_common::security::{
-    EventSource, HardeningApplyRequest, HardeningApplyResult, HardeningReport, HardeningRuleResult, IdsStatus, RuleStatus, RuntimeEvent, RuntimeSettings, RuntimeStatus, ScanRequest, ScanResult, ScanStatus, ScanSummary, ScanTarget, ScanTargetKind, SecurityEvent, SecurityOverview, SecuritySettings, Severity, SeverityCounts, AUDIT_KINDS,
+    EventSource, HardeningApplyRequest, HardeningApplyResult, HardeningReport, HardeningRuleResult,
+    IdsStatus, RuleStatus, RuntimeEvent, RuntimeSettings, RuntimeStatus, ScanRequest, ScanResult,
+    ScanStatus, ScanSummary, ScanTarget, ScanTargetKind, SecurityEvent, SecurityOverview,
+    SecuritySettings, Severity, SeverityCounts, AUDIT_KINDS,
 };
 pub use horcrux_common::security::{HostAdvisory, HostAffectedPackage, HostCveReport};
 
