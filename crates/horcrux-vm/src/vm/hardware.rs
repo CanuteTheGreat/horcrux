@@ -737,6 +737,7 @@ mod tests {
             vlan: None,
             rate_mbps: None,
             pci_slot: None,
+            pci_bus: None,
         }
     }
 
