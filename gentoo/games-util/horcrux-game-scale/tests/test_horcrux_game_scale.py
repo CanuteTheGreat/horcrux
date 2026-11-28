@@ -362,6 +362,14 @@ class LaunchOptions(unittest.TestCase):
         self.assertEqual(slo.edit(dict(self.cfg, exclude_appids=[550, 9000]), "apply", out=lambda m: None), 1)
         self.assertEqual(self.opts()["550"], "-novid")
 
+    def test_steamworks_redistributables_are_not_a_game(self):
+        sa = os.path.join(self.root, "steamapps")
+        os.makedirs(os.path.join(sa, "common", "Steamworks Shared"))
+        open(os.path.join(sa, "appmanifest_228980.acf"), "w").write(acf("228980", "Steamworks Common Redistributables", "Steamworks Shared"))
+        self.assertNotIn("228980", slo.installed_games(self.root))
+        slo.edit(self.cfg, "apply", out=lambda m: None)
+        self.assertNotIn("horcrux-game-scale", self.opts().get("228980") or "")
+
     def test_steam_style_expansion_runs_the_wrapper_outermost(self):
         """Steam replaces %command% with the compat chain and applies leading VAR=value words as environment."""
         slo.edit(self.cfg, "apply", out=lambda m: None)
