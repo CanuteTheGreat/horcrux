@@ -63,6 +63,82 @@ pub struct StoragePool {
     pub lvm: Option<lvm::LvmPoolOptions>,
 }
 
+/// Editable fields of a pool (`PUT /api/storage/pools/:id`); absent = keep.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PoolUpdate {
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub enabled: Option<bool>,
+}
+
+/// What a pool's space really comes from, so pools that share it are counted
+/// once in totals: `zfs:<zpool>` for ZFS (datasets of one zpool share its
+/// free space), else `<fstype>:<mount source>` of the filesystem holding the
+/// pool's path (two directory pools on one disk). `None` when unknown
+/// (block pools, a path that is not mounted here).
+pub fn pool_backing(pool: &StoragePool) -> Option<String> {
+    match pool.storage_type {
+        StorageType::Zfs => {
+            let ds = pool.path.trim_start_matches("/dev/zvol/");
+            ds.split('/')
+                .next()
+                .filter(|p| !p.is_empty())
+                .map(|p| format!("zfs:{p}"))
+        }
+        StorageType::Directory
+        | StorageType::Nfs
+        | StorageType::Cifs
+        | StorageType::CephFs
+        | StorageType::GlusterFs
+        | StorageType::BtrFs => {
+            let mountinfo = std::fs::read_to_string("/proc/self/mountinfo").ok()?;
+            backing_from_mountinfo(&mountinfo, &pool.path)
+        }
+        _ => None,
+    }
+}
+
+/// [`pool_backing`] for a filesystem path, from `/proc/self/mountinfo` text:
+/// the mount with the longest mount point that contains `path`.
+pub fn backing_from_mountinfo(mountinfo: &str, path: &str) -> Option<String> {
+    let path = path.trim_end_matches('/');
+    let path = if path.is_empty() { "/" } else { path };
+    let mut best: Option<(usize, String)> = None;
+    for line in mountinfo.lines() {
+        // id parent maj:min root mount-point opts [optional...] - fstype source superopts
+        let (left, right) = match line.split_once(" - ") {
+            Some(x) => x,
+            None => continue,
+        };
+        let mnt = match left.split(' ').nth(4) {
+            Some(m) => m.replace("\\040", " "),
+            None => continue,
+        };
+        let inside = mnt == "/"
+            || path == mnt
+            || path
+                .strip_prefix(mnt.as_str())
+                .is_some_and(|rest| rest.starts_with('/'));
+        if !inside || best.as_ref().is_some_and(|(l, _)| *l >= mnt.len()) {
+            continue;
+        }
+        let mut r = right.split(' ');
+        let (fstype, source) = match (r.next(), r.next()) {
+            (Some(f), Some(s)) => (f, s),
+            _ => continue,
+        };
+        let key = if fstype == "zfs" {
+            format!("zfs:{}", source.split('/').next().unwrap_or(source))
+        } else {
+            format!("{fstype}:{source}")
+        };
+        best = Some((mnt.len(), key));
+    }
+    best.map(|(_, k)| k)
+}
+
 /// (total, available) GB of the filesystem holding `path`, via statvfs(2).
 pub fn fs_capacity_gb(path: &str) -> Option<(u64, u64)> {
     let st = nix::sys::statvfs::statvfs(path).ok()?;
@@ -679,6 +755,37 @@ impl StorageManager {
         let pool_clone = pool.clone();
         pools.insert(pool.id.clone(), pool);
         Ok(pool_clone)
+    }
+
+    /// Edit a pool's display name and enabled flag (Proxmox Storage > Edit).
+    /// The location (path, export, target) is what the pool IS, so it is not
+    /// editable: remove and re-add the pool to point it somewhere else.
+    pub async fn update_pool(&self, id: &str, update: PoolUpdate) -> Result<StoragePool> {
+        let mut pools = self.pools.write().await;
+        let current = pools.get(id).cloned().ok_or_else(|| {
+            horcrux_common::Error::NotFound(format!("Storage pool {} not found", id))
+        })?;
+        let mut pool = current;
+        if let Some(name) = update.name {
+            let name = name.trim().to_string();
+            if name.is_empty() || name.len() > 64 {
+                return Err(horcrux_common::Error::InvalidConfig(
+                    "pool name must be 1-64 characters".into(),
+                ));
+            }
+            if pools.values().any(|p| p.id != id && p.name == name) {
+                return Err(horcrux_common::Error::InvalidConfig(format!(
+                    "a storage pool named {name} already exists"
+                )));
+            }
+            pool.name = name;
+        }
+        if let Some(enabled) = update.enabled {
+            pool.enabled = enabled;
+        }
+        config_store::put_opt(&self.store, kinds::STORAGE_POOL, &pool.id, &pool).await?;
+        pools.insert(pool.id.clone(), pool.clone());
+        Ok(pool)
     }
 
     /// Remove a storage pool
@@ -1371,6 +1478,30 @@ impl StorageManager {
 mod tests {
     use super::*;
 
+    #[test]
+    fn pools_sharing_a_filesystem_get_the_same_backing() {
+        let mi = "\
+31 1 0:29 / / rw,relatime - zfs rpool/ROOT/horcrux rw,xattr
+40 31 0:41 / /var/lib/vms rw,relatime - zfs rpool/vms rw,xattr
+41 40 0:42 / /var/lib/vms/big rw,relatime - zfs rpool/vms/big rw,xattr
+50 31 8:17 / /mnt/usb\\040disk rw,relatime - ext4 /dev/sdb1 rw
+";
+        let zfs = Some("zfs:rpool".to_string());
+        assert_eq!(
+            backing_from_mountinfo(mi, "/var/lib/horcrux/storage/local"),
+            zfs
+        );
+        assert_eq!(backing_from_mountinfo(mi, "/var/lib/vms"), zfs);
+        assert_eq!(backing_from_mountinfo(mi, "/var/lib/vms/big/"), zfs);
+        // /var/lib/vmsX is not inside /var/lib/vms
+        assert_eq!(backing_from_mountinfo(mi, "/var/lib/vmsX"), zfs);
+        assert_eq!(
+            backing_from_mountinfo(mi, "/mnt/usb disk/pool"),
+            Some("ext4:/dev/sdb1".to_string())
+        );
+        assert_eq!(backing_from_mountinfo("", "/x"), None);
+    }
+
     fn scratch(name: &str) -> std::path::PathBuf {
         let d = std::env::temp_dir().join(format!("hx-storage-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
@@ -1657,6 +1788,58 @@ mod tests {
         assert!(m.list_pools().await.is_empty());
         assert!(m.get_pool("dirpool").await.is_err());
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[tokio::test]
+    async fn update_pool_edits_name_and_enabled_only() {
+        let m = pinned();
+        m.pools
+            .write()
+            .await
+            .insert("a".into(), pool("a", StorageType::Directory, "/tmp/a"));
+        m.pools
+            .write()
+            .await
+            .insert("b".into(), pool("b", StorageType::Directory, "/tmp/b"));
+        let p = m
+            .update_pool(
+                "a",
+                PoolUpdate {
+                    name: Some(" fast ".into()),
+                    enabled: Some(false),
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(p.name, "fast");
+        assert!(!p.enabled);
+        assert_eq!(p.path, "/tmp/a");
+        assert!(!m.get_pool("a").await.unwrap().enabled);
+        // Name clash with another pool, empty name, unknown pool.
+        let b_name = m.get_pool("b").await.unwrap().name;
+        assert!(m
+            .update_pool(
+                "a",
+                PoolUpdate {
+                    name: Some(b_name),
+                    enabled: None
+                }
+            )
+            .await
+            .is_err());
+        assert!(m
+            .update_pool(
+                "a",
+                PoolUpdate {
+                    name: Some("  ".into()),
+                    enabled: None
+                }
+            )
+            .await
+            .is_err());
+        assert!(m.update_pool("zz", PoolUpdate::default()).await.is_err());
+        // Unknown fields (e.g. path) are refused, not silently ignored.
+        assert!(serde_json::from_str::<PoolUpdate>(r#"{"path":"/x"}"#).is_err());
     }
 
     #[tokio::test]

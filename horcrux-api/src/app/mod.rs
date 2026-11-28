@@ -137,21 +137,32 @@ pub async fn run() -> anyhow::Result<()> {
     // just production limits applied to a test fixture they weren't sized
     // for). CI sets this much higher; production is unaffected since the
     // var is unset there.
-    let rate_limit_max_requests: u32 = std::env::var("RATE_LIMIT_MAX_REQUESTS")
+    // Authenticated callers get a per-user budget (applied after the auth
+    // middleware, inside the protected routes); anonymous requests share a
+    // per-IP one. Both are `[server]` config keys; RATE_LIMIT_MAX_REQUESTS
+    // overrides both (CI's parallel suite shares one admin user).
+    let env_rate_limit: Option<u32> = std::env::var("RATE_LIMIT_MAX_REQUESTS")
         .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(100);
+        .and_then(|v| v.parse().ok());
     let rate_limit_config = middleware::rate_limit::RateLimitConfig {
-        max_requests: rate_limit_max_requests,
+        max_requests: env_rate_limit.unwrap_or(horcrux_config.server.api_rate_limit_per_user),
         window: std::time::Duration::from_secs(60),
         per_user: true,
     };
     let rate_limiter = middleware::rate_limit::create_limiter(rate_limit_config.clone());
     middleware::rate_limit::start_cleanup_task(rate_limiter.clone());
+    let anon_rate_limit_config = middleware::rate_limit::RateLimitConfig {
+        max_requests: env_rate_limit.unwrap_or(horcrux_config.server.api_rate_limit_anonymous),
+        window: std::time::Duration::from_secs(60),
+        per_user: false,
+    };
+    let anon_rate_limiter = middleware::rate_limit::create_limiter(anon_rate_limit_config.clone());
+    middleware::rate_limit::start_cleanup_task(anon_rate_limiter.clone());
     info!(
-        "Rate limiter initialized: {} requests per {} seconds",
+        "Rate limiter initialized: {} requests/{}s per user, {} per anonymous client",
         rate_limit_config.max_requests,
-        rate_limit_config.window.as_secs()
+        rate_limit_config.window.as_secs(),
+        anon_rate_limit_config.max_requests
     );
 
     // Initialize strict rate limiter for auth endpoints
@@ -637,6 +648,19 @@ pub async fn run() -> anyhow::Result<()> {
             state.clone(),
             middleware::rbac::rbac_middleware::<AppState>,
         ))
+        // Per-user rate limit: runs after authentication, so it is keyed by
+        // the caller, not by the client IP.
+        .layer({
+            let rate_limiter = rate_limiter.clone();
+            axum_middleware::from_fn(move |conn_info, req, next| {
+                middleware::rate_limit::rate_limit_middleware(
+                    rate_limiter.clone(),
+                    conn_info,
+                    req,
+                    next,
+                )
+            })
+        })
         // Tell the access log who the authenticated caller is.
         .layer(axum_middleware::from_fn(api::access_log::identify))
         .layer(axum_middleware::from_fn_with_state(
@@ -685,9 +709,11 @@ pub async fn run() -> anyhow::Result<()> {
         .layer(axum_middleware::from_fn(move |req, next| {
             middleware::cors::cors_middleware(cors_config.clone(), req, next)
         }))
+        // Anonymous requests: per-IP limit (credentialed ones are limited
+        // per user inside the protected routes).
         .layer(axum_middleware::from_fn(move |conn_info, req, next| {
-            middleware::rate_limit::rate_limit_middleware(
-                rate_limiter.clone(),
+            middleware::rate_limit::anonymous_rate_limit_middleware(
+                anon_rate_limiter.clone(),
                 conn_info,
                 req,
                 next,
@@ -1060,6 +1086,7 @@ fn storage_routes() -> Router<Arc<AppState>> {
         .route("/api/storage/pools/:id", get(get_storage_pool))
         .route("/api/storage/pools", post(add_storage_pool))
         .route("/api/storage/pools/:id", delete(remove_storage_pool))
+        .route("/api/storage/pools/:id", put(update_storage_pool))
         // GPU passthrough endpoints
         .route("/api/gpu/devices", get(list_gpu_devices))
         .route("/api/gpu/devices/scan", post(scan_gpu_devices))
@@ -2247,6 +2274,28 @@ async fn restore_vm_snapshot(
     let snapshot_manager = state.snapshot_manager.read().await;
     snapshot_of_vm(&snapshot_manager, &vm_id, &snapshot_id)?;
 
+    // A snapshot with saved RAM of a STOPPED VM: like Proxmox, the rollback
+    // brings the VM back exactly where the snapshot was taken (running).
+    // `loadvm` needs a running QEMU, so the VM is started on its disks
+    // first, then the RAM state is loaded. Without restore_memory (or for
+    // a disk-only snapshot) a stopped VM gets its disks rolled back only.
+    let with_ram = snapshot_manager
+        .get_snapshot(&snapshot_id)
+        .is_some_and(|s| s.vm_state == vm::snapshot::VmSnapshotState::Running);
+    if req.restore_memory.unwrap_or(false)
+        && with_ram
+        && !vm::qemu::QemuManager::process_running(&vm_id)
+    {
+        drop(snapshot_manager);
+        state.vm_manager.start_vm(&vm_id).await?;
+        let snapshot_manager = state.snapshot_manager.read().await;
+        snapshot_manager
+            .restore_snapshot(&snapshot_id, true)
+            .await
+            .map_err(ApiError::from)?;
+        return Ok(StatusCode::OK);
+    }
+
     snapshot_manager
         .restore_snapshot(&snapshot_id, req.restore_memory.unwrap_or(false))
         .await
@@ -2354,6 +2403,41 @@ struct CloneVmRequest {
     description: Option<String>,
     #[serde(default)]
     network_config: Option<vm::clone::NetworkConfig>,
+    /// Storage pool (id) the clone's file disks go to (Proxmox "Target
+    /// Storage"); default the node's VM storage directory. Directory-type
+    /// pools only.
+    #[serde(default)]
+    storage: Option<String>,
+    /// Snapshot (id or name) to clone from instead of the current state
+    /// (Proxmox Clone > Snapshot): a full clone of the disks and hardware
+    /// as they were at that snapshot. qcow2 disks only.
+    #[serde(default)]
+    snapshot: Option<String>,
+}
+
+/// The directory of a pool a clone's / restore's qcow2 disks can go to.
+async fn file_pool_dir(state: &AppState, id: &str) -> Result<(String, String), ApiError> {
+    let pool =
+        state.storage_manager.get_pool(id).await.map_err(|_| {
+            ApiError::ValidationError(format!("storage pool '{id}' does not exist"))
+        })?;
+    use storage::StorageType as T;
+    if !matches!(
+        pool.storage_type,
+        T::Directory | T::Nfs | T::Cifs | T::CephFs | T::GlusterFs | T::BtrFs
+    ) {
+        return Err(ApiError::ValidationError(format!(
+            "storage pool '{}' holds block volumes; clone into a directory-type pool",
+            pool.name
+        )));
+    }
+    if !pool.enabled {
+        return Err(ApiError::ValidationError(format!(
+            "storage pool '{}' is disabled",
+            pool.name
+        )));
+    }
+    Ok((pool.id, pool.path))
 }
 
 fn default_clone_mode() -> String {
@@ -2409,8 +2493,43 @@ async fn clone_vm(
         None => next_vm_id(&state).await,
     };
 
+    // Clone > Snapshot: the configuration and per-disk qcow2 snapshot names
+    // saved with that snapshot (looked up by id, then by name).
+    let from_snapshot = match req.snapshot.as_deref().map(str::trim) {
+        Some(sid) if !sid.is_empty() => {
+            if matches!(clone_mode, vm::clone::CloneMode::Linked) {
+                return Err(ApiError::BadRequest(
+                    "A clone from a snapshot is always a full clone".to_string(),
+                ));
+            }
+            let mgr = state.snapshot_manager.read().await;
+            let snap = mgr
+                .get_snapshot(sid)
+                .filter(|s| s.vm_id == vm_id)
+                .cloned()
+                .or_else(|| {
+                    mgr.list_snapshots(&vm_id)
+                        .into_iter()
+                        .find(|s| s.name == sid)
+                })
+                .ok_or_else(|| ApiError::NotFound(format!("VM {vm_id} has no snapshot {sid}")))?;
+            let disks: std::collections::HashMap<String, String> = snap
+                .disk_snapshots
+                .iter()
+                .filter(|d| d.storage_type == vm::snapshot::StorageType::Qcow2)
+                .map(|d| (d.snapshot_path.clone(), d.snapshot_name.clone()))
+                .collect();
+            Some((snap.config_backup.clone(), disks))
+        }
+        _ => None,
+    };
+
     // Recorded as a clone job, so it shows on the Clones page and in
     // `horcrux clone list/status`.
+    let target_pool = match req.storage.as_deref().map(str::trim) {
+        Some(id) if !id.is_empty() => Some(file_pool_dir(&state, id).await?),
+        _ => None,
+    };
     let jobs = &state.clone_job_manager;
     let job_id = jobs
         .create_job(vm_id.clone(), new_id.clone(), name.clone())
@@ -2431,20 +2550,36 @@ async fn clone_vm(
     };
 
     let result: Result<VmConfig, ApiError> = async {
-        let cloned_vm = state
-            .clone_manager
-            .clone_vm(&source_vm, clone_options)
-            .await
-            .map_err(|e| match e {
-                horcrux_common::Error::Conflict(_)
-                | horcrux_common::Error::Validation(_)
-                | horcrux_common::Error::AlreadyExists(_)
-                | horcrux_common::Error::NodeLacks { .. } => ApiError::from(e),
-                e => ApiError::Internal(format!("Failed to clone VM: {}", e)),
-            })?;
+        let pool_cloner = target_pool
+            .as_ref()
+            .map(|(_, dir)| vm::clone::VmCloneManager::new(dir.clone()));
+        let cloner = pool_cloner.as_ref().unwrap_or(state.clone_manager.as_ref());
+        let cloned = match &from_snapshot {
+            Some((snap_vm, disks)) => {
+                cloner
+                    .clone_vm_from_snapshot(snap_vm, disks, clone_options)
+                    .await
+            }
+            None => cloner.clone_vm(&source_vm, clone_options).await,
+        };
+        let cloned_vm = cloned.map_err(|e| match e {
+            horcrux_common::Error::Conflict(_)
+            | horcrux_common::Error::Validation(_)
+            | horcrux_common::Error::AlreadyExists(_)
+            | horcrux_common::Error::NodeLacks { .. } => ApiError::from(e),
+            e => ApiError::Internal(format!("Failed to clone VM: {}", e)),
+        })?;
         let _ = jobs
             .update_progress(&job_id, vm::clone_progress::CloneStage::Finalizing, 90)
             .await;
+        let mut cloned_vm = cloned_vm;
+        if let Some((pool_id, dir)) = &target_pool {
+            for d in cloned_vm.disks.iter_mut() {
+                if std::path::Path::new(&d.path).starts_with(dir) {
+                    d.storage = Some(pool_id.clone());
+                }
+            }
+        }
         state.database.create_vm(&cloned_vm).await.map_err(|e| {
             ApiError::Internal(format!("Failed to save cloned VM to database: {}", e))
         })?;
@@ -3442,6 +3577,18 @@ async fn create_template(
     Json(payload): Json<CreateTemplateRequest>,
 ) -> Result<(StatusCode, Json<Template>), ApiError> {
     let vm = state.vm_manager.get_vm(&payload.vm_id).await?;
+    // The template is a copy of the VM's disk: copied while the guest writes
+    // to it, the image is torn (inconsistent filesystem, half-written
+    // blocks). Like Proxmox, only a stopped VM becomes a template.
+    if matches!(
+        vm.status,
+        horcrux_common::VmStatus::Running | horcrux_common::VmStatus::Paused
+    ) {
+        return Err(ApiError::Conflict(format!(
+            "VM {} is {}: shut it down first, a template is made from a stopped VM's disk",
+            vm.name, vm.status
+        )));
+    }
     let vm_disks: Vec<String> = vm.disks.iter().map(|d| d.path.clone()).collect();
     let disk_path = match payload.disk_path {
         Some(p) if vm_disks.contains(&p) => p,
@@ -5363,9 +5510,22 @@ async fn list_vault_secrets(
 
 // Storage handlers
 
-async fn list_storage_pools(State(state): State<Arc<AppState>>) -> Json<Vec<storage::StoragePool>> {
+async fn list_storage_pools(State(state): State<Arc<AppState>>) -> Json<Vec<serde_json::Value>> {
     let pools = state.storage_manager.list_pools().await;
-    Json(pools)
+    // `backing`: what the pool's space comes from, so the Storage page
+    // counts pools that share one filesystem / zpool once in its totals.
+    Json(
+        pools
+            .iter()
+            .map(|p| {
+                let mut v = serde_json::to_value(p).unwrap_or_default();
+                if let (Some(o), Some(b)) = (v.as_object_mut(), storage::pool_backing(p)) {
+                    o.insert("backing".into(), serde_json::Value::String(b));
+                }
+                v
+            })
+            .collect(),
+    )
 }
 
 async fn get_storage_pool(
@@ -5442,6 +5602,21 @@ async fn add_storage_pool(
             }),
         )
         .await;
+    Ok(Json(pool))
+}
+
+/// `PUT /api/storage/pools/:id` `{name?, enabled?}`: rename or
+/// enable/disable a pool (its location is fixed; re-add to move it).
+async fn update_storage_pool(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    Json(req): Json<storage::PoolUpdate>,
+) -> Result<Json<storage::StoragePool>, ApiError> {
+    let pool = state
+        .storage_manager
+        .update_pool(&id, req)
+        .await
+        .map_err(ApiError::from)?;
     Ok(Json(pool))
 }
 
