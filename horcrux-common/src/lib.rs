@@ -316,7 +316,21 @@ pub struct VmNic {
         deserialize_with = "de_pci_slot"
     )]
     pub pci_slot: Option<u8>,
+    /// PCI bridge the card sits behind: unset/0 = the machine's legacy PCI
+    /// bus (`pci.0`, bus 0 on i440FX/ARM `virt`; the bridge `pci.0` behind
+    /// the DMI-to-PCI bridge on q35, as Proxmox lays it out), 1 = the PCI
+    /// bridge `pci.1`. The bridge is added to the machine when a card uses
+    /// it. Needs `pci_slot`; with bridge 1 the slot is 1-31. Proxmox seats
+    /// net6 and up there (net6 = slot 1, ...).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pci_bus: Option<u8>,
 }
+
+/// Highest PCI bridge number a NIC can sit behind.
+pub const NIC_PCI_BUS_MAX: u8 = 1;
+/// Slots of a PCI bridge (`pci.1`) a NIC can be pinned to.
+pub const NIC_PCI_BRIDGE_SLOT_MIN: u8 = 1;
+pub const NIC_PCI_BRIDGE_SLOT_MAX: u8 = 0x1f;
 
 /// Lowest and highest root-bus PCI slot a NIC can be pinned to: slots 0-2
 /// belong to the host bridge, the chipset and the display adapter, and the
@@ -348,12 +362,42 @@ pub fn parse_pci_slot(s: &str) -> std::result::Result<u8, String> {
     } else {
         t.parse::<u8>().map_err(|_| bad())?
     };
-    if !(NIC_PCI_SLOT_MIN..=NIC_PCI_SLOT_MAX).contains(&v) {
+    // the bus decides the exact range (`VmHardware::validate`)
+    if !(NIC_PCI_BRIDGE_SLOT_MIN..=NIC_PCI_BRIDGE_SLOT_MAX).contains(&v) {
         return Err(format!(
-            "PCI slot {v} (0x{v:02x}) is outside {NIC_PCI_SLOT_MIN}-{NIC_PCI_SLOT_MAX} (0x{NIC_PCI_SLOT_MIN:02x}-0x{NIC_PCI_SLOT_MAX:02x})"
+            "PCI slot {v} (0x{v:02x}) is outside {NIC_PCI_BRIDGE_SLOT_MIN}-{NIC_PCI_BRIDGE_SLOT_MAX}"
         ));
     }
     Ok(v)
+}
+
+/// Parse the PCI position box of the UI: a slot (`0x12`, see
+/// [`parse_pci_slot`]) or `pci.1:0x01` for a slot behind the bridge `pci.1`.
+/// Returns `(pci_bus, pci_slot)`.
+pub fn parse_nic_pci_pos(s: &str) -> std::result::Result<(Option<u8>, u8), String> {
+    match s.trim().split_once(':') {
+        Some((b, slot)) if b.trim().starts_with("pci.") => {
+            let bus: u8 = b.trim()["pci.".len()..]
+                .parse()
+                .map_err(|_| format!("invalid PCI bridge {b:?} (pci.1)"))?;
+            if bus == 0 {
+                return parse_pci_slot(slot).map(|s| (None, s));
+            }
+            if bus > NIC_PCI_BUS_MAX {
+                return Err(format!("PCI bridge pci.{bus}: only pci.1 is supported"));
+            }
+            parse_pci_slot(slot).map(|s| (Some(bus), s))
+        }
+        _ => parse_pci_slot(s).map(|s| (None, s)),
+    }
+}
+
+/// The text of [`parse_nic_pci_pos`] for a card.
+pub fn format_nic_pci_pos(bus: Option<u8>, slot: u8) -> String {
+    match bus.unwrap_or(0) {
+        0 => format!("0x{slot:02x}"),
+        b => format!("pci.{b}:0x{slot:02x}"),
+    }
 }
 
 fn de_pci_slot<'de, D: serde::Deserializer<'de>>(
@@ -379,9 +423,14 @@ fn de_pci_slot<'de, D: serde::Deserializer<'de>>(
 /// The root-bus slot Proxmox VE gives guest NIC `netN`: net0-net5 sit at
 /// bus 0 slots 0x12-0x17 (`bus=pci.0,addr=0x12` for net0 on the QEMU command
 /// line; confirmed against `qm showcmd` of i440fx and q35 guests). net6 and
-/// up live behind a PCI bridge, which Horcrux can't pin: `None`.
-pub fn proxmox_nic_pci_slot(n: u32) -> Option<u8> {
-    (n <= 5).then(|| 0x12 + n as u8)
+/// up live on the PCI bridge `pci.1` at slots 1-26 (net6 = 1, net31 = 26;
+/// qemu-server `PCI.pm`): returned as `(bridge, slot)`. `None` past net31.
+pub fn proxmox_nic_pci_addr(n: u32) -> Option<(u8, u8)> {
+    match n {
+        0..=5 => Some((0, 0x12 + n as u8)),
+        6..=31 => Some((1, (n - 5) as u8)),
+        _ => None,
+    }
 }
 
 /// Highest NIC rate limit accepted (Mbit/s).
@@ -1254,7 +1303,7 @@ impl VmHardware {
             return Err(format!("a VM can have at most {MAX_VM_NICS} network cards"));
         }
         let mut macs = Vec::new();
-        let mut slots: Vec<u8> = Vec::new();
+        let mut slots: Vec<(u8, u8)> = Vec::new();
         for (i, n) in self.nets.iter().enumerate() {
             if !valid_ifname(&n.bridge) {
                 return Err(format!("net{i}: invalid bridge name {:?}", n.bridge));
@@ -1277,16 +1326,32 @@ impl VmHardware {
                 }
                 macs.push(m);
             }
-            if let Some(s) = n.pci_slot {
-                if !(NIC_PCI_SLOT_MIN..=NIC_PCI_SLOT_MAX).contains(&s) {
+            if let Some(b) = n.pci_bus {
+                if b > NIC_PCI_BUS_MAX {
                     return Err(format!(
-                        "net{i}: PCI slot {s} (0x{s:02x}) must be {NIC_PCI_SLOT_MIN}-{NIC_PCI_SLOT_MAX} (0x{NIC_PCI_SLOT_MIN:02x}-0x{NIC_PCI_SLOT_MAX:02x})"
+                        "net{i}: PCI bridge {b} must be 0 or {NIC_PCI_BUS_MAX}"
                     ));
                 }
-                if slots.contains(&s) {
+                if n.pci_slot.is_none() {
+                    return Err(format!("net{i}: pci_bus needs a pci_slot"));
+                }
+            }
+            if let Some(s) = n.pci_slot {
+                let bus = n.pci_bus.unwrap_or(0);
+                let (lo, hi) = if bus == 0 {
+                    (NIC_PCI_SLOT_MIN, NIC_PCI_SLOT_MAX)
+                } else {
+                    (NIC_PCI_BRIDGE_SLOT_MIN, NIC_PCI_BRIDGE_SLOT_MAX)
+                };
+                if !(lo..=hi).contains(&s) {
+                    return Err(format!(
+                        "net{i}: PCI slot {s} (0x{s:02x}) must be {lo}-{hi} (0x{lo:02x}-0x{hi:02x})"
+                    ));
+                }
+                if slots.contains(&(bus, s)) {
                     return Err(format!("net{i}: PCI slot 0x{s:02x} is used by two cards"));
                 }
-                slots.push(s);
+                slots.push((bus, s));
             }
         }
         for (i, d) in self.boot.iter().enumerate() {
@@ -2177,12 +2242,20 @@ mod tests {
         assert!(parse_pci_slot("00:12.1")
             .unwrap_err()
             .contains("function 0"));
-        assert!(parse_pci_slot("0x02").is_err() && parse_pci_slot("0x1f").is_err());
+        assert!(parse_pci_slot("0x00").is_err() && parse_pci_slot("0x20").is_err());
         assert!(parse_pci_slot("zz").is_err() && parse_pci_slot("300").is_err());
-        assert_eq!(proxmox_nic_pci_slot(0), Some(0x12));
-        assert_eq!(proxmox_nic_pci_slot(1), Some(0x13));
-        assert_eq!(proxmox_nic_pci_slot(5), Some(0x17));
-        assert_eq!(proxmox_nic_pci_slot(6), None);
+        assert_eq!(parse_nic_pci_pos("0x12"), Ok((None, 0x12)));
+        assert_eq!(parse_nic_pci_pos("pci.1:0x01"), Ok((Some(1), 1)));
+        assert_eq!(parse_nic_pci_pos("pci.0:18"), Ok((None, 18)));
+        assert!(parse_nic_pci_pos("pci.2:1").is_err() && parse_nic_pci_pos("pci.x:1").is_err());
+        assert_eq!(format_nic_pci_pos(Some(1), 1), "pci.1:0x01");
+        assert_eq!(format_nic_pci_pos(None, 0x12), "0x12");
+        assert_eq!(proxmox_nic_pci_addr(0), Some((0, 0x12)));
+        assert_eq!(proxmox_nic_pci_addr(1), Some((0, 0x13)));
+        assert_eq!(proxmox_nic_pci_addr(5), Some((0, 0x17)));
+        assert_eq!(proxmox_nic_pci_addr(6), Some((1, 1)));
+        assert_eq!(proxmox_nic_pci_addr(31), Some((1, 26)));
+        assert_eq!(proxmox_nic_pci_addr(32), None);
 
         let nic: VmNic = serde_json::from_str(r#"{"bridge":"br0","pci_slot":"0x12"}"#).unwrap();
         assert_eq!(nic.pci_slot, Some(0x12));
@@ -2197,6 +2270,7 @@ mod tests {
         assert!(!serde_json::to_string(&nic).unwrap().contains("pci_slot"));
         let pinned = VmNic {
             pci_slot: Some(0x12),
+            pci_bus: None,
             ..nic
         };
         let back: VmNic = serde_json::from_str(&serde_json::to_string(&pinned).unwrap()).unwrap();
@@ -2211,6 +2285,25 @@ mod tests {
         assert!(hw.validate().is_ok());
         hw.nets[1].pci_slot = Some(0x1f);
         assert!(hw.validate().unwrap_err().contains("PCI slot"));
+        // behind the bridge pci.1 slots 1-31 are fine, and the same slot on
+        // another bus is another card position
+        hw.nets[1].pci_bus = Some(1);
+        hw.nets[1].pci_slot = Some(0x13);
+        assert!(hw.validate().is_ok());
+        hw.nets[1].pci_slot = Some(0x12);
+        assert!(hw.validate().is_ok(), "slot 0x12 on bridge 1 vs on bus 0");
+        hw.nets[1].pci_slot = Some(1);
+        hw.nets[0].pci_bus = Some(1);
+        hw.nets[0].pci_slot = Some(1);
+        assert!(hw.validate().unwrap_err().contains("two cards"));
+        hw.nets[0].pci_slot = Some(0x12);
+        hw.nets[0].pci_bus = Some(2);
+        assert!(hw.validate().unwrap_err().contains("bridge"));
+        hw.nets[0].pci_bus = None;
+        hw.nets[1].pci_slot = None;
+        assert!(hw.validate().unwrap_err().contains("needs a pci_slot"));
+        hw.nets[1].pci_bus = None;
+        hw.nets[0].pci_slot = Some(0x12);
         // a clone is the same machine layout: the slot is kept (MAC is not)
         hw.nets[1].pci_slot = Some(0x13);
         assert_eq!(hw.for_clone().nets[1].pci_slot, Some(0x13));
@@ -2227,6 +2320,7 @@ mod tests {
             rate_mbps: None,
             macvtap_multicast: Default::default(),
             pci_slot: None,
+            pci_bus: None,
         };
         let mut hw = VmHardware {
             nets: vec![nic("vmbr0")],

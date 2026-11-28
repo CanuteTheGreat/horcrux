@@ -587,16 +587,62 @@ pub fn device_args(hw: &horcrux_common::VmHardware, disk: &std::path::Path) -> V
     a
 }
 
-/// Name of the machine's root PCI bus: `pci.0` on the i440FX PC machine,
-/// `pcie.0` on q35 and the ARM/RISC-V `virt` machines. Slot N on either is
-/// bus 0 slot N to the guest, so a pinned device keeps its PCI path.
-fn root_bus(vm: &QemuVm) -> &'static str {
+/// How the PCI buses a pinned NIC sits on are laid out, matching the Proxmox
+/// VE machine so the guest sees the same PCI path (bus number and slot):
+/// - i440FX: legacy bus `pci.0` is the root bus (guest bus 0); the bridge
+///   `pci.1` hangs off it at slot 0x1e.
+/// - q35: Proxmox's `pve-q35` machine config puts four PCIe root ports on
+///   the root bus (slots 0x1c.0-3), then a DMI-to-PCI bridge (0x1e) with the
+///   PCI bridges `pci.0` and `pci.1` behind it; cards sit on those bridges,
+///   so a q35 guest sees them on bus 6 and 7 (`enp6s18`), not bus 0.
+/// - ARM/RISC-V `virt` (and others): the root bus `pcie.0`, `pci.1` at 0x1e.
+struct PciLayout {
+    /// Bus of the `pci_bus` 0 cards.
+    bus0: &'static str,
+    /// Extra devices (bridges, root ports) the layout needs, as `-device` args.
+    devices: Vec<String>,
+}
+
+fn pci_layout(vm: &QemuVm) -> PciLayout {
+    use horcrux_common::MachineType;
     let x86 = vm.architecture == horcrux_common::VmArchitecture::X86_64;
-    if x86 && vm.hardware.machine.is_default() {
-        "pci.0"
+    let pinned = |bus: u8| {
+        vm.hardware
+            .nets
+            .iter()
+            .any(|n| n.pci_slot.is_some() && n.pci_bus.unwrap_or(0) == bus)
+    };
+    let any = pinned(0) || pinned(1);
+    let mut devices = Vec::new();
+    let bus0;
+    if x86 && vm.hardware.machine == MachineType::Q35 {
+        bus0 = "pci.0";
+        if any {
+            for n in 1..=4u32 {
+                devices.push(format!(
+                    "pcie-root-port,id=ich9-pcie-port-{n},x-speed=16,x-width=32,multifunction=on,bus=pcie.0,addr=0x1c.{},port={n},chassis={n}",
+                    n - 1
+                ));
+            }
+            devices.push("i82801b11-bridge,id=pcidmi,bus=pcie.0,addr=0x1e".into());
+            devices.push("pci-bridge,id=pci.0,chassis_nr=1,bus=pcidmi,addr=0x1".into());
+            if pinned(1) {
+                devices.push("pci-bridge,id=pci.1,chassis_nr=2,bus=pcidmi,addr=0x2".into());
+            }
+        }
     } else {
-        "pcie.0"
+        bus0 = if x86 && vm.hardware.machine.is_default() {
+            "pci.0"
+        } else {
+            "pcie.0"
+        };
+        if pinned(1) {
+            devices.push(format!(
+                "pci-bridge,id=pci.1,chassis_nr=1,bus={bus0},addr=0x1e"
+            ));
+        }
     }
+    PciLayout { bus0, devices }
 }
 
 /// Network arguments for `vm`: one tap netdev + NIC device per configured
@@ -608,6 +654,10 @@ fn network_args(vm: &QemuVm, boot: &BootIndex) -> Vec<String> {
         return vec!["-nic".into(), "none".into()];
     }
     let mut args = Vec::new();
+    let layout = pci_layout(vm);
+    for d in &layout.devices {
+        args.extend(["-device".into(), d.clone()]);
+    }
     for (i, nic) in vm.hardware.nets.iter().enumerate() {
         args.push("-netdev".into());
         if nic.attach == horcrux_common::NicAttach::Macvtap {
@@ -626,7 +676,12 @@ fn network_args(vm: &QemuVm, boot: &BootIndex) -> Vec<String> {
             dev.push_str(&format!(",mac={mac}"));
         }
         if let Some(slot) = nic.pci_slot {
-            dev.push_str(&format!(",bus={},addr=0x{slot:02x}", root_bus(vm)));
+            let bus = if nic.pci_bus.unwrap_or(0) == 0 {
+                layout.bus0
+            } else {
+                "pci.1"
+            };
+            dev.push_str(&format!(",bus={bus},addr=0x{slot:02x}"));
         }
         if let Some(n) = boot.nic(i) {
             dev.push_str(&format!(",bootindex={n}"));
@@ -2310,6 +2365,7 @@ mod tests {
                 rate_mbps: None,
                 macvtap_multicast: Default::default(),
                 pci_slot: None,
+                pci_bus: None,
             })
             .collect();
         let rt = super::super::display::DisplayRuntime::plan(&v.disk_path, &v.display).unwrap();
@@ -2324,7 +2380,7 @@ mod tests {
     }
 
     #[test]
-    fn pinned_nic_slots_become_bus_and_addr_on_the_machines_root_bus() {
+    fn pinned_nic_slots_become_bus_and_addr_with_the_proxmox_pci_layout() {
         use horcrux_common::{MachineType, NicModel, VmNic};
         let mk = |slot| VmNic {
             model: NicModel::Virtio,
@@ -2334,6 +2390,7 @@ mod tests {
             vlan: None,
             rate_mbps: None,
             pci_slot: slot,
+            pci_bus: None,
         };
         let line = |arch, machine, nets: Vec<VmNic>| {
             let mut v = vm(arch, VmDisplay::default());
@@ -2342,7 +2399,7 @@ mod tests {
             let rt = super::super::display::DisplayRuntime::plan(&v.disk_path, &v.display).unwrap();
             qemu_command(&v, &rt, true, None).1.join(" ")
         };
-        // i440FX: pci.0; q35 and ARM virt: pcie.0; both = bus 0 for the guest
+        // i440FX: pci.0 is bus 0; ARM virt: pcie.0; q35: see below
         let a = line(
             VmArchitecture::X86_64,
             MachineType::I440fx,
@@ -2364,10 +2421,64 @@ mod tests {
             MachineType::Q35,
             vec![mk(Some(0x12))],
         );
+        // q35 as Proxmox lays it out: root ports, DMI-to-PCI bridge, the
+        // legacy bus is the bridge pci.0 behind it (guest bus 6, not 0)
         assert!(
-            a.contains("nic0,mac=02:00:00:00:00:01,bus=pcie.0,addr=0x12"),
+            a.contains("nic0,mac=02:00:00:00:00:01,bus=pci.0,addr=0x12"),
             "{a}"
         );
+        for want in [
+            "-device pcie-root-port,id=ich9-pcie-port-1,x-speed=16,x-width=32,multifunction=on,bus=pcie.0,addr=0x1c.0,port=1,chassis=1",
+            "ich9-pcie-port-4,x-speed=16,x-width=32,multifunction=on,bus=pcie.0,addr=0x1c.3,port=4,chassis=4",
+            "-device i82801b11-bridge,id=pcidmi,bus=pcie.0,addr=0x1e",
+            "-device pci-bridge,id=pci.0,chassis_nr=1,bus=pcidmi,addr=0x1",
+        ] {
+            assert!(a.contains(want), "{want}: {a}");
+        }
+        assert!(!a.contains("id=pci.1"), "{a}");
+        // unpinned q35 keeps the old command line: no extra devices
+        let a = line(VmArchitecture::X86_64, MachineType::Q35, vec![mk(None)]);
+        assert!(
+            !a.contains("pcidmi") && !a.contains("pcie-root-port"),
+            "{a}"
+        );
+        // net6 and up: the bridge pci.1 (i440FX: off the root bus at 0x1e;
+        // q35: behind the DMI-to-PCI bridge)
+        let mut far = mk(Some(1));
+        far.pci_bus = Some(1);
+        let a = line(
+            VmArchitecture::X86_64,
+            MachineType::I440fx,
+            vec![mk(Some(0x12)), far.clone()],
+        );
+        assert!(
+            a.contains("-device pci-bridge,id=pci.1,chassis_nr=1,bus=pci.0,addr=0x1e"),
+            "{a}"
+        );
+        assert!(
+            a.contains("nic1,mac=02:00:00:00:00:01,bus=pci.1,addr=0x01"),
+            "{a}"
+        );
+        let a = line(
+            VmArchitecture::X86_64,
+            MachineType::Q35,
+            vec![mk(Some(0x12)), far.clone()],
+        );
+        assert!(
+            a.contains("-device pci-bridge,id=pci.1,chassis_nr=2,bus=pcidmi,addr=0x2"),
+            "{a}"
+        );
+        assert!(
+            a.contains("nic1,mac=02:00:00:00:00:01,bus=pci.1,addr=0x01"),
+            "{a}"
+        );
+        // the bridge is not added when no card uses it
+        let a = line(
+            VmArchitecture::X86_64,
+            MachineType::I440fx,
+            vec![mk(Some(0x12))],
+        );
+        assert!(!a.contains("pci.1"), "{a}");
         let a = line(
             VmArchitecture::Aarch64,
             MachineType::I440fx,
@@ -2390,6 +2501,7 @@ mod tests {
                 rate_mbps: None,
                 macvtap_multicast: Default::default(),
                 pci_slot: None,
+                pci_bus: None,
             },
             VmNic {
                 model: NicModel::E1000,
@@ -2400,6 +2512,7 @@ mod tests {
                 rate_mbps: None,
                 macvtap_multicast: Default::default(),
                 pci_slot: None,
+                pci_bus: None,
             },
         ];
         let rt = super::super::display::DisplayRuntime::plan(&v.disk_path, &v.display).unwrap();
@@ -3303,6 +3416,7 @@ esac
             rate_mbps: None,
             macvtap_multicast: Default::default(),
             pci_slot: None,
+            pci_bus: None,
         }
     }
 

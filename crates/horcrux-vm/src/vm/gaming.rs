@@ -721,6 +721,7 @@ pub fn compose(
                 rate_mbps: None,
                 macvtap_multicast: Default::default(),
                 pci_slot: None,
+                pci_bus: None,
             })
             .collect(),
         cdrom: Some(req.windows_iso.clone()),
