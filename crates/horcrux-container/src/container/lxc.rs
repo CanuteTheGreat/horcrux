@@ -388,6 +388,84 @@ fn apparmor_usable() -> bool {
         && which("apparmor_parser")
 }
 
+/// The cgroup `lxc-start` must run from, or `None` for LXC's default.
+///
+/// LXC run as root escapes to PID 1's cgroup (minus a trailing `/init.scope`)
+/// and creates the container's monitor/payload cgroups below it. OpenRC's
+/// `cgroups` service (OpenRC >= 0.50, unified mode) moves PID 1 and every
+/// root process into `/sys/fs/cgroup/openrc`, so that base is a non-root
+/// cgroup holding processes, and cgroup2's no-internal-process rule makes
+/// every start fail with `Could not enable "+cpuset +cpu ..." controllers
+/// ... Device or resource busy` (fresh Horcrux server install, azkaban QEMU
+/// gate). Then `lxc-start` runs from its own empty cgroup
+/// `<root>/horcrux.lxc/<name>` with `lxc.cgroup.relative = 1` (the pattern
+/// `systemd-run --scope lxc-start` uses). systemd hosts (PID 1 in
+/// `/init.scope`, base = the root) keep LXC's default.
+/// `HORCRUX_LXC_SPAWN_CGROUP=0|1` overrides the detection.
+fn lxc_spawn_cgroup(name: &str) -> Option<PathBuf> {
+    let pid1 = std::fs::read_to_string("/proc/1/cgroup").unwrap_or_default();
+    let mode = std::env::var("HORCRUX_LXC_SPAWN_CGROUP").ok();
+    lxc_spawn_cgroup_in(Path::new("/sys/fs/cgroup"), &pid1, name, mode.as_deref())
+}
+
+fn lxc_spawn_cgroup_in(
+    root: &Path,
+    pid1_cgroup: &str,
+    name: &str,
+    mode: Option<&str>,
+) -> Option<PathBuf> {
+    if mode == Some("0") || !root.join("cgroup.controllers").exists() {
+        return None;
+    }
+    if mode != Some("1") {
+        let base = pid1_cgroup
+            .lines()
+            .find_map(|l| l.strip_prefix("0::"))?
+            .trim();
+        let base = base.strip_suffix("/init.scope").unwrap_or(base);
+        let rel = base.trim_start_matches('/');
+        if rel.is_empty() {
+            return None;
+        }
+        let procs =
+            std::fs::read_to_string(root.join(rel).join("cgroup.procs")).unwrap_or_default();
+        if procs.trim().is_empty() {
+            return None;
+        }
+    }
+    // Delegate what the root offers (LXC writes memory/cpu/io/pids limits in
+    // the payload cgroup): root, then the empty horcrux.lxc parent.
+    let parent = root.join("horcrux.lxc");
+    std::fs::create_dir_all(&parent).ok()?;
+    let ctl = std::fs::read_to_string(root.join("cgroup.controllers")).unwrap_or_default();
+    for dir in [root, parent.as_path()] {
+        for c in ctl.split_whitespace() {
+            let _ = std::fs::write(dir.join("cgroup.subtree_control"), format!("+{c}"));
+        }
+    }
+    // Always a FRESH cgroup: after a start LXC has enabled controllers in it
+    // (cgroup.subtree_control), and a cgroup with delegated controllers
+    // takes no process (EBUSY): the next start would fail. The container is
+    // stopped here, so its old cgroup and LXC's leftovers (lxc.pivot) are empty.
+    remove_spawn_cgroup(root, name);
+    let dir = parent.join(name);
+    std::fs::create_dir_all(&dir).ok()?;
+    Some(dir)
+}
+
+/// Remove a container's spawn cgroup (and the empty cgroups LXC left in it).
+fn remove_spawn_cgroup(root: &Path, name: &str) {
+    let dir = root.join("horcrux.lxc").join(name);
+    if let Ok(rd) = std::fs::read_dir(&dir) {
+        for e in rd.flatten() {
+            if e.path().is_dir() {
+                let _ = std::fs::remove_dir(e.path());
+            }
+        }
+    }
+    let _ = std::fs::remove_dir(&dir);
+}
+
 /// Whether the installed LXC accepts `lxc.apparmor.*` config keys: liblxc is
 /// linked against libapparmor when LXC was built with AppArmor support.
 /// Unknown (no liblxc found) keeps the keys, the behaviour of a stock distro LXC.
@@ -1050,15 +1128,22 @@ impl LxcManager {
         }
         let log = self.dir(&container.name).join("start.log");
         let _ = std::fs::remove_file(&log);
-        let started = run(
-            self.lxc("start", &container.name)
-                .arg("-l")
-                .arg("WARN")
-                .arg("-o")
-                .arg(&log),
-            "lxc-start",
-        )
-        .await;
+        let mut cmd = self.lxc("start", &container.name);
+        if let Some(cg) = lxc_spawn_cgroup(&container.name) {
+            debug!("lxc-start {} from cgroup {}", container.name, cg.display());
+            cmd = Command::new("sh");
+            cmd.arg("-c")
+                .arg(r#"echo $$ > "$0/cgroup.procs" && exec "$@""#)
+                .arg(&cg)
+                .arg("lxc-start")
+                .arg("-P")
+                .arg(&self.lxc_path)
+                .arg("-n")
+                .arg(&container.name)
+                .arg("-s")
+                .arg("lxc.cgroup.relative=1");
+        }
+        let started = run(cmd.arg("-l").arg("WARN").arg("-o").arg(&log), "lxc-start").await;
         if let Err(e) = started {
             let detail = std::fs::read_to_string(&log)
                 .map(|t| {
@@ -1174,6 +1259,7 @@ impl LxcManager {
         if dir.exists() {
             tokio::fs::remove_dir_all(&dir).await?;
         }
+        remove_spawn_cgroup(Path::new("/sys/fs/cgroup"), &container.name);
         Ok(())
     }
 
@@ -1912,6 +1998,60 @@ pub struct ContainerInfo {
     pub ip_addresses: Vec<String>,
     pub cpu_usage: Option<f64>,
     pub memory_usage: Option<u64>,
+}
+
+#[cfg(test)]
+mod spawn_cgroup_tests {
+    use super::*;
+
+    fn fake_root(pid1_dir: &str, pid1_procs: &str) -> tempfile::TempDir {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(d.path().join("cgroup.controllers"), "cpu io memory pids\n").unwrap();
+        std::fs::write(d.path().join("cgroup.subtree_control"), "").unwrap();
+        if !pid1_dir.is_empty() {
+            std::fs::create_dir_all(d.path().join(pid1_dir)).unwrap();
+            std::fs::write(d.path().join(pid1_dir).join("cgroup.procs"), pid1_procs).unwrap();
+        }
+        d
+    }
+
+    #[test]
+    fn openrc_moves_pid1_out_of_the_root_so_lxc_needs_its_own_cgroup() {
+        let d = fake_root("openrc", "1\n412\n");
+        let cg = lxc_spawn_cgroup_in(d.path(), "0::/openrc\n", "web", None).unwrap();
+        assert_eq!(cg, d.path().join("horcrux.lxc/web"));
+        assert!(cg.is_dir());
+    }
+
+    #[test]
+    fn systemd_and_root_pid1_keep_lxc_default() {
+        let d = fake_root("init.scope", "1\n");
+        assert!(lxc_spawn_cgroup_in(d.path(), "0::/init.scope\n", "web", None).is_none());
+        let d = fake_root("", "");
+        assert!(lxc_spawn_cgroup_in(d.path(), "0::/\n", "web", None).is_none());
+        // an empty base cgroup can still host LXC's children
+        let d = fake_root("openrc", "");
+        assert!(lxc_spawn_cgroup_in(d.path(), "0::/openrc\n", "web", None).is_none());
+        // cgroup v1 / no cgroup2 mount: nothing to do
+        let e = tempfile::tempdir().unwrap();
+        assert!(lxc_spawn_cgroup_in(e.path(), "0::/openrc\n", "web", Some("1")).is_none());
+    }
+
+    #[test]
+    fn override_and_cleanup() {
+        let d = fake_root("openrc", "1\n");
+        assert!(lxc_spawn_cgroup_in(d.path(), "0::/openrc\n", "web", Some("0")).is_none());
+        let d2 = fake_root("", "");
+        let cg = lxc_spawn_cgroup_in(d2.path(), "0::/\n", "web", Some("1")).unwrap();
+        std::fs::create_dir_all(cg.join("lxc.pivot")).unwrap();
+        // the next start gets a fresh cgroup (LXC's leftovers removed)
+        let again = lxc_spawn_cgroup_in(d2.path(), "0::/\n", "web", Some("1")).unwrap();
+        assert_eq!(again, cg);
+        assert!(!cg.join("lxc.pivot").exists());
+        std::fs::create_dir_all(cg.join("lxc.pivot")).unwrap();
+        remove_spawn_cgroup(d2.path(), "web");
+        assert!(!cg.exists());
+    }
 }
 
 #[cfg(test)]
