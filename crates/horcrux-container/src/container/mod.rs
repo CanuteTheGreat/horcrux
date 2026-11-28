@@ -20,6 +20,7 @@ pub mod lxd;
 pub mod podman;
 pub mod probe;
 pub mod savestate;
+mod spawn_cgroup;
 #[cfg(any(feature = "docker", feature = "podman"))]
 pub mod stack;
 pub mod transfer;
