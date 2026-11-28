@@ -46,6 +46,10 @@ def conf(path=CONF):
          # initramfs host id differs from the host id stored in the pool (a consistent install imports cleanly and keeps ZFS's
          # protection against a pool that another machine still has imported), yes = every entry forces, no = none does
          "ZFS_FORCE_IMPORT": "auto",
+         # boot-environment watchdog: GRUB counts boots the running system never confirmed (mark-good resets it); after BE_BOOT_TRIES in a row
+         # the menu falls back to another BE's known-good kernel. A hung or panicking userspace must restart the machine for that count to
+         # advance: kernel panic=BOOT_PANIC seconds and dracut rd.shell=0 rd.emergency=reboot (BOOT_WATCHDOG=no turns all of it off)
+         "BOOT_WATCHDOG": "yes", "BE_BOOT_TRIES": "3", "BOOT_PANIC": "30",
          # directories that hold user data / VM disks: they MUST be their own datasets (outside rpool/ROOT), or a rollback would lose them
          "DATA_PATHS": "/home /var/lib/libvirt /var/lib/horcrux/vms /var/lib/docker /var/lib/lxc /var/lib/incus /var/lib/lxd"}
     try:
@@ -499,8 +503,21 @@ def fallback_ids(order, kernels, previous, good, default):
     return first + [i for i in ids if i != default and i not in first]
 
 
+def watchdog_cmdline(cmdline, panic=30):
+    """kernel words that make a hung boot restart the machine instead of waiting forever: panic=N (a panic reboots), dracut
+    rd.shell=0 + rd.emergency=reboot (a failed switch_root reboots instead of an emergency shell nobody can reach). Words the
+    operator already set are left alone. panic <= 0 adds nothing"""
+    words = cmdline.split()
+    if panic <= 0:
+        return " ".join(words)
+    have = {w.split("=")[0] for w in words}
+    add = [w for k, w in (("panic", f"panic={panic}"), ("rd.shell", "rd.shell=0"), ("rd.emergency", "rd.emergency=reboot")) if k not in have]
+    return " ".join(words + add)
+
+
 def render_grub(bes, active, pool, boot_uuid, cmdline="", timeout=5, serial_lines=None, title="Horcrux", kernels=None,
-                previous=None, default=None, good=None, env_file="/grub/grubenv", cfg_file="/grub/grub.cfg", force=False):
+                previous=None, default=None, good=None, env_file="/grub/grubenv", cfg_file="/grub/grub.cfg", force=False,
+                be_fallback=None, be_tries=0):
     """grub.cfg text. bes: list of BE names that have a kernel dir; active goes first and is the default.
     kernels {be: kver of the newest kernel}; previous {be: [kver, ...]} older kernels kept bootable (newest first), each its own menu
     entry; good {be: kver known to have booted}; default = menu id to boot by default (the known-good kernel while the newest one is
@@ -517,9 +534,15 @@ def render_grub(bes, active, pool, boot_uuid, cmdline="", timeout=5, serial_line
       write the block never retries a hanging trial forever; the previous default becomes the first fallback;
     - the countdown is always > 0 (menu_timeout).
 
+
     force: `zfsforce=1` on the entries. False (default) = none; True = all; dict {menu id: bool} = per entry (missing = True). Forcing the
     import defeats ZFS's check that another host still has the pool imported, so only an entry whose initramfs cannot import the pool
-    cleanly (host id differs from the pool's) carries it (force_plan, be.conf ZFS_FORCE_IMPORT)."""
+    cleanly (host id differs from the pool's) carries it (force_plan, be.conf ZFS_FORCE_IMPORT).
+
+    BOOT-ENVIRONMENT WATCHDOG (be_fallback = menu id of another BE's known-good kernel, be_tries = how many boots in a row may stay
+    unconfirmed, 0 = off): every automatic boot appends an `x` to `hx_be_tries` in the environment block and `horcrux-be mark-good`
+    (a booted, healthy system) clears it. With be_tries x's already there, the previous boots of this BE never got healthy (userspace
+    hung, init missing, restart loop), so this boot goes to be_fallback. It needs a boot that restarts by itself: see watchdog_cmdline."""
     timeout = menu_timeout(timeout)
     order = [active] + [b for b in bes if b != active] if active in bes else list(bes)
     ser = (serial_lines + "\nterminal_input console serial\nterminal_output console serial\n") if serial_lines else ""
@@ -549,6 +572,20 @@ def render_grub(bes, active, pool, boot_uuid, cmdline="", timeout=5, serial_line
                 "        fi",
                 "    fi",
                 "fi"]
+        if be_tries and be_tries > 0 and be_fallback in menu_ids:
+            xs = "x" * be_tries
+            out += ["# boot-environment watchdog: this BE's last boots never reached `horcrux-be mark-good` (hung, no init, restart loop):",
+                    "# boot another boot environment's known-good kernel instead. A healthy boot clears the counter.",
+                    f"if [ -s {env_file} ] ; then",
+                    f"    load_env -f {env_file} hx_be_tries",
+                    f'    if [ "${{hx_be_tries}}" = "{xs}" ] ; then',
+                    f'        set default="{be_fallback}"',
+                    f'        set fallback="{menu_ids.index(be_fallback)} {menu_ids.index(RETRY_ID)}"',
+                    '    else',
+                    '        set hx_be_tries="${hx_be_tries}x"',
+                    f"        save_env -f {env_file} hx_be_tries",
+                    "    fi",
+                    "fi"]
     out.append("")
 
     def entry(b, kver, newest):
@@ -745,6 +782,39 @@ def trial_plan(c, boot, be):
     return newest, None, good
 
 
+def be_fallback_id(boot, bes, act, kernels, goods):
+    """menu id of the kernel the watchdog falls back to: another boot environment's known-good kernel, the one that was proven
+    healthy most recently (mtime of its `good` file). None when no other BE ever booted successfully"""
+    best = None
+    for b in bes:
+        g = goods.get(b)
+        if b == act or not g or g not in be_kernel_dirs(boot, b):
+            continue
+        try:
+            t = os.path.getmtime(os.path.join(boot, "be", b, "good"))
+        except OSError:
+            continue
+        if best is None or t > best[0]:
+            best = (t, entry_id(b) if g == (kernels or {}).get(b) else entry_id(b, g))
+    return best[1] if best else None
+
+
+def tries_limit(c):
+    try:
+        n = int(c.get("BE_BOOT_TRIES", "3"))
+    except ValueError:
+        n = 3
+    return max(n, 0) if c.get("BOOT_WATCHDOG", "yes") == "yes" and c.get("BOOT_LOADER", "grub") == "grub" else 0
+
+
+def panic_seconds(c):
+    try:
+        n = int(c.get("BOOT_PANIC", "30"))
+    except ValueError:
+        n = 30
+    return max(n, 0) if c.get("BOOT_WATCHDOG", "yes") == "yes" else 0
+
+
 def grubcfg(c, boot=BOOT, uuid=None):
     pool = c["POOL"]
     bes = [b for b in be_datasets(pool) if os.path.isfile(os.path.join(boot, "be", b, "vmlinuz"))]
@@ -762,9 +832,11 @@ def grubcfg(c, boot=BOOT, uuid=None):
         pass
     env = os.path.relpath(grubenv_path(c, boot), boot)
     env = "/" + env if not env.startswith("..") else "/grub/grubenv"   # GRUB reads it from the /boot file system ($root)
-    text = render_grub(bes, act, pool, uuid or boot_uuid(boot), c.get("CMDLINE", ""), c.get("TIMEOUT", "5"), serial, kernels=kern,
+    text = render_grub(bes, act, pool, uuid or boot_uuid(boot), watchdog_cmdline(c.get("CMDLINE", ""), panic_seconds(c)),
+                       c.get("TIMEOUT", "5"), serial, kernels=kern,
                        previous=prev, default=default, good=goods, env_file=env,
-                       force=force_plan(c, boot, pool, bes, kern, prev))
+                       force=force_plan(c, boot, pool, bes, kern, prev),
+                       be_fallback=be_fallback_id(boot, bes, act, kern, goods), be_tries=tries_limit(c))
     os.makedirs(os.path.join(boot, "grub"), exist_ok=True)
     ensure_grubenv(c, boot)
     tmp = os.path.join(boot, "grub", "grub.cfg.new")
@@ -821,6 +893,22 @@ def cmd_sync(c, boot=BOOT):
     print(f"kernel {k[0]} -> /boot/be/{be}" if ok else f"kernel {k[0]} NOT copied to /boot/be/{be} (see above)")
 
 
+def clear_boot_tries(c, boot):
+    """a healthy boot: reset GRUB's unconfirmed-boot counter. Returns how many boots had stayed unconfirmed before this one"""
+    env = grubenv_path(c, boot)
+    if not shutil.which("grub-editenv") or not os.path.exists(env):
+        return 0
+    try:
+        out = subprocess.run(["grub-editenv", env, "list"], capture_output=True, text=True).stdout
+        m = re.search(r"^hx_be_tries=(x*)$", out, re.M)
+        n = len(m.group(1)) if m else 0
+        if m:
+            subprocess.run(["grub-editenv", env, "unset", "hx_be_tries"], check=True, capture_output=True)
+        return n
+    except (OSError, subprocess.CalledProcessError):
+        return 0
+
+
 def cmd_mark_good(c, boot=BOOT, kver=None, wait=0):
     """the running kernel booted successfully: make it the known-good kernel and the default (called at the end of every boot)"""
     be = running_be() or active_be(c["POOL"])
@@ -837,10 +925,21 @@ def cmd_mark_good(c, boot=BOOT, kver=None, wait=0):
     if kver not in be_kernel_dirs(boot, be):
         say(f"kernel {kver} is not one saved for {be}: nothing to mark")
         return
+    tries = clear_boot_tries(c, boot)
+    act = active_be(pool)
+    switched = False
+    if tries >= max(tries_limit(c), 1) and act and act != be and be in be_datasets(pool):
+        # GRUB's watchdog gave up on the active BE (its boots never got healthy) and started this one: make that stick, or every
+        # later restart would spend the same failed attempts on the broken BE again
+        say(f"boot environment {act} failed {tries} boots in a row: {be} is now the active one (horcrux-be activate {act} to retry it)")
+        sh(["zpool", "set", f"bootfs={pool}/ROOT/{be}", pool], check=False)
+        act, switched = be, True
     if good_kernel(boot, be) == kver:
+        if switched:
+            grubcfg(c, boot)
         return
     write_text(os.path.join(boot, "be", be, "good"), kver + "\n")
-    if be == (active_be(pool) or be):
+    if be == (act or be):
         grubcfg(c, boot)
         set_next_entry(c, boot, "")
     say(f"kernel {kver} marked known-good for {be}")
