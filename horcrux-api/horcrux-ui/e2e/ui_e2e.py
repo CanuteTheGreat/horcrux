@@ -1611,7 +1611,8 @@ def storage_volume_checks(page, vid):
     expect(disk1.locator(".vm-create-disk-size")).to_have_value("1")
     expect(page.locator("#vm-create-disk1-bus")).to_have_value("scsi")
     page.locator("button[type=submit]").click()
-    page.wait_for_url(f"{BASE}/vms", timeout=120000)
+    # Create opens the new VM's page (like Proxmox), not the list.
+    page.wait_for_url(re.compile(rf"{re.escape(BASE)}/vms/(?!create$)[^/]+$"), timeout=120000)
     mvm = next(v for v in api_get("/api/vms", tok) if v["name"] == "e2e-ui-multidisk")
     assert len(mvm["disks"]) == 2, mvm["disks"]
     md = mvm["disks"][1]

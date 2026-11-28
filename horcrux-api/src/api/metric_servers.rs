@@ -1056,14 +1056,19 @@ mod tests {
 
     #[tokio::test]
     async fn a_dead_target_is_an_error_not_a_hang() {
-        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let port = l.local_addr().unwrap().port();
-        drop(l);
+        // Hold the port with a bound socket that never listens: connects are
+        // refused, and (no SO_REUSEADDR) no parallel test can be handed the
+        // same port. Dropping a listener first let another test's listener
+        // take the freed port, so the "dead" target accepted the send.
+        let hold = tokio::net::TcpSocket::new_v4().unwrap();
+        hold.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let port = hold.local_addr().unwrap().port();
         let mut g: MetricServer = serde_json::from_value(
             serde_json::json!({"name": "g", "type": "graphite", "host": "127.0.0.1", "port": port}),
         )
         .unwrap();
         g.normalize().unwrap();
         assert!(send(&g, &sample()).await.is_err());
+        drop(hold);
     }
 }
