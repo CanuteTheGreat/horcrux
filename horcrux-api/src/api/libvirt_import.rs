@@ -1565,6 +1565,7 @@ async fn run_import(
             // every disk copy went through copy_disk: converted, then compared with the source (it fails the import otherwise)
             source_verified_at: Some(crate::api::import_cleanup::now_stamp()),
             verify_method: Some(crate::api::import_cleanup::VERIFY_QEMU_COMPARE.into()),
+            guest: None,
         },
     )
     .is_ok();
