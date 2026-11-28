@@ -72,6 +72,9 @@ pub async fn handle_vm_command(
                     ssd: false,
                     iothread: false,
                     storage: Some(pool),
+                    throttle: Default::default(),
+                    pci_slot: None,
+                    pci_bus: None,
                 }],
                 None => Vec::new(),
             };
