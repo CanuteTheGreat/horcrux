@@ -185,11 +185,19 @@ disk (bus, `virtio-scsi-single`, `iothread`, `discard`, `ssd`, `cache`,
 disk first, the cloud-init drive (copied byte for byte as the VM's NoCloud
 seed), NICs (model, **MAC kept**, **PCI position kept** (net0-net5 = slots `0x12`-`0x17` of the
 legacy PCI bus, net6-net31 = slots 1-26 of the PCI bridge `pci.1`, as Proxmox
-seats them; on q35 Horcrux builds Proxmox's q35 layout too: four PCIe root
-ports and the DMI-to-PCI bridge with the bridges `pci.0`/`pci.1` behind it, so
-the guest sees the same bus and slot, interface name and path-derived DHCP
-client-id IAID), bridge mapping, VLAN tag,
-`rate` in MB/s as Mbit/s), PCI passthrough (managed vfio-pci; the device must exist here with
+seats them), bridge mapping, VLAN tag,
+`rate` in MB/s as Mbit/s), **the PCI layout** (`hardware.pci_layout =
+proxmox-q35` / `proxmox-i440fx`: Proxmox's bus tree, i.e. on q35 the four
+PCIe root ports and the DMI-to-PCI bridge with the bridges `pci.0`-`pci.3`
+behind it plus `pci.4`, and qemu-server's position for every card: virtio
+disks, the per-disk virtio-scsi controllers of `virtio-scsi-single` on
+`pci.3`, the guest agent channel, the balloon, and passed-through devices
+with `pcie=1` on their own root port. The guest sees every card at the same
+bus and slot, so interface names (`ens18`), `/dev/disk/by-path` links and
+path-derived DHCP client-ids stay. A shared SCSI controller
+(`virtio-scsi-pci`, `lsi`) becomes one virtio-scsi controller per disk at
+Proxmox's controller positions, so those disks' by-path names can change:
+the plan says so per disk), PCI passthrough (managed vfio-pci; the device must exist here with
 an IOMMU group), USB devices by vendor:product, `serial0: socket` (the VM's
 serial console), extra serial ports, video card, guest agent, tablet,
 SMBIOS UUID and strings, VM generation id, NUMA, huge pages, CPU affinity,

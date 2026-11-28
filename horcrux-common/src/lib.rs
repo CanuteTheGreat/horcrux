@@ -3,6 +3,7 @@
 pub mod auth;
 pub mod console;
 pub mod lxc;
+pub mod pci_layout;
 pub mod remote_play;
 pub mod security;
 pub mod security_activity;
@@ -79,6 +80,20 @@ pub struct VmDisk {
     /// I/O limits (QEMU block throttling); unset = unlimited.
     #[serde(default, skip_serializing_if = "DiskThrottle::is_none")]
     pub throttle: DiskThrottle,
+    /// Guest PCI slot of the disk's own PCI function (the virtio-blk device,
+    /// or the disk's virtio-scsi controller) behind the Proxmox bridge
+    /// `pci_bus`; virtio and scsi disks with a Proxmox `pci_layout` only.
+    /// Unset = the layout's position for the disk's index (see
+    /// `pci_layout`). Keeps `/dev/disk/by-path` names of a moved VM.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "de_pci_slot"
+    )]
+    pub pci_slot: Option<u8>,
+    /// Proxmox PCI bridge (`pci.N`, 0-4) of `pci_slot`; unset = 0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pci_bus: Option<u8>,
 }
 
 /// Per-disk I/O limits (`VmDisk::throttle`): bytes/s and operations/s,
@@ -270,12 +285,15 @@ pub struct VmNic {
     /// (`tc`) when the VM starts; unset = unlimited.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rate_mbps: Option<u32>,
-    /// PCI slot of the card on the machine's root bus (bus 0, function 0),
-    /// e.g. 18 (0x12). Unset = QEMU picks the next free slot. The guest's
-    /// predictable interface name (`enp0s18`) and anything derived from the
-    /// PCI path (a systemd-networkd DHCP client-id IAID) follow this slot, so
-    /// a VM moved from another hypervisor keeps its network identity when
-    /// the slot is kept (the Proxmox importer does this: net0 = 0x12, ...).
+    /// PCI slot of the card, function 0: on x86 a pinned card (or a
+    /// `pci_layout` of `proxmox-q35`/`proxmox-i440fx`) puts the VM on Proxmox
+    /// VE's PCI bus tree, and the slot is on its bridge `pci_bus`; on ARM
+    /// `virt` it is on the root bus. E.g. 18 (0x12). Unset = the layout's
+    /// position for the card's index (Proxmox: net0 = 0x12, ...) or, with
+    /// the Horcrux layout, the next free slot. The guest's predictable
+    /// interface name (`ens18`/`enp6s18`) and anything derived from the
+    /// PCI path (a systemd-networkd DHCP client-id IAID) follow it, so a VM
+    /// moved from another hypervisor keeps its network identity.
     /// Accepted in JSON as a number or a string (`"0x12"`, `"18"`,
     /// `"00:12.0"`).
     #[serde(
@@ -284,18 +302,18 @@ pub struct VmNic {
         deserialize_with = "de_pci_slot"
     )]
     pub pci_slot: Option<u8>,
-    /// PCI bridge the card sits behind: unset/0 = the machine's legacy PCI
-    /// bus (`pci.0`, bus 0 on i440FX/ARM `virt`; the bridge `pci.0` behind
-    /// the DMI-to-PCI bridge on q35, as Proxmox lays it out), 1 = the PCI
-    /// bridge `pci.1`. The bridge is added to the machine when a card uses
-    /// it. Needs `pci_slot`; with bridge 1 the slot is 1-31. Proxmox seats
-    /// net6 and up there (net6 = slot 1, ...).
+    /// Proxmox PCI bridge the card sits behind: unset/0 = `pci.0` (bus 0 on
+    /// i440FX/ARM `virt`; the bridge `pci.0` behind the DMI-to-PCI bridge on
+    /// q35), 1-4 = the bridges `pci.1`-`pci.4` (the Horcrux layout of ARM
+    /// VMs has only `pci.1`). Needs `pci_slot`; behind a bridge the slot is
+    /// 1-31. Proxmox seats net6 and up on `pci.1` (net6 = slot 1, ...).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pci_bus: Option<u8>,
 }
 
-/// Highest PCI bridge number a NIC can sit behind.
-pub const NIC_PCI_BUS_MAX: u8 = 1;
+/// Highest PCI bridge number a NIC can sit behind (Proxmox's `pci.0`-
+/// `pci.4`; the Horcrux layout only has `pci.1`, see `pci_layout::check`).
+pub const NIC_PCI_BUS_MAX: u8 = pci_layout::PROXMOX_PCI_BUS_MAX;
 /// Slots of a PCI bridge (`pci.1`) a NIC can be pinned to.
 pub const NIC_PCI_BRIDGE_SLOT_MIN: u8 = 1;
 pub const NIC_PCI_BRIDGE_SLOT_MAX: u8 = 0x1f;
@@ -352,7 +370,9 @@ pub fn parse_nic_pci_pos(s: &str) -> std::result::Result<(Option<u8>, u8), Strin
                 return parse_pci_slot(slot).map(|s| (None, s));
             }
             if bus > NIC_PCI_BUS_MAX {
-                return Err(format!("PCI bridge pci.{bus}: only pci.1 is supported"));
+                return Err(format!(
+                    "PCI bridge pci.{bus}: only pci.1-pci.{NIC_PCI_BUS_MAX} exist"
+                ));
             }
             parse_pci_slot(slot).map(|s| (Some(bus), s))
         }
@@ -447,6 +467,13 @@ pub struct VmHardware {
     /// Chipset of x86 VMs.
     #[serde(default, skip_serializing_if = "MachineType::is_default")]
     pub machine: MachineType,
+    /// Guest PCI bus tree and card positions (`pci_layout` module):
+    /// `horcrux` (QEMU's own, the default), or `proxmox-q35` /
+    /// `proxmox-i440fx` = exactly the bridges and slots Proxmox VE gives
+    /// the same VM, so a moved guest keeps its interface names (`ens18`),
+    /// disk by-path links and DHCP identity. Must match `machine`.
+    #[serde(default, skip_serializing_if = "PciLayout::is_default")]
+    pub pci_layout: PciLayout,
     /// Firmware of x86 VMs: SeaBIOS (legacy BIOS) or OVMF (UEFI, with a
     /// per-VM EFI variable store next to the first disk).
     #[serde(default, skip_serializing_if = "Firmware::is_default")]
@@ -977,6 +1004,11 @@ pub struct VmHostPci {
     /// passthrough: the host loses its local display while the VM runs).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub allow_display_loss: bool,
+    /// Proxmox `pcie=1`: with the `proxmox-q35` layout the device sits on
+    /// its own PCIe root port (`ich9-pcie-port-N`), as Proxmox seats it;
+    /// off = on the PCI bridge `pci.0`. Ignored by the Horcrux layout.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pcie: bool,
 }
 
 /// What a [`VmHostPci::device`] string names.
@@ -1082,6 +1114,50 @@ impl MachineType {
         match self {
             MachineType::I440fx => "pc",
             MachineType::Q35 => "q35",
+        }
+    }
+}
+
+/// Guest PCI layout of a VM (`VmHardware::pci_layout`, see the
+/// `pci_layout` module).
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum PciLayout {
+    /// QEMU's own machine: cards on the root bus at the next free slot.
+    #[default]
+    Horcrux,
+    /// Proxmox VE's q35 tree (pve-q35-4.0.cfg + qemu-server positions).
+    ProxmoxQ35,
+    /// Proxmox VE's i440FX tree (bridges pci.1-pci.4 + qemu-server positions).
+    ProxmoxI440fx,
+}
+
+impl PciLayout {
+    pub fn is_default(&self) -> bool {
+        *self == PciLayout::Horcrux
+    }
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            PciLayout::Horcrux => "horcrux",
+            PciLayout::ProxmoxQ35 => "proxmox-q35",
+            PciLayout::ProxmoxI440fx => "proxmox-i440fx",
+        }
+    }
+    /// Parse [`PciLayout::as_str`] (UI select, CLI).
+    pub fn parse(s: &str) -> Option<PciLayout> {
+        [
+            PciLayout::Horcrux,
+            PciLayout::ProxmoxQ35,
+            PciLayout::ProxmoxI440fx,
+        ]
+        .into_iter()
+        .find(|l| l.as_str() == s)
+    }
+    /// The Proxmox layout of a machine type.
+    pub fn proxmox_for(machine: MachineType) -> PciLayout {
+        match machine {
+            MachineType::Q35 => PciLayout::ProxmoxQ35,
+            MachineType::I440fx => PciLayout::ProxmoxI440fx,
         }
     }
 }
@@ -1297,7 +1373,7 @@ impl VmHardware {
             if let Some(b) = n.pci_bus {
                 if b > NIC_PCI_BUS_MAX {
                     return Err(format!(
-                        "net{i}: PCI bridge {b} must be 0 or {NIC_PCI_BUS_MAX}"
+                        "net{i}: PCI bridge {b} must be 0-{NIC_PCI_BUS_MAX}"
                     ));
                 }
                 if n.pci_slot.is_none() {
@@ -2185,7 +2261,8 @@ mod tests {
         assert_eq!(parse_nic_pci_pos("0x12"), Ok((None, 0x12)));
         assert_eq!(parse_nic_pci_pos("pci.1:0x01"), Ok((Some(1), 1)));
         assert_eq!(parse_nic_pci_pos("pci.0:18"), Ok((None, 18)));
-        assert!(parse_nic_pci_pos("pci.2:1").is_err() && parse_nic_pci_pos("pci.x:1").is_err());
+        assert_eq!(parse_nic_pci_pos("pci.3:1"), Ok((Some(3), 1)));
+        assert!(parse_nic_pci_pos("pci.5:1").is_err() && parse_nic_pci_pos("pci.x:1").is_err());
         assert_eq!(format_nic_pci_pos(Some(1), 1), "pci.1:0x01");
         assert_eq!(format_nic_pci_pos(None, 0x12), "0x12");
         assert_eq!(proxmox_nic_pci_addr(0), Some((0, 0x12)));
@@ -2235,7 +2312,7 @@ mod tests {
         hw.nets[0].pci_slot = Some(1);
         assert!(hw.validate().unwrap_err().contains("two cards"));
         hw.nets[0].pci_slot = Some(0x12);
-        hw.nets[0].pci_bus = Some(2);
+        hw.nets[0].pci_bus = Some(5);
         assert!(hw.validate().unwrap_err().contains("bridge"));
         hw.nets[0].pci_bus = None;
         hw.nets[1].pci_slot = None;
