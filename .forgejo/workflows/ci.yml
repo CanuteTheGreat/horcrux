@@ -715,6 +715,16 @@ jobs:
           bash "$GITHUB_WORKSPACE/ci/mem-probe.sh" mark "VM TPM state"
           bash horcrux-api/tests/tpm_state_e2e.sh target/debug/horcrux-api
 
+      - name: "UEFI variable store layout (4 MiB Proxmox-style store boots with the matching OVMF, mismatches refused, real QEMU + OVMF)"
+        # ovmf_layout_e2e.sh starts UEFI VMs whose EFI variable store is the first
+        # 540672 bytes of a 1 MiB Proxmox efidisk (raw and qcow2): the 4 MiB
+        # OVMF code must be chosen and OVMF must boot (no CPU exception on the
+        # serial console). An odd-sized store, a store with a backing file and a
+        # layout no installed firmware has are refused at start with a clear error.
+        run: |
+          bash "$GITHUB_WORKSPACE/ci/mem-probe.sh" mark "UEFI variable store layout"
+          bash horcrux-api/tests/ovmf_layout_e2e.sh target/debug/horcrux-api
+
       - name: VM networking + hardware (real taps, VLAN, PXE, live CD-ROM)
         # NET_ADMIN + /dev/net/tun sibling container with real QEMU: Host
         # Bridges API (create, re-create at start), ISO download, a VM NIC

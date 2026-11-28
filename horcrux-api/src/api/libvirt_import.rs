@@ -1477,15 +1477,15 @@ async fn run_import(
             let nvp = FsPath::new(nv);
             if nvp.is_file() {
                 let vars = crate::vm::firmware::efivars_path(&disk0);
-                let tpl = crate::vm::firmware::find_ovmf_for(secure).map(|o| o.vars_template);
                 let nv_info: serde_json::Value =
                     serde_json::from_str(&qemu_img(&["info", "--output=json", nv]).await?)
                         .map_err(|e| ApiError::Internal(format!("qemu-img info: {e}")))?;
-                let tpl_len = tpl
-                    .as_ref()
-                    .and_then(|t| std::fs::metadata(t).ok())
-                    .map(|m| m.len());
-                if tpl_len.is_some() && nv_info["virtual-size"].as_u64() == tpl_len {
+                // The store's own size picks the firmware build (2M/4M); a
+                // store with a backing file is never followed.
+                let size = nv_info["virtual-size"].as_u64().unwrap_or(0);
+                let fits = nv_info.get("backing-filename").is_none()
+                    && crate::vm::firmware::find_ovmf_for_size(secure, size).is_some();
+                if fits {
                     let f = nv_info["format"].as_str().unwrap_or("raw").to_string();
                     qemu_img(&[
                         "convert",

@@ -24,19 +24,93 @@ pub struct Ovmf {
 }
 
 impl Ovmf {
-    pub fn code_format(&self) -> &str {
-        if self.code.extension().is_some_and(|e| e == "qcow2") {
-            "qcow2"
-        } else {
-            "raw"
+    /// Image format of the code file, from its magic bytes (the extension is
+    /// only the fallback for an unreadable file).
+    pub fn code_format(&self) -> &'static str {
+        image_format(&self.code)
+    }
+    pub fn vars_format(&self) -> &'static str {
+        image_format(&self.vars_template)
+    }
+}
+
+/// Size of a 2 MiB-build OVMF variable store (`OVMF_VARS.fd`).
+pub const VARS_SIZE_2M: u64 = 131_072;
+/// Size of a 4 MiB-build OVMF variable store (`OVMF_VARS_4M.*`, Proxmox
+/// `efidisk0 ... efitype=4m`).
+pub const VARS_SIZE_4M: u64 = 540_672;
+
+/// Format and virtual size of a firmware image, decided from its content.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ImageInfo {
+    pub format: &'static str,
+    pub virtual_size: u64,
+}
+
+/// Read an image's format and virtual size without trusting its extension.
+/// A qcow2 with a backing file or an external data file is refused: QEMU
+/// would read another file when it opens the store.
+pub fn image_info(path: &Path) -> std::io::Result<ImageInfo> {
+    use std::io::Read;
+    let bad = |m: &str| std::io::Error::new(std::io::ErrorKind::InvalidData, m.to_string());
+    let mut file = std::fs::File::open(path)?;
+    let len = file.metadata()?.len();
+    let mut h = [0u8; 80];
+    let mut n = 0;
+    while n < h.len() {
+        match file.read(&mut h[n..])? {
+            0 => break,
+            k => n += k,
         }
     }
-    pub fn vars_format(&self) -> &str {
-        if self.vars_template.extension().is_some_and(|e| e == "qcow2") {
-            "qcow2"
-        } else {
-            "raw"
+    if n >= 4 && &h[..4] == b"QFI\xfb" {
+        if n < 72 {
+            return Err(bad("short qcow2 header"));
         }
+        let version = u32::from_be_bytes(h[4..8].try_into().unwrap());
+        if !(2..=3).contains(&version) {
+            return Err(bad("unsupported qcow2 version"));
+        }
+        if u64::from_be_bytes(h[8..16].try_into().unwrap()) != 0 {
+            return Err(bad("qcow2 store has a backing file"));
+        }
+        if version == 3 {
+            if n < 80 {
+                return Err(bad("short qcow2 header"));
+            }
+            let incompat = u64::from_be_bytes(h[72..80].try_into().unwrap());
+            if incompat & (1 << 2) != 0 {
+                return Err(bad("qcow2 store uses an external data file"));
+            }
+        }
+        Ok(ImageInfo {
+            format: "qcow2",
+            virtual_size: u64::from_be_bytes(h[24..32].try_into().unwrap()),
+        })
+    } else {
+        Ok(ImageInfo {
+            format: "raw",
+            virtual_size: len,
+        })
+    }
+}
+
+fn image_format(path: &Path) -> &'static str {
+    match image_info(path) {
+        Ok(i) => i.format,
+        Err(_) if path.extension().is_some_and(|e| e == "qcow2") => "qcow2",
+        Err(_) => "raw",
+    }
+}
+
+/// `format=` of a VM's own variable store: what is really on disk (an imported
+/// store may be raw), qcow2 when it does not exist yet (ensure_efivars makes one).
+pub fn efivars_format(disk0: &Path) -> &'static str {
+    let p = efivars_path(disk0);
+    if p.exists() {
+        image_format(&p)
+    } else {
+        "qcow2"
     }
 }
 
@@ -153,28 +227,51 @@ pub fn find_ovmf_for(secure_boot: bool) -> Option<Ovmf> {
     })
 }
 
-/// Read the virtual size without trusting the extension: imported sidecars can
-/// have a qcow2 filename even when a caller supplied a raw image.
-fn image_virtual_size(path: &Path) -> std::io::Result<u64> {
-    use std::io::Read;
-    let mut file = std::fs::File::open(path)?;
-    let len = file.metadata()?.len();
-    let mut header = [0u8; 32];
-    let n = file.read(&mut header)?;
-    if n >= 4 && &header[..4] == b"QFI\xfb" {
-        if n < 32 {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                "short qcow2 header",
-            ));
-        }
-        Ok(u64::from_be_bytes(header[24..32].try_into().unwrap()))
+fn override_set(secure: bool) -> bool {
+    if secure {
+        std::env::var_os("HORCRUX_OVMF_SECBOOT_CODE").is_some()
+            && std::env::var_os("HORCRUX_OVMF_SECBOOT_VARS").is_some()
     } else {
-        Ok(len)
+        std::env::var_os("HORCRUX_OVMF_CODE").is_some()
+            && std::env::var_os("HORCRUX_OVMF_VARS").is_some()
     }
 }
 
-/// Select firmware for the existing store, refusing mismatched pflash layouts.
+fn template_size(o: &Ovmf) -> Option<u64> {
+    image_info(&o.vars_template).ok().map(|i| i.virtual_size)
+}
+
+/// The installed firmware pair whose variable template has `size` bytes
+/// (131072 = 2 MiB build, 540672 = 4 MiB build). An explicit override is
+/// authoritative and never silently replaced by another build.
+pub fn find_ovmf_for_size(secure: bool, size: u64) -> Option<Ovmf> {
+    if let Some(p) = find_ovmf_for(secure) {
+        if template_size(&p) == Some(size) {
+            return Some(p);
+        }
+    }
+    if override_set(secure) {
+        return None;
+    }
+    let candidates = if secure {
+        OVMF_SECBOOT_CANDIDATES
+    } else {
+        OVMF_CANDIDATES
+    };
+    candidates.iter().find_map(|(c, v)| {
+        let (c, v) = (Path::new(c), Path::new(v));
+        let o = Ovmf {
+            code: c.to_path_buf(),
+            vars_template: v.to_path_buf(),
+        };
+        (c.is_file() && v.is_file() && template_size(&o) == Some(size)).then_some(o)
+    })
+}
+
+/// Select firmware for the VM: the host's preferred build for a new VM, the
+/// build matching the VM's existing variable store otherwise. The store is
+/// the record of the chosen variant (its size says 2M or 4M); a store no
+/// installed build matches is an error here, never a boot into #GP.
 pub fn find_ovmf_matching(secure: bool, disk0: &Path) -> Result<Ovmf> {
     let vars = efivars_path(disk0);
     let preferred = find_ovmf_for(secure).ok_or_else(|| {
@@ -187,43 +284,29 @@ pub fn find_ovmf_matching(secure: bool, disk0: &Path) -> Result<Ovmf> {
     if !vars.exists() {
         return Ok(preferred);
     }
-    let size = image_virtual_size(&vars).map_err(|e| {
-        Error::Validation(format!(
-            "cannot read EFI variable store {}: {e}",
+    let size = image_info(&vars)
+        .map_err(|e| {
+            Error::Validation(format!(
+                "cannot use EFI variable store {}: {e}",
+                vars.display()
+            ))
+        })?
+        .virtual_size;
+    if size != VARS_SIZE_2M && size != VARS_SIZE_4M {
+        return Err(Error::Validation(format!(
+            "EFI variable store {} has an unsupported size ({size} bytes; OVMF uses {VARS_SIZE_2M} or {VARS_SIZE_4M})",
             vars.display()
+        )));
+    }
+    find_ovmf_for_size(secure, size).ok_or_else(|| {
+        Error::Validation(format!(
+            "no matching {}OVMF firmware for EFI variable store {} ({} MiB layout, {size} bytes); install a firmware build with a {} MiB variable store (Gentoo: sys-firmware/edk2-bin, Debian/Ubuntu: ovmf)",
+            if secure { "Secure Boot " } else { "" },
+            vars.display(),
+            if size == VARS_SIZE_4M { 4 } else { 2 },
+            if size == VARS_SIZE_4M { 4 } else { 2 },
         ))
-    })?;
-    if image_virtual_size(&preferred.vars_template).ok() == Some(size) {
-        return Ok(preferred);
-    }
-    // An explicit override is authoritative and must never silently fall back.
-    let override_set = if secure {
-        std::env::var_os("HORCRUX_OVMF_SECBOOT_CODE").is_some()
-            && std::env::var_os("HORCRUX_OVMF_SECBOOT_VARS").is_some()
-    } else {
-        std::env::var_os("HORCRUX_OVMF_CODE").is_some()
-            && std::env::var_os("HORCRUX_OVMF_VARS").is_some()
-    };
-    if !override_set {
-        let candidates = if secure {
-            OVMF_SECBOOT_CANDIDATES
-        } else {
-            OVMF_CANDIDATES
-        };
-        for (code, template) in candidates {
-            let (code, template) = (Path::new(code), Path::new(template));
-            if code.is_file()
-                && template.is_file()
-                && image_virtual_size(template).ok() == Some(size)
-            {
-                return Ok(Ovmf {
-                    code: code.to_path_buf(),
-                    vars_template: template.to_path_buf(),
-                });
-            }
-        }
-    }
-    Err(Error::Validation(format!("no matching {}OVMF firmware for EFI variable store {} (virtual size {size} bytes); install a matching firmware build", if secure { "Secure Boot " } else { "" }, vars.display())))
+    })
 }
 
 /// Why a Secure Boot VM can't start here.
@@ -617,6 +700,9 @@ pub fn copy_live_tpm_file(src: &Path, dst: &Path) -> Result<()> {
 mod tests {
     use super::*;
 
+    /// HORCRUX_OVMF_* are process-global: tests that set them take this.
+    static ENV: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     /// A state blob with swtpm's header: version, min version, header size,
     /// flags, total length (big endian) at bytes 6..10, then payload.
     fn blob(total: usize) -> Vec<u8> {
@@ -760,31 +846,233 @@ mod tests {
         assert_eq!(tpm_socket(d), PathBuf::from("/vms/vm-1.tpm.sock"));
     }
 
+    fn qcow2_header(size: u64, backing: u64, incompat: u64) -> Vec<u8> {
+        let mut h = vec![0u8; 80];
+        h[..4].copy_from_slice(b"QFI\xfb");
+        h[4..8].copy_from_slice(&3u32.to_be_bytes());
+        h[8..16].copy_from_slice(&backing.to_be_bytes());
+        h[24..32].copy_from_slice(&size.to_be_bytes());
+        h[72..80].copy_from_slice(&incompat.to_be_bytes());
+        h
+    }
+
     #[test]
-    fn firmware_image_virtual_size_handles_raw_and_qcow2() {
+    fn image_info_reads_format_and_size_from_content() {
         let d = tempfile::tempdir().unwrap();
-        for size in [131072u64, 540672] {
-            let raw = d.path().join(format!("{size}.fd"));
-            let f = std::fs::File::create(&raw).unwrap();
-            f.set_len(size).unwrap();
-            assert_eq!(image_virtual_size(&raw).unwrap(), size);
-            let qcow = d.path().join(format!("{size}.qcow2"));
-            let mut header = [0u8; 32];
-            header[..4].copy_from_slice(b"QFI\xfb");
-            header[24..32].copy_from_slice(&size.to_be_bytes());
-            std::fs::write(&qcow, header).unwrap();
-            assert_eq!(image_virtual_size(&qcow).unwrap(), size);
-            let ovmf = Ovmf {
-                code: qcow.clone(),
-                vars_template: qcow,
+        for size in [VARS_SIZE_2M, VARS_SIZE_4M] {
+            // raw content under a qcow2 name and vice versa: content wins
+            let raw = d.path().join(format!("{size}.qcow2"));
+            std::fs::File::create(&raw).unwrap().set_len(size).unwrap();
+            assert_eq!(
+                image_info(&raw).unwrap(),
+                ImageInfo {
+                    format: "raw",
+                    virtual_size: size
+                }
+            );
+            let q = d.path().join(format!("{size}.fd"));
+            std::fs::write(&q, qcow2_header(size, 0, 0)).unwrap();
+            assert_eq!(
+                image_info(&q).unwrap(),
+                ImageInfo {
+                    format: "qcow2",
+                    virtual_size: size
+                }
+            );
+            let o = Ovmf {
+                code: q.clone(),
+                vars_template: raw,
             };
-            assert_eq!(ovmf.code_format(), "qcow2");
-            assert_eq!(ovmf.vars_format(), "qcow2");
+            assert_eq!(o.code_format(), "qcow2");
+            assert_eq!(o.vars_format(), "raw");
         }
     }
 
     #[test]
+    fn image_info_refuses_unsafe_or_truncated_qcow2() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("x");
+        std::fs::write(&p, qcow2_header(VARS_SIZE_4M, 512, 0)).unwrap();
+        assert!(image_info(&p).unwrap_err().to_string().contains("backing"));
+        std::fs::write(&p, qcow2_header(VARS_SIZE_4M, 0, 1 << 2)).unwrap();
+        assert!(image_info(&p)
+            .unwrap_err()
+            .to_string()
+            .contains("data file"));
+        std::fs::write(&p, &qcow2_header(VARS_SIZE_4M, 0, 0)[..40]).unwrap();
+        assert!(image_info(&p).is_err());
+        let mut h = qcow2_header(VARS_SIZE_4M, 0, 0);
+        h[4..8].copy_from_slice(&9u32.to_be_bytes());
+        std::fs::write(&p, h).unwrap();
+        assert!(image_info(&p).is_err());
+    }
+
+    fn have_qemu_img() -> bool {
+        std::process::Command::new("qemu-img")
+            .arg("--version")
+            .output()
+            .is_ok_and(|o| o.status.success())
+    }
+
+    fn qemu_img(args: &[&str]) {
+        let o = std::process::Command::new("qemu-img")
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    }
+
+    #[test]
+    fn real_qemu_img_files_are_read_correctly() {
+        if !have_qemu_img() {
+            eprintln!("qemu-img missing: skipped");
+            return;
+        }
+        let d = tempfile::tempdir().unwrap();
+        for size in [VARS_SIZE_2M, VARS_SIZE_4M] {
+            let q = d.path().join(format!("{size}.qcow2"));
+            qemu_img(&[
+                "create",
+                "-q",
+                "-f",
+                "qcow2",
+                &q.to_string_lossy(),
+                &size.to_string(),
+            ]);
+            assert_eq!(
+                image_info(&q).unwrap(),
+                ImageInfo {
+                    format: "qcow2",
+                    virtual_size: size
+                }
+            );
+            let r = d.path().join(format!("{size}.raw"));
+            qemu_img(&[
+                "convert",
+                "-f",
+                "qcow2",
+                "-O",
+                "raw",
+                &q.to_string_lossy(),
+                &r.to_string_lossy(),
+            ]);
+            assert_eq!(
+                image_info(&r).unwrap(),
+                ImageInfo {
+                    format: "raw",
+                    virtual_size: size
+                }
+            );
+        }
+        // a backing file is refused
+        let base = d.path().join("base.qcow2");
+        qemu_img(&[
+            "create",
+            "-q",
+            "-f",
+            "qcow2",
+            &base.to_string_lossy(),
+            "540672",
+        ]);
+        let top = d.path().join("top.qcow2");
+        qemu_img(&[
+            "create",
+            "-q",
+            "-f",
+            "qcow2",
+            "-b",
+            &base.to_string_lossy(),
+            "-F",
+            "qcow2",
+            &top.to_string_lossy(),
+        ]);
+        assert!(image_info(&top).is_err());
+    }
+
+    /// Env overrides are process-global: all matching cases run in one test.
+    #[test]
+    fn matching_picks_the_build_of_the_existing_store() {
+        let _g = ENV.lock().unwrap_or_else(|e| e.into_inner());
+        let d = tempfile::tempdir().unwrap();
+        let mk = |name: &str, size: u64, qcow: bool| {
+            let p = d.path().join(name);
+            if qcow {
+                std::fs::write(&p, qcow2_header(size, 0, 0)).unwrap();
+            } else {
+                std::fs::File::create(&p).unwrap().set_len(size).unwrap();
+            }
+            p
+        };
+        let (c2, v2) = (
+            mk("c2.fd", 2 << 20, false),
+            mk("v2.fd", VARS_SIZE_2M, false),
+        );
+        let (c4, v4) = (
+            mk("c4.qcow2", 4 << 20, true),
+            mk("v4.qcow2", VARS_SIZE_4M, true),
+        );
+        let disk = d.path().join("vm.qcow2");
+        let store = efivars_path(&disk);
+        std::env::set_var("HORCRUX_OVMF_CODE", &c4);
+        std::env::set_var("HORCRUX_OVMF_VARS", &v4);
+        // new VM: the preferred (4M) pair
+        let o = find_ovmf_matching(false, &disk).unwrap();
+        assert_eq!(o.code, c4);
+        // 4M qcow2 store: 4M pair, qcow2 drive format
+        std::fs::write(&store, qcow2_header(VARS_SIZE_4M, 0, 0)).unwrap();
+        assert_eq!(find_ovmf_matching(false, &disk).unwrap().code, c4);
+        assert_eq!(efivars_format(&disk), "qcow2");
+        // raw 4M store (Proxmox efidisk head): matches, format raw
+        std::fs::File::create(&store)
+            .unwrap()
+            .set_len(VARS_SIZE_4M)
+            .unwrap();
+        assert_eq!(find_ovmf_matching(false, &disk).unwrap().code, c4);
+        assert_eq!(efivars_format(&disk), "raw");
+        // 2M store while the override pins the 4M pair: refused, never #GP
+        std::fs::File::create(&store)
+            .unwrap()
+            .set_len(VARS_SIZE_2M)
+            .unwrap();
+        let e = find_ovmf_matching(false, &disk).unwrap_err().to_string();
+        assert!(e.contains("no matching") && e.contains("2 MiB"), "{e}");
+        // 2M override matches the 2M store
+        std::env::set_var("HORCRUX_OVMF_CODE", &c2);
+        std::env::set_var("HORCRUX_OVMF_VARS", &v2);
+        assert_eq!(find_ovmf_matching(false, &disk).unwrap().code, c2);
+        // an unknown size is refused with its own message
+        std::fs::File::create(&store)
+            .unwrap()
+            .set_len(4096)
+            .unwrap();
+        let e = find_ovmf_matching(false, &disk).unwrap_err().to_string();
+        assert!(e.contains("unsupported size"), "{e}");
+        // a store with a backing file is refused
+        std::fs::write(&store, qcow2_header(VARS_SIZE_2M, 99, 0)).unwrap();
+        assert!(find_ovmf_matching(false, &disk).is_err());
+        // secure boot with no secboot firmware installed here
+        std::env::remove_var("HORCRUX_OVMF_CODE");
+        std::env::remove_var("HORCRUX_OVMF_VARS");
+        std::env::set_var("HORCRUX_OVMF_SECBOOT_CODE", &c4);
+        std::env::set_var("HORCRUX_OVMF_SECBOOT_VARS", &v4);
+        std::fs::File::create(&store)
+            .unwrap()
+            .set_len(VARS_SIZE_2M)
+            .unwrap();
+        let e = find_ovmf_matching(true, &disk).unwrap_err().to_string();
+        assert!(e.contains("Secure Boot"), "{e}");
+        std::fs::File::create(&store)
+            .unwrap()
+            .set_len(VARS_SIZE_4M)
+            .unwrap();
+        assert_eq!(find_ovmf_matching(true, &disk).unwrap().code, c4);
+        std::env::remove_var("HORCRUX_OVMF_SECBOOT_CODE");
+        std::env::remove_var("HORCRUX_OVMF_SECBOOT_VARS");
+    }
+
+    #[test]
     fn ovmf_override_needs_both_files() {
+        let _g = ENV.lock().unwrap_or_else(|e| e.into_inner());
         let dir = tempfile::tempdir().unwrap();
         let code = dir.path().join("code.fd");
         let vars = dir.path().join("vars.fd");

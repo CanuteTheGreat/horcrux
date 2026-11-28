@@ -326,8 +326,9 @@ pub fn qemu_command(
                 ),
                 "-drive".into(),
                 format!(
-                    "if=pflash,unit=1,id={},format=qcow2,file={}",
+                    "if=pflash,unit=1,id={},format={},file={}",
                     super::firmware::EFIVARS_DRIVE_ID,
+                    super::firmware::efivars_format(&vm.disk_path),
                     escape(&super::firmware::efivars_path(&vm.disk_path).to_string_lossy())
                 ),
             ]);
