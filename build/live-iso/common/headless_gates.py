@@ -175,11 +175,12 @@ def probe(label, user, shcmd):
             argv = as_user(user, ["env", "-i", "HOME=" + pwd.getpwnam(user).pw_dir, "TERM=xterm", "SHELL=/bin/sh", "PATH=/usr/local/bin:/usr/bin:/bin", "sh", "-lc", shcmd])
         os.execvp(argv[0], argv)
     found = ""
+    seen = b""
     end = time.time() + 12
     while time.time() < end and not found:
         try:
             os.set_blocking(fd, False)
-            os.read(fd, 65536)      # keep the pty drained so the editor never blocks on a full buffer
+            seen += os.read(fd, 65536)      # keep the pty drained so the editor never blocks on a full buffer
         except OSError:
             pass
         now = comms()
@@ -199,6 +200,8 @@ def probe(label, user, shcmd):
     except OSError:
         pass
     print("EDITOR-PROBE", label, "->", found or "none")
+    if not found:    # say why the tool never opened an editor (permission, missing binary, ...)
+        print("EDITOR-ERROR", label, "output:", seen.decode("utf8", "replace")[-160:].replace("\r", " ").replace("\n", " "))
 os.makedirs("/tmp/hx-editor-probe", exist_ok=True)
 os.system("rm -rf /tmp/hx-editor-probe/git /tmp/hx-editor-probe/f; mkdir -p /tmp/hx-editor-probe/git; chown -R %s /tmp/hx-editor-probe; chmod 777 /tmp/hx-editor-probe; touch /tmp/hx-editor-probe/f" % USER)
 subprocess.run(as_user(USER, ["git", "init", "-q", "/tmp/hx-editor-probe/git"]), capture_output=True)
