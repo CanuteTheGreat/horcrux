@@ -50,11 +50,30 @@ pub fn Login() -> impl IntoView {
         let navigate = navigate.clone();
         move |outcome: LoginOutcome| match outcome {
             LoginOutcome::LoggedIn(r) => {
-                if r.tfa_setup_required {
-                    navigate("/auth/mfa?setup=required", Default::default());
+                let target = if r.tfa_setup_required {
+                    "/auth/mfa?setup=required"
                 } else {
-                    navigate("/", Default::default());
-                }
+                    "/"
+                };
+                navigate(target, Default::default());
+                // The token is stored by now. If the in-page navigation did not leave /login
+                // (seen on fresh installs: the button stayed on "Logging in..." until a manual
+                // reload), load the target for real instead of leaving the user stuck.
+                set_timeout(
+                    move || {
+                        if let Some(w) = web_sys::window() {
+                            let on_login = w
+                                .location()
+                                .pathname()
+                                .map(|p| p == "/login")
+                                .unwrap_or(false);
+                            if on_login {
+                                let _ = w.location().set_href(target);
+                            }
+                        }
+                    },
+                    std::time::Duration::from_millis(1500),
+                );
             }
             LoginOutcome::SecondFactor(ch) => {
                 set_challenge.set(Some(ch));
