@@ -576,6 +576,7 @@ pub fn plan(spec: &Spec, live: &Live, prune: bool) -> Plan {
                     diff(&mut d, "peers", &l.peers, &w.peers);
                     diff(&mut d, "mtu", &l.mtu, &w.mtu);
                     diff(&mut d, "dst_port", &l.dst_port, &w.dst_port);
+                    diff(&mut d, "outer_vlan", &l.outer_vlan, &w.outer_vlan);
                     let blocked =
                         l.zone_type != w.zone_type && live.vnets.iter().any(|v| v.zone == w.id);
                     if blocked {

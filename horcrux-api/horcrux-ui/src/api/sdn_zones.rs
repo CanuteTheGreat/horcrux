@@ -19,6 +19,8 @@ pub struct Zone {
     pub mtu: Option<u16>,
     #[serde(default)]
     pub dst_port: Option<u16>,
+    #[serde(default)]
+    pub outer_vlan: Option<u16>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
