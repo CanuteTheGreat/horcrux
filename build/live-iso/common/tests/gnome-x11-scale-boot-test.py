@@ -48,7 +48,7 @@ HP = "/usr/libexec/gnome-session-openrc-helper"
 # lets it in), so mutter starts Xwayland eagerly at login. It only reads, never sets anything.
 EAGER = ("sh -c 'for i in $(seq 60); do d=$(" + HP + " x-display); a=$(" + HP + " x-authority); "
          "[ -n \"$d\" ] && DISPLAY=$d XAUTHORITY=$a xprop -root _NET_SUPPORTING_WM_CHECK >/dev/null 2>&1 && "
-         "{ echo \"$(date +%s) $d\" > /tmp/gxb-eager.ok; exec env DISPLAY=$d XAUTHORITY=$a xprop -root -spy _XSETTINGS_S0 >/dev/null 2>&1; }; sleep 1; done'")
+         "{ echo \"$d\" > /tmp/gxb-eager.ok; exec env DISPLAY=$d XAUTHORITY=$a xprop -root -spy _XSETTINGS_S0 >/dev/null 2>&1; }; sleep 1; done'")
 
 
 def free_port():
@@ -187,8 +187,8 @@ class Test:
                     + (vm.out(f"pgrep -a -u {uid} -x Xwayland || echo none")[:200]) + "; services: "
                     + vm.out(f"su - {a.user} -c 'XDG_RUNTIME_DIR=/run/user/{uid} rc-status -U 2>/dev/null' | grep -i -e xsettings -e settings-daemon | tr -s ' ' | tr '\\n' ';'")))
         if eager:
-            self.check(n, "eager-xwayland-at-login", bool(vm.out("cat /tmp/gxb-eager.ok 2>/dev/null")),
-                       "the autostarted X11 client got into Xwayland: " + (vm.out("cat /tmp/gxb-eager.ok 2>/dev/null") or "no"))
+            ok = run.wait(lambda: vm.out("cat /tmp/gxb-eager.ok 2>/dev/null"), 30, step=2)
+            self.check(n, "eager-xwayland-at-login", bool(ok), f"the autostarted X11 client got into Xwayland on {ok or 'nothing'}")
         st = vm.out(f"su - {a.user} -c {gsl.shq('XDG_RUNTIME_DIR=/run/user/' + str(uid) + ' rc-service -U gsd-xsettings status')} 2>&1")
         self.check(n, "gsd-xsettings-service-started", "started" in st, repr(st[-120:]))
         # 2. Xft.dpi = 96 x UiScalingFactor (x text scaling) on the session's display
