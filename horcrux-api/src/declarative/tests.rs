@@ -144,6 +144,7 @@ fn export_then_plan_is_in_sync_and_survives_yaml() {
             peers: vec![],
             mtu: None,
             dst_port: None,
+            outer_vlan: None,
         }],
         vms: vec![live_vm("app1", VmStatus::Running)],
         ..Default::default()

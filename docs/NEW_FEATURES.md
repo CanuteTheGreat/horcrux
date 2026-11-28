@@ -167,6 +167,10 @@ Complete VXLAN overlay networking for multi-node clusters.
 
 **Already Implemented:** See `horcrux-api/src/sdn/vlan.rs` (270 lines)
 
+### QinQ (stacked VLAN) zones
+
+A `qinq` SDN zone (Network > SDN > Zones, or `POST /api/sdn/zones {"id":"qq","zone_type":"qinq","uplink":"eth0","outer_vlan":200}`) carries each customer's own VLAN ids across one service VLAN: Horcrux creates one 802.1ad service-VLAN device (`qs<outer>`) on the uplink, and every VNet's tag is the inner 802.1Q VLAN (`<vnet>v<tag>`) stacked on it and enslaved to the VNet's bridge. The service device is removed with the last VNet of the zone. The uplink and the switch ports must pass 802.1ad frames (MTU +4 bytes per tag).
+
 ## 🖥️ Web UI Enhancements
 
 ### New Pages

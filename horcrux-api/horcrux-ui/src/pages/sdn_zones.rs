@@ -21,6 +21,7 @@ pub fn SdnZonesPage() -> impl IntoView {
     let z_id = create_rw_signal(String::new());
     let z_type = create_rw_signal("simple".to_string());
     let z_uplink = create_rw_signal(String::new());
+    let z_outer = create_rw_signal(String::new());
     let z_local = create_rw_signal(String::new());
     let z_peers = create_rw_signal(String::new());
     let z_mtu = create_rw_signal(String::new());
@@ -80,7 +81,7 @@ pub fn SdnZonesPage() -> impl IntoView {
             id: z_id.get().trim().to_string(),
             zone_type: kind.clone(),
             description: String::new(),
-            uplink: if kind == "vlan" {
+            uplink: if kind == "vlan" || kind == "qinq" {
                 opt(z_uplink.get())
             } else {
                 None
@@ -103,6 +104,11 @@ pub fn SdnZonesPage() -> impl IntoView {
             },
             mtu: z_mtu.get().trim().parse().ok(),
             dst_port: None,
+            outer_vlan: if kind == "qinq" {
+                z_outer.get().trim().parse().ok()
+            } else {
+                None
+            },
         };
         spawn_local(async move {
             match sdn::create_zone(&z).await {
@@ -233,10 +239,13 @@ pub fn SdnZonesPage() -> impl IntoView {
                 <div class="form-group"><label for="zone-type">"Type"</label><select id="zone-type" prop:value=z_type on:change=move |ev| z_type.set(event_target_value(&ev))>
                     <option value="simple">"Simple (isolated bridge)"</option>
                     <option value="vlan">"VLAN"</option>
+                    <option value="qinq">"QinQ (stacked VLAN)"</option>
                     <option value="vxlan">"VXLAN"</option>
                 </select></div>
-                <div class="form-group"><label for="zone-uplink">"Uplink (VLAN zones)"</label><input id="zone-uplink" type="text" placeholder="eth0" prop:value=z_uplink
+                <div class="form-group"><label for="zone-uplink">"Uplink (VLAN / QinQ zones)"</label><input id="zone-uplink" type="text" placeholder="eth0" prop:value=z_uplink
                     on:input=move |ev| z_uplink.set(event_target_value(&ev))/></div>
+                <div class="form-group narrow"><label for="zone-outer">"Service VLAN (QinQ zones)"</label><input id="zone-outer" type="text" placeholder="200" prop:value=z_outer
+                    on:input=move |ev| z_outer.set(event_target_value(&ev))/></div>
                 <div class="form-group"><label for="zone-local">"This node (VXLAN zones)"</label><input id="zone-local" type="text" placeholder="10.0.0.11" prop:value=z_local
                     on:input=move |ev| z_local.set(event_target_value(&ev))/></div>
                 <div class="form-group wide"><label for="zone-peers">"Peers (VXLAN zones)"</label><input id="zone-peers" type="text" placeholder="10.0.0.12,10.0.0.13" prop:value=z_peers
@@ -246,7 +255,7 @@ pub fn SdnZonesPage() -> impl IntoView {
                 <button id="zone-create" type="submit" class="btn btn-primary">"Add zone"</button>
             </form>
             <table class="vm-table" id="zone-table">
-                <thead><tr><th>"Zone"</th><th>"Type"</th><th>"Uplink"</th><th>"Local"</th><th>"Peers"</th><th>"MTU"</th><th></th></tr></thead>
+                <thead><tr><th>"Zone"</th><th>"Type"</th><th>"Uplink"</th><th>"S-VLAN"</th><th>"Local"</th><th>"Peers"</th><th>"MTU"</th><th></th></tr></thead>
                 <tbody>
                     {move || zones.get().into_iter().map(|z| {
                         let id = z.id.clone();
@@ -254,6 +263,7 @@ pub fn SdnZonesPage() -> impl IntoView {
                             <tr class="zone-row">
                                 <td>{z.id.clone()}</td><td>{z.zone_type.clone()}</td>
                                 <td>{z.uplink.clone().unwrap_or_default()}</td>
+                                <td>{z.outer_vlan.map(|s| s.to_string()).unwrap_or_default()}</td>
                                 <td>{z.local_ip.clone().unwrap_or_default()}</td>
                                 <td>{z.peers.join(", ")}</td>
                                 <td>{z.mtu.map(|m| m.to_string()).unwrap_or_default()}</td>
@@ -272,7 +282,7 @@ pub fn SdnZonesPage() -> impl IntoView {
                     <option value="">"zone..."</option>
                     {move || zones.get().into_iter().map(|z| view! { <option value=z.id.clone()>{z.id.clone()}</option> }).collect_view()}
                 </select></div>
-                <div class="form-group narrow"><label for="vnet-tag">"VLAN id or VNI"</label><input id="vnet-tag" type="text" placeholder="100" prop:value=v_tag
+                <div class="form-group narrow"><label for="vnet-tag">"VLAN id, inner VLAN (QinQ) or VNI"</label><input id="vnet-tag" type="text" placeholder="100" prop:value=v_tag
                     on:input=move |ev| v_tag.set(event_target_value(&ev))/></div>
                 <label><input id="vnet-aware" type="checkbox" prop:checked=v_aware
                     on:change=move |ev| v_aware.set(event_target_checked(&ev))/>" VLAN-aware"</label>
