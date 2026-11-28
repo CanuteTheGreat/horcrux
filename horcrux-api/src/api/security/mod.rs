@@ -23,9 +23,9 @@
 pub mod activity;
 pub mod hardening;
 pub mod host_cve;
-pub mod runtime;
 pub mod ids;
 pub mod ids_api;
+pub mod runtime;
 pub mod vmscan;
 pub mod vulnscan;
 
