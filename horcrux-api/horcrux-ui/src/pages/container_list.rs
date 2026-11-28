@@ -92,6 +92,21 @@ pub fn ContainerList() -> impl IntoView {
         });
     };
 
+    // Delete: wait until the list no longer has the row (see settle).
+    let settle_gone = move |container_id: String| {
+        spawn_local(async move {
+            for _ in 0..60 {
+                if let Ok(list) = api::get_containers().await {
+                    if !list.iter().any(|c| c.id == container_id) {
+                        break;
+                    }
+                }
+                gloo_timers::future::TimeoutFuture::new(1_000).await;
+            }
+            reload();
+        });
+    };
+
     let start_container = move |container_id: String| {
         spawn_local(async move {
             match api::start_container(&container_id).await {
@@ -169,7 +184,21 @@ pub fn ContainerList() -> impl IntoView {
         {
             spawn_local(async move {
                 match api::delete_container(&container_id).await {
-                    Ok(()) => set_action_error.set(None),
+                    // Same race as Start/Stop: the veth going away aborts the
+                    // request (transport error) and a list served while docker
+                    // was removing it can still carry the row. Poll until the
+                    // row is gone instead of reloading once and leaving a
+                    // deleted container on screen.
+                    Ok(()) => {
+                        set_action_error.set(None);
+                        settle_gone(container_id);
+                        return;
+                    }
+                    Err(e) if api::is_transport_error(&e.message) => {
+                        set_action_error.set(None);
+                        settle_gone(container_id);
+                        return;
+                    }
                     Err(e) => {
                         set_action_error.set(Some(format!("Delete {container_id}: {}", e.message)))
                     }
