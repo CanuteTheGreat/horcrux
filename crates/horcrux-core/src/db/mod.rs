@@ -599,6 +599,7 @@ mod tests {
                 vlan: Some(20),
                 rate_mbps: None,
                 macvtap_multicast: Default::default(),
+                pci_slot: None,
             }],
             cdrom: Some("/var/lib/horcrux/images/install.iso".into()),
             boot: vec![BootDevice::Cdrom, BootDevice::Disk],
