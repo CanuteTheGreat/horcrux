@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Horcrux Console</string>
+    <string name="node_hint">Node (https://host:8006)</string>
+    <string name="user_hint">User</string>
+    <string name="password_hint">Password</string>
+    <string name="connect">Connect</string>
+    <string name="profile">Profile</string>
+    <string name="profile_desktop">Desktop</string>
+    <string name="profile_gaming">Gaming</string>
+    <string name="profile_console">Console</string>
+    <string name="vms_title">VMs on %1$s</string>
+    <string name="vms_hidden">%1$d more VMs are stopped or cannot use the Horcrux Console.</string>
+    <string name="no_vms">No running VM can use the Horcrux Console right now.</string>
+    <string name="log_in_to_open">Log in to open %1$s on %2$s</string>
+    <string name="logging_in">Logging in to %1$s …</string>
+    <string name="trust_title">Trust this node\'s certificate?</string>
+    <string name="trust_body">%1$s\n\nSHA-256:\n%2$s\n\nCompare it with the node (System &gt; Certificates) before trusting it.</string>
+    <string name="trust">Trust</string>
+    <string name="cancel">Cancel</string>
+    <string name="refresh">Refresh</string>
+    <string name="log_out">Log out</string>
+    <string name="connecting">Connecting to %1$s …</string>
+    <string name="closed">Session ended: %1$s</string>
+    <string name="kbd">Keyboard</string>
+    <string name="mode_touch">Touch</string>
+    <string name="mode_trackpad">Trackpad</string>
+    <string name="pad">Gamepad</string>
+    <string name="saver">Data saver</string>
+    <string name="fit">Fit</string>
+    <string name="paste">Paste</string>
+    <string name="close">Close</string>
+    <string name="exit_title">Leave the console?</string>
+    <string name="leave">Leave</string>
+    <string name="stay">Stay</string>
+    <string name="no_touch_settings">This node sends no touch settings; update the node for touch input. Keyboard and gamepads work.</string>
+    <string name="saver_on">Data saver on (%1$s): %2$d kbit/s, %3$d fps at most</string>
+    <string name="saver_off">Data saver off (%1$s)</string>
+    <string name="why_user">your choice</string>
+    <string name="why_node">node setting</string>
+    <string name="why_metered">mobile data</string>
+    <string name="why_unmetered">Wi-Fi or wired</string>
+    <string name="clip_received">Guest clipboard copied</string>
+</resources>

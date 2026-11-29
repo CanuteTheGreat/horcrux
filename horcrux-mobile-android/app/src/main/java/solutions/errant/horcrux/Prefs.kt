@@ -1,0 +1,55 @@
+package solutions.errant.horcrux
+
+import android.content.Context
+import uniffi.horcrux_console_ffi.ConsoleException
+import uniffi.horcrux_console_ffi.Node
+import uniffi.horcrux_console_ffi.NodeConfig
+
+/**
+ * What the app remembers: the last node and user, certificates the user
+ * chose to trust (per node), and the user's own console choices (touch
+ * mode, virtual gamepad, data saver), like the web client's localStorage.
+ * Passwords are never stored.
+ */
+class Prefs(ctx: Context) {
+    private val p = ctx.getSharedPreferences("horcrux", Context.MODE_PRIVATE)
+
+    var node: String
+        get() = p.getString("node", "") ?: ""
+        set(v) = p.edit().putString("node", v).apply()
+    var user: String
+        get() = p.getString("user", "") ?: ""
+        set(v) = p.edit().putString("user", v).apply()
+    var profile: String
+        get() = p.getString("profile", "") ?: ""
+        set(v) = p.edit().putString("profile", v).apply()
+
+    fun trusted(node: String): String = p.getString("trust:$node", "") ?: ""
+    fun trust(node: String, fp: String) = p.edit().putString("trust:$node", fp).apply()
+
+    /** "on" / "off" / null (follow the node's setting). */
+    fun choice(key: String): String? = p.getString("choice:$key", null)
+    fun setChoice(key: String, v: String?) = p.edit().apply { if (v == null) remove("choice:$key") else putString("choice:$key", v) }.apply()
+
+    /** ICE/DTLS connect timeout of a session (ms); a setting with a default. */
+    var connectTimeoutMs: Long
+        get() = p.getLong("connect_timeout_ms", 15_000)
+        set(v) = p.edit().putLong("connect_timeout_ms", v).apply()
+    /** Play the guest's audio. */
+    var audio: Boolean
+        get() = p.getBoolean("audio", true)
+        set(v) = p.edit().putBoolean("audio", v).apply()
+}
+
+/** The logged-in node, shared by the screens of one app process. */
+object Connection {
+    @Volatile var node: Node? = null
+    @Volatile var config: NodeConfig? = null
+}
+
+/** The message for the user, whichever way the core failed. */
+val ConsoleException.why: String
+    get() = when (this) {
+        is ConsoleException.Untrusted -> reason
+        is ConsoleException.Failed -> reason
+    }

@@ -21,18 +21,18 @@ pub enum ConsoleError {
     /// again with it in `cert_sha256`.
     Untrusted {
         fingerprint: String,
-        message: String,
+        reason: String,
     },
     Failed {
-        message: String,
+        reason: String,
     },
 }
 
 impl std::fmt::Display for ConsoleError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            ConsoleError::Untrusted { message, .. } | ConsoleError::Failed { message } => {
-                f.write_str(message)
+            ConsoleError::Untrusted { reason, .. } | ConsoleError::Failed { reason } => {
+                f.write_str(reason)
             }
         }
     }
@@ -40,9 +40,9 @@ impl std::fmt::Display for ConsoleError {
 
 impl std::error::Error for ConsoleError {}
 
-fn failed(message: impl Into<String>) -> ConsoleError {
+fn failed(reason: impl Into<String>) -> ConsoleError {
     ConsoleError::Failed {
-        message: message.into(),
+        reason: reason.into(),
     }
 }
 
@@ -57,7 +57,7 @@ pub struct NodeConfig {
     /// The node's CA certificate (PEM), instead of a fingerprint.
     pub ca_pem: Vec<u8>,
     /// How long ICE/DTLS may take before a session gives up (ms).
-    pub connect_timeout_ms: u64,
+    pub connect_timeout_ms: i64,
 }
 
 impl NodeConfig {
@@ -67,7 +67,7 @@ impl NodeConfig {
             user: self.user.trim().to_string(),
             cert_sha256: self.cert_sha256.clone(),
             ca_pem: self.ca_pem.clone(),
-            connect_timeout_ms: self.connect_timeout_ms,
+            connect_timeout_ms: self.connect_timeout_ms.max(0) as u64,
             ..Default::default()
         }
     }
@@ -83,7 +83,7 @@ pub struct Vm {
 pub struct VmList {
     pub vms: Vec<Vm>,
     /// VMs of the node the console cannot show now (stopped, not QEMU).
-    pub hidden: u32,
+    pub hidden: i32,
 }
 
 /// A `horcrux-console://` link.
@@ -110,27 +110,27 @@ pub fn parse_console_link(url: String) -> Result<ConsoleLink, ConsoleError> {
 /// axes -32768..32767, triggers 0..255).
 #[derive(Debug, Clone, Copy, uniffi::Record)]
 pub struct PadState {
-    pub index: u8,
-    pub buttons: u32,
+    pub index: i32,
+    pub buttons: i32,
     pub lx: i16,
     pub ly: i16,
     pub rx: i16,
     pub ry: i16,
-    pub lt: u8,
-    pub rt: u8,
+    pub lt: i32,
+    pub rt: i32,
 }
 
 impl From<PadState> for pad::Pad {
     fn from(p: PadState) -> pad::Pad {
         pad::Pad {
-            index: p.index,
-            buttons: p.buttons,
+            index: p.index.clamp(0, 3) as u8,
+            buttons: p.buttons as u32,
             lx: p.lx,
             ly: p.ly,
             rx: p.rx,
             ry: p.ry,
-            lt: p.lt,
-            rt: p.rt,
+            lt: p.lt.clamp(0, 255) as u8,
+            rt: p.rt.clamp(0, 255) as u8,
         }
     }
 }
@@ -179,7 +179,7 @@ impl Node {
             .block_on(net::Api::login(&opts, &t, &password))
             .map_err(|message| match t.seen().filter(|fp| *fp != want) {
                 Some(fingerprint) => ConsoleError::Untrusted {
-                    message: if pinned {
+                    reason: if pinned {
                         format!("The node's certificate changed since you trusted it ({message})")
                     } else {
                         "The node's certificate is not trusted yet. Compare its SHA-256 with the node (System > Certificates) before trusting it.".into()
@@ -225,7 +225,7 @@ impl Node {
                     name: v.name,
                 })
                 .collect(),
-            hidden: hidden as u32,
+            hidden: hidden as i32,
         })
     }
 
@@ -317,8 +317,8 @@ impl Session {
 /// One step of the touch model, as input or a redraw.
 #[derive(Debug, Clone, uniffi::Enum)]
 pub enum TouchAction {
-    Motion { kind: u8, x: i32, y: i32 },
-    Button { button: u32, down: bool },
+    Motion { kind: i32, x: i32, y: i32 },
+    Button { button: i32, down: bool },
     Wheel { dx: i32, dy: i32 },
     View,
     Gesture { name: String },
@@ -327,8 +327,15 @@ pub enum TouchAction {
 impl From<Action> for TouchAction {
     fn from(a: Action) -> TouchAction {
         match a {
-            Action::Motion { kind, x, y } => TouchAction::Motion { kind, x, y },
-            Action::Button { b, down } => TouchAction::Button { button: b, down },
+            Action::Motion { kind, x, y } => TouchAction::Motion {
+                kind: kind as i32,
+                x,
+                y,
+            },
+            Action::Button { b, down } => TouchAction::Button {
+                button: b as i32,
+                down,
+            },
             Action::Wheel { dx, dy } => TouchAction::Wheel { dx, dy },
             Action::View => TouchAction::View,
             Action::Gesture(g) => TouchAction::Gesture { name: g.into() },
@@ -354,7 +361,7 @@ impl Session {
 
     /// Type text from an on-screen keyboard (US layout codes); returns how
     /// many characters could not be typed.
-    pub fn type_text(&self, text: String) -> u32 {
+    pub fn type_text(&self, text: String) -> i32 {
         let (k, skipped) = keys::soft_keys(&text);
         for (code, shift) in k {
             if shift {
@@ -366,7 +373,7 @@ impl Session {
                 self.send(ToSession::Key("ShiftLeft".into(), false));
             }
         }
-        skipped as u32
+        skipped as i32
     }
 
     /// Pointer to a guest pixel.
@@ -380,8 +387,8 @@ impl Session {
     }
 
     /// Mouse button: 0 left, 1 middle, 2 right, 3 back, 4 forward.
-    pub fn button(&self, button: u32, down: bool) {
-        self.send(ToSession::Button(button, down));
+    pub fn button(&self, button: i32, down: bool) {
+        self.send(ToSession::Button(button.max(0) as u32, down));
     }
 
     pub fn wheel(&self, dx: i32, dy: i32) {
@@ -397,14 +404,14 @@ impl Session {
     }
 
     /// Ask the guest for a screen size (guest tools).
-    pub fn resize(&self, width: u32, height: u32, refresh_hz: u32) {
+    pub fn resize(&self, width: i32, height: i32, refresh_hz: i32) {
         self.send(ToSession::Ctl(
             json!({"t": "resize", "width": width, "height": height, "refresh_hz": refresh_hz}),
         ));
     }
 
     /// The data saver: cap the session's video (0, 0 = no cap).
-    pub fn limits(&self, max_kbps: u32, max_fps: u32) {
+    pub fn limits(&self, max_kbps: i32, max_fps: i32) {
         self.send(ToSession::Ctl(
             json!({"t": "limits", "max_kbps": max_kbps, "max_fps": max_fps}),
         ));
@@ -429,8 +436,12 @@ impl Session {
     pub fn apply(&self, actions: Vec<TouchAction>) {
         for a in actions {
             match a {
-                TouchAction::Motion { kind, x, y } => self.send(ToSession::Motion(kind, x, y)),
-                TouchAction::Button { button, down } => self.send(ToSession::Button(button, down)),
+                TouchAction::Motion { kind, x, y } => {
+                    self.send(ToSession::Motion(kind.clamp(1, 2) as u8, x, y))
+                }
+                TouchAction::Button { button, down } => {
+                    self.send(ToSession::Button(button.max(0) as u32, down))
+                }
                 TouchAction::Wheel { dx, dy } => self.send(ToSession::Wheel(dx, dy)),
                 TouchAction::View | TouchAction::Gesture { .. } => {}
             }
@@ -457,17 +468,17 @@ pub struct TouchView {
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct MobileSettings {
     pub touch_mode: String,
-    pub trackpad_speed_pct: u32,
-    pub tap_max_ms: u32,
-    pub tap_slop_px: u32,
-    pub double_tap_ms: u32,
-    pub scroll_step_px: u32,
-    pub max_zoom_pct: u32,
+    pub trackpad_speed_pct: i32,
+    pub tap_max_ms: i32,
+    pub tap_slop_px: i32,
+    pub double_tap_ms: i32,
+    pub scroll_step_px: i32,
+    pub max_zoom_pct: i32,
     pub virtual_gamepad: String,
     pub key_bar: bool,
     pub data_saver: String,
-    pub data_saver_max_kbps: u32,
-    pub data_saver_max_fps: u32,
+    pub data_saver_max_kbps: i32,
+    pub data_saver_max_fps: i32,
 }
 
 /// The web client's touch gesture model (see horcrux-console-client
@@ -498,17 +509,17 @@ impl Touch {
         let s = m.settings().clone();
         MobileSettings {
             touch_mode: s.touch_mode,
-            trackpad_speed_pct: s.trackpad_speed_pct,
-            tap_max_ms: s.tap_max_ms,
-            tap_slop_px: s.tap_slop_px,
-            double_tap_ms: s.double_tap_ms,
-            scroll_step_px: s.scroll_step_px,
-            max_zoom_pct: s.max_zoom_pct,
+            trackpad_speed_pct: s.trackpad_speed_pct as i32,
+            tap_max_ms: s.tap_max_ms as i32,
+            tap_slop_px: s.tap_slop_px as i32,
+            double_tap_ms: s.double_tap_ms as i32,
+            scroll_step_px: s.scroll_step_px as i32,
+            max_zoom_pct: s.max_zoom_pct as i32,
             virtual_gamepad: s.virtual_gamepad,
             key_bar: s.key_bar,
             data_saver: s.data_saver,
-            data_saver_max_kbps: s.data_saver_max_kbps,
-            data_saver_max_fps: s.data_saver_max_fps,
+            data_saver_max_kbps: s.data_saver_max_kbps as i32,
+            data_saver_max_fps: s.data_saver_max_fps as i32,
         }
     }
 
