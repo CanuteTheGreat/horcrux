@@ -493,6 +493,29 @@ impl VmAdvanced {
     }
 }
 
+/// Why a VM's QEMU process ended without being asked to (`GET
+/// /api/vms/:id/last-exit`): read from QEMU's own log when the start path
+/// or the status check finds the process gone. Cleared by the next start.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+pub struct VmLastExit {
+    /// RFC 3339 time the exit was noticed.
+    pub at: String,
+    /// One line for people: QEMU's first error message.
+    pub reason: String,
+    /// QEMU's error lines (at most a few), oldest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lines: Vec<String>,
+    /// The process ended within the start check (the start was refused).
+    #[serde(default)]
+    pub during_start: bool,
+    /// The VM has passed-through devices (the UI points at removing them).
+    #[serde(default)]
+    pub has_passthrough: bool,
+    /// QEMU's log file on the node, for the full text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub log: Option<String>,
+}
+
 /// An extra serial port of a VM.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
 pub struct VmSerialPort {
