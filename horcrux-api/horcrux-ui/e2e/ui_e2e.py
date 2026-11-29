@@ -1537,13 +1537,11 @@ def vm_hardware_checks(page, vid):
     expect(card.get_by_role("button", name="Migrate")).to_be_disabled()
 
     # With an online peer in the node list (stubbed: CI has one node) Migrate opens the dialog.
-    def _with_peer(route):
-        resp = route.fetch()
-        nodes = resp.json()
-        peer = dict(nodes[0]) if nodes else {"ip": "192.0.2.2", "architecture": "x86_64", "cpu_cores": 2}
-        peer.update({"id": 9999, "name": "e2e-peer", "ip": "192.0.2.2", "status": "online", "is_local": False})
-        route.fulfill(response=resp, json=nodes + [peer])
-    page.route("**/api/cluster/nodes", _with_peer)
+    # (route.fetch would not trust the node's CA, so the real list comes from api_get)
+    nodes = api_get("/api/cluster/nodes", tok)
+    peer = dict(nodes[0]) if nodes else {"architecture": "x86_64", "cpu_cores": 2}
+    peer.update({"id": 9999, "name": "e2e-peer", "ip": "192.0.2.2", "status": "online", "is_local": False})
+    page.route("**/api/cluster/nodes", lambda route: route.fulfill(json=nodes + [peer]))
     page.goto(f"{BASE}/ha/migration")
     card = page.locator("#migration-vm-grid .resource-card", has_text=v["name"])
     expect(card).to_have_count(1, timeout=30000)
