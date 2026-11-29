@@ -615,7 +615,7 @@ jobs:
         # real netns to attach.
         run: |
           bash "$GITHUB_WORKSPACE/ci/mem-probe.sh" mark "SDN networks + policies"
-          contract=$(CARGO_BUILD_JOBS=1 cargo test --all-features --workspace --no-run --message-format=json 2>/tmp/contract-build.err \
+          contract=$(CARGO_BUILD_JOBS=1 cargo test --all-features --workspace --exclude horcrux-api --no-run --message-format=json 2>/tmp/contract-build.err \
             | python3 -c 'import json,sys
           for l in sys.stdin:
               m = json.loads(l)
@@ -756,7 +756,7 @@ jobs:
         # contract test's LXC part against that server.
         run: |
           bash "$GITHUB_WORKSPACE/ci/mem-probe.sh" mark "LXC containers (real nested LXC, Proxmox pct parity)"
-          contract=$(CARGO_BUILD_JOBS=1 cargo test --all-features --workspace --no-run --message-format=json 2>/tmp/contract-build.err \
+          contract=$(CARGO_BUILD_JOBS=1 cargo test --all-features --workspace --exclude horcrux-api --no-run --message-format=json 2>/tmp/contract-build.err \
             | python3 -c 'import json,sys
           for l in sys.stdin:
               m = json.loads(l)
@@ -777,7 +777,7 @@ jobs:
         # test's console-ticket part runs against that server.
         run: |
           bash "$GITHUB_WORKSPACE/ci/mem-probe.sh" mark "Incus containers (real nested Incus, in-browser consoles)"
-          contract=$(CARGO_BUILD_JOBS=1 cargo test --all-features --workspace --no-run --message-format=json 2>/tmp/contract-build.err \
+          contract=$(CARGO_BUILD_JOBS=1 cargo test --all-features --workspace --exclude horcrux-api --no-run --message-format=json 2>/tmp/contract-build.err \
             | python3 -c 'import json,sys
           for l in sys.stdin:
               m = json.loads(l)
