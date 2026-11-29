@@ -33,7 +33,8 @@
     #bar button:hover, #bar a:hover, #keybar button:hover { background: var(--btnh); }
   }
   /* finger-sized targets on touch screens (Apple: 44 pt, Android: 48 dp) */
-  body.touch #bar button, body.touch #bar a { min-height: 44px; min-width: 44px; padding: .2rem .7rem; }
+  body.touch #bar button, body.touch #bar a { min-height: 44px; min-width: 44px; padding: .2rem .7rem;
+                                               display: inline-flex; align-items: center; justify-content: center; box-sizing: border-box; }
   body.touch #keybar button { min-height: 44px; min-width: 48px; }
   #bar button[aria-pressed="true"], #keybar button[aria-pressed="true"] { background: var(--on); color: var(--onfg); border-color: var(--on); }
   #status { flex: 1; min-width: 8rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -57,12 +58,12 @@
             padding: .3rem calc(.4rem + env(safe-area-inset-right)) calc(.3rem + env(safe-area-inset-bottom)) calc(.4rem + env(safe-area-inset-left));
             -webkit-overflow-scrolling: touch; scrollbar-width: none; }
   /* more keys to the right: the bar fades out at the edge it scrolls to */
-  #keybar.more-right { -webkit-mask-image: linear-gradient(to right, #000 85%, transparent);
-                       mask-image: linear-gradient(to right, #000 85%, transparent); }
-  #keybar.more-left.more-right { -webkit-mask-image: linear-gradient(to right, transparent, #000 15%, #000 85%, transparent);
-                                 mask-image: linear-gradient(to right, transparent, #000 15%, #000 85%, transparent); }
-  #keybar.more-left:not(.more-right) { -webkit-mask-image: linear-gradient(to right, transparent, #000 15%);
-                                       mask-image: linear-gradient(to right, transparent, #000 15%); }
+  #keybar.more-right { -webkit-mask-image: linear-gradient(to right, #000 70%, transparent);
+                       mask-image: linear-gradient(to right, #000 70%, transparent); }
+  #keybar.more-left.more-right { -webkit-mask-image: linear-gradient(to right, transparent, #000 30%, #000 70%, transparent);
+                                 mask-image: linear-gradient(to right, transparent, #000 30%, #000 70%, transparent); }
+  #keybar.more-left:not(.more-right) { -webkit-mask-image: linear-gradient(to right, transparent, #000 30%);
+                                       mask-image: linear-gradient(to right, transparent, #000 30%); }
   #keybar button { flex: 0 0 auto; min-width: 2.6rem; min-height: 2.4rem; font-size: 14px; }
   /* on-screen keyboard input: 16px or iOS zooms the page when it gets focus */
   #kbd { position: fixed; left: 0; bottom: 0; width: 1px; height: 1px; opacity: 0; font-size: 16px; border: 0; padding: 0;
@@ -75,7 +76,7 @@
   #vpad .c.on { background: rgba(31,111,235,.65); }
   #vpad .btn { width: 13vmin; height: 13vmin; max-width: 64px; max-height: 64px; border-radius: 50%; }
   #vpad .sh { width: 17vmin; height: 9vmin; max-width: 86px; max-height: 46px; border-radius: 10px; font-size: 13px; }
-  #vpad .sm { width: 12vmin; height: 7vmin; max-width: 60px; max-height: 34px; border-radius: 12px; font-size: 12px; }
+  #vpad .sm { width: 12vmin; height: 7vmin; max-width: 60px; max-height: 34px; border-radius: 12px; font-size: 11px; padding: 0 2px; }
   #vpad .stick { width: 30vmin; height: 30vmin; max-width: 150px; max-height: 150px; border-radius: 50%; }
   #vpad .knob { width: 40%; height: 40%; border-radius: 50%; background: rgba(255,255,255,.55); pointer-events: none; }
   #vpad .dp { width: 11vmin; height: 11vmin; max-width: 54px; max-height: 54px; border-radius: 8px; }

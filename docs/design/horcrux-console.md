@@ -1223,7 +1223,7 @@ Proven in CI (`hx-console-e2e.yml` job "Horcrux Console on phones and
 tablets", `horcrux-api/tests/hx_console_mobile_e2e.py`, real Alpine guest,
 `od` on /dev/input/mice in the guest prints every pointer event), each in
 Chromium as a Pixel 7, WebKit as an iPhone 14 and as an iPad Pro 11 in
-landscape (84 checks, run 2026-11-29 on rw-man-02 in CI's image): login on
+landscape (84 checks, run 2026-11-29 in CI's image on a shared runner host): login on
 the guest through the on-screen keyboard; typed text echoed by the shell
 (10/10 characters); IME-style Backspace and a hardware Backspace; key bar
 Ctrl + c sends Ctrl+C and interrupts `sleep`; a tap clicks at the finger
