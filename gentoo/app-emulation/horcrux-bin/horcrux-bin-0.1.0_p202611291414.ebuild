@@ -28,16 +28,18 @@ HOMEPAGE="https://github.com/CanuteTheGreat/horcrux"
 # installed. The plain 0.1.0 stays as the fallback for a tree without a stamped ebuild (image builds from a local tarball).
 # The two HORCRUX_MANAGER_SHA256_* values are filled in by the bump script (empty here): a tarball FETCHED by URL must match the build
 # this version was cut for (a replaced daily asset fails loudly instead of installing under the wrong version).
-HORCRUX_MANAGER_SHA256_x86_64="3c9de15defa0bd6de6f3750da02d9036b056ba1a31d480fe09ee4e2a21ab3e47"
-HORCRUX_MANAGER_SHA256_aarch64="a1dad8b930a194e49fd0799511272635bd8acac40e886fb2b63865ba2ded2c82"
+HORCRUX_MANAGER_SHA256_x86_64="6b1727eeb7f1423a12de123ae2833f6570ca67c2390f5b94a6cf2e9474e41a1e"
+HORCRUX_MANAGER_SHA256_aarch64="869352276e7c8d4692121e5e3fdcc0ed75aad77fb83ad051eddd7de669951f80"
 RESTRICT="network-sandbox mirror strip"    # tarball fetch at src_unpack; the binaries are already stripped/cross built
 LICENSE="GPL-2"
 SLOT="0"
 KEYWORDS="amd64 arm64 riscv"
+# The prebuilt manager always has the SAN API (/api/san/*, a default feature); USE=san only pulls the host tools it drives
+# (iSCSI initiator, dm-multipath, lvmlockd + sanlock for shared VGs, blkdiscard). Without them the API answers 424.
 
 # security: the vulnerability scanner (Grype) behind Security > Vulnerabilities, on by default so every edition can scan images, containers and VMs.
 # The scanning code is always in the manager; without the scanner the page says so. Offline databases: docs/SECURITY-SUITE.md.
-IUSE="+security"
+IUSE="san +security"
 
 # ffmpeg[vpx,x264]: the Horcrux Console encodes guest screens with an ffmpeg child process (H.264, VP8 fallback);
 # QEMU's D-Bus display (gio + gdbus-codegen, always on in the Gentoo ebuild) is its frame source.
@@ -59,6 +61,14 @@ RDEPEND="
 	virtual/libudev
 	security? ( app-containers/grype-bin )
 !app-emulation/horcrux
+	san? (
+		sys-apps/nvme-cli
+		sys-apps/util-linux
+		sys-block/open-iscsi
+		sys-cluster/sanlock
+		sys-fs/lvm2[lvm,sanlock]
+		sys-fs/multipath-tools
+	)
 "
 BDEPEND="app-arch/zstd net-misc/curl"
 
