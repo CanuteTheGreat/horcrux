@@ -273,7 +273,7 @@ fn ContainerConsole(mode: ContainerWsMode) -> impl IntoView {
             <div class="page-header">
                 <h1>{title} " — " {container_id}</h1>
                 <div class="header-actions">
-                    <select id="console-runtime" prop:value=runtime on:change=move |ev| set_runtime.set(event_target_value(&ev))>
+                    <select id="console-runtime" aria-label="Container runtime" prop:value=runtime on:change=move |ev| set_runtime.set(event_target_value(&ev))>
                         <option value="podman" selected=move || runtime.get() == "podman">"Podman"</option>
                         <option value="docker" selected=move || runtime.get() == "docker">"Docker"</option>
                         <option value="lxc" selected=move || runtime.get() == "lxc">"LXC"</option>
@@ -285,7 +285,8 @@ fn ContainerConsole(mode: ContainerWsMode) -> impl IntoView {
                             view! {
                                 <input
                                     type="text"
-                                    placeholder="command (default /bin/sh)"
+                                    aria-label="Command to run (default /bin/sh)"
+                                    placeholder="/bin/sh"
                                     prop:value=exec_command
                                     on:input=move |ev| set_exec_command.set(event_target_value(&ev))
                                 />
