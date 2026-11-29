@@ -680,6 +680,18 @@ pub async fn record_guest_actions(
 mod tests {
     use super::*;
 
+    /// The task registry reads HORCRUX_DATA_DIR once per process, so the
+    /// tests here share one data dir that outlives all of them (a per-test
+    /// tempdir could be deleted under another test running in parallel).
+    fn shared_data_dir() {
+        static DIR: OnceLock<tempfile::TempDir> = OnceLock::new();
+        DIR.get_or_init(|| {
+            let d = tempfile::tempdir().unwrap();
+            std::env::set_var("HORCRUX_DATA_DIR", d.path());
+            d
+        });
+    }
+
     #[test]
     fn upid_validation_blocks_path_tricks() {
         assert!(valid_upid(
@@ -700,8 +712,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_task_streams_its_log_finishes_and_can_be_stopped() {
-        let dir = tempfile::tempdir().unwrap();
-        std::env::set_var("HORCRUX_DATA_DIR", dir.path());
+        shared_data_dir();
         let upid = spawn_command(
             "unit-test",
             "echo",
@@ -817,8 +828,7 @@ mod tests {
     async fn the_middleware_records_a_guest_operation_and_its_failure() {
         use axum::{routing::post, Router};
         use tower::ServiceExt;
-        let dir = tempfile::tempdir().unwrap();
-        std::env::set_var("HORCRUX_DATA_DIR", dir.path());
+        shared_data_dir();
         let app = Router::new()
             .route("/api/vms/:id/start", post(|| async { "started" }))
             .route(
