@@ -699,7 +699,9 @@ refinement delay, QEMU display poll rate (`display_poll_hz`), frame
 burst (`frame_burst`) and the repeat after a change (`settle_frame`); ticket lifetime; relay enabled/port/realm/credential
 lifetime; UPnP mapping on/off; clipboard/file/USB/mic defaults for own vs
 shared guests; audit of clipboard sizes on/off; recording on/off and retention;
-native viewer default (window vs fullscreen, vsync). No value is baked into
+native viewer default (window vs fullscreen, vsync); phones and tablets
+(`mobile`: touch mode, trackpad speed, tap/drag/scroll thresholds, largest
+zoom, key bar, virtual gamepad, data saver caps). No value is baked into
 code (owner rule: everything definable).
 
 ## 10. Libraries (licence-checked before use)
@@ -737,7 +739,7 @@ LICENSE is libopus's).
 | C4 | Cluster: endpoint on the cluster name/VIP, redirect to the owning node, reconnect after failover | vmtest HA scenario with a forced failover |
 | C5 | File/drive/printer redirection, USB redirection, opt-in session recording | e2e per channel |
 | C6 | System containers with desktops; the Horcrux host's own desktop (portals, headless login) | e2e on a desktop edition image |
-| C7 | Android/Android TV, iOS/Apple TV clients, touch overlay | device lab |
+| C7 | Android/Android TV, iOS/Apple TV clients, touch overlay (required platform since 2026-11-29: every console feature must work on mobile too) | step 1 mobile web client: Chromium Android + WebKit iPhone/iPad emulation in CI against a real guest, plus a real Android phone; steps 2-3 native apps: emulator / iOS Simulator in CI + device |
 
 Mapping to the gaming plan: gaming phase 3 = C1 + C2, gaming phase 4 = C3,
 gaming phase 5 includes C4.
@@ -1145,6 +1147,115 @@ Open:
 - Needs real GPU hardware / a real WAN: GPU-encode numbers per path,
   click-to-photon with a photodiode or high-speed camera, a real residential
   uplink instead of netem.
+
+### C7 status (phones and tablets; step 1 = mobile web, 2026-11-29)
+
+C7 was last in the phase order and is now pulled forward: the supported
+client set is the web client (desktop browsers and mobile Safari/Chrome),
+the desktop app (Linux, Windows, macOS), Android and iOS. Step 1 makes
+phones and tablets work today in the browser; the native apps (steps 2-3)
+share the desktop client's Rust core.
+
+Done (step 1, the web client page `client.html` on a touch device):
+- Touch input with two modes (setting `mobile.touch_mode`, switch on the
+  page, remembered per browser): **touch** (the finger is the pointer: tap
+  = click where it lands, touch-and-hold or touch-and-move = drag) and
+  **trackpad** (one finger moves a client-drawn pointer by the finger's
+  travel x `trackpad_speed_pct`; tap = click at the pointer; tap, then touch
+  and move within `double_tap_ms` = drag; on a gaming session with raw
+  mouse it sends relative motion). Both: two-finger tap = right click,
+  three-finger tap = middle click, two-finger drag = scroll wheel (natural
+  direction, one step per `scroll_step_px`), pinch = zoom and pan of the
+  remote screen up to `max_zoom_pct` (a CSS transform; pointer mapping
+  reads the transformed box, so a tap lands on the guest pixel under the
+  finger; "Fit" undoes it). Thresholds `tap_max_ms`, `tap_slop_px`. Touches
+  never scroll or zoom the page, open a long-press menu or produce made-up
+  mouse events.
+- On-screen keyboard: a hidden text field the "Keyboard" button focuses
+  inside the tap (phones only open the keyboard then). Its value is diffed
+  against the previous one, which covers every phone keyboard (Android
+  composes without key codes; autocorrect replaces whole words): inserted
+  characters become key codes of the US layout (+ Shift), deletions become
+  Backspace; phone "smart" punctuation is mapped to ASCII. A hardware
+  keyboard (Bluetooth, iPad keyboard) sends its real codes. Key bar
+  (`mobile.key_bar`) above the keyboard: Esc, Tab, sticky Ctrl/Alt/Shift/Win
+  (tap = next key, tap twice = locked), arrows, Home/End/PgUp/PgDn,
+  Ins/Del, Backspace, Enter, F1-F12, Ctrl+Alt+Del; it scrolls sideways with
+  a fade on the side that has more keys and sits above the keyboard (iOS
+  overlays it: placed from the visual viewport). Characters outside the US
+  layout are counted and not sent (needs the guest tools' clipboard path;
+  follow-up).
+- Virtual gamepad (`mobile.virtual_gamepad`: auto = gaming sessions whose
+  guest takes gamepads, while no physical gamepad is connected; on; off;
+  "Gamepad" button): two sticks (tap = L3/R3), D-pad, A/B/X/Y, LB/RB/LT/RT,
+  Back/Guide/Start, multi-touch, sent as the same 16-byte standard-mapping
+  state on the `pad` channel at the first free pad index. Physical
+  Bluetooth gamepads keep going through the Gamepad API.
+- Data saver (`mobile.data_saver`: auto = cellular connection or the
+  device's save-data request where the browser tells (Chrome on Android;
+  iOS Safari does not), on, off; "Data saver" button): the page sends ctl
+  `{"t":"limits","max_kbps":K,"max_fps":F}` (`data_saver_max_kbps` 2500,
+  `data_saver_max_fps` 30); the node caps link adaptation (new limit
+  `client`, shown as "limited by the data saver") and the frame rate
+  (lowest of profile, display refresh and client cap), and lifts both on
+  `{"t":"limits","max_kbps":0,"max_fps":0}`. Session stats
+  `client_max_kbps`, `client_max_fps`. With adaptation off the fixed
+  profile rate is capped instead.
+- Orientation and size: rotation and window resizes re-lay the page out
+  and ask the guest for the new size through ctl `resize` (guest tools);
+  the on-screen keyboard opening does not resize the guest. Safe areas
+  (`viewport-fit=cover`, `env(safe-area-inset-*)`), 44 px touch targets,
+  no sticky hover, `100dvh`. Full screen uses the standard or Safari's
+  prefixed API; iPhone Safari has none for pages, so the button is hidden
+  there and "Add to Home Screen" opens the console without browser bars
+  (`apple-mobile-web-app-capable`). The page's bar follows the device's
+  light/dark setting live.
+- Settings: `[console] mobile` (config.toml, `PUT /api/console/settings`,
+  declarative `console:`, System > Horcrux Console > Phones and tablets);
+  the session hello carries them as `hello.mobile`, so the native apps use
+  the same values.
+- Horcrux UI console page: "Full page" (the console on its own page)
+  everywhere; "Open in the desktop app" only on desktops (Android, iPhone,
+  iPad, also an iPad reporting a Mac user agent, get the browser client
+  until the native apps ship).
+
+Proven in CI (`hx-console-e2e.yml` job "Horcrux Console on phones and
+tablets", `horcrux-api/tests/hx_console_mobile_e2e.py`, real Alpine guest,
+`od` on /dev/input/mice in the guest prints every pointer event), each in
+Chromium as a Pixel 7, WebKit as an iPhone 14 and as an iPad Pro 11 in
+landscape (84 checks, run 2026-11-29 on rw-man-02 in CI's image): login on
+the guest through the on-screen keyboard; typed text echoed by the shell
+(10/10 characters); IME-style Backspace and a hardware Backspace; key bar
+Ctrl + c sends Ctrl+C and interrupts `sleep`; a tap clicks at the finger
+(guest x within 2 px); a two-finger tap right-clicks; a two-finger drag
+sends wheel steps the node counts; pinch to 3x, then a tap lands on the
+guest pixel under the finger; a trackpad drag moves the pointer by the
+finger travel x speed and a trackpad tap clicks at the pointer; the
+virtual gamepad's A + left stick reach the node (`gamepad_rx`); the data
+saver caps the session on the node (`client_max_kbps` 2500, adaptation
+`limit: client` at 2500 kbit/s) and lifts; a cellular connection turns it
+on by itself; rotating re-lays out and the node answers the resize request
+("no Horcrux guest tools in this VM"); the bar follows light/dark; the UI's
+console page on a phone shows "Full page" and no desktop-app link and opens
+the client; the Phones-and-tablets settings save through the UI.
+Screenshots per device and state are the artifact
+`hx-console-mobile-screenshots`. On-screen-keyboard character to guest
+picture in emulation: median 114 ms, max 225 ms (a loaded shared host, and
+the time includes the test driver's own round trip; not a device number).
+
+A real Android phone (`HXC_ANDROID_REAL=1`: Chrome on the phone driven
+through Playwright's Android support, OS-level taps and swipes from
+`adb shell input`, real rotation and real night mode; the node reached
+through `adb reverse` and its relay over TCP) runs the same checks: see
+"Real device" below.
+
+Steps 2-3 (queued as their own jobs): native Android/Android TV app on the
+shared Rust client core (uniffi/JNI, MediaCodec, Play internal track) and
+the iOS/iPadOS app (xcframework, VideoToolbox, GameController, built and
+tested on the macOS runner's iOS Simulator). iOS distribution: free
+provisioning plus the mobile web client until the Apple Developer Program
+is enrolled (planned at the first customer payment); the app is kept
+App Store-ready (see the Apple enrollment checklist, added by step 3).
 
 ### C2d status (2026-11-20)
 
