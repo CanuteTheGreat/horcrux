@@ -377,6 +377,26 @@ modprobe vfio-pci
 dmesg | grep vfio
 ```
 
+### QEMU Stops a Second After Start: "vfio: DMA mapping failed"
+
+**Symptom**: the start reports success, then the VM is stopped again within
+a few seconds; the VM's QEMU log says
+`vfio_container_dma_map(..., 0x38..., ...) = -22 (Invalid argument)` and
+`qemu: hardware error: vfio: DMA mapping failed, unable to continue`.
+
+**Cause**: VFIO maps all guest RAM into the host IOMMU, including RAM that
+sits behind an emulated device's PCI BAR (the console frame ring, an
+`adv.ivshmem` region). The firmware puts the 64-bit PCI window at the top of
+the guest's physical address space, which with `-cpu host` is as wide as the
+host CPU's (e.g. 46 bits), while the host IOMMU may map fewer bits (an Intel
+IOMMU with a 42-bit address width maps below 2^41 in first-stage mode).
+
+**Solution**: none needed: Horcrux asks the kernel which IO virtual addresses
+VFIO can map for the VM's devices and caps the guest's physical address
+width to it (`-cpu host,host-phys-bits-limit=N`, or `phys-bits=N` for a named
+CPU model); the start log names the width and where it came from. To set the
+width yourself, use `hardware.adv.phys_bits` (32-52) in the VM config.
+
 ### Guest Display Not Working
 
 **Symptom**: VM boots but no display output

@@ -317,6 +317,12 @@ pub fn qemu_command(
     } else {
         vm.hardware.cpu_type.clone()
     };
+    // VFIO: keep every PCI BAR inside what the host IOMMU can map.
+    let cpu = if x86 {
+        super::iova::cpu_with_phys_bits(cpu, runtime.guest_phys_bits)
+    } else {
+        cpu
+    };
     match cpu {
         Some(cpu) => args.extend(["-cpu".into(), cpu]),
         None if !x86 => args.extend(["-cpu".into(), "max".into()]),
@@ -1717,6 +1723,18 @@ impl QemuManager {
                 }
             }
         }
+        // VFIO devices: the guest may address no more than the host IOMMU
+        // maps, or QEMU dies on the first DMA mapping above it (vm::iova).
+        if vm.architecture == horcrux_common::VmArchitecture::X86_64 {
+            let (adv, devs) = (vm.hardware.adv.phys_bits, vm.hardware.hostpci.clone());
+            let ram = vm.memory.max(vm.hardware.adv.max_memory_mb.unwrap_or(0));
+            let id = vm.id.clone();
+            runtime.guest_phys_bits = tokio::task::spawn_blocking(move || {
+                super::iova::guest_phys_bits(adv, &devs, ram, &id)
+            })
+            .await
+            .unwrap_or(None);
+        }
         let (binary, mut args) = qemu_command(vm, &runtime, kvm, ovmf.as_ref());
         if incoming {
             args = with_incoming(args);
@@ -2563,6 +2581,33 @@ mod tests {
             a.contains("-device vfio-pci,sysfsdev=/sys/bus/mdev/devices/6b1f3a6e-5d0b-4b5f-9f61-0123456789ab,id=hostpci1"),
             "{a}"
         );
+    }
+
+    #[test]
+    fn vfio_vm_guest_width_is_capped_on_the_cpu_argument() {
+        // A host whose IOMMU maps fewer address bits than the CPU has: the
+        // start sets the width in the runtime and -cpu carries it, so OVMF
+        // keeps every RAM BAR (e.g. the console frame ring) mappable.
+        let mut v = vm(VmArchitecture::X86_64, VmDisplay::default());
+        v.hardware.cpu_type = Some("host".into());
+        v.hardware.hostpci = vec![horcrux_common::VmHostPci {
+            device: "0000:ad:00.0".into(),
+            managed: true,
+            ..Default::default()
+        }];
+        let mut rt = super::super::display::DisplayRuntime::plan(&v.disk_path, &v.display).unwrap();
+        let a = qemu_command(&v, &rt, true, None).1.join(" ");
+        assert!(
+            a.contains("-cpu host "),
+            "no width without a host answer: {a}"
+        );
+        rt.guest_phys_bits = Some(41);
+        let a = qemu_command(&v, &rt, true, None).1.join(" ");
+        assert!(a.contains("-cpu host,host-phys-bits-limit=41 "), "{a}");
+        // QEMU's default model gets an explicit one with phys-bits.
+        v.hardware.cpu_type = None;
+        let a = qemu_command(&v, &rt, true, None).1.join(" ");
+        assert!(a.contains("-cpu qemu64,phys-bits=41 "), "{a}");
     }
 
     #[test]

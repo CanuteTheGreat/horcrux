@@ -64,6 +64,11 @@ pub struct DisplayRuntime {
     /// (`-audiodev dbus`) instead of being discarded.
     #[serde(default)]
     pub dbus_audio: bool,
+    /// Guest physical address width for this run (`-cpu ...phys-bits`):
+    /// set at start for VMs with VFIO devices whose host IOMMU maps fewer
+    /// address bits than the CPU has (see `vm::iova`). None = QEMU default.
+    #[serde(default)]
+    pub guest_phys_bits: Option<u8>,
 }
 
 impl DisplayRuntime {
@@ -125,6 +130,7 @@ impl DisplayRuntime {
             frame_ring: None,
             frame_ring_mib: 0,
             dbus_audio: false,
+            guest_phys_bits: None,
         })
     }
 
@@ -574,6 +580,7 @@ mod tests {
             frame_ring: None,
             frame_ring_mib: 0,
             dbus_audio: false,
+            guest_phys_bits: None,
         }
     }
 

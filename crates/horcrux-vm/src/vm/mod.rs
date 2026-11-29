@@ -12,6 +12,7 @@ pub mod hardware;
 pub mod hold;
 #[cfg(feature = "incus")]
 pub mod incus;
+pub mod iova;
 pub mod live_copy;
 #[cfg(feature = "lxd")]
 pub mod lxd;
