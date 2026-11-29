@@ -13,6 +13,10 @@ pub fn PackageManagerPage() -> impl IntoView {
     let (selected_packages, set_selected_packages) =
         create_signal(std::collections::HashSet::<String>::new());
 
+    // A long package task (list sync ran ~17 min on a big tree) stays visible until it ends.
+    let (running_task, set_running_task) = create_signal(None::<(String, String)>);
+    let (waited_s, set_waited_s) = create_signal(0u32);
+
     // Package operations
     let refresh_packages = create_action(move |_: &()| async move {
         set_loading.set(true);
@@ -26,16 +30,46 @@ pub fn PackageManagerPage() -> impl IntoView {
         set_loading.set(false);
     });
 
+    let follow_task = create_action(move |(label, upid): &(String, String)| {
+        let (label, upid) = (label.clone(), upid.clone());
+        async move {
+            set_running_task.set(Some((label.clone(), upid.clone())));
+            set_waited_s.set(0);
+            loop {
+                gloo_timers::future::TimeoutFuture::new(3000).await;
+                set_waited_s.update(|w| *w += 3);
+                match get_task(&upid).await {
+                    Ok(t) if t.status == "running" => continue,
+                    Ok(t) => {
+                        set_running_task.set(None);
+                        if t.status == "ok" {
+                            set_success_message.set(Some(format!("{label} finished.")));
+                        } else {
+                            let why = format!("{label} ended: {}", t.status);
+                            let msg = format!("{why} (task {upid})");
+                            set_error_message.set(Some(msg));
+                        }
+                        refresh_packages.dispatch(());
+                        break;
+                    }
+                    // the task list can lag or the API restart: keep waiting a while
+                    Err(_) if waited_s.get_untracked() < 3600 => continue,
+                    Err(_) => {
+                        set_running_task.set(None);
+                        break;
+                    }
+                }
+            }
+        }
+    });
+
     let update_package_lists = create_action(move |_: &()| async move {
         set_loading.set(true);
         set_error_message.set(None);
 
         match update_package_database().await {
             Ok(t) => {
-                set_success_message.set(Some(format!(
-                    "Package database sync started as task {} (follow it on the Tasks page)",
-                    t.upid
-                )));
+                follow_task.dispatch(("Package list update".to_string(), t.upid));
             }
             Err(e) => {
                 set_error_message.set(Some(format!("Failed to update package database: {}", e)))
@@ -121,10 +155,10 @@ pub fn PackageManagerPage() -> impl IntoView {
         match upgrade_all_packages().await {
             Ok(t) => {
                 set_success_message.set(Some(format!(
-                    "Upgrade of all packages started as task {} ({} pending; follow it on the Tasks page)",
-                    t.upid,
+                    "Upgrade of {} pending packages started",
                     t.pending.unwrap_or(0)
                 )));
+                follow_task.dispatch(("Upgrade of all packages".to_string(), t.upid));
             }
             Err(e) => set_error_message.set(Some(format!("Failed to upgrade packages: {}", e))),
         }
@@ -287,7 +321,7 @@ pub fn PackageManagerPage() -> impl IntoView {
                     <button
                         class="btn btn-primary"
                         on:click=move |_| update_package_lists.dispatch(())
-                        disabled=loading
+                        disabled=move || loading.get() || running_task.get().is_some()
                     >
                         "Update Lists"
                     </button>
@@ -302,12 +336,19 @@ pub fn PackageManagerPage() -> impl IntoView {
                                 upgrade_all_action.dispatch(());
                             }
                         }
-                        disabled=loading
+                        disabled=move || loading.get() || running_task.get().is_some()
                     >
                         "Upgrade All"
                     </button>
                 </div>
             </div>
+
+            {move || running_task.get().map(|(label, upid)| view! {
+                <div class="alert alert-warning" id="package-task-running">
+                    <strong>{format!("{label} is running")}</strong>
+                    {format!(" ({}s so far; it keeps running if you leave this page - task {})", waited_s.get(), upid)}
+                </div>
+            })}
 
             {move || error_message.get().map(|msg| {
                 clear_messages();

@@ -7943,6 +7943,10 @@ pub async fn list_tasks(status: &str) -> Result<Vec<TaskRecord>, ApiError> {
     }
 }
 
+pub async fn get_task(upid: &str) -> Result<TaskRecord, ApiError> {
+    fetch_json(&format!("/tasks/{}", upid)).await
+}
+
 pub async fn get_task_log(upid: &str) -> Result<TaskLog, ApiError> {
     fetch_json(&format!("/tasks/{}/log", upid)).await
 }
