@@ -24,6 +24,7 @@ class Nic:
     subnet: Optional[str] = None           # user NICs: own NAT subnet (e.g. "10.77.0.0/24", QEMU host = .2); needed for a 2nd user NIC
     guest_ip: Optional[str] = None         # user NICs: guest address the forwards point at (default: the DHCP lease)
     model: str = "virtio-net-pci"
+    slot: Optional[int] = None             # PCI slot on the root bus (q35 pcie.0); default = first free. Moving it between boots renames the port (enpXsN) and keeps the MAC
 
 
 @dataclass
