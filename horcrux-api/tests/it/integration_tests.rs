@@ -2574,12 +2574,22 @@ async fn test_failed_stack_deploy_rolls_back() {
 async fn test_stack_update_rolling_keeps_volumes() {
     let client = create_stack_client();
     let token = admin_token(&client).await;
-    let name = "itupstack";
-    let services = ["web", "db"];
+    // Per-run name: CI jobs share one Docker daemon, and a run that died
+    // after the step that adds `cache` left that container behind, so every
+    // later run failed with "container name already in use".
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.subsec_nanos())
+        .unwrap_or(0);
+    let name_owned = format!("itupstack{:x}", nanos ^ std::process::id());
+    let name = name_owned.as_str();
+    let c = |svc: &str| format!("{name}_{svc}");
+    let vol = c("data");
+    let services = ["web", "db", "cache"];
     purge_stack(&client, &token, name, &services).await;
-    docker(&["volume", "rm", "-f", "itupstack_data"]);
+    docker(&["volume", "rm", "-f", &vol]);
 
-    let v1 = "services:\n  db:\n    image: busybox:latest\n    command: [\"sleep\", \"600\"]\n  web:\n    image: busybox:latest\n    command: [\"sleep\", \"600\"]\n    environment:\n      VERSION: v1\n    volumes:\n      - itupstack_data:/data\n";
+    let v1 = &format!("services:\n  db:\n    image: busybox:latest\n    command: [\"sleep\", \"600\"]\n  web:\n    image: busybox:latest\n    command: [\"sleep\", \"600\"]\n    environment:\n      VERSION: v1\n    volumes:\n      - {vol}:/data\n");
     let put = |body: serde_json::Value| {
         let client = client.clone();
         let token = token.clone();
@@ -2606,18 +2616,9 @@ async fn test_stack_update_rolling_keeps_volumes() {
         "deploy: {}",
         r.text().await.unwrap_or_default()
     );
-    docker(&[
-        "exec",
-        "itupstack_web",
-        "sh",
-        "-c",
-        "echo keep > /data/marker",
-    ]);
-    let db_id_before = docker_inspect("itupstack_db")["Id"]
-        .as_str()
-        .unwrap()
-        .to_string();
-    let web_id_before = docker_inspect("itupstack_web")["Id"]
+    docker(&["exec", &c("web"), "sh", "-c", "echo keep > /data/marker"]);
+    let db_id_before = docker_inspect(&c("db"))["Id"].as_str().unwrap().to_string();
+    let web_id_before = docker_inspect(&c("web"))["Id"]
         .as_str()
         .unwrap()
         .to_string();
@@ -2644,35 +2645,28 @@ async fn test_stack_update_rolling_keeps_volumes() {
         Some(2),
         "{body}"
     );
-    let env = docker(&["exec", "itupstack_web", "printenv", "VERSION"]);
+    let env = docker(&["exec", &c("web"), "printenv", "VERSION"]);
     assert_eq!(String::from_utf8_lossy(&env.stdout).trim(), "v2");
     assert_eq!(
-        String::from_utf8_lossy(&docker(&["exec", "itupstack_web", "cat", "/data/marker"]).stdout)
-            .trim(),
+        String::from_utf8_lossy(&docker(&["exec", &c("web"), "cat", "/data/marker"]).stdout).trim(),
         "keep",
         "the volume survives the update"
     );
     assert_ne!(
-        docker_inspect("itupstack_web")["Id"].as_str().unwrap(),
+        docker_inspect(&c("web"))["Id"].as_str().unwrap(),
         web_id_before
     );
-    assert_eq!(docker_state("itupstack_web").as_deref(), Some("running"));
+    assert_eq!(docker_state(&c("web")).as_deref(), Some("running"));
 
     // new compose that only changes web's command: db stays the same container
-    let db_id = docker_inspect("itupstack_db")["Id"]
-        .as_str()
-        .unwrap()
-        .to_string();
+    let db_id = docker_inspect(&c("db"))["Id"].as_str().unwrap().to_string();
     assert_ne!(db_id, db_id_before, "env merge recreated db too");
-    let v3 = "services:\n  db:\n    image: busybox:latest\n    command: [\"sleep\", \"600\"]\n    environment:\n      VERSION: v2\n  web:\n    image: busybox:latest\n    command: [\"sleep\", \"601\"]\n    environment:\n      VERSION: v2\n    volumes:\n      - itupstack_data:/data\n";
+    let v3 = &format!("services:\n  db:\n    image: busybox:latest\n    command: [\"sleep\", \"600\"]\n    environment:\n      VERSION: v2\n  web:\n    image: busybox:latest\n    command: [\"sleep\", \"601\"]\n    environment:\n      VERSION: v2\n    volumes:\n      - {vol}:/data\n");
     let r = put(json!({"compose_yaml": v3})).await;
     let body: serde_json::Value = r.json().await.unwrap_or_default();
     assert_eq!(body["recreated"], json!(["web"]), "{body}");
     assert_eq!(body["unchanged"], json!(["db"]), "{body}");
-    assert_eq!(
-        docker_inspect("itupstack_db")["Id"].as_str().unwrap(),
-        db_id
-    );
+    assert_eq!(docker_inspect(&c("db"))["Id"].as_str().unwrap(), db_id);
     let got: serde_json::Value = client
         .get(format!("{}/stacks/{}", API_BASE, name))
         .bearer_auth(&token)
@@ -2692,24 +2686,24 @@ async fn test_stack_update_rolling_keeps_volumes() {
         "bad update must fail: {}",
         r.status()
     );
-    assert_eq!(docker_state("itupstack_web").as_deref(), Some("running"));
-    let cmd = docker(&["inspect", "-f", "{{.Config.Cmd}}", "itupstack_web"]);
+    assert_eq!(docker_state(&c("web")).as_deref(), Some("running"));
+    let cmd = docker(&["inspect", "-f", "{{.Config.Cmd}}", &c("web")]);
     assert!(
         String::from_utf8_lossy(&cmd.stdout).contains("601"),
         "rolled back"
     );
 
     // a service dropped from the file is removed, a new one added
-    let v4 = "services:\n  cache:\n    image: busybox:latest\n    command: [\"sleep\", \"600\"]\n  web:\n    image: busybox:latest\n    command: [\"sleep\", \"601\"]\n    environment:\n      VERSION: v2\n    volumes:\n      - itupstack_data:/data\n";
+    let v4 = &format!("services:\n  cache:\n    image: busybox:latest\n    command: [\"sleep\", \"600\"]\n  web:\n    image: busybox:latest\n    command: [\"sleep\", \"601\"]\n    environment:\n      VERSION: v2\n    volumes:\n      - {vol}:/data\n");
     let r = put(json!({"compose_yaml": v4})).await;
     let body: serde_json::Value = r.json().await.unwrap_or_default();
     assert_eq!(body["removed"], json!(["db"]), "{body}");
     assert_eq!(body["added"], json!(["cache"]), "{body}");
-    assert!(docker_state("itupstack_db").is_none());
-    assert_eq!(docker_state("itupstack_cache").as_deref(), Some("running"));
+    assert!(docker_state(&c("db")).is_none());
+    assert_eq!(docker_state(&c("cache")).as_deref(), Some("running"));
 
-    purge_stack(&client, &token, name, &["web", "db", "cache"]).await;
-    docker(&["volume", "rm", "-f", "itupstack_data"]);
+    purge_stack(&client, &token, name, &services).await;
+    docker(&["volume", "rm", "-f", &vol]);
 }
 
 #[tokio::test]
