@@ -143,23 +143,29 @@ def comms():
     r = {}
     for d in glob.glob("/proc/[0-9]*"):
         try:
-            r[int(d[6:])] = open(d + "/comm").read().strip()
+            c = open(d + "/comm").read().strip()
+            if c not in EDITORS:    # the editor may run as vim.basic or a wrapper: look at the real exe and argv[0] too
+                for n in (os.path.basename(os.path.realpath(d + "/exe")), os.path.basename(open(d + "/cmdline").read().split("\0")[0])):
+                    n = n.split(".")[0].split("-")[0]
+                    if n in EDITORS:
+                        c = n
+            r[int(d[6:])] = c
         except OSError:
             pass
     return r
 def as_user(user, argv):
-    """run argv as `user`: setpriv when the image has it, else su (some images ship no setpriv)"""
+    """argv unchanged; callers drop privileges in-process (drop_to) so no setpriv/su is needed on any image"""
+    return argv
+def drop_to(user):
     pw = pwd.getpwnam(user)
-    if shutil.which("setpriv"):
-        return ["setpriv", "--reuid=%d" % pw.pw_uid, "--regid=%d" % pw.pw_gid, "--init-groups"] + argv
-    return ["su", "-s", "/bin/sh", user, "-c", " ".join(shlex.quote(a) for a in argv)]
+    os.initgroups(user, pw.pw_gid); os.setgid(pw.pw_gid); os.setuid(pw.pw_uid)
 def login(user, what):
     cmd = "echo $" + what
     if user == "root":
         argv = ["env", "-i", "HOME=/root", "TERM=xterm", "sh", "-lc", cmd]
     else:
         argv = as_user(user, ["env", "-i", "HOME=" + pwd.getpwnam(user).pw_dir, "TERM=xterm", "sh", "-lc", cmd])
-    return subprocess.run(argv, capture_output=True, text=True, timeout=30).stdout.strip()
+    return subprocess.run(argv, capture_output=True, text=True, timeout=30, preexec_fn=(None if user == "root" else (lambda: drop_to(user)))).stdout.strip()
 for u in ("root", USER):
     try:
         print("EDITOR-LOGIN", u, "EDITOR=" + login(u, "EDITOR"), "VISUAL=" + login(u, "VISUAL"))
@@ -172,11 +178,13 @@ def probe(label, user, shcmd):
         if user == "root":
             argv = ["env", "-i", "HOME=/root", "TERM=xterm", "SHELL=/bin/sh", "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", "sh", "-lc", shcmd]
         else:
-            argv = as_user(user, ["env", "-i", "HOME=" + pwd.getpwnam(user).pw_dir, "TERM=xterm", "SHELL=/bin/sh", "PATH=/usr/local/bin:/usr/bin:/bin", "sh", "-lc", shcmd])
+            drop_to(user)
+            argv = ["env", "-i", "HOME=" + pwd.getpwnam(user).pw_dir, "TERM=xterm", "SHELL=/bin/sh", "PATH=/usr/local/bin:/usr/bin:/bin", "sh", "-lc", shcmd]
         os.execvp(argv[0], argv)
     found = ""
     seen = b""
-    end = time.time() + 12
+    newp = set()
+    end = time.time() + 30
     while time.time() < end and not found:
         try:
             os.set_blocking(fd, False)
@@ -185,6 +193,8 @@ def probe(label, user, shcmd):
             pass
         now = comms()
         for p, c in now.items():
+            if p not in before:
+                newp.add(c)
             if p not in before and c in EDITORS:
                 found = c
         time.sleep(0.2)
@@ -201,10 +211,10 @@ def probe(label, user, shcmd):
         pass
     print("EDITOR-PROBE", label, "->", found or "none")
     if not found:    # say why the tool never opened an editor (permission, missing binary, ...)
-        print("EDITOR-ERROR", label, "output:", seen.decode("utf8", "replace")[-300:].replace("\r", " ").replace("\n", " "))
+        print("EDITOR-ERROR", label, "newprocs", ",".join(sorted(newp))[:80], "output:", seen.decode("utf8", "replace")[-160:].replace("\r", " ").replace("\n", " "))
 os.makedirs("/tmp/hx-editor-probe", exist_ok=True)
 os.system("rm -rf /tmp/hx-editor-probe/git /tmp/hx-editor-probe/f; mkdir -p /tmp/hx-editor-probe/git; chown -R %s /tmp/hx-editor-probe; chmod 777 /tmp/hx-editor-probe; touch /tmp/hx-editor-probe/f" % USER)
-subprocess.run(as_user(USER, ["git", "init", "-q", "/tmp/hx-editor-probe/git"]), capture_output=True)
+subprocess.run(["git", "init", "-q", "/tmp/hx-editor-probe/git"], capture_output=True, preexec_fn=lambda: drop_to(USER))
 # crontab -e: the spool dir may not exist yet on a fresh image and the admin may lack the crontab group, so probe as root with the spool in place
 os.system("mkdir -p /var/spool/cron/crontabs; chmod 1730 /var/spool/cron/crontabs; chgrp crontab /var/spool/cron/crontabs 2>/dev/null; true")
 probe("crontab-e", "root", "crontab -e")
@@ -213,7 +223,8 @@ if shutil.which("git"):
 else:    # appliance images (Patronus) ship no git: nothing to probe
     print("EDITOR-SKIP git-commit")
 probe("visudo", "root", "visudo -f /tmp/hx-editor-probe/sudoers")
-probe("sudoedit", "root", "sudoedit /tmp/hx-editor-probe/f")
+os.system("mkdir -p /tmp/hx-editor-probe/ro; chmod 755 /tmp/hx-editor-probe/ro; touch /tmp/hx-editor-probe/ro/f")    # sudoedit refuses a file in a writable directory
+probe("sudoedit", "root", "sudoedit /tmp/hx-editor-probe/ro/f")
 os.system("rm -rf /tmp/hx-editor-probe")
 print("EDITOR-DONE")
 '''
