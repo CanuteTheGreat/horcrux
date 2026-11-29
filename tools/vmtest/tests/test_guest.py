@@ -35,6 +35,39 @@ class Init(unittest.TestCase):
         self.assertNotIn("\n", line)
 
 
+class NicSlot(unittest.TestCase):
+    def test_default_is_first_free_slot(self):
+        from vmtest.node import nic_device_arg
+        self.assertEqual(nic_device_arg("virtio-net-pci", 0, "52:54:00:01:00:00"), "virtio-net-pci,netdev=n0,mac=52:54:00:01:00:00")
+
+    def test_pinned_slot_keeps_mac_and_netdev(self):
+        from vmtest.node import nic_device_arg
+        self.assertEqual(nic_device_arg("virtio-net-pci", 1, "52:54:00:01:00:01", 0x11),
+                         "virtio-net-pci,netdev=n1,mac=52:54:00:01:00:01,bus=pcie.0,addr=0x11")
+
+
+class SocketPath(unittest.TestCase):
+    """A deep evidence dir must not push the QEMU unix sockets over sun_path (107 bytes)."""
+
+    def test_deep_out_dir_gets_short_socket_paths(self):
+        from vmtest.qemu import Qemu
+        deep = "/workspace/CanuteTheGreat/patronus/iso-out-server-openrc-x86_64/evidence/installed-firstrun/fw"
+        q = Qemu("fw-boot0", ["true"], deep)
+        try:
+            for p in (q.qmp_path, q.ser_path):
+                self.assertLess(len(p), 108, p)
+        finally:
+            if q.sock_dir:
+                import shutil
+                shutil.rmtree(q.sock_dir, ignore_errors=True)
+
+    def test_short_out_dir_is_unchanged(self):
+        from vmtest.qemu import Qemu
+        q = Qemu("n1", ["true"], "/tmp/o")
+        self.assertEqual(q.ser_path, "/tmp/o/n1.serial")
+        self.assertIsNone(q.sock_dir)
+
+
 class HubTest(unittest.TestCase):
     def _port(self, hub):
         s = socket.create_connection(("127.0.0.1", hub.port))
