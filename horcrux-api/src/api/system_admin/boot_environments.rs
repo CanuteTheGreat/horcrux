@@ -104,7 +104,24 @@ async fn be(args: &[&str]) -> Result<String, ApiError> {
     need_tool()?;
     run_secs("horcrux-be", args, 300)
         .await
-        .map_err(|e| ApiError::Conflict(e.replacen("horcrux-be ", "", 1)))
+        .map_err(|e| be_error(&e))
+}
+
+/// Map a failed `horcrux-be` run to an API error. A vanished boot environment or snapshot is a 404 in
+/// plain words (the raw `zfs clone ... dataset does not exist` command line never reaches the user);
+/// everything else stays a 409 with the CLI's own message.
+fn be_error(e: &str) -> ApiError {
+    let msg = e.replacen("horcrux-be ", "", 1);
+    let low = msg.to_lowercase();
+    if low.contains("dataset does not exist")
+        || (low.contains("could not find") && low.contains("snapshot"))
+    {
+        return ApiError::NotFound(
+            "That boot environment or snapshot no longer exists (it may have been destroyed). Refresh the list and try again."
+                .into(),
+        );
+    }
+    ApiError::Conflict(msg)
 }
 
 async fn list() -> Res<Value> {
@@ -237,6 +254,19 @@ mod tests {
         assert!(target_or_400("horcrux@").is_err());
         assert!(target_or_400("@x").is_err());
         assert!(target_or_400("a/b@c").is_err());
+    }
+
+    #[test]
+    fn a_vanished_dataset_is_a_plain_404() {
+        let raw = "horcrux-be: zfs clone -o canmount=noauto rpool/ROOT/x@y rpool/ROOT/z: cannot open 'rpool/ROOT/x@y': dataset does not exist";
+        match be_error(raw) {
+            ApiError::NotFound(m) => assert!(!m.contains("zfs clone"), "{m}"),
+            _ => panic!("expected NotFound"),
+        }
+        assert!(matches!(
+            be_error("cannot destroy the running boot environment"),
+            ApiError::Conflict(_)
+        ));
     }
 
     #[test]
