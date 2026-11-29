@@ -102,6 +102,46 @@ async fn hostpci_is_validated_refused_without_the_device_and_mdev_routes_answer(
 }
 
 #[tokio::test]
+async fn hostpci_can_be_removed_via_the_plain_vm_put_alias() {
+    // The operator's escape hatch: an adopted VM whose passthrough device
+    // keeps it from booting must be editable through the obvious route. A
+    // plain `PUT /api/vms/:id` (not .../config) used to 405; it now updates
+    // the VM, so dropping the device with an empty hostpci list works and
+    // persists.
+    let dir = scratch("hostpci-remove");
+    let mut srv = Server::new(&dir);
+    srv.start();
+    srv.wait_healthy().await;
+    let api = srv.api().await;
+
+    let (s, _) = api
+        .post(
+            "/vms",
+            json!({"id": "router", "name": "router", "hypervisor": "qemu", "architecture": "x86_64",
+                   "cpus": 1, "memory": 256, "disk_size": 1, "status": "stopped"}),
+        )
+        .await;
+    assert!(s == 200 || s == 201);
+
+    // The plain alias accepts a hardware update (empty hostpci) and a rename.
+    let (s, v) = api
+        .put(
+            "/vms/router",
+            json!({"name": "router-no-pci", "hardware": {"hostpci": []}}),
+        )
+        .await;
+    assert_eq!(s, 200, "plain PUT /api/vms/:id must update, not 405: {v}");
+
+    let (s, v) = api.get("/vms/router").await;
+    assert_eq!(s, 200);
+    assert_eq!(v["name"], "router-no-pci", "{v}");
+    assert!(
+        v["hardware"]["hostpci"].is_null() || v["hardware"]["hostpci"] == json!([]),
+        "hostpci must be gone after removal: {v}"
+    );
+}
+
+#[tokio::test]
 async fn pci_inventory_routes_answer_and_refuse_bad_requests() {
     let dir = scratch("pci");
     let mut srv = Server::new(&dir);

@@ -21,7 +21,14 @@ on:
   # that touches their inputs (plan job); this run exists solely for drift of the moving Portage tree / stage3, which has no change signal.
   schedule:
     - cron: '40 21 * * 1'
-  workflow_dispatch: {}
+  workflow_dispatch:
+    inputs:
+      landing:
+        # ff-merge-when-green.sh sets landing=true: the full tier of a branch push (x86 matrix on), with the same
+        # skip rules as a branch push (merge-base diff), instead of an unconditional full run
+        description: 'full CI of a branch that is landing (branch-push skip rules, light tier off)'
+        required: false
+        default: 'false'
 
 env:
   CARGO_TERM_COLOR: always
@@ -50,13 +57,23 @@ concurrency:
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
+  # Light branch tier (2026-11-28, CI demand; goal: no CI job waits more than a few hours): a plain BRANCH push runs only
+  # the light checks (fmt/clippy/check, UI build, audits, leak guard, static QA) on linux-any. The x86 matrix (Test, Build, UI E2E, USE-flag builds, Gentoo Docker Build, Gentoo USE matrix)
+  # runs when the branch LANDS: ff-merge-when-green.sh sees the "Light tier" marker job, dispatches this workflow on the
+  # branch head (workflow_dispatch = full, nothing skipped) and lands only on that run's green; main-guard rejects a main
+  # update whose only green run is a light one. Measured 24 h before: 78 horcrux + 82 patronus branches ran the full matrix
+  # (~250 linux-cross job-hours) while 15 + 6 feature commits landed. Full matrix on a branch push: put [ci full] in the
+  # head commit message. main, tags, PRs, schedule and dispatch are always full.
   plan:
     name: Plan (what needs to run)
     runs-on: linux-any
     timeout-minutes: 15  # a hung job must fail, not hold the serialized main queue (run 15251: Test hung 2.5 h; green Test ~40 min)
     outputs:
+      rust: ${{ steps.p.outputs.rust }}
+      app: ${{ steps.p.outputs.app }}
       heavy: ${{ steps.p.outputs.heavy }}
       dup: ${{ steps.p.outputs.dup }}
+      tier: ${{ steps.p.outputs.tier }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -69,22 +86,43 @@ jobs:
           PR_BASE: ${{ github.event.pull_request.base.sha }}
           API: ${{ github.server_url }}/api/v1/repos/${{ github.repository }}
           TOKEN: ${{ github.token }}
+          LANDING: ${{ github.event.inputs.landing }}
         run: |
-          heavy=true; dup=false
+          rust=true; app=true; heavy=true; dup=false
+          ORIG_EVENT=$EVENT
+          # a landing dispatch (ff-merge-when-green.sh) is planned like a branch push of the same head, tier full
+          [ "$EVENT" = workflow_dispatch ] && [ "${LANDING:-}" = true ] && EVENT=push
           case "$EVENT" in
             schedule|workflow_dispatch) ;;
             push|pull_request)
               case "$REF" in refs/tags/*) ;; *)
-                base="$BEFORE"; [ "$EVENT" = pull_request ] && base="$PR_BASE"
+                base="$BEFORE"; base_ok=false
+                [ "$EVENT" = pull_request ] && { base="$PR_BASE"; base_ok=true; }
                 # branch push (no PR): BEFORE is the branch's previous tip or all zeros; diff against the merge-base with main
                 case "$REF" in refs/heads/main) ;; refs/heads/*)
                   if git fetch -q --no-tags --unshallow origin 2>/dev/null || git fetch -q --no-tags --depth=1000 origin 2>/dev/null; then
                     git fetch -q --no-tags origin main:refs/remotes/origin/main 2>/dev/null
-                    mb=$(git merge-base refs/remotes/origin/main HEAD 2>/dev/null) && [ -n "$mb" ] && base="$mb"
+                    mb=$(git merge-base refs/remotes/origin/main HEAD 2>/dev/null) && [ -n "$mb" ] && { base="$mb"; base_ok=true; }
                   fi ;;
                 esac
                 heavy=true
                 if [ -n "$base" ] && [ "${base#0000000}" = "$base" ] && git fetch --no-tags --depth=1 origin "$base" 2>/dev/null; then
+                  # Fail closed on missing/empty diffs and on quoted unusual filenames.
+                  # Never skip on main, tags, dispatches or scheduled runs.
+                  if [ "$REF" != refs/heads/main ] && [ "$base_ok" = true ]; then
+                    paths=$(git diff --name-only --no-renames "$base" HEAD 2>/dev/null) &&
+                    [ -n "$paths" ] &&
+                    ! grep -qE '^(Cargo[^/]*|crates/|src/|gentoo/|build/|docs/openapi\.yaml$)' <<<"$paths" &&
+                    ! grep -vqE '^(docs/|site/|ci/ux-qa/|branding/|\.forgejo/workflows/deploy-site\.yml$)|\.md$' <<<"$paths" && rust=false
+                    # Packaging/ISO/version-watch-only branch (build/, .nvchecker/, gentoo/, docs/, *.md): no compiled or
+                    # browser-tested input changed, so Test, Build and UI E2E are skipped too; the Gentoo jobs still run
+                    # (heavy). Measured 2026-11-28: 22 of 75 horcrux branches in 24 h were like this, ~2 x86 job-hours
+                    # each in a linux-cross queue of 270. Kept: the unit/init files and docs/openapi.yaml that Rust
+                    # include_str!s (grep include_str before widening this list).
+                    [ -n "${paths:-}" ] &&
+                    ! grep -qE '^gentoo/app-emulation/horcrux[^/]*/files/|^docs/openapi\.yaml$' <<<"$paths" &&
+                    ! grep -vqE '^(build/|\.nvchecker/|gentoo/|docs/)|\.md$' <<<"$paths" && { rust=false; app=false; }
+                  fi
                   files=$(git diff --name-only "$base" HEAD 2>/dev/null) && {
                     if grep -qE '^(gentoo/|Dockerfile|\.dockerignore|Cargo\.toml$|Cargo\.lock$|\.forgejo/workflows/ci\.yml$)' <<<"$files"; then heavy=true; else heavy=false; fi
                   }
@@ -99,11 +137,18 @@ jobs:
               fi
               # fast-forward of main to a branch tip that already passed (no PR): same sha, so same bytes
               if [ "$EVENT" = push ] && [ "$REF" = refs/heads/main ]; then
-                st=$(curl -fsS -H "Authorization: token ${TOKEN}" "$API/commits/${GITHUB_SHA}/statuses?limit=100" 2>/dev/null | python3 -c 'import json,sys; d=json.load(sys.stdin); print(any(x.get("context","").startswith("CI / Test (push") and x.get("status")=="success" for x in d))' 2>/dev/null || echo False)
+                st=$(curl -fsS -H "Authorization: token ${TOKEN}" "$API/commits/${GITHUB_SHA}/statuses?limit=100" 2>/dev/null | python3 -c 'import json,sys; d=json.load(sys.stdin); print(any((x.get("context","").startswith("CI / Test (push") or x.get("context","").startswith("CI / Test (workflow_dispatch")) and x.get("status")=="success" for x in d))' 2>/dev/null || echo False)
                 [ "$st" = True ] && dup=true
               fi ;;
           esac
-          echo "event=$EVENT heavy=$heavy dup=$dup"
+          # light branch tier (see the comment above this job): plain branch pushes defer the x86 matrix to landing
+          tier=full
+          if [ "$ORIG_EVENT" = push ] && [ "${REF#refs/heads/}" != "$REF" ] && [ "$REF" != refs/heads/main ] \
+             && ! git log -1 --format=%B HEAD | grep -qiF '[ci full]'; then tier=light; fi
+          echo "event=$ORIG_EVENT landing=${LANDING:-} heavy=$heavy dup=$dup rust=$rust app=$app tier=$tier"
+          echo "tier=$tier" >> "$GITHUB_OUTPUT"
+          echo "rust=$rust" >> "$GITHUB_OUTPUT"
+          echo "app=$app" >> "$GITHUB_OUTPUT"
           echo "heavy=$heavy" >> "$GITHUB_OUTPUT"
           echo "dup=$dup" >> "$GITHUB_OUTPUT"
 
@@ -293,7 +338,7 @@ jobs:
       # containers already get the host docker socket, so the profile protects nothing here.
       options: --memory=7g --memory-swap=7g --cpus=3 --security-opt apparmor=unconfined
     needs: [check, plan]
-    if: needs.plan.outputs.dup != 'true'
+    if: needs.plan.outputs.dup != 'true' && needs.plan.outputs.rust != 'false' && needs.plan.outputs.tier != 'light'
     # Memory (2026-10-17): linux-cross job containers are capped at 9g
     # (rw-man-0x forgejo-runner-crosscompile, capacity 2 x 9g). Run 478's
     # `cargo test --all-features --workspace` hit that cgroup limit: the
@@ -794,7 +839,7 @@ jobs:
     # pull the variant matching whatever platform it actually requests.
     container: catthehacker/ubuntu:act-26.04
     needs: [test, plan]
-    if: needs.plan.outputs.heavy == 'true' && needs.plan.outputs.dup != 'true'
+    if: needs.plan.outputs.heavy == 'true' && needs.plan.outputs.dup != 'true' && needs.plan.outputs.tier != 'light'
     strategy:
       matrix:
         include:
@@ -1097,7 +1142,7 @@ jobs:
     # pull the variant matching whatever platform it actually requests.
     container: catthehacker/ubuntu:act-26.04
     needs: [check, plan]
-    if: needs.plan.outputs.heavy == 'true' && needs.plan.outputs.dup != 'true'
+    if: needs.plan.outputs.heavy == 'true' && needs.plan.outputs.dup != 'true' && needs.plan.outputs.tier != 'light'
     steps:
       - uses: actions/checkout@v4
 
@@ -1222,7 +1267,7 @@ jobs:
     timeout-minutes: 45  # a hung job must fail, not hold the serialized main queue (run 15251: Test hung 2.5 h; green Test ~40 min)
     container: catthehacker/ubuntu:act-26.04
     needs: [check, plan]
-    if: needs.plan.outputs.heavy == 'true' && needs.plan.outputs.dup != 'true'
+    if: needs.plan.outputs.heavy == 'true' && needs.plan.outputs.dup != 'true' && needs.plan.outputs.tier != 'light'
     steps:
       - uses: actions/checkout@v4
 
@@ -1319,7 +1364,7 @@ jobs:
     runs-on: linux-cross-x86_64
     container: catthehacker/ubuntu:act-26.04
     needs: [check, plan]
-    if: needs.plan.outputs.dup != 'true'
+    if: needs.plan.outputs.dup != 'true' && needs.plan.outputs.app != 'false' && needs.plan.outputs.tier != 'light'
     timeout-minutes: 90  # green runs take 50-60 min; 60 clipped healthy runs on loaded runners
     env:
       HX_RUN_TAG: ${{ github.run_id }}-${{ github.job }}-${{ github.run_attempt }}   # run-scoped sibling container/network/volume names: exact cleanup, no collision with other jobs
@@ -1647,7 +1692,7 @@ jobs:
     # cached per runner and seeded from Gentoo's binary packages, so each job
     # is short on its own.
     needs: [check, plan]
-    if: needs.plan.outputs.heavy == 'true' && needs.plan.outputs.dup != 'true'
+    if: needs.plan.outputs.heavy == 'true' && needs.plan.outputs.dup != 'true' && needs.plan.outputs.tier != 'light'
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
@@ -1687,3 +1732,16 @@ jobs:
       # Owner rule 2026-10-30: the UI follows the device's light/dark setting (palette + contrast of both).
       # The rendered proof is theme_checks() in horcrux-api/horcrux-ui/e2e/ui_e2e.py (UI E2E job).
       - run: python3 horcrux-api/horcrux-ui/tests/check_theme.py
+
+  light-tier:
+    name: Light tier (x86 matrix deferred to landing)
+    runs-on: linux-any
+    needs: plan
+    if: needs.plan.outputs.tier == 'light'
+    timeout-minutes: 5
+    steps:
+      - name: Explain
+        run: |
+          echo "Branch push: light checks only. The x86 matrix (Test, Build, UI E2E, USE-flag builds, Gentoo Docker Build, Gentoo USE matrix) runs when the branch lands:"
+          echo "ff-merge-when-green.sh dispatches the full workflow on the branch head and lands only on that run's green."
+          echo "Full matrix on a branch push: put [ci full] in the head commit message."

@@ -166,6 +166,47 @@ pub async fn handle_vm_command(
             }
         }
 
+        VmCommands::Set {
+            id,
+            name,
+            cpus,
+            memory,
+            remove_hostpci,
+        } => {
+            // Start from the VM's current config so a targeted change (e.g.
+            // dropping the passthrough) keeps everything else intact, then
+            // send the update.
+            let vm: VmConfig = api.get(&format!("/api/vms/{}", id)).await?;
+            let mut body = serde_json::Map::new();
+            if let Some(n) = name {
+                body.insert("name".to_string(), serde_json::json!(n));
+            }
+            if let Some(c) = cpus {
+                body.insert("cpus".to_string(), serde_json::json!(c));
+            }
+            if let Some(m) = memory {
+                body.insert("memory".to_string(), serde_json::json!(m));
+            }
+            if remove_hostpci {
+                let mut hardware = vm.hardware.clone();
+                hardware.hostpci.clear();
+                body.insert("hardware".to_string(), serde_json::to_value(&hardware)?);
+            }
+            if body.is_empty() {
+                anyhow::bail!(
+                    "nothing to change: pass --name, --cpus, --memory or --remove-hostpci"
+                );
+            }
+            let updated: VmConfig = api
+                .put(
+                    &format!("/api/vms/{}/config", id),
+                    &serde_json::Value::Object(body),
+                )
+                .await?;
+            let format = OutputFormat::from_str(output_format);
+            output::print_single(&updated, format)?;
+        }
+
         VmCommands::Clone { template_id, name } => {
             #[derive(serde::Serialize)]
             struct CloneRequest {

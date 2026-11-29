@@ -9,9 +9,9 @@ name: Gaming VM hand-off (real kernel, KVM)
 # nested virtualisation: rw-man-01's kvm-x86_64 runner.
 on:
   push:
-    # every branch: the path filter keeps it to hand-off changes, so a fix is
-    # proven on its branch before ff-merge (main run 3959 was the first run).
-    branches: ['**']
+  # main only (2026-11-28 CI demand, light branch tier): branch pushes no longer run this KVM/x86 lane; it runs on
+  # main after the branch lands, or on a branch by workflow_dispatch.
+    branches: [main]
     paths:
       - 'crates/horcrux-vm/src/vm/handoff.rs'
       - 'crates/horcrux-vm/src/vm/tuning.rs'
