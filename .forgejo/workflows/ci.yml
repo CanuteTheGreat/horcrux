@@ -55,6 +55,7 @@ jobs:
     runs-on: linux-any
     timeout-minutes: 15  # a hung job must fail, not hold the serialized main queue (run 15251: Test hung 2.5 h; green Test ~40 min)
     outputs:
+      rust: ${{ steps.p.outputs.rust }}
       heavy: ${{ steps.p.outputs.heavy }}
       dup: ${{ steps.p.outputs.dup }}
     steps:
@@ -70,21 +71,30 @@ jobs:
           API: ${{ github.server_url }}/api/v1/repos/${{ github.repository }}
           TOKEN: ${{ github.token }}
         run: |
-          heavy=true; dup=false
+          rust=true; heavy=true; dup=false
           case "$EVENT" in
             schedule|workflow_dispatch) ;;
             push|pull_request)
               case "$REF" in refs/tags/*) ;; *)
-                base="$BEFORE"; [ "$EVENT" = pull_request ] && base="$PR_BASE"
+                base="$BEFORE"; base_ok=false
+                [ "$EVENT" = pull_request ] && { base="$PR_BASE"; base_ok=true; }
                 # branch push (no PR): BEFORE is the branch's previous tip or all zeros; diff against the merge-base with main
                 case "$REF" in refs/heads/main) ;; refs/heads/*)
                   if git fetch -q --no-tags --unshallow origin 2>/dev/null || git fetch -q --no-tags --depth=1000 origin 2>/dev/null; then
                     git fetch -q --no-tags origin main:refs/remotes/origin/main 2>/dev/null
-                    mb=$(git merge-base refs/remotes/origin/main HEAD 2>/dev/null) && [ -n "$mb" ] && base="$mb"
+                    mb=$(git merge-base refs/remotes/origin/main HEAD 2>/dev/null) && [ -n "$mb" ] && { base="$mb"; base_ok=true; }
                   fi ;;
                 esac
                 heavy=true
                 if [ -n "$base" ] && [ "${base#0000000}" = "$base" ] && git fetch --no-tags --depth=1 origin "$base" 2>/dev/null; then
+                  # Fail closed on missing/empty diffs and on quoted unusual filenames.
+                  # Never skip on main, tags, dispatches or scheduled runs.
+                  if [ "$REF" != refs/heads/main ] && [ "$base_ok" = true ]; then
+                    paths=$(git diff --name-only --no-renames "$base" HEAD 2>/dev/null) &&
+                    [ -n "$paths" ] &&
+                    ! grep -qE '^(Cargo[^/]*|crates/|src/|gentoo/|build/)' <<<"$paths" &&
+                    ! grep -vqE '^(docs/|site/|ci/ux-qa/|branding/|\.forgejo/workflows/deploy-site\.yml$)|\.md$' <<<"$paths" && rust=false
+                  fi
                   files=$(git diff --name-only "$base" HEAD 2>/dev/null) && {
                     if grep -qE '^(gentoo/|Dockerfile|\.dockerignore|Cargo\.toml$|Cargo\.lock$|\.forgejo/workflows/ci\.yml$)' <<<"$files"; then heavy=true; else heavy=false; fi
                   }
@@ -104,6 +114,7 @@ jobs:
               fi ;;
           esac
           echo "event=$EVENT heavy=$heavy dup=$dup"
+          echo "rust=$rust" >> "$GITHUB_OUTPUT"
           echo "heavy=$heavy" >> "$GITHUB_OUTPUT"
           echo "dup=$dup" >> "$GITHUB_OUTPUT"
 
@@ -293,7 +304,7 @@ jobs:
       # containers already get the host docker socket, so the profile protects nothing here.
       options: --memory=7g --memory-swap=7g --cpus=3 --security-opt apparmor=unconfined
     needs: [check, plan]
-    if: needs.plan.outputs.dup != 'true'
+    if: needs.plan.outputs.dup != 'true' && needs.plan.outputs.rust != 'false'
     # Memory (2026-10-17): linux-cross job containers are capped at 9g
     # (rw-man-0x forgejo-runner-crosscompile, capacity 2 x 9g). Run 478's
     # `cargo test --all-features --workspace` hit that cgroup limit: the
@@ -525,6 +536,16 @@ jobs:
         run: |
           bash "$GITHUB_WORKSPACE/ci/mem-probe.sh" mark "Firewall apply (real nftables)"
           bash horcrux-api/tests/firewall_nft_e2e.sh target/debug/horcrux-api
+
+      - name: Security events (real nftables block of a brute-forcing client)
+        # security_activity_e2e.sh runs the built API as root in a NET_ADMIN
+        # sibling plus a client container on a throwaway network: failed logins
+        # from the client trigger the brute-force detector, the client is
+        # dropped in the kernel's nftables ruleset (and really loses its route
+        # to the API), unblock restores it, and a block survives an API restart.
+        run: |
+          bash "$GITHUB_WORKSPACE/ci/mem-probe.sh" mark "Security events (real nftables block)"
+          bash horcrux-api/tests/security_activity_e2e.sh target/debug/horcrux-api
 
       - name: Podman e2e (container + stack suites against real Podman, no Docker)
         # Podman is the preferred OCI runtime. The Test job's own container tests use the runner's
@@ -1310,7 +1331,7 @@ jobs:
     container: catthehacker/ubuntu:act-26.04
     needs: [check, plan]
     if: needs.plan.outputs.dup != 'true'
-    timeout-minutes: 60
+    timeout-minutes: 90  # green runs take 50-60 min; 60 clipped healthy runs on loaded runners
     env:
       HX_RUN_TAG: ${{ github.run_id }}-${{ github.job }}-${{ github.run_attempt }}   # run-scoped sibling container/network/volume names: exact cleanup, no collision with other jobs
     steps:

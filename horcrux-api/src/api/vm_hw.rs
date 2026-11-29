@@ -46,6 +46,11 @@ pub fn routes() -> Router<Arc<AppState>> {
             get(get_vm_defaults).put(put_vm_defaults),
         )
         .route("/api/vms/:id/config", put(update_config))
+        // Alias: a plain `PUT /api/vms/:id` with the same body also updates the
+        // VM, so an operator (or a tool) that reaches for the obvious route to
+        // edit a VM - e.g. to drop a bad passthrough device with an empty
+        // hostpci list - gets the update instead of a 405.
+        .route("/api/vms/:id", put(update_config))
         .route("/api/vms/:id/tpm", get(tpm_status))
         .route("/api/vms/:id/tpm/reset", post(tpm_reset))
         .route("/api/vms/:id/tpm/import-state", post(tpm_import_state))

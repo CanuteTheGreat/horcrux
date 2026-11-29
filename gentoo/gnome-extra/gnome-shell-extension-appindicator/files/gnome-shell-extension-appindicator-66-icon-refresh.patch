@@ -1,0 +1,20 @@
+--- a/appIndicator.js
++++ b/appIndicator.js
+@@ -302,6 +302,17 @@
+ 
+             this._cancellables.delete(cancellableName);
+ 
++            // With DO_NOT_LOAD_PROPERTIES the property list built at init time
++            // is empty, and _refreshOwnProperties() only re-reads properties in
++            // it: NewIcon/NewTitle/NewToolTip were then ignored, so an item kept
++            // its first icon (Nextcloud stayed grey "disconnected").  Add every
++            // property the item really has.
++            Object.keys(valuesVariant).forEach(p => {
++                if (this.gInterfaceInfo.properties.some(i => i.name === p) &&
++                    !this._propertiesList.includes(p))
++                    this._propertiesList.push(p);
++            });
++
+             await Promise.all(
+                 Object.entries(valuesVariant).map(([propertyName, valueVariant]) =>
+                     this._queuePropertyUpdate(propertyName, valueVariant, {

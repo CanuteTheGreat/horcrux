@@ -28,16 +28,18 @@ HOMEPAGE="https://github.com/CanuteTheGreat/horcrux"
 # installed. The plain 0.1.0 stays as the fallback for a tree without a stamped ebuild (image builds from a local tarball).
 # The two HORCRUX_MANAGER_SHA256_* values are filled in by the bump script (empty here): a tarball FETCHED by URL must match the build
 # this version was cut for (a replaced daily asset fails loudly instead of installing under the wrong version).
-HORCRUX_MANAGER_SHA256_x86_64="b6de4b4063d91fcf4786cc62fa7d4ba5cd3bf3d00049a22b4821fa643a2b77d4"
+HORCRUX_MANAGER_SHA256_x86_64="fa31f666c2983e8ce5c860a3558f55434d9ce40d43fb60d497d9cf823ea8b613"
 HORCRUX_MANAGER_SHA256_aarch64="a1dad8b930a194e49fd0799511272635bd8acac40e886fb2b63865ba2ded2c82"
 RESTRICT="network-sandbox mirror strip"    # tarball fetch at src_unpack; the binaries are already stripped/cross built
 LICENSE="GPL-2"
 SLOT="0"
 KEYWORDS="amd64 arm64 riscv"
+# The prebuilt manager always has the SAN API (/api/san/*, a default feature); USE=san only pulls the host tools it drives
+# (iSCSI initiator, dm-multipath, lvmlockd + sanlock for shared VGs, blkdiscard). Without them the API answers 424.
 
 # security: the vulnerability scanner (Grype) behind Security > Vulnerabilities, on by default so every edition can scan images, containers and VMs.
 # The scanning code is always in the manager; without the scanner the page says so. Offline databases: docs/SECURITY-SUITE.md.
-IUSE="+security"
+IUSE="san +security"
 
 # ffmpeg[vpx,x264]: the Horcrux Console encodes guest screens with an ffmpeg child process (H.264, VP8 fallback);
 # QEMU's D-Bus display (gio + gdbus-codegen, always on in the Gentoo ebuild) is its frame source.
@@ -59,6 +61,14 @@ RDEPEND="
 	virtual/libudev
 	security? ( app-containers/grype-bin )
 !app-emulation/horcrux
+	san? (
+		sys-apps/nvme-cli
+		sys-apps/util-linux
+		sys-block/open-iscsi
+		sys-cluster/sanlock
+		sys-fs/lvm2[lvm,sanlock]
+		sys-fs/multipath-tools
+	)
 "
 BDEPEND="app-arch/zstd net-misc/curl"
 

@@ -292,6 +292,24 @@ enum VmCommands {
     Restart { id: String },
     /// Delete a VM
     Delete { id: String },
+    /// Change a stopped VM's settings, or drop its passed-through PCI
+    /// devices (`--remove-hostpci`) to recover a VM that a bad passthrough
+    /// device keeps from booting.
+    Set {
+        id: String,
+        /// New name
+        #[arg(long)]
+        name: Option<String>,
+        /// Number of CPUs
+        #[arg(long)]
+        cpus: Option<u32>,
+        /// Memory in MB
+        #[arg(long)]
+        memory: Option<u64>,
+        /// Remove ALL passed-through PCI / mediated devices from the VM
+        #[arg(long)]
+        remove_hostpci: bool,
+    },
     /// Clone a VM from template
     Clone {
         /// Template ID
