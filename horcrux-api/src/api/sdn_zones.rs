@@ -1190,6 +1190,7 @@ mod tests {
             alias: None,
             tag: t,
             vlan_aware: false,
+            host_isolated: false,
         };
         assert!(validate_vnet(&vn(Some(100)), &ok).is_ok());
         assert!(validate_vnet(&vn(None), &ok).is_err());
