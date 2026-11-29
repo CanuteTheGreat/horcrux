@@ -171,7 +171,9 @@ def main():
 
         # ---- web terminal (pct enter) -----------------------------------
         page.goto(f"{BASE}/containers/{CT}/exec?runtime=lxc")
-        expect(page.locator("#console-runtime")).to_have_value("lxc")
+        # A fresh page load waits for the sign-in check first ("Loading..."); after the reboot step a busy
+        # runner took more than the default 5 s to answer it, so wait like the other steps do.
+        expect(page.locator("#console-runtime")).to_have_value("lxc", timeout=30000)
         page.get_by_role("button", name="Connect").click()
         expect(page.get_by_text("● connected")).to_be_visible(timeout=30000)
         expect(page.locator("pre")).to_contain_text("#", timeout=30000)  # shell prompt
