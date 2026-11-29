@@ -42,9 +42,7 @@ fn fmt_time(t: i64) -> String {
     if t <= 0 {
         return "-".into();
     }
-    chrono::DateTime::from_timestamp(t, 0)
-        .map(|d| d.format("%Y-%m-%d %H:%M UTC").to_string())
-        .unwrap_or_else(|| "-".into())
+    crate::utils::format_unix_minutes(t)
 }
 
 #[component]

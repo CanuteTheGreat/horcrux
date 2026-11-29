@@ -4309,11 +4309,9 @@ pub struct ActiveAlert {
     pub acknowledged_by: Option<String>,
 }
 
-/// Format unix seconds as `YYYY-MM-DD HH:MM UTC`.
+/// Format unix seconds as local time, `YYYY-MM-DD HH:MM +hh:mm`.
 pub fn format_unix_time(ts: i64) -> String {
-    chrono::DateTime::<chrono::Utc>::from_timestamp(ts, 0)
-        .map(|t| t.format("%Y-%m-%d %H:%M UTC").to_string())
-        .unwrap_or_else(|| ts.to_string())
+    crate::utils::format_unix_minutes(ts)
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

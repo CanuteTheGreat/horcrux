@@ -154,13 +154,7 @@ pub fn SessionsPage() -> impl IntoView {
     };
 
     // Format timestamp
-    let format_timestamp = |timestamp: i64| {
-        let dt = chrono::DateTime::from_timestamp(timestamp, 0);
-        match dt {
-            Some(dt) => dt.format("%Y-%m-%d %H:%M:%S UTC").to_string(),
-            None => "Invalid timestamp".to_string(),
-        }
-    };
+    let format_timestamp = crate::utils::format_unix_secs;
 
     // Calculate remaining time
     let remaining_time = move |expires: i64| {

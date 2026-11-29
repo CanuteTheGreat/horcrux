@@ -554,8 +554,7 @@ pub fn UsersPage() -> impl IntoView {
                                                     <td>
                                                         {user
                                                             .last_login
-                                                            .and_then(|t| chrono::DateTime::from_timestamp(t, 0))
-                                                            .map(|d| d.format("%Y-%m-%d %H:%M UTC").to_string())
+                                                            .map(crate::utils::format_unix_minutes)
                                                             .unwrap_or_else(|| "Never".to_string())}
                                                     </td>
                                                     <td class="actions-cell">

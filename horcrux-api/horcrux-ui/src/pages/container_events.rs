@@ -179,7 +179,7 @@ mod tests {
         assert_eq!(
             parse_event(line),
             EventRow {
-                time: "2026-10-16 15:00:46 UTC".into(),
+                time: crate::utils::format_unix_secs(1792162846),
                 kind: "container".into(),
                 action: "start".into(),
                 name: "qa-events-6".into(),
@@ -199,6 +199,6 @@ mod tests {
             r#"{"ID":"abc","Image":"busybox","Name":"pod-ct","Status":"start","Time":"2026-10-16T15:00:46Z","Type":"container"}"#,
         );
         assert_eq!((p.action.as_str(), p.name.as_str()), ("start", "pod-ct"));
-        assert_eq!(p.time, "2026-10-16 15:00:46 UTC");
+        assert_eq!(p.time, crate::utils::format_unix_secs(1792162846));
     }
 }

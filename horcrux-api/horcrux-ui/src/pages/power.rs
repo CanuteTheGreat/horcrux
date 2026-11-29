@@ -21,14 +21,10 @@ pub fn human_size(b: u64) -> String {
 
 /// "Saved 12.3 MB, 2026-10-22 16:03" for the guest lists.
 pub fn saved_label(s: &api::SavedState) -> String {
-    let when = s
-        .saved_at
-        .get(..16)
-        .unwrap_or(&s.saved_at)
-        .replace('T', " ");
+    let when = crate::utils::format_rfc3339(&s.saved_at);
     match s.size_bytes {
-        Some(b) => format!("Saved {} · {} UTC", human_size(b), when),
-        None => format!("Saved · {} UTC", when),
+        Some(b) => format!("Saved {} · {}", human_size(b), when),
+        None => format!("Saved · {}", when),
     }
 }
 
@@ -140,11 +136,11 @@ pub fn GuestPowerPage() -> impl IntoView {
             })}
 
             {move || ov.get().and_then(|o| o.last_stop).map(|m| {
-                let when = m["written_at"].as_str().unwrap_or("").get(..16).unwrap_or("").replace('T', " ");
+                let when = crate::utils::format_rfc3339(m["written_at"].as_str().unwrap_or(""));
                 let rows = m["outcomes"].as_array().cloned().unwrap_or_default();
                 view! {
                     <h2>"Last host shutdown"</h2>
-                    <p class="form-help" id="power-last-stop">{format!("{when} UTC: what happened to each guest")}</p>
+                    <p class="form-help" id="power-last-stop">{format!("{when}: what happened to each guest")}</p>
                     <table class="vm-table" id="power-last-stop-table">
                         <thead><tr><th>"Guest"</th><th>"Result"</th><th>"Why"</th></tr></thead>
                         <tbody>{rows.into_iter().map(|o| {
@@ -438,11 +434,12 @@ mod tests {
             state_dir: "/x".into(),
             note: None,
         };
-        assert_eq!(saved_label(&s), "Saved 2.0 MB · 2026-10-22 16:03 UTC");
+        let when = crate::utils::format_rfc3339("2026-10-22T16:03:11.5+00:00");
+        assert_eq!(saved_label(&s), format!("Saved 2.0 MB · {when}"));
         let t = api::SavedState {
             size_bytes: None,
             ..s
         };
-        assert!(saved_label(&t).starts_with("Saved · 2026-10-22"));
+        assert_eq!(saved_label(&t), format!("Saved · {when}"));
     }
 }

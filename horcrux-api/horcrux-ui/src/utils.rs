@@ -48,22 +48,38 @@ pub fn format_headers(headers: &HashMap<String, String>) -> String {
         .join("\n")
 }
 
-/// Render an RFC 3339 timestamp as `YYYY-MM-DD HH:MM:SS UTC`; unparseable
-/// input is shown as-is rather than hidden.
+/// `2026-11-19 13:53:00 +01:00`: a time shown in the browser's own zone, always with
+/// its UTC offset (never a bare clock time, never UTC that the reader has to convert).
+pub fn format_in_zone<Tz: chrono::TimeZone>(d: &chrono::DateTime<Tz>) -> String
+where
+    Tz::Offset: std::fmt::Display,
+{
+    d.format("%Y-%m-%d %H:%M:%S %:z").to_string()
+}
+
+/// Render an RFC 3339 timestamp in the browser's local time (`format_in_zone`);
+/// unparseable input is shown as-is rather than hidden.
 pub fn format_rfc3339(ts: &str) -> String {
     chrono::DateTime::parse_from_rfc3339(ts)
-        .map(|t| {
-            t.with_timezone(&chrono::Utc)
-                .format("%Y-%m-%d %H:%M:%S UTC")
-                .to_string()
-        })
+        .map(|t| format_in_zone(&t.with_timezone(&chrono::Local)))
         .unwrap_or_else(|_| ts.to_string())
 }
 
-/// Render Unix epoch seconds as `YYYY-MM-DD HH:MM:SS UTC`.
+/// Render Unix epoch seconds in the browser's local time (`format_in_zone`).
 pub fn format_unix_secs(secs: i64) -> String {
     chrono::DateTime::from_timestamp(secs, 0)
-        .map(|t| t.format("%Y-%m-%d %H:%M:%S UTC").to_string())
+        .map(|t| format_in_zone(&t.with_timezone(&chrono::Local)))
+        .unwrap_or_else(|| secs.to_string())
+}
+
+/// Like `format_unix_secs` without the seconds: `2026-11-19 13:53 +01:00`.
+pub fn format_unix_minutes(secs: i64) -> String {
+    chrono::DateTime::from_timestamp(secs, 0)
+        .map(|t| {
+            t.with_timezone(&chrono::Local)
+                .format("%Y-%m-%d %H:%M %:z")
+                .to_string()
+        })
         .unwrap_or_else(|| secs.to_string())
 }
 
@@ -83,16 +99,20 @@ mod tests {
 
     #[test]
     fn formats_timestamps_readably() {
+        let t = chrono::DateTime::from_timestamp(1792162839, 0).unwrap();
+        let pdt = chrono::FixedOffset::west_opt(7 * 3600).unwrap();
         assert_eq!(
-            format_rfc3339("2026-10-16T15:00:39+00:00"),
-            "2026-10-16 15:00:39 UTC"
+            format_in_zone(&t.with_timezone(&pdt)),
+            "2026-10-16 08:00:39 -07:00"
         );
-        assert_eq!(
-            format_rfc3339("2026-10-16T08:00:39-07:00"),
-            "2026-10-16 15:00:39 UTC"
-        );
+        assert_eq!(format_in_zone(&t), "2026-10-16 15:00:39 +00:00");
+        // the browser's zone (here: the test host's), whatever zone the input carried
+        let local = format_in_zone(&t.with_timezone(&chrono::Local));
+        assert_eq!(format_rfc3339("2026-10-16T15:00:39+00:00"), local);
+        assert_eq!(format_rfc3339("2026-10-16T08:00:39-07:00"), local);
         assert_eq!(format_rfc3339("garbage"), "garbage");
-        assert_eq!(format_unix_secs(1792162839), "2026-10-16 15:00:39 UTC");
+        assert_eq!(format_unix_secs(1792162839), local);
+        assert_eq!(format_unix_minutes(1792162839), format!("{}{}", &local[..16], &local[19..]));
     }
 
     #[test]
