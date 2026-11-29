@@ -1275,6 +1275,8 @@ label.checkbox { display: flex; align-items: center; gap: .5rem; font-weight: no
 .form-row .form-group { margin-bottom: 1rem; }
 .form-row > :where(input, select, button, .btn, label) { flex: 0 1 auto; align-self: center; }
 .form-row > :where(input, select) { min-width: 0; max-width: 100%; }
+/* a bare textarea in a row would keep the browser's 20-column width and cut off its placeholder lines */
+.form-row > textarea { flex: 1 1 16rem; }
 .form-group .hint, .form-group .form-help { margin-top: .3rem; }
 
 /* tables without a class, .table and the page-specific tables share one look */
