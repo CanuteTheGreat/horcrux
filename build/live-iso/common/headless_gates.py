@@ -214,7 +214,8 @@ def probe(label, user, shcmd):
         print("EDITOR-ERROR", label, "newprocs", ",".join(sorted(newp))[:80], "output:", seen.decode("utf8", "replace")[-160:].replace("\r", " ").replace("\n", " "))
 os.makedirs("/tmp/hx-editor-probe", exist_ok=True)
 os.system("rm -rf /tmp/hx-editor-probe/git /tmp/hx-editor-probe/f; mkdir -p /tmp/hx-editor-probe/git; chown -R %s /tmp/hx-editor-probe; chmod 777 /tmp/hx-editor-probe; touch /tmp/hx-editor-probe/f" % USER)
-subprocess.run(["git", "init", "-q", "/tmp/hx-editor-probe/git"], capture_output=True, preexec_fn=lambda: drop_to(USER))
+if shutil.which("git"):    # appliance images ship no git
+    subprocess.run(["git", "init", "-q", "/tmp/hx-editor-probe/git"], capture_output=True, preexec_fn=lambda: drop_to(USER))
 # crontab -e: the spool dir may not exist yet on a fresh image and the admin may lack the crontab group, so probe as root with the spool in place
 os.system("mkdir -p /var/spool/cron/crontabs; chmod 1730 /var/spool/cron/crontabs; chgrp crontab /var/spool/cron/crontabs 2>/dev/null; true")
 probe("crontab-e", "root", "crontab -e")
@@ -262,7 +263,7 @@ def editor_gate(sh, step, user, want=("vim", "nvim"), choice=None):
         # the probe runs from a FILE with stdin closed: fed through `python3` on a pipe, the login shells and tools it starts inherited that
         # pipe and swallowed the rest of the script (the gate printed one login line and no probes)
         enc = base64.b64encode(EDITOR_PROBE.replace("@USER@", user).encode()).decode()
-        rc, o = sh(f"echo {enc} | base64 -d > /tmp/hx-editor-probe.py; python3 /tmp/hx-editor-probe.py </dev/null 2>&1; rm -f /tmp/hx-editor-probe.py")
+        rc, o = sh(f"echo {enc} | base64 -d > /tmp/hx-editor-probe.py; python3 /tmp/hx-editor-probe.py </dev/null 2>&1; rm -f /tmp/hx-editor-probe.py", timeout=420)
         ok, info = editor_verdict(o, want)
     finally:
         if choice and choice != "vim":
