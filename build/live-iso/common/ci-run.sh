@@ -48,7 +48,19 @@ if [ "${APT_DROP_PPAS:-1}" = 1 ]; then
   done
 fi
 host_deps() { apt-get update -qq && apt-get install -y -qq --no-install-recommends $QEMU_PKGS swtpm qemu-utils python3 curl ca-certificates openssh-client sshpass e2fsprogs openssl gnupg gpgv xorriso squashfs-tools gdisk dosfstools mtools binutils rsync >/dev/null; }
-host_deps || { echo "host deps failed, retrying in 20 s" >&2; sleep 20; host_deps; } || fail deps "apt install failed"
+# An archive outage (archive.ubuntu.com answered 521 for ~20 min, run 32726) must not fail a 2 h daily: retry with backoff
+# (20/60/120/240 s), and skip apt entirely when the runner image already carries every tool.
+deps_present() { for c in qemu-img swtpm xorriso mksquashfs sgdisk mkfs.vfat mcopy sshpass rsync openssl gpgv curl python3 ssh; do command -v "$c" >/dev/null 2>&1 || return 1; done; command -v ${QEMU_BIN:-qemu-system-x86_64} >/dev/null 2>&1; }
+if [ "${HOST_DEPS_SKIP_IF_PRESENT:-1}" = 1 ] && deps_present; then
+  echo "host deps already present, skipping apt"
+else
+  host_deps_ok=0
+  for wait in 0 20 60 120 240; do
+    [ "$wait" -gt 0 ] && { echo "host deps failed, retrying in $wait s" >&2; sleep "$wait"; }
+    if host_deps; then host_deps_ok=1; break; fi
+  done
+  [ "$host_deps_ok" = 1 ] || fail deps "apt install failed"
+fi
 echo "::endgroup::"
 
 # stable gate: the repo's own CI must not be red on the tagged commit
