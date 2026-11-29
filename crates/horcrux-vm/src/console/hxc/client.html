@@ -17,7 +17,7 @@
           --btnline: #36404d; --muted: #8b96a5; --on: #1f6feb; --onfg: #fff; }
   @media (prefers-color-scheme: light) {
     :root:root { --bg: #f6f8fa; --fg: #1f2328; --bar: #f6f8fa; --line: #d0d7de; --btn: #fff; --btnh: #eaeef2;
-                 --btnline: #c5ccd3; --muted: #59636e; --on: #0969da; --onfg: #fff; }
+                 --btnline: #818b98; --muted: #59636e; --on: #0969da; --onfg: #fff; }
   }
   html { height: 100%; }
   body { margin: 0; height: 100%; display: flex; flex-direction: column; background: var(--bg); color: var(--fg);
@@ -28,7 +28,13 @@
          padding: calc(.35rem + env(safe-area-inset-top)) calc(.6rem + env(safe-area-inset-right)) .35rem calc(.6rem + env(safe-area-inset-left)); }
   #bar button, #bar a, #keybar button { background: var(--btn); color: var(--fg); border: 1px solid var(--btnline); border-radius: 4px;
          padding: .2rem .6rem; font: inherit; cursor: pointer; text-decoration: none; touch-action: manipulation; }
-  #bar button:hover, #bar a:hover, #keybar button:hover { background: var(--btnh); }
+  /* hover only where a pointer hovers: on touch screens :hover sticks after a tap */
+  @media (hover: hover) {
+    #bar button:hover, #bar a:hover, #keybar button:hover { background: var(--btnh); }
+  }
+  /* finger-sized targets on touch screens (Apple: 44 pt, Android: 48 dp) */
+  body.touch #bar button, body.touch #bar a { min-height: 44px; min-width: 44px; padding: .2rem .7rem; }
+  body.touch #keybar button { min-height: 44px; min-width: 48px; }
   #bar button[aria-pressed="true"], #keybar button[aria-pressed="true"] { background: var(--on); color: var(--onfg); border-color: var(--on); }
   #status { flex: 1; min-width: 8rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   #stats { color: var(--muted); font-variant-numeric: tabular-nums; }
@@ -50,6 +56,13 @@
   #keybar { display: flex; gap: .3rem; overflow-x: auto; background: var(--bar); border-top: 1px solid var(--line);
             padding: .3rem calc(.4rem + env(safe-area-inset-right)) calc(.3rem + env(safe-area-inset-bottom)) calc(.4rem + env(safe-area-inset-left));
             -webkit-overflow-scrolling: touch; scrollbar-width: none; }
+  /* more keys to the right: the bar fades out at the edge it scrolls to */
+  #keybar.more-right { -webkit-mask-image: linear-gradient(to right, #000 85%, transparent);
+                       mask-image: linear-gradient(to right, #000 85%, transparent); }
+  #keybar.more-left.more-right { -webkit-mask-image: linear-gradient(to right, transparent, #000 15%, #000 85%, transparent);
+                                 mask-image: linear-gradient(to right, transparent, #000 15%, #000 85%, transparent); }
+  #keybar.more-left:not(.more-right) { -webkit-mask-image: linear-gradient(to right, transparent, #000 15%);
+                                       mask-image: linear-gradient(to right, transparent, #000 15%); }
   #keybar button { flex: 0 0 auto; min-width: 2.6rem; min-height: 2.4rem; font-size: 14px; }
   /* on-screen keyboard input: 16px or iOS zooms the page when it gets focus */
   #kbd { position: fixed; left: 0; bottom: 0; width: 1px; height: 1px; opacity: 0; font-size: 16px; border: 0; padding: 0;
@@ -834,6 +847,12 @@
     });
     keybar.appendChild(b);
   }
+  // scroll cue: fade the side(s) the key bar can still scroll to
+  function keybarCue() {
+    keybar.classList.toggle("more-left", keybar.scrollLeft > 2);
+    keybar.classList.toggle("more-right", keybar.scrollLeft + keybar.clientWidth < keybar.scrollWidth - 2);
+  }
+  keybar.addEventListener("scroll", keybarCue, { passive: true });
   // Text arrives in a hidden textarea; diffing its value against what was
   // there before covers every phone keyboard (Android sends no key codes
   // while composing, autocorrect replaces whole words). A pad keeps
@@ -865,6 +884,7 @@
     M.keyboard = on;
     btnKbd.setAttribute("aria-pressed", on ? "true" : "false");
     keybar.hidden = !(on && S() && S().key_bar);
+    if (!keybar.hidden) keybarCue();
     if (on) { resetKbd(); try { kbd.focus({ preventScroll: true }); } catch (_) { kbd.focus(); } }
     else { kbd.blur(); for (const c of Object.keys(modState)) setMod(c, null); }
     note("keyboard", { on });
@@ -902,8 +922,8 @@
     ["\u25c0", 14, "left:4%;top:calc(30% + 11vmin)", "dp"], ["\u25b6", 15, "left:calc(4% + 22vmin);top:calc(30% + 11vmin)", "dp"],
     ["Y", 3, "right:calc(4% + 13vmin);top:28%", "btn"], ["A", 0, "right:calc(4% + 13vmin);top:calc(28% + 26vmin)", "btn"],
     ["X", 2, "right:calc(4% + 26vmin);top:calc(28% + 13vmin)", "btn"], ["B", 1, "right:4%;top:calc(28% + 13vmin)", "btn"],
-    ["Back", 8, "left:calc(50% - 20vmin);bottom:4%", "sm"], ["Guide", 16, "left:calc(50% - 6vmin);bottom:4%", "sm"],
-    ["Start", 9, "left:calc(50% + 8vmin);bottom:4%", "sm"],
+    ["Back", 8, "left:calc(50% - 20vmin);top:3%", "sm"], ["Guide", 16, "left:calc(50% - 6vmin);top:3%", "sm"],
+    ["Start", 9, "left:calc(50% + 8vmin);top:3%", "sm"],
     ["", "ls", "left:3%;bottom:4%", "stick"], ["", "rs", "right:3%;bottom:4%", "stick"],
   ];
   for (const [label, what, pos, cls] of PADLAYOUT) {
@@ -1003,6 +1023,7 @@
       const below = Math.max(0, window.innerHeight - vv.height - vv.offsetTop);
       document.body.style.paddingBottom = below ? below + "px" : "";
     } else document.body.style.paddingBottom = "";
+    if (!keybar.hidden) keybarCue();
     applyZoom();
   }
   window.addEventListener("resize", relayout);

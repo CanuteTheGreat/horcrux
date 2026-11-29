@@ -40,6 +40,11 @@ BASE = os.environ.get("HXC_BASE", "https://127.0.0.1:8006")
 ALPINE_ISO = os.environ["HXC_ALPINE_ISO"]
 OUT = os.environ.get("HXC_OUT", "/tmp/hxc-mobile")
 BROWSERS = os.environ.get("HXC_MOBILE_DEVICES", "Pixel 7,iPhone 14,iPad Pro 11 landscape").split(",")
+# a real Android phone on adb: HXC_ANDROID_REAL=1 (the node must be
+# reachable from the phone at BASE, e.g. adb reverse + the node's relay)
+REAL_MODE = os.environ.get("HXC_ANDROID_REAL") == "1"
+if REAL_MODE:
+    BROWSERS = ["android-real"]
 CTX = ssl.create_default_context()
 CTX.check_hostname = False
 CTX.verify_mode = ssl.CERT_NONE
@@ -253,6 +258,8 @@ class Fingers:
 
 
 def open_console(pw, device, name, init=None):
+    if device == "android-real":
+        return open_console_real(pw, name, init)
     engine = "webkit" if ("iPhone" in device or "iPad" in device) else "chromium"
     dev = dict(pw.devices[device])
     browser = getattr(pw, engine).launch(args=["--autoplay-policy=no-user-gesture-required"] if engine == "chromium" else [])
@@ -282,6 +289,70 @@ def open_console(pw, device, name, init=None):
         c.send = (d) => { window.hxc.sent.push(typeof d === 'string' ? {ch: n, m: JSON.parse(d)}
           : {ch: n, b: Array.from(new Uint8Array(d.buffer || d))}); o(d); }; } }""")
     return browser, ctx, page, Fingers(page, engine), engine
+
+
+class RealPhone:
+    """A real Android phone over adb (HXC_ANDROID_REAL=1): Chrome on the
+    device driven through Playwright's Android support, plus OS-level
+    touches (`adb shell input`) mapped from page coordinates."""
+
+    def __init__(self, dev):
+        self.dev, self.off, self.dpr = dev, (0.0, 0.0), 1.0
+
+    def shell(self, cmd):
+        return self.dev.shell(cmd).decode(errors="replace").strip()
+
+    def calibrate(self, page):
+        # where page CSS pixels are on the screen: tap once, read the event
+        self.dpr = page.evaluate("window.devicePixelRatio")
+        page.evaluate("window.__cal = null; document.addEventListener('pointerdown',"
+                      " (e) => { window.__cal = [e.clientX, e.clientY]; }, {once: true, capture: true})")
+        size = self.shell("wm size").split()[-1].split("x")
+        sx, sy = int(int(size[0]) * 0.5), int(int(size[1]) * 0.5)
+        self.shell(f"input tap {sx} {sy}")
+        page.wait_for_function("window.__cal", timeout=5000)
+        cx, cy = page.evaluate("window.__cal")
+        self.off = (sx / self.dpr - cx, sy / self.dpr - cy)
+        print(f"DEBUG calibrate dpr {self.dpr} offset {self.off}", flush=True)
+
+    def px(self, x, y):
+        return int((x + self.off[0]) * self.dpr), int((y + self.off[1]) * self.dpr)
+
+    def tap(self, x, y):
+        self.shell("input tap %d %d" % self.px(x, y))
+
+    def swipe(self, x0, y0, x1, y1, ms=400):
+        a, b = self.px(x0, y0), self.px(x1, y1)
+        self.shell(f"input swipe {a[0]} {a[1]} {b[0]} {b[1]} {ms}")
+
+
+REAL = None
+
+
+def open_console_real(pw, name, init=None):
+    global REAL
+    dev = pw._android.devices()[0]
+    REAL = RealPhone(dev)
+    print(f"DEBUG real phone {dev.model} serial {dev.serial}", flush=True)
+    ctx = dev.launch_browser(ignore_https_errors=True)
+    if init:
+        ctx.add_init_script(init)
+    ctx.add_init_script(TOUCH_JS)
+    r = ctx.request.post(BASE + "/api/auth/login", data={"username": "admin", "password": "admin"})
+    assert r.ok, f"phone login: {r.status}"
+    page = ctx.pages[0] if ctx.pages else ctx.new_page()
+    page.on("console", lambda msg: print(f"[{name} console] {msg.type}: {msg.text}", flush=True))
+    page.goto(f"{BASE}/api/console/{VM}/hxc")
+    page.wait_for_function("window.hxc && (window.hxc.state === 'connected' || window.hxc.state === 'failed')", timeout=90000)
+    page.wait_for_function("window.hxc.framesDecoded > 3 && window.hxc.mobile.settings", timeout=90000)
+    check(page.evaluate("window.hxc.state") == "connected",
+          f"{name}: the console connects in Chrome on the real phone ({dev.model}, {page.evaluate('navigator.userAgent')})")
+    page.evaluate("""() => { window.hxc.sent = [];
+      for (const n of ['keys', 'input', 'pad', 'ctl']) { const c = window.hxc.channels[n]; const o = c.send.bind(c);
+        c.send = (d) => { window.hxc.sent.push(typeof d === 'string' ? {ch: n, m: JSON.parse(d)}
+          : {ch: n, b: Array.from(new Uint8Array(d.buffer || d))}); o(d); }; } }""")
+    REAL.calibrate(page)
+    return None, ctx, page, Fingers(page, "chromium"), "android"
 
 
 def wait_static(page, quiet_ms=1500, timeout=60):
@@ -450,7 +521,7 @@ with sync_playwright() as pw:
         # ---------------------------------------------- touch mode
         x, y, gw, gh = guest_point(page, 0.4, 0.5)
         n0 = nsent(page)
-        lat = changes_picture(page, lambda: fingers.tap(x, y))
+        lat = changes_picture(page, lambda: (REAL.tap if REAL else fingers.tap)(x, y))
         sent = sent_since(page, n0)
         btns = [x["m"] for x in sent if x["ch"] == "keys" and x["m"]["t"] == "btn"]
         moves = [x["b"] for x in sent if x["ch"] == "input" and x["b"][0] == 1]
@@ -507,8 +578,12 @@ with sync_playwright() as pw:
               and page.evaluate("getComputedStyle(document.getElementById('vcursor')).display") == "block",
               f"{tag}: trackpad mode shows the client-drawn pointer")
         c0 = page.evaluate("Object.assign({}, window.hxc.mobile.cursor)")
-        lat = changes_picture(page, lambda: fingers.drag(b["x"] + b["w"] * 0.3, b["y"] + b["h"] * 0.6,
-                                                         b["x"] + b["w"] * 0.3 + 60, b["y"] + b["h"] * 0.6 + 30))
+        x0, y0 = b["x"] + b["w"] * 0.3, b["y"] + b["h"] * 0.6
+        if REAL:
+            drag1 = lambda: REAL.swipe(x0, y0, x0 + 60, y0 + 30, ms=600)  # noqa: E731
+        else:
+            drag1 = lambda: fingers.drag(x0, y0, x0 + 60, y0 + 30)  # noqa: E731
+        lat = changes_picture(page, drag1)
         c1 = page.evaluate("Object.assign({}, window.hxc.mobile.cursor)")
         sp = page.evaluate("window.hxc.mobile.settings.trackpad_speed_pct") / 100
         sc = page.evaluate("""(() => { const v = document.getElementById('screen').getBoundingClientRect();
@@ -520,7 +595,7 @@ with sync_playwright() as pw:
               f" guest px for {want[0]:.0f},{want[1]:.0f}; od printed it)")
         wait_static(page, quiet_ms=800, timeout=10)
         n0 = nsent(page)
-        lat = changes_picture(page, lambda: fingers.tap(b["x"] + b["w"] * 0.8, b["y"] + b["h"] * 0.2))
+        lat = changes_picture(page, lambda: (REAL.tap if REAL else fingers.tap)(b["x"] + b["w"] * 0.8, b["y"] + b["h"] * 0.2))
         sent = sent_since(page, n0)
         moves = [x["b"] for x in sent if x["ch"] == "input" and x["b"][0] == 1]
         mx = int.from_bytes(bytes(moves[-1][5:9]), "little", signed=True) if moves else None
@@ -582,14 +657,18 @@ with sync_playwright() as pw:
         page.evaluate("localStorage.removeItem('hxc.dataSaver'); localStorage.removeItem('hxc.touchMode')")
 
         # ---------------------------------------------- orientation
-        vp = page.viewport_size
+        vp = page.viewport_size if not REAL else None
         l0 = page.evaluate("window.hxc.mobile.layouts")
         o0 = page.evaluate("window.hxc.mobile.viewport.orientation")
         # this guest has no tools: the node must answer the resize request
         page.evaluate("window.hxc.hello.resize = true; window.hxc.resizeUnavailable = null")
-        page.set_viewport_size({"width": vp["height"], "height": vp["width"]})
-        page.evaluate("window.dispatchEvent(new Event('orientationchange'))")
-        page.wait_for_function("window.hxc.resizeUnavailable", timeout=10000)
+        if REAL:
+            rot0 = (REAL.shell("settings get system accelerometer_rotation"), REAL.shell("settings get system user_rotation"))
+            REAL.shell("settings put system accelerometer_rotation 0; settings put system user_rotation 1")
+        else:
+            page.set_viewport_size({"width": vp["height"], "height": vp["width"]})
+            page.evaluate("window.dispatchEvent(new Event('orientationchange'))")
+        page.wait_for_function("window.hxc.resizeUnavailable", timeout=15000)
         o1 = page.evaluate("window.hxc.mobile.viewport.orientation")
         lr = page.evaluate("window.hxc.lastResize")
         dpr = page.evaluate("window.devicePixelRatio")
@@ -599,21 +678,52 @@ with sync_playwright() as pw:
               f"{tag}: rotating ({o0} -> {o1}) re-lays the page out and asks the guest for {lr['width']}x{lr['height']}"
               f" (node: {page.evaluate('window.hxc.resizeUnavailable')})")
         shot(page, f"{tag}-rotated")
-        page.set_viewport_size(vp)
+        if REAL:
+            REAL.shell(f"settings put system user_rotation {rot0[1]}; settings put system accelerometer_rotation {rot0[0]}")
+            time.sleep(2)
+            REAL.calibrate(page)
+        else:
+            page.set_viewport_size(vp)
         page.evaluate("window.hxc.hello.resize = false")
 
         # ---------------------------------------------- light and dark
-        for scheme in ("light", "dark"):
-            page.emulate_media(color_scheme=scheme)
-            time.sleep(0.3)
-            shot(page, f"{tag}-{scheme}")
-        bg = page.evaluate("getComputedStyle(document.getElementById('bar')).backgroundColor")
-        page.emulate_media(color_scheme="light")
-        bgl = page.evaluate("getComputedStyle(document.getElementById('bar')).backgroundColor")
+        if REAL:
+            # the phone's own setting, live, with the page open
+            night0 = REAL.shell("cmd uimode night").split()[-1]
+            vals = {}
+            for scheme, arg in (("light", "no"), ("dark", "yes")):
+                REAL.shell(f"cmd uimode night {arg}")
+                time.sleep(3)
+                vals[scheme] = page.evaluate("getComputedStyle(document.getElementById('bar')).backgroundColor")
+                shot(page, f"{tag}-{scheme}")
+            REAL.shell(f"cmd uimode night {night0}")
+            bg, bgl = vals["dark"], vals["light"]
+        else:
+            for scheme in ("light", "dark"):
+                page.emulate_media(color_scheme=scheme)
+                time.sleep(0.3)
+                shot(page, f"{tag}-{scheme}")
+            bg = page.evaluate("getComputedStyle(document.getElementById('bar')).backgroundColor")
+            page.emulate_media(color_scheme="light")
+            bgl = page.evaluate("getComputedStyle(document.getElementById('bar')).backgroundColor")
+            page.emulate_media(color_scheme="dark")
         check(bg != bgl, f"{tag}: the console bar follows the device's light/dark setting ({bgl} / {bg})")
-        page.emulate_media(color_scheme="dark")
+        if REAL:
+            # the Horcrux UI's console page on this phone
+            ui = page
+            ui.goto(f"{BASE}/vms/{VM}/console")
+            ui.wait_for_selector("#console-fullpage", timeout=30000)
+            check(ui.get_attribute("#console-fullpage", "href") == f"/api/console/{VM}/hxc"
+                  and ui.locator("#console-desktop-app").count() == 0,
+                  f"{tag}: the UI's console page offers the full-page client and no desktop-app link")
+            shot(ui, f"{tag}-ui-console")
         ctx.close()
-        browser.close()
+        if browser:
+            browser.close()
+
+    if REAL_MODE:
+        print("RESULTS " + json.dumps(RESULTS), flush=True)
+        raise SystemExit(0)
 
     # ---------------------------------------------- data saver on cellular (automatic)
     cellular = ("Object.defineProperty(navigator, 'connection', {configurable: true, value: {type: 'cellular', saveData: false,"
@@ -663,7 +773,7 @@ with sync_playwright() as pw:
                 _, after = call("GET", "/console/settings", token=ADMIN)
                 check(after["mobile"]["touch_mode"] == "trackpad" and after["mobile"]["data_saver_max_kbps"] == 1800,
                       "UI System > Horcrux Console > Phones and tablets saves through the API")
-                ui.screenshot(path=f"{OUT}/ui-settings-mobile.png", full_page=True)
+                ui.locator("#hxc-mobile").screenshot(path=f"{OUT}/ui-settings-mobile.png")
                 call("PUT", "/console/settings", dict(after, mobile=m), token=ADMIN)
             ctx.close()
             browser.close()
