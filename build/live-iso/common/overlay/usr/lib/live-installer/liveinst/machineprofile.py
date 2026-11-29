@@ -161,6 +161,20 @@ def to_config(mp, c, bundle, iso=None):
         if m.get(k_in):
             c[k_out] = m[k_in]
     c["install_type"] = "desktop" if edition in DESKTOP_EDITIONS else "server"
+    if m.get("hostid"):
+        from . import zfsroot
+        hp = zfsroot.hostid_problem(m["hostid"])
+        if hp:
+            errs.append(f"machine.{hp}")
+        else:
+            c["hostid"] = str(m["hostid"])      # keep an existing ZFS pool's hostid (e.g. imported `bulk`); written before the pool is created
+    boot = mp.get("boot", {})
+    if boot.get("kernel_cmdline"):
+        kc = str(boot["kernel_cmdline"])
+        if "\n" in kc:
+            errs.append("boot.kernel_cmdline must be a single line")
+        else:
+            c["kernel_cmdline"] = kc             # extra kernel args -> be.conf CMDLINE / GRUB_CMDLINE_LINUX (e.g. intel_iommu=on iommu=pt)
     d = mp.get("disk", {})
     if d.get("disks"):
         c["disks"] = list(d["disks"])
@@ -327,5 +341,18 @@ def stage(inst):
         inst.run(cmd, chroot=True)
     finally:
         shutil.rmtree(f"{T}/var/tmp/horcrux-profile", ignore_errors=True)
+        drop_offline_payload(mp, st)
     inst.log(f"machine profile applied in {time.time() - t0:.0f} s (layers: {ids or 'none'})")
     return time.time() - t0
+
+
+def drop_offline_payload(mp, st):
+    """the [offline] payload (binary packages + ::gentoo snapshot, often GBs) is install-time only: not kept in the stored bundle.
+    Later `horcrux-profile apply` runs use the binhosts; the engine does not require the payload outside --install."""
+    ref = (mp or {}).get("offline", {}).get("dir")
+    if not (isinstance(ref, str) and ref.startswith("bundle:")):
+        return
+    rel = os.path.normpath(ref[len("bundle:"):])
+    if rel in (".", "") or rel.startswith(("/", "..")):
+        return
+    shutil.rmtree(os.path.join(st, "bundle", rel), ignore_errors=True)

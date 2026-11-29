@@ -21,6 +21,7 @@ pub fn VmDetailPage() -> impl IntoView {
     let (error, set_error) = create_signal(None::<String>);
     let (notice, set_notice) = create_signal(None::<String>);
     let (power, set_power) = create_signal(None::<api::GuestPolicyView>);
+    let (last_exit, set_last_exit) = create_signal(None::<horcrux_common::VmLastExit>);
     let stop_sel = create_rw_signal(String::new());
     let hib_sel = create_rw_signal(String::new());
 
@@ -38,6 +39,13 @@ pub fn VmDetailPage() -> impl IntoView {
                 }
                 Err(e) => set_error.set(Some(e.message)),
             }
+            // Why it stopped on its own, if it did (QEMU's own error).
+            set_last_exit.set(
+                api::get_vm_last_exit(&vid)
+                    .await
+                    .ok()
+                    .and_then(|r| r.last_exit),
+            );
             if let Ok(p) = api::guest_power_policy("vm", &vid).await {
                 stop_sel.set(p.overrides.stop_action.clone().unwrap_or_default());
                 hib_sel.set(match p.overrides.guest_hibernate {
@@ -136,6 +144,26 @@ pub fn VmDetailPage() -> impl IntoView {
             </nav>
             {move || notice.get().map(|n| view! { <div class="alert alert-info" id="vmd-notice">{n}</div> })}
             {move || error.get().map(|e| view! { <div class="alert alert-error" id="vmd-error">{e}</div> })}
+            {move || last_exit.get().map(|e| {
+                let head = if e.during_start {
+                    "This VM stopped right after it started"
+                } else {
+                    "This VM stopped unexpectedly"
+                };
+                let details = (e.lines.len() > 1).then(|| e.lines.join("\n"));
+                let hw = format!("/vms/{}/hardware", id());
+                view! {
+                    <div class="alert alert-error" id="vmd-last-exit">
+                        <strong>{head}</strong>
+                        {format!(" ({}). QEMU: {}", e.at, e.reason)}
+                        {details.map(|d| view! { <pre class="vmd-last-exit-log" style="white-space: pre-wrap; overflow-wrap: anywhere; margin: 0.4em 0">{d}</pre> })}
+                        {e.has_passthrough.then(|| view! {
+                            <div>"It has passed-through PCI devices. If one keeps it from starting, remove it on the "
+                                <a href=hw.clone()>"Hardware"</a>" tab to start the VM without it."</div>
+                        })}
+                    </div>
+                }
+            })}
             {move || vm.get().map(|v| view! {
                 <table class="vm-table" id="vmd-summary">
                     <tr><th>"State"</th><td class="vmd-status">{format!("{:?}", v.status)}</td></tr>

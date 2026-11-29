@@ -8,6 +8,7 @@
 //! - `POST /api/vms/:id/shutdown`      ACPI shutdown, optional forced stop
 //! - `POST /api/vms/:id/reboot`        shutdown + start
 //! - `POST /api/vms/:id/reset`         hard reset
+//! - `GET  /api/vms/:id/last-exit`     why QEMU ended on its own (its log)
 //! - `GET|POST /api/vms/:id/firewall/rules`, `DELETE .../:rule_id`: the
 //!   VM's own firewall (bridge-family nftables chains jumped to from the
 //!   VM's tap devices, so a VM rule only ever touches that VM's traffic)
@@ -52,6 +53,7 @@ pub fn routes() -> Router<Arc<AppState>> {
         // hostpci list - gets the update instead of a 405.
         .route("/api/vms/:id", put(update_config))
         .route("/api/vms/:id/tpm", get(tpm_status))
+        .route("/api/vms/:id/last-exit", get(last_exit))
         .route("/api/vms/:id/tpm/reset", post(tpm_reset))
         .route("/api/vms/:id/tpm/import-state", post(tpm_import_state))
         .route("/api/vms/:id/shutdown", post(shutdown))
@@ -892,6 +894,25 @@ async fn tpm_status(
     Ok(Json(tpm_status_of(&vm)))
 }
 
+/// `GET /api/vms/:id/last-exit` body.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct LastExitResponse {
+    /// Why the VM's QEMU ended on its own; null while it runs or when it
+    /// was stopped normally.
+    pub last_exit: Option<horcrux_common::VmLastExit>,
+}
+
+/// Why a VM stopped without being asked to (QEMU's own error), so a VM
+/// that vanishes is never a mystery.
+async fn last_exit(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> Result<Json<LastExitResponse>, ApiError> {
+    Ok(Json(LastExitResponse {
+        last_exit: state.vm_manager.last_exit(&id).await?,
+    }))
+}
+
 #[derive(Debug, Default, Deserialize)]
 pub struct TpmResetRequest {
     /// Must be true: the guest loses its BitLocker keys, Windows Hello and
@@ -1054,8 +1075,29 @@ async fn reboot(
 async fn reset(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
+    user: Option<axum::Extension<crate::middleware::auth::AuthUser>>,
 ) -> Result<Json<VmConfig>, ApiError> {
-    Ok(Json(state.vm_manager.reset_vm(&id).await?))
+    let r = state.vm_manager.reset_vm(&id).await;
+    state
+        .audit_logger
+        .log(crate::audit::AuditEvent {
+            timestamp: chrono::Utc::now(),
+            event_type: crate::audit::AuditEventType::VmRestarted,
+            severity: crate::audit::AuditSeverity::Info,
+            user: user.map(|axum::Extension(u)| u.username),
+            source_ip: None,
+            resource: Some(id.clone()),
+            action: "hard reset".into(),
+            result: if r.is_ok() {
+                crate::audit::AuditResult::Success
+            } else {
+                crate::audit::AuditResult::Failure
+            },
+            details: r.as_ref().err().map(|e| e.to_string()),
+            session_id: None,
+        })
+        .await;
+    Ok(Json(r?))
 }
 
 /// Freeze the VM's vCPUs (status "paused"); `POST .../resume` continues it.

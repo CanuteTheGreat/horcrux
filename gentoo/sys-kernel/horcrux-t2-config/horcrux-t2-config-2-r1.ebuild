@@ -29,11 +29,12 @@ RDEPEND="
 "
 
 src_install() {
-	# t2linux patches (APFS 8001/8002 skipped: macOS is gone, out-of-tree driver)
+	# t2linux patches (APFS 8001/8002 skipped: macOS is gone, out-of-tree driver; 5002 skipped: the appletbdrm suspend/resume change is
+	# in stable since 6.18.65 (upstream also added reset_resume), so the patch no longer applies and gentoo-kernel's prepare phase died)
 	insinto /etc/portage/patches/sys-kernel/gentoo-kernel
 	local p
 	for p in [0-9]*.patch; do
-		case ${p} in 8001-*|8002-*) continue ;; esac
+		case ${p} in 8001-*|8002-*|5002-*) continue ;; esac
 		doins "${p}"
 	done
 

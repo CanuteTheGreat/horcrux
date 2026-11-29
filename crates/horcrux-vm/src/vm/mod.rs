@@ -4,6 +4,7 @@ pub mod clone_progress;
 pub mod cross_node_clone;
 pub mod devices;
 pub mod display;
+pub mod exitlog;
 pub mod firmware;
 pub mod gaming;
 pub mod gpucap;
@@ -12,6 +13,7 @@ pub mod hardware;
 pub mod hold;
 #[cfg(feature = "incus")]
 pub mod incus;
+pub mod iova;
 pub mod live_copy;
 #[cfg(feature = "lxd")]
 pub mod lxd;
@@ -205,11 +207,28 @@ impl VmManager {
         let live = observed_status(&vm);
         if live != stored {
             vm.status = live.clone();
+            // The process ended without a stop request: keep QEMU's reason
+            // for the API and the VM page (a guest that powered itself off
+            // leaves no QEMU message, so nothing is stored for it).
+            let why = (vm.hypervisor == VmHypervisor::Qemu
+                && stored == VmStatus::Running
+                && live == VmStatus::Stopped)
+                .then(|| {
+                    exitlog::record(
+                        &self.qemu.vm_from_config(&vm).disk_path,
+                        &qemu::qemu_log(&vm.id),
+                        false,
+                        !vm.hardware.hostpci.is_empty(),
+                    )
+                })
+                .flatten();
             tracing::warn!(
-                "VM {}: stored status {:?} but QEMU process says {:?}; correcting",
+                "VM {}: stored status {:?} but QEMU process says {:?}; correcting{}",
                 vm.id,
                 stored,
-                live
+                live,
+                why.map(|e| format!(" (QEMU: {})", e.reason))
+                    .unwrap_or_default()
             );
             if let Some(m) = self.vms.write().await.get_mut(&vm.id) {
                 m.status = live;
@@ -243,6 +262,17 @@ impl VmManager {
                 .ok_or_else(|| horcrux_common::Error::VmNotFound(id.to_string()))?
         };
         Ok(self.reconcile(vm).await)
+    }
+
+    /// Why the VM's QEMU last ended without being asked to (read from its
+    /// log when that was noticed). None while it runs, or when nothing ended
+    /// it unexpectedly since its last start.
+    pub async fn last_exit(&self, id: &str) -> Result<Option<horcrux_common::VmLastExit>> {
+        let vm = self.get_vm(id).await?;
+        if vm.hypervisor != VmHypervisor::Qemu || vm.status == VmStatus::Running {
+            return Ok(None);
+        }
+        Ok(exitlog::read(&self.qemu.vm_from_config(&vm).disk_path))
     }
 
     /// Create a new virtual machine
