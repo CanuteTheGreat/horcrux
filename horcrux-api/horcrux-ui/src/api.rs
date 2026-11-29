@@ -6788,6 +6788,16 @@ pub async fn get_vm_tpm(vm_id: &str) -> Result<VmTpmStatus, ApiError> {
     fetch_json(&format!("/vms/{}/tpm", urlencoding::encode(vm_id))).await
 }
 
+/// `GET /api/vms/:id/last-exit`: why the VM's QEMU ended on its own.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct VmLastExitResponse {
+    pub last_exit: Option<horcrux_common::VmLastExit>,
+}
+
+pub async fn get_vm_last_exit(vm_id: &str) -> Result<VmLastExitResponse, ApiError> {
+    fetch_json(&format!("/vms/{}/last-exit", urlencoding::encode(vm_id))).await
+}
+
 /// `POST /api/vms/:id/tpm/reset`: delete the TPM state (explicit, confirmed).
 pub async fn reset_vm_tpm(vm_id: &str) -> Result<VmTpmStatus, ApiError> {
     post_json(

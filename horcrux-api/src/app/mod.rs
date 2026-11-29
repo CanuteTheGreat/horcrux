@@ -2103,6 +2103,7 @@ fn deserialize_flag<'de, D: serde::Deserializer<'de>>(d: D) -> Result<bool, D::E
 
 /// The backup jobs that change when `vm_id` is purged: `(job, Some(new
 /// targets))` to update, `(job, None)` to delete (it had no other target).
+#[cfg(feature = "backup")]
 fn backup_job_purge_plan(
     jobs: &[crate::backup::BackupJob],
     vm_id: &str,
@@ -2117,6 +2118,13 @@ fn backup_job_purge_plan(
 }
 
 async fn purge_vm_from_jobs(state: &AppState, vm_id: &str) {
+    #[cfg(feature = "backup")]
+    purge_vm_from_backup_jobs(state, vm_id).await;
+    purge_vm_from_replication_jobs(state, vm_id).await;
+}
+
+#[cfg(feature = "backup")]
+async fn purge_vm_from_backup_jobs(state: &AppState, vm_id: &str) {
     match state.backup_manager.list_jobs().await {
         Ok(jobs) => {
             for (job_id, targets) in backup_job_purge_plan(&jobs, vm_id) {
@@ -2145,6 +2153,9 @@ async fn purge_vm_from_jobs(state: &AppState, vm_id: &str) {
         }
         Err(e) => tracing::warn!("VM {vm_id} deleted, backup jobs not purged: {e}"),
     }
+}
+
+async fn purge_vm_from_replication_jobs(state: &AppState, vm_id: &str) {
     for job in state.replication_manager.list_jobs().await {
         if job.source_vm_id == vm_id {
             match state.replication_manager.delete_job(&job.id).await {
@@ -3894,14 +3905,35 @@ async fn verify_console_ticket(
 async fn get_novnc_page(
     State(state): State<Arc<AppState>>,
     Path(vm_id): Path<String>,
-) -> Result<axum::response::Html<String>, ApiError> {
-    let info = console_for(&state, &vm_id, ConsoleType::Vnc).await?;
+) -> Result<axum::response::Response, ApiError> {
+    use axum::response::IntoResponse;
+    // This route is loaded in an iframe: a VM that stopped (or has no console
+    // state yet) gets a small friendly page, not the API's JSON error.
+    let info = match console_for(&state, &vm_id, ConsoleType::Vnc).await {
+        Ok(info) => info,
+        Err(
+            ApiError::ValidationError(m)
+            | ApiError::Conflict(m)
+            | ApiError::NotFound(m)
+            | ApiError::BadRequest(m)
+            | ApiError::ServiceUnavailable(m),
+        ) => {
+            let page = console::novnc::console_unavailable_html(&m);
+            return Ok((StatusCode::CONFLICT, axum::response::Html(page)).into_response());
+        }
+        Err(ApiError::Internal(_)) => {
+            let page = console::novnc::console_unavailable_html("");
+            return Ok((StatusCode::CONFLICT, axum::response::Html(page)).into_response());
+        }
+        // 401/403/424 keep their normal API answers.
+        Err(e) => return Err(e),
+    };
     // Path-only WebSocket URL; the noVNC page resolves it against its own
     // origin (ws/wss + host:port). A hardcoded `ws://localhost:8006` broke the
     // console for every browser not running on the API host itself.
     let html =
         console::novnc::get_novnc_html(&info.ticket, &info.ws_path, info.password.as_deref());
-    Ok(axum::response::Html(html))
+    Ok(axum::response::Html(html).into_response())
 }
 
 async fn vnc_websocket_handler(
@@ -6267,7 +6299,7 @@ use k8s_handlers::{
     uncordon_node as k8s_uncordon_node,
 };
 
-#[cfg(test)]
+#[cfg(all(test, feature = "backup"))]
 mod delete_purge_tests {
     use super::*;
 

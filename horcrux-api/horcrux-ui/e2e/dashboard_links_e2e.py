@@ -166,6 +166,7 @@ def check_target(page, label, href, js_errors, bad_responses):
     n_h1 = page.locator("main h1, main h2").count()
     body = page.locator("main").inner_text().strip()
     assert n_h1 >= 1 and body, f"[{label}] {href} renders an empty page (no route?)"
+    assert page.locator("#page-not-found").count() == 0, f"[{label}] {href} renders the 'no such page' page (no route)"
     assert not js_errors, f"[{label}] {href} JS errors: {js_errors}"
     assert not bad_responses, f"[{label}] {href} 404 resources: {bad_responses}"
 
@@ -217,7 +218,9 @@ def run(tok, vms, counts, mine):
             page.goto(f"{BASE}/no-such-page-xyz")
             expect(page.locator("nav.navbar[data-features-loaded='true']")).to_have_count(1, timeout=30000)
             page.wait_for_timeout(1000)
-            assert page.locator("main h1, main h2").count() == 0, "unknown route unexpectedly renders a page"
+            # an unknown address shows the "no such page" page (with a way on), which
+            # check_target tells apart from a real route by its #page-not-found id
+            expect(page.locator("#page-not-found")).to_have_count(1, timeout=10000)
 
             # ---- every distinct target resolves and renders without JS errors
             for href in hrefs:

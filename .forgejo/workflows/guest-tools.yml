@@ -25,6 +25,9 @@ name: Horcrux guest tools (Windows MSI, Linux agent, real Linux guest)
 # crates/horcrux-guest-tools/tests/win_harness.py (Windows eval VM).
 on:
   push:
+  # main only (2026-11-28 CI demand, light branch tier): branch pushes no longer run this KVM/x86 lane; it runs on
+  # main after the branch lands, or on a branch by workflow_dispatch.
+    branches: [main]
     paths:
       - 'crates/horcrux-guest-proto/**'
       - 'crates/horcrux-guest-tools/**'

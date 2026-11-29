@@ -314,19 +314,27 @@ def main():
     schemes = [s for s in a.schemes.split(",") if s]
     t0 = time.time()
     with sync_playwright() as p:
-        browser = getattr(p, os.environ.get("BROWSER", "firefox")).launch()
+        browser_type = getattr(p, os.environ.get("BROWSER", "firefox"))
         routes = None
         for si, scheme in enumerate(schemes):
             for wi, vp in enumerate(widths):
-                ctx = browser.new_context(ignore_https_errors=True, viewport={"width": VIEWPORTS[vp][0], "height": VIEWPORTS[vp][1]}, color_scheme=scheme)
-                page = ctx.new_page()
-                if hook:
-                    hook.install(page)
                 errs, bad_api = [], []
-                page.on("pageerror", lambda e: errs.append(f"pageerror: {str(e)[:200]}"))
-                page.on("console", lambda m: m.type == "error" and "favicon" not in m.text and "interrupted while the page was loading" not in m.text and errs.append(f"console.error: {m.text[:200]}"))
-                page.on("response", lambda r: r.status >= 500 and bad_api.append(f"{r.status} {urlsplit(r.url).path}"))
-                login(page, base, cfg)
+
+                def start_browser():
+                    # Firefox's content process can retain memory after context close.
+                    # Recycle the process itself, not just its page/context.
+                    browser = browser_type.launch()
+                    ctx = browser.new_context(ignore_https_errors=True, viewport={"width": VIEWPORTS[vp][0], "height": VIEWPORTS[vp][1]}, color_scheme=scheme)
+                    page = ctx.new_page()
+                    if hook:
+                        hook.install(page)
+                    page.on("pageerror", lambda e: errs.append(f"pageerror: {str(e)[:200]}"))
+                    page.on("console", lambda m: m.type == "error" and "favicon" not in m.text and "interrupted while the page was loading" not in m.text and errs.append(f"console.error: {m.text[:200]}"))
+                    page.on("response", lambda r: r.status >= 500 and bad_api.append(f"{r.status} {urlsplit(r.url).path}"))
+                    login(page, base, cfg)
+                    return browser, ctx, page
+
+                browser, ctx, page = start_browser()
                 if routes is None:  # discover once, from the first logged-in page (nav) and then from each page's own links
                     if a.routes:
                         routes = [r for r in a.routes.split(",") if r]
@@ -343,6 +351,10 @@ def main():
                     route = queue.pop(0)
                     if route in done:
                         continue
+                    if done and len(done) % 5 == 0:
+                        ctx.close()
+                        browser.close()
+                        browser, ctx, page = start_browser()
                     done.add(route)
                     errs.clear()
                     bad_api.clear()
@@ -417,7 +429,7 @@ def main():
                     if f["textLen"] < 20 or "/__no_such_page__" not in f["text"]:
                         add("dead-end-404", "fail", "/__no_such_page__", vp, scheme, "an unknown address shows an empty page with no way on")
                 ctx.close()
-        browser.close()
+                browser.close()
     for t, rs in duplicate_titles(pages).items():
         add("same-title", "fail", "*", "all", "all", f"document.title '{t}' on {len(rs)} routes: {', '.join(rs[:4])}")
 

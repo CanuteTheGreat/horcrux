@@ -15,6 +15,9 @@ name: Horcrux Console desktop client on Windows against a real node (KVM)
 # (ci/windows-test-image-cached.sh).
 on:
   push:
+  # main only (2026-11-28 CI demand, light branch tier): branch pushes no longer run this KVM/x86 lane; it runs on
+  # main after the branch lands, or on a branch by workflow_dispatch.
+    branches: [main]
     paths:
       - 'horcrux-desktop/**'
       - 'crates/horcrux-media/**'

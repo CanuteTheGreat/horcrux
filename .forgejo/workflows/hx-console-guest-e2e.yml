@@ -15,6 +15,9 @@ name: Horcrux Console guest tools e2e (Windows + Linux guests, browser, KVM)
 # changed ISO/answer file) installs Windows (40-60 min).
 on:
   push:
+  # main only (2026-11-28 CI demand, light branch tier): branch pushes no longer run this KVM/x86 lane; it runs on
+  # main after the branch lands, or on a branch by workflow_dispatch.
+    branches: [main]
     paths:
       - 'crates/horcrux-vm/src/console/hxc/**'
       - 'crates/horcrux-guest-proto/**'

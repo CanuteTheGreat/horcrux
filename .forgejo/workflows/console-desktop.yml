@@ -20,6 +20,9 @@ name: Horcrux Console desktop client (Linux, Windows, macOS)
 # The Linux client's headless WAN e2e stays in hx-console-e2e.yml.
 on:
   push:
+  # main only (2026-11-28 CI demand, light branch tier): branch pushes no longer run this KVM/x86 lane; it runs on
+  # main after the branch lands, or on a branch by workflow_dispatch.
+    branches: [main]
     paths:
       - 'horcrux-desktop/**'
       - 'crates/horcrux-media/**'
