@@ -60,6 +60,17 @@ pub fn http_client(ssl_dir: Option<&Path>, timeout: Duration) -> reqwest::Client
     b.build().unwrap()
 }
 
+/// How many times a server that lost the race for its port is respawned on
+/// a new one before the test fails.
+pub const PORT_RETRIES: u32 = 5;
+
+/// True when a server log ends the way a lost port race does. `free_port()`
+/// can only guess: the probe socket is closed before the server binds, so a
+/// parallel test (or another job on the runner) can take the port in between.
+pub fn addr_in_use(log: &str) -> bool {
+    log.contains("Address already in use")
+}
+
 pub fn free_port() -> u16 {
     TcpListener::bind("127.0.0.1:0")
         .unwrap()
@@ -158,6 +169,7 @@ impl Server {
     }
 
     pub async fn wait_healthy(&mut self) {
+        let mut port_retries = 0;
         for _ in 0..240 {
             // Rebuilt each time: the CA file appears once the server is up.
             // Short per-probe timeout: a server that accepts the connection but
@@ -165,6 +177,19 @@ impl Server {
             // (240 tries x 600 s let a stuck probe hang a CI job for hours).
             let c = http_client(Some(&self.dir.join("ssl")), Duration::from_secs(5));
             if let Some(status) = self.child.as_mut().unwrap().try_wait().unwrap() {
+                if addr_in_use(&self.log_text()) && port_retries < PORT_RETRIES {
+                    // Lost the race for the port: take another one and respawn.
+                    port_retries += 1;
+                    let old = self.port;
+                    self.port = free_port();
+                    eprintln!(
+                        "horcrux-api: port {old} was taken before it could bind ({status}); \
+                         retrying on {} ({port_retries}/{PORT_RETRIES})",
+                        self.port
+                    );
+                    self.start();
+                    continue;
+                }
                 panic!("horcrux-api exited early ({status}):\n{}", self.log_text());
             }
             if let Ok(r) = c.get(format!("{}/health", self.base())).send().await {
