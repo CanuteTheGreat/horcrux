@@ -2080,6 +2080,115 @@ mod tests {
         );
     }
 
+    /// Real QEMU (TCG): a live copy whose caller goes away (the future is
+    /// dropped, as when an HTTP request is abandoned) leaves no block job
+    /// and no attached target in QEMU, and the next copy of the same disk
+    /// succeeds. A stale job left by a dead owner is also cleared.
+    #[tokio::test]
+    async fn an_abandoned_live_backup_leaves_no_block_job_and_the_next_one_works() {
+        let have = |b: &str| {
+            std::process::Command::new(b)
+                .arg("--version")
+                .output()
+                .is_ok_and(|o| o.status.success())
+        };
+        if !have("qemu-system-x86_64") || !have("qemu-img") || !have("qemu-io") {
+            eprintln!("qemu-system-x86_64/qemu-img/qemu-io not installed: skipped");
+            return;
+        }
+        use crate::vm::live_copy::live_copy_disks_with_speed as copy;
+        use crate::vm::snapshot::qmp_exec;
+        let dir = tempfile::tempdir().unwrap();
+        let disk = dir.path().join("vm.qcow2");
+        let d = disk.to_string_lossy().to_string();
+        let sh = |p: &str, a: &[&str]| {
+            let o = std::process::Command::new(p).args(a).output().unwrap();
+            assert!(o.status.success(), "{p} {a:?}");
+        };
+        sh("qemu-img", &["create", "-f", "qcow2", &d, "128M"]);
+        sh("qemu-io", &["-f", "qcow2", "-c", "write -P 0x5a 0 64M", &d]);
+        let sock = dir.path().join("vm.qmp.sock");
+        let mut qemu = std::process::Command::new("qemu-system-x86_64")
+            .args([
+                "-nodefaults",
+                "-display",
+                "none",
+                "-m",
+                "64",
+                "-machine",
+                "accel=tcg",
+            ])
+            .arg("-drive")
+            .arg(format!("file={d},format=qcow2,if=virtio,id=drive0"))
+            .arg("-qmp")
+            .arg(format!("unix:{},server=on,wait=off", sock.display()))
+            .spawn()
+            .unwrap();
+        for _ in 0..100 {
+            if sock.exists() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        let leftovers = || {
+            let s = sock.clone();
+            async move {
+                let jobs = qmp_exec(&s, "query-jobs", None).await.unwrap();
+                let nodes = qmp_exec(&s, "query-named-block-nodes", None).await.unwrap();
+                format!("{jobs}{nodes}").matches("hxbk").count()
+            }
+        };
+        // 1 MiB/s over 64 MiB: the copy is still running when it is dropped.
+        let slow_pairs = [(disk.clone(), dir.path().join("a.qcow2"))];
+        let slow = copy(&sock, &slow_pairs, 1 << 20);
+        let timed = tokio::time::timeout(std::time::Duration::from_secs(3), slow).await;
+        assert!(timed.is_err(), "the throttled copy was still running");
+        let mut gone = false;
+        for _ in 0..100 {
+            if leftovers().await == 0 {
+                gone = true;
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        // a stale job from a dead owner: start one by hand with a foreign tag
+        let stale_path = dir.path().join("s.qcow2").to_string_lossy().to_string();
+        sh("qemu-img", &["create", "-f", "qcow2", &stale_path, "128M"]);
+        let stale_ok = {
+            let nodeadd = qmp_exec(
+                &sock,
+                "blockdev-add",
+                Some(
+                    serde_json::json!({"driver":"qcow2","node-name":"hxbk0badc0de-t0",
+                    "file":{"driver":"file","filename": stale_path}}),
+                ),
+            )
+            .await;
+            let tx = qmp_exec(
+                &sock,
+                "blockdev-backup",
+                Some(
+                    serde_json::json!({"job-id":"hxbk0badc0de-j0","device":"drive0",
+                    "target":"hxbk0badc0de-t0","sync":"full","speed":1048576,"auto-dismiss":false}),
+                ),
+            )
+            .await;
+            nodeadd.is_ok() && tx.is_ok() && leftovers().await > 0
+        };
+        // the next copy recovers it and succeeds
+        let next = copy(&sock, &[(disk.clone(), dir.path().join("b.qcow2"))], 0).await;
+        let after = leftovers().await;
+        let _ = qemu.kill();
+        let _ = qemu.wait();
+        assert!(
+            gone,
+            "block job and target removed after the caller went away"
+        );
+        assert!(stale_ok, "stale job staged");
+        next.expect("the next live backup of the VM");
+        assert_eq!(after, 0, "nothing left attached");
+    }
+
     #[test]
     fn pid_liveness() {
         assert!(pid_alive(std::process::id()));

@@ -112,7 +112,8 @@ impl Default for AccessLogConfig {
 }
 
 /// Backup settings (`[backup]` in config.toml). Env overrides:
-/// `HORCRUX_BACKUP_SCHEDULER_TICK_SECS`, `HORCRUX_LXC_PATH`.
+/// `HORCRUX_BACKUP_SCHEDULER_TICK_SECS`, `HORCRUX_BACKUP_LIVE_COPY_LIMIT_MIB_S`,
+/// `HORCRUX_LXC_PATH`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct BackupConfig {
@@ -120,6 +121,10 @@ pub struct BackupConfig {
     pub scheduler_tick_secs: u64,
     /// Where LXC keeps container directories (read when backing them up).
     pub lxc_path: PathBuf,
+    /// Read-rate cap, in MiB/s, for the live (no pause) disk copy of a
+    /// running VM backup or clone; 0 = unlimited. Keeps a busy host
+    /// responsive while a large disk is copied.
+    pub live_copy_limit_mib_s: u64,
 }
 
 impl Default for BackupConfig {
@@ -127,6 +132,7 @@ impl Default for BackupConfig {
         Self {
             scheduler_tick_secs: 15,
             lxc_path: PathBuf::from("/var/lib/lxc"),
+            live_copy_limit_mib_s: 0,
         }
     }
 }
@@ -604,6 +610,12 @@ impl HorcruxConfig {
             .filter(|s| *s > 0)
         {
             self.backup.scheduler_tick_secs = secs;
+        }
+        if let Some(n) = std::env::var("HORCRUX_BACKUP_LIVE_COPY_LIMIT_MIB_S")
+            .ok()
+            .and_then(|s| s.parse::<u64>().ok())
+        {
+            self.backup.live_copy_limit_mib_s = n;
         }
         if let Ok(path) = std::env::var("HORCRUX_LXC_PATH") {
             self.backup.lxc_path = PathBuf::from(path);
