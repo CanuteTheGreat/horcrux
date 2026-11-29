@@ -103,14 +103,22 @@ fn tail_file(path: &str, max: usize) -> String {
     std::fs::read(path)
         .ok()
         .map(|b| {
-            let slice = if b.len() > max {
-                &b[b.len() - max..]
-            } else {
-                &b
-            };
+            let slice = &b[b.len().saturating_sub(max)..];
             String::from_utf8_lossy(slice).trim().to_string()
         })
         .unwrap_or_default()
+}
+
+/// Whether a start gets the post-start passthrough grace check: only a VM
+/// with passed-through devices, and never an incoming migration (its guest
+/// stays paused under `-S`).
+fn passthrough_grace_wanted(incoming: bool, has_hostpci: bool) -> bool {
+    !incoming && has_hostpci
+}
+
+/// The grace check failed: QEMU is no longer running.
+fn passthrough_exited(running: bool) -> bool {
+    !running
 }
 
 /// A VM with passthrough exited inside the start grace: build the
@@ -1793,9 +1801,9 @@ impl QemuManager {
         // unbootable with no diagnostics and no recourse. The grace only
         // runs for VMs that actually have passthrough, and not for an
         // incoming migration (its guest stays paused under `-S`).
-        if !incoming && !vm.hardware.hostpci.is_empty() {
+        if passthrough_grace_wanted(incoming, !vm.hardware.hostpci.is_empty()) {
             tokio::time::sleep(std::time::Duration::from_millis(PASSTHROUGH_START_GRACE_MS)).await;
-            if !Self::process_running(&vm.id) {
+            if passthrough_exited(Self::process_running(&vm.id)) {
                 let qlog = tail_file(&qemu_log(&vm.id), 2000);
                 let slog = tail_file(&runtime.serial_log.to_string_lossy(), 2000);
                 error!(
@@ -2459,6 +2467,72 @@ mod tests {
         assert!(e.contains("vfio reset failed"), "{e}");
         assert!(e.contains("horcrux vm set router --remove-hostpci"), "{e}");
         assert!(e.contains("/api/vms/router/config"), "{e}");
+    }
+
+    #[test]
+    fn passthrough_early_exit_shows_guest_console_only_when_there_is_some() {
+        let v = vm(VmArchitecture::X86_64, VmDisplay::default());
+        let with = passthrough_early_exit_error(&v, "", "kernel panic").to_string();
+        assert!(
+            with.contains("Last guest console output: kernel panic."),
+            "{with}"
+        );
+        assert!(!with.contains("QEMU reported"), "{with}");
+        let without = passthrough_early_exit_error(&v, "boom", "").to_string();
+        assert!(!without.contains("Last guest console output"), "{without}");
+        assert!(without.contains("QEMU reported: boom."), "{without}");
+    }
+
+    #[test]
+    fn passthrough_grace_only_for_a_non_incoming_vm_with_devices() {
+        assert!(passthrough_grace_wanted(false, true));
+        assert!(!passthrough_grace_wanted(true, true));
+        assert!(!passthrough_grace_wanted(false, false));
+        assert!(!passthrough_grace_wanted(true, false));
+        assert!(passthrough_exited(false));
+        assert!(!passthrough_exited(true));
+    }
+
+    #[test]
+    fn tail_file_keeps_only_the_last_bytes_trimmed() {
+        let dir = tempfile::tempdir().unwrap();
+        let f = dir.path().join("log");
+        std::fs::write(&f, "0123456789\n").unwrap();
+        let p = f.to_str().unwrap();
+        // 11 bytes on disk: a cut keeps the tail, trimmed.
+        assert_eq!(tail_file(p, 4), "789");
+        assert_eq!(tail_file(p, 5), "6789");
+        assert_eq!(tail_file(p, 11), "0123456789");
+        assert_eq!(tail_file(p, 12), "0123456789");
+        assert_eq!(tail_file(p, 2000), "0123456789");
+        assert_eq!(tail_file("/nonexistent/hx-tail", 10), "");
+    }
+
+    #[test]
+    fn vm_from_config_keeps_a_file_disk_and_anchors_an_rbd_one() {
+        let mgr = QemuManager::new();
+        let mut cfg = VmConfig {
+            id: "vmc-1".into(),
+            name: "vmc".into(),
+            hypervisor: VmHypervisor::Qemu,
+            memory: 256,
+            cpus: 1,
+            disk_size: 1,
+            status: VmStatus::Stopped,
+            architecture: VmArchitecture::X86_64,
+            disks: vec![disk("/data/vmc-1.qcow2", "virtio")],
+            display: Default::default(),
+            hardware: Default::default(),
+        };
+        assert_eq!(
+            mgr.vm_from_config(&cfg).disk_path,
+            PathBuf::from("/data/vmc-1.qcow2")
+        );
+        cfg.disks = vec![disk("rbd:pool/vmc-1", "virtio")];
+        assert_eq!(
+            mgr.vm_from_config(&cfg).disk_path,
+            rbd::anchor_path(std::path::Path::new("/var/lib/horcrux/vms"), "vmc-1")
+        );
     }
 
     #[tokio::test]
