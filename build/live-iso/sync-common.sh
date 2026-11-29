@@ -15,7 +15,7 @@ case "${1:-}" in
   --from) src=${2:?path to the Horcrux checkout}/build/live-iso/common
           [ -f "$src/TREE.sha256" ] || { echo "no TREE.sha256 in $src (run --write-hash in Horcrux first)"; exit 1; }
           [ "$(tree_hash "$src")" = "$(cat "$src/TREE.sha256")" ] || { echo "the master's common/ does not match its TREE.sha256"; exit 1; }
-          mkdir -p "$C"; rsync -a --delete --exclude='__pycache__' "$src/" "$C/"; "$HERE/sync-common.sh" --check ;;
+          mkdir -p "$C"; rsync -a --checksum --delete --exclude='__pycache__' "$src/" "$C/"; "$HERE/sync-common.sh" --check ;;
   --check) want=$(cat "$C/TREE.sha256" 2>/dev/null || echo missing); got=$(tree_hash "$C")
            if [ "$want" = "$got" ]; then echo "live-installer common/ matches TREE.sha256 ($got)"
            else echo "::error::common/ differs from its recorded TREE.sha256 (hand edit?). Edit the master in Horcrux build/live-iso/common, run --write-hash there and --from here."; exit 1; fi ;;
