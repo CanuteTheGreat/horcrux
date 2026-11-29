@@ -102,6 +102,10 @@ class ConsoleActivity : AppCompatActivity(), SurfaceHolder.Callback {
         prefs = Prefs(this)
         vm = intent.getStringExtra("vm") ?: ""
         profile = intent.getStringExtra("profile") ?: prefs.profile
+        if (BuildConfig.AUTOTEST_HOOKS) {
+            for (k in listOf("vpad", "touchMode", "dataSaver")) intent.getStringExtra(k)?.let { prefs.setChoice(k, it) }
+            if (intent.hasExtra("audio")) prefs.audio = intent.getBooleanExtra("audio", true)
+        }
         tv = (resources.configuration.uiMode and Configuration.UI_MODE_TYPE_MASK) == Configuration.UI_MODE_TYPE_TELEVISION
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         WindowCompat.setDecorFitsSystemWindows(window, false)
@@ -651,7 +655,8 @@ class ConsoleActivity : AppCompatActivity(), SurfaceHolder.Callback {
             val med = if (l.isEmpty()) 0.0 else l[l.size / 2]
             Log.i(TAG, "stats frames=${d?.received?.get() ?: 0} decoded=${d?.decoded?.get() ?: 0} dropped=${d?.dropped?.get() ?: 0} " +
                 "size=${guestW}x$guestH codec=${d?.codecName ?: ""} typed=$typed gestures=$gestures vpad=${vpad.sent} " +
-                "latency_n=${l.size} latency_median_ms=%.1f saver=$limitsSent".format(med))
+                "latency_n=${l.size} latency_median_ms=${"%.1f".format(med)} saver=$limitsSent vpadA=${vpad.centerOf(0)?.let { "${it.first},${it.second}" } ?: ""} " +
+                "view=${screenBox.width}x${screenBox.height} trackpad=${touch?.trackpad()}")
             ui.postDelayed(this, 2000)
         }
     }

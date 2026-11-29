@@ -39,7 +39,7 @@
 
         <activity
             android:name=".ConsoleActivity"
-            android:exported="false"
+            android:exported="${autotestHooks}"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|uiMode|density"
             android:windowSoftInputMode="adjustResize|stateHidden"
             android:theme="@style/Theme.Horcrux.Console" />

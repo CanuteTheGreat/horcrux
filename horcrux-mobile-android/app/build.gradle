@@ -26,6 +26,8 @@ android {
         versionCode 1
         versionName "0.1.0"
         buildConfigField "boolean", "AUTOTEST_HOOKS", "${autotestHooks}"
+        // the CI e2e starts the console screen with adb; normal builds keep it private
+        manifestPlaceholders = [autotestHooks: autotestHooks.toString()]
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
     }
 

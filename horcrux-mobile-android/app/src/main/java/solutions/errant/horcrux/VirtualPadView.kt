@@ -146,6 +146,9 @@ class VirtualPadView(
         return true
     }
 
+    /** Centre of a button's control in view pixels (tests). */
+    fun centerOf(button: Int): Pair<Int, Int>? = ctls.firstOrNull { it.button == button && it.stick < 0 }?.let { it.r.centerX().roundToInt() to it.r.centerY().roundToInt() }
+
     /** Release everything (pad hidden). */
     fun releaseAll() {
         if (buttons != 0 || axes.any { it != 0f }) {
