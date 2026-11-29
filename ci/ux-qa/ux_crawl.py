@@ -245,6 +245,27 @@ def settle(page):
     page.wait_for_timeout(900)
 
 
+# Firefox NS_BINDING_ABORTED / Chromium net::ERR_ABORTED: the navigation was superseded (a pending client-side
+# navigation of the previous page or a load race on a busy runner). One such race must not end the whole crawl
+# with a traceback and drop every later route: retry, and only a route that keeps aborting becomes a finding.
+NAV_ABORTED = ("NS_BINDING_ABORTED", "net::ERR_ABORTED", "NS_ERROR_ABORT")
+
+
+def goto(page, url, tries=3):
+    """Navigate; returns None on success, or the abort message when every try was superseded."""
+    last = None
+    for i in range(tries):
+        try:
+            page.goto(url, wait_until="load")
+            return None
+        except Exception as e:  # noqa: BLE001  (only navigation aborts are retried; anything else is raised)
+            if not any(k in str(e) for k in NAV_ABORTED):
+                raise
+            last = str(e).splitlines()[0][:200]
+            page.wait_for_timeout(1500 * (i + 1))
+    return last
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--config", default=os.path.join(HERE, "ux-crawl.json"))
@@ -356,7 +377,10 @@ def main():
                     done.add(route)
                     errs.clear()
                     bad_api.clear()
-                    page.goto(base + route, wait_until="load")
+                    aborted = goto(page, base + route)
+                    if aborted:
+                        add("nav-aborted", "fail", route, vp, scheme, f"navigation kept aborting: {aborted}")
+                        continue
                     settle(page)
                     f = page.evaluate(FACTS_JS)
                     pages.append({"route": route, "viewport": vp, "scheme": scheme, "title": f["title"], "h1": f["h1"], "textLen": f["textLen"]})
