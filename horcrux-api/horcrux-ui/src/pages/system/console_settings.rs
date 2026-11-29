@@ -223,13 +223,17 @@ fn MobileFields(sig: RwSignal<ConsoleSettings>) -> impl IntoView {
     };
     let sw_options = |cur: Box<dyn Fn() -> AutoSwitch>, auto_label: &'static str| {
         let cur = std::rc::Rc::new(cur);
-        [("auto", AutoSwitch::Auto, auto_label), ("on", AutoSwitch::On, "on"), ("off", AutoSwitch::Off, "off")]
-            .into_iter()
-            .map(|(n, v, label)| {
-                let cur = cur.clone();
-                view! { <option value=n selected=move || cur() == v>{label}</option> }
-            })
-            .collect_view()
+        [
+            ("auto", AutoSwitch::Auto, auto_label),
+            ("on", AutoSwitch::On, "on"),
+            ("off", AutoSwitch::Off, "off"),
+        ]
+        .into_iter()
+        .map(|(n, v, label)| {
+            let cur = cur.clone();
+            view! { <option value=n selected=move || cur() == v>{label}</option> }
+        })
+        .collect_view()
     };
     view! {
         <fieldset class="hxc-mobile" id="hxc-mobile">

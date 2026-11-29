@@ -649,9 +649,11 @@
     if (gst.pressed) { btn(0, false); note("drag-end"); }
     gst = null;
   }
+  // touches on the on-screen gamepad are the gamepad's, not the screen's
+  const onPad = (e) => !!(e.target && e.target.closest && e.target.closest("#vpad .c"));
   function onDown(e) {
     lastPointerType = e.pointerType;
-    if (e.pointerType !== "touch") return;
+    if (e.pointerType !== "touch" || onPad(e)) return;
     lastTouchAt = performance.now();
     if (!S() || !hxc.hello) return;
     if (e.cancelable) e.preventDefault();
@@ -687,14 +689,18 @@
     pt.x = e.clientX; pt.y = e.clientY;
     const slop = S().tap_slop_px;
     if (gst.kind === "one") {
-      if (!gst.moved && Math.hypot(pt.x - pt.x0, pt.y - pt.y0) > slop) gst.moved = true;
+      let fromX = gst.lx, fromY = gst.ly;
+      if (!gst.moved && Math.hypot(pt.x - pt.x0, pt.y - pt.y0) > slop) {
+        // past the tap threshold: the travel so far counts too
+        gst.moved = true; fromX = pt.x0; fromY = pt.y0;
+      }
       if (M.mode === "touch") {
         const p = guestXY(e);
         if (gst.moved && !gst.pressed) { gst.pressed = true; btn(0, true); note("drag-start"); }
         if (p) motion(1, p[0], p[1]);
       } else if (gst.moved) {
         if (gst.tapDrag && !gst.pressed) { gst.pressed = true; btn(0, true); note("drag-start"); }
-        cursorBy(e.clientX - gst.lx, e.clientY - gst.ly);
+        cursorBy(e.clientX - fromX, e.clientY - fromY);
       }
       gst.lx = e.clientX; gst.ly = e.clientY;
     } else if (gst.kind === "two") {

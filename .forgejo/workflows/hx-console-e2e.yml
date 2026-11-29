@@ -24,6 +24,7 @@ on:
       - 'horcrux-api/horcrux-ui/src/pages/system/console_settings.rs'
       - 'horcrux-common/src/console.rs'
       - 'horcrux-api/tests/hx_console_e2e.*'
+      - 'horcrux-api/tests/hx_console_mobile_e2e.*'
       - 'horcrux-api/tests/hx_console_wan_e2e.*'
       - 'crates/horcrux-turn/**'
       - 'crates/horcrux-media/**'
@@ -122,6 +123,71 @@ jobs:
           # the e2e step above downloaded and checksummed the Alpine ISO
           HXC_TEST_ISO="$HOME/.cache/hxc/alpine-virt.iso" \
             cargo test -p horcrux-vm --features qemu --test hxc_dbus_e2e -- --ignored --nocapture
+
+  hx-console-mobile-e2e:
+    # Phase C7 step 1: phones and tablets in the web client. The same real
+    # guest viewed through Chromium as an Android phone (Pixel 7) and WebKit
+    # as an iPhone and an iPad: on-screen keyboard + key bar, tap / two-finger
+    # tap / trackpad / scroll gestures read back from the guest kernel, pinch
+    # zoom mapping, virtual gamepad (node gamepad_rx), orientation, data saver
+    # caps on the node, the UI's console page and settings on a phone.
+    name: Horcrux Console on phones and tablets (Chromium Android + WebKit iOS emulation)
+    runs-on: kvm-x86_64
+    container: catthehacker/ubuntu:act-26.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: https://github.com/dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - name: Ubuntu mirror failover (build-cache hub)
+        run: curl -fsS -m 5 http://10.1.10.103:8088/ci/apt-mirror.sh | sh || true
+      - name: Install tools
+        run: |
+          for i in 1 2 3; do
+            sudo apt-get update -qq || true
+            apt-cache policy ffmpeg | grep -q 'Candidate: [0-9]' && break
+            sleep 15
+          done
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
+            build-essential clang libvirt-dev libpam0g-dev qemu-system-x86 qemu-utils \
+            qemu-system-modules-opengl ffmpeg python3-venv curl
+          ls -l /dev/kvm
+
+      - name: Cache cargo registry
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-cargo-hx-console-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-hx-console-
+
+      - name: Build horcrux-api (all features) and the web UI
+        run: |
+          cargo build -p horcrux-api --all-features
+          bash ci/install-wasm-tools.sh
+          (cd horcrux-api/horcrux-ui && trunk build --release --offline)
+
+      - name: Phones and tablets e2e
+        run: |
+          set -o pipefail
+          HXC_DRIVER=hx_console_mobile_e2e.py HXC_PW_BROWSERS="chromium webkit" HXC_AUDIO=0 \
+            HXC_OUT=/tmp/hxc-mobile bash horcrux-api/tests/hx_console_e2e.sh target/debug/horcrux-api horcrux-api/horcrux-ui/dist 2>&1 | tee /tmp/hxc-mobile.log
+          grep -E '^(LATENCY|RESULTS)' /tmp/hxc-mobile.log || true
+
+      - name: Screenshots for the UX review
+        if: always()
+        uses: actions/upload-artifact@v3
+        with:
+          name: hx-console-mobile-screenshots
+          path: /tmp/hxc-mobile/*.png
+          if-no-files-found: ignore
 
   hx-console-wan-e2e:
     # Phase C3: the same real guest viewed from a Chromium in its own network

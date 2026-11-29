@@ -650,7 +650,10 @@ fn client_platform() -> ClientPlatform {
     let Some(nav) = web_sys::window().map(|w| w.navigator()) else {
         return ClientPlatform::Desktop;
     };
-    platform_for(&nav.user_agent().unwrap_or_default(), nav.max_touch_points())
+    platform_for(
+        &nav.user_agent().unwrap_or_default(),
+        nav.max_touch_points(),
+    )
 }
 
 /// iPadOS Safari reports a Mac user agent: a "Macintosh" with a touch
@@ -843,7 +846,9 @@ fn SerialConsole(vm_id: String) -> impl IntoView {
 
 #[cfg(test)]
 mod tests {
-    use super::{console_connects, desktop_link_for, friendly_console_error, platform_for, ClientPlatform};
+    use super::{
+        console_connects, desktop_link_for, friendly_console_error, platform_for, ClientPlatform,
+    };
     use horcrux_common::VmStatus;
 
     #[test]
@@ -857,7 +862,11 @@ mod tests {
         assert_eq!(platform_for(ipad, 5), ClientPlatform::Ios);
         assert_eq!(platform_for(ipad, 0), ClientPlatform::Desktop, "a Mac");
         assert_eq!(platform_for(linux, 0), ClientPlatform::Desktop);
-        assert_eq!(platform_for(linux, 10), ClientPlatform::Desktop, "a touch-screen laptop");
+        assert_eq!(
+            platform_for(linux, 10),
+            ClientPlatform::Desktop,
+            "a touch-screen laptop"
+        );
     }
 
     #[test]

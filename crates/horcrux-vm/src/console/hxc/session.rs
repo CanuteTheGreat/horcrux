@@ -1987,13 +1987,10 @@ async fn transport(
                                                 // under the client's caps
                                                 abr.set_source(s.guest_width, s.guest_height);
                                                 if abr.cfg.src_width > 0 {
-                                                    let t = abr::plan(
-                                                        &abr.cfg,
-                                                        tprofile.bitrate_kbps,
-                                                    );
+                                                    let t =
+                                                        abr::plan(&abr.cfg, tprofile.bitrate_kbps);
                                                     s.target = Some(t);
-                                                    let _ = to_comp
-                                                        .try_send(ToCompositor::Rate(t));
+                                                    let _ = to_comp.try_send(ToCompositor::Rate(t));
                                                     pending_ctl.push(link_msg(&s));
                                                 }
                                             }
@@ -2317,7 +2314,10 @@ mod tests {
         assert_eq!(parse_limits(&off), (None, None));
         let wild = serde_json::json!({"t": "limits", "max_kbps": 5, "max_fps": 100000});
         assert_eq!(parse_limits(&wild), (Some(100), Some(500)));
-        assert_eq!(parse_limits(&serde_json::json!({"t": "limits"})), (None, None));
+        assert_eq!(
+            parse_limits(&serde_json::json!({"t": "limits"})),
+            (None, None)
+        );
         assert_eq!(fps_cap(120, Some(60), Some(30)), 30);
         assert_eq!(fps_cap(60, Some(120), None), 60);
         assert_eq!(fps_cap(120, None, None), 120);
