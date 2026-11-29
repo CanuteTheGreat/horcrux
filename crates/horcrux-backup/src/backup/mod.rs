@@ -2054,6 +2054,15 @@ mod tests {
         let _ = qemu.kill();
         let _ = qemu.wait();
         r.expect("live backup");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let allocated = std::fs::metadata(&dst).unwrap().blocks() * 512;
+            assert!(
+                allocated < 16 * 1024 * 1024,
+                "mostly empty 64 MiB disk used {allocated} bytes on staging storage"
+            );
+        }
         assert_eq!(after, "running", "the guest was not paused");
         assert!(
             !blocks.to_string().contains("backup.qcow2"),

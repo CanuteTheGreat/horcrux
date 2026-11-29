@@ -33,6 +33,7 @@ pub async fn live_copy_disks(sock: &Path, disks: &[(PathBuf, PathBuf)]) -> Resul
                 "blockdev-add",
                 Some(serde_json::json!({
                     "driver": "qcow2", "node-name": node,
+                    "detect-zeroes": "on",
                     "file": {"driver": "file", "filename": dst.to_string_lossy()}
                 })),
             )
