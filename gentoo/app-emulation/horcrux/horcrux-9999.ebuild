@@ -144,7 +144,10 @@ RDEPEND="
 
 	nas? ( sys-apps/acl )
 
-	security? ( app-containers/grype-bin )
+	security? (
+		app-containers/grype-bin
+		net-firewall/conntrack-tools
+	)
 	runtime-detection? ( app-containers/falco-bin )
 "
 

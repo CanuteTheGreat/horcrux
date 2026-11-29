@@ -86,6 +86,7 @@ fn exact(path: &str) -> Option<&'static str> {
         "/security/hardening" => "Hardening",
         "/security/runtime" => "Runtime detection",
         "/security/activity" => "Security Activity",
+        "/security/microsegmentation" => "Microsegmentation",
         "/security/settings" => "Security Settings",
         "/tasks" => "Tasks",
         "/gpu" => "GPU / PCI Passthrough",
@@ -162,6 +163,7 @@ pub fn title_for(path: &str, subject: Option<&str>) -> String {
     } else {
         match segs.as_slice() {
             ["vms", id] => named(id),
+            ["security", "microsegmentation", key] => format!("{} · Microsegmentation", named(key)),
             ["security", "vulnerabilities", id] => format!("Scan {} · Vulnerabilities", named(id)),
             ["vms", id, "console"] => format!("{} · Console", named(id)),
             ["vms", id, "hardware"] => format!("{} · Hardware", named(id)),

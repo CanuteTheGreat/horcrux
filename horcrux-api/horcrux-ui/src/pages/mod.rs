@@ -35,6 +35,7 @@ mod resources;
 pub mod sdn_zones;
 pub mod security;
 pub mod security_activity;
+pub mod security_mseg;
 mod snapshot_list;
 pub mod storage;
 mod storage_content;

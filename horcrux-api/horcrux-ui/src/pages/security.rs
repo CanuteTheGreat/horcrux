@@ -108,6 +108,7 @@ pub(crate) fn SecurityTabs(active: &'static str) -> impl IntoView {
             {tab("/security/hardening", "hardening", "Hardening")}
             {tab("/security/runtime", "runtime", "Runtime")}
             {tab("/security/activity", "activity", "Activity")}
+            {tab("/security/microsegmentation", "mseg", "Microsegmentation")}
             {tab("/security/settings", "settings", "Settings")}
         </nav>
     }
@@ -1080,6 +1081,7 @@ pub fn SecuritySettingsPage() -> impl IntoView {
                 let ev = cur.detection.clone();
                 let bf = ev.brute_force.clone();
                 let rules = ev.rules.clone();
+                let m = cur.microseg.clone();
                 view! {
                     <form class="card settings-form" on:submit=move |e| { e.prevent_default(); if let Some(x) = s.get_untracked() { save.dispatch(x) } }>
                         <h2>"Vulnerability scanning"</h2>
@@ -1207,6 +1209,23 @@ pub fn SecuritySettingsPage() -> impl IntoView {
                             <div class="form-group">
                                 <label for="sec-c-notify"><input id="sec-c-notify" type="checkbox" prop:checked=hc.notify_on_new
                                     on:change=move |e| { let c = event_target_checked(&e); upd(Box::new(move |x| x.host_cve.notify_on_new = c)) }/>" Notify about a new advisory"</label>
+                        <h2>"Microsegmentation"</h2>
+                        <p class="help-text">"Per-guest profiles are edited under Microsegmentation; they are part of this section too (security.microseg.profiles)."</p>
+                        <div class="form-row">
+                            <div class="form-group">
+                                <label for="sec-m-on"><input id="sec-m-on" type="checkbox" prop:checked=m.enabled
+                                    on:change=move |e| { let c = event_target_checked(&e); upd(Box::new(move |x| x.microseg.enabled = c)) }/>" Enforce guest profiles on this node"</label>
+                                <small class="form-help">"Off removes every profile from the kernel; the stored profiles stay."</small>
+                            </div>
+                            <div class="form-group">
+                                <label for="sec-m-log"><input id="sec-m-log" type="checkbox" prop:checked=m.log_denied
+                                    on:change=move |e| { let c = event_target_checked(&e); upd(Box::new(move |x| x.microseg.log_denied = c)) }/>" Log dropped flows"</label>
+                                <small class="form-help">"Feeds the denied list of the flow view."</small>
+                            </div>
+                            <div class="form-group">
+                                <label for="sec-m-infra"><input id="sec-m-infra" type="checkbox" prop:checked=m.allow_infrastructure
+                                    on:change=move |e| { let c = event_target_checked(&e); upd(Box::new(move |x| x.microseg.allow_infrastructure = c)) }/>" Let ARP, IPv6 neighbour discovery and DHCP through"</label>
+                                <small class="form-help">"Turn off only for guests with fixed addresses."</small>
                             </div>
                         </div>
                         <div class="form-row">
@@ -1439,6 +1458,16 @@ pub fn SecuritySettingsPage() -> impl IntoView {
                                 while x.detection.rules.iter().any(|r| r.id == format!("rule-{n}")) { n += 1; }
                                 x.detection.rules.push(EventRule { id: format!("rule-{n}"), name: format!("New rule {n}"), kinds: vec!["access_denied".into()], ..EventRule::default() });
                             }))>"Add rule"</button>
+                        </div>
+                                <label for="sec-m-flows">"Flows shown"</label>
+                                <input id="sec-m-flows" type="number" min="1" max="10000" prop:value=m.flow_limit.to_string()
+                                    on:change=move |e| { let c = num(event_target_value(&e)); upd(Box::new(move |x| x.microseg.flow_limit = c)) }/>
+                            </div>
+                            <div class="form-group">
+                                <label for="sec-m-rate">"Logged drops per second, per guest"</label>
+                                <input id="sec-m-rate" type="number" min="1" max="1000" prop:value=m.log_rate_per_second.to_string()
+                                    on:change=move |e| { let c = num(event_target_value(&e)); upd(Box::new(move |x| x.microseg.log_rate_per_second = c)) }/>
+                            </div>
                         </div>
                         <div class="form-actions">
                             <button type="submit" class="btn btn-primary" disabled=move || save.pending().get()>"Save"</button>
