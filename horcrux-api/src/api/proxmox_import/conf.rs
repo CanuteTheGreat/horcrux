@@ -222,6 +222,9 @@ pub struct HostCtx {
     /// Source block device numbers -> device path (`8:16` -> `/dev/sdb`),
     /// to translate raw `lxc.cgroup2.io.max` rules.
     pub io_devices: BTreeMap<String, String>,
+    /// Host PCI addresses to import without (`hostpciN` dropped, not a
+    /// blocker): a device the node cannot start yet never strands the guest.
+    pub drop_hostpci: std::collections::BTreeSet<String>,
     /// The host has the Secure Boot OVMF build.
     pub ovmf_secboot: bool,
     /// The node has KVM (`/dev/kvm`): Proxmox's `host` CPU model stays
@@ -764,6 +767,10 @@ pub fn plan_vm(vmid: u32, conf: &PveConf, resolve: Resolver, host: &HostCtx) -> 
                     continue;
                 }
                 let addr = pci_addr(&dev);
+                if host.drop_hostpci.contains(&addr) || host.drop_hostpci.contains(&dev) {
+                    p.row(k, v, Carry::NotCarried, "", &format!("{addr} excluded by the import request: the guest starts without this passthrough device; add it back under Hardware > PCI once it works on this node"));
+                    continue;
+                }
                 match host.pci.get(&addr) {
                     None => {
                         p.blockers.push(format!("{k}: PCI device {addr} does not exist on this host: the guest would boot without it. Install the card, or remove {k} from the source config before importing"));

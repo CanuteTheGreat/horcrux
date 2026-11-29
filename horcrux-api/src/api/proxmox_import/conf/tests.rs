@@ -169,6 +169,27 @@ fn router_vm_keeps_firmware_macs_passthrough_and_start_order() {
 }
 
 #[test]
+fn drop_hostpci_imports_the_guest_without_the_device_and_without_a_blocker() {
+    let c = parse_conf(VM_ROUTER);
+    // Same device the router passes through, excluded by the import request.
+    let mut h = host();
+    h.drop_hostpci = ["0000:03:00.0".to_string()].into_iter().collect();
+    let p = plan_vm(203, &c, &resolve_all, &h);
+    assert!(p.blockers.is_empty(), "{:?}", p.blockers);
+    every_key_has_a_row(&c, &p);
+    let vm = p.vm.as_ref().unwrap();
+    // the passthrough is gone; everything else (NICs, firmware) stays
+    assert!(vm.hardware.hostpci.is_empty());
+    assert_eq!(vm.hardware.nets.len(), 2);
+    let r = row(&p, "hostpci0");
+    assert_eq!(r.carry, Carry::NotCarried);
+    assert!(r.note.contains("excluded by the import request"));
+    // the device missing from the host still blocks a NORMAL import, so the
+    // exclude is the only way past it
+    assert!(h.drop_hostpci.contains("0000:03:00.0"));
+}
+
+#[test]
 fn missing_pci_device_or_bridge_blocks_the_import() {
     let c = parse_conf(VM_ROUTER);
     let mut h = host();

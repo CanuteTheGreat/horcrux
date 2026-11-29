@@ -62,6 +62,13 @@ pub struct PlanRequest {
     /// carry raw `lxc.cgroup2.io.max` limits (SSH sources fill it in).
     #[serde(default)]
     pub io_devices: BTreeMap<String, String>,
+    /// Host PCI addresses (`0000:ad:00.0`) to import WITHOUT: a `hostpciN`
+    /// entry naming one of them is dropped (not carried, not a blocker), so
+    /// the guest starts on its remaining hardware. For a passthrough the
+    /// node cannot start yet, so a bad device never leaves the guest
+    /// unbootable; add the device back under Hardware > PCI once it works.
+    #[serde(default)]
+    pub drop_hostpci: std::collections::BTreeSet<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -218,6 +225,7 @@ pub async fn plan_guests(
         bridge_map: req.bridge_map.clone(),
         pci: host_pci(),
         io_devices,
+        drop_hostpci: req.drop_hostpci.clone(),
         ovmf_secboot: crate::vm::firmware::find_ovmf_for(true).is_some(),
         kvm: std::path::Path::new("/dev/kvm").exists(),
         lxc_missing: lxc_missing(state).await,
