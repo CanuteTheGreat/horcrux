@@ -418,7 +418,11 @@ async fn wait_lxc_init_pid(lxcpath: &Path, name: &str) -> Result<()> {
             .output()
             .await;
         if let Ok(o) = out {
-            if String::from_utf8_lossy(&o.stdout).trim().parse::<u32>().is_ok() {
+            if String::from_utf8_lossy(&o.stdout)
+                .trim()
+                .parse::<u32>()
+                .is_ok()
+            {
                 return Ok(());
             }
         }
