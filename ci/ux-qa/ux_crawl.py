@@ -171,7 +171,9 @@ FACTS_JS = r"""() => {
       if (ph && el.clientWidth > 0) {
         cv.font = cs.fontSize + ' ' + cs.fontFamily;
         const room = el.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
-        if (cv.measureText(ph).width > room + 1) truncPlaceholder.push(desc(el) + ' placeholder "' + ph.slice(0, 40) + '"');
+        // a textarea shows a multi-line placeholder one line per row: measure the widest line
+        const phw = Math.max(...ph.split('\n').map(l => cv.measureText(l).width));
+        if (phw > room + 1) truncPlaceholder.push(desc(el) + ' placeholder "' + ph.slice(0, 40) + '"');
       }
     }
   }
