@@ -2064,6 +2064,23 @@ fn docker_inspect(name: &str) -> serde_json::Value {
     v[0].clone()
 }
 
+/// Per-process tag for the names of the real containers, stacks and volumes
+/// these tests create. Test jobs of different branches can share one runner
+/// Docker daemon, and with fixed names one job's cleanup (`docker rm -f`) and
+/// creates hit the other job's containers (run 31857: a container found
+/// `removing`, "name already in use", a stack network that would not go away).
+fn it_name(base: &str) -> String {
+    static TAG: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    let tag = TAG.get_or_init(|| {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.subsec_nanos())
+            .unwrap_or(0);
+        format!("{:08x}", nanos ^ std::process::id().rotate_left(16))
+    });
+    format!("{base}{tag}")
+}
+
 /// Full Docker container lifecycle through the HTTP API, verified against
 /// the real daemon after every step (the old version of this test sent
 /// unauthenticated requests and only checked that *some* HTTP response
@@ -2072,8 +2089,10 @@ fn docker_inspect(name: &str) -> serde_json::Value {
 async fn test_container_lifecycle() {
     let client = create_stack_client();
     let token = admin_token(&client).await;
-    let id = "it-ct-1";
-    let clone_id = "it-ct-1-clone";
+    let id_owned = it_name("it-ct-");
+    let id = id_owned.as_str();
+    let clone_owned = format!("{id}-clone");
+    let clone_id = clone_owned.as_str();
     for n in [id, clone_id] {
         let _ = client
             .delete(format!("{}/containers/{}", API_BASE, n))
@@ -2082,7 +2101,7 @@ async fn test_container_lifecycle() {
             .await;
         docker(&["rm", "-f", n]);
     }
-    docker(&["rmi", "-f", "it-ct-1-clone-image"]);
+    docker(&["rmi", "-f", &format!("{clone_id}-image")]);
 
     // Unauthenticated access is refused.
     let r = client
@@ -2279,7 +2298,7 @@ async fn test_container_lifecycle() {
             .unwrap();
         assert_eq!(r.status(), 404);
     }
-    docker(&["rmi", "-f", "it-ct-1-clone-image"]);
+    docker(&["rmi", "-f", &format!("{clone_id}-image")]);
 }
 
 /// Compose stack through the API: services share a per-stack network with
@@ -2289,16 +2308,17 @@ async fn test_container_lifecycle() {
 async fn test_stack_networking_and_options() {
     let client = create_stack_client();
     let token = admin_token(&client).await;
-    let name = "itstack";
+    let name_owned = it_name("itstack");
+    let name = name_owned.as_str();
     let _ = client
         .delete(format!("{}/stacks/{}", API_BASE, name))
         .bearer_auth(&token)
         .send()
         .await;
-    for n in ["itstack_web", "itstack_db"] {
+    for n in [&format!("{name}_web"), &format!("{name}_db")] {
         docker(&["rm", "-f", n]);
     }
-    docker(&["network", "rm", "itstack_default"]);
+    docker(&["network", "rm", &format!("{name}_default")]);
 
     let compose = "services:\n  db:\n    image: busybox:latest\n    command: [\"sleep\", \"600\"]\n    environment:\n      ROLE: db\n  web:\n    image: busybox:latest\n    command: httpd -f -p 80\n    ports:\n      - \"80\"\n    depends_on: [db]\n";
     let r = client
@@ -2315,17 +2335,23 @@ async fn test_stack_networking_and_options() {
         r.text().await.unwrap_or_default()
     );
 
-    assert_eq!(docker_state("itstack_web").as_deref(), Some("running"));
-    assert_eq!(docker_state("itstack_db").as_deref(), Some("running"));
-    let web = docker_inspect("itstack_web");
+    assert_eq!(
+        docker_state(&format!("{name}_web")).as_deref(),
+        Some("running")
+    );
+    assert_eq!(
+        docker_state(&format!("{name}_db")).as_deref(),
+        Some("running")
+    );
+    let web = docker_inspect(&format!("{name}_web"));
     assert!(
-        web["NetworkSettings"]["Networks"]["itstack_default"].is_object(),
+        web["NetworkSettings"]["Networks"][&format!("{name}_default")].is_object(),
         "{}",
         web["NetworkSettings"]["Networks"]
     );
     assert!(web["HostConfig"]["PortBindings"]["80/tcp"].is_array());
     assert_eq!(web["Config"]["Cmd"], json!(["httpd", "-f", "-p", "80"]));
-    let db = docker_inspect("itstack_db");
+    let db = docker_inspect(&format!("{name}_db"));
     assert!(db["Config"]["Env"]
         .as_array()
         .unwrap()
@@ -2336,7 +2362,7 @@ async fn test_stack_networking_and_options() {
     // default, so busybox ping is refused there while Docker allows it.)
     let dns = docker(&[
         "exec",
-        "itstack_db",
+        &format!("{name}_db"),
         "sh",
         "-c",
         "printf 'GET / HTTP/1.0\\r\\n\\r\\n' | nc -w 3 web 80",
@@ -2356,9 +2382,9 @@ async fn test_stack_networking_and_options() {
         .await
         .unwrap();
     assert!(r.status().is_success(), "remove: {}", r.status());
-    assert!(docker_state("itstack_web").is_none());
-    assert!(docker_state("itstack_db").is_none());
-    assert!(!docker(&["network", "inspect", "itstack_default"])
+    assert!(docker_state(&format!("{name}_web")).is_none());
+    assert!(docker_state(&format!("{name}_db")).is_none());
+    assert!(!docker(&["network", "inspect", &format!("{name}_default")])
         .status
         .success());
 }
@@ -2387,7 +2413,8 @@ async fn test_stack_stop_is_concurrent() {
     // Docker daemon on a busy runner into a bare TimedOut (run 16295).
     let client = create_stack_client();
     let token = admin_token(&client).await;
-    let name = "itstopstack";
+    let name_owned = it_name("itstopstack");
+    let name = name_owned.as_str();
     let services = ["a", "b", "c"];
     purge_stack(&client, &token, name, &services).await;
 
@@ -2469,7 +2496,8 @@ async fn test_stack_stop_is_concurrent() {
 async fn test_failed_stack_deploy_rolls_back() {
     let client = create_stack_client();
     let token = admin_token(&client).await;
-    let name = "itfailstack";
+    let name_owned = it_name("itfailstack");
+    let name = name_owned.as_str();
     let services = ["good", "bad"];
     purge_stack(&client, &token, name, &services).await;
 
