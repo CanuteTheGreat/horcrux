@@ -9,4 +9,5 @@ KERNEL_PKG="=sys-kernel/gentoo-sources-6.18.64-r1"
 KERNEL_SRC_DIR=linux-6.18.64-gentoo-r1
 LOCALVERSION=-t2-horcrux
 # APFS (8001/8002) is skipped: macOS is gone and the driver is out-of-tree code we do not want to carry
-SKIP_PATCHES="8001-* 8002-*"
+# 5002 (appletbdrm suspend/resume) is skipped: stable 6.18.65 carries it, the patch no longer applies
+SKIP_PATCHES="8001-* 8002-* 5002-*"
