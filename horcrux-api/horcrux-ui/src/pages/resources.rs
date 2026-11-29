@@ -1,6 +1,7 @@
 //! Resources (`/resources`): one search over VMs, containers, storages and
 //! pools (text, kind, tag, status) and the resource tree.
 use crate::api::{self, InvResource, InvTagCount, InvTreeNode};
+use crate::components::ui::LoadError;
 use leptos::*;
 
 fn tree_view(n: InvTreeNode) -> View {
@@ -65,24 +66,26 @@ pub fn ResourcesPage() -> impl IntoView {
             }
         });
     };
-    create_effect(move |_| {
-        run();
+    // Tags and tree: their own error line, so a search that succeeds doesn't wipe it.
+    let (load_error, set_load_error) = create_signal(None::<String>);
+    let load_side = move || {
         spawn_local(async move {
+            let mut failed = Vec::new();
             match api::list_inventory_tags().await {
                 Ok(t) => set_tags.set(t),
-                Err(e) => set_error.set(Some(crate::components::ui::load_failed(
-                    "inventory tags",
-                    &e.message,
-                ))),
+                Err(e) => failed.push(format!("inventory tags ({})", e.message)),
             }
             match api::get_resource_tree().await {
                 Ok(t) => set_tree.set(Some(t)),
-                Err(e) => set_error.set(Some(crate::components::ui::load_failed(
-                    "resource tree",
-                    &e.message,
-                ))),
+                Err(e) => failed.push(format!("resource tree ({})", e.message)),
             }
+            set_load_error
+                .set((!failed.is_empty()).then(|| format!("Could not load {}", failed.join("; "))));
         });
+    };
+    create_effect(move |_| {
+        run();
+        load_side();
     });
     create_effect(move |_| {
         kind.track();
@@ -95,6 +98,7 @@ pub fn ResourcesPage() -> impl IntoView {
         <div class="resources">
             <div class="page-header"><h1>"Resources"</h1></div>
             {move || error.get().map(|e| view! { <div class="alert alert-error" id="res-error">{e}</div> })}
+            <LoadError error=load_error on_retry=move |_| load_side()/>
             <div class="form-row">
                 <input id="res-search" type="search" aria-label="Search resources by name, id, tag or pool" placeholder="Search" style="flex: 3 1 12rem"
                     prop:value=text on:input=move |ev| set_text.set(event_target_value(&ev))

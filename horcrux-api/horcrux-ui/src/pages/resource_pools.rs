@@ -1,6 +1,7 @@
 //! Resource pools (`/pools`): group VMs, containers and storages; grant a
 //! role on `/pool/<id>` (Access > Permissions) to delegate the whole group.
 use crate::api::{self, ResourcePool};
+use crate::components::ui::LoadError;
 use leptos::*;
 
 fn toggle(list: &mut Vec<String>, id: &str, on: bool) {
@@ -32,32 +33,32 @@ pub fn ResourcePoolsPage() -> impl IntoView {
             }
         });
     };
-    create_effect(move |_| {
-        reload();
+    // The member pickers: their own error line, so a pools reload that succeeds doesn't wipe it.
+    let (load_error, set_load_error) = create_signal(None::<String>);
+    let load_pickers = move || {
         spawn_local(async move {
+            let mut failed = Vec::new();
             match api::get_vms().await {
                 Ok(v) => set_vms.set(v.into_iter().map(|v| (v.id, v.name)).collect()),
-                Err(e) => {
-                    set_error.set(Some(crate::components::ui::load_failed("VMs", &e.message)))
-                }
+                Err(e) => failed.push(format!("VMs ({})", e.message)),
             }
             match api::get_containers().await {
                 Ok(c) => set_cts.set(c.into_iter().map(|c| (c.id, c.name)).collect()),
                 // a node without a container runtime (424) simply has no containers to offer
                 Err(e) if e.unavailable().is_some() => {}
-                Err(e) => set_error.set(Some(crate::components::ui::load_failed(
-                    "containers",
-                    &e.message,
-                ))),
+                Err(e) => failed.push(format!("containers ({})", e.message)),
             }
             match api::get_storage_pools().await {
                 Ok(s) => set_stores.set(s.into_iter().map(|s| (s.id, s.name)).collect()),
-                Err(e) => set_error.set(Some(crate::components::ui::load_failed(
-                    "storage pools",
-                    &e.message,
-                ))),
+                Err(e) => failed.push(format!("storage pools ({})", e.message)),
             }
+            set_load_error
+                .set((!failed.is_empty()).then(|| format!("Could not load {}", failed.join("; "))));
         });
+    };
+    create_effect(move |_| {
+        reload();
+        load_pickers();
     });
 
     let create = move |ev: ev::SubmitEvent| {
@@ -149,6 +150,7 @@ pub fn ResourcePoolsPage() -> impl IntoView {
             </p>
             {move || notice.get().map(|n| view! { <div class="alert alert-info" id="pool-notice">{n}</div> })}
             {move || error.get().map(|e| view! { <div class="alert alert-error" id="pool-error">{e}</div> })}
+            <LoadError error=load_error on_retry=move |_| load_pickers()/>
             <form id="pool-create-form" class="form-row fields" on:submit=create>
                 <div class="form-group"><label for="pool-id">"Pool id"</label><input id="pool-id" type="text" required placeholder="web" prop:value=new_id
                     on:input=move |ev| set_new_id.set(event_target_value(&ev))/></div>
