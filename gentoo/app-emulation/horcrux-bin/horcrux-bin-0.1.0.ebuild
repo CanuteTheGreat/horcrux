@@ -39,12 +39,15 @@ KEYWORDS="amd64 arm64 riscv"
 
 # security: the vulnerability scanner (Grype) behind Security > Vulnerabilities, on by default so every edition can scan images, containers and VMs.
 # The scanning code is always in the manager; without the scanner the page says so. Offline databases: docs/SECURITY-SUITE.md.
-IUSE="san +security"
+IUSE="+lxc san +security"
 
 # ffmpeg[vpx,x264]: the Horcrux Console encodes guest screens with an ffmpeg child process (H.264, VP8 fallback);
 # QEMU's D-Bus display (gio + gdbus-codegen, always on in the Gentoo ebuild) is its frame source.
 # qemu[zstd]: qcow2 images with zstd compression (libvirt / virt-manager default on some distros) are imported with qemu-img; without
 # USE=zstd qemu-img answers "unknown compression type: 1" and the VM importer cannot read the disk (owner-ws 2026-11-12).
+# lxc: the manager's LXC backend (system containers, Proxmox `pct` parity, docs/LXC.md) and the Proxmox importer's CT path drive
+# lxc-create/-start/-attach/-info/-checkpoint; without the tools GET /api/lxc/host answers available=false and every imported CT is refused.
+# On by default in every edition (small: lxc + libcap/libseccomp); Incus/Podman/Buildah stay in sys-apps/horcrux-role-containers.
 RDEPEND="
 	acct-group/horcrux-admin
 	acct-group/kvm
@@ -60,6 +63,7 @@ RDEPEND="
 	sys-libs/pam
 	virtual/libudev
 	security? ( app-containers/grype-bin )
+	lxc? ( app-containers/lxc[caps,tools] )
 !app-emulation/horcrux
 	san? (
 		sys-apps/nvme-cli

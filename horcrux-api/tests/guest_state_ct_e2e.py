@@ -12,10 +12,12 @@ privileged sibling of guest_state_ct_e2e.sh; real LXC, real API).
     same PID - and the same through the host shutdown / boot paths. When
     `criu check` fails on this runner the half is SKIPPED, loudly, after
     checking that the API shows the reason CRIU reports. On a nested node
-    (this sibling is a container: LXC cannot move CRIU into its base cgroup)
-    the API must refuse up front with that reason, and the host shutdown
-    path must fall back; the real checkpoint/restore runs on throwaway VMs in
-    guest_state_ct_vm_e2e.py.
+    (this sibling is a container: its cgroup-namespace root has controllers
+    enabled, so LXC cannot move CRIU into its base cgroup) the API runs
+    lxc-checkpoint from its own fresh cgroup with lxc.cgroup.relative=1 and the
+    round trip is real; only a host kernel whose CRIU cannot dump a fresh
+    network namespace (fallback tunnel devices such as erspan0 when ip_gre is
+    loaded) skips the round trip, loudly, after the cgroup escape has passed.
 """
 import json
 import os
@@ -129,8 +131,10 @@ def counter_start(ct):
     # setsid: a process started through exec (lxc-attach) otherwise keeps the attach helper's session, whose
     # leader is outside the container's pid namespace, and CRIU refuses the dump ("A session leader of N is
     # outside of its pid namespace"). Real container services have their session inside; so does this one now.
-    exec_ct(ct, "setsid nohup sh -c 'i=0; while :; do i=$((i+1)); echo $i > /tmp/count; sleep 1; done' </dev/null >/dev/null 2>&1 &"
-                " sleep 1; pgrep -f 'while :' | head -1 > /tmp/counter.pid")
+    # The loop records its own PID: `pgrep -f 'while :'` also matches the exec wrapper shell (lower PID, gone
+    # a second later), which made the "same PID restored" check depend on how PIDs happen to be numbered.
+    exec_ct(ct, "setsid nohup sh -c 'echo $$ > /tmp/counter.pid; i=0; while :; do i=$((i+1)); echo $i > /tmp/count; sleep 1; done' </dev/null >/dev/null 2>&1 &"
+                " sleep 1")
     time.sleep(4)
     return exec_ct(ct, "cat /tmp/counter.pid"), int(exec_ct(ct, "cat /tmp/count"))
 
@@ -190,9 +194,8 @@ check(ov["capabilities"]["criu"]["available"], f"API sees CRIU ({ov['capabilitie
 if not g["can_save"] and "cgroup namespace" in (g["save_blocker"] or ""):
     # This sibling is a container: LXC moves CRIU into its base cgroup (PID 1's, minus /init.scope) before
     # every checkpoint AND restore, and here that is a non-root cgroup with controllers enabled, which the
-    # kernel refuses (EBUSY). The API must say so up front instead of failing half way (it used to dump the
-    # container and then fail the resume). Checkpoint/restore itself runs on real VMs in
-    # guest_state_ct_vm_e2e.py (guest-power.yml), where it is never skipped.
+    # kernel refuses (EBUSY). Only reachable with HORCRUX_LXC_SPAWN_CGROUP=0 (fresh-cgroup mode off): the
+    # API must say so up front instead of failing half way.
     log(f"nested node: {g['save_blocker']}")
     st, b = req("POST", "/containers/gsct/save-state", {}, expect=None)
     check(st == 422 and "cgroup namespace" in json.dumps(b), f"save refused up front with that reason ({st})")
@@ -207,6 +210,18 @@ if not g["can_save"] and "cgroup namespace" in (g["save_blocker"] or ""):
 check(g["can_save"], f"the container can save state (blocker={g['save_blocker']})")
 pid, c0 = counter_start("gsct")
 st, saved = req("POST", "/containers/gsct/save-state", {}, expect=None)
+if st != 200 and "Unsupported link" in json.dumps(saved):
+    # CRIU 4.x cannot dump a network namespace that carries the kernel's fallback tunnel devices (erspan0,
+    # present once ip_gre is in the runner host's kernel), and the host sysctl that stops the kernel making them
+    # (net.core.fb_tunnels_only_for_init_net) is not this sibling's to change. The cgroup escape - what this half
+    # proves on a nested node - has passed (CRIU got as far as the network namespace). The counter does not
+    # need the network, so CRIU is told to leave the network namespace out and the save is tried again.
+    check("Failed to escape" not in json.dumps(saved), "the CRIU cgroup escape worked on this nested node")
+    check("fb_tunnels_only_for_init_net" in json.dumps(saved), "the error names the sysctl that fixes it")
+    log("CRIU cannot dump this runner's network namespace (fallback tunnel devices): retrying with `empty-ns net`")
+    check("RUNNING" in state("gsct"), "the failed dump left the container running")
+    sh("mkdir -p /etc/criu && echo 'empty-ns net' >> /etc/criu/default.conf")
+    st, saved = req("POST", "/containers/gsct/save-state", {}, expect=None)
 check(st == 200, f"Save state ({st} {json.dumps(saved)[:300]})")
 check("STOPPED" in state("gsct"), "container stopped by the checkpoint")
 g, _ = guest("gsct")
