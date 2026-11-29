@@ -7,6 +7,8 @@ pub mod ceph_placement;
 pub mod corosync;
 pub mod cpu_groups;
 pub mod drain;
+pub mod gaming_sessions;
+pub mod gpu_pool;
 pub mod membership;
 pub mod migration;
 pub mod nic;
@@ -490,6 +492,7 @@ impl ClusterManager {
             cpu_level: 0,
             uplink_mbps: 0,
             nvme_disks: 0,
+            gpus: Vec::new(),
             caps: None,
         };
         self.add_node(node.clone()).await?;

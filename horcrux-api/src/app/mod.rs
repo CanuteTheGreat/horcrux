@@ -54,6 +54,19 @@ use tokio::net::TcpListener;
 use tracing::{error, info, warn};
 
 /// Start the Horcrux API server (the `horcrux-api` binary just calls this).
+/// The gaming pool's routes (USE=qemu and USE=cluster; empty otherwise).
+#[allow(clippy::let_and_return)]
+fn gaming_pool_routes() -> Router<Arc<AppState>> {
+    #[cfg(all(feature = "cluster", feature = "qemu"))]
+    {
+        api::gaming_pool::routes()
+    }
+    #[cfg(not(all(feature = "cluster", feature = "qemu")))]
+    {
+        Router::new()
+    }
+}
+
 pub async fn run() -> anyhow::Result<()> {
     // Initialize tracing: info by default (HA decisions are logged at
     // info/warn), RUST_LOG overrides.
@@ -462,6 +475,9 @@ pub async fn run() -> anyhow::Result<()> {
     // HA failure detection, fencing and recovery.
     #[cfg(feature = "cluster")]
     api::ha_loop::spawn(state.clone());
+    // Gaming pool: GPU adverts, sessions, queue, quotas (leader schedules).
+    #[cfg(all(feature = "cluster", feature = "qemu"))]
+    api::gaming_pool::spawn(state.clone());
     // Rebalance when a node joins or returns from maintenance (leader only).
     #[cfg(feature = "cluster")]
     api::drain::spawn(state.clone());
@@ -570,6 +586,7 @@ pub async fn run() -> anyhow::Result<()> {
         .merge(api::vm_hw::routes())
         .merge(api::vm_guest_exec::routes())
         .merge(api::gaming::routes())
+        .merge(gaming_pool_routes())
         .merge(api::remote_play::routes(&state))
         .merge(api::vm_devices::routes())
         .merge(api::mdev::routes())
@@ -5497,6 +5514,14 @@ struct HaResourceResponse {
     group: String,
     priority: u32,
     state: String,
+    current_node: Option<String>,
+    /// GPUs the VM needs (a passed-through GPU cannot be live-migrated: after
+    /// a node failure the VM restarts on a node with a free compatible GPU).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    gpu_models: Vec<String>,
+    /// Why the current placement is not ideal (a different GPU stands in).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    placement_warnings: Vec<String>,
 }
 
 #[cfg(feature = "cluster")]
@@ -5520,6 +5545,19 @@ async fn list_ha_resources(State(state): State<Arc<AppState>>) -> Json<Vec<HaRes
             group: r.group.clone(),
             priority: r.max_restart, // Using max_restart as priority for now
             state: format!("{:?}", r.state),
+            current_node: r.current_node.clone(),
+            gpu_models: r
+                .gpu_wants
+                .iter()
+                .map(|w| {
+                    if w.model.is_empty() {
+                        format!("{}:{}", w.vendor_id, w.device_id)
+                    } else {
+                        w.model.clone()
+                    }
+                })
+                .collect(),
+            placement_warnings: r.placement_warnings.clone(),
         });
     }
 

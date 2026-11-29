@@ -2,6 +2,7 @@
 
 pub mod auth;
 pub mod console;
+pub mod gpu_pool;
 pub mod lxc;
 pub mod remote_play;
 pub mod security;

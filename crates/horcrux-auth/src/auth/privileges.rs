@@ -117,6 +117,7 @@ pub const KNOWN_AREAS: &[&str] = &[
     "tree",
     "declarative",
     "gpu",
+    "gaming",
     "tls",
     "vault",
     "observability",
@@ -463,6 +464,19 @@ pub fn requirement(method: &str, path: &str) -> Requirement {
         "cluster" => match arg(1) {
             "find-node" => need(P::SysAudit, "/cluster"),
             _ => read_write(m, P::SysAudit, P::SysModify, "/cluster"),
+        },
+        // Gaming pool: its settings, GPU view and admin view are node
+        // administration; a user plays, sees and ends their own sessions (the
+        // handlers check whose they are); the endpoint of a VM's console needs
+        // the console right on that VM, which the pool grants its user.
+        "gaming" => match (arg(1), arg(2)) {
+            ("pool", "settings" | "admin" | "gpus") => {
+                read_write(m, P::SysAudit, P::SysModify, "/nodes")
+            }
+            ("pool", "templates") if is_read(m) && arg(3).is_empty() => Requirement::Authenticated,
+            ("pool", "me" | "sessions") => Requirement::Authenticated,
+            ("endpoint", vm) if !vm.is_empty() => need(P::VmConsole, format!("/vms/{vm}")),
+            _ => need(P::SysModify, "/nodes"),
         },
         "ha" => read_write(m, P::SysAudit, P::SysModify, "/cluster"),
         // Whole-node desired state: plan/export only read, apply changes
@@ -839,6 +853,42 @@ mod tests {
         assert_eq!(
             priv_of(requirement("GET", "/api/console/relay")),
             (P::SysAudit, "/".into())
+        );
+    }
+
+    #[test]
+    fn gaming_pool_routes_are_mapped() {
+        // players: their own sessions and the templates they may use
+        for (m, p) in [
+            ("GET", "/api/gaming/pool/me"),
+            ("POST", "/api/gaming/pool/sessions"),
+            ("GET", "/api/gaming/pool/sessions"),
+            ("DELETE", "/api/gaming/pool/sessions/gs-000001"),
+            ("GET", "/api/gaming/pool/sessions/gs-000001/endpoint"),
+            ("GET", "/api/gaming/pool/templates"),
+        ] {
+            assert_eq!(requirement(m, p), Requirement::Authenticated, "{m} {p}");
+        }
+        // administrators: settings, templates, GPU and admin views
+        for (m, p, want) in [
+            ("GET", "/api/gaming/pool/settings", P::SysAudit),
+            ("PUT", "/api/gaming/pool/settings", P::SysModify),
+            ("GET", "/api/gaming/pool/admin", P::SysAudit),
+            ("GET", "/api/gaming/pool/gpus", P::SysAudit),
+            ("POST", "/api/gaming/pool/templates", P::SysModify),
+            ("DELETE", "/api/gaming/pool/templates/win11", P::SysModify),
+        ] {
+            assert_eq!(priv_of(requirement(m, p)).0, want, "{m} {p}");
+        }
+        // where a VM's console is: the console right on that very VM
+        assert_eq!(
+            priv_of(requirement("GET", "/api/gaming/endpoint/gp-1")),
+            (P::VmConsole, "/vms/gp-1".into())
+        );
+        // anything else under the area is for administrators
+        assert_eq!(
+            priv_of(requirement("POST", "/api/gaming/other")).0,
+            P::SysModify
         );
     }
 

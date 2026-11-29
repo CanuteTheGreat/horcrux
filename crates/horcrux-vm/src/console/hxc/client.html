@@ -33,6 +33,13 @@
 "use strict";
 (() => {
   const VM = __VM_ID__;
+  // Where to come back to when the node that streams this VM goes away (a
+  // cluster name that always reaches a live node; empty = this node), how
+  // long to keep trying and how often (seconds). The VM restarts on another
+  // node and the entry node forwards the page to it.
+  const ENTRY = __ENTRY__;
+  const RETRY_SECS = __RETRY_SECS__;
+  const RETRY_EVERY = __RETRY_EVERY__;
   const API = "/api/console/" + encodeURIComponent(VM) + "/hxc";
   const statusEl = document.getElementById("status");
   const statsEl = document.getElementById("stats");
@@ -51,9 +58,34 @@
     hxc.state = s; statusEl.dataset.state = s; statusEl.textContent = text;
   }
   function fail(text) {
+    if (!hxc.retryGiveUp && scheduleRetry(text)) return;
     hxc.lastError = text; setState("failed", "Not connected");
     document.getElementById("msgtext").textContent = text; msg.classList.add("show");
   }
+  // After a connection that worked broke (node failed, VM restarted on
+  // another node): keep asking the entry address until the console answers
+  // again, then reload the page from there. A first connection that never
+  // worked fails at once.
+  function scheduleRetry(why) {
+    if (!hxc.everConnected || RETRY_SECS <= 0) return false;
+    if (hxc.retryTimer) return true;
+    if (!hxc.retryUntil) hxc.retryUntil = Date.now() + RETRY_SECS * 1000;
+    if (Date.now() > hxc.retryUntil) { hxc.retryGiveUp = true; return false; }
+    setState("reconnecting", "Reconnecting (" + why + ")...");
+    hxc.retryTimer = setTimeout(async () => {
+      hxc.retryTimer = null;
+      const base = ENTRY || location.origin;
+      try {
+        // reachable? (no-cors: only the fact that something answered counts)
+        await fetch(base + "/api/health", { mode: "no-cors", cache: "no-store" });
+        location.replace(base + "/api/console/" + encodeURIComponent(VM) + "/hxc");
+        return;
+      } catch (_) { /* still down */ }
+      if (!scheduleRetry(why)) fail(why);
+    }, RETRY_EVERY * 1000);
+    return true;
+  }
+  hxc.scheduleRetry = scheduleRetry;
 
   async function status() {
     const r = await fetch(API + "/status", { credentials: "same-origin" });
@@ -461,8 +493,13 @@
       if (video.requestVideoFrameCallback) video.requestVideoFrameCallback(onFrame);
     };
     pc.onconnectionstatechange = () => {
+      if (pc.connectionState === "connected") { hxc.everConnected = true; hxc.retryUntil = 0; }
       if (pc.connectionState === "failed" || pc.connectionState === "closed") fail("Connection " + pc.connectionState);
-      if (pc.connectionState === "disconnected") setState("reconnecting", "Connection interrupted...");
+      if (pc.connectionState === "disconnected") {
+        setState("reconnecting", "Connection interrupted...");
+        // a short blip heals itself; a longer one means the node is gone
+        setTimeout(() => { if (pc.connectionState === "disconnected") fail("Connection lost"); }, 4000);
+      }
     };
     await pc.setLocalDescription(await pc.createOffer());
     // relayed candidates need two round trips to the relay

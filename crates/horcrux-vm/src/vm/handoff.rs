@@ -966,6 +966,142 @@ pub fn host_report(host: &Host, quirks: &[Quirk]) -> GamingReport {
     }
 }
 
+/// Video memory of a card in MiB, best effort: amdgpu says it exactly; for
+/// the others the biggest prefetchable memory BAR counts when the BAR is
+/// larger than the 256 MiB window of a card without resizable BAR (then the
+/// real size is unknown and `None` is returned).
+pub fn vram_mb(host: &Host, addr: &str) -> Option<u64> {
+    let d = host.devdir(addr);
+    if let Ok(v) = read(&d.join("mem_info_vram_total")).parse::<u64>() {
+        return Some(v / (1024 * 1024));
+    }
+    let mut best = 0u64;
+    for line in read(&d.join("resource")).lines() {
+        let f: Vec<u64> = line
+            .split_whitespace()
+            .filter_map(|x| u64::from_str_radix(x.trim_start_matches("0x"), 16).ok())
+            .collect();
+        if f.len() == 3 && f[1] > f[0] && f[2] & 0x2000 != 0 && f[2] & 0x200 != 0 {
+            best = best.max(f[1] - f[0] + 1);
+        }
+    }
+    let mb = best / (1024 * 1024);
+    (mb > 256).then_some(mb)
+}
+
+/// Marketing name of `vendor:device` from the PCI id database
+/// (`/usr/share/hwdata/pci.ids` and friends), `None` when not installed or
+/// unknown. The bracketed part wins (`GA102 [GeForce RTX 3090]`).
+pub fn pci_model_name(ids_files: &[PathBuf], vendor: &str, device: &str) -> Option<String> {
+    let v = vendor.trim_start_matches("0x").to_ascii_lowercase();
+    let dv = device.trim_start_matches("0x").to_ascii_lowercase();
+    for f in ids_files {
+        let Ok(text) = std::fs::read_to_string(f) else {
+            continue;
+        };
+        let mut in_vendor = false;
+        for line in text.lines() {
+            if line.starts_with('#') || line.is_empty() {
+                continue;
+            }
+            if !line.starts_with('\t') {
+                in_vendor = line.starts_with(&format!("{v}  "));
+                if !in_vendor && line.starts_with("C ") {
+                    break; // class table: no more vendors
+                }
+                continue;
+            }
+            if in_vendor && !line.starts_with("\t\t") && line[1..].starts_with(&format!("{dv}  ")) {
+                let name = line[1..].splitn(2, "  ").nth(1)?.trim();
+                return Some(match (name.find('['), name.rfind(']')) {
+                    (Some(a), Some(b)) if b > a => name[a + 1..b].to_string(),
+                    _ => name.to_string(),
+                });
+            }
+        }
+    }
+    None
+}
+
+/// The GPUs of this host as the cluster sees them (no per-process scan, so it
+/// is cheap enough for every heartbeat): vendor, model, memory, outputs,
+/// whether the card can be passed through at all and whether it drives the
+/// host's only screen. `used_by` is filled by the caller (it knows which
+/// VMs run).
+pub fn collect_adverts(
+    host: &Host,
+    quirks: &[Quirk],
+    ids_files: &[PathBuf],
+) -> Vec<horcrux_common::gpu_pool::GpuAdvert> {
+    let pci = host.pci();
+    let displays = host.connected_displays();
+    let mut out = Vec::new();
+    for d in pci.list().iter().filter(|d| d.class_name == "gpu") {
+        let functions = host
+            .group_functions(&d.address)
+            .map(|(_, f)| f)
+            .unwrap_or_else(|_| vec![d.address.clone()]);
+        let mine: Vec<&(String, String)> = displays
+            .iter()
+            .filter(|(a, _)| functions.contains(a))
+            .collect();
+        let host_keeps_display = displays.iter().any(|(a, _)| !functions.contains(a));
+        let (has_card, connectors) = connectors_of(host, &d.address);
+        let has_outputs = if d.class.trim_start_matches("0x").starts_with("0302") {
+            Some(false)
+        } else if has_card {
+            Some(!connectors.is_empty())
+        } else {
+            None
+        };
+        let mut reasons = Vec::new();
+        let mut blocked = d.iommu_group.is_none();
+        if blocked {
+            reasons.push("no IOMMU group: turn on VT-d / AMD-Vi and the kernel IOMMU".to_string());
+        }
+        for q in quirks
+            .iter()
+            .filter(|q| quirk_matches(q, &d.vendor_id, &d.device_id))
+        {
+            if q.severity == "block" {
+                blocked = true;
+            }
+            reasons.push(q.title.clone());
+        }
+        let single_gpu = !mine.is_empty() && !host_keeps_display;
+        let verdict = if blocked {
+            "blocked"
+        } else if single_gpu {
+            "single-gpu"
+        } else if !reasons.is_empty() {
+            "ready-with-warnings"
+        } else {
+            "ready"
+        };
+        let model = pci_model_name(ids_files, &d.vendor_id, &d.device_id)
+            .unwrap_or_else(|| format!("{}:{}", d.vendor_id, d.device_id));
+        out.push(horcrux_common::gpu_pool::GpuAdvert {
+            address: d.address.clone(),
+            vendor_id: d.vendor_id.clone(),
+            device_id: d.device_id.clone(),
+            vendor_name: d.vendor_name.clone(),
+            model,
+            vram_mb: vram_mb(host, &d.address),
+            has_outputs,
+            outputs: connectors,
+            driver: d.driver.clone(),
+            iommu_group: d.iommu_group.clone(),
+            functions,
+            verdict: verdict.into(),
+            reasons,
+            single_gpu,
+            blocked,
+            used_by: None,
+        });
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1510,5 +1646,82 @@ title = "Blackwell reset"
             assert!(matches!(x.severity.as_str(), "info" | "warn" | "block"));
             assert!(!x.title.is_empty());
         }
+    }
+
+    #[test]
+    fn adverts_describe_each_gpu_for_the_cluster() {
+        let fx = laptop();
+        let h = fx.host();
+        let ids = fx.t.path().join("pci.ids");
+        fs::write(
+            &ids,
+            "# comment\n8086  Intel Corporation\n\t7d67  Arrow Lake-S [Intel Graphics]\n10de  NVIDIA Corporation\n\t2c58  GB203M / GN22-X9 [GeForce RTX 5080 Max-Q]\n\t\t10de 1234  Subsystem line\n\t22e9  Audio\nC 03  Display controller\n",
+        )
+        .unwrap();
+        // an 8 GiB prefetchable BAR on the dGPU (resizable BAR)
+        fs::write(
+            fx.sys().join("devices/pci/0000:02:00.0/resource"),
+            "0x0000000080000000 0x0000000080ffffff 0x0000000000040200\n0x0000006000000000 0x00000061ffffffff 0x000000000014220c\n",
+        )
+        .unwrap();
+        let a = collect_adverts(&h, &[], &[ids]);
+        assert_eq!(a.len(), 2);
+        let d = a.iter().find(|g| g.address == "0000:02:00.0").unwrap();
+        assert_eq!(d.model, "GeForce RTX 5080 Max-Q");
+        assert_eq!(d.vram_mb, Some(8192));
+        assert_eq!(d.outputs, vec!["HDMI-A-1", "eDP-2"]);
+        assert_eq!(d.has_outputs, Some(true));
+        assert_eq!(d.functions, vec!["0000:02:00.0", "0000:02:00.1"]);
+        assert!(!d.single_gpu && !d.blocked, "{d:?}");
+        assert_eq!(d.verdict, "ready");
+        let i = a.iter().find(|g| g.address == "0000:00:02.0").unwrap();
+        assert_eq!(i.model, "Intel Graphics");
+        // the panel is on the iGPU and no monitor sits on the dGPU: the
+        // iGPU is the host's only screen
+        assert!(i.single_gpu);
+        assert_eq!(i.verdict, "single-gpu");
+        assert_eq!(i.vram_mb, None);
+    }
+
+    #[test]
+    fn a_quirk_block_or_missing_iommu_group_blocks_the_card() {
+        let fx = laptop();
+        let h = fx.host();
+        let q = Quirk {
+            vendor: "10de".into(),
+            device_ranges: vec![["2c00".into(), "2cff".into()]],
+            severity: "block".into(),
+            title: "Known broken".into(),
+            ..Default::default()
+        };
+        let a = collect_adverts(&h, &[q], &[]);
+        let d = a.iter().find(|g| g.address == "0000:02:00.0").unwrap();
+        assert!(d.blocked);
+        assert_eq!(d.verdict, "blocked");
+        assert!(d.reasons.contains(&"Known broken".to_string()));
+        // no ids database: the model falls back to vendor:device
+        assert_eq!(d.model, "10de:2c58");
+        fs::remove_file(fx.sys().join("devices/pci/0000:00:02.0/iommu_group")).unwrap();
+        let a = collect_adverts(&h, &[], &[]);
+        assert!(
+            a.iter()
+                .find(|g| g.address == "0000:00:02.0")
+                .unwrap()
+                .blocked
+        );
+    }
+
+    #[test]
+    fn amdgpu_reports_its_memory_exactly() {
+        let fx = laptop();
+        let h = fx.host();
+        fs::write(
+            fx.sys()
+                .join("devices/pci/0000:02:00.0/mem_info_vram_total"),
+            "17163091968\n",
+        )
+        .unwrap();
+        assert_eq!(vram_mb(&h, "0000:02:00.0"), Some(16368));
+        assert_eq!(vram_mb(&h, "0000:00:02.0"), None);
     }
 }

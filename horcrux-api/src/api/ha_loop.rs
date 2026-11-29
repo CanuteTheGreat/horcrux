@@ -367,7 +367,7 @@ struct RecoverRequest {
     seq: u64,
 }
 
-fn require_peer(user: &Option<Extension<AuthUser>>) -> Result<(), ApiError> {
+pub(crate) fn require_peer(user: &Option<Extension<AuthUser>>) -> Result<(), ApiError> {
     match user {
         Some(Extension(u)) if u.role == CLUSTER_HA_ROLE => Ok(()),
         _ => Err(ApiError::Forbidden(
@@ -609,9 +609,53 @@ async fn recover_here(
             )));
         }
     }
-    // Passthrough devices belong to one host: recovery needs the same
+    // GPUs: pick free cards of the same model here (a stand-in only as far as
+    // the pool's policy allows), write them into the VM's `hostpci` as
+    // managed devices, and keep the warning for the UI.
+    let mut replica = replica;
+    let mut gpu_warnings: Vec<String> = Vec::new();
+    let mut gpu_slots: Vec<usize> = Vec::new();
+    if !res.gpu_wants.is_empty() {
+        let st = super::gaming_pool::load_settings(state).await;
+        let cards = tokio::task::spawn_blocking(crate::cluster::gpu_pool::local_gpus)
+            .await
+            .unwrap_or_default();
+        let node = horcrux_common::gpu_pool::NodeGpus {
+            node: local.clone(),
+            online: true,
+            gpus: cards,
+        };
+        let pol = crate::cluster::gpu_pool::PlacePolicy {
+            compat: st.compat,
+            min_vram_mb: st.min_vram_mb,
+            offer_single_gpu: st.offer_single_gpu_nodes,
+        };
+        let picks = crate::cluster::gpu_pool::pick_on_node(&node, &res.gpu_wants, &pol)
+            .map_err(|why| {
+                ApiError::Conflict(format!(
+                    "VM {vm_id} needs a GPU that {local} cannot give it ({why}); a VM with a passed-through GPU restarts only on a node with a free compatible GPU"
+                ))
+            })?;
+        gpu_warnings = crate::cluster::gpu_pool::warnings_for(&picks, &res.gpu_wants);
+        let cards: Vec<(usize, String, bool)> = picks
+            .iter()
+            .map(|p| {
+                (
+                    res.gpu_wants[p.want].slot,
+                    p.gpu.address.clone(),
+                    res.gpu_wants[p.want].allow_single_gpu,
+                )
+            })
+            .collect();
+        gpu_slots = cards.iter().map(|c| c.0).collect();
+        super::gaming_pool::assign_cards(&mut replica, &cards);
+    }
+    // Other passthrough devices belong to one host: recovery needs the same
     // device (bound to vfio-pci) here, else say so instead of a half-start.
-    for d in &replica.hardware.hostpci {
+    for (slot, d) in replica.hardware.hostpci.iter().enumerate() {
+        if gpu_slots.contains(&slot) {
+            continue;
+        }
         crate::vm::mdev::check_device(std::path::Path::new("/sys"), d).map_err(|e| {
             ApiError::Conflict(format!(
                 "VM {vm_id} uses passthrough device {} that {local} cannot give it ({e}); HA \
@@ -624,6 +668,19 @@ async fn recover_here(
         let mut cfg = replica.clone();
         cfg.status = horcrux_common::VmStatus::Stopped;
         state.vm_manager.import_vm(cfg).await?;
+    } else if !gpu_slots.is_empty() && !QemuManager::process_running(vm_id) {
+        // this node knew the VM from an earlier run: point it at the cards
+        // chosen now
+        state
+            .vm_manager
+            .update_config(
+                vm_id,
+                crate::vm::hardware::VmConfigUpdate {
+                    hardware: Some(replica.hardware.clone()),
+                    ..Default::default()
+                },
+            )
+            .await?;
     }
     let _recovering = RecoveryGuard::new(vm_id);
     if !QemuManager::process_running(vm_id) {
@@ -633,14 +690,69 @@ async fn recover_here(
         .ha_manager
         .set_placement(vm_id, &local, seq, true)
         .await;
+    if !res.gpu_wants.is_empty() {
+        state
+            .ha_manager
+            .set_placement_warnings(vm_id, gpu_warnings.clone())
+            .await;
+    }
     tracing::warn!("HA: recovered VM {vm_id} on {local} (was on {from})");
+    for w in &gpu_warnings {
+        tracing::warn!("HA: VM {vm_id} on {local}: {w}");
+    }
     notify(
         state,
         "ha_failover",
-        serde_json::json!({"vm_id": vm_id, "from": from, "to": local}),
+        serde_json::json!({"vm_id": vm_id, "from": from, "to": local, "gpu_warnings": gpu_warnings}),
     )
     .await;
     Ok(())
+}
+
+/// Keep each HA resource running here up to date with the GPUs its VM holds
+/// (read from the VM's real, running configuration), so a restart elsewhere
+/// knows what to look for.
+async fn refresh_gpu_wants(
+    state: &Arc<AppState>,
+    local: &str,
+    cards: &[horcrux_common::gpu_pool::GpuAdvert],
+) {
+    for r in state.ha_manager.resources_on(local).await {
+        if !QemuManager::process_running(&r.vm_id) {
+            continue;
+        }
+        let Ok(vm) = state.vm_manager.get_vm(&r.vm_id).await else {
+            continue;
+        };
+        let wants = super::gaming_pool::wants_of(&vm, cards);
+        if !wants.is_empty() {
+            state.ha_manager.set_gpu_wants(&r.vm_id, wants).await;
+        }
+    }
+}
+
+/// The free cards of a node, as the legacy exact-model matcher wants them.
+fn gpu_available(
+    n: &crate::cluster::node::Node,
+    local: &str,
+    st: &horcrux_common::gpu_pool::GpuPoolSettings,
+    local_gpus: &[horcrux_common::gpu_pool::GpuAdvert],
+) -> Vec<crate::cluster::node::PassthroughDeviceRequirement> {
+    let cards: &[horcrux_common::gpu_pool::GpuAdvert] = if n.is_local || n.name == local {
+        local_gpus
+    } else {
+        &n.gpus
+    };
+    cards
+        .iter()
+        .filter(|g| g.is_free(st.offer_single_gpu_nodes))
+        .filter(|g| g.vram_mb.map(|v| v >= st.min_vram_mb).unwrap_or(true))
+        .map(|g| crate::cluster::node::PassthroughDeviceRequirement {
+            vendor_id: g.vendor_id.clone(),
+            device_id: g.device_id.clone(),
+            device_name: g.model.clone(),
+        })
+        .collect()
 }
 
 async fn notify(state: &Arc<AppState>, event: &str, data: serde_json::Value) {
@@ -1017,6 +1129,50 @@ pub fn spawn(state: Arc<AppState>) {
     });
 }
 
+/// One call to a peer with the HA service token (the gaming pool uses it for
+/// its leader/follower traffic).
+pub(crate) async fn peer_json<T: Serialize, R: serde::de::DeserializeOwned>(
+    state: &AppState,
+    local: &str,
+    node: &crate::cluster::node::Node,
+    path: &str,
+    body: &T,
+    timeout: Duration,
+) -> Result<R, String> {
+    static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+    let client = match CLIENT.get() {
+        Some(c) => c.clone(),
+        None => {
+            let c = reqwest::Client::builder()
+                .connect_timeout(Duration::from_secs(3))
+                .timeout(Duration::from_secs(60))
+                .danger_accept_invalid_certs(true)
+                .build()
+                .map_err(|e| e.to_string())?;
+            let _ = CLIENT.set(c.clone());
+            c
+        }
+    };
+    let ls = LoopState {
+        client,
+        port: state.config.server.port,
+        offline_since: HashMap::new(),
+        last_fence: HashMap::new(),
+        hung_reported: Default::default(),
+        mgr_silent_since: HashMap::new(),
+        synced_with_peer: false,
+    };
+    peer_post_for(
+        &ls,
+        local,
+        &node.api_url(ls.port),
+        path,
+        body,
+        Some(timeout),
+    )
+    .await
+}
+
 async fn peer_post<T: Serialize, R: serde::de::DeserializeOwned>(
     ls: &LoopState,
     local: &str,
@@ -1090,6 +1246,15 @@ async fn tick(state: &Arc<AppState>, ls: &mut LoopState) {
     };
     let targets = crate::cluster::drain::recovery_targets(&online, &maintenance);
 
+    // GPU-aware placement: the pool's compatibility policy, what the VMs
+    // running here need, and which cards each node still has free.
+    let pool_st = super::gaming_pool::load_settings(state).await;
+    state.ha_manager.set_gpu_compat(pool_st.compat).await;
+    let local_gpus = tokio::task::spawn_blocking(crate::cluster::gpu_pool::local_gpus)
+        .await
+        .unwrap_or_default();
+    refresh_gpu_wants(state, &local, &local_gpus).await;
+
     // Feed live node figures to placement.
     let all = state.ha_manager.list_resources().await;
     // Required node labels come from each guest's placement rules.
@@ -1120,7 +1285,7 @@ async fn tick(state: &Arc<AppState>, ls: &mut LoopState) {
                     total_memory_gb: (n.memory_total / (1024 * 1024 * 1024)) as usize,
                     total_disk_gb: 1_000_000,
                     architecture: n.architecture.clone(),
-                    available_passthrough_devices: Vec::new(),
+                    available_passthrough_devices: gpu_available(n, &local, &pool_st, &local_gpus),
                     placement_weight: n.priority,
                     cpu_vendor: n.cpu_vendor.clone(),
                     cpu_level: n.cpu_level,

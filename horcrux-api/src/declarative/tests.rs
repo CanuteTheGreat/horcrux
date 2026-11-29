@@ -337,6 +337,39 @@ fn remote_play_settings_are_planned_validated_and_exported() {
     assert!(plan(&back, &live, false).in_sync());
 }
 
+#[test]
+fn gaming_pool_settings_are_planned_validated_and_exported() {
+    use horcrux_common::gpu_pool::{GpuCompat, GpuPoolSettings};
+    let live = Live::default();
+    let mut s = Spec {
+        gaming_pool: Some(GpuPoolSettings::default()),
+        ..Default::default()
+    };
+    assert!(plan(&s, &live, false).in_sync());
+    s.gaming_pool = Some(GpuPoolSettings {
+        compat: GpuCompat::Exact,
+        idle_timeout_secs: 900,
+        ..Default::default()
+    });
+    let p = plan(&s, &live, false);
+    assert_eq!(p.changes.len(), 1);
+    assert_eq!(p.changes[0].kind, "gaming_pool");
+    let d = p.changes[0].details.join("\n");
+    assert!(
+        d.contains("compat:") && d.contains("idle_timeout_secs: 1800 -> 900"),
+        "{d}"
+    );
+    s.gaming_pool = Some(GpuPoolSettings {
+        tick_secs: 0,
+        ..Default::default()
+    });
+    assert!(plan(&s, &live, false).errors[0].contains("tick_secs"));
+    let y = serde_yaml::to_string(&export(&live)).unwrap();
+    assert!(y.contains("gaming_pool:"), "{y}");
+    let back: Spec = serde_yaml::from_str(&y).unwrap();
+    assert!(plan(&back, &live, false).in_sync());
+}
+
 fn gp_actions(p: &Plan) -> Vec<String> {
     actions(p)
         .into_iter()

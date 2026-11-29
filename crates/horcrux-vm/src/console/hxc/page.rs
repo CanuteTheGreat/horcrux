@@ -6,13 +6,26 @@
 
 const CLIENT: &str = include_str!("client.html");
 
-/// The client page for one VM.
+/// The client page for one VM (no cluster entry address, default retry).
 pub fn html(vm_id: &str) -> String {
-    // JSON string literal: safe inside the <script> (no "</" sequences).
-    let id = serde_json::to_string(vm_id)
-        .unwrap_or_else(|_| "\"\"".into())
-        .replace("</", "<\\/");
-    CLIENT.replace("__VM_ID__", &id)
+    html_with(vm_id, "", 0, 3)
+}
+
+/// The client page with the cluster entry address the page returns to when
+/// the VM's node goes away (empty = the node that served the page), how long
+/// to keep trying (seconds, 0 = never) and how often.
+pub fn html_with(vm_id: &str, entry: &str, retry_secs: u64, retry_every_secs: u64) -> String {
+    // JSON string literals: safe inside the <script> (no "</" sequences).
+    let lit = |s: &str| {
+        serde_json::to_string(s)
+            .unwrap_or_else(|_| "\"\"".into())
+            .replace("</", "<\\/")
+    };
+    CLIENT
+        .replace("__VM_ID__", &lit(vm_id))
+        .replace("__ENTRY__", &lit(entry))
+        .replace("__RETRY_SECS__", &retry_secs.to_string())
+        .replace("__RETRY_EVERY__", &retry_every_secs.max(1).to_string())
 }
 
 #[cfg(test)]
@@ -26,6 +39,20 @@ mod tests {
         let evil = html("</script><script>alert(1)</script>");
         assert!(!evil.contains("</script><script>alert(1)"));
         assert!(evil.contains("<\\/script>"));
+    }
+
+    #[test]
+    fn reconnect_settings_are_injected_and_escaped() {
+        let h = html_with("vm-1", "https://games.example:8006", 180, 3);
+        assert!(h.contains("const ENTRY = \"https://games.example:8006\";"));
+        assert!(h.contains("const RETRY_SECS = 180;"));
+        assert!(h.contains("const RETRY_EVERY = 3;"));
+        assert!(!h.contains("__ENTRY__") && !h.contains("__RETRY"));
+        // the default page never retries by itself
+        assert!(html("vm-1").contains("const RETRY_SECS = 0;"));
+        let evil = html_with("x", "</script><script>alert(1)", 1, 0);
+        assert!(!evil.contains("</script><script>alert(1)"));
+        assert!(evil.contains("const RETRY_EVERY = 1;"));
     }
 
     #[test]

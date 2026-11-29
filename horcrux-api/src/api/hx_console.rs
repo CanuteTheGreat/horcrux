@@ -69,6 +69,12 @@ async fn get_settings() -> Json<ConsoleSettings> {
     Json(hxc_settings::get())
 }
 
+/// Input events of a VM's console viewers (0 without the Horcrux console).
+#[cfg(feature = "qemu")]
+pub async fn console_input_events(vm_id: &str) -> u64 {
+    qemu::console_input_events(vm_id).await
+}
+
 async fn put_settings(
     State(state): State<Arc<AppState>>,
     user: Option<Extension<crate::middleware::auth::AuthUser>>,
@@ -225,10 +231,32 @@ mod qemu {
     pub async fn page(
         State(state): State<Arc<AppState>>,
         Path(vm_id): Path<String>,
-    ) -> Result<axum::response::Html<String>, ApiError> {
+    ) -> Result<axum::response::Response, ApiError> {
+        use axum::response::IntoResponse;
         // 404 for unknown VMs, like the other console pages
         state.vm_manager.get_vm(&vm_id).await?;
-        Ok(axum::response::Html(hxc::page::html(&vm_id)))
+        // A VM the cluster runs on another node (or is restarting after a
+        // failover): send the viewer there, so one address always works.
+        #[cfg(feature = "cluster")]
+        if let Some(r) = crate::api::gaming_pool::console_redirect(&state, &vm_id).await {
+            return Ok(r);
+        }
+        #[cfg(feature = "cluster")]
+        let (entry, secs, every) = crate::api::gaming_pool::client_settings(&state).await;
+        #[cfg(not(feature = "cluster"))]
+        let (entry, secs, every) = (String::new(), 0u64, 3u64);
+        Ok(axum::response::Html(hxc::page::html_with(&vm_id, &entry, secs, every)).into_response())
+    }
+
+    /// Keyboard, pointer and pad events the VM's viewers sent (the gaming
+    /// pool's idle check: a changing number means somebody plays).
+    pub async fn console_input_events(vm_id: &str) -> u64 {
+        broker()
+            .sessions(Some(vm_id))
+            .await
+            .iter()
+            .map(|s| s.stats.keys_in + s.stats.pointer_in + s.stats.gamepad_rx)
+            .sum()
     }
 
     pub async fn status(

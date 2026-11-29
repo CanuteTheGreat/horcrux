@@ -22,6 +22,10 @@ pub async fn gather(state: &Arc<AppState>) -> Live {
         vms: state.vm_manager.list_vms().await,
         console: crate::console::hxc_settings::get(),
         remote_play: crate::api::remote_play::load_settings(state).await,
+        #[cfg(all(feature = "cluster", feature = "qemu"))]
+        gaming_pool: crate::api::gaming_pool::load_settings(state).await,
+        #[cfg(not(all(feature = "cluster", feature = "qemu")))]
+        gaming_pool: Default::default(),
         security: crate::api::security::load_settings(state).await,
         power_node: crate::api::guest_state::policy::load_node(state).await,
         power_vms: power_vms(state).await,
@@ -183,6 +187,22 @@ async fn run_change(
             Ok(Some(
                 "applied at once (listeners, relay and port forwards)".into(),
             ))
+        }
+
+        ("gaming_pool", Action::Update) => {
+            let w = spec.gaming_pool.clone().ok_or("not in spec")?;
+            #[cfg(all(feature = "cluster", feature = "qemu"))]
+            {
+                crate::api::gaming_pool::set_settings(state, w).await?;
+                Ok(Some(
+                    "applied at once (the pool leader replicates it to the other nodes)".into(),
+                ))
+            }
+            #[cfg(not(all(feature = "cluster", feature = "qemu")))]
+            {
+                let _ = w;
+                Err("the gaming pool needs USE=qemu and USE=cluster".to_string())
+            }
         }
 
         ("security", Action::Update) => {

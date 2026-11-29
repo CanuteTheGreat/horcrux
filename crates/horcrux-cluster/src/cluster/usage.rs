@@ -93,6 +93,10 @@ pub struct NodeUsage {
     /// Whole NVMe namespaces on the reporting host.
     #[serde(default, skip_serializing_if = "is_zero_u32")]
     pub nvme_disks: u32,
+    /// GPUs of the reporting node (see `cluster::gpu_pool`); absent from
+    /// older nodes and from nodes without a GPU.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub gpus: Vec<horcrux_common::gpu_pool::GpuAdvert>,
 }
 
 fn is_zero_u64(v: &u64) -> bool {
@@ -163,6 +167,10 @@ pub fn apply_poll(node: &mut Node, outcome: PollOutcome, now: i64) {
             if usage.nvme_disks > 0 {
                 node.nvme_disks = usage.nvme_disks;
             }
+            // GPUs change (a VM takes one, a card is rebound): the newest
+            // report replaces the list, an empty one included -- unlike the
+            // hardware counters above, "free" is live state.
+            node.gpus = usage.gpus.clone();
             if node.architecture == Architecture::Unknown
                 && usage.architecture != Architecture::Unknown
             {
@@ -379,6 +387,7 @@ impl LocalUsageSampler {
             cpu_level: super::node::detect_cpu_level(),
             uplink_mbps: super::node::detect_uplink_mbps(),
             nvme_disks: super::node::detect_nvme_disks(),
+            gpus: super::gpu_pool::local_gpus(),
         })
     }
 }
@@ -458,6 +467,7 @@ mod tests {
             cpu_level: 0,
             uplink_mbps: 0,
             nvme_disks: 0,
+            gpus: Vec::new(),
         }
     }
 

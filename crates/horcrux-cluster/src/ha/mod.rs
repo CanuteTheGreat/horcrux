@@ -8,7 +8,7 @@ pub mod fencing;
 
 use crate::cluster::balancer::{ClusterBalancer, NodeResources, VmResources};
 use crate::cluster::node::{
-    passthrough_devices_satisfied, Architecture, PassthroughDeviceRequirement,
+    passthrough_devices_satisfied, relax_available, Architecture, PassthroughDeviceRequirement,
 };
 use crate::db::config_store::{self, kinds, ConfigStore};
 use crate::db::Database;
@@ -60,6 +60,17 @@ pub struct HaResource {
     /// its peers and gives up its stale copy of the VM (see `ha_loop`).
     #[serde(default)]
     pub placement_seq: u64,
+    /// The GPUs the VM was set up with (vendor, model, memory, the slot in
+    /// its `hostpci` list, whether it allows display loss), read from the
+    /// VM while it runs. A restart on another node picks cards of these
+    /// models, or stand-ins as far as `gaming_pool.compat` allows.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub gpu_wants: Vec<horcrux_common::gpu_pool::GpuWant>,
+    /// Why the current placement is not ideal (a different GPU model stands
+    /// in for the one the VM was set up with, ...). Empty = nothing to say.
+    /// Shown in the UI next to the VM; set by the node that restarted it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub placement_warnings: Vec<String>,
 }
 
 /// HA group configuration
@@ -126,6 +137,9 @@ pub struct HaManager {
     /// loop. Recovery only targets nodes carrying every label. In-memory:
     /// the source of truth is the guest's placement rules.
     required_labels: Arc<RwLock<HashMap<String, Vec<String>>>>,
+    /// How different a GPU may be when a VM that needs one is restarted on
+    /// another node (`gaming_pool.compat`, refreshed by the HA loop).
+    gpu_compat: Arc<RwLock<horcrux_common::gpu_pool::GpuCompat>>,
     /// Durable copy of resources, groups and the enabled flag; `None` =
     /// in-memory only.
     store: Option<ConfigStore>,
@@ -154,6 +168,7 @@ impl HaManager {
             enabled: Arc::new(RwLock::new(false)),
             node_resources: Arc::new(RwLock::new(HashMap::new())),
             required_labels: Arc::new(RwLock::new(HashMap::new())),
+            gpu_compat: Arc::new(RwLock::new(Default::default())),
             store: None,
         }
     }
@@ -232,6 +247,60 @@ impl HaManager {
 
     /// Set (or, with an empty list, clear) the node labels a guest requires
     /// for HA recovery/relocation placement.
+    pub async fn set_gpu_compat(&self, compat: horcrux_common::gpu_pool::GpuCompat) {
+        *self.gpu_compat.write().await = compat;
+    }
+
+    /// Replace the GPUs a resource needs, as read from its VM on the node
+    /// that runs it (the balancer matches them by vendor:device). Returns
+    /// whether anything changed.
+    pub async fn set_gpu_wants(
+        &self,
+        vm_id: &str,
+        wants: Vec<horcrux_common::gpu_pool::GpuWant>,
+    ) -> bool {
+        let devices: Vec<PassthroughDeviceRequirement> = wants
+            .iter()
+            .map(|w| PassthroughDeviceRequirement {
+                vendor_id: w.vendor_id.clone(),
+                device_id: w.device_id.clone(),
+                device_name: w.model.clone(),
+            })
+            .collect();
+        let changed = {
+            let mut res = self.resources.write().await;
+            match res.get_mut(vm_id) {
+                Some(r) if r.gpu_wants != wants || r.required_passthrough_devices != devices => {
+                    r.gpu_wants = wants;
+                    r.required_passthrough_devices = devices;
+                    true
+                }
+                _ => false,
+            }
+        };
+        if changed {
+            self.sync_resource(vm_id).await;
+        }
+        changed
+    }
+
+    /// Record (or clear) why the resource's placement is not ideal.
+    pub async fn set_placement_warnings(&self, vm_id: &str, warnings: Vec<String>) {
+        let changed = {
+            let mut res = self.resources.write().await;
+            match res.get_mut(vm_id) {
+                Some(r) if r.placement_warnings != warnings => {
+                    r.placement_warnings = warnings;
+                    true
+                }
+                _ => false,
+            }
+        };
+        if changed {
+            self.sync_resource(vm_id).await;
+        }
+    }
+
     pub async fn set_required_labels(&self, vm_id: &str, labels: Vec<String>) {
         let mut m = self.required_labels.write().await;
         if labels.is_empty() {
@@ -376,6 +445,8 @@ impl HaManager {
             architecture: config.architecture,
             required_passthrough_devices: config.required_passthrough_devices,
             placement_seq: 0,
+            placement_warnings: Vec::new(),
+            gpu_wants: Vec::new(),
         };
 
         tracing::info!(
@@ -700,6 +771,30 @@ impl HaManager {
             let balancer = ClusterBalancer::new(Default::default());
             if let Some(target) = balancer.find_best_node(&known_candidates, &vm) {
                 return Ok(Some(target));
+            }
+
+            // No node has the exact GPU model free: accept a stand-in as far
+            // as the pool's compatibility policy allows. The node that gets
+            // the VM picks the actual card and records the warning.
+            let compat = *self.gpu_compat.read().await;
+            if !resource.required_passthrough_devices.is_empty()
+                && compat != horcrux_common::gpu_pool::GpuCompat::Exact
+            {
+                let relaxed: Vec<NodeResources> = known_candidates
+                    .iter()
+                    .cloned()
+                    .map(|mut n| {
+                        n.available_passthrough_devices = relax_available(
+                            &n.available_passthrough_devices,
+                            &resource.required_passthrough_devices,
+                            compat,
+                        );
+                        n
+                    })
+                    .collect();
+                if let Some(target) = balancer.find_best_node(&relaxed, &vm) {
+                    return Ok(Some(target));
+                }
             }
 
             // No known-resource node was architecture-compatible, had every
@@ -1935,6 +2030,184 @@ mod tests {
             vec!["vm1".to_string()]
         );
         assert!(m.list_resources().await.is_empty());
+    }
+
+    fn gpu_a2() -> PassthroughDeviceRequirement {
+        // another NVIDIA model than gpu_a
+        PassthroughDeviceRequirement {
+            vendor_id: "10de".to_string(),
+            device_id: "2786".to_string(),
+            device_name: "NVIDIA RTX 4070".to_string(),
+        }
+    }
+
+    async fn gpu_cluster(
+        compat: horcrux_common::gpu_pool::GpuCompat,
+        nodes: Vec<(&str, Vec<PassthroughDeviceRequirement>)>,
+        need: PassthroughDeviceRequirement,
+    ) -> HaManager {
+        let manager = HaManager::new();
+        manager.enable().await;
+        manager.set_gpu_compat(compat).await;
+        let mut names: Vec<String> = nodes.iter().map(|(n, _)| n.to_string()).collect();
+        names.push("dead".into());
+        manager
+            .add_group(HaGroup {
+                name: "g".into(),
+                nodes: names,
+                restricted: false,
+                no_failback: false,
+            })
+            .await
+            .unwrap();
+        manager
+            .update_node_resources(make_node_resources_with_devices(
+                "dead",
+                Architecture::X86_64,
+                Vec::new(),
+            ))
+            .await;
+        for (n, devs) in nodes {
+            manager
+                .update_node_resources(make_node_resources_with_devices(
+                    n,
+                    Architecture::X86_64,
+                    devs,
+                ))
+                .await;
+        }
+        manager
+            .add_resource(HaConfig {
+                vm_id: "500".into(),
+                group: "g".into(),
+                max_restart: 0,
+                max_relocate: 3,
+                state: HaState::Started,
+                architecture: Architecture::X86_64,
+                required_passthrough_devices: vec![need],
+            })
+            .await
+            .unwrap();
+        manager
+            .update_resource_state("500", HaState::Started, Some("dead".into()))
+            .await
+            .unwrap();
+        manager
+    }
+
+    async fn migrated_to(m: &HaManager) -> Option<String> {
+        let moved = m.handle_node_failure("dead").await.unwrap();
+        if moved.is_empty() {
+            return None;
+        }
+        m.get_events(Some("500"), None)
+            .await
+            .into_iter()
+            .find(|e| matches!(e.event_type, HaEventType::Migrated))
+            .map(|e| e.node)
+    }
+
+    #[tokio::test]
+    async fn gpu_vm_takes_a_stand_in_model_of_the_same_vendor_when_policy_allows() {
+        use horcrux_common::gpu_pool::GpuCompat;
+        let m = gpu_cluster(
+            GpuCompat::SameVendor,
+            vec![("n2", vec![gpu_a2()])],
+            gpu_a("NVIDIA RTX A6000"),
+        )
+        .await;
+        assert_eq!(migrated_to(&m).await.as_deref(), Some("n2"));
+    }
+
+    #[tokio::test]
+    async fn exact_policy_refuses_a_stand_in_and_the_vm_goes_to_error() {
+        use horcrux_common::gpu_pool::GpuCompat;
+        let m = gpu_cluster(
+            GpuCompat::Exact,
+            vec![("n2", vec![gpu_a2()])],
+            gpu_a("NVIDIA RTX A6000"),
+        )
+        .await;
+        assert_eq!(migrated_to(&m).await, None);
+        assert_eq!(m.get_resource("500").await.unwrap().state, HaState::Error);
+    }
+
+    #[tokio::test]
+    async fn the_exact_model_beats_a_stand_in_even_on_a_busier_node() {
+        use horcrux_common::gpu_pool::GpuCompat;
+        let m = gpu_cluster(
+            GpuCompat::Any,
+            vec![
+                ("n1", vec![gpu_a2()]),
+                ("n3", vec![gpu_a("NVIDIA RTX A6000")]),
+            ],
+            gpu_a("NVIDIA RTX A6000"),
+        )
+        .await;
+        assert_eq!(migrated_to(&m).await.as_deref(), Some("n3"));
+    }
+
+    #[tokio::test]
+    async fn another_vendor_only_under_the_any_policy() {
+        use horcrux_common::gpu_pool::GpuCompat;
+        let m = gpu_cluster(
+            GpuCompat::SameVendor,
+            vec![("n2", vec![gpu_b("AMD RX 6800")])],
+            gpu_a("NVIDIA RTX A6000"),
+        )
+        .await;
+        assert_eq!(migrated_to(&m).await, None);
+        let m = gpu_cluster(
+            GpuCompat::Any,
+            vec![("n2", vec![gpu_b("AMD RX 6800")])],
+            gpu_a("NVIDIA RTX A6000"),
+        )
+        .await;
+        assert_eq!(migrated_to(&m).await.as_deref(), Some("n2"));
+    }
+
+    #[tokio::test]
+    async fn required_devices_and_warnings_are_settable_and_persist_in_the_resource() {
+        let m = HaManager::new();
+        m.enable().await;
+        m.add_group(HaGroup {
+            name: "g".into(),
+            nodes: vec!["a".into()],
+            restricted: false,
+            no_failback: false,
+        })
+        .await
+        .unwrap();
+        m.add_resource(HaConfig {
+            vm_id: "9".into(),
+            group: "g".into(),
+            max_restart: 1,
+            max_relocate: 1,
+            state: HaState::Started,
+            architecture: Architecture::X86_64,
+            required_passthrough_devices: Vec::new(),
+        })
+        .await
+        .unwrap();
+        let want = horcrux_common::gpu_pool::GpuWant {
+            vendor_id: "10de".into(),
+            device_id: "2204".into(),
+            model: "x".into(),
+            ..Default::default()
+        };
+        assert!(m.set_gpu_wants("9", vec![want.clone()]).await);
+        assert!(!m.set_gpu_wants("9", vec![want]).await);
+        m.set_placement_warnings("9", vec!["stand-in".into()]).await;
+        let r = m.get_resource("9").await.unwrap();
+        assert_eq!(r.required_passthrough_devices.len(), 1);
+        assert_eq!(r.gpu_wants.len(), 1);
+        assert_eq!(r.placement_warnings, vec!["stand-in".to_string()]);
+        // an old stored resource without the field still loads
+        let j = serde_json::to_value(&r).unwrap();
+        let mut o = j.as_object().unwrap().clone();
+        o.remove("placement_warnings");
+        let back: HaResource = serde_json::from_value(serde_json::Value::Object(o)).unwrap();
+        assert!(back.placement_warnings.is_empty());
     }
 }
 

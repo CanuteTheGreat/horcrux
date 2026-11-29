@@ -140,6 +140,50 @@ pub fn passthrough_devices_satisfied(
     true
 }
 
+/// What `available` looks like to [`passthrough_devices_satisfied`] when
+/// another model may stand in for a required one: every available unit that
+/// is not an exact match of a still-unmatched requirement but that `compat`
+/// accepts (by vendor) is relabelled as that requirement. A node that only
+/// has such stand-ins thus passes the legacy exact check, and a node with the
+/// exact model is still preferred by the caller (it tries the exact check
+/// first). Units are used at most once.
+pub fn relax_available(
+    available: &[PassthroughDeviceRequirement],
+    required: &[PassthroughDeviceRequirement],
+    compat: horcrux_common::gpu_pool::GpuCompat,
+) -> Vec<PassthroughDeviceRequirement> {
+    let mut remaining: Vec<PassthroughDeviceRequirement> = available.to_vec();
+    let mut out: Vec<PassthroughDeviceRequirement> = Vec::new();
+    let mut unmatched: Vec<&PassthroughDeviceRequirement> = Vec::new();
+    for req in required {
+        if let Some(i) = remaining.iter().position(|d| d.same_model(req)) {
+            out.push(remaining.remove(i));
+        } else {
+            unmatched.push(req);
+        }
+    }
+    for req in unmatched {
+        // same vendor first, then any vendor (only if the policy allows it)
+        let pick = remaining
+            .iter()
+            .position(|d| {
+                compat.allows(&req.vendor_id, &d.vendor_id)
+                    && d.vendor_id.eq_ignore_ascii_case(&req.vendor_id)
+            })
+            .or_else(|| {
+                remaining
+                    .iter()
+                    .position(|d| compat.allows(&req.vendor_id, &d.vendor_id))
+            });
+        if let Some(i) = pick {
+            remaining.remove(i);
+            out.push(req.clone());
+        }
+    }
+    out.extend(remaining);
+    out
+}
+
 /// Cluster node
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Node {
@@ -209,6 +253,11 @@ pub struct Node {
     /// 0 = none or unknown.
     #[serde(default)]
     pub nvme_disks: u32,
+    /// GPUs the node advertises to the cluster (vendor, model, VRAM,
+    /// outputs, free or held), reported by the node itself. Empty = none or
+    /// unknown (docs/design/gaming-vm.md section 11).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub gpus: Vec<horcrux_common::gpu_pool::GpuAdvert>,
     /// Operator-set role/labels/per-guest limits (see `cluster::roles`).
     /// `None` = unrestricted compute node (older records).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -245,6 +294,7 @@ impl Node {
             cpu_level: 0,
             uplink_mbps: 0,
             nvme_disks: 0,
+            gpus: Vec::new(),
             caps: None,
         }
     }
@@ -270,6 +320,7 @@ impl Node {
             cpu_level: detect_cpu_level(),
             uplink_mbps: detect_uplink_mbps(),
             nvme_disks: detect_nvme_disks(),
+            gpus: Vec::new(),
             caps: None,
         }
     }
@@ -406,6 +457,7 @@ impl AddNodeRequest {
             cpu_level: 0,
             uplink_mbps: 0,
             nvme_disks: 0,
+            gpus: Vec::new(),
             caps: None,
         }
     }
@@ -590,5 +642,43 @@ mod tests {
         assert_eq!(node.api_url(8006), "https://10.0.0.1:8006");
         node.ip = "fd00::1".into();
         assert_eq!(node.api_url(9000), "https://[fd00::1]:9000");
+    }
+
+    #[test]
+    fn relaxed_availability_lets_a_stand_in_pass_by_policy() {
+        use horcrux_common::gpu_pool::GpuCompat;
+        let d = |v: &str, id: &str| PassthroughDeviceRequirement {
+            vendor_id: v.into(),
+            device_id: id.into(),
+            device_name: String::new(),
+        };
+        let want = [d("10de", "2204")];
+        let have = [d("10de", "2786")];
+        assert!(!passthrough_devices_satisfied(&have, &want));
+        let r = relax_available(&have, &want, GpuCompat::SameVendor);
+        assert!(passthrough_devices_satisfied(&r, &want));
+        // exact policy changes nothing
+        let r = relax_available(&have, &want, GpuCompat::Exact);
+        assert!(!passthrough_devices_satisfied(&r, &want));
+        // another vendor only under `any`
+        let amd = [d("1002", "73bf")];
+        assert!(!passthrough_devices_satisfied(
+            &relax_available(&amd, &want, GpuCompat::SameVendor),
+            &want
+        ));
+        assert!(passthrough_devices_satisfied(
+            &relax_available(&amd, &want, GpuCompat::Any),
+            &want
+        ));
+        // one stand-in serves one requirement only
+        let two = [d("10de", "2204"), d("10de", "2204")];
+        assert!(!passthrough_devices_satisfied(
+            &relax_available(&have, &two, GpuCompat::SameVendor),
+            &two
+        ));
+        // an exact unit is not wasted on a stand-in
+        let mixed = [d("10de", "2786"), d("10de", "2204")];
+        let r = relax_available(&mixed, &two, GpuCompat::SameVendor);
+        assert!(passthrough_devices_satisfied(&r, &two));
     }
 }

@@ -171,6 +171,9 @@ pub struct PassthroughConfig {
     /// Per-game anti-cheat/VM compatibility tables (TOML, later files add to
     /// and override earlier ones by title; missing files are skipped).
     pub gaming_compat_files: Vec<PathBuf>,
+    /// PCI id databases (`pci.ids`) the GPU model names are read from; the
+    /// first one that exists and knows the card wins.
+    pub pci_ids_files: Vec<PathBuf>,
 }
 
 impl Default for PassthroughConfig {
@@ -210,6 +213,11 @@ impl Default for PassthroughConfig {
             gaming_compat_files: vec![
                 PathBuf::from("/usr/share/horcrux/gaming-compat.toml"),
                 PathBuf::from("/etc/horcrux/gaming-compat.toml"),
+            ],
+            pci_ids_files: vec![
+                PathBuf::from("/usr/share/hwdata/pci.ids"),
+                PathBuf::from("/usr/share/misc/pci.ids"),
+                PathBuf::from("/usr/share/pci.ids"),
             ],
         }
     }
