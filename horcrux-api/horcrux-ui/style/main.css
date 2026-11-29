@@ -1438,3 +1438,16 @@ fieldset.event-rule { border: 1px solid var(--border); border-radius: 6px; margi
 .security-tabs { flex-wrap: wrap; }
 .security-page .help-text a, .security-page p a:not(.btn) { color: var(--primary); }
 a.sev-badge { text-decoration: none; }
+
+/* System Diagnostics: summary cards with label/value rows (were unstyled, run-together text) */
+.diagnostic-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(17rem, 1fr)); gap: 1rem; margin-bottom: 1.5rem; }
+.diagnostic-card { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 1rem 1.25rem; min-width: 0; box-shadow: 0 1px 3px rgba(0,0,0,.06); }
+.diagnostic-card h3 { font-size: 1rem; margin: 0 0 .6rem; }
+.health-overview, .performance-overview, .security-overview { display: grid; gap: .3rem; }
+.health-metric, .perf-metric, .security-metric { display: flex; justify-content: space-between; align-items: baseline; gap: 1rem; padding: .25rem 0; border-bottom: 1px dashed var(--border); }
+.health-metric:last-child, .perf-metric:last-child, .security-metric:last-child { border-bottom: 0; }
+.diagnostic-card .metric-label { color: var(--secondary); }
+.diagnostic-card .metric-value { font-weight: 600; text-align: right; }
+.diagnostic-card .metric-value.text-green-600 { color: var(--success); }
+.diagnostic-card .metric-value.text-yellow-600 { color: var(--warning-text); }
+.diagnostic-card .metric-value.text-red-600 { color: var(--danger); }
