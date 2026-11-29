@@ -602,7 +602,7 @@ pub fn MigrationCenterPage() -> impl IntoView {
                                                         set_show_migration_modal.set(true);
                                                     }
                                                 >
-                                                    {if can_migrate { "Migrate" } else { "Unavailable" }}
+                                                    "Migrate"
                                                 </button>
                                                 <button
                                                     class="btn btn-sm btn-secondary"
