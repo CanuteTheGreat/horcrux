@@ -198,13 +198,13 @@ pub fn VmImportProxmoxPage() -> impl IntoView {
                     "vzdump" => view! {
                         <div class="form-row">
                             <label for="pve-path">"Archive"</label>
-                            <input id="pve-path" type="text" placeholder="/tank/dump/vzdump-lxc-110-2026_11_27-02_30_00.tar.zst" prop:value=path on:input=move |ev| path.set(event_target_value(&ev))/>
+                            <input id="pve-path" type="text" placeholder="/tank/dump/vzdump.tar.zst" prop:value=path on:input=move |ev| path.set(event_target_value(&ev))/>
                         </div>
                     }.into_view(),
                     _ => view! {
                         <div class="form-row">
-                            <label for="pve-path">"Directory"</label>
-                            <input id="pve-path" type="text" placeholder="/tank/migration/pve (holds qemu-server/ and lxc/)" prop:value=path on:input=move |ev| path.set(event_target_value(&ev))/>
+                            <label for="pve-path">"Directory (holds qemu-server/ and lxc/)"</label>
+                            <input id="pve-path" type="text" placeholder="/tank/migration/pve" prop:value=path on:input=move |ev| path.set(event_target_value(&ev))/>
                         </div>
                         <div class="form-row">
                             <label for="pve-storage-map">"Where each Proxmox storage is now"</label>
