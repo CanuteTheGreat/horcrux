@@ -279,6 +279,22 @@ def main():
     ok("dst 192.0.2.23" in fdb and "dst 192.0.2.21" not in fdb, "changing the zone peers updates the kernel flood list")
     expect(409, "PUT", "/sdn/zones/ov", {**z, "zone_type": "simple"})
 
+    expect(422, "POST", "/sdn/zones", {"id": "bq1", "zone_type": "qinq", "uplink": "hxdummy0"})
+    expect(200, "POST", "/sdn/zones", {"id": "qq", "zone_type": "qinq", "uplink": "hxdummy0", "outer_vlan": 200})
+    expect(200, "POST", "/sdn/vnets", {"id": "cust1", "zone": "qq", "tag": 10})
+    expect(200, "POST", "/sdn/vnets", {"id": "cust2", "zone": "qq", "tag": 20})
+    out = sh("ip -d link show qs200").stdout
+    ok("802.1ad" in out and "id 200" in out, "a QinQ zone creates one 802.1ad service-VLAN device on the uplink")
+    out = sh("ip -d link show cust1v10").stdout
+    ok("802.1Q" in out and "id 10" in out and "master cust1" in out and "@qs200" in out, "a QinQ VNet is an inner 802.1Q VLAN stacked on the service VLAN, enslaved to its bridge")
+    expect(409, "POST", "/sdn/vnets", {"id": "cust3", "zone": "qq", "tag": 10})
+    expect(422, "POST", "/sdn/vnets", {"id": "cust4", "zone": "qq"})
+    expect(200, "DELETE", "/sdn/vnets/cust1")
+    ok(sh("ip link show qs200", check=False).returncode == 0 and sh("ip link show cust2v20", check=False).returncode == 0, "deleting one QinQ VNet keeps the service VLAN and the other VNet")
+    expect(200, "DELETE", "/sdn/vnets/cust2")
+    ok(sh("ip link show qs200", check=False).returncode != 0, "the service VLAN goes with the last QinQ VNet")
+    expect(200, "DELETE", "/sdn/zones/qq")
+
     expect(422, "POST", "/sdn/vnets/web/subnets", {"cidr": "10.77.0.5/24"})
     expect(422, "POST", "/sdn/vnets/web/subnets", {"cidr": "10.77.0.0/24", "snat": True})
     expect(422, "POST", "/sdn/vnets/web/subnets", {"cidr": "10.77.0.0/24", "gateway": "10.88.0.1"})
@@ -503,7 +519,7 @@ case "$*" in
  "df "*) cat $fx/df.json;;
  "osd crush rule dump "*) cat $fx/crush_rules.json;;
  "osd dump "*) cat $fx/osd_dump.json;;
- "osd out "*|"osd in "*|"osd set "*|"osd unset "*|"osd pool create "*|"osd pool set "*|"osd pool application enable "*|"osd pool delete "*) echo done;;
+ "osd out "*|"osd in "*|"osd set "*|"osd unset "*|"osd pool create "*|"osd pool set "*|"osd pool application enable "*|"osd pool delete "*|"osd crush rule create-replicated "*) echo done;;
  *) echo "unknown: $*" >&2; exit 22;;
 esac
 """)
@@ -533,6 +549,16 @@ esac
     log = cl()
     ok("osd pool create newpool 64" in log and "osd pool set newpool size 2" in log and "osd pool application enable newpool rbd" in log, "pool create runs create + size + application")
     expect(409, "POST", "/ceph/pools", {"name": "vmdata", "pg_num": 32})
+    expect(200, "POST", "/ceph/crush-rules", {"name": "nvme-host", "device_class": "nvme"})
+    ok("osd crush rule create-replicated nvme-host default host nvme" in cl(), "CRUSH rule create runs create-replicated with root, failure domain and device class")
+    expect(409, "POST", "/ceph/crush-rules", {"name": "replicated_rule"})
+    expect(422, "POST", "/ceph/crush-rules", {"name": "x", "failure_domain": "galaxy"})
+    expect(422, "POST", "/ceph/crush-rules", {"name": "x", "device_class": "tape"})
+    expect(422, "POST", "/ceph/pools", {"name": "p2", "pg_num": 32, "crush_rule": "no-such-rule"})
+    expect(422, "POST", "/ceph/pools", {"name": "p3", "pg_num": 32, "size": 3, "min_size": 4})
+    expect(200, "POST", "/ceph/pools", {"name": "p4", "pg_num": 32, "size": 3, "min_size": 2, "crush_rule": "replicated_rule"})
+    log = cl()
+    ok("osd pool set p4 crush_rule replicated_rule" in log and "osd pool set p4 min_size 2" in log, "pool create applies crush_rule and min_size")
     expect(422, "POST", "/ceph/pools", {"name": "bad pool", "pg_num": 32})
     expect(422, "POST", "/ceph/pools", {"name": "x", "pg_num": 33})
     expect(400, "DELETE", "/ceph/pools/vmdata")

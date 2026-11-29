@@ -187,6 +187,8 @@ pub enum PowerCommands {
     },
     /// Resume a guest from its saved state
     Resume { kind: String, id: String },
+    /// Ask a VM's guest to hibernate itself now (start the VM to resume)
+    Hibernate { id: String },
     /// Delete a guest's saved state (it then starts normally)
     Discard { kind: String, id: String },
     /// Set a guest's automatic stop/start action (overrides the node default)
@@ -205,6 +207,9 @@ pub enum PowerCommands {
         /// Start order (lower first)
         #[arg(long)]
         order: Option<i32>,
+        /// Passthrough VMs hibernate themselves at host shutdown: true | false
+        #[arg(long)]
+        guest_hibernate: Option<bool>,
         /// Remove all overrides (follow the node default)
         #[arg(long)]
         clear: bool,
@@ -226,6 +231,12 @@ pub enum PowerCommands {
         /// Where saved memory may go: require (encrypted storage only) | allow_unencrypted
         #[arg(long)]
         encryption: Option<String>,
+        /// Passthrough VMs hibernate themselves at host shutdown: true | false
+        #[arg(long)]
+        guest_hibernate: Option<bool>,
+        /// Seconds a guest may take to hibernate before the fallback applies
+        #[arg(long)]
+        hibernate_timeout: Option<u64>,
     },
 }
 
@@ -249,6 +260,29 @@ enum VmCommands {
         /// Disk size in GB
         #[arg(short, long)]
         disk: u64,
+        /// Storage pool (id) for the first disk: a directory, NFS, CIFS,
+        /// GlusterFS or Ceph RBD pool (default: the node's VM storage)
+        #[arg(short, long)]
+        storage: Option<String>,
+    },
+    /// Add a new empty disk to a stopped VM
+    AddDisk {
+        id: String,
+        /// Disk size in GB
+        #[arg(long)]
+        size_gb: u64,
+        /// Storage pool (id); an RBD pool creates an RBD image
+        #[arg(short, long)]
+        storage: Option<String>,
+    },
+    /// Grow a VM disk (shrinking is refused)
+    ResizeDisk {
+        id: String,
+        /// Disk index (0 = first disk)
+        index: usize,
+        /// New size in GB
+        #[arg(long)]
+        size_gb: u64,
     },
     /// Start a VM
     Start { id: String },
@@ -258,6 +292,24 @@ enum VmCommands {
     Restart { id: String },
     /// Delete a VM
     Delete { id: String },
+    /// Change a stopped VM's settings, or drop its passed-through PCI
+    /// devices (`--remove-hostpci`) to recover a VM that a bad passthrough
+    /// device keeps from booting.
+    Set {
+        id: String,
+        /// New name
+        #[arg(long)]
+        name: Option<String>,
+        /// Number of CPUs
+        #[arg(long)]
+        cpus: Option<u32>,
+        /// Memory in MB
+        #[arg(long)]
+        memory: Option<u64>,
+        /// Remove ALL passed-through PCI / mediated devices from the VM
+        #[arg(long)]
+        remove_hostpci: bool,
+    },
     /// Clone a VM from template
     Clone {
         /// Template ID

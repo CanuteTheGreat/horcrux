@@ -1329,3 +1329,112 @@ td .actions { flex-wrap: nowrap; }
 .navbar.login-page .menu-toggle {
     display: none;
 }
+
+/* Security pages: severity badges (red only for critical/high, never for zero) */
+.sev-badge { display: inline-block; padding: .05rem .5rem; margin: 0 .25rem .15rem 0; border-radius: 999px; font-size: .75rem;
+    font-weight: 600; border: 1px solid var(--border); background: var(--light); color: var(--text); text-transform: capitalize; white-space: nowrap; }
+.sev-badge.sev-critical { background: var(--danger-solid); color: #fff; border-color: var(--danger-solid); }
+.sev-badge.sev-high { background: var(--bad-bg); color: var(--danger); }
+.sev-badge.sev-medium { background: var(--warn-bg); color: var(--warning-text); }
+.sev-badge.sev-low, .sev-badge.sev-negligible, .sev-badge.sev-unknown { background: var(--note-bg); color: var(--text); }
+.sev-badge.sev-none { background: var(--ok-bg); color: var(--success); text-transform: none; }
+.rule-status { font-weight: 600; text-transform: capitalize; }
+.rule-status.rule-fail { color: var(--danger); }
+.rule-status.rule-manual { color: var(--warning-text); }
+.rule-status.rule-pass { color: var(--success); }
+.rule-status.rule-na, .rule-status.rule-excluded { color: var(--secondary); }
+.security-page .toolbar { display: flex; flex-wrap: wrap; gap: .75rem; align-items: center; justify-content: space-between; margin: .75rem 0; }
+.security-page .toolbar .filter-links { margin-bottom: 0; }
+.security-page .form-group.inline { display: flex; align-items: center; gap: .5rem; margin: 0; }
+.security-page .mono { font-family: var(--font-mono, ui-monospace, monospace); font-size: .85rem; overflow-wrap: break-word; }
+.security-page .nowrap, .security-page .nowrap .mono { white-space: nowrap; }
+.security-page .help-text { margin-bottom: 1rem; }
+.security-page input[type="checkbox"] { width: auto; display: inline-block; margin: 0 .35rem 0 0; vertical-align: middle; }
+.security-page .form-group.inline label { display: inline-flex; align-items: center; margin: 0; }
+.security-page .rule-now { margin-top: .25rem; font-size: .875rem; }
+.security-page .rule-fix { margin-top: .25rem; font-size: .875rem; }
+.hardening-table { table-layout: fixed; width: 100%; }
+.hardening-table th:first-child { width: 6rem; }
+.hardening-table th:last-child { width: 6rem; }
+.hardening-table td { overflow-wrap: anywhere; }
+@media (max-width: 600px) {
+    .security-tabs { flex-wrap: nowrap; overflow-x: auto; }
+    .security-tabs .tab { white-space: nowrap; }
+    /* Phone: one card per rule (status, rule text, then its buttons), no sideways scrolling. */
+    .security-page table.hardening-table, .hardening-table tbody, .hardening-table tr, .hardening-table td { display: block; width: 100%; }
+    .hardening-table thead { display: none; }
+    .hardening-table tr { border-bottom: 1px solid var(--border); padding: .5rem 0; }
+    .hardening-table td { border: 0; padding: .2rem .25rem; }
+    .hardening-table td:first-child { display: flex; gap: .5rem; align-items: center; }
+    .hardening-table td.actions:empty { display: none; }
+}
+.hardening-table td { vertical-align: top; }
+.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0,0,0,0); border: 0; }
+/* Storage > SAN page and the Add SAN storage wizard */
+.san-page .page-header, .san-wizard .page-header { align-items: flex-start; gap: 1rem; flex-wrap: wrap; }
+.page-header-text { min-width: 0; flex: 1 1 24rem; }
+.page-header-text .page-title { margin: 0; }
+.page-description { color: var(--secondary); margin: .35rem 0 0; max-width: 48rem; }
+.page-actions { display: flex; gap: .5rem; flex-wrap: wrap; align-items: center; }
+.card-header { display: flex; justify-content: space-between; align-items: center; gap: 1rem; flex-wrap: wrap; margin-bottom: .75rem; }
+.card-header h2 { font-size: 1.15rem; margin: 0; }
+.inline-field { display: flex; gap: .5rem; align-items: center; }
+.inline-field select, .field input, .field select { padding: .55rem .7rem; border: 1px solid var(--border); border-radius: 4px;
+    background: var(--surface); color: var(--text); font: inherit; }
+.field { display: block; margin: 0 0 1rem; max-width: 36rem; }
+.field > span { display: block; font-weight: 600; margin-bottom: .35rem; }
+.field input, .field select { width: 100%; box-sizing: border-box; }
+.check { display: block; margin: .5rem 0; }
+.muted { color: var(--secondary); }
+.badge-danger { background: var(--bad-bg); color: var(--danger); border-color: var(--danger); }
+.badge-info { background: var(--note-bg); color: var(--info); }
+.table-wrap { overflow-x: auto; }
+.path-list { list-style: none; margin: 0; padding: 0; }
+.path-list li { padding: .15rem 0; white-space: nowrap; }
+.san-meta { display: flex; gap: 1rem; flex-wrap: wrap; color: var(--secondary); margin-bottom: .5rem; }
+.wizard-steps { display: flex; gap: .5rem; flex-wrap: wrap; list-style: none; padding: 0; margin: 0 0 1rem; }
+.wizard-steps li { padding: .35rem .85rem; border-radius: 999px; border: 1px solid var(--border); background: var(--surface);
+    color: var(--secondary); font-size: .9rem; }
+.wizard-steps li.current { background: var(--primary-solid); border-color: var(--primary-solid); color: #fff; font-weight: 600; }
+.wizard-steps li.done { color: var(--success); border-color: var(--success); }
+.wizard-panel fieldset { border: 0; padding: 0; margin: 0 0 1rem; display: flex; gap: 1.25rem; flex-wrap: wrap; }
+.wizard-panel legend { font-weight: 600; margin-bottom: .5rem; width: 100%; }
+.wizard-actions { display: flex; gap: .75rem; flex-wrap: wrap; margin-top: 1.25rem; }
+.pick-row { display: flex; gap: .5rem; align-items: baseline; flex-wrap: wrap; padding: .6rem .75rem; margin: .5rem 0;
+    border: 1px solid var(--border); border-radius: 6px; cursor: pointer; }
+.pick-row code { font-size: 1rem; overflow-wrap: anywhere; }
+.pick-row .muted { flex-basis: 100%; padding-left: 1.6rem; }
+.review { display: grid; grid-template-columns: max-content 1fr; gap: .4rem 1rem; margin: 0; }
+.review dt { font-weight: 600; }
+.review dd { margin: 0; overflow-wrap: anywhere; }
+@media (max-width: 600px) { .review { grid-template-columns: 1fr; } .path-list li { white-space: normal; } }
+
+/* Security > Overview: host advisories (stacked rows read well on a phone) */
+.host-advisories { list-style: none; margin: .5rem 0 1rem; padding: 0; }
+.host-advisory { padding: .6rem 0; border-top: 1px solid var(--border, rgba(128,128,128,.25)); overflow-wrap: anywhere; }
+.host-advisory:first-child { border-top: 0; }
+.host-advisory-pkgs { margin: .25rem 0; font-family: var(--mono, ui-monospace, monospace); font-size: .85rem; }
+
+/* Security events: timeline chart, top lists, rule editor */
+.events-chart { width: 100%; height: 160px; display: block; }
+.events-chart .tl-login { fill: var(--danger); }
+.events-chart .tl-denied { fill: var(--warning-text); }
+.events-chart .tl-other { fill: var(--secondary); }
+.events-chart .tl-axis { stroke: var(--border); stroke-width: .5; vector-effect: non-scaling-stroke; }
+.events-legend { display: flex; flex-wrap: wrap; gap: 1rem; font-size: .85rem; margin-top: .5rem; }
+.events-legend .tl-key { display: inline-block; width: .8rem; height: .8rem; border-radius: 2px; margin-right: .35rem; vertical-align: middle; }
+.events-legend .tl-login { background: var(--danger); }
+.events-legend .tl-denied { background: var(--warning-text); }
+.events-legend .tl-other { background: var(--secondary); }
+.events-tops { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 1rem; margin: 1rem 0; }
+.security-events .card { margin-bottom: 1rem; }
+.security-events .events-filter .form-row { display: flex; flex-wrap: wrap; gap: .75rem; align-items: flex-end; }
+.security-events .events-table td { vertical-align: top; overflow-wrap: anywhere; }
+fieldset.event-rule { border: 1px solid var(--border); border-radius: 6px; margin: .75rem 0; padding: .5rem .75rem; }
+@media (max-width: 640px) { .events-tops { grid-template-columns: 1fr; } .events-chart { height: 120px; } }
+.events-axis { display: flex; justify-content: space-between; gap: .5rem; font-size: .8rem; color: var(--secondary); margin-top: .25rem; flex-wrap: wrap; }
+.security-events .nowrap { white-space: nowrap; }
+.security-events .table-container, .security-events .card { overflow-x: auto; }
+.security-tabs { flex-wrap: wrap; }
+.security-page .help-text a, .security-page p a:not(.btn) { color: var(--primary); }
+a.sev-badge { text-decoration: none; }

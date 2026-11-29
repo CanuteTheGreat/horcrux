@@ -72,6 +72,8 @@ const POWER_ACTIONS: &[&str] = &[
     "suspend",
     "save-state",
     "resume-state",
+    // the guest hibernates itself (guest tools), like a save
+    "hibernate",
 ];
 
 /// Areas with an explicit rule below. Kept as a list so the route-coverage
@@ -104,8 +106,11 @@ pub const KNOWN_AREAS: &[&str] = &[
     "cloudinit",
     "templates",
     "audit",
+    "access-log",
+    "security",
     "storage",
     "ceph",
+    "san",
     "pools",
     "tags",
     "search",
@@ -362,9 +367,14 @@ pub fn requirement(method: &str, path: &str) -> Requirement {
         "backup-jobs" => read_write(m, P::SysAudit, P::SysModify, "/"),
         "backup-storages" => read_write(m, P::DatastoreAudit, P::DatastoreAllocate, "/storage"),
 
-        "audit" => need(P::SysAudit, "/"),
+        "audit" | "access-log" => need(P::SysAudit, "/"),
+        // Vulnerability scans and the host hardening baseline.
+        "security" => read_write(m, P::SysAudit, P::SysModify, "/"),
 
         "ceph" => read_write(m, P::DatastoreAudit, P::DatastoreAllocate, "/storage"),
+        // SAN targets, multipath settings, shared VGs, path views: storage
+        // administration (discovery also writes iscsiadm node records).
+        "san" => read_write(m, P::DatastoreAudit, P::DatastoreAllocate, "/storage"),
         // Inventory views: the handlers show only what the caller may see.
         "tags" | "search" | "tree" => Requirement::Authenticated,
         // Resource pools: seeing a pool takes Pool.Audit on it (or anywhere
@@ -630,6 +640,53 @@ mod tests {
         match r {
             Requirement::Privilege { privilege, path } => (privilege, path),
             other => panic!("expected a privilege requirement, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn guest_hibernate_is_a_power_action() {
+        assert_eq!(
+            priv_of(requirement("POST", "/api/vms/g1/hibernate")),
+            (P::VmPowerMgmt, "/vms/g1".into())
+        );
+        assert_eq!(
+            priv_of(requirement("GET", "/api/vms/g1/hibernate-status")),
+            (P::VmAudit, "/vms/g1".into())
+        );
+    }
+
+    #[test]
+    fn san_routes_map_to_storage_privileges() {
+        for p in [
+            "/api/san/settings",
+            "/api/san/targets",
+            "/api/san/targets/a1",
+            "/api/san/status",
+            "/api/san/paths",
+            "/api/san/nodes/n2/paths",
+            "/api/san/lvm",
+        ] {
+            assert_eq!(
+                priv_of(requirement("GET", p)),
+                (P::DatastoreAudit, "/storage".into()),
+                "GET {p}"
+            );
+        }
+        for (m, p) in [
+            ("PUT", "/api/san/settings"),
+            ("POST", "/api/san/targets"),
+            ("PUT", "/api/san/targets/a1"),
+            ("DELETE", "/api/san/targets/a1"),
+            ("POST", "/api/san/discover"),
+            ("POST", "/api/san/apply"),
+            ("POST", "/api/san/lvm"),
+            ("DELETE", "/api/san/lvm/x"),
+        ] {
+            assert_eq!(
+                priv_of(requirement(m, p)),
+                (P::DatastoreAllocate, "/storage".into()),
+                "{m} {p}"
+            );
         }
     }
 

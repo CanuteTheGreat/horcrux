@@ -263,8 +263,17 @@ pub fn PackageManagerPage() -> impl IntoView {
         refresh_packages.dispatch(());
     });
 
+    let reboot = create_resource(|| (), |_| async { get_reboot_required().await.ok() });
+    let reboot = move || reboot.get().flatten();
+
     view! {
         <div class="package-manager-page">
+            {move || reboot().filter(|r| r.required).map(|r| view! {
+                <div class="alert alert-warning" id="reboot-required">
+                    <strong>"Restart required. "</strong>
+                    "The system is running older software than what is installed: " {r.reasons.join("; ")}
+                </div>
+            })}
             <div class="page-header">
                 <h1>"Package Manager"</h1>
                 <div class="header-actions">
@@ -313,6 +322,19 @@ pub fn PackageManagerPage() -> impl IntoView {
                     <div class="alert alert-success">{msg}</div>
                 }
             })}
+
+            <p class="package-summary">{move || {
+                let list = packages.get();
+                let pending = list.iter().filter(|p| p.status == "upgradeable").count();
+                let installed = list.iter().filter(|p| p.status != "not-installed").count();
+                if loading.get() && list.is_empty() {
+                    "Loading packages...".to_string()
+                } else if pending == 0 {
+                    format!("{} installed - no updates pending", installed)
+                } else {
+                    format!("{} installed - {} update{} pending (use the Upgradeable filter or Upgrade All)", installed, pending, if pending == 1 { "" } else { "s" })
+                }
+            }}</p>
 
             <div class="package-controls">
                 <div class="controls-row">

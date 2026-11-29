@@ -39,6 +39,10 @@ and the declarative `guest_power.node` section; nothing is built in):
 | `save_dir` | `<data dir>/saved-state/data` |
 | `drain_on_shutdown` (clusters) and `drain_timeout_secs` | on / 900 |
 | `stop_margin_secs` added to the computed shutdown wait | 60 |
+| `guest_hibernate` passthrough VMs hibernate themselves (per-VM override too) | on |
+| `hibernate_timeout_secs` per guest (then the save fallback) | 300 |
+| `hibernate_probe_secs` per question to the guest agent | 15 |
+| `guest_agent_path_linux` / `guest_agent_path_windows` of the Horcrux guest agent | `/usr/bin/horcrux-guest-agent` / `C:\Program Files\Horcrux\Guest Tools\horcrux-guest-agent.exe` |
 
 * **Save state** falls back to *Shut down* when the state cannot be saved, and
   *Shut down* falls back to *Power off* after the shutdown timeout. The reason
@@ -80,17 +84,72 @@ the first byte is written, and everything is deleted after a successful resume.
    shutdown*); what cannot move continues below.
 2. Guests are handled in the reverse of their start order, `max_parallel` at a
    time.
-3. **Save**: the guest is saved if it can be. It cannot when it owns passthrough
-   devices (PCI/GPU/mediated; QEMU cannot save device state of real hardware),
-   when the target is not encrypted, when there is no room, when CRIU is
-   missing (containers) or when the save exceeds `save_timeout_secs` (the
-   guest keeps running meanwhile and is then handled by the fallback).
+3. **Save**: the guest is saved if it can be. It cannot when it owns a host
+   device whose driver cannot save device state (a whole GPU or other PCI
+   device handed over as it is; see *Host devices* below), when the target is
+   not encrypted, when there is no room, when CRIU is missing (containers) or
+   when the save exceeds `save_timeout_secs` (the guest keeps running
+   meanwhile and is then handled by the fallback).
+   A VM whose host devices cannot save their state is not saved by the host:
+   its **guest hibernates itself** (next section) and only if that is not
+   possible the fallback applies.
 4. **Fallback** (`save_fallback`): clean shutdown (ACPI + guest agent) with its
    own timeout, then power off. The reason is logged, stored per guest, shown in
-   the UI and printed by `horcrux-api guests stop`. Passthrough VMs are flagged
-   in the UI up front.
+   the UI and printed by `horcrux-api guests stop`. VMs with host devices are flagged
+   in the UI up front, with the kernel's answer per device.
 5. At boot the guest is resumed (or started, if it had been shut down) in start
    order, after storage and network are up (the unit orders it).
+
+## Guests that own hardware: guest-cooperative hibernate
+
+Order of methods for a VM the host cannot save: **host save** (a partitioned or
+mediated GPU that QEMU can migrate; not available for whole-device passthrough)
+> **guest hibernate** through the Horcrux guest tools > **clean shutdown**
+(the save fallback). The Guest Power page, the VM page and
+`GET /api/nodes/guest-power` (`guests[].host_stop_action` = `hibernate`,
+`host_stop_reason`, `can_hibernate`, `hibernate_detail`) say which one each VM
+gets and why.
+
+How it works. At host shutdown the node asks the guest agent
+(`horcrux-guest-agent --hibernate-status`, then `--hibernate`) over the
+hypervisor's guest-agent channel, which exists whether or not a console viewer is
+open. The agent checks that the guest can hibernate, answers, and a moment later
+(`hibernate_delay_ms`) starts the guest's own hibernate. The guest writes its
+memory to its own disk and powers the VM off; the node waits up to
+`hibernate_timeout_secs` for that. At the next host boot the VM is started like
+any running guest and the guest **resumes by itself** with its processes and
+memory (the boot pass records "Started: the guest resumes from its own
+hibernation"). If the channel does not allow running commands but offers
+`guest-suspend-disk`, that is used instead; the guest's swap/resume setup then
+cannot be checked from outside, and the plan says so.
+
+| Guest | Hibernate by | Prepared by the install step |
+|---|---|---|
+| Linux, systemd | `systemctl hibernate` | swap (a partition, or a swap file of `hibernate_swap_pct` % of RAM at `hibernate_swapfile`), `resume=` (+ `resume_offset=`) in the boot configuration (grubby or GRUB), resume support in the initramfs (initramfs-tools, dracut or mkinitcpio) |
+| Linux, OpenRC/elogind | `loginctl hibernate`, `pm-hibernate` or `s2disk` (or `hibernate_command`) | the same |
+| Windows | `shutdown /h` | `powercfg /h on` (`hibernate_hiberfile_pct` sets the size) |
+
+The Horcrux install step (Guest tools > Install, which runs the installer from the
+tools CD) ends with `horcrux-guest-agent --hibernate-setup`; `hibernate_at_install =
+false` in the guest's `guest-tools.conf` turns that off, and `--hibernate-enable`
+does the same by hand. A Linux guest needs **one restart** after the setup before it
+can resume (the new boot configuration); until then the readiness check says "restart
+the guest once to finish enabling it". `horcrux-guest-agent --hibernate-status` prints
+the guest's own readiness report. Manual: `horcrux power hibernate <vm>` /
+`POST /api/vms/:id/hibernate` hibernates a running VM now (start it to resume);
+`GET /api/vms/:id/hibernate-status` asks the guest.
+
+Honest limits: a guest **without the guest tools**, without swap/hiberfil, with a kernel
+that offers no hibernation (Secure-Boot lockdown), or whose agent does not answer is
+shut down cleanly instead (the reason is shown up front and after the shutdown). A guest
+that does not power off within the timeout is shut down by the fallback while it may
+still be writing its image, so a timeout that is too short for the guest's RAM costs a
+clean shutdown, not data. A hibernation image the guest cannot use at boot is discarded by the guest, which then boots normally (the disk is always consistent). Hibernation images live on the guest's own disk, so their
+encryption is the guest's (an encrypted guest disk is the way to protect them); the
+host-side encrypted-storage rule applies to host-saved RAM only. Linux guests need
+GRUB or grubby for the automatic boot configuration (other boot loaders get the exact
+`resume=` argument to add); swap files on ZFS, tmpfs or overlay file systems cannot hold
+a hibernation image. Containers cannot hibernate this way.
 
 ## How state is saved
 
@@ -289,11 +348,12 @@ whatever was running (as a normal start - there is nothing to resume).
 | `POST /api/{vms,containers}/:id/resume-state` | resume |
 | `GET/DELETE /api/{vms,containers}/:id/saved-state` | inspect / discard |
 | `POST /api/nodes/guest-power/boot-guests` | run the boot pass now |
+| `POST /api/vms/:id/hibernate`, `GET /api/vms/:id/hibernate-status` | guest hibernate now / ask the guest whether it can |
 | `GET/POST /api/nodes/maintenance`, `GET .../plan` | maintenance / drain |
 | `GET/PUT /api/cluster/rebalance`, `POST .../run`, `GET /api/cluster/moves` | rebalance, history |
 | `GET/PUT /api/vms/:id/placement` | pin / affinity / anti-affinity / never migrate |
 
-CLI: `horcrux power status|save|resume|discard|policy|node-default`.
+CLI: `horcrux power status|save|resume|hibernate|discard|policy|node-default`.
 
 ## Limits
 
@@ -308,6 +368,15 @@ CLI: `horcrux power status|save|resume|discard|policy|node-default`.
   the instance (size not shown).
 
 ## Tests
+
+* Guest hibernate: unit tests (`api/guest_state/hibernate.rs`, `policy.rs`, the plan
+  in `engine.rs`, the agent's planners in `crates/horcrux-guest-tools/src/power.rs`) and
+  the vmtest scenario `tools/vmtest/scenarios/host_shutdown_hibernate.py`
+  (OpenRC and systemd hosts): a Debian guest with a fake passthrough device
+  prepares itself with `--hibernate-enable`, restarts, the host stop pass makes it
+  hibernate by itself (VM stopped, plan and outcome say `hibernate`/`hibernated`),
+  a real host restart follows, and the guest's memory marker and counter are
+  continuous across it.
 
 * `horcrux-api/tests/guest_state_e2e.sh` (CI, guest-power workflow):
   real QEMU + CirrOS - save/resume keeps a RAM marker, a process PID and the
@@ -338,3 +407,43 @@ CLI: `horcrux power status|save|resume|discard|policy|node-default`.
   placement planner and `recovery_targets` (`cluster/drain.rs`), QEMU save
   helpers, CRIU probing, the container bundle/manifest and image id rewrite
   (`container/transfer.rs`).
+
+## Host devices (SR-IOV functions, vGPU / mediated devices)
+
+A VM whose only host devices are VFIO devices with **VFIO device migration
+v2** (`VFIO_DEVICE_FEATURE_MIGRATION`) is saved and resumed like any other VM:
+QEMU streams the device state into the same file. Which devices can do that is
+read from the kernel, never guessed from vendor or model:
+
+1. The device's `vfio-dev` node in sysfs names its character device.
+2. The migration feature is requested from it with the VFIO ioctls (iommufd
+   device interface, or the legacy group interface on older kernels). `ENOTTY`
+   means the driver has no migration support; `STOP_COPY` in the flags means it
+   has. P2P and PRE_COPY are reported as extra flags.
+3. A device a running QEMU holds cannot be asked again: the answer taken just
+   before the VM started is used (stored next to the disk). With no such
+   answer the verdict is `unverified` and QEMU decides when the save is tried
+   (it refuses a save it cannot do and the guest keeps running; the fallback
+   then applies).
+
+The guest-power guest list (`device_save` in each VM's entry) and the power page
+show `verdict` (`possible`, `unverified`, `impossible`, `not_applicable`), a
+stable `code` (`no_migration_support`, `not_vfio_bound`, `device_missing`,
+`in_use`, `no_vfio_interface`, `probe_failed`, `disabled_by_policy`) and the
+reason per device. One device that cannot be saved (a whole GPU, or its audio
+function) makes the VM unsaveable; it then follows the save fallback (the
+guest-cooperative hibernate step is a separate feature).
+
+The node setting `device_save` (`auto`, the default, or `never`) is part of
+the guest-power node policy, so it is in the declarative config, the API and
+the UI like the other power settings.
+
+After a host reboot the mediated devices and SR-IOV virtual functions a saved
+VM used no longer exist. The save records how to make them again (mediated
+device parent + type + UUID; physical function + VF count + driver) and the
+resume re-creates them before QEMU starts. A physical function that already
+has fewer virtual functions than the VM needs is not resized (other VMs may
+use them): the resume is refused with that reason and the state is kept.
+
+Not covered here: live migration between nodes of a VM with host devices
+(unchanged), and whole-GPU passthrough, which stays unsaveable.

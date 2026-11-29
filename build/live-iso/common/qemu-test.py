@@ -38,6 +38,17 @@ PROJECTS = {
                      services=["patronus-firewall", "patronus-applyd", "patronus-web"], forward=True,
                      dbfiles=["/var/lib/patronus/config.db"], dbuser="patronus", logdirs=["/var/log/patronus"]),
 }
+def installer_profile():
+    """The project's installer profile (project/overlay/etc/live-installer/profile.toml of this tree): the screens the text flow meets."""
+    f = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "project", "overlay", "etc", "live-installer", "profile.toml")
+    try:
+        import tomllib
+        with open(f, "rb") as fh:
+            return tomllib.load(fh)
+    except (OSError, ImportError, ValueError):
+        return {}
+
+
 PW = "Kx9!mQv2-tle-77Zp"          # >= 12 chars, mixed: passes the installer's strength rules
 PW_DISK = "Dq4#sB8-luks-63Nw"       # the disk passphrase (xfs-luks): the installer refuses any account password equal to it (secretcheck), so it is its own secret
 PW2, PW3 = "Rv7#nQ4-zeta-91Lk", "Tb3$wH8-omega-52Ud"   # console-menu password reset / factory reset
@@ -1341,7 +1352,9 @@ class Runner:
                 bad = vm.expect_raw(r"(ANSWER-FILE-ERROR[^\n]*|No answer file found[^\n]*)", 3, consume=False)
                 self.step("answer-file-accepted", not bad, bad.group(0).decode() if bad else "validated")
                 ok = self.wait_installer(vm, 1700 * (2 if a.fs == "zfs" and SLOW > 1 else 1), stall_retry)   # ZFS under TCG: 2x the budget
-                self.step("installer-finished", ok and b"AUTOINSTALL-OK" in ok.group(0), ok.group(0).decode() if ok else "timeout" + serial_tail(vm))
+                good = bool(ok and b"AUTOINSTALL-OK" in ok.group(0))
+                # a FAILED install names only the command; the command's own output is the lines before it, so print them (run 7208 apple-t2 apply)
+                self.step("installer-finished", good, (ok.group(0).decode() + ("" if good else serial_tail(vm, 40))) if ok else "timeout" + serial_tail(vm))
                 vm.shot("auto-finished")
                 if a.headless_gates:
                     # the live clock started MONTHS off: the installer must have corrected it and written the hardware clock (liveinst/rtc.py `rtc:` line)
@@ -1421,6 +1434,7 @@ class Runner:
                 kb.key("UP")                               # -> 'ZFS layout'
                 kb.key("RIGHT")
                 shot("03b-filesystem-zfs-mirror")
+                kb.key("TAB")                              # -> 'ZFS pool name' (advanced text row under the layout; keeps rpool)
                 kb.key("TAB")
                 if p == "horcrux":
                     kb.key("TAB")                          # -> 'TEST MACHINE: NO disk encryption' (advanced row added by b9d3838; the VGA zfs-mirror run pressed ENTER on 'Show advanced options' and sat on the disk screen for 1700 s)
@@ -1467,8 +1481,15 @@ class Runner:
             kb.key("CLEAR"); kb.text(f"{a.lan_ip}/24")
             shot("07b-wan-lan-addressing-filled")
             kb.key("TAB"); kb.key("ENTER", 1)
+            if installer_profile().get("net_bonds_vlans"):  # the optional bonds / VLANs / management network screen (liveinst netvirt.enabled)
+                wait(r"\] Bonds, VLANs and management network", "07c-bonds-vlans-management")
+                if vga:                                    # docs: the rows the first box reveals; untick again, this flow installs plain ports
+                    kb.key("SPACE", 1); shot("07d-bonds-vlans-management-on"); kb.key("SPACE", 1)
+                kb.key("TAB"); kb.key("TAB"); kb.key("ENTER", 1)   # 'Show advanced options' -> buttons -> Next
         wait(r"\] Services", "08-services")
         kb.key("TAB")                                      # optional services list -> buttons
+        if installer_profile().get("update_channels") and installer_profile().get("update_channel_file"):
+            kb.key("TAB")                                  # the update channel choice (liveinst updchan.enabled): default kept
         kb.key("ENTER", 1)
         wait(r"\] Security hardening", "09-hardening")
         if a.ssh_password_opt_in or a.console_open:
@@ -2137,6 +2158,9 @@ class Runner:
         dlg = [("Interface to configure", nic), ("IP configuration", "s"), ("IP address/prefix", addr)]
         if a.project == "horcrux":
             dlg += [("Gateway", "10.0.2.2"), ("DNS server", "10.0.2.3")]
+        # the menu asks for the IPv6 mode after the IPv4 answers (484be61c); an unanswered prompt left the menu waiting, dhcpcd.conf was never
+        # written and the step failed with the guest still on its DHCP lease (run 7208). Keep the default (auto).
+        dlg += [("IPv6: \\(a\\)uto", "a")]
         t = self.opt(vm, "2", dlg, timeout=120)
         # dhcpcd re-applies the address and the port-forwarded sshd can be unreachable for a while afterwards: on the aarch64 TCG
         # guest the single immediate ssh failed (run 1302, rc 255 -> "ssh still works" FAIL) while x86 KVM passed. Retry for up to

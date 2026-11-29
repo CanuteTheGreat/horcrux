@@ -59,7 +59,7 @@ type Res<T> = Result<Json<T>, ApiError>;
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Zone {
     pub id: String,
-    /// simple | vlan | vxlan
+    /// simple | vlan | qinq | vxlan
     #[serde(alias = "type")]
     pub zone_type: String,
     #[serde(default)]
@@ -78,6 +78,10 @@ pub struct Zone {
     /// vxlan UDP port (4789)
     #[serde(default)]
     pub dst_port: Option<u16>,
+    /// qinq: the outer service VLAN (802.1ad S-VLAN, 1-4094) on the uplink;
+    /// each VNet's tag is the inner customer VLAN (802.1Q C-VLAN)
+    #[serde(default)]
+    pub outer_vlan: Option<u16>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -198,6 +202,20 @@ pub fn validate_zone(z: &Zone) -> Result<(), String> {
                 return Err("a vlan zone needs an uplink interface or bridge".into());
             }
         }
+        "qinq" => {
+            let u = z.uplink.as_deref().unwrap_or("");
+            if !valid_ifname(u) {
+                return Err("a qinq zone needs an uplink interface or bridge".into());
+            }
+            match z.outer_vlan {
+                Some(s) if (1..=4094).contains(&s) => {}
+                _ => {
+                    return Err(
+                        "a qinq zone needs an outer_vlan (service VLAN) between 1 and 4094".into(),
+                    )
+                }
+            }
+        }
         "vxlan" => {
             if z.peers.is_empty() {
                 return Err("a vxlan zone needs at least one peer node address".into());
@@ -212,7 +230,7 @@ pub fn validate_zone(z: &Zone) -> Result<(), String> {
         }
         t => {
             return Err(format!(
-                "zone type must be simple, vlan or vxlan, not '{t}'"
+                "zone type must be simple, vlan, qinq or vxlan, not '{t}'"
             ))
         }
     }
@@ -227,6 +245,8 @@ pub fn validate_vnet(v: &VNet, z: &Zone) -> Result<(), String> {
         ("simple", _) => {}
         ("vlan", Some(t)) if (1..=4094).contains(&t) => {}
         ("vlan", _) => return Err("a vlan zone needs a tag between 1 and 4094".into()),
+        ("qinq", Some(t)) if (1..=4094).contains(&t) => {}
+        ("qinq", _) => return Err("a qinq zone needs an inner VLAN tag between 1 and 4094".into()),
         ("vxlan", Some(t)) if (1..=16_777_215).contains(&t) => {}
         ("vxlan", _) => return Err("a vxlan zone needs a VNI between 1 and 16777215".into()),
         _ => {}
@@ -402,9 +422,28 @@ async fn ip(args: &[&str]) -> Result<(), String> {
     }
 }
 
+/// The shared 802.1ad service-VLAN device of a qinq zone (one per S-VLAN id).
+pub fn service_dev(z: &Zone) -> Option<String> {
+    match (z.zone_type.as_str(), z.outer_vlan) {
+        ("qinq", Some(s)) => Some(format!("qs{s}")),
+        _ => None,
+    }
+}
+
+/// `ip link add` arguments of the service-VLAN device (802.1ad on the uplink).
+pub fn service_dev_args(up: &str, dev: &str, svlan: u16) -> Vec<String> {
+    [
+        "link", "add", "link", up, "name", dev, "type", "vlan", "protocol", "802.1ad", "id",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .chain([svlan.to_string()])
+    .collect()
+}
+
 pub fn carrier_name(z: &Zone, v: &VNet) -> Option<String> {
     match (z.zone_type.as_str(), v.tag) {
-        ("vlan", Some(t)) => Some(format!("{}v{}", v.id, t)),
+        ("vlan", Some(t)) | ("qinq", Some(t)) => Some(format!("{}v{}", v.id, t)),
         ("vxlan", Some(t)) => Some(format!("vx{t}")),
         _ => None,
     }
@@ -435,6 +474,27 @@ async fn apply_vnet(z: &Zone, v: &VNet, subnets: &[Subnet]) -> Result<(), String
                         "ip",
                         &[
                             "link", "add", "link", up, "name", &car, "type", "vlan", "id", &tag,
+                        ],
+                    )
+                    .await?;
+                }
+                "qinq" => {
+                    let up = z.uplink.as_deref().unwrap_or("");
+                    if !link_exists(up).await {
+                        return Err(format!("uplink {up} does not exist on this node"));
+                    }
+                    let svc = service_dev(z).unwrap_or_default();
+                    if !link_exists(&svc).await {
+                        let a = service_dev_args(up, &svc, z.outer_vlan.unwrap_or(0));
+                        let a: Vec<&str> = a.iter().map(String::as_str).collect();
+                        run("ip", &a).await?;
+                    }
+                    ip(&["link", "set", "dev", &svc, "up"]).await?;
+                    run(
+                        "ip",
+                        &[
+                            "link", "add", "link", &svc, "name", &car, "type", "vlan", "protocol",
+                            "802.1Q", "id", &tag,
                         ],
                     )
                     .await?;
@@ -508,9 +568,25 @@ async fn sync_flood_list(dev: &str, peers: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+fn service_dev_unused(svc: &str) -> bool {
+    match std::fs::read_dir(format!("/sys/class/net/{svc}")) {
+        Ok(d) => !d
+            .flatten()
+            .any(|e| e.file_name().to_string_lossy().starts_with("upper_")),
+        Err(_) => false,
+    }
+}
+
 async fn teardown_vnet(z: Option<&Zone>, v: &VNet) {
     if let Some(car) = z.and_then(|z| carrier_name(z, v)) {
         let _ = run("ip", &["link", "del", &car]).await;
+    }
+    // the shared service-VLAN device goes with its last customer VLAN (never
+    // while another VNet still sits on it: deleting it would take them along)
+    if let Some(svc) = z.and_then(service_dev) {
+        if service_dev_unused(&svc) {
+            let _ = run("ip", &["link", "del", &svc]).await;
+        }
     }
     let _ = run("ip", &["link", "del", &v.id]).await;
 }
@@ -1060,7 +1136,50 @@ mod tests {
             peers: vec![],
             mtu: None,
             dst_port: None,
+            outer_vlan: None,
         }
+    }
+
+    #[test]
+    fn qinq_zone_needs_uplink_and_service_vlan() {
+        assert!(validate_zone(&zone("qinq")).unwrap_err().contains("uplink"));
+        let q = Zone {
+            uplink: Some("eth0".into()),
+            ..zone("qinq")
+        };
+        assert!(validate_zone(&q).unwrap_err().contains("outer_vlan"));
+        for bad in [0u16, 4095] {
+            assert!(validate_zone(&Zone {
+                outer_vlan: Some(bad),
+                ..q.clone()
+            })
+            .is_err());
+        }
+        let ok = Zone {
+            outer_vlan: Some(200),
+            ..q
+        };
+        assert!(validate_zone(&ok).is_ok());
+        let vn = |t| VNet {
+            id: "cust1".into(),
+            zone: "z1".into(),
+            alias: None,
+            tag: t,
+            vlan_aware: false,
+        };
+        assert!(validate_vnet(&vn(Some(100)), &ok).is_ok());
+        assert!(validate_vnet(&vn(None), &ok).is_err());
+        assert!(validate_vnet(&vn(Some(4095)), &ok).is_err());
+        assert_eq!(
+            carrier_name(&ok, &vn(Some(100))).as_deref(),
+            Some("cust1v100")
+        );
+        assert_eq!(service_dev(&ok).as_deref(), Some("qs200"));
+        assert_eq!(service_dev(&zone("vlan")), None);
+        assert_eq!(
+            service_dev_args("eth0", "qs200", 200).join(" "),
+            "link add link eth0 name qs200 type vlan protocol 802.1ad id 200"
+        );
     }
 
     #[test]

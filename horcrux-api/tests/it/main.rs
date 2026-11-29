@@ -11,6 +11,7 @@
 
 mod support;
 
+mod access_log_tests;
 mod alert_silence_tests;
 mod alerts_tests;
 mod auth_e2e_tests;
@@ -41,6 +42,9 @@ mod rbac_matrix_tests;
 mod replication_api_tests;
 mod resource_pool_tests;
 mod sdn_tests;
+mod security_activity_tests;
+mod security_runtime_tests;
+mod security_tests;
 mod storage_content_tests;
 mod storage_volume_tests;
 mod vm_clone_tests;

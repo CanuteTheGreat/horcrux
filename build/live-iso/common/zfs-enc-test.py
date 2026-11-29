@@ -993,6 +993,10 @@ class ZRun(qt.Runner):
         fake = base64.b64encode(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "sni_chromium_fake.py"), "rb").read()).decode()
         rc, o = self.sh(f"echo {fake} | base64 -d > /tmp/hx-sni-chromium.py; su - {user} -c \"export {env}; python3 /tmp/hx-sni-chromium.py 15\" 2>&1; echo FAKE-RC=$?; rm -f /tmp/hx-sni-chromium.py", timeout=120)
         self.step("chromium-style-status-notifier-item-is-kept-by-the-appindicator-extension", "FAKE-RC=0" in o and "watcher items matching us: ['org.freedesktop.StatusNotifierItem-" in o, re.sub(r"\s+", " ", o)[-400:])
+        # Qt apps (Nextcloud) register by their unique bus name, serve only IconPixmap and change the icon after login (grey "disconnected" ->
+        # coloured): the extension must re-read the icon on NewIcon, or the tray keeps the first icon (66-r1 regression, fixed in -r2).
+        rc, o = self.sh(f"echo {fake} | base64 -d > /tmp/hx-sni-qt.py; su - {user} -c \"export {env}; python3 /tmp/hx-sni-qt.py 15 --qt --icon-update\" 2>&1; echo FAKE-RC=$?; rm -f /tmp/hx-sni-qt.py", timeout=120)
+        self.step("qt-style-status-notifier-item-icon-change-reaches-the-extension", "FAKE-RC=0" in o and "icon re-read after NewIcon: ['" in o, re.sub(r"\s+", " ", o)[-400:])
 
     def _user_bus_env(self, user):
         uid = self.sh(f"id -u {user}")[1].strip().splitlines()[-1]

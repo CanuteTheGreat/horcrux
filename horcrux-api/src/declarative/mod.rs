@@ -60,11 +60,19 @@ pub struct Spec {
     /// docs/design/gaming-vm.md section 16). Absent = unmanaged.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remote_play: Option<horcrux_common::remote_play::RemotePlaySettings>,
+    /// Security settings (vulnerability scanning, hardening baseline;
+    /// docs/design/security-suite.md). Absent = unmanaged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub security: Option<horcrux_common::security::SecuritySettings>,
     /// What happens to guests when the host goes down and restarts: node
     /// defaults plus per-VM overrides (the stop action `host_shutdown_action`
     /// defaults to saving state to encrypted storage).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub guest_power: Option<GuestPowerSpec>,
+    /// SAN storage (cluster-wide: iSCSI targets, multipath settings,
+    /// shared VGs; docs/SAN.md). Needs USE=san. Absent = unmanaged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub san: Option<horcrux_storage::san::SanSpec>,
     /// Sections reserved for later phases: rejected with a clear message.
     #[serde(flatten, skip_serializing)]
     pub extra: BTreeMap<String, serde_yaml::Value>,
@@ -207,7 +215,7 @@ pub fn validate(spec: &Spec) -> Result<(), String> {
     }
     if let Some(k) = spec.extra.keys().next() {
         return Err(format!(
-            "section {k:?} is not supported yet (phase 1 manages storage_pools, networks, vms and guest_power)"
+            "section {k:?} is not supported yet (phase 1 manages storage_pools, networks, vms, guest_power, console, remote_play and security)"
         ));
     }
     if let Some(gp) = &spec.guest_power {
@@ -336,9 +344,12 @@ pub struct Live {
     pub vms: Vec<VmConfig>,
     pub console: horcrux_common::console::ConsoleSettings,
     pub remote_play: horcrux_common::remote_play::RemotePlaySettings,
+    pub security: horcrux_common::security::SecuritySettings,
     pub power_node: crate::api::guest_state::NodePolicy,
     /// Per-VM power overrides by VM name (only VMs that have one).
     pub power_vms: BTreeMap<String, crate::api::guest_state::GuestOverride>,
+    /// The cluster-wide SAN config (empty without USE=san).
+    pub san: horcrux_storage::san::SanSpec,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -374,6 +385,114 @@ impl Plan {
     /// Nothing to do and nothing wrong.
     pub fn in_sync(&self) -> bool {
         self.changes.is_empty() && self.errors.is_empty()
+    }
+}
+
+/// Field-by-field differences of two serializable values (`k: a -> b`).
+fn json_diff<T: Serialize>(a: &T, b: &T) -> Vec<String> {
+    let a = serde_json::to_value(a).unwrap_or_default();
+    let b = serde_json::to_value(b).unwrap_or_default();
+    let mut d = Vec::new();
+    if let (Some(a), Some(b)) = (a.as_object(), b.as_object()) {
+        for (k, bv) in b {
+            let av = a.get(k).cloned().unwrap_or_default();
+            if av != *bv {
+                d.push(format!("{k}: {av} -> {bv}"));
+            }
+        }
+    }
+    d
+}
+
+fn san_plan(
+    p: &mut Plan,
+    creates: &mut Vec<Change>,
+    deletes: &mut Vec<Change>,
+    want: &horcrux_storage::san::SanSpec,
+    live: &horcrux_storage::san::SanSpec,
+    prune: bool,
+) {
+    if !cfg!(feature = "san") {
+        p.errors
+            .push("san: SAN storage is not compiled into this build (rebuild with USE=san)".into());
+        return;
+    }
+    let mut w = want.clone();
+    if let Err(e) = w.validate() {
+        p.errors.push(format!("san.{e}"));
+        return;
+    }
+    let (w, l) = (w.normalized(), live.normalized());
+    if w.settings != l.settings {
+        creates.push(ch(
+            "san_settings",
+            horcrux_storage::san::SETTINGS_ID,
+            Action::Update,
+            json_diff(&l.settings, &w.settings),
+        ));
+    }
+    for t in &w.targets {
+        match l.targets.iter().find(|x| x.id == t.id) {
+            None => creates.push(ch("san_target", &t.id, Action::Create, vec![t.iqn.clone()])),
+            Some(x) if x != t => {
+                creates.push(ch("san_target", &t.id, Action::Update, json_diff(x, t)))
+            }
+            _ => {}
+        }
+    }
+    for v in &w.shared_lvm {
+        match l.shared_lvm.iter().find(|x| x.id == v.id) {
+            None => creates.push(ch(
+                "san_lvm",
+                &v.id,
+                Action::Create,
+                vec![format!("VG {} on {}", v.vg_name, v.device)],
+            )),
+            Some(x) if x != v => {
+                creates.push(ch("san_lvm", &v.id, Action::Update, json_diff(x, v)))
+            }
+            _ => {}
+        }
+    }
+    for t in &w.nvme_targets {
+        match l.nvme_targets.iter().find(|x| x.id == t.id) {
+            None => creates.push(ch(
+                "san_nvme_target",
+                &t.id,
+                Action::Create,
+                vec![t.subnqn.clone()],
+            )),
+            Some(x) if x != t => creates.push(ch(
+                "san_nvme_target",
+                &t.id,
+                Action::Update,
+                json_diff(x, t),
+            )),
+            _ => {}
+        }
+    }
+    if prune {
+        for t in l
+            .nvme_targets
+            .iter()
+            .filter(|t| !w.nvme_targets.iter().any(|x| x.id == t.id))
+        {
+            deletes.push(ch("san_nvme_target", &t.id, Action::Delete, vec![]));
+        }
+        for t in l
+            .targets
+            .iter()
+            .filter(|t| !w.targets.iter().any(|x| x.id == t.id))
+        {
+            deletes.push(ch("san_target", &t.id, Action::Delete, vec![]));
+        }
+        for v in l
+            .shared_lvm
+            .iter()
+            .filter(|v| !w.shared_lvm.iter().any(|x| x.id == v.id))
+        {
+            deletes.push(ch("san_lvm", &v.id, Action::Delete, vec![]));
+        }
     }
 }
 
@@ -457,6 +576,7 @@ pub fn plan(spec: &Spec, live: &Live, prune: bool) -> Plan {
                     diff(&mut d, "peers", &l.peers, &w.peers);
                     diff(&mut d, "mtu", &l.mtu, &w.mtu);
                     diff(&mut d, "dst_port", &l.dst_port, &w.dst_port);
+                    diff(&mut d, "outer_vlan", &l.outer_vlan, &w.outer_vlan);
                     let blocked =
                         l.zone_type != w.zone_type && live.vnets.iter().any(|v| v.zone == w.id);
                     if blocked {
@@ -648,6 +768,40 @@ pub fn plan(spec: &Spec, live: &Live, prune: bool) -> Plan {
         }
     }
 
+    // Security settings: one node-wide object.
+    if let Some(w) = &spec.security {
+        if let Err(e) = w.validate() {
+            p.errors.push(format!("security: {e}"));
+        } else if *w != live.security {
+            let mut d = Vec::new();
+            let a = serde_json::to_value(&live.security).unwrap_or_default();
+            let b = serde_json::to_value(w).unwrap_or_default();
+            for sec in [
+                "vuln_scan",
+                "hardening",
+                "detection",
+                "detection.brute_force",
+            ] {
+                let at =
+                    |v: &serde_json::Value| sec.split('.').fold(v.clone(), |acc, k| acc[k].clone());
+                let (av_all, bv_all) = (at(&a), at(&b));
+                if let (Some(x), Some(y)) = (av_all.as_object(), bv_all.as_object()) {
+                    for (k, bv) in y {
+                        // `detection.brute_force` is listed key by key below.
+                        if sec == "detection" && k == "brute_force" {
+                            continue;
+                        }
+                        let av = x.get(k).cloned().unwrap_or_default();
+                        if av != *bv {
+                            d.push(format!("{sec}.{k}: {av} -> {bv}"));
+                        }
+                    }
+                }
+            }
+            creates.push(ch("security", "settings", Action::Update, d));
+        }
+    }
+
     // Remote Play node settings: one node-wide object.
     if let Some(w) = &spec.remote_play {
         if let Err(e) = w.validate() {
@@ -704,12 +858,21 @@ pub fn plan(spec: &Spec, live: &Live, prune: bool) -> Plan {
         }
     }
 
+    // SAN (cluster-wide rows): settings, then targets, then shared VGs.
+    if let Some(w) = &spec.san {
+        san_plan(&mut p, &mut creates, &mut deletes, w, &live.san, prune);
+    }
+
     // Creates/updates run dependency-first (pools, zones, vnets, subnets,
     // VMs, guest power); deletes run in the opposite order (VMs first, pools last).
     let rank = |k: &str| {
         [
             "console",
             "remote_play",
+            "security",
+            "san_settings",
+            "san_target",
+            "san_lvm",
             "storage_pool",
             "zone",
             "vnet",
@@ -816,6 +979,36 @@ fn power_node_diff(
         "stop_margin_secs",
         &l.stop_margin_secs,
         &w.stop_margin_secs,
+    );
+    diff(
+        out,
+        "guest_hibernate",
+        &l.guest_hibernate,
+        &w.guest_hibernate,
+    );
+    diff(
+        out,
+        "hibernate_timeout_secs",
+        &l.hibernate_timeout_secs,
+        &w.hibernate_timeout_secs,
+    );
+    diff(
+        out,
+        "hibernate_probe_secs",
+        &l.hibernate_probe_secs,
+        &w.hibernate_probe_secs,
+    );
+    diff(
+        out,
+        "guest_agent_path_linux",
+        &l.guest_agent_path_linux,
+        &w.guest_agent_path_linux,
+    );
+    diff(
+        out,
+        "guest_agent_path_windows",
+        &l.guest_agent_path_windows,
+        &w.guest_agent_path_windows,
     );
 }
 
@@ -953,10 +1146,12 @@ pub fn export(live: &Live) -> Spec {
         vms: Some(vms),
         console: Some(live.console.clone()),
         remote_play: Some(live.remote_play.clone()),
+        security: Some(live.security.clone()),
         guest_power: Some(GuestPowerSpec {
             node: live.power_node.clone(),
             vms: live.power_vms.clone(),
         }),
+        san: cfg!(feature = "san").then(|| live.san.normalized()),
         extra: BTreeMap::new(),
     }
 }

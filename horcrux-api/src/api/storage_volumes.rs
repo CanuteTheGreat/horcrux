@@ -5,6 +5,14 @@
 //! - `POST   /api/storage/pools/:pool_id/volumes`              create `{name, size}` (GB)
 //! - `DELETE /api/storage/pools/:pool_id/volumes/:name`        delete (409 while a VM uses it)
 //! - `POST   /api/storage/pools/:pool_id/volumes/:name/resize` grow `{size}` (GB)
+//! - `GET    /api/storage/pools/:pool_id/volumes/:name/snapshots`  snapshot chain (oldest first)
+//! - `POST   /api/storage/pools/:pool_id/volumes/:name/snapshots`  take `{name}`
+//! - `DELETE /api/storage/pools/:pool_id/volumes/:name/snapshots/:snap`  delete one (merged into its child)
+//! - `POST   /api/storage/pools/:pool_id/volumes/:name/snapshots/:snap/rollback`  back to the newest
+//!
+//!   The snapshot routes work on LVM pools with `snapshot_as_volume_chain`
+//!   (qcow2 volume chain on thick LVs, e.g. a shared VG on a SAN LUN); a
+//!   volume a VM uses is refused (409), like delete and resize.
 //!
 //! Every volume name goes through `validation::validate_volume_name` here
 //! (400 for `../x`, `a/b`, `/abs`, `.`, ...) and again inside each storage
@@ -33,6 +41,18 @@ pub fn routes() -> Router<Arc<AppState>> {
         .route(
             "/api/storage/pools/:pool_id/volumes/:name/resize",
             post(resize_volume),
+        )
+        .route(
+            "/api/storage/pools/:pool_id/volumes/:name/snapshots",
+            get(list_snapshots).post(create_snapshot),
+        )
+        .route(
+            "/api/storage/pools/:pool_id/volumes/:name/snapshots/:snap",
+            axum::routing::delete(delete_snapshot),
+        )
+        .route(
+            "/api/storage/pools/:pool_id/volumes/:name/snapshots/:snap/rollback",
+            post(rollback_snapshot),
         )
 }
 
@@ -215,11 +235,15 @@ pub struct VmDiskPool {
     pub available: u64,
 }
 
-/// File-based pools hold VM disks as `<pool dir>/<vm>[-diskN].qcow2`;
-/// block pools (ZFS/LVM/Ceph/iSCSI), btrfs (subvolume per volume) and S3
+/// File-based pools hold VM disks as `<pool dir>/<vm>[-diskN].qcow2`; Ceph
+/// pools as RBD images `vm-<id>-disk-N`; other block pools (ZFS/LVM/iSCSI), btrfs (subvolume per volume) and S3
 /// are not offered for VM disks.
 fn holds_vm_disks(p: &crate::storage::StoragePool) -> bool {
     use crate::storage::StorageType as T;
+    if p.storage_type == T::Ceph {
+        // Ceph RBD: the pool's `path` is the RBD pool name; disks are images.
+        return p.enabled && is_rbd_pool_name(&p.path);
+    }
     p.enabled
         && matches!(
             p.storage_type,
@@ -227,6 +251,21 @@ fn holds_vm_disks(p: &crate::storage::StoragePool) -> bool {
         )
         && std::path::Path::new(&p.path).is_absolute()
         && std::path::Path::new(&p.path).is_dir()
+}
+
+fn is_rbd_pool_name(n: &str) -> bool {
+    !n.is_empty()
+        && n.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+}
+
+/// Where a new VM disk goes.
+#[derive(Debug, Clone)]
+pub enum DiskPlace {
+    /// A directory of a file-based pool.
+    Dir(std::path::PathBuf),
+    /// An RBD image in this Ceph pool.
+    Rbd(String),
 }
 
 /// Pools offered by the Create VM / Add disk pool selector.
@@ -256,6 +295,23 @@ pub async fn vm_disk_dir(
     pool_id: &str,
     size_gb: u64,
 ) -> Result<std::path::PathBuf, ApiError> {
+    match vm_disk_place(state, pool_id, size_gb).await? {
+        DiskPlace::Dir(d) => Ok(d),
+        DiskPlace::Rbd(_) => Err(ApiError::BadRequest(
+            "this operation can't place a disk on a Ceph pool; use a directory, NFS, CIFS \
+             or GlusterFS pool"
+                .into(),
+        )),
+    }
+}
+
+/// Where to create a `size_gb` VM disk for pool `pool_id`: a directory, or
+/// an RBD pool (424 when this node has no Ceph client or keyring).
+pub async fn vm_disk_place(
+    state: &AppState,
+    pool_id: &str,
+    size_gb: u64,
+) -> Result<DiskPlace, ApiError> {
     let pool = state
         .storage_manager
         .get_pool(pool_id)
@@ -264,7 +320,7 @@ pub async fn vm_disk_dir(
     if !holds_vm_disks(&pool) {
         return Err(ApiError::BadRequest(format!(
             "Storage pool {} ({:?}) can't hold VM disks: use an enabled directory, NFS, \
-             CIFS or GlusterFS pool",
+             CIFS, GlusterFS or Ceph pool",
             pool.name, pool.storage_type
         )));
     }
@@ -274,7 +330,11 @@ pub async fn vm_disk_dir(
             pool.name, size_gb, pool.available
         )));
     }
-    Ok(std::path::PathBuf::from(&pool.path))
+    if pool.storage_type == crate::storage::StorageType::Ceph {
+        crate::vm::rbd::check_client()?;
+        return Ok(DiskPlace::Rbd(pool.path));
+    }
+    Ok(DiskPlace::Dir(std::path::PathBuf::from(&pool.path)))
 }
 
 /// Create VM: resolve each disk's `storage` pool to its directory (the VM
@@ -294,11 +354,10 @@ pub async fn place_vm_disks(
                 } else {
                     d.size_gb
                 };
-                vm_disk_dir(state, pool, size)
-                    .await?
-                    .join("pending.qcow2")
-                    .to_string_lossy()
-                    .to_string()
+                match vm_disk_place(state, pool, size).await? {
+                    DiskPlace::Dir(d) => d.join("pending.qcow2").to_string_lossy().to_string(),
+                    DiskPlace::Rbd(rbd_pool) => crate::vm::rbd::path_of(&rbd_pool, "pending"),
+                }
             }
         };
     }
@@ -311,9 +370,119 @@ pub async fn place_new_disk(
     spec: &mut crate::vm::hardware::DiskSpec,
 ) -> Result<(), ApiError> {
     spec.storage = spec.storage.take().filter(|s| !s.trim().is_empty());
-    spec.dir = match &spec.storage {
-        None => None,
-        Some(pool) => Some(vm_disk_dir(state, pool, spec.size_gb).await?),
-    };
+    spec.dir = None;
+    spec.rbd_pool = None;
+    if let Some(pool) = &spec.storage {
+        match vm_disk_place(state, pool, spec.size_gb).await? {
+            DiskPlace::Dir(d) => spec.dir = Some(d),
+            DiskPlace::Rbd(p) => spec.rbd_pool = Some(p),
+        }
+    }
     Ok(())
+}
+
+/// The pool and the location of its volume `name`, 404 for an unknown pool.
+async fn pool_location(state: &AppState, pool_id: &str, name: &str) -> Result<String, ApiError> {
+    let pool = state
+        .storage_manager
+        .get_pool(pool_id)
+        .await
+        .map_err(|_| ApiError::NotFound(format!("Storage pool {pool_id} not found")))?;
+    crate::storage::StorageManager::volume_location(&pool, name).map_err(err)
+}
+
+async fn list_snapshots(
+    State(state): State<Arc<AppState>>,
+    Path((pool_id, name)): Path<(String, String)>,
+) -> Result<Json<crate::storage::lvm_chain::ChainView>, ApiError> {
+    check_name(&name)?;
+    pool_location(&state, &pool_id, &name).await?;
+    Ok(Json(
+        state
+            .storage_manager
+            .volume_snapshots(&pool_id, &name)
+            .await
+            .map_err(err)?,
+    ))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CreateSnapshotRequest {
+    pub name: String,
+}
+
+async fn create_snapshot(
+    State(state): State<Arc<AppState>>,
+    Path((pool_id, name)): Path<(String, String)>,
+    Json(req): Json<CreateSnapshotRequest>,
+) -> Result<
+    (
+        axum::http::StatusCode,
+        Json<crate::storage::lvm_chain::ChainView>,
+    ),
+    ApiError,
+> {
+    check_name(&name)?;
+    check_name(&req.name)?;
+    let location = pool_location(&state, &pool_id, &name).await?;
+    refuse_in_use(&state, &name, &location, "snapshot the VM instead").await?;
+    state
+        .storage_manager
+        .create_snapshot(&pool_id, &name, &req.name)
+        .await
+        .map_err(err)?;
+    Ok((
+        axum::http::StatusCode::CREATED,
+        Json(
+            state
+                .storage_manager
+                .volume_snapshots(&pool_id, &name)
+                .await
+                .map_err(err)?,
+        ),
+    ))
+}
+
+async fn delete_snapshot(
+    State(state): State<Arc<AppState>>,
+    Path((pool_id, name, snap)): Path<(String, String, String)>,
+) -> Result<Json<crate::storage::lvm_chain::ChainView>, ApiError> {
+    check_name(&name)?;
+    check_name(&snap)?;
+    let location = pool_location(&state, &pool_id, &name).await?;
+    refuse_in_use(&state, &name, &location, "stop the VM first").await?;
+    state
+        .storage_manager
+        .delete_volume_snapshot(&pool_id, &name, &snap)
+        .await
+        .map_err(err)?;
+    Ok(Json(
+        state
+            .storage_manager
+            .volume_snapshots(&pool_id, &name)
+            .await
+            .map_err(err)?,
+    ))
+}
+
+async fn rollback_snapshot(
+    State(state): State<Arc<AppState>>,
+    Path((pool_id, name, snap)): Path<(String, String, String)>,
+) -> Result<Json<crate::storage::lvm_chain::ChainView>, ApiError> {
+    check_name(&name)?;
+    check_name(&snap)?;
+    let location = pool_location(&state, &pool_id, &name).await?;
+    refuse_in_use(&state, &name, &location, "stop the VM first").await?;
+    state
+        .storage_manager
+        .restore_snapshot(&pool_id, &name, &snap)
+        .await
+        .map_err(err)?;
+    Ok(Json(
+        state
+            .storage_manager
+            .volume_snapshots(&pool_id, &name)
+            .await
+            .map_err(err)?,
+    ))
 }

@@ -3243,3 +3243,42 @@ VM or one with snapshots, 403 for loopback/link-local hosts. See [OVF_IMPORT.md]
 ## Ceph: create an OSD
 
 `POST /api/ceph/osds` with `{"device": "/dev/nvme1n1", "confirm": "/dev/nvme1n1"}` runs `ceph-volume lvm create --data <device>` on the node that serves the request. It is refused (409) unless this node's role is `storage` with a 10 GbE or faster uplink (the same rule as `GET /api/ceph/placement`), and unless the device is a blank whole disk: a partition, a mounted or read-only disk, or any disk with a partition table, filesystem, LVM or Ceph signature is refused, because Horcrux never wipes a disk. `confirm` must repeat `device` (400 otherwise). The result is recorded in Tasks.
+
+## Ceph: CRUSH rules and pool placement
+
+`POST /api/ceph/crush-rules` with `{"name": "nvme-host", "device_class": "nvme", "failure_domain": "host"}` runs
+`ceph osd crush rule create-replicated nvme-host default host nvme`: a replicated rule that only uses OSDs of that
+device class (`hdd`, `ssd`, `nvme`; omit for all) and never puts two replicas on the same `host` (default; also `osd`,
+`chassis`, `rack`, `row`, `room`, `datacenter`). Optional `root` (default `default`). 409 if the rule exists, 422 for a bad name/value.
+
+`POST /api/ceph/pools` accepts `crush_rule` (an existing rule name, 422 if unknown) and `min_size` (1..size) next to
+`name`, `pg_num`, `size`, `application`. Example for an NVMe-only 3x pool: create the `nvme-host` rule, then
+`{"name": "vmdata", "pg_num": 128, "size": 3, "min_size": 2, "crush_rule": "nvme-host", "application": "rbd"}`.
+The Ceph page has both forms (CRUSH rules section, "CRUSH rule" picker on the pool form).
+
+## API access log
+
+Every `/api` request is recorded with the caller, client address, route group,
+status, duration and size (never the query string or any token).
+
+```
+GET /api/access-log?start=&end=&user=&client=&method=&path=&group=&status=&limit=&offset=
+GET /api/access-log/stats?<same filters>&bucket_secs=3600
+```
+
+`start`/`end` are unix seconds, `status` is a class (`4xx`) or a code (`404`).
+`stats` returns counts over time and by client, user, route group and status.
+Needs Sys.Audit. Retention: `[access_log] max_entries` (default 50000) and
+`max_age_days` (default 14); `enabled = false` turns it off. The client is the
+TCP peer; `X-Forwarded-For` is believed only from peers in
+`[access_log] trusted_proxies`.
+
+## System log
+
+`GET /api/system/logs` and `GET /api/system/logs/export` read journald, or the syslog file on OpenRC hosts. Query parameters: `level` (minimum severity), `service` (identifier; `*` and `?` wildcards, otherwise substring), `search`, `limit`, `since` and `until` (RFC 3339, `YYYY-MM-DD HH:MM:SS` in server local time, or epoch seconds; an unparsable value answers 400), `kernel=true` (kernel messages only). Export also takes `format=txt|json|csv`.
+## Security: vulnerability scans and hardening baseline
+
+`/api/security/*`: scan container images and containers for known vulnerabilities (Grype or
+Trivy), check the host against the Horcrux hardening baseline, apply and revert its automatic
+rules, download the compliance report. Reads need Sys.Audit, changes Sys.Modify. Full route
+list, settings and behaviour: [SECURITY-SUITE.md](SECURITY-SUITE.md).

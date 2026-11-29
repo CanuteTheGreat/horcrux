@@ -1,6 +1,7 @@
 //! HTTP route modules, one per work lane, each merged into the protected
 //! router by a single line in app/mod.rs (the router, formerly main.rs).
 
+pub mod access_log;
 pub mod alert_rules;
 pub mod audit_view;
 pub mod auth;
@@ -54,9 +55,12 @@ pub mod remote_play;
 pub mod resource_pools;
 #[cfg(feature = "s3-gateway")]
 pub mod s3_gateway;
+#[cfg(feature = "san")]
+pub mod san;
 pub mod sdn_cni;
 pub mod sdn_ovs;
 pub mod sdn_zones;
+pub mod security;
 pub mod storage_content;
 pub mod storage_volumes;
 pub mod system_admin;

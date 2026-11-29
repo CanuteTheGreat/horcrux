@@ -1,4 +1,5 @@
 //! QEMU/KVM integration
+use super::rbd;
 use horcrux_common::{Result, VmConfig, VmHypervisor, VmStatus};
 use std::path::PathBuf;
 use std::process::Stdio;
@@ -42,7 +43,9 @@ impl QemuVm {
                 disk_type: "default".to_string(),
                 ..Default::default()
             });
-        } else {
+        } else if !rbd::is_rbd(&disks[0].path) {
+            // An RBD first disk keeps its own path; `disk_path` is then the
+            // local anchor for the VM's side files.
             disks[0].path = self.disk_path.to_string_lossy().to_string();
         }
         disks
@@ -81,6 +84,68 @@ pub fn qemu_binary_and_machine(
 /// Pidfile QEMU writes for a VM (`-pidfile`).
 pub fn pidfile(vm_id: &str) -> String {
     format!("/var/run/horcrux-vm-{vm_id}.pid")
+}
+
+/// Where QEMU's own log goes (`-D`). A daemonized QEMU closes stdout/stderr,
+/// so without this the reason it died (a device-reset failure, a vfio DMA
+/// error, a guest error) is lost; with it those lines land in a file the
+/// start path can read back to tell the operator what happened.
+pub fn qemu_log(vm_id: &str) -> String {
+    format!("/var/run/horcrux-vm-{vm_id}.qemu.log")
+}
+
+/// How long to wait after a passthrough VM daemonizes before confirming its
+/// QEMU is still alive (a bad vfio device kills it within a second or two).
+const PASSTHROUGH_START_GRACE_MS: u64 = 1500;
+
+/// Last `max` bytes of a file, trimmed, for diagnostics (empty if absent).
+fn tail_file(path: &str, max: usize) -> String {
+    std::fs::read(path)
+        .ok()
+        .map(|b| {
+            let slice = if b.len() > max {
+                &b[b.len() - max..]
+            } else {
+                &b
+            };
+            String::from_utf8_lossy(slice).trim().to_string()
+        })
+        .unwrap_or_default()
+}
+
+/// A VM with passthrough exited inside the start grace: build the
+/// operator-facing error with what we saw and how to recover. The hint is
+/// the escape hatch the operator needs when a device makes the guest
+/// unbootable (`horcrux vm set <id> --remove-hostpci`, or an empty hostpci
+/// list through `PUT /api/vms/<id>/config`).
+fn passthrough_early_exit_error(
+    vm: &QemuVm,
+    qemu_log_tail: &str,
+    serial_tail: &str,
+) -> horcrux_common::Error {
+    let devs: Vec<&str> = vm
+        .hardware
+        .hostpci
+        .iter()
+        .map(|d| d.device.as_str())
+        .collect();
+    let mut detail = String::new();
+    if !qemu_log_tail.is_empty() {
+        detail.push_str(&format!(" QEMU reported: {qemu_log_tail}."));
+    }
+    if !serial_tail.is_empty() {
+        detail.push_str(&format!(" Last guest console output: {serial_tail}."));
+    }
+    horcrux_common::Error::System(format!(
+        "VM {id} exited immediately after starting; its passed-through PCI device(s) [{devs}] \
+         are the likely cause (the device could not be reset or initialised for the guest).{detail} \
+         Remove or disable the passthrough to boot the VM without it \
+         (`horcrux vm set {id} --remove-hostpci`, or PUT /api/vms/{id}/config with an empty \
+         hostpci list), then investigate the device's vfio reset support.",
+        id = vm.id,
+        devs = devs.join(", "),
+        detail = detail,
+    ))
 }
 
 /// Whether `pid` is a live process. A zombie (exited, not yet reaped -
@@ -354,6 +419,17 @@ pub fn qemu_command(
         runtime,
     ));
 
+    // QEMU's own log file: a daemonized QEMU closes stdout/stderr, so a
+    // device/guest error after the fork (the kind a flaky passthrough
+    // device triggers) would otherwise vanish. `-d guest_errors` makes
+    // QEMU record invalid guest/device operations there too.
+    args.extend([
+        "-D".into(),
+        qemu_log(&vm.id),
+        "-d".into(),
+        "guest_errors".into(),
+    ]);
+
     // Run detached; the pidfile is how stop/status find the process.
     args.extend(["-daemonize".into(), "-pidfile".into(), pidfile(&vm.id)]);
     (binary, args)
@@ -620,6 +696,23 @@ pub fn disk_drive_id(index: usize) -> String {
     format!("drive-disk{index}")
 }
 
+/// Delete a disk's backing store: an RBD image (with its snapshots) or a file.
+pub async fn remove_disk_file(path: &str) {
+    if rbd::is_rbd(path) {
+        if let Err(e) = rbd::remove(path).await {
+            tracing::warn!("removing RBD disk {path}: {e}");
+        }
+    } else {
+        let _ = tokio::fs::remove_file(path).await;
+    }
+}
+
+/// QEMU `file=` value of a disk path: an RBD path becomes the librbd
+/// spelling with the node's Ceph conf, anything else is the path itself.
+pub fn drive_file(path: &str) -> String {
+    rbd::qemu_file(path).unwrap_or_else(|| path.to_string())
+}
+
 /// Image format of a disk file, from its name (Horcrux creates qcow2).
 pub fn disk_format(path: &str) -> &'static str {
     if path.ends_with(".qcow2") {
@@ -705,11 +798,14 @@ fn disk_args(vm: &QemuVm, boot: &BootIndex) -> Vec<String> {
             // default interface), plus a stable id.
             args.extend([
                 "-drive".into(),
-                format!("file={},format={fmt},id={id}", escape(&d.path)),
+                format!("file={},format={fmt},id={id}", escape(&drive_file(&d.path))),
             ]);
             continue;
         }
-        let mut drive = format!("if=none,id={id},file={},format={fmt}", escape(&d.path));
+        let mut drive = format!(
+            "if=none,id={id},file={},format={fmt}",
+            escape(&drive_file(&d.path))
+        );
         if !d.cache.is_empty() {
             drive.push_str(&format!(",cache={}", d.cache));
         }
@@ -1165,6 +1261,7 @@ impl QemuManager {
     /// honor `HORCRUX_DATA_DIR`/`HORCRUX_VM_STORAGE` instead of always
     /// requiring `/var/lib/horcrux/vms` to exist and be writable.
     pub fn with_storage_path(storage_path: PathBuf) -> Self {
+        rbd::set_anchor_dir(&storage_path);
         Self { storage_path }
     }
 
@@ -1288,6 +1385,12 @@ impl QemuManager {
             // directory of the `path` it set); any other disk goes to the
             // VM storage directory, whatever path the request carried.
             let file = self.disk_file(&config.id, i);
+            if let (Some(_), Some((pool, _))) = (&d.storage, rbd::parse(&d.path)) {
+                // A disk on a Ceph pool is an RBD image named after the VM
+                // and the disk index.
+                d.path = rbd::path_of(&pool, &rbd::image_name(&config.id, i));
+                continue;
+            }
             d.path = match &d.storage {
                 None => file.to_string_lossy().to_string(),
                 Some(pool) => {
@@ -1325,29 +1428,39 @@ impl QemuManager {
             })?;
 
         let disks = self.planned_disks(config)?;
-        let mut created: Vec<PathBuf> = Vec::new();
+        let mut created: Vec<String> = Vec::new();
         for d in &disks {
-            let path = PathBuf::from(&d.path);
-            // A pool may already hold a volume of that name: never truncate it.
-            let taken = d.storage.is_some() && path.exists();
-            let made = if taken {
-                Err(horcrux_common::Error::AlreadyExists(format!(
-                    "{} already exists in storage pool {}",
-                    path.display(),
-                    d.storage.as_deref().unwrap_or_default()
-                )))
+            let made = if rbd::is_rbd(&d.path) {
+                // `rbd::create` refuses an existing image (409): never reuse one.
+                rbd::create(&d.path, d.size_gb).await
             } else {
-                Self::create_disk_image(&path, d.size_gb).await
+                let path = PathBuf::from(&d.path);
+                // A pool may already hold a volume of that name: never overwrite it.
+                if d.storage.is_some() && path.exists() {
+                    Err(horcrux_common::Error::AlreadyExists(format!(
+                        "{} already exists in storage pool {}",
+                        path.display(),
+                        d.storage.as_deref().unwrap_or_default()
+                    )))
+                } else {
+                    Self::create_disk_image(&path, d.size_gb).await
+                }
             };
             if let Err(e) = made {
                 for c in &created {
-                    let _ = tokio::fs::remove_file(c).await;
+                    remove_disk_file(c).await;
                 }
                 return Err(e);
             }
-            created.push(path);
+            created.push(d.path.clone());
         }
-        let disk_path = created[0].clone();
+        // The VM's side files (sockets, EFI vars, TPM, seed) sit next to a
+        // local anchor when the first disk is an RBD image.
+        let disk_path = if rbd::is_rbd(&created[0]) {
+            rbd::anchor_path(&self.storage_path, &config.id)
+        } else {
+            PathBuf::from(&created[0])
+        };
 
         info!("VM {} created successfully", config.id);
 
@@ -1375,8 +1488,9 @@ impl QemuManager {
         let disk_path = config
             .disks
             .first()
+            .filter(|d| !rbd::is_rbd(&d.path))
             .map(|d| PathBuf::from(&d.path))
-            .unwrap_or_else(|| self.storage_path.join(format!("{}.qcow2", config.id)));
+            .unwrap_or_else(|| rbd::anchor_path(&self.storage_path, &config.id));
         let status = if Self::process_running(&config.id) {
             VmStatus::Running
         } else {
@@ -1460,7 +1574,12 @@ impl QemuManager {
             }
         }
         for (i, d) in vm.all_disks().iter().enumerate() {
-            if !std::path::Path::new(&d.path).exists() {
+            let present = if rbd::is_rbd(&d.path) {
+                rbd::exists(&d.path).await?
+            } else {
+                std::path::Path::new(&d.path).exists()
+            };
+            if !present {
                 return Err(horcrux_common::Error::Validation(format!(
                     "disk{i} of VM {} is missing: {}",
                     vm.id, d.path
@@ -1497,6 +1616,21 @@ impl QemuManager {
         // IOMMU group): QEMU's own failure is far less readable.
         for d in &vm.hardware.hostpci {
             super::mdev::check_device(std::path::Path::new("/sys"), d)?;
+        }
+        // The devices are free right now: ask the kernel whether their
+        // drivers can save device state (a running QEMU holds them, so the
+        // answer is kept for the host-save decision).
+        {
+            let (disk, devs) = (vm.disk_path.clone(), vm.hardware.hostpci.clone());
+            let _ = tokio::task::spawn_blocking(move || {
+                let env = super::gpucap::Env {
+                    sys: std::path::Path::new("/sys"),
+                    dev: std::path::Path::new("/dev"),
+                    probe: &super::gpucap::KernelVfio,
+                };
+                super::gpucap::record_probe(&env, &disk, &devs);
+            })
+            .await;
         }
         // Hookscript: a failing pre-start stops the start.
         super::advanced::run_hook(&vm.hardware.adv, &vm.id, "pre-start").await?;
@@ -1650,6 +1784,33 @@ impl QemuManager {
         }
 
         super::advanced::run_hook_lenient(&vm.hardware.adv, &vm.id, "post-start").await;
+
+        // A VM with passed-through PCI devices that vanishes within a moment
+        // of starting (QEMU daemonized fine, then the device's runtime vfio
+        // reset or a guest error killed the process) must fail the start
+        // LOUDLY with the reason, not be left for the reconciler to quietly
+        // mark Stopped. Otherwise a bad passthrough makes the guest
+        // unbootable with no diagnostics and no recourse. The grace only
+        // runs for VMs that actually have passthrough, and not for an
+        // incoming migration (its guest stays paused under `-S`).
+        if !incoming && !vm.hardware.hostpci.is_empty() {
+            tokio::time::sleep(std::time::Duration::from_millis(PASSTHROUGH_START_GRACE_MS)).await;
+            if !Self::process_running(&vm.id) {
+                let qlog = tail_file(&qemu_log(&vm.id), 2000);
+                let slog = tail_file(&runtime.serial_log.to_string_lossy(), 2000);
+                error!(
+                    "VM {} exited right after starting (has passthrough): {}",
+                    vm.id, qlog
+                );
+                let _ = tokio::fs::remove_file(pidfile(&vm.id)).await;
+                super::display::DisplayRuntime::remove(&vm.disk_path).await;
+                HostNet::system().remove_taps(&vm.id).await;
+                super::firmware::stop_swtpm(&vm.disk_path).await;
+                super::advanced::stop_virtiofsd(vm).await;
+                return Err(passthrough_early_exit_error(vm, &qlog, &slog));
+            }
+        }
+
         info!("VM {} started successfully", vm.id);
         Ok(())
     }
@@ -1732,13 +1893,14 @@ impl QemuManager {
         // Delete the disk images (already gone is fine: the rest is
         // cleaned). The first disk last, since the others' side files
         // are found through it.
-        let mut disks: Vec<PathBuf> = vm
-            .all_disks()
-            .iter()
-            .map(|d| PathBuf::from(&d.path))
-            .collect();
+        let mut disks: Vec<String> = vm.all_disks().iter().map(|d| d.path.clone()).collect();
         disks.rotate_left(1);
         for disk in disks {
+            if rbd::is_rbd(&disk) {
+                rbd::remove(&disk).await?;
+                continue;
+            }
+            let disk = PathBuf::from(&disk);
             match tokio::fs::remove_file(&disk).await {
                 Ok(()) => {}
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
@@ -2261,9 +2423,44 @@ mod tests {
         assert!(!tpm_state_check_needed(true));
     }
 
-    /// The launch step stops at its first failed check (a passed-through
-    /// device that is not on this host) and reports it; it never "succeeds"
-    /// without having started anything.
+    /// The generated command gives QEMU a log file and turns on guest-error
+    /// logging, so a daemonized QEMU that dies after the fork leaves a reason
+    /// behind (a bare `-daemonize` closes stdout/stderr and loses it).
+    #[test]
+    fn command_captures_qemu_log_and_guest_errors() {
+        let v = vm(VmArchitecture::X86_64, VmDisplay::default());
+        let rt = super::super::display::DisplayRuntime::plan(&v.disk_path, &v.display).unwrap();
+        let a = qemu_command(&v, &rt, true, None).1.join(" ");
+        assert!(
+            a.contains("-D /var/run/horcrux-vm-t1.qemu.log -d guest_errors"),
+            "{a}"
+        );
+        // Still daemonized last, so stop/status find the pid.
+        assert!(
+            a.ends_with("-daemonize -pidfile /var/run/horcrux-vm-t1.pid"),
+            "{a}"
+        );
+    }
+
+    /// A passthrough VM that exits inside the start grace produces an error
+    /// that names the device and tells the operator the escape hatch, instead
+    /// of a silent "stored Running but Stopped".
+    #[test]
+    fn passthrough_early_exit_names_device_and_escape_hatch() {
+        let mut v = vm(VmArchitecture::X86_64, VmDisplay::default());
+        v.id = "router".into();
+        v.hardware.hostpci = vec![horcrux_common::VmHostPci {
+            device: "0000:ad:00.0".into(),
+            managed: true,
+            ..Default::default()
+        }];
+        let e = passthrough_early_exit_error(&v, "vfio reset failed", "").to_string();
+        assert!(e.contains("0000:ad:00.0"), "{e}");
+        assert!(e.contains("vfio reset failed"), "{e}");
+        assert!(e.contains("horcrux vm set router --remove-hostpci"), "{e}");
+        assert!(e.contains("/api/vms/router/config"), "{e}");
+    }
+
     #[tokio::test]
     async fn start_vm_launch_reports_a_missing_passthrough_device() {
         let dir = tempfile::tempdir().unwrap();

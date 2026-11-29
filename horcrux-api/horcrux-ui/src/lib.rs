@@ -130,6 +130,7 @@ pub fn App() -> impl IntoView {
                             <A href="/storage" class="dropdown-item">"Storage"</A>
                             <A href="/storage/disks" class="dropdown-item">"Disks"</A>
                             <A href="/storage/smart" class="dropdown-item">"SMART Health"</A>
+                            <A href="/storage/san" class="dropdown-item">"SAN"</A>
                             <A href="/storage/ceph" class="dropdown-item">"Ceph"</A>
                             <A href="/storage/isos" class="dropdown-item">"ISO Library"</A>
                             <A href="/storage/content" class="dropdown-item">"Storage Content"</A>
@@ -145,6 +146,7 @@ pub fn App() -> impl IntoView {
                             <A href="/system/console" class="dropdown-item">"Horcrux Console"</A>
                             <A href="/system/services" class="dropdown-item">"Node Services"</A>
                             <A href="/system/shell" class="dropdown-item">"Node Shell"</A>
+                            <A href="/security" class="dropdown-item">"Security"</A>
                             <A href="/audit" class="dropdown-item">"Audit Log"</A>
                             <A href="/system/logs" class="dropdown-item">"System Log"</A>
                             <A href="/system/packages" class="dropdown-item">"Packages"</A>
@@ -250,6 +252,13 @@ pub fn App() -> impl IntoView {
                     <Route path="/system/console" view=crate::pages::system::console_settings::ConsoleSettingsPage/>
                     <Route path="/system/services" view=crate::pages::system::services::ServicesPage/>
                     <Route path="/system/shell" view=crate::pages::system::shell::NodeShellPage/>
+                    <Route path="/security" view=crate::pages::security::SecurityOverviewPage/>
+                    <Route path="/security/vulnerabilities" view=crate::pages::security::SecurityVulnsPage/>
+                    <Route path="/security/vulnerabilities/:id" view=crate::pages::security::SecurityScanPage/>
+                    <Route path="/security/hardening" view=crate::pages::security::SecurityHardeningPage/>
+                    <Route path="/security/runtime" view=crate::pages::security::SecurityRuntimePage/>
+                    <Route path="/security/activity" view=crate::pages::security_activity::SecurityActivityPage/>
+                    <Route path="/security/settings" view=crate::pages::security::SecuritySettingsPage/>
                     <Route path="/audit" view=crate::pages::AuditLogPage/>
                     <Route path="/system/logs" view=crate::pages::system::logs::SystemLogsPage/>
                     <Route path="/system/packages" view=crate::pages::system::package_manager::PackageManagerPage/>
@@ -291,6 +300,8 @@ pub fn App() -> impl IntoView {
                     <Route path="/storage" view=StorageManagement/>
                     <Route path="/storage/disks" view=DiskManagementPage/>
                     <Route path="/storage/smart" view=SmartMonitoringPage/>
+                    <Route path="/storage/san" view=crate::pages::SanPage/>
+                    <Route path="/storage/san/new" view=crate::pages::SanWizard/>
                     <Route path="/storage/ceph" view=crate::pages::ceph::CephPage/>
                     <Route path="/network" view=NetworkManagement/>
                     <Route path="/gpu" view=GpuManagement/>

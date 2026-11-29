@@ -3256,6 +3256,7 @@ pub mod ovf;
 pub mod passthrough;
 pub mod remote_play;
 pub mod s3;
+pub mod san;
 pub mod sdn;
 pub mod sdn_zones;
 pub mod vm_devices;
@@ -7492,6 +7493,30 @@ pub struct NodePower {
     pub resume_stagger_secs: u32,
     #[serde(default = "default_stop_margin")]
     pub stop_margin_secs: u64,
+    /// A passthrough VM hibernates itself through the guest tools.
+    #[serde(default = "default_true")]
+    pub guest_hibernate: bool,
+    #[serde(default = "default_hibernate_timeout")]
+    pub hibernate_timeout_secs: u64,
+    #[serde(default = "default_hibernate_probe")]
+    pub hibernate_probe_secs: u64,
+    #[serde(default = "default_agent_linux")]
+    pub guest_agent_path_linux: String,
+    #[serde(default = "default_agent_windows")]
+    pub guest_agent_path_windows: String,
+}
+
+fn default_hibernate_timeout() -> u64 {
+    300
+}
+fn default_hibernate_probe() -> u64 {
+    15
+}
+fn default_agent_linux() -> String {
+    "/usr/bin/horcrux-guest-agent".into()
+}
+fn default_agent_windows() -> String {
+    r"C:\Program Files\Horcrux\Guest Tools\horcrux-guest-agent.exe".into()
 }
 
 fn default_save_fallback() -> String {
@@ -7535,6 +7560,10 @@ pub struct GuestPowerOverride {
     pub start_delay_secs: Option<u32>,
     pub start_order: Option<i32>,
     pub save_dir: Option<String>,
+    /// Hibernate through the guest tools when state cannot be saved
+    /// (passthrough hardware); None = node default.
+    #[serde(default)]
+    pub guest_hibernate: Option<bool>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -7587,6 +7616,42 @@ pub struct PowerGuest {
     pub host_stop_action: String,
     #[serde(default)]
     pub host_stop_reason: Option<String>,
+    /// Can the guest hibernate itself (passthrough VMs only; None = not asked).
+    #[serde(default)]
+    pub can_hibernate: Option<bool>,
+    #[serde(default)]
+    pub hibernate_detail: Option<String>,
+    /// VMs with host devices: what the kernel says about saving their state.
+    #[serde(default)]
+    pub device_save: Option<DeviceSaveInfo>,
+}
+
+/// `possible | unverified | impossible | not_applicable`, per device.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct DeviceSaveInfo {
+    pub verdict: String,
+    #[serde(default)]
+    pub code: Option<String>,
+    #[serde(default)]
+    pub reason: Option<String>,
+    #[serde(default)]
+    pub devices: Vec<DeviceSaveDevice>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct DeviceSaveDevice {
+    pub device: String,
+    pub kind: String,
+    #[serde(default)]
+    pub driver: Option<String>,
+    pub migration: DeviceMigration,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct DeviceMigration {
+    pub state: String,
+    #[serde(default)]
+    pub reason: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -7667,6 +7732,10 @@ pub async fn resume_guest_state(kind: &str, id: &str) -> Result<PowerGuest, ApiE
 
 pub async fn discard_guest_state(kind: &str, id: &str) -> Result<(), ApiError> {
     delete_json(&format!("/{}/{}/saved-state", guest_base(kind), id)).await
+}
+
+pub async fn hibernate_vm(id: &str) -> Result<serde_json::Value, ApiError> {
+    post_json(&format!("/vms/{id}/hibernate"), &serde_json::json!({})).await
 }
 
 pub async fn boot_saved_guests() -> Result<serde_json::Value, ApiError> {
@@ -7882,6 +7951,18 @@ pub async fn stop_task(upid: &str) -> Result<(), ApiError> {
     delete_json(&format!("/tasks/{}", upid)).await
 }
 
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+pub struct RebootRequired {
+    #[serde(default)]
+    pub required: bool,
+    #[serde(default)]
+    pub reasons: Vec<String>,
+}
+
+pub async fn get_reboot_required() -> Result<RebootRequired, ApiError> {
+    fetch_json("/system/reboot-required").await
+}
+
 // ---------------------------------------------------------------- Boot environments (ZFS)
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
@@ -7946,4 +8027,164 @@ pub async fn boot_env_action(path: &str, body: serde_json::Value) -> Result<Stri
 
 pub async fn delete_boot_environment(path: &str) -> Result<(), ApiError> {
     delete_json(&format!("/system/boot-environments{path}")).await
+}
+
+// ============================================================================
+// Security: vulnerability scanning and the host hardening baseline
+// ============================================================================
+
+pub use horcrux_common::security::{
+    HardeningApplyRequest, HardeningApplyResult, HardeningReport, HardeningRuleResult, RuleStatus,
+    RuntimeEvent, RuntimeSettings, RuntimeStatus, ScanRequest, ScanResult, ScanStatus, ScanSummary,
+    ScanTarget, ScanTargetKind, SecurityOverview, SecuritySettings, Severity, SeverityCounts,
+};
+pub use horcrux_common::security::{HostAdvisory, HostAffectedPackage, HostCveReport};
+
+pub async fn get_host_cve() -> Result<HostCveReport, ApiError> {
+    fetch_json("/security/host").await
+}
+
+pub async fn check_host_cve() -> Result<HostCveReport, ApiError> {
+    post_json("/security/host/check", &serde_json::json!({})).await
+}
+
+pub async fn get_runtime_status() -> Result<RuntimeStatus, ApiError> {
+    fetch_json("/security/runtime").await
+}
+
+pub async fn list_runtime_events(
+    min_priority: &str,
+    rule: &str,
+    container: &str,
+) -> Result<Vec<RuntimeEvent>, ApiError> {
+    let mut q = vec!["limit=500".to_string()];
+    for (k, v) in [
+        ("min_priority", min_priority),
+        ("rule", rule),
+        ("container", container),
+    ] {
+        if !v.is_empty() {
+            q.push(format!("{k}={}", js_sys::encode_uri_component(v)));
+        }
+    }
+    fetch_json(&format!("/security/runtime/events?{}", q.join("&"))).await
+}
+
+pub async fn clear_runtime_events() -> Result<(), ApiError> {
+    delete_json("/security/runtime/events").await
+}
+
+pub async fn get_security_overview() -> Result<SecurityOverview, ApiError> {
+    fetch_json("/security/overview").await
+}
+
+pub async fn get_security_settings() -> Result<SecuritySettings, ApiError> {
+    fetch_json("/security/settings").await
+}
+
+pub async fn put_security_settings(s: &SecuritySettings) -> Result<SecuritySettings, ApiError> {
+    put_json("/security/settings", s).await
+}
+
+pub async fn get_scan_targets() -> Result<Vec<ScanTarget>, ApiError> {
+    fetch_json("/security/targets").await
+}
+
+pub async fn list_security_scans() -> Result<Vec<ScanSummary>, ApiError> {
+    fetch_json("/security/scans?limit=200").await
+}
+
+pub async fn start_security_scan(
+    kind: ScanTargetKind,
+    target: &str,
+) -> Result<ScanSummary, ApiError> {
+    post_json(
+        "/security/scans",
+        &ScanRequest {
+            kind,
+            target: target.to_string(),
+        },
+    )
+    .await
+}
+
+pub async fn scan_all_targets() -> Result<Vec<ScanSummary>, ApiError> {
+    post_json("/security/scans/all", &serde_json::json!({})).await
+}
+
+pub async fn get_security_scan(id: &str) -> Result<ScanResult, ApiError> {
+    fetch_json(&format!("/security/scans/{id}")).await
+}
+
+pub async fn delete_security_scan(id: &str) -> Result<(), ApiError> {
+    delete_json(&format!("/security/scans/{id}")).await
+}
+
+pub async fn get_hardening() -> Result<HardeningReport, ApiError> {
+    fetch_json("/security/hardening").await
+}
+
+pub async fn hardening_apply(
+    rules: Vec<String>,
+    dry_run: bool,
+) -> Result<HardeningApplyResult, ApiError> {
+    post_json(
+        "/security/hardening/apply",
+        &HardeningApplyRequest { rules, dry_run },
+    )
+    .await
+}
+
+pub async fn hardening_revert(
+    rules: Vec<String>,
+    dry_run: bool,
+) -> Result<HardeningApplyResult, ApiError> {
+    post_json(
+        "/security/hardening/revert",
+        &HardeningApplyRequest { rules, dry_run },
+    )
+    .await
+}
+
+pub async fn hardening_report_text(format: &str) -> Result<String, ApiError> {
+    fetch_text(&format!("/security/hardening/report?format={format}")).await
+}
+
+// Security events: dashboard, event list, temporary blocks
+pub use horcrux_common::security_activity::{
+    ActivityDashboard, BlockRequest, BlockedClient, BruteForceSettings, DetectionSettings,
+    EventBucket, EventRule, TimelineEvent, TimelinePage, TopFailing, EVENT_KINDS,
+};
+
+pub async fn get_activity_dashboard(hours: u32) -> Result<ActivityDashboard, ApiError> {
+    fetch_json(&format!("/security/activity?hours={hours}")).await
+}
+
+/// `query` is the already encoded query string (without `?`).
+pub async fn list_activity_events(query: &str) -> Result<TimelinePage, ApiError> {
+    fetch_json(&format!("/security/activity/events?{query}")).await
+}
+
+pub async fn list_blocked_clients() -> Result<Vec<BlockedClient>, ApiError> {
+    fetch_json("/security/blocks").await
+}
+
+pub async fn block_client(ip: &str, minutes: u32, reason: &str) -> Result<BlockedClient, ApiError> {
+    post_json(
+        "/security/blocks",
+        &BlockRequest {
+            ip: ip.to_string(),
+            minutes,
+            reason: reason.to_string(),
+        },
+    )
+    .await
+}
+
+pub async fn unblock_client(ip: &str) -> Result<(), ApiError> {
+    delete_json(&format!(
+        "/security/blocks?ip={}",
+        js_sys::encode_uri_component(ip)
+    ))
+    .await
 }

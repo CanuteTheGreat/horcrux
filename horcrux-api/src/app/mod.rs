@@ -468,6 +468,9 @@ pub async fn run() -> anyhow::Result<()> {
     // Opt-in automatic idle power-down of `power-managed` lab nodes (leader only).
     #[cfg(feature = "cluster")]
     api::idle_power::spawn(state.clone());
+    // Scheduled vulnerability scans and hardening baseline checks.
+    api::security::spawn_scheduler(state.clone());
+    api::security::activity::spawn_detector(state.clone());
 
     // Save/resume of guests across host shutdown: token, boot pass, running snapshot.
     api::guest_state::engine::spawn(state.clone());
@@ -559,6 +562,8 @@ pub async fn run() -> anyhow::Result<()> {
         .merge(api::tasks::routes())
         .merge(api::ceph_admin::routes())
         .merge(api::audit_view::routes())
+        .merge(api::access_log::routes())
+        .merge(api::security::routes())
         .merge(api::node_shell::routes())
         .merge(api::sdn_zones::routes(&state))
         .merge(api::sdn_ovs::routes(&state))
@@ -586,6 +591,8 @@ pub async fn run() -> anyhow::Result<()> {
         .merge(api::dashboards::routes(&state));
     #[cfg(feature = "s3-gateway")]
     let protected_routes = protected_routes.merge(api::s3_gateway::routes(&state));
+    #[cfg(feature = "san")]
+    let protected_routes = protected_routes.merge(api::san::routes(&state));
 
     // USE-flag gated route groups (see src/features.rs): a feature that was
     // not compiled in has no routes, so its endpoints answer 404.
@@ -631,10 +638,32 @@ pub async fn run() -> anyhow::Result<()> {
             state.clone(),
             middleware::rbac::rbac_middleware::<AppState>,
         ))
+        // Tell the access log who the authenticated caller is.
+        .layer(axum_middleware::from_fn(api::access_log::identify))
         .layer(axum_middleware::from_fn_with_state(
             state.clone(),
             middleware::auth::auth_middleware::<AppState>,
         ));
+
+    let access_log = api::access_log::init(&horcrux_config);
+    let fallback_log = access_log.clone();
+
+    // The access-log layer below wraps the routed handlers, but a request for
+    // an unknown path falls through to `serve_dir` (the static/SPA fallback),
+    // which is attached after the layers and so bypasses them. An unmatched
+    // `/api/...` request (e.g. a probe of a non-existent endpoint) must still
+    // be recorded, so wrap the fallback with the recorder too. Static assets
+    // are left out of the rate-limit/CORS layers on purpose (a page load pulls
+    // many files); the recorder itself only logs `/api/...` paths, so real
+    // asset requests pass through it untouched.
+    let serve_dir = {
+        use tower::Layer as _;
+        let access_log_fb = access_log.clone();
+        axum_middleware::from_fn(move |conn_info, req, next| {
+            api::access_log::record_middleware(access_log_fb.clone(), conn_info, req, next)
+        })
+        .layer(serve_dir)
+    };
 
     // Build main app with public and protected routes
     let app = Router::new()
@@ -665,6 +694,10 @@ pub async fn run() -> anyhow::Result<()> {
                 next,
             )
         }))
+        // API access log: every /api request with caller, client and outcome
+        .layer(axum_middleware::from_fn(move |conn_info, req, next| {
+            api::access_log::record_middleware(access_log.clone(), conn_info, req, next)
+        }))
         // Prometheus: count every request by route pattern and status
         .layer(axum_middleware::from_fn_with_state(
             state.clone(),
@@ -672,7 +705,14 @@ pub async fn run() -> anyhow::Result<()> {
         ))
         // Note: Auth middleware will be added per-route or per-group later
         // Serve static files (frontend) - must be last to act as fallback
-        .fallback_service(serve_dir);
+        // The fallback is added after the layers above, so they do not wrap
+        // it: give it the access log itself, so an unknown /api path (404)
+        // is recorded like every other failed call.
+        .fallback_service(Router::new().fallback_service(serve_dir).layer(
+            axum_middleware::from_fn(move |conn_info, req, next| {
+                api::access_log::record_middleware(fallback_log.clone(), conn_info, req, next)
+            }),
+        ));
 
     // Set up graceful shutdown
     let shutdown_coordinator = shutdown::ShutdownCoordinator::new();
@@ -1934,7 +1974,7 @@ pub(crate) async fn start_vm_by_id(state: &Arc<AppState>, id: &str) -> Result<Vm
     emit_vm_state(&state, &vm, &old_status).await;
     // A gaming VM still installing Windows: its answer disc goes once the
     // installed guest's agent answers.
-    if let Some(d) = vm.disks.first().map(|d| std::path::PathBuf::from(&d.path)) {
+    if let Some(d) = crate::vm::rbd::vm_anchor(&vm) {
         if crate::vm::qemu::unattend_iso(&d).exists() {
             let poll = api::gaming::load_settings(&state).await.unattend_poll_secs;
             api::gaming::spawn_unattend_cleanup(state.clone(), id.clone(), d, poll);
@@ -2397,9 +2437,10 @@ async fn clone_vm(
             .clone_vm(&source_vm, clone_options)
             .await
             .map_err(|e| match e {
-                horcrux_common::Error::Conflict(_) | horcrux_common::Error::Validation(_) => {
-                    ApiError::from(e)
-                }
+                horcrux_common::Error::Conflict(_)
+                | horcrux_common::Error::Validation(_)
+                | horcrux_common::Error::AlreadyExists(_)
+                | horcrux_common::Error::NodeLacks { .. } => ApiError::from(e),
                 e => ApiError::Internal(format!("Failed to clone VM: {}", e)),
             })?;
         let _ = jobs
@@ -3317,7 +3358,7 @@ async fn generate_cloudinit(
         .await?;
     let attached = match vm.disks.first() {
         Some(d) => {
-            let seed = vm::qemu::cloudinit_seed(std::path::Path::new(&d.path));
+            let seed = vm::qemu::cloudinit_seed(&vm::rbd::anchor_of(&d.path, &vm_id));
             tokio::fs::copy(&iso_path, &seed).await?;
             Some(seed.to_string_lossy().to_string())
         }
@@ -3337,8 +3378,10 @@ async fn delete_cloudinit(
     state.cloudinit_manager.delete_iso(&vm_id).await?;
     if let Ok(vm) = state.vm_manager.get_vm(&vm_id).await {
         if let Some(d) = vm.disks.first() {
-            let _ = tokio::fs::remove_file(vm::qemu::cloudinit_seed(std::path::Path::new(&d.path)))
-                .await;
+            let _ = tokio::fs::remove_file(vm::qemu::cloudinit_seed(&vm::rbd::anchor_of(
+                &d.path, &vm_id,
+            )))
+            .await;
         }
     }
     Ok(StatusCode::NO_CONTENT)
@@ -5343,6 +5386,9 @@ struct AddStoragePoolRequest {
     name: String,
     storage_type: String,
     path: String,
+    /// LVM pools: `wipe_removed` / `discard_removed` / `shared`.
+    #[serde(default)]
+    lvm: Option<storage::lvm::LvmPoolOptions>,
 }
 
 async fn add_storage_pool(
@@ -5379,6 +5425,7 @@ async fn add_storage_pool(
         total: 0,     // Will be updated by backend
         enabled: true,
         source: None,
+        lvm: req.lvm,
     };
 
     let pool = state

@@ -6,6 +6,7 @@ pub mod devices;
 pub mod display;
 pub mod firmware;
 pub mod gaming;
+pub mod gpucap;
 pub mod handoff;
 pub mod hardware;
 pub mod hold;
@@ -20,6 +21,7 @@ pub mod pci;
 /// Virtual machine management module
 /// Handles QEMU/KVM, LXD, and Incus virtual machine lifecycle
 pub mod qemu;
+pub mod rbd;
 pub mod remote_play;
 pub mod replication;
 pub mod savestate;

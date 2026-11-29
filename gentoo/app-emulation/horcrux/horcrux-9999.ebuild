@@ -30,16 +30,20 @@ SLOT="0"
 # Container runtimes: lxc, podman (preferred OCI runtime, USE default), docker (secondary)
 # Platform features: backup (default), cluster (+HA), kubernetes, nas
 # Build options: cli, monitoring, systemd, webui (default)
+# Runtime tooling: security (installs the vulnerability scanner Security >
+#   Vulnerabilities uses; the scanning code itself is always built),
+#   runtime-detection (installs Falco, which Horcrux supervises itself)
 # NAS protocols: smb, nfs-server, afp, webdav, ftp
 # NAS auth: ldap (client), ldap-server, kerberos, ad (Active Directory)
 # NAS services: timemachine, s3-gateway, iscsi-target, rsync-server
 # NAS storage: nas-zfs, nas-btrfs, nas-mdraid, nas-lvm
 IUSE="
-	+backup cli +cluster docker incus kubernetes ldap lxc lxd +monitoring +pam +podman +qemu systemd +viewer +webui
+	+backup cli +cluster docker incus kubernetes ldap lxc lxd +monitoring +pam +podman +qemu san systemd +viewer +webui
 	nas smb nfs-server afp webdav ftp
 	ldap-server kerberos ad
 	timemachine s3-gateway iscsi-target rsync-server
 	nas-zfs nas-btrfs nas-mdraid nas-lvm
+	security runtime-detection
 "
 
 # At least one virtualization backend or container runtime must be enabled
@@ -129,8 +133,19 @@ RDEPEND="
 	nas-btrfs? ( sys-fs/btrfs-progs )
 	nas-mdraid? ( sys-fs/mdadm )
 	nas-lvm? ( sys-fs/lvm2 )
+	san? (
+		sys-apps/nvme-cli
+		sys-apps/util-linux
+		sys-block/open-iscsi
+		sys-cluster/sanlock
+		sys-fs/lvm2[lvm,sanlock]
+		sys-fs/multipath-tools
+	)
 
 	nas? ( sys-apps/acl )
+
+	security? ( app-containers/grype-bin )
+	runtime-detection? ( app-containers/falco-bin )
 "
 
 # Build dependencies
@@ -173,6 +188,7 @@ src_configure() {
 		$(usex podman "podman" "")
 		# Additional features
 		$(usex cluster "cluster" "")
+		$(usex san "san" "")
 		$(usex pam "pam" "")
 		$(usex backup "backup" "")
 		$(usex kubernetes "kubernetes" "")

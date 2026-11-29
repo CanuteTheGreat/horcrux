@@ -17,7 +17,7 @@ Horcrux is built in three layers; every fix that applies to every install lives 
 |---|---|---|
 | **core** | the headless server: kernel + ZFS (with `dist-kernel`, so every kernel update rebuilds `zfs-kmod`), installer, `horcrux-api` + web UI, chrony + the clock rules (`makestep 1 -1`, `rtcsync`, UTC RTC, sources re-resolved when a network comes up on dhcpcd/static/NetworkManager), the first-boot network wait + Portage tree sync, the overlay sync config, backup (restic to B2, 30 days, secrets provisioned after first boot), the password-separation and no-autologin rules | package `sys-apps/horcrux-core` (overlay `gentoo/`), image layer `build/live-iso/project/variants/core`, applied by `build.sh` to **every** image |
 | **desktop edition** (optional) | GNOME on Wayland (OpenRC + elogind, `gnome-light`); an XFCE edition for small devices follows the same pattern. Depends on core; adds only the desktop (`gnome-extra/horcrux-gnome-defaults`: tray icons, first-login Wi-Fi chooser, working login keyring) and generic desktop tools (Firefox, terminator, vim, virt-manager, CUPS, Bluetooth, ...) | `build/live-iso/project/variants/gnome-light` |
-| **machine layers** (private) | the owner's own machines (gringotts, hogshead, surface/madammalkins, owner-ws): his personal apps (Nextcloud client, Tailscale, ClamAV, rustinion agent, keepalived, ...), per-machine kernels, firmware, restore helpers and backup lists. Steam is owner-ws only | `build/live-iso/project/variants/{owner-common,gringotts,hogshead,...}` |
+| **machine layers** (private) | per-machine layers kept outside the public images: machine-specific apps, kernels, firmware, restore helpers and backup lists for individual installs | private overlay (not in this repository) |
 
 **Nothing personal or machine-specific is in a public image** (the server image and the public desktop editions). `build/live-iso/project/public-forbidden.txt` lists the
 packages that must never appear in one; the core and desktop Dockerfiles and the QEMU gates (`zfs-enc-test.py --public`) fail on any of them.
@@ -41,7 +41,7 @@ Always verify: `sha256sum -c horcrux-server-openrc-daily-x86_64.iso.sha256` (run
 
 | part | values |
 |---|---|
-| product | `horcrux`, `patronus` (a private per-machine image adds its machine name: `horcrux-hogshead-gnome-light-openrc-...`) |
+| product | `horcrux`, `patronus` (a private per-machine image adds its machine name: `horcrux-<machine>-gnome-light-openrc-...`) |
 | desktop env | `server` (no desktop), `gnome-light` (GNOME on Wayland, small app set); later `xfce`, `kde`, ... each as its own name |
 | init | `openrc` or `systemd` (both are built for every edition and architecture; see "OpenRC or systemd") |
 | channel | `daily` (rolling pre-release) or the release tag (`v0.2.0`) |
@@ -293,7 +293,12 @@ ssh_password_auth = false                 # default false: key-only root SSH
 filesystem = "ext4"                       # ext4 | xfs | zfs | xfs-luks (then also: luks_passphrase = "...", >= 12 chars)
 disks = ["first"]                         # or ["/dev/nvme0n1"]; "first" = first internal non-USB disk >= 8 GB
 swap = "auto"                             # auto (default: portable = encrypted hibernate swap, server = none) | none | hibernate
-zfs_raid = "mirror"                       # with filesystem = "zfs": single | mirror (needs two disks)
+zfs_raid = "mirror"                       # with filesystem = "zfs": single | mirror (2+ disks) | stripe (2+, no redundancy)
+                                          #   | raidz1 (3+ disks) | raidz2 (4+ disks); list every disk in disks = [...]
+# zfs_pool = "rpool"                      # root pool name (default rpool; a letter first, then letters/digits/_-.:)
+
+# [update]                                # products whose profile has update_channels (Patronus): the update channel,
+# channel = "stable"                      #   one of the profile's list (first = default); shown on the Services page + summary
 
 [network.management]
 mode = "static"                           # or "dhcp"
@@ -501,7 +506,7 @@ unsigned, so keep Secure Boot off after installing.
 
 ## Target-hardware notes
 
-**Lenovo ThinkBook 16 G6 IRL ("gringotts"; NVMe, UEFI, Intel Wi-Fi AX203)** - expected to work, **not yet tested on the real laptop**:
+**Lenovo ThinkBook 16 G6 IRL (NVMe, UEFI, Intel Wi-Fi AX203)** - expected to work, **not yet tested on the real laptop**:
 firmware setup: **F2** (or **Fn+F2**), or the **Novo button** (with the laptop off) -> *BIOS Setup* -> Security -> Secure Boot -> *Disabled*;
 **F12** for the one-time boot menu, pick the USB stick (UEFI entry).
 The kernel is Gentoo's generic distribution kernel with the full `linux-firmware` set; the AX203 Wi-Fi needs `iwlwifi` firmware (included; use `iwctl`
@@ -598,6 +603,15 @@ turns the menu off.
 | 9 Web UI URL and status | URL, uptime, service states, root fs, effective SSH settings, latest backups. |
 | 10 Restore a configuration backup | Lists `/var/backups/horcrux/*.tar.gz` and `*.tar.gz` on any attached USB stick. Refuses archives of another product, with paths outside the product's config paths, or with links; takes a `pre-restore` backup first. |
 | 11 Create a configuration backup | `/var/backups/horcrux/horcrux-config-manual-<time>.tar.gz` (consistent SQLite copy while the service runs), optionally copied to a USB stick. |
+| 12 Restart the web UI | Restarts the web service through the init system (OpenRC or systemd) and waits until its port listens again. |
+| 13 Turn SSH on or off | Shows whether sshd runs; stops + disables or enables + starts it (now and at boot). Warns first when you are connected over SSH. |
+| 14 Live system view | `top` (q returns to the menu). |
+| Product items | A product adds its own items with `console_items` in its installer profile (key, title, `run` argv, optional `show` argv, `ask` question whose answer fills `{answer}` as ONE argument, `confirm` + `then` argv run only after a yes). They are listed after 14; a key that clashes with a built-in one is ignored. |
+
+Option 2 also asks for IPv6: `a`uto (router advertisements / DHCPv6, dhcpcd's default), `s`tatic (address/prefix,
+`static ip6_address` + `noipv6rs`) or `n`one (`noipv6`). On a WAN/LAN product, option 1 asks for WAN, LAN and then any
+number of OPT interfaces (OPT1, OPT2 ...; `n` when done) and writes `opt_interfaces = [...]` next to
+`wan_interface`/`lan_interface`; a profile `roles_sync_cmd` (argv) then hands the new roles to the product at once.
 
 Screens (real QEMU captures from the CI run, UEFI, VGA console): the login on a protected console, then the menu.
 
