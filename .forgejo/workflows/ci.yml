@@ -139,6 +139,12 @@ jobs:
               if [ "$EVENT" = push ] && [ "$REF" = refs/heads/main ]; then
                 st=$(curl -fsS -H "Authorization: token ${TOKEN}" "$API/commits/${GITHUB_SHA}/statuses?limit=100" 2>/dev/null | python3 -c 'import json,sys; d=json.load(sys.stdin); print(any((x.get("context","").startswith("CI / Test (push") or x.get("context","").startswith("CI / Test (workflow_dispatch")) and x.get("status")=="success" for x in d))' 2>/dev/null || echo False)
                 [ "$st" = True ] && dup=true
+                # Forgejo posts no commit statuses for workflow_dispatch runs, so the landing run ff-merge-when-green.sh
+                # dispatched (landing=true, full tier) is invisible above: ask the runs API for a green landing run of this sha.
+                if [ "$dup" != true ]; then
+                  st=$(curl -fsS -H "Authorization: token ${TOKEN}" "$API/actions/runs?event=workflow_dispatch&status=success&head_sha=${GITHUB_SHA}&limit=20" 2>/dev/null | python3 -c 'import json,sys; d=json.load(sys.stdin); print(any(r.get("workflow_id")=="ci.yml" and r.get("status")=="success" and r.get("commit_sha")==sys.argv[1] and (json.loads(r.get("event_payload") or "{}").get("inputs") or {}).get("landing")=="true" for r in d.get("workflow_runs",[])))' "$GITHUB_SHA" 2>/dev/null || echo False)
+                  [ "$st" = True ] && dup=true
+                fi
               fi ;;
           esac
           # light branch tier (see the comment above this job): plain branch pushes defer the x86 matrix to landing
