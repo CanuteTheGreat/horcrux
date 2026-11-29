@@ -39,6 +39,7 @@ src_install() {
 	# -r3: the mirror copy of /boot to the extra drives (kernel postinst hook 95-horcrux-boot-sync). It was only in the image-time horcrux-tools
 	# tarball, so a fix never reached an installed machine; files/horcrux-boot-sync is byte-identical to
 	# build/live-iso/common/overlay/usr/bin/horcrux-boot-sync (tests/test_boot_sync_space.py).
+	# -r4: horcrux-boot-sync copies a Secure Boot ESP (shim + signed GRUB + enrollment cert) to each mirror drive instead of grub-install.
 	dobin "${FILESDIR}"/horcrux-boot-sync
 	if use systemd; then
 		systemd_dounit "${FILESDIR}"/horcrux-be-good.service
