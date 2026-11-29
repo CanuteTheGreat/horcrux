@@ -668,6 +668,12 @@ class Console:
         if rc == 0:
             self.clear_login_lock(name)
         self.say(f"Password of {name} changed." if rc == 0 else "could not change it: " + o)
+        if rc == 0:
+            # The web service keeps its own in-memory per-client login throttle (5 failures -> 429 for 15 min, even for the right
+            # password). Failed probes before the reset (the old password, a typo) leave the client locked out of the NEW password too
+            # (lab patronus-vm console-menu-reset-password "new password -> 429"). Restarting the web service clears it, as the
+            # non-PAM reset path already does.
+            self.restart_services((self.web,))
         if rc == 0 and self.yes("Use the same password for the root console login?", False):
             rc, o = S.sh(f"printf 'root:%s\\n' {S.shquote(pw)} | chpasswd")
             if rc == 0:

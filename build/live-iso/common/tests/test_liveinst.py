@@ -557,10 +557,13 @@ class ConsoleMenuFlows(unittest.TestCase):
             CM.shutil.which = lambda n: "/usr/sbin/" + n
             self.prof["web_auth"] = "pam"
             c = self.console(["pxadmin", GOOD_PW, GOOD_PW, "y"])
+            restarted = []
+            c.restart_services = lambda svcs: restarted.append(tuple(svcs))
             c.reset_password()
             flat = [x if isinstance(x, str) else " ".join(x) for x in calls]
             self.assertTrue(any("chpasswd" in x and "pxadmin" in x for x in flat), flat)
             self.assertIn("faillock --user pxadmin --reset", flat)
+            self.assertEqual(restarted, [(c.web,)], "the web service's in-memory login throttle must be cleared by a restart")
             self.assertIn("faillock --user root --reset", flat)
             self.assertLess(next(i for i, x in enumerate(flat) if "chpasswd" in x), flat.index("faillock --user pxadmin --reset"))
             # no faillock tool (PAM-less tier): the reset still works and runs nothing else
