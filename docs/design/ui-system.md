@@ -135,6 +135,7 @@ header actions collapse to icons with labels kept for screen readers.
 | `EmptyState` | `ui.rs` | title, one line of why, the fixing action |
 | Tabs | `.tabs/.tab` | underline tabs, `aria-selected` |
 | Forms | `.form-grid`, `.form-group`, `.form-help`, `.form-error` | label column 160 px on desktop, stacked on phones |
+| Field captions | `<label for="<id>">` + the control's `id` (or the control inside the label); a caption over several controls is `<span class="group-label" id=X>` on a `role="group" aria-labelledby=X` box | every `<label>` names exactly one control (clicking it focuses the field, screen readers announce it); the UX crawl's `orphan-label` check fails otherwise; ids inside a row loop carry the row index |
 | Dialog | `.modal-overlay/.modal-content` | 560 px default, header/body/footer, Esc closes, focus trapped by the page |
 | Toast | `.toast-stack` | bottom-right, auto-dismiss 6 s, errors stay until dismissed |
 | Log viewer | `.log-view` | mono, priority tint per line (`.log-crit/.log-err/.log-warn/.log-notice/.log-info/.log-debug`), live toggle, reboot separators |

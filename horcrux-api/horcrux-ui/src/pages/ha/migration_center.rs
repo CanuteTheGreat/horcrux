@@ -651,8 +651,8 @@ pub fn MigrationCenterPage() -> impl IntoView {
                                 })}
 
                                 <div class="form-group">
-                                    <label>"Target Node"</label>
-                                    <select
+                                    <label for="migration-center-target-node">"Target Node"</label>
+                                    <select id="migration-center-target-node"
                                         prop:value=target_node
                                         on:change=move |ev| set_target_node.set(event_target_value(&ev))
                                     >
@@ -678,8 +678,8 @@ pub fn MigrationCenterPage() -> impl IntoView {
                                 })}
 
                                 <div class="form-group">
-                                    <label>"Migration Type"</label>
-                                    <select
+                                    <label for="migration-center-migration-type">"Migration Type"</label>
+                                    <select id="migration-center-migration-type"
                                         prop:value=migration_type
                                         on:change=move |ev| set_migration_type.set(event_target_value(&ev))
                                     >
@@ -690,8 +690,8 @@ pub fn MigrationCenterPage() -> impl IntoView {
 
                                 <div class="form-row">
                                     <div class="form-group">
-                                        <label>"Timeout (seconds, 0 = none)"</label>
-                                        <input
+                                        <label for="migration-center-timeout-seconds-0-none">"Timeout (seconds, 0 = none)"</label>
+                                        <input id="migration-center-timeout-seconds-0-none"
                                             type="number"
                                             prop:value=migration_timeout
                                             on:input=move |ev| set_migration_timeout.set(event_target_value(&ev).parse().unwrap_or(0))
@@ -700,8 +700,8 @@ pub fn MigrationCenterPage() -> impl IntoView {
                                         />
                                     </div>
                                     <div class="form-group">
-                                        <label>"Bandwidth Limit (MB/s)"</label>
-                                        <input
+                                        <label for="migration-center-bandwidth-limit-mb-s">"Bandwidth Limit (MB/s)"</label>
+                                        <input id="migration-center-bandwidth-limit-mb-s"
                                             type="number"
                                             prop:value=move || bandwidth_limit.get().unwrap_or(0)
                                             on:input=move |ev| {
@@ -784,8 +784,8 @@ pub fn MigrationCenterPage() -> impl IntoView {
                                 </div>
 
                                 <div class="form-group">
-                                    <label>"Target Node"</label>
-                                    <select
+                                    <label for="migration-center-target-node-2">"Target Node"</label>
+                                    <select id="migration-center-target-node-2"
                                         prop:value=bulk_target_node
                                         on:change=move |ev| set_bulk_target_node.set(event_target_value(&ev))
                                     >
@@ -804,8 +804,8 @@ pub fn MigrationCenterPage() -> impl IntoView {
                                 </div>
 
                                 <div class="form-group">
-                                    <label>"Max Concurrent Migrations"</label>
-                                    <input
+                                    <label for="migration-center-max-concurrent-migrations">"Max Concurrent Migrations"</label>
+                                    <input id="migration-center-max-concurrent-migrations"
                                         type="number"
                                         prop:value=bulk_max_workers
                                         on:input=move |ev| set_bulk_max_workers.set(event_target_value(&ev).parse().unwrap_or(2))

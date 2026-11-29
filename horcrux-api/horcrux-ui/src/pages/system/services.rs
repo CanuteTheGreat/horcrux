@@ -202,8 +202,8 @@ pub fn ServicesPage() -> impl IntoView {
                         />
                     </div>
                     <div class="filter-controls">
-                        <label>"Filter by status:"</label>
-                        <select
+                        <label for="services-filter-by-status">"Filter by status:"</label>
+                        <select id="services-filter-by-status"
                             prop:value=filter_status
                             on:change=move |ev| set_filter_status.set(event_target_value(&ev))
                         >

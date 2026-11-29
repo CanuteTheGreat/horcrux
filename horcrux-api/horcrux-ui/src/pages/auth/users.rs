@@ -876,15 +876,15 @@ where
             <form class="create-user-form" on:submit=save>
                 <h2>{format!("Edit {}", user.username)}</h2>
                 <div class="form-group">
-                    <label>"Email"</label>
+                    <label for="edit-email">"Email"</label>
                     <input type="email" id="edit-email" prop:value=email on:input=move |ev| set_email.set(event_target_value(&ev))/>
                 </div>
                 <div class="form-group">
-                    <label>"Comment"</label>
+                    <label for="edit-comment">"Comment"</label>
                     <input type="text" id="edit-comment" prop:value=comment on:input=move |ev| set_comment.set(event_target_value(&ev))/>
                 </div>
                 <div class="form-group">
-                    <label>"Groups (comma separated)"</label>
+                    <label for="edit-groups">"Groups (comma separated)"</label>
                     <input type="text" id="edit-groups" prop:value=groups on:input=move |ev| set_groups.set(event_target_value(&ev))/>
                 </div>
                 <label class="checkbox">
@@ -893,7 +893,7 @@ where
                 </label>
                 {local.then(|| view! {
                     <div class="form-group">
-                        <label>"New password (leave empty to keep)"</label>
+                        <label for="edit-password">"New password (leave empty to keep)"</label>
                         <input type="password" id="edit-password" autocomplete="new-password"
                             prop:value=new_pw on:input=move |ev| set_new_pw.set(event_target_value(&ev))/>
                     </div>

@@ -232,17 +232,17 @@ pub fn DashboardsPage() -> impl IntoView {
                 <h2>{title}</h2>
                 <div class="form-row">
                     <div class="form-group">
-                        <label>"Name"</label>
+                        <label for="dash-name">"Name"</label>
                         <input type="text" id="dash-name" required prop:value=f_name
                             on:input=move |ev| set_f_name.set(event_target_value(&ev))/>
                     </div>
                     <div class="form-group">
-                        <label>"Description"</label>
+                        <label for="dash-desc">"Description"</label>
                         <input type="text" id="dash-desc" prop:value=f_desc
                             on:input=move |ev| set_f_desc.set(event_target_value(&ev))/>
                     </div>
                     <div class="form-group">
-                        <label>"Time range"</label>
+                        <label for="dash-range">"Time range"</label>
                         <select id="dash-range" on:change=move |ev| set_f_range.set(event_target_value(&ev))>
                             {RANGES.iter().map(|(id, label, _)| {
                                 let id = *id;
@@ -251,7 +251,7 @@ pub fn DashboardsPage() -> impl IntoView {
                         </select>
                     </div>
                     <div class="form-group">
-                        <label>"Refresh (s, 0 = off)"</label>
+                        <label for="dash-refresh">"Refresh (s, 0 = off)"</label>
                         <input type="number" id="dash-refresh" min="0" max="3600"
                             prop:value=move || f_refresh.get().to_string()
                             on:input=move |ev| set_f_refresh.set(event_target_value(&ev).parse().unwrap_or(0))/>

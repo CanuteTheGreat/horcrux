@@ -402,22 +402,22 @@ pub fn LxcContainerPage() -> impl IntoView {
             <h2>"Settings"</h2>
             <form id="lxc-config-form" class="form" on:submit=save>
                 <div class="form-row">
-                    <div class="form-group"><label>"Memory (MB)"</label>
+                    <div class="form-group"><label for="lxc-memory">"Memory (MB)"</label>
                         <input id="lxc-memory" type="number" min="16" prop:value=memory on:input=move |ev| set_memory.set(event_target_value(&ev))/></div>
-                    <div class="form-group"><label>"Swap (MB)"</label>
+                    <div class="form-group"><label for="lxc-swap">"Swap (MB)"</label>
                         <input id="lxc-swap" type="number" min="0" prop:value=swap on:input=move |ev| set_swap.set(event_target_value(&ev))/></div>
-                    <div class="form-group"><label>"CPU cores"</label>
+                    <div class="form-group"><label for="lxc-cpus">"CPU cores"</label>
                         <input id="lxc-cpus" type="number" min="1" prop:value=cpus on:input=move |ev| set_cpus.set(event_target_value(&ev))/></div>
-                    <div class="form-group"><label>"CPU limit (cores, optional)"</label>
+                    <div class="form-group"><label for="lxc-cpu-limit">"CPU limit (cores, optional)"</label>
                         <input id="lxc-cpu-limit" type="text" placeholder="e.g. 0.5" prop:value=cpu_limit on:input=move |ev| set_cpu_limit.set(event_target_value(&ev))/></div>
-                    <div class="form-group"><label>"CPU units (weight)"</label>
+                    <div class="form-group"><label for="lxc-cpu-units">"CPU units (weight)"</label>
                         <input id="lxc-cpu-units" type="number" min="1" max="10000" placeholder="100" prop:value=cpu_units on:input=move |ev| set_cpu_units.set(event_target_value(&ev))/></div>
                 </div>
-                <div class="form-group"><label>"Hostname"</label>
+                <div class="form-group"><label for="lxc-hostname">"Hostname"</label>
                     <input id="lxc-hostname" type="text" prop:value=hostname on:input=move |ev| set_hostname.set(event_target_value(&ev))/></div>
-                <div class="form-group"><label>"Network devices (one per line: name=eth0,bridge=vmbr0,tag=20,ip=dhcp|10.0.0.5/24,gw=10.0.0.1,ip6=auto,mtu=1500)"</label>
+                <div class="form-group"><label for="lxc-nets">"Network devices (one per line: name=eth0,bridge=vmbr0,tag=20,ip=dhcp|10.0.0.5/24,gw=10.0.0.1,ip6=auto,mtu=1500)"</label>
                     <textarea id="lxc-nets" rows="3" prop:value=nets on:input=move |ev| set_nets.set(event_target_value(&ev))></textarea></div>
-                <div class="form-group"><label>"Mount points (one per line: mp=/srv/data,source=/host/dir[,ro=1] for a bind mount, or mp=/var/lib/app for a managed volume)"</label>
+                <div class="form-group"><label for="lxc-mounts">"Mount points (one per line: mp=/srv/data,source=/host/dir[,ro=1] for a bind mount, or mp=/var/lib/app for a managed volume)"</label>
                     <textarea id="lxc-mounts" rows="3" prop:value=mounts on:input=move |ev| set_mounts.set(event_target_value(&ev))></textarea></div>
                 <div class="form-row">
                     <label><input id="lxc-nesting" type="checkbox" prop:checked=nesting on:change=move |ev| set_nesting.set(event_target_checked(&ev))/>" nesting"</label>
@@ -425,16 +425,16 @@ pub fn LxcContainerPage() -> impl IntoView {
                     <label><input id="lxc-fuse" type="checkbox" prop:checked=fuse on:change=move |ev| set_fuse.set(event_target_checked(&ev))/>" fuse"</label>
                     <label title="Save state (CRIU) needs a privileged container without a console or ttys; applies at the next start"><input id="lxc-checkpoint" type="checkbox" prop:checked=checkpoint on:change=move |ev| set_checkpoint.set(event_target_checked(&ev))/>" checkpointable (Save state)"</label>
                     <label><input id="lxc-onboot" type="checkbox" prop:checked=onboot on:change=move |ev| set_onboot.set(event_target_checked(&ev))/>" start at boot"</label>
-                    <div class="form-group"><label>"Boot order"</label>
+                    <div class="form-group"><label for="lxc-order">"Boot order"</label>
                         <input id="lxc-order" type="number" min="0" prop:value=order on:input=move |ev| set_order.set(event_target_value(&ev))/></div>
                 </div>
                 <div class="form-row">
-                    <div class="form-group"><label>"DNS servers"</label>
+                    <div class="form-group"><label for="lxc-nameserver">"DNS servers"</label>
                         <input id="lxc-nameserver" type="text" placeholder="use host settings" prop:value=nameserver on:input=move |ev| set_nameserver.set(event_target_value(&ev))/></div>
-                    <div class="form-group"><label>"DNS search domain"</label>
+                    <div class="form-group"><label for="lxc-searchdomain">"DNS search domain"</label>
                         <input id="lxc-searchdomain" type="text" prop:value=searchdomain on:input=move |ev| set_searchdomain.set(event_target_value(&ev))/></div>
                 </div>
-                <div class="form-group"><label>"SSH public keys (root, one per line)"</label>
+                <div class="form-group"><label for="lxc-ssh-keys">"SSH public keys (root, one per line)"</label>
                     <textarea id="lxc-ssh-keys" rows="2" prop:value=ssh_keys on:input=move |ev| set_ssh_keys.set(event_target_value(&ev))></textarea></div>
                 <div class="form-actions"><button id="lxc-save" type="submit" class="btn btn-primary" disabled=working>"Save settings"</button></div>
             </form>

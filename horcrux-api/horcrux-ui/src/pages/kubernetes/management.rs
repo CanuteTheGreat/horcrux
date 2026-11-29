@@ -263,17 +263,17 @@ pub fn KubernetesManagement() -> impl IntoView {
                         <div class="modal-body">
                             {move || connect_error.get().map(|e| view! { <div class="alert alert-error" id="k8s-connect-error">{e}</div> })}
                             <div class="form-group">
-                                <label>"Cluster Name"</label>
+                                <label for="k8s-connect-name">"Cluster Name"</label>
                                 <input id="k8s-connect-name" type="text" class="form-control" placeholder="production-cluster"
                                     prop:value=connect_name on:input=move |ev| connect_name.set(event_target_value(&ev))/>
                             </div>
                             <div class="form-group">
-                                <label>"Kubeconfig"</label>
+                                <label for="k8s-connect-kubeconfig">"Kubeconfig"</label>
                                 <textarea id="k8s-connect-kubeconfig" class="form-control" rows="10" placeholder="Paste your kubeconfig here..."
                                     prop:value=connect_kubeconfig on:input=move |ev| connect_kubeconfig.set(event_target_value(&ev))></textarea>
                             </div>
                             <div class="form-group">
-                                <label>"Context (Optional)"</label>
+                                <label for="k8s-connect-context">"Context (Optional)"</label>
                                 <input id="k8s-connect-context" type="text" class="form-control" placeholder="Leave empty for default"
                                     prop:value=connect_context on:input=move |ev| connect_context.set(event_target_value(&ev))/>
                             </div>

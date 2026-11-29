@@ -460,8 +460,8 @@ pub fn NotificationsPage() -> impl IntoView {
                             </div>
                             <div class="modal-body">
                                 <div class="form-group">
-                                    <label>"Channel Name"</label>
-                                    <input
+                                    <label for="notifications-channel-name">"Channel Name"</label>
+                                    <input id="notifications-channel-name"
                                         type="text"
                                         prop:value=form_name
                                         on:input=move |ev| set_form_name.set(event_target_value(&ev))
@@ -470,8 +470,8 @@ pub fn NotificationsPage() -> impl IntoView {
                                 </div>
 
                                 <div class="form-group">
-                                    <label>"Description (Optional)"</label>
-                                    <textarea
+                                    <label for="notifications-description-optional">"Description (Optional)"</label>
+                                    <textarea id="notifications-description-optional"
                                         prop:value=form_description
                                         on:input=move |ev| set_form_description.set(event_target_value(&ev))
                                         placeholder="Describe this notification channel"
@@ -480,8 +480,8 @@ pub fn NotificationsPage() -> impl IntoView {
                                 </div>
 
                                 <div class="form-group">
-                                    <label>"Channel Type"</label>
-                                    <select
+                                    <label for="notifications-channel-type">"Channel Type"</label>
+                                    <select id="notifications-channel-type"
                                         prop:value=form_type
                                         on:change=move |ev| set_form_type.set(event_target_value(&ev))
                                     >
@@ -500,8 +500,8 @@ pub fn NotificationsPage() -> impl IntoView {
                                         <div class="channel-config-section">
                                             <h3>"Email Configuration"</h3>
                                             <div class="form-group">
-                                                <label>"Email Address"</label>
-                                                <input
+                                                <label for="notifications-email-address">"Email Address"</label>
+                                                <input id="notifications-email-address"
                                                     type="email"
                                                     prop:value=form_email_address
                                                     on:input=move |ev| set_form_email_address.set(event_target_value(&ev))
@@ -510,8 +510,8 @@ pub fn NotificationsPage() -> impl IntoView {
                                             </div>
                                             <div class="form-row">
                                                 <div class="form-group">
-                                                    <label>"SMTP Server"</label>
-                                                    <input
+                                                    <label for="notifications-smtp-server">"SMTP Server"</label>
+                                                    <input id="notifications-smtp-server"
                                                         type="text"
                                                         prop:value=form_smtp_server
                                                         on:input=move |ev| set_form_smtp_server.set(event_target_value(&ev))
@@ -519,8 +519,8 @@ pub fn NotificationsPage() -> impl IntoView {
                                                     />
                                                 </div>
                                                 <div class="form-group">
-                                                    <label>"SMTP Port"</label>
-                                                    <input
+                                                    <label for="notifications-smtp-port">"SMTP Port"</label>
+                                                    <input id="notifications-smtp-port"
                                                         type="number"
                                                         prop:value=form_smtp_port
                                                         on:input=move |ev| set_form_smtp_port.set(event_target_value(&ev).parse().unwrap_or(587))
@@ -530,8 +530,8 @@ pub fn NotificationsPage() -> impl IntoView {
                                             </div>
                                             <div class="form-row">
                                                 <div class="form-group">
-                                                    <label>"Username"</label>
-                                                    <input
+                                                    <label for="notifications-username">"Username"</label>
+                                                    <input id="notifications-username"
                                                         type="text"
                                                         prop:value=form_smtp_username
                                                         on:input=move |ev| set_form_smtp_username.set(event_target_value(&ev))
@@ -539,8 +539,8 @@ pub fn NotificationsPage() -> impl IntoView {
                                                     />
                                                 </div>
                                                 <div class="form-group">
-                                                    <label>"Password"</label>
-                                                    <input
+                                                    <label for="notifications-password">"Password"</label>
+                                                    <input id="notifications-password"
                                                         type="password"
                                                         prop:value=form_smtp_password
                                                         on:input=move |ev| set_form_smtp_password.set(event_target_value(&ev))
@@ -565,8 +565,8 @@ pub fn NotificationsPage() -> impl IntoView {
                                         <div class="channel-config-section">
                                             <h3>"Slack Configuration"</h3>
                                             <div class="form-group">
-                                                <label>"Webhook URL"</label>
-                                                <input
+                                                <label for="notifications-webhook-url">"Webhook URL"</label>
+                                                <input id="notifications-webhook-url"
                                                     type="url"
                                                     prop:value=form_slack_webhook_url
                                                     on:input=move |ev| set_form_slack_webhook_url.set(event_target_value(&ev))
@@ -575,8 +575,8 @@ pub fn NotificationsPage() -> impl IntoView {
                                             </div>
                                             <div class="form-row">
                                                 <div class="form-group">
-                                                    <label>"Channel (Optional)"</label>
-                                                    <input
+                                                    <label for="notifications-channel-optional">"Channel (Optional)"</label>
+                                                    <input id="notifications-channel-optional"
                                                         type="text"
                                                         prop:value=form_slack_channel
                                                         on:input=move |ev| set_form_slack_channel.set(event_target_value(&ev))
@@ -584,8 +584,8 @@ pub fn NotificationsPage() -> impl IntoView {
                                                     />
                                                 </div>
                                                 <div class="form-group">
-                                                    <label>"Username (Optional)"</label>
-                                                    <input
+                                                    <label for="notifications-username-optional">"Username (Optional)"</label>
+                                                    <input id="notifications-username-optional"
                                                         type="text"
                                                         prop:value=form_slack_username
                                                         on:input=move |ev| set_form_slack_username.set(event_target_value(&ev))
@@ -594,8 +594,8 @@ pub fn NotificationsPage() -> impl IntoView {
                                                 </div>
                                             </div>
                                             <div class="form-group">
-                                                <label>"Icon Emoji (Optional)"</label>
-                                                <input
+                                                <label for="notifications-icon-emoji-optional">"Icon Emoji (Optional)"</label>
+                                                <input id="notifications-icon-emoji-optional"
                                                     type="text"
                                                     prop:value=form_slack_icon_emoji
                                                     on:input=move |ev| set_form_slack_icon_emoji.set(event_target_value(&ev))
@@ -609,8 +609,8 @@ pub fn NotificationsPage() -> impl IntoView {
                                         <div class="channel-config-section">
                                             <h3>"Microsoft Teams Configuration"</h3>
                                             <div class="form-group">
-                                                <label>"Webhook URL"</label>
-                                                <input
+                                                <label for="notifications-webhook-url-2">"Webhook URL"</label>
+                                                <input id="notifications-webhook-url-2"
                                                     type="url"
                                                     prop:value=form_teams_webhook_url
                                                     on:input=move |ev| set_form_teams_webhook_url.set(event_target_value(&ev))
@@ -624,8 +624,8 @@ pub fn NotificationsPage() -> impl IntoView {
                                         <div class="channel-config-section">
                                             <h3>"Discord Configuration"</h3>
                                             <div class="form-group">
-                                                <label>"Webhook URL"</label>
-                                                <input
+                                                <label for="notifications-webhook-url-3">"Webhook URL"</label>
+                                                <input id="notifications-webhook-url-3"
                                                     type="url"
                                                     prop:value=form_discord_webhook_url
                                                     on:input=move |ev| set_form_discord_webhook_url.set(event_target_value(&ev))
@@ -633,8 +633,8 @@ pub fn NotificationsPage() -> impl IntoView {
                                                 />
                                             </div>
                                             <div class="form-group">
-                                                <label>"Username (Optional)"</label>
-                                                <input
+                                                <label for="notifications-username-optional-2">"Username (Optional)"</label>
+                                                <input id="notifications-username-optional-2"
                                                     type="text"
                                                     prop:value=form_discord_username
                                                     on:input=move |ev| set_form_discord_username.set(event_target_value(&ev))
@@ -648,8 +648,8 @@ pub fn NotificationsPage() -> impl IntoView {
                                         <div class="channel-config-section">
                                             <h3>"PagerDuty Configuration"</h3>
                                             <div class="form-group">
-                                                <label>"Routing Key"</label>
-                                                <input
+                                                <label for="notifications-routing-key">"Routing Key"</label>
+                                                <input id="notifications-routing-key"
                                                     type="text"
                                                     prop:value=form_pagerduty_routing_key
                                                     on:input=move |ev| set_form_pagerduty_routing_key.set(event_target_value(&ev))
@@ -657,8 +657,8 @@ pub fn NotificationsPage() -> impl IntoView {
                                                 />
                                             </div>
                                             <div class="form-group">
-                                                <label>"Severity"</label>
-                                                <select
+                                                <label for="notifications-severity">"Severity"</label>
+                                                <select id="notifications-severity"
                                                     prop:value=form_pagerduty_severity
                                                     on:change=move |ev| set_form_pagerduty_severity.set(event_target_value(&ev))
                                                 >
@@ -675,8 +675,8 @@ pub fn NotificationsPage() -> impl IntoView {
                                         <div class="channel-config-section">
                                             <h3>"Webhook Configuration"</h3>
                                             <div class="form-group">
-                                                <label>"Webhook URL"</label>
-                                                <input
+                                                <label for="notifications-webhook-url-4">"Webhook URL"</label>
+                                                <input id="notifications-webhook-url-4"
                                                     type="url"
                                                     prop:value=form_webhook_url
                                                     on:input=move |ev| set_form_webhook_url.set(event_target_value(&ev))
@@ -684,8 +684,8 @@ pub fn NotificationsPage() -> impl IntoView {
                                                 />
                                             </div>
                                             <div class="form-group">
-                                                <label>"HTTP Method"</label>
-                                                <select
+                                                <label for="notifications-http-method">"HTTP Method"</label>
+                                                <select id="notifications-http-method"
                                                     prop:value=form_webhook_method
                                                     on:change=move |ev| set_form_webhook_method.set(event_target_value(&ev))
                                                 >
@@ -695,8 +695,8 @@ pub fn NotificationsPage() -> impl IntoView {
                                                 </select>
                                             </div>
                                             <div class="form-group">
-                                                <label>"Headers (one per line, Header: Value)"</label>
-                                                <textarea
+                                                <label for="notifications-headers-one-per-line">"Headers (one per line, Header: Value)"</label>
+                                                <textarea id="notifications-headers-one-per-line"
                                                     prop:value=form_webhook_headers
                                                     on:input=move |ev| set_form_webhook_headers.set(event_target_value(&ev))
                                                     placeholder="Content-Type: application/json\nAuthorization: Bearer token123"

@@ -317,10 +317,10 @@ pub fn ServicesPage() -> impl IntoView {
             <div class="bg-white p-4 rounded-lg shadow space-y-4">
                 <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
                     <div>
-                        <label class="block text-sm font-medium text-gray-700 mb-2">
+                        <label for="services-search-services" class="block text-sm font-medium text-gray-700 mb-2">
                             "Search Services"
                         </label>
-                        <input
+                        <input id="services-search-services"
                             type="text"
                             placeholder="Filter by service name..."
                             class="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
@@ -329,10 +329,10 @@ pub fn ServicesPage() -> impl IntoView {
                         />
                     </div>
                     <div>
-                        <label class="block text-sm font-medium text-gray-700 mb-2">
+                        <label for="services-service-type" class="block text-sm font-medium text-gray-700 mb-2">
                             "Service Type"
                         </label>
-                        <select
+                        <select id="services-service-type"
                             class="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
                             on:change=move |ev| set_service_type_filter.set(event_target_value(&ev))
                         >
@@ -495,10 +495,10 @@ pub fn ServicesPage() -> impl IntoView {
                             // Basic service info
                             <div class="grid grid-cols-2 gap-4">
                                 <div>
-                                    <label class="block text-sm font-medium text-gray-700 mb-2">
+                                    <label for="services-service-name" class="block text-sm font-medium text-gray-700 mb-2">
                                         "Service Name"
                                     </label>
-                                    <input
+                                    <input id="services-service-name"
                                         type="text"
                                         required
                                         class="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
@@ -507,10 +507,10 @@ pub fn ServicesPage() -> impl IntoView {
                                     />
                                 </div>
                                 <div>
-                                    <label class="block text-sm font-medium text-gray-700 mb-2">
+                                    <label for="services-service-type-2" class="block text-sm font-medium text-gray-700 mb-2">
                                         "Service Type"
                                     </label>
-                                    <select
+                                    <select id="services-service-type-2"
                                         class="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
                                         on:change=move |ev| set_service_type.set(event_target_value(&ev))
                                     >
@@ -524,7 +524,7 @@ pub fn ServicesPage() -> impl IntoView {
                             // Ports section
                             <div>
                                 <div class="flex justify-between items-center mb-2">
-                                    <label class="text-sm font-medium text-gray-700">"Ports"</label>
+                                    <span class="group-label text-sm font-medium text-gray-700">"Ports"</span>
                                     <button
                                         on:click=move |_| add_service_port()
                                         class="px-2 py-1 bg-blue-600 text-white text-xs rounded hover:bg-blue-700"
@@ -603,7 +603,7 @@ pub fn ServicesPage() -> impl IntoView {
                             // Selectors section
                             <div>
                                 <div class="flex justify-between items-center mb-2">
-                                    <label class="text-sm font-medium text-gray-700">"Selectors"</label>
+                                    <span class="group-label text-sm font-medium text-gray-700">"Selectors"</span>
                                     <button
                                         on:click=move |_| add_selector()
                                         class="px-2 py-1 bg-blue-600 text-white text-xs rounded hover:bg-blue-700"

@@ -890,10 +890,10 @@ pub fn SnapshotManagerPage() -> impl IntoView {
 
                             <div class="p-6 space-y-4">
                                 <div>
-                                    <label class="block text-sm font-medium text-gray-700 mb-1">
+                                    <label for="snapshot-manager-snapshot-name" class="block text-sm font-medium text-gray-700 mb-1">
                                         "Snapshot Name"
                                     </label>
-                                    <input
+                                    <input id="snapshot-manager-snapshot-name"
                                         type="text"
                                         placeholder="snapshot-$(date +%Y%m%d-%H%M%S)"
                                         prop:value=move || snapshot_name.get()
@@ -902,10 +902,10 @@ pub fn SnapshotManagerPage() -> impl IntoView {
                                     />
                                 </div>
                                 <div>
-                                    <label class="block text-sm font-medium text-gray-700 mb-1">
+                                    <label for="snapshot-manager-description" class="block text-sm font-medium text-gray-700 mb-1">
                                         "Description"
                                     </label>
-                                    <textarea
+                                    <textarea id="snapshot-manager-description"
                                         placeholder="Optional description for this snapshot"
                                         prop:value=move || snapshot_description.get()
                                         on:input=move |ev| set_snapshot_description.set(event_target_value(&ev))
@@ -962,10 +962,10 @@ pub fn SnapshotManagerPage() -> impl IntoView {
 
                             <div class="p-6 space-y-4">
                                 <div>
-                                    <label class="block text-sm font-medium text-gray-700 mb-1">
+                                    <label for="snapshot-manager-schedule-name" class="block text-sm font-medium text-gray-700 mb-1">
                                         "Schedule Name"
                                     </label>
-                                    <input
+                                    <input id="snapshot-manager-schedule-name"
                                         type="text"
                                         placeholder="Daily Snapshots"
                                         prop:value=move || schedule_name.get()
@@ -974,10 +974,10 @@ pub fn SnapshotManagerPage() -> impl IntoView {
                                     />
                                 </div>
                                 <div>
-                                    <label class="block text-sm font-medium text-gray-700 mb-1">
+                                    <label for="snapshot-manager-description-2" class="block text-sm font-medium text-gray-700 mb-1">
                                         "Description"
                                     </label>
-                                    <input
+                                    <input id="snapshot-manager-description-2"
                                         type="text"
                                         placeholder="Optional description"
                                         prop:value=move || schedule_description.get()
@@ -986,10 +986,10 @@ pub fn SnapshotManagerPage() -> impl IntoView {
                                     />
                                 </div>
                                 <div>
-                                    <label class="block text-sm font-medium text-gray-700 mb-1">
+                                    <label for="snapshot-manager-schedule" class="block text-sm font-medium text-gray-700 mb-1">
                                         "Schedule"
                                     </label>
-                                    <select
+                                    <select id="snapshot-manager-schedule"
                                         on:change=move |ev| set_schedule_cron.set(event_target_value(&ev))
                                         class="w-full px-3 py-2 border border-gray-300 rounded-lg"
                                     >
@@ -1056,10 +1056,10 @@ pub fn SnapshotManagerPage() -> impl IntoView {
                             <div class="p-6 space-y-4">
                                 <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
                                     <div>
-                                        <label class="block text-sm font-medium text-gray-700 mb-1">
+                                        <label for="snapshot-manager-quota-name" class="block text-sm font-medium text-gray-700 mb-1">
                                             "Quota Name"
                                         </label>
-                                        <input
+                                        <input id="snapshot-manager-quota-name"
                                             type="text"
                                             placeholder="Default Quota"
                                             prop:value=move || quota_name.get()
@@ -1068,10 +1068,10 @@ pub fn SnapshotManagerPage() -> impl IntoView {
                                         />
                                     </div>
                                     <div>
-                                        <label class="block text-sm font-medium text-gray-700 mb-1">
+                                        <label for="snapshot-manager-quota-type" class="block text-sm font-medium text-gray-700 mb-1">
                                             "Quota Type"
                                         </label>
-                                        <select
+                                        <select id="snapshot-manager-quota-type"
                                             on:change=move |ev| {
                                                 let value = event_target_value(&ev);
                                                 let quota_type = match value.as_str() {
@@ -1091,14 +1091,14 @@ pub fn SnapshotManagerPage() -> impl IntoView {
                                 </div>
                                 <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
                                     <div>
-                                        <label class="block text-sm font-medium text-gray-700 mb-1">
+                                        <label for="snapshot-manager-move-match-quota-type" class="block text-sm font-medium text-gray-700 mb-1">
                                             {move || match quota_type.get() {
                                                 QuotaType::MaxCount => "Max Snapshots",
                                                 QuotaType::MaxSize => "Max Size (GB)",
                                                 QuotaType::MaxAge => "Max Age (days)",
                                             }}
                                         </label>
-                                        <input
+                                        <input id="snapshot-manager-move-match-quota-type"
                                             type="number"
                                             min="1"
                                             prop:value=move || quota_limit.get().to_string()
@@ -1107,10 +1107,10 @@ pub fn SnapshotManagerPage() -> impl IntoView {
                                         />
                                     </div>
                                     <div>
-                                        <label class="block text-sm font-medium text-gray-700 mb-1">
+                                        <label for="snapshot-manager-cleanup-policy" class="block text-sm font-medium text-gray-700 mb-1">
                                             "Cleanup Policy"
                                         </label>
-                                        <select
+                                        <select id="snapshot-manager-cleanup-policy"
                                             on:change=move |ev| {
                                                 let value = event_target_value(&ev);
                                                 let policy = match value.as_str() {
@@ -1129,10 +1129,10 @@ pub fn SnapshotManagerPage() -> impl IntoView {
                                     </div>
                                 </div>
                                 <div>
-                                    <label class="block text-sm font-medium text-gray-700 mb-1">
+                                    <label for="snapshot-manager-storage-path" class="block text-sm font-medium text-gray-700 mb-1">
                                         "Storage Path"
                                     </label>
-                                    <input
+                                    <input id="snapshot-manager-storage-path"
                                         type="text"
                                         prop:value=move || quota_storage_path.get()
                                         on:input=move |ev| set_quota_storage_path.set(event_target_value(&ev))
@@ -1140,10 +1140,10 @@ pub fn SnapshotManagerPage() -> impl IntoView {
                                     />
                                 </div>
                                 <div>
-                                    <label class="block text-sm font-medium text-gray-700 mb-1">
+                                    <label for="snapshot-manager-description-3" class="block text-sm font-medium text-gray-700 mb-1">
                                         "Description"
                                     </label>
-                                    <textarea
+                                    <textarea id="snapshot-manager-description-3"
                                         placeholder="Optional description"
                                         prop:value=move || quota_description.get()
                                         on:input=move |ev| set_quota_description.set(event_target_value(&ev))

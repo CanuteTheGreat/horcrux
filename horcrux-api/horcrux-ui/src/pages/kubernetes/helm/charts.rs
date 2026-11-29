@@ -293,10 +293,10 @@ pub fn HelmChartsPage() -> impl IntoView {
             <div class="bg-white p-4 rounded-lg shadow space-y-4">
                 <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
                     <div class="md:col-span-2">
-                        <label class="block text-sm font-medium text-gray-700 mb-2">
+                        <label for="charts-search-charts" class="block text-sm font-medium text-gray-700 mb-2">
                             "Search Charts"
                         </label>
-                        <input
+                        <input id="charts-search-charts"
                             type="text"
                             placeholder="Search for charts (e.g., nginx, wordpress, mysql)..."
                             class="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
@@ -308,10 +308,10 @@ pub fn HelmChartsPage() -> impl IntoView {
                         />
                     </div>
                     <div>
-                        <label class="block text-sm font-medium text-gray-700 mb-2">
+                        <label for="charts-repository-filter" class="block text-sm font-medium text-gray-700 mb-2">
                             "Repository Filter"
                         </label>
-                        <select
+                        <select id="charts-repository-filter"
                             class="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
                             on:change=move |ev| {
                                 set_selected_repo.set(event_target_value(&ev));
@@ -556,10 +556,10 @@ pub fn HelmChartsPage() -> impl IntoView {
                                     <h4 class="font-medium text-gray-900">"Installation Configuration"</h4>
 
                                     <div>
-                                        <label class="block text-sm font-medium text-gray-700 mb-2">
+                                        <label for="charts-release-name" class="block text-sm font-medium text-gray-700 mb-2">
                                             "Release Name"
                                         </label>
-                                        <input
+                                        <input id="charts-release-name"
                                             type="text"
                                             required
                                             class="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
@@ -569,10 +569,10 @@ pub fn HelmChartsPage() -> impl IntoView {
                                     </div>
 
                                     <div>
-                                        <label class="block text-sm font-medium text-gray-700 mb-2">
+                                        <label for="charts-target-namespace" class="block text-sm font-medium text-gray-700 mb-2">
                                             "Target Namespace"
                                         </label>
-                                        <input
+                                        <input id="charts-target-namespace"
                                             type="text"
                                             required
                                             class="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
@@ -582,10 +582,10 @@ pub fn HelmChartsPage() -> impl IntoView {
                                     </div>
 
                                     <div>
-                                        <label class="block text-sm font-medium text-gray-700 mb-2">
+                                        <label for="charts-chart-version" class="block text-sm font-medium text-gray-700 mb-2">
                                             "Chart Version"
                                         </label>
-                                        <select
+                                        <select id="charts-chart-version"
                                             class="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
                                             on:change=move |ev| set_selected_version.set(event_target_value(&ev))
                                         >

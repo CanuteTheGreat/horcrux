@@ -374,10 +374,10 @@ pub fn IngressesPage() -> impl IntoView {
             // Search filter
             <div class="bg-white p-4 rounded-lg shadow">
                 <div class="max-w-md">
-                    <label class="block text-sm font-medium text-gray-700 mb-2">
+                    <label for="ingresses-search-ingresses" class="block text-sm font-medium text-gray-700 mb-2">
                         "Search Ingresses"
                     </label>
-                    <input
+                    <input id="ingresses-search-ingresses"
                         type="text"
                         placeholder="Filter by name or host..."
                         class="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
@@ -550,10 +550,10 @@ pub fn IngressesPage() -> impl IntoView {
                             // Basic ingress info
                             <div class="grid grid-cols-2 gap-4">
                                 <div>
-                                    <label class="block text-sm font-medium text-gray-700 mb-2">
+                                    <label for="ingresses-ingress-name" class="block text-sm font-medium text-gray-700 mb-2">
                                         "Ingress Name"
                                     </label>
-                                    <input
+                                    <input id="ingresses-ingress-name"
                                         type="text"
                                         required
                                         class="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
@@ -562,10 +562,10 @@ pub fn IngressesPage() -> impl IntoView {
                                     />
                                 </div>
                                 <div>
-                                    <label class="block text-sm font-medium text-gray-700 mb-2">
+                                    <label for="ingresses-ingress-class" class="block text-sm font-medium text-gray-700 mb-2">
                                         "Ingress Class"
                                     </label>
-                                    <input
+                                    <input id="ingresses-ingress-class"
                                         type="text"
                                         placeholder="nginx, traefik, etc."
                                         class="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
@@ -578,7 +578,7 @@ pub fn IngressesPage() -> impl IntoView {
                             // Rules section
                             <div>
                                 <div class="flex justify-between items-center mb-4">
-                                    <label class="text-sm font-medium text-gray-700">"Ingress Rules"</label>
+                                    <span class="group-label text-sm font-medium text-gray-700">"Ingress Rules"</span>
                                     <button
                                         on:click=move |_| add_rule()
                                         class="px-3 py-1 bg-blue-600 text-white text-sm rounded hover:bg-blue-700"
@@ -608,10 +608,10 @@ pub fn IngressesPage() -> impl IntoView {
 
                                                 // Host field
                                                 <div class="mb-3">
-                                                    <label class="block text-sm font-medium text-gray-700 mb-1">
+                                                    <label for=format!("ingress-rule-{rule_index}-host") class="block text-sm font-medium text-gray-700 mb-1">
                                                         "Host"
                                                     </label>
-                                                    <input
+                                                    <input id=format!("ingress-rule-{rule_index}-host")
                                                         type="text"
                                                         placeholder="example.com or leave empty for wildcard"
                                                         class="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm"
@@ -630,7 +630,7 @@ pub fn IngressesPage() -> impl IntoView {
                                                 // Paths section
                                                 <div>
                                                     <div class="flex justify-between items-center mb-2">
-                                                        <label class="text-sm font-medium text-gray-700">"Paths"</label>
+                                                        <span class="group-label text-sm font-medium text-gray-700">"Paths"</span>
                                                         <button
                                                             on:click=move |_| add_path_to_rule(rule_index)
                                                             class="px-2 py-1 bg-green-600 text-white text-xs rounded hover:bg-green-700"
@@ -650,8 +650,8 @@ pub fn IngressesPage() -> impl IntoView {
                                                             view! {
                                                                 <div class="grid grid-cols-4 gap-2 items-end">
                                                                     <div>
-                                                                        <label class="block text-xs text-gray-600 mb-1">"Path"</label>
-                                                                        <input
+                                                                        <label for=format!("ingress-rule-{rule_index}-path-{path_index}") class="block text-xs text-gray-600 mb-1">"Path"</label>
+                                                                        <input id=format!("ingress-rule-{rule_index}-path-{path_index}")
                                                                             type="text"
                                                                             placeholder="/api"
                                                                             class="w-full px-2 py-1 border border-gray-300 rounded text-sm"
@@ -669,8 +669,8 @@ pub fn IngressesPage() -> impl IntoView {
                                                                         />
                                                                     </div>
                                                                     <div>
-                                                                        <label class="block text-xs text-gray-600 mb-1">"Type"</label>
-                                                                        <select
+                                                                        <label for=format!("ingress-rule-{rule_index}-type-{path_index}") class="block text-xs text-gray-600 mb-1">"Type"</label>
+                                                                        <select id=format!("ingress-rule-{rule_index}-type-{path_index}")
                                                                             class="w-full px-2 py-1 border border-gray-300 rounded text-sm"
                                                                             on:change=move |ev| {
                                                                                 let value = event_target_value(&ev);
@@ -688,8 +688,8 @@ pub fn IngressesPage() -> impl IntoView {
                                                                         </select>
                                                                     </div>
                                                                     <div>
-                                                                        <label class="block text-xs text-gray-600 mb-1">"Service"</label>
-                                                                        <input
+                                                                        <label for=format!("ingress-rule-{rule_index}-service-{path_index}") class="block text-xs text-gray-600 mb-1">"Service"</label>
+                                                                        <input id=format!("ingress-rule-{rule_index}-service-{path_index}")
                                                                             type="text"
                                                                             placeholder="service-name"
                                                                             class="w-full px-2 py-1 border border-gray-300 rounded text-sm"
@@ -749,7 +749,7 @@ pub fn IngressesPage() -> impl IntoView {
                             // TLS section
                             <div>
                                 <div class="flex justify-between items-center mb-2">
-                                    <label class="text-sm font-medium text-gray-700">"TLS Configuration"</label>
+                                    <span class="group-label text-sm font-medium text-gray-700">"TLS Configuration"</span>
                                     <button
                                         on:click=move |_| add_tls()
                                         class="px-2 py-1 bg-blue-600 text-white text-xs rounded hover:bg-blue-700"
@@ -808,7 +808,7 @@ pub fn IngressesPage() -> impl IntoView {
                             // Annotations section
                             <div>
                                 <div class="flex justify-between items-center mb-2">
-                                    <label class="text-sm font-medium text-gray-700">"Annotations"</label>
+                                    <span class="group-label text-sm font-medium text-gray-700">"Annotations"</span>
                                     <button
                                         on:click=move |_| add_annotation()
                                         class="px-2 py-1 bg-blue-600 text-white text-xs rounded hover:bg-blue-700"

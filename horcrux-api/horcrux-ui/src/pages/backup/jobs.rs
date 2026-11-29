@@ -271,8 +271,8 @@ pub fn BackupJobsPage() -> impl IntoView {
                                 {SCHEDULE_PRESETS.iter().map(|(v, l)| view! { <option value=*v>{format!("{l} ({v})")}</option> }).collect_view()}
                             </select>
                         </div>
-                        <div class="form-group" id="job-targets">
-                            <label>"VMs / containers"</label>
+                        <div class="form-group" id="job-targets" role="group" aria-labelledby="job-targets-caption">
+                            <span class="group-label" id="job-targets-caption">"VMs / containers"</span>
                             {move || guests.get().into_iter().map(|g| {
                                 let id = g.id.clone();
                                 let id2 = g.id.clone();
@@ -317,8 +317,8 @@ pub fn BackupJobsPage() -> impl IntoView {
                                 }).collect_view()}
                             </select>
                         </div>
-                        <div class="form-group">
-                            <label>"Retention (blank = unset; all blank keeps everything)"</label>
+                        <div class="form-group" role="group" aria-labelledby="job-keep-caption">
+                            <span class="group-label" id="job-keep-caption">"Retention (blank = unset; all blank keeps everything)"</span>
                             {keep.iter().enumerate().map(|(i, (r, w))| {
                                 let (r, w) = (*r, *w);
                                 view! {

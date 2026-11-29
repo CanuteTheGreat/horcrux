@@ -503,21 +503,21 @@ pub fn S3Page() -> impl IntoView {
                     <h3>"Gateway settings"</h3>
                     <p class="hint">"Saving restarts a running gateway."</p>
                     <div class="form-row">
-                        <div class="form-group"><label>"Listen address"</label>
+                        <div class="form-group"><label for="s3-f-address">"Listen address"</label>
                             <input type="text" id="s3-f-address" prop:value=f_address on:input=move |ev| set_f_address.set(event_target_value(&ev))/></div>
-                        <div class="form-group"><label>"S3 port"</label>
+                        <div class="form-group"><label for="s3-f-port">"S3 port"</label>
                             <input type="number" id="s3-f-port" prop:value=f_port on:input=move |ev| set_f_port.set(event_target_value(&ev))/></div>
-                        <div class="form-group"><label>"Console port"</label>
+                        <div class="form-group"><label for="s3-f-cport">"Console port"</label>
                             <input type="number" id="s3-f-cport" prop:value=f_cport on:input=move |ev| set_f_cport.set(event_target_value(&ev))/></div>
-                        <div class="form-group"><label>"Region"</label>
+                        <div class="form-group"><label for="s3-f-region">"Region"</label>
                             <input type="text" id="s3-f-region" prop:value=f_region on:input=move |ev| set_f_region.set(event_target_value(&ev))/></div>
                     </div>
-                    <div class="form-group"><label>"Data directories (one per line; 4+ = erasure coding; below the node data dir's nas/ or /mnt/nas/ unless you administer the whole host)"</label>
+                    <div class="form-group"><label for="s3-f-dirs">"Data directories (one per line; 4+ = erasure coding; below the node data dir's nas/ or /mnt/nas/ unless you administer the whole host)"</label>
                         <textarea id="s3-f-dirs" prop:value=f_dirs on:input=move |ev| set_f_dirs.set(event_target_value(&ev))></textarea></div>
                     <div class="form-row">
-                        <div class="form-group"><label>"Server program (empty = auto; minio or silo, by name or in /usr/bin, /usr/local/bin, /opt/horcrux/bin)"</label>
+                        <div class="form-group"><label for="s3-f-server">"Server program (empty = auto; minio or silo, by name or in /usr/bin, /usr/local/bin, /opt/horcrux/bin)"</label>
                             <input type="text" id="s3-f-server" prop:value=f_server on:input=move |ev| set_f_server.set(event_target_value(&ev))/></div>
-                        <div class="form-group"><label>"Client program (empty = auto; mcli or mc, by name or in /usr/bin, /usr/local/bin, /opt/horcrux/bin)"</label>
+                        <div class="form-group"><label for="s3-f-client">"Client program (empty = auto; mcli or mc, by name or in /usr/bin, /usr/local/bin, /opt/horcrux/bin)"</label>
                             <input type="text" id="s3-f-client" prop:value=f_client on:input=move |ev| set_f_client.set(event_target_value(&ev))/></div>
                     </div>
                     <div class="form-actions">

@@ -530,8 +530,8 @@ pub fn SmartMonitoringPage() -> impl IntoView {
                                 <div class="modal-body">
                                     <p><strong>Disk:</strong> {disk.name} ({disk.path})</p>
 
-                                    <div class="form-group">
-                                        <label>Test Type</label>
+                                    <div class="form-group" role="group" aria-labelledby="smart-test-type-caption">
+                                        <span class="group-label" id="smart-test-type-caption">"Test Type"</span>
                                         <div class="test-type-options">
                                             <label class="radio-option">
                                                 <input

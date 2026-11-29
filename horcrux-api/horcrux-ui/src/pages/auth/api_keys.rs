@@ -539,9 +539,9 @@ where
                             </div>
 
                             <div class="token-display">
-                                <label>"Your new API token:"</label>
+                                <label for="api-keys-your-new-api-token">"Your new API token:"</label>
                                 <div class="token-value">
-                                    <input
+                                    <input id="api-keys-your-new-api-token"
                                         type="text"
                                         value={token_for_input}
                                         readonly=true
@@ -627,8 +627,8 @@ where
                                 <small>"A description to help identify this token's purpose"</small>
                             </div>
 
-                            <div class="form-group">
-                                <label>"Token Expiration"</label>
+                            <div class="form-group" role="group" aria-labelledby="api-key-expiry-caption">
+                                <span class="group-label" id="api-key-expiry-caption">"Token Expiration"</span>
                                 <div class="expiry-options">
                                     <label class="radio-option">
                                         <input

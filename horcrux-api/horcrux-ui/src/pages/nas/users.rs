@@ -119,7 +119,7 @@ pub fn UsersPage() -> impl IntoView {
             {move || notice.get().map(|n| view! { <div class="alert alert-info" id="nas-user-notice">{n}</div> })}
             {move || pw_user.get().map(|(_, name)| view! {
                 <form class="form-row" id="nas-password-form" on:submit=save_password>
-                    <label>"New password for " <strong>{name}</strong></label>
+                    <label for="nas-password">"New password for " <strong>{name}</strong></label>
                     <input id="nas-password" type="password" required minlength="8" autocomplete="new-password"
                         prop:value=pw_value on:input=move |ev| set_pw_value.set(event_target_value(&ev))/>
                     <button type="submit" class="btn btn-primary">"Set password"</button>
@@ -224,12 +224,12 @@ pub fn UsersPage() -> impl IntoView {
                                         <input id="nas-user-home-directory" type="text" name="home_directory" placeholder="/home/username" />
                                     </div>
                                     <div class="form-check">
-                                        <input type="checkbox" name="smb_enabled" checked />
-                                        <label>"Enable SMB access"</label>
+                                        <input id="users-enable-smb-access" type="checkbox" name="smb_enabled" checked />
+                                        <label for="users-enable-smb-access">"Enable SMB access"</label>
                                     </div>
                                     <div class="form-check">
-                                        <input type="checkbox" name="ssh_enabled" />
-                                        <label>"Enable SSH/SFTP access"</label>
+                                        <input id="users-enable-ssh-sftp-access" type="checkbox" name="ssh_enabled" />
+                                        <label for="users-enable-ssh-sftp-access">"Enable SSH/SFTP access"</label>
                                     </div>
                                     <div class="modal-actions">
                                         <button type="button" class="btn" on:click=move |_| set_show_create.set(false)>"Cancel"</button>

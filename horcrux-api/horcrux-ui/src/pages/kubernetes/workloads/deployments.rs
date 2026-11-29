@@ -222,10 +222,10 @@ pub fn DeploymentsPage() -> impl IntoView {
             // Search filter
             <div class="bg-white p-4 rounded-lg shadow">
                 <div class="max-w-md">
-                    <label class="block text-sm font-medium text-gray-700 mb-2">
+                    <label for="deployments-search-deployments" class="block text-sm font-medium text-gray-700 mb-2">
                         "Search Deployments"
                     </label>
-                    <input
+                    <input id="deployments-search-deployments"
                         type="text"
                         placeholder="Filter by deployment name..."
                         class="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
@@ -415,10 +415,10 @@ pub fn DeploymentsPage() -> impl IntoView {
                                     </div>
 
                                     <div>
-                                        <label class="block text-sm font-medium text-gray-700 mb-2">
+                                        <label for="deployments-target-replicas" class="block text-sm font-medium text-gray-700 mb-2">
                                             "Target Replicas"
                                         </label>
-                                        <input
+                                        <input id="deployments-target-replicas"
                                             type="number"
                                             min="0"
                                             max="100"

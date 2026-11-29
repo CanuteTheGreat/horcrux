@@ -19,6 +19,8 @@ One deterministic, no-LLM check for the classes of defect the owner kept finding
   bare-control      an input/select/textarea/button in <main> still has the browser's default look (no shared class styles it)
   bare-table        a table whose cells have no padding (no .table / .data-table / .vm-table style reaches it)
   jammed-label      a <label> sits against its control on the same row with no gap
+  orphan-label      a <label> tied to no control (no for= / wrapped field): clicking it does nothing and screen readers
+                    don't name the field; a caption over a group of choices is a <legend> or a plain heading, not a <label>
   placeholder-only  a text field/select with a placeholder but no <label>/aria-label/title (search boxes excepted)
   truncated-placeholder  a placeholder wider than its field
   zero-red          a stat card showing 0 / none is painted red: red is only for > 0 (owner rule)
@@ -176,7 +178,7 @@ FACTS_JS = r"""() => {
 
   // form controls / tables / label rows that fell back to the browser's default look (no shared UI class styles them)
   const desc = el => el.tagName.toLowerCase() + (el.type && el.tagName === 'INPUT' ? '[' + el.type + ']' : '') + (el.id ? '#' + el.id : '') + (el.className && typeof el.className === 'string' ? '.' + el.className.trim().split(/\s+/)[0] : '') + ' "' + ((el.innerText || el.value || el.getAttribute('placeholder') || '').trim().slice(0, 28)) + '"';
-  const bareControls = [], bareTables = [], jammedLabels = [], placeholderOnly = [], truncPlaceholder = [];
+  const bareControls = [], bareTables = [], jammedLabels = [], orphanLabels = [], placeholderOnly = [], truncPlaceholder = [];
   const fieldTypes = ['checkbox', 'radio', 'hidden', 'file', 'range', 'color', 'submit', 'button', 'image', 'reset'];
   const mainEl = document.querySelector('main') || document.body;
   const cv = document.createElement('canvas').getContext('2d');
@@ -205,6 +207,7 @@ FACTS_JS = r"""() => {
   }
   for (const l of mainEl.querySelectorAll('label')) {
     if (!vis(l) || l.closest('nav, .navbar')) continue;
+    if (!l.control) orphanLabels.push('"' + l.innerText.trim().slice(0, 30) + '"' + (l.htmlFor ? ' for="' + l.htmlFor + '" (no such field)' : ''));
     const nx = l.nextElementSibling;
     const c = l.control || (nx && nx.matches('input, select, textarea') ? nx : null);
     if (!c || !vis(c) || l.contains(c)) continue;
@@ -214,7 +217,7 @@ FACTS_JS = r"""() => {
   }
   const root = document.documentElement;
   return {
-    bareControls: bareControls.slice(0, 4), bareTables: bareTables.slice(0, 3), jammedLabels: jammedLabels.slice(0, 4), placeholderOnly: placeholderOnly.slice(0, 4), truncPlaceholder: truncPlaceholder.slice(0, 4),
+    bareControls: bareControls.slice(0, 4), bareTables: bareTables.slice(0, 3), jammedLabels: jammedLabels.slice(0, 4), orphanLabels: orphanLabels.slice(0, 6), placeholderOnly: placeholderOnly.slice(0, 4), truncPlaceholder: truncPlaceholder.slice(0, 4),
     textLen: text.trim().length, text: text.slice(0, 60000), ownText: ownText.slice(0, 60000), title: document.title,
     overflowX: root.scrollWidth - root.clientWidth, overlays: overlays.slice(0, 4), unlinked: unlinked.slice(0, 6), zeroRed, navProblems, empty: empty.slice(0, 3),
     h1: ((document.querySelector('main h1, h1, main h2, h2') || {}).innerText || '').trim().slice(0, 60),
@@ -420,6 +423,8 @@ def main():
                         add("bare-table", "fail", route, vp, scheme, f"{d} has unstyled cells (use .table / .data-table / .vm-table)")
                     for d in f["jammedLabels"]:
                         add("jammed-label", "fail", route, vp, scheme, f"label {d} with no gap")
+                    for d in f["orphanLabels"]:
+                        add("orphan-label", "fail", route, vp, scheme, f"label {d} is tied to no control")
                     for d in f["placeholderOnly"]:
                         add("placeholder-only", "fail", route, vp, scheme, f"{d} has no label (placeholder is not a label)")
                     for d in f["truncPlaceholder"]:

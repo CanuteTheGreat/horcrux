@@ -615,8 +615,8 @@ where
 
                 <div class="modal-body">
                     <div class="form-group">
-                        <label>"Role Name"</label>
-                        <input
+                        <label for="roles-role-name">"Role Name"</label>
+                        <input id="roles-role-name"
                             type="text"
                             prop:value=move || role_name.get()
                             on:input=move |ev| set_role_name.set(event_target_value(&ev))
@@ -626,8 +626,8 @@ where
                     </div>
 
                     <div class="form-group">
-                        <label>"Description"</label>
-                        <textarea
+                        <label for="roles-description">"Description"</label>
+                        <textarea id="roles-description"
                             prop:value=move || description.get()
                             on:input=move |ev| set_description.set(event_target_value(&ev))
                             rows="3"

@@ -214,6 +214,8 @@ jobs:
       - uses: actions/checkout@v4
       - run: python3 -m unittest discover -s ci/ux-qa -p 'test_*.py'
       - run: python3 ci/ux-qa/check_ascii_icons.py
+      - name: every form label names its field
+        run: python3 ci/ux-qa/check_label_for.py
       - name: ui-kit budgets, contrast and ui- prefix
         run: python3 ui-kit/check.py
       - run: python3 ci/ux-qa/check_owner_findings.py

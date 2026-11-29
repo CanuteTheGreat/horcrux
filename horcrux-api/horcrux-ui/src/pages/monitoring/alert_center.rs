@@ -549,19 +549,19 @@ pub fn AlertCenterPage() -> impl IntoView {
                     </div>
                     <div class="modal-body">
                         <div class="form-group">
-                            <label>"Rule Name"</label>
+                            <label for="rule-name">"Rule Name"</label>
                             <input id="rule-name" type="text" prop:value=form_name
                                 on:input=move |ev| set_form_name.set(event_target_value(&ev))
                                 placeholder="High CPU on node" />
                         </div>
                         <div class="form-group">
-                            <label>"Description (optional)"</label>
-                            <textarea prop:value=form_description rows="2"
+                            <label for="alert-center-description-optional">"Description (optional)"</label>
+                            <textarea id="alert-center-description-optional" prop:value=form_description rows="2"
                                 on:input=move |ev| set_form_description.set(event_target_value(&ev))></textarea>
                         </div>
                         <div class="form-row">
                             <div class="form-group">
-                                <label>"Metric"</label>
+                                <label for="rule-metric">"Metric"</label>
                                 <select id="rule-metric" on:change=move |ev| set_form_metric.set(event_target_value(&ev))>
                                     {FORM_METRICS.iter().map(|m| view! {
                                         <option value={*m} selected=move || form_metric.get() == *m>
@@ -571,7 +571,7 @@ pub fn AlertCenterPage() -> impl IntoView {
                                 </select>
                             </div>
                             <div class="form-group">
-                                <label>"Condition"</label>
+                                <label for="rule-operator">"Condition"</label>
                                 <select id="rule-operator" on:change=move |ev| set_form_operator.set(event_target_value(&ev))>
                                     {ALERT_OPERATORS.iter().map(|(v, sym)| view! {
                                         <option value={*v} selected=move || form_operator.get() == *v>{*sym}</option>
@@ -579,7 +579,7 @@ pub fn AlertCenterPage() -> impl IntoView {
                                 </select>
                             </div>
                             <div class="form-group">
-                                <label>"Threshold"</label>
+                                <label for="rule-threshold">"Threshold"</label>
                                 <input id="rule-threshold" type="number" step="0.1" prop:value=move || form_threshold.get().to_string()
                                     on:input=move |ev| {
                                         if let Ok(v) = event_target_value(&ev).parse::<f64>() {
@@ -590,20 +590,20 @@ pub fn AlertCenterPage() -> impl IntoView {
                         </div>
                         <div class="form-row">
                             <div class="form-group">
-                                <label>"Targets"</label>
+                                <label for="rule-target">"Targets"</label>
                                 <input id="rule-target" type="text" prop:value=form_target
                                     on:input=move |ev| set_form_target.set(event_target_value(&ev))
                                     placeholder="*" />
                                 <small>"Node name to watch; * for every node, or a prefix like node-*"</small>
                             </div>
                             <div class="form-group">
-                                <label>"For at least (seconds)"</label>
+                                <label for="rule-duration">"For at least (seconds)"</label>
                                 <input id="rule-duration" type="number" min="0" prop:value=move || form_duration.get().to_string()
                                     on:input=move |ev| set_form_duration.set(event_target_value(&ev).parse().unwrap_or(0)) />
                                 <small>"How long the condition must hold before the alert fires (checked every 15 s)"</small>
                             </div>
                             <div class="form-group">
-                                <label>"Severity"</label>
+                                <label for="rule-severity">"Severity"</label>
                                 <select id="rule-severity" on:change=move |ev| set_form_severity.set(event_target_value(&ev))>
                                     {["info", "warning", "critical"].into_iter().map(|s| view! {
                                         <option value={s} selected=move || form_severity.get() == s>{s}</option>

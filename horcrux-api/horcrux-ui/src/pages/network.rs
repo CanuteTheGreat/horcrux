@@ -639,26 +639,26 @@ pub fn NetworkManagement() -> impl IntoView {
                         <div class="modal-body">
                             <div class="form-row">
                                 <div class="form-group">
-                                    <label>"Name"</label>
-                                    <input node_ref=rule_name_ref type="text" class="form-control" placeholder="allow-ssh"/>
+                                    <label for="network-name">"Name"</label>
+                                    <input id="network-name" node_ref=rule_name_ref type="text" class="form-control" placeholder="allow-ssh"/>
                                 </div>
                                 <div class="form-group">
-                                    <label>"Priority"</label>
-                                    <input node_ref=rule_priority_ref type="number" class="form-control" value="100"/>
+                                    <label for="network-priority">"Priority"</label>
+                                    <input id="network-priority" node_ref=rule_priority_ref type="number" class="form-control" value="100"/>
                                 </div>
                             </div>
                             <div class="form-row">
                                 <div class="form-group">
-                                    <label>"Action"</label>
-                                    <select node_ref=rule_action_ref class="form-control">
+                                    <label for="network-action">"Action"</label>
+                                    <select id="network-action" node_ref=rule_action_ref class="form-control">
                                         <option value="Accept">"Accept"</option>
                                         <option value="Drop">"Drop"</option>
                                         <option value="Reject">"Reject"</option>
                                     </select>
                                 </div>
                                 <div class="form-group">
-                                    <label>"Direction"</label>
-                                    <select node_ref=rule_direction_ref class="form-control">
+                                    <label for="network-direction">"Direction"</label>
+                                    <select id="network-direction" node_ref=rule_direction_ref class="form-control">
                                         <option value="in">"Inbound"</option>
                                         <option value="out">"Outbound"</option>
                                     </select>
@@ -666,8 +666,8 @@ pub fn NetworkManagement() -> impl IntoView {
                             </div>
                             <div class="form-row">
                                 <div class="form-group">
-                                    <label>"Protocol"</label>
-                                    <select node_ref=rule_protocol_ref class="form-control">
+                                    <label for="network-protocol">"Protocol"</label>
+                                    <select id="network-protocol" node_ref=rule_protocol_ref class="form-control">
                                         <option value="">"Any"</option>
                                         <option value="Tcp">"TCP"</option>
                                         <option value="Udp">"UDP"</option>
@@ -675,13 +675,13 @@ pub fn NetworkManagement() -> impl IntoView {
                                     </select>
                                 </div>
                                 <div class="form-group">
-                                    <label>"Port"</label>
-                                    <input node_ref=rule_port_ref type="number" class="form-control" placeholder="Any"/>
+                                    <label for="network-port">"Port"</label>
+                                    <input id="network-port" node_ref=rule_port_ref type="number" class="form-control" placeholder="Any"/>
                                 </div>
                             </div>
                             <div class="form-group">
-                                <label>"Source CIDR"</label>
-                                <input node_ref=rule_source_ref type="text" class="form-control" placeholder="0.0.0.0/0"/>
+                                <label for="network-source-cidr">"Source CIDR"</label>
+                                <input id="network-source-cidr" node_ref=rule_source_ref type="text" class="form-control" placeholder="0.0.0.0/0"/>
                             </div>
                         </div>
                         <div class="modal-footer">
@@ -826,7 +826,7 @@ pub fn NetworkManagement() -> impl IntoView {
                         </div>
                         <div class="modal-body">
                             <div class="form-group">
-                                <label>"Container (running)"</label>
+                                <label for="cni-attach-container">"Container (running)"</label>
                                 <select node_ref=attach_ct_ref class="form-control" id="cni-attach-container">
                                     {move || attach_candidates.get().into_iter().map(|c| {
                                         let label = format!("{} ({}, {})", c.name, c.id, c.runtime);
@@ -838,16 +838,16 @@ pub fn NetworkManagement() -> impl IntoView {
                                 })}
                             </div>
                             <div class="form-group">
-                                <label>"Interface name in the container"</label>
-                                <input node_ref=attach_if_ref type="text" class="form-control" placeholder="net0 (first free netN)"/>
+                                <label for="network-interface-name-in-the">"Interface name in the container"</label>
+                                <input id="network-interface-name-in-the" node_ref=attach_if_ref type="text" class="form-control" placeholder="net0 (first free netN)"/>
                             </div>
                             <div class="form-group">
-                                <label>"Policy namespace"</label>
-                                <input node_ref=attach_ns_ref type="text" class="form-control" placeholder="default"/>
+                                <label for="network-policy-namespace">"Policy namespace"</label>
+                                <input id="network-policy-namespace" node_ref=attach_ns_ref type="text" class="form-control" placeholder="default"/>
                             </div>
                             <div class="form-group">
-                                <label>"Labels (for network policy selectors)"</label>
-                                <input node_ref=attach_labels_ref type="text" class="form-control" placeholder="app=web, tier=frontend"/>
+                                <label for="network-labels-for-network-policy">"Labels (for network policy selectors)"</label>
+                                <input id="network-labels-for-network-policy" node_ref=attach_labels_ref type="text" class="form-control" placeholder="app=web, tier=frontend"/>
                             </div>
                             <p class="form-hint">"VMs are not CNI endpoints: once a container has brought this network's bridge up, give a VM a NIC on that bridge (VM > Hardware > Network)."</p>
                         </div>
@@ -958,12 +958,12 @@ pub fn NetworkManagement() -> impl IntoView {
                         </div>
                         <div class="modal-body">
                             <div class="form-group">
-                                <label>"Network Name"</label>
-                                <input node_ref=cni_name_ref type="text" class="form-control" placeholder="cni0"/>
+                                <label for="network-network-name">"Network Name"</label>
+                                <input id="network-network-name" node_ref=cni_name_ref type="text" class="form-control" placeholder="cni0"/>
                             </div>
                             <div class="form-group">
-                                <label>"Plugin Type"</label>
-                                <select node_ref=cni_plugin_ref class="form-control">
+                                <label for="network-plugin-type">"Plugin Type"</label>
+                                <select id="network-plugin-type" node_ref=cni_plugin_ref class="form-control">
                                     <option value="bridge">"Bridge"</option>
                                     <option value="macvlan">"Macvlan"</option>
                                     <option value="ipvlan">"Ipvlan"</option>
@@ -975,16 +975,16 @@ pub fn NetworkManagement() -> impl IntoView {
                                 </select>
                             </div>
                             <div class="form-group">
-                                <label>"Bridge Device"</label>
-                                <input node_ref=cni_bridge_ref type="text" class="form-control" placeholder="cni-br0"/>
+                                <label for="network-bridge-device">"Bridge Device"</label>
+                                <input id="network-bridge-device" node_ref=cni_bridge_ref type="text" class="form-control" placeholder="cni-br0"/>
                             </div>
                             <div class="form-group">
-                                <label>"Subnet (CIDR)"</label>
-                                <input node_ref=cni_subnet_ref type="text" class="form-control" placeholder="10.244.0.0/24"/>
+                                <label for="network-subnet-cidr">"Subnet (CIDR)"</label>
+                                <input id="network-subnet-cidr" node_ref=cni_subnet_ref type="text" class="form-control" placeholder="10.244.0.0/24"/>
                             </div>
                             <div class="form-group">
-                                <label>"Gateway"</label>
-                                <input node_ref=cni_gateway_ref type="text" class="form-control" placeholder="10.244.0.1"/>
+                                <label for="network-gateway">"Gateway"</label>
+                                <input id="network-gateway" node_ref=cni_gateway_ref type="text" class="form-control" placeholder="10.244.0.1"/>
                             </div>
                         </div>
                         <div class="modal-footer">
@@ -1009,12 +1009,12 @@ pub fn NetworkManagement() -> impl IntoView {
                         </div>
                         <div class="modal-body">
                             <div class="form-group">
-                                <label>"Policy Name"</label>
-                                <input node_ref=policy_name_ref type="text" class="form-control" placeholder="deny-all-ingress"/>
+                                <label for="network-policy-name">"Policy Name"</label>
+                                <input id="network-policy-name" node_ref=policy_name_ref type="text" class="form-control" placeholder="deny-all-ingress"/>
                             </div>
                             <div class="form-group">
-                                <label>"Namespace"</label>
-                                <input node_ref=policy_namespace_ref type="text" class="form-control" placeholder="default"/>
+                                <label for="network-namespace">"Namespace"</label>
+                                <input id="network-namespace" node_ref=policy_namespace_ref type="text" class="form-control" placeholder="default"/>
                             </div>
                             <div class="form-group">
                                 <label>
@@ -1029,16 +1029,16 @@ pub fn NetworkManagement() -> impl IntoView {
                                 </label>
                             </div>
                             <div class="form-group">
-                                <label>"Selects containers with labels (empty = all in the namespace)"</label>
-                                <input node_ref=policy_selector_ref type="text" class="form-control" placeholder="app=db"/>
+                                <label for="network-selects-containers-with-labels">"Selects containers with labels (empty = all in the namespace)"</label>
+                                <input id="network-selects-containers-with-labels" node_ref=policy_selector_ref type="text" class="form-control" placeholder="app=db"/>
                             </div>
                             <div class="form-group">
-                                <label>"Allow ingress from containers with labels (optional)"</label>
-                                <input node_ref=policy_allow_from_ref type="text" class="form-control" placeholder="app=web"/>
+                                <label for="network-allow-ingress-from-containers">"Allow ingress from containers with labels (optional)"</label>
+                                <input id="network-allow-ingress-from-containers" node_ref=policy_allow_from_ref type="text" class="form-control" placeholder="app=web"/>
                             </div>
                             <div class="form-group">
-                                <label>"Allow ingress to TCP port (optional)"</label>
-                                <input node_ref=policy_allow_port_ref type="number" class="form-control" placeholder="5432"/>
+                                <label for="network-allow-ingress-to-tcp">"Allow ingress to TCP port (optional)"</label>
+                                <input id="network-allow-ingress-to-tcp" node_ref=policy_allow_port_ref type="number" class="form-control" placeholder="5432"/>
                             </div>
                         </div>
                         <div class="modal-footer">

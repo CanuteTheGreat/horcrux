@@ -296,12 +296,12 @@ pub fn StorageManagement() -> impl IntoView {
                         </div>
                         <div class="modal-body">
                             <div class="form-group">
-                                <label>"Pool ID"</label>
-                                <input node_ref=name_ref type="text" class="form-control" placeholder="local-zfs"/>
+                                <label for="pool-management-pool-id">"Pool ID"</label>
+                                <input id="pool-management-pool-id" node_ref=name_ref type="text" class="form-control" placeholder="local-zfs"/>
                             </div>
                             <div class="form-group">
-                                <label>"Type"</label>
-                                <select node_ref=type_ref class="form-control">
+                                <label for="pool-management-type">"Type"</label>
+                                <select id="pool-management-type" node_ref=type_ref class="form-control">
                                     <option value="Directory">"Directory"</option>
                                     <option value="Zfs">"ZFS"</option>
                                     <option value="Lvm">"LVM"</option>
@@ -316,8 +316,8 @@ pub fn StorageManagement() -> impl IntoView {
                                 </select>
                             </div>
                             <div class="form-group">
-                                <label>"Path / Pool Name"</label>
-                                <input node_ref=path_ref type="text" class="form-control" placeholder="/var/lib/horcrux/images"/>
+                                <label for="pool-management-path-pool-name">"Path / Pool Name"</label>
+                                <input id="pool-management-path-pool-name" node_ref=path_ref type="text" class="form-control" placeholder="/var/lib/horcrux/images"/>
                             </div>
                         </div>
                         <div class="modal-footer">

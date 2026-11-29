@@ -392,6 +392,14 @@ a.filter-link.active, a.filter-link[aria-current="page"] { background: var(--pri
     color: var(--text);
 }
 
+/* caption of a group of fields (role="group" aria-labelledby) or of read-only content: a <label> belongs to ONE control */
+.group-label {
+    display: block;
+    margin-bottom: 0.5rem;
+    font-weight: 600;
+    color: var(--text);
+}
+
 .form-group input,
 .form-group select,
 .form-group textarea {

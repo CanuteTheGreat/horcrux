@@ -222,10 +222,10 @@ pub fn ConfigMapsPage() -> impl IntoView {
             <div class="bg-white rounded-lg shadow p-4 mb-6">
                 <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
                     <div>
-                        <label class="block text-sm font-medium text-gray-700 mb-1">
+                        <label for="configmaps-cluster" class="block text-sm font-medium text-gray-700 mb-1">
                             "Cluster"
                         </label>
-                        <select
+                        <select id="configmaps-cluster"
                             on:change=move |ev| set_cluster_id.set(event_target_value(&ev))
                             class="w-full px-3 py-2 border border-gray-300 rounded-lg"
                         >
@@ -234,10 +234,10 @@ pub fn ConfigMapsPage() -> impl IntoView {
                         </select>
                     </div>
                     <div>
-                        <label class="block text-sm font-medium text-gray-700 mb-1">
+                        <label for="configmaps-namespace" class="block text-sm font-medium text-gray-700 mb-1">
                             "Namespace"
                         </label>
-                        <select
+                        <select id="configmaps-namespace"
                             on:change=move |ev| set_selected_namespace.set(event_target_value(&ev))
                             class="w-full px-3 py-2 border border-gray-300 rounded-lg"
                         >
@@ -248,10 +248,10 @@ pub fn ConfigMapsPage() -> impl IntoView {
                         </select>
                     </div>
                     <div>
-                        <label class="block text-sm font-medium text-gray-700 mb-1">
+                        <label for="configmaps-search-configmaps" class="block text-sm font-medium text-gray-700 mb-1">
                             "Search ConfigMaps"
                         </label>
-                        <input
+                        <input id="configmaps-search-configmaps"
                             type="text"
                             placeholder="Search by name or namespace..."
                             on:input=move |ev| set_search_query.set(event_target_value(&ev))
@@ -374,10 +374,10 @@ pub fn ConfigMapsPage() -> impl IntoView {
                             <div class="p-6 space-y-6">
                                 <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
                                     <div>
-                                        <label class="block text-sm font-medium text-gray-700 mb-1">
+                                        <label for="configmaps-name" class="block text-sm font-medium text-gray-700 mb-1">
                                             "Name"
                                         </label>
-                                        <input
+                                        <input id="configmaps-name"
                                             type="text"
                                             placeholder="my-config"
                                             prop:value=move || name.get()
@@ -386,10 +386,10 @@ pub fn ConfigMapsPage() -> impl IntoView {
                                         />
                                     </div>
                                     <div>
-                                        <label class="block text-sm font-medium text-gray-700 mb-1">
+                                        <label for="configmaps-namespace-2" class="block text-sm font-medium text-gray-700 mb-1">
                                             "Namespace"
                                         </label>
-                                        <input
+                                        <input id="configmaps-namespace-2"
                                             type="text"
                                             placeholder="default"
                                             prop:value=move || namespace.get()
@@ -406,10 +406,10 @@ pub fn ConfigMapsPage() -> impl IntoView {
                                     <div class="bg-gray-50 p-4 rounded-lg mb-4">
                                         <div class="grid grid-cols-1 md:grid-cols-3 gap-4 items-end">
                                             <div>
-                                                <label class="block text-sm font-medium text-gray-700 mb-1">
+                                                <label for="configmaps-key" class="block text-sm font-medium text-gray-700 mb-1">
                                                     "Key"
                                                 </label>
-                                                <input
+                                                <input id="configmaps-key"
                                                     type="text"
                                                     placeholder="config.properties"
                                                     prop:value=move || data_key.get()
@@ -418,10 +418,10 @@ pub fn ConfigMapsPage() -> impl IntoView {
                                                 />
                                             </div>
                                             <div>
-                                                <label class="block text-sm font-medium text-gray-700 mb-1">
+                                                <label for="configmaps-value" class="block text-sm font-medium text-gray-700 mb-1">
                                                     "Value"
                                                 </label>
-                                                <textarea
+                                                <textarea id="configmaps-value"
                                                     placeholder="key=value\nanother_key=another_value"
                                                     prop:value=move || data_value.get()
                                                     on:input=move |ev| set_data_value.set(event_target_value(&ev))
@@ -506,10 +506,10 @@ pub fn ConfigMapsPage() -> impl IntoView {
                             <div class="p-6 space-y-6">
                                 <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
                                     <div>
-                                        <label class="block text-sm font-medium text-gray-700 mb-1">
+                                        <label for="configmaps-name-2" class="block text-sm font-medium text-gray-700 mb-1">
                                             "Name"
                                         </label>
-                                        <input
+                                        <input id="configmaps-name-2"
                                             type="text"
                                             prop:value=move || name.get()
                                             on:input=move |ev| set_name.set(event_target_value(&ev))
@@ -518,10 +518,10 @@ pub fn ConfigMapsPage() -> impl IntoView {
                                         />
                                     </div>
                                     <div>
-                                        <label class="block text-sm font-medium text-gray-700 mb-1">
+                                        <label for="configmaps-namespace-3" class="block text-sm font-medium text-gray-700 mb-1">
                                             "Namespace"
                                         </label>
-                                        <input
+                                        <input id="configmaps-namespace-3"
                                             type="text"
                                             prop:value=move || namespace.get()
                                             on:input=move |ev| set_namespace.set(event_target_value(&ev))
@@ -538,10 +538,10 @@ pub fn ConfigMapsPage() -> impl IntoView {
                                     <div class="bg-gray-50 p-4 rounded-lg mb-4">
                                         <div class="grid grid-cols-1 md:grid-cols-3 gap-4 items-end">
                                             <div>
-                                                <label class="block text-sm font-medium text-gray-700 mb-1">
+                                                <label for="configmaps-key-2" class="block text-sm font-medium text-gray-700 mb-1">
                                                     "Key"
                                                 </label>
-                                                <input
+                                                <input id="configmaps-key-2"
                                                     type="text"
                                                     placeholder="config.properties"
                                                     prop:value=move || data_key.get()
@@ -550,10 +550,10 @@ pub fn ConfigMapsPage() -> impl IntoView {
                                                 />
                                             </div>
                                             <div>
-                                                <label class="block text-sm font-medium text-gray-700 mb-1">
+                                                <label for="configmaps-value-2" class="block text-sm font-medium text-gray-700 mb-1">
                                                     "Value"
                                                 </label>
-                                                <textarea
+                                                <textarea id="configmaps-value-2"
                                                     placeholder="key=value\nanother_key=another_value"
                                                     prop:value=move || data_value.get()
                                                     on:input=move |ev| set_data_value.set(event_target_value(&ev))

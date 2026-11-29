@@ -176,14 +176,14 @@ pub fn MetricServersPage() -> impl IntoView {
                 <fieldset class="form-section" id="ms-form">
                     <legend>{if s.id.is_empty() { format!("New {} server", s.kind) } else { format!("Edit {}", s.name) }}</legend>
                     <div class="form-row">
-                        <label>"Name"</label>
+                        <label for="ms-name">"Name"</label>
                         <input id="ms-name" type="text" prop:value=move || get(|s| s.name.clone()) on:input=move |ev| set(|s, v| s.name = v, event_target_value(&ev))/>
-                        <label>"Host"</label>
+                        <label for="ms-name">"Host"</label>
                         <input id="ms-host" type="text" prop:value=move || get(|s| s.host.clone()) on:input=move |ev| set(|s, v| s.host = v, event_target_value(&ev))/>
-                        <label>"Port (0 = default)"</label>
+                        <label for="ms-host">"Port (0 = default)"</label>
                         <input id="ms-port" type="number" min="0" max="65535" prop:value=move || get(|s| s.port.to_string())
                             on:input=move |ev| set(|s, v| s.port = v.parse().unwrap_or(0), event_target_value(&ev))/>
-                        <label>"Protocol"</label>
+                        <label for="ms-port">"Protocol"</label>
                         <select id="ms-protocol" prop:value=move || get(|s| s.protocol.clone()) on:change=move |ev| set(|s, v| s.protocol = v, event_target_value(&ev))>
                             <option value="">"default"</option>
                             {move || if is_influx() {
@@ -195,35 +195,35 @@ pub fn MetricServersPage() -> impl IntoView {
                     </div>
                     <Show when=is_influx>
                         <div class="form-row">
-                            <label>"API"</label>
+                            <label for="ms-api">"API"</label>
                             <select id="ms-api" prop:value=move || get(|s| s.api_version.clone()) on:change=move |ev| set(|s, v| s.api_version = v, event_target_value(&ev))>
                                 <option value="v2">"InfluxDB 2.x"</option><option value="v1">"InfluxDB 1.x"</option>
                             </select>
                             <Show when=is_v2 fallback=move || view! {
-                                <label>"Database"</label>
+                                <label for="ms-database">"Database"</label>
                                 <input id="ms-database" type="text" prop:value=move || get(|s| s.database.clone()) on:input=move |ev| set(|s, v| s.database = v, event_target_value(&ev))/>
-                                <label>"User"</label>
+                                <label for="ms-database">"User"</label>
                                 <input id="ms-username" type="text" prop:value=move || get(|s| s.username.clone()) on:input=move |ev| set(|s, v| s.username = v, event_target_value(&ev))/>
-                                <label>"Password"</label>
+                                <label for="ms-username">"Password"</label>
                                 <input id="ms-password" type="password" prop:value=move || get(|s| s.password.clone()) on:input=move |ev| set(|s, v| s.password = v, event_target_value(&ev))/>
                             }>
-                                <label>"Organization"</label>
+                                <label for="ms-org">"Organization"</label>
                                 <input id="ms-org" type="text" prop:value=move || get(|s| s.organization.clone()) on:input=move |ev| set(|s, v| s.organization = v, event_target_value(&ev))/>
-                                <label>"Bucket"</label>
+                                <label for="ms-org">"Bucket"</label>
                                 <input id="ms-bucket" type="text" prop:value=move || get(|s| s.bucket.clone()) on:input=move |ev| set(|s, v| s.bucket = v, event_target_value(&ev))/>
-                                <label>"Token"</label>
+                                <label for="ms-bucket">"Token"</label>
                                 <input id="ms-token" type="password" prop:value=move || get(|s| s.token.clone()) on:input=move |ev| set(|s, v| s.token = v, event_target_value(&ev))/>
                             </Show>
                         </div>
                     </Show>
                     <Show when=move || !is_influx()>
                         <div class="form-row">
-                            <label>"Path prefix"</label>
+                            <label for="ms-prefix">"Path prefix"</label>
                             <input id="ms-prefix" type="text" placeholder="horcrux" prop:value=move || get(|s| s.prefix.clone()) on:input=move |ev| set(|s, v| s.prefix = v, event_target_value(&ev))/>
                         </div>
                     </Show>
                     <div class="form-row">
-                        <label>"Interval (s)"</label>
+                        <label for="ms-interval">"Interval (s)"</label>
                         <input id="ms-interval" type="number" min="5" max="3600" prop:value=move || get(|s| s.interval_secs.to_string())
                             on:input=move |ev| set(|s, v| s.interval_secs = v.parse().unwrap_or(30), event_target_value(&ev))/>
                         <label><input id="ms-enabled" type="checkbox" prop:checked=move || form.get().is_some_and(|s| s.enabled)

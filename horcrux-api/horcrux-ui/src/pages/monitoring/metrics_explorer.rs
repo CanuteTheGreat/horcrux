@@ -263,8 +263,8 @@ pub fn MetricsExplorerPage() -> impl IntoView {
 
             <div class="metrics-query-panel">
                 <div class="query-controls">
-                    <div class="query-mode-selector">
-                        <label>"Query Mode:"</label>
+                    <div class="query-mode-selector" role="group" aria-labelledby="metrics-query-mode-caption">
+                        <span class="group-label" id="metrics-query-mode-caption">"Query Mode:"</span>
                         <div class="mode-toggle">
                             <button
                                 class={format!("btn btn-xs {}", if query_mode.get() == "builder" { "btn-primary" } else { "btn-secondary" })}
@@ -369,7 +369,7 @@ pub fn MetricsExplorerPage() -> impl IntoView {
                                                     <span class="metric-unit">"Unit: "{metric.unit.clone().unwrap_or_else(|| "N/A".to_string())}</span>
                                                 </div>
                                                 <div class="available-labels">
-                                                    <label>"Available Labels:"</label>
+                                                    <span class="group-label">"Available Labels:"</span>
                                                     <div class="labels-list">
                                                         {metric.labels.clone().into_iter().map(|label| view! {
                                                             <span class="label-tag">{label}</span>
@@ -474,7 +474,7 @@ pub fn MetricsExplorerPage() -> impl IntoView {
                                     {move || if aggregation_function.get() != "none" {
                                         view! {
                                             <div class="group-by-controls">
-                                                <label>"Group By:"</label>
+                                                <span class="group-label">"Group By:"</span>
                                                 <div class="group-by-tags">
                                                     {group_by_labels.get().into_iter().map(|label| {
                                                         let label_clone = label.clone();
@@ -524,7 +524,7 @@ pub fn MetricsExplorerPage() -> impl IntoView {
                             </div>
 
                             <div class="generated-query">
-                                <label>"Generated PromQL Query:"</label>
+                                <span class="group-label">"Generated PromQL Query:"</span>
                                 <div class="query-preview">
                                     <code>{move || build_promql_query()}</code>
                                 </div>
@@ -534,8 +534,8 @@ pub fn MetricsExplorerPage() -> impl IntoView {
                 } else {
                     view! {
                         <div class="raw-query-editor">
-                            <label>"PromQL Query:"</label>
-                            <textarea
+                            <label for="metrics-explorer-promql-query">"PromQL Query:"</label>
+                            <textarea id="metrics-explorer-promql-query"
                                 prop:value=current_query
                                 on:input=move |ev| set_current_query.set(event_target_value(&ev))
                                 placeholder="Enter your PromQL query here..."
@@ -560,8 +560,8 @@ pub fn MetricsExplorerPage() -> impl IntoView {
                         <div class="results-header">
                             <h3>"Query Results"</h3>
                             <div class="results-controls">
-                                <label>"Chart Type:"</label>
-                                <select
+                                <label for="metrics-explorer-chart-type">"Chart Type:"</label>
+                                <select id="metrics-explorer-chart-type"
                                     prop:value=chart_type
                                     on:change=move |ev| set_chart_type.set(event_target_value(&ev))
                                 >

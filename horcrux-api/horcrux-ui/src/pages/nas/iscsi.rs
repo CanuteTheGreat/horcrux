@@ -219,21 +219,21 @@ pub fn IscsiPage() -> impl IntoView {
                                 <h2>"Create iSCSI Target"</h2>
                                 <form>
                                     <div class="form-group">
-                                        <label>"Target Alias"</label>
-                                        <input type="text" name="alias" placeholder="my-storage-target" />
+                                        <label for="iscsi-target-alias">"Target Alias"</label>
+                                        <input id="iscsi-target-alias" type="text" name="alias" placeholder="my-storage-target" />
                                         <small>"A friendly name for this target"</small>
                                     </div>
                                     <div class="form-group">
-                                        <label>"Authentication"</label>
-                                        <select name="auth_method">
+                                        <label for="iscsi-authentication">"Authentication"</label>
+                                        <select id="iscsi-authentication" name="auth_method">
                                             <option value="none">"None"</option>
                                             <option value="chap">"CHAP"</option>
                                             <option value="mutual_chap">"Mutual CHAP"</option>
                                         </select>
                                     </div>
                                     <div class="form-group">
-                                        <label>"Allowed Initiators"</label>
-                                        <input type="text" name="initiators" placeholder="iqn.2024-01.com.example:initiator" />
+                                        <label for="iscsi-allowed-initiators">"Allowed Initiators"</label>
+                                        <input id="iscsi-allowed-initiators" type="text" name="initiators" placeholder="iqn.2024-01.com.example:initiator" />
                                         <small>"Comma-separated list of initiator IQNs (leave empty for all)"</small>
                                     </div>
                                     <div class="modal-actions">

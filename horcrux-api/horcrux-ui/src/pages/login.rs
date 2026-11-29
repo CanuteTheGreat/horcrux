@@ -222,7 +222,7 @@ pub fn Login() -> impl IntoView {
                 {(has_totp || has_recovery).then(|| view! {
                     <form on:submit=submit_code.clone()>
                         <div class="form-group">
-                            <label>{move || if use_recovery.get() { "Recovery code" } else { "Authenticator app code" }}</label>
+                            <label for="tfa-code">{move || if use_recovery.get() { "Recovery code" } else { "Authenticator app code" }}</label>
                             <input type="text" id="tfa-code" required autocomplete="one-time-code"
                                 on:input=move |ev| set_code.set(event_target_value(&ev))
                                 prop:value=code/>
@@ -289,7 +289,7 @@ pub fn Login() -> impl IntoView {
                     <form on:submit=submit.clone()>
                         <Show when=move || { realms.get().realms.len() > 1 } fallback=|| ()>
                             <div class="form-group">
-                                <label>"Realm"</label>
+                                <label for="login-realm">"Realm"</label>
                                 <select id="login-realm" on:change=move |ev| set_realm.set(event_target_value(&ev))>
                                     {realm_options}
                                 </select>
@@ -297,14 +297,14 @@ pub fn Login() -> impl IntoView {
                         </Show>
                         <Show when=move || selected_type() != "openid" fallback=|| ()>
                             <div class="form-group">
-                                <label>"Username"</label>
+                                <label for="login-username">"Username"</label>
                                 <input type="text" id="login-username" required placeholder="user name"
                                     autocomplete="username"
                                     on:input=move |ev| set_username.set(event_target_value(&ev))
                                     prop:value=username/>
                             </div>
                             <div class="form-group">
-                                <label>"Password"</label>
+                                <label for="login-password">"Password"</label>
                                 <input type="password" id="login-password" required autocomplete="current-password"
                                     on:input=move |ev| set_password.set(event_target_value(&ev))
                                     prop:value=password/>

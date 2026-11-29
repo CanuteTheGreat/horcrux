@@ -959,8 +959,8 @@ pub fn ClusterManagementPage() -> impl IntoView {
                         <div class="p-6 space-y-4">
                             <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
                                 <div>
-                                    <label class="block text-sm font-medium text-gray-700 mb-1">"Node Name"</label>
-                                    <input
+                                    <label for="cluster-management-node-name" class="block text-sm font-medium text-gray-700 mb-1">"Node Name"</label>
+                                    <input id="cluster-management-node-name"
                                         type="text"
                                         placeholder="node-02"
                                         prop:value=move || node_name.get()
@@ -969,8 +969,8 @@ pub fn ClusterManagementPage() -> impl IntoView {
                                     />
                                 </div>
                                 <div>
-                                    <label class="block text-sm font-medium text-gray-700 mb-1">"IP Address"</label>
-                                    <input
+                                    <label for="cluster-management-ip-address" class="block text-sm font-medium text-gray-700 mb-1">"IP Address"</label>
+                                    <input id="cluster-management-ip-address"
                                         type="text"
                                         placeholder="192.168.1.100"
                                         prop:value=move || node_address.get()
@@ -981,8 +981,8 @@ pub fn ClusterManagementPage() -> impl IntoView {
                             </div>
                             <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
                                 <div>
-                                    <label class="block text-sm font-medium text-gray-700 mb-1">"Architecture"</label>
-                                    <select
+                                    <label for="cluster-management-architecture" class="block text-sm font-medium text-gray-700 mb-1">"Architecture"</label>
+                                    <select id="cluster-management-architecture"
                                         on:change=move |ev| set_node_architecture.set(event_target_value(&ev))
                                         class="w-full px-3 py-2 border border-gray-300 rounded-lg"
                                     >
@@ -994,8 +994,8 @@ pub fn ClusterManagementPage() -> impl IntoView {
                                     </select>
                                 </div>
                                 <div>
-                                    <label class="block text-sm font-medium text-gray-700 mb-1">"Weight (0-1000)"</label>
-                                    <input
+                                    <label for="cluster-management-weight-0-1000" class="block text-sm font-medium text-gray-700 mb-1">"Weight (0-1000)"</label>
+                                    <input id="cluster-management-weight-0-1000"
                                         type="number"
                                         min="0"
                                         max=MAX_NODE_WEIGHT.to_string()
@@ -1034,8 +1034,8 @@ pub fn ClusterManagementPage() -> impl IntoView {
                         </div>
                         <div class="p-6 space-y-4">
                             <div>
-                                <label class="block text-sm font-medium text-gray-700 mb-1">"Select VM"</label>
-                                <select
+                                <label for="cluster-management-select-vm" class="block text-sm font-medium text-gray-700 mb-1">"Select VM"</label>
+                                <select id="cluster-management-select-vm"
                                     on:change=move |ev| set_selected_vm_id.set(event_target_value(&ev))
                                     class="w-full px-3 py-2 border border-gray-300 rounded-lg"
                                 >
@@ -1053,10 +1053,10 @@ pub fn ClusterManagementPage() -> impl IntoView {
                                 </select>
                             </div>
                             <div>
-                                <label class="block text-sm font-medium text-gray-700 mb-1">
+                                <label for="cluster-management-minimum-node-weight-optional" class="block text-sm font-medium text-gray-700 mb-1">
                                     "Minimum node weight (optional)"
                                 </label>
-                                <input
+                                <input id="cluster-management-minimum-node-weight-optional"
                                     type="number"
                                     min="0"
                                     max=MAX_NODE_WEIGHT.to_string()

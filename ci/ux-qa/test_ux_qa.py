@@ -173,11 +173,12 @@ class UnstyledControls(unittest.TestCase):
         self.assertTrue(f["bareControls"], f)
         self.assertTrue(f["bareTables"], f)
         self.assertTrue(f["jammedLabels"], f)
+        self.assertTrue(f["orphanLabels"], f)
         self.assertTrue(f["placeholderOnly"], f)
 
     def test_shared_classes_pass(self):
         f = self.facts(self.GOOD, bare_css=False)
-        for k in ("bareControls", "bareTables", "jammedLabels", "placeholderOnly", "truncPlaceholder"):
+        for k in ("bareControls", "bareTables", "jammedLabels", "orphanLabels", "placeholderOnly", "truncPlaceholder"):
             self.assertEqual(f[k], [], (k, f[k]))
 
     def test_the_shared_stylesheet_also_rescues_bare_markup(self):

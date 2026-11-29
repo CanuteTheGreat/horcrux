@@ -281,10 +281,10 @@ pub fn SecretsPage() -> impl IntoView {
             <div class="bg-white rounded-lg shadow p-4 mb-6">
                 <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
                     <div>
-                        <label class="block text-sm font-medium text-gray-700 mb-1">
+                        <label for="secrets-cluster" class="block text-sm font-medium text-gray-700 mb-1">
                             "Cluster"
                         </label>
-                        <select
+                        <select id="secrets-cluster"
                             on:change=move |ev| set_cluster_id.set(event_target_value(&ev))
                             class="w-full px-3 py-2 border border-gray-300 rounded-lg"
                         >
@@ -293,10 +293,10 @@ pub fn SecretsPage() -> impl IntoView {
                         </select>
                     </div>
                     <div>
-                        <label class="block text-sm font-medium text-gray-700 mb-1">
+                        <label for="secrets-namespace" class="block text-sm font-medium text-gray-700 mb-1">
                             "Namespace"
                         </label>
-                        <select
+                        <select id="secrets-namespace"
                             on:change=move |ev| set_selected_namespace.set(event_target_value(&ev))
                             class="w-full px-3 py-2 border border-gray-300 rounded-lg"
                         >
@@ -307,10 +307,10 @@ pub fn SecretsPage() -> impl IntoView {
                         </select>
                     </div>
                     <div>
-                        <label class="block text-sm font-medium text-gray-700 mb-1">
+                        <label for="secrets-search-secrets" class="block text-sm font-medium text-gray-700 mb-1">
                             "Search Secrets"
                         </label>
-                        <input
+                        <input id="secrets-search-secrets"
                             type="text"
                             placeholder="Search by name, namespace, or type..."
                             on:input=move |ev| set_search_query.set(event_target_value(&ev))
@@ -443,10 +443,10 @@ pub fn SecretsPage() -> impl IntoView {
                             <div class="p-6 space-y-6">
                                 <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
                                     <div>
-                                        <label class="block text-sm font-medium text-gray-700 mb-1">
+                                        <label for="secrets-name" class="block text-sm font-medium text-gray-700 mb-1">
                                             "Name"
                                         </label>
-                                        <input
+                                        <input id="secrets-name"
                                             type="text"
                                             placeholder="my-secret"
                                             prop:value=move || name.get()
@@ -455,10 +455,10 @@ pub fn SecretsPage() -> impl IntoView {
                                         />
                                     </div>
                                     <div>
-                                        <label class="block text-sm font-medium text-gray-700 mb-1">
+                                        <label for="secrets-namespace-2" class="block text-sm font-medium text-gray-700 mb-1">
                                             "Namespace"
                                         </label>
-                                        <input
+                                        <input id="secrets-namespace-2"
                                             type="text"
                                             placeholder="default"
                                             prop:value=move || namespace.get()
@@ -467,10 +467,10 @@ pub fn SecretsPage() -> impl IntoView {
                                         />
                                     </div>
                                     <div>
-                                        <label class="block text-sm font-medium text-gray-700 mb-1">
+                                        <label for="secrets-type" class="block text-sm font-medium text-gray-700 mb-1">
                                             "Type"
                                         </label>
-                                        <select
+                                        <select id="secrets-type"
                                             on:change=move |ev| set_secret_type.set(event_target_value(&ev))
                                             class="w-full px-3 py-2 border border-gray-300 rounded-lg"
                                         >
@@ -488,10 +488,10 @@ pub fn SecretsPage() -> impl IntoView {
                                             <h3 class="text-lg font-medium mb-4">"TLS Configuration"</h3>
                                             <div class="space-y-4">
                                                 <div>
-                                                    <label class="block text-sm font-medium text-gray-700 mb-1">
+                                                    <label for="secrets-certificate-tls-crt" class="block text-sm font-medium text-gray-700 mb-1">
                                                         "Certificate (tls.crt)"
                                                     </label>
-                                                    <textarea
+                                                    <textarea id="secrets-certificate-tls-crt"
                                                         placeholder="-----BEGIN CERTIFICATE-----\n...\n-----END CERTIFICATE-----"
                                                         prop:value=move || tls_cert.get()
                                                         on:input=move |ev| set_tls_cert.set(event_target_value(&ev))
@@ -500,10 +500,10 @@ pub fn SecretsPage() -> impl IntoView {
                                                     />
                                                 </div>
                                                 <div>
-                                                    <label class="block text-sm font-medium text-gray-700 mb-1">
+                                                    <label for="secrets-private-key-tls-key" class="block text-sm font-medium text-gray-700 mb-1">
                                                         "Private Key (tls.key)"
                                                     </label>
-                                                    <textarea
+                                                    <textarea id="secrets-private-key-tls-key"
                                                         placeholder="-----BEGIN PRIVATE KEY-----\n...\n-----END PRIVATE KEY-----"
                                                         prop:value=move || tls_key.get()
                                                         on:input=move |ev| set_tls_key.set(event_target_value(&ev))
@@ -525,10 +525,10 @@ pub fn SecretsPage() -> impl IntoView {
                                             <h3 class="text-lg font-medium mb-4">"Docker Registry Configuration"</h3>
                                             <div class="grid grid-cols-1 md:grid-cols-2 gap-4 mb-4">
                                                 <div>
-                                                    <label class="block text-sm font-medium text-gray-700 mb-1">
+                                                    <label for="secrets-registry-server" class="block text-sm font-medium text-gray-700 mb-1">
                                                         "Registry Server"
                                                     </label>
-                                                    <input
+                                                    <input id="secrets-registry-server"
                                                         type="text"
                                                         placeholder="docker.io"
                                                         prop:value=move || docker_server.get()
@@ -537,10 +537,10 @@ pub fn SecretsPage() -> impl IntoView {
                                                     />
                                                 </div>
                                                 <div>
-                                                    <label class="block text-sm font-medium text-gray-700 mb-1">
+                                                    <label for="secrets-username" class="block text-sm font-medium text-gray-700 mb-1">
                                                         "Username"
                                                     </label>
-                                                    <input
+                                                    <input id="secrets-username"
                                                         type="text"
                                                         placeholder="username"
                                                         prop:value=move || docker_username.get()
@@ -549,10 +549,10 @@ pub fn SecretsPage() -> impl IntoView {
                                                     />
                                                 </div>
                                                 <div>
-                                                    <label class="block text-sm font-medium text-gray-700 mb-1">
+                                                    <label for="secrets-password" class="block text-sm font-medium text-gray-700 mb-1">
                                                         "Password"
                                                     </label>
-                                                    <input
+                                                    <input id="secrets-password"
                                                         type="password"
                                                         placeholder="password"
                                                         prop:value=move || docker_password.get()
@@ -561,10 +561,10 @@ pub fn SecretsPage() -> impl IntoView {
                                                     />
                                                 </div>
                                                 <div>
-                                                    <label class="block text-sm font-medium text-gray-700 mb-1">
+                                                    <label for="secrets-email" class="block text-sm font-medium text-gray-700 mb-1">
                                                         "Email"
                                                     </label>
-                                                    <input
+                                                    <input id="secrets-email"
                                                         type="email"
                                                         placeholder="email@example.com"
                                                         prop:value=move || docker_email.get()
@@ -588,10 +588,10 @@ pub fn SecretsPage() -> impl IntoView {
                                             <div class="bg-gray-50 p-4 rounded-lg mb-4">
                                                 <div class="grid grid-cols-1 md:grid-cols-3 gap-4 items-end">
                                                     <div>
-                                                        <label class="block text-sm font-medium text-gray-700 mb-1">
+                                                        <label for="secrets-key" class="block text-sm font-medium text-gray-700 mb-1">
                                                             "Key"
                                                         </label>
-                                                        <input
+                                                        <input id="secrets-key"
                                                             type="text"
                                                             placeholder="username"
                                                             prop:value=move || data_key.get()
@@ -600,10 +600,10 @@ pub fn SecretsPage() -> impl IntoView {
                                                         />
                                                     </div>
                                                     <div>
-                                                        <label class="block text-sm font-medium text-gray-700 mb-1">
+                                                        <label for="secrets-value" class="block text-sm font-medium text-gray-700 mb-1">
                                                             "Value"
                                                         </label>
-                                                        <input
+                                                        <input id="secrets-value"
                                                             type="password"
                                                             placeholder="password"
                                                             prop:value=move || data_value.get()
@@ -688,10 +688,10 @@ pub fn SecretsPage() -> impl IntoView {
                             <div class="p-6 space-y-6">
                                 <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
                                     <div>
-                                        <label class="block text-sm font-medium text-gray-700 mb-1">
+                                        <label for="secrets-name-2" class="block text-sm font-medium text-gray-700 mb-1">
                                             "Name"
                                         </label>
-                                        <input
+                                        <input id="secrets-name-2"
                                             type="text"
                                             prop:value=move || name.get()
                                             class="w-full px-3 py-2 border border-gray-300 rounded-lg"
@@ -699,10 +699,10 @@ pub fn SecretsPage() -> impl IntoView {
                                         />
                                     </div>
                                     <div>
-                                        <label class="block text-sm font-medium text-gray-700 mb-1">
+                                        <label for="secrets-namespace-3" class="block text-sm font-medium text-gray-700 mb-1">
                                             "Namespace"
                                         </label>
-                                        <input
+                                        <input id="secrets-namespace-3"
                                             type="text"
                                             prop:value=move || namespace.get()
                                             class="w-full px-3 py-2 border border-gray-300 rounded-lg"
@@ -710,10 +710,10 @@ pub fn SecretsPage() -> impl IntoView {
                                         />
                                     </div>
                                     <div>
-                                        <label class="block text-sm font-medium text-gray-700 mb-1">
+                                        <label for="secrets-type-2" class="block text-sm font-medium text-gray-700 mb-1">
                                             "Type"
                                         </label>
-                                        <input
+                                        <input id="secrets-type-2"
                                             type="text"
                                             prop:value=move || secret_type.get()
                                             class="w-full px-3 py-2 border border-gray-300 rounded-lg"
@@ -729,10 +729,10 @@ pub fn SecretsPage() -> impl IntoView {
                                     <div class="bg-gray-50 p-4 rounded-lg mb-4">
                                         <div class="grid grid-cols-1 md:grid-cols-3 gap-4 items-end">
                                             <div>
-                                                <label class="block text-sm font-medium text-gray-700 mb-1">
+                                                <label for="secrets-key-2" class="block text-sm font-medium text-gray-700 mb-1">
                                                     "Key"
                                                 </label>
-                                                <input
+                                                <input id="secrets-key-2"
                                                     type="text"
                                                     placeholder="key"
                                                     prop:value=move || data_key.get()
@@ -741,10 +741,10 @@ pub fn SecretsPage() -> impl IntoView {
                                                 />
                                             </div>
                                             <div>
-                                                <label class="block text-sm font-medium text-gray-700 mb-1">
+                                                <label for="secrets-value-2" class="block text-sm font-medium text-gray-700 mb-1">
                                                     "Value"
                                                 </label>
-                                                <input
+                                                <input id="secrets-value-2"
                                                     type="password"
                                                     placeholder="value"
                                                     prop:value=move || data_value.get()

@@ -352,10 +352,10 @@ pub fn HelmReleasesPage() -> impl IntoView {
             <div class="bg-white p-4 rounded-lg shadow space-y-4">
                 <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
                     <div>
-                        <label class="block text-sm font-medium text-gray-700 mb-2">
+                        <label for="releases-search-releases" class="block text-sm font-medium text-gray-700 mb-2">
                             "Search Releases"
                         </label>
-                        <input
+                        <input id="releases-search-releases"
                             type="text"
                             placeholder="Filter by release name, namespace, or chart..."
                             class="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
@@ -364,10 +364,10 @@ pub fn HelmReleasesPage() -> impl IntoView {
                         />
                     </div>
                     <div>
-                        <label class="block text-sm font-medium text-gray-700 mb-2">
+                        <label for="releases-status-filter" class="block text-sm font-medium text-gray-700 mb-2">
                             "Status Filter"
                         </label>
-                        <select
+                        <select id="releases-status-filter"
                             class="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
                             on:change=move |ev| set_status_filter.set(event_target_value(&ev))
                         >
@@ -728,10 +728,10 @@ pub fn HelmReleasesPage() -> impl IntoView {
 
                             <div class="space-y-4">
                                 <div>
-                                    <label class="block text-sm font-medium text-gray-700 mb-2">
+                                    <label for="releases-new-chart-version-optional" class="block text-sm font-medium text-gray-700 mb-2">
                                         "New Chart Version (optional)"
                                     </label>
-                                    <input
+                                    <input id="releases-new-chart-version-optional"
                                         type="text"
                                         placeholder="Leave empty to use latest version"
                                         class="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
@@ -741,10 +741,10 @@ pub fn HelmReleasesPage() -> impl IntoView {
                                 </div>
 
                                 <div>
-                                    <label class="block text-sm font-medium text-gray-700 mb-2">
+                                    <label for="releases-values-yaml-json" class="block text-sm font-medium text-gray-700 mb-2">
                                         "Values (YAML/JSON)"
                                     </label>
-                                    <textarea
+                                    <textarea id="releases-values-yaml-json"
                                         rows="12"
                                         class="w-full px-3 py-2 border border-gray-300 rounded-lg font-mono text-sm focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
                                         prop:value=upgrade_values

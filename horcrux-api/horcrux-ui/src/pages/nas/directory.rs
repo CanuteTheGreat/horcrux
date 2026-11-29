@@ -255,8 +255,8 @@ fn LdapPanel() -> impl IntoView {
                         <h3>"Configure LDAP"</h3>
                         <form class="config-form">
                             <div class="form-group">
-                                <label>"Server URI"</label>
-                                <input
+                                <label for="directory-server-uri">"Server URI"</label>
+                                <input id="directory-server-uri"
                                     type="text"
                                     placeholder="ldap://ldap.example.com"
                                     prop:value=move || uri.get()
@@ -264,8 +264,8 @@ fn LdapPanel() -> impl IntoView {
                                 />
                             </div>
                             <div class="form-group">
-                                <label>"Base DN"</label>
-                                <input
+                                <label for="directory-base-dn">"Base DN"</label>
+                                <input id="directory-base-dn"
                                     type="text"
                                     placeholder="dc=example,dc=com"
                                     prop:value=move || base_dn.get()
@@ -273,8 +273,8 @@ fn LdapPanel() -> impl IntoView {
                                 />
                             </div>
                             <div class="form-group">
-                                <label>"Bind DN"</label>
-                                <input
+                                <label for="directory-bind-dn">"Bind DN"</label>
+                                <input id="directory-bind-dn"
                                     type="text"
                                     placeholder="cn=admin,dc=example,dc=com"
                                     prop:value=move || bind_dn.get()
@@ -282,8 +282,8 @@ fn LdapPanel() -> impl IntoView {
                                 />
                             </div>
                             <div class="form-group">
-                                <label>"Bind Password"</label>
-                                <input
+                                <label for="directory-bind-password">"Bind Password"</label>
+                                <input id="directory-bind-password"
                                     type="password"
                                     prop:value=move || bind_password.get()
                                     on:input=move |e| set_bind_password.set(event_target_value(&e))
@@ -442,8 +442,8 @@ fn KerberosPanel() -> impl IntoView {
                         <h3>"Configure Kerberos"</h3>
                         <form class="config-form">
                             <div class="form-group">
-                                <label>"Realm"</label>
-                                <input
+                                <label for="directory-realm">"Realm"</label>
+                                <input id="directory-realm"
                                     type="text"
                                     placeholder="EXAMPLE.COM"
                                     prop:value=move || realm.get()
@@ -451,8 +451,8 @@ fn KerberosPanel() -> impl IntoView {
                                 />
                             </div>
                             <div class="form-group">
-                                <label>"KDC Server"</label>
-                                <input
+                                <label for="directory-kdc-server">"KDC Server"</label>
+                                <input id="directory-kdc-server"
                                     type="text"
                                     placeholder="kdc.example.com"
                                     prop:value=move || kdc.get()
@@ -460,8 +460,8 @@ fn KerberosPanel() -> impl IntoView {
                                 />
                             </div>
                             <div class="form-group">
-                                <label>"Admin Server (optional)"</label>
-                                <input
+                                <label for="directory-admin-server-optional">"Admin Server (optional)"</label>
+                                <input id="directory-admin-server-optional"
                                     type="text"
                                     placeholder="admin.example.com"
                                     prop:value=move || admin_server.get()
@@ -670,8 +670,8 @@ fn AdPanel() -> impl IntoView {
                         <h3>"Join Active Directory Domain"</h3>
                         <form class="config-form">
                             <div class="form-group">
-                                <label>"Domain"</label>
-                                <input
+                                <label for="directory-domain">"Domain"</label>
+                                <input id="directory-domain"
                                     type="text"
                                     placeholder="CORP.EXAMPLE.COM"
                                     prop:value=move || domain.get()
@@ -679,8 +679,8 @@ fn AdPanel() -> impl IntoView {
                                 />
                             </div>
                             <div class="form-group">
-                                <label>"Admin Username"</label>
-                                <input
+                                <label for="directory-admin-username">"Admin Username"</label>
+                                <input id="directory-admin-username"
                                     type="text"
                                     placeholder="Administrator"
                                     prop:value=move || username.get()
@@ -688,16 +688,16 @@ fn AdPanel() -> impl IntoView {
                                 />
                             </div>
                             <div class="form-group">
-                                <label>"Password"</label>
-                                <input
+                                <label for="directory-password">"Password"</label>
+                                <input id="directory-password"
                                     type="password"
                                     prop:value=move || password.get()
                                     on:input=move |e| set_password.set(event_target_value(&e))
                                 />
                             </div>
                             <div class="form-group">
-                                <label>"Computer OU (optional)"</label>
-                                <input
+                                <label for="directory-computer-ou-optional">"Computer OU (optional)"</label>
+                                <input id="directory-computer-ou-optional"
                                     type="text"
                                     placeholder="OU=Computers,DC=corp,DC=example,DC=com"
                                     prop:value=move || computer_ou.get()

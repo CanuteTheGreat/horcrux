@@ -415,8 +415,8 @@ pub fn HaGroupsPage() -> impl IntoView {
                             </div>
                             <div class="modal-body">
                                 <div class="form-group">
-                                    <label>"Group Name"</label>
-                                    <input
+                                    <label for="ha-groups-group-name">"Group Name"</label>
+                                    <input id="ha-groups-group-name"
                                         type="text"
                                         prop:value=form_name
                                         on:input=move |ev| set_form_name.set(event_target_value(&ev))
@@ -425,8 +425,8 @@ pub fn HaGroupsPage() -> impl IntoView {
                                 </div>
                                 <div class="form-row">
                                     <div class="form-group">
-                                        <label>"Priority"</label>
-                                        <input
+                                        <label for="ha-groups-priority">"Priority"</label>
+                                        <input id="ha-groups-priority"
                                             type="number"
                                             prop:value=form_priority
                                             on:input=move |ev| set_form_priority.set(event_target_value(&ev).parse().unwrap_or(1))
@@ -434,8 +434,8 @@ pub fn HaGroupsPage() -> impl IntoView {
                                         />
                                     </div>
                                     <div class="form-group">
-                                        <label>"Max Restart"</label>
-                                        <input
+                                        <label for="ha-groups-max-restart">"Max Restart"</label>
+                                        <input id="ha-groups-max-restart"
                                             type="number"
                                             prop:value=form_max_restart
                                             on:input=move |ev| set_form_max_restart.set(event_target_value(&ev).parse().unwrap_or(3))
@@ -443,8 +443,8 @@ pub fn HaGroupsPage() -> impl IntoView {
                                         />
                                     </div>
                                     <div class="form-group">
-                                        <label>"Max Relocate"</label>
-                                        <input
+                                        <label for="ha-groups-max-relocate">"Max Relocate"</label>
+                                        <input id="ha-groups-max-relocate"
                                             type="number"
                                             prop:value=form_max_relocate
                                             on:input=move |ev| set_form_relocate.set(event_target_value(&ev).parse().unwrap_or(1))
@@ -463,8 +463,8 @@ pub fn HaGroupsPage() -> impl IntoView {
                                     </label>
                                 </div>
                                 <div class="form-group">
-                                    <label>"Comment (Optional)"</label>
-                                    <textarea
+                                    <label for="ha-groups-comment-optional">"Comment (Optional)"</label>
+                                    <textarea id="ha-groups-comment-optional"
                                         prop:value=form_comment
                                         on:input=move |ev| set_form_comment.set(event_target_value(&ev))
                                         placeholder="Optional description or notes"
@@ -517,8 +517,8 @@ pub fn HaGroupsPage() -> impl IntoView {
                             </div>
                             <div class="modal-body">
                                 <div class="form-group">
-                                    <label>"Group Name"</label>
-                                    <input
+                                    <label for="ha-groups-group-name-2">"Group Name"</label>
+                                    <input id="ha-groups-group-name-2"
                                         type="text"
                                         prop:value=form_name
                                         on:input=move |ev| set_form_name.set(event_target_value(&ev))
@@ -527,8 +527,8 @@ pub fn HaGroupsPage() -> impl IntoView {
                                 </div>
                                 <div class="form-row">
                                     <div class="form-group">
-                                        <label>"Priority"</label>
-                                        <input
+                                        <label for="ha-groups-priority-2">"Priority"</label>
+                                        <input id="ha-groups-priority-2"
                                             type="number"
                                             prop:value=form_priority
                                             on:input=move |ev| set_form_priority.set(event_target_value(&ev).parse().unwrap_or(1))
@@ -536,8 +536,8 @@ pub fn HaGroupsPage() -> impl IntoView {
                                         />
                                     </div>
                                     <div class="form-group">
-                                        <label>"Max Restart"</label>
-                                        <input
+                                        <label for="ha-groups-max-restart-2">"Max Restart"</label>
+                                        <input id="ha-groups-max-restart-2"
                                             type="number"
                                             prop:value=form_max_restart
                                             on:input=move |ev| set_form_max_restart.set(event_target_value(&ev).parse().unwrap_or(3))
@@ -545,8 +545,8 @@ pub fn HaGroupsPage() -> impl IntoView {
                                         />
                                     </div>
                                     <div class="form-group">
-                                        <label>"Max Relocate"</label>
-                                        <input
+                                        <label for="ha-groups-max-relocate-2">"Max Relocate"</label>
+                                        <input id="ha-groups-max-relocate-2"
                                             type="number"
                                             prop:value=form_max_relocate
                                             on:input=move |ev| set_form_relocate.set(event_target_value(&ev).parse().unwrap_or(1))
@@ -565,8 +565,8 @@ pub fn HaGroupsPage() -> impl IntoView {
                                     </label>
                                 </div>
                                 <div class="form-group">
-                                    <label>"Comment (Optional)"</label>
-                                    <textarea
+                                    <label for="ha-groups-comment-optional-2">"Comment (Optional)"</label>
+                                    <textarea id="ha-groups-comment-optional-2"
                                         prop:value=form_comment
                                         on:input=move |ev| set_form_comment.set(event_target_value(&ev))
                                         placeholder="Optional description or notes"
@@ -620,8 +620,8 @@ pub fn HaGroupsPage() -> impl IntoView {
                             </div>
                             <div class="modal-body">
                                 <div class="form-group">
-                                    <label>"Resource Priority"</label>
-                                    <input
+                                    <label for="ha-groups-resource-priority">"Resource Priority"</label>
+                                    <input id="ha-groups-resource-priority"
                                         type="number"
                                         prop:value=assignment_priority
                                         on:input=move |ev| set_assignment_priority.set(event_target_value(&ev).parse().unwrap_or(100))
