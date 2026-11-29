@@ -121,12 +121,15 @@ pub fn Dashboard() -> impl IntoView {
             // Containers, storage pools and tasks are optional panels: a
             // runtime that isn't built in or a role without access shows "--"
             // rather than the backend-error banner.
+            // load-optional: optional panel, shows "--" (see above)
             if let Ok(c) = api::get_containers().await {
                 set_containers.set(Some(c));
             }
+            // load-optional: optional panel, shows "--" (see above)
             if let Ok(p) = api::get_storage_pools().await {
                 set_pools.set(Some(p));
             }
+            // load-optional: optional panel, shows "--" (see above)
             if let Ok(t) = api::list_tasks("").await {
                 set_tasks.set(Some(t));
             }

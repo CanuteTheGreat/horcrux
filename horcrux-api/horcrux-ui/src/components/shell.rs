@@ -151,6 +151,7 @@ pub fn ResourceTree() -> impl IntoView {
                 Err(e) if e.is_forbidden() => set_denied.set(true),
                 Err(_) => {}
             }
+            // load-optional: sidebar tree, refreshed every 15 s; the storage pages show their own load errors
             if let Ok(p) = api::get_storage_pools().await {
                 set_pools.set(p);
             }

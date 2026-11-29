@@ -159,8 +159,11 @@ pub fn UsersPage() -> impl IntoView {
             match api::delete_user(&user_id).await {
                 Ok(()) => {
                     // Refresh users list
-                    if let Ok(users_data) = api::get_users().await {
-                        set_users.set(users_data);
+                    match api::get_users().await {
+                        Ok(users_data) => set_users.set(users_data),
+                        Err(e) => {
+                            set_error_message.set(Some(format!("Failed to load users: {}", e)))
+                        }
                     }
                 }
                 Err(e) => {
@@ -176,8 +179,11 @@ pub fn UsersPage() -> impl IntoView {
             match api::toggle_user(&user_id, !enabled).await {
                 Ok(()) => {
                     // Refresh users list
-                    if let Ok(users_data) = api::get_users().await {
-                        set_users.set(users_data);
+                    match api::get_users().await {
+                        Ok(users_data) => set_users.set(users_data),
+                        Err(e) => {
+                            set_error_message.set(Some(format!("Failed to load users: {}", e)))
+                        }
                     }
                 }
                 Err(e) => {
@@ -207,8 +213,9 @@ pub fn UsersPage() -> impl IntoView {
             }
 
             // Refresh users list
-            if let Ok(users_data) = api::get_users().await {
-                set_users.set(users_data);
+            match api::get_users().await {
+                Ok(users_data) => set_users.set(users_data),
+                Err(e) => set_error_message.set(Some(format!("Failed to load users: {}", e))),
             }
 
             set_selected_users.set(HashSet::new());
@@ -243,8 +250,9 @@ pub fn UsersPage() -> impl IntoView {
             }
 
             // Refresh users list
-            if let Ok(users_data) = api::get_users().await {
-                set_users.set(users_data);
+            match api::get_users().await {
+                Ok(users_data) => set_users.set(users_data),
+                Err(e) => set_error_message.set(Some(format!("Failed to load users: {}", e))),
             }
 
             set_selected_users.set(HashSet::new());
@@ -304,8 +312,9 @@ pub fn UsersPage() -> impl IntoView {
                         set_editing.set(None);
                         if changed {
                             spawn_local(async move {
-                                if let Ok(users_data) = api::get_users().await {
-                                    set_users.set(users_data);
+                                match api::get_users().await {
+                                    Ok(users_data) => set_users.set(users_data),
+                                    Err(e) => set_error_message.set(Some(format!("Failed to load users: {}", e))),
                                 }
                             });
                         }
@@ -336,8 +345,9 @@ pub fn UsersPage() -> impl IntoView {
                                 set_show_create_form.set(false);
                                 // Refresh users list
                                 spawn_local(async move {
-                                    if let Ok(users_data) = api::get_users().await {
-                                        set_users.set(users_data);
+                                    match api::get_users().await {
+                                        Ok(users_data) => set_users.set(users_data),
+                                        Err(e) => set_error_message.set(Some(format!("Failed to load users: {}", e))),
                                     }
                                 });
                             }
@@ -630,6 +640,7 @@ where
     // realms an account can belong to: local + the configured ones
     let (realm_names, set_realm_names) = create_signal(vec!["local".to_string()]);
     spawn_local(async move {
+        // load-optional: the picker keeps the built-in "local" realm when the list cannot be read
         if let Ok(rs) = api::get_realms().await {
             let mut names = vec!["local".to_string()];
             names.extend(rs.into_iter().map(|r| r.name));

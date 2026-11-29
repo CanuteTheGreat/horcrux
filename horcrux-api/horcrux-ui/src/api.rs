@@ -206,15 +206,58 @@ pub fn parse_unavailable(text: &str) -> Option<Unavailable> {
     })
 }
 
+/// How long a JSON read may take before the page stops waiting and shows an
+/// error with Retry (a hung request used to leave the page on "Loading..."
+/// for ever). Default 60 s; a browser can override it with the local
+/// preference `hx.read_timeout_ms` (0 = no limit).
+pub const READ_TIMEOUT_DEFAULT_MS: u32 = 60_000;
+pub const READ_TIMEOUT_PREF: &str = "hx.read_timeout_ms";
+
+/// The read timeout in force: the preference when it parses, else the default.
+pub fn read_timeout_ms(pref: &str) -> u32 {
+    pref.trim().parse().unwrap_or(READ_TIMEOUT_DEFAULT_MS)
+}
+
+/// Attach the read timeout as an `AbortSignal.timeout()` (skipped when the
+/// limit is 0 or the browser lacks `AbortSignal.timeout`).
+fn with_read_timeout(request: reqwasm::http::Request) -> reqwasm::http::Request {
+    let ms = read_timeout_ms(&crate::components::ui::get_pref(READ_TIMEOUT_PREF));
+    let has_timeout = js_sys::Reflect::get(&js_sys::global(), &"AbortSignal".into())
+        .and_then(|c| js_sys::Reflect::get(&c, &"timeout".into()))
+        .map(|f| f.is_function())
+        .unwrap_or(false);
+    if ms == 0 || !has_timeout {
+        return request;
+    }
+    let signal = web_sys::AbortSignal::timeout_with_u32(ms);
+    request.abort_signal(Some(&signal))
+}
+
+/// User text for a failed send: a timed-out read says so (the browser reports
+/// `TimeoutError`), anything else keeps the browser's message.
+pub fn send_error_text(raw: &str, timeout_ms: u32) -> String {
+    if raw.contains("TimeoutError") || raw.to_ascii_lowercase().contains("timed out") {
+        format!(
+            "The server did not answer within {} s. Check that the node is reachable, then retry.",
+            timeout_ms / 1000
+        )
+    } else {
+        raw.to_string()
+    }
+}
+
 /// Generic JSON fetch helper
 pub async fn fetch_json<T: DeserializeOwned>(path: &str) -> Result<T, ApiError> {
     let url = resolve_api_url(path);
 
-    let response = with_auth(reqwasm::http::Request::get(&url))
+    let response = with_read_timeout(with_auth(reqwasm::http::Request::get(&url)))
         .send()
         .await
         .map_err(|e| ApiError {
-            message: e.to_string(),
+            message: send_error_text(
+                &e.to_string(),
+                read_timeout_ms(&crate::components::ui::get_pref(READ_TIMEOUT_PREF)),
+            ),
         })?;
 
     if response.ok() {
@@ -5945,6 +5988,21 @@ mod tests {
         assert_eq!(safe_next("/login?next=/x"), None);
         assert_eq!(safe_next("/\\evil"), None);
         assert_eq!(safe_next(""), None);
+    }
+
+    #[test]
+    fn read_timeout_pref_and_timeout_text() {
+        assert_eq!(read_timeout_ms(""), READ_TIMEOUT_DEFAULT_MS);
+        assert_eq!(read_timeout_ms("junk"), READ_TIMEOUT_DEFAULT_MS);
+        assert_eq!(read_timeout_ms(" 15000 "), 15_000);
+        assert_eq!(read_timeout_ms("0"), 0);
+        // Chrome/Firefox report an AbortSignal.timeout() abort as a TimeoutError
+        let t = send_error_text("JsError: TimeoutError: signal timed out", 60_000);
+        assert!(t.contains("did not answer within 60 s"), "{t}");
+        assert_eq!(
+            send_error_text("TypeError: Failed to fetch", 60_000),
+            "TypeError: Failed to fetch"
+        );
     }
 
     #[test]

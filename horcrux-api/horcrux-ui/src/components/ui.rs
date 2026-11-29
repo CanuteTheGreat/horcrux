@@ -166,6 +166,34 @@ pub fn EmptyState(
     }
 }
 
+/// A page's data failed to load: say what and why, with Retry. Renders nothing
+/// while `error` is `None`. Use it instead of `if let Ok(..)` with no else,
+/// which leaves an empty list that reads as "there is nothing here".
+#[component]
+pub fn LoadError(
+    #[prop(into)] error: Signal<Option<String>>,
+    /// Reload the data.
+    #[prop(into)]
+    on_retry: Callback<()>,
+) -> impl IntoView {
+    move || {
+        error.get().map(|e| {
+            view! {
+                <div class="alert alert-error load-error" role="alert">
+                    <span class="load-error-text">{e}</span>
+                    " "
+                    <button class="btn btn-secondary btn-sm" type="button" on:click=move |_| on_retry.call(())>"Retry"</button>
+                </div>
+            }
+        })
+    }
+}
+
+/// "Could not load <what>: <reason>" for `LoadError`.
+pub fn load_failed(what: &str, reason: &str) -> String {
+    format!("Could not load {}: {}", what, reason)
+}
+
 /// Wizard steps: numbered, with done / current / to-do states.
 #[component]
 pub fn StepTabs(steps: Vec<&'static str>, #[prop(into)] current: Signal<usize>) -> impl IntoView {

@@ -79,8 +79,11 @@ pub fn RolesPage() -> impl IntoView {
             match api::delete_role(&role_name).await {
                 Ok(()) => {
                     // Refresh roles list
-                    if let Ok(roles_data) = api::get_roles().await {
-                        set_roles.set(roles_data);
+                    match api::get_roles().await {
+                        Ok(roles_data) => set_roles.set(roles_data),
+                        Err(e) => {
+                            set_error_message.set(Some(format!("Failed to load roles: {}", e)))
+                        }
                     }
                 }
                 Err(e) => {
@@ -143,8 +146,9 @@ pub fn RolesPage() -> impl IntoView {
                                 set_show_create_form.set(false);
                                 // Refresh roles list
                                 spawn_local(async move {
-                                    if let Ok(roles_data) = api::get_roles().await {
-                                        set_roles.set(roles_data);
+                                    match api::get_roles().await {
+                                        Ok(roles_data) => set_roles.set(roles_data),
+                                        Err(e) => set_error_message.set(Some(format!("Failed to load roles: {}", e))),
                                     }
                                 });
                             }
@@ -303,8 +307,9 @@ pub fn RolesPage() -> impl IntoView {
                             set_selected_role.set(None);
                             // Refresh roles list
                             spawn_local(async move {
-                                if let Ok(roles_data) = api::get_roles().await {
-                                    set_roles.set(roles_data);
+                                match api::get_roles().await {
+                                    Ok(roles_data) => set_roles.set(roles_data),
+                                    Err(e) => set_error_message.set(Some(format!("Failed to load roles: {}", e))),
                                 }
                             });
                         }

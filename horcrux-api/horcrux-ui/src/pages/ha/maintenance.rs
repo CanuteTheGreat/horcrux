@@ -4,6 +4,7 @@
 //! the cluster (settings, preview, "Rebalance now"), set placement rules per
 //! VM, and read the guests' location history.
 use crate::api::{self, MoveOutcome, MoveRun, PlacementRules, RebalanceSettings};
+use crate::components::ui::{load_failed, LoadError};
 use leptos::*;
 
 fn plan_table(plan: &api::MovePlan, id: &'static str) -> impl IntoView {
@@ -72,25 +73,41 @@ pub fn MaintenancePage() -> impl IntoView {
     let (notice, set_notice) = create_signal(None::<String>);
     let settings = create_rw_signal(None::<RebalanceSettings>);
 
+    let (load_error, set_load_error) = create_signal(None::<String>);
     let reload = move || {
         spawn_local(async move {
-            if let Ok(m) = api::get_maintenance().await {
-                set_maint.set(m);
+            let mut failed = Vec::new();
+            match api::get_maintenance().await {
+                Ok(m) => set_maint.set(m),
+                Err(e) => failed.push(format!("node maintenance states ({})", e.message)),
             }
-            if let Ok(r) = api::get_rebalance().await {
-                if settings.get_untracked().is_none() {
-                    settings.set(Some(r.settings.clone()));
+            match api::get_rebalance().await {
+                Ok(r) => {
+                    if settings.get_untracked().is_none() {
+                        settings.set(Some(r.settings.clone()));
+                    }
+                    set_reb.set(Some(r));
                 }
-                set_reb.set(Some(r));
+                Err(e) => failed.push(format!("rebalance settings ({})", e.message)),
             }
-            if let Ok(h) = api::list_moves().await {
-                set_history.set(h);
+            match api::list_moves().await {
+                Ok(h) => set_history.set(h),
+                Err(e) => failed.push(format!("move history ({})", e.message)),
             }
+            set_load_error
+                .set((!failed.is_empty()).then(|| format!("Could not load {}", failed.join("; "))));
         });
     };
     let reload_vms = move || {
         spawn_local(async move {
-            if let Ok(list) = api::get_vms().await {
+            let list = api::get_vms().await;
+            if let Err(e) = &list {
+                set_error.set(Some(load_failed(
+                    "the VM list for placement rules",
+                    &e.message,
+                )));
+            }
+            if let Ok(list) = list {
                 let mut out = Vec::new();
                 for v in list {
                     let r = api::get_placement(&v.id).await.unwrap_or_default();
@@ -176,6 +193,7 @@ pub fn MaintenancePage() -> impl IntoView {
             <div class="page-header"><h1>"Maintenance & Rebalance"</h1></div>
             {move || notice.get().map(|n| view! { <div class="alert alert-info" id="maint-notice">{n}</div> })}
             {move || error.get().map(|e| view! { <div class="alert alert-error" id="maint-error">{e}</div> })}
+            <LoadError error=load_error on_retry=move |_| reload()/>
 
             <h2>"This node"</h2>
             <p class="form-help">

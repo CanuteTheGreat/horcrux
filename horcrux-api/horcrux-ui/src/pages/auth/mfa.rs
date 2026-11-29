@@ -57,8 +57,12 @@ pub fn MfaPage() -> impl IntoView {
                 Ok(s) => set_status.set(Some(s)),
                 Err(e) => set_error.set(Some(e.message)),
             }
-            if let Ok(m) = api::get_me().await {
-                set_me.set(Some(m));
+            match api::get_me().await {
+                Ok(m) => set_me.set(Some(m)),
+                Err(e) => set_error.set(Some(crate::components::ui::load_failed(
+                    "your account",
+                    &e.message,
+                ))),
             }
         });
     };
@@ -280,8 +284,12 @@ fn MfaAdmin() -> impl IntoView {
                 Ok(u) => set_users.set(u),
                 Err(e) => set_error.set(Some(e.message)),
             }
-            if let Ok(p) = api::get_mfa_enforcement_policy().await {
-                set_policy.set(Some(p));
+            match api::get_mfa_enforcement_policy().await {
+                Ok(p) => set_policy.set(Some(p)),
+                Err(e) => set_error.set(Some(crate::components::ui::load_failed(
+                    "mfa enforcement policy",
+                    &e.message,
+                ))),
             }
         });
     };

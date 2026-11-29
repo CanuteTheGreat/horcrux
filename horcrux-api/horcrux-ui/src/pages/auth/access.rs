@@ -1,6 +1,7 @@
 //! Groups, ACL (who holds which role where) and authentication realms.
 
 use crate::api::{self, AclEntry, Group, Realm};
+use crate::components::ui::LoadError;
 use leptos::*;
 
 /// Groups and permission grants (ACL).
@@ -22,21 +23,28 @@ pub fn PermissionsPage() -> impl IntoView {
     let (gname, set_gname) = create_signal(String::new());
     let (gmembers, set_gmembers) = create_signal(String::new());
 
+    let (load_error, set_load_error) = create_signal(None::<String>);
     let reload = move || {
         spawn_local(async move {
+            let mut failed = Vec::new();
             match api::get_acl().await {
                 Ok(a) => set_acl.set(a),
-                Err(e) => set_error.set(Some(e.message)),
+                Err(e) => failed.push(format!("grants ({})", e.message)),
             }
-            if let Ok(g) = api::get_groups().await {
-                set_groups.set(g);
+            match api::get_groups().await {
+                Ok(g) => set_groups.set(g),
+                Err(e) => failed.push(format!("groups ({})", e.message)),
             }
-            if let Ok(u) = api::get_users().await {
-                set_users.set(u);
+            match api::get_users().await {
+                Ok(u) => set_users.set(u),
+                Err(e) => failed.push(format!("users ({})", e.message)),
             }
-            if let Ok(r) = api::get_roles().await {
-                set_roles.set(r);
+            match api::get_roles().await {
+                Ok(r) => set_roles.set(r),
+                Err(e) => failed.push(format!("roles ({})", e.message)),
             }
+            set_load_error
+                .set((!failed.is_empty()).then(|| format!("Could not load {}", failed.join("; "))));
         });
     };
     reload();
@@ -93,6 +101,7 @@ pub fn PermissionsPage() -> impl IntoView {
                 "Grant " <code>"NoAccess"</code> " to take access away below a broader grant."
             </p>
             {move || error.get().map(|e| view! { <div class="alert alert-error" id="perm-error">{e}</div> })}
+            <LoadError error=load_error on_retry=move |_| reload()/>
 
             <section class="card">
                 <h2>"Grants"</h2>
@@ -264,6 +273,7 @@ pub fn RealmsPage() -> impl IntoView {
                 Ok(r) => set_realms.set(r),
                 Err(e) => set_error.set(Some(e.message)),
             }
+            // load-optional: the built-in rows fall back to pam when the list can't be read
             if let Ok(v) = api::fetch_json::<serde_json::Value>("/auth/realms").await {
                 let rows: Vec<_> = v["realms"]
                     .as_array()

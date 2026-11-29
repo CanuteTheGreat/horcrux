@@ -35,14 +35,27 @@ pub fn ResourcePoolsPage() -> impl IntoView {
     create_effect(move |_| {
         reload();
         spawn_local(async move {
-            if let Ok(v) = api::get_vms().await {
-                set_vms.set(v.into_iter().map(|v| (v.id, v.name)).collect());
+            match api::get_vms().await {
+                Ok(v) => set_vms.set(v.into_iter().map(|v| (v.id, v.name)).collect()),
+                Err(e) => {
+                    set_error.set(Some(crate::components::ui::load_failed("VMs", &e.message)))
+                }
             }
-            if let Ok(c) = api::get_containers().await {
-                set_cts.set(c.into_iter().map(|c| (c.id, c.name)).collect());
+            match api::get_containers().await {
+                Ok(c) => set_cts.set(c.into_iter().map(|c| (c.id, c.name)).collect()),
+                // a node without a container runtime (424) simply has no containers to offer
+                Err(e) if e.unavailable().is_some() => {}
+                Err(e) => set_error.set(Some(crate::components::ui::load_failed(
+                    "containers",
+                    &e.message,
+                ))),
             }
-            if let Ok(s) = api::get_storage_pools().await {
-                set_stores.set(s.into_iter().map(|s| (s.id, s.name)).collect());
+            match api::get_storage_pools().await {
+                Ok(s) => set_stores.set(s.into_iter().map(|s| (s.id, s.name)).collect()),
+                Err(e) => set_error.set(Some(crate::components::ui::load_failed(
+                    "storage pools",
+                    &e.message,
+                ))),
             }
         });
     });

@@ -99,6 +99,7 @@ pub fn Login() -> impl IntoView {
     }
     create_effect(move |_| {
         spawn_local(async move {
+            // load-optional: the form then logs in with the default realm (pam) and the login itself reports a server problem
             if let Ok(r) = api::get_login_realms().await {
                 set_realms.set(r);
             }

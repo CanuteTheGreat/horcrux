@@ -68,11 +68,19 @@ pub fn ResourcesPage() -> impl IntoView {
     create_effect(move |_| {
         run();
         spawn_local(async move {
-            if let Ok(t) = api::list_inventory_tags().await {
-                set_tags.set(t);
+            match api::list_inventory_tags().await {
+                Ok(t) => set_tags.set(t),
+                Err(e) => set_error.set(Some(crate::components::ui::load_failed(
+                    "inventory tags",
+                    &e.message,
+                ))),
             }
-            if let Ok(t) = api::get_resource_tree().await {
-                set_tree.set(Some(t));
+            match api::get_resource_tree().await {
+                Ok(t) => set_tree.set(Some(t)),
+                Err(e) => set_error.set(Some(crate::components::ui::load_failed(
+                    "resource tree",
+                    &e.message,
+                ))),
             }
         });
     });

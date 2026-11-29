@@ -80,8 +80,12 @@ pub fn DashboardsPage() -> impl IntoView {
                 Err(e) => set_error.set(Some(format!("Failed to load dashboards: {}", e.message))),
             }
             set_loaded.set(true);
-            if let Ok(m) = get_available_metrics().await {
-                set_metrics.set(m);
+            match get_available_metrics().await {
+                Ok(m) => set_metrics.set(m),
+                Err(e) => set_error.set(Some(format!(
+                    "Failed to load the metric list: {}",
+                    e.message
+                ))),
             }
         });
     });
@@ -174,8 +178,11 @@ pub fn DashboardsPage() -> impl IntoView {
                     set_editing.set(None);
                     set_error.set(None);
                     set_notice.set(Some(format!("Dashboard \"{}\" saved", d.name)));
-                    if let Ok(list) = dapi::list().await {
-                        set_dashboards.set(list);
+                    match dapi::list().await {
+                        Ok(list) => set_dashboards.set(list),
+                        Err(e) => {
+                            set_error.set(Some(format!("Failed to load dashboards: {}", e.message)))
+                        }
                     }
                     navigate(
                         &format!("/monitoring/dashboards?id={}", d.id),
@@ -203,8 +210,11 @@ pub fn DashboardsPage() -> impl IntoView {
             match dapi::delete(&d.id).await {
                 Ok(()) => {
                     set_notice.set(Some(format!("Dashboard \"{}\" deleted", d.name)));
-                    if let Ok(list) = dapi::list().await {
-                        set_dashboards.set(list);
+                    match dapi::list().await {
+                        Ok(list) => set_dashboards.set(list),
+                        Err(e) => {
+                            set_error.set(Some(format!("Failed to load dashboards: {}", e.message)))
+                        }
                     }
                     navigate("/monitoring/dashboards", Default::default());
                 }

@@ -703,12 +703,22 @@ fn VmDefaultNetworkCard() -> impl IntoView {
     // value, so Save stored "per hypervisor" instead of the picked bridge.
     let (loaded, set_loaded) = create_signal(false);
     spawn_local(async move {
-        if let Ok(d) = crate::api::get_vm_defaults().await {
-            set_current.set(d.default_network.unwrap_or_default());
+        match crate::api::get_vm_defaults().await {
+            Ok(d) => set_current.set(d.default_network.unwrap_or_default()),
+            Err(e) => set_msg.set(Some((
+                false,
+                crate::components::ui::load_failed("the saved VM defaults", &e.message),
+            ))),
         }
-        if let Ok(o) = crate::api::get_vm_host_options().await {
-            set_bridges.set(o.bridges.iter().map(|b| b.name.clone()).collect());
-            set_hv_default.set(o.default_networks.qemu.clone().unwrap_or_default());
+        match crate::api::get_vm_host_options().await {
+            Ok(o) => {
+                set_bridges.set(o.bridges.iter().map(|b| b.name.clone()).collect());
+                set_hv_default.set(o.default_networks.qemu.clone().unwrap_or_default());
+            }
+            Err(e) => set_msg.set(Some((
+                false,
+                crate::components::ui::load_failed("the host's bridges", &e.message),
+            ))),
         }
         set_loaded.set(true);
     });

@@ -60,8 +60,12 @@ pub fn ObservabilityPage() -> impl IntoView {
                 }
                 Err(e) => set_error.set(Some(e.message)),
             }
-            if let Ok(s) = api::fetch_json::<OtelExportStatus>("/observability/status").await {
-                set_status.set(Some(s));
+            match api::fetch_json::<OtelExportStatus>("/observability/status").await {
+                Ok(s) => set_status.set(Some(s)),
+                Err(e) => set_error.set(Some(format!(
+                    "Could not load the export status: {}",
+                    e.message
+                ))),
             }
         });
     };

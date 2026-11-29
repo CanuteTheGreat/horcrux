@@ -31,6 +31,7 @@ fn WanFields(sig: RwSignal<ConsoleSettings>) -> impl IntoView {
     let (relay, set_relay) = create_signal(None::<RelayStatus>);
     let refresh = move || {
         spawn_local(async move {
+            // load-optional: the relay status line is informational; the settings above still load and save
             if let Ok(r) = api::fetch_json::<RelayStatus>("/console/relay").await {
                 set_relay.set(Some(r));
             }
