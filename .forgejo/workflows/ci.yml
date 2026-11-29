@@ -56,6 +56,7 @@ jobs:
     timeout-minutes: 15  # a hung job must fail, not hold the serialized main queue (run 15251: Test hung 2.5 h; green Test ~40 min)
     outputs:
       rust: ${{ steps.p.outputs.rust }}
+      app: ${{ steps.p.outputs.app }}
       heavy: ${{ steps.p.outputs.heavy }}
       dup: ${{ steps.p.outputs.dup }}
     steps:
@@ -71,7 +72,7 @@ jobs:
           API: ${{ github.server_url }}/api/v1/repos/${{ github.repository }}
           TOKEN: ${{ github.token }}
         run: |
-          rust=true; heavy=true; dup=false
+          rust=true; app=true; heavy=true; dup=false
           case "$EVENT" in
             schedule|workflow_dispatch) ;;
             push|pull_request)
@@ -92,8 +93,16 @@ jobs:
                   if [ "$REF" != refs/heads/main ] && [ "$base_ok" = true ]; then
                     paths=$(git diff --name-only --no-renames "$base" HEAD 2>/dev/null) &&
                     [ -n "$paths" ] &&
-                    ! grep -qE '^(Cargo[^/]*|crates/|src/|gentoo/|build/)' <<<"$paths" &&
+                    ! grep -qE '^(Cargo[^/]*|crates/|src/|gentoo/|build/|docs/openapi\.yaml$)' <<<"$paths" &&
                     ! grep -vqE '^(docs/|site/|ci/ux-qa/|branding/|\.forgejo/workflows/deploy-site\.yml$)|\.md$' <<<"$paths" && rust=false
+                    # Packaging/ISO/version-watch-only branch (build/, .nvchecker/, gentoo/, docs/, *.md): no compiled or
+                    # browser-tested input changed, so Test, Build and UI E2E are skipped too; the Gentoo jobs still run
+                    # (heavy). Measured 2026-11-28: 22 of 75 horcrux branches in 24 h were like this, ~2 x86 job-hours
+                    # each in a linux-cross queue of 270. Kept: the unit/init files and docs/openapi.yaml that Rust
+                    # include_str!s (grep include_str before widening this list).
+                    [ -n "${paths:-}" ] &&
+                    ! grep -qE '^gentoo/app-emulation/horcrux[^/]*/files/|^docs/openapi\.yaml$' <<<"$paths" &&
+                    ! grep -vqE '^(build/|\.nvchecker/|gentoo/|docs/)|\.md$' <<<"$paths" && { rust=false; app=false; }
                   fi
                   files=$(git diff --name-only "$base" HEAD 2>/dev/null) && {
                     if grep -qE '^(gentoo/|Dockerfile|\.dockerignore|Cargo\.toml$|Cargo\.lock$|\.forgejo/workflows/ci\.yml$)' <<<"$files"; then heavy=true; else heavy=false; fi
@@ -113,8 +122,9 @@ jobs:
                 [ "$st" = True ] && dup=true
               fi ;;
           esac
-          echo "event=$EVENT heavy=$heavy dup=$dup"
+          echo "event=$EVENT heavy=$heavy dup=$dup rust=$rust app=$app"
           echo "rust=$rust" >> "$GITHUB_OUTPUT"
+          echo "app=$app" >> "$GITHUB_OUTPUT"
           echo "heavy=$heavy" >> "$GITHUB_OUTPUT"
           echo "dup=$dup" >> "$GITHUB_OUTPUT"
 
@@ -1330,7 +1340,7 @@ jobs:
     runs-on: linux-cross-x86_64
     container: catthehacker/ubuntu:act-26.04
     needs: [check, plan]
-    if: needs.plan.outputs.dup != 'true'
+    if: needs.plan.outputs.dup != 'true' && needs.plan.outputs.app != 'false'
     timeout-minutes: 90  # green runs take 50-60 min; 60 clipped healthy runs on loaded runners
     env:
       HX_RUN_TAG: ${{ github.run_id }}-${{ github.job }}-${{ github.run_attempt }}   # run-scoped sibling container/network/volume names: exact cleanup, no collision with other jobs
