@@ -1,8 +1,8 @@
 //! The console session: str0m as the offering, ICE-controlling peer (the
 //! node is ICE-lite), direct UDP and/or the node's relay (TURN over UDP,
 //! credentials from the ticket), the web client's data channels.
-use crate::config::Settings;
 use crate::net::{self, Api};
+use crate::Options;
 use horcrux_turn::client::TurnClient;
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -26,6 +26,8 @@ pub enum ToSession {
     Button(u32, bool),
     Wheel(i32, i32),
     Pad([u8; 16]),
+    /// Text for the guest's clipboard (`clip` channel).
+    Clip(String),
     Ctl(Value),
     Keyframe,
     Bye,
@@ -36,8 +38,13 @@ pub enum ToSession {
 pub enum FromSession {
     /// An H.264 access unit and when its last packet arrived.
     Frame(Vec<u8>, Instant),
+    /// An Opus packet of the guest's audio (only with `Options::audio`).
+    Audio(Vec<u8>, Instant),
     Ctl(Value),
-    Cursor,
+    /// A `cursor` channel message (shape or position, the web client's JSON).
+    Cursor(Value),
+    /// A `clip` channel message (`{"t":"text","text":...}`).
+    Clip(Value),
     Connected,
     Closed(String),
 }
@@ -81,7 +88,7 @@ pub fn motion_bytes(kind: u8, seq: u32, x: i32, y: i32) -> Vec<u8> {
     b
 }
 
-pub async fn start(s: &Settings, api: &Api) -> Result<Started, String> {
+pub async fn start(s: &Options, api: &Api) -> Result<Started, String> {
     let vm = &s.vm;
     let st = api.get(&format!("/console/{vm}/hxc/status")).await?;
     if st["available"] == false {
@@ -116,6 +123,7 @@ pub async fn start(s: &Settings, api: &Api) -> Result<Started, String> {
     let mut rtc = Rtc::builder()
         .clear_codecs()
         .enable_h264(true)
+        .enable_opus(s.audio, false)
         .set_stats_interval(Some(Duration::from_secs(1)))
         .build(Instant::now());
     // direct path: one UDP socket on the interface towards the node
@@ -155,6 +163,9 @@ pub async fn start(s: &Settings, api: &Api) -> Result<Started, String> {
 
     let mut api_sdp = rtc.sdp_api();
     let video = api_sdp.add_media(MediaKind::Video, Direction::RecvOnly, None, None, None);
+    let audio = s
+        .audio
+        .then(|| api_sdp.add_media(MediaKind::Audio, Direction::RecvOnly, None, None, None));
     let mut ids: HashMap<String, ChannelId> = HashMap::new();
     for (label, ordered, reliable) in CHANNELS {
         let id = api_sdp.add_channel_with_config(ChannelConfig {
@@ -205,6 +216,7 @@ pub async fn start(s: &Settings, api: &Api) -> Result<Started, String> {
             turn,
             peers,
             video,
+            audio,
             ids,
             to_rx,
             from_tx.clone(),
@@ -230,6 +242,7 @@ async fn run(
     mut turn: Option<(TurnClient, SocketAddr)>,
     peers: HashMap<u16, SocketAddr>,
     video: Mid,
+    audio: Option<Mid>,
     ids: HashMap<String, ChannelId>,
     mut to: mpsc::UnboundedReceiver<ToSession>,
     from: smpsc::Sender<FromSession>,
@@ -303,6 +316,14 @@ async fn run(
                             return "closed".into();
                         }
                     }
+                    Event::MediaData(d) if Some(d.mid) == audio => {
+                        if from
+                            .send(FromSession::Audio(d.data.to_vec(), Instant::now()))
+                            .is_err()
+                        {
+                            return "closed".into();
+                        }
+                    }
                     Event::ChannelOpen(id, label) => {
                         let mut keep = Vec::new();
                         for (l, b, d) in pending.drain(..) {
@@ -322,7 +343,8 @@ async fn run(
                         if let Ok(v) = serde_json::from_slice::<Value>(&d.data) {
                             let m = match label {
                                 "ctl" => FromSession::Ctl(v),
-                                "cursor" => FromSession::Cursor,
+                                "cursor" => FromSession::Cursor(v),
+                                "clip" => FromSession::Clip(v),
                                 _ => continue,
                             };
                             let _ = from.send(m);
@@ -376,6 +398,7 @@ async fn run(
                     ToSession::Wheel(dx, dy) => send(&mut rtc, &open, &mut pending, "keys", false, json!({"t": "wheel", "dx": dx, "dy": dy}).to_string().as_bytes()),
                     ToSession::Motion(k, x, y) => { seq = seq.wrapping_add(1); send(&mut rtc, &open, &mut pending, "input", true, &motion_bytes(k, seq, x, y)) }
                     ToSession::Pad(b) => send(&mut rtc, &open, &mut pending, "pad", true, &b),
+                    ToSession::Clip(text) => send(&mut rtc, &open, &mut pending, "clip", false, json!({"t": "text", "text": text}).to_string().as_bytes()),
                     ToSession::Ctl(v) => send(&mut rtc, &open, &mut pending, "ctl", false, v.to_string().as_bytes()),
                     ToSession::Keyframe => {
                         if let Some(s) = rtc.direct_api().stream_rx_by_mid(video, None) {

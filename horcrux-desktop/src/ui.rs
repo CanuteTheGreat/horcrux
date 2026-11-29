@@ -14,11 +14,7 @@ pub const PROFILES: [(&str, &str); 4] = [
     ("console", "Console"),
 ];
 
-#[derive(Debug, Clone, PartialEq)]
-pub struct VmEntry {
-    pub id: String,
-    pub name: String,
-}
+pub use horcrux_console_client::VmEntry;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Field {

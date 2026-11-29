@@ -1,0 +1,69 @@
+//! The Horcrux Console client core (docs/design/horcrux-console.md
+//! sections 3-5): everything a native client needs apart from decoding,
+//! drawing and the platform's input devices. The desktop client
+//! (horcrux-desktop) and the mobile apps (through horcrux-console-ffi)
+//! use the same code, so the protocol exists once outside the browser.
+//!
+//! * [`net`]: TLS (node CA or a pinned certificate), login, the console
+//!   status/ticket API, the API WebSocket for signalling, VM list.
+//! * [`session`]: the WebRTC session (str0m, ICE-controlling against the
+//!   ICE-lite node, direct UDP and/or the node's TURN relay) and its
+//!   data channels; input in, video/audio/control out.
+//! * [`touch`]: the web client's touch gesture model (tap, hold-drag,
+//!   trackpad mode, two-finger scroll and right click, pinch zoom).
+//! * [`keys`], [`pad`], [`link`]: text to key codes, the 16-byte gamepad
+//!   state, `horcrux-console://` links.
+pub mod keys;
+pub mod link;
+pub mod net;
+pub mod pad;
+pub mod session;
+pub mod touch;
+
+/// What a client connects to and how. Every value comes from the
+/// client's own settings; nothing here has a built-in node or path.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Options {
+    /// `https://host:port` of the node.
+    pub node: String,
+    pub user: String,
+    /// VM id for [`session::start`].
+    pub vm: String,
+    /// Console profile (`desktop`, `gaming`, `console`); empty = the node's
+    /// default for the VM.
+    pub profile: String,
+    /// A PEM file with the node's CA (desktop setting `ca_file`).
+    pub ca_file: String,
+    /// The node's CA as PEM bytes (mobile apps keep it in app storage).
+    pub ca_pem: Vec<u8>,
+    /// SHA-256 of the node's certificate (hex, `:` allowed) when no CA is
+    /// given; empty = refuse, and report the fingerprint seen.
+    pub cert_sha256: String,
+    /// How long ICE/DTLS may take before the session gives up.
+    pub connect_timeout_ms: u64,
+    /// Receive the guest's audio (Opus) as well as video.
+    pub audio: bool,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Options {
+            node: String::new(),
+            user: String::new(),
+            vm: String::new(),
+            profile: String::new(),
+            ca_file: String::new(),
+            ca_pem: Vec::new(),
+            cert_sha256: String::new(),
+            connect_timeout_ms: 15_000,
+            audio: false,
+        }
+    }
+}
+
+/// A VM the Horcrux Console can show now.
+#[derive(Debug, Clone, PartialEq)]
+pub struct VmEntry {
+    pub id: String,
+    pub name: String,
+}

@@ -29,6 +29,7 @@ on:
       - 'crates/horcrux-turn/**'
       - 'crates/horcrux-media/**'
       - 'horcrux-desktop/**'
+      - 'crates/horcrux-console-client/**'
       - 'horcrux-api/tests/hx_local_viewer_e2e.*'
       - 'crates/horcrux-viewer/**'
       - 'crates/horcrux-guest-proto/src/local.rs'
@@ -232,7 +233,7 @@ jobs:
             ${{ runner.os }}-cargo-hx-console-
 
       - name: Relay and media unit tests (STUN/TURN codec, RFC 5769 vectors, FlexFEC, libx264/libavcodec round trip)
-        run: cargo test -p horcrux-turn -p horcrux-media -p horcrux-desktop
+        run: cargo test -p horcrux-turn -p horcrux-media -p horcrux-console-client -p horcrux-desktop
 
       - name: Build horcrux-api (all features) and the desktop client
         run: |

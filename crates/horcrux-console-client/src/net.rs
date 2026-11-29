@@ -1,7 +1,7 @@
 //! Talking to the node: TLS (the node's CA or a pinned certificate),
 //! login, the console status and ticket API, and the API WebSocket that
 //! carries the offer/answer (the web client's protocol).
-use crate::config::Settings;
+use crate::Options;
 use futures::{SinkExt, StreamExt};
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
@@ -90,14 +90,21 @@ impl Tls {
     }
 }
 
-pub fn tls(s: &Settings) -> Result<Tls, String> {
+pub fn tls(s: &Options) -> Result<Tls, String> {
     let p = provider();
     let builder = rustls::ClientConfig::builder_with_provider(p.clone())
         .with_safe_default_protocol_versions()
         .map_err(|e| e.to_string())?;
     let seen = Arc::new(Mutex::new(None));
-    let config = if !s.ca_file.is_empty() {
-        let pem = std::fs::read(&s.ca_file).map_err(|e| format!("{}: {e}", s.ca_file))?;
+    let config = if !s.ca_file.is_empty() || !s.ca_pem.is_empty() {
+        let (pem, what) = if s.ca_pem.is_empty() {
+            (
+                std::fs::read(&s.ca_file).map_err(|e| format!("{}: {e}", s.ca_file))?,
+                s.ca_file.as_str(),
+            )
+        } else {
+            (s.ca_pem.clone(), "node CA")
+        };
         let mut roots = rustls::RootCertStore::empty();
         for c in rustls_pemfile::certs(&mut pem.as_slice()) {
             roots
@@ -105,7 +112,7 @@ pub fn tls(s: &Settings) -> Result<Tls, String> {
                 .map_err(|e| e.to_string())?;
         }
         if roots.is_empty() {
-            return Err(format!("{}: no certificate", s.ca_file));
+            return Err(format!("{what}: no certificate"));
         }
         builder.with_root_certificates(roots).with_no_client_auth()
     } else {
@@ -144,7 +151,23 @@ fn host_port(base: &str) -> Result<(String, u16, bool), String> {
 }
 
 impl Api {
-    pub async fn login(s: &Settings, t: &Tls, password: &str) -> Result<Api, String> {
+    /// Use an API token (or a ticket from an earlier login) instead of a
+    /// password; the first call shows whether the node accepts it.
+    pub fn with_token(s: &Options, t: &Tls, token: &str) -> Result<Api, String> {
+        let http = reqwest::Client::builder()
+            .use_preconfigured_tls((*t.config).clone())
+            .user_agent(concat!("horcrux-console/", env!("CARGO_PKG_VERSION")))
+            .build()
+            .map_err(|e| e.to_string())?;
+        Ok(Api {
+            base: s.node.trim_end_matches('/').to_string(),
+            http,
+            token: token.to_string(),
+            tls: t.config.clone(),
+        })
+    }
+
+    pub async fn login(s: &Options, t: &Tls, password: &str) -> Result<Api, String> {
         let http = reqwest::Client::builder()
             .use_preconfigured_tls((*t.config).clone())
             .user_agent(concat!("horcrux-console/", env!("CARGO_PKG_VERSION")))
@@ -157,7 +180,7 @@ impl Api {
             .send()
             .await
             .map_err(|e| match t.seen() {
-                Some(fp) if s.ca_file.is_empty() => format!(
+                Some(fp) if s.ca_file.is_empty() && s.ca_pem.is_empty() => format!(
                     "the node's certificate is not trusted (SHA-256 {fp}); check it on the node and set cert_sha256, or set ca_file ({e})"
                 ),
                 _ => format!("login: {e}"),
@@ -272,6 +295,39 @@ impl Api {
     }
 }
 
+impl Api {
+    /// The node's VMs the Horcrux Console can show now (running QEMU VMs
+    /// whose console status says available), sorted by name, and how many
+    /// other VMs the node has.
+    pub async fn console_vms(&self) -> Result<(Vec<crate::VmEntry>, usize), String> {
+        let all = self.get("/vms").await?;
+        let all = all.as_array().cloned().unwrap_or_default();
+        let candidates: Vec<&Value> = all
+            .iter()
+            .filter(|v| v["hypervisor"] == "qemu" && v["status"] == "running")
+            .take(256)
+            .collect();
+        let checks = futures::future::join_all(candidates.iter().map(|v| async move {
+            let id = v["id"].as_str().unwrap_or_default().to_string();
+            let ok = !id.is_empty()
+                && self
+                    .get(&format!("/console/{id}/hxc/status"))
+                    .await
+                    .map(|st| st["available"] == true)
+                    .unwrap_or(false);
+            ok.then(|| crate::VmEntry {
+                name: v["name"].as_str().unwrap_or(&id).to_string(),
+                id,
+            })
+        }))
+        .await;
+        let mut vms: Vec<crate::VmEntry> = checks.into_iter().flatten().collect();
+        vms.sort_by_key(|v| v.name.to_lowercase());
+        let hidden = all.len() - vms.len();
+        Ok((vms, hidden))
+    }
+}
+
 pub trait AsyncStream: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send {}
 impl<T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send> AsyncStream for T {}
 
@@ -381,14 +437,14 @@ mod tests {
 
     #[test]
     fn tls_needs_a_trust_anchor_or_reports_the_fingerprint() {
-        let s = Settings {
+        let s = Options {
             node: "https://x".into(),
             vm: "v".into(),
             ..Default::default()
         };
         let t = tls(&s).unwrap();
         assert!(t.seen().is_none());
-        let bad = Settings {
+        let bad = Options {
             ca_file: "/nonexistent.pem".into(),
             ..s
         };

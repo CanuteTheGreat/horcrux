@@ -1,0 +1,637 @@
+//! uniffi bindings of the Horcrux Console client core for the mobile apps
+//! (Kotlin on Android, Swift on iOS). The protocol lives in
+//! horcrux-console-client only; the apps decode, draw and read their
+//! devices, and call in here for everything that crosses the network.
+//!
+//! Calls that talk to the node block: apps call them off the UI thread.
+//! Session events arrive on a thread of this library through
+//! [`ConsoleListener`].
+use horcrux_console_client::session::{FromSession, ToSession};
+use horcrux_console_client::touch::{Action, Mode, TouchModel, TouchSettings};
+use horcrux_console_client::{keys, link, net, pad, session, Options};
+use serde_json::{json, Value};
+use std::sync::{Arc, Mutex};
+
+uniffi::setup_scaffolding!();
+
+#[derive(Debug, uniffi::Error)]
+pub enum ConsoleError {
+    /// The node's certificate is not trusted yet (or changed): show the
+    /// fingerprint, let the user compare it with the node, and connect
+    /// again with it in `cert_sha256`.
+    Untrusted {
+        fingerprint: String,
+        message: String,
+    },
+    Failed {
+        message: String,
+    },
+}
+
+impl std::fmt::Display for ConsoleError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ConsoleError::Untrusted { message, .. } | ConsoleError::Failed { message } => {
+                f.write_str(message)
+            }
+        }
+    }
+}
+
+impl std::error::Error for ConsoleError {}
+
+fn failed(message: impl Into<String>) -> ConsoleError {
+    ConsoleError::Failed {
+        message: message.into(),
+    }
+}
+
+/// How to reach a node. Values come from the app's own settings.
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct NodeConfig {
+    /// `https://host:port`
+    pub node: String,
+    pub user: String,
+    /// SHA-256 of the node's certificate the user trusted (empty: none yet).
+    pub cert_sha256: String,
+    /// The node's CA certificate (PEM), instead of a fingerprint.
+    pub ca_pem: Vec<u8>,
+    /// How long ICE/DTLS may take before a session gives up (ms).
+    pub connect_timeout_ms: u64,
+}
+
+impl NodeConfig {
+    fn options(&self) -> Options {
+        Options {
+            node: self.node.trim().trim_end_matches('/').to_string(),
+            user: self.user.trim().to_string(),
+            cert_sha256: self.cert_sha256.clone(),
+            ca_pem: self.ca_pem.clone(),
+            connect_timeout_ms: self.connect_timeout_ms,
+            ..Default::default()
+        }
+    }
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct Vm {
+    pub id: String,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct VmList {
+    pub vms: Vec<Vm>,
+    /// VMs of the node the console cannot show now (stopped, not QEMU).
+    pub hidden: u32,
+}
+
+/// A `horcrux-console://` link.
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct ConsoleLink {
+    pub node: String,
+    pub vm: String,
+    pub profile: Option<String>,
+    pub user: Option<String>,
+}
+
+#[uniffi::export]
+pub fn parse_console_link(url: String) -> Result<ConsoleLink, ConsoleError> {
+    let l = link::parse_link(&url).map_err(failed)?;
+    Ok(ConsoleLink {
+        node: l.node,
+        vm: l.vm,
+        profile: l.profile,
+        user: l.user,
+    })
+}
+
+/// The `pad` channel state (W3C standard mapping: buttons bit i = button i,
+/// axes -32768..32767, triggers 0..255).
+#[derive(Debug, Clone, Copy, uniffi::Record)]
+pub struct PadState {
+    pub index: u8,
+    pub buttons: u32,
+    pub lx: i16,
+    pub ly: i16,
+    pub rx: i16,
+    pub ry: i16,
+    pub lt: u8,
+    pub rt: u8,
+}
+
+impl From<PadState> for pad::Pad {
+    fn from(p: PadState) -> pad::Pad {
+        pad::Pad {
+            index: p.index,
+            buttons: p.buttons,
+            lx: p.lx,
+            ly: p.ly,
+            rx: p.rx,
+            ry: p.ry,
+            lt: p.lt,
+            rt: p.rt,
+        }
+    }
+}
+
+fn runtime() -> Result<Arc<tokio::runtime::Runtime>, ConsoleError> {
+    static RT: Mutex<Option<Arc<tokio::runtime::Runtime>>> = Mutex::new(None);
+    let mut g = RT.lock().map_err(|_| failed("runtime lock"))?;
+    if let Some(rt) = g.as_ref() {
+        return Ok(rt.clone());
+    }
+    let rt = Arc::new(
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .thread_name("horcrux-console")
+            .enable_all()
+            .build()
+            .map_err(|e| failed(e.to_string()))?,
+    );
+    *g = Some(rt.clone());
+    Ok(rt)
+}
+
+/// A logged-in node.
+#[derive(uniffi::Object)]
+pub struct Node {
+    rt: Arc<tokio::runtime::Runtime>,
+    api: Arc<net::Api>,
+    opts: Options,
+}
+
+#[uniffi::export]
+impl Node {
+    /// Log in with a password. An untrusted certificate fails with
+    /// [`ConsoleError::Untrusted`] and the fingerprint the node presented.
+    #[uniffi::constructor]
+    pub fn login(config: NodeConfig, password: String) -> Result<Arc<Node>, ConsoleError> {
+        let opts = config.options();
+        if opts.user.is_empty() {
+            return Err(failed("Enter a user name"));
+        }
+        let rt = runtime()?;
+        let t = net::tls(&opts).map_err(failed)?;
+        let pinned = !opts.cert_sha256.is_empty() || !opts.ca_pem.is_empty();
+        let want = opts.cert_sha256.replace(':', "").to_ascii_lowercase();
+        let api = rt
+            .block_on(net::Api::login(&opts, &t, &password))
+            .map_err(|message| match t.seen().filter(|fp| *fp != want) {
+                Some(fingerprint) => ConsoleError::Untrusted {
+                    message: if pinned {
+                        format!("The node's certificate changed since you trusted it ({message})")
+                    } else {
+                        "The node's certificate is not trusted yet. Compare its SHA-256 with the node (System > Certificates) before trusting it.".into()
+                    },
+                    fingerprint,
+                },
+                None => failed(message),
+            })?;
+        Ok(Arc::new(Node {
+            rt,
+            api: Arc::new(api),
+            opts,
+        }))
+    }
+
+    /// Use an API token instead of a password.
+    #[uniffi::constructor]
+    pub fn with_token(config: NodeConfig, token: String) -> Result<Arc<Node>, ConsoleError> {
+        let opts = config.options();
+        let rt = runtime()?;
+        let t = net::tls(&opts).map_err(failed)?;
+        let api = net::Api::with_token(&opts, &t, &token).map_err(failed)?;
+        Ok(Arc::new(Node {
+            rt,
+            api: Arc::new(api),
+            opts,
+        }))
+    }
+
+    /// The login ticket (to resume without the password while it is valid).
+    pub fn token(&self) -> String {
+        self.api.token.clone()
+    }
+
+    /// VMs the Horcrux Console can show now.
+    pub fn console_vms(&self) -> Result<VmList, ConsoleError> {
+        let (vms, hidden) = self.rt.block_on(self.api.console_vms()).map_err(failed)?;
+        Ok(VmList {
+            vms: vms
+                .into_iter()
+                .map(|v| Vm {
+                    id: v.id,
+                    name: v.name,
+                })
+                .collect(),
+            hidden: hidden as u32,
+        })
+    }
+
+    /// Open a console session; events go to `listener` until
+    /// [`ConsoleListener::on_closed`].
+    pub fn open(
+        &self,
+        vm: String,
+        profile: String,
+        audio: bool,
+        listener: Arc<dyn ConsoleListener>,
+    ) -> Result<Arc<Session>, ConsoleError> {
+        let opts = Options {
+            vm,
+            profile,
+            audio,
+            ..self.opts.clone()
+        };
+        let st = self
+            .rt
+            .block_on(session::start(&opts, &self.api))
+            .map_err(failed)?;
+        let from = st.from;
+        std::thread::Builder::new()
+            .name("horcrux-console-events".into())
+            .spawn(move || {
+                while let Ok(m) = from.recv() {
+                    match m {
+                        FromSession::Frame(au, _) => listener.on_video(au),
+                        FromSession::Audio(p, _) => listener.on_audio(p),
+                        FromSession::Ctl(v) => listener.on_ctl(v.to_string()),
+                        FromSession::Cursor(v) => listener.on_cursor(v.to_string()),
+                        FromSession::Clip(v) => {
+                            if let Some(t) = v["text"].as_str() {
+                                listener.on_clip(t.to_string())
+                            }
+                        }
+                        FromSession::Connected => listener.on_connected(),
+                        FromSession::Closed(r) => {
+                            listener.on_closed(r);
+                            return;
+                        }
+                    }
+                }
+                listener.on_closed("closed".into());
+            })
+            .map_err(|e| failed(e.to_string()))?;
+        Ok(Arc::new(Session {
+            to: st.to,
+            id: st.session,
+            path: st.path.to_string(),
+        }))
+    }
+}
+
+/// Session events, called on a library thread (not the UI thread).
+#[uniffi::export(with_foreign)]
+pub trait ConsoleListener: Send + Sync {
+    /// ICE and DTLS are up.
+    fn on_connected(&self);
+    /// One H.264 access unit (Annex B).
+    fn on_video(&self, access_unit: Vec<u8>);
+    /// One Opus packet (48 kHz).
+    fn on_audio(&self, packet: Vec<u8>);
+    /// A `ctl` message (JSON: hello, layout, stats, pong, ...).
+    fn on_ctl(&self, json: String);
+    /// A `cursor` message (JSON: shape or position).
+    fn on_cursor(&self, json: String);
+    /// Text the guest put on its clipboard.
+    fn on_clip(&self, text: String);
+    /// The session ended (reason for the user).
+    fn on_closed(&self, reason: String);
+}
+
+/// A running console session: input towards the guest.
+#[derive(uniffi::Object)]
+pub struct Session {
+    to: tokio::sync::mpsc::UnboundedSender<ToSession>,
+    id: String,
+    path: String,
+}
+
+impl Session {
+    fn send(&self, m: ToSession) {
+        let _ = self.to.send(m);
+    }
+}
+
+/// One step of the touch model, as input or a redraw.
+#[derive(Debug, Clone, uniffi::Enum)]
+pub enum TouchAction {
+    Motion { kind: u8, x: i32, y: i32 },
+    Button { button: u32, down: bool },
+    Wheel { dx: i32, dy: i32 },
+    View,
+    Gesture { name: String },
+}
+
+impl From<Action> for TouchAction {
+    fn from(a: Action) -> TouchAction {
+        match a {
+            Action::Motion { kind, x, y } => TouchAction::Motion { kind, x, y },
+            Action::Button { b, down } => TouchAction::Button { button: b, down },
+            Action::Wheel { dx, dy } => TouchAction::Wheel { dx, dy },
+            Action::View => TouchAction::View,
+            Action::Gesture(g) => TouchAction::Gesture { name: g.into() },
+        }
+    }
+}
+
+#[uniffi::export]
+impl Session {
+    pub fn id(&self) -> String {
+        self.id.clone()
+    }
+
+    /// `direct`, `direct+relay` or `relay`.
+    pub fn path(&self) -> String {
+        self.path.clone()
+    }
+
+    /// A key by W3C code (`KeyA`, `Enter`, `ShiftLeft`, ...).
+    pub fn key(&self, code: String, down: bool) {
+        self.send(ToSession::Key(code, down));
+    }
+
+    /// Type text from an on-screen keyboard (US layout codes); returns how
+    /// many characters could not be typed.
+    pub fn type_text(&self, text: String) -> u32 {
+        let (k, skipped) = keys::soft_keys(&text);
+        for (code, shift) in k {
+            if shift {
+                self.send(ToSession::Key("ShiftLeft".into(), true));
+            }
+            self.send(ToSession::Key(code.clone(), true));
+            self.send(ToSession::Key(code, false));
+            if shift {
+                self.send(ToSession::Key("ShiftLeft".into(), false));
+            }
+        }
+        skipped as u32
+    }
+
+    /// Pointer to a guest pixel.
+    pub fn motion_abs(&self, x: i32, y: i32) {
+        self.send(ToSession::Motion(1, x, y));
+    }
+
+    /// Raw relative motion (gaming profile).
+    pub fn motion_rel(&self, dx: i32, dy: i32) {
+        self.send(ToSession::Motion(2, dx, dy));
+    }
+
+    /// Mouse button: 0 left, 1 middle, 2 right, 3 back, 4 forward.
+    pub fn button(&self, button: u32, down: bool) {
+        self.send(ToSession::Button(button, down));
+    }
+
+    pub fn wheel(&self, dx: i32, dy: i32) {
+        self.send(ToSession::Wheel(dx, dy));
+    }
+
+    pub fn pad(&self, state: PadState) {
+        self.send(ToSession::Pad(pad::Pad::from(state).bytes()));
+    }
+
+    pub fn clipboard(&self, text: String) {
+        self.send(ToSession::Clip(text));
+    }
+
+    /// Ask the guest for a screen size (guest tools).
+    pub fn resize(&self, width: u32, height: u32, refresh_hz: u32) {
+        self.send(ToSession::Ctl(
+            json!({"t": "resize", "width": width, "height": height, "refresh_hz": refresh_hz}),
+        ));
+    }
+
+    /// The data saver: cap the session's video (0, 0 = no cap).
+    pub fn limits(&self, max_kbps: u32, max_fps: u32) {
+        self.send(ToSession::Ctl(
+            json!({"t": "limits", "max_kbps": max_kbps, "max_fps": max_fps}),
+        ));
+    }
+
+    /// Any other `ctl` message (JSON object).
+    pub fn ctl(&self, json: String) -> Result<(), ConsoleError> {
+        let v: Value = serde_json::from_str(&json).map_err(|e| failed(e.to_string()))?;
+        if !v.is_object() {
+            return Err(failed("ctl message must be a JSON object"));
+        }
+        self.send(ToSession::Ctl(v));
+        Ok(())
+    }
+
+    /// Ask for a keyframe (after a decoder error).
+    pub fn keyframe(&self) {
+        self.send(ToSession::Keyframe);
+    }
+
+    /// Send what the touch model produced.
+    pub fn apply(&self, actions: Vec<TouchAction>) {
+        for a in actions {
+            match a {
+                TouchAction::Motion { kind, x, y } => self.send(ToSession::Motion(kind, x, y)),
+                TouchAction::Button { button, down } => self.send(ToSession::Button(button, down)),
+                TouchAction::Wheel { dx, dy } => self.send(ToSession::Wheel(dx, dy)),
+                TouchAction::View | TouchAction::Gesture { .. } => {}
+            }
+        }
+    }
+
+    /// End the session (tells the node, releases the relay).
+    pub fn close(&self) {
+        self.send(ToSession::Bye);
+    }
+}
+
+#[derive(Debug, Clone, Copy, uniffi::Record)]
+pub struct TouchView {
+    pub zoom: f64,
+    pub tx: f64,
+    pub ty: f64,
+    pub cursor_visible: bool,
+    pub cursor_x: f64,
+    pub cursor_y: f64,
+}
+
+/// The touch values the node sent, for the app's own controls.
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct MobileSettings {
+    pub touch_mode: String,
+    pub trackpad_speed_pct: u32,
+    pub tap_max_ms: u32,
+    pub tap_slop_px: u32,
+    pub double_tap_ms: u32,
+    pub scroll_step_px: u32,
+    pub max_zoom_pct: u32,
+    pub virtual_gamepad: String,
+    pub key_bar: bool,
+    pub data_saver: String,
+    pub data_saver_max_kbps: u32,
+    pub data_saver_max_fps: u32,
+}
+
+/// The web client's touch gesture model (see horcrux-console-client
+/// `touch`). Coordinates in view pixels, times in ms (monotonic).
+#[derive(uniffi::Object)]
+pub struct Touch {
+    m: Mutex<TouchModel>,
+}
+
+fn acts(v: Vec<Action>) -> Vec<TouchAction> {
+    v.into_iter().map(TouchAction::from).collect()
+}
+
+#[uniffi::export]
+impl Touch {
+    /// From the session hello (`ctl` JSON with `"t":"hello"`).
+    #[uniffi::constructor]
+    pub fn from_hello(hello_json: String) -> Result<Arc<Touch>, ConsoleError> {
+        let h: Value = serde_json::from_str(&hello_json).map_err(|e| failed(e.to_string()))?;
+        let s = TouchSettings::from_hello(&h).map_err(failed)?;
+        let mut m = TouchModel::new(s);
+        m.set_hello(&h);
+        Ok(Arc::new(Touch { m: Mutex::new(m) }))
+    }
+
+    pub fn settings(&self) -> MobileSettings {
+        let m = self.m.lock().unwrap_or_else(|e| e.into_inner());
+        let s = m.settings().clone();
+        MobileSettings {
+            touch_mode: s.touch_mode,
+            trackpad_speed_pct: s.trackpad_speed_pct,
+            tap_max_ms: s.tap_max_ms,
+            tap_slop_px: s.tap_slop_px,
+            double_tap_ms: s.double_tap_ms,
+            scroll_step_px: s.scroll_step_px,
+            max_zoom_pct: s.max_zoom_pct,
+            virtual_gamepad: s.virtual_gamepad,
+            key_bar: s.key_bar,
+            data_saver: s.data_saver,
+            data_saver_max_kbps: s.data_saver_max_kbps,
+            data_saver_max_fps: s.data_saver_max_fps,
+        }
+    }
+
+    pub fn trackpad(&self) -> bool {
+        self.lock().mode() == Mode::Trackpad
+    }
+
+    pub fn set_trackpad(&self, on: bool) -> Vec<TouchAction> {
+        acts(
+            self.lock()
+                .set_mode(if on { Mode::Trackpad } else { Mode::Touch }),
+        )
+    }
+
+    pub fn set_view(&self, width: f64, height: f64) -> Vec<TouchAction> {
+        acts(self.lock().set_view(width, height))
+    }
+
+    pub fn set_guest(&self, width: f64, height: f64) -> Vec<TouchAction> {
+        acts(self.lock().set_guest(width, height))
+    }
+
+    pub fn set_guest_cursor(&self, x: f64, y: f64) {
+        self.lock().set_guest_cursor(x, y)
+    }
+
+    pub fn set_zoom(&self, zoom: f64, tx: f64, ty: f64) -> Vec<TouchAction> {
+        acts(self.lock().set_zoom(zoom, tx, ty))
+    }
+
+    pub fn view(&self) -> TouchView {
+        let v = self.lock().view();
+        TouchView {
+            zoom: v.zoom,
+            tx: v.tx,
+            ty: v.ty,
+            cursor_visible: v.cursor.is_some(),
+            cursor_x: v.cursor.map(|c| c.0).unwrap_or(0.0),
+            cursor_y: v.cursor.map(|c| c.1).unwrap_or(0.0),
+        }
+    }
+
+    /// Guest pixel under a view point (None before the first picture).
+    pub fn guest_of_view(&self, x: f64, y: f64) -> Option<Vec<i32>> {
+        self.lock().guest_of_view(x, y).map(|(a, b)| vec![a, b])
+    }
+
+    pub fn next_deadline(&self) -> Option<f64> {
+        self.lock().next_deadline()
+    }
+
+    pub fn tick(&self, now_ms: f64) -> Vec<TouchAction> {
+        acts(self.lock().tick(now_ms))
+    }
+
+    pub fn down(&self, id: i64, x: f64, y: f64, now_ms: f64) -> Vec<TouchAction> {
+        acts(self.lock().down(id, x, y, now_ms))
+    }
+
+    pub fn moved(&self, id: i64, x: f64, y: f64, now_ms: f64) -> Vec<TouchAction> {
+        acts(self.lock().move_to(id, x, y, now_ms))
+    }
+
+    pub fn up(&self, id: i64, x: f64, y: f64, now_ms: f64, cancelled: bool) -> Vec<TouchAction> {
+        acts(self.lock().up(id, x, y, now_ms, cancelled))
+    }
+}
+
+impl Touch {
+    fn lock(&self) -> std::sync::MutexGuard<'_, TouchModel> {
+        self.m.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+/// The library's version (shown in the app's About line).
+#[uniffi::export]
+pub fn core_version() -> String {
+    env!("CARGO_PKG_VERSION").to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn links_and_pads_cross_the_boundary() {
+        let l = parse_console_link("horcrux-console://n.example:8006/vm-1?profile=gaming".into())
+            .unwrap();
+        assert_eq!(l.node, "https://n.example:8006");
+        assert_eq!(l.profile.as_deref(), Some("gaming"));
+        assert!(parse_console_link("https://x/y".into()).is_err());
+        let b = pad::Pad::from(PadState {
+            index: 1,
+            buttons: 1,
+            lx: -1,
+            ly: 0,
+            rx: 0,
+            ry: 0,
+            lt: 255,
+            rt: 0,
+        })
+        .bytes();
+        assert_eq!(b[0], 1);
+        assert_eq!(b[13], 255);
+    }
+
+    #[test]
+    fn touch_needs_the_nodes_values() {
+        assert!(Touch::from_hello(r#"{"t":"hello"}"#.into()).is_err());
+    }
+
+    #[test]
+    fn login_refuses_an_empty_user() {
+        let cfg = NodeConfig {
+            node: "https://127.0.0.1:1".into(),
+            user: " ".into(),
+            cert_sha256: String::new(),
+            ca_pem: Vec::new(),
+            connect_timeout_ms: 1000,
+        };
+        assert!(matches!(
+            Node::login(cfg, "x".into()),
+            Err(ConsoleError::Failed { .. })
+        ));
+    }
+}
