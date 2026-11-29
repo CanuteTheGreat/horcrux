@@ -432,7 +432,7 @@ class ZRun(qt.Runner):
             # a first-boot service (gringotts-firstboot) is still fetching the Portage trees: wait for it, then resolve again
             end = time.time() + qt.T(1200)
             while time.time() < end:
-                rc, t = self.sh("test -e /var/db/repos/gentoo/profiles/repo_name && ! pgrep -f 'emaint|emerge-webrsync|git clone' >/dev/null && echo TREE-READY", timeout=60)
+                rc, t = self.sh("test -e /var/db/repos/gentoo/profiles/repo_name && ! pgrep -f '[e]maint|[e]merge-webrsync|[g]it clone' >/dev/null && echo TREE-READY", timeout=60)
                 if "TREE-READY" in t:
                     break
                 time.sleep(20)
