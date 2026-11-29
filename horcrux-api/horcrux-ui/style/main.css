@@ -1440,4 +1440,4 @@ fieldset.event-rule { border: 1px solid var(--border); border-radius: 6px; margi
 a.sev-badge { text-decoration: none; }
 
 /* Container names can be long single tokens (compose/CI-generated): wrap instead of widening the page. */
-.ct-name-link, .container-list .page-header h1, .container-table td, #ctd-summary td { overflow-wrap: anywhere; min-width: 0; }
+.ct-name-link, .container-list .page-header h1, #container-firewall-page .page-header h1, .container-table td, #ctd-summary td { overflow-wrap: anywhere; min-width: 0; }

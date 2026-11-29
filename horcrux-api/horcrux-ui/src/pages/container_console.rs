@@ -335,6 +335,7 @@ fn ContainerConsole(mode: ContainerWsMode) -> impl IntoView {
                         <div class="form-section">
                             <input
                                 id="console-input"
+                                aria-label="Input to send to the container"
                                 type="text"
                                 style="width:80%"
                                 placeholder="type a command, press Send"
