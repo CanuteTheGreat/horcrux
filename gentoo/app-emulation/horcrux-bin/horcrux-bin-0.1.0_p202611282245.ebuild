@@ -45,6 +45,9 @@ IUSE="+lxc san +security"
 # QEMU's D-Bus display (gio + gdbus-codegen, always on in the Gentoo ebuild) is its frame source.
 # qemu[zstd]: qcow2 images with zstd compression (libvirt / virt-manager default on some distros) are imported with qemu-img; without
 # USE=zstd qemu-img answers "unknown compression type: 1" and the VM importer cannot read the disk (owner-ws 2026-11-12).
+# lxc: the manager's LXC backend (system containers, Proxmox `pct` parity, docs/LXC.md) and the Proxmox importer's CT path drive
+# lxc-create/-start/-attach/-info/-checkpoint; without the tools GET /api/lxc/host answers available=false and every imported CT is refused.
+# On by default in every edition (small: lxc + libcap/libseccomp); Incus/Podman/Buildah stay in sys-apps/horcrux-role-containers.
 RDEPEND="
 	acct-group/horcrux-admin
 	acct-group/kvm
@@ -60,9 +63,6 @@ RDEPEND="
 	sys-libs/pam
 	virtual/libudev
 	security? ( app-containers/grype-bin )
-	# lxc: the manager's LXC backend (system containers, Proxmox `pct` parity, docs/LXC.md) and the Proxmox importer's CT path drive
-	# lxc-create/-start/-attach/-info/-checkpoint; without the tools GET /api/lxc/host answers available=false and every imported CT is refused.
-	# On by default in every edition (small: lxc + libcap/libseccomp); Incus/Podman/Buildah stay in sys-apps/horcrux-role-containers.
 	lxc? ( app-containers/lxc[caps,tools] )
 !app-emulation/horcrux
 	san? (
