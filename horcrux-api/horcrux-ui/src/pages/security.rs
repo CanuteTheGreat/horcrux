@@ -1455,6 +1455,7 @@ pub fn SecuritySettingsPage() -> impl IntoView {
                                 while x.detection.rules.iter().any(|r| r.id == format!("rule-{n}")) { n += 1; }
                                 x.detection.rules.push(EventRule { id: format!("rule-{n}"), name: format!("New rule {n}"), kinds: vec!["access_denied".into()], ..EventRule::default() });
                             }))>"Add rule"</button>
+                        </div>
                         <h2>"Intrusion detection (Linux audit)"</h2>
                         <p class="help-text">"Loads Horcrux's audit rules (logins, sudo/su, changes to accounts, sudoers, sshd_config, /etc/horcrux and the Horcrux programs, kernel modules, clock changes), enables auditd on OpenRC or systemd and shows the records on Security > Events."</p>
                         <div class="form-group">
