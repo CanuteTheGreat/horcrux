@@ -213,7 +213,8 @@ sys-process/htop caps delayacct lm-sensors unwind
 app-misc/jq oniguruma
 
 # vim
-app-editors/vim lua perl python terminal
+# -X: a console editor must not link libX11 (absent on Wayland-only installs, vim then fails to start with status 127)
+app-editors/vim lua perl python terminal -X
 
 # =============================================================================
 # GLOBAL USE FLAGS

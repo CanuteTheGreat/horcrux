@@ -1,0 +1,4 @@
+# default editor (owner 2026-11-27: vim always installed and the default): a console-only editor. Built with USE=X the binary links libX11,
+# which the GUI variants (gtk/mesa -X, wayland only) do not install: every `vim` then died with "libX11.so.6: cannot open shared object file"
+# (status 127), so crontab -e, git commit, visudo and sudoedit never opened an editor.
+app-editors/vim -X
