@@ -87,6 +87,7 @@ fn exact(path: &str) -> Option<&'static str> {
         "/security/hardening" => "Hardening",
         "/security/runtime" => "Runtime detection",
         "/security/activity" => "Security Activity",
+        "/security/templates" => "Pentest templates",
         "/security/settings" => "Security Settings",
         "/tasks" => "Tasks",
         "/gpu" => "GPU / PCI Passthrough",
