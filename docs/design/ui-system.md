@@ -133,6 +133,7 @@ header actions collapse to icons with labels kept for screen readers.
 | `UsageBar` / `Gauge` | `ui.rs` | thresholds 75 % warn / 90 % crit, text value always shown (never colour alone) |
 | `StepTabs` | `ui.rs` | wizard steps with done/current/todo, used by Create VM/CT, storage and SAN wizards |
 | `EmptyState` | `ui.rs` | title, one line of why, the fixing action |
+| `LoadError` | `ui.rs` | a page's data failed to load: "Could not load <what> (<reason>)" + Retry; never `if let Ok(..)` with no else (an empty list then reads as "nothing here"); `ci/ux-qa/check_load_errors.py` fails new ones, a harmless load carries `// load-optional: <why>`; JSON reads give up after 60 s (`hx.read_timeout_ms`) |
 | Tabs | `.tabs/.tab` | underline tabs, `aria-selected` |
 | Forms | `.form-grid`, `.form-group`, `.form-help`, `.form-error` | label column 160 px on desktop, stacked on phones |
 | Field captions | `<label for="<id>">` + the control's `id` (or the control inside the label); a caption over several controls is `<span class="group-label" id=X>` on a `role="group" aria-labelledby=X` box | every `<label>` names exactly one control (clicking it focuses the field, screen readers announce it); the UX crawl's `orphan-label` check fails otherwise; ids inside a row loop carry the row index |
