@@ -7,7 +7,6 @@
     <color name="surface">#FFFFFF</color>
     <color name="on_surface">#1B1B1B</color>
     <color name="muted">#5C5C5C</color>
-    <color name="error">#B3261E</color>
     <color name="bar">#E6000000</color>
     <color name="on_bar">#FFFFFF</color>
 </resources>

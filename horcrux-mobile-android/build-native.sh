@@ -43,6 +43,8 @@ for abi in $ABIS; do
   export "CARGO_TARGET_${up}_LINKER=$BIN/${triple}${API}-clang"
   export "CC_${lo}=$BIN/${triple}${API}-clang"
   export "AR_${lo}=$BIN/llvm-ar"
+  # 16 KB page alignment (Android 15+ devices, required by Google Play)
+  export "CARGO_TARGET_${up}_RUSTFLAGS=-C link-arg=-Wl,-z,max-page-size=16384"
   (cd "$ROOT" && cargo build -p horcrux-console-ffi --lib --profile "$PROFILE" --target "$target" \
     --config 'profile.release.strip=true')
   mkdir -p "$OUT/$abi"

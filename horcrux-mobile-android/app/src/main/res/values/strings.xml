@@ -40,5 +40,4 @@
     <string name="why_node">node setting</string>
     <string name="why_metered">mobile data</string>
     <string name="why_unmetered">Wi-Fi or wired</string>
-    <string name="clip_received">Guest clipboard copied</string>
 </resources>

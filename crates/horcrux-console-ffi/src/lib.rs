@@ -448,8 +448,9 @@ impl Session {
         }
     }
 
-    /// End the session (tells the node, releases the relay).
-    pub fn close(&self) {
+    /// End the session (tells the node, releases the relay). Not `close`:
+    /// that name is the bindings' own (it frees the handle).
+    pub fn end(&self) {
         self.send(ToSession::Bye);
     }
 }

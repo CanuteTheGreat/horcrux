@@ -1,0 +1,107 @@
+name: Horcrux Console Android app (client core, APK, emulator e2e)
+# The Android client (phase C7, docs/design/horcrux-console.md): the shared
+# Rust client core (crates/horcrux-console-client) through its uniffi
+# bindings (crates/horcrux-console-ffi), cross-built with the NDK for
+# arm64-v8a, armeabi-v7a and x86_64, the Kotlin app (horcrux-mobile-android)
+# built and unit-tested with Gradle, then the real APK on an Android
+# emulator (KVM) against a real node with a real QEMU guest
+# (horcrux-api/tests/hx_console_android_e2e.sh): login with certificate
+# pinning, MediaCodec decode, keys, taps, trackpad drag, on-screen gamepad,
+# data saver, input-to-picture latency.
+on:
+  push:
+    # main only (light branch tier); a branch runs it by workflow_dispatch
+    branches: [main]
+    paths:
+      - 'horcrux-mobile-android/**'
+      - 'crates/horcrux-console-client/**'
+      - 'crates/horcrux-console-ffi/**'
+      - 'horcrux-api/tests/hx_console_android_e2e.*'
+      - 'crates/horcrux-vm/src/console/**'
+      - '.forgejo/workflows/console-android.yml'
+  workflow_dispatch: {}
+
+concurrency:
+  group: "replace:${{ github.workflow }}@${{ github.ref }}"
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_BUILD_JOBS: "3"
+
+jobs:
+  android:
+    name: Android app (NDK core, Gradle, emulator against a real node)
+    runs-on: kvm-x86_64
+    container: catthehacker/ubuntu:act-26.04
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: https://github.com/dtolnay/rust-toolchain@stable
+
+      - name: Ubuntu mirror failover (build-cache hub)
+        run: curl -fsS -m 5 http://10.1.10.103:8088/ci/apt-mirror.sh | sh || true
+      - name: Install tools
+        run: |
+          for i in 1 2 3; do
+            sudo apt-get update -qq || true
+            apt-cache policy qemu-system-x86 | grep -q 'Candidate: [0-9]' && break
+            sleep 15
+          done
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
+            build-essential clang libvirt-dev libpam0g-dev qemu-system-x86 qemu-utils \
+            qemu-system-modules-opengl openjdk-17-jdk-headless unzip curl python3
+          ls -l /dev/kvm
+
+      - name: Cache cargo, Android SDK and Gradle
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+            ~/android-sdk
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: ${{ runner.os }}-hx-android-${{ hashFiles('**/Cargo.lock', 'horcrux-mobile-android/**/*.gradle') }}
+          restore-keys: |
+            ${{ runner.os }}-hx-android-
+
+      - name: Client core and bindings unit tests
+        run: cargo test -p horcrux-console-client -p horcrux-console-ffi
+
+      - name: Build horcrux-api (all features)
+        run: cargo build -p horcrux-api --all-features
+
+      - name: Android SDK, NDK cross-builds of the core, Kotlin bindings
+        run: |
+          export ANDROID_HOME=$HOME/android-sdk
+          bash horcrux-mobile-android/setup-android-sdk.sh
+          bash horcrux-mobile-android/build-native.sh
+
+      - name: Build and unit-test the app (Gradle)
+        run: |
+          export ANDROID_HOME=$HOME/android-sdk
+          cd horcrux-mobile-android
+          ./gradlew --no-daemon -PautotestHooks=true assembleDebug testDebugUnitTest lintDebug
+
+      - name: The app on an Android emulator against a real node
+        run: |
+          set -o pipefail
+          export ANDROID_HOME=$HOME/android-sdk
+          HXA_OUT=/tmp/hxa-e2e bash horcrux-api/tests/hx_console_android_e2e.sh target/debug/horcrux-api \
+            horcrux-mobile-android/app/build/outputs/apk/debug/app-debug.apk 2>&1 | tee /tmp/hxa-e2e.log
+          grep -E '^(LATENCY|RESULTS)' /tmp/hxa-e2e.log || true
+
+      - name: Evidence (APK, screenshots, logs)
+        if: always()
+        uses: actions/upload-artifact@v3
+        with:
+          name: console-android
+          path: |
+            horcrux-mobile-android/app/build/outputs/apk/debug/
+            horcrux-mobile-android/app/build/reports/
+            /tmp/hxa-e2e/
+            /tmp/hxa-e2e.log

@@ -30,6 +30,7 @@ import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
+import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
@@ -115,6 +116,12 @@ class ConsoleActivity : AppCompatActivity(), SurfaceHolder.Callback {
         }
         buildViews()
         watchNetwork()
+        // Back (gesture, remote, key): close the keyboard first, then ask before leaving
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                if (kbd.open) setKeyboard(false) else confirmLeave()
+            }
+        })
     }
 
     // ---------------------------------------------------------------- views
@@ -305,7 +312,7 @@ class ConsoleActivity : AppCompatActivity(), SurfaceHolder.Callback {
     }
 
     private fun finishSession(why: String) {
-        session?.close()
+        session?.let { it.end(); it.close() }
         session = null
         decoder?.close(); decoder = null
         audio?.close(); audio = null
@@ -524,12 +531,6 @@ class ConsoleActivity : AppCompatActivity(), SurfaceHolder.Callback {
 
     override fun dispatchKeyEvent(e: KeyEvent): Boolean {
         if (pads.onKey(e)) return true
-        if (e.keyCode == KeyEvent.KEYCODE_BACK) {
-            if (e.action == KeyEvent.ACTION_UP) {
-                if (kbd.open) setKeyboard(false) else confirmLeave()
-            }
-            return true
-        }
         if (tv && e.keyCode == KeyEvent.KEYCODE_MENU) {
             if (e.action == KeyEvent.ACTION_UP) toolbar.visibility = if (toolbar.visibility == View.VISIBLE) View.GONE else View.VISIBLE
             return true
