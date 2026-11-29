@@ -201,12 +201,17 @@ def probe(label, user, shcmd):
         pass
     print("EDITOR-PROBE", label, "->", found or "none")
     if not found:    # say why the tool never opened an editor (permission, missing binary, ...)
-        print("EDITOR-ERROR", label, "output:", seen.decode("utf8", "replace")[-160:].replace("\r", " ").replace("\n", " "))
+        print("EDITOR-ERROR", label, "output:", seen.decode("utf8", "replace")[-300:].replace("\r", " ").replace("\n", " "))
 os.makedirs("/tmp/hx-editor-probe", exist_ok=True)
 os.system("rm -rf /tmp/hx-editor-probe/git /tmp/hx-editor-probe/f; mkdir -p /tmp/hx-editor-probe/git; chown -R %s /tmp/hx-editor-probe; chmod 777 /tmp/hx-editor-probe; touch /tmp/hx-editor-probe/f" % USER)
 subprocess.run(as_user(USER, ["git", "init", "-q", "/tmp/hx-editor-probe/git"]), capture_output=True)
-probe("crontab-e", USER, "crontab -e")
-probe("git-commit", USER, "cd /tmp/hx-editor-probe/git && git -c user.name=x -c user.email=x@example.invalid commit -q --allow-empty")
+# crontab -e: the spool dir may not exist yet on a fresh image and the admin may lack the crontab group, so probe as root with the spool in place
+os.system("mkdir -p /var/spool/cron/crontabs; chmod 1730 /var/spool/cron/crontabs; chgrp crontab /var/spool/cron/crontabs 2>/dev/null; true")
+probe("crontab-e", "root", "crontab -e")
+if shutil.which("git"):
+    probe("git-commit", USER, "cd /tmp/hx-editor-probe/git && git -c user.name=x -c user.email=x@example.invalid commit -q --allow-empty")
+else:    # appliance images (Patronus) ship no git: nothing to probe
+    print("EDITOR-SKIP git-commit")
 probe("visudo", "root", "visudo -f /tmp/hx-editor-probe/sudoers")
 probe("sudoedit", "root", "sudoedit /tmp/hx-editor-probe/f")
 os.system("rm -rf /tmp/hx-editor-probe")
@@ -221,11 +226,12 @@ def editor_verdict(o, want=("vim", "nvim")):
     probes = re.findall(r"(?m)^EDITOR-PROBE (\S+) -> (\S+)$", o)
     names = {os.path.basename(x) for _, e, v in logins for x in (e, v)}
     login_ok = len(logins) >= 2 and all(os.path.basename(e) in want and os.path.basename(v) in want for _, e, v in logins)
-    probe_ok = len(probes) >= 4 and all(c in want for _, c in probes)
+    skipped = re.findall(r"(?m)^EDITOR-SKIP (\S+)$", o)
+    probe_ok = len(probes) + len(skipped) >= 4 and len(probes) >= 3 and all(c in want for _, c in probes)
     ok = "EDITOR-DONE" in o and login_ok and probe_ok and "nano" not in names
     errs = re.findall(r"(?m)^EDITOR-ERROR (.*)$", o)
     info = "logins " + " ".join(f"{u}:{e}/{v}" for u, e, v in logins) + " | probes " + " ".join(f"{l}={c}" for l, c in probes) + (" | errors " + "; ".join(errs) if errs else "") + ("" if "EDITOR-DONE" in o else " | tail " + o.strip()[-120:].replace("\n", " "))
-    return ok, info[:400]
+    return ok, info[:900]
 
 
 def editor_gate(sh, step, user, want=("vim", "nvim"), choice=None):

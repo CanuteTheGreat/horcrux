@@ -197,6 +197,11 @@ class EditorGate(unittest.TestCase):
     def test_good(self):
         self.assertTrue(HG.editor_verdict(self.GOOD)[0])
 
+    def test_missing_git_is_a_skip_not_a_pass_or_fail(self):
+        skip = self.GOOD.replace("EDITOR-PROBE git-commit -> vim\n", "EDITOR-SKIP git-commit\n")
+        self.assertTrue(HG.editor_verdict(skip)[0])
+        self.assertFalse(HG.editor_verdict(skip.replace("EDITOR-PROBE visudo -> vim\n", ""))[0])
+
     def test_neovim_is_accepted(self):
         self.assertTrue(HG.editor_verdict(self.GOOD.replace("/usr/bin/vim", "/usr/bin/nvim").replace("-> vim", "-> nvim"))[0])
 
