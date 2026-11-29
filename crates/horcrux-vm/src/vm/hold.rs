@@ -136,4 +136,10 @@ mod tests {
         assert!(read(&disk).is_none());
         tokio::fs::remove_dir_all(&d).await.unwrap();
     }
+
+    #[tokio::test]
+    async fn recover_with_no_vms_resumes_nothing() {
+        let vms = crate::vm::VmManager::new();
+        assert!(recover(&vms).await.is_empty());
+    }
 }

@@ -100,6 +100,40 @@ pub fn qemu_log(vm_id: &str) -> String {
 const PASSTHROUGH_START_GRACE_MS: u64 = 5000;
 const PASSTHROUGH_POLL_MS: u64 = 250;
 
+/// Whether a start gets the post-start passthrough grace watch: only a VM
+/// with passed-through devices, and never an incoming migration (its guest
+/// stays paused under `-S`).
+fn passthrough_grace_wanted(incoming: bool, hostpci: &[horcrux_common::VmHostPci]) -> bool {
+    !incoming && !hostpci.is_empty()
+}
+
+/// Watch a just-started passthrough VM: poll `running` every `poll_ms` for
+/// up to `grace_ms`, then say whether QEMU is gone (`true` = it exited). A
+/// start that gets no grace watch (see `passthrough_grace_wanted`) is never
+/// reported as an early exit.
+async fn passthrough_exited_in_grace(
+    incoming: bool,
+    hostpci: &[horcrux_common::VmHostPci],
+    mut running: impl FnMut() -> bool,
+    grace_ms: u64,
+    poll_ms: u64,
+) -> bool {
+    if !passthrough_grace_wanted(incoming, hostpci) {
+        return false;
+    }
+    let mut waited = 0;
+    while waited < grace_ms && running() {
+        tokio::time::sleep(std::time::Duration::from_millis(poll_ms)).await;
+        waited += poll_ms;
+    }
+    !running()
+}
+
+/// Only an x86_64 guest has the host-IOMMU address-width limit to honour.
+fn wants_guest_phys_bits(arch: &horcrux_common::VmArchitecture) -> bool {
+    *arch == horcrux_common::VmArchitecture::X86_64
+}
+
 /// A VM with passthrough exited inside the start grace: the operator-facing
 /// error with what QEMU said and how to recover (`horcrux vm set <id>
 /// --remove-hostpci`, or an empty hostpci list through `PUT
@@ -1707,7 +1741,7 @@ impl QemuManager {
         }
         // VFIO devices: the guest may address no more than the host IOMMU
         // maps, or QEMU dies on the first DMA mapping above it (vm::iova).
-        if vm.architecture == horcrux_common::VmArchitecture::X86_64 {
+        if wants_guest_phys_bits(&vm.architecture) {
             let (adv, devs) = (vm.hardware.adv.phys_bits, vm.hardware.hostpci.clone());
             let ram = vm.memory.max(vm.hardware.adv.max_memory_mb.unwrap_or(0));
             let id = vm.id.clone();
@@ -1795,28 +1829,29 @@ impl QemuManager {
         // unbootable with no diagnostics and no recourse. The grace only
         // runs for VMs that actually have passthrough, and not for an
         // incoming migration (its guest stays paused under `-S`).
-        if !incoming && !vm.hardware.hostpci.is_empty() {
-            let mut waited = 0;
-            while waited < PASSTHROUGH_START_GRACE_MS && Self::process_running(&vm.id) {
-                tokio::time::sleep(std::time::Duration::from_millis(PASSTHROUGH_POLL_MS)).await;
-                waited += PASSTHROUGH_POLL_MS;
-            }
-            if !Self::process_running(&vm.id) {
-                let exit = super::exitlog::record(&vm.disk_path, &qemu_log(&vm.id), true, true);
-                error!(
-                    "VM {} exited right after starting (has passthrough): {}",
-                    vm.id,
-                    exit.as_ref()
-                        .map(|e| e.reason.as_str())
-                        .unwrap_or("no QEMU message")
-                );
-                let _ = tokio::fs::remove_file(pidfile(&vm.id)).await;
-                super::display::DisplayRuntime::remove(&vm.disk_path).await;
-                HostNet::system().remove_taps(&vm.id).await;
-                super::firmware::stop_swtpm(&vm.disk_path).await;
-                super::advanced::stop_virtiofsd(vm).await;
-                return Err(passthrough_early_exit_error(vm, exit.as_ref()));
-            }
+        if passthrough_exited_in_grace(
+            incoming,
+            &vm.hardware.hostpci,
+            || Self::process_running(&vm.id),
+            PASSTHROUGH_START_GRACE_MS,
+            PASSTHROUGH_POLL_MS,
+        )
+        .await
+        {
+            let exit = super::exitlog::record(&vm.disk_path, &qemu_log(&vm.id), true, true);
+            error!(
+                "VM {} exited right after starting (has passthrough): {}",
+                vm.id,
+                exit.as_ref()
+                    .map(|e| e.reason.as_str())
+                    .unwrap_or("no QEMU message")
+            );
+            let _ = tokio::fs::remove_file(pidfile(&vm.id)).await;
+            super::display::DisplayRuntime::remove(&vm.disk_path).await;
+            HostNet::system().remove_taps(&vm.id).await;
+            super::firmware::stop_swtpm(&vm.disk_path).await;
+            super::advanced::stop_virtiofsd(vm).await;
+            return Err(passthrough_early_exit_error(vm, exit.as_ref()));
         }
 
         info!("VM {} started successfully", vm.id);
@@ -2477,6 +2512,93 @@ mod tests {
         assert!(e.contains("no error message"), "{e}");
         assert!(e.contains("horcrux vm set router --remove-hostpci"), "{e}");
         assert!(e.contains("/api/vms/router/config"), "{e}");
+    }
+
+    #[test]
+    fn grace_watch_and_guest_width_decisions() {
+        use horcrux_common::VmHostPci;
+        let dev = vec![VmHostPci::default()];
+        assert!(passthrough_grace_wanted(false, &dev));
+        assert!(!passthrough_grace_wanted(true, &dev));
+        assert!(!passthrough_grace_wanted(false, &[]));
+        assert!(!passthrough_grace_wanted(true, &[]));
+        assert!(wants_guest_phys_bits(&VmArchitecture::X86_64));
+        assert!(!wants_guest_phys_bits(&VmArchitecture::Aarch64));
+    }
+
+    async fn watch(alive_polls: Option<u32>, grace: u64, poll: u64) -> (bool, u32) {
+        let calls = std::cell::Cell::new(0u32);
+        let exited = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            passthrough_exited_in_grace(
+                false,
+                &[horcrux_common::VmHostPci::default()],
+                || {
+                    calls.set(calls.get() + 1);
+                    alive_polls.is_none_or(|n| calls.get() <= n)
+                },
+                grace,
+                poll,
+            ),
+        )
+        .await
+        .expect("grace watch must finish");
+        (exited, calls.get())
+    }
+
+    #[tokio::test]
+    async fn grace_watch_skipped_for_incoming_or_no_devices() {
+        let dev = [horcrux_common::VmHostPci::default()];
+        for (incoming, hostpci) in [(true, &dev[..]), (false, &[][..])] {
+            let exited = passthrough_exited_in_grace(incoming, hostpci, || false, 30, 10).await;
+            assert!(!exited, "incoming={incoming} devices={}", hostpci.len());
+        }
+    }
+
+    #[tokio::test]
+    async fn grace_watch_runs_the_whole_grace_for_a_live_vm() {
+        // Checked at waited = 0, 10, 20 (the loop), then once more at the end.
+        assert_eq!(watch(None, 30, 10).await, (false, 4));
+    }
+
+    #[tokio::test]
+    async fn grace_watch_stops_at_once_when_qemu_is_gone() {
+        // Gone at the first look: no polling, one confirming look.
+        assert_eq!(watch(Some(0), 30, 10).await, (true, 2));
+    }
+
+    #[tokio::test]
+    async fn grace_watch_reports_a_vm_that_dies_mid_grace() {
+        // Alive for two looks, gone at the third (inside the loop), then the
+        // final look confirms it.
+        assert_eq!(watch(Some(2), 30, 10).await, (true, 4));
+    }
+
+    #[test]
+    fn vm_from_config_keeps_a_file_disk_and_anchors_an_rbd_one() {
+        let mgr = QemuManager::new();
+        let mut cfg = VmConfig {
+            id: "vmc-1".into(),
+            name: "vmc".into(),
+            hypervisor: VmHypervisor::Qemu,
+            memory: 256,
+            cpus: 1,
+            disk_size: 1,
+            status: VmStatus::Stopped,
+            architecture: VmArchitecture::X86_64,
+            disks: vec![disk("/data/vmc-1.qcow2", "virtio")],
+            display: Default::default(),
+            hardware: Default::default(),
+        };
+        assert_eq!(
+            mgr.vm_from_config(&cfg).disk_path,
+            PathBuf::from("/data/vmc-1.qcow2")
+        );
+        cfg.disks = vec![disk("rbd:pool/vmc-1", "virtio")];
+        assert_eq!(
+            mgr.vm_from_config(&cfg).disk_path,
+            rbd::anchor_path(std::path::Path::new("/var/lib/horcrux/vms"), "vmc-1")
+        );
     }
 
     #[tokio::test]
