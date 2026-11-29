@@ -208,7 +208,7 @@ pub fn VmImportProxmoxPage() -> impl IntoView {
                         </div>
                         <div class="form-row">
                             <label for="pve-storage-map">"Where each Proxmox storage is now"</label>
-                            <textarea id="pve-storage-map" rows="2" placeholder="local-zfs=zfs:tank/migration/data\nlocal=dir:/tank/migration/vz" prop:value=storage_map on:input=move |ev| storage_map.set(event_target_value(&ev))></textarea>
+                            <textarea id="pve-storage-map" rows="2" placeholder="local-zfs=zfs:tank/data\nlocal=dir:/tank/vz" prop:value=storage_map on:input=move |ev| storage_map.set(event_target_value(&ev))></textarea>
                         </div>
                     }.into_view(),
                 }}
