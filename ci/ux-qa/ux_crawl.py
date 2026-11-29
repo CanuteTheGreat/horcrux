@@ -261,6 +261,10 @@ def login(page, base, cfg):
     page.locator(cfg["pass_sel"]).first.fill(os.environ.get(cfg.get("password_env", "ADMIN_PASSWORD"), cfg.get("password", "admin")))
     page.locator(cfg["submit_sel"]).first.click()
     page.wait_for_function("() => !location.pathname.startsWith('/login')", timeout=30000)
+    # Login ends with a full-page load of the next route: wait for that document to finish loading and
+    # render, or the crawl's first goto() interrupts it and Firefox reports the aborted load as a pageerror.
+    page.wait_for_load_state("load")
+    settle(page)
 
 
 def settle(page):

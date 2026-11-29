@@ -275,6 +275,7 @@ def main():
             page.locator("input[type=password]").first.fill(PASSWORD)
             page.locator("button[type=submit],button:has-text('Log in'),button:has-text('Sign in')").first.click()
             page.wait_for_function("() => !location.pathname.startsWith('/login')", timeout=30000)
+            page.wait_for_load_state("load")  # login ends with a full-page load of the next route
             page.wait_for_timeout(2500)
             j.shot("dashboard")
             body = j.text()

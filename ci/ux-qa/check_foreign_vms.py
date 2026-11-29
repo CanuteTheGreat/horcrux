@@ -71,6 +71,7 @@ def main():
             pg.fill("#login-password", os.environ.get("ADMIN_PASSWORD", "admin"))
             pg.click("#login-submit")
             pg.wait_for_function("() => !location.pathname.startsWith('/login')", timeout=30000)
+            pg.wait_for_load_state("load")  # login ends with a full-page load; don't interrupt it
             pg.goto(BASE + "/vms")
             pg.wait_for_timeout(3500)
             offers = pg.evaluate("""() => [...document.querySelectorAll('a[href],button')].filter(e => e.getBoundingClientRect().width > 0)
