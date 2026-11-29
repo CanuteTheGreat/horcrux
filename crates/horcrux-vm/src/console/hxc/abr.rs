@@ -19,6 +19,8 @@ pub enum Limit {
     Uplink,
     /// The adaptation floor (`wan.min_kbps`).
     Floor,
+    /// The client's own cap (the mobile data saver).
+    Client,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -36,6 +38,8 @@ pub struct AbrConfig {
     pub max_kbps: u32,
     /// Uplink cap for this session (relayed/WAN sessions), when known.
     pub uplink_kbps: Option<u32>,
+    /// Cap the client asked for (the mobile data saver), when it did.
+    pub client_kbps: Option<u32>,
     pub min_millibits_per_pixel: u32,
     /// Source (guest) size; outputs are scaled from it.
     pub src_width: u32,
@@ -57,6 +61,7 @@ impl AbrConfig {
             min_kbps: w.min_kbps.min(max_kbps),
             max_kbps,
             uplink_kbps: None,
+            client_kbps: None,
             min_millibits_per_pixel: w.min_millibits_per_pixel.max(1),
             src_width: 0,
             src_height: 0,
@@ -101,6 +106,12 @@ pub fn plan(c: &AbrConfig, link_kbps: u32) -> Target {
     if c.max_kbps <= kbps {
         kbps = c.max_kbps;
         limit = Limit::Profile;
+    }
+    if let Some(u) = c.client_kbps.filter(|u| *u > 0) {
+        if u < kbps {
+            kbps = u;
+            limit = Limit::Client;
+        }
     }
     if kbps < c.min_kbps {
         kbps = c.min_kbps;
@@ -196,6 +207,15 @@ impl Abr {
     pub fn set_uplink(&mut self, kbps: Option<u32>) {
         if kbps != self.cfg.uplink_kbps {
             self.cfg.uplink_kbps = kbps;
+            self.current = None;
+        }
+    }
+
+    /// The client's own bitrate cap (`None`: no cap).
+    pub fn set_client_cap(&mut self, kbps: Option<u32>) {
+        let kbps = kbps.filter(|k| *k > 0);
+        if kbps != self.cfg.client_kbps {
+            self.cfg.client_kbps = kbps;
             self.current = None;
         }
     }
@@ -376,5 +396,28 @@ mod tests {
             .on_estimate(40_000, now + Duration::from_millis(10))
             .unwrap();
         assert_eq!(t.fps, 60);
+    }
+
+    #[test]
+    fn client_cap_limits_the_bitrate_until_lifted() {
+        let mut a = Abr::new(cfg(false));
+        let now = Instant::now();
+        let full = a.on_estimate(40_000, now).unwrap();
+        assert!(full.kbps > 2_500);
+        a.set_client_cap(Some(2_500));
+        let t = a
+            .on_estimate(40_000, now + Duration::from_millis(10))
+            .unwrap();
+        assert_eq!((t.kbps, t.limit), (2_500, Limit::Client));
+        // a link below the cap is the link, not the client
+        let low = plan(&a.cfg, 1_000);
+        assert_eq!(low.limit, Limit::Link);
+        // lifted (0 = no cap): the profile/link again
+        a.set_client_cap(Some(0));
+        let back = a
+            .on_estimate(40_000, now + Duration::from_millis(20))
+            .unwrap();
+        assert_ne!(back.limit, Limit::Client);
+        assert_eq!(back.kbps, full.kbps);
     }
 }

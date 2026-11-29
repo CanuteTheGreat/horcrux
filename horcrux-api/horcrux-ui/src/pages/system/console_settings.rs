@@ -209,6 +209,97 @@ fn WanFields(sig: RwSignal<ConsoleSettings>) -> impl IntoView {
     }
 }
 
+/// Phones and tablets: what the browser client (and the mobile apps)
+/// start with on a touch device.
+#[component]
+fn MobileFields(sig: RwSignal<ConsoleSettings>) -> impl IntoView {
+    use horcrux_common::console::{AutoSwitch, MobileSettings, TouchMode};
+    let m = move || sig.get().mobile;
+    let set = move |f: &dyn Fn(&mut MobileSettings)| sig.update(|s| f(&mut s.mobile));
+    let sw = |v: &str| match v {
+        "on" => AutoSwitch::On,
+        "off" => AutoSwitch::Off,
+        _ => AutoSwitch::Auto,
+    };
+    let sw_options = |cur: Box<dyn Fn() -> AutoSwitch>, auto_label: &'static str| {
+        let cur = std::rc::Rc::new(cur);
+        [("auto", AutoSwitch::Auto, auto_label), ("on", AutoSwitch::On, "on"), ("off", AutoSwitch::Off, "off")]
+            .into_iter()
+            .map(|(n, v, label)| {
+                let cur = cur.clone();
+                view! { <option value=n selected=move || cur() == v>{label}</option> }
+            })
+            .collect_view()
+    };
+    view! {
+        <fieldset class="hxc-mobile" id="hxc-mobile">
+            <legend>"Phones and tablets"</legend>
+            <p class="help">
+                "The console page works on phones and tablets (Safari on iPhone and iPad, Chrome on Android): "
+                "touch input, a key bar with Esc, Ctrl, Alt and the arrow keys above the on-screen keyboard, "
+                "pinch zoom, an on-screen gamepad and a data saver. Users can switch the touch mode, the gamepad "
+                "and the data saver on the console page; these are the values a session starts with."
+            </p>
+            <label>"Touch mode at the start"
+                <select name="mobile-touch_mode" on:change=move |ev| {
+                    let v = if event_target_value(&ev) == "trackpad" { TouchMode::Trackpad } else { TouchMode::Touch };
+                    set(&|x| x.touch_mode = v)
+                }>
+                    <option value="touch" selected=move || m().touch_mode == TouchMode::Touch>"touch (tap where you point)"</option>
+                    <option value="trackpad" selected=move || m().touch_mode == TouchMode::Trackpad>"trackpad (move a pointer, tap to click)"</option>
+                </select>
+            </label>
+            <label>"Trackpad speed (%)"
+                <input type="number" min="25" max="1000" name="mobile-trackpad_speed_pct" prop:value=move || m().trackpad_speed_pct.to_string()
+                    on:change=move |ev| { let v = num(&ev, m().trackpad_speed_pct); set(&|x| x.trackpad_speed_pct = v) }/>
+            </label>
+            <label>"Longest tap (ms; longer touches drag)"
+                <input type="number" min="50" max="2000" name="mobile-tap_max_ms" prop:value=move || m().tap_max_ms.to_string()
+                    on:change=move |ev| { let v = num(&ev, m().tap_max_ms); set(&|x| x.tap_max_ms = v) }/>
+            </label>
+            <label>"Finger travel that still counts as a tap (px)"
+                <input type="number" min="1" max="200" name="mobile-tap_slop_px" prop:value=move || m().tap_slop_px.to_string()
+                    on:change=move |ev| { let v = num(&ev, m().tap_slop_px); set(&|x| x.tap_slop_px = v) }/>
+            </label>
+            <label>"Trackpad: tap, then touch and drag within (ms) to drag"
+                <input type="number" min="50" max="2000" name="mobile-double_tap_ms" prop:value=move || m().double_tap_ms.to_string()
+                    on:change=move |ev| { let v = num(&ev, m().double_tap_ms); set(&|x| x.double_tap_ms = v) }/>
+            </label>
+            <label>"Two-finger travel per scroll step (px)"
+                <input type="number" min="5" max="500" name="mobile-scroll_step_px" prop:value=move || m().scroll_step_px.to_string()
+                    on:change=move |ev| { let v = num(&ev, m().scroll_step_px); set(&|x| x.scroll_step_px = v) }/>
+            </label>
+            <label>"Largest pinch zoom (%)"
+                <input type="number" min="100" max="1600" name="mobile-max_zoom_pct" prop:value=move || m().max_zoom_pct.to_string()
+                    on:change=move |ev| { let v = num(&ev, m().max_zoom_pct); set(&|x| x.max_zoom_pct = v) }/>
+            </label>
+            <label class="checkbox">
+                <input type="checkbox" name="mobile-key_bar" prop:checked=move || m().key_bar
+                    on:change=move |ev| { let v = event_target_checked(&ev); set(&|x| x.key_bar = v) }/>
+                "Key bar (Esc, Tab, Ctrl, Alt, Shift, Win, arrows, F-keys, Ctrl+Alt+Del) with the on-screen keyboard"
+            </label>
+            <label>"On-screen gamepad"
+                <select name="mobile-virtual_gamepad" on:change=move |ev| { let v = sw(&event_target_value(&ev)); set(&|x| x.virtual_gamepad = v) }>
+                    {sw_options(Box::new(move || m().virtual_gamepad), "automatic (gaming sessions without a physical gamepad)")}
+                </select>
+            </label>
+            <label>"Data saver"
+                <select name="mobile-data_saver" on:change=move |ev| { let v = sw(&event_target_value(&ev)); set(&|x| x.data_saver = v) }>
+                    {sw_options(Box::new(move || m().data_saver), "automatic (mobile data, or the device asks to save data)")}
+                </select>
+            </label>
+            <label>"Data saver: video bitrate at most (kbit/s)"
+                <input type="number" min="100" max="100000" name="mobile-data_saver_max_kbps" prop:value=move || m().data_saver_max_kbps.to_string()
+                    on:change=move |ev| { let v = num(&ev, m().data_saver_max_kbps); set(&|x| x.data_saver_max_kbps = v) }/>
+            </label>
+            <label>"Data saver: frames per second at most"
+                <input type="number" min="1" max="240" name="mobile-data_saver_max_fps" prop:value=move || m().data_saver_max_fps.to_string()
+                    on:change=move |ev| { let v = num(&ev, m().data_saver_max_fps); set(&|x| x.data_saver_max_fps = v) }/>
+            </label>
+        </fieldset>
+    }
+}
+
 #[component]
 fn ProfileFields(name: &'static str, sig: RwSignal<ConsoleSettings>) -> impl IntoView {
     let get = move || {
@@ -508,6 +599,7 @@ pub fn ConsoleSettingsPage() -> impl IntoView {
                         on:change=move |ev| { let v = num(&ev, sig.get().audio_bitrate_kbps); sig.update(|s| s.audio_bitrate_kbps = v) }/>
                 </label>
                 <WanFields sig=sig/>
+                <MobileFields sig=sig/>
                 <label>"Audio frame length (ms; 5, 10, 20, 40 or 60)"
                     <input type="number" min="5" max="60" name="audio_frame_ms" prop:value=move || sig.get().audio_frame_ms.to_string()
                         on:change=move |ev| { let v = num(&ev, sig.get().audio_frame_ms); sig.update(|s| s.audio_frame_ms = v) }/>

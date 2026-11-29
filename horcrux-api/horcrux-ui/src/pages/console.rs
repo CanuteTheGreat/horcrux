@@ -352,6 +352,19 @@ pub fn VmConsole() -> impl IntoView {
                     {move || (console_type.get() == ConsoleType::Horcrux
                         && hxc.get().map(|st| st.available).unwrap_or(false)).then(|| view! {
                         <a
+                            id="console-fullpage"
+                            class="btn btn-secondary"
+                            href=format!("/api/console/{}/hxc", urlencoding::encode(&vm_id()))
+                            target="_top"
+                            title="The console on its own page: the whole screen for the guest (on a phone: touch, keyboard bar, zoom, gamepad)"
+                        >
+                            "Full page"
+                        </a>
+                    })}
+                    {move || (console_type.get() == ConsoleType::Horcrux
+                        && hxc.get().map(|st| st.available).unwrap_or(false)
+                        && client_platform() == ClientPlatform::Desktop).then(|| view! {
+                        <a
                             id="console-desktop-app"
                             class="btn btn-secondary"
                             href=desktop_link(&vm_id())
@@ -622,6 +635,40 @@ fn desktop_link_for(host: &str, vm_id: &str) -> String {
     format!("horcrux-console://{host}/{}", urlencoding::encode(vm_id))
 }
 
+/// Which Horcrux Console client fits the browser's device: the desktop
+/// app (Linux, Windows, macOS) is offered only on desktops; phones and
+/// tablets use the browser client (touch, key bar, zoom, gamepad) until
+/// the native mobile apps ship (phase C7).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ClientPlatform {
+    Desktop,
+    Android,
+    Ios,
+}
+
+fn client_platform() -> ClientPlatform {
+    let Some(nav) = web_sys::window().map(|w| w.navigator()) else {
+        return ClientPlatform::Desktop;
+    };
+    platform_for(&nav.user_agent().unwrap_or_default(), nav.max_touch_points())
+}
+
+/// iPadOS Safari reports a Mac user agent: a "Macintosh" with a touch
+/// screen is an iPad (no Mac has one).
+pub(crate) fn platform_for(user_agent: &str, max_touch_points: i32) -> ClientPlatform {
+    if user_agent.contains("Android") {
+        ClientPlatform::Android
+    } else if user_agent.contains("iPhone")
+        || user_agent.contains("iPad")
+        || user_agent.contains("iPod")
+        || (user_agent.contains("Macintosh") && max_touch_points > 1)
+    {
+        ClientPlatform::Ios
+    } else {
+        ClientPlatform::Desktop
+    }
+}
+
 /// SPICE: connection details + `.vv` file for remote-viewer/virt-viewer.
 ///
 /// There is no in-browser SPICE client here: the only one (spice-html5) is
@@ -796,8 +843,22 @@ fn SerialConsole(vm_id: String) -> impl IntoView {
 
 #[cfg(test)]
 mod tests {
-    use super::{console_connects, desktop_link_for, friendly_console_error};
+    use super::{console_connects, desktop_link_for, friendly_console_error, platform_for, ClientPlatform};
     use horcrux_common::VmStatus;
+
+    #[test]
+    fn desktop_app_offer_only_on_desktops() {
+        let android = "Mozilla/5.0 (Linux; Android 14; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Mobile Safari/537.36";
+        let iphone = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1";
+        let ipad = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15";
+        let linux = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36";
+        assert_eq!(platform_for(android, 5), ClientPlatform::Android);
+        assert_eq!(platform_for(iphone, 5), ClientPlatform::Ios);
+        assert_eq!(platform_for(ipad, 5), ClientPlatform::Ios);
+        assert_eq!(platform_for(ipad, 0), ClientPlatform::Desktop, "a Mac");
+        assert_eq!(platform_for(linux, 0), ClientPlatform::Desktop);
+        assert_eq!(platform_for(linux, 10), ClientPlatform::Desktop, "a touch-screen laptop");
+    }
 
     #[test]
     fn stopped_vm_never_connects() {
