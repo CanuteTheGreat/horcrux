@@ -1454,6 +1454,15 @@ removes a recording past retention.
 
 Open (C5): file/drive transfer, printer redirection, USB redirection.
 
+### LXC runtime proof for container desktop hosts
+
+Open:
+- Exercise LXC container startup and CRIU save/restore on installed Gentoo
+  images under both OpenRC and systemd. The main CI harness exercises both
+  cgroup layouts in privileged siblings and can skip checkpoint/restore
+  when the runner lacks usable CRIU. The separate guest-power workflow
+  requires real CRIU in a Debian test VM.
+
 ### C7 status (phones and tablets; step 1 = mobile web, 2026-11-29)
 
 C7 was last in the phase order and is now pulled forward: the supported

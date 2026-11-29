@@ -8,7 +8,7 @@
 # cannot run CRIU at all, a documented skip of that half (the fallback half
 # has already run, and the reason CRIU gives is checked in the API).
 #
-# Usage: horcrux-api/tests/guest_state_ct_e2e.sh <path-to-horcrux-api-binary> [image]
+# Usage: [CGROUP_SHAPE=docker|openrc] horcrux-api/tests/guest_state_ct_e2e.sh <path-to-horcrux-api-binary> [image]
 set -euo pipefail
 . "$(dirname "${BASH_SOURCE[0]}")/sibling-apt.sh"
 BIN=${1:?usage: $0 <horcrux-api binary> [image]}
@@ -33,11 +33,20 @@ bash "$(dirname "$0")/../../ci/sysctl-guard.sh" harden "$NAME"
 docker cp "$BIN" "$NAME":/usr/local/bin/horcrux-api
 docker cp "$HERE/guest_state_ct_e2e.py" "$NAME":/tmp/guest_state_ct_e2e.py
 
-docker exec -e LXC_PATH="$LXCP" -i "$NAME" bash -s <<'EOS'
+docker exec -e LXC_PATH="$LXCP" -e CGROUP_SHAPE="${CGROUP_SHAPE:-docker}" -i "$NAME" bash -s <<'EOS'
 set -euo pipefail
 for i in $(seq 0 255); do [ -e /dev/loop$i ] || mknod -m 660 /dev/loop$i b 7 $i; done
-mkdir -p /sys/fs/cgroup/init.scope
-for p in $(cat /sys/fs/cgroup/cgroup.procs); do echo "$p" > /sys/fs/cgroup/init.scope/cgroup.procs 2>/dev/null || true; done
+# CGROUP_SHAPE=docker (default): every process in /init.scope, controllers enabled at the namespace root
+# (a node nested in a container). CGROUP_SHAPE=openrc: every process in /openrc, the shape of OpenRC's
+# `cgroups` service on a stock Horcrux OpenRC install (PID 1 reads 0::/openrc).
+case "$CGROUP_SHAPE" in
+  openrc) CG=/sys/fs/cgroup/openrc ;;
+  *) CG=/sys/fs/cgroup/init.scope ;;
+esac
+# CRIU reads the AppArmor state from securityfs; a privileged sibling does not always get it mounted.
+mountpoint -q /sys/kernel/security || mount -t securityfs securityfs /sys/kernel/security 2>/dev/null || true
+mkdir -p "$CG"
+for p in $(cat /sys/fs/cgroup/cgroup.procs); do echo "$p" > "$CG/cgroup.procs" 2>/dev/null || true; done
 sed -e 's/ / +/g' -e 's/^/+/' < /sys/fs/cgroup/cgroup.controllers > /sys/fs/cgroup/cgroup.subtree_control
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq >/dev/null

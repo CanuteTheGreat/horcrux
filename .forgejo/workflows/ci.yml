@@ -783,6 +783,7 @@ jobs:
         run: |
           bash "$GITHUB_WORKSPACE/ci/mem-probe.sh" mark "Guest save state (LXC, CRIU)"
           bash horcrux-api/tests/guest_state_ct_e2e.sh target/debug/horcrux-api
+          CGROUP_SHAPE=openrc bash horcrux-api/tests/guest_state_ct_e2e.sh target/debug/horcrux-api
 
       - name: LXC containers (real nested LXC, Proxmox pct parity)
         # The Test container can't run LXC, so lxc_e2e.sh runs the built API
