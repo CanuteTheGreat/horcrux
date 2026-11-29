@@ -3077,6 +3077,12 @@ async fn vm_hardware_iso_library_and_bridges_read_into_ui_types() {
     let (status, _) = get_raw(&c, &token, "/vms/no-such-vm-fw/firewall/rules").await;
     assert_eq!(status, 404);
 
+    // Why the VM last stopped on its own: nothing for a VM that never ran.
+    let le: api::VmLastExitResponse = fetch(&c, &token, &format!("/vms/{vm}/last-exit")).await;
+    assert!(le.last_exit.is_none(), "{le:?}");
+    let (status, _) = get_raw(&c, &token, "/vms/no-such-vm-fw/last-exit").await;
+    assert_eq!(status, 404);
+
     // System settings round-trip (CPU type/sockets, q35, UEFI/TPM when the
     // host has OVMF/swtpm - the host options say so).
     let mut sys = updated.hardware.clone();

@@ -94,34 +94,19 @@ pub fn qemu_log(vm_id: &str) -> String {
     format!("/var/run/horcrux-vm-{vm_id}.qemu.log")
 }
 
-/// How long to wait after a passthrough VM daemonizes before confirming its
-/// QEMU is still alive (a bad vfio device kills it within a second or two).
-const PASSTHROUGH_START_GRACE_MS: u64 = 1500;
+/// How long a passthrough VM's QEMU is watched after it daemonizes: a VFIO
+/// device or DMA-mapping failure ends it as soon as the firmware programs
+/// the PCI BARs, about a second in. Checked every `PASSTHROUGH_POLL_MS`.
+const PASSTHROUGH_START_GRACE_MS: u64 = 5000;
+const PASSTHROUGH_POLL_MS: u64 = 250;
 
-/// Last `max` bytes of a file, trimmed, for diagnostics (empty if absent).
-fn tail_file(path: &str, max: usize) -> String {
-    std::fs::read(path)
-        .ok()
-        .map(|b| {
-            let slice = if b.len() > max {
-                &b[b.len() - max..]
-            } else {
-                &b
-            };
-            String::from_utf8_lossy(slice).trim().to_string()
-        })
-        .unwrap_or_default()
-}
-
-/// A VM with passthrough exited inside the start grace: build the
-/// operator-facing error with what we saw and how to recover. The hint is
-/// the escape hatch the operator needs when a device makes the guest
-/// unbootable (`horcrux vm set <id> --remove-hostpci`, or an empty hostpci
-/// list through `PUT /api/vms/<id>/config`).
+/// A VM with passthrough exited inside the start grace: the operator-facing
+/// error with what QEMU said and how to recover (`horcrux vm set <id>
+/// --remove-hostpci`, or an empty hostpci list through `PUT
+/// /api/vms/<id>/config`).
 fn passthrough_early_exit_error(
     vm: &QemuVm,
-    qemu_log_tail: &str,
-    serial_tail: &str,
+    exit: Option<&horcrux_common::VmLastExit>,
 ) -> horcrux_common::Error {
     let devs: Vec<&str> = vm
         .hardware
@@ -129,22 +114,19 @@ fn passthrough_early_exit_error(
         .iter()
         .map(|d| d.device.as_str())
         .collect();
-    let mut detail = String::new();
-    if !qemu_log_tail.is_empty() {
-        detail.push_str(&format!(" QEMU reported: {qemu_log_tail}."));
-    }
-    if !serial_tail.is_empty() {
-        detail.push_str(&format!(" Last guest console output: {serial_tail}."));
-    }
+    let said = match exit {
+        Some(e) => format!(" QEMU reported: {}.", e.lines.join(" / ")),
+        None => format!(
+            " QEMU left no error message (its log is {}).",
+            qemu_log(&vm.id)
+        ),
+    };
     horcrux_common::Error::System(format!(
-        "VM {id} exited immediately after starting; its passed-through PCI device(s) [{devs}] \
-         are the likely cause (the device could not be reset or initialised for the guest).{detail} \
-         Remove or disable the passthrough to boot the VM without it \
-         (`horcrux vm set {id} --remove-hostpci`, or PUT /api/vms/{id}/config with an empty \
-         hostpci list), then investigate the device's vfio reset support.",
+        "VM {id} stopped right after starting.{said} It has passed-through device(s) [{devs}]; \
+         to boot it without them, remove the passthrough (`horcrux vm set {id} --remove-hostpci`, \
+         or PUT /api/vms/{id}/config with an empty hostpci list).",
         id = vm.id,
         devs = devs.join(", "),
-        detail = detail,
     ))
 }
 
@@ -316,6 +298,12 @@ pub fn qemu_command(
         )
     } else {
         vm.hardware.cpu_type.clone()
+    };
+    // VFIO: keep every PCI BAR inside what the host IOMMU can map.
+    let cpu = if x86 {
+        super::iova::cpu_with_phys_bits(cpu, runtime.guest_phys_bits)
+    } else {
+        cpu
     };
     match cpu {
         Some(cpu) => args.extend(["-cpu".into(), cpu]),
@@ -1717,6 +1705,18 @@ impl QemuManager {
                 }
             }
         }
+        // VFIO devices: the guest may address no more than the host IOMMU
+        // maps, or QEMU dies on the first DMA mapping above it (vm::iova).
+        if vm.architecture == horcrux_common::VmArchitecture::X86_64 {
+            let (adv, devs) = (vm.hardware.adv.phys_bits, vm.hardware.hostpci.clone());
+            let ram = vm.memory.max(vm.hardware.adv.max_memory_mb.unwrap_or(0));
+            let id = vm.id.clone();
+            runtime.guest_phys_bits = tokio::task::spawn_blocking(move || {
+                super::iova::guest_phys_bits(adv, &devs, ram, &id)
+            })
+            .await
+            .unwrap_or(None);
+        }
         let (binary, mut args) = qemu_command(vm, &runtime, kvm, ovmf.as_ref());
         if incoming {
             args = with_incoming(args);
@@ -1731,6 +1731,8 @@ impl QemuManager {
                 return Err(e);
             }
         };
+        // A new run: the previous run's exit reason no longer applies.
+        super::exitlog::clear(&vm.disk_path);
         let mut cmd = Command::new(binary);
         cmd.args(&args).stdout(Stdio::null()).stderr(Stdio::piped());
         pass_fds(&mut cmd, &macvtaps);
@@ -1794,20 +1796,26 @@ impl QemuManager {
         // runs for VMs that actually have passthrough, and not for an
         // incoming migration (its guest stays paused under `-S`).
         if !incoming && !vm.hardware.hostpci.is_empty() {
-            tokio::time::sleep(std::time::Duration::from_millis(PASSTHROUGH_START_GRACE_MS)).await;
+            let mut waited = 0;
+            while waited < PASSTHROUGH_START_GRACE_MS && Self::process_running(&vm.id) {
+                tokio::time::sleep(std::time::Duration::from_millis(PASSTHROUGH_POLL_MS)).await;
+                waited += PASSTHROUGH_POLL_MS;
+            }
             if !Self::process_running(&vm.id) {
-                let qlog = tail_file(&qemu_log(&vm.id), 2000);
-                let slog = tail_file(&runtime.serial_log.to_string_lossy(), 2000);
+                let exit = super::exitlog::record(&vm.disk_path, &qemu_log(&vm.id), true, true);
                 error!(
                     "VM {} exited right after starting (has passthrough): {}",
-                    vm.id, qlog
+                    vm.id,
+                    exit.as_ref()
+                        .map(|e| e.reason.as_str())
+                        .unwrap_or("no QEMU message")
                 );
                 let _ = tokio::fs::remove_file(pidfile(&vm.id)).await;
                 super::display::DisplayRuntime::remove(&vm.disk_path).await;
                 HostNet::system().remove_taps(&vm.id).await;
                 super::firmware::stop_swtpm(&vm.disk_path).await;
                 super::advanced::stop_virtiofsd(vm).await;
-                return Err(passthrough_early_exit_error(vm, &qlog, &slog));
+                return Err(passthrough_early_exit_error(vm, exit.as_ref()));
             }
         }
 
@@ -2454,9 +2462,19 @@ mod tests {
             managed: true,
             ..Default::default()
         }];
-        let e = passthrough_early_exit_error(&v, "vfio reset failed", "").to_string();
+        let exit = super::super::exitlog::from_log(
+            "qemu-system-x86_64: vfio_container_dma_map(0x1, 0x384000000000, 0x8000000, 0x2) = -22 (Invalid argument)\n\
+             qemu: hardware error: vfio: DMA mapping failed, unable to continue\nCPU #0:\nRAX=0\n",
+            "/run/r.qemu.log",
+            true,
+            true,
+        );
+        let e = passthrough_early_exit_error(&v, exit.as_ref()).to_string();
         assert!(e.contains("0000:ad:00.0"), "{e}");
-        assert!(e.contains("vfio reset failed"), "{e}");
+        assert!(e.contains("vfio: DMA mapping failed"), "{e}");
+        assert!(!e.contains("RAX="), "no register dump in the message: {e}");
+        let e = passthrough_early_exit_error(&v, None).to_string();
+        assert!(e.contains("no error message"), "{e}");
         assert!(e.contains("horcrux vm set router --remove-hostpci"), "{e}");
         assert!(e.contains("/api/vms/router/config"), "{e}");
     }
@@ -2563,6 +2581,33 @@ mod tests {
             a.contains("-device vfio-pci,sysfsdev=/sys/bus/mdev/devices/6b1f3a6e-5d0b-4b5f-9f61-0123456789ab,id=hostpci1"),
             "{a}"
         );
+    }
+
+    #[test]
+    fn vfio_vm_guest_width_is_capped_on_the_cpu_argument() {
+        // A host whose IOMMU maps fewer address bits than the CPU has: the
+        // start sets the width in the runtime and -cpu carries it, so OVMF
+        // keeps every RAM BAR (e.g. the console frame ring) mappable.
+        let mut v = vm(VmArchitecture::X86_64, VmDisplay::default());
+        v.hardware.cpu_type = Some("host".into());
+        v.hardware.hostpci = vec![horcrux_common::VmHostPci {
+            device: "0000:ad:00.0".into(),
+            managed: true,
+            ..Default::default()
+        }];
+        let mut rt = super::super::display::DisplayRuntime::plan(&v.disk_path, &v.display).unwrap();
+        let a = qemu_command(&v, &rt, true, None).1.join(" ");
+        assert!(
+            a.contains("-cpu host "),
+            "no width without a host answer: {a}"
+        );
+        rt.guest_phys_bits = Some(41);
+        let a = qemu_command(&v, &rt, true, None).1.join(" ");
+        assert!(a.contains("-cpu host,host-phys-bits-limit=41 "), "{a}");
+        // QEMU's default model gets an explicit one with phys-bits.
+        v.hardware.cpu_type = None;
+        let a = qemu_command(&v, &rt, true, None).1.join(" ");
+        assert!(a.contains("-cpu qemu64,phys-bits=41 "), "{a}");
     }
 
     #[test]

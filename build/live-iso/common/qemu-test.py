@@ -1677,7 +1677,13 @@ class Runner:
         rc, out = self.gsh(vm, "ps -eo comm,args | grep -E '^cage' | head -2; cat /run/live-installer/gui-result 2>/dev/null; ps -eo comm | grep -qx cage && echo CAGE-RUNNING-$((40+2))")
         self.step("gui-running-in-cage-kiosk", "CAGE-RUNNING-42" in (out or ""), (out or "")[-120:].replace("\n", " "))
         # AT-SPI: the accessibility tree must expose the sidebar, the headline widgets and the buttons
-        want = ["Next", "Abort", "High contrast", "Larger text", "Server (default)", "1  Keyboard", "11  Finish"]
+        # the sidebar is one numbered label per page and Finish is the last page: read the page list the GUI publishes instead of a fixed
+        # count (profiles add pages, e.g. Patronus' optional bonds/VLANs step)
+        _, pout = self.gsh(vm, "python3 -c \"import json;print('PAGES='+','.join(json.load(open('/run/live-installer/gui-status.json'))['pages']))\" 2>/dev/null")
+        pm = re.search(r"PAGES=([\w,]+)", pout or "")
+        pages = pm.group(1).split(",") if pm else []
+        netadv = "netadv" in pages
+        want = ["Next", "Abort", "High contrast", "Larger text", "Server (default)", "1  Keyboard", f"{len(pages) or 11}  Finish"]
         n, missing = 0, want
         for _ in range(10):                       # the toolkit registers with the accessibility bus a few seconds after the first frame
             n, missing = self.gnames(vm, *want)
@@ -1778,6 +1784,9 @@ class Runner:
             self.gfocus(vm, "LAN address/prefix")
             self.gkey(vm, "ctrl", "a")
             self.gtype(vm, f"{a.lan_ip}/24")
+        if netadv:                                       # optional bonds / VLANs / management network page: defaults = plain ports
+            self.gnext(vm, "netadv")
+            self.gshot(vm, "netadv", "Bonds (LAGG), VLANs and management network (off by default)")
         self.gnext(vm, "services")
         self.gshot(vm, "services", "Services")
         self.gnext(vm, "hardening")
@@ -2089,25 +2098,48 @@ class Runner:
     menu_off = False
 
     def opt(self, vm, key, dialog=(), done=r"Press Enter to return to the menu", timeout=120):
-        """pick a menu option, answer the prompts in `dialog` [(regex, text)], wait for `done`, return the text seen"""
+        """pick a menu option, answer the prompts in `dialog` [(regex, text)], wait for `done`, return the text seen.
+        A dialog entry (regex, text, True) is OPTIONAL: a product whose menu has no such prompt (Patronus' older console menu has no
+        IPv6 question) reaches `done` instead, and the entry is skipped. Without that, the harness waited 60 s for a prompt that never
+        came and left the menu at "Press Enter to return": the next option's keys were swallowed by it ("<<missing prompt: User name>>"),
+        the password was never reset, and web_login_code's 401 retries then locked the harness out (429) -- a012c3cc2e."""
         vm.send(key + "\r")
         seen = ""
-        for pat, ans in dialog:
-            m = vm.expect_raw("(?s).*?" + pat, 60)
+        reached_done = False
+        for ent in dialog:
+            pat, ans = ent[0], ent[1]
+            optional = len(ent) > 2 and ent[2]
+            if optional:
+                m = vm.expect_raw("(?s).*?(?:" + pat + "|" + done + ")", 60)
+                if m and re.search(done, m.group(0).decode(errors="replace")[-400:]) and not re.search(pat, m.group(0).decode(errors="replace")[-400:]):
+                    seen += m.group(0).decode(errors="replace")
+                    reached_done = True
+                    break
+            else:
+                m = vm.expect_raw("(?s).*?" + pat, 60)
             if not m:
                 return seen + "<<missing prompt: " + pat + ">>"
             seen += m.group(0).decode(errors="replace")
             time.sleep(0.3)
             vm.send(ans + "\r")
-        m = vm.expect_raw("(?s).*?" + done, timeout)
-        seen += m.group(0).decode(errors="replace") if m else "<<timeout waiting for: " + done + ">>"
+        if not reached_done:
+            m = vm.expect_raw("(?s).*?" + done, timeout)
+            seen += m.group(0).decode(errors="replace") if m else "<<timeout waiting for: " + done + ">>"
+        else:
+            m = True
         if m and done.startswith("Press Enter"):
             vm.send("\r")
             vm.expect_raw("Enter an option", 30)
         return seen
 
     def web_login_code(self, pw, wait=0):
+        """POST /api/auth/login until 200 or `wait` runs out; returns the last HTTP code (0 = no answer).
+        Only 'no answer' / 5xx are retried freely (the web service is restarting). A 401 is the product's verdict on the credential and
+        every one counts toward its per-address lockout (5 failures / 15 min -> 429), so retrying it would make the harness lock itself
+        out; allow ONE re-probe for a slow reset, then report it. A 429 is never a credential verdict and waiting out the window is
+        pointless: return it at once so the step reports the lockout instead of 'wrong password'."""
         end = time.time() + wait
+        refused = 0
         while True:
             # A probe that lands while the web service is restarting (the console-menu password reset restarts it) is accepted and then
             # hangs until its own timeout. With a T(40) probe and a 20 s wait that single hang used up the whole wait and returned 0
@@ -2115,7 +2147,9 @@ class Runner:
             # slices so the retries fit inside it; the 200/401 assertion is unchanged.
             sc, code, resp = http(FWD_WEB, "/api/auth/login", "POST", {"username": self.P.get("web_user", "admin"), "password": pw}, timeout=T(10) if wait else T(40))
             self.login_err = resp.decode(errors="replace")[:80] if code == 0 else ""      # why there was no HTTP answer (timeout / refused / TLS)
-            if code == 200 or time.time() >= end:
+            if code == 401:
+                refused += 1
+            if code == 200 or code == 429 or refused >= 2 or time.time() >= end:
                 return code
             time.sleep(4)
 
@@ -2160,7 +2194,7 @@ class Runner:
             dlg += [("Gateway", "10.0.2.2"), ("DNS server", "10.0.2.3")]
         # the menu asks for the IPv6 mode after the IPv4 answers (484be61c); an unanswered prompt left the menu waiting, dhcpcd.conf was never
         # written and the step failed with the guest still on its DHCP lease (run 7208). Keep the default (auto).
-        dlg += [("IPv6: \\(a\\)uto", "a")]
+        dlg += [("IPv6: \\(a\\)uto", "a", True)]       # optional: Patronus' console menu has no IPv6 question yet
         t = self.opt(vm, "2", dlg, timeout=120)
         # dhcpcd re-applies the address and the port-forwarded sshd can be unreachable for a while afterwards: on the aarch64 TCG
         # guest the single immediate ssh failed (run 1302, rc 255 -> "ssh still works" FAIL) while x86 KVM passed. Retry for up to
@@ -2179,7 +2213,8 @@ class Runner:
         else:
             t = self.opt(vm, "3", [("New admin password", PW2), ("Confirm", PW2), ("same password for the root console", "n")])
         c_new, c_old = self.web_login_code(PW2, 60), self.web_login_code(PW)
-        self.step("console-menu-reset-password", c_new == 200 and c_old != 200, f"new password -> {c_new}, old password -> {c_old}")
+        self.step("console-menu-reset-password", c_new == 200 and c_old != 200, f"new password -> {c_new}, old password -> {c_old}"
+                  + ("" if c_new == 200 else f" [menu said: {re.sub(chr(10), ' | ', t.strip())[-200:]!r}]"))
         # option 11 backup, 4 factory reset, 10 restore
         t = self.opt(vm, "11", [], done=r"Backup written: \S+")
         # the forwarded sshd can drop a connection right after the password reset (run 752: empty output, no rc) - retry the

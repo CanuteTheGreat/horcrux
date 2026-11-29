@@ -11,6 +11,9 @@ name: Horcrux Console e2e (real QEMU, WebRTC, KVM)
 # console still working. Latency numbers are printed as LATENCY lines.
 on:
   push:
+  # main only (2026-11-28 CI demand, light branch tier): branch pushes no longer run this KVM/x86 lane; it runs on
+  # main after the branch lands, or on a branch by workflow_dispatch.
+    branches: [main]
     paths:
       - 'crates/horcrux-vm/src/console/**'
       - 'crates/horcrux-vm/src/vm/display.rs'
