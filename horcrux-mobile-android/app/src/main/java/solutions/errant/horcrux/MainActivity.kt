@@ -7,6 +7,7 @@ import android.text.InputType
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.view.inputmethod.InputMethodManager
 import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
@@ -128,6 +129,8 @@ class MainActivity : AppCompatActivity() {
         val password = passIn.text.toString()
         prefs.node = node; prefs.user = user; prefs.profile = profile()
         connectBtn.isEnabled = false
+        // the VM list comes next: the keyboard would cover it
+        (getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager).hideSoftInputFromWindow(passIn.windowToken, 0)
         status.text = getString(R.string.logging_in, node)
         vmBox.removeAllViews()
         val cfg = config(node, user)

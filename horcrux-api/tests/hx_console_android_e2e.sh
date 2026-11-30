@@ -3,13 +3,18 @@
 # QEMU guest (Alpine, no guest tools), viewed by the real Android app on an
 # Android emulator (KVM). Driver: hx_console_android_e2e.py.
 #
-# Usage: horcrux-api/tests/hx_console_android_e2e.sh <horcrux-api binary> <app APK built with -PautotestHooks=true>
+# Usage: horcrux-api/tests/hx_console_android_e2e.sh <horcrux-api binary> <app APK built with -PautotestHooks=true> [release APK]
+#        With a release APK (R8-shrunk, any signature) the same emulator and
+#        node then run the release checks (HXA_RELEASE=1: the app's own
+#        screens, no test hooks).
 # Env:   ANDROID_HOME (SDK with cmdline-tools; emulator + system image are
 #        installed here), HXA_API (emulator API level, default 34),
 #        HXC_CACHE (ISO cache), HXA_OUT (logs, screenshots, results)
 set -euo pipefail
 BIN=$(readlink -f "${1:?usage: $0 <horcrux-api binary> <apk>}")
 APK=$(readlink -f "${2:?usage: $0 <horcrux-api binary> <apk>}")
+REL_APK=""
+[ -n "${3:-}" ] && REL_APK=$(readlink -f "$3")
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 CACHE=${HXC_CACHE:-$HOME/.cache/hxc}
 OUT=${HXA_OUT:-/tmp/hxa-e2e}
@@ -100,12 +105,21 @@ done
 "$ADB" shell settings put global transition_animation_scale 0
 "$ADB" shell settings put global animator_duration_scale 0
 "$ADB" shell input keyevent 82 || true
+# no first-use "viewing full screen" hint over the console (a throwaway device)
+"$ADB" shell settings put secure immersive_mode_confirmations confirmed || true
 echo "ok - Android $API_LEVEL emulator booted ($("$ADB" shell getprop ro.product.model | tr -d '\r'))"
 "$ADB" install -r -g "$APK" >/dev/null
 echo "ok - app installed"
 
 rc=0
 HXA_ADB="$ADB" HXC_ALPINE_ISO="$DATA/images/alpine-virt.iso" HXA_OUT="$OUT" python3 -u "$HERE/hx_console_android_e2e.py" || rc=$?
+if [ -n "$REL_APK" ] && [ $rc -eq 0 ]; then
+  "$ADB" uninstall solutions.errant.horcrux >/dev/null 2>&1 || true
+  "$ADB" install -r -g "$REL_APK" >/dev/null
+  echo "ok - release build installed"
+  HXA_ADB="$ADB" HXA_RELEASE=1 HXC_ALPINE_ISO="$DATA/images/alpine-virt.iso" HXA_OUT="$OUT/release" \
+    python3 -u "$HERE/hx_console_android_e2e.py" || rc=$?
+fi
 "$ADB" logcat -d -s HorcruxConsole HorcruxVideo HorcruxAudio AndroidRuntime > "$OUT/logcat.txt" 2>/dev/null || true
 if [ $rc -ne 0 ]; then
   echo "---- logcat (tail)"; tail -60 "$OUT/logcat.txt"

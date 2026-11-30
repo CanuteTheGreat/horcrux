@@ -59,6 +59,10 @@ android {
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
             if (hasReleaseSigning) {
                 signingConfig signingConfigs.release
+            } else if (project.findProperty('releaseDebugSigned') == 'true') {
+                // CI only: the shrunk release build signed with the debug key,
+                // so the emulator e2e can install and test exactly what R8 made
+                signingConfig signingConfigs.debug
             }
         }
     }

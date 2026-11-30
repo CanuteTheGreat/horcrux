@@ -491,7 +491,7 @@ lat = [float(x) for x in lat]
 if lat:
     lat.sort()
     RESULTS["latency_ms"] = {"n": len(lat), "median": lat[len(lat) // 2], "p90": lat[int(len(lat) * 0.9) - 1 if len(lat) > 1 else 0], "max": lat[-1]}
-    print("LATENCY " + json.dumps({f"android_{MODEL.replace(' ', '_')}_input_to_frame": RESULTS["latency_ms"]}), flush=True)
+    print("LATENCY " + json.dumps({f"android_{MODEL.replace(' ', '_')}_input_to_picture": RESULTS["latency_ms"]}), flush=True)
 check(len(lat) >= 5, f"input-to-picture latency measured in the app ({len(lat)} samples)")
 shot("final")
 

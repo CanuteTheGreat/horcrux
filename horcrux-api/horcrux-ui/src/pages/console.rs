@@ -655,10 +655,7 @@ const ANDROID_APP_ID: &str = "solutions.errant.horcrux";
 /// browser console of this VM on its own page instead (never a dead end).
 fn android_link(vm_id: &str) -> String {
     let loc = web_sys::window().map(|w| w.location());
-    let host = loc
-        .as_ref()
-        .and_then(|l| l.host().ok())
-        .unwrap_or_default();
+    let host = loc.as_ref().and_then(|l| l.host().ok()).unwrap_or_default();
     let origin = loc
         .as_ref()
         .and_then(|l| l.origin().ok())
@@ -887,7 +884,8 @@ fn SerialConsole(vm_id: String) -> impl IntoView {
 #[cfg(test)]
 mod tests {
     use super::{
-        console_connects, desktop_link_for, friendly_console_error, platform_for, ClientPlatform,
+        android_link_for, console_connects, desktop_link_for, friendly_console_error, platform_for,
+        ClientPlatform,
     };
     use horcrux_common::VmStatus;
 

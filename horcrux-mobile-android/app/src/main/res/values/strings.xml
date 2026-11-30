@@ -15,7 +15,7 @@
     <string name="log_in_to_open">Log in to open %1$s on %2$s</string>
     <string name="logging_in">Logging in to %1$s …</string>
     <string name="trust_title">Trust this node\'s certificate?</string>
-    <string name="trust_body">%1$s\n\nSHA-256:\n%2$s\n\nCompare it with the node (System &gt; Certificates) before trusting it.</string>
+    <string name="trust_body">%1$s\n\nSHA-256:\n%2$s</string>
     <string name="trust">Trust</string>
     <string name="cancel">Cancel</string>
     <string name="refresh">Refresh</string>

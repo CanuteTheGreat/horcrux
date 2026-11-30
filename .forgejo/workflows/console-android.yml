@@ -86,13 +86,16 @@ jobs:
           export ANDROID_HOME=$HOME/android-sdk
           cd horcrux-mobile-android
           ./gradlew --no-daemon -PautotestHooks=true assembleDebug testDebugUnitTest lintDebug
+          # the R8-shrunk release build (debug-signed here; Play builds use the upload key)
+          ./gradlew --no-daemon -PreleaseDebugSigned=true assembleRelease lintRelease
 
       - name: The app on an Android emulator against a real node
         run: |
           set -o pipefail
           export ANDROID_HOME=$HOME/android-sdk
           HXA_OUT=/tmp/hxa-e2e bash horcrux-api/tests/hx_console_android_e2e.sh target/debug/horcrux-api \
-            horcrux-mobile-android/app/build/outputs/apk/debug/app-debug.apk 2>&1 | tee /tmp/hxa-e2e.log
+            horcrux-mobile-android/app/build/outputs/apk/debug/app-debug.apk \
+            horcrux-mobile-android/app/build/outputs/apk/release/app-release.apk 2>&1 | tee /tmp/hxa-e2e.log
           grep -E '^(LATENCY|RESULTS)' /tmp/hxa-e2e.log || true
 
       - name: Evidence (APK, screenshots, logs)
@@ -102,6 +105,8 @@ jobs:
           name: console-android
           path: |
             horcrux-mobile-android/app/build/outputs/apk/debug/
+            horcrux-mobile-android/app/build/outputs/apk/release/
+            horcrux-mobile-android/app/build/outputs/mapping/release/
             horcrux-mobile-android/app/build/reports/
             /tmp/hxa-e2e/
             /tmp/hxa-e2e.log
