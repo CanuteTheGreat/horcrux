@@ -1113,6 +1113,7 @@ pub fn plan_vm(vmid: u32, conf: &PveConf, resolve: Resolver, host: &HostCtx) -> 
             mac: (!mac.is_empty()).then(|| mac.to_ascii_lowercase()),
             vlan: m.get("tag").and_then(|t| t.parse().ok()),
             rate_mbps: m.get("rate").and_then(|r| mb_s_to_mbit(r)),
+            macvtap_multicast: Default::default(),
             pci_slot: proxmox_nic_pci_addr(*n).map(|(_, s)| s),
             pci_bus: proxmox_nic_pci_addr(*n).and_then(|(b, _)| (b != 0).then_some(b)),
         };
