@@ -33,6 +33,8 @@ IUSE="systemd"
 #   checkout of the remote's default branch) before the sync; Portage could not clone into it and the sync failed on every run (azkaban 2026-11-30).
 #   SYNC_FALLBACK_AGE_HOURS / SYNC_FALLBACK_URI: when the gentoo tree is still older than that after the sync and its sync-uri is a LAN mirror, it is synced once
 #   from upstream (a stalled mirror used to leave every guest on an old tree).
+#   RUN_HOURS (start only in those local hours: a pair of hosts at different hours), PRE_UPDATE_CMD (a scheduled run waits until it succeeds: the peer answers),
+#   POST_UPDATE_CMD (must succeed after the update and restarts, else the run fails at step verify), /etc/horcrux/autoupdate.conf.d/*.conf drop-ins.
 RDEPEND="
 	dev-lang/python
 	sys-apps/portage

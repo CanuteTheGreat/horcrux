@@ -52,6 +52,10 @@ PREBUILT = ["app-emulation/horcrux-bin"]
 DEFAULTS = {
     "ENABLED": "yes",
     "INTERVAL_HOURS": "24",       # one attempt per this many hours; the hourly trigger makes a machine that was off at night catch up
+    "RUN_HOURS": "",              # empty: a due run starts at the next hourly trigger. "3" or "3,15": only in those local hours (staggers a pair of hosts)
+    "PRE_UPDATE_CMD": "",         # shell command a SCHEDULED run needs to succeed first (e.g. "the other DNS server answers"); else it waits and retries hourly
+    "POST_UPDATE_CMD": "",        # shell command that must succeed after the update and the service restarts (e.g. "this DNS server answers"); else the run is failed (step verify)
+    "POST_UPDATE_TRIES": "3",     # POST_UPDATE_CMD attempts, 20 s apart
     "SYNC": "yes",
     "SYNC_RETRIES": "2",          # a repository whose sync failed is synced again on its own this many times (another rsync mirror)
     "SYNC_RETRY_DELAY": "120",    # seconds before each retry
@@ -88,21 +92,23 @@ DEFAULTS = {
 
 
 def read_conf(path=None):
+    """DEFAULTS, then the main file, then <main file>.d/*.conf in name order (a package or a role can ship a drop-in without owning the main file)"""
     path = path or CONF
     c = dict(DEFAULTS)
-    try:
-        with open(path) as f:
-            for ln in f:
-                ln = ln.strip()
-                if not ln or ln.startswith("#") or "=" not in ln:
-                    continue
-                k, _, v = ln.partition("=")
-                v = v.strip()
-                if len(v) >= 2 and v[0] == v[-1] and v[0] in "\"'":
-                    v = v[1:-1]
-                c[k.strip()] = v
-    except OSError:
-        pass
+    for p in [path] + sorted(glob.glob(path + ".d/*.conf")):
+        try:
+            with open(p) as f:
+                for ln in f:
+                    ln = ln.strip()
+                    if not ln or ln.startswith("#") or "=" not in ln:
+                        continue
+                    k, _, v = ln.partition("=")
+                    v = v.strip()
+                    if len(v) >= 2 and v[0] == v[-1] and v[0] in "\"'":
+                        v = v[1:-1]
+                    c[k.strip()] = v
+        except OSError:
+            pass
     return c
 
 
@@ -1010,6 +1016,11 @@ def do_run(conf, reason="manual", runner=sh):
             st["steps"]["restart"] = summary
             record_restart(summary, pending)
             log.write(f"restart: {summary}\n")
+            if conf.get("POST_UPDATE_CMD", "").strip() and failed_step is None:
+                ok, detail = post_update_check(conf, log, runner)
+                st["steps"]["verify"] = detail
+                if not ok:
+                    fail("verify", detail)
         # a package that needs a reboot counts even when a later step failed
         reasons = reboot_reasons(merged, conf)
         if reasons:
@@ -1070,6 +1081,36 @@ def hold_reason(files=None, at=None):
     return None
 
 
+def run_hour_ok(conf, at=None):
+    """RUN_HOURS: is this local hour one a scheduled run may start in"""
+    hours = [h.strip() for h in re.split(r"[ ,]+", conf.get("RUN_HOURS", "").strip()) if h.strip()]
+    if not hours:
+        return True
+    return str(time.localtime(now() if at is None else at).tm_hour) in {str(int(h)) for h in hours if h.isdigit()}
+
+
+def pre_update_ok(conf, runner=None):
+    """(ok, text) PRE_UPDATE_CMD of a scheduled run"""
+    cmd = conf.get("PRE_UPDATE_CMD", "").strip()
+    if not cmd:
+        return True, ""
+    rc, out = (runner or sh)(["/bin/sh", "-c", cmd], None, timeout=300)
+    return rc == 0, " | ".join(out[-2:])
+
+
+def post_update_check(conf, log, runner):
+    """POST_UPDATE_CMD after the update and the service restarts, POST_UPDATE_TRIES times 20 s apart. Returns (ok, detail)"""
+    tries = max(1, int(float(conf.get("POST_UPDATE_TRIES", "3") or 3)))
+    out = []
+    for i in range(tries):
+        rc, out = runner(["/bin/sh", "-c", conf["POST_UPDATE_CMD"]], log, timeout=300)
+        if rc == 0:
+            return True, "ok" if i == 0 else f"ok on try {i + 1}"
+        if i + 1 < tries:
+            SLEEP(20)
+    return False, f"POST_UPDATE_CMD failed {tries}x: " + " | ".join(out[-2:])
+
+
 def due(conf, st):
     last = st.get("started") or 0
     return now() - last >= float(conf["INTERVAL_HOURS"]) * 3600
@@ -1116,7 +1157,13 @@ def cmd_run(a, only_if_due):
     st0 = read_status()
     if only_if_due and not due(conf, st0):
         return restart_only(conf)
+    if only_if_due and not run_hour_ok(conf):
+        return restart_only(conf)  # not this host's hour: not a failure, the interval is not reset
     why = hold_reason() if only_if_due else None
+    if not why and only_if_due:
+        ok, txt = pre_update_ok(conf)
+        if not ok:
+            why = "PRE_UPDATE_CMD failed" + (f" ({txt})" if txt else "")
     if why:
         print(why + "; trying again later", file=sys.stderr)
         return restart_only(conf)  # not a failure, and it does not reset the interval

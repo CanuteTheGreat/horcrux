@@ -526,6 +526,72 @@ class Scheduling(Base):
         os.close(self.m.take_lock(self.m.LOCK))
 
 
+class StaggerAndVerify(Base):
+    def setUp(self):
+        super().setUp()
+        self.m.SLEEP = lambda s: None
+        self.m.GENTOO_REPO = os.path.join(self.t.name, "gentoo")
+        os.makedirs(os.path.join(self.m.GENTOO_REPO, "metadata"))
+        with open(os.path.join(self.m.GENTOO_REPO, "metadata", "timestamp.chk"), "w") as f:
+            f.write(time.strftime("%a, %d %b %Y %H:%M:%S +0000", time.gmtime(time.time() - 3600)) + "\n")
+        self.m.other_emerge_running = lambda: False
+        self.m.on_battery = lambda: False
+
+    def write_conf(self, text, dropin=None):
+        with open(self.m.CONF, "w") as f:
+            f.write(text)
+        if dropin:
+            os.makedirs(self.m.CONF + ".d", exist_ok=True)
+            with open(os.path.join(self.m.CONF + ".d", "10-role.conf"), "w") as f:
+                f.write(dropin)
+
+    def test_drop_in_is_read_after_the_main_file(self):
+        self.write_conf("SNAPSHOT=yes\nRUN_HOURS=4\n", "SNAPSHOT=no\n")
+        c = self.m.read_conf()
+        self.assertEqual((c["SNAPSHOT"], c["RUN_HOURS"]), ("no", "4"))
+
+    def test_run_hours(self):
+        c = self.conf(RUN_HOURS="3, 15")
+        h = time.localtime().tm_hour
+        at = lambda hour: time.mktime(time.localtime(time.time())[:3] + (hour, 30, 0, 0, 0, -1))
+        self.assertTrue(self.m.run_hour_ok(c, at(3)))
+        self.assertTrue(self.m.run_hour_ok(c, at(15)))
+        self.assertFalse(self.m.run_hour_ok(c, at(4)))
+        self.assertTrue(self.m.run_hour_ok(self.conf(), at(4)))
+
+    def test_cron_outside_the_hour_does_not_run(self):
+        other = (time.localtime().tm_hour + 5) % 24
+        self.write_conf("RUN_HOURS=%d\n" % other)
+        ran = []
+        self.m.do_run = lambda conf, reason="manual", runner=None: ran.append(reason) or {"result": "ok"}
+        self.assertEqual(self.m.cmd_run(None, True), 0)
+        self.assertEqual(ran, [])
+        self.assertEqual(self.m.read_status(), {})  # the interval is not reset
+
+    def test_failing_precondition_defers_a_scheduled_run_only(self):
+        self.write_conf('PRE_UPDATE_CMD="dig peer"\n')
+        self.rc = {"dig peer": 1}
+        ran = []
+        self.m.do_run = lambda conf, reason="manual", runner=None: ran.append(reason) or {"result": "ok"}
+        self.assertEqual(self.m.cmd_run(None, True), 0)
+        self.assertEqual(ran, [])
+        self.assertEqual(self.m.read_status(), {})
+        self.m.cmd_run(None, False)  # a manual run does not wait for it
+        self.assertEqual(ran, ["manual"])
+
+    def test_post_update_check_failure_fails_the_run_at_verify(self):
+        self.rc = {"dig self": 1}
+        st = self.m.do_run(self.conf(POST_UPDATE_CMD="dig self", POST_UPDATE_TRIES="2"), "test", runner=self.fake_sh)
+        self.assertEqual((st["result"], st["failed_step"]), ("failed", "verify"))
+        self.assertEqual(len([c for c in self.calls if "dig self" in " ".join(c)]), 2)
+        self.assertIn("POST_UPDATE_CMD failed 2x", st["error"])
+
+    def test_post_update_check_passes(self):
+        st = self.m.do_run(self.conf(POST_UPDATE_CMD="dig self"), "test", runner=self.fake_sh)
+        self.assertEqual(st["result"], "ok")
+        self.assertEqual(st["steps"]["verify"], "ok")
+
+
 class Check(Base):
     def test_check_levels(self):
         c, t = self.conf(), int(time.time())
