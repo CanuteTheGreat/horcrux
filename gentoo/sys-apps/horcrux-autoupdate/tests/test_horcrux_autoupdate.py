@@ -424,6 +424,41 @@ class Sync(Base):
         self.assertIn(["emaint", "sync", "-a"], self.calls)
         self.assertNotIn("adopted", str(st["steps"]["sync"]))
 
+    GENTOO_CFG = "[gentoo]\nlocation = %s\nsync-type = rsync\nsync-uri = rsync://10.66.69.33/gentoo-portage\nsync-rsync-verify-metamanifest = yes\n"
+
+    def test_stale_local_mirror_falls_back_to_upstream_once(self):
+        self.stamp(time.time() - 5 * 86400)
+        self.out = {"portageq repos_config": self.GENTOO_CFG % self.m.GENTOO_REPO, "emaint sync": "Action: sync for repo: gentoo, returned code = 0\n"}
+        envs = []
+        base = self.fake_sh
+
+        def sh(argv, log=None, timeout=None, env=None, full=False):
+            if "emaint" in argv and "-r" in argv:
+                envs.append(env)
+                self.stamp(time.time() - 600)  # the upstream sync brings a fresh tree
+            return base(argv, log, timeout, env, full)
+        self.m.sh = sh
+        st = self.m.do_run(self.conf(), "test", runner=sh)
+        self.assertEqual(st["result"], "ok", st.get("error"))
+        self.assertEqual(len(envs), 1)
+        self.assertIn("sync-uri = rsync://rsync.gentoo.org/gentoo-portage", envs[0]["PORTAGE_REPOSITORIES"])
+        self.assertIn("sync-rsync-verify-metamanifest = yes", envs[0]["PORTAGE_REPOSITORIES"])
+        self.assertNotIn("10.66.69.33", envs[0]["PORTAGE_REPOSITORIES"])
+        self.assertIn("synced from rsync://rsync.gentoo.org", st["steps"]["sync"])
+
+    def test_fresh_tree_or_upstream_uri_or_disabled_means_no_fallback(self):
+        self.out = {"portageq repos_config": self.GENTOO_CFG % self.m.GENTOO_REPO, "emaint sync": "Action: sync for repo: gentoo, returned code = 0\n"}
+        self.run_it()
+        self.assertFalse(any(c[:3] == ["emaint", "sync", "-r"] for c in self.calls))  # fresh tree
+        self.stamp(time.time() - 5 * 86400)
+        self.calls.clear()
+        self.run_it(SYNC_FALLBACK_AGE_HOURS="no")
+        self.assertFalse(any(c[:3] == ["emaint", "sync", "-r"] for c in self.calls))
+        self.calls.clear()
+        self.out = {"portageq repos_config": (self.GENTOO_CFG % self.m.GENTOO_REPO).replace("10.66.69.33/gentoo-portage", "rsync.gentoo.org/gentoo-portage"), "emaint sync": "Action: sync for repo: gentoo, returned code = 0\n"}
+        self.run_it()
+        self.assertFalse(any(c[:3] == ["emaint", "sync", "-r"] for c in self.calls))  # already upstream
+
 
 class Scheduling(Base):
     def test_due_gate(self):

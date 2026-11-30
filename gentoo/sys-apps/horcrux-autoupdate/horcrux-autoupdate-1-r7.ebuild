@@ -31,6 +31,8 @@ IUSE="systemd"
 # an update from starting under a running test.
 # -r7: a git repository that exists only as a plain directory (an installer copied the overlay without .git) is adopted in place (git init, fetch,
 #   checkout of the remote's default branch) before the sync; Portage could not clone into it and the sync failed on every run (azkaban 2026-11-30).
+#   SYNC_FALLBACK_AGE_HOURS / SYNC_FALLBACK_URI: when the gentoo tree is still older than that after the sync and its sync-uri is a LAN mirror, it is synced once
+#   from upstream (a stalled mirror used to leave every guest on an old tree).
 RDEPEND="
 	dev-lang/python
 	sys-apps/portage

@@ -56,6 +56,8 @@ DEFAULTS = {
     "SYNC_RETRIES": "2",          # a repository whose sync failed is synced again on its own this many times (another rsync mirror)
     "SYNC_RETRY_DELAY": "120",    # seconds before each retry
     "SYNC_MAX_AGE_HOURS": "48",   # the gentoo tree must be at most this old after the sync step (metadata/timestamp.chk)
+    "SYNC_FALLBACK_AGE_HOURS": "24",  # the gentoo tree is still older than this after the sync (a LAN mirror that stopped updating): sync it once from SYNC_FALLBACK_URI. no = never
+    "SYNC_FALLBACK_URI": "rsync://rsync.gentoo.org/gentoo-portage",  # upstream rotation; Manifest signatures are verified as for any sync
     "SNAPSHOT": "yes",            # boot-environment / ZFS snapshot before the update (ZFS root only)
     "DEPCLEAN": "safe",           # safe | no. safe = only when `--pretend` shows no protected package and no more than DEPCLEAN_MAX removals
     "DEPCLEAN_MAX": "20",
@@ -682,19 +684,25 @@ def tree_age_hours(path):
     return (now() - t.timestamp()) / 3600
 
 
-def git_repos_to_adopt(text):
-    """[(name, location, uri, depth)] of the git repositories in `portageq repos_config /` whose location is a non-empty directory that is
-    not a git checkout (an installer or an image copied the tree without .git): `emaint sync` cannot clone into it ('destination path
-    '.' already exists and is not an empty directory') and fails for ever."""
+def parse_repos_config(text):
+    """[{section: name, key: value...}] from `portageq repos_config /` (ini-like)"""
     found, cur = [], None
     for ln in text:
         ln = ln.strip()
         if ln.startswith("[") and ln.endswith("]"):
             cur = {"name": ln[1:-1]}
             found.append(cur)
-        elif cur is not None and "=" in ln:
+        elif cur is not None and "=" in ln and not ln.startswith("#"):
             k, v = ln.split("=", 1)
             cur[k.strip()] = v.strip()
+    return found
+
+
+def git_repos_to_adopt(text):
+    """[(name, location, uri, depth)] of the git repositories in `portageq repos_config /` whose location is a non-empty directory that is
+    not a git checkout (an installer or an image copied the tree without .git): `emaint sync` cannot clone into it ('destination path
+    '.' already exists and is not an empty directory') and fails for ever."""
+    found = parse_repos_config(text)
     out = []
     for r in found:
         loc, uri = r.get("location", ""), r.get("sync-uri", "")
@@ -733,6 +741,33 @@ def adopt_git_repos(log, runner):
     return notes
 
 
+def sync_gentoo_fallback(conf, log, runner):
+    """The gentoo tree is still older than SYNC_FALLBACK_AGE_HOURS after the sync and its sync-uri is not the upstream one (a LAN mirror whose own
+    sync stalled): sync it once from SYNC_FALLBACK_URI, everything else about the repository unchanged (PORTAGE_REPOSITORIES overrides only
+    this run's configuration). Returns a note or None."""
+    limit, uri = conf.get("SYNC_FALLBACK_AGE_HOURS", "24"), conf.get("SYNC_FALLBACK_URI", "")
+    if not uri or str(limit).strip().lower() in ("no", "off", "0", ""):
+        return None
+    path = gentoo_repo_path()
+    age = tree_age_hours(path)
+    if age is None or age <= float(limit):
+        return None
+    rc, lines = runner(["portageq", "repos_config", "/"], None, full=True)
+    cfg = {r["name"]: r for r in parse_repos_config(lines if rc == 0 else [])}.get("gentoo")
+    if not cfg or cfg.get("sync-type") != "rsync" or cfg.get("sync-uri", "").split()[:1] == [uri]:
+        return None
+    local = cfg.get("sync-uri", "?")
+    log.write(f"horcrux-autoupdate: gentoo tree is {age:.0f} h old after syncing from {local}; syncing from {uri}\n")
+    log.flush()
+    section = "[gentoo]\n" + "".join(f"{k} = {v}\n" for k, v in cfg.items() if k != "name" and k != "sync-uri") + f"sync-uri = {uri}\n"
+    env = dict(os.environ, PORTAGE_REPOSITORIES=section)
+    rc, out = runner(prio(["emaint", "sync", "-r", "gentoo"]), log, env=env, full=True)
+    if parse_sync(out).get("gentoo", rc) != 0:
+        log.write("horcrux-autoupdate: the upstream fallback sync failed too: " + " | ".join(sync_errors(out)) + "\n")
+        return None
+    return f"gentoo tree synced from {uri} (the tree from {local} was {age:.0f} h old)"
+
+
 def do_sync(conf, log, runner):
     """`emaint sync -a`, then each failed repository again on its own (a fresh rsync mirror: a mirror caught mid-update serves a tree
     whose Manifest does not verify, and Portage then keeps the old tree). Returns (ok, step detail, error, warnings).
@@ -769,6 +804,9 @@ def do_sync(conf, log, runner):
         warnings.append("emaint sync -a exited %d with every repository synced (a post-sync hook failed: %s)"
                         % (rc, " | ".join(sync_errors(lines)) or "see the log"))
     if "gentoo" in codes:
+        fnote = sync_gentoo_fallback(conf, log, runner)
+        if fnote:
+            notes.append(fnote)
         age = tree_age_hours(gentoo_repo_path())
         limit = float(conf.get("SYNC_MAX_AGE_HOURS", "48") or 48)
         if age is not None and age > limit:
