@@ -252,8 +252,9 @@ def main():
 
         # ---- login ---------------------------------------------------------
         page.goto(f"{BASE}/login")
-        # Logged out: brand only (no menu of pages that need a session), card version = build version.
-        expect(page.locator("nav.navbar.login-page")).to_have_count(1, timeout=30000)
+        # Logged out: no app chrome (no menu of pages that need a session; the crest on the card is the brand),
+        # card version = build version. Layout of the page itself: login_layout_e2e.py.
+        expect(page.locator("nav.navbar.logged-out")).to_have_count(1, timeout=30000)
         expect(page.locator("nav.navbar .navbar-menu")).to_be_hidden()
         expect(page.locator("p.version")).not_to_have_text("Version 0.1.0")
         page.locator("input[type=text], input:not([type])").first.fill("admin")

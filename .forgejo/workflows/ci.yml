@@ -1514,6 +1514,14 @@ jobs:
           bash "$GITHUB_WORKSPACE/ci/mem-probe.sh" mark "Run browser E2E"
           /tmp/pw/bin/python horcrux-api/horcrux-ui/e2e/ui_e2e.py
 
+      - name: Login page fits the first viewport (no scroll, no app chrome, one background, no layout shift; Firefox + Chromium, 1366x768 + 1920x1080 + 360x800, light + dark)
+        env:
+          BASE_URL: https://localhost:8006
+          SHOTS: /tmp/login-shots
+        run: |
+          bash "$GITHUB_WORKSPACE/ci/mem-probe.sh" mark "Login layout e2e"
+          /tmp/pw/bin/python horcrux-api/horcrux-ui/e2e/login_layout_e2e.py
+
       - name: Dashboard cards and rows are real links (Firefox, desktop + phone)
         env:
           BASE_URL: https://localhost:8006

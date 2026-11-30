@@ -91,7 +91,7 @@ pub fn App() -> impl IntoView {
         <Router>
             <titles::PageTitle/>
             <div class="nav-backdrop" class:open=move || nav_open.get() on:click=move |_| set_nav_open.set(false)></div>
-            <nav class="navbar" class:nav-open=move || nav_open.get() class:login-page=move || use_location().pathname.get() == "/login" data-features-loaded=move || features.loaded().to_string()>
+            <nav class="navbar" class:nav-open=move || nav_open.get() class:logged-out=move || use_location().pathname.get() == "/login" data-features-loaded=move || features.loaded().to_string()>
                 <button class="menu-toggle" type="button" aria-label="Open menu"
                     aria-expanded=move || nav_open.get().to_string()
                     on:click=move |_| set_nav_open.update(|o| *o = !*o)>"☰"</button>
@@ -227,7 +227,9 @@ pub fn App() -> impl IntoView {
                 <UserMenu/>
             </nav>
 
-            <main class="container">
+            // Logged out (/login): no navbar or footer, and the page is not boxed in the content column;
+            // the login page is one full-bleed composition (style/main.css "Login page").
+            <main class="container" class:login-main=move || use_location().pathname.get() == "/login">
                 <SessionGate>
                 <Routes>
                     <Route path="/" view=Dashboard/>
@@ -358,7 +360,7 @@ pub fn App() -> impl IntoView {
                 </SessionGate>
             </main>
 
-            <footer class="footer">
+            <footer class="footer" class:logged-out=move || use_location().pathname.get() == "/login">
                 <p>"Horcrux v" {env!("CARGO_PKG_VERSION")} " - Built with Rust + Leptos"</p>
                 <p>"50,000+ lines of memory-safe code"</p>
             </footer>

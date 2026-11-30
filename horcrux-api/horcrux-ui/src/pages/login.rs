@@ -2,6 +2,7 @@ use crate::api;
 use crate::api::{LoginOutcome, LoginRealms, LoginRequest, TfaChallenge};
 use leptos::*;
 use leptos_router::*;
+use wasm_bindgen::JsCast;
 
 /// Parse `#key=value&...` (the OpenID Connect callback hands the token over
 /// in the URL fragment so it never reaches a server log).
@@ -31,12 +32,26 @@ fn clear_fragment() {
     }
 }
 
+/// A failed sign-in in words, not a raw HTTP status.
+fn login_error_text(message: &str) -> String {
+    if message.starts_with("HTTP 401") {
+        "Wrong user name or password.".into()
+    } else if message.starts_with("HTTP 429") {
+        "Too many sign-in attempts. Wait a minute and try again.".into()
+    } else {
+        message.to_string()
+    }
+}
+
 #[component]
 pub fn Login() -> impl IntoView {
     let (username, set_username) = create_signal(String::new());
     let (password, set_password) = create_signal(String::new());
     let (realm, set_realm) = create_signal("pam".to_string());
     let (realms, set_realms) = create_signal(LoginRealms::default());
+    // The card is shown once the realm list is known (or after a short wait), so the realm picker
+    // never pops in above the fields and moves the whole centred card (layout shift).
+    let (realms_ready, set_realms_ready) = create_signal(false);
     let (error, set_error) = create_signal(None::<String>);
     let (busy, set_busy) = create_signal(false);
     let (challenge, set_challenge) = create_signal(None::<TfaChallenge>);
@@ -106,7 +121,29 @@ pub fn Login() -> impl IntoView {
             if let Ok(r) = api::get_login_realms().await {
                 set_realms.set(r);
             }
+            set_realms_ready.set(true);
         });
+    });
+    set_timeout(
+        move || set_realms_ready.set(true),
+        std::time::Duration::from_millis(800),
+    );
+    // Focus the user name once the card is drawn (autofocus alone is not reliable for late-inserted fields).
+    create_effect(move |_| {
+        if realms_ready.get() {
+            set_timeout(
+                || {
+                    if let Some(el) = web_sys::window()
+                        .and_then(|w| w.document())
+                        .and_then(|d| d.get_element_by_id("login-username"))
+                        .and_then(|e| e.dyn_into::<web_sys::HtmlElement>().ok())
+                    {
+                        let _ = el.focus();
+                    }
+                },
+                std::time::Duration::from_millis(0),
+            );
+        }
     });
 
     let selected_type = move || {
@@ -144,7 +181,7 @@ pub fn Login() -> impl IntoView {
                 match api::login(request).await {
                     Ok(o) => finish(o),
                     Err(e) => {
-                        set_error.set(Some(e.message));
+                        set_error.set(Some(login_error_text(&e.message)));
                         set_busy.set(false);
                     }
                 }
@@ -226,7 +263,7 @@ pub fn Login() -> impl IntoView {
                 {(has_totp || has_recovery).then(|| view! {
                     <form on:submit=submit_code.clone()>
                         <div class="form-group">
-                            <label>{move || if use_recovery.get() { "Recovery code" } else { "Authenticator app code" }}</label>
+                            <label for="tfa-code">{move || if use_recovery.get() { "Recovery code" } else { "Authenticator app code" }}</label>
                             <input type="text" id="tfa-code" required autocomplete="one-time-code"
                                 on:input=move |ev| set_code.set(event_target_value(&ev))
                                 prop:value=code/>
@@ -274,60 +311,85 @@ pub fn Login() -> impl IntoView {
     };
 
     view! {
+        // One centred composition that fits the first viewport: the crest on its own black tile (the
+        // official logo is drawn on black) as the card's header, the form below it.
         <div class="login-page">
-            <img class="login-logo" src="/brand/full.png" alt="Horcrux" width="256" height="256"/>
-            <div class="login-card">
-                <h1>"Horcrux Login"</h1>
-                <p class="tagline">"Gentoo Virtualization Platform"</p>
+            <div class="login-card" class:pending=move || !realms_ready.get()>
+                <div class="login-brand">
+                    <img class="login-logo" src="/brand/full.png" alt="Horcrux" width="512" height="512"/>
+                </div>
+                <div class="login-body">
+                    <h1>"Sign in to Horcrux"</h1>
+                    <p class="tagline">"Gentoo Virtualization Platform"</p>
 
-                {move || error.get().map(|msg| view! {
-                    <div class="alert alert-error" id="login-error">{msg}</div>
-                })}
+                    {move || error.get().map(|msg| view! {
+                        <div class="alert alert-error" id="login-error" role="alert">{msg}</div>
+                    })}
 
-                {tfa_view}
+                    {tfa_view}
 
-                <Show when=move || challenge.get().is_none() fallback=|| ()>
-                    <form on:submit=submit.clone()>
-                        <Show when=move || { realms.get().realms.len() > 1 } fallback=|| ()>
-                            <div class="form-group">
-                                <label>"Realm"</label>
-                                <select id="login-realm" on:change=move |ev| set_realm.set(event_target_value(&ev))>
-                                    {realm_options}
-                                </select>
-                            </div>
-                        </Show>
-                        <Show when=move || selected_type() != "openid" fallback=|| ()>
-                            <div class="form-group">
-                                <label>"Username"</label>
-                                <input type="text" id="login-username" required placeholder="user name"
-                                    autocomplete="username"
-                                    on:input=move |ev| set_username.set(event_target_value(&ev))
-                                    prop:value=username/>
-                            </div>
-                            <div class="form-group">
-                                <label>"Password"</label>
-                                <input type="password" id="login-password" required autocomplete="current-password"
-                                    on:input=move |ev| set_password.set(event_target_value(&ev))
-                                    prop:value=password/>
-                            </div>
-                        </Show>
-                        <button type="submit" class="btn btn-primary btn-block" id="login-submit" disabled=busy>
-                            {move || if busy.get() {
-                                "Logging in...".to_string()
-                            } else if selected_type() == "openid" {
-                                format!("Continue with {}", realm.get())
-                            } else {
-                                "Login".to_string()
-                            }}
-                        </button>
-                    </form>
-                </Show>
+                    <Show when=move || challenge.get().is_none() fallback=|| ()>
+                        <form on:submit=submit.clone()>
+                            <Show when=move || { realms.get().realms.len() > 1 } fallback=|| ()>
+                                <div class="form-group">
+                                    <label for="login-realm">"Realm"</label>
+                                    <select id="login-realm" on:change=move |ev| set_realm.set(event_target_value(&ev))>
+                                        {realm_options}
+                                    </select>
+                                </div>
+                            </Show>
+                            <Show when=move || selected_type() != "openid" fallback=|| ()>
+                                <div class="form-group">
+                                    <label for="login-username">"Username"</label>
+                                    <input type="text" id="login-username" required autofocus=true
+                                        autocomplete="username" autocapitalize="none" spellcheck="false"
+                                        on:input=move |ev| set_username.set(event_target_value(&ev))
+                                        prop:value=username/>
+                                </div>
+                                <div class="form-group">
+                                    <label for="login-password">"Password"</label>
+                                    <input type="password" id="login-password" required autocomplete="current-password"
+                                        on:input=move |ev| set_password.set(event_target_value(&ev))
+                                        prop:value=password/>
+                                </div>
+                            </Show>
+                            <button type="submit" class="btn btn-primary btn-block" id="login-submit" disabled=busy>
+                                {move || if busy.get() {
+                                    "Signing in...".to_string()
+                                } else if selected_type() == "openid" {
+                                    format!("Continue with {}", realm.get())
+                                } else {
+                                    "Sign in".to_string()
+                                }}
+                            </button>
+                        </form>
+                    </Show>
 
-                <p class="hint" id="system-user-hint">
-                    "Sign in with your system (Linux) user name and password."
-                </p>
-                <p class="version">"Version " {env!("CARGO_PKG_VERSION")}</p>
+                    // the error takes the hint's place, so the card keeps fitting the viewport
+                    <Show when=move || error.get().is_none() fallback=|| ()>
+                        <p class="hint" id="system-user-hint">
+                            "Sign in with your system (Linux) user name and password."
+                        </p>
+                    </Show>
+                    <p class="version">"Version " {env!("CARGO_PKG_VERSION")}</p>
+                </div>
             </div>
         </div>
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::login_error_text;
+
+    #[test]
+    fn failed_sign_in_is_said_in_words() {
+        assert_eq!(
+            login_error_text("HTTP 401: Authentication credentials are invalid or missing"),
+            "Wrong user name or password."
+        );
+        assert!(login_error_text("HTTP 429: Too Many Requests")
+            .starts_with("Too many sign-in attempts"));
+        assert_eq!(login_error_text("Realm is disabled"), "Realm is disabled");
     }
 }
