@@ -51,6 +51,9 @@ env:
   # --minimum-test-timeout 90: the unmutated baseline runs alone (0-2 s, so cargo-mutants auto-sets
   # 20 s), but each mutant's tests run beside the other job's rustc on a shared host and take
   # ~18 s; vm-runtime run 577 had 14 of 50 mutants "time out" at 20 s (false catches).
+  # --timeout-multiplier 10: a mutant's tests take ~7x the lone baseline (rw-man-03: baseline 4 s, mutants 28-40 s beside the other
+  # job's rustc). On a slower host (lab guest hogshead: baseline 18 s) 3x the baseline left the 90 s floor, and ALL 45 mutants of
+  # storage/vm-runtime "timed out" (tasks 126763, 127191, 127889, 128275): the timeout must scale with the host, not be a fixed floor.
   CARGO_BUILD_JOBS: 2
 
 jobs:
@@ -170,7 +173,7 @@ jobs:
           # week to week.
           set +e
           cargo mutants -p "$pkg" --test-workspace=true --all-features $files $diff $shard --jobs 2 --no-shuffle \
-            --cargo-arg=--lib --timeout-multiplier 3 --minimum-test-timeout 90 --output /tmp/mutants
+            --cargo-arg=--lib --timeout-multiplier 10 --minimum-test-timeout 90 --output /tmp/mutants
           rc=$?
           set -e
           echo "cargo-mutants exit $rc (2 = missed mutants, 3 = timeouts: scored below)"
