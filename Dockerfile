@@ -105,6 +105,11 @@ RUN printf '[horcrux-overlay]\nlocation = /var/db/repos/horcrux-overlay\npriorit
 COPY gentoo/package.use/horcrux /etc/portage/package.use/horcrux
 COPY gentoo/package.accept_keywords/horcrux /etc/portage/package.accept_keywords/horcrux
 RUN echo "app-emulation/horcrux ${HORCRUX_USE}" > /etc/portage/package.use/horcrux-docker-build
+# horcrux[qemu] depends on media-video/ffmpeg[vpx,x264] (the Horcrux Console encoder). The
+# --autounmask-write emerge below cannot write those USE changes under --binpkg-respect-use
+# ("no ebuilds built with USE flags to satisfy media-video/ffmpeg[vpx,x264]"), and its failure is
+# swallowed by the `;`, so state them here like gentoo/app-emulation/horcrux-bin/files/package.use.
+RUN echo "media-video/ffmpeg vpx x264" >> /etc/portage/package.use/horcrux-docker-build
 
 # gentoo/package.use/horcrux (copied above) is the project's real
 # recommended bare-metal package.use — it turns on policykit, virtualbox,
