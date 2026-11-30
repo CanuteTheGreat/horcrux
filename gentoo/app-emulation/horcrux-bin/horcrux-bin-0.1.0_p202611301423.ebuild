@@ -28,8 +28,8 @@ HOMEPAGE="https://github.com/CanuteTheGreat/horcrux"
 # installed. The plain 0.1.0 stays as the fallback for a tree without a stamped ebuild (image builds from a local tarball).
 # The two HORCRUX_MANAGER_SHA256_* values are filled in by the bump script (empty here): a tarball FETCHED by URL must match the build
 # this version was cut for (a replaced daily asset fails loudly instead of installing under the wrong version).
-HORCRUX_MANAGER_SHA256_x86_64="1fce83f4c9576ee2e81a58dee5b31c5b6ae8dcfc927994daa09f70b6dab1fe9a"
-HORCRUX_MANAGER_SHA256_aarch64="869352276e7c8d4692121e5e3fdcc0ed75aad77fb83ad051eddd7de669951f80"
+HORCRUX_MANAGER_SHA256_x86_64="77ec3f50936bc2fb87c58e12703252b8cb6223226ef3b52efa0a654d31d3979c"
+HORCRUX_MANAGER_SHA256_aarch64="0dded934a3174b9d9a4b90670402d96b87c6c25cad49043d0d0f92dd491d1b2a"
 RESTRICT="network-sandbox mirror strip"    # tarball fetch at src_unpack; the binaries are already stripped/cross built
 LICENSE="GPL-2"
 SLOT="0"
@@ -129,6 +129,14 @@ src_install() {
 		horcrux-bin ${PVR}
 		${HORCRUX_FETCHED_SHA256:+tarball-sha256 ${HORCRUX_FETCHED_SHA256}}
 	EOF
+}
+
+pkg_preinst() {
+	# /etc/conf.d/horcrux-api is the HOST's file (admin groups, rate limits, lab ADMIN_PASSWORD): the tarball carries the image's stock copy, which
+	# made every emerge leave a ._cfg0000_horcrux-api that, accepted, drops the host's active lines. Ship it only where none exists yet.
+	if [[ -e ${EROOT}/etc/conf.d/horcrux-api ]]; then
+		rm -f "${ED}"/etc/conf.d/horcrux-api
+	fi
 }
 
 pkg_postinst() {
