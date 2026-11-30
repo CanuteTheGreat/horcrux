@@ -407,8 +407,9 @@ class Sync(Base):
         st = self.run_it()
         self.assertEqual(st["result"], "ok", st.get("error"))
         git = [c for c in self.calls if c[:3] == ["git", "-C", h]]
-        self.assertEqual([c[3] for c in git], ["init", "remote", "ls-remote", "fetch", "checkout"])
-        self.assertIn("origin/main", git[-1])
+        self.assertEqual([c[3] for c in git], ["init", "remote", "ls-remote", "fetch", "checkout", "remote"])
+        self.assertIn("origin/main", git[-2])
+        self.assertEqual(git[-1][-3:], ["set-head", "origin", "main"])
         self.assertLess(self.calls.index(git[0]), self.calls.index(["emaint", "sync", "-a"]))
         self.assertIn("horcrux adopted as a git checkout", st["steps"]["sync"])
 

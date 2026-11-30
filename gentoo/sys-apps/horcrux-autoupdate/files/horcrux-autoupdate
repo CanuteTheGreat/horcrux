@@ -733,6 +733,7 @@ def adopt_git_repos(log, runner):
             ok = r2 == 0
         ok = ok and runner(g + ["fetch", "-q", "--depth", str(depth), "origin", branch], log, timeout=900)[0] == 0
         ok = ok and runner(g + ["checkout", "-q", "-f", "-B", branch, "origin/" + branch], log)[0] == 0
+        ok = ok and runner(g + ["remote", "set-head", "origin", branch], log)[0] == 0
         if ok:
             notes.append(f"{name} adopted as a git checkout of {uri}")
         else:
