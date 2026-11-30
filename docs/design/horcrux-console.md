@@ -1249,13 +1249,85 @@ through Playwright's Android support, OS-level taps and swipes from
 through `adb reverse` and its relay over TCP) runs the same checks: see
 "Real device" below.
 
-Steps 2-3 (queued as their own jobs): native Android/Android TV app on the
-shared Rust client core (uniffi/JNI, MediaCodec, Play internal track) and
-the iOS/iPadOS app (xcframework, VideoToolbox, GameController, built and
-tested on the macOS runner's iOS Simulator). iOS distribution: free
-provisioning plus the mobile web client until the Apple Developer Program
-is enrolled (planned at the first customer payment); the app is kept
-App Store-ready (see the Apple enrollment checklist, added by step 3).
+Step 2 (native Android app) is below. Step 3: the iOS/iPadOS app
+(VideoToolbox, GameController, built and tested on the macOS runner's iOS
+Simulator). iOS distribution: free provisioning plus the mobile web client
+until the Apple Developer Program is enrolled (planned at the first
+customer payment); the app is kept App Store-ready (see the Apple
+enrollment checklist, added by step 3).
+
+### C7 step 2: Android app (2026-11-30)
+
+Native client for Android phones, tablets and Android TV
+(`horcrux-mobile-android/`, application id `solutions.errant.horcrux`,
+minSdk 26, targetSdk 36). The protocol exists once outside the browser:
+
+- `crates/horcrux-console-client`: the desktop client's core moved into a
+  library that horcrux-desktop uses unchanged (login, certificate pinning
+  or node CA, tickets, API WebSocket signalling, the str0m WebRTC session
+  with direct UDP and/or the node's relay, input encoding, the 16-byte pad
+  state, `horcrux-console://` links) plus the web client's touch gesture
+  model ported to Rust (`touch.rs`: tap, hold-drag, trackpad mode,
+  two/three-finger taps, two-finger scroll, pinch zoom and pan), driven by
+  the node's `hello.mobile` values (no defaults duplicated in the apps).
+- `crates/horcrux-console-ffi`: uniffi 0.29 bindings (MPL-2.0, used as a
+  library; Kotlin through JNA 5.19.1, Apache-2.0). `build-native.sh`
+  cross-builds it with the NDK for arm64-v8a, armeabi-v7a and x86_64
+  (16 KB page aligned) and generates the Kotlin sources; the APK carries
+  only those ABIs.
+- The app: connection screen (node, user, password, profile; the node's
+  certificate is shown as a SHA-256 to trust, kept per node; passwords are
+  never stored), the node's console-capable VMs, and the console:
+  MediaCodec hardware H.264 decode into a SurfaceView (low-latency flags),
+  Opus audio, the web client's touch model with the same toolbar (Keyboard,
+  Touch/Trackpad, Gamepad, Data saver, Paste, Fit), key bar and soft
+  keyboard (InputConnection, IME text diffed like the web client), Bluetooth
+  and USB keyboards and mice, physical gamepads (standard mapping) and an
+  on-screen gamepad, data saver on metered networks (ConnectivityManager;
+  the same ctl `limits`), light/dark following the system live,
+  `horcrux-console://` links, Android TV (leanback launcher, banner,
+  D-pad navigation; MENU shows the console bar and focuses it). Hardware
+  keys always go to the guest on phones and tablets: the bar is touched and
+  never takes key focus.
+- Release build: R8 shrinking with keep rules for JNA and the generated
+  bindings (`proguard-rules.pro`); CI tests that APK too, not only the
+  debug build.
+- Horcrux UI console page: on Android, "Open in the Android app" next to
+  "Full page" (an `intent://` link; without the app installed Chrome opens
+  this VM's browser console instead).
+
+Proven:
+- CI (`console-android.yml`, kvm-x86_64; `hx_console_android_e2e.sh`): core
+  and binding unit tests, NDK builds, Gradle unit tests and lint, then the
+  debug APK and the R8 release APK on an Android 14 emulator against a real
+  node with a real Alpine guest.
+- A real Android 13 phone (Qualcomm hardware decoder) on Wi-Fi against a
+  node on the same LAN, same driver (`HXA_DEVICE_NODE`, `HXA_CANDIDATE`):
+  debug build: hardware decode (`OMX.qcom.video.decoder.avc`, 1280x800),
+  direct path, the connection screen following light/dark live, keys
+  reaching the guest shell (node `keys_in`), a tap clicking in the guest
+  (`od` on /dev/input/mice), a trackpad drag moving the pointer, the
+  on-screen pad's A and gamepad-source key events reaching the node
+  (`gamepad_rx`), the data saver capping the session on the node (2500
+  kbit/s, 30 fps). Release build (R8, upload-key signed) through the app's
+  own screens: login, the certificate dialog showing the node's real
+  fingerprint, trust, VM list, streaming on the direct path, keys, tap,
+  gamepad events, no crash.
+- Input to picture on that phone (time from the input leaving the app to
+  the first decoded picture that differs from the one shown at that
+  moment, compared with PixelCopy probes like the web client's canvas
+  probe; the guest console's cursor blink switched off; software x264 on
+  the node): median 92 ms, p90 128 ms, max 131 ms (9 keys).
+
+In the code but not yet exercised by a test: the soft keyboard (IME) path
+and key bar, two/three-finger gestures and pinch zoom on a device (the
+gesture model itself is unit-tested in the core), Opus audio, mice, and an
+Android TV device or emulator.
+
+Open: Play distribution (internal testing first; the app record exists),
+TURN over TCP in the native core (the web client has it; the native core
+uses the node's relay over UDP only), the guest tools' clipboard path for
+characters outside the US layout (as in the web client).
 
 ### C2d status (2026-11-20)
 
