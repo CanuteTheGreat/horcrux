@@ -453,7 +453,6 @@ mod tests {
             vlan: None,
             rate_mbps: None,
             macvtap_multicast: Default::default(),
-            macvtap_multicast: Default::default(),
             pci_slot: None,
             pci_bus: None,
         }
