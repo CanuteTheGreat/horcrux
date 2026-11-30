@@ -221,6 +221,32 @@ def wait_app(cond, timeout=90):
     return st
 
 
+def screen_luma():
+    """Mean luma of the device screen (raw screencap: 12/16-byte header, RGBA)."""
+    raw = subprocess.run([ADB, "exec-out", "screencap"], capture_output=True, timeout=30).stdout
+    w, h = int.from_bytes(raw[0:4], "little"), int.from_bytes(raw[4:8], "little")
+    px = raw[len(raw) - w * h * 4:]
+    step = max(1, (w * h) // 4000) * 4
+    vals = [0.299 * px[i] + 0.587 * px[i + 1] + 0.114 * px[i + 2] for i in range(0, len(px) - 3, step)]
+    return sum(vals) / max(1, len(vals))
+
+
+# ------------------------------------------- connection screen follows dark mode
+night0 = adb("shell", "cmd", "uimode", "night", check_rc=False).strip()
+adb("shell", "cmd", "uimode", "night", "no", check_rc=False)
+adb("shell", "am", "start", "-W", "-n", f"{PKG}/.MainActivity")
+time.sleep(3)
+light = screen_luma()
+shot("connect-light")
+adb("shell", "cmd", "uimode", "night", "yes", check_rc=False)  # live, app open
+time.sleep(4)
+dark = screen_luma()
+shot("connect-dark")
+restore = "auto" if "auto" in night0 else ("yes" if "yes" in night0 else "no")
+adb("shell", "cmd", "uimode", "night", restore, check_rc=False)
+check(light > 150 and dark < 90, f"the connection screen follows the system light/dark setting live (luma {light:.0f} light, {dark:.0f} dark)")
+RESULTS["dark_mode"] = {"light_luma": round(light), "dark_luma": round(dark)}
+
 while time.time() < boot_until:
     time.sleep(1)
 
