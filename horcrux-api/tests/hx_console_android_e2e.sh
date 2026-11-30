@@ -29,6 +29,7 @@ mkdir -p "$CACHE" "$OUT"
 need=()
 command -v qemu-system-x86_64 >/dev/null || need+=(qemu-system-x86 qemu-utils qemu-system-modules-opengl)
 command -v curl >/dev/null || need+=(curl)
+command -v ffmpeg >/dev/null || need+=(ffmpeg)   # the node's video encoder
 command -v java >/dev/null || need+=(openjdk-17-jdk-headless)
 ldd "$BIN" 2>/dev/null | grep -q 'libvirt.so.* not found' && need+=(libvirt0)
 # the emulator's own shared-library needs (headless, no audio)
@@ -107,6 +108,16 @@ done
 "$ADB" shell input keyevent 82 || true
 # no first-use "viewing full screen" hint over the console (a throwaway device)
 "$ADB" shell settings put secure immersive_mode_confirmations confirmed || true
+# let the freshly booted system settle (launcher, first-boot jobs) before the app
+# starts; on a busy host System UI can answer slowly at first: its "isn't
+# responding" dialog is dismissed with Back (= Wait), never by closing System UI
+for i in $(seq 1 30); do
+  "$ADB" shell dumpsys window 2>/dev/null | grep -q "mCurrentFocus=.*Not Responding" || break
+  "$ADB" shell input keyevent KEYCODE_BACK || true
+  sleep 2
+done
+sleep 10
+"$ADB" exec-out screencap -p > "$OUT/booted.png" 2>/dev/null || true
 echo "ok - Android $API_LEVEL emulator booted ($("$ADB" shell getprop ro.product.model | tr -d '\r'))"
 "$ADB" install -r -g "$APK" >/dev/null
 echo "ok - app installed"

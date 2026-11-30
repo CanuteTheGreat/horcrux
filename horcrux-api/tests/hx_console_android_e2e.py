@@ -43,7 +43,23 @@ import urllib.request
 NODE = os.environ.get("HXA_NODE", "https://127.0.0.1:8006")
 # the node as the device reaches it (emulator: the host is 10.0.2.2)
 DEVICE_NODE = os.environ.get("HXA_DEVICE_NODE", "https://10.0.2.2:8006")
-CANDIDATE = os.environ.get("HXA_CANDIDATE", "10.0.2.2")
+
+
+def outbound_ip():
+    """This host's own IPv4 address towards the network (no packet is sent)."""
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        s.connect(("192.0.2.1", 9))
+        return s.getsockname()[0]
+    finally:
+        s.close()
+
+
+# The node binds its console UDP sockets on its candidate addresses, so it
+# must be one of this host's own: the emulator's user-mode network reaches
+# any host address (10.0.2.2 exists only inside the emulator). A real phone
+# gets the node's LAN address.
+CANDIDATE = os.environ.get("HXA_CANDIDATE") or outbound_ip()
 RELEASE = os.environ.get("HXA_RELEASE") == "1"
 ADB = os.environ.get("HXA_ADB", "adb")
 ALPINE_ISO = os.environ["HXC_ALPINE_ISO"]
@@ -96,9 +112,7 @@ def login(user, pw):
 
 ADMIN = login("admin", "admin")
 
-# The emulator reaches the host as 10.0.2.2 (TCP and UDP through its
-# user-mode network), a real phone the node's LAN address: the node offers
-# that address as its ICE candidate.
+# The node offers CANDIDATE as its ICE candidate (see above).
 _, S = call("GET", "/console/settings", token=ADMIN)
 S["candidate_addresses"] = [CANDIDATE]
 call("PUT", "/console/settings", S, token=ADMIN)
@@ -216,7 +230,18 @@ def shot(name):
         f.write(subprocess.run([ADB, "exec-out", "screencap", "-p"], capture_output=True, timeout=30).stdout)
 
 
+def dismiss_anr():
+    """A slow emulator's 'isn't responding' dialog (System UI on a busy host)
+    would cover the app: Back answers it with Wait."""
+    for _ in range(10):
+        if "Not Responding" not in adb("shell", "dumpsys", "window", check_rc=False).split("mCurrentFocus=", 1)[-1][:200]:
+            return
+        adb("shell", "input", "keyevent", "KEYCODE_BACK", check_rc=False)
+        time.sleep(2)
+
+
 def start_app(**extra):
+    dismiss_anr()
     adb("shell", "am", "force-stop", PKG)
     adb("logcat", "-c", check_rc=False)
     args = ["shell", "am", "start", "-W", "-n", f"{PKG}/.ConsoleActivity",
@@ -249,6 +274,7 @@ def screen_luma():
 
 
 # ------------------------------------------- connection screen follows dark mode
+dismiss_anr()
 night0 = adb("shell", "cmd", "uimode", "night", check_rc=False).strip()
 adb("shell", "cmd", "uimode", "night", "no", check_rc=False)
 adb("shell", "am", "start", "-W", "-n", f"{PKG}/.MainActivity")
