@@ -408,6 +408,8 @@ mod tests {
             vlan: None,
             rate_mbps: None,
             macvtap_multicast: Default::default(),
+            pci_slot: None,
+            pci_bus: None,
         };
         let disk = Path::new("/vms/a/a.qcow2");
         assert!(monitor_args(&[n.clone()], disk).is_empty());
