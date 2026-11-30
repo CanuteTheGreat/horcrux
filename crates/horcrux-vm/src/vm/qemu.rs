@@ -2386,6 +2386,7 @@ mod tests {
             mac: Some("02:00:00:00:00:01".into()),
             vlan: None,
             rate_mbps: None,
+            macvtap_multicast: Default::default(),
             pci_slot: slot,
             pci_bus: None,
         };
@@ -2494,6 +2495,7 @@ mod tests {
                 mac: Some(m.to_string()),
                 vlan: None,
                 rate_mbps: None,
+                macvtap_multicast: Default::default(),
                 pci_slot: None,
                 pci_bus: None,
             })
@@ -2560,6 +2562,7 @@ mod tests {
                     mac: Some(m.to_string()),
                     vlan: None,
                     rate_mbps: None,
+                    macvtap_multicast: Default::default(),
                     pci_slot: None,
                     pci_bus: None,
                 })

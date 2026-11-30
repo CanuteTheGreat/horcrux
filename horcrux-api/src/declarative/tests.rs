@@ -252,6 +252,7 @@ fn nic_pci_slot_is_declarative_validated_and_drift_checked() {
         mac: Some("52:54:00:aa:bb:cc".into()),
         vlan: None,
         rate_mbps: None,
+        macvtap_multicast: Default::default(),
         pci_slot: Some(0x12),
         pci_bus: None,
     }];
@@ -303,6 +304,7 @@ fn nic_pci_slot_is_declarative_validated_and_drift_checked() {
             mac: None,
             vlan: None,
             rate_mbps: None,
+            macvtap_multicast: Default::default(),
             pci_slot: Some(0x12),
             pci_bus: None,
         },
@@ -313,6 +315,7 @@ fn nic_pci_slot_is_declarative_validated_and_drift_checked() {
             mac: None,
             vlan: None,
             rate_mbps: None,
+            macvtap_multicast: Default::default(),
             pci_slot: Some(1),
             pci_bus: Some(1),
         },
