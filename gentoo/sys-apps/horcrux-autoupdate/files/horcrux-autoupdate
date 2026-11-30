@@ -682,11 +682,63 @@ def tree_age_hours(path):
     return (now() - t.timestamp()) / 3600
 
 
+def git_repos_to_adopt(text):
+    """[(name, location, uri, depth)] of the git repositories in `portageq repos_config /` whose location is a non-empty directory that is
+    not a git checkout (an installer or an image copied the tree without .git): `emaint sync` cannot clone into it ('destination path
+    '.' already exists and is not an empty directory') and fails for ever."""
+    found, cur = [], None
+    for ln in text:
+        ln = ln.strip()
+        if ln.startswith("[") and ln.endswith("]"):
+            cur = {"name": ln[1:-1]}
+            found.append(cur)
+        elif cur is not None and "=" in ln:
+            k, v = ln.split("=", 1)
+            cur[k.strip()] = v.strip()
+    out = []
+    for r in found:
+        loc, uri = r.get("location", ""), r.get("sync-uri", "")
+        if r.get("sync-type") != "git" or not loc or not uri or r["name"] == "DEFAULT":
+            continue
+        if os.path.isdir(loc) and os.listdir(loc) and not os.path.exists(os.path.join(loc, ".git")):
+            out.append((r["name"], loc, uri.split()[0], r.get("sync-depth", "1") or "1"))
+    return out
+
+
+def adopt_git_repos(log, runner):
+    """Turn a git repository that exists only as a plain directory into a checkout of its sync-uri, in place (git init, fetch, hard reset to
+    the remote's default branch), so the next sync is an ordinary fetch. Nothing is deleted: the files the commit tracks are replaced by the
+    committed ones, anything else stays. A failed adoption removes the .git it made and the sync reports the error as before. Returns notes."""
+    rc, lines = runner(["portageq", "repos_config", "/"], None, full=True)
+    notes = []
+    for name, loc, uri, depth in git_repos_to_adopt(lines if rc == 0 else []):
+        log.write(f"horcrux-autoupdate: repository {name} at {loc} is not a git checkout, adopting it from {uri}\n")
+        g = ["git", "-C", loc]
+        ok = runner(g + ["init", "-q"], log)[0] == 0
+        ok = ok and runner(g + ["remote", "add", "origin", uri], log)[0] == 0
+        branch = "master"
+        if ok:
+            r2, o2 = runner(g + ["ls-remote", "--symref", "origin", "HEAD"], log, full=True)
+            for ln in o2:
+                if ln.startswith("ref: refs/heads/"):
+                    branch = ln.split()[1][len("refs/heads/"):]
+            ok = r2 == 0
+        ok = ok and runner(g + ["fetch", "-q", "--depth", str(depth), "origin", branch], log, timeout=900)[0] == 0
+        ok = ok and runner(g + ["checkout", "-q", "-f", "-B", branch, "origin/" + branch], log)[0] == 0
+        if ok:
+            notes.append(f"{name} adopted as a git checkout of {uri}")
+        else:
+            shutil.rmtree(os.path.join(loc, ".git"), ignore_errors=True)
+            log.write(f"horcrux-autoupdate: adopting {name} failed; the sync will report it\n")
+    return notes
+
+
 def do_sync(conf, log, runner):
     """`emaint sync -a`, then each failed repository again on its own (a fresh rsync mirror: a mirror caught mid-update serves a tree
     whose Manifest does not verify, and Portage then keeps the old tree). Returns (ok, step detail, error, warnings).
     A non-zero exit with every repository at code 0 is a post-sync hook (eix-update and friends): a warning, provided the gentoo tree is
     fresh, not a failed sync."""
+    adopted = adopt_git_repos(log, runner)
     rc, lines = runner(prio(["emaint", "sync", "-a"]), log, full=True)
     codes = parse_sync(lines)
     errs = {}
@@ -721,6 +773,7 @@ def do_sync(conf, log, runner):
         limit = float(conf.get("SYNC_MAX_AGE_HOURS", "48") or 48)
         if age is not None and age > limit:
             return False, 1, f"gentoo tree is {age:.0f} h old after the sync (limit {limit:.0f} h): the sync did not bring a new tree", warnings
+    notes += adopted
     detail = "ok" if not notes and not warnings else "ok: " + "; ".join(notes + warnings)
     return True, detail if detail != "ok" else 0, "", warnings
 

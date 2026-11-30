@@ -389,6 +389,41 @@ class Sync(Base):
         self.assertEqual(st["failed_step"], "sync")
         self.assertIn("boom", st["error"])
 
+    REPOS_CONFIG = "[DEFAULT]\nmain-repo = gentoo\n\n[gentoo]\nlocation = %(g)s\nsync-type = rsync\n\n[horcrux]\nlocation = %(h)s\nsync-type = git\nsync-depth = 1\nsync-uri = https://example.org/horcrux-overlay.git\n"
+
+    def repos(self, with_git):
+        h = os.path.join(self.t.name, "horcrux")
+        os.makedirs(h)
+        with open(os.path.join(h, "README.md"), "w") as f:
+            f.write("x")
+        if with_git:
+            os.makedirs(os.path.join(h, ".git"))
+        self.out = {"portageq repos_config": self.REPOS_CONFIG % {"g": self.m.GENTOO_REPO, "h": h},
+                    "ls-remote": "ref: refs/heads/main\tHEAD\nabc\tHEAD\n"}
+        return h
+
+    def test_plain_directory_overlay_is_adopted_before_the_sync(self):
+        h = self.repos(False)
+        st = self.run_it()
+        self.assertEqual(st["result"], "ok", st.get("error"))
+        git = [c for c in self.calls if c[:3] == ["git", "-C", h]]
+        self.assertEqual([c[3] for c in git], ["init", "remote", "ls-remote", "fetch", "checkout"])
+        self.assertIn("origin/main", git[-1])
+        self.assertLess(self.calls.index(git[0]), self.calls.index(["emaint", "sync", "-a"]))
+        self.assertIn("horcrux adopted as a git checkout", st["steps"]["sync"])
+
+    def test_git_checkout_and_non_git_repos_are_left_alone(self):
+        self.repos(True)
+        self.run_it()
+        self.assertFalse(any(c[:1] == ["git"] for c in self.calls))
+
+    def test_failed_adoption_removes_its_git_dir_and_the_sync_still_runs(self):
+        h = self.repos(False)
+        self.rc = {"git -C %s fetch" % h: 1}
+        st = self.run_it()
+        self.assertIn(["emaint", "sync", "-a"], self.calls)
+        self.assertNotIn("adopted", str(st["steps"]["sync"]))
+
 
 class Scheduling(Base):
     def test_due_gate(self):

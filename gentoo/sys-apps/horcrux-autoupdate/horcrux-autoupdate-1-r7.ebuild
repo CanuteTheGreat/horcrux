@@ -29,6 +29,8 @@ IUSE="systemd"
 #   (gentoo-kernel, vanilla-kernel) the kernel-module packages (KMOD_PACKAGES) are never taken from a binhost (built against another kernel build).
 # -r6: maintenance hold (/run/horcrux-autoupdate.hold, /etc/horcrux/autoupdate.hold): the scheduled run waits while it exists, so test labs can keep
 # an update from starting under a running test.
+# -r7: a git repository that exists only as a plain directory (an installer copied the overlay without .git) is adopted in place (git init, fetch,
+#   checkout of the remote's default branch) before the sync; Portage could not clone into it and the sync failed on every run (azkaban 2026-11-30).
 RDEPEND="
 	dev-lang/python
 	sys-apps/portage
