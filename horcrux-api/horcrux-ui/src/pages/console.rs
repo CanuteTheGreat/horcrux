@@ -373,6 +373,18 @@ pub fn VmConsole() -> impl IntoView {
                             "Open in the desktop app"
                         </a>
                     })}
+                    {move || (console_type.get() == ConsoleType::Horcrux
+                        && hxc.get().map(|st| st.available).unwrap_or(false)
+                        && client_platform() == ClientPlatform::Android).then(|| view! {
+                        <a
+                            id="console-android-app"
+                            class="btn btn-secondary"
+                            href=android_link(&vm_id())
+                            title="Opens this console in the Horcrux Console Android app (it asks for your password); without the app, the console opens on its own page"
+                        >
+                            "Open in the Android app"
+                        </a>
+                    })}
                     {move || (console_type.get() == ConsoleType::Vnc && !instance_vm() && connects()).then(|| view! {
                         <button id="console-cad" class="btn btn-secondary" title="Send Ctrl+Alt+Del" on:click=send_cad>
                             "Ctrl+Alt+Del"
@@ -635,10 +647,38 @@ fn desktop_link_for(host: &str, vm_id: &str) -> String {
     format!("horcrux-console://{host}/{}", urlencoding::encode(vm_id))
 }
 
+/// Application id of the Horcrux Console Android app.
+const ANDROID_APP_ID: &str = "solutions.errant.horcrux";
+
+/// The same `horcrux-console://` link as an Android intent link: Chrome
+/// opens the Android app, and without the app installed it opens the
+/// browser console of this VM on its own page instead (never a dead end).
+fn android_link(vm_id: &str) -> String {
+    let loc = web_sys::window().map(|w| w.location());
+    let host = loc
+        .as_ref()
+        .and_then(|l| l.host().ok())
+        .unwrap_or_default();
+    let origin = loc
+        .as_ref()
+        .and_then(|l| l.origin().ok())
+        .unwrap_or_default();
+    android_link_for(&origin, &host, vm_id)
+}
+
+fn android_link_for(origin: &str, host: &str, vm_id: &str) -> String {
+    let vm = urlencoding::encode(vm_id);
+    let fallback = format!("{origin}/api/console/{vm}/hxc");
+    format!(
+        "intent://{host}/{vm}#Intent;scheme=horcrux-console;package={ANDROID_APP_ID};S.browser_fallback_url={};end",
+        urlencoding::encode(&fallback)
+    )
+}
+
 /// Which Horcrux Console client fits the browser's device: the desktop
-/// app (Linux, Windows, macOS) is offered only on desktops; phones and
-/// tablets use the browser client (touch, key bar, zoom, gamepad) until
-/// the native mobile apps ship (phase C7).
+/// app (Linux, Windows, macOS) is offered only on desktops, the Android
+/// app on Android; every device also has the browser client (touch, key
+/// bar, zoom, gamepad) on the "Full page" link.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ClientPlatform {
     Desktop,
@@ -912,6 +952,15 @@ mod tests {
         assert_eq!(
             desktop_link_for("node.example:8006", "web 1"),
             "horcrux-console://node.example:8006/web%201"
+        );
+    }
+
+    #[test]
+    fn android_app_link() {
+        assert_eq!(
+            android_link_for("https://node.example:8006", "node.example:8006", "web 1"),
+            "intent://node.example:8006/web%201#Intent;scheme=horcrux-console;package=solutions.errant.horcrux;\
+             S.browser_fallback_url=https%3A%2F%2Fnode.example%3A8006%2Fapi%2Fconsole%2Fweb%25201%2Fhxc;end"
         );
     }
 }

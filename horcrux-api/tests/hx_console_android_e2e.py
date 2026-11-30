@@ -21,6 +21,13 @@ Every check is proven on the node or in the guest, not only in the app:
   (`client_max_kbps`, `client_max_fps`);
 * keystroke-to-picture latency measured in the app (input sent -> next
   decoded frame), printed as LATENCY.
+
+The same driver runs a real phone (HXA_DEVICE_NODE / HXA_CANDIDATE: the
+node's address as the phone reaches it over the LAN; ANDROID_SERIAL picks
+the phone) and the shrunk RELEASE build (HXA_RELEASE=1: no autotest hooks,
+so it logs in through the app's own screens, trusts the certificate in the
+dialog, picks the VM from the list, and every check reads the node or the
+guest).
 """
 import hashlib
 import json
@@ -33,7 +40,11 @@ import time
 import urllib.error
 import urllib.request
 
-NODE = "https://127.0.0.1:8006"
+NODE = os.environ.get("HXA_NODE", "https://127.0.0.1:8006")
+# the node as the device reaches it (emulator: the host is 10.0.2.2)
+DEVICE_NODE = os.environ.get("HXA_DEVICE_NODE", "https://10.0.2.2:8006")
+CANDIDATE = os.environ.get("HXA_CANDIDATE", "10.0.2.2")
+RELEASE = os.environ.get("HXA_RELEASE") == "1"
 ADB = os.environ.get("HXA_ADB", "adb")
 ALPINE_ISO = os.environ["HXC_ALPINE_ISO"]
 OUT = os.environ.get("HXA_OUT", "/tmp/hxa-e2e")
@@ -86,12 +97,18 @@ def login(user, pw):
 ADMIN = login("admin", "admin")
 
 # The emulator reaches the host as 10.0.2.2 (TCP and UDP through its
-# user-mode network): the node offers that address as its ICE candidate.
+# user-mode network), a real phone the node's LAN address: the node offers
+# that address as its ICE candidate.
 _, S = call("GET", "/console/settings", token=ADMIN)
-S["candidate_addresses"] = ["10.0.2.2"]
+S["candidate_addresses"] = [CANDIDATE]
 call("PUT", "/console/settings", S, token=ADMIN)
 MOBILE = S.get("mobile")
-check(True, f"node settings: candidate 10.0.2.2, touch settings {'present' if MOBILE else 'absent (node without hello.mobile)'}")
+check(True, f"node settings: candidate {CANDIDATE}, touch settings {'present' if MOBILE else 'absent (node without hello.mobile)'}")
+MODEL = adb("shell", "getprop", "ro.product.model").strip()
+print(f"DEBUG device {MODEL}, Android {adb('shell', 'getprop', 'ro.build.version.release').strip()}, "
+      f"{'release' if RELEASE else 'debug (autotest hooks)'} build, node {DEVICE_NODE}", flush=True)
+adb("shell", "input", "keyevent", "KEYCODE_WAKEUP", check_rc=False)
+adb("shell", "wm", "dismiss-keyguard", check_rc=False)
 
 VM = "hxc-android"
 call("POST", f"/vms/{VM}/stop", token=ADMIN, ok=None)
@@ -203,7 +220,7 @@ def start_app(**extra):
     adb("shell", "am", "force-stop", PKG)
     adb("logcat", "-c", check_rc=False)
     args = ["shell", "am", "start", "-W", "-n", f"{PKG}/.ConsoleActivity",
-            "--es", "node", "https://10.0.2.2:8006", "--es", "user", "admin", "--es", "password", "admin",
+            "--es", "node", DEVICE_NODE, "--es", "user", "admin", "--es", "password", "admin",
             "--es", "vm", VM, "--es", "profile", "desktop", "--ez", "autotrust", "true", "--ez", "audio", "false"]
     for k, v in extra.items():
         args += ["--es", k, v]
@@ -250,6 +267,138 @@ RESULTS["dark_mode"] = {"light_luma": round(light), "dark_luma": round(dark)}
 while time.time() < boot_until:
     time.sleep(1)
 
+
+def ui_dump():
+    """The device's current screen (uiautomator): nodes with their centres."""
+    adb("shell", "uiautomator", "dump", "/sdcard/hxa-ui.xml", check_rc=False, timeout=60)
+    xml = adb("exec-out", "cat", "/sdcard/hxa-ui.xml", check_rc=False)
+    nodes = []
+    for m in re.finditer(r"<node [^>]*>", xml):
+        a = dict(re.findall(r'([\w-]+)="([^"]*)"', m.group(0)))
+        b = [int(x) for x in re.findall(r"-?\d+", a.get("bounds", ""))]
+        if len(b) == 4:
+            a["cx"], a["cy"] = (b[0] + b[2]) // 2, (b[1] + b[3]) // 2
+            nodes.append(a)
+    return nodes
+
+
+def ui_find(pred, timeout=40):
+    end = time.time() + timeout
+    while time.time() < end:
+        for n in ui_dump():
+            if pred(n):
+                return n
+        time.sleep(1)
+    return None
+
+
+def ui_tap(n):
+    adb("shell", "input", "tap", str(n["cx"]), str(n["cy"]))
+
+
+def by_id(rid):
+    return lambda n: n.get("resource-id", "").endswith(":id/" + rid)
+
+
+def node_fingerprint():
+    host, port = NODE.split("://", 1)[1].split(":")
+    pem = ssl.get_server_certificate((host, int(port)))
+    return hashlib.sha256(ssl.PEM_cert_to_DER_cert(pem)).hexdigest()
+
+
+def pointer_checks(label, cx, cy):
+    adb("shell", "input", "text", "od%s-tx1%s-w3%s-v%s/dev/input/mice")
+    adb("shell", "input", "keyevent", "66")
+    time.sleep(2)
+    wait_static()
+    p0 = session_stats().get("pointer_in", 0)
+    ok = changes_guest(lambda: adb("shell", "input", "tap", str(cx), str(cy)))
+    time.sleep(1.5)
+    p1 = session_stats().get("pointer_in", 0)
+    check(ok and p1 > p0, f"{label}a tap clicks in the guest (od printed it: {ok}; node pointer_in +{p1 - p0})")
+
+
+def hw_gamepad_check(label):
+    g0 = session_stats().get("gamepad_rx", 0)
+    for _ in range(3):
+        adb("shell", "input", "gamepad", "keyevent", "BUTTON_A")
+        time.sleep(0.3)
+    time.sleep(1.5)
+    g1 = session_stats().get("gamepad_rx", 0)
+    check(g1 - g0 >= 2, f"{label}gamepad button events (gamepad input source) reach the node as pad state (gamepad_rx +{g1 - g0})")
+
+
+# ------------------------------------- release build: the app's own screens
+if RELEASE:
+    adb("shell", "am", "force-stop", PKG)
+    adb("shell", "pm", "clear", PKG, check_rc=False)
+    adb("logcat", "-c", check_rc=False)
+    adb("shell", "am", "start", "-W", "-n", f"{PKG}/.MainActivity")
+    for rid, text in (("node", DEVICE_NODE), ("user", "admin"), ("password", "admin")):
+        n = ui_find(by_id(rid))
+        check(n is not None, f"release: the connection screen has the {rid} field")
+        if n is None:
+            raise SystemExit(f"FAIL release: no {rid} field")
+        ui_tap(n)
+        time.sleep(0.5)
+        adb("shell", "input", "text", text)
+    time.sleep(1)
+    ui_tap(ui_find(by_id("connect")))
+    dlg = ui_find(lambda n: n.get("resource-id") == "android:id/message")
+    fp = node_fingerprint()
+    shown = (dlg or {}).get("text", "").replace(":", "").lower()
+    check(dlg is not None and fp in shown,
+          f"release: the app shows the node's certificate fingerprint for the user to trust ({fp[:16]}...)")
+    shot("release-trust")
+    ui_tap(ui_find(lambda n: n.get("resource-id") == "android:id/button1"))
+    vm_btn = ui_find(lambda n: n.get("content-desc") == f"vm-{VM}", timeout=60)
+    check(vm_btn is not None, "release: after trusting, the app logs in and lists the console VM")
+    shot("release-vms")
+    if vm_btn is None:
+        raise SystemExit("FAIL release: VM not listed")
+    ui_tap(vm_btn)
+    end = time.time() + 90
+    ns = {}
+    while time.time() < end:
+        ns = session_stats()
+        if ns.get("connected") and ns.get("frames_sent", 0) >= 10:
+            break
+        time.sleep(2)
+    check(ns.get("connected") and ns.get("path") == "direct" and ns.get("frames_sent", 0) >= 10,
+          f"release: the console streams to the app (node: path {ns.get('path')}, frames sent {ns.get('frames_sent')})")
+    time.sleep(3)
+    shot("release-console")
+    wait_static()
+    k0 = session_stats().get("keys_in", 0)
+    ok = changes_guest(lambda: adb("shell", "input", "text", "root"))
+    adb("shell", "input", "keyevent", "66")
+    time.sleep(3)
+    wait_static()
+    ok2 = changes_guest(lambda: adb("shell", "input", "text", "echo%shxa-release"))
+    adb("shell", "input", "keyevent", "66")
+    time.sleep(2)
+    k1 = session_stats().get("keys_in", 0)
+    check(ok and ok2 and k1 - k0 >= 20,
+          f"release: keys typed on the device reach the guest's shell (picture changed: {ok}/{ok2}; node keys_in +{k1 - k0})")
+    shot("release-typed")
+    size = adb("shell", "wm", "size").split()[-1].split("x")
+    if MOBILE:
+        pointer_checks("release: ", int(size[0]) // 2, int(size[1]) // 2)
+    hw_gamepad_check("release: ")
+    time.sleep(2)
+    shot("release-final")
+    alive = adb("shell", "pidof", PKG, check_rc=False).strip()
+    crash = adb("logcat", "-d", "-b", "crash", check_rc=False)
+    check(bool(alive) and PKG not in crash, f"release: the app ran the whole session without a crash (pid {alive or 'gone'})")
+    RESULTS["release"] = {"node_path": ns.get("path"), "frames_sent": ns.get("frames_sent"), "device": MODEL}
+    adb("shell", "am", "force-stop", PKG, check_rc=False)
+    print("RESULTS " + json.dumps(RESULTS), flush=True)
+    with open(os.path.join(OUT, "results.json"), "w") as f:
+        json.dump(RESULTS, f, indent=1)
+    if FAILS:
+        raise SystemExit(f"FAIL {len(FAILS)} check(s): {FAILS}")
+    raise SystemExit(0)
+
 # --------------------------------------------------------------- connect
 start_app(vpad="on", touchMode="touch", dataSaver="off")
 st = wait_app(lambda s: int(s.get("decoded", 0)) >= 10)
@@ -273,6 +422,10 @@ ok2 = changes_guest(lambda: adb("shell", "input", "text", "echo%shxa"))
 adb("shell", "input", "keyevent", "66")
 time.sleep(2)
 k1 = session_stats().get("keys_in", 0)
+# the app measures input-to-picture by comparing pictures: stop the guest
+# console's blinking cursor so only typed characters change it
+adb("shell", "input", "text", "'echo%s0%s>%s/sys/class/graphics/fbcon/cursor_blink'")
+adb("shell", "input", "keyevent", "66")
 check(ok and ok2 and k1 - k0 >= 20,
       f"keys typed on the device reach the guest's shell (picture changed: {ok}/{ok2}; node keys_in +{k1 - k0})")
 shot("typed")
@@ -316,6 +469,7 @@ if st.get("vpadA"):
     shot("gamepad")
 else:
     check(not MOBILE, "the on-screen gamepad is shown when switched on")
+hw_gamepad_check("")
 
 # --------------------------------------------------------------- data saver
 if MOBILE:
@@ -332,12 +486,12 @@ for c in "abcdefghij":
     adb("shell", "input", "text", c)
     time.sleep(0.7)
 st = app_stats()
-lat = re.findall(r"latency input->frame ([0-9.]+) ms", adb("logcat", "-d", "-s", "HorcruxConsole:I", check_rc=False))
+lat = re.findall(r"latency input->picture ([0-9.]+) ms", adb("logcat", "-d", "-s", "HorcruxConsole:I", check_rc=False))
 lat = [float(x) for x in lat]
 if lat:
     lat.sort()
     RESULTS["latency_ms"] = {"n": len(lat), "median": lat[len(lat) // 2], "p90": lat[int(len(lat) * 0.9) - 1 if len(lat) > 1 else 0], "max": lat[-1]}
-    print("LATENCY " + json.dumps({"android_emulator_input_to_frame": RESULTS["latency_ms"]}), flush=True)
+    print("LATENCY " + json.dumps({f"android_{MODEL.replace(' ', '_')}_input_to_frame": RESULTS["latency_ms"]}), flush=True)
 check(len(lat) >= 5, f"input-to-picture latency measured in the app ({len(lat)} samples)")
 shot("final")
 

@@ -29,6 +29,12 @@ android {
         // the CI e2e starts the console screen with adb; normal builds keep it private
         manifestPlaceholders = [autotestHooks: autotestHooks.toString()]
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
+        // Only the ABIs build-native.sh builds the Rust core for: JNA also
+        // ships armeabi/mips/x86 libraries, and an APK carrying those would
+        // install on such a device without the core and fail at the first call.
+        ndk {
+            abiFilters 'arm64-v8a', 'armeabi-v7a', 'x86_64'
+        }
     }
 
     signingConfigs {
@@ -44,7 +50,13 @@ android {
 
     buildTypes {
         release {
-            minifyEnabled false
+            // R8 shrinks the release build; what JNA and the uniffi bindings
+            // reach by reflection is kept in proguard-rules.pro. The release
+            // APK is what the device tests run (a debug-only check misses
+            // shrinker breakage).
+            minifyEnabled true
+            shrinkResources true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
             if (hasReleaseSigning) {
                 signingConfig signingConfigs.release
             }

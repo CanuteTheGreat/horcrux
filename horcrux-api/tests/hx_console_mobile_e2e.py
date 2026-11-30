@@ -716,6 +716,9 @@ with sync_playwright() as pw:
             check(ui.get_attribute("#console-fullpage", "href") == f"/api/console/{VM}/hxc"
                   and ui.locator("#console-desktop-app").count() == 0,
                   f"{tag}: the UI's console page offers the full-page client and no desktop-app link")
+            ahref = ui.get_attribute("#console-android-app", "href") or ""
+            check(ahref.startswith(f"intent://") and f"/{VM}#Intent;scheme=horcrux-console;package=solutions.errant.horcrux;" in ahref,
+                  f"{tag}: the UI's console page offers the Android app ({ahref[:90]})")
             shot(ui, f"{tag}-ui-console")
         ctx.close()
         if browser:
@@ -758,6 +761,13 @@ with sync_playwright() as pw:
             href = ui.get_attribute("#console-fullpage", "href")
             check(href == f"/api/console/{VM}/hxc" and ui.locator("#console-desktop-app").count() == 0,
                   f"UI on {device}: the console page offers the full-page client and no desktop-app link")
+            ahref = ui.get_attribute("#console-android-app", "href") if ui.locator("#console-android-app").count() else None
+            if engine == "chromium":
+                check(bool(ahref) and ahref.startswith("intent://") and "scheme=horcrux-console;package=solutions.errant.horcrux;" in ahref
+                      and "S.browser_fallback_url=" in ahref,
+                      f"UI on {device}: the console page offers the Android app with the browser console as fallback")
+            else:
+                check(ahref is None, f"UI on {device}: no Android app link on iOS")
             ui.screenshot(path=f"{OUT}/ui-{device.lower().replace(' ', '-')}-console.png")
             ui.locator("#console-fullpage").tap()
             ui.wait_for_function("window.hxc && window.hxc.state === 'connected'", timeout=60000)

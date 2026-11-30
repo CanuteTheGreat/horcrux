@@ -52,8 +52,9 @@ class VirtualPadView(
         val u = min(w, h) / 100f
         val b = 11 * u
         fun at(c: Ctl, x: Float, y: Float, s: Float) = c.r.set(x, y, x + s, y + s)
-        at(ctls[0], 0.02f * w, 0.03f * h, b); at(ctls[1], 0.02f * w, 0.15f * h, b)
-        at(ctls[2], 0.98f * w - b, 0.03f * h, b); at(ctls[3], 0.98f * w - b, 0.15f * h, b)
+        // shoulder buttons start below the console bar (which is drawn over this view)
+        at(ctls[0], 0.02f * w, 0.09f * h, b); at(ctls[1], 0.02f * w, 0.20f * h, b)
+        at(ctls[2], 0.98f * w - b, 0.09f * h, b); at(ctls[3], 0.98f * w - b, 0.20f * h, b)
         val dx = 0.04f * w; val dy = 0.30f * h
         at(ctls[4], dx + b, dy, b); at(ctls[5], dx + b, dy + 2 * b, b)
         at(ctls[6], dx, dy + b, b); at(ctls[7], dx + 2 * b, dy + b, b)

@@ -5,6 +5,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.res.Configuration
+import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.net.ConnectivityManager
@@ -12,12 +13,14 @@ import android.net.Network
 import android.net.NetworkCapabilities
 import android.os.Bundle
 import android.os.Handler
+import android.os.HandlerThread
 import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
 import android.view.Gravity
 import android.view.InputDevice
 import android.view.KeyEvent
+import android.view.PixelCopy
 import android.view.MotionEvent
 import android.view.SurfaceHolder
 import android.view.SurfaceView
@@ -133,7 +136,11 @@ class ConsoleActivity : AppCompatActivity(), SurfaceHolder.Callback {
         setTextColor(getColor(R.color.on_bar))
         background = GradientDrawable().apply { setColor(Color.argb(60, 255, 255, 255)); cornerRadius = dp(6).toFloat() }
         layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(36)).apply { marginEnd = dp(6) }
-        isFocusable = !tv
+        // Only a TV remote moves focus through the bar (MENU shows it). On a
+        // phone or tablet the bar is touched; a focusable button would take
+        // focus at the first hardware key (leaving touch mode) and keep every
+        // following key of a Bluetooth/USB keyboard from the guest.
+        isFocusable = tv
         setOnClickListener { onClick() }
     }
 
@@ -328,6 +335,7 @@ class ConsoleActivity : AppCompatActivity(), SurfaceHolder.Callback {
         finishSession("")
         netCb?.let { (getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager).unregisterNetworkCallback(it) }
         io.shutdown()
+        probeThread?.quitSafely()
         super.onDestroy()
     }
 
@@ -461,15 +469,62 @@ class ConsoleActivity : AppCompatActivity(), SurfaceHolder.Callback {
     private fun relative() = hello?.optString("profile") == "gaming" && hello?.optBoolean("relative") == true
 
     // ------------------------------------------------------------- keyboard
-    private fun markInput() { keyAt = System.nanoTime() }
+    // Input-to-picture latency, measured like the web client: after an
+    // input, every decoded frame is compared (a small PixelCopy of the
+    // SurfaceView) with the picture shown when the input left; the first
+    // different picture ends the measurement. Debug and test builds only.
+    private val measure = BuildConfig.AUTOTEST_HOOKS || BuildConfig.DEBUG
+    private var probeThread: HandlerThread? = null
+    private val probeHandler by lazy { Handler(HandlerThread("hx-probe").also { it.start(); probeThread = it }.looper) }
+    @Volatile private var probeBase: IntArray? = null
+    @Volatile private var probeBusy = false
 
-    private fun onFrame(decodeUs: Long) {
+    private fun probe(done: (IntArray?) -> Unit) {
+        if (!surfaceView.holder.surface.isValid) { done(null); return }
+        val bmp = Bitmap.createBitmap(PROBE_W, PROBE_H, Bitmap.Config.ARGB_8888)
+        try {
+            PixelCopy.request(surfaceView, bmp, { r ->
+                if (r == PixelCopy.SUCCESS) {
+                    val px = IntArray(PROBE_W * PROBE_H)
+                    bmp.getPixels(px, 0, PROBE_W, 0, 0, PROBE_W, PROBE_H)
+                    done(px)
+                } else done(null)
+                bmp.recycle()
+            }, probeHandler)
+        } catch (e: IllegalArgumentException) {
+            bmp.recycle(); done(null)
+        }
+    }
+
+    private fun markInput() {
+        if (!measure) return
+        if (keyAt != 0L) return // one measurement at a time: the first input of a burst
+        val k = System.nanoTime()
+        keyAt = k
+        probeBase = null
+        ui.post { probe { px -> if (keyAt == k) probeBase = px } }
+    }
+
+    private fun onFrame(@Suppress("UNUSED_PARAMETER") decodeUs: Long) {
         val k = keyAt
-        if (k != 0L) {
-            keyAt = 0L
-            val ms = (System.nanoTime() - k) / 1e6
-            synchronized(latencies) { latencies.add(ms); if (latencies.size > 500) latencies.removeAt(0) }
-            if (BuildConfig.AUTOTEST_HOOKS) Log.i(TAG, "latency input->frame %.1f ms (decode %.1f ms)".format(ms, decodeUs / 1000.0))
+        if (k == 0L || probeBusy) return
+        val elapsed = (System.nanoTime() - k) / 1e6
+        if (elapsed > PROBE_GIVE_UP_MS) { keyAt = 0L; return }
+        val base = probeBase ?: return
+        probeBusy = true
+        ui.post {
+            probe { px ->
+                probeBusy = false
+                if (px == null || keyAt != k) return@probe
+                var diff = 0
+                for (i in px.indices) if (px[i] != base[i]) diff++
+                if (diff > 0) {
+                    keyAt = 0L
+                    val ms = (System.nanoTime() - k) / 1e6
+                    synchronized(latencies) { latencies.add(ms); if (latencies.size > 500) latencies.removeAt(0) }
+                    if (BuildConfig.AUTOTEST_HOOKS) Log.i(TAG, "latency input->picture %.1f ms (%d probe pixels changed)".format(ms, diff))
+                }
+            }
         }
     }
 
@@ -532,7 +587,11 @@ class ConsoleActivity : AppCompatActivity(), SurfaceHolder.Callback {
     override fun dispatchKeyEvent(e: KeyEvent): Boolean {
         if (pads.onKey(e)) return true
         if (tv && e.keyCode == KeyEvent.KEYCODE_MENU) {
-            if (e.action == KeyEvent.ACTION_UP) toolbar.visibility = if (toolbar.visibility == View.VISIBLE) View.GONE else View.VISIBLE
+            if (e.action == KeyEvent.ACTION_UP) {
+                val show = toolbar.visibility != View.VISIBLE
+                toolbar.visibility = if (show) View.VISIBLE else View.GONE
+                if (show) toolbar.getChildAt(0)?.requestFocus() else toolbar.findFocus()?.clearFocus()
+            }
             return true
         }
         if (toolbar.hasFocus() || keybarScroll.hasFocus()) return super.dispatchKeyEvent(e)
@@ -656,7 +715,7 @@ class ConsoleActivity : AppCompatActivity(), SurfaceHolder.Callback {
             val med = if (l.isEmpty()) 0.0 else l[l.size / 2]
             Log.i(TAG, "stats frames=${d?.received?.get() ?: 0} decoded=${d?.decoded?.get() ?: 0} dropped=${d?.dropped?.get() ?: 0} " +
                 "size=${guestW}x$guestH codec=${d?.codecName ?: ""} typed=$typed gestures=$gestures vpad=${vpad.sent} " +
-                "latency_n=${l.size} latency_median_ms=${"%.1f".format(med)} saver=$limitsSent vpadA=${vpad.centerOf(0)?.let { "${it.first},${it.second}" } ?: ""} " +
+                "latency_n=${l.size} latency_median_ms=${"%.1f".format(med)} saver=$limitsSent vpadA=${vpad.centerOf(0)?.let { c -> val at = IntArray(2); vpad.getLocationOnScreen(at); "${c.first + at[0]},${c.second + at[1]}" } ?: ""} " +
                 "view=${screenBox.width}x${screenBox.height} trackpad=${touch?.trackpad()}")
             ui.postDelayed(this, 2000)
         }
@@ -673,6 +732,10 @@ class ConsoleActivity : AppCompatActivity(), SurfaceHolder.Callback {
     }
 
     companion object {
+        private const val PROBE_W = 160
+        private const val PROBE_H = 100
+        private const val PROBE_GIVE_UP_MS = 2000.0
+
         private const val TAG = "HorcruxConsole"
     }
 }
