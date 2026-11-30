@@ -425,7 +425,7 @@ class Sync(Base):
         self.assertIn(["emaint", "sync", "-a"], self.calls)
         self.assertNotIn("adopted", str(st["steps"]["sync"]))
 
-    GENTOO_CFG = "[gentoo]\nlocation = %s\nsync-type = rsync\nsync-uri = rsync://10.66.69.33/gentoo-portage\nsync-rsync-verify-metamanifest = yes\n"
+    GENTOO_CFG = "[gentoo]\nlocation = %s\nsync-type = rsync\nsync-uri = rsync://192.0.2.33/gentoo-portage\nsync-rsync-verify-metamanifest = yes\n"
 
     def test_stale_local_mirror_falls_back_to_upstream_once(self):
         self.stamp(time.time() - 5 * 86400)
@@ -444,7 +444,7 @@ class Sync(Base):
         self.assertEqual(len(envs), 1)
         self.assertIn("sync-uri = rsync://rsync.gentoo.org/gentoo-portage", envs[0]["PORTAGE_REPOSITORIES"])
         self.assertIn("sync-rsync-verify-metamanifest = yes", envs[0]["PORTAGE_REPOSITORIES"])
-        self.assertNotIn("10.66.69.33", envs[0]["PORTAGE_REPOSITORIES"])
+        self.assertNotIn("192.0.2.33", envs[0]["PORTAGE_REPOSITORIES"])
         self.assertIn("synced from rsync://rsync.gentoo.org", st["steps"]["sync"])
 
     def test_fresh_tree_or_upstream_uri_or_disabled_means_no_fallback(self):
@@ -456,7 +456,7 @@ class Sync(Base):
         self.run_it(SYNC_FALLBACK_AGE_HOURS="no")
         self.assertFalse(any(c[:3] == ["emaint", "sync", "-r"] for c in self.calls))
         self.calls.clear()
-        self.out = {"portageq repos_config": (self.GENTOO_CFG % self.m.GENTOO_REPO).replace("10.66.69.33/gentoo-portage", "rsync.gentoo.org/gentoo-portage"), "emaint sync": "Action: sync for repo: gentoo, returned code = 0\n"}
+        self.out = {"portageq repos_config": (self.GENTOO_CFG % self.m.GENTOO_REPO).replace("192.0.2.33/gentoo-portage", "rsync.gentoo.org/gentoo-portage"), "emaint sync": "Action: sync for repo: gentoo, returned code = 0\n"}
         self.run_it()
         self.assertFalse(any(c[:3] == ["emaint", "sync", "-r"] for c in self.calls))  # already upstream
 

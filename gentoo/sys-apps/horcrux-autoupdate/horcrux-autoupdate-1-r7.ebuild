@@ -30,7 +30,7 @@ IUSE="systemd"
 # -r6: maintenance hold (/run/horcrux-autoupdate.hold, /etc/horcrux/autoupdate.hold): the scheduled run waits while it exists, so test labs can keep
 # an update from starting under a running test.
 # -r7: a git repository that exists only as a plain directory (an installer copied the overlay without .git) is adopted in place (git init, fetch,
-#   checkout of the remote's default branch) before the sync; Portage could not clone into it and the sync failed on every run (azkaban 2026-11-30).
+#   checkout of the remote's default branch) before the sync; Portage could not clone into it and the sync failed on every run.
 #   SYNC_FALLBACK_AGE_HOURS / SYNC_FALLBACK_URI: when the gentoo tree is still older than that after the sync and its sync-uri is a LAN mirror, it is synced once
 #   from upstream (a stalled mirror used to leave every guest on an old tree).
 #   RUN_HOURS (start only in those local hours: a pair of hosts at different hours), PRE_UPDATE_CMD (a scheduled run waits until it succeeds: the peer answers),
