@@ -155,7 +155,7 @@ RDEPEND="
 # applied to horcrux-0.1.0.ebuild - this live ebuild had been missed.
 DEPEND="
 	${RDEPEND}
-	|| ( >=dev-lang/rust-1.82:= >=dev-lang/rust-bin-1.82:= )
+	|| ( >=dev-lang/rust-1.82 >=dev-lang/rust-bin-1.82 )
 "
 
 BDEPEND=""
