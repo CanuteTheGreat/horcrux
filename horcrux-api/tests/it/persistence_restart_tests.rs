@@ -17,9 +17,9 @@
 //! Needs `qemu-img` (VM creation allocates a real qcow2 disk, which the
 //! template then copies), the same as the rest of the API test suite.
 
+use crate::support::{addr_in_use, free_port, PORT_RETRIES};
 use reqwest::{Client, StatusCode};
 use serde_json::{json, Value};
-use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
@@ -28,6 +28,8 @@ struct Server {
     child: Child,
     port: u16,
     log: PathBuf,
+    dir: PathBuf,
+    run: u32,
 }
 
 impl Server {
@@ -58,7 +60,13 @@ impl Server {
             .stderr(Stdio::from(log_file))
             .spawn()
             .expect("failed to spawn horcrux-api");
-        Server { child, port, log }
+        Server {
+            child,
+            port,
+            log,
+            dir: dir.to_path_buf(),
+            run,
+        }
     }
 
     fn base(&self) -> String {
@@ -71,8 +79,21 @@ impl Server {
     }
 
     async fn wait_healthy(&mut self, client: &Client) {
+        let mut port_retries = 0;
         for _ in 0..120 {
             if let Some(status) = self.child.try_wait().unwrap() {
+                if addr_in_use(&self.log_text()) && port_retries < PORT_RETRIES {
+                    // Lost the race for the port: take another one and respawn.
+                    port_retries += 1;
+                    let old = self.port;
+                    let new = free_port();
+                    eprintln!(
+                        "horcrux-api: port {old} was taken before it could bind ({status}); \
+                         retrying on {new} ({port_retries}/{PORT_RETRIES})"
+                    );
+                    *self = Server::start(&self.dir.clone(), new, self.run);
+                    continue;
+                }
                 panic!("horcrux-api exited early ({status}):\n{}", self.log_text());
             }
             if let Ok(r) = client.get(format!("{}/health", self.base())).send().await {
@@ -104,14 +125,6 @@ impl Drop for Server {
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
-}
-
-fn free_port() -> u16 {
-    TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
 }
 
 async fn login(client: &Client, base: &str) -> String {
@@ -207,6 +220,8 @@ async fn configuration_survives_process_restart() {
     // ---- run 1: create one of everything -------------------------------
     let mut server = Server::start(dir, port, 1);
     server.wait_healthy(&client).await;
+    // wait_healthy may have moved the server to another port (lost race).
+    let port = server.port;
     let base = server.base();
     let token = login(&client, &base).await;
 

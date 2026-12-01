@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <item name="node" type="id" />
+    <item name="user" type="id" />
+    <item name="password" type="id" />
+    <item name="connect" type="id" />
+    <item name="status" type="id" />
+    <item name="vms" type="id" />
+    <item name="screen" type="id" />
+    <item name="toolbar" type="id" />
+    <item name="keybar" type="id" />
+    <item name="vpad" type="id" />
+    <item name="kbd" type="id" />
+</resources>

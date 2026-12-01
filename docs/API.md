@@ -565,12 +565,28 @@ timeout, 128+N after signal N).
 
 ### Host bridges
 
+- `GET /api/network/interfaces[?all=1]`: the host's NICs, Wi-Fi, bonds, VLANs,
+  bridges and tunnels (kind, state, carrier, MAC, MTU, speed, master, VLAN
+  parent/tag, addresses) and whether each can be a bridge port (with the
+  reason when not). Guest tap/veth ports only with `all=1`.
+- `GET|POST /api/network/bonds`, `DELETE /api/network/bonds/:name`: Horcrux-managed
+  Linux bonds `{"name": "bond0", "mode": "active-backup", "slaves": ["eno1","eno2"],
+  "miimon": 100, "xmit_hash_policy": "layer3+4", "address": "10.30.0.1/24"}`
+  (modes balance-rr, active-backup, balance-xor, broadcast, 802.3ad, balance-tlb,
+  balance-alb; members must carry no address and be in no bridge/bond), re-created
+  at startup before VLANs and bridges. Delete is refused while a bridge or VLAN uses it.
+- `GET|POST /api/network/vlans`, `DELETE /api/network/vlans/:name`: Horcrux-managed
+  802.1Q VLAN interfaces `{"parent": "eno1", "id": 20, "name": "eno1.20",
+  "address": "10.20.0.1/24"}` (name defaults to `<parent>.<id>`, address optional),
+  re-created at startup before the bridges that may use them as a port. Delete is
+  refused while the VLAN is a bridge port and for interfaces Horcrux did not create.
 - `GET /api/network/bridges`: every Linux bridge (ports, addresses, VLAN
   filtering, `managed`).
 - `POST /api/network/bridges` `{"name": "vmbr0", "vlan_aware": true,
   "address": "10.10.0.1/24", "ports": ["eth1"]}`: create a bridge; Horcrux
   re-creates it when it starts. A port that carries an IP address is refused.
-- `PUT /api/network/bridges/:name` `{"trunk_vlans": ["20","30","100-110"]}` (also
+- `PUT /api/network/bridges/:name` `{"address": "10.10.0.1/24"}` ("" removes it; the new address is
+  added before the old one goes), `{"trunk_vlans": ["20","30","100-110"]}` (also
   `ports`, `port_vlans`, `comment`; omitted fields keep their value): change the
   ports / trunk VLANs of a managed bridge on the live kernel bridge.
 - `DELETE /api/network/bridges/:name`: managed bridges only, refused while a VM

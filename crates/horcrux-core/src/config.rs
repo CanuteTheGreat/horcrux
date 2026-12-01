@@ -112,7 +112,8 @@ impl Default for AccessLogConfig {
 }
 
 /// Backup settings (`[backup]` in config.toml). Env overrides:
-/// `HORCRUX_BACKUP_SCHEDULER_TICK_SECS`, `HORCRUX_LXC_PATH`.
+/// `HORCRUX_BACKUP_SCHEDULER_TICK_SECS`, `HORCRUX_BACKUP_LIVE_COPY_LIMIT_MIB_S`,
+/// `HORCRUX_LXC_PATH`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct BackupConfig {
@@ -120,6 +121,10 @@ pub struct BackupConfig {
     pub scheduler_tick_secs: u64,
     /// Where LXC keeps container directories (read when backing them up).
     pub lxc_path: PathBuf,
+    /// Read-rate cap, in MiB/s, for the live (no pause) disk copy of a
+    /// running VM backup or clone; 0 = unlimited. Keeps a busy host
+    /// responsive while a large disk is copied.
+    pub live_copy_limit_mib_s: u64,
 }
 
 impl Default for BackupConfig {
@@ -127,6 +132,7 @@ impl Default for BackupConfig {
         Self {
             scheduler_tick_secs: 15,
             lxc_path: PathBuf::from("/var/lib/lxc"),
+            live_copy_limit_mib_s: 0,
         }
     }
 }
@@ -280,6 +286,22 @@ pub struct ServerConfig {
     /// HTTP-01 challenges (80 for Let's Encrypt). Env: `HORCRUX_HTTP_REDIRECT_PORT`.
     #[serde(default)]
     pub http_redirect_port: Option<u16>,
+    /// API requests per minute per authenticated user (token bucket, so a
+    /// page load may burst up to this many). Env: `RATE_LIMIT_MAX_REQUESTS`.
+    #[serde(default = "default_user_rate_limit")]
+    pub api_rate_limit_per_user: u32,
+    /// API requests per minute per client IP for requests without any
+    /// credential. Env: `RATE_LIMIT_MAX_REQUESTS`.
+    #[serde(default = "default_anonymous_rate_limit")]
+    pub api_rate_limit_anonymous: u32,
+}
+
+fn default_user_rate_limit() -> u32 {
+    1200
+}
+
+fn default_anonymous_rate_limit() -> u32 {
+    100
 }
 
 /// Storage paths configuration
@@ -380,6 +402,8 @@ impl Default for ServerConfig {
             port: 8006,
             tls_enabled: true,
             http_redirect_port: None,
+            api_rate_limit_per_user: default_user_rate_limit(),
+            api_rate_limit_anonymous: default_anonymous_rate_limit(),
         }
     }
 }
@@ -625,6 +649,12 @@ impl HorcruxConfig {
             .filter(|s| *s > 0)
         {
             self.backup.scheduler_tick_secs = secs;
+        }
+        if let Some(n) = std::env::var("HORCRUX_BACKUP_LIVE_COPY_LIMIT_MIB_S")
+            .ok()
+            .and_then(|s| s.parse::<u64>().ok())
+        {
+            self.backup.live_copy_limit_mib_s = n;
         }
         if let Ok(path) = std::env::var("HORCRUX_LXC_PATH") {
             self.backup.lxc_path = PathBuf::from(path);

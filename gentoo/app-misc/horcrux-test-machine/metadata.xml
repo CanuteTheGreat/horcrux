@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE pkgmetadata SYSTEM "https://www.gentoo.org/dtd/metadata.dtd">
+<pkgmetadata>
+	<maintainer type="person"><email>canutethegreat@gmail.com</email></maintainer>
+	<use>
+		<flag name="plain">This machine boots without disk encryption (ZFS root or XFS/LVM): no unlock module; enable only once the disks really are unencrypted</flag>
+		<flag name="smallram">Install the low-memory tuning (smallram.env and package.env)</flag>
+		<flag name="xfce">Install the per-login XFCE (xfconf) power settings</flag>
+	</use>
+</pkgmetadata>

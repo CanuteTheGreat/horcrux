@@ -92,6 +92,21 @@ pub fn ContainerList() -> impl IntoView {
         });
     };
 
+    // Delete: wait until the list no longer has the row (see settle).
+    let settle_gone = move |container_id: String| {
+        spawn_local(async move {
+            for _ in 0..60 {
+                if let Ok(list) = api::get_containers().await {
+                    if !list.iter().any(|c| c.id == container_id) {
+                        break;
+                    }
+                }
+                gloo_timers::future::TimeoutFuture::new(1_000).await;
+            }
+            reload();
+        });
+    };
+
     let start_container = move |container_id: String| {
         spawn_local(async move {
             match api::start_container(&container_id).await {
@@ -169,7 +184,21 @@ pub fn ContainerList() -> impl IntoView {
         {
             spawn_local(async move {
                 match api::delete_container(&container_id).await {
-                    Ok(()) => set_action_error.set(None),
+                    // Same race as Start/Stop: the veth going away aborts the
+                    // request (transport error) and a list served while docker
+                    // was removing it can still carry the row. Poll until the
+                    // row is gone instead of reloading once and leaving a
+                    // deleted container on screen.
+                    Ok(()) => {
+                        set_action_error.set(None);
+                        settle_gone(container_id);
+                        return;
+                    }
+                    Err(e) if api::is_transport_error(&e.message) => {
+                        set_action_error.set(None);
+                        settle_gone(container_id);
+                        return;
+                    }
                     Err(e) => {
                         set_action_error.set(Some(format!("Delete {container_id}: {}", e.message)))
                     }
@@ -227,6 +256,7 @@ pub fn ContainerList() -> impl IntoView {
                                         let container_id_stop = container.id.clone();
                                         let container_id_delete = container.id.clone();
                                         let cid_save = container.id.clone();
+                                        let mig_href = format!("/ha/migration?guest={}&type=container", urlencoding::encode(&container.id));
                                         let cid_resume = container.id.clone();
                                         let cid_discard = container.id.clone();
                                         let saved_state = saved.get().get(&container.id).cloned();
@@ -242,7 +272,11 @@ pub fn ContainerList() -> impl IntoView {
                                         view! {
                                             <tr data-container-id=container.id.clone()>
                                                 <td>{&container.id}</td>
-                                                <td><strong>{&container.name}</strong></td>
+                                                <td>{if container.runtime == "lxc" {
+                                                    view! { <a class="ct-name-link" href=format!("/containers/{}/lxc", container.id)><strong>{container.name.clone()}</strong></a> }.into_view()
+                                                } else {
+                                                    view! { <a class="ct-name-link" href=format!("/containers/{}", container.id)><strong>{container.name.clone()}</strong></a> }.into_view()
+                                                }}</td>
                                                 <td>
                                                     <span class="runtime-badge">{&container.runtime}</span>
                                                 </td>
@@ -251,14 +285,16 @@ pub fn ContainerList() -> impl IntoView {
                                                     {saved_state.clone().map(|s| view! {
                                                         <span class="badge badge-info saved-badge" title=s.mechanism.clone()>{crate::pages::saved_label(&s)}</span>
                                                     })}
-                                                    {blocker.map(|b| view! { <small class="save-blocker" title=b.clone()>" ⚠ state can't be saved: "{b.clone()}</small> })}
+                                                    {blocker.map(|b| view! { <small class="save-blocker" title=b.clone()>" ⚠ Save state unavailable"</small> })}
                                                 </td>
                                                 <td>
                                                     {container.created_at.as_deref().map(crate::utils::format_rfc3339).unwrap_or_else(|| "N/A".to_string())}
                                                 </td>
                                                 <td class="actions">
                                                     <button
-                                                        class="btn btn-sm btn-success"
+                                                        class="btn btn-sm btn-success ct-start"
+                                                        disabled=running
+                                                        title=if running { "Already running" } else { "" }
                                                         on:click=move |_| start_container(container_id_start.clone())
                                                     >{if saved_state.is_some() { "Start (resume)" } else { "Start" }}</button>
                                                     {saved_state.is_some().then(|| view! {
@@ -274,14 +310,24 @@ pub fn ContainerList() -> impl IntoView {
                                                             on:click=move |_| state_action("Save state of", cid_save.clone())>"Save state"</button>
                                                     })}
                                                     <button
-                                                        class="btn btn-sm btn-warning"
+                                                        class="btn btn-sm btn-warning ct-stop"
+                                                        disabled=!running
+                                                        title=if running { "" } else { "Not running" }
                                                         on:click=move |_| stop_container(container_id_stop.clone())
                                                     >"Stop"</button>
                                                     {(container.runtime == "lxc").then(|| view! {
                                                         <a class="btn btn-sm btn-primary lxc-manage" href=format!("/containers/{}/lxc", container.id)>"Manage"</a>
                                                     })}
                                                     <a class="btn btn-sm" href=format!("/containers/{}/logs?runtime={}", container.id, container.runtime)>"Logs"</a>
-                                                    <a class="btn btn-sm" href=format!("/containers/{}/exec?runtime={}", container.id, container.runtime)>"Terminal"</a>
+                                                    {if running {
+                                                        view! { <a class="btn btn-sm ct-terminal" href=format!("/containers/{}/exec?runtime={}", container.id, container.runtime)>"Terminal"</a> }.into_view()
+                                                    } else {
+                                                        view! { <button class="btn btn-sm ct-terminal" disabled=true title="Start the container to open a terminal in it">"Terminal"</button> }.into_view()
+                                                    }}
+                                                    <IfFeature feature="cluster">
+                                                        <a class="btn btn-sm ct-migrate" title="Move this container to another node of the cluster"
+                                                            href=mig_href.clone()>"Migrate"</a>
+                                                    </IfFeature>
                                                     <a class="btn btn-sm container-firewall" href=format!("/containers/{}/firewall", container.id)>"Firewall"</a>
                                                     {matches!(container.runtime.as_str(), "lxc" | "lxd" | "incus").then(|| view! {
                                                         <a class="btn btn-sm container-console" href=format!("/containers/{}/console?runtime={}", container.id, container.runtime)>"Console"</a>

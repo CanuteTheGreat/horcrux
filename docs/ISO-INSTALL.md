@@ -15,7 +15,7 @@ Horcrux is built in three layers; every fix that applies to every install lives 
 
 | layer | what | where |
 |---|---|---|
-| **core** | the headless server: kernel + ZFS (with `dist-kernel`, so every kernel update rebuilds `zfs-kmod`), installer, `horcrux-api` + web UI, chrony + the clock rules (`makestep 1 -1`, `rtcsync`, UTC RTC, sources re-resolved when a network comes up on dhcpcd/static/NetworkManager), the first-boot network wait + Portage tree sync, the overlay sync config, backup (restic to B2, 30 days, secrets provisioned after first boot), the password-separation and no-autologin rules | package `sys-apps/horcrux-core` (overlay `gentoo/`), image layer `build/live-iso/project/variants/core`, applied by `build.sh` to **every** image |
+| **core** | the headless server: kernel + ZFS (with `dist-kernel`, so every kernel update rebuilds the ZFS module, which is part of `sys-fs/zfs` since OpenZFS 2.4), installer, `horcrux-api` + web UI, chrony + the clock rules (`makestep 1 -1`, `rtcsync`, UTC RTC, sources re-resolved when a network comes up on dhcpcd/static/NetworkManager), the first-boot network wait + Portage tree sync, the overlay sync config, backup (restic to B2, 30 days, secrets provisioned after first boot), the password-separation and no-autologin rules | package `sys-apps/horcrux-core` (overlay `gentoo/`), image layer `build/live-iso/project/variants/core`, applied by `build.sh` to **every** image |
 | **desktop edition** (optional) | GNOME on Wayland (OpenRC + elogind, `gnome-light`); an XFCE edition for small devices follows the same pattern. Depends on core; adds only the desktop (`gnome-extra/horcrux-gnome-defaults`: tray icons, first-login Wi-Fi chooser, working login keyring) and generic desktop tools (Firefox, terminator, vim, virt-manager, CUPS, Bluetooth, ...) | `build/live-iso/project/variants/gnome-light` |
 | **machine layers** (private) | per-machine layers kept outside the public images: machine-specific apps, kernels, firmware, restore helpers and backup lists for individual installs | private overlay (not in this repository) |
 
@@ -89,7 +89,7 @@ Each architecture has its own job, its own assets and its own status marker (`da
 `daily-status-server-openrc-aarch64`), so a failing arch never blocks the other. Test evidence is attached per arch
 (`horcrux-<desktop env>-<init>-daily-<arch>-test-evidence.tgz`). Build one yourself on a native host: `ARCH=aarch64 build/live-iso/build.sh -o ./iso`
 (`ALLOW_EMULATED=1` is needed to build a foreign arch under qemu-user; not supported for the app stage).
-On arm64 machines the ISO is written to the stick exactly as on x86 (`dd`); firmware must be UEFI (Secure Boot off).
+On arm64 machines the ISO is written to the stick exactly as on x86 (`dd`); firmware must be UEFI (Secure Boot off until arm64 Secure Boot is proven: see [Secure Boot](#secure-boot)).
 Test it in QEMU: `qemu-system-aarch64 -machine virt -cpu max -m 4G -drive if=pflash,format=raw,readonly=on,file=AAVMF_CODE.fd -drive if=pflash,format=raw,file=VARS.fd -device qemu-xhci -device usb-storage,drive=iso -drive if=none,id=iso,file=horcrux-server-openrc-daily-aarch64.iso,format=raw -device virtio-gpu-pci -device usb-kbd -serial stdio`.
 
 **riscv64** is not in CI: there is no RISC-V runner, the official binhost has only ~600 riscv64 packages (about 40 of the
@@ -498,16 +498,18 @@ passphrase once, same boot id, marker and process back, `zpool status` clean, sc
 
 ## Secure Boot
 
-**Not supported yet - turn Secure Boot OFF in the firmware setup before booting this ISO.**
-The ISO uses an unsigned GRUB and an unsigned Gentoo distribution kernel; no shim/MOK chain is
-shipped. With Secure Boot on, firmware will refuse `BOOTX64.EFI` ("Secure Boot violation" /
-"Access Denied"). Nothing else needs to change in the firmware. The installed system is also
-unsigned, so keep Secure Boot off after installing.
+**Supported on x86_64, with a one-time key enrollment** (free, no paid signing; arm64: same chain, not proven yet). The ISO boots through shim
+(Microsoft-signed) into our GRUB and kernel, signed with our own key. The first time you boot it with Secure Boot on, shim
+shows *"Verification failed: (0x1A) Security Violation"* and opens MokManager: press Enter, press a key, choose **Enroll
+key from disk**, pick the USB stick, then **ENROLL_THIS_KEY_IN_MOKMANAGER.cer**, **Continue**, **Yes**, **Reboot**. The
+installer then boots with Secure Boot on, and so does the installed system (it gets the same chain plus a machine key for
+kernel updates, enrolled once at its first reboot with the password shown at the end of the install). Leaving Secure Boot
+off also works. Details, the certificate fingerprint and the configuration options: [SECURE-BOOT.md](SECURE-BOOT.md).
 
 ## Target-hardware notes
 
 **Lenovo ThinkBook 16 G6 IRL (NVMe, UEFI, Intel Wi-Fi AX203)** - expected to work, **not yet tested on the real laptop**:
-firmware setup: **F2** (or **Fn+F2**), or the **Novo button** (with the laptop off) -> *BIOS Setup* -> Security -> Secure Boot -> *Disabled*;
+firmware setup: **F2** (or **Fn+F2**), or the **Novo button** (with the laptop off) -> *BIOS Setup*; Secure Boot can stay enabled (one-time key enrollment, see [Secure Boot](#secure-boot));
 **F12** for the one-time boot menu, pick the USB stick (UEFI entry).
 The kernel is Gentoo's generic distribution kernel with the full `linux-firmware` set; the AX203 Wi-Fi needs `iwlwifi` firmware (included; use `iwctl`
 or the installer's Wi-Fi screen). Intel SOF audio firmware (`sof-firmware`) and the Intel CPU microcode (loaded early from the initramfs) ship in the Desktop image
@@ -515,7 +517,7 @@ or the installer's Wi-Fi screen). Intel SOF audio firmware (`sof-firmware`) and 
 
 **Surface Pro (gen 1, Ivy Bridge i5-3317U, 4 GB, UEFI + Secure Boot, no Ethernet)** - **not tested on the real device**:
 power off, hold *Volume Down* while pressing power to boot from USB (use a USB hub/adapter for the stick);
-to disable Secure Boot hold *Volume Up* while powering on -> Security -> Secure Boot -> Disabled.
+Secure Boot can stay on (enroll the key once, see [Secure Boot](#secure-boot)); the firmware menu is *Volume Up* while powering on.
 The ISO is built for generic x86-64 (no AVX2 requirement; the Surface test runs `-cpu IvyBridge`), so it runs on Ivy Bridge. 4 GB RAM is enough for the live
 system and installer (the live root is a RAM overlay; the image is read from the stick). There is **no wired NIC**: the
 installer works offline (installs from the image), but the web UI needs the network afterwards - plug a USB Ethernet
@@ -555,7 +557,7 @@ After the install matrix, `boot-modes-test.py` runs the boot-menu / rescue / for
 `horcrux-server-openrc-daily-aarch64.iso` under TCG; no VGA, no USB keyboard, no GPU): answer-file install to encrypted ZFS, passphrase typed on the **serial** console, then a
 **reboot into the installed system** with the NIC link down at boot and a months-off hardware clock on every boot, and these checks on the installed server: no display
 stack installed (`qlist -I`) and none in `emerge -pvuDN @world`, no X/Wayland process or display manager, serial console in use, core packages installed/package-owned/enabled and no service
-`crashed`, backup wrapper present and not provisioned (no owner paths in the generic set), `zfs`/`zfs-kmod` `dist-kernel` rule, web UI answers from outside and in the guest, chrony steps the months-off clock
+`crashed`, backup wrapper present and not provisioned (no owner paths in the generic set), `sys-fs/zfs` `dist-kernel modules` rule, userland = loaded module = OpenZFS >= 2.4, a pool with `block_cloning_endian` active (foreign 2.4 fixture + one made in the guest) imports read-write, web UI answers from outside and in the guest, chrony steps the months-off clock
 after the late network, `package-contents-complete` (no installed package with a missing file), a kernel module builds against the running kernel, the first-boot service waited for the network and finished without
 showing `crashed`, no account password equals the disk passphrase, no display-manager autologin, no personal package from `public-forbidden.txt`, boot-environment rollback survives the reboot.
 
@@ -633,7 +635,7 @@ stale copy are caught.
 
 * The installed system's `/etc/fstab` lists no `/boot` or ESP entry (the installer writes the root only through the kernel command line), so the rescue menu finds those partitions by their labels (`boot`, `ESP`).
 * Rescue / forensic mode and Try-it-live are tested on x86_64 (UEFI + BIOS). aarch64 and riscv64 use the same code paths (arch-aware GRUB target / UART names) but are not exercised by the boot-modes test yet; memtest86+ is x86 only.
-* **Secure Boot**: not supported (see above). A shim + MOK-enrolment chain (own signing key for GRUB and the kernel) is the next step.
+* **Secure Boot**: needs the one-time MokManager enrollment (see above); enrollment-free (turnkey) Secure Boot needs our own Microsoft-signed shim, see [secure-boot/shim-review.md](secure-boot/shim-review.md). riscv64 images are unsigned (no signed shim exists for it).
 * **Real hardware**: only QEMU/KVM (OVMF + SeaBIOS, USB-storage and CD boot) is tested automatically. The ThinkBook and Surface Pro notes above are expectations, not results. In particular untested: Wi-Fi scan/connect (needs a real adapter; the code path is exercised only by unit logic), the *Auto-detect (replug the cable)* link detection, NVMe/eMMC device naming (`part_path` is unit-tested), the large console font on high-DPI panels (`setfont ter-v32n` when the framebuffer is >= 1600 px wide), touch/Type Cover input.
 * The installer is text mode (curses); the graphical installer (see above) shares its stages and falls back to it when no display works.
 * Installer language: only the *installed system's* locale/keymap are selectable; the wizard text is English.
@@ -642,3 +644,17 @@ stale copy are caught.
 * The live image has no desktop; the Portage tree is stripped from the image, so run `emerge-webrsync` before using `emerge` on a live/installed system.
 * **Follow-up (graphical installer, when agent A's `stages.py`/`gui.py` land):** the GTK stages must expose the same backend keys as the text wizard: `zfs_encrypt` + `zfs_passphrase` (+ confirm, min 12 chars, `zfsroot.passphrase_problem`), `swap` (`auto|none|hibernate`, shown for ZFS only when encrypted: `app.swap_field`), `t2` + `t2_firmware` (`app.s_t2`, shown on a T2 Mac only), `install_type = desktop` + `user_name/user_fullname/user_password/user_autologin` (`app.s_gnome`, Desktop image only). Everything is already plain config keys in `Installer.c`; the answer file drives all of it today.
 * Hibernate/resume and the T2 profile are verified in QEMU only (the T2 PCI id is forced with `t2 = "yes"`); the real MacBookPro16,2 is untested.
+
+## ZFS version and pool features
+
+Horcrux ships OpenZFS 2.4 (`sys-fs/zfs` with `USE="rootfs dist-kernel modules"`: since 2.4 Gentoo builds the kernel module in
+`sys-fs/zfs` itself, `sys-fs/zfs-kmod` is retired). It imports pools made by Proxmox VE 9 and other OpenZFS 2.4 systems read-write,
+including pools with `feature@block_cloning_endian` active (OpenZFS 2.3 could only import those read-only).
+
+- Installs made with OpenZFS 2.3 update on their own: `horcrux-autoupdate` moves the old images' `/etc/portage/package.mask/zfs` (the
+  2.3 pair mask) aside and deselects `sys-fs/zfs-kmod`, then the normal update replaces it by `sys-fs/zfs[modules]` (binary packages from
+  the binhost; built locally when the machine runs a kernel built from source). Reboot afterwards to load the new module.
+  Updating by hand: `emerge --deselect sys-fs/zfs-kmod`, remove that mask file, `emerge -uDN @world`.
+- Nothing ever runs `zpool upgrade`: existing pools keep their feature set, so an older Horcrux ISO, the Proxmox host a pool came from,
+  or GRUB can still read them. Upgrade a pool by hand only when nothing older needs it.
+- A pool created by a 2.4 install has the 2.4 features enabled and cannot be imported by OpenZFS 2.3 (older Horcrux ISOs as rescue systems).

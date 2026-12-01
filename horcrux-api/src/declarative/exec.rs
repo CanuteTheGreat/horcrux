@@ -14,6 +14,10 @@ use std::sync::Arc;
 static APPLY_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 pub async fn gather(state: &Arc<AppState>) -> Live {
+    let ceph = crate::api::ceph_install::catalog(
+        &crate::api::system_admin::sysroot(),
+        crate::api::system_admin::portage_tree::portage_arch(),
+    );
     Live {
         pools: state.storage_manager.list_pools().await,
         zones: sdn::list_zones(State(state.clone())).await.0,
@@ -23,6 +27,7 @@ pub async fn gather(state: &Arc<AppState>) -> Live {
         console: crate::console::hxc_settings::get(),
         remote_play: crate::api::remote_play::load_settings(state).await,
         security: crate::api::security::load_settings(state).await,
+        logs: crate::api::system_admin::logs::load_settings(state).await,
         power_node: crate::api::guest_state::policy::load_node(state).await,
         power_vms: power_vms(state).await,
         #[cfg(feature = "san")]
@@ -33,6 +38,10 @@ pub async fn gather(state: &Arc<AppState>) -> Live {
         backup_jobs: state.backup_manager.list_jobs().await.unwrap_or_default(),
         #[cfg(not(feature = "backup"))]
         backup_jobs: Vec::new(),
+        kernel_line: crate::api::system_admin::kernel_line::load().line,
+        ceph_major: ceph.installed_major,
+        ceph_pinned: ceph.pinned,
+        ceph_available: ceph.releases.iter().map(|r| r.major).collect(),
     }
 }
 
@@ -129,6 +138,31 @@ async fn run_change(
     match (c.kind.as_str(), c.action) {
         (_, Action::Blocked) => Err(c.details.join("; ")),
 
+        ("system", Action::Update) => {
+            use crate::api::system_admin::kernel_line as kl;
+            let line = spec
+                .system
+                .as_ref()
+                .and_then(|s| s.kernel_line)
+                .ok_or("not in spec")?;
+            let st = kl::save(&kl::KernelLineSettings { line, ..kl::load() })?;
+            Ok(Some(match (line, st.held_back) {
+                (kl::KernelLine::Newest, Some(h)) => format!("kernel line saved; {h}"),
+                _ => {
+                    "kernel line saved; the kernel arrives with the next update (reboot when ready)"
+                        .into()
+                }
+            }))
+        }
+
+        ("ceph", Action::Create | Action::Update) => {
+            let c = spec.ceph.as_ref().ok_or("not in spec")?;
+            let major = crate::api::ceph_install::parse_release(&c.release)?;
+            let upid =
+                crate::api::ceph_install::start_packages(major, "declarative").map_err(api)?;
+            Ok(Some(format!("package task {upid} started")))
+        }
+
         ("console", Action::Update) => {
             let w = spec.console.clone().ok_or("not in spec")?;
             let saved = crate::console::hxc_settings::set(w)?;
@@ -190,6 +224,14 @@ async fn run_change(
             crate::api::security::set_settings(state, w).await?;
             Ok(Some(
                 "applied at once; the next scheduled scan and check use it".into(),
+            ))
+        }
+
+        ("logs", Action::Update) => {
+            let w = spec.logs.clone().ok_or("not in spec")?;
+            crate::api::system_admin::logs::set_settings(state, w).await?;
+            Ok(Some(
+                "applied at once (new requests and new live streams)".into(),
             ))
         }
 
@@ -376,6 +418,9 @@ async fn create_vm(state: &Arc<AppState>, spec: &Spec, name: &str) -> Result<Str
         .flatten()
         .find(|v| v.name == name)
         .ok_or("not in spec")?;
+    if let Some(t) = w.template.as_deref() {
+        return create_from_template(state, w, t).await;
+    }
     let pools = state.storage_manager.list_pools().await;
     let mut disks = Vec::new();
     for d in &w.disks {
@@ -417,6 +462,40 @@ async fn create_vm(state: &Arc<AppState>, spec: &Spec, name: &str) -> Result<Str
         .await
         .map_err(|e| format!("{e:?}"))?;
     Ok(format!("id {}", vm.id))
+}
+
+/// A VM named by a pentest template: the library creates it (the image must
+/// be downloaded already; `security.pentest.prefetch` does that).
+async fn create_from_template(
+    state: &Arc<AppState>,
+    w: &super::VmSpec,
+    template: &str,
+) -> Result<String, String> {
+    use crate::api::security::pentest;
+    pentest::image_state(state, template).await?;
+    let pools = state.storage_manager.list_pools().await;
+    let storage = match w.disks.first().and_then(|d| d.storage.as_deref()) {
+        None => String::new(),
+        Some(n) => pools
+            .iter()
+            .find(|p| p.name == n)
+            .map(|p| p.id.clone())
+            .ok_or_else(|| format!("storage pool {n} does not exist"))?,
+    };
+    let o = horcrux_common::pentest::CreateOptions {
+        name: w.name.clone(),
+        id: w.vm_id(),
+        network: w.network.clone().unwrap_or_default(),
+        cpus: w.cpus,
+        memory_mb: w.memory,
+        disk_gb: w.disks.first().map(|d| d.size_gb).unwrap_or(0),
+        storage,
+        start: false,
+    };
+    let r = pentest::create_from_template(state, template, o)
+        .await
+        .map_err(api_msg)?;
+    Ok(format!("id {} from template {template}", r.vm.id))
 }
 
 /// The message inside an `ApiError`.

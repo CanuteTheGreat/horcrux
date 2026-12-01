@@ -54,6 +54,7 @@ class Base(unittest.TestCase):
         m.root_zfs = lambda: None  # no ZFS root unless a test says so
         m.PROC, m.CGROUP, m.RC_CONF = os.path.join(d, "proc"), os.path.join(d, "cgroup"), os.path.join(d, "rc.conf")
         m.init_system = lambda: "openrc"
+        m.PORTAGE_ETC, m.WORLD, m.VDB = os.path.join(d, "etc-portage"), os.path.join(d, "world"), os.path.join(d, "vdb")
         m.sh = self.fake_sh  # logger etc. also go through it
         self.calls = []
         self.rc = {}
@@ -388,6 +389,77 @@ class Sync(Base):
         self.assertEqual(st["failed_step"], "sync")
         self.assertIn("boom", st["error"])
 
+    REPOS_CONFIG = "[DEFAULT]\nmain-repo = gentoo\n\n[gentoo]\nlocation = %(g)s\nsync-type = rsync\n\n[horcrux]\nlocation = %(h)s\nsync-type = git\nsync-depth = 1\nsync-uri = https://example.org/horcrux-overlay.git\n"
+
+    def repos(self, with_git):
+        h = os.path.join(self.t.name, "horcrux")
+        os.makedirs(h)
+        with open(os.path.join(h, "README.md"), "w") as f:
+            f.write("x")
+        if with_git:
+            os.makedirs(os.path.join(h, ".git"))
+        self.out = {"portageq repos_config": self.REPOS_CONFIG % {"g": self.m.GENTOO_REPO, "h": h},
+                    "ls-remote": "ref: refs/heads/main\tHEAD\nabc\tHEAD\n"}
+        return h
+
+    def test_plain_directory_overlay_is_adopted_before_the_sync(self):
+        h = self.repos(False)
+        st = self.run_it()
+        self.assertEqual(st["result"], "ok", st.get("error"))
+        git = [c for c in self.calls if c[:3] == ["git", "-C", h]]
+        self.assertEqual([c[3] for c in git], ["init", "remote", "ls-remote", "fetch", "checkout", "remote"])
+        self.assertIn("origin/main", git[-2])
+        self.assertEqual(git[-1][-3:], ["set-head", "origin", "main"])
+        self.assertLess(self.calls.index(git[0]), self.calls.index(["emaint", "sync", "-a"]))
+        self.assertIn("horcrux adopted as a git checkout", st["steps"]["sync"])
+
+    def test_git_checkout_and_non_git_repos_are_left_alone(self):
+        self.repos(True)
+        self.run_it()
+        self.assertFalse(any(c[:1] == ["git"] for c in self.calls))
+
+    def test_failed_adoption_removes_its_git_dir_and_the_sync_still_runs(self):
+        h = self.repos(False)
+        self.rc = {"git -C %s fetch" % h: 1}
+        st = self.run_it()
+        self.assertIn(["emaint", "sync", "-a"], self.calls)
+        self.assertNotIn("adopted", str(st["steps"]["sync"]))
+
+    GENTOO_CFG = "[gentoo]\nlocation = %s\nsync-type = rsync\nsync-uri = rsync://192.0.2.33/gentoo-portage\nsync-rsync-verify-metamanifest = yes\n"
+
+    def test_stale_local_mirror_falls_back_to_upstream_once(self):
+        self.stamp(time.time() - 5 * 86400)
+        self.out = {"portageq repos_config": self.GENTOO_CFG % self.m.GENTOO_REPO, "emaint sync": "Action: sync for repo: gentoo, returned code = 0\n"}
+        envs = []
+        base = self.fake_sh
+
+        def sh(argv, log=None, timeout=None, env=None, full=False):
+            if "emaint" in argv and "-r" in argv:
+                envs.append(env)
+                self.stamp(time.time() - 600)  # the upstream sync brings a fresh tree
+            return base(argv, log, timeout, env, full)
+        self.m.sh = sh
+        st = self.m.do_run(self.conf(), "test", runner=sh)
+        self.assertEqual(st["result"], "ok", st.get("error"))
+        self.assertEqual(len(envs), 1)
+        self.assertIn("sync-uri = rsync://rsync.gentoo.org/gentoo-portage", envs[0]["PORTAGE_REPOSITORIES"])
+        self.assertIn("sync-rsync-verify-metamanifest = yes", envs[0]["PORTAGE_REPOSITORIES"])
+        self.assertNotIn("192.0.2.33", envs[0]["PORTAGE_REPOSITORIES"])
+        self.assertIn("synced from rsync://rsync.gentoo.org", st["steps"]["sync"])
+
+    def test_fresh_tree_or_upstream_uri_or_disabled_means_no_fallback(self):
+        self.out = {"portageq repos_config": self.GENTOO_CFG % self.m.GENTOO_REPO, "emaint sync": "Action: sync for repo: gentoo, returned code = 0\n"}
+        self.run_it()
+        self.assertFalse(any(c[:3] == ["emaint", "sync", "-r"] for c in self.calls))  # fresh tree
+        self.stamp(time.time() - 5 * 86400)
+        self.calls.clear()
+        self.run_it(SYNC_FALLBACK_AGE_HOURS="no")
+        self.assertFalse(any(c[:3] == ["emaint", "sync", "-r"] for c in self.calls))
+        self.calls.clear()
+        self.out = {"portageq repos_config": (self.GENTOO_CFG % self.m.GENTOO_REPO).replace("192.0.2.33/gentoo-portage", "rsync.gentoo.org/gentoo-portage"), "emaint sync": "Action: sync for repo: gentoo, returned code = 0\n"}
+        self.run_it()
+        self.assertFalse(any(c[:3] == ["emaint", "sync", "-r"] for c in self.calls))  # already upstream
+
 
 class Scheduling(Base):
     def test_due_gate(self):
@@ -417,6 +489,33 @@ class Scheduling(Base):
         self.assertEqual(self.m.cmd_run(None, False), 0)
         self.assertEqual(self.m.read_status()["result"], "disabled")
 
+    def test_hold_file_defers_scheduled_run_only(self):
+        self.m.write_status({"result": "ok", "started": 1})
+        self.m.other_emerge_running = lambda: False
+        self.m.on_battery = lambda: False
+        hold = os.path.join(os.path.dirname(self.m.CONF), "hold")
+        self.m.HOLD_FILES = [hold]
+        for body in ("", str(time.time() + 600)):
+            with open(hold, "w") as f:
+                f.write(body)
+            self.assertEqual(self.m.cmd_run(None, True), 0)
+            self.assertEqual(self.calls, [])                       # waited: no emerge, the interval is not reset
+            self.assertEqual(self.m.read_status()["started"], 1)
+        with open(hold, "w") as f:
+            f.write(str(time.time() - 5))                          # an expired lease hold no longer holds
+        self.assertIsNone(self.m.hold_reason())
+        self.m.cmd_run(None, True)
+        self.assertTrue(self.calls)
+
+    def test_hold_does_not_stop_a_manual_run(self):
+        hold = os.path.join(os.path.dirname(self.m.CONF), "hold")
+        open(hold, "w").close()
+        self.m.HOLD_FILES = [hold]
+        self.m.other_emerge_running = lambda: False
+        self.m.on_battery = lambda: False
+        self.m.cmd_run(None, False)
+        self.assertTrue(self.calls)
+
     def test_lock_excludes_a_second_run(self):
         fd = self.m.take_lock(self.m.LOCK)
         try:
@@ -425,6 +524,72 @@ class Scheduling(Base):
         finally:
             os.close(fd)
         os.close(self.m.take_lock(self.m.LOCK))
+
+
+class StaggerAndVerify(Base):
+    def setUp(self):
+        super().setUp()
+        self.m.SLEEP = lambda s: None
+        self.m.GENTOO_REPO = os.path.join(self.t.name, "gentoo")
+        os.makedirs(os.path.join(self.m.GENTOO_REPO, "metadata"))
+        with open(os.path.join(self.m.GENTOO_REPO, "metadata", "timestamp.chk"), "w") as f:
+            f.write(time.strftime("%a, %d %b %Y %H:%M:%S +0000", time.gmtime(time.time() - 3600)) + "\n")
+        self.m.other_emerge_running = lambda: False
+        self.m.on_battery = lambda: False
+
+    def write_conf(self, text, dropin=None):
+        with open(self.m.CONF, "w") as f:
+            f.write(text)
+        if dropin:
+            os.makedirs(self.m.CONF + ".d", exist_ok=True)
+            with open(os.path.join(self.m.CONF + ".d", "10-role.conf"), "w") as f:
+                f.write(dropin)
+
+    def test_drop_in_is_read_after_the_main_file(self):
+        self.write_conf("SNAPSHOT=yes\nRUN_HOURS=4\n", "SNAPSHOT=no\n")
+        c = self.m.read_conf()
+        self.assertEqual((c["SNAPSHOT"], c["RUN_HOURS"]), ("no", "4"))
+
+    def test_run_hours(self):
+        c = self.conf(RUN_HOURS="3, 15")
+        h = time.localtime().tm_hour
+        at = lambda hour: time.mktime(time.localtime(time.time())[:3] + (hour, 30, 0, 0, 0, -1))
+        self.assertTrue(self.m.run_hour_ok(c, at(3)))
+        self.assertTrue(self.m.run_hour_ok(c, at(15)))
+        self.assertFalse(self.m.run_hour_ok(c, at(4)))
+        self.assertTrue(self.m.run_hour_ok(self.conf(), at(4)))
+
+    def test_cron_outside_the_hour_does_not_run(self):
+        other = (time.localtime().tm_hour + 5) % 24
+        self.write_conf("RUN_HOURS=%d\n" % other)
+        ran = []
+        self.m.do_run = lambda conf, reason="manual", runner=None: ran.append(reason) or {"result": "ok"}
+        self.assertEqual(self.m.cmd_run(None, True), 0)
+        self.assertEqual(ran, [])
+        self.assertEqual(self.m.read_status(), {})  # the interval is not reset
+
+    def test_failing_precondition_defers_a_scheduled_run_only(self):
+        self.write_conf('PRE_UPDATE_CMD="dig peer"\n')
+        self.rc = {"dig peer": 1}
+        ran = []
+        self.m.do_run = lambda conf, reason="manual", runner=None: ran.append(reason) or {"result": "ok"}
+        self.assertEqual(self.m.cmd_run(None, True), 0)
+        self.assertEqual(ran, [])
+        self.assertEqual(self.m.read_status(), {})
+        self.m.cmd_run(None, False)  # a manual run does not wait for it
+        self.assertEqual(ran, ["manual"])
+
+    def test_post_update_check_failure_fails_the_run_at_verify(self):
+        self.rc = {"dig self": 1}
+        st = self.m.do_run(self.conf(POST_UPDATE_CMD="dig self", POST_UPDATE_TRIES="2"), "test", runner=self.fake_sh)
+        self.assertEqual((st["result"], st["failed_step"]), ("failed", "verify"))
+        self.assertEqual(len([c for c in self.calls if "dig self" in " ".join(c)]), 2)
+        self.assertIn("POST_UPDATE_CMD failed 2x", st["error"])
+
+    def test_post_update_check_passes(self):
+        st = self.m.do_run(self.conf(POST_UPDATE_CMD="dig self"), "test", runner=self.fake_sh)
+        self.assertEqual(st["result"], "ok")
+        self.assertEqual(st["steps"]["verify"], "ok")
 
 
 class Check(Base):
@@ -625,6 +790,80 @@ class RestartServices(Base):
         self.assertEqual(len(self.restarts()), 1)
         self.assertEqual(self.m.read_status()["restart"]["result"], "restarted horcrux-api (guests kept 1/1)")
         self.assertFalse([c for c in self.calls if c[:1] == ["emerge"]])
+
+
+class Zfs24Migration(Base):
+    """OpenZFS 2.3 -> 2.4: the image's pair mask and the world entry of the retired sys-fs/zfs-kmod are undone once, nothing else"""
+    MASK = "# keep zfs and zfs-kmod a matching pair (stable zfs-kmod lags the ~arch zfs userland)\n>=sys-fs/zfs-2.4\n>=sys-fs/zfs-kmod-2.4\n"
+
+    def put(self, path, text):
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as f:
+            f.write(text)
+
+    def setUp(self):
+        super().setUp()
+        self.mask = os.path.join(self.m.PORTAGE_ETC, "package.mask", "zfs")
+        self.put(self.m.WORLD, "app-editors/vim\nsys-fs/zfs\nsys-fs/zfs-kmod\n")
+        self.out["portageq best_visible / sys-fs/zfs"] = "sys-fs/zfs-2.4.4\n"
+
+    def test_old_pair_mask_moved_and_zfs_kmod_deselected(self):
+        self.put(self.mask, self.MASK)
+        done = self.m.zfs24_migration(None, self.fake_sh)
+        self.assertFalse(os.path.exists(self.mask))
+        moved = os.listdir(os.path.join(self.m.STATE_DIR, "migrated"))
+        self.assertEqual(len(moved), 1)
+        self.assertIn(["emerge", "--ask=n", "--color=n", "--nospinner", "--deselect", "sys-fs/zfs-kmod"], self.calls)
+        self.assertEqual(len(done), 2)
+        # the deselect is asked only after the mask is gone (best_visible must see 2.4)
+        self.assertLess(self.calls.index(["portageq", "best_visible", "/", "sys-fs/zfs"]), len(self.calls))
+
+    def test_a_mask_with_other_atoms_or_owned_by_a_package_is_kept(self):
+        self.put(self.mask, self.MASK + ">=sys-fs/zfs-2.5\n")
+        self.m.zfs24_migration(None, self.fake_sh)
+        self.assertTrue(os.path.exists(self.mask))
+        self.put(self.mask, self.MASK)
+        self.put(os.path.join(self.m.VDB, "sys-apps", "x-1", "CONTENTS"), f"obj {self.mask} 0123 1\n")
+        self.m.zfs24_migration(None, self.fake_sh)
+        self.assertTrue(os.path.exists(self.mask))
+
+    def test_no_deselect_while_the_tree_offers_only_2_3(self):
+        self.out["portageq best_visible / sys-fs/zfs"] = "sys-fs/zfs-2.3.9\n"
+        self.assertEqual(self.m.zfs24_migration(None, self.fake_sh), [])
+        self.assertFalse([c for c in self.calls if "--deselect" in c])
+
+    def test_nothing_to_do_on_a_migrated_install(self):
+        self.put(self.m.WORLD, "sys-fs/zfs\n")
+        self.assertEqual(self.m.zfs24_migration(None, self.fake_sh), [])
+        self.assertEqual(self.calls, [])
+
+    def test_never_touches_pools(self):
+        self.put(self.mask, self.MASK)
+        self.m.zfs24_migration(None, self.fake_sh)
+        self.assertFalse([c for c in self.calls if c[:1] in (["zpool"], ["zfs"])])
+
+    def test_run_does_the_migration_before_the_world_update(self):
+        self.put(self.mask, self.MASK)
+        st = self.m.do_run(self.conf(SYNC="no", DEPCLEAN="no", PRESERVED_REBUILD="no", ETC_UPDATE="off"), runner=self.fake_sh)
+        self.assertIn("zfs24", st["steps"])
+        i_desel = next(i for i, c in enumerate(self.calls) if "--deselect" in c)
+        i_world = next(i for i, c in enumerate(self.calls) if c[:1] == ["emerge"] and "@world" in c and "--pretend" not in c)
+        self.assertLess(i_desel, i_world)
+
+
+class KernelModuleBinpkgs(Base):
+    def test_source_kernel_builds_module_packages_here(self):
+        c = self.conf()
+        self.assertFalse([o for o in self.m.emerge_opts(c) if "sys-fs/zfs" in o])
+        os.makedirs(os.path.join(self.m.VDB, "sys-kernel", "gentoo-kernel-bin-6.18.65"))
+        self.assertFalse([o for o in self.m.emerge_opts(c) if "sys-fs/zfs" in o])
+        os.makedirs(os.path.join(self.m.VDB, "sys-kernel", "gentoo-kernel-6.18.65"))
+        o = self.m.emerge_opts(c)
+        for p in ("sys-fs/zfs", "sys-fs/zfs-kmod", "x11-drivers/nvidia-drivers"):
+            self.assertIn(f"--usepkg-exclude={p}", o)
+
+    def test_zfs_update_asks_for_a_reboot(self):
+        self.assertIn("sys-fs/zfs", self.m.DEFAULTS["REBOOT_PACKAGES"].split())
 
 
 if __name__ == "__main__":

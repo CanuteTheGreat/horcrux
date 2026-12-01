@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="ic_launcher_background">#000000</color>
+    <!-- Horcrux brand gold; text-on-surface variants have their own tokens -->
+    <color name="brand">#9A6B12</color>
+    <color name="brand_text">#7A520A</color>
+    <color name="surface">#FFFFFF</color>
+    <color name="on_surface">#1B1B1B</color>
+    <color name="muted">#5C5C5C</color>
+    <color name="bar">#E6000000</color>
+    <color name="on_bar">#FFFFFF</color>
+</resources>

@@ -25,6 +25,7 @@ on:
     branches: [main]
     paths:
       - 'horcrux-desktop/**'
+      - 'crates/horcrux-console-client/**'
       - 'crates/horcrux-media/**'
       - 'crates/horcrux-turn/**'
       - 'packaging/windows/horcrux-console.wxs'
@@ -91,7 +92,7 @@ jobs:
 
       - name: Linux unit tests + clippy (decoder = libavcodec)
         run: |
-          HX_REQUIRE_DECODER=1 HX_UI_SHOTS=/tmp/ui-shots cargo test -p horcrux-media -p horcrux-desktop
+          HX_REQUIRE_DECODER=1 HX_UI_SHOTS=/tmp/ui-shots cargo test -p horcrux-media -p horcrux-console-client -p horcrux-desktop
           cargo clippy -p horcrux-media -p horcrux-desktop --all-targets -- -D warnings
 
       - name: Connection window pictures (drawn by the app's own renderer)

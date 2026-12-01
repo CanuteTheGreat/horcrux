@@ -1,0 +1,5 @@
+# Kotlin bindings for Android: the cleaner picks android.system.SystemCleaner
+# on API 33+ and JNA's own below (minSdk 26), checked at run time.
+[bindings.kotlin]
+android = true
+android_cleaner = true

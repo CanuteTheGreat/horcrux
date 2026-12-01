@@ -147,7 +147,7 @@ def signing_fpr():
 def security_txt(host):
     import datetime
     exp = (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(days=330)).strftime("%Y-%m-%dT00:00:00Z")
-    return (f"Contact: mailto:security@errant.solutions\nExpires: {exp}\nEncryption: https://{host}/signing-key.asc\n"
+    return (f"Contact: mailto:security@support.errant.solutions\nExpires: {exp}\nEncryption: https://{host}/signing-key.asc\n"
             f"Preferred-Languages: en\nCanonical: https://{host}/.well-known/security.txt\nPolicy: https://{host}/security/\n")
 
 

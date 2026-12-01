@@ -1,0 +1,243 @@
+package solutions.errant.horcrux
+
+import android.media.MediaCodec
+import android.media.MediaCodecList
+import android.media.MediaFormat
+import android.os.Build
+import android.util.Log
+import android.view.Surface
+import java.nio.ByteBuffer
+import java.util.concurrent.LinkedBlockingDeque
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
+
+/**
+ * Hardware H.264 decode (MediaCodec) straight into the console's Surface,
+ * set up for low latency: no reordering buffer is waited for, the codec gets
+ * the low-latency and realtime hints, a frame is rendered as soon as it
+ * leaves the decoder, and a backlog is dropped up to the next keyframe.
+ */
+class VideoDecoder(
+    private val surface: Surface,
+    private val onSize: (Int, Int) -> Unit,
+    private val onFrame: (decodeUs: Long) -> Unit,
+    private val wantKeyframe: () -> Unit,
+) {
+    private class Au(val data: ByteArray, val atUs: Long, val key: Boolean)
+
+    private val queue = LinkedBlockingDeque<Au>()
+    @Volatile private var running = true
+    private var codec: MediaCodec? = null
+    private val thread = Thread(::run, "horcrux-video").apply { start() }
+    val received = AtomicLong()
+    val decoded = AtomicLong()
+    val dropped = AtomicLong()
+    var codecName: String = ""
+        private set
+
+    fun feed(au: ByteArray) {
+        received.incrementAndGet()
+        val key = H264.hasIdr(au)
+        // more than a few frames behind: drop to the newest keyframe, or ask for one
+        if (queue.size > MAX_BACKLOG) {
+            if (key) {
+                dropped.addAndGet(queue.size.toLong())
+                queue.clear()
+            } else {
+                dropped.incrementAndGet()
+                wantKeyframe()
+                return
+            }
+        }
+        queue.offer(Au(au, System.nanoTime() / 1000, key))
+    }
+
+    fun close() {
+        running = false
+        thread.interrupt()
+        thread.join(1000)
+    }
+
+    private fun configure(au: Au): MediaCodec? {
+        val sps = H264.nal(au.data, 7) ?: return null
+        val pps = H264.nal(au.data, 8) ?: return null
+        val (w, h) = H264.spsSize(sps) ?: (1920 to 1080)
+        val f = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, w, h)
+        f.setByteBuffer("csd-0", ByteBuffer.wrap(START + sps))
+        f.setByteBuffer("csd-1", ByteBuffer.wrap(START + pps))
+        f.setInteger(MediaFormat.KEY_PRIORITY, 0)
+        if (Build.VERSION.SDK_INT >= 30) f.setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
+        // vendor low-latency switches; unknown keys are ignored by other codecs
+        f.setInteger("vendor.qti-ext-dec-low-latency.enable", 1)
+        f.setInteger("vendor.low-latency.enable", 1)
+        f.setInteger("vendor.rtc-ext-dec-low-latency.enable", 1)
+        val name = MediaCodecList(MediaCodecList.REGULAR_CODECS).findDecoderForFormat(f)
+            ?: return null.also { Log.e(TAG, "no H.264 decoder for ${w}x$h") }
+        val c = MediaCodec.createByCodecName(name)
+        c.configure(f, surface, null, 0)
+        c.start()
+        codecName = name
+        Log.i(TAG, "decoder $name ${w}x$h")
+        onSize(w, h)
+        return c
+    }
+
+    private fun run() {
+        val info = MediaCodec.BufferInfo()
+        try {
+            while (running) {
+                val au = queue.poll(20, TimeUnit.MILLISECONDS)
+                var c = codec
+                if (au != null) {
+                    if (c == null) {
+                        if (!au.key) { wantKeyframe(); continue }
+                        c = configure(au) ?: continue
+                        codec = c
+                    }
+                    var idx = c.dequeueInputBuffer(20_000)
+                    while (idx < 0 && running) {
+                        drain(c, info)
+                        idx = c.dequeueInputBuffer(5_000)
+                    }
+                    if (idx >= 0) {
+                        val buf = c.getInputBuffer(idx)!!
+                        buf.clear()
+                        if (au.data.size > buf.capacity()) {
+                            c.queueInputBuffer(idx, 0, 0, au.atUs, 0)
+                            wantKeyframe()
+                        } else {
+                            buf.put(au.data)
+                            c.queueInputBuffer(idx, 0, au.data.size, au.atUs, 0)
+                        }
+                    }
+                }
+                if (c != null) drain(c, info)
+            }
+        } catch (_: InterruptedException) {
+        } catch (e: Exception) {
+            Log.e(TAG, "decoder failed", e)
+        } finally {
+            try { codec?.stop() } catch (_: Exception) {}
+            try { codec?.release() } catch (_: Exception) {}
+            codec = null
+        }
+    }
+
+    private fun drain(c: MediaCodec, info: MediaCodec.BufferInfo) {
+        while (true) {
+            val o = c.dequeueOutputBuffer(info, 0)
+            when {
+                o >= 0 -> {
+                    c.releaseOutputBuffer(o, true)
+                    decoded.incrementAndGet()
+                    onFrame(System.nanoTime() / 1000 - info.presentationTimeUs)
+                }
+                o == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
+                    val f = c.outputFormat
+                    val w = if (f.containsKey("crop-right")) f.getInteger("crop-right") - f.getInteger("crop-left") + 1 else f.getInteger(MediaFormat.KEY_WIDTH)
+                    val h = if (f.containsKey("crop-bottom")) f.getInteger("crop-bottom") - f.getInteger("crop-top") + 1 else f.getInteger(MediaFormat.KEY_HEIGHT)
+                    onSize(w, h)
+                }
+                else -> return
+            }
+        }
+    }
+
+    companion object {
+        private const val TAG = "HorcruxVideo"
+        private const val MAX_BACKLOG = 6
+        private val START = byteArrayOf(0, 0, 0, 1)
+    }
+}
+
+/** Just enough H.264 Annex B parsing for setting up the decoder. */
+object H264 {
+    /** NAL units (without start codes). */
+    fun nals(b: ByteArray): List<ByteArray> {
+        val out = ArrayList<ByteArray>()
+        var i = 0
+        var start = -1
+        while (i + 3 <= b.size) {
+            val sc3 = b[i] == 0.toByte() && b[i + 1] == 0.toByte() && b[i + 2] == 1.toByte()
+            if (sc3) {
+                if (start >= 0) {
+                    var end = i
+                    if (end > start && b[end - 1] == 0.toByte()) end--
+                    out.add(b.copyOfRange(start, end))
+                }
+                i += 3
+                start = i
+            } else i++
+        }
+        if (start in 0 until b.size) out.add(b.copyOfRange(start, b.size))
+        return out
+    }
+
+    fun nal(b: ByteArray, type: Int): ByteArray? = nals(b).firstOrNull { it.isNotEmpty() && (it[0].toInt() and 0x1f) == type }
+    fun hasIdr(b: ByteArray): Boolean = nals(b).any { it.isNotEmpty() && (it[0].toInt() and 0x1f).let { t -> t == 5 || t == 7 } }
+
+    private class Bits(nal: ByteArray) {
+        // emulation prevention bytes removed
+        private val d: ByteArray = run {
+            val o = java.io.ByteArrayOutputStream()
+            var zeros = 0
+            for (x in nal) {
+                if (zeros >= 2 && x == 3.toByte()) { zeros = 0; continue }
+                o.write(x.toInt())
+                zeros = if (x == 0.toByte()) zeros + 1 else 0
+            }
+            o.toByteArray()
+        }
+        private var pos = 0
+        fun bit(): Int { val v = (d[pos shr 3].toInt() shr (7 - (pos and 7))) and 1; pos++; return v }
+        fun bits(n: Int): Int { var v = 0; repeat(n) { v = (v shl 1) or bit() }; return v }
+        fun ue(): Int { var z = 0; while (bit() == 0) z++; return (1 shl z) - 1 + bits(z) }
+        fun se(): Int { val k = ue(); return if (k and 1 == 1) (k + 1) / 2 else -(k / 2) }
+    }
+
+    /** Picture size from an SPS (frame cropping applied). */
+    fun spsSize(sps: ByteArray): Pair<Int, Int>? = try {
+        val r = Bits(sps)
+        r.bits(8)
+        val profile = r.bits(8); r.bits(8); r.bits(8); r.ue()
+        var chroma = 1
+        if (profile in setOf(100, 110, 122, 244, 44, 83, 86, 118, 128, 138, 139, 134, 135)) {
+            chroma = r.ue()
+            if (chroma == 3) r.bit()
+            r.ue(); r.ue(); r.bit()
+            if (r.bit() == 1) {
+                for (i in 0 until if (chroma != 3) 8 else 12) {
+                    if (r.bit() == 1) {
+                        var last = 8; var next = 8
+                        for (j in 0 until if (i < 6) 16 else 64) {
+                            if (next != 0) next = (last + r.se() + 256) % 256
+                            last = if (next == 0) last else next
+                        }
+                    }
+                }
+            }
+        }
+        r.ue()
+        when (r.ue()) {
+            0 -> r.ue()
+            1 -> { r.bit(); r.se(); r.se(); repeat(r.ue()) { r.se() } }
+        }
+        r.ue(); r.bit()
+        val wMbs = r.ue() + 1
+        val hMapUnits = r.ue() + 1
+        val frameMbsOnly = r.bit()
+        if (frameMbsOnly == 0) r.bit()
+        r.bit()
+        var w = wMbs * 16
+        var h = (2 - frameMbsOnly) * hMapUnits * 16
+        if (r.bit() == 1) {
+            val l = r.ue(); val rr = r.ue(); val t = r.ue(); val b = r.ue()
+            val cx = if (chroma == 0) 1 else if (chroma == 3) 1 else 2
+            val cy = (if (chroma == 1) 2 else 1) * (2 - frameMbsOnly)
+            w -= (l + rr) * cx; h -= (t + b) * cy
+        }
+        w to h
+    } catch (_: Exception) {
+        null
+    }
+}

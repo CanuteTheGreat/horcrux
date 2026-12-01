@@ -31,6 +31,13 @@ pub fn routes(state: &Arc<AppState>) -> Router<Arc<AppState>> {
         let st = hook_state.clone();
         Box::pin(async move { job_finished(st, job, report).await })
     });
+    horcrux_vm::vm::live_copy::set_speed_limit(
+        state
+            .config
+            .backup
+            .live_copy_limit_mib_s
+            .saturating_mul(1024 * 1024),
+    );
     let lxc_path: PathBuf = state.config.backup.lxc_path.clone();
     let attached = state.backup_manager.attach_runtime(BackupRuntime {
         vm_manager: state.vm_manager.clone(),
@@ -53,6 +60,8 @@ pub fn routes(state: &Arc<AppState>) -> Router<Arc<AppState>> {
 
     Router::new()
         .route("/api/backups", get(list_backups).post(create_backup))
+        .route("/api/backups/tasks", get(list_backup_tasks))
+        .route("/api/backups/tasks/:id", get(get_backup_task))
         .route("/api/backups/prune", post(prune_backups))
         .route(
             "/api/backups/:id",
@@ -143,7 +152,11 @@ async fn job_finished(state: Arc<AppState>, job: BackupJob, report: JobRunReport
             AlertStatus::Firing
         },
         message,
-        target: job.targets.join(","),
+        target: if job.all_guests {
+            "all guests".to_string()
+        } else {
+            job.targets.join(",")
+        },
         metric_value: failed.len() as f64,
         threshold: 0.0,
         fired_at: report.finished_at,
@@ -171,19 +184,148 @@ async fn get_backup(State(state): St, Path(id): Path<String>) -> Result<Json<Bac
     Ok(Json(state.backup_manager.get_backup(&id).await?))
 }
 
+/// State of a backup started through `POST /api/backups`.
+#[derive(Clone, Serialize)]
+struct BackupTask {
+    id: String,
+    target_id: String,
+    /// "running", "ok" or "failed"
+    status: String,
+    started_at: chrono::DateTime<chrono::Utc>,
+    finished_at: Option<chrono::DateTime<chrono::Utc>>,
+    backup: Option<Backup>,
+    error: Option<String>,
+}
+
+fn tasks() -> &'static std::sync::Mutex<std::collections::HashMap<String, BackupTask>> {
+    static T: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, BackupTask>>> =
+        std::sync::OnceLock::new();
+    T.get_or_init(Default::default)
+}
+
+/// Finished tasks kept for polling (newest first); older ones are dropped.
+const KEEP_FINISHED_TASKS: usize = 200;
+
+fn task_update(id: &str, f: impl FnOnce(&mut BackupTask)) {
+    let mut g = tasks().lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(t) = g.get_mut(id) {
+        f(t);
+    }
+    if g.len() > KEEP_FINISHED_TASKS {
+        let mut done: Vec<_> = g
+            .values()
+            .filter(|t| t.finished_at.is_some())
+            .map(|t| (t.finished_at, t.id.clone()))
+            .collect();
+        done.sort();
+        let excess = g.len() - KEEP_FINISHED_TASKS;
+        for (_, k) in done.into_iter().take(excess) {
+            g.remove(&k);
+        }
+    }
+}
+
+#[derive(Deserialize, Default)]
+struct CreateQuery {
+    /// Answer 202 with a task id at once instead of waiting for the archive.
+    #[serde(default, rename = "async")]
+    is_async: bool,
+}
+
+/// Start the backup as its own task: it runs to completion (and cleans up
+/// after itself) even when the caller's connection is dropped.
+fn spawn_backup(
+    state: &Arc<AppState>,
+    payload: BackupConfig,
+) -> (
+    String,
+    tokio::task::JoinHandle<Result<Backup, horcrux_common::Error>>,
+) {
+    let task_id = uuid::Uuid::new_v4().to_string();
+    tasks().lock().unwrap_or_else(|e| e.into_inner()).insert(
+        task_id.clone(),
+        BackupTask {
+            id: task_id.clone(),
+            target_id: payload.target_id.clone(),
+            status: "running".into(),
+            started_at: chrono::Utc::now(),
+            finished_at: None,
+            backup: None,
+            error: None,
+        },
+    );
+    let st = state.clone();
+    let tid = task_id.clone();
+    let handle = tokio::spawn(async move {
+        let started = std::time::Instant::now();
+        let result = st.backup_manager.create_backup(payload).await;
+        match &result {
+            Ok(backup) => {
+                st.ws_state.broadcast_backup_completed(
+                    backup.target_id.clone(),
+                    backup.id.clone(),
+                    backup.size,
+                    started.elapsed().as_secs(),
+                );
+                let backup = backup.clone();
+                task_update(&tid, |t| {
+                    t.status = "ok".into();
+                    t.finished_at = Some(chrono::Utc::now());
+                    t.backup = Some(backup);
+                });
+            }
+            Err(e) => {
+                tracing::error!("backup task {tid}: {e}");
+                task_update(&tid, |t| {
+                    t.status = "failed".into();
+                    t.finished_at = Some(chrono::Utc::now());
+                    t.error = Some(e.to_string());
+                });
+            }
+        }
+        result
+    });
+    (task_id, handle)
+}
+
 async fn create_backup(
     State(state): St,
+    Query(q): Query<CreateQuery>,
     Json(payload): Json<BackupConfig>,
-) -> Result<(StatusCode, Json<Backup>), ApiError> {
-    let started = std::time::Instant::now();
-    let backup = state.backup_manager.create_backup(payload).await?;
-    state.ws_state.broadcast_backup_completed(
-        backup.target_id.clone(),
-        backup.id.clone(),
-        backup.size,
-        started.elapsed().as_secs(),
-    );
-    Ok((StatusCode::CREATED, Json(backup)))
+) -> Result<axum::response::Response, ApiError> {
+    use axum::response::IntoResponse;
+    let (task_id, handle) = spawn_backup(&state, payload);
+    if q.is_async {
+        let t = tasks().lock().unwrap_or_else(|e| e.into_inner())[&task_id].clone();
+        return Ok((StatusCode::ACCEPTED, Json(t)).into_response());
+    }
+    // Waiting is safe to abandon: the task above keeps going if this
+    // request's future is dropped.
+    let backup = handle
+        .await
+        .map_err(|e| horcrux_common::Error::System(format!("backup task failed: {e}")))??;
+    Ok((StatusCode::CREATED, Json(backup)).into_response())
+}
+
+async fn list_backup_tasks() -> Json<Vec<BackupTask>> {
+    let mut v: Vec<BackupTask> = tasks()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .values()
+        .cloned()
+        .collect();
+    v.sort_by_key(|a| std::cmp::Reverse(a.started_at));
+    Json(v)
+}
+
+async fn get_backup_task(Path(id): Path<String>) -> Result<Json<BackupTask>, ApiError> {
+    tasks()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&id)
+        .cloned()
+        .map(Json)
+        .ok_or_else(|| ApiError::NotFound(format!("backup task {id} not found")))
 }
 
 async fn update_backup(

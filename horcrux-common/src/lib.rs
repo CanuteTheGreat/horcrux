@@ -4,9 +4,11 @@ pub mod auth;
 pub mod console;
 pub mod lxc;
 pub mod pci_layout;
+pub mod pentest;
 pub mod remote_play;
 pub mod security;
 pub mod security_activity;
+pub mod system_logs;
 
 pub use lxc::{
     LxcCatalogEntry, LxcFeatures, LxcMount, LxcNet, LxcOptions, LxcSnapshot, LxcTemplate,

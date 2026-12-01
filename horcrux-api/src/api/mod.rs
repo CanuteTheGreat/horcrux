@@ -8,6 +8,7 @@ pub mod auth;
 #[cfg(feature = "backup")]
 pub mod backup;
 pub mod ceph_admin;
+pub mod ceph_install;
 #[cfg(feature = "cluster")]
 pub mod cluster_join;
 pub mod container_runtimes;
@@ -32,6 +33,7 @@ pub mod hx_console;
 #[cfg(feature = "cluster")]
 pub mod idle_power;
 pub mod import_cleanup;
+pub mod infra_map;
 pub mod inventory;
 #[cfg(feature = "kubernetes")]
 pub mod k8s_config;

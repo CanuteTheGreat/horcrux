@@ -11,6 +11,7 @@ pub mod import;
 pub mod migrate;
 pub mod monitor;
 pub mod nas;
+pub mod platform;
 pub mod power;
 pub mod replication;
 pub mod snapshot;

@@ -144,7 +144,7 @@ RDEPEND="
 # provider directly instead of a nonexistent virtual.
 DEPEND="
 	${RDEPEND}
-	|| ( >=dev-lang/rust-1.82:= >=dev-lang/rust-bin-1.82:= )
+	|| ( >=dev-lang/rust-1.82 >=dev-lang/rust-bin-1.82 )
 "
 
 BDEPEND=""

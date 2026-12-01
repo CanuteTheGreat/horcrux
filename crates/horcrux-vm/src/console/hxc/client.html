@@ -2,33 +2,111 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+<meta name="color-scheme" content="dark light">
+<meta name="theme-color" content="#161b22" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#f6f8fa" media="(prefers-color-scheme: light)">
+<!-- phones: "Add to Home Screen" opens the console without browser bars -->
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Horcrux Console">
 <title>Horcrux Console</title>
 <style>
-  html, body { margin: 0; height: 100%; background: #0d1014; color: #d8dee6; font: 13px system-ui, sans-serif; }
-  #bar { display: flex; gap: .5rem; align-items: center; padding: .35rem .6rem; background: #161b22; border-bottom: 1px solid #2a313b; }
-  #bar button, #bar a { background: #222a35; color: #d8dee6; border: 1px solid #36404d; border-radius: 4px; padding: .2rem .6rem; font: inherit; cursor: pointer; text-decoration: none; }
-  #bar button:hover, #bar a:hover { background: #2c3644; }
-  #status { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  #stats { color: #8b96a5; font-variant-numeric: tabular-nums; }
-  #wrap { position: absolute; top: 37px; left: 0; right: 0; bottom: 0; display: flex; align-items: center; justify-content: center; }
-  #screen { max-width: 100%; max-height: 100%; width: 100%; height: 100%; object-fit: contain; outline: none; background: #000; }
-  #msg { position: absolute; inset: 37px 0 0 0; display: none; align-items: center; justify-content: center; text-align: center; padding: 2rem; }
+  :root { --bg: #0d1014; --fg: #d8dee6; --bar: #161b22; --line: #2a313b; --btn: #222a35; --btnh: #2c3644;
+          --btnline: #36404d; --muted: #8b96a5; --on: #1f6feb; --onfg: #fff; }
+  @media (prefers-color-scheme: light) {
+    :root:root { --bg: #f6f8fa; --fg: #1f2328; --bar: #f6f8fa; --line: #d0d7de; --btn: #fff; --btnh: #eaeef2;
+                 --btnline: #818b98; --muted: #59636e; --on: #0969da; --onfg: #fff; }
+  }
+  html { height: 100%; }
+  body { margin: 0; height: 100%; display: flex; flex-direction: column; background: var(--bg); color: var(--fg);
+         font: 13px system-ui, sans-serif; overflow: hidden; overscroll-behavior: none; }
+  @supports (height: 100dvh) { body { height: 100dvh; } }
+  #bar { display: flex; flex-wrap: wrap; gap: .4rem .5rem; align-items: center; background: var(--bar);
+         border-bottom: 1px solid var(--line);
+         padding: calc(.35rem + env(safe-area-inset-top)) calc(.6rem + env(safe-area-inset-right)) .35rem calc(.6rem + env(safe-area-inset-left)); }
+  #bar button, #bar a, #keybar button { background: var(--btn); color: var(--fg); border: 1px solid var(--btnline); border-radius: 4px;
+         padding: .2rem .6rem; font: inherit; cursor: pointer; text-decoration: none; touch-action: manipulation; }
+  /* hover only where a pointer hovers: on touch screens :hover sticks after a tap */
+  @media (hover: hover) {
+    #bar button:hover, #bar a:hover, #keybar button:hover { background: var(--btnh); }
+  }
+  /* finger-sized targets on touch screens (Apple: 44 pt, Android: 48 dp) */
+  body.touch #bar button, body.touch #bar a { min-height: 44px; min-width: 44px; padding: .2rem .7rem;
+                                               display: inline-flex; align-items: center; justify-content: center; box-sizing: border-box; }
+  body.touch #keybar button { min-height: 44px; min-width: 48px; }
+  #bar button[aria-pressed="true"], #keybar button[aria-pressed="true"] { background: var(--on); color: var(--onfg); border-color: var(--on); }
+  #status { flex: 1; min-width: 8rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #stats { color: var(--muted); font-variant-numeric: tabular-nums; }
+  #tools { display: flex; flex-wrap: wrap; gap: .4rem; }
+  .touch-only, .short { display: none; }
+  body.touch .touch-only { display: inline-block; }
+  [hidden] { display: none !important; }
+  #wrap { position: relative; flex: 1; min-height: 0; overflow: hidden; background: #000; }
+  body.touch #wrap { touch-action: none; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+  #screen { position: absolute; left: 0; top: 0; width: 100%; height: 100%; object-fit: contain; outline: none;
+            background: #000; transform-origin: 0 0; }
+  #vcursor { position: absolute; left: 0; top: 0; width: 18px; height: 24px; pointer-events: none; display: none; z-index: 2;
+             background: no-repeat 0 0 / contain url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 16'%3E%3Cpath d='M1 1v13l3.5-3.5 2.5 5 2-1-2.5-5H11z' fill='%23fff' stroke='%23000'/%3E%3C/svg%3E"); }
+  #msg { position: absolute; inset: 0; display: none; align-items: center; justify-content: center; text-align: center;
+         padding: 2rem; color: #d8dee6; z-index: 4; }
   #msg.show { display: flex; }
   #msg div { max-width: 40rem; line-height: 1.5; }
+  /* key bar above the on-screen keyboard (bottom: the keyboard's height, from the visual viewport) */
+  #keybar { display: flex; gap: .3rem; overflow-x: auto; background: var(--bar); border-top: 1px solid var(--line);
+            padding: .3rem calc(.4rem + env(safe-area-inset-right)) calc(.3rem + env(safe-area-inset-bottom)) calc(.4rem + env(safe-area-inset-left));
+            -webkit-overflow-scrolling: touch; scrollbar-width: none; }
+  /* more keys to the right: the bar fades out at the edge it scrolls to */
+  #keybar.more-right { -webkit-mask-image: linear-gradient(to right, #000 70%, transparent);
+                       mask-image: linear-gradient(to right, #000 70%, transparent); }
+  #keybar.more-left.more-right { -webkit-mask-image: linear-gradient(to right, transparent, #000 30%, #000 70%, transparent);
+                                 mask-image: linear-gradient(to right, transparent, #000 30%, #000 70%, transparent); }
+  #keybar.more-left:not(.more-right) { -webkit-mask-image: linear-gradient(to right, transparent, #000 30%);
+                                       mask-image: linear-gradient(to right, transparent, #000 30%); }
+  #keybar button { flex: 0 0 auto; min-width: 2.6rem; min-height: 2.4rem; font-size: 14px; }
+  /* on-screen keyboard input: 16px or iOS zooms the page when it gets focus */
+  #kbd { position: fixed; left: 0; bottom: 0; width: 1px; height: 1px; opacity: 0; font-size: 16px; border: 0; padding: 0;
+         resize: none; caret-color: transparent; color: transparent; background: transparent; }
+  /* virtual gamepad */
+  #vpad { position: absolute; inset: 0; pointer-events: none; z-index: 3; }
+  #vpad .c { position: absolute; pointer-events: auto; touch-action: none; border: 2px solid rgba(255,255,255,.45);
+             background: rgba(30,36,46,.38); color: rgba(255,255,255,.85); display: flex; align-items: center;
+             justify-content: center; font: 600 15px system-ui, sans-serif; -webkit-user-select: none; user-select: none; box-sizing: border-box; }
+  #vpad .c.on { background: rgba(31,111,235,.65); }
+  #vpad .btn { width: 13vmin; height: 13vmin; max-width: 64px; max-height: 64px; border-radius: 50%; }
+  #vpad .sh { width: 17vmin; height: 9vmin; max-width: 86px; max-height: 46px; border-radius: 10px; font-size: 13px; }
+  #vpad .sm { width: 12vmin; height: 7vmin; max-width: 60px; max-height: 34px; border-radius: 12px; font-size: 11px; padding: 0 2px; }
+  #vpad .stick { width: 30vmin; height: 30vmin; max-width: 150px; max-height: 150px; border-radius: 50%; }
+  #vpad .knob { width: 40%; height: 40%; border-radius: 50%; background: rgba(255,255,255,.55); pointer-events: none; }
+  #vpad .dp { width: 11vmin; height: 11vmin; max-width: 54px; max-height: 54px; border-radius: 8px; }
+  @media (max-width: 700px) {
+    #title, #stats { display: none; }
+    body.show-stats #stats { display: block; width: 100%; font-size: 11px; }
+    .long { display: none; }
+    .short { display: inline; }
+  }
 </style>
 </head>
 <body>
 <div id="bar">
-  <strong>Horcrux Console</strong>
-  <span id="status" data-state="starting">Connecting...</span>
+  <strong id="title">Horcrux Console</strong>
+  <span id="status" data-state="starting" title="Tap for statistics">Connecting...</span>
   <span id="stats"></span>
-  <button id="btn-cad" title="Send Ctrl+Alt+Del">Ctrl+Alt+Del</button>
-  <button id="btn-full" title="Full screen">Full screen</button>
-  <a id="classic" href="#" title="VNC, SPICE or serial console">Classic console</a>
+  <span id="tools">
+    <button id="btn-kbd" class="touch-only" title="On-screen keyboard" aria-pressed="false">Keyboard</button>
+    <button id="btn-mode" class="touch-only" title="Touch: tap where you point. Trackpad: move the pointer, tap to click.">Touch</button>
+    <button id="btn-pad" class="touch-only" title="On-screen gamepad" aria-pressed="false" hidden>Gamepad</button>
+    <button id="btn-fit" class="touch-only" title="Undo the zoom" hidden>Fit</button>
+    <button id="btn-saver" class="touch-only" title="Data saver: lower bitrate and frame rate (mobile data, battery)" aria-pressed="false">Data saver</button>
+    <button id="btn-cad" title="Send Ctrl+Alt+Del"><span class="long">Ctrl+Alt+Del</span><span class="short">C-A-Del</span></button>
+    <button id="btn-full" title="Full screen"><span class="long">Full screen</span><span class="short">Full</span></button>
+    <a id="classic" href="#" title="VNC, SPICE or serial console"><span class="long">Classic console</span><span class="short">Classic</span></a>
+  </span>
 </div>
-<div id="wrap"><video id="screen" autoplay muted playsinline tabindex="0"></video></div>
-<div id="msg"><div id="msgtext"></div></div>
+<div id="wrap"><video id="screen" autoplay muted playsinline tabindex="0"></video><div id="vcursor"></div><div id="vpad" hidden></div><div id="msg"><div id="msgtext"></div></div></div>
+<div id="keybar" hidden></div>
+<textarea id="kbd" aria-label="Keyboard input for the remote screen" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false" enterkeyhint="enter" rows="1"></textarea>
 <script>
 "use strict";
 (() => {
@@ -38,6 +116,16 @@
   const statsEl = document.getElementById("stats");
   const video = document.getElementById("screen");
   const msg = document.getElementById("msg");
+  const wrap = document.getElementById("wrap");
+  const kbd = document.getElementById("kbd");
+  // A phone or tablet (or a touch screen): touch input, key bar, zoom,
+  // virtual gamepad and data saver (phase C7). Mouse and keyboard keep
+  // working next to it (tablets with a trackpad or a Bluetooth keyboard).
+  const TOUCH = (window.matchMedia && matchMedia("(pointer: coarse)").matches) || navigator.maxTouchPoints > 0 || "ontouchstart" in window;
+  if (TOUCH) document.body.classList.add("touch");
+  let lastPointerType = "mouse", lastTouchAt = -1e9;
+  // compatibility mouse events a browser makes up after a touch
+  const fromTouch = () => performance.now() - lastTouchAt < 1000;
   document.getElementById("classic").href = "/vms/" + encodeURIComponent(VM) + "/console?classic=1";
   document.getElementById("classic").target = "_top";
 
@@ -238,17 +326,19 @@
   // Gaming profile with guest tools: pointer lock + raw relative motion.
   const locked = () => document.pointerLockElement === video;
   video.addEventListener("click", () => {
+    if (lastPointerType === "touch") return;
     if (hxc.hello && hxc.hello.profile === "gaming" && hxc.hello.relative && !locked()) {
       try { video.requestPointerLock({ unadjustedMovement: true }); } catch { try { video.requestPointerLock(); } catch {} }
     }
   });
   hxc.relMove = (dx, dy) => { markInput(); motion(2, dx, dy); };
   video.addEventListener("mousemove", (e) => {
+    if (fromTouch()) return;
     if (locked()) { if (e.movementX || e.movementY) motion(2, e.movementX, e.movementY); return; }
     const p = guestXY(e); if (p) motion(1, p[0], p[1]);
   });
-  video.addEventListener("mousedown", (e) => { video.focus(); e.preventDefault(); const p = guestXY(e); if (p) motion(1, p[0], p[1]); markInput(); send("keys", JSON.stringify({ t: "btn", b: e.button, down: true })); });
-  video.addEventListener("mouseup", (e) => { e.preventDefault(); send("keys", JSON.stringify({ t: "btn", b: e.button, down: false })); });
+  video.addEventListener("mousedown", (e) => { if (fromTouch()) return; video.focus(); e.preventDefault(); const p = guestXY(e); if (p) motion(1, p[0], p[1]); markInput(); send("keys", JSON.stringify({ t: "btn", b: e.button, down: true })); });
+  video.addEventListener("mouseup", (e) => { if (fromTouch()) return; e.preventDefault(); send("keys", JSON.stringify({ t: "btn", b: e.button, down: false })); });
   video.addEventListener("contextmenu", (e) => e.preventDefault());
   // The guest tools encode at the guest's own mode: when the guest
   // resizes (ctl resize, a game switching modes) the decoded size is the
@@ -262,9 +352,21 @@
   document.getElementById("btn-cad").onclick = () => {
     for (const c of ["ControlLeft", "AltLeft", "Delete"]) hxc.sendKey(c, true);
     for (const c of ["Delete", "AltLeft", "ControlLeft"]) hxc.sendKey(c, false);
-    video.focus();
+    if (!TOUCH) video.focus();
   };
-  document.getElementById("btn-full").onclick = () => { (document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen()).catch(() => {}); };
+  // Full screen: the standard API, Safari's prefixed one on iPad; iPhone
+  // Safari has none for pages (Add to Home Screen gives a full-screen app).
+  const fsRoot = document.documentElement;
+  const fsEnter = fsRoot.requestFullscreen || fsRoot.webkitRequestFullscreen;
+  const fsExit = document.exitFullscreen || document.webkitExitFullscreen;
+  const fsElement = () => document.fullscreenElement || document.webkitFullscreenElement;
+  if (!fsEnter) document.getElementById("btn-full").hidden = true;
+  document.getElementById("btn-full").onclick = () => {
+    try {
+      const r = fsElement() ? fsExit.call(document) : fsEnter.call(fsRoot);
+      if (r && r.catch) r.catch(() => {});
+    } catch (_) {}
+  };
 
   // ---- clipboard (VM.Console.Clipboard + guest tools) ----
   hxc.guestClipboard = null;
@@ -280,16 +382,19 @@
   }
 
   // ---- resize the guest to the window (guest tools) ----
-  hxc.resize = (width, height, refresh_hz) => send("ctl", JSON.stringify({ t: "resize", width, height, refresh_hz: refresh_hz || 0 }));
+  hxc.resize = (width, height, refresh_hz) => { hxc.lastResize = { width, height }; send("ctl", JSON.stringify({ t: "resize", width, height, refresh_hz: refresh_hz || 0 })); };
   let resizeTimer = null;
-  window.addEventListener("resize", () => {
+  function guestResize() {
     if (!hxc.hello || !hxc.hello.resize || hxc.noAutoResize) return;
+    // the on-screen keyboard shrinks the viewport: that is not a new screen size
+    if (document.activeElement === kbd) return;
     clearTimeout(resizeTimer);
     resizeTimer = setTimeout(() => {
-      const r = video.getBoundingClientRect(), d = window.devicePixelRatio || 1;
+      const r = wrap.getBoundingClientRect(), d = window.devicePixelRatio || 1;
       hxc.resize(Math.round(r.width * d) & ~1, Math.round(r.height * d) & ~1);
     }, 400);
-  });
+  }
+  window.addEventListener("resize", guestResize);
 
   // ---- gamepads (W3C standard mapping -> pad channel) ----
   function padBytes(p) {
@@ -336,8 +441,10 @@
         img.data[i] = bytes[i + 2]; img.data[i + 1] = bytes[i + 1]; img.data[i + 2] = bytes[i]; img.data[i + 3] = bytes[i + 3];
       }
       x.putImageData(img, 0, 0);
-      hxc.cursor = "url(" + c.toDataURL() + ") " + m.hx + " " + m.hy + ", default";
+      hxc.cursorImg = { url: c.toDataURL(), w: m.w, h: m.h, hx: m.hx, hy: m.hy };
+      hxc.cursor = "url(" + hxc.cursorImg.url + ") " + m.hx + " " + m.hy + ", default";
       video.style.cursor = hxc.cursor;
+      if (hxc.onCursorShape) hxc.onCursorShape();
     } else if (m.t === "pos") {
       hxc.cursorPos = { x: m.x, y: m.y, on: m.on };
       video.style.cursor = m.on ? (hxc.cursor || "default") : "none";
@@ -349,6 +456,7 @@
       hxc.hello = m; hxc.codec = m.codec;
       if (m.width) hxc.guest = { width: m.width, height: m.height };
       setState("connected", "Connected: " + (m.codec || "?") + " via " + (m.encoder || "?") + ", " + m.profile + (m.input ? "" : " (view only)"));
+      if (hxc.onHello) hxc.onHello(m);
     } else if (m.t === "layout") {
       hxc.guest = { width: m.width, height: m.height };
     } else if (m.t === "pong") {
@@ -399,7 +507,7 @@
     let t = " | " + (l.path === "relay" ? "via relay (WAN)" : l.path === "direct" ? "direct" : "");
     if (l.estimate_kbps) t += ", link ~" + mbit(l.estimate_kbps);
     if (l.target) {
-      const why = { link: "the link", uplink: "the node's upload", profile: "the profile", floor: "the minimum" }[l.target.limit] || l.target.limit;
+      const why = { link: "the link", uplink: "the node's upload", profile: "the profile", floor: "the minimum", client: "the data saver" }[l.target.limit] || l.target.limit;
       t += ", sending " + l.target.width + "x" + l.target.height + " " + l.target.fps + " fps at " + mbit(l.target.kbps) + " (limited by " + why + ")";
     }
     const s = hxc.server;
@@ -416,6 +524,526 @@
     } };
     requestAnimationFrame(step);
   }
+
+  // ================================================================
+  // Phones and tablets (phase C7): touch input, key bar + on-screen
+  // keyboard, pinch zoom, virtual gamepad, data saver, orientation.
+  // Behaviour values come from the node (hello.mobile, [console] mobile);
+  // the user's own choices are remembered per browser (localStorage).
+  // ================================================================
+  const M = hxc.mobile = {
+    touch: TOUCH, mode: null, zoom: 1, tx: 0, ty: 0, cursor: null, saver: false, saverWhy: "",
+    pad: false, keyboard: false, gestures: [], typed: 0, unmapped: 0, layouts: 0, settings: null,
+  };
+  const store = {
+    get: (k) => { try { return localStorage.getItem("hxc." + k); } catch (_) { return null; } },
+    set: (k, v) => { try { if (v === null) localStorage.removeItem("hxc." + k); else localStorage.setItem("hxc." + k, v); } catch (_) {} },
+  };
+  const S = () => M.settings;
+  const btnKbd = document.getElementById("btn-kbd"), btnMode = document.getElementById("btn-mode");
+  const btnPad = document.getElementById("btn-pad"), btnFit = document.getElementById("btn-fit");
+  const btnSaver = document.getElementById("btn-saver");
+  const keybar = document.getElementById("keybar"), vpadEl = document.getElementById("vpad");
+  const vcursor = document.getElementById("vcursor");
+  function note(kind, extra) {
+    M.gestures.push(Object.assign({ kind, at: performance.now() }, extra || {}));
+    if (M.gestures.length > 100) M.gestures.shift();
+  }
+  statusEl.addEventListener("click", () => document.body.classList.toggle("show-stats"));
+
+  // -- geometry: guest pixels <-> wrap-relative CSS pixels (zoom included)
+  function guestScale() {
+    const r = video.getBoundingClientRect();
+    const gw = hxc.guest.width || video.videoWidth, gh = hxc.guest.height || video.videoHeight;
+    if (!gw || !gh) return null;
+    const s = Math.min(r.width / gw, r.height / gh);
+    return { r, gw, gh, s, ox: r.left + (r.width - gw * s) / 2, oy: r.top + (r.height - gh * s) / 2 };
+  }
+  function clientOfGuest(gx, gy) {
+    const g = guestScale(); if (!g) return null;
+    const w = wrap.getBoundingClientRect();
+    return [g.ox + gx * g.s - w.left, g.oy + gy * g.s - w.top];
+  }
+
+  // -- zoom and pan of the remote screen (a CSS transform; pointer
+  // mapping reads the transformed box, so taps land where they look)
+  function applyZoom() {
+    const w = wrap.clientWidth, h = wrap.clientHeight;
+    M.zoom = Math.max(1, Math.min(M.zoom, (S() ? S().max_zoom_pct : 100) / 100));
+    M.tx = Math.min(0, Math.max(w - w * M.zoom, M.tx));
+    M.ty = Math.min(0, Math.max(h - h * M.zoom, M.ty));
+    if (M.zoom === 1) { M.tx = 0; M.ty = 0; }
+    video.style.transform = M.zoom === 1 ? "" : "translate(" + M.tx + "px," + M.ty + "px) scale(" + M.zoom + ")";
+    btnFit.hidden = M.zoom === 1;
+    placeCursor();
+  }
+  hxc.setZoom = (z, tx, ty) => { M.zoom = z; M.tx = tx || 0; M.ty = ty || 0; applyZoom(); };
+  btnFit.onclick = () => { hxc.setZoom(1); note("fit"); };
+
+  // -- the trackpad-mode pointer, drawn by the client (the stream has no cursor)
+  function placeCursor() {
+    const show = M.mode === "trackpad" && M.cursor && !(hxc.hello && hxc.hello.profile === "gaming" && hxc.hello.relative);
+    vcursor.style.display = show ? "block" : "none";
+    if (!show) return;
+    const c = clientOfGuest(M.cursor.x, M.cursor.y); if (!c) return;
+    const img = hxc.cursorImg;
+    if (img) {
+      const g = guestScale(), s = g ? g.s : 1;
+      vcursor.style.backgroundImage = "url(" + img.url + ")";
+      vcursor.style.width = Math.max(8, img.w * s) + "px"; vcursor.style.height = Math.max(8, img.h * s) + "px";
+      vcursor.style.left = (c[0] - img.hx * s) + "px"; vcursor.style.top = (c[1] - img.hy * s) + "px";
+    } else {
+      vcursor.style.left = c[0] + "px"; vcursor.style.top = c[1] + "px";
+    }
+  }
+  hxc.onCursorShape = placeCursor;
+  function cursorInit() {
+    const gw = hxc.guest.width || video.videoWidth || 0, gh = hxc.guest.height || video.videoHeight || 0;
+    if (!M.cursor && gw && gh) {
+      const p = hxc.cursorPos;
+      M.cursor = p && p.x >= 0 ? { x: p.x, y: p.y } : { x: gw >> 1, y: gh >> 1 };
+    }
+  }
+  // keep the trackpad pointer in view while zoomed
+  function followCursor() {
+    if (M.zoom === 1 || !M.cursor) return;
+    const c = clientOfGuest(M.cursor.x, M.cursor.y); if (!c) return;
+    const w = wrap.clientWidth, h = wrap.clientHeight, m = Math.min(w, h) * 0.1;
+    if (c[0] < m) M.tx += m - c[0]; else if (c[0] > w - m) M.tx -= c[0] - (w - m);
+    if (c[1] < m) M.ty += m - c[1]; else if (c[1] > h - m) M.ty -= c[1] - (h - m);
+    applyZoom();
+  }
+  function cursorBy(dx, dy) {
+    const g = guestScale(); if (!g) return;
+    cursorInit(); if (!M.cursor) return;
+    const k = S().trackpad_speed_pct / 100;
+    if (hxc.hello && hxc.hello.profile === "gaming" && hxc.hello.relative) {
+      markInput(); motion(2, Math.round(dx * k * (window.devicePixelRatio || 1)), Math.round(dy * k * (window.devicePixelRatio || 1)));
+      return;
+    }
+    M.cursor.x = Math.max(0, Math.min(g.gw - 1, M.cursor.x + dx * k / g.s));
+    M.cursor.y = Math.max(0, Math.min(g.gh - 1, M.cursor.y + dy * k / g.s));
+    motion(1, Math.round(M.cursor.x), Math.round(M.cursor.y));
+    placeCursor(); followCursor();
+  }
+
+  // -- buttons on the guest
+  const btn = (b, down) => { if (down) markInput(); send("keys", JSON.stringify({ t: "btn", b, down })); };
+  function clickAt(p, b) {
+    if (p) { markInput(); motion(1, p[0], p[1]); }
+    btn(b, true); btn(b, false);
+  }
+  const cursorPoint = () => { cursorInit(); return M.cursor ? [Math.round(M.cursor.x), Math.round(M.cursor.y)] : null; };
+  function wheel(dx, dy) { markInput(); send("keys", JSON.stringify({ t: "wheel", dx, dy })); }
+
+  // -- touch gestures on the screen
+  //   touch mode:    tap = click there; touch, hold or move = drag; 
+  //   trackpad mode: move = pointer; tap = click; tap then touch + move = drag;
+  //   both:          two-finger tap = right click, two-finger drag = scroll,
+  //                  pinch = zoom (and pan), three-finger tap = middle click.
+  const pts = new Map();
+  let gst = null, lastTapEnd = -1e9;
+  function setMode(m) {
+    M.mode = m === "trackpad" ? "trackpad" : "touch";
+    btnMode.textContent = M.mode === "trackpad" ? "Trackpad" : "Touch";
+    btnMode.setAttribute("aria-pressed", M.mode === "trackpad" ? "true" : "false");
+    if (M.mode === "trackpad") cursorInit();
+    placeCursor();
+  }
+  hxc.setTouchMode = (m) => { setMode(m); store.set("touchMode", M.mode); };
+  btnMode.onclick = () => { hxc.setTouchMode(M.mode === "trackpad" ? "touch" : "trackpad"); note("mode", { mode: M.mode }); };
+  function midDist() {
+    const a = [...pts.values()];
+    if (a.length < 2) return null;
+    return { mx: (a[0].x + a[1].x) / 2, my: (a[0].y + a[1].y) / 2, d: Math.hypot(a[0].x - a[1].x, a[0].y - a[1].y) || 1 };
+  }
+  function releaseGesture() {
+    if (!gst) return;
+    clearTimeout(gst.timer);
+    if (gst.pressed) { btn(0, false); note("drag-end"); }
+    gst = null;
+  }
+  // touches on the on-screen gamepad are the gamepad's, not the screen's
+  const onPad = (e) => !!(e.target && e.target.closest && e.target.closest("#vpad .c"));
+  function onDown(e) {
+    lastPointerType = e.pointerType;
+    if (e.pointerType !== "touch" || onPad(e)) return;
+    lastTouchAt = performance.now();
+    if (!S() || !hxc.hello) return;
+    if (e.cancelable) e.preventDefault();
+    try { wrap.setPointerCapture(e.pointerId); } catch (_) {}
+    if (document.activeElement !== kbd) { try { video.focus({ preventScroll: true }); } catch (_) {} }
+    const now = performance.now();
+    pts.set(e.pointerId, { x0: e.clientX, y0: e.clientY, x: e.clientX, y: e.clientY });
+    if (pts.size === 1) {
+      gst = { kind: "one", t0: now, moved: false, pressed: false, lx: e.clientX, ly: e.clientY,
+              tapDrag: M.mode === "trackpad" && now - lastTapEnd < S().double_tap_ms, timer: null };
+      if (M.mode === "touch") {
+        const p = guestXY(e);
+        if (p) { markInput(); motion(1, p[0], p[1]); gst.p = p; }
+        // held still: press (a long touch drags, e.g. a window or a selection)
+        gst.timer = setTimeout(() => {
+          if (gst && gst.kind === "one" && !gst.moved && !gst.pressed) { gst.pressed = true; btn(0, true); note("hold"); }
+        }, S().tap_max_ms);
+      }
+    } else if (pts.size === 2 && gst && gst.kind === "one" && !gst.pressed) {
+      clearTimeout(gst.timer);
+      const md = midDist();
+      gst = { kind: "two", t0: gst.t0, t1: now, decided: null, d0: md.d, m0x: md.mx, m0y: md.my, lmx: md.mx, lmy: md.my,
+              z0: M.zoom, tx0: M.tx, ty0: M.ty, ax: 0, ay: 0, wl: wrap.getBoundingClientRect() };
+    } else if (pts.size === 3 && gst && gst.kind === "two" && !gst.decided) {
+      gst.kind = "three";
+    }
+  }
+  function onMove(e) {
+    if (e.pointerType !== "touch") return;
+    const pt = pts.get(e.pointerId); if (!pt || !gst) return;
+    if (e.cancelable) e.preventDefault();
+    lastTouchAt = performance.now();
+    pt.x = e.clientX; pt.y = e.clientY;
+    const slop = S().tap_slop_px;
+    if (gst.kind === "one") {
+      let fromX = gst.lx, fromY = gst.ly;
+      if (!gst.moved && Math.hypot(pt.x - pt.x0, pt.y - pt.y0) > slop) {
+        // past the tap threshold: the travel so far counts too
+        gst.moved = true; fromX = pt.x0; fromY = pt.y0;
+      }
+      if (M.mode === "touch") {
+        const p = guestXY(e);
+        if (gst.moved && !gst.pressed) { gst.pressed = true; btn(0, true); note("drag-start"); }
+        if (p) motion(1, p[0], p[1]);
+      } else if (gst.moved) {
+        if (gst.tapDrag && !gst.pressed) { gst.pressed = true; btn(0, true); note("drag-start"); }
+        cursorBy(e.clientX - fromX, e.clientY - fromY);
+      }
+      gst.lx = e.clientX; gst.ly = e.clientY;
+    } else if (gst.kind === "two") {
+      const md = midDist(); if (!md) return;
+      if (!gst.decided) {
+        if (Math.abs(md.d / gst.d0 - 1) > 0.15) gst.decided = "pinch";
+        else if (Math.hypot(md.mx - gst.m0x, md.my - gst.m0y) > slop) gst.decided = "scroll";
+        if (gst.decided) note(gst.decided + "-start");
+      }
+      if (gst.decided === "pinch") {
+        // keep the content under the fingers' first midpoint under their midpoint
+        const ax = gst.m0x - gst.wl.left, ay = gst.m0y - gst.wl.top;
+        const px = (ax - gst.tx0) / gst.z0, py = (ay - gst.ty0) / gst.z0;
+        M.zoom = gst.z0 * md.d / gst.d0;
+        const maxz = S().max_zoom_pct / 100;
+        M.zoom = Math.max(1, Math.min(maxz, M.zoom));
+        M.tx = (md.mx - gst.wl.left) - px * M.zoom; M.ty = (md.my - gst.wl.top) - py * M.zoom;
+        applyZoom();
+      } else if (gst.decided === "scroll") {
+        // natural scrolling: content follows the fingers
+        gst.ax += md.mx - gst.lmx; gst.ay += md.my - gst.lmy;
+        const step = S().scroll_step_px;
+        while (Math.abs(gst.ay) >= step) { const s = Math.sign(gst.ay); wheel(0, -s); gst.ay -= s * step; note("scroll", { dy: -s }); }
+        while (Math.abs(gst.ax) >= step) { const s = Math.sign(gst.ax); wheel(-s, 0); gst.ax -= s * step; note("scroll", { dx: -s }); }
+      }
+      gst.lmx = md.mx; gst.lmy = md.my;
+    }
+  }
+  function onUp(e) {
+    if (e.pointerType !== "touch") return;
+    const pt = pts.get(e.pointerId); if (!pt) return;
+    if (e.cancelable) e.preventDefault();
+    lastTouchAt = performance.now();
+    pts.delete(e.pointerId);
+    if (!gst) return;
+    const now = performance.now(), cancelled = e.type === "pointercancel";
+    if (gst.kind === "one") {
+      clearTimeout(gst.timer);
+      if (!cancelled && !gst.moved && !gst.pressed && now - gst.t0 < S().tap_max_ms) {
+        if (M.mode === "touch") { clickAt(gst.p || guestXY(e), 0); note("tap", { x: gst.p && gst.p[0], y: gst.p && gst.p[1] }); }
+        else { clickAt(cursorPoint(), 0); note("tap", { cursor: cursorPoint() }); }
+        lastTapEnd = now;
+      }
+      releaseGesture();
+    } else if (pts.size === 0) {
+      const quick = now - gst.t1 < S().tap_max_ms * 2;
+      if (!cancelled && !gst.decided && quick) {
+        const b = gst.kind === "three" ? 1 : 2;
+        let p = cursorPoint();
+        if (M.mode === "touch") {
+          const g = guestScale();
+          if (g) {
+            const x = Math.round((gst.m0x - g.ox) / g.s), y = Math.round((gst.m0y - g.oy) / g.s);
+            p = [Math.max(0, Math.min(g.gw - 1, x)), Math.max(0, Math.min(g.gh - 1, y))];
+          }
+        }
+        clickAt(p, b);
+        note(b === 2 ? "right-click" : "middle-click", { x: p && p[0], y: p && p[1] });
+      }
+      if (gst && gst.decided) note(gst.decided + "-end", { zoom: M.zoom });
+      gst = null;
+    }
+  }
+  wrap.addEventListener("pointerdown", onDown, { passive: false });
+  wrap.addEventListener("pointermove", onMove, { passive: false });
+  wrap.addEventListener("pointerup", onUp, { passive: false });
+  wrap.addEventListener("pointercancel", onUp, { passive: false });
+  document.addEventListener("pointerdown", (e) => { lastPointerType = e.pointerType; }, true);
+  // no page scroll/zoom, no long-press menu, no made-up mouse events
+  if (TOUCH) {
+    for (const t of ["touchstart", "touchmove", "touchend"]) {
+      wrap.addEventListener(t, (e) => { if (!e.target.closest || !e.target.closest("#vpad .c")) { if (e.cancelable) e.preventDefault(); } }, { passive: false });
+    }
+    for (const t of ["gesturestart", "gesturechange", "gestureend"]) document.addEventListener(t, (e) => e.preventDefault());
+  }
+
+  // -- on-screen keyboard and key bar
+  // Characters of the US layout -> key codes (+ Shift). The guest uses its
+  // own layout for the codes, as with a physical US keyboard.
+  const CHARS = {};
+  for (let i = 0; i < 26; i++) {
+    const l = String.fromCharCode(97 + i), code = "Key" + l.toUpperCase();
+    CHARS[l] = [code, false]; CHARS[l.toUpperCase()] = [code, true];
+  }
+  ")!@#$%^&*(".split("").forEach((c, i) => { CHARS[String(i)] = ["Digit" + i, false]; CHARS[c] = ["Digit" + i, true]; });
+  for (const [a, b, code] of [["-", "_", "Minus"], ["=", "+", "Equal"], ["[", "{", "BracketLeft"], ["]", "}", "BracketRight"],
+    ["\\", "|", "Backslash"], [";", ":", "Semicolon"], ["'", "\"", "Quote"], [",", "<", "Comma"], [".", ">", "Period"],
+    ["/", "?", "Slash"], ["`", "~", "Backquote"]]) { CHARS[a] = [code, false]; CHARS[b] = [code, true]; }
+  CHARS[" "] = ["Space", false]; CHARS["\n"] = ["Enter", false]; CHARS["\t"] = ["Tab", false];
+  // phone keyboards' "smart" punctuation
+  const SMART = { "\u2018": "'", "\u2019": "'", "\u201c": "\"", "\u201d": "\"", "\u2013": "-", "\u2014": "-", "\u2026": "...", "\u00a0": " " };
+  const MODS = { ControlLeft: "Ctrl", AltLeft: "Alt", ShiftLeft: "Shift", MetaLeft: "Win" };
+  const modState = {};   // code -> "once" | "locked"
+  const modBtns = {};
+  function setMod(code, st) {
+    if (!st) { if (modState[code]) hxc.sendKey(code, false); delete modState[code]; }
+    else { if (!modState[code]) hxc.sendKey(code, true); modState[code] = st; }
+    if (modBtns[code]) { modBtns[code].setAttribute("aria-pressed", st ? "true" : "false"); modBtns[code].textContent = MODS[code] + (st === "locked" ? " \u2022" : ""); }
+  }
+  function releaseOnce() { for (const c of Object.keys(modState)) if (modState[c] === "once") setMod(c, null); }
+  function tapKey(code) { hxc.sendKey(code, true); hxc.sendKey(code, false); M.typed++; releaseOnce(); }
+  function typeChar(c) {
+    const s = SMART[c]; if (s) { for (const x of s) typeChar(x); return; }
+    const k = CHARS[c];
+    if (!k) { M.unmapped++; return; }
+    const shift = k[1] && !modState.ShiftLeft;
+    if (shift) hxc.sendKey("ShiftLeft", true);
+    hxc.sendKey(k[0], true); hxc.sendKey(k[0], false);
+    if (shift) hxc.sendKey("ShiftLeft", false);
+    M.typed++; releaseOnce();
+  }
+  hxc.typeText = (t) => { for (const c of t) typeChar(c); };
+  const KEYBAR = [["Esc", "Escape"], ["Tab", "Tab"], ["Ctrl", "ControlLeft"], ["Alt", "AltLeft"], ["Shift", "ShiftLeft"],
+    ["Win", "MetaLeft"], ["\u2190", "ArrowLeft"], ["\u2191", "ArrowUp"], ["\u2193", "ArrowDown"], ["\u2192", "ArrowRight"],
+    ["Home", "Home"], ["End", "End"], ["PgUp", "PageUp"], ["PgDn", "PageDown"], ["Ins", "Insert"], ["Del", "Delete"],
+    ["\u232b", "Backspace"], ["\u21b5", "Enter"]];
+  for (let i = 1; i <= 12; i++) KEYBAR.push(["F" + i, "F" + i]);
+  KEYBAR.push(["Ctrl+Alt+Del", "cad"]);
+  for (const [label, code] of KEYBAR) {
+    const b = document.createElement("button");
+    b.type = "button"; b.textContent = label; b.dataset.code = code; b.tabIndex = -1; b.id = "kb-" + code;
+    if (MODS[code]) { modBtns[code] = b; b.setAttribute("aria-pressed", "false"); }
+    // keep the on-screen keyboard open: no focus change on press
+    b.addEventListener("mousedown", (e) => e.preventDefault());
+    b.addEventListener("click", () => {
+      if (code === "cad") document.getElementById("btn-cad").onclick();
+      else if (MODS[code]) setMod(code, !modState[code] ? "once" : modState[code] === "once" ? "locked" : null);
+      else tapKey(code);
+      note("key", { code });
+      if (M.keyboard) { try { kbd.focus({ preventScroll: true }); } catch (_) {} }
+    });
+    keybar.appendChild(b);
+  }
+  // scroll cue: fade the side(s) the key bar can still scroll to
+  function keybarCue() {
+    keybar.classList.toggle("more-left", keybar.scrollLeft > 2);
+    keybar.classList.toggle("more-right", keybar.scrollLeft + keybar.clientWidth < keybar.scrollWidth - 2);
+  }
+  keybar.addEventListener("scroll", keybarCue, { passive: true });
+  // Text arrives in a hidden textarea; diffing its value against what was
+  // there before covers every phone keyboard (Android sends no key codes
+  // while composing, autocorrect replaces whole words). A pad keeps
+  // Backspace working on an "empty" field.
+  const PAD = "________";
+  let last = PAD, composing = false;
+  function resetKbd() { kbd.value = PAD; last = PAD; try { kbd.setSelectionRange(PAD.length, PAD.length); } catch (_) {} }
+  resetKbd();
+  kbd.addEventListener("compositionstart", () => { composing = true; });
+  kbd.addEventListener("compositionend", () => { composing = false; setTimeout(() => { if (!composing && kbd.value === last) resetKbd(); }, 0); });
+  kbd.addEventListener("input", () => {
+    const v = kbd.value;
+    let i = 0; while (i < last.length && i < v.length && last[i] === v[i]) i++;
+    for (let k = last.length; k > i; k--) tapKey("Backspace");
+    for (const c of v.slice(i)) typeChar(c);
+    last = v;
+    if (!composing) resetKbd();
+  });
+  // a physical keyboard (Bluetooth, iPad keyboard) reports real key codes
+  kbd.addEventListener("keydown", (e) => {
+    if (!e.code || e.keyCode === 229 || e.isComposing || e.key === "Unidentified" || e.key === "Process") return;
+    e.preventDefault(); hxc.sendKey(e.code, true);
+  });
+  kbd.addEventListener("keyup", (e) => {
+    if (!e.code || e.keyCode === 229 || e.isComposing || e.key === "Unidentified" || e.key === "Process") return;
+    e.preventDefault(); hxc.sendKey(e.code, false);
+  });
+  function setKeyboard(on) {
+    M.keyboard = on;
+    btnKbd.setAttribute("aria-pressed", on ? "true" : "false");
+    keybar.hidden = !(on && S() && S().key_bar);
+    if (!keybar.hidden) keybarCue();
+    if (on) { resetKbd(); try { kbd.focus({ preventScroll: true }); } catch (_) { kbd.focus(); } }
+    else { kbd.blur(); for (const c of Object.keys(modState)) setMod(c, null); }
+    note("keyboard", { on });
+  }
+  hxc.setKeyboard = setKeyboard;
+  // the focus() must run inside the tap itself, or phones keep the keyboard closed
+  btnKbd.addEventListener("mousedown", (e) => e.preventDefault());
+  btnKbd.onclick = () => setKeyboard(!M.keyboard);
+  kbd.addEventListener("blur", () => {
+    // closed by the phone (its own "hide keyboard" key): keep the bar in step
+    setTimeout(() => { if (M.keyboard && document.activeElement !== kbd && !keybar.contains(document.activeElement)) setKeyboard(false); }, 300);
+  });
+
+  // -- virtual gamepad (W3C standard mapping: 0 A, 1 B, 2 X, 3 Y, 4 LB,
+  // 5 RB, 6 LT, 7 RT, 8 Back, 9 Start, 10 L3, 11 R3, 12-15 D-pad, 16 Guide)
+  const vstate = { index: 0, buttons: Array.from({ length: 17 }, () => ({ pressed: false, value: 0 })), axes: [0, 0, 0, 0] };
+  hxc.virtualPad = vstate;
+  function vIndex() {
+    const used = new Set();
+    try { for (const p of (navigator.getGamepads ? navigator.getGamepads() : [])) if (p) used.add(p.index & 3); } catch (_) {}
+    for (let i = 0; i < 4; i++) if (!used.has(i)) return i;
+    return 3;
+  }
+  function padSend() { vstate.index = vIndex(); M.padSent = (M.padSent || 0) + 1; hxc.sendPad(vstate); }
+  function padButton(i, down) {
+    const b = vstate.buttons[i]; if (b.pressed === down) return;
+    b.pressed = down; b.value = down ? 1 : 0; padSend();
+  }
+  hxc.padButton = padButton;
+  const PADLAYOUT = [
+    // [label, button | "ls"/"rs", css position]
+    ["LT", 6, "left:2%;top:3%", "sh"], ["LB", 4, "left:2%;top:15%", "sh"],
+    ["RT", 7, "right:2%;top:3%", "sh"], ["RB", 5, "right:2%;top:15%", "sh"],
+    ["\u25b2", 12, "left:calc(4% + 11vmin);top:30%", "dp"], ["\u25bc", 13, "left:calc(4% + 11vmin);top:calc(30% + 22vmin)", "dp"],
+    ["\u25c0", 14, "left:4%;top:calc(30% + 11vmin)", "dp"], ["\u25b6", 15, "left:calc(4% + 22vmin);top:calc(30% + 11vmin)", "dp"],
+    ["Y", 3, "right:calc(4% + 13vmin);top:28%", "btn"], ["A", 0, "right:calc(4% + 13vmin);top:calc(28% + 26vmin)", "btn"],
+    ["X", 2, "right:calc(4% + 26vmin);top:calc(28% + 13vmin)", "btn"], ["B", 1, "right:4%;top:calc(28% + 13vmin)", "btn"],
+    ["Back", 8, "left:calc(50% - 20vmin);top:3%", "sm"], ["Guide", 16, "left:calc(50% - 6vmin);top:3%", "sm"],
+    ["Start", 9, "left:calc(50% + 8vmin);top:3%", "sm"],
+    ["", "ls", "left:3%;bottom:4%", "stick"], ["", "rs", "right:3%;bottom:4%", "stick"],
+  ];
+  for (const [label, what, pos, cls] of PADLAYOUT) {
+    const el = document.createElement("div");
+    el.className = "c " + cls; el.style.cssText = pos; el.textContent = label;
+    if (typeof what === "number") {
+      el.id = "vp-b" + what;
+      const down = (e) => { e.preventDefault(); try { el.setPointerCapture(e.pointerId); } catch (_) {} el.classList.add("on"); padButton(what, true); };
+      const up = (e) => { e.preventDefault(); el.classList.remove("on"); padButton(what, false); };
+      el.addEventListener("pointerdown", down); el.addEventListener("pointerup", up); el.addEventListener("pointercancel", up);
+    } else {
+      el.id = "vp-" + what;
+      const knob = document.createElement("div"); knob.className = "knob"; el.appendChild(knob);
+      const ax = what === "ls" ? 0 : 2, sb = what === "ls" ? 10 : 11;
+      let id = null, t0 = 0, moved = false;
+      const set = (e) => {
+        const r = el.getBoundingClientRect(), rad = r.width / 2;
+        let dx = (e.clientX - (r.left + rad)) / rad, dy = (e.clientY - (r.top + rad)) / rad;
+        const n = Math.hypot(dx, dy); if (n > 1) { dx /= n; dy /= n; }
+        if (n > 0.2) moved = true;
+        vstate.axes[ax] = dx; vstate.axes[ax + 1] = dy;
+        knob.style.transform = "translate(" + (dx * rad * 0.6) + "px," + (dy * rad * 0.6) + "px)";
+        padSend();
+      };
+      el.addEventListener("pointerdown", (e) => { e.preventDefault(); id = e.pointerId; t0 = performance.now(); moved = false; try { el.setPointerCapture(id); } catch (_) {} el.classList.add("on"); set(e); });
+      el.addEventListener("pointermove", (e) => { if (e.pointerId === id) { e.preventDefault(); set(e); } });
+      const end = (e) => {
+        if (e.pointerId !== id) return;
+        e.preventDefault(); id = null; el.classList.remove("on");
+        vstate.axes[ax] = 0; vstate.axes[ax + 1] = 0; knob.style.transform = ""; padSend();
+        // a quick tap on a stick = pressing it (L3/R3)
+        if (!moved && S() && performance.now() - t0 < S().tap_max_ms) { padButton(sb, true); setTimeout(() => padButton(sb, false), 60); }
+      };
+      el.addEventListener("pointerup", end); el.addEventListener("pointercancel", end);
+    }
+    vpadEl.appendChild(el);
+  }
+  let physicalPad = false;
+  function padWanted() {
+    const user = store.get("vpad");
+    if (user === "on" || user === "off") return user === "on";
+    const s = S(); if (!s || !TOUCH) return false;
+    if (s.virtual_gamepad === "on") return true;
+    if (s.virtual_gamepad === "off") return false;
+    return !!(hxc.hello && hxc.hello.profile === "gaming" && hxc.hello.gamepad && !physicalPad);
+  }
+  function showPad(on) {
+    M.pad = on; vpadEl.hidden = !on; btnPad.setAttribute("aria-pressed", on ? "true" : "false");
+    if (!on) { for (let i = 0; i < 17; i++) if (vstate.buttons[i].pressed) padButton(i, false); }
+  }
+  hxc.setVirtualPad = (on) => { store.set("vpad", on ? "on" : "off"); showPad(on); };
+  btnPad.onclick = () => { hxc.setVirtualPad(!M.pad); note("pad", { on: M.pad }); };
+  window.addEventListener("gamepadconnected", () => { physicalPad = true; if (store.get("vpad") === null) showPad(padWanted()); });
+  window.addEventListener("gamepaddisconnected", () => {
+    physicalPad = !!(navigator.getGamepads && [...navigator.getGamepads()].some((p) => p));
+    if (store.get("vpad") === null) showPad(padWanted());
+  });
+
+  // -- data saver: caps the node's video bitrate and frame rate for this session
+  let limitsSent = null;
+  function saverAuto() {
+    const c = navigator.connection;
+    return !!(c && (c.saveData || c.type === "cellular"));
+  }
+  function applySaver() {
+    const s = S(); if (!s) return;
+    const user = store.get("dataSaver");
+    let on, why;
+    if (user === "on" || user === "off") { on = user === "on"; why = "your choice"; }
+    else if (s.data_saver === "on") { on = true; why = "node setting"; }
+    else if (s.data_saver === "off") { on = false; why = "node setting"; }
+    else { on = saverAuto(); why = on ? (navigator.connection && navigator.connection.saveData ? "the device asks to save data" : "mobile data") : "Wi-Fi or wired"; }
+    M.saver = on; M.saverWhy = why;
+    btnSaver.setAttribute("aria-pressed", on ? "true" : "false");
+    btnSaver.title = "Data saver " + (on ? "on" : "off") + " (" + why + "): " + s.data_saver_max_kbps + " kbit/s, " + s.data_saver_max_fps + " fps at most";
+    const want = on ? { max_kbps: s.data_saver_max_kbps, max_fps: s.data_saver_max_fps } : { max_kbps: 0, max_fps: 0 };
+    const key = JSON.stringify(want);
+    // nothing to lift when it was never on
+    if (key === limitsSent || (!on && limitsSent === null)) return;
+    if (!ch.ctl || ch.ctl.readyState !== "open") return;
+    limitsSent = key;
+    send("ctl", JSON.stringify(Object.assign({ t: "limits" }, want)));
+    note("limits", want);
+  }
+  hxc.setDataSaver = (on) => { store.set("dataSaver", on === null ? null : on ? "on" : "off"); applySaver(); };
+  btnSaver.onclick = () => hxc.setDataSaver(!M.saver);
+  if (navigator.connection && navigator.connection.addEventListener) navigator.connection.addEventListener("change", applySaver);
+
+  // -- orientation, window size, on-screen keyboard height
+  function relayout() {
+    M.layouts++;
+    M.viewport = { width: window.innerWidth, height: window.innerHeight,
+                   orientation: window.innerWidth > window.innerHeight ? "landscape" : "portrait" };
+    // the key bar sits above the on-screen keyboard (iOS overlays it)
+    const vv = window.visualViewport;
+    if (vv && !keybar.hidden) {
+      const below = Math.max(0, window.innerHeight - vv.height - vv.offsetTop);
+      document.body.style.paddingBottom = below ? below + "px" : "";
+    } else document.body.style.paddingBottom = "";
+    if (!keybar.hidden) keybarCue();
+    applyZoom();
+  }
+  window.addEventListener("resize", relayout);
+  window.addEventListener("orientationchange", () => { setTimeout(relayout, 200); setTimeout(guestResize, 250); });
+  if (window.visualViewport) window.visualViewport.addEventListener("resize", relayout);
+  video.addEventListener("resize", () => { cursorInit(); placeCursor(); });
+
+  hxc.onHello = (m) => {
+    const first = !M.settings;
+    M.settings = m.mobile || null;
+    const s = S(); if (!s) return;
+    if (first) setMode(store.get("touchMode") || s.touch_mode);
+    btnPad.hidden = !(TOUCH && m.input);
+    btnKbd.hidden = !m.input; btnMode.hidden = !m.input;
+    const user = store.get("vpad");
+    showPad(user === "on" || user === "off" ? user === "on" : padWanted());
+    applySaver();
+    relayout();
+  };
 
   window.addEventListener("pagehide", () => {
     try { send("ctl", JSON.stringify({ t: "bye" })); } catch (_) {}

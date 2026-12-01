@@ -18,8 +18,7 @@ mod config;
 mod gamepad;
 #[cfg(target_os = "macos")]
 mod macos_link;
-mod net;
-mod session;
+use horcrux_console_client::{keys::text_keys, net, session};
 mod ui;
 
 use clap::Parser;
@@ -68,53 +67,6 @@ fn env_password(s: &Settings) -> Option<String> {
 fn terminal_password(s: &Settings) -> Result<String, String> {
     rpassword::prompt_password(format!("Password for {}@{}: ", s.user, s.node))
         .map_err(|e| e.to_string())
-}
-
-/// W3C key codes (and Shift) that type `text` on a US layout.
-fn text_keys(text: &str) -> Result<Vec<(String, bool)>, String> {
-    const PLAIN: &str = "`1234567890-=[]\\;',./";
-    const SHIFTED: &str = "~!@#$%^&*()_+{}|:\"<>?";
-    const CODES: [&str; 21] = [
-        "Backquote",
-        "Digit1",
-        "Digit2",
-        "Digit3",
-        "Digit4",
-        "Digit5",
-        "Digit6",
-        "Digit7",
-        "Digit8",
-        "Digit9",
-        "Digit0",
-        "Minus",
-        "Equal",
-        "BracketLeft",
-        "BracketRight",
-        "Backslash",
-        "Semicolon",
-        "Quote",
-        "Comma",
-        "Period",
-        "Slash",
-    ];
-    text.chars()
-        .map(|c| match c {
-            'a'..='z' => Ok((format!("Key{}", c.to_ascii_uppercase()), false)),
-            'A'..='Z' => Ok((format!("Key{c}"), true)),
-            ' ' => Ok(("Space".into(), false)),
-            '\n' => Ok(("Enter".into(), false)),
-            '\t' => Ok(("Tab".into(), false)),
-            _ => {
-                if let Some(i) = PLAIN.chars().position(|p| p == c) {
-                    Ok((CODES[i].into(), false))
-                } else if let Some(i) = SHIFTED.chars().position(|p| p == c) {
-                    Ok((CODES[i].into(), true))
-                } else {
-                    Err(format!("cannot type {c:?}"))
-                }
-            }
-        })
-        .collect()
 }
 
 /// A decoded I420 picture as a binary PPM.
@@ -386,36 +338,6 @@ enum UserEvent {
     /// (macOS sends clicked links as an Apple Event, see `macos_link`).
     #[cfg(target_os = "macos")]
     Link(String),
-}
-
-/// The node's VMs the Horcrux Console can show now (running QEMU VMs whose
-/// console status says available), and how many others there are.
-async fn console_vms(api: &net::Api) -> Result<(Vec<ui::VmEntry>, usize), String> {
-    let all = api.get("/vms").await?;
-    let all = all.as_array().cloned().unwrap_or_default();
-    let candidates: Vec<&Value> = all
-        .iter()
-        .filter(|v| v["hypervisor"] == "qemu" && v["status"] == "running")
-        .take(256)
-        .collect();
-    let checks = futures::future::join_all(candidates.iter().map(|v| async move {
-        let id = v["id"].as_str().unwrap_or_default().to_string();
-        let ok = !id.is_empty()
-            && api
-                .get(&format!("/console/{id}/hxc/status"))
-                .await
-                .map(|st| st["available"] == true)
-                .unwrap_or(false);
-        ok.then(|| ui::VmEntry {
-            name: v["name"].as_str().unwrap_or(&id).to_string(),
-            id,
-        })
-    }))
-    .await;
-    let mut vms: Vec<ui::VmEntry> = checks.into_iter().flatten().collect();
-    vms.sort_by_key(|v| v.name.to_lowercase());
-    let hidden = all.len() - vms.len();
-    Ok((vms, hidden))
 }
 
 #[derive(PartialEq)]
@@ -727,7 +649,7 @@ impl App {
         if s.user.is_empty() {
             return self.fail("Enter a user name".into());
         }
-        let t = match net::tls(&s) {
+        let t = match net::tls(&s.client()) {
             Ok(t) => t,
             Err(e) => return self.fail(e),
         };
@@ -743,7 +665,7 @@ impl App {
         let from_recent = self.pinned_from_recent;
         self.rt.spawn(async move {
             let r: LoggedIn = async {
-                let api = net::Api::login(&s, &t, &pw).await.map_err(|msg| {
+                let api = net::Api::login(&s.client(), &t, &pw).await.map_err(|msg| {
                     // offer to trust the certificate only when nothing was
                     // pinned; a pinned one that changed is just refused
                     let fp = t.seen().filter(|_| !pinned_by_user && !from_recent);
@@ -758,7 +680,7 @@ impl App {
                         fingerprint: fp,
                     }
                 })?;
-                let (vms, hidden) = console_vms(&api).await.map_err(|msg| LoginFail {
+                let (vms, hidden) = api.console_vms().await.map_err(|msg| LoginFail {
                     msg: format!("VM list: {msg}"),
                     fingerprint: None,
                 })?;
@@ -783,7 +705,7 @@ impl App {
         self.present();
         let proxy = self.proxy.clone();
         self.rt.spawn(async move {
-            let r = session::start(&s, &api).await.map(|st| (st, s));
+            let r = session::start(&s.client(), &api).await.map(|st| (st, s));
             let _ = proxy.send_event(UserEvent::Started(Box::new(r)));
         });
     }
@@ -1023,7 +945,7 @@ impl ApplicationHandler<UserEvent> for App {
                     self.relative_ok = v["relative"].as_bool().unwrap_or(false);
                 }
             }
-            FromSession::Cursor => {}
+            FromSession::Cursor(_) | FromSession::Clip(_) | FromSession::Audio(..) => {}
             FromSession::Closed(r) => {
                 eprintln!("console closed: {r}");
                 if self.from_window {
@@ -1237,10 +1159,10 @@ fn real_main(args: Args) -> Result<(), String> {
             Some(p) => p,
             None => terminal_password(&s)?,
         };
-        let t = net::tls(&s)?;
+        let t = net::tls(&s.client())?;
         let (api, st) = rt.block_on(async {
-            let api = net::Api::login(&s, &t, &pw).await?;
-            let st = session::start(&s, &api).await?;
+            let api = net::Api::login(&s.client(), &t, &pw).await?;
+            let st = session::start(&s.client(), &api).await?;
             Ok::<_, String>((api, st))
         })?;
         let report = headless(&s, &args, &rt, &api, st)?;
@@ -1291,10 +1213,10 @@ fn real_main(args: Args) -> Result<(), String> {
     };
     if let Some(pw) = direct_pw {
         s.validate()?;
-        let t = net::tls(&s)?;
+        let t = net::tls(&s.client())?;
         let (_api, st) = rt.block_on(async {
-            let api = net::Api::login(&s, &t, &pw).await?;
-            let st = session::start(&s, &api).await?;
+            let api = net::Api::login(&s.client(), &t, &pw).await?;
+            let st = session::start(&s.client(), &api).await?;
             Ok::<_, String>((api, st))
         })?;
         drop(pw);

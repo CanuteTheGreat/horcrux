@@ -447,6 +447,116 @@ impl WanSettings {
     }
 }
 
+/// How a finger drives the guest's pointer on a phone or tablet.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum TouchMode {
+    /// The finger is the pointer: a tap clicks where it lands.
+    #[default]
+    Touch,
+    /// The screen is a trackpad moving an on-screen pointer; a tap clicks
+    /// where the pointer is (precise work on a small screen).
+    Trackpad,
+}
+
+/// A client feature that is on, off, or decided by the device.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum AutoSwitch {
+    #[default]
+    Auto,
+    On,
+    Off,
+}
+
+/// Phones and tablets (phase C7, docs/design/horcrux-console.md): touch
+/// input, the key bar, pinch zoom, the virtual gamepad and the data saver
+/// of the browser client (native mobile apps read the same values from the
+/// session hello). Users can still switch the touch mode, the gamepad and
+/// the data saver in the client; these are the values a session starts with.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct MobileSettings {
+    /// Touch mode a touch device starts in.
+    pub touch_mode: TouchMode,
+    /// Trackpad mode: pointer travel per finger travel, in percent.
+    pub trackpad_speed_pct: u32,
+    /// A touch shorter than this (ms) that hardly moved is a tap (click).
+    pub tap_max_ms: u32,
+    /// Finger travel (CSS pixels) below which a touch still counts as a tap.
+    pub tap_slop_px: u32,
+    /// Trackpad mode: a touch this soon (ms) after a tap that then moves
+    /// drags with the button held (tap, then touch and drag).
+    pub double_tap_ms: u32,
+    /// Two-finger travel (CSS pixels) per scroll-wheel step.
+    pub scroll_step_px: u32,
+    /// Largest pinch zoom of the remote screen, in percent (100 = no zoom).
+    pub max_zoom_pct: u32,
+    /// Show the virtual gamepad on touch devices: `auto` = gaming sessions
+    /// whose guest takes gamepads, while no physical gamepad is connected.
+    pub virtual_gamepad: AutoSwitch,
+    /// Show the key bar (Esc, Tab, Ctrl, Alt, Shift, Win, arrows, F-keys,
+    /// Ctrl+Alt+Del) with the on-screen keyboard.
+    pub key_bar: bool,
+    /// Data saver: `auto` = on cellular networks and when the device asks
+    /// to save data (where the browser tells: Chrome on Android does, iOS
+    /// Safari does not, so iPhones use the client switch or `on`).
+    pub data_saver: AutoSwitch,
+    /// Video bitrate cap (kbit/s) while the data saver is on.
+    pub data_saver_max_kbps: u32,
+    /// Frame-rate cap while the data saver is on.
+    pub data_saver_max_fps: u32,
+}
+
+impl Default for MobileSettings {
+    fn default() -> Self {
+        MobileSettings {
+            touch_mode: TouchMode::Touch,
+            trackpad_speed_pct: 150,
+            tap_max_ms: 250,
+            tap_slop_px: 12,
+            double_tap_ms: 300,
+            scroll_step_px: 40,
+            max_zoom_pct: 400,
+            virtual_gamepad: AutoSwitch::Auto,
+            key_bar: true,
+            data_saver: AutoSwitch::Auto,
+            data_saver_max_kbps: 2500,
+            data_saver_max_fps: 30,
+        }
+    }
+}
+
+impl MobileSettings {
+    pub fn validate(&self) -> Result<(), String> {
+        if !(25..=1000).contains(&self.trackpad_speed_pct) {
+            return Err("mobile.trackpad_speed_pct must be 25..=1000".into());
+        }
+        if !(50..=2000).contains(&self.tap_max_ms) {
+            return Err("mobile.tap_max_ms must be 50..=2000".into());
+        }
+        if !(1..=200).contains(&self.tap_slop_px) {
+            return Err("mobile.tap_slop_px must be 1..=200".into());
+        }
+        if !(50..=2000).contains(&self.double_tap_ms) {
+            return Err("mobile.double_tap_ms must be 50..=2000".into());
+        }
+        if !(5..=500).contains(&self.scroll_step_px) {
+            return Err("mobile.scroll_step_px must be 5..=500".into());
+        }
+        if !(100..=1600).contains(&self.max_zoom_pct) {
+            return Err("mobile.max_zoom_pct must be 100..=1600".into());
+        }
+        if !(100..=100_000).contains(&self.data_saver_max_kbps) {
+            return Err("mobile.data_saver_max_kbps must be 100..=100000".into());
+        }
+        if !(1..=240).contains(&self.data_saver_max_fps) {
+            return Err("mobile.data_saver_max_fps must be 1..=240".into());
+        }
+        Ok(())
+    }
+}
+
 /// Node-wide Horcrux Console settings.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
@@ -537,6 +647,9 @@ pub struct ConsoleSettings {
     pub audio_bitrate_kbps: u32,
     /// WAN access (relay, port mapping) and link adaptation.
     pub wan: WanSettings,
+    /// Phones and tablets: touch input, key bar, zoom, virtual gamepad,
+    /// data saver.
+    pub mobile: MobileSettings,
     /// Give console VMs the Horcrux frame ring (an ivshmem device) so the
     /// guest tools can hand raw frames to the native viewer on the same
     /// host, with no encode.
@@ -601,6 +714,7 @@ impl Default for ConsoleSettings {
             clipboard_max_bytes: 1 << 20,
             audio_bitrate_kbps: 128,
             wan: WanSettings::default(),
+            mobile: MobileSettings::default(),
             shm_frames: true,
             shm_frames_dir: "/dev/shm".into(),
             shm_frames_size_mib: 128,
@@ -708,6 +822,7 @@ impl ConsoleSettings {
             return Err("audio_bitrate_kbps must be 6..=510".into());
         }
         self.wan.validate()?;
+        self.mobile.validate()?;
         if (self.wan.relay_port_min..=self.wan.relay_port_max).contains(&self.udp_port_min)
             || (self.wan.relay_port_min..=self.wan.relay_port_max).contains(&self.udp_port_max)
             || (self.udp_port_min..=self.udp_port_max).contains(&self.wan.relay_port_min)
@@ -844,6 +959,32 @@ mod tests {
         assert_eq!(partial.wan.uplink_kbps, 50000);
         assert_eq!(partial.wan.relay_port, 3478);
         partial.validate().unwrap();
+    }
+
+    #[test]
+    fn mobile_defaults_validate_and_partial_documents_keep_defaults() {
+        let s = ConsoleSettings::default();
+        assert_eq!(s.mobile.touch_mode, TouchMode::Touch);
+        assert_eq!(s.mobile.data_saver, AutoSwitch::Auto);
+        let partial: ConsoleSettings = serde_json::from_str(
+            r#"{"mobile":{"touch_mode":"trackpad","data_saver":"on","data_saver_max_kbps":1200}}"#,
+        )
+        .unwrap();
+        assert_eq!(partial.mobile.touch_mode, TouchMode::Trackpad);
+        assert_eq!(partial.mobile.data_saver, AutoSwitch::On);
+        assert_eq!(partial.mobile.data_saver_max_kbps, 1200);
+        assert_eq!(partial.mobile.tap_max_ms, 250);
+        partial.validate().unwrap();
+        let bad = |f: &dyn Fn(&mut ConsoleSettings)| {
+            let mut s = ConsoleSettings::default();
+            f(&mut s);
+            s.validate().is_err()
+        };
+        assert!(bad(&|s| s.mobile.max_zoom_pct = 50));
+        assert!(bad(&|s| s.mobile.data_saver_max_kbps = 10));
+        assert!(bad(&|s| s.mobile.data_saver_max_fps = 0));
+        assert!(bad(&|s| s.mobile.tap_max_ms = 5));
+        assert!(bad(&|s| s.mobile.trackpad_speed_pct = 5000));
     }
 
     #[test]

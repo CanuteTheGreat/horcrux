@@ -112,6 +112,39 @@ class CrawlRules(unittest.TestCase):
         self.assertEqual(list(uc.duplicate_titles(same)), ["X"])
 
 
+class CrawlNavigation(unittest.TestCase):
+    """A superseded navigation is retried; only a route that keeps aborting is reported, other errors raise."""
+
+    class Page:
+        def __init__(self, errors):
+            self.errors, self.calls = list(errors), 0
+
+        def goto(self, url, wait_until=None):
+            self.calls += 1
+            if self.errors:
+                e = self.errors.pop(0)
+                if e:
+                    raise RuntimeError(e)
+
+        def wait_for_timeout(self, ms):
+            pass
+
+    def test_abort_then_ok(self):
+        p = self.Page(["Page.goto: NS_BINDING_ABORTED\nCall log:"])
+        self.assertIsNone(uc.goto(p, "https://x/audit"))
+        self.assertEqual(p.calls, 2)
+
+    def test_keeps_aborting(self):
+        p = self.Page(["Page.goto: NS_BINDING_ABORTED"] * 3)
+        self.assertIn("NS_BINDING_ABORTED", uc.goto(p, "https://x/audit"))
+        self.assertEqual(p.calls, 3)
+
+    def test_other_error_raises(self):
+        p = self.Page(["Page.goto: Timeout 30000ms exceeded"])
+        with self.assertRaises(RuntimeError):
+            uc.goto(p, "https://x/audit")
+
+
 class OwnerFindings(unittest.TestCase):
     def test_each_finding_needs_an_existing_check(self):
         with tempfile.TemporaryDirectory() as d:

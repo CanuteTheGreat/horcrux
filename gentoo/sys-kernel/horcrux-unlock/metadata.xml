@@ -1,3 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE pkgmetadata SYSTEM "https://www.gentoo.org/dtd/metadata.dtd">
-<pkgmetadata><maintainer type="person"><email>canutethegreat@gmail.com</email></maintainer></pkgmetadata>
+<pkgmetadata><maintainer type="person"><email>canutethegreat@gmail.com</email></maintainer>	<use>
+		<flag name="encrypted">Machine has a LUKS-encrypted root: install the unlock module; disable on unencrypted (ZFS/XFS/LVM) machines</flag>
+	</use>
+</pkgmetadata>

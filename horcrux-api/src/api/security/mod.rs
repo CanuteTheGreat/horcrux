@@ -18,11 +18,13 @@
 //! * `GET  /api/security/runtime`                    runtime detection status
 //! * `GET|DELETE /api/security/runtime/events`      kept detections (`?limit&min_priority&rule&container`)
 //! * `GET  /api/security/runtime/rules`             the curated rule file
+//! * `/api/security/pentest/...`                    pentest VM templates (see pentest.rs)
 //!
 //! Reads need Sys.Audit, changes Sys.Modify (privileges.rs area `security`).
 pub mod activity;
 pub mod hardening;
 pub mod host_cve;
+pub mod pentest;
 pub mod runtime;
 pub mod vmscan;
 pub mod vulnscan;
@@ -80,6 +82,7 @@ pub fn routes() -> Router<Arc<AppState>> {
                 .post(activity::create_block)
                 .delete(activity::delete_block),
         )
+        .merge(pentest::routes())
 }
 
 // ------------------------------------------------------------ runtime detection
@@ -229,6 +232,8 @@ pub async fn set_settings(state: &AppState, s: SecuritySettings) -> Result<(), S
     if let Ok(mut c) = cell().lock() {
         *c = Some(s);
     }
+    // Template images named in `pentest.prefetch` start downloading within
+    // a minute (pentest::spawn_background).
     Ok(())
 }
 

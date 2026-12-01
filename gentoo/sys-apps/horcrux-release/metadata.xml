@@ -9,5 +9,6 @@
 		<flag name="gringotts">Machine layer: Gringotts</flag>
 		<flag name="surface">Machine layer: Surface</flag>
 		<flag name="test-machine">Machine layer: lab test machine</flag>
+			<flag name="xfce">XFCE desktop edition</flag>
 	</use>
 </pkgmetadata>
