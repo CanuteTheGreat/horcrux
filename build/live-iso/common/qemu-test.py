@@ -2711,10 +2711,10 @@ class Runner:
             if a.project == "horcrux" and a.kernel_line != "default":
                 rc, kl = ssh(FWD_SSH, self.key, "cat /var/lib/horcrux/kernel-line.json; echo ---; cat /etc/portage/package.accept_keywords/horcrux-kernel-line; "
                              "echo ---; cat /etc/portage/package.mask/horcrux-kernel-line 2>/dev/null; echo ---; "
-                             "ls -d /var/db/pkg/sys-fs/zfs-kmod-* 2>/dev/null")
+                             "ls -d /var/db/pkg/sys-fs/zfs-kmod-* /var/db/pkg/sys-fs/zfs-[0-9]* 2>/dev/null; true")
                 kp = kl.split("---")
                 ok = (rc == 0 and len(kp) >= 4 and f'"line": "{a.kernel_line}"' in kp[0] and "sys-kernel/gentoo-kernel-bin ~" in kp[1]
-                      and ("zfs-kmod" not in kp[3] or ">=sys-kernel/gentoo-kernel-bin-" in kp[2]))
+                      and ("sys-fs/zfs" not in kp[3] or ">=sys-kernel/gentoo-kernel-bin-" in kp[2]))   # zfs-kmod (< 2.4) or sys-fs/zfs (2.4+, module inside) caps the line
                 self.step("answer-file-kernel-line-applied", ok, re.sub(r"\s+", " ", kl)[:300])
         rc, g = ssh(FWD_SSH, self.key, "command -v cage; ls /var/db/pkg/gui-wm /var/db/pkg/gui-libs 2>&1 | head -3; python3 -c 'import gi' 2>&1 | tail -1; echo END")
         rc, vr = ssh(FWD_SSH, self.key, "cat /etc/live-iso-variant 2>/dev/null")

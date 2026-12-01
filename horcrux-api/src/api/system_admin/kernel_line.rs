@@ -44,8 +44,12 @@ pub const KERNEL_PACKAGES: &[&str] = &[
     "sys-kernel/gentoo-kernel",
     "virtual/dist-kernel",
 ];
-/// The package whose ebuild says which kernels its module builds against.
+/// The package whose ebuild says which kernels its module builds against
+/// (OpenZFS before 2.4: a separate module package).
 pub const ZFS_MODULE: &str = "sys-fs/zfs-kmod";
+/// OpenZFS 2.4 and later: the module is part of `sys-fs/zfs` (USE=modules)
+/// and `zfs-kmod` is retired.
+pub const ZFS_UNIFIED: &str = "sys-fs/zfs";
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -220,12 +224,14 @@ fn within(v: &str, cap: Option<&KernelCap>) -> bool {
 }
 
 pub fn zfs_cap(root: &Path) -> Option<KernelCap> {
-    let ver = pt::installed(root, ZFS_MODULE).into_iter().next()?;
-    let text = pt::installed_ebuild_text(root, ZFS_MODULE, &ver)?;
-    let max = pt::ebuild_var(&text, "MODULES_KERNEL_MAX")?;
-    Some(KernelCap {
-        max,
-        by: format!("{ZFS_MODULE}-{ver}"),
+    [ZFS_MODULE, ZFS_UNIFIED].into_iter().find_map(|pkg| {
+        let ver = pt::installed(root, pkg).into_iter().next()?;
+        let text = pt::installed_ebuild_text(root, pkg, &ver)?;
+        let max = pt::ebuild_var(&text, "MODULES_KERNEL_MAX")?;
+        Some(KernelCap {
+            max,
+            by: format!("{pkg}-{ver}"),
+        })
     })
 }
 
@@ -494,6 +500,20 @@ mod tests {
             "{mask}"
         );
         assert!(mask.contains(">=virtual/dist-kernel-7.3\n"));
+    }
+
+    #[test]
+    fn the_cap_comes_from_sys_fs_zfs_once_zfs_kmod_is_retired() {
+        let t = tree();
+        std::fs::remove_dir_all(t.path().join("var/db/pkg/sys-fs/zfs-kmod-2.3.9")).unwrap();
+        assert_eq!(zfs_cap(t.path()), None);
+        vdb(t.path(), ZFS_UNIFIED, "2.4.4", "MODULES_KERNEL_MAX=7.2\n");
+        let cap = zfs_cap(t.path()).unwrap();
+        assert_eq!(cap.max, "7.2");
+        assert_eq!(cap.by, "sys-fs/zfs-2.4.4");
+        // a userland-only sys-fs/zfs (no module variable) sets no cap
+        vdb(t.path(), ZFS_UNIFIED, "2.4.4", "");
+        assert_eq!(zfs_cap(t.path()), None);
     }
 
     #[test]

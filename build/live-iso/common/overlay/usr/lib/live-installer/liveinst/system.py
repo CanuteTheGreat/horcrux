@@ -471,6 +471,10 @@ def large_screen():
 SQUASHFS_CANDIDATES = ("/run/initramfs/live/LiveOS/squashfs.img", "/run/initramfs/squashfs.img", "/run/initramfs/squashed.img", "/cdrom/LiveOS/squashfs.img")
 
 
+ANSWERS_MNT = "/run/answers-media"       # where the answers volume is mounted (the answer file's profile source points here)
+ANSWERS_COPY = "/run/live-installer-answers.toml"
+
+
 def find_answer_file(proj, cmdline):
     """kernel arg <proj>.answers=URL | path, else a volume labelled <PROJ>-ANSWERS holding answer.toml"""
     m = re.search(rf"{proj}\.answers=(\S+)", cmdline)
@@ -488,16 +492,30 @@ def find_answer_file(proj, cmdline):
     for _ in range(15):          # USB media can take a few seconds to appear
         rc, dev = sh(["blkid", "-L", label])
         if rc == 0 and dev.strip():
-            mnt = "/run/answers-media"
+            mnt = ANSWERS_MNT
             os.makedirs(mnt, exist_ok=True)
             if sh(["mount", "-o", "ro", dev.strip(), mnt])[0] == 0 or os.path.ismount(mnt):
                 for name in ("answer.toml", "answers.toml"):
                     p = os.path.join(mnt, name)
                     if os.path.exists(p):
-                        shutil.copy(p, "/run/live-installer-answers.toml")
+                        shutil.copy(p, ANSWERS_COPY)
+                        # the answer file points at the volume's machine-profile bundle (source = "/run/answers-media/profile"): keep a
+                        # copy of it where that path still resolves once the volume is unmounted
+                        staged = None
+                        prof = os.path.join(mnt, "profile")
+                        if os.path.isdir(prof):
+                            staged = mnt + ".profile"
+                            shutil.rmtree(staged, ignore_errors=True)
+                            shutil.copytree(prof, staged)
                         # the volume may sit on the TARGET disk: a mounted partition keeps the kernel from re-reading the new partition table
                         sh(["umount", mnt])
-                        return "/run/live-installer-answers.toml"
+                        if staged:
+                            if os.path.ismount(mnt):
+                                shutil.rmtree(staged, ignore_errors=True)    # still mounted: the bundle is readable in place
+                            else:
+                                os.makedirs(mnt, exist_ok=True)
+                                shutil.move(staged, os.path.join(mnt, "profile"))
+                        return ANSWERS_COPY
         time.sleep(2)
     return None
 

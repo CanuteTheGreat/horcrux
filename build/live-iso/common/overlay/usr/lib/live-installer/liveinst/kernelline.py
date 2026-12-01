@@ -18,6 +18,7 @@ LINES = [("default", "Default - the distribution's stable kernel (recommended)")
          ("newest", "Newest - opt-in: the newest kernel the repositories carry (held at what OpenZFS supports)")]
 KERNEL_PACKAGES = ["sys-kernel/gentoo-kernel-bin", "sys-kernel/gentoo-kernel", "virtual/dist-kernel"]
 ZFS_MODULE = "sys-fs/zfs-kmod"
+ZFS_UNIFIED = "sys-fs/zfs"
 DEFAULT_PIN = "horcrux-kernel-line"
 DEFAULT_RECONCILE_MINUTES = 60
 
@@ -41,20 +42,25 @@ def _vkey(v):
 
 def zfs_cap(root="/"):
     """(max 'major.minor', 'sys-fs/zfs-kmod-<ver>') of the newest installed zfs-kmod, or None"""
-    hits = []
-    for d in glob.glob(os.path.join(root, "var/db/pkg/sys-fs/zfs-kmod-[0-9]*")):
-        ver = os.path.basename(d)[len("zfs-kmod-"):]
-        hits.append((_vkey(ver), ver, d))
-    if not hits:
-        return None
-    _k, ver, d = max(hits)
-    try:
-        with open(os.path.join(d, f"zfs-kmod-{ver}.ebuild")) as f:
-            text = f.read()
-    except OSError:
-        return None
-    m = re.search(r"^\s*MODULES_KERNEL_MAX=[\"']?([0-9][0-9.]*)", text, re.M)
-    return (m.group(1), f"{ZFS_MODULE}-{ver}") if m else None
+    # OpenZFS < 2.4: sys-fs/zfs-kmod; 2.4+: the module is part of sys-fs/zfs (zfs-kmod retired)
+    for pkg in (ZFS_MODULE, ZFS_UNIFIED):
+        pn = pkg.split("/")[1]
+        hits = []
+        for d in glob.glob(os.path.join(root, "var/db/pkg", pkg.split("/")[0], f"{pn}-[0-9]*")):
+            ver = os.path.basename(d)[len(pn) + 1:]
+            hits.append((_vkey(ver), ver, d))
+        if not hits:
+            continue
+        _k, ver, d = max(hits)
+        try:
+            with open(os.path.join(d, f"{pn}-{ver}.ebuild")) as f:
+                text = f.read()
+        except OSError:
+            continue
+        m = re.search(r"^\s*MODULES_KERNEL_MAX=[\"']?([0-9][0-9.]*)", text, re.M)
+        if m:
+            return (m.group(1), f"{pkg}-{ver}")
+    return None
 
 
 def pins(line, arch, cap):

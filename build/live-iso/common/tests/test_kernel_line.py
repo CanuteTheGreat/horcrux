@@ -67,6 +67,18 @@ class KernelLine(unittest.TestCase):
         self.zfs("2.4.4", "6.18")
         self.assertEqual(KL.zfs_cap(self.t), ("6.18", "sys-fs/zfs-kmod-2.4.4"))
 
+    def test_cap_comes_from_sys_fs_zfs_once_zfs_kmod_is_retired(self):
+        # OpenZFS 2.4+: the module is part of sys-fs/zfs, zfs-kmod is not installed
+        d = os.path.join(self.t, "var/db/pkg/sys-fs", "zfs-2.4.4")
+        os.makedirs(d)
+        with open(os.path.join(d, "zfs-2.4.4.ebuild"), "w") as f:
+            f.write("EAPI=8\nMODULES_KERNEL_MAX=7.2\n")
+        self.assertEqual(KL.zfs_cap(self.t), ("7.2", "sys-fs/zfs-2.4.4"))
+        # userland-only sys-fs/zfs (no module variable): no cap
+        with open(os.path.join(d, "zfs-2.4.4.ebuild"), "w") as f:
+            f.write("EAPI=8\n")
+        self.assertIsNone(KL.zfs_cap(self.t))
+
     def test_apply_newest_then_default(self):
         self.zfs("2.4.4", "6.18")
         inst = FakeInst(self.t)

@@ -26,9 +26,40 @@ class StagedMedium(unittest.TestCase):
         real_exists = os.path.exists
         with mock.patch.object(S, "sh", fake_sh), mock.patch.object(S.os, "makedirs"), mock.patch.object(S.shutil, "copy"),                 mock.patch.object(S.os.path, "exists", lambda p: True if str(p).endswith("answer.toml") else real_exists(p)),                 mock.patch.object(S.os.path, "ismount", lambda p: False):
             got = S.find_answer_file("horcrux", "root=live:LABEL=X")
-        self.assertEqual(got, "/run/live-installer-answers.toml")
+        self.assertEqual(got, S.ANSWERS_COPY)
         self.assertIn(["umount", "/run/answers-media"], calls)
         self.assertLess(calls.index(["mount", "-o", "ro", "/dev/nvme0n1p3", "/run/answers-media"]), calls.index(["umount", "/run/answers-media"]))
+
+    def test_profile_bundle_stays_reachable_after_the_unmount(self):
+        """the machine-profile answer file says source = "/run/answers-media/profile": the volume is unmounted, the bundle must still be there"""
+        import shutil
+        import tempfile
+        root = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, root, True)
+        mnt, copy_to, vol = (os.path.join(root, n) for n in ("answers-media", "answers.toml", "vol"))
+        os.makedirs(os.path.join(vol, "profile"))
+        open(os.path.join(vol, "answer.toml"), "w").write("x = 1\n")
+        open(os.path.join(vol, "profile", "machine.toml"), "w").write("[machine]\n")
+        mounted = []
+
+        def fake_sh(argv, *a, **k):
+            if argv[0] == "blkid":
+                return 0, "/dev/vdb\n"
+            if argv[0] == "mount":
+                mounted.append(1)
+                shutil.copytree(vol, mnt, dirs_exist_ok=True)     # the "mount" shows the volume
+            if argv[0] == "umount":
+                mounted.clear()
+                shutil.rmtree(mnt)                                # the mount point is empty again
+                os.makedirs(mnt)
+            return 0, ""
+
+        with mock.patch.object(S, "sh", fake_sh), mock.patch.object(S, "ANSWERS_MNT", mnt), mock.patch.object(S, "ANSWERS_COPY", copy_to), \
+                mock.patch.object(S.os.path, "ismount", lambda p: bool(mounted)):
+            got = S.find_answer_file("horcrux", "root=live:LABEL=X")
+        self.assertEqual(got, copy_to)
+        self.assertEqual(open(os.path.join(mnt, "profile", "machine.toml")).read(), "[machine]\n")
+        self.assertFalse(os.path.exists(mnt + ".profile"))
 
 
 if __name__ == "__main__":
