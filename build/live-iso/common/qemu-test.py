@@ -1350,7 +1350,14 @@ class Runner:
             except OSError:
                 pass
             for d in (self.disk,) + ((self.disk2,) if a.fs == "zfs" and a.zfs_raid == "mirror" else ()):
-                subprocess.check_call(["qemu-img", "create", "-q", "-f", "qcow2", d, f"{a.disk_gb}G"])
+                # the stalled guest was SIGKILLed a moment ago and may still hold the image's write lock (run 9242: "Failed to get write lock", the retry died
+                # before it started): wait for the old QEMU to let go
+                for _try in range(30):
+                    if subprocess.call(["qemu-img", "create", "-q", "-f", "qcow2", d, f"{a.disk_gb}G"], stderr=subprocess.DEVNULL) == 0:
+                        break
+                    time.sleep(2)
+                else:
+                    subprocess.check_call(["qemu-img", "create", "-q", "-f", "qcow2", d, f"{a.disk_gb}G"])
             return self._phase1_once(nvars, False)
 
     def wait_installer(self, vm, total, stall_retry):
