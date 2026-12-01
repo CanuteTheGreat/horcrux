@@ -46,3 +46,5 @@ app-portage/gentoolkit
 # eix (package search from a cache; the installer and the post-sync hooks build the cache), run by the administrator, who is in the
 # portage group on every install
 app-portage/eix
+# opt-in remote (ssh) unlock of an encrypted root: dropbear goes into the initramfs only when the install enables it (horcrux-sshunlock)
+net-misc/dropbear

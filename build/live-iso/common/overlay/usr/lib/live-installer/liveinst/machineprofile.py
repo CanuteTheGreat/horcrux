@@ -197,6 +197,9 @@ def to_config(mp, c, bundle, iso=None):
             c["user_hash"], c["user_password"] = admin["password_hash"], ""
         if admin.get("ssh_keys"):
             c["ssh_keys"] = list(dict.fromkeys(list(c.get("ssh_keys", [])) + list(admin["ssh_keys"])))
+    if mp.get("unlock"):
+        from . import sshunlock
+        sshunlock.from_answers(c, {"unlock": mp["unlock"]})      # [unlock] ssh / ssh_keys / net_wait_s (opt-in remote unlock)
     hw = mp.get("hardware", {})
     if hw.get("t2_firmware"):
         c["t2_firmware"] = hw["t2_firmware"]

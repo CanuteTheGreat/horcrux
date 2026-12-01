@@ -7,7 +7,7 @@ import shutil
 import subprocess
 import time
 
-from . import arch, hwprofile, initsys, luksroot, netvirt, portageperms, portableswap, secretcheck, testmachine, tpmunlock, updchan, zfsswap
+from . import arch, hwprofile, initsys, luksroot, netvirt, portageperms, portableswap, secretcheck, sshunlock, testmachine, tpmunlock, updchan, zfsswap
 
 LOG = "/var/log/live-installer.log"
 
@@ -664,6 +664,7 @@ def _default_config(profile, fs, fs_why):
         "wifi": None,
         "root_password": "", "root_hash": "", "web_password": "",
         "ssh_keys": [], "ssh_password_auth": False, "email": "",
+        "unlock_ssh": False, "unlock_ssh_keys": [], "unlock_net_wait": sshunlock.DEFAULT_NET_WAIT,   # [unlock] opt-in remote ssh unlock (sshunlock.py)
         "console_open": False,
         # ZFS root with native encryption (the passphrase is typed by the user; only held in memory)
         "zfs_encrypt": False, "zfs_passphrase": "", "zfs_keymode": "passphrase", "enc_why": "",
@@ -754,6 +755,7 @@ def config_from_answers(profile, path):
     c["disks"] = [dl] if isinstance(dl, str) else list(dl)
     if d.get("hostid"):
         c["hostid"] = str(d["hostid"])          # keep an existing ZFS pool's hostid (the pool is created under it; initramfs carries it)
+    sshunlock.from_answers(c, a)
     b = a.get("boot", {})
     if b.get("kernel_cmdline"):
         c["kernel_cmdline"] = str(b["kernel_cmdline"])
@@ -858,6 +860,7 @@ def validate_config(profile, c, unattended=False, nic_names=None, require_secret
                 errs.append("disk passphrase: " + pp)
     errs += luksroot.validate(c)
     errs += portableswap.validate(c)
+    errs += sshunlock.validate(c, initsys.running_init())
     errs += secretcheck.reuse_problems(c)        # the disk passphrase is only for the disk (never an account password)
     de = c.get("desktop") or {}
     if de.get("enable") and not de.get("user"):
@@ -1430,6 +1433,7 @@ class Installer:
             self.hw_profile, self.hw_model = hp, hm
             if hp:
                 self.log(f"hardware profile: {hp['id']} / {(hm or {}).get('id', 'generic')}")
+        sshunlock.prepare(self)         # opt-in remote unlock config, BEFORE any initramfs is built (LUKS builds it in configure_stage)
         if initsys.installed(self, "zram-swap"):     # compressed RAM swap: the ONLY swap on servers/firewalls (no swap partition, no swapfile)
             initsys.enable(self, "zram-swap", "default")
         if not self.luks() and not self.zfs():

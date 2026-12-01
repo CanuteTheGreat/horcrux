@@ -1,0 +1,164 @@
+#!/usr/bin/python3
+"""horcrux-unlock: manage the OPT-IN remote (ssh) unlock of an encrypted Horcrux machine.
+
+  horcrux-unlock status
+  horcrux-unlock ssh-enable --key 'ssh-ed25519 AAAA... comment' [--key-file FILE ...] [--net-wait SECONDS] [--no-rebuild]
+  horcrux-unlock ssh-disable [--no-rebuild]
+
+ssh-enable puts a small dropbear + wired DHCP into the initramfs. At the boot passphrase prompt (console, or nobody there) an
+authorized key holder runs `ssh root@<machine>` and types the disk passphrase; the boot continues. The passphrase is still required and
+is never stored; with ssh unlock off (the default) nothing of this is in the initramfs.
+"""
+import argparse
+import glob
+import os
+import re
+import subprocess
+import sys
+
+DIR = "/etc/horcrux/unlock"
+KEYS = DIR + "/authorized_keys"
+HOSTKEY = DIR + "/dropbear_ed25519_host_key"
+CONF = "/etc/dracut.conf.d/93-horcrux-sshunlock.conf"
+CONF_TEXT = ("# Horcrux: remote (ssh) unlock of the encrypted root: wired DHCP + dropbear in the initramfs, authorized keys only,\n"
+             "# forced command that supplies the typed passphrase to the pending prompt. Remove this file + `dracut -f` to turn it off.\n"
+             'add_dracutmodules+=" horcrux-sshunlock "\n')
+KEY_RE = re.compile(r"^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(?:256|384|521)) [A-Za-z0-9+/]+={0,3}( [^\n]*)?$")
+NETWAIT_RE = re.compile(r"\s*rd\.hx\.netwait=\d+")
+
+
+def sh(cmd, check=True):
+    r = subprocess.run(cmd, capture_output=True, text=True)
+    if check and r.returncode:
+        sys.exit(f"horcrux-unlock: {' '.join(cmd)} failed: {(r.stderr or r.stdout).strip()[-300:]}")
+    return r
+
+
+def is_encrypted():
+    """native-encrypted ZFS root or a LUKS root"""
+    root = sh(["findmnt", "-no", "SOURCE,FSTYPE", "/"], check=False).stdout.split()
+    if len(root) == 2 and root[1] == "zfs":
+        ds = root[0]
+        r = sh(["zfs", "get", "-Ho", "value", "encryption", ds], check=False).stdout.strip()
+        return bool(r) and r not in ("off", "-")
+    return os.path.exists("/etc/crypttab") and bool(open("/etc/crypttab").read().strip().strip("#"))
+
+
+def kernels():
+    return sorted(os.listdir("/lib/modules"))
+
+
+def rebuild():
+    gcc = sorted(glob.glob("/usr/lib/gcc/*"))
+    env = dict(os.environ, CHOST=os.path.basename(gcc[0]) if gcc else "x86_64-pc-linux-gnu")
+    for k in kernels():
+        img = f"/boot/initramfs-{k}.img"
+        print(f"rebuilding {img}")
+        r = subprocess.run(["dracut", "--force", "--kver", k, img, k], env=env)
+        if r.returncode:
+            sys.exit(f"horcrux-unlock: dracut failed for {k}")
+    if os.path.exists("/usr/bin/horcrux-be") and sh(["zpool", "list", "-H", "-o", "name"], check=False).stdout.strip():
+        sh(["horcrux-be", "sync"])
+        sh(["horcrux-be", "grubcfg"], check=False)
+
+
+def set_netwait(n):
+    """rd.hx.netwait=N on the kernel line (ZFS boot environments: be.conf; plain GRUB: /etc/default/grub); n None = remove"""
+    for path, key in (("/etc/horcrux/be.conf", "CMDLINE"), ("/etc/default/grub", "GRUB_CMDLINE_LINUX")):
+        if not os.path.exists(path):
+            continue
+        txt = open(path).read()
+        m = re.search(rf'^{key}="(.*)"$', txt, re.M)
+        if not m:
+            continue
+        cur = NETWAIT_RE.sub("", m.group(1)).strip()
+        new = (cur + (f" rd.hx.netwait={n}" if n else "")).strip()
+        txt = txt[:m.start()] + f'{key}="{new}"' + txt[m.end():]
+        open(path, "w").write(txt)
+        if path.endswith("be.conf"):
+            sh(["horcrux-be", "grubcfg"], check=False)
+        elif os.path.exists("/usr/sbin/grub-mkconfig") and os.path.exists("/boot/grub/grub.cfg"):
+            sh(["grub-mkconfig", "-o", "/boot/grub/grub.cfg"], check=False)
+        return
+
+
+def cmd_status(_a):
+    on = os.path.exists(CONF)
+    keys = [l for l in open(KEYS).read().splitlines() if l and not l.startswith("#")] if os.path.exists(KEYS) else []
+    print("remote (ssh) unlock:", "ON" if on else "off")
+    print("authorized keys:", len(keys))
+    fp = sh(["dropbearkey", "-y", "-f", HOSTKEY], check=False).stdout if os.path.exists(HOSTKEY) else ""
+    print("host key:", next((l.strip() for l in fp.splitlines() if l.startswith("Fingerprint")), "present" if os.path.exists(HOSTKEY) else "missing"))
+    print("encrypted root:", "yes" if is_encrypted() else "no")
+    for k in kernels():
+        r = sh(["lsinitrd", f"/boot/initramfs-{k}.img"], check=False).stdout
+        print(f"initramfs {k}:", "has the ssh unlock" if "hx-ssh-unlock" in r else "does NOT have the ssh unlock")
+
+
+def cmd_enable(a):
+    if os.geteuid():
+        sys.exit("horcrux-unlock: run as root")
+    if not is_encrypted():
+        sys.exit("horcrux-unlock: this machine's root is not encrypted: there is no passphrase to type")
+    keys = list(a.key or [])
+    for f in a.key_file or []:
+        keys += [l.strip() for l in open(f).read().splitlines() if l.strip() and not l.startswith("#")]
+    keys = list(dict.fromkeys(k.strip() for k in keys))
+    if not keys:
+        sys.exit("horcrux-unlock: give at least one --key / --key-file")
+    for k in keys:
+        if not KEY_RE.match(k):
+            sys.exit(f"horcrux-unlock: not an OpenSSH public key line: {k[:50]}")
+    if a.net_wait is not None and not 5 <= a.net_wait <= 300:
+        sys.exit("horcrux-unlock: --net-wait must be 5..300 seconds")
+    if not sh(["which", "dropbearkey"], check=False).stdout.strip():
+        sys.exit("horcrux-unlock: net-misc/dropbear is not installed (emerge net-misc/dropbear)")
+    os.makedirs(DIR, mode=0o700, exist_ok=True)
+    open(KEYS, "w").write("# keys allowed to supply the disk passphrase over ssh in the initramfs (Horcrux sshunlock)\n" + "\n".join(keys) + "\n")
+    if not os.path.exists(HOSTKEY):
+        sh(["dropbearkey", "-t", "ed25519", "-f", HOSTKEY])
+        os.chmod(HOSTKEY, 0o600)
+    os.makedirs("/etc/dracut.conf.d", exist_ok=True)
+    open(CONF, "w").write(CONF_TEXT)
+    if a.net_wait is not None:
+        set_netwait(a.net_wait if a.net_wait != 30 else None)
+    fp = sh(["dropbearkey", "-y", "-f", HOSTKEY], check=False).stdout
+    print("initramfs host key:", next((l.strip() for l in fp.splitlines() if l.startswith("Fingerprint")), "(see dropbearkey -y)"))
+    if a.no_rebuild:
+        print("config written; run `dracut -f` for every kernel (or update the kernel) to put it into the initramfs")
+    else:
+        rebuild()
+    print("ssh unlock is ON: at the boot prompt run `ssh root@<this machine>` and type the disk passphrase")
+
+
+def cmd_disable(a):
+    if os.geteuid():
+        sys.exit("horcrux-unlock: run as root")
+    for p in (CONF, KEYS):
+        if os.path.exists(p):
+            os.unlink(p)
+    set_netwait(None)
+    if not a.no_rebuild:
+        rebuild()
+    print("ssh unlock is off (the initramfs host key stays in", DIR + ")")
+
+
+def main():
+    ap = argparse.ArgumentParser(prog="horcrux-unlock", description="opt-in remote (ssh) unlock of an encrypted Horcrux machine")
+    sp = ap.add_subparsers(dest="cmd", required=True)
+    sp.add_parser("status").set_defaults(f=cmd_status)
+    e = sp.add_parser("ssh-enable")
+    e.add_argument("--key", action="append", help="OpenSSH public key line allowed to unlock (repeatable)")
+    e.add_argument("--key-file", action="append", help="file with public key lines (e.g. an authorized_keys file)")
+    e.add_argument("--net-wait", type=int, help="seconds to wait for DHCP per attempt in the initramfs (default 30)")
+    e.add_argument("--no-rebuild", action="store_true")
+    e.set_defaults(f=cmd_enable)
+    d = sp.add_parser("ssh-disable")
+    d.add_argument("--no-rebuild", action="store_true")
+    d.set_defaults(f=cmd_disable)
+    a = ap.parse_args()
+    a.f(a)
+
+
+if __name__ == "__main__":
+    main()

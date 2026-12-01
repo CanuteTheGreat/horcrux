@@ -16,6 +16,10 @@ Phases (UEFI, USB stick, unattended answer file with encryption=true):
      XFCE edition (ISO name horcrux-xfce-*, or --de xfce): LightDM + its GTK greeter instead, no user session before the login.
   --fs xfs-luks: the portable XFS-on-LUKS2 layout instead of ZFS (encrypted LVM swap, root LOCKED, no root password in the answer file): passphrase
      typed on the serial console at boot #1 and on the USB keyboard at boot #2, then the same desktop checks.
+  --ssh-unlock: the OPT-IN remote unlock ([unlock] ssh = true in the answer file, dracut module horcrux-sshunlock): the boot WAITS at the prompt (nothing
+     unlocks by itself), the initramfs sshd answers only the authorized key (a wrong key is refused, only the forced command runs), a wrong passphrase is
+     refused and the boot keeps waiting, the right one over ssh boots the system; then `horcrux-unlock ssh-disable` -> nothing listens in the initramfs and the
+     console prompt still works, `ssh-enable` -> it works again. Works with ZFS (desktop = horcrux-unlock prompt, server = stock ZFS prompt) and --fs xfs-luks.
 Evidence in --out; exit 0 = all steps passed.
 """
 import argparse, base64, hashlib, importlib.util, json, os, re, subprocess, sys, time, types
@@ -116,6 +120,8 @@ class ZRun(qt.Runner):
             t.append('swap = "hibernate"')
         if not self.luks:
             t.append(f'passphrase = "{PASSPHRASE}"')
+        if getattr(self.z, "ssh_unlock", False):
+            t += ["", "[unlock]", "ssh = true", f'ssh_keys = ["{pubkey}"]', "net_wait_s = 20"]
         t += ["", "[network.management]", 'mode = "dhcp"', ""]
         # desktop: the owner's login user; server: the web-UI administrator (the web UI signs in system users, so the installer requires one)
         uh = subprocess.check_output(["openssl", "passwd", "-6", "-salt", "qemuuser1", USER_PW]).decode().strip()
@@ -372,6 +378,9 @@ class ZRun(qt.Runner):
             self.no_ps2 = True
         vm = qt.VM("2-boot1", self.qemu_args(None, True, nvars), a.out)
         try:
+            if getattr(a, "ssh_unlock", False):
+                self.ssh_unlock_boot1(vm, usb)
+                return
             if usb:
                 ok, up = self.type_passphrase_usb(vm, "passphrase-prompt-boot1")
                 self.step("boot1-passphrase-prompt", ok, "VGA console settled at the LUKS passphrase prompt (/dev/console is tty0)")
@@ -824,6 +833,104 @@ class ZRun(qt.Runner):
         finally:
             if vm.alive():
                 vm.p.kill()
+
+    # --- opt-in remote (ssh) unlock gate (--ssh-unlock)
+    def ssh_raw(self, key, stdin="", cmd="true", timeout=90):
+        """ssh to the forwarded guest port with `key`, feeding `stdin` (the initramfs sshd's forced command reads the passphrase from it)"""
+        args = ["ssh", "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null", "-o", "ConnectTimeout=10", "-o", "LogLevel=ERROR",
+                "-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes", "-p", str(qt.FWD_SSH), "-i", key, "root@127.0.0.1", cmd]
+        try:
+            r = subprocess.run(args, input=stdin, capture_output=True, text=True, timeout=int(qt.T(timeout)))
+            return r.returncode, r.stdout + r.stderr
+        except subprocess.TimeoutExpired:
+            return 255, "timeout"
+
+    def wait_initramfs_ssh(self, timeout=240):
+        """the initramfs sshd answers with its forced command ('hx-ssh-unlock: ...'); the installed system's sshd would run `true` silently"""
+        end = time.time() + qt.T(timeout)
+        o = ""
+        while time.time() < end:
+            rc, o = self.ssh_raw(self.key, "")
+            if "hx-ssh-unlock" in o:
+                return True, o.strip()
+            time.sleep(qt.T(4))
+        return False, o.strip()[:200]
+
+    def wait_prompt(self, vm, usb, label):
+        """the console passphrase prompt is up: (serial) the prompt text, (USB-keyboard LUKS desktop) the VGA screen settled"""
+        if usb:
+            return self.vga_stable(vm, label)
+        return bool(vm.expect_raw(r"(?i)(encrypted zfs password|enter passphrase|password for rpool|disk passphrase)[^\n]*", 420, consume=False))
+
+    def console_unlock(self, vm, usb, label):
+        if usb:
+            _ok, up = self.type_passphrase_usb(vm, label)
+            return up
+        vm.send(PASSPHRASE + "\r")
+        return self.wait_ssh()
+
+    def ssh_unlock_boot1(self, vm, usb):
+        a = self.z
+        wrong = self.key + ".wrong"
+        if not os.path.exists(wrong):
+            subprocess.check_call(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "not-authorized", "-f", wrong])
+        ok = self.wait_prompt(vm, usb, "sshunlock-prompt")
+        self.step("sshunlock-console-prompt-waits", ok, "the boot stops at the passphrase prompt: nothing unlocks by itself")
+        up, o = self.wait_initramfs_ssh()
+        self.step("sshunlock-initramfs-sshd-answers", up, o[:160])
+        rc, o = self.ssh_raw(self.key, "", "id")
+        self.step("sshunlock-forced-command-only", "uid=" not in o and "hx-ssh-unlock" in o, "a command asked for over ssh is ignored; only the unlock command runs: " + o.strip()[:120])
+        rc, o = self.ssh_raw(wrong, "")
+        self.step("sshunlock-wrong-key-refused", rc != 0 and "hx-ssh-unlock" not in o and "ermission denied" in o, o.strip()[:120])
+        rc, o = self.ssh_raw(self.key, "definitely not the passphrase\n")
+        self.step("sshunlock-wrong-passphrase-refused", rc != 0 and "wrong passphrase" in o and "unlocked" not in o, f"rc={rc}: {o.strip()[:120]}")
+        up2, o2 = self.wait_initramfs_ssh(60)
+        self.step("sshunlock-still-waiting-after-a-wrong-passphrase", up2, "the initramfs still answers (still waiting at the prompt)")
+        rc, o = self.ssh_raw(self.key, PASSPHRASE + "\n")
+        self.step("sshunlock-right-passphrase-accepted", rc == 0 and "unlocked" in o, f"rc={rc}: {o.strip()[:140]}")
+        self.step("sshunlock-boots-after-ssh-unlock", self.wait_ssh(), "the installed system's sshd came up after the passphrase was supplied over ssh")
+        self.ssh_unlock_state_checks()
+        self.checks()
+        self.ssh_unlock_cli_cycle(vm, usb)
+        if not self.luks:
+            self.change_and_rollback()
+        self.sh("sync; reboot", timeout=15)
+        t = time.time()
+        while vm.alive() and time.time() - t < 90:
+            time.sleep(1)
+
+    def ssh_unlock_state_checks(self):
+        rc, o = self.sh("echo CMDLINE=$(cat /proc/cmdline); echo DROPBEAR=$(pgrep -c dropbear); echo DHCPCD=$(pgrep -fc 'dhcpcd.*eth0|dhcpcd: eth0'); "
+                        "ls /run/hx 2>&1 | head -3; echo ---; ls -l /etc/horcrux/unlock /etc/dracut.conf.d/93-horcrux-sshunlock.conf; echo ---; "
+                        "grep -c . /etc/horcrux/unlock/authorized_keys; stat -c %a /etc/horcrux/unlock/dropbear_ed25519_host_key")
+        self.step("sshunlock-kernel-arg-net-wait", "rd.hx.netwait=20" in o, "answer file net_wait_s = 20 reaches the kernel command line")
+        self.step("sshunlock-initramfs-sshd-stopped-before-switch-root", "DROPBEAR=0" in o, "no dropbear left in the running system: " + re.sub(r"\s+", " ", o)[:140])
+        self.step("sshunlock-no-key-material-left-in-run", "key" not in o.split("---")[0].split("DHCPCD=")[-1], "/run/hx holds no passphrase file after the boot")
+        self.step("sshunlock-host-key-private-and-persistent", o.rstrip().endswith("600"), "initramfs host key is 0600 in /etc/horcrux/unlock")
+        rc, o = self.sh("horcrux-unlock status; echo RC=$?")
+        self.step("sshunlock-cli-status", "remote (ssh) unlock: ON" in o and "has the ssh unlock" in o, re.sub(r"\s+", " ", o)[:200])
+
+    def ssh_unlock_cli_cycle(self, vm, usb):
+        """horcrux-unlock ssh-disable -> reboot: no sshd in the initramfs, the console prompt still works; ssh-enable -> reboot: ssh unlock works again"""
+        rc, o = self.sh("horcrux-unlock ssh-disable 2>&1 | tail -3; echo RC=${PIPESTATUS[0]}", timeout=1200)
+        self.step("sshunlock-cli-disable", "RC=0" in o and "ssh unlock is off" in o, re.sub(r"\s+", " ", o)[-200:])
+        self.sh("sync; reboot", timeout=15)
+        ok = self.wait_prompt(vm, usb, "sshunlock-off-prompt")
+        self.step("sshunlock-off-console-prompt", ok, "ssh unlock off: the boot waits at the console prompt")
+        time.sleep(qt.T(60))                                      # long past the DHCP + dropbear start of the enabled run
+        banner = qt.ssh_banner(qt.FWD_SSH)
+        self.step("sshunlock-off-nothing-listens-in-the-initramfs", not banner.startswith("SSH-"), f"banner after 60 s: {banner!r}")
+        self.step("sshunlock-off-console-unlock-works", self.console_unlock(vm, usb, "sshunlock-off-typed"), "the passphrase typed at the console boots the system")
+        pub = open(self.key + ".pub").read().strip()
+        rc, o = self.sh(f"horcrux-unlock ssh-enable --key '{pub}' --net-wait 25 2>&1 | tail -3; echo RC=${{PIPESTATUS[0]}}", timeout=1200)
+        self.step("sshunlock-cli-enable", "RC=0" in o and "ssh unlock is ON" in o, re.sub(r"\s+", " ", o)[-200:])
+        self.sh("sync; reboot", timeout=15)
+        up, o = self.wait_initramfs_ssh()
+        self.step("sshunlock-cli-enabled-sshd-answers", up, o[:120])
+        rc, o = self.ssh_raw(self.key, PASSPHRASE + "\n")
+        self.step("sshunlock-cli-enabled-unlocks", rc == 0 and "unlocked" in o and self.wait_ssh(), f"rc={rc}: {o.strip()[:120]}")
+        rc, o = self.sh("cat /proc/cmdline")
+        self.step("sshunlock-cli-net-wait-kernel-arg", "rd.hx.netwait=25" in o, "ssh-enable --net-wait 25 updated the kernel command line")
 
     # --- boot 3 (--hibernate): ONE passphrase, hibernate, power off, boot, ONE passphrase, resume
     def unlock_usb(self, vm, kb, label):
@@ -1317,6 +1424,7 @@ def main():
     ap.add_argument("--disk-gb", type=int, default=24)
     ap.add_argument("--hibernate-mem", type=int, default=int(os.environ.get("QEMU_TEST_HIBERNATE_MEM", 5120)),
                     help="guest RAM (MiB) of the desktop --hibernate run; the cgroup's page-cache room is the cap minus this (env QEMU_TEST_HIBERNATE_MEM)")
+    ap.add_argument("--ssh-unlock", action="store_true", help="opt-in remote (ssh) unlock gate: [unlock] ssh = true; unlock over ssh with the right passphrase, wrong key/passphrase refused, horcrux-unlock ssh-disable/ssh-enable cycle, console prompt always works (see the module docstring)")
     ap.add_argument("--keep-disks", action="store_true")
     a = ap.parse_args()
     qt.ARCH = qt.HOST_ARCH

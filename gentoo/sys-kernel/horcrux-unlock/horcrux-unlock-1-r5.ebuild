@@ -20,7 +20,11 @@ IUSE="+encrypted"
 RDEPEND="
 	sys-kernel/dracut
 	sys-fs/zfs
-	encrypted? ( sys-fs/cryptsetup )
+	encrypted? (
+		sys-fs/cryptsetup
+		net-misc/dropbear
+		net-misc/dhcpcd
+	)
 "
 
 src_install() {
@@ -28,6 +32,10 @@ src_install() {
 	if use encrypted; then
 		exeinto /usr/lib/dracut/modules.d/91horcrux-unlock
 		doexe "${FILESDIR}"/*.sh
+		# opt-in remote (ssh) unlock (-r5): inert unless /etc/dracut.conf.d/93-horcrux-sshunlock.conf adds it (installer [unlock] ssh = true, or
+		# horcrux-unlock ssh-enable)
+		exeinto /usr/lib/dracut/modules.d/93horcrux-sshunlock
+		doexe "${FILESDIR}"/sshunlock/*.sh
 		newins - 91-horcrux-unlock.conf <<-'EOF2'
 			# Horcrux: LUKS2 hibernation swap + ZFS with ONE passphrase (dracut module horcrux-unlock)
 			add_dracutmodules+=" crypt dm resume horcrux-unlock zfs "

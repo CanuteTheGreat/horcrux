@@ -309,6 +309,8 @@ gateway = "192.168.1.1"
 dns = ["192.168.1.1"]
 ```
 
+Optional `[unlock]` table (opt-in remote ssh unlock of an encrypted install; see "Remote (ssh) unlock" below): `ssh = true`, `ssh_keys = [...]`, `net_wait_s = 30`.
+
 The installed system has no web `admin` account: log in to the web UI (https, port 443) with the user from the answer file's `[user]` section (a system user in `wheel` + `horcrux-admin`, created by the installer; PAM). `[user]` is required for Horcrux. See [WEB-LOGIN-PAM.md](WEB-LOGIN-PAM.md).
 The installer powers the machine off when it is done (`AUTOINSTALL-OK` on the console and in
 `/var/log/autoinstall.log`). Invalid answer files stop with `ANSWER-FILE-ERROR ...` lines and start the guided installer instead.
@@ -506,6 +508,57 @@ first and resuming afterwards corrupts the pool); the installer aborts when the 
 hibernate` works (elogind, `HibernateMode=shutdown`); lid = suspend, critical battery = hibernate.
 QEMU test (`zfs-enc-test.py --desktop --hibernate`): install, passphrase once, marker + running process, hibernate, power off, boot,
 passphrase once, same boot id, marker and process back, `zpool status` clean, scrub clean.
+
+## Remote (ssh) unlock of an encrypted install (opt-in)
+
+An encrypted install asks for its passphrase at every boot. On a machine nobody sits at (a lab laptop on a shelf, a headless box) the passphrase can instead be
+typed **over the network**: a small `dropbear` in the initramfs, started on the wired network, accepts an **authorized key** and runs one forced command that
+asks for the disk passphrase and hands it to the prompt that is waiting at the console. **Default OFF.**
+
+Security model, in one paragraph: there is **no automatic unlock** and **nothing is stored** that could unlock the disk (no key file, no wrapped secret, no Tang/TPM
+binding): the passphrase is still required, and the holder of an authorized key must know it. The console prompt keeps working (whoever answers first wins; the
+network side never blocks it). A wrong passphrase over ssh is refused and the boot keeps waiting; a key that is not listed is refused; the sshd only runs the unlock
+command (no shell, no forwarding, no password login). The initramfs lives on the unencrypted `/boot`: its host key is persistent per machine (so `known_hosts`
+stays valid) but is not secret from someone who can read `/boot`; whoever can modify `/boot` can replace the initramfs anyway (Secure Boot is the control for
+that, see below), so type the passphrase over ssh only to a host whose key you know (the installer log, `horcrux-unlock status` and `ssh-enable` print its fingerprint). The wired NIC gets its address by DHCP
+(`net_wait_s` per attempt, retried until the boot continues; Wi-Fi is not used). The sshd and the DHCP client are stopped before the real system starts.
+OpenRC images only for now (the module hooks the scripted OpenRC initramfs).
+
+Answer file (and the same `[unlock]` table in a machine profile):
+
+```toml
+[unlock]
+ssh = true                                  # default false
+ssh_keys = ["ssh-ed25519 AAAA... agent"]    # public keys allowed to unlock; default: [global] ssh_keys (no options in front of the key)
+net_wait_s = 30                             # seconds to wait for a DHCP lease per attempt in the initramfs (5..300, default 30)
+```
+
+The installer refuses `ssh = true` on an install that is not encrypted (ZFS with `encryption = true`, or XFS+LUKS) and without a valid key. The guided installers
+(text and graphical) offer it on the disk page ("Remote (ssh) unlock" + one public key). Unlocking from a client:
+
+```
+ssh root@<machine>            # asks "Disk passphrase:" (no echo); the boot continues when it is right
+printf '%s\n' "$PASS" | ssh -i agent_key root@<machine>      # non-interactive
+```
+
+It works for all three prompts: the Horcrux one-passphrase prompt (encrypted ZFS laptops with the LUKS2 hibernation swap: swap and pool open together and resume
+still runs before the pool import), the stock ZFS prompt (servers), and the stock LUKS prompt (XFS+LUKS). The machine must be reachable on its DHCP address while it waits
+(the lab finds it by MAC). Enable it later on an installed machine (needs `net-misc/dropbear`; rebuilds the initramfs of every installed kernel and syncs the boot environments):
+
+```
+horcrux-unlock ssh-enable --key 'ssh-ed25519 AAAA... name' [--key-file authorized_keys] [--net-wait 30]
+horcrux-unlock status
+horcrux-unlock ssh-disable
+```
+
+Files: `/etc/horcrux/unlock/authorized_keys` (public keys), `/etc/horcrux/unlock/dropbear_ed25519_host_key` (0600), `/etc/dracut.conf.d/93-horcrux-sshunlock.conf`; kernel
+arguments `rd.hx.netwait=N` (only when not the default), `rd.hx.ssh=0` (one-off: skip it for this boot), `rd.hx.debug=1` (its log on the console). Package: `sys-kernel/horcrux-unlock`
+(dracut module `horcrux-sshunlock`). Tested in QEMU for every encrypted layout (`zfs-enc-test.py --ssh-unlock`: boot waits, wrong key refused, wrong passphrase refused,
+right passphrase boots, `ssh-disable`/`ssh-enable` cycle with the console prompt working in between).
+
+**Changing the disk passphrase of an installed machine** (the ssh unlock needs no re-binding: nothing is derived from the passphrase): ZFS: `zfs change-key rpool`
+(prompts) and, on a laptop with the hibernation swap, the swap partition shares the passphrase: `cryptsetup luksChangeKey <swap partition>` with the OLD then the NEW one
+(find it with `grep rd.hx.swap /proc/cmdline`); XFS+LUKS: `cryptsetup luksChangeKey <the LUKS partition>`.
 
 ## Secure Boot
 

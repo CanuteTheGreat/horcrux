@@ -195,6 +195,10 @@ if [ "$result" = pass ]; then
   # gnome-light run 2726 (rw-man-06, elastic kvm lane) lost the whole 60-min test ~27 min in, during the boot2 passphrase wait, with no [FAIL] at all, while
   # the identical hibernate/resume flow had passed 5 h earlier on the same image code. Such a kill is infrastructure (a runner/host action on the job's
   # processes): print what the job container's cgroup saw, then run the test ONCE more on a fresh disk. Assertion failures and deadline hits are never retried.
+  # the opt-in remote (ssh) unlock gate (zfs-enc-test.py --ssh-unlock): OpenRC images only (the module is a dracut hook module for the scripted initramfs),
+  # and on x86_64 only for the headless server run (aarch64 runs under TCG)
+  SSHU=""; [ "$INIT" = openrc ] && SSHU=--ssh-unlock
+  SSHU_X86=""; [ "$INIT" = openrc ] && [ "$ARCH" = x86_64 ] && SSHU_X86=--ssh-unlock
   zfs_enc_run() {
     local n=$1; shift
     local attempt
@@ -260,7 +264,7 @@ if [ "$result" = pass ]; then
     # rollback, then the portable hibernate flow (one passphrase, hibernate, power off, boot, resume: marker + process survive, scrub clean)
     name=zfs-enc-desktop-hibernate
     echo "::group::QEMU test $name"
-    zfs_enc_run "$name" --desktop --hibernate --public
+    zfs_enc_run "$name" --desktop --hibernate --public $SSHU
     echo "::endgroup::"
     rm -f "$EVI/$name"/target*.qcow2 "$EVI/$name"/answers.img
     if [ "$rc" != 0 ]; then failed_list="$failed_list $name"; [ -z "$failed_step" ] && fail "qemu-$name" "$(grep -E '^\[FAIL\]' "$EVI/test-$name.log" | head -1)"; fi
@@ -270,7 +274,7 @@ if [ "$result" = pass ]; then
       # --mem 3800: the RAM of the Surface Pro 1 (3.8 GB); the guest must install and run the desktop there.
       name=luks-desktop-xfce
       echo "::group::QEMU test $name"
-      zfs_enc_run "$name" --desktop --fs xfs-luks --public --mem 3800
+      zfs_enc_run "$name" --desktop --fs xfs-luks --public --mem 3800 $SSHU
       echo "::endgroup::"
       rm -f "$EVI/$name"/target*.qcow2 "$EVI/$name"/answers.img
       if [ "$rc" != 0 ]; then failed_list="$failed_list $name"; [ -z "$failed_step" ] && fail "qemu-$name" "$(grep -E '^\[FAIL\]' "$EVI/test-$name.log" | head -1)"; fi
@@ -287,7 +291,7 @@ if [ "$result" = pass ]; then
     ovl=""
     if [ "${GITHUB_REF_TYPE:-}" = branch ] && [ -n "${GITHUB_REF_NAME:-}" ] && [ "${GITHUB_REF_NAME}" != main ]; then ovl="--overlay-dir $(cd "$HERE/../../.." && pwd)/gentoo"; fi
     echo "::group::QEMU test $name"
-    zfs_enc_run "$name" --server --public --late-network ${SERVER_LATE_NET_S:-90} $ovl
+    zfs_enc_run "$name" --server --public --late-network ${SERVER_LATE_NET_S:-90} $ovl $SSHU_X86
     echo "::endgroup::"
     rm -f "$EVI/$name"/target*.qcow2 "$EVI/$name"/answers.img
     if [ "$rc" != 0 ]; then failed_list="$failed_list $name"; [ -z "$failed_step" ] && fail "qemu-$name" "$(grep -E '^\[FAIL\]' "$EVI/test-$name.log" | head -1)"; fi

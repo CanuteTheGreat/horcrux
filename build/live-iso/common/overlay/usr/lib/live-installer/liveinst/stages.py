@@ -16,7 +16,7 @@ stack, skip the server sysctl lock-down and use the desktop USE preset.
 """
 import re
 
-from . import portableswap, secretcheck, zfsroot
+from . import portableswap, secretcheck, sshunlock, zfsroot
 from . import system as S
 
 ERASE_WORD = "ERASE"
@@ -234,7 +234,24 @@ class DiskStage(Stage):
                 Field("lpw", "Disk passphrase", "password", c.get("luks_passphrase", ""), width=40, visible=luks,
                       hint="Typed at every boot (the Type Cover / a USB keyboard works). Min 12 chars. Lose it = lose the data"),
                 Field("lpw2", "Confirm passphrase", "password", c.get("luks_passphrase", ""), width=40, visible=luks),
+                *self._unlock_fields(c, p),
                 swap_field(c, p, ctx.ram_mb)]
+
+    @staticmethod
+    def _sshu_visible(v):
+        """the opt-in remote unlock only makes sense where a passphrase is typed at boot: LUKS, or ZFS with the passphrase encryption ticked"""
+        return v.get("fs") == "xfs-luks" or (v.get("fs") == "zfs" and bool(v.get("enc")))
+
+    def _unlock_fields(self, c, p):
+        if p.get("encryption") == "tpm-or-none":
+            return []
+        keys = sshunlock.effective_keys(c)
+        return [Field("sshu", "Remote (ssh) unlock", "check", c.get("unlock_ssh", False), visible=self._sshu_visible,
+                      hint="Off by default. On: the machine can wait at the boot prompt and a holder of the key below can type the disk passphrase over ssh "
+                           "(wired network). The passphrase is still required and is never stored"),
+                Field("sshk", "Public key allowed to unlock (one ssh public key line)", "text", keys[0] if keys else "", width=60,
+                      visible=lambda v: self._sshu_visible(v) and bool(v.get("sshu")),
+                      hint="e.g. ssh-ed25519 AAAA... name. More keys: answer file [unlock] ssh_keys, or `horcrux-unlock ssh-enable` later")]
 
     def _reuse(self, ctx, pw):
         """going back to this page and choosing a passphrase that an account already uses"""
@@ -264,16 +281,23 @@ class DiskStage(Stage):
             bad = zfsroot.pool_name_problem((v.get("zfs_pool") or "").strip())
             if bad:
                 return bad
+        why = None
         if v.get("fs") == "xfs-luks":
             if v.get("lpw") != v.get("lpw2"):
                 return "The two passphrases do not match."
             if len(v.get("lpw") or "") < 12:
                 return "The disk passphrase needs at least 12 characters."
-            return self._reuse(ctx, v.get("lpw") or "")
-        if v.get("fs") == "zfs" and v.get("enc"):
+            why = self._reuse(ctx, v.get("lpw") or "")
+        elif v.get("fs") == "zfs" and v.get("enc"):
             if v.get("pp") != v.get("pp2"):
                 return "The two passphrases do not match."
-            return zfsroot.passphrase_problem(v.get("pp") or "") or self._reuse(ctx, v.get("pp") or "")
+            why = zfsroot.passphrase_problem(v.get("pp") or "") or self._reuse(ctx, v.get("pp") or "")
+        if why:
+            return why
+        if self._sshu_visible(v) and v.get("sshu"):
+            kp = sshunlock.key_problem(v.get("sshk") or "")
+            if kp:
+                return "Remote unlock key: " + kp
         return None
 
     def commit(self, ctx, v):
@@ -292,6 +316,10 @@ class DiskStage(Stage):
         else:
             ctx.c["zfs_encrypt"] = bool(v["fs"] == "zfs" and v.get("enc"))
             ctx.c["zfs_passphrase"] = v.get("pp", "") if ctx.c["zfs_encrypt"] else ""
+        on = bool(self._sshu_visible(dict(v, enc=ctx.c.get("zfs_encrypt")))
+                  and v.get("sshu") and not ctx.c["test_machine_no_encryption"] and ctx.p.get("encryption") != "tpm-or-none")
+        ctx.c["unlock_ssh"] = on
+        ctx.c["unlock_ssh_keys"] = [v["sshk"].strip()] if on and (v.get("sshk") or "").strip() else []
         ctx.c["swap"] = v.get("swap", "auto") if (v["fs"] != "zfs" or ctx.c["zfs_encrypt"] or ctx.c["test_machine_no_encryption"]) else "auto"
 
     def need_disks(self, c):
