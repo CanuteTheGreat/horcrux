@@ -3299,7 +3299,6 @@ Go, TypeScript and Rust clients can be generated from the OpenAPI document the A
 
 ---
 
-**Last Updated**: 2025-10-09
 **API Version**: 1.0
 
 
