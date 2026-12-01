@@ -349,6 +349,20 @@ fn parse_zfs_volumes(text: &str) -> Vec<VolumeInfo> {
     out
 }
 
+/// The volumes of an LVM pool from its `lvs` output. In a volume-chain pool
+/// the snapshot LVs are part of their volume, not volumes, and every volume
+/// is a qcow2 chain.
+fn lvm_pool_volumes(text: &str, vg: &str, chain: bool) -> Vec<VolumeInfo> {
+    let mut v = parse_lvs_volumes(text, vg);
+    if chain {
+        v.retain(|x| !lvm_chain::is_snap_lv(&x.name));
+        for x in &mut v {
+            x.format = "qcow2".into();
+        }
+    }
+    v
+}
+
 /// Volumes from `lvs --noheadings --units b --nosuffix --separator '|'
 /// -o lv_name,lv_size <vg>` output (lines without a name and a size are
 /// skipped).
@@ -369,6 +383,44 @@ fn parse_lvs_volumes(text: &str, vg: &str) -> Vec<VolumeInfo> {
         });
     }
     out
+}
+
+/// Wiping or discarding removed volumes needs `blkdiscard` on this node.
+fn needs_blkdiscard(o: &lvm::LvmPoolOptions) -> bool {
+    o.wipe_removed || o.discard_removed
+}
+
+/// Is the VG a sanlock-shared one? `lock` is what `vg_lock_type` found.
+fn shared_vg_verdict(vg: &str, lock: std::result::Result<Option<String>, String>) -> Result<()> {
+    match lock {
+        Ok(Some(l)) if l == "sanlock" => Ok(()),
+        Ok(Some(l)) => Err(horcrux_common::Error::InvalidConfig(format!(
+            "volume group {vg} is not shared (lock type {l}); create it through /api/san/lvm"
+        ))),
+        Ok(None) => Err(horcrux_common::Error::NotFound(format!(
+            "volume group {vg} is not visible on this node"
+        ))),
+        Err(e) => Err(horcrux_common::Error::System(e)),
+    }
+}
+
+/// How volumes of an LVM pool are deleted.
+#[derive(Debug, PartialEq)]
+enum LvmDelete<'a> {
+    /// Volume chain: the volume and its snapshot LVs.
+    Chain(&'a lvm::LvmPoolOptions),
+    /// Pool options without a chain (shared VG, wipe, discard).
+    With(&'a lvm::LvmPoolOptions),
+    /// Plain `lvremove`.
+    Plain,
+}
+
+fn lvm_delete_mode(pool: &StoragePool) -> LvmDelete<'_> {
+    match &pool.lvm {
+        Some(o) if o.snapshot_as_volume_chain => LvmDelete::Chain(o),
+        Some(o) => LvmDelete::With(o),
+        None => LvmDelete::Plain,
+    }
 }
 
 /// Volume-chain options of an LVM pool that keeps snapshots that way.
@@ -654,28 +706,16 @@ impl StorageManager {
             }
             o.validate()?;
             let tools = crate::san::tools::ToolStatus::probe();
-            if o.wipe_removed || o.discard_removed {
+            if needs_blkdiscard(o) {
                 crate::san::tools::Need::Discard.check(&tools)?;
             }
             if o.shared {
                 crate::san::tools::Need::SharedLvm.check(&tools)?;
                 let t = std::time::Duration::from_secs(o.command_timeout_secs.into());
-                match crate::san::lvm_shared::vg_lock_type(&pool.path, t).await {
-                    Ok(Some(l)) if l == "sanlock" => {}
-                    Ok(Some(l)) => {
-                        return Err(horcrux_common::Error::InvalidConfig(format!(
-                            "volume group {} is not shared (lock type {l}); create it through /api/san/lvm",
-                            pool.path
-                        )))
-                    }
-                    Ok(None) => {
-                        return Err(horcrux_common::Error::NotFound(format!(
-                            "volume group {} is not visible on this node",
-                            pool.path
-                        )))
-                    }
-                    Err(e) => return Err(horcrux_common::Error::System(e)),
-                }
+                shared_vg_verdict(
+                    &pool.path,
+                    crate::san::lvm_shared::vg_lock_type(&pool.path, t).await,
+                )?;
             }
         }
 
@@ -1086,15 +1126,11 @@ impl StorageManager {
                     ],
                 )
                 .await?;
-                let mut v = parse_lvs_volumes(&text, &pool.path);
-                if chain_opts(&pool).is_some() {
-                    // Snapshot LVs are part of their volume, not volumes.
-                    v.retain(|x| !lvm_chain::is_snap_lv(&x.name));
-                    for x in &mut v {
-                        x.format = "qcow2".into();
-                    }
-                }
-                out.extend(v);
+                out.extend(lvm_pool_volumes(
+                    &text,
+                    &pool.path,
+                    chain_opts(&pool).is_some(),
+                ));
             }
             StorageType::Ceph => {
                 let text = run_tool("rbd", &["ls", "-l", "--format", "json", &pool.path]).await?;
@@ -1172,18 +1208,18 @@ impl StorageManager {
         match pool.storage_type {
             StorageType::Zfs => self.zfs.delete_volume(&pool.path, volume_name).await,
             StorageType::Ceph => self.ceph.delete_volume(&pool.path, volume_name).await,
-            StorageType::Lvm => match &pool.lvm {
-                Some(o) if o.snapshot_as_volume_chain => {
+            StorageType::Lvm => match lvm_delete_mode(&pool) {
+                LvmDelete::Chain(o) => {
                     self.lvm
                         .chain_delete_volume(&pool.path, volume_name, o)
                         .await
                 }
-                Some(o) => {
+                LvmDelete::With(o) => {
                     self.lvm
                         .delete_volume_with(&pool.path, volume_name, o)
                         .await
                 }
-                None => self.lvm.delete_volume(&pool.path, volume_name).await,
+                LvmDelete::Plain => self.lvm.delete_volume(&pool.path, volume_name).await,
             },
             ref t => Err(unsupported("Deleting volumes", t)),
         }
@@ -1477,6 +1513,183 @@ impl StorageManager {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // ---- survivors of the storage mutation gate ---------------------------
+
+    #[test]
+    fn pool_backing_per_storage_type() {
+        let b = |t, p: &str| pool_backing(&pool("b", t, p));
+        assert_eq!(
+            b(StorageType::Zfs, "/dev/zvol/tank/vms"),
+            Some("zfs:tank".into())
+        );
+        assert_eq!(
+            b(StorageType::Zfs, "rpool/data/x"),
+            Some("zfs:rpool".into())
+        );
+        assert_eq!(b(StorageType::Zfs, "/dev/zvol/"), None);
+        assert_eq!(b(StorageType::Zfs, ""), None);
+        assert_eq!(b(StorageType::Lvm, "vg0"), None);
+        // File pools resolve through the real mountinfo: / is always mounted.
+        for t in [
+            StorageType::Directory,
+            StorageType::Nfs,
+            StorageType::Cifs,
+            StorageType::CephFs,
+            StorageType::GlusterFs,
+            StorageType::BtrFs,
+        ] {
+            let got = b(t, "/");
+            assert!(got.as_deref().is_some_and(|k| k.contains(':')), "{got:?}");
+        }
+    }
+
+    #[test]
+    fn mountinfo_path_equal_to_a_mount_point_uses_that_mount() {
+        let mi = "\
+31 1 0:29 / / rw - ext4 /dev/root rw
+50 31 8:17 / /mnt/data rw - xfs /dev/sdb1 rw
+";
+        assert_eq!(
+            backing_from_mountinfo(mi, "/mnt/data"),
+            Some("xfs:/dev/sdb1".into())
+        );
+        assert_eq!(
+            backing_from_mountinfo(mi, "/mnt/data/x"),
+            Some("xfs:/dev/sdb1".into())
+        );
+        assert_eq!(
+            backing_from_mountinfo(mi, "/mnt/datax"),
+            Some("ext4:/dev/root".into())
+        );
+    }
+
+    #[test]
+    fn chain_opts_needs_an_lvm_pool_with_the_chain_flag() {
+        let opts = |chain| lvm::LvmPoolOptions {
+            snapshot_as_volume_chain: chain,
+            ..Default::default()
+        };
+        let mut p = pool("c", StorageType::Lvm, "vg0");
+        assert!(chain_opts(&p).is_none());
+        p.lvm = Some(opts(false));
+        assert!(chain_opts(&p).is_none());
+        p.lvm = Some(opts(true));
+        assert!(chain_opts(&p).is_some());
+        // Options on a pool of another type are not a chain pool.
+        p.storage_type = StorageType::Directory;
+        assert!(chain_opts(&p).is_none());
+    }
+
+    #[test]
+    fn lvm_delete_picks_chain_options_or_plain() {
+        let mut p = pool("d", StorageType::Lvm, "vg0");
+        assert_eq!(lvm_delete_mode(&p), LvmDelete::Plain);
+        let plain = lvm::LvmPoolOptions::default();
+        p.lvm = Some(plain.clone());
+        assert_eq!(lvm_delete_mode(&p), LvmDelete::With(&plain));
+        let chain = lvm::LvmPoolOptions {
+            snapshot_as_volume_chain: true,
+            ..Default::default()
+        };
+        p.lvm = Some(chain.clone());
+        assert_eq!(lvm_delete_mode(&p), LvmDelete::Chain(&chain));
+    }
+
+    #[test]
+    fn lvm_pool_volumes_hide_snapshot_lvs_only_in_chain_pools() {
+        let text = "  vm-1-disk|1073741824\n  snap_vm-1-disk_s1|1073741824\n  hxnew_vm-1-disk|1073741824\n  vm-2-disk|2147483648\n";
+        let flat = lvm_pool_volumes(text, "vg0", false);
+        assert_eq!(flat.len(), 4);
+        assert!(flat.iter().all(|v| v.format == "lv"));
+        let chain = lvm_pool_volumes(text, "vg0", true);
+        let names: Vec<&str> = chain.iter().map(|v| v.name.as_str()).collect();
+        assert_eq!(names, ["vm-1-disk", "vm-2-disk"]);
+        assert!(chain.iter().all(|v| v.format == "qcow2"));
+    }
+
+    #[test]
+    fn blkdiscard_is_needed_for_wipe_or_discard_alone() {
+        let o = |wipe, discard| lvm::LvmPoolOptions {
+            wipe_removed: wipe,
+            discard_removed: discard,
+            ..Default::default()
+        };
+        assert!(!needs_blkdiscard(&o(false, false)));
+        assert!(needs_blkdiscard(&o(true, false)));
+        assert!(needs_blkdiscard(&o(false, true)));
+        assert!(needs_blkdiscard(&o(true, true)));
+    }
+
+    #[test]
+    fn shared_vg_must_be_sanlock_locked() {
+        use horcrux_common::Error;
+        assert!(shared_vg_verdict("vg", Ok(Some("sanlock".into()))).is_ok());
+        assert!(matches!(
+            shared_vg_verdict("vg", Ok(Some("none".into()))),
+            Err(Error::InvalidConfig(m)) if m.contains("lock type none")
+        ));
+        assert!(matches!(
+            shared_vg_verdict("vg", Ok(Some("dlm".into()))),
+            Err(Error::InvalidConfig(_))
+        ));
+        assert!(matches!(
+            shared_vg_verdict("vg", Ok(None)),
+            Err(Error::NotFound(_))
+        ));
+        assert!(matches!(
+            shared_vg_verdict("vg", Err("boom".into())),
+            Err(Error::System(m)) if m == "boom"
+        ));
+    }
+
+    #[tokio::test]
+    async fn pool_rename_length_limit_is_64() {
+        let m = pinned();
+        m.pools
+            .write()
+            .await
+            .insert("r".into(), pool("r", StorageType::Directory, "/tmp"));
+        let rename = |n: String| PoolUpdate {
+            name: Some(n),
+            enabled: None,
+        };
+        assert!(m.update_pool("r", rename("x".repeat(65))).await.is_err());
+        assert_eq!(
+            m.update_pool("r", rename("x".repeat(64)))
+                .await
+                .unwrap()
+                .name,
+            "x".repeat(64)
+        );
+        assert!(m.update_pool("r", rename(" ".into())).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn chain_only_calls_refuse_a_pool_without_a_volume_chain() {
+        use horcrux_common::Error;
+        let m = pinned();
+        m.pools
+            .write()
+            .await
+            .insert("lv".into(), pool("lv", StorageType::Lvm, "vg0"));
+        assert!(matches!(
+            m.chain_pool("lv").await,
+            Err(Error::InvalidConfig(_))
+        ));
+        assert!(matches!(
+            m.chain_pool("nope").await,
+            Err(Error::NotFound(_))
+        ));
+        assert!(matches!(
+            m.delete_volume_snapshot("lv", "vm-1-disk", "s1").await,
+            Err(Error::InvalidConfig(_))
+        ));
+        assert!(matches!(
+            m.volume_snapshots("lv", "vm-1-disk").await,
+            Err(Error::InvalidConfig(_))
+        ));
+    }
 
     #[test]
     fn pools_sharing_a_filesystem_get_the_same_backing() {

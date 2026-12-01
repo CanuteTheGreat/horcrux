@@ -117,6 +117,18 @@ async fn exited_within_grace(grace_ms: u64, poll_ms: u64, running: impl Fn() -> 
     !running()
 }
 
+/// A VM that should have passthrough watched did exit inside the grace.
+async fn passthrough_start_failed(
+    grace_ms: u64,
+    poll_ms: u64,
+    incoming: bool,
+    hostpci: &[horcrux_common::VmHostPci],
+    running: impl Fn() -> bool,
+) -> bool {
+    passthrough_grace_applies(incoming, hostpci)
+        && exited_within_grace(grace_ms, poll_ms, running).await
+}
+
 /// Only x86_64 guests get the VFIO IOVA (guest physical address bits) check.
 fn wants_guest_phys_bits(arch: &horcrux_common::VmArchitecture) -> bool {
     *arch == horcrux_common::VmArchitecture::X86_64
@@ -1843,11 +1855,14 @@ impl QemuManager {
         // unbootable with no diagnostics and no recourse. The grace only
         // runs for VMs that actually have passthrough, and not for an
         // incoming migration (its guest stays paused under `-S`).
-        if passthrough_grace_applies(incoming, &vm.hardware.hostpci)
-            && exited_within_grace(PASSTHROUGH_START_GRACE_MS, PASSTHROUGH_POLL_MS, || {
-                Self::process_running(&vm.id)
-            })
-            .await
+        if passthrough_start_failed(
+            PASSTHROUGH_START_GRACE_MS,
+            PASSTHROUGH_POLL_MS,
+            incoming,
+            &vm.hardware.hostpci,
+            || Self::process_running(&vm.id),
+        )
+        .await
         {
             let exit = super::exitlog::record(&vm.disk_path, &qemu_log(&vm.id), true, true);
             error!(
@@ -2999,6 +3014,19 @@ mod tests {
         );
         assert!(!passthrough_grace_applies(false, &[]), "no passthrough");
         assert!(!passthrough_grace_applies(true, &[]));
+    }
+
+    #[tokio::test]
+    async fn start_failure_needs_passthrough_and_an_exited_process() {
+        let dev = vec![horcrux_common::VmHostPci::default()];
+        // passthrough + process gone inside the grace: the start failed
+        assert!(passthrough_start_failed(5, 1, false, &dev, || false).await);
+        // passthrough + process alive for the whole grace: fine
+        assert!(!passthrough_start_failed(5, 1, false, &dev, || true).await);
+        // no passthrough (or an incoming migration): never a passthrough failure
+        assert!(!passthrough_start_failed(5, 1, false, &[], || false).await);
+        assert!(!passthrough_start_failed(5, 1, true, &dev, || false).await);
+        assert!(!passthrough_start_failed(5, 1, false, &[], || true).await);
     }
 
     #[test]

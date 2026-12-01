@@ -42,6 +42,9 @@
    "horcrux-xfce-openrc-daily-x86_64.iso"
   ]
  ],
+ "openrc_only": [
+  "horcrux-xfce-openrc-daily-x86_64.iso"
+ ],
  "dl_note": "The aarch64 build is tested under QEMU emulation, not on real arm64 hardware.",
  "evidence": "horcrux-server-openrc-daily-x86_64-test-evidence.tgz",
  "shots": [

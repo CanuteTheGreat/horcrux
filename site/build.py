@@ -205,6 +205,12 @@ def main():
     dl_rows = ""
     for a, f in CFG["isos"]:
         tw = gating.systemd_name(f)
+        if f in CFG.get("openrc_only", []):
+            # an edition built on OpenRC only: there is no systemd twin to wait for
+            dl_rows += (f'<tr><td>{html.escape(a.replace(" \u00b7 OpenRC", ""))}</td>' + cell(f, "OpenRC", True)
+                        + '<td class="v"><span class="muted">OpenRC only</span></td></tr>')
+            print(f"download {tw}: none (OpenRC-only edition)")
+            continue
         shown = gating.systemd_listed(f, assets)
         dl_rows += (f'<tr><td>{html.escape(a.replace(" \u00b7 OpenRC", ""))}</td>' + cell(f, "OpenRC", True)
                     + cell(tw, "systemd", shown) + '</tr>')
@@ -237,7 +243,7 @@ sha256sum -c {CFG['key']}-server-openrc-daily-x86_64.iso.sha256</code></pre>
 <h3>How the image names work</h3>
 <p>Every image is named <code>&lt;product&gt;-&lt;desktop or server&gt;-&lt;init&gt;-&lt;channel&gt;-&lt;arch&gt;.iso</code>, for example <code>{CFG['key']}-server-openrc-daily-x86_64.iso</code>.
 <strong>Desktop or server</strong> is the graphical environment the image installs: <code>server</code> means no desktop. An image with a desktop gets its environment in the name, for example <code>gnome-light</code> (GNOME on Wayland, small app set), <code>xfce</code> or <code>kde</code>.
-<strong>Init</strong> is the init system: <code>openrc</code> or <code>systemd</code>. Both are offered for each edition and architecture; a systemd image appears in the table above once its build has passed the same QEMU tests (until then the table says so).
+<strong>Init</strong> is the init system: <code>openrc</code> or <code>systemd</code>. Both are offered for each edition and architecture except the XFCE edition, which is OpenRC only; a systemd image appears in the table above once its build has passed the same QEMU tests (until then the table says so).
 <strong>Channel</strong> is <code>daily</code> (the rolling test build) or a release tag. <strong>Arch</strong> is <code>x86_64</code> or <code>aarch64</code>.
 Older download names (for example <code>{CFG['key']}-daily-x86_64.iso</code>) still work: they redirect (HTTP 301) to the new name.</p></section>
 <section class="wrap"><h2>The installer</h2><p>The default boot entry starts a graphical installer; a text wizard (VGA screen or serial console) and an unattended install from an answer file run the same steps. All three are tested in QEMU on every daily build. These are real captures of the text wizard from the CI test.</p><div class="shots">{sh}</div></section>
