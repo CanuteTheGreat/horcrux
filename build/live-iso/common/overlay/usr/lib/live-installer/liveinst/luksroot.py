@@ -144,10 +144,20 @@ def validate(cfg, ram_mb=0):
     return errs
 
 
+def scrub_cmd(disk):
+    """shell that clears a TARGET disk of its previous life before it is repartitioned: swap off, LVM volume groups deactivated (an active old VG keeps its
+    PV partition busy: 'Cannot exclusively open /dev/x3'), every old partition's signatures wiped (a stale LVM2_member label at the start of the old
+    partition survives the new partition table and makes the new layout's `lvcreate` clash with the old VG of the same name), then the disk's own."""
+    d = "'" + disk.replace("'", "'\\''") + "'"
+    return ("swapoff -a 2>/dev/null; vgchange -an >/dev/null 2>&1; "
+            f"for p in $(lsblk -nlo PATH {d} 2>/dev/null | grep -vx {d}); do wipefs -a \"$p\" >/dev/null 2>&1; done; "
+            f"wipefs -a {d} >/dev/null 2>&1; sgdisk -Z {d} >/dev/null 2>&1; true")
+
+
 # ---------------------------------------------------------------- installer stage helpers (impure)
 def partition_stage(inst):
     for disk in inst.c["disks"]:
-        inst.run(["sh", "-c", f"swapoff -a 2>/dev/null; wipefs -a '{disk}' >/dev/null 2>&1; sgdisk -Z '{disk}' >/dev/null 2>&1; true"], check=False)
+        inst.run(["sh", "-c", scrub_cmd(disk)], check=False)
         inst.run(sgdisk_args(disk, inst.efi))
         inst.run(["partprobe", disk], check=False)
     inst.run("udevadm settle --timeout=20 || true", check=False)
