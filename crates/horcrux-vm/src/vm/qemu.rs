@@ -1843,27 +1843,26 @@ impl QemuManager {
         // unbootable with no diagnostics and no recourse. The grace only
         // runs for VMs that actually have passthrough, and not for an
         // incoming migration (its guest stays paused under `-S`).
-        if passthrough_grace_applies(incoming, &vm.hardware.hostpci) {
-            if exited_within_grace(PASSTHROUGH_START_GRACE_MS, PASSTHROUGH_POLL_MS, || {
+        if passthrough_grace_applies(incoming, &vm.hardware.hostpci)
+            && exited_within_grace(PASSTHROUGH_START_GRACE_MS, PASSTHROUGH_POLL_MS, || {
                 Self::process_running(&vm.id)
             })
             .await
-            {
-                let exit = super::exitlog::record(&vm.disk_path, &qemu_log(&vm.id), true, true);
-                error!(
-                    "VM {} exited right after starting (has passthrough): {}",
-                    vm.id,
-                    exit.as_ref()
-                        .map(|e| e.reason.as_str())
-                        .unwrap_or("no QEMU message")
-                );
-                let _ = tokio::fs::remove_file(pidfile(&vm.id)).await;
-                super::display::DisplayRuntime::remove(&vm.disk_path).await;
-                HostNet::system().remove_taps(&vm.id).await;
-                super::firmware::stop_swtpm(&vm.disk_path).await;
-                super::advanced::stop_virtiofsd(vm).await;
-                return Err(passthrough_early_exit_error(vm, exit.as_ref()));
-            }
+        {
+            let exit = super::exitlog::record(&vm.disk_path, &qemu_log(&vm.id), true, true);
+            error!(
+                "VM {} exited right after starting (has passthrough): {}",
+                vm.id,
+                exit.as_ref()
+                    .map(|e| e.reason.as_str())
+                    .unwrap_or("no QEMU message")
+            );
+            let _ = tokio::fs::remove_file(pidfile(&vm.id)).await;
+            super::display::DisplayRuntime::remove(&vm.disk_path).await;
+            HostNet::system().remove_taps(&vm.id).await;
+            super::firmware::stop_swtpm(&vm.disk_path).await;
+            super::advanced::stop_virtiofsd(vm).await;
+            return Err(passthrough_early_exit_error(vm, exit.as_ref()));
         }
 
         info!("VM {} started successfully", vm.id);
