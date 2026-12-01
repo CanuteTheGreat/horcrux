@@ -367,8 +367,21 @@ class ZRun(qt.Runner):
     def boot1(self, nvars):
         a = self.z
         qt.pflash_vars(nvars)
+        usb = self.luks and a.desktop        # LUKS desktop: /dev/console is the screen (tty0 last), so the prompt is answered on the USB keyboard, as on a laptop
+        if usb:
+            self.no_ps2 = True
         vm = qt.VM("2-boot1", self.qemu_args(None, True, nvars), a.out)
         try:
+            if usb:
+                ok, up = self.type_passphrase_usb(vm, "passphrase-prompt-boot1")
+                self.step("boot1-passphrase-prompt", ok, "VGA console settled at the LUKS passphrase prompt (/dev/console is tty0)")
+                self.step("boot1-ssh-after-passphrase", up, "system came up after the passphrase typed on the USB keyboard")
+                self.checks()
+                self.sh("sync; reboot", timeout=15)
+                t = time.time()
+                while vm.alive() and time.time() - t < 90:
+                    time.sleep(1)
+                return
             m = vm.expect_raw(r"(?i)(encrypted zfs password|enter passphrase|password for rpool|disk passphrase)[^\n]*", 420)
             self.step("boot1-passphrase-prompt", m, m.group(0).decode(errors="replace").strip() if m else "no prompt (system booted without asking?)")
             time.sleep(1)

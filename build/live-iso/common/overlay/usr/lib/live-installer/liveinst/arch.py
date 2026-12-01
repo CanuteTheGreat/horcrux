@@ -46,10 +46,15 @@ def serial_console(cmdline=None):
     return m.group(1), int(m.group(2) or 115200)
 
 
-def console_args(cmdline=None):
-    """kernel arguments that keep the serial console alive on the installed system ('' when there is none)"""
+def console_args(cmdline=None, screen_last=False):
+    """kernel arguments that keep the serial console alive on the installed system ('' when there is none).
+    The LAST console= is /dev/console, the only terminal a plain LUKS passphrase prompt (cryptsetup in the initramfs) reads from. A server wants the
+    serial line last (headless: the prompt is on the UART); a machine with a screen and keyboard (desktop install on a LUKS root) wants tty0 last,
+    or a USB/PS2 keyboard at the VGA prompt is never read when the install itself ran over a serial console (found by the XFCE edition's LUKS gate)."""
     s = serial_console(cmdline)
-    return f"console=tty0 console={s[0]},{s[1]}n8" if s else ""
+    if not s:
+        return ""
+    return f"console={s[0]},{s[1]}n8 console=tty0" if screen_last else f"console=tty0 console={s[0]},{s[1]}n8"
 
 
 def grub_serial_lines(cmdline=None, m=None):

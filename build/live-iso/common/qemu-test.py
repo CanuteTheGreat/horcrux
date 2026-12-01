@@ -2778,6 +2778,9 @@ for cf in sorted(glob.glob("/var/db/pkg/*/*/CONTENTS")):
             continue
         if os.path.lexists(path) or path.startswith(ALLOW_PREFIX):
             continue
+        # the .keep_* placeholder of an empty runtime state dir (x11-misc/lightdm: /var/lib/lightdm-data) is not content
+        if re.match(r"^/var/lib/[^/]+/\.keep(_[^/]*)?$", path):
+            continue
         # dist-kernel records the initramfs / unified kernel image it assembles beside the kernel and moves them to /boot
         if re.match(r"^/usr/src/linux-[^/]+/arch/[^/]+/boot/(initrd|uki\.efi)", path):
             continue

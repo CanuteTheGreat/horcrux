@@ -31,6 +31,9 @@ class ArchTests(unittest.TestCase):
     def test_console_args(self):
         self.assertEqual(A.console_args("console=ttyAMA0,115200n8"), "console=tty0 console=ttyAMA0,115200n8")
         self.assertEqual(A.console_args("quiet"), "")
+        # desktop on a LUKS root: the screen is /dev/console (the last console=), the UART stays for logs and a getty
+        self.assertEqual(A.console_args("console=tty0 console=ttyS0,115200n8", screen_last=True), "console=ttyS0,115200n8 console=tty0")
+        self.assertEqual(A.console_args("quiet", screen_last=True), "")
 
     def test_grub_serial_x86_only(self):
         self.assertEqual(A.grub_serial_lines("console=ttyS0,115200n8", "x86_64"), "serial --unit=0 --speed=115200")

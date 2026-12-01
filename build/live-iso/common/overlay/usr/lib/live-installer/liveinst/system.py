@@ -1521,7 +1521,8 @@ class Installer:
         name = p["name"]
         L = self.layout(c["disks"][0])
         serial_ok = not (self.hw_profile and self.hw_profile.get("defaults", {}).get("keep_serial_console") is False)
-        extra = arch.console_args() if serial_ok else ""     # a tablet has no UART: its LUKS prompt must be on tty0
+        # a tablet has no UART: its LUKS prompt must be on tty0; a desktop install on a LUKS root keeps the UART but puts tty0 LAST (/dev/console = the screen)
+        extra = arch.console_args(screen_last=(c.get("install_type") == "desktop" and self.luks())) if serial_ok else ""
         extra = " ".join(x for x in (extra, luksroot.grub_cmdline_stage(self) if self.luks() else "",
                                      " ".join(hwprofile.kernel_cmdline(self.hw_profile, self.hw_model)),
                                      str(c.get("kernel_cmdline") or "").strip(),
