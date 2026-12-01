@@ -372,31 +372,32 @@ fn GuestPowerRow(
         n.join(" | ")
     };
     let eff = g.policy.clone();
+    let an = name.to_string();
 
     view! {
         <tr class="power-row" data-guest-id=g.id.clone() data-kind=g.kind.clone()>
-            <td><strong>{name}</strong>" "<small>{format!("({} {})", g.kind, g.runtime)}</small></td>
+            <td class="power-guest-name"><strong>{name}</strong>" "<small>{format!("({} {})", g.kind, g.runtime)}</small></td>
             <td>{g.status.clone()}</td>
             <td>{match &saved {
                 Some(s) => view! { <span class="badge badge-info saved-badge" title=s.mechanism.clone()>{saved_label(s)}</span> }.into_view(),
                 None => view! { <span>"-"</span> }.into_view(),
             }}</td>
-            <td><select class="power-guest-stop" prop:value=stop on:change=move |ev| stop.set(event_target_value(&ev))>
+            <td><select class="power-guest-stop" aria-label=format!("When the host stops: {an}") prop:value=stop on:change=move |ev| stop.set(event_target_value(&ev))>
                 <option value="">{format!("Node default ({})", stop_label(&eff.stop_action))}</option>
                 <option value="save">"Save state"</option>
                 <option value="shutdown">"Shut down"</option>
                 <option value="poweroff">"Power off"</option>
                 <option value="none">"Do nothing"</option>
             </select></td>
-            <td><select class="power-guest-start" prop:value=start on:change=move |ev| start.set(event_target_value(&ev))>
+            <td><select class="power-guest-start" aria-label=format!("When the host starts: {an}") prop:value=start on:change=move |ev| start.set(event_target_value(&ev))>
                 <option value="">{format!("Node default ({})", start_label(&eff.start_action))}</option>
                 <option value="resume_if_running">"Resume if it was running"</option>
                 <option value="always">"Always start"</option>
                 <option value="nothing">"Nothing"</option>
             </select></td>
-            <td><input class="power-guest-delay" type="number" min="0" style="width:5em" placeholder=eff.start_delay_secs.to_string()
+            <td><input class="power-guest-delay" aria-label=format!("Start delay in seconds: {an}") type="number" min="0" style="width:6em" placeholder=eff.start_delay_secs.to_string()
                 prop:value=delay on:input=move |ev| delay.set(event_target_value(&ev))/></td>
-            <td><input class="power-guest-order" type="number" style="width:5em" placeholder=eff.start_order.to_string()
+            <td><input class="power-guest-order" aria-label=format!("Start order: {an}") type="number" style="width:6em" placeholder=eff.start_order.to_string()
                 prop:value=order on:input=move |ev| order.set(event_target_value(&ev))/></td>
             <td class="actions">
                 <button class="btn btn-sm btn-primary power-apply" on:click=apply>"Apply"</button>

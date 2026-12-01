@@ -1,0 +1,73 @@
+# Copyright 2026 Errant Solutions
+# Distributed under the terms of the GNU General Public License v2
+
+EAPI=8
+
+inherit systemd
+
+DESCRIPTION="Automatic Portage updates for every Horcrux install: daily sync + @world from the binhost, boot-environment snapshot first, status file, never reboots"
+HOMEPAGE="https://github.com/CanuteTheGreat/horcrux"
+S="${WORKDIR}"
+
+LICENSE="MIT"
+SLOT="0"
+KEYWORDS="amd64 arm64"
+IUSE="systemd"
+
+# Pulled in by sys-apps/horcrux-core, so it is on every desktop and server install, and ON by default (ENABLED=no in /etc/horcrux/autoupdate.conf turns it off).
+# Scheduling, one per init (OWNER RULE: OpenRC and systemd equally): OpenRC = /etc/cron.d (cronie, already required by horcrux-backup), systemd = a timer
+# enabled at install. Both only trigger hourly: the program decides when an update is due, so a laptop that was off at night catches up.
+# Never reboots: a kernel/microcode update is recorded in /var/lib/horcrux-autoupdate/reboot-required and /run/reboot-required.
+# -r2: a repository whose sync fails (an rsync mirror caught mid-update fails Manifest verification) is synced again on its own before the
+# run counts as failed, the error names the repository and the reason, a post-sync hook failure with a fresh tree is a warning, protected
+# packages (old kernels) no longer block the whole depclean, and the repo.postsync.d md5-cache hook.
+# -r5: after an update (and hourly in between), a Horcrux service whose program was replaced (horcrux-api) is restarted so the installed
+# code runs; guests keep running, the restart waits while a web UI/API/console client is connected (`restart-services`, RESTART_* keys).
+# -r6: OpenZFS 2.3 -> 2.4 (the kernel module moved into sys-fs/zfs, USE=modules): before the update the 2.3 images' pair mask
+#   (/etc/portage/package.mask/zfs, unowned, only the two >=2.4 lines) is moved to /var/lib/horcrux-autoupdate/migrated/ and the retired
+#   sys-fs/zfs-kmod is deselected once the tree offers sys-fs/zfs >= 2.4; never a pool upgrade. With a source-built kernel installed
+#   (gentoo-kernel, vanilla-kernel) the kernel-module packages (KMOD_PACKAGES) are never taken from a binhost (built against another kernel build).
+# -r6: maintenance hold (/run/horcrux-autoupdate.hold, /etc/horcrux/autoupdate.hold): the scheduled run waits while it exists, so test labs can keep
+# an update from starting under a running test.
+# -r7: a git repository that exists only as a plain directory (an installer copied the overlay without .git) is adopted in place (git init, fetch,
+#   checkout of the remote's default branch) before the sync; Portage could not clone into it and the sync failed on every run.
+#   SYNC_FALLBACK_AGE_HOURS / SYNC_FALLBACK_URI: when the gentoo tree is still older than that after the sync and its sync-uri is a LAN mirror, it is synced once
+#   from upstream (a stalled mirror used to leave every guest on an old tree).
+#   RUN_HOURS (start only in those local hours: a pair of hosts at different hours), PRE_UPDATE_CMD (a scheduled run waits until it succeeds: the peer answers),
+#   POST_UPDATE_CMD (must succeed after the update and restarts, else the run fails at step verify), /etc/horcrux/autoupdate.conf.d/*.conf drop-ins.
+RDEPEND="
+	dev-lang/python
+	sys-apps/portage
+	sys-apps/util-linux
+	!systemd? ( sys-process/cronie )
+"
+
+src_install() {
+	dosbin "${FILESDIR}"/horcrux-autoupdate
+	insinto /etc/horcrux
+	doins "${FILESDIR}"/autoupdate.conf
+	keepdir /var/lib/horcrux-autoupdate /var/log/horcrux-autoupdate
+	# md5-cache for git overlays that ship none (eix-update and Portage read it instead of sourcing every ebuild); updated with the
+	# package, so it is not config-protected
+	exeinto /etc/portage/repo.postsync.d
+	doexe "${FILESDIR}"/50-horcrux-md5-cache
+	newenvd - 50horcrux-autoupdate <<-EOF
+		CONFIG_PROTECT_MASK="/etc/portage/repo.postsync.d/50-horcrux-md5-cache"
+	EOF
+	if use systemd; then
+		systemd_dounit "${FILESDIR}"/horcrux-autoupdate.service "${FILESDIR}"/horcrux-autoupdate.timer
+	else
+		insinto /etc/cron.d
+		newins "${FILESDIR}"/horcrux-autoupdate.cron horcrux-autoupdate
+	fi
+}
+
+pkg_postinst() {
+	if use systemd; then
+		systemd_enable_service timers.target horcrux-autoupdate.timer
+		elog "horcrux-autoupdate.timer is enabled (hourly trigger, the update runs once per INTERVAL_HOURS)."
+	else
+		elog "Scheduled through /etc/cron.d/horcrux-autoupdate: make sure cronie runs (rc-update add cronie default)."
+	fi
+	elog "Status: horcrux-autoupdate status | check. Settings: /etc/horcrux/autoupdate.conf. It never reboots: see /var/lib/horcrux-autoupdate/reboot-required."
+}

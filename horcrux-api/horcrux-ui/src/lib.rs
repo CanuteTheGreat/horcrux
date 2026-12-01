@@ -91,7 +91,7 @@ pub fn App() -> impl IntoView {
         <Router>
             <titles::PageTitle/>
             <div class="nav-backdrop" class:open=move || nav_open.get() on:click=move |_| set_nav_open.set(false)></div>
-            <nav class="navbar" class:nav-open=move || nav_open.get() class:login-page=move || use_location().pathname.get() == "/login" data-features-loaded=move || features.loaded().to_string()>
+            <nav class="navbar" class:nav-open=move || nav_open.get() class:logged-out=move || use_location().pathname.get() == "/login" data-features-loaded=move || features.loaded().to_string()>
                 <button class="menu-toggle" type="button" aria-label="Open menu"
                     aria-expanded=move || nav_open.get().to_string()
                     on:click=move |_| set_nav_open.update(|o| *o = !*o)>"☰"</button>
@@ -126,6 +126,7 @@ pub fn App() -> impl IntoView {
                     <div class="navbar-dropdown">
                         <span class="navbar-item dropdown-trigger">"Infrastructure ▾"</span>
                         <div class="dropdown-content">
+                            <A href="/map" class="dropdown-item">"Infrastructure map"</A>
                             <A href="/resources" class="dropdown-item">"Resources (search, tags, tree)"</A>
                             <A href="/storage" class="dropdown-item">"Storage"</A>
                             <A href="/storage/disks" class="dropdown-item">"Disks"</A>
@@ -158,6 +159,7 @@ pub fn App() -> impl IntoView {
                             <IfFeature feature="cluster">
                                 <A href="/ha" class="dropdown-item">"High Availability"</A>
                                 <A href="/ha/maintenance" class="dropdown-item">"Maintenance & Rebalance"</A>
+                                <A href="/ha/migration" class="dropdown-item">"Migration Center"</A>
                             </IfFeature>
                         </div>
                     </div>
@@ -192,6 +194,7 @@ pub fn App() -> impl IntoView {
                             </IfFeature>
                             <A href="/snapshots" class="dropdown-item">"Snapshots"</A>
                             <A href="/clones" class="dropdown-item">"Clones"</A>
+                            <A href="/templates" class="dropdown-item">"VM Templates"</A>
                             <A href="/replication" class="dropdown-item">"Replication"</A>
                         </div>
                     </div>
@@ -224,7 +227,9 @@ pub fn App() -> impl IntoView {
                 <UserMenu/>
             </nav>
 
-            <main class="container">
+            // Logged out (/login): no navbar or footer, and the page is not boxed in the content column;
+            // the login page is one full-bleed composition (style/main.css "Login page").
+            <main class="container" class:login-main=move || use_location().pathname.get() == "/login">
                 <SessionGate>
                 <Routes>
                     <Route path="/" view=Dashboard/>
@@ -236,6 +241,7 @@ pub fn App() -> impl IntoView {
                     <Route path="/vms/import-esxi" view=VmImportEsxiPage/>
                     <Route path="/vms/:id" view=crate::pages::VmDetailPage/>
                     <Route path="/resources" view=crate::pages::ResourcesPage/>
+                    <Route path="/map" view=crate::pages::InfraMapPage/>
                     <Route path="/vms/:id/console" view=VmConsole/>
                     <Route path="/vms/:id/hardware" view=crate::pages::VmHardwarePage/>
                     <Route path="/vms/:id/remote-play" view=crate::pages::VmRemotePlayPage/>
@@ -258,6 +264,7 @@ pub fn App() -> impl IntoView {
                     <Route path="/security/hardening" view=crate::pages::security::SecurityHardeningPage/>
                     <Route path="/security/runtime" view=crate::pages::security::SecurityRuntimePage/>
                     <Route path="/security/activity" view=crate::pages::security_activity::SecurityActivityPage/>
+                    <Route path="/security/templates" view=crate::pages::security_templates::SecurityTemplatesPage/>
                     <Route path="/security/settings" view=crate::pages::security::SecuritySettingsPage/>
                     <Route path="/audit" view=crate::pages::AuditLogPage/>
                     <Route path="/system/logs" view=crate::pages::system::logs::SystemLogsPage/>
@@ -274,6 +281,7 @@ pub fn App() -> impl IntoView {
                     <Route path="/containers/networks" view=|| view! { <Gated feature="docker|podman"><ContainerNetworksPage/></Gated> }/>
                     <Route path="/containers/stacks" view=|| view! { <Gated feature="docker|podman"><StacksPage/></Gated> }/>
                     <Route path="/containers/events" view=|| view! { <Gated feature="docker|podman"><ContainerEventsPage/></Gated> }/>
+                    <Route path="/containers/:id" view=|| view! { <Gated feature="docker|podman|lxc|lxd|incus"><crate::pages::ContainerDetailPage/></Gated> }/>
                     <Route path="/containers/:id/logs" view=|| view! { <Gated feature="docker|podman|lxc|lxd|incus"><ContainerLogsPage/></Gated> }/>
                     <Route path="/containers/:id/firewall" view=|| view! { <Gated feature="docker|podman|lxc|lxd|incus"><crate::pages::ContainerFirewallPage/></Gated> }/>
                     <Route path="/containers/:id/exec" view=|| view! { <Gated feature="docker|podman|lxc|lxd|incus"><ContainerExecPage/></Gated> }/>
@@ -324,7 +332,7 @@ pub fn App() -> impl IntoView {
                     <Route path="/backup/retention" view=|| view! { <Gated feature="backup"><RetentionPoliciesPage/></Gated> }/>
                     <Route path="/backup/verify" view=|| view! { <Gated feature="backup"><BackupVerifyPage/></Gated> }/>
                     <Route path="/backup/snapshots" view=SnapshotManagerPage/>
-                    <Route path="/backup/templates" view=TemplateManagerPage/>
+                    <Route path="/templates" view=TemplateManagerPage/>
                     <Route path="/ha" view=|| view! { <Gated feature="cluster"><HaDashboard/></Gated> }/>
                     <Route path="/ha/cluster" view=|| view! { <Gated feature="cluster"><ClusterManagementPage/></Gated> }/>
                     <Route path="/ha/failover" view=|| view! { <Gated feature="cluster"><HaFailoverPage/></Gated> }/>
@@ -352,7 +360,7 @@ pub fn App() -> impl IntoView {
                 </SessionGate>
             </main>
 
-            <footer class="footer">
+            <footer class="footer" class:logged-out=move || use_location().pathname.get() == "/login">
                 <p>"Horcrux v" {env!("CARGO_PKG_VERSION")} " - Built with Rust + Leptos"</p>
                 <p>"50,000+ lines of memory-safe code"</p>
             </footer>

@@ -1,0 +1,24 @@
+[package]
+name = "horcrux-console-client"
+description = "Horcrux Console client core shared by every native client (desktop, Android, iOS): node login and TLS pinning, console tickets and signalling, the WebRTC session (str0m) with the node's relay, input encoding, the touch gesture model and console links"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+
+[dependencies]
+horcrux-turn = { path = "../horcrux-turn" }
+str0m = { workspace = true }
+tokio = { workspace = true }
+tokio-rustls = { workspace = true }
+tokio-tungstenite = { workspace = true }
+rustls = { workspace = true }
+rustls-pemfile = { workspace = true }
+reqwest = { workspace = true }
+futures = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+hex = { workspace = true }
+http = { workspace = true }
+tracing = { workspace = true }

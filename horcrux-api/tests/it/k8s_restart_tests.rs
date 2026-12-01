@@ -15,9 +15,9 @@
 //! HORCRUX_TEST_REQUIRE_K8S is set (CI), in which case it fails.
 #![cfg(feature = "kubernetes")]
 
+use crate::support::{addr_in_use, free_port, PORT_RETRIES};
 use reqwest::Client;
 use serde_json::{json, Value};
-use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
@@ -26,6 +26,8 @@ struct Server {
     child: Child,
     port: u16,
     log: PathBuf,
+    dir: PathBuf,
+    run: u32,
 }
 
 impl Server {
@@ -54,7 +56,13 @@ impl Server {
             .stderr(Stdio::from(log_file))
             .spawn()
             .expect("start horcrux-api");
-        Server { child, port, log }
+        Server {
+            child,
+            port,
+            log,
+            dir: dir.to_path_buf(),
+            run,
+        }
     }
 
     fn base(&self) -> String {
@@ -63,8 +71,29 @@ impl Server {
         format!("https://127.0.0.1:{}/api", self.port)
     }
 
-    async fn wait_healthy(&self, c: &Client) {
+    async fn wait_healthy(&mut self, c: &Client) {
+        let mut port_retries = 0;
         for _ in 0..120 {
+            if let Some(status) = self.child.try_wait().unwrap() {
+                if addr_in_use(&std::fs::read_to_string(&self.log).unwrap_or_default())
+                    && port_retries < PORT_RETRIES
+                {
+                    // Lost the race for the port: take another one and respawn.
+                    port_retries += 1;
+                    let old = self.port;
+                    let new = free_port();
+                    eprintln!(
+                        "horcrux-api: port {old} was taken before it could bind ({status}); \
+                         retrying on {new} ({port_retries}/{PORT_RETRIES})"
+                    );
+                    *self = Server::start(&self.dir.clone(), new, self.run);
+                    continue;
+                }
+                panic!(
+                    "horcrux-api exited early ({status}):\n{}",
+                    std::fs::read_to_string(&self.log).unwrap_or_default()
+                );
+            }
             if let Ok(r) = c.get(format!("{}/health", self.base())).send().await {
                 if r.status().is_success() {
                     return;
@@ -82,14 +111,6 @@ impl Server {
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
-}
-
-fn free_port() -> u16 {
-    TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
 }
 
 async fn login(c: &Client, base: &str) -> String {
@@ -134,8 +155,10 @@ async fn kubernetes_and_channels_work_after_restart() {
         .unwrap();
     let port = free_port();
 
-    let s = Server::start(dir, port, 1);
+    let mut s = Server::start(dir, port, 1);
     s.wait_healthy(&c).await;
+    // wait_healthy may have moved the server to another port (lost race).
+    let port = s.port;
     let t = login(&c, &s.base()).await;
     let r = c
         .post(format!("{}/k8s/clusters", s.base()))
@@ -188,7 +211,7 @@ async fn kubernetes_and_channels_work_after_restart() {
         "kubeconfig stored in plaintext"
     );
 
-    let s = Server::start(dir, port, 2);
+    let mut s = Server::start(dir, port, 2);
     s.wait_healthy(&c).await;
     let t = login(&c, &s.base()).await;
     let mut last = String::new();

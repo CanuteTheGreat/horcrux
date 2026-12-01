@@ -10,6 +10,14 @@ SCRIPT = D.parent / "overlay/usr/bin/horcrux-boot-sync"
 PKG = D.parents[3] / "gentoo/sys-apps/horcrux-be/files/horcrux-boot-sync"
 
 
+def _loop_usable():
+    """Root, /dev/loop-control AND a loop device node that can actually be attached (a CI container has
+    /dev/loop-control but no /dev/loopN nodes: `losetup -f` fails with ENOENT)."""
+    if os.geteuid() != 0 or not os.path.exists("/dev/loop-control"):
+        return False
+    return subprocess.run(["losetup", "-f"], capture_output=True).returncode == 0
+
+
 class BootSyncSpace(unittest.TestCase):
     def test_keeps_hardlinks(self):
         self.assertIn("RSYNC_OPTS=(-aHqx)", SCRIPT.read_text())
@@ -22,7 +30,7 @@ class BootSyncSpace(unittest.TestCase):
     def test_package_copy_identical(self):
         self.assertEqual(SCRIPT.read_text(), PKG.read_text())
 
-    @unittest.skipUnless(os.geteuid() == 0 and os.path.exists("/dev/loop-control"), "needs root + loop devices")
+    @unittest.skipUnless(_loop_usable(), "needs root + usable loop devices")
     def test_full_copy_repair(self):
         r = subprocess.run([str(D / "boot_sync_space_test.sh")], capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)

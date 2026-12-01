@@ -1065,26 +1065,26 @@ pub fn GuestFirewall(
                 </tbody>
             </table>
             <form class="form-row" id="vm-fw-form" on:submit=add>
-                <select id="vm-fw-direction" on:change=move |ev| direction.set(event_target_value(&ev))>
+                <select id="vm-fw-direction" aria-label="Direction" on:change=move |ev| direction.set(event_target_value(&ev))>
                     <option value="in">"In (to VM)"</option>
                     <option value="out">"Out (from VM)"</option>
                 </select>
-                <select id="vm-fw-action" on:change=move |ev| action.set(event_target_value(&ev))>
+                <select id="vm-fw-action" aria-label="Action" on:change=move |ev| action.set(event_target_value(&ev))>
                     <option value="DROP">"Drop"</option>
                     <option value="REJECT">"Reject"</option>
                     <option value="ACCEPT">"Accept"</option>
                 </select>
-                <select id="vm-fw-protocol" on:change=move |ev| protocol.set(event_target_value(&ev))>
+                <select id="vm-fw-protocol" aria-label="Protocol" on:change=move |ev| protocol.set(event_target_value(&ev))>
                     <option value="tcp">"TCP"</option>
                     <option value="udp">"UDP"</option>
                     <option value="icmp">"ICMP"</option>
                     <option value="any">"Any"</option>
                 </select>
-                <input id="vm-fw-dport" type="text" placeholder="port (22, 80-90)" prop:value=dport
+                <input id="vm-fw-dport" aria-label="Destination port" type="text" placeholder="port (22, 80-90)" prop:value=dport
                     on:input=move |ev| dport.set(event_target_value(&ev))/>
-                <input id="vm-fw-source" type="text" placeholder="source IP/CIDR (any)" prop:value=source
+                <input id="vm-fw-source" aria-label="Source address" type="text" placeholder="source IP/CIDR (any)" prop:value=source
                     on:input=move |ev| source.set(event_target_value(&ev))/>
-                <input id="vm-fw-comment" type="text" placeholder="comment" prop:value=comment
+                <input id="vm-fw-comment" aria-label="Comment" type="text" placeholder="comment" prop:value=comment
                     on:input=move |ev| comment.set(event_target_value(&ev))/>
                 <button type="submit" id="vm-fw-add" class="btn btn-primary">"Add rule"</button>
             </form>

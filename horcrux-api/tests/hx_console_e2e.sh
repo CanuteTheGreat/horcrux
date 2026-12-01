@@ -40,13 +40,19 @@ qemu-system-x86_64 -display help | grep -qx dbus || { echo "FAIL QEMU has no D-B
 echo "ok - QEMU $(qemu-system-x86_64 --version | head -1) with the D-Bus display"
 
 PY=${HXC_PW_PY:-}
+# HXC_DRIVER: the Python driver (hx_console_e2e.py; hx_console_mobile_e2e.py
+# for phones and tablets, which also needs webkit in HXC_PW_BROWSERS)
+DRIVER=${HXC_DRIVER:-hx_console_e2e.py}
+BROWSERS=${HXC_PW_BROWSERS:-chromium}
 if [ -z "$PY" ]; then
   if [ ! -x /tmp/hxc-pw/bin/python ]; then
     python3 -m venv /tmp/hxc-pw
     /tmp/hxc-pw/bin/pip install -q playwright
-    $SUDO /tmp/hxc-pw/bin/playwright install-deps chromium >/dev/null
   fi
-  /tmp/hxc-pw/bin/playwright install chromium >/dev/null
+  # shellcheck disable=SC2086
+  $SUDO /tmp/hxc-pw/bin/playwright install-deps $BROWSERS >/dev/null
+  # shellcheck disable=SC2086
+  /tmp/hxc-pw/bin/playwright install $BROWSERS >/dev/null
   PY=/tmp/hxc-pw/bin/python
 fi
 
@@ -128,7 +134,7 @@ fi
 
 rc=0
 HXC_LINUX_ISO="$DATA/images/tinycore.iso" HXC_ALPINE_ISO="$DATA/images/alpine-virt.iso" HXC_OUT="$OUT" HXC_UI=$([ -n "$UI" ] && echo 1 || echo 0) \
-  "$PY" -u "$HERE/hx_console_e2e.py" || rc=$?
+  "$PY" -u "$HERE/$DRIVER" || rc=$?
 if [ $rc -ne 0 ]; then
   echo "---- api.log (tail)"; tail -120 "$DATA/api.log"
 fi

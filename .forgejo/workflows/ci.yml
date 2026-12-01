@@ -195,6 +195,8 @@ jobs:
       - run: python3 gentoo/ci/check-manifests.py
       # Every ebuild that ships an OpenRC script ships a systemd unit too (init parity; EXEMPT list inside the script).
       - run: python3 gentoo/ci/check-init-parity.py
+      # pkgcheck errors: every IUSE flag described in metadata.xml, no := inside || groups (QA 2026-11-30).
+      - run: python3 gentoo/ci/check-use-docs.py
       - run: python3 -m unittest discover -s gentoo/sys-apps/horcrux-autoupdate/tests   # horcrux-autoupdate (no Portage needed)
       - run: python3 -m unittest discover -s gentoo/sys-apps/horcrux-core/tests   # host boot guards: rc_sys, kernel boot entry, lab netwatch (no Portage needed)
       - run: python3 ci/gen-systemd-workflows.py --check   # live-iso-*-systemd-*.yml are generated from their OpenRC twins
@@ -215,6 +217,8 @@ jobs:
       - run: python3 -m unittest discover -s ci/ux-qa -p 'test_*.py'
       - run: python3 ci/ux-qa/check_ascii_icons.py
       - run: python3 ci/ux-qa/check_owner_findings.py
+      - name: "Shared map component (ui-kit/map: budget, scoped classes, layout + Mermaid tests)"
+        run: python3 ui-kit/map/check.py
       - name: live-installer common/ matches TREE.sha256 (a common/ edit without --write-hash fails every live-iso variant hours later)
         run: build/live-iso/sync-common.sh --check
       - run: python3 ci/ux-qa/check_public_text.py docs README.md --baseline ci/ux-qa/public-text-baseline.json
@@ -615,7 +619,7 @@ jobs:
         # real netns to attach.
         run: |
           bash "$GITHUB_WORKSPACE/ci/mem-probe.sh" mark "SDN networks + policies"
-          contract=$(CARGO_BUILD_JOBS=1 cargo test --all-features --workspace --no-run --message-format=json 2>/tmp/contract-build.err \
+          contract=$(CARGO_BUILD_JOBS=1 cargo test --all-features --workspace --exclude horcrux-api --no-run --message-format=json 2>/tmp/contract-build.err \
             | python3 -c 'import json,sys
           for l in sys.stdin:
               m = json.loads(l)
@@ -713,6 +717,16 @@ jobs:
           bash "$GITHUB_WORKSPACE/ci/mem-probe.sh" mark "VM TPM state"
           bash horcrux-api/tests/tpm_state_e2e.sh target/debug/horcrux-api
 
+      - name: "UEFI variable store layout (4 MiB Proxmox-style store boots with the matching OVMF, mismatches refused, real QEMU + OVMF)"
+        # ovmf_layout_e2e.sh starts UEFI VMs whose EFI variable store is the first
+        # 540672 bytes of a 1 MiB Proxmox efidisk (raw and qcow2): the 4 MiB
+        # OVMF code must be chosen and OVMF must boot (no CPU exception on the
+        # serial console). An odd-sized store, a store with a backing file and a
+        # layout no installed firmware has are refused at start with a clear error.
+        run: |
+          bash "$GITHUB_WORKSPACE/ci/mem-probe.sh" mark "UEFI variable store layout"
+          bash horcrux-api/tests/ovmf_layout_e2e.sh target/debug/horcrux-api
+
       - name: VM networking + hardware (real taps, VLAN, PXE, live CD-ROM)
         # NET_ADMIN + /dev/net/tun sibling container with real QEMU: Host
         # Bridges API (create, re-create at start), ISO download, a VM NIC
@@ -756,7 +770,7 @@ jobs:
         # contract test's LXC part against that server.
         run: |
           bash "$GITHUB_WORKSPACE/ci/mem-probe.sh" mark "LXC containers (real nested LXC, Proxmox pct parity)"
-          contract=$(CARGO_BUILD_JOBS=1 cargo test --all-features --workspace --no-run --message-format=json 2>/tmp/contract-build.err \
+          contract=$(CARGO_BUILD_JOBS=1 cargo test --all-features --workspace --exclude horcrux-api --no-run --message-format=json 2>/tmp/contract-build.err \
             | python3 -c 'import json,sys
           for l in sys.stdin:
               m = json.loads(l)
@@ -777,7 +791,7 @@ jobs:
         # test's console-ticket part runs against that server.
         run: |
           bash "$GITHUB_WORKSPACE/ci/mem-probe.sh" mark "Incus containers (real nested Incus, in-browser consoles)"
-          contract=$(CARGO_BUILD_JOBS=1 cargo test --all-features --workspace --no-run --message-format=json 2>/tmp/contract-build.err \
+          contract=$(CARGO_BUILD_JOBS=1 cargo test --all-features --workspace --exclude horcrux-api --no-run --message-format=json 2>/tmp/contract-build.err \
             | python3 -c 'import json,sys
           for l in sys.stdin:
               m = json.loads(l)
@@ -831,7 +845,10 @@ jobs:
   build:
     name: Build
     runs-on: linux-cross-x86_64
-    timeout-minutes: 30  # a hung job must fail, not hold the serialized main queue (run 15251: Test hung 2.5 h; green Test ~40 min)
+    # ~2x a green Build (17-23 min on main run 32161): a hung job must fail,
+    # not hold the serialized main queue, but a busy cross runner took 29-30 min
+    # for both matrix legs of one run and 30 cut a working build off mid-compile.
+    timeout-minutes: 45
     # Pin to a multi-arch tag (not a single-platform sha256 digest) so
     # this job succeeds regardless of which x86_64-labeled runner picks
     # it up. Confirmed 2026-10-04: a second runner registered under the
@@ -1497,6 +1514,14 @@ jobs:
           bash "$GITHUB_WORKSPACE/ci/mem-probe.sh" mark "Run browser E2E"
           /tmp/pw/bin/python horcrux-api/horcrux-ui/e2e/ui_e2e.py
 
+      - name: Login page fits the first viewport (no scroll, no app chrome, one background, no layout shift; Firefox + Chromium, 1366x768 + 1920x1080 + 360x800, light + dark)
+        env:
+          BASE_URL: https://localhost:8006
+          SHOTS: /tmp/login-shots
+        run: |
+          bash "$GITHUB_WORKSPACE/ci/mem-probe.sh" mark "Login layout e2e"
+          /tmp/pw/bin/python horcrux-api/horcrux-ui/e2e/login_layout_e2e.py
+
       - name: Dashboard cards and rows are real links (Firefox, desktop + phone)
         env:
           BASE_URL: https://localhost:8006
@@ -1536,6 +1561,12 @@ jobs:
         env:
           BASE_URL: https://localhost:8006
         run: /tmp/pw/bin/python horcrux-api/horcrux-ui/e2e/san_wizard_e2e.py
+
+      - name: Ceph install wizard, kernel line and platform versions (release cards, live task log, desktop + phone)
+        env:
+          BASE_URL: https://localhost:8006
+          SHOTS: /tmp/ceph-kernel-shots
+        run: /tmp/pw/bin/python horcrux-api/horcrux-ui/e2e/ceph_kernel_line_e2e.py
 
       - name: UX crawl (every nav page, desktop + phone, light + dark; no JS errors, overlays, dead stat cards, private text)
         # ci/ux-qa/ux_crawl.py: the owner kept finding these by hand (docs/qa/owner-findings.md). Known, tracked

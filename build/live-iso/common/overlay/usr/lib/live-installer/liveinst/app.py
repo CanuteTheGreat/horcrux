@@ -548,7 +548,11 @@ def s_done(t, st, step):
              ("Console", "root  /  the same password")]
     if c.get("recovery_key"):
         lines.append(("Recovery key", c["recovery_key"]))
+    from . import secureboot
+    lines += secureboot.done_lines(c)
     f = [Field(k, k, "info", v) for k, v in lines]
+    if c.get("secure_boot_mok_password"):
+        f.append(Field("msb", secureboot.DONE_NOTE, "label", "", hint="warn"))
     if c.get("recovery_key"):
         f.append(Field("mrk", "Write the recovery key down. The TPM unlocks the disk by itself; the key is only needed if the TPM ever refuses (it is not stored anywhere).", "label", "", hint="warn"))
     f.append(Field("m", "Installation successful. Remove the installation medium, then reboot.", "label", "", hint="warn"))
@@ -571,7 +575,10 @@ def flow(profile, st=None):
         scr += [s_rootpass] + desk + [s_ifaces, s_addr] + ([s_stage("netadv")] if S.netvirt.enabled(profile) else [])
     else:
         scr += [s_rootpass] + desk + [s_mgmt]
-    scr += [s_stage("services"), s_stage("hardening"), s_use, s_summary, s_install, s_done]
+    scr += [s_stage("services"), s_stage("hardening")]
+    if ST.BY_ID["kernel"].applies(ST.Ctx(profile, {})):
+        scr += [s_stage("kernel")]
+    scr += [s_use, s_summary, s_install, s_done]
     return scr
 
 

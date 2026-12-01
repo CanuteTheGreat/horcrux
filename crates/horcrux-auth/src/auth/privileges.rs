@@ -115,6 +115,7 @@ pub const KNOWN_AREAS: &[&str] = &[
     "tags",
     "search",
     "tree",
+    "infra-map",
     "declarative",
     "gpu",
     "tls",
@@ -371,12 +372,24 @@ pub fn requirement(method: &str, path: &str) -> Requirement {
         // Vulnerability scans and the host hardening baseline.
         "security" => read_write(m, P::SysAudit, P::SysModify, "/"),
 
+        // installing / upgrading Ceph runs the package manager as root, and the
+        // join material is the cluster's admin keyring: node administrators only
+        "ceph" if matches!(arg(1), "install" | "upgrade" | "join-material") && !is_read(m) => {
+            need(P::SysModify, "/nodes")
+        }
         "ceph" => read_write(m, P::DatastoreAudit, P::DatastoreAllocate, "/storage"),
         // SAN targets, multipath settings, shared VGs, path views: storage
         // administration (discovery also writes iscsiadm node records).
         "san" => read_write(m, P::DatastoreAudit, P::DatastoreAllocate, "/storage"),
         // Inventory views: the handlers show only what the caller may see.
         "tags" | "search" | "tree" => Requirement::Authenticated,
+        // Infrastructure map: the graph shows only what the caller may see (like the tree); sources
+        // and share keys are node administration. The live view and stats check a share key.
+        "infra-map" => match arg(1) {
+            "shared" | "stats" => Requirement::Public,
+            "sources" | "keys" => read_write(m, P::SysAudit, P::SysModify, "/"),
+            _ => Requirement::Authenticated,
+        },
         // Resource pools: seeing a pool takes Pool.Audit on it (or anywhere
         // below /pool); creating one Pool.Allocate on /pool; changing one
         // Pool.Allocate on that pool.
@@ -424,6 +437,9 @@ pub fn requirement(method: &str, path: &str) -> Requirement {
         // The node shell is a root shell: always Sys.Modify, even for the
         // WebSocket GET that redeems the ticket.
         "nodes" if arg(1) == "shell" => need(P::SysModify, "/nodes"),
+        // Live log stream: the ticket is a POST but only reads the log, so
+        // it needs Sys.Audit like the log itself (the upgrade GET too).
+        "system" if arg(1) == "logs" && arg(2) == "stream" => need(P::SysAudit, "/nodes"),
         "gpu" | "system" | "nodes" | "host-agent" => {
             read_write(m, P::SysAudit, P::SysModify, "/nodes")
         }
@@ -693,6 +709,42 @@ mod tests {
     }
 
     #[test]
+    fn ceph_install_and_kernel_line_routes_map_to_privileges() {
+        for (m, p) in [
+            ("POST", "/api/ceph/install"),
+            ("POST", "/api/ceph/upgrade"),
+            ("POST", "/api/ceph/join-material"),
+            ("PUT", "/api/system/kernel-line"),
+            ("POST", "/api/system/kernel-line/apply"),
+        ] {
+            assert_eq!(
+                priv_of(requirement(m, p)),
+                (P::SysModify, "/nodes".into()),
+                "{m} {p}"
+            );
+        }
+        assert_eq!(
+            priv_of(requirement("GET", "/api/ceph/releases")),
+            (P::DatastoreAudit, "/storage".into())
+        );
+        assert_eq!(
+            priv_of(requirement("GET", "/api/ceph/upgrade")),
+            (P::DatastoreAudit, "/storage".into())
+        );
+        assert_eq!(
+            priv_of(requirement("POST", "/api/ceph/pools")),
+            (P::DatastoreAllocate, "/storage".into())
+        );
+        for p in ["/api/system/kernel-line", "/api/system/versions"] {
+            assert_eq!(
+                priv_of(requirement("GET", p)),
+                (P::SysAudit, "/nodes".into()),
+                "{p}"
+            );
+        }
+    }
+
+    #[test]
     fn remote_play_routes_map_to_privileges() {
         assert_eq!(
             priv_of(requirement("PUT", "/api/vms/remote-play/settings")),
@@ -715,6 +767,30 @@ mod tests {
             assert_eq!(
                 priv_of(requirement(m, p)),
                 (want, "/vms/g1".into()),
+                "{m} {p}"
+            );
+        }
+    }
+
+    #[test]
+    fn system_log_routes_map_to_privileges() {
+        for (m, p, want) in [
+            ("GET", "/api/system/logs", P::SysAudit),
+            ("GET", "/api/system/logs/boots", P::SysAudit),
+            ("GET", "/api/system/logs/units", P::SysAudit),
+            ("GET", "/api/system/logs/info", P::SysAudit),
+            ("GET", "/api/system/logs/settings", P::SysAudit),
+            ("GET", "/api/system/logs/export", P::SysAudit),
+            // the ticket is minted with POST but only reads: Sys.Audit
+            ("POST", "/api/system/logs/stream/ticket", P::SysAudit),
+            ("GET", "/api/system/logs/stream/ws/abc", P::SysAudit),
+            // changing or clearing needs Sys.Modify
+            ("PUT", "/api/system/logs/settings", P::SysModify),
+            ("DELETE", "/api/system/logs", P::SysModify),
+        ] {
+            assert_eq!(
+                priv_of(requirement(m, p)),
+                (want, "/nodes".into()),
                 "{m} {p}"
             );
         }
@@ -909,6 +985,9 @@ mod tests {
     /// added routes: add the area to `KNOWN_AREAS` and give it a rule in
     /// `requirement()` (which privilege on which ACL path), instead of letting
     /// it fall through to the administrators-only default.
+    /// Routes outside /api that the router serves without a session (docs/design/infra-map.md).
+    const NON_API_PUBLIC: &[&str] = &["/map/live", "/ui-map/map.js", "/ui-map/map.css"];
+
     #[test]
     fn every_registered_route_is_mapped() {
         // The router and handlers live in horcrux-api: src/app/ (formerly
@@ -938,6 +1017,12 @@ mod tests {
                 count += 1;
                 let path = &cap[1];
                 if path == "/metrics" {
+                    continue;
+                }
+                // non-API pages served by the router itself (the read-only map live view and the
+                // shared map component): public by design, the handlers check a share key
+                if NON_API_PUBLIC.contains(&path) {
+                    assert_eq!(requirement("GET", path), Requirement::Public, "{path}");
                     continue;
                 }
                 let area = path

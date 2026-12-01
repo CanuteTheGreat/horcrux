@@ -377,6 +377,16 @@ pub fn ensure_subid_range(file: &Path, base: u32, size: u32) -> std::io::Result<
     Ok(true)
 }
 
+/// The kernel has AppArmor enabled.
+fn apparmor_kernel() -> bool {
+    if let Ok(v) = std::env::var("HORCRUX_LXC_APPARMOR") {
+        return v == "1";
+    }
+    std::fs::read_to_string("/sys/module/apparmor/parameters/enabled")
+        .map(|s| s.trim() == "Y")
+        .unwrap_or(false)
+}
+
 fn apparmor_usable() -> bool {
     if let Ok(v) = std::env::var("HORCRUX_LXC_APPARMOR") {
         return v == "1";
@@ -407,39 +417,6 @@ fn lxc_spawn_cgroup(name: &str) -> Option<PathBuf> {
     let pid1 = std::fs::read_to_string("/proc/1/cgroup").unwrap_or_default();
     let mode = std::env::var("HORCRUX_LXC_SPAWN_CGROUP").ok();
     lxc_spawn_cgroup_in(Path::new("/sys/fs/cgroup"), &pid1, name, mode.as_deref())
-}
-
-/// Whether the installed LXC accepts `lxc.apparmor.*` config keys: liblxc is
-/// linked against libapparmor when LXC was built with AppArmor support.
-/// Unknown (no liblxc found) keeps the keys, the behaviour of a stock distro LXC.
-fn lxc_apparmor_keys() -> bool {
-    if let Ok(v) = std::env::var("HORCRUX_LXC_APPARMOR_KEYS") {
-        return v == "1";
-    }
-    let dirs = [
-        "/usr/lib64",
-        "/usr/lib",
-        "/lib64",
-        "/lib",
-        "/usr/lib/x86_64-linux-gnu",
-        "/usr/lib/aarch64-linux-gnu",
-        "/usr/lib/riscv64-linux-gnu",
-    ];
-    for d in dirs {
-        let Ok(rd) = std::fs::read_dir(d) else {
-            continue;
-        };
-        for e in rd.flatten() {
-            let n = e.file_name();
-            let n = n.to_string_lossy();
-            if n.starts_with("liblxc.so") {
-                if let Ok(b) = std::fs::read(e.path()) {
-                    return b.windows(14).any(|w| w == b"libapparmor.so");
-                }
-            }
-        }
-    }
-    true
 }
 
 fn which(bin: &str) -> bool {
@@ -512,7 +489,39 @@ impl LxcManager {
         HostEnv {
             lxc_share_config: self.share_config.clone(),
             apparmor: apparmor_usable(),
-            lxc_apparmor_keys: lxc_apparmor_keys(),
+            apparmor_kernel: apparmor_kernel(),
+        }
+    }
+
+    /// Containers Horcrux created before the AppArmor fix carry
+    /// `lxc.apparmor.profile = unconfined`, which an LXC built without
+    /// AppArmor cannot parse: `lxc-ls` skipped them and Start answered 404.
+    /// Drop the key from Horcrux-created configs on hosts without AppArmor.
+    fn repair_apparmor_configs(&self) {
+        if apparmor_kernel() {
+            return;
+        }
+        let Ok(rd) = std::fs::read_dir(&self.lxc_path) else {
+            return;
+        };
+        for e in rd.flatten() {
+            let dir = e.path();
+            if !dir.join(META).is_file() {
+                continue;
+            }
+            let cfg = dir.join("config");
+            let Ok(text) = std::fs::read_to_string(&cfg) else {
+                continue;
+            };
+            if let Some(fixed) = lxc_config::strip_apparmor_keys(&text) {
+                match std::fs::write(&cfg, fixed) {
+                    Ok(()) => tracing::info!(
+                        "LXC {}: removed lxc.apparmor keys (no AppArmor on this host)",
+                        dir.display()
+                    ),
+                    Err(e) => tracing::warn!("LXC {}: {e}", cfg.display()),
+                }
+            }
         }
     }
 
@@ -1332,6 +1341,7 @@ impl LxcManager {
         if !self.lxc_path.is_dir() || !Self::check_lxc_available() {
             return Ok(Vec::new());
         }
+        self.repair_apparmor_configs();
         let out = run(
             Command::new("lxc-ls")
                 .arg("-P")
@@ -1853,7 +1863,7 @@ impl LxcManager {
             arch: lxc_config::host_arch().to_string(),
             lxc_path: self.lxc_path.to_string_lossy().to_string(),
             template_dir: self.templates.dir().to_string_lossy().to_string(),
-            apparmor: apparmor_usable() && lxc_apparmor_keys(),
+            apparmor: apparmor_usable(),
             bridges,
         }
     }

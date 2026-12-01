@@ -101,6 +101,8 @@
 		<flag name="nas-btrfs">Enable Btrfs subvolume and RAID support for NAS</flag>
 		<flag name="nas-mdraid">Enable Linux software RAID (mdadm) for NAS storage</flag>
 		<flag name="nas-lvm">Enable LVM thin provisioning for NAS storage</flag>
+			<flag name="cli">Build and install the horcrux CLI</flag>
+		<flag name="monitoring">Install the horcrux-monitoring service unit</flag>
 	</use>
 	<upstream>
 		<bugs-to>https://github.com/CanuteTheGreat/horcrux/issues</bugs-to>

@@ -251,6 +251,7 @@ fn immutable_network_and_pool_changes_are_blocked_not_silently_dropped() {
         alias: None,
         tag: Some(5),
         vlan_aware: false,
+        host_isolated: false,
     });
     let p = plan(&s, &live, false);
     assert!(
@@ -334,6 +335,37 @@ fn remote_play_settings_are_planned_validated_and_exported() {
     assert!(plan(&s, &live, false).errors[0].contains("wol_ports"));
     let y = serde_yaml::to_string(&export(&live)).unwrap();
     assert!(y.contains("remote_play:"), "{y}");
+    let back: Spec = serde_yaml::from_str(&y).unwrap();
+    assert!(plan(&back, &live, false).in_sync());
+}
+
+#[test]
+fn log_settings_are_planned_validated_and_exported() {
+    use horcrux_common::system_logs::LogSettings;
+    let live = Live::default();
+    let mut s = Spec {
+        logs: Some(LogSettings::default()),
+        ..Default::default()
+    };
+    assert!(plan(&s, &live, false).in_sync());
+    s.logs = Some(LogSettings {
+        max_lines: 1000,
+        follow_idle_secs: 120,
+        ..Default::default()
+    });
+    let p = plan(&s, &live, false);
+    assert_eq!(p.changes.len(), 1);
+    assert_eq!(p.changes[0].kind, "logs");
+    let d = p.changes[0].details.join("\n");
+    assert!(d.contains("max_lines: 5000 -> 1000"), "{d}");
+    assert!(d.contains("follow_idle_secs: 600 -> 120"), "{d}");
+    s.logs = Some(LogSettings {
+        max_lines: 5,
+        ..Default::default()
+    });
+    assert!(plan(&s, &live, false).errors[0].contains("max_lines"));
+    let y = serde_yaml::to_string(&export(&live)).unwrap();
+    assert!(y.contains("logs:"), "{y}");
     let back: Spec = serde_yaml::from_str(&y).unwrap();
     assert!(plan(&back, &live, false).in_sync());
 }
@@ -626,4 +658,110 @@ backup_jobs:
             "{p:?}"
         );
     }
+}
+
+#[test]
+fn kernel_line_is_planned_and_exported() {
+    use crate::api::system_admin::kernel_line::KernelLine;
+    let live = Live::default();
+    assert!(plan(&parse("system: {}").unwrap(), &live, false).in_sync());
+    assert!(plan(
+        &parse("system: {kernel_line: default}").unwrap(),
+        &live,
+        false
+    )
+    .in_sync());
+    let p = plan(
+        &parse("system: {kernel_line: newest}").unwrap(),
+        &live,
+        false,
+    );
+    assert_eq!(actions(&p), ["Update system kernel_line"]);
+    assert!(p.changes[0].details[0].contains("default -> newest"));
+    assert!(parse("system: {kernel_line: lts}").is_err());
+    let live2 = Live {
+        kernel_line: KernelLine::Newest,
+        ..Default::default()
+    };
+    let back = parse(&serde_yaml::to_string(&export(&live2)).unwrap()).unwrap();
+    assert_eq!(back.system.unwrap().kernel_line, Some(KernelLine::Newest));
+}
+
+#[test]
+fn ceph_release_is_installed_upgraded_never_downgraded() {
+    let live = Live {
+        ceph_available: vec![21, 20],
+        ..Default::default()
+    };
+    let p = plan(&parse("ceph: {release: umbrella}").unwrap(), &live, false);
+    assert_eq!(actions(&p), ["Create ceph release"]);
+    assert!(p.changes[0].details[0].contains("Umbrella (21)"));
+    // not carried for this architecture / not a release
+    assert_eq!(
+        plan(&parse("ceph: {release: squid}").unwrap(), &live, false)
+            .errors
+            .len(),
+        1
+    );
+    assert_eq!(
+        plan(&parse("ceph: {release: newest}").unwrap(), &live, false)
+            .errors
+            .len(),
+        1
+    );
+    let on20 = Live {
+        ceph_major: Some(20),
+        ceph_pinned: Some(20),
+        ..live.clone()
+    };
+    assert!(plan(&parse("ceph: {release: '20'}").unwrap(), &on20, false).in_sync());
+    let p = plan(&parse("ceph: {release: '21'}").unwrap(), &on20, false);
+    assert_eq!(actions(&p), ["Update ceph release"]);
+    assert!(p.changes[0].details[0].contains("upgrade Ceph Tentacle (20) -> Umbrella (21)"));
+    let on21 = Live {
+        ceph_major: Some(21),
+        ceph_pinned: None,
+        ..live.clone()
+    };
+    assert!(
+        plan(&parse("ceph: {release: tentacle}").unwrap(), &on21, false).errors[0]
+            .contains("downgraded")
+    );
+    assert!(
+        plan(&parse("ceph: {release: umbrella}").unwrap(), &on21, false).changes[0].details[0]
+            .contains("pin")
+    );
+    // export: the installed release by name, round trip in sync
+    let back = parse(&serde_yaml::to_string(&export(&on20)).unwrap()).unwrap();
+    assert_eq!(back.ceph.as_ref().unwrap().release, "tentacle");
+    assert!(plan(&back, &on20, false).in_sync());
+    assert!(export(&Live::default()).ceph.is_none());
+}
+
+#[test]
+fn a_vm_can_name_a_pentest_template() {
+    let s = parse(
+        "version: 1\nvms:\n  - name: lab-kali\n    template: kali\n    network: lan\n  - name: small\n    template: kali\n    memory: 2048\n    cpus: 1\n    power: stopped\n",
+    )
+    .unwrap();
+    let vms = s.vms.unwrap();
+    let kali = crate::api::security::pentest::find_template("kali").unwrap();
+    // memory/cpus absent: the template's
+    assert_eq!(vms[0].memory, kali.hardware.memory_mb);
+    assert_eq!(vms[0].cpus, kali.hardware.cpus);
+    assert_eq!(vms[0].network.as_deref(), Some("lan"));
+    // explicit values win, also cpus: 1
+    assert_eq!((vms[1].memory, vms[1].cpus), (2048, 1));
+    // a plain VM still defaults to one cpu
+    let p = parse("version: 1\nvms:\n  - name: plain\n    memory: 512\n").unwrap();
+    assert_eq!(p.vms.unwrap()[0].cpus, 1);
+    // unknown template and a network without a template are refused
+    assert!(parse("version: 1\nvms:\n  - name: a\n    template: nope\n")
+        .unwrap_err()
+        .contains("unknown pentest template"));
+    assert!(
+        parse("version: 1\nvms:\n  - name: a\n    memory: 512\n    network: lan\n")
+            .unwrap_err()
+            .contains("only used with template")
+    );
 }

@@ -120,8 +120,16 @@ pub struct BackupJob {
     pub enabled: bool,
     /// Cron expression (`0 2 * * *`) or alias (`daily`, `weekly`, ...).
     pub schedule: String,
-    /// VM and/or container ids.
+    /// VM and/or container ids (ignored when `all_guests` is set).
+    #[serde(default)]
     pub targets: Vec<String>,
+    /// Back up every VM and container on the node at run time (Proxmox
+    /// "Selection mode: All"): guests created later are included without
+    /// editing the job. `exclude` lists the ids to leave out.
+    #[serde(default)]
+    pub all_guests: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub exclude: Vec<String>,
     #[serde(default)]
     pub storage: String,
     #[serde(default)]
@@ -149,6 +157,24 @@ pub struct BackupJob {
 
 fn default_true() -> bool {
     true
+}
+
+/// Pools whose content is files in a directory (VM images can be restored
+/// into them).
+fn pool_holds_files(t: &crate::storage::StorageType) -> bool {
+    use crate::storage::StorageType as T;
+    matches!(
+        t,
+        T::Directory | T::Nfs | T::Cifs | T::CephFs | T::GlusterFs | T::BtrFs
+    )
+}
+
+/// Every guest id once, in order, minus the excluded ones.
+pub fn select_guests(all: Vec<String>, exclude: &[String]) -> Vec<String> {
+    let mut seen = HashSet::new();
+    all.into_iter()
+        .filter(|id| !exclude.contains(id) && seen.insert(id.clone()))
+        .collect()
 }
 
 /// Retention policy (Proxmox `prune-backups` semantics).
@@ -230,6 +256,11 @@ pub struct RestoreRequest {
     /// Start the guest after restoring it.
     #[serde(default)]
     pub start: bool,
+    /// VMs: storage pool (id) the restored disks go to (Proxmox "Storage"
+    /// in the restore dialog); default the node's VM storage directory.
+    /// Directory-type pools only (file images).
+    #[serde(default)]
+    pub storage: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1176,10 +1207,12 @@ impl BackupManager {
 
         match b.target_type {
             TargetType::Vm => {
-                tokio::fs::create_dir_all(&rt.vm_storage).await?;
-                let dir = self.unpack_checked(&b, Some(&rt.vm_storage)).await?;
+                let (pool, disk_dir) = self.restore_disk_dir(rt, &req).await?;
+                tokio::fs::create_dir_all(&disk_dir).await?;
+                let dir = self.unpack_checked(&b, Some(&disk_dir)).await?;
                 let m = archive::read_manifest(&dir.0)?;
-                self.restore_vm(rt, &b, &m, &dir.0, &target, &req).await
+                self.restore_vm(rt, &b, &m, &dir.0, &target, &req, &disk_dir, pool)
+                    .await
             }
             TargetType::Container => {
                 tokio::fs::create_dir_all(&self.work_dir).await?;
@@ -1191,6 +1224,38 @@ impl BackupManager {
         }
     }
 
+    /// Where a VM restore puts its disks: the chosen pool's directory (and
+    /// its id, recorded on the disks), or the VM storage directory.
+    async fn restore_disk_dir(
+        &self,
+        rt: &BackupRuntime,
+        req: &RestoreRequest,
+    ) -> Result<(Option<String>, PathBuf)> {
+        let Some(id) = req
+            .storage
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            return Ok((None, rt.vm_storage.clone()));
+        };
+        let sm = rt.storage_manager.as_ref().ok_or_else(|| {
+            Error::Validation("this node has no storage pools to restore into".into())
+        })?;
+        let pool = sm
+            .get_pool(id)
+            .await
+            .map_err(|_| Error::Validation(format!("storage pool '{id}' does not exist")))?;
+        if !pool_holds_files(&pool.storage_type) {
+            return Err(Error::Validation(format!(
+                "storage pool '{}' is {:?} (block volumes); restore VM disks into a directory-type pool",
+                pool.name, pool.storage_type
+            )));
+        }
+        Ok((Some(pool.id.clone()), PathBuf::from(&pool.path)))
+    }
+
+    #[allow(clippy::too_many_arguments)]
     async fn restore_vm(
         &self,
         rt: &BackupRuntime,
@@ -1199,6 +1264,8 @@ impl BackupManager {
         dir: &Path,
         target: &str,
         req: &RestoreRequest,
+        disk_dir: &Path,
+        pool: Option<String>,
     ) -> Result<RestoreResult> {
         let mut config: VmConfig = serde_json::from_value(m.config.clone())
             .map_err(|e| Error::System(format!("backup has an unreadable VM config: {e}")))?;
@@ -1224,7 +1291,7 @@ impl BackupManager {
         }
         let dests: Vec<PathBuf> = (0..disks.len())
             .map(|i| {
-                rt.vm_storage.join(if i == 0 {
+                disk_dir.join(if i == 0 {
                     format!("{target}.qcow2")
                 } else {
                     format!("{target}-disk{i}.qcow2")
@@ -1313,8 +1380,9 @@ impl BackupManager {
                         ..Default::default()
                     });
                 d.path = p.to_string_lossy().into();
-                // Restored into the VM storage directory, not the old pool.
-                d.storage = None;
+                // Restored into the chosen pool (or the VM storage directory),
+                // not the old pool.
+                d.storage = pool.clone();
                 d
             })
             .collect();
@@ -1560,9 +1628,19 @@ impl BackupManager {
             .filter(|t| !t.is_empty())
             .collect();
         job.targets.dedup();
-        if job.targets.is_empty() {
+        job.exclude = job
+            .exclude
+            .iter()
+            .map(|t| t.trim().to_string())
+            .filter(|t| !t.is_empty())
+            .collect();
+        job.exclude.sort();
+        job.exclude.dedup();
+        if job.all_guests {
+            job.targets.clear();
+        } else if job.targets.is_empty() {
             return Err(Error::Validation(
-                "a backup job needs at least one VM or container".into(),
+                "a backup job needs at least one VM or container, or all guests".into(),
             ));
         }
         match job.notify.as_deref().map(str::trim) {
@@ -1640,6 +1718,30 @@ impl BackupManager {
         }
     }
 
+    /// The guests a job backs up now: its list, or for an all-guests job
+    /// every VM and container on the node minus `exclude`.
+    pub async fn job_targets(&self, job: &BackupJob) -> Result<Vec<String>> {
+        if !job.all_guests {
+            return Ok(job.targets.clone());
+        }
+        let rt = self.rt()?;
+        let mut ids: Vec<String> = rt
+            .vm_manager
+            .list_vms()
+            .await
+            .into_iter()
+            .map(|v| v.id)
+            .collect();
+        ids.extend(
+            rt.container_manager
+                .list_containers()
+                .await
+                .into_iter()
+                .map(|c| c.id),
+        );
+        Ok(select_guests(ids, &job.exclude))
+    }
+
     pub async fn list_jobs(&self) -> Result<Vec<BackupJob>> {
         self.store.list_jobs().await
     }
@@ -1650,13 +1752,10 @@ impl BackupManager {
         let job = self.get_job(job_id).await?;
         let _running = claim(&self.running_jobs, &job.id, &format!("job {}", job.id))?;
         let started_at = now();
-        tracing::info!(
-            "Running backup job {} ({} targets)",
-            job.id,
-            job.targets.len()
-        );
+        let targets = self.job_targets(&job).await?;
+        tracing::info!("Running backup job {} ({} targets)", job.id, targets.len());
         let mut results = Vec::new();
-        for target in &job.targets {
+        for target in &targets {
             let cfg = BackupConfig {
                 target_id: target.clone(),
                 storage: job.storage.clone(),
@@ -2054,6 +2153,15 @@ mod tests {
         let _ = qemu.kill();
         let _ = qemu.wait();
         r.expect("live backup");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let allocated = std::fs::metadata(&dst).unwrap().blocks() * 512;
+            assert!(
+                allocated < 16 * 1024 * 1024,
+                "mostly empty 64 MiB disk used {allocated} bytes on staging storage"
+            );
+        }
         assert_eq!(after, "running", "the guest was not paused");
         assert!(
             !blocks.to_string().contains("backup.qcow2"),
@@ -2069,6 +2177,115 @@ mod tests {
             "backup equals the disk: {}",
             String::from_utf8_lossy(&cmp.stdout)
         );
+    }
+
+    /// Real QEMU (TCG): a live copy whose caller goes away (the future is
+    /// dropped, as when an HTTP request is abandoned) leaves no block job
+    /// and no attached target in QEMU, and the next copy of the same disk
+    /// succeeds. A stale job left by a dead owner is also cleared.
+    #[tokio::test]
+    async fn an_abandoned_live_backup_leaves_no_block_job_and_the_next_one_works() {
+        let have = |b: &str| {
+            std::process::Command::new(b)
+                .arg("--version")
+                .output()
+                .is_ok_and(|o| o.status.success())
+        };
+        if !have("qemu-system-x86_64") || !have("qemu-img") || !have("qemu-io") {
+            eprintln!("qemu-system-x86_64/qemu-img/qemu-io not installed: skipped");
+            return;
+        }
+        use crate::vm::live_copy::live_copy_disks_with_speed as copy;
+        use crate::vm::snapshot::qmp_exec;
+        let dir = tempfile::tempdir().unwrap();
+        let disk = dir.path().join("vm.qcow2");
+        let d = disk.to_string_lossy().to_string();
+        let sh = |p: &str, a: &[&str]| {
+            let o = std::process::Command::new(p).args(a).output().unwrap();
+            assert!(o.status.success(), "{p} {a:?}");
+        };
+        sh("qemu-img", &["create", "-f", "qcow2", &d, "128M"]);
+        sh("qemu-io", &["-f", "qcow2", "-c", "write -P 0x5a 0 64M", &d]);
+        let sock = dir.path().join("vm.qmp.sock");
+        let mut qemu = std::process::Command::new("qemu-system-x86_64")
+            .args([
+                "-nodefaults",
+                "-display",
+                "none",
+                "-m",
+                "64",
+                "-machine",
+                "accel=tcg",
+            ])
+            .arg("-drive")
+            .arg(format!("file={d},format=qcow2,if=virtio,id=drive0"))
+            .arg("-qmp")
+            .arg(format!("unix:{},server=on,wait=off", sock.display()))
+            .spawn()
+            .unwrap();
+        for _ in 0..100 {
+            if sock.exists() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        let leftovers = || {
+            let s = sock.clone();
+            async move {
+                let jobs = qmp_exec(&s, "query-jobs", None).await.unwrap();
+                let nodes = qmp_exec(&s, "query-named-block-nodes", None).await.unwrap();
+                format!("{jobs}{nodes}").matches("hxbk").count()
+            }
+        };
+        // 1 MiB/s over 64 MiB: the copy is still running when it is dropped.
+        let slow_pairs = [(disk.clone(), dir.path().join("a.qcow2"))];
+        let slow = copy(&sock, &slow_pairs, 1 << 20);
+        let timed = tokio::time::timeout(std::time::Duration::from_secs(3), slow).await;
+        assert!(timed.is_err(), "the throttled copy was still running");
+        let mut gone = false;
+        for _ in 0..100 {
+            if leftovers().await == 0 {
+                gone = true;
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        // a stale job from a dead owner: start one by hand with a foreign tag
+        let stale_path = dir.path().join("s.qcow2").to_string_lossy().to_string();
+        sh("qemu-img", &["create", "-f", "qcow2", &stale_path, "128M"]);
+        let stale_ok = {
+            let nodeadd = qmp_exec(
+                &sock,
+                "blockdev-add",
+                Some(
+                    serde_json::json!({"driver":"qcow2","node-name":"hxbk0badc0de-t0",
+                    "file":{"driver":"file","filename": stale_path}}),
+                ),
+            )
+            .await;
+            let tx = qmp_exec(
+                &sock,
+                "blockdev-backup",
+                Some(
+                    serde_json::json!({"job-id":"hxbk0badc0de-j0","device":"drive0",
+                    "target":"hxbk0badc0de-t0","sync":"full","speed":1048576,"auto-dismiss":false}),
+                ),
+            )
+            .await;
+            nodeadd.is_ok() && tx.is_ok() && leftovers().await > 0
+        };
+        // the next copy recovers it and succeeds
+        let next = copy(&sock, &[(disk.clone(), dir.path().join("b.qcow2"))], 0).await;
+        let after = leftovers().await;
+        let _ = qemu.kill();
+        let _ = qemu.wait();
+        assert!(
+            gone,
+            "block job and target removed after the caller went away"
+        );
+        assert!(stale_ok, "stale job staged");
+        next.expect("the next live backup of the VM");
+        assert_eq!(after, 0, "nothing left attached");
     }
 
     #[test]
@@ -2154,6 +2371,8 @@ mod tests {
             enabled: true,
             schedule: "0 2 * * *".into(),
             targets: vec![" vm1 ".into(), "".into()],
+            all_guests: false,
+            exclude: Vec::new(),
             storage: String::new(),
             mode: BackupMode::Stop,
             compression: Compression::Zstd,
@@ -2172,5 +2391,21 @@ mod tests {
         j.schedule = "daily".into();
         j.notify = Some("someone@example.com".into());
         assert!(BackupManager::validate_job(&mut j).is_err());
+        // all guests: no list needed, a stale list is dropped, excludes trimmed
+        j.notify = None;
+        j.targets.clear();
+        assert!(BackupManager::validate_job(&mut j).is_err());
+        j.all_guests = true;
+        j.targets = vec!["vm1".into()];
+        j.exclude = vec![" vm9 ".into(), "".into(), "vm9".into()];
+        BackupManager::validate_job(&mut j).unwrap();
+        assert!(j.targets.is_empty());
+        assert_eq!(j.exclude, vec!["vm9"]);
+    }
+
+    #[test]
+    fn all_guests_selection_skips_excluded_and_duplicates() {
+        let ids = vec!["a".to_string(), "b".into(), "c".into(), "a".into()];
+        assert_eq!(select_guests(ids, &["b".to_string()]), vec!["a", "c"]);
     }
 }

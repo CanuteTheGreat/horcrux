@@ -922,6 +922,9 @@ pub struct Container {
     pub cpus: u32,
     #[serde(default)]
     pub maxmem: u64,
+    /// Memory limit in MB as the API reports it (0 = no limit).
+    #[serde(default)]
+    pub memory: u64,
     pub created_at: Option<String>,
 }
 
@@ -1209,9 +1212,19 @@ pub async fn create_snapshot(
 
 /// Restore a snapshot
 pub async fn restore_snapshot(vm_id: &str, snapshot_id: &str) -> Result<(), ApiError> {
+    restore_snapshot_with(vm_id, snapshot_id, false).await
+}
+
+/// Restore a snapshot; `restore_memory`: a RAM snapshot of a stopped VM
+/// starts the VM and resumes it where the snapshot was taken.
+pub async fn restore_snapshot_with(
+    vm_id: &str,
+    snapshot_id: &str,
+    restore_memory: bool,
+) -> Result<(), ApiError> {
     post_json_no_response(
         &format!("/vms/{}/snapshots/{}/restore", vm_id, snapshot_id),
-        &serde_json::json!({}),
+        &serde_json::json!({ "restore_memory": restore_memory }),
     )
     .await
 }
@@ -3254,6 +3267,7 @@ pub mod libvirt;
 pub mod metric_servers;
 pub mod ovf;
 pub mod passthrough;
+pub mod platform;
 pub mod remote_play;
 pub mod s3;
 pub mod san;
@@ -3725,6 +3739,29 @@ pub async fn clone_vm(
 /// Body of POST /api/vms/:id/clone.
 pub fn clone_vm_body(name: &str, mode: &str, start: bool) -> serde_json::Value {
     serde_json::json!({"name": name.trim(), "mode": mode, "start": start})
+}
+
+/// Clone a VM with its file disks placed in storage pool `storage`
+/// (`None` = the node's VM storage directory), from its current state or
+/// from snapshot `snapshot` (id).
+pub async fn clone_vm_to(
+    vm_id: &str,
+    name: &str,
+    mode: &str,
+    start: bool,
+    storage: Option<&str>,
+    snapshot: Option<&str>,
+) -> Result<horcrux_common::VmConfig, ApiError> {
+    let mut body = clone_vm_body(name, mode, start);
+    if let Some(s) = storage.filter(|s| !s.is_empty()) {
+        body["storage"] = serde_json::Value::String(s.to_string());
+    }
+    // Clone > Snapshot: the VM as it was at that snapshot (always full).
+    if let Some(s) = snapshot.filter(|s| !s.is_empty()) {
+        body["snapshot"] = serde_json::Value::String(s.to_string());
+        body["mode"] = serde_json::Value::String("full".to_string());
+    }
+    post_json(&format!("/vms/{}/clone", vm_id), &body).await
 }
 
 // =============================================================================
@@ -4725,39 +4762,68 @@ pub async fn update_package_database() -> Result<TaskRef, ApiError> {
 // System Management Extensions for Logs, Package Manager, and Diagnostics
 // ============================================================================
 
-// Extended LogEntry structure to support the logs page
-#[derive(Clone, Debug, Serialize, Deserialize)]
+/// Filters of the system log page (the API's query parameters).
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 pub struct LogFilters {
     pub level: Option<String>,
     pub service: Option<String>,
     pub search: Option<String>,
     pub limit: Option<u32>,
+    /// Absolute (`2026-11-25 10:00`) or relative (`1h`) start / end.
+    pub since: Option<String>,
+    pub until: Option<String>,
+    /// Minimum priority 0 (emerg) .. 7 (debug).
+    pub priority: Option<u8>,
+    pub unit: Option<String>,
+    /// SYSLOG_IDENTIFIER; `*` is a wildcard.
+    pub identifier: Option<String>,
+    pub kernel: bool,
+    /// `0` current boot, `-1` previous, or a boot id.
+    pub boot: Option<String>,
+    pub node: Option<String>,
+}
+
+impl LogFilters {
+    /// `a=b&c=d` (percent-encoded), without a leading `?`.
+    pub fn query(&self) -> String {
+        let enc = |s: &str| urlencoding::encode(s).into_owned();
+        let mut p: Vec<String> = Vec::new();
+        let mut add = |k: &str, v: &Option<String>| {
+            if let Some(v) = v.as_deref().map(str::trim).filter(|v| !v.is_empty()) {
+                p.push(format!("{k}={}", enc(v)));
+            }
+        };
+        add("level", &self.level);
+        add("service", &self.service);
+        add("search", &self.search);
+        add("since", &self.since);
+        add("until", &self.until);
+        add("unit", &self.unit);
+        add("identifier", &self.identifier);
+        add("boot", &self.boot);
+        add("node", &self.node);
+        if let Some(l) = self.limit {
+            p.push(format!("limit={l}"));
+        }
+        if let Some(l) = self.priority {
+            p.push(format!("priority={l}"));
+        }
+        if self.kernel {
+            p.push("kernel=true".into());
+        }
+        p.join("&")
+    }
 }
 
 /// Get system logs with extended filtering
 pub async fn get_system_logs(filters: LogFilters) -> Result<Vec<LogEntry>, ApiError> {
-    let mut url = "/system/logs".to_string();
-    let mut params = Vec::new();
-
-    if let Some(level) = filters.level {
-        params.push(format!("level={}", level));
-    }
-    if let Some(service) = filters.service {
-        params.push(format!("service={}", service));
-    }
-    if let Some(search) = filters.search {
-        params.push(format!("search={}", search));
-    }
-    if let Some(limit) = filters.limit {
-        params.push(format!("limit={}", limit));
-    }
-
-    if !params.is_empty() {
-        url.push('?');
-        url.push_str(&params.join("&"));
-    }
-
-    fetch_json(&url).await
+    let q = filters.query();
+    fetch_json(&if q.is_empty() {
+        "/system/logs".to_string()
+    } else {
+        format!("/system/logs?{q}")
+    })
+    .await
 }
 
 /// Clear system logs
@@ -4767,25 +4833,86 @@ pub async fn clear_system_logs() -> Result<(), ApiError> {
 
 /// Export system logs
 pub async fn export_system_logs(filters: LogFilters, format: String) -> Result<String, ApiError> {
-    let mut url = format!("/system/logs/export?format={}", format);
-    let mut params = Vec::new();
-
-    if let Some(level) = filters.level {
-        params.push(format!("level={}", level));
-    }
-    if let Some(service) = filters.service {
-        params.push(format!("service={}", service));
-    }
-    if let Some(search) = filters.search {
-        params.push(format!("search={}", search));
-    }
-
-    if !params.is_empty() {
+    let q = filters.query();
+    let mut url = format!("/system/logs/export?format={format}");
+    if !q.is_empty() {
         url.push('&');
-        url.push_str(&params.join("&"));
+        url.push_str(&q);
     }
-
     fetch_text(&url).await
+}
+
+fn node_query(node: Option<&str>) -> String {
+    match node.map(str::trim).filter(|n| !n.is_empty()) {
+        Some(n) => format!("?node={}", urlencoding::encode(n)),
+        None => String::new(),
+    }
+}
+
+/// One boot of a node (`GET /api/system/logs/boots`).
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct LogBoot {
+    pub index: i64,
+    pub boot_id: String,
+    #[serde(default)]
+    pub first_us: Option<i64>,
+    #[serde(default)]
+    pub last_us: Option<i64>,
+    #[serde(default)]
+    pub first_entry: Option<String>,
+    #[serde(default)]
+    pub last_entry: Option<String>,
+    #[serde(default)]
+    pub source: String,
+}
+
+pub async fn get_log_boots(node: Option<&str>) -> Result<Vec<LogBoot>, ApiError> {
+    fetch_json(&format!("/system/logs/boots{}", node_query(node))).await
+}
+
+/// Units / services to choose from (`GET /api/system/logs/units`).
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+pub struct LogUnits {
+    pub kind: String,
+    pub units: Vec<String>,
+}
+
+pub async fn get_log_units(node: Option<&str>) -> Result<LogUnits, ApiError> {
+    fetch_json(&format!("/system/logs/units{}", node_query(node))).await
+}
+
+/// Which log source a node has and what it cannot give.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+pub struct LogInfo {
+    pub node: String,
+    pub source: String,
+    #[serde(default)]
+    pub file: Option<String>,
+    #[serde(default)]
+    pub limitations: Vec<String>,
+    pub max_lines: usize,
+    pub default_lines: usize,
+    pub follow_idle_secs: u64,
+    pub follow_max_secs: u64,
+}
+
+pub async fn get_log_info(node: Option<&str>) -> Result<LogInfo, ApiError> {
+    fetch_json(&format!("/system/logs/info{}", node_query(node))).await
+}
+
+pub async fn get_log_settings() -> Result<horcrux_common::system_logs::LogSettings, ApiError> {
+    fetch_json("/system/logs/settings").await
+}
+
+pub async fn put_log_settings(
+    s: &horcrux_common::system_logs::LogSettings,
+) -> Result<horcrux_common::system_logs::LogSettings, ApiError> {
+    put_json("/system/logs/settings", s).await
+}
+
+/// Single-use ticket for the live log WebSocket.
+pub async fn get_log_stream_ticket() -> Result<WsTicketResponse, ApiError> {
+    post_json("/system/logs/stream/ticket", &()).await
 }
 
 // Package Manager Extensions
@@ -4895,14 +5022,38 @@ pub async fn generate_diagnostic_report(format: &str) -> Result<String, ApiError
     fetch_text(&format!("/system/diagnostics/report?format={}", format)).await
 }
 
-// Extended LogEntry to support service field and details
-#[derive(Clone, Debug, Serialize, Deserialize)]
+/// One system log entry: journald or syslog file, newest first from the list.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 pub struct LogEntry {
     pub timestamp: String,
     pub level: String,
     pub service: Option<String>,
     pub message: String,
     pub details: Option<String>,
+    #[serde(default)]
+    pub ts_us: Option<i64>,
+    /// 0 (emerg) .. 7 (debug).
+    #[serde(default)]
+    pub priority: Option<u8>,
+    #[serde(default)]
+    pub priority_name: Option<String>,
+    /// The log file carries no priority; it was guessed from the text.
+    #[serde(default)]
+    pub priority_inferred: bool,
+    #[serde(default)]
+    pub unit: Option<String>,
+    #[serde(default)]
+    pub identifier: Option<String>,
+    #[serde(default)]
+    pub pid: Option<u32>,
+    #[serde(default)]
+    pub boot_id: Option<String>,
+    #[serde(default)]
+    pub hostname: Option<String>,
+    #[serde(default)]
+    pub kernel: bool,
+    #[serde(default)]
+    pub node: Option<String>,
 }
 
 // ============================================================================
@@ -5189,6 +5340,26 @@ pub struct StoragePoolInfo {
     pub available_bytes: u64,
     pub status: String,
     pub path: Option<String>,
+    /// What the pool's space comes from (`zfs:<zpool>`, `<fstype>:<device>`);
+    /// pools with the same backing share their free space.
+    pub backing: Option<String>,
+}
+
+/// Capacity of all pools with every shared filesystem / zpool counted once:
+/// (total, used, available) bytes. Pools on one backing report the same free
+/// space, so the group's size is its largest pool (a dataset with a quota is
+/// a part of it); pools without a known backing count on their own.
+pub fn storage_totals(pools: &[StoragePoolInfo]) -> (u64, u64, u64) {
+    let mut groups: std::collections::BTreeMap<String, (u64, u64)> = Default::default();
+    for (i, p) in pools.iter().enumerate() {
+        let key = p.backing.clone().unwrap_or_else(|| format!("pool#{i}"));
+        let e = groups.entry(key).or_insert((0, 0));
+        e.0 = e.0.max(p.total_bytes);
+        e.1 = e.1.max(p.available_bytes);
+    }
+    let total: u64 = groups.values().map(|g| g.0).sum();
+    let avail: u64 = groups.values().map(|g| g.1.min(g.0)).sum();
+    (total, total - avail, avail)
 }
 
 #[derive(Deserialize)]
@@ -5206,6 +5377,8 @@ struct StoragePoolWire {
     total: u64,
     #[serde(default = "default_true")]
     enabled: bool,
+    #[serde(default)]
+    backing: Option<String>,
 }
 
 fn default_true() -> bool {
@@ -5224,6 +5397,7 @@ impl From<StoragePoolWire> for StoragePoolInfo {
             available_bytes: w.available * GB,
             status: if w.enabled { "active" } else { "disabled" }.to_string(),
             path: w.path,
+            backing: w.backing,
         }
     }
 }
@@ -5490,6 +5664,19 @@ pub async fn create_storage_pool(
     request: CreateStoragePoolRequest,
 ) -> Result<StoragePoolInfo, ApiError> {
     post_json("/storage/pools", &request).await
+}
+
+/// `PUT /api/storage/pools/:id`: rename / enable / disable a pool.
+pub async fn update_storage_pool(
+    pool_id: &str,
+    name: &str,
+    enabled: bool,
+) -> Result<StoragePoolInfo, ApiError> {
+    put_json(
+        &format!("/storage/pools/{}", urlencoding::encode(pool_id)),
+        &serde_json::json!({"name": name, "enabled": enabled}),
+    )
+    .await
 }
 
 pub async fn delete_storage_pool(pool_id: &str) -> Result<(), ApiError> {
@@ -5783,6 +5970,29 @@ mod tests {
     //! actually sends. Each sample below is the real serialized shape of the
     //! named server type.
     use super::*;
+
+    #[test]
+    fn storage_totals_count_a_shared_zpool_once() {
+        let pool = |name: &str, total: u64, avail: u64, backing: Option<&str>| -> StoragePoolInfo {
+            serde_json::from_value(serde_json::json!({
+                "id": name, "name": name, "storage_type": "directory",
+                "total": total, "available": avail, "backing": backing,
+            }))
+            .unwrap()
+        };
+        const G: u64 = 1024 * 1024 * 1024;
+        let pools = vec![
+            pool("local", 12283, 11946, Some("zfs:rpool")),
+            pool("vmdata", 12005, 11946, Some("zfs:rpool")),
+            pool("kali", 160, 151, Some("zfs:rpool")),
+            pool("usb", 100, 40, Some("ext4:/dev/sdb1")),
+            pool("lvm", 50, 50, None),
+        ];
+        let (t, u, a) = storage_totals(&pools);
+        assert_eq!(t, (12283 + 100 + 50) * G);
+        assert_eq!(a, (11946 + 40 + 50) * G);
+        assert_eq!(u, t - a);
+    }
 
     #[test]
     fn ha_status_carries_the_failover_count_from_the_server() {
@@ -7194,6 +7404,34 @@ pub struct NewBridge {
 }
 
 /// PUT /api/network/bridges/:name - change the trunk VLANs on the live bridge.
+/// PUT /api/network/bridges/:name with the editable fields of a managed
+/// bridge (address "" removes it; ports replace the list).
+pub async fn update_bridge(
+    name: &str,
+    address: &str,
+    ports: &[String],
+    comment: &str,
+    revert_after_secs: u64,
+) -> Result<serde_json::Value, ApiError> {
+    put_json(
+        &format!(
+            "/network/bridges/{}?revert_after={revert_after_secs}",
+            urlencoding::encode(name)
+        ),
+        &serde_json::json!({ "address": address, "ports": ports, "comment": comment }),
+    )
+    .await
+}
+
+/// Keep a bridge change made with a revert timer.
+pub async fn confirm_bridge_change(name: &str) -> Result<(), ApiError> {
+    post_json_no_response(
+        &format!("/network/bridges/{}/confirm", urlencoding::encode(name)),
+        &serde_json::json!({}),
+    )
+    .await
+}
+
 pub async fn set_bridge_trunk_vlans(
     name: &str,
     vlans: &[String],
@@ -7207,6 +7445,92 @@ pub async fn set_bridge_trunk_vlans(
 
 pub async fn list_bridges() -> Result<Vec<BridgeInfo>, ApiError> {
     fetch_json("/network/bridges").await
+}
+
+/// A host network interface (`GET /api/network/interfaces`).
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Default)]
+pub struct HostInterface {
+    pub name: String,
+    pub kind: String,
+    pub state: String,
+    #[serde(default)]
+    pub carrier: bool,
+    #[serde(default)]
+    pub mac: Option<String>,
+    #[serde(default)]
+    pub mtu: u32,
+    #[serde(default)]
+    pub speed_mbps: Option<u32>,
+    #[serde(default)]
+    pub master: Option<String>,
+    #[serde(default)]
+    pub vlan_parent: Option<String>,
+    #[serde(default)]
+    pub vlan_id: Option<u16>,
+    #[serde(default)]
+    pub addresses: Vec<String>,
+    #[serde(default)]
+    pub bridge_port_ok: bool,
+    #[serde(default)]
+    pub bridge_port_note: Option<String>,
+}
+
+pub async fn list_host_interfaces() -> Result<Vec<HostInterface>, ApiError> {
+    fetch_json("/network/interfaces").await
+}
+
+/// A Horcrux-managed VLAN interface (`/api/network/vlans`).
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Default)]
+pub struct ManagedVlan {
+    #[serde(default)]
+    pub name: String,
+    pub parent: String,
+    pub id: u16,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub address: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub comment: Option<String>,
+}
+
+pub async fn list_vlans() -> Result<Vec<ManagedVlan>, ApiError> {
+    fetch_json("/network/vlans").await
+}
+
+pub async fn create_vlan(v: &ManagedVlan) -> Result<ManagedVlan, ApiError> {
+    post_json("/network/vlans", v).await
+}
+
+pub async fn delete_vlan(name: &str) -> Result<(), ApiError> {
+    delete_json(&format!("/network/vlans/{}", urlencoding::encode(name))).await
+}
+
+/// A Horcrux-managed Linux bond (`/api/network/bonds`).
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Default)]
+pub struct ManagedBond {
+    pub name: String,
+    #[serde(default)]
+    pub mode: String,
+    pub slaves: Vec<String>,
+    #[serde(default)]
+    pub miimon: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub xmit_hash_policy: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub address: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub comment: Option<String>,
+}
+
+pub async fn list_bonds() -> Result<Vec<ManagedBond>, ApiError> {
+    fetch_json("/network/bonds").await
+}
+
+pub async fn create_bond(b: &ManagedBond) -> Result<ManagedBond, ApiError> {
+    post_json("/network/bonds", b).await
+}
+
+pub async fn delete_bond(name: &str) -> Result<(), ApiError> {
+    delete_json(&format!("/network/bonds/{}", urlencoding::encode(name))).await
 }
 
 pub async fn create_bridge(b: &NewBridge) -> Result<NewBridge, ApiError> {
@@ -7792,6 +8116,21 @@ pub struct MoveOutcome {
     pub job_id: Option<String>,
     pub progress: u32,
     pub error: Option<String>,
+}
+
+/// POST /api/containers/:id/migrate: move a container to another node
+/// (runs in the background; the answer is the started move).
+pub async fn migrate_container(id: &str, target_node: &str) -> Result<MoveOutcome, ApiError> {
+    post_json(
+        &format!("/containers/{}/migrate", urlencoding::encode(id)),
+        &serde_json::json!({ "target_node": target_node }),
+    )
+    .await
+}
+
+/// GET /api/containers/:id/migrate: the current or last manual move.
+pub async fn container_migration(id: &str) -> Result<Option<MoveOutcome>, ApiError> {
+    fetch_json(&format!("/containers/{}/migrate", urlencoding::encode(id))).await
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Default)]

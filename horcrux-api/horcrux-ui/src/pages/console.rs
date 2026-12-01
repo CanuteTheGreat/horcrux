@@ -352,12 +352,37 @@ pub fn VmConsole() -> impl IntoView {
                     {move || (console_type.get() == ConsoleType::Horcrux
                         && hxc.get().map(|st| st.available).unwrap_or(false)).then(|| view! {
                         <a
+                            id="console-fullpage"
+                            class="btn btn-secondary"
+                            href=format!("/api/console/{}/hxc", urlencoding::encode(&vm_id()))
+                            target="_top"
+                            title="The console on its own page: the whole screen for the guest (on a phone: touch, keyboard bar, zoom, gamepad)"
+                        >
+                            "Full page"
+                        </a>
+                    })}
+                    {move || (console_type.get() == ConsoleType::Horcrux
+                        && hxc.get().map(|st| st.available).unwrap_or(false)
+                        && client_platform() == ClientPlatform::Desktop).then(|| view! {
+                        <a
                             id="console-desktop-app"
                             class="btn btn-secondary"
                             href=desktop_link(&vm_id())
                             title="Opens this console in the Horcrux Console desktop app (Linux, Windows, macOS); it asks for your password"
                         >
                             "Open in the desktop app"
+                        </a>
+                    })}
+                    {move || (console_type.get() == ConsoleType::Horcrux
+                        && hxc.get().map(|st| st.available).unwrap_or(false)
+                        && client_platform() == ClientPlatform::Android).then(|| view! {
+                        <a
+                            id="console-android-app"
+                            class="btn btn-secondary"
+                            href=android_link(&vm_id())
+                            title="Opens this console in the Horcrux Console Android app (it asks for your password); without the app, the console opens on its own page"
+                        >
+                            "Open in the Android app"
                         </a>
                     })}
                     {move || (console_type.get() == ConsoleType::Vnc && !instance_vm() && connects()).then(|| view! {
@@ -622,6 +647,68 @@ fn desktop_link_for(host: &str, vm_id: &str) -> String {
     format!("horcrux-console://{host}/{}", urlencoding::encode(vm_id))
 }
 
+/// Application id of the Horcrux Console Android app.
+const ANDROID_APP_ID: &str = "solutions.errant.horcrux";
+
+/// The same `horcrux-console://` link as an Android intent link: Chrome
+/// opens the Android app, and without the app installed it opens the
+/// browser console of this VM on its own page instead (never a dead end).
+fn android_link(vm_id: &str) -> String {
+    let loc = web_sys::window().map(|w| w.location());
+    let host = loc.as_ref().and_then(|l| l.host().ok()).unwrap_or_default();
+    let origin = loc
+        .as_ref()
+        .and_then(|l| l.origin().ok())
+        .unwrap_or_default();
+    android_link_for(&origin, &host, vm_id)
+}
+
+fn android_link_for(origin: &str, host: &str, vm_id: &str) -> String {
+    let vm = urlencoding::encode(vm_id);
+    let fallback = format!("{origin}/api/console/{vm}/hxc");
+    format!(
+        "intent://{host}/{vm}#Intent;scheme=horcrux-console;package={ANDROID_APP_ID};S.browser_fallback_url={};end",
+        urlencoding::encode(&fallback)
+    )
+}
+
+/// Which Horcrux Console client fits the browser's device: the desktop
+/// app (Linux, Windows, macOS) is offered only on desktops, the Android
+/// app on Android; every device also has the browser client (touch, key
+/// bar, zoom, gamepad) on the "Full page" link.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ClientPlatform {
+    Desktop,
+    Android,
+    Ios,
+}
+
+fn client_platform() -> ClientPlatform {
+    let Some(nav) = web_sys::window().map(|w| w.navigator()) else {
+        return ClientPlatform::Desktop;
+    };
+    platform_for(
+        &nav.user_agent().unwrap_or_default(),
+        nav.max_touch_points(),
+    )
+}
+
+/// iPadOS Safari reports a Mac user agent: a "Macintosh" with a touch
+/// screen is an iPad (no Mac has one).
+pub(crate) fn platform_for(user_agent: &str, max_touch_points: i32) -> ClientPlatform {
+    if user_agent.contains("Android") {
+        ClientPlatform::Android
+    } else if user_agent.contains("iPhone")
+        || user_agent.contains("iPad")
+        || user_agent.contains("iPod")
+        || (user_agent.contains("Macintosh") && max_touch_points > 1)
+    {
+        ClientPlatform::Ios
+    } else {
+        ClientPlatform::Desktop
+    }
+}
+
 /// SPICE: connection details + `.vv` file for remote-viewer/virt-viewer.
 ///
 /// There is no in-browser SPICE client here: the only one (spice-html5) is
@@ -796,8 +883,29 @@ fn SerialConsole(vm_id: String) -> impl IntoView {
 
 #[cfg(test)]
 mod tests {
-    use super::{console_connects, desktop_link_for, friendly_console_error};
+    use super::{
+        android_link_for, console_connects, desktop_link_for, friendly_console_error, platform_for,
+        ClientPlatform,
+    };
     use horcrux_common::VmStatus;
+
+    #[test]
+    fn desktop_app_offer_only_on_desktops() {
+        let android = "Mozilla/5.0 (Linux; Android 14; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Mobile Safari/537.36";
+        let iphone = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1";
+        let ipad = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15";
+        let linux = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36";
+        assert_eq!(platform_for(android, 5), ClientPlatform::Android);
+        assert_eq!(platform_for(iphone, 5), ClientPlatform::Ios);
+        assert_eq!(platform_for(ipad, 5), ClientPlatform::Ios);
+        assert_eq!(platform_for(ipad, 0), ClientPlatform::Desktop, "a Mac");
+        assert_eq!(platform_for(linux, 0), ClientPlatform::Desktop);
+        assert_eq!(
+            platform_for(linux, 10),
+            ClientPlatform::Desktop,
+            "a touch-screen laptop"
+        );
+    }
 
     #[test]
     fn stopped_vm_never_connects() {
@@ -842,6 +950,15 @@ mod tests {
         assert_eq!(
             desktop_link_for("node.example:8006", "web 1"),
             "horcrux-console://node.example:8006/web%201"
+        );
+    }
+
+    #[test]
+    fn android_app_link() {
+        assert_eq!(
+            android_link_for("https://node.example:8006", "node.example:8006", "web 1"),
+            "intent://node.example:8006/web%201#Intent;scheme=horcrux-console;package=solutions.errant.horcrux;\
+             S.browser_fallback_url=https%3A%2F%2Fnode.example%3A8006%2Fapi%2Fconsole%2Fweb%25201%2Fhxc;end"
         );
     }
 }

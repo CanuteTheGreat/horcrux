@@ -1,0 +1,199 @@
+package solutions.errant.horcrux
+
+import android.app.AlertDialog
+import android.content.Intent
+import android.os.Bundle
+import android.text.InputType
+import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup
+import android.view.inputmethod.InputMethodManager
+import android.widget.Button
+import android.widget.EditText
+import android.widget.LinearLayout
+import android.widget.RadioButton
+import android.widget.RadioGroup
+import android.widget.ScrollView
+import android.widget.TextView
+import androidx.appcompat.app.AppCompatActivity
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
+import uniffi.horcrux_console_ffi.ConsoleException
+import uniffi.horcrux_console_ffi.Node
+import uniffi.horcrux_console_ffi.NodeConfig
+import uniffi.horcrux_console_ffi.Vm
+import uniffi.horcrux_console_ffi.parseConsoleLink
+import java.util.concurrent.Executors
+
+/**
+ * Connection screen: node, user, password, certificate trust, then the
+ * node's VMs that can use the Horcrux Console. Works with touch, keyboards
+ * and a TV remote's D-pad (plain focusable views in one column).
+ */
+class MainActivity : AppCompatActivity() {
+    private val io = Executors.newSingleThreadExecutor()
+    private lateinit var prefs: Prefs
+    private lateinit var nodeIn: EditText
+    private lateinit var userIn: EditText
+    private lateinit var passIn: EditText
+    private lateinit var profiles: RadioGroup
+    private lateinit var connectBtn: Button
+    private lateinit var status: TextView
+    private lateinit var vmBox: LinearLayout
+    private var pendingVm: String? = null
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        prefs = Prefs(this)
+        val pad = (16 * resources.displayMetrics.density).toInt()
+        val col = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(pad, pad, pad, pad)
+        }
+        col.addView(TextView(this).apply {
+            text = getString(R.string.app_name)
+            textSize = 24f
+            setTextColor(getColor(R.color.brand_text))
+            setPadding(0, 0, 0, pad)
+        })
+        nodeIn = edit(R.string.node_hint, InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI).also { it.id = R.id.node; it.setText(prefs.node) }
+        userIn = edit(R.string.user_hint, InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS).also { it.id = R.id.user; it.setText(prefs.user) }
+        passIn = edit(R.string.password_hint, InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD).also { it.id = R.id.password }
+        col.addView(nodeIn); col.addView(userIn); col.addView(passIn)
+        col.addView(TextView(this).apply { text = getString(R.string.profile); setPadding(0, pad / 2, 0, 0) })
+        profiles = RadioGroup(this).apply { orientation = RadioGroup.HORIZONTAL }
+        for ((name, label) in listOf("desktop" to R.string.profile_desktop, "gaming" to R.string.profile_gaming, "console" to R.string.profile_console)) {
+            profiles.addView(RadioButton(this).apply {
+                text = getString(label); tag = name; id = View.generateViewId()
+                isChecked = name == (prefs.profile.ifEmpty { "desktop" })
+            })
+        }
+        col.addView(profiles)
+        connectBtn = Button(this).apply { id = R.id.connect; text = getString(R.string.connect); setOnClickListener { connect() } }
+        col.addView(connectBtn)
+        status = TextView(this).apply { id = R.id.status; setPadding(0, pad / 2, 0, pad / 2); setTextIsSelectable(true) }
+        col.addView(status)
+        vmBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; id = R.id.vms }
+        col.addView(vmBox)
+        val scroll = ScrollView(this).apply { addView(col); isFillViewport = true }
+        ViewCompat.setOnApplyWindowInsetsListener(scroll) { v, insets ->
+            val b = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout() or WindowInsetsCompat.Type.ime())
+            v.setPadding(b.left, b.top, b.right, b.bottom)
+            insets
+        }
+        setContentView(scroll)
+        handleLink(intent)
+        Connection.node?.let { listVms(it) }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        handleLink(intent)
+    }
+
+    private fun edit(hint: Int, type: Int) = EditText(this).apply {
+        this.hint = getString(hint); inputType = type; isSingleLine = true
+        layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+    }
+
+    /** `horcrux-console://host:port/vm?profile=&user=` from the web UI. */
+    private fun handleLink(i: Intent?) {
+        val url = i?.dataString ?: return
+        try {
+            val l = parseConsoleLink(url)
+            if (l.node != nodeIn.text.toString().trim()) Connection.node = null
+            nodeIn.setText(l.node)
+            l.user?.let { userIn.setText(it) }
+            l.profile?.let { p -> for (k in 0 until profiles.childCount) (profiles.getChildAt(k) as RadioButton).let { if (it.tag == p) it.isChecked = true } }
+            pendingVm = l.vm
+            val n = Connection.node
+            if (n != null) open(l.vm) else {
+                status.text = getString(R.string.log_in_to_open, l.vm, l.node)
+                passIn.requestFocus()
+            }
+        } catch (e: ConsoleException) {
+            status.text = e.why
+        }
+    }
+
+    private fun profile(): String = profiles.findViewById<RadioButton>(profiles.checkedRadioButtonId)?.tag as? String ?: "desktop"
+
+    private fun config(node: String, user: String) = NodeConfig(
+        node = node, user = user, certSha256 = prefs.trusted(node), caPem = byteArrayOf(),
+        connectTimeoutMs = prefs.connectTimeoutMs,
+    )
+
+    private fun connect() {
+        val node = nodeIn.text.toString().trim().trimEnd('/')
+        val user = userIn.text.toString().trim()
+        val password = passIn.text.toString()
+        prefs.node = node; prefs.user = user; prefs.profile = profile()
+        connectBtn.isEnabled = false
+        // the VM list comes next: the keyboard would cover it
+        (getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager).hideSoftInputFromWindow(passIn.windowToken, 0)
+        status.text = getString(R.string.logging_in, node)
+        vmBox.removeAllViews()
+        val cfg = config(node, user)
+        io.execute {
+            try {
+                val n = Node.login(cfg, password)
+                Connection.node = n; Connection.config = cfg
+                runOnUiThread { connectBtn.isEnabled = true; passIn.setText(""); listVms(n) }
+            } catch (e: ConsoleException.Untrusted) {
+                runOnUiThread {
+                    connectBtn.isEnabled = true
+                    AlertDialog.Builder(this)
+                        .setTitle(R.string.trust_title)
+                        .setMessage(getString(R.string.trust_body, e.reason, e.fingerprint.chunked(2).joinToString(":")))
+                        .setPositiveButton(R.string.trust) { _, _ -> prefs.trust(node, e.fingerprint); connect() }
+                        .setNegativeButton(R.string.cancel, null)
+                        .show()
+                    status.text = e.why
+                }
+            } catch (e: ConsoleException) {
+                runOnUiThread { connectBtn.isEnabled = true; status.text = e.why }
+            }
+        }
+    }
+
+    private fun listVms(n: Node) {
+        io.execute {
+            try {
+                val l = n.consoleVms()
+                runOnUiThread { showVms(l.vms, l.hidden) }
+            } catch (e: ConsoleException) {
+                runOnUiThread { status.text = e.why }
+            }
+        }
+    }
+
+    private fun showVms(vms: List<Vm>, hidden: Int) {
+        vmBox.removeAllViews()
+        status.text = if (vms.isEmpty()) getString(R.string.no_vms) else getString(R.string.vms_title, prefs.node)
+        for (vm in vms) {
+            vmBox.addView(Button(this).apply {
+                text = vm.name; tag = vm.id; contentDescription = "vm-${vm.id}"
+                gravity = Gravity.START or Gravity.CENTER_VERTICAL
+                setOnClickListener { open(vm.id) }
+            })
+        }
+        if (hidden > 0) vmBox.addView(TextView(this).apply { text = getString(R.string.vms_hidden, hidden) })
+        vmBox.addView(Button(this).apply { text = getString(R.string.refresh); setOnClickListener { Connection.node?.let { listVms(it) } } })
+        vmBox.addView(Button(this).apply {
+            text = getString(R.string.log_out)
+            setOnClickListener { Connection.node = null; vmBox.removeAllViews(); status.text = "" }
+        })
+        (vmBox.getChildAt(0) as? View)?.requestFocus()
+        pendingVm?.let { p -> pendingVm = null; if (vms.any { it.id == p }) open(p) }
+    }
+
+    private fun open(vm: String) {
+        prefs.profile = profile()
+        startActivity(Intent(this, ConsoleActivity::class.java).putExtra("vm", vm).putExtra("profile", profile()))
+    }
+
+    override fun onDestroy() {
+        io.shutdown()
+        super.onDestroy()
+    }
+}

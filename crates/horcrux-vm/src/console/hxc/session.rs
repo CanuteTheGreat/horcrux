@@ -118,6 +118,10 @@ pub struct SessionStats {
     pub nacks: u64,
     /// Refresh rate of the client's display (frames are paced to it).
     pub client_refresh_hz: Option<u32>,
+    /// Caps the client asked for (`ctl` `limits`: the mobile data saver):
+    /// video kbit/s and frames per second.
+    pub client_max_kbps: Option<u32>,
+    pub client_max_fps: Option<u32>,
     /// Node encoder starts (each one begins with a keyframe) and what the
     /// running one produces: [width, height, fps, kbit/s].
     pub encoder_starts: u64,
@@ -1559,8 +1563,36 @@ fn hello_msg(ctx: &Ctx, audio: bool, absolute: bool) -> String {
         "relative": ctx.guest_can(|c| c.relative_mouse),
         "guest_tools": ctx.has_guest(),
         "console": ctx.req.serial_socket.is_some(),
+        // phones and tablets: touch, key bar, zoom, gamepad, data saver
+        "mobile": ctx.req.settings.mobile,
     })
     .to_string()
+}
+
+/// Frame-rate cap from the profile, the client's display refresh and the
+/// client's own limit (data saver), whichever is lowest.
+fn fps_cap(profile_max: u32, display_hz: Option<u32>, client_fps: Option<u32>) -> u32 {
+    [Some(profile_max), display_hz, client_fps]
+        .into_iter()
+        .flatten()
+        .min()
+        .unwrap_or(profile_max)
+        .max(1)
+}
+
+/// `ctl` `{"t":"limits","max_kbps":K,"max_fps":F}`: the client's caps
+/// (kbit/s clamped to 100..=100000, fps to 1..=500); 0 or absent = none.
+fn parse_limits(v: &serde_json::Value) -> (Option<u32>, Option<u32>) {
+    let get = |k: &str| {
+        v.get(k)
+            .and_then(|x| x.as_u64())
+            .filter(|x| *x > 0)
+            .map(|x| x.min(u32::MAX as u64) as u32)
+    };
+    (
+        get("max_kbps").map(|k| k.clamp(100, 100_000)),
+        get("max_fps").map(|f| f.clamp(1, 500)),
+    )
 }
 
 /// Re-plan with the last link estimate after a cap changed (path, display
@@ -1649,6 +1681,10 @@ async fn transport(
         ctx.req.profile == ConsoleProfile::Gaming,
     ));
     let mut path: Option<&'static str> = None;
+    // frame-rate caps from the client: its display refresh and its own
+    // limit (data saver)
+    let mut display_hz: Option<u32> = None;
+    let mut client_fps: Option<u32> = None;
     let link_msg = |stats: &SessionStats| {
         serde_json::json!({"t": "link", "path": stats.path, "estimate_kbps": stats.link_estimate_kbps,
             "usable_kbps": stats.link_estimate_kbps.map(|e| abr::usable_kbps(e, wan.headroom_pct)),
@@ -1908,7 +1944,12 @@ async fn transport(
                                                 if let Ok(mut s) = ctx.stats.lock() {
                                                     s.client_refresh_hz = Some(hz);
                                                 }
-                                                abr.set_max_fps(hz.min(tprofile.max_fps));
+                                                display_hz = Some(hz);
+                                                abr.set_max_fps(fps_cap(
+                                                    tprofile.max_fps,
+                                                    display_hz,
+                                                    client_fps,
+                                                ));
                                                 replan(
                                                     &mut abr,
                                                     &ctx,
@@ -1916,6 +1957,42 @@ async fn transport(
                                                     &mut pending_ctl,
                                                     &link_msg,
                                                 );
+                                            }
+                                        }
+                                        Some("limits") => {
+                                            // the client's own caps (mobile data
+                                            // saver); 0 or absent = no cap
+                                            let (kbps, fps) = parse_limits(&v);
+                                            client_fps = fps;
+                                            if let Ok(mut s) = ctx.stats.lock() {
+                                                s.client_max_kbps = kbps;
+                                                s.client_max_fps = fps;
+                                            }
+                                            abr.set_client_cap(kbps);
+                                            abr.set_max_fps(fps_cap(
+                                                tprofile.max_fps,
+                                                display_hz,
+                                                client_fps,
+                                            ));
+                                            if wan.adaptive {
+                                                replan(
+                                                    &mut abr,
+                                                    &ctx,
+                                                    &to_comp,
+                                                    &mut pending_ctl,
+                                                    &link_msg,
+                                                );
+                                            } else if let Ok(mut s) = ctx.stats.lock() {
+                                                // fixed rates: the profile's rate
+                                                // under the client's caps
+                                                abr.set_source(s.guest_width, s.guest_height);
+                                                if abr.cfg.src_width > 0 {
+                                                    let t =
+                                                        abr::plan(&abr.cfg, tprofile.bitrate_kbps);
+                                                    s.target = Some(t);
+                                                    let _ = to_comp.try_send(ToCompositor::Rate(t));
+                                                    pending_ctl.push(link_msg(&s));
+                                                }
                                             }
                                         }
                                         Some("resize") if allow_input => {
@@ -2228,6 +2305,23 @@ async fn transport(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn client_limits_and_fps_caps() {
+        let v = serde_json::json!({"t": "limits", "max_kbps": 2500, "max_fps": 30});
+        assert_eq!(parse_limits(&v), (Some(2500), Some(30)));
+        let off = serde_json::json!({"t": "limits", "max_kbps": 0, "max_fps": 0});
+        assert_eq!(parse_limits(&off), (None, None));
+        let wild = serde_json::json!({"t": "limits", "max_kbps": 5, "max_fps": 100000});
+        assert_eq!(parse_limits(&wild), (Some(100), Some(500)));
+        assert_eq!(
+            parse_limits(&serde_json::json!({"t": "limits"})),
+            (None, None)
+        );
+        assert_eq!(fps_cap(120, Some(60), Some(30)), 30);
+        assert_eq!(fps_cap(60, Some(120), None), 60);
+        assert_eq!(fps_cap(120, None, None), 120);
+    }
 
     #[test]
     fn keys_channel() {
