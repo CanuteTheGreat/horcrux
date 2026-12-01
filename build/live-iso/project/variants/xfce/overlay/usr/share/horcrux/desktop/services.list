@@ -1,0 +1,6 @@
+# service runlevel  - enabled by the installer on a Desktop install (OpenRC), XFCE edition
+elogind boot
+dbus default
+NetworkManager default
+display-manager default
+cronie default

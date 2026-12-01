@@ -307,12 +307,16 @@ class PRun(ZE.ZRun):
         end = time.time() + qt.T(240)
         o = ""
         while time.time() < end:
-            rc, o = self.sh("pgrep -x gdm >/dev/null && echo GDM; pgrep -x gnome-shell >/dev/null && echo SHELL")
+            if self.de == "xfce":
+                rc, o = self.sh("pgrep -x lightdm >/dev/null && echo GDM; pgrep -f lightdm-gtk-greeter >/dev/null && echo SHELL")
+            else:
+                rc, o = self.sh("pgrep -x gdm >/dev/null && echo GDM; pgrep -x gnome-shell >/dev/null && echo SHELL")
             if "GDM" in o and "SHELL" in o:
                 break
             time.sleep(6)
-        self.step("desktop-gdm-greeter-running", "GDM" in o and "SHELL" in o, o.strip().replace("\n", " | "))
-        qt.greeter_no_session_gate(self.sh, self.step, u, "gdm", wait=60)
+        dm = "lightdm" if self.de == "xfce" else "gdm"
+        self.step(f"desktop-{dm}-greeter-running", "GDM" in o and "SHELL" in o, o.strip().replace("\n", " | "))
+        qt.greeter_no_session_gate(self.sh, self.step, u, dm, wait=60)
         # a real PAM login of the profile's administrator with the password typed at install (login(1) on a pty)
         rc, o = self.sh(f"(sleep 2; printf '%s\\n' '{ZE.USER_PW}'; sleep 4; printf 'id -nG\\nexit\\n') | "
                         f"script -qec 'login {u}' /dev/null | tr -d '\\r' | tail -5", timeout=60)

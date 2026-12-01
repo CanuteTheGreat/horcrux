@@ -1,0 +1,2 @@
+# sys-apps/horcrux-release (the os-release): this image is the XFCE edition; also shipped by app-misc/horcrux-xfce-defaults for installed systems
+sys-apps/horcrux-release xfce

@@ -31,6 +31,7 @@ edition** (GNOME today) layered on the same core, for laptops and workstations t
 |---|---|
 | `horcrux-server-openrc-daily-x86_64.iso`, `horcrux-server-openrc-daily-aarch64.iso` | the headless server (the product) |
 | `horcrux-gnome-light-openrc-daily-x86_64.iso` | server core + GNOME (optional desktop edition) |
+| `horcrux-xfce-openrc-daily-x86_64.iso` | server core + XFCE (optional desktop edition for small machines, OpenRC only) |
 
 Image names are `<product>-<desktop environment or "server">-<init system>-<channel>-<arch>.iso` ([details](docs/ISO-INSTALL.md#image-names)).
 

@@ -1,0 +1,15 @@
+# Horcrux XFCE desktop edition (public image): XFCE + LightDM on top of the server core (project/variants/core, sys-apps/horcrux-core: chrony + clock
+# rules, first boot, backup, ZFS rules). The whole edition is ONE package, app-misc/horcrux-xfce-defaults (overlay), whose RDEPEND is the real list; the
+# atoms here are the ones emerged BEFORE the overlay is copied in (long, cache-friendly layer: binary packages from the binhost where the USE flags match).
+# The owner's own apps are never here (project/public-forbidden.txt). Touch/pen/rotation of tablets belong to hardware layers, not to this edition.
+xfce-base/xfce4-meta
+x11-misc/lightdm
+x11-misc/lightdm-gtk-greeter
+sys-auth/elogind
+net-misc/networkmanager
+media-video/pipewire
+media-video/wireplumber
+www-client/firefox-bin
+x11-terms/xfce4-terminal
+app-editors/vim
+sys-power/upower

@@ -1,4 +1,4 @@
-"""Desktop profile (GNOME on Wayland) for the installer.
+"""Desktop profile (GNOME on Wayland, or XFCE + LightDM) for the installer.
 
 The desktop packages are part of the Desktop image variant (build.sh VARIANT=desktop); the installer only
 creates the user and wires the services from /usr/share/horcrux/desktop/services.list, so installing needs no
@@ -49,6 +49,15 @@ def extra_groups(root, name):
 
 # services of the server image that a desktop replaces (NetworkManager owns the network, see services.list)
 REPLACED = ["dhcpcd", "iwd"]
+
+
+def display_manager(root="/"):
+    """the image's display manager (package data /usr/share/horcrux/desktop/display-manager: lightdm on the XFCE edition); gdm when the image names none (GNOME)"""
+    try:
+        dm = open(os.path.join(root, DIR.lstrip("/"), "display-manager")).read().strip()
+    except OSError:
+        dm = ""
+    return dm if re.fullmatch(r"[a-z][a-z0-9_-]*", dm or "") else "gdm"
 
 
 def available(root="/"):
@@ -122,9 +131,10 @@ def apply(inst):
                 initsys.enable(inst, svc, lvl)
             else:
                 inst.log(f"desktop: service {svc} not in the image, skipped")
-    # OpenRC's display-manager service reads this (xdm is only a compat alias); gdm is the GNOME display manager
-    inst.write("/etc/conf.d/display-manager", 'DISPLAYMANAGER="gdm"\n')
-    inst.write("/etc/conf.d/xdm", 'DISPLAYMANAGER="gdm"\n')
+    # OpenRC's display-manager service reads this (xdm is only a compat alias); gdm is the GNOME display manager, lightdm the XFCE one
+    dm = display_manager(T)
+    inst.write("/etc/conf.d/display-manager", f'DISPLAYMANAGER="{dm}"\n')
+    inst.write("/etc/conf.d/xdm", f'DISPLAYMANAGER="{dm}"\n')
     # wired + Wi-Fi by NetworkManager (iwd backend) from now on
     inst.write("/etc/NetworkManager/conf.d/10-horcrux.conf", "[device]\nwifi.backend=iwd\n")
     # the iwd backend only autoconnects networks iwd knows: turn every Wi-Fi profile (joined on the live system or carried over) into /var/lib/iwd/<ssid>.psk
@@ -132,18 +142,22 @@ def apply(inst):
     for p in _system.carry_wifi_to_iwd(T, sources=("/etc/NetworkManager/system-connections", T + "/etc/NetworkManager/system-connections")):
         inst.log(f"desktop: Wi-Fi network carried over to iwd: {os.path.basename(p)}")
     # no autologin by default: the greeter asks for the login password after the disk unlock. Only an explicit choice enables it (with a warning).
-    inst.write("/etc/gdm/custom.conf", "[daemon]\nWaylandEnable=true\n")
+    if dm == "gdm":
+        inst.write("/etc/gdm/custom.conf", "[daemon]\nWaylandEnable=true\n")
     for f in autologin.scrub(T):
         inst.log(f"autologin: removed the setting in {f}")
     if c.get("user_autologin") is True:
-        autologin.enable_gdm(inst, name)
+        if dm == "lightdm":
+            autologin.enable_lightdm(inst, name)
+        else:
+            autologin.enable_gdm(inst, name)
     # the GNOME defaults package (AppIndicator tray icons enabled system-wide) belongs to @world of every GNOME install, so later `emerge -uDN @world` keeps it
     # (also net-misc/horcrux-chrony-nm, the NetworkManager hook that gives chrony its sources when Wi-Fi comes up: a dependency of the defaults
     # package, listed explicitly so a depclean or a world edit can never drop it)
     w = f"{T}/var/lib/portage/world"
-    for cat, pkg in (("gnome-extra", "horcrux-gnome-defaults"), ("net-misc", "horcrux-chrony-nm")):
+    for cat, pkg in (("gnome-extra", "horcrux-gnome-defaults"), ("app-misc", "horcrux-xfce-defaults"), ("net-misc", "horcrux-chrony-nm")):
         pk = f"{T}/var/db/pkg/{cat}"
         if os.path.isdir(pk) and any(d.startswith(pkg + "-") for d in os.listdir(pk)):
             if f"{cat}/{pkg}" not in (open(w).read().split() if os.path.exists(w) else []):
                 inst.write("/var/lib/portage/world", f"{cat}/{pkg}\n", append=True)
-    inst.log(f"desktop profile: user {name}, GNOME/GDM on Wayland")
+    inst.log(f"desktop profile: user {name}, display manager {dm}" + (" (GNOME on Wayland)" if dm == "gdm" else ""))

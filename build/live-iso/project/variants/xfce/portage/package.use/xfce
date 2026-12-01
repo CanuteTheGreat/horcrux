@@ -1,0 +1,18 @@
+# XFCE on X11 with OpenRC + elogind (no systemd, no Wayland session): LightDM greeter + xfce4-session.
+net-misc/networkmanager iwd wifi bluetooth modemmanager -wpa_supplicant -ppp
+media-video/pipewire sound-server pipewire-alsa -jack-sdk elogind -systemd dbus
+media-video/wireplumber elogind -systemd
+x11-misc/lightdm elogind gtk introspection -systemd
+x11-misc/lightdm-gtk-greeter branding
+x11-base/xorg-server elogind -systemd udev xorg
+x11-libs/libxkbcommon X
+dev-libs/libdbusmenu gtk3
+xfce-base/xfce4-panel dbusmenu
+xfce-base/thunar udisks
+gnome-base/gvfs elogind udisks -systemd
+app-crypt/gcr gtk
+net-wireless/wpa_supplicant dbus
+net-print/cups -systemd
+sys-apps/fwupd -systemd
+sys-apps/dbus X
+app-text/xmlto text

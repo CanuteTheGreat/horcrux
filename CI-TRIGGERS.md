@@ -20,6 +20,7 @@ CI work runs **when its inputs change**, not on a clock (owner principle 2026-11
 | `guest-power.yml` | Guest save state + cluster drain (2 nodes, KVM) | push main (paths: 19 filters); dispatch |
 | `ha-failover.yml` | HA failover (3 nodes, real QEMU) | push main (paths: 7 filters); dispatch |
 | `incus-vm-console.yml` | Incus VM consoles (KVM) | push main (paths: 10 filters); dispatch |
+| `live-iso-xfce-openrc-x86_64.yml` | Live ISO (xfce-openrc-x86_64) | push main tags (paths: build/live-iso, gentoo, deploy); nightly backstop; dispatch |
 | `live-iso-gnome-light-openrc-x86_64.yml` | Live ISO (gnome-light-openrc-x86_64) | push main tags (paths: 11 filters); dispatch |
 | `live-iso-server-openrc-aarch64.yml` | Live ISO (server-openrc-aarch64) | push main tags (paths: 11 filters); dispatch |
 | `live-iso-server-openrc-x86_64.yml` | Live ISO (server-openrc-x86_64) | push main tags (paths: 11 filters); dispatch |

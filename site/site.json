@@ -36,6 +36,10 @@
   [
    "Optional desktop: GNOME (light) \u00b7 OpenRC \u00b7 x86_64 (UEFI + BIOS, encrypted ZFS + hibernate)",
    "horcrux-gnome-light-openrc-daily-x86_64.iso"
+  ],
+  [
+   "Optional desktop: XFCE \u00b7 OpenRC \u00b7 x86_64 (UEFI + BIOS, light enough for 4 GB machines; XFS + LUKS or encrypted ZFS)",
+   "horcrux-xfce-openrc-daily-x86_64.iso"
   ]
  ],
  "dl_note": "The aarch64 build is tested under QEMU emulation, not on real arm64 hardware.",

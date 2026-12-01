@@ -3,7 +3,7 @@
 Horcrux is a **headless hypervisor/server OS** (VMs, containers, ZFS, clustering, web UI, API, SSH) with an **optional desktop**. It ships as a Gentoo-based
 **live + installer ISO** (x86_64 UEFI **and** legacy BIOS, aarch64 UEFI; hybrid: the same file boots from a CD/VM *and* from a USB stick; see "Architectures").
 The **server image is the product** and installs and runs with no display at all: serial console or SSH only, answer-file (unattended) install, web UI on
-port 8006. A desktop (GNOME today, XFCE for small devices later) is an optional edition layered on top of the same core (see "Layers").
+port 8006. A desktop (GNOME, or XFCE for small devices) is an optional edition layered on top of the same core (see "Layers").
 It contains a **guided installer** (a text-mode wizard that works on a VGA/laptop screen and on a serial
 console, plus a graphical one), an **unattended installer** driven by an answer file, and a live system you can look around in.
 There is no default password anywhere: the installer makes you set one, and SSH on the installed system is
@@ -16,7 +16,7 @@ Horcrux is built in three layers; every fix that applies to every install lives 
 | layer | what | where |
 |---|---|---|
 | **core** | the headless server: kernel + ZFS (with `dist-kernel`, so every kernel update rebuilds the ZFS module, which is part of `sys-fs/zfs` since OpenZFS 2.4), installer, `horcrux-api` + web UI, chrony + the clock rules (`makestep 1 -1`, `rtcsync`, UTC RTC, sources re-resolved when a network comes up on dhcpcd/static/NetworkManager), the first-boot network wait + Portage tree sync, the overlay sync config, backup (restic to B2, 30 days, secrets provisioned after first boot), the password-separation and no-autologin rules | package `sys-apps/horcrux-core` (overlay `gentoo/`), image layer `build/live-iso/project/variants/core`, applied by `build.sh` to **every** image |
-| **desktop edition** (optional) | GNOME on Wayland (OpenRC + elogind, `gnome-light`); an XFCE edition for small devices follows the same pattern. Depends on core; adds only the desktop (`gnome-extra/horcrux-gnome-defaults`: tray icons, first-login Wi-Fi chooser, working login keyring) and generic desktop tools (Firefox, terminator, vim, virt-manager, CUPS, Bluetooth, ...) | `build/live-iso/project/variants/gnome-light` |
+| **desktop edition** (optional) | GNOME on Wayland (OpenRC + elogind, `gnome-light`); the **XFCE edition** (`app-misc/horcrux-xfce-defaults`: XFCE + LightDM on OpenRC + elogind, no GNOME stack, for small machines) follows the same pattern. Depends on core; adds only the desktop (`gnome-extra/horcrux-gnome-defaults`: tray icons, first-login Wi-Fi chooser, working login keyring) and generic desktop tools (Firefox, terminator, vim, virt-manager, CUPS, Bluetooth, ...) | `build/live-iso/project/variants/gnome-light` |
 | **machine layers** (private) | per-machine layers kept outside the public images: machine-specific apps, kernels, firmware, restore helpers and backup lists for individual installs | private overlay (not in this repository) |
 
 **Nothing personal or machine-specific is in a public image** (the server image and the public desktop editions). `build/live-iso/project/public-forbidden.txt` lists the
@@ -30,6 +30,7 @@ A server install contains no `gui-libs`, `gui-wm`, `gnome-*`, Qt, Mesa or X/Wayl
 |---|---|
 | Latest **daily** server image (rolling pre-release, replaced after the QEMU test passed) | `https://horcrux.errant.solutions/download/horcrux-server-openrc-daily-x86_64.iso` |
 | SHA256 of it | `https://horcrux.errant.solutions/download/horcrux-server-openrc-daily-x86_64.iso.sha256` |
+| Latest daily **XFCE** desktop image (OpenRC + elogind + LightDM, x86_64; small machines: runs in 4 GB RAM; encrypted ZFS or XFS + LUKS) | `https://horcrux.errant.solutions/download/horcrux-xfce-openrc-daily-x86_64.iso` (+ `.sha256`) |
 | Latest daily **GNOME (light)** desktop image (OpenRC + elogind, encrypted-ZFS + hibernate, Apple T2 ready, x86_64; no Apple firmware) | `https://horcrux.errant.solutions/download/horcrux-gnome-light-openrc-daily-x86_64.iso` (+ `.sha256`) |
 | **Stable** build (only for `v*` releases that met the criteria below) | `https://horcrux.errant.solutions/download/horcrux-server-openrc-<tag>-x86_64.iso` (tag like `v0.2.0`; `...-gnome-light-openrc-<tag>-...` for the desktop) |
 
@@ -42,7 +43,7 @@ Always verify: `sha256sum -c horcrux-server-openrc-daily-x86_64.iso.sha256` (run
 | part | values |
 |---|---|
 | product | `horcrux`, `patronus` (a private per-machine image adds its machine name: `horcrux-<machine>-gnome-light-openrc-...`) |
-| desktop env | `server` (no desktop), `gnome-light` (GNOME on Wayland, small app set); later `xfce`, `kde`, ... each as its own name |
+| desktop env | `server` (no desktop), `gnome-light` (GNOME on Wayland, small app set), `xfce` (XFCE + LightDM, OpenRC only); later `kde`, ... each as its own name |
 | init | `openrc` or `systemd` (both are built for every edition and architecture; see "OpenRC or systemd") |
 | channel | `daily` (rolling pre-release) or the release tag (`v0.2.0`) |
 | arch | `x86_64`, `aarch64` |
@@ -63,7 +64,7 @@ Note that the `.sha256` file names the NEW file name: rename the download or use
 
 ## OpenRC or systemd
 
-Every edition and architecture is built on both init systems. The two images are the same product with the same installer; the file names differ only in the `<init>` token (`horcrux-server-openrc-daily-x86_64.iso` and `horcrux-server-systemd-daily-x86_64.iso`). The installed system keeps the init system of the ISO you booted: the installer has no switch for it. The systemd images use the same script-based initramfs and the same services, shipped as systemd units instead of OpenRC scripts. GNOME on systemd uses upstream `gnome-session` with systemd-logind (the OpenRC desktop uses elogind).
+Every edition and architecture is built on both init systems, except the XFCE edition (OpenRC only for now). The two images are the same product with the same installer; the file names differ only in the `<init>` token (`horcrux-server-openrc-daily-x86_64.iso` and `horcrux-server-systemd-daily-x86_64.iso`). The installed system keeps the init system of the ISO you booted: the installer has no switch for it. The systemd images use the same script-based initramfs and the same services, shipped as systemd units instead of OpenRC scripts. GNOME on systemd uses upstream `gnome-session` with systemd-logind (the OpenRC desktop uses elogind).
 
 A systemd download is listed on the download page only after its image was published, and images are published only after the QEMU tests passed, so a systemd image that is not listed yet has not passed.
 
@@ -323,7 +324,7 @@ small declarative **machine profile** (`profile.toml`, schema 1) plus the **hard
   Apple's Wi-Fi/Bluetooth firmware is not redistributable and never on the ISO or a binhost: before the disk is erased the installer
   reads it from the Mac itself (t2linux's `firmware-raw.tar.gz` on the EFI partition, or a macOS firmware tree) or from the profile
   bundle, converts it (t2linux's MIT-licensed method) and installs it as that local package, so the files are package-owned.
-* **Machine profile**: host name, edition, time zone/locale/keymap, disks + file system + encryption, administrator and further users
+* **Machine profile**: host name, edition (`server`, `gnome-light`, `gnome` or `xfce`; the profile must match the ISO's edition), time zone/locale/keymap, disks + file system + encryption, administrator and further users
   with their groups (administrators always get `wheel` + `portage`), Wi-Fi networks, extra repositories and binhosts, packages and
   sets, Portage USE/keywords/licences, services, files. Secrets are never in it: the disk passphrase and login password are typed at
   install (or given as hashes in the answer file); Wi-Fi keys and deploy keys travel in the bundle (`bundle:` paths), 0600.
@@ -386,6 +387,16 @@ psk_file = "bundle:secrets/office.psk"
 
 Tested by `build/live-iso/common/machine-profile-test.py` (QEMU: stock ISO + profile, unlock, packages, groups, greeter, a declarative
 add/remove as generations 2 and 3; `--fake-t2` adds a synthetic Mac EFI partition and checks the T2 layer and the firmware package).
+
+## XFCE edition
+
+`horcrux-xfce-openrc-daily-x86_64.iso` is the server core plus XFCE on X11 with the LightDM GTK greeter (OpenRC + elogind; no GNOME stack, no CUPS/avahi/virt-manager),
+sized for machines with 4 GB of RAM (tablets, netbooks, old laptops). Same installer, same answer file: `install_type = "desktop"` plus a `[user]` section (the login
+account; never the same password as the disk passphrase, root stays locked), or a machine profile with `edition = "xfce"`. XFS + LUKS (the installer's default below 8 GB of RAM)
+or encrypted ZFS; portables get an encrypted hibernation swap. There is no autologin: LightDM shows the greeter after the disk unlock and no session exists until someone logs in.
+Hardware layers (for example `microsoft-surface`) are applied on top by the profile engine. The CI gates are `qemu-test.py` (BIOS+CD ext4, UEFI+USB XFS+LUKS at 3800 MB),
+`zfs-enc-test.py --desktop --hibernate` (encrypted ZFS), `zfs-enc-test.py --desktop --fs xfs-luks --mem 3800` (passphrase on serial and on a USB keyboard, LightDM greeter with no
+session, encrypted swap, root locked, shadow-reuse and autologin gates, `emerge @world` resolves) and `machine-profile-test.py` with `tests/fixtures/profiles/generic-xfce`.
 
 ## Rescue mode
 

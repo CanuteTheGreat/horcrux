@@ -167,6 +167,13 @@ if [ "$result" = pass ]; then
       "bios-cdrom-auto-ext4-dhcp-openconsole|--mode bios --media cdrom --flow auto --fs ext4 --console-open --restarts 1"
       "uefi-usb-auto-zfs-mirror-sshpw|--mode uefi --media usb --flow auto --fs zfs --zfs-raid mirror --static-ip 10.0.2.99 --ssh-password-opt-in"
     )
+    # XFCE edition: it targets small portables (4 GB tablets): the installer's own default there is XFS+LUKS, so that is the second matrix entry
+    if [ "$IMG_DE" = xfce ]; then
+      MATRIX=(
+        "bios-cdrom-auto-ext4-dhcp-openconsole|--mode bios --media cdrom --flow auto --fs ext4 --console-open --restarts 1"
+        "uefi-usb-auto-xfs-luks|--mode uefi --media usb --flow auto --fs xfs-luks --mem 3800"
+      )
+    fi
   fi
   # UEFI SECURE BOOT (common/boot/secureboot-sign.sh): a signed ISO is installed and its installed system booted with Secure Boot ON
   # (Microsoft keys in the firmware, the ISO's own certificate in MokList), asserting SB is on inside the guest and the signed
@@ -257,6 +264,17 @@ if [ "$result" = pass ]; then
     echo "::endgroup::"
     rm -f "$EVI/$name"/target*.qcow2 "$EVI/$name"/answers.img
     if [ "$rc" != 0 ]; then failed_list="$failed_list $name"; [ -z "$failed_step" ] && fail "qemu-$name" "$(grep -E '^\[FAIL\]' "$EVI/test-$name.log" | head -1)"; fi
+    if [ "$IMG_DE" = xfce ]; then
+      # the portable XFS-on-LUKS2 desktop (what a 4 GB tablet gets): passphrase at boot #1 (serial) and #2 (USB keyboard), LightDM greeter on VGA with no session,
+      # encrypted swap, root LOCKED (no root password in the answer file), no account password == the disk passphrase, no autologin, emerge @world resolves.
+      # --mem 3800: the RAM of the Surface Pro 1 (3.8 GB); the guest must install and run the desktop there.
+      name=luks-desktop-xfce
+      echo "::group::QEMU test $name"
+      zfs_enc_run "$name" --desktop --fs xfs-luks --public --mem 3800
+      echo "::endgroup::"
+      rm -f "$EVI/$name"/target*.qcow2 "$EVI/$name"/answers.img
+      if [ "$rc" != 0 ]; then failed_list="$failed_list $name"; [ -z "$failed_step" ] && fail "qemu-$name" "$(grep -E '^\[FAIL\]' "$EVI/test-$name.log" | head -1)"; fi
+    fi
   fi
   if [ "$IMG_DE" = server ] && [ "$PROJECT" = horcrux ]; then
     # HEADLESS SERVER GATE (server-first, both architectures): encrypted-ZFS answer-file install, then a REBOOT into the installed system on the SERIAL console only
@@ -279,7 +297,8 @@ if [ "$result" = pass ]; then
     # Server ISO: the generic server profile. GNOME ISO: a laptop profile on a simulated Apple T2 Mac (hardware layer + firmware read from a
     # synthetic Mac EFI partition) with the REAL T2 kernel installed from the binhost lane amd64/t2 and booted (--real-t2-kernel: no TEST-ONLY t2_kernel = skip). Install wall time is a gate (< 30 min). Branch runs bundle the branch's overlay (not published yet).
     name=machine-profile; prof=generic-server; margs=""
-    if [ "$IMG_DE" != server ]; then prof=generic-desktop; margs="--desktop --fake-t2 --real-t2-kernel"; fi
+    if [ "$IMG_DE" = xfce ]; then prof=generic-xfce; margs="--desktop"
+    elif [ "$IMG_DE" != server ]; then prof=generic-desktop; margs="--desktop --fake-t2 --real-t2-kernel"; fi
     movl=""
     if [ "${GITHUB_REF_TYPE:-}" = branch ] && [ -n "${GITHUB_REF_NAME:-}" ] && [ "${GITHUB_REF_NAME}" != main ]; then movl="--dev-overlay $(cd "$HERE/../../.." && pwd)/gentoo"; fi
     echo "::group::QEMU test $name ($prof)"

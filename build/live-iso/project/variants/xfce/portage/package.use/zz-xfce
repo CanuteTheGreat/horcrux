@@ -1,0 +1,11 @@
+# sorts AFTER the base image's package.use/live+gui (installer kiosk: gtk -X, mesa stubs only): the XFCE desktop needs X, the real GTK and the GPU drivers.
+# Today's xfce4-power-manager/xfce4-settings/... require `|| ( X wayland )` and the image's global -X made the resolver refuse them.
+*/* elogind -systemd
+*/* X
+gui-libs/gtk X wayland
+x11-libs/gtk+ X wayland
+media-libs/libglvnd X
+media-libs/mesa X llvm wayland VIDEO_CARDS: intel amdgpu radeonsi nouveau virgl vmware
+xfce-base/* X
+xfce-extra/* X
+x11-terms/xfce4-terminal X
