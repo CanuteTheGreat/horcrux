@@ -3267,11 +3267,8 @@ pub mod libvirt;
 pub mod metric_servers;
 pub mod ovf;
 pub mod passthrough;
-<<<<<<< HEAD
-pub mod proxmox;
-=======
 pub mod platform;
->>>>>>> origin/main
+pub mod proxmox;
 pub mod remote_play;
 pub mod s3;
 pub mod san;
