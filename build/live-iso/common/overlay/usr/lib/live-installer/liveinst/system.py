@@ -468,6 +468,9 @@ def large_screen():
 # --------------------------------------------------------------------------
 # answer-file location
 # --------------------------------------------------------------------------
+SQUASHFS_CANDIDATES = ("/run/initramfs/live/LiveOS/squashfs.img", "/run/initramfs/squashfs.img", "/run/initramfs/squashed.img", "/cdrom/LiveOS/squashfs.img")
+
+
 def find_answer_file(proj, cmdline):
     """kernel arg <proj>.answers=URL | path, else a volume labelled <PROJ>-ANSWERS holding answer.toml"""
     m = re.search(rf"{proj}\.answers=(\S+)", cmdline)
@@ -492,6 +495,8 @@ def find_answer_file(proj, cmdline):
                     p = os.path.join(mnt, name)
                     if os.path.exists(p):
                         shutil.copy(p, "/run/live-installer-answers.toml")
+                        # the volume may sit on the TARGET disk: a mounted partition keeps the kernel from re-reading the new partition table
+                        sh(["umount", mnt])
                         return "/run/live-installer-answers.toml"
         time.sleep(2)
     return None
@@ -1128,7 +1133,8 @@ class Installer:
             self.run(["swapon", L[3]], check=False)
 
     def find_squashfs(self):
-        for pth in ("/run/initramfs/live/LiveOS/squashfs.img", "/run/initramfs/squashfs.img", "/cdrom/LiveOS/squashfs.img"):
+        # rd.live.ram=1 (medium on the target disk, e.g. an ISO file staged on a spare partition) copies the image to /run/initramfs/squashed.img
+        for pth in SQUASHFS_CANDIDATES:
             if os.path.exists(pth):
                 return pth
         label = read("/etc/live-iso-volid")
