@@ -26,6 +26,9 @@ for dp, _, fs in os.walk(D):
             continue
         pages += 1
         p = os.path.join(dp, f); t = open(p, encoding="utf-8").read()
+        # hand-maintained 'Last Updated: <date>' stamps go stale silently: git history is the record
+        if re.search(r"Last Updated</strong>\s*:\s*\d{4}-\d{2}", t):
+            bad.append((p, "Last Updated stamp", "stale-date"))
         for u in re.findall(r'(?:href|src)="([^"]*)"', t):
             if re.match(r"^(?:[a-z][a-z0-9+.-]*:|#|//)", u, re.I):
                 continue
