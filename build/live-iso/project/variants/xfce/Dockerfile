@@ -36,12 +36,12 @@ RUN set -e; unset ARCH; export FEATURES="-ccache"; \
     install -D -m644 /var/db/repos/horcrux/sys-apps/horcrux-repo-config/files/horcrux.conf /etc/portage/repos.conf/horcrux.conf; \
     emerge --update --newuse --usepkg=n --getbinpkg=n --select app-misc/horcrux-xfce-defaults; \
     # GATE: the os-release names this edition (sys-apps/horcrux-release[xfce]; the core layer built the Server one)
-    grep -qx "VARIANT_ID=xfce" /usr/lib/os-release; if grep -iE "^PRETTY_NAME=.*(live|installer)" /usr/lib/os-release; then exit 1; fi; \
+    grep -qx "VARIANT_ID=xfce" /usr/lib/os-release || { echo "GATE: os-release is not the xfce edition:"; cat /usr/lib/os-release; qlist -Iv sys-apps/horcrux-release; exit 1; }; if grep -iE "^PRETTY_NAME=.*(live|installer)" /usr/lib/os-release; then exit 1; fi; \
     for f in /usr/sbin/lightdm /usr/bin/xfce4-session /usr/bin/lightdm-gtk-greeter /usr/bin/xfwm4 /usr/bin/xfce4-panel /usr/bin/NetworkManager /usr/bin/firefox-bin /usr/bin/firefox; do test -e "$f" || echo "(note: $f absent)"; done; \
-    test -x /usr/sbin/lightdm; test -x /usr/bin/xfce4-session; \
+    test -x /usr/sbin/lightdm || { echo "GATE: no /usr/sbin/lightdm"; exit 1; }; test -x /usr/bin/xfce4-session || { echo "GATE: no xfce4-session"; exit 1; }; \
     # GATE: no LightDM autologin ships, the greeter never runs as root
-    if grep -rsEq "^[[:space:]]*autologin-user[[:space:]]*=[[:space:]]*[^[:space:]]" /etc/lightdm; then echo "GATE: the image ships a LightDM autologin"; exit 1; fi; grep -rqs "^greeter-user=lightdm" /etc/lightdm; \
-    qfile -q /etc/lightdm/lightdm.conf.d/50-horcrux.conf /etc/portage/repos.conf/horcrux.conf; \
+    if grep -rsEq "^[[:space:]]*autologin-user[[:space:]]*=[[:space:]]*[^[:space:]]" /etc/lightdm; then echo "GATE: the image ships a LightDM autologin"; exit 1; fi; grep -rqs "^greeter-user=lightdm" /etc/lightdm || { echo "GATE: greeter-user not set"; exit 1; }; \
+    qfile -q /etc/lightdm/lightdm.conf.d/50-horcrux.conf /etc/portage/repos.conf/horcrux.conf || { echo "GATE: config files not package-owned"; exit 1; }; \
     # the shipped tree is a git checkout (snapshot of this build"s overlay) so `emaint sync -r horcrux` fast-forwards it to the published overlay
     cd /var/db/repos/horcrux; git init -q -b main; git add -A; { git diff --cached --quiet || git -c user.name=horcrux-image -c user.email=image@horcrux.invalid commit -q -m "image snapshot (xfce edition)"; }; \
     git remote get-url origin >/dev/null 2>&1 || git remote add origin "$(sed -n "s/^sync-uri *= *//p" /etc/portage/repos.conf/horcrux.conf)"; git rev-parse --short HEAD; \
