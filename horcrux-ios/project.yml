@@ -1,0 +1,106 @@
+# XcodeGen spec (https://github.com/yonaskolb/XcodeGen, MIT): `xcodegen generate` in horcrux-ios/ writes
+# HorcruxConsole.xcodeproj. The generated project is not committed (CI and docs generate it), so there is no
+# hand-edited pbxproj. Build guide: horcrux-ios/README.md.
+name: HorcruxConsole
+# The shared Rust client core (HorcruxClientCore target + link settings), written by ci/ios/build-core.sh: run it first.
+include:
+  - path: Generated/core.yml
+    relativePaths: false
+options:
+  bundleIdPrefix: solutions.errant.horcrux
+  deploymentTarget:
+    iOS: "17.0"
+  createIntermediateGroups: true
+  developmentLanguage: en
+configFiles:
+  Debug: Config/Version.xcconfig
+  Release: Config/Version.xcconfig
+packages:
+  HorcruxConsoleKit:
+    path: HorcruxConsoleKit
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    # signing: a free personal team works for your own device (7-day profile); CI sets DEVELOPMENT_TEAM from the
+    # APPLE_TEAM_ID secret once the Apple Developer Program account exists (docs/design/horcrux-console.md,
+    # "Apple enrollment checklist")
+    CODE_SIGN_STYLE: Automatic
+    DEVELOPMENT_TEAM: ""
+targets:
+  HorcruxConsole:
+    type: application
+    platform: iOS
+    sources:
+      - path: HorcruxConsole
+    dependencies:
+      - package: HorcruxConsoleKit
+    entitlements:
+      path: HorcruxConsole/HorcruxConsole.entitlements
+    info:
+      path: HorcruxConsole/Info.plist
+      properties:
+        CFBundleDisplayName: Horcrux
+        CFBundleName: Horcrux Console
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        LSApplicationCategoryType: public.app-category.utilities
+        UILaunchScreen: {}
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: true
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
+        UISupportedInterfaceOrientations~ipad: [UIInterfaceOrientationPortrait, UIInterfaceOrientationPortraitUpsideDown, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
+        # iPad mice and trackpads arrive as pointer events (hover, buttons, scroll), not as touches
+        UIApplicationSupportsIndirectInputEvents: true
+        # physical gamepads drive the guest, not the app's menus
+        GCSupportsControllerUserInteraction: true
+        GCSupportedGameControllers:
+          - ProfileName: ExtendedGamepad
+        # horcrux-console://HOST[:PORT]/VM links (the web UI's "Open in the app"; same scheme as the desktop app)
+        CFBundleURLTypes:
+          - CFBundleURLName: solutions.errant.horcrux.console.link
+            CFBundleURLSchemes: [horcrux-console]
+        # nodes are usually on the local network (an IP or a .local name)
+        NSLocalNetworkUsageDescription: "Connects to your Horcrux node on your network to show your virtual machines' screens."
+        # Nodes are the user's own servers, mostly with the node's self-signed certificate under an IP, a .local or a
+        # DNS name. ATS rejects such a certificate for a DNS name even when the app's delegate accepts it, so ATS is
+        # off; the app does its own checks instead: HTTPS only (plain http is refused when the address is typed), and a
+        # certificate is accepted only when the system trusts it or its SHA-256 is the one the user confirmed
+        # (NodeClient's PinningDelegate). NSAllowsLocalNetworking must NOT be set next to it: iOS then ignores
+        # NSAllowsArbitraryLoads (ci/ios/check-ios.py checks). App Review justification: Apple enrollment checklist.
+        NSAppTransportSecurity:
+          NSAllowsArbitraryLoads: true
+        CADisableMinimumFrameDurationOnPhone: true
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: solutions.errant.horcrux.console
+        PRODUCT_NAME: HorcruxConsole
+        TARGETED_DEVICE_FAMILY: "1,2"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        ENABLE_USER_SCRIPT_SANDBOXING: YES
+  HorcruxConsoleUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - path: HorcruxConsoleUITests
+    dependencies:
+      - target: HorcruxConsole
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: solutions.errant.horcrux.console.uitests
+        TEST_TARGET_NAME: HorcruxConsole
+        GENERATE_INFOPLIST_FILE: YES
+schemes:
+  HorcruxConsole:
+    build:
+      targets:
+        HorcruxConsole: all
+        HorcruxConsoleUITests: [test]
+    run:
+      config: Debug
+    test:
+      config: Debug
+      targets:
+        - HorcruxConsoleUITests
+    archive:
+      config: Release

@@ -1,0 +1,5 @@
+// App version. MARKETING_VERSION follows the Horcrux release (Cargo.toml workspace version); CURRENT_PROJECT_VERSION is
+// the build number App Store Connect needs to grow with every upload: CI passes the Forgejo run number
+// (CURRENT_PROJECT_VERSION=$GITHUB_RUN_NUMBER), local builds keep 1.
+MARKETING_VERSION = 0.1.5
+CURRENT_PROJECT_VERSION = 1

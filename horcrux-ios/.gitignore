@@ -1,0 +1,7 @@
+HorcruxConsole.xcodeproj/
+HorcruxConsoleKit/.build/
+HorcruxConsoleKit/.swiftpm/
+fastlane/report.xml
+fastlane/Preview.html
+build/
+Generated/

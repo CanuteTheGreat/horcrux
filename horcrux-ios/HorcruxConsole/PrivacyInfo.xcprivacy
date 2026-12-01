@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Privacy manifest of Horcrux Console for iOS/iPadOS (Apple requires one for App Store and TestFlight uploads).
+  The app collects nothing for its developer: it talks only to the Horcrux node the user types in (sign-in, VM list,
+  the console stream), has no analytics, no crash reporting, no advertising and no third-party SDK. What it keeps on the
+  device: the recent node addresses and user names (UserDefaults), the trusted node certificate fingerprints (the app's
+  own Keychain items) and the touch-mode / data-saver switches. Details: docs/PRIVACY.md, section "Horcrux Console for
+  iOS and iPadOS". App Store Connect "App Privacy" answers: horcrux-ios/fastlane/app-privacy.md.
+-->
+<plist version="1.0">
+<dict>
+  <key>NSPrivacyTracking</key>
+  <false/>
+  <key>NSPrivacyTrackingDomains</key>
+  <array/>
+  <key>NSPrivacyCollectedDataTypes</key>
+  <array/>
+  <key>NSPrivacyAccessedAPITypes</key>
+  <array>
+    <dict>
+      <!-- recent nodes and the user's switches, read and written only by this app -->
+      <key>NSPrivacyAccessedAPIType</key>
+      <string>NSPrivacyAccessedAPICategoryUserDefaults</string>
+      <key>NSPrivacyAccessedAPITypeReasons</key>
+      <array>
+        <string>CA92.1</string>
+      </array>
+    </dict>
+    <dict>
+      <!-- monotonic clock for touch gesture timing, pings and input-to-picture latency, never sent off the device
+           except as elapsed milliseconds to the user's own node -->
+      <key>NSPrivacyAccessedAPIType</key>
+      <string>NSPrivacyAccessedAPICategorySystemBootTime</string>
+      <key>NSPrivacyAccessedAPITypeReasons</key>
+      <array>
+        <string>35F9.1</string>
+      </array>
+    </dict>
+  </array>
+</dict>
+</plist>

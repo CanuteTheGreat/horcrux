@@ -1,0 +1,1 @@
+remote desktop,virtual machine,VM,console,KVM,QEMU,homelab,server,hypervisor,gamepad,Gentoo

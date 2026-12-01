@@ -1,0 +1,4 @@
+# App Store Connect identity of Horcrux Console for iOS/iPadOS. The team id comes from the CI secret APPLE_TEAM_ID once
+# the Apple Developer Program account exists (docs/design/horcrux-console.md, "Apple enrollment checklist").
+app_identifier("solutions.errant.horcrux.console")
+team_id(ENV["APPLE_TEAM_ID"]) if ENV["APPLE_TEAM_ID"].to_s != ""

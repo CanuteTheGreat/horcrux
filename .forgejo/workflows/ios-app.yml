@@ -1,0 +1,133 @@
+name: Horcrux Console iOS/iPadOS app
+
+# Phase C7 (docs/design/horcrux-console.md): the native iPhone/iPad client in horcrux-ios/.
+#   check:  static checks (key codes vs the node's keymap, version, privacy manifest, store metadata limits, the
+#           upload switch) on Linux.
+#   kit:    HorcruxConsoleKit's tests on Linux (swift container): wire format, touch model, keys, data saver, API.
+#   ios:    on the macOS lane (label macos-xcode-arm64: a throwaway Tart macOS VM with Xcode on a developer Mac,
+#           only open at times that Mac is free; a job may wait for that): the shared Rust client core for iOS
+#           (ci/ios/build-core.sh), Kit tests on the iPhone simulator (incl. the VideoToolbox decode round trip), the
+#           XCTest UI journey in the Release configuration on an iPhone and an iPad simulator against a REAL node with a
+#           running VM (secrets HXC_QA_NODE / HXC_QA_USER / HXC_QA_PASSWORD, ci/ios/qa-node.py: sign in with the trust
+#           prompt, VM list, console through the core with input the node counts, gestures, links), App Store
+#           screenshots from the real node (iPhone 6.9" and iPad 13", light + dark), an unsigned Release archive for
+#           devices, then the TestFlight/App Store lane, which skips until the switch is on (repo variable IOS_UPLOAD +
+#           the APPLE_TEAM_ID / ASC_KEY_ID / ASC_ISSUER_ID / ASC_KEY_P8 secrets; see "Apple enrollment checklist").
+# Branch pushes do not run it (light branch tier); dispatch it on a branch to prove a change before merging.
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'horcrux-ios/**'
+      - 'ci/ios/**'
+      - 'crates/horcrux-vm/src/console/hxc/keymap.rs'
+      - 'crates/horcrux-console-client/**'
+      - 'crates/horcrux-console-ffi/**'
+      - 'horcrux-common/src/console.rs'
+      - '.forgejo/workflows/ios-app.yml'
+  workflow_dispatch:
+    inputs:
+      upload:
+        description: "override IOS_UPLOAD for this run (off | testflight | testflight+metadata); empty = repo variable"
+        default: ""
+      no_core:
+        description: "smoke run of a branch without crates/horcrux-console-ffi: no core, no real-console test (true | false)"
+        default: "false"
+
+concurrency:
+  group: "latest:${{ github.workflow }}@${{ github.ref }}"
+  cancel-in-progress: false
+
+jobs:
+  check:
+    name: "Checks: key codes, version, privacy manifest, store metadata, upload switch"
+    runs-on: linux-cross-x86_64
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: iOS app static checks
+        run: python3 ci/ios/check-ios.py
+
+  kit:
+    name: "HorcruxConsoleKit tests (Linux)"
+    runs-on: linux-cross-x86_64
+    timeout-minutes: 30
+    container:
+      image: swift:6.2-noble
+    steps:
+      - name: Checkout
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          git -c "http.extraHeader=Authorization: token $TOKEN" clone -q "${{ github.server_url }}/${{ github.repository }}.git" src
+          git -C src checkout -q "${{ github.sha }}"
+      - name: swift test
+        working-directory: src/horcrux-ios/HorcruxConsoleKit
+        run: swift test 2>&1 | tee kit.log; grep -q "with 0 failures" kit.log
+
+  ios:
+    name: "iOS: simulator tests + UI journey, screenshots, Release archive, upload lane"
+    # no `needs`: the macOS lane is only open while the Mac is locked, at home and on AC, so it starts as soon as it
+    # can instead of waiting behind the Linux queue
+    runs-on: macos-xcode-arm64
+    timeout-minutes: 150
+    steps:
+      - name: Checkout (host-mode runner inside the macOS VM)
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          git -c "http.extraHeader=Authorization: token $TOKEN" clone -q "${{ github.server_url }}/${{ github.repository }}.git" src
+          git -C src checkout -q "${{ github.sha }}"
+      - name: Toolchain (xcodegen, rustup; node for the artifact upload)
+        run: |
+          sw_vers; xcodebuild -version; xcrun simctl list runtimes | grep -i ios || true
+          brew install xcodegen node rustup >/dev/null
+          echo "/opt/homebrew/bin" >> "$GITHUB_PATH"
+          echo "/opt/homebrew/opt/rustup/bin" >> "$GITHUB_PATH"
+      - name: Shared Rust client core for iOS (device + simulator, Swift bindings)
+        working-directory: src
+        env:
+          HXC_IOS_ALLOW_NO_CORE: ${{ github.event.inputs.no_core == 'true' && '1' || '' }}
+        run: ci/ios/build-core.sh release > ../core.log 2>&1 || { tail -80 ../core.log; exit 1; }; tail -12 ../core.log; mkdir -p out/ios; cp ../core.log out/ios/core.log
+      - name: Generate the Xcode project
+        working-directory: src/horcrux-ios
+        run: /opt/homebrew/bin/xcodegen generate
+      - name: Simulator proofs (Kit tests, UI journey on a real node, App Store screenshots)
+        working-directory: src
+        env:
+          HXC_QA_NODE: ${{ secrets.HXC_QA_NODE }}
+          HXC_QA_USER: ${{ secrets.HXC_QA_USER }}
+          HXC_QA_PASSWORD: ${{ secrets.HXC_QA_PASSWORD }}
+        run: ci/ios/run-ui-tests.sh "$RUNNER_TEMP/dd" out/ios
+      - name: Release archive for devices (unsigned; proves the App Store build compiles)
+        working-directory: src/horcrux-ios
+        run: |
+          xcodebuild archive -project HorcruxConsole.xcodeproj -scheme HorcruxConsole -configuration Release \
+            -destination 'generic/platform=iOS' -archivePath "$RUNNER_TEMP/unsigned.xcarchive" \
+            -derivedDataPath "$RUNNER_TEMP/dd-release" CODE_SIGNING_ALLOWED=NO > ../out/ios/archive.log 2>&1 \
+            || { tail -60 ../out/ios/archive.log; exit 1; }
+          tail -3 ../out/ios/archive.log
+          APP="$RUNNER_TEMP/unsigned.xcarchive/Products/Applications/HorcruxConsole.app"
+          plutil -p "$APP/Info.plist" | grep -E "CFBundleIdentifier|CFBundleShortVersionString|CFBundleURLSchemes" -A1
+          test -f "$APP/PrivacyInfo.xcprivacy" && plutil -lint "$APP/PrivacyInfo.xcprivacy"
+          lipo -info "$APP/HorcruxConsole"
+      - name: TestFlight / App Store lane (skips until the switch is on)
+        working-directory: src
+        env:
+          IOS_UPLOAD: ${{ github.event.inputs.upload || vars.IOS_UPLOAD || 'off' }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+        run: ci/ios/appstore-upload.sh "$RUNNER_TEMP/dd" out/ios/upload out/ios/screenshots
+      - name: Upload results and screenshots
+        if: always()
+        uses: actions/upload-artifact@v3
+        with:
+          name: ios-app
+          path: |
+            src/out/ios/*.log
+            src/out/ios/*.txt
+            src/out/ios/screenshots
+            src/out/ios/ui-attachments
+            src/out/ios/node-sessions.json

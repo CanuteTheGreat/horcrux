@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- No special capabilities: no push, no iCloud, no app groups, no associated domains. Keychain items use the app's
+     default access group. Works with a free (personal team) provisioning profile and with an App Store profile. -->
+<plist version="1.0">
+<dict/>
+</plist>

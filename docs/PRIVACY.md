@@ -74,6 +74,19 @@ These happen only after an administrator sets them up, and go only to the addres
   and sees your IP address.
 - Linked source and documentation pages are on GitHub and follow GitHub's privacy policy.
 
+## Horcrux Console for iOS and iPadOS
+
+The iPhone/iPad app (horcrux-ios/) is a client of your own node and collects nothing for the project:
+
+- It connects only to the node address you type in (or a `horcrux-console://` link you open). Your user name,
+  password, second-factor code and everything you type, tap or press on a gamepad go to that node and nowhere else.
+- No analytics, crash reporting, advertising, account or third-party SDK. On the App Store page this is "Data Not
+  Collected"; the app's privacy manifest (`PrivacyInfo.xcprivacy`) says the same.
+- Kept on the device only: the last few node addresses and user names, the fingerprints of node certificates you chose
+  to trust (in the app's own Keychain items, not synced), and your touch-mode and data-saver choices. The password is
+  not stored by the app (iOS Passwords can offer to keep it, under your control).
+- iOS asks once for local network access, because nodes are usually on your own network.
+
 ## Changes
 
 A change to what Horcrux sends off the machine is a change to this page in the same commit; the

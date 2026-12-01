@@ -1,0 +1,16 @@
+Horcrux Console shows the screens of the virtual machines on your own Horcrux node and lets you work in them from an iPhone or iPad.
+
+Made for touch:
+- Tap to click, touch and hold to drag, two-finger tap for a right click, two fingers to scroll.
+- Trackpad mode for precise work on a small screen: move a pointer, tap to click where it is.
+- Pinch to zoom into any part of the remote screen.
+- A key bar with Esc, Tab, Ctrl, Alt, Shift, Win, arrows, function keys and Ctrl+Alt+Del above the keyboard.
+- An on-screen gamepad, and real controllers (Xbox, PlayStation, MFi) for games in the VM.
+- Hardware keyboards, mice and trackpads on iPad.
+
+Fast and private:
+- Hardware video decoding with a low-latency picture.
+- Data saver on mobile data and in Low Data Mode: lower bitrate and frame rate, set by your node.
+- The app talks only to the node you enter, over an encrypted connection. A node with its own certificate is trusted once you confirm its fingerprint. No account, no analytics, no tracking.
+
+Horcrux Console needs a Horcrux node (the free, open-source virtualization platform from horcrux.errant.solutions). It opens horcrux-console:// links from the Horcrux web interface.

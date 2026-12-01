@@ -1478,3 +1478,143 @@ Not proven yet:
   profile do; the test set the lane's USE for qemu on the laptop.
 - Needs real GPU hardware: 240 Hz capture of a GPU-rendered desktop into the
   ring, hardware encode in the guest and on the host.
+
+### C7 step 3: iOS/iPadOS app (2026-11-30)
+
+`horcrux-ios/` (build guide in its README): a SwiftUI app for iPhone and
+iPad, iOS 17 or newer, bundle id `solutions.errant.horcrux.console`.
+- **Session:** the shared Rust client core (`crates/horcrux-console-ffi`,
+  the desktop app's login, ticket, signalling and WebRTC session as a
+  library) as the app's `HorcruxClientCore` module: `ci/ios/build-core.sh`
+  builds it for devices (aarch64-apple-ios) and the Apple-silicon simulator
+  (aarch64-apple-ios-sim) and generates the uniffi Swift bindings;
+  `CoreTransport` hands the app's channel payloads (the web client's wire
+  format) to the core and gets H.264 access units, Opus packets and channel
+  messages back. Sign-in, second factor, VM list and console status use the
+  node API over HTTPS from Swift (`NodeClient`).
+- **Trust:** a node certificate the system does not trust is shown by its
+  SHA-256 fingerprint and trusted once the user confirms it; the decision is
+  kept in the app's own Keychain item (this device only, not synced) and the
+  core pins the same fingerprint. A changed certificate is refused.
+- **Picture and sound:** VideoToolbox (`VTDecompressionSession`) into an
+  `AVSampleBufferDisplayLayer`; Opus decoded by AudioToolbox (no codec
+  library in the app) into `AVAudioEngine`.
+- **Input:** the web client's touch model (touch and trackpad modes, tap,
+  two- and three-finger taps, two-finger scroll, pinch zoom and pan, the
+  node's `hello.mobile` thresholds), soft keyboard through `UIKeyInput` with
+  the key bar, hardware keyboards and iPad pointers/trackpads, on-screen
+  gamepad, physical gamepads through GameController.framework (W3C standard
+  mapping on the `pad` channel).
+- **Data saver:** `NWPathMonitor` (cellular or Low Data Mode) with the
+  node's `mobile.data_saver*` settings, sent as ctl `limits`.
+- Light/dark follows the system; `horcrux-console://HOST[:PORT]/VM` links
+  open the app with the node and user filled in (the password is always
+  asked). No analytics, no third-party SDK; privacy manifest
+  `PrivacyInfo.xcprivacy` and docs/PRIVACY.md say "Data Not Collected".
+- **Store material:** `horcrux-ios/fastlane/` (fastlane deliver layout:
+  name, subtitle, description, keywords, URLs, age rating, review notes,
+  App Privacy answers, export options); the App Store screenshots come from
+  CI (iPhone 6.9" and iPad 13", light and dark).
+- Web UI: on iPhone/iPad the console page keeps "Full page" and shows no
+  "Open in the iOS app" link while the app cannot be installed from the
+  App Store (a link to an app nobody can install would only fail).
+
+**CI** (`.forgejo/workflows/ios-app.yml`; `main` pushes touching the app,
+the core or the node's keymap, or dispatch on a branch): static checks
+(`ci/ios/check-ios.py`: key codes the node maps, version, privacy manifest,
+store metadata limits, the upload switch, the core wiring) and the Kit's
+tests on Linux; on the macOS lane (`macos-xcode-arm64`, a throwaway macOS VM
+with Xcode; the lane opens only when its host Mac is free, so a run may wait
+for it): the core for iOS, the Kit's tests on the iPhone simulator (incl. a
+VideoToolbox decode round trip), then the UI journeys in the **Release**
+configuration on an iPhone and an iPad simulator against a **real node**
+with a running VM (`ci/ios/qa-node.py` creates and starts the VM, a Tiny
+Core Linux desktop, when missing): sign in, the trust prompt with the
+node's real fingerprint, the VM list, the console through the core with
+frames decoded and the node's own session stats counting the input (tap,
+two-finger tap, typed keys, data saver cap and lift, on-screen gamepad),
+the trust kept across a restart; the gesture model against the synthetic
+node (where a tap lands, pinch is not a click, trackpad moves without
+clicking, typed text, key bar); console links. Then the App Store
+screenshots from the Release app against the node, an unsigned Release
+archive for devices, and the upload lane (skips while the switch is off).
+The test node is any Horcrux node the lane can reach: prepared with
+`ci/ios/qa-node-provision.sh` (a PAM user and the guest ISO), named by the
+repository secrets HXC_QA_NODE, HXC_QA_USER, HXC_QA_PASSWORD; the job maps
+it to a neutral name so logs and screenshots of this public repository do
+not show its address.
+
+First green macOS run (ios-app.yml run 8937, 2026-11-30; Xcode 27.2, iOS
+27.2 simulators iPhone 18 Pro Max and iPad Pro 13-inch (M5); Release build;
+the shared core from the Android step's branch, as it was not on main yet):
+3 of 3 UI tests passed on each device. Against the real node (a daily build
+from before the phones-and-tablets settings, so no `hello.mobile`) with a
+Tiny Core Linux VM: sign-in, the trust prompt with the node's real
+fingerprint, the VM list, the console through the core on the direct path
+(H.264 from the node's libx264 at 1024x768, VideoToolbox decode 1.3-1.5 ms
+per frame, 0 decode errors, data-channel round trip about 1 ms), typed keys
+counted by the node (`keys_in` 4), the older node named in the status line
+and no touch input sent to it, the trust kept across a restart. Against the
+synthetic node: a tap lands on the touched guest pixel, two-finger tap =
+right click, pinch zooms without a click, Fit, a trackpad drag moves the
+pointer without a click, typed text, the data saver sends `limits` 2500
+kbit/s / 30 fps, the on-screen gamepad's A reaches the pad channel; input to
+picture 8-18 ms (one sample of 400-460 ms right after the pinch). App Store
+screenshots: 12 from the real node (iPhone 1320x2868, iPad 2064x2752, light
+and dark). Unsigned device archive: arm64, privacy manifest valid; the
+upload lane skipped (switch off). The touch journey against a real node that
+sends `hello.mobile` runs when the core is on main (the QA node then gets a
+build with those settings).
+
+What can be distributed today, without the paid program: nothing through
+the App Store or TestFlight. A developer can build it with a free Apple ID
+("Personal Team", own bundle id) onto their own device, where it runs for
+7 days per install. Everyone else uses the mobile web client.
+
+### Apple enrollment checklist
+
+The day the Apple Developer Program account is wanted (planned at the first
+customer payment). Owner-only steps (an Apple ID, payment, legal
+agreements):
+1. Enroll at developer.apple.com/programs/enroll with the owner's Apple ID
+   (two-factor on). Individual enrollment needs no D-U-N-S number; an
+   organization enrollment (Errant Solutions as a legal entity) does. The
+   seller name on the store is the enrolled name.
+2. App Store Connect > Business (Agreements, Tax, and Banking): accept the
+   Free Apps agreement (the app is free; the Paid Apps agreement, tax and
+   bank forms only if it is ever sold).
+3. App Store Connect > Apps > New App: platform iOS, name "Horcrux Console"
+   (`fastlane/metadata/en-US/name.txt`), primary language English (U.S.),
+   bundle id `solutions.errant.horcrux.console` (register it first under
+   Certificates, Identifiers & Profiles > Identifiers > App IDs, explicit,
+   no extra capabilities, if the form does not offer it), SKU
+   `horcrux-console-ios`, full access.
+4. App Store Connect > Users and Access > Integrations > App Store Connect
+   API > Team Keys: generate a key with the Admin role (automatic signing
+   in CI creates the distribution certificate and profile with it), download
+   the .p8 once. Put the team id (Membership details), the key id, the issuer
+   id and the .p8 contents into the drop folder for the agents.
+
+Then (agents): store them as the repository secrets APPLE_TEAM_ID,
+ASC_KEY_ID, ASC_ISSUER_ID, ASC_KEY_P8; set the repository variable
+IOS_UPLOAD=testflight (or testflight+metadata to also send the listing and
+screenshots; the lane never submits for review); dispatch ios-app.yml and
+check the build in TestFlight (internal testers need no review). Before
+the first App Store submission: answer App Privacy per
+`fastlane/app-privacy.md` ("Data Not Collected"), the export compliance
+question for the first build (the app's only encryption is TLS/DTLS to the
+user's own node; record the answer as `ITSAppUsesNonExemptEncryption` in
+project.yml so later uploads do not ask), and give App Review a demo node:
+a Horcrux node reachable from the internet with a VM and a review account,
+entered in the review information fields (the review notes in
+`fastlane/metadata/review_information/notes.txt` refer to them), and the
+App Transport Security answer if asked: ATS is off
+(`NSAllowsArbitraryLoads`) because the app connects only to the user's own
+nodes, which mostly use their self-signed certificate under a DNS name; the
+app refuses plain HTTP and accepts a certificate only when iOS trusts it or
+its SHA-256 is the one the user confirmed. Submitting for review is the
+owner's call.
+
+Without the program none of this can happen: no App Store, no TestFlight,
+no provisioning profile longer than 7 days, no distribution to other
+people's devices.
