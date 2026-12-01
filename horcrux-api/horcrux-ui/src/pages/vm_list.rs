@@ -28,7 +28,7 @@ pub fn VmList() -> impl IntoView {
     let (saved, set_saved) =
         create_signal(std::collections::HashMap::<String, api::SavedState>::new());
     let (blockers, set_blockers) =
-        create_signal(std::collections::HashMap::<String, String>::new());
+        create_signal(std::collections::HashMap::<String, (String, String)>::new());
 
     // Every action used to only log to the browser console and never
     // refreshed the list, so Start/Stop/Delete looked like they did nothing.
@@ -45,8 +45,12 @@ pub fn VmList() -> impl IntoView {
                 set_blockers.set(
                     o.guests
                         .iter()
-                        .filter(|g| g.kind == "vm" && !g.can_save)
-                        .filter_map(|g| g.save_blocker.clone().map(|b| (g.id.clone(), b)))
+                        .filter(|g| g.kind == "vm" && !g.can_save && g.policy.stop_action == "save")
+                        .filter_map(|g| {
+                            g.save_blocker
+                                .clone()
+                                .map(|b| (g.id.clone(), (b, crate::pages::blocker_summary_of(g))))
+                        })
                         .collect(),
                 );
             }
@@ -317,7 +321,7 @@ pub fn VmList() -> impl IntoView {
                                                     {saved_state.clone().map(|s| view! {
                                                         <span class="badge badge-info saved-badge" title=s.mechanism.clone()>{crate::pages::saved_label(&s)}</span>
                                                     })}
-                                                    {blocker.map(|b| view! { <small class="save-blocker" title=b.clone()>" ⚠ state can't be saved"</small> })}
+                                                    {blocker.map(|(full, short)| view! { <small class="save-blocker" title=full>" ⚠ "{short}" "<a href="/system/power">"Details"</a></small> })}
                                                 </td>
                                                 <td>{format!("{:?}", vm.hypervisor)}</td>
                                                 <td>{vm.cpus}</td>

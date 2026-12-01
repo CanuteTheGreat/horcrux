@@ -13,7 +13,7 @@ pub fn ContainerList() -> impl IntoView {
     let (saved, set_saved) =
         create_signal(std::collections::HashMap::<String, api::SavedState>::new());
     let (blockers, set_blockers) =
-        create_signal(std::collections::HashMap::<String, String>::new());
+        create_signal(std::collections::HashMap::<String, (String, String)>::new());
 
     // Load (and, after every action, re-load) the container list so the
     // table always shows the real post-action state.
@@ -61,7 +61,11 @@ pub fn ContainerList() -> impl IntoView {
                     o.guests
                         .iter()
                         .filter(|g| g.kind == "container" && !g.can_save)
-                        .filter_map(|g| g.save_blocker.clone().map(|b| (g.id.clone(), b)))
+                        .filter_map(|g| {
+                            g.save_blocker
+                                .clone()
+                                .map(|b| (g.id.clone(), (b, crate::pages::blocker_summary_of(g))))
+                        })
                         .collect(),
                 );
             }
@@ -285,7 +289,7 @@ pub fn ContainerList() -> impl IntoView {
                                                     {saved_state.clone().map(|s| view! {
                                                         <span class="badge badge-info saved-badge" title=s.mechanism.clone()>{crate::pages::saved_label(&s)}</span>
                                                     })}
-                                                    {blocker.map(|b| view! { <small class="save-blocker" title=b.clone()>" ⚠ Save state unavailable"</small> })}
+                                                    {blocker.map(|(full, short)| view! { <small class="save-blocker" title=full>" ⚠ "{short}" "<a href="/system/power">"Details"</a></small> })}
                                                 </td>
                                                 <td>
                                                     {container.created_at.as_deref().map(crate::utils::format_rfc3339).unwrap_or_else(|| "N/A".to_string())}

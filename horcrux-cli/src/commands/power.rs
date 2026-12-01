@@ -31,6 +31,28 @@ fn enc(s: &str) -> String {
     urlencoding::encode(s).into_owned()
 }
 
+fn print_location(s: &Value) {
+    let ready = s["ready"].as_bool().unwrap_or(false);
+    output::print_info(&format!(
+        "Save location {}: {} ({})",
+        s["target"].as_str().unwrap_or("?"),
+        if ready {
+            "encrypted, ready"
+        } else {
+            "NOT encrypted/ready"
+        },
+        s["probe"]["detail"].as_str().unwrap_or("")
+    ));
+    if !ready {
+        if let Some(p) = s["plan"].as_str() {
+            output::print_info(&format!("`create` will: {p}"));
+        }
+        if let Some(f) = s["fix"].as_str() {
+            output::print_info(&format!("Fix: {f}"));
+        }
+    }
+}
+
 pub async fn handle_power_command(
     command: PowerCommands,
     api: &ApiClient,
@@ -61,6 +83,7 @@ pub async fn handle_power_command(
                 o["node"]["start_delay_secs"],
                 o["node"]["save_dir"].as_str().unwrap_or("(default)")
             ));
+            print_location(&o["save_location"]);
             let rows: Vec<GuestRow> = o["guests"]
                 .as_array()
                 .cloned()
@@ -89,6 +112,38 @@ pub async fn handle_power_command(
                 .collect();
             output::print_output(rows, OutputFormat::from_str(output_format))?;
         }
+        PowerCommands::SaveLocation { action } => match action.as_str() {
+            "status" => {
+                let s: Value = api.get("/api/nodes/guest-power/save-location").await?;
+                print_location(&s);
+            }
+            "create" => {
+                let r: Value = api
+                    .post("/api/nodes/guest-power/save-location", &json!({}))
+                    .await?;
+                print_location(&r["location"]);
+                for g in r["guests"].as_array().cloned().unwrap_or_default() {
+                    if g["kind"] == "vm" || g["kind"] == "container" {
+                        output::print_info(&format!(
+                            "{} {}: {} -> {}{}",
+                            g["kind"].as_str().unwrap_or(""),
+                            g["name"].as_str().unwrap_or(""),
+                            if g["can_save"].as_bool().unwrap_or(false) {
+                                "can be saved"
+                            } else {
+                                "cannot be saved"
+                            },
+                            g["host_stop_action"].as_str().unwrap_or("?"),
+                            g["save_blocker"]
+                                .as_str()
+                                .map(|b| format!(" ({b})"))
+                                .unwrap_or_default()
+                        ));
+                    }
+                }
+            }
+            _ => bail!("action must be `status` or `create`"),
+        },
         PowerCommands::Save { kind, id } => {
             let s: Value = api
                 .post(

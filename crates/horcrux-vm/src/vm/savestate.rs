@@ -73,6 +73,27 @@ pub struct VmSaveOutcome {
 /// Free space needed to save a guest with `memory_mb` of RAM: all of it
 /// (zero pages are skipped by QEMU, but a busy guest has none) plus device
 /// state.
+/// Nanoseconds since the Unix epoch for `guest-set-time`.
+pub fn clock_ns(now: std::time::SystemTime) -> i64 {
+    now.duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos() as i64)
+        .unwrap_or(0)
+}
+
+/// Set a just-resumed guest's clock from the host (QEMU guest agent
+/// `guest-set-time`). A guest without the agent keeps the old time until its
+/// own time sync (NTP, chrony) catches up; never fails the resume.
+async fn sync_guest_clock(id: &str, qga: &Path) {
+    if !qga.exists() {
+        return;
+    }
+    let ns = clock_ns(std::time::SystemTime::now());
+    match super::devices::qga_exec(qga, "guest-set-time", json!({ "time": ns }), 5).await {
+        Ok(_) => tracing::info!("VM {id}: guest clock set from the host after the resume"),
+        Err(e) => tracing::info!("VM {id}: guest clock not set after the resume: {e}"),
+    }
+}
+
 pub fn space_needed(memory_mb: u64) -> u64 {
     memory_mb * 1024 * 1024 + 64 * 1024 * 1024
 }
@@ -541,6 +562,10 @@ impl VmManager {
             }
             tokio::time::sleep(Duration::from_millis(200)).await;
         }
+        // The guest's clock stood still while the state sat on disk (Hyper-V
+        // syncs it after a resume too): set it from the host's. Best effort,
+        // only where a guest agent answers.
+        sync_guest_clock(id, &DisplayRuntime::qga_socket(&vm.disk_path)).await;
         self.record_status(id, VmStatus::Running).await
     }
 }
@@ -548,6 +573,12 @@ impl VmManager {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn guest_clock_is_in_nanoseconds_since_the_epoch() {
+        let t = std::time::UNIX_EPOCH + Duration::from_secs(1_796_082_536);
+        assert_eq!(clock_ns(t), 1_796_082_536_000_000_000);
+    }
 
     #[test]
     fn space_needed_is_ram_plus_device_state() {

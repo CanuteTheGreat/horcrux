@@ -32,6 +32,9 @@ app-emulation/spice-gtk
 
 # Podman (preferred OCI runtime: rootful or rootless, docker-compatible API socket)
 app-containers/podman
+
+# CRIU: Guest Power saves the state of running containers at host shutdown
+sys-process/criu
 app-containers/buildah
 app-containers/skopeo
 

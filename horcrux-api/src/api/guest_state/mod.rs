@@ -20,6 +20,7 @@ pub mod agent;
 pub mod crypt;
 pub mod engine;
 pub mod hibernate;
+pub mod location;
 pub mod policy;
 
 use crate::error::ApiError;
@@ -40,6 +41,10 @@ use std::sync::Arc;
 pub fn routes() -> Router<Arc<AppState>> {
     Router::new()
         .route("/api/nodes/guest-power", get(overview).put(put_node_policy))
+        .route(
+            "/api/nodes/guest-power/save-location",
+            get(save_location).post(create_save_location),
+        )
         .route(
             "/api/nodes/guest-power/boot-guests",
             post(admin_boot_guests),
@@ -76,6 +81,9 @@ pub struct Overview {
     /// What the node's default save directory is stored on (saved memory
     /// may only go to encrypted storage unless the node allows otherwise).
     pub save_target: crypt::Probe,
+    /// The encrypted save location: whether it is ready, and the one-click
+    /// fix (create / unlock) when it is not.
+    pub save_location: location::LocationStatus,
     /// Worst-case seconds the host stop pass takes with the guests running
     /// now, from the configured timeouts.
     pub stop_budget_secs: u64,
@@ -110,6 +118,7 @@ async fn overview(State(state): State<Arc<AppState>>) -> Result<Json<Overview>, 
     let budget = engine::stop_budget(&state).await;
     Ok(Json(Overview {
         save_target: crypt::probe(&dir).await,
+        save_location: location::status(&state).await,
         stop_budget_secs: budget,
         stop_budget_warning: budget_warning(
             budget,
@@ -119,6 +128,30 @@ async fn overview(State(state): State<Arc<AppState>>) -> Result<Json<Overview>, 
         capabilities: engine::capabilities().await,
         guests: engine::guest_views(&state).await,
         last_stop: engine::read_last_stop(&state).or_else(|| engine::read_manifest(&state)),
+    }))
+}
+
+async fn save_location(
+    State(state): State<Arc<AppState>>,
+) -> Result<Json<location::LocationStatus>, ApiError> {
+    Ok(Json(location::status(&state).await))
+}
+
+/// "Create encrypted save location": creates it (or unlocks it), points the
+/// node at it and re-checks every guest.
+#[derive(Serialize)]
+pub struct CreateLocationResult {
+    pub location: location::LocationStatus,
+    pub guests: Vec<engine::GuestView>,
+}
+
+async fn create_save_location(
+    State(state): State<Arc<AppState>>,
+) -> Result<Json<CreateLocationResult>, ApiError> {
+    let location = location::create(&state).await?;
+    Ok(Json(CreateLocationResult {
+        location,
+        guests: engine::guest_views(&state).await,
     }))
 }
 

@@ -89,6 +89,7 @@ RDEPEND="
 	)
 	lxc? (
 		app-containers/lxc
+		sys-process/criu
 		sys-apps/shadow
 		sys-fs/e2fsprogs
 	)
@@ -423,7 +424,6 @@ pkg_postinst() {
 		optfeature "emulated TPM 2.0 for QEMU VMs" app-crypt/swtpm
 		optfeature "the Gaming VM wizard's Windows answer-file disc" dev-libs/libisoburn
 		optfeature "Corosync quorum checks for clusters (USE=cluster works without it)" sys-cluster/corosync
-		optfeature "saving the state of running containers (Guest Power: CRIU stateful stop)" sys-process/criu
 	fi
 	if use podman; then
 		elog "Podman is the preferred OCI runtime (Docker is secondary). OpenRC: rc-update add podman default; rc-update add podman-restart default. systemd: systemctl enable --now podman.socket podman-restart.service."

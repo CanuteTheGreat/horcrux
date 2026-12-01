@@ -8018,10 +8018,42 @@ pub struct PowerOverview {
     pub last_stop: Option<serde_json::Value>,
     #[serde(default)]
     pub save_target: Option<SaveTarget>,
+    /// The encrypted save location and its one-click fix.
+    #[serde(default)]
+    pub save_location: Option<SaveLocation>,
     #[serde(default)]
     pub stop_budget_secs: u64,
     #[serde(default)]
     pub stop_budget_warning: Option<String>,
+}
+
+/// The encrypted place saved memory goes to (`GET /nodes/guest-power/save-location`).
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Default)]
+pub struct SaveLocation {
+    pub ready: bool,
+    pub target: String,
+    #[serde(default)]
+    pub can_create: bool,
+    #[serde(default)]
+    pub method: Option<String>,
+    #[serde(default)]
+    pub plan: Option<String>,
+    #[serde(default)]
+    pub blocker: Option<String>,
+    #[serde(default)]
+    pub fix: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct CreateSaveLocationResult {
+    pub location: SaveLocation,
+    #[serde(default)]
+    pub guests: Vec<PowerGuest>,
+}
+
+/// "Create encrypted save location" (or unlock the one that exists).
+pub async fn create_save_location() -> Result<CreateSaveLocationResult, ApiError> {
+    post_json("/nodes/guest-power/save-location", &serde_json::json!({})).await
 }
 
 fn guest_base(kind: &str) -> &'static str {

@@ -202,6 +202,13 @@ enum Commands {
 pub enum PowerCommands {
     /// Node defaults, CRIU availability and every guest's saved state
     Status,
+    /// The encrypted place saved memory goes to: `status` shows it and what is
+    /// wrong, `create` makes it (or unlocks it) and re-checks every guest
+    SaveLocation {
+        /// status | create
+        #[arg(default_value = "status")]
+        action: String,
+    },
     /// Save a running guest's state to disk and stop it
     Save {
         /// vm or container

@@ -58,6 +58,7 @@ RDEPEND="
 	sys-apps/iproute2
 	sys-auth/pambase
 	sys-libs/pam
+	sys-process/criu
 	virtual/libudev
 	security? ( app-containers/grype-bin )
 !app-emulation/horcrux

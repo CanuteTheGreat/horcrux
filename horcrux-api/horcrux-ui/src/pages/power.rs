@@ -20,6 +20,34 @@ pub fn human_size(b: u64) -> String {
 }
 
 /// "Saved 12.3 MB, 2026-10-22 16:03" for the guest lists.
+/// One line naming why a guest's state cannot be saved and what happens to it
+/// instead (the VM list badge; the full reason is in the tooltip and on the
+/// Guest Power page). `fallback` is the guest's `host_stop_action`.
+pub fn blocker_summary(blocker: &str, fallback: &str) -> String {
+    let then = match fallback {
+        "poweroff" => "powered off",
+        "none" => "left to end with the host",
+        _ => "shut down cleanly",
+    };
+    let why = if blocker.contains("encrypted storage") {
+        "no encrypted save location (Guest Power > Create encrypted save location)".to_string()
+    } else if blocker.contains("passthrough") {
+        "it owns a passthrough device whose state cannot be saved".to_string()
+    } else if blocker.contains("CRIU") {
+        "CRIU is not installed".to_string()
+    } else if blocker.contains("free space") || blocker.contains("no room") {
+        "not enough free space for its memory".to_string()
+    } else {
+        blocker.chars().take(90).collect::<String>()
+    };
+    format!("state can't be saved: {why}; it will be {then} at host shutdown")
+}
+
+/// The badge text for one guest.
+pub fn blocker_summary_of(g: &api::PowerGuest) -> String {
+    blocker_summary(g.save_blocker.as_deref().unwrap_or(""), &g.host_stop_action)
+}
+
 pub fn saved_label(s: &api::SavedState) -> String {
     let when = s
         .saved_at
@@ -97,6 +125,43 @@ pub fn GuestPowerPage() -> impl IntoView {
         });
     };
 
+    let create_location = move |_| {
+        set_notice.set(Some("Creating the encrypted save location...".into()));
+        spawn_local(async move {
+            match api::create_save_location().await {
+                Ok(r) => {
+                    set_error.set(None);
+                    let ok = r
+                        .guests
+                        .iter()
+                        .filter(|g| g.host_stop_action == "save")
+                        .count();
+                    let other = r
+                        .guests
+                        .iter()
+                        .filter(|g| {
+                            g.status == "running"
+                                && g.policy.stop_action == "save"
+                                && g.host_stop_action != "save"
+                        })
+                        .count();
+                    set_notice.set(Some(format!(
+                        "Encrypted save location ready ({}). {ok} guest(s) will be saved at host shutdown; {other} running guest(s) will not (see their notes).",
+                        r.location.target
+                    )));
+                }
+                Err(e) => {
+                    set_notice.set(None);
+                    set_error.set(Some(format!(
+                        "Creating the encrypted save location failed: {}",
+                        e.message
+                    )))
+                }
+            }
+            reload();
+        });
+    };
+
     let upd = move |f: Box<dyn Fn(&mut NodePower)>| {
         node.update(|n| {
             if let Some(n) = n.as_mut() {
@@ -122,13 +187,26 @@ pub fn GuestPowerPage() -> impl IntoView {
                     format!("Containers cannot save state on this node: {}", c.criu.error.clone().unwrap_or_default())
                 };
                 let target = o.save_target.clone();
+                let location = o.save_location.clone();
                 let budget = o.stop_budget_secs;
                 let budget_warning = o.stop_budget_warning.clone();
                 view! {
                     {target.map(|t| if t.encrypted {
                         view! { <div class="alert alert-info" id="power-encryption-status">{format!("Saved memory goes to encrypted storage: {}.", t.detail)}</div> }.into_view()
                     } else {
-                        view! { <div class="alert alert-warning" id="power-encryption-status">{format!("Saved memory cannot be written here: {}. Guests are shut down instead of saved until \"Save states to\" points at an encrypted ZFS dataset or LUKS volume.", t.detail)}</div> }.into_view()
+                        let loc = location.clone().unwrap_or_default();
+                        let plan = loc.plan.clone();
+                        let why = loc.blocker.clone().or(loc.fix.clone().filter(|_| !loc.can_create));
+                        view! {
+                            <div class="alert alert-warning" id="power-encryption-status">
+                                {format!("Saved memory cannot be written here: {}. Until it can, guests are shut down at host shutdown instead of saved.", t.detail)}
+                                {plan.map(|p| view! { <p id="power-location-plan">{format!("One click fixes it: {p}.")}</p> })}
+                                {why.map(|w| view! { <p id="power-location-blocker">{w}</p> })}
+                                {loc.can_create.then(|| view! {
+                                    <button id="power-create-location" class="btn btn-primary" on:click=create_location>"Create encrypted save location"</button>
+                                })}
+                            </div>
+                        }.into_view()
                     })}
                     <p class="form-help" id="power-budget">{format!("Worst-case time to save or stop all running guests at host shutdown: {budget} s (from the timeouts below; the host waits that long).")}</p>
                     {budget_warning.map(|w| view! { <div class="alert alert-warning" id="power-budget-warning">{w}</div> })}
@@ -424,6 +502,20 @@ mod tests {
         assert_eq!(human_size(512), "512 B");
         assert_eq!(human_size(1536), "1.5 KB");
         assert_eq!(human_size(3 * 1024 * 1024 * 1024), "3.0 GB");
+    }
+
+    #[test]
+    fn badge_names_the_real_reason_and_the_fallback() {
+        let enc = "saved memory can contain secrets and must only be written to encrypted storage, but ZFS dataset rpool/ROOT/x is not encrypted. Fix: ...";
+        let s = blocker_summary(enc, "shutdown");
+        assert!(s.contains("no encrypted save location") && s.contains("shut down cleanly"));
+        assert!(!s.contains("rpool"));
+        let pt =
+            "the VM owns passthrough host devices whose state cannot be saved (0000:ad:00.0: ...)";
+        let s = blocker_summary(pt, "shutdown");
+        assert!(s.contains("passthrough device") && s.contains("shut down cleanly"));
+        assert!(blocker_summary("CRIU (criu) is not installed", "poweroff").contains("powered off"));
+        assert!(blocker_summary("odd", "shutdown").starts_with("state can't be saved: odd"));
     }
 
     #[test]

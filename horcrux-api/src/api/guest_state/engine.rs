@@ -1129,6 +1129,10 @@ pub fn boot_decision(start: StartAction, has_saved: bool, was_running: bool) -> 
 /// host boot unless `force`.
 pub async fn boot_all(state: &Arc<AppState>, force: bool) -> Report {
     let _l = BOOT_LOCK.lock().await;
+    // the encrypted storage the states are in must be unlocked first
+    if let Err(e) = super::location::ensure_unlocked(state).await {
+        warn!("guest boot: the saved-state storage is not available: {e}");
+    }
     let bid = boot_id();
     if !force {
         let done = std::fs::read_to_string(boot_marker_path(state))
@@ -1358,6 +1362,9 @@ pub fn spawn(state: Arc<AppState>) {
     ensure_guests_service(&state.config.paths.data_dir);
     let st = state.clone();
     tokio::spawn(async move {
+        // the encrypted save location: created on the first start, unlocked
+        // and mounted before anything is resumed
+        super::location::auto_provision(&st).await;
         if std::env::var("HORCRUX_GUEST_AUTOSTART").as_deref() != Ok("0") {
             // Let host bridges and container runtimes come up first.
             tokio::time::sleep(Duration::from_secs(

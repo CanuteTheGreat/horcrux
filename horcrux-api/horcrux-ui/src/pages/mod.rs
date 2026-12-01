@@ -81,7 +81,7 @@ pub use login::Login;
 pub use lxc::{LxcContainerPage, LxcTemplatesPage};
 pub use monitoring::Monitoring;
 pub use network::NetworkManagement;
-pub use power::{human_size, saved_label, GuestPowerPage};
+pub use power::{blocker_summary, blocker_summary_of, human_size, saved_label, GuestPowerPage};
 pub use replication_list::ReplicationList;
 pub use resource_pools::ResourcePoolsPage;
 pub use resources::ResourcesPage;

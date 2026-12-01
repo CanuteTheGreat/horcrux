@@ -168,8 +168,10 @@ pub fn verdict(p: &Probe, policy: SaveEncryption) -> Result<(), String> {
     }
     Err(format!(
         "saved memory can contain secrets and must only be written to encrypted storage, but {}. \
-         Point 'Save states to' at a natively encrypted ZFS dataset or a LUKS volume \
-         (or, knowing the risk, set save_encryption to allow_unencrypted)",
+         Fix: Guest Power page > \"Create encrypted save location\" (CLI: horcrux power \
+         save-location create) makes an encrypted ZFS dataset or LUKS volume and points the node \
+         at it; or point 'Save states to' at your own natively encrypted ZFS dataset or LUKS \
+         volume (or, knowing the risk, set save_encryption to allow_unencrypted)",
         p.detail
     ))
 }

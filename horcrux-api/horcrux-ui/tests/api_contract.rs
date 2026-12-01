@@ -505,6 +505,7 @@ async fn ui_types_read_real_api_responses() {
     check!("/ha/groups", Vec<api::HaGroup>);
     check!("/storage/disks", Vec<api::DiskInfo>);
     check!("/nodes/guest-power", api::PowerOverview);
+    check!("/nodes/guest-power/save-location", api::SaveLocation);
     check!("/storage/smart/disks", Vec<api::SmartDiskInfo>);
     check!("/storage/smart/alerts", Vec<api::SmartAlert>);
     check!("/system/config", api::SystemConfiguration);
