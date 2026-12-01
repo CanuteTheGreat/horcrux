@@ -410,7 +410,21 @@ class ZRun(qt.Runner):
         self.step("root-account-is-locked", o.split()[:1] == ["L"] and o.split()[-1:] in (["!"], ["*"]), "passwd -S root: " + o.strip().replace("\n", " | "))
         rc, o = self.sh(WORLD_RESOLVE_CMD, timeout=600)
         if "profile is invalid" in o:
-            rc, t = self.sh("emerge-webrsync -q 2>&1 | tail -5; echo RC=${PIPESTATUS[0]}", timeout=1500)
+            # a first-boot service (horcrux-firstboot) is still fetching the Portage trees: wait for it, or the webrsync below races its rsync/git clone
+            # (run 9198: "rsync error: some files/attrs were not transferred (code 23)" into /var/db/repos/gentoo)
+            end = time.time() + qt.T(1200)
+            while time.time() < end:
+                rc, t = self.sh("test -e /var/db/repos/gentoo/profiles/repo_name && ! pgrep -f '[e]maint|[e]merge-webrsync|[g]it clone|[r]sync' >/dev/null && echo TREE-READY", timeout=60)
+                if "TREE-READY" in t:
+                    break
+                time.sleep(20)
+            rc, o = self.sh(WORLD_RESOLVE_CMD, timeout=600)
+        if "profile is invalid" in o:
+            for _try in range(3):
+                rc, t = self.sh("emerge-webrsync -q 2>&1 | tail -5; echo RC=${PIPESTATUS[0]}", timeout=1500)
+                if "RC=0" in t:
+                    break
+                time.sleep(30)
             self.step("portage-tree-syncs-on-the-installed-system", "RC=0" in t, t.strip().replace("\n", " | ")[-300:])
             rc, o = self.sh(WORLD_RESOLVE_CMD, timeout=600)
         open(f"{a.out}/world-resolve.txt", "w").write(o)
