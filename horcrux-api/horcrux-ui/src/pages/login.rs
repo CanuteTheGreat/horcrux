@@ -129,13 +129,28 @@ pub fn Login() -> impl IntoView {
         std::time::Duration::from_millis(800),
     );
     // Focus the user name once the card is drawn (autofocus alone is not reliable for late-inserted fields).
-    create_effect(move |_| {
-        if realms_ready.get() {
+    // `realms_ready` is set twice (the realm list answered AND the 800 ms fallback timer), and a signal
+    // notifies on every set: without the guard this effect ran a second time up to a few seconds after the
+    // card was drawn and pulled the focus back from whatever the person had already moved on to (the
+    // password field after Tab: "no visible focus ring on the password field: login-username", flaky on
+    // slow machines). Focus once, and only if nothing else has taken the focus.
+    create_effect(move |drawn: Option<bool>| {
+        let ready = realms_ready.get();
+        if ready && drawn != Some(true) {
             set_timeout(
                 || {
-                    if let Some(el) = web_sys::window()
-                        .and_then(|w| w.document())
-                        .and_then(|d| d.get_element_by_id("login-username"))
+                    let Some(doc) = web_sys::window().and_then(|w| w.document()) else {
+                        return;
+                    };
+                    let nothing_focused = doc
+                        .active_element()
+                        .map(|a| a.tag_name().eq_ignore_ascii_case("body"))
+                        .unwrap_or(true);
+                    if !nothing_focused {
+                        return;
+                    }
+                    if let Some(el) = doc
+                        .get_element_by_id("login-username")
                         .and_then(|e| e.dyn_into::<web_sys::HtmlElement>().ok())
                     {
                         let _ = el.focus();
@@ -144,6 +159,7 @@ pub fn Login() -> impl IntoView {
                 std::time::Duration::from_millis(0),
             );
         }
+        ready
     });
 
     let selected_type = move || {
