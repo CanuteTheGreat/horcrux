@@ -23,11 +23,12 @@ RUN --mount=type=cache,id=${BINPKG_ID},target=/var/cache/binpkgs,sharing=locked 
     eselect profile set default/linux/amd64/23.0/desktop; \
     export FEATURES="-ccache"; \
     pk=$(sed -E -e 's/#.*//' /tmp/packages-desktop.txt | tr '\n' ' '); \
-    emerge --update --newuse $pk || { rc=$?; \
-      echo "== desktop emerge failed (rc=$rc): failing build logs (BuildKit truncates the real compiler error)"; \
-      for f in $(ls -t /var/tmp/portage/*/*/temp/build.log 2>/dev/null | head -3); do echo "=== $f"; grep -n -E "FAILED:|error:|Killed|signal|internal compiler|No space" "$f" | tail -15; tail -30 "$f"; done; free -m | head -2; \
+    dbg() { for f in $(ls -t /var/tmp/portage/*/*/temp/build.log 2>/dev/null | head -2); do echo "=== $f"; grep -n -E "FAILED:|error:|Killed|signal|internal compiler|No space" "$f" | tail -12; done; \
+      for m in $(ls -t /var/tmp/portage/*/*/work/*/*/meson-logs/meson-log.txt /var/tmp/portage/*/*/work/*/meson-logs/meson-log.txt 2>/dev/null | head -1); do echo "=== $m"; grep -n -E "ERROR|WARNING: Dependency|not found|Run-time dependency .* NO|Program .* NO" "$m" | tail -25; done; \
+      for f in $(ls -t /var/tmp/portage/*/*/temp/build.log 2>/dev/null | head -1); do tail -25 "$f"; done; }; \
+    emerge --update --newuse $pk || { rc=$?; echo "== desktop emerge failed (rc=$rc)"; dbg; \
       echo "== retrying once with MAKEOPTS=-j2"; \
-      MAKEOPTS=-j2 emerge --resume || exit $rc; }
+      MAKEOPTS=-j2 emerge --resume || { echo "== resume failed too"; dbg; exit $rc; }; }
 
 # The Horcrux overlay is copied only now so editing it does not invalidate the long layer above. The [horcrux] repos.conf entry is package-owned
 # (sys-apps/horcrux-repo-config, a dependency of the core): placed once from the package file so this emerge can see the overlay.
