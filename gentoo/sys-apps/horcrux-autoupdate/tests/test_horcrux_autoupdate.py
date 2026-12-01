@@ -447,6 +447,27 @@ class Sync(Base):
         self.assertNotIn("192.0.2.33", envs[0]["PORTAGE_REPOSITORIES"])
         self.assertIn("synced from rsync://rsync.gentoo.org", st["steps"]["sync"])
 
+    def test_failed_gentoo_sync_falls_back_to_upstream(self):
+        self.out = {"portageq repos_config": self.GENTOO_CFG % self.m.GENTOO_REPO,
+                    "emaint sync -a": "!!! Exhausted addresses for 192.0.2.33\nAction: sync for repo: gentoo, returned code = 1\n",
+                    "emaint sync -r gentoo": "Action: sync for repo: gentoo, returned code = 1\n"}
+        self.rc = {"emaint sync -a": 1}
+        base = self.fake_sh
+        envs = []
+
+        def sh(argv, log=None, timeout=None, env=None, full=False):
+            if "emaint" in argv and "-r" in argv:
+                if env and "PORTAGE_REPOSITORIES" in env:
+                    envs.append(env)
+                    return 0, ["Action: sync for repo: gentoo, returned code = 0"]
+                return 1, ["Action: sync for repo: gentoo, returned code = 1"]
+            return base(argv, log, timeout, env, full)
+        st = self.m.do_run(self.conf(SYNC_RETRIES="1", SYNC_RETRY_DELAY="1"), "test", runner=sh)
+        self.assertEqual(st["result"], "ok", st.get("error"))
+        self.assertEqual(len(envs), 1)
+        self.assertIn("failed", st["steps"]["sync"])
+        self.assertIn("rsync.gentoo.org", st["steps"]["sync"])
+
     def test_fresh_tree_or_upstream_uri_or_disabled_means_no_fallback(self):
         self.out = {"portageq repos_config": self.GENTOO_CFG % self.m.GENTOO_REPO, "emaint sync": "Action: sync for repo: gentoo, returned code = 0\n"}
         self.run_it()

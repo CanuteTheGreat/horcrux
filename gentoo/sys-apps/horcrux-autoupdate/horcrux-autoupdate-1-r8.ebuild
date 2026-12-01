@@ -35,6 +35,8 @@ IUSE="systemd"
 #   from upstream (a stalled mirror used to leave every guest on an old tree).
 #   RUN_HOURS (start only in those local hours: a pair of hosts at different hours), PRE_UPDATE_CMD (a scheduled run waits until it succeeds: the peer answers),
 #   POST_UPDATE_CMD (must succeed after the update and restarts, else the run fails at step verify), /etc/horcrux/autoupdate.conf.d/*.conf drop-ins.
+# -r8: a gentoo sync that FAILS (a LAN mirror older than the local tree: "SERVER OUT OF DATE", or unreachable) also falls back to SYNC_FALLBACK_URI; depclean
+#   output "No packages selected for removal" is not a failure, and virtual/dist-kernel joins DEPCLEAN_KEEP (it failed every run on a guest with a dist-kernel).
 RDEPEND="
 	dev-lang/python
 	sys-apps/portage

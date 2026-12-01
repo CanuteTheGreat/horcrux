@@ -70,7 +70,7 @@ DEFAULTS = {
                                   # On a headless server the first run therefore also merges build-only packages (compilers, headers, X11 libraries);
                                   # depclean uses the same switch, so it never offers them for removal while WITH_BDEPS=yes.
     "CHANGED_USE": "yes",         # yes (default): --changed-use, so a USE change on an installed package is picked up (the -U of `-uUND`)
-    "DEPCLEAN_KEEP": "sys-kernel/* sys-fs/zfs-kmod sys-fs/zfs sys-boot/* x11-drivers/nvidia-drivers sys-firmware/* app-emulation/horcrux* sys-apps/horcrux*",
+    "DEPCLEAN_KEEP": "sys-kernel/* sys-fs/zfs-kmod sys-fs/zfs sys-boot/* x11-drivers/nvidia-drivers sys-firmware/* app-emulation/horcrux* sys-apps/horcrux* virtual/dist-kernel",
     "PRESERVED_REBUILD": "yes",
     "ETC_UPDATE": "preen",        # preen (trivial changes only) | all (--automode -5: replaces edited files) | off
     "SKIP_ON_BATTERY": "yes",
@@ -748,7 +748,7 @@ def adopt_git_repos(log, runner):
     return notes
 
 
-def sync_gentoo_fallback(conf, log, runner):
+def sync_gentoo_fallback(conf, log, runner, force=False):
     """The gentoo tree is still older than SYNC_FALLBACK_AGE_HOURS after the sync and its sync-uri is not the upstream one (a LAN mirror whose own
     sync stalled): sync it once from SYNC_FALLBACK_URI, everything else about the repository unchanged (PORTAGE_REPOSITORIES overrides only
     this run's configuration). Returns a note or None."""
@@ -757,14 +757,14 @@ def sync_gentoo_fallback(conf, log, runner):
         return None
     path = gentoo_repo_path()
     age = tree_age_hours(path)
-    if age is None or age <= float(limit):
-        return None
+    if not force and (age is None or age <= float(limit)):
+        return None  # force: the sync itself failed (a mirror older than the local tree is refused: "SERVER OUT OF DATE")
     rc, lines = runner(["portageq", "repos_config", "/"], None, full=True)
     cfg = {r["name"]: r for r in parse_repos_config(lines if rc == 0 else [])}.get("gentoo")
     if not cfg or cfg.get("sync-type") != "rsync" or cfg.get("sync-uri", "").split()[:1] == [uri]:
         return None
     local = cfg.get("sync-uri", "?")
-    log.write(f"horcrux-autoupdate: gentoo tree is {age:.0f} h old after syncing from {local}; syncing from {uri}\n")
+    log.write(f"horcrux-autoupdate: gentoo tree is {'?' if age is None else format(age, '.0f')} h old, syncing from {local} {'failed' if force else 'did not help'}; syncing from {uri}\n")
     log.flush()
     section = "[gentoo]\n" + "".join(f"{k} = {v}\n" for k, v in cfg.items() if k != "name" and k != "sync-uri") + f"sync-uri = {uri}\n"
     env = dict(os.environ, PORTAGE_REPOSITORIES=section)
@@ -772,7 +772,7 @@ def sync_gentoo_fallback(conf, log, runner):
     if parse_sync(out).get("gentoo", rc) != 0:
         log.write("horcrux-autoupdate: the upstream fallback sync failed too: " + " | ".join(sync_errors(out)) + "\n")
         return None
-    return f"gentoo tree synced from {uri} (the tree from {local} was {age:.0f} h old)"
+    return f"gentoo tree synced from {uri} (syncing from {local} {'failed' if force else 'left a tree ' + format(age, '.0f') + ' h old'})"
 
 
 def do_sync(conf, log, runner):
@@ -804,6 +804,11 @@ def do_sync(conf, log, runner):
                 failed.remove(r)
                 break
             errs[r] = sync_errors(rlines) or errs[r]
+    if "gentoo" in failed:
+        fnote = sync_gentoo_fallback(conf, log, runner, force=True)
+        if fnote:
+            failed.remove("gentoo")
+            notes.append(fnote)
     if failed:
         why = "; ".join(f"{r}: {' / '.join(errs[r]) or 'failed'}" for r in failed)
         return False, 1, f"repository sync failed after {retries} retries: {why}", warnings
@@ -992,7 +997,9 @@ def do_run(conf, reason="manual", runner=sh):
                     else:
                         rc, tail = runner(prio(["emerge", "--ask=n", "--color=n", "--nospinner", "--depclean", bdeps_opt(conf)] + remove), log)
                         st["steps"]["depclean"] = f"removed {len(remove)}{kept_note}" if rc == 0 else rc
-                        if rc != 0:
+                        if rc != 0 and any("No packages selected for removal" in x for x in tail):
+                            st["steps"]["depclean"] = "nothing removable" + kept_note
+                        elif rc != 0:
                             fail("depclean", "emerge --depclean failed: " + " | ".join(tail[-3:]))
             else:
                 st["steps"]["depclean"] = "disabled"
