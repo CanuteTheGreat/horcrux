@@ -26,6 +26,11 @@
 name: Live ISO (gnome-light-systemd-x86_64)
 
 on:
+  # Nightly backstop (2026-12-01): pushes to main arrive faster than a saturated KVM queue drains, and the `latest:` sweeper then
+  # cancels every queued push run (no daily published for 4 days). The schedule event has its own concurrency group, so a push never
+  # cancels it; it skips itself when the published daily already is main's HEAD.
+  schedule:
+    - cron: '17 15 * * *'
   # Event-driven (2026-11-06): build + test + publish the daily when main changes anything the image is built from
   # (app source, gentoo/, build/live-iso/); docs/site/branding-only pushes do not build. v* tags still build the stable ISO.
   push:
@@ -77,7 +82,7 @@ jobs:
           JOBS: '4'
         run: |
           set -u
-          # nightly: nothing new on main since the last PASSING systemd daily of this image -> do not occupy the runner
+          # nightly: nothing new on main since the last PASSING daily of this image -> do not occupy the runner
           if [ "${GITHUB_EVENT_NAME}" = schedule ] && sh build/live-iso/common/ci-already-published.sh gnome-light-systemd-x86_64; then exit 0; fi
           case "${GITHUB_REF_TYPE:-}" in
             tag) mode=stable ;;

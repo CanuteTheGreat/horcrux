@@ -100,6 +100,28 @@ pub fn qemu_log(vm_id: &str) -> String {
 const PASSTHROUGH_START_GRACE_MS: u64 = 5000;
 const PASSTHROUGH_POLL_MS: u64 = 250;
 
+/// The start-grace watch applies to a VM with passed-through PCI devices that
+/// starts normally; an incoming migration's guest stays paused under `-S`.
+fn passthrough_grace_applies(incoming: bool, hostpci: &[horcrux_common::VmHostPci]) -> bool {
+    !incoming && !hostpci.is_empty()
+}
+
+/// Watch `running` for up to `grace_ms`, polling every `poll_ms`; true when
+/// the process is gone by the end (it exited inside the grace).
+async fn exited_within_grace(grace_ms: u64, poll_ms: u64, running: impl Fn() -> bool) -> bool {
+    let mut waited = 0;
+    while waited < grace_ms && running() {
+        tokio::time::sleep(std::time::Duration::from_millis(poll_ms)).await;
+        waited += poll_ms;
+    }
+    !running()
+}
+
+/// Only x86_64 guests get the VFIO IOVA (guest physical address bits) check.
+fn wants_guest_phys_bits(arch: &horcrux_common::VmArchitecture) -> bool {
+    *arch == horcrux_common::VmArchitecture::X86_64
+}
+
 /// A VM with passthrough exited inside the start grace: the operator-facing
 /// error with what QEMU said and how to recover (`horcrux vm set <id>
 /// --remove-hostpci`, or an empty hostpci list through `PUT
@@ -1732,7 +1754,7 @@ impl QemuManager {
         }
         // VFIO devices: the guest may address no more than the host IOMMU
         // maps, or QEMU dies on the first DMA mapping above it (vm::iova).
-        if vm.architecture == horcrux_common::VmArchitecture::X86_64 {
+        if wants_guest_phys_bits(&vm.architecture) {
             let (adv, devs) = (vm.hardware.adv.phys_bits, vm.hardware.hostpci.clone());
             let ram = vm.memory.max(vm.hardware.adv.max_memory_mb.unwrap_or(0));
             let id = vm.id.clone();
@@ -1821,13 +1843,12 @@ impl QemuManager {
         // unbootable with no diagnostics and no recourse. The grace only
         // runs for VMs that actually have passthrough, and not for an
         // incoming migration (its guest stays paused under `-S`).
-        if !incoming && !vm.hardware.hostpci.is_empty() {
-            let mut waited = 0;
-            while waited < PASSTHROUGH_START_GRACE_MS && Self::process_running(&vm.id) {
-                tokio::time::sleep(std::time::Duration::from_millis(PASSTHROUGH_POLL_MS)).await;
-                waited += PASSTHROUGH_POLL_MS;
-            }
-            if !Self::process_running(&vm.id) {
+        if passthrough_grace_applies(incoming, &vm.hardware.hostpci) {
+            if exited_within_grace(PASSTHROUGH_START_GRACE_MS, PASSTHROUGH_POLL_MS, || {
+                Self::process_running(&vm.id)
+            })
+            .await
+            {
                 let exit = super::exitlog::record(&vm.disk_path, &qemu_log(&vm.id), true, true);
                 error!(
                     "VM {} exited right after starting (has passthrough): {}",
@@ -2967,6 +2988,81 @@ mod tests {
         v.name = v.id.clone();
         v.disk_path = dir.join(format!("{id}.qcow2"));
         v
+    }
+
+    #[test]
+    fn passthrough_grace_only_for_a_normal_start_with_hostpci() {
+        let dev = vec![horcrux_common::VmHostPci::default()];
+        assert!(passthrough_grace_applies(false, &dev));
+        assert!(
+            !passthrough_grace_applies(true, &dev),
+            "incoming stays paused"
+        );
+        assert!(!passthrough_grace_applies(false, &[]), "no passthrough");
+        assert!(!passthrough_grace_applies(true, &[]));
+    }
+
+    #[test]
+    fn guest_phys_bits_check_is_x86_64_only() {
+        use horcrux_common::VmArchitecture as A;
+        assert!(wants_guest_phys_bits(&A::X86_64));
+        assert!(!wants_guest_phys_bits(&A::Aarch64));
+        assert!(!wants_guest_phys_bits(&A::Riscv64));
+    }
+
+    #[tokio::test]
+    async fn grace_watch_polls_the_full_grace_for_a_live_process() {
+        let calls = std::cell::Cell::new(0u32);
+        let gone = exited_within_grace(5, 1, || {
+            calls.set(calls.get() + 1);
+            true
+        })
+        .await;
+        assert!(!gone, "still running after the grace");
+        // 5 loop checks (waited 0..=4) + the final check
+        assert_eq!(calls.get(), 6);
+    }
+
+    #[tokio::test]
+    async fn grace_watch_reports_an_exit_and_stops_polling() {
+        let calls = std::cell::Cell::new(0u32);
+        let t = std::time::Instant::now();
+        // already gone: no polling at all, one loop check + the final check
+        let gone = exited_within_grace(5000, 1000, || {
+            calls.set(calls.get() + 1);
+            false
+        })
+        .await;
+        assert!(gone);
+        assert_eq!(calls.get(), 2);
+        assert!(t.elapsed() < std::time::Duration::from_millis(900));
+        // dies after 3 polls
+        let calls = std::cell::Cell::new(0u32);
+        let gone = exited_within_grace(50, 1, || {
+            calls.set(calls.get() + 1);
+            calls.get() < 4
+        })
+        .await;
+        assert!(gone);
+        assert_eq!(calls.get(), 5);
+    }
+
+    #[test]
+    fn vm_from_config_keeps_a_local_first_disk_and_anchors_an_rbd_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let mgr = QemuManager::new();
+        let mut cfg = temp_vm(dir.path(), "fromcfg").to_config();
+        let local = dir.path().join("first.qcow2").to_string_lossy().to_string();
+        cfg.disks = vec![horcrux_common::VmDisk {
+            path: local.clone(),
+            ..Default::default()
+        }];
+        assert_eq!(mgr.vm_from_config(&cfg).disk_path, PathBuf::from(&local));
+        cfg.disks[0].path = "rbd:pool/image".into();
+        assert_eq!(
+            mgr.vm_from_config(&cfg).disk_path,
+            rbd::anchor_path(&mgr.storage_path, &cfg.id)
+        );
     }
 
     #[tokio::test]
