@@ -1,0 +1,17 @@
+# Idle gate for lent-out machines (read by horcrux-idle-gate/-guard/-run, sourced; also the systemd EnvironmentFile: KEY=value only, comments on their own lines).
+# AT HOME: the default route must go via this gateway on a physical interface, the gateway's MAC must match (never the Wi-Fi name), own address in the prefix.
+# Unset = never home = the gate stays closed. Set these at deployment (horcrux-idle-account/deploy recipe), not in the package.
+HOME_GW_IP=
+HOME_GW_MAC=
+HOME_NET_PREFIX=
+# Minutes of user idle time before work may START; seconds of recent input that stop RUNNING work at once
+IDLE_MIN=15
+RUN_ACTIVE_S=120
+# CPU pressure (avg10 %) above which no new work starts
+PSI_MAX=20
+# Guard poll (s): input, unplugging AC or leaving home freezes admitted work within one poll
+POLL_S=2
+# A freeze longer than this (s) cancels the admitted work (the scheduler re-queues it)
+FREEZE_MAX_S=1800
+# A wall-clock jump larger than this (s) (resume from sleep) cancels admitted work
+JUMP_S=30

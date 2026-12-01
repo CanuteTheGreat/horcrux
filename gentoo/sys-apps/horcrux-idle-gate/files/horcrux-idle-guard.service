@@ -1,0 +1,14 @@
+[Unit]
+Description=Horcrux idle-gate guard (freezes admitted agent work when the machine is used)
+After=systemd-logind.service
+[Service]
+EnvironmentFile=-/etc/conf.d/horcrux-idle-guard
+ExecStart=/usr/libexec/horcrux-idle-guard
+ExecStopPost=/bin/sh -c '[ -e /sys/fs/cgroup/horcrux-idle/cgroup.freeze ] && echo 0 > /sys/fs/cgroup/horcrux-idle/cgroup.freeze; true'
+RuntimeDirectory=horcrux-idle
+RuntimeDirectoryMode=0755
+Restart=always
+RestartSec=10
+Nice=10
+[Install]
+WantedBy=multi-user.target

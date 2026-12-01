@@ -1,0 +1,15 @@
+#!/bin/bash
+# horcrux-idle-account NAME [PUBKEY-FILE|-]: create the dedicated agent account for lent-out machines.
+#   Key-only ssh, no password, no wheel/other groups, home 0700; NOT able to read the desktop users' homes (they are 0700 and it is not root); its only privilege is
+#   `sudo -n` for /usr/sbin/horcrux-idle-run and /usr/libexec/horcrux-idle-gate (group hx-agent, /etc/sudoers.d/horcrux-idle-gate). Idempotent.
+set -eu
+name=${1:?usage: $0 NAME [PUBKEY-FILE|-]}; key=${2:--}
+case $name in *[!a-z0-9_-]*|'') echo "bad account name" >&2; exit 2;; esac
+getent group hx-agent >/dev/null || groupadd -r hx-agent
+id "$name" >/dev/null 2>&1 || useradd -m -s /bin/bash -G hx-agent -c "lab agent account (lent-out machine)" "$name"
+usermod -aG hx-agent "$name"; passwd -l "$name" >/dev/null 2>&1 || true; chmod 0700 "/home/$name"
+install -d -m 0700 -o "$name" -g "$name" "/home/$name/.ssh"
+tmp=$(mktemp); if [ "$key" = - ]; then cat > "$tmp"; else cat "$key" > "$tmp"; fi
+grep -qE '^(ssh-ed25519|ecdsa-sha2-|ssh-rsa|sk-) ' "$tmp" || { rm -f "$tmp"; echo "no public key given" >&2; exit 2; }
+install -m 0600 -o "$name" -g "$name" "$tmp" "/home/$name/.ssh/authorized_keys"; rm -f "$tmp"
+echo "account $name ready (groups: $(id -nG "$name"))"

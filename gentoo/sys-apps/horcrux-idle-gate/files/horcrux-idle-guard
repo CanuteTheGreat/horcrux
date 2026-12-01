@@ -1,0 +1,55 @@
+#!/bin/bash
+# horcrux-idle-guard: enforces the idle gate on work that was admitted by horcrux-idle-run. The moment the gate says busy (someone touched the machine, AC was
+# unplugged, the home network went away, a pause was requested) all admitted work is FROZEN within one poll (cgroup v2 freezer; fallback SIGSTOP of the admitted
+# process trees); it is thawed as soon as the gate allows again. A freeze longer than FREEZE_MAX_S, or a clock jump (resume from sleep: the network and the
+# person may have changed), CANCELS the admitted work (SIGTERM, then SIGKILL) and leaves /run/horcrux-idle/cancelled for the scheduler, which re-queues the job.
+# State for the scheduler (world-readable, no secrets): /run/horcrux-idle/state = "allow <ts>" | "drain <ts> <reason>"; /run/horcrux-idle/cancelled = "<ts> <reason>".
+set -u
+CONF=${HIG_CONF:-/etc/conf.d/horcrux-idle-guard}; [ -r "$CONF" ] && . "$CONF"
+: "${POLL_S:=2}" "${FREEZE_MAX_S:=1800}" "${JUMP_S:=30}" "${GATE:=/usr/libexec/horcrux-idle-gate}" "${GUEST_RE:=cirunner-}" "${FREEZE_EXTRA_CMD:=}" "${THAW_EXTRA_CMD:=}" "${CANCEL_WAIT_S:=15}"
+RUN=${HIG_RUN:-/run/horcrux-idle}; CG=${HIG_CGROOT:-/sys/fs/cgroup}/horcrux-idle; PROC=${HIG_PROC:-/proc}
+export HIG_RUN="$RUN"; mkdir -p "$RUN/jobs"; chmod 0755 "$RUN"
+cg_ok() { [ -e "$CG/cgroup.freeze" ]; }
+# every pid of the admitted trees (fallback when there is no cgroup v2): registered roots + descendants
+tree() { local p; for p in "$@"; do echo "$p"; tree $(pgrep -P "$p" 2>/dev/null); done; }
+roots() { local f p; for f in "$RUN"/jobs/*; do [ -e "$f" ] || continue; p=${f##*/}; if kill -0 "$p" 2>/dev/null; then echo "$p"; else rm -f "$f"; fi; done; }
+freeze() {
+	if cg_ok; then echo 1 > "$CG/cgroup.freeze"; else local p; for p in $(tree $(roots)); do kill -STOP "$p" 2>/dev/null; done; fi
+	[ -n "$FREEZE_EXTRA_CMD" ] && sh -c "$FREEZE_EXTRA_CMD" >/dev/null 2>&1
+	if command -v docker >/dev/null 2>&1; then local r; r=$(docker ps -q --filter "name=${GUEST_RE}" --filter status=running 2>/dev/null); [ -n "$r" ] && docker pause $r >/dev/null 2>&1; fi
+	return 0
+}
+thaw() {
+	if cg_ok; then echo 0 > "$CG/cgroup.freeze"; else local p; for p in $(tree $(roots)); do kill -CONT "$p" 2>/dev/null; done; fi
+	[ -n "$THAW_EXTRA_CMD" ] && sh -c "$THAW_EXTRA_CMD" >/dev/null 2>&1
+	if command -v docker >/dev/null 2>&1; then local f; f=$(docker ps -q --filter "name=${GUEST_RE}" --filter status=paused 2>/dev/null); [ -n "$f" ] && docker unpause $f >/dev/null 2>&1; fi
+	return 0
+}
+cancel() {   # $1 reason
+	echo "$(date +%s) $1" > "$RUN/cancelled.new"; mv -f "$RUN/cancelled.new" "$RUN/cancelled"; chmod 0644 "$RUN/cancelled"
+	logger -t horcrux-idle-guard "cancelling admitted work: $1"
+	if cg_ok; then thaw; local p; for p in $(cat "$CG/cgroup.procs" 2>/dev/null); do kill -TERM "$p" 2>/dev/null; done; sleep "$CANCEL_WAIT_S"
+		if [ -e "$CG/cgroup.kill" ]; then echo 1 > "$CG/cgroup.kill"; else for p in $(cat "$CG/cgroup.procs" 2>/dev/null); do kill -KILL "$p" 2>/dev/null; done; fi
+	else local t; t=$(tree $(roots)); thaw; for p in $t; do kill -TERM "$p" 2>/dev/null; done; sleep "$CANCEL_WAIT_S"; for p in $t; do kill -KILL "$p" 2>/dev/null; done; fi
+	rm -f "$RUN"/jobs/*
+}
+since=0; frozen=0; iter=0
+up() { awk '{printf "%d", $1}' "$PROC/uptime"; }
+off0=$(( $(date +%s) - $(up) ))
+while :; do
+	now=$(date +%s); off=$(( now - $(up) ))
+	d=$(( off - off0 )); [ "$d" -lt 0 ] && d=$(( -d ))
+	if [ "$d" -gt "$JUMP_S" ]; then off0=$off; cancel "clock jump of ${d} s (resume from sleep?)"; frozen=0; since=0; echo "allow $now" > "$RUN/state"; sleep "$POLL_S"; continue; fi
+	r=$("$GATE" check run) && ok=1 || ok=0
+	if [ "$ok" = 1 ]; then
+		since=0; echo "allow $now" > "$RUN/state.new"
+		[ "$frozen" = 1 ] && { thaw; frozen=0; logger -t horcrux-idle-guard "resumed admitted work"; }
+	else
+		[ "$since" -eq 0 ] && since=$now; echo "drain $now ${r#busy: }" > "$RUN/state.new"
+		[ "$frozen" = 0 ] && { freeze; frozen=1; logger -t horcrux-idle-guard "froze admitted work: ${r#busy: }"; }
+		if [ $(( now - since )) -ge "$FREEZE_MAX_S" ]; then cancel "frozen ${FREEZE_MAX_S} s: ${r#busy: }"; frozen=0; since=0; fi
+	fi
+	chmod 0644 "$RUN/state.new"; mv -f "$RUN/state.new" "$RUN/state"
+	iter=$((iter+1)); [ -n "${HIG_MAX_ITER:-}" ] && [ "$iter" -ge "$HIG_MAX_ITER" ] && exit 0
+	sleep "$POLL_S"
+done

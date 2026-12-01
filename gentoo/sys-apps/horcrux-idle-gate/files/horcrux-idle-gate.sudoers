@@ -1,0 +1,2 @@
+# the lab/agent account (group hx-agent) may start admitted work and ask the gate, nothing else
+%hx-agent ALL=(root) NOPASSWD: /usr/sbin/horcrux-idle-run, /usr/libexec/horcrux-idle-gate

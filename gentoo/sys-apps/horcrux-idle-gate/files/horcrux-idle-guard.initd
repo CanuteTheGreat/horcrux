@@ -1,0 +1,11 @@
+#!/sbin/openrc-run
+description="Freezes admitted agent/lab work within seconds when the machine is used, unplugged or leaves home"
+supervisor=supervise-daemon
+command=/usr/libexec/horcrux-idle-guard
+command_background=false
+pidfile=/run/horcrux-idle-guard.pid
+respawn_delay=10
+respawn_max=0
+depend() { need localmount; use elogind; after elogind; }
+start_pre() { checkpath -d -m 0755 /run/horcrux-idle; }
+stop_post() { [ -e /sys/fs/cgroup/horcrux-idle/cgroup.freeze ] && echo 0 > /sys/fs/cgroup/horcrux-idle/cgroup.freeze; true; }

@@ -1,0 +1,23 @@
+#!/bin/bash
+# horcrux-idle-run: the ONE root entry point of the lab/agent account (sudoers allows only this and horcrux-idle-gate).
+#   horcrux-idle-run --gate -- CMD...   admission: refuses (exit 75, "GATE-BUSY: <reason>") unless the idle gate allows a START now; then joins the guarded cgroup, so the
+#                                       command and everything it starts (setsid, daemons, VMs) is frozen/cancelled by horcrux-idle-guard when the gate closes
+#   horcrux-idle-run -- CMD...          attached helper work for a job that was already admitted (push a script, poll its status, clean up): not guarded
+# The account has no other privilege; a job runs as root only through this wrapper. Admissions are logged (syslog).
+set -u
+CONF=${HIG_CONF:-/etc/conf.d/horcrux-idle-guard}; [ -r "$CONF" ] && . "$CONF"
+: "${GATE:=/usr/libexec/horcrux-idle-gate}"
+RUN=${HIG_RUN:-/run/horcrux-idle}; CG=${HIG_CGROOT:-/sys/fs/cgroup}/horcrux-idle
+gated=0; [ "${1:-}" = --gate ] && { gated=1; shift; }; [ "${1:-}" = -- ] && shift
+[ $# -gt 0 ] || { echo "usage: $0 [--gate] -- CMD..." >&2; exit 2; }
+if [ "$gated" = 1 ]; then
+	r=$("$GATE" check start) || { echo "GATE-BUSY: ${r#busy: }"; exit 75; }
+	rm -f "$RUN/cancelled"
+	logger -t horcrux-idle-run "admitted: ${1:0:60}"
+	if [ -e "${HIG_CGROOT:-/sys/fs/cgroup}/cgroup.controllers" ]; then
+		mkdir -p "$CG" 2>/dev/null; echo $$ > "$CG/cgroup.procs" 2>/dev/null || true
+	else
+		mkdir -p "$RUN/jobs"; : > "$RUN/jobs/$$"
+	fi
+fi
+exec "$@"

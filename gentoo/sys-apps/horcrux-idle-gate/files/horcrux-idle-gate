@@ -1,0 +1,132 @@
+#!/bin/bash
+# horcrux-idle-gate: may agent/lab work use this machine right now? One gate for a personal machine that is only lent to automation:
+#   AT HOME (default route via the configured gateway on a physical NIC, gateway MAC pinned, own address in the home prefix, no VPN full tunnel)
+#   AND ON AC POWER (a non-battery supply online; a machine without a battery counts as on AC)
+#   AND NOBODY USING IT (every local user session idle: screen locked long enough, or input idle >= IDLE_MIN minutes; at `run` time any input in the
+#       last RUN_ACTIVE_S seconds stops the work)  AND not paused by hand.
+# Same shape as the other personal-machine gates (an at-home + AC + user-idle gate, pinned gateway MAC, never the Wi-Fi name); nothing machine-specific is in this file:
+# the home values live in /etc/conf.d/horcrux-idle-guard (HOME_GW_IP, HOME_GW_MAC, HOME_NET_PREFIX). An unconfigured gate is never "home" (refuses).
+#   horcrux-idle-gate check [start|run]   exit 0 + "ok", or exit 1 + "busy: <reason>"
+#   horcrux-idle-gate status              every signal, for humans
+#   horcrux-idle-gate pause [HOURS]|resume|pause-status   manual back-off (auto-resumes, default 4 h)
+# Needs root (reads the user session's idle time read-only; nothing is shown on screen, no desktop state is touched). Plain bash + procfs + loginctl; init-neutral.
+set -u
+CONF=${HIG_CONF:-/etc/conf.d/horcrux-idle-guard}; [ -r "$CONF" ] && . "$CONF"
+: "${HOME_GW_IP:=}" "${HOME_GW_MAC:=}" "${HOME_NET_PREFIX:=}" "${IDLE_MIN:=15}" "${RUN_ACTIVE_S:=120}" "${PSI_MAX:=20}" "${PAUSE_DEFAULT_H:=4}"
+: "${PAUSE_FILE:=/var/lib/horcrux-idle/pause-until}" "${REFRESH_ARP:=1}"
+PROC=${HIG_PROC:-/proc}; SYS=${HIG_SYS:-/sys}; NOW=${HIG_NOW:-$(date +%s)}
+
+# ---------------------------------------------------------------- at home
+hex2ip() { local h=$1; printf '%d.%d.%d.%d' "0x${h:6:2}" "0x${h:4:2}" "0x${h:2:2}" "0x${h:0:2}"; }
+home_reason() {
+	[ -n "$HOME_GW_IP" ] && [ -n "$HOME_GW_MAC" ] && [ -n "$HOME_NET_PREFIX" ] || { echo "home network not configured (HOME_GW_IP / HOME_GW_MAC / HOME_NET_PREFIX)"; return; }
+	local line nic gwhex gw nphys ifc bad ip mac
+	# best default route (lowest metric)
+	line=$(awk 'NR>1 && $2=="00000000" && $8=="00000000" {print $7, $1, $3}' "$PROC/net/route" 2>/dev/null | sort -n | head -1)
+	[ -n "$line" ] || { echo "no default route"; return; }
+	set -- $line; nic=$2; gwhex=$3; gw=$(hex2ip "$gwhex")
+	[ "$gw" = "$HOME_GW_IP" ] || { echo "default route via $gw, not the home gateway"; return; }
+	[ -e "$SYS/class/net/$nic/device" ] || { echo "default route on a virtual interface ($nic)"; return; }
+	# any default route or half-default (VPN full tunnel 0/1 + 128/1) on a non-physical interface
+	bad=$(awk 'NR>1 && (($2=="00000000" && $8=="00000000") || ($8=="80000000" && ($2=="00000000" || $2=="80000000"))) {print $1}' "$PROC/net/route" | sort -u | while read -r ifc; do [ -e "$SYS/class/net/$ifc/device" ] || echo "$ifc"; done | head -1)
+	[ -z "$bad" ] || { echo "tunnel route present on $bad (VPN)"; return; }
+	ip=$(ip -4 -o addr show dev "$nic" 2>/dev/null | awk '{print $4}' | cut -d/ -f1 | head -1)
+	case $ip in "$HOME_NET_PREFIX"*) ;; *) echo "own address ${ip:-none} on $nic is not in the home network"; return;; esac
+	mac=$(awk -v g="$HOME_GW_IP" -v d="$nic" '$1==g && $6==d && $3=="0x2" {print tolower($4)}' "$PROC/net/arp" 2>/dev/null | head -1)
+	if [ -z "$mac" ] && [ "$REFRESH_ARP" = 1 ]; then
+		ping -c1 -W1 -I "$nic" "$HOME_GW_IP" >/dev/null 2>&1
+		mac=$(awk -v g="$HOME_GW_IP" -v d="$nic" '$1==g && $6==d && $3=="0x2" {print tolower($4)}' "$PROC/net/arp" 2>/dev/null | head -1)
+	fi
+	[ -n "$mac" ] || { echo "home gateway $HOME_GW_IP does not answer ARP on $nic"; return; }
+	[ "$mac" = "$(echo "$HOME_GW_MAC" | tr 'A-F' 'a-f')" ] || { echo "gateway MAC $mac is not the pinned home gateway (another network)"; return; }
+	return 0
+}
+
+# ---------------------------------------------------------------- AC power
+ac_reason() {
+	local d t o bat=0 sup=0 on=0
+	for d in "$SYS"/class/power_supply/*; do
+		[ -e "$d/type" ] || continue; t=$(cat "$d/type" 2>/dev/null)
+		case $t in Battery) bat=1;; Mains|USB|USB_*|UPS) sup=1; o=$(cat "$d/online" 2>/dev/null); [ "$o" = 1 ] && on=1;; esac
+	done
+	[ "$on" = 1 ] && return 0
+	[ "$bat" = 0 ] && [ "$sup" = 0 ] && return 0          # no battery, no supply reported: a desktop-class machine
+	echo "on battery power"
+}
+
+# ---------------------------------------------------------------- users
+sprop() { loginctl show-session "$1" -p "$2" --value 2>/dev/null; }
+# read-only call as the session's user: $1 user, $2 process name that carries the session bus, rest = command run with that bus (and DISPLAY) in its environment
+as_user() {
+	local u=$1 pn=$2 pid addr disp xa; shift 2
+	pid=$(pgrep -u "$u" -x "$pn" 2>/dev/null | head -1); [ -n "$pid" ] || return 1
+	addr=$(tr '\0' '\n' < "$PROC/$pid/environ" 2>/dev/null | sed -n 's/^DBUS_SESSION_BUS_ADDRESS=//p' | head -1)
+	disp=$(tr '\0' '\n' < "$PROC/$pid/environ" 2>/dev/null | sed -n 's/^DISPLAY=//p' | head -1)
+	xa=$(tr '\0' '\n' < "$PROC/$pid/environ" 2>/dev/null | sed -n 's/^XAUTHORITY=//p' | head -1)
+	runuser -u "$u" -- env DBUS_SESSION_BUS_ADDRESS="$addr" DISPLAY="${disp:-:0}" ${xa:+XAUTHORITY="$xa"} "$@" 2>/dev/null
+}
+# idle milliseconds of a session, best source first: GNOME's idle monitor, then X (xprintidle); empty = unreadable
+idle_ms() {
+	local u=$1 out
+	out=$(as_user "$u" gnome-shell gdbus call --session --dest org.gnome.Mutter.IdleMonitor --object-path /org/gnome/Mutter/IdleMonitor/Core --method org.gnome.Mutter.IdleMonitor.GetIdletime) \
+		&& { out=$(echo "$out" | sed -n 's/.*uint64 \([0-9][0-9]*\).*/\1/p'); [ -n "$out" ] && { echo "$out"; return; }; }
+	for pn in xfce4-session xfwm4 Xorg; do
+		out=$(as_user "$u" "$pn" xprintidle) && case $out in ''|*[!0-9]*) ;; *) echo "$out"; return;; esac
+	done
+	return 1
+}
+# prints one line per local user session: "<id> <user> <idle_s|unknown> <locked 0|1> <logind idle yes|no>"
+sessions() {
+	local s cls typ rem st user hint since lock idle age
+	for s in $(loginctl list-sessions --no-legend 2>/dev/null | awk '{print $1}'); do
+		cls=$(sprop "$s" Class); typ=$(sprop "$s" Type); rem=$(sprop "$s" Remote); st=$(sprop "$s" State)
+		[ "$cls" = user ] && [ "$rem" != yes ] && [ "$st" != closing ] || continue
+		case $typ in wayland|x11|mir|tty) ;; *) continue;; esac
+		user=$(sprop "$s" Name); hint=$(sprop "$s" IdleHint); since=$(sprop "$s" IdleSinceHint); lock=$(sprop "$s" LockedHint)
+		age=unknown; [ -n "$since" ] && [ "$since" -gt 0 ] 2>/dev/null && age=$(( NOW - since/1000000 ))
+		idle=$(idle_ms "$user") && idle=$(( idle/1000 )) || { idle=unknown; [ "$hint" = yes ] && idle=$age; }
+		echo "$s $user $idle $([ "$lock" = yes ] && echo 1 || echo 0) $hint $age"
+	done
+}
+user_reason() {   # $1 start|run
+	local need=$(( IDLE_MIN*60 )) s u idle lk hint age
+	while read -r s u idle lk hint age; do
+		[ -n "$s" ] || continue
+		if [ "$lk" = 1 ] && [ "$age" != unknown ] && [ "$age" -ge "$need" ]; then continue; fi    # locked long enough: jitter does not count as use
+		if [ "$1" = run ]; then
+			if [ "$idle" != unknown ]; then [ "$idle" -lt "$RUN_ACTIVE_S" ] && { echo "user $u active (input ${idle} s ago)"; return; }
+			else [ "$hint" = no ] && { echo "user $u session not idle (logind)"; return; }; fi
+		else
+			if [ "$idle" != unknown ]; then [ "$idle" -lt "$need" ] && { echo "user $u active (last input ${idle} s ago, need ${need} s idle)"; return; }
+			else [ "$hint" = yes ] && [ "$age" != unknown ] && [ "$age" -ge "$need" ] || { echo "user $u session not idle (logind)"; return; }; fi
+		fi
+	done < <(sessions)
+	return 0
+}
+psi_reason() {
+	local v; v=$(awk '/^some/{for(i=1;i<=NF;i++) if($i ~ /^avg10=/){sub("avg10=","",$i); printf "%d", $i}}' "$PROC/pressure/cpu" 2>/dev/null)
+	[ -n "$v" ] && [ "$v" -gt "$PSI_MAX" ] && echo "CPU busy (PSI avg10 ${v}%)"
+	return 0
+}
+pause_left() {
+	local u; u=$(cat "$PAUSE_FILE" 2>/dev/null) || return 1; case $u in ''|*[!0-9]*) return 1;; esac
+	[ "$u" -gt "$NOW" ] && echo $(( u - NOW )) || return 1
+}
+busy_reason() {   # $1 start|run ; prints the reason, empty = free
+	local r p
+	p=$(pause_left) && { echo "paused by request ($((p/60)) min left)"; return; }
+	r=$(home_reason); [ -n "$r" ] && { echo "$r"; return; }
+	r=$(ac_reason); [ -n "$r" ] && { echo "$r"; return; }
+	r=$(user_reason "$1"); [ -n "$r" ] && { echo "$r"; return; }
+	[ "$1" = start ] && { r=$(psi_reason); [ -n "$r" ] && { echo "$r"; return; }; }
+	return 0
+}
+case ${1:-status} in
+	check)  r=$(busy_reason "${2:-start}"); if [ -n "$r" ]; then echo "busy: $r"; exit 1; fi; echo ok ;;
+	pause)  h=${2:-$PAUSE_DEFAULT_H}; case $h in ''|*[!0-9.]*) echo "usage: $0 pause [HOURS]" >&2; exit 2;; esac
+		mkdir -p "$(dirname "$PAUSE_FILE")"; echo $(( NOW + $(awk -v h="$h" 'BEGIN{printf "%d", h*3600}') )) > "$PAUSE_FILE"; echo "paused for ${h} h" ;;
+	resume) rm -f "$PAUSE_FILE"; echo resumed ;;
+	pause-status) p=$(pause_left) && echo "paused, $((p/60)) min left" || echo "not paused" ;;
+	status) echo "start: $(busy_reason start || true) | run: $(busy_reason run || true)"; echo "home: $(home_reason || true) | ac: $(ac_reason || true)"; echo "sessions: $(sessions | tr '\n' ';')"; echo "state: $(cat "${HIG_RUN:-/run/horcrux-idle}/state" 2>/dev/null)" ;;
+	*) echo "usage: $0 check [start|run] | status | pause [H] | resume | pause-status" >&2; exit 2 ;;
+esac
