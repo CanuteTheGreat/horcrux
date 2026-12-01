@@ -1533,6 +1533,35 @@ mod tests {
             .is_err());
     }
 
+    /// A Btrfs rollback that cannot happen is an error, and the VM keeps its
+    /// disk: the subvolume is moved back when the new snapshot can't be made.
+    #[tokio::test]
+    async fn btrfs_rollback_failure_is_an_error_and_keeps_the_disk() {
+        let dir = tempfile::tempdir().unwrap();
+
+        // nothing to roll back
+        let missing = dir.path().join("no-such-subvolume");
+        let err = restore_btrfs_snapshot(&missing.to_string_lossy(), "s")
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("move"), "{err}");
+
+        // a plain directory is no subvolume (or `btrfs` is missing): the
+        // snapshot step fails and the original comes back under its name
+        let subvol = dir.path().join("disk");
+        std::fs::create_dir(&subvol).unwrap();
+        std::fs::write(subvol.join("data"), b"live").unwrap();
+        let err = restore_btrfs_snapshot(&subvol.to_string_lossy(), "s")
+            .await
+            .unwrap_err();
+        assert!(
+            err.to_string().contains("roll back Btrfs snapshot"),
+            "{err}"
+        );
+        assert_eq!(std::fs::read(subvol.join("data")).unwrap(), b"live");
+        assert!(!dir.path().join("disk.pre-rollback").exists());
+    }
+
     // ---- QMP: a fake QEMU monitor socket ----
 
     type Seen = std::sync::Arc<std::sync::Mutex<Vec<serde_json::Value>>>;

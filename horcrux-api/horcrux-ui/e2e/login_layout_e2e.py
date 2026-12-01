@@ -80,6 +80,9 @@ def run(browser, bname, scheme, label, w, h):
     page = ctx.new_page()
     errors = []
     page.on("pageerror", lambda e: errors.append(str(e)))
+    logins = []
+    page.on("response", lambda r: logins.append(f"{r.status} {r.url.split('/api/')[-1]}") if "/auth/login" in r.url else None)
+    page.on("requestfailed", lambda r: logins.append(f"FAILED {r.url.split('/api/')[-1]}: {r.failure}") if "/auth/login" in r.url else None)
     page.add_init_script(CLS_OBSERVER)
     page.goto(f"{BASE}/login")
     form = page.locator("#login-username")
@@ -132,7 +135,15 @@ def run(browser, bname, scheme, label, w, h):
     page.fill("#login-password", "wrong-password")
     page.press("#login-password", "Enter")
     err = page.locator("#login-error")
-    expect(err).to_be_visible(timeout=15000)
+    # A failed sign-in is answered no sooner than 4 s on purpose (FAIL_FLOOR in horcrux-api auth.rs:
+    # unknown user and wrong password are indistinguishable by timing), and this runs on a shared,
+    # loaded CI host right after the whole browser suite - so allow it a generous budget instead of
+    # failing on a slow answer. What the browser saw is in the message if it still does not show.
+    try:
+        expect(err).to_be_visible(timeout=60000)
+    except AssertionError:
+        raise AssertionError(f"{tag}: no #login-error after a failed sign-in; requests seen: {logins}; "
+                             f"url {page.url}; page errors {errors}")
     g2 = page.evaluate(GEOMETRY)
     check(g2["scrollH"] <= g2["innerH"] and g2["card"]["bottom"] <= g2["innerH"] + 0.5,
           f"{tag}: with the error shown the card no longer fits (bottom {g2['card']['bottom']:.0f}, scrollHeight {g2['scrollH']}, viewport {g2['innerH']})")

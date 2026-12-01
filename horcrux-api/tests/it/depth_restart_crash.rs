@@ -341,12 +341,17 @@ async fn backup_to_a_full_storage_pool_fails_cleanly() {
     let pool_dir = dir.join("small-pool");
     std::fs::create_dir_all(&pool_dir).unwrap();
     let mounted = std::process::Command::new("mount")
-        .args(["-t", "tmpfs", "-o", "size=48m", "tmpfs"])
+        // Must stay above the backup pre-flight floor (MIN_FREE = 64 MiB in
+        // horcrux-backup ensure_free_space): below it every backup, even a
+        // tiny one, is refused up front and "a small backup fits" can never
+        // hold. The 200 MB disk still overflows it, so the ENOSPC path is
+        // what this test exercises.
+        .args(["-t", "tmpfs", "-o", "size=96m", "tmpfs"])
         .arg(&pool_dir)
         .status()
         .map(|s| s.success())
         .unwrap_or(false);
-    assert!(mounted, "mounting a 48 MB tmpfs needs root/CAP_SYS_ADMIN");
+    assert!(mounted, "mounting a 96 MB tmpfs needs root/CAP_SYS_ADMIN");
     struct Unmount(PathBuf);
     impl Drop for Unmount {
         fn drop(&mut self) {

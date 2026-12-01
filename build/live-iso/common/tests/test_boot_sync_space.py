@@ -3,6 +3,7 @@ rsync -aqx without -H needed 2.1 GiB for a 1.2 GiB /boot on 2 GiB copies)."""
 import os
 import pathlib
 import subprocess
+import tempfile
 import unittest
 
 D = pathlib.Path(__file__).resolve().parent
@@ -15,7 +16,15 @@ def _loop_usable():
     /dev/loop-control but no /dev/loopN nodes: `losetup -f` fails with ENOENT)."""
     if os.geteuid() != 0 or not os.path.exists("/dev/loop-control"):
         return False
-    return subprocess.run(["losetup", "-f"], capture_output=True).returncode == 0
+    # `losetup -f` only names a free device and succeeds even when the node is missing
+    # ("device node /dev/loop0 is lost" on attach), so probe a real attach.
+    with tempfile.NamedTemporaryFile() as f:
+        f.truncate(1 << 20)
+        r = subprocess.run(["losetup", "--find", "--show", f.name], capture_output=True, text=True)
+        if r.returncode != 0:
+            return False
+        subprocess.run(["losetup", "-d", r.stdout.strip()], capture_output=True)
+        return True
 
 
 class BootSyncSpace(unittest.TestCase):

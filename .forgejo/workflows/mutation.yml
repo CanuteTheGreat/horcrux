@@ -51,6 +51,10 @@ env:
   # --minimum-test-timeout 90: the unmutated baseline runs alone (0-2 s, so cargo-mutants auto-sets
   # 20 s), but each mutant's tests run beside the other job's rustc on a shared host and take
   # ~18 s; vm-runtime run 577 had 14 of 50 mutants "time out" at 20 s (false catches).
+  # 2026-11-30 (run 8822, storage): raised 90 -> 300. The unmutated baseline took 4 s, but on the loaded
+  # runner (load ~26, a mutant's rebuild alone 160-1000 s) every one of storage's 69 mutants hit the 90 s
+  # test limit ("69 of 69 TIMED OUT": timeouts count as caught, so the score meant nothing). A real hang
+  # still times out at 300 s; the gate still fails when all of a job's mutants do.
   CARGO_BUILD_JOBS: 2
 
 jobs:
@@ -170,7 +174,7 @@ jobs:
           # week to week.
           set +e
           cargo mutants -p "$pkg" --test-workspace=true --all-features $files $diff $shard --jobs 2 --no-shuffle \
-            --cargo-arg=--lib --timeout-multiplier 3 --minimum-test-timeout 90 --output /tmp/mutants
+            --cargo-arg=--lib --timeout-multiplier 3 --minimum-test-timeout 300 --output /tmp/mutants
           rc=$?
           set -e
           echo "cargo-mutants exit $rc (2 = missed mutants, 3 = timeouts: scored below)"

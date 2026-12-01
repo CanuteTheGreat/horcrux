@@ -79,6 +79,12 @@ if [ "$KVM" = 1 ]; then
     [ -e "$d" ] && DEV_ARGS+=(--device "$d")
   done
   [ -e /dev/kvm ] || { echo "::error::/dev/kvm missing: Incus VMs need the kvm-x86_64 runner" >&2; exit 1; }
+  # Incus refuses to create a VM ("Instance type virtual-machine is not supported", "vhost_vsock
+  # kernel module not loaded") on a host where the module is not loaded - it is not loaded on every
+  # runner after a reboot. A privileged one-shot container shares the host kernel, so it can load
+  # it (and vhost_net) before the sibling below is created, which then also gets the device nodes.
+  docker run --rm --privileged -v /lib/modules:/lib/modules:ro "$IMAGE" \
+    sh -c 'command -v modprobe >/dev/null || { apt-get update -qq && apt-get install -y -qq kmod; }; modprobe vhost_vsock; modprobe vhost_net' >/dev/null 2>&1 || true
 fi
 
 docker run -d --init --name "$NAME" --privileged --cgroupns=private --memory 6g --memory-swap 6g \
