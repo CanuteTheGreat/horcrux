@@ -124,6 +124,14 @@ pub(crate) fn qemu_img_error(op: &str, stderr: &str) -> String {
     format!("qemu-img {op}: {e}")
 }
 
+/// Arguments for the read-only verification `qemu-img compare` of two qcow2 images. `-U`
+/// (`--force-share`) opens both images without taking the write lock a running VM holds on its
+/// disk, so verifying an in-use imported copy (or a source a domain still has open) does not fail
+/// with "Failed to get shared \"write\" lock"; a compare never writes either image.
+pub(crate) fn compare_args<'a>(a: &'a str, b: &'a str) -> [&'a str; 8] {
+    ["compare", "-U", "-f", "qcow2", "-F", "qcow2", a, b]
+}
+
 pub(crate) async fn qemu_img(args: &[&str]) -> Result<String, ApiError> {
     let out = Command::new("qemu-img")
         .args(args)

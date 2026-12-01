@@ -247,7 +247,7 @@ async fn verify_copies(rec: &Record, items: &[Planned]) -> Result<(), ApiError> 
                 "the imported copy {copy} does not exist: the old source {src} is kept"
             )));
         }
-        crate::api::vm_import::qemu_img(&["compare", "-f", "qcow2", "-F", "qcow2", &src, &copy])
+        crate::api::vm_import::qemu_img(&crate::api::vm_import::compare_args(&src, &copy))
             .await
             .map_err(|e| {
                 ApiError::Conflict(format!(
@@ -567,5 +567,101 @@ mod tests {
         let r = rec(vec![item("file", "/a/b/c", Some("/x/y/z"))]);
         let j = serde_json::to_string(&r).unwrap();
         assert_eq!(serde_json::from_str::<Record>(&j).unwrap(), r);
+    }
+
+    fn qimg(args: &[&str]) {
+        let st = std::process::Command::new("qemu-img")
+            .args(args)
+            .status()
+            .expect("qemu-img");
+        assert!(st.success(), "qemu-img {args:?}");
+    }
+
+    #[test]
+    fn compare_is_read_only_force_share() {
+        let a = crate::api::vm_import::compare_args("/x/a", "/x/b");
+        assert!(a.contains(&"-U"), "{a:?}");
+        assert_eq!(a[0], "compare");
+        assert_eq!(&a[6..], &["/x/a", "/x/b"]);
+    }
+
+    fn planned_pair(src: &FsPath, copy: &FsPath) -> (Record, Vec<Planned>) {
+        let r = rec(vec![item(
+            "file",
+            src.to_str().unwrap(),
+            Some(copy.to_str().unwrap()),
+        )]);
+        let p = vec![Planned {
+            kind: "file".into(),
+            path: src.to_str().unwrap().into(),
+            bytes: 0,
+            remove: true,
+            reason: None,
+        }];
+        (r, p)
+    }
+
+    /// A running Horcrux VM holds the write lock on its disk (here: qemu-io with the image
+    /// open read-write). The verification must still pass for identical copies and still refuse
+    /// differing ones.
+    #[tokio::test]
+    async fn running_vm_lock_does_not_block_verification_but_a_difference_does() {
+        if std::process::Command::new("qemu-io")
+            .arg("--version")
+            .output()
+            .is_err()
+        {
+            return;
+        }
+        let d = tempfile::tempdir().unwrap();
+        let src = d.path().join("src.qcow2");
+        let copy = d.path().join("copy.qcow2");
+        qimg(&["create", "-q", "-f", "qcow2", src.to_str().unwrap(), "4M"]);
+        qimg(&[
+            "convert",
+            "-f",
+            "qcow2",
+            "-O",
+            "qcow2",
+            src.to_str().unwrap(),
+            copy.to_str().unwrap(),
+        ]);
+        // hold the write lock on the copy like a running VM
+        let mut holder = std::process::Command::new("qemu-io")
+            .args(["-f", "qcow2", "-c", "sleep 20000", copy.to_str().unwrap()])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("qemu-io");
+        std::thread::sleep(std::time::Duration::from_millis(1500));
+        // the lock really is held: a plain compare fails on it
+        let plain = std::process::Command::new("qemu-img")
+            .args(["compare", "-f", "qcow2", "-F", "qcow2"])
+            .arg(&src)
+            .arg(&copy)
+            .output()
+            .unwrap();
+        let plain_blocked = !plain.status.success();
+
+        let (r, p) = planned_pair(&src, &copy);
+        let same = verify_copies(&r, &p).await;
+
+        // now the copy genuinely differs (lock holder stopped first)
+        let _ = holder.kill();
+        let _ = holder.wait();
+        let st = std::process::Command::new("qemu-io")
+            .args(["-f", "qcow2", "-c", "write -P 0x5a 0 64k"])
+            .arg(&copy)
+            .output()
+            .unwrap();
+        assert!(st.status.success());
+        let differ = verify_copies(&r, &p).await;
+        let (rm, pm) = planned_pair(&src, &d.path().join("nope.qcow2"));
+        let missing = verify_copies(&rm, &pm).await;
+
+        assert!(plain_blocked, "test premise: lock must be held");
+        assert!(same.is_ok(), "{same:?}");
+        assert!(matches!(differ, Err(ApiError::Conflict(_))), "{differ:?}");
+        assert!(matches!(missing, Err(ApiError::Conflict(_))), "{missing:?}");
     }
 }

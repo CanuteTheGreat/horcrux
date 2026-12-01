@@ -77,10 +77,56 @@ fn spa_shell(index: PathBuf) -> SpaFallback {
     }))
 }
 
+/// Whether a UI file name carries a content hash (trunk's `--filehash`: `main-827b1dcc9bdac823.css`,
+/// `horcrux-ui-f96a28d1cc07d0fb_bg.wasm`, `snippets/horcrux-ui-b3c670737def319f/inline0.js`): 16 lowercase hex
+/// digits after a `-` that run to the extension (or to `_bg`) or to the end of a directory name. The name changes
+/// whenever the content does, so the file may be cached for good.
+pub fn is_fingerprinted(path: &str) -> bool {
+    let hex16 =
+        |s: &str| s.len() == 16 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+    path.split('/').filter(|seg| !seg.is_empty()).any(|seg| {
+        let stem = seg.split('.').next().unwrap_or(seg);
+        let stem = stem.strip_suffix("_bg").unwrap_or(stem);
+        stem.rsplit_once('-').is_some_and(|(_, h)| hex16(h))
+    })
+}
+
+/// Cache policy by path. Fingerprinted bundle files are immutable: browsers keep them without asking again, and a
+/// new build links NEW names from `index.html`. Everything else (the shell at `/` and `/index.html`, favicons,
+/// license text, unhashed files) must be revalidated every time: without a Cache-Control header a browser caches
+/// a file that has a Last-Modified heuristically (a share of its age), so a stale shell kept linking last build's
+/// bundles after an update and fixed pages (login layout, 2026-11-30) never showed.
+pub fn cache_control_for(path: &str) -> &'static str {
+    if is_fingerprinted(path) {
+        "public, max-age=31536000, immutable"
+    } else {
+        "no-cache"
+    }
+}
+
 /// The service serving the web UI: real files from `ui_dir`, the SPA shell
 /// (200) for client-side routes, 404 for missing assets and API paths.
-pub fn ui_service(ui_dir: &Path) -> ServeDir<SpaFallback> {
-    ServeDir::new(ui_dir).fallback(spa_shell(ui_dir.join("index.html")))
+/// Every successful answer carries its Cache-Control (see `cache_control_for`).
+pub fn ui_service(ui_dir: &Path) -> SpaFallback {
+    use tower::ServiceExt;
+    let inner = ServeDir::new(ui_dir).fallback(spa_shell(ui_dir.join("index.html")));
+    tower::util::BoxCloneService::new(tower::service_fn(move |req: Request<Body>| {
+        let path = req.uri().path().to_string();
+        let inner = inner.clone();
+        async move {
+            let mut res = match inner.oneshot(req).await {
+                Ok(r) => r.map(Body::new),
+                Err(e) => match e {},
+            };
+            if res.status().is_success() && !res.headers().contains_key(header::CACHE_CONTROL) {
+                res.headers_mut().insert(
+                    header::CACHE_CONTROL,
+                    header::HeaderValue::from_static(cache_control_for(&path)),
+                );
+            }
+            Ok(res)
+        }
+    }))
 }
 
 /// Candidate locations, most specific (packaged install) first.
@@ -236,6 +282,69 @@ mod tests {
             let (status, _, body) = get(dir.path(), path).await;
             assert_eq!(status, StatusCode::NOT_FOUND, "{path}");
             assert!(!body.contains("shell"), "{path}: {body}");
+        }
+    }
+
+    #[test]
+    fn bundle_names_are_fingerprinted_and_the_shell_is_not() {
+        for p in [
+            "/main-827b1dcc9bdac823.css",
+            "/horcrux-ui-5f63bd2d5bdeb224.js",
+            "/horcrux-ui-f96a28d1cc07d0fb_bg.wasm",
+            "/snippets/horcrux-ui-b3c670737def319f/inline0.js",
+        ] {
+            assert!(is_fingerprinted(p), "{p}");
+            assert_eq!(
+                cache_control_for(p),
+                "public, max-age=31536000, immutable",
+                "{p}"
+            );
+        }
+        for p in [
+            "/",
+            "/index.html",
+            "/login",
+            "/favicon.ico",
+            "/THIRD-PARTY-LICENSES.txt",
+            "/brand/crest.png",
+            "/ui-map/map.js",
+            "/main.css",
+            "/main-abc.css",
+        ] {
+            assert!(!is_fingerprinted(p), "{p}");
+            assert_eq!(cache_control_for(p), "no-cache", "{p}");
+        }
+    }
+
+    #[tokio::test]
+    async fn shell_is_never_cached_and_hashed_assets_are_immutable() {
+        use tower::ServiceExt;
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("index.html"), "<html>shell</html>").unwrap();
+        std::fs::write(dir.path().join("main-827b1dcc9bdac823.css"), "body{}").unwrap();
+        std::fs::write(dir.path().join("favicon.ico"), "x").unwrap();
+        let app = axum::Router::new().fallback_service(ui_service(dir.path()));
+        for (path, want) in [
+            ("/", "no-cache"),
+            ("/index.html", "no-cache"),
+            ("/login", "no-cache"),
+            ("/favicon.ico", "no-cache"),
+            (
+                "/main-827b1dcc9bdac823.css",
+                "public, max-age=31536000, immutable",
+            ),
+        ] {
+            let res = app
+                .clone()
+                .oneshot(Request::get(path).body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(res.status(), StatusCode::OK, "{path}");
+            assert_eq!(
+                res.headers().get(header::CACHE_CONTROL).unwrap(),
+                want,
+                "{path}"
+            );
         }
     }
 }

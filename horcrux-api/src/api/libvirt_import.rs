@@ -1178,13 +1178,10 @@ async fn copy_disk(src: &str, dst: &FsPath, report: &(dyn Fn(f32) + Sync)) -> Re
         )));
     }
     // verify the copy against the source before anything points at it
-    let c = low_priority(
-        "qemu-img",
-        &["compare", "-f", "qcow2", "-F", "qcow2", src, &d],
-    )
-    .output()
-    .await
-    .map_err(|e| ApiError::Internal(format!("qemu-img compare: {e}")))?;
+    let c = low_priority("qemu-img", &crate::api::vm_import::compare_args(src, &d))
+        .output()
+        .await
+        .map_err(|e| ApiError::Internal(format!("qemu-img compare: {e}")))?;
     if !c.status.success() {
         return Err(ApiError::Internal(format!(
             "the copy of {src} differs from the source: {}{}",

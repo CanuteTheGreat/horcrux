@@ -71,6 +71,26 @@ GEOMETRY = """() => {
 }"""
 
 
+def check_asset_caching(pw):
+    """The shell is always revalidated and every bundle file is content-hashed and immutable, so an update's
+    fixes (this page's layout, 2026-11-30) reach browsers instead of a stale cached bundle."""
+    import re
+    req = pw.request.new_context(ignore_https_errors=True)
+    for path in ("/", "/login"):
+        r = req.get(f"{BASE}{path}")
+        cc = r.headers.get("cache-control", "")
+        check("no-cache" in cc or "no-store" in cc, f"{path}: the HTML shell must be revalidated (Cache-Control {cc!r})")
+    html = req.get(f"{BASE}/login").text()
+    assets = re.findall(r'(?:href|from|module_or_path:)\s*=?\s*[\'"](/[^\'"]+\.(?:js|wasm|css))[\'"]', html)
+    check(len(assets) >= 3, f"shell links too few bundle files: {assets}")
+    # /ui-map/* is the shared map component (served by the API, loaded on demand), not part of the trunk bundle
+    for a in sorted(set(x for x in assets if not x.startswith('/ui-map/'))):
+        check(re.search(r"-[0-9a-f]{16}[._/]", a) is not None, f"bundle file {a} has no content hash in its name")
+        cc = req.get(f"{BASE}{a}").headers.get("cache-control", "")
+        check("immutable" in cc and "max-age=31536000" in cc, f"bundle file {a}: Cache-Control {cc!r} is not immutable")
+    req.dispose()
+
+
 def run(browser, bname, scheme, label, w, h):
     tag = f"{bname}-{label}-{scheme}"
     ctx = browser.new_context(ignore_https_errors=True, color_scheme=scheme,
@@ -96,6 +116,13 @@ def run(browser, bname, scheme, label, w, h):
 
     check(g["card"]["top"] >= 0 and g["card"]["bottom"] <= g["innerH"] + 0.5,
           f"{tag}: login card not inside the first viewport (top {g['card']['top']:.0f}, bottom {g['card']['bottom']:.0f}, viewport {g['innerH']})")
+    # the owner-visible symptom, stated directly: the password field (the thing he types into) is in the first
+    # viewport, not under a viewport-tall empty block (a stale or regressed bundle once put it ~100vh down)
+    pw = page.locator("#login-password").bounding_box()
+    check(pw is not None and pw["y"] + pw["height"] <= g["innerH"] and pw["y"] < g["innerH"],
+          f"{tag}: password field not inside the first viewport (boundingRect {pw}, viewport height {g['innerH']})")
+    check(pw is not None and pw["y"] < g["innerH"] / 2 + 150,
+          f"{tag}: password field far below the top, an empty block above the form? (top {pw and pw['y']:.0f}, viewport {g['innerH']})")
     check(g["card"]["left"] >= 0 and g["card"]["right"] <= g["innerW"] + 0.5, f"{tag}: login card wider than the viewport")
     check(g["scrollH"] <= g["innerH"], f"{tag}: vertical scroll (scrollHeight {g['scrollH']} > {g['innerH']})")
     check(g["scrollW"] <= g["innerW"], f"{tag}: horizontal scroll (scrollWidth {g['scrollW']} > {g['innerW']})")
@@ -160,6 +187,7 @@ def run(browser, bname, scheme, label, w, h):
 
 def main():
     with sync_playwright() as p:
+        check_asset_caching(p)
         browsers = [("firefox", p.firefox), ("chromium", p.chromium)]
         only = os.environ.get("BROWSERS")
         if only:
