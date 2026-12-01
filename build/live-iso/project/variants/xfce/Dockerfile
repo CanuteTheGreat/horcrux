@@ -22,7 +22,7 @@ RUN --mount=type=cache,id=${BINPKG_ID},target=/var/cache/binpkgs,sharing=locked 
     [ "${INIT}" = openrc ] || { echo "the xfce edition is OpenRC only"; exit 1; }; \
     eselect profile set default/linux/amd64/23.0/desktop; \
     export FEATURES="-ccache"; \
-    pk=$(sed -E -e s/#.*// /tmp/packages-desktop.txt | tr n  ); \
+    pk=$(sed -E -e 's/#.*//' /tmp/packages-desktop.txt | tr '\n' ' '); \
     emerge --update --newuse $pk || { rc=$?; \
       echo "== desktop emerge failed (rc=$rc): failing build logs (BuildKit truncates the real compiler error)"; \
       for f in $(ls -t /var/tmp/portage/*/*/temp/build.log 2>/dev/null | head -3); do echo "=== $f"; grep -n -E "FAILED:|error:|Killed|signal|internal compiler|No space" "$f" | tail -15; tail -30 "$f"; done; free -m | head -2; \
