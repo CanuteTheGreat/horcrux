@@ -158,8 +158,22 @@ cid=$(docker create $ROOTFS_IMG /bin/true)
 if [ -n "${SECUREBOOT_KEY_FILE:-}" ] && [ -z "${SECUREBOOT_SIGNING_KEY:-}" ]; then SECUREBOOT_SIGNING_KEY=$(cat "$SECUREBOOT_KEY_FILE"); fi
 if [ -n "${SECUREBOOT_CERT_FILE:-}" ] && [ -z "${SECUREBOOT_CERT:-}" ]; then SECUREBOOT_CERT=$(cat "$SECUREBOOT_CERT_FILE"); fi
 export SECUREBOOT=${SECUREBOOT:-auto} SECUREBOOT_SIGNING_KEY=${SECUREBOOT_SIGNING_KEY:-} SECUREBOOT_CERT=${SECUREBOOT_CERT:-}
-docker export "$cid" | docker run -i $PLAT -e ARCH=$ARCH -e "SQUASH_COMP=${SQUASH_COMP:-}" -e SECUREBOOT -e SECUREBOOT_SIGNING_KEY -e SECUREBOOT_CERT --name $TAG-asm --memory=8g --cpus=$JOBS $TAG-tools \
+# The runner's disk janitor can still untag the just-built tools image on a busy shared host (Horcrux run 9268: "pull access denied for
+# horcrux-live-<pid>-tools" right after the build printed its id). The build is BuildKit-cached, so re-making it costs seconds: rebuild
+# whenever the image is gone and retry the assembly run (up to 3 tries), instead of failing a 50-minute ISO build on a race.
+assemble_run() {
+  docker image inspect "$TAG-tools" >/dev/null 2>&1 || docker build $PLAT $ARCHARGS -q -f common/Dockerfile.tools -t $TAG-tools . >/dev/null
+  docker export "$cid" | docker run -i $PLAT -e ARCH=$ARCH -e "SQUASH_COMP=${SQUASH_COMP:-}" -e SECUREBOOT -e SECUREBOOT_SIGNING_KEY -e SECUREBOOT_CERT --name $TAG-asm --memory=8g --cpus=$JOBS $TAG-tools \
     sh -c "mkdir -p /work/root /out && tar -x -C /work/root --anchored --exclude='dev/*' && assemble-iso.sh /work/root /out/$ISO_NAME '$ISO_LABEL' '$PROJECT_TITLE' '$PROJECT'"
+}
+for _try in 1 2 3; do
+  assemble_run && break
+  rc=$?
+  [ "$_try" = 3 ] && exit "$rc"
+  docker image inspect "$TAG-tools" >/dev/null 2>&1 && exit "$rc"   # the image is there: a real assembly failure, not the untag race
+  echo "WARN: $TAG-tools vanished before the assembly run (rc=$rc); rebuilding it and retrying ($_try/3)"
+  docker rm -f $TAG-asm >/dev/null 2>&1 || true
+done
 docker rm -v "$cid" >/dev/null; cid=
 docker cp $TAG-asm:/out/$ISO_NAME "$OUT/$ISO_NAME"
 ( cd "$OUT" && sha256sum "$ISO_NAME" > "$ISO_NAME.sha256" && cat "$ISO_NAME.sha256" )
