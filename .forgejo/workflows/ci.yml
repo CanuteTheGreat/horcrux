@@ -31,6 +31,8 @@ on:
         default: 'false'
 
 env:
+  RW_CACHE_HUB_HTTPS: ${{ vars.RW_CACHE_HUB_HTTPS }}
+  RW_CACHE_PIN: ${{ vars.RW_CACHE_PIN }}
   CARGO_TERM_COLOR: always
   RUST_BACKTRACE: 1
   # Build memory (target: every job <= 6 GB). CI builds are throwaway:
@@ -297,7 +299,9 @@ jobs:
       - name: Shared build cache (rw-build-cache)
         continue-on-error: true
         run: |
-          curl -fsS -m 5 http://10.1.10.103:8088/ci/env.sh -o /tmp/rw-cache-env.sh && RW_CACHE_WANT=rust RW_CACHE_EXPORT=1 . /tmp/rw-cache-env.sh || true
+          if [ -n '${{ vars.RW_CACHE_PIN }}' ] && [ -n '${{ vars.RW_CACHE_HUB_HTTPS }}' ] && curl -fsS -m 10 -k --pinnedpubkey '${{ vars.RW_CACHE_PIN }}' 'https://${{ vars.RW_CACHE_HUB_HTTPS }}/ci/env.sh' -o /tmp/rw-cache-env.sh; then
+            RW_CACHE_PIN='${{ vars.RW_CACHE_PIN }}' RW_CACHE_HUB_HTTPS='${{ vars.RW_CACHE_HUB_HTTPS }}' RW_CACHE_WANT=rust RW_CACHE_EXPORT=1 . /tmp/rw-cache-env.sh || true
+          else echo "rw-build-cache: env.sh not fetched (unverified), building uncached"; fi
       - name: Default build serves /ha/* (cluster is a default feature)
         # A default `cargo build` / the shipped image must include `cluster`,
         # else every /ha/* page says "Not available in this build".
@@ -442,7 +446,9 @@ jobs:
       - name: Shared build cache (rw-build-cache)
         continue-on-error: true
         run: |
-          curl -fsS -m 5 http://10.1.10.103:8088/ci/env.sh -o /tmp/rw-cache-env.sh && RW_CACHE_WANT=rust RW_CACHE_EXPORT=1 . /tmp/rw-cache-env.sh || true
+          if [ -n '${{ vars.RW_CACHE_PIN }}' ] && [ -n '${{ vars.RW_CACHE_HUB_HTTPS }}' ] && curl -fsS -m 10 -k --pinnedpubkey '${{ vars.RW_CACHE_PIN }}' 'https://${{ vars.RW_CACHE_HUB_HTTPS }}/ci/env.sh' -o /tmp/rw-cache-env.sh; then
+            RW_CACHE_PIN='${{ vars.RW_CACHE_PIN }}' RW_CACHE_HUB_HTTPS='${{ vars.RW_CACHE_HUB_HTTPS }}' RW_CACHE_WANT=rust RW_CACHE_EXPORT=1 . /tmp/rw-cache-env.sh || true
+          else echo "rw-build-cache: env.sh not fetched (unverified), building uncached"; fi
       - name: Build horcrux-api server (for integration tests)
         run: |
           bash "$GITHUB_WORKSPACE/ci/mem-probe.sh" mark "Build horcrux-api server (for integration tests)"
@@ -919,7 +925,9 @@ jobs:
       - name: Shared build cache (rw-build-cache)
         continue-on-error: true
         run: |
-          curl -fsS -m 5 http://10.1.10.103:8088/ci/env.sh -o /tmp/rw-cache-env.sh && RW_CACHE_WANT=rust RW_CACHE_EXPORT=1 . /tmp/rw-cache-env.sh || true
+          if [ -n '${{ vars.RW_CACHE_PIN }}' ] && [ -n '${{ vars.RW_CACHE_HUB_HTTPS }}' ] && curl -fsS -m 10 -k --pinnedpubkey '${{ vars.RW_CACHE_PIN }}' 'https://${{ vars.RW_CACHE_HUB_HTTPS }}/ci/env.sh' -o /tmp/rw-cache-env.sh; then
+            RW_CACHE_PIN='${{ vars.RW_CACHE_PIN }}' RW_CACHE_HUB_HTTPS='${{ vars.RW_CACHE_HUB_HTTPS }}' RW_CACHE_WANT=rust RW_CACHE_EXPORT=1 . /tmp/rw-cache-env.sh || true
+          else echo "rw-build-cache: env.sh not fetched (unverified), building uncached"; fi
       - name: Build (features=${{ matrix.features }})
         # Deliberately NOT passing --target here even though the matrix
         # names a target triple (kept for cache-key/toolchain-install
@@ -985,7 +993,9 @@ jobs:
       - name: Shared build cache (rw-build-cache)
         continue-on-error: true
         run: |
-          curl -fsS -m 5 http://10.1.10.103:8088/ci/env.sh -o /tmp/rw-cache-env.sh && RW_CACHE_WANT=rust RW_CACHE_EXPORT=1 . /tmp/rw-cache-env.sh || true
+          if [ -n '${{ vars.RW_CACHE_PIN }}' ] && [ -n '${{ vars.RW_CACHE_HUB_HTTPS }}' ] && curl -fsS -m 10 -k --pinnedpubkey '${{ vars.RW_CACHE_PIN }}' 'https://${{ vars.RW_CACHE_HUB_HTTPS }}/ci/env.sh' -o /tmp/rw-cache-env.sh; then
+            RW_CACHE_PIN='${{ vars.RW_CACHE_PIN }}' RW_CACHE_HUB_HTTPS='${{ vars.RW_CACHE_HUB_HTTPS }}' RW_CACHE_WANT=rust RW_CACHE_EXPORT=1 . /tmp/rw-cache-env.sh || true
+          else echo "rw-build-cache: env.sh not fetched (unverified), building uncached"; fi
       - name: Install trunk + wasm tools
         # Prebuilt binaries (`cargo install trunk` hits a lightningcss/cssparser conflict), matching
         # the container's real arch (arm64 runners also take this job). ci/install-wasm-tools.sh also
@@ -1071,7 +1081,9 @@ jobs:
       - name: Shared build cache (rw-build-cache)
         continue-on-error: true
         run: |
-          curl -fsS -m 5 http://10.1.10.103:8088/ci/env.sh -o /tmp/rw-cache-env.sh && RW_CACHE_WANT=rust RW_CACHE_EXPORT=1 . /tmp/rw-cache-env.sh || true
+          if [ -n '${{ vars.RW_CACHE_PIN }}' ] && [ -n '${{ vars.RW_CACHE_HUB_HTTPS }}' ] && curl -fsS -m 10 -k --pinnedpubkey '${{ vars.RW_CACHE_PIN }}' 'https://${{ vars.RW_CACHE_HUB_HTTPS }}/ci/env.sh' -o /tmp/rw-cache-env.sh; then
+            RW_CACHE_PIN='${{ vars.RW_CACHE_PIN }}' RW_CACHE_HUB_HTTPS='${{ vars.RW_CACHE_HUB_HTTPS }}' RW_CACHE_WANT=rust RW_CACHE_EXPORT=1 . /tmp/rw-cache-env.sh || true
+          else echo "rw-build-cache: env.sh not fetched (unverified), building uncached"; fi
       - name: Install cargo-audit
         run: |
           bash "$GITHUB_WORKSPACE/ci/mem-probe.sh" mark "Install cargo-audit"
@@ -1358,7 +1370,9 @@ jobs:
       - name: Shared build cache (rw-build-cache)
         continue-on-error: true
         run: |
-          curl -fsS -m 5 http://10.1.10.103:8088/ci/env.sh -o /tmp/rw-cache-env.sh && RW_CACHE_WANT=rust RW_CACHE_EXPORT=1 . /tmp/rw-cache-env.sh || true
+          if [ -n '${{ vars.RW_CACHE_PIN }}' ] && [ -n '${{ vars.RW_CACHE_HUB_HTTPS }}' ] && curl -fsS -m 10 -k --pinnedpubkey '${{ vars.RW_CACHE_PIN }}' 'https://${{ vars.RW_CACHE_HUB_HTTPS }}/ci/env.sh' -o /tmp/rw-cache-env.sh; then
+            RW_CACHE_PIN='${{ vars.RW_CACHE_PIN }}' RW_CACHE_HUB_HTTPS='${{ vars.RW_CACHE_HUB_HTTPS }}' RW_CACHE_WANT=rust RW_CACHE_EXPORT=1 . /tmp/rw-cache-env.sh || true
+          else echo "rw-build-cache: env.sh not fetched (unverified), building uncached"; fi
       - name: Build each USE-flag feature on its own
         # The Test job builds --all-features, which hides code that only
         # compiles when some *other* feature is also on. A Gentoo user can
@@ -1449,7 +1463,9 @@ jobs:
       - name: Shared build cache (rw-build-cache)
         continue-on-error: true
         run: |
-          curl -fsS -m 5 http://10.1.10.103:8088/ci/env.sh -o /tmp/rw-cache-env.sh && RW_CACHE_WANT=rust RW_CACHE_EXPORT=1 . /tmp/rw-cache-env.sh || true
+          if [ -n '${{ vars.RW_CACHE_PIN }}' ] && [ -n '${{ vars.RW_CACHE_HUB_HTTPS }}' ] && curl -fsS -m 10 -k --pinnedpubkey '${{ vars.RW_CACHE_PIN }}' 'https://${{ vars.RW_CACHE_HUB_HTTPS }}/ci/env.sh' -o /tmp/rw-cache-env.sh; then
+            RW_CACHE_PIN='${{ vars.RW_CACHE_PIN }}' RW_CACHE_HUB_HTTPS='${{ vars.RW_CACHE_HUB_HTTPS }}' RW_CACHE_WANT=rust RW_CACHE_EXPORT=1 . /tmp/rw-cache-env.sh || true
+          else echo "rw-build-cache: env.sh not fetched (unverified), building uncached"; fi
       - name: Build web UI and API
         run: |
           bash "$GITHUB_WORKSPACE/ci/mem-probe.sh" mark "Build web UI and API"

@@ -40,7 +40,9 @@ jobs:
     timeout-minutes: 25
     steps:
       - name: Ubuntu mirror failover (build-cache hub)
-        run: curl -fsS -m 5 http://10.1.10.103:8088/ci/apt-mirror.sh | sh || true
+        run: |
+          # HTTPS + pinned hub key (owner variables); unverified or failed fetch = script not run
+          f=$(mktemp); if [ -n '${{ vars.RW_CACHE_PIN }}' ] && [ -n '${{ vars.RW_CACHE_HUB_HTTPS }}' ] && curl -fsS -m 10 -k --pinnedpubkey '${{ vars.RW_CACHE_PIN }}' -o "$f" 'https://${{ vars.RW_CACHE_HUB_HTTPS }}/ci/apt-mirror.sh'; then sh "$f" || true; else echo "rw-apt-mirror: hub script not fetched (unverified), skipped"; fi; rm -f "$f"
       - name: Install tools
         run: |
           apt-get update -qq
@@ -130,7 +132,9 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Ubuntu mirror failover (build-cache hub)
-        run: curl -fsS -m 5 http://10.1.10.103:8088/ci/apt-mirror.sh | sh || true
+        run: |
+          # HTTPS + pinned hub key (owner variables); unverified or failed fetch = script not run
+          f=$(mktemp); if [ -n '${{ vars.RW_CACHE_PIN }}' ] && [ -n '${{ vars.RW_CACHE_HUB_HTTPS }}' ] && curl -fsS -m 10 -k --pinnedpubkey '${{ vars.RW_CACHE_PIN }}' -o "$f" 'https://${{ vars.RW_CACHE_HUB_HTTPS }}/ci/apt-mirror.sh'; then sh "$f" || true; else echo "rw-apt-mirror: hub script not fetched (unverified), skipped"; fi; rm -f "$f"
       - name: Purge Cloudflare cache (retries 429/5xx)
         env:
           CF_PURGE_TOKEN: ${{ secrets.CF_PURGE_TOKEN }}
@@ -148,7 +152,9 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Ubuntu mirror failover (build-cache hub)
-        run: curl -fsS -m 5 http://10.1.10.103:8088/ci/apt-mirror.sh | sh || true
+        run: |
+          # HTTPS + pinned hub key (owner variables); unverified or failed fetch = script not run
+          f=$(mktemp); if [ -n '${{ vars.RW_CACHE_PIN }}' ] && [ -n '${{ vars.RW_CACHE_HUB_HTTPS }}' ] && curl -fsS -m 10 -k --pinnedpubkey '${{ vars.RW_CACHE_PIN }}' -o "$f" 'https://${{ vars.RW_CACHE_HUB_HTTPS }}/ci/apt-mirror.sh'; then sh "$f" || true; else echo "rw-apt-mirror: hub script not fetched (unverified), skipped"; fi; rm -f "$f"
       - name: Submit sitemap URLs to IndexNow
         run: |
           command -v curl >/dev/null || { apt-get update -qq && apt-get install -y -qq curl; }
@@ -165,7 +171,9 @@ jobs:
     timeout-minutes: 30
     steps:
       - name: Ubuntu mirror failover (build-cache hub)
-        run: curl -fsS -m 5 http://10.1.10.103:8088/ci/apt-mirror.sh | sh || true
+        run: |
+          # HTTPS + pinned hub key (owner variables); unverified or failed fetch = script not run
+          f=$(mktemp); if [ -n '${{ vars.RW_CACHE_PIN }}' ] && [ -n '${{ vars.RW_CACHE_HUB_HTTPS }}' ] && curl -fsS -m 10 -k --pinnedpubkey '${{ vars.RW_CACHE_PIN }}' -o "$f" 'https://${{ vars.RW_CACHE_HUB_HTTPS }}/ci/apt-mirror.sh'; then sh "$f" || true; else echo "rw-apt-mirror: hub script not fetched (unverified), skipped"; fi; rm -f "$f"
       - name: Install tools
         run: |
           apt-get update -qq

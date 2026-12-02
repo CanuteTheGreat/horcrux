@@ -30,6 +30,8 @@ concurrency:
   cancel-in-progress: false
 
 env:
+  RW_CACHE_HUB_HTTPS: ${{ vars.RW_CACHE_HUB_HTTPS }}
+  RW_CACHE_PIN: ${{ vars.RW_CACHE_PIN }}
   CARGO_TERM_COLOR: always
 
 jobs:
@@ -44,7 +46,9 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Ubuntu mirror failover (build-cache hub)
-        run: curl -fsS -m 5 http://10.1.10.103:8088/ci/apt-mirror.sh | sh || true
+        run: |
+          # HTTPS + pinned hub key (owner variables); unverified or failed fetch = script not run
+          f=$(mktemp); if [ -n '${{ vars.RW_CACHE_PIN }}' ] && [ -n '${{ vars.RW_CACHE_HUB_HTTPS }}' ] && curl -fsS -m 10 -k --pinnedpubkey '${{ vars.RW_CACHE_PIN }}' -o "$f" 'https://${{ vars.RW_CACHE_HUB_HTTPS }}/ci/apt-mirror.sh'; then sh "$f" || true; else echo "rw-apt-mirror: hub script not fetched (unverified), skipped"; fi; rm -f "$f"
       - name: Ensure Node.js is present (self-heal)
         run: |
           if ! command -v node >/dev/null 2>&1; then

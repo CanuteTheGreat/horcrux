@@ -16,7 +16,9 @@ hx_sibling_apt_prep() {
     # that answers). Fetched once here (bare ubuntu images have no curl) and run inside each container; fail-open.
     if [ -z "${RW_APT_OFF:-}" ]; then
         helper=$(mktemp)
-        curl -fsS -m 5 "http://${RW_CACHE_HUB:-10.1.10.103:8088}/ci/apt-mirror.sh" -o "$helper" 2>/dev/null \
+        # executable: HTTPS with the hub's pinned key only (owner variables via the workflow env), else not run
+        { [ -n "${RW_CACHE_PIN:-}" ] && [ -n "${RW_CACHE_HUB_HTTPS:-}" ] \
+            && curl -fsS -m 10 -k --pinnedpubkey "$RW_CACHE_PIN" "https://$RW_CACHE_HUB_HTTPS/ci/apt-mirror.sh" -o "$helper" 2>/dev/null; } \
             || { rm -f "$helper"; helper=""; }
     fi
     for c in "$@"; do

@@ -14,10 +14,13 @@ APT_OPTS="-o Acquire::Retries=5 -o Acquire::http::Timeout=20 -o Acquire::https::
 sudo rm -f /etc/apt/sources.list.d/*ppa* 2>/dev/null || true
 # Point apt at the shared build-cache hub's /ubuntu proxy (it fails over between kernel.org, MIT and
 # archive.ubuntu.com, and caches). The helper is served by the hub, falls back to a direct mirror probe when the
-# hub is down, and never fails this script. RW_APT_OFF=1 skips it; RW_CACHE_HUB overrides the hub address.
+# hub is down, and never fails this script. RW_APT_OFF=1 skips it. It is executable code, so it is fetched over HTTPS
+# with the hub's pinned key only (RW_CACHE_HUB_HTTPS + RW_CACHE_PIN, the Forgejo owner variables, passed in the workflow
+# env); unset or failed = not run (fail closed).
 if [ -z "${RW_APT_OFF:-}" ]; then
   rw_apt_helper=$(mktemp)
-  if curl -fsS -m 5 "http://${RW_CACHE_HUB:-10.1.10.103:8088}/ci/apt-mirror.sh" -o "$rw_apt_helper" 2>/dev/null; then
+  if [ -n "${RW_CACHE_PIN:-}" ] && [ -n "${RW_CACHE_HUB_HTTPS:-}" ] \
+     && curl -fsS -m 10 -k --pinnedpubkey "$RW_CACHE_PIN" "https://$RW_CACHE_HUB_HTTPS/ci/apt-mirror.sh" -o "$rw_apt_helper" 2>/dev/null; then
     sh "$rw_apt_helper" || true
   fi
   rm -f "$rw_apt_helper"
