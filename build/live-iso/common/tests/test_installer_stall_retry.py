@@ -61,7 +61,8 @@ class StallRetry(unittest.TestCase):
         a = types.SimpleNamespace(flow="auto", out=os.environ.get("TMPDIR", "/tmp"), fs="zfs", zfs_raid="single", disk_gb=1)
         self.r.a = a
         self.r.disk = self.r.disk2 = os.path.join(a.out, "stall-test-disk.qcow2")
-        self.q.subprocess = types.SimpleNamespace(check_call=lambda *x, **k: calls.append("recreate"))
+        self.q.subprocess = types.SimpleNamespace(DEVNULL=-3, call=lambda *x, **k: (calls.append("recreate"), 0)[1],
+                                                  check_call=lambda *x, **k: calls.append("recreate-checked"))
 
         def once(nvars, retry):
             calls.append(("once", retry))
