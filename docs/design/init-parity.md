@@ -44,7 +44,7 @@ Decisions:
   `/etc/dracut.conf.d/05-init.conf`): dmsquash-live, zfs, the horcrux-unlock/tpm-unlock modules, their hooks and passphrase prompts behave
   identically; systemd starts as PID 1 after switch_root. `sys-kernel/installkernel -systemd` on both, so kernels are `/boot/vmlinuz-<ver>`
   (horcrux-be, GRUB and the installer rely on it).
-- **Same network stack.** dhcpcd + iwd on both (journald replaces sysklogd on systemd); ZFS: `zfs-import-cache`, `zfs-mount`, `zfs-zed`,
+- **Same network stack.** dhcpcd + wpa_supplicant on both (desktop editions: NetworkManager with the wpa_supplicant backend on both, net-misc/horcrux-nm-wifi) (journald replaces sysklogd on systemd); ZFS: `zfs-import-cache`, `zfs-mount`, `zfs-zed`,
   `zfs-import.target`, `zfs.target` enabled.
 - **GNOME on systemd** uses profile `desktop/gnome/systemd`, upstream `gnome-session` and systemd-logind (no gnome-session-openrc, none of its
   patches); per-init USE in `variants/gnome-light/portage/package.use/init-{openrc,systemd}`. The desktop gates check PipeWire socket

@@ -83,6 +83,11 @@ RUN set -e; chmod 644 /usr/share/horcrux/desktop/*; \
     for p in $(grep -v '^#' /tmp/public-forbidden.txt); do if qlist -I "$p" | grep .; then echo "PERSONAL/MACHINE PACKAGE $p IN A PUBLIC IMAGE"; exit 1; fi; done; rm -f /tmp/public-forbidden.txt; \
     # GATE: the desktop edition sits on the core (every shared fix lives there, not in the GNOME package)
     qlist -I sys-apps/horcrux-core net-misc/horcrux-time net-misc/horcrux-chrony-nm sys-apps/horcrux-firstboot sys-apps/horcrux-backup | wc -l | grep -qx 5; \
+    # GATE: NetworkManager's Wi-Fi backend is wpa_supplicant (iwd roam aborts popped "Activation of network connection failed"): package-owned config, wpa_supplicant\
+    # installed with its D-Bus activation file (no service needed), NetworkManager built with the backend. Same on OpenRC and systemd images.\
+    grep -qx 'wifi.backend=wpa_supplicant' /etc/NetworkManager/conf.d/20-horcrux-wifi.conf && grep -qx 'wifi.powersave=2' /etc/NetworkManager/conf.d/20-horcrux-wifi.conf && qfile -q /etc/NetworkManager/conf.d/20-horcrux-wifi.conf; \
+    qlist -I net-wireless/wpa_supplicant net-misc/horcrux-nm-wifi | wc -l | grep -qx 2; test -e /usr/share/dbus-1/system-services/fi.w1.wpa_supplicant1.service; \
+    qlist -U net-misc/networkmanager | grep -qx wpa_supplicant; \
     # build-only toolchains the source rebuilds (gsd patches, horcrux-gnome-defaults) can leave behind: depclean removes them only when nothing
     # in @world/runtime deps needs them (rust-bin alone is ~1 GB uncompressed); never fails the build
     emerge --depclean --with-bdeps=n dev-lang/rust-bin dev-lang/go dev-util/rustup app-eselect/eselect-rust > /tmp/depclean-tools.log 2>&1 || true; tail -8 /tmp/depclean-tools.log; rm -f /tmp/depclean-tools.log; \

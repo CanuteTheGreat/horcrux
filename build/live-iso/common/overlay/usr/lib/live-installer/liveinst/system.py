@@ -288,29 +288,92 @@ def detect_link_change(names, timeout=45, tick=None):
     return None
 
 
-def wifi_scan(iface):
-    sh(["iwctl", "station", iface, "scan"])
-    time.sleep(3)
-    rc, out = sh(["iwctl", "station", iface, "get-networks"])
-    out = re.sub(r"\x1b\[[0-9;]*m", "", out)
-    nets = []
+WPA_CONF = "etc/wpa_supplicant/wpa_supplicant.conf"
+WPA_CONF_HEAD = "# written by live-installer; wpa_supplicant (started by dhcpcd on a Wi-Fi interface) reads it. wpa_cli can edit it (update_config=1)\nctrl_interface=DIR=/run/wpa_supplicant GROUP=wheel\nupdate_config=1\n"
+
+
+def wpa_cli(iface, *args, timeout=15):
+    return sh(["wpa_cli", "-i", iface] + list(args), timeout=timeout)
+
+
+def wpa_security(flags):
+    """wpa_supplicant scan flags ('[WPA2-PSK-CCMP][ESS]') -> the short label the Wi-Fi screens show"""
+    if "EAP" in flags:
+        return "8021x"
+    if "SAE" in flags and "PSK" not in flags:
+        return "sae"
+    if "WPA" in flags or "RSN" in flags:
+        return "psk"
+    if "WEP" in flags:
+        return "wep"
+    return "open"
+
+
+def parse_scan_results(out):
+    """wpa_cli scan_results (bssid / frequency / signal level / flags / ssid, tab separated) -> [(ssid, security, '***')] strongest first, one row per SSID"""
+    best = {}
     for line in out.splitlines():
-        m = re.match(r"^\s*(?:>\s*)?(.+?)\s{2,}(\S+)\s+([*]+)\s*$", line)
-        if m and m.group(1) != "Network name":
-            nets.append((m.group(1).strip(), m.group(2), m.group(3)))
-    return nets
+        p = line.split("\t")
+        if len(p) < 5 or not re.fullmatch(r"[0-9a-fA-F:]{17}", p[0]):
+            continue
+        ssid = p[4].strip()
+        if not ssid or "\\x00" in ssid:       # hidden networks
+            continue
+        try:
+            dbm = int(p[2])
+        except ValueError:
+            dbm = -100
+        if ssid not in best or dbm > best[ssid][0]:
+            best[ssid] = (dbm, wpa_security(p[3]))
+    return [(ssid, sec, "*" * max(1, min(4, (dbm + 100) // 15))) for ssid, (dbm, sec) in sorted(best.items(), key=lambda kv: -kv[1][0])]
+
+
+def wifi_scan(iface):
+    """networks around, through wpa_supplicant (dhcpcd starts it on the Wi-Fi interface; started here when it is not running yet)"""
+    ensure_supplicant(iface)
+    wpa_cli(iface, "scan")
+    time.sleep(4)
+    rc, out = wpa_cli(iface, "scan_results")
+    return parse_scan_results(out)
+
+
+def ensure_supplicant(iface):
+    """wpa_supplicant on iface: normally started by dhcpcd's wpa_supplicant hook; started here when that has not happened"""
+    if os.path.exists(f"/run/wpa_supplicant/{iface}"):
+        return
+    conf = "/" + WPA_CONF
+    if not os.path.exists(conf):
+        os.makedirs(os.path.dirname(conf), exist_ok=True)
+        open(conf, "w").write(WPA_CONF_HEAD)
+    sh(["wpa_supplicant", "-B", "-i", iface, "-c", conf])
+    for _ in range(10):
+        if os.path.exists(f"/run/wpa_supplicant/{iface}"):
+            return
+        time.sleep(0.5)
+
+
+def _wpa_quote(v):
+    return '"' + v.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+def wpa_network_block(ssid, psk):
+    """one wpa_supplicant.conf network block (WPA2/WPA3 personal, or open when psk is empty); the passphrase is hashed by wpa_passphrase when available"""
+    if not psk:
+        return "\nnetwork={\n\tssid=%s\n\tkey_mgmt=NONE\n}\n" % _wpa_quote(ssid)
+    return "\nnetwork={\n\tssid=%s\n\tpsk=%s\n\tkey_mgmt=WPA-PSK SAE\n\tieee80211w=1\n}\n" % (_wpa_quote(ssid), _wpa_quote(psk))
 
 
 def write_wifi_profile(root, ssid, psk):
-    """iwd network profile for the installed/running system (root = target dir, '/' on the live/installed system)."""
-    fn = ssid if re.fullmatch(r"[A-Za-z0-9 _-]+", ssid) else "=" + ssid.encode().hex()
-    sec = "psk" if psk else "open"
-    d = os.path.join(root, "var/lib/iwd")
-    os.makedirs(d, exist_ok=True)
-    path = os.path.join(d, f"{fn}.{sec}")
+    """wpa_supplicant network for the installed/running system (root = target dir, '/' on the live/installed system): a block in
+    /etc/wpa_supplicant/wpa_supplicant.conf, mode 0600. An SSID that is already in the file is kept (never duplicated)."""
+    path = os.path.join(root, WPA_CONF)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    cur = open(path).read() if os.path.exists(path) else WPA_CONF_HEAD
+    if "ssid=" + _wpa_quote(ssid) not in cur:
+        cur = cur.rstrip("\n") + "\n" + wpa_network_block(ssid, psk)
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w") as f:
-        f.write("[Security]\nPassphrase=" + psk + "\n" if psk else "")
+        f.write(cur)
     return path
 
 
@@ -371,44 +434,63 @@ def nm_wifi_networks(directory):
     return out
 
 
-def carry_wifi_to_iwd(root, sources=("/etc/NetworkManager/system-connections",)):
-    """NetworkManager with the iwd backend (desktop images) only autoconnects networks that iwd already knows, i.e. that have a
-    /var/lib/iwd/<ssid>.psk file. Profiles joined on the live system (nmtui, GNOME) or carried over as .nmconnection files
-    therefore never connected on the first boot of the installed system (hogshead, 2026-10-30). Write the iwd file for each of
-    them (never overwriting one that exists) and drop `interface-name=` pins from the copies inside the target: the installed
-    system names its Wi-Fi device differently from the live one. Returns the written iwd paths."""
-    written, seen = [], set()
-    for src in sources:
-        for ssid, psk in nm_wifi_networks(src):
-            if ssid in seen:
-                continue
-            seen.add(ssid)
-            fn = ssid if re.fullmatch(r"[A-Za-z0-9 _-]+", ssid) else "=" + ssid.encode().hex()
-            if os.path.exists(os.path.join(root, "var/lib/iwd", f"{fn}.psk")) or os.path.exists(os.path.join(root, "var/lib/iwd", f"{fn}.open")):
-                continue
-            written.append(write_wifi_profile(root, ssid, psk))
+def carry_wifi_to_wpa_supplicant(root, sources=("/etc/NetworkManager/system-connections",)):
+    """NetworkManager's Wi-Fi backend is wpa_supplicant, which autoconnects any NetworkManager keyfile on its own (the old iwd backend needed a second
+    /var/lib/iwd file per network). Make sure every Wi-Fi profile joined on the live system (nmtui, GNOME) or carried over is a mode-0600 keyfile in the
+    target (copied when the target lacks it, never overwriting one that exists) without the live system's `interface-name=` pin (the installed system
+    names its Wi-Fi device differently, hogshead 2026-10-30). Enterprise (802.1x) profiles are copied too: NetworkManager and wpa_supplicant handle them.
+    Returns the keyfiles copied into the target."""
     d = os.path.join(root, "etc/NetworkManager/system-connections")
-    if os.path.isdir(d):
-        for fn in os.listdir(d):
-            path = os.path.join(d, fn)
-            if not fn.endswith(".nmconnection") or not os.path.isfile(path):
+    copied = []
+    for src in sources:
+        if not os.path.isdir(src) or os.path.realpath(src) == os.path.realpath(d):
+            continue
+        for fn in sorted(os.listdir(src)):
+            p = os.path.join(src, fn)
+            dst = os.path.join(d, fn)
+            if not fn.endswith(".nmconnection") or not os.path.isfile(p) or os.path.exists(dst):
                 continue
-            txt = open(path).read()
-            new = re.sub(r"(?m)^interface-name=.*\n", "", txt)
-            if new != txt:
-                with open(path, "w") as f:
-                    f.write(new)
-    return written
+            try:
+                txt = open(p).read()
+            except (OSError, UnicodeDecodeError):
+                continue
+            if not re.search(r"(?m)^type=(wifi|802-11-wireless)\s*$", txt):
+                continue
+            os.makedirs(d, exist_ok=True)
+            fd = os.open(dst, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "w") as f:
+                f.write(txt)
+            copied.append(dst)
+    strip_pinned_interfaces(root)
+    return copied
 
 
 def wifi_connect(iface, ssid, psk):
-    cmd = ["iwctl"] + (["--passphrase", psk] if psk else []) + ["station", iface, "connect", ssid]
-    rc, out = sh(cmd, timeout=40)
+    """join a network through wpa_supplicant (wpa_cli), then wait for the DHCP address (dhcpcd; asked once when it has not reacted)"""
+    ensure_supplicant(iface)
+    rc, out = wpa_cli(iface, "add_network")
+    nid = (out.strip().splitlines() or ["x"])[-1]
+    if not nid.isdigit():
+        return False, "wpa_supplicant is not answering on " + iface
+    steps = [("set_network", nid, "ssid", _wpa_quote(ssid))]
+    steps += [("set_network", nid, "psk", _wpa_quote(psk)), ("set_network", nid, "key_mgmt", "WPA-PSK")] if psk else [("set_network", nid, "key_mgmt", "NONE")]
+    steps += [("enable_network", nid), ("select_network", nid)]
+    for st in steps:
+        rc, out = wpa_cli(iface, *st)
+        if "FAIL" in out:
+            wpa_cli(iface, "remove_network", nid)
+            return False, f"wpa_supplicant refused {st[0]}"
+    wpa_cli(iface, "save_config")
     end = time.time() + 30
+    asked = False
     while time.time() < end:
         if nic_ip(iface):
             return True, nic_ip(iface)
+        if not asked and time.time() > end - 20:
+            sh(["dhcpcd", "-n", iface])
+            asked = True
         time.sleep(1)
+    rc, out = wpa_cli(iface, "status")
     return False, out.strip()[-200:]
 
 
@@ -1482,17 +1564,17 @@ class Installer:
                 if n.get("dns"):
                     dh.append("static domain_name_servers=" + " ".join(re.split(r"[\s,]+", n["dns"].strip())))
         if wifi:
-            dh += ["", "# Wi-Fi is configured by iwd (EnableNetworkConfiguration)", "denyinterfaces wlan* wlp*"]
+            dh += ["", "# Wi-Fi: wpa_supplicant (started by dhcpcd's hook on the Wi-Fi interface) + dhcpcd, or NetworkManager on a desktop"]
         self.write("/etc/dhcpcd.conf", open(f"{self.target}/etc/dhcpcd.conf").read() + "\n".join(dh) + "\n") \
             if os.path.exists(f"{self.target}/etc/dhcpcd.conf") else self.write("/etc/dhcpcd.conf", "\n".join(dh) + "\n")
-        if wifi and initsys.installed(self, "NetworkManager") and not initsys.installed(self, "iwd"):
-            # NetworkManager machine (Surface profile): carry the Wi-Fi over as an NM keyfile that is NOT pinned to the live
+        if wifi and initsys.installed(self, "NetworkManager"):
+            # NetworkManager machine (desktop editions, Surface profile; wpa_supplicant backend, iwd is not enabled there): carry the Wi-Fi over as an NM keyfile that is NOT pinned to the live
             # system's interface name (wlan0 vs wlp1s0 differs on the installed system), mode 600, autoconnect
             write_nm_wifi_profile(self.target, wifi["ssid"], wifi.get("psk", ""))
         elif wifi:
+            # server / no NetworkManager: wpa_supplicant.conf holds the network, dhcpcd starts wpa_supplicant for the interface and does DHCP.
+            # No iwd, no extra service on either init.
             write_wifi_profile(self.target, wifi["ssid"], wifi.get("psk", ""))
-            self.write("/etc/iwd/main.conf", "[General]\nEnableNetworkConfiguration=true\n")
-            initsys.enable(self, "iwd", "default")
         n_pinned = strip_pinned_interfaces(self.target)
         if n_pinned:
             self.log(f"removed the pinned interface-name from {n_pinned} NetworkManager profile(s)")

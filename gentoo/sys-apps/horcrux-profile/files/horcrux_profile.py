@@ -570,20 +570,16 @@ def service(sy, name, enable=True):
 
 
 def wifi_files(w, psk):
-    """(iwd known-network text, NetworkManager keyfile text) for one network; psk may be '' for an open network"""
+    """(wpa_supplicant.conf network block, NetworkManager keyfile text) for one network; psk may be '' for an open network"""
     import uuid
     ssid = w["ssid"]
     auto = "true" if w.get("autoconnect", True) else "false"
-    iwd = ("[Security]\nPassphrase=%s\n" % psk if psk else "") + "[Settings]\nAutoConnect=%s\n" % auto
+    q = lambda v: '"' + v.replace("\\", "\\\\").replace('"', '\\"') + '"'
+    wpa = ("\nnetwork={\n\tssid=%s\n\tpsk=%s\n\tkey_mgmt=WPA-PSK SAE\n\tieee80211w=1\n" % (q(ssid), q(psk)) if psk else "\nnetwork={\n\tssid=%s\n\tkey_mgmt=NONE\n" % q(ssid))
+    wpa += "\tdisabled=%d\n}\n" % (0 if auto == "true" else 1)
     nm = ("[connection]\nid=%s\nuuid=%s\ntype=wifi\nautoconnect=%s\n\n[wifi]\nmode=infrastructure\nssid=%s\n\n" % (ssid, uuid.uuid5(uuid.NAMESPACE_DNS, "wifi:" + ssid), auto, ssid)
           + ("[wifi-security]\nkey-mgmt=wpa-psk\npsk=%s\n\n" % psk if psk else "") + "[ipv4]\nmethod=auto\n\n[ipv6]\nmethod=auto\n")
-    return iwd, nm
-
-
-def iwd_name(ssid, open_net):
-    ok = re.fullmatch(r"[A-Za-z0-9 _-]+", ssid)
-    base = ssid if ok else "=" + ssid.encode().hex()
-    return base + (".open" if open_net else ".psk")
+    return wpa, nm
 
 
 # ------------------------------------------------------------------------------------------------ apply
@@ -866,15 +862,19 @@ def apply(mp, layers, sy, install=False, sync=True, emerge_args=(), offline=None
                 sy.run(["emerge", "--unmerge", u], check=False)
     if not install:      # at install time the installer creates the users after this stage, then runs `apply --accounts-only`
         apply_accounts(mp, sy)
-    # 5. Wi-Fi (iwd known networks when iwd is the backend, NetworkManager keyfiles otherwise), files, services
+    # 5. Wi-Fi (a NetworkManager keyfile; without NetworkManager a wpa_supplicant.conf block), files, services
     for w in mp.get("wifi", []):
         psk = w.get("psk", "")
         if w.get("psk_file"):
             psk = open(bundle_path(sy.bundle, w["psk_file"])).read().strip()
-        iwd, nm = wifi_files(w, psk)
-        if os.path.isdir("/etc/iwd") or shutil.which("iwd") or os.path.exists("/usr/libexec/iwd"):
-            sy.write(f"/var/lib/iwd/{iwd_name(w['ssid'], not psk)}", iwd, 0o600)
-        sy.write(f"/etc/NetworkManager/system-connections/{re.sub(r'[^A-Za-z0-9_.-]', '_', w['ssid'])}.nmconnection", nm, 0o600)
+        wpa, nm = wifi_files(w, psk)
+        if os.path.isdir("/etc/NetworkManager") or shutil.which("NetworkManager"):
+            sy.write(f"/etc/NetworkManager/system-connections/{re.sub(r'[^A-Za-z0-9_.-]', '_', w['ssid'])}.nmconnection", nm, 0o600)
+        else:
+            conf = "/etc/wpa_supplicant/wpa_supplicant.conf"
+            cur = open(conf).read() if os.path.exists(conf) else "ctrl_interface=DIR=/run/wpa_supplicant GROUP=wheel\nupdate_config=1\n"
+            if 'ssid="%s"' % w["ssid"] not in cur:
+                sy.write(conf, cur.rstrip("\n") + "\n" + wpa, 0o600)
         sy.log(f"wifi {w['ssid']}: written")
     for f in mp.get("files", []):
         mode = int(str(f.get("mode", "0644")), 8)

@@ -493,7 +493,7 @@ Wi-Fi/Bluetooth firmware is never on the ISO: the installer offers to import it 
 (`/lib/firmware/brcm/*apple*`) or from a `firmware.tar`; later with `horcrux-t2-firmware PATH`.
 
 **GNOME (light) edition** (`VARIANT=gnome-light build.sh`, formerly `desktop`; daily asset `horcrux-gnome-light-openrc-daily-x86_64.iso`, built and tested by the daily workflow as its own job: BIOS+CD ext4, UEFI+USB ZFS mirror, and the encrypted-ZFS desktop flow with the GDM greeter asserted on the VGA console): the server core plus GNOME on Wayland (OpenRC + elogind,
-GDM), NetworkManager (iwd), PipeWire, Firefox, terminator, vim, virt-manager/virt-install, CUPS, Bluetooth, fwupd, thermald, power-profiles-daemon. The
+GDM), NetworkManager (wpa_supplicant backend; iwd stays installed as an opt-in), PipeWire, Firefox, terminator, vim, virt-manager/virt-install, CUPS, Bluetooth, fwupd, thermald, power-profiles-daemon. The
 owner's own picks (Nextcloud client, Tailscale, ClamAV, rustup, keepalived, sshpass) are **not** in this public image any more: they live in the machine layers. The installer
 shows the *Desktop user* screen on this image only (answer file: `install_type = "desktop"` + `[user]`).
 **Hibernate on encrypted ZFS** (`swap = auto|none|hibernate`, answer file `[disk] swap`; `auto` = on for the Desktop install type or a
@@ -522,7 +522,7 @@ off also works. Details, the certificate fingerprint and the configuration optio
 **Lenovo ThinkBook 16 G6 IRL (NVMe, UEFI, Intel Wi-Fi AX203)** - expected to work, **not yet tested on the real laptop**:
 firmware setup: **F2** (or **Fn+F2**), or the **Novo button** (with the laptop off) -> *BIOS Setup*; Secure Boot can stay enabled (one-time key enrollment, see [Secure Boot](#secure-boot));
 **F12** for the one-time boot menu, pick the USB stick (UEFI entry).
-The kernel is Gentoo's generic distribution kernel with the full `linux-firmware` set; the AX203 Wi-Fi needs `iwlwifi` firmware (included; use `iwctl`
+The kernel is Gentoo's generic distribution kernel with the full `linux-firmware` set; the AX203 Wi-Fi needs `iwlwifi` firmware (included; use `wpa_cli`/`wpa_passphrase`
 or the installer's Wi-Fi screen). Intel SOF audio firmware (`sof-firmware`) and the Intel CPU microcode (loaded early from the initramfs) ship in the Desktop image
 (microcode also in the server image). NVMe installs as `/dev/nvme0n1`. Hybrid graphics/touchpad/suspend were not exercised.
 
@@ -532,7 +532,7 @@ Secure Boot can stay on (enroll the key once, see [Secure Boot](#secure-boot)); 
 The ISO is built for generic x86-64 (no AVX2 requirement; the Surface test runs `-cpu IvyBridge`), so it runs on Ivy Bridge. 4 GB RAM is enough for the live
 system and installer (the live root is a RAM overlay; the image is read from the stick). There is **no wired NIC**: the
 installer works offline (installs from the image), but the web UI needs the network afterwards - plug a USB Ethernet
-adapter or join Wi-Fi (`nmtui` on the installed Surface desktop, `iwctl`/the installer's Wi-Fi screen on the live system); the Marvell 88W8797 `mwifiex` firmware (SDIO/USB/PCIe variants) ships in `linux-firmware`.
+adapter or join Wi-Fi (`nmtui` on the installed Surface desktop, `wpa_cli`/the installer's Wi-Fi screen on the live system); the Marvell 88W8797 `mwifiex` firmware (SDIO/USB/PCIe variants) ships in `linux-firmware`.
 The Type Cover keyboard works if it presents as USB-HID (use a USB keyboard through a hub if the console does not react).
 
 **Surface variant ISO** (`HW_PROFILE=surface build/live-iso/build.sh`, asset `horcrux-surface-<date>-x86_64.iso`): the same installer, plus the hardware profile
@@ -607,7 +607,7 @@ turns the menu off.
 | Option | What it does |
 |---|---|
 | 1 Assign interfaces | Pick the management NIC, then set its address (same dialog as option 2). Link state is shown per NIC; `d` = identify a port by unplug/replug. |
-| 2 Set interface IP address | DHCP or static (address/prefix, gateway, DNS) for one NIC; Wi-Fi NICs can (re)connect through iwd. Written to `/etc/dhcpcd.conf` (managed block) and applied at once. |
+| 2 Set interface IP address | DHCP or static (address/prefix, gateway, DNS) for one NIC; Wi-Fi NICs can (re)connect through wpa_supplicant (dhcpcd does the DHCP; desktop editions use NetworkManager with the wpa_supplicant backend). Written to `/etc/dhcpcd.conf` (managed block) and applied at once. |
 | 3 Reset the admin password | (Patronus) Sets a new web `admin` password directly in the product's database (argon2id), drops web sessions, optionally also sets the root console password. |
 | 4 Reset to factory defaults | Type `RESET` to confirm; first writes a backup, then deletes the configuration database, re-applies the product's boot units and starts it with a new password. Interface roles and addresses are kept. |
 | 5 / 6 | Power off / restart the machine (asks first). |

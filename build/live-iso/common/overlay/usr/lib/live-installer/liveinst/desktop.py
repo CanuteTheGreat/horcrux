@@ -135,12 +135,14 @@ def apply(inst):
     dm = display_manager(T)
     inst.write("/etc/conf.d/display-manager", f'DISPLAYMANAGER="{dm}"\n')
     inst.write("/etc/conf.d/xdm", f'DISPLAYMANAGER="{dm}"\n')
-    # wired + Wi-Fi by NetworkManager (iwd backend) from now on
-    inst.write("/etc/NetworkManager/conf.d/10-horcrux.conf", "[device]\nwifi.backend=iwd\n")
-    # the iwd backend only autoconnects networks iwd knows: turn every Wi-Fi profile (joined on the live system or carried over) into /var/lib/iwd/<ssid>.psk
+    # wired + Wi-Fi by NetworkManager with the wpa_supplicant backend from now on (net-misc/horcrux-nm-wifi ships the authoritative 20-horcrux-wifi.conf;
+    # iwd's roam aborts into full disconnects on real APs). wpa_supplicant is D-Bus activated by NetworkManager: no service to enable. iwd stays installed
+    # as an opt-in but is disabled above (REPLACED). Wi-Fi profiles are NetworkManager keyfiles, which it autoconnects natively.
+    inst.write("/etc/NetworkManager/conf.d/10-horcrux.conf", "[device]\nwifi.backend=wpa_supplicant\n")
+    # profiles joined on the live system (nmtui, GNOME) must exist in the target as keyfiles without the live interface-name pin
     from . import system as _system
-    for p in _system.carry_wifi_to_iwd(T, sources=("/etc/NetworkManager/system-connections", T + "/etc/NetworkManager/system-connections")):
-        inst.log(f"desktop: Wi-Fi network carried over to iwd: {os.path.basename(p)}")
+    for p in _system.carry_wifi_to_wpa_supplicant(T, sources=("/etc/NetworkManager/system-connections",)):
+        inst.log(f"desktop: Wi-Fi profile carried over: {os.path.basename(p)}")
     # no autologin by default: the greeter asks for the login password after the disk unlock. Only an explicit choice enables it (with a warning).
     if dm == "gdm":
         inst.write("/etc/gdm/custom.conf", "[daemon]\nWaylandEnable=true\n")

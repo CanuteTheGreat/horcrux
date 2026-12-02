@@ -1,7 +1,9 @@
 # GNOME on Wayland; the init-specific flags (elogind vs systemd) are in init-openrc / init-systemd (the image keeps the one for its INIT)
 gnome-base/gdm wayland
 gnome-base/gnome-light wayland
-net-misc/networkmanager iwd wifi bluetooth modemmanager -wpa_supplicant -ppp
+# Wi-Fi backend = wpa_supplicant (net-misc/horcrux-nm-wifi sets it at runtime; iwd roam aborts popped "Activation of network connection failed"); iwd is not built in (opt-in: emerge it and set USE=iwd)
+net-misc/networkmanager -iwd wpa_supplicant wifi bluetooth modemmanager -ppp
+net-wireless/wpa_supplicant dbus
 media-video/pipewire sound-server pipewire-alsa -jack-sdk
 net-misc/spice-gtk usbredir gtk3
 app-emulation/virt-manager -gui

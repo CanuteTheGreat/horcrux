@@ -519,8 +519,8 @@ class RtcSync(unittest.TestCase):
         self.assertEqual(out[-1], "AUTOINSTALL-OK")
 
 
-class WifiToIwd(unittest.TestCase):
-    """NetworkManager's iwd backend only autoconnects networks that have a /var/lib/iwd file (hogshead first boot)."""
+class WifiCarryOver(unittest.TestCase):
+    """NetworkManager (wpa_supplicant backend) autoconnects any keyfile: profiles joined on the live system must reach the target as 0600 keyfiles without the live interface pin (hogshead first boot)."""
 
     NM = ("[connection]\nid=Example Station\ntype=wifi\ninterface-name=wlp229s0\nautoconnect=true\n\n"
           "[wifi]\nssid=Example Station\nmode=infrastructure\n\n[wifi-security]\nkey-mgmt=wpa-psk\npsk=correct horse battery\n")
@@ -528,35 +528,69 @@ class WifiToIwd(unittest.TestCase):
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
-        self.root = self.tmp.name
+        self.root = os.path.join(self.tmp.name, "target")
+        self.live = os.path.join(self.tmp.name, "live")
         self.nm = os.path.join(self.root, "etc/NetworkManager/system-connections")
-        os.makedirs(self.nm)
+        os.makedirs(self.live)
         for fn, txt in (("Example Station.nmconnection", self.NM), ("Corp.nmconnection", self.EAP), ("wired.nmconnection", "[connection]\nid=w\ntype=ethernet\n")):
-            open(os.path.join(self.nm, fn), "w").write(txt)
+            open(os.path.join(self.live, fn), "w").write(txt)
 
     def tearDown(self):
         self.tmp.cleanup()
 
     def test_parse_skips_enterprise_and_wired(self):
-        self.assertEqual(S.nm_wifi_networks(self.nm), [("Example Station", "correct horse battery")])
+        self.assertEqual(S.nm_wifi_networks(self.live), [("Example Station", "correct horse battery")])
 
-    def test_psk_file_written_0600_and_pin_dropped(self):
-        out = S.carry_wifi_to_iwd(self.root, sources=(self.nm,))
-        path = os.path.join(self.root, "var/lib/iwd/Example Station.psk")
-        self.assertEqual(out, [path])
-        self.assertEqual(open(path).read(), "[Security]\nPassphrase=correct horse battery\n")
-        self.assertEqual(os.stat(path).st_mode & 0o777, 0o600)
-        self.assertNotIn("interface-name", open(os.path.join(self.nm, "Example Station.nmconnection")).read())
+    def test_keyfile_copied_0600_pin_dropped_wired_skipped_no_iwd_file(self):
+        out = S.carry_wifi_to_wpa_supplicant(self.root, sources=(self.live,))
+        p = os.path.join(self.nm, "Example Station.nmconnection")
+        self.assertIn(p, out)
+        self.assertEqual(os.stat(p).st_mode & 0o777, 0o600)
+        self.assertNotIn("interface-name", open(p).read())
+        self.assertIn("correct horse battery", open(p).read())
+        self.assertFalse(os.path.exists(os.path.join(self.nm, "wired.nmconnection")))
+        self.assertFalse(os.path.exists(os.path.join(self.root, "var/lib/iwd")))
 
-    def test_existing_iwd_file_is_kept(self):
-        os.makedirs(os.path.join(self.root, "var/lib/iwd"))
-        p = os.path.join(self.root, "var/lib/iwd/Example Station.psk")
-        open(p, "w").write("[Security]\nPassphrase=other\n")
-        self.assertEqual(S.carry_wifi_to_iwd(self.root, sources=(self.nm,)), [])
-        self.assertIn("other", open(p).read())
+    def test_existing_target_keyfile_is_kept(self):
+        os.makedirs(self.nm)
+        p = os.path.join(self.nm, "Example Station.nmconnection")
+        open(p, "w").write("[connection]\ntype=wifi\ninterface-name=x\nid=mine\n")
+        self.assertEqual([x for x in S.carry_wifi_to_wpa_supplicant(self.root, sources=(self.live,)) if "Example" in x], [])
+        self.assertIn("id=mine", open(p).read())
+        self.assertNotIn("interface-name", open(p).read())      # the pin is dropped from what is already there
 
     def test_missing_source_is_fine(self):
-        self.assertEqual(S.carry_wifi_to_iwd(self.root, sources=("/nonexistent/x",)), [])
+        self.assertEqual(S.carry_wifi_to_wpa_supplicant(self.root, sources=("/nonexistent/x",)), [])
+
+
+class WpaSupplicantStandalone(unittest.TestCase):
+    """server / live image: wpa_supplicant.conf + wpa_cli scan parsing (no iwd)"""
+
+    SCAN = ("bssid / frequency / signal level / flags / ssid\n"
+            "aa:bb:cc:dd:ee:01\t2412\t-40\t[WPA2-PSK-CCMP][ESS]\tHome Net\n"
+            "aa:bb:cc:dd:ee:02\t5180\t-70\t[WPA2-PSK-CCMP][ESS]\tHome Net\n"
+            "aa:bb:cc:dd:ee:03\t2437\t-80\t[ESS]\tCafe\n"
+            "aa:bb:cc:dd:ee:04\t2437\t-60\t[WPA2-EAP-CCMP][ESS]\tCorp\n"
+            "aa:bb:cc:dd:ee:05\t2437\t-50\t[WPA2-PSK-CCMP][ESS]\t\n")
+
+    def test_scan_parse(self):
+        nets = S.parse_scan_results(self.SCAN)
+        self.assertEqual([(n, s) for n, s, _ in nets], [("Home Net", "psk"), ("Corp", "8021x"), ("Cafe", "open")])
+
+    def test_profile_written_once_0600(self):
+        with tempfile.TemporaryDirectory() as root:
+            p = S.write_wifi_profile(root, "Home \"Net\"", "pass phrase")
+            S.write_wifi_profile(root, "Home \"Net\"", "pass phrase")
+            S.write_wifi_profile(root, "Open", "")
+            t = open(p).read()
+            self.assertEqual(p, os.path.join(root, "etc/wpa_supplicant/wpa_supplicant.conf"))
+            self.assertEqual(os.stat(p).st_mode & 0o777, 0o600)
+            self.assertEqual(t.count("network={"), 2)
+            self.assertIn('ssid="Home \\"Net\\""', t)
+            self.assertIn('psk="pass phrase"', t)
+            self.assertIn("key_mgmt=NONE", t)
+            self.assertTrue(t.startswith("# written by live-installer"))
+            self.assertFalse(os.path.exists(os.path.join(root, "var/lib/iwd")))
 
 
 if __name__ == "__main__":

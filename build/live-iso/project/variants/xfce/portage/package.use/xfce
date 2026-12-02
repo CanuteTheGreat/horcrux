@@ -1,5 +1,6 @@
 # XFCE on X11 with OpenRC + elogind (no systemd, no Wayland session): LightDM greeter + xfce4-session.
-net-misc/networkmanager iwd wifi bluetooth modemmanager -wpa_supplicant -ppp
+# Wi-Fi backend = wpa_supplicant (net-misc/horcrux-nm-wifi sets it at runtime; iwd roam aborts popped "Activation of network connection failed"); iwd is not built in (opt-in: emerge it and set USE=iwd)
+net-misc/networkmanager -iwd wpa_supplicant wifi bluetooth modemmanager -ppp
 media-video/pipewire sound-server pipewire-alsa -jack-sdk elogind -systemd dbus
 media-video/wireplumber elogind -systemd
 x11-misc/lightdm elogind gtk introspection -systemd

@@ -24,7 +24,7 @@ add() { rc-update add "$1" "$2" >/dev/null 2>&1 || echo "warn: rc-update add $1 
 for s in devfs dmesg udev; do add $s sysinit; done
 for s in modules hostname bootmisc sysctl urandom procfs termencoding root localmount swclock; do add $s boot; done
 # sshd is deliberately NOT enabled on the live image (the installer enables it on the installed system)
-for s in sysklogd cronie dhcpcd iwd local; do add $s default; done
+for s in sysklogd cronie dhcpcd local; do add $s default; done   # no iwd: Wi-Fi is wpa_supplicant (started by dhcpcd's hook), iwd is an opt-in package
 add live-serial default
 add live-installer default
 # boot-menu modes: forensic rescue (sysinit, before udev), persistence (boot), try-it-live product (default)
@@ -35,10 +35,10 @@ add live-product default
 rm -f /usr/lib/systemd/system/live-*.service /usr/lib/systemd/system/zram-swap.service; rm -rf /etc/systemd/system/getty@tty1.service.d/00-live.conf
 rmdir /etc/systemd/system/getty@tty1.service.d /etc/systemd/system 2>/dev/null || true
 else
-# --- systemd: same services, same order, as units (journald replaces sysklogd; dhcpcd + iwd stay the network stack on both inits, so the
+# --- systemd: same services, same order, as units (journald replaces sysklogd; dhcpcd + wpa_supplicant (started by the dhcpcd hook, no unit of its own) stay the network stack on both inits, so the
 # installer's network configuration is identical). sshd is deliberately NOT enabled on the live image.
 systemctl set-default multi-user.target
-systemctl enable getty@tty1.service cronie.service dhcpcd.service iwd.service \
+systemctl enable getty@tty1.service cronie.service dhcpcd.service \
     live-serial.service live-installer.service live-forensic.service live-persist.service live-product.service
 # one getty per UART: live-serial owns the console= UART (the systemd-getty-generator would add serial-getty@<console> as well, which
 # steals input and prints stray login prompts: the OpenRC image deletes the stage3's s0:/f0: inittab lines for the same reason)
@@ -92,10 +92,10 @@ printf '# live image default (the installer rewrites this file)\nPermitRootLogin
 grep -q '^Include "\?/etc/ssh/sshd_config.d/\*.conf' /etc/ssh/sshd_config || { echo "stock sshd_config lost its sshd_config.d Include" >&2; exit 1; }
 mkdir -p /etc/sudoers.d && echo '%wheel ALL=(ALL:ALL) ALL' > /etc/sudoers.d/wheel && chmod 440 /etc/sudoers.d/wheel
 for t in ttyS0 ttyS1 ttyAMA0 hvc0; do grep -qx $t /etc/securetty 2>/dev/null || echo $t >> /etc/securetty 2>/dev/null || true; done
-# Wi-Fi is handled by iwd (it also does DHCP for wlan), wired NICs by dhcpcd
-mkdir -p /etc/iwd && printf '[General]\nEnableNetworkConfiguration=true\n' > /etc/iwd/main.conf
-grep -q '^denyinterfaces' /etc/dhcpcd.conf 2>/dev/null || printf '\ndenyinterfaces wlan* wlp*\n' >> /etc/dhcpcd.conf
-# dhcpcd manages physical wired NICs only: container/VM plumbing (docker0, br-*, veth*, virbr*, vmbr*, tap*) is owned by Docker/libvirt/Horcrux, and dhcpcd
+# Wi-Fi is handled by wpa_supplicant + dhcpcd (NOT iwd: its roam aborts became full disconnects on real APs): dhcpcd's wpa_supplicant hook starts wpa_supplicant
+# on a Wi-Fi interface from this config and does the DHCP, on OpenRC and systemd alike (no wpa_supplicant service to enable). wpa_cli edits it (update_config=1).
+mkdir -p /etc/wpa_supplicant && printf 'ctrl_interface=DIR=/run/wpa_supplicant GROUP=wheel\nupdate_config=1\n' > /etc/wpa_supplicant/wpa_supplicant.conf && chmod 600 /etc/wpa_supplicant/wpa_supplicant.conf
+# dhcpcd manages physical NICs (wired and Wi-Fi) only: container/VM plumbing (docker0, br-*, veth*, virbr*, vmbr*, tap*) is owned by Docker/libvirt/Horcrux, and dhcpcd
 # on it adds IPv4LL addresses + 169.254/16 routes and reacts to every link event of every container (observed on a veth: carrier flaps, a 169.254 address)
 grep -q '^denyinterfaces .*veth' /etc/dhcpcd.conf 2>/dev/null || printf 'denyinterfaces veth* docker* br-* virbr* vmbr* tap*\n' >> /etc/dhcpcd.conf
 

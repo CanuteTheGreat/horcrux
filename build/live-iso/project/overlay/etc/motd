@@ -3,6 +3,6 @@
   ----------------------------------------
   Install to disk : live-installer              (guided installer)
   Live console    : root is passwordless here (physical access only); sshd is OFF
-  Wi-Fi           : iwctl   (then: station wlan0 connect <ssid>)
+  Wi-Fi           : wpa_passphrase <ssid> >> /etc/wpa_supplicant/wpa_supplicant.conf ; wpa_cli -i wlan0 reconfigure
   After installing: https://<ip>:8006  user: admin  (the password you chose)
 

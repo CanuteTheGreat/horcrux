@@ -31,7 +31,7 @@ net-misc/openssh
 net-misc/curl
 net-misc/wget
 net-wireless/iw
-net-wireless/iwd
+net-wireless/wpa_supplicant
 net-wireless/wireless-regdb
 app-admin/sudo
 openrc? app-admin/sysklogd

@@ -26,6 +26,7 @@ RDEPEND="
 	x11-misc/lightdm-gtk-greeter
 	gnome-extra/nm-applet
 	net-misc/networkmanager
+	net-misc/horcrux-nm-wifi
 	media-video/pipewire
 	media-video/wireplumber
 	media-sound/pavucontrol

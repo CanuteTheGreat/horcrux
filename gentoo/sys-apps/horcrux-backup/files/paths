@@ -7,5 +7,6 @@
 /var/spool/cron
 /var/lib/portage/world
 /var/lib/portage/world_sets
+/etc/wpa_supplicant
 /var/lib/iwd
 /var/lib/horcrux

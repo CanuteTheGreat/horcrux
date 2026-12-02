@@ -14,6 +14,7 @@ KEYWORDS="amd64 arm64"
 # would be shadowed), so every default extension of the machine is listed here, in the one compiled db.
 IUSE="awcc systemd"
 
+# -r15: net-misc/horcrux-nm-wifi (NetworkManager Wi-Fi backend = wpa_supplicant, not iwd: iwd roam aborts popped "Activation of network connection failed").
 # -r14: app-misc/horcrux-tmux-config (tmux drag-select reaches the desktop clipboard).
 # -r12: horcrux-keyring-pam also makes sure /etc/pam.d/passwd re-keys the login keyring (the systemd profile's passwd only includes system-auth).
 # -r11: GNOME on OpenRC comes from gnome-base/gnome-session-openrc-49.2-r2::horcrux (the gsd/PipeWire/user-bus fixes that were /etc/portage/patches in
@@ -36,6 +37,7 @@ RDEPEND="
 	sys-apps/dbus
 	gnome-base/gnome-control-center
 	net-misc/networkmanager
+	net-misc/horcrux-nm-wifi
 	>=gnome-extra/gnome-shell-extension-appindicator-66-r1
 	gnome-extra/gnome-shell-extensions
 	gnome-base/gnome-keyring[pam]

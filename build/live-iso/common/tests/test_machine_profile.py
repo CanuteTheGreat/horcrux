@@ -202,11 +202,12 @@ class DesiredState(unittest.TestCase):
         self.assertIn("user alice: add groups portage,docker", txt)
 
     def test_wifi_files(self):
-        iwd, nm = E.wifi_files({"ssid": "Home Net"}, "secretpass")
-        self.assertIn("Passphrase=secretpass", iwd)
+        wpa, nm = E.wifi_files({"ssid": "Home Net"}, "secretpass")
+        self.assertIn('ssid="Home Net"', wpa)
+        self.assertIn('psk="secretpass"', wpa)
         self.assertIn("key-mgmt=wpa-psk", nm)
-        self.assertEqual(E.iwd_name("Home Net", False), "Home Net.psk")
-        self.assertEqual(E.iwd_name("café", True), "=" + "café".encode().hex() + ".open")
+        self.assertIn("key_mgmt=NONE", E.wifi_files({"ssid": "Open"}, "")[0])
+        self.assertFalse(hasattr(E, "iwd_name"))
 
     def test_dry_apply_runs_binary_only_emerge(self):
         cmds = []
