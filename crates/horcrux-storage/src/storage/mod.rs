@@ -1984,7 +1984,10 @@ mod tests {
         p.lvm = Some(lvm::LvmPoolOptions::default());
         let err = m.add_pool(p).await.unwrap_err().to_string();
         assert!(err.contains("lvm options only apply to LVM pools"), "{err}");
-        assert!(m.get_pool("lo").await.is_err(), "refused pool must not be stored");
+        assert!(
+            m.get_pool("lo").await.is_err(),
+            "refused pool must not be stored"
+        );
         // the same directory pool without options is fine
         m.add_pool(pool("lo", StorageType::Directory, d.to_str().unwrap()))
             .await
