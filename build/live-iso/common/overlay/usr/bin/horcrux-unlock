@@ -98,6 +98,8 @@ def cmd_status(_a):
 def cmd_enable(a):
     if os.geteuid():
         sys.exit("horcrux-unlock: run as root")
+    if os.path.isdir("/run/systemd/system"):
+        sys.exit("horcrux-unlock: the ssh unlock hooks the scripted OpenRC initramfs; it is not available on systemd images yet")
     if not is_encrypted():
         sys.exit("horcrux-unlock: this machine's root is not encrypted: there is no passphrase to type")
     keys = list(a.key or [])

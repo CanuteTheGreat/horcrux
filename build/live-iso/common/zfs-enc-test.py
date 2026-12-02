@@ -379,7 +379,7 @@ class ZRun(qt.Runner):
         vm = qt.VM("2-boot1", self.qemu_args(None, True, nvars), a.out)
         try:
             if getattr(a, "ssh_unlock", False):
-                self.ssh_unlock_boot1(vm, usb)
+                self.ssh_unlock_boot1(vm, usb, nvars)
                 return
             if usb:
                 ok, up = self.type_passphrase_usb(vm, "passphrase-prompt-boot1")
@@ -860,16 +860,23 @@ class ZRun(qt.Runner):
         """the console passphrase prompt is up: (serial) the prompt text, (USB-keyboard LUKS desktop) the VGA screen settled"""
         if usb:
             return self.vga_stable(vm, label)
-        return bool(vm.expect_raw(r"(?i)(encrypted zfs password|enter passphrase|password for rpool|disk passphrase)[^\n]*", 420, consume=False))
+        # consume the match: after a reboot an OLD prompt still in the serial buffer must not count as the new one (the passphrase would be typed too early)
+        return bool(vm.expect_raw(r"(?i)(encrypted zfs password|enter passphrase|password for rpool|disk passphrase)[^\n]*", 420))
 
     def console_unlock(self, vm, usb, label):
         if usb:
             _ok, up = self.type_passphrase_usb(vm, label)
             return up
-        vm.send(PASSPHRASE + "\r")
-        return self.wait_ssh()
+        for attempt in (1, 2, 3):      # keys sent before the prompt exists are lost (a wrong/missing passphrase just re-prompts)
+            time.sleep(qt.T(3))
+            vm.send(PASSPHRASE + "\r")
+            if self.wait_ssh(timeout=150 if attempt < 3 else 420):
+                return True
+        return False
 
-    def ssh_unlock_boot1(self, vm, usb):
+    def ssh_unlock_boot1(self, vm, usb, nvars):
+        """boot 1 (the answer file has [unlock] ssh = true): the boot WAITS, ssh unlock works / is refused; then three more boots because the installed-system
+        VMs run with -no-reboot (a guest reboot ends QEMU): ssh-disable -> prompt only, console typing works; ssh-enable -> ssh unlock works again"""
         a = self.z
         wrong = self.key + ".wrong"
         if not os.path.exists(wrong):
@@ -891,12 +898,47 @@ class ZRun(qt.Runner):
         self.step("sshunlock-boots-after-ssh-unlock", self.wait_ssh(), "the installed system's sshd came up after the passphrase was supplied over ssh")
         self.ssh_unlock_state_checks()
         self.checks()
-        self.ssh_unlock_cli_cycle(vm, usb)
-        if not self.luks:
-            self.change_and_rollback()
+        # ---- ssh-disable: the next boot has no sshd in the initramfs and still takes the passphrase at the console
+        rc, o = self.sh("horcrux-unlock ssh-disable 2>&1 | tail -3; echo RC=${PIPESTATUS[0]}", timeout=1200)
+        self.step("sshunlock-cli-disable", "RC=0" in o and "ssh unlock is off" in o, re.sub(r"\s+", " ", o)[-200:])
+        self.reboot_and_wait_exit(vm)
+        qt.pflash_vars(nvars)
+        vm = qt.VM("2b-boot1-sshoff", self.qemu_args(None, True, nvars), a.out)
+        try:
+            ok = self.wait_prompt(vm, usb, "sshunlock-off-prompt")
+            self.step("sshunlock-off-console-prompt", ok, "ssh unlock off: the boot waits at the console prompt")
+            time.sleep(qt.T(60))                                  # long past the DHCP + dropbear start of the enabled run
+            banner = qt.ssh_banner(qt.FWD_SSH)
+            self.step("sshunlock-off-nothing-listens-in-the-initramfs", not banner.startswith("SSH-"), f"banner after 60 s: {banner!r}")
+            self.step("sshunlock-off-console-unlock-works", self.console_unlock(vm, usb, "sshunlock-off-typed"), "the passphrase typed at the console boots the system")
+            pub = open(self.key + ".pub").read().strip()
+            rc, o = self.sh(f"horcrux-unlock ssh-enable --key '{pub}' --net-wait 25 2>&1 | tail -3; echo RC=${{PIPESTATUS[0]}}", timeout=1200)
+            self.step("sshunlock-cli-enable", "RC=0" in o and "ssh unlock is ON" in o, re.sub(r"\s+", " ", o)[-200:])
+            self.reboot_and_wait_exit(vm)
+        finally:
+            if vm.alive():
+                vm.p.kill()
+        # ---- enabled again (kernel arg from --net-wait 25): ssh unlock works
+        qt.pflash_vars(nvars)
+        vm = qt.VM("2c-boot1-sshon", self.qemu_args(None, True, nvars), a.out)
+        try:
+            up, o = self.wait_initramfs_ssh()
+            self.step("sshunlock-cli-enabled-sshd-answers", up, o[:120])
+            rc, o = self.ssh_raw(self.key, PASSPHRASE + "\n")
+            self.step("sshunlock-cli-enabled-unlocks", rc == 0 and "unlocked" in o and self.wait_ssh(), f"rc={rc}: {o.strip()[:120]}")
+            rc, o = self.sh("cat /proc/cmdline")
+            self.step("sshunlock-cli-net-wait-kernel-arg", "rd.hx.netwait=25" in o, "ssh-enable --net-wait 25 updated the kernel command line")
+            if not self.luks:
+                self.change_and_rollback()
+            self.reboot_and_wait_exit(vm)
+        finally:
+            if vm.alive():
+                vm.p.kill()
+
+    def reboot_and_wait_exit(self, vm):
         self.sh("sync; reboot", timeout=15)
         t = time.time()
-        while vm.alive() and time.time() - t < 90:
+        while vm.alive() and time.time() - t < 120:
             time.sleep(1)
 
     def ssh_unlock_state_checks(self):
@@ -907,30 +949,8 @@ class ZRun(qt.Runner):
         self.step("sshunlock-initramfs-sshd-stopped-before-switch-root", "DROPBEAR=0" in o, "no dropbear left in the running system: " + re.sub(r"\s+", " ", o)[:140])
         self.step("sshunlock-no-key-material-left-in-run", "key" not in o.split("---")[0].split("DHCPCD=")[-1], "/run/hx holds no passphrase file after the boot")
         self.step("sshunlock-host-key-private-and-persistent", o.rstrip().endswith("600"), "initramfs host key is 0600 in /etc/horcrux/unlock")
-        rc, o = self.sh("horcrux-unlock status; echo RC=$?")
+        rc, o = self.sh("horcrux-unlock status; echo RC=$?", timeout=int(qt.T(300)))   # lsinitrd of every kernel: slow on a loaded runner
         self.step("sshunlock-cli-status", "remote (ssh) unlock: ON" in o and "has the ssh unlock" in o, re.sub(r"\s+", " ", o)[:200])
-
-    def ssh_unlock_cli_cycle(self, vm, usb):
-        """horcrux-unlock ssh-disable -> reboot: no sshd in the initramfs, the console prompt still works; ssh-enable -> reboot: ssh unlock works again"""
-        rc, o = self.sh("horcrux-unlock ssh-disable 2>&1 | tail -3; echo RC=${PIPESTATUS[0]}", timeout=1200)
-        self.step("sshunlock-cli-disable", "RC=0" in o and "ssh unlock is off" in o, re.sub(r"\s+", " ", o)[-200:])
-        self.sh("sync; reboot", timeout=15)
-        ok = self.wait_prompt(vm, usb, "sshunlock-off-prompt")
-        self.step("sshunlock-off-console-prompt", ok, "ssh unlock off: the boot waits at the console prompt")
-        time.sleep(qt.T(60))                                      # long past the DHCP + dropbear start of the enabled run
-        banner = qt.ssh_banner(qt.FWD_SSH)
-        self.step("sshunlock-off-nothing-listens-in-the-initramfs", not banner.startswith("SSH-"), f"banner after 60 s: {banner!r}")
-        self.step("sshunlock-off-console-unlock-works", self.console_unlock(vm, usb, "sshunlock-off-typed"), "the passphrase typed at the console boots the system")
-        pub = open(self.key + ".pub").read().strip()
-        rc, o = self.sh(f"horcrux-unlock ssh-enable --key '{pub}' --net-wait 25 2>&1 | tail -3; echo RC=${{PIPESTATUS[0]}}", timeout=1200)
-        self.step("sshunlock-cli-enable", "RC=0" in o and "ssh unlock is ON" in o, re.sub(r"\s+", " ", o)[-200:])
-        self.sh("sync; reboot", timeout=15)
-        up, o = self.wait_initramfs_ssh()
-        self.step("sshunlock-cli-enabled-sshd-answers", up, o[:120])
-        rc, o = self.ssh_raw(self.key, PASSPHRASE + "\n")
-        self.step("sshunlock-cli-enabled-unlocks", rc == 0 and "unlocked" in o and self.wait_ssh(), f"rc={rc}: {o.strip()[:120]}")
-        rc, o = self.sh("cat /proc/cmdline")
-        self.step("sshunlock-cli-net-wait-kernel-arg", "rd.hx.netwait=25" in o, "ssh-enable --net-wait 25 updated the kernel command line")
 
     # --- boot 3 (--hibernate): ONE passphrase, hibernate, power off, boot, ONE passphrase, resume
     def unlock_usb(self, vm, kb, label):
