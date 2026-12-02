@@ -4,7 +4,7 @@
 # The worker is NOT a supervised daemon (no start-stop-daemon registration): it ends by itself when the work is done, and OpenRC would show a
 # finished daemon as "crashed" forever. It keeps its own pidfile (/run/horcrux-firstboot.pid) for stop().
 description="Horcrux first boot: wait for a network (no time limit), machine hooks, Portage tree sync (once, in the background)"
-depend() { use net; after chronyd horcrux-timesync sshd; }
+depend() { use net; after chronyd horcrux-timesync sshd incus; }
 LOG=/var/log/horcrux-firstboot.log
 start() {
 	grep -q 'rd.live.image' /proc/cmdline && return 0

@@ -1,0 +1,33 @@
+#!/bin/sh
+# Initialise Incus once so the default container/VM runtime works on the first boot: `incus admin init --minimal` (a dir storage pool and the incusbr0 NAT
+# bridge). Runs from horcrux-firstboot (both OpenRC and systemd start that same script) and can be run by hand; idempotent. Does nothing when Incus is not
+# installed, was already initialised (by an administrator or an earlier run) or its service is not enabled (an administrator switched it off).
+# Marker: /var/lib/horcrux/incus-init-done. Waits for the daemon without a time limit while its service is supposed to be running.
+PATH=${HX_EXTRA_PATH:+$HX_EXTRA_PATH:}/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin; export PATH
+STATE_DIR=${FIRSTBOOT_STATE_DIR:-/var/lib/horcrux}
+MARKER=${INCUS_INIT_MARKER:-$STATE_DIR/incus-init-done}
+SYSD=${HX_SYSTEMD_RUN_DIR:-/run/systemd/system}   # tests point this elsewhere
+[ -e "$MARKER" ] && exit 0
+command -v incus >/dev/null 2>&1 || exit 0
+done_marker() { mkdir -p "$(dirname "$MARKER")"; { date -u; echo "$1"; } > "$MARKER"; echo "== incus: $1"; }
+enabled() {
+	if [ -d "$SYSD" ]; then
+		systemctl is-enabled incus.socket >/dev/null 2>&1 || systemctl is-enabled incus.service >/dev/null 2>&1
+	else
+		rc-update show 2>/dev/null | awk "\$1==\"incus\"{f=1} END{exit !f}"
+	fi
+}
+if ! enabled; then echo "== incus: service not enabled, not initialising (run horcrux-incus-init after enabling it)"; exit 0; fi
+# the daemon: systemd starts it on the first connection (incus.socket); OpenRC needs it started (the service may still be coming up at boot)
+if [ ! -d "$SYSD" ]; then rc-service incus status >/dev/null 2>&1 || rc-service incus start >/dev/null 2>&1; fi
+n=0
+until incus info >/dev/null 2>&1; do
+	n=$((n+1)); [ $((n % 30)) -eq 0 ] && echo "== incus: waiting for the daemon ($((n * ${INCUS_POLL:-2})) s)"
+	sleep ${INCUS_POLL:-2}
+done
+if [ -n "$(incus storage list --format csv 2>/dev/null)" ]; then done_marker "already initialised (storage pool present): left alone"; exit 0; fi
+if out=$(incus admin init --minimal 2>&1); then
+	done_marker "initialised with: incus admin init --minimal"
+else
+	echo "== incus: admin init --minimal failed: $out"; exit 1
+fi

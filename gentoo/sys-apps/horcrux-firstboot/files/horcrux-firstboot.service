@@ -3,7 +3,7 @@ Description=Horcrux first boot: wait for a network (no time limit), machine hook
 # the installed system only: the live ISO and a finished first boot skip it (the OpenRC script does the same checks)
 ConditionKernelCommandLine=!rd.live.image
 ConditionPathExists=!/var/lib/horcrux/firstboot-done
-After=network.target chronyd.service horcrux-timesync.service sshd.service
+After=network.target chronyd.service horcrux-timesync.service sshd.service incus.service incus.socket
 Wants=network.target
 
 [Service]

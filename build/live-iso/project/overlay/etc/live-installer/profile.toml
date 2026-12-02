@@ -10,10 +10,10 @@ default_hostname = "horcrux.localdomain"
 # the web UI signs in SYSTEM users through PAM (service "horcrux"); rights come from the groups horcrux-admin / wheel. The installer
 # creates that user: there is no 'admin' account and no generated first-boot password.
 web_auth = "pam"
-# Incus + Podman are the default container runtimes (Podman is daemonless: nothing to start). Docker is OPT-IN: not installed, not started; an administrator
+# Incus + Podman are the default container runtimes (Incus is initialised on first boot by horcrux-firstboot: `incus admin init --minimal`; Podman is daemonless, its API socket and the restart-policy service are enabled). Docker is OPT-IN: not installed, not started; an administrator
 # who wants it runs `emerge app-containers/docker` and enables the service (horcrux-core ships the daemon.json that keeps its FORWARD DROP off libvirt NAT VMs).
 # core services (sys-apps/horcrux-core): time sync (chronyd + horcrux-timesync), first-boot network wait + tree sync, cron (the backup job). Missing ones are skipped.
-services = ["horcrux-api", "horcrux-ha-fence", "libvirtd", "incus", "dbus", "sshd", "dhcpcd", "chronyd", "horcrux-timesync", "horcrux-firstboot", "cronie"]
+services = ["horcrux-api", "horcrux-ha-fence", "libvirtd", "incus", "podman", "podman-restart", "dbus", "sshd", "dhcpcd", "chronyd", "horcrux-timesync", "horcrux-firstboot", "cronie"]
 # console menu (installed system)
 web_service = "horcrux-api"
 db_path = "/var/lib/horcrux/horcrux.db"
@@ -31,12 +31,12 @@ live_services = ["horcrux-api", "dbus", "libvirtd"]
 
 # installer pages (stages.py): optional services the user may switch off, hardening defaults, USE-flag page
 brand_color = "#6a3fa0"
-services_optional = ["incus", "libvirtd"]
+services_optional = ["incus", "podman", "libvirtd"]
 # kernel line page (liveinst/kernelline.py): default | newest (opt-in, held at what OpenZFS supports); the manager owns the setting file + pins afterwards
 kernel_line_choice = true
 kernel_line_state = "/var/lib/horcrux/kernel-line.json"
 kernel_line_pin = "horcrux-kernel-line"
-service_info = { incus = "system-container and VM manager (Incus; run `incus admin init` once)", libvirtd = "KVM/QEMU virtual machine manager (libvirt)" }
+service_info = { podman = "Podman API socket (/run/podman/podman.sock; Podman itself is daemonless)", incus = "system-container and VM manager (Incus; initialised automatically on first boot)", libvirtd = "KVM/QEMU virtual machine manager (libvirt)" }
 # product-critical USE flags: the USE page refuses to change them (entries: "flag" or "category/package:flag")
 use_critical = ["app-emulation/libvirt:qemu", "app-emulation/qemu:kvm"]
 use_critical_why = { "app-emulation/libvirt:qemu" = "Horcrux manages virtual machines through libvirt's QEMU driver", "app-emulation/qemu:kvm" = "KVM acceleration is what makes Horcrux VMs usable" }

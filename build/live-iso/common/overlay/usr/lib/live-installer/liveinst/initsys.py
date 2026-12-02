@@ -30,6 +30,8 @@ UNIT_MAP = {
     "NetworkManager": ("NetworkManager.service",),
     "docker": ("docker.service",),
     "incus": ("incus.socket", "incus.service"),
+    "podman": ("podman.socket",),
+    "podman-restart": ("podman-restart.service",),
     "libvirtd": ("libvirtd.service",),
     "dbus": (),                       # socket-activated by systemd itself
     "udev": (),

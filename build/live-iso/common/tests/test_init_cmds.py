@@ -52,3 +52,11 @@ class InitCmds(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PodmanSocketHealth(unittest.TestCase):
+    def test_podman_is_checked_as_its_socket_on_systemd_only(self):
+        self.assertIn("podman.socket", "".join(ic.services_health_sh("systemd", ["horcrux-api", "podman"])))
+        self.assertIn("podman.socket", ic.service_status_cmd("systemd", "podman"))
+        self.assertNotIn("podman.socket", "".join(ic.services_health_sh("openrc", ["podman"])))
+        self.assertEqual(ic.service_status_cmd("openrc", "podman"), "rc-service podman status 2>&1")

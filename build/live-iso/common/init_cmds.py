@@ -11,6 +11,10 @@ INITS = ("openrc", "systemd")
 BOOT_RE = r"(Linux version|Booting|OpenRC|systemd)"
 
 
+# OpenRC service -> the systemd unit whose state means "running" (podman is daemonless: on systemd it is the API socket; initsys.UNIT_MAP enables the same unit)
+SYSTEMD_UNIT = {"podman": "podman.socket"}
+
+
 def _check(init):
     if init not in INITS:
         raise ValueError(f"unknown init {init!r} (expected one of {INITS})")
@@ -19,7 +23,7 @@ def _check(init):
 def service_status_cmd(init, svc):
     """Prints the service's state text; `started`/`active` mean running (see service_running_re)."""
     _check(init)
-    return f"rc-service {svc} status 2>&1" if init == "openrc" else f"systemctl is-active {svc} 2>&1"
+    return f"rc-service {svc} status 2>&1" if init == "openrc" else f"systemctl is-active {SYSTEMD_UNIT.get(svc, svc)} 2>&1"
 
 
 def service_running_re(init):
@@ -31,6 +35,8 @@ def services_health_sh(init, services):
     """Shell lines that print `BAD service ...` for every non-running service and `BAD crashed/failed services` for a failed unit."""
     _check(init)
     names = " ".join(services)
+    if init == "systemd":
+        names = " ".join(SYSTEMD_UNIT.get(x, x) for x in services)
     if init == "openrc":
         return [
             f'for s in {names}; do st=$(rc-service $s status 2>&1); case "$st" in *started*) ;; *) echo "BAD service $s: $st";; esac; done',

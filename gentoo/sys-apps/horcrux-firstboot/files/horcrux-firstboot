@@ -24,6 +24,9 @@ fi
 PIDFILE=/run/horcrux-firstboot.pid
 echo $$ > "$PIDFILE"; trap 'rm -f "$PIDFILE"' EXIT
 echo "== horcrux-firstboot $(date -u)"
+# Incus (the default container/VM runtime) needs a one-time `incus admin init --minimal` and no network: start it in the background now, so it works on the
+# first boot and never delays the network wait below (idempotent; nothing happens where Incus is not installed or its service is not enabled)
+[ -x /usr/libexec/horcrux-incus-init ] && { /usr/libexec/horcrux-incus-init >>"${FIRSTBOOT_INCUS_LOG:-/var/log/horcrux-firstboot.log}" 2>&1 </dev/null & }
 have_net() { ip -4 route show default 2>/dev/null | grep -q . || ip -6 route show default 2>/dev/null | grep -q .; }
 if ! have_net; then
 	echo "== waiting for a network (no limit); the first connection continues this automatically"

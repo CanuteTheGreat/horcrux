@@ -9,6 +9,10 @@ DESCRIPTION="Horcrux first boot: waits for a network without a time limit (headl
 HOMEPAGE="https://github.com/CanuteTheGreat/horcrux"
 S="${WORKDIR}"
 
+# -r6: /usr/libexec/horcrux-incus-init, started in the background by horcrux-firstboot (both inits): Incus is the default container/VM runtime and is unusable until
+#   `incus admin init --minimal` ran, so the first boot runs it (idempotent, no network needed; skipped when Incus is absent, already initialised or its service is
+#   not enabled). Also runnable by hand.
+
 LICENSE="MIT"
 SLOT="0"
 KEYWORDS="amd64 arm64"
@@ -21,7 +25,7 @@ RDEPEND="
 
 src_install() {
 	exeinto /usr/libexec
-	doexe "${FILESDIR}"/horcrux-firstboot
+	doexe "${FILESDIR}"/horcrux-firstboot "${FILESDIR}"/horcrux-incus-init
 	newinitd "${FILESDIR}"/horcrux-firstboot.initd horcrux-firstboot
 	systemd_dounit "${FILESDIR}"/horcrux-firstboot.service
 	keepdir /usr/libexec/horcrux-firstboot.d /var/lib/horcrux
