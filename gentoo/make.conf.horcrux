@@ -8,23 +8,19 @@
 # COMPILER FLAGS
 # =============================================================================
 
-# For Intel/AMD 64-bit (adjust -march for your CPU)
-# Use: gcc -march=native -Q --help=target | grep march
-COMMON_FLAGS="-O2 -pipe -march=native"
-
-# For ARM64 (adjust for specific CPU)
-# COMMON_FLAGS="-O2 -pipe -mcpu=native"
-
-# For RISC-V
-# COMMON_FLAGS="-O2 -pipe"
+# GENERIC baseline (the stage3 default: x86-64 / armv8 / rv64gc), the same flags the Horcrux ISO and the Gentoo binhost use, so binary packages
+# match and one build runs on every host of a cluster (a -march=native build can SIGILL on an older node of the cluster).
+# Only an administrator who builds everything from source on one machine, never migrates, and accepts losing the binhost opts in themselves:
+#   COMMON_FLAGS="-O2 -pipe -march=native"     # arm64: -mcpu=native
+COMMON_FLAGS="-O2 -pipe"
 
 CFLAGS="${COMMON_FLAGS}"
 CXXFLAGS="${COMMON_FLAGS}"
 FCFLAGS="${COMMON_FLAGS}"
 FFLAGS="${COMMON_FLAGS}"
 
-# Rust flags
-RUSTFLAGS="-C target-cpu=native -C opt-level=3"
+# Rust flags: none (portable baseline; release builds are opt-level 3 by default). Do not set -C target-cpu=native: the release binaries are checked
+# against the portable baseline (build/live-iso/common/check-cpu-baseline.py).
 
 # Link-time optimization (optional, increases compile time)
 # LDFLAGS="${LDFLAGS} -Wl,-O2 -Wl,--as-needed"
@@ -97,11 +93,9 @@ USE="${USE} -bindist -doc -examples -test"
 # LICENSES
 # =============================================================================
 
-# Accept all licenses (required for some firmware)
-ACCEPT_LICENSE="*"
-
-# Or be more restrictive:
-# ACCEPT_LICENSE="-* @FREE @BINARY-REDISTRIBUTABLE"
+# Free software plus redistributable binaries (firmware): the same policy as the Horcrux ISO. A proprietary package needs an explicit
+# package.license entry for exactly that package, never a blanket "*".
+ACCEPT_LICENSE="-* @FREE @BINARY-REDISTRIBUTABLE"
 
 # =============================================================================
 # KEYWORDS
@@ -110,6 +104,7 @@ ACCEPT_LICENSE="*"
 # For stable only:
 ACCEPT_KEYWORDS="amd64"
 
+# Per-package ~arch exceptions live in package.accept_keywords/horcrux (only where no stable version exists).
 # For testing (~amd64):
 # ACCEPT_KEYWORDS="~amd64"
 

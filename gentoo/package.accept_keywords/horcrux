@@ -1,103 +1,51 @@
 # Horcrux Virtualization Platform - Package Keywords
 # Copy to /etc/portage/package.accept_keywords/horcrux
 #
-# Accept testing (~) versions for packages where stable is too old
+# Gentoo STABLE is the default (latest stable keeps the binhost match and the security-backport path). ~arch is accepted ONLY for a package that has
+# no stable version on that arch in ::gentoo (audited 2026-12-01 against the tree; re-audit when ::gentoo stabilises one of them and drop the line).
+# Core security libraries (openssl, curl, nftables, ...) are never listed here.
 
 # =============================================================================
-# RUST TOOLCHAIN
+# NO STABLE VERSION ON amd64
 # =============================================================================
-# Latest Rust is essential for Horcrux development
-
-dev-lang/rust ~amd64 ~arm64 ~riscv
-dev-lang/rust-bin ~amd64 ~arm64 ~riscv
-dev-util/rustup ~amd64 ~arm64 ~riscv
+dev-util/rustup ~amd64
+app-containers/cri-o ~amd64
 
 # =============================================================================
-# VIRTUALIZATION
+# NO STABLE VERSION ON arm64 (amd64 has one)
 # =============================================================================
-# Latest QEMU/libvirt for best VM support
-
-app-emulation/qemu ~amd64 ~arm64 ~riscv
-app-emulation/libvirt ~amd64 ~arm64 ~riscv
-app-emulation/spice ~amd64 ~arm64 ~riscv
-app-emulation/spice-gtk ~amd64 ~arm64 ~riscv
-app-emulation/spice-protocol ~amd64 ~arm64 ~riscv
-
-# =============================================================================
-# CONTAINERS
-# =============================================================================
-# Container ecosystem moves fast
-
-app-containers/docker ~amd64 ~arm64 ~riscv
-app-containers/docker-cli ~amd64 ~arm64 ~riscv
-app-containers/containerd ~amd64 ~arm64 ~riscv
-app-containers/podman ~amd64 ~arm64 ~riscv
-app-containers/buildah ~amd64 ~arm64 ~riscv
-app-containers/skopeo ~amd64 ~arm64 ~riscv
-app-containers/crun ~amd64 ~arm64 ~riscv
-app-containers/runc ~amd64 ~arm64 ~riscv
-app-containers/cri-o ~amd64 ~arm64 ~riscv
-app-containers/lxc ~amd64 ~arm64 ~riscv
-app-containers/lxd ~amd64 ~arm64 ~riscv
-app-containers/incus ~amd64 ~arm64 ~riscv
-
-# Container networking
-app-containers/cni-plugins ~amd64 ~arm64 ~riscv
-app-containers/netavark ~amd64 ~arm64 ~riscv
-app-containers/aardvark-dns ~amd64 ~arm64 ~riscv
+dev-util/rustup ~arm64
+app-containers/cri-o ~arm64
+app-containers/lxc ~arm64
+app-containers/lxd ~arm64
+app-containers/incus ~arm64
+sys-cluster/ceph ~arm64
+net-misc/openvswitch ~arm64
+sys-cluster/kubectl ~arm64
+sys-cluster/kubeadm ~arm64
+sys-cluster/kubelet ~arm64
+app-admin/helm ~arm64
+app-metrics/prometheus ~arm64
+app-metrics/alertmanager ~arm64
 
 # =============================================================================
-# STORAGE
+# riscv64
 # =============================================================================
-# Latest ZFS and storage tools
-
-sys-fs/zfs ~amd64 ~arm64 ~riscv
-sys-cluster/ceph ~amd64 ~arm64 ~riscv
-sys-cluster/glusterfs ~amd64 ~arm64 ~riscv
+# ::gentoo has no stable riscv keyword for these packages: a riscv64 host runs ACCEPT_KEYWORDS="~riscv" (make.conf.horcrux) instead of a per-package list.
 
 # =============================================================================
-# NETWORKING
+# OVERLAY PACKAGES (ebuilds in this overlay or other overlays, keyworded ~arch only)
 # =============================================================================
-# Modern networking stack
-
-net-misc/openvswitch ~amd64 ~arm64 ~riscv
-net-firewall/nftables ~amd64 ~arm64 ~riscv
-net-vpn/wireguard-tools ~amd64 ~arm64
-
-# =============================================================================
-# KUBERNETES (optional)
-# =============================================================================
-# Full Kubernetes stack if needed
-
+app-emulation/spice-gtk ~amd64 ~arm64
 sys-cluster/kubernetes ~amd64 ~arm64
-sys-cluster/kubectl ~amd64 ~arm64
-sys-cluster/kubeadm ~amd64 ~arm64
-sys-cluster/kubelet ~amd64 ~arm64
-app-admin/helm ~amd64 ~arm64
-
-# =============================================================================
-# MONITORING
-# =============================================================================
-# Observability tools
-
-app-metrics/prometheus ~amd64 ~arm64
-app-metrics/node_exporter ~amd64 ~arm64
-app-metrics/alertmanager ~amd64 ~arm64
 www-apps/grafana ~amd64 ~arm64
 
-# =============================================================================
-# WEB/TLS
-# =============================================================================
-# Latest security updates
-
-dev-libs/openssl ~amd64 ~arm64 ~riscv
-net-misc/curl ~amd64 ~arm64 ~riscv
-
-# =============================================================================
-# NAS S3 GATEWAY (USE=s3-gateway, packages in this overlay)
-# =============================================================================
+# NAS S3 gateway (USE=s3-gateway, packages in this overlay)
 app-misc/silo-bin ~amd64 ~arm64
 app-misc/mcli-bin ~amd64 ~arm64
+
+# Security tooling (USE=security: Security > Vulnerabilities)
+app-containers/falco-bin ~amd64 ~arm64
 
 # =============================================================================
 # HORCRUX ITSELF
@@ -115,8 +63,3 @@ app-emulation/horcrux ~amd64 ~arm64 ~riscv
 # repo Dockerfile's emerge invocations, which now pin `=...-9999` explicitly
 # to make sure *this* line is what makes that resolve.
 =app-emulation/horcrux-9999 **
-
-# =============================================================================
-# SECURITY TOOLING (USE=security: Security > Vulnerabilities)
-# =============================================================================
-app-containers/falco-bin ~amd64 ~arm64
