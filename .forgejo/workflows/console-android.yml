@@ -52,7 +52,7 @@ jobs:
           done
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
             build-essential clang libvirt-dev libpam0g-dev qemu-system-x86 qemu-utils \
-            qemu-system-modules-opengl openjdk-17-jdk-headless unzip curl python3
+            qemu-system-modules-opengl openjdk-25-jdk-headless unzip curl python3
           ls -l /dev/kvm
 
       - name: Cache cargo, Android SDK and Gradle
@@ -65,7 +65,7 @@ jobs:
             ~/android-sdk
             ~/.gradle/caches
             ~/.gradle/wrapper
-          key: ${{ runner.os }}-hx-android-${{ hashFiles('**/Cargo.lock', 'horcrux-mobile-android/**/*.gradle') }}
+          key: ${{ runner.os }}-hx-android-${{ hashFiles('**/Cargo.lock', 'horcrux-mobile-android/**/*.gradle', 'horcrux-mobile-android/gradle/libs.versions.toml') }}
           restore-keys: |
             ${{ runner.os }}-hx-android-
 
@@ -80,6 +80,23 @@ jobs:
           export ANDROID_HOME=$HOME/android-sdk
           bash horcrux-mobile-android/setup-android-sdk.sh
           bash horcrux-mobile-android/build-native.sh
+
+      - name: Dependency vulnerability gate (OSV-Scanner over the committed Gradle lockfile)
+        run: |
+          python3 horcrux-mobile-android/ci/test_osv_gate.py
+          horcrux-mobile-android/ci/osv-scan.sh
+
+      - name: Release-hooks guard (autotestHooks must not combine with a release build)
+        run: |
+          export ANDROID_HOME=$HOME/android-sdk
+          cd horcrux-mobile-android
+          if ./gradlew --no-daemon -PautotestHooks=true assembleRelease >/tmp/hooks-guard.log 2>&1; then
+            echo "::error::a release build with -PautotestHooks=true was NOT refused"; exit 1
+          fi
+          grep -q "Test hooks must never ship" /tmp/hooks-guard.log || { tail -30 /tmp/hooks-guard.log; echo "::error::build failed for another reason"; exit 1; }
+          # lockfile must be current: resolving with --write-locks changes nothing
+          ./gradlew --no-daemon :app:resolveLockedDependencies --write-locks
+          git diff --exit-code -- app/gradle.lockfile
 
       - name: Build and unit-test the app (Gradle)
         run: |

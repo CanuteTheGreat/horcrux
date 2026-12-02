@@ -1,6 +1,5 @@
 plugins {
-    id 'com.android.application'
-    id 'org.jetbrains.kotlin.android'
+    alias(libs.plugins.androidApplication)
 }
 
 // Release signing: keystore.properties next to this project (CI writes it from
@@ -14,6 +13,22 @@ if (hasReleaseSigning) {
 // -PautotestHooks=true (CI emulator e2e only): the console screen accepts a
 // node, user, password and VM from the launching intent and logs counters.
 def autotestHooks = project.findProperty('autotestHooks') == 'true'
+
+// The hooks export the console activity and let an intent supply credentials:
+// they exist for the debug build on a CI emulator and nowhere else. Refuse any
+// build that combines them with release signing or a release task, and force
+// the release build type to carry none (see buildTypes.release).
+if (autotestHooks && hasReleaseSigning) {
+    throw new GradleException("-PautotestHooks=true cannot be combined with release signing (keystore.properties present). Test hooks must never ship.")
+}
+gradle.taskGraph.whenReady { graph ->
+    if (autotestHooks) {
+        def bad = graph.allTasks.findAll { it.project == project && it.name =~ /(?i)(assemble|bundle|package|minify|lint|sign|publish|install).*Release/ }
+        if (!bad.isEmpty()) {
+            throw new GradleException("-PautotestHooks=true cannot be combined with a release build (" + bad*.name.join(', ') + "). Test hooks must never ship.")
+        }
+    }
+}
 
 android {
     namespace 'solutions.errant.horcrux'
@@ -50,6 +65,9 @@ android {
 
     buildTypes {
         release {
+            // never carries the test hooks, whatever -PautotestHooks says
+            buildConfigField "boolean", "AUTOTEST_HOOKS", "false"
+            manifestPlaceholders = [autotestHooks: "false"]
             // R8 shrinks the release build; what JNA and the uniffi bindings
             // reach by reflection is kept in proguard-rules.pro. The release
             // APK is what the device tests run (a debug-only check misses
@@ -77,11 +95,9 @@ android {
     }
 
     compileOptions {
+        // bytecode level for Android (D8 desugars); the build itself runs on JDK 25
         sourceCompatibility JavaVersion.VERSION_17
         targetCompatibility JavaVersion.VERSION_17
-    }
-    kotlinOptions {
-        jvmTarget = '17'
     }
 
     packaging {
@@ -107,14 +123,14 @@ tasks.register('checkNativeCore') {
 preBuild.dependsOn checkNativeCore
 
 dependencies {
-    implementation 'androidx.appcompat:appcompat:1.7.0'
-    implementation 'androidx.core:core-ktx:1.13.1'
-    implementation 'com.google.android.material:material:1.12.0'
+    implementation libs.appcompat
+    implementation libs.core.ktx
+    implementation libs.material
     // uniffi's Kotlin bindings call the Rust library through JNA (Apache-2.0)
-    implementation 'net.java.dev.jna:jna:5.19.1@aar'
+    implementation(variantOf(libs.jna) { artifactType("aar") })
 
-    testImplementation 'junit:junit:4.13.2'
-    androidTestImplementation 'androidx.test.ext:junit:1.2.1'
-    androidTestImplementation 'androidx.test:runner:1.6.2'
-    androidTestImplementation 'androidx.test:core:1.6.1'
+    testImplementation libs.junit
+    androidTestImplementation libs.androidx.test.ext.junit
+    androidTestImplementation libs.androidx.test.runner
+    androidTestImplementation libs.androidx.test.core
 }
