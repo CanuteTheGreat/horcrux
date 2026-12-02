@@ -1,0 +1,6 @@
+# app-containers/incus-7.6 (x86_64 images): raft needs lz4 (incus-7.6 depends on raft[lz4]), xdelta needs lzma (xdelta[lzma]), and lxc[caps,tools] pulls libcap[static-libs].
+# live-iso run 9577 (2026-12-02): "emerge: there are no ebuilds built with USE flags to satisfy >=dev-libs/raft-0.22.1:=[lz4]". The three lines are exactly the
+# autounmask USE changes of `emerge -pv app-containers/incus` on a fresh gentoo/stage3:amd64-openrc with the image's package.use; with them the plan resolves (32 packages).
+dev-libs/raft lz4
+dev-util/xdelta lzma
+sys-libs/libcap static-libs
