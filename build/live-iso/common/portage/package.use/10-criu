@@ -1,3 +1,6 @@
 # sys-process/criu (RDEPEND of app-emulation/horcrux-bin: guest save-state) REQUIRES python 3.12 or 3.13 (REQUIRED_USE any-of), but the current stage3
-# profile enables only python3_14 in PYTHON_TARGETS: "The ebuild selected to satisfy sys-process/criu has unmet requirements" (live-iso run 9446, 2026-12-02)
+# profile enables only python3_14 in PYTHON_TARGETS: "The ebuild selected to satisfy sys-process/criu has unmet requirements" (live-iso runs 9446/9457,
+# 2026-12-02). Its python deps (dev-python/protobuf and the whole setuptools/flit build chain behind it) must carry python3_13 as well; verified with
+# `emerge -pv sys-process/criu` on a fresh gentoo/stage3: 29 packages, python 3.13 side by side with 3.14.
 sys-process/criu PYTHON_TARGETS: python3_13
+dev-python/* PYTHON_TARGETS: python3_13
