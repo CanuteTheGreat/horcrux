@@ -1973,6 +1973,24 @@ mod tests {
         assert_eq!(fs_capacity_gb("/nonexistent/hx-storage-test"), None);
     }
 
+    /// LVM options on a pool that is not an LVM pool are refused before anything
+    /// is validated (mutation gate: `!=` flipped to `==` accepted them and
+    /// refused the LVM pools they belong to), and the refused pool is not stored.
+    #[tokio::test]
+    async fn lvm_options_on_a_non_lvm_pool_are_refused() {
+        let d = scratch("lvm-opts-dir");
+        let m = pinned();
+        let mut p = pool("lo", StorageType::Directory, d.to_str().unwrap());
+        p.lvm = Some(lvm::LvmPoolOptions::default());
+        let err = m.add_pool(p).await.unwrap_err().to_string();
+        assert!(err.contains("lvm options only apply to LVM pools"), "{err}");
+        assert!(m.get_pool("lo").await.is_err(), "refused pool must not be stored");
+        // the same directory pool without options is fine
+        m.add_pool(pool("lo", StorageType::Directory, d.to_str().unwrap()))
+            .await
+            .unwrap();
+    }
+
     #[tokio::test]
     async fn directory_pool_lifecycle_with_real_capacity() {
         let d = scratch("dir");
