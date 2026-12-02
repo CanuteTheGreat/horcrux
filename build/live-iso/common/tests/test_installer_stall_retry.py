@@ -62,7 +62,7 @@ class StallRetry(unittest.TestCase):
         self.r.a = a
         self.r.disk = self.r.disk2 = os.path.join(a.out, "stall-test-disk.qcow2")
         self.q.subprocess = types.SimpleNamespace(DEVNULL=-3, call=lambda *x, **k: (calls.append("recreate"), 0)[1],
-                                                  check_call=lambda *x, **k: calls.append("recreate-checked"))
+                                                  check_call=lambda *x, **k: calls.append("recreate"))  # the retry recreates the disk with check_call in a lock-wait loop (succeeds on the first try here)
 
         def once(nvars, retry):
             calls.append(("once", retry))
