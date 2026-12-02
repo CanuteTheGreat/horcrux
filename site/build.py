@@ -192,7 +192,8 @@ def main():
     assets = gating.release_assets(CFG["repo"])
     def cell(iso, label, listed):
         if not listed:
-            return f'<td class="v"><span class="muted">{label} build: coming soon</span></td>'
+            msg = "no tested build published" if label == "OpenRC" else "systemd build: coming soon"
+            return f'<td class="v"><span class="muted">{msg}</span></td>'
         ev = gating.evidence_name(iso)
         evl = f' &middot; <a href="{DLD}{ev}">evidence</a>' if assets is None or ev in assets else ""
         # signature + SBOM links only once the build that carries them is published (older dailies have neither)
