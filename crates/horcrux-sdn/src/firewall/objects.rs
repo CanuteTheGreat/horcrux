@@ -122,7 +122,11 @@ pub fn implicit_management_ports() -> Vec<u16> {
     v
 }
 
-type StaticMacro = (&'static str, &'static str, &'static [(&'static str, &'static str)]);
+type StaticMacro = (
+    &'static str,
+    &'static str,
+    &'static [(&'static str, &'static str)],
+);
 
 const STATIC_MACROS: &[StaticMacro] = &[
     ("SSH", "Secure Shell", &[("tcp", "22")]),
