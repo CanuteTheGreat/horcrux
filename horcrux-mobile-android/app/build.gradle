@@ -32,7 +32,7 @@ gradle.taskGraph.whenReady { graph ->
 
 android {
     namespace 'solutions.errant.horcrux'
-    compileSdk 36
+    compileSdk 37
 
     defaultConfig {
         applicationId "solutions.errant.horcrux"

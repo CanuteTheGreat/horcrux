@@ -1,6 +1,6 @@
 #!/bin/bash
 # Android SDK for building the app on a bare CI runner or build container:
-# cmdline-tools, platform-tools, platform + build-tools for compileSdk 36
+# cmdline-tools, platform-tools, platform + build-tools for compileSdk 37
 # (the NDK is installed by build-native.sh). ANDROID_HOME defaults to
 # $HOME/android-sdk; a populated SDK is left as it is.
 set -euo pipefail
@@ -20,5 +20,5 @@ if [ ! -x "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" ]; then
 fi
 SM="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
 (yes 2>/dev/null || true) | "$SM" --sdk_root="$SDK_ROOT" --licenses >/dev/null 2>&1 || true
-"$SM" --sdk_root="$SDK_ROOT" "platform-tools" "platforms;android-36" "build-tools;36.0.0" >/dev/null
+"$SM" --sdk_root="$SDK_ROOT" "platform-tools" "platforms;android-37.0" "build-tools;37.0.0" >/dev/null
 echo "Android SDK ready in $SDK_ROOT"
