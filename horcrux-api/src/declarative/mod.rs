@@ -95,6 +95,11 @@ pub struct Spec {
     /// /api/ceph/install`). Absent = unmanaged.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ceph: Option<CephSpec>,
+    /// Where the web UI / API listens (HTTPS port, HTTP redirect port, extra
+    /// HTTPS ports; docs/WEB-LISTENERS.md). Absent = unmanaged. Takes effect
+    /// at the next `horcrux-api` restart.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub web: Option<crate::web_settings::WebSettings>,
     /// Sections reserved for later phases: rejected with a clear message.
     #[serde(flatten, skip_serializing)]
     pub extra: BTreeMap<String, serde_yaml::Value>,
@@ -485,6 +490,8 @@ pub struct Live {
     pub ceph_pinned: Option<u64>,
     /// releases the repositories carry for this architecture
     pub ceph_available: Vec<u64>,
+    /// The web listener settings stored for the next start.
+    pub web: crate::web_settings::WebSettings,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -1165,6 +1172,31 @@ pub fn plan(spec: &Spec, live: &Live, prune: bool) -> Plan {
         }
     }
 
+    // Web listener settings: one node-wide object.
+    if let Some(w) = &spec.web {
+        if let Err(e) = w.validate() {
+            p.errors.push(format!("web: {e}"));
+        } else if *w != live.web {
+            let mut d = Vec::new();
+            let l = &live.web;
+            diff(&mut d, "host", &l.host, &w.host);
+            diff(&mut d, "port", &l.port, &w.port);
+            diff(
+                &mut d,
+                "http_redirect_port",
+                &l.http_redirect_port,
+                &w.http_redirect_port,
+            );
+            diff(
+                &mut d,
+                "extra_https_ports",
+                &l.extra_https_ports,
+                &w.extra_https_ports,
+            );
+            creates.push(ch("web", "listeners", Action::Update, d));
+        }
+    }
+
     // Creates/updates run dependency-first (pools, zones, vnets, subnets,
     // VMs, guest power); deletes run in the opposite order (VMs first, pools last).
     let rank = |k: &str| {
@@ -1178,6 +1210,7 @@ pub fn plan(spec: &Spec, live: &Live, prune: bool) -> Plan {
             "san_target",
             "san_lvm",
             "logs",
+            "web",
             "storage_pool",
             "zone",
             "vnet",
@@ -1474,6 +1507,7 @@ pub fn export(live: &Live) -> Spec {
                 .map(|n| n.to_ascii_lowercase())
                 .unwrap_or_else(|| m.to_string()),
         }),
+        web: Some(live.web.clone()),
         extra: BTreeMap::new(),
     }
 }

@@ -5,6 +5,8 @@ After=network.target podman.socket docker.service
 [Service]
 Type=simple
 User=root
+# ports below 1024 (443, 80); explicit so a hardened drop-in that narrows the bounding set cannot silently lose them
+AmbientCapabilities=CAP_NET_BIND_SERVICE
 ExecStart=/usr/bin/horcrux-api
 # The guests (QEMU processes, container runtimes) are not this unit's to kill: stopping or restarting the manager (package upgrade,
 # autoupdate) must never end a running VM, exactly like the OpenRC script. At host shutdown the horcrux-guests unit (ordered after

@@ -42,6 +42,10 @@ pub async fn gather(state: &Arc<AppState>) -> Live {
         ceph_major: ceph.installed_major,
         ceph_pinned: ceph.pinned,
         ceph_available: ceph.releases.iter().map(|r| r.major).collect(),
+        web: {
+            let cfg = crate::config::HorcruxConfig::load();
+            crate::web_settings::WebSettings::from(&cfg.server)
+        },
     }
 }
 
@@ -232,6 +236,14 @@ async fn run_change(
             crate::api::system_admin::logs::set_settings(state, w).await?;
             Ok(Some(
                 "applied at once (new requests and new live streams)".into(),
+            ))
+        }
+
+        ("web", Action::Update) => {
+            let w = spec.web.clone().ok_or("not in spec")?;
+            crate::web_settings::save(&state.config.paths.data_dir, &w)?;
+            Ok(Some(
+                "stored; the listeners are re-bound at the next horcrux-api restart".into(),
             ))
         }
 
