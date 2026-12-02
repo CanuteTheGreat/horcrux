@@ -65,7 +65,7 @@ class Base(unittest.TestCase):
         self.m.shutil.which = self._which
         self.t.cleanup()
 
-    def fake_sh(self, argv, log=None, timeout=None, env=None, full=False):
+    def fake_sh(self, argv, log=None, timeout=None, env=None, full=False, stall=None):
         while argv and argv[0] in ("nice", "ionice"):
             argv = argv[3:] if argv[0] == "nice" else argv[3:]
         self.calls.append(argv)
@@ -433,11 +433,11 @@ class Sync(Base):
         envs = []
         base = self.fake_sh
 
-        def sh(argv, log=None, timeout=None, env=None, full=False):
+        def sh(argv, log=None, timeout=None, env=None, full=False, stall=None):
             if "emaint" in argv and "-r" in argv:
                 envs.append(env)
                 self.stamp(time.time() - 600)  # the upstream sync brings a fresh tree
-            return base(argv, log, timeout, env, full)
+            return base(argv, log, timeout, env, full, stall)
         self.m.sh = sh
         st = self.m.do_run(self.conf(), "test", runner=sh)
         self.assertEqual(st["result"], "ok", st.get("error"))
@@ -455,13 +455,13 @@ class Sync(Base):
         base = self.fake_sh
         envs = []
 
-        def sh(argv, log=None, timeout=None, env=None, full=False):
+        def sh(argv, log=None, timeout=None, env=None, full=False, stall=None):
             if "emaint" in argv and "-r" in argv:
                 if env and "PORTAGE_REPOSITORIES" in env:
                     envs.append(env)
                     return 0, ["Action: sync for repo: gentoo, returned code = 0"]
                 return 1, ["Action: sync for repo: gentoo, returned code = 1"]
-            return base(argv, log, timeout, env, full)
+            return base(argv, log, timeout, env, full, stall)
         st = self.m.do_run(self.conf(SYNC_RETRIES="1", SYNC_RETRY_DELAY="1"), "test", runner=sh)
         self.assertEqual(st["result"], "ok", st.get("error"))
         self.assertEqual(len(envs), 1)
@@ -626,7 +626,42 @@ class Check(Base):
         self.assertEqual(self.m.check_result(c, {"result": "ok"})[0], 2)  # never succeeded
         self.assertEqual(self.m.check_result(self.conf(ENABLED="no"), {})[0], 0)
         old = {"result": "running", "started": t - 30 * 3600, "started_iso": "x", "last_success": t}
-        self.assertEqual(self.m.check_result(c, old)[0], 2)  # a run that died (power loss) is critical, not "running" forever
+        self.m.LOCK = os.path.join(self.t.name, "au.lock")
+        self.assertEqual(self.m.check_result(c, old)[0], 2)  # a run that died (power loss, nothing holds the lock) is critical, not "running" forever
+        fd = self.m.take_lock()
+        try:
+            self.assertEqual(self.m.check_result(c, old)[0], 0)  # 30 h in but still alive: no wall-clock limit, not interrupted
+        finally:
+            os.close(fd)
+
+    def test_stall_detector_kills_only_without_progress(self):
+        m = load()  # a fresh module: setUp replaced self.m.sh with the fake
+        m.STALL_TICK = 0.2
+        m.EMERGE_LOG = os.path.join(self.t.name, "emerge.log")
+        m.PORTAGE_TMP = os.path.join(self.t.name, "ptmp")
+        m.DISTDIR = os.path.join(self.t.name, "dist")
+        # silent and no progress files: killed after the stall window, not after any total runtime
+        t0 = time.time()
+        rc, tail = m.sh(["sleep", "30"], stall=1)
+        self.assertLess(time.time() - t0, 10)
+        self.assertNotEqual(rc, 0)
+        self.assertIn("stall detector", tail[-1])
+        # keeps printing for longer than the stall window: left alone
+        rc, tail = m.sh(["sh", "-c", "for i in 1 2 3 4 5 6; do echo tick $i; sleep 0.5; done"], stall=1)
+        self.assertEqual(rc, 0)
+        self.assertEqual(tail[-1], "tick 6")
+        # silent on stdout but writing a package build log: alive
+        bl = os.path.join(m.PORTAGE_TMP, "dev-lang", "rust-1", "temp")
+        os.makedirs(bl)
+        cmd = "for i in 1 2 3 4 5 6; do echo x >> %s/build.log; sleep 0.5; done" % bl
+        rc, tail = m.sh(["sh", "-c", cmd], stall=1)
+        self.assertEqual(rc, 0)
+        # stall=None never kills
+        self.assertEqual(m.sh(["sh", "-c", "sleep 1.5; echo done"])[0], 0)
+
+    def test_no_fixed_runtime_cap_in_defaults(self):
+        self.assertNotIn("MAX_RUNTIME_HOURS", self.m.DEFAULTS)
+        self.assertIn("STALL_MINUTES", self.m.DEFAULTS)
 
     def test_status_json_roundtrip(self):
         self.m.write_status({"result": "ok", "pending": 3})
@@ -676,8 +711,8 @@ class RestartServices(Base):
         with open(p, "w") as f:
             f.write("".join(x + "\n" for x in pids))
 
-    def fake_sh(self, argv, log=None, timeout=None, env=None, full=False):
-        r = super().fake_sh(argv, log, timeout, env, full)
+    def fake_sh(self, argv, log=None, timeout=None, env=None, full=False, stall=None):
+        r = super().fake_sh(argv, log, timeout, env, full, stall)
         if argv[-1:] == ["restart"] and self.on_restart:
             self.on_restart(argv)
         return r

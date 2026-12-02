@@ -75,7 +75,8 @@ DEFAULTS = {
     "ETC_UPDATE": "preen",        # preen (trivial changes only) | all (--automode -5: replaces edited files) | off
     "SKIP_ON_BATTERY": "yes",
     "STALE_DAYS": "3",            # `check` warns after this many days without a successful run, critical after twice that
-    "MAX_RUNTIME_HOURS": "12",
+    "STALL_MINUTES": "180",       # the emerge is killed only after this many minutes WITHOUT PROGRESS (no output, emerge.log entry, build log write or download growth).
+                                  # There is no wall-clock limit: a big update (rust, llvm, a kernel) takes as long as it takes. 0 = never kill.
     "EXTRA_EMERGE_OPTS": "",
     "RESTART_SERVICES_ENABLED": "yes",  # restart the services below once an update replaced their program (guests keep running)
     "RESTART_SERVICES": "horcrux-ha-fence horcrux-api",  # in this order
@@ -202,27 +203,76 @@ def add_reboot_reasons(reasons):
 
 # ---------------------------------------------------------------- helpers
 
-def sh(argv, log=None, timeout=None, env=None, full=False):
-    """run argv, stream output to the log file object; returns (rc, last 25 lines of output, or all of them with full=True)"""
+PORTAGE_TMP = os.environ.get("HX_AU_PORTAGE_TMP", "/var/tmp/portage")
+DISTDIR = os.environ.get("HX_AU_DISTDIR", "/var/cache/distfiles")
+STALL_TICK = float(os.environ.get("HX_AU_STALL_TICK", "30"))
+
+
+def last_progress():
+    """newest sign of life of a running emerge besides its own stdout: emerge.log, a package's build.log, a growing distfile download"""
+    newest = 0.0
+    paths = [EMERGE_LOG] + glob.glob(os.path.join(PORTAGE_TMP, "*", "*", "temp", "build.log")) + glob.glob(os.path.join(DISTDIR, "*.__download__"))
+    for f in paths:
+        try:
+            newest = max(newest, os.stat(f).st_mtime)
+        except OSError:
+            pass
+    return newest
+
+
+def sh(argv, log=None, timeout=None, env=None, full=False, stall=None):
+    """run argv, stream output to the log file object; returns (rc, last 25 lines of output, or all of them with full=True).
+    timeout: seconds (short helper commands). stall: seconds without PROGRESS (output or last_progress()) after which the command's process group
+    is killed; never a wall-clock cap, a long run that keeps working is left alone."""
+    import select
     tail = []
     try:
-        p = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace", env=env)
+        p = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env, start_new_session=bool(stall))
     except OSError as e:
         if log:
             log.write(f"cannot run {argv[0]}: {e}\n")
         return 127, [str(e)]
     deadline = time.time() + timeout if timeout else None
-    for ln in p.stdout:
+    fd = p.stdout.fileno()
+    last_out = time.time()
+    pending = b""
+
+    def emit(ln):
         if log:
-            log.write(ln)
+            log.write(ln + "\n")
             log.flush()
-        tail.append(ln.rstrip())
+        tail.append(ln)
         if not full:
             del tail[:-25]
-        if deadline and time.time() > deadline:
-            p.kill()
-            tail.append("killed: maximum runtime exceeded")
+
+    def kill(why):
+        try:
+            os.killpg(p.pid, 9) if stall else p.kill()
+        except OSError:
+            pass
+        emit("killed: " + why)
+
+    while True:
+        r, _, _ = select.select([fd], [], [], STALL_TICK if (stall or deadline) else None)
+        if r:
+            data = os.read(fd, 65536)
+            if not data:
+                break
+            last_out = time.time()
+            pending += data
+            *lines, pending = pending.split(b"\n")
+            for ln in lines:
+                emit(ln.decode("utf-8", "replace").rstrip("\r"))
+        t = time.time()
+        if deadline and t > deadline:
+            kill("maximum runtime exceeded")
             break
+        if stall and t - max(last_out, last_progress()) > stall:
+            kill(f"no progress for {int((t - max(last_out, last_progress())) // 60)} minutes (stall detector)")
+            break
+    if pending:
+        emit(pending.decode("utf-8", "replace").rstrip("\r"))
+    p.stdout.close()
     return p.wait(), tail
 
 
@@ -847,6 +897,18 @@ def take_lock(path=None):
     return fd
 
 
+def run_alive():
+    """True when an autoupdate run holds the lock (or when that cannot be told: an unprivileged `check` never reports a false interruption)"""
+    try:
+        fd = take_lock()
+    except Locked:
+        return True
+    except OSError:
+        return True
+    os.close(fd)
+    return False
+
+
 def prune_logs(keep=14):
     logs = sorted(glob.glob(os.path.join(LOG_DIR, "run-*.log")))
     for p in logs[:-keep]:
@@ -897,7 +959,8 @@ def path_owned(path, vdb=None):
     return False
 
 
-def best_visible(atom, runner=sh):
+def best_visible(atom, runner=None):
+    runner = runner or sh  # looked up at call time: a test (or a caller) that replaces sh is honored
     rc, out = runner(["portageq", "best_visible", "/", atom], None, full=True)
     v = (out[-1] if out else "").strip() if rc == 0 else ""
     return v
@@ -908,8 +971,9 @@ def version_tuple(cpv):
     return tuple(int(x) for x in m.group(1).split(".")) if m else ()
 
 
-def zfs24_migration(log=None, runner=sh, etc=None, world=None, vdb=None, moved_dir=None):
+def zfs24_migration(log=None, runner=None, etc=None, world=None, vdb=None, moved_dir=None):
     """returns the list of what was done (empty: nothing to do)"""
+    runner = runner or sh  # looked up at call time: a test (or a caller) that replaces sh is honored
     etc, world = etc or PORTAGE_ETC, world or WORLD
     moved_dir = moved_dir or state_path("migrated")
     done = []
@@ -937,8 +1001,9 @@ def zfs24_migration(log=None, runner=sh, etc=None, world=None, vdb=None, moved_d
     return done
 
 
-def do_run(conf, reason="manual", runner=sh):
+def do_run(conf, reason="manual", runner=None):
     """returns the status dict; the caller has the lock"""
+    runner = runner or sh  # looked up at call time: a test (or a caller) that replaces sh is honored
     os.makedirs(LOG_DIR, exist_ok=True)
     started = now()
     st = {"version": VERSION, "host": socket.gethostname(), "started": started, "started_iso": iso(started), "result": "running",
@@ -976,7 +1041,7 @@ def do_run(conf, reason="manual", runner=sh):
                 st["steps"]["zfs24"] = mig
                 log.write("zfs 2.4 migration: " + "; ".join(mig) + "\n")
             off = size_of(EMERGE_LOG)
-            rc, tail = runner(prio(["emerge"] + world_args(conf)), log, timeout=int(float(conf["MAX_RUNTIME_HOURS"]) * 3600))
+            rc, tail = runner(prio(["emerge"] + world_args(conf)), log, stall=int(float(conf["STALL_MINUTES"]) * 60))
             st["steps"]["update"] = rc
             merged = merged_since(off)
             st["merged"] = len(merged)
@@ -1204,7 +1269,8 @@ def check_result(conf, st, rb=None):
     last = st.get("last_success")
     age = (t - last) if last else None
     if st.get("result") == "running":
-        if t - st.get("started", t) > float(conf["MAX_RUNTIME_HOURS"]) * 3600 + 3600:
+        # no wall-clock limit: a run is "interrupted" only when nothing holds the run lock any more (power loss, kill -9)
+        if t - st.get("started", t) > 600 and not run_alive():
             return 2, "autoupdate run interrupted (started %s, no result)" % st.get("started_iso")
     if st.get("result") == "failed":
         return 2, f"autoupdate FAILED at {st.get('failed_step')}: {st.get('error', '')[:200]} (log {st.get('log')})"
