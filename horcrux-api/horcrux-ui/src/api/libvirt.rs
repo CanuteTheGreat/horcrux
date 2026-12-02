@@ -172,6 +172,15 @@ pub struct CleanupOffer {
     pub source: String,
     pub items: Vec<CleanupItem>,
     pub total_bytes: u64,
+    #[serde(default)]
+    pub source_verified_at: Option<String>,
+    #[serde(default)]
+    pub verify_method: Option<String>,
+    #[serde(default)]
+    pub imported_at: Option<String>,
+    /// Set when the import left no verification record: show it and ask for the confirmation.
+    #[serde(default)]
+    pub stale_warning: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -193,10 +202,14 @@ pub async fn cleanup_preview(vm_id: &str) -> Result<CleanupOffer, ApiError> {
     .await
 }
 
-pub async fn cleanup(vm_id: &str, domain: &str) -> Result<CleanupDone, ApiError> {
+pub async fn cleanup(
+    vm_id: &str,
+    domain: &str,
+    confirm_stale: bool,
+) -> Result<CleanupDone, ApiError> {
     post_json(
         "/vms/import/cleanup",
-        &serde_json::json!({ "vm_id": vm_id, "confirm": true, "confirm_domain": domain }),
+        &serde_json::json!({ "vm_id": vm_id, "confirm": true, "confirm_domain": domain, "confirm_stale": confirm_stale }),
     )
     .await
 }

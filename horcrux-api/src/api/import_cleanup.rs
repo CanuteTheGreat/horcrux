@@ -45,6 +45,22 @@ pub struct Record {
     /// `libvirt`, `ovf`, ...
     pub source: String,
     pub items: Vec<Item>,
+    /// When the imported copy of every disk was proven identical to the old source (RFC 3339, UTC). Set by the import itself,
+    /// right after the copy was verified. With it, removal is allowed whatever the later divergence: the VM runs on the copy
+    /// and the old source is simply stale. Absent on records written before this field existed and on sources never compared.
+    #[serde(default)]
+    pub source_verified_at: Option<String>,
+    /// How the copy was proven (`qemu-img compare`).
+    #[serde(default)]
+    pub verify_method: Option<String>,
+}
+
+/// The method string recorded for a disk copy verified with `qemu-img compare` right after the conversion.
+pub const VERIFY_QEMU_COMPARE: &str = "qemu-img compare after convert";
+
+/// RFC 3339 UTC timestamp for `source_verified_at`.
+pub fn now_stamp() -> String {
+    chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
 }
 
 fn dir(state: &AppState) -> PathBuf {
@@ -239,23 +255,60 @@ fn disk_pairs(rec: &Record, items: &[Planned]) -> Vec<(String, String)> {
         .collect()
 }
 
-async fn verify_copies(rec: &Record, items: &[Planned]) -> Result<(), ApiError> {
-    verify_tpm_copies(rec, items)?;
+/// What a removal may rely on. A record stamped at import (`source_verified_at`) proved the copy complete when it was made, so the
+/// later divergence of a running VM is expected and never blocks the removal. Without the stamp (imports from before it existed) the
+/// disks are compared now; a difference then needs `confirm_stale` (the owner accepts that the old source is stale and cannot be
+/// re-verified). A missing copy always keeps the source.
+async fn verify_copies(
+    rec: &Record,
+    items: &[Planned],
+    confirm_stale: bool,
+    imported_at: Option<&str>,
+) -> Result<(), ApiError> {
+    let proven = rec.source_verified_at.is_some();
+    if !proven && !confirm_stale {
+        verify_tpm_copies(rec, items)?;
+    }
     for (src, copy) in disk_pairs(rec, items) {
         if !FsPath::new(&copy).is_file() {
             return Err(ApiError::Conflict(format!(
                 "the imported copy {copy} does not exist: the old source {src} is kept"
             )));
         }
+        if proven || confirm_stale {
+            continue;
+        }
         crate::api::vm_import::qemu_img(&crate::api::vm_import::compare_args(&src, &copy))
             .await
             .map_err(|e| {
                 ApiError::Conflict(format!(
-                    "the imported copy {copy} is not identical to {src} ({e:?}): nothing was removed"
+                    "The old disk {src} no longer matches the imported copy {copy} ({e:?}). {} Nothing was removed.",
+                    STALE_HINT.replace("{since}", imported_at.unwrap_or("the import"))
                 ))
             })?;
     }
     Ok(())
+}
+
+const STALE_HINT: &str = "This normally means the VM has been running on the imported copy since {since}, so the old source is stale and cannot be re-verified. If that is the case, tick the confirmation to remove it anyway; removal is permanent.";
+
+/// The warning shown before a removal when the import left no verification record.
+pub fn stale_warning(imported_at: Option<&str>) -> String {
+    format!(
+        "This import has no verification record. The VM has been running on the imported copy since {}: the old source is stale and cannot be re-verified. Removal is permanent.",
+        imported_at.unwrap_or("the import")
+    )
+}
+
+/// When the record was written (= the import), as RFC 3339 UTC.
+fn imported_at(state: &AppState, vm_id: &str) -> Option<String> {
+    let m = std::fs::metadata(record_path(state, vm_id))
+        .ok()?
+        .modified()
+        .ok()?;
+    Some(
+        chrono::DateTime::<chrono::Utc>::from(m).to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+    )
 }
 
 async fn domain_state(name: &str) -> Option<String> {
@@ -284,16 +337,31 @@ struct Offer {
     source: String,
     items: Vec<Planned>,
     total_bytes: u64,
+    /// Copy proven at import time (see `Record::source_verified_at`).
+    source_verified_at: Option<String>,
+    verify_method: Option<String>,
+    /// When the import happened (the record's date).
+    imported_at: Option<String>,
+    /// Set when the import left no verification record and a disk copy exists: the UI shows it and asks for `confirm_stale`.
+    stale_warning: Option<String>,
 }
 
 async fn offer(state: &AppState, vm_id: &str) -> Result<Offer, ApiError> {
     let (rec, items) = plan(state, vm_id).await?;
     let total_bytes = items.iter().filter(|i| i.remove).map(|i| i.bytes).sum();
+    let at = imported_at(state, &rec.vm_id);
+    let has_disk_copy = !disk_pairs(&rec, &items).is_empty();
+    let stale_warning =
+        (rec.source_verified_at.is_none() && has_disk_copy).then(|| stale_warning(at.as_deref()));
     Ok(Offer {
         vm_id: rec.vm_id,
         source: rec.source,
         items,
         total_bytes,
+        source_verified_at: rec.source_verified_at,
+        verify_method: rec.verify_method,
+        imported_at: at,
+        stale_warning,
     })
 }
 
@@ -306,6 +374,9 @@ struct VmRequest {
     /// record's `libvirt-domain` items.
     #[serde(default)]
     confirm_domain: Option<String>,
+    /// The owner accepts that an import without a verification record cannot be re-verified (its old source is stale).
+    #[serde(default)]
+    confirm_stale: bool,
 }
 
 async fn pending(State(state): State<Arc<AppState>>) -> Result<Json<Vec<Offer>>, ApiError> {
@@ -373,8 +444,9 @@ async fn cleanup(
         }
     }
     // 0. the imported copy must exist and be identical to the source disk BEFORE anything goes:
-    //    nothing is removed when any copy is missing or differs
-    verify_copies(&rec, &items).await?;
+    //    nothing is removed when any copy is missing (a copy verified at import may have diverged since; an unverified one needs confirm_stale)
+    let at = imported_at(&state, &rec.vm_id);
+    verify_copies(&rec, &items, req.confirm_stale, at.as_deref()).await?;
     // 1. back up the libvirt XML before anything goes
     let mut xml_backup = None;
     for it in items
@@ -461,6 +533,8 @@ mod tests {
             vm_id: "a".into(),
             source: "libvirt".into(),
             items,
+            source_verified_at: None,
+            verify_method: None,
         }
     }
 
@@ -644,7 +718,7 @@ mod tests {
         let plain_blocked = !plain.status.success();
 
         let (r, p) = planned_pair(&src, &copy);
-        let same = verify_copies(&r, &p).await;
+        let same = verify_copies(&r, &p, false, None).await;
 
         // now the copy genuinely differs (lock holder stopped first)
         let _ = holder.kill();
@@ -655,13 +729,47 @@ mod tests {
             .output()
             .unwrap();
         assert!(st.status.success());
-        let differ = verify_copies(&r, &p).await;
+        let differ = verify_copies(&r, &p, false, Some("2026-11-20T10:00:00Z")).await;
+        // an import without a record, diverged: refused with the plain explanation, allowed once the owner confirms
+        let msg = match &differ {
+            Err(ApiError::Conflict(m)) => m.clone(),
+            _ => String::new(),
+        };
+        let confirmed = verify_copies(&r, &p, true, None).await;
+        // an import that recorded its verification is allowed whatever the later divergence
+        let mut rv = r.clone();
+        rv.source_verified_at = Some("2026-11-20T10:00:00Z".into());
+        let proven = verify_copies(&rv, &p, false, None).await;
         let (rm, pm) = planned_pair(&src, &d.path().join("nope.qcow2"));
-        let missing = verify_copies(&rm, &pm).await;
+        let missing = verify_copies(&rm, &pm, false, None).await;
+        // a missing copy keeps the source even with the record or the confirmation
+        let (mut rm2, pm2) = planned_pair(&src, &d.path().join("nope.qcow2"));
+        rm2.source_verified_at = Some("2026-11-20T10:00:00Z".into());
+        let missing_proven = verify_copies(&rm2, &pm2, true, None).await;
 
         assert!(plain_blocked, "test premise: lock must be held");
         assert!(same.is_ok(), "{same:?}");
         assert!(matches!(differ, Err(ApiError::Conflict(_))), "{differ:?}");
         assert!(matches!(missing, Err(ApiError::Conflict(_))), "{missing:?}");
+        assert!(
+            msg.contains("running on the imported copy since 2026-11-20T10:00:00Z"),
+            "{msg}"
+        );
+        assert!(msg.contains("tick the confirmation"), "{msg}");
+        assert!(confirmed.is_ok(), "{confirmed:?}");
+        assert!(proven.is_ok(), "{proven:?}");
+        assert!(
+            matches!(missing_proven, Err(ApiError::Conflict(_))),
+            "{missing_proven:?}"
+        );
+    }
+
+    #[test]
+    fn record_without_verification_fields_still_reads() {
+        let old = r#"{"vm_id":"a","source":"libvirt","items":[]}"#;
+        let r: Record = serde_json::from_str(old).unwrap();
+        assert!(r.source_verified_at.is_none() && r.verify_method.is_none());
+        assert!(stale_warning(Some("2026-11-20T10:00:00Z"))
+            .contains("running on the imported copy since 2026-11-20T10:00:00Z"));
     }
 }

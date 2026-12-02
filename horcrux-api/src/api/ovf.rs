@@ -991,6 +991,8 @@ async fn run_import(
                 vm_id: r.vm.id.clone(),
                 source: "ovf".into(),
                 items,
+                source_verified_at: None,
+                verify_method: None,
             },
         );
     }

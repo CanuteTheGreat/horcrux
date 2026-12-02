@@ -67,6 +67,7 @@ pub fn UnmanagedLibvirtBanner() -> impl IntoView {
 #[component]
 pub fn ImportCleanup(vm_id: String, domain: String) -> impl IntoView {
     let typed = create_rw_signal(String::new());
+    let stale_ok = create_rw_signal(false);
     let want = domain.clone();
     let (offer, set_offer) = create_signal(None::<libvirt::CleanupOffer>);
     let (done, set_done) = create_signal(None::<libvirt::CleanupDone>);
@@ -89,7 +90,7 @@ pub fn ImportCleanup(vm_id: String, domain: String) -> impl IntoView {
         set_busy.set(true);
         set_error.set(None);
         spawn_local(async move {
-            match libvirt::cleanup(&id, &dom).await {
+            match libvirt::cleanup(&id, &dom, stale_ok.get_untracked()).await {
                 Ok(d) => {
                     set_done.set(Some(d));
                     set_offer.set(None);
@@ -115,7 +116,16 @@ pub fn ImportCleanup(vm_id: String, domain: String) -> impl IntoView {
                         </li> }).collect_view()}
                     </ul>
                     <p>{format!("Total {} . The libvirt XML is backed up first. Default is to keep everything.", libvirt::human_bytes(o.total_bytes))}</p>
-                    <p>"Before anything is removed the imported copy of each disk is checked against the old disk (qemu-img compare); a missing or different copy keeps everything. This can take a few minutes for a big disk."</p>
+                    {match (o.source_verified_at.clone(), o.stale_warning.clone()) {
+                        (Some(at), _) => view! { <p id="cleanup-verified">{format!("The imported copy was verified against the old disk at import time ({at}, {}). The VM has run on the copy since, so the old disk is stale; a missing copy keeps everything.", o.verify_method.clone().unwrap_or_default())}</p> }.into_view(),
+                        (None, Some(w)) => view! {
+                            <div class="alert alert-warning" id="cleanup-stale-warning">{w}</div>
+                            <label><input type="checkbox" id="cleanup-stale-confirm" prop:checked=move || stale_ok.get()
+                                on:change=move |ev| stale_ok.set(event_target_checked(&ev))/>
+                                " I understand: the old source is stale, cannot be re-verified, and its removal is permanent."</label>
+                        }.into_view(),
+                        _ => view! { <p>"Before anything is removed the imported copy of each disk is checked against the old disk (qemu-img compare); a missing or different copy keeps everything. This can take a few minutes for a big disk."</p> }.into_view(),
+                    }}
                     <label for="cleanup-confirm-name">{format!("Type the domain name {want} to confirm: ")}</label>
                     <input type="text" id="cleanup-confirm-name" autocomplete="off" prop:value=move || typed.get()
                         on:input=move |ev| typed.set(event_target_value(&ev))/>
