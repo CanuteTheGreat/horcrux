@@ -1,0 +1,3 @@
+# sys-process/criu (RDEPEND of app-emulation/horcrux-bin: guest save-state) REQUIRES python 3.12 or 3.13 (REQUIRED_USE any-of), but the current stage3
+# profile enables only python3_14 in PYTHON_TARGETS: "The ebuild selected to satisfy sys-process/criu has unmet requirements" (live-iso run 9446, 2026-12-02)
+sys-process/criu PYTHON_TARGETS: python3_13
