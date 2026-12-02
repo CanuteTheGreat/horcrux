@@ -122,7 +122,9 @@ pub fn implicit_management_ports() -> Vec<u16> {
     v
 }
 
-const STATIC_MACROS: &[(&str, &str, &[(&str, &str)])] = &[
+type StaticMacro = (&'static str, &'static str, &'static [(&'static str, &'static str)]);
+
+const STATIC_MACROS: &[StaticMacro] = &[
     ("SSH", "Secure Shell", &[("tcp", "22")]),
     ("HTTP", "Web", &[("tcp", "80")]),
     ("HTTPS", "Secure web", &[("tcp", "443")]),
@@ -167,8 +169,8 @@ pub fn macros() -> Vec<MacroInfo> {
     let mut v: Vec<MacroInfo> = STATIC_MACROS
         .iter()
         .map(|(name, description, rules)| MacroInfo {
-            name: *name,
-            description: *description,
+            name,
+            description,
             rules: rules
                 .iter()
                 .map(|(p, port)| (*p, port.to_string()))
