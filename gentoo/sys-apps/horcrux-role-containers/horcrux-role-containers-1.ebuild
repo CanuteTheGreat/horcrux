@@ -3,7 +3,7 @@
 
 EAPI=8
 
-DESCRIPTION="Horcrux role: system + application containers (Incus, Podman, Buildah, Skopeo, LXC) next to the server core's Docker"
+DESCRIPTION="Horcrux role: system + application containers (Incus, Podman, Buildah, Skopeo, LXC; Docker is opt-in)"
 HOMEPAGE="https://github.com/CanuteTheGreat/horcrux"
 S="${WORKDIR}"
 

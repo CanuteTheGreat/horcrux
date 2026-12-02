@@ -5,8 +5,9 @@ app-emulation/libvirt
 app-crypt/swtpm
 dev-libs/libisoburn
 app-containers/podman
-app-containers/docker
-app-containers/docker-cli
+# Incus (system containers + VMs, the default with Podman); ~arm64 only on aarch64, so the aarch64 images ship Podman alone until it is stable there
+# Docker is opt-in (emerge app-containers/docker), not part of the image
+x86_64? app-containers/incus
 net-misc/bridge-utils
 sys-apps/dbus
 net-dns/dnsmasq

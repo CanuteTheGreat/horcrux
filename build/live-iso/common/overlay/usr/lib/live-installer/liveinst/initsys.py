@@ -29,6 +29,7 @@ UNIT_MAP = {
     "iwd": ("iwd.service",),
     "NetworkManager": ("NetworkManager.service",),
     "docker": ("docker.service",),
+    "incus": ("incus.socket", "incus.service"),
     "libvirtd": ("libvirtd.service",),
     "dbus": (),                       # socket-activated by systemd itself
     "udev": (),

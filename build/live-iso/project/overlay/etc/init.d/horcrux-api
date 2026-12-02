@@ -11,7 +11,7 @@ pidfile=/run/horcrux-api.pid
 output_log=/var/log/horcrux/horcrux-api.log
 error_log=/var/log/horcrux/horcrux-api.log
 directory=/var/lib/horcrux
-depend() { need net localmount; use logger libvirtd docker; }
+depend() { need net localmount; use logger libvirtd incus docker; }
 start_pre() {
 	checkpath -d -m 0755 /var/lib/horcrux /var/log/horcrux /etc/horcrux /etc/horcrux/ssl
 	export HORCRUX_HOST=0.0.0.0 HORCRUX_PORT=8006 HORCRUX_DATA_DIR=/var/lib/horcrux \

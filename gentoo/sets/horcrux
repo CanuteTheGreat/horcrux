@@ -30,7 +30,7 @@ app-emulation/spice-gtk
 # CONTAINER RUNTIMES
 # =============================================================================
 
-# Podman (preferred OCI runtime: rootful or rootless, docker-compatible API socket)
+# Podman (default OCI runtime: rootful or rootless, docker-compatible API socket)
 app-containers/podman
 
 # CRIU: Guest Power saves the state of running containers at host shutdown
@@ -38,17 +38,19 @@ sys-process/criu
 app-containers/buildah
 app-containers/skopeo
 
-# Docker (secondary OCI runtime)
-app-containers/docker
-app-containers/docker-cli
+# Incus: system containers + VMs (LXD fork), the default with Podman. ::gentoo has it stable on amd64 (~arm64 on aarch64: see package.accept_keywords/horcrux)
+app-containers/incus
+
+# Docker: OPT-IN, not part of the default Horcrux install and never auto-started. Install it only if you need it:
+#   emerge app-containers/docker app-containers/docker-cli   (then enable the service yourself; horcrux-core ships /etc/docker/daemon.json
+#   {"ip-forward-no-drop": true} so dockerd does not break libvirt/Horcrux NAT networks)
+# app-containers/docker
+# app-containers/docker-cli
 
 # LXC containers
 app-containers/lxc
 
-# Incus: the preferred system-container/VM runtime (LXD fork). Enable it
-# through horcrux-role-containers (on by default there); LXD is only the
-# supported secondary, install it explicitly if a host needs it.
-# app-containers/incus
+# LXD: supported secondary, install explicitly if a host needs it
 # app-containers/lxd
 
 # Container networking
