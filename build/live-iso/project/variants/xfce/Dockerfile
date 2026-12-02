@@ -66,10 +66,10 @@ RUN set -e; chmod 644 /usr/share/horcrux/desktop/*; \
     # GATE: the desktop edition sits on the core (every shared fix lives there, not in the GNOME package)
     qlist -I sys-apps/horcrux-core net-misc/horcrux-time net-misc/horcrux-chrony-nm sys-apps/horcrux-firstboot sys-apps/horcrux-backup | wc -l | grep -qx 5; \
     # GATE: NetworkManager's Wi-Fi backend is wpa_supplicant (iwd roam aborts popped "Activation of network connection failed"): package-owned config, wpa_supplicant\
-    # installed with its D-Bus activation file (no service needed), NetworkManager built with the backend. Same on OpenRC and systemd images.\
+    # installed with its D-Bus activation file (no service needed), NetworkManager built without the iwd backend (current NetworkManager has no wpa_supplicant USE flag: wpa_supplicant is what is used when iwd is off). Same on OpenRC and systemd images.\
     c=/etc/NetworkManager/conf.d/20-horcrux-wifi.conf; U=$(cat /var/db/pkg/net-misc/networkmanager-*/USE); \
     { grep -qx 'wifi.backend=wpa_supplicant' $c && grep -qx 'wifi.powersave=2' $c && qfile -q $c && qlist -I net-wireless/wpa_supplicant net-misc/horcrux-nm-wifi | wc -l | grep -qx 2 \
-      && test -e /usr/share/dbus-1/system-services/fi.w1.wpa_supplicant1.service && echo " $U " | grep -q ' wpa_supplicant ' && ! echo " $U " | grep -q ' iwd ' && ! qlist -I net-wireless/iwd | grep -q .; } \
+      && test -e /usr/share/dbus-1/system-services/fi.w1.wpa_supplicant1.service && ! echo " $U " | grep -q ' iwd ' && ! qlist -I net-wireless/iwd | grep -q .; } \
       || { echo "GATE FAILED: NetworkManager Wi-Fi backend is not wpa_supplicant-only"; echo "  diag: conf=$(cat $c 2>&1 | tr '\n' ' ') owner=$(qfile -q $c 2>&1) wpa+nmwifi=$(qlist -I net-wireless/wpa_supplicant net-misc/horcrux-nm-wifi 2>&1 | tr '\n' ' ') dbus=$(ls /usr/share/dbus-1/system-services/ | grep -i wpa | tr '\n' ' ') nmUSE=[$U] iwd=$(qlist -I net-wireless/iwd 2>&1 | tr '\n' ' ')"; exit 1; }; \
     # build-only toolchains the source rebuilds (gsd patches, horcrux-gnome-defaults) can leave behind: depclean removes them only when nothing
     # in @world/runtime deps needs them (rust-bin alone is ~1 GB uncompressed); never fails the build
