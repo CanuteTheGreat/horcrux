@@ -1701,7 +1701,7 @@ impl QemuManager {
             if tpm_state_check_needed(incoming) {
                 super::firmware::check_tpm_state_for_start(&vm.id, &vm.disk_path, &vm.hardware)?;
             }
-            super::firmware::start_swtpm(&vm.disk_path).await?;
+            super::firmware::start_swtpm(&vm.id, &vm.disk_path).await?;
         }
         // Tap devices on the configured bridges (before QEMU opens them).
         if let Err(e) = HostNet::system().setup_taps(vm).await {
@@ -1792,7 +1792,8 @@ impl QemuManager {
         };
         // A new run: the previous run's exit reason no longer applies.
         super::exitlog::clear(&vm.disk_path);
-        let mut cmd = Command::new(binary);
+        // QEMU runs in a cgroup/scope of its own: a manager restart or upgrade never ends a running guest (vm::scope)
+        let mut cmd = super::scope::command(&vm.id, "qemu", binary);
         cmd.args(&args).stdout(Stdio::null()).stderr(Stdio::piped());
         pass_fds(&mut cmd, &macvtaps);
 

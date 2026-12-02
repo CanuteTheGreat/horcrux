@@ -391,7 +391,7 @@ pub async fn ensure_efivars(disk0: &Path, ovmf: &Ovmf) -> Result<PathBuf> {
 /// Start the VM's swtpm (TPM 2.0) before QEMU. It serves the control
 /// socket QEMU connects to and exits by itself when QEMU disconnects
 /// (`--terminate`), so stop/crash need no extra cleanup.
-pub async fn start_swtpm(disk0: &Path) -> Result<()> {
+pub async fn start_swtpm(vm_id: &str, disk0: &Path) -> Result<()> {
     let dir = tpm_state_dir(disk0);
     tokio::fs::create_dir_all(&dir)
         .await
@@ -399,7 +399,7 @@ pub async fn start_swtpm(disk0: &Path) -> Result<()> {
     let sock = tpm_socket(disk0);
     stop_swtpm(disk0).await;
     let _ = tokio::fs::remove_file(&sock).await;
-    let out = Command::new("swtpm")
+    let out = super::scope::command(vm_id, "swtpm", "swtpm")
         .arg("socket")
         .arg("--tpm2")
         .arg("--tpmstate")

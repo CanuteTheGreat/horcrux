@@ -330,3 +330,49 @@ def docker_forward_gate(sh, step, slow=1.0):
     ok = "FWD-DONE" in o and (not_applicable or cfg and (absent or ("DOCKER-UP" in o and "NETNS-PING-OK" in o and "NETNS-PING-AFTER-RESTART-OK" in o and not re.search(r"(?mi)^POLICY(-AFTER-RESTART)? .*drop", o))))
     step("docker-does-not-break-vm-nat-forwarding", ok, re.sub(r"\s+", " ", o.strip())[-(300 if ok else 3500):] if not absent or not ok else "not applicable: neither docker nor horcrux-core in this image" if not_applicable else "docker not installed in this image; daemon.json ip-forward-no-drop shipped")
     return ok
+
+
+# A manager restart or upgrade must never end a running VM. horcrux-api starts QEMU/swtpm/virtiofsd in a cgroup (OpenRC) or transient scope (systemd)
+# of their own (crates/horcrux-vm/src/vm/scope.rs). This gate proves, on the INSTALLED system and on whichever init it runs, that a process placed
+# the same way (a) is outside horcrux-api's cgroup and (b) is still running after `restart horcrux-api`; and that the installed manager contains the
+# isolation (its binary names the slice / cgroup directory). The manager-level adoption of a running guest after a restart (status running, console
+# reachable, stop works) is the depth suite's running_guests_survive_api_restarts test.
+VM_SCOPE_CHECK = r"""
+[ -x /usr/bin/horcrux-api ] || { echo "SCOPE-NA"; echo "SCOPE-DONE"; exit 0; }
+grep -qa 'horcrux-vms' /usr/bin/horcrux-api && echo "BIN-HAS-SCOPE" || echo "BIN-NO-SCOPE"
+svc() { if [ -d /run/systemd/system ]; then systemctl "$1" "$2"; else rc-service "$2" "$1"; fi; }
+api_pid() { pidof horcrux-api 2>/dev/null | awk '{print $1}'; }
+cg_of() { sed -n 's/^0:://p' "/proc/$1/cgroup" 2>/dev/null; }
+n=0; until [ -n "$(api_pid)" ] || [ $n -ge ${HXW:-60} ]; do n=$((n+1)); sleep 1; done
+ap=$(api_pid); [ -n "$ap" ] || { echo "API-DOWN"; echo "SCOPE-DONE"; exit 0; }
+api_cg=$(cg_of "$ap"); echo "API-CG $api_cg"
+if [ -d /run/systemd/system ]; then
+  (systemd-run --scope --quiet --collect --slice=horcrux-vms.slice --unit=hx-gate-scope sleep 3001 >/dev/null 2>&1 &)
+else
+  d=/sys/fs/cgroup/horcrux-vms/hx-gate; mkdir -p "$d" 2>/dev/null
+  (sh -c "echo 0 > $d/cgroup.procs; exec sleep 3001" >/dev/null 2>&1 &)
+fi
+sleep 3
+gp=$(pgrep -f 'sleep 3001' | head -1)
+[ -n "$gp" ] || { echo "GATE-PROC-NOT-STARTED"; echo "SCOPE-DONE"; exit 0; }
+gcg=$(cg_of "$gp"); echo "GATE-CG $gcg"
+case "$gcg" in "$api_cg"|"$api_cg"/*) echo "NOT-ISOLATED" ;; *) echo "ISOLATED" ;; esac
+svc restart horcrux-api >/dev/null 2>&1
+n=0; until { np=$(api_pid); [ -n "$np" ] && [ "$np" != "$ap" ]; } || [ $n -ge ${HXW:-60} ]; do n=$((n+1)); sleep 1; done
+echo "API-RESTARTED $([ -n "$np" ] && [ "$np" != "$ap" ] && echo yes || echo no)"
+kill -0 "$gp" 2>/dev/null && echo "SURVIVED-RESTART" || echo "KILLED-BY-RESTART"
+kill "$gp" 2>/dev/null
+rmdir /sys/fs/cgroup/horcrux-vms/hx-gate 2>/dev/null
+echo "SCOPE-DONE"
+"""
+
+
+def vm_scope_gate(sh, step, slow=1.0):
+    """a VM's processes live outside horcrux-api's cgroup and survive a restart of the manager (OpenRC and systemd)"""
+    rc, o = sh(f"HXW={int(60 * max(slow, 1.0))}; export HXW; " + b64("sh", VM_SCOPE_CHECK), 300)
+    if "SCOPE-NA" in o:
+        step("vm-processes-outlive-a-manager-restart", True, "not applicable: no horcrux-api in this image")
+        return
+    ok = ("SCOPE-DONE" in o and "BIN-HAS-SCOPE" in o and "\nISOLATED" in "\n" + o and "NOT-ISOLATED" not in o
+          and "SURVIVED-RESTART" in o and "API-RESTARTED yes" in o)
+    step("vm-processes-outlive-a-manager-restart", ok, re.sub(r"\s+", " ", o.strip())[-(300 if ok else 1500):])

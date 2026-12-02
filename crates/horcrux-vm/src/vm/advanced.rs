@@ -246,7 +246,7 @@ pub async fn start_virtiofsd(vm: &QemuVm) -> Result<()> {
         }
         let socket = sock(&vm.disk_path, "virtiofs", i);
         let _ = tokio::fs::remove_file(&socket).await;
-        let mut cmd = tokio::process::Command::new(&bin);
+        let mut cmd = super::scope::command(&vm.id, &format!("virtiofsd{i}"), &bin);
         cmd.arg(format!("--socket-path={}", socket.display()));
         if rust_virtiofsd(&bin).await {
             cmd.arg(format!("--shared-dir={}", v.path)).args([

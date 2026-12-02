@@ -189,5 +189,31 @@ class DockerForwardGate(unittest.TestCase):
         self.assertIn("HG.docker_forward_gate(", open(os.path.join(ROOT, "qemu-test.py")).read())
 
 
+class VmScopeGate(unittest.TestCase):
+    GOOD = "BIN-HAS-SCOPE\nAPI-CG /openrc.horcrux-api\nGATE-CG /horcrux-vms/hx-gate\nISOLATED\nAPI-RESTARTED yes\nSURVIVED-RESTART\nSCOPE-DONE\n"
+
+    def run_gate(self, out):
+        steps = []
+        HG.vm_scope_gate(lambda cmd, timeout=60: (0, out), lambda n, ok, i="": steps.append((n, ok)))
+        return steps
+
+    def test_passes_when_isolated_and_survived(self):
+        self.assertEqual(self.run_gate(self.GOOD), [("vm-processes-outlive-a-manager-restart", True)])
+
+    def test_fails_when_killed_by_the_restart_or_not_isolated_or_binary_lacks_it(self):
+        for bad in (self.GOOD.replace("SURVIVED-RESTART", "KILLED-BY-RESTART"),
+                    self.GOOD.replace("\nISOLATED", "\nNOT-ISOLATED"),
+                    self.GOOD.replace("BIN-HAS-SCOPE", "BIN-NO-SCOPE"),
+                    self.GOOD.replace("API-RESTARTED yes", "API-RESTARTED no")):
+            self.assertEqual(self.run_gate(bad), [("vm-processes-outlive-a-manager-restart", False)], bad)
+
+    def test_not_applicable_without_the_manager(self):
+        self.assertEqual(self.run_gate("SCOPE-NA\nSCOPE-DONE\n"), [("vm-processes-outlive-a-manager-restart", True)])
+
+    def test_script_is_valid_shell(self):
+        r = subprocess.run(["sh", "-n", "-c", HG.VM_SCOPE_CHECK], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()
