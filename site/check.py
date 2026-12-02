@@ -94,6 +94,8 @@ _cases = [
 ]
 _fail = [(a, w) for a, w in _cases if gating.systemd_listed(_o, a) != w]
 assert gating.systemd_name(_o) == _s
+_oc = [(None, True), (set(), False), ({_o}, False), ({_o + ".sha256"}, False), ({_o, _o + ".sha256"}, True)]
+_fail += [(a, w) for a, w in _oc if gating.openrc_listed(_o, a) != w]
 if _fail:
     print("GATING CHECK FAILED", _fail, file=sys.stderr); sys.exit(1)
 print(f"gating: {len(_cases)} cases ok")

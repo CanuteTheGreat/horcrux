@@ -192,7 +192,7 @@ def main():
     assets = gating.release_assets(CFG["repo"])
     def cell(iso, label, listed):
         if not listed:
-            return '<td class="v"><span class="muted">systemd build: coming soon</span></td>'
+            return f'<td class="v"><span class="muted">{label} build: coming soon</span></td>'
         ev = gating.evidence_name(iso)
         evl = f' &middot; <a href="{DLD}{ev}">evidence</a>' if assets is None or ev in assets else ""
         # signature + SBOM links only once the build that carries them is published (older dailies have neither)
@@ -207,12 +207,12 @@ def main():
         tw = gating.systemd_name(f)
         if f in CFG.get("openrc_only", []):
             # an edition built on OpenRC only: there is no systemd twin to wait for
-            dl_rows += (f'<tr><td>{html.escape(a.replace(" \u00b7 OpenRC", ""))}</td>' + cell(f, "OpenRC", True)
+            dl_rows += (f'<tr><td>{html.escape(a.replace(" \u00b7 OpenRC", ""))}</td>' + cell(f, "OpenRC", gating.openrc_listed(f, assets))
                         + '<td class="v"><span class="muted">OpenRC only</span></td></tr>')
             print(f"download {tw}: none (OpenRC-only edition)")
             continue
         shown = gating.systemd_listed(f, assets)
-        dl_rows += (f'<tr><td>{html.escape(a.replace(" \u00b7 OpenRC", ""))}</td>' + cell(f, "OpenRC", True)
+        dl_rows += (f'<tr><td>{html.escape(a.replace(" \u00b7 OpenRC", ""))}</td>' + cell(f, "OpenRC", gating.openrc_listed(f, assets))
                     + cell(tw, "systemd", shown) + '</tr>')
         print(f"download {tw}: {'listed' if shown else 'hidden (not published)'}")
     feats = "".join(f"<li>{html.escape(x)}</li>" for x in CFG["works"])

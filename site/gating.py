@@ -31,5 +31,12 @@ def systemd_listed(iso, assets):
     s = systemd_name(iso)
     return s in assets and s + ".sha256" in assets
 
+def openrc_listed(iso, assets):
+    """An OpenRC row is listed when the release is unknown (None: keep the old behaviour) or both its .iso and
+    .iso.sha256 exist. An edition whose first build has not passed yet (XFCE) must not link a 404."""
+    if assets is None:
+        return True
+    return iso in assets and iso + ".sha256" in assets
+
 def evidence_name(iso):
     return iso[:-4] + "-test-evidence.tgz"
