@@ -779,8 +779,10 @@ fn web_listener_settings_are_planned_validated_and_exported() {
     };
     assert!(plan(&s, &live, false).in_sync());
     // an extra 8006 listener is one update with key-level details
-    let mut want = WebSettings::default();
-    want.extra_https_ports = vec![8006];
+    let mut want = WebSettings {
+        extra_https_ports: vec![8006],
+        ..Default::default()
+    };
     s.web = Some(want.clone());
     let p = plan(&s, &live, false);
     assert_eq!(p.changes.len(), 1);

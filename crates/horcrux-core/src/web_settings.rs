@@ -284,8 +284,10 @@ mod tests {
 
     #[test]
     fn validation_rejects_collisions_and_zero() {
-        let mut w = WebSettings::default();
-        w.extra_https_ports = vec![443];
+        let mut w = WebSettings {
+            extra_https_ports: vec![443],
+            ..Default::default()
+        };
         assert!(w.validate().is_err());
         w.extra_https_ports = vec![80];
         assert!(w.validate().is_err());
@@ -295,8 +297,10 @@ mod tests {
         assert!(w.validate().is_ok());
         w.port = 0;
         assert!(w.validate().is_err());
-        let mut w = WebSettings::default();
-        w.host = "not-an-ip".into();
+        let w = WebSettings {
+            host: "not-an-ip".into(),
+            ..Default::default()
+        };
         assert!(w.validate().is_err());
     }
 
@@ -312,8 +316,10 @@ mod tests {
     fn store_round_trip_and_reset() {
         let d = tempfile::tempdir().unwrap();
         assert!(load_stored(d.path()).is_none());
-        let mut w = WebSettings::default();
-        w.extra_https_ports = vec![8006];
+        let w = WebSettings {
+            extra_https_ports: vec![8006],
+            ..Default::default()
+        };
         save(d.path(), &w).unwrap();
         assert_eq!(load_stored(d.path()), Some(w));
         reset(d.path()).unwrap();
