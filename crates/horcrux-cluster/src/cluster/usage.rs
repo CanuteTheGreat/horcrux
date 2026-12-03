@@ -93,6 +93,28 @@ pub struct NodeUsage {
     /// Whole NVMe namespaces on the reporting host.
     #[serde(default, skip_serializing_if = "is_zero_u32")]
     pub nvme_disks: u32,
+    /// The cluster console floating address this node holds right now
+    /// (empty: none). Peers read it to keep the address on one node.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub console_vip: String,
+}
+
+static HELD_CONSOLE_VIP: std::sync::RwLock<String> = std::sync::RwLock::new(String::new());
+
+/// Record the console floating address this node holds now ("" = none);
+/// reported to peers in every usage sample.
+pub fn set_held_console_vip(vip: &str) {
+    if let Ok(mut g) = HELD_CONSOLE_VIP.write() {
+        *g = vip.to_string();
+    }
+}
+
+/// The console floating address this node holds ("" = none).
+pub fn held_console_vip() -> String {
+    HELD_CONSOLE_VIP
+        .read()
+        .map(|g| g.clone())
+        .unwrap_or_default()
 }
 
 fn is_zero_u64(v: &u64) -> bool {
@@ -163,6 +185,7 @@ pub fn apply_poll(node: &mut Node, outcome: PollOutcome, now: i64) {
             if usage.nvme_disks > 0 {
                 node.nvme_disks = usage.nvme_disks;
             }
+            node.console_vip = usage.console_vip.clone();
             if node.architecture == Architecture::Unknown
                 && usage.architecture != Architecture::Unknown
             {
@@ -190,6 +213,7 @@ fn mark_missed(node: &mut Node, why: String, now: i64) {
     node.status_reason = Some(why);
     if !recently_seen {
         node.status = NodeStatus::Offline;
+        node.console_vip.clear();
         node.cpu_usage = None;
         node.memory_used = None;
     }
@@ -379,6 +403,7 @@ impl LocalUsageSampler {
             cpu_level: super::node::detect_cpu_level(),
             uplink_mbps: super::node::detect_uplink_mbps(),
             nvme_disks: super::node::detect_nvme_disks(),
+            console_vip: held_console_vip(),
         })
     }
 }
@@ -458,6 +483,7 @@ mod tests {
             cpu_level: 0,
             uplink_mbps: 0,
             nvme_disks: 0,
+            console_vip: String::new(),
         }
     }
 

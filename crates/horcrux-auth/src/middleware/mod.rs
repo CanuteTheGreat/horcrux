@@ -1,5 +1,6 @@
 //! API middleware for authentication, rate limiting, CORS and RBAC
 pub mod auth;
+pub mod console_grant;
 pub mod cors;
 pub mod rate_limit;
 pub mod rbac;

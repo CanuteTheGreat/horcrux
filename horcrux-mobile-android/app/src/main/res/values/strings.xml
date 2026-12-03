@@ -23,6 +23,7 @@
     <string name="privacy">Privacy policy</string>
     <string name="privacy_url" translatable="false">https://errant.solutions/privacy.html#horcrux-console</string>
     <string name="connecting">Connecting to %1$s …</string>
+    <string name="reconnecting">Reconnecting (%1$s) …</string>
     <string name="closed">Session ended: %1$s</string>
     <string name="kbd">Keyboard</string>
     <string name="mode_touch">Touch</string>

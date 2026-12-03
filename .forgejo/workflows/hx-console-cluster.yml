@@ -1,0 +1,103 @@
+name: Horcrux Console in a cluster (3 nodes, failover, migration)
+
+# Phase C4 of docs/design/horcrux-console.md: the cluster console endpoint
+# (floating address held by one node of the majority), sessions forwarded to
+# the guest's node, and sessions that come back by themselves after the
+# guest's node fails, after the node holding the floating address fails, and
+# after a live migration - for the desktop client (whose core the Android and
+# iOS apps run) and the web client in Chromium as a phone. Three Horcrux
+# nodes + one client in sibling containers, real QEMU guests with the D-Bus
+# display, real HA failover - see horcrux-api/tests/hx_console_cluster_e2e.py.
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'horcrux-api/src/api/hx_cluster.rs'
+      - 'horcrux-api/src/api/hx_console.rs'
+      - 'horcrux-api/src/api/ha_loop.rs'
+      - 'crates/horcrux-auth/src/middleware/console_grant.rs'
+      - 'crates/horcrux-cluster/src/cluster/usage.rs'
+      - 'crates/horcrux-cluster/src/ha/**'
+      - 'crates/horcrux-vm/src/console/hxc/**'
+      - 'crates/horcrux-console-client/**'
+      - 'horcrux-desktop/**'
+      - 'horcrux-common/src/console.rs'
+      - 'horcrux-api/tests/hx_console_cluster_*'
+      - '.forgejo/workflows/hx-console-cluster.yml'
+  workflow_dispatch: {}
+
+concurrency:
+  group: "latest:${{ github.workflow }}@${{ github.ref }}"
+  cancel-in-progress: false
+
+env:
+  RW_CACHE_HUB_HTTPS: ${{ vars.RW_CACHE_HUB_HTTPS }}
+  RW_CACHE_PIN: ${{ vars.RW_CACHE_PIN }}
+  CARGO_TERM_COLOR: always
+
+jobs:
+  hx-console-cluster:
+    name: Cluster console (floating address, forward to the guest's node, resume after failover and migration)
+    runs-on: kvm-x86_64
+    container: catthehacker/ubuntu:act-26.04
+    timeout-minutes: 120
+    env:
+      CARGO_BUILD_JOBS: "4"
+      HX_RUN_TAG: ${{ github.run_id }}-${{ github.job }}-${{ github.run_attempt }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: https://github.com/dtolnay/rust-toolchain@stable
+
+      - name: Ubuntu mirror failover (build-cache hub)
+        run: |
+          # HTTPS + pinned hub key (owner variables); unverified or failed fetch = script not run
+          f=$(mktemp); if [ -n '${{ vars.RW_CACHE_PIN }}' ] && [ -n '${{ vars.RW_CACHE_HUB_HTTPS }}' ] && curl -fsS -m 10 -k --pinnedpubkey '${{ vars.RW_CACHE_PIN }}' -o "$f" 'https://${{ vars.RW_CACHE_HUB_HTTPS }}/ci/apt-mirror.sh'; then sh "$f" || true; else echo "rw-apt-mirror: hub script not fetched (unverified), skipped"; fi; rm -f "$f"
+      - name: Install build tools
+        run: |
+          for i in 1 2 3; do
+            sudo apt-get update -qq || true
+            apt-cache policy libavcodec-dev | grep -q 'Candidate: [0-9]' && break
+            sleep 15
+          done
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
+            build-essential clang libvirt-dev libpam0g-dev libxkbcommon-dev libavcodec-dev openssl curl python3
+          ls -l /dev/kvm || echo "no /dev/kvm: guests run under TCG (slow)"
+
+      - name: Cache cargo registry
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-cargo-hx-console-cluster-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-hx-console-cluster-
+
+      - name: Build the API and the desktop client
+        run: |
+          cargo build -p horcrux-api --bin horcrux-api
+          cargo build -p horcrux-desktop
+
+      - name: Cluster console end to end
+        run: |
+          set -o pipefail
+          HXCC_OUT=/tmp/hxcc-e2e bash horcrux-api/tests/hx_console_cluster_e2e.sh target/debug/horcrux-api target/debug/horcrux-console 2>&1 | tee /tmp/hxcc.log
+          grep -E '^RESULTS' /tmp/hxcc.log || true
+
+      - name: Evidence
+        if: always()
+        uses: actions/upload-artifact@v3
+        with:
+          name: hx-console-cluster
+          path: /tmp/hxcc-e2e
+          if-no-files-found: ignore
+
+      - name: Remove leftover siblings
+        if: always()
+        run: |
+          docker ps -a --filter "name=hxcc-$HX_RUN_TAG-" --format '{{.Names}}' | xargs -r docker rm -fv
+          docker network ls --filter "name=hxcc-$HX_RUN_TAG-" --format '{{.Name}}' | xargs -r docker network rm || true
+          docker volume ls --filter "name=hxcc-$HX_RUN_TAG-" --format '{{.Name}}' | xargs -r docker volume rm || true

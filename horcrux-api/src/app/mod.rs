@@ -433,6 +433,10 @@ pub async fn run() -> anyhow::Result<()> {
     // Horcrux Console: the same-host native viewer's local socket.
     #[cfg(feature = "qemu")]
     crate::api::hx_console::start_local_socket(&state).await;
+    #[cfg(feature = "qemu")]
+    crate::api::hx_console::set_state(&state);
+    // Horcrux Console cluster endpoint: the floating address (C4).
+    api::hx_cluster::spawn_vip(state.clone());
 
     // Default global migration bandwidth limit: 70% of the fastest local link
     // so a live migration cannot saturate it (1 GbE .. 100 GbE).
@@ -571,6 +575,7 @@ pub async fn run() -> anyhow::Result<()> {
         .merge(vm_routes())
         .merge(vm_console_api::routes())
         .merge(api::hx_console::routes())
+        .merge(api::hx_cluster::routes())
         .merge(api::web_listeners::routes())
         .merge(api::vm_import::routes(&state))
         .merge(container_routes())
@@ -726,6 +731,10 @@ pub async fn run() -> anyhow::Result<()> {
         .merge(api::infra_map::public_routes().with_state(state.clone()))
         // Host shutdown/boot hook: token-authenticated, loopback tooling.
         .merge(api::guest_state::agent::routes().with_state(state.clone()))
+        // Horcrux Console resume after a failover/migration: the signed
+        // resume grant is the credential (the user may have signed in on
+        // the node that failed).
+        .merge(api::hx_console::public_routes().with_state(state.clone()))
         // Merge OpenAPI / Swagger UI routes (public, for documentation)
         .merge(openapi::openapi_routes())
         // Merge protected routes (with auth middleware)
@@ -852,6 +861,9 @@ pub async fn run() -> anyhow::Result<()> {
 
     // Run cleanup after server stops
     info!("Server stopped, running cleanup...");
+
+    // Hand the cluster console floating address over at once.
+    api::hx_cluster::release_on_shutdown().await;
 
     // Stop scheduler
     scheduler_for_cleanup.stop().await;

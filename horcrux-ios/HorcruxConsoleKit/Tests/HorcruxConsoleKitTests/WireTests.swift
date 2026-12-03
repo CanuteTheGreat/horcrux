@@ -77,6 +77,9 @@ final class WireTests: XCTestCase {
         XCTAssertEqual(CtlMessage.parse(#"{"t":"pong","id":7}"#), .pong(id: 7))
         XCTAssertEqual(CtlMessage.parse(#"{"t":"error","message":"no"}"#), .error("no"))
         XCTAssertEqual(CtlMessage.parse(#"{"t":"timing"}"#), .other("timing"))
+        XCTAssertEqual(CtlMessage.parse(#"{"t":"reconnecting","reason":"connection lost"}"#), .reconnecting("connection lost"))
+        XCTAssertEqual(CtlMessage.parse(#"{"t":"resumed","session":"s2","node":"node3"}"#), .resumed(node: "node3"))
+        XCTAssertEqual(CtlMessage.parse(#"{"t":"resumed","node":""}"#), .resumed(node: nil))
         XCTAssertNil(CtlMessage.parse("nonsense"))
         XCTAssertEqual(Ctl.limits(maxKbps: 2500, maxFps: 30), #"{"max_fps":30,"max_kbps":2500,"t":"limits"}"#)
     }

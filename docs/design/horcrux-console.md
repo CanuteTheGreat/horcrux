@@ -1,7 +1,9 @@
 # Horcrux Console: one remote display for every VM, container and host
 
 Status (2026-12-03): C1, C2 (incl. C2b-C2d) and C3 are built; C2c (Windows
-guest drivers: virtual display, virtual gamepad) landed 2026-12-03; C7 steps
+guest drivers: virtual display, virtual gamepad) landed 2026-12-03; C4
+(cluster endpoint, redirect to the guest's node, resume after failover and
+migration) is built; C7 steps
 1-3 (mobile web client, Android app, iOS/iPadOS app) are built, the iOS app
 up to the App Store upload, which waits for the Apple Developer Program
 enrollment. Section 11 lists what each phase delivered and what is still
@@ -106,8 +108,11 @@ them; where a library is used as a dependency it is listed in section 10.
   third-party service.
 - **Signalling**: the existing Horcrux API WebSocket (authenticated). The broker
   runs in horcrux-api on the node that hosts the guest; in a cluster the client
-  talks to the cluster name/VIP and is redirected to the owning node; after a
-  failover the client re-signals and reconnects (C4).
+  talks to the cluster name/VIP and is redirected to the owning node (the node
+  it reached forwards the ticket and the offer there; the media goes straight
+  to the owning node); after a failover or a migration the client re-signals
+  with its resume grant and reconnects on the guest's new node (C4, see "C4
+  status").
 - **Input**: QMP `input-send-event` / virtio-input for the no-tools path; guest
   tools inject via SendInput and a virtual HID gamepad (Windows) or uinput
   (Linux). Pointer lock + raw relative motion in the client for `gaming`.
@@ -284,6 +289,16 @@ latency runs).
   session; it is off by default on a standalone machine until WAN access is
   enabled, and it never decrypts.
 - Optional session recording (C5) is opt-in per guest and audited.
+- Cluster (C4): a session carries a **resume grant** (who, which guest,
+  which rights, which node signed the user in), signed with a key derived
+  from the cluster's service secret (never usable as an API token), valid for
+  `cluster.resume_window_secs` and renewed over `ctl` while the session runs.
+  It buys a new ticket on whichever node runs the guest after a failover or
+  migration, without a new sign-in (the node that signed the user in may be
+  the one that failed). The serving node never grants more than its own
+  view of the user (disabled account or no VM.Console there = refused). A
+  session an administrator stops has its grant revoked on every member;
+  forged, expired and revoked grants are refused and audited.
 
 ## 6. Latency budget and targets
 
@@ -701,7 +716,9 @@ Default profile per guest type; per-profile codec preference order, chroma,
 max resolution/refresh, bitrate floor/ceiling, keyframe interval, lossless
 refinement delay, QEMU display poll rate (`display_poll_hz`), frame
 burst (`frame_burst`) and the repeat after a change (`settle_frame`); ticket lifetime; relay enabled/port/realm/credential
-lifetime; UPnP mapping on/off; clipboard/file/USB/mic defaults for own vs
+lifetime; UPnP mapping on/off; cluster endpoint (`cluster`: floating
+address, interface, DNS name, ARP announcements, holder check interval,
+resume window, grant renewal); clipboard/file/USB/mic defaults for own vs
 shared guests; audit of clipboard sizes on/off; recording on/off and retention;
 native viewer default (window vs fullscreen, vsync); phones and tablets
 (`mobile`: touch mode, trackpad speed, tap/drag/scroll thresholds, largest
@@ -1302,11 +1319,88 @@ Open:
   release workflow's install test (self-test, Launch Services); a real-node
   session on a Mac is still to be shown.
 - FlexFEC receive in the desktop client (str0m has no FEC receiver).
-- Cluster: relay on the cluster name/VIP (C4), shared relay secret across
-  nodes.
+- Cluster: shared relay secret across nodes (the relay on the cluster
+  address landed with C4: the answering node's relay).
 - Needs real GPU hardware / a real WAN: GPU-encode numbers per path,
   click-to-photon with a photodiode or high-speed camera, a real residential
   uplink instead of netem.
+
+### C4 status (cluster console, 2026-12-03)
+
+Done:
+- **Cluster endpoint**: `[console.cluster]` (`ClusterConsoleSettings`:
+  floating address with prefix, interface, DNS name, gratuitous ARP count,
+  holder check interval, resume window, grant renewal), set on any member
+  with `PUT /api/cluster/console-endpoint` and pushed to every online member
+  (`/api/ha/peer/console/endpoint`, cluster-ha token); System > Horcrux
+  Console > "Cluster console endpoint" in the UI (with "Apply to every
+  node"). One node of the majority partition holds the address
+  (`api/hx_cluster.rs`, `should_hold`): sticky (a holder keeps it; a node
+  that returns never takes it back, so a failback does not cut sessions that
+  came in through it), the lowest-named online node takes it when no online
+  node holds it, a node without a majority drops it, a healed partition
+  keeps the lower name. Holders are known from the cluster heartbeat
+  (`NodeUsage::console_vip`). Taking it adds the address (`ip addr`) and
+  sends gratuitous ARP; shutdown releases it. Same code under OpenRC and
+  systemd (in-process, no init script involved).
+- **One certificate**: `share_certificate` on the PUT issues a certificate
+  from the node's local CA for the floating address, its DNS name and every
+  member's name and address, and installs it on every member (hot reload):
+  a browser exception or a pinned fingerprint stays valid when the address
+  moves.
+- **Redirect to the owning node**: the node a client reaches finds the
+  guest's node (this node, the HA placement, else the members:
+  `/api/ha/peer/console/locate`) and gets the ticket there with a resume
+  grant it signs for the user it authenticated; the SDP offer is forwarded
+  the same way; the owning node runs the session, so the media goes
+  straight to it (its own candidates; the floating address is never a
+  candidate) or through the answering node's relay when WAN access is on
+  there. `GET .../hxc/status` names the node (`node`); the UI's console
+  page of a VM that runs on another member opens the console page served
+  by this node.
+- **Resume after failover/migration**: every session carries a resume grant
+  (`horcrux-auth` `console_grant`, section 5), renewed over `ctl`
+  (`{"t":"grant"}`, `grant_renew_secs`). A session whose QEMU is gone ends
+  at once (pidfile check; the QMP socket file can outlive a migrated-away
+  QEMU). The web client (`client.html`, desktop and phone browsers) and the
+  client core (`horcrux-console-client`: desktop app, Android, iOS) detect
+  the loss and post the grant to `POST /api/console/resume/ticket` and
+  `.../offer` on the same address, backing off to 5 s, until it works or the
+  window ends; 403 (refused/revoked), 404 (guest gone) and 409 (guest
+  stopped) end it with the reason; 503 while HA restarts the guest keeps it
+  trying. The core reports `ctl` `reconnecting` / `resumed {node}`; the
+  desktop app, Android and iOS show it in their status line. Resumed
+  sessions are audited as "console session resumed" (with the node the
+  user signed in on); refused resumes as access denied.
+
+Proven (`hx-console-cluster.yml`, `horcrux-api/tests/hx_console_cluster_e2e.*`:
+three Horcrux nodes and a client in sibling containers on one network,
+shared storage, real QEMU guests with the D-Bus display, real HA failover;
+the clients only ever use the floating address): one holder, visible in
+`ip addr` and in every node's endpoint view, the client resolving it to the
+holder's MAC; one certificate on all members; a guest on node2 opened
+through node1 runs its sessions on node2 (direct media). **node2 killed**:
+HA restarts the guest on node1 and both clients (the desktop client headless
+and the web client in Chromium as a Pixel 7 phone) come back by themselves,
+pictures 27-30 s after the kill (detection + self-fence wait + guest start;
+the web client's loss-to-resumed 15-20 s). **node1 (address holder and
+guest's node) killed**: node2 takes the address (9.6 s), HA restarts the
+guest on node2, both clients resume there - a node the user never signed
+in to - 27-30 s after the kill; the returning node1 does not take the
+address back and runs no second copy. **Live migration** of another guest
+node1 -> node3: the client follows it to node3. A session an administrator
+stops cannot be resumed (grant revoked on every member, the web client
+stops with the reason); a forged grant is refused.
+
+Deviation from the phase table: the proof runs on the docker-sibling HA
+harness (the one `ha-failover.yml` uses: three real Horcrux nodes with real
+QEMU and real HA), not as a `tools/vmtest` scenario (installed nodes in
+QEMU); the guests would run nested a third level deep there.
+
+Open:
+- The relay secret is still per node: a WAN client gets the answering
+  node's relay (the floating address), which forwards to the guest's node
+  on the LAN; a member without WAN access on keeps its own relay.
 
 ### C7 status (phones and tablets; step 1 = mobile web, 2026-11-29)
 

@@ -490,6 +490,7 @@ impl ClusterManager {
             cpu_level: 0,
             uplink_mbps: 0,
             nvme_disks: 0,
+            console_vip: String::new(),
             caps: None,
         };
         self.add_node(node.clone()).await?;

@@ -23,7 +23,14 @@
 //!   .deb/.rpm/.apk from the tools CD); 202, then poll the GET. Audited.
 //! * WebSocket `/api/ws` message `{"type":"console.offer","ticket","sdp"}`:
 //!   redeems the ticket (same user, same connection, once, before expiry)
-//!   and answers `ConsoleAnswer {session, sdp}` or `ConsoleError {message}`.
+//!   and answers `ConsoleAnswer {session, sdp, grant, node}` or
+//!   `ConsoleError {message}`.
+//! * In a cluster (C4, `hx_cluster.rs`): a VM that runs on another member
+//!   gets its ticket and session there (this node forwards; the media goes
+//!   to that node), and `POST /api/console/resume/ticket` `{grant}` +
+//!   `POST /api/console/resume/offer` `{ticket, sdp}` (public: the signed
+//!   resume grant is the credential) re-establish a session after a
+//!   failover or migration on whichever node runs the VM now.
 //!
 //! Every route sits under `/api/console/<vm>`, which RBAC already maps to
 //! `VM.Console` on `/vms/<vm>`.
@@ -63,6 +70,29 @@ pub fn routes() -> Router<Arc<AppState>> {
             axum::routing::post(qemu::guest_tools_install),
         );
     r
+}
+
+/// Routes without a sign-in: the resume grant (or the ticket it bought) is
+/// the credential. Merged outside the authenticated router.
+pub fn public_routes() -> Router<Arc<AppState>> {
+    let r = Router::new();
+    #[cfg(feature = "qemu")]
+    let r = r
+        .route(
+            "/api/console/resume/ticket",
+            axum::routing::post(qemu::resume_ticket),
+        )
+        .route(
+            "/api/console/resume/offer",
+            axum::routing::post(qemu::resume_offer),
+        );
+    r
+}
+
+/// Refuse resume grant `gid` on this node until `until`.
+#[cfg(feature = "qemu")]
+pub fn broker_revoke(gid: &str, until: i64) {
+    qemu::broker().revoke_grant(gid, until);
 }
 
 async fn get_settings() -> Json<ConsoleSettings> {
@@ -193,17 +223,82 @@ pub fn side_channel(state: &AppState) -> Arc<dyn crate::websocket::WsSideChannel
     })
 }
 
+/// Give the signalling side channel the full state (cluster forwarding,
+/// grant revocation); set once at startup.
+#[cfg(feature = "qemu")]
+pub fn set_state(state: &Arc<AppState>) {
+    let _ = qemu::STATE.set(state.clone());
+}
+
 #[cfg(feature = "qemu")]
 mod qemu {
     use super::*;
+    use crate::api::hx_cluster::{self, Located};
     use crate::audit::{AuditEvent, AuditEventType, AuditLogger, AuditResult, AuditSeverity};
     use crate::console::hxc::{self, session, Broker, HxcTicket};
     use crate::middleware::auth::AuthUser;
+    use crate::middleware::console_grant::{self, ConsoleGrant};
     use axum::{extract::Path, http::HeaderMap};
     use horcrux_common::auth::Privilege;
     use horcrux_common::console::ConsoleProfile;
     use horcrux_common::VmHypervisor;
-    use std::sync::OnceLock;
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+
+    pub static STATE: OnceLock<Arc<AppState>> = OnceLock::new();
+
+    /// Live session -> its resume grant id (revoked when the session is
+    /// stopped by an administrator or closed by its user).
+    fn session_grants() -> &'static Mutex<HashMap<String, String>> {
+        static M: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
+        M.get_or_init(Default::default)
+    }
+
+    async fn local_node(state: &AppState) -> String {
+        state
+            .cluster_manager
+            .get_local_node_name()
+            .await
+            .unwrap_or_default()
+    }
+
+    fn api_error((status, msg): (u16, String)) -> ApiError {
+        match status {
+            400 => ApiError::BadRequest(msg),
+            401 | 403 => ApiError::Forbidden(msg),
+            404 => ApiError::NotFound(msg),
+            409 => ApiError::Conflict(msg),
+            422 => ApiError::ValidationError(msg),
+            _ => ApiError::ServiceUnavailable(msg),
+        }
+    }
+
+    /// A signed resume grant for the session `t` buys.
+    fn grant_for(t: &HxcTicket) -> Option<(String, i64)> {
+        if t.grant_id.is_empty() {
+            return None;
+        }
+        let window = hxc_settings::get().cluster.resume_window_secs as i64;
+        console_grant::sign(
+            ConsoleGrant {
+                typ: String::new(),
+                gid: t.grant_id.clone(),
+                vm: t.vm_id.clone(),
+                user: t.username.clone(),
+                uid: t.user_id.clone(),
+                input: t.allow_input,
+                clipboard: t.allow_clipboard,
+                mic: t.allow_mic,
+                profile: t.profile.name().to_string(),
+                origin: t.origin.clone(),
+                iat: 0,
+                exp: 0,
+            },
+            window,
+        )
+        .map_err(|e| tracing::warn!("console: {e}"))
+        .ok()
+    }
 
     /// The node's console broker (tickets and live sessions).
     pub fn broker() -> &'static Broker {
@@ -226,8 +321,11 @@ mod qemu {
         State(state): State<Arc<AppState>>,
         Path(vm_id): Path<String>,
     ) -> Result<axum::response::Html<String>, ApiError> {
-        // 404 for unknown VMs, like the other console pages
-        state.vm_manager.get_vm(&vm_id).await?;
+        // 404 for unknown VMs, like the other console pages; a VM on
+        // another member of the cluster is served through this node
+        if hx_cluster::locate(&state, &vm_id).await == Located::Unknown {
+            state.vm_manager.get_vm(&vm_id).await?;
+        }
         Ok(axum::response::Html(hxc::page::html(&vm_id)))
     }
 
@@ -235,8 +333,36 @@ mod qemu {
         State(state): State<Arc<AppState>>,
         Path(vm_id): Path<String>,
     ) -> Result<Json<hxc::Availability>, ApiError> {
-        let disk = vm_disk(&state, &vm_id).await?;
-        Ok(Json(hxc::availability(&hxc_settings::get(), disk).await))
+        let settings = hxc_settings::get();
+        match hx_cluster::locate(&state, &vm_id).await {
+            Located::Remote { node, .. } => {
+                // the guest's own node decides at ticket time
+                let mut a = hxc::availability(&settings, None).await;
+                a.available = settings.enabled;
+                a.reason = (!settings.enabled).then(|| {
+                    "The Horcrux Console is turned off on this node (Settings > Console)".into()
+                });
+                a.vm_has_dbus_display = true;
+                a.node = Some(node);
+                Ok(Json(a))
+            }
+            l @ (Located::Recovering | Located::Stopped) => {
+                let mut a = hxc::availability(&settings, None).await;
+                a.available = false;
+                a.reason = Some(if l == Located::Recovering {
+                    "The VM's node failed; the cluster is starting it on another node".into()
+                } else {
+                    "The VM is stopped (on another node of the cluster)".into()
+                });
+                Ok(Json(a))
+            }
+            _ => {
+                let disk = vm_disk(&state, &vm_id).await?;
+                let mut a = hxc::availability(&settings, disk).await;
+                a.node = Some(local_node(&state).await);
+                Ok(Json(a))
+            }
+        }
     }
 
     #[derive(serde::Deserialize)]
@@ -250,7 +376,7 @@ mod qemu {
         Json(hxc::relay::status(&hxc_settings::get()))
     }
 
-    #[derive(serde::Serialize)]
+    #[derive(serde::Serialize, Default)]
     pub struct TicketResponse {
         /// ICE servers (the node's relay with this session's credentials)
         /// when WAN access is on; empty otherwise.
@@ -263,6 +389,8 @@ mod qemu {
         input: bool,
         clipboard: bool,
         microphone: bool,
+        /// The node that runs the session (the guest's node).
+        node: String,
     }
 
     pub async fn ticket(
@@ -273,14 +401,9 @@ mod qemu {
         user: Option<Extension<AuthUser>>,
         principal: Option<Extension<crate::auth::store::Principal>>,
         Json(req): Json<TicketRequest>,
-    ) -> Result<Json<TicketResponse>, ApiError> {
+    ) -> Result<Json<serde_json::Value>, ApiError> {
         let Extension(user) = user.ok_or(ApiError::AuthenticationFailed)?;
         let settings = hxc_settings::get();
-        let disk = vm_disk(&state, &vm_id).await?;
-        let avail = hxc::availability(&settings, disk).await;
-        if let Some(reason) = avail.reason {
-            return Err(ApiError::ServiceUnavailable(reason));
-        }
         if req.conn_id.trim().is_empty() || req.conn_id.len() > 64 {
             return Err(ApiError::BadRequest("conn_id is required".into()));
         }
@@ -292,14 +415,142 @@ mod qemu {
                 .map(|Extension(pr)| pr.has(p, &acl_path))
                 .unwrap_or(false)
         };
-        // HTTP/1.1 sends Host; HTTP/2 (browsers over TLS) carries the
-        // authority in the request URI instead.
+        let profile = req.profile.unwrap_or(settings.default_profile);
+        let origin = local_node(&state).await;
+        match hx_cluster::locate(&state, &vm_id).await {
+            Located::Unknown => {
+                return Err(ApiError::NotFound(format!("VM {vm_id}")));
+            }
+            Located::Recovering => {
+                return Err(ApiError::ServiceUnavailable(
+                    "The VM's node failed; the cluster is starting it on another node".into(),
+                ));
+            }
+            Located::Stopped => {
+                return Err(ApiError::Conflict(format!(
+                    "VM {vm_id} is stopped (on another node of the cluster)"
+                )));
+            }
+            Located::Remote { node, base } => {
+                // The guest runs on another member: it issues the ticket
+                // (its relay, its candidates) for a grant signed here with
+                // this node's view of the user's rights.
+                let (grant, _) = console_grant::sign(
+                    ConsoleGrant {
+                        typ: String::new(),
+                        gid: uuid::Uuid::new_v4().simple().to_string(),
+                        vm: vm_id.clone(),
+                        user: user.username.clone(),
+                        uid: user.user_id.clone(),
+                        input: has(Privilege::VmConsoleInput),
+                        clipboard: has(Privilege::VmConsoleClipboard),
+                        mic: has(Privilege::VmConsoleAudioMic),
+                        profile: profile.name().to_string(),
+                        origin,
+                        iat: 0,
+                        exp: 0,
+                    },
+                    settings.cluster.resume_window_secs as i64,
+                )
+                .map_err(ApiError::Internal)?;
+                let mut v = hx_cluster::forward(
+                    &base,
+                    "/api/console/resume/ticket",
+                    &serde_json::json!({"grant": grant, "resume": false}),
+                )
+                .await
+                .map_err(api_error)?;
+                let ticket = v["ticket"].as_str().unwrap_or_default().to_string();
+                if ticket.is_empty() {
+                    return Err(ApiError::ServiceUnavailable(
+                        "the guest's node answered without a ticket".into(),
+                    ));
+                }
+                hx_cluster::remember_forward(
+                    &ticket,
+                    hx_cluster::Forward {
+                        node: node.clone(),
+                        base,
+                        user_id: user.user_id.clone(),
+                        conn_id: req.conn_id.clone(),
+                        expires_at: v["expires_at"].as_i64().unwrap_or(0),
+                    },
+                );
+                v["node"] = serde_json::json!(node);
+                front_relay(&mut v, &uri, &headers);
+                return Ok(Json(v));
+            }
+            Located::Local => {}
+        }
+        let disk = vm_disk(&state, &vm_id).await?;
+        let avail = hxc::availability(&settings, disk).await;
+        if let Some(reason) = avail.reason {
+            return Err(ApiError::ServiceUnavailable(reason));
+        }
+        let (ips, relay_tag, ice_servers) = ice_for(&settings, &uri, &headers).await;
+        let t = broker()
+            .issue(
+                HxcTicket {
+                    ticket: String::new(),
+                    vm_id: vm_id.clone(),
+                    user_id: user.user_id.clone(),
+                    username: user.username.clone(),
+                    conn_id: req.conn_id,
+                    profile,
+                    allow_input: has(Privilege::VmConsoleInput),
+                    allow_clipboard: has(Privilege::VmConsoleClipboard),
+                    allow_mic: has(Privilege::VmConsoleAudioMic),
+                    candidate_ips: ips,
+                    relay_tag,
+                    expires_at: 0,
+                    grant_id: uuid::Uuid::new_v4().simple().to_string(),
+                    origin: origin.clone(),
+                    resumed: false,
+                },
+                settings.ticket_lifetime_secs,
+            )
+            .await;
+        Ok(Json(ticket_json(&t, ice_servers, origin)))
+    }
+
+    fn ticket_json(
+        t: &HxcTicket,
+        ice_servers: Vec<hxc::relay::IceServer>,
+        node: String,
+    ) -> serde_json::Value {
+        let policy = if !ice_servers.is_empty() && hxc::relay::force_relay() {
+            "relay"
+        } else {
+            "all"
+        };
+        serde_json::to_value(TicketResponse {
+            ice_servers,
+            ice_transport_policy: policy,
+            ticket: t.ticket.clone(),
+            expires_at: t.expires_at,
+            profile: t.profile,
+            input: t.allow_input,
+            clipboard: t.allow_clipboard,
+            microphone: t.allow_mic,
+            node,
+        })
+        .unwrap_or_default()
+    }
+
+    /// ICE candidates and relay credentials for a client that reached this
+    /// node as `host` (HTTP/1.1 sends Host; HTTP/2, browsers over TLS,
+    /// carries the authority in the request URI instead).
+    async fn ice_for(
+        settings: &horcrux_common::console::ConsoleSettings,
+        uri: &axum::http::Uri,
+        headers: &HeaderMap,
+    ) -> (Vec<std::net::IpAddr>, String, Vec<hxc::relay::IceServer>) {
         let host = headers
             .get(axum::http::header::HOST)
             .and_then(|h| h.to_str().ok())
             .map(str::to_string)
             .or_else(|| uri.authority().map(|a| a.to_string()));
-        let ips = hxc::candidate_ips(&settings, host.as_deref()).await;
+        let ips = hxc::candidate_ips(settings, host.as_deref()).await;
         let relay_tag = if hxc::relay::running() {
             uuid::Uuid::new_v4().simple().to_string()
         } else {
@@ -310,40 +561,245 @@ mod qemu {
         } else {
             hxc::relay::ice_servers(host.as_deref(), &relay_tag)
         };
+        (ips, relay_tag, ice_servers)
+    }
+
+    /// A ticket the guest's node issued for a client of this node: when
+    /// this node runs the relay (WAN access), the client uses it (the
+    /// address the client reached, e.g. the cluster's floating address,
+    /// is the one the router forwards); the relay forwards to the guest's
+    /// node on the LAN. The credentials expire with
+    /// `wan.relay_credential_lifetime_secs`.
+    fn front_relay(v: &mut serde_json::Value, uri: &axum::http::Uri, headers: &HeaderMap) {
+        if !hxc::relay::running() {
+            return;
+        }
+        let host = headers
+            .get(axum::http::header::HOST)
+            .and_then(|h| h.to_str().ok())
+            .map(str::to_string)
+            .or_else(|| uri.authority().map(|a| a.to_string()));
+        let tag = uuid::Uuid::new_v4().simple().to_string();
+        let servers = hxc::relay::ice_servers(host.as_deref(), &tag);
+        if servers.is_empty() {
+            return;
+        }
+        v["ice_servers"] = serde_json::to_value(servers).unwrap_or_default();
+        v["ice_transport_policy"] = serde_json::json!(if hxc::relay::force_relay() {
+            "relay"
+        } else {
+            "all"
+        });
+    }
+
+    #[derive(serde::Deserialize)]
+    pub struct ResumeTicketRequest {
+        grant: String,
+        /// The client lost its session and re-establishes it (audited as
+        /// a resume); false when another member forwards a first ticket.
+        #[serde(default)]
+        resume: bool,
+    }
+
+    /// `POST /api/console/resume/ticket` `{grant, resume?}` (no sign-in).
+    pub async fn resume_ticket(
+        State(state): State<Arc<AppState>>,
+        uri: axum::http::Uri,
+        headers: HeaderMap,
+        Json(req): Json<ResumeTicketRequest>,
+    ) -> Result<Json<serde_json::Value>, ApiError> {
+        let g = match console_grant::verify(&req.grant) {
+            Ok(g) => g,
+            Err(e) => {
+                deny(&state, "", "", e.clone()).await;
+                return Err(ApiError::Forbidden(e));
+            }
+        };
+        if broker().grant_revoked(&g.gid) {
+            let msg = "this console session was ended; open the console again".to_string();
+            deny(&state, &g.user, &g.vm, msg.clone()).await;
+            return Err(ApiError::Forbidden(msg));
+        }
+        let settings = hxc_settings::get();
+        match hx_cluster::locate(&state, &g.vm).await {
+            Located::Unknown => {
+                return Err(ApiError::NotFound(format!(
+                    "VM {} does not exist on any node of the cluster",
+                    g.vm
+                )))
+            }
+            // its node failed: HA is restarting it elsewhere (retry)
+            Located::Recovering => {
+                return Err(ApiError::ServiceUnavailable(format!(
+                    "VM {} is being restarted on another node",
+                    g.vm
+                )))
+            }
+            Located::Stopped => return Err(ApiError::Conflict(format!("VM {} is stopped", g.vm))),
+            Located::Remote { node, base } => {
+                if headers.contains_key(hx_cluster::HOP_HEADER) {
+                    return Err(ApiError::Conflict(format!(
+                        "VM {} runs on {node}, not on this node",
+                        g.vm
+                    )));
+                }
+                let mut v = hx_cluster::forward(
+                    &base,
+                    "/api/console/resume/ticket",
+                    &serde_json::json!({"grant": req.grant, "resume": req.resume}),
+                )
+                .await
+                .map_err(api_error)?;
+                if let Some(t) = v["ticket"].as_str() {
+                    hx_cluster::remember_forward(
+                        t,
+                        hx_cluster::Forward {
+                            node: node.clone(),
+                            base,
+                            user_id: String::new(),
+                            conn_id: String::new(),
+                            expires_at: v["expires_at"].as_i64().unwrap_or(0),
+                        },
+                    );
+                }
+                v["node"] = serde_json::json!(node);
+                front_relay(&mut v, &uri, &headers);
+                return Ok(Json(v));
+            }
+            Located::Local => {}
+        }
+        if !crate::vm::qemu::QemuManager::process_running(&g.vm) {
+            return Err(ApiError::Conflict(format!("VM {} is stopped", g.vm)));
+        }
+        let disk = vm_disk(&state, &g.vm).await?;
+        let avail = hxc::availability(&settings, disk).await;
+        if let Some(reason) = avail.reason {
+            // e.g. the guest is still starting after a failover: retry
+            return Err(ApiError::ServiceUnavailable(reason));
+        }
+        // This node's own view of the user, when it knows them: a grant
+        // never gives more than this node would (disabled account, no
+        // VM.Console here = refused).
+        let acl_path = format!("/vms/{}", g.vm);
+        let pool = state.database.pool();
+        let (input, clipboard, mic) = match crate::auth::store::find_user(pool, &g.user).await {
+            Ok(Some(u)) => {
+                if !u.enabled {
+                    let msg = "this account is disabled".to_string();
+                    deny(&state, &g.user, &g.vm, msg.clone()).await;
+                    return Err(ApiError::Forbidden(msg));
+                }
+                let p = crate::auth::store::Principal::load(pool, &u.id)
+                    .await
+                    .map_err(|e| ApiError::Internal(e.to_string()))?;
+                if !p.has(Privilege::VmConsole, &acl_path) {
+                    let msg = format!("{} has no VM.Console on {acl_path} here", g.user);
+                    deny(&state, &g.user, &g.vm, msg.clone()).await;
+                    return Err(ApiError::Forbidden(msg));
+                }
+                (
+                    g.input && p.has(Privilege::VmConsoleInput, &acl_path),
+                    g.clipboard && p.has(Privilege::VmConsoleClipboard, &acl_path),
+                    g.mic && p.has(Privilege::VmConsoleAudioMic, &acl_path),
+                )
+            }
+            _ => (g.input, g.clipboard, g.mic),
+        };
+        let (ips, relay_tag, ice_servers) = ice_for(&settings, &uri, &headers).await;
+        let profile = serde_json::from_value::<ConsoleProfile>(serde_json::json!(g.profile))
+            .unwrap_or(settings.default_profile);
         let t = broker()
             .issue(
                 HxcTicket {
                     ticket: String::new(),
-                    vm_id: vm_id.clone(),
-                    user_id: user.user_id.clone(),
-                    username: user.username.clone(),
-                    conn_id: req.conn_id,
-                    profile: req.profile.unwrap_or(settings.default_profile),
-                    allow_input: has(Privilege::VmConsoleInput),
-                    allow_clipboard: has(Privilege::VmConsoleClipboard),
-                    allow_mic: has(Privilege::VmConsoleAudioMic),
+                    vm_id: g.vm.clone(),
+                    user_id: g.uid.clone(),
+                    username: g.user.clone(),
+                    conn_id: format!("grant:{}", g.gid),
+                    profile,
+                    allow_input: input,
+                    allow_clipboard: clipboard,
+                    allow_mic: mic,
                     candidate_ips: ips,
                     relay_tag,
                     expires_at: 0,
+                    grant_id: g.gid.clone(),
+                    origin: g.origin.clone(),
+                    resumed: req.resume,
                 },
                 settings.ticket_lifetime_secs,
             )
             .await;
-        let policy = if !ice_servers.is_empty() && hxc::relay::force_relay() {
-            "relay"
-        } else {
-            "all"
-        };
-        Ok(Json(TicketResponse {
-            ice_servers,
-            ice_transport_policy: policy,
-            ticket: t.ticket,
-            expires_at: t.expires_at,
-            profile: t.profile,
-            input: t.allow_input,
-            clipboard: t.allow_clipboard,
-            microphone: t.allow_mic,
-        }))
+        Ok(Json(ticket_json(&t, ice_servers, local_node(&state).await)))
+    }
+
+    #[derive(serde::Deserialize)]
+    pub struct ResumeOfferRequest {
+        ticket: String,
+        sdp: String,
+    }
+
+    /// `POST /api/console/resume/offer` `{ticket, sdp}`: start the session
+    /// a grant ticket bought (here, or on the node that issued it).
+    pub async fn resume_offer(
+        State(state): State<Arc<AppState>>,
+        Json(req): Json<ResumeOfferRequest>,
+    ) -> Result<Json<serde_json::Value>, ApiError> {
+        if req.sdp.is_empty() || req.sdp.len() > 64 * 1024 {
+            return Err(ApiError::BadRequest("an SDP offer is required".into()));
+        }
+        match broker().redeem_grant(&req.ticket).await {
+            Ok(t) => {
+                let sig = Signalling {
+                    vm_manager: state.vm_manager.clone(),
+                    audit: state.audit_logger.clone(),
+                };
+                let (session, sdp, grant) = sig
+                    .start_session(t, &req.sdp)
+                    .await
+                    .map_err(ApiError::ServiceUnavailable)?;
+                Ok(Json(serde_json::json!({
+                    "session": session, "sdp": sdp,
+                    "grant": grant.as_ref().map(|g| g.0.clone()),
+                    "grant_expires_at": grant.map(|g| g.1),
+                    "node": local_node(&state).await,
+                })))
+            }
+            Err(hxc::RedeemError::Unknown) => match hx_cluster::take_forward(&req.ticket, "", "") {
+                Some(Ok(f)) => {
+                    let mut v = hx_cluster::forward(
+                        &f.base,
+                        "/api/console/resume/offer",
+                        &serde_json::json!({"ticket": req.ticket, "sdp": req.sdp}),
+                    )
+                    .await
+                    .map_err(api_error)?;
+                    v["node"] = serde_json::json!(f.node);
+                    Ok(Json(v))
+                }
+                Some(Err(e)) => Err(ApiError::Forbidden(e)),
+                None => Err(ApiError::NotFound(hxc::RedeemError::Unknown.to_string())),
+            },
+            Err(e) => Err(ApiError::Forbidden(e.to_string())),
+        }
+    }
+
+    async fn deny(state: &AppState, user: &str, vm: &str, why: String) {
+        if !hxc_settings::get().audit_sessions {
+            return;
+        }
+        state
+            .audit_logger
+            .log(event(
+                AuditEventType::ConsoleAccessDenied,
+                false,
+                user,
+                vm,
+                "console resume refused".into(),
+                Some(why),
+                None,
+            ))
+            .await;
     }
 
     #[derive(serde::Deserialize)]
@@ -408,6 +864,10 @@ mod qemu {
                     // Same-host viewers use the local socket, never the relay.
                     relay_tag: String::new(),
                     expires_at: 0,
+                    // The viewer is on this node: nothing to resume elsewhere.
+                    grant_id: String::new(),
+                    origin: String::new(),
+                    resumed: false,
                 },
                 settings.ticket_lifetime_secs,
             )
@@ -426,12 +886,28 @@ mod qemu {
     }
 
     pub async fn stop_session(
+        State(state): State<Arc<AppState>>,
         Path((vm_id, session_id)): Path<(String, String)>,
     ) -> Result<axum::http::StatusCode, ApiError> {
         if broker().stop(Some(&vm_id), Some(&session_id)).await == 0 {
             return Err(ApiError::NotFound(format!("console session {session_id}")));
         }
+        // an administrator ended it: the client must not resume it anywhere
+        revoke_session_grant(&state, &session_id).await;
         Ok(axum::http::StatusCode::NO_CONTENT)
+    }
+
+    async fn revoke_session_grant(state: &Arc<AppState>, session_id: &str) {
+        let gid = session_grants()
+            .lock()
+            .ok()
+            .and_then(|mut m| m.remove(session_id));
+        if let Some(gid) = gid {
+            let until = chrono::Utc::now().timestamp()
+                + hxc_settings::get().cluster.resume_window_secs as i64;
+            broker().revoke_grant(&gid, until);
+            hx_cluster::broadcast_revoke(state, &gid, until).await;
+        }
     }
 
     #[derive(serde::Serialize)]
@@ -641,45 +1117,91 @@ mod qemu {
                 return error("an SDP offer is required");
             }
             let settings = hxc_settings::get();
-            let t = match broker().redeem(ticket, &user.user_id, &conn_id).await {
-                Ok(t) => t,
-                Err(e) => {
-                    if settings.audit_sessions {
-                        self.audit
-                            .log(event(
-                                AuditEventType::ConsoleAccessDenied,
-                                false,
-                                &user.username,
-                                "",
-                                "console ticket refused".into(),
-                                Some(e.to_string()),
-                                None,
-                            ))
-                            .await;
+            let refused = match broker().redeem(ticket, &user.user_id, &conn_id).await {
+                Ok(t) => return self.answer(t, sdp).await,
+                Err(hxc::RedeemError::Unknown) => {
+                    // a ticket the guest's node issued for this client
+                    match hx_cluster::take_forward(ticket, &user.user_id, &conn_id) {
+                        Some(Ok(f)) => {
+                            return match hx_cluster::forward(
+                                &f.base,
+                                "/api/console/resume/offer",
+                                &serde_json::json!({"ticket": ticket, "sdp": sdp}),
+                            )
+                            .await
+                            {
+                                Ok(v) => Some(serde_json::json!({"type": "ConsoleAnswer",
+                                    "data": {"session": v["session"], "sdp": v["sdp"],
+                                        "grant": v["grant"], "grant_expires_at": v["grant_expires_at"],
+                                        "node": f.node}})),
+                                Err((_, m)) => error(m),
+                            };
+                        }
+                        Some(Err(e)) => return error(e),
+                        None => hxc::RedeemError::Unknown,
                     }
-                    return error(e.to_string());
                 }
+                Err(e) => e,
             };
+            if settings.audit_sessions {
+                self.audit
+                    .log(event(
+                        AuditEventType::ConsoleAccessDenied,
+                        false,
+                        &user.username,
+                        "",
+                        "console ticket refused".into(),
+                        Some(refused.to_string()),
+                        None,
+                    ))
+                    .await;
+            }
+            error(refused.to_string())
+        }
+
+        async fn answer(&self, t: HxcTicket, sdp: &str) -> Option<serde_json::Value> {
+            match self.start_session(t, sdp).await {
+                Ok((session_id, answer, grant)) => {
+                    Some(serde_json::json!({"type": "ConsoleAnswer",
+                    "data": {"session": session_id, "sdp": answer,
+                        "grant": grant.as_ref().map(|g| g.0.clone()),
+                        "grant_expires_at": grant.map(|g| g.1),
+                        "node": match STATE.get() { Some(st) => local_node(st).await, None => String::new() }}}))
+                }
+                Err(e) => error(e),
+            }
+        }
+
+        /// Start the WebRTC session a redeemed ticket buys: the session
+        /// id, the SDP answer and the session's first resume grant.
+        pub(super) async fn start_session(
+            &self,
+            t: HxcTicket,
+            sdp: &str,
+        ) -> Result<(String, String, Option<(String, i64)>), String> {
+            let settings = hxc_settings::get();
             if broker().live_sessions_for(&t.vm_id).await
                 >= settings.max_sessions_per_guest as usize
             {
-                return error(format!(
+                return Err(format!(
                     "this VM already has {} console sessions (max_sessions_per_guest)",
                     settings.max_sessions_per_guest
                 ));
             }
             let vm = match self.vm_manager.get_vm(&t.vm_id).await {
                 Ok(v) => v,
-                Err(e) => return error(e.to_string()),
+                Err(e) => return Err(e.to_string()),
             };
             let disk = match crate::console::runtime_disk(&vm) {
                 Ok(d) => d,
-                Err(e) => return error(e.to_string()),
+                Err(e) => return Err(e.to_string()),
             };
             let rt = match crate::vm::display::DisplayRuntime::load(&disk).await {
                 Ok(rt) if rt.dbus_display => rt,
-                Ok(_) => return error("This VM is not running with the D-Bus display; restart it"),
-                Err(e) => return error(e.to_string()),
+                Ok(_) => {
+                    return Err("This VM is not running with the D-Bus display; restart it".into())
+                }
+                Err(e) => return Err(e.to_string()),
             };
             let session_id = uuid::Uuid::new_v4().simple().to_string();
             let req = session::SessionRequest {
@@ -703,10 +1225,32 @@ mod qemu {
                     &settings.virtual_display,
                     crate::vm::handoff::load_record(&disk).as_ref(),
                 ),
+                grant_renew: (!t.grant_id.is_empty()).then(|| {
+                    let t = t.clone();
+                    Arc::new(move || grant_for(&t)) as session::GrantRenew
+                }),
             };
             match session::start(req).await {
                 Ok((handle, answer)) => {
                     let handle = broker().add_session(handle).await;
+                    let grant = grant_for(&t);
+                    if !t.grant_id.is_empty() {
+                        if let Ok(mut m) = session_grants().lock() {
+                            m.insert(session_id.clone(), t.grant_id.clone());
+                        }
+                        let sid = session_id.clone();
+                        let mut done = handle.done.clone();
+                        tokio::spawn(async move {
+                            while !*done.borrow() {
+                                if done.changed().await.is_err() {
+                                    break;
+                                }
+                            }
+                            if let Ok(mut m) = session_grants().lock() {
+                                m.remove(&sid);
+                            }
+                        });
+                    }
                     if settings.audit_sessions {
                         self.audit
                             .log(event(
@@ -714,13 +1258,22 @@ mod qemu {
                                 true,
                                 &t.username,
                                 &t.vm_id,
-                                format!("console session started ({})", t.profile.name()),
+                                if t.resumed {
+                                    format!("console session resumed ({})", t.profile.name())
+                                } else {
+                                    format!("console session started ({})", t.profile.name())
+                                },
                                 Some(format!(
-                                    "input={} clipboard={} relay_offered={} candidates={:?}",
+                                    "input={} clipboard={} relay_offered={} candidates={:?}{}",
                                     t.allow_input,
                                     t.allow_clipboard,
                                     !t.relay_tag.is_empty(),
-                                    t.candidate_ips
+                                    t.candidate_ips,
+                                    if t.grant_id.is_empty() || t.origin.is_empty() {
+                                        String::new()
+                                    } else {
+                                        format!(" signed_in_on={}", t.origin)
+                                    }
                                 )),
                                 Some(session_id.clone()),
                             ))
@@ -758,10 +1311,9 @@ mod qemu {
                                 .await;
                         });
                     }
-                    Some(serde_json::json!({"type": "ConsoleAnswer",
-                        "data": {"session": session_id, "sdp": answer}}))
+                    Ok((session_id, answer, grant))
                 }
-                Err(e) => error(e),
+                Err(e) => Err(e),
             }
         }
     }
@@ -790,6 +1342,9 @@ mod qemu {
                         if let Some(s) = broker().get(sid).await {
                             if s.user == user.username {
                                 s.stop();
+                                if let Some(st) = STATE.get() {
+                                    revoke_session_grant(st, sid).await;
+                                }
                             }
                         }
                         None

@@ -41,6 +41,10 @@ use str0m::{Candidate, Event, IceConnectionState, Input, Output, Rtc};
 use tokio::net::UdpSocket;
 use tokio::sync::{mpsc, watch};
 
+/// Mints a fresh resume grant for a live session (cluster console, C4):
+/// the signed grant and its expiry (unix seconds).
+pub type GrantRenew = Arc<dyn Fn() -> Option<(String, i64)> + Send + Sync>;
+
 /// Everything a session needs to start.
 pub struct SessionRequest {
     pub session_id: String,
@@ -68,6 +72,10 @@ pub struct SessionRequest {
     /// Ask the guest tools for Horcrux virtual monitors
     /// (`virtual_display` setting + the GPU hand-off record).
     pub virtual_display: bool,
+    /// Renews the session's resume grant every `cluster.grant_renew_secs`
+    /// (ctl `{"t":"grant"}`), so a client that loses the session (node
+    /// failure, migration) can re-establish it. None: no resume.
+    pub grant_renew: Option<GrantRenew>,
 }
 
 /// Live numbers of a session (GET .../sessions, ctl `stats`).
@@ -1688,6 +1696,12 @@ async fn transport(
     let mut router = InputRouter::default();
     let mut enc_lat: VecDeque<f64> = VecDeque::new();
     let mut stats_tick = tokio::time::interval(Duration::from_secs(2));
+    let grant_every = Duration::from_secs(settings.cluster.grant_renew_secs.max(5) as u64);
+    // A VM run by this node has a pidfile; when its QEMU is gone (stopped,
+    // crashed, migrated away: the QMP socket file can stay behind) the
+    // session ends, so the client resumes wherever the VM runs now.
+    let watch_pid = std::path::Path::new(&crate::vm::qemu::pidfile(&ctx.req.vm_id)).exists();
+    let mut grant_at = Instant::now() + grant_every;
     let allow_input = ctx.req.allow_input;
     let mut denied_reported = false;
     let wan = &settings.wan;
@@ -2195,7 +2209,9 @@ async fn transport(
                 }
             }
             _ = stats_tick.tick() => {
-                if !ctx.req.qmp_socket.exists() {
+                if !ctx.req.qmp_socket.exists()
+                    || (watch_pid && !crate::vm::qemu::QemuManager::process_running(&ctx.req.vm_id))
+                {
                     break "the VM stopped".to_string();
                 }
                 if let Ok(s) = ctx.stats.lock() {
@@ -2209,6 +2225,12 @@ async fn transport(
                         "size_changes": s.size_changes,
                         "fec": s.fec, "fec_active": s.fec_active, "fec_packets": s.fec_packets});
                     pending_ctl.push(msg.to_string());
+                }
+                if Instant::now() >= grant_at {
+                    grant_at = Instant::now() + grant_every;
+                    if let Some((g, exp)) = ctx.req.grant_renew.as_ref().and_then(|f| f()) {
+                        pending_ctl.push(serde_json::json!({"t": "grant", "grant": g, "expires_at": exp}).to_string());
+                    }
                 }
                 let _ = rtc.handle_input(Input::Timeout(Instant::now()));
             }

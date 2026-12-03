@@ -137,6 +137,15 @@ pub struct Args {
     /// Headless: write the last decoded picture to this file (PPM).
     #[arg(long)]
     pub snapshot: Option<String>,
+    /// Headless: after the trials, stay connected this many seconds,
+    /// riding out lost sessions (they are re-established on the guest's
+    /// node: cluster failover or migration) and report each resume.
+    #[arg(long, default_value_t = 0)]
+    pub hold_secs: u64,
+    /// Headless: stop holding once this many resumes brought pictures
+    /// again (0 = hold the whole time).
+    #[arg(long, default_value_t = 0)]
+    pub hold_until_resumes: u32,
     /// Print the default settings file and exit.
     #[arg(long)]
     pub print_defaults: bool,
