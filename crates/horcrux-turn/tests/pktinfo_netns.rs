@@ -115,10 +115,13 @@ fn scenario(on: bool) -> Vec<IpAddr> {
         let peer = UdpSocket::bind((DST, 0)).expect("peer socket");
         let pp = peer.local_addr().unwrap().port();
         port_tx.send(pp).unwrap();
-        // The peer: answers "ping" with "pong" to the relayed address.
+        // The peer: answers every "ping" with "pong" to the relayed address
+        // (the client retries a lost datagram: UDP on a busy CI host).
         std::thread::spawn(move || {
             let mut b = [0u8; 64];
-            if let Ok((n, from)) = peer.recv_from(&mut b) {
+            peer.set_read_timeout(Some(Duration::from_secs(30)))
+                .unwrap();
+            while let Ok((n, from)) = peer.recv_from(&mut b) {
                 if &b[..n] == b"ping" {
                     let _ = peer.send_to(b"pong", from);
                 }
@@ -192,16 +195,25 @@ fn scenario(on: bool) -> Vec<IpAddr> {
             c.allocate(&pass).await.expect("allocate");
             let peer: SocketAddr = format!("{DST}:{pp}").parse().unwrap();
             c.create_permission(peer).await.unwrap().unwrap();
-            // 4) Data relayed from the peer back to the client.
-            c.send_indication(peer, b"ping").await.unwrap();
-            let (n, from) =
-                tokio::time::timeout(Duration::from_secs(3), c.socket.recv_from(&mut b))
-                    .await
-                    .expect("data indication")
-                    .unwrap();
-            let m = Message::parse(&b[..n]).unwrap();
-            assert_eq!(m.get(horcrux_turn::stun::attr::DATA), Some(&b"pong"[..]));
-            seen.push(from.ip());
+            // 4) Data relayed from the peer back to the client (a datagram lost
+            // on a loaded host is sent again; one Data indication is the proof).
+            let mut got = None;
+            for _ in 0..5 {
+                c.send_indication(peer, b"ping").await.unwrap();
+                match tokio::time::timeout(Duration::from_secs(2), c.socket.recv_from(&mut b)).await
+                {
+                    Ok(r) => {
+                        let (n, from) = r.unwrap();
+                        let m = Message::parse(&b[..n]).unwrap();
+                        if m.get(horcrux_turn::stun::attr::DATA) == Some(&b"pong"[..]) {
+                            got = Some(from.ip());
+                            break;
+                        }
+                    }
+                    Err(_) => continue,
+                }
+            }
+            seen.push(got.expect("data indication (5 tries)"));
         });
         seen
     })
