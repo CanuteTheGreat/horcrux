@@ -85,7 +85,8 @@ def check_asset_caching(pw):
     check(len(assets) >= 3, f"shell links too few bundle files: {assets}")
     # /ui-map/* is the shared map component (served by the API, loaded on demand), not part of the trunk bundle
     for a in sorted(set(x for x in assets if not x.startswith('/ui-map/'))):
-        check(re.search(r"-[0-9a-f]{16}[._/]", a) is not None, f"bundle file {a} has no content hash in its name")
+        # trunk prints the u64 file hash as unpadded hex, so a hash with leading zero nibbles is 14-15 digits (~1 build in 16 per file)
+        check(re.search(r"-[0-9a-f]{12,16}[._/]", a) is not None, f"bundle file {a} has no content hash in its name")
         cc = req.get(f"{BASE}{a}").headers.get("cache-control", "")
         check("immutable" in cc and "max-age=31536000" in cc, f"bundle file {a}: Cache-Control {cc!r} is not immutable")
     req.dispose()
