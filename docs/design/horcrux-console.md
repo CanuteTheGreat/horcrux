@@ -1461,10 +1461,45 @@ and key bar, two/three-finger gestures and pinch zoom on a device (the
 gesture model itself is unit-tested in the core), Opus audio, mice, and an
 Android TV device or emulator.
 
-Open: Play distribution (internal testing first; the app record exists),
-TURN over TCP in the native core (the web client has it; the native core
-uses the node's relay over UDP only), the guest tools' clipboard path for
-characters outside the US layout (as in the web client).
+Google Play (2026-12-03): app "Horcrux Console" (`solutions.errant.horcrux`),
+Play app signing (upload key and app-signing certificate as in the agent
+notes), automatic protection (installer check) off so Play's universal APK
+can be sideloaded for tests. Managed publishing is off.
+- Tracks: internal 0.1.1 (4) completed (testers: the License testers list);
+  closed testing (alpha) 0.1.1 (4) as a draft. The app has never been
+  reviewed, so the API only accepts draft releases outside internal testing
+  ("Only releases with status draft may be created on draft app") until the
+  Console's "Send app for review" goes through.
+- 0.1.1: the connection screen links the privacy policy
+  (https://errant.solutions/privacy.html#horcrux-console, required by Play
+  inside the app); that section of the Errant privacy policy describes
+  exactly what the app keeps (node address, user, trusted certificate
+  fingerprints, console choices; never the password; nothing sent to us).
+- App content done: privacy policy URL, ads (none), advertising ID (no),
+  content rating (IARC, All Other App Types, all No: ESRB Everyone, PEGI 3),
+  government (no), financial features (none), health (none), trader status;
+  data safety drafted as "no data collected or shared" (data goes only to the
+  user's own node, which is neither us nor a third party).
+- Blocked: "Sign in details" (App access). Reviewers need a reachable node
+  and an account. The native core needs UDP to the node (direct, or the
+  node's relay over UDP), and there is no safe public UDP path: Cloudflare
+  Tunnel carries HTTP/WebSocket only, public services never run on the home
+  LAN, and the public host's provider firewall passes only two UDP ports,
+  both in use. Target audience (18+) and data safety cannot be submitted
+  before Sign in details, so the closed release cannot be sent for review
+  yet. Unblocked by TURN over TCP/TLS in the native core behind the public
+  HTTPS front, or by one more UDP port on the public host.
+- Release proof: Play's generated universal APK (Play-signed) for vc4 on the
+  real phone (SM-N986U, Android 13) with `hx_console_android_e2e.py`
+  HXA_RELEASE=1 against a LAN node (an azkaban QA VM, own throwaway
+  account via HXA_USER/HXA_PASSWORD): login through the app's screens,
+  certificate dialog, VM list, direct-path stream, keys, tap, gamepad, no
+  crash.
+
+Open: the Play review blockers above, TURN over TCP in the native core (the
+web client has it; the native core uses the node's relay over UDP only), the
+guest tools' clipboard path for characters outside the US layout (as in the
+web client).
 
 ### C2d status (2026-11-20)
 

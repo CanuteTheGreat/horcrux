@@ -1,7 +1,9 @@
 package solutions.errant.horcrux
 
 import android.app.AlertDialog
+import android.content.ActivityNotFoundException
 import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
 import android.text.InputType
 import android.view.Gravity
@@ -75,6 +77,14 @@ class MainActivity : AppCompatActivity() {
         col.addView(status)
         vmBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; id = R.id.vms }
         col.addView(vmBox)
+        // Play policy: the privacy policy is reachable from inside the app (TVs without a browser get the address)
+        col.addView(Button(this, null, android.R.attr.borderlessButtonStyle).apply {
+            id = R.id.privacy; text = getString(R.string.privacy)
+            setOnClickListener {
+                val url = getString(R.string.privacy_url)
+                try { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) } catch (_: ActivityNotFoundException) { status.text = url }
+            }
+        })
         val scroll = ScrollView(this).apply { addView(col); isFillViewport = true }
         ViewCompat.setOnApplyWindowInsetsListener(scroll) { v, insets ->
             val b = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout() or WindowInsetsCompat.Type.ime())

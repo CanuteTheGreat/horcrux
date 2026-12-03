@@ -110,7 +110,12 @@ def login(user, pw):
     return r.get("ticket") or r.get("token")
 
 
-ADMIN = login("admin", "admin")
+# A throwaway node uses admin/admin; a shared LAN node passes its own account
+# (HXA_USER / HXA_PASSWORD; the app types the password with `adb shell input
+# text`, so keep it to letters and digits).
+USER = os.environ.get("HXA_USER", "admin")
+PASSWORD = os.environ.get("HXA_PASSWORD", "admin")
+ADMIN = login(USER, PASSWORD)
 
 # The node offers CANDIDATE as its ICE candidate (see above).
 _, S = call("GET", "/console/settings", token=ADMIN)
@@ -245,7 +250,7 @@ def start_app(**extra):
     adb("shell", "am", "force-stop", PKG)
     adb("logcat", "-c", check_rc=False)
     args = ["shell", "am", "start", "-W", "-n", f"{PKG}/.ConsoleActivity",
-            "--es", "node", DEVICE_NODE, "--es", "user", "admin", "--es", "password", "admin",
+            "--es", "node", DEVICE_NODE, "--es", "user", USER, "--es", "password", PASSWORD,
             "--es", "vm", VM, "--es", "profile", "desktop", "--ez", "autotrust", "true", "--ez", "audio", "false"]
     for k, v in extra.items():
         args += ["--es", k, v]
@@ -360,7 +365,7 @@ if RELEASE:
     adb("shell", "pm", "clear", PKG, check_rc=False)
     adb("logcat", "-c", check_rc=False)
     adb("shell", "am", "start", "-W", "-n", f"{PKG}/.MainActivity")
-    for rid, text in (("node", DEVICE_NODE), ("user", "admin"), ("password", "admin")):
+    for rid, text in (("node", DEVICE_NODE), ("user", USER), ("password", PASSWORD)):
         n = ui_find(by_id(rid))
         check(n is not None, f"release: the connection screen has the {rid} field")
         if n is None:

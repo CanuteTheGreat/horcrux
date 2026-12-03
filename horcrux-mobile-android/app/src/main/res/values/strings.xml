@@ -20,6 +20,8 @@
     <string name="cancel">Cancel</string>
     <string name="refresh">Refresh</string>
     <string name="log_out">Log out</string>
+    <string name="privacy">Privacy policy</string>
+    <string name="privacy_url" translatable="false">https://errant.solutions/privacy.html#horcrux-console</string>
     <string name="connecting">Connecting to %1$s …</string>
     <string name="closed">Session ended: %1$s</string>
     <string name="kbd">Keyboard</string>

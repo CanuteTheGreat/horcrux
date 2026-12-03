@@ -11,4 +11,5 @@
     <item name="keybar" type="id" />
     <item name="vpad" type="id" />
     <item name="kbd" type="id" />
+    <item name="privacy" type="id" />
 </resources>
