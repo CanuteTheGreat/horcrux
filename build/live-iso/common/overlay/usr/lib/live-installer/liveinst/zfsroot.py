@@ -115,6 +115,10 @@ def datasets(with_docker=False, product="horcrux"):
         # Only Horcrux has them: a Patronus install (same installer, profile name "patronus") must not get Horcrux datasets.
         d += [("var/lib/horcrux", ["canmount=off"]),
               ("var/lib/horcrux/vms", ["recordsize=64K"])]
+        # Incus is a default container/VM runtime (horcrux-firstboot runs `incus admin init --minimal` on the first boot) and LXC keeps its containers in
+        # /var/lib/lxc: both hold user data, so a boot-environment rollback must never touch them (horcrux-be refuses while they live on the BE dataset:
+        # live-iso run 9735 zfs-enc-desktop-hibernate, vm-and-user-data-on-shared-datasets FAIL /var/lib/lxc /var/lib/incus)
+        d += [("var/lib/incus", []), ("var/lib/lxc", [])]
     if with_docker:
         d.append(("var/lib/docker", []))
     return d

@@ -952,6 +952,15 @@ def no_autologin_config_gate(sh, step_fn, step="installed-configs-have-no-autolo
     return ok
 
 
+def dm_diag(sh, dm="gdm"):
+    """printed when the display manager is not up: the service list, the DM's own log and the boot messages tail (the step detail is cut to 300 chars)"""
+    rc, o = sh(f"echo '== services'; (rc-status -s 2>&1 || systemctl --no-pager list-units --state=failed 2>&1) | head -60; echo '== {dm}'; "
+               f"(rc-service display-manager status 2>&1; rc-service xdm status 2>&1; systemctl status {dm} --no-pager 2>&1 | head -20); "
+               f"ls -l /var/log/{dm}* /var/log/Xorg* 2>&1 | head; tail -n 30 /var/log/{dm}/*.log /var/log/rc.log 2>&1 | tail -n 60; "
+               "echo '== messages'; (tail -n 40 /var/log/messages 2>/dev/null || journalctl -b --no-pager 2>/dev/null | tail -n 40); true", timeout=90)
+    print("[DIAG] display manager down:\n" + o, flush=True)
+
+
 def greeter_no_session_gate(sh, step_fn, user, dm="lightdm", wait=180, step="greeter-shown-and-no-user-session-before-login"):
     """After the disk unlock the DISPLAY MANAGER'S GREETER is shown and NO session of `user` exists until somebody logs in at it. `dm` = lightdm|gdm."""
     greeter_re = {"lightdm": "lightdm-gtk-greeter|unity-greeter|slick-greeter", "gdm": "gdm-wayland-session|gdm-x-session|gnome-shell"}[dm]

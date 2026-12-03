@@ -1381,6 +1381,8 @@ class ZRun(qt.Runner):
             time.sleep(6)
         dm = "lightdm" if self.de == "xfce" else "gdm"
         self.step(f"desktop-{dm}-and-{'greeter' if self.de == 'xfce' else 'gnome-shell'}-running", "GDM" in o and "SHELL" in o, o.strip().replace("\n", " | ")[:300])
+        if not ("GDM" in o and "SHELL" in o):
+            qt.dm_diag(self.sh, dm)
         qt.greeter_no_session_gate(self.sh, self.step, "owner", dm, wait=60)            # OWNER RULE: after the disk unlock the greeter shows, no user session exists before a greeter login
         self.desktop_exec_check()
         qt.HG.portage_group_gate(self.sh, self.step, "owner", wait=int(qt.T(300)))       # the desktop user is an administrator: portage group, equery + eix (owner 2026-11-17)
