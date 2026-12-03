@@ -1,7 +1,11 @@
 # Horcrux Console: one remote display for every VM, container and host
 
-Status: C1 and the first part of C2 are built (2026-11-19); section 11 lists
-what each phase delivered and what is still open.
+Status (2026-12-03): C1, C2 (incl. C2b-C2d) and C3 are built; C2c (Windows
+guest drivers: virtual display, virtual gamepad) landed 2026-12-03; C7 steps
+1-3 (mobile web client, Android app, iOS/iPadOS app) are built, the iOS app
+up to the App Store upload, which waits for the Apple Developer Program
+enrollment. Section 11 lists what each phase delivered and what is still
+open.
 
 ## 1. Why one component
 
@@ -958,7 +962,22 @@ option for gaming VMs: it needs Secure Boot off, which anti-cheat refuses.
 Sources: learn.microsoft.com driver signing policy and code-signing
 attestation pages.
 
-### C2c status (Windows guest drivers, 2026-11-20)
+### C2c status (Windows guest drivers, 2026-11-20; on main 2026-12-03)
+
+Landed on main 2026-12-03 (a877ff36..d81ff7ce, rebased onto C2b-C2d: the
+guest-tools retry link and the same-host viewer ask for virtual monitors by
+the same hand-off rule as a browser session). CI before landing:
+`guest-tools.yml` run 9765 built both drivers with clang-cl + lld-link
+against the pinned WDK (hxidd 23552 bytes, hxpad 10752 bytes), checked the
+MSI tables (agent, both .inf/.dll, the `--drivers install|remove` custom
+actions) and both DLLs' imports (`FxDriverEntryUm`, no CRT); the same run's
+viewer-window job passed again (its e2e asks for a 32 MiB frame ring, which a
+CI container's 64 MiB /dev/shm holds); `hx-console-guest-e2e.yml` run 9907
+installed that MSI automatically in the Windows 11 test guest through the
+guest agent and passed every Windows check (guest-encoded stream, keys,
+clipboard both ways, pointer, raw motion, resize, audio). The CI Windows
+guest has no passed-through GPU, so `auto` never asks it for virtual
+monitors; the three driver tests below ran on the eval VM.
 
 Two user-mode drivers in the Windows guest tools, written from Microsoft's
 IddCx, UMDF 2 and HID documentation and the WDK header declarations only
@@ -1106,6 +1125,16 @@ Done:
   answers leave from the route's address with the setting off, and from the
   request's address with it on (STUN Binding, Allocate challenge, and a
   Data indication relayed from a peer).
+  Landed on main 2026-12-02 (18198d72). The netns test needs root and
+  `ip netns`, which the unprivileged CI Test container lacks (it printed
+  SKIP), so the Test job runs its binary in a privileged sibling with
+  `HX_TURN_REQUIRE_NETNS=1` (`tests/pktinfo_netns.sh`, landing run 9755:
+  `ok - pktinfo: replies from 10.99.2.1 (without it: 10.99.1.1)`); the
+  Data-indication ping is retried (one lost datagram on a loaded runner
+  failed a landing once). The WAN e2e (`hx-console-e2e.yml` run 9749) ran
+  every relay path with the relay on 0.0.0.0; the Windows desktop client e2e
+  no longer pins the relay to one address when the node answers from the
+  request's address (it sends the node's default listen address).
 
 C3b (2026-11-20):
 - In-process H.264 encoder (`crates/horcrux-media/src/x264.rs`): the system
@@ -1357,9 +1386,9 @@ through Playwright's Android support, OS-level taps and swipes from
 through `adb reverse` and its relay over TCP) runs the same checks: see
 "Real device" below.
 
-Step 2 (native Android app) is below. Step 3: the iOS/iPadOS app
+Step 2 (native Android app) is below. Step 3, the iOS/iPadOS app
 (VideoToolbox, GameController, built and tested on the macOS runner's iOS
-Simulator). iOS distribution: free provisioning plus the mobile web client
+Simulator), is on main since 2026-12-03 (see "C7 step 3"). iOS distribution: free provisioning plus the mobile web client
 until the Apple Developer Program is enrolled (planned at the first
 customer payment); the app is kept App Store-ready (see the Apple
 enrollment checklist, added by step 3).
@@ -1653,6 +1682,29 @@ and dark). Unsigned device archive: arm64, privacy manifest valid; the
 upload lane skipped (switch off). The touch journey against a real node that
 sends `hello.mobile` runs when the core is on main (the QA node then gets a
 build with those settings).
+
+On main (2026-12-03, 62ef1b9f..86924197; branch run 9786, main run 9851):
+the first runs against a node WITH the phones-and-tablets settings (a node
+built from main: `hello.mobile` present, `node_mobile: true`), so the touch
+journey on a real node ran for the first time, on iPhone 18 Pro Max and iPad
+Pro 13-inch (M5), Release build, 3 of 3 UI tests on each: tap and two-finger
+tap counted by the node as pointer input, typed keys, the data saver cap
+(`client_max_kbps` 2500) and its lift, the on-screen gamepad's state on the
+node, the trust kept across a restart; then 12 App Store screenshots, the
+unsigned device archive (arm64, `solutions.errant.horcrux.console` 0.1.5,
+privacy manifest valid) and the upload lane skipped (switch off). Two bugs
+this found, fixed before landing: the UI tests inherited the data saver
+switch the synthetic-node test left on (each journey now starts with it
+off), and since iOS 26 a drag anywhere on the console popped back to the VM
+list (the content swipe-back gesture; the console screen now turns it and
+the edge swipe off while it is shown). The earlier QA node is no longer
+available; the secrets now name a throwaway node in a container, which only
+lives as long as that container: a lasting QA node (a capped Horcrux guest
+on an always-on host the lane can reach) is still to be set up.
+
+App Store: everything up to the upload is done and green in CI; the upload
+itself needs the Apple Developer Program enrollment (owner payment, steps
+below), then only the secrets and the `IOS_UPLOAD` switch.
 
 What can be distributed today, without the paid program: nothing through
 the App Store or TestFlight. A developer can build it with a free Apple ID
