@@ -264,7 +264,12 @@ jobs:
           codesign --verify --strict "$APP"
           "$APP/Contents/MacOS/horcrux-console" --version
           "$APP/Contents/MacOS/horcrux-console" --self-test
-          if arch -x86_64 /usr/bin/true 2>/dev/null; then arch -x86_64 "$APP/Contents/MacOS/horcrux-console" --self-test; else echo "no Rosetta in this VM: Intel slice not executed"; fi
+          # the Intel slice under Rosetta (when the VM has it): VideoToolbox's GPU decoder is not available to a
+          # translated process in this VM, so the software decoder (hardware_decode = false) proves the slice decodes
+          if arch -x86_64 /usr/bin/true 2>/dev/null; then
+            "$APP/Contents/MacOS/horcrux-console" --print-defaults | sed 's/^hardware_decode = true/hardware_decode = false/' > "$RUNNER_TEMP/sw.toml"
+            arch -x86_64 "$APP/Contents/MacOS/horcrux-console" --config "$RUNNER_TEMP/sw.toml" --self-test
+          else echo "no Rosetta in this VM: Intel slice not executed"; fi
           LSR=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
           "$LSR" -f "$APP"
           "$LSR" -dump | grep -q 'horcrux-console:' && echo "horcrux-console:// registered with Launch Services"

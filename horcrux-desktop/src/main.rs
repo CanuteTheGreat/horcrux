@@ -1143,17 +1143,50 @@ fn main() {
     std::process::exit(code);
 }
 
+/// `--self-test`: decode the built-in test stream with the configured
+/// decoder; when the GPU's decoder fails, say whether the software decoder
+/// works (then `hardware_decode = false` is the fix).
+fn self_test(s: &Settings) -> Result<(), String> {
+    let c = decoder_config(s);
+    match decoder::self_test(&c) {
+        Ok(m) => {
+            println!(
+                "horcrux-console {}: self-test ok: {m}",
+                env!("CARGO_PKG_VERSION")
+            );
+            Ok(())
+        }
+        Err(e) => {
+            let hint = if cfg!(windows) {
+                "Windows decodes H.264 with Media Foundation: on Windows N editions install the Media Feature Pack"
+            } else if cfg!(target_os = "macos") {
+                "macOS decodes H.264 with VideoToolbox"
+            } else {
+                "install FFmpeg's libavcodec with an H.264 decoder (or OpenH264 for Fedora's ffmpeg-free)"
+            };
+            let soft = if c.hardware && cfg!(any(windows, target_os = "macos")) {
+                let sw = decoder::Config {
+                    hardware: false,
+                    ..c.clone()
+                };
+                match decoder::self_test(&sw) {
+                    Ok(m) => format!("; the software decoder works ({m}): set hardware_decode = false in the settings"),
+                    Err(e2) => format!("; the software decoder fails too: {e2}"),
+                }
+            } else {
+                String::new()
+            };
+            Err(format!(
+                "self-test: the system H.264 decoder does not work: {e}{soft} ({hint})"
+            ))
+        }
+    }
+}
+
 fn real_main(args: Args) -> Result<(), String> {
     let s = Settings::load(&args)?;
     if args.self_test {
-        let m = decoder::self_test(&decoder_config(&s)).map_err(|e| {
-            format!("self-test: the system H.264 decoder does not work: {e} (Linux: install FFmpeg's libavcodec with its H.264 decoder)")
-        })?;
-        println!(
-            "horcrux-console {}: self-test ok: {m}",
-            env!("CARGO_PKG_VERSION")
-        );
-        return Ok(());
+        return self_test(&s);
     }
     let link = args.url.as_deref().map(config::parse_link).transpose()?;
     let rt = Arc::new(
