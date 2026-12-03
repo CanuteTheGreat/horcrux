@@ -80,7 +80,7 @@ pub fn VmImportOvfPage() -> impl IntoView {
             <div class="form-row">
                 <label for="ovf-source">"Source"</label>
                 <input id="ovf-source" type="text" style="min-width:min(32em,100%)"
-                    placeholder="/var/lib/horcrux/images/vm.ova or https://host/vm.ova"
+                    placeholder="Path or URL of the .ova"
                     prop:value=source on:input=move |ev| source.set(event_target_value(&ev))/>
                 <button class="btn" id="ovf-preview" disabled=busy on:click=do_preview>"Preview"</button>
             </div>
