@@ -905,6 +905,7 @@ main.container.login-main {
    clickable). The screen fills the rest of the viewport. */
 .console-page { display: flex; flex-direction: column; height: calc(100vh - 6rem); min-height: 420px; }
 .console-page .page-header { flex: 0 0 auto; }
+.console-page.console-page-stopped { height: auto; min-height: calc(100vh - 6rem); }
 .console-stage { flex: 1 1 auto; min-height: 0; position: relative; display: flex; flex-direction: column; }
 .console-stage .console-iframe { flex: 1 1 auto; width: 100%; min-height: 0; border: 0; background: #000; display: block; }
 .console-stage .serial-container { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }

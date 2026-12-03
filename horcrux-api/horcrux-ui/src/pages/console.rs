@@ -360,7 +360,12 @@ pub fn VmConsole() -> impl IntoView {
     });
 
     view! {
-        <div class="console-page">
+        // A stopped VM shows the start panel and its display settings instead of a
+        // screen: that page grows with its content (a fixed viewport-high box let
+        // the form overflow under the footer, which then took the clicks).
+        <div class="console-page" class:console-page-stopped=move || {
+            vm.get().is_some_and(|v| v.status != horcrux_common::VmStatus::Running)
+        }>
             <div class="page-header console-header">
                 <h1>
                     "Console: "
