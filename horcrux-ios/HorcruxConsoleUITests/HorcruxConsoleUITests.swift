@@ -69,6 +69,10 @@ final class HorcruxConsoleUITests: XCTestCase {
             app.launchEnvironment["HXC_QA_HELLO"] = env["HXC_QA_HELLO"] ?? ""
         }
         args += confirmTrust ? ["-qaForgetTrust", "YES"] : ["-qaTrust", q.fp]
+        // every journey starts with the data saver off: the app keeps the user's switch in UserDefaults, so the
+        // synthetic-node test (which ends with it on) made the real-node test's first tap turn it OFF and the node
+        // never saw a cap (the argument domain wins over the stored value for this launch)
+        args += ["-dataSaver", "NO"]
         app.launchArguments = args
         app.launch()
         let go = app.buttons["connect-go"]
