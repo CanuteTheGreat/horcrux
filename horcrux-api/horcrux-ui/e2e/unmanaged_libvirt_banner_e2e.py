@@ -101,7 +101,7 @@ def cleanup_flow(browser):
     run.click()
     expect(page.locator("#cleanup-done")).to_contain_text("Removed 2 item(s)")
     assert len(posts) == 2 and all(
-        b == {"vm_id": "100", "confirm": True, "confirm_domain": "imported-source"} for b in posts), posts
+        b == {"vm_id": "100", "confirm": True, "confirm_domain": "imported-source", "confirm_stale": False} for b in posts), posts
     page.close()
 
 
