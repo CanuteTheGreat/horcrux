@@ -649,6 +649,24 @@ pub struct ConsoleSettings {
     pub guest_tools_auto_install_retry_secs: u32,
     /// Largest clipboard text carried in either direction (bytes).
     pub clipboard_max_bytes: u32,
+    /// What the classic (VNC) console's Paste button does: `type` (send
+    /// the text as key presses; works everywhere, including BIOS, boot
+    /// loader, installer and disk-unlock prompts), `clipboard` (set the
+    /// guest clipboard; needs a clipboard agent in the guest) or `both`.
+    pub paste_mode: String,
+    /// Pause after each typed key, in milliseconds (guests drop keys that
+    /// arrive faster than they poll the keyboard).
+    pub paste_delay_ms: u32,
+    /// Extra pause after each line break, in milliseconds.
+    pub paste_line_delay_ms: u32,
+    /// Refuse to paste more than this many characters.
+    pub paste_max_chars: u32,
+    /// Ask for confirmation before typing more than this many characters
+    /// (0 = never ask).
+    pub paste_confirm_chars: u32,
+    /// Try characters outside Latin-1 with X11 Unicode keysyms; the VNC
+    /// server types them only when the VM's keyboard layout has the key.
+    pub paste_unicode_keysyms: bool,
     /// Opus bitrate for guest audio (kbit/s).
     pub audio_bitrate_kbps: u32,
     /// WAN access (relay, port mapping) and link adaptation.
@@ -718,6 +736,12 @@ impl Default for ConsoleSettings {
             guest_tools_install_timeout_secs: 600,
             guest_tools_auto_install_retry_secs: 600,
             clipboard_max_bytes: 1 << 20,
+            paste_mode: "type".into(),
+            paste_delay_ms: 20,
+            paste_line_delay_ms: 50,
+            paste_max_chars: 20000,
+            paste_confirm_chars: 500,
+            paste_unicode_keysyms: true,
             audio_bitrate_kbps: 128,
             wan: WanSettings::default(),
             mobile: MobileSettings::default(),
@@ -733,6 +757,9 @@ impl Default for ConsoleSettings {
         }
     }
 }
+
+/// What the classic console's Paste button may do.
+pub const PASTE_MODES: [&str; 3] = ["type", "clipboard", "both"];
 
 /// Codecs the C1 encoder pipeline can produce.
 pub const KNOWN_CODECS: [&str; 2] = ["h264", "vp8"];
@@ -752,6 +779,20 @@ impl ConsoleSettings {
         }
         if !(1..=64).contains(&self.max_sessions_per_guest) {
             return Err("max_sessions_per_guest must be 1..=64".into());
+        }
+        if !PASTE_MODES.contains(&self.paste_mode.as_str()) {
+            return Err(format!(
+                "paste_mode must be one of {}",
+                PASTE_MODES.join(", ")
+            ));
+        }
+        if self.paste_delay_ms > 1000 || self.paste_line_delay_ms > 5000 {
+            return Err(
+                "paste_delay_ms must be at most 1000 and paste_line_delay_ms at most 5000".into(),
+            );
+        }
+        if !(1..=1_000_000).contains(&self.paste_max_chars) {
+            return Err("paste_max_chars must be 1..=1000000".into());
         }
         if self.codecs.is_empty() {
             return Err("codecs must name at least one codec".into());

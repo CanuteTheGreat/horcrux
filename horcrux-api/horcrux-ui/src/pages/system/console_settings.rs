@@ -603,6 +603,34 @@ pub fn ConsoleSettingsPage() -> impl IntoView {
                     <input type="number" min="1" name="clipboard_max_bytes" prop:value=move || sig.get().clipboard_max_bytes.to_string()
                         on:change=move |ev| { let v = num(&ev, sig.get().clipboard_max_bytes); sig.update(|s| s.clipboard_max_bytes = v) }/>
                 </label>
+                <label>"Classic console Paste"
+                    <select name="paste_mode" on:change=move |ev| { let v = event_target_value(&ev); sig.update(|s| s.paste_mode = v) }>
+                        <option value="type" selected=move || sig.get().paste_mode == "type">"type the text as key presses (works at BIOS, installer and unlock prompts)"</option>
+                        <option value="clipboard" selected=move || sig.get().paste_mode == "clipboard">"set the guest clipboard (needs a clipboard agent in the guest)"</option>
+                        <option value="both" selected=move || sig.get().paste_mode == "both">"both"</option>
+                    </select>
+                </label>
+                <label>"Paste: pause after each key (ms)"
+                    <input type="number" min="0" max="1000" name="paste_delay_ms" prop:value=move || sig.get().paste_delay_ms.to_string()
+                        on:change=move |ev| { let v = num(&ev, sig.get().paste_delay_ms); sig.update(|s| s.paste_delay_ms = v) }/>
+                </label>
+                <label>"Paste: extra pause after each line (ms)"
+                    <input type="number" min="0" max="5000" name="paste_line_delay_ms" prop:value=move || sig.get().paste_line_delay_ms.to_string()
+                        on:change=move |ev| { let v = num(&ev, sig.get().paste_line_delay_ms); sig.update(|s| s.paste_line_delay_ms = v) }/>
+                </label>
+                <label>"Paste: longest text (characters)"
+                    <input type="number" min="1" max="1000000" name="paste_max_chars" prop:value=move || sig.get().paste_max_chars.to_string()
+                        on:change=move |ev| { let v = num(&ev, sig.get().paste_max_chars); sig.update(|s| s.paste_max_chars = v) }/>
+                </label>
+                <label>"Paste: ask before typing more than (characters; 0 = never ask)"
+                    <input type="number" min="0" name="paste_confirm_chars" prop:value=move || sig.get().paste_confirm_chars.to_string()
+                        on:change=move |ev| { let v = num(&ev, sig.get().paste_confirm_chars); sig.update(|s| s.paste_confirm_chars = v) }/>
+                </label>
+                <label class="checkbox">
+                    <input type="checkbox" name="paste_unicode_keysyms" prop:checked=move || sig.get().paste_unicode_keysyms
+                        on:change=move |ev| { let v = event_target_checked(&ev); sig.update(|s| s.paste_unicode_keysyms = v) }/>
+                    "Paste: try characters outside Latin-1 as Unicode keysyms (typed only when the VM's keyboard layout has them)"
+                </label>
                 <label>"Audio bitrate (kbit/s, Opus)"
                     <input type="number" min="6" max="510" name="audio_bitrate_kbps" prop:value=move || sig.get().audio_bitrate_kbps.to_string()
                         on:change=move |ev| { let v = num(&ev, sig.get().audio_bitrate_kbps); sig.update(|s| s.audio_bitrate_kbps = v) }/>

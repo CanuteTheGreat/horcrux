@@ -3973,7 +3973,7 @@ async fn get_novnc_page(
     // console for every browser not running on the API host itself.
     let vm = state.vm_manager.get_vm(&vm_id).await?;
     let paste = console::novnc::PasteSettings::new(
-        &state.config.console,
+        &console::hxc_settings::get(),
         vm.display.keyboard_layout.as_deref(),
     );
     let html = console::novnc::get_novnc_html(

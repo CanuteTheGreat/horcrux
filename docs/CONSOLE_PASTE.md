@@ -36,7 +36,11 @@ and the keymap decides the rest. Characters outside ASCII are typed only if the
 VM's layout has a key for them; the console tells you how many it could not
 count on, and control characters other than Tab and line breaks are skipped.
 
-## Settings (`/etc/horcrux/config.toml`, section `[console]`)
+## Settings (System > Horcrux Console, `PUT /api/console/settings`, or `[console]` in `/etc/horcrux/config.toml`)
+
+The Paste settings are part of the node's console settings: changes made in the UI
+or through the API are kept in `<data_dir>/console.json` and win over
+`config.toml` (see docs/design/horcrux-console.md section 9).
 
 | Key | Default | Meaning |
 |---|---|---|

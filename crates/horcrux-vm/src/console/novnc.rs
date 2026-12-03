@@ -154,8 +154,9 @@ async fn handle_vnc_connection(ws_socket: WebSocket, host: String, vnc_port: u16
 /// exercised in a browser by `horcrux-ui/e2e/console_paste_e2e.py`).
 pub const PASTE_JS: &str = include_str!("paste.js");
 
-/// How the console's Paste button behaves for one VM: the node's `[console]`
-/// settings plus the VM's keyboard layout.
+/// How the console's Paste button behaves for one VM: the node's console
+/// settings (`paste_*`, `[console]` / `PUT /api/console/settings`) plus the
+/// VM's keyboard layout.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PasteSettings {
     /// `type`, `clipboard` or `both`.
@@ -171,12 +172,12 @@ pub struct PasteSettings {
 
 impl Default for PasteSettings {
     fn default() -> Self {
-        Self::new(&horcrux_core::config::ConsoleConfig::default(), None)
+        Self::new(&horcrux_common::console::ConsoleSettings::default(), None)
     }
 }
 
 impl PasteSettings {
-    pub fn new(cfg: &horcrux_core::config::ConsoleConfig, layout: Option<&str>) -> Self {
+    pub fn new(cfg: &horcrux_common::console::ConsoleSettings, layout: Option<&str>) -> Self {
         let mode = match cfg.paste_mode.as_str() {
             m @ ("type" | "clipboard" | "both") => m.to_string(),
             _ => "type".to_string(),
@@ -815,7 +816,7 @@ mod tests {
 
     #[test]
     fn paste_settings_follow_config_and_layout() {
-        let cfg = horcrux_core::config::ConsoleConfig {
+        let cfg = horcrux_common::console::ConsoleSettings {
             paste_mode: "both".into(),
             paste_delay_ms: 20,
             paste_unicode_keysyms: false,
@@ -826,7 +827,7 @@ mod tests {
         assert!(j.contains(r#""mode":"both""#) && j.contains(r#""layout":"de""#));
         assert!(j.contains(r#""delay":20"#) && j.contains(r#""unicode":false"#));
         // an unknown mode falls back to typing; nothing can close the script tag
-        let bad = horcrux_core::config::ConsoleConfig {
+        let bad = horcrux_common::console::ConsoleSettings {
             paste_mode: "</script>".into(),
             ..Default::default()
         };

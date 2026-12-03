@@ -229,7 +229,7 @@ impl VmCloneManager {
             status: VmStatus::Stopped,
             architecture: snap_vm.architecture.clone(),
             disks: cloned_disks,
-            display: snap_vm.display,
+            display: snap_vm.display.clone(),
             hardware: snap_vm.hardware.for_clone(),
         })
     }
