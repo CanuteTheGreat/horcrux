@@ -603,10 +603,10 @@ pub fn ConsoleSettingsPage() -> impl IntoView {
                     <input type="number" min="1" name="clipboard_max_bytes" prop:value=move || sig.get().clipboard_max_bytes.to_string()
                         on:change=move |ev| { let v = num(&ev, sig.get().clipboard_max_bytes); sig.update(|s| s.clipboard_max_bytes = v) }/>
                 </label>
-                <label>"Classic console Paste"
+                <label>"Classic console Paste (key presses work at BIOS, installer and unlock prompts; the guest clipboard needs an agent in the guest)"
                     <select name="paste_mode" on:change=move |ev| { let v = event_target_value(&ev); sig.update(|s| s.paste_mode = v) }>
-                        <option value="type" selected=move || sig.get().paste_mode == "type">"type the text as key presses (works at BIOS, installer and unlock prompts)"</option>
-                        <option value="clipboard" selected=move || sig.get().paste_mode == "clipboard">"set the guest clipboard (needs a clipboard agent in the guest)"</option>
+                        <option value="type" selected=move || sig.get().paste_mode == "type">"type as key presses"</option>
+                        <option value="clipboard" selected=move || sig.get().paste_mode == "clipboard">"guest clipboard"</option>
                         <option value="both" selected=move || sig.get().paste_mode == "both">"both"</option>
                     </select>
                 </label>
