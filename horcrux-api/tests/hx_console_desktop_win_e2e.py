@@ -310,7 +310,11 @@ if RELAY_LISTEN == "all":
     RELAY_LISTEN = None
 elif not RELAY_LISTEN:
     RELAY_LISTEN = None if BASE_SETTINGS["wan"].get("relay_reply_from_request_address") else ADDR
-print(f"ok - relay run listens on {RELAY_LISTEN or 'every address'}", flush=True)
+# "every address" = the node's own default (0.0.0.0): the setting is a string, a JSON null is refused (422)
+if RELAY_LISTEN is None:
+    RELAY_LISTEN = BASE_SETTINGS["wan"].get("relay_listen_address") or "0.0.0.0"
+every = RELAY_LISTEN in ("0.0.0.0", "::")
+print(f"ok - relay run listens on {'every address' if every else RELAY_LISTEN}", flush=True)
 
 VM = os.environ.get("HXD_CONSOLE_VM", "hxd-alpine")
 call("POST", "/vms", {
