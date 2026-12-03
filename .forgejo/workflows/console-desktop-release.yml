@@ -272,7 +272,10 @@ jobs:
           else echo "no Rosetta in this VM: Intel slice not executed"; fi
           LSR=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
           "$LSR" -f "$APP"
-          "$LSR" -dump | grep -q 'horcrux-console:' && echo "horcrux-console:// registered with Launch Services"
+          # which app macOS opens a horcrux-console:// link with (the web UI's "Open in the desktop app")
+          h=$(osascript -l JavaScript -e 'ObjC.import("AppKit"); var a = $.NSWorkspace.sharedWorkspace.URLForApplicationToOpenURL($.NSURL.URLWithString("horcrux-console://node.example:8006/100")); a.isNil() ? "none" : a.path.js')
+          echo "horcrux-console:// opens with: $h"
+          [ "$h" = "$APP" ]
           pkgutil --pkg-info solutions.errant.horcrux.console
           # the disk image mounts and carries the same app
           DMG=$(ls dist/horcrux-console-*-macos.dmg); M=$(mktemp -d)
