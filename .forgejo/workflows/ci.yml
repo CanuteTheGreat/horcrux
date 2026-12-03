@@ -639,6 +639,23 @@ jobs:
           test -n "$contract"
           bash horcrux-api/tests/sdn_cni_e2e.sh target/debug/horcrux-api "$contract"
 
+      - name: Console relay reply address (network namespaces, privileged sibling)
+        # tests/pktinfo_netns.rs needs root and `ip netns`; in this unprivileged
+        # container it would only print SKIP, so its binary runs in a privileged
+        # sibling with HX_TURN_REQUIRE_NETNS=1 (a skip fails there).
+        run: |
+          bash "$GITHUB_WORKSPACE/ci/mem-probe.sh" mark "Console relay reply address"
+          bin=$(CARGO_BUILD_JOBS=1 cargo test -p horcrux-turn --test pktinfo_netns --no-run --message-format=json 2>/tmp/pktinfo-build.err \
+            | python3 -c 'import json,sys
+          for l in sys.stdin:
+              m = json.loads(l)
+              if m.get("reason") == "compiler-artifact" and m.get("executable") and "/pktinfo_netns-" in m["executable"]:
+                  print(m["executable"])' | tail -1) \
+            || { echo "pktinfo_netns build failed; cargo stderr tail:"; tail -60 /tmp/pktinfo-build.err; false; }
+          echo "pktinfo_netns test binary: ${bin:-<none>}"
+          test -n "$bin"
+          bash crates/horcrux-turn/tests/pktinfo_netns.sh "$bin"
+
       - name: System administration (real OpenRC, chrony, apt, dummy NIC, /etc files)
         # system_admin_e2e.sh runs the built API as root in a privileged
         # sibling container with a real OpenRC and drives host name / zone /
