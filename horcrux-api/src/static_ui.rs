@@ -78,16 +78,18 @@ fn spa_shell(index: PathBuf) -> SpaFallback {
 }
 
 /// Whether a UI file name carries a content hash (trunk's `--filehash`: `main-827b1dcc9bdac823.css`,
-/// `horcrux-ui-f96a28d1cc07d0fb_bg.wasm`, `snippets/horcrux-ui-b3c670737def319f/inline0.js`): 16 lowercase hex
+/// `horcrux-ui-f96a28d1cc07d0fb_bg.wasm`, `snippets/horcrux-ui-b3c670737def319f/inline0.js`): 12-16 lowercase hex
 /// digits after a `-` that run to the extension (or to `_bg`) or to the end of a directory name. The name changes
 /// whenever the content does, so the file may be cached for good.
 pub fn is_fingerprinted(path: &str) -> bool {
-    let hex16 =
-        |s: &str| s.len() == 16 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+    // trunk prints the u64 hash unpadded, so leading zero nibbles make it 12-16 digits, not always 16
+    let hexhash = |s: &str| {
+        (12..=16).contains(&s.len()) && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    };
     path.split('/').filter(|seg| !seg.is_empty()).any(|seg| {
         let stem = seg.split('.').next().unwrap_or(seg);
         let stem = stem.strip_suffix("_bg").unwrap_or(stem);
-        stem.rsplit_once('-').is_some_and(|(_, h)| hex16(h))
+        stem.rsplit_once('-').is_some_and(|(_, h)| hexhash(h))
     })
 }
 
@@ -292,6 +294,9 @@ mod tests {
             "/horcrux-ui-5f63bd2d5bdeb224.js",
             "/horcrux-ui-f96a28d1cc07d0fb_bg.wasm",
             "/snippets/horcrux-ui-b3c670737def319f/inline0.js",
+            // trunk prints the u64 hash unpadded: leading zero nibbles give 14-15 digits (~1 build in 16 per file)
+            "/horcrux-ui-ca394ed7771ac4a.js",
+            "/horcrux-ui-0a394ed7771ac4_bg.wasm",
         ] {
             assert!(is_fingerprinted(p), "{p}");
             assert_eq!(
