@@ -64,8 +64,10 @@ static REGISTRY: OnceLock<Registry> = OnceLock::new();
 
 fn registry() -> &'static Registry {
     REGISTRY.get_or_init(|| {
-        let base = std::env::var("HORCRUX_DATA_DIR").unwrap_or_else(|_| "/var/lib/horcrux".into());
-        let dir = PathBuf::from(base).join("tasks");
+        #[cfg(test)]
+        let dir = test_base_dir().join("tasks");
+        #[cfg(not(test))]
+        let dir = base_dir().join("tasks");
         let _ = std::fs::create_dir_all(&dir);
         Registry {
             dir,
@@ -74,6 +76,23 @@ fn registry() -> &'static Registry {
             inline: Mutex::new(Default::default()),
         }
     })
+}
+
+#[cfg(not(test))]
+fn base_dir() -> PathBuf {
+    PathBuf::from(std::env::var("HORCRUX_DATA_DIR").unwrap_or_else(|_| "/var/lib/horcrux".into()))
+}
+
+/// Unit tests: one directory for the whole test process. The registry keeps the
+/// first directory it sees, so a per-test tempdir (set through HORCRUX_DATA_DIR)
+/// was deleted when that test ended and the other test's records went nowhere
+/// (main red: "start + stop recorded" found 0 / a task record missing).
+#[cfg(test)]
+fn test_base_dir() -> PathBuf {
+    static DIR: OnceLock<tempfile::TempDir> = OnceLock::new();
+    DIR.get_or_init(|| tempfile::tempdir().unwrap())
+        .path()
+        .to_path_buf()
 }
 
 fn now() -> i64 {
@@ -700,8 +719,6 @@ mod tests {
 
     #[tokio::test]
     async fn a_task_streams_its_log_finishes_and_can_be_stopped() {
-        let dir = tempfile::tempdir().unwrap();
-        std::env::set_var("HORCRUX_DATA_DIR", dir.path());
         let upid = spawn_command(
             "unit-test",
             "echo",
@@ -817,8 +834,6 @@ mod tests {
     async fn the_middleware_records_a_guest_operation_and_its_failure() {
         use axum::{routing::post, Router};
         use tower::ServiceExt;
-        let dir = tempfile::tempdir().unwrap();
-        std::env::set_var("HORCRUX_DATA_DIR", dir.path());
         let app = Router::new()
             .route("/api/vms/:id/start", post(|| async { "started" }))
             .route(
