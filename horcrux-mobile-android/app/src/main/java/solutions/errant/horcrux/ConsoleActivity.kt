@@ -265,6 +265,13 @@ class ConsoleActivity : AppCompatActivity(), SurfaceHolder.Callback {
             val m = try { JSONObject(json) } catch (_: Exception) { return }
             when (m.optString("t")) {
                 "hello" -> ui.post { onHello(m, json) }
+                // the guest's node failed or the guest moved: the core
+                // re-establishes the session on its new node by itself
+                "reconnecting" -> ui.post {
+                    msg.visibility = View.VISIBLE
+                    msg.text = getString(R.string.reconnecting, m.optString("reason"))
+                }
+                "resumed" -> ui.post { msg.text = ""; msg.visibility = View.GONE }
             }
         }
         override fun onCursor(json: String) {

@@ -81,6 +81,9 @@ struct HxcStatus {
     reason: Option<String>,
     #[serde(default)]
     prefer_classic: bool,
+    /// The node that runs the guest (cluster console).
+    #[serde(default)]
+    node: Option<String>,
 }
 
 /// `?classic=1` (the Horcrux Console's "Classic console" link).
@@ -196,7 +199,27 @@ pub fn VmConsole() -> impl IntoView {
                         set_hxc.set(Some(st));
                     }
                 }
-                Err(e) => set_error_message.set(Some(format!("Failed to load VM: {}", e))),
+                Err(e) => {
+                    // Not on this node: in a cluster the guest may run on
+                    // another member, whose console this node serves (the
+                    // session goes to that node). Open the full console page.
+                    let st = api::fetch_json::<HxcStatus>(&format!(
+                        "/console/{}/hxc/status",
+                        urlencoding::encode(&id)
+                    ))
+                    .await
+                    .ok();
+                    if let Some(st) = st.filter(|st| st.available && st.node.is_some()) {
+                        if let Some(w) = web_sys::window() {
+                            let _ = w
+                                .location()
+                                .replace(&format!("/api/console/{}/hxc", urlencoding::encode(&id)));
+                        }
+                        set_hxc.set(Some(st));
+                        return;
+                    }
+                    set_error_message.set(Some(format!("Failed to load VM: {}", e)))
+                }
             }
         });
     });

@@ -210,6 +210,12 @@ final class ConsoleController: NSObject, ObservableObject, ConsoleTransportDeleg
                 screen?.helloArrived()
             case let .error(e):
                 statusText = e
+            case let .reconnecting(why):
+                // the guest's node failed or the guest moved: the session
+                // comes back by itself on its new node
+                statusText = "Reconnecting (\(why))..."
+            case let .resumed(node):
+                statusText = node.map { "Reconnected on \($0), starting the picture..." } ?? "Reconnected, starting the picture..."
             case .denied:
                 statusText = session.denied.last ?? statusText
             default:

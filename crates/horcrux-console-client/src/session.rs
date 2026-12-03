@@ -54,6 +54,8 @@ pub struct Started {
     pub from: smpsc::Receiver<FromSession>,
     pub session: String,
     pub path: &'static str,
+    /// The node that runs the session (in a cluster, the guest's node).
+    pub node: String,
 }
 
 /// The labels and delivery of the web client's channels.
@@ -88,6 +90,38 @@ pub fn motion_bytes(kind: u8, seq: u32, x: i32, y: i32) -> Vec<u8> {
     b
 }
 
+/// The session's resume grant and its expiry (unix s), renewed by the
+/// node over `ctl` while the session runs (cluster console, C4).
+type Grant = std::sync::Arc<std::sync::Mutex<Option<(String, i64)>>>;
+
+/// One WebRTC connection to the node that runs the guest, before its
+/// event loop starts.
+struct Link {
+    rtc: Rtc,
+    sock: UdpSocket,
+    turn: Option<(TurnClient, SocketAddr)>,
+    peers: HashMap<u16, SocketAddr>,
+    video: Mid,
+    audio: Option<Mid>,
+    ids: HashMap<String, ChannelId>,
+    session: String,
+    node: String,
+    path: &'static str,
+}
+
+fn note_grant(grant: &Grant, answer: &Value) {
+    if let (Some(g), Some(exp)) = (
+        answer["grant"].as_str(),
+        answer["grant_expires_at"]
+            .as_i64()
+            .or_else(|| answer["expires_at"].as_i64()),
+    ) {
+        if let Ok(mut m) = grant.lock() {
+            *m = Some((g.to_string(), exp));
+        }
+    }
+}
+
 pub async fn start(s: &Options, api: &Api) -> Result<Started, String> {
     let vm = &s.vm;
     let st = api.get(&format!("/console/{vm}/hxc/status")).await?;
@@ -107,8 +141,47 @@ pub async fn start(s: &Options, api: &Api) -> Result<Started, String> {
         .as_str()
         .ok_or("ticket answer has no ticket")?
         .to_string();
-    let relay_only = t["ice_transport_policy"] == "relay";
+    let grant: Grant = Default::default();
+    let g2 = grant.clone();
+    let link = connect(s, &t, |sdp| async move {
+        let a = sig.offer_data(&ticket, &sdp).await?;
+        note_grant(&g2, &a);
+        Ok((a, sig))
+    })
+    .await?;
+    let (link, sig) = link;
+    let (to_tx, to_rx) = mpsc::unbounded_channel();
+    let (from_tx, from_rx) = smpsc::channel();
+    let session = link.session.clone();
+    let path = link.path;
+    let node = link.node.clone();
+    tokio::spawn(supervise(
+        s.clone(),
+        api.resumer(),
+        link,
+        grant,
+        to_rx,
+        from_tx,
+        sig,
+    ));
+    Ok(Started {
+        to: to_tx,
+        from: from_rx,
+        session,
+        path,
+        node,
+    })
+}
 
+/// Build this side of a connection for ticket answer `t`, hand the offer
+/// to `offer` (which returns the node's answer data and a value to keep),
+/// apply the answer.
+async fn connect<K, F, Fut>(s: &Options, t: &Value, offer: F) -> Result<(Link, K), String>
+where
+    F: FnOnce(String) -> Fut,
+    Fut: std::future::Future<Output = Result<(Value, K), String>>,
+{
+    let relay_only = t["ice_transport_policy"] == "relay";
     let node_host = reqwest::Url::parse(&s.node)
         .ok()
         .and_then(|u| u.host_str().map(String::from))
@@ -180,8 +253,15 @@ pub async fn start(s: &Options, api: &Api) -> Result<Started, String> {
         });
         ids.insert(label.into(), id);
     }
-    let (offer, pending) = api_sdp.apply().ok_or("nothing to offer")?;
-    let (session, answer_sdp) = sig.offer(&ticket, &offer.to_sdp_string()).await?;
+    let (offer_sdp, pending) = api_sdp.apply().ok_or("nothing to offer")?;
+    let (a, keep) = offer(offer_sdp.to_sdp_string()).await?;
+    let session = a["session"].as_str().unwrap_or_default().to_string();
+    let answer_sdp = a["sdp"].as_str().ok_or("answer without SDP")?.to_string();
+    let node = a["node"]
+        .as_str()
+        .or_else(|| t["node"].as_str())
+        .unwrap_or_default()
+        .to_string();
     let answer = SdpAnswer::from_sdp_string(&answer_sdp).map_err(|e| format!("bad answer: {e}"))?;
     rtc.sdp_api()
         .accept_answer(pending, answer)
@@ -206,11 +286,8 @@ pub async fn start(s: &Options, api: &Api) -> Result<Started, String> {
     } else {
         "direct"
     };
-    let (to_tx, to_rx) = mpsc::unbounded_channel();
-    let (from_tx, from_rx) = smpsc::channel();
-    let timeout = Duration::from_millis(s.connect_timeout_ms);
-    tokio::spawn(async move {
-        let reason = run(
+    Ok((
+        Link {
             rtc,
             sock,
             turn,
@@ -218,36 +295,141 @@ pub async fn start(s: &Options, api: &Api) -> Result<Started, String> {
             video,
             audio,
             ids,
-            to_rx,
-            from_tx.clone(),
-            timeout,
-        )
-        .await;
-        // keep the signalling socket until the session ends
-        drop(sig);
-        let _ = from_tx.send(FromSession::Closed(reason));
-    });
-    Ok(Started {
-        to: to_tx,
-        from: from_rx,
-        session,
-        path,
-    })
+            session,
+            node,
+            path,
+        },
+        keep,
+    ))
 }
 
-#[allow(clippy::too_many_arguments)]
-async fn run(
-    mut rtc: Rtc,
-    sock: UdpSocket,
-    mut turn: Option<(TurnClient, SocketAddr)>,
-    peers: HashMap<u16, SocketAddr>,
-    video: Mid,
-    audio: Option<Mid>,
-    ids: HashMap<String, ChannelId>,
+/// Reasons `run` ends with that are the user's own doing (no resume).
+fn user_ended(reason: &str) -> bool {
+    reason == "closed by the user" || reason == "closed"
+}
+
+/// Run the session; when it is lost (the guest's node failed, the guest
+/// moved), re-establish it with the resume grant on whichever node runs
+/// the guest now: `ctl` `{"t":"reconnecting","reason"}` while it tries,
+/// `{"t":"resumed","session","node"}` when it is back. Ends with
+/// `Closed` when the user closes it or it cannot come back.
+async fn supervise(
+    s: Options,
+    res: net::Resumer,
+    mut link: Link,
+    grant: Grant,
     mut to: mpsc::UnboundedReceiver<ToSession>,
     from: smpsc::Sender<FromSession>,
+    sig: net::Signalling,
+) {
+    let timeout = Duration::from_millis(s.connect_timeout_ms);
+    let reason = loop {
+        let reason = run(link, &mut to, from.clone(), timeout, grant.clone()).await;
+        if user_ended(&reason) || grant.lock().map(|g| g.is_none()).unwrap_or(true) {
+            break reason;
+        }
+        if from
+            .send(FromSession::Ctl(
+                json!({"t": "reconnecting", "reason": reason}),
+            ))
+            .is_err()
+        {
+            break "closed".into();
+        }
+        match resume(&s, &res, &grant, &mut to).await {
+            Ok(l) => {
+                let _ = from.send(FromSession::Ctl(
+                    json!({"t": "resumed", "session": l.session, "node": l.node, "path": l.path}),
+                ));
+                link = l;
+            }
+            Err(e) => break e,
+        }
+    };
+    // keep the signalling socket until the session ends
+    drop(sig);
+    let _ = from.send(FromSession::Closed(reason));
+}
+
+/// Buy a new ticket with the grant and connect, retrying (backing off to
+/// 5 s) until it works, the grant expires, or the node refuses it.
+async fn resume(
+    s: &Options,
+    res: &net::Resumer,
+    grant: &Grant,
+    to: &mut mpsc::UnboundedReceiver<ToSession>,
+) -> Result<Link, String> {
+    let mut wait = Duration::from_secs(1);
+    let mut last = String::new();
+    loop {
+        // input typed while the guest is away is dropped; a bye ends it
+        while let Ok(m) = to.try_recv() {
+            if matches!(m, ToSession::Bye) {
+                return Err("closed by the user".into());
+            }
+        }
+        let (g, exp) = grant
+            .lock()
+            .ok()
+            .and_then(|g| g.clone())
+            .ok_or("no resume grant")?;
+        if chrono_now() > exp {
+            return Err(format!(
+                "the session could not be re-established in time ({last})"
+            ));
+        }
+        match res
+            .post("ticket", json!({"grant": g, "resume": true}))
+            .await
+        {
+            Ok(t) => {
+                let ticket = t["ticket"].as_str().unwrap_or_default().to_string();
+                let r2 = res.clone();
+                match connect(s, &t, |sdp| async move {
+                    r2.post("offer", json!({"ticket": ticket, "sdp": sdp}))
+                        .await
+                        .map(|a| (a, ()))
+                        .map_err(|(_, m)| m)
+                })
+                .await
+                {
+                    Ok((l, ())) => return Ok(l),
+                    Err(e) => last = e,
+                }
+            }
+            // refused or revoked grant, the guest is gone or was stopped
+            Err((403, m)) | Err((404, m)) | Err((409, m)) => return Err(m),
+            Err((_, m)) => last = m,
+        }
+        tokio::time::sleep(wait).await;
+        wait = (wait.mul_f32(1.5)).min(Duration::from_secs(5));
+    }
+}
+
+fn chrono_now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+async fn run(
+    link: Link,
+    to: &mut mpsc::UnboundedReceiver<ToSession>,
+    from: smpsc::Sender<FromSession>,
     connect_timeout: Duration,
+    grant: Grant,
 ) -> String {
+    let Link {
+        mut rtc,
+        sock,
+        mut turn,
+        peers,
+        video,
+        audio,
+        ids,
+        ..
+    } = link;
     let local = sock.local_addr().ok();
     let ch_of_peer: HashMap<SocketAddr, u16> = peers.iter().map(|(c, p)| (*p, *c)).collect();
     let mut open: HashMap<ChannelId, String> = HashMap::new();
@@ -341,6 +523,12 @@ async fn run(
                     Event::ChannelData(d) => {
                         let label = open.get(&d.id).map(String::as_str).unwrap_or("");
                         if let Ok(v) = serde_json::from_slice::<Value>(&d.data) {
+                            if label == "ctl" && v["t"] == "grant" {
+                                note_grant(
+                                    &grant,
+                                    &json!({"grant": v["grant"], "expires_at": v["expires_at"]}),
+                                );
+                            }
                             let m = match label {
                                 "ctl" => FromSession::Ctl(v),
                                 "cursor" => FromSession::Cursor(v),

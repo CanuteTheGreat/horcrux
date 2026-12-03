@@ -25,6 +25,141 @@ struct RelayStatus {
     port_mapping: serde_json::Value,
 }
 
+/// The cluster console endpoint as the node reports it
+/// (GET /api/cluster/console-endpoint).
+#[derive(Debug, Clone, Default, serde::Deserialize)]
+struct EndpointStatus {
+    #[serde(default)]
+    held_here: bool,
+    #[serde(default)]
+    holder: Option<String>,
+    #[serde(default)]
+    interface: Option<String>,
+    #[serde(default)]
+    note: Option<String>,
+    #[serde(default)]
+    pushed: Option<std::collections::BTreeMap<String, String>>,
+    #[serde(default)]
+    certificate_sha256: String,
+}
+
+/// Cluster console endpoint (C4): the floating address and how sessions
+/// come back after a failover or migration. Saved here like the rest of
+/// the page (this node), or applied to every member at once.
+#[component]
+fn ClusterFields(sig: RwSignal<ConsoleSettings>) -> impl IntoView {
+    let (st, set_st) = create_signal(None::<EndpointStatus>);
+    let (msg, set_msg) = create_signal(None::<String>);
+    let share = create_rw_signal(false);
+    let load = move || {
+        spawn_local(async move {
+            // a node built without clustering has no such route: no status
+            if let Ok(r) = api::fetch_json::<EndpointStatus>("/cluster/console-endpoint").await {
+                set_st.set(Some(r));
+            }
+        })
+    };
+    load();
+    let c = move || sig.get().cluster;
+    let set = move |f: &dyn Fn(&mut horcrux_common::console::ClusterConsoleSettings)| {
+        sig.update(|s| f(&mut s.cluster))
+    };
+    let apply_all = move |_| {
+        let mut body = serde_json::to_value(sig.get().cluster).unwrap_or_default();
+        body["share_certificate"] = serde_json::json!(share.get());
+        set_msg.set(Some("Applying to every node...".into()));
+        spawn_local(async move {
+            match api::put_json::<EndpointStatus, _>("/cluster/console-endpoint", &body).await {
+                Ok(r) => {
+                    let pushed = r
+                        .pushed
+                        .clone()
+                        .unwrap_or_default()
+                        .into_iter()
+                        .map(|(n, v)| format!("{n}: {v}"))
+                        .collect::<Vec<_>>();
+                    set_msg.set(Some(if pushed.is_empty() {
+                        "Saved on this node (no other cluster members).".to_string()
+                    } else {
+                        format!("Saved here and sent to {}", pushed.join(", "))
+                    }));
+                    set_st.set(Some(r));
+                }
+                Err(e) => set_msg.set(Some(format!("Not applied: {e}"))),
+            }
+        })
+    };
+    let status = move || {
+        st.get().map(|s| {
+            if c().vip.trim().is_empty() {
+                "No floating address: clients use each node's own address.".to_string()
+            } else if s.held_here {
+                format!(
+                    "This node holds the floating address now (on {}).",
+                    s.interface.unwrap_or_default()
+                )
+            } else if let Some(h) = s.holder {
+                format!("{h} holds the floating address now.")
+                    + &if s.certificate_sha256.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" Certificate SHA-256 {}.", s.certificate_sha256)
+                    }
+            } else {
+                s.note
+                    .unwrap_or_else(|| "No node holds the floating address yet.".to_string())
+            }
+        })
+    };
+    view! {
+        <fieldset class="hxc-cluster" id="hxc-cluster">
+            <legend>"Cluster console endpoint"</legend>
+            <p class="help">
+                "One address for the console of every guest in the cluster. One node of the majority holds it; "
+                "the node that answers sends each session to the node that runs the guest, and a session "
+                "that loses its node (failure or migration) comes back by itself on the guest's new node."
+            </p>
+            <p id="hxc-cluster-status" class="notice">{status}</p>
+            <label>"Floating address with prefix (e.g. 192.0.2.10/24; empty: none)"
+                <input type="text" name="cluster-vip" prop:value=move || c().vip
+                    on:change=move |ev| { let v = event_target_value(&ev).trim().to_string(); set(&|x| x.vip = v.clone()) }/>
+            </label>
+            <label>"Network interface (empty: the one whose subnet holds the address)"
+                <input type="text" name="cluster-vip_interface" prop:value=move || c().vip_interface
+                    on:change=move |ev| { let v = event_target_value(&ev).trim().to_string(); set(&|x| x.vip_interface = v.clone()) }/>
+            </label>
+            <label>"DNS name of the address (shown to users; the node certificates should include it)"
+                <input type="text" name="cluster-name" prop:value=move || c().name
+                    on:change=move |ev| { let v = event_target_value(&ev).trim().to_string(); set(&|x| x.name = v.clone()) }/>
+            </label>
+            <label>"Announcements when a node takes the address (gratuitous ARP)"
+                <input type="number" min="0" max="20" name="cluster-announce_count" prop:value=move || c().announce_count.to_string()
+                    on:change=move |ev| { let v = num(&ev, c().announce_count); set(&|x| x.announce_count = v) }/>
+            </label>
+            <label>"Check who holds the address every (s)"
+                <input type="number" min="1" max="60" name="cluster-vip_check_secs" prop:value=move || c().vip_check_secs.to_string()
+                    on:change=move |ev| { let v = num(&ev, c().vip_check_secs); set(&|x| x.vip_check_secs = v) }/>
+            </label>
+            <label>"A lost session may come back within (s)"
+                <input type="number" min="30" max="86400" name="cluster-resume_window_secs" prop:value=move || c().resume_window_secs.to_string()
+                    on:change=move |ev| { let v = num(&ev, c().resume_window_secs); set(&|x| x.resume_window_secs = v) }/>
+            </label>
+            <label>"Renew a live session's resume grant every (s)"
+                <input type="number" min="5" max="3600" name="cluster-grant_renew_secs" prop:value=move || c().grant_renew_secs.to_string()
+                    on:change=move |ev| { let v = num(&ev, c().grant_renew_secs); set(&|x| x.grant_renew_secs = v) }/>
+            </label>
+            <label class="checkbox">
+                <input type="checkbox" name="cluster-share_certificate" prop:checked=move || share.get()
+                    on:change=move |ev| share.set(event_target_checked(&ev))/>
+                "Also give every node one certificate for this address and name (from this node's local CA), "
+                "so clients trust whichever node holds it"
+            </label>
+            <button type="button" id="hxc-cluster-apply" on:click=apply_all>"Apply to every node"</button>
+            {move || msg.get().map(|m| view! { <p id="hxc-cluster-msg" class="notice">{m}</p> })}
+        </fieldset>
+    }
+}
+
 /// WAN access: the node's relay, port mapping and link adaptation.
 #[component]
 fn WanFields(sig: RwSignal<ConsoleSettings>) -> impl IntoView {
@@ -645,6 +780,7 @@ pub fn ConsoleSettingsPage() -> impl IntoView {
                 </label>
                 <WanFields sig=sig/>
                 <MobileFields sig=sig/>
+                <ClusterFields sig=sig/>
                 <label>"Audio frame length (ms; 5, 10, 20, 40 or 60)"
                     <input type="number" min="5" max="60" name="audio_frame_ms" prop:value=move || sig.get().audio_frame_ms.to_string()
                         on:change=move |ev| { let v = num(&ev, sig.get().audio_frame_ms); sig.update(|s| s.audio_frame_ms = v) }/>

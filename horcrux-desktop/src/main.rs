@@ -112,6 +112,12 @@ struct Counters {
     last_err: Option<String>,
     /// the last picture, kept for --snapshot
     last: Option<I420>,
+    /// lost/resumed sessions (cluster failover, migration), with the time
+    /// since start and the frames decoded until then
+    events: Vec<Value>,
+    resumes: u32,
+    /// frames decoded since the last resume
+    since_resume: u64,
 }
 
 /// No window: connect, decode, measure, report JSON (CI e2e).
@@ -154,6 +160,7 @@ fn headless(
                     }) {
                         Ok(true) => {
                             c.decoded += 1;
+                            c.since_resume += 1;
                             Ok(Some(at))
                         }
                         Ok(false) => Ok(None),
@@ -171,6 +178,26 @@ fn headless(
                     Ok(None)
                 }
                 Ok(FromSession::Closed(r)) => Err(r),
+                Ok(FromSession::Ctl(v)) if v["t"] == "reconnecting" || v["t"] == "resumed" => {
+                    let ms = t0.elapsed().as_millis() as u64;
+                    if v["t"] == "resumed" {
+                        c.resumes += 1;
+                        c.since_resume = 0;
+                        // a new decoder state: start from the next keyframe
+                        let _ = st.to.send(ToSession::Keyframe);
+                    }
+                    eprintln!(
+                        "HXC {} {} at_ms={ms} frames={}",
+                        v["t"].as_str().unwrap_or(""),
+                        v,
+                        c.decoded
+                    );
+                    let mut e = v.clone();
+                    e["at_ms"] = json!(ms);
+                    e["frames_before"] = json!(c.decoded);
+                    c.events.push(e);
+                    Ok(None)
+                }
                 Ok(_) => Ok(None),
                 Err(std::sync::mpsc::RecvTimeoutError::Timeout) => Ok(None),
                 Err(_) => Err("session ended".into()),
@@ -238,6 +265,23 @@ fn headless(
             step(&mut c, &mut dec, Duration::from_millis(20))?;
         }
     }
+    if args.hold_secs > 0 {
+        eprintln!(
+            "HXC holding session={} node={} frames={}",
+            st.session, st.node, c.decoded
+        );
+        let end = Instant::now() + Duration::from_secs(args.hold_secs);
+        while Instant::now() < end {
+            step(&mut c, &mut dec, Duration::from_millis(50))?;
+            // pictures again after the wanted number of resumes: done
+            if args.hold_until_resumes > 0
+                && c.resumes >= args.hold_until_resumes
+                && c.since_resume >= 5
+            {
+                break;
+            }
+        }
+    }
     let total = t0.elapsed().as_secs_f64();
     // the node's view of this session (input counters, path, encoder)
     let node = rt
@@ -273,6 +317,10 @@ fn headless(
         "key_to_frame_median_ms": pct(&mut l2.clone(), 0.5),
         "key_to_frame_p90_ms": pct(&mut l2, 0.9),
         "node": node,
+        "first_node": st.node,
+        "resumes": c.resumes,
+        "frames_since_last_resume": c.since_resume,
+        "events": c.events,
     }))
 }
 
@@ -943,6 +991,21 @@ impl ApplicationHandler<UserEvent> for App {
                 if v["t"] == "hello" {
                     // guest tools can take raw relative motion
                     self.relative_ok = v["relative"].as_bool().unwrap_or(false);
+                } else if v["t"] == "reconnecting" {
+                    // the guest's node failed or the guest moved: the
+                    // session comes back by itself on its new node
+                    self.status = format!(
+                        "reconnecting ({})",
+                        v["reason"].as_str().unwrap_or("connection lost")
+                    );
+                    self.title();
+                } else if v["t"] == "resumed" {
+                    self.status = match v["node"].as_str() {
+                        Some(n) if !n.is_empty() => format!("connected (on {n})"),
+                        _ => "connected".into(),
+                    };
+                    self.send(ToSession::Keyframe);
+                    self.title();
                 }
             }
             FromSession::Cursor(_) | FromSession::Clip(_) | FromSession::Audio(..) => {}

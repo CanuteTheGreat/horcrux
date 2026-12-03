@@ -455,8 +455,10 @@
     if (m.t === "hello") {
       hxc.hello = m; hxc.codec = m.codec;
       if (m.width) hxc.guest = { width: m.width, height: m.height };
-      setState("connected", "Connected: " + (m.codec || "?") + " via " + (m.encoder || "?") + ", " + m.profile + (m.input ? "" : " (view only)"));
+      setState("connected", "Connected: " + (m.codec || "?") + " via " + (m.encoder || "?") + ", " + m.profile + (m.input ? "" : " (view only)") + (hxc.node ? " on " + hxc.node : ""));
       if (hxc.onHello) hxc.onHello(m);
+    } else if (m.t === "grant") {
+      noteGrant(m.grant, m.expires_at);
     } else if (m.t === "layout") {
       hxc.guest = { width: m.width, height: m.height };
     } else if (m.t === "pong") {
@@ -1046,19 +1048,77 @@
   };
 
   window.addEventListener("pagehide", () => {
+    grant = null; hxc.state = "ended";
     try { send("ctl", JSON.stringify({ t: "bye" })); } catch (_) {}
     try { hxc.pc && hxc.pc.close(); } catch (_) {}
   });
   const pings = new Map(); let pingId = 0;
   setInterval(() => { const id = ++pingId; pings.set(id, performance.now()); send("ctl", JSON.stringify({ t: "ping", id })); if (pings.size > 20) pings.clear(); }, 1000);
 
-  async function run() {
-    const st = await status();
-    hxc.status = st;
-    if (!st.available) { fail(st.reason || "The Horcrux Console is not available for this VM"); return; }
-    const sig = await openSignalling();
-    hxc.connId = sig.connId;
-    const t = await ticket(sig.connId);
+  // ---- cluster resume (C4): a live session carries a signed resume
+  // grant, renewed over ctl. When the session is lost (the guest's node
+  // failed, the guest moved) the client buys a new ticket with it on the
+  // same address (the cluster's floating address) and connects to
+  // whichever node runs the guest now. No sign-in: the node the user
+  // signed in to may be the one that failed.
+  let grant = null, grantExp = 0, lostAt = null, lostTimer = null, resuming = false;
+  hxc.resumes = 0; hxc.sessions = []; hxc.node = null;
+  function noteGrant(g, exp) {
+    if (!g) return;
+    grant = g; grantExp = exp || 0; hxc.hasGrant = true; hxc.grantExpires = grantExp;
+  }
+  async function resumePost(path, body) {
+    const r = await fetch("/api/console/resume/" + path, {
+      method: "POST", credentials: "omit", cache: "no-store",
+      headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+    });
+    let j = null; try { j = await r.json(); } catch (_) {}
+    if (!r.ok) {
+      const e = new Error((j && (j.message || j.error)) || ("HTTP " + r.status));
+      e.status = r.status; throw e;
+    }
+    return j;
+  }
+  function lost(why) {
+    if (resuming || hxc.state === "failed" || hxc.state === "ended") return;
+    if (!grant) { fail(why); return; }
+    resuming = true; lostAt = Date.now();
+    hxc.lostReason = why;
+    setState("reconnecting", "Reconnecting: " + why);
+    resumeLoop();
+  }
+  async function resumeLoop() {
+    let wait = 1000;
+    for (;;) {
+      if (grantExp && Date.now() / 1000 > grantExp) { resuming = false; fail("The session could not be re-established in time; open the console again"); return; }
+      try {
+        const t = await resumePost("ticket", { grant, resume: true });
+        await connect(t, async (sdp) => {
+          const a = await resumePost("offer", { ticket: t.ticket, sdp });
+          return { type: "ConsoleAnswer", data: a };
+        });
+        hxc.resumes++;
+        hxc.lastResumeMs = Date.now() - lostAt;
+        resuming = false;
+        return;
+      } catch (e) {
+        // 403: the grant was refused or revoked; 404: the guest no longer
+        // exists; 409: the guest is stopped
+        if (e && (e.status === 403 || e.status === 404 || e.status === 409)) { resuming = false; fail(e.message); return; }
+        hxc.lastResumeError = String(e && e.message || e);
+        setState("reconnecting", "Reconnecting: " + hxc.lastResumeError);
+      }
+      await new Promise((r) => setTimeout(r, wait));
+      wait = Math.min(wait * 1.5, 5000);
+    }
+  }
+
+  // One WebRTC session: `t` = the ticket answer, `offer(sdp)` = sends the
+  // offer and resolves with ConsoleAnswer/ConsoleError.
+  async function connect(t, offer) {
+    if (hxc.pc) { const old = hxc.pc; hxc.pc = null; try { old.close(); } catch (_) {} }
+    for (const k of Object.keys(ch)) delete ch[k];
+    limitsSent = null;
     hxc.iceServers = t.ice_servers || [];
     const pc = new RTCPeerConnection({ iceServers: hxc.iceServers, iceTransportPolicy: t.ice_transport_policy || "all" });
     hxc.pc = pc;
@@ -1075,7 +1135,9 @@
     mk("pad", { ordered: false, maxRetransmits: 0 });
     mk("console", { ordered: true }).onmessage = (e) => consoleMsg(e.data);
     pc.ontrack = (e) => {
+      if (hxc.pc !== pc) return;
       if (e.track.kind === "audio") {
+        if (hxc.audioEl) { try { hxc.audioEl.remove(); } catch (_) {} }
         const a = document.createElement("audio"); a.autoplay = true; a.style.display = "none";
         a.srcObject = new MediaStream([e.track]); document.body.appendChild(a); hxc.audioEl = a;
         a.play().catch(() => {});
@@ -1089,21 +1151,41 @@
       if (video.requestVideoFrameCallback) video.requestVideoFrameCallback(onFrame);
     };
     pc.onconnectionstatechange = () => {
-      if (pc.connectionState === "failed" || pc.connectionState === "closed") fail("Connection " + pc.connectionState);
-      if (pc.connectionState === "disconnected") setState("reconnecting", "Connection interrupted...");
+      if (hxc.pc !== pc) return;
+      const st = pc.connectionState;
+      if (st === "connected") { if (lostTimer) { clearTimeout(lostTimer); lostTimer = null; } return; }
+      if (st === "failed" || st === "closed") { lost("connection " + st); return; }
+      if (st === "disconnected") {
+        setState("reconnecting", "Connection interrupted...");
+        // a short outage recovers by itself; a node that is gone does not
+        if (!lostTimer) lostTimer = setTimeout(() => { lostTimer = null; if (hxc.pc === pc && pc.connectionState !== "connected") lost("connection lost"); }, 3000);
+      }
     };
     await pc.setLocalDescription(await pc.createOffer());
     // relayed candidates need two round trips to the relay
     await waitIce(pc, hxc.iceServers.length ? 4000 : 1500);
-    const answer = await new Promise((res) => {
-      sig.pending.set("offer", res);
-      sig.ws.send(JSON.stringify({ type: "console.offer", ticket: t.ticket, sdp: pc.localDescription.sdp }));
-    });
-    if (answer.type === "ConsoleError") { fail(answer.data.message); return; }
+    const answer = await offer(pc.localDescription.sdp);
+    if (answer.type === "ConsoleError") throw new Error(answer.data.message);
     hxc.session = answer.data.session;
+    hxc.node = answer.data.node || t.node || null;
+    hxc.sessions.push({ session: hxc.session, node: hxc.node });
+    noteGrant(answer.data.grant, answer.data.grant_expires_at);
     await pc.setRemoteDescription({ type: "answer", sdp: answer.data.sdp });
     setState("connecting", "Connecting media...");
     video.focus();
+  }
+
+  async function run() {
+    const st = await status();
+    hxc.status = st;
+    if (!st.available) { fail(st.reason || "The Horcrux Console is not available for this VM"); return; }
+    const sig = await openSignalling();
+    hxc.connId = sig.connId;
+    const t = await ticket(sig.connId);
+    await connect(t, (sdp) => new Promise((res) => {
+      sig.pending.set("offer", res);
+      sig.ws.send(JSON.stringify({ type: "console.offer", ticket: t.ticket, sdp }));
+    }));
   }
   run().catch((e) => fail(String(e && e.message || e)));
 })();

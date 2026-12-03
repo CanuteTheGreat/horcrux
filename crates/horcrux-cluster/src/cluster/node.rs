@@ -213,6 +213,10 @@ pub struct Node {
     /// `None` = unrestricted compute node (older records).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub caps: Option<crate::cluster::roles::NodeCaps>,
+    /// The cluster console floating address the node reported holding in
+    /// its last usage sample (empty: none, or the node is offline).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub console_vip: String,
 }
 
 /// Node status
@@ -245,6 +249,7 @@ impl Node {
             cpu_level: 0,
             uplink_mbps: 0,
             nvme_disks: 0,
+            console_vip: String::new(),
             caps: None,
         }
     }
@@ -270,6 +275,7 @@ impl Node {
             cpu_level: detect_cpu_level(),
             uplink_mbps: detect_uplink_mbps(),
             nvme_disks: detect_nvme_disks(),
+            console_vip: String::new(),
             caps: None,
         }
     }
@@ -406,6 +412,7 @@ impl AddNodeRequest {
             cpu_level: 0,
             uplink_mbps: 0,
             nvme_disks: 0,
+            console_vip: String::new(),
             caps: None,
         }
     }

@@ -585,6 +585,30 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_console_grant_is_never_a_bearer_token() {
+        use crate::middleware::console_grant::{sign, ConsoleGrant};
+        let (g, _) = sign(
+            ConsoleGrant {
+                typ: String::new(),
+                gid: "g".into(),
+                vm: "v".into(),
+                user: "admin".into(),
+                uid: "1".into(),
+                input: true,
+                clipboard: true,
+                mic: true,
+                profile: "desktop".into(),
+                origin: "n".into(),
+                iat: 0,
+                exp: 0,
+            },
+            60,
+        )
+        .unwrap();
+        assert!(validate_jwt_token(&g).is_err());
+    }
+
+    #[test]
     fn test_session_token_round_trip() {
         let token =
             generate_session_token("user123", "admin", "admin", "sid1", None, 86400).unwrap();

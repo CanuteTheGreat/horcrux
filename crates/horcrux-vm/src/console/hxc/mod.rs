@@ -58,6 +58,13 @@ pub struct HxcTicket {
     /// ends); empty when the relay is off.
     pub relay_tag: String,
     pub expires_at: i64,
+    /// Resume grant id of the session this ticket buys (C4): kept across
+    /// resumes; empty = the session cannot be resumed (local viewer).
+    pub grant_id: String,
+    /// Node that authenticated the user.
+    pub origin: String,
+    /// Bought with a resume grant by a client that lost its session.
+    pub resumed: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -96,6 +103,9 @@ impl std::fmt::Display for RedeemError {
 pub struct Broker {
     tickets: Mutex<HashMap<String, HxcTicket>>,
     sessions: Mutex<HashMap<String, Arc<session::SessionHandle>>>,
+    /// Resume grants that may no longer be used (session stopped by an
+    /// administrator, closed by its user), until they expire.
+    revoked: std::sync::Mutex<HashMap<String, i64>>,
 }
 
 impl Broker {
@@ -142,6 +152,23 @@ impl Broker {
         Ok(t)
     }
 
+    /// Redeem a ticket bought with a resume grant (`conn_id =
+    /// "grant:<gid>"`): the grant authenticated the client, the ticket
+    /// string (single use, short-lived) is the only binding left.
+    pub async fn redeem_grant(&self, ticket: &str) -> Result<HxcTicket, RedeemError> {
+        let now = chrono::Utc::now().timestamp();
+        let mut map = self.tickets.lock().await;
+        let t = map.get(ticket).ok_or(RedeemError::Unknown)?;
+        if !t.conn_id.starts_with("grant:") {
+            return Err(RedeemError::WrongConnection);
+        }
+        let t = map.remove(ticket).ok_or(RedeemError::Unknown)?;
+        if t.expires_at < now {
+            return Err(RedeemError::Expired);
+        }
+        Ok(t)
+    }
+
     /// Redeem a local (same-host viewer) ticket: issued with
     /// `conn_id = "local:<uid>"`, redeemable only over the local socket by
     /// a peer with that Unix uid.
@@ -165,6 +192,26 @@ impl Broker {
             return Err(RedeemError::Expired);
         }
         Ok(t)
+    }
+
+    /// Refuse the resume grant `gid` from now until `until` (unix s).
+    pub fn revoke_grant(&self, gid: &str, until: i64) {
+        if gid.is_empty() {
+            return;
+        }
+        let now = chrono::Utc::now().timestamp();
+        if let Ok(mut m) = self.revoked.lock() {
+            m.retain(|_, exp| *exp >= now);
+            m.insert(gid.to_string(), until);
+        }
+    }
+
+    pub fn grant_revoked(&self, gid: &str) -> bool {
+        let now = chrono::Utc::now().timestamp();
+        self.revoked
+            .lock()
+            .map(|m| m.get(gid).map(|exp| *exp >= now).unwrap_or(false))
+            .unwrap_or(true)
     }
 
     pub async fn add_session(&self, h: session::SessionHandle) -> Arc<session::SessionHandle> {
@@ -230,6 +277,10 @@ pub struct Availability {
     pub encoder: encode::EncoderCaps,
     pub profile: ConsoleProfile,
     pub prefer_classic: bool,
+    /// The node that runs the guest (cluster console: it may be another
+    /// member than the one answering).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub node: Option<String>,
 }
 
 /// Was this run of the VM started with the D-Bus display?
@@ -272,6 +323,7 @@ pub async fn availability(settings: &ConsoleSettings, disk: Option<PathBuf>) -> 
         encoder,
         profile: settings.default_profile,
         prefer_classic: settings.prefer_classic,
+        node: None,
     }
 }
 
@@ -318,6 +370,11 @@ pub async fn candidate_ips(settings: &ConsoleSettings, host: Option<&str>) -> Ve
     // IPv4 only in C1 (one socket per address; IPv6 host candidates come
     // with the relay work in C3).
     v.retain(|ip| ip.is_ipv4());
+    // Never the cluster's floating address: it moves to another node on a
+    // failover, which would cut the media of a session that keeps running.
+    if let Ok(Some((vip, _))) = settings.cluster.vip_parsed() {
+        v.retain(|ip| *ip != vip);
+    }
     let mut seen = std::collections::HashSet::new();
     v.retain(|ip| seen.insert(*ip));
     v
@@ -341,6 +398,9 @@ mod tests {
             candidate_ips: Vec::new(),
             relay_tag: String::new(),
             expires_at: 0,
+            grant_id: String::new(),
+            origin: String::new(),
+            resumed: false,
         }
     }
 
@@ -387,6 +447,47 @@ mod tests {
             b.redeem(&t.ticket, "u1", "c1").await.unwrap_err(),
             RedeemError::Unknown
         );
+    }
+
+    #[tokio::test]
+    async fn grant_tickets_are_only_redeemed_as_such() {
+        let b = Broker::new();
+        let g = b.issue(ticket("u1", "grant:g1"), 60).await;
+        let w = b.issue(ticket("u1", "c1"), 60).await;
+        assert_eq!(
+            b.redeem_grant(&w.ticket).await.unwrap_err(),
+            RedeemError::WrongConnection
+        );
+        // a grant ticket is no WebRTC ticket for a signalling connection
+        assert_eq!(
+            b.redeem(&g.ticket, "u1", "c1").await.unwrap_err(),
+            RedeemError::WrongConnection
+        );
+        assert_eq!(b.redeem_grant(&g.ticket).await.unwrap().vm_id, "vm1");
+        assert_eq!(
+            b.redeem_grant(&g.ticket).await.unwrap_err(),
+            RedeemError::Unknown
+        );
+    }
+
+    #[test]
+    fn revoked_grants_are_refused_until_they_expire() {
+        let b = Broker::new();
+        let now = chrono::Utc::now().timestamp();
+        assert!(!b.grant_revoked("g1"));
+        b.revoke_grant("g1", now + 60);
+        b.revoke_grant("g0", now - 1);
+        assert!(b.grant_revoked("g1"));
+        assert!(!b.grant_revoked("g0"), "expired revocations are forgotten");
+        assert!(!b.grant_revoked("g2"));
+    }
+
+    #[tokio::test]
+    async fn the_floating_address_is_never_a_candidate() {
+        let mut s = ConsoleSettings::default();
+        s.cluster.vip = "192.0.2.50/24".into();
+        let v = candidate_ips(&s, Some("192.0.2.50:8006")).await;
+        assert!(!v.contains(&"192.0.2.50".parse::<IpAddr>().unwrap()));
     }
 
     #[tokio::test]

@@ -340,6 +340,9 @@ pub fn requirement(method: &str, path: &str) -> Requirement {
         "console" => match arg(1) {
             // ticket redemption: the ticket was minted under VM.Console
             "ticket" | "ws" => Requirement::Authenticated,
+            // resume after a failover/migration: served outside the
+            // authenticated router, the signed resume grant is the credential
+            "resume" => Requirement::Public,
             // Horcrux Console node settings ([console] in config.toml)
             "settings" => read_write(m, P::SysAudit, P::SysModify, "/"),
             // the node's console relay (WAN access) status

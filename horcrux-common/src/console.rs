@@ -700,9 +700,133 @@ pub struct ConsoleSettings {
     /// Opus frame length for the node's (no guest tools) audio encode, in
     /// ms (5, 10, 20, 40 or 60; shorter = lower latency, more overhead).
     pub audio_frame_ms: u32,
+    /// Cluster console endpoint (C4): the floating address clients use for
+    /// the whole cluster, and how sessions survive a failover/migration.
+    pub cluster: ClusterConsoleSettings,
     pub desktop: ProfileSettings,
     pub gaming: ProfileSettings,
     pub console: ProfileSettings,
+}
+
+/// The cluster console endpoint (docs/design/horcrux-console.md, C4).
+///
+/// Clients reach the cluster at one floating address (`vip`), held by one
+/// online node of the majority partition at a time; whichever node takes
+/// the request forwards the session to the node that runs the guest, and
+/// the media goes straight to that node. A live session carries a resume
+/// grant, renewed while it runs, with which the client re-establishes the
+/// session after the guest's node failed or the guest moved.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct ClusterConsoleSettings {
+    /// Floating address with prefix (`192.0.2.10/24`); empty = no floating
+    /// address. Every node of the cluster gets the same value
+    /// (`PUT /api/cluster/console-endpoint` pushes it to all members).
+    pub vip: String,
+    /// Interface that carries the floating address; empty = the interface
+    /// whose subnet contains it.
+    pub vip_interface: String,
+    /// DNS name of the floating address, shown to users and offered to
+    /// clients as the endpoint; empty = the address itself.
+    pub name: String,
+    /// Gratuitous ARP announcements sent when a node takes the address
+    /// (switches and clients learn the new holder at once).
+    pub announce_count: u32,
+    /// Seconds between checks of who holds the floating address.
+    pub vip_check_secs: u32,
+    /// How long a client may resume a session after losing it (s): covers
+    /// the failure detection, fencing and restart of the guest elsewhere.
+    pub resume_window_secs: u32,
+    /// How often a live session renews its resume grant (s).
+    pub grant_renew_secs: u32,
+}
+
+impl Default for ClusterConsoleSettings {
+    fn default() -> Self {
+        Self {
+            vip: String::new(),
+            vip_interface: String::new(),
+            name: String::new(),
+            announce_count: 3,
+            vip_check_secs: 2,
+            resume_window_secs: 600,
+            grant_renew_secs: 60,
+        }
+    }
+}
+
+impl ClusterConsoleSettings {
+    /// The floating address and its prefix length (None: no address set).
+    pub fn vip_parsed(&self) -> Result<Option<(std::net::IpAddr, Option<u8>)>, String> {
+        let v = self.vip.trim();
+        if v.is_empty() {
+            return Ok(None);
+        }
+        let (a, p) = match v.split_once('/') {
+            Some((a, p)) => (
+                a,
+                Some(
+                    p.parse::<u8>()
+                        .map_err(|_| format!("cluster.vip {v:?}: bad prefix length"))?,
+                ),
+            ),
+            None => (v, None),
+        };
+        let ip: std::net::IpAddr = a
+            .parse()
+            .map_err(|_| format!("cluster.vip {v:?} is not an IP address"))?;
+        let max = if ip.is_ipv4() { 32 } else { 128 };
+        if let Some(p) = p {
+            if p == 0 || p > max {
+                return Err(format!(
+                    "cluster.vip {v:?}: prefix length must be 1..={max}"
+                ));
+            }
+        }
+        if ip.is_loopback() || ip.is_unspecified() || ip.is_multicast() {
+            return Err(format!("cluster.vip {v:?} must be a unicast address"));
+        }
+        Ok(Some((ip, p)))
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        self.vip_parsed()?;
+        if !self.vip_interface.is_empty()
+            && (self.vip_interface.len() > 15
+                || !self
+                    .vip_interface
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || "._-@".contains(c)))
+        {
+            return Err("cluster.vip_interface must be an interface name".into());
+        }
+        if self.name.len() > 253
+            || !self
+                .name
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-')
+        {
+            return Err("cluster.name must be a DNS name".into());
+        }
+        if self.announce_count > 20 {
+            return Err("cluster.announce_count must be at most 20".into());
+        }
+        if !(1..=60).contains(&self.vip_check_secs) {
+            return Err("cluster.vip_check_secs must be 1..=60".into());
+        }
+        if !(30..=86_400).contains(&self.resume_window_secs) {
+            return Err("cluster.resume_window_secs must be 30..=86400".into());
+        }
+        if !(5..=3600).contains(&self.grant_renew_secs)
+            || self.grant_renew_secs * 2 > self.resume_window_secs
+        {
+            return Err(
+                "cluster.grant_renew_secs must be 5..=3600 and at most half of resume_window_secs"
+                    .into(),
+            );
+        }
+        Ok(())
+    }
 }
 
 impl Default for ConsoleSettings {
@@ -758,6 +882,7 @@ impl Default for ConsoleSettings {
             shm_frames_slots: 3,
             local_socket: "/run/horcrux/console.sock".into(),
             audio_frame_ms: 10,
+            cluster: ClusterConsoleSettings::default(),
             desktop: desktop(),
             gaming: gaming(),
             console: console(),
@@ -912,6 +1037,7 @@ impl ConsoleSettings {
         if ![5, 10, 20, 40, 60].contains(&self.audio_frame_ms) {
             return Err("audio_frame_ms must be 5, 10, 20, 40 or 60".into());
         }
+        self.cluster.validate()?;
         self.desktop.validate("desktop")?;
         self.gaming.validate("gaming")?;
         self.console.validate("console")?;
@@ -939,6 +1065,36 @@ mod tests {
         assert_eq!(partial.desktop.bitrate_kbps, 4000);
         assert_eq!(partial.codecs, vec!["h264", "vp8"]);
         assert!(partial.shm_frames && partial.shm_frames_size_mib == 128);
+    }
+
+    #[test]
+    fn cluster_endpoint_settings_are_checked() {
+        let bad = |f: &dyn Fn(&mut ConsoleSettings)| {
+            let mut s = ConsoleSettings::default();
+            f(&mut s);
+            s.validate().is_err()
+        };
+        let d = ConsoleSettings::default();
+        assert!(d.cluster.vip_parsed().unwrap().is_none());
+        assert!(!bad(&|s| s.cluster.vip = "192.0.2.10/24".into()));
+        assert!(!bad(&|s| s.cluster.vip = "2001:db8::10/64".into()));
+        assert!(!bad(&|s| s.cluster.vip = "192.0.2.10".into()));
+        assert!(bad(&|s| s.cluster.vip = "192.0.2.10/33".into()));
+        assert!(bad(&|s| s.cluster.vip = "192.0.2.10/0".into()));
+        assert!(bad(&|s| s.cluster.vip = "127.0.0.1/8".into()));
+        assert!(bad(&|s| s.cluster.vip = "console".into()));
+        assert!(bad(&|s| s.cluster.vip_interface = "eth0; reboot".into()));
+        assert!(bad(&|s| s.cluster.name = "a b".into()));
+        assert!(bad(&|s| s.cluster.resume_window_secs = 10));
+        assert!(bad(&|s| s.cluster.grant_renew_secs = 400));
+        assert!(bad(&|s| s.cluster.vip_check_secs = 0));
+        let mut s = ConsoleSettings::default();
+        s.cluster.vip = "192.0.2.10/24".into();
+        let (ip, p) = s.cluster.vip_parsed().unwrap().unwrap();
+        assert_eq!((ip.to_string(), p), ("192.0.2.10".to_string(), Some(24)));
+        // older settings documents get the defaults
+        let old: ConsoleSettings = serde_json::from_str(r#"{"ticket_lifetime_secs":30}"#).unwrap();
+        assert_eq!(old.cluster, ClusterConsoleSettings::default());
     }
 
     #[test]

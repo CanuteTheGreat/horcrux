@@ -21,6 +21,7 @@
     <string name="refresh">Refresh</string>
     <string name="log_out">Log out</string>
     <string name="connecting">Connecting to %1$s …</string>
+    <string name="reconnecting">Reconnecting (%1$s) …</string>
     <string name="closed">Session ended: %1$s</string>
     <string name="kbd">Keyboard</string>
     <string name="mode_touch">Touch</string>

@@ -19,6 +19,7 @@ CI work runs **when its inputs change**, not on a clock (owner principle 2026-11
 | `gaming-handoff-e2e.yml` | Gaming VM hand-off (real kernel, KVM) | push main (paths: 8 filters); dispatch |
 | `guest-power.yml` | Guest save state + cluster drain (2 nodes, KVM) | push main (paths: 19 filters); dispatch |
 | `ha-failover.yml` | HA failover (3 nodes, real QEMU) | push main (paths: 7 filters); dispatch |
+| `hx-console-cluster.yml` | Horcrux Console in a cluster (3 nodes, failover, migration) | push main (paths: 12 filters); dispatch |
 | `ios-app.yml` | Horcrux Console iOS/iPadOS app | push main (paths: 7 filters); dispatch |
 | `incus-vm-console.yml` | Incus VM consoles (KVM) | push main (paths: 10 filters); dispatch |
 | `live-iso-xfce-openrc-x86_64.yml` | Live ISO (xfce-openrc-x86_64) | push main tags (paths: build/live-iso, gentoo, deploy); nightly backstop; dispatch |

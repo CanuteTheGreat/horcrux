@@ -135,6 +135,40 @@ pub fn tls(s: &Options) -> Result<Tls, String> {
     })
 }
 
+/// Posts to the resume endpoints: the resume grant is the credential, no
+/// token is sent (the node that issued it may be gone).
+#[derive(Clone)]
+pub struct Resumer {
+    pub base: String,
+    pub http: reqwest::Client,
+}
+
+impl Resumer {
+    /// POST `/api/console/resume/<what>`; errors carry the HTTP status
+    /// (0 = no answer).
+    pub async fn post(&self, what: &str, body: Value) -> Result<Value, (u16, String)> {
+        let r = self
+            .http
+            .post(format!("{}/api/console/resume/{what}", self.base))
+            .timeout(std::time::Duration::from_secs(25))
+            .json(&body)
+            .send()
+            .await
+            .map_err(|e| (0, e.to_string()))?;
+        let st = r.status();
+        let v: Value = r.json().await.unwrap_or(Value::Null);
+        if !st.is_success() {
+            let msg = v["message"]
+                .as_str()
+                .or_else(|| v["error"].as_str())
+                .map(str::to_string)
+                .unwrap_or_else(|| st.to_string());
+            return Err((st.as_u16(), msg));
+        }
+        Ok(v)
+    }
+}
+
 pub struct Api {
     pub base: String,
     pub http: reqwest::Client,
@@ -235,6 +269,15 @@ impl Api {
             return Err(format!("POST {path}: {st} {v}"));
         }
         Ok(v)
+    }
+
+    /// The node's address and HTTP client for the sign-in-free resume
+    /// calls (`/api/console/resume/*`, cluster console C4).
+    pub fn resumer(&self) -> Resumer {
+        Resumer {
+            base: self.base.clone(),
+            http: self.http.clone(),
+        }
     }
 
     /// The API WebSocket (console signalling), authenticated like the API.
@@ -339,6 +382,15 @@ pub struct Signalling {
 impl Signalling {
     /// Send the offer with the ticket; the node's answer (session id, SDP).
     pub async fn offer(&mut self, ticket: &str, sdp: &str) -> Result<(String, String), String> {
+        let d = self.offer_data(ticket, sdp).await?;
+        Ok((
+            d["session"].as_str().unwrap_or_default().to_string(),
+            d["sdp"].as_str().ok_or("answer without SDP")?.to_string(),
+        ))
+    }
+
+    /// The whole `ConsoleAnswer` data: session, sdp, resume grant, node.
+    pub async fn offer_data(&mut self, ticket: &str, sdp: &str) -> Result<Value, String> {
         self.ws
             .send(Message::Text(
                 json!({"type": "console.offer", "ticket": ticket, "sdp": sdp}).to_string(),
@@ -355,18 +407,7 @@ impl Signalling {
             if let Message::Text(t) = m {
                 let v: Value = serde_json::from_str(&t).unwrap_or(Value::Null);
                 match v["type"].as_str() {
-                    Some("ConsoleAnswer") => {
-                        return Ok((
-                            v["data"]["session"]
-                                .as_str()
-                                .unwrap_or_default()
-                                .to_string(),
-                            v["data"]["sdp"]
-                                .as_str()
-                                .ok_or("answer without SDP")?
-                                .to_string(),
-                        ))
-                    }
+                    Some("ConsoleAnswer") => return Ok(v["data"].clone()),
                     Some("ConsoleError") => {
                         return Err(v["data"]["message"]
                             .as_str()

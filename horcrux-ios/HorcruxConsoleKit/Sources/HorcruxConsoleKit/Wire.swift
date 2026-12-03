@@ -154,6 +154,11 @@ public enum CtlMessage: Equatable {
     case denied(what: String?, privilege: String?)
     case disabled
     case error(String)
+    /// The session was lost (the guest's node failed, the guest moved);
+    /// the core re-establishes it on the guest's node (cluster console).
+    case reconnecting(String)
+    /// Re-established, on this node.
+    case resumed(node: String?)
     case other(String)
 
     public static func parse(_ text: String) -> CtlMessage? {
@@ -184,6 +189,10 @@ public enum CtlMessage: Equatable {
             return .disabled
         case "error":
             return .error(o["message"] as? String ?? "error")
+        case "reconnecting":
+            return .reconnecting(o["reason"] as? String ?? "connection lost")
+        case "resumed":
+            return .resumed(node: (o["node"] as? String).flatMap { $0.isEmpty ? nil : $0 })
         default:
             return .other(t)
         }
