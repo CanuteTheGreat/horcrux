@@ -322,6 +322,32 @@ final class ScreenViewController: UIViewController {
     var lockPointer = false { didSet { setNeedsUpdateOfPrefersPointerLocked() } }
     override var prefersPointerLocked: Bool { lockPointer }
     override func loadView() { view = screen }
+
+    // A drag on the screen is guest input (trackpad motion, a swipe in the guest), never "go back": since iOS 26 a
+    // swipe from anywhere in the content pops the navigation stack, and a trackpad drag to the right left the
+    // console (found by the UI test's trackpad drag). Back stays on the toolbar's back button and the screen edge
+    // swipe is off too while the console is shown; both are restored when it goes away.
+    private var popWasEnabled: (edge: Bool, content: Bool)?
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        guard let nav = navigationController, popWasEnabled == nil else { return }
+        var content = false
+        if #available(iOS 26.0, *), let g = nav.interactiveContentPopGestureRecognizer {
+            content = g.isEnabled
+            g.isEnabled = false
+        }
+        popWasEnabled = (nav.interactivePopGestureRecognizer?.isEnabled ?? false, content)
+        nav.interactivePopGestureRecognizer?.isEnabled = false
+    }
+
+    override func viewWillDisappear(_ animated: Bool) {
+        super.viewWillDisappear(animated)
+        guard let nav = navigationController, let was = popWasEnabled else { return }
+        nav.interactivePopGestureRecognizer?.isEnabled = was.edge
+        if #available(iOS 26.0, *) { nav.interactiveContentPopGestureRecognizer?.isEnabled = was.content }
+        popWasEnabled = nil
+    }
 }
 
 struct ScreenRepresentable: UIViewControllerRepresentable {
