@@ -104,7 +104,10 @@ ADMIN = r.get("ticket") or r.get("token")
 
 # ------------------------------------------------------------ node settings
 _, st = call("GET", "/console/settings", token=ADMIN)
-st.update(guest_tools=True, guest_tools_iso=TOOLS, guest_tools_auto_install=False, shm_frames=True)
+# 32 MiB holds three 1920x1080 frames: the node refuses a ring its directory cannot hold, and a
+# CI container's /dev/shm is 64 MiB (the 128 MiB default started the VM without the ring)
+st.update(guest_tools=True, guest_tools_iso=TOOLS, guest_tools_auto_install=False, shm_frames=True,
+          shm_frames_size_mib=32)
 call("PUT", "/console/settings", st, token=ADMIN)
 
 call("POST", f"/vms/{VM}/stop", token=ADMIN, ok=None)
