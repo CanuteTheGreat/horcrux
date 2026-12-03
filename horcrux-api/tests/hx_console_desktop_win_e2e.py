@@ -8,7 +8,10 @@ listening on every address). Steps:
      user-mode network: the guest reaches this machine's addresses), through
      a throwaway overlay, fresh UEFI variables and a fresh swtpm;
   3. horcrux-console.exe copied in through the QEMU guest agent
-     (guest-file-write), checked by SHA-256 in the guest;
+     (guest-file-write), checked by SHA-256 in the guest; with HXD_MSI set,
+     the MSI instead (the package users download), installed with msiexec
+     in the fresh guest (Start menu entry, link handler, --self-test through
+     Media Foundation), and the INSTALLED program is the one that runs;
   4. `horcrux-console.exe --headless ... --exercise-input --type-text ...
      --snapshot` run in the guest (guest-exec) over the direct path and
      with WAN access + force_relay, asserting like the WAN e2e desktop paths:
@@ -30,6 +33,7 @@ import urllib.error
 import urllib.request
 
 EXE = os.environ["HXD_EXE"]
+MSI = os.environ.get("HXD_MSI", "")
 ADDR = os.environ["HXD_NODE_ADDR"]
 WORK = os.environ["HXD_WORK"]
 ALPINE_ISO = os.environ["HXC_ALPINE_ISO"]
@@ -405,14 +409,36 @@ rc, out, err = guest_ps(f"New-Item -ItemType Directory -Force '{GUEST_DIR}' | Ou
                         f"try {{ Add-MpPreference -ExclusionPath '{GUEST_DIR}' -ErrorAction Stop }} catch {{ }}; 'ok'",
                         f"work directory {GUEST_DIR}")
 check(rc == 0 and "ok" in out, f"Windows client: work directory {GUEST_DIR} ({rc} {err.strip()[:200]})")
-exe = GUEST_DIR + r"\horcrux-console.exe"
-t1 = time.time()
-qga.put(EXE, exe)
-want = hashlib.sha256(open(EXE, "rb").read()).hexdigest()
-rc, out, err = guest_ps(f"(Get-FileHash -Algorithm SHA256 '{exe}').Hash", "SHA-256 of the copied exe")
-check(out.strip().lower() == want, f"horcrux-console.exe ({os.path.getsize(EXE)} bytes) copied in through the guest "
-      f"agent in {time.time() - t1:.0f} s, SHA-256 matches in the guest ({out.strip()[:16].lower()}...)"
-      + ("" if out.strip().lower() == want else f" [rc {rc}: {err.strip()[:300]}]"))
+if MSI:
+    # the downloadable package, installed the way a user does (silently here)
+    gmsi = GUEST_DIR + r"\horcrux-console.msi"
+    t1 = time.time()
+    qga.put(MSI, gmsi)
+    want = hashlib.sha256(open(MSI, "rb").read()).hexdigest()
+    rc, out, err = guest_ps(f"(Get-FileHash -Algorithm SHA256 '{gmsi}').Hash", "SHA-256 of the copied MSI")
+    check(out.strip().lower() == want, f"{os.path.basename(MSI)} ({os.path.getsize(MSI)} bytes) copied in, SHA-256 matches "
+          f"in the guest ({time.time() - t1:.0f} s)")
+    rc, out, err = qga.exec("msiexec.exe", ["/i", gmsi, "/qn", "/l*v", GUEST_DIR + r"\msi-install.log"], wait=600)
+    check(rc == 0, f"MSI installed with msiexec in the fresh Windows 11 guest (exit {rc})")
+    exe = r"C:\Program Files\Horcrux\Console\horcrux-console.exe"
+    rc, out, err = guest_ps(
+        f"$f=@(); if (-not (Test-Path '{exe}')) {{ $f += 'program' }}; "
+        "if (-not (Test-Path 'C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs\\Horcrux Console.lnk')) { $f += 'Start menu' }; "
+        "$c = (Get-ItemProperty 'Registry::HKEY_CLASSES_ROOT\\horcrux-console\\shell\\open\\command').'(default)'; "
+        "if (-not $c) { $f += 'link handler' }; if ($f.Count) { 'MISSING ' + ($f -join ',') } else { 'ok' }",
+        "installed files")
+    check(out.strip() == "ok", f"installed program, Start menu entry and horcrux-console:// handler present ({out.strip()[:200]})")
+    rc, out, err = qga.exec(exe, ["--self-test"], env=None, wait=120)
+    check(rc == 0 and "self-test ok" in out, f"installed program --self-test: {(out or err).strip()[:200]}")
+else:
+    exe = GUEST_DIR + r"\horcrux-console.exe"
+    t1 = time.time()
+    qga.put(EXE, exe)
+    want = hashlib.sha256(open(EXE, "rb").read()).hexdigest()
+    rc, out, err = guest_ps(f"(Get-FileHash -Algorithm SHA256 '{exe}').Hash", "SHA-256 of the copied exe")
+    check(out.strip().lower() == want, f"horcrux-console.exe ({os.path.getsize(EXE)} bytes) copied in through the guest "
+          f"agent in {time.time() - t1:.0f} s, SHA-256 matches in the guest ({out.strip()[:16].lower()}...)"
+          + ("" if out.strip().lower() == want else f" [rc {rc}: {err.strip()[:300]}]"))
 
 # the guest agent's environment (SYSTEM), plus the password variable: a
 # guest-exec env list replaces the whole environment

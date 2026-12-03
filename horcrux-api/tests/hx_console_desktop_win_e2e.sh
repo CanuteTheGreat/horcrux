@@ -87,7 +87,7 @@ for i in $(seq 1 90); do curl -skf https://127.0.0.1:8006/api/health >/dev/null 
 curl -skf https://127.0.0.1:8006/api/health >/dev/null || { echo "FAIL API did not start"; tail -50 "$DATA/api.log"; exit 1; }
 
 rc=0
-HXD_EXE="$EXE" HXD_NODE_ADDR="$ADDR" HXD_WORK="$DATA/win" HXC_ALPINE_ISO="$DATA/images/alpine-virt.iso" \
+HXD_EXE="$EXE" HXD_MSI="${HXD_MSI:+$(readlink -f "$HXD_MSI")}" HXD_NODE_ADDR="$ADDR" HXD_WORK="$DATA/win" HXC_ALPINE_ISO="$DATA/images/alpine-virt.iso" \
   HXC_OUT="$OUT" python3 -u "$HERE/hx_console_desktop_win_e2e.py" || rc=$?
 cp "$DATA/api.log" "$OUT/api.log" 2>/dev/null || true
 if [ $rc -ne 0 ]; then

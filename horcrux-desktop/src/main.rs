@@ -1145,6 +1145,16 @@ fn main() {
 
 fn real_main(args: Args) -> Result<(), String> {
     let s = Settings::load(&args)?;
+    if args.self_test {
+        let m = decoder::self_test(&decoder_config(&s)).map_err(|e| {
+            format!("self-test: the system H.264 decoder does not work: {e} (Linux: install FFmpeg's libavcodec with its H.264 decoder)")
+        })?;
+        println!(
+            "horcrux-console {}: self-test ok: {m}",
+            env!("CARGO_PKG_VERSION")
+        );
+        return Ok(());
+    }
     let link = args.url.as_deref().map(config::parse_link).transpose()?;
     let rt = Arc::new(
         tokio::runtime::Builder::new_multi_thread()

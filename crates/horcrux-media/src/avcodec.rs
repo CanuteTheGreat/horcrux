@@ -92,6 +92,9 @@ unsafe fn sym<T: Copy>(h: *mut c_void, name: &str) -> Result<T, String> {
 
 pub use crate::decoder::Picture;
 
+/// libavcodec decoders tried for H.264, in order.
+const H264_DECODERS: &[&str] = &["h264", "libopenh264"];
+
 /// An H.264 decoder (low delay: one thread, no frame reordering wait).
 pub struct Decoder {
     lib: Lib,
@@ -127,11 +130,29 @@ impl Decoder {
                 frame_unref: sym(util, "av_frame_unref")?,
                 opt_set: sym(util, "av_opt_set")?,
             };
-            let name = CString::new("h264").expect("static");
-            let codec_p = (lib.find_decoder)(name.as_ptr());
-            if codec_p.is_null() {
-                return Err(format!("{cn} has no h264 decoder"));
+            // FFmpeg's own decoder first; builds without it (Fedora's
+            // ffmpeg-free) decode H.264 through Cisco's OpenH264.
+            let mut codec_p = std::ptr::null();
+            let mut dec_name = "";
+            for n in H264_DECODERS {
+                let c = CString::new(*n).expect("static");
+                codec_p = (lib.find_decoder)(c.as_ptr());
+                if !codec_p.is_null() {
+                    dec_name = n;
+                    break;
+                }
             }
+            if codec_p.is_null() {
+                return Err(format!(
+                    "{cn} has no H.264 decoder (tried {}; Fedora: install openh264 from the fedora-cisco-openh264 repository, or RPM Fusion's ffmpeg-libs)",
+                    H264_DECODERS.join(", ")
+                ));
+            }
+            let cn = if dec_name == "h264" {
+                cn
+            } else {
+                format!("{cn} {dec_name}")
+            };
             let ctx = (lib.alloc_context)(codec_p);
             if ctx.is_null() {
                 return Err("avcodec_alloc_context3 failed".into());

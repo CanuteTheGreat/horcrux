@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<!-- Horcrux Console.app (filled in by ci/build-console-pkg.sh: @VERSION@) -->
+<!-- Horcrux Console.app (filled in by ci/build-console-pkg.sh: @VERSION@, @BUILD@) -->
 <plist version="1.0">
 <dict>
   <key>CFBundleName</key>
@@ -8,13 +8,17 @@
   <key>CFBundleDisplayName</key>
   <string>Horcrux Console</string>
   <key>CFBundleIdentifier</key>
-  <string>org.horcrux.console</string>
+  <string>solutions.errant.horcrux.console</string>
   <key>CFBundleExecutable</key>
   <string>horcrux-console</string>
+  <key>CFBundleIconFile</key>
+  <string>HorcruxConsole</string>
+  <key>NSHumanReadableCopyright</key>
+  <string>Errant Solutions, GPL-3.0-or-later</string>
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>CFBundleVersion</key>
-  <string>@VERSION@</string>
+  <string>@BUILD@</string>
   <key>CFBundleShortVersionString</key>
   <string>@VERSION@</string>
   <key>LSMinimumSystemVersion</key>

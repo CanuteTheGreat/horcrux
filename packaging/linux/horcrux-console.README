@@ -1,0 +1,28 @@
+Horcrux Console - desktop client for Linux
+==========================================
+
+Opens the consoles of the VMs on a Horcrux node in a native window: low
+latency WebRTC, raw mouse capture, gamepads, high refresh. Start it from the
+menu (connection window), or click "Open in the desktop app" on a VM's
+console page in the Horcrux web UI.
+
+  horcrux-console                       connection window
+  horcrux-console --node https://NODE:8006 --vm VMID
+  horcrux-console --self-test           is the H.264 decoder working here?
+  horcrux-console --print-defaults      all settings with their defaults
+
+Settings: ${XDG_CONFIG_HOME:-~/.config}/horcrux/console.toml
+(example: /usr/share/horcrux-console/console.toml.example).
+Gamepads are read from /dev/input: add your user to the 'input' group.
+
+Requirements: glibc 2.35 or newer (Ubuntu 22.04, Debian 12, Fedora 36,
+RHEL 10 or newer); FFmpeg's libavcodec (versions 58-62) with an H.264
+decoder (FFmpeg's own or OpenH264); X11 or Wayland.
+  Debian/Ubuntu: apt install ./horcrux-console_*.deb   (pulls libavcodec)
+  Fedora:        dnf install ./horcrux-console-*.rpm   (pulls Cisco's
+                 OpenH264 for ffmpeg-free, or uses RPM Fusion's ffmpeg-libs)
+  Gentoo:        emerge app-emulation/horcrux-console-bin (Horcrux overlay)
+  Others:        this tarball: ./install.sh  (or run ./bin/horcrux-console)
+
+Downloads, checksums and signatures: https://horcrux.errant.solutions/#console
+Source: https://github.com/CanuteTheGreat/horcrux (GPL-3.0-or-later)

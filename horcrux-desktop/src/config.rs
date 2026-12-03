@@ -140,6 +140,11 @@ pub struct Args {
     /// Print the default settings file and exit.
     #[arg(long)]
     pub print_defaults: bool,
+    /// Decode a built-in test stream with the system H.264 decoder (the
+    /// `decoder` setting) and exit: 0 = the console can show pictures on
+    /// this machine, 1 = it cannot (the message says why). No node needed.
+    #[arg(long)]
+    pub self_test: bool,
     /// Always open the connection window (even when node and vm are set).
     #[arg(long)]
     pub connect_window: bool,

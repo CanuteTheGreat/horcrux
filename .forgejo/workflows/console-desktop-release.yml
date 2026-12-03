@@ -1,0 +1,328 @@
+name: Horcrux Console desktop client release (Linux, Windows, macOS)
+
+# Builds, installs on clean systems and PUBLISHES the desktop client (horcrux-desktop, binary horcrux-console)
+# where users download it: the public GitHub mirror's release, behind https://horcrux.errant.solutions/#console
+# (the site's /download/horcrux-console-* URLs redirect there; no downloads on Forgejo), every file with a
+# .sha256 and an OpenPGP signature by the Errant Solutions release key (ci/publish-console.sh).
+#   main push (client paths) / dispatch publish=daily -> rolling pre-release `daily`, names horcrux-console-daily-*
+#   v* tag                                            -> that tag's release, names horcrux-console-<tag>-*
+#   dispatch publish=no                               -> build + install tests only
+# Per platform, build -> install test -> publish, so a closed macOS lane never holds back Linux or Windows:
+#   linux (x86_64 on linux-cross-x86_64, aarch64 on arm64): ci/build-console-linux.sh in Ubuntu 22.04 (glibc
+#       baseline 2.35) -> portable tarball, .deb, .rpm; ci/test-console-linux-install.sh installs them with apt/dnf
+#       in clean Debian 12/13, Ubuntu 22.04/24.04 and Fedora 42/43 containers (dependencies resolved from the
+#       distributions, --self-test decodes H.264 with the system decoder, menu entry, removal) and the tarball as a
+#       user; then publish. Daily: the Gentoo package app-emulation/horcrux-console-bin is cut for the new
+#       stamped tarballs (gentoo job, deploy key like bump-horcrux-bin).
+#   windows: MSI cross-built (ci/build-console-msi.sh) -> installed with msiexec on the Windows Server 2022 runner
+#       (program, Start menu shortcut, link handler, --self-test through Media Foundation, uninstall) -> publish.
+#       The MSI on a fresh Windows 11 VM against a real node: console-desktop-win-e2e.yml (HXD_MSI).
+#   macos (label macos-arm64: a throwaway Tart macOS VM on the owner's Mac, open only while that Mac is idle, so
+#       this job may wait): universal .pkg + .dmg (ci/build-console-pkg.sh), the .pkg installed with installer(8)
+#       in the VM (app, icon, horcrux-console:// registered with Launch Services, --self-test through
+#       VideoToolbox, the Intel slice under Rosetta when present), removed -> publish. Not Developer ID signed or
+#       notarized until the Apple Developer Program enrollment (docs/CONSOLE-DESKTOP.md).
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+    paths:
+      - 'horcrux-desktop/**'
+      - 'crates/horcrux-console-client/**'
+      - 'crates/horcrux-media/**'
+      - 'crates/horcrux-turn/**'
+      - 'packaging/windows/horcrux-console.wxs'
+      - 'packaging/macos/**'
+      - 'packaging/linux/horcrux-console*'
+      - 'packaging/linux/nfpm-console.yaml'
+      - 'ci/build-console-*.sh'
+      - 'ci/test-console-linux-install.sh'
+      - 'ci/publish-console.sh'
+      - 'ci/make-ico.py'
+      - 'gentoo/app-emulation/horcrux-console-bin/horcrux-console-bin.ebuild.in'
+      - '.forgejo/workflows/console-desktop-release.yml'
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: 'daily = publish to the rolling daily release; no = build and install tests only'
+        required: false
+        default: 'no'
+
+concurrency:
+  group: "latest:console-desktop-release-${{ github.event_name }}-${{ github.ref }}"
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_BUILD_JOBS: "3"
+
+jobs:
+  linux:
+    name: Linux ${{ matrix.arch }} (tarball, deb, rpm; clean-distro installs; publish)
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: linux-cross-x86_64
+          - arch: aarch64
+            runner: arm64
+    runs-on: ${{ matrix.runner }}
+    # Ubuntu 22.04 = the glibc baseline (2.35) the binary is built against
+    container: catthehacker/ubuntu:act-22.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust toolchain
+        uses: https://github.com/dtolnay/rust-toolchain@stable
+      - name: Tools
+        run: |
+          for i in 1 2 3; do sudo apt-get update -qq || true; apt-cache policy binutils | grep -q 'Candidate: [0-9]' && break; sleep 15; done
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends build-essential binutils curl gnupg python3
+      - name: Cache cargo registry
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-${{ matrix.arch }}-cargo-hx-console-rel-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-${{ matrix.arch }}-cargo-hx-console-rel-
+      - name: Channel and build stamp
+        id: ch
+        run: |
+          stamp=$(TZ=UTC git log -1 --format=%cd --date=format-local:%Y%m%d%H%M)
+          case "${GITHUB_REF_TYPE}:${GITHUB_EVENT_NAME}:${{ github.event.inputs.publish }}" in
+            tag:*) mode=tag; rel=1;;
+            branch:push:*) mode=daily; rel=$stamp;;
+            *:workflow_dispatch:daily) mode=daily; rel=$stamp;;
+            *) mode=none; rel=$stamp;;
+          esac
+          [ "$mode" != daily ] || [ "${GITHUB_REF_NAME}" = main ] || mode=none   # only main is the daily
+          echo "stamp=$stamp" >> "$GITHUB_OUTPUT"; echo "mode=$mode" >> "$GITHUB_OUTPUT"; echo "rel=$rel" >> "$GITHUB_OUTPUT"
+          echo "channel $mode, build stamp $stamp, package release $rel"
+      - name: Unit tests (decoder self-test included when libavcodec is present)
+        run: cargo test --locked -p horcrux-media -p horcrux-desktop > /tmp/test.log 2>&1 || { tail -60 /tmp/test.log; exit 1; }; grep -E '^test result' /tmp/test.log
+      - name: Build and package
+        run: HX_RELEASE=${{ steps.ch.outputs.rel }} OUT_DIR=dist bash ci/build-console-linux.sh
+      - name: Install on clean distributions (apt / dnf / tarball as a user)
+        run: bash ci/test-console-linux-install.sh dist
+      - name: Publish (GitHub release, signed)
+        if: steps.ch.outputs.mode != 'none'
+        env:
+          GH_RELEASE_TOKEN: ${{ secrets.GH_RELEASE_TOKEN }}
+          RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
+          FORGEJO_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: bash ci/publish-console.sh ${{ steps.ch.outputs.mode }} ${{ steps.ch.outputs.stamp }} dist/horcrux-console*.tar.gz dist/*.deb dist/*.rpm
+
+  gentoo:
+    name: Gentoo package horcrux-console-bin for the new daily tarballs
+    needs: linux
+    if: github.ref == 'refs/heads/main'
+    runs-on: arm64-light
+    container: catthehacker/ubuntu:act-26.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 1
+      - name: Cut the ebuild (stamped tarballs from the daily release, Manifest DIST lines)
+        env:
+          BUMP_KEY: ${{ secrets.HORCRUX_BUMP_DEPLOY_KEY }}
+        run: |
+          set -eu
+          stamp=$(git -C . log -1 --format=%H >/dev/null; TZ=UTC git log -1 --format=%cd --date=format-local:%Y%m%d%H%M ${{ github.sha }} 2>/dev/null || true)
+          [ -n "$stamp" ] || { git fetch -q --depth 1 origin ${{ github.sha }}; stamp=$(TZ=UTC git log -1 --format=%cd --date=format-local:%Y%m%d%H%M FETCH_HEAD); }
+          ver=$(sed -n '/^\[workspace.package\]/,/^\[/{s/^version *= *"\(.*\)"/\1/p}' Cargo.toml | head -1)
+          pv=${ver}_p${stamp}; d=gentoo/app-emulation/horcrux-console-bin; mkdir -p /tmp/dl
+          for a in x86_64 aarch64; do
+            curl -fsSL --retry 5 --retry-delay 10 -o /tmp/dl/horcrux-console-$pv-linux-$a.tar.gz \
+              https://github.com/CanuteTheGreat/horcrux/releases/download/daily/horcrux-console-$pv-linux-$a.tar.gz
+          done
+          newest=$(ls $d/horcrux-console-bin-*_p*.ebuild 2>/dev/null | sed -E 's/.*_p([0-9]+)\.ebuild/\1/' | sort -n | tail -1 || true)
+          if [ -n "$newest" ] && [ "$stamp" -le "$newest" ]; then echo "stamp $stamp not newer than $newest: nothing to do"; exit 0; fi
+          out=$(bash $d/bump-console-bin.sh --pv "$pv" --tag daily --dist /tmp/dl/*.tar.gz); echo "$out"
+          case "$out" in unchanged*) exit 0;; esac
+          python3 gentoo/ci/check-manifests.py gentoo
+          git config user.name "Horcrux CI"; git config user.email "ci@horcrux.invalid"
+          git add -A $d
+          git commit -q -m "gentoo: horcrux-console-bin $pv for the published desktop client tarballs [skip ci]; no version bump"
+          w=$(mktemp -d); umask 077; printf '%s\n' "${BUMP_KEY:?secret HORCRUX_BUMP_DEPLOY_KEY is empty}" > $w/key; umask 022
+          export GIT_SSH_COMMAND="ssh -i $w/key -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile=$w/kh"
+          url=ssh://git@git.canutethegreat.com/CanuteTheGreat/horcrux.git
+          rc=0; git fetch -q "$url" main && git rebase -q FETCH_HEAD && git push -q "$url" HEAD:main || rc=$?
+          shred -u $w/key; exit $rc
+
+  windows-msi:
+    name: Windows MSI (cross build)
+    runs-on: linux-cross-x86_64
+    container: catthehacker/ubuntu:act-26.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust toolchain
+        uses: https://github.com/dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-gnu
+      - name: Tools
+        run: |
+          for i in 1 2 3; do sudo apt-get update -qq || true; apt-cache policy wixl | grep -q 'Candidate: [0-9]' && break; sleep 15; done
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends build-essential gcc-mingw-w64-x86-64 g++-mingw-w64-x86-64 msitools wixl python3
+      - name: Cache cargo registry
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-cargo-hx-desktop-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-hx-desktop-
+      - name: MSI
+        run: |
+          set -euo pipefail
+          OUT_DIR=dist CARGO_BUILD_ARGS=--locked bash ci/build-console-msi.sh
+          M=$(ls dist/horcrux-console-*-x64.msi)
+          msiinfo export "$M" Shortcut > /tmp/shortcut.txt; msiinfo export "$M" Icon > /tmp/icon.txt; msiinfo export "$M" Property > /tmp/prop.txt
+          grep -q 'Horcrux Console' /tmp/shortcut.txt; grep -q 'HorcruxConsole.ico' /tmp/icon.txt; grep -q 'ARPPRODUCTICON' /tmp/prop.txt
+      - uses: actions/upload-artifact@v3
+        with:
+          name: console-release-msi
+          path: dist/horcrux-console-*-x64.msi
+
+  windows:
+    name: Windows (MSI install, self-test, removal)
+    needs: windows-msi
+    runs-on: windows-x86_64
+    timeout-minutes: 30
+    steps:
+      - uses: actions/download-artifact@v3
+        with:
+          name: console-release-msi
+          path: msi
+      - name: Install, check, remove
+        shell: pwsh
+        run: |
+          $msi = (Get-ChildItem msi\horcrux-console-*-x64.msi).FullName
+          $dir = "C:\Program Files\Horcrux\Console"
+          $p = Start-Process msiexec -ArgumentList "/i `"$msi`" /qn /l*v msi-install.log" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { Get-Content msi-install.log -Tail 40; exit 1 }
+          $fail = @()
+          if (-not (Test-Path "$dir\horcrux-console.exe")) { $fail += "program" }
+          if (-not (Test-Path "C:\ProgramData\Microsoft\Windows\Start Menu\Programs\Horcrux Console.lnk")) { $fail += "Start menu entry" }
+          $cmd = (Get-ItemProperty "Registry::HKEY_CLASSES_ROOT\horcrux-console\shell\open\command")."(default)"
+          if ($cmd -ne "`"$dir\horcrux-console.exe`" `"%1`"") { $fail += "link handler ($cmd)" }
+          $u = Get-ItemProperty "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*" | Where-Object { $_.DisplayName -eq "Horcrux Console" }
+          if (-not $u) { $fail += "Programs and Features entry" } elseif ($u.Publisher -ne "Errant Solutions") { $fail += "publisher ($($u.Publisher))" }
+          $st = & "$dir\horcrux-console.exe" --self-test 2>&1 | Out-String
+          Write-Host $st
+          if ($LASTEXITCODE -ne 0 -or $st -notmatch "self-test ok") { $fail += "self-test (Media Foundation)" }
+          # the same MSI again (the daily keeps the version): replaces, never installs twice
+          $p = Start-Process msiexec -ArgumentList "/i `"$msi`" /qn" -Wait -PassThru
+          $n = @(Get-ItemProperty "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*" | Where-Object { $_.DisplayName -eq "Horcrux Console" }).Count
+          if ($p.ExitCode -ne 0 -or $n -ne 1) { $fail += "reinstall over itself ($($p.ExitCode), $n entries)" }
+          $p = Start-Process msiexec -ArgumentList "/x `"$msi`" /qn" -Wait -PassThru
+          if ($p.ExitCode -ne 0 -or (Test-Path "$dir\horcrux-console.exe")) { $fail += "uninstall" }
+          if ($fail.Count) { Write-Host "FAILED: $($fail -join ', ')"; exit 1 }
+          Write-Host "MSI install, Start menu, link handler, Programs and Features, self-test, reinstall and removal OK"
+
+  macos:
+    name: macOS (universal pkg + dmg, install in a clean VM)
+    # no `needs`: the macOS lane opens only while the owner's Mac is idle, so it starts as soon as it can
+    runs-on: macos-arm64
+    timeout-minutes: 120
+    steps:
+      - name: Checkout (host-mode runner inside the macOS VM)
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          git -c "http.extraHeader=Authorization: token $TOKEN" clone -q "${{ github.server_url }}/${{ github.repository }}.git" src
+          git -C src checkout -q "${{ github.sha }}"
+      - name: Toolchain (rustup; node for the artifact upload)
+        run: |
+          sw_vers; xcode-select -p
+          brew install rustup node >/dev/null
+          echo "/opt/homebrew/bin" >> "$GITHUB_PATH"; echo "/opt/homebrew/opt/rustup/bin" >> "$GITHUB_PATH"
+      - name: Build pkg + dmg
+        working-directory: src
+        run: |
+          rustup default stable >/dev/null
+          stamp=$(TZ=UTC git log -1 --format=%cd --date=format-local:%Y%m%d%H%M)
+          HX_BUILD=$stamp OUT_DIR=dist bash ci/build-console-pkg.sh > ../pkg.log 2>&1 || { tail -60 ../pkg.log; exit 1; }
+          tail -3 ../pkg.log
+      - name: Install in this VM, check, remove
+        working-directory: src
+        run: |
+          set -euo pipefail
+          PKG=$(ls dist/horcrux-console-*-macos.pkg); APP="/Applications/Horcrux Console.app"
+          sudo installer -pkg "$PKG" -target /
+          test -x "$APP/Contents/MacOS/horcrux-console"
+          test -s "$APP/Contents/Resources/HorcruxConsole.icns"
+          lipo -archs "$APP/Contents/MacOS/horcrux-console" | grep -q 'x86_64 arm64'
+          codesign --verify --strict "$APP"
+          "$APP/Contents/MacOS/horcrux-console" --version
+          "$APP/Contents/MacOS/horcrux-console" --self-test
+          if arch -x86_64 /usr/bin/true 2>/dev/null; then arch -x86_64 "$APP/Contents/MacOS/horcrux-console" --self-test; else echo "no Rosetta in this VM: Intel slice not executed"; fi
+          LSR=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
+          "$LSR" -f "$APP"
+          "$LSR" -dump | grep -q 'horcrux-console:' && echo "horcrux-console:// registered with Launch Services"
+          pkgutil --pkg-info solutions.errant.horcrux.console
+          # the disk image mounts and carries the same app
+          DMG=$(ls dist/horcrux-console-*-macos.dmg); M=$(mktemp -d)
+          hdiutil attach -quiet -nobrowse -readonly -mountpoint "$M" "$DMG"
+          test -x "$M/Horcrux Console.app/Contents/MacOS/horcrux-console" && test -L "$M/Applications"
+          hdiutil detach -quiet "$M"
+          sudo rm -rf "$APP"; sudo pkgutil --forget solutions.errant.horcrux.console
+          echo "pkg install, app, icon, link scheme, self-test, dmg and removal OK"
+      - uses: actions/upload-artifact@v3
+        with:
+          name: console-release-macos
+          path: |
+            src/dist/horcrux-console-*-macos.pkg
+            src/dist/horcrux-console-*-macos.dmg
+
+  publish-windows:
+    name: Publish the MSI
+    needs: windows
+    if: github.ref_type == 'tag' || (github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event.inputs.publish == 'daily'))
+    runs-on: linux-cross-x86_64
+    container: catthehacker/ubuntu:act-26.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v3
+        with:
+          name: console-release-msi
+          path: dist
+      - name: Publish (GitHub release, signed)
+        env:
+          GH_RELEASE_TOKEN: ${{ secrets.GH_RELEASE_TOKEN }}
+          RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
+          FORGEJO_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mode=daily; [ "${GITHUB_REF_TYPE}" = tag ] && mode=tag
+          bash ci/publish-console.sh $mode "$(TZ=UTC git log -1 --format=%cd --date=format-local:%Y%m%d%H%M)" dist/horcrux-console-*-x64.msi
+
+  publish-macos:
+    name: Publish the macOS pkg + dmg
+    needs: macos
+    if: github.ref_type == 'tag' || (github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event.inputs.publish == 'daily'))
+    runs-on: linux-cross-x86_64
+    container: catthehacker/ubuntu:act-26.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v3
+        with:
+          name: console-release-macos
+          path: dist
+      - name: Publish (GitHub release, signed)
+        env:
+          GH_RELEASE_TOKEN: ${{ secrets.GH_RELEASE_TOKEN }}
+          RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
+          FORGEJO_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mode=daily; [ "${GITHUB_REF_TYPE}" = tag ] && mode=tag
+          bash ci/publish-console.sh $mode "$(TZ=UTC git log -1 --format=%cd --date=format-local:%Y%m%d%H%M)" dist/horcrux-console-*-macos.pkg dist/horcrux-console-*-macos.dmg

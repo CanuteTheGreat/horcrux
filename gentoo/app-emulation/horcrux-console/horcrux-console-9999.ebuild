@@ -45,6 +45,10 @@ src_install() {
 	newins packaging/linux/horcrux-console.toml console.toml.example
 	# start-menu entry and the horcrux-console:// link handler
 	domenu packaging/linux/horcrux-console.desktop
+	local px
+	for px in 16 32 48 64 128 256 512; do
+		newicon -s ${px} branding/horcrux-mark-${px}.png horcrux-console.png
+	done
 	einstalldocs
 }
 

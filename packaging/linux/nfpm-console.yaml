@@ -1,0 +1,82 @@
+# nfpm (MIT) recipe for the Horcrux Console desktop client (horcrux-desktop,
+# binary horcrux-console): one .deb and one .rpm per architecture, built by
+# ci/build-console-linux.sh, which renders HX_* in (nfpm does not expand env
+# vars in contents paths): HX_VERSION (workspace version), HX_RELEASE (build
+# stamp YYYYMMDDHHMM for the rolling daily, 1 for a tagged release, so a newer
+# daily is always an upgrade and the next workspace version beats every daily),
+# HX_ARCH (amd64 | arm64), HX_STAGE (the staged tree, same layout as the
+# portable tarball and the Gentoo package).
+#
+# Run-time libraries are all loaded by the program at run time (dlopen), so
+# nothing is linked but glibc (2.35+):
+#   H.264 decode  FFmpeg's libavcodec + libavutil (sonames 58-62, newest first;
+#                 crates/horcrux-media/src/decoder.rs default_avcodec)
+#   window        libxkbcommon, plus X11 (libX11, libXcursor, libXi, libXrandr,
+#                 libxkbcommon-x11) or Wayland (libwayland-client)
+# deb: any libavcodec of those sonames (or the -extra flavour); rpm: a rich
+# dependency on the sonames, plus an H.264 decoder: Fedora's ffmpeg-free has
+# none of its own and uses Cisco's OpenH264 (package openh264, repository
+# fedora-cisco-openh264, enabled by default), RPM Fusion's ffmpeg-libs has
+# FFmpeg's; `horcrux-console --self-test` says what decodes.
+name: horcrux-console
+arch: ${HX_ARCH}
+platform: linux
+version: ${HX_VERSION}
+release: ${HX_RELEASE}
+version_schema: none
+section: net
+priority: optional
+maintainer: Errant Solutions <support@errant.solutions>
+vendor: Errant Solutions
+homepage: https://horcrux.errant.solutions/
+license: GPL-3.0-or-later
+description: |
+  Horcrux Console desktop client: VM consoles of a Horcrux node in a native
+  window (low latency WebRTC, raw mouse capture, gamepads, high refresh).
+  Opens the web UI's "Open in the desktop app" links (horcrux-console://).
+contents:
+  - src: ${HX_STAGE}/bin/horcrux-console
+    dst: /usr/bin/horcrux-console
+    file_info: {mode: 0755}
+  - src: ${HX_STAGE}/share/applications/horcrux-console.desktop
+    dst: /usr/share/applications/horcrux-console.desktop
+  - src: ${HX_STAGE}/share/icons/hicolor
+    dst: /usr/share/icons/hicolor
+    type: tree
+  - src: ${HX_STAGE}/share/horcrux-console/console.toml.example
+    dst: /usr/share/horcrux-console/console.toml.example
+  - src: ${HX_STAGE}/share/doc/horcrux-console/README
+    dst: /usr/share/doc/horcrux-console/README
+  - src: ${HX_STAGE}/share/doc/horcrux-console/LICENSE
+    dst: /usr/share/doc/horcrux-console/LICENSE
+scripts:
+  postinstall: packaging/linux/horcrux-console-postinst.sh
+  postremove: packaging/linux/horcrux-console-postinst.sh
+overrides:
+  deb:
+    depends:
+      - libc6 (>= 2.35)
+      - libavcodec62 | libavcodec61 | libavcodec60 | libavcodec59 | libavcodec58 | libavcodec-extra62 | libavcodec-extra61 | libavcodec-extra60 | libavcodec-extra59 | libavcodec-extra58
+      - libxkbcommon0
+    recommends:
+      - libxkbcommon-x11-0
+      - libx11-6
+      - libxcursor1
+      - libxi6
+      - libxrandr2
+      - libwayland-client0
+      - xdg-utils
+  rpm:
+    depends:
+      - (libavcodec.so.62()(64bit) or libavcodec.so.61()(64bit) or libavcodec.so.60()(64bit) or libavcodec.so.59()(64bit) or libavcodec.so.58()(64bit))
+      - libxkbcommon.so.0()(64bit)
+      # Fedora's libavcodec-free has no native H.264 decoder: it decodes with Cisco's OpenH264
+      # (fedora-cisco-openh264 repository, enabled by default); RPM Fusion's ffmpeg-libs has its own
+      - (ffmpeg-libs or openh264)
+    recommends:
+      - libxkbcommon-x11
+      - libX11
+      - libXcursor
+      - libXi
+      - libXrandr
+      - libwayland-client

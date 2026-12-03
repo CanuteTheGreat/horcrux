@@ -421,6 +421,16 @@ pub fn VmConsole() -> impl IntoView {
                         >
                             "Open in the desktop app"
                         </a>
+                        <a
+                            id="console-desktop-download"
+                            class="btn btn-secondary"
+                            href=crate::pages::system::about::CONSOLE_DOWNLOADS
+                            target="_blank"
+                            rel="noopener"
+                            title="Download the Horcrux Console desktop app for Linux, Windows or macOS (signed packages), then use \"Open in the desktop app\""
+                        >
+                            "Get the desktop app"
+                        </a>
                     })}
                     {move || (console_type.get() == ConsoleType::Horcrux
                         && hxc.get().map(|st| st.available).unwrap_or(false)

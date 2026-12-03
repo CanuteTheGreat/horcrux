@@ -216,6 +216,29 @@ def main():
         dl_rows += (f'<tr><td>{html.escape(a.replace(" \u00b7 OpenRC", ""))}</td>' + cell(f, "OpenRC", gating.openrc_listed(f, assets))
                     + cell(tw, "systemd", shown) + '</tr>')
         print(f"download {tw}: {'listed' if shown else 'hidden (not published)'}")
+    # Horcrux Console desktop app: its own rolling release (console-daily, ci/publish-console.sh); a package is
+    # listed only once it is published with its checksum and signature
+    cassets = gating.release_assets(CFG["repo"], tag="console-daily")
+    def cdl(pkg, label):
+        n = f"horcrux-console-daily-{pkg}"
+        if not cassets or not {n, n + ".sha256", n + ".asc"} <= cassets:
+            return '<span class="muted">not published yet</span>'
+        return (f'<a class="btn sm" href="{DLD}{n}" title="{n}">{label}</a> <span class="aux"><a href="{DLD}{n}.sha256">sha256</a> '
+                f'&middot; <a href="{DLD}{n}.asc">signature</a></span><span class="fn">{n}</span>')
+    CONSOLE_PKGS = [
+        ("Windows 10/11 (x64)", [("windows-x64.msi", "MSI installer")]),
+        ("macOS 11+ (Apple silicon and Intel)", [("macos.pkg", "Installer (.pkg)"), ("macos.dmg", "Disk image (.dmg)")]),
+        ("Debian 12+, Ubuntu 22.04+", [("amd64.deb", ".deb x86_64"), ("arm64.deb", ".deb arm64")]),
+        ("Fedora 36+, RHEL 10+", [("x86_64.rpm", ".rpm x86_64"), ("aarch64.rpm", ".rpm aarch64")]),
+        ("Any Linux (glibc 2.35+), portable", [("linux-x86_64.tar.gz", "tar.gz x86_64"), ("linux-aarch64.tar.gz", "tar.gz aarch64")]),
+    ]
+    sums = (f'; <a href="{DLD}SHA256SUMS-console-daily">SHA256SUMS-console-daily</a> (<a href="{DLD}SHA256SUMS-console-daily.asc">signature</a>) lists them all'
+            if cassets and {"SHA256SUMS-console-daily", "SHA256SUMS-console-daily.asc"} <= cassets else "")
+    con_rows = "".join(f'<tr><td>{html.escape(os_)}</td><td class="v">' + "<br>".join(cdl(p_, l_) for p_, l_ in pk) + "</td></tr>"
+                       for os_, pk in CONSOLE_PKGS)
+    for _, pk in CONSOLE_PKGS:
+        for p_, _l in pk:
+            print(f"console {p_}: {'listed' if cassets and 'horcrux-console-daily-' + p_ in cassets else 'not published'}")
     feats = "".join(f"<li>{html.escape(x)}</li>" for x in CFG["works"])
     gaps = "".join(f"<li>{html.escape(x)}</li>" for x in CFG["gaps"])
     land = f"""<main>
@@ -247,6 +270,15 @@ sha256sum -c {CFG['key']}-server-openrc-daily-x86_64.iso.sha256</code></pre>
 <strong>Init</strong> is the init system: <code>openrc</code> or <code>systemd</code>. Both are offered for each edition and architecture except the XFCE edition, which is OpenRC only; a systemd image appears in the table above once its build has passed the same QEMU tests (until then the table says so).
 <strong>Channel</strong> is <code>daily</code> (the rolling test build) or a release tag. <strong>Arch</strong> is <code>x86_64</code> or <code>aarch64</code>.
 Older download names (for example <code>{CFG['key']}-daily-x86_64.iso</code>) still work: they redirect (HTTP 301) to the new name.</p></section>
+<section class="wrap" id="console"><h2>Horcrux Console desktop app</h2>
+<p>Open the consoles of your VMs in a native window: low latency, raw mouse capture, gamepads, high refresh. In the web UI, a VM's console page has <em>Open in the desktop app</em>; the app asks for your password (nothing secret is in the link). On phones and tablets the console works in the browser (touch, keyboard bar, zoom, gamepad); native Android and iOS apps are in testing.</p>
+<div class="tw"><table class="dl"><thead><tr><th>System</th><th>Download (daily build of <code>main</code>)</th></tr></thead><tbody>{con_rows}</tbody></table></div>
+<p><strong>Install:</strong> Windows: run the MSI (Start menu entry and link handler; uninstall in Settings &gt; Apps). Windows SmartScreen may warn that the publisher is unknown (the installer is not Authenticode-signed): check the OpenPGP signature, then <em>More info &gt; Run anyway</em>.
+macOS: open the .pkg, or drag the app from the .dmg to Applications. The app is not notarized by Apple yet, so the first start is blocked: open <em>System Settings &gt; Privacy &amp; Security</em> and click <em>Open Anyway</em> once.
+Debian/Ubuntu: <code>sudo apt install ./horcrux-console-daily-amd64.deb</code>. Fedora: <code>sudo dnf install ./horcrux-console-daily-x86_64.rpm</code> (H.264 is decoded with Cisco's OpenH264 or RPM Fusion's FFmpeg).
+Gentoo and Horcrux: <code>emerge app-emulation/horcrux-console-bin</code> from the Horcrux overlay. Other Linux: unpack the tarball and run <code>./install.sh</code> (your home directory, no root) or <code>./bin/horcrux-console</code> in place.
+Check that the video decoder works with <code>horcrux-console --self-test</code>.</p>
+<p>Every package has a <code>.sha256</code> and an OpenPGP signature (<code>.asc</code>) by the release key (see <a href="#verify">Verify your download</a>){sums}. Each build is installed and started on clean systems before it is published (Debian 12/13, Ubuntu 22.04/24.04, Fedora 42/43, Windows Server 2022 and a fresh Windows 11 VM connected to a real node, a fresh macOS VM).</p></section>
 <section class="wrap"><h2>The installer</h2><p>The default boot entry starts a graphical installer; a text wizard (VGA screen or serial console) and an unattended install from an answer file run the same steps. All three are tested in QEMU on every daily build. These are real captures of the text wizard from the CI test.</p><div class="shots">{sh}</div></section>
 {give.section(CFG["name"], CFG["key"], SRC)}
 <section class="wrap" id="plans"><h2>Support plans for businesses</h2>

@@ -260,6 +260,67 @@ pub fn default_avutil() -> Vec<String> {
     .collect()
 }
 
+/// Access units of the test stream (split at access unit delimiters):
+/// two 128x96 dark grey frames (IDR, P) then two light grey ones.
+pub fn test_stream() -> Vec<Vec<u8>> {
+    let d = include_bytes!("../tests/data/gray-128x96.h264");
+    let mut aus: Vec<Vec<u8>> = Vec::new();
+    let mut i = 0;
+    let mut start = 0;
+    while i + 3 < d.len() {
+        if d[i] == 0 && d[i + 1] == 0 && d[i + 2] == 1 && d[i + 3] & 0x1f == 9 {
+            let s = if i > 0 && d[i - 1] == 0 { i - 1 } else { i };
+            if s > start {
+                aus.push(d[start..s].to_vec());
+            }
+            start = s;
+            i += 3;
+        } else {
+            i += 1;
+        }
+    }
+    aus.push(d[start..].to_vec());
+    aus
+}
+
+/// Decode the built-in test stream (four 128x96 grey frames, dark then
+/// light) with the decoder `c` selects: proves on an installed system that
+/// the system H.264 decoder loads and decodes, without a node
+/// (`horcrux-console --self-test`). Answers what decoded and how many
+/// pictures, or why it could not.
+pub fn self_test(c: &Config) -> Result<String, String> {
+    let mut dec = Decoder::open(c)?;
+    let mut luma = Vec::new();
+    for au in test_stream() {
+        let mut got = None;
+        dec.decode(&au, |p| {
+            got = Some((p.width, p.height, p.y[p.y_stride * 40 + 60]))
+        })
+        .map_err(|e| format!("{}: {e}", dec.describe()))?;
+        if let Some((w, h, y)) = got {
+            if (w, h) != (128, 96) {
+                return Err(format!(
+                    "{}: picture {w}x{h}, expected 128x96",
+                    dec.describe()
+                ));
+            }
+            luma.push(y);
+        }
+    }
+    let ok = luma.len() >= 3 && luma[0] < 100 && luma.last().is_some_and(|&y| y > 150);
+    if !ok {
+        return Err(format!(
+            "{}: wrong pictures (luma {luma:?})",
+            dec.describe()
+        ));
+    }
+    Ok(format!(
+        "{}: {} pictures 128x96 decoded",
+        dec.describe(),
+        luma.len()
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -297,29 +358,6 @@ mod tests {
         assert!(nal_units(&[1, 2, 3]).is_empty());
     }
 
-    /// Access units of the test stream (split at access unit delimiters):
-    /// two 128x96 dark grey frames (IDR, P) then two light grey ones.
-    pub(crate) fn test_stream() -> Vec<Vec<u8>> {
-        let d = include_bytes!("../tests/data/gray-128x96.h264");
-        let mut aus: Vec<Vec<u8>> = Vec::new();
-        let mut i = 0;
-        let mut start = 0;
-        while i + 3 < d.len() {
-            if d[i] == 0 && d[i + 1] == 0 && d[i + 2] == 1 && d[i + 3] & 0x1f == 9 {
-                let s = if i > 0 && d[i - 1] == 0 { i - 1 } else { i };
-                if s > start {
-                    aus.push(d[start..s].to_vec());
-                }
-                start = s;
-                i += 3;
-            } else {
-                i += 1;
-            }
-        }
-        aus.push(d[start..].to_vec());
-        aus
-    }
-
     /// The system decoder decodes the test stream (set
     /// HX_REQUIRE_DECODER=1 where it must exist, e.g. the Windows CI job).
     #[test]
@@ -338,7 +376,7 @@ mod tests {
             }
             Err(e) => panic!("no system H.264 decoder: {e}"),
         };
-        let aus = test_stream();
+        let aus = super::test_stream();
         assert_eq!(aus.len(), 4);
         let mut luma = Vec::new();
         for au in &aus {
@@ -363,6 +401,26 @@ mod tests {
         assert!(*luma.last().unwrap() > 150, "{luma:?}");
         // garbage is an error or nothing, never a crash
         let _ = dec.decode(&[0, 0, 0, 1, 0x65, 0xff, 0x00], |_| {});
+    }
+
+    #[test]
+    fn self_test_matches_the_decode_test() {
+        let c = Config {
+            backend: "auto".into(),
+            hardware: false,
+            avcodec: default_avcodec(),
+            avutil: default_avutil(),
+        };
+        match self_test(&c) {
+            Ok(m) => assert!(m.contains("pictures 128x96"), "{m}"),
+            Err(e) if std::env::var_os("HX_REQUIRE_DECODER").is_none() => eprintln!("skip: {e}"),
+            Err(e) => panic!("{e}"),
+        }
+        let bad = Config {
+            backend: "nope".into(),
+            ..c
+        };
+        assert!(self_test(&bad).is_err());
     }
 
     #[test]

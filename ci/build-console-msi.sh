@@ -27,10 +27,11 @@ cp "$EXE" "$WORK/horcrux-console.exe"
 # the settings example is the defaults (horcrux-desktop's
 # packaged_example_is_the_defaults test keeps it so)
 cp packaging/linux/horcrux-console.toml "$WORK/console.toml.example"
+python3 ci/make-ico.py "$WORK/horcrux-console.ico" branding/horcrux-mark-{16,32,48,64,128,256}.png
 mkdir -p "$OUT_DIR"
 MSI="$(cd "$OUT_DIR" && pwd)/horcrux-console-$VERSION-x64.msi"
 ROOT="$PWD"
 # wixl resolves File Source paths relative to the working directory: run it in $WORK.
 (cd "$WORK" && wixl -v -a x64 -D "Version=$VERSION" -D "ConsoleExe=horcrux-console.exe" \
-     -D "ExampleConf=console.toml.example" -o "$MSI" "$ROOT/packaging/windows/horcrux-console.wxs")
+     -D "ExampleConf=console.toml.example" -D "IconFile=horcrux-console.ico" -o "$MSI" "$ROOT/packaging/windows/horcrux-console.wxs")
 echo "built $MSI ($(stat -c %s "$MSI") bytes, version $VERSION)"

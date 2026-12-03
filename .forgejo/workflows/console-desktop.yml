@@ -6,8 +6,9 @@ name: Horcrux Console desktop client (Linux, Windows, macOS)
 #            build, test binaries and the MSI (wixl; contents checked with
 #            msiinfo); macOS (aarch64 + x86_64) clippy with zig cc for the C
 #            parts. A macOS binary/.pkg needs Apple's SDK, so it is built by
-#            ci/build-console-pkg.sh on a macOS machine only (there is no
-#            macOS runner for this repo).
+#            ci/build-console-pkg.sh on a macOS machine only: the release
+#            workflow console-desktop-release.yml does that on the
+#            macos-arm64 lane, installs and publishes it.
 #   windows: our Windows Server 2022 runner (label windows-x86_64, MSVC):
 #            native unit tests with HX_REQUIRE_DECODER=1, i.e. the test stream
 #            is really decoded by Windows Media Foundation; then the MSI from

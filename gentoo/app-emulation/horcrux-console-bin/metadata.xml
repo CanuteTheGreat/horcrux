@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE pkgmetadata SYSTEM "https://www.gentoo.org/dtd/metadata.dtd">
+<pkgmetadata>
+	<maintainer type="organization">
+		<email>support@errant.solutions</email>
+		<name>Errant Solutions</name>
+	</maintainer>
+	<longdescription>
+		The Horcrux Console desktop client, prebuilt from the published and signed release tarball:
+		VM consoles of a Horcrux node in a native window (WebRTC, raw mouse, gamepads, high refresh),
+		with the menu entry and the horcrux-console:// link handler used by the web UI.
+		The source build is app-emulation/horcrux-console.
+	</longdescription>
+	<upstream>
+		<remote-id type="github">CanuteTheGreat/horcrux</remote-id>
+	</upstream>
+</pkgmetadata>

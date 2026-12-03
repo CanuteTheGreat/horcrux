@@ -71,6 +71,10 @@
    "Installation"
   ],
   [
+   "CONSOLE-DESKTOP.md",
+   "Horcrux Console desktop app"
+  ],
+  [
    "ACCESS_CONTROL.md",
    "Access control"
   ],
@@ -159,6 +163,11 @@
    "INSTALLATION.md",
    "Installation",
    "Install on an existing Gentoo system"
+  ],
+  [
+   "CONSOLE-DESKTOP.md",
+   "Horcrux Console desktop app",
+   "Download, verify and install the desktop app on Linux, Windows and macOS"
   ],
   [
    "ACCESS_CONTROL.md",

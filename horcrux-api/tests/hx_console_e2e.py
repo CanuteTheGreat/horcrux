@@ -532,6 +532,8 @@ with sync_playwright() as pw:
         href = ui.get_attribute("#console-desktop-app", "href") or ""
         want = "horcrux-console://" + BASE.split("://", 1)[1].rstrip("/") + "/" + VM
         check(href == want, f"UI offers 'Open in the desktop app' with the node's link ({href})")
+        dl = ui.get_attribute("#console-desktop-download", "href") or ""
+        check(dl == "https://horcrux.errant.solutions/#console", f"UI offers 'Get the desktop app' with the downloads page ({dl})")
         ui.goto(f"{BASE}/vms/{VM}/console?classic=1")
         ui.wait_for_selector("#console-frame", timeout=30000)
         check(True, "UI ?classic=1 opens the classic VNC console")

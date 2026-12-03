@@ -15,6 +15,8 @@ pub const LICENSES_PATH: &str = "/THIRD-PARTY-LICENSES.txt";
 /// Project documentation; these are upstream documentation addresses, not node settings.
 pub const SITE_DOCS: &str = "https://horcrux.errant.solutions/docs/";
 pub const SOURCE_URL: &str = "https://github.com/CanuteTheGreat/horcrux";
+/// Downloads of the Horcrux Console desktop app (Linux, Windows, macOS; signed packages).
+pub const CONSOLE_DOWNLOADS: &str = "https://horcrux.errant.solutions/#console";
 /// Where to support the project financially (one link on this page, nothing else).
 pub const SUPPORT_URL: &str = "https://errant.solutions/support/horcrux";
 

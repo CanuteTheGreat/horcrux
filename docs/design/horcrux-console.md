@@ -1275,9 +1275,32 @@ C3c follow-ups (2026-11-21):
   console-desktop.yml uploads them as PNGs (artifact
   `console-desktop-connection-window`) for the UX screenshot review.
 
+Distribution (2026-12-03): the desktop app is published for users, see
+docs/CONSOLE-DESKTOP.md. `.forgejo/workflows/console-desktop-release.yml`
+builds per platform, installs on clean systems and publishes signed packages
+(.sha256 + OpenPGP .asc, SHA256SUMS-console-daily) to the public GitHub
+release `console-daily` behind https://horcrux.errant.solutions/#console:
+Linux x86_64/aarch64 tarball, .deb and .rpm (`ci/build-console-linux.sh`,
+built on Ubuntu 22.04 = glibc 2.35 baseline, apt/dnf installs in clean Debian
+12/13, Ubuntu 22.04/24.04, Fedora 42/43 containers by
+`ci/test-console-linux-install.sh`), the Windows MSI (icon, publisher,
+same-version reinstall; installed on the Windows runner and, in
+console-desktop-win-e2e.yml, in a fresh Windows 11 VM whose INSTALLED program
+then runs against a real node), the macOS universal .pkg + .dmg (built and
+installed in a throwaway macOS VM on the `macos-arm64` lane), and the Gentoo
+package `app-emulation/horcrux-console-bin` cut from each build's stamped
+tarball. `horcrux-console --self-test` decodes a built-in H.264 stream with
+the system decoder (Linux falls back to libavcodec's `libopenh264` decoder,
+which is what Fedora's ffmpeg-free offers). The web UI's console page links
+"Get the desktop app" next to "Open in the desktop app". Not yet: Developer ID
+signing + notarization (needs the Apple Developer Program), Authenticode (no
+paid certificate), an apt/dnf repository (packages install from the
+downloaded file).
+
 Open:
-- macOS: everything is compile-checked only (no macOS runner exists for this
-  repo); first run on a Mac when one is available to CI.
+- macOS: the VideoToolbox decoder and the link registration run in the
+  release workflow's install test (self-test, Launch Services); a real-node
+  session on a Mac is still to be shown.
 - FlexFEC receive in the desktop client (str0m has no FEC receiver).
 - Cluster: relay on the cluster name/VIP (C4), shared relay secret across
   nodes.
