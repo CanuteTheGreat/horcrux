@@ -62,7 +62,7 @@ Owner only (Apple ID, 2FA, payment, legal attestations):
 Then the agents:
 1. Store the repository secrets APPLE_TEAM_ID, ASC_KEY_ID, ASC_ISSUER_ID, ASC_KEY_P8, and the review demo node
    secrets HXC_REVIEW_NODE / HXC_REVIEW_USER / HXC_REVIEW_PASSWORD (same demo node approach as the Android Play review:
-   address and account in `~/.ctg/state/hxc-play-demo/` on crystalcave; never in the repository).
+   address and account kept in the maintainers private state, never in the repository).
 2. Set the repository variable IOS_UPLOAD=testflight and dispatch `ios-app.yml` on main: signed Release archive,
    export straight to TestFlight (`ci/ios/appstore-upload.sh`); internal testers need no review.
 3. Set IOS_UPLOAD=testflight+metadata and dispatch again: `fastlane metadata` sends the listing, the screenshots, the
