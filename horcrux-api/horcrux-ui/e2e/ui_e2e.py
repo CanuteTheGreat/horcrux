@@ -570,7 +570,10 @@ def main():
             raise
         assert wait_for(lambda: docker_state(CT) == "exited", "container exited")
         row.get_by_role("button", name="Delete").click()
-        expect(page.locator(f"tr[data-container-id='{CT}']")).to_have_count(0, timeout=60000)
+        # The runner host's `docker rm` of a stopped container is occasionally very slow (train run 38443: the
+        # API logged Deleting 19:37:46 -> deleted 19:40:54, 3 min, then the row went); the row only leaves after
+        # the API answers, so give the removal a budget that covers a slow daemon, not 60 s.
+        expect(page.locator(f"tr[data-container-id='{CT}']")).to_have_count(0, timeout=300000)
         assert wait_for(lambda: docker_state(CT) is None, "container removed")
 
         # ---- container created outside Horcrux shows up --------------------
