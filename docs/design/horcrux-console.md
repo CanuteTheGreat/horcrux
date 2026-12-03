@@ -1743,8 +1743,10 @@ check the build in TestFlight (internal testers need no review). Before
 the first App Store submission: answer App Privacy per
 `fastlane/app-privacy.md` ("Data Not Collected"), the export compliance
 question for the first build (the app's only encryption is TLS/DTLS to the
-user's own node; record the answer as `ITSAppUsesNonExemptEncryption` in
-project.yml so later uploads do not ask), and give App Review a demo node:
+user's own node, but the shared Rust core carries its own rustls/aws-lc, so the
+answer is the owner's attestation: see "Export compliance" in
+`fastlane/app-privacy.md`; the `ITSAppUsesNonExemptEncryption` key stays unset
+until he decides), and give App Review a demo node:
 a Horcrux node reachable from the internet with a VM and a review account,
 entered in the review information fields (the review notes in
 `fastlane/metadata/review_information/notes.txt` refer to them), and the

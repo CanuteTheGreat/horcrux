@@ -18,6 +18,7 @@ import json
 import os
 import plistlib
 import re
+import struct
 import subprocess
 import sys
 
@@ -66,7 +67,9 @@ try:
     assert pm["NSPrivacyTrackingDomains"] == [], "tracking domains"
     assert pm["NSPrivacyCollectedDataTypes"] == [], "collected data"
     cats = {a["NSPrivacyAccessedAPIType"] for a in pm["NSPrivacyAccessedAPITypes"]}
-    assert "NSPrivacyAccessedAPICategoryUserDefaults" in cats, "UserDefaults reason"
+    assert {"NSPrivacyAccessedAPICategoryUserDefaults", "NSPrivacyAccessedAPICategorySystemBootTime",
+            "NSPrivacyAccessedAPICategoryFileTimestamp"} <= cats, "required-reason API categories (UserDefaults, SystemBootTime, FileTimestamp)"
+    assert all(a["NSPrivacyAccessedAPITypeReasons"] for a in pm["NSPrivacyAccessedAPITypes"]), "a category without reason"
     print("ok: privacy manifest")
 except Exception as e:  # noqa: BLE001
     err(f"PrivacyInfo.xcprivacy: {e}")
@@ -79,6 +82,28 @@ if not bid or f'app_identifier("{bid.group(1)}")' not in appfile:
     err("bundle id differs between project.yml and fastlane/Appfile")
 else:
     print(f"ok: bundle id {bid.group(1)}")
+
+# 4b. icon: 1024 marketing icon is RGB, no alpha (App Store Connect rejects an alpha channel); the lone-icon catalog
+ic = os.path.join(IOS, "HorcruxConsole/Assets.xcassets/AppIcon.appiconset/AppIcon-1024.png")
+with open(ic, "rb") as f:
+    hdr = f.read(33)
+w, h, depth, ctype = struct.unpack(">IIBB", hdr[16:26])
+if (w, h) != (1024, 1024) or ctype in (4, 6):
+    err(f"AppIcon-1024.png must be 1024x1024 without alpha (is {w}x{h}, PNG color type {ctype})")
+else:
+    print("ok: 1024 icon, no alpha")
+# 4c. export compliance: ITSAppUsesNonExemptEncryption is the owner's attestation (README, "Export compliance");
+#     it must not be set by an agent
+if "ITSAppUsesNonExemptEncryption" in proj:
+    err("project.yml sets ITSAppUsesNonExemptEncryption: the export compliance answer is the owner's (horcrux-ios/README.md)")
+# 4d. App Review information
+ri = os.path.join(IOS, "fastlane/metadata/review_information")
+for f in ("first_name.txt", "last_name.txt", "email_address.txt", "notes.txt"):
+    if not open(os.path.join(ri, f), encoding="utf-8").read().strip():
+        err(f"review_information/{f} is empty")
+for f in ("demo_user.txt", "demo_password.txt", "phone_number.txt"):
+    if os.path.exists(os.path.join(ri, f)):
+        err(f"review_information/{f} must not be committed (demo credentials come from secrets in CI)")
 
 # 5. store metadata
 md = os.path.join(IOS, "fastlane/metadata")

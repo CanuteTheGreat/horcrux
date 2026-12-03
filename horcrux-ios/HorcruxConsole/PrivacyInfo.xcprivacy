@@ -37,6 +37,16 @@
         <string>35F9.1</string>
       </array>
     </dict>
+    <dict>
+      <!-- Rust std (the shared client core) calls fstat when it reads a file, e.g. an optional CA bundle path; only
+           files inside the app container, nothing is sent off the device -->
+      <key>NSPrivacyAccessedAPIType</key>
+      <string>NSPrivacyAccessedAPICategoryFileTimestamp</string>
+      <key>NSPrivacyAccessedAPITypeReasons</key>
+      <array>
+        <string>C617.1</string>
+      </array>
+    </dict>
   </array>
 </dict>
 </plist>

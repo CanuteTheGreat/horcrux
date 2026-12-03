@@ -4,7 +4,7 @@
 default_platform(:ios)
 
 platform :ios do
-  lane :metadata do
+  lane :metadata do |options|
     key = app_store_connect_api_key(
       key_id: ENV.fetch("ASC_KEY_ID"),
       issuer_id: ENV.fetch("ASC_ISSUER_ID"),
@@ -17,6 +17,7 @@ platform :ios do
       run_precheck_before_submit: false,
       overwrite_screenshots: true,
       force: true,
+      metadata_path: options[:metadata_path] || File.join(__dir__, "metadata"),
       app_rating_config_path: File.join(__dir__, "app_rating_config.json"),
     )
   end

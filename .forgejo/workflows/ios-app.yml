@@ -119,6 +119,9 @@ jobs:
           ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
           ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
           ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+          HXC_REVIEW_NODE: ${{ secrets.HXC_REVIEW_NODE }}
+          HXC_REVIEW_USER: ${{ secrets.HXC_REVIEW_USER }}
+          HXC_REVIEW_PASSWORD: ${{ secrets.HXC_REVIEW_PASSWORD }}
         run: ci/ios/appstore-upload.sh "$RUNNER_TEMP/dd" out/ios/upload out/ios/screenshots
       - name: Upload results and screenshots
         if: always()

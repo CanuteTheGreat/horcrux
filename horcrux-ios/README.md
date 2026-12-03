@@ -41,6 +41,34 @@ WebRTC code as the desktop and Android apps), linked as the `HorcruxClientCore` 
 (above) and the mobile web client until the Apple Developer Program account exists; the app is kept App Store-ready.
 See the design doc's "C7 status" and "Apple enrollment checklist".
 
+## Submission checklist (after the Apple Developer Program enrollment)
+
+Ready in the repository (checked by `ci/ios/check-ios.py` on every push): bundle id `solutions.errant.horcrux.console`,
+version `Config/Version.xcconfig` (MARKETING_VERSION = the Horcrux release, build number = the Forgejo run number),
+icon (1024 px, no alpha), Info.plist strings (local network, URL scheme), privacy manifest, store listing
+(`fastlane/metadata/`), screenshots (`fastlane/screenshots/en-US/`: iPhone 6.9" and iPad 13", light), age rating
+(`fastlane/app_rating_config.json`), App Privacy answers and export-compliance facts (`fastlane/app-privacy.md`),
+review notes (`fastlane/metadata/review_information/`).
+
+Owner only (Apple ID, 2FA, payment, legal attestations):
+1. Enroll in the Apple Developer Program (payment) and accept the Free Apps agreement in App Store Connect > Business.
+2. Register the explicit App ID `solutions.errant.horcrux.console` (no capabilities), create the app in App Store
+   Connect (iOS, "Horcrux Console", English U.S., SKU `horcrux-console-ios`), generate an Admin App Store Connect API
+   key (Users and Access > Integrations), and drop team id, key id, issuer id and the .p8 for the agents.
+3. App Review contact phone number (Apple requires one; not committed), and the export-compliance attestation
+   (`fastlane/app-privacy.md`, "Export compliance").
+4. Press "Submit for Review" (agents never submit) and answer App Review if it asks anything.
+
+Then the agents:
+1. Store the repository secrets APPLE_TEAM_ID, ASC_KEY_ID, ASC_ISSUER_ID, ASC_KEY_P8, and the review demo node
+   secrets HXC_REVIEW_NODE / HXC_REVIEW_USER / HXC_REVIEW_PASSWORD (same demo node approach as the Android Play review:
+   address and account in `~/.ctg/state/hxc-play-demo/` on crystalcave; never in the repository).
+2. Set the repository variable IOS_UPLOAD=testflight and dispatch `ios-app.yml` on main: signed Release archive,
+   export straight to TestFlight (`ci/ios/appstore-upload.sh`); internal testers need no review.
+3. Set IOS_UPLOAD=testflight+metadata and dispatch again: `fastlane metadata` sends the listing, the screenshots, the
+   age rating and the review information with the demo account (never submits for review).
+4. Verify the TestFlight build on a device, finish App Privacy per `fastlane/app-privacy.md`, tell the owner it is ready.
+
 ## CI
 
 `.forgejo/workflows/ios-app.yml`: static checks and Kit tests on Linux; on the macOS lane (`macos-xcode-arm64`) the

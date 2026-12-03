@@ -47,7 +47,17 @@ if [ "$mode" = "testflight+metadata" ]; then
     mkdir -p "$IOS/fastlane/screenshots/en-US"
     cp "$SHOTS"/*-light-*.png "$IOS/fastlane/screenshots/en-US/" 2>/dev/null || true
   fi
+  # App Review demo node + account come from secrets (the repository is public): HXC_REVIEW_NODE / _USER / _PASSWORD
+  RV=$(mktemp -d)
+  cp -R "$IOS/fastlane/metadata" "$RV/metadata"
+  if [ -n "${HXC_REVIEW_NODE:-}" ] && [ -n "${HXC_REVIEW_USER:-}" ] && [ -n "${HXC_REVIEW_PASSWORD:-}" ]; then
+    printf "%s\n" "$HXC_REVIEW_USER" > "$RV/metadata/review_information/demo_user.txt"
+    printf "%s\n" "$HXC_REVIEW_PASSWORD" > "$RV/metadata/review_information/demo_password.txt"
+    printf "\nDemo node: %s\n" "$HXC_REVIEW_NODE" >> "$RV/metadata/review_information/notes.txt"
+  else
+    echo "IOS-UPLOAD: warning: HXC_REVIEW_NODE/USER/PASSWORD not set; the review information has no demo account"
+  fi
   command -v fastlane >/dev/null || brew install fastlane >/dev/null
-  (cd "$IOS" && ASC_KEY_PATH="$KEY" fastlane metadata)
+  (cd "$IOS" && ASC_KEY_PATH="$KEY" fastlane metadata metadata_path:"$RV/metadata")
   echo "IOS-UPLOAD: store listing and screenshots updated (not submitted for review)"
 fi
