@@ -350,8 +350,18 @@ class Tests:
             self.step("nothing-auto-mounted", nums and nums[0] == "0", f"disk mounts at session start: {nums[0] if nums else '?'} {detail}")
             self.step("swap-never-enabled", len(nums) > 1 and nums[1] == "1", "/proc/swaps has only its header line")
             self.step("block-layer-read-only", bool(ro), "blockdev --getro: 1 1 1 for the whole disk and its partitions")
-            rc, o = self.run(vm, "dd if=/dev/zero of=/dev/vda4 bs=512 count=8 conv=notrunc 2>&1; echo; mount -o rw /dev/vda4 /mnt 2>&1; touch /mnt/x 2>&1")
-            self.step("write-attempts-fail", ("Operation not permitted" in o or "Permission denied" in o) and "write-protected" in o and "Read-only file system" in o, "dd to the device refused; mount -o rw falls back to read-only (write-protected); touch fails")
+            rc, o = self.run(vm, "dd if=/dev/zero of=/dev/vda4 bs=512 count=8 conv=notrunc 2>&1; echo DD-DONE; mount -o rw /dev/vda4 /mnt 2>&1; echo MOUNT-RC=$?; touch /mnt/x 2>&1; echo TOUCH-RC=$?; echo \"MNT=$(grep ' /mnt ' /proc/mounts)\"")
+            # the guarantee is that nothing can be written: the device refuses the raw write, and the file system is either
+            # not mounted at all (a dirty journal cannot be replayed on a read-only device, so the mount is refused) or is
+            # mounted read-only and the touch fails. A read-write mount, or a touch that works, is the only failure.
+            tm = re.search(r"TOUCH-RC=(\d+)", o)
+            mnt = re.search(r"MNT=(.*)", o)
+            mounted_rw = bool(mnt and re.search(r"[ ,]rw[ ,]", mnt.group(1) + " "))
+            dd_refused = "Operation not permitted" in o or "Permission denied" in o
+            touch_failed = bool(tm and tm.group(1) != "0")  # only meaningful when /mnt is the device (else it is the live tmpfs)
+            mounted = bool(mnt and mnt.group(1).strip())
+            self.step("write-attempts-fail", dd_refused and not mounted_rw and (touch_failed or not mounted),
+                      "dd to the device refused; the file system is not mounted read-write (refused, or read-only with touch failing): " + re.sub(r"\s+", " ", o)[-300:])
             self.run(vm, "umount /mnt 2>/dev/null")
             vm.send("live-rescue forensic\r")
             vm.expect_raw(r"Enter an option", T(60))
