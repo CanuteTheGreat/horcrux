@@ -9,6 +9,9 @@ DESCRIPTION="Horcrux first boot: waits for a network without a time limit (headl
 HOMEPAGE="https://github.com/CanuteTheGreat/horcrux"
 S="${WORKDIR}"
 
+# -r7: /etc/init.d/horcrux-podman-restart, a one-shot OpenRC script that starts the containers with a restart policy at boot. ::gentoo's podman-restart
+#   registers `podman start` as a daemon that ends at once, so OpenRC listed it as crashed forever (live-iso health gate: `BAD crashed services: podman-restart`).
+#   systemd keeps podman's own podman-restart.service (the profile service name horcrux-podman-restart maps to it).
 # -r6: /usr/libexec/horcrux-incus-init, started in the background by horcrux-firstboot (both inits): Incus is the default container/VM runtime and is unusable until
 #   `incus admin init --minimal` ran, so the first boot runs it (idempotent, no network needed; skipped when Incus is absent, already initialised or its service is
 #   not enabled). Also runnable by hand.
@@ -27,6 +30,7 @@ src_install() {
 	exeinto /usr/libexec
 	doexe "${FILESDIR}"/horcrux-firstboot "${FILESDIR}"/horcrux-incus-init
 	newinitd "${FILESDIR}"/horcrux-firstboot.initd horcrux-firstboot
+	newinitd "${FILESDIR}"/horcrux-podman-restart.initd horcrux-podman-restart
 	systemd_dounit "${FILESDIR}"/horcrux-firstboot.service
 	keepdir /usr/libexec/horcrux-firstboot.d /var/lib/horcrux
 }

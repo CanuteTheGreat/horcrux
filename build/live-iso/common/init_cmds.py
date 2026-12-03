@@ -12,7 +12,7 @@ BOOT_RE = r"(Linux version|Booting|OpenRC|systemd)"
 
 
 # OpenRC service -> the systemd unit whose state means "running" (podman is daemonless: on systemd it is the API socket; initsys.UNIT_MAP enables the same unit)
-SYSTEMD_UNIT = {"podman": "podman.socket"}
+SYSTEMD_UNIT = {"podman": "podman.socket", "horcrux-podman-restart": "podman-restart.service"}
 
 
 def _check(init):

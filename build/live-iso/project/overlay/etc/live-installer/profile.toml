@@ -13,7 +13,7 @@ web_auth = "pam"
 # Incus + Podman are the default container runtimes (Incus is initialised on first boot by horcrux-firstboot: `incus admin init --minimal`; Podman is daemonless, its API socket and the restart-policy service are enabled). Docker is OPT-IN: not installed, not started; an administrator
 # who wants it runs `emerge app-containers/docker` and enables the service (horcrux-core ships the daemon.json that keeps its FORWARD DROP off libvirt NAT VMs).
 # core services (sys-apps/horcrux-core): time sync (chronyd + horcrux-timesync), first-boot network wait + tree sync, cron (the backup job). Missing ones are skipped.
-services = ["horcrux-api", "horcrux-ha-fence", "libvirtd", "incus", "podman", "podman-restart", "dbus", "sshd", "dhcpcd", "chronyd", "horcrux-timesync", "horcrux-firstboot", "cronie"]
+services = ["horcrux-api", "horcrux-ha-fence", "libvirtd", "incus", "podman", "horcrux-podman-restart", "dbus", "sshd", "dhcpcd", "chronyd", "horcrux-timesync", "horcrux-firstboot", "cronie"]
 # console menu (installed system)
 web_service = "horcrux-api"
 db_path = "/var/lib/horcrux/horcrux.db"

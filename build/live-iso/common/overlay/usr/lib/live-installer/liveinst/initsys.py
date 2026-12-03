@@ -31,7 +31,7 @@ UNIT_MAP = {
     "docker": ("docker.service",),
     "incus": ("incus.socket", "incus.service"),
     "podman": ("podman.socket",),
-    "podman-restart": ("podman-restart.service",),
+    "horcrux-podman-restart": ("podman-restart.service",),   # OpenRC: horcrux-firstboot's one-shot script (::gentoo's podman-restart shows as crashed there); systemd: podman's own unit
     "libvirtd": ("libvirtd.service",),
     "dbus": (),                       # socket-activated by systemd itself
     "udev": (),

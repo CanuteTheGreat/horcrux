@@ -1,0 +1,18 @@
+#!/sbin/openrc-run
+# Start the containers whose restart policy is always / unless-stopped at boot (Podman has no daemon to do it). One-shot, NOT a supervised daemon:
+# ::gentoo's own podman-restart script registers `podman start` with start-stop-daemon, the command ends at once and OpenRC then shows the service as
+# "crashed" forever (rc-status --crashed names it, and the first-boot health gate fails on that). Reproduced on a fresh gentoo/stage3 with podman 6.1.4.
+description="Start the Podman containers with restart-policy always / unless-stopped (one-shot)"
+depend() { after net podman incus; }
+PODMAN=/usr/bin/podman
+start() {
+	ebegin "Starting Podman containers with restart-policy always / unless-stopped"
+	${PODMAN} start --all --filter restart-policy=always --filter restart-policy=unless-stopped >/dev/null 2>&1
+	eend $? "Failed to start every container with a restart policy"
+}
+stop() {
+	ebegin "Stopping Podman containers with restart-policy always / unless-stopped"
+	ids=$(${PODMAN} container ls --filter restart-policy=always --filter restart-policy=unless-stopped -q 2>/dev/null)
+	[ -z "$ids" ] || ${PODMAN} stop $ids >/dev/null 2>&1
+	eend 0
+}
