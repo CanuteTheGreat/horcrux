@@ -1,7 +1,7 @@
 {
  "id": "vm-snapshot",
  "last_full": "2026-11-30",
- "sha": "89943fb77aa1ae7e8012ee3ea6aa07f866b11e4d",
+ "sha": "94c4a5a518687a87ccf29adad097cb2e8f040a6c",
  "survivors": [
   "crates/horcrux-vm/src/vm/snapshot.rs: replace != with == in VmSnapshotManager::create_live_snapshot",
   "crates/horcrux-vm/src/vm/snapshot.rs: replace VmSnapshotManager::get_disk_size -> Result<u64> with Ok(0)",
