@@ -294,7 +294,7 @@ async fn handle(
     });
 
     let (input_tx, input_rx) = mpsc::channel::<InputEvent>(256);
-    tokio::spawn(session::input_task(display, input_rx, stats.clone()));
+    tokio::spawn(session::input_task(Some(display), input_rx, stats.clone()));
     let guest_tx = link.map(|l| {
         // drain the tools' messages; nothing else is asked of them here
         let mut rx = l.rx;

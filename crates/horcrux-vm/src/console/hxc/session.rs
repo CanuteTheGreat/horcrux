@@ -60,6 +60,11 @@ pub struct SessionRequest {
     pub allow_input: bool,
     pub settings: ConsoleSettings,
     pub qmp_socket: PathBuf,
+    /// No QEMU behind this session (C6: a system container's desktop, the
+    /// host's own desktop): the desktop agent on `guest_tools_socket` is
+    /// the only source of picture, input, audio, clipboard and files, and
+    /// the session ends when it goes away. `qmp_socket` is not used.
+    pub agent_only: bool,
     pub candidate_ips: Vec<IpAddr>,
     pub offer_sdp: String,
     pub encoder_caps: encode::EncoderCaps,
@@ -256,6 +261,8 @@ enum ToRtc {
     /// The guest tools answered after the session started (just
     /// installed, or started at logon): start the guest streams.
     GuestLinked,
+    /// End the session (agent-only sessions whose agent went away).
+    End(String),
 }
 
 /// What the compositor is told.
@@ -625,18 +632,29 @@ pub async fn start(req: SessionRequest) -> Result<(SessionHandle, String), Strin
     let (disp_tx, disp_rx) = mpsc::channel::<DisplayEvent>(64);
     // Audio from QEMU (`-audiodev dbus`) is encoded on the node unless the
     // guest tools send their own.
-    let display = DbusDisplay::connect(
-        &req.qmp_socket,
-        &req.session_id,
-        disp_tx,
-        req.settings.audio,
-        req.settings.profile(req.profile).display_poll_mhz(),
-    )
-    .await?;
+    // (an agent-only session has no QEMU: the channel stays open and quiet)
+    let (display, disp_keep) = if req.agent_only {
+        (None, Some(disp_tx))
+    } else {
+        let d = DbusDisplay::connect(
+            &req.qmp_socket,
+            &req.session_id,
+            disp_tx,
+            req.settings.audio,
+            req.settings.profile(req.profile).display_poll_mhz(),
+        )
+        .await?;
+        (Some(d), None)
+    };
     // Guest tools, when the VM has the port and the tools answer in time.
     let link = match &req.guest_tools_socket {
-        Some(sock) if req.settings.guest_tools && sock.exists() => {
-            let wait = Duration::from_millis(req.settings.guest_tools_wait_ms as u64);
+        Some(sock) if (req.settings.guest_tools || req.agent_only) && sock.exists() => {
+            let wait =
+                Duration::from_millis(req.settings.guest_tools_wait_ms.max(if req.agent_only {
+                    5000
+                } else {
+                    0
+                }) as u64);
             match guest::connect(sock, wait, host_hello(&req)).await {
                 Ok(l) => l,
                 Err(e) => {
@@ -647,7 +665,14 @@ pub async fn start(req: SessionRequest) -> Result<(SessionHandle, String), Strin
         }
         _ => None,
     };
-    let install = if link.is_none() && req.guest_tools_cd && req.settings.guest_tools_auto_install {
+    if req.agent_only && link.is_none() {
+        return Err("the Horcrux desktop agent is not answering (is horcrux-guest-agent running in the desktop session?)".into());
+    }
+    let install = if link.is_none()
+        && !req.agent_only
+        && req.guest_tools_cd
+        && req.settings.guest_tools_auto_install
+    {
         req.qga_socket.clone().and_then(|qga| {
             super::deliver::spawn_install(
                 req.vm_id.clone(),
@@ -688,7 +713,7 @@ pub async fn start(req: SessionRequest) -> Result<(SessionHandle, String), Strin
     let (to_comp_tx, to_comp_rx) = mpsc::channel::<ToCompositor>(4);
     let (input_tx, input_rx) = mpsc::channel::<InputEvent>(256);
 
-    let absolute = display.absolute;
+    let absolute = display.as_ref().map(|d| d.absolute).unwrap_or(true);
     let linked = link.is_some();
     let (guest_tx, guest_rx, guest_caps, reader) = match link {
         Some(GuestLink {
@@ -739,7 +764,7 @@ pub async fn start(req: SessionRequest) -> Result<(SessionHandle, String), Strin
     // Without tools now, keep checking: they may have just been installed
     // (above) or start when a user logs on; the session switches to them.
     let retry = ctx.req.settings.guest_tools_retry_secs;
-    if !linked && ctx.req.settings.guest_tools && retry > 0 {
+    if !linked && !ctx.req.agent_only && ctx.req.settings.guest_tools && retry > 0 {
         if let Some(sock) = ctx.req.guest_tools_socket.clone() {
             tokio::spawn(link_watch(
                 ctx.clone(),
@@ -760,6 +785,7 @@ pub async fn start(req: SessionRequest) -> Result<(SessionHandle, String), Strin
     ));
     let to_rtc_self = to_rtc_tx.clone();
     tokio::spawn(async move {
+        let _disp_keep = disp_keep;
         let reason = transport(
             ctx.clone(),
             rtc,
@@ -1078,6 +1104,12 @@ async fn guest_task(
             _ => {}
         }
     }
+    if ctx.req.agent_only {
+        let _ = to_rtc
+            .send(ToRtc::End("the Horcrux desktop agent went away".into()))
+            .await;
+        return;
+    }
     // tools went away: back to the node's own capture
     ctx.guest_video.store(false, Ordering::Relaxed);
     if let Ok(mut s) = ctx.stats.lock() {
@@ -1133,10 +1165,15 @@ impl Ctx {
 }
 
 pub(super) async fn input_task(
-    display: DbusDisplay,
+    display: Option<DbusDisplay>,
     mut rx: mpsc::Receiver<InputEvent>,
     stats: Arc<Mutex<SessionStats>>,
 ) {
+    // no QEMU (agent-only session): input goes to the agent or nowhere
+    let Some(display) = display else {
+        while rx.recv().await.is_some() {}
+        return;
+    };
     // Last pointer position the client asked for: when the guest's current
     // pointer is relative (PS/2 before a tablet driver runs, firmware), an
     // absolute move becomes the difference to it. QEMU switches between
@@ -1650,7 +1687,9 @@ fn hello_msg(ctx: &Ctx, audio: bool, absolute: bool) -> String {
         "print": ctx.req.allow_files && ctx.req.settings.files.enabled && ctx.req.settings.files.print
             && ctx.guest_can(|c| c.print),
         // USB redirection needs no guest tools (QEMU usb-redir)
-        "usb": ctx.req.allow_usb && ctx.req.settings.usb.enabled,
+        "usb": ctx.req.allow_usb && ctx.req.settings.usb.enabled && !ctx.req.agent_only,
+        // C6: no QEMU behind the session (container or host desktop)
+        "agent_only": ctx.req.agent_only,
         "usb_max": ctx.req.settings.usb.max_devices,
         // Host-side audio (QEMU D-Bus) serves guests without tools too.
         "audio": audio && (ctx.req.settings.audio || ctx.guest_can(|c| c.audio)),
@@ -1770,7 +1809,7 @@ async fn transport(
         &ctx.req.vm_id,
         &ctx.req.session_id,
         ctx.req.qmp_socket.clone(),
-        ctx.req.allow_usb && settings.usb.enabled,
+        ctx.req.allow_usb && settings.usb.enabled && !ctx.req.agent_only,
         settings.usb.max_devices,
         usb_tx,
     );
@@ -1924,7 +1963,7 @@ async fn transport(
                             }
                             // guest tools encode H.264 in the guest
                             if codec == VideoCodec::H264
-                                && ctx.profile().guest_capture
+                                && (ctx.profile().guest_capture || ctx.req.agent_only)
                                 && ctx.guest_can(|c| {
                                     c.codecs.iter().any(|x| x == "h264") && !c.capture.is_empty()
                                 })
@@ -2182,8 +2221,8 @@ async fn transport(
                                         }
                                     }
                                 } else {
-                                    let caps = settings
-                                        .input_via_guest_tools
+                                    let caps = (settings.input_via_guest_tools
+                                        || ctx.req.agent_only)
                                         .then(|| ctx.guest_caps.lock().ok().and_then(|g| g.clone()))
                                         .flatten();
                                     let mut is_key = false;
@@ -2328,7 +2367,7 @@ async fn transport(
                 }
             }
             _ = stats_tick.tick() => {
-                if !ctx.req.qmp_socket.exists()
+                if (!ctx.req.agent_only && !ctx.req.qmp_socket.exists())
                     || (watch_pid && !crate::vm::qemu::QemuManager::process_running(&ctx.req.vm_id))
                 {
                     break "the VM stopped".to_string();
@@ -2441,9 +2480,10 @@ async fn transport(
                         }
                     }
                     Some(ToRtc::Ctl(m)) => pending_ctl.push(m),
+                    Some(ToRtc::End(r)) => break r,
                     Some(ToRtc::GuestLinked) => {
                         if let Some((_, _, VideoCodec::H264)) = video {
-                            if ctx.profile().guest_capture
+                            if (ctx.profile().guest_capture || ctx.req.agent_only)
                                 && ctx.guest_can(|c| {
                                     c.codecs.iter().any(|x| x == "h264") && !c.capture.is_empty()
                                 })

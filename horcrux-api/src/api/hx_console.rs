@@ -1371,6 +1371,7 @@ mod qemu {
                 encoder_caps: hxc::encode::caps(&settings).await,
                 settings: settings.clone(),
                 qmp_socket: rt.qmp_socket,
+                agent_only: false,
                 candidate_ips: t.candidate_ips.clone(),
                 offer_sdp: sdp.to_string(),
                 allow_clipboard: t.allow_clipboard,
