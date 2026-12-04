@@ -416,7 +416,7 @@ pub fn horcrux_argv_in(
         _pid: None,
         hypervisor: vm.hypervisor.clone(),
         architecture: vm.architecture.clone(),
-        display: vm.display,
+        display: vm.display.clone(),
         hardware: vm.hardware.clone(),
         disks,
     };
