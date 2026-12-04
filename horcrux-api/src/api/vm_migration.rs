@@ -813,7 +813,11 @@ impl Plan {
             tokio::time::sleep(Duration::from_millis(500)).await;
         }
 
-        // 3. RAM + device state.
+        // 3. RAM + device state. Console USB redirection (hot-plugged
+        //    usb-redir devices on node-local sockets) cannot move: the
+        //    viewers' devices are taken out first and they are told why.
+        #[cfg(feature = "qemu")]
+        crate::console::hxc::usb::release_vm(&self.job_vm.id).await;
         if speed > 0 {
             qmp_command(
                 &sock,

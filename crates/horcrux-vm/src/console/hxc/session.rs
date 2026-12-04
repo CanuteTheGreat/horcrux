@@ -48,6 +48,8 @@ pub type GrantRenew = Arc<dyn Fn() -> Option<(String, i64)> + Send + Sync>;
 /// Told about every finished (or failed) file transfer of a session, for
 /// the audit log (C5).
 pub type FileHook = Arc<dyn Fn(super::files::FileEvent) + Send + Sync>;
+/// Called for every USB attach, detach and refusal (audit).
+pub type UsbHook = Arc<dyn Fn(super::usb::UsbEvent) + Send + Sync>;
 
 /// Everything a session needs to start.
 pub struct SessionRequest {
@@ -68,6 +70,11 @@ pub struct SessionRequest {
     pub allow_files: bool,
     /// Finished file transfers (audit).
     pub on_file: Option<FileHook>,
+    /// The client's USB devices may go into the guest (VM.Console.USB; the
+    /// node's `usb.enabled` is checked here too).
+    pub allow_usb: bool,
+    /// USB attach/detach/refusal (audit).
+    pub on_usb: Option<UsbHook>,
     /// Host end of the guest-tools port, when this VM run has one.
     pub guest_tools_socket: Option<PathBuf>,
     /// Host end of the VM's serial console (the `console` channel).
@@ -128,6 +135,11 @@ pub struct SessionStats {
     pub files_out: u64,
     pub file_bytes_in: u64,
     pub file_bytes_out: u64,
+    /// USB devices of the client in the guest now, and the usbredir bytes
+    /// each way.
+    pub usb_devices: u32,
+    pub usb_bytes_in: u64,
+    pub usb_bytes_out: u64,
     /// Id of this session's recording (C5), when it is recorded.
     pub recording: Option<String>,
     pub audio_packets: u64,
@@ -1637,6 +1649,9 @@ fn hello_msg(ctx: &Ctx, audio: bool, absolute: bool) -> String {
         "files": ctx.req.allow_files && ctx.req.settings.files.enabled && ctx.guest_can(|c| c.files),
         "print": ctx.req.allow_files && ctx.req.settings.files.enabled && ctx.req.settings.files.print
             && ctx.guest_can(|c| c.print),
+        // USB redirection needs no guest tools (QEMU usb-redir)
+        "usb": ctx.req.allow_usb && ctx.req.settings.usb.enabled,
+        "usb_max": ctx.req.settings.usb.max_devices,
         // Host-side audio (QEMU D-Bus) serves guests without tools too.
         "audio": audio && (ctx.req.settings.audio || ctx.guest_can(|c| c.audio)),
         "gamepad": ctx.req.allow_input && ctx.guest_can(|c| c.gamepad),
@@ -1750,6 +1765,18 @@ async fn transport(
         ctx.req.allow_files && settings.files.enabled,
         settings.files.max_file_mib,
     );
+    let (usb_tx, mut usb_rx) = mpsc::channel::<super::usb::UsbIn>(32);
+    let mut usb = super::usb::Hub::new(
+        &ctx.req.vm_id,
+        &ctx.req.session_id,
+        ctx.req.qmp_socket.clone(),
+        ctx.req.allow_usb && settings.usb.enabled,
+        settings.usb.max_devices,
+        usb_tx,
+    );
+    // usbredir bytes for the client, sent only when the channel takes them
+    // (a dropped piece would break the device's stream)
+    let mut usb_out: VecDeque<Vec<u8>> = VecDeque::new();
     let mut channels: HashMap<String, ChannelId> = HashMap::new();
     let mut labels: HashMap<ChannelId, String> = HashMap::new();
     let mut pending_ctl: Vec<String> = Vec::new();
@@ -1947,6 +1974,11 @@ async fn transport(
                         if label == "files" {
                             let acts = files.from_client(&d.data, d.binary);
                             file_actions(&ctx, &files, acts, &mut pending_out);
+                            continue;
+                        }
+                        if label == "usb" {
+                            let acts = usb.from_client(&d.data, d.binary);
+                            usb_actions(&ctx, &usb, acts, &mut pending_out);
                             continue;
                         }
                         let ev = match label {
@@ -2211,6 +2243,18 @@ async fn transport(
                 continue;
             }
         }
+        if let Some(b) = usb_out.front() {
+            match channels.get("usb").copied().and_then(|id| rtc.channel(id)) {
+                Some(mut ch) => {
+                    if matches!(ch.write(true, b), Ok(true)) {
+                        usb_out.pop_front();
+                        continue;
+                    }
+                    // the channel's buffer is full: retried on the next turn
+                }
+                None => usb_out.clear(),
+            }
+        }
         if let Some((label, data, binary)) = pending_out.pop_front() {
             if let Some(id) = channels.get(label).copied() {
                 if let Some(mut ch) = rtc.channel(id) {
@@ -2309,6 +2353,14 @@ async fn transport(
                 }
                 let _ = rtc.handle_input(Input::Timeout(Instant::now()));
             }
+            m = usb_rx.recv(), if usb_out.len() < 64 => {
+                if let Some(m) = m {
+                    let (acts, data) = usb.from_task(m);
+                    usb_out.extend(data);
+                    usb_actions(&ctx, &usb, acts, &mut pending_out);
+                }
+            }
+            Some(done) = usb.release.recv() => usb.release(done),
             m = from_tasks.recv() => {
                 match m {
                     Some(ToRtc::GuestFrame(data, at)) => {
@@ -2427,6 +2479,7 @@ async fn transport(
     }
     let acts = files.close();
     file_actions(&ctx, &files, acts, &mut pending_out);
+    usb.close();
     if let Some(r) = rec.take() {
         let info = tokio::task::spawn_blocking(move || r.finish()).await.ok();
         if let (Some(info), Ok(mut s)) = (info, ctx.stats.lock()) {
@@ -2434,6 +2487,30 @@ async fn transport(
         }
     }
     reason
+}
+
+/// Carry out what the USB hub asked for.
+fn usb_actions(
+    ctx: &Ctx,
+    hub: &super::usb::Hub,
+    acts: Vec<super::usb::Action>,
+    out: &mut VecDeque<(&'static str, Vec<u8>, bool)>,
+) {
+    for a in acts {
+        match a {
+            super::usb::Action::ClientText(t) => out.push_back(("usb", t.into_bytes(), false)),
+            super::usb::Action::Event(e) => {
+                if let Some(h) = &ctx.req.on_usb {
+                    h(e);
+                }
+            }
+        }
+    }
+    if let Ok(mut s) = ctx.stats.lock() {
+        s.usb_devices = hub.attached() as u32;
+        s.usb_bytes_in = hub.bytes_in;
+        s.usb_bytes_out = hub.bytes_out;
+    }
 }
 
 /// Carry out what the file relay asked for.

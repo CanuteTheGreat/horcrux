@@ -437,6 +437,22 @@ def windows(browser):
                      "Get-Printer -Name Horcrux | Out-String; "
                      "Get-Content $env:TEMP\\p.txt | Out-Printer -Name Horcrux"], 90)
     files_e2e(page, admin, vm, "windows", win_sha, win_prep, win_print)
+
+    def win_usb_has():
+        r = gexec(vm, "powershell.exe", ["-NoProfile", "-Command",
+                  "@(Get-PnpDevice -PresentOnly -ErrorAction SilentlyContinue | ? InstanceId -like 'USB\\VID_1209&PID_0001*').Count"])
+        return (r.get("stdout") or "0").strip() not in ("", "0")
+
+    def win_usb_echo(text):
+        r = gexec(vm, "powershell.exe", ["-NoProfile", "-Command",
+                  "$port = $null; for ($i = 0; $i -lt 90 -and -not $port; $i++) { "
+                  "$e = Get-CimInstance Win32_PnPEntity | ? { $_.DeviceID -like 'USB\\VID_1209&PID_0001*' -and $_.Name -like '*(COM*' } | Select -First 1; "
+                  "if ($e -and ($e.Name -match '\\((COM\\d+)\\)')) { $port = $Matches[1] } else { Start-Sleep 1 } }; "
+                  "if (-not $port) { Get-PnpDevice -PresentOnly | ? InstanceId -like 'USB\\VID_1209*' | Format-List | Out-String; exit 2 }; "
+                  "$p = New-Object System.IO.Ports.SerialPort $port,115200; $p.ReadTimeout = 15000; $p.NewLine = \"`n\"; $p.DtrEnable = $true; $p.Open(); "
+                  f"$p.Write('{text}' + \"`n\"); $l = $p.ReadLine(); $p.Close(); $l"], 150)
+        return ((r.get("stdout") or "") + (r.get("stderr") or "")).strip()
+    usb_e2e(browser, vm, "windows", win_usb_has, win_usb_echo, phone=False, denied=False)
     stats = session_stats(vm)
     RESULTS["windows_session_end"] = stats
     print("   windows session " + json.dumps(stats), flush=True)
@@ -609,6 +625,206 @@ def files_phone(browser, vm, name):
     page.close()
     ctx.close()
 
+# -------------------------------------------------------------- USB (C5)
+# A WebUSB device for the browser, injected by the test only: a CDC-ACM
+# serial adapter (pid.codes test id 1209:0001) whose data endpoint answers
+# every line upper-cased. The guest binds its own driver (Linux cdc_acm,
+# Windows usbser) to what the browser client redirects.
+FAKE_USB_JS = r"""
+(() => {
+  const str = (s) => { const b = [2 + 2 * s.length, 3]; for (const c of s) b.push(c.charCodeAt(0), 0); return new Uint8Array(b); };
+  const DEV = new Uint8Array([18, 1, 0x00, 0x02, 0xEF, 0x02, 0x01, 64, 0x09, 0x12, 0x01, 0x00, 0x00, 0x01, 1, 2, 3, 1]);
+  const CFG = new Uint8Array([
+    9, 2, 75, 0, 2, 1, 0, 0x80, 50,
+    8, 0x0B, 0, 2, 0x02, 0x02, 0x01, 0,
+    9, 4, 0, 0, 1, 0x02, 0x02, 0x01, 0,
+    5, 0x24, 0x00, 0x10, 0x01,
+    5, 0x24, 0x01, 0x00, 1,
+    4, 0x24, 0x02, 0x02,
+    5, 0x24, 0x06, 0, 1,
+    7, 5, 0x81, 0x03, 16, 0, 16,
+    9, 4, 1, 0, 2, 0x0A, 0, 0, 0,
+    7, 5, 0x02, 0x02, 64, 0, 0,
+    7, 5, 0x82, 0x02, 64, 0, 0]);
+  const STR = [new Uint8Array([4, 3, 0x09, 0x04]), str("Horcrux"), str("Horcrux Test Serial"), str("HXTEST0001")];
+  const ep = (n, dir, type) => ({ endpointNumber: n, direction: dir, type, packetSize: 64 });
+  const alt0 = { alternateSetting: 0, interfaceClass: 2, interfaceSubclass: 2, interfaceProtocol: 1, interfaceName: null, endpoints: [ep(1, "in", "interrupt")] };
+  const alt1 = { alternateSetting: 0, interfaceClass: 10, interfaceSubclass: 0, interfaceProtocol: 0, interfaceName: null, endpoints: [ep(2, "out", "bulk"), ep(2, "in", "bulk")] };
+  const ifs = [{ interfaceNumber: 0, alternate: alt0, alternates: [alt0], claimed: false }, { interfaceNumber: 1, alternate: alt1, alternates: [alt1], claimed: false }];
+  const conf = { configurationValue: 1, configurationName: null, interfaces: ifs };
+  const log = { controls: [], out: "", lineCoding: null, opened: 0, closed: 0 };
+  let rx = [], readers = [], line = "";
+  const dv = (a) => new DataView(a.buffer, a.byteOffset, a.byteLength);
+  function pump() {
+    while (rx.length && readers.length) {
+      const r = readers.shift(); const n = Math.min(r.len, rx.length);
+      const b = new Uint8Array(rx.slice(0, n)); rx = rx.slice(n);
+      r.res({ status: "ok", data: dv(b) });
+    }
+  }
+  const dev = {
+    vendorId: 0x1209, productId: 0x0001, deviceClass: 0xEF, deviceSubclass: 2, deviceProtocol: 1,
+    usbVersionMajor: 2, usbVersionMinor: 0, usbVersionSubminor: 0, deviceVersionMajor: 1, deviceVersionMinor: 0, deviceVersionSubminor: 0,
+    manufacturerName: "Horcrux", productName: "Horcrux Test Serial", serialNumber: "HXTEST0001",
+    opened: false, configuration: null, configurations: [conf],
+    async open() { this.opened = true; log.opened++; },
+    async close() { this.opened = false; log.closed++; readers.forEach((r) => r.rej(new DOMException("closed", "AbortError"))); readers = []; ifs.forEach((i) => i.claimed = false); },
+    async selectConfiguration(v) { if (v !== 1) throw new DOMException("bad", "NotFoundError"); this.configuration = conf; },
+    async claimInterface(n) { ifs[n].claimed = true; },
+    async releaseInterface(n) { ifs[n].claimed = false; },
+    async selectAlternateInterface(n, a) { if (a !== 0) throw new DOMException("bad", "NotFoundError"); },
+    async reset() {},
+    async clearHalt() {},
+    async controlTransferIn(s, len) {
+      log.controls.push(["in", s.requestType, s.recipient, s.request, s.value, s.index, len]);
+      let b = null;
+      if (s.requestType === "standard" && s.request === 6) {
+        const t = s.value >> 8, i = s.value & 0xff;
+        b = t === 1 ? DEV : t === 2 && i === 0 ? CFG : t === 3 ? STR[i] : null;
+      } else if (s.requestType === "standard" && s.request === 0) b = new Uint8Array([0, 0]);
+      else if (s.requestType === "class" && s.request === 0x21) b = log.lineCoding || new Uint8Array([0x00, 0xC2, 0x01, 0x00, 0, 0, 8]);
+      if (!b) return { status: "stall", data: undefined };
+      return { status: "ok", data: dv(b.slice(0, len)) };
+    },
+    async controlTransferOut(s, data) {
+      const b = data ? new Uint8Array(data.buffer || data, data.byteOffset || 0, data.byteLength) : new Uint8Array(0);
+      log.controls.push(["out", s.requestType, s.recipient, s.request, s.value, s.index, b.length]);
+      if (s.requestType === "class" && s.request === 0x20) log.lineCoding = b.slice();
+      else if (!(s.requestType === "class" && s.request === 0x22) && !(s.requestType === "standard")) return { status: "stall", bytesWritten: 0 };
+      return { status: "ok", bytesWritten: b.length };
+    },
+    transferIn(n, len) {
+      if (n === 1) return new Promise(() => {});        // no serial state notifications
+      return new Promise((res, rej) => { readers.push({ len, res, rej }); pump(); });
+    },
+    async transferOut(n, data) {
+      const b = new Uint8Array(data.buffer || data, data.byteOffset || 0, data.byteLength);
+      for (const c of b) {
+        const ch = String.fromCharCode(c); log.out += ch; line += ch;
+        if (ch === "\n" || ch === "\r") { if (line.trim()) for (const x of line.trim().toUpperCase() + "\n") rx.push(x.charCodeAt(0)); line = ""; }
+      }
+      pump();
+      return { status: "ok", bytesWritten: b.length };
+    },
+  };
+  const usb = { requestDevice: async () => dev, getDevices: async () => [dev], addEventListener() {}, removeEventListener() {} };
+  Object.defineProperty(Navigator.prototype, "usb", { get: () => usb, configurable: true });
+  window.hxcFakeUsb = log;
+})();
+"""
+
+
+def usb_e2e(browser, vm, name, guest_has, guest_echo, phone=True, denied=True):
+    """USB redirection through the browser client (real UI: USB button,
+    panel, Add device): the guest's own driver binds the redirected device
+    and a line written in the guest comes back through it; detach takes it
+    out; a user without VM.Console.USB is refused.
+    guest_has() -> True when the guest sees 1209:0001; guest_echo(text) ->
+    what the guest read back after writing text to the serial port."""
+    ctx = login_context(browser, "admin", "admin")
+    ctx.add_init_script(FAKE_USB_JS)
+    page = open_console(ctx, vm, f"{name}-usb")
+    hello = wait_js(page, "window.hxc.hello && window.hxc.hello.usb !== undefined && window.hxc.hello", 30) or {}
+    check(hello.get("usb") and not page.evaluate("document.getElementById('btn-usb').hidden"),
+          f"{name}: the session allows USB and shows the USB button (usb_max {hello.get('usb_max')})")
+    page.click("#btn-usb")
+    page.click("#usb-add")
+    t0 = time.time()
+    ev = wait_js(page, "window.hxc.usb.events.find(e => e.t === 'connected' || e.t === 'detached') || null", 60)
+    check(ev and ev.get("t") == "connected",
+          f"{name}: the device goes into the guest ({ev}; usbredir peer {ev and ev.get('peer')!r})")
+    seen = False
+    end = time.time() + 90
+    while time.time() < end and not seen:
+        seen = guest_has()
+        if not seen:
+            time.sleep(2)
+    RESULTS[f"{name}_usb_attach_s"] = round(time.time() - t0, 1)
+    page.screenshot(path=f"{OUT}/{name}-usb-panel.png")
+    check(seen, f"{name}: the guest enumerates the redirected device 1209:0001 ({time.time() - t0:.1f} s)")
+    nonce = f"hx-usb-{os.urandom(4).hex()}"
+    echo = guest_echo(nonce)
+    sent = page.evaluate("window.hxcFakeUsb.out")
+    check(nonce.upper() in (echo or "") and nonce in sent,
+          f"{name}: a line the guest writes to the device reaches it and the device's answer reaches the guest "
+          f"(sent {nonce!r}, guest read {echo!r}; controls {len(page.evaluate('window.hxcFakeUsb.controls'))}, "
+          f"line coding {page.evaluate('window.hxcFakeUsb.lineCoding && [...window.hxcFakeUsb.lineCoding]')})")
+    st = session_stats(vm)
+    check(st.get("usb_devices") == 1 and st.get("usb_bytes_in", 0) > 0 and st.get("usb_bytes_out", 0) > 0,
+          f"{name}: session numbers show the device ({st.get('usb_devices')} device, {st.get('usb_bytes_in')} B in, "
+          f"{st.get('usb_bytes_out')} B out)")
+    page.click("#usb-list button")
+    gone = False
+    end = time.time() + 30
+    while time.time() < end and not gone:
+        gone = not guest_has()
+        if not gone:
+            time.sleep(1)
+    st = session_stats(vm)
+    check(gone and st.get("usb_devices") == 0 and page.evaluate("window.hxcFakeUsb.closed") >= 1,
+          f"{name}: Detach takes the device out of the guest and gives it back ({st.get('usb_devices')} left)")
+    _, audit = call("GET", "/audit/events?limit=500", token=ADMIN, ok=None)
+    text = json.dumps(audit)
+    check("ConsoleUsb" in text and "console USB attached: Horcrux Test Serial (1209:0001)" in text
+          and "console USB detached: Horcrux Test Serial (1209:0001)" in text,
+          f"{name}: attach and detach are in the audit log")
+    page.close()
+    ctx.close()
+    # without VM.Console.USB: no button, and the node refuses a raw attach
+    if denied:
+        usb_denied(browser, vm, name, guest_has)
+    if phone:
+        usb_phone(browser, vm, name, guest_has)
+
+
+def usb_denied(browser, vm, name, guest_has):
+    ctx = login_context(browser, "hxgview", "Hxg-e2e-pass-1")
+    ctx.add_init_script(FAKE_USB_JS)
+    page = open_console(ctx, vm, f"{name}-nousb")
+    wait_js(page, "window.hxc.hello", 30)
+    reason = page.evaluate("""() => new Promise((res) => {
+        const d = window.hxc.usb; const before = d.events.length;
+        navigator.usb.requestDevice({filters: []}).then((dev) => d.attach(dev)).catch((e) => res('client: ' + e.message));
+        const t = setInterval(() => { const e = d.events.slice(before).find(x => x.t === 'detached'); if (e) { clearInterval(t); res(e.reason); } }, 200);
+        setTimeout(() => res(null), 20000);
+    })""")
+    hidden = page.evaluate("document.getElementById('btn-usb').hidden")
+    check(hidden and reason and "VM.Console.USB" in reason and not guest_has(),
+          f"{name}: a user without VM.Console.USB gets no USB button and the node refuses an attach ({reason!r})")
+    page.close()
+    ctx.close()
+
+
+def usb_phone(browser, vm, name, guest_has):
+    if True:
+        from playwright.sync_api import devices
+        ctx = browser.new_context(**dict(devices["Pixel 7"]), ignore_https_errors=True, color_scheme="dark")
+        assert ctx.request.post(BASE + "/api/auth/login", data={"username": "admin", "password": "admin"}).ok
+        ctx.add_init_script(FAKE_USB_JS)
+        page = open_console(ctx, vm, f"{name}-usb-phone")
+        wait_js(page, "window.hxc.hello && window.hxc.hello.usb", 30)
+        page.tap("#btn-usb")
+        page.tap("#usb-add")
+        ev = wait_js(page, "window.hxc.usb.events.find(e => e.t === 'connected' || e.t === 'detached') || null", 60)
+        box = page.evaluate("(() => { const r = document.getElementById('usb').getBoundingClientRect(); return [r.width, innerWidth]; })()")
+        tall = page.evaluate("document.querySelector('#usb-list li') ? document.querySelector('#usb-list li').getBoundingClientRect().height : 0")
+        page.screenshot(path=f"{OUT}/{name}-usb-phone-dark.png")
+        seen = wait_js_guest(guest_has, 60)
+        check(ev and ev.get("t") == "connected" and seen and box[0] >= box[1] - 1 and tall >= 44,
+              f"{name}: on a phone (Android Chrome has WebUSB) the USB panel fills the screen and the device goes in ({ev}, {box}, row {tall} px)")
+        page.tap("#usb-list button")
+        page.close()
+        ctx.close()
+
+
+def wait_js_guest(fn, secs):
+    end = time.time() + secs
+    while time.time() < end:
+        if fn():
+            return True
+        time.sleep(2)
+    return fn()
+
 # -------------------------------------------------------------------- Linux
 def linux(browser):
     vm = "hxg-deb"
@@ -690,6 +906,20 @@ def linux(browser):
         desktop_files_e2e(check, RESULTS, OUT, BASE, vm, desk, lin_sha, gexec, "admin", print_cmd=lin_print)
     else:
         print("note - HXG_DESKTOP_BIN not set: the desktop client's file checks did not run", flush=True)
+
+    def lin_usb_has():
+        r = gexec(vm, "/bin/sh", ["-c", "for d in /sys/bus/usb/devices/*; do [ \"$(cat $d/idVendor 2>/dev/null)$(cat $d/idProduct 2>/dev/null)\" = 12090001 ] && echo $d; done"])
+        return bool((r.get("stdout") or "").strip())
+
+    def lin_usb_echo(text):
+        r = gexec(vm, "/bin/sh", ["-c",
+                  "d=$(ls /dev/serial/by-id/*HXTEST0001* 2>/dev/null | head -1); "
+                  "for i in $(seq 40); do [ -n \"$d\" ] && [ -e \"$d\" ] && break; sleep 0.5; d=$(ls /dev/serial/by-id/*HXTEST0001* 2>/dev/null | head -1); done; "
+                  "[ -n \"$d\" ] || { ls -l /dev/ttyACM* /dev/serial/by-id 2>&1; dmesg | tail -20; exit 2; }; "
+                  "stty -F \"$d\" 115200 raw -echo -hupcl; exec 3<>\"$d\"; "
+                  f"printf '%s\\n' '{text}' >&3; timeout 15 head -n1 <&3"], 60)
+        return ((r.get("stdout") or "") + (r.get("stderr") or "")).strip()
+    usb_e2e(browser, vm, "linux", lin_usb_has, lin_usb_echo)
     # the UI's guest tools bar on the VM console page
     ui = admin.new_page()
     ui.goto(f"{BASE}/vms/{vm}/console")

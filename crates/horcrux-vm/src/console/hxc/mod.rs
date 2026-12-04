@@ -29,6 +29,7 @@ pub mod qemu_dbus;
 pub mod record;
 pub mod relay;
 pub mod session;
+pub mod usb;
 pub use super::hxc_settings as settings;
 
 use horcrux_common::console::{ConsoleProfile, ConsoleSettings};

@@ -1498,7 +1498,62 @@ window uploads them, print jobs are saved to `print_dir` (default the
 Downloads folder) and opened (`open_print_jobs`); settings `download_dir`,
 `upload_dir`, `files_key`, `files_notice_secs` (docs/CONSOLE-DESKTOP.md).
 
-Open (C5): USB redirection.
+Done - USB redirection, browser client (2026-12-04):
+- The viewer's client is the usbredir *host* (it owns the device), QEMU's
+  `usb-redir` device the usbredir *guest*; no guest tools are needed, the
+  guest's own drivers bind the device. Per attached device the node
+  hot-plugs (QMP) a unix-socket chardev next to the VM's QMP socket and a
+  `usb-redir` device on the VM's USB bus, and relays the usbredir byte
+  stream between that socket and the session's `usb` data channel
+  unchanged (`hxc/usb.rs`; JSON `attach`/`detach` -> `attached`/`detached`
+  with a reason, binary `dev u8` + bytes). The node never drops a piece of
+  the stream: what the channel does not take now waits, and the device's
+  socket is not read while 64 messages wait. Detaching, the session
+  ending, the VM stopping and a live migration (the target has no such
+  devices: `release_vm` before `migrate`, the viewer is told to attach
+  again) unplug the device and remove the chardev.
+- Rights and audit: VM.Console.USB (VMAdmin, VMUser, resume grants),
+  `[console.usb] enabled` (default on), `max_devices` (default 4, 1-16),
+  `audit` (default on): every attach, detach and refusal is audited
+  (`ConsoleUsb`, vendor/product id and name as the client reported them);
+  session numbers `usb_devices`, `usb_bytes_in/out`. System > Horcrux
+  Console > "Files, printer and USB" holds the file, printer and USB
+  settings.
+- Web client (Chrome, Edge, Opera on computers and Android; WebUSB): USB
+  button when the session allows it, a panel (full screen on phones) with
+  Add device (the browser's device chooser), the devices in the guest and
+  Detach; unplugging the device detaches it. The usbredir host is in the
+  page: hello (caps connect_device_version, ep_info_max_packet_size,
+  32bits_bulk_length; 32-bit ids), interface and endpoint info and the
+  device descriptor from the device's own descriptors, control, bulk and
+  interrupt transfers (interrupt IN polled while the guest receives),
+  configuration and alternate settings, reset, clear-halt, cancel (data a
+  cancelled read brings goes to the next read of that endpoint).
+  Browsers without WebUSB (Safari, Firefox) show the panel with what to use
+  instead.
+- Limits, by the platform: browsers keep keyboards, mice, storage, audio,
+  video and smart cards to themselves (WebUSB's protected classes: the
+  claim is refused and the panel says so); isochronous endpoints (webcams,
+  USB audio) and bulk streams are refused to the guest; the device's speed
+  is inferred from its descriptors (WebUSB does not tell it).
+
+Proof: `hx-console-guest-e2e.yml`, `hx_console_guest_e2e.py` `usb_e2e`
+(Debian and Windows 11 guests, headless Chromium with a test WebUSB device
+injected by the test: a CDC-ACM serial adapter, pid.codes test id
+1209:0001, whose data endpoint answers each line upper-cased): the USB
+button and Add device put it into the guest, the guest enumerates it with
+its own driver (Linux `cdc_acm` /dev/ttyACM, Windows `usbser` COM port), a
+line written to the port in the guest reaches the device and the
+device's answer is read back in the guest; the session numbers show it;
+Detach takes it out of the guest; attach and detach are audited; a user
+without VM.Console.USB has no USB button and the node refuses an attach;
+the panel on a phone (Pixel 7, dark) with the device going in.
+
+Open (C5): USB redirection in the native clients (desktop: libusb; Android:
+UsbManager's file descriptor into libusb). iOS and iPadOS have no API for
+an app to own an arbitrary USB device (DriverKit on iPad needs a
+per-driver Apple entitlement for a known device), so the iOS app has no
+USB redirection.
 
 ### C7 status (phones and tablets; step 1 = mobile web, 2026-11-29)
 

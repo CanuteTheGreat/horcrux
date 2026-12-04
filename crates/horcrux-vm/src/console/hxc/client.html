@@ -82,15 +82,15 @@
   #vpad .knob { width: 40%; height: 40%; border-radius: 50%; background: rgba(255,255,255,.55); pointer-events: none; }
   #vpad .dp { width: 11vmin; height: 11vmin; max-width: 54px; max-height: 54px; border-radius: 8px; }
   /* files and drives (C5): a panel over the picture, full screen on phones */
-  #files { position: absolute; right: .6rem; top: .6rem; bottom: .6rem; width: min(30rem, calc(100% - 1.2rem)); z-index: 5;
+  #files, #usb { position: absolute; right: .6rem; top: .6rem; bottom: .6rem; width: min(30rem, calc(100% - 1.2rem)); z-index: 5;
            display: flex; flex-direction: column; background: var(--bar); color: var(--fg); border: 1px solid var(--line);
            border-radius: 8px; box-shadow: 0 6px 24px rgba(0,0,0,.45); }
-  #files header { display: flex; gap: .4rem; align-items: center; padding: .5rem .6rem; border-bottom: 1px solid var(--line); }
-  #files header strong { flex: 1; }
-  #files button, #toasts button, #toasts a { background: var(--btn); color: var(--fg); border: 1px solid var(--btnline); border-radius: 4px;
+  #files header, #usb header { display: flex; gap: .4rem; align-items: center; padding: .5rem .6rem; border-bottom: 1px solid var(--line); }
+  #files header strong, #usb header strong { flex: 1; }
+  #files button, #usb button, #toasts button, #toasts a { background: var(--btn); color: var(--fg); border: 1px solid var(--btnline); border-radius: 4px;
            padding: .25rem .6rem; font: inherit; cursor: pointer; text-decoration: none; }
-  @media (hover: hover) { #files button:hover, #toasts button:hover, #toasts a:hover { background: var(--btnh); } }
-  body.touch #files button, body.touch #toasts button, body.touch #toasts a { min-height: 44px; min-width: 44px; }
+  @media (hover: hover) { #files button:hover, #usb button:hover, #toasts button:hover, #toasts a:hover { background: var(--btnh); } }
+  body.touch #files button, body.touch #usb button, body.touch #toasts button, body.touch #toasts a { min-height: 44px; min-width: 44px; }
   #files-path { display: flex; flex-wrap: wrap; gap: .2rem; padding: .4rem .6rem; color: var(--muted); border-bottom: 1px solid var(--line); }
   #files-path button { padding: .1rem .4rem; }
   #files-list, #files-xfers { touch-action: pan-x pan-y; }
@@ -105,6 +105,12 @@
   .xfer { padding: .35rem .6rem; display: grid; grid-template-columns: 1fr auto; gap: .2rem .5rem; align-items: center; }
   .xfer progress { grid-column: 1 / -1; width: 100%; height: 6px; accent-color: var(--on); }
   .xfer.err { color: #f85149; }
+  #usb-list { flex: 1; overflow: auto; margin: 0; padding: 0; list-style: none; touch-action: pan-x pan-y; }
+  #usb-list li { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; padding: .45rem .6rem; border-bottom: 1px solid var(--line); }
+  body.touch #usb-list li { min-height: 44px; box-sizing: border-box; }
+  #usb-list .n { flex: 1 1 10rem; overflow: hidden; text-overflow: ellipsis; }
+  #usb-list .s { color: var(--muted); font-size: .9em; }
+  #usb-note { padding: .5rem .6rem; color: var(--muted); }
   #files.drop { outline: 3px dashed var(--on); outline-offset: -6px; }
   #toasts { position: absolute; left: 50%; bottom: calc(1rem + env(safe-area-inset-bottom)); transform: translateX(-50%); z-index: 6;
             display: flex; flex-direction: column; gap: .4rem; width: min(30rem, calc(100% - 1.2rem)); }
@@ -112,7 +118,7 @@
            box-shadow: 0 6px 24px rgba(0,0,0,.45); display: flex; flex-wrap: wrap; gap: .4rem; align-items: center; }
   .toast span { flex: 1 1 12rem; }
   @media (max-width: 700px) {
-    #files { inset: 0; width: auto; border-radius: 0; border: 0; padding-bottom: env(safe-area-inset-bottom); }
+    #files, #usb { inset: 0; width: auto; border-radius: 0; border: 0; padding-bottom: env(safe-area-inset-bottom); }
   }
   @media (max-width: 700px) {
     #title, #stats { display: none; }
@@ -134,6 +140,7 @@
     <button id="btn-pad" class="touch-only" title="On-screen gamepad" aria-pressed="false" hidden>Gamepad</button>
     <button id="btn-fit" class="touch-only" title="Undo the zoom" hidden>Fit</button>
     <button id="btn-saver" class="touch-only" title="Data saver: lower bitrate and frame rate (mobile data, battery)" aria-pressed="false">Data saver</button>
+    <button id="btn-usb" title="USB: use a USB device of this computer or phone in the guest" aria-pressed="false" hidden>USB</button>
     <button id="btn-files" title="Files: browse the guest's folder, upload and download (drop files on the picture to upload)" aria-pressed="false" hidden>Files</button>
     <button id="btn-cad" title="Send Ctrl+Alt+Del"><span class="long">Ctrl+Alt+Del</span><span class="short">C-A-Del</span></button>
     <button id="btn-full" title="Full screen"><span class="long">Full screen</span><span class="short">Full</span></button>
@@ -148,6 +155,11 @@
   <div id="files-note" hidden></div>
   <div id="files-xfers" aria-live="polite"></div>
   <input id="files-input" type="file" multiple hidden>
+</section>
+<section id="usb" hidden aria-label="USB devices in the guest">
+  <header><strong>USB devices in the guest</strong><button id="usb-add" title="Choose a USB device of this device to use in the guest">Add device</button><button id="usb-close" title="Close">Close</button></header>
+  <div id="usb-note"></div>
+  <ul id="usb-list" aria-live="polite"></ul>
 </section>
 <div id="toasts" aria-live="polite"></div></div>
 <div id="keybar" hidden></div>
@@ -503,6 +515,8 @@
       hxc.recording = !!m.recording; document.getElementById("rec").hidden = !m.recording;
       document.getElementById("btn-files").hidden = !m.files;
       if (!m.files) showFiles(false);
+      document.getElementById("btn-usb").hidden = !m.usb;
+      if (!m.usb) { showUsb(false); usbReset("USB redirection is not allowed in this session"); }
       if (m.width) hxc.guest = { width: m.width, height: m.height };
       setState("connected", "Connected: " + (m.codec || "?") + " via " + (m.encoder || "?") + ", " + m.profile + (m.input ? "" : " (view only)") + (hxc.node ? " on " + hxc.node : ""));
       if (hxc.onHello) hxc.onHello(m);
@@ -716,7 +730,7 @@
   }
   // touches on the on-screen gamepad are the gamepad's, not the screen's
   // ...and so are touches on the files panel and the print notices
-  const onPad = (e) => !!(e.target && e.target.closest && e.target.closest("#vpad .c, #files, #toasts"));
+  const onPad = (e) => !!(e.target && e.target.closest && e.target.closest("#vpad .c, #files, #usb, #toasts"));
   function onDown(e) {
     lastPointerType = e.pointerType;
     if (e.pointerType !== "touch" || onPad(e)) return;
@@ -1357,6 +1371,415 @@
     });
   }
 
+  // USB redirection (C5): this browser is the usbredir host of a WebUSB
+  // device, QEMU's usb-redir device in the guest its peer. `usb` channel:
+  // JSON control ({t:"attach",dev,vid,pid,name} / {t:"detach",dev} ->
+  // {t:"attached",dev} / {t:"detached",dev,reason}) and binary messages
+  // (dev u8 + usbredir bytes, any split). The protocol: 12-byte header
+  // (type u32, length u32, id u32, little endian), a type header, data.
+  const U = hxc.usb = { devs: new Map(), events: [], supported: !!(navigator.usb && navigator.usb.requestDevice) };
+  const usbEls = { panel: document.getElementById("usb"), list: document.getElementById("usb-list"), note: document.getElementById("usb-note"),
+                   btn: document.getElementById("btn-usb"), add: document.getElementById("usb-add") };
+  const RT = { HELLO: 0, CONNECT: 1, DISCONNECT: 2, RESET: 3, IFINFO: 4, EPINFO: 5, SETCFG: 6, GETCFG: 7, CFGST: 8, SETALT: 9, GETALT: 10, ALTST: 11,
+               ISOSTART: 12, ISOSTOP: 13, ISOST: 14, INTSTART: 15, INTSTOP: 16, INTST: 17, STREAMSALLOC: 18, STREAMSFREE: 19, STREAMSST: 20,
+               CANCEL: 21, FILTERREJECT: 22, FILTER: 23, DISCACK: 24, BRECVSTART: 25, BRECVSTOP: 26, BRECVST: 27,
+               CONTROL: 100, BULK: 101, ISO: 102, INTR: 103, BBULK: 104 };
+  const CAP_DEVVER = 1, CAP_EPMAXP = 4, CAP_BULK32 = 6;
+  const OUR_CAPS = (1 << CAP_DEVVER) | (1 << CAP_EPMAXP) | (1 << CAP_BULK32);
+  const ST = { ok: 0, cancelled: 1, inval: 2, ioerror: 3, stall: 4, timeout: 5, babble: 6 };
+  const both = (D, cap) => D.peerCaps !== null && (D.peerCaps & (1 << cap)) !== 0 && (OUR_CAPS & (1 << cap)) !== 0;
+  // length of the type header of a message QEMU sends us
+  function typeHeaderLen(D, t) {
+    switch (t) {
+      case RT.HELLO: return 64;
+      case RT.SETCFG: case RT.GETALT: case RT.ISOSTOP: case RT.INTSTART: case RT.INTSTOP: return 1;
+      case RT.SETALT: return 2;
+      case RT.ISOSTART: return 3;
+      case RT.STREAMSALLOC: return 8;
+      case RT.STREAMSFREE: return 4;
+      case RT.BRECVSTART: return 10;
+      case RT.BRECVSTOP: return 5;
+      case RT.CONTROL: return 10;
+      case RT.BULK: return both(D, CAP_BULK32) ? 10 : 8;
+      case RT.ISO: case RT.INTR: return 4;
+      default: return 0;
+    }
+  }
+  function usbNote(text) { usbEls.note.textContent = text || ""; usbEls.note.hidden = !text; }
+  function showUsb(on) {
+    usbEls.panel.hidden = !on; usbEls.btn.setAttribute("aria-pressed", on ? "true" : "false");
+    if (on) renderUsb(); else video.focus();
+  }
+  function usbSendJson(o) { const c = ch.usb; if (c && c.readyState === "open") { c.send(JSON.stringify(o)); return true; } return false; }
+  function usbWire(D, bytes) {
+    const c = ch.usb; if (!c || c.readyState !== "open") return;
+    for (let off = 0; off < bytes.length; off += 16384) {
+      const piece = bytes.subarray(off, Math.min(bytes.length, off + 16384));
+      const m = new Uint8Array(piece.length + 1); m[0] = D.dev; m.set(piece, 1); c.send(m);
+    }
+  }
+  // one usbredir message: header, type header (bytes), data (bytes)
+  function usbSend(D, type, id, th, data) {
+    th = th || new Uint8Array(0); data = data || new Uint8Array(0);
+    const m = new Uint8Array(12 + th.length + data.length), v = new DataView(m.buffer);
+    v.setUint32(0, type, true); v.setUint32(4, th.length + data.length, true); v.setUint32(8, id >>> 0, true);
+    m.set(th, 12); m.set(data, 12 + th.length);
+    usbWire(D, m);
+  }
+  function bytesOf(n, fill) { const b = new Uint8Array(n); fill(new DataView(b.buffer)); return b; }
+  const u8 = (dv) => dv ? new Uint8Array(dv.buffer, dv.byteOffset, dv.byteLength) : new Uint8Array(0);
+  const ustatus = (r) => r === "ok" ? ST.ok : r === "stall" ? ST.stall : r === "babble" ? ST.babble : ST.ioerror;
+  // descriptors as the device has them (the guest reads the same bytes)
+  async function readDescriptors(d) {
+    const get = async (type, idx, len) => {
+      const r = await d.controlTransferIn({ requestType: "standard", recipient: "device", request: 6, value: (type << 8) | idx, index: 0 }, len);
+      if (r.status !== "ok" || !r.data) throw new Error("descriptor " + type + " " + r.status);
+      return u8(r.data);
+    };
+    const dd = await get(1, 0, 18);
+    const cfgs = [];
+    for (let i = 0; i < dd[17]; i++) {
+      const h = await get(2, i, 9);
+      const total = h[2] | (h[3] << 8);
+      cfgs.push(parseConfig(await get(2, i, total)));
+    }
+    return { bcdUSB: dd[2] | (dd[3] << 8), cls: dd[4], sub: dd[5], proto: dd[6], ep0: dd[7] || 64, bcdDevice: dd[12] | (dd[13] << 8), cfgs };
+  }
+  function parseConfig(b) {
+    const cfg = { value: b[5], ifaces: new Map() };
+    let cur = null;
+    for (let o = 0; o + 2 <= b.length && b[o] >= 2; o += b[o]) {
+      const t = b[o + 1];
+      if (t === 4 && o + 9 <= b.length) {
+        cur = { num: b[o + 2], alt: b[o + 3], cls: b[o + 5], sub: b[o + 6], proto: b[o + 7], eps: [] };
+        if (!cfg.ifaces.has(cur.num)) cfg.ifaces.set(cur.num, new Map());
+        cfg.ifaces.get(cur.num).set(cur.alt, cur);
+      } else if (t === 5 && cur && o + 7 <= b.length) {
+        cur.eps.push({ addr: b[o + 2], type: b[o + 3] & 3, maxp: b[o + 4] | (b[o + 5] << 8), interval: b[o + 6] });
+      }
+    }
+    return cfg;
+  }
+  // without readable descriptors: what WebUSB tells
+  function descriptorsFromWebUsb(d) {
+    const cfgs = (d.configurations || []).map((c) => {
+      const cfg = { value: c.configurationValue, ifaces: new Map() };
+      for (const i of c.interfaces) {
+        const m = new Map();
+        for (const a of i.alternates) {
+          m.set(a.alternateSetting, { num: i.interfaceNumber, alt: a.alternateSetting, cls: a.interfaceClass, sub: a.interfaceSubclass, proto: a.interfaceProtocol,
+            eps: a.endpoints.map((e) => ({ addr: e.endpointNumber | (e.direction === "in" ? 0x80 : 0), type: { control: 0, isochronous: 1, bulk: 2, interrupt: 3 }[e.type] || 2, maxp: e.packetSize, interval: 1 })) });
+        }
+        cfg.ifaces.set(i.interfaceNumber, m);
+      }
+      return cfg;
+    });
+    return { bcdUSB: (d.usbVersionMajor << 8) | (d.usbVersionMinor << 4) | d.usbVersionSubminor, cls: d.deviceClass, sub: d.deviceSubclass, proto: d.deviceProtocol, ep0: 64,
+             bcdDevice: (d.deviceVersionMajor << 8) | (d.deviceVersionMinor << 4) | d.deviceVersionSubminor, cfgs };
+  }
+  const curCfg = (D) => D.desc.cfgs.find((c) => c.value === D.cfg) || null;
+  function curAlts(D) {
+    const c = curCfg(D); if (!c) return [];
+    return [...c.ifaces.entries()].map(([n, alts]) => alts.get(D.alts[n] || 0) || alts.values().next().value);
+  }
+  function speedOf(desc) {
+    if (desc.bcdUSB >= 0x300) return 3;
+    const eps = desc.cfgs.flatMap((c) => [...c.ifaces.values()].flatMap((m) => [...m.values()].flatMap((a) => a.eps)));
+    if (eps.some((e) => (e.type === 2 && (e.maxp & 0x7ff) === 512) || (e.type !== 2 && (e.maxp & 0x7ff) > 64) || (e.maxp & 0x1800))) return 2;
+    if (desc.ep0 === 8 && eps.every((e) => (e.maxp & 0x7ff) <= 8) && desc.bcdUSB < 0x200) return 0;
+    return 1;
+  }
+  function sendInfo(D) {
+    const alts = curAlts(D);
+    usbSend(D, RT.IFINFO, 0, bytesOf(4 + 128, (v) => {
+      v.setUint32(0, alts.length, true);
+      alts.forEach((a, i) => { v.setUint8(4 + i, a.num); v.setUint8(36 + i, a.cls); v.setUint8(68 + i, a.sub); v.setUint8(100 + i, a.proto); });
+    }));
+    const epmaxp = both(D, CAP_EPMAXP);
+    usbSend(D, RT.EPINFO, 0, bytesOf(96 + (epmaxp ? 64 : 0), (v) => {
+      for (let i = 0; i < 32; i++) v.setUint8(i, 255);
+      for (const i of [0, 16]) { v.setUint8(i, 0); if (epmaxp) v.setUint16(96 + i * 2, D.desc.ep0, true); }
+      for (const a of alts) for (const e of a.eps) {
+        const i = ((e.addr & 0x80) >> 3) | (e.addr & 0x0f);
+        v.setUint8(i, e.type); v.setUint8(32 + i, e.interval); v.setUint8(64 + i, a.num);
+        if (epmaxp) v.setUint16(96 + i * 2, e.maxp, true);
+      }
+    }));
+  }
+  function sendConnect(D) {
+    const dv = both(D, CAP_DEVVER);
+    usbSend(D, RT.CONNECT, 0, bytesOf(dv ? 10 : 8, (v) => {
+      v.setUint8(0, speedOf(D.desc)); v.setUint8(1, D.desc.cls); v.setUint8(2, D.desc.sub); v.setUint8(3, D.desc.proto);
+      v.setUint16(4, D.device.vendorId, true); v.setUint16(6, D.device.productId, true);
+      if (dv) v.setUint16(8, D.desc.bcdDevice, true);
+    }));
+  }
+  async function claimAll(D) {
+    const d = D.device, refused = [];
+    if (!d.configuration) { D.cfg = 0; return refused; }
+    D.cfg = d.configuration.configurationValue;
+    for (const i of d.configuration.interfaces) {
+      if (i.claimed) continue;
+      try { await d.claimInterface(i.interfaceNumber); } catch (e) { refused.push(i.interfaceNumber); }
+      D.alts[i.interfaceNumber] = i.alternate ? i.alternate.alternateSetting : 0;
+    }
+    return refused;
+  }
+  function stopIntr(D) { for (const k of Object.keys(D.intr)) D.intr[k] = false; }
+  async function intrLoop(D, ep) {
+    const num = ep & 0x0f, i = ((ep & 0x80) >> 3) | num;
+    const e = curAlts(D).flatMap((a) => a.eps).find((x) => x.addr === ep);
+    const len = e ? (e.maxp & 0x7ff) * (1 + ((e.maxp >> 11) & 3)) : 64;
+    while (D.intr[i] && U.devs.get(D.dev) === D) {
+      let r;
+      try { r = await D.device.transferIn(num, len); } catch (err) { if (!D.intr[i]) break; gone(D, err); break; }
+      if (!D.intr[i] || U.devs.get(D.dev) !== D) break;
+      const data = u8(r.data);
+      usbSend(D, RT.INTR, 0, bytesOf(4, (v) => { v.setUint8(0, ep); v.setUint8(1, ustatus(r.status)); v.setUint16(2, data.length, true); }), data);
+      if (r.status !== "ok") await new Promise((res) => setTimeout(res, 10));
+    }
+  }
+  function gone(D, err) {
+    if (err && (err.name === "NotFoundError" || /disconnected/i.test(String(err.message)))) usbDetach(D, "the device was unplugged");
+  }
+  // a guest request for the device
+  async function usbHandle(D, type, id, th, data) {
+    const d = D.device, tv = new DataView(th.buffer, th.byteOffset, th.byteLength);
+    const reply = (t, h, payload) => { if (D.cancelled.delete(id) && t !== RT.CFGST && t !== RT.ALTST) return; usbSend(D, t, id, h, payload); };
+    switch (type) {
+      case RT.HELLO: {
+        D.peerCaps = data.length >= 4 ? new DataView(data.buffer, data.byteOffset, 4).getUint32(0, true) : 0;
+        const ver = new TextDecoder().decode(th).replace(/\0.*$/s, "");
+        D.peer = ver;
+        // the node may pass QEMU's hello on before it says "attached"
+        if (D.helloSent) usbConnected(D);
+        return;
+      }
+      case RT.RESET: {
+        stopIntr(D);
+        try { await d.reset(); } catch (e) { gone(D, e); }
+        try { await claimAll(D); } catch (_) {}
+        return;
+      }
+      case RT.SETCFG: {
+        const v = tv.getUint8(0); let st = ST.ok;
+        stopIntr(D);
+        try { if (v === 0) st = ST.inval; else { await d.selectConfiguration(v); D.alts = {}; await claimAll(D); } } catch (e) { st = ST.ioerror; gone(D, e); }
+        usbSend(D, RT.CFGST, id, bytesOf(2, (x) => { x.setUint8(0, st); x.setUint8(1, D.cfg); }));
+        sendInfo(D);
+        return;
+      }
+      case RT.GETCFG:
+        usbSend(D, RT.CFGST, id, bytesOf(2, (x) => { x.setUint8(0, ST.ok); x.setUint8(1, D.cfg); }));
+        return;
+      case RT.SETALT: {
+        const intf = tv.getUint8(0), alt = tv.getUint8(1); let st = ST.ok;
+        stopIntr(D);
+        try { await d.selectAlternateInterface(intf, alt); D.alts[intf] = alt; } catch (e) { st = ST.ioerror; gone(D, e); }
+        usbSend(D, RT.ALTST, id, bytesOf(3, (x) => { x.setUint8(0, st); x.setUint8(1, intf); x.setUint8(2, D.alts[intf] || 0); }));
+        sendInfo(D);
+        return;
+      }
+      case RT.GETALT: {
+        const intf = tv.getUint8(0), known = curAlts(D).some((a) => a.num === intf);
+        usbSend(D, RT.ALTST, id, bytesOf(3, (x) => { x.setUint8(0, known ? ST.ok : ST.inval); x.setUint8(1, intf); x.setUint8(2, known ? (D.alts[intf] || 0) : 255); }));
+        return;
+      }
+      case RT.INTSTART: case RT.INTSTOP: {
+        const ep = tv.getUint8(0), i = ((ep & 0x80) >> 3) | (ep & 0x0f);
+        const on = type === RT.INTSTART;
+        usbSend(D, RT.INTST, id, bytesOf(2, (x) => { x.setUint8(0, ST.ok); x.setUint8(1, ep); }));
+        if (on && !D.intr[i]) { D.intr[i] = true; intrLoop(D, ep); } else if (!on) D.intr[i] = false;
+        return;
+      }
+      case RT.ISOSTART: case RT.ISOSTOP: {
+        // browsers have isochronous transfers only for some devices; not carried
+        const ep = tv.getUint8(0);
+        usbSend(D, RT.ISOST, id, bytesOf(2, (x) => { x.setUint8(0, type === RT.ISOSTART ? ST.ioerror : ST.ok); x.setUint8(1, ep); }));
+        return;
+      }
+      case RT.STREAMSALLOC: case RT.STREAMSFREE: {
+        const eps = tv.getUint32(0, true);
+        usbSend(D, RT.STREAMSST, id, bytesOf(9, (x) => { x.setUint32(0, eps, true); x.setUint32(4, 0, true); x.setUint8(8, type === RT.STREAMSALLOC ? ST.ioerror : ST.ok); }));
+        return;
+      }
+      case RT.CANCEL: {
+        const p = D.inflight.get(id);
+        if (!p) return;
+        D.inflight.delete(id); D.cancelled.add(id);
+        usbSend(D, p.type, id, p.head(ST.cancelled, 0));
+        return;
+      }
+      case RT.CONTROL: {
+        const ep = tv.getUint8(0), request = tv.getUint8(1), rt = tv.getUint8(2), value = tv.getUint16(4, true), index = tv.getUint16(6, true), length = tv.getUint16(8, true);
+        const head = (st, len) => bytesOf(10, (x) => { x.setUint8(0, ep); x.setUint8(1, request); x.setUint8(2, rt); x.setUint8(3, st); x.setUint16(4, value, true); x.setUint16(6, index, true); x.setUint16(8, len, true); });
+        D.inflight.set(id, { type: RT.CONTROL, head });
+        const setup = { requestType: ["standard", "class", "vendor", "standard"][(rt >> 5) & 3], recipient: ["device", "interface", "endpoint", "other"][rt & 3] || "device", request, value, index };
+        let st = ST.ok, out = null, len = 0;
+        try {
+          if ((rt & 0x7f) === 0x02 && request === 1 && value === 0) {
+            await d.clearHalt(index & 0x80 ? "in" : "out", index & 0x0f);
+          } else if (rt & 0x80) {
+            const r = await d.controlTransferIn(setup, length); st = ustatus(r.status); out = u8(r.data); len = out.length;
+          } else {
+            const r = await d.controlTransferOut(setup, data); st = ustatus(r.status); len = r.bytesWritten || 0;
+          }
+        } catch (e) { st = ST.ioerror; gone(D, e); }
+        D.inflight.delete(id);
+        reply(RT.CONTROL, head(st, len), out);
+        return;
+      }
+      case RT.BULK: case RT.INTR: {
+        const ep = tv.getUint8(0), bulk = type === RT.BULK, big = bulk && both(D, CAP_BULK32);
+        const length = tv.getUint16(2, true) + (big ? tv.getUint16(8, true) * 65536 : 0);
+        const stream = bulk ? tv.getUint32(4, true) : 0;
+        const head = (st, len) => bulk
+          ? bytesOf(big ? 10 : 8, (x) => { x.setUint8(0, ep); x.setUint8(1, st); x.setUint16(2, len & 0xffff, true); x.setUint32(4, stream, true); if (big) x.setUint16(8, len >>> 16, true); })
+          : bytesOf(4, (x) => { x.setUint8(0, ep); x.setUint8(1, st); x.setUint16(2, len, true); });
+        D.inflight.set(id, { type, head });
+        const num = ep & 0x0f;
+        let st = ST.ok, out = null, len = 0;
+        try {
+          if (ep & 0x80) {
+            // data a cancelled read brought goes to the next read
+            const left = D.orphans[ep];
+            if (left && left.length) {
+              out = left.subarray(0, length); D.orphans[ep] = left.subarray(out.length);
+            } else {
+              const r = await d.transferIn(num, length); st = ustatus(r.status); out = u8(r.data);
+              if (D.cancelled.has(id)) { if (out.length) D.orphans[ep] = out; D.cancelled.delete(id); return; }
+            }
+            len = out.length;
+          } else {
+            const r = await d.transferOut(num, data); st = ustatus(r.status); len = r.bytesWritten || 0;
+          }
+        } catch (e) { st = ST.ioerror; gone(D, e); }
+        D.inflight.delete(id);
+        reply(type, head(st, len), out);
+        return;
+      }
+      default:
+        return; // filters, iso/buffered packets: nothing to do
+    }
+  }
+  function usbConnected(D) {
+    sendInfo(D); sendConnect(D);
+    D.state = "in the guest"; renderUsb(); U.events.push({ dev: D.dev, t: "connected", peer: D.peer });
+  }
+  function usbBytes(D, bytes) {
+    const b = new Uint8Array(D.buf.length + bytes.length); b.set(D.buf); b.set(bytes, D.buf.length); D.buf = b;
+    let o = 0;
+    while (D.buf.length - o >= 12) {
+      const v = new DataView(D.buf.buffer, D.buf.byteOffset + o);
+      const type = v.getUint32(0, true), len = v.getUint32(4, true), id = v.getUint32(8, true);
+      if (len > 64 * 1024 * 1024) { usbDetach(D, "the guest sent a broken USB stream"); return; }
+      if (D.buf.length - o < 12 + len) break;
+      const body = D.buf.slice(o + 12, o + 12 + len); o += 12 + len;
+      const hl = Math.min(typeHeaderLen(D, type), body.length);
+      // calls start in order: WebUSB queues transfers per endpoint
+      usbHandle(D, type, id, body.subarray(0, hl), body.subarray(hl)).catch(() => {});
+    }
+    D.buf = D.buf.slice(o);
+  }
+  function usbMsg(data) {
+    if (typeof data !== "string") {
+      const b = new Uint8Array(data); if (!b.length) return;
+      const D = U.devs.get(b[0]); if (D) usbBytes(D, b.subarray(1));
+      return;
+    }
+    let m; try { m = JSON.parse(data); } catch { return; }
+    const D = U.devs.get(m.dev);
+    if (m.t === "attached" && D) {
+      D.state = "connecting to the guest"; renderUsb();
+      // our hello; the device goes in once QEMU's hello is here
+      const ver = new TextEncoder().encode("Horcrux Console (web)");
+      usbSend(D, RT.HELLO, 0, bytesOf(64, (v) => ver.forEach((c, i) => i < 63 && v.setUint8(i, c))), bytesOf(4, (v) => v.setUint32(0, OUR_CAPS, true)));
+      D.helloSent = true;
+      if (D.peerCaps !== null) usbConnected(D);
+    } else if (m.t === "detached" && D) {
+      usbDrop(D, m.reason || "detached");
+    }
+  }
+  function usbDrop(D, reason) {
+    if (U.devs.get(D.dev) !== D) return;
+    U.devs.delete(D.dev); stopIntr(D);
+    U.events.push({ dev: D.dev, t: "detached", reason, name: D.name });
+    const d = D.device;
+    (async () => { try { if (d.configuration) for (const i of d.configuration.interfaces) if (i.claimed) await d.releaseInterface(i.interfaceNumber); } catch (_) {} try { await d.close(); } catch (_) {} })();
+    if (!D.byUser) { usbToast(D.name + ": " + reason); }
+    renderUsb();
+  }
+  function usbDetach(D, reason, byUser) {
+    if (U.devs.get(D.dev) !== D) return;
+    D.byUser = !!byUser;
+    if (D.state === "in the guest") usbSend(D, RT.DISCONNECT, 0);
+    usbSendJson({ t: "detach", dev: D.dev });
+    usbDrop(D, reason);
+  }
+  function usbReset(why) { for (const D of [...U.devs.values()]) usbDrop(D, why); }
+  function usbToast(text) {
+    const box = el("div", undefined, "toast"); box.appendChild(el("span", text));
+    const close = el("button", "Dismiss"); close.onclick = () => box.remove(); box.appendChild(close);
+    fileEls.toasts.appendChild(box); setTimeout(() => box.remove(), 15000);
+  }
+  // put a device of this machine into the guest
+  async function usbAttach(device) {
+    if (![...U.devs.values()].every((x) => x.device !== device)) throw new Error("that device is already in the guest");
+    const max = (hxc.hello && hxc.hello.usb_max) || 4;
+    let dev = 0; while (U.devs.has(dev)) dev++;
+    if (dev >= max) throw new Error("at most " + max + " USB devices per session");
+    const name = device.productName || device.manufacturerName || ("USB device " + device.vendorId.toString(16).padStart(4, "0") + ":" + device.productId.toString(16).padStart(4, "0"));
+    const D = { dev, device, name, state: "opening", buf: new Uint8Array(0), peerCaps: null, alts: {}, cfg: 0, intr: {}, orphans: {}, inflight: new Map(), cancelled: new Set(), desc: null };
+    U.devs.set(dev, D); renderUsb();
+    try {
+      await device.open();
+      if (!device.configuration && device.configurations && device.configurations.length) await device.selectConfiguration(device.configurations[0].configurationValue);
+      try { D.desc = await readDescriptors(device); } catch (_) { D.desc = descriptorsFromWebUsb(device); }
+      const refused = await claimAll(D);
+      const total = device.configuration ? device.configuration.interfaces.length : 0;
+      if (total && refused.length === total) throw new Error("this browser or computer keeps the device (keyboards, mice, storage, audio and video devices stay with the browser; use the Horcrux desktop or Android app for those)");
+      if (refused.length) D.partial = refused;
+    } catch (e) {
+      U.devs.delete(dev); renderUsb();
+      try { await device.close(); } catch (_) {}
+      throw e;
+    }
+    D.state = "attaching"; renderUsb();
+    usbSendJson({ t: "attach", dev, vid: device.vendorId, pid: device.productId, name });
+    return D;
+  }
+  U.attach = usbAttach;
+  U.detach = (dev) => { const D = U.devs.get(dev); if (D) usbDetach(D, "detached", true); };
+  function renderUsb() {
+    if (!U.supported) usbNote("This browser cannot share USB devices. Use Chrome or Edge on a computer or an Android phone, or the Horcrux desktop or Android app.");
+    else if (!U.devs.size) usbNote("No device of yours is in the guest. Add device lists the USB devices of this computer or phone.");
+    else usbNote("");
+    usbEls.add.hidden = !U.supported;
+    usbEls.list.replaceChildren();
+    for (const D of U.devs.values()) {
+      const li = el("li");
+      li.appendChild(el("span", D.name, "n"));
+      const id = D.device.vendorId.toString(16).padStart(4, "0") + ":" + D.device.productId.toString(16).padStart(4, "0");
+      li.appendChild(el("span", id + ", " + D.state + (D.partial ? " (some parts stay here)" : ""), "s"));
+      const b = el("button", "Detach"); b.onclick = () => usbDetach(D, "detached", true); li.appendChild(b);
+      usbEls.list.appendChild(li);
+    }
+  }
+  usbEls.btn.onclick = () => showUsb(usbEls.panel.hidden);
+  document.getElementById("usb-close").onclick = () => showUsb(false);
+  usbEls.add.onclick = async () => {
+    try {
+      const device = await navigator.usb.requestDevice({ filters: [] });
+      await usbAttach(device);
+    } catch (e) {
+      if (e && e.name === "NotFoundError") return; // the chooser was closed
+      usbToast("USB: " + (e && e.message || e));
+    }
+  };
+  if (navigator.usb) navigator.usb.addEventListener("disconnect", (e) => {
+    for (const D of U.devs.values()) if (D.device === e.device) usbDetach(D, "the device was unplugged");
+  });
+
   async function connect(t, offer) {
     if (hxc.pc) { const old = hxc.pc; hxc.pc = null; try { old.close(); } catch (_) {} }
     for (const k of Object.keys(ch)) delete ch[k];
@@ -1381,6 +1804,8 @@
     fch.onbufferedamountlow = () => pumpUploads();
     fch.onmessage = (e) => filesMsg(e.data);
     filesReset("the connection was renewed");
+    mk("usb", { ordered: true }).onmessage = (e) => usbMsg(e.data);
+    usbReset("the connection was renewed; add the device again");
     pc.ontrack = (e) => {
       if (hxc.pc !== pc) return;
       if (e.track.kind === "audio") {
