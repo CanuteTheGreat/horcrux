@@ -682,6 +682,14 @@ def linux(browser):
     page.close()
     files_denied(browser, vm, "linux")
     files_phone(browser, vm, "linux")
+    # the native desktop client (horcrux-console, headless) moves files too
+    desk = os.environ.get("HXG_DESKTOP_BIN", "")
+    if desk:
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        from hx_console_files_native import desktop_files_e2e
+        desktop_files_e2e(check, RESULTS, OUT, BASE, vm, desk, lin_sha, gexec, "admin", print_cmd=lin_print)
+    else:
+        print("note - HXG_DESKTOP_BIN not set: the desktop client's file checks did not run", flush=True)
     # the UI's guest tools bar on the VM console page
     ui = admin.new_page()
     ui.goto(f"{BASE}/vms/{vm}/console")
