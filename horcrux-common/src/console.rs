@@ -719,6 +719,8 @@ pub struct ConsoleSettings {
     /// File and drive transfer and the guest printer (C5; needs
     /// VM.Console.Files and the guest tools).
     pub files: FileSettings,
+    /// The client's USB devices in the guest (C5; needs VM.Console.USB).
+    pub usb: UsbSettings,
     pub desktop: ProfileSettings,
     pub gaming: ProfileSettings,
     pub console: ProfileSettings,
@@ -802,6 +804,39 @@ impl FileSettings {
         }
         if !(64..=65536).contains(&self.window_kib) || self.window_kib < self.chunk_kib {
             return Err("files.window_kib must be 64..=65536 and at least chunk_kib".into());
+        }
+        Ok(())
+    }
+}
+
+/// USB redirection (C5): a USB device plugged into the viewer's machine
+/// shows up in the guest (QEMU `usb-redir`, hot-plugged per device, the
+/// usbredir protocol carried on the session's `usb` data channel).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct UsbSettings {
+    /// Off: no session redirects USB devices, whatever the user's rights.
+    pub enabled: bool,
+    /// Devices one session may have in the guest at a time (1-16).
+    pub max_devices: u32,
+    /// Audit every attach and detach (vendor/product id and name).
+    pub audit: bool,
+}
+
+impl Default for UsbSettings {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            max_devices: 4,
+            audit: true,
+        }
+    }
+}
+
+impl UsbSettings {
+    pub fn validate(&self) -> Result<(), String> {
+        if !(1..=16).contains(&self.max_devices) {
+            return Err("usb.max_devices must be 1..=16".into());
         }
         Ok(())
     }
@@ -984,6 +1019,7 @@ impl Default for ConsoleSettings {
             cluster: ClusterConsoleSettings::default(),
             recording: RecordingSettings::default(),
             files: FileSettings::default(),
+            usb: UsbSettings::default(),
             desktop: desktop(),
             gaming: gaming(),
             console: console(),
@@ -1141,6 +1177,7 @@ impl ConsoleSettings {
         self.cluster.validate()?;
         self.recording.validate()?;
         self.files.validate()?;
+        self.usb.validate()?;
         self.desktop.validate("desktop")?;
         self.gaming.validate("gaming")?;
         self.console.validate("console")?;

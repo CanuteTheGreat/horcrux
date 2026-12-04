@@ -160,6 +160,70 @@ fn ClusterFields(sig: RwSignal<ConsoleSettings>) -> impl IntoView {
     }
 }
 
+/// File transfer, the guest printer and USB redirection (C5). The user
+/// also needs VM.Console.Files / VM.Console.USB on the VM.
+#[component]
+fn RedirectFields(sig: RwSignal<ConsoleSettings>) -> impl IntoView {
+    let f = move || sig.get().files;
+    let set_f = move |g: &dyn Fn(&mut horcrux_common::console::FileSettings)| {
+        sig.update(|s| g(&mut s.files))
+    };
+    let u = move || sig.get().usb;
+    let set_u =
+        move |g: &dyn Fn(&mut horcrux_common::console::UsbSettings)| sig.update(|s| g(&mut s.usb));
+    view! {
+        <fieldset class="hxc-redirect" id="hxc-redirect">
+            <legend>"Files, printer and USB"</legend>
+            <p class="help">
+                "What viewers may move between their device and the guest. Users also need "
+                "VM.Console.Files (files and printing) or VM.Console.USB on the VM; files and "
+                "printing need the Horcrux guest tools in the guest."
+            </p>
+            <label class="checkbox">
+                <input type="checkbox" name="files-enabled" prop:checked=move || f().enabled
+                    on:change=move |ev| { let v = event_target_checked(&ev); set_f(&|x| x.enabled = v) }/>
+                "File and drive transfer"
+            </label>
+            <label class="checkbox">
+                <input type="checkbox" name="files-print" prop:checked=move || f().print
+                    on:change=move |ev| { let v = event_target_checked(&ev); set_f(&|x| x.print = v) }/>
+                "Guest printer (print jobs arrive at the viewer as PDF)"
+            </label>
+            <label>"Largest file (MiB, 0 = no limit)"
+                <input type="number" min="0" name="files-max_file_mib" prop:value=move || f().max_file_mib.to_string()
+                    on:change=move |ev| { let v = num(&ev, f().max_file_mib); set_f(&|x| x.max_file_mib = v) }/>
+            </label>
+            <label>"Transfer window (KiB in flight; larger is faster on long links)"
+                <input type="number" min="64" max="65536" name="files-window_kib" prop:value=move || f().window_kib.to_string()
+                    on:change=move |ev| { let v = num(&ev, f().window_kib); set_f(&|x| x.window_kib = v) }/>
+            </label>
+            <label>"Transfer message size (KiB, 16-60)"
+                <input type="number" min="16" max="60" name="files-chunk_kib" prop:value=move || f().chunk_kib.to_string()
+                    on:change=move |ev| { let v = num(&ev, f().chunk_kib); set_f(&|x| x.chunk_kib = v) }/>
+            </label>
+            <label class="checkbox">
+                <input type="checkbox" name="files-audit" prop:checked=move || f().audit
+                    on:change=move |ev| { let v = event_target_checked(&ev); set_f(&|x| x.audit = v) }/>
+                "Audit every transfer (name, size, direction; never the content)"
+            </label>
+            <label class="checkbox">
+                <input type="checkbox" name="usb-enabled" prop:checked=move || u().enabled
+                    on:change=move |ev| { let v = event_target_checked(&ev); set_u(&|x| x.enabled = v) }/>
+                "USB redirection (the viewer's USB devices in the guest)"
+            </label>
+            <label>"USB devices per session (1-16)"
+                <input type="number" min="1" max="16" name="usb-max_devices" prop:value=move || u().max_devices.to_string()
+                    on:change=move |ev| { let v = num(&ev, u().max_devices); set_u(&|x| x.max_devices = v) }/>
+            </label>
+            <label class="checkbox">
+                <input type="checkbox" name="usb-audit" prop:checked=move || u().audit
+                    on:change=move |ev| { let v = event_target_checked(&ev); set_u(&|x| x.audit = v) }/>
+                "Audit every USB attach and detach"
+            </label>
+        </fieldset>
+    }
+}
+
 /// One recording (GET /api/console/recordings).
 #[derive(Debug, Clone, Default, serde::Deserialize)]
 struct Recording {
@@ -892,6 +956,7 @@ pub fn ConsoleSettingsPage() -> impl IntoView {
                 <MobileFields sig=sig/>
                 <ClusterFields sig=sig/>
                 <RecordingFields sig=sig/>
+                <RedirectFields sig=sig/>
                 <label>"Audio frame length (ms; 5, 10, 20, 40 or 60)"
                     <input type="number" min="5" max="60" name="audio_frame_ms" prop:value=move || sig.get().audio_frame_ms.to_string()
                         on:change=move |ev| { let v = num(&ev, sig.get().audio_frame_ms); sig.update(|s| s.audio_frame_ms = v) }/>

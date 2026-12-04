@@ -1407,6 +1407,41 @@ mod qemu {
                         tokio::spawn(async move { audit.log(ev).await });
                     }) as session::FileHook
                 }),
+                allow_usb: t.allow_usb,
+                on_usb: settings.usb.audit.then(|| {
+                    let audit = self.audit.clone();
+                    let (user, vm, sid) = (t.username.clone(), t.vm_id.clone(), session_id.clone());
+                    Arc::new(move |e: hxc::usb::UsbEvent| {
+                        let audit = audit.clone();
+                        let ev = event(
+                            AuditEventType::ConsoleUsb,
+                            e.action != "refused",
+                            &user,
+                            &vm,
+                            format!(
+                                "console USB {}: {} ({:04x}:{:04x})",
+                                match e.action {
+                                    "attach" => "attached",
+                                    "detach" => "detached",
+                                    _ => "refused",
+                                },
+                                if e.name.is_empty() {
+                                    "unnamed device"
+                                } else {
+                                    &e.name
+                                },
+                                e.vid,
+                                e.pid
+                            ),
+                            Some(format!(
+                                "vendor/product id and name as the viewer's client reported them{}",
+                                e.error.map(|x| format!("; {x}")).unwrap_or_default()
+                            )),
+                            Some(sid.clone()),
+                        );
+                        tokio::spawn(async move { audit.log(ev).await });
+                    }) as session::UsbHook
+                }),
                 guest_tools_socket: rt.guest_tools_socket.clone(),
                 serial_socket: Some(rt.serial_socket.clone()),
                 qga_socket: Some(crate::vm::display::DisplayRuntime::qga_socket(&disk)),
