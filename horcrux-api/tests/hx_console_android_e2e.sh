@@ -7,6 +7,11 @@
 #        With a release APK (R8-shrunk, any signature) the same emulator and
 #        node then run the release checks (HXA_RELEASE=1: the app's own
 #        screens, no test hooks).
+# Files step (C5): HXA_TOOLS_ISO (the guest tools CD, ci/build-guest-tools-iso.sh)
+#        and HXA_LINUX_IMAGE (ci/linux-test-image.py: Debian with FFmpeg,
+#        qemu-guest-agent and CUPS) run the file/drive transfer and guest
+#        printer checks against a Debian guest with the Horcrux guest tools
+#        (debug pass only); without them that step is skipped.
 # Env:   ANDROID_HOME (SDK with cmdline-tools; emulator + system image are
 #        installed here), HXA_API (emulator API level, default 34),
 #        HXC_CACHE (ISO cache), HXA_OUT (logs, screenshots, results)
@@ -70,7 +75,13 @@ if [ ! -s "$AISO" ]; then
   echo "$asum  $AISO.part" | sha256sum -c --quiet || { echo "FAIL Alpine ISO checksum"; exit 1; }
   mv "$AISO.part" "$AISO"
 fi
-mkdir -p "$DATA/images" && cp "$AISO" "$DATA/images/alpine-virt.iso"
+mkdir -p "$DATA/images" "$DATA/guest-tools" && cp "$AISO" "$DATA/images/alpine-virt.iso"
+TOOLS_ISO=""; LIN_IMG=""
+if [ -s "${HXA_TOOLS_ISO:-}" ] && [ -s "${HXA_LINUX_IMAGE:-}" ]; then
+  cp "$HXA_TOOLS_ISO" "$DATA/guest-tools/horcrux-guest-tools.iso"; TOOLS_ISO="$DATA/guest-tools/horcrux-guest-tools.iso"
+  ln "$HXA_LINUX_IMAGE" "$DATA/images/debian-test.qcow2" 2>/dev/null || cp --sparse=always "$HXA_LINUX_IMAGE" "$DATA/images/debian-test.qcow2"
+  LIN_IMG="$DATA/images/debian-test.qcow2"
+fi
 
 cleanup() {
   "$ADB" emu kill >/dev/null 2>&1 || true
@@ -123,7 +134,7 @@ echo "ok - Android $API_LEVEL emulator booted ($("$ADB" shell getprop ro.product
 echo "ok - app installed"
 
 rc=0
-HXA_ADB="$ADB" HXC_ALPINE_ISO="$DATA/images/alpine-virt.iso" HXA_OUT="$OUT" python3 -u "$HERE/hx_console_android_e2e.py" || rc=$?
+HXA_ADB="$ADB" HXC_ALPINE_ISO="$DATA/images/alpine-virt.iso" HXA_OUT="$OUT" HXA_TOOLS_ISO="$TOOLS_ISO" HXA_LINUX_IMAGE="$LIN_IMG" python3 -u "$HERE/hx_console_android_e2e.py" || rc=$?
 if [ -n "$REL_APK" ] && [ $rc -eq 0 ]; then
   "$ADB" uninstall solutions.errant.horcrux >/dev/null 2>&1 || true
   "$ADB" install -r -g "$REL_APK" >/dev/null

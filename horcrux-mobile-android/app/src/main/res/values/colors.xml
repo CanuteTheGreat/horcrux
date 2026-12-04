@@ -9,4 +9,6 @@
     <color name="muted">#5C5C5C</color>
     <color name="bar">#E6000000</color>
     <color name="on_bar">#FFFFFF</color>
+    <color name="divider">#1F000000</color>
+    <color name="error_text">#B3261E</color>
 </resources>

@@ -1,6 +1,18 @@
 package solutions.errant.horcrux
 
 import android.app.AlertDialog
+import android.content.ActivityNotFoundException
+import android.content.BroadcastReceiver
+import android.content.Intent
+import android.content.IntentFilter
+import android.net.Uri
+import android.provider.OpenableColumns
+import android.print.PrintManager
+import android.webkit.MimeTypeMap
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
+import java.io.File
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -78,7 +90,24 @@ class ConsoleActivity : AppCompatActivity(), SurfaceHolder.Callback {
     private lateinit var btnPad: Button
     private lateinit var btnSaver: Button
     private lateinit var btnFit: Button
+    private lateinit var btnFiles: Button
     private val modBtns = HashMap<String, Button>()
+    // files, drives and the guest printer (C5)
+    private lateinit var files: FilesState
+    private lateinit var printNotice: PrintNotice
+    private var sheet: FilesSheet? = null
+    private val fileExec = Executors.newSingleThreadExecutor()
+    private val upCopies = HashMap<Int, File>()
+    private var filesSetup = false
+    /** away in a picker, the print service or a viewer: the session stays, only the picture is re-attached */
+    private var externalUi = false
+    private var xferRender = false
+    private var pendingSave: File? = null
+    private var pendingSaveName = ""
+    private var hookRx: BroadcastReceiver? = null
+    private val pickUploads = registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris -> if (uris.isNotEmpty()) uploadUris(uris) }
+    private val saveAny = registerForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri -> finishSave(uri) }
+    private val savePdf = registerForActivityResult(ActivityResultContracts.CreateDocument("application/pdf")) { uri -> finishSave(uri) }
 
     @Volatile private var session: Session? = null
     @Volatile private var touch: Touch? = null
@@ -119,8 +148,12 @@ class ConsoleActivity : AppCompatActivity(), SurfaceHolder.Callback {
             hide(WindowInsetsCompat.Type.systemBars())
             systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
         }
+        // nothing of an earlier run's transfers stays in the cache
+        File(cacheDir, FILES_DIR).deleteRecursively()
+        files = FilesState(prefs.filesShowHidden)
         buildViews()
         watchNetwork()
+        if (BuildConfig.AUTOTEST_HOOKS) registerHooks()
         // Back (gesture, remote, key): close the keyboard first, then ask before leaving
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
@@ -184,6 +217,7 @@ class ConsoleActivity : AppCompatActivity(), SurfaceHolder.Callback {
         btnPad = barButton(getString(R.string.pad)) { setChoiceAndShowPad(vpad.visibility != View.VISIBLE) }.also { toolbar.addView(it) }
         btnSaver = barButton(getString(R.string.saver)) { prefs.setChoice("dataSaver", if (saverOn().first) "off" else "on"); applySaver() }.also { toolbar.addView(it) }
         btnFit = barButton(getString(R.string.fit)) { apply(touch?.setZoom(1.0, 0.0, 0.0)) }.also { toolbar.addView(it); it.visibility = View.GONE }
+        btnFiles = barButton(getString(R.string.files)) { openFiles() }.also { it.id = R.id.files; toolbar.addView(it) }
         toolbar.addView(barButton(getString(R.string.paste)) { pasteToGuest() })
         recLabel = TextView(this).apply {
             text = getString(R.string.rec)
@@ -209,6 +243,9 @@ class ConsoleActivity : AppCompatActivity(), SurfaceHolder.Callback {
         keybarScroll = HorizontalScrollView(this).apply { addView(keybar); setBackgroundColor(getColor(R.color.bar)); visibility = View.GONE }
         root.addView(keybarScroll, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM))
 
+        printNotice = PrintNotice(this, files, printHost, prefs.filesSheetMaxDp)
+        root.addView(printNotice.view, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM))
+
         kbd = KeyInputView(this, { t -> typeText(t) }, { n -> repeat(n) { tapKey("Backspace") } }, { e -> softKey(e) })
         kbd.id = R.id.kbd
         root.addView(kbd, FrameLayout.LayoutParams(1, 1))
@@ -227,18 +264,26 @@ class ConsoleActivity : AppCompatActivity(), SurfaceHolder.Callback {
     // -------------------------------------------------------------- session
     override fun surfaceCreated(holder: SurfaceHolder) {
         if (!started) { started = true; start() }
+        else if (session != null && decoder == null && !closed) {
+            // back from a picker, the print service or a viewer: a new surface for the same session
+            decoder = newDecoder(holder.surface)
+            session?.keyframe()
+        }
     }
 
     override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {}
     override fun surfaceDestroyed(holder: SurfaceHolder) {
+        if (externalUi && session != null) {
+            decoder?.close(); decoder = null
+            return
+        }
         if (!isFinishing) finish()
         // the app went to the background: end the session (the node frees it)
         finishSession("")
     }
 
     private fun start() {
-        val surface = surfaceView.holder.surface
-        decoder = VideoDecoder(surface, { w, h -> ui.post { onGuestSize(w, h) } }, { us -> onFrame(us) }, { session?.keyframe() })
+        decoder = newDecoder(surfaceView.holder.surface)
         if (prefs.audio) audio = AudioPlayer()
         io.execute {
             try {
@@ -246,11 +291,15 @@ class ConsoleActivity : AppCompatActivity(), SurfaceHolder.Callback {
                 val s = node.open(vm, profile, prefs.audio, listener)
                 session = s
                 Log.i(TAG, "session ${s.id()} path ${s.path()}")
+                ui.post { setupFiles() }
             } catch (e: ConsoleException) {
                 ui.post { showClosed(e.why) }
             }
         }
     }
+
+    private fun newDecoder(surface: android.view.Surface) =
+        VideoDecoder(surface, { w, h -> ui.post { onGuestSize(w, h) } }, { us -> onFrame(us) }, { session?.keyframe() })
 
     /** CI emulator e2e only (-PautotestHooks=true): log in from the intent. */
     private fun autotestLogin(): Node? {
@@ -294,6 +343,7 @@ class ConsoleActivity : AppCompatActivity(), SurfaceHolder.Callback {
                 (getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("guest", text))
             }
         }
+        override fun onFiles(json: String) { ui.post { onFilesEvent(json) } }
         override fun onClosed(reason: String) { ui.post { showClosed(reason) } }
     }
 
@@ -319,9 +369,11 @@ class ConsoleActivity : AppCompatActivity(), SurfaceHolder.Callback {
                 recLabel -> if (m.optBoolean("recording", false)) View.VISIBLE else View.GONE
                 btnPad -> if (touchUi && input) View.VISIBLE else View.GONE
                 btnSaver -> if (settings != null) View.VISIBLE else View.GONE
+                btnFiles -> if (m.optBoolean("files")) View.VISIBLE else View.GONE
                 else -> if (i == toolbar.childCount - 1 || (touchUi && input)) View.VISIBLE else View.GONE
             }
         }
+        setupFiles()
         updateModeButton()
         showPad(padWanted())
         applySaver()
@@ -351,7 +403,11 @@ class ConsoleActivity : AppCompatActivity(), SurfaceHolder.Callback {
     }
 
     override fun onDestroy() {
+        hookRx?.let { unregisterReceiver(it) }
+        sheet?.dismiss()
         finishSession("")
+        fileExec.shutdown()
+        File(cacheDir, FILES_DIR).deleteRecursively()
         netCb?.let { (getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager).unregisterNetworkCallback(it) }
         io.shutdown()
         probeThread?.quitSafely()
@@ -726,6 +782,219 @@ class ConsoleActivity : AppCompatActivity(), SurfaceHolder.Callback {
         Log.i(TAG, "limits $key ($why)")
     }
 
+    // ----------------------------------------------- files and the printer
+    private fun filesRoot() = File(cacheDir, FILES_DIR)
+    private fun fileUri(f: File): Uri = FileProvider.getUriForFile(this, "$packageName.files", f)
+
+    /** Run [f] (starts another app's screen): the session survives the picture being lost meanwhile. */
+    private fun external(f: () -> Unit) {
+        externalUi = true
+        try { f() } catch (e: Exception) { externalUi = false; throw e }
+    }
+
+    /** Tell the core where the guest's print jobs go (once per session, when both the node's hello and the session are there). */
+    private fun setupFiles() {
+        val s = session ?: return
+        if (filesSetup || hello?.optBoolean("files") != true) return
+        val d = File(filesRoot(), "print").apply { mkdirs() }
+        s.filesPrintDir(d.absolutePath)
+        filesSetup = true
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        // light/dark or a rotation: the sheet and the notice are built again with the new resources
+        if (sheet?.showing == true) { sheet?.let { it.onDismiss {}; it.dismiss() }; sheet = null; openFiles() }
+        printNotice.render()
+    }
+
+    private fun openFiles() {
+        if (session == null) { Toast.makeText(this, R.string.files_not_connected, Toast.LENGTH_SHORT).show(); return }
+        if (sheet?.showing == true) return
+        val sh = FilesSheet(this, files, filesHost, getString(R.string.files_title, vm), prefs.filesSheetMaxDp)
+        sh.onDismiss { if (sheet === sh) sheet = null }
+        sheet = sh
+        sh.show()
+        requestList(files.path)
+    }
+
+    private fun requestList(path: String) {
+        val s = session ?: run { Toast.makeText(this, R.string.files_not_connected, Toast.LENGTH_SHORT).show(); return }
+        val req = files.beginList()
+        s.filesList(req.toUInt(), path)
+        sheet?.render()
+    }
+
+    private fun xfersChanged() {
+        if (xferRender) return
+        xferRender = true
+        ui.postDelayed({ xferRender = false; sheet?.renderTransfers() }, 100)
+    }
+
+    private fun onFilesEvent(json: String) {
+        val e = FilesEvent.parse(json) ?: return
+        val change = files.apply(e)
+        if (BuildConfig.AUTOTEST_HOOKS) when (e) {
+            is FilesEvent.Listing -> Log.i(TAG, "files listing path=${e.path} entries=${e.entries.size} error=${e.error}")
+            is FilesEvent.Done -> Log.i(TAG, "files done up=${e.up} name=${e.name} size=${e.size} path=${e.path}")
+            is FilesEvent.Failed -> Log.i(TAG, "files failed name=${e.name} error=${e.error}")
+            is FilesEvent.Print -> Log.i(TAG, "files print name=${e.name} size=${e.size} mime=${e.mime} path=${e.path}")
+            is FilesEvent.Progress -> {}
+        }
+        when (e) {
+            is FilesEvent.Done -> if (e.up) { dropUploadCopy(e.id); if (sheet?.showing == true) requestList(files.path) }
+            is FilesEvent.Failed -> dropUploadCopy(e.id)
+            else -> {}
+        }
+        when (change) {
+            FilesState.Change.LISTING -> sheet?.render()
+            FilesState.Change.TRANSFERS -> if (e is FilesEvent.Progress) xfersChanged() else sheet?.renderTransfers()
+            FilesState.Change.PRINT -> printNotice.render()
+            FilesState.Change.NONE -> {}
+        }
+    }
+
+    private fun dropUploadCopy(id: Int) { upCopies.remove(id)?.let { d -> fileExec.execute { d.deleteRecursively() } } }
+
+    private val filesHost = object : FilesHost {
+        override fun listDir(path: String) = requestList(path)
+        override fun download(path: String, name: String) {
+            val s = session ?: return
+            val id = files.newTransferId()
+            files.startTransfer(id, false, name, 0)
+            val dir = File(filesRoot(), "down/$id").apply { mkdirs() }
+            s.filesDownload(id.toUInt(), path, dir.absolutePath)
+            sheet?.renderTransfers()
+        }
+        override fun pickUpload() { external { pickUploads.launch(arrayOf("*/*")) } }
+        override fun cancelTransfer(id: Int) {
+            if (files.cancel(id)) session?.filesCancel(id.toUInt())
+            dropUploadCopy(id)
+            sheet?.renderTransfers()
+        }
+        override fun clearFinished() {
+            for (t in files.clearFinished()) {
+                dropUploadCopy(t.id)
+                if (!t.up) File(filesRoot(), "down/${t.id}").let { d -> fileExec.execute { d.deleteRecursively() } }
+            }
+            sheet?.renderTransfers()
+        }
+        override fun save(t: Transfer) = startSave(File(t.path), t.name, false)
+        override fun share(t: Transfer) = shareFile(File(t.path), t.name, mimeOf(t.name))
+    }
+
+    private val printHost = object : PrintHost {
+        override fun openPrint(job: PrintJob) {
+            val i = Intent(Intent.ACTION_VIEW).setDataAndType(fileUri(File(job.path)), job.mime).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            try { external { startActivity(i) } } catch (_: ActivityNotFoundException) {
+                Toast.makeText(this@ConsoleActivity, R.string.print_no_viewer, Toast.LENGTH_LONG).show()
+            }
+        }
+        override fun printPrint(job: PrintJob) {
+            try {
+                val pm = getSystemService(Context.PRINT_SERVICE) as PrintManager
+                external { pm.print(job.name, PdfPrintAdapter(File(job.path), job.name), null) }
+            } catch (e: Exception) {
+                Toast.makeText(this@ConsoleActivity, getString(R.string.print_failed, e.message ?: ""), Toast.LENGTH_LONG).show()
+            }
+        }
+        override fun savePrint(job: PrintJob) = startSave(File(job.path), job.name, job.mime == "application/pdf")
+        override fun dismissPrint(job: PrintJob) {
+            files.removePrint(job.id)
+            File(job.path).let { f -> fileExec.execute { f.delete() } }
+            printNotice.render()
+        }
+    }
+
+    private fun mimeOf(name: String): String =
+        MimeTypeMap.getSingleton().getMimeTypeFromExtension(name.substringAfterLast('.', "").lowercase()) ?: "application/octet-stream"
+
+    private fun shareFile(f: File, name: String, mime: String) {
+        val i = Intent(Intent.ACTION_SEND).setType(mime).putExtra(Intent.EXTRA_STREAM, fileUri(f)).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        external { startActivity(Intent.createChooser(i, getString(R.string.share_title, name))) }
+    }
+
+    private fun startSave(f: File, name: String, pdf: Boolean) {
+        pendingSave = f; pendingSaveName = name
+        external { if (pdf) savePdf.launch(name) else saveAny.launch(name) }
+    }
+
+    private fun finishSave(uri: Uri?) {
+        val f = pendingSave; pendingSave = null
+        if (uri == null || f == null) return
+        fileExec.execute {
+            val err = try {
+                f.inputStream().use { i -> contentResolver.openOutputStream(uri, "w")!!.use { o -> i.copyTo(o) } }
+                null
+            } catch (e: Exception) { e.message ?: e.javaClass.simpleName }
+            ui.post { Toast.makeText(this, if (err == null) getString(R.string.saved) else getString(R.string.save_failed, err), Toast.LENGTH_SHORT).show() }
+        }
+    }
+
+    /** Files the user picked: copied into the cache (a content URI is not a path), then sent by the core. */
+    private fun uploadUris(uris: List<Uri>) {
+        if (session == null) return
+        val dir = files.path
+        for (uri in uris) {
+            var name = uri.lastPathSegment ?: "file"
+            var size = -1L
+            try {
+                contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use { c ->
+                    if (c.moveToFirst()) {
+                        c.getString(0)?.let { name = it }
+                        if (!c.isNull(1)) size = c.getLong(1)
+                    }
+                }
+            } catch (_: Exception) {}
+            name = FilesState.safeName(name)
+            val id = files.newTransferId()
+            files.startTransfer(id, true, name, maxOf(size, 0L))
+            fileExec.execute { copyAndSend(id, uri, name, size, dir) }
+        }
+        sheet?.renderTransfers()
+    }
+
+    private fun copyAndSend(id: Int, uri: Uri, name: String, size: Long, dir: String) {
+        fun fail(why: String) { ui.post { files.failLocal(id, true, name, why); sheet?.renderTransfers() } }
+        val max = prefs.filesMaxUploadBytes
+        if (max > 0 && size > max) return fail(getString(R.string.xfer_too_big, FilesState.formatSize(max)))
+        if (size > 0 && cacheDir.usableSpace - size < prefs.filesMinFreeBytes) return fail(getString(R.string.xfer_no_space, FilesState.formatSize(size)))
+        val d = File(filesRoot(), "up/$id").apply { mkdirs() }
+        val f = File(d, name)
+        try {
+            val input = contentResolver.openInputStream(uri) ?: throw java.io.IOException("no stream")
+            input.use { i -> f.outputStream().use { o -> i.copyTo(o) } }
+        } catch (e: Exception) {
+            d.deleteRecursively()
+            return fail(getString(R.string.xfer_unreadable))
+        }
+        ui.post {
+            val t = files.transfers[id]
+            val s = session
+            if (t == null || t.finished || s == null) { d.deleteRecursively(); return@post }
+            t.size = f.length()
+            upCopies[id] = d
+            s.filesUpload(id.toUInt(), f.absolutePath, dir)
+            sheet?.renderTransfers()
+        }
+    }
+
+    /** CI emulator e2e only (-PautotestHooks=true): the document picker cannot be driven, so a broadcast hands the same code a content URI. */
+    private fun registerHooks() {
+        val rx = object : BroadcastReceiver() {
+            override fun onReceive(c: Context, i: Intent) {
+                when (i.getStringExtra("cmd")) {
+                    "upload" -> {
+                        val f = File(filesRoot(), "seed/" + (i.getStringExtra("name") ?: return))
+                        if (f.isFile) { Log.i(TAG, "hook upload ${f.name} into '${files.path}'"); uploadUris(listOf(fileUri(f))) }
+                    }
+                }
+            }
+        }
+        ContextCompat.registerReceiver(this, rx, IntentFilter("solutions.errant.horcrux.AUTOTEST"), ContextCompat.RECEIVER_EXPORTED)
+        hookRx = rx
+    }
+
     // ---------------------------------------------------------- diagnostics
     private val statsRun = object : Runnable {
         override fun run() {
@@ -742,6 +1011,7 @@ class ConsoleActivity : AppCompatActivity(), SurfaceHolder.Callback {
 
     override fun onResume() {
         super.onResume()
+        externalUi = false
         if (BuildConfig.AUTOTEST_HOOKS || BuildConfig.DEBUG) ui.postDelayed(statsRun, 2000)
     }
 
@@ -756,5 +1026,6 @@ class ConsoleActivity : AppCompatActivity(), SurfaceHolder.Callback {
         private const val PROBE_GIVE_UP_MS = 2000.0
 
         private const val TAG = "HorcruxConsole"
+        private const val FILES_DIR = "hxfiles"
     }
 }

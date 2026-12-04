@@ -5,4 +5,6 @@
     <color name="surface">#121212</color>
     <color name="on_surface">#ECECEC</color>
     <color name="muted">#B0B0B0</color>
+    <color name="divider">#33FFFFFF</color>
+    <color name="error_text">#F2B8B5</color>
 </resources>
