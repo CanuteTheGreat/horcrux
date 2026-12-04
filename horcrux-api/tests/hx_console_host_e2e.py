@@ -295,7 +295,8 @@ RESULTS["versions"] = out("uname -r; qlist -Iv x11-wm/mutter gnome-base/gnome-sh
 print("versions: " + RESULTS["versions"].replace("\n", ", "), flush=True)
 
 # ---- the job's build in the VM (manager, UI, agent, packaging files)
-sh("rc-service horcrux-api stop >/dev/null 2>&1; true", timeout=120)
+# the image's own node may have been (half) migrated by an older build on first boot: the job's build starts from a fresh database
+sh("rc-service horcrux-api stop >/dev/null 2>&1; rm -f /var/lib/horcrux/horcrux.db /var/lib/horcrux/horcrux.db-wal /var/lib/horcrux/horcrux.db-shm; true", timeout=120)
 for local, remote, mode in ((A.api, "/usr/bin/horcrux-api", "0755"), (A.agent, "/usr/bin/horcrux-guest-agent", "0755"),
                             (f"{A.repo}/deploy/desktop/horcrux-desktop-headless", "/usr/libexec/horcrux/horcrux-desktop-headless", "0755"),
                             (f"{A.repo}/deploy/pam/horcrux-desktop", "/etc/pam.d/horcrux-desktop", "0644"),

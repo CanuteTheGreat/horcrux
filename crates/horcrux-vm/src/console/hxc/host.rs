@@ -361,10 +361,16 @@ pub async fn start_headless(
         Some(run) => {
             let unit = format!("horcrux-desktop-{user}");
             let mut cmd = tokio::process::Command::new(run);
-            cmd.args(["--quiet", "--collect", "--unit", &unit, "--service-type=exec"])
-                .arg(format!(
-                    "--description=Horcrux Console headless desktop of {user}"
-                ));
+            cmd.args([
+                "--quiet",
+                "--collect",
+                "--unit",
+                &unit,
+                "--service-type=exec",
+            ])
+            .arg(format!(
+                "--description=Horcrux Console headless desktop of {user}"
+            ));
             for (k, v) in &env {
                 cmd.arg(format!("--setenv={k}={v}"));
             }
@@ -385,7 +391,10 @@ pub async fn start_headless(
                     .output()
                     .await
                     .map_err(|e| format!("systemctl: {e}"))?;
-                pid = String::from_utf8_lossy(&o.stdout).trim().parse().unwrap_or(0);
+                pid = String::from_utf8_lossy(&o.stdout)
+                    .trim()
+                    .parse()
+                    .unwrap_or(0);
                 if pid != 0 {
                     break;
                 }
