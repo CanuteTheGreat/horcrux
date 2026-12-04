@@ -230,6 +230,19 @@ if [ "$result" = pass ]; then
     with_deadline $dl python3 -u "$HERE/qemu-test.py" --iso "$ISO" --project "$PROJECT" --arch "$ARCH" --init "$INIT" $args --out "$EVI/$name" 2>&1 | tee "$EVI/test-$name.log" | tail -40
     rc=${PIPESTATUS[0]}
     echo "::endgroup::"
+    # ONE re-run when the ONLY failed assertion is the guest's final power-off ("still running N s after confirming"): patronus run 6213
+    # (uefi-usb-auto-zfs-tpm-needs-sb) stalled in the OpenRC shutdown for 300 s on the shared KVM host, while the identical power-off
+    # passed in the other 9 installs of the same job and the same image. A real shutdown regression hangs every time, so the second
+    # run fails the same way and the job stays red; any other failure, and a second power-off miss, is never retried or hidden.
+    if [ "$rc" != 0 ] && [ "$(grep -acE '^\[FAIL\]' "$EVI/test-$name.log")" = 1 ] && grep -aqE '^\[FAIL\] console-menu-poweroff .*still running' "$EVI/test-$name.log"; then
+      echo "::warning::qemu-$name: console-menu-poweroff missed once ($(grep -aE '^\[FAIL\] console-menu-poweroff' "$EVI/test-$name.log" | head -1 | cut -c1-200)); running the case once more on a fresh disk: $(uptime | sed 's/.*load/load/')"
+      cp "$EVI/test-$name.log" "$EVI/test-$name.attempt1.log"
+      rm -rf "$EVI/$name"
+      echo "::group::QEMU test $name (second attempt)"
+      with_deadline $dl python3 -u "$HERE/qemu-test.py" --iso "$ISO" --project "$PROJECT" --arch "$ARCH" --init "$INIT" $args --out "$EVI/$name" 2>&1 | tee "$EVI/test-$name.log" | tail -40
+      rc=${PIPESTATUS[0]}
+      echo "::endgroup::"
+    fi
     rm -f "$EVI/$name"/target*.qcow2 "$EVI/$name"/answers.img
     if [ "$rc" != 0 ]; then failed_list="$failed_list $name"; [ -z "$failed_step" ] && fail "qemu-$name" "$(grep -E '^\[FAIL\]' "$EVI/test-$name.log" | head -1)"; fi
   done

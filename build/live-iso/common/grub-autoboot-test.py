@@ -474,6 +474,16 @@ def judge(img, c, d, disk, start, slack, mark, restart_budget):
             # menu never starts a kernel (took is None) and is never retried, and a real slowdown fails both boots.
             log(f"{c['name']}: kernel started after {took} s (budget {budget} s); retrying the boot once")
             txt, took, exited, _ = boot(img, disk, d, "1", readonly=c.get("readonly", False), limit=budget + 180, mark=mark)
+        if took is not None and took > budget and "then" not in c:
+            # A kernel DID start, only slower than the budget. On the shared KVM runner one boot can stall for tens of seconds
+            # (run 6213, patronus: mk-broken-default 83.1 s while the same case shape took 19.8-23.3 s in the same job, every other case
+            # in budget). The regression this gate exists for (GRUB stuck at a menu, or looping on the failed entry) is deterministic,
+            # so boot the same disk once more; the budget is unchanged and the SECOND boot must be within it. A boot that never
+            # starts a kernel (took is None) is never retried.
+            log(f"[WARN] {c['name']}: first boot took {took} s (> {budget} s budget); booting once more to tell a host stall from a regression")
+            txt, took2, exited, _ = boot(img, disk, d, "1b", readonly=c.get("readonly", False), limit=budget + 180, mark=mark)
+            log(f"[WARN] {c['name']}: second boot menu->kernel {took2} s (first {took} s)")
+            took = took2
         got = booted(txt)
         step(f"{c['name']}: a kernel starts with no key pressed within {budget} s of the menu", took is not None and took <= budget,
              f"menu->kernel {took} s")
