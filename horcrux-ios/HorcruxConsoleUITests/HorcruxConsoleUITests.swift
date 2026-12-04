@@ -51,6 +51,27 @@ final class HorcruxConsoleUITests: XCTestCase {
 
     func int(_ o: [String: Any], _ k: String) -> Int { (o[k] as? NSNumber)?.intValue ?? 0 }
 
+    /// The Files sheet is a lazy List: rows outside the viewport are not in the accessibility tree. Scroll the sheet
+    /// (down, then back up) until the element is on screen and hittable.
+    @discardableResult
+    func reveal(_ app: XCUIApplication, _ el: XCUIElement, timeout: Double = 10) -> Bool {
+        let sheet = app.descendants(matching: .any)["files-sheet"]
+        let end = Date().addingTimeInterval(timeout)
+        while Date() < end {
+            if el.exists && el.isHittable { return true }
+            Thread.sleep(forTimeInterval: 0.3)
+        }
+        for _ in 0..<6 {
+            sheet.swipeUp()
+            if el.exists && el.isHittable { return true }
+        }
+        for _ in 0..<12 {
+            sheet.swipeDown()
+            if el.exists && el.isHittable { return true }
+        }
+        return el.exists && el.isHittable
+    }
+
     func shot(_ name: String) {
         let a = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
         a.name = name
@@ -346,29 +367,39 @@ final class HorcruxConsoleUITests: XCTestCase {
         let share = app.buttons["files-share-notes.txt"]
         XCTAssertTrue(share.exists)
         // a failure shows the guest's reason
-        app.buttons["files-entry-denied.txt"].tap()
+        let deniedEntry = app.buttons["files-entry-denied.txt"]
+        XCTAssertTrue(reveal(app, deniedEntry), "denied.txt is reachable in the listing")
+        deniedEntry.tap()
         let denied = app.staticTexts["files-xfer-status-denied.txt"]
         XCTAssertTrue(denied.waitForExistence(timeout: 10))
         XCTAssertEqual(denied.label, "Permission denied")
         // progress and cancel
-        app.buttons["files-entry-stall-large.bin"].tap()
+        let stallEntry = app.buttons["files-entry-stall-large.bin"]
+        XCTAssertTrue(reveal(app, stallEntry), "stall-large.bin is reachable in the listing")
+        stallEntry.tap()
         let stall = app.staticTexts["files-xfer-status-stall-large.bin"]
         XCTAssertTrue(stall.waitForExistence(timeout: 10))
         XCTAssertTrue(stall.label.contains(" of "), "progress: \(stall.label)")
         shot("23-\(mode)-files-transfers")
-        app.buttons["files-cancel-stall-large.bin"].tap()
+        let cancel = app.buttons["files-cancel-stall-large.bin"]
+        XCTAssertTrue(reveal(app, cancel), "the running transfer offers Cancel")
+        cancel.tap()
+        reveal(app, stall)
         let end = Date().addingTimeInterval(10)
         while Date() < end, stall.label != "Cancelled" { Thread.sleep(forTimeInterval: 0.25) }
         XCTAssertEqual(stall.label, "Cancelled")
 
         // folders: open, up
+        XCTAssertTrue(reveal(app, docs), "Documents is reachable in the listing")
         docs.tap()
+        XCTAssertTrue(reveal(app, app.buttons["files-up"]))
         XCTAssertTrue(app.buttons["files-entry-report.txt"].waitForExistence(timeout: 10))
         XCTAssertEqual(app.staticTexts["files-path"].label, "Home/Documents")
         XCTAssertTrue(app.buttons["files-up"].isEnabled)
         shot("24-\(mode)-files-folder")
         app.buttons["files-up"].tap()
-        XCTAssertTrue(app.buttons["files-entry-notes.txt"].waitForExistence(timeout: 10))
+        XCTAssertTrue(reveal(app, app.buttons["files-entry-notes.txt"]), "back at the root listing")
+        XCTAssertTrue(reveal(app, app.buttons["files-up"]))
         XCTAssertFalse(app.buttons["files-up"].isEnabled, "no way up from the root")
 
         // share sheet from the finished download (system UI: looked at, not asserted)
