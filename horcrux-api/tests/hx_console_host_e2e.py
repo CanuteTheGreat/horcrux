@@ -241,6 +241,7 @@ def diag_vm():
                                        "loginctl show-session $s -p Id -p Name -p Type -p Class -p State -p Service -p Active | tr '\\n' ' '; echo; done"), flush=True)
         print("DIAG agents:\n" + out("ps -eo user,pid,etimes,args | grep -e horcrux -e gnome-shell -e portal -e pipewire | grep -v grep; "
                                      "ls -la /run/user/*/horcrux-console 2>&1"), flush=True)
+        print("DIAG console log:\n" + out("sed 's/\\x1b\\[[0-9;]*m//g' /var/log/horcrux/horcrux-api.log 2>/dev/null | grep -i -E 'hxc|console|desktop input|guest agent|headless|consent' | tail -80")[-9000:], flush=True)
         print("DIAG node log:\n" + out("tail -60 /var/log/horcrux/horcrux-api.log 2>/dev/null || tail -60 /var/log/messages")[-6000:], flush=True)
     except Exception as e:  # noqa: BLE001
         print(f"DIAG: {e}", flush=True)
