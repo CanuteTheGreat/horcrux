@@ -8,13 +8,14 @@ pub mod pktinfo;
 pub mod server;
 pub mod stun;
 
-pub use server::{credentials, PeerRule, Relay, RelayConfig, RelayStats};
+pub use server::{credentials, PeerRule, Relay, RelayConfig, RelayStats, StreamServer};
 
 #[cfg(test)]
 mod tests {
     use super::client::TurnClient;
     use super::*;
     use std::net::SocketAddr;
+    use std::sync::Arc;
     use std::time::Duration;
     use tokio::net::UdpSocket;
 
@@ -47,10 +48,7 @@ mod tests {
         let relayed = c.allocate(&p).await.unwrap();
         assert_eq!(relayed.ip().to_string(), "127.0.0.1");
         assert!((40000..=40999).contains(&relayed.port()));
-        assert_eq!(
-            c.mapped.unwrap().port(),
-            c.socket.local_addr().unwrap().port()
-        );
+        assert_eq!(c.mapped.unwrap().port(), c.local_addr().unwrap().port());
         assert_eq!(relay.relayed_addresses("sess1"), vec![relayed]);
 
         // Before a permission nothing passes.
@@ -148,7 +146,7 @@ mod tests {
         assert_eq!(
             r.get_xor_addr(stun::attr::XOR_MAPPED_ADDRESS)
                 .map(|a| a.port()),
-            Some(c.socket.local_addr().unwrap().port())
+            Some(c.local_addr().unwrap().port())
         );
         // TCP: allocate over a stream with framing
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -164,5 +162,156 @@ mod tests {
         let m = stun::Message::parse(&buf[..n]).unwrap();
         assert_eq!(m.class, stun::Class::Error);
         assert!(m.get(stun::attr::NONCE).is_some());
+    }
+
+    /// The full client flow (allocate, permission, channel, indications,
+    /// refresh, deallocate) over a stream transport.
+    async fn stream_flow(
+        relay: &Relay,
+        peer: &UdpSocket,
+        pa: SocketAddr,
+        mut c: TurnClient,
+        tag: &str,
+    ) {
+        let relayed = c
+            .allocate(&relay.credentials(tag, Duration::from_secs(60)).1)
+            .await
+            .unwrap();
+        assert!((40000..=40999).contains(&relayed.port()));
+        assert_eq!(
+            c.mapped.map(|m| m.port()),
+            Some(c.local_addr().unwrap().port())
+        );
+        c.create_permission(pa).await.unwrap().unwrap();
+        c.send_indication(pa, b"over a stream").await.unwrap();
+        let mut buf = [0u8; 64];
+        let (n, from) = peer.recv_from(&mut buf).await.unwrap();
+        assert_eq!((&buf[..n], from), (&b"over a stream"[..], relayed));
+        peer.send_to(b"indication back", relayed).await.unwrap();
+        let got = c.recv(Duration::from_secs(2), |_| None).await.unwrap();
+        assert_eq!(got, Some((pa, b"indication back".to_vec())));
+        c.channel_bind(0x4001, pa).await.unwrap().unwrap();
+        // odd lengths: ChannelData is padded to 4 bytes on a stream
+        for msg in [&b"a"[..], b"abcde", b"channel over a stream!"] {
+            c.send_channel(0x4001, msg).await.unwrap();
+            let (n, _) = peer.recv_from(&mut buf).await.unwrap();
+            assert_eq!(&buf[..n], msg);
+            peer.send_to(msg, relayed).await.unwrap();
+            let got = c
+                .recv(Duration::from_secs(2), |ch| (ch == 0x4001).then_some(pa))
+                .await
+                .unwrap();
+            assert_eq!(got, Some((pa, msg.to_vec())));
+        }
+        c.refresh(300).await.unwrap().unwrap();
+        assert_eq!(relay.relayed_addresses(tag), vec![relayed]);
+        c.refresh(0).await.unwrap().unwrap();
+        assert!(relay.relayed_addresses(tag).is_empty());
+    }
+
+    #[tokio::test]
+    async fn relays_over_tcp() {
+        let (relay, peer, pa) = relay_with_peer(true).await;
+        let (u, _) = relay.credentials("tcp1", Duration::from_secs(60));
+        let c = client::TurnClient::new_tcp(relay.tcp_addr.unwrap(), &u, Duration::from_secs(5))
+            .await
+            .unwrap();
+        assert_eq!(c.transport, client::Transport::Tcp);
+        stream_flow(&relay, &peer, pa, c, "tcp1").await;
+        // a closed connection drops its allocation
+        let (u, p) = relay.credentials("tcp2", Duration::from_secs(60));
+        let mut c =
+            client::TurnClient::new_tcp(relay.tcp_addr.unwrap(), &u, Duration::from_secs(5))
+                .await
+                .unwrap();
+        c.allocate(&p).await.unwrap();
+        assert_eq!(relay.relayed_addresses("tcp2").len(), 1);
+        drop(c);
+        for _ in 0..50 {
+            if relay.relayed_addresses("tcp2").is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(relay.relayed_addresses("tcp2").is_empty());
+    }
+
+    fn tls_pair() -> (
+        Arc<rustls::ServerConfig>,
+        Arc<rustls::ClientConfig>,
+        Arc<rustls::ClientConfig>,
+    ) {
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let ck = rcgen::generate_simple_self_signed(vec!["relay.test".into()]).unwrap();
+        let der = ck.cert.der().clone();
+        let key =
+            rustls::pki_types::PrivateKeyDer::try_from(ck.signing_key.serialize_der()).unwrap();
+        let mut sc = rustls::ServerConfig::builder_with_provider(provider.clone())
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(vec![der.clone()], key)
+            .unwrap();
+        sc.alpn_protocols = vec![b"h2".to_vec(), client::ALPN_TURN.to_vec()];
+        let mut roots = rustls::RootCertStore::empty();
+        roots.add(der).unwrap();
+        let good = rustls::ClientConfig::builder_with_provider(provider.clone())
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+        let other = rcgen::generate_simple_self_signed(vec!["relay.test".into()]).unwrap();
+        let mut roots = rustls::RootCertStore::empty();
+        roots.add(other.cert.der().clone()).unwrap();
+        let bad = rustls::ClientConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+        (Arc::new(sc), Arc::new(good), Arc::new(bad))
+    }
+
+    #[tokio::test]
+    async fn relays_over_tls_handed_over_by_a_shared_listener() {
+        let (relay, peer, pa) = relay_with_peer(false).await;
+        let (sc, good, bad) = tls_pair();
+        // a stand-in for the node's HTTPS listener: TLS with ALPN, TURN
+        // connections handed to the relay
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = l.local_addr().unwrap();
+        let server = relay.stream_server();
+        let alpn_seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = alpn_seen.clone();
+        tokio::spawn(async move {
+            let acc = tokio_rustls::TlsAcceptor::from(sc);
+            while let Ok((s, src)) = l.accept().await {
+                let (acc, server, seen) = (acc.clone(), server.clone(), seen.clone());
+                tokio::spawn(async move {
+                    let Ok(t) = acc.accept(s).await else { return };
+                    let alpn = t.get_ref().1.alpn_protocol().map(|a| a.to_vec());
+                    seen.lock().unwrap().push(alpn.clone());
+                    if alpn.as_deref() == Some(client::ALPN_TURN) {
+                        server.serve(t, src).await;
+                    }
+                });
+            }
+        });
+        let (u, _) = relay.credentials("tls1", Duration::from_secs(60));
+        let c = client::TurnClient::new_tls(addr, "relay.test", good, &u, Duration::from_secs(5))
+            .await
+            .unwrap();
+        assert_eq!(c.transport, client::Transport::Tls);
+        stream_flow(&relay, &peer, pa, c, "tls1").await;
+        assert_eq!(
+            alpn_seen.lock().unwrap()[0].as_deref(),
+            Some(client::ALPN_TURN)
+        );
+        // a relay with a certificate the client does not trust is refused
+        let (u, _) = relay.credentials("tls2", Duration::from_secs(60));
+        assert!(
+            client::TurnClient::new_tls(addr, "relay.test", bad, &u, Duration::from_secs(5))
+                .await
+                .is_err()
+        );
     }
 }

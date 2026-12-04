@@ -332,6 +332,15 @@ fn WanFields(sig: RwSignal<ConsoleSettings>) -> impl IntoView {
                 "Also accept the relay over TCP (networks that block UDP)"
             </label>
             <label class="checkbox">
+                <input type="checkbox" name="wan-relay_tls" prop:checked=move || w().relay_tls
+                    on:change=move |ev| { let v = event_target_checked(&ev); set(&|x| x.relay_tls = v) }/>
+                "Also accept the relay over TLS on this web UI's HTTPS port (networks that pass only HTTPS)"
+            </label>
+            <label>"HTTPS port clients use for the relay over TLS, when a router or proxy maps another one (0: the web UI's port)"
+                <input type="number" min="0" max="65535" name="wan-relay_tls_public_port" prop:value=move || w().relay_tls_public_port.to_string()
+                    on:change=move |ev| { let v = num(&ev, w().relay_tls_public_port); set(&|x| x.relay_tls_public_port = v) }/>
+            </label>
+            <label class="checkbox">
                 <input type="checkbox" name="wan-relay_reply_from_request_address" prop:checked=move || w().relay_reply_from_request_address
                     on:change=move |ev| { let v = event_target_checked(&ev); set(&|x| x.relay_reply_from_request_address = v) }/>
                 "Answer relay requests from the address they reached (several network cards or bridges)"

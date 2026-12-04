@@ -1,9 +1,9 @@
 //! The console session: str0m as the offering, ICE-controlling peer (the
 //! node is ICE-lite), direct UDP and/or the node's relay (TURN over UDP,
-//! credentials from the ticket), the web client's data channels.
+//! TCP or TLS, credentials from the ticket), the web client's data channels.
 use crate::net::{self, Api};
 use crate::Options;
-use horcrux_turn::client::TurnClient;
+use horcrux_turn::client::{Transport, TurnClient};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
@@ -56,6 +56,93 @@ pub struct Started {
     pub path: &'static str,
     /// The node that runs the session (in a cluster, the guest's node).
     pub node: String,
+    /// How the relay is reached (`udp`, `tcp`, `tls`), when it is used.
+    pub relay_transport: Option<&'static str>,
+}
+
+/// Connect to the relay over one transport and allocate.
+async fn allocate_one(
+    t: net::TurnServer,
+    tls: Option<std::sync::Arc<rustls::ClientConfig>>,
+) -> Result<(TurnClient, SocketAddr), String> {
+    let what = format!("relay {} over {}", t.host_port, t.transport.name());
+    let server = tokio::net::lookup_host(t.host_port.as_str())
+        .await
+        .map_err(|e| format!("{what}: {e}"))?
+        .next()
+        .ok_or_else(|| format!("{what}: does not resolve"))?;
+    let connect = Duration::from_secs(5);
+    let mut c = match t.transport {
+        Transport::Udp => TurnClient::new(server, &t.username).await,
+        Transport::Tcp => TurnClient::new_tcp(server, &t.username, connect).await,
+        Transport::Tls => {
+            let cfg = tls.ok_or_else(|| format!("{what}: no TLS settings"))?;
+            TurnClient::new_tls(server, &t.host, cfg, &t.username, connect).await
+        }
+    }
+    .map_err(|e| format!("{what}: {e}"))?;
+    let relayed = c
+        .allocate(&t.credential)
+        .await
+        .map_err(|e| format!("{what}: {e}"))?;
+    Ok((c, relayed))
+}
+
+/// How long a working TCP/TLS relay waits for UDP to answer too (UDP is
+/// preferred: no head-of-line blocking).
+const UDP_GRACE: Duration = Duration::from_millis(1500);
+
+/// An allocation on the node's relay: every advertised transport is tried
+/// at once; UDP wins when it answers, else TCP, else TLS (TLS on the HTTPS
+/// port passes networks that block everything but HTTPS).
+async fn allocate_relay(
+    servers: Vec<net::TurnServer>,
+    tls: Option<std::sync::Arc<rustls::ClientConfig>>,
+) -> Option<(TurnClient, SocketAddr)> {
+    use futures::stream::{FuturesUnordered, StreamExt};
+    let rank = |t: Transport| match t {
+        Transport::Udp => 0,
+        Transport::Tcp => 1,
+        Transport::Tls => 2,
+    };
+    let mut pending: FuturesUnordered<_> = servers
+        .into_iter()
+        .map(|t| {
+            let tls = tls.clone();
+            let tr = t.transport;
+            async move { (tr, allocate_one(t, tls).await) }
+        })
+        .collect();
+    let mut best: Option<(TurnClient, SocketAddr)> = None;
+    let mut deadline: Option<tokio::time::Instant> = None;
+    loop {
+        let next = match deadline {
+            Some(d) => match tokio::time::timeout_at(d, pending.next()).await {
+                Ok(n) => n,
+                Err(_) => break,
+            },
+            None => pending.next().await,
+        };
+        let Some((tr, r)) = next else { break };
+        match r {
+            Ok(c) => {
+                tracing::info!("relay allocation over {}: {}", tr.name(), c.1);
+                if best
+                    .as_ref()
+                    .map(|(b, _)| rank(tr) < rank(b.transport))
+                    .unwrap_or(true)
+                {
+                    best = Some(c);
+                }
+                if tr == Transport::Udp {
+                    break;
+                }
+                deadline.get_or_insert(tokio::time::Instant::now() + UDP_GRACE);
+            }
+            Err(e) => tracing::warn!("relay allocation failed: {e}"),
+        }
+    }
+    best
 }
 
 /// The labels and delivery of the web client's channels.
@@ -107,6 +194,8 @@ struct Link {
     session: String,
     node: String,
     path: &'static str,
+    relay_only: bool,
+    relay_transport: Option<&'static str>,
 }
 
 fn note_grant(grant: &Grant, answer: &Value) {
@@ -155,6 +244,7 @@ pub async fn start(s: &Options, api: &Api) -> Result<Started, String> {
     let session = link.session.clone();
     let path = link.path;
     let node = link.node.clone();
+    let relay_transport = link.relay_transport;
     tokio::spawn(supervise(
         s.clone(),
         api.resumer(),
@@ -170,6 +260,7 @@ pub async fn start(s: &Options, api: &Api) -> Result<Started, String> {
         session,
         path,
         node,
+        relay_transport,
     })
 }
 
@@ -209,26 +300,17 @@ where
         rtc.add_local_candidate(Candidate::host(local, "udp").map_err(|e| e.to_string())?);
     }
     // relay path: an allocation on the node's relay
-    let mut turn: Option<(TurnClient, SocketAddr)> = None;
-    if let Some((hp, user, cred)) = net::turn_server(&t["ice_servers"]) {
-        let server = tokio::net::lookup_host(hp.as_str())
-            .await
-            .ok()
-            .and_then(|mut a| a.next());
-        if let Some(server) = server {
-            match TurnClient::new(server, &user).await {
-                Ok(mut c) => match c.allocate(&cred).await {
-                    Ok(relayed) => {
-                        rtc.add_local_candidate(
-                            Candidate::relayed(relayed, local, "udp").map_err(|e| e.to_string())?,
-                        );
-                        turn = Some((c, relayed));
-                    }
-                    Err(e) => tracing::warn!("relay allocation failed: {e}"),
-                },
-                Err(e) => tracing::warn!("relay: {e}"),
-            }
-        }
+    let servers = net::turn_servers(&t["ice_servers"]);
+    let tls = if servers.iter().any(|t| t.transport == Transport::Tls) {
+        net::tls(s).ok().map(|t| t.config)
+    } else {
+        None
+    };
+    let turn: Option<(TurnClient, SocketAddr)> = allocate_relay(servers, tls).await;
+    if let Some((_, relayed)) = turn.as_ref() {
+        rtc.add_local_candidate(
+            Candidate::relayed(*relayed, local, "udp").map_err(|e| e.to_string())?,
+        );
     }
     if relay_only && turn.is_none() {
         return Err("the node asks for its relay, and the relay allocation failed".into());
@@ -269,6 +351,8 @@ where
 
     // relay permissions and channels for the node's candidates
     let mut peers: HashMap<u16, SocketAddr> = HashMap::new();
+    let mut turn = turn;
+    let relay_transport = turn.as_ref().map(|(c, _)| c.transport.name());
     if let Some((c, _)) = turn.as_mut() {
         for (i, peer) in net::candidates(&answer_sdp).into_iter().enumerate() {
             let ch = 0x4000 + i as u16;
@@ -298,6 +382,8 @@ where
             session,
             node,
             path,
+            relay_only,
+            relay_transport,
         },
         keep,
     ))
@@ -428,6 +514,7 @@ async fn run(
         video,
         audio,
         ids,
+        relay_only,
         ..
     } = link;
     let local = sock.local_addr().ok();
@@ -552,7 +639,7 @@ async fn run(
         let wait = timeout
             .saturating_duration_since(Instant::now())
             .min(Duration::from_millis(100));
-        let turn_sock = turn.as_ref().map(|(c, _)| &c.socket);
+        let turn_conn = turn.as_ref().map(|(c, _)| c);
         tokio::select! {
             r = sock.recv_from(&mut buf) => {
                 if let (Ok((n, src)), Some(dst)) = (r, local) {
@@ -561,8 +648,19 @@ async fn run(
                     }
                 }
             }
-            r = async { match turn_sock { Some(s) => s.recv_from(&mut tbuf).await, None => std::future::pending().await } } => {
-                if let (Ok((n, _)), Some((_, relayed))) = (r, turn.as_ref()) {
+            r = async { match turn_conn { Some(c) => c.recv_raw(&mut tbuf).await, None => std::future::pending().await } } => {
+                if let Err(e) = &r {
+                    if turn.as_ref().map(|(c, _)| c.transport != Transport::Udp).unwrap_or(false) {
+                        // a TCP/TLS relay connection that closed ends the relay path
+                        tracing::warn!("relay connection: {e}");
+                        if relay_only || !connected {
+                            return format!("relay connection lost: {e}");
+                        }
+                        turn = None;
+                        continue;
+                    }
+                }
+                if let (Ok(n), Some((_, relayed))) = (r, turn.as_ref()) {
                     let b = &tbuf[..n];
                     let got = horcrux_turn::stun::parse_channel_data(b)
                         .and_then(|(ch, d)| peers.get(&ch).map(|p| (*p, d.to_vec())))

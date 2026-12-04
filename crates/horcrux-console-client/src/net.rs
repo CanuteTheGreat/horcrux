@@ -421,27 +421,87 @@ impl Signalling {
     }
 }
 
-/// `turn:host:port[?transport=udp]` from a ticket's ICE servers (UDP only).
-pub fn turn_server(ice_servers: &Value) -> Option<(String, String, String)> {
-    for s in ice_servers.as_array()? {
-        let user = s["username"].as_str()?.to_string();
-        let cred = s["credential"].as_str()?.to_string();
+/// One way to reach the node's relay, from a ticket's ICE servers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TurnServer {
+    pub transport: horcrux_turn::client::Transport,
+    /// `host:port` (IPv6 in brackets).
+    pub host_port: String,
+    /// The host alone (TLS server name).
+    pub host: String,
+    pub username: String,
+    pub credential: String,
+}
+
+/// Every relay URL of a ticket's ICE servers: `turn:` over UDP (the
+/// default) or TCP, `turns:` over TLS. Unknown schemes and transports are
+/// skipped.
+pub fn turn_servers(ice_servers: &Value) -> Vec<TurnServer> {
+    use horcrux_turn::client::Transport;
+    let mut v = Vec::new();
+    for s in ice_servers.as_array().map(Vec::as_slice).unwrap_or(&[]) {
+        let (Some(user), Some(cred)) = (s["username"].as_str(), s["credential"].as_str()) else {
+            continue;
+        };
         let urls: Vec<&str> = match &s["urls"] {
             Value::String(u) => vec![u.as_str()],
             Value::Array(a) => a.iter().filter_map(Value::as_str).collect(),
             _ => vec![],
         };
         for u in urls {
-            let Some(rest) = u.strip_prefix("turn:") else {
+            let (tls, rest) = if let Some(r) = u.strip_prefix("turns:") {
+                (true, r)
+            } else if let Some(r) = u.strip_prefix("turn:") {
+                (false, r)
+            } else {
                 continue;
             };
             let (hp, q) = rest.split_once('?').unwrap_or((rest, ""));
-            if q.is_empty() || q.contains("transport=udp") {
-                return Some((hp.to_string(), user, cred));
+            let tcp = q.contains("transport=tcp");
+            if !q.is_empty() && !tcp && !q.contains("transport=udp") {
+                continue;
             }
+            let transport = match (tls, tcp) {
+                (true, _) => Transport::Tls,
+                (false, true) => Transport::Tcp,
+                (false, false) => Transport::Udp,
+            };
+            if tls && q.contains("transport=udp") {
+                continue;
+            }
+            let default_port = if tls { 5349 } else { 3478 };
+            let (host, host_port) = if let Some(r) = hp.strip_prefix('[') {
+                let Some((h, after)) = r.split_once(']') else {
+                    continue;
+                };
+                let port = after.strip_prefix(':').unwrap_or("");
+                let port = if port.is_empty() {
+                    default_port.to_string()
+                } else {
+                    port.to_string()
+                };
+                (h.to_string(), format!("[{h}]:{port}"))
+            } else {
+                match hp.rsplit_once(':') {
+                    Some((h, p)) if p.chars().all(|c| c.is_ascii_digit()) && !p.is_empty() => {
+                        (h.to_string(), hp.to_string())
+                    }
+                    _ => (hp.to_string(), format!("{hp}:{default_port}")),
+                }
+            };
+            if host.is_empty() {
+                continue;
+            }
+            v.push(TurnServer {
+                transport,
+                host_port,
+                host,
+                username: user.to_string(),
+                credential: cred.to_string(),
+            });
         }
     }
-    None
+    v
 }
 
 /// Host candidates (`ip:port`) in an SDP.
@@ -462,12 +522,35 @@ mod tests {
 
     #[test]
     fn parses_ticket_relay_and_answer_candidates() {
-        let v = json!([{"urls": ["turn:10.0.0.1:3478?transport=tcp", "turn:10.0.0.1:3478?transport=udp"], "username": "u", "credential": "p"}]);
+        use horcrux_turn::client::Transport;
+        let v = json!([{"urls": ["turn:10.0.0.1:3478?transport=tcp", "turn:10.0.0.1:3478?transport=udp",
+                                 "turns:node.example:443?transport=tcp", "turns:[2001:db8::1]", "stun:10.0.0.1",
+                                 "turn:10.0.0.1:3478?transport=sctp"],
+                        "username": "u", "credential": "p"}]);
+        let got: Vec<(Transport, String, String)> = turn_servers(&v)
+            .into_iter()
+            .map(|t| (t.transport, t.host_port, t.host))
+            .collect();
         assert_eq!(
-            turn_server(&v),
-            Some(("10.0.0.1:3478".into(), "u".into(), "p".into()))
+            got,
+            vec![
+                (Transport::Tcp, "10.0.0.1:3478".into(), "10.0.0.1".into()),
+                (Transport::Udp, "10.0.0.1:3478".into(), "10.0.0.1".into()),
+                (
+                    Transport::Tls,
+                    "node.example:443".into(),
+                    "node.example".into()
+                ),
+                (
+                    Transport::Tls,
+                    "[2001:db8::1]:5349".into(),
+                    "2001:db8::1".into()
+                ),
+            ]
         );
-        assert_eq!(turn_server(&json!([])), None);
+        assert_eq!(turn_servers(&v)[0].username, "u");
+        assert!(turn_servers(&json!([])).is_empty());
+        assert!(turn_servers(&json!([{"urls": "turn:h:1"}])).is_empty());
         let sdp = "v=0\r\na=candidate:1 1 udp 2130706431 10.77.0.1 61200 typ host\r\na=candidate:2 1 tcp 1 10.77.0.1 9 typ host\r\n";
         assert_eq!(candidates(sdp), vec!["10.77.0.1:61200".parse().unwrap()]);
         assert_eq!(

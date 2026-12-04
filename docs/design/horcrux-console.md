@@ -1117,6 +1117,33 @@ Done:
   default in `[console] wan`, the console settings API, the declarative
   config (console kind) and System > Horcrux Console > WAN access.
 - WAN e2e under netem (section 6) in CI on the KVM runner.
+- TURN over TLS on the HTTPS port (2026-12-04): networks that pass only
+  HTTPS (enterprise proxies, hotel and guest Wi-Fi, public hosts whose
+  provider firewall drops UDP) still reach the relay. The node's HTTPS
+  listener (`crates/horcrux-auth/src/tls/server.rs`) hands a TLS
+  connection to the relay when it negotiated ALPN `stun.turn` (RFC 7443,
+  what the native clients offer) or, without ALPN, when its first byte is
+  below 0x40 (a STUN message; every HTTP request starts with a letter, so
+  browsers' `turns:` connections work too). Same port(s) and certificate as
+  the web UI, no extra listener or firewall rule; the relayed address is
+  still UDP on the node. The ticket's ICE servers add
+  `turns:<the host the client used>:<its HTTPS port>?transport=tcp` while
+  `wan.relay_tls` is on (default) and the node terminates HTTPS itself (a
+  proxy in front must pass TLS through by SNI; `wan.relay_tls_public_port`
+  when it maps another port). The native core
+  (`crates/horcrux-console-client`, so desktop, Android and iOS) speaks
+  TURN over UDP, TCP and TLS (`horcrux_turn::client::Transport`), tries
+  every advertised transport at once and keeps UDP when it answers within
+  1.5 s of a working TCP/TLS allocation, else TCP, else TLS; the TLS
+  connection trusts exactly what the API connection trusts (node CA or the
+  pinned certificate). The desktop client's report names the transport
+  (`relay_transport`). Tests: relay unit tests over TCP and over TLS handed
+  over by a shared listener (odd-length ChannelData padding, refresh,
+  deallocate, untrusted certificate refused), the HTTPS listener's hand-over
+  (ALPN, sniffed STUN, plain HTTP and h2 unaffected), and the WAN e2e
+  conditions `desktop_relay_tcp_rtt40` (all UDP dropped) and
+  `desktop_relay_tls_rtt40` (all UDP and TCP 3478 dropped: only the HTTPS
+  port passes).
 - Relay replies come from the address the request reached (found by the
   C3c Windows QA: a client inside a container on the node itself sent to the
   node's LAN address and the relay, bound to 0.0.0.0, answered from the
@@ -1674,9 +1701,8 @@ can be sideloaded for tests. Managed publishing is off.
   certificate dialog, VM list, direct-path stream, keys, tap, gamepad, no
   crash.
 
-Open: the Play review blockers above, TURN over TCP in the native core (the
-web client has it; the native core uses the node's relay over UDP only), the
-guest tools' clipboard path for characters outside the US layout (as in the
+Open: the Play review blockers above (TURN over TCP/TLS in the native core
+is done, see C3 status; the reviewer demo node follows), the guest tools' clipboard path for characters outside the US layout (as in the
 web client).
 
 ### C2d status (2026-11-20)

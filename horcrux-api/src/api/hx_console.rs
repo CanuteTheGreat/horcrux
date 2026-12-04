@@ -698,7 +698,11 @@ mod qemu {
         let ice_servers = if relay_tag.is_empty() {
             Vec::new()
         } else {
-            hxc::relay::ice_servers(host.as_deref(), &relay_tag)
+            hxc::relay::ice_servers(
+                host.as_deref(),
+                &relay_tag,
+                horcrux_auth::tls::serving_tls(),
+            )
         };
         (ips, relay_tag, ice_servers)
     }
@@ -719,7 +723,8 @@ mod qemu {
             .map(str::to_string)
             .or_else(|| uri.authority().map(|a| a.to_string()));
         let tag = uuid::Uuid::new_v4().simple().to_string();
-        let servers = hxc::relay::ice_servers(host.as_deref(), &tag);
+        let servers =
+            hxc::relay::ice_servers(host.as_deref(), &tag, horcrux_auth::tls::serving_tls());
         if servers.is_empty() {
             return;
         }

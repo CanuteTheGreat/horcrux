@@ -242,6 +242,15 @@ pub struct WanSettings {
     pub relay_port: u16,
     /// Also accept TURN over TCP (networks that block UDP).
     pub relay_tcp: bool,
+    /// Also accept TURN over TLS on the node's HTTPS port(s) (networks
+    /// that pass only HTTPS): same port and certificate as the web UI.
+    /// Needs the node itself to terminate HTTPS (or a proxy in front that
+    /// passes TLS through by SNI).
+    pub relay_tls: bool,
+    /// Port clients use for TURN over TLS when a router or proxy maps the
+    /// HTTPS port to another one. 0: the port the client used for the web
+    /// UI (443 when it named none).
+    pub relay_tls_public_port: u16,
     /// With the relay on the unspecified address (0.0.0.0 / ::), answer
     /// each UDP request from the address it reached instead of the source
     /// address of the outgoing route (multi-homed nodes: several NICs, VM
@@ -325,6 +334,8 @@ impl Default for WanSettings {
             relay_listen_address: "0.0.0.0".into(),
             relay_port: 3478,
             relay_tcp: true,
+            relay_tls: true,
+            relay_tls_public_port: 0,
             relay_reply_from_request_address: true,
             relay_public_address: String::new(),
             relay_public_port: 0,

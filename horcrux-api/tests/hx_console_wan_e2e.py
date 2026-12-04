@@ -100,10 +100,12 @@ def shape(rtt_ms=0, loss=0.0, rate_kbit=None):
 
 
 def block(udp_ports):
-    """Drop the client's outgoing UDP to these ports ('a:b' ranges)."""
+    """Drop the client's outgoing UDP to these ports ('a:b' ranges);
+    'tcp:<ports>' entries drop TCP instead."""
     run(["iptables", "-F", "OUTPUT"], ns=True)
     for p in udp_ports or []:
-        run(["iptables", "-A", "OUTPUT", "-p", "udp", "--dport", p, "-j", "DROP"], ns=True)
+        proto, _, ports = p.rpartition(":") if p.startswith("tcp:") else ("udp", "", p)
+        run(["iptables", "-A", "OUTPUT", "-p", proto, "--dport", ports, "-j", "DROP"], ns=True)
 
 
 def login(user, pw):
@@ -536,17 +538,24 @@ with sync_playwright() as pw:
         import hashlib
         der = ssl.PEM_cert_to_DER_cert(ssl.get_server_certificate(("127.0.0.1", 8006)))
         fp = hashlib.sha256(der).hexdigest()
-        for name, wan, rtt in (("desktop_direct", dict(enabled=False), 0),
-                               ("desktop_relay_rtt50", dict(enabled=True, force_relay=True), 50)):
+        # name, wan settings, rtt, blocked, relay transport the client must use
+        for name, wan, rtt, blocked, transport in (
+                ("desktop_direct", dict(enabled=False), 0, None, None),
+                ("desktop_relay_rtt50", dict(enabled=True, force_relay=True), 50, None, "udp"),
+                # all UDP blocked: TURN over TCP on the relay port
+                ("desktop_relay_tcp_rtt40", dict(enabled=True, force_relay=True), 40, ["1:65535"], "tcp"),
+                # only HTTPS passes: TURN over TLS on the web UI's port
+                ("desktop_relay_tls_rtt40", dict(enabled=True, force_relay=True), 40, ["1:65535", "tcp:3478"], "tls")):
             if ONLY and name not in ONLY:
                 continue
             settings(**wan)
             shape(rtt, 0)
-            block(None)
+            block(blocked)
             argv = ["env", "HORCRUX_PASSWORD=admin", "XDG_CONFIG_HOME=/nonexistent", desktop, "--headless",
                     "--node", CLIENT_BASE, "--user", "admin", "--vm", VM, "--cert-sha256", fp,
                     "--warmup-secs", "4", "--trials", "12", "--exercise-input"]
             r = run(argv, ns=True, check_rc=False)
+            block(None)
             with open(f"{OUT}/{name}.log", "w") as f:
                 f.write(r.stdout + "\n" + r.stderr)
             check(r.returncode == 0, f"{name}: the desktop client ran (exit {r.returncode}: {r.stderr.strip()[-300:]})")
@@ -554,7 +563,8 @@ with sync_playwright() as pw:
             node = rep.get("node") or {}
             stats = node.get("stats") or {}
             lat = [x for x in rep["key_to_frame_ms"] if x is not None]
-            res = {"conditions": {"rtt_ms": rtt}, "path": stats.get("path"), "client_path": rep["path"],
+            res = {"conditions": {"rtt_ms": rtt, "blocked": blocked}, "path": stats.get("path"), "client_path": rep["path"],
+                   "relay_transport": rep.get("relay_transport"),
                    "keystroke_to_picture": summary(lat), "samples_ms": [round(x) for x in lat],
                    "frames_decoded": rep["frames_decoded"], "decode_errors": rep["decode_errors"],
                    "decoder": rep["decoder"], "size": [rep["width"], rep["height"]],
@@ -570,6 +580,8 @@ with sync_playwright() as pw:
             check(len(lat) >= 10, f"{name}: {len(lat)} of 12 keystrokes came back as a new picture")
             want_path = "relay" if wan.get("force_relay") else "direct"
             check(stats.get("path") == want_path, f"{name}: the node sees the {want_path} path ({stats.get('path')})")
+            check(rep.get("relay_transport") == transport,
+                  f"{name}: the client reached the relay over {transport} ({rep.get('relay_transport')})")
             check((stats.get("keys_in") or 0) >= 24, f"{name}: the node took the keystrokes ({stats.get('keys_in')})")
             check((stats.get("gamepad_rx") or 0) >= 2, f"{name}: the node received the gamepad states "
                   f"({stats.get('gamepad_rx')}; handed to guest tools: {stats.get('gamepad_in')})")
