@@ -163,8 +163,47 @@ def qmp_socket(vm_id):
     return None
 
 
+# HXA_NODE_EXEC: a command prefix that runs a program on the node host when this
+# script runs elsewhere (e.g. "ssh host lxc exec ct --"): the guest picture is then
+# taken there (QMP is a local UNIX socket).
+NODE_EXEC = os.environ.get("HXA_NODE_EXEC", "").split()
+REMOTE_PICTURE = r"""
+import hashlib, json, os, socket, sys, time
+vm = sys.argv[1]
+sock = None
+for pid in os.listdir("/proc"):
+    if not pid.isdigit():
+        continue
+    try:
+        argv = open(f"/proc/{pid}/cmdline", "rb").read().decode(errors="replace").split("\0")
+    except OSError:
+        continue
+    if argv and "qemu-system" in argv[0] and any(vm in a for a in argv):
+        for i, a in enumerate(argv[:-1]):
+            if a == "-qmp" and argv[i + 1].startswith("unix:"):
+                sock = argv[i + 1][5:].split(",")[0]
+if not sock:
+    sys.exit(0)
+path = f"/tmp/hxa-{time.monotonic_ns()}.ppm"
+s = socket.socket(socket.AF_UNIX); s.settimeout(30); s.connect(sock); f = s.makefile("rw"); f.readline()
+for c in ({"execute": "qmp_capabilities"}, {"execute": "screendump", "arguments": {"filename": path}}):
+    f.write(json.dumps(c) + "\n"); f.flush()
+    while True:
+        r = json.loads(f.readline())
+        if "return" in r or "error" in r:
+            break
+    if "error" in r:
+        sys.exit(0)
+print(hashlib.sha256(open(path, "rb").read()).hexdigest()); os.unlink(path)
+"""
+
+
 def guest_picture():
     """The guest's own framebuffer (QMP screendump), independent of the stream."""
+    if NODE_EXEC:
+        r = subprocess.run([*NODE_EXEC, "python3", "-", VM], input=REMOTE_PICTURE,
+                           capture_output=True, text=True, timeout=60)
+        return r.stdout.strip() or None
     sock = qmp_socket(VM)
     if not sock:
         return None
@@ -193,6 +232,22 @@ def guest_picture():
             return hashlib.sha256(fh.read()).hexdigest()
     finally:
         os.unlink(path)
+
+
+# A TCG guest (no KVM, e.g. aarch64 on an arm host without virtualization) polls
+# its USB keyboard slowly; QEMU's HID queue holds 16 events and drops the rest, so
+# `input text` bursts lose characters there. Type in small chunks with a pause.
+TYPE_CHUNK = int(os.environ.get("HXA_TYPE_CHUNK", "0" if ARCH == "x86_64" else "3"))
+
+
+def type_text(text):
+    if not TYPE_CHUNK:
+        adb("shell", "input", "text", text)
+        return
+    parts = re.findall(r"%s|.", text)
+    for i in range(0, len(parts), TYPE_CHUNK):
+        adb("shell", "input", "text", "".join(parts[i:i + TYPE_CHUNK]))
+        time.sleep(0.4)
 
 
 def changes_guest(action, timeout=8):
@@ -343,7 +398,7 @@ def node_fingerprint():
 
 
 def pointer_checks(label, cx, cy):
-    adb("shell", "input", "text", "od%s-tx1%s-w3%s-v%s/dev/input/mice")
+    type_text("od%s-tx1%s-w3%s-v%s/dev/input/mice")
     adb("shell", "input", "keyevent", "66")
     time.sleep(2)
     wait_static()
@@ -406,11 +461,11 @@ if RELEASE:
     shot("release-console")
     wait_static()
     k0 = session_stats().get("keys_in", 0)
-    ok = changes_guest(lambda: adb("shell", "input", "text", "root"))
+    ok = changes_guest(lambda: type_text("root"))
     adb("shell", "input", "keyevent", "66")
     time.sleep(3)
     wait_static()
-    ok2 = changes_guest(lambda: adb("shell", "input", "text", "echo%shxa-release"))
+    ok2 = changes_guest(lambda: type_text("echo%shxa-release"))
     adb("shell", "input", "keyevent", "66")
     time.sleep(2)
     k1 = session_stats().get("keys_in", 0)
@@ -450,7 +505,7 @@ RESULTS["connect"] = {"app": st, "node_path": ns.get("path")}
 # --------------------------------------------------- hardware keyboard path
 wait_static()
 k0 = session_stats().get("keys_in", 0)
-ok = changes_guest(lambda: adb("shell", "input", "text", "root"))
+ok = changes_guest(lambda: type_text("root"))
 adb("shell", "input", "keyevent", "66")
 time.sleep(3)
 wait_static()
@@ -468,7 +523,7 @@ shot("typed")
 
 # --------------------------------------------------------------- touch
 if MOBILE:
-    adb("shell", "input", "text", "od%s-tx1%s-w3%s-v%s/dev/input/mice")
+    type_text("od%s-tx1%s-w3%s-v%s/dev/input/mice")
     adb("shell", "input", "keyevent", "66")
     time.sleep(2)
     wait_static()

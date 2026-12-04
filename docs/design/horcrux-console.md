@@ -1670,11 +1670,14 @@ Google Play (2026-12-03): app "Horcrux Console" (`solutions.errant.horcrux`),
 Play app signing (upload key and app-signing certificate as in the agent
 notes), automatic protection (installer check) off so Play's universal APK
 can be sideloaded for tests. Managed publishing is off.
-- Tracks: internal 0.1.1 (4) completed (testers: the License testers list);
-  closed testing (alpha) 0.1.1 (4) as a draft. The app has never been
-  reviewed, so the API only accepts draft releases outside internal testing
-  ("Only releases with status draft may be created on draft app") until the
-  Console's "Send app for review" goes through.
+- Tracks (2026-12-04): internal 0.1.2 (5) completed (testers: the License
+  testers list); closed testing (alpha) 0.1.2 (5), full rollout to the
+  License testers list, sent for Google's first review together with all
+  app content (the first submission also carries the production
+  countries/regions; production has no release and stays inactive). The API
+  only accepts draft releases outside internal testing until that first
+  review passes ("Only releases with status draft may be created on draft
+  app"). Store category: Tools.
 - 0.1.1: the connection screen links the privacy policy
   (https://errant.solutions/privacy.html#horcrux-console, required by Play
   inside the app); that section of the Errant privacy policy describes
@@ -1685,24 +1688,31 @@ can be sideloaded for tests. Managed publishing is off.
   government (no), financial features (none), health (none), trader status;
   data safety drafted as "no data collected or shared" (data goes only to the
   user's own node, which is neither us nor a third party).
-- Blocked: "Sign in details" (App access). Reviewers need a reachable node
-  and an account. The native core needs UDP to the node (direct, or the
-  node's relay over UDP), and there is no safe public UDP path: Cloudflare
-  Tunnel carries HTTP/WebSocket only, public services never run on the home
-  LAN, and the public host's provider firewall passes only two UDP ports,
-  both in use. Target audience (18+) and data safety cannot be submitted
-  before Sign in details, so the closed release cannot be sent for review
-  yet. Unblocked by TURN over TCP/TLS in the native core behind the public
-  HTTPS front, or by one more UDP port on the public host.
+- App access ("Sign in details"): reviewers log in to a public demo node,
+  https://hx-demo.errant.solutions, as a console-only user (role with
+  VM.Audit, VM.Console, VM.Console.Input, VM.Console.Clipboard on one VM).
+  The node runs in an LXD container on the public host, behind HAProxy's
+  TLS SNI passthrough on 443; the VM is an Alpine live ISO (aarch64 under
+  TCG, no NIC, no disk state), kept running by a timer in the container.
+  Media goes over TURN over TLS on the node's HTTPS port (C3 status), so the
+  reviewer needs nothing but HTTPS. Target audience 18+, data safety "no
+  data collected or shared".
 - Release proof: Play's generated universal APK (Play-signed) for vc4 on the
   real phone (SM-N986U, Android 13) with `hx_console_android_e2e.py`
   HXA_RELEASE=1 against a LAN node (an azkaban QA VM, own throwaway
   account via HXA_USER/HXA_PASSWORD): login through the app's screens,
   certificate dialog, VM list, direct-path stream, keys, tap, gamepad, no
   crash.
+- Release proof vc5: Play's universal APK for 0.1.2 (5) on the same phone
+  against the public demo node (HXA_ARCH=aarch64 HXA_EXPECT_PATH=relay,
+  HXA_NODE_EXEC for the guest picture): certificate dialog, login, VM list,
+  stream over the relay (TURN over TLS, 443 only), keys, tap, gamepad, no
+  crash. It found that aarch64/riscv64 VM consoles had no keyboard or
+  pointer at all (the virt machine has no PS/2); fixed with a USB keyboard
+  and tablet.
 
-Open: the Play review blockers above (TURN over TCP/TLS in the native core
-is done, see C3 status; the reviewer demo node follows), the guest tools' clipboard path for characters outside the US layout (as in the
+Open: Google's first review of the closed testing release (production only
+when the owner says so), the guest tools' clipboard path for characters outside the US layout (as in the
 web client).
 
 ### C2d status (2026-11-20)
