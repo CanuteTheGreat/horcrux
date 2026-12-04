@@ -1301,6 +1301,15 @@ Open:
 - Needs real GPU hardware / a real WAN: GPU-encode numbers per path,
   click-to-photon with a photodiode or high-speed camera, a real residential
   uplink instead of netem.
+  Checked 2026-12-04 for a GPU to run the VA-API/NVENC paths on: no CI
+  runner has a GPU (the kvm, cross and arm64 runners are cloud or nested
+  VMs without /dev/dri); the Intel-GPU lab laptops are offline for their
+  reinstall (no lab samples since 2026-12-01) and afterwards only usable
+  under the home/AC/idle gate; the one NVIDIA GPU is in the owner's desktop,
+  whose agent guest has no GPU passthrough. So VA-API and NVENC encode are
+  still unexecuted on real hardware; the next run belongs on a lab laptop
+  (VA-API) once it is back, and NVENC once a guest with a passed-through
+  GPU exists.
 
 ### C4 status (cluster console, 2026-12-03)
 
