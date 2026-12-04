@@ -6986,6 +6986,10 @@ pub struct VmDiskUpdate {
     /// Guest PCI position (`0x0a`, `pci.3:0x01`); `""` clears it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pci: Option<String>,
+    /// I/O limits replacing the disk's current ones (all-empty = unlimited);
+    /// a running VM takes them at once.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub throttle: Option<horcrux_common::DiskThrottle>,
 }
 
 pub async fn add_vm_disk(vm_id: &str, spec: &VmDiskSpec) -> Result<VmConfig, ApiError> {

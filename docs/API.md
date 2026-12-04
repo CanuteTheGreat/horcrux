@@ -477,6 +477,16 @@ Authorization: Bearer <token>
   that doesn't match the chipset) are refused. UI: "PCI layout" on the VM
   Hardware page, the PCI box of each disk, "PCIe port" of a host device.
   Applies at the next start. The Proxmox importer sets it for every VM.
+- Disk I/O limits: `PUT /api/vms/:id/disks/:index {"throttle": {"bps_rd":
+  104857600, "bps_wr": 41943040, "iops_rd": 2000, "iops_wr": 500}}` (bytes/s
+  and operations/s; a missing member or 0 is unlimited; `{"throttle": {}}`
+  clears them all; the object replaces the disk's current limits). A running
+  VM takes the change at once through QMP `block_set_io_throttle` (no restart,
+  the other disk options still need the VM stopped); it is stored either way.
+  CLI: `horcrux vm set-disk-limits ID INDEX --read-mib 100 --write-mib 40
+  [--read-iops N] [--write-iops N] | --clear` (only the given members change;
+  without options it shows the limits). UI: the Limits boxes of each disk on
+  the VM Hardware page.
 - `rate_mbps` (1-400000, optional) caps the NIC's bandwidth in Mbit/s in both
   directions: at start Horcrux sets a `tc` token-bucket filter on the tap (towards
   the guest) and an ingress policer (from the guest). Unset = unlimited; applies

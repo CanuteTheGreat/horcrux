@@ -126,6 +126,45 @@ pub async fn handle_vm_command(
             ));
         }
 
+        VmCommands::SetDiskLimits {
+            id,
+            index,
+            read_mib,
+            write_mib,
+            read_iops,
+            write_iops,
+            clear,
+        } => {
+            let vm: VmConfig = api.get(&format!("/api/vms/{}", id)).await?;
+            let cur = vm
+                .disks
+                .get(index)
+                .map(|d| d.throttle)
+                .ok_or_else(|| anyhow::anyhow!("VM {id} has no disk{index}"))?;
+            let change = (read_mib, write_mib, read_iops, write_iops);
+            if clear || change != (None, None, None, None) {
+                let next = if clear {
+                    Default::default()
+                } else {
+                    merge_throttle(cur, change)
+                };
+                let vm: VmConfig = api
+                    .put(
+                        &format!("/api/vms/{}/disks/{}", id, index),
+                        &serde_json::json!({ "throttle": next }),
+                    )
+                    .await?;
+                output::print_success(&format!(
+                    "disk {} of VM {}: {}",
+                    index,
+                    id,
+                    describe_throttle(&vm.disks[index].throttle)
+                ));
+            } else {
+                println!("disk {}: {}", index, describe_throttle(&cur));
+            }
+        }
+
         VmCommands::Start { id } => {
             let vm: VmConfig = api
                 .post(&format!("/api/vms/{}/start", id), &serde_json::json!({}))
@@ -332,9 +371,52 @@ fn exec_report(r: &serde_json::Value, output_format: &str) -> Result<i32> {
     Ok(code)
 }
 
+const MIB: u64 = 1024 * 1024;
+
+/// The disk's current limits with the given changes applied
+/// (`(read MiB/s, write MiB/s, read IOPS, write IOPS)`; 0 clears one).
+fn merge_throttle(
+    cur: horcrux_common::DiskThrottle,
+    (read_mib, write_mib, read_iops, write_iops): (
+        Option<u64>,
+        Option<u64>,
+        Option<u64>,
+        Option<u64>,
+    ),
+) -> horcrux_common::DiskThrottle {
+    let mib = |v: u64| v.saturating_mul(MIB);
+    horcrux_common::DiskThrottle {
+        bps_rd: read_mib.map(mib).or(cur.bps_rd),
+        bps_wr: write_mib.map(mib).or(cur.bps_wr),
+        iops_rd: read_iops.or(cur.iops_rd),
+        iops_wr: write_iops.or(cur.iops_wr),
+    }
+    .normalized()
+}
+
+fn describe_throttle(t: &horcrux_common::DiskThrottle) -> String {
+    if t.is_none() {
+        return "no I/O limits".into();
+    }
+    let bps = |v: Option<u64>| match v {
+        Some(v) if v % MIB == 0 => format!("{} MiB/s", v / MIB),
+        Some(v) => format!("{v} B/s"),
+        None => "unlimited".into(),
+    };
+    let ops = |v: Option<u64>| v.map_or("unlimited".into(), |v| format!("{v} IOPS"));
+    format!(
+        "read {} / {}, write {} / {}",
+        bps(t.bps_rd),
+        ops(t.iops_rd),
+        bps(t.bps_wr),
+        ops(t.iops_wr)
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use horcrux_common::DiskThrottle;
 
     #[test]
     fn exec_body_carries_args_env_timeout_and_binary_stdin() {
@@ -370,5 +452,34 @@ mod tests {
         )
         .unwrap();
         assert_eq!(VmRow::from(vm).memory_mb, 128);
+    }
+
+    #[test]
+    fn merge_keeps_unset_members_and_zero_clears() {
+        let cur = DiskThrottle {
+            bps_rd: Some(100 * MIB),
+            iops_wr: Some(500),
+            ..Default::default()
+        };
+        let n = merge_throttle(cur, (None, Some(40), None, Some(0)));
+        assert_eq!(n.bps_rd, Some(104_857_600));
+        assert_eq!(n.bps_wr, Some(41_943_040));
+        assert_eq!(n.iops_wr, None);
+        assert!(merge_throttle(n, (Some(0), Some(0), None, None)).is_none());
+    }
+
+    #[test]
+    fn describe_is_readable() {
+        assert_eq!(describe_throttle(&Default::default()), "no I/O limits");
+        let t = DiskThrottle {
+            bps_rd: Some(100 * MIB),
+            bps_wr: Some(1000),
+            iops_rd: Some(2000),
+            iops_wr: None,
+        };
+        assert_eq!(
+            describe_throttle(&t),
+            "read 100 MiB/s / 2000 IOPS, write 1000 B/s / unlimited"
+        );
     }
 }

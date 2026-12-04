@@ -1525,6 +1525,25 @@ def vm_hardware_checks(page, vid):
     last.locator(".vm-disk-detach").click()
     expect(page.locator("#vm-disk-notice")).to_contain_text("detached", timeout=30000)
     assert len(api_get(f"/api/vms/{vid}", tok)["disks"]) == n_disks
+    # per-disk I/O limits: edit, save, reload, clear
+    row0 = page.locator(".vm-disk-row[data-disk='0']")
+    row0.locator(".vm-disk-bps-rd").fill("100")
+    row0.locator(".vm-disk-bps-wr").fill("40")
+    row0.locator(".vm-disk-iops-wr").fill("500")
+    row0.locator(".vm-disk-apply").click()
+    expect(page.locator("#vm-disk-notice")).to_contain_text("disk0 saved", timeout=30000)
+    thr = api_get(f"/api/vms/{vid}", tok)["disks"][0].get("throttle")
+    assert thr == {"bps_rd": 104857600, "bps_wr": 41943040, "iops_wr": 500}, thr
+    page.reload()
+    row0 = page.locator(".vm-disk-row[data-disk='0']")
+    expect(row0.locator(".vm-disk-bps-rd")).to_have_value("100", timeout=30000)
+    expect(row0.locator(".vm-disk-bps-wr")).to_have_value("40")
+    expect(row0.locator(".vm-disk-iops-rd")).to_have_value("")
+    for c in ("bps-rd", "bps-wr", "iops-wr"):
+        row0.locator(f".vm-disk-{c}").fill("")
+    row0.locator(".vm-disk-apply").click()
+    expect(page.locator("#vm-disk-notice")).to_contain_text("disk0 saved", timeout=30000)
+    assert not api_get(f"/api/vms/{vid}", tok)["disks"][0].get("throttle"), "limits cleared"
     _req("PUT", f"/api/vms/{vid}/config", tok, {"hardware": {"machine": "i440fx"}})
 
     # ---- Infrastructure > Host Bridges renders -----------------------------

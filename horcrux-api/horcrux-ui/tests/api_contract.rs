@@ -3200,6 +3200,53 @@ async fn vm_hardware_iso_library_and_bridges_read_into_ui_types() {
         ),
         (2, "sata")
     );
+    // per-disk I/O limits: set, read back, a bad one refused, cleared
+    let (status, body) = put(
+        &c,
+        &token,
+        &format!("/vms/{vm}/disks/1"),
+        serde_json::to_value(&api::VmDiskUpdate {
+            throttle: Some(horcrux_common::DiskThrottle {
+                bps_rd: Some(104_857_600),
+                bps_wr: Some(41_943_040),
+                iops_rd: Some(0),
+                iops_wr: Some(500),
+            }),
+            ..Default::default()
+        })
+        .unwrap(),
+    )
+    .await;
+    assert_eq!(status, 200, "set disk limits: {body}");
+    let t: horcrux_common::VmConfig = decode("PUT /vms/:id/disks/1 throttle", &body);
+    assert_eq!(
+        t.disks[1].throttle,
+        horcrux_common::DiskThrottle {
+            bps_rd: Some(104_857_600),
+            bps_wr: Some(41_943_040),
+            iops_rd: None,
+            iops_wr: Some(500),
+        },
+        "zero stored as unlimited"
+    );
+    let (status, _) = put(
+        &c,
+        &token,
+        &format!("/vms/{vm}/disks/1"),
+        json!({"throttle": {"bps_rd": 10_000_000_000_000u64}}),
+    )
+    .await;
+    assert!(status == 400 || status == 422, "absurd limit: {status}");
+    let (status, body) = put(
+        &c,
+        &token,
+        &format!("/vms/{vm}/disks/1"),
+        json!({"throttle": {}}),
+    )
+    .await;
+    assert_eq!(status, 200, "clear disk limits: {body}");
+    let t: horcrux_common::VmConfig = decode("PUT /vms/:id/disks/1 clear", &body);
+    assert!(t.disks[1].throttle.is_none());
     // shrinking is refused; disk0 can't be detached; bad bus refused
     let (status, _) = put(
         &c,

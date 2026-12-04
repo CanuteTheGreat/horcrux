@@ -617,6 +617,53 @@ pub fn DiskOptionFields(disk: RwSignal<VmDisk>, #[prop(into)] prefix: String) ->
     }
 }
 
+const MIB: f64 = 1024.0 * 1024.0;
+
+/// Bytes/s as the MiB/s text of a limit box ("" = unlimited).
+fn mib_text(v: Option<u64>) -> String {
+    match v.filter(|v| *v > 0) {
+        Some(b) => format!("{}", (b as f64 / MIB * 1000.0).round() / 1000.0),
+        None => String::new(),
+    }
+}
+
+/// A MiB/s box to bytes/s; empty, 0, negative or unparsable = unlimited.
+fn parse_mib(v: &str) -> Option<u64> {
+    let x: f64 = v.trim().parse().ok()?;
+    (x.is_finite() && x > 0.0).then(|| (x * MIB).round() as u64)
+}
+
+fn count_text(v: Option<u64>) -> String {
+    v.filter(|v| *v > 0)
+        .map(|v| v.to_string())
+        .unwrap_or_default()
+}
+
+fn parse_count(v: &str) -> Option<u64> {
+    v.trim().parse::<u64>().ok().filter(|v| *v > 0)
+}
+
+/// One I/O-limit box of a disk row, bound to `row.throttle`.
+#[component]
+fn ThrottleInput(
+    class: &'static str,
+    label: &'static str,
+    step: &'static str,
+    row: RwSignal<VmDisk>,
+    get: fn(&horcrux_common::DiskThrottle) -> String,
+    set: fn(&mut horcrux_common::DiskThrottle, &str),
+) -> impl IntoView {
+    view! {
+        <input class=class type="number" min="0" step=step size="7" placeholder=label
+            title=label aria-label=label
+            prop:value={move || get(&row.get().throttle)}
+            on:input=move |ev| {
+                let v = event_target_value(&ev);
+                row.update(|r| set(&mut r.throttle, &v));
+            }/>
+    }
+}
+
 /// Storage pool a new disk is created in (Create VM and Add disk). Empty =
 /// the node's VM storage directory (the default, where every disk went
 /// before pools could hold VM disks).
@@ -697,7 +744,7 @@ fn VmDisks(
             {move || notice.get().map(|n| view! { <div class="alert alert-info" id="vm-disk-notice">{n}</div> })}
             {move || error.get().map(|e| view! { <div class="alert alert-error" id="vm-disk-error">{e}</div> })}
             {move || running.get().then(|| view! {
-                <p class="form-help">"The VM is running: disks can be grown now; bus, cache, options, adding and detaching need it stopped."</p>
+                <p class="form-help">"The VM is running: disks can be grown and their I/O limits changed now; bus, cache, options, adding and detaching need it stopped."</p>
             })}
             {move || vm.get().map(|v| v.disks).unwrap_or_default().into_iter().enumerate().map(|(i, d)| {
                 let row = create_rw_signal(d.clone());
@@ -718,6 +765,7 @@ fn VmDisks(
                                 .map(|s| horcrux_common::format_nic_pci_pos(next.pci_bus, s))
                                 .unwrap_or_default()
                         }),
+                        throttle: (next.throttle != cur.throttle).then_some(next.throttle),
                     };
                     let id = vm_id.get_untracked();
                     spawn_local(async move {
@@ -762,6 +810,17 @@ fn VmDisks(
                                     Err(e) => { set_notice.set(None); set_error.set(Some(e)); }
                                 }
                             }/>
+                        <span class="vm-disk-limits" title="I/O limits of this disk, applied at once even while the VM runs. Empty = unlimited.">
+                            "Limits: "
+                            <ThrottleInput class="vm-disk-bps-rd" label="Read MiB/s" step="any" row=row
+                                get=|t| mib_text(t.bps_rd) set=|t, v| t.bps_rd = parse_mib(v)/>
+                            <ThrottleInput class="vm-disk-bps-wr" label="Write MiB/s" step="any" row=row
+                                get=|t| mib_text(t.bps_wr) set=|t, v| t.bps_wr = parse_mib(v)/>
+                            <ThrottleInput class="vm-disk-iops-rd" label="Read IOPS" step="1" row=row
+                                get=|t| count_text(t.iops_rd) set=|t, v| t.iops_rd = parse_count(v)/>
+                            <ThrottleInput class="vm-disk-iops-wr" label="Write IOPS" step="1" row=row
+                                get=|t| count_text(t.iops_wr) set=|t, v| t.iops_wr = parse_count(v)/>
+                        </span>
                         <button type="button" class="btn btn-sm btn-primary vm-disk-apply" on:click=apply>"Apply"</button>
                         {(i > 0).then(|| view! {
                             <label><input type="checkbox" class="vm-disk-delete-file" prop:checked=delete_file
@@ -1136,5 +1195,33 @@ pub fn GuestFirewall(
                 <button type="submit" id="vm-fw-add" class="btn btn-primary">"Add rule"</button>
             </form>
         </fieldset>
+    }
+}
+
+#[cfg(test)]
+mod throttle_box_tests {
+    use super::*;
+
+    #[test]
+    fn mib_boxes_round_trip() {
+        assert_eq!(parse_mib("100"), Some(104_857_600));
+        assert_eq!(parse_mib("40"), Some(41_943_040));
+        assert_eq!(parse_mib("0.5"), Some(524_288));
+        assert_eq!(mib_text(Some(104_857_600)), "100");
+        assert_eq!(mib_text(Some(524_288)), "0.5");
+        assert_eq!(mib_text(None), "");
+        assert_eq!(mib_text(Some(0)), "");
+    }
+
+    #[test]
+    fn empty_zero_and_junk_mean_unlimited() {
+        for v in ["", " ", "0", "-5", "abc", "NaN", "inf"] {
+            assert_eq!(parse_mib(v), None, "{v}");
+        }
+        assert_eq!(parse_count(""), None);
+        assert_eq!(parse_count("0"), None);
+        assert_eq!(parse_count("1.5"), None);
+        assert_eq!(parse_count("500"), Some(500));
+        assert_eq!(count_text(Some(500)), "500");
     }
 }

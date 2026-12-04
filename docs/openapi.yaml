@@ -340,6 +340,51 @@ paths:
         '404':
           $ref: '#/components/responses/NotFound'
 
+  /api/vms/{id}/disks/{index}:
+    put:
+      tags: [VMs]
+      summary: Change a VM disk
+      description: >
+        Grow a disk, change its bus/cache/options (stopped VM only) or set
+        its I/O limits. Absent fields stay as they are. I/O limits are
+        applied at once to a running VM (QMP `block_set_io_throttle`) and
+        stored either way, so a restart keeps them.
+      parameters:
+        - $ref: '#/components/parameters/VmId'
+        - name: index
+          in: path
+          required: true
+          description: Disk index (0 = first disk)
+          schema:
+            type: integer
+            minimum: 0
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DiskUpdate'
+            examples:
+              limit:
+                summary: 100 MiB/s read, 40 MiB/s write
+                value: {throttle: {bps_rd: 104857600, bps_wr: 41943040}}
+              clear:
+                summary: Remove every limit
+                value: {throttle: {}}
+      responses:
+        '200':
+          description: The updated VM
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/VmConfig'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: The VM is running and the change needs it stopped
+
   /api/vms/{id}/start:
     post:
       tags: [VMs]
@@ -961,6 +1006,62 @@ components:
         created_at:
           type: string
           format: date-time
+
+    DiskThrottle:
+      type: object
+      description: >
+        Per-disk I/O limits. A missing member or 0 is unlimited. Sent as
+        `throttle` it replaces all four limits of the disk (`{}` clears them).
+      properties:
+        bps_rd:
+          type: integer
+          format: int64
+          minimum: 0
+          maximum: 1000000000000
+          description: Read limit, bytes per second
+          example: 104857600
+        bps_wr:
+          type: integer
+          format: int64
+          minimum: 0
+          maximum: 1000000000000
+          description: Write limit, bytes per second
+          example: 41943040
+        iops_rd:
+          type: integer
+          format: int64
+          minimum: 0
+          maximum: 1000000000000
+          description: Read limit, operations per second
+        iops_wr:
+          type: integer
+          format: int64
+          minimum: 0
+          maximum: 1000000000000
+          description: Write limit, operations per second
+
+    DiskUpdate:
+      type: object
+      properties:
+        size_gb:
+          type: integer
+          description: New size in GB (grow only, also while running)
+        bus:
+          type: string
+          enum: [virtio, scsi, sata, ide, default]
+        cache:
+          type: string
+        discard:
+          type: boolean
+        ssd:
+          type: boolean
+        iothread:
+          type: boolean
+        pci:
+          type: string
+          description: Guest PCI position (`0x0a`, `pci.3:0x01`); empty clears it
+        throttle:
+          $ref: '#/components/schemas/DiskThrottle'
 
     CreateVmRequest:
       type: object
