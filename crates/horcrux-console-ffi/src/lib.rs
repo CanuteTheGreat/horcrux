@@ -245,9 +245,23 @@ impl Node {
             audio,
             ..self.opts.clone()
         };
+        // opening is a chain of calls (status, signalling socket, ticket, offer/answer, ICE):
+        // each has its own limit, and the whole chain has one, so the app never waits on
+        // a node that does not answer without an error to show
+        let total = std::time::Duration::from_millis(opts.connect_timeout_ms.saturating_mul(3))
+            .max(std::time::Duration::from_secs(45));
         let st = self
             .rt
-            .block_on(session::start(&opts, &self.api))
+            .block_on(async {
+                tokio::time::timeout(total, session::start(&opts, &self.api))
+                    .await
+                    .unwrap_or_else(|_| {
+                        Err(format!(
+                            "timed out after {} s: the node did not answer while opening the console",
+                            total.as_secs()
+                        ))
+                    })
+            })
             .map_err(failed)?;
         let from = st.from;
         std::thread::Builder::new()

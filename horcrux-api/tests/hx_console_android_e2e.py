@@ -195,7 +195,7 @@ def adb(*args, check_rc=True, timeout=60):
     return r.stdout
 
 
-def wait_quiet(what, need=3, limit=120):
+def wait_quiet(what, need=3, limit=45):
     """Before a step that makes every app on the device redraw (a dark-mode flip, a
     configuration change): let the guest CPU settle first (>= 70% idle, `need` samples
     of 2 s in a row), so the flip does not meet the tail of other work."""
