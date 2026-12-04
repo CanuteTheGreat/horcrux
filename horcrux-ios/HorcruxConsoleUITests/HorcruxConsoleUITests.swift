@@ -60,7 +60,7 @@ final class HorcruxConsoleUITests: XCTestCase {
 
     /// Sign in through the connect screen; with `confirmTrust` the node's certificate is unknown to the app and the
     /// test confirms the fingerprint in the prompt (else the QA run passes the expected fingerprint).
-    func signIn(_ q: QANode, transport: String?, confirmTrust: Bool) -> XCUIApplication {
+    func signIn(_ q: QANode, transport: String?, confirmTrust: Bool, extra: [String] = []) -> XCUIApplication {
         let app = XCUIApplication()
         var args = ["-qaNode", q.url, "-qaUser", q.user, "-qaPassword", q.password]
         if let transport {
@@ -73,6 +73,7 @@ final class HorcruxConsoleUITests: XCTestCase {
         // synthetic-node test (which ends with it on) made the real-node test's first tap turn it OFF and the node
         // never saw a cap (the argument domain wins over the stored value for this launch)
         args += ["-dataSaver", "NO"]
+        args += extra
         app.launchArguments = args
         app.launch()
         let go = app.buttons["connect-go"]
@@ -181,7 +182,10 @@ final class HorcruxConsoleUITests: XCTestCase {
         }
 
         let final = stats(app)
-        let out: [String: Any] = ["app": final, "node": ns, "node_mobile": nodeMobile]
+        // The QA node's guest (Tiny Core, no Horcrux guest tools) does not offer files: the app shows no Files button there.
+        // A node whose guest has the tools would show it; the files journey itself runs against the synthetic guest.
+        let out: [String: Any] = ["app": final, "node": ns, "node_mobile": nodeMobile,
+                                  "files_button": app.buttons["btn-files"].exists, "hello_files": (final["files"] as? Bool) ?? false]
         if let d = try? JSONSerialization.data(withJSONObject: out, options: [.sortedKeys]) {
             print("HXC-IOS-REAL " + String(decoding: d, as: UTF8.self))
         }
@@ -274,6 +278,102 @@ final class HorcruxConsoleUITests: XCTestCase {
         if let d = try? JSONSerialization.data(withJSONObject: final, options: [.sortedKeys]) {
             print("HXC-IOS-UITEST " + String(decoding: d, as: UTF8.self))
         }
+    }
+
+    // MARK: files and the guest printer (C5), against the synthetic guest
+
+    func testFilesSheetLight() throws { try filesJourney(dark: false) }
+    func testFilesSheetDark() throws { try filesJourney(dark: true) }
+
+    func filesJourney(dark: Bool) throws {
+        let q = try qaNode()
+        let mode = dark ? "dark" : "light"
+        let app = signIn(q, transport: "synthetic", confirmTrust: false, extra: [
+            "-AppleInterfaceStyle", dark ? "Dark" : "Light", "-qaPrintDemo", "YES", "-qaFilesUpload", "YES", "-qaNoAutoShare", "YES",
+        ])
+        app.buttons["vm-\(q.vm)"].tap()
+        XCTAssertTrue(app.descendants(matching: .any)["console-screen"].waitForExistence(timeout: 20))
+        wait(app, "hello with files", timeout: 30) { ($0["files"] as? Bool) == true }
+
+        // the guest printed (1 s after the session starts): the notice offers Preview, Print and Share
+        let notice = app.descendants(matching: .any)["print-notice"]
+        XCTAssertTrue(notice.waitForExistence(timeout: 20), "print notice")
+        XCTAssertTrue(app.buttons["print-preview"].exists)
+        XCTAssertTrue(app.buttons["print-print"].exists)
+        XCTAssertTrue(app.buttons["print-share"].exists)
+        XCTAssertTrue(app.staticTexts["print-title"].label.contains("Quarterly report.pdf"), app.staticTexts["print-title"].label)
+        shot("20-\(mode)-print-notice")
+        // Preview opens Quick Look on the saved PDF
+        app.buttons["print-preview"].tap()
+        let done = app.buttons["Done"]
+        if done.waitForExistence(timeout: 15) {
+            shot("21-\(mode)-print-preview")
+            done.tap()
+        }
+        XCTAssertTrue(notice.waitForExistence(timeout: 10), "back at the console after the preview")
+        app.buttons["print-dismiss"].tap()
+        let gone = NSPredicate(format: "exists == false")
+        expectation(for: gone, evaluatedWith: notice)
+        waitForExpectations(timeout: 10)
+
+        // the Files sheet: only here because the hello says files
+        let files = app.buttons["btn-files"]
+        XCTAssertTrue(files.waitForExistence(timeout: 10), "Files button when the node offers files")
+        files.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["files-sheet"].waitForExistence(timeout: 10))
+        let docs = app.buttons["files-entry-Documents"], notes = app.buttons["files-entry-notes.txt"]
+        XCTAssertTrue(docs.waitForExistence(timeout: 10), "root listing from the guest")
+        XCTAssertTrue(notes.exists)
+        XCTAssertLessThan(docs.frame.minY, notes.frame.minY, "folders first")
+        XCTAssertTrue(app.staticTexts["files-path"].label == "Home", app.staticTexts["files-path"].label)
+        // an upload (the picker's path with a generated file): the guest lists it afterwards
+        let up = app.staticTexts["files-xfer-status-qa-upload.txt"]
+        XCTAssertTrue(up.waitForExistence(timeout: 10))
+        XCTAssertTrue(up.label.hasPrefix("Uploaded to"), up.label)
+        XCTAssertTrue(app.buttons["files-entry-qa-upload.txt"].waitForExistence(timeout: 10), "the guest has the uploaded file")
+        XCTAssertTrue(app.buttons["files-upload"].exists)
+        shot("22-\(mode)-files-root")
+
+        // download: saved in the app's Downloads, with Share on the row
+        notes.tap()
+        let saved = app.staticTexts["files-xfer-status-notes.txt"]
+        XCTAssertTrue(saved.waitForExistence(timeout: 10))
+        XCTAssertTrue(saved.label.hasPrefix("Saved to Downloads"), saved.label)
+        let share = app.buttons["files-share-notes.txt"]
+        XCTAssertTrue(share.exists)
+        // a failure shows the guest's reason
+        app.buttons["files-entry-denied.txt"].tap()
+        let denied = app.staticTexts["files-xfer-status-denied.txt"]
+        XCTAssertTrue(denied.waitForExistence(timeout: 10))
+        XCTAssertEqual(denied.label, "Permission denied")
+        // progress and cancel
+        app.buttons["files-entry-stall-large.bin"].tap()
+        let stall = app.staticTexts["files-xfer-status-stall-large.bin"]
+        XCTAssertTrue(stall.waitForExistence(timeout: 10))
+        XCTAssertTrue(stall.label.contains(" of "), "progress: \(stall.label)")
+        shot("23-\(mode)-files-transfers")
+        app.buttons["files-cancel-stall-large.bin"].tap()
+        let end = Date().addingTimeInterval(10)
+        while Date() < end, stall.label != "Cancelled" { Thread.sleep(forTimeInterval: 0.25) }
+        XCTAssertEqual(stall.label, "Cancelled")
+
+        // folders: open, up
+        docs.tap()
+        XCTAssertTrue(app.buttons["files-entry-report.txt"].waitForExistence(timeout: 10))
+        XCTAssertEqual(app.staticTexts["files-path"].label, "Home/Documents")
+        XCTAssertTrue(app.buttons["files-up"].isEnabled)
+        shot("24-\(mode)-files-folder")
+        app.buttons["files-up"].tap()
+        XCTAssertTrue(app.buttons["files-entry-notes.txt"].waitForExistence(timeout: 10))
+        XCTAssertFalse(app.buttons["files-up"].isEnabled, "no way up from the root")
+
+        // share sheet from the finished download (system UI: looked at, not asserted)
+        if share.exists {
+            share.tap()
+            sleep(2)
+            shot("25-\(mode)-share-sheet")
+        }
+        print("HXC-IOS-FILES mode=\(mode) ok")
     }
 
     /// A horcrux-console:// link opens the app with the node and user filled in; the password is still asked.

@@ -58,6 +58,9 @@ final class ConsoleController: NSObject, ObservableObject, ConsoleTransportDeleg
     @Published var padOn: Bool?
     @Published var physicalPads = 0
     @Published var zoomed = false
+    /// The node offers files for this session (hello.files): the Files button shows.
+    @Published var filesAllowed = false
+    let files: FilesStore?
     /// Machine-readable session state for the UI tests, in its own object: it changes four times a second, and if it
     /// were published here the whole console screen (toolbar and its open menu included) would re-render with it, so
     /// the app never became idle for XCUITest and an open menu kept animating.
@@ -80,6 +83,7 @@ final class ConsoleController: NSObject, ObservableObject, ConsoleTransportDeleg
         let t = TransportFactory.make(selfTestHello: TransportFactory.selfTestHello)
         transport = t
         available = t != nil
+        files = t?.filesBackend.map { FilesStore(backend: $0) }
         let sink: ConsoleChannelSink = t ?? LoopbackTransport()
         session = ConsoleSession(sink: sink, clock: nowMs)
         super.init()
@@ -97,6 +101,7 @@ final class ConsoleController: NSObject, ObservableObject, ConsoleTransportDeleg
         decoder.onFrame = { [weak self] pb, pts in self?.show(pb, pts) }
         guard let t, let target else { return }
         t.delegate = self
+        files?.start()
         pathMonitor.pathUpdateHandler = { [weak self] p in
             let np = NetworkPath(isExpensive: p.isExpensive, isConstrained: p.isConstrained)
             Task { @MainActor in self?.session.setPath(np) }
@@ -129,7 +134,7 @@ final class ConsoleController: NSObject, ObservableObject, ConsoleTransportDeleg
             "wheel": s.input.sentWheel, "pads": s.input.sentPads, "gestures": s.touch.gestures,
             "mode": s.touch.mode.rawValue, "zoom": s.touch.zoom, "saver": s.saver.on, "saver_why": s.saver.why,
             "keyboard": keyboardOn, "input_to_frame_ms": s.inputToFrameMs, "rtt_ms": s.rttMs ?? -1,
-            "has_settings": s.settings != nil,
+            "has_settings": s.settings != nil, "files": filesAllowed,
         ]
         if let n = transport as? SyntheticNode, let d = try? JSONEncoder().encode(n.stats()),
            let ns = try? JSONSerialization.jsonObject(with: d) { o["node"] = ns }
@@ -209,6 +214,10 @@ final class ConsoleController: NSObject, ObservableObject, ConsoleTransportDeleg
                     + "Connected: \(h.codec ?? "?") \(h.profile ?? "")" + (h.viewOnly ? " (view only)" : "")
                     + (h.mobile == nil ? " (this node sends no touch settings: update it for touch input)" : "")
                 screen?.helloArrived()
+                filesAllowed = h.files == true
+                if QA.printDemo, h.print == true, let n = transport as? SyntheticNode {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1) { n.guestFiles.printJob(name: "Quarterly report.pdf", text: "Quarterly report") }
+                }
             case let .error(e):
                 statusText = e
             case let .reconnecting(why):
@@ -227,9 +236,17 @@ final class ConsoleController: NSObject, ObservableObject, ConsoleTransportDeleg
 
     nonisolated func transport(didReceive _: Data, on _: ConsoleChannel) {}
 
+    nonisolated func transport(didReceiveFiles json: String) {
+        onMain { [self] in files?.model.handle(json) }
+    }
+
     nonisolated func transport(stateChanged s: ConsoleTransportState) {
         onMain { [self] in
             state = s
+            switch s {
+            case .closed, .failed: files?.model.reset("The connection to the guest was lost.")
+            default: break
+            }
             switch s {
             case .connecting: statusText = "Connecting..."
             case .connected: if session.hello == nil { statusText = "Starting the picture..." }

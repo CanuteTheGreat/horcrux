@@ -99,6 +99,12 @@ enum QA {
     static var trust: String? { defaults.string(forKey: "qaTrust") }
     /// Open this VM's console right after sign-in (screenshots).
     static var openVM: String? { defaults.string(forKey: "qaOpenVM") }
+    /// Synthetic node: the guest prints a page once the session is up (the UI test of the print notice).
+    static var printDemo: Bool { defaults.bool(forKey: "qaPrintDemo") }
+    /// Files sheet: upload a small sample file on opening (the picker itself is system UI the tests do not drive), and
+    /// do not pop the share sheet after a download (the test offers it through the row's Share button).
+    static var filesUpload: Bool { defaults.bool(forKey: "qaFilesUpload") }
+    static var noAutoShare: Bool { defaults.bool(forKey: "qaNoAutoShare") }
     /// Forget the trusted certificate of the QA node at start (the UI test that proves the trust prompt).
     static var forgetTrust: Bool { defaults.bool(forKey: "qaForgetTrust") }
 }

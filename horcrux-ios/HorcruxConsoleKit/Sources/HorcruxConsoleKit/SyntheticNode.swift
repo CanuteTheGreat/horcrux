@@ -36,7 +36,16 @@ public final class SyntheticNode: ConsoleTransport {
         public var limits: [String] = []
         public var framesSent = 0
         public var pointer: [Int] = [0, 0]
+        /// What the synthetic guest's file system saw (C5): uploaded guest paths, downloaded guest paths, cancels.
+        public var filesUploaded: [String] = []
+        public var filesDownloaded: [String] = []
+        public var filesCancelled = 0
+        public var printDir = ""
     }
+
+    /// The guest's file system and printer (the app's Files sheet and print notice run against it).
+    public let guestFiles = SyntheticGuestFiles()
+    public var filesBackend: FilesBackend? { guestFiles }
 
     public init(width: Int = 960, height: Int = 540, helloJSON: String) {
         self.width = width
@@ -46,6 +55,8 @@ public final class SyntheticNode: ConsoleTransport {
         if var o = (try? JSONSerialization.jsonObject(with: Data(helloJSON.utf8))) as? [String: Any] {
             o["width"] = width
             o["height"] = height
+            o["files"] = true
+            o["print"] = true
             if let d = try? JSONSerialization.data(withJSONObject: o, options: [.sortedKeys]) {
                 self.helloJSON = String(decoding: d, as: UTF8.self)
             } else {
@@ -56,6 +67,9 @@ public final class SyntheticNode: ConsoleTransport {
         }
         px = width / 2
         py = height / 2
+        guestFiles.emit = { [weak self] json in
+            DispatchQueue.main.async { self?.delegate?.transport(didReceiveFiles: json) }
+        }
     }
 
     public func stats() -> Stats {
@@ -63,6 +77,10 @@ public final class SyntheticNode: ConsoleTransport {
         defer { lock.unlock() }
         var s = st
         s.pointer = [px, py]
+        s.filesUploaded = guestFiles.uploads
+        s.filesDownloaded = guestFiles.downloads
+        s.filesCancelled = guestFiles.cancels
+        s.printDir = guestFiles.printDirectory ?? ""
         return s
     }
 

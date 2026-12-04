@@ -19,6 +19,10 @@ final class CoreTransport: ConsoleTransport, @unchecked Sendable {
     private var closed = false
     /// Messages produced before the session exists (the app's first ctl/ping): sent once it is open.
     private var early: [(ConsoleChannel, ConsolePayload)] = []
+    /// File commands issued before the session exists (the print folder at session start): run once it is open.
+    private var earlyFiles: [(HorcruxClientCore.Session) -> Void] = []
+    private lazy var files = CoreFiles(owner: self)
+    var filesBackend: FilesBackend? { files }
     /// The node's id for this session (GET /api/console/<vm>/hxc/sessions), for diagnostics and the CI proofs.
     private(set) var sessionID: String?
     private(set) var path: String?
@@ -48,8 +52,11 @@ final class CoreTransport: ConsoleTransport, @unchecked Sendable {
             path = s.path()
             let pending = early
             early = []
+            let pendingFiles = earlyFiles
+            earlyFiles = []
             lock.unlock()
             for (c, p) in pending { deliver(s, c, p) }
+            for op in pendingFiles { op(s) }
         } catch {
             delegate?.transport(stateChanged: .failed("\(error)"))
         }
@@ -61,6 +68,7 @@ final class CoreTransport: ConsoleTransport, @unchecked Sendable {
         let s = session
         session = nil
         early = []
+        earlyFiles = []
         lock.unlock()
         s?.end()
         delegate?.transport(stateChanged: .closed)
@@ -75,6 +83,18 @@ final class CoreTransport: ConsoleTransport, @unchecked Sendable {
         }
         lock.unlock()
         deliver(s, channel, payload)
+    }
+
+    /// Runs a file command on the session, or when it opens.
+    fileprivate func withSession(_ op: @escaping (HorcruxClientCore.Session) -> Void) {
+        lock.lock()
+        guard let s = session else {
+            if !closed, earlyFiles.count < 64 { earlyFiles.append(op) }
+            lock.unlock()
+            return
+        }
+        lock.unlock()
+        op(s)
     }
 
     private func deliver(_ s: HorcruxClientCore.Session, _ channel: ConsoleChannel, _ payload: ConsolePayload) {
@@ -136,6 +156,7 @@ final class CoreTransport: ConsoleTransport, @unchecked Sendable {
             o.delegate?.transport(didReceiveAudio: pcm, sampleRate: 48000, channels: 2)
         }
 
+        func onFiles(json: String) { owner?.delegate?.transport(didReceiveFiles: json) }
         func onCtl(json: String) { owner?.delegate?.transport(didReceive: json, on: .ctl) }
         func onCursor(json: String) { owner?.delegate?.transport(didReceive: json, on: .cursor) }
 
@@ -153,6 +174,24 @@ final class CoreTransport: ConsoleTransport, @unchecked Sendable {
             if !wanted { o.delegate?.transport(stateChanged: .failed(reason)) }
         }
     }
+}
+
+/// The core's file transfer and printer commands (uniffi `files_*`; ids are below 2^31).
+final class CoreFiles: FilesBackend {
+    private weak var owner: CoreTransport?
+    init(owner: CoreTransport) { self.owner = owner }
+
+    func filesList(req: Int, path: String) { owner?.withSession { $0.filesList(req: UInt32(req), path: path) } }
+    func filesUpload(id: Int, localPath: String, guestDir: String) {
+        owner?.withSession { $0.filesUpload(id: UInt32(id), localPath: localPath, guestDir: guestDir) }
+    }
+
+    func filesDownload(id: Int, guestPath: String, localDir: String) {
+        owner?.withSession { $0.filesDownload(id: UInt32(id), guestPath: guestPath, localDir: localDir) }
+    }
+
+    func filesCancel(id: Int) { owner?.withSession { $0.filesCancel(id: UInt32(id)) } }
+    func filesPrintDir(_ dir: String) { owner?.withSession { $0.filesPrintDir(dir: dir) } }
 }
 
 /// Opus (the node's 48 kHz stereo audio) to Float32 PCM with Apple's own decoder (AudioToolbox has Opus since iOS 11),

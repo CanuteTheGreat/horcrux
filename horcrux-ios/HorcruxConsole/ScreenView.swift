@@ -421,6 +421,7 @@ final class ConsoleHolder: ObservableObject {
 
 struct ConsoleBody: View {
     @ObservedObject var c: ConsoleController
+    @State private var showFiles = false
 
     var body: some View {
         ZStack(alignment: .top) {
@@ -428,12 +429,17 @@ struct ConsoleBody: View {
             ScreenRepresentable(controller: c)
                 .ignoresSafeArea(.container, edges: [.bottom, .horizontal])
             if c.padVisible { VirtualGamepad(input: c.session.input).ignoresSafeArea() }
+            if let f = c.files { PrintNoticeHost(store: f) }
             // machine-readable state for the UI tests (invisible)
             StatsText(box: c.stats)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
         }
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
+                if c.filesAllowed, c.files != nil {
+                    Button { showFiles = true } label: { Image(systemName: "folder") }
+                        .accessibilityIdentifier("btn-files").accessibilityLabel("Files")
+                }
                 Button { c.keyboardOn.toggle() } label: { Image(systemName: c.keyboardOn ? "keyboard.chevron.compact.down" : "keyboard") }
                     .accessibilityIdentifier("btn-kbd").accessibilityLabel("Keyboard")
                 Button { c.toggleMode() } label: {
@@ -458,5 +464,21 @@ struct ConsoleBody: View {
                 .accessibilityIdentifier("console-status")
         }
         .persistentSystemOverlays(.hidden)
+        .sheet(isPresented: $showFiles) {
+            if let f = c.files { FilesSheet(store: f) }
+        }
+    }
+}
+
+/// Shows the oldest unhandled print job of the guest as a notice at the top of the console.
+struct PrintNoticeHost: View {
+    @ObservedObject var store: FilesStore
+
+    var body: some View {
+        if let job = store.model.prints.first {
+            PrintNotice(store: store, job: job).id(job.id)
+                .frame(maxWidth: .infinity, alignment: .center)
+                .transition(.move(edge: .top).combined(with: .opacity))
+        }
     }
 }

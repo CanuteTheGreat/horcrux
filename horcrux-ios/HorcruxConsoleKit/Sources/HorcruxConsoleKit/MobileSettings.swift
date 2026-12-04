@@ -63,6 +63,10 @@ public struct SessionHello: Decodable, Equatable, Sendable {
     public var mobile: MobileSettings?
     /// The node records this session (the VM's setting): shown all the time.
     public var recording: Bool?
+    /// The node and the guest offer file/drive transfer (C5).
+    public var files: Bool?
+    /// The guest's printer prints to this client (C5).
+    public var print: Bool?
 
     public var viewOnly: Bool { input == false }
     public var relativePointer: Bool { profile == "gaming" && relative == true }

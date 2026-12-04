@@ -70,6 +70,10 @@ targets:
         NSAppTransportSecurity:
           NSAllowsArbitraryLoads: true
         CADisableMinimumFrameDurationOnPhone: true
+        # files from the guest are saved in the app's Documents folder (Downloads, Printed): they show in the Files
+        # app, and Save to Files / Open In work on them
+        UIFileSharingEnabled: true
+        LSSupportsOpeningDocumentsInPlace: true
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: solutions.errant.horcrux.console

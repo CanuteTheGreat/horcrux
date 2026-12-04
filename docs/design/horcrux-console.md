@@ -1839,6 +1839,22 @@ iPad, iOS 17 or newer, bundle id `solutions.errant.horcrux.console`.
   mapping on the `pad` channel).
 - **Data saver:** `NWPathMonitor` (cellular or Low Data Mode) with the
   node's `mobile.data_saver*` settings, sent as ctl `limits`.
+- **Files and the guest printer (C5):** a Files button in the console
+  toolbar, shown only when the hello says `files`; the sheet lists the guest
+  folder (path, up, folders first, sizes), a tap opens a folder or downloads a
+  file into the app's Documents/Downloads (the app shares its Documents
+  folder, so the files show in the Files app) and then offers the share sheet
+  / Save to Files; Upload is the system document picker (several files, each
+  copied into the app first) into the folder shown; transfers show progress,
+  Cancel and the guest's error text. The guest's print jobs are saved by the
+  core into Documents/Printed (`files_print_dir` at session start); a notice
+  over the console offers Preview (Quick Look), Print (AirPrint) and Share.
+  `HorcruxConsoleKit` has the event parser, `FilesModel` (state machine) and
+  `SyntheticGuestFiles` (a guest file system answering like the core, used by
+  the Kit tests and the synthetic node); CI shows the sheet in light and dark
+  mode on iPhone and iPad against the synthetic guest. A real-node check is not
+  possible in CI: the QA node's guest (Tiny Core) has no Horcrux guest tools,
+  so its hello carries no `files`.
 - Light/dark follows the system; `horcrux-console://HOST[:PORT]/VM` links
   open the app with the node and user filled in (the password is always
   asked). No analytics, no third-party SDK; privacy manifest

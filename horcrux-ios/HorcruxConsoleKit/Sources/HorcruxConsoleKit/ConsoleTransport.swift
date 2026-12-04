@@ -13,6 +13,12 @@ public protocol ConsoleTransportDelegate: AnyObject {
     /// Binary data on a channel (console bytes).
     func transport(didReceive data: Data, on channel: ConsoleChannel)
     func transport(stateChanged state: ConsoleTransportState)
+    /// A file transfer / guest printer event from the core (JSON, see `FileEvent`; C5).
+    func transport(didReceiveFiles json: String)
+}
+
+public extension ConsoleTransportDelegate {
+    func transport(didReceiveFiles _: String) {}
 }
 
 public enum ConsoleTransportState: Equatable, Sendable {
@@ -49,6 +55,12 @@ public protocol ConsoleTransport: ConsoleChannelSink {
     var delegate: ConsoleTransportDelegate? { get set }
     func connect(_ target: ConsoleTarget)
     func close()
+    /// File transfer and the guest printer (C5); nil when the transport has none.
+    var filesBackend: FilesBackend? { get }
+}
+
+public extension ConsoleTransport {
+    var filesBackend: FilesBackend? { nil }
 }
 
 /// A transport with no network, for tests and the app's self-test screen: it records everything the app sends and
