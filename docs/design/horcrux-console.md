@@ -1599,11 +1599,101 @@ Detach takes it out of the guest; attach and detach are audited; a user
 without VM.Console.USB has no USB button and the node refuses an attach;
 the panel on a phone (Pixel 7, dark) with the device going in.
 
-Open (C5): USB redirection in the native clients (desktop: libusb; Android:
-UsbManager's file descriptor into libusb). iOS and iPadOS have no API for
-an app to own an arbitrary USB device (DriverKit on iPad needs a
-per-driver Apple entitlement for a known device), so the iOS app has no
-USB redirection.
+Done - USB redirection, native clients (2026-12-04): desktop app (Linux,
+Windows, macOS) and Android; the client core is shared.
+- Protocol: `horcrux-console-client/src/usb.rs` is the Rust twin of the
+  browser's usbredir host and behaves the same (12-byte header, our hello
+  only after `attached`, QEMU's hello possibly before it, interface info,
+  endpoint info and device connect once both hellos are in, capabilities
+  `connect_device_version`, `ep_info_max_packet_size`, `32bits_bulk_length`,
+  and `64bits_ids` (QEMU's xHCI refuses a redirected device without the last
+  three; once both sides have `64bits_ids` the header is 16 bytes with a u64
+  id, which is QEMU's packet pointer and must be echoed whole; the browser
+  client had lacked the cap and was fixed the same way),
+  configuration/alternate settings (re-selecting the active configuration is
+  answered without touching the device), reset, clear halt, isochronous and bulk
+  streams refused, cancel answered at once with the data a cancelled read
+  brings kept for the next read of that endpoint). `Host` is a state
+  machine over a `UsbBackend` trait (raw descriptors, speed, control, bulk
+  and interrupt transfers with timeouts, set configuration/alternate
+  setting, reset, clear halt), so it is unit-tested with a fake device
+  (hello ordering both ways, info/connect bytes with and without the
+  optional capabilities, control/bulk round trips, stall, cancel and orphan
+  data, interrupt receiving, any split of the stream).
+- Concurrency: transfers block, so each endpoint has a worker thread
+  (transfers of one endpoint stay in order) and control has one; a pending
+  bulk IN never holds up another endpoint. Blocking reads run in 250 ms
+  slices so a cancel, a detach or the session ending is noticed without
+  losing data. Interrupt IN endpoints get a polling thread while the guest
+  has interrupt receiving started. Speed comes from libusb.
+- The session (`ToSession::Usb(UsbCmd)`, `FromSession::Usb(UsbEvent)`, the
+  `usb` channel, ordered and reliable) never drops stream bytes: str0m's
+  `Channel::write` returns `Ok(false)` when its buffer is full, so
+  messages wait in a queue and are retried every turn (5 ms while
+  anything waits); data messages are at most 16 KiB; transfer completions
+  are not taken from the workers while 512 messages wait. Attach requests
+  that come before the node's hello wait for it; the lowest free device
+  number is used; `usb_max` and `hello.usb` are honoured.
+- libusb: cargo feature `usb` (rusb, system libusb-1.0 through pkg-config,
+  dynamic) and `usb-vendored` (libusb built from source, linked
+  statically). Licences: rusb and libusb1-sys are MIT; libusb itself is
+  LGPL-2.1-or-later. Horcrux is GPL-3.0, and LGPL-2.1+ code may be used
+  under the GPL, so linking libusb statically is allowed; the LGPL's
+  relink right is kept anyway: distribution packages for Linux build
+  `--no-default-features --features usb` against the system libusb (the
+  user can replace the library), and the source of the vendored libusb is
+  the crate's, unmodified. The desktop app defaults to `usb-vendored` (one
+  file with nothing to install: Windows, macOS, the static CI binary); the
+  Android core always uses the vendored build (Android has no libusb); iOS
+  has no USB API for apps and the feature is off there (the FFI says so).
+- Linux: the kernel driver of a redirected device is detached while it is
+  in the guest (libusb auto-detach, given back on release) and the USB
+  window says so; opening a device needs permission (a udev rule or root).
+  Windows: libusb needs the WinUSB driver on the device (Zadig); devices
+  with their own driver are refused with a message. macOS: libusb through
+  IOKit (not exercised here, see below).
+- Desktop app: Ctrl+Alt+U (`usb_key`) opens a USB window over the picture
+  (keys and mouse stay out of the guest while it is open) listing this
+  computer's USB devices with their state; Enter or a second click
+  attaches or detaches, R refreshes. `usb_auto = ["vid:pid", ...]` and the
+  repeatable `--usb VID:PID` put devices in at connect (when the node's
+  hello offers USB). Headless: `--usb` attaches, waits until QEMU's
+  usb-redir announces each device (`--usb-timeout-secs`) and reports it
+  under `usb` in the JSON (`allowed`, `devices[]` with `connected`,
+  `peer`, `error`, `events`); `--no-decode` runs without a video decoder
+  and `--hold-stop-file` ends `--hold-secs` early (the test's helper
+  machine has no FFmpeg).
+- Android: a USB button in the console bar (when the node offers USB and
+  the device is a USB host) lists `UsbManager` devices, asks for the
+  permission, opens the device and gives libusb a duplicate of its file
+  descriptor (`Session.usbAttachFd`; libusb's device discovery is turned
+  off for that context as Android requires); toasts report attach,
+  detach and refusal (`on_usb`). FFI: `usb_list` (desktop systems),
+  `usb_attach(vid, pid, bus, addr)`, `usb_attach_fd(fd, name)`,
+  `usb_detach(dev)`, listener `on_usb(json)`.
+
+Proof (`hx-console-guest-e2e.yml`, `hx_console_usb_native.py`
+`desktop_usb_e2e`, called from `linux()`): a runner has no USB device, so a
+second QEMU, the helper machine, boots a snapshot of the Debian test image
+with an xHCI controller and QEMU's emulated FTDI adapter (`usb-serial`,
+0403:6001) whose serial line is a unix socket the test reads and writes;
+the helper's kernel and libusb see a real device. The static (musl) build
+of the desktop client is copied into the helper through its guest agent
+and run headless with `--usb 0403:6001` against the node (the runner's
+address, through QEMU's NAT). Checked: the target VM enumerates 0403:6001
+and `ftdi_sio` makes /dev/ttyUSB0; bytes written to /dev/ttyUSB0 in the
+target arrive on the helper's chardev socket and bytes sent into that
+socket are read from /dev/ttyUSB0 in the target; 1.5 KiB arrives complete
+and in order; the node counts the device; when the client ends the node
+takes the device out of the target. Unit tests: `usb::tests` (the fake
+device), `usbui::tests`.
+
+Not verified here: the Android button on a device (the app cannot be built
+or run in this environment; the Rust core is built for the host and the
+Kotlin is unbuilt), macOS (needs the Apple SDK; the CI check of the macOS
+targets builds without USB), Windows at run time (cross-compiled and
+clippy-clean only), isochronous endpoints (refused), devices that need
+more than the 4 default slots.
 
 ### LXC runtime proof for container desktop hosts
 

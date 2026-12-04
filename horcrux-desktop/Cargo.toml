@@ -10,6 +10,16 @@ license.workspace = true
 name = "horcrux-console"
 path = "src/main.rs"
 
+[features]
+# USB redirection (C5). `usb-vendored` (default) builds libusb from source and
+# links it statically, so the binary needs nothing on the system (Windows,
+# macOS, and Linux builds that ship as one file); distribution packages build
+# with `--no-default-features --features usb` against the system's libusb-1.0
+# (dynamic, LGPL-2.1+: replaceable by the user). See the design doc.
+default = ["usb-vendored"]
+usb = ["horcrux-console-client/usb"]
+usb-vendored = ["usb", "horcrux-console-client/usb-vendored"]
+
 [dependencies]
 horcrux-media = { path = "../crates/horcrux-media" }
 horcrux-console-client = { path = "../crates/horcrux-console-client" }

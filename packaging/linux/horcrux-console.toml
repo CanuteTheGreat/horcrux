@@ -33,3 +33,6 @@ open_print_jobs = true
 upload_dir = ""
 files_key = "KeyF"
 files_notice_secs = 6
+# USB devices put into the guest at connect ("VID:PID", hex); Ctrl+Alt+usb_key opens the USB window
+usb_auto = []
+usb_key = "KeyU"

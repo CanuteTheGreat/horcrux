@@ -25,5 +25,10 @@ bindgen = ["uniffi/cli"]
 horcrux-console-client = { path = "../horcrux-console-client" }
 serde_json = { workspace = true }
 tokio = { workspace = true }
+# USB redirection through libusb, built from source and linked statically
+# (Android has no libusb; iOS has no USB access: the feature is off there)
+[target.'cfg(not(target_os = "ios"))'.dependencies]
+horcrux-console-client = { path = "../horcrux-console-client", features = ["usb-vendored"] }
+
 # Mozilla's binding generator (MPL-2.0, used unmodified as a library)
 uniffi = { version = "0.29" }

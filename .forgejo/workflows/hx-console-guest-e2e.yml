@@ -7,7 +7,9 @@ name: Horcrux Console guest tools e2e (Windows + Linux guests, browser, KVM)
 # tools" API action), then headless Chromium views them through the node's
 # WebRTC client with the guest-encoded stream over the real virtio-serial
 # port: input, clipboard both ways, resize, audio, latency
-# (horcrux-api/tests/hx_console_guest_e2e.{sh,py}).
+# (horcrux-api/tests/hx_console_guest_e2e.{sh,py}). C5 USB redirection through
+# the native desktop client: a helper QEMU with an emulated FTDI adapter runs
+# the static client (hx_console_usb_native.py), real libusb end to end.
 #
 # The installed Windows image is cached per runner in the Docker volume
 # hxc-win-img, keyed by both ISOs and the answer file
@@ -25,6 +27,9 @@ on:
       - 'horcrux-api/src/api/hx_console.rs'
       - 'horcrux-api/horcrux-ui/src/pages/console.rs'
       - 'horcrux-api/tests/hx_console_guest_e2e.*'
+      - 'horcrux-api/tests/hx_console_usb_native.py'
+      - 'horcrux-desktop/**'
+      - 'crates/horcrux-console-client/**'
       - 'ci/windows-test-image.py'
       - 'ci/windows-test-image-cached.sh'
       - 'ci/windows-test/**'
@@ -77,7 +82,7 @@ jobs:
             sleep 15
           done
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
-            build-essential clang cmake libvirt-dev libpam0g-dev qemu-system-x86 qemu-utils \
+            build-essential musl-tools clang cmake libvirt-dev libpam0g-dev qemu-system-x86 qemu-utils \
             qemu-system-modules-opengl ffmpeg ovmf swtpm swtpm-tools xorriso \
             gcc-mingw-w64-x86-64 msitools wixl python3-venv curl \
             libxkbcommon-dev libavcodec-dev \
@@ -102,6 +107,17 @@ jobs:
           cargo build -p horcrux-api --all-features
           # the native desktop client, run headless by the file e2e (C5)
           cargo build -p horcrux-desktop
+          # the same client as one static file (musl, libusb built in) for the USB
+          # test's helper machine, whose Debian is older than this container; musl-gcc
+          # has no kernel headers of its own, libusb wants linux/*.h and asm/*.h
+          mkdir -p /tmp/kh
+          ln -sfn /usr/include/linux /tmp/kh/linux
+          ln -sfn "/usr/include/$(gcc -dumpmachine)/asm" /tmp/kh/asm
+          ln -sfn /usr/include/asm-generic /tmp/kh/asm-generic
+          CC_x86_64_unknown_linux_musl=musl-gcc CFLAGS_x86_64_unknown_linux_musl=-I/tmp/kh \
+            CARGO_PROFILE_RELEASE_STRIP=symbols CARGO_PROFILE_RELEASE_DEBUG=0 \
+            cargo build -p horcrux-desktop --release --target x86_64-unknown-linux-musl
+          ls -l target/x86_64-unknown-linux-musl/release/horcrux-console
           if ! command -v trunk >/dev/null; then
             curl -fsSL https://github.com/trunk-rs/trunk/releases/latest/download/trunk-x86_64-unknown-linux-gnu.tar.gz | sudo tar xz -C /usr/local/bin trunk
           fi
@@ -126,6 +142,7 @@ jobs:
           HXG_TOOLS_ISO=dist/horcrux-guest-tools.iso HXG_WIN_IMAGE=/tmp/hxw/win-test.qcow2 \
           HXG_LINUX_IMAGE=/tmp/hxw/debian-test.qcow2 HXC_OUT=/tmp/hxg-e2e \
           HXG_DESKTOP_BIN=$PWD/target/debug/horcrux-console \
+          HXG_DESKTOP_USB_BIN=$PWD/target/x86_64-unknown-linux-musl/release/horcrux-console \
             bash horcrux-api/tests/hx_console_guest_e2e.sh target/debug/horcrux-api horcrux-api/horcrux-ui/dist 2>&1 | tee /tmp/hxg-e2e.log
           grep -E '^(LATENCY|RESULTS)' /tmp/hxg-e2e.log || true
 

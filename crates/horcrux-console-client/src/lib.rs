@@ -12,6 +12,7 @@
 //! * [`touch`]: the web client's touch gesture model (tap, hold-drag,
 //!   trackpad mode, two-finger scroll and right click, pinch zoom).
 //! * [`files`]: file/drive transfer and the guest printer (C5).
+//! * [`usb`]: USB redirection, this machine as the usbredir host (C5).
 //! * [`keys`], [`pad`], [`link`]: text to key codes, the 16-byte gamepad
 //!   state, `horcrux-console://` links.
 pub mod files;
@@ -21,6 +22,9 @@ pub mod net;
 pub mod pad;
 pub mod session;
 pub mod touch;
+pub mod usb;
+#[cfg(feature = "usb")]
+pub mod usbdev;
 
 /// What a client connects to and how. Every value comes from the
 /// client's own settings; nothing here has a built-in node or path.

@@ -31,6 +31,8 @@ pub enum ToSession {
     Ctl(Value),
     /// File/drive transfer (C5).
     Files(crate::files::FileCmd),
+    /// USB redirection: attach an opened device, detach one (C5).
+    Usb(crate::usb::UsbCmd),
     Keyframe,
     Bye,
 }
@@ -49,6 +51,8 @@ pub enum FromSession {
     Clip(Value),
     /// A file transfer or print job event (C5).
     File(crate::files::FileEvent),
+    /// A USB device went into or out of the guest (C5).
+    Usb(crate::usb::UsbEvent),
     Connected,
     Closed(String),
 }
@@ -150,7 +154,7 @@ async fn allocate_relay(
 }
 
 /// The labels and delivery of the web client's channels.
-const CHANNELS: [(&str, bool, bool); 8] = [
+const CHANNELS: [(&str, bool, bool); 9] = [
     ("ctl", true, true),
     ("keys", true, true),
     ("input", false, false),
@@ -159,6 +163,7 @@ const CHANNELS: [(&str, bool, bool); 8] = [
     ("pad", false, false),
     ("console", true, true),
     ("files", true, true),
+    ("usb", true, true),
 ];
 
 fn local_ip_towards(peer: IpAddr) -> Option<IpAddr> {
@@ -530,13 +535,29 @@ async fn run(
     print_dir: &crate::files::PrintDir,
 ) -> String {
     let mut files = crate::files::FileClient::new(print_dir.clone());
-    let r = run_link(link, to, &from, connect_timeout, grant, &mut files).await;
+    let (done_tx, mut usb_done) = mpsc::unbounded_channel();
+    let mut usb = crate::usb::UsbClient::new(done_tx);
+    let r = run_link(
+        link,
+        to,
+        &from,
+        connect_timeout,
+        grant,
+        &mut files,
+        &mut usb,
+        &mut usb_done,
+    )
+    .await;
     for e in files.fail_all(&format!("the connection ended ({r})")) {
         let _ = from.send(FromSession::File(e));
+    }
+    for e in usb.fail_all(&format!("the connection ended ({r})")) {
+        let _ = from.send(FromSession::Usb(e));
     }
     r
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn run_link(
     link: Link,
     to: &mut mpsc::UnboundedReceiver<ToSession>,
@@ -544,6 +565,8 @@ async fn run_link(
     connect_timeout: Duration,
     grant: Grant,
     files: &mut crate::files::FileClient,
+    usb: &mut crate::usb::UsbClient,
+    usb_done: &mut mpsc::UnboundedReceiver<crate::usb::Done>,
 ) -> String {
     let Link {
         mut rtc,
@@ -591,7 +614,30 @@ async fn run_link(
             pending.push((label.to_string(), binary, data.to_vec()));
         }
     };
+    // usbredir bytes for the node: never dropped; when the channel's buffer
+    // is full they wait here and go on the next turn
+    let mut usb_out: std::collections::VecDeque<crate::usb::Out> =
+        std::collections::VecDeque::new();
     loop {
+        if let Some(id) = open
+            .iter()
+            .find(|(_, l)| l.as_str() == "usb")
+            .map(|(i, _)| *i)
+        {
+            while let Some(o) = usb_out.front() {
+                let Some(mut c) = rtc.channel(id) else { break };
+                let (bin, data): (bool, &[u8]) = match o {
+                    crate::usb::Out::Text(t) => (false, t.as_bytes()),
+                    crate::usb::Out::Data(b) => (true, b),
+                };
+                match c.write(bin, data) {
+                    Ok(true) => {
+                        usb_out.pop_front();
+                    }
+                    _ => break,
+                }
+            }
+        }
         let timeout = loop {
             match rtc.poll_output() {
                 Ok(Output::Timeout(t)) => break t,
@@ -676,7 +722,22 @@ async fn run_link(
                             }
                             continue;
                         }
+                        if label == "usb" {
+                            let (out, ev) = usb.message(&d.data, d.binary);
+                            usb_out.extend(out);
+                            for e in ev {
+                                let _ = from.send(FromSession::Usb(e));
+                            }
+                            continue;
+                        }
                         if let Ok(v) = serde_json::from_slice::<Value>(&d.data) {
+                            if label == "ctl" && v["t"] == "hello" {
+                                let (out, ev) = usb.hello(&v);
+                                usb_out.extend(out);
+                                for e in ev {
+                                    let _ = from.send(FromSession::Usb(e));
+                                }
+                            }
                             if label == "ctl" && v["t"] == "grant" {
                                 note_grant(
                                     &grant,
@@ -705,7 +766,11 @@ async fn run_link(
         }
         let wait = timeout
             .saturating_duration_since(Instant::now())
-            .min(Duration::from_millis(100));
+            .min(Duration::from_millis(if usb_out.is_empty() {
+                100
+            } else {
+                5
+            }));
         let turn_conn = turn.as_ref().map(|(c, _)| c);
         tokio::select! {
             r = sock.recv_from(&mut buf) => {
@@ -765,6 +830,13 @@ async fn run_link(
                             let _ = from.send(FromSession::File(e));
                         }
                     }
+                    ToSession::Usb(c) => {
+                        let (out, ev) = usb.command(c);
+                        usb_out.extend(out);
+                        for e in ev {
+                            let _ = from.send(FromSession::Usb(e));
+                        }
+                    }
                     ToSession::Keyframe => {
                         if let Some(s) = rtc.direct_api().stream_rx_by_mid(video, None) {
                             s.request_keyframe(KeyframeRequestKind::Pli);
@@ -788,6 +860,13 @@ async fn run_link(
                         }
                         return "closed by the user".into();
                     }
+                }
+            }
+            Some(dn) = usb_done.recv(), if usb_out.len() < 512 => {
+                let (out, ev) = usb.done(dn);
+                usb_out.extend(out);
+                for e in ev {
+                    let _ = from.send(FromSession::Usb(e));
                 }
             }
             _ = tokio::time::sleep(wait) => {}

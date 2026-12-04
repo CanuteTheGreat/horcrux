@@ -61,7 +61,10 @@ pub fn native_backend() -> &'static str {
     backends().first().copied().unwrap_or("none")
 }
 
+#[allow(clippy::large_enum_variant)]
 enum Backend {
+    /// Decodes nothing: every access unit is dropped.
+    Null,
     #[cfg(unix)]
     Avcodec(crate::avcodec::Decoder),
     #[cfg(windows)]
@@ -83,6 +86,12 @@ impl Decoder {
         } else {
             c.backend.as_str()
         };
+        if want == "none" {
+            // no decoding (headless runs on machines without a video decoder)
+            return Ok(Decoder {
+                backend: Backend::Null,
+            });
+        }
         if !backends().contains(&want) {
             return Err(format!(
                 "decoder {want:?} is not available on this system (available: {})",
@@ -106,6 +115,7 @@ impl Decoder {
     /// ask the sender for a keyframe).
     pub fn decode(&mut self, au: &[u8], show: impl FnOnce(Picture)) -> Result<bool, String> {
         match &mut self.backend {
+            Backend::Null => Ok(false),
             #[cfg(unix)]
             Backend::Avcodec(d) => d.decode(au, show),
             #[cfg(windows)]
@@ -119,6 +129,7 @@ impl Decoder {
     /// reports and the window title.
     pub fn describe(&self) -> String {
         match &self.backend {
+            Backend::Null => "none".into(),
             #[cfg(unix)]
             Backend::Avcodec(d) => format!("avcodec ({} + {})", d.libraries.0, d.libraries.1),
             #[cfg(windows)]

@@ -281,6 +281,9 @@ impl Node {
                         FromSession::File(e) => {
                             listener.on_files(serde_json::to_string(&e).unwrap_or_default())
                         }
+                        FromSession::Usb(e) => {
+                            listener.on_usb(serde_json::to_string(&e).unwrap_or_default())
+                        }
                         FromSession::Connected => listener.on_connected(),
                         FromSession::Closed(r) => {
                             listener.on_closed(r);
@@ -317,8 +320,47 @@ pub trait ConsoleListener: Send + Sync {
     /// A file transfer or print job event (JSON, `t` = `listing`,
     /// `progress`, `done`, `failed` or `print`; C5).
     fn on_files(&self, json: String);
+    /// A USB redirection event (JSON, `t` = `attaching`, `attached`,
+    /// `connected`, `detached` or `refused`; C5).
+    fn on_usb(&self, json: String);
     /// The session ended (reason for the user).
     fn on_closed(&self, reason: String);
+}
+
+/// The libusb side of USB redirection; iOS has no USB API for apps, the
+/// feature is off there and every call says so.
+#[cfg(not(target_os = "ios"))]
+mod usb_native {
+    use super::{failed, ConsoleError};
+    use horcrux_console_client::{usb::Probe, usbdev};
+
+    pub fn list() -> Result<String, ConsoleError> {
+        let l = usbdev::list().map_err(failed)?;
+        serde_json::to_string(&l).map_err(|e| failed(e.to_string()))
+    }
+    pub fn open(vid: u16, pid: u16, bus: u8, addr: u8) -> Result<Probe, ConsoleError> {
+        usbdev::open(vid, pid, bus, addr).map_err(failed)
+    }
+    pub fn open_fd(fd: i32, name: &str) -> Result<Probe, ConsoleError> {
+        usbdev::open_fd(fd, name).map_err(failed)
+    }
+}
+
+#[cfg(target_os = "ios")]
+mod usb_native {
+    use super::{failed, ConsoleError};
+    use horcrux_console_client::usb::Probe;
+
+    const NO: &str = "USB redirection is not available on iOS (no USB access for apps)";
+    pub fn list() -> Result<String, ConsoleError> {
+        Err(failed(NO))
+    }
+    pub fn open(_: u16, _: u16, _: u8, _: u8) -> Result<Probe, ConsoleError> {
+        Err(failed(NO))
+    }
+    pub fn open_fd(_: i32, _: &str) -> Result<Probe, ConsoleError> {
+        Err(failed(NO))
+    }
 }
 
 /// A running console session: input towards the guest.
@@ -457,6 +499,44 @@ impl Session {
     /// `print` names the file.
     pub fn files_print_dir(&self, dir: String) {
         self.send(ToSession::Files(FileCmd::PrintDir { dir: dir.into() }));
+    }
+
+    /// USB devices of this machine as JSON (`[{"vid","pid","bus","addr",
+    /// "class","name"}]`); Linux, Windows and macOS builds (Android lists
+    /// devices with `UsbManager`, iOS has no USB access).
+    pub fn usb_list(&self) -> Result<String, ConsoleError> {
+        usb_native::list()
+    }
+
+    /// Redirect a device of this machine into the guest (desktop systems).
+    /// Blocks while the device's descriptors are read: not on the UI
+    /// thread. Progress comes as `on_usb` events.
+    pub fn usb_attach(&self, vid: u16, pid: u16, bus: u8, addr: u8) -> Result<(), ConsoleError> {
+        let p = usb_native::open(vid, pid, bus, addr)?;
+        self.send(ToSession::Usb(horcrux_console_client::usb::UsbCmd::Attach(
+            p,
+        )));
+        Ok(())
+    }
+
+    /// Android: redirect the device behind `fd` (from
+    /// `UsbManager.openDevice(...).detachFd()` after the user gave
+    /// permission); the library owns the descriptor from now on. Blocks
+    /// while the descriptors are read: not on the UI thread.
+    pub fn usb_attach_fd(&self, fd: i32, name: String) -> Result<(), ConsoleError> {
+        let p = usb_native::open_fd(fd, &name)?;
+        self.send(ToSession::Usb(horcrux_console_client::usb::UsbCmd::Attach(
+            p,
+        )));
+        Ok(())
+    }
+
+    /// Take a redirected device out of the guest (`dev` from the
+    /// `attaching` event).
+    pub fn usb_detach(&self, dev: u8) {
+        self.send(ToSession::Usb(
+            horcrux_console_client::usb::UsbCmd::Detach { dev },
+        ));
     }
 
     /// Ask the guest for a screen size (guest tools).

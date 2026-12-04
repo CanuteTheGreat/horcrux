@@ -22,3 +22,14 @@ sha2 = { workspace = true }
 hex = { workspace = true }
 http = { workspace = true }
 tracing = { workspace = true }
+
+[features]
+# USB redirection through libusb (rusb). `usb` links the system's libusb
+# dynamically (pkg-config), `usb-vendored` builds libusb 1.0 from source
+# and links it statically (Windows, Android, the static CI binary).
+usb = ["dep:rusb"]
+usb-vendored = ["usb", "rusb/vendored"]
+
+[target.'cfg(not(target_os = "ios"))'.dependencies]
+# libusb bindings (MIT); libusb itself is LGPL-2.1-or-later (see the design doc)
+rusb = { version = "0.9", optional = true }

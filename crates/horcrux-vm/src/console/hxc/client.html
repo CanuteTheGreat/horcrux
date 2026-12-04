@@ -1384,8 +1384,11 @@
                ISOSTART: 12, ISOSTOP: 13, ISOST: 14, INTSTART: 15, INTSTOP: 16, INTST: 17, STREAMSALLOC: 18, STREAMSFREE: 19, STREAMSST: 20,
                CANCEL: 21, FILTERREJECT: 22, FILTER: 23, DISCACK: 24, BRECVSTART: 25, BRECVSTOP: 26, BRECVST: 27,
                CONTROL: 100, BULK: 101, ISO: 102, INTR: 103, BBULK: 104 };
-  const CAP_DEVVER = 1, CAP_EPMAXP = 4, CAP_BULK32 = 6;
-  const OUR_CAPS = (1 << CAP_DEVVER) | (1 << CAP_EPMAXP) | (1 << CAP_BULK32);
+  // QEMU's usb-redir on xHCI (the node's USB bus) needs ep_info_max_packet_size,
+  // 32bits_bulk_length and 64bits_ids (it uses its packet pointers as ids): ids are
+  // BigInt here and headers 16 bytes once both sides have 64bits_ids (never the hellos)
+  const CAP_DEVVER = 1, CAP_EPMAXP = 4, CAP_IDS64 = 5, CAP_BULK32 = 6;
+  const OUR_CAPS = (1 << CAP_DEVVER) | (1 << CAP_EPMAXP) | (1 << CAP_IDS64) | (1 << CAP_BULK32);
   const ST = { ok: 0, cancelled: 1, inval: 2, ioerror: 3, stall: 4, timeout: 5, babble: 6 };
   const both = (D, cap) => D.peerCaps !== null && (D.peerCaps & (1 << cap)) !== 0 && (OUR_CAPS & (1 << cap)) !== 0;
   // length of the type header of a message QEMU sends us
@@ -1421,9 +1424,11 @@
   // one usbredir message: header, type header (bytes), data (bytes)
   function usbSend(D, type, id, th, data) {
     th = th || new Uint8Array(0); data = data || new Uint8Array(0);
-    const m = new Uint8Array(12 + th.length + data.length), v = new DataView(m.buffer);
-    v.setUint32(0, type, true); v.setUint32(4, th.length + data.length, true); v.setUint32(8, id >>> 0, true);
-    m.set(th, 12); m.set(data, 12 + th.length);
+    const hs = type !== RT.HELLO && both(D, CAP_IDS64) ? 16 : 12;
+    const m = new Uint8Array(hs + th.length + data.length), v = new DataView(m.buffer);
+    v.setUint32(0, type, true); v.setUint32(4, th.length + data.length, true);
+    if (hs === 16) v.setBigUint64(8, BigInt(id), true); else v.setUint32(8, Number(BigInt(id) & 0xffffffffn), true);
+    m.set(th, hs); m.set(data, hs + th.length);
     usbWire(D, m);
   }
   function bytesOf(n, fill) { const b = new Uint8Array(n); fill(new DataView(b.buffer)); return b; }
@@ -1669,12 +1674,15 @@
   function usbBytes(D, bytes) {
     const b = new Uint8Array(D.buf.length + bytes.length); b.set(D.buf); b.set(bytes, D.buf.length); D.buf = b;
     let o = 0;
-    while (D.buf.length - o >= 12) {
+    for (;;) {
+      const hs = both(D, CAP_IDS64) ? 16 : 12;
+      if (D.buf.length - o < hs) break;
       const v = new DataView(D.buf.buffer, D.buf.byteOffset + o);
-      const type = v.getUint32(0, true), len = v.getUint32(4, true), id = v.getUint32(8, true);
+      const type = v.getUint32(0, true), len = v.getUint32(4, true);
+      const id = hs === 16 ? v.getBigUint64(8, true) : BigInt(v.getUint32(8, true));
       if (len > 64 * 1024 * 1024) { usbDetach(D, "the guest sent a broken USB stream"); return; }
-      if (D.buf.length - o < 12 + len) break;
-      const body = D.buf.slice(o + 12, o + 12 + len); o += 12 + len;
+      if (D.buf.length - o < hs + len) break;
+      const body = D.buf.slice(o + hs, o + hs + len); o += hs + len;
       const hl = Math.min(typeHeaderLen(D, type), body.length);
       // calls start in order: WebUSB queues transfers per endpoint
       usbHandle(D, type, id, body.subarray(0, hl), body.subarray(hl)).catch(() => {});

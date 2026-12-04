@@ -920,6 +920,16 @@ def linux(browser):
                   f"printf '%s\\n' '{text}' >&3; timeout 15 head -n1 <&3"], 60)
         return ((r.get("stdout") or "") + (r.get("stderr") or "")).strip()
     usb_e2e(browser, vm, "linux", lin_usb_has, lin_usb_echo)
+    # the native desktop client (a static musl build) redirects an emulated FTDI adapter
+    # of a helper machine into the VM through real libusb (C5)
+    desk_usb = os.environ.get("HXG_DESKTOP_USB_BIN", "")
+    if desk_usb:
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        from hx_console_usb_native import desktop_usb_e2e
+        desktop_usb_e2e(check, RESULTS, OUT, BASE, vm, desk_usb, LIN, gexec, "admin",
+                        stats=lambda: session_stats(vm))
+    else:
+        print("note - HXG_DESKTOP_USB_BIN not set: the desktop client's USB checks did not run", flush=True)
     # the UI's guest tools bar on the VM console page
     ui = admin.new_page()
     ui.goto(f"{BASE}/vms/{vm}/console")

@@ -75,6 +75,12 @@ pub struct Settings {
     /// Seconds a file or print message stays over the picture (running
     /// transfers stay until they end).
     pub files_notice_secs: u64,
+    /// USB devices (`VID:PID`, hex) put into the guest at connect when
+    /// they are plugged in (C5).
+    pub usb_auto: Vec<String>,
+    /// Key (W3C `code` name) that opens the USB window together with Ctrl
+    /// and Alt.
+    pub usb_key: String,
 }
 
 impl Default for Settings {
@@ -108,6 +114,8 @@ impl Default for Settings {
             upload_dir: String::new(),
             files_key: "KeyF".into(),
             files_notice_secs: 6,
+            usb_auto: Vec::new(),
+            usb_key: "KeyU".into(),
         }
     }
 }
@@ -181,6 +189,9 @@ pub struct Args {
     /// again (0 = hold the whole time).
     #[arg(long, default_value_t = 0)]
     pub hold_until_resumes: u32,
+    /// Headless: stop holding as soon as this file exists.
+    #[arg(long)]
+    pub hold_stop_file: Option<String>,
     /// Headless: list this guest folder ("" = the file root) and report it.
     #[arg(long)]
     pub files_list: Option<String>,
@@ -198,6 +209,19 @@ pub struct Args {
     /// Headless: seconds to wait for each file transfer or listing.
     #[arg(long, default_value_t = 120)]
     pub files_timeout_secs: u64,
+    /// Put this USB device into the guest at connect (`VID:PID`, hex,
+    /// repeatable; adds to `usb_auto`). Linux: the kernel driver of the
+    /// device is detached while it is in the guest.
+    #[arg(long = "usb", value_name = "VID:PID")]
+    pub usb: Vec<String>,
+    /// Headless: seconds to wait for each `--usb` device to show up in the
+    /// guest.
+    #[arg(long, default_value_t = 60)]
+    pub usb_timeout_secs: u64,
+    /// Headless: do not decode the video (a machine without FFmpeg; the
+    /// other checks still run).
+    #[arg(long)]
+    pub no_decode: bool,
     /// Print the default settings file and exit.
     #[arg(long)]
     pub print_defaults: bool,
@@ -400,6 +424,11 @@ impl Settings {
         if let Some(r) = args.refresh_hz {
             s.refresh_hz = r;
         }
+        for u in &args.usb {
+            if !s.usb_auto.contains(u) {
+                s.usb_auto.push(u.clone());
+            }
+        }
         s.validate_values()?;
         Ok(s)
     }
@@ -472,6 +501,12 @@ impl Settings {
         let up = self.upload_dir.trim_matches('/');
         if up.contains('\\') || up.split('/').any(|p| p == ".." || p == ".") || up.contains("//") {
             return Err("upload_dir must be a folder inside the guest's file root".into());
+        }
+        if self.usb_key.is_empty() || !self.usb_key.chars().all(|c| c.is_ascii_alphanumeric()) {
+            return Err("usb_key must be a key name such as KeyU".into());
+        }
+        for u in &self.usb_auto {
+            crate::usbui::parse_spec(u)?;
         }
         if self.files_key.is_empty() || !self.files_key.chars().all(|c| c.is_ascii_alphanumeric()) {
             return Err("files_key must be a key name such as KeyF".into());

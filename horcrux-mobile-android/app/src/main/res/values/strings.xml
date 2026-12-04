@@ -32,6 +32,13 @@
     <string name="rec_desc">This session is recorded</string>
     <string name="closed">Session ended: %1$s</string>
     <string name="kbd">Keyboard</string>
+    <string name="usb">USB</string>
+    <string name="usb_title">Put a USB device into the guest</string>
+    <string name="usb_none">No USB device is connected to this phone.</string>
+    <string name="usb_denied">USB permission was not given.</string>
+    <string name="usb_in_guest">%1$s is in the guest</string>
+    <string name="usb_left">%1$s left the guest (%2$s)</string>
+    <string name="usb_failed">USB: %1$s not attached: %2$s</string>
     <string name="mode_touch">Touch</string>
     <string name="mode_trackpad">Trackpad</string>
     <string name="pad">Gamepad</string>

@@ -140,7 +140,8 @@ jobs:
           done
           export CC_aarch64_apple_darwin=/tmp/zcc/aarch64-cc CC_x86_64_apple_darwin=/tmp/zcc/x86_64-cc
           for t in aarch64-apple-darwin x86_64-apple-darwin; do
-            cargo clippy -p horcrux-media -p horcrux-desktop --all-targets --target $t -- -D warnings
+            # no Apple SDK here for libusb's IOKit code (the Mac build of ci/build-console-pkg.sh has it)
+            cargo clippy -p horcrux-media -p horcrux-desktop --all-targets --no-default-features --target $t -- -D warnings
           done
           python3 -c "import plistlib; d = plistlib.load(open('packaging/macos/Info.plist', 'rb')); assert d['CFBundleURLTypes'][0]['CFBundleURLSchemes'] == ['horcrux-console']"
           bash -n ci/build-console-pkg.sh

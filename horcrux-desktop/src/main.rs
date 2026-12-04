@@ -21,8 +21,9 @@ mod gamepad;
 #[cfg(target_os = "macos")]
 mod macos_link;
 use filesui::key_label;
-use horcrux_console_client::{files::FileEvent, keys::text_keys, net, session};
+use horcrux_console_client::{files::FileEvent, keys::text_keys, net, session, usb::UsbEvent};
 mod ui;
+mod usbui;
 
 use clap::Parser;
 use config::{Args, Recent, Settings};
@@ -127,6 +128,9 @@ struct Counters {
     /// file events not yet looked at, and the guest's print jobs so far
     file_events: std::collections::VecDeque<FileEvent>,
     prints: Vec<FileEvent>,
+    /// USB events not yet looked at, and all of them for the report
+    usb_events: std::collections::VecDeque<UsbEvent>,
+    usb_log: Vec<Value>,
 }
 
 /// No window: connect, decode, measure, report JSON (CI e2e).
@@ -137,7 +141,14 @@ fn headless(
     api: &net::Api,
     st: session::Started,
 ) -> Result<Value, String> {
-    let mut dec = Decoder::open(&decoder_config(s))?;
+    let mut dec = Decoder::open(&if args.no_decode {
+        decoder::Config {
+            backend: "none".into(),
+            ..decoder_config(s)
+        }
+    } else {
+        decoder_config(s)
+    })?;
     let keep = args.snapshot.is_some();
     let t0 = Instant::now();
     let mut c = Counters::default();
@@ -219,6 +230,13 @@ fn headless(
                     c.file_events.push_back(e);
                     Ok(None)
                 }
+                Ok(FromSession::Usb(e)) => {
+                    let j = serde_json::to_value(&e).unwrap_or(Value::Null);
+                    eprintln!("HXC usb {j}");
+                    c.usb_log.push(j);
+                    c.usb_events.push_back(e);
+                    Ok(None)
+                }
                 Ok(_) => Ok(None),
                 Err(std::sync::mpsc::RecvTimeoutError::Timeout) => Ok(None),
                 Err(_) => Err("session ended".into()),
@@ -295,6 +313,11 @@ fn headless(
     } else {
         None
     };
+    let usb = if !s.usb_auto.is_empty() {
+        Some(headless_usb(s, args, &st, &mut c, &mut dec, &step)?)
+    } else {
+        None
+    };
     if args.hold_secs > 0 {
         eprintln!(
             "HXC holding session={} node={} frames={}",
@@ -303,6 +326,13 @@ fn headless(
         let end = Instant::now() + Duration::from_secs(args.hold_secs);
         while Instant::now() < end {
             step(&mut c, &mut dec, Duration::from_millis(50))?;
+            if args
+                .hold_stop_file
+                .as_ref()
+                .is_some_and(|f| std::path::Path::new(f).exists())
+            {
+                break;
+            }
             // pictures again after the wanted number of resumes: done
             if args.hold_until_resumes > 0
                 && c.resumes >= args.hold_until_resumes
@@ -353,7 +383,124 @@ fn headless(
         "frames_since_last_resume": c.since_resume,
         "events": c.events,
         "files": files,
+        "usb": usb,
     }))
+}
+
+/// Open a device of this computer for redirection.
+#[cfg(feature = "usb")]
+fn open_usb(
+    vid: u16,
+    pid: u16,
+    bus: u8,
+    addr: u8,
+) -> Result<horcrux_console_client::usb::Probe, String> {
+    horcrux_console_client::usbdev::open(vid, pid, bus, addr)
+}
+
+#[cfg(not(feature = "usb"))]
+fn open_usb(_: u16, _: u16, _: u8, _: u8) -> Result<horcrux_console_client::usb::Probe, String> {
+    Err("this build has no USB support".into())
+}
+
+/// The devices of this computer for the USB window.
+#[cfg(feature = "usb")]
+fn list_usb() -> Result<Vec<usbui::Info>, String> {
+    Ok(horcrux_console_client::usbdev::list()?
+        .into_iter()
+        .map(|d| usbui::Info {
+            vid: d.vid,
+            pid: d.pid,
+            bus: d.bus,
+            addr: d.addr,
+            name: d.name,
+        })
+        .collect())
+}
+
+#[cfg(not(feature = "usb"))]
+fn list_usb() -> Result<Vec<usbui::Info>, String> {
+    Err("this build has no USB support".into())
+}
+
+/// The scripted USB checks (`--usb`, `usb_auto`): every device is put into
+/// the guest one after the other and waited for until QEMU's usb-redir
+/// announces it (or `--usb-timeout-secs`); the report's `usb` object.
+#[allow(clippy::type_complexity)]
+fn headless_usb(
+    s: &Settings,
+    args: &Args,
+    st: &session::Started,
+    c: &mut Counters,
+    dec: &mut Decoder,
+    step: &dyn Fn(&mut Counters, &mut Decoder, Duration) -> Result<Option<Instant>, String>,
+) -> Result<Value, String> {
+    let pump = |c: &mut Counters, dec: &mut Decoder| step(c, dec, Duration::from_millis(20));
+    let end = Instant::now() + Duration::from_secs(15);
+    while c.hello.is_none() && Instant::now() < end {
+        pump(c, dec)?;
+    }
+    let hello = c.hello.clone().unwrap_or(Value::Null);
+    let mut report = json!({
+        "allowed": hello["usb"].as_bool().unwrap_or(false),
+        "max": hello["usb_max"],
+        "devices": [],
+        "error": null,
+    });
+    if report["allowed"] != true {
+        report["error"] = json!("the session does not allow USB (hello.usb is false)");
+        return Ok(report);
+    }
+    let timeout = Duration::from_secs(args.usb_timeout_secs);
+    let mut devices = Vec::new();
+    for spec in &s.usb_auto {
+        let (vid, pid) = usbui::parse_spec(spec)?;
+        let mut e = json!({"spec": spec, "name": null, "dev": null, "connected": false, "peer": null, "error": null});
+        match open_usb(vid, pid, 0, 0) {
+            Err(err) => e["error"] = json!(err),
+            Ok(probe) => {
+                e["name"] = json!(probe.name);
+                let _ = st
+                    .to
+                    .send(ToSession::Usb(horcrux_console_client::usb::UsbCmd::Attach(
+                        probe,
+                    )));
+                let end = Instant::now() + timeout;
+                'wait: loop {
+                    while let Some(ev) = c.usb_events.pop_front() {
+                        match ev {
+                            UsbEvent::Attaching { dev, .. } if e["dev"].is_null() => {
+                                e["dev"] = json!(dev)
+                            }
+                            UsbEvent::Connected { dev, peer } if e["dev"] == json!(dev) => {
+                                e["connected"] = json!(true);
+                                e["peer"] = json!(peer);
+                                break 'wait;
+                            }
+                            UsbEvent::Detached { dev, reason } if e["dev"] == json!(dev) => {
+                                e["error"] = json!(reason);
+                                break 'wait;
+                            }
+                            UsbEvent::Refused { reason, .. } => {
+                                e["error"] = json!(reason);
+                                break 'wait;
+                            }
+                            _ => {}
+                        }
+                    }
+                    if Instant::now() >= end {
+                        e["error"] = json!("timeout: the device did not show up in the guest");
+                        break;
+                    }
+                    pump(c, dec)?;
+                }
+            }
+        }
+        devices.push(e);
+    }
+    report["devices"] = json!(devices);
+    report["events"] = json!(c.usb_log);
+    Ok(report)
 }
 
 /// The scripted file checks (`--files-list`, `--upload`, `--download`,
@@ -551,6 +698,8 @@ type LoggedIn = Result<(Arc<net::Api>, Vec<ui::VmEntry>, usize), LoginFail>;
 
 enum UserEvent {
     Session(FromSession),
+    /// A device of this computer was opened (or not) for the guest (C5).
+    UsbOpened(Result<horcrux_console_client::usb::Probe, String>),
     LoggedIn(LoggedIn),
     Started(Box<Result<(session::Started, Settings), String>>),
     /// A `horcrux-console://` link the system handed to the running app
@@ -604,6 +753,8 @@ struct App {
     mods: ModifiersState,
     /// The Files window and the session's transfers (C5).
     files: filesui::Files,
+    /// The USB window and the devices in the guest (C5).
+    usb: usbui::Usb,
     /// Last file/print message and when it came (shown over the picture
     /// for `files_notice_secs`, and in the title).
     notice: String,
@@ -666,6 +817,11 @@ impl App {
         } else {
             String::new()
         };
+        let files = if self.usb.allowed {
+            format!("{files} - USB: Ctrl+Alt+{}", key_label(&self.s.usb_key))
+        } else {
+            files
+        };
         let note = if self.notice.is_empty() {
             String::new()
         } else {
@@ -707,7 +863,7 @@ impl App {
     /// The line over the picture: a running transfer, else a recent
     /// message.
     fn toast_text(&self) -> Option<(String, bool)> {
-        if self.mode != Mode::Console || self.files.open {
+        if self.mode != Mode::Console || self.files.open || self.usb.open {
             return None;
         }
         if let Some(t) = self
@@ -789,6 +945,9 @@ impl App {
         if self.files.open {
             self.files.resize(cw, chh, scale);
             self.files.draw(&mut canvas);
+        } else if self.usb.open {
+            self.usb.resize(cw, chh, scale);
+            self.usb.draw(&mut canvas);
         } else if let Some((t, err)) = toast {
             filesui::draw_toast(&mut canvas, scale, &t, err);
         }
@@ -906,6 +1065,71 @@ impl App {
         self.present();
     }
 
+    /// Open or close the USB window (it takes the keyboard and the mouse
+    /// like the Files window; the two are never open together).
+    fn set_usb_open(&mut self, on: bool) {
+        if on == self.usb.open {
+            return;
+        }
+        if on {
+            self.set_files_open(false);
+            if self.captured {
+                self.set_capture(false);
+            }
+            let held: Vec<String> = self.down.drain().collect();
+            for k in held {
+                self.send(ToSession::Key(k, false));
+            }
+            let l = list_usb();
+            self.usb.set_list(l);
+        }
+        self.usb.open = on;
+        self.present();
+    }
+
+    /// Open a device on a thread (libusb reads its descriptors) and hand
+    /// it to the session.
+    fn usb_open(&self, vid: u16, pid: u16, bus: u8, addr: u8) {
+        let proxy = self.proxy.clone();
+        std::thread::spawn(move || {
+            let _ = proxy.send_event(UserEvent::UsbOpened(open_usb(vid, pid, bus, addr)));
+        });
+    }
+
+    fn usb_act(&mut self, a: usbui::Act) {
+        match a {
+            usbui::Act::None => {}
+            usbui::Act::Close => self.set_usb_open(false),
+            usbui::Act::Refresh => {
+                let l = list_usb();
+                self.usb.set_list(l);
+            }
+            usbui::Act::Attach(i) => self.usb_open(i.vid, i.pid, i.bus, i.addr),
+            usbui::Act::Detach(dev) => self.send(ToSession::Usb(
+                horcrux_console_client::usb::UsbCmd::Detach { dev },
+            )),
+        }
+        self.present();
+    }
+
+    fn usb_key(&mut self, ev: &winit::event::KeyEvent) {
+        if ev.state != ElementState::Pressed {
+            return;
+        }
+        for k in self.ui_key(ev) {
+            let a = self.usb.key(k);
+            self.usb_act(a);
+        }
+        self.present();
+    }
+
+    /// Ctrl+Alt+`usb_key`: opens and closes the USB window.
+    fn usb_chord(&self, ev: &winit::event::KeyEvent) -> bool {
+        self.mods.control_key()
+            && self.mods.alt_key()
+            && matches!(ev.physical_key, PhysicalKey::Code(k) if w3c_code(k) == self.s.usb_key)
+    }
+
     /// Keys while the Files window is open (it has the keyboard).
     fn files_key(&mut self, ev: &winit::event::KeyEvent) {
         if ev.state != ElementState::Pressed {
@@ -982,6 +1206,7 @@ impl App {
         self.pic = (vec![], vec![], vec![], 0, 0);
         self.mode = Mode::Console;
         self.files.reset();
+        self.usb.reset();
         self.down.clear();
         self.drops.clear();
         self.notice.clear();
@@ -1002,6 +1227,7 @@ impl App {
         self.to = None;
         self.dec = None;
         self.files.reset();
+        self.usb.reset();
         self.mode = Mode::Connect;
         self.form.busy = false;
         self.form.error = true;
@@ -1311,6 +1537,21 @@ impl ApplicationHandler<UserEvent> for App {
                 self.present();
                 return;
             }
+            UserEvent::UsbOpened(r) => {
+                match r {
+                    Ok(p) => self.send(ToSession::Usb(
+                        horcrux_console_client::usb::UsbCmd::Attach(p),
+                    )),
+                    Err(e) => {
+                        self.say(format!("USB: {e}"), true);
+                        if self.usb.open {
+                            self.usb.set_error(e);
+                        }
+                    }
+                }
+                self.present();
+                return;
+            }
             UserEvent::Session(m) => m,
         };
         match m {
@@ -1368,8 +1609,18 @@ impl ApplicationHandler<UserEvent> for App {
                             path: String::new(),
                         });
                     }
+                    let usb_ok = v["usb"].as_bool().unwrap_or(false);
+                    self.usb
+                        .set_hello(usb_ok, v["usb_max"].as_u64().unwrap_or(4) as usize);
+                    if usb_ok {
+                        for spec in self.s.usb_auto.clone() {
+                            if let Ok((vid, pid)) = usbui::parse_spec(&spec) {
+                                self.usb_open(vid, pid, 0, 0);
+                            }
+                        }
+                    }
                     self.title();
-                    if self.files.open {
+                    if self.files.open || self.usb.open {
                         self.present();
                     }
                 } else if v["t"] == "reconnecting" {
@@ -1392,6 +1643,12 @@ impl ApplicationHandler<UserEvent> for App {
                 }
             }
             FromSession::File(ev) => self.file_event(ev),
+            FromSession::Usb(ev) => {
+                if let Some((t, err)) = self.usb.on_event(&ev) {
+                    self.say(t, err);
+                }
+                self.present();
+            }
             FromSession::Cursor(_) | FromSession::Clip(_) | FromSession::Audio(..) => {}
             FromSession::Closed(r) => {
                 eprintln!("console closed: {r}");
@@ -1460,6 +1717,42 @@ impl ApplicationHandler<UserEvent> for App {
             self.dropped(p);
             return;
         }
+        if self.usb.open {
+            // the USB window has the keyboard and the mouse
+            match ev {
+                WindowEvent::KeyboardInput { event, .. } => {
+                    let chord = event.state == ElementState::Pressed
+                        && !event.repeat
+                        && self.usb_chord(&event);
+                    if chord {
+                        self.set_usb_open(false);
+                    } else {
+                        self.usb_key(&event);
+                    }
+                }
+                WindowEvent::CursorMoved { position, .. } => {
+                    self.cursor = (position.x, position.y);
+                }
+                WindowEvent::MouseInput {
+                    state: ElementState::Pressed,
+                    button: MouseButton::Left,
+                    ..
+                } => {
+                    let a = self.usb.click(self.cursor.0 as i32, self.cursor.1 as i32);
+                    self.usb_act(a);
+                }
+                WindowEvent::MouseWheel { delta, .. } => {
+                    let dy = match delta {
+                        MouseScrollDelta::LineDelta(_, y) => -y.signum() as i32 * 3,
+                        MouseScrollDelta::PixelDelta(p) => -p.y.signum() as i32 * 3,
+                    };
+                    self.usb.wheel(dy);
+                    self.present();
+                }
+                _ => {}
+            }
+            return;
+        }
         if self.files.open {
             // the Files window has the keyboard and the mouse: nothing
             // reaches the guest
@@ -1507,6 +1800,12 @@ impl ApplicationHandler<UserEvent> for App {
                 if self.files_chord(&event) && event.state == ElementState::Pressed {
                     if !event.repeat {
                         self.set_files_open(true);
+                    }
+                    return;
+                }
+                if self.usb_chord(&event) && event.state == ElementState::Pressed {
+                    if !event.repeat && self.usb.allowed {
+                        self.set_usb_open(true);
                     }
                     return;
                 }
@@ -1802,6 +2101,7 @@ fn real_main(args: Args) -> Result<(), String> {
         cursor: (0.0, 0.0),
         mods: ModifiersState::empty(),
         files: filesui::Files::default(),
+        usb: usbui::Usb::default(),
         notice: String::new(),
         notice_at: Instant::now(),
         notice_error: false,

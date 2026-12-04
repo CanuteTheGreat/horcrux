@@ -152,6 +152,24 @@ Settings (`console.toml`, or `--download-dir`, `--print-dir`, `--upload-dir`,
 | `files_key` | `KeyF` | key that opens the Files window with Ctrl+Alt |
 | `files_notice_secs` | `6` | seconds a message stays over the picture |
 
+## USB redirection
+
+When the node allows USB (`hello.usb`) the title shows `USB: Ctrl+Alt+U`.
+That key (`usb_key`, a W3C key code) opens a window that lists the USB
+devices of this computer; Up/Down select, Enter redirects or releases one.
+Redirected devices disappear from this computer and appear in the VM.
+
+- `usb_auto = ["0403:6001"]` (or `--usb VID:PID`, repeatable) redirects
+  matching devices as soon as the session is up.
+- Linux: a kernel driver bound to the device is detached for the session and
+  re-attached afterwards (a notice says so); udev rules must let the user
+  open the device. Windows: devices need a WinUSB driver. macOS: the device
+  must not be claimed by the system.
+- Headless: the JSON report has a `usb` section (devices, state, events);
+  `--usb-timeout-secs` (60) is how long to wait for the attach.
+- Build: feature `usb-vendored` (default, static libusb); `usb` uses the
+  system libusb; `--no-default-features` builds without USB.
+
 ### Headless checks (CI)
 
 With `--headless` the client can run the same transfers without a window and
