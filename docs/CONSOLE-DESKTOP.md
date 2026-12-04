@@ -98,6 +98,6 @@ kept on the release for the three newest builds), with Manifest checksums.
 ## Remove
 
 - Windows: Settings > Apps > Horcrux Console > Uninstall.
-- macOS: delete *Horcrux Console* from Applications (and `sudo pkgutil --forget solutions.errant.horcrux.console` after a .pkg install).
+- macOS: delete *Horcrux Console* from Applications (and `sudo pkgutil --forget solutions.errant.horcrux.desktop` after a .pkg install).
 - Debian/Ubuntu: `sudo apt remove horcrux-console`; Fedora: `sudo dnf remove horcrux-console`;
   Gentoo: `emerge --depclean app-emulation/horcrux-console-bin`; tarball: `./install.sh --uninstall`.

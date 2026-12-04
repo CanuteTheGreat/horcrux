@@ -62,7 +62,7 @@ fi
 codesign --verify --strict --verbose=1 "$APP"
 mkdir -p "$OUT_DIR"
 OUT="$(cd "$OUT_DIR" && pwd)"
-pkgbuild --root "$WORK/root" --identifier solutions.errant.horcrux.console --version "$VERSION.$BUILD" \
+pkgbuild --root "$WORK/root" --identifier solutions.errant.horcrux.desktop --version "$VERSION.$BUILD" \
   --install-location / "$WORK/component.pkg"
 PKG="$OUT/horcrux-console-$VERSION-macos.pkg"
 if [ -n "${PKG_SIGN_IDENTITY:-}" ]; then

@@ -8,7 +8,7 @@
   <key>CFBundleDisplayName</key>
   <string>Horcrux Console</string>
   <key>CFBundleIdentifier</key>
-  <string>solutions.errant.horcrux.console</string>
+  <string>solutions.errant.horcrux.desktop</string>
   <key>CFBundleExecutable</key>
   <string>horcrux-console</string>
   <key>CFBundleIconFile</key>

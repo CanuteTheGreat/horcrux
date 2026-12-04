@@ -276,13 +276,13 @@ jobs:
           h=$(osascript -l JavaScript -e 'ObjC.import("AppKit"); var a = $.NSWorkspace.sharedWorkspace.URLForApplicationToOpenURL($.NSURL.URLWithString("horcrux-console://node.example:8006/100")); a.isNil() ? "none" : a.path.js')
           echo "horcrux-console:// opens with: $h"
           [ "$h" = "$APP" ]
-          pkgutil --pkg-info solutions.errant.horcrux.console
+          pkgutil --pkg-info solutions.errant.horcrux.desktop
           # the disk image mounts and carries the same app
           DMG=$(ls dist/horcrux-console-*-macos.dmg); M=$(mktemp -d)
           hdiutil attach -quiet -nobrowse -readonly -mountpoint "$M" "$DMG"
           test -x "$M/Horcrux Console.app/Contents/MacOS/horcrux-console" && test -L "$M/Applications"
           hdiutil detach -quiet "$M"
-          sudo rm -rf "$APP"; sudo pkgutil --forget solutions.errant.horcrux.console
+          sudo rm -rf "$APP"; sudo pkgutil --forget solutions.errant.horcrux.desktop
           echo "pkg install, app, icon, link scheme, self-test, dmg and removal OK"
       - uses: actions/upload-artifact@v3
         with:
