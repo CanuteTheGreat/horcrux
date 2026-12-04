@@ -128,7 +128,14 @@ pub struct AuditLogger {
     log_file: Option<PathBuf>,
     max_events_memory: usize,
     enabled: Arc<RwLock<bool>>,
+    /// Hand-off to the writer task of [`AuditLogger::enqueue`] (started on first use).
+    queue: std::sync::OnceLock<tokio::sync::mpsc::Sender<AuditEvent>>,
 }
+
+/// Events [`AuditLogger::enqueue`] holds before it falls back to a task per event.
+const QUEUE_CAPACITY: usize = 1024;
+/// Tries for the audit file before an event is only kept in memory (and logged as an error).
+const FILE_TRIES: u32 = 5;
 
 impl AuditLogger {
     pub fn new(log_file: Option<PathBuf>) -> Self {
@@ -144,6 +151,7 @@ impl AuditLogger {
             log_file,
             max_events_memory: MAX,
             enabled: Arc::new(RwLock::new(true)),
+            queue: std::sync::OnceLock::new(),
         }
     }
 
@@ -193,6 +201,99 @@ impl AuditLogger {
         let mut enabled = self.enabled.write().await;
         *enabled = false;
         tracing::warn!("Audit logging disabled");
+    }
+
+    /// Record an event without making the caller wait for the disk: it goes to a bounded
+    /// queue drained by one writer task, which retries a failing audit file (1, 2, 4, 8 s).
+    /// Nothing is dropped: if the queue is full that is logged as an error and the event
+    /// gets a task of its own. Needs a Tokio runtime.
+    pub fn enqueue(self: &Arc<Self>, event: AuditEvent) {
+        let tx = self.queue.get_or_init(|| {
+            let (tx, mut rx) = tokio::sync::mpsc::channel::<AuditEvent>(QUEUE_CAPACITY);
+            let me = self.clone();
+            tokio::spawn(async move {
+                while let Some(e) = rx.recv().await {
+                    me.log_retrying(e).await;
+                }
+            });
+            tx
+        });
+        if let Err(e) = tx.try_send(event) {
+            let event = match e {
+                tokio::sync::mpsc::error::TrySendError::Full(ev)
+                | tokio::sync::mpsc::error::TrySendError::Closed(ev) => ev,
+            };
+            tracing::error!(
+                "audit queue is full ({QUEUE_CAPACITY} events waiting: the disk is slow); writing this record from its own task"
+            );
+            let me = self.clone();
+            tokio::spawn(async move { me.log_retrying(event).await });
+        }
+    }
+
+    async fn log_retrying(&self, event: AuditEvent) {
+        if !*self.enabled.read().await {
+            return;
+        }
+        self.emit_tracing(&event);
+        if let Some(ref log_file) = self.log_file {
+            let mut pause = std::time::Duration::from_secs(1);
+            for attempt in 1..=FILE_TRIES {
+                match self.write_to_file(log_file, &event).await {
+                    Ok(()) => break,
+                    Err(e) if attempt < FILE_TRIES => {
+                        tracing::warn!("audit file write failed (try {attempt}): {e}; retrying");
+                        tokio::time::sleep(pause).await;
+                        pause *= 2;
+                    }
+                    Err(e) => tracing::error!(
+                        "AUDIT RECORD NOT WRITTEN TO THE FILE after {FILE_TRIES} tries ({e}); kept in memory only: {:?} {:?} {}",
+                        event.event_type,
+                        event.user,
+                        event.action
+                    ),
+                }
+            }
+        }
+        self.push_memory(event).await;
+    }
+
+    async fn push_memory(&self, event: AuditEvent) {
+        let mut events = self.events.write().await;
+        events.push(event);
+        if events.len() > self.max_events_memory {
+            let drain_count = events.len() - self.max_events_memory;
+            events.drain(0..drain_count);
+        }
+    }
+
+    fn emit_tracing(&self, event: &AuditEvent) {
+        match event.severity {
+            AuditSeverity::Info => tracing::info!(
+                event_type = ?event.event_type,
+                user = ?event.user,
+                action = %event.action,
+                "Audit event"
+            ),
+            AuditSeverity::Warning => tracing::warn!(
+                event_type = ?event.event_type,
+                user = ?event.user,
+                action = %event.action,
+                "Audit event"
+            ),
+            AuditSeverity::Error => tracing::error!(
+                event_type = ?event.event_type,
+                user = ?event.user,
+                action = %event.action,
+                "Audit event"
+            ),
+            AuditSeverity::Critical => tracing::error!(
+                event_type = ?event.event_type,
+                user = ?event.user,
+                action = %event.action,
+                "CRITICAL audit event"
+            ),
+        }
     }
 
     /// Log an audit event
@@ -434,6 +535,44 @@ pub fn create_event(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn ev(n: usize) -> AuditEvent {
+        create_event(
+            AuditEventType::GuestExec,
+            AuditSeverity::Info,
+            Some("admin".to_string()),
+            None,
+            format!("command {n}"),
+            AuditResult::Success,
+        )
+    }
+
+    /// The caller does not wait for the disk, and no record is lost even when far more
+    /// events than the queue holds arrive at once: every one lands in memory and in the file.
+    #[tokio::test]
+    async fn enqueue_returns_at_once_and_loses_nothing() {
+        let dir = std::env::temp_dir().join(format!("hx-audit-q-{}", std::process::id()));
+        let file = dir.join("audit.log");
+        let logger = Arc::new(AuditLogger::new(Some(file.clone())));
+        let n = QUEUE_CAPACITY * 2 + 50;
+        let t0 = std::time::Instant::now();
+        for i in 0..n {
+            logger.enqueue(ev(i));
+        }
+        assert!(
+            t0.elapsed() < std::time::Duration::from_secs(1),
+            "enqueue must not block on the writer"
+        );
+        let mut waited = 0;
+        while logger.all().await.len() < n && waited < 200 {
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            waited += 1;
+        }
+        assert_eq!(logger.all().await.len(), n, "records lost in memory");
+        let lines = std::fs::read_to_string(&file).unwrap().lines().count();
+        assert_eq!(lines, n, "records lost in the audit file");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[tokio::test]
     async fn test_audit_logging() {
