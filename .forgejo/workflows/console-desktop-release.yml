@@ -17,7 +17,7 @@ name: Horcrux Console desktop client release (Linux, Windows, macOS)
 #   windows: MSI cross-built (ci/build-console-msi.sh) -> installed with msiexec on the Windows Server 2022 runner
 #       (program, Start menu shortcut, link handler, --self-test through Media Foundation, uninstall) -> publish.
 #       The MSI on a fresh Windows 11 VM against a real node: console-desktop-win-e2e.yml (HXD_MSI).
-#   macos (label macos-arm64: a throwaway Tart macOS VM on the owner's Mac, open only while that Mac is idle, so
+#   macos (label macos-arm64: a throwaway Tart macOS VM, a lane that is open only at times, so
 #       this job may wait): universal .pkg + .dmg (ci/build-console-pkg.sh), the .pkg installed with installer(8)
 #       in the VM (app, icon, horcrux-console:// registered with Launch Services, --self-test through
 #       VideoToolbox, the Intel slice under Rosetta when present), removed -> publish. Not Developer ID signed or
@@ -230,7 +230,7 @@ jobs:
 
   macos:
     name: macOS (universal pkg + dmg, install in a clean VM)
-    # no `needs`: the macOS lane opens only while the owner's Mac is idle, so it starts as soon as it can
+    # no `needs`: the macOS lane is open only at times, so it starts as soon as it can
     runs-on: macos-arm64
     timeout-minutes: 120
     steps:
