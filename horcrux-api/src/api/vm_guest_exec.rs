@@ -263,17 +263,7 @@ async fn guest_exec(
     }
     let started = Instant::now();
     let out = run(&state, &id, &req, &cfg, started).await;
-    // the audit record is written after the command ran: a database that is slow (a
-    // saturated disk) must not hold the answer back, so the write gets 5 s
-    if tokio::time::timeout(
-        Duration::from_secs(5),
-        audit(&state, who, &id, &req, &cfg, &out),
-    )
-    .await
-    .is_err()
-    {
-        tracing::warn!("guest-exec audit record for {id} not written within 5 s (database slow)");
-    }
+    audit(&state, who, &id, &req, &cfg, &out).await;
     out.map(Json)
 }
 
@@ -376,29 +366,28 @@ async fn audit(
         ),
         Err(e) => (false, format!("refused: {e:?}")),
     };
-    state
-        .audit_logger
-        .log(AuditEvent {
-            timestamp: chrono::Utc::now(),
-            event_type: AuditEventType::GuestExec,
-            severity: if ok {
-                AuditSeverity::Info
-            } else {
-                AuditSeverity::Warning
-            },
-            user: who,
-            source_ip: None,
-            resource: Some(id.to_string()),
-            action: "guest command".into(),
-            result: if out.is_ok() {
-                AuditResult::Success
-            } else {
-                AuditResult::Failure
-            },
-            details: Some(format!("{detail} {outcome}")),
-            session_id: None,
-        })
-        .await;
+    // queued, not awaited: a slow disk must not hold the answer of a command that already
+    // ran, and the record is still written (retried, nothing dropped)
+    state.audit_logger.enqueue(AuditEvent {
+        timestamp: chrono::Utc::now(),
+        event_type: AuditEventType::GuestExec,
+        severity: if ok {
+            AuditSeverity::Info
+        } else {
+            AuditSeverity::Warning
+        },
+        user: who,
+        source_ip: None,
+        resource: Some(id.to_string()),
+        action: "guest command".into(),
+        result: if out.is_ok() {
+            AuditResult::Success
+        } else {
+            AuditResult::Failure
+        },
+        details: Some(format!("{detail} {outcome}")),
+        session_id: None,
+    });
 }
 
 #[cfg(test)]
