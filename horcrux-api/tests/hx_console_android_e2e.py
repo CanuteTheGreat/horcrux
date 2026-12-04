@@ -755,7 +755,7 @@ if TOOLS_ISO and LINUX_IMAGE and not RELEASE:
     call("DELETE", f"/vms/{VM}", token=ADMIN, ok=None)
     call("POST", "/vms", {
         "id": VM, "name": VM, "hypervisor": "qemu", "architecture": "x86_64",
-        "cpus": 2, "memory": 1536, "disk_size": 6, "status": "stopped",
+        "cpus": 2, "memory": int(os.environ.get("HXA_GUEST_MB", "1536")), "disk_size": 6, "status": "stopped",
         "display": {"protocol": "vnc", "video": "std", "sound": "none"},
         "hardware": {"nets": [], "boot": ["disk"], "guest_agent": True},
     }, token=ADMIN)
@@ -782,9 +782,6 @@ if TOOLS_ISO and LINUX_IMAGE and not RELEASE:
     check(li["state"] == "installed", f"files: the node installed the Horcrux guest tools from the tools CD ({li.get('report', {}).get('message')})")
     if li["state"] != "installed":
         raise SystemExit(f"FAIL guest tools install: {li}")
-    # the image's root file system (2.9 GB, not grown with the disk) is nearly full after the tools install: make room
-    gexec(VM, "/bin/sh", ["-c", "apt-get clean; rm -rf /var/lib/apt/lists/* /usr/share/doc/* /usr/share/man/* /usr/share/info/*; "
-                                "journalctl --vacuum-size=1M >/dev/null 2>&1; sync; df -h /"], 90)
     prep = gexec(VM, "/bin/sh", ["-c", "mkdir -p /root/Downloads /root/docs && head -c 1048589 /dev/urandom > /root/docs/report.txt"])
     check(prep.get("exit_code") == 0, f"files: test files created in the guest through the guest agent ({(prep.get('stderr') or '')[-200:]!r})")
     if prep.get("exit_code") != 0:

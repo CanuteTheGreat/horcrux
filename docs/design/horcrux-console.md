@@ -1701,6 +1701,23 @@ TURN over TCP in the native core (the web client has it; the native core
 uses the node's relay over UDP only), the guest tools' clipboard path for
 characters outside the US layout (as in the web client).
 
+Open, node database on a slow disk (CI run 39089, 2026-12-04): the node's
+SQLite pool (`horcrux-core/src/db/mod.rs`: 32 connections, WAL,
+`synchronous=NORMAL`, `busy_timeout` 30 s via `HORCRUX_DB_BUSY_TIMEOUT_MS`,
+the database at `$DATA/horcrux.db` in the e2e and `/var/lib/horcrux/` in a
+product install) logged `acquired connection ... exceeded slow threshold`
+2-10 s per call, and a `PRAGMA journal_mode = WAL` statement of several
+seconds, for ten minutes while the CI job read ~210 MB/s from the same disk.
+So yes: one saturated disk can make any API call wait seconds, in three
+places: opening a new pooled connection (each runs the WAL pragma against
+the disk), a writer that waits for the single SQLite write lock (up to the
+30 s busy timeout), and sqlx's own 30 s acquire timeout. The worst case
+for one call is therefore about 60 s. The clients are bounded below that
+(HTTP 30 s, opening a console 45 s), so a slow node now gives the user an
+error and a Retry button, not a hang. Not changed: the pool size and
+timeouts (no evidence yet which is right; the reader that saturated the
+disk is still being identified, see `cgroup.log` of the e2e artifact).
+
 ### C2d status (2026-11-20)
 
 Done:
