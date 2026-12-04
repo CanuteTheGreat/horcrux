@@ -76,6 +76,9 @@ pub struct SessionRequest {
     /// (ctl `{"t":"grant"}`), so a client that loses the session (node
     /// failure, migration) can re-establish it. None: no resume.
     pub grant_renew: Option<GrantRenew>,
+    /// Record this session (the VM's `record_console` display setting):
+    /// the client is told in `hello`, the node writes what it sends.
+    pub record: bool,
 }
 
 /// Live numbers of a session (GET .../sessions, ctl `stats`).
@@ -111,6 +114,8 @@ pub struct SessionStats {
     pub guest_encode_ms: Option<f64>,
     pub clipboard_in: u64,
     pub clipboard_out: u64,
+    /// Id of this session's recording (C5), when it is recorded.
+    pub recording: Option<String>,
     pub audio_packets: u64,
     /// Gamepad states handed to the guest tools.
     pub gamepad_in: u64,
@@ -1591,6 +1596,8 @@ fn hello_msg(ctx: &Ctx, audio: bool, absolute: bool) -> String {
         "console": ctx.req.serial_socket.is_some(),
         // phones and tablets: touch, key bar, zoom, gamepad, data saver
         "mobile": ctx.req.settings.mobile,
+        // the session is recorded: every client shows it (C5)
+        "recording": ctx.req.record,
     })
     .to_string()
 }
@@ -1683,6 +1690,9 @@ async fn transport(
     let mut last_rx = Instant::now();
     let mut video: Option<(Mid, Pt, VideoCodec)> = None;
     let mut audio: Option<(Mid, Pt)> = None;
+    // session recording (C5): started with the first picture
+    let mut rec: Option<super::record::Recorder> = None;
+    let mut rec_failed = false;
     let mut pending_out: VecDeque<(&'static str, Vec<u8>, bool)> = VecDeque::new();
     let mut serial_tx: Option<mpsc::Sender<Vec<u8>>> = None;
     let allow_clipboard = ctx.req.allow_clipboard;
@@ -2244,6 +2254,9 @@ async fn transport(
                                 str0m::media::Frequency::NINETY_KHZ,
                             );
                             let len = data.len();
+                            if let Err(e) = record_au(&ctx, &mut rec, &mut rec_failed, VideoCodec::H264, &data) {
+                                break e;
+                            }
                             write_video(&mut rtc, &fec, low_latency, (mid, pt), now, rtp, data);
                             let _ = at;
                             if let Ok(mut s) = ctx.stats.lock() {
@@ -2275,7 +2288,10 @@ async fn transport(
                     }
                     Some(ToRtc::Frame(_, _, _)) if ctx.guest_video.load(Ordering::Relaxed) => {}
                     Some(ToRtc::Frame(frame, at, timing)) => {
-                        if let Some((mid, pt, _)) = video {
+                        if let Some((mid, pt, codec)) = video {
+                            if let Err(e) = record_au(&ctx, &mut rec, &mut rec_failed, codec, &frame.data) {
+                                break e;
+                            }
                             let now = Instant::now();
                             let rtp = MediaTime::new(
                                 (now - start).as_micros() as u64 * 90 / 1000,
@@ -2339,7 +2355,62 @@ async fn transport(
     for r in readers {
         r.abort();
     }
+    if let Some(r) = rec.take() {
+        let info = tokio::task::spawn_blocking(move || r.finish()).await.ok();
+        if let (Some(info), Ok(mut s)) = (info, ctx.stats.lock()) {
+            s.recording = Some(info.id);
+        }
+    }
     reason
+}
+
+/// Hand one sent access unit to the session's recording, starting it with
+/// the first. A session that must be recorded and cannot be ends (Err):
+/// nothing is shown unrecorded.
+fn record_au(
+    ctx: &Ctx,
+    rec: &mut Option<super::record::Recorder>,
+    failed: &mut bool,
+    codec: VideoCodec,
+    au: &[u8],
+) -> Result<(), String> {
+    if !ctx.req.record || *failed {
+        return Ok(());
+    }
+    if rec.is_none() {
+        if codec != VideoCodec::H264 {
+            *failed = true;
+            return Err(
+                "this VM's console sessions are recorded, which needs H.264 video in the client"
+                    .into(),
+            );
+        }
+        let s = &ctx.req.settings;
+        match super::record::Recorder::start(
+            &s.recording,
+            &s.ffmpeg_path,
+            &ctx.req.vm_id,
+            &ctx.req.user,
+            &ctx.req.session_id,
+        ) {
+            Ok(r) => {
+                if let Ok(mut st) = ctx.stats.lock() {
+                    st.recording = Some(r.id().to_string());
+                }
+                *rec = Some(r);
+            }
+            Err(e) => {
+                *failed = true;
+                return Err(format!(
+                    "the session must be recorded and the recording did not start: {e}"
+                ));
+            }
+        }
+    }
+    if let Some(r) = rec.as_mut() {
+        r.write(au);
+    }
+    Ok(())
 }
 
 #[cfg(test)]

@@ -46,6 +46,15 @@ pub fn routes() -> Router<Arc<AppState>> {
     #[cfg(feature = "qemu")]
     let r = r
         .route("/api/console/relay", get(qemu::relay_status))
+        .route("/api/console/recordings", get(qemu::recordings))
+        .route(
+            "/api/console/recordings/sweep",
+            axum::routing::post(qemu::recordings_sweep),
+        )
+        .route(
+            "/api/console/recordings/:rec_id",
+            get(qemu::recording_download).delete(qemu::recording_delete),
+        )
         .route("/api/console/:vm_id/hxc", get(qemu::page))
         .route("/api/console/:vm_id/hxc/status", get(qemu::status))
         .route(
@@ -228,6 +237,21 @@ pub fn side_channel(state: &AppState) -> Arc<dyn crate::websocket::WsSideChannel
 #[cfg(feature = "qemu")]
 pub fn set_state(state: &Arc<AppState>) {
     let _ = qemu::STATE.set(state.clone());
+    // recording retention: at start and every hour
+    tokio::spawn(async move {
+        loop {
+            let s = hxc_settings::get().recording;
+            let removed = tokio::task::spawn_blocking(move || {
+                crate::console::hxc::record::sweep(&s, chrono::Utc::now())
+            })
+            .await
+            .unwrap_or_default();
+            if !removed.is_empty() {
+                tracing::info!("console recordings past retention removed: {removed:?}");
+            }
+            tokio::time::sleep(std::time::Duration::from_secs(3600)).await;
+        }
+    });
 }
 
 #[cfg(feature = "qemu")]
@@ -363,6 +387,121 @@ mod qemu {
                 Ok(Json(a))
             }
         }
+    }
+
+    // ---------------------------------------------------- recordings (C5)
+
+    /// `GET /api/console/recordings` (Sys.Audit on `/`).
+    pub async fn recordings() -> Json<Vec<hxc::record::RecordingInfo>> {
+        Json(hxc::record::list(&hxc_settings::get().recording))
+    }
+
+    fn rec_audit(user: &Option<Extension<AuthUser>>, id: &str, action: &str) -> AuditEvent {
+        let mut e = event(
+            AuditEventType::ConfigChanged,
+            true,
+            user.as_ref()
+                .map(|Extension(u)| u.username.as_str())
+                .unwrap_or(""),
+            "",
+            action.to_string(),
+            Some(format!("recording={id}")),
+            None,
+        );
+        e.resource = Some("console-recording".into());
+        e
+    }
+
+    /// `GET /api/console/recordings/:id`: the video (Matroska), audited.
+    pub async fn recording_download(
+        State(state): State<Arc<AppState>>,
+        Path(id): Path<String>,
+        user: Option<Extension<AuthUser>>,
+    ) -> Result<axum::response::Response, ApiError> {
+        use axum::response::IntoResponse;
+        let path = hxc::record::file_of(&hxc_settings::get().recording, &id)
+            .ok_or_else(|| ApiError::NotFound(format!("recording {id}")))?;
+        let file = tokio::fs::File::open(&path)
+            .await
+            .map_err(|e| ApiError::Internal(format!("{}: {e}", path.display())))?;
+        let len = file.metadata().await.map(|m| m.len()).unwrap_or(0);
+        state
+            .audit_logger
+            .log(rec_audit(&user, &id, "console recording downloaded"))
+            .await;
+        let stream = futures::stream::unfold(file, |mut f| async move {
+            use tokio::io::AsyncReadExt;
+            let mut buf = vec![0u8; 256 * 1024];
+            match f.read(&mut buf).await {
+                Ok(0) => None,
+                Ok(n) => {
+                    buf.truncate(n);
+                    Some((Ok::<_, std::io::Error>(axum::body::Bytes::from(buf)), f))
+                }
+                Err(e) => Some((Err(e), f)),
+            }
+        });
+        Ok((
+            [
+                (
+                    axum::http::header::CONTENT_TYPE,
+                    "video/x-matroska".to_string(),
+                ),
+                (axum::http::header::CONTENT_LENGTH, len.to_string()),
+                (
+                    axum::http::header::CONTENT_DISPOSITION,
+                    format!("attachment; filename=\"horcrux-console-{id}.mkv\""),
+                ),
+            ],
+            axum::body::Body::from_stream(stream),
+        )
+            .into_response())
+    }
+
+    /// `DELETE /api/console/recordings/:id` (Sys.Modify on `/`), audited.
+    pub async fn recording_delete(
+        State(state): State<Arc<AppState>>,
+        Path(id): Path<String>,
+        user: Option<Extension<AuthUser>>,
+    ) -> Result<axum::http::StatusCode, ApiError> {
+        let s = hxc_settings::get().recording;
+        if hxc::record::list(&s).iter().any(|r| r.id == id && r.active) {
+            return Err(ApiError::Conflict(
+                "this recording is still being written (its session runs)".into(),
+            ));
+        }
+        if !hxc::record::delete(&s, &id) {
+            return Err(ApiError::NotFound(format!("recording {id}")));
+        }
+        state
+            .audit_logger
+            .log(rec_audit(&user, &id, "console recording deleted"))
+            .await;
+        Ok(axum::http::StatusCode::NO_CONTENT)
+    }
+
+    /// `POST /api/console/recordings/sweep` (Sys.Modify): apply the
+    /// retention now; answers the removed recordings.
+    pub async fn recordings_sweep(
+        State(state): State<Arc<AppState>>,
+        user: Option<Extension<AuthUser>>,
+    ) -> Json<Vec<String>> {
+        let s = hxc_settings::get().recording;
+        let removed =
+            tokio::task::spawn_blocking(move || hxc::record::sweep(&s, chrono::Utc::now()))
+                .await
+                .unwrap_or_default();
+        for id in &removed {
+            state
+                .audit_logger
+                .log(rec_audit(
+                    &user,
+                    id,
+                    "console recording removed (retention)",
+                ))
+                .await;
+        }
+        Json(removed)
     }
 
     #[derive(serde::Deserialize)]
@@ -1229,11 +1368,57 @@ mod qemu {
                     let t = t.clone();
                     Arc::new(move || grant_for(&t)) as session::GrantRenew
                 }),
+                record: vm.display.record_console,
             };
+            let record = vm.display.record_console;
             match session::start(req).await {
                 Ok((handle, answer)) => {
                     let handle = broker().add_session(handle).await;
                     let grant = grant_for(&t);
+                    if record {
+                        // recordings are always audited (audit_sessions or not)
+                        self.audit
+                            .log(event(
+                                AuditEventType::ConsoleSessionStarted,
+                                true,
+                                &t.username,
+                                &t.vm_id,
+                                "console session recorded".into(),
+                                Some(format!(
+                                    "the VM records its console sessions; kept up to {} days in {}",
+                                    settings.recording.retention_days, settings.recording.dir
+                                )),
+                                Some(session_id.clone()),
+                            ))
+                            .await;
+                        let audit = self.audit.clone();
+                        let (user, vm, sid) =
+                            (t.username.clone(), t.vm_id.clone(), session_id.clone());
+                        let mut done = handle.done.clone();
+                        let stats = handle.stats.clone();
+                        tokio::spawn(async move {
+                            while !*done.borrow() {
+                                if done.changed().await.is_err() {
+                                    break;
+                                }
+                            }
+                            let id = stats.lock().ok().and_then(|s| s.recording.clone());
+                            audit
+                                .log(event(
+                                    AuditEventType::ConsoleSessionEnded,
+                                    id.is_some(),
+                                    &user,
+                                    &vm,
+                                    "console session recording finished".into(),
+                                    Some(match &id {
+                                        Some(id) => format!("recording={id}"),
+                                        None => "no picture was sent: nothing recorded".into(),
+                                    }),
+                                    Some(sid),
+                                ))
+                                .await;
+                        });
+                    }
                     if !t.grant_id.is_empty() {
                         if let Ok(mut m) = session_grants().lock() {
                             m.insert(session_id.clone(), t.grant_id.clone());

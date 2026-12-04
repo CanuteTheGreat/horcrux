@@ -25,6 +25,7 @@ pub mod page;
 pub mod portmap;
 pub mod probe;
 pub mod qemu_dbus;
+pub mod record;
 pub mod relay;
 pub mod session;
 pub use super::hxc_settings as settings;

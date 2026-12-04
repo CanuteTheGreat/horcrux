@@ -1402,6 +1402,49 @@ Open:
   node's relay (the floating address), which forwards to the guest's node
   on the LAN; a member without WAN access on keeps its own relay.
 
+### C5 status (redirection and recording; started 2026-12-04)
+
+Done - session recording (opt-in per VM):
+- `VmDisplay::record_console` (VM display settings, VM.Config; it travels
+  with the VM through migration and HA): every Horcrux Console session of
+  that VM is recorded by the node that runs it (`hxc/record.rs`): the H.264
+  access units the session sends (host- or guest-encoded, exactly what the
+  viewer saw), remuxed by the node's FFmpeg without transcoding into
+  Matroska with wall-clock time, plus a JSON sidecar (VM, user, session,
+  start/end, frames, bytes) in `[console.recording] dir` (0700). A session
+  that must be recorded and cannot (no H.264 in the client, FFmpeg fails)
+  ends instead of showing anything unrecorded.
+- Notice: `hello` carries `recording: true`; the web client shows a red
+  "REC" mark in its toolbar for the whole session (desktop browsers and
+  phones), the desktop app puts "[REC: this session is recorded]" in its
+  window title, Android a REC label in its toolbar, iOS "REC" in its status
+  line.
+- RBAC and audit: listing and downloading recordings need Sys.Audit on `/`,
+  deleting Sys.Modify (`GET /api/console/recordings`,
+  `GET|DELETE /api/console/recordings/:id`,
+  `POST /api/console/recordings/sweep`); "console session recorded",
+  "... recording finished", "... downloaded", "... deleted" and "...
+  removed (retention)" are always audited (independent of
+  `audit_sessions`).
+- Retention: `retention_days` (default 30) and `max_total_mib` (default
+  20 GiB, oldest first), applied at start and hourly; recordings still
+  being written are never removed.
+- UI: "Record Horcrux Console sessions" in the VM's display settings;
+  System > Horcrux Console > "Session recording" (directory, retention,
+  size cap, the recordings with download and delete).
+
+Proven (`hx-console-e2e.yml` step "Session recording",
+`horcrux-api/tests/hx_console_record_e2e.py`, real QEMU guest, headless
+Chromium): an unrecorded VM shows no REC mark and leaves no file; a
+recorded VM's viewer gets `recording: true` and the REC mark from start to
+end; the recording is listed while running, closed at session end, an
+H.264 Matroska file as long as the session that decodes and changes over
+time; a console user without Sys.Audit gets 403 on list, download and
+delete; a path in the id is refused; every audit event is there; the sweep
+removes a recording past retention.
+
+Open (C5): file/drive transfer, printer redirection, USB redirection.
+
 ### C7 status (phones and tablets; step 1 = mobile web, 2026-11-29)
 
 C7 was last in the phase order and is now pulled forward: the supported

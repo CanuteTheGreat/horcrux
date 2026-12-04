@@ -24,6 +24,7 @@ on:
       - 'horcrux-api/horcrux-ui/src/pages/system/console_settings.rs'
       - 'horcrux-common/src/console.rs'
       - 'horcrux-api/tests/hx_console_e2e.*'
+      - 'horcrux-api/tests/hx_console_record_e2e.py'
       - 'horcrux-api/tests/hx_console_mobile_e2e.*'
       - 'horcrux-api/tests/hx_console_wan_e2e.*'
       - 'crates/horcrux-turn/**'
@@ -116,6 +117,12 @@ jobs:
           export HXC_WIN_ISO=/tmp/win11-eval.iso
           HXC_OUT=/tmp/hxc-e2e bash horcrux-api/tests/hx_console_e2e.sh target/debug/horcrux-api horcrux-api/horcrux-ui/dist 2>&1 | tee /tmp/hxc-e2e.log
           grep -E '^(LATENCY|RESULTS)' /tmp/hxc-e2e.log || true
+
+      - name: Session recording (C5; opt-in per VM, REC notice, RBAC, audit, retention)
+        run: |
+          set -o pipefail
+          HXC_DRIVER=hx_console_record_e2e.py HXC_AUDIO=0 HXC_OUT=/tmp/hxc-rec bash horcrux-api/tests/hx_console_e2e.sh target/debug/horcrux-api 2>&1 | tee /tmp/hxc-rec.log
+          grep -E '^RESULTS' /tmp/hxc-rec.log || true
 
       - name: Native viewer on the node (frame ring device, local socket, local tickets, RBAC)
         run: |

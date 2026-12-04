@@ -61,6 +61,8 @@ public struct SessionHello: Decodable, Equatable, Sendable {
     public var clipboard: Bool?
     public var resize: Bool?
     public var mobile: MobileSettings?
+    /// The node records this session (the VM's setting): shown all the time.
+    public var recording: Bool?
 
     public var viewOnly: Bool { input == false }
     public var relativePointer: Bool { profile == "gaming" && relative == true }

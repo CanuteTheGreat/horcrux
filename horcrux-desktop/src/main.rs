@@ -424,6 +424,8 @@ struct App {
     shown: yuv::Rect,
     captured: bool,
     relative_ok: bool,
+    /// The node records this session (the VM's setting).
+    recording: bool,
     status: String,
     title_at: Instant,
     frames: u64,
@@ -471,8 +473,13 @@ impl App {
         } else {
             String::new()
         };
+        let rec = if self.recording {
+            "[REC: this session is recorded] "
+        } else {
+            ""
+        };
         w.set_title(&format!(
-            "{} - Horcrux Console{cap} {}",
+            "{rec}{} - Horcrux Console{cap} {}",
             self.s.vm, self.status
         ));
     }
@@ -991,6 +998,9 @@ impl ApplicationHandler<UserEvent> for App {
                 if v["t"] == "hello" {
                     // guest tools can take raw relative motion
                     self.relative_ok = v["relative"].as_bool().unwrap_or(false);
+                    // the node records this session: shown in the title
+                    self.recording = v["recording"].as_bool().unwrap_or(false);
+                    self.title();
                 } else if v["t"] == "reconnecting" {
                     // the guest's node failed or the guest moved: the
                     // session comes back by itself on its new node
@@ -1311,6 +1321,7 @@ fn real_main(args: Args) -> Result<(), String> {
         shown: yuv::Rect::default(),
         captured: false,
         relative_ok: false,
+        recording: false,
         status: String::new(),
         title_at: Instant::now(),
         frames: 0,

@@ -205,7 +205,8 @@ final class ConsoleController: NSObject, ObservableObject, ConsoleTransportDeleg
             guard channel == .ctl, let m = session.handleCtl(text) else { return }
             switch m {
             case let .hello(h):
-                statusText = "Connected: \(h.codec ?? "?") \(h.profile ?? "")" + (h.viewOnly ? " (view only)" : "")
+                statusText = (h.recording == true ? "● REC (this session is recorded) - " : "")
+                    + "Connected: \(h.codec ?? "?") \(h.profile ?? "")" + (h.viewOnly ? " (view only)" : "")
                     + (h.mobile == nil ? " (this node sends no touch settings: update it for touch input)" : "")
                 screen?.helloArrived()
             case let .error(e):

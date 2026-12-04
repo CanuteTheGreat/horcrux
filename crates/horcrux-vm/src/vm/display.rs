@@ -748,6 +748,7 @@ mod tests {
             relative_mouse: false,
             keyboard_layout: None,
             clipboard_agent: false,
+            record_console: false,
         };
         let a = joined(d.clone(), DisplayProtocol::Spice);
         assert!(a.contains("-spice port=61002,addr=127.0.0.1"), "{a}");
@@ -787,6 +788,7 @@ mod tests {
         let d = VmDisplay {
             keyboard_layout: Some("de".into()),
             clipboard_agent: true,
+            record_console: false,
             ..Default::default()
         };
         let a = qemu_args(&d, &VmArchitecture::X86_64, &rt(DisplayProtocol::Vnc)).join(" ");
@@ -815,6 +817,7 @@ mod tests {
             relative_mouse: false,
             keyboard_layout: None,
             clipboard_agent: false,
+            record_console: false,
         };
         let a = joined(d, DisplayProtocol::None);
         assert!(a.contains("-vga none") && !a.contains("-vnc") && !a.contains("-spice"));

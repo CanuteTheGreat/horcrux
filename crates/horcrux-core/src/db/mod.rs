@@ -570,6 +570,7 @@ mod tests {
             relative_mouse: false,
             keyboard_layout: None,
             clipboard_agent: false,
+            record_console: false,
         };
         db.create_vm(&vm).await.unwrap();
         let got = db.get_vm("disk-vm").await.unwrap();

@@ -39,6 +39,7 @@
   #bar button[aria-pressed="true"], #keybar button[aria-pressed="true"] { background: var(--on); color: var(--onfg); border-color: var(--on); }
   #status { flex: 1; min-width: 8rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   #stats { color: var(--muted); font-variant-numeric: tabular-nums; }
+  #rec { color: #f85149; font-weight: 700; white-space: nowrap; }
   #tools { display: flex; flex-wrap: wrap; gap: .4rem; }
   .touch-only, .short { display: none; }
   body.touch .touch-only { display: inline-block; }
@@ -91,6 +92,7 @@
 <body>
 <div id="bar">
   <strong id="title">Horcrux Console</strong>
+  <span id="rec" hidden title="This session is recorded (the VM's setting); recordings are audited and kept for a limited time">&#9679; REC</span>
   <span id="status" data-state="starting" title="Tap for statistics">Connecting...</span>
   <span id="stats"></span>
   <span id="tools">
@@ -454,6 +456,8 @@
   function ctlMsg(m) {
     if (m.t === "hello") {
       hxc.hello = m; hxc.codec = m.codec;
+      // the node records this session: always visible while it runs
+      hxc.recording = !!m.recording; document.getElementById("rec").hidden = !m.recording;
       if (m.width) hxc.guest = { width: m.width, height: m.height };
       setState("connected", "Connected: " + (m.codec || "?") + " via " + (m.encoder || "?") + ", " + m.profile + (m.input ? "" : " (view only)") + (hxc.node ? " on " + hxc.node : ""));
       if (hxc.onHello) hxc.onHello(m);

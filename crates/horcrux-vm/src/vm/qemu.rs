@@ -2203,6 +2203,7 @@ mod tests {
             relative_mouse: false,
             keyboard_layout: None,
             clipboard_agent: false,
+            record_console: false,
         };
         let v = vm(VmArchitecture::X86_64, d.clone());
         let rt = super::super::display::DisplayRuntime::plan(&v.disk_path, &d).unwrap();
