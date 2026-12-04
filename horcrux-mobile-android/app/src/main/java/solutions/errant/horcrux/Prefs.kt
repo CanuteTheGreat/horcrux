@@ -35,6 +35,22 @@ class Prefs(ctx: Context) {
     var connectTimeoutMs: Long
         get() = p.getLong("connect_timeout_ms", 15_000)
         set(v) = p.edit().putLong("connect_timeout_ms", v).apply()
+    /** Show hidden entries (names starting with a dot) in the files sheet. */
+    var filesShowHidden: Boolean
+        get() = p.getBoolean("files_show_hidden", true)
+        set(v) = p.edit().putBoolean("files_show_hidden", v).apply()
+    /** Largest upload the app accepts (bytes); 0 = only the node's own limit applies. */
+    var filesMaxUploadBytes: Long
+        get() = p.getLong("files_max_upload_bytes", 0)
+        set(v) = p.edit().putLong("files_max_upload_bytes", v).apply()
+    /** Free space (bytes) that must stay on the device after an upload is copied to the cache. */
+    var filesMinFreeBytes: Long
+        get() = p.getLong("files_min_free_bytes", 64L shl 20)
+        set(v) = p.edit().putLong("files_min_free_bytes", v).apply()
+    /** Widest the files sheet gets on a tablet (dp). */
+    var filesSheetMaxDp: Int
+        get() = p.getInt("files_sheet_max_dp", 640)
+        set(v) = p.edit().putInt("files_sheet_max_dp", v).apply()
     /** Play the guest's audio. */
     var audio: Boolean
         get() = p.getBoolean("audio", true)

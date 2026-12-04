@@ -11,4 +11,21 @@
     <item name="keybar" type="id" />
     <item name="vpad" type="id" />
     <item name="kbd" type="id" />
+    <item name="files" type="id" />
+    <item name="files_sheet" type="id" />
+    <item name="files_path" type="id" />
+    <item name="files_up" type="id" />
+    <item name="files_refresh" type="id" />
+    <item name="files_upload" type="id" />
+    <item name="files_list" type="id" />
+    <item name="files_note" type="id" />
+    <item name="files_xfers" type="id" />
+    <item name="files_close" type="id" />
+    <item name="xfer_clear" type="id" />
+    <item name="print_bar" type="id" />
+    <item name="print_open" type="id" />
+    <item name="print_print" type="id" />
+    <item name="print_save" type="id" />
+    <item name="print_dismiss" type="id" />
+    <item name="print_text" type="id" />
 </resources>
