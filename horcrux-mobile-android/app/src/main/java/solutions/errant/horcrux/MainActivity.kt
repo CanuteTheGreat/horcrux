@@ -146,7 +146,9 @@ class MainActivity : AppCompatActivity() {
         val cfg = config(node, user)
         io.execute {
             try {
-                val n = Node.login(cfg, password)
+                val n = retrying(onRetry = { i, why ->
+                    runOnUiThread { status.text = getString(R.string.login_retrying, node, i + 1, 4, why) }
+                }) { Node.login(cfg, password) }
                 Connection.node = n; Connection.config = cfg
                 runOnUiThread { connectBtn.isEnabled = true; passIn.setText(""); listVms(n) }
             } catch (e: ConsoleException.Untrusted) {
@@ -161,7 +163,20 @@ class MainActivity : AppCompatActivity() {
                     status.text = e.why
                 }
             } catch (e: ConsoleException) {
-                runOnUiThread { connectBtn.isEnabled = true; status.text = e.why }
+                runOnUiThread {
+                    connectBtn.isEnabled = true
+                    status.text = e.why
+                    // a network failure after the retries: say so and offer another try
+                    if (e.isTransient()) {
+                        vmBox.removeAllViews()
+                        vmBox.addView(Button(this).apply {
+                            id = R.id.retry
+                            text = getString(R.string.retry)
+                            minimumHeight = (48 * resources.displayMetrics.density).toInt()
+                            setOnClickListener { connect() }
+                        })
+                    }
+                }
             }
         }
     }

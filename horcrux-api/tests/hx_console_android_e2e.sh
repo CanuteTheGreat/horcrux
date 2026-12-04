@@ -67,7 +67,7 @@ EMU=$!
 # What the host looked like during the run (an emulator that freezes on a
 # loaded runner is told from an app that blocks by this and the ANR evidence)
 { echo "host: $(nproc) cpus, $(free -m | awk '/Mem:/{print $2" MB RAM, "$7" MB available"}'), emulator -cores $EMU_CORES -memory 3072"; } > "$OUT/load.log"
-( while :; do echo "$(date +%T) load $(cut -d' ' -f1-3 /proc/loadavg) $(vmstat 1 2 | tail -1)"; sleep 5; done >> "$OUT/load.log" 2>/dev/null ) &
+( while :; do echo "$(date +%T) load $(cut -d' ' -f1-3 /proc/loadavg) $(vmstat 1 2 | tail -1) own_cpu_s=$(awk '/usage_usec/{print int($2/1e6)}' /sys/fs/cgroup/cpu.stat 2>/dev/null) own_read_mb=$(awk '{for(i=1;i<=NF;i++) if($i ~ /^rbytes=/){split($i,a,"=");s+=a[2]}} END{print int(s/1e6)}' /sys/fs/cgroup/io.stat 2>/dev/null)"; sleep 5; done >> "$OUT/load.log" 2>/dev/null ) &
 LOADPID=$!
 
 # Alpine "virt" ISO (boots to a shell; test fixture, downloaded at test time)

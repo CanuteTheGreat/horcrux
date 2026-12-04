@@ -19,6 +19,8 @@
     <string name="trust">Trust</string>
     <string name="cancel">Cancel</string>
     <string name="refresh">Refresh</string>
+    <string name="retry">Retry</string>
+    <string name="login_retrying">Could not reach %1$s (%4$s), trying again (%2$d of %3$d) …</string>
     <string name="log_out">Log out</string>
     <string name="privacy">Privacy policy</string>
     <string name="privacy_url" translatable="false">https://errant.solutions/privacy.html#horcrux-console</string>
