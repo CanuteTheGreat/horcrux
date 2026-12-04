@@ -32,7 +32,7 @@ if [ $rc -eq 0 ]; then
     HXCT_DESKTOP_BIN="$DESK" HXCT_INCUS="bash $HERE/incus_e2e.sh exec" \
     ${PY:-python3} -u "$HERE/hx_console_container_e2e.py" || rc=$?
   docker exec "$SIB" cat /tmp/api.log > "$OUT/api.log" 2>/dev/null || true
-  [ $rc -eq 0 ] || { echo "--- node log (console)"; grep -iE "hxc|console|proxy|ice|webrtc|session|guest|agent" "$OUT/api.log" | grep -v "Audit event" | tail -80 | cut -c1-400; docker exec "$SIB" sh -c 'ip -br addr; ss -lunp | head -20' || true; }
+  [ $rc -eq 0 ] || { echo "--- node log (console)"; grep -iE "hxc|console|proxy|ice|webrtc|session|guest|agent" "$OUT/api.log" | tail -80 | cut -c1-400; docker exec "$SIB" sh -c 'ip -br addr; ss -lunp | head -20' || true; }
 fi
 bash "$HERE/incus_e2e.sh" stop || true
 exit $rc

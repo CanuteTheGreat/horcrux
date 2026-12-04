@@ -298,7 +298,8 @@ def diag(page, fr, name):
     """What the client saw (ICE pairs, state) when it did not connect."""
     try:
         page.screenshot(path=f"{OUT}/{name}-failed.png")
-        info = fr.evaluate("""async () => { const h = window.hxc || {}; const r = {state: h.state, err: h.lastError,
+        info = fr.evaluate("""async () => { const h = window.hxc || {}; const r = {state: h.state, err: h.lastError, session: h.session, status: h.status,
+            remote: h.pc && h.pc.remoteDescription ? h.pc.remoteDescription.sdp.split('\\r\\n').filter(l => l.startsWith('a=candidate') || l.startsWith('c=')) : null,
             pc: h.pc ? [h.pc.connectionState, h.pc.iceConnectionState, h.pc.iceGatheringState] : null, pairs: [], cands: []};
             if (h.pc) { const st = await h.pc.getStats(); st.forEach(s => {
               if (s.type === 'candidate-pair') r.pairs.push([s.state, s.nominated, s.localCandidateId, s.remoteCandidateId]);
@@ -306,6 +307,10 @@ def diag(page, fr, name):
             return r; }""")
         print(f"DIAG {name}: {json.dumps(info)[:3000]}", flush=True)
         print(f"DIAG sessions: {json.dumps(sessions())[:1500]}", flush=True)
+        _, ev = call("GET", "/audit/events?limit=50", token=ADMIN, ok=None)
+        for e in (ev if isinstance(ev, list) else (ev or {}).get("events", [])) or []:
+            if "onsole" in json.dumps(e):
+                print("DIAG audit: " + json.dumps(e)[:600], flush=True)
         j = cexec("journalctl -u horcrux-guest-agent --no-pager -n 60; ls -l /run/horcrux-console")
         print("DIAG agent:\n" + (j["stdout"] + j["stderr"])[-5000:], flush=True)
     except Exception as e:  # noqa: BLE001
@@ -317,6 +322,8 @@ def ui_console(ctx, name, secs=90):
     the first decoded picture)."""
     page = ctx.new_page()
     page.on("pageerror", lambda e: print(f"[{name} pageerror] {e}", flush=True))
+    page.on("console", lambda m: print(f"[{name} console {m.type}] {m.text[:300]}", flush=True)
+            if m.type in ("error", "warning") else None)
     t0 = time.time()
     page.goto(f"{BASE}/containers/{CT}/console")
     el = page.wait_for_selector("#hxc-frame", timeout=secs * 1000)
