@@ -280,8 +280,10 @@ class Tests:
             vm = self.boot(f"mode-{name}")
             try:
                 if not self.menu_ready(vm):
-                    self.step(f"mode-{name}", False, "no menu")
-                self.pick(vm, key)
+                    self.step(f"mode-{name}", False, "no menu" + qt.serial_tail(vm))
+                picked = self.pick(vm, key)
+                # a red mode said nothing about WHERE it stopped (run 38459: mode-forensic uefi, mode-gui bios, no output): name it
+                why = lambda: ("" if picked else " | GRUB never printed 'Booting' for the entry") + qt.serial_tail(vm)
                 if pat is None:                                 # graphical install: the UART is a root shell, the GUI runs on tty1
                     ok = self.shell(vm)
                     end = time.time() + T(180)
@@ -291,13 +293,15 @@ class Tests:
                         if re.search(r"CAGE=\d+", out):
                             break
                         time.sleep(3)
-                    self.step(f"mode-{name}", ok and re.search(r"MODE=gui\b", out) and re.search(r"CAGE=\d+", out), what)
+                    gui_ok = bool(ok and re.search(r"MODE=gui\b", out) and re.search(r"CAGE=\d+", out))
+                    flat = re.sub(r"\s+", " ", out)[-120:]
+                    self.step(f"mode-{name}", gui_ok, what + ("" if gui_ok else f" | shell={ok} {flat}" + why()))
                     if ok:
                         rc, osr = self.run(vm, "grep ^PRETTY_NAME= /etc/os-release")
                         self.step(f"live-os-release-says-live-{name}", bool(re.search(r"PRETTY_NAME=.*Live", osr)), osr.strip()[:100])
                 else:
                     ok = vm.expect_raw(pat, T(300))
-                    self.step(f"mode-{name}", ok, what)
+                    self.step(f"mode-{name}", ok, what + ("" if ok else why()))
             finally:
                 self.finish(vm, False)
         if not self.a.no_memtest:
