@@ -746,7 +746,7 @@ def usb_e2e(browser, vm, name, guest_has, guest_echo, phone=True, denied=True):
     sent = page.evaluate("window.hxcFakeUsb.out")
     check(nonce.upper() in (echo or "") and nonce in sent,
           f"{name}: a line the guest writes to the device reaches it and the device's answer reaches the guest "
-          f"(sent {nonce!r}, guest read {echo!r}; controls {len(page.evaluate('window.hxcFakeUsb.controls'))}, "
+          f"(sent {nonce!r}, device got {sent!r}, node {session_stats(vm).get('usb_bytes_in')} B in/{session_stats(vm).get('usb_bytes_out')} B out, guest read {echo!r}; controls {len(page.evaluate('window.hxcFakeUsb.controls'))}, "
           f"line coding {page.evaluate('window.hxcFakeUsb.lineCoding && [...window.hxcFakeUsb.lineCoding]')})")
     st = session_stats(vm)
     check(st.get("usb_devices") == 1 and st.get("usb_bytes_in", 0) > 0 and st.get("usb_bytes_out", 0) > 0,
@@ -916,7 +916,7 @@ def linux(browser):
                   "for i in $(seq 40); do [ -n \"$d\" ] && [ -e \"$d\" ] && break; sleep 0.5; d=$(ls /dev/serial/by-id/*HXTEST0001* 2>/dev/null | head -1); done; "
                   "[ -n \"$d\" ] || { ls -l /dev/ttyACM* /dev/serial/by-id 2>&1; dmesg | tail -20; exit 2; }; "
                   "stty -F \"$d\" 115200 raw -echo -hupcl; exec 3<>\"$d\"; "
-                  f"printf '%s\\n' '{text}' >&3; timeout 15 head -n1 <&3"], 60)
+                  f"printf '%s\\n' '{text}' >&3; timeout 15 head -n1 <&3 || {{ echo NOREAD; dmesg | tail -12; }}"], 60)
         return ((r.get("stdout") or "") + (r.get("stderr") or "")).strip()
     usb_e2e(browser, vm, "linux", lin_usb_has, lin_usb_echo)
     # the native desktop client (a static musl build) redirects an emulated FTDI adapter
