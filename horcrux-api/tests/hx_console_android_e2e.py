@@ -331,11 +331,14 @@ def ui_find(pred, timeout=40):
         for n in ui_dump():
             if pred(n):
                 return n
+        dismiss_anr()
         time.sleep(1)
     return None
 
 
 def ui_tap(n):
+    if n is None:
+        raise SystemExit("FAIL a screen element the next step taps is not there (see the checks above and the screenshots)")
     adb("shell", "input", "tap", str(n["cx"]), str(n["cy"]))
 
 
@@ -612,8 +615,14 @@ if TOOLS_ISO and LINUX_IMAGE and not RELEASE:
     check(li["state"] == "installed", f"files: the node installed the Horcrux guest tools from the tools CD ({li.get('report', {}).get('message')})")
     if li["state"] != "installed":
         raise SystemExit(f"FAIL guest tools install: {li}")
+    # the image's root file system (2.9 GB, not grown with the disk) is nearly full after the tools install: make room
+    gexec(VM, "/bin/sh", ["-c", "apt-get clean; rm -rf /var/lib/apt/lists/* /usr/share/doc/* /usr/share/man/* /usr/share/info/*; "
+                                "journalctl --vacuum-size=1M >/dev/null 2>&1; sync; df -h /"], 90)
     prep = gexec(VM, "/bin/sh", ["-c", "mkdir -p /root/Downloads /root/docs && head -c 1048589 /dev/urandom > /root/docs/report.txt"])
     check(prep.get("exit_code") == 0, f"files: test files created in the guest through the guest agent ({(prep.get('stderr') or '')[-200:]!r})")
+    if prep.get("exit_code") != 0:
+        dg = gexec(VM, "/bin/sh", ["-c", "df -h /root /; df -i /root; mount | grep ' / '; lsblk"])
+        print("DEBUG guest disk: " + (dg.get("stdout") or dg.get("stderr") or "")[-800:], flush=True)
     gsha_report = guest_sha(VM, "/root/docs/report.txt")
 
     # the app, against the Debian guest with tools
@@ -716,14 +725,16 @@ if TOOLS_ISO and LINUX_IMAGE and not RELEASE:
     frames0 = int(app_stats().get("decoded", 0))
     ui_tap(ui_find(lambda n: n.get("text") == "Print", timeout=20))
     time.sleep(6)
-    focus = adb("shell", "dumpsys", "window", check_rc=False).split("mCurrentFocus=", 1)[-1][:200]
+    top = [l.strip() for l in adb("shell", "dumpsys", "activity", "activities", check_rc=False).splitlines() if "topResumedActivity" in l]
     shot("print-service")
-    check(PKG + "/" not in focus, f"Print hands the PDF to Android's print service (focus: {focus.strip()[:80]})")
-    adb("shell", "input", "keyevent", "KEYCODE_BACK", check_rc=False)
-    time.sleep(2)
-    adb("shell", "input", "keyevent", "KEYCODE_BACK", check_rc=False)
-    time.sleep(5)
-    back = adb("shell", "dumpsys", "window", check_rc=False).split("mCurrentFocus=", 1)[-1][:200]
+    check(bool(top) and "print" in top[0].lower(), f"Print hands the PDF to Android's print service (top activity: {(top or [''])[0][:110]})")
+    back = ""
+    for _ in range(3):  # Back leaves the print preview (a second Back there would ask to leave the console)
+        adb("shell", "input", "keyevent", "KEYCODE_BACK", check_rc=False)
+        time.sleep(4)
+        back = " ".join(l for l in adb("shell", "dumpsys", "activity", "activities", check_rc=False).splitlines() if "topResumedActivity" in l)
+        if PKG in back:
+            break
     ns = session_stats()
     st = wait_app(lambda s: int(s.get("decoded", 0)) > frames0 + 5, timeout=60)
     check(PKG in back and ns.get("connected") and int(st.get("decoded", 0)) > frames0 + 5,
@@ -737,7 +748,7 @@ if TOOLS_ISO and LINUX_IMAGE and not RELEASE:
     adb("shell", "am", "force-stop", PKG)
     start_app(vpad="off", touchMode="touch", dataSaver="off")
     time.sleep(8)
-    left = run_as("find", "cache/hxfiles", "-type", "f").split()
+    left = run_as("sh", "-c", "find cache/hxfiles -type f 2>/dev/null").split()
     check(left == [], f"no transfer or print file is left in the cache after a new start ({left[:3]})")
     restore = "auto" if "auto" in night_before else ("yes" if "yes" in night_before else "no")
     adb("shell", "cmd", "uimode", "night", restore, check_rc=False)
