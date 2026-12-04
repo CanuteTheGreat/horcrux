@@ -309,14 +309,27 @@ class ConsoleActivity : AppCompatActivity(), SurfaceHolder.Callback {
         val node = intent.getStringExtra("node") ?: return null
         val cfg = NodeConfig(node, intent.getStringExtra("user") ?: "", intent.getStringExtra("cert_sha256") ?: "", byteArrayOf(), prefs.connectTimeoutMs)
         val pw = intent.getStringExtra("password") ?: ""
-        val n = try {
-            Node.login(cfg, pw)
-        } catch (e: ConsoleException.Untrusted) {
-            if (!intent.getBooleanExtra("autotrust", false)) throw e
-            Node.login(cfg.copy(certSha256 = e.fingerprint), pw)
+        // The emulator reaches the host node through its NAT; on a CPU-starved CI runner the first
+        // connect after boot can fail at once ("error sending request"). Each failure is logged
+        // (the e2e keeps the log), and the login is tried again a few times before it counts.
+        var last: ConsoleException? = null
+        for (attempt in 1..4) {
+            try {
+                val n = try {
+                    Node.login(cfg, pw)
+                } catch (e: ConsoleException.Untrusted) {
+                    if (!intent.getBooleanExtra("autotrust", false)) throw e
+                    Node.login(cfg.copy(certSha256 = e.fingerprint), pw)
+                }
+                Connection.node = n
+                return n
+            } catch (e: ConsoleException.Failed) {
+                Log.w(TAG, "autotest login attempt $attempt failed: ${e.why}")
+                last = e
+                Thread.sleep(3000)
+            }
         }
-        Connection.node = n
-        return n
+        throw last!!
     }
 
     private val listener = object : ConsoleListener {
@@ -1003,7 +1016,7 @@ class ConsoleActivity : AppCompatActivity(), SurfaceHolder.Callback {
             val d = decoder
             val l = synchronized(latencies) { latencies.sorted() }
             val med = if (l.isEmpty()) 0.0 else l[l.size / 2]
-            Log.i(TAG, "stats frames=${d?.received?.get() ?: 0} decoded=${d?.decoded?.get() ?: 0} dropped=${d?.dropped?.get() ?: 0} " +
+            Log.i(TAG, "stats frames=${d?.received?.get() ?: 0} decoded=${d?.decoded?.get() ?: 0} dropped=${d?.dropped?.get() ?: 0} restarts=${d?.restarts?.get() ?: 0} " +
                 "size=${guestW}x$guestH codec=${d?.codecName ?: ""} typed=$typed gestures=$gestures vpad=${vpad.sent} " +
                 "latency_n=${l.size} latency_median_ms=${"%.1f".format(med)} saver=$limitsSent vpadA=${vpad.centerOf(0)?.let { c -> val at = IntArray(2); vpad.getLocationOnScreen(at); "${c.first + at[0]},${c.second + at[1]}" } ?: ""} " +
                 "view=${screenBox.width}x${screenBox.height} trackpad=${touch?.trackpad()}")

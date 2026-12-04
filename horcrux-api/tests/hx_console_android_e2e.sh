@@ -60,9 +60,15 @@ export ANDROID_SDK_ROOT="$SDK" ANDROID_AVD_HOME="$DATA/avd"
 ADB="$SDK/platform-tools/adb"
 echo no | "$SDK/cmdline-tools/latest/bin/avdmanager" create avd -n hxa -k "$IMG" -d pixel_6 --force >/dev/null
 # landscape-sized screen like a phone turned sideways is not needed: portrait phone defaults
+EMU_CORES=${HXA_CORES:-$(( $(nproc) >= 6 ? 4 : 2 ))}
 "$SDK/emulator/emulator" -avd hxa -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect \
-  -memory 3072 -cores 2 -netdelay none -netspeed full > "$OUT/emulator.log" 2>&1 &
+  -memory 3072 -cores "$EMU_CORES" -netdelay none -netspeed full > "$OUT/emulator.log" 2>&1 &
 EMU=$!
+# What the host looked like during the run (an emulator that freezes on a
+# loaded runner is told from an app that blocks by this and the ANR evidence)
+{ echo "host: $(nproc) cpus, $(free -m | awk '/Mem:/{print $2" MB RAM, "$7" MB available"}'), emulator -cores $EMU_CORES -memory 3072"; } > "$OUT/load.log"
+( while :; do echo "$(date +%T) load $(cut -d' ' -f1-3 /proc/loadavg) $(vmstat 1 2 | tail -1)"; sleep 5; done >> "$OUT/load.log" 2>/dev/null ) &
+LOADPID=$!
 
 # Alpine "virt" ISO (boots to a shell; test fixture, downloaded at test time)
 AMIRROR=${HXC_ALPINE_MIRROR:-https://dl-cdn.alpinelinux.org/alpine/latest-stable/releases/x86_64}
@@ -84,6 +90,7 @@ if [ -s "${HXA_TOOLS_ISO:-}" ] && [ -s "${HXA_LINUX_IMAGE:-}" ]; then
 fi
 
 cleanup() {
+  kill "${LOADPID:-0}" 2>/dev/null || true
   "$ADB" emu kill >/dev/null 2>&1 || true
   sleep 2
   kill "$EMU" 2>/dev/null || true
@@ -119,15 +126,35 @@ done
 "$ADB" shell input keyevent 82 || true
 # no first-use "viewing full screen" hint over the console (a throwaway device)
 "$ADB" shell settings put secure immersive_mode_confirmations confirmed || true
-# let the freshly booted system settle (launcher, first-boot jobs) before the app
-# starts; on a busy host System UI can answer slowly at first: its "isn't
-# responding" dialog is dismissed with Back (= Wait), never by closing System UI
-for i in $(seq 1 30); do
-  "$ADB" shell dumpsys window 2>/dev/null | grep -q "mCurrentFocus=.*Not Responding" || break
-  "$ADB" shell input keyevent KEYCODE_BACK || true
-  sleep 2
+# Let the freshly booted system settle before the app starts. sys.boot_completed
+# only says system_server is up: for minutes afterwards Google Play services,
+# the launcher and System UI run first-boot jobs (package verification, dex
+# optimisation) with software GL, and a process that cannot answer input in 5 s
+# gets an "isn't responding" dialog that steals focus from whatever the test
+# touches (ANR evidence of failing runs: anr/*; always launcher, gms or
+# System UI in the first minutes, never our app). So wait until the guest CPU
+# has been >= 70% idle for 6 consecutive 2 s samples and no "Not Responding"
+# dialog holds the focus (at most 5 minutes; then go on and let the checks
+# speak). Any dialog meanwhile is answered with Back (= Wait).
+#
+# hide_error_dialogs: the ANR dialogs of OTHER processes (launcher, Play
+# services, System UI) are cosmetic on a throwaway test device but, on a runner
+# whose own CPU is stolen by neighbours, they pop up over the app under test and
+# make every screenshot/tap check read the dialog. They are hidden; the ANR
+# itself stays in the log, and the e2e fails if the log names OUR app
+# ("the app itself never hit an ANR").
+"$ADB" shell settings put global hide_error_dialogs 1 || true
+quiet=0
+for i in $(seq 1 150); do
+  if "$ADB" shell dumpsys window 2>/dev/null | grep -q "mCurrentFocus=.*Not Responding"; then
+    "$ADB" shell input keyevent KEYCODE_BACK || true; quiet=0; continue
+  fi
+  idle=$("$ADB" shell 'a=$(head -1 /proc/stat); sleep 2; b=$(head -1 /proc/stat); echo $a $b' 2>/dev/null | awk '{for(k=2;k<=9;k++){ta+=$k;tb+=$(k+11)} d=tb-ta; print (d>0)?int(100*($16-$5)/d):0}')
+  echo "$(date +%T) idle ${idle:-?}" >> "$OUT/settle.log"
+  if [ "${idle:-0}" -ge 70 ]; then quiet=$((quiet+1)); else quiet=0; fi
+  [ "$quiet" -ge 6 ] && break
 done
-sleep 10
+echo "settle: guest idle ${idle:-?}% after $i samples (quiet streak $quiet)"
 "$ADB" exec-out screencap -p > "$OUT/booted.png" 2>/dev/null || true
 echo "ok - Android $API_LEVEL emulator booted ($("$ADB" shell getprop ro.product.model | tr -d '\r'))"
 "$ADB" install -r -g "$APK" >/dev/null
@@ -143,6 +170,7 @@ if [ -n "$REL_APK" ] && [ $rc -eq 0 ]; then
     python3 -u "$HERE/hx_console_android_e2e.py" || rc=$?
 fi
 "$ADB" logcat -d -s HorcruxConsole HorcruxVideo HorcruxAudio AndroidRuntime > "$OUT/logcat.txt" 2>/dev/null || true
+kill "$LOADPID" 2>/dev/null || true
 if [ $rc -ne 0 ]; then
   echo "---- logcat (tail)"; tail -60 "$OUT/logcat.txt"
   echo "---- api.log (tail)"; tail -80 "$DATA/api.log"
