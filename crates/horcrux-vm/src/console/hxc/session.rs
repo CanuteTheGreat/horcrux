@@ -2480,6 +2480,12 @@ async fn transport(
     let acts = files.close();
     file_actions(&ctx, &files, acts, &mut pending_out);
     usb.close();
+    // The guest link ends with the session. guest_task holds the context
+    // (and so the link's sender) until the guest closes, so without this the
+    // connection outlived the session; an agent that serves one node
+    // connection at a time (system containers) stayed taken and the next
+    // viewer found it not answering.
+    release_guest_link(&ctx.guest_tx, &ctx.guest_reader);
     if let Some(r) = rec.take() {
         let info = tokio::task::spawn_blocking(move || r.finish()).await.ok();
         if let (Some(info), Ok(mut s)) = (info, ctx.stats.lock()) {
@@ -2487,6 +2493,20 @@ async fn transport(
         }
     }
     reason
+}
+
+/// Close the session's end of the guest link: its sender (the writer task
+/// ends and shuts the socket's write half) and its reader (aborted).
+fn release_guest_link(
+    tx: &Mutex<Option<mpsc::Sender<gproto::Msg>>>,
+    reader: &Mutex<Option<guest::ReaderGuard>>,
+) {
+    if let Ok(mut g) = tx.lock() {
+        g.take();
+    }
+    if let Ok(mut g) = reader.lock() {
+        g.take();
+    }
 }
 
 /// Carry out what the USB hub asked for.
@@ -2615,6 +2635,58 @@ fn record_au(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An agent that serves one node connection at a time (system
+    /// containers) is free for the next session as soon as one ends, even
+    /// while a task still holds the session's context (as guest_task does).
+    #[tokio::test]
+    async fn ended_session_releases_the_guest_link() {
+        use std::os::unix::net::UnixListener;
+        let dir = tempfile::tempdir().unwrap();
+        let sock = dir.path().join("agent.sock");
+        let l = UnixListener::bind(&sock).unwrap();
+        let (eof_tx, eof_rx) = std::sync::mpsc::channel();
+        // the agent: one connection at a time, Hello first, until EOF
+        let agent = std::thread::spawn(move || {
+            for n in 0..2 {
+                let (mut s, _) = l.accept().unwrap();
+                gproto::write_msg(&mut s, &gproto::Msg::Hello(Default::default())).unwrap();
+                while gproto::read_msg(&mut s).is_ok() {}
+                let _ = eof_tx.send(n);
+            }
+        });
+        let link = guest::connect(&sock, Duration::from_secs(2), Default::default())
+            .await
+            .unwrap()
+            .unwrap();
+        let GuestLink {
+            tx, mut rx, reader, ..
+        } = link;
+        let held = Arc::new((Mutex::new(Some(tx)), Mutex::new(Some(reader))));
+        // like guest_task: holds the shared state until the guest closes
+        let keep = held.clone();
+        let task = tokio::spawn(async move {
+            while rx.recv().await.is_some() {}
+            drop(keep);
+        });
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(
+            eof_rx.try_recv().is_err(),
+            "the link is open while the session runs"
+        );
+        release_guest_link(&held.0, &held.1);
+        let n = tokio::task::spawn_blocking(move || eof_rx.recv_timeout(Duration::from_secs(3)))
+            .await
+            .unwrap();
+        assert_eq!(n, Ok(0), "the agent sees the session's connection close");
+        let next = guest::connect(&sock, Duration::from_secs(2), Default::default())
+            .await
+            .unwrap();
+        assert!(next.is_some(), "the next session gets the agent at once");
+        drop(next);
+        task.await.unwrap();
+        agent.join().unwrap();
+    }
 
     #[test]
     fn client_limits_and_fps_caps() {
