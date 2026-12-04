@@ -28,4 +28,5 @@
     <item name="print_save" type="id" />
     <item name="print_dismiss" type="id" />
     <item name="print_text" type="id" />
+    <item name="retry" type="id" />
 </resources>

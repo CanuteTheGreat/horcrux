@@ -290,7 +290,9 @@ class ConsoleActivity : AppCompatActivity(), SurfaceHolder.Callback {
         io.execute {
             try {
                 val node = Connection.node ?: autotestLogin() ?: throw ConsoleException.Failed("Not logged in")
-                val s = node.open(vm, profile, prefs.audio, listener)
+                val s = retrying(attempts = 3, onRetry = { i, why -> Log.w(TAG, "open attempt $i failed: $why") }) {
+                    node.open(vm, profile, prefs.audio, listener)
+                }
                 session = s
                 Log.i(TAG, "session ${s.id()} path ${s.path()}")
                 ui.post { setupFiles() }
@@ -309,27 +311,18 @@ class ConsoleActivity : AppCompatActivity(), SurfaceHolder.Callback {
         val node = intent.getStringExtra("node") ?: return null
         val cfg = NodeConfig(node, intent.getStringExtra("user") ?: "", intent.getStringExtra("cert_sha256") ?: "", byteArrayOf(), prefs.connectTimeoutMs)
         val pw = intent.getStringExtra("password") ?: ""
-        // The emulator reaches the host node through its NAT; on a CPU-starved CI runner the first
-        // connect after boot can fail at once ("error sending request"). Each failure is logged
-        // (the e2e keeps the log), and the login is tried again a few times before it counts.
-        var last: ConsoleException? = null
-        for (attempt in 1..4) {
+        // The same retry as the login screen: on a CPU-starved CI runner the first connect after
+        // boot can fail at once ("error sending request"). Each retry is logged for the e2e.
+        val n = retrying(onRetry = { i, why -> Log.w(TAG, "autotest login attempt $i failed: $why") }) {
             try {
-                val n = try {
-                    Node.login(cfg, pw)
-                } catch (e: ConsoleException.Untrusted) {
-                    if (!intent.getBooleanExtra("autotrust", false)) throw e
-                    Node.login(cfg.copy(certSha256 = e.fingerprint), pw)
-                }
-                Connection.node = n
-                return n
-            } catch (e: ConsoleException.Failed) {
-                Log.w(TAG, "autotest login attempt $attempt failed: ${e.why}")
-                last = e
-                Thread.sleep(3000)
+                Node.login(cfg, pw)
+            } catch (e: ConsoleException.Untrusted) {
+                if (!intent.getBooleanExtra("autotrust", false)) throw e
+                Node.login(cfg.copy(certSha256 = e.fingerprint), pw)
             }
         }
-        throw last!!
+        Connection.node = n
+        return n
     }
 
     private val listener = object : ConsoleListener {
