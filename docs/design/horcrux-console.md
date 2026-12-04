@@ -1602,6 +1602,26 @@ Proven:
   probe; the guest console's cursor blink switched off; software x264 on
   the node): median 92 ms, p90 128 ms, max 131 ms (9 keys).
 
+- Files and the guest printer (C5, Android): a "Files" toolbar button when
+  `hello.files`; a files sheet (bottom sheet on phones, centred panel up to
+  640 dp on tablets; light/dark live) with breadcrumb, Up, Refresh, folders
+  first with sizes, a tap opens a folder or downloads a file into the app
+  cache (`cache/hxfiles/down/<id>/`, FileProvider-shared), Upload through
+  the document picker (ACTION_OPEN_DOCUMENT, multiple; each file is copied
+  to `cache/hxfiles/up/<id>/` and sent by the core into the shown folder),
+  a transfers list (progress, Cancel, error text, Save through
+  ACTION_CREATE_DOCUMENT, Share). The core's `print` jobs land in
+  `cache/hxfiles/print/` (`files_print_dir` is set when the session and the
+  hello are there) and a notice over the console offers Open (PDF viewer),
+  Print (PrintManager over the PDF), Save and Dismiss. Leaving to a picker,
+  the print service or a viewer keeps the session: the picture is
+  re-attached with a new decoder on return. Everything in `hxfiles/` is
+  removed at activity start and end, an upload copy when its transfer ends.
+  Settings (Prefs): hidden entries shown, largest upload, free space kept,
+  widest sheet. Event parsing and state are unit-tested
+  (`FilesStateTest`); the emulator e2e runs the Debian guest with the guest
+  tools (`HXA_TOOLS_ISO`, `HXA_LINUX_IMAGE`).
+
 In the code but not yet exercised by a test: the soft keyboard (IME) path
 and key bar, two/three-finger gestures and pinch zoom on a device (the
 gesture model itself is unit-tested in the core), Opus audio, mice, and an
