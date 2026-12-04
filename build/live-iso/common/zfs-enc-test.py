@@ -783,6 +783,38 @@ class ZRun(qt.Runner):
         open(f"{self.z.out}/firstboot.log", "w").write(o)
         self.step("firstboot-waits-for-network-syncs-trees-not-crashed", "== horcrux-firstboot" in o and "firstboot-done" in o and "== done" in o and "crashed" not in o and "PIDGONE" in o,
                   re.sub(r"\s+", " ", o).strip()[-300:])
+        self.incus_firstboot_check()
+
+    @staticmethod
+    def image_ships(atom):
+        """True when project/packages.txt puts `atom` in the image for this architecture (a plain line, or `<arch>? <atom>`)"""
+        try:
+            lines = open(os.path.join(HERE, "..", "project", "packages.txt")).read().splitlines()
+        except OSError:
+            return False
+        for l in lines:
+            l = l.split("#", 1)[0].split()
+            if l and l[-1] == atom and (len(l) == 1 or l[0] == qt.HOST_ARCH + "?"):
+                return True
+        return False
+
+    def incus_firstboot_check(self):
+        """Incus is a default runtime where the image ships it: horcrux-firstboot runs `incus admin init --minimal` (horcrux-incus-init), so a fresh install
+        can create containers at once. The marker is written only after `incus info` answered and a storage pool exists; the gate also asks Incus itself."""
+        if not self.image_ships("app-containers/incus"):
+            return
+        cmd = ("cat /var/lib/horcrux/incus-init-done 2>&1; echo POOLS=$(incus storage list -f csv -c n 2>&1 | tr '\\n' ,); "
+               "echo NETS=$(incus network list -f csv -c n 2>&1 | tr '\\n' ,); grep '^== incus' /var/log/horcrux-firstboot.log 2>&1 | tail -3")
+        end = time.time() + qt.T(300)
+        while True:
+            rc, o = self.sh(cmd, timeout=int(qt.T(60)))
+            if "initialised" in o or time.time() > end:
+                break
+            time.sleep(10)
+        pools = re.search(r"^POOLS=(\S*)", o, re.M)
+        nets = re.search(r"^NETS=(\S*)", o, re.M)
+        self.step("incus-initialised-on-first-boot", "initialised" in o and bool(pools and pools.group(1).strip(",")) and bool(nets and "incusbr0" in nets.group(1)),
+                  "marker + storage pool + incusbr0: " + re.sub(r"\s+", " ", o).strip()[:300])
 
     def server_checks(self, first_boot=True):
         """the server gate: every desktop regression gate that does not need a display, plus the headless ones"""
