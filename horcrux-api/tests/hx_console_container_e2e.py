@@ -333,6 +333,15 @@ def ui_console(ctx, name, secs=90):
                              timeout=secs * 1000)
     except Exception as e:  # noqa: BLE001
         diag(page, fr, name)
+        # the same client as a top-level page: tells an iframe problem from a media one
+        page.close()
+        direct = ctx.new_page()
+        direct.goto(f"{BASE}/api/console/ct/{CT}/hxc")
+        try:
+            direct.wait_for_function("window.hxc && window.hxc.state === 'connected'", timeout=60000)
+            print("DIAG direct: the top-level console page connects", flush=True)
+        except Exception:  # noqa: BLE001
+            diag(direct, direct, f"{name}-direct")
         check(False, f"{name}: the Horcrux Console connects ({str(e)[:120]})")
     if fr.evaluate("window.hxc.state") != "connected":
         diag(page, fr, name)
