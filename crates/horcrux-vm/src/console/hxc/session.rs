@@ -529,7 +529,11 @@ pub async fn start(req: SessionRequest) -> Result<(SessionHandle, String), Strin
         cfg.extension_map()
             .set(PLAYOUT_DELAY_EXT_ID, Extension::PlayoutDelay);
     }
+    // room for a whole file-transfer window plus control traffic (str0m's
+    // default is 128 KiB, less than one window)
+    let sctp_room = (req.settings.files.window_kib as usize * 1024 + 256 * 1024).max(512 * 1024);
     cfg = cfg
+        .set_sctp_max_buffered_amount(sctp_room)
         .set_send_buffer_video(req.settings.wan.nack_history_packets as usize)
         .set_stats_interval(Some(Duration::from_secs(1)));
     let mut rtc = cfg.build(Instant::now());
@@ -2210,10 +2214,16 @@ async fn transport(
         if let Some((label, data, binary)) = pending_out.pop_front() {
             if let Some(id) = channels.get(label).copied() {
                 if let Some(mut ch) = rtc.channel(id) {
-                    let _ = ch.write(binary, &data);
+                    // a full SCTP buffer takes nothing (Ok(false)): the
+                    // message waits for the next turn instead of being lost
+                    // (a file download would get a hole)
+                    if matches!(ch.write(binary, &data), Ok(false)) {
+                        pending_out.push_front((label, data, binary));
+                    } else {
+                        continue;
+                    }
                 }
             }
-            continue;
         }
         if let Some(msg) = pending_cursor.take() {
             if let Some(id) = channels.get("cursor").copied() {
