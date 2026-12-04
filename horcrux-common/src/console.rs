@@ -703,9 +703,48 @@ pub struct ConsoleSettings {
     /// Cluster console endpoint (C4): the floating address clients use for
     /// the whole cluster, and how sessions survive a failover/migration.
     pub cluster: ClusterConsoleSettings,
+    /// Session recording (opt-in per VM: display setting `record_console`).
+    pub recording: RecordingSettings,
     pub desktop: ProfileSettings,
     pub gaming: ProfileSettings,
     pub console: ProfileSettings,
+}
+
+/// Where console session recordings go and how long they stay (C5).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct RecordingSettings {
+    /// Directory of the recordings (created 0700, root only).
+    pub dir: String,
+    /// Recordings older than this many days are removed.
+    pub retention_days: u32,
+    /// Largest total size of all recordings (MiB); the oldest go first.
+    pub max_total_mib: u32,
+}
+
+impl Default for RecordingSettings {
+    fn default() -> Self {
+        Self {
+            dir: "/var/lib/horcrux/console-recordings".into(),
+            retention_days: 30,
+            max_total_mib: 20 * 1024,
+        }
+    }
+}
+
+impl RecordingSettings {
+    pub fn validate(&self) -> Result<(), String> {
+        if !self.dir.starts_with('/') || self.dir.contains("..") {
+            return Err("recording.dir must be an absolute path".into());
+        }
+        if !(1..=3650).contains(&self.retention_days) {
+            return Err("recording.retention_days must be 1..=3650".into());
+        }
+        if !(64..=16 * 1024 * 1024).contains(&self.max_total_mib) {
+            return Err("recording.max_total_mib must be 64..=16777216".into());
+        }
+        Ok(())
+    }
 }
 
 /// The cluster console endpoint (docs/design/horcrux-console.md, C4).
@@ -883,6 +922,7 @@ impl Default for ConsoleSettings {
             local_socket: "/run/horcrux/console.sock".into(),
             audio_frame_ms: 10,
             cluster: ClusterConsoleSettings::default(),
+            recording: RecordingSettings::default(),
             desktop: desktop(),
             gaming: gaming(),
             console: console(),
@@ -1038,6 +1078,7 @@ impl ConsoleSettings {
             return Err("audio_frame_ms must be 5, 10, 20, 40 or 60".into());
         }
         self.cluster.validate()?;
+        self.recording.validate()?;
         self.desktop.validate("desktop")?;
         self.gaming.validate("gaming")?;
         self.console.validate("console")?;
@@ -1088,6 +1129,10 @@ mod tests {
         assert!(bad(&|s| s.cluster.resume_window_secs = 10));
         assert!(bad(&|s| s.cluster.grant_renew_secs = 400));
         assert!(bad(&|s| s.cluster.vip_check_secs = 0));
+        assert!(bad(&|s| s.recording.dir = "recordings".into()));
+        assert!(bad(&|s| s.recording.dir = "/var/lib/../etc".into()));
+        assert!(bad(&|s| s.recording.retention_days = 0));
+        assert!(bad(&|s| s.recording.max_total_mib = 1));
         let mut s = ConsoleSettings::default();
         s.cluster.vip = "192.0.2.10/24".into();
         let (ip, p) = s.cluster.vip_parsed().unwrap().unwrap();

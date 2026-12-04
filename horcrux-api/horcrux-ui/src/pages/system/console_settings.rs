@@ -160,6 +160,107 @@ fn ClusterFields(sig: RwSignal<ConsoleSettings>) -> impl IntoView {
     }
 }
 
+/// One recording (GET /api/console/recordings).
+#[derive(Debug, Clone, Default, serde::Deserialize)]
+struct Recording {
+    id: String,
+    vm: String,
+    user: String,
+    started: String,
+    #[serde(default)]
+    ended: Option<String>,
+    #[serde(default)]
+    file_bytes: u64,
+    #[serde(default)]
+    active: bool,
+}
+
+/// Session recording (C5): where recordings go, how long they stay, and
+/// the recordings themselves (watch = download, delete).
+#[component]
+fn RecordingFields(sig: RwSignal<ConsoleSettings>) -> impl IntoView {
+    let (list, set_list) = create_signal(None::<Vec<Recording>>);
+    let (msg, set_msg) = create_signal(None::<String>);
+    let load = move || {
+        spawn_local(async move {
+            match api::fetch_json::<Vec<Recording>>("/console/recordings").await {
+                Ok(v) => set_list.set(Some(v)),
+                // no Sys.Audit: no list, no error banner
+                Err(_) => set_list.set(None),
+            }
+        })
+    };
+    load();
+    let r = move || sig.get().recording;
+    let set = move |f: &dyn Fn(&mut horcrux_common::console::RecordingSettings)| {
+        sig.update(|s| f(&mut s.recording))
+    };
+    let delete = move |id: String| {
+        spawn_local(async move {
+            match api::delete_json(&format!("/console/recordings/{}", urlencoding::encode(&id)))
+                .await
+            {
+                Ok(_) => {
+                    set_msg.set(Some(format!("Recording {id} deleted.")));
+                    load();
+                }
+                Err(e) => set_msg.set(Some(format!("Not deleted: {e}"))),
+            }
+        })
+    };
+    view! {
+        <fieldset class="hxc-recording" id="hxc-recording">
+            <legend>"Session recording"</legend>
+            <p class="help">
+                "A VM records its Horcrux Console sessions only when its display settings say so. "
+                "Viewers see a REC mark the whole time; every recording, download and deletion is audited."
+            </p>
+            <label>"Directory"
+                <input type="text" name="recording-dir" prop:value=move || r().dir
+                    on:change=move |ev| { let v = event_target_value(&ev).trim().to_string(); set(&|x| x.dir = v.clone()) }/>
+            </label>
+            <label>"Keep recordings (days)"
+                <input type="number" min="1" max="3650" name="recording-retention_days" prop:value=move || r().retention_days.to_string()
+                    on:change=move |ev| { let v = num(&ev, r().retention_days); set(&|x| x.retention_days = v) }/>
+            </label>
+            <label>"All recordings together at most (MiB; the oldest go first)"
+                <input type="number" min="64" name="recording-max_total_mib" prop:value=move || r().max_total_mib.to_string()
+                    on:change=move |ev| { let v = num(&ev, r().max_total_mib); set(&|x| x.max_total_mib = v) }/>
+            </label>
+            {move || msg.get().map(|m| view! { <p id="hxc-recording-msg" class="notice">{m}</p> })}
+            {move || list.get().map(|v| if v.is_empty() {
+                view! { <p class="empty-state" id="hxc-recordings-empty">"No recordings. Turn on \"Record Horcrux Console sessions\" in a VM's display settings to record its sessions."</p> }.into_view()
+            } else {
+                view! {
+                    <table class="data-table" id="hxc-recordings">
+                        <thead><tr><th>"VM"</th><th>"User"</th><th>"Started"</th><th>"Size"</th><th></th></tr></thead>
+                        <tbody>
+                            {v.into_iter().map(|rec| {
+                                let id = rec.id.clone();
+                                let href = format!("/api/console/recordings/{}", urlencoding::encode(&rec.id));
+                                let vm_href = format!("/vms/{}", urlencoding::encode(&rec.vm));
+                                view! {
+                                    <tr>
+                                        <td><a href=vm_href>{rec.vm.clone()}</a></td>
+                                        <td>{rec.user.clone()}</td>
+                                        <td>{rec.started.clone()}{rec.ended.is_none().then_some(" (recording now)")}</td>
+                                        <td>{format!("{:.1} MiB", rec.file_bytes as f64 / 1048576.0)}</td>
+                                        <td>
+                                            <a href=href download="">"Download"</a>
+                                            " "
+                                            <button type="button" disabled=rec.active on:click=move |_| delete(id.clone())>"Delete"</button>
+                                        </td>
+                                    </tr>
+                                }
+                            }).collect_view()}
+                        </tbody>
+                    </table>
+                }.into_view()
+            })}
+        </fieldset>
+    }
+}
+
 /// WAN access: the node's relay, port mapping and link adaptation.
 #[component]
 fn WanFields(sig: RwSignal<ConsoleSettings>) -> impl IntoView {
@@ -781,6 +882,7 @@ pub fn ConsoleSettingsPage() -> impl IntoView {
                 <WanFields sig=sig/>
                 <MobileFields sig=sig/>
                 <ClusterFields sig=sig/>
+                <RecordingFields sig=sig/>
                 <label>"Audio frame length (ms; 5, 10, 20, 40 or 60)"
                     <input type="number" min="5" max="60" name="audio_frame_ms" prop:value=move || sig.get().audio_frame_ms.to_string()
                         on:change=move |ev| { let v = num(&ev, sig.get().audio_frame_ms); sig.update(|s| s.audio_frame_ms = v) }/>

@@ -421,6 +421,7 @@ async fn ui_types_read_real_api_responses() {
         relative_mouse: false,
         keyboard_layout: None,
         clipboard_agent: false,
+        record_console: false,
     };
     let r = c
         .put(format!("{}/vms/{vm}/display", api_base()))

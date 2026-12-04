@@ -343,6 +343,9 @@ pub fn requirement(method: &str, path: &str) -> Requirement {
             // resume after a failover/migration: served outside the
             // authenticated router, the signed resume grant is the credential
             "resume" => Requirement::Public,
+            // session recordings (C5): screen content of other users'
+            // sessions, so node-wide audit rights to read, modify to delete
+            "recordings" => read_write(m, P::SysAudit, P::SysModify, "/"),
             // Horcrux Console node settings ([console] in config.toml)
             "settings" => read_write(m, P::SysAudit, P::SysModify, "/"),
             // the node's console relay (WAN access) status

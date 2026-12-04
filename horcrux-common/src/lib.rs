@@ -1330,6 +1330,11 @@ pub struct VmDisplay {
     /// always carry the agent channel.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub clipboard_agent: bool,
+    /// Record every Horcrux Console session of this VM (opt-in, C5): the
+    /// viewer is told, recordings are audited and kept per the node's
+    /// `[console.recording]` retention.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub record_console: bool,
 }
 
 impl VmDisplay {

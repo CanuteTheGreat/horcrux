@@ -68,6 +68,8 @@ class ConsoleActivity : AppCompatActivity(), SurfaceHolder.Callback {
     private lateinit var surfaceView: SurfaceView
     private lateinit var cursorView: View
     private lateinit var msg: TextView
+    /// "REC": the node records this session (the VM's setting); always shown then
+    private lateinit var recLabel: TextView
     private lateinit var toolbar: LinearLayout
     private lateinit var keybarScroll: HorizontalScrollView
     private lateinit var kbd: KeyInputView
@@ -183,6 +185,15 @@ class ConsoleActivity : AppCompatActivity(), SurfaceHolder.Callback {
         btnSaver = barButton(getString(R.string.saver)) { prefs.setChoice("dataSaver", if (saverOn().first) "off" else "on"); applySaver() }.also { toolbar.addView(it) }
         btnFit = barButton(getString(R.string.fit)) { apply(touch?.setZoom(1.0, 0.0, 0.0)) }.also { toolbar.addView(it); it.visibility = View.GONE }
         toolbar.addView(barButton(getString(R.string.paste)) { pasteToGuest() })
+        recLabel = TextView(this).apply {
+            text = getString(R.string.rec)
+            contentDescription = getString(R.string.rec_desc)
+            setTextColor(0xFFF85149.toInt())
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(16, 0, 16, 0)
+        }
+        toolbar.addView(recLabel, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT))
         toolbar.addView(barButton(getString(R.string.close)) { leave() })
         for (i in 0 until toolbar.childCount) toolbar.getChildAt(i).visibility = if (i == toolbar.childCount - 1) View.VISIBLE else View.GONE
         root.addView(toolbar, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.END))
@@ -305,6 +316,7 @@ class ConsoleActivity : AppCompatActivity(), SurfaceHolder.Callback {
             val v = toolbar.getChildAt(i)
             v.visibility = when (v) {
                 btnFit -> View.GONE
+                recLabel -> if (m.optBoolean("recording", false)) View.VISIBLE else View.GONE
                 btnPad -> if (touchUi && input) View.VISIBLE else View.GONE
                 btnSaver -> if (settings != null) View.VISIBLE else View.GONE
                 else -> if (i == toolbar.childCount - 1 || (touchUi && input)) View.VISIBLE else View.GONE

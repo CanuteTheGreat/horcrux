@@ -134,6 +134,20 @@ pub fn DisplaySettingsFields(display: RwSignal<VmDisplay>) -> impl IntoView {
                 </p>
             </div>
         })}
+        <div class="form-group">
+            <label>
+                <input id="disp-record-console" type="checkbox"
+                    prop:checked=move || display.get().record_console
+                    on:change=move |ev| {
+                        let on = event_target_checked(&ev);
+                        display.update(|d| d.record_console = on);
+                    }/>
+                " Record Horcrux Console sessions"
+            </label>
+            <p class="form-help" id="disp-record-console-help">
+                "Every viewer of this VM sees a REC mark while the session is recorded. Recordings are audited, listed under System > Horcrux Console (Sys.Audit to watch, Sys.Modify to delete) and removed after the node's retention time. Applies to new sessions."
+            </p>
+        </div>
     }
 }
 
