@@ -306,6 +306,9 @@ def diag(page, fr, name):
               if (s.type === 'remote-candidate' || s.type === 'local-candidate') r.cands.push([s.type, s.id, s.address, s.port, s.protocol, s.candidateType]); }); }
             return r; }""")
         print(f"DIAG {name}: {json.dumps(info)[:3000]}", flush=True)
+        sdp = fr.evaluate("() => window.hxc && window.hxc.pc ? [window.hxc.pc.localDescription && window.hxc.pc.localDescription.sdp, window.hxc.pc.remoteDescription && window.hxc.pc.remoteDescription.sdp, window.hxc.pc.signalingState] : null")
+        if sdp:
+            print(f"DIAG {name} signaling {sdp[2]}\n--- local SDP\n{sdp[0]}\n--- remote SDP\n{sdp[1]}", flush=True)
         print(f"DIAG sessions: {json.dumps(sessions())[:1500]}", flush=True)
         _, ev = call("GET", "/audit/events?limit=50", token=ADMIN, ok=None)
         for e in (ev if isinstance(ev, list) else (ev or {}).get("events", [])) or []:
