@@ -111,24 +111,102 @@ def check(cond, what):
 
 
 ADB_STALLS = []
+STALL_BUDGET = int(os.environ.get("HXA_STALL_BUDGET", "600"))   # seconds the emulator may stay unresponsive in total
+
+
+def _rd(path):
+    try:
+        with open(path) as f:
+            return f.read()
+    except OSError:
+        return ""
+
+
+def _own_and_host():
+    """Counters that tell our own job from a co-tenant: this job's cgroup (cpu time,
+    bytes read from disk) against the whole host (pages read in, load)."""
+    cpu = re.search(r"usage_usec (\d+)", _rd("/sys/fs/cgroup/cpu.stat"))
+    rb = sum(int(x) for x in re.findall(r"rbytes=(\d+)", _rd("/sys/fs/cgroup/io.stat")))
+    pgin = re.search(r"pgpgin (\d+)", _rd("/proc/vmstat"))
+    return {"t": time.time(), "cpu_s": int(cpu.group(1)) / 1e6 if cpu else None,
+            "read_mb": rb / 1e6 if rb else None, "host_read_mb": int(pgin.group(1)) / 1024 if pgin else None}
+
+
+_LAST = [_own_and_host()]
+
+
+def stall_report():
+    """One line: what this job and the host did since the last look."""
+    a, b = _LAST[-1], _own_and_host()
+    dt = max(1.0, b["t"] - a["t"])
+    _LAST.append(b)
+    own_cpu = (b["cpu_s"] - a["cpu_s"]) / dt if a["cpu_s"] is not None and b["cpu_s"] is not None else None
+    own_rd = (b["read_mb"] - a["read_mb"]) / dt if a["read_mb"] is not None and b["read_mb"] is not None else None
+    host_rd = (b["host_read_mb"] - a["host_read_mb"]) / dt if a["host_read_mb"] is not None else None
+    f = lambda v, u: "n/a" if v is None else f"{v:.1f}{u}"
+    return (f"over {dt:.0f} s: this job used {f(own_cpu, ' cpus')} and read {f(own_rd, ' MB/s')} from disk; "
+            f"the host read {f(host_rd, ' MB/s')} (pages in), loadavg {_rd('/proc/loadavg').split(' /')[0].strip()}")
+
+
+def wait_responsive(what, waited_before):
+    """The emulator did not answer: wait (bounded by the stall budget) until `adb shell true`
+    is answered again. Never silent: the wait and what the host was doing are printed."""
+    t0 = time.time()
+    while time.time() - t0 + waited_before < STALL_BUDGET:
+        try:
+            r = subprocess.run([ADB, "shell", "true"], capture_output=True, timeout=20)
+            if r.returncode == 0:
+                took = time.time() - t0
+                print(f"DEBUG adb answers again after {took:.0f} s of stall ({what}); {stall_report()}", flush=True)
+                return took
+        except subprocess.TimeoutExpired:
+            pass
+        time.sleep(3)
+    return None
 
 
 def adb(*args, check_rc=True, timeout=60):
-    """One adb call. A single timeout is retried once (a loaded runner can freeze
-    the emulator for tens of seconds) but never hidden: it is printed and
-    counted in ADB_STALLS, and a second timeout in a row fails the run."""
-    for attempt in (1, 2):
+    """One adb call. A call that times out is not failed at once: a loaded runner (CPU
+    stolen, or a co-tenant saturating the disk) can freeze the emulator for minutes.
+    The stall is printed with its evidence (this job's CPU and disk use against the
+    host's), the call waits until the emulator answers again and is repeated; the
+    run fails when the emulator stays unresponsive beyond HXA_STALL_BUDGET seconds
+    in total (default 600)."""
+    waited = sum(x[2] for x in ADB_STALLS)
+    for attempt in (1, 2, 3):
         try:
             r = subprocess.run([ADB, *args], capture_output=True, text=True, errors="replace", timeout=timeout)
             break
         except subprocess.TimeoutExpired:
-            ADB_STALLS.append((time.time(), " ".join(args)[:80]))
-            print(f"DEBUG adb stall: `{' '.join(args)[:80]}` took > {timeout} s (attempt {attempt}); host load: {open('/proc/loadavg').read().strip()}", flush=True)
-            if attempt == 2:
-                raise SystemExit(f"FAIL adb {' '.join(args)[:80]} timed out twice ({timeout} s each): the emulator or adbd is frozen")
+            what = " ".join(args)[:80]
+            print(f"DEBUG adb stall: `{what}` took > {timeout} s (attempt {attempt}); {stall_report()}", flush=True)
+            took = wait_responsive(what, waited) if attempt < 3 else None
+            ADB_STALLS.append((time.time(), what, timeout + (took or 0)))
+            waited += timeout + (took or 0)
+            if took is None:
+                raise SystemExit(f"FAIL adb {what} timed out ({attempt}x) and the emulator did not answer within the stall budget ({STALL_BUDGET} s): the emulator or adbd is frozen; {stall_report()}")
     if check_rc and r.returncode != 0:
         raise SystemExit(f"FAIL adb {' '.join(args)}: {r.stderr.strip()[-300:]}")
     return r.stdout
+
+
+def wait_quiet(what, need=3, limit=120):
+    """Before a step that makes every app on the device redraw (a dark-mode flip, a
+    configuration change): let the guest CPU settle first (>= 70% idle, `need` samples
+    of 2 s in a row), so the flip does not meet the tail of other work."""
+    ok = 0
+    t0 = time.time()
+    while time.time() - t0 < limit:
+        out = adb("shell", "a=$(head -1 /proc/stat); sleep 2; b=$(head -1 /proc/stat); echo $a $b", check_rc=False, timeout=30).split()
+        try:
+            ta = sum(int(x) for x in out[1:9]); tb = sum(int(x) for x in out[12:20])
+            idle = 100 * (int(out[15]) - int(out[4])) / max(1, tb - ta)
+        except (ValueError, IndexError):
+            idle = 0
+        ok = ok + 1 if idle >= 70 else 0
+        if ok >= need:
+            return
+    print(f"DEBUG wait_quiet before {what}: the device stayed busy for {limit} s, going on", flush=True)
 
 
 def login(user, pw):
@@ -247,13 +325,36 @@ def session_stats():
     return live[-1]["stats"] if live else {}
 
 
+WATCHDOG_LOG = []      # the app's own "decoder stalled" lines (quoted in the output)
+RESTART_STATE = {"restarts": 0, "unrecovered_at": None, "fired": 0, "recovered": 0}
+
+
 def app_stats():
-    """The app's last `stats` log line as a dict."""
-    out = adb("logcat", "-d", "-s", "HorcruxConsole:I", check_rc=False)
+    """The app's last `stats` log line as a dict. Also watches the decoder watchdog:
+    a restart (restarts counter up) must be followed by decoded frames again."""
+    out = adb("logcat", "-d", "-s", "HorcruxConsole:I", "HorcruxVideo:W", check_rc=False)
+    for l in out.splitlines():
+        if "decoder stalled" in l and l not in WATCHDOG_LOG:
+            WATCHDOG_LOG.append(l)
+            print(f"DEBUG decoder watchdog fired: {l.split('HorcruxVideo:', 1)[-1].strip()}", flush=True)
     lines = [l for l in out.splitlines() if " stats " in l]
     if not lines:
         return {}
-    return dict(kv.split("=", 1) for kv in lines[-1].split(" stats ", 1)[1].split() if "=" in kv)
+    st = dict(kv.split("=", 1) for kv in lines[-1].split(" stats ", 1)[1].split() if "=" in kv)
+    try:
+        r, d = int(st.get("restarts", 0)), int(st.get("decoded", 0))
+        if r < RESTART_STATE["restarts"]:      # a new app process: counters start again
+            RESTART_STATE["restarts"] = 0
+        if r > RESTART_STATE["restarts"]:
+            RESTART_STATE["fired"] += r - RESTART_STATE["restarts"]
+            RESTART_STATE["unrecovered_at"] = d
+        RESTART_STATE["restarts"] = r
+        if RESTART_STATE["unrecovered_at"] is not None and d > RESTART_STATE["unrecovered_at"]:
+            RESTART_STATE["unrecovered_at"] = None
+            RESTART_STATE["recovered"] += 1
+    except ValueError:
+        pass
+    return st
 
 
 def shot(name):
@@ -367,7 +468,8 @@ adb("shell", "am", "start", "-W", "-n", f"{PKG}/.MainActivity")
 time.sleep(3)
 light = screen_luma()
 shot("connect-light")
-adb("shell", "cmd", "uimode", "night", "yes", check_rc=False)  # live, app open
+wait_quiet("dark-mode flip")
+adb("shell", "cmd", "uimode", "night", "yes", check_rc=False, timeout=120)  # live, app open
 time.sleep(4)
 dark = screen_luma()
 shot("connect-dark")
@@ -720,7 +822,8 @@ if TOOLS_ISO and LINUX_IMAGE and not RELEASE:
           f"the sheet lists the guest's root with folders first ({[n for n in names if n][:8]}; core: {lst})")
     shot("files-sheet-light")
     light_l = screen_luma()
-    adb("shell", "cmd", "uimode", "night", "yes", check_rc=False)
+    wait_quiet("dark-mode flip")
+    adb("shell", "cmd", "uimode", "night", "yes", check_rc=False, timeout=120)
     time.sleep(4)
     still = ui_find(by_id("files_sheet"), timeout=20)
     names2 = [n.get("text", "") for n in ui_dump()]
@@ -831,6 +934,9 @@ else:
     print("SKIP files: no guest tools CD / Debian test image given (HXA_TOOLS_ISO, HXA_LINUX_IMAGE)", flush=True)
 
 save_anr_evidence("final", full=False)
+app_stats()
+check(RESTART_STATE["unrecovered_at"] is None,
+      f"the decoder watchdog never restarted a codec without a recovered picture (fired {RESTART_STATE['fired']}x, recovered {RESTART_STATE['recovered']}x{'; ' + WATCHDOG_LOG[-1][-300:] if WATCHDOG_LOG else ''})")
 check(not OWN_ANR, f"the app itself never hit an ANR during the run (am_anr lines naming {PKG}: {OWN_ANR[:2]})")
 print("RESULTS " + json.dumps(RESULTS), flush=True)
 with open(os.path.join(OUT, "results.json"), "w") as f:

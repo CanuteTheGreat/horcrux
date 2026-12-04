@@ -36,6 +36,10 @@ class VideoDecoder(
     val restarts = AtomicLong()
     // nanoTime of the oldest input the codec has not answered with a frame yet (0: none)
     private var pendingSince = 0L
+    // what the codec last answered: the evidence a restart logs
+    private var lastOut = Int.MIN_VALUE
+    private var lastIn = Int.MIN_VALUE
+    private var inputsSinceOutput = 0
     var codecName: String = ""
         private set
 
@@ -99,9 +103,11 @@ class VideoDecoder(
                         codec = c
                     }
                     var idx = c.dequeueInputBuffer(20_000)
+                    lastIn = idx
                     while (idx < 0 && running && !stalled()) {
                         drain(c, info)
                         idx = c.dequeueInputBuffer(5_000)
+                        lastIn = idx
                     }
                     if (stalled()) { restart(); continue }
                     if (idx >= 0) {
@@ -114,6 +120,7 @@ class VideoDecoder(
                             buf.put(au.data)
                             c.queueInputBuffer(idx, 0, au.data.size, au.atUs, 0)
                             if (pendingSince == 0L) pendingSince = System.nanoTime()
+                            inputsSinceOutput++
                         }
                     }
                 }
@@ -139,12 +146,16 @@ class VideoDecoder(
     private fun stalled() = pendingSince != 0L && System.nanoTime() - pendingSince > STALL_MS * 1_000_000
 
     private fun restart() {
-        Log.w(TAG, "decoder produced no frame for $STALL_MS ms (${decoded.get()} decoded so far): restarting it")
+        val waited = if (pendingSince == 0L) 0 else (System.nanoTime() - pendingSince) / 1_000_000
+        Log.w(TAG, "decoder stalled: codec=$codecName waited=${waited}ms inputs_unanswered=$inputsSinceOutput " +
+            "queued=${queue.size} last_input_buffer=$lastIn last_output_dequeue=$lastOut surface_valid=${surface.isValid} " +
+            "received=${received.get()} decoded=${decoded.get()} dropped=${dropped.get()} restarts_so_far=${restarts.get()}: restarting it")
         restarts.incrementAndGet()
         try { codec?.stop() } catch (_: Exception) {}
         try { codec?.release() } catch (_: Exception) {}
         codec = null
         pendingSince = 0L
+        inputsSinceOutput = 0
         dropped.addAndGet(queue.size.toLong())
         queue.clear()
         wantKeyframe()
@@ -153,10 +164,12 @@ class VideoDecoder(
     private fun drain(c: MediaCodec, info: MediaCodec.BufferInfo) {
         while (true) {
             val o = c.dequeueOutputBuffer(info, 0)
+            lastOut = o
             when {
                 o >= 0 -> {
                     c.releaseOutputBuffer(o, true)
                     pendingSince = 0L
+                    inputsSinceOutput = 0
                     decoded.incrementAndGet()
                     onFrame(System.nanoTime() / 1000 - info.presentationTimeUs)
                 }
