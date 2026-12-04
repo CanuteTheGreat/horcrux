@@ -959,7 +959,7 @@ def dm_diag(sh, dm="gdm"):
         rc, o = sh(cmd, timeout=timeout)
         flat = re.sub(r"\s*\n\s*", " | ", (o or "").strip())
         print(f"[DIAG] dm-{label} (rc {rc}): {flat[:5000]}", flush=True)
-    one("services", "(rc-status -a 2>&1 || systemctl --no-pager list-units --state=failed 2>&1) | head -80")
+    one("services", "(rc-status -s 2>&1 || systemctl --no-pager list-units --state=failed 2>&1) | head -80")
     one("runlevels", "for l in /etc/runlevels/*; do echo \"$(basename $l): $(ls $l | tr '\\n' ' ')\"; done; ls -l /etc/init.d/display-manager /etc/init.d/xdm /etc/init.d/gdm 2>&1; "
                      "cat /etc/conf.d/display-manager /etc/conf.d/xdm 2>&1 | grep -v '^#' | grep .; cat /usr/share/horcrux/desktop/display-manager 2>&1")
     one("status", f"rc-service display-manager status 2>&1; rc-service xdm status 2>&1; systemctl status {dm} --no-pager 2>&1 | head -20; pgrep -a '{dm}|gnome-shell|Xorg|Xwayland|mutter' 2>&1 | head")
