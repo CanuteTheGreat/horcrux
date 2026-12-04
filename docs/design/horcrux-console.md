@@ -1848,13 +1848,16 @@ iPad, iOS 17 or newer, bundle id `solutions.errant.horcrux.console`.
   copied into the app first) into the folder shown; transfers show progress,
   Cancel and the guest's error text. The guest's print jobs are saved by the
   core into Documents/Printed (`files_print_dir` at session start); a notice
-  over the console offers Preview (Quick Look), Print (AirPrint) and Share.
+  over the console offers a PDF preview with a Done button, Print (AirPrint)
+  and Share.
   `HorcruxConsoleKit` has the event parser, `FilesModel` (state machine) and
   `SyntheticGuestFiles` (a guest file system answering like the core, used by
   the Kit tests and the synthetic node); CI shows the sheet in light and dark
-  mode on iPhone and iPad against the synthetic guest. A real-node check is not
-  possible in CI: the QA node's guest (Tiny Core) has no Horcrux guest tools,
-  so its hello carries no `files`.
+  mode on iPhone and iPad against the synthetic guest. The preview uses an
+  app-owned PDFKit sheet. Run 38951's screenshots showed the PDF and close
+  icon in the system Quick Look UI, while XCTest's app snapshot contained
+  the underlying console. The Files journey opens the saved PDF, closes it
+  with Done, reopens it, and dismisses the print notice before using Files.
 - Light/dark follows the system; `horcrux-console://HOST[:PORT]/VM` links
   open the app with the node and user filled in (the password is always
   asked). No analytics, no third-party SDK; privacy manifest
@@ -1932,6 +1935,14 @@ the edge swipe off while it is shown). The earlier QA node is no longer
 available; the secrets now name a throwaway node in a container, which only
 lives as long as that container: a lasting QA node (a capped Horcrux guest
 on an always-on host the lane can reach) is still to be set up.
+
+Open (iOS Files): the CI node's Tiny Core guest has no Horcrux guest tools
+and sends no `files` capability. Add a guest with those tools to prove
+byte-identical transfers through the iOS Rust core and guest printing end
+to end. The simulator journey currently exercises the Files UI against the
+synthetic guest. It uses the upload handler with a generated file and
+captures the system share sheet. The document picker, Save to Files, and
+AirPrint actions still need device coverage.
 
 App Store: everything up to the upload is done and green in CI; the upload
 itself needs the Apple Developer Program enrollment (owner payment, steps

@@ -1,5 +1,5 @@
 import HorcruxConsoleKit
-import QuickLook
+import PDFKit
 import SwiftUI
 import UniformTypeIdentifiers
 import UIKit
@@ -222,11 +222,11 @@ struct TransferRow: View {
 
 // MARK: Print notice
 
-/// The guest printed: a notice over the console with Preview (Quick Look), Print (AirPrint) and Share.
+/// The guest printed: a notice over the console with Preview, Print (AirPrint) and Share.
 struct PrintNotice: View {
     @ObservedObject var store: FilesStore
     let job: PrintJob
-    @State private var preview: URL?
+    @State private var preview: LocalFile?
     @State private var share: LocalFile?
 
     private var url: URL { URL(fileURLWithPath: job.path) }
@@ -252,14 +252,16 @@ struct PrintNotice: View {
         .padding(.top, 8)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("print-notice")
-        .quickLookPreview($preview)
+        .sheet(item: $preview) { file in
+            PrintPreview(title: file.url.lastPathComponent, document: PDFDocument(url: file.url))
+        }
         .sheet(item: $share) { f in
             ActivityView(items: [f.url]).ignoresSafeArea().presentationDetents([.medium, .large])
         }
     }
 
     @ViewBuilder private var buttons: some View {
-        Button("Preview") { preview = url }.accessibilityIdentifier("print-preview")
+        Button("Preview") { preview = LocalFile(url: url) }.accessibilityIdentifier("print-preview")
         Button("Print") { Self.printFile(url) }.accessibilityIdentifier("print-print")
         Button("Share") { share = LocalFile(url: url) }.accessibilityIdentifier("print-share")
         Button("Dismiss", role: .cancel) { store.model.dismissPrint(job.id) }.accessibilityIdentifier("print-dismiss")
@@ -274,6 +276,53 @@ struct PrintNotice: View {
         c.printInfo = info
         c.printingItem = url
         c.present(animated: true, completionHandler: nil)
+    }
+}
+
+/// An app-owned sheet keeps Done and the return to the print notice in the console's accessibility hierarchy.
+private struct PrintPreview: View {
+    @Environment(\.dismiss) private var dismiss
+    let title: String
+    let document: PDFDocument?
+
+    var body: some View {
+        NavigationStack {
+            Group {
+                if let document, document.pageCount > 0, !document.isLocked {
+                    PrintedPDFView(document: document)
+                        .accessibilityElement(children: .contain)
+                        .accessibilityIdentifier("print-preview-document")
+                } else {
+                    ContentUnavailableView("Preview unavailable", systemImage: "doc",
+                                           description: Text("This PDF could not be opened."))
+                }
+            }
+            .navigationTitle(title)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Done") { dismiss() }
+                        .accessibilityIdentifier("print-preview-done")
+                }
+            }
+        }
+    }
+}
+
+private struct PrintedPDFView: UIViewRepresentable {
+    let document: PDFDocument
+
+    func makeUIView(context: Context) -> PDFView {
+        let view = PDFView()
+        view.backgroundColor = .systemBackground
+        return view
+    }
+
+    func updateUIView(_ view: PDFView, context: Context) {
+        if view.document !== document {
+            view.document = document
+            view.autoScales = true
+        }
     }
 }
 

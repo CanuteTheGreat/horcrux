@@ -123,6 +123,11 @@ xcrun xcresulttool export attachments --path "$OUT/ui-tests.xcresult" --output-p
 grep -E "Executed [0-9]+ tests|Test Case .* (passed|failed)" "$OUT/ui-tests.log" | tail -12
 grep -o 'HXC-IOS-REAL .*' "$OUT/ui-tests.log" | tee "$OUT/real-node-stats.txt"
 grep -o 'HXC-IOS-UITEST .*' "$OUT/ui-tests.log" | tee "$OUT/ui-stats.txt"
+grep -o 'HXC-IOS-FILES .*' "$OUT/ui-tests.log" | tee "$OUT/files-stats.txt" || fail "the Files journey did not report"
+for mode in light dark; do
+  count=$(grep -Fxc "HXC-IOS-FILES mode=$mode ok" "$OUT/files-stats.txt" || true)
+  [ "$count" -eq 2 ] || fail "the Files journey did not report $mode mode on both devices"
+done
 [ "$NOCORE" = 1 ] || [ "$(grep -c . "$OUT/real-node-stats.txt")" -ge 2 ] || fail "the real-node journey did not report on both devices"
 [ "$(grep -c . "$OUT/ui-stats.txt")" -ge 2 ] || fail "the gesture journey did not report on both devices"
 

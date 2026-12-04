@@ -303,21 +303,22 @@ final class HorcruxConsoleUITests: XCTestCase {
         XCTAssertTrue(app.buttons["print-share"].exists)
         XCTAssertTrue(app.staticTexts["print-title"].label.contains("Quarterly report.pdf"), app.staticTexts["print-title"].label)
         shot("20-\(mode)-print-notice")
-        // Preview opens Quick Look on the saved PDF
-        app.buttons["print-preview"].tap()
-        // Quick Look closes with "Done" (or an x labelled "Close", newer iOS)
-        let closer = app.buttons["Done"].exists ? app.buttons["Done"] : app.buttons["Close"]
-        let closeEnd = Date().addingTimeInterval(15)
-        while Date() < closeEnd, !app.buttons["Done"].exists, !app.buttons["Close"].exists { Thread.sleep(forTimeInterval: 0.5) }
-        shot("21-\(mode)-print-preview")
-        let closeBtn = app.buttons["Done"].exists ? app.buttons["Done"] : closer
-        XCTAssertTrue(closeBtn.exists, "Quick Look opened and can be closed; tree:\n\(app.debugDescription.prefix(2500))")
-        closeBtn.tap()
-        XCTAssertTrue(app.buttons["print-dismiss"].waitForExistence(timeout: 10), "back at the console after the preview")
-        app.buttons["print-dismiss"].tap()
-        let goneEnd = Date().addingTimeInterval(10)
-        while Date() < goneEnd, app.buttons["print-dismiss"].exists { Thread.sleep(forTimeInterval: 0.25) }
-        XCTAssertFalse(app.buttons["print-dismiss"].exists, "the notice is dismissed; tree:\n\(app.debugDescription.prefix(2500))")
+        let preview = app.buttons["print-preview"]
+        let document = app.descendants(matching: .any)["print-preview-document"]
+        let done = app.buttons["print-preview-done"]
+        let dismissNotice = app.buttons["print-dismiss"]
+        for attempt in 0..<2 {
+            preview.tap()
+            XCTAssertTrue(done.waitForExistence(timeout: 10), "the PDF preview opens with a Done button")
+            XCTAssertTrue(document.waitForExistence(timeout: 10), "the saved PDF opens for viewing")
+            if attempt == 0 { shot("21-\(mode)-print-preview") }
+            done.tap()
+            XCTAssertTrue(done.waitForNonExistence(timeout: 10), "Done closes the PDF preview")
+            let backAtNotice = XCTNSPredicateExpectation(predicate: NSPredicate(format: "hittable == true"), object: preview)
+            XCTAssertEqual(XCTWaiter.wait(for: [backAtNotice], timeout: 10), .completed, "print notice is actionable again")
+        }
+        dismissNotice.tap()
+        XCTAssertTrue(notice.waitForNonExistence(timeout: 10), "the print notice is dismissed")
 
         // the Files sheet: only here because the hello says files
         let files = app.buttons["btn-files"]
