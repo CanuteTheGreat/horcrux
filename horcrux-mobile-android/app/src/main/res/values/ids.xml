@@ -11,9 +11,7 @@
     <item name="keybar" type="id" />
     <item name="vpad" type="id" />
     <item name="kbd" type="id" />
-<<<<<<< HEAD
     <item name="privacy" type="id" />
-=======
     <item name="files" type="id" />
     <item name="files_sheet" type="id" />
     <item name="files_path" type="id" />
@@ -31,5 +29,5 @@
     <item name="print_save" type="id" />
     <item name="print_dismiss" type="id" />
     <item name="print_text" type="id" />
->>>>>>> 1ee9b0e6 (Horcrux Console C5 on Android: files sheet, upload/download, guest printer notice, e2e)
+    <item name="retry" type="id" />
 </resources>
