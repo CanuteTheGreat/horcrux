@@ -294,6 +294,9 @@ where
         .enable_h264(true)
         .enable_opus(s.audio, false)
         .set_stats_interval(Some(Duration::from_secs(1)))
+        // a whole file-transfer window (the node's default 1 MiB) plus
+        // control traffic; str0m's default is 128 KiB
+        .set_sctp_max_buffered_amount(2 * 1024 * 1024)
         .build(Instant::now());
     // direct path: one UDP socket on the interface towards the node
     let lip = local_ip_towards(node_ip).ok_or("no route to the node")?;
@@ -572,8 +575,14 @@ async fn run_link(
                 binary: bool,
                 data: &[u8]| {
         if let Some((id, _)) = open.iter().find(|(_, l)| l.as_str() == label) {
+            // earlier messages of this channel still waiting go first
+            let queued = pending.iter().any(|(l, _, _)| l == label);
             if let Some(mut c) = rtc.channel(*id) {
-                let _ = c.write(binary, data);
+                if !queued && !matches!(c.write(binary, data), Ok(false)) {
+                    return;
+                }
+                // full SCTP buffer: kept and retried, never lost
+                pending.push((label.to_string(), binary, data.to_vec()));
                 return;
             }
         }
@@ -788,6 +797,26 @@ async fn run_link(
             if let Some((c, _)) = turn.as_mut() {
                 let _ = c.refresh(600).await;
             }
+        }
+        // messages that waited for room in an open channel, in order
+        if !pending.is_empty() {
+            let mut keep = Vec::new();
+            let mut blocked: Vec<String> = Vec::new();
+            for (l, b, d) in pending.drain(..) {
+                let id = open.iter().find(|(_, x)| **x == l).map(|(id, _)| *id);
+                let sent = !blocked.contains(&l)
+                    && id
+                        .and_then(|id| rtc.channel(id))
+                        .map(|mut c| !matches!(c.write(b, &d), Ok(false)))
+                        .unwrap_or(false);
+                if !sent {
+                    if id.is_some() {
+                        blocked.push(l.clone());
+                    }
+                    keep.push((l, b, d));
+                }
+            }
+            pending = keep;
         }
         if let Err(e) = rtc.handle_input(Input::Timeout(Instant::now())) {
             return format!("webrtc: {e}");
