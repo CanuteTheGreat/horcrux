@@ -1635,6 +1635,9 @@ to the first decoded picture. Key-to-picture latency was 54.1 ms median and
 that survived the previous viewer. Session teardown now releases both ends
 of the link so the agent can serve the next viewer. The container page uses
 the shared console layout so the iframe can fill the available screen.
+Run 39187 on 281c35cf passed all 41 checks (0 FAIL): Pixel 7 dark phone leg
+(388 px frame on a 412 px viewport), native client file transfer
+byte-identical, proxy device removed after the linger, no new input device.
 
 Open (C6a):
 - Prove container sessions in the native Android and iOS apps using a
