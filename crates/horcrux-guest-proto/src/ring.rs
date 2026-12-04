@@ -969,7 +969,12 @@ mod tests {
             let mut out = Vec::new();
             let mut last = 0;
             let mut n = 0;
-            while !st.load(Ordering::Relaxed) {
+            // one more read after the writer stopped: on a loaded machine
+            // the writer can finish before this thread first runs (CI run
+            // 38735 read nothing), and the newest frame is still there
+            let mut done = false;
+            while !done {
+                done = st.load(Ordering::Acquire);
                 if let Some(fi) = r.read_latest(last, &mut out) {
                     assert!(fi.seq > last);
                     last = fi.seq;
@@ -985,7 +990,7 @@ mod tests {
             buf.fill((i & 0xff) as u8);
             w.write_frame(&info(128, 128), &buf, i).unwrap();
         }
-        stop.store(true, Ordering::Relaxed);
+        stop.store(true, Ordering::Release);
         let n = reader.join().unwrap();
         assert!(n > 0);
         drop(reg);
