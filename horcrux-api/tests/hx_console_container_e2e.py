@@ -329,7 +329,14 @@ def ui_console(ctx, name, secs=90):
             if m.type in ("error", "warning") else None)
     t0 = time.time()
     page.goto(f"{BASE}/containers/{CT}/console")
-    el = page.wait_for_selector("#hxc-frame", timeout=secs * 1000)
+    try:
+        el = page.wait_for_selector("#hxc-frame", state="attached", timeout=secs * 1000)
+    except Exception as e:  # noqa: BLE001
+        page.screenshot(path=f"{OUT}/{name}-no-frame.png")
+        seen = page.evaluate("""() => { const t = (s) => { const e = document.querySelector(s); return e ? e.innerText.slice(0, 300) : null; };
+            return {kind: t('#console-kind'), unavailable: t('#hxc-unavailable'), note: t('#hxc-note'),
+                    error: t('.error-banner'), url: location.href, w: innerWidth}; }""")
+        check(False, f"{name}: the container console page shows the Horcrux Console ({seen}; {str(e)[:80]})")
     fr = el.content_frame()
     try:
         fr.wait_for_function("window.hxc && (window.hxc.state === 'connected' || window.hxc.state === 'failed')",
