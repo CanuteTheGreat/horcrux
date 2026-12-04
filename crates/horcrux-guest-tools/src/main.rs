@@ -14,6 +14,7 @@
 mod agent;
 mod audio;
 mod config;
+mod files;
 mod hxdrv;
 mod inventory;
 #[cfg(target_os = "linux")]

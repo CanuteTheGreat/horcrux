@@ -313,6 +313,8 @@ mod qemu {
                 input: t.allow_input,
                 clipboard: t.allow_clipboard,
                 mic: t.allow_mic,
+                files: t.allow_files,
+                usb: t.allow_usb,
                 profile: t.profile.name().to_string(),
                 origin: t.origin.clone(),
                 iat: 0,
@@ -528,6 +530,10 @@ mod qemu {
         input: bool,
         clipboard: bool,
         microphone: bool,
+        /// File/drive transfer and print jobs (VM.Console.Files).
+        files: bool,
+        /// USB redirection (VM.Console.USB).
+        usb: bool,
         /// The node that runs the session (the guest's node).
         node: String,
     }
@@ -584,6 +590,8 @@ mod qemu {
                         input: has(Privilege::VmConsoleInput),
                         clipboard: has(Privilege::VmConsoleClipboard),
                         mic: has(Privilege::VmConsoleAudioMic),
+                        files: has(Privilege::VmConsoleFiles),
+                        usb: has(Privilege::VmConsoleUsb),
                         profile: profile.name().to_string(),
                         origin,
                         iat: 0,
@@ -639,6 +647,8 @@ mod qemu {
                     allow_input: has(Privilege::VmConsoleInput),
                     allow_clipboard: has(Privilege::VmConsoleClipboard),
                     allow_mic: has(Privilege::VmConsoleAudioMic),
+                    allow_files: has(Privilege::VmConsoleFiles),
+                    allow_usb: has(Privilege::VmConsoleUsb),
                     candidate_ips: ips,
                     relay_tag,
                     expires_at: 0,
@@ -671,6 +681,8 @@ mod qemu {
             input: t.allow_input,
             clipboard: t.allow_clipboard,
             microphone: t.allow_mic,
+            files: t.allow_files,
+            usb: t.allow_usb,
             node,
         })
         .unwrap_or_default()
@@ -826,29 +838,32 @@ mod qemu {
         // VM.Console here = refused).
         let acl_path = format!("/vms/{}", g.vm);
         let pool = state.database.pool();
-        let (input, clipboard, mic) = match crate::auth::store::find_user(pool, &g.user).await {
-            Ok(Some(u)) => {
-                if !u.enabled {
-                    let msg = "this account is disabled".to_string();
-                    deny(&state, &g.user, &g.vm, msg.clone()).await;
-                    return Err(ApiError::Forbidden(msg));
+        let (input, clipboard, mic, files, usb) =
+            match crate::auth::store::find_user(pool, &g.user).await {
+                Ok(Some(u)) => {
+                    if !u.enabled {
+                        let msg = "this account is disabled".to_string();
+                        deny(&state, &g.user, &g.vm, msg.clone()).await;
+                        return Err(ApiError::Forbidden(msg));
+                    }
+                    let p = crate::auth::store::Principal::load(pool, &u.id)
+                        .await
+                        .map_err(|e| ApiError::Internal(e.to_string()))?;
+                    if !p.has(Privilege::VmConsole, &acl_path) {
+                        let msg = format!("{} has no VM.Console on {acl_path} here", g.user);
+                        deny(&state, &g.user, &g.vm, msg.clone()).await;
+                        return Err(ApiError::Forbidden(msg));
+                    }
+                    (
+                        g.input && p.has(Privilege::VmConsoleInput, &acl_path),
+                        g.clipboard && p.has(Privilege::VmConsoleClipboard, &acl_path),
+                        g.mic && p.has(Privilege::VmConsoleAudioMic, &acl_path),
+                        g.files && p.has(Privilege::VmConsoleFiles, &acl_path),
+                        g.usb && p.has(Privilege::VmConsoleUsb, &acl_path),
+                    )
                 }
-                let p = crate::auth::store::Principal::load(pool, &u.id)
-                    .await
-                    .map_err(|e| ApiError::Internal(e.to_string()))?;
-                if !p.has(Privilege::VmConsole, &acl_path) {
-                    let msg = format!("{} has no VM.Console on {acl_path} here", g.user);
-                    deny(&state, &g.user, &g.vm, msg.clone()).await;
-                    return Err(ApiError::Forbidden(msg));
-                }
-                (
-                    g.input && p.has(Privilege::VmConsoleInput, &acl_path),
-                    g.clipboard && p.has(Privilege::VmConsoleClipboard, &acl_path),
-                    g.mic && p.has(Privilege::VmConsoleAudioMic, &acl_path),
-                )
-            }
-            _ => (g.input, g.clipboard, g.mic),
-        };
+                _ => (g.input, g.clipboard, g.mic, g.files, g.usb),
+            };
         let (ips, relay_tag, ice_servers) = ice_for(&settings, &uri, &headers).await;
         let profile = serde_json::from_value::<ConsoleProfile>(serde_json::json!(g.profile))
             .unwrap_or(settings.default_profile);
@@ -864,6 +879,8 @@ mod qemu {
                     allow_input: input,
                     allow_clipboard: clipboard,
                     allow_mic: mic,
+                    allow_files: files,
+                    allow_usb: usb,
                     candidate_ips: ips,
                     relay_tag,
                     expires_at: 0,
@@ -1004,6 +1021,8 @@ mod qemu {
                     allow_input: has(Privilege::VmConsoleInput),
                     allow_clipboard: has(Privilege::VmConsoleClipboard),
                     allow_mic: has(Privilege::VmConsoleAudioMic),
+                    allow_files: has(Privilege::VmConsoleFiles),
+                    allow_usb: has(Privilege::VmConsoleUsb),
                     candidate_ips: Vec::new(),
                     // Same-host viewers use the local socket, never the relay.
                     relay_tag: String::new(),
@@ -1360,6 +1379,34 @@ mod qemu {
                 candidate_ips: t.candidate_ips.clone(),
                 offer_sdp: sdp.to_string(),
                 allow_clipboard: t.allow_clipboard,
+                allow_files: t.allow_files,
+                on_file: settings.files.audit.then(|| {
+                    let audit = self.audit.clone();
+                    let (user, vm, sid) = (t.username.clone(), t.vm_id.clone(), session_id.clone());
+                    Arc::new(move |e: hxc::files::FileEvent| {
+                        let audit = audit.clone();
+                        let ev = event(
+                            AuditEventType::ConsoleFileTransfer,
+                            e.ok,
+                            &user,
+                            &vm,
+                            match e.direction {
+                                "upload" => format!("console file upload: {}", e.name),
+                                "download" => format!("console file download: {}", e.name),
+                                _ => format!("console print job: {}", e.name),
+                            },
+                            Some(format!(
+                                "direction={} path={:?} bytes={}{}",
+                                e.direction,
+                                e.path,
+                                e.size,
+                                e.error.map(|x| format!(" error={x:?}")).unwrap_or_default()
+                            )),
+                            Some(sid.clone()),
+                        );
+                        tokio::spawn(async move { audit.log(ev).await });
+                    }) as session::FileHook
+                }),
                 guest_tools_socket: rt.guest_tools_socket.clone(),
                 serial_socket: Some(rt.serial_socket.clone()),
                 qga_socket: Some(crate::vm::display::DisplayRuntime::qga_socket(&disk)),

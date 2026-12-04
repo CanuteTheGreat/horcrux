@@ -45,6 +45,10 @@ use tokio::sync::{mpsc, watch};
 /// the signed grant and its expiry (unix seconds).
 pub type GrantRenew = Arc<dyn Fn() -> Option<(String, i64)> + Send + Sync>;
 
+/// Told about every finished (or failed) file transfer of a session, for
+/// the audit log (C5).
+pub type FileHook = Arc<dyn Fn(super::files::FileEvent) + Send + Sync>;
+
 /// Everything a session needs to start.
 pub struct SessionRequest {
     pub session_id: String,
@@ -59,6 +63,11 @@ pub struct SessionRequest {
     pub encoder_caps: encode::EncoderCaps,
     /// Clipboard sync allowed (VM.Console.Clipboard).
     pub allow_clipboard: bool,
+    /// File/drive transfer and print jobs allowed (VM.Console.Files; the
+    /// node's `files.enabled` is checked here too).
+    pub allow_files: bool,
+    /// Finished file transfers (audit).
+    pub on_file: Option<FileHook>,
     /// Host end of the guest-tools port, when this VM run has one.
     pub guest_tools_socket: Option<PathBuf>,
     /// Host end of the VM's serial console (the `console` channel).
@@ -114,6 +123,11 @@ pub struct SessionStats {
     pub guest_encode_ms: Option<f64>,
     pub clipboard_in: u64,
     pub clipboard_out: u64,
+    /// Files moved into the guest / out of it (downloads and print jobs).
+    pub files_in: u64,
+    pub files_out: u64,
+    pub file_bytes_in: u64,
+    pub file_bytes_out: u64,
     /// Id of this session's recording (C5), when it is recorded.
     pub recording: Option<String>,
     pub audio_packets: u64,
@@ -221,6 +235,10 @@ enum ToRtc {
     Ctl(String),
     Cursor(String),
     Clip(String),
+    /// A file message of the guest tools (C5).
+    Files(gproto::Msg),
+    /// What the guest tools can do changed: send `hello` again.
+    Rehello,
     Console(Vec<u8>),
     Audio(Vec<u8>),
     /// The guest tools answered after the session started (just
@@ -603,14 +621,7 @@ pub async fn start(req: SessionRequest) -> Result<(SessionHandle, String), Strin
     let link = match &req.guest_tools_socket {
         Some(sock) if req.settings.guest_tools && sock.exists() => {
             let wait = Duration::from_millis(req.settings.guest_tools_wait_ms as u64);
-            match guest::connect(
-                sock,
-                wait,
-                req.settings.clipboard_max_bytes,
-                req.virtual_display,
-            )
-            .await
-            {
+            match guest::connect(sock, wait, host_hello(&req)).await {
                 Ok(l) => l,
                 Err(e) => {
                     tracing::debug!("console guest tools: {e}");
@@ -850,6 +861,22 @@ impl Ctx {
     }
 }
 
+/// What the node tells the guest tools when a session links up.
+fn host_hello(req: &SessionRequest) -> gproto::HostHello {
+    let f = &req.settings.files;
+    let files = req.allow_files && f.enabled;
+    gproto::HostHello {
+        v: gproto::VERSION,
+        clipboard_max_bytes: req.settings.clipboard_max_bytes,
+        virtual_display: req.virtual_display,
+        files,
+        print: files && f.print,
+        file_window: f.window_kib.saturating_mul(1024),
+        file_chunk: f.chunk_kib.saturating_mul(1024),
+        file_max_bytes: f.max_file_mib as u64 * 1024 * 1024,
+    }
+}
+
 /// A session that started without the guest tools checks every `every`
 /// whether they answer now and then hands the link to the session.
 async fn link_watch(
@@ -868,14 +895,7 @@ async fn link_watch(
         if to_rtc.is_closed() || !sock.exists() {
             return;
         }
-        let link = match guest::connect(
-            &sock,
-            wait,
-            ctx.req.settings.clipboard_max_bytes,
-            ctx.req.virtual_display,
-        )
-        .await
-        {
+        let link = match guest::connect(&sock, wait, host_hello(&ctx.req)).await {
             Ok(Some(l)) => l,
             Ok(None) => continue,
             Err(e) => {
@@ -985,6 +1005,17 @@ async fn guest_task(
                     let _ = to_rtc.send(ToRtc::Clip(msg)).await;
                 }
             }
+            m @ (gproto::Msg::FileListing(_)
+            | gproto::Msg::FileOpen(_)
+            | gproto::Msg::FileData(_)
+            | gproto::Msg::FileStatus(_)
+            | gproto::Msg::FileCancel(_)) => {
+                // waits for room: the receiver's acknowledgements bound
+                // how much is in flight
+                if to_rtc.send(ToRtc::Files(m)).await.is_err() {
+                    break;
+                }
+            }
             gproto::Msg::Layout(l) => {
                 let msg =
                     serde_json::json!({"t": "guest_layout", "monitors": l.monitors}).to_string();
@@ -999,13 +1030,24 @@ async fn guest_task(
             // but its capabilities are the newer ones (input devices made
             // ready in between)
             gproto::Msg::Hello(h) if linked_at.elapsed() < Duration::from_secs(2) => {
+                let was = (ctx.guest_can(|c| c.files), ctx.guest_can(|c| c.print));
+                let now = (h.caps.files, h.caps.print);
                 if let Ok(mut g) = ctx.guest_caps.lock() {
                     *g = Some(h.caps);
                 }
+                // the file folder or the printer appeared: tell the client
+                if was != now {
+                    let _ = to_rtc.send(ToRtc::Rehello).await;
+                }
             }
             gproto::Msg::Hello(h) => {
+                let was = (ctx.guest_can(|c| c.files), ctx.guest_can(|c| c.print));
+                let now = (h.caps.files, h.caps.print);
                 if let Ok(mut g) = ctx.guest_caps.lock() {
                     *g = Some(h.caps);
+                }
+                if was != now {
+                    let _ = to_rtc.send(ToRtc::Rehello).await;
                 }
                 let again: Vec<gproto::Msg> = ctx
                     .guest_started
@@ -1587,6 +1629,10 @@ fn hello_msg(ctx: &Ctx, audio: bool, absolute: bool) -> String {
         "absolute": absolute,
         // C2 (guest tools) adds clipboard/resize/audio.
         "clipboard": ctx.req.allow_clipboard && ctx.guest_can(|c| c.clipboard),
+        // C5: file/drive transfer and the guest printer
+        "files": ctx.req.allow_files && ctx.req.settings.files.enabled && ctx.guest_can(|c| c.files),
+        "print": ctx.req.allow_files && ctx.req.settings.files.enabled && ctx.req.settings.files.print
+            && ctx.guest_can(|c| c.print),
         // Host-side audio (QEMU D-Bus) serves guests without tools too.
         "audio": audio && (ctx.req.settings.audio || ctx.guest_can(|c| c.audio)),
         "gamepad": ctx.req.allow_input && ctx.guest_can(|c| c.gamepad),
@@ -1696,6 +1742,10 @@ async fn transport(
     let mut pending_out: VecDeque<(&'static str, Vec<u8>, bool)> = VecDeque::new();
     let mut serial_tx: Option<mpsc::Sender<Vec<u8>>> = None;
     let allow_clipboard = ctx.req.allow_clipboard;
+    let mut files = super::files::Relay::new(
+        ctx.req.allow_files && settings.files.enabled,
+        settings.files.max_file_mib,
+    );
     let mut channels: HashMap<String, ChannelId> = HashMap::new();
     let mut labels: HashMap<ChannelId, String> = HashMap::new();
     let mut pending_ctl: Vec<String> = Vec::new();
@@ -1890,6 +1940,11 @@ async fn transport(
                     }
                     Event::ChannelData(d) => {
                         let label = labels.get(&d.id).map(String::as_str).unwrap_or("");
+                        if label == "files" {
+                            let acts = files.from_client(&d.data, d.binary);
+                            file_actions(&ctx, &files, acts, &mut pending_out);
+                            continue;
+                        }
                         let ev = match label {
                             "keys" => std::str::from_utf8(&d.data).ok().and_then(parse_keys),
                             "input" => parse_motion(&d.data),
@@ -2281,6 +2336,11 @@ async fn transport(
                         }
                     }
                     Some(ToRtc::Clip(m)) => pending_out.push_back(("clip", m.into_bytes(), false)),
+                    Some(ToRtc::Rehello) => pending_ctl.push(hello_msg(&ctx, audio.is_some(), absolute)),
+                    Some(ToRtc::Files(m)) => {
+                        let acts = files.from_guest(m);
+                        file_actions(&ctx, &files, acts, &mut pending_out);
+                    }
                     Some(ToRtc::Console(b)) => {
                         if pending_out.len() < 256 {
                             pending_out.push_back(("console", b, true));
@@ -2355,6 +2415,8 @@ async fn transport(
     for r in readers {
         r.abort();
     }
+    let acts = files.close();
+    file_actions(&ctx, &files, acts, &mut pending_out);
     if let Some(r) = rec.take() {
         let info = tokio::task::spawn_blocking(move || r.finish()).await.ok();
         if let (Some(info), Ok(mut s)) = (info, ctx.stats.lock()) {
@@ -2362,6 +2424,56 @@ async fn transport(
         }
     }
     reason
+}
+
+/// Carry out what the file relay asked for.
+fn file_actions(
+    ctx: &Ctx,
+    relay: &super::files::Relay,
+    acts: Vec<super::files::Action>,
+    out: &mut VecDeque<(&'static str, Vec<u8>, bool)>,
+) {
+    use super::files::Action;
+    for a in acts {
+        match a {
+            Action::Guest(m) => {
+                let id = match &m {
+                    gproto::Msg::FileData(d) => Some(d.id),
+                    gproto::Msg::FileOpen(o) => Some(o.id),
+                    _ => None,
+                };
+                if !ctx.to_guest(m) {
+                    // no tools, or their queue is full: the transfer fails
+                    // rather than lose bytes in the middle of a file
+                    if let Some(id) = id {
+                        let msg = serde_json::json!({"t": "status", "id": id,
+                            "error": "the guest tools are not answering"});
+                        out.push_back(("files", msg.to_string().into_bytes(), false));
+                    }
+                }
+            }
+            Action::ClientText(t) => out.push_back(("files", t.into_bytes(), false)),
+            Action::ClientData(b) => out.push_back(("files", b, true)),
+            Action::Event(e) => {
+                if let Ok(mut s) = ctx.stats.lock() {
+                    if e.ok {
+                        if e.direction == "upload" {
+                            s.files_in += 1;
+                        } else {
+                            s.files_out += 1;
+                        }
+                    }
+                }
+                if let Some(h) = &ctx.req.on_file {
+                    h(e);
+                }
+            }
+        }
+    }
+    if let Ok(mut s) = ctx.stats.lock() {
+        s.file_bytes_in = relay.bytes_in;
+        s.file_bytes_out = relay.bytes_out;
+    }
 }
 
 /// Hand one sent access unit to the session's recording, starting it with

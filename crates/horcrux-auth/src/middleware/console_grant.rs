@@ -38,6 +38,13 @@ pub struct ConsoleGrant {
     pub input: bool,
     pub clipboard: bool,
     pub mic: bool,
+    /// File/drive transfer and print jobs (VM.Console.Files; absent in
+    /// grants of nodes before C5 = no).
+    #[serde(default)]
+    pub files: bool,
+    /// USB redirection (VM.Console.USB).
+    #[serde(default)]
+    pub usb: bool,
     /// Console profile name (`desktop`, `gaming`, `console`).
     pub profile: String,
     /// Node that authenticated the user.
@@ -105,6 +112,8 @@ mod tests {
             input: true,
             clipboard: false,
             mic: false,
+            files: false,
+            usb: false,
             profile: "desktop".into(),
             origin: "node1".into(),
             iat: 0,

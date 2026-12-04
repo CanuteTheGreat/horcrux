@@ -1,0 +1,32 @@
+#!/bin/sh
+# CUPS backend of the Horcrux Console printer (Horcrux guest tools, C5).
+# Installed 0700 root so CUPS runs it as root. Without arguments it
+# announces the device; with a job it stores the job (PDF, made by the
+# queue's filters) in the agent's spool, from where the guest tools send
+# it to the viewer. Spool: print_spool in /etc/horcrux/guest-tools.conf.
+if [ $# -eq 0 ]; then
+  echo 'direct horcrux:/ "Horcrux" "Horcrux Console printer" "MFG:Horcrux;MDL:Console printer;CMD:PDF;"'
+  exit 0
+fi
+if [ $# -lt 5 ] || [ $# -gt 6 ]; then
+  echo "Usage: horcrux job-id user title copies options [file]" >&2
+  exit 1
+fi
+SPOOL=/var/spool/horcrux-print
+CONF=/etc/horcrux/guest-tools.conf
+if [ -r "$CONF" ]; then
+  v=$(sed -n 's/^[[:space:]]*print_spool[[:space:]]*=[[:space:]]*"\{0,1\}\([^"]*\)"\{0,1\}[[:space:]]*$/\1/p' "$CONF" | tail -1)
+  [ -n "$v" ] && SPOOL=$v
+fi
+mkdir -p "$SPOOL" && chmod 0700 "$SPOOL" || { echo "ERROR: cannot create $SPOOL" >&2; exit 1; }
+# a file name from the job title: letters, digits, . _ - and spaces only
+title=$(printf '%s' "$3" | tr -c 'A-Za-z0-9._ -' '_' | cut -c1-80)
+title=${title%.*}
+[ -n "$title" ] || title=print
+part="$SPOOL/.job-$1.part"
+if [ $# -eq 6 ]; then cat "$6" > "$part"; else cat > "$part"; fi || { rm -f "$part"; exit 1; }
+ext=pdf
+head -c 4 "$part" | grep -q '^%!' && ext=ps
+mv "$part" "$SPOOL/$1-$title.$ext"
+echo "INFO: sent to the Horcrux Console viewer" >&2
+exit 0

@@ -597,6 +597,8 @@ mod tests {
                 input: true,
                 clipboard: true,
                 mic: true,
+                files: false,
+                usb: false,
                 profile: "desktop".into(),
                 origin: "n".into(),
                 iat: 0,

@@ -42,6 +42,12 @@ pub enum AuditEventType {
     ConsoleSessionStarted,
     ConsoleSessionEnded,
     ConsoleAccessDenied,
+    /// A file moved through a Horcrux Console session (upload, download or
+    /// guest print job; name and size, never the content).
+    ConsoleFileTransfer,
+    /// A client USB device attached to / detached from a guest through a
+    /// Horcrux Console session.
+    ConsoleUsb,
     /// Horcrux guest tools installed into a guest through its guest agent
     /// (requested or automatic).
     GuestToolsInstall,

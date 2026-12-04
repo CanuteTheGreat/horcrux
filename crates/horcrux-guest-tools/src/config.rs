@@ -178,6 +178,27 @@ pub struct Config {
     pub layout: Option<String>,
     /// Drive virtual gamepad 0 through a fixed sequence and exit (tests).
     pub gamepad_test: bool,
+    /// File and drive redirection (C5): list, download and upload files
+    /// under `files_root` when the node allows it for the session.
+    pub files: bool,
+    /// `auto` (Linux: the home of the user of the active graphical session,
+    /// else the first regular user's home, else root's; Windows: the
+    /// profile of the user the agent runs as) or a directory.
+    pub files_root: String,
+    /// A sender that gets no acknowledgement for this long (ms) gives the
+    /// transfer up.
+    pub file_stall_ms: u64,
+    /// Printer redirection: print jobs of the Horcrux printer go to the
+    /// client.
+    pub print: bool,
+    /// Where the Horcrux printer leaves finished jobs (Linux: the CUPS
+    /// backend `horcrux`; Windows: the printer's file port).
+    pub print_spool: String,
+    /// Name of the printer the tools add (Windows) or that the package
+    /// adds (Linux, `lpadmin`).
+    pub print_printer_name: String,
+    /// How often the spool is checked for finished jobs (ms).
+    pub print_poll_ms: u64,
 }
 
 /// What a one-shot invocation does (see [`crate::power`]).
@@ -265,8 +286,25 @@ impl Default for Config {
             drivers: None,
             layout: None,
             gamepad_test: false,
+            files: true,
+            files_root: "auto".into(),
+            file_stall_ms: 30000,
+            print: true,
+            print_spool: default_print_spool(),
+            print_printer_name: "Horcrux".into(),
+            print_poll_ms: 500,
         }
     }
+}
+
+#[cfg(windows)]
+fn default_print_spool() -> String {
+    let base = std::env::var("ProgramData").unwrap_or_else(|_| r"C:\ProgramData".into());
+    format!(r"{base}\Horcrux\print")
+}
+#[cfg(not(windows))]
+fn default_print_spool() -> String {
+    "/var/spool/horcrux-print".into()
 }
 
 #[cfg(windows)]
@@ -452,6 +490,18 @@ impl Config {
             }
             "layout" => self.layout = Some(v.into()),
             "gamepad_test" => self.gamepad_test = b(v),
+            "files" => self.files = b(v),
+            "files_root" => self.files_root = v.into(),
+            "file_stall_ms" => self.file_stall_ms = num(v)?.max(1000),
+            "print" => self.print = b(v),
+            "print_spool" => self.print_spool = v.into(),
+            "print_printer_name" => {
+                if v.is_empty() || v.contains(['"', '\'', '/', '\\', '#', ' ']) {
+                    return Err(format!("{k}: a plain printer name, not {v}"));
+                }
+                self.print_printer_name = v.into()
+            }
+            "print_poll_ms" => self.print_poll_ms = num(v)?.clamp(50, 60000),
             _ => return Err(format!("unknown setting {k}")),
         }
         Ok(())

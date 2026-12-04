@@ -45,8 +45,7 @@ impl GuestLink {
 pub async fn connect(
     socket: &Path,
     wait: Duration,
-    clipboard_max_bytes: u32,
-    virtual_display: bool,
+    hh: HostHello,
 ) -> Result<Option<GuestLink>, String> {
     let stream = match UnixStream::connect(socket).await {
         Ok(s) => s,
@@ -86,12 +85,10 @@ pub async fn connect(
             }
         }
     }));
-    let hh = Msg::HostHello(HostHello {
-        v: VERSION,
-        clipboard_max_bytes,
-        virtual_display,
-    });
-    to_guest.send(hh).await.map_err(|e| e.to_string())?;
+    to_guest
+        .send(Msg::HostHello(HostHello { v: VERSION, ..hh }))
+        .await
+        .map_err(|e| e.to_string())?;
     let deadline = tokio::time::Instant::now() + wait;
     loop {
         match tokio::time::timeout_at(deadline, from_guest.recv()).await {
@@ -160,7 +157,12 @@ mod tests {
                 }
             }
         });
-        let mut g = connect(&sock, Duration::from_secs(2), 77, true)
+        let hh = |c, v| HostHello {
+            clipboard_max_bytes: c,
+            virtual_display: v,
+            ..Default::default()
+        };
+        let mut g = connect(&sock, Duration::from_secs(2), hh(77, true))
             .await
             .unwrap()
             .expect("tools answered");
@@ -168,7 +170,7 @@ mod tests {
         g.tx.send(Msg::Ping(5)).await.unwrap();
         assert_eq!(g.rx.recv().await, Some(Msg::Pong(5)));
         drop(g);
-        let none = connect(&sock, Duration::from_millis(300), 1, false)
+        let none = connect(&sock, Duration::from_millis(300), hh(1, false))
             .await
             .unwrap();
         assert!(none.is_none(), "no Hello -> no tools");
@@ -180,8 +182,7 @@ mod tests {
         assert!(connect(
             &dir.path().join("missing"),
             Duration::from_millis(10),
-            1,
-            false
+            hh(1, false)
         )
         .await
         .is_err());

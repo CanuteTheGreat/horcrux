@@ -110,6 +110,10 @@ pub enum Privilege {
     VmConsoleClipboard, // Exchange clipboard contents through a console
     #[serde(rename = "VM.Console.Audio.Mic", alias = "VmConsoleAudioMic")]
     VmConsoleAudioMic, // Send the client's microphone into the guest
+    #[serde(rename = "VM.Console.Files", alias = "VmConsoleFiles")]
+    VmConsoleFiles, // Move files to/from the guest, receive its print jobs
+    #[serde(rename = "VM.Console.USB", alias = "VmConsoleUsb")]
+    VmConsoleUsb, // Attach the client's USB devices to the guest
     #[serde(rename = "VM.Config", alias = "VmConfig")]
     VmConfig, // Modify config
     #[serde(rename = "VM.PowerMgmt", alias = "VmPowerMgmt")]
@@ -162,12 +166,14 @@ pub enum Privilege {
 
 impl Privilege {
     /// Every privilege, in a stable order.
-    pub const ALL: [Privilege; 24] = [
+    pub const ALL: [Privilege; 26] = [
         Privilege::VmAudit,
         Privilege::VmConsole,
         Privilege::VmConsoleInput,
         Privilege::VmConsoleClipboard,
         Privilege::VmConsoleAudioMic,
+        Privilege::VmConsoleFiles,
+        Privilege::VmConsoleUsb,
         Privilege::VmConfig,
         Privilege::VmPowerMgmt,
         Privilege::VmAllocate,
@@ -197,6 +203,8 @@ impl Privilege {
             Privilege::VmConsoleInput => "VM.Console.Input",
             Privilege::VmConsoleClipboard => "VM.Console.Clipboard",
             Privilege::VmConsoleAudioMic => "VM.Console.Audio.Mic",
+            Privilege::VmConsoleFiles => "VM.Console.Files",
+            Privilege::VmConsoleUsb => "VM.Console.USB",
             Privilege::VmConfig => "VM.Config",
             Privilege::VmPowerMgmt => "VM.PowerMgmt",
             Privilege::VmAllocate => "VM.Allocate",
