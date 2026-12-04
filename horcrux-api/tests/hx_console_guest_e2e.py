@@ -601,8 +601,7 @@ def files_denied(browser, vm, name):
 def files_phone(browser, vm, name):
     """The Files panel on a phone (Chromium as a Pixel 7, dark scheme)."""
     import hashlib
-    from playwright.sync_api import devices
-    dev = dict(devices["Pixel 7"])
+    dev = dict(pw.devices["Pixel 7"])  # module-level sync_playwright handle
     ctx = browser.new_context(**dev, ignore_https_errors=True, color_scheme="dark")
     r = ctx.request.post(BASE + "/api/auth/login", data={"username": "admin", "password": "admin"})
     assert r.ok
