@@ -61,8 +61,18 @@ ADB="$SDK/platform-tools/adb"
 echo no | "$SDK/cmdline-tools/latest/bin/avdmanager" create avd -n hxa -k "$IMG" -d pixel_6 --force >/dev/null
 # landscape-sized screen like a phone turned sideways is not needed: portrait phone defaults
 EMU_CORES=${HXA_CORES:-$(( $(nproc) >= 6 ? 4 : 2 ))}
+# Memory is sized from what this job may really use (a CI job's cgroup limit, 6 GB on
+# the kvm runner, not the host's RAM): the emulator and the Debian guest are anonymous
+# memory, and the rest of the limit is the page cache of the mmap'd system and disk
+# images. With 3 GB + 1.5 GB (+ their overhead) in a 6 GB limit the cache has no room:
+# the job hit memory.max ~3700 times a minute and re-read its images at ~210 MB/s
+# (CI runs 39089 and 39120). HXA_EMU_MB / HXA_GUEST_MB override.
+MEMMAX=$(cat /sys/fs/cgroup/memory.max 2>/dev/null); case "$MEMMAX" in ''|max|*[!0-9]*) MEMMAX=$(( $(awk '/MemTotal/{print $2}' /proc/meminfo) * 1024 ));; esac
+MEMMAX_MB=$(( MEMMAX / 1048576 ))
+if [ "$MEMMAX_MB" -ge 11000 ]; then DEF_EMU=3072; DEF_GUEST=1536; else DEF_EMU=2048; DEF_GUEST=1024; fi
+EMU_MB=${HXA_EMU_MB:-$DEF_EMU}; export HXA_GUEST_MB=${HXA_GUEST_MB:-$DEF_GUEST}
 "$SDK/emulator/emulator" -avd hxa -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect \
-  -memory 3072 -cores "$EMU_CORES" -netdelay none -netspeed full > "$OUT/emulator.log" 2>&1 &
+  -memory "$EMU_MB" -cores "$EMU_CORES" -netdelay none -netspeed full > "$OUT/emulator.log" 2>&1 &
 EMU=$!
 # What the host looked like during the run (an emulator that freezes on a
 # loaded runner is told from an app that blocks by this and the ANR evidence)
@@ -76,8 +86,8 @@ EMU=$!
       for p in /proc/[0-9]*; do r=$(awk '/^read_bytes/{print int($2/1048576)}' "$p/io" 2>/dev/null); [ -n "$r" ] && echo "$r MB read by $(cat "$p/comm" 2>/dev/null) (pid ${p#/proc/})"; done | sort -rn | head -4
     } >> "$OUT/cgroup.log" 2>/dev/null; sleep 30; done ) &
 CGPID=$!
-{ echo "host: $(nproc) cpus, $(free -m | awk '/Mem:/{print $2" MB RAM, "$7" MB available"}'), emulator -cores $EMU_CORES -memory 3072"; } > "$OUT/load.log"
-( while :; do echo "$(date +%T) load $(cut -d' ' -f1-3 /proc/loadavg) $(vmstat 1 2 | tail -1) own_cpu_s=$(awk '/usage_usec/{print int($2/1e6)}' /sys/fs/cgroup/cpu.stat 2>/dev/null) own_read_mb=$(awk '{for(i=1;i<=NF;i++) if($i ~ /^rbytes=/){split($i,a,"=");s+=a[2]}} END{print int(s/1e6)}' /sys/fs/cgroup/io.stat 2>/dev/null)"; sleep 5; done >> "$OUT/load.log" 2>/dev/null ) &
+{ echo "host: $(nproc) cpus, $(free -m | awk '/Mem:/{print $2" MB RAM, "$7" MB available"}'), emulator -cores $EMU_CORES -memory $EMU_MB, guest VM $HXA_GUEST_MB MB, memory.max $MEMMAX_MB MB"; } > "$OUT/load.log"
+( while :; do echo "$(date +%T) load $(cut -d' ' -f1-3 /proc/loadavg) $(vmstat 1 2 | tail -1) own_cpu_s=$(awk '/usage_usec/{print int($2/1e6)}' /sys/fs/cgroup/cpu.stat 2>/dev/null) mem_max_hits=$(awk '/^max /{print $2}' /sys/fs/cgroup/memory.events 2>/dev/null) refault=$(awk '/^workingset_refault_file /{print $2}' /sys/fs/cgroup/memory.stat 2>/dev/null) anon_mb=$(awk '/^anon /{print int($2/1048576)}' /sys/fs/cgroup/memory.stat 2>/dev/null) own_read_mb=$(awk '{for(i=1;i<=NF;i++) if($i ~ /^rbytes=/){split($i,a,"=");s+=a[2]}} END{print int(s/1e6)}' /sys/fs/cgroup/io.stat 2>/dev/null)"; sleep 5; done >> "$OUT/load.log" 2>/dev/null ) &
 LOADPID=$!
 
 # Alpine "virt" ISO (boots to a shell; test fixture, downloaded at test time)
