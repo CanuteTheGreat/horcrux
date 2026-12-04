@@ -32,6 +32,10 @@ class VideoDecoder(
     val received = AtomicLong()
     val decoded = AtomicLong()
     val dropped = AtomicLong()
+    /** How often a codec that took input but produced no frame was restarted. */
+    val restarts = AtomicLong()
+    // nanoTime of the oldest input the codec has not answered with a frame yet (0: none)
+    private var pendingSince = 0L
     var codecName: String = ""
         private set
 
@@ -95,10 +99,11 @@ class VideoDecoder(
                         codec = c
                     }
                     var idx = c.dequeueInputBuffer(20_000)
-                    while (idx < 0 && running) {
+                    while (idx < 0 && running && !stalled()) {
                         drain(c, info)
                         idx = c.dequeueInputBuffer(5_000)
                     }
+                    if (stalled()) { restart(); continue }
                     if (idx >= 0) {
                         val buf = c.getInputBuffer(idx)!!
                         buf.clear()
@@ -108,10 +113,12 @@ class VideoDecoder(
                         } else {
                             buf.put(au.data)
                             c.queueInputBuffer(idx, 0, au.data.size, au.atUs, 0)
+                            if (pendingSince == 0L) pendingSince = System.nanoTime()
                         }
                     }
                 }
                 if (c != null) drain(c, info)
+                if (stalled()) restart()
             }
         } catch (_: InterruptedException) {
         } catch (e: Exception) {
@@ -123,12 +130,33 @@ class VideoDecoder(
         }
     }
 
+    /**
+     * A hardware or emulated codec can hang (a starved emulator host, a driver
+     * fault): frames go in, nothing comes out, and the picture freezes for good
+     * while the session itself is fine. Input unanswered for STALL_MS means: throw
+     * the codec away, drop the queue and ask for a fresh keyframe.
+     */
+    private fun stalled() = pendingSince != 0L && System.nanoTime() - pendingSince > STALL_MS * 1_000_000
+
+    private fun restart() {
+        Log.w(TAG, "decoder produced no frame for $STALL_MS ms (${decoded.get()} decoded so far): restarting it")
+        restarts.incrementAndGet()
+        try { codec?.stop() } catch (_: Exception) {}
+        try { codec?.release() } catch (_: Exception) {}
+        codec = null
+        pendingSince = 0L
+        dropped.addAndGet(queue.size.toLong())
+        queue.clear()
+        wantKeyframe()
+    }
+
     private fun drain(c: MediaCodec, info: MediaCodec.BufferInfo) {
         while (true) {
             val o = c.dequeueOutputBuffer(info, 0)
             when {
                 o >= 0 -> {
                     c.releaseOutputBuffer(o, true)
+                    pendingSince = 0L
                     decoded.incrementAndGet()
                     onFrame(System.nanoTime() / 1000 - info.presentationTimeUs)
                 }
@@ -146,6 +174,7 @@ class VideoDecoder(
     companion object {
         private const val TAG = "HorcruxVideo"
         private const val MAX_BACKLOG = 6
+        private const val STALL_MS = 4000L
         private val START = byteArrayOf(0, 0, 0, 1)
     }
 }

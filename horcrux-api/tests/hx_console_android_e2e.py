@@ -115,8 +115,22 @@ def check(cond, what):
         FAILS.append(what)
 
 
+ADB_STALLS = []
+
+
 def adb(*args, check_rc=True, timeout=60):
-    r = subprocess.run([ADB, *args], capture_output=True, text=True, timeout=timeout)
+    """One adb call. A single timeout is retried once (a loaded runner can freeze
+    the emulator for tens of seconds) but never hidden: it is printed and
+    counted in ADB_STALLS, and a second timeout in a row fails the run."""
+    for attempt in (1, 2):
+        try:
+            r = subprocess.run([ADB, *args], capture_output=True, text=True, errors="replace", timeout=timeout)
+            break
+        except subprocess.TimeoutExpired:
+            ADB_STALLS.append((time.time(), " ".join(args)[:80]))
+            print(f"DEBUG adb stall: `{' '.join(args)[:80]}` took > {timeout} s (attempt {attempt}); host load: {open('/proc/loadavg').read().strip()}", flush=True)
+            if attempt == 2:
+                raise SystemExit(f"FAIL adb {' '.join(args)[:80]} timed out twice ({timeout} s each): the emulator or adbd is frozen")
     if check_rc and r.returncode != 0:
         raise SystemExit(f"FAIL adb {' '.join(args)}: {r.stderr.strip()[-300:]}")
     return r.stdout
@@ -252,12 +266,43 @@ def shot(name):
         f.write(subprocess.run([ADB, "exec-out", "screencap", "-p"], capture_output=True, timeout=30).stdout)
 
 
+ANR_SEEN = []
+OWN_ANR = []
+
+
+def save_anr_evidence(tag, full=True):
+    """Everything that says what froze, before a `logcat -c` wipes it: the ANR
+    lines of every log buffer, the activity manager's ANR state, system_server
+    and the app's CPU use, and the ANR trace files (adb root on this image)."""
+    d = os.path.join(OUT, "anr")
+    os.makedirs(d, exist_ok=True)
+    log = adb("logcat", "-d", "-b", "all", "-v", "threadtime", check_rc=False, timeout=120)
+    hits = [l for l in log.splitlines() if re.search(r"ANR in|am_anr|not responding|Input dispatching timed out|Slow (operation|Looper|dispatch)|Davey|Choreographer.*Skipped", l)]
+    OWN_ANR.extend(l for l in hits if "am_anr" in l and PKG in l)
+    with open(f"{d}/{tag}-logcat-anr.txt", "w") as f:
+        f.write("\n".join(hits[-400:]))
+    if not full and not hits:
+        return 0
+    with open(f"{d}/{tag}-state.txt", "w") as f:
+        f.write(adb("shell", "dumpsys", "activity", "processes", check_rc=False, timeout=60)[:20000] + "\n---- top\n")
+        f.write(adb("shell", "top", "-b", "-n", "1", "-H", "-m", "25", check_rc=False, timeout=60))
+        f.write("\n---- /data/anr\n" + adb("shell", "ls", "-la", "/data/anr", check_rc=False))
+    # the ANR reports with every thread's stack (DropBox keeps them; no root needed)
+    with open(f"{d}/{tag}-dropbox-anr.txt", "w") as f:
+        f.write(adb("shell", "dumpsys", "dropbox", "--print", "system_app_anr", "data_app_anr", "system_server_anr", check_rc=False, timeout=120)[:300000])
+    return len(hits)
+
+
 def dismiss_anr():
     """A slow emulator's 'isn't responding' dialog (System UI on a busy host)
     would cover the app: Back answers it with Wait."""
     for _ in range(10):
         if "Not Responding" not in adb("shell", "dumpsys", "window", check_rc=False).split("mCurrentFocus=", 1)[-1][:200]:
             return
+        if len(ANR_SEEN) < 6:
+            ANR_SEEN.append(time.time())
+            n = save_anr_evidence(f"dialog{len(ANR_SEEN)}")
+            print(f"DEBUG ANR dialog on screen (evidence in anr/dialog{len(ANR_SEEN)}-*, {n} log lines)", flush=True)
         adb("shell", "input", "keyevent", "KEYCODE_BACK", check_rc=False)
         time.sleep(2)
 
@@ -265,6 +310,8 @@ def dismiss_anr():
 def start_app(**extra):
     dismiss_anr()
     adb("shell", "am", "force-stop", PKG)
+    if os.environ.get("HXA_KEEP_ANR_EVIDENCE", "1") == "1":
+        save_anr_evidence(f"before-start-{int(time.time())}", full=False)
     adb("logcat", "-c", check_rc=False)
     args = ["shell", "am", "start", "-W", "-n", f"{PKG}/.ConsoleActivity",
             "--es", "node", DEVICE_NODE, "--es", "user", USER, "--es", "password", PASSWORD,
@@ -282,6 +329,28 @@ def wait_app(cond, timeout=90):
         if st and cond(st):
             return st
         time.sleep(2)
+    # not met: keep what the device logged, and say whether the node sent nothing
+    # or the device did not show it
+    try:
+        os.makedirs(os.path.join(OUT, "anr"), exist_ok=True)
+        # every thread's stack of the app (SIGQUIT: ART writes them to the log and /data/anr)
+        pid = adb("shell", "pidof", PKG, check_rc=False).strip().split()[:1]
+        if pid:
+            adb("shell", "kill", "-3", pid[0], check_rc=False)
+            time.sleep(4)
+            subprocess.run([ADB, "root"], capture_output=True, timeout=60)
+            subprocess.run([ADB, "wait-for-device"], capture_output=True, timeout=120)
+            with open(os.path.join(OUT, "anr", f"stall-{int(time.time())}-threads.txt"), "w") as f:
+                f.write(adb("shell", "sh", "-c", f"for x in $(ls -t /data/anr/anr_* | head -2); do echo \"=== $x\"; cat $x; done", check_rc=False, timeout=120)[:600000])
+        with open(os.path.join(OUT, "anr", f"stall-{int(time.time())}-logcat.txt"), "w") as f:
+            f.write(adb("logcat", "-d", "-b", "all", "-v", "threadtime", "-t", "1500", check_rc=False, timeout=120))
+    except BaseException as e:
+        print(f"DEBUG stall logcat unreadable: {e}", flush=True)
+    try:
+        ns = session_stats()
+        print(f"DEBUG wait_app gave up after {timeout} s: app stats {st}; node session stats {ns}; host load {open('/proc/loadavg').read().strip()}; adb stalls {len(ADB_STALLS)}", flush=True)
+    except Exception as e:
+        print(f"DEBUG wait_app gave up after {timeout} s: app stats {st}; node stats unreadable: {e}", flush=True)
     return st
 
 
@@ -766,6 +835,8 @@ if TOOLS_ISO and LINUX_IMAGE and not RELEASE:
 else:
     print("SKIP files: no guest tools CD / Debian test image given (HXA_TOOLS_ISO, HXA_LINUX_IMAGE)", flush=True)
 
+save_anr_evidence("final", full=False)
+check(not OWN_ANR, f"the app itself never hit an ANR during the run (am_anr lines naming {PKG}: {OWN_ANR[:2]})")
 print("RESULTS " + json.dumps(RESULTS), flush=True)
 with open(os.path.join(OUT, "results.json"), "w") as f:
     json.dump(RESULTS, f, indent=1)
