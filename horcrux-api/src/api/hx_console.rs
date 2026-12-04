@@ -1626,7 +1626,13 @@ mod qemu {
                 user: t.username.clone(),
                 profile: t.profile,
                 allow_input: t.allow_input,
-                encoder_caps: Default::default(),
+                // the agent in the container encodes H.264 (capture_problem
+                // refuses one without it): the node only negotiates the
+                // codec and forwards, it never encodes this session
+                encoder_caps: hxc::encode::EncoderCaps {
+                    libx264: true,
+                    ..Default::default()
+                },
                 settings: settings.clone(),
                 qmp_socket: std::path::PathBuf::new(),
                 agent_only: true,
