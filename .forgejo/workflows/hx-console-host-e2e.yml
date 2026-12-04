@@ -125,7 +125,7 @@ jobs:
         run: |
           set -o pipefail
           /tmp/pw/bin/python horcrux-api/tests/hx_console_host_e2e.py --disk /tmp/hxh-install/target.qcow2 \
-            --key /tmp/hxh-install/test_key --api /tmp/horcrux-api --agent /tmp/horcrux-guest-agent \
+            --key /tmp/hxh-install/test_key --vars /tmp/hxh-install/OVMF_VARS.fd --api /tmp/horcrux-api --agent /tmp/horcrux-guest-agent \
             --ui horcrux-api/horcrux-ui/dist --repo "$PWD" --out /tmp/hxh-e2e 2>&1 | tee /tmp/hxh-e2e.log
           grep -E '^(LATENCY|RESULTS)' /tmp/hxh-e2e.log || true
 

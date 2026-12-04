@@ -278,6 +278,39 @@ pub fn end_headless(user: &str) -> bool {
     }
 }
 
+/// `systemd-run` when systemd is the init system (None: start the helper
+/// directly, as on OpenRC).
+fn systemd_run() -> Option<&'static str> {
+    if !Path::new("/run/systemd/system").is_dir() {
+        return None;
+    }
+    ["/usr/bin/systemd-run", "/bin/systemd-run"]
+        .into_iter()
+        .find(|p| Path::new(p).exists())
+}
+
+fn remember(user: &str, pid: u32, sock: &Path) {
+    if let Ok(mut m) = headless().lock() {
+        m.insert(
+            user.to_string(),
+            Headless {
+                pid,
+                socket: sock.to_path_buf(),
+                viewers: 0,
+                since: Instant::now(),
+            },
+        );
+    }
+}
+
+fn forget(user: &str, pid: u32) {
+    if let Ok(mut m) = headless().lock() {
+        if m.get(user).map(|h| h.pid == pid).unwrap_or(false) {
+            m.remove(user);
+        }
+    }
+}
+
 /// The command line of the session helper for `user`.
 pub fn helper_args(s: &HostDesktopSettings, user: &str) -> Vec<String> {
     vec![
@@ -316,39 +349,84 @@ pub async fn start_headless(
     let rt = runtime_dir(uid).await;
     let sock = rt.join(&s.headless_socket);
     let exe = std::env::current_exe().map_err(|e| format!("horcrux-api: {e}"))?;
-    let mut cmd = tokio::process::Command::new(exe);
-    cmd.args(helper_args(s, user))
-        .env("HORCRUX_AGENT_SOCKET", &sock)
-        .env("HORCRUX_WIDTH", size.0.to_string())
-        .env("HORCRUX_HEIGHT", size.1.to_string())
-        .stdin(std::process::Stdio::null())
-        .kill_on_drop(false);
-    let mut child = cmd
-        .spawn()
-        .map_err(|e| format!("headless session helper: {e}"))?;
-    let pid = child.id().unwrap_or(0);
-    if let Ok(mut m) = headless().lock() {
-        m.insert(
-            user.to_string(),
-            Headless {
-                pid,
-                socket: sock.clone(),
-                viewers: 0,
-                since: Instant::now(),
-            },
-        );
-    }
-    // reap it when it ends, and forget the session
-    let u = user.to_string();
-    tokio::spawn(async move {
-        let st = child.wait().await;
-        tracing::info!("console: headless desktop session of {u} ended ({st:?})");
-        if let Ok(mut m) = headless().lock() {
-            if m.get(&u).map(|h| h.pid == pid).unwrap_or(false) {
-                m.remove(&u);
+    let env = [
+        ("HORCRUX_AGENT_SOCKET", sock.display().to_string()),
+        ("HORCRUX_WIDTH", size.0.to_string()),
+        ("HORCRUX_HEIGHT", size.1.to_string()),
+    ];
+    let _helper_pid = match systemd_run() {
+        // under systemd the helper runs as its own transient service: the
+        // node's unit may be sandboxed (ProtectHome, PrivateTmp), a login
+        // session must not inherit that
+        Some(run) => {
+            let unit = format!("horcrux-desktop-{user}");
+            let mut cmd = tokio::process::Command::new(run);
+            cmd.args(["--quiet", "--collect", "--unit", &unit, "--service-type=exec"])
+                .arg(format!(
+                    "--description=Horcrux Console headless desktop of {user}"
+                ));
+            for (k, v) in &env {
+                cmd.arg(format!("--setenv={k}={v}"));
             }
+            let st = cmd
+                .arg(&exe)
+                .args(helper_args(s, user))
+                .stdin(std::process::Stdio::null())
+                .status()
+                .await
+                .map_err(|e| format!("systemd-run: {e}"))?;
+            if !st.success() {
+                return Err(format!("systemd-run {unit} failed ({st})"));
+            }
+            let mut pid = 0;
+            for _ in 0..50 {
+                let o = tokio::process::Command::new("systemctl")
+                    .args(["show", "-p", "MainPID", "--value", &unit])
+                    .output()
+                    .await
+                    .map_err(|e| format!("systemctl: {e}"))?;
+                pid = String::from_utf8_lossy(&o.stdout).trim().parse().unwrap_or(0);
+                if pid != 0 {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            if pid == 0 {
+                return Err(format!("the headless desktop service {unit} did not start"));
+            }
+            remember(user, pid, &sock);
+            // forget the session when the service's process is gone
+            let u = user.to_string();
+            tokio::spawn(async move {
+                while Path::new(&format!("/proc/{pid}")).exists() {
+                    tokio::time::sleep(Duration::from_secs(2)).await;
+                }
+                tracing::info!("console: headless desktop session of {u} ended");
+                forget(&u, pid);
+            });
+            pid
         }
-    });
+        None => {
+            let mut cmd = tokio::process::Command::new(&exe);
+            cmd.args(helper_args(s, user))
+                .envs(env.iter().map(|(k, v)| (*k, v.as_str())))
+                .stdin(std::process::Stdio::null())
+                .kill_on_drop(false);
+            let mut child = cmd
+                .spawn()
+                .map_err(|e| format!("headless session helper: {e}"))?;
+            let pid = child.id().unwrap_or(0);
+            remember(user, pid, &sock);
+            // reap it when it ends, and forget the session
+            let u = user.to_string();
+            tokio::spawn(async move {
+                let st = child.wait().await;
+                tracing::info!("console: headless desktop session of {u} ended ({st:?})");
+                forget(&u, pid);
+            });
+            pid
+        }
+    };
     let until = Instant::now() + Duration::from_millis(s.headless_start_ms as u64);
     loop {
         if socket_ok(&sock, uid).is_ok() && tokio::net::UnixStream::connect(&sock).await.is_ok() {

@@ -34,6 +34,7 @@ screenshots (browser and the VM's screen) in OUT.
 import argparse
 import importlib.util
 import json
+import re
 import os
 import shlex
 import shutil
@@ -51,6 +52,7 @@ import urllib.request
 HERE = os.path.dirname(os.path.abspath(__file__))
 ap = argparse.ArgumentParser()
 ap.add_argument("--disk", required=True, help="installed desktop edition (qcow2; a snapshot overlay is used, the disk is not changed)")
+ap.add_argument("--vars", default="", help="the install's UEFI variables (qemu-test.py's OVMF_VARS.fd; empty: legacy BIOS boot)")
 ap.add_argument("--key", required=True, help="root ssh key of the installed system (qemu-test.py's test_key)")
 ap.add_argument("--api", required=True)
 ap.add_argument("--ui", required=True)
@@ -139,7 +141,7 @@ def latency_summary(name, values):
 # ------------------------------------------------------------------ the VM
 class Boot:
     """The installed disk under a throw-away overlay: virtio-vga 1280x800,
-    USB keyboard/tablet, QMP, ssh + the web UI (443) + the relay (UDP and
+    USB keyboard/tablet, QMP, ssh + the relay (UDP and
     TCP) forwarded to the runner's loopback."""
 
     def __init__(self):
@@ -149,7 +151,7 @@ class Boot:
         subprocess.check_call(["qemu-img", "create", "-q", "-f", "qcow2", "-F", "qcow2", "-b",
                                os.path.abspath(A.disk), self.overlay])
         self.ssh, self.https, rp = free_port(), free_port(), A.relay_port
-        fwd = (f"hostfwd=tcp:127.0.0.1:{self.ssh}-:22,hostfwd=tcp:127.0.0.1:{self.https}-:443,"
+        fwd = (f"hostfwd=tcp:127.0.0.1:{self.ssh}-:22,"
                f"hostfwd=tcp:127.0.0.1:{rp}-:{rp},hostfwd=udp:127.0.0.1:{rp}-:{rp}")
         q = [A.qemu, "-machine", "pc", "-cpu", os.environ.get("QEMU_TEST_CPU", "host" if os.access("/dev/kvm", os.W_OK) else "max"),
              "-m", str(A.mem), "-smp", str(A.smp),
@@ -157,6 +159,15 @@ class Boot:
              "-netdev", f"user,id=n0,{fwd}", "-device", "virtio-net-pci,netdev=n0",
              "-device", "virtio-vga,xres=1280,yres=800", "-device", "qemu-xhci,id=xhci", "-device", "usb-kbd,bus=xhci.0",
              "-device", "usb-tablet,bus=xhci.0", "-qmp", f"unix:{self.qmp},server=on,wait=off", "-display", "none", "-no-reboot"]
+        if A.vars:
+            code = next((c for c in ("/usr/share/OVMF/OVMF_CODE_4M.fd", "/usr/share/OVMF/OVMF_CODE.fd",
+                                     "/usr/share/edk2/x64/OVMF_CODE.4m.fd") if os.path.exists(c)), None)
+            if not code:
+                raise SystemExit("FAIL no OVMF firmware (apt: ovmf)")
+            nv = os.path.join(self.dir, "OVMF_VARS.fd")
+            shutil.copyfile(A.vars, nv)
+            q[q.index("pc")] = "q35"
+            q += ["-drive", f"if=pflash,format=raw,readonly=on,file={code}", "-drive", f"if=pflash,format=raw,file={nv}"]
         if os.access("/dev/kvm", os.W_OK):
             q[1:1] = ["-enable-kvm"]
         self.log = open(os.path.join(OUT, "qemu.log"), "w")
@@ -250,6 +261,8 @@ def call(method, path, body=None, token=None, ok=(200, 201, 202, 204), timeout=1
             status, text = r.status, r.read().decode()
     except urllib.error.HTTPError as e:
         status, text = e.code, e.read().decode()
+    except (urllib.error.URLError, OSError) as e:  # not up yet (TLS reset, refused)
+        status, text = 0, str(e)
     if ok is not None and status not in ok:
         check(False, f"{method} {path} -> {status}: {text[:400]}")
     try:
@@ -306,15 +319,22 @@ getent group hxvm >/dev/null || groupadd hxvm
 id carol >/dev/null 2>&1 || useradd -m -G wheel carol
 id bob >/dev/null 2>&1 || useradd -m -G hxvm bob
 id -nG {USER} | grep -qw wheel || usermod -aG wheel {USER}
-printf '%s\\n' '{USER}:{PW}' 'carol:{PW}' 'bob:{PW}' | chpasswd
+h=$(openssl passwd -6 '{PW}'); for u in {USER} carol bob; do usermod -p "$h" $u; done
 c=/etc/horcrux/config.toml; touch $c
 grep -q '^operator_groups' $c || {{ if grep -q '^\\[auth\\]' $c; then sed -i '/^\\[auth\\]/a operator_groups = ["hxvm"]' $c; else printf '\\n[auth]\\noperator_groups = ["hxvm"]\\n' >> $c; fi; }}
 rc-service libvirtd start >/dev/null 2>&1 || true
 rc-service horcrux-api start
 """, timeout=300)
 check(rc == 0, f"accounts owner/carol (wheel) and bob (hxvm -> VMAdmin), horcrux-api started ({o[-300:]!r})")
-up = wait_for(lambda: call("GET", "/health", ok=None)[0] in (200, 401) or None, 120, 2)
-check(bool(up), f"the node's web UI answers on the VM's port 443 ({BASE})")
+# the node listens where its config says ([server] port; the image default may differ from 443):
+# read the port from its own log and forward it, rather than assuming one
+port = wait_for(lambda: (re.findall(r"API listening on https://[^:]+:(\d+)",
+                                    out("sed 's/\\x1b\\[[0-9;]*m//g' /var/log/horcrux/horcrux-api.log 2>/dev/null | tail -400"))
+                         or [None])[-1], 120, 2)
+check(bool(port), f"the node logs the HTTPS port it listens on ({port})")
+BOOT.vm.qmp("human-monitor-command", **{"command-line": f"hostfwd_add tcp:127.0.0.1:{BOOT.https}-:{port}"})
+up = wait_for(lambda: call("GET", "/console/settings", ok=None)[0] in (200, 401, 403) or None, 180, 2)
+check(bool(up), f"the node's web UI answers on the VM's port {port} ({BASE})")
 uid = gsl.uid_of(vm, USER)
 RESULTS["owner_uid"] = uid
 OWNER = login(USER)

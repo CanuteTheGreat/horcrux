@@ -29,7 +29,12 @@ LimitNOFILE=65536
 # Security hardening
 ProtectSystem=strict
 ReadWritePaths=/var/lib/horcrux /var/run/qemu-server /var/log/horcrux
-ProtectHome=yes
+# users' homes stay hidden; their runtime directories are visible read-only:
+# the Horcrux Console reaches the desktop agent of a user's session there
+# ($XDG_RUNTIME_DIR/horcrux-console/agent.sock; headless desktop sessions run
+# as their own transient units through systemd-run, outside this sandbox)
+ProtectHome=tmpfs
+BindReadOnlyPaths=-/run/user
 PrivateTmp=yes
 NoNewPrivileges=false
 

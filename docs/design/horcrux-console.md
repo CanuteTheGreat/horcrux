@@ -1647,6 +1647,129 @@ Open (C6a):
 - Define container support for audio, microphone and printer redirection.
   USB redirection currently depends on the VM's QEMU USB controller.
 
+### C6 status (this computer's own desktop, part 2; 2026-12-04)
+
+Done (branch `feat/hxc-c6-host`):
+
+- **Desktop agent in each graphical session.** The same
+  `horcrux-guest-agent`, started by the session (systemd user unit
+  `horcrux-console-agent.service`, wanted by `graphical-session.target`,
+  and the XDG autostart entry `horcrux-console-agent.desktop` for OpenRC /
+  elogind sessions; `X-GNOME-HiddenUnderSystemd`/`X-systemd-skip` keep it
+  to one) with `--host-desktop=auto`: on a computer without
+  `/usr/bin/horcrux-api` (`host_desktop_marker`) it exits at once, so the
+  package is safe in VMs. It listens on
+  `$XDG_RUNTIME_DIR/horcrux-console/agent.sock` (0600, directory 0700),
+  accepts only uid 0 peers (SO_PEERCRED) and one connection at a time.
+- **Wayland** (GNOME, the desktop edition): the RemoteDesktop portal with a
+  ScreenCast source (zbus): CreateSession, SelectDevices (keyboard +
+  pointer, `persist_mode` 2 with the restore token kept per viewer under
+  `$XDG_RUNTIME_DIR/horcrux-console/consent`, 0600), SelectSources (one
+  monitor, embedded cursor), Start (the portal's own dialog is the
+  consent), OpenPipeWireRemote; a PipeWire consumer (pipewire-rs, MIT,
+  cargo feature `pipewire`, Gentoo USE=wayland) takes BGRx/RGBx shared
+  memory frames and FFmpeg encodes them with the usual low-delay H.264
+  settings; input goes through `NotifyKeyboardKeycode`,
+  `NotifyPointerMotionAbsolute`, `NotifyPointerButton`,
+  `NotifyPointerAxisDiscrete`. The answer is reported as `granted`,
+  `restored` (the token held: answered faster than `consent_restored_ms`
+  without a dialog), `denied` or `timeout`. `consent = always` (the user's
+  own `~/.config/horcrux/console-agent.conf`) asks every time;
+  `--forget-consent` drops the remembered tokens.
+- **X11** (Xfce and other X desktops): x11grab + XTEST after the agent's
+  own question (`consent_command`, `auto` = zenity, kdialog, yad, Xdialog,
+  gxmessage, xmessage; default button Deny); a no, a closed dialog, no
+  tool or no answer within `consent_timeout_secs` refuses.
+- **Indicator.** GNOME shows its screen-sharing indicator while the portal
+  session runs; the agent also posts a desktop notification naming the
+  viewer (`notify_viewers`). Clipboard, files and input flow only after the
+  user allowed the viewer.
+- **Node.** `/api/console/host/<user|me>/hxc` (page), `/status`, `/ticket`,
+  `/sessions`, `/sessions/:id`, broker key `host/<user>`, the container's
+  agent-only session path (`issue_agent_ticket`, `take_over`, one
+  `start_session`), resume grants re-checked like a container's. The
+  session is found through logind/elogind D-Bus (`ListSessions`, a `user`
+  class `wayland`/`x11` session that is not closing, active first); the node
+  connects as root and accepts only a socket owned by, and served by a
+  process of, that user. Availability says exactly why not: console or
+  host desktop off, not a computer account (sign in as `<name>@pam`), no
+  Sys.Console.Desktop for someone else's desktop, signed in nowhere (and
+  for someone else), headless off or not installed, no agent in the
+  session, no PipeWire build, no H.264, someone else viewing.
+- **RBAC.** Your own computer account views your own session (input,
+  clipboard, files). Another user's needs `Sys.Console.Desktop` on
+  `/nodes/<node>` (in SysAdmin; Administrator has it) and still that user's
+  answer on the desktop; view and input only (their clipboard and files
+  stay theirs); never a headless session for someone else.
+- **Audit.** Session start/end as for every console session, plus
+  `ConsoleConsent` for each answer (`pending`, `granted`, `restored`,
+  `headless`; `denied`/`timeout` as `ConsoleAccessDenied`) and headless
+  sessions started/ended; refused requests as `ConsoleAccessDenied`. The
+  node also ends a session whose consent stays pending longer than
+  `host_desktop.consent_wait_secs`.
+- **Headless login.** A user signed in to no desktop who opens their own:
+  `horcrux-api desktop-session --service horcrux-desktop --user U --type
+  wayland -- /usr/libexec/horcrux/horcrux-desktop-headless` (run by the
+  node, before any runtime threads) checks the account (`pam_acct_mgmt`)
+  and opens a real PAM session (`/etc/pam.d/horcrux-desktop`: auth and
+  password `pam_deny`, account and session `system-login`, so
+  pam_systemd/pam_elogind register it with its runtime directory), then
+  runs the program as the user in its own process group. The program
+  starts a session bus if there is none, PipeWire/WirePlumber where no
+  session manager does, `gnome-shell --headless`, and the agent in
+  `--headless` mode recording a Mutter virtual monitor (Mutter's own
+  RemoteDesktop/ScreenCast API, `RecordVirtual`) sized to the viewer's
+  window (the ticket carries it; a later window size makes a new virtual
+  monitor); X desktops get Xvfb at that size and x11grab. No consent is
+  asked (the viewer is the account's owner). Logging out of it ends it;
+  nobody viewing for `headless_idle_secs` (600) signs it out (SIGTERM,
+  then the PAM session is closed).
+- **Settings** (`[console.host_desktop]`, System > Horcrux Console > This
+  computer's desktop): `enabled`, `agent_socket`, `agent_wait_ms`,
+  `consent_wait_secs`, `headless`, `headless_command`,
+  `headless_pam_service`, `headless_session_type`, `headless_idle_secs`,
+  `headless_start_ms`, `headless_socket`. Agent side
+  (`/etc/horcrux/guest-tools.conf`, the user's file for consent keys):
+  `host_desktop`, `host_capture`, `consent`, `consent_timeout_secs`,
+  `consent_command`, `notify_viewers`, `portal_app_id`, `headless_*`.
+- **UI.** Node menu "This Computer's Desktop" (`/system/desktop`): what
+  will happen (headless session, or the desktop asks first), open here or
+  in a new window, another user's desktop for administrators, and the
+  exact reason when it cannot be shown. The client shows "Waiting for
+  <user> to allow this session on the desktop" and the refusal.
+- **Packages.** `app-emulation/horcrux-guest-tools` (USE=wayland builds the
+  PipeWire capture and pulls xdg-desktop-portal; installs the user unit,
+  its `graphical-session.target.wants` link, the autostart entry and
+  `org.horcrux.ConsoleAgent.desktop`); the nfpm packages ship the same
+  files (their static agent captures X11 only); `app-emulation/horcrux`
+  (USE=pam) and the manager tarball (`horcrux-bin`) install
+  `/etc/pam.d/horcrux-desktop` and the headless program.
+
+**Proof:** `.forgejo/workflows/hx-console-host-e2e.yml` (kvm-x86_64),
+RUNPROOF_HOST
+
+**Security model.** The agent of a session serves root only; the node
+serves the session's own user only (socket ownership and the serving
+process's uid are both checked) or someone holding Sys.Console.Desktop,
+and the desktop's user decides each new viewer on their own screen
+(portal dialog or the X11 question; denial and timeout refuse). The
+restore token is per viewer, so allowing one viewer never allows another.
+Nothing flows before the answer: no picture, input, clipboard or files.
+Headless sessions are only ever started for the viewer's own account, run
+under the system's login account checks, and end when idle. Every answer
+and every refusal is audited.
+
+Limits: one viewer per desktop at a time; a signed-in session shows the
+monitor the user picks in the dialog (one); no audio, microphone, USB or
+printer from the host desktop; the static (musl) agent of the Debian/RPM/APK
+packages captures X11 sessions only (Wayland needs the PipeWire build);
+KDE Plasma and other Wayland desktops use the same portals but only GNOME
+was run in CI; the X11 path (Xfce) and the systemd user unit were not run
+in CI (the desktop edition image is GNOME on OpenRC); the native
+Android/iOS/desktop apps were not run against this computer's desktop in
+CI (the browser client was); the desktop edition images do not yet
+install horcrux-guest-tools by default.
+
 ### C7 status (phones and tablets; step 1 = mobile web, 2026-11-29)
 
 C7 was last in the phase order and is now pulled forward: the supported
