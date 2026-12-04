@@ -241,8 +241,28 @@ pub fn cloudinit_seed(disk: &std::path::Path) -> PathBuf {
     disk.with_extension("cidata.iso")
 }
 
+/// UEFI firmware images for aarch64 `virt` guests, in order: QEMU's own
+/// edk2 build (Gentoo, Fedora, upstream installs), Debian/Ubuntu
+/// qemu-efi-aarch64, Fedora/Arch edk2, Debian AAVMF (64 MiB flash image).
+pub const AARCH64_FIRMWARE: &[&str] = &[
+    "/usr/share/qemu/edk2-aarch64-code.fd",
+    "/usr/share/qemu-efi-aarch64/QEMU_EFI.fd",
+    "/usr/share/edk2/aarch64/QEMU_EFI.fd",
+    "/usr/share/edk2/aarch64/QEMU_EFI.silent.fd",
+    "/usr/share/AAVMF/AAVMF_CODE.fd",
+];
+
+/// The first firmware image of `candidates` that exists.
+pub fn aarch64_firmware(candidates: &[&str]) -> Option<String> {
+    candidates
+        .iter()
+        .find(|p| std::path::Path::new(p).is_file())
+        .map(|p| p.to_string())
+}
+
 /// Whether `vm` boots with UEFI (OVMF): only x86 guests set to OVMF (the
-/// ARM/RISC-V `virt` machines bring their own firmware).
+/// aarch64 `virt` machine gets edk2 through `-bios`, see
+/// [`AARCH64_FIRMWARE`]; RISC-V `virt` brings OpenSBI).
 pub fn uses_ovmf(vm: &QemuVm) -> bool {
     vm.architecture == horcrux_common::VmArchitecture::X86_64
         && vm.hardware.firmware == horcrux_common::Firmware::Ovmf
@@ -343,6 +363,14 @@ pub fn qemu_command(
         Some(cpu) => args.extend(["-cpu".into(), cpu]),
         None if !x86 => args.extend(["-cpu".into(), "max".into()]),
         None => {}
+    }
+    // QEMU's aarch64 `virt` machine loads no firmware by itself: without
+    // UEFI (edk2) from the distribution the guest boots neither a disk nor
+    // an ISO (a blank screen).
+    if vm.architecture == horcrux_common::VmArchitecture::Aarch64 {
+        if let Some(fw) = aarch64_firmware(AARCH64_FIRMWARE) {
+            args.extend(["-bios".into(), fw]);
+        }
     }
 
     // CPU topology and memory.
@@ -2984,6 +3012,19 @@ mod tests {
         assert!(args
             .join(" ")
             .ends_with("-S -incoming defer -daemonize -pidfile /var/run/horcrux-vm-t1.pid"));
+    }
+
+    #[test]
+    fn aarch64_firmware_is_the_first_image_found() {
+        let d = tempfile::tempdir().unwrap();
+        let a = d.path().join("a.fd");
+        let b = d.path().join("b.fd");
+        std::fs::write(&b, b"fw").unwrap();
+        let (a, b) = (a.to_str().unwrap(), b.to_str().unwrap());
+        assert_eq!(aarch64_firmware(&[a, b]), Some(b.to_string()));
+        std::fs::write(a, b"fw").unwrap();
+        assert_eq!(aarch64_firmware(&[a, b]), Some(a.to_string()));
+        assert_eq!(aarch64_firmware(&["/nonexistent/x.fd"]), None);
     }
 
     #[test]
