@@ -341,9 +341,17 @@ mod usb_native {
     pub fn open(vid: u16, pid: u16, bus: u8, addr: u8) -> Result<Probe, ConsoleError> {
         usbdev::open(vid, pid, bus, addr).map_err(failed)
     }
+    #[cfg(unix)]
     pub fn open_fd(fd: i32, name: &str) -> Result<Probe, ConsoleError> {
         // SAFETY: the Android binding transfers an owned USB descriptor.
         unsafe { usbdev::open_fd(fd, name) }.map_err(failed)
+    }
+
+    #[cfg(not(unix))]
+    pub fn open_fd(_: i32, _: &str) -> Result<Probe, ConsoleError> {
+        Err(failed(
+            "USB file descriptors are unavailable on this system",
+        ))
     }
 }
 

@@ -152,6 +152,10 @@ final class CoreTransport: ConsoleTransport, @unchecked Sendable {
             o.lock.unlock()
             if !wanted { o.delegate?.transport(stateChanged: .failed(reason)) }
         }
+
+        // The files UI supplies its handler when present. iOS has no USB host backend.
+        func onFiles(json _: String) {}
+        func onUsb(json _: String) {}
     }
 }
 
