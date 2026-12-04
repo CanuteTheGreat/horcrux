@@ -14,6 +14,9 @@ KEYWORDS="amd64 arm64"
 # would be shadowed), so every default extension of the machine is listed here, in the one compiled db.
 IUSE="awcc systemd"
 
+# -r16: !systemd? gui-libs/display-manager-init (OpenRC's /etc/init.d/display-manager, which the installer enables to start GDM). Nothing in this image's own
+#   dependency chain provides it: xorg-server's `!systemd? ( gui-libs/display-manager-init )` was its only source and the GNOME 50 packages no longer pull xorg-server, so
+#   an installed desktop had no display-manager service (rc-update add failed silently) and booted to a text login (live-iso run 39111, zfs-enc desktop and machine-profile).
 # -r15: net-misc/horcrux-nm-wifi (NetworkManager Wi-Fi backend = wpa_supplicant, not iwd: iwd roam aborts popped "Activation of network connection failed").
 # -r14: app-misc/horcrux-tmux-config (tmux drag-select reaches the desktop clipboard).
 # -r12: horcrux-keyring-pam also makes sure /etc/pam.d/passwd re-keys the login keyring (the systemd profile's passwd only includes system-auth).
@@ -45,6 +48,7 @@ RDEPEND="
 	x11-themes/gentoo-xcursors
 	app-misc/horcrux-tmux-config
 	!systemd? ( >=gnome-base/gnome-session-openrc-49.2-r2 )
+	!systemd? ( gui-libs/display-manager-init )
 "
 BDEPEND="gnome-base/dconf"
 

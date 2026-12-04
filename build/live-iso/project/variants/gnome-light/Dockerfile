@@ -51,6 +51,8 @@ RUN set -e; unset ARCH; export FEATURES="-ccache"; \
       test -f /usr/lib/systemd/user/gnome-session@.target || test -f /usr/lib/systemd/user/gnome-session-wayland@.target; \
     else \
     qlist -IRv gnome-base/gnome-session-openrc | grep -q '::horcrux'; test ! -e /etc/portage/patches/gnome-base/gnome-session-openrc; \
+    # GATE: OpenRC's display-manager service (gui-libs/display-manager-init) must exist, or the installed desktop has nothing to start GDM (it came with xorg-server until GNOME 50 stopped pulling that)\
+    test -x /etc/init.d/display-manager && qfile -q /etc/init.d/display-manager || { echo 'no /etc/init.d/display-manager: gui-libs/display-manager-init missing'; exit 1; }; \
     if grep -q supervise-daemon /etc/user/init.d/gnome-settings-daemon-wayland /etc/user/init.d/gnome-settings-daemon-x11; then echo 'gsd supervisor patch not applied'; exit 1; fi; \
     grep -q 'want pipewire-pulse wireplumber' /etc/user/init.d/gsd || { echo 'gsd audio ordering patch not applied'; exit 1; }; \
     grep -q 'keep the shell there' /etc/user/init.d/gnome-shell || { echo 'gnome-shell user-bus patch not applied'; exit 1; }; \

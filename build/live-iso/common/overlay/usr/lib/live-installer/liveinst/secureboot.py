@@ -126,11 +126,23 @@ def gen_password(n=8):
     return "".join(secrets.choice(PW_ALPHABET) for _ in range(n))
 
 
+def lane_kernel_layers(inst):
+    """ids of the hardware layers whose kernel packages come from a binhost lane (apple-t2): their binary kernel is not signed with a machine key"""
+    return [l.get("id", "?") for l in (getattr(inst, "hw_layers", None) or []) if l.get("kernel", {}).get("packages")]
+
+
 def machine_key(inst):
     """create (or import) the machine key, point Portage at it, queue its enrollment; returns the MokManager password or ''"""
     c, T = inst.c, inst.target
     if not c.get("secure_boot_machine_key", True):
         inst.log("secure boot: no machine key (secure_boot_machine_key = false): kernels installed later must be signed by hand")
+        return ""
+    lane = lane_kernel_layers(inst)
+    if lane:
+        # a hardware layer's kernel comes ready built from its own binhost lane (unsigned, no machine key can sign it): the key's `secureboot modules-sign`
+        # package.use would make every later `horcrux-profile apply` / `emerge --newuse` refuse the lane's binary kernel + ZFS and want a source build
+        # (live-iso run 39111 machine-profile: gentoo-kernel-6.18.65 USE modules-sign* secureboot* -> "would be compiled on this machine")
+        inst.log("secure boot: no machine key: the kernel of hardware layer " + ", ".join(lane) + " comes from its binhost lane, which a machine key cannot sign")
         return ""
     kd = keydir(inst)
     os.makedirs(T + kd, exist_ok=True)

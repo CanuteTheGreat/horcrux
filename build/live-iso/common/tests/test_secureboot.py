@@ -79,6 +79,15 @@ class Installer(unittest.TestCase):
         # product config backups (console menu / web UI) archive /etc/<product>: the private key must not be in there
         self.assertEqual(SB.keydir(mock.Mock(p={"name": "patronus"})), "/etc/secureboot")
 
+    def test_no_machine_key_for_a_lane_kernel(self):
+        # a hardware layer with a binhost kernel lane (apple-t2): the key's secureboot/modules-sign package.use would make its binary kernel + zfs "need a source build"
+        inst = mock.Mock(c={"secure_boot_machine_key": True}, hw_layers=[{"id": "apple-t2", "kernel": {"packages": ["sys-kernel/gentoo-kernel", "sys-fs/zfs"]}}])
+        self.assertEqual(SB.lane_kernel_layers(inst), ["apple-t2"])
+        self.assertEqual(SB.machine_key(inst), "")
+        inst.write.assert_not_called()
+        self.assertEqual(SB.lane_kernel_layers(mock.Mock(hw_layers=[{"id": "surface"}])), [])
+        self.assertEqual(SB.lane_kernel_layers(mock.Mock(spec=[])), [])
+
     def test_password_is_typeable(self):
         for _ in range(50):
             pw = SB.gen_password()
