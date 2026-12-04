@@ -260,6 +260,37 @@ pub fn aarch64_firmware(candidates: &[&str]) -> Option<String> {
         .map(|p| p.to_string())
 }
 
+/// Input devices for the graphical console. x86 machines have PS/2 keyboard
+/// and mouse built in, so they only get the absolute USB tablet (see
+/// VmDisplay::relative_mouse). ARM and RISC-V `virt` machines have no input
+/// device at all: without a USB keyboard (and a tablet or mouse) every key
+/// and click the console sends is dropped.
+fn console_input_args(vm: &QemuVm, x86: bool) -> Vec<String> {
+    let graphical = vm.display.protocol != horcrux_common::DisplayProtocol::None
+        && vm.display.video != horcrux_common::VideoDevice::None;
+    let rel = vm.display.relative_mouse;
+    if !graphical || (x86 && rel) {
+        return Vec::new();
+    }
+    let mut a = Vec::new();
+    if !vm.hardware.usb_controller && vm.hardware.usb.is_empty() {
+        a.extend(["-device".into(), "qemu-xhci,id=hxusb".into()]);
+    }
+    if !rel {
+        a.extend([
+            "-device".into(),
+            "usb-tablet,bus=hxusb.0,id=hxtablet".into(),
+        ]);
+    }
+    if !x86 {
+        if rel {
+            a.extend(["-device".into(), "usb-mouse,bus=hxusb.0,id=hxmouse".into()]);
+        }
+        a.extend(["-device".into(), "usb-kbd,bus=hxusb.0,id=hxkbd".into()]);
+    }
+    a
+}
+
 /// Whether `vm` boots with UEFI (OVMF): only x86 guests set to OVMF (the
 /// aarch64 `virt` machine gets edk2 through `-bios`, see
 /// [`AARCH64_FIRMWARE`]; RISC-V `virt` brings OpenSBI).
@@ -448,20 +479,7 @@ pub fn qemu_command(
     }
 
     args.extend(device_args(&vm.hardware, &vm.disk_path));
-    // Absolute pointer for the graphical console (see VmDisplay::relative_mouse).
-    if x86
-        && vm.display.protocol != horcrux_common::DisplayProtocol::None
-        && vm.display.video != horcrux_common::VideoDevice::None
-        && !vm.display.relative_mouse
-    {
-        if !vm.hardware.usb_controller && vm.hardware.usb.is_empty() {
-            args.extend(["-device".into(), "qemu-xhci,id=hxusb".into()]);
-        }
-        args.extend([
-            "-device".into(),
-            "usb-tablet,bus=hxusb.0,id=hxtablet".into(),
-        ]);
-    }
+    args.extend(console_input_args(vm, x86));
     args.extend(super::advanced::device_args(vm));
 
     // Serial console, QMP, display protocol, video and sound.
@@ -3365,6 +3383,39 @@ esac
         v.display.relative_mouse = true;
         let a = qemu_command(&v, &rt, true, None).1.join(" ");
         assert!(!a.contains("usb-tablet"), "{a}");
+    }
+
+    #[test]
+    fn an_arm_console_gets_a_usb_keyboard_and_pointer() {
+        // ARM virt has no PS/2: without these, console keys and clicks are dropped.
+        let dir = tempfile::tempdir().unwrap();
+        let mut v = temp_vm(dir.path(), "armin");
+        v.architecture = VmArchitecture::Aarch64;
+        v.display.protocol = horcrux_common::DisplayProtocol::Vnc;
+        v.display.video = horcrux_common::VideoDevice::Std;
+        let rt = super::super::display::DisplayRuntime::plan(&v.disk_path, &v.display).unwrap();
+        let a = qemu_command(&v, &rt, false, None).1.join(" ");
+        assert!(
+            a.contains("-device qemu-xhci,id=hxusb -device usb-tablet,bus=hxusb.0,id=hxtablet -device usb-kbd,bus=hxusb.0,id=hxkbd"),
+            "{a}"
+        );
+        v.display.relative_mouse = true;
+        let a = qemu_command(&v, &rt, false, None).1.join(" ");
+        assert!(!a.contains("usb-tablet"), "{a}");
+        assert!(
+            a.contains("usb-mouse,bus=hxusb.0") && a.contains("usb-kbd,bus=hxusb.0"),
+            "{a}"
+        );
+        // x86 keeps its built-in PS/2 keyboard
+        v.architecture = VmArchitecture::X86_64;
+        v.display.relative_mouse = false;
+        let a = qemu_command(&v, &rt, true, None).1.join(" ");
+        assert!(!a.contains("usb-kbd") && !a.contains("usb-mouse"), "{a}");
+        // no graphical console, no input devices
+        v.architecture = VmArchitecture::Aarch64;
+        v.display.protocol = horcrux_common::DisplayProtocol::None;
+        let a = qemu_command(&v, &rt, false, None).1.join(" ");
+        assert!(!a.contains("usb-kbd") && !a.contains("hxusb"), "{a}");
     }
 
     #[test]
