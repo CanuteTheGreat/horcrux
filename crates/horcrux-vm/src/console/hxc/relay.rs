@@ -40,6 +40,8 @@ pub struct RelayStatus {
     pub running: bool,
     pub listen: Option<String>,
     pub tcp: bool,
+    /// TURN over TLS on the HTTPS port(s).
+    pub tls: bool,
     /// What clients are told (empty host = the address they used for the UI).
     pub public_address: String,
     pub public_port: u16,
@@ -276,9 +278,43 @@ fn host_only(host: &str) -> String {
     }
 }
 
+/// Port part of an HTTP Host header, when it names one.
+fn port_of(host: &str) -> Option<u16> {
+    let h = host.trim();
+    let rest = if h.starts_with('[') {
+        h.split_once(']').map(|(_, r)| r)?
+    } else if h.matches(':').count() == 1 {
+        &h[h.find(':')?..]
+    } else {
+        return None;
+    };
+    rest.strip_prefix(':')?.parse().ok()
+}
+
+/// A TURN-over-TLS connection the node's HTTPS listener accepted: served
+/// by the relay while it runs with `relay_tls` on, else `None` (closed).
+pub fn tls_handoff<S>(
+    io: S,
+    peer: SocketAddr,
+) -> Option<std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>>
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Send + 'static,
+{
+    let server = {
+        let g = RELAY.lock().ok()?;
+        let r = g.as_ref()?;
+        if !r.wan.relay_tls {
+            return None;
+        }
+        r.relay.stream_server()
+    };
+    Some(Box::pin(async move { server.serve(io, peer).await }))
+}
+
 /// ICE servers for a new session (`tag` = the ticket's relay tag), when
-/// the relay runs. `ui_host` is the Host header the client used.
-pub fn ice_servers(ui_host: Option<&str>, tag: &str) -> Vec<IceServer> {
+/// the relay runs. `ui_host` is the Host header the client used; `https`:
+/// the node terminates HTTPS itself (TURN over TLS shares its port).
+pub fn ice_servers(ui_host: Option<&str>, tag: &str, https: bool) -> Vec<IceServer> {
     let Ok(g) = RELAY.lock() else {
         return Vec::new();
     };
@@ -316,6 +352,19 @@ pub fn ice_servers(ui_host: Option<&str>, tag: &str) -> Vec<IceServer> {
     if r.wan.relay_tcp {
         urls.push(format!("turn:{host}:{port}?transport=tcp"));
     }
+    // TURN over TLS: the name and port the client already reached the web
+    // UI on (it validated that certificate), so it passes wherever HTTPS
+    // to the node does.
+    if r.wan.relay_tls && https {
+        if let Some(ui) = ui_host.filter(|h| !host_only(h).is_empty()) {
+            let tls_port = if r.wan.relay_tls_public_port != 0 {
+                r.wan.relay_tls_public_port
+            } else {
+                port_of(ui).unwrap_or(443)
+            };
+            urls.push(format!("turns:{}:{tls_port}?transport=tcp", host_only(ui)));
+        }
+    }
     vec![IceServer {
         urls,
         username,
@@ -347,6 +396,7 @@ pub fn status(s: &ConsoleSettings) -> RelayStatus {
     let mut st = RelayStatus {
         enabled: s.wan.enabled,
         tcp: s.wan.relay_tcp,
+        tls: s.wan.relay_tls,
         public_address: s.wan.relay_public_address.clone(),
         public_port: if s.wan.relay_public_port != 0 {
             s.wan.relay_public_port
@@ -411,6 +461,11 @@ mod tests {
         assert_eq!(host_only("node.example:8006"), "node.example");
         assert_eq!(host_only("10.0.0.5"), "10.0.0.5");
         assert_eq!(host_only("[2001:db8::1]:8006"), "[2001:db8::1]");
+        assert_eq!(port_of("node.example:8006"), Some(8006));
+        assert_eq!(port_of("node.example"), None);
+        assert_eq!(port_of("[2001:db8::1]:8443"), Some(8443));
+        assert_eq!(port_of("[2001:db8::1]"), None);
+        assert_eq!(port_of("2001:db8::1"), None);
         let sdp = "v=0\r\na=candidate:1 1 udp 2113937151 192.168.1.20 50000 typ host\r\n\
                    a=candidate:2 1 udp 41885439 10.77.0.1 61333 typ relay raddr 0.0.0.0 rport 0\r\n";
         assert_eq!(

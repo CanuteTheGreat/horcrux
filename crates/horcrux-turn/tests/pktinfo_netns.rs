@@ -183,13 +183,19 @@ fn scenario(on: bool) -> Vec<IpAddr> {
             let first = Builder::request(method::ALLOCATE)
                 .u32(horcrux_turn::stun::attr::REQUESTED_TRANSPORT, 17 << 24)
                 .fingerprint();
-            c.socket.send_to(&first, server).await.unwrap();
+            c.udp_socket()
+                .unwrap()
+                .send_to(&first, server)
+                .await
+                .unwrap();
             let mut b = vec![0u8; 2048];
-            let (n, from) =
-                tokio::time::timeout(Duration::from_secs(2), c.socket.recv_from(&mut b))
-                    .await
-                    .expect("allocate challenge")
-                    .unwrap();
+            let (n, from) = tokio::time::timeout(
+                Duration::from_secs(2),
+                c.udp_socket().unwrap().recv_from(&mut b),
+            )
+            .await
+            .expect("allocate challenge")
+            .unwrap();
             assert_eq!(Message::parse(&b[..n]).unwrap().class, Class::Error);
             seen.push(from.ip());
             c.allocate(&pass).await.expect("allocate");
@@ -200,7 +206,11 @@ fn scenario(on: bool) -> Vec<IpAddr> {
             let mut got = None;
             for _ in 0..5 {
                 c.send_indication(peer, b"ping").await.unwrap();
-                match tokio::time::timeout(Duration::from_secs(2), c.socket.recv_from(&mut b)).await
+                match tokio::time::timeout(
+                    Duration::from_secs(2),
+                    c.udp_socket().unwrap().recv_from(&mut b),
+                )
+                .await
                 {
                     Ok(r) => {
                         let (n, from) = r.unwrap();

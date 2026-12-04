@@ -304,6 +304,7 @@ fn headless(
     Ok(json!({
         "session": st.session,
         "path": st.path,
+        "relay_transport": st.relay_transport,
         "decoder": dec.describe(),
         "connected_ms": c.connected_ms,
         "frames_decoded": c.decoded,

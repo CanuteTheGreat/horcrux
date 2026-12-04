@@ -426,9 +426,15 @@ pub async fn run() -> anyhow::Result<()> {
         let vms = state.vm_manager.clone();
         tokio::spawn(async move { crate::vm::rxfilter::adopt_running(&vms).await });
     }
-    // Horcrux Console relay (WAN access), when turned on.
+    // Horcrux Console relay (WAN access), when turned on; TURN over TLS
+    // arrives on the HTTPS port(s) and is handed to it.
     #[cfg(feature = "qemu")]
-    crate::console::hxc::relay::apply_spawn(&crate::console::hxc_settings::get());
+    {
+        crate::console::hxc::relay::apply_spawn(&crate::console::hxc_settings::get());
+        horcrux_auth::tls::server::set_turn_handoff(std::sync::Arc::new(|io, peer| {
+            crate::console::hxc::relay::tls_handoff(io, peer)
+        }));
+    }
 
     // Horcrux Console: the same-host native viewer's local socket.
     #[cfg(feature = "qemu")]

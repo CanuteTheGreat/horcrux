@@ -7,6 +7,13 @@
 //! plain HTTP, so `http://host:8443/...` gets a `308` to `https://host:8443/...`
 //! instead of a confusing protocol error. `/api/health*` is answered on plain
 //! HTTP too, so existing liveness probes keep working unchanged.
+//!
+//! TURN over TLS shares the HTTPS ports: a TLS connection that negotiated
+//! ALPN `stun.turn` (RFC 7443), or that negotiated no ALPN and opens with a
+//! STUN message (first byte below 0x40; every HTTP request starts with an
+//! ASCII letter), is handed to the Horcrux Console relay
+//! ([`set_turn_handoff`]), so console clients on networks that pass only
+//! HTTPS reach the relay on 443 with the node's own certificate.
 
 use super::TlsManager;
 use axum::body::Body;
@@ -24,6 +31,138 @@ use std::time::Duration;
 use tokio::net::{TcpListener, TcpStream};
 use tower::ServiceExt;
 
+/// ALPN protocol id of TURN over TLS (RFC 7443).
+pub const ALPN_TURN: &[u8] = b"stun.turn";
+
+/// Any connection the TURN hand-over can take.
+pub trait TurnIo: tokio::io::AsyncRead + tokio::io::AsyncWrite + Send + Unpin {}
+impl<T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Send + Unpin> TurnIo for T {}
+
+/// Serves one TURN-over-TLS connection (the relay); `None` when it is off.
+pub type TurnHandoff = Arc<
+    dyn Fn(
+            Box<dyn TurnIo>,
+            SocketAddr,
+        ) -> Option<std::pin::Pin<Box<dyn Future<Output = ()> + Send>>>
+        + Send
+        + Sync,
+>;
+
+static TURN_HANDOFF: std::sync::RwLock<Option<TurnHandoff>> = std::sync::RwLock::new(None);
+
+/// Register where TURN-over-TLS connections go (the console relay).
+pub fn set_turn_handoff(h: TurnHandoff) {
+    if let Ok(mut g) = TURN_HANDOFF.write() {
+        *g = Some(h);
+    }
+}
+
+fn turn_handoff() -> Option<TurnHandoff> {
+    TURN_HANDOFF.read().ok().and_then(|g| g.clone())
+}
+
+/// A stream with bytes already read from it put back in front.
+struct Prefixed<S> {
+    pre: Vec<u8>,
+    pos: usize,
+    inner: S,
+}
+
+impl<S: tokio::io::AsyncRead + Unpin> tokio::io::AsyncRead for Prefixed<S> {
+    fn poll_read(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        if self.pos < self.pre.len() {
+            let n = (self.pre.len() - self.pos).min(buf.remaining());
+            let start = self.pos;
+            buf.put_slice(&self.pre[start..start + n]);
+            self.pos += n;
+            return std::task::Poll::Ready(Ok(()));
+        }
+        std::pin::Pin::new(&mut self.inner).poll_read(cx, buf)
+    }
+}
+
+impl<S: tokio::io::AsyncWrite + Unpin> tokio::io::AsyncWrite for Prefixed<S> {
+    fn poll_write(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &[u8],
+    ) -> std::task::Poll<std::io::Result<usize>> {
+        std::pin::Pin::new(&mut self.inner).poll_write(cx, buf)
+    }
+    fn poll_flush(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.inner).poll_flush(cx)
+    }
+    fn poll_shutdown(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.inner).poll_shutdown(cx)
+    }
+    fn poll_write_vectored(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        bufs: &[std::io::IoSlice<'_>],
+    ) -> std::task::Poll<std::io::Result<usize>> {
+        std::pin::Pin::new(&mut self.inner).poll_write_vectored(cx, bufs)
+    }
+    fn is_write_vectored(&self) -> bool {
+        self.inner.is_write_vectored()
+    }
+}
+
+/// Serve an accepted TLS connection: TURN (to the relay) or the API.
+async fn serve_tls<S>(tls: S, alpn: Option<Vec<u8>>, app: Router, peer: SocketAddr, conns: Conns)
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Send + Unpin + 'static,
+{
+    use tokio::io::AsyncReadExt;
+    if alpn.as_deref() == Some(ALPN_TURN) {
+        let fut = turn_handoff().and_then(|h| h(Box::new(tls), peer));
+        match fut {
+            Some(f) => f.await,
+            None => tracing::debug!("TURN over TLS from {} but the console relay is off", peer),
+        }
+        return;
+    }
+    if alpn.is_some() {
+        return serve_app(tls, app, peer, conns).await;
+    }
+    // No ALPN (some HTTP clients, browsers' TURN over TLS): the first byte
+    // tells a STUN message (< 0x40) from an HTTP request.
+    let Some(h) = turn_handoff() else {
+        return serve_app(tls, app, peer, conns).await;
+    };
+    let mut tls = tls;
+    let mut first = [0u8; 1];
+    let mut stop = conns.stop.clone();
+    let n = tokio::select! {
+        r = tls.read(&mut first) => match r { Ok(n) => n, Err(_) => return },
+        _ = stop.changed() => return,
+    };
+    if n == 0 {
+        return;
+    }
+    let io = Prefixed {
+        pre: first.to_vec(),
+        pos: 0,
+        inner: tls,
+    };
+    if first[0] < 0x40 {
+        if let Some(f) = h(Box::new(io), peer) {
+            f.await;
+        }
+        return;
+    }
+    serve_app(io, app, peer, conns).await
+}
+
 /// Build the rustls server config around the manager's live certificate.
 pub fn server_config(tls: &TlsManager) -> rustls::ServerConfig {
     let mut cfg = rustls::ServerConfig::builder_with_provider(Arc::new(
@@ -33,7 +172,9 @@ pub fn server_config(tls: &TlsManager) -> rustls::ServerConfig {
     .expect("TLS 1.2/1.3 are supported by the ring provider")
     .with_no_client_auth()
     .with_cert_resolver(tls.resolver());
-    cfg.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+    // A client offering only `stun.turn` (the console clients' TURN over
+    // TLS) gets it; browsers and HTTP clients never offer it.
+    cfg.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec(), ALPN_TURN.to_vec()];
     cfg
 }
 
@@ -195,7 +336,10 @@ async fn handle(
     match first_byte(&stream).await {
         Some(0x16) => {
             match tokio::time::timeout(Duration::from_secs(15), acceptor.accept(stream)).await {
-                Ok(Ok(tls_stream)) => serve_app(tls_stream, app, peer, conns).await,
+                Ok(Ok(tls_stream)) => {
+                    let alpn = tls_stream.get_ref().1.alpn_protocol().map(|a| a.to_vec());
+                    serve_tls(tls_stream, alpn, app, peer, conns).await
+                }
                 Ok(Err(e)) => tracing::debug!("TLS handshake from {} failed: {}", peer, e),
                 Err(_) => tracing::debug!("TLS handshake from {} timed out", peer),
             }
@@ -447,6 +591,124 @@ mod tests {
         // the presented certificate is the manager's
         let fp = mgr.current_info().fingerprint_sha256;
         assert!(!fp.is_empty());
+        let _ = stop.send(());
+    }
+
+    #[derive(Debug)]
+    struct AnyCert;
+    impl rustls::client::danger::ServerCertVerifier for AnyCert {
+        fn verify_server_cert(
+            &self,
+            _: &rustls::pki_types::CertificateDer<'_>,
+            _: &[rustls::pki_types::CertificateDer<'_>],
+            _: &rustls::pki_types::ServerName<'_>,
+            _: &[u8],
+            _: rustls::pki_types::UnixTime,
+        ) -> Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
+            Ok(rustls::client::danger::ServerCertVerified::assertion())
+        }
+        fn verify_tls12_signature(
+            &self,
+            _: &[u8],
+            _: &rustls::pki_types::CertificateDer<'_>,
+            _: &rustls::DigitallySignedStruct,
+        ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+            Ok(rustls::client::danger::HandshakeSignatureValid::assertion())
+        }
+        fn verify_tls13_signature(
+            &self,
+            _: &[u8],
+            _: &rustls::pki_types::CertificateDer<'_>,
+            _: &rustls::DigitallySignedStruct,
+        ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+            Ok(rustls::client::danger::HandshakeSignatureValid::assertion())
+        }
+        fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
+            rustls::crypto::ring::default_provider()
+                .signature_verification_algorithms
+                .supported_schemes()
+        }
+    }
+
+    async fn tls_client(
+        addr: SocketAddr,
+        alpn: &[&[u8]],
+    ) -> tokio_rustls::client::TlsStream<TcpStream> {
+        let mut cfg = rustls::ClientConfig::builder_with_provider(Arc::new(
+            rustls::crypto::ring::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .dangerous()
+        .with_custom_certificate_verifier(Arc::new(AnyCert))
+        .with_no_client_auth();
+        cfg.alpn_protocols = alpn.iter().map(|a| a.to_vec()).collect();
+        let s = TcpStream::connect(addr).await.unwrap();
+        tokio_rustls::TlsConnector::from(Arc::new(cfg))
+            .connect(
+                rustls::pki_types::ServerName::try_from("localhost").unwrap(),
+                s,
+            )
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn turn_over_tls_shares_the_https_port() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        // the "relay": answers "TURN<peer ip>:" followed by what it read
+        set_turn_handoff(Arc::new(|mut io: Box<dyn TurnIo>, peer: SocketAddr| {
+            Some(Box::pin(async move {
+                let mut b = [0u8; 8];
+                if io.read_exact(&mut b).await.is_ok() {
+                    let mut out = format!("TURN{}:", peer.ip()).into_bytes();
+                    out.extend_from_slice(&b);
+                    let _ = io.write_all(&out).await;
+                    let _ = io.shutdown().await;
+                }
+            })
+                as std::pin::Pin<Box<dyn Future<Output = ()> + Send>>)
+        }));
+        let (addr, stop, _mgr, _dir) = start(true).await;
+        let stun = [0x00u8, 0x03, 0x00, 0x00, 0x21, 0x12, 0xA4, 0x42];
+        // ALPN stun.turn: handed over
+        let mut t = tls_client(addr, &[ALPN_TURN]).await;
+        assert_eq!(t.get_ref().1.alpn_protocol(), Some(ALPN_TURN));
+        t.write_all(&stun).await.unwrap();
+        let mut got = Vec::new();
+        t.read_to_end(&mut got).await.unwrap();
+        let mut want = b"TURN127.0.0.1:".to_vec();
+        want.extend_from_slice(&stun);
+        assert_eq!(got, want);
+        // no ALPN, a STUN message first: handed over with its first byte
+        let mut t = tls_client(addr, &[]).await;
+        t.write_all(&stun).await.unwrap();
+        let mut got = Vec::new();
+        t.read_to_end(&mut got).await.unwrap();
+        assert_eq!(got, want);
+        // no ALPN, an HTTP request: the API
+        let mut t = tls_client(addr, &[]).await;
+        t.write_all(b"GET /api/health HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
+            .await
+            .unwrap();
+        let mut got = Vec::new();
+        let _ = t.read_to_end(&mut got).await;
+        let got = String::from_utf8_lossy(&got);
+        assert!(
+            got.starts_with("HTTP/1.1 200") && got.ends_with("ok"),
+            "{got}"
+        );
+        // browsers' ALPN still gets HTTP
+        let t = tls_client(addr, &[b"h2", b"http/1.1"]).await;
+        assert_eq!(t.get_ref().1.alpn_protocol(), Some(&b"h2"[..]));
+        drop(t);
+        let mut t = tls_client(addr, &[b"http/1.1"]).await;
+        t.write_all(b"GET /api/health HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
+            .await
+            .unwrap();
+        let mut got = Vec::new();
+        let _ = t.read_to_end(&mut got).await;
+        assert!(String::from_utf8_lossy(&got).ends_with("ok"));
         let _ = stop.send(());
     }
 

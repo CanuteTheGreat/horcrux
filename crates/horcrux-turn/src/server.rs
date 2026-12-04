@@ -1,5 +1,9 @@
 //! The Horcrux relay: a TURN server (RFC 8656 subset, UDP relaying over
-//! UDP or TCP client connections) built into the node.
+//! UDP, TCP or TLS client connections) built into the node. TURN over TLS
+//! has no listener of its own here: the node's HTTPS port hands over TLS
+//! connections that carry TURN ([`Relay::serve_stream`]), so clients on
+//! networks that pass only HTTPS reach the relay on port 443 with the
+//! node's own certificate.
 //!
 //! Security properties (docs/design/horcrux-console.md section 5 and 12):
 //! * Off unless the node's WAN access is turned on (the caller starts it).
@@ -341,12 +345,50 @@ impl Relay {
     pub fn config(&self) -> &RelayConfig {
         &self.inner.cfg
     }
+
+    /// Serve one client connection that carries TURN framed as on TCP
+    /// (RFC 8656 section 3.1 / RFC 6062 framing), e.g. a TLS connection the
+    /// node's HTTPS listener accepted for TURN. Returns when it closes.
+    pub async fn serve_stream<S>(&self, s: S, src: SocketAddr)
+    where
+        S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Send + 'static,
+    {
+        tcp_conn(self.inner.clone(), s, src).await
+    }
+
+    /// A handle that serves stream connections without holding the relay
+    /// (the relay can be stopped while connections run; they then end).
+    pub fn stream_server(&self) -> StreamServer {
+        StreamServer {
+            inner: Arc::downgrade(&self.inner),
+        }
+    }
 }
 
-async fn tcp_conn(inner: Arc<Inner>, s: tokio::net::TcpStream, src: SocketAddr) {
+/// See [`Relay::stream_server`].
+#[derive(Clone)]
+pub struct StreamServer {
+    inner: std::sync::Weak<Inner>,
+}
+
+impl StreamServer {
+    pub async fn serve<S>(&self, s: S, src: SocketAddr)
+    where
+        S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Send + 'static,
+    {
+        if let Some(inner) = self.inner.upgrade() {
+            tcp_conn(inner, s, src).await
+        }
+    }
+}
+
+async fn tcp_conn<S>(inner: Arc<Inner>, s: S, src: SocketAddr)
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Send + 'static,
+{
     let id = inner.next_conn.fetch_add(1, Ordering::Relaxed);
     let key = ClientKey::Tcp(id);
-    let (mut rd, mut wr) = s.into_split();
+    let (mut rd, mut wr) = tokio::io::split(s);
     let (tx, mut rx) = mpsc::channel::<Vec<u8>>(1024);
     let writer = tokio::spawn(async move {
         while let Some(b) = rx.recv().await {
