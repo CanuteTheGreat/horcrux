@@ -354,8 +354,9 @@ class Tests:
             # the guarantee is that nothing can be written: the device refuses the raw write, and the file system is either
             # not mounted at all (a dirty journal cannot be replayed on a read-only device, so the mount is refused) or is
             # mounted read-only and the touch fails. A read-write mount, or a touch that works, is the only failure.
-            tm = re.search(r"TOUCH-RC=(\d+)", o)
-            mnt = re.search(r"MNT=(.*)", o)
+            # the serial console echoes the typed command ("MNT=$(grep ...)"), so match only the real result lines
+            tm = re.search(r"^TOUCH-RC=(\d+)", o, re.M)
+            mnt = re.search(r"^MNT=(?!\$\()(.*)", o, re.M)
             mounted_rw = bool(mnt and re.search(r"[ ,]rw[ ,]", mnt.group(1) + " "))
             dd_refused = "Operation not permitted" in o or "Permission denied" in o
             touch_failed = bool(tm and tm.group(1) != "0")  # only meaningful when /mnt is the device (else it is the live tmpfs)

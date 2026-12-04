@@ -468,6 +468,12 @@ def judge(img, c, d, disk, start, slack, mark, restart_budget):
              f"qemu exited={exited}, {since} s after the menu (budget {restart_budget} s)")
     else:
         txt, took, exited, _ = boot(img, disk, d, "1", readonly=c.get("readonly", False), limit=budget + 180, mark=mark)
+        if took is not None and took > budget and "then" not in c:
+            # a kernel DID start, only late: a stalled shared host (run 10123: mk-saved-broken 71.0 s while the same case took
+            # 18.5-19.8 s in runs 10121/10123's other cases) is not a regression. Boot once more and judge that boot; GRUB stuck at a
+            # menu never starts a kernel (took is None) and is never retried, and a real slowdown fails both boots.
+            log(f"{c['name']}: kernel started after {took} s (budget {budget} s); retrying the boot once")
+            txt, took, exited, _ = boot(img, disk, d, "1", readonly=c.get("readonly", False), limit=budget + 180, mark=mark)
         got = booted(txt)
         step(f"{c['name']}: a kernel starts with no key pressed within {budget} s of the menu", took is not None and took <= budget,
              f"menu->kernel {took} s")
