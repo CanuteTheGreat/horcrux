@@ -20,6 +20,8 @@
     <string name="cancel">Cancel</string>
     <string name="refresh">Refresh</string>
     <string name="retry">Retry</string>
+    <string name="open_retrying">Could not reach the node for %1$s (%4$s), trying again (%2$d of %3$d) …</string>
+    <string name="open_failed">Could not open %1$s: %2$s</string>
     <string name="login_retrying">Could not reach %1$s (%4$s), trying again (%2$d of %3$d) …</string>
     <string name="log_out">Log out</string>
     <string name="privacy">Privacy policy</string>
