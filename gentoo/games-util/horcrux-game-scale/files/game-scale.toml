@@ -14,9 +14,12 @@ render = "native"
 # "" (gamescope default), linear, nearest, fsr, nis, pixel
 filter = ""
 grab_cursor = false
-# auto = the GPU the game renders on (PRIME offload target, else the discrete GPU of a two-GPU machine); default = gamescope's
-# choice; or "VENDOR:DEVICE" (lspci -nn ids)
+# gamescope's compositing GPU: auto/default = gamescope's choice (never forces the discrete GPU of a hybrid machine, where a
+# nested gamescope cannot start; the game still renders on it), or "VENDOR:DEVICE" (lspci -nn ids; retried without it if it fails)
 vk_device = "auto"
+# Wine DPI of the Proton prefix of a Proton game that runs WITHOUT gamescope (excluded app ids, mode = "off") on a scaled monitor:
+# "auto" = 96 x ceil(scale), "off" = never touch the prefix, or a number such as 192
+proton_dpi = "auto"
 # primary, or a connector name (eDP-1, DP-2, ...)
 monitor = "primary"
 extra_args = []

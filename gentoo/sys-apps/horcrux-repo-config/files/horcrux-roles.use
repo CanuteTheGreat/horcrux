@@ -17,3 +17,24 @@ media-video/ffmpeg vpx x264 -drm -soc
 # ffmpeg (Console encoder) pulls media-libs/harfbuzz (drawtext/libass); harfbuzz's default `cairo` USE (hb-view/hb-shape tools only) dragged x11-libs/cairo into a
 # headless server's world update (daily server-systemd red 2026-11-20). Nothing on a Horcrux host needs harfbuzz's cairo tools.
 media-libs/harfbuzz -cairo
+# app-emulation/horcrux-bin RDEPENDs on sys-process/criu (guest save-state of containers). criu-4.1's PYTHON_COMPAT ends at 3.13 while the
+# current profiles enable only python3_14, so criu and exactly its python dependency chain (dev-python/protobuf + the setuptools/flit build
+# chain) also build for python 3.13, installed side by side. The list is what `emerge -pv sys-process/criu` needs on a fresh stage3
+# (2026-12-03); not dev-python/* (the live images' 10-criu), which would rebuild ~110 unrelated python packages on an installed desktop.
+# REMOVE when ::gentoo's sys-process/criu has python3_14 in PYTHON_COMPAT.
+sys-process/criu PYTHON_TARGETS: python3_13
+dev-python/protobuf PYTHON_TARGETS: python3_13
+dev-python/flit-core PYTHON_TARGETS: python3_13
+dev-python/gpep517 PYTHON_TARGETS: python3_13
+dev-python/installer PYTHON_TARGETS: python3_13
+dev-python/jaraco-context PYTHON_TARGETS: python3_13
+dev-python/jaraco-functools PYTHON_TARGETS: python3_13
+dev-python/jaraco-text PYTHON_TARGETS: python3_13
+dev-python/more-itertools PYTHON_TARGETS: python3_13
+dev-python/packaging PYTHON_TARGETS: python3_13
+dev-python/platformdirs PYTHON_TARGETS: python3_13
+dev-python/setuptools PYTHON_TARGETS: python3_13
+dev-python/setuptools-scm PYTHON_TARGETS: python3_13
+dev-python/trove-classifiers PYTHON_TARGETS: python3_13
+dev-python/vcs-versioning PYTHON_TARGETS: python3_13
+dev-python/wheel PYTHON_TARGETS: python3_13

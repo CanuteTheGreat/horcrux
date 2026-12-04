@@ -19,6 +19,10 @@ The wrapper runs the game directly (no gamescope) when nothing needs fixing: mon
 gamescope (Steam Deck-style session or a launch option that already uses gamescope), mode = "off", HORCRUX_GAME_SCALE=0, an
 excluded app id, gamescope not installed, or the compositor is not mutter. Every decision is logged to
 $XDG_STATE_HOME/horcrux/game-scale.log.
+
+Launcher-based Proton games (a small fixed launcher window that gamescope would blow up to the whole monitor) are better left
+unwrapped (exclude_appids): for those the wrapper sets the Proton prefix's Wine DPI to 96 x ceil(scale) (proton_dpi), so a
+DPI-aware launcher and game draw at the desktop's size in mutter's Xwayland.
 """
 import json
 import math
@@ -56,10 +60,15 @@ DEFAULTS = {
     "filter": "",
     # pass --force-grab-cursor (some games need it for mouse look inside nested gamescope)
     "grab_cursor": False,
-    # Vulkan device for gamescope's compositing: "auto" (the GPU the game renders on: the PRIME offload target, else the discrete
-    # GPU of a two-GPU machine), "default"
-    # (gamescope's choice) or "VENDOR:DEVICE" hex ids as in lspci -nn
+    # Vulkan device for gamescope's compositing: "auto" / "default" (gamescope's choice) or "VENDOR:DEVICE" hex ids as in
+    # lspci -nn. auto never forces the discrete GPU: a nested gamescope composites for mutter, and on a hybrid machine whose
+    # desktop runs on the integrated GPU it cannot start on the discrete one (NVIDIA: exit 1 at once); the game still renders on
+    # the discrete GPU through Proton/PRIME either way. A forced device that fails is retried once without it.
     "vk_device": "auto",
+    # Wine DPI of the Proton prefix for a Proton game that runs WITHOUT gamescope on a scaled monitor (an excluded app id,
+    # mode = off, a launcher game): "auto" = 96 x ceil(scale) (the factor mutter's Xwayland draws X11 content at, so a
+    # DPI-aware launcher/game is drawn at the desktop's size), "off" = leave the prefix alone, or a number (96, 144, 192 ...)
+    "proton_dpi": "auto",
     # which monitor's size to use: "primary" or a connector name (eDP-1, DP-2, ...)
     "monitor": "primary",
     # extra gamescope arguments, inserted before "--"
@@ -96,7 +105,8 @@ def load_config(user_conf=None):
         for k, v in sec.items():
             if k not in DEFAULTS:
                 errors.append(f"{path}: unknown key {k!r}")
-            elif type(v) is not type(DEFAULTS[k]) and not (isinstance(DEFAULTS[k], int) and isinstance(v, int)):
+            elif type(v) is not type(DEFAULTS[k]) and not (isinstance(DEFAULTS[k], int) and isinstance(v, int)) \
+                    and not (k == "proton_dpi" and isinstance(v, int)):
                 errors.append(f"{path}: {k} must be {type(DEFAULTS[k]).__name__}")
             else:
                 cfg[k] = v
@@ -184,19 +194,90 @@ def display_gpus(base="/sys/bus/pci/devices"):
 
 
 def auto_vk_device(env, gpus):
-    """The GPU gamescope should composite on: the one the game renders on, so frames are not copied between GPUs.
-    PRIME offload to NVIDIA (__NV_PRIME_RENDER_OFFLOAD=1) -> that GPU; DRI_PRIME set -> Mesa decides, leave gamescope's choice;
-    a hybrid laptop/desktop (one boot GPU + one other) -> the other (discrete) GPU, where DXVK/VKD3D-Proton render by default;
-    a single GPU -> None (gamescope's choice)."""
-    if env.get("__NV_PRIME_RENDER_OFFLOAD") == "1":
-        nv = [g for g, _b in gpus if g.startswith("10de:")]
-        return nv[0] if nv else None
-    if env.get("DRI_PRIME"):
-        return None
-    others = [g for g, boot in gpus if not boot]
-    if len(gpus) == 2 and len(others) == 1:
-        return others[0]
+    """The compositing device for vk_device = "auto": always gamescope's own choice (None). Forcing the discrete GPU of a hybrid
+    machine (where mutter runs on the integrated one) makes a nested gamescope exit at once, and the game renders on the GPU
+    Proton/PRIME picks no matter which device gamescope composites on. env and gpus are kept for callers and tests."""
     return None
+
+
+# ------------------------------------------------------------------ Wine DPI (Proton prefixes)
+WINE_FONTS_KEY = "[System\\\\ControlSet001\\\\Hardware Profiles\\\\Current\\\\Software\\\\Fonts]"
+
+
+def target_dpi(cfg, scale):
+    """The Wine DPI for an unwrapped Proton game on a monitor of this scale, or None (leave the prefix alone)."""
+    v = cfg.get("proton_dpi", "auto")
+    if isinstance(v, str) and v.lower() == "off":
+        return None
+    if isinstance(v, str) and v.lower() == "auto":
+        return 96 * max(1, math.ceil(scale - 1e-6))
+    try:
+        d = int(v)
+    except (TypeError, ValueError):
+        return None
+    return d if 48 <= d <= 480 else None
+
+
+def set_wine_dpi(system_reg, dpi):
+    """Set HKCC\\Software\\Fonts LogPixels (the value winecfg's DPI setting writes) in a prefix's system.reg.
+    Returns "set", "unchanged", or why nothing was done. A missing key (prefix never started) is left alone."""
+    try:
+        with open(system_reg, encoding="utf-8", errors="surrogateescape") as f:
+            lines = f.read().split("\n")
+    except OSError as e:
+        return f"no prefix registry ({e.strerror})"
+    start = next((n for n, ln in enumerate(lines) if ln.startswith(WINE_FONTS_KEY)), None)
+    if start is None:
+        return "prefix has no Fonts key yet (Proton creates it on the first start)"
+    end = start + 1
+    while end < len(lines) and lines[end].strip() and not lines[end].startswith("["):
+        end += 1
+    new = f'"LogPixels"=dword:{dpi:08x}'
+    cur = next((n for n in range(start + 1, end) if lines[n].startswith('"LogPixels"=')), None)
+    if cur is not None:
+        if lines[cur] == new:
+            return "unchanged"
+        lines[cur] = new
+    else:
+        if dpi == 96:
+            return "unchanged"  # Wine's default
+        at = end
+        for n in range(start + 1, end):
+            if lines[n].startswith('"') and lines[n].lower() > new.lower():
+                at = n
+                break
+        lines.insert(at, new)
+    tmp = system_reg + ".horcrux-tmp"
+    try:
+        with open(tmp, "w", encoding="utf-8", errors="surrogateescape") as f:
+            f.write("\n".join(lines))
+        shutil.copymode(system_reg, tmp)
+        os.replace(tmp, system_reg)
+    except OSError as e:
+        return f"cannot write ({e.strerror})"
+    return "set"
+
+
+def proton_dpi_fix(cfg, env, monitors=None):
+    """For an unwrapped Proton game: set the prefix's Wine DPI from the monitor scale. Returns a log line or ""."""
+    compat = env.get("STEAM_COMPAT_DATA_PATH")
+    if not compat or env.get(MARKER_ENV) or env.get("GAMESCOPE_WAYLAND_DISPLAY"):
+        return ""
+    if not env.get("WAYLAND_DISPLAY") or env.get("XDG_SESSION_TYPE", "wayland") == "x11":
+        return ""
+    if str(cfg.get("proton_dpi", "auto")).lower() == "off":
+        return ""
+    try:
+        mon = pick_monitor(mutter_monitors() if monitors is None else monitors, cfg["monitor"])
+    except Exception:  # noqa: BLE001 - no mutter: nothing to match
+        return ""
+    if not mon:
+        return ""
+    dpi = target_dpi(cfg, mon["scale"])
+    if dpi is None:
+        return ""
+    res = set_wine_dpi(os.path.join(compat, "pfx", "system.reg"), dpi)
+    return f"proton prefix DPI {dpi}: {res}"
 
 
 # ------------------------------------------------------------------ decision
@@ -250,7 +331,7 @@ def decide(cmd, env=None, cfg=None, monitors=None, which=shutil.which, gpus=None
         argv += ["-F", cfg["filter"]]
     if cfg["grab_cursor"]:
         argv.append("--force-grab-cursor")
-    vk = cfg["vk_device"]
+    vk = env.get("HORCRUX_GAME_SCALE_VK_DEVICE") or cfg["vk_device"]
     if vk == "auto":
         vk = auto_vk_device(env, display_gpus() if gpus is None else gpus)
     elif vk == "default":
@@ -305,6 +386,10 @@ def main(argv):
         print("usage: horcrux-game-scale GAME [ARGS...]   (Steam: horcrux-game-scale %command%)", file=sys.stderr)
         return 2
     if not wrap:
+        if info.get("appid") or os.environ.get("STEAM_COMPAT_DATA_PATH"):
+            line = proton_dpi_fix(cfg, os.environ, [info["monitor"]] if info.get("monitor") else None)
+            if line:
+                log(cfg, line)
         marker = os.environ.pop(MARKER_ENV, None)
         if marker:
             try:
@@ -353,7 +438,18 @@ def main(argv):
     crashed = rc < 0 and -rc in CRASH_SIGNALS
     if not forwarded and dt < float(cfg["fallback_seconds"]) and (crashed or (rc != 0 and not started)):
         why = f"crashed (signal {-rc})" if crashed else f"exited {rc} before starting the game"
+        if "--prefer-vk-device" in run[:sep] and not started and not os.environ.get("HORCRUX_GAME_SCALE_RETRY"):
+            # a forced compositing device that gamescope cannot use (hybrid GPUs): once more with gamescope's own choice
+            k = run.index("--prefer-vk-device")
+            retry = [sys.executable, os.path.realpath(__file__), "--"] + list(args)
+            log(cfg, f"gamescope {why} after {dt:.1f} s with --prefer-vk-device {run[k + 1]}; retrying with gamescope's own device")
+            os.environ["HORCRUX_GAME_SCALE_RETRY"] = "1"
+            os.environ["HORCRUX_GAME_SCALE_VK_DEVICE"] = "default"
+            os.execv(retry[0], retry)
         log(cfg, f"gamescope {why} after {dt:.1f} s; running the game directly")
+        line = proton_dpi_fix(cfg, os.environ, [info["monitor"]] if info.get("monitor") else None)
+        if line:
+            log(cfg, line)
         os.execvp(args[0], args)
     if rc != 0:
         log(cfg, f"exit {rc} after {dt:.1f} s (game {'started' if started else 'not started'} inside gamescope)")

@@ -22,6 +22,8 @@ src_install() {
 	newins "${FILESDIR}/horcrux-roles.keywords" horcrux-roles
 	insinto /etc/portage/package.use
 	newins "${FILESDIR}/horcrux-roles.use" horcrux-roles
+	insinto /etc/portage/package.mask
+	newins "${FILESDIR}/horcrux-roles.mask" horcrux-roles
 	# Mutter's ScreenCast frame limiter capped every monitor stream at 30-40 fps on a 60 Hz display (remote desktop, screen
 	# sharing): backport of the upstream fix (mutter >= 51.2). Portage applies it to every source build of x11-wm/mutter;
 	# binary packages ignore it, so images and `make.conf` carry --usepkg-exclude=x11-wm/mutter. Drop it once mutter >= 51.2 is stable.
