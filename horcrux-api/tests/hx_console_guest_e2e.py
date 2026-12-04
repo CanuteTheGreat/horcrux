@@ -612,7 +612,7 @@ def files_phone(browser, vm, name):
 # -------------------------------------------------------------------- Linux
 def linux(browser):
     vm = "hxg-deb"
-    make_vm(vm, LIN, {"disk_size": 6, "nets": [], "boot": ["disk"], "guest_agent": True}, memory=1536, cpus=2)
+    make_vm(vm, LIN, {"disk_size": 8, "nets": [], "boot": ["disk"], "guest_agent": True}, memory=1536, cpus=2)
     t0 = time.time()
     st = wait_agent(vm, 300)
     check(st.get("guest_agent"), f"linux: guest agent answers {time.time() - t0:.0f} s after start ({st.get('guest_os')})")
