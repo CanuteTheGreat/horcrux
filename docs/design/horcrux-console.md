@@ -177,6 +177,7 @@ What flows where in a session with tools:
 | raw relative mouse (pointer lock, `gaming`) | client `input` channel kind 2 -> tools (uinput / SendInput) |
 | gamepads | client `pad` channel (W3C standard mapping) -> tools (uinput gamepad on Linux; Windows needs the virtual HID gamepad driver, see 11) |
 | clipboard | client `clip` channel <-> tools, only with VM.Console.Clipboard, size-limited (`clipboard_max_bytes`) |
+| files, print jobs | client `files` channel <-> tools (`FILE_*`), only with VM.Console.Files, windowed, audited (C5) |
 | resize / layout | client `ctl` `resize` -> tools (`xrandr` with CVT-RB modes on Linux, ChangeDisplaySettingsEx on Windows) -> `guest_layout` back |
 | audio | tools capture (PulseAudio/PipeWire via FFmpeg on Linux; WASAPI shared-mode loopback of the default render endpoint -> libopus in the agent on Windows) -> Opus -> str0m audio track |
 | serial text | client `console` channel <-> the VM's serial socket (input needs VM.Console.Input) |
@@ -1479,7 +1480,75 @@ time; a console user without Sys.Audit gets 403 on list, download and
 delete; a path in the id is refused; every audit event is there; the sweep
 removes a recording past retention.
 
-Open (C5): file/drive transfer, printer redirection, USB redirection.
+Done - file and drive transfer, the guest printer (2026-12-04):
+- Wire: guest-proto kinds `FILE_LIST`..`FILE_CANCEL` (0x70-0x76, section
+  4.1 framing) and the client's `files` data channel (ordered, reliable;
+  JSON control + binary data `id u32 LE, offset u64 LE, bytes`, the same
+  layout end to end). The node relays (`hxc/files.rs`); the receiver
+  acknowledges every data message (`status.bytes`) and a sender keeps at
+  most `[console.files] window_kib` (default 1024) in flight in
+  `chunk_kib` messages (default 32), so a transfer never queues more than
+  the window anywhere and the picture keeps flowing. Ids below 2^31 are
+  the client's (uploads, downloads), above are the guest's (print jobs).
+- Guest tools (`files.rs`, the same on Linux and Windows): a file root
+  (`files_root = auto`: Linux the graphical session user's home, else the
+  first regular user's, else root's; Windows the signed-in user's
+  profile, Public at the sign-in screen). Every request path is checked
+  part by part and the resolved folder must stay under the canonical root
+  (a link out of it is refused); names with separators, `..`, control or
+  Windows-reserved characters are refused everywhere. Uploads go to a
+  hidden part file, are renamed to a free name when complete (never
+  overwrite: `name (1).ext`) and get the root owner's uid/gid on Linux.
+  Caps `files` and `print`; `HostHello.files/print` say what the session
+  may do (nothing is answered otherwise).
+- The Horcrux printer: Linux - a CUPS queue the agent adds with
+  `lpadmin` when CUPS runs (`print_printer_name`, default `Horcrux`) on
+  the tools' backend `horcrux:/` (`/usr/lib/cups/backend/horcrux`, 0700
+  so CUPS runs it as root) with a PPD whose only filter output is PDF
+  (cups-filters converts every job), the backend stores each job in
+  `print_spool`. Windows - the service adds a printer on Windows' own
+  "Microsoft Print To PDF" driver whose port is a file in the spool
+  (no Save dialog); the agent claims each finished job by renaming it
+  (the spooler holds it open while writing). Finished jobs go to the
+  viewer one at a time and leave the spool once delivered; jobs printed
+  while nobody watches wait for the next viewer.
+- Node: VM.Console.Files (new privilege, also VM.Console.USB; both in the
+  VMAdmin and VMUser roles and in cluster resume grants) and
+  `[console.files] enabled/print`; `max_file_mib` (default 4096, 0 = no
+  limit); every finished or failed transfer is audited
+  (`ConsoleFileTransfer`: direction, name, path, bytes, never content;
+  `files.audit`); session numbers `files_in/out`, `file_bytes_in/out`.
+- Web client (desktop and phone browsers): Files button (only when the
+  session allows files), a panel with the guest folder, breadcrumb, list
+  (tap/click a folder to open, a file to download), Upload (file chooser)
+  and drag and drop on the picture, transfers with progress and cancel,
+  full screen with finger-sized rows on phones; a print job shows a notice
+  with Open and Save. Touches on the panel never reach the guest.
+- Client core (`horcrux-console-client/src/files.rs`, FFI
+  `files_list/upload/download/cancel/print_dir` + `on_files`): the same
+  protocol for the desktop app and the Android and iOS apps.
+
+Proof: `hx-console-guest-e2e.yml` (Debian guest with CUPS, Windows 11
+guest), `horcrux-api/tests/hx_console_guest_e2e.py` `files_e2e`: the Files
+panel lists the guest's root, a 3 MiB upload through the file chooser is
+byte-identical in the guest (sha256 through the guest agent), the same
+name again lands as `(1)`, clicking a file downloads it byte-identical, a
+path out of the root and an upload named `../evil.txt` are refused, a job
+printed in the guest (`lp` / `Out-Printer`) reaches the browser as PDF
+with the notice, the numbers and the audit log carry every transfer; a
+user without VM.Console.Files gets no Files button and is refused; the
+panel on a phone (Pixel 7, dark); the desktop client run headless
+(`hx_console_files_native.py`: `--files-list`, `--upload`, `--download`,
+`--wait-print`) lists the root, uploads 2 MiB and downloads 1 MiB
+byte-identical and receives the print job as a PDF.
+
+Desktop app: Ctrl+Alt+F opens a Files window over the picture (keys and
+mouse stay out of the guest while it is open), dropping files on the
+window uploads them, print jobs are saved to `print_dir` (default the
+Downloads folder) and opened (`open_print_jobs`); settings `download_dir`,
+`upload_dir`, `files_key`, `files_notice_secs` (docs/CONSOLE-DESKTOP.md).
+
+Open (C5): USB redirection.
 
 ### LXC runtime proof for container desktop hosts
 
