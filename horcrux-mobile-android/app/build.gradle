@@ -130,6 +130,8 @@ dependencies {
     implementation(variantOf(libs.jna) { artifactType("aar") })
 
     testImplementation libs.junit
+    // the Android jar's org.json only has stubs: the unit tests parse real JSON
+    testImplementation libs.json
     androidTestImplementation libs.androidx.test.ext.junit
     androidTestImplementation libs.androidx.test.runner
     androidTestImplementation libs.androidx.test.core
