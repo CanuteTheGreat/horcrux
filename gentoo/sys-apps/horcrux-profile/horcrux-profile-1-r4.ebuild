@@ -20,6 +20,7 @@ REQUIRED_USE="${PYTHON_REQUIRED_USE}"
 # files/horcrux_profile.py is byte-identical to build/live-iso/common/overlay/usr/lib/live-installer/horcrux_profile.py (the copy the
 # installer runs); build/live-iso/common/tests/test_machine_profile.py fails when they differ. files/hwlayers/*.toml likewise equal the
 # ISO's build/live-iso/project/overlay/usr/share/horcrux/hwlayers/.
+# -r4: a refusal for packages that would be compiled lists their emerge -p lines (the USE / binary reason), not only the names.
 RDEPEND="${PYTHON_DEPS}"
 
 src_install() {

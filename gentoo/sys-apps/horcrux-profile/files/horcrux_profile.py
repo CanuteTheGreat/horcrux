@@ -449,6 +449,14 @@ def source_builds(pretend_out):
     return out
 
 
+def source_build_detail(pretend_out, bad):
+    """the emerge -p lines of the packages that would be compiled (the reason is in them: a USE change `R`, a missing binary `N`, the USE flags),
+    appended to the refusal so a log shows why a binary package was not used"""
+    cps = {re.sub(r"-[0-9][^/]*$", "", b.split("::")[0]) for b in bad}
+    lines = [l.strip()[:300] for l in pretend_out.splitlines() if l.startswith("[ebuild") and any(f" {cp}-" in l for cp in cps)]
+    return ("\n" + "\n".join(lines[:8])) if lines else ""
+
+
 def forbidden_source_builds(builds, mp):
     ok_repos = set(DEFAULT_SOURCE_OK_REPOS) | {r["name"] for r in mp.get("repos", []) if r.get("source_ok")}
     allow = mp.get("software", {}).get("allow_source", [])
@@ -831,7 +839,7 @@ def apply(mp, layers, sy, install=False, sync=True, emerge_args=(), offline=None
         bad = forbidden_source_builds(source_builds(pre or ""), mp)
         if bad:
             raise RuntimeError("these would be compiled on this machine (no binary package on the binhosts): " + ", ".join(bad)
-                               + " - publish them on the binhost or list them in software.allow_source")
+                               + " - publish them on the binhost or list them in software.allow_source" + source_build_detail(pre or "", bad))
         sy.run(base + pre_atoms, env={"PORTAGE_NICENESS": "10", **pkg_env})
     if atoms:
         pre = sy.run(base + ["--pretend", "--verbose", "--color=n", *atoms], check=False, capture=True, env=pkg_env)
@@ -847,7 +855,7 @@ def apply(mp, layers, sy, install=False, sync=True, emerge_args=(), offline=None
         bad = forbidden_source_builds(source_builds(pre or ""), mp)
         if bad:
             raise RuntimeError("these would be compiled on this machine (no binary package on the binhosts): " + ", ".join(bad)
-                               + " - publish them on the binhost or list them in software.allow_source")
+                               + " - publish them on the binhost or list them in software.allow_source" + source_build_detail(pre or "", bad))
         kernel_layers = [lay for lay in layers if lay.get("kernel", {}).get("packages")]
         if kernel_layers:
             kernel_transaction(sy, base + atoms, sorted({a for lay in kernel_layers for a in lay["kernel"].get("reinstall", [])}),
