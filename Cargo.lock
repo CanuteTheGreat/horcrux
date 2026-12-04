@@ -3503,6 +3503,7 @@ dependencies = [
 name = "horcrux-guest-tools"
 version = "0.1.5"
 dependencies = [
+ "futures",
  "horcrux-guest-proto",
  "libc",
  "opus",
@@ -3719,6 +3720,7 @@ dependencies = [
  "horcrux-guest-proto",
  "horcrux-media",
  "horcrux-turn",
+ "libc",
  "nix 0.29.0",
  "rand 0.8.8",
  "rsa",

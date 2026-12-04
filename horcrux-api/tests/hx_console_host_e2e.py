@@ -322,6 +322,9 @@ id -nG {USER} | grep -qw wheel || usermod -aG wheel {USER}
 h=$(openssl passwd -6 '{PW}'); for u in {USER} carol bob; do usermod -p "$h" $u; done
 c=/etc/horcrux/config.toml; touch $c
 grep -q '^operator_groups' $c || {{ if grep -q '^\\[auth\\]' $c; then sed -i '/^\\[auth\\]/a operator_groups = ["hxvm"]' $c; else printf '\\n[auth]\\noperator_groups = ["hxvm"]\\n' >> $c; fi; }}
+# the web login signs host accounts in through the product's PAM service (the ebuild's pamd_mimic_system); the
+# image may not carry it, as the job's binary is copied in instead of the package being emerged
+[ -e /etc/pam.d/horcrux ] || printf 'auth\\t\\tinclude\\t\\tsystem-auth\\naccount\\t\\tinclude\\t\\tsystem-auth\\n' > /etc/pam.d/horcrux
 rc-service libvirtd start >/dev/null 2>&1 || true
 rc-service horcrux-api start
 """, timeout=300)
