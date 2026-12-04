@@ -111,16 +111,28 @@ class Decide(unittest.TestCase):
         self.assertEqual(opts[-1], "--mangoapp")
         self.assertEqual(gs.render_size(self.cfg(render="1920x1200"), MON), (1920, 1200))
 
-    def test_auto_vk_device(self):
+    def test_auto_vk_device_never_forces_the_discrete_gpu(self):
+        # a nested gamescope on the discrete GPU of a hybrid machine (desktop on the integrated one) exits at once (NVIDIA: 1)
         hybrid = [("8086:7d67", True), ("10de:2c58", False)]
-        self.assertEqual(gs.auto_vk_device({}, hybrid), "10de:2c58")                     # discrete GPU of a hybrid machine
-        self.assertEqual(gs.auto_vk_device({"__NV_PRIME_RENDER_OFFLOAD": "1"}, hybrid), "10de:2c58")
-        self.assertIsNone(gs.auto_vk_device({"DRI_PRIME": "1"}, hybrid))                  # Mesa picks: leave gamescope's choice
-        self.assertIsNone(gs.auto_vk_device({}, [("1002:73bf", True)]))                    # one GPU
-        wrap, argv, _, _ = gs.decide(CHAIN, env=ENV, cfg=self.cfg(), monitors=[MON], which=which, gpus=hybrid)
-        self.assertEqual(argv[argv.index("--prefer-vk-device") + 1], "10de:2c58")
-        wrap, argv, _, _ = gs.decide(CHAIN, env=ENV, cfg=self.cfg(vk_device="default"), monitors=[MON], which=which, gpus=hybrid)
+        self.assertIsNone(gs.auto_vk_device({}, hybrid))
+        self.assertIsNone(gs.auto_vk_device({"__NV_PRIME_RENDER_OFFLOAD": "1"}, hybrid))
+        for vk in ("auto", "default"):
+            wrap, argv, _, _ = gs.decide(CHAIN, env=ENV, cfg=self.cfg(vk_device=vk), monitors=[MON], which=which, gpus=hybrid)
+            self.assertTrue(wrap)
+            self.assertNotIn("--prefer-vk-device", argv)
+        # the retry after a failed forced device overrides the configured one
+        env = dict(ENV, HORCRUX_GAME_SCALE_VK_DEVICE="default")
+        wrap, argv, _, _ = gs.decide(CHAIN, env=env, cfg=self.cfg(vk_device="10de:2c58"), monitors=[MON], which=which)
         self.assertNotIn("--prefer-vk-device", argv)
+
+    def test_target_dpi(self):
+        self.assertEqual(gs.target_dpi(self.cfg(), 1.3333333), 192)
+        self.assertEqual(gs.target_dpi(self.cfg(), 1.0), 96)
+        self.assertEqual(gs.target_dpi(self.cfg(), 2.5), 288)
+        self.assertEqual(gs.target_dpi(self.cfg(proton_dpi=144), 1.5), 144)
+        self.assertEqual(gs.target_dpi(self.cfg(proton_dpi="144"), 1.5), 144)
+        self.assertIsNone(gs.target_dpi(self.cfg(proton_dpi="off"), 1.5))
+        self.assertIsNone(gs.target_dpi(self.cfg(proton_dpi="huge"), 1.5))
 
     def test_config_file_keys_and_errors(self):
         with tempfile.TemporaryDirectory() as d:
@@ -235,6 +247,120 @@ class Decide(unittest.TestCase):
             self.assertEqual(r.returncode, 0, r.stderr)
             self.assertIn("crashed (signal 6)", slo.read(os.path.join(d, "horcrux", "game-scale.log")))
 
+    def test_forced_device_failure_retries_with_gamescopes_choice(self):
+        with tempfile.TemporaryDirectory() as d:
+            runs = os.path.join(d, "runs")
+            # a gamescope that cannot start with --prefer-vk-device (nested on the discrete GPU) and works without it
+            fake = os.path.join(d, "gamescope")
+            with open(fake, "w") as f:
+                f.write('#!/bin/sh\nfor a in "$@"; do [ "$a" = --prefer-vk-device ] && exit 1; done\n'
+                        'while [ "$1" != "--" ]; do shift; done\nshift\n"$@"\n')
+            os.chmod(fake, 0o755)
+            conf = os.path.join(d, "c.toml")
+            with open(conf, "w") as f:
+                f.write(f'[wrapper]\nmode = "gamescope"\ngamescope = "{fake}"\nvk_device = "10de:2c58"\n')
+            # the retry re-executes the wrapper file; a sitecustomize on PYTHONPATH gives that copy the monitor too
+            shim = os.path.join(d, "shim")
+            os.makedirs(shim)
+            with open(os.path.join(shim, "sitecustomize.py"), "w") as f:
+                f.write("import sys\n"
+                        "class _F:\n"
+                        "    def find_spec(self, *a, **k):\n"
+                        "        return None\n")
+            code = ("import importlib.machinery,importlib.util,sys\n"
+                    f"l=importlib.machinery.SourceFileLoader('g',{os.path.join(FILES, 'horcrux-game-scale')!r})\n"
+                    "s=importlib.util.spec_from_loader('g',l);m=importlib.util.module_from_spec(s);l.exec_module(m)\n"
+                    f"m.mutter_monitors=lambda:[{MON!r}]\n"
+                    "sys.exit(m.main(['horcrux-game-scale']+sys.argv[1:]))\n")
+            env = dict(os.environ, HORCRUX_GAME_SCALE_SYSCONF=conf, WAYLAND_DISPLAY="wayland-0", XDG_SESSION_TYPE="wayland",
+                       XDG_STATE_HOME=d, XDG_RUNTIME_DIR=d, XDG_CONFIG_HOME=d)
+            for k in ("GAMESCOPE_WAYLAND_DISPLAY", "HORCRUX_GAME_SCALE_MARKER", "HORCRUX_GAME_SCALE", "HORCRUX_GAME_SCALE_RETRY",
+                      "HORCRUX_GAME_SCALE_VK_DEVICE", "STEAM_COMPAT_DATA_PATH"):
+                env.pop(k, None)
+            r = subprocess.run([sys.executable, "-c", code, "sh", "-c", f"echo x >> {runs}; exit 4"], env=env,
+                               capture_output=True, text=True)
+            log = slo.read(os.path.join(d, "horcrux", "game-scale.log"))
+            self.assertIn("retrying with gamescope's own device", log)
+            self.assertEqual(slo.read(runs), "x\n", log + r.stderr)   # the game ran exactly once
+            self.assertEqual(r.returncode, 4, log + r.stderr)
+
+
+SYSTEM_REG = r'''WINE REGISTRY Version 2
+;; All keys relative to REGISTRY\\Machine
+
+#arch=win64
+
+[System\\ControlSet001\\Hardware Profiles\\Current\\Software\\Fonts] 1796257611
+#time=1dd82bcfdcc1200
+"FIXEDFON.FON"="vgafix.fon"
+"FONTS.FON"="vgasys.fon"
+"OEMFONT.FON"="vgaoem.fon"
+
+[System\\ControlSet001\\Other] 1
+"LogPixels"=dword:00000060
+'''
+
+
+class WineDpi(unittest.TestCase):
+    def prefix(self, text=SYSTEM_REG):
+        d = tempfile.mkdtemp()
+        self.addCleanup(__import__("shutil").rmtree, d, True)
+        os.makedirs(os.path.join(d, "pfx"))
+        with open(os.path.join(d, "pfx", "system.reg"), "w") as f:
+            f.write(text)
+        return d, os.path.join(d, "pfx", "system.reg")
+
+    def test_set_insert_update_unchanged(self):
+        _, reg = self.prefix()
+        self.assertEqual(gs.set_wine_dpi(reg, 192), "set")
+        text = slo.read(reg)
+        self.assertIn('"FONTS.FON"="vgasys.fon"\n"LogPixels"=dword:000000c0\n"OEMFONT.FON"', text)  # in key order
+        self.assertIn('[System\\\\ControlSet001\\\\Other] 1\n"LogPixels"=dword:00000060', text)    # other keys untouched
+        self.assertEqual(text.replace('"LogPixels"=dword:000000c0\n', "", 1), SYSTEM_REG)           # nothing else changed
+        self.assertEqual(gs.set_wine_dpi(reg, 192), "unchanged")
+        self.assertEqual(gs.set_wine_dpi(reg, 96), "set")
+        self.assertIn('"LogPixels"=dword:00000060\n"OEMFONT', slo.read(reg))
+
+    def test_default_96_not_written_and_missing_key_left_alone(self):
+        _, reg = self.prefix()
+        self.assertEqual(gs.set_wine_dpi(reg, 96), "unchanged")
+        self.assertEqual(slo.read(reg), SYSTEM_REG)
+        _, reg2 = self.prefix("WINE REGISTRY Version 2\n")
+        self.assertIn("no Fonts key", gs.set_wine_dpi(reg2, 192))
+        self.assertIn("no prefix registry", gs.set_wine_dpi("/nonexistent/system.reg", 192))
+
+    def test_proton_dpi_fix_only_for_unwrapped_proton_on_wayland(self):
+        d, reg = self.prefix()
+        cfg = dict(gs.DEFAULTS)
+        env = dict(ENV, STEAM_COMPAT_DATA_PATH=d)
+        self.assertIn("DPI 192: set", gs.proton_dpi_fix(cfg, env, [MON]))
+        self.assertIn("dword:000000c0", slo.read(reg))
+        self.assertEqual(gs.proton_dpi_fix(dict(cfg, proton_dpi="off"), env, [MON]), "")
+        self.assertEqual(gs.proton_dpi_fix(cfg, dict(env, GAMESCOPE_WAYLAND_DISPLAY="gamescope-0"), [MON]), "")
+        self.assertEqual(gs.proton_dpi_fix(cfg, dict(env, XDG_SESSION_TYPE="x11"), [MON]), "")
+        self.assertEqual(gs.proton_dpi_fix(cfg, ENV, [MON]), "")  # native Linux game: no prefix
+
+    def test_excluded_proton_game_runs_directly_with_prefix_dpi(self):
+        d, reg = self.prefix()
+        conf = os.path.join(d, "c.toml")
+        with open(conf, "w") as f:
+            f.write('[wrapper]\nexclude_appids = [9900]\n')
+        code = ("import importlib.machinery,importlib.util,sys\n"
+                f"l=importlib.machinery.SourceFileLoader('g',{os.path.join(FILES, 'horcrux-game-scale')!r})\n"
+                "s=importlib.util.spec_from_loader('g',l);m=importlib.util.module_from_spec(s);l.exec_module(m)\n"
+                f"m.mutter_monitors=lambda:[{MON!r}]\n"
+                "sys.exit(m.main(['horcrux-game-scale']+sys.argv[1:]))\n")
+        env = dict(os.environ, HORCRUX_GAME_SCALE_SYSCONF=conf, WAYLAND_DISPLAY="wayland-0", XDG_SESSION_TYPE="wayland",
+                   XDG_STATE_HOME=d, SteamAppId="9900", STEAM_COMPAT_DATA_PATH=d, XDG_CONFIG_HOME=d)
+        for k in ("GAMESCOPE_WAYLAND_DISPLAY", "HORCRUX_GAME_SCALE_MARKER", "HORCRUX_GAME_SCALE"):
+            env.pop(k, None)
+        r = subprocess.run([sys.executable, "-c", code, "sh", "-c", "exit 5"], env=env, capture_output=True, text=True)
+        self.assertEqual(r.returncode, 5, r.stderr)
+        self.assertIn("dword:000000c0", slo.read(reg))
+        log = slo.read(os.path.join(d, "horcrux", "game-scale.log"))
+        self.assertIn("exclude_appids", log)
+        self.assertIn("proton prefix DPI 192: set", log)
+
 
 LOCALCONFIG = '''"UserLocalConfigStore"
 {
@@ -334,6 +460,35 @@ class LaunchOptions(unittest.TestCase):
         self.assertEqual(o["550"], "-novid")
         self.assertEqual(o["782330"], "PROTON_LOG=1 %command% +com_skipIntroVideo 1")
         self.assertEqual(o["9000"], "")
+
+    def test_remove_all_users_runs_remove_per_user_with_state(self):
+        import collections
+        Pw = collections.namedtuple("Pw", "pw_name pw_uid pw_gid pw_dir")
+        homes = {n: tempfile.mkdtemp() for n in ("alice", "bob", "carol")}
+        for n in ("alice", "bob"):
+            os.makedirs(os.path.join(homes[n], ".local", "state", "horcrux"))
+            open(os.path.join(homes[n], ".local", "state", "horcrux", "steam-launch-options.json"), "w").close()
+        pw = [Pw("root", 0, 0, "/root"), Pw("alice", 1000, 1000, homes["alice"]), Pw("bob", 1001, 1001, homes["bob"]),
+              Pw("carol", 1002, 1002, homes["carol"]), Pw("nobody", 65534, 65534, "/")]
+        seen = []
+        rc = slo.remove_all_users(passwd=pw, out=lambda m: None, run_as=lambda p, out: seen.append(p.pw_name) or 0)
+        self.assertEqual((rc, seen), (0, ["alice", "bob"]))   # only accounts this tool changed; never root/system/nobody
+        rc = slo.remove_all_users(passwd=pw, out=lambda m: None, run_as=lambda p, out: 75 if p.pw_name == "alice" else 0)
+        self.assertEqual(rc, 75)                                # someone's Steam is running
+
+    def test_remove_all_users_restores_as_the_user(self):
+        # the real per-user child (running as ourselves): it restores this HOME's launch options
+        import collections
+        self.assertEqual(slo.edit(self.cfg, "apply", out=lambda m: None), 3)
+        Pw = collections.namedtuple("Pw", "pw_name pw_uid pw_gid pw_dir")
+        orig_setgid, orig_init, orig_setuid = os.setgid, os.initgroups, os.setuid
+        try:
+            os.setgid = os.initgroups = os.setuid = lambda *a: None   # unprivileged test: the uid switch is a no-op
+            r = slo._run_as(Pw("agent-test-gs", os.getuid(), os.getgid(), self.home), lambda m: None)
+        finally:
+            os.setgid, os.initgroups, os.setuid = orig_setgid, orig_init, orig_setuid
+        self.assertEqual(r, 0)
+        self.assertEqual(self.opts()["550"], "-novid")
 
     def test_untouched_strings_are_written_back_byte_for_byte(self):
         """Values with escapes Steam's parser keeps literally (single backslashes in Windows paths, \\x) and quoted text must

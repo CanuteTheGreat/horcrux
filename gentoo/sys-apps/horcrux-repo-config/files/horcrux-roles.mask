@@ -1,0 +1,8 @@
+# owned by sys-apps/horcrux-repo-config: masks that keep `emerge -uUND @world` solvable on Horcrux hosts (read while Portage resolves, so
+# they cannot ship with the packages they protect)
+
+# llvm-runtimes/libclc-23 (LLVM 23) has no consumer yet: dev-util/mesa_clc and media-libs/mesa (LLVM_COMPAT 18..22 through mesa 26.3.1)
+# require =llvm-runtimes/libclc-22*, so a world update that pulls libclc-23 ends in a slot conflict on every desktop edition.
+# REMOVE when ::gentoo's dev-util/mesa_clc offers llvm_slot_23 (LLVM_COMPAT includes 23) - then libclc-23 has a consumer and this mask
+# would only hold mesa back.
+>=llvm-runtimes/libclc-23

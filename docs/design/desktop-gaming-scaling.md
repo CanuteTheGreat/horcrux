@@ -157,3 +157,49 @@ least the size the desktop implies, in every case; without the wrapper it covers
 * HDR, VRR and the Steam overlay's own scale are outside this change (gamescope supports HDR/VRR flags
   through `extra_args`).
 * VR titles are not wrapped by default only when listed in `exclude_appids`; add SteamVR games there.
+
+## 8. Field findings (1-r2)
+
+* **Compositing device on hybrid GPUs.** `vk_device = "auto"` used to pass the discrete GPU of a two-GPU
+  machine as `--prefer-vk-device`. On a hybrid Intel/AMD + NVIDIA machine whose desktop runs on the
+  integrated GPU, a nested gamescope on the NVIDIA device exits 1 at once, the wrapper fell back, and every
+  game ran unscaled. The game renders on the GPU Proton/PRIME picks no matter where gamescope composites, so
+  `auto` now means gamescope's own choice (same as `default`). An explicit `VENDOR:DEVICE` that makes
+  gamescope fail before the game starts is retried once without the flag.
+* **Launcher games.** A game whose launcher is a small fixed window (CEF launchers) is blown up to the whole
+  monitor by gamescope, and some clients do not run inside it at all. Those are better unwrapped
+  (`exclude_appids`) with the Proton prefix's Wine DPI raised instead: mutter's Xwayland draws X11 content at
+  `ceil(scale)` and Wine defaults to 96 DPI, so a DPI-aware launcher drawn at `96 x ceil(scale)` (192 at
+  125-200 %) appears at the desktop's size. The wrapper sets `HKCC\Software\Fonts\LogPixels` (the value
+  winecfg's DPI slider writes; `HKCU\Control Panel\Desktop\LogPixels` has no effect) in the prefix's
+  `system.reg` before every unwrapped Proton launch on a scaled monitor (`proton_dpi = "auto"`, or a number,
+  or `"off"`). A prefix that was never started is left alone until the next launch.
+* **Removal.** The launch options outlive the package (they live in each user's Steam config), so the
+  package that installs Steam on a machine must RDEPEND on `games-util/horcrux-game-scale` (otherwise
+  `emerge --depclean` sees it as an orphan), and `pkg_prerm` runs `horcrux-steam-launch-options
+  remove-all-users` on removal so no game is left starting a missing wrapper. While a user's Steam is
+  running nothing can be restored (Steam writes its config back at exit); the removal then warns with the
+  manual steps.
+
+## 8. Field findings (1-r2)
+
+* **Compositing device on hybrid GPUs.** `vk_device = "auto"` used to pass the discrete GPU of a two-GPU
+  machine as `--prefer-vk-device`. On a hybrid Intel/AMD + NVIDIA machine whose desktop runs on the
+  integrated GPU, a nested gamescope on the NVIDIA device exits 1 at once, the wrapper fell back, and every
+  game ran unscaled. The game renders on the GPU Proton/PRIME picks no matter where gamescope composites, so
+  `auto` now means gamescope's own choice (same as `default`). An explicit `VENDOR:DEVICE` that makes
+  gamescope fail before the game starts is retried once without the flag.
+* **Launcher games.** A game whose launcher is a small fixed window (CEF launchers) is blown up to the whole
+  monitor by gamescope, and some clients do not run inside it at all. Those are better unwrapped
+  (`exclude_appids`) with the Proton prefix's Wine DPI raised instead: mutter's Xwayland draws X11 content at
+  `ceil(scale)` and Wine defaults to 96 DPI, so a DPI-aware launcher drawn at `96 x ceil(scale)` (192 at
+  125-200 %) appears at the desktop's size. The wrapper sets `HKCC\Software\Fonts\LogPixels` (the value
+  winecfg's DPI slider writes; `HKCU\Control Panel\Desktop\LogPixels` has no effect) in the prefix's
+  `system.reg` before every unwrapped Proton launch on a scaled monitor (`proton_dpi = "auto"`, or a number,
+  or `"off"`). A prefix that was never started is left alone until the next launch.
+* **Removal.** The launch options outlive the package (they live in each user's Steam config), so the
+  package that installs Steam on a machine must RDEPEND on `games-util/horcrux-game-scale` (otherwise
+  `emerge --depclean` sees it as an orphan), and `pkg_prerm` runs `horcrux-steam-launch-options
+  remove-all-users` on removal so no game is left starting a missing wrapper. While a user's Steam is
+  running nothing can be restored (Steam writes its config back at exit); the removal then warns with the
+  manual steps.

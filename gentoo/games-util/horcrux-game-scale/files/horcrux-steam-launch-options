@@ -6,6 +6,8 @@
     horcrux-steam-launch-options remove [--force]  restore every launch option this tool changed
     horcrux-steam-launch-options watch             apply whenever Steam is not running and its config or library changed
                                                    (started at login by /etc/xdg/autostart/horcrux-steam-launch-options.desktop)
+    horcrux-steam-launch-options remove-all-users  (root; the package's pkg_prerm) `remove` for every user this tool changed;
+                                                   exit 75 when a user's Steam is running (nothing can be restored safely then)
 
 Steam has no global launch option (ValveSoftware/steam-for-linux#6443) and a compatibility tool cannot wrap the Steam Linux Runtime +
 Proton from the outside (a tool's required tool is the OUTER command), so the per-game LaunchOptions in
@@ -406,6 +408,48 @@ def watch(cfg, out=print, once=False):
         time.sleep(max(2, int(c["interval_seconds"])))
 
 
+def remove_all_users(passwd=None, out=print, run_as=None):
+    """`remove` for every account that has this tool's state file: each runs in a child with that user's uid/gid and $HOME, so
+    the state, the Steam process check and the rewritten files are the user's own. Returns 0, or 75 when some user's Steam is
+    running (their launch options cannot be restored now: Steam would write them back at exit)."""
+    import pwd
+    rc = 0
+    for pw in (pwd.getpwall() if passwd is None else passwd):
+        if pw.pw_uid < 1000 or pw.pw_uid >= 60000 or not pw.pw_dir or not os.path.isdir(pw.pw_dir):
+            continue
+        state = os.path.join(pw.pw_dir, ".local", "state", "horcrux", "steam-launch-options.json")
+        if not os.path.exists(state):
+            continue
+        r = (run_as or _run_as)(pw, out)
+        out(f"{pw.pw_name}: remove " + ("done" if r == 0 else f"failed ({r})"))
+        if r:
+            rc = 75 if r == 75 or rc == 75 else (rc or r)
+    return rc
+
+
+def _run_as(pw, out):
+    sys.stdout.flush()
+    pid = os.fork()
+    if pid == 0:
+        try:
+            os.setgid(pw.pw_gid)
+            os.initgroups(pw.pw_name, pw.pw_gid)
+            os.setuid(pw.pw_uid)
+            for k in ("XDG_STATE_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME"):
+                os.environ.pop(k, None)
+            os.environ["HOME"] = pw.pw_dir
+            os.environ["USER"] = os.environ["LOGNAME"] = pw.pw_name
+            cfg, _ = load_config()
+            r = 0 if edit(cfg, "remove", out=out) >= 0 else 75
+            sys.stdout.flush()
+            os._exit(r)
+        except BaseException as e:  # noqa: BLE001 - never return into the parent's code from the child
+            out(f"{pw.pw_name}: {e}")
+            sys.stdout.flush()
+            os._exit(1)
+    return os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1])
+
+
 def main(argv):
     cfg, errors = load_config()
     for e in errors:
@@ -425,6 +469,11 @@ def main(argv):
         return 0 if edit(cfg, "remove", force) >= 0 else 75
     if cmd == "watch":
         return watch(cfg, once="--once" in argv[2:])
+    if cmd == "remove-all-users":
+        if os.getuid() != 0:
+            print("remove-all-users needs root (it runs `remove` as each user)", file=sys.stderr)
+            return 1
+        return remove_all_users()
     print(__doc__)
     return 2
 
