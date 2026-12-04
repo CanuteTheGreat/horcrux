@@ -5,7 +5,8 @@
 # redirect there; owner rule: no downloads on Forgejo), each file with a .sha256 and a detached OpenPGP
 # signature (.asc, the Errant Solutions release key, verified against keys/release-signing.asc before upload),
 # plus SHA256SUMS-console-<channel> (+ .asc) over every console package on that release.
-#   daily: the rolling pre-release `daily` (assets replaced in place, stable names horcrux-console-daily-*);
+#   daily: the rolling pre-release `console-daily` (its own release, so the ISO `daily` release and the scripts
+#          that read it stay as they are; assets replaced in place, stable names horcrux-console-daily-*);
 #          the Linux tarballs also go up under their stamped, never-replaced name
 #          horcrux-console-<version>_p<stamp>-linux-<arch>.tar.gz for the Gentoo package (newest 3 kept).
 #   tag:   the release of the pushed v* tag (GITHUB_REF_NAME), names horcrux-console-<tag>-*.
@@ -14,7 +15,7 @@
 #   horcrux-console-CH-{x86_64,aarch64}.rpm            horcrux-console-CH-windows-x64.msi
 #   horcrux-console-CH-macos.pkg  horcrux-console-CH-macos.dmg
 # Env: GH_RELEASE_TOKEN, RELEASE_SIGNING_KEY (unset = nothing is published), GH_REPO (CanuteTheGreat/horcrux),
-#      DAILY_TAG (daily), FORGEJO_TOKEN/GITHUB_SERVER_URL/GITHUB_REPOSITORY (mirror sync for a new tag).
+#      DAILY_TAG (console-daily; the tag must exist on Forgejo, the mirror brings it), FORGEJO_TOKEN/GITHUB_SERVER_URL/GITHUB_REPOSITORY (mirror sync for a new tag).
 set -euo pipefail
 mode=${1:?usage: publish-console.sh <daily|tag> <stamp> <file>...}; stamp=${2:?stamp}; shift 2
 [ $# -ge 1 ] || { echo "no files" >&2; exit 2; }
@@ -25,10 +26,12 @@ repo=${GH_REPO:-CanuteTheGreat/horcrux}
 api=https://api.github.com/repos/$repo; upl=https://uploads.github.com/repos/$repo
 H=(-H "Authorization: Bearer $GH_RELEASE_TOKEN" -H "Accept: application/vnd.github+json" -H "X-GitHub-Api-Version: 2022-11-28")
 case "$mode" in
-  daily) ch=${DAILY_TAG:-daily}; tag=$ch;;
+  daily) ch=daily; tag=${DAILY_TAG:-console-daily};;
   tag) tag=${GITHUB_REF_NAME:?}; ch=$tag;;
   *) echo "mode must be daily or tag" >&2; exit 2;;
 esac
+# never the ISO release `daily` (its scripts read its asset list; the console has its own release)
+[ "$tag" != daily ] || { echo "refusing to publish console packages to the ISO release daily" >&2; exit 2; }
 VERSION="$(sed -n '/^\[workspace.package\]/,/^\[/{s/^version *= *"\(.*\)"/\1/p}' "$HERE/../Cargo.toml" | head -1)"
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 pyj() { python3 -c "$@"; }
@@ -55,26 +58,22 @@ except Exception: pass' 2>/dev/null || true; }
 tag_on_github() { curl -fsS "${H[@]}" "$api/git/ref/tags/$1" >/dev/null 2>&1; }
 ensure_release() {
   local id; id=$(rel_id "$tag"); [ -n "$id" ] && { echo "$id"; return; }
-  [ "$mode" = tag ] || { echo "no GitHub release $tag" >&2; return 1; }
   # the mirror is a push mirror: never create tags there, wait for Forgejo's tag to arrive
   if ! tag_on_github "$tag" && [ -n "${FORGEJO_TOKEN:-}" ] && [ -n "${GITHUB_SERVER_URL:-}" ]; then
     curl -fsS -X POST -H "Authorization: token $FORGEJO_TOKEN" "$GITHUB_SERVER_URL/api/v1/repos/$GITHUB_REPOSITORY/push_mirrors-sync" >/dev/null 2>&1 || true
   fi
   local i; for i in $(seq 1 30); do tag_on_github "$tag" && break; sleep 10; done
   tag_on_github "$tag" || { echo "tag $tag is not on the GitHub mirror" >&2; return 1; }
-  local b; b=$(pyj 'import json,sys;print(json.dumps({"tag_name":sys.argv[1],"name":sys.argv[1],"body":"Release "+sys.argv[1]+". Downloads: https://horcrux.errant.solutions/#download - every file has an OpenPGP signature (.asc, key https://horcrux.errant.solutions/signing-key.asc).","prerelease":False,"make_latest":"false"}))' "$tag")
+  local b
+  if [ "$mode" = daily ]; then
+    b=$(pyj 'import json,sys;print(json.dumps({"tag_name":sys.argv[1],"name":"Horcrux Console desktop app, daily build (rolling, pre-release)","body":"Rolling pre-release of the Horcrux Console desktop app (Linux, Windows, macOS) built from `main`, replaced in place after the install tests passed on each platform. Downloads, install notes and verification: https://horcrux.errant.solutions/#console - every file has a .sha256 and an OpenPGP signature (.asc, key https://horcrux.errant.solutions/signing-key.asc); SHA256SUMS-console-daily lists all packages.","prerelease":True,"make_latest":"false"}))' "$tag")
+  else
+    b=$(pyj 'import json,sys;print(json.dumps({"tag_name":sys.argv[1],"name":sys.argv[1],"body":"Release "+sys.argv[1]+". Downloads: https://horcrux.errant.solutions/#download - every file has an OpenPGP signature (.asc, key https://horcrux.errant.solutions/signing-key.asc).","prerelease":False,"make_latest":"false"}))' "$tag")
+  fi
   curl -fsS "${H[@]}" -H 'Content-Type: application/json' -d "$b" "$api/releases" >/dev/null || true
   rel_id "$tag"
 }
-assets_json() { curl -fsS "${H[@]}" "$api/releases/$1/assets?per_page=100&page=$2"; }
-all_assets() { # id -> JSON list of every asset (paged)
-  local p=1 out="[]" page
-  while :; do
-    page=$(assets_json "$1" "$p"); [ "$(pyj 'import json,sys;print(len(json.load(sys.stdin)))' <<<"$page")" -gt 0 ] || break
-    out=$(pyj 'import json,sys;a=json.loads(sys.argv[1]);b=json.loads(sys.argv[2]);print(json.dumps(a+b))' "$out" "$page"); p=$((p+1))
-  done
-  echo "$out"
-}
+all_assets() { python3 "$HERE/gh-release-assets.py" "$1"; }   # every asset (paged), JSON list; fails loudly
 del_asset() { # id name
   local a
   for a in $(all_assets "$1" | pyj 'import json,sys;print(" ".join(str(a["id"]) for a in json.load(sys.stdin) if a["name"]==sys.argv[1]))' "$2"); do
@@ -84,9 +83,16 @@ del_asset() { # id name
 put_asset() { # id file name
   local ct=application/octet-stream
   case $3 in *.sha256|*.asc|SHA256SUMS*) ct=text/plain;; *.tar.gz) ct=application/gzip;; esac
-  del_asset "$1" "$3"
-  curl -fsS --retry 3 --retry-delay 10 --max-time 1800 "${H[@]}" -H "Content-Type: $ct" -X POST -T "$2" "$upl/releases/$1/assets?name=$3" >/dev/null
-  echo "github: attached $3 ($(stat -c %s "$2") bytes)"
+  # the platform jobs publish in parallel (SHA256SUMS is rewritten by each): a name taken in between = retry
+  local try
+  for try in 1 2 3 4; do
+    del_asset "$1" "$3" || true
+    if curl -fsS --retry 3 --retry-delay 10 --max-time 1800 "${H[@]}" -H "Content-Type: $ct" -X POST -T "$2" "$upl/releases/$1/assets?name=$3" >/dev/null; then
+      echo "github: attached $3 ($(stat -c %s "$2") bytes)"; return 0
+    fi
+    sleep $((try * 15))
+  done
+  echo "::error::could not attach $3"; return 1
 }
 
 # stage under the published names, checksum, sign (nothing is uploaded unless everything is signed)

@@ -4,7 +4,7 @@ name: Horcrux Console desktop client release (Linux, Windows, macOS)
 # where users download it: the public GitHub mirror's release, behind https://horcrux.errant.solutions/#console
 # (the site's /download/horcrux-console-* URLs redirect there; no downloads on Forgejo), every file with a
 # .sha256 and an OpenPGP signature by the Errant Solutions release key (ci/publish-console.sh).
-#   main push (client paths) / dispatch publish=daily -> rolling pre-release `daily`, names horcrux-console-daily-*
+#   main push (client paths) / dispatch publish=daily -> rolling pre-release `console-daily`, names horcrux-console-daily-*
 #   v* tag                                            -> that tag's release, names horcrux-console-<tag>-*
 #   dispatch publish=no                               -> build + install tests only
 # Per platform, build -> install test -> publish, so a closed macOS lane never holds back Linux or Windows:
@@ -38,6 +38,7 @@ on:
       - 'ci/build-console-*.sh'
       - 'ci/test-console-linux-install.sh'
       - 'ci/publish-console.sh'
+      - 'ci/gh-release-assets.py'
       - 'ci/make-ico.py'
       - 'gentoo/app-emulation/horcrux-console-bin/horcrux-console-bin.ebuild.in'
       - '.forgejo/workflows/console-desktop-release.yml'
@@ -139,11 +140,11 @@ jobs:
           pv=${ver}_p${stamp}; d=gentoo/app-emulation/horcrux-console-bin; mkdir -p /tmp/dl
           for a in x86_64 aarch64; do
             curl -fsSL --retry 5 --retry-delay 10 -o /tmp/dl/horcrux-console-$pv-linux-$a.tar.gz \
-              https://github.com/CanuteTheGreat/horcrux/releases/download/daily/horcrux-console-$pv-linux-$a.tar.gz
+              https://github.com/CanuteTheGreat/horcrux/releases/download/console-daily/horcrux-console-$pv-linux-$a.tar.gz
           done
           newest=$(ls $d/horcrux-console-bin-*_p*.ebuild 2>/dev/null | sed -E 's/.*_p([0-9]+)\.ebuild/\1/' | sort -n | tail -1 || true)
           if [ -n "$newest" ] && [ "$stamp" -le "$newest" ]; then echo "stamp $stamp not newer than $newest: nothing to do"; exit 0; fi
-          out=$(bash $d/bump-console-bin.sh --pv "$pv" --tag daily --dist /tmp/dl/*.tar.gz); echo "$out"
+          out=$(bash $d/bump-console-bin.sh --pv "$pv" --tag console-daily --dist /tmp/dl/*.tar.gz); echo "$out"
           case "$out" in unchanged*) exit 0;; esac
           python3 gentoo/ci/check-manifests.py gentoo
           git config user.name "Horcrux CI"; git config user.email "ci@horcrux.invalid"
