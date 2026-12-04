@@ -3445,6 +3445,8 @@ dependencies = [
  "serde",
  "serde_json",
  "windows",
+ "x11rb",
+ "x11rb-protocol",
 ]
 
 [[package]]

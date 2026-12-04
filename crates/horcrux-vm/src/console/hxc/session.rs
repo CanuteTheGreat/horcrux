@@ -2704,7 +2704,8 @@ mod tests {
             for n in 0..2 {
                 let (mut s, _) = l.accept().unwrap();
                 gproto::write_msg(&mut s, &gproto::Msg::Hello(Default::default())).unwrap();
-                while gproto::read_msg(&mut s).is_ok() {}
+                s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+                std::io::copy(&mut s, &mut std::io::sink()).unwrap();
                 let _ = eof_tx.send(n);
             }
         });
@@ -2738,7 +2739,9 @@ mod tests {
         assert!(next.is_some(), "the next session gets the agent at once");
         drop(next);
         task.await.unwrap();
-        agent.join().unwrap();
+        tokio::task::spawn_blocking(move || agent.join().unwrap())
+            .await
+            .unwrap();
     }
 
     #[test]
