@@ -22,6 +22,8 @@
 #       /tmp/horcrux-incus-e2e-ca.pem. `incus_e2e.sh stop` removes it;
 #       `incus_e2e.sh exec <cmd...>` runs a command in it (browser fixtures).
 #
+# INCUS_E2E_RUST_LOG sets the API's RUST_LOG (default info).
+#
 # The API serves HTTPS from its node-local CA; every client validates the
 # certificate against that CA (/api/tls/ca.pem).
 set -euo pipefail
@@ -100,7 +102,7 @@ elif [ -n "${3:-}" ]; then
   docker cp "$3" "$NAME":/usr/local/bin/api_contract
 fi
 
-docker exec -e MODE="$MODE" -e PORT="$PORT" -e BIND="$BIND" -e KVM="$KVM" -i "$NAME" bash -s <<'EOS'
+docker exec -e MODE="$MODE" -e PORT="$PORT" -e BIND="$BIND" -e KVM="$KVM" -e API_LOG="${INCUS_E2E_RUST_LOG:-info}" -i "$NAME" bash -s <<'EOS'
 set -euo pipefail
 # Leave the root cgroup so delegated controllers can be enabled (cgroup2
 # forbids processes in a cgroup whose controllers are delegated).
@@ -133,7 +135,7 @@ cd /tmp/incus-e2e-data
 env HORCRUX_HOST=$BIND HORCRUX_PORT=$PORT HORCRUX_HTTP_REDIRECT_PORT=0 HORCRUX_DATA_DIR=/tmp/incus-e2e-data \\
   HORCRUX_DATABASE_URL=sqlite:///tmp/incus-e2e-data/horcrux.db ADMIN_PASSWORD=admin \\
   HORCRUX_SSL_DIR=/tmp/incus-e2e-data/ssl HORCRUX_TLS_SAN=$SANS \\
-  RATE_LIMIT_MAX_REQUESTS=100000 AUTH_RATE_LIMIT_MAX_REQUESTS=1000 RUST_LOG=info $UI_ENV \\
+  RATE_LIMIT_MAX_REQUESTS=100000 AUTH_RATE_LIMIT_MAX_REQUESTS=1000 RUST_LOG=$API_LOG $UI_ENV \\
   nohup horcrux-api >> /tmp/api.log 2>&1 &
 echo \$! > /tmp/api.pid
 for i in \$(seq 1 60); do

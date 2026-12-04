@@ -24,7 +24,7 @@ mkdir -p "$OUT"
 cat /proc/bus/input/devices > "$OUT/input-devices-before.txt" 2>/dev/null || : > "$OUT/input-devices-before.txt"
 
 rc=0
-bash "$HERE/incus_e2e.sh" serve "$API_BIN" "$UI_DIST" 8011 || rc=$?
+INCUS_E2E_RUST_LOG=${INCUS_E2E_RUST_LOG:-info,horcrux_vm::console=debug,horcrux_api::api::hx_console=debug} bash "$HERE/incus_e2e.sh" serve "$API_BIN" "$UI_DIST" 8011 || rc=$?
 if [ $rc -eq 0 ]; then
   SIB=$(cat /tmp/horcrux-incus-e2e.name)
   docker cp "$DEB" "$SIB":/tmp/horcrux-guest-tools.deb
@@ -32,7 +32,7 @@ if [ $rc -eq 0 ]; then
     HXCT_DESKTOP_BIN="$DESK" HXCT_INCUS="bash $HERE/incus_e2e.sh exec" \
     ${PY:-python3} -u "$HERE/hx_console_container_e2e.py" || rc=$?
   docker exec "$SIB" cat /tmp/api.log > "$OUT/api.log" 2>/dev/null || true
-  [ $rc -eq 0 ] || { echo "--- node log (console)"; grep -iE "hxc|console|proxy|ice|webrtc|session" "$OUT/api.log" | tail -60 | cut -c1-400; docker exec "$SIB" sh -c 'ip -br addr; ss -lunp | head -20' || true; }
+  [ $rc -eq 0 ] || { echo "--- node log (console)"; grep -iE "hxc|console|proxy|ice|webrtc|session|guest|agent" "$OUT/api.log" | grep -v "Audit event" | tail -80 | cut -c1-400; docker exec "$SIB" sh -c 'ip -br addr; ss -lunp | head -20' || true; }
 fi
 bash "$HERE/incus_e2e.sh" stop || true
 exit $rc

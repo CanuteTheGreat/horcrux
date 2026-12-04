@@ -306,6 +306,8 @@ def diag(page, fr, name):
             return r; }""")
         print(f"DIAG {name}: {json.dumps(info)[:3000]}", flush=True)
         print(f"DIAG sessions: {json.dumps(sessions())[:1500]}", flush=True)
+        j = cexec("journalctl -u horcrux-guest-agent --no-pager -n 60; ls -l /run/horcrux-console")
+        print("DIAG agent:\n" + (j["stdout"] + j["stderr"])[-5000:], flush=True)
     except Exception as e:  # noqa: BLE001
         print(f"DIAG {name}: {e}", flush=True)
 
