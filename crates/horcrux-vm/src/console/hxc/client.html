@@ -1611,7 +1611,8 @@
       case RT.CANCEL: {
         const p = D.inflight.get(id);
         if (!p) return;
-        D.inflight.delete(id); D.cancelled.add(id);
+        D.inflight.delete(id);
+        if (p.type === RT.BULK || p.type === RT.INTR) p.cancelled = true; else D.cancelled.add(id);
         usbSend(D, p.type, id, p.head(ST.cancelled, 0));
         return;
       }
@@ -1641,7 +1642,12 @@
         const head = (st, len) => bulk
           ? bytesOf(big ? 10 : 8, (x) => { x.setUint8(0, ep); x.setUint8(1, st); x.setUint16(2, len & 0xffff, true); x.setUint32(4, stream, true); if (big) x.setUint16(8, len >>> 16, true); })
           : bytesOf(4, (x) => { x.setUint8(0, ep); x.setUint8(1, st); x.setUint16(2, len, true); });
-        D.inflight.set(id, { type, head });
+        // QEMU reuses a packet's address as the id of the next one, so a request
+        // is tracked by its own record, never by id alone: a cancelled read that
+        // still waits in WebUSB must not swallow the data the resubmitted read needs
+        const p = { type, head, ep, cancelled: false, served: false, id };
+        p.send = (o) => { if (D.inflight.get(id) === p) D.inflight.delete(id); p.served = true; usbSend(D, type, id, head(ST.ok, o.length), o); };
+        D.inflight.set(id, p);
         const num = ep & 0x0f;
         let st = ST.ok, out = null, len = 0;
         try {
@@ -1652,15 +1658,26 @@
               out = left.subarray(0, length); D.orphans[ep] = left.subarray(out.length);
             } else {
               const r = await d.transferIn(num, length); st = ustatus(r.status); out = u8(r.data);
-              if (D.cancelled.has(id)) { if (out.length) D.orphans[ep] = out; D.cancelled.delete(id); return; }
+              if (p.cancelled || p.served) {
+                // nobody waits for this record any more: its data goes to the read
+                // that took its place (already queued in WebUSB), or is kept for the next one
+                if (out.length) {
+                  let q = null;
+                  for (const x of D.inflight.values()) if (x !== p && x.ep === ep && x.type === type && !x.cancelled && !x.served) { q = x; break; }
+                  if (q) q.send(out.subarray(0, length)); else D.orphans[ep] = out;
+                }
+                return;
+              }
             }
             len = out.length;
           } else {
             const r = await d.transferOut(num, data); st = ustatus(r.status); len = r.bytesWritten || 0;
+            if (p.cancelled) return;
           }
-        } catch (e) { st = ST.ioerror; gone(D, e); }
-        D.inflight.delete(id);
-        reply(type, head(st, len), out);
+        } catch (e) { st = ST.ioerror; if (p.cancelled || p.served) return; gone(D, e); }
+        if (D.inflight.get(id) === p) D.inflight.delete(id);
+        p.served = true;
+        usbSend(D, type, id, head(st, len), out);
         return;
       }
       default:
