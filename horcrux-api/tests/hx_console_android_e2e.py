@@ -63,6 +63,11 @@ CANDIDATE = os.environ.get("HXA_CANDIDATE") or outbound_ip()
 RELEASE = os.environ.get("HXA_RELEASE") == "1"
 ADB = os.environ.get("HXA_ADB", "adb")
 ALPINE_ISO = os.environ["HXC_ALPINE_ISO"]
+# The guest's architecture (an arm64 node without KVM runs an aarch64 guest)
+# and the path the node must see: `relay` on a node that clients reach only
+# through its relay (the public reviewer demo node: TURN over TLS on 443).
+ARCH = os.environ.get("HXA_ARCH", "x86_64")
+EXPECT_PATH = os.environ.get("HXA_EXPECT_PATH", "direct")
 OUT = os.environ.get("HXA_OUT", "/tmp/hxa-e2e")
 PKG = "solutions.errant.horcrux"
 CTX = ssl.create_default_context()
@@ -133,7 +138,7 @@ VM = "hxc-android"
 call("POST", f"/vms/{VM}/stop", token=ADMIN, ok=None)
 call("DELETE", f"/vms/{VM}", token=ADMIN, ok=None)
 call("POST", "/vms", {
-    "id": VM, "name": VM, "hypervisor": "qemu", "architecture": "x86_64",
+    "id": VM, "name": VM, "hypervisor": "qemu", "architecture": ARCH,
     "cpus": 2, "memory": 512, "disk_size": 1, "status": "stopped",
     "display": {"protocol": "vnc", "video": "std", "sound": "none"},
     "hardware": {"nets": [], "cdrom": ALPINE_ISO, "boot": ["cdrom", "disk"]},
@@ -395,7 +400,7 @@ if RELEASE:
         if ns.get("connected") and ns.get("frames_sent", 0) >= 10:
             break
         time.sleep(2)
-    check(ns.get("connected") and ns.get("path") == "direct" and ns.get("frames_sent", 0) >= 10,
+    check(ns.get("connected") and ns.get("path") == EXPECT_PATH and ns.get("frames_sent", 0) >= 10,
           f"release: the console streams to the app (node: path {ns.get('path')}, frames sent {ns.get('frames_sent')})")
     time.sleep(3)
     shot("release-console")
@@ -436,7 +441,7 @@ st = wait_app(lambda s: int(s.get("decoded", 0)) >= 10)
 check(int(st.get("decoded", 0)) >= 10,
       f"the app decodes the guest's picture with MediaCodec ({st.get('decoded')} frames, {st.get('size')}, {st.get('codec')})")
 ns = session_stats()
-check(ns.get("connected") and ns.get("path") == "direct",
+check(ns.get("connected") and ns.get("path") == EXPECT_PATH,
       f"the node sees the app's session on the direct path ({ns.get('path')}, frames sent {ns.get('frames_sent')})")
 shot("connected")
 view = [int(x) for x in st.get("view", "0x0").split("x")]
