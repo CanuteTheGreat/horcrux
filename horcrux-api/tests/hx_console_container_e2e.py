@@ -243,7 +243,7 @@ c3, _ = call("GET", f"/console/ct/{CT}/hxc", token=nope, ok=None)
 check(c1 == 403 and c2 == 403 and c3 == 403,
       f"a user without VM.Console on /containers/{CT} is refused (ticket {c1}, status {c2}, page {c3})")
 
-from playwright.sync_api import sync_playwright, devices  # noqa: E402
+from playwright.sync_api import sync_playwright  # noqa: E402
 
 
 def login_context(browser, user, pw, **kw):
@@ -433,7 +433,7 @@ with sync_playwright() as pw:
     admin.close()
 
     # a phone (Pixel 7, dark): the same page takes the session over
-    dev = dict(devices["Pixel 7"])
+    dev = dict(pw.devices["Pixel 7"])
     phone = login_context(browser, "admin", "admin", **dev, color_scheme="dark")
     ppage, pfr, pms = ui_console(phone, "phone")
     lay = ppage.evaluate("""(() => { const f = document.getElementById('hxc-frame').getBoundingClientRect();
