@@ -384,13 +384,13 @@ impl Layout {
 }
 
 pub const BG: u32 = 0x1e1e2e;
-const FIELD: u32 = 0x313244;
-const TEXT: u32 = 0xcdd6f4;
-const DIM: u32 = 0x9399b2;
-const ACCENT: u32 = 0x89b4fa;
-const ERROR: u32 = 0xf38ba8;
-const OK: u32 = 0xa6e3a1;
-const DARK: u32 = 0x11111b;
+pub(crate) const FIELD: u32 = 0x313244;
+pub(crate) const TEXT: u32 = 0xcdd6f4;
+pub(crate) const DIM: u32 = 0x9399b2;
+pub(crate) const ACCENT: u32 = 0x89b4fa;
+pub(crate) const ERROR: u32 = 0xf38ba8;
+pub(crate) const OK: u32 = 0xa6e3a1;
+pub(crate) const DARK: u32 = 0x11111b;
 
 /// A software framebuffer (0RGB pixels).
 pub struct Canvas<'a> {
@@ -412,7 +412,7 @@ impl Canvas<'_> {
         }
     }
 
-    fn frame(&mut self, r: Rect, c: u32, t: i32) {
+    pub(crate) fn frame(&mut self, r: Rect, c: u32, t: i32) {
         self.fill(Rect { h: t, ..r }, c);
         self.fill(
             Rect {
@@ -466,7 +466,7 @@ impl Canvas<'_> {
 
 /// Word-wrap `s` to `cols` characters, at most `max` lines (the last one
 /// ends in "..." when text was cut). Long words (fingerprints) are split.
-fn wrap(s: &str, cols: usize, max: usize) -> Vec<String> {
+pub(crate) fn wrap(s: &str, cols: usize, max: usize) -> Vec<String> {
     let cols = cols.max(4);
     let mut lines: Vec<String> = Vec::new();
     let mut cur = String::new();
@@ -505,7 +505,7 @@ fn wrap(s: &str, cols: usize, max: usize) -> Vec<String> {
 }
 
 /// Keep the end of a long value visible (the caret is there).
-fn tail(s: &str, chars: usize) -> String {
+pub(crate) fn tail(s: &str, chars: usize) -> String {
     let n = s.chars().count();
     if n <= chars {
         s.to_string()
