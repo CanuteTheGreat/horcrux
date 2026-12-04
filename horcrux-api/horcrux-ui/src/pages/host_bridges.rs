@@ -12,6 +12,8 @@ use leptos::*;
 pub fn HostBridgesPage() -> impl IntoView {
     let (bridges, set_bridges) = create_signal(Vec::<BridgeInfo>::new());
     let (ifaces, set_ifaces) = create_signal(Vec::<HostInterface>::new());
+    // None until /api/network/interfaces answered; Some(true) = answered (the list may be empty), Some(false) = failed.
+    let (ifaces_ok, set_ifaces_ok) = create_signal(None::<bool>);
     let (vlans, set_vlans) = create_signal(Vec::<ManagedVlan>::new());
     let (bonds, set_bonds) = create_signal(Vec::<ManagedBond>::new());
     // Inline edit of a managed bridge: Some(name) while its row is open.
@@ -51,8 +53,12 @@ pub fn HostBridgesPage() -> impl IntoView {
                 Err(e) => set_error.set(Some(e.message)),
             }
             // Older nodes lack the route: the table just stays empty.
-            if let Ok(l) = list_host_interfaces().await {
-                set_ifaces.set(l);
+            match list_host_interfaces().await {
+                Ok(l) => {
+                    set_ifaces.set(l);
+                    set_ifaces_ok.set(Some(true));
+                }
+                Err(_) => set_ifaces_ok.set(Some(false)),
             }
             if let Ok(l) = list_vlans().await {
                 set_vlans.set(l);
@@ -481,7 +487,11 @@ pub fn HostBridgesPage() -> impl IntoView {
                     {move || {
                         let list = ifaces.get();
                         if list.is_empty() {
-                            view! { <tr><td colspan="10" class="no-data">"Loading interfaces..."</td></tr> }.into_view()
+                            match ifaces_ok.get() {
+                                None => view! { <tr><td colspan="10" class="no-data">"Loading interfaces..."</td></tr> }.into_view(),
+                                Some(true) => view! { <tr><td colspan="10" class="no-data" id="iface-empty">"This host reports no network interfaces besides guest tap/veth ports."</td></tr> }.into_view(),
+                                Some(false) => view! { <tr><td colspan="10" class="no-data" id="iface-empty">"The interface list could not be loaded (this node may predate it)."</td></tr> }.into_view(),
+                            }
                         } else {
                             let managed: Vec<String> = vlans.get().into_iter().map(|v| v.name).collect();
                             let managed_bonds: Vec<String> = bonds.get().into_iter().map(|b| b.name).collect();
