@@ -58,7 +58,7 @@ def main(out):
     print(f"ok - {NAME} ({want[:16]}...)", flush=True)
     work = out + ".part"
     subprocess.run(["qemu-img", "convert", "-O", "qcow2", src, work], check=True)
-    subprocess.run(["qemu-img", "resize", "-q", work, "6G"], check=True)
+    subprocess.run(["qemu-img", "resize", "-q", work, "8G"], check=True)
     ser = out + ".serial.sock"
     log = out + ".serial.log"
     for p in (ser, log):
@@ -125,12 +125,21 @@ def main(out):
     # one marker per step; the arithmetic keeps the echo of the command
     # itself from matching
     send("export DEBIAN_FRONTEND=noninteractive; apt-get update -q >/dev/null 2>&1; "
-         "apt-get install -y -q --no-install-recommends ffmpeg qemu-guest-agent cups cups-client cups-filters >/tmp/apt.log 2>&1; "
+         "apt-get install -y -q --no-install-recommends ffmpeg qemu-guest-agent cups cups-client cups-filters fdisk >/tmp/apt.log 2>&1; "
          "echo HXL_$((40+2))_APT $?\n")
     if not wait("HXL_42_APT 0", 900):
         q.kill()
         raise SystemExit("FAIL apt-get install ffmpeg qemu-guest-agent cups: " + text()[-1500:])
     print("ok - ffmpeg, qemu-guest-agent and CUPS installed", flush=True)
+    # the image's root file system is ~3 GiB: grow it to the resized disk
+    # (FFmpeg + CUPS and the e2e's files need the room)
+    send("r=$(findmnt -no SOURCE /); d=/dev/$(lsblk -no PKNAME $r); n=$(cat /sys/class/block/${r#/dev/}/partition); "
+         "sfdisk --relocate gpt-bak-std $d && echo ', +' | sfdisk -q -N $n --no-reread --force $d && "
+         "partx -u $d && resize2fs $r >/dev/null 2>&1 && df -h / | tail -1; echo HXL_$((40+5))_GROW $?\n")
+    if not wait("HXL_45_GROW 0", 120):
+        q.kill()
+        raise SystemExit("FAIL growing the root file system: " + text()[-1500:])
+    print("ok - root file system grown: " + [l for l in text().splitlines() if l.startswith("/dev/")][-1:].__repr__(), flush=True)
     # root shell on the graphical console (tty1) so the e2e can type into it
     send("mkdir -p /etc/systemd/system/getty@tty1.service.d; printf '[Service]\\nExecStart=\\n"
          "ExecStart=-/sbin/agetty --autologin root --noclear %%I $TERM\\n' "
