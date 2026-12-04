@@ -230,7 +230,9 @@ class ConsoleActivity : AppCompatActivity(), SurfaceHolder.Callback {
         toolbar.addView(recLabel, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT))
         toolbar.addView(barButton(getString(R.string.close)) { leave() })
         for (i in 0 until toolbar.childCount) toolbar.getChildAt(i).visibility = if (i == toolbar.childCount - 1) View.VISIBLE else View.GONE
-        root.addView(toolbar, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.END))
+        // more buttons than a phone is wide: the bar scrolls sideways instead of clipping
+        val toolbarScroll = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(toolbar) }
+        root.addView(toolbarScroll, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.END))
         if (tv) toolbar.visibility = View.GONE
 
         val keybar = LinearLayout(this).apply { id = R.id.keybar; orientation = LinearLayout.HORIZONTAL; setPadding(dp(4), dp(4), dp(4), dp(4)) }
