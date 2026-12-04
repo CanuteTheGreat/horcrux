@@ -460,8 +460,9 @@ check(ns.get("connected") and ns.get("path") == EXPECT_PATH,
       f"the node sees the app's session on the direct path ({ns.get('path')}, frames sent {ns.get('frames_sent')})")
 shot("connected")
 kb_btn = ui_find(lambda n: n.get("text") == "Keyboard", timeout=60)
-check(kb_btn is not None and ui_find(by_id("files"), timeout=4) is None,
-      "no Files button for a guest without the Horcrux guest tools (hello.files is false)")
+files_btn0 = ui_find(by_id("files"), timeout=4)
+check(kb_btn is not None and files_btn0 is None,
+      f"no Files button for a guest without the Horcrux guest tools (hello.files is false; toolbar found: {kb_btn is not None}, Files button: {files_btn0 is not None})")
 view = [int(x) for x in st.get("view", "0x0").split("x")]
 RESULTS["connect"] = {"app": st, "node_path": ns.get("path")}
 
@@ -747,8 +748,12 @@ if TOOLS_ISO and LINUX_IMAGE and not RELEASE:
     dis = ui_find(lambda n: n.get("text") == "Dismiss", timeout=30)
     if dis is not None:
         ui_tap(dis)
-    time.sleep(2)
-    check(bool(ppath) and run_as("ls", ppath).strip() == "", "Dismiss deletes the print job file")
+    time.sleep(3)
+    still = run_as("ls", ppath).strip()
+    shot("print-dismissed")
+    # (run-as prints its errors on stdout: a missing file answers "No such file")
+    check(bool(ppath) and dis is not None and (still == "" or "No such file" in still),
+          f"Dismiss deletes the print job file (button found: {dis is not None}; file left: {still!r})")
     # nothing of the transfers outlives the session
     adb("shell", "am", "force-stop", PKG)
     start_app(vpad="off", touchMode="touch", dataSaver="off")
