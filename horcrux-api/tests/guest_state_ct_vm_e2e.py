@@ -92,7 +92,7 @@ echo $! > /tmp/api.pid""")
 
 
 def host_env():
-    return (f"HORCRUX_DATA_DIR={DATA} HORCRUX_DATABASE_URL=sqlite://{DATA}/horcrux.db "
+    return (f"HORCRUX_HOST=127.0.0.1 HORCRUX_PORT=8006 HORCRUX_HTTP_REDIRECT_PORT=0 HORCRUX_DATA_DIR={DATA} HORCRUX_DATABASE_URL=sqlite://{DATA}/horcrux.db "
             f"HORCRUX_SSL_DIR={DATA}/ssl HORCRUX_BOOT_ID_FILE={DATA}/bootid")
 
 
