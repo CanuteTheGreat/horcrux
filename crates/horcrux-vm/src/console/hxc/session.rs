@@ -2208,12 +2208,20 @@ async fn transport(
             }
         }
         if let Some((label, data, binary)) = pending_out.pop_front() {
+            let mut sent = true;
             if let Some(id) = channels.get(label).copied() {
                 if let Some(mut ch) = rtc.channel(id) {
-                    let _ = ch.write(binary, &data);
+                    // `write` answers false while the SCTP send buffer is
+                    // full (a slow receiver): the message waits, in order, and
+                    // is tried again after the next input or timeout. Dropping
+                    // it broke a file download for a phone on a slow link.
+                    sent = !matches!(ch.write(binary, &data), Ok(false));
                 }
             }
-            continue;
+            if sent {
+                continue;
+            }
+            pending_out.push_front((label, data, binary));
         }
         if let Some(msg) = pending_cursor.take() {
             if let Some(id) = channels.get("cursor").copied() {

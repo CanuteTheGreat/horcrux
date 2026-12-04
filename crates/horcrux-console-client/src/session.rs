@@ -62,6 +62,49 @@ pub struct Started {
     pub node: String,
 }
 
+/// Channels whose messages must all arrive, in order.
+fn reliable(label: &str) -> bool {
+    matches!(
+        label,
+        "ctl" | "keys" | "cursor" | "clip" | "console" | "files"
+    )
+}
+
+/// Send what waited for its channel to open or for room in the SCTP send
+/// buffer, in order per channel. A message of an unreliable channel the
+/// buffer cannot take is dropped.
+fn flush_pending(
+    rtc: &mut Rtc,
+    open: &HashMap<ChannelId, String>,
+    pending: &mut Vec<(String, bool, Vec<u8>)>,
+) {
+    if pending.is_empty() {
+        return;
+    }
+    let mut blocked: Vec<String> = Vec::new();
+    let mut keep = Vec::with_capacity(pending.len());
+    for (l, b, d) in pending.drain(..) {
+        if blocked.contains(&l) {
+            keep.push((l, b, d));
+            continue;
+        }
+        let ch = open.iter().find(|(_, x)| **x == l).map(|(id, _)| *id);
+        let Some(id) = ch else {
+            keep.push((l, b, d)); // not open yet
+            continue;
+        };
+        let accepted = rtc
+            .channel(id)
+            .map(|mut c| matches!(c.write(b, &d), Ok(true)))
+            .unwrap_or(false);
+        if !accepted && reliable(&l) {
+            blocked.push(l.clone());
+            keep.push((l, b, d));
+        }
+    }
+    *pending = keep;
+}
+
 /// The labels and delivery of the web client's channels.
 const CHANNELS: [(&str, bool, bool); 8] = [
     ("ctl", true, true),
@@ -484,18 +527,28 @@ async fn run_link(
                 label: &str,
                 binary: bool,
                 data: &[u8]| {
-        if let Some((id, _)) = open.iter().find(|(_, l)| l.as_str() == label) {
-            if let Some(mut c) = rtc.channel(*id) {
-                let _ = c.write(binary, data);
-                return;
+        // behind a backlog of the same channel a message waits too (order)
+        let backlog = pending.iter().any(|(l, _, _)| l == label);
+        if !backlog {
+            if let Some((id, _)) = open.iter().find(|(_, l)| l.as_str() == label) {
+                if let Some(mut c) = rtc.channel(*id) {
+                    // `write` answers false when the SCTP send buffer is full:
+                    // a reliable channel keeps the message and retries (a
+                    // dropped file chunk breaks the transfer), the unreliable
+                    // ones only want their latest state
+                    if matches!(c.write(binary, data), Ok(true)) || !reliable(label) {
+                        return;
+                    }
+                }
             }
         }
         // input state is only worth its latest value; control messages all
-        if label == "ctl" || label == "files" || pending.len() < 64 {
+        if reliable(label) || pending.len() < 64 {
             pending.push((label.to_string(), binary, data.to_vec()));
         }
     };
     loop {
+        flush_pending(&mut rtc, &open, &mut pending);
         let timeout = loop {
             match rtc.poll_output() {
                 Ok(Output::Timeout(t)) => break t,
@@ -543,17 +596,6 @@ async fn run_link(
                         }
                     }
                     Event::ChannelOpen(id, label) => {
-                        let mut keep = Vec::new();
-                        for (l, b, d) in pending.drain(..) {
-                            if l == label {
-                                if let Some(mut c) = rtc.channel(id) {
-                                    let _ = c.write(b, &d);
-                                }
-                            } else {
-                                keep.push((l, b, d));
-                            }
-                        }
-                        pending = keep;
                         open.insert(id, label);
                     }
                     Event::ChannelData(d) => {
