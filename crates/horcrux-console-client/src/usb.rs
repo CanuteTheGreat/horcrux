@@ -484,7 +484,11 @@ fn spawn_worker(name: String) -> Worker {
 
 fn put(v: &mut Vec<u8>, wide: bool, ty: u32, id: u64, th: &[u8], data: &[u8]) {
     if std::env::var_os("HXC_USB_TRACE").is_some() {
-        eprintln!("HXC usb -> type {ty} id {id} th {} data {}", th.len(), data.len());
+        eprintln!(
+            "HXC usb -> type {ty} id {id} th {} data {}",
+            th.len(),
+            data.len()
+        );
     }
     v.extend_from_slice(&ty.to_le_bytes());
     v.extend_from_slice(&((th.len() + data.len()) as u32).to_le_bytes());
@@ -788,7 +792,12 @@ impl Host {
 
     fn handle(&mut self, ty: u32, id: u64, th: &[u8], data: &[u8], out: &mut Vec<u8>) {
         if std::env::var_os("HXC_USB_TRACE").is_some() {
-            eprintln!("HXC usb dev {} <- type {ty} id {id} th {} data {}", self.dev, th.len(), data.len());
+            eprintln!(
+                "HXC usb dev {} <- type {ty} id {id} th {} data {}",
+                self.dev,
+                th.len(),
+                data.len()
+            );
         }
         let t = |i: usize| th.get(i).copied().unwrap_or(0);
         let t16 = |i: usize| u16::from_le_bytes([t(i), t(i + 1)]);
@@ -844,7 +853,14 @@ impl Host {
                 put(out, self.wide(), rt::CFGST, id, &[st as u8, self.cfg], &[]);
                 self.info(out);
             }
-            rt::GETCFG => put(out, self.wide(), rt::CFGST, id, &[Status::Ok as u8, self.cfg], &[]),
+            rt::GETCFG => put(
+                out,
+                self.wide(),
+                rt::CFGST,
+                id,
+                &[Status::Ok as u8, self.cfg],
+                &[],
+            ),
             rt::SETALT => {
                 let (intf, alt) = (t(0), t(1));
                 let mut st = Status::Ok;
@@ -876,7 +892,14 @@ impl Host {
             rt::INTSTART | rt::INTSTOP => {
                 let ep = t(0);
                 let i = ep_index(ep);
-                put(out, self.wide(), rt::INTST, id, &[Status::Ok as u8, ep], &[]);
+                put(
+                    out,
+                    self.wide(),
+                    rt::INTST,
+                    id,
+                    &[Status::Ok as u8, ep],
+                    &[],
+                );
                 if ty == rt::INTSTART {
                     if !self
                         .intr
@@ -1826,7 +1849,10 @@ mod tests {
         r.host.on_bytes(&m);
         let out = r.pump();
         assert_eq!(u64::from_le_bytes(out[8..16].try_into().unwrap()), id);
-        assert_eq!(u32::from_le_bytes(out[0..4].try_into().unwrap()), rt::CONTROL);
+        assert_eq!(
+            u32::from_le_bytes(out[0..4].try_into().unwrap()),
+            rt::CONTROL
+        );
         // the hello that carries the capabilities has a 12-byte header
         let mut r2 = rig();
         let out = r2.host.on_attached();
@@ -1888,7 +1914,11 @@ mod tests {
         // the data raced the cancel (answered at once from the orphan slot) or
         // was still waiting in the device (read by the next transfer)
         let out = r.host.on_bytes(&msg(rt::BULK, 6, &in_th, &[]));
-        let m = if out.is_empty() { msgs(&r.pump()) } else { msgs(&out) };
+        let m = if out.is_empty() {
+            msgs(&r.pump())
+        } else {
+            msgs(&out)
+        };
         assert_eq!(m[0].1, 6);
         assert_eq!(m[0].2[1], Status::Ok as u8);
         assert_eq!(&m[0].2[10..], &[1, 2, 3]);

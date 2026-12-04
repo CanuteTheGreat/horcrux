@@ -33,7 +33,11 @@
     <string name="closed">Session ended: %1$s</string>
     <string name="kbd">Keyboard</string>
     <string name="usb">USB</string>
-    <string name="usb_title">Put a USB device into the guest</string>
+    <string name="usb_title">USB devices</string>
+    <string name="usb_attach">Attach %1$s</string>
+    <string name="usb_detach">Detach %1$s</string>
+    <string name="usb_pending">Finishing the current USB request.</string>
+    <string name="usb_open_failed">Could not open %1$s. Reconnect the device and try again.</string>
     <string name="usb_none">No USB device is connected to this phone.</string>
     <string name="usb_denied">USB permission was not given.</string>
     <string name="usb_in_guest">%1$s is in the guest</string>

@@ -7,6 +7,8 @@
 use crate::usb::{Probe, UsbBackend, UsbError};
 use rusb::UsbContext;
 use serde::Serialize;
+#[cfg(unix)]
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -35,6 +37,9 @@ fn err(e: rusb::Error) -> UsbError {
 pub struct RusbBackend {
     h: rusb::DeviceHandle<rusb::Context>,
     claimed: std::sync::Mutex<Vec<u8>>,
+    // Drop the libusb handle before closing the descriptor it borrows.
+    #[cfg(unix)]
+    _fd: Option<OwnedFd>,
 }
 
 fn ctx() -> Result<rusb::Context, String> {
@@ -113,6 +118,8 @@ fn finish(h: rusb::DeviceHandle<rusb::Context>) -> Result<Probe, String> {
         Arc::new(RusbBackend {
             h,
             claimed: Default::default(),
+            #[cfg(unix)]
+            _fd: None,
         }),
     )
 }
@@ -145,10 +152,19 @@ pub fn open(vid: u16, pid: u16, bus: u8, addr: u8) -> Result<Probe, String> {
     Err(format!("no USB device {vid:04x}:{pid:04x} found"))
 }
 
-/// Android: a device by the file descriptor `UsbManager.openDevice` gave
-/// (libusb takes it over; the app must not close it).
+/// Android: wrap a descriptor transferred from the app. libusb borrows it
+/// until its handle closes.
+///
+/// # Safety
+/// A nonnegative `fd` must be an open USB device descriptor with exclusive
+/// ownership transferred by the caller, including when this function fails.
 #[cfg(unix)]
-pub fn open_fd(fd: i32, name: &str) -> Result<Probe, String> {
+pub unsafe fn open_fd(fd: i32, name: &str) -> Result<Probe, String> {
+    if fd < 0 {
+        return Err("Invalid USB device descriptor".into());
+    }
+    // SAFETY: the caller transferred ownership of this descriptor.
+    let fd = unsafe { OwnedFd::from_raw_fd(fd) };
     // Android: libusb cannot scan the buses; only the first context can be
     // told (later calls find it set already or fail harmlessly)
     static NO_SCAN: std::sync::Once = std::sync::Once::new();
@@ -156,14 +172,16 @@ pub fn open_fd(fd: i32, name: &str) -> Result<Probe, String> {
         let _ = disable_device_discovery();
     });
     let c = ctx()?;
-    // SAFETY: the fd is an open usbfs descriptor handed over by the caller
-    let h = unsafe { c.open_device_with_fd(fd) }.map_err(|e| format!("libusb open fd: {e}"))?;
+    // SAFETY: RusbBackend keeps this open until after the handle is dropped.
+    let h = unsafe { c.open_device_with_fd(fd.as_raw_fd()) }
+        .map_err(|e| format!("libusb open fd: {e}"))?;
     let _ = h.set_auto_detach_kernel_driver(true);
     Probe::open(
         name,
         Arc::new(RusbBackend {
             h,
             claimed: Default::default(),
+            _fd: Some(fd),
         }),
     )
 }

@@ -16,13 +16,9 @@ import java.io.File
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.app.PendingIntent
-import android.content.BroadcastReceiver
 import android.content.Context
-import android.content.Intent
-import android.content.IntentFilter
 import android.hardware.usb.UsbConstants
 import android.hardware.usb.UsbDevice
-import android.hardware.usb.UsbDeviceConnection
 import android.hardware.usb.UsbManager
 import android.os.ParcelFileDescriptor
 import android.content.res.Configuration
@@ -55,8 +51,8 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
+import androidx.appcompat.app.AlertDialog as UsbAlertDialog
 import androidx.appcompat.app.AppCompatActivity
-import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -102,10 +98,9 @@ class ConsoleActivity : AppCompatActivity(), SurfaceHolder.Callback {
     private lateinit var btnSaver: Button
     private lateinit var btnFit: Button
     private lateinit var btnFiles: Button
-    private var btnUsb: Button? = null
-    // USB redirection: connections kept open while their device is in the guest
-    private val usbConns = ArrayList<UsbDeviceConnection>()
-    private val usbNames = HashMap<Int, String>()
+    private lateinit var btnUsb: Button
+    private var usbPending: UsbDevice? = null
+    private val usbDevices = LinkedHashMap<UByte, UsbDevice>()
     private var usbReceiver: BroadcastReceiver? = null
     private val modBtns = HashMap<String, Button>()
     // files, drives and the guest printer (C5)
@@ -235,7 +230,10 @@ class ConsoleActivity : AppCompatActivity(), SurfaceHolder.Callback {
         btnFit = barButton(getString(R.string.fit)) { apply(touch?.setZoom(1.0, 0.0, 0.0)) }.also { toolbar.addView(it); it.visibility = View.GONE }
         btnFiles = barButton(getString(R.string.files)) { openFiles() }.also { it.id = R.id.files; toolbar.addView(it) }
         toolbar.addView(barButton(getString(R.string.paste)) { pasteToGuest() })
-        btnUsb = barButton(getString(R.string.usb)) { usbDialog() }.also { toolbar.addView(it) }
+        btnUsb = barButton(getString(R.string.usb)) { usbDialog() }.also {
+            it.visibility = View.GONE
+            toolbar.addView(it)
+        }
         recLabel = TextView(this).apply {
             text = getString(R.string.rec)
             contentDescription = getString(R.string.rec_desc)
@@ -409,60 +407,119 @@ class ConsoleActivity : AppCompatActivity(), SurfaceHolder.Callback {
     // ---------------------------------------------------------------- USB redirection
     private fun usbDialog() {
         val um = getSystemService(Context.USB_SERVICE) as UsbManager
-        val devs = um.deviceList.values.filter { it.deviceClass != UsbConstants.USB_CLASS_HUB }
-        if (devs.isEmpty()) { Toast.makeText(this, R.string.usb_none, Toast.LENGTH_LONG).show(); return }
-        val names = devs.map { "${usbName(it)}  %04x:%04x".format(it.vendorId, it.productId) }.toTypedArray()
-        AlertDialog.Builder(this).setTitle(R.string.usb_title)
-            .setItems(names) { _, i -> usbAttach(um, devs[i]) }
-            .setNegativeButton(android.R.string.cancel, null).show()
+        val attached = usbDevices.toList()
+        val available = um.deviceList.values.filter { device ->
+            device.deviceClass != UsbConstants.USB_CLASS_HUB && attached.none { it.second == device }
+        }.sortedBy(::usbName)
+        val options = attached.map { getString(R.string.usb_detach, usbLabel(it.second)) } +
+            available.map { getString(R.string.usb_attach, usbLabel(it)) }
+        val dialog = UsbAlertDialog.Builder(this).setTitle(R.string.usb_title)
+            .setNegativeButton(android.R.string.cancel, null)
+        if (options.isEmpty()) {
+            dialog.setMessage(R.string.usb_none)
+        } else {
+            dialog.setItems(options.toTypedArray()) { _, i ->
+                val redirected = attached.getOrNull(i)
+                if (redirected != null) session?.usbDetach(redirected.first)
+                else usbAttach(um, available[i - attached.size])
+            }
+        }
+        dialog.show()
     }
 
     private fun usbName(d: UsbDevice) = d.productName ?: d.manufacturerName ?: d.deviceName
+    private fun usbLabel(d: UsbDevice) = "${usbName(d)}  %04x:%04x".format(d.vendorId, d.productId)
 
     private fun usbAttach(um: UsbManager, d: UsbDevice) {
-        if (um.hasPermission(d)) { usbOpen(um, d); return }
+        if (session == null || closed) return
+        if (usbPending != null) {
+            Toast.makeText(this, R.string.usb_pending, Toast.LENGTH_SHORT).show()
+            return
+        }
+        usbPending = d
         val action = "$packageName.USB_PERMISSION"
         if (usbReceiver == null) {
             usbReceiver = object : BroadcastReceiver() {
                 override fun onReceive(c: Context, i: Intent) {
-                    val dev: UsbDevice? = if (android.os.Build.VERSION.SDK_INT >= 33) i.getParcelableExtra(UsbManager.EXTRA_DEVICE, UsbDevice::class.java)
-                                          else @Suppress("DEPRECATION") i.getParcelableExtra(UsbManager.EXTRA_DEVICE)
-                    if (dev != null && i.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)) usbOpen(um, dev)
-                    else Toast.makeText(this@ConsoleActivity, R.string.usb_denied, Toast.LENGTH_LONG).show()
+                    val device = androidx.core.content.IntentCompat.getParcelableExtra(
+                        i, UsbManager.EXTRA_DEVICE, UsbDevice::class.java
+                    ) ?: return
+                    if (i.action == UsbManager.ACTION_USB_DEVICE_DETACHED) {
+                        usbDevices.entries.firstOrNull { it.value == device }?.let { session?.usbDetach(it.key) }
+                    } else if (device == usbPending) {
+                        if (i.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)) {
+                            usbOpen(um, device)
+                        } else {
+                            usbPending = null
+                            Toast.makeText(this@ConsoleActivity, R.string.usb_denied, Toast.LENGTH_LONG).show()
+                        }
+                    }
                 }
             }
-            ContextCompat.registerReceiver(this, usbReceiver, IntentFilter(action), ContextCompat.RECEIVER_NOT_EXPORTED)
+            val filter = IntentFilter(action).apply { addAction(UsbManager.ACTION_USB_DEVICE_DETACHED) }
+            ContextCompat.registerReceiver(this, usbReceiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
         }
-        // mutable: the system adds the device and the answer to the intent
-        val pi = PendingIntent.getBroadcast(this, 0, Intent(action).setPackage(packageName), PendingIntent.FLAG_MUTABLE)
-        um.requestPermission(d, pi)
+        if (um.hasPermission(d)) {
+            usbOpen(um, d)
+        } else {
+            val callback = PendingIntent.getBroadcast(
+                this, d.deviceId, Intent(action).setPackage(packageName),
+                PendingIntent.FLAG_MUTABLE or PendingIntent.FLAG_ONE_SHOT
+            )
+            um.requestPermission(d, callback)
+        }
     }
 
-    /** Hand the device to the core: libusb takes a duplicate of the descriptor and the connection stays open. */
+    /** Transfer a duplicate to the core before closing Android's connection. */
     private fun usbOpen(um: UsbManager, d: UsbDevice) {
+        val active = session ?: run { usbPending = null; return }
         val name = usbName(d)
         io.execute {
             try {
-                val c = um.openDevice(d) ?: throw ConsoleException.Failed("the system would not open the device")
-                val fd = ParcelFileDescriptor.dup(c.fileDescriptor).detachFd()
-                synchronized(usbConns) { usbConns.add(c) }
-                session?.usbAttachFd(fd, name)
-            } catch (e: ConsoleException) {
-                ui.post { Toast.makeText(this, getString(R.string.usb_failed, name, e.message ?: ""), Toast.LENGTH_LONG).show() }
+                val connection = um.openDevice(d)
+                if (connection == null) {
+                    usbOpenFailed(name)
+                    return@execute
+                }
+                try {
+                    ParcelFileDescriptor.fromFd(connection.fileDescriptor).use { descriptor ->
+                        active.usbAttachFd(descriptor.detachFd(), name)
+                    }
+                } finally {
+                    connection.close()
+                }
             } catch (e: Exception) {
-                ui.post { Toast.makeText(this, getString(R.string.usb_failed, name, e.toString()), Toast.LENGTH_LONG).show() }
+                Log.w(TAG, "Could not open USB device", e)
+                usbOpenFailed(name)
             }
+        }
+    }
+
+    private fun usbOpenFailed(name: String) = ui.post {
+        usbPending = null
+        if (!isFinishing) {
+            Toast.makeText(this, getString(R.string.usb_open_failed, name), Toast.LENGTH_LONG).show()
         }
     }
 
     private fun onUsbEvent(json: String) {
         val m = try { JSONObject(json) } catch (_: Exception) { return }
-        val dev = m.optInt("dev", -1)
+        val dev = m.optInt("dev", 0).toUByte()
         when (m.optString("t")) {
-            "attaching" -> usbNames[dev] = m.optString("name")
-            "connected" -> Toast.makeText(this, getString(R.string.usb_in_guest, usbNames[dev] ?: "USB"), Toast.LENGTH_SHORT).show()
-            "detached" -> Toast.makeText(this, getString(R.string.usb_left, usbNames.remove(dev) ?: "USB", m.optString("reason")), Toast.LENGTH_LONG).show()
-            "refused" -> Toast.makeText(this, getString(R.string.usb_failed, m.optString("name"), m.optString("reason")), Toast.LENGTH_LONG).show()
+            "attaching" -> {
+                usbPending?.let { usbDevices[dev] = it }
+                usbPending = null
+            }
+            "connected" -> usbDevices[dev]?.let {
+                Toast.makeText(this, getString(R.string.usb_in_guest, usbName(it)), Toast.LENGTH_SHORT).show()
+            }
+            "detached" -> usbDevices.remove(dev)?.let {
+                Toast.makeText(this, getString(R.string.usb_left, usbName(it), m.optString("reason")), Toast.LENGTH_LONG).show()
+            }
+            "refused" -> {
+                usbPending = null
+                Toast.makeText(this, getString(R.string.usb_failed, m.optString("name"), m.optString("reason")), Toast.LENGTH_LONG).show()
+            }
         }
     }
 
@@ -532,7 +589,6 @@ class ConsoleActivity : AppCompatActivity(), SurfaceHolder.Callback {
         netCb?.let { (getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager).unregisterNetworkCallback(it) }
         io.shutdown()
         usbReceiver?.let { unregisterReceiver(it) }
-        synchronized(usbConns) { usbConns.forEach { it.close() }; usbConns.clear() }
         probeThread?.quitSafely()
         super.onDestroy()
     }

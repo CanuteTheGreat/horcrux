@@ -342,7 +342,8 @@ mod usb_native {
         usbdev::open(vid, pid, bus, addr).map_err(failed)
     }
     pub fn open_fd(fd: i32, name: &str) -> Result<Probe, ConsoleError> {
-        usbdev::open_fd(fd, name).map_err(failed)
+        // SAFETY: the Android binding transfers an owned USB descriptor.
+        unsafe { usbdev::open_fd(fd, name) }.map_err(failed)
     }
 }
 
@@ -520,15 +521,16 @@ impl Session {
     }
 
     /// Android: redirect the device behind `fd` (from
-    /// `UsbManager.openDevice(...).detachFd()` after the user gave
-    /// permission); the library owns the descriptor from now on. Blocks
+    /// a detached `ParcelFileDescriptor` duplicate of an authorized
+    /// `UsbDeviceConnection`); the library takes ownership even on error. Blocks
     /// while the descriptors are read: not on the UI thread.
     pub fn usb_attach_fd(&self, fd: i32, name: String) -> Result<(), ConsoleError> {
         let p = usb_native::open_fd(fd, &name)?;
-        self.send(ToSession::Usb(horcrux_console_client::usb::UsbCmd::Attach(
-            p,
-        )));
-        Ok(())
+        self.to
+            .send(ToSession::Usb(horcrux_console_client::usb::UsbCmd::Attach(
+                p,
+            )))
+            .map_err(|_| failed("The console session has ended"))
     }
 
     /// Take a redirected device out of the guest (`dev` from the

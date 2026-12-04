@@ -1574,7 +1574,7 @@ Done - USB redirection, browser client (2026-12-04):
   Add device (the browser's device chooser), the devices in the guest and
   Detach; unplugging the device detaches it. The usbredir host is in the
   page: hello (caps connect_device_version, ep_info_max_packet_size,
-  32bits_bulk_length; 32-bit ids), interface and endpoint info and the
+  32bits_bulk_length, 64bits_ids; 64-bit ids when negotiated), interface and endpoint info and the
   device descriptor from the device's own descriptors, control, bulk and
   interrupt transfers (interrupt IN polled while the guest receives),
   configuration and alternate settings, reset, clear-halt, cancel (data a
@@ -1665,10 +1665,12 @@ Windows, macOS) and Android; the client core is shared.
   machine has no FFmpeg).
 - Android: a USB button in the console bar (when the node offers USB and
   the device is a USB host) lists `UsbManager` devices, asks for the
-  permission, opens the device and gives libusb a duplicate of its file
-  descriptor (`Session.usbAttachFd`; libusb's device discovery is turned
-  off for that context as Android requires); toasts report attach,
-  detach and refusal (`on_usb`). FFI: `usb_list` (desktop systems),
+  permission and opens the device. The Rust backend owns a duplicate of
+  the file descriptor (`Session.usbAttachFd`) until after the libusb
+  handle closes. Device discovery is disabled for that context as Android
+  requires. The picker can detach a redirected device, and unplugging it
+  takes it out of the guest. Toasts report attach, detach and refusal
+  (`on_usb`). FFI: `usb_list` (desktop systems),
   `usb_attach(vid, pid, bus, addr)`, `usb_attach_fd(fd, name)`,
   `usb_detach(dev)`, listener `on_usb(json)`.
 
@@ -1688,12 +1690,13 @@ and in order; the node counts the device; when the client ends the node
 takes the device out of the target. Unit tests: `usb::tests` (the fake
 device), `usbui::tests`.
 
-Not verified here: the Android button on a device (the app cannot be built
-or run in this environment; the Rust core is built for the host and the
-Kotlin is unbuilt), macOS (needs the Apple SDK; the CI check of the macOS
-targets builds without USB), Windows at run time (cross-compiled and
-clippy-clean only), isochronous endpoints (refused), devices that need
-more than the 4 default slots.
+Open - native USB hardware coverage: an Android USB-host device needs a
+permission, attach, transfer, detach and unplug test with a real peripheral.
+Run the same transfer and release checks on macOS and Windows. The macOS
+cross-check builds without USB, and Windows has compile and clippy coverage.
+iOS exposes no general-purpose USB host API to this app. Isochronous
+endpoints are refused. Device sets larger than the four default slots
+remain untested.
 
 ### LXC runtime proof for container desktop hosts
 
