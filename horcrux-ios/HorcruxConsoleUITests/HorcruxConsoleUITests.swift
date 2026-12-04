@@ -305,16 +305,19 @@ final class HorcruxConsoleUITests: XCTestCase {
         shot("20-\(mode)-print-notice")
         // Preview opens Quick Look on the saved PDF
         app.buttons["print-preview"].tap()
-        let done = app.buttons["Done"]
-        if done.waitForExistence(timeout: 15) {
-            shot("21-\(mode)-print-preview")
-            done.tap()
-        }
-        XCTAssertTrue(notice.waitForExistence(timeout: 10), "back at the console after the preview")
+        // Quick Look closes with "Done" (or an x labelled "Close", newer iOS)
+        let closer = app.buttons["Done"].exists ? app.buttons["Done"] : app.buttons["Close"]
+        let closeEnd = Date().addingTimeInterval(15)
+        while Date() < closeEnd, !app.buttons["Done"].exists, !app.buttons["Close"].exists { Thread.sleep(forTimeInterval: 0.5) }
+        shot("21-\(mode)-print-preview")
+        let closeBtn = app.buttons["Done"].exists ? app.buttons["Done"] : closer
+        XCTAssertTrue(closeBtn.exists, "Quick Look opened and can be closed; tree:\n\(app.debugDescription.prefix(2500))")
+        closeBtn.tap()
+        XCTAssertTrue(app.buttons["print-dismiss"].waitForExistence(timeout: 10), "back at the console after the preview")
         app.buttons["print-dismiss"].tap()
-        let gone = NSPredicate(format: "exists == false")
-        expectation(for: gone, evaluatedWith: notice)
-        waitForExpectations(timeout: 10)
+        let goneEnd = Date().addingTimeInterval(10)
+        while Date() < goneEnd, app.buttons["print-dismiss"].exists { Thread.sleep(forTimeInterval: 0.25) }
+        XCTAssertFalse(app.buttons["print-dismiss"].exists, "the notice is dismissed; tree:\n\(app.debugDescription.prefix(2500))")
 
         // the Files sheet: only here because the hello says files
         let files = app.buttons["btn-files"]
