@@ -689,7 +689,12 @@ impl Files {
                 &self.root
             };
             let cols = (w / ch).max(8) as usize;
-            ui::tail(&format!("{r} / {}", self.path.replace('/', " / ")), cols)
+            let at = if self.path.is_empty() {
+                r.to_string()
+            } else {
+                format!("{r} / {}", self.path.replace('/', " / "))
+            };
+            ui::tail(&at, cols)
         } else {
             String::new()
         };
