@@ -1626,15 +1626,26 @@ the package works the same way):
    and the desktop as that user (the agent finds the display by itself).
 4. `systemctl enable --now horcrux-guest-agent` (OpenRC: `rc-update add horcrux-guest-agent`).
 
-**Proof:** `.forgejo/workflows/hx-console-container-e2e.yml` (kvm-x86_64),
-RUNPROOF
+**Proof:** `.forgejo/workflows/hx-console-container-e2e.yml` boots the desktop
+in Incus, then exercises browser input, clipboard and files, the phone
+layout, native file transfers, proxy removal and the runner's input devices.
+In run 38979 the desktop browser took 2.26 s from opening the console page
+to the first decoded picture. Key-to-picture latency was 54.1 ms median and
+87.4 ms p90 over 14 samples. The phone follow-up exposed a guest connection
+that survived the previous viewer. Session teardown now releases both ends
+of the link so the agent can serve the next viewer. The container page uses
+the shared console layout so the iframe can fill the available screen.
 
-Limits: one viewer per container desktop; no audio, microphone, USB or
-printer redirection in containers yet; no resize of Xvfb from the client
-(the picture is the X screen's size); Wayland-only desktops in containers
-are not supported (X11 only); the native Android/iOS apps accept `ct/<id>`
-links but were not run against a container in CI; the host's own desktop
-(C6 part 2) is not started.
+Open (C6a):
+- Prove container sessions in the native Android and iOS apps using a
+  `ct/<id>` link. The Incus gate exercises Chromium's Pixel 7 viewport and the
+  Linux desktop client.
+- Exercise LXD and an OpenRC guest with the packaged agent. The current
+  gate uses an Incus container with the agent's systemd unit.
+- Add client-driven desktop resizing and support for Wayland-only desktops.
+  The current picture follows the X11 display's size.
+- Define container support for audio, microphone and printer redirection.
+  USB redirection currently depends on the VM's QEMU USB controller.
 
 ### C7 status (phones and tablets; step 1 = mobile web, 2026-11-29)
 

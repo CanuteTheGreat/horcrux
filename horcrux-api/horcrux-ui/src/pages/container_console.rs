@@ -333,7 +333,10 @@ fn ContainerConsole(mode: ContainerWsMode) -> impl IntoView {
     };
 
     view! {
-        <div class="container-list">
+        <div class="container-list"
+            class:console-page=move || use_desktop.get() && ct_state.get() == CtState::Running
+                && desktop.get().is_some_and(|status| status.available)
+        >
             <div class="page-header">
                 <h1>{title} " — " {container_id}</h1>
                 <div class="header-actions">
