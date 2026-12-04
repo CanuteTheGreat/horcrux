@@ -206,6 +206,32 @@ call("PUT", f"/vms/{VM}/config", {"hardware": hw})
 blocks = qmp(qsock, "query-block")["return"]
 cd = next(b for b in blocks if b.get("qdev", "").endswith("cdrom0") or b["device"] == "cd0")
 check("inserted" not in cd, "ISO ejected from the running VM")
+# --- Live disk I/O limits (QMP block_set_io_throttle) ---------------------------
+def disk_limits(sock):
+    b = next(b for b in qmp(sock, "query-block")["return"] if b.get("device") == "drive-disk0")
+    i = b["inserted"]
+    return tuple(i[k] for k in ("bps_rd", "bps_wr", "iops_rd", "iops_wr"))
+
+
+check(disk_limits(qsock) == (0, 0, 0, 0), "disk0 starts without I/O limits")
+status, body = call("PUT", f"/vms/{VM}/disks/0",
+                    {"throttle": {"bps_rd": 104857600, "bps_wr": 41943040, "iops_wr": 500}}, ok=None)
+check(status == 200, f"disk limits set on the running VM: {status} {body}")
+check(disk_limits(qsock) == (104857600, 41943040, 0, 500),
+      "the running QEMU carries the new limits (no restart)")
+_, vm = call("GET", f"/vms/{VM}")
+check(vm["disks"][0]["throttle"] == {"bps_rd": 104857600, "bps_wr": 41943040, "iops_wr": 500},
+      "the limits are stored with the VM")
+status, _ = call("PUT", f"/vms/{VM}/disks/0", {"cache": "writeback"}, ok=None)
+check(status == 409, "changing the cache of a running disk is still refused (409)")
+status, _ = call("PUT", f"/vms/{VM}/disks/0", {"throttle": {"bps_rd": 10**13}}, ok=None)
+check(status in (400, 422), "an absurd limit is refused")
+check(disk_limits(qsock) == (104857600, 41943040, 0, 500), "refused change left the live limits alone")
+status, _ = call("PUT", f"/vms/{VM}/disks/0", {"throttle": {"bps_rd": 0, "iops_wr": 0}}, ok=None)
+check(status == 200 and disk_limits(qsock) == (0, 0, 0, 0),
+      "a throttle of zeros replaces and clears the limits live")
+call("PUT", f"/vms/{VM}/disks/0", {"throttle": {"bps_rd": 104857600, "bps_wr": 41943040}})
+
 hw2 = dict(hw, nets=[])
 status, _ = call("PUT", f"/vms/{VM}/config", {"hardware": hw2}, ok=None)
 check(status == 409, "removing a NIC while running is refused (409)")
@@ -224,6 +250,8 @@ pid1 = open(f"/var/run/horcrux-vm-{VM}.pid").read().strip()
 _, vm = call("POST", f"/vms/{VM}/reboot", {"timeout": 2})
 pid2 = open(f"/var/run/horcrux-vm-{VM}.pid").read().strip()
 check(vm["status"] == "running" and pid1 != pid2, "Reboot = shutdown + start (new QEMU)")
+qsock = os.path.splitext(vm["disks"][0]["path"])[0] + ".qmp.sock"
+check(disk_limits(qsock) == (104857600, 41943040, 0, 0), "the stored disk limits apply to the restarted QEMU")
 check(len(bridge_ports(BR)) == 1, "after reboot the VM is plugged into the bridge again")
 _, vm = call("POST", f"/vms/{VM}/shutdown", {"timeout": 2, "force_stop": True})
 check(vm["status"] == "stopped", "Shutdown with force stops the VM")

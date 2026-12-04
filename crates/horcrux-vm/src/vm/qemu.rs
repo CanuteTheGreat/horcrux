@@ -791,6 +791,12 @@ pub fn disk_drive_id(index: usize) -> String {
     format!("drive-disk{index}")
 }
 
+/// Guest-device id (`-device ...,id=diskN`) of a disk with a bus; QMP
+/// `block_set_io_throttle` addresses the disk through it.
+pub fn disk_device_id(index: usize) -> String {
+    format!("disk{index}")
+}
+
 /// Delete a disk's backing store: an RBD image (with its snapshots) or a file.
 pub async fn remove_disk_file(path: &str) {
     if rbd::is_rbd(path) {

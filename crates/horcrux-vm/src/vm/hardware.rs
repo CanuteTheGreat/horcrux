@@ -438,7 +438,7 @@ impl VmManager {
     /// Change a disk's bus/cache/options (stopped VM) and/or grow it
     /// (`qm resize`; also while the VM runs, through QMP `block_resize`).
     pub async fn update_disk(&self, id: &str, index: usize, upd: DiskUpdate) -> Result<VmConfig> {
-        let (live_resize, new_size) = {
+        let (live_resize, new_size, new_throttle) = {
             let mut vms = self.vms.write().await;
             self.hydrate(&mut vms, id).await?;
             let vm = vms
@@ -471,7 +471,7 @@ impl VmManager {
                 next.iothread = v;
             }
             if let Some(t) = upd.throttle {
-                next.throttle = t;
+                next.throttle = t.normalized();
             }
             if let Some(p) = &upd.pci {
                 if p.trim().is_empty() {
@@ -487,8 +487,11 @@ impl VmManager {
             let options_changed = {
                 let mut a = next.clone();
                 a.size_gb = cur.size_gb;
+                // I/O limits are applied to a running VM through QMP.
+                a.throttle = cur.throttle;
                 a != cur
             };
+            let throttle_changed = next.throttle != cur.throttle;
             if running && options_changed {
                 return Err(Error::Conflict(
                     "Stop the VM before changing a disk's bus, cache or options (a running \
@@ -528,8 +531,13 @@ impl VmManager {
                     disks[index].size_gb = s;
                 }
             }
+            // A running VM takes the new limits at once (no restart); done
+            // before anything is stored so a refused change leaves both alone.
+            if running && throttle_changed {
+                set_live_throttle(&vm.disk_path, index, &next.throttle).await?;
+            }
             if running && grow.is_some() {
-                (Some(vm.disk_path.clone()), grow)
+                (Some(vm.disk_path.clone()), grow, Some(next.throttle))
             } else {
                 vm.disks = disks;
                 if index == 0 {
@@ -543,7 +551,8 @@ impl VmManager {
             }
         };
         // Grow the disk inside the running QEMU (the guest sees the new size).
-        let (Some(disk0), Some(size)) = (live_resize, new_size) else {
+        let (Some(disk0), Some(size), Some(throttle)) = (live_resize, new_size, new_throttle)
+        else {
             unreachable!("live resize path");
         };
         qmp_command(
@@ -560,6 +569,7 @@ impl VmManager {
             .ok_or_else(|| Error::VmNotFound(id.to_string()))?;
         let mut disks = vm.all_disks();
         disks[index].size_gb = size;
+        disks[index].throttle = throttle;
         vm.disks = disks;
         if index == 0 {
             vm.disk_size = size;
@@ -711,7 +721,10 @@ pub struct DiskUpdate {
     pub ssd: Option<bool>,
     #[serde(default)]
     pub iothread: Option<bool>,
-    /// I/O limits (bytes/s, operations/s); all-empty = unlimited.
+    /// I/O limits, replacing the disk's current ones: `bps_rd`/`bps_wr` in
+    /// bytes per second, `iops_rd`/`iops_wr` in operations per second; a
+    /// missing or 0 member is unlimited, `{}` clears every limit. Applied
+    /// at once to a running VM (QMP `block_set_io_throttle`).
     #[serde(default)]
     pub throttle: Option<horcrux_common::DiskThrottle>,
     /// Guest PCI position of the disk's own PCI function (Proxmox PCI
@@ -719,6 +732,35 @@ pub struct DiskUpdate {
     /// layout's default position for the disk's index).
     #[serde(default)]
     pub pci: Option<String>,
+}
+
+/// Apply a disk's I/O limits to the running QEMU (QMP `block_set_io_throttle`).
+/// The disk is named by its backend (`-drive id=`); QEMU releases that
+/// still want the guest device id (`-device id=`) get the second try.
+async fn set_live_throttle(
+    disk0: &std::path::Path,
+    index: usize,
+    t: &horcrux_common::DiskThrottle,
+) -> Result<()> {
+    let sock = DisplayRuntime::qmp_socket(disk0);
+    let mut last = None;
+    for (key, name) in [
+        ("device", qemu::disk_drive_id(index)),
+        ("id", qemu::disk_device_id(index)),
+    ] {
+        let mut args = t.qmp_arguments();
+        args[key] = name.into();
+        match qmp_command(
+            &sock,
+            serde_json::json!({"execute": "block_set_io_throttle", "arguments": args}),
+        )
+        .await
+        {
+            Ok(_) => return Ok(()),
+            Err(e) => last = Some(e),
+        }
+    }
+    Err(last.expect("two attempts"))
 }
 
 /// Insert (`Some`) or eject (`None`) the medium of a running VM's CD-ROM.

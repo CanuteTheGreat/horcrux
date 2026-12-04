@@ -117,6 +117,52 @@ impl DiskThrottle {
         *self == DiskThrottle::default()
     }
 
+    /// Largest accepted limit (bytes/s or operations/s): far above any real
+    /// device and below QEMU's own ceiling (1e15).
+    pub const MAX: u64 = 1_000_000_000_000;
+
+    /// Zero means "unlimited" like unset; store it as unset.
+    pub fn normalized(self) -> Self {
+        let z = |v: Option<u64>| v.filter(|v| *v > 0);
+        DiskThrottle {
+            bps_rd: z(self.bps_rd),
+            bps_wr: z(self.bps_wr),
+            iops_rd: z(self.iops_rd),
+            iops_wr: z(self.iops_wr),
+        }
+    }
+
+    pub fn validate(&self, index: usize) -> std::result::Result<(), String> {
+        for (k, v, unit) in [
+            ("bps_rd", self.bps_rd, "bytes/s"),
+            ("bps_wr", self.bps_wr, "bytes/s"),
+            ("iops_rd", self.iops_rd, "operations/s"),
+            ("iops_wr", self.iops_wr, "operations/s"),
+        ] {
+            if v.is_some_and(|v| v > Self::MAX) {
+                return Err(format!(
+                    "disk{index}: throttle {k} must be at most {} {unit} (0 or unset = unlimited)",
+                    Self::MAX
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// Limits of QMP `block_set_io_throttle` (0 = unlimited; the total
+    /// limits stay 0 because the read/write ones are used); the caller adds
+    /// the `device` / `id` member that names the disk.
+    pub fn qmp_arguments(&self) -> serde_json::Value {
+        serde_json::json!({
+            "bps": 0,
+            "bps_rd": self.bps_rd.unwrap_or(0),
+            "bps_wr": self.bps_wr.unwrap_or(0),
+            "iops": 0,
+            "iops_rd": self.iops_rd.unwrap_or(0),
+            "iops_wr": self.iops_wr.unwrap_or(0),
+        })
+    }
+
     /// `throttling.*` options for QEMU's `-drive` (empty when unlimited).
     pub fn drive_opts(&self) -> String {
         let mut s = String::new();
@@ -179,6 +225,7 @@ impl VmDisk {
                 "disk{index}: pick a bus to use discard (the legacy default bus has no options)"
             ));
         }
+        self.throttle.validate(index)?;
         if !self.throttle.is_none() && self.disk_type == "default" {
             return Err(format!(
                 "disk{index}: pick a bus to use I/O limits (the legacy default bus has no options)"
@@ -2055,6 +2102,63 @@ pub enum FirewallProtocol {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn disk_throttle_qmp_and_normalizing() {
+        let t = DiskThrottle {
+            bps_rd: Some(104_857_600),
+            bps_wr: Some(41_943_040),
+            iops_rd: Some(0),
+            iops_wr: None,
+        };
+        assert_eq!(
+            t.qmp_arguments(),
+            serde_json::json!({"bps": 0, "bps_rd": 104_857_600u64,
+                "bps_wr": 41_943_040u64, "iops": 0, "iops_rd": 0, "iops_wr": 0})
+        );
+        let n = t.normalized();
+        assert_eq!(n.iops_rd, None);
+        assert_eq!(
+            n.drive_opts(),
+            ",throttling.bps-read=104857600,throttling.bps-write=41943040"
+        );
+        // zeros alone mean unlimited: nothing stored, empty QMP limits
+        let z = DiskThrottle {
+            bps_rd: Some(0),
+            ..Default::default()
+        }
+        .normalized();
+        assert!(z.is_none() && z.drive_opts().is_empty());
+        let q = z.qmp_arguments();
+        assert!(["bps_rd", "bps_wr", "iops_rd", "iops_wr"]
+            .iter()
+            .all(|k| q[*k] == 0));
+    }
+
+    #[test]
+    fn disk_throttle_limits_are_bounded() {
+        assert!(DiskThrottle::default().validate(0).is_ok());
+        let ok = DiskThrottle {
+            bps_rd: Some(DiskThrottle::MAX),
+            ..Default::default()
+        };
+        assert!(ok.validate(0).is_ok());
+        let bad = DiskThrottle {
+            iops_wr: Some(DiskThrottle::MAX + 1),
+            ..Default::default()
+        };
+        let e = bad.validate(2).unwrap_err();
+        assert!(e.contains("disk2") && e.contains("iops_wr"), "{e}");
+        let mut d = VmDisk {
+            size_gb: 1,
+            disk_type: "virtio".into(),
+            throttle: bad,
+            ..Default::default()
+        };
+        assert!(d.validate(0).is_err());
+        d.throttle = ok;
+        assert!(d.validate(0).is_ok());
+    }
+
     #[test]
     fn cpu_flags_are_validated() {
         for ok in ["+aes", "-pcid", "kvm=off", "hv-vendor-id=abc", "+md-clear"] {

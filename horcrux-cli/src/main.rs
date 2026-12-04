@@ -319,6 +319,27 @@ enum VmCommands {
         #[arg(long)]
         size_gb: u64,
     },
+    /// Show or change a VM disk's I/O limits (applied live to a running VM)
+    SetDiskLimits {
+        id: String,
+        /// Disk index (0 = first disk)
+        index: usize,
+        /// Read limit in MiB/s (0 = unlimited)
+        #[arg(long)]
+        read_mib: Option<u64>,
+        /// Write limit in MiB/s (0 = unlimited)
+        #[arg(long)]
+        write_mib: Option<u64>,
+        /// Read limit in operations/s (0 = unlimited)
+        #[arg(long)]
+        read_iops: Option<u64>,
+        /// Write limit in operations/s (0 = unlimited)
+        #[arg(long)]
+        write_iops: Option<u64>,
+        /// Remove every limit of the disk
+        #[arg(long, conflicts_with_all = ["read_mib", "write_mib", "read_iops", "write_iops"])]
+        clear: bool,
+    },
     /// Start a VM
     Start { id: String },
     /// Stop a VM
