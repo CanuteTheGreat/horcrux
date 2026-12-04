@@ -7,7 +7,9 @@ name: Horcrux Console Android app (client core, APK, emulator e2e)
 # emulator (KVM) against a real node with a real QEMU guest
 # (horcrux-api/tests/hx_console_android_e2e.sh): login with certificate
 # pinning, MediaCodec decode, keys, taps, trackpad drag, on-screen gamepad,
-# data saver, input-to-picture latency.
+# data saver, input-to-picture latency, and (C5) files and the guest printer
+# against a Debian guest with the Horcrux guest tools: listing, upload and
+# download byte-identical, a print job as a PDF in the app, dark and light.
 on:
   push:
     # main only (light branch tier); a branch runs it by workflow_dispatch
@@ -17,6 +19,9 @@ on:
       - 'crates/horcrux-console-client/**'
       - 'crates/horcrux-console-ffi/**'
       - 'horcrux-api/tests/hx_console_android_e2e.*'
+      - 'crates/horcrux-guest-tools/**'
+      - 'ci/linux-test-image.py'
+      - 'ci/build-guest-tools-*.sh'
       - 'crates/horcrux-vm/src/console/**'
       - '.forgejo/workflows/console-android.yml'
   workflow_dispatch: {}
@@ -42,6 +47,8 @@ jobs:
 
       - name: Install Rust toolchain
         uses: https://github.com/dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-musl
 
       - name: Ubuntu mirror failover (build-cache hub)
         run: |
@@ -56,7 +63,7 @@ jobs:
           done
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
             build-essential clang libvirt-dev libpam0g-dev qemu-system-x86 qemu-utils \
-            qemu-system-modules-opengl openjdk-25-jdk-headless unzip curl python3
+            qemu-system-modules-opengl openjdk-25-jdk-headless unzip curl python3 xorriso ffmpeg
           ls -l /dev/kvm
 
       - name: Cache cargo, Android SDK and Gradle
@@ -78,6 +85,18 @@ jobs:
 
       - name: Build horcrux-api (all features)
         run: cargo build -p horcrux-api --all-features
+
+      - name: Guest tools CD and Debian test image (the files step's guest)
+        run: |
+          # the Linux guest tools packages on a tools CD (the Windows MSI is
+          # not part of this test: an empty placeholder fills its slot) and the
+          # Debian image with FFmpeg, qemu-guest-agent and CUPS
+          cargo build -p horcrux-guest-tools --release --target x86_64-unknown-linux-musl
+          bash ci/build-guest-tools-pkgs.sh
+          : > /tmp/placeholder-x64.msi
+          MSI=/tmp/placeholder-x64.msi bash ci/build-guest-tools-iso.sh
+          mkdir -p /tmp/hxw
+          python3 -u ci/linux-test-image.py /tmp/hxw/debian-test.qcow2
 
       - name: Android SDK, NDK cross-builds of the core, Kotlin bindings
         run: |
@@ -114,6 +133,7 @@ jobs:
         run: |
           set -o pipefail
           export ANDROID_HOME=$HOME/android-sdk
+          HXA_TOOLS_ISO=dist/horcrux-guest-tools.iso HXA_LINUX_IMAGE=/tmp/hxw/debian-test.qcow2 \
           HXA_OUT=/tmp/hxa-e2e bash horcrux-api/tests/hx_console_android_e2e.sh target/debug/horcrux-api \
             horcrux-mobile-android/app/build/outputs/apk/debug/app-debug.apk \
             horcrux-mobile-android/app/build/outputs/apk/release/app-release.apk 2>&1 | tee /tmp/hxa-e2e.log
