@@ -267,7 +267,7 @@ jobs:
       - name: Install build tools
         run: |
           bash "$GITHUB_WORKSPACE/ci/mem-probe.sh" mark "Install build tools"
-          bash "$GITHUB_WORKSPACE/ci/apt-install.sh" build-essential clang mold libvirt-dev libpam0g-dev
+          bash "$GITHUB_WORKSPACE/ci/apt-install.sh" build-essential clang mold libvirt-dev libpam0g-dev libpipewire-0.3-dev libclang-dev
 
       - name: Ensure Node.js is present (self-heal)
         # catthehacker/ubuntu:act-26.04 job containers on the the emulated runner host
@@ -403,7 +403,7 @@ jobs:
         # its VGA BIOS from the qemu firmware packages.
         run: |
           bash "$GITHUB_WORKSPACE/ci/mem-probe.sh" mark "Install build tools"
-          bash "$GITHUB_WORKSPACE/ci/apt-install.sh" build-essential clang qemu-utils  # index refresh with mirror retry
+          bash "$GITHUB_WORKSPACE/ci/apt-install.sh" build-essential clang qemu-utils libpipewire-0.3-dev libclang-dev  # index refresh with mirror retry
           spice_mods=""
           if apt-cache show qemu-system-modules-spice >/dev/null 2>&1; then
             spice_mods="qemu-system-modules-spice"
@@ -910,7 +910,7 @@ jobs:
       - name: Install build tools
         run: |
           bash "$GITHUB_WORKSPACE/ci/mem-probe.sh" mark "Install build tools"
-          bash "$GITHUB_WORKSPACE/ci/apt-install.sh" build-essential clang mold libvirt-dev libpam0g-dev
+          bash "$GITHUB_WORKSPACE/ci/apt-install.sh" build-essential clang mold libvirt-dev libpam0g-dev libpipewire-0.3-dev libclang-dev
 
       - name: Ensure Node.js is present (self-heal)
         # catthehacker/ubuntu:act-26.04 job containers on the the emulated runner host
@@ -1337,7 +1337,7 @@ jobs:
       - name: Install build tools
         run: |
           bash "$GITHUB_WORKSPACE/ci/mem-probe.sh" mark "Install build tools"
-          bash "$GITHUB_WORKSPACE/ci/apt-install.sh" build-essential clang mold libvirt-dev libpam0g-dev
+          bash "$GITHUB_WORKSPACE/ci/apt-install.sh" build-essential clang mold libvirt-dev libpam0g-dev libpipewire-0.3-dev libclang-dev
 
       - name: Ensure Node.js is present (self-heal)
         run: |

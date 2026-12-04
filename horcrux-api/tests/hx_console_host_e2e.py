@@ -272,7 +272,11 @@ def call(method, path, body=None, token=None, ok=(200, 201, 202, 204), timeout=1
 
 
 def login(user):
-    _, r = call("POST", "/auth/login", {"username": user, "password": PW}, ok=(200,))
+    st, r = call("POST", "/auth/login", {"username": user, "password": PW}, ok=None)
+    if st != 200:
+        print(f"DIAG login {user} -> {st}:\n" + out(f"id {user}; getent group hxvm wheel; grep -n -E '^\\[|groups' /etc/horcrux/config.toml"), flush=True)
+        check(False, f"POST /auth/login ({user}) -> {st}: {str(r)[:300]}")
+        return None
     return r.get("ticket") or r.get("token")
 
 
