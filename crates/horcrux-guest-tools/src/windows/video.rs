@@ -279,6 +279,7 @@ fn run(
                 height: h,
                 fps,
                 error: None,
+                ..Default::default()
             }));
         }
         log(format!(

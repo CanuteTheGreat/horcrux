@@ -150,6 +150,12 @@ pub enum Privilege {
     SysModify,
     #[serde(rename = "Sys.Console", alias = "SysConsole")]
     SysConsole,
+    /// View (and control) another user's session on this computer's own
+    /// desktop through the Horcrux Console (C6; on `/nodes/<node>`), still
+    /// only with that user's consent. A user's own session needs no
+    /// privilege beyond being signed in with that computer account.
+    #[serde(rename = "Sys.Console.Desktop", alias = "SysConsoleDesktop")]
+    SysConsoleDesktop,
 
     // Network (SDN, firewall, container networks)
     #[serde(rename = "SDN.Audit", alias = "SdnAudit")]
@@ -166,7 +172,7 @@ pub enum Privilege {
 
 impl Privilege {
     /// Every privilege, in a stable order.
-    pub const ALL: [Privilege; 26] = [
+    pub const ALL: [Privilege; 27] = [
         Privilege::VmAudit,
         Privilege::VmConsole,
         Privilege::VmConsoleInput,
@@ -189,6 +195,7 @@ impl Privilege {
         Privilege::SysAudit,
         Privilege::SysModify,
         Privilege::SysConsole,
+        Privilege::SysConsoleDesktop,
         Privilege::SdnAudit,
         Privilege::SdnAllocate,
         Privilege::UserModify,
@@ -220,6 +227,7 @@ impl Privilege {
             Privilege::SysAudit => "Sys.Audit",
             Privilege::SysModify => "Sys.Modify",
             Privilege::SysConsole => "Sys.Console",
+            Privilege::SysConsoleDesktop => "Sys.Console.Desktop",
             Privilege::SdnAudit => "SDN.Audit",
             Privilege::SdnAllocate => "SDN.Allocate",
             Privilege::UserModify => "User.Modify",

@@ -1,0 +1,17 @@
+[Desktop Entry]
+# XDG autostart: the Horcrux Console desktop agent of a graphical session on
+# a Horcrux host (OpenRC / elogind sessions; under systemd the user unit
+# horcrux-console-agent.service runs it instead). Exits at once on a
+# computer without horcrux-api.
+Type=Application
+Name=Horcrux Console desktop agent
+Comment=Lets you view and control this desktop from the Horcrux Console, when you allow it
+Exec=/usr/bin/horcrux-guest-agent --host-desktop=auto
+TryExec=/usr/bin/horcrux-guest-agent
+Icon=preferences-desktop-remote-desktop
+Terminal=false
+NoDisplay=true
+X-GNOME-AutoRestart=true
+X-GNOME-HiddenUnderSystemd=true
+X-KDE-autostart-phase=2
+X-systemd-skip=true

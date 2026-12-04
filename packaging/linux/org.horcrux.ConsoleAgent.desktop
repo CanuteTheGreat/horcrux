@@ -1,0 +1,11 @@
+[Desktop Entry]
+# The application id the desktop agent registers with xdg-desktop-portal
+# (portal_app_id): the screen sharing dialog and the remembered permission
+# name it "Horcrux Console".
+Type=Application
+Name=Horcrux Console
+Comment=Remote view and control of this desktop through Horcrux
+Exec=/usr/bin/horcrux-guest-agent --host-desktop=auto
+Icon=preferences-desktop-remote-desktop
+Terminal=false
+NoDisplay=true

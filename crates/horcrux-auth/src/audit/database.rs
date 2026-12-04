@@ -428,6 +428,7 @@ impl DatabaseAuditLogger {
             "ConsoleAccessDenied" => AuditEventType::ConsoleAccessDenied,
             "ConsoleFileTransfer" => AuditEventType::ConsoleFileTransfer,
             "ConsoleUsb" => AuditEventType::ConsoleUsb,
+            "ConsoleConsent" => AuditEventType::ConsoleConsent,
             "GuestToolsInstall" => AuditEventType::GuestToolsInstall,
             "GuestExec" => AuditEventType::GuestExec,
             _ => AuditEventType::SuspiciousActivity, // Default fallback

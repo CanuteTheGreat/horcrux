@@ -65,6 +65,8 @@ pub use state::AppState;
 pub mod api;
 pub mod app;
 pub mod declarative;
+/// `horcrux-api desktop-session`: headless desktop login sessions (C6).
+pub mod desktop_session;
 pub mod init;
 #[cfg(feature = "lxc")]
 #[path = "api/lxc.rs"]

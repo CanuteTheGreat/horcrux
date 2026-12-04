@@ -20,6 +20,7 @@ pub mod encode;
 pub mod fec;
 pub mod files;
 pub mod guest;
+pub mod host;
 pub mod input_route;
 pub mod keymap;
 pub mod local;
@@ -304,6 +305,37 @@ pub struct Availability {
     /// A system container's desktop (C6): what the check found.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub container: Option<ContainerProbe>,
+    /// This computer's own desktop (C6): what the check found.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub host: Option<HostProbe>,
+}
+
+/// What the availability check of this computer's desktop found (C6).
+#[derive(Debug, Clone, Default, Serialize, PartialEq)]
+pub struct HostProbe {
+    /// The system account whose desktop this is.
+    pub user: String,
+    /// The viewer is that account (else an administrator).
+    pub own: bool,
+    /// The user's graphical session (logind id), when there is one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
+    /// `wayland` or `x11`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session_type: Option<String>,
+    /// A headless login session would be started (no graphical session).
+    pub headless: bool,
+    /// The session's desktop agent answered: OS and agent version.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
+    /// The agent's capture: `portal`, `mutter`, `x11grab`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub capture: Option<String>,
+    /// Who views it now.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub viewer: Option<String>,
+    /// The user's answer is needed (a session someone is logged in to).
+    pub consent: bool,
 }
 
 /// What a system container's availability check found (C6).
@@ -339,6 +371,23 @@ impl Availability {
             prefer_classic: settings.prefer_classic,
             node: None,
             container: Some(probe),
+            host: None,
+        }
+    }
+
+    /// The answer for this computer's desktop: no QEMU, no node encode.
+    pub fn host(settings: &ConsoleSettings, reason: Option<String>, probe: HostProbe) -> Self {
+        Self {
+            available: reason.is_none(),
+            reason,
+            enabled: settings.enabled,
+            vm_has_dbus_display: false,
+            encoder: encode::EncoderCaps::default(),
+            profile: settings.default_profile,
+            prefer_classic: false,
+            node: None,
+            container: None,
+            host: Some(probe),
         }
     }
 }
@@ -385,6 +434,7 @@ pub async fn availability(settings: &ConsoleSettings, disk: Option<PathBuf>) -> 
         prefer_classic: settings.prefer_classic,
         node: None,
         container: None,
+        host: None,
     }
 }
 

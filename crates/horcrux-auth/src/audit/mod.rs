@@ -48,6 +48,10 @@ pub enum AuditEventType {
     /// A client USB device attached to / detached from a guest through a
     /// Horcrux Console session.
     ConsoleUsb,
+    /// The answer of a desktop's user to a Horcrux Console viewer of this
+    /// computer's own desktop (granted, restored, denied, timeout), and
+    /// headless desktop sessions started/ended for a viewer (C6).
+    ConsoleConsent,
     /// Horcrux guest tools installed into a guest through its guest agent
     /// (requested or automatic).
     GuestToolsInstall,

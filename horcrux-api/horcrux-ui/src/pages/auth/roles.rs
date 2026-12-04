@@ -26,6 +26,7 @@ const AVAILABLE_PRIVILEGES: &[&str] = &[
     "SysAudit",
     "SysModify",
     "SysConsole",
+    "SysConsoleDesktop",
     "UserModify",
     "PermissionsModify",
 ];
@@ -748,6 +749,9 @@ fn get_privilege_description(privilege: &str) -> &'static str {
         "SysAudit" => "View system information",
         "SysModify" => "Modify system configuration",
         "SysConsole" => "Access system console",
+        "SysConsoleDesktop" => {
+            "View another user's session on this computer's desktop (with their consent)"
+        }
         "UserModify" => "Manage user accounts",
         "PermissionsModify" => "Modify permissions and roles",
         _ => "Unknown privilege",

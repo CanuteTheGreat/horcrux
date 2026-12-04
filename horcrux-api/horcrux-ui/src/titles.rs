@@ -74,6 +74,7 @@ fn exact(path: &str) -> Option<&'static str> {
         "/system/config" => "Node Configuration",
         "/system/services" => "Node Services",
         "/system/shell" => "Node Shell",
+        "/system/desktop" => "This computer's desktop",
         "/system/logs" => "System Log",
         "/system/packages" => "Packages",
         "/system/boot-environments" => "Boot Environments",

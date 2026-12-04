@@ -162,6 +162,8 @@ pub fn raw_args(cfg: &Config, capture: Capture, fps: u32, display: Option<&str>)
             "-i",
             display.unwrap_or(":0"),
         ]),
+        // the frame ring never takes a host desktop's PipeWire frames
+        Capture::Raw => {}
     }
     // kmsgrab does not hold its `-framerate` once the frame copy-out gets
     // faster than the frame period (measured: 376 frames/s asked for 120,

@@ -1,0 +1,91 @@
+#!/bin/sh
+# Horcrux Console: the headless desktop of a login session the node opened
+# for its user (`horcrux-api desktop-session`, [console.host_desktop]
+# headless_command). Runs as that user inside the PAM session, with
+# XDG_RUNTIME_DIR set, and gets from the node:
+#   HORCRUX_AGENT_SOCKET  where the desktop agent must listen
+#   HORCRUX_WIDTH/HEIGHT  the viewer's window (the virtual monitor's size)
+# GNOME (the Horcrux desktop edition): gnome-shell --headless; the agent
+# records a virtual monitor through Mutter's remote desktop API.
+# Other desktops: Xvfb with the session's X desktop (startxfce4, ...) and
+# the agent's x11grab capture.
+# Logging out of the desktop, or SIGTERM from the node (idle), ends it.
+set -u
+log() { echo "horcrux-desktop-headless: $*" >&2; }
+: "${HORCRUX_AGENT_SOCKET:?the node sets HORCRUX_AGENT_SOCKET}"
+: "${XDG_RUNTIME_DIR:?no XDG_RUNTIME_DIR: the PAM session did not register with logind}"
+W=${HORCRUX_WIDTH:-0}; H=${HORCRUX_HEIGHT:-0}
+case $W in ''|*[!0-9]*) W=0;; esac
+case $H in ''|*[!0-9]*) H=0;; esac
+AGENT=${HORCRUX_AGENT:-/usr/bin/horcrux-guest-agent}
+SIZE=""
+[ "$W" -gt 0 ] && [ "$H" -gt 0 ] && SIZE="--headless-width=$W --headless-height=$H"
+mkdir -p "$(dirname "$HORCRUX_AGENT_SOCKET")" && chmod 0700 "$(dirname "$HORCRUX_AGENT_SOCKET")"
+rm -f "$HORCRUX_AGENT_SOCKET"
+
+# a session bus: systemd's user bus when there is one, else our own
+if [ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ]; then
+	if [ -S "$XDG_RUNTIME_DIR/bus" ]; then
+		export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
+	elif [ -z "${HORCRUX_DBUS_SESSION:-}" ] && command -v dbus-run-session >/dev/null; then
+		export HORCRUX_DBUS_SESSION=1
+		exec dbus-run-session -- "$0" "$@"
+	else
+		log "no D-Bus session bus (install sys-apps/dbus)"; exit 1
+	fi
+fi
+
+pids=""
+cleanup() {
+	trap - TERM INT HUP EXIT
+	[ -n "$pids" ] && kill $pids 2>/dev/null
+	wait 2>/dev/null
+	exit 0
+}
+trap cleanup TERM INT HUP EXIT
+
+# PipeWire carries the screen cast (systemd starts it per user; OpenRC
+# sessions start it here)
+if [ ! -S "$XDG_RUNTIME_DIR/pipewire-0" ] && command -v pipewire >/dev/null; then
+	pipewire & pids="$pids $!"
+	if command -v wireplumber >/dev/null; then wireplumber & pids="$pids $!"; fi
+	i=0; while [ ! -S "$XDG_RUNTIME_DIR/pipewire-0" ] && [ $i -lt 50 ]; do sleep 0.1; i=$((i+1)); done
+fi
+
+if command -v gnome-shell >/dev/null; then
+	export XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=GNOME XDG_SESSION_DESKTOP=gnome
+	gnome-shell --headless --no-x11 2>&1 &
+	shell=$!; pids="$pids $shell"
+	# the shell is ready when Mutter's remote desktop API is on the bus
+	i=0
+	until gdbus introspect --session --dest org.gnome.Mutter.ScreenCast \
+		--object-path /org/gnome/Mutter/ScreenCast >/dev/null 2>&1; do
+		kill -0 $shell 2>/dev/null || { log "gnome-shell --headless exited"; exit 1; }
+		i=$((i+1)); [ $i -gt 300 ] && { log "gnome-shell did not start"; exit 1; }
+		sleep 0.1
+	done
+	# the desktop's own session services (settings daemons, portals)
+	command -v systemctl >/dev/null && systemctl --user start graphical-session-pre.target 2>/dev/null
+	"$AGENT" --host-desktop=on --headless --host-capture=mutter \
+		--host-socket="$HORCRUX_AGENT_SOCKET" $SIZE &
+	pids="$pids $!"
+	wait $shell
+	exit 0
+fi
+
+# an X desktop on Xvfb
+for d in startxfce4 startplasma-x11 mate-session; do
+	command -v $d >/dev/null && { DESKTOP=$d; break; }
+done
+if [ -z "${DESKTOP:-}" ] || ! command -v Xvfb >/dev/null; then
+	log "no headless desktop found (GNOME: gnome-shell; X desktops: Xvfb and startxfce4)"; exit 1
+fi
+[ "$W" -gt 0 ] || W=1280; [ "$H" -gt 0 ] || H=800
+n=90; while [ -e /tmp/.X11-unix/X$n ] || [ -e /tmp/.X$n-lock ]; do n=$((n+1)); done
+Xvfb :$n -screen 0 "${W}x${H}x24" -nolisten tcp -nolisten local +extension RANDR & pids="$pids $!"
+i=0; while [ ! -e /tmp/.X11-unix/X$n ] && [ $i -lt 100 ]; do sleep 0.1; i=$((i+1)); done
+export DISPLAY=:$n XDG_SESSION_TYPE=x11
+$DESKTOP & desk=$!; pids="$pids $desk"
+"$AGENT" --host-desktop=on --headless --host-capture=x11grab --x-display=:$n \
+	--host-socket="$HORCRUX_AGENT_SOCKET" & pids="$pids $!"
+wait $desk

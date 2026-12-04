@@ -275,6 +275,77 @@ fn ContainerFields(sig: RwSignal<ConsoleSettings>) -> impl IntoView {
     }
 }
 
+/// This computer's own desktop (C6): who may view it and the headless
+/// login session the node starts for a user signed in to no desktop.
+#[component]
+fn HostDesktopFields(sig: RwSignal<ConsoleSettings>) -> impl IntoView {
+    let c = move || sig.get().host_desktop;
+    let set = move |g: &dyn Fn(&mut horcrux_common::console::HostDesktopSettings)| {
+        sig.update(|s| g(&mut s.host_desktop))
+    };
+    view! {
+        <fieldset class="hxc-host-desktop" id="hxc-host-desktop">
+            <legend>"This computer's desktop"</legend>
+            <p class="help">
+                "A signed-in computer account (name@pam) views its own desktop session; viewing "
+                "another user's needs Sys.Console.Desktop on the node and that user's permission "
+                "on the desktop (the desktop's screen sharing dialog). Each graphical session runs "
+                "the Horcrux desktop agent (horcrux-guest-tools)."
+            </p>
+            <label class="checkbox">
+                <input type="checkbox" name="host_desktop-enabled" prop:checked=move || c().enabled
+                    on:change=move |ev| { let v = event_target_checked(&ev); set(&|x| x.enabled = v) }/>
+                "Offer this computer's desktop in the Horcrux Console"
+            </label>
+            <label>"Agent socket in the user's runtime directory"
+                <input type="text" name="host_desktop-agent_socket" prop:value=move || c().agent_socket
+                    on:change=move |ev| { let v = event_target_value(&ev); set(&|x| x.agent_socket = v.clone()) }/>
+            </label>
+            <label>"Wait for the agent's answer (ms)"
+                <input type="number" min="500" max="60000" name="host_desktop-agent_wait_ms" prop:value=move || c().agent_wait_ms.to_string()
+                    on:change=move |ev| { let v = num(&ev, c().agent_wait_ms); set(&|x| x.agent_wait_ms = v) }/>
+            </label>
+            <label>"Wait for the desktop user's permission (s)"
+                <input type="number" min="5" max="600" name="host_desktop-consent_wait_secs" prop:value=move || c().consent_wait_secs.to_string()
+                    on:change=move |ev| { let v = num(&ev, c().consent_wait_secs); set(&|x| x.consent_wait_secs = v) }/>
+            </label>
+            <label class="checkbox">
+                <input type="checkbox" name="host_desktop-headless" prop:checked=move || c().headless
+                    on:change=move |ev| { let v = event_target_checked(&ev); set(&|x| x.headless = v) }/>
+                "Start a headless desktop session for a user signed in to no desktop (their own account only)"
+            </label>
+            <label>"Headless desktop program"
+                <input type="text" name="host_desktop-headless_command" prop:value=move || c().headless_command
+                    on:change=move |ev| { let v = event_target_value(&ev); set(&|x| x.headless_command = v.clone()) }/>
+            </label>
+            <label>"Headless session PAM service"
+                <input type="text" name="host_desktop-headless_pam_service" prop:value=move || c().headless_pam_service
+                    on:change=move |ev| { let v = event_target_value(&ev); set(&|x| x.headless_pam_service = v.clone()) }/>
+            </label>
+            <label>"Headless session type"
+                <select name="host_desktop-headless_session_type"
+                    on:change=move |ev| { let v = event_target_value(&ev); set(&|x| x.headless_session_type = v.clone()) }>
+                    <option value="wayland" selected=move || c().headless_session_type == "wayland">"Wayland (GNOME)"</option>
+                    <option value="x11" selected=move || c().headless_session_type == "x11">"X11 (Xvfb desktops)"</option>
+                </select>
+            </label>
+            <label>"Sign a headless session out after it is idle for (s)"
+                <input type="number" min="60" max="86400" name="host_desktop-headless_idle_secs" prop:value=move || c().headless_idle_secs.to_string()
+                    on:change=move |ev| { let v = num(&ev, c().headless_idle_secs); set(&|x| x.headless_idle_secs = v) }/>
+            </label>
+            <label>"A headless session must answer within (ms)"
+                <input type="number" min="5000" max="300000" name="host_desktop-headless_start_ms" prop:value=move || c().headless_start_ms.to_string()
+                    on:change=move |ev| { let v = num(&ev, c().headless_start_ms); set(&|x| x.headless_start_ms = v) }/>
+            </label>
+            <label>"Headless agent socket in the runtime directory"
+                <input type="text" name="host_desktop-headless_socket" prop:value=move || c().headless_socket
+                    on:change=move |ev| { let v = event_target_value(&ev); set(&|x| x.headless_socket = v.clone()) }/>
+            </label>
+            <p class="help"><a href="/system/desktop">"Open this computer's desktop"</a></p>
+        </fieldset>
+    }
+}
+
 /// One recording (GET /api/console/recordings).
 #[derive(Debug, Clone, Default, serde::Deserialize)]
 struct Recording {
@@ -1000,6 +1071,7 @@ pub fn ConsoleSettingsPage() -> impl IntoView {
                 <RecordingFields sig=sig/>
                 <RedirectFields sig=sig/>
                 <ContainerFields sig=sig/>
+                <HostDesktopFields sig=sig/>
                 <label>"Audio frame length (ms; 5, 10, 20, 40 or 60)"
                     <input type="number" min="5" max="60" name="audio_frame_ms" prop:value=move || sig.get().audio_frame_ms.to_string()
                         on:change=move |ev| { let v = num(&ev, sig.get().audio_frame_ms); sig.update(|s| s.audio_frame_ms = v) }/>

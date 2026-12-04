@@ -46,6 +46,11 @@ pub trait Platform: Send {
     fn print_spool(&self) -> Option<std::path::PathBuf> {
         None
     }
+    /// May the node's clipboard and file requests reach this desktop now?
+    /// (A host desktop: only once its user allowed the viewer.)
+    fn allowed(&self) -> bool {
+        true
+    }
 }
 
 /// The platform's Hello with what the file module adds.
@@ -114,6 +119,40 @@ pub mod listen {
     use std::sync::{Mutex, OnceLock};
 
     static LISTENER: OnceLock<Mutex<Option<(String, UnixListener)>>> = OnceLock::new();
+    /// Only these peers are served (host desktop: root = the node); None
+    /// = whoever can reach the socket (its directory is 0700).
+    static PEERS: OnceLock<Vec<u32>> = OnceLock::new();
+
+    /// Serve only connections from these uids.
+    pub fn only_peers(uids: Vec<u32>) {
+        let _ = PEERS.set(uids);
+    }
+
+    /// The uid of the process on the other end of `s` (SO_PEERCRED).
+    pub fn peer_uid(s: &std::os::unix::net::UnixStream) -> Option<u32> {
+        use std::os::fd::AsRawFd;
+        let mut cred = libc::ucred {
+            pid: 0,
+            uid: u32::MAX,
+            gid: u32::MAX,
+        };
+        let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
+        let r = unsafe {
+            libc::getsockopt(
+                s.as_raw_fd(),
+                libc::SOL_SOCKET,
+                libc::SO_PEERCRED,
+                &mut cred as *mut libc::ucred as *mut libc::c_void,
+                &mut len,
+            )
+        };
+        (r == 0).then_some(cred.uid)
+    }
+
+    /// Another agent already answers on `path` (a second autostart).
+    pub fn in_use(path: &str) -> bool {
+        std::os::unix::net::UnixStream::connect(path).is_ok()
+    }
 
     /// Bind `path` (root only: the directory 0700, the socket 0600; a stale
     /// socket file from an earlier run is replaced).
@@ -146,7 +185,19 @@ pub mod listen {
             eprintln!("horcrux-guest-agent: listening on {path} for the Horcrux node");
         }
         let (_, l) = g.as_ref().ok_or("no listener")?;
-        let (s, _) = l.accept().map_err(|e| format!("accept on {path}: {e}"))?;
+        let s = loop {
+            let (s, _) = l.accept().map_err(|e| format!("accept on {path}: {e}"))?;
+            match PEERS.get() {
+                Some(ok) => match peer_uid(&s) {
+                    Some(u) if ok.contains(&u) => break s,
+                    u => eprintln!(
+                        "horcrux-guest-agent: refused a connection from uid {}",
+                        u.map(|u| u.to_string()).unwrap_or_else(|| "?".into())
+                    ),
+                },
+                None => break s,
+            }
+        };
         let r = s.try_clone().map_err(|e| e.to_string())?;
         Ok((Box::new(r), Box::new(s)))
     }
@@ -224,7 +275,7 @@ pub fn run(cfg: &Config, mut p: Box<dyn Platform>) -> Result<(), String> {
             Msg::StopVideo => p.stop_video(),
             Msg::Keyframe => p.keyframe(),
             Msg::Clipboard(c) => {
-                if c.text.len() <= clip_max {
+                if c.text.len() <= clip_max && p.allowed() {
                     p.set_clipboard(&c);
                 }
             }
@@ -249,7 +300,16 @@ pub fn run(cfg: &Config, mut p: Box<dyn Platform>) -> Result<(), String> {
             | Msg::FileStatus(_)
             | Msg::FileGet(_)
             | Msg::FileCancel(_)) => {
-                files.handle(m, &tx);
+                if p.allowed() {
+                    files.handle(m, &tx);
+                } else if let Msg::FileList(l) = &m {
+                    // not yet allowed by the desktop's user: an empty answer
+                    let _ = tx.send(Msg::FileListing(proto::FileListing {
+                        req: l.req,
+                        error: Some("waiting for the desktop's user to allow the session".into()),
+                        ..Default::default()
+                    }));
+                }
             }
             _ => {}
         }

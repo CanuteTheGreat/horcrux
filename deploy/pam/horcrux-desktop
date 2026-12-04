@@ -1,0 +1,13 @@
+#%PAM-1.0
+# Horcrux Console headless desktop sessions (`horcrux-api desktop-session`,
+# [console.host_desktop] headless_pam_service). The node opens one for a
+# signed-in user who views their own desktop while logged in nowhere.
+# No password is asked here: the user already signed in to Horcrux, so the
+# auth and password stacks refuse. The account and session stacks are the
+# system's login ones: account expiry/nologin apply, and pam_systemd or
+# pam_elogind registers the session with logind (runtime directory, session
+# bus), as for any other login.
+auth		required	pam_deny.so
+account		include		system-login
+password	required	pam_deny.so
+session		include		system-login

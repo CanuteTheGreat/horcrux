@@ -388,6 +388,12 @@ src_install() {
 	# PAM realm (host accounts): the "horcrux" PAM service
 	if use pam; then
 		pamd_mimic_system horcrux auth account
+		# Horcrux Console, this computer's desktop: the headless login
+		# session a signed-in user gets when logged in to no desktop
+		# (horcrux-api desktop-session; [console.host_desktop])
+		dopamd deploy/pam/horcrux-desktop
+		exeinto /usr/libexec/horcrux
+		doexe deploy/desktop/horcrux-desktop-headless
 	fi
 	keepdir /var/lib/horcrux/{vms,templates,cloudinit,backups}
 	keepdir /var/log/horcrux

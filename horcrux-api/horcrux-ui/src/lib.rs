@@ -147,6 +147,7 @@ pub fn App() -> impl IntoView {
                             <A href="/system/console" class="dropdown-item">"Horcrux Console"</A>
                             <A href="/system/services" class="dropdown-item">"Node Services"</A>
                             <A href="/system/shell" class="dropdown-item">"Node Shell"</A>
+                            <A href="/system/desktop" class="dropdown-item">"This Computer's Desktop"</A>
                             <A href="/security" class="dropdown-item">"Security"</A>
                             <A href="/audit" class="dropdown-item">"Audit Log"</A>
                             <A href="/system/logs" class="dropdown-item">"System Log"</A>
@@ -259,6 +260,7 @@ pub fn App() -> impl IntoView {
                     <Route path="/system/console" view=crate::pages::system::console_settings::ConsoleSettingsPage/>
                     <Route path="/system/services" view=crate::pages::system::services::ServicesPage/>
                     <Route path="/system/shell" view=crate::pages::system::shell::NodeShellPage/>
+                    <Route path="/system/desktop" view=crate::pages::system::desktop::HostDesktopPage/>
                     <Route path="/security" view=crate::pages::security::SecurityOverviewPage/>
                     <Route path="/security/vulnerabilities" view=crate::pages::security::SecurityVulnsPage/>
                     <Route path="/security/vulnerabilities/:id" view=crate::pages::security::SecurityScanPage/>

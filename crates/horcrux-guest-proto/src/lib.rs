@@ -140,6 +140,15 @@ pub struct HostHello {
     pub file_max_bytes: u64,
     /// Send the Horcrux printer's jobs (needs `files` too).
     pub print: bool,
+    /// Host desktop (C6): the Horcrux user who views (shown in the consent
+    /// question and the on-screen notice; restore tokens are kept per
+    /// viewer, so a consent given to one never covers another).
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub viewer: String,
+    /// Host desktop (C6): the viewer is the session's own user (signed in
+    /// to Horcrux with this computer account), not an administrator.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub viewer_is_owner: bool,
 }
 
 /// Node -> guest: list a directory under the tools' file root.
@@ -281,6 +290,14 @@ pub struct VideoStatus {
     pub height: u32,
     pub fps: u32,
     pub error: Option<String>,
+    /// Host desktop (C6): the desktop user's consent to being viewed:
+    /// `pending` (the question is on the screen), `granted` (just now),
+    /// `restored` (an earlier consent, remembered), `headless` (a session
+    /// the node started for the viewer: nobody else to ask), `denied`,
+    /// `timeout` (no answer in time). Empty: no consent is involved (VMs,
+    /// containers).
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub consent: String,
 }
 
 /// Guest -> node: one encoded access unit (H.264/HEVC Annex B, AV1 OBUs).
@@ -974,6 +991,7 @@ mod tests {
             file_chunk: 32 << 10,
             file_max_bytes: 0,
             print: true,
+            ..Default::default()
         }));
         round(Msg::StartVideo(StartVideo {
             fps: 240,

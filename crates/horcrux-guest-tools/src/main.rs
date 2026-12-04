@@ -32,9 +32,36 @@ fn main() {
             std::process::exit(2);
         }
     };
-    // System containers: listen for the node (no guest-tools port there)
+    // Host desktop (C6): the signed-in user's agent, for the node only
     #[cfg(target_os = "linux")]
-    cfg.resolve_listen(linux::in_container());
+    let session_start = cfg.host_desktop == "auto";
+    #[cfg(target_os = "linux")]
+    if let Err(e) = cfg.resolve_host() {
+        eprintln!("horcrux-guest-agent: {e}");
+        std::process::exit(2);
+    }
+    #[cfg(target_os = "linux")]
+    if cfg.forget_consent {
+        let n = linux::desktop::forget(&cfg);
+        println!("forgot {n} remembered consent(s)");
+        return;
+    }
+    #[cfg(target_os = "linux")]
+    if cfg.host_mode() {
+        let path = cfg.listen_path().unwrap_or_default().to_string();
+        if agent::listen::in_use(&path) {
+            eprintln!("horcrux-guest-agent: another desktop agent serves {path}");
+            return;
+        }
+        agent::listen::only_peers(vec![0]);
+    } else if session_start && cfg.action.is_none() && !cfg.inventory {
+        // started with a desktop session (user unit / autostart) on a
+        // computer that is not a Horcrux host: nothing to do
+        return;
+    } else {
+        // System containers: listen for the node (no guest-tools port there)
+        cfg.resolve_listen(linux::in_container());
+    }
     if let Some(a) = cfg.action {
         std::process::exit(power::run(&cfg, a));
     }

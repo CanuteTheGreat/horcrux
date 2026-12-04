@@ -47,10 +47,34 @@ pub async fn connect(
     wait: Duration,
     hh: HostHello,
 ) -> Result<Option<GuestLink>, String> {
+    connect_as(socket, wait, hh, None).await
+}
+
+/// [`connect`], and with `uid` the process serving the socket must run as
+/// that user (a host desktop's agent: the session's own user, never a
+/// socket someone else put there).
+pub async fn connect_as(
+    socket: &Path,
+    wait: Duration,
+    hh: HostHello,
+    uid: Option<u32>,
+) -> Result<Option<GuestLink>, String> {
     let stream = match UnixStream::connect(socket).await {
         Ok(s) => s,
         Err(e) => return Err(format!("{}: {e}", socket.display())),
     };
+    if let Some(want) = uid {
+        let got = stream
+            .peer_cred()
+            .map(|c| c.uid())
+            .map_err(|e| e.to_string())?;
+        if got != want {
+            return Err(format!(
+                "{}: served by uid {got}, not the session's user ({want})",
+                socket.display()
+            ));
+        }
+    }
     let (mut rd, mut wr) = stream.into_split();
     let (to_guest, mut from_node) = mpsc::channel::<Msg>(256);
     let (to_node, mut from_guest) = mpsc::channel::<Msg>(256);

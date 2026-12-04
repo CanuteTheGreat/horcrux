@@ -44,6 +44,19 @@ pub fn container_html(ct_id: &str) -> String {
     )
 }
 
+/// The client page for this computer's own desktop (C6): served at
+/// `/api/console/host/:user/hxc` (`me` = the viewer's own account); its
+/// sessions are the broker's `host/<user>`. No classic console.
+pub fn host_html(user: &str, path_user: &str) -> String {
+    let u = urlencoding::encode(path_user);
+    page(
+        &super::host::host_key(user),
+        &format!("/api/console/host/{u}/hxc"),
+        "",
+        "host",
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -68,6 +81,16 @@ mod tests {
         assert!(v.contains("const API = \"/api/console/vm-1/hxc\";"));
         assert!(v.contains("\"/vms/vm-1/console?classic=1\""));
         let evil = container_html("</script>");
+        assert!(!evil.contains("</script>\""));
+    }
+
+    #[test]
+    fn host_page_targets_the_host_routes() {
+        let h = host_html("alice", "me");
+        assert!(h.contains("const VM = \"host/alice\";"));
+        assert!(h.contains("const API = \"/api/console/host/me/hxc\";"));
+        assert!(h.contains("const KIND = \"host\";"));
+        let evil = host_html("a", "</script>");
         assert!(!evil.contains("</script>\""));
     }
 

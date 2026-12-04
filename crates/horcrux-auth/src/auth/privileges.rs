@@ -354,6 +354,11 @@ pub fn requirement(method: &str, path: &str) -> Requirement {
             // a system container's desktop (C6): /api/console/ct/<id>/hxc...
             // (a VM named "ct" has /api/console/ct/hxc..., never "hxc" third)
             "ct" if arg(3) == "hxc" => need(P::VmConsole, format!("/containers/{}", arg(2))),
+            // this computer's own desktop (C6): /api/console/host/<user|me>/hxc...
+            // any signed-in user for their own session; the handler asks
+            // for Sys.Console.Desktop on /nodes/<node> for another user's
+            // (a VM named "host" keeps /api/console/host/hxc...)
+            "host" if arg(3) == "hxc" => Requirement::Authenticated,
             vm => need(P::VmConsole, format!("/vms/{}", vm)),
         },
         "migrate" => {
@@ -653,7 +658,12 @@ pub fn builtin_roles() -> Vec<(&'static str, &'static str, Vec<Privilege>)> {
         (
             "SysAdmin",
             "Manage host and cluster settings",
-            vec![P::SysAudit, P::SysModify, P::SysConsole],
+            vec![
+                P::SysAudit,
+                P::SysModify,
+                P::SysConsole,
+                P::SysConsoleDesktop,
+            ],
         ),
         (
             "SDNAdmin",
@@ -915,6 +925,20 @@ mod tests {
         assert_eq!(
             priv_of(requirement("GET", "/api/console/ct/hxc/status")),
             (P::VmConsole, "/vms/ct".into())
+        );
+        // this computer's desktop: signed in (the handler checks the rest)
+        assert!(matches!(
+            requirement("POST", "/api/console/host/me/hxc/ticket"),
+            Requirement::Authenticated
+        ));
+        assert!(matches!(
+            requirement("GET", "/api/console/host/alice/hxc/status"),
+            Requirement::Authenticated
+        ));
+        // ... and a VM named "host" keeps its console
+        assert_eq!(
+            priv_of(requirement("GET", "/api/console/host/hxc/status")),
+            (P::VmConsole, "/vms/host".into())
         );
         // A container's system console is a console, not a config change.
         assert_eq!(

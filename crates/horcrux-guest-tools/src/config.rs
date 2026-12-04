@@ -218,6 +218,55 @@ pub struct Config {
     pub print_printer_name: String,
     /// How often the spool is checked for finished jobs (ms).
     pub print_poll_ms: u64,
+    /// Host desktop (Horcrux Console C6): run as the signed-in user's
+    /// desktop agent of a Horcrux node: `off` (default: the guest tools
+    /// service of a VM or container), `on`, or `auto` (on when
+    /// `host_desktop_marker` exists, i.e. this computer is a Horcrux node;
+    /// the packaged user unit and autostart entry pass `auto`).
+    pub host_desktop: String,
+    /// What makes this computer a Horcrux node for `host_desktop = auto`.
+    pub host_desktop_marker: String,
+    /// The agent's socket for the node (0600, directory 0700): relative to
+    /// `$XDG_RUNTIME_DIR`, or absolute. Only root (the node) may connect.
+    pub host_socket: String,
+    /// The node started this session headless for the viewer (no one else
+    /// to ask): Mutter's own API with a virtual monitor, no consent.
+    pub headless: bool,
+    /// `auto` (Wayland: the portals, a headless session: Mutter, X11:
+    /// x11grab), `portal`, `mutter` or `x11grab`.
+    pub host_capture: String,
+    /// Consent to being viewed: `remember` (the portal's restore token is
+    /// kept per viewer: the next session of that viewer needs no dialog
+    /// until the user revokes it) or `always` (ask every time).
+    pub consent: String,
+    /// How long the consent question waits for an answer (s); no answer =
+    /// refused.
+    pub consent_timeout_secs: u64,
+    /// A portal answer this fast after a remembered consent was handed in
+    /// means no dialog was shown (ms; for the audit's `restored`).
+    pub consent_restored_ms: u64,
+    /// X11: the dialog tool that asks (`auto` = the first of zenity,
+    /// kdialog, yad, Xdialog, gxmessage, xmessage), or a command (the
+    /// question is appended; exit 0 = allowed).
+    pub consent_command: String,
+    /// Where remembered consents (restore tokens) are kept: relative to
+    /// `$XDG_STATE_HOME`, or absolute.
+    pub consent_dir: String,
+    /// Show a desktop notification naming the viewer when a session starts
+    /// (besides the compositor's own screen-sharing indicator).
+    pub notify_viewers: bool,
+    /// Application id registered with xdg-desktop-portal (its dialog and
+    /// permission store name it); empty = none.
+    pub portal_app_id: String,
+    /// Forget every remembered consent and exit (`--forget-consent`).
+    pub forget_consent: bool,
+    /// A headless session's virtual monitor before the viewer's window
+    /// size is known (pixels).
+    pub headless_width: u32,
+    pub headless_height: u32,
+    /// Largest virtual monitor a viewer's window may ask for.
+    pub headless_max_width: u32,
+    pub headless_max_height: u32,
 }
 
 /// What a one-shot invocation does (see [`crate::power`]).
@@ -316,12 +365,36 @@ impl Default for Config {
             print_spool: default_print_spool(),
             print_printer_name: "Horcrux".into(),
             print_poll_ms: 500,
+            host_desktop: "off".into(),
+            host_desktop_marker: "/usr/bin/horcrux-api".into(),
+            host_socket: DEFAULT_HOST_SOCKET.into(),
+            headless: false,
+            host_capture: "auto".into(),
+            consent: "remember".into(),
+            consent_timeout_secs: 60,
+            consent_restored_ms: 1500,
+            consent_command: "auto".into(),
+            consent_dir: "horcrux-console/consent".into(),
+            notify_viewers: true,
+            portal_app_id: "org.horcrux.ConsoleAgent".into(),
+            forget_consent: false,
+            headless_width: 1280,
+            headless_height: 800,
+            headless_max_width: 3840,
+            headless_max_height: 2160,
         }
     }
 }
 
 /// Socket the agent listens on in a system container (`listen = auto`).
 pub const DEFAULT_LISTEN: &str = "/run/horcrux-console/agent.sock";
+
+/// Host desktop agent's socket, relative to `$XDG_RUNTIME_DIR`.
+pub const DEFAULT_HOST_SOCKET: &str = "horcrux-console/agent.sock";
+
+/// The user's own settings of the host desktop agent, relative to
+/// `$XDG_CONFIG_HOME` (read after the system file in host desktop mode).
+pub const USER_CONFIG: &str = "horcrux/console-agent.conf";
 
 impl Config {
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
@@ -344,6 +417,48 @@ impl Config {
     /// [`Config::resolve_listen`]).
     pub fn listen_path(&self) -> Option<&str> {
         (self.listen.starts_with('/') && self.connect.is_none()).then_some(self.listen.as_str())
+    }
+
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    /// Host desktop mode (after [`Config::resolve_host`]).
+    pub fn host_mode(&self) -> bool {
+        self.host_desktop == "on"
+    }
+
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    /// Settle `host_desktop = auto` (on when this computer is a Horcrux
+    /// node) and, in host mode, the socket: `listen` becomes the absolute
+    /// `host_socket` (under `$XDG_RUNTIME_DIR` when relative). Err: host
+    /// mode without a runtime directory.
+    pub fn resolve_host(&mut self) -> Result<(), String> {
+        if self.host_desktop == "auto" {
+            self.host_desktop = if std::path::Path::new(&self.host_desktop_marker).exists() {
+                "on"
+            } else {
+                "off"
+            }
+            .into();
+        }
+        if !self.host_mode() {
+            return Ok(());
+        }
+        let sock = if self.host_socket.starts_with('/') {
+            self.host_socket.clone()
+        } else {
+            let rt = std::env::var("XDG_RUNTIME_DIR")
+                .ok()
+                .filter(|d| d.starts_with('/'))
+                .ok_or("host desktop mode needs XDG_RUNTIME_DIR (run it in the user's session)")?;
+            format!("{}/{}", rt.trim_end_matches('/'), self.host_socket)
+        };
+        self.listen = sock;
+        self.connect = None;
+        // no uinput (its devices belong to everyone's session), no KMS
+        // grab, no frame ring, no printer for a user's agent
+        self.input_backend = "xtest".into();
+        self.shm_frames = false;
+        self.print = false;
+        Ok(())
     }
 
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
@@ -414,6 +529,8 @@ impl Config {
                         | "hibernate-setup"
                         | "hibernate-enable"
                         | "gamepad-test"
+                        | "headless"
+                        | "forget-consent"
                 ) =>
                 {
                     (k.to_string(), "true".into())
@@ -436,6 +553,29 @@ impl Config {
         }
         if let Ok(text) = std::fs::read_to_string(&file) {
             kv.extend(parse_file(&text));
+        }
+        // host desktop mode: the user's own file next (consent, notices)
+        let host = flags
+            .iter()
+            .rev()
+            .find(|(k, _)| k.replace('-', "_") == "host_desktop")
+            .map(|(_, v)| v.clone())
+            .or_else(|| kv.get("host_desktop").cloned())
+            .unwrap_or_default();
+        if host == "on" || host == "auto" {
+            let base = std::env::var("XDG_CONFIG_HOME")
+                .ok()
+                .filter(|v| v.starts_with('/'))
+                .or_else(|| std::env::var("HOME").ok().map(|h| format!("{h}/.config")));
+            if let Some(base) = base {
+                if let Ok(text) = std::fs::read_to_string(format!("{base}/{USER_CONFIG}")) {
+                    kv.extend(
+                        parse_file(&text)
+                            .into_iter()
+                            .filter(|(k, _)| USER_KEYS.contains(&k.as_str())),
+                    );
+                }
+            }
         }
         for (k, v) in flags {
             kv.insert(k.replace('-', "_"), v);
@@ -580,11 +720,69 @@ impl Config {
                 self.print_printer_name = v.into()
             }
             "print_poll_ms" => self.print_poll_ms = num(v)?.clamp(50, 60000),
+            "host_desktop" => {
+                if !matches!(v, "off" | "on" | "auto") {
+                    return Err(format!("{k}: off, on or auto, not {v}"));
+                }
+                self.host_desktop = v.into()
+            }
+            "host_desktop_marker" => self.host_desktop_marker = v.into(),
+            "host_socket" => {
+                if v.is_empty() || v.split('/').any(|c| c == "..") {
+                    return Err(format!("{k}: a socket path, not {v}"));
+                }
+                self.host_socket = v.into()
+            }
+            "headless" => self.headless = b(v),
+            "host_capture" => {
+                if !matches!(v, "auto" | "portal" | "mutter" | "x11grab") {
+                    return Err(format!("{k}: auto, portal, mutter or x11grab, not {v}"));
+                }
+                self.host_capture = v.into()
+            }
+            "consent" => {
+                if !matches!(v, "remember" | "always") {
+                    return Err(format!("{k}: remember or always, not {v}"));
+                }
+                self.consent = v.into()
+            }
+            "consent_timeout_secs" => self.consent_timeout_secs = num(v)?.clamp(5, 600),
+            "consent_restored_ms" => self.consent_restored_ms = num(v)?.min(10_000),
+            "consent_command" => {
+                if v.trim().is_empty() {
+                    return Err(format!("{k}: auto or a command"));
+                }
+                self.consent_command = v.into()
+            }
+            "consent_dir" => {
+                if v.is_empty() || v.split('/').any(|c| c == "..") {
+                    return Err(format!("{k}: a directory, not {v}"));
+                }
+                self.consent_dir = v.into()
+            }
+            "notify_viewers" => self.notify_viewers = b(v),
+            "portal_app_id" => self.portal_app_id = v.into(),
+            "forget_consent" => self.forget_consent = b(v),
+            "headless_width" => self.headless_width = num(v)?.clamp(320, 8192) as u32,
+            "headless_height" => self.headless_height = num(v)?.clamp(200, 8192) as u32,
+            "headless_max_width" => self.headless_max_width = num(v)?.clamp(320, 8192) as u32,
+            "headless_max_height" => self.headless_max_height = num(v)?.clamp(200, 8192) as u32,
             _ => return Err(format!("unknown setting {k}")),
         }
         Ok(())
     }
 }
+
+/// Settings a user's own file may change (their own consent and notices;
+/// never where the agent listens or what it runs).
+const USER_KEYS: &[&str] = &[
+    "consent",
+    "consent_timeout_secs",
+    "notify_viewers",
+    "clipboard_max_bytes",
+    "x264_preset",
+    "encoder",
+];
 
 fn parse_file(text: &str) -> Vec<(String, String)> {
     text.lines()
@@ -602,6 +800,7 @@ fn parse_file(text: &str) -> Vec<(String, String)> {
 
 const HELP: &str = "usage: horcrux-guest-agent [--config FILE] [--port PATH | --connect HOST:PORT | --listen auto|off|PATH] \
 [--input-backend auto|uinput|xtest] [--x-display :N] \
+[--host-desktop off|on|auto] [--headless] [--consent remember|always] [--forget-consent] \
 [--capture auto|kmsgrab|x11grab|dxgi|idd] [--encoder auto|software|vaapi|nvenc|qsv|amf|mediafoundation] \
 [--ffmpeg PATH] [--once] [--print-caps] [--inventory] \
 [--hibernate-status | --hibernate-setup | --hibernate-enable | --hibernate] \
@@ -719,5 +918,42 @@ mod tests {
         ])
         .unwrap();
         assert_eq!(x.x_display, ":3");
+    }
+
+    #[test]
+    fn host_desktop_mode() {
+        let dir = std::env::temp_dir().join(format!("hxgt-host-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let marker = dir.join("horcrux-api");
+        let load = |extra: &[&str]| {
+            let mut a = vec![
+                "--config=/nonexistent".to_string(),
+                format!("--host-desktop-marker={}", marker.display()),
+            ];
+            a.extend(extra.iter().map(|s| s.to_string()));
+            Config::load(a).unwrap()
+        };
+        // auto: off on a computer that is no Horcrux node
+        let mut c = load(&["--host-desktop=auto"]);
+        c.resolve_host().unwrap();
+        assert!(!c.host_mode());
+        std::fs::write(&marker, b"").unwrap();
+        let mut c = load(&["--host-desktop=auto", "--host-socket=/run/x/a.sock"]);
+        c.resolve_host().unwrap();
+        assert!(c.host_mode());
+        assert_eq!(c.listen_path(), Some("/run/x/a.sock"));
+        assert!(c.use_xtest(true), "a user's agent never uses uinput");
+        assert!(!c.shm_frames && !c.print);
+        assert_eq!(c.consent, "remember");
+        // the defaults, and what is refused
+        let d = Config::default();
+        assert_eq!(d.host_desktop, "off");
+        assert_eq!(d.host_socket, DEFAULT_HOST_SOCKET);
+        assert!(Config::load(vec!["--consent=never".into()]).is_err());
+        assert!(Config::load(vec!["--host-socket=../../x".into()]).is_err());
+        assert!(Config::load(vec!["--host-capture=kms".into()]).is_err());
+        let h = load(&["--headless", "--forget-consent"]);
+        assert!(h.headless && h.forget_consent);
+        std::fs::remove_dir_all(dir).ok();
     }
 }

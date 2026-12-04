@@ -1,0 +1,149 @@
+name: Horcrux Console for this computer's own desktop (desktop edition VM, browser)
+
+# C6, the host's own desktop: the published Horcrux desktop edition ISO
+# (GNOME on OpenRC + elogind) is installed unattended in QEMU, the job-built
+# horcrux-api, web UI and horcrux-guest-agent (PipeWire build) are copied
+# in, and headless Chromium on the runner signs in to the VM's web UI:
+#   (a) nobody signed in: headless PAM login session, picture, typed keys
+#       run a command in a terminal, signed out after the idle time;
+#   (b) the user signed in at the VM's GDM greeter: consent on the VM's own
+#       screen (the portal dialog, answered with the VM's keyboard), picture,
+#       input, then the next session without a dialog (restore token);
+#   (c) the dialog refused: the viewer is told; (d) a user without
+#       Sys.Console.Desktop is refused; (e) Pixel 7, dark.
+# Media goes through the node's relay (forced): the runner reaches the VM
+# only through QEMU's user-mode port forwards.
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'crates/horcrux-vm/src/console/hxc/**'
+      - 'crates/horcrux-guest-tools/**'
+      - 'crates/horcrux-guest-proto/**'
+      - 'horcrux-api/src/api/hx_console.rs'
+      - 'horcrux-api/src/desktop_session.rs'
+      - 'horcrux-api/horcrux-ui/src/pages/system/desktop.rs'
+      - 'horcrux-api/tests/hx_console_host_e2e.py'
+      - 'deploy/desktop/**'
+      - 'deploy/pam/**'
+      - 'packaging/linux/horcrux-console-agent*'
+      - '.forgejo/workflows/hx-console-host-e2e.yml'
+  workflow_dispatch:
+    inputs:
+      iso_url:
+        description: "Desktop edition ISO (default: the published daily GNOME/OpenRC image)"
+        required: false
+        default: ""
+
+concurrency:
+  group: "replace:${{ github.workflow }}@${{ github.ref }}"
+  cancel-in-progress: false
+
+env:
+  RW_CACHE_HUB_HTTPS: ${{ vars.RW_CACHE_HUB_HTTPS }}
+  RW_CACHE_PIN: ${{ vars.RW_CACHE_PIN }}
+  CARGO_TERM_COLOR: never
+  CARGO_BUILD_JOBS: "3"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  ISO_URL: ${{ inputs.iso_url || 'https://github.com/CanuteTheGreat/horcrux/releases/download/daily/horcrux-gnome-light-openrc-daily-x86_64.iso' }}
+
+jobs:
+  host-e2e:
+    name: This computer's desktop (headless, consent, restore, denial, RBAC, phone)
+    runs-on: kvm-x86_64
+    container: catthehacker/ubuntu:act-26.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: https://github.com/dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - name: Ubuntu mirror failover (build-cache hub)
+        run: |
+          f=$(mktemp); if [ -n '${{ vars.RW_CACHE_PIN }}' ] && [ -n '${{ vars.RW_CACHE_HUB_HTTPS }}' ] && curl -fsS -m 10 -k --pinnedpubkey '${{ vars.RW_CACHE_PIN }}' -o "$f" 'https://${{ vars.RW_CACHE_HUB_HTTPS }}/ci/apt-mirror.sh'; then sh "$f" || true; else echo "rw-apt-mirror: hub script not fetched (unverified), skipped"; fi; rm -f "$f"
+
+      - name: Install tools
+        run: |
+          sudo apt-get update -qq || true
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
+            build-essential clang libclang-dev cmake pkg-config libvirt-dev libpam0g-dev libpipewire-0.3-dev \
+            libxkbcommon-dev libavcodec-dev libavformat-dev libavutil-dev libswscale-dev \
+            ffmpeg python3-venv curl ca-certificates qemu-system-x86 qemu-utils ovmf openssh-client e2fsprogs openssl
+          ls -l /dev/kvm
+
+      - name: Cache cargo registry
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-cargo-hx-host-e2e-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-hx-host-e2e-
+            ${{ runner.os }}-cargo-hx-ct-e2e-
+
+      - name: Build horcrux-api, the agent (PipeWire) and the web UI
+        run: |
+          cargo build -p horcrux-api
+          cargo build -p horcrux-guest-tools --features pipewire
+          strip -o /tmp/horcrux-api target/debug/horcrux-api
+          strip -o /tmp/horcrux-guest-agent target/debug/horcrux-guest-agent
+          ls -l /tmp/horcrux-api /tmp/horcrux-guest-agent
+          bash ci/install-wasm-tools.sh
+          (cd horcrux-api/horcrux-ui && trunk build --release)
+
+      - name: Desktop edition ISO
+        run: |
+          curl -fL --retry 5 --retry-delay 10 -o /tmp/desktop.iso "$ISO_URL"
+          ls -l /tmp/desktop.iso
+
+      - name: Install the desktop edition unattended (QEMU/KVM)
+        run: |
+          # the installer's own run; qemu-test.py's later disk-layout checks
+          # follow the current installer (a published image may be older):
+          # what this job needs is a finished install
+          python3 build/live-iso/common/qemu-test.py --iso /tmp/desktop.iso --project horcrux --flow auto --fs ext4 \
+            --answer-file build/live-iso/common/tests/data/gnome-session-answers.toml --install-only --keep-disks \
+            --mem 4096 --disk-gb 24 --out /tmp/hxh-install > /tmp/hxh-install.log 2>&1 || true
+          grep -E '^\[(PASS|FAIL)\]' /tmp/hxh-install.log | tail -20
+          grep -q 'installer-finished AUTOINSTALL-OK' /tmp/hxh-install.log
+          test -s /tmp/hxh-install/target.qcow2 && test -s /tmp/hxh-install/test_key
+          rm -f /tmp/desktop.iso
+
+      - name: Install Playwright + Chromium
+        run: |
+          python3 -m venv /tmp/pw
+          /tmp/pw/bin/pip install -q playwright
+          sudo /tmp/pw/bin/playwright install-deps chromium
+          /tmp/pw/bin/playwright install chromium
+
+      - name: This computer's desktop e2e
+        run: |
+          set -o pipefail
+          /tmp/pw/bin/python horcrux-api/tests/hx_console_host_e2e.py --disk /tmp/hxh-install/target.qcow2 \
+            --key /tmp/hxh-install/test_key --api /tmp/horcrux-api --agent /tmp/horcrux-guest-agent \
+            --ui horcrux-api/horcrux-ui/dist --repo "$PWD" --out /tmp/hxh-e2e 2>&1 | tee /tmp/hxh-e2e.log
+          grep -E '^(LATENCY|RESULTS)' /tmp/hxh-e2e.log || true
+
+      - name: Results
+        if: always()
+        run: |
+          cat /tmp/hxh-e2e/host-e2e.json 2>/dev/null || true
+          tail -80 /tmp/hxh-e2e/node.log 2>/dev/null || true
+          ls -l /tmp/hxh-e2e 2>/dev/null || true
+
+      - name: Evidence (screenshots, logs)
+        if: always()
+        uses: actions/upload-artifact@v3
+        with:
+          name: hx-console-host-e2e
+          path: |
+            /tmp/hxh-e2e/*.png
+            /tmp/hxh-e2e/*.json
+            /tmp/hxh-e2e/*.log
+            /tmp/hxh-e2e/*.txt
+          if-no-files-found: ignore

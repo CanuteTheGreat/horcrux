@@ -1,0 +1,24 @@
+# systemd USER unit: the Horcrux Console desktop agent of a graphical
+# session on a Horcrux host (this computer's own desktop, C6). It listens
+# on $XDG_RUNTIME_DIR/horcrux-console/agent.sock (0600) for the node only
+# (root); the desktop's user allows each viewer through the desktop's own
+# screen sharing dialog. On a computer without horcrux-api it exits at once.
+# Enabled for every user by the package (graphical-session.target.wants);
+# OpenRC / non-systemd sessions start it from the XDG autostart entry.
+[Unit]
+Description=Horcrux Console desktop agent (this computer's desktop)
+Documentation=https://github.com/CanuteTheGreat/horcrux/blob/main/docs/design/horcrux-console.md
+PartOf=graphical-session.target
+After=graphical-session.target xdg-desktop-portal.service pipewire.service
+Wants=xdg-desktop-portal.service pipewire.service
+ConditionPathExists=/usr/bin/horcrux-api
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/horcrux-guest-agent --host-desktop=auto
+Restart=on-failure
+RestartSec=3
+Slice=session.slice
+
+[Install]
+WantedBy=graphical-session.target

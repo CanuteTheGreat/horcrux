@@ -51,6 +51,23 @@ pub type FileHook = Arc<dyn Fn(super::files::FileEvent) + Send + Sync>;
 /// Called for every USB attach, detach and refusal (audit).
 pub type UsbHook = Arc<dyn Fn(super::usb::UsbEvent) + Send + Sync>;
 
+/// Called with each consent outcome the host desktop's agent reports
+/// (`pending`, `granted`, `restored`, `headless`, `denied`, `timeout`,
+/// `ended`) and the agent's message (audit).
+pub type ConsentHook = Arc<dyn Fn(String, Option<String>) + Send + Sync>;
+
+/// A session of this computer's own desktop (C6).
+#[derive(Clone)]
+pub struct HostDesktop {
+    /// The desktop session's user: the agent's socket must be served by
+    /// a process of this uid.
+    pub uid: u32,
+    /// The viewer signed in with that computer account (not an
+    /// administrator viewing someone else's session).
+    pub viewer_is_owner: bool,
+    pub on_consent: Option<ConsentHook>,
+}
+
 /// Everything a session needs to start.
 pub struct SessionRequest {
     pub session_id: String,
@@ -100,6 +117,9 @@ pub struct SessionRequest {
     /// Record this session (the VM's `record_console` display setting):
     /// the client is told in `hello`, the node writes what it sends.
     pub record: bool,
+    /// This computer's own desktop (C6, with `agent_only`): whose session,
+    /// who views, and the consent audit.
+    pub host: Option<HostDesktop>,
 }
 
 /// Live numbers of a session (GET .../sessions, ctl `stats`).
@@ -123,6 +143,9 @@ pub struct SessionStats {
     /// Last client-reported input-to-picture latency (ms).
     pub client_input_to_frame_ms: Option<f64>,
     pub end_reason: Option<String>,
+    /// A host desktop's consent (C6): the agent's last report.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub consent: Option<String>,
     /// `guest` (guest tools capture + encode, forwarded without
     /// transcoding) or `host` (QEMU display encoded on the node).
     pub video_source: String,
@@ -661,12 +684,15 @@ pub async fn start(req: SessionRequest) -> Result<(SessionHandle, String), Strin
     let link = match &req.guest_tools_socket {
         Some(sock) if (req.settings.guest_tools || req.agent_only) && sock.exists() => {
             // an agent-only session (system container) has nothing else
-            let wait = Duration::from_millis(if req.agent_only {
+            let wait = Duration::from_millis(if req.host.is_some() {
+                req.settings.host_desktop.agent_wait_ms
+            } else if req.agent_only {
                 req.settings.containers.agent_wait_ms
             } else {
                 req.settings.guest_tools_wait_ms
             } as u64);
-            match guest::connect(sock, wait, host_hello(&req)).await {
+            let uid = req.host.as_ref().map(|h| h.uid);
+            match guest::connect_as(sock, wait, host_hello(&req), uid).await {
                 Ok(l) => l,
                 Err(e) => {
                     tracing::debug!("console guest tools: {e}");
@@ -927,6 +953,17 @@ fn host_hello(req: &SessionRequest) -> gproto::HostHello {
         file_window: f.window_kib.saturating_mul(1024),
         file_chunk: f.chunk_kib.saturating_mul(1024),
         file_max_bytes: f.max_file_mib as u64 * 1024 * 1024,
+        // a host desktop's user is told who views (consent, notice)
+        viewer: if req.host.is_some() {
+            req.user.clone()
+        } else {
+            String::new()
+        },
+        viewer_is_owner: req
+            .host
+            .as_ref()
+            .map(|h| h.viewer_is_owner)
+            .unwrap_or(false),
     }
 }
 
@@ -948,7 +985,8 @@ async fn link_watch(
         if to_rtc.is_closed() || !sock.exists() {
             return;
         }
-        let link = match guest::connect(&sock, wait, host_hello(&ctx.req)).await {
+        let uid = ctx.req.host.as_ref().map(|h| h.uid);
+        let link = match guest::connect_as(&sock, wait, host_hello(&ctx.req), uid).await {
             Ok(Some(l)) => l,
             Ok(None) => continue,
             Err(e) => {
@@ -999,6 +1037,7 @@ async fn guest_task(
 ) {
     let mut enc: VecDeque<f64> = VecDeque::new();
     let linked_at = Instant::now();
+    let mut last_consent = String::new();
     while let Some(m) = rx.recv().await {
         match m {
             gproto::Msg::Video(p) => {
@@ -1035,6 +1074,65 @@ async fn guest_task(
                 if let Ok(mut s) = ctx.stats.lock() {
                     if st.running {
                         s.guest_encoder = Some(st.encoder.clone());
+                    }
+                }
+                // a host desktop's consent: audited once per outcome
+                if !st.consent.is_empty() && st.consent != last_consent {
+                    last_consent = st.consent.clone();
+                    if let Some(hook) = ctx.req.host.as_ref().and_then(|h| h.on_consent.clone()) {
+                        hook(st.consent.clone(), st.error.clone());
+                    }
+                    if let Ok(mut s) = ctx.stats.lock() {
+                        s.consent = Some(st.consent.clone());
+                    }
+                    // the node's own limit on waiting for the answer
+                    // (`host_desktop.consent_wait_secs`), whatever the agent's
+                    if st.consent == "pending" {
+                        let (ctx, to_rtc) = (ctx.clone(), to_rtc.clone());
+                        tokio::spawn(async move {
+                            let secs = ctx.req.settings.host_desktop.consent_wait_secs as u64;
+                            tokio::time::sleep(Duration::from_secs(secs)).await;
+                            let still = ctx
+                                .stats
+                                .lock()
+                                .map(|s| s.consent.as_deref() == Some("pending"))
+                                .unwrap_or(false);
+                            if !still {
+                                return;
+                            }
+                            let e = format!(
+                                "nobody answered the consent question on the desktop within {secs} s"
+                            );
+                            if let Some(hook) =
+                                ctx.req.host.as_ref().and_then(|h| h.on_consent.clone())
+                            {
+                                hook("timeout".into(), Some(e.clone()));
+                            }
+                            if let Ok(mut s) = ctx.stats.lock() {
+                                s.consent = Some("timeout".into());
+                            }
+                            let msg =
+                                serde_json::json!({"t": "error", "message": e, "final": true})
+                                    .to_string();
+                            let _ = to_rtc.send(ToRtc::Ctl(msg)).await;
+                            tokio::time::sleep(Duration::from_millis(1500)).await;
+                            let _ = to_rtc.send(ToRtc::End(e)).await;
+                        });
+                    }
+                }
+                // no other source: the agent's failure (a refusal, a
+                // capture that cannot start) ends the session
+                if ctx.req.agent_only {
+                    if let Some(e) = &st.error {
+                        let msg = serde_json::json!({"t": "guest_video", "status": st}).to_string();
+                        let _ = to_rtc.send(ToRtc::Ctl(msg)).await;
+                        // the client shows why (and does not try to resume)
+                        let msg = serde_json::json!({"t": "error", "message": e, "final": true})
+                            .to_string();
+                        let _ = to_rtc.send(ToRtc::Ctl(msg)).await;
+                        tokio::time::sleep(Duration::from_millis(1500)).await;
+                        let _ = to_rtc.send(ToRtc::End(e.clone())).await;
+                        continue;
                     }
                 }
                 if let Some(e) = &st.error {

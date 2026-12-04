@@ -19,6 +19,12 @@
 //!   `.../sessions[/:id]`: the same for an Incus/LXD system container's
 //!   desktop (C6; the desktop agent inside it, reached through a proxy
 //!   device; RBAC VM.Console* on `/containers/<id>`).
+//! * `/api/console/host/:user/hxc` (page), `.../status`, `.../ticket`,
+//!   `.../sessions[/:id]`: this computer's own desktop (C6, `hxc::host`);
+//!   `:user` is a computer account or `me`. The signed-in account
+//!   `<name>@pam` views its own session (a headless one is started when it
+//!   has none); anyone else's needs Sys.Console.Desktop on `/nodes/<node>`
+//!   and that user's consent. Consent answers are audited.
 //! * `GET /api/vms/:id/console/guest-tools` (VM.Audit): can the node
 //!   install the Horcrux guest tools into this VM (guest agent channel,
 //!   tools CD attached), are they in use, the latest install.
@@ -72,6 +78,20 @@ pub fn routes() -> Router<Arc<AppState>> {
         .route(
             "/api/console/ct/:ct_id/hxc/sessions/:session_id",
             axum::routing::delete(qemu::ct_stop_session),
+        )
+        .route("/api/console/host/:user/hxc", get(qemu::host_page))
+        .route("/api/console/host/:user/hxc/status", get(qemu::host_status))
+        .route(
+            "/api/console/host/:user/hxc/ticket",
+            axum::routing::post(qemu::host_ticket),
+        )
+        .route(
+            "/api/console/host/:user/hxc/sessions",
+            get(qemu::host_sessions),
+        )
+        .route(
+            "/api/console/host/:user/hxc/sessions/:session_id",
+            axum::routing::delete(qemu::host_stop_session),
         )
         .route("/api/console/:vm_id/hxc", get(qemu::page))
         .route("/api/console/:vm_id/hxc/status", get(qemu::status))
@@ -255,6 +275,8 @@ pub fn side_channel(state: &AppState) -> Arc<dyn crate::websocket::WsSideChannel
 #[cfg(feature = "qemu")]
 pub fn set_state(state: &Arc<AppState>) {
     let _ = qemu::STATE.set(state.clone());
+    // this computer's desktop (C6): idle headless sessions are logged out
+    qemu::sweep_headless_task(state.clone());
     // system containers (C6): console proxy devices an earlier run left
     #[cfg(any(feature = "lxd", feature = "incus"))]
     tokio::spawn(async move {
@@ -534,6 +556,12 @@ mod qemu {
         conn_id: String,
         #[serde(default)]
         profile: Option<ConsoleProfile>,
+        /// The client's window in pixels: a headless desktop session's
+        /// virtual monitor starts at this size (this computer's desktop).
+        #[serde(default)]
+        width: Option<u32>,
+        #[serde(default)]
+        height: Option<u32>,
     }
 
     pub async fn relay_status() -> Json<hxc::relay::RelayStatus> {
@@ -795,6 +823,11 @@ mod qemu {
             return Err(ApiError::Forbidden(msg));
         }
         let settings = hxc_settings::get();
+        // this computer's own desktop: only this node has it
+        if let Some(target) = hxc::host::host_of(&g.vm) {
+            let target = target.to_string();
+            return host_resume_ticket(&state, g, target, req.resume, &uri, &headers).await;
+        }
         // a system container's desktop: served by the node that has it
         if let Some(ct) = hxc::container_of(&g.vm) {
             let ct = ct.to_string();
@@ -1540,8 +1573,39 @@ mod qemu {
                 "{v} is viewing this container's desktop (one Horcrux Console session per container desktop)"
             )));
         }
-        let origin = local_node(&state).await;
-        let (ips, relay_tag, ice_servers) = ice_for(&settings, &uri, &headers).await;
+        let rights = Rights {
+            input: has(Privilege::VmConsoleInput),
+            clipboard: has(Privilege::VmConsoleClipboard),
+            files: has(Privilege::VmConsoleFiles),
+        };
+        Ok(Json(
+            issue_agent_ticket(&state, key, &user, req, rights, &uri, &headers).await,
+        ))
+    }
+
+    /// What a ticket for an agent-only desktop (container, this computer)
+    /// lets the viewer do (no QEMU: no microphone path, no USB).
+    #[derive(Clone, Copy)]
+    struct Rights {
+        input: bool,
+        clipboard: bool,
+        files: bool,
+    }
+
+    /// A ticket on this node for the agent-only desktop `key` (container
+    /// or this computer's desktop): one code path for both.
+    async fn issue_agent_ticket(
+        state: &AppState,
+        key: String,
+        user: &AuthUser,
+        req: TicketRequest,
+        rights: Rights,
+        uri: &axum::http::Uri,
+        headers: &HeaderMap,
+    ) -> serde_json::Value {
+        let settings = hxc_settings::get();
+        let origin = local_node(state).await;
+        let (ips, relay_tag, ice_servers) = ice_for(&settings, uri, headers).await;
         let t = broker()
             .issue(
                 HxcTicket {
@@ -1551,11 +1615,10 @@ mod qemu {
                     username: user.username.clone(),
                     conn_id: req.conn_id,
                     profile: req.profile.unwrap_or(settings.default_profile),
-                    allow_input: has(Privilege::VmConsoleInput),
-                    allow_clipboard: has(Privilege::VmConsoleClipboard),
-                    // no QEMU: no microphone path and no USB redirection
+                    allow_input: rights.input,
+                    allow_clipboard: rights.clipboard,
                     allow_mic: false,
-                    allow_files: has(Privilege::VmConsoleFiles),
+                    allow_files: rights.files,
                     allow_usb: false,
                     candidate_ips: ips,
                     relay_tag,
@@ -1567,7 +1630,25 @@ mod qemu {
                 settings.ticket_lifetime_secs,
             )
             .await;
-        Ok(Json(ticket_json(&t, ice_servers, origin)))
+        if let (Some(w), Some(h)) = (req.width, req.height) {
+            window_sizes()
+                .lock()
+                .map(|mut m| {
+                    m.retain(|_, (_, at)| at.elapsed() < std::time::Duration::from_secs(600));
+                    m.insert(t.ticket.clone(), ((w, h), std::time::Instant::now()))
+                })
+                .ok();
+        }
+        ticket_json(&t, ice_servers, origin)
+    }
+
+    /// Ticket -> the client's window size (a headless desktop's first
+    /// virtual monitor), until the ticket is redeemed.
+    #[allow(clippy::type_complexity)]
+    fn window_sizes() -> &'static Mutex<HashMap<String, ((u32, u32), std::time::Instant)>> {
+        static M: OnceLock<Mutex<HashMap<String, ((u32, u32), std::time::Instant)>>> =
+            OnceLock::new();
+        M.get_or_init(Default::default)
     }
 
     /// `GET /api/console/ct/:id/hxc/sessions`.
@@ -1581,6 +1662,623 @@ mod qemu {
         Path((ct_id, session_id)): Path<(String, String)>,
     ) -> Result<axum::http::StatusCode, ApiError> {
         stop_session(State(state), Path((hxc::container_key(&ct_id), session_id))).await
+    }
+
+    // ---- this computer's own desktop (C6, `hxc::host`) ----
+    //
+    // `/api/console/host/<user|me>/hxc...`: RBAC only signs the caller in
+    // (privileges.rs); these handlers decide. The viewer's own account
+    // (`<name>@pam`) views its own session; anyone else's needs
+    // Sys.Console.Desktop on `/nodes/<node>`, and the desktop's user
+    // always answers (the portal's dialog, or the agent's on X11).
+
+    /// The computer account `who` names (`me` = the viewer's own) and
+    /// whether it is the viewer's own.
+    fn host_target(user: &AuthUser, who: &str) -> Result<(String, bool), ApiError> {
+        let own = hxc::host::system_user_of(&user.username);
+        if who == "me" {
+            return match own {
+                Some(u) => Ok((u.to_string(), true)),
+                None => Err(ApiError::Forbidden(format!(
+                    "{} is not an account of this computer: sign in with your computer \
+                     account (<name>@pam) to view your own desktop",
+                    user.username
+                ))),
+            };
+        }
+        if !hxc::host::valid_user(who) {
+            return Err(ApiError::BadRequest(format!(
+                "{who:?} is not a valid account name"
+            )));
+        }
+        Ok((who.to_string(), own == Some(who)))
+    }
+
+    /// May the viewer see `target`'s desktop on node `node`?
+    fn host_may_view(
+        principal: Option<&crate::auth::store::Principal>,
+        user: &str,
+        target: &str,
+        own: bool,
+        node: &str,
+    ) -> Result<(), String> {
+        if own {
+            return Ok(());
+        }
+        let acl = format!("/nodes/{node}");
+        if principal
+            .map(|p| p.has(Privilege::SysConsoleDesktop, &acl))
+            .unwrap_or(false)
+        {
+            return Ok(());
+        }
+        Err(format!(
+            "{user} may not view {target}'s desktop: that needs Sys.Console.Desktop on {acl} \
+             (and {target}'s consent)"
+        ))
+    }
+
+    /// Where the agent of `user`'s desktop listens now.
+    enum HostDesk {
+        /// Their graphical login session (consent needed).
+        Session {
+            socket: std::path::PathBuf,
+            session: hxc::host::LoginSession,
+        },
+        /// A headless session the node started for them.
+        Headless(std::path::PathBuf),
+        /// Not signed in to a desktop.
+        None,
+    }
+
+    async fn host_desk(
+        s: &horcrux_common::console::HostDesktopSettings,
+        user: &str,
+        uid: u32,
+    ) -> Result<HostDesk, String> {
+        if let Some(sock) = hxc::host::headless_socket(user) {
+            if sock.exists() {
+                return Ok(HostDesk::Headless(sock));
+            }
+        }
+        let all = hxc::host::sessions().await?;
+        match hxc::host::pick(&all, uid) {
+            Some(sess) => Ok(HostDesk::Session {
+                socket: hxc::host::runtime_dir(uid).await.join(&s.agent_socket),
+                session: sess.clone(),
+            }),
+            None => Ok(HostDesk::None),
+        }
+    }
+
+    fn host_off(user: &str) -> String {
+        format!(
+            "The Horcrux desktop agent is not running in {user}'s desktop session: install the \
+             horcrux-guest-tools package (it starts with the desktop: systemd user unit \
+             horcrux-console-agent.service or the XDG autostart entry), then sign out and in again"
+        )
+    }
+
+    /// Fill `probe`; the reason when the desktop cannot be viewed now.
+    async fn host_probe(
+        settings: &horcrux_common::console::ConsoleSettings,
+        probe: &mut hxc::HostProbe,
+        may: Result<(), String>,
+        viewer: &str,
+    ) -> Option<String> {
+        if !settings.enabled {
+            return Some(
+                "The Horcrux Console is turned off on this node (System > Horcrux Console)".into(),
+            );
+        }
+        let hd = &settings.host_desktop;
+        if !hd.enabled {
+            return Some(
+                "Viewing this computer's desktop is turned off (System > Horcrux Console > \
+                 This computer's desktop)"
+                    .into(),
+            );
+        }
+        if let Err(e) = may {
+            return Some(e);
+        }
+        let user = probe.user.clone();
+        let Some((uid, _, _)) = hxc::host::account(&user) else {
+            return Some(format!("{user} is not an account of this computer"));
+        };
+        let key = hxc::host::host_key(&user);
+        if let Some(v) = ct_viewer(&key).await {
+            probe.viewer = Some(v.clone());
+            if v == viewer {
+                // their own session is taken over
+                return None;
+            }
+            return Some(format!(
+                "{v} is viewing {user}'s desktop (one Horcrux Console session per desktop)"
+            ));
+        }
+        let socket = match host_desk(hd, &user, uid).await {
+            Err(e) => {
+                return Some(format!(
+                    "This computer's login manager (logind/elogind) does not answer: {e}"
+                ))
+            }
+            Ok(HostDesk::None) => {
+                if !probe.own {
+                    return Some(format!(
+                        "{user} is not signed in to a desktop on this computer (only {user} can \
+                         start a desktop session for themselves)"
+                    ));
+                }
+                if !hd.headless {
+                    return Some(format!(
+                        "{user} is not signed in to a desktop on this computer, and headless \
+                         desktop sessions are turned off (System > Horcrux Console > This \
+                         computer's desktop)"
+                    ));
+                }
+                if !std::path::Path::new(&hd.headless_command).exists() {
+                    return Some(format!(
+                        "{user} is not signed in to a desktop on this computer, and the headless \
+                         desktop program {} is not installed (Horcrux desktop edition)",
+                        hd.headless_command
+                    ));
+                }
+                probe.headless = true;
+                return None;
+            }
+            Ok(HostDesk::Headless(sock)) => {
+                probe.headless = true;
+                sock
+            }
+            Ok(HostDesk::Session { socket, session }) => {
+                probe.session = Some(session.id.clone());
+                probe.session_type = Some(session.kind.clone());
+                probe.consent = true;
+                socket
+            }
+        };
+        if let Err(e) = hxc::host::socket_ok(&socket, uid) {
+            tracing::debug!("console: host desktop agent of {user}: {e}");
+            return Some(host_off(&user));
+        }
+        let wait = std::time::Duration::from_millis(hd.agent_wait_ms as u64);
+        match hxc::guest::connect_as(&socket, wait, Default::default(), Some(uid)).await {
+            Ok(Some(l)) => {
+                let h = l.hello;
+                probe.agent = Some(format!("{} (agent {})", h.os_version, h.agent_version));
+                probe.capture = h.caps.capture.first().cloned();
+                if h.caps.capture.is_empty() {
+                    Some(format!(
+                        "The desktop agent in {user}'s session cannot capture this desktop \
+                         (a Wayland session needs the agent built with PipeWire support: \
+                         Gentoo USE=wayland on app-emulation/horcrux-guest-tools)"
+                    ))
+                } else if !h.caps.codecs.iter().any(|c| c == "h264") {
+                    Some(
+                        "The desktop agent finds no H.264 encoder (install FFmpeg with libx264)"
+                            .into(),
+                    )
+                } else {
+                    None
+                }
+            }
+            Ok(None) => Some(host_off(&user)),
+            Err(e) => {
+                tracing::debug!("console: host desktop agent of {user}: {e}");
+                Some(host_off(&user))
+            }
+        }
+    }
+
+    /// `GET /api/console/host/:user/hxc`: the browser client.
+    pub async fn host_page(
+        Path(who): Path<String>,
+        user: Option<Extension<AuthUser>>,
+    ) -> Result<axum::response::Html<String>, ApiError> {
+        let Extension(user) = user.ok_or(ApiError::AuthenticationFailed)?;
+        let (target, _) = host_target(&user, &who)?;
+        Ok(axum::response::Html(hxc::page::host_html(&target, &who)))
+    }
+
+    /// `GET /api/console/host/:user/hxc/status`: can this desktop be
+    /// viewed now, and exactly why not.
+    pub async fn host_status(
+        State(state): State<Arc<AppState>>,
+        Path(who): Path<String>,
+        user: Option<Extension<AuthUser>>,
+        principal: Option<Extension<crate::auth::store::Principal>>,
+    ) -> Result<Json<hxc::Availability>, ApiError> {
+        let Extension(user) = user.ok_or(ApiError::AuthenticationFailed)?;
+        let settings = hxc_settings::get();
+        let node = local_node(&state).await;
+        let (target, own) = match host_target(&user, &who) {
+            Ok(t) => t,
+            // the node page asks for `me`: say why there is nothing to show
+            Err(ApiError::Forbidden(m)) if who == "me" => {
+                let mut a = hxc::Availability::host(&settings, Some(m), hxc::HostProbe::default());
+                a.node = Some(node);
+                return Ok(Json(a));
+            }
+            Err(e) => return Err(e),
+        };
+        let may = host_may_view(
+            principal.as_ref().map(|Extension(p)| p),
+            &user.username,
+            &target,
+            own,
+            &node,
+        );
+        let mut probe = hxc::HostProbe {
+            user: target,
+            own,
+            ..Default::default()
+        };
+        let reason = host_probe(&settings, &mut probe, may, &user.username).await;
+        let mut a = hxc::Availability::host(&settings, reason, probe);
+        a.node = Some(node);
+        Ok(Json(a))
+    }
+
+    /// `POST /api/console/host/:user/hxc/ticket` `{conn_id, profile?,
+    /// width?, height?}`.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn host_ticket(
+        State(state): State<Arc<AppState>>,
+        Path(who): Path<String>,
+        uri: axum::http::Uri,
+        headers: HeaderMap,
+        user: Option<Extension<AuthUser>>,
+        principal: Option<Extension<crate::auth::store::Principal>>,
+        Json(req): Json<TicketRequest>,
+    ) -> Result<Json<serde_json::Value>, ApiError> {
+        let Extension(user) = user.ok_or(ApiError::AuthenticationFailed)?;
+        let settings = hxc_settings::get();
+        if req.conn_id.trim().is_empty() || req.conn_id.len() > 64 {
+            return Err(ApiError::BadRequest("conn_id is required".into()));
+        }
+        let (target, own) = host_target(&user, &who)?;
+        let node = local_node(&state).await;
+        let may = host_may_view(
+            principal.as_ref().map(|Extension(p)| p),
+            &user.username,
+            &target,
+            own,
+            &node,
+        );
+        if let Err(e) = may {
+            deny(
+                &state,
+                &user.username,
+                &hxc::host::host_key(&target),
+                e.clone(),
+            )
+            .await;
+            return Err(ApiError::Forbidden(e));
+        }
+        let mut probe = hxc::HostProbe {
+            user: target.clone(),
+            own,
+            ..Default::default()
+        };
+        if let Some(reason) = host_probe(&settings, &mut probe, Ok(()), &user.username).await {
+            return Err(ApiError::ServiceUnavailable(reason));
+        }
+        // someone else's session: view and control only (their clipboard
+        // and files stay theirs)
+        let rights = Rights {
+            input: true,
+            clipboard: own,
+            files: own,
+        };
+        Ok(Json(
+            issue_agent_ticket(
+                &state,
+                hxc::host::host_key(&target),
+                &user,
+                req,
+                rights,
+                &uri,
+                &headers,
+            )
+            .await,
+        ))
+    }
+
+    /// `GET /api/console/host/:user/hxc/sessions` (the viewer's own
+    /// desktop, or Sys.Console.Desktop).
+    pub async fn host_sessions(
+        State(state): State<Arc<AppState>>,
+        Path(who): Path<String>,
+        user: Option<Extension<AuthUser>>,
+        principal: Option<Extension<crate::auth::store::Principal>>,
+    ) -> Result<Json<Vec<hxc::SessionInfo>>, ApiError> {
+        let Extension(user) = user.ok_or(ApiError::AuthenticationFailed)?;
+        let (target, own) = host_target(&user, &who)?;
+        let node = local_node(&state).await;
+        host_may_view(
+            principal.as_ref().map(|Extension(p)| p),
+            &user.username,
+            &target,
+            own,
+            &node,
+        )
+        .map_err(ApiError::Forbidden)?;
+        Ok(Json(
+            broker().sessions(Some(&hxc::host::host_key(&target))).await,
+        ))
+    }
+
+    /// `DELETE /api/console/host/:user/hxc/sessions/:session`.
+    pub async fn host_stop_session(
+        State(state): State<Arc<AppState>>,
+        Path((who, session_id)): Path<(String, String)>,
+        user: Option<Extension<AuthUser>>,
+        principal: Option<Extension<crate::auth::store::Principal>>,
+    ) -> Result<axum::http::StatusCode, ApiError> {
+        let Extension(user) = user.ok_or(ApiError::AuthenticationFailed)?;
+        let (target, own) = host_target(&user, &who)?;
+        let node = local_node(&state).await;
+        host_may_view(
+            principal.as_ref().map(|Extension(p)| p),
+            &user.username,
+            &target,
+            own,
+            &node,
+        )
+        .map_err(ApiError::Forbidden)?;
+        stop_session(
+            State(state),
+            Path((hxc::host::host_key(&target), session_id)),
+        )
+        .await
+    }
+
+    /// A resume grant for this computer's desktop: the viewer's rights are
+    /// checked again (a disabled account, or a lost Sys.Console.Desktop,
+    /// is refused) and the desktop's user answers again unless the portal
+    /// remembers them.
+    async fn host_resume_ticket(
+        state: &Arc<AppState>,
+        g: ConsoleGrant,
+        target: String,
+        resume: bool,
+        uri: &axum::http::Uri,
+        headers: &HeaderMap,
+    ) -> Result<Json<serde_json::Value>, ApiError> {
+        let settings = hxc_settings::get();
+        let pool = state.database.pool();
+        let node = local_node(state).await;
+        let own = hxc::host::system_user_of(&g.user) == Some(target.as_str());
+        let principal = match crate::auth::store::find_user(pool, &g.user).await {
+            Ok(Some(u)) if u.enabled => crate::auth::store::Principal::load(pool, &u.id)
+                .await
+                .map_err(|e| ApiError::Internal(e.to_string()))?,
+            Ok(Some(_)) => {
+                let msg = "this account is disabled".to_string();
+                deny(state, &g.user, &g.vm, msg.clone()).await;
+                return Err(ApiError::Forbidden(msg));
+            }
+            _ => {
+                let msg = format!("{} is not a user of this node", g.user);
+                deny(state, &g.user, &g.vm, msg.clone()).await;
+                return Err(ApiError::Forbidden(msg));
+            }
+        };
+        let may = host_may_view(Some(&principal), &g.user, &target, own, &node);
+        if let Err(e) = may {
+            deny(state, &g.user, &g.vm, e.clone()).await;
+            return Err(ApiError::Forbidden(e));
+        }
+        let mut probe = hxc::HostProbe {
+            user: target,
+            own,
+            ..Default::default()
+        };
+        if let Some(reason) = host_probe(&settings, &mut probe, Ok(()), &g.user).await {
+            return Err(ApiError::ServiceUnavailable(reason));
+        }
+        let (ips, relay_tag, ice_servers) = ice_for(&settings, uri, headers).await;
+        let profile = serde_json::from_value::<ConsoleProfile>(serde_json::json!(g.profile))
+            .unwrap_or(settings.default_profile);
+        let t = broker()
+            .issue(
+                HxcTicket {
+                    ticket: String::new(),
+                    vm_id: g.vm.clone(),
+                    user_id: g.uid.clone(),
+                    username: g.user.clone(),
+                    conn_id: format!("grant:{}", g.gid),
+                    profile,
+                    allow_input: g.input,
+                    allow_clipboard: g.clipboard && own,
+                    allow_mic: false,
+                    allow_files: g.files && own,
+                    allow_usb: false,
+                    candidate_ips: ips,
+                    relay_tag,
+                    expires_at: 0,
+                    grant_id: g.gid.clone(),
+                    origin: g.origin.clone(),
+                    resumed: resume,
+                },
+                settings.ticket_lifetime_secs,
+            )
+            .await;
+        Ok(Json(ticket_json(&t, ice_servers, node)))
+    }
+
+    impl Signalling {
+        /// The session request for this computer's desktop: the agent of
+        /// the user's graphical session, or a headless session started now
+        /// for the viewer's own account. Returns the request and whether
+        /// it is a headless session (its viewer count).
+        async fn host_request(
+            &self,
+            t: &HxcTicket,
+            target: &str,
+            sdp: &str,
+            session_id: &str,
+            settings: &horcrux_common::console::ConsoleSettings,
+        ) -> Result<(session::SessionRequest, bool), String> {
+            let hd = &settings.host_desktop;
+            if !settings.enabled || !hd.enabled {
+                return Err("Viewing this computer's desktop is turned off on this node".into());
+            }
+            let own = hxc::host::system_user_of(&t.username) == Some(target);
+            let (uid, _, _) = hxc::host::account(target)
+                .ok_or_else(|| format!("{target} is not an account of this computer"))?;
+            take_over(&t.vm_id, &t.username, &format!("{target}'s desktop")).await?;
+            let (socket, headless) = match host_desk(hd, target, uid).await? {
+                HostDesk::Session { socket, .. } => (socket, false),
+                HostDesk::Headless(sock) => (sock, true),
+                HostDesk::None if own && hd.headless => {
+                    let size = window_sizes()
+                        .lock()
+                        .ok()
+                        .and_then(|mut m| m.remove(&t.ticket))
+                        .map(|(s, _)| s)
+                        .unwrap_or((0, 0));
+                    let started = std::time::Instant::now();
+                    let sock = hxc::host::start_headless(hd, target, uid, size).await?;
+                    self.audit
+                        .log(event(
+                            AuditEventType::ConsoleConsent,
+                            true,
+                            &t.username,
+                            &t.vm_id,
+                            "headless desktop session started".into(),
+                            Some(format!(
+                                "PAM service {} for {target}; ready in {} ms; ends {} s after \
+                                 its last viewer leaves",
+                                hd.headless_pam_service,
+                                started.elapsed().as_millis(),
+                                hd.headless_idle_secs
+                            )),
+                            Some(session_id.to_string()),
+                        ))
+                        .await;
+                    (sock, true)
+                }
+                HostDesk::None => {
+                    return Err(format!(
+                        "{target} is not signed in to a desktop on this computer"
+                    ))
+                }
+            };
+            hxc::host::socket_ok(&socket, uid).map_err(|e| {
+                tracing::warn!("console: host desktop of {target}: {e}");
+                host_off(target)
+            })?;
+            // every answer of the desktop's user is audited
+            let audit = self.audit.clone();
+            let (viewer, key, sid) = (t.username.clone(), t.vm_id.clone(), session_id.to_string());
+            let on_consent: session::ConsentHook = Arc::new(move |consent, message| {
+                let ok = matches!(
+                    consent.as_str(),
+                    "granted" | "restored" | "headless" | "pending" | "ended"
+                );
+                let ev = event(
+                    if ok {
+                        AuditEventType::ConsoleConsent
+                    } else {
+                        AuditEventType::ConsoleAccessDenied
+                    },
+                    ok,
+                    &viewer,
+                    &key,
+                    format!("console desktop consent: {consent}"),
+                    message,
+                    Some(sid.clone()),
+                );
+                let audit = audit.clone();
+                tokio::spawn(async move { audit.log(ev).await });
+            });
+            let req = session::SessionRequest {
+                session_id: session_id.to_string(),
+                vm_id: t.vm_id.clone(),
+                user: t.username.clone(),
+                profile: t.profile,
+                allow_input: t.allow_input,
+                encoder_caps: Default::default(),
+                settings: settings.clone(),
+                qmp_socket: std::path::PathBuf::new(),
+                agent_only: true,
+                candidate_ips: t.candidate_ips.clone(),
+                offer_sdp: sdp.to_string(),
+                allow_clipboard: t.allow_clipboard && own,
+                allow_files: t.allow_files && own,
+                on_file: self.file_hook(t, session_id, settings),
+                allow_usb: false,
+                on_usb: None,
+                guest_tools_socket: Some(socket),
+                serial_socket: None,
+                qga_socket: None,
+                guest_tools_cd: false,
+                relay_tag: (!t.relay_tag.is_empty()).then(|| t.relay_tag.clone()),
+                virtual_display: false,
+                grant_renew: (!t.grant_id.is_empty()).then(|| {
+                    let t = t.clone();
+                    Arc::new(move || grant_for(&t)) as session::GrantRenew
+                }),
+                record: false,
+                host: Some(session::HostDesktop {
+                    uid,
+                    viewer_is_owner: own,
+                    on_consent: Some(on_consent),
+                }),
+            };
+            Ok((req, headless))
+        }
+    }
+
+    /// Headless desktop sessions nobody viewed for `headless_idle_secs`
+    /// are logged out (every 30 s).
+    pub fn sweep_headless_task(state: Arc<AppState>) {
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+                let s = hxc_settings::get().host_desktop;
+                let idle = std::time::Duration::from_secs(s.headless_idle_secs as u64);
+                for user in hxc::host::sweep_headless(idle) {
+                    tracing::info!("console: headless desktop of {user} idle: logged out");
+                    state
+                        .audit_logger
+                        .log(event(
+                            AuditEventType::ConsoleConsent,
+                            true,
+                            &user,
+                            &hxc::host::host_key(&user),
+                            "headless desktop session ended".into(),
+                            Some(format!("nobody viewed it for {} s", s.headless_idle_secs)),
+                            None,
+                        ))
+                        .await;
+                }
+            }
+        });
+    }
+
+    /// One viewer at a time on an agent-only desktop (the agent serves one
+    /// connection): the same user's earlier session is taken over, anyone
+    /// else's refuses.
+    async fn take_over(key: &str, user: &str, what: &str) -> Result<(), String> {
+        for s in broker().sessions(Some(key)).await {
+            if s.user != user {
+                return Err(format!(
+                    "{} is viewing {what} (one Horcrux Console session per desktop)",
+                    s.user
+                ));
+            }
+            broker().stop(Some(key), Some(&s.id)).await;
+        }
+        for _ in 0..50 {
+            if broker().live_sessions_for(key).await == 0 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        Ok(())
     }
 
     #[cfg(any(feature = "lxd", feature = "incus"))]
@@ -1602,23 +2300,7 @@ mod qemu {
                 .await
                 .map_err(|e| e.to_string())?;
             let backend = ct_backend(&c)?;
-            // one viewer at a time (the agent serves one connection): the
-            // same user's earlier session is taken over
-            for s in broker().sessions(Some(&t.vm_id)).await {
-                if s.user != t.username {
-                    return Err(format!(
-                        "{} is viewing this container's desktop (one Horcrux Console session per container desktop)",
-                        s.user
-                    ));
-                }
-                broker().stop(Some(&t.vm_id), Some(&s.id)).await;
-            }
-            for _ in 0..50 {
-                if broker().live_sessions_for(&t.vm_id).await == 0 {
-                    break;
-                }
-                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-            }
+            take_over(&t.vm_id, &t.username, "this container's desktop").await?;
             let a = hxc::container::attach(settings, backend, &c.name).await?;
             let req = session::SessionRequest {
                 session_id: session_id.to_string(),
@@ -1648,6 +2330,7 @@ mod qemu {
                     Arc::new(move || grant_for(&t)) as session::GrantRenew
                 }),
                 record: false,
+                host: None,
             };
             Ok((req, a))
         }
@@ -1885,6 +2568,7 @@ mod qemu {
                     Arc::new(move || grant_for(&t)) as session::GrantRenew
                 }),
                 record: vm.display.record_console,
+                host: None,
             })
         }
 
@@ -1900,7 +2584,17 @@ mod qemu {
             // a system container's desktop (C6): its agent, no QEMU
             #[cfg(any(feature = "lxd", feature = "incus"))]
             let mut attached = None;
-            let req = if let Some(ct) = hxc::container_of(&t.vm_id) {
+            // this computer's own desktop (C6): a headless one counts viewers
+            let mut headless_of: Option<String> = None;
+            let req = if let Some(target) = hxc::host::host_of(&t.vm_id) {
+                let (req, headless) = self
+                    .host_request(&t, target, sdp, &session_id, &settings)
+                    .await?;
+                if headless {
+                    headless_of = Some(target.to_string());
+                }
+                req
+            } else if let Some(ct) = hxc::container_of(&t.vm_id) {
                 #[cfg(any(feature = "lxd", feature = "incus"))]
                 {
                     let (req, a) = self.ct_request(&t, ct, sdp, &session_id, &settings).await?;
@@ -1942,6 +2636,18 @@ mod qemu {
                     }
                     Err(_) => hxc::container::release(&settings, a).await,
                 }
+            }
+            if let (Some(u), Ok((handle, _))) = (headless_of, &started) {
+                hxc::host::headless_viewer(&u, true);
+                let mut done = handle.done.clone();
+                tokio::spawn(async move {
+                    while !*done.borrow() {
+                        if done.changed().await.is_err() {
+                            break;
+                        }
+                    }
+                    hxc::host::headless_viewer(&u, false);
+                });
             }
             match started {
                 Ok((handle, answer)) => {

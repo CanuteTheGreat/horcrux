@@ -15,6 +15,16 @@ use std::time::{Duration, Instant};
 pub enum Capture {
     Kms,
     X11,
+    /// Raw frames on FFmpeg's stdin (host desktop: the PipeWire stream).
+    Raw,
+}
+
+/// Raw frames on stdin: size and FFmpeg pixel format.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RawInput {
+    pub width: u32,
+    pub height: u32,
+    pub pix: &'static str,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -25,7 +35,7 @@ pub enum Backend {
 }
 
 impl Backend {
-    fn name(&self) -> &'static str {
+    pub fn name(&self) -> &'static str {
         match self {
             Backend::Vaapi => "vaapi",
             Backend::Nvenc => "nvenc",
@@ -74,17 +84,10 @@ pub fn capture_methods(cfg: &Config) -> Vec<String> {
     v
 }
 
-pub fn pick(cfg: &Config) -> Result<(Capture, Backend), String> {
-    let caps = capture_methods(cfg);
-    let capture = match cfg.capture.as_str() {
-        "kmsgrab" => Capture::Kms,
-        "x11grab" => Capture::X11,
-        _ if caps.iter().any(|c| c == "kmsgrab") => Capture::Kms,
-        _ if caps.iter().any(|c| c == "x11grab") => Capture::X11,
-        _ => return Err("no capture method: needs root + a KMS device, or an X session".into()),
-    };
+/// The encoder backend to use (hardware first unless `encoder` says).
+pub fn pick_backend(cfg: &Config) -> Result<Backend, String> {
     let enc = probe_encoders(cfg);
-    let backend = match cfg.encoder.as_str() {
+    Ok(match cfg.encoder.as_str() {
         "vaapi" => Backend::Vaapi,
         "nvenc" => Backend::Nvenc,
         "software" => Backend::Software,
@@ -96,8 +99,19 @@ pub fn pick(cfg: &Config) -> Result<(Capture, Backend), String> {
                 "FFmpeg has no usable H.264 encoder (libx264, h264_vaapi, h264_nvenc)".into(),
             )
         }
+    })
+}
+
+pub fn pick(cfg: &Config) -> Result<(Capture, Backend), String> {
+    let caps = capture_methods(cfg);
+    let capture = match cfg.capture.as_str() {
+        "kmsgrab" => Capture::Kms,
+        "x11grab" => Capture::X11,
+        _ if caps.iter().any(|c| c == "kmsgrab") => Capture::Kms,
+        _ if caps.iter().any(|c| c == "x11grab") => Capture::X11,
+        _ => return Err("no capture method: needs root + a KMS device, or an X session".into()),
     };
-    Ok((capture, backend))
+    Ok((capture, pick_backend(cfg)?))
 }
 
 /// FFmpeg arguments for one capture/encode pipeline. Low-delay settings
@@ -110,6 +124,7 @@ pub fn ffmpeg_args(
     capture: Capture,
     backend: Backend,
     display: Option<&str>,
+    raw: Option<RawInput>,
 ) -> Vec<String> {
     let fps = sv.fps.clamp(1, 360);
     let mut a: Vec<String> = [
@@ -145,6 +160,27 @@ pub fn ffmpeg_args(
             "-i",
             display.unwrap_or(":0"),
         ]),
+        Capture::Raw => {
+            let r = raw.unwrap_or(RawInput {
+                width: 0,
+                height: 0,
+                pix: "bgr0",
+            });
+            push(&[
+                "-use_wallclock_as_timestamps",
+                "1",
+                "-f",
+                "rawvideo",
+                "-pix_fmt",
+                r.pix,
+                "-video_size",
+                &format!("{}x{}", r.width, r.height),
+                "-framerate",
+                &fps.to_string(),
+                "-i",
+                "pipe:0",
+            ])
+        }
     }
     let scale = (sv.width > 0 && sv.height > 0).then(|| format!("{}:{}", sv.width, sv.height));
     let chroma444 = sv.chroma == "444" && backend == Backend::Software;
@@ -161,7 +197,7 @@ pub fn ffmpeg_args(
             vf.push("hwdownload".into());
             vf.push("format=bgr0".into());
         }
-        (Capture::X11, Backend::Vaapi) => {
+        (Capture::X11 | Capture::Raw, Backend::Vaapi) => {
             vf.push("format=nv12".into());
             vf.push("hwupload".into());
         }
@@ -176,7 +212,7 @@ pub fn ffmpeg_args(
             if chroma444 { "yuv444p" } else { "yuv420p" }
         ));
     }
-    if capture == Capture::X11 && backend == Backend::Vaapi {
+    if capture != Capture::Kms && backend == Backend::Vaapi {
         push(&["-vaapi_device", &cfg.vaapi_device]);
     }
     if !vf.is_empty() {
@@ -342,7 +378,7 @@ pub fn display_size() -> (u32, u32) {
 pub fn start(cfg: &Config, sv: &StartVideo, out: Out) -> Result<(Running, VideoStatus), String> {
     let (capture, backend) = pick(cfg)?;
     let display = super::session::find().and_then(|s| s.display.clone());
-    let args = ffmpeg_args(cfg, sv, capture, backend, display.as_deref());
+    let args = ffmpeg_args(cfg, sv, capture, backend, display.as_deref(), None);
     let size = Arc::new(Mutex::new(mode_size(capture, sv)));
     let stop = Arc::new(AtomicBool::new(false));
     let restart = Arc::new(AtomicBool::new(false));
@@ -377,12 +413,14 @@ pub fn start(cfg: &Config, sv: &StartVideo, out: Out) -> Result<(Running, VideoS
         capture: match capture {
             Capture::Kms => "kmsgrab",
             Capture::X11 => "x11grab",
+            Capture::Raw => "pipewire",
         }
         .into(),
         width: size.lock().map(|s| s.0).unwrap_or(0),
         height: size.lock().map(|s| s.1).unwrap_or(0),
         fps,
         error: None,
+        ..Default::default()
     };
     std::thread::spawn(move || {
         let mut last_start = Instant::now();
@@ -402,42 +440,7 @@ pub fn start(cfg: &Config, sv: &StartVideo, out: Out) -> Result<(Running, VideoS
                 }
                 s
             });
-            let mut split = AudSplitter::default();
-            let mut buf = vec![0u8; 1 << 16];
-            let mut t_first: Option<u64> = None;
-            let fd = stdout.as_raw_fd();
-            let mut sent = 0u64;
-            'read: loop {
-                // flush a complete pending frame when the encoder went quiet
-                let mut pfd = libc::pollfd {
-                    fd,
-                    events: libc::POLLIN,
-                    revents: 0,
-                };
-                let ready = unsafe { libc::poll(&mut pfd, 1, 2) };
-                if ready == 0 {
-                    if let Some(au) = split.take_pending() {
-                        if !emit(&out, &size, au, &mut t_first) {
-                            break 'read;
-                        }
-                        sent += 1;
-                    }
-                    continue;
-                }
-                let n = match stdout.read(&mut buf) {
-                    Ok(0) | Err(_) => break,
-                    Ok(n) => n,
-                };
-                if t_first.is_none() {
-                    t_first = Some(now_us());
-                }
-                for au in split.push(&buf[..n]) {
-                    if !emit(&out, &size, au, &mut t_first) {
-                        break 'read;
-                    }
-                    sent += 1;
-                }
-            }
+            let sent = pump(&mut stdout, &out, &size);
             if let Ok(mut g) = child.lock() {
                 if let Some(mut c) = g.take() {
                     let _ = c.kill();
@@ -482,6 +485,52 @@ pub fn start(cfg: &Config, sv: &StartVideo, out: Out) -> Result<(Running, VideoS
     Ok((r, st))
 }
 
+/// Read one encoder's Annex B output until it ends and send each access
+/// unit to the node (a complete pending frame is flushed when the encoder
+/// goes quiet); returns how many were sent.
+pub fn pump(
+    stdout: &mut std::process::ChildStdout,
+    out: &Out,
+    size: &Arc<Mutex<(u32, u32)>>,
+) -> u64 {
+    let mut split = AudSplitter::default();
+    let mut buf = vec![0u8; 1 << 16];
+    let mut t_first: Option<u64> = None;
+    let fd = stdout.as_raw_fd();
+    let mut sent = 0u64;
+    'read: loop {
+        let mut pfd = libc::pollfd {
+            fd,
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        let ready = unsafe { libc::poll(&mut pfd, 1, 2) };
+        if ready == 0 {
+            if let Some(au) = split.take_pending() {
+                if !emit(out, size, au, &mut t_first) {
+                    break 'read;
+                }
+                sent += 1;
+            }
+            continue;
+        }
+        let n = match stdout.read(&mut buf) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => n,
+        };
+        if t_first.is_none() {
+            t_first = Some(now_us());
+        }
+        for au in split.push(&buf[..n]) {
+            if !emit(out, size, au, &mut t_first) {
+                break 'read;
+            }
+            sent += 1;
+        }
+    }
+    sent
+}
+
 fn emit(out: &Out, size: &Arc<Mutex<(u32, u32)>>, au: Vec<u8>, t_first: &mut Option<u64>) -> bool {
     let now = now_us();
     let cap = t_first.take().unwrap_or(now);
@@ -524,6 +573,7 @@ mod tests {
             Capture::Kms,
             Backend::Software,
             None,
+            None,
         )
         .join(" ");
         assert!(
@@ -563,6 +613,7 @@ mod tests {
             Capture::X11,
             Backend::Software,
             Some(":1"),
+            None,
         )
         .join(" ");
         assert!(a.contains("-f x11grab -i :1"), "{a}");
@@ -571,7 +622,15 @@ mod tests {
             "{a}"
         );
         assert!(a.contains("-fps_mode vfr"), "{a}");
-        let v = ffmpeg_args(&Config::default(), &sv, Capture::Kms, Backend::Vaapi, None).join(" ");
+        let v = ffmpeg_args(
+            &Config::default(),
+            &sv,
+            Capture::Kms,
+            Backend::Vaapi,
+            None,
+            None,
+        )
+        .join(" ");
         assert!(
             v.contains("hwmap=derive_device=vaapi,scale_vaapi=1280:720:format=nv12"),
             "{v}"

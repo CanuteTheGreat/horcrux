@@ -713,6 +713,10 @@ pub struct ConsoleSettings {
     /// System containers with a desktop (C6): Incus/LXD containers viewed
     /// through the desktop agent inside them.
     pub containers: ContainerConsoleSettings,
+    /// This computer's own desktop (C6): the signed-in user's graphical
+    /// session through their desktop agent, with their consent, or a
+    /// headless login session.
+    pub host_desktop: HostDesktopSettings,
     pub desktop: ProfileSettings,
     pub gaming: ProfileSettings,
     pub console: ProfileSettings,
@@ -904,6 +908,131 @@ impl ContainerConsoleSettings {
     }
 }
 
+/// A computer account name the Horcrux Console accepts for this computer's
+/// desktop (POSIX portable: lower case, digits, `_`, `-`, `.`; no path
+/// tricks; at most 32 characters).
+pub fn valid_system_user(u: &str) -> bool {
+    !u.is_empty()
+        && u.len() <= 32
+        && u.chars()
+            .next()
+            .map(|c| c.is_ascii_lowercase() || c == '_')
+            .unwrap_or(false)
+        && u.chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '_' | '-' | '.'))
+}
+
+/// The Horcrux host's own desktop (C6). The node finds the requesting
+/// user's graphical session through logind (elogind on OpenRC) and talks to
+/// the desktop agent the session runs (`horcrux-guest-agent --host-desktop`,
+/// a systemd user unit / XDG autostart entry) on its socket under the
+/// user's runtime directory. A session someone is logged in to is shown
+/// only with its user's consent (the desktop's own portal dialog); with no
+/// graphical session the node can start a headless login session for the
+/// requesting user (a PAM session through logind, a virtual monitor sized
+/// to the viewer's window).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct HostDesktopSettings {
+    /// Off: this computer's desktop is not offered.
+    pub enabled: bool,
+    /// The agent's socket relative to the user's runtime directory
+    /// (`/run/user/<uid>`), as the agent's `host_socket`.
+    pub agent_socket: String,
+    /// How long the node waits for the agent's answer (ms).
+    pub agent_wait_ms: u32,
+    /// How long a viewer waits for the desktop user's answer to the consent
+    /// question before the session is refused (s).
+    pub consent_wait_secs: u32,
+    /// Start a headless login session for a user who has no graphical
+    /// session (their own account only; never for another user's).
+    pub headless: bool,
+    /// Program that runs the headless desktop in the PAM session (as the
+    /// user): starts the desktop's compositor headless and the agent;
+    /// gets HORCRUX_AGENT_SOCKET, HORCRUX_WIDTH, HORCRUX_HEIGHT.
+    pub headless_command: String,
+    /// PAM service of the headless login session (its account and session
+    /// stacks run: logind/elogind registers the session).
+    pub headless_pam_service: String,
+    /// The headless session's type for logind: `wayland` (GNOME, the
+    /// desktop edition) or `x11` (Xvfb desktops such as Xfce).
+    pub headless_session_type: String,
+    /// A headless session nobody viewed for this long is logged out (s).
+    pub headless_idle_secs: u32,
+    /// How long a new headless session may take to answer (ms).
+    pub headless_start_ms: u32,
+    /// The headless agent's socket (relative to the runtime directory).
+    pub headless_socket: String,
+}
+
+impl Default for HostDesktopSettings {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            agent_socket: "horcrux-console/agent.sock".into(),
+            agent_wait_ms: 5000,
+            consent_wait_secs: 60,
+            headless: true,
+            headless_command: "/usr/libexec/horcrux/horcrux-desktop-headless".into(),
+            headless_pam_service: "horcrux-desktop".into(),
+            headless_session_type: "wayland".into(),
+            headless_idle_secs: 600,
+            headless_start_ms: 45000,
+            headless_socket: "horcrux-console/headless.sock".into(),
+        }
+    }
+}
+
+impl HostDesktopSettings {
+    pub fn validate(&self) -> Result<(), String> {
+        let rel = |p: &str| {
+            !p.is_empty()
+                && !p.starts_with('/')
+                && !p.ends_with('/')
+                && !p.split('/').any(|c| c == ".." || c == "." || c.is_empty())
+        };
+        if !rel(&self.agent_socket) {
+            return Err(
+                "host_desktop.agent_socket must be a path under the runtime directory".into(),
+            );
+        }
+        if !rel(&self.headless_socket) || self.headless_socket == self.agent_socket {
+            return Err(
+                "host_desktop.headless_socket must be a path under the runtime directory, not the agent's"
+                    .into(),
+            );
+        }
+        if !self.headless_command.starts_with('/') || self.headless_command.contains("..") {
+            return Err("host_desktop.headless_command must be an absolute path".into());
+        }
+        if self.headless_pam_service.is_empty()
+            || !self
+                .headless_pam_service
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+            || self.headless_pam_service.starts_with('.')
+        {
+            return Err("host_desktop.headless_pam_service must be a PAM service name".into());
+        }
+        if !matches!(self.headless_session_type.as_str(), "wayland" | "x11") {
+            return Err("host_desktop.headless_session_type must be wayland or x11".into());
+        }
+        if !(500..=60000).contains(&self.agent_wait_ms) {
+            return Err("host_desktop.agent_wait_ms must be 500..=60000".into());
+        }
+        if !(5..=600).contains(&self.consent_wait_secs) {
+            return Err("host_desktop.consent_wait_secs must be 5..=600".into());
+        }
+        if !(60..=86400).contains(&self.headless_idle_secs) {
+            return Err("host_desktop.headless_idle_secs must be 60..=86400".into());
+        }
+        if !(5000..=300000).contains(&self.headless_start_ms) {
+            return Err("host_desktop.headless_start_ms must be 5000..=300000".into());
+        }
+        Ok(())
+    }
+}
+
 /// The cluster console endpoint (docs/design/horcrux-console.md, C4).
 ///
 /// Clients reach the cluster at one floating address (`vip`), held by one
@@ -1083,6 +1212,7 @@ impl Default for ConsoleSettings {
             files: FileSettings::default(),
             usb: UsbSettings::default(),
             containers: ContainerConsoleSettings::default(),
+            host_desktop: HostDesktopSettings::default(),
             desktop: desktop(),
             gaming: gaming(),
             console: console(),
@@ -1242,6 +1372,7 @@ impl ConsoleSettings {
         self.files.validate()?;
         self.usb.validate()?;
         self.containers.validate()?;
+        self.host_desktop.validate()?;
         self.desktop.validate("desktop")?;
         self.gaming.validate("gaming")?;
         self.console.validate("console")?;
@@ -1293,6 +1424,34 @@ mod tests {
         assert!(!bad(&|s| s.containers.device_name = "hx_console-1".into()));
         let old: ConsoleSettings = serde_json::from_str(r#"{"ticket_lifetime_secs":30}"#).unwrap();
         assert_eq!(old.containers, ContainerConsoleSettings::default());
+    }
+
+    #[test]
+    fn host_desktop_settings_are_checked() {
+        let bad = |f: &dyn Fn(&mut ConsoleSettings)| {
+            let mut s = ConsoleSettings::default();
+            f(&mut s);
+            s.validate().is_err()
+        };
+        let d = ConsoleSettings::default().host_desktop;
+        assert!(d.enabled && d.headless);
+        assert_eq!(d.agent_socket, "horcrux-console/agent.sock");
+        assert!(bad(&|s| s.host_desktop.agent_socket = "/run/x.sock".into()));
+        assert!(bad(&|s| s.host_desktop.agent_socket = "../x.sock".into()));
+        assert!(bad(
+            &|s| s.host_desktop.headless_socket = s.host_desktop.agent_socket.clone()
+        ));
+        assert!(bad(
+            &|s| s.host_desktop.headless_command = "horcrux-desktop-headless".into()
+        ));
+        assert!(bad(
+            &|s| s.host_desktop.headless_pam_service = "../login".into()
+        ));
+        assert!(bad(&|s| s.host_desktop.headless_idle_secs = 5));
+        assert!(bad(&|s| s.host_desktop.consent_wait_secs = 0));
+        assert!(!bad(&|s| s.host_desktop.headless = false));
+        let old: ConsoleSettings = serde_json::from_str(r#"{"ticket_lifetime_secs":30}"#).unwrap();
+        assert_eq!(old.host_desktop, HostDesktopSettings::default());
     }
 
     #[test]

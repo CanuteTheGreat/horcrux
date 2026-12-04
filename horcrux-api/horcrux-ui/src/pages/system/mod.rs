@@ -2,6 +2,7 @@ pub mod about;
 pub mod boot_environments;
 pub mod configuration;
 pub mod console_settings;
+pub mod desktop;
 pub mod diagnostics;
 pub mod health;
 pub mod kernel_line;

@@ -24,6 +24,22 @@ libc = "0.2"
 # use uinput, whose devices belong to the host kernel).
 x11rb = { version = "0.13", default-features = false, features = ["xtest"] }
 x11rb-protocol = { version = "0.13", default-features = false, features = ["std"] }
+# Host desktop (C6): the xdg-desktop-portal ScreenCast/RemoteDesktop portals
+# and Mutter's own remote-desktop API over the session bus (zbus, MIT, pure
+# Rust: the static musl build keeps working), driven from a small tokio
+# runtime on the capture thread.
+zbus = { workspace = true }
+tokio = { workspace = true, features = ["rt", "time", "sync", "macros"] }
+futures = { workspace = true }
+# PipeWire stream consumer for the portal's screen cast (pipewire-rs, MIT;
+# links the system libpipewire-0.3, so it is a feature: the glibc build of a
+# Horcrux desktop (Gentoo ebuild USE=wayland) turns it on, the static musl
+# package for VM guests leaves it off).
+pipewire = { version = "0.10", optional = true }
+
+[features]
+default = []
+pipewire = ["dep:pipewire"]
 
 [target.'cfg(windows)'.dependencies]
 # Microsoft's Windows API bindings (MIT OR Apache-2.0).

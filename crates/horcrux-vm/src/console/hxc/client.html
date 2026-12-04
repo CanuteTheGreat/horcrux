@@ -193,6 +193,10 @@
     document.querySelector("#classic .short").textContent = "Text";
   }
   document.getElementById("classic").target = "_top";
+  // this computer's own desktop (C6): no classic console; the desktop's
+  // user may have to allow the session first
+  const HOST_USER = KIND === "host" ? VM.replace(/^host\//, "") : "";
+  if (KIND === "host") document.getElementById("classic").hidden = true;
 
   // State exposed for diagnostics and automated tests.
   const hxc = window.hxc = {
@@ -235,7 +239,12 @@
     const r = await fetch(API + "/ticket", {
       method: "POST", credentials: "same-origin",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ conn_id: connId }),
+      // a headless desktop's virtual monitor starts at the window's size
+      body: JSON.stringify(KIND === "host" ? (() => {
+        const r = wrap.getBoundingClientRect(), d = window.devicePixelRatio || 1;
+        const w = Math.round((r.width || innerWidth) * d) & ~1, h = Math.round((r.height || innerHeight) * d) & ~1;
+        return w > 0 && h > 0 ? { conn_id: connId, width: w, height: h } : { conn_id: connId };
+      })() : { conn_id: connId }),
     });
     if (!r.ok) throw new Error("ticket: " + r.status + " " + (await r.text()));
     return r.json();
@@ -559,6 +568,12 @@
         : "Horcrux guest tools not installed: " + (m.detail || "");
     } else if (m.t === "guest_video") {
       hxc.guestVideo = m.status;
+      const c = m.status && m.status.consent;
+      if (c) {
+        hxc.consent = c;
+        if (c === "pending") setState("consent", "Waiting for " + (HOST_USER || "the desktop's user") + " to allow this session on the desktop...");
+        else if ((c === "granted" || c === "restored" || c === "headless") && hxc.state === "consent") setState("connected", c === "headless" ? "Connected: headless desktop" : "Connected: allowed on the desktop");
+      }
     } else if (m.t === "guest_layout") {
       hxc.guestLayout = m.monitors;
     } else if (m.t === "resize_unavailable") {

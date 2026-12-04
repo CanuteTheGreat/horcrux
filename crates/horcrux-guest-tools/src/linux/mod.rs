@@ -3,7 +3,11 @@
 //! uinput keyboard/mouse/gamepad, clipboard and display layout through the
 //! active graphical session (wl-clipboard / xclip, xrandr), PulseAudio /
 //! PipeWire audio to Opus.
+mod consent;
+pub mod desktop;
 mod print;
+mod pwcap;
+mod rawenc;
 mod session;
 pub mod shm;
 mod uinput;
@@ -13,11 +17,75 @@ mod xtest;
 use crate::agent::{Out, Platform};
 use crate::config::Config;
 use horcrux_guest_proto::{
-    self as proto, Caps, Clipboard, Hello, Input, Layout, Msg, StartAudio, StartVideo, VideoStatus,
+    self as proto, Caps, Clipboard, Hello, HostHello, Input, Layout, Monitor, Msg, StartAudio,
+    StartVideo, VideoStatus,
 };
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+
+/// How a host desktop (C6) is captured.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HostKind {
+    /// Wayland through the portals (consent dialog).
+    Portal,
+    /// A headless GNOME session the node started (Mutter's API).
+    Mutter,
+    /// X11: x11grab + XTEST after the agent's own consent question.
+    X11,
+}
+
+/// A host desktop being viewed (exists only after consent).
+enum HostRun {
+    Wayland {
+        desktop: desktop::Desktop,
+        // field order = drop order: the stream before the session
+        capture: pwcap::Capture,
+        enc: rawenc::Encoder,
+        stream: (u32, u32),
+    },
+    X11 {
+        video: video::Running,
+    },
+}
+
+impl HostRun {
+    fn ended(&self) -> bool {
+        match self {
+            HostRun::Wayland {
+                desktop, capture, ..
+            } => desktop.ended() || capture.ended(),
+            HostRun::X11 { .. } => false,
+        }
+    }
+    fn stop(self) {
+        match self {
+            HostRun::Wayland {
+                desktop,
+                capture,
+                enc,
+                ..
+            } => {
+                drop(enc);
+                drop(capture);
+                drop(desktop);
+            }
+            HostRun::X11 { video } => video.stop(),
+        }
+    }
+}
+
+/// The host desktop state shared with the start and watch threads.
+#[derive(Default)]
+struct Host {
+    run: Mutex<Option<HostRun>>,
+    /// Bumped by every start/stop: a start that finishes for an older
+    /// generation is thrown away.
+    gen: AtomicU64,
+    /// The user allowed this viewer (clipboard, files and input flow only
+    /// while set).
+    consented: AtomicBool,
+}
 
 /// Does the agent run in a container (system container, OCI container)?
 /// `systemd-detect-virt -c`, else the markers container managers leave:
@@ -62,6 +130,13 @@ pub struct Linux {
     clip_last: Arc<Mutex<String>>,
     clip_stop: Arc<AtomicBool>,
     audio: Option<Child>,
+    /// Host desktop (C6): who views, the running capture, the last
+    /// StartVideo and its channel (a new virtual monitor size restarts it).
+    viewer: desktop::Viewer,
+    host: Arc<Host>,
+    host_last: Option<(StartVideo, Out)>,
+    /// Size of the headless session's virtual monitor.
+    host_size: (u32, u32),
 }
 
 impl Linux {
@@ -142,8 +217,252 @@ impl Linux {
             clip_last: Arc::new(Mutex::new(String::new())),
             clip_stop: Arc::new(AtomicBool::new(false)),
             audio: None,
+            viewer: desktop::Viewer::default(),
+            host: Arc::new(Host::default()),
+            host_last: None,
+            host_size: (0, 0),
         }
     }
+
+    /// How this host desktop is captured (None: not in host desktop mode).
+    pub fn host_kind(&self) -> Option<HostKind> {
+        if !self.cfg.host_mode() {
+            return None;
+        }
+        let wayland = std::env::var("WAYLAND_DISPLAY").is_ok();
+        let x11 = std::env::var("DISPLAY").is_ok();
+        match self.cfg.host_capture.as_str() {
+            "portal" => Some(HostKind::Portal),
+            "mutter" => Some(HostKind::Mutter),
+            "x11grab" => Some(HostKind::X11),
+            _ if self.cfg.headless => Some(HostKind::Mutter),
+            _ if wayland => Some(HostKind::Portal),
+            _ if x11 => Some(HostKind::X11),
+            _ => Some(HostKind::Portal),
+        }
+    }
+
+    fn host_allowed(&self) -> bool {
+        self.host_kind().is_none() || self.host.consented.load(Ordering::Relaxed)
+    }
+
+    fn stop_host(&mut self) {
+        self.host.gen.fetch_add(1, Ordering::Relaxed);
+        self.host.consented.store(false, Ordering::Relaxed);
+        let old = self.host.run.lock().ok().and_then(|mut g| g.take());
+        if let Some(r) = old {
+            r.stop();
+        }
+    }
+
+    /// Start viewing the host desktop: returns at once (the consent
+    /// question may take a while); the outcome follows as a VideoStatus.
+    fn start_host(&mut self, kind: HostKind, sv: &StartVideo, out: Out) -> VideoStatus {
+        self.stop_host();
+        self.host_last = Some((sv.clone(), out.clone()));
+        let gen = self.host.gen.load(Ordering::Relaxed);
+        let (cfg, sv, host, viewer) = (
+            self.cfg.clone(),
+            sv.clone(),
+            self.host.clone(),
+            self.viewer.clone(),
+        );
+        let want = if self.host_size.0 > 0 {
+            self.host_size
+        } else {
+            (cfg.headless_width, cfg.headless_height)
+        };
+        let capture_name = match kind {
+            HostKind::Portal => "portal",
+            HostKind::Mutter => "mutter",
+            HostKind::X11 => "x11grab",
+        };
+        std::thread::spawn(move || {
+            let r = host_open(&cfg, kind, &viewer, &sv, want, out.clone());
+            let current = host.gen.load(Ordering::Relaxed) == gen;
+            match r {
+                Ok((run, st)) if current => {
+                    if let Ok(mut g) = host.run.lock() {
+                        *g = Some(run);
+                    }
+                    host.consented.store(true, Ordering::Relaxed);
+                    let _ = out.send(Msg::VideoStatus(st));
+                    // the user may end it from the desktop (stop sharing)
+                    while host.gen.load(Ordering::Relaxed) == gen {
+                        std::thread::sleep(std::time::Duration::from_millis(500));
+                        let ended = host
+                            .run
+                            .lock()
+                            .map(|g| g.as_ref().map(|r| r.ended()).unwrap_or(false))
+                            .unwrap_or(false);
+                        if ended {
+                            host.consented.store(false, Ordering::Relaxed);
+                            let _ = out.send(Msg::VideoStatus(VideoStatus {
+                                error: Some("the desktop's user ended the remote session".into()),
+                                consent: "ended".into(),
+                                ..Default::default()
+                            }));
+                            break;
+                        }
+                    }
+                }
+                Ok((run, _)) => run.stop(),
+                Err(st) if current => {
+                    let _ = out.send(Msg::VideoStatus(st));
+                }
+                Err(_) => {}
+            }
+        });
+        VideoStatus {
+            running: false,
+            codec: "h264".into(),
+            capture: capture_name.into(),
+            consent: if kind == HostKind::Mutter {
+                "headless".into()
+            } else {
+                "pending".into()
+            },
+            ..Default::default()
+        }
+    }
+}
+
+impl Linux {
+    fn host_hello_caps(&self, kind: HostKind, enc: Vec<String>, clipboard: bool) -> Hello {
+        let capture = match kind {
+            HostKind::X11 => video::capture_methods(&self.cfg),
+            _ if pwcap::available() => vec![if kind == HostKind::Mutter {
+                "mutter".to_string()
+            } else {
+                "portal".to_string()
+            }],
+            _ => vec![],
+        };
+        let input = self.cfg.offer_input;
+        Hello {
+            v: proto::VERSION,
+            os: "linux".into(),
+            os_version: os_version(),
+            agent_version: env!("CARGO_PKG_VERSION").into(),
+            caps: Caps {
+                codecs: if enc.is_empty() || capture.is_empty() {
+                    vec![]
+                } else {
+                    vec!["h264".into()]
+                },
+                encoders: enc,
+                capture,
+                clipboard,
+                // a headless session's virtual monitor follows the window
+                resize: kind == HostKind::Mutter,
+                multi_monitor: false,
+                relative_mouse: false,
+                gamepad: false,
+                audio: false,
+                virtual_display: kind == HostKind::Mutter,
+                chroma444: true,
+                hdr: false,
+                shm_frames: false,
+                keyboard: input,
+                absolute_pointer: input,
+                files: false,
+                print: false,
+            },
+        }
+    }
+}
+
+/// Open the host desktop and its encoder (blocking: asks for consent).
+#[allow(clippy::result_large_err)]
+fn host_open(
+    cfg: &Config,
+    kind: HostKind,
+    viewer: &desktop::Viewer,
+    sv: &StartVideo,
+    want: (u32, u32),
+    out: Out,
+) -> Result<(HostRun, VideoStatus), VideoStatus> {
+    let refuse = |consent: &str, e: String| VideoStatus {
+        error: Some(e),
+        consent: consent.into(),
+        ..Default::default()
+    };
+    if kind == HostKind::X11 {
+        // a headless session (Xvfb) was started for this very viewer:
+        // nobody sits at it to ask
+        let answer = if cfg.headless {
+            None
+        } else {
+            Some(consent::ask(cfg, &viewer.name, viewer.is_owner))
+        };
+        let consent = match answer {
+            None => "headless",
+            Some(consent::Answer::Granted) => "granted",
+            Some(consent::Answer::Denied) => {
+                return Err(refuse(
+                    "denied",
+                    "the desktop's user did not allow the remote session".into(),
+                ))
+            }
+            Some(consent::Answer::Timeout) => {
+                return Err(refuse(
+                    "timeout",
+                    "nobody answered the consent question on the desktop in time".into(),
+                ))
+            }
+            Some(consent::Answer::NoTool(e)) => return Err(refuse("denied", e)),
+        };
+        let (r, mut st) = video::start(cfg, sv, out).map_err(|e| refuse(consent, e))?;
+        st.consent = consent.into();
+        if cfg.notify_viewers && !cfg.headless {
+            desktop::notify(
+                "Horcrux Console",
+                &format!("{} is viewing and can control this desktop.", viewer.name),
+            );
+        }
+        return Ok((HostRun::X11 { video: r }, st));
+    }
+    let backend = if kind == HostKind::Mutter {
+        desktop::Backend::Mutter
+    } else {
+        desktop::Backend::Portal
+    };
+    if !pwcap::available() {
+        return Err(refuse("", pwcap::MISSING.into()));
+    }
+    let opened =
+        desktop::open(cfg, backend, viewer, want).map_err(|r| refuse(&r.consent, r.error))?;
+    let (ftx, frx) = std::sync::mpsc::sync_channel(1);
+    let stream_size = opened.stream.size;
+    let capture = pwcap::start(opened.stream.fd, opened.stream.node, want, ftx)
+        .map_err(|e| refuse(&opened.consent, e))?;
+    let enc = rawenc::start(cfg, sv, out, frx).map_err(|e| refuse(&opened.consent, e))?;
+    let st = VideoStatus {
+        running: true,
+        codec: "h264".into(),
+        encoder: video::pick_backend(cfg)
+            .map(|b| b.name().to_string())
+            .unwrap_or_default(),
+        capture: if kind == HostKind::Mutter {
+            "mutter".into()
+        } else {
+            "portal".into()
+        },
+        width: stream_size.0,
+        height: stream_size.1,
+        fps: sv.fps.max(1),
+        error: None,
+        consent: opened.consent.clone(),
+    };
+    Ok((
+        HostRun::Wayland {
+            desktop: opened.desktop,
+            capture,
+            enc,
+            stream: stream_size,
+        },
+        st,
+    ))
 }
 
 impl Drop for Linux {
@@ -190,6 +509,9 @@ impl Platform for Linux {
         } else {
             self.input.is_some()
         };
+        if let Some(kind) = self.host_kind() {
+            return self.host_hello_caps(kind, enc, clipboard.unwrap_or(false));
+        }
         Hello {
             v: proto::VERSION,
             os: "linux".into(),
@@ -223,7 +545,21 @@ impl Platform for Linux {
         }
     }
 
+    fn host_hello(&mut self, h: &HostHello) {
+        self.viewer = desktop::Viewer {
+            name: h.viewer.clone(),
+            is_owner: h.viewer_is_owner,
+        };
+    }
+
+    fn allowed(&self) -> bool {
+        self.host_allowed()
+    }
+
     fn start_video(&mut self, cfg: &StartVideo, out: Out) -> VideoStatus {
+        if let Some(kind) = self.host_kind() {
+            return self.start_host(kind, cfg, out);
+        }
         self.stop_video();
         match video::start(&self.cfg, cfg, out) {
             Ok((r, st)) => {
@@ -238,18 +574,32 @@ impl Platform for Linux {
     }
 
     fn stop_video(&mut self) {
+        if self.host_kind().is_some() {
+            self.stop_host();
+            self.host_last = None;
+        }
         if let Some(v) = self.video.take() {
             v.stop();
         }
     }
 
     fn keyframe(&mut self) {
+        if let Ok(mut g) = self.host.run.lock() {
+            match g.as_mut() {
+                Some(HostRun::Wayland { enc, .. }) => enc.keyframe(),
+                Some(HostRun::X11 { video }) => video.keyframe(),
+                None => {}
+            }
+        }
         if let Some(v) = self.video.as_mut() {
             v.keyframe();
         }
     }
 
     fn set_clipboard(&mut self, c: &Clipboard) {
+        if !self.host_allowed() {
+            return;
+        }
         if let Ok(mut l) = self.clip_last.lock() {
             *l = c.text.clone();
         }
@@ -263,10 +613,17 @@ impl Platform for Linux {
     fn watch_clipboard(&mut self, out: Out, max_bytes: usize) {
         let last = self.clip_last.clone();
         let stop = self.clip_stop.clone();
+        // a host desktop's clipboard flows only while its user allows it
+        let gate = self.host_kind().map(|_| self.host.clone());
         let every = std::time::Duration::from_millis(self.cfg.clipboard_poll_ms);
         std::thread::spawn(move || {
             while !stop.load(Ordering::Relaxed) {
                 std::thread::sleep(every);
+                if let Some(h) = &gate {
+                    if !h.consented.load(Ordering::Relaxed) {
+                        continue;
+                    }
+                }
                 let Some(s) = session::find() else { continue };
                 let Ok(text) = s.get_clipboard() else {
                     continue;
@@ -295,6 +652,36 @@ impl Platform for Linux {
     }
 
     fn set_layout(&mut self, l: &Layout) -> Option<Layout> {
+        if self.host_kind() == Some(HostKind::Mutter) {
+            // the headless session's virtual monitor follows the viewer's
+            // window: a new stream of that size
+            let m = l.monitors.first()?;
+            let (w, h) = (
+                m.width.clamp(320, self.cfg.headless_max_width) & !1,
+                m.height.clamp(200, self.cfg.headless_max_height) & !1,
+            );
+            if (w, h) != self.host_size {
+                self.host_size = (w, h);
+                if let Some((sv, out)) = self.host_last.clone() {
+                    let st = self.start_host(HostKind::Mutter, &sv, out.clone());
+                    let _ = out.send(Msg::VideoStatus(st));
+                }
+            }
+            return Some(Layout {
+                monitors: vec![Monitor {
+                    width: w,
+                    height: h,
+                    refresh_hz: m.refresh_hz,
+                    primary: true,
+                    virtual_display: true,
+                    ..Default::default()
+                }],
+            });
+        }
+        if self.host_kind().is_some() {
+            // a desktop someone sits at keeps its own monitors
+            return None;
+        }
         let s = session::find()?;
         if let Err(e) = s.apply_layout(l) {
             eprintln!("layout: {e}");
@@ -303,12 +690,36 @@ impl Platform for Linux {
     }
 
     fn prepare_input(&mut self) {
+        // a Wayland host desktop takes input through its remote-desktop
+        // session (XTEST would only reach Xwayland's windows)
+        if matches!(self.host_kind(), Some(HostKind::Portal | HostKind::Mutter)) {
+            return;
+        }
         if self.cfg.offer_input {
             self.ensure_input();
         }
     }
 
     fn input(&mut self, i: &Input) {
+        if self.host_kind().is_some() {
+            let Ok(g) = self.host.run.lock() else { return };
+            match g.as_ref() {
+                Some(HostRun::Wayland {
+                    desktop,
+                    enc,
+                    stream,
+                    ..
+                }) => {
+                    let pic = enc.size();
+                    let stream = if stream.0 > 0 { *stream } else { pic };
+                    desktop.input(i, pic, stream);
+                    return;
+                }
+                // X11: XTEST below, only after consent
+                Some(HostRun::X11 { .. }) => {}
+                None => return,
+            }
+        }
         if self.xtest_mode() {
             // (the display is looked up per session in prepare_input, not
             // per event; a lost connection is retried once a second)
@@ -345,6 +756,9 @@ impl Platform for Linux {
     }
 
     fn start_audio(&mut self, a: &StartAudio, out: Out) -> Result<(), String> {
+        if self.host_kind().is_some() {
+            return Err("no audio from a host desktop yet".into());
+        }
         self.stop_audio();
         let mut child = Command::new(&self.cfg.ffmpeg)
             .args(audio_args(&self.cfg, a))
@@ -385,10 +799,17 @@ impl Platform for Linux {
     }
 
     fn files_root(&self) -> Option<crate::files::Root> {
+        if self.host_kind().is_some() {
+            // the user's own home (the agent runs as that user)
+            return files_root(&self.cfg, Some(unsafe { libc::getuid() }));
+        }
         files_root(&self.cfg, session::find().map(|s| s.uid))
     }
 
     fn print_spool(&self) -> Option<std::path::PathBuf> {
+        if self.host_kind().is_some() {
+            return None;
+        }
         print::ensure(&self.cfg)
     }
 }
