@@ -137,6 +137,9 @@ pub fn tls(s: &Options) -> Result<Tls, String> {
 
 /// Posts to the resume endpoints: the resume grant is the credential, no
 /// token is sent (the node that issued it may be gone).
+/// The longest one API call (login, VM list, ticket, ...) may take.
+pub const HTTP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
 #[derive(Clone)]
 pub struct Resumer {
     pub base: String,
@@ -191,6 +194,12 @@ impl Api {
         let http = reqwest::Client::builder()
             .use_preconfigured_tls((*t.config).clone())
             .user_agent(concat!("horcrux-console/", env!("CARGO_PKG_VERSION")))
+            // a node on a starved disk can answer slowly, never "not at all": every
+            // HTTP call ends with an error the app can show and retry
+            .connect_timeout(std::time::Duration::from_millis(
+                s.connect_timeout_ms.max(1000),
+            ))
+            .timeout(HTTP_TIMEOUT)
             .build()
             .map_err(|e| e.to_string())?;
         Ok(Api {
@@ -205,6 +214,12 @@ impl Api {
         let http = reqwest::Client::builder()
             .use_preconfigured_tls((*t.config).clone())
             .user_agent(concat!("horcrux-console/", env!("CARGO_PKG_VERSION")))
+            // a node on a starved disk can answer slowly, never "not at all": every
+            // HTTP call ends with an error the app can show and retry
+            .connect_timeout(std::time::Duration::from_millis(
+                s.connect_timeout_ms.max(1000),
+            ))
+            .timeout(HTTP_TIMEOUT)
             .build()
             .map_err(|e| e.to_string())?;
         let base = s.node.trim_end_matches('/').to_string();
