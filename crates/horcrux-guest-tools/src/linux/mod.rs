@@ -3,6 +3,7 @@
 //! uinput keyboard/mouse/gamepad, clipboard and display layout through the
 //! active graphical session (wl-clipboard / xclip, xrandr), PulseAudio /
 //! PipeWire audio to Opus.
+mod print;
 mod session;
 pub mod shm;
 mod uinput;
@@ -117,6 +118,9 @@ impl Platform for Linux {
                 // uinput keyboard/tablet created by prepare_input
                 keyboard: self.cfg.offer_input && self.input.is_some(),
                 absolute_pointer: self.cfg.offer_input && self.input.is_some(),
+                // set by the agent loop (files.rs)
+                files: false,
+                print: false,
             },
         }
     }
@@ -261,6 +265,63 @@ impl Platform for Linux {
             let _ = c.wait();
         }
     }
+
+    fn files_root(&self) -> Option<crate::files::Root> {
+        files_root(&self.cfg, session::find().map(|s| s.uid))
+    }
+
+    fn print_spool(&self) -> Option<std::path::PathBuf> {
+        print::ensure(&self.cfg)
+    }
+}
+
+/// `(uid, gid, home)` of every account in /etc/passwd.
+fn passwd() -> Vec<(u32, u32, String)> {
+    std::fs::read_to_string("/etc/passwd")
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| {
+            let f: Vec<&str> = l.split(':').collect();
+            Some((
+                f.get(2)?.parse().ok()?,
+                f.get(3)?.parse().ok()?,
+                f.get(5)?.to_string(),
+            ))
+        })
+        .collect()
+}
+
+/// The file root: `files_root` when set, else the home of the graphical
+/// session's user, else the first regular user (uid 1000-59999) with a
+/// home, else root's home. Uploads belong to that home's owner.
+pub fn files_root(cfg: &Config, session_uid: Option<u32>) -> Option<crate::files::Root> {
+    use std::os::unix::fs::MetadataExt;
+    let pick = |dir: &str| -> Option<crate::files::Root> {
+        let m = std::fs::metadata(dir).ok().filter(|m| m.is_dir())?;
+        Some(crate::files::Root {
+            dir: dir.into(),
+            owner: Some((m.uid(), m.gid())),
+        })
+    };
+    if cfg.files_root != "auto" {
+        return pick(&cfg.files_root);
+    }
+    let users = passwd();
+    session_uid
+        .and_then(|u| users.iter().find(|(id, _, _)| *id == u))
+        .and_then(|(_, _, h)| pick(h))
+        .or_else(|| {
+            users
+                .iter()
+                .filter(|(u, _, h)| (1000..60000).contains(u) && h.starts_with("/home/"))
+                .find_map(|(_, _, h)| pick(h))
+        })
+        .or_else(|| {
+            users
+                .iter()
+                .find(|(u, _, _)| *u == 0)
+                .and_then(|(_, _, h)| pick(h))
+        })
 }
 
 /// FFmpeg arguments for audio capture: PulseAudio/PipeWire source -> Opus

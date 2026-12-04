@@ -236,6 +236,7 @@ impl Settings {
             cert_sha256: self.cert_sha256.clone(),
             connect_timeout_ms: self.connect_timeout_ms,
             audio: false,
+            print_dir: String::new(),
         }
     }
 

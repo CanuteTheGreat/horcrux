@@ -45,6 +45,14 @@ contents:
   - src: packaging/linux/horcrux-guest-agent.initd
     dst: /etc/init.d/horcrux-guest-agent
     file_info: {mode: 0755}
+  # the Horcrux Console printer (CUPS backend run as root, PPD that makes
+  # CUPS convert every job to PDF); the agent adds the queue when CUPS runs
+  - src: packaging/linux/print/horcrux
+    dst: /usr/lib/cups/backend/horcrux
+    file_info: {mode: 0700}
+  - src: packaging/linux/print/horcrux-printer.ppd
+    dst: /usr/share/horcrux-guest-tools/horcrux-printer.ppd
+    file_info: {mode: 0644}
 depends:
   - ${HX_FFMPEG_DEP}
 scripts:

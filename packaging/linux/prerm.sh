@@ -10,4 +10,8 @@ if command -v rc-service >/dev/null 2>&1; then
 	rc-service "$svc" stop >/dev/null 2>&1 || true
 	rc-update del "$svc" >/dev/null 2>&1 || true
 fi
+# the Horcrux Console printer the agent added (its backend goes with the package)
+if command -v lpadmin >/dev/null 2>&1 && lpstat -v Horcrux >/dev/null 2>&1; then
+	lpadmin -x Horcrux >/dev/null 2>&1 || true
+fi
 exit 0
