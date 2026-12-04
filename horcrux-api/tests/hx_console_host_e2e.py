@@ -383,7 +383,7 @@ check(c == 200 and not st.get("available") and "not signed in" in (st.get("reaso
 c, st = status(OWNER)
 check(c == 200 and st.get("available") and (st.get("host") or {}).get("headless"),
       f"(a) owner, signed in nowhere, is offered a headless desktop session ({st})")
-c, st = status(OWNER, "../etc")
+c, st = status(OWNER, "..%2Fetc")
 check(c == 400, f"an account name with a path in it is refused ({c})")
 
 from playwright.sync_api import sync_playwright  # noqa: E402
