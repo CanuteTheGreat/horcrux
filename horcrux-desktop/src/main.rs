@@ -15,10 +15,13 @@
 // line use attaches to the parent's console (see `attach_console`).
 #![cfg_attr(windows, windows_subsystem = "windows")]
 mod config;
+mod filesrun;
+mod filesui;
 mod gamepad;
 #[cfg(target_os = "macos")]
 mod macos_link;
-use horcrux_console_client::{keys::text_keys, net, session};
+use filesui::key_label;
+use horcrux_console_client::{files::FileEvent, keys::text_keys, net, session};
 mod ui;
 
 use clap::Parser;
@@ -27,6 +30,7 @@ use horcrux_media::decoder::{self, Decoder};
 use horcrux_media::yuv;
 use serde_json::{json, Value};
 use session::{FromSession, ToSession};
+use std::collections::HashSet;
 use std::num::NonZeroU32;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -37,7 +41,7 @@ use winit::application::ApplicationHandler;
 use winit::event::{
     DeviceEvent, DeviceId, ElementState, MouseButton, MouseScrollDelta, WindowEvent,
 };
-use winit::event_loop::{ActiveEventLoop, EventLoop, EventLoopProxy};
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::keyboard::{Key, KeyCode, ModifiersState, NamedKey, PhysicalKey};
 use winit::window::{CursorGrabMode, Fullscreen, Window, WindowId};
 
@@ -118,6 +122,11 @@ struct Counters {
     resumes: u32,
     /// frames decoded since the last resume
     since_resume: u64,
+    /// the session's hello (what it allows)
+    hello: Option<Value>,
+    /// file events not yet looked at, and the guest's print jobs so far
+    file_events: std::collections::VecDeque<FileEvent>,
+    prints: Vec<FileEvent>,
 }
 
 /// No window: connect, decode, measure, report JSON (CI e2e).
@@ -198,6 +207,18 @@ fn headless(
                     c.events.push(e);
                     Ok(None)
                 }
+                Ok(FromSession::Ctl(v)) if v["t"] == "hello" => {
+                    c.hello = Some(v);
+                    Ok(None)
+                }
+                Ok(FromSession::File(e @ FileEvent::Print { .. })) => {
+                    c.prints.push(e);
+                    Ok(None)
+                }
+                Ok(FromSession::File(e)) => {
+                    c.file_events.push_back(e);
+                    Ok(None)
+                }
                 Ok(_) => Ok(None),
                 Err(std::sync::mpsc::RecvTimeoutError::Timeout) => Ok(None),
                 Err(_) => Err("session ended".into()),
@@ -265,6 +286,15 @@ fn headless(
             step(&mut c, &mut dec, Duration::from_millis(20))?;
         }
     }
+    let files = if args.files_list.is_some()
+        || !args.upload.is_empty()
+        || !args.download.is_empty()
+        || args.wait_print > 0
+    {
+        Some(headless_files(args, &st, &mut c, &mut dec, &step)?)
+    } else {
+        None
+    };
     if args.hold_secs > 0 {
         eprintln!(
             "HXC holding session={} node={} frames={}",
@@ -321,7 +351,147 @@ fn headless(
         "resumes": c.resumes,
         "frames_since_last_resume": c.since_resume,
         "events": c.events,
+        "files": files,
     }))
+}
+
+/// The scripted file checks (`--files-list`, `--upload`, `--download`,
+/// `--wait-print`) after the session is up; the report's `files` object.
+/// Transfers run one after the other, each ended by its own Done/Failed
+/// (or `--files-timeout-secs`).
+#[allow(clippy::type_complexity)]
+fn headless_files(
+    args: &Args,
+    st: &session::Started,
+    c: &mut Counters,
+    dec: &mut Decoder,
+    step: &dyn Fn(&mut Counters, &mut Decoder, Duration) -> Result<Option<Instant>, String>,
+) -> Result<Value, String> {
+    use horcrux_console_client::files::FileCmd;
+    let pump = |c: &mut Counters, dec: &mut Decoder| step(c, dec, Duration::from_millis(20));
+    // the hello says what the session allows
+    let end = Instant::now() + Duration::from_secs(15);
+    while c.hello.is_none() && Instant::now() < end {
+        pump(c, dec)?;
+    }
+    let hello = c.hello.clone().unwrap_or(Value::Null);
+    let timeout = Duration::from_secs(args.files_timeout_secs);
+    let wait = |c: &mut Counters, dec: &mut Decoder, pred: &dyn Fn(&FileEvent) -> bool| {
+        let end = Instant::now() + timeout;
+        loop {
+            while let Some(e) = c.file_events.pop_front() {
+                if pred(&e) {
+                    return Ok::<_, String>(Some(e));
+                }
+            }
+            if Instant::now() >= end {
+                return Ok(None);
+            }
+            pump(c, dec)?;
+        }
+    };
+    let mut report = json!({
+        "allowed": hello["files"].as_bool().unwrap_or(false),
+        "print": hello["print"].as_bool().unwrap_or(false),
+        "listing": null,
+        "uploads": [],
+        "downloads": [],
+        "prints": [],
+        "error": null,
+    });
+    if report["allowed"] != true {
+        report["error"] = json!("the session does not allow files (hello.files is false)");
+        return Ok(report);
+    }
+    let send = |cmd: FileCmd| {
+        let _ = st.to.send(ToSession::Files(cmd));
+    };
+    let mut id = 1000u32;
+    if let Some(path) = &args.files_list {
+        send(FileCmd::List {
+            req: id,
+            path: path.trim_matches('/').to_string(),
+        });
+        let ev = wait(
+            c,
+            dec,
+            &|e| matches!(e, FileEvent::Listing { req, .. } if *req == id),
+        )?;
+        report["listing"] = filesrun::listing_entry(ev.as_ref());
+        id += 1;
+    }
+    let mut ups = Vec::new();
+    for spec in &args.upload {
+        let (local, dir) = filesrun::parse_upload(spec)?;
+        let t0 = Instant::now();
+        send(FileCmd::Upload {
+            id,
+            local: local.clone(),
+            dir,
+        });
+        let me = id;
+        let ev = wait(c, dec, &|e| match e {
+            FileEvent::Done { id, .. } | FileEvent::Failed { id, .. } => *id == me,
+            _ => false,
+        })?;
+        if ev.is_none() {
+            send(FileCmd::Cancel { id });
+        }
+        ups.push(filesrun::upload_entry(
+            &local,
+            ev.as_ref(),
+            t0.elapsed().as_secs_f64(),
+        ));
+        id += 1;
+    }
+    report["uploads"] = json!(ups);
+    let mut downs = Vec::new();
+    for spec in &args.download {
+        let (path, dest) = filesrun::parse_download(spec)?;
+        std::fs::create_dir_all(&dest).map_err(|e| format!("{}: {e}", dest.display()))?;
+        let t0 = Instant::now();
+        send(FileCmd::Download {
+            id,
+            path: path.clone(),
+            dest,
+        });
+        let me = id;
+        let ev = wait(c, dec, &|e| match e {
+            FileEvent::Done { id, .. } | FileEvent::Failed { id, .. } => *id == me,
+            _ => false,
+        })?;
+        if ev.is_none() {
+            send(FileCmd::Cancel { id });
+        }
+        downs.push(filesrun::download_entry(
+            &path,
+            ev.as_ref(),
+            t0.elapsed().as_secs_f64(),
+        ));
+        id += 1;
+    }
+    report["downloads"] = json!(downs);
+    if args.wait_print > 0 {
+        if report["print"] != true {
+            report["error"] = json!("the session has no guest printer (hello.print is false)");
+        } else {
+            // the caller starts the print job when it sees this line
+            eprintln!("HXC files: waiting for a print job ({} s)", args.wait_print);
+            let end = Instant::now() + Duration::from_secs(args.wait_print);
+            while c.prints.is_empty() && Instant::now() < end {
+                pump(c, dec)?;
+            }
+            if c.prints.is_empty() {
+                report["error"] = json!("no print job came");
+            }
+        }
+    }
+    report["prints"] = json!(c
+        .prints
+        .iter()
+        .map(filesrun::print_entry)
+        .collect::<Vec<_>>());
+    Ok(report)
 }
 
 /// How to change a new window so it fits on its monitor.
@@ -431,6 +601,18 @@ struct App {
     frames: u64,
     cursor: (f64, f64),
     mods: ModifiersState,
+    /// The Files window and the session's transfers (C5).
+    files: filesui::Files,
+    /// Last file/print message and when it came (shown over the picture
+    /// for `files_notice_secs`, and in the title).
+    notice: String,
+    notice_at: Instant,
+    notice_error: bool,
+    /// Keys the guest has seen pressed and not released: released when the
+    /// Files window takes the keyboard.
+    down: HashSet<String>,
+    /// Files dropped before the guest folder for uploads was known.
+    drops: Vec<PathBuf>,
 }
 
 impl App {
@@ -478,8 +660,18 @@ impl App {
         } else {
             ""
         };
+        let files = if self.files.allowed {
+            format!(" - Files: Ctrl+Alt+{}", key_label(&self.s.files_key))
+        } else {
+            String::new()
+        };
+        let note = if self.notice.is_empty() {
+            String::new()
+        } else {
+            format!(" - {}", self.notice)
+        };
         w.set_title(&format!(
-            "{rec}{} - Horcrux Console{cap} {}",
+            "{rec}{} - Horcrux Console{cap}{files} {}{note}",
             self.s.vm, self.status
         ));
     }
@@ -511,8 +703,29 @@ impl App {
         }
     }
 
+    /// The line over the picture: a running transfer, else a recent
+    /// message.
+    fn toast_text(&self) -> Option<(String, bool)> {
+        if self.mode != Mode::Console || self.files.open {
+            return None;
+        }
+        if let Some(t) = self
+            .files
+            .transfers
+            .iter()
+            .rev()
+            .find(|t| t.state == filesui::State::Running)
+        {
+            return Some((t.line(), false));
+        }
+        (!self.notice.is_empty()
+            && self.notice_at.elapsed() < Duration::from_secs(self.s.files_notice_secs))
+        .then(|| (self.notice.clone(), self.notice_error))
+    }
+
     fn present(&mut self) {
         let scale = self.ui_scale();
+        let toast = self.toast_text();
         let (Some(w), Some(surf)) = (self.window.as_ref(), self.surface.as_mut()) else {
             return;
         };
@@ -566,7 +779,142 @@ impl App {
                 dh.get() as usize,
             );
         }
+        let (cw, chh) = (dw.get() as i32, dh.get() as i32);
+        let mut canvas = ui::Canvas {
+            px: &mut buf,
+            w: cw,
+            h: chh,
+        };
+        if self.files.open {
+            self.files.resize(cw, chh, scale);
+            self.files.draw(&mut canvas);
+        } else if let Some((t, err)) = toast {
+            filesui::draw_toast(&mut canvas, scale, &t, err);
+        }
         let _ = buf.present();
+    }
+
+    fn say(&mut self, text: String, error: bool) {
+        self.notice = text;
+        self.notice_error = error;
+        self.notice_at = Instant::now();
+        self.title();
+    }
+
+    fn send_files(&self, c: horcrux_console_client::files::FileCmd) {
+        self.send(ToSession::Files(c));
+    }
+
+    /// Open or close the Files window. Opening takes the keyboard and the
+    /// mouse from the guest: held keys are released there first.
+    fn set_files_open(&mut self, on: bool) {
+        if on == self.files.open {
+            return;
+        }
+        if on {
+            if self.captured {
+                self.set_capture(false);
+            }
+            let held: Vec<String> = self.down.drain().collect();
+            for k in held {
+                self.send(ToSession::Key(k, false));
+            }
+        }
+        if let Some(c) = self.files.set_open(on) {
+            self.send_files(c);
+        }
+        self.present();
+    }
+
+    fn files_act(&mut self, a: filesui::Act) {
+        match a {
+            filesui::Act::None => {}
+            filesui::Act::Close => self.set_files_open(false),
+            filesui::Act::List(p) => {
+                let c = self.files.list_cmd(p);
+                self.send_files(c);
+            }
+            filesui::Act::Download(p) => {
+                let dir = self.s.download_path();
+                if let Err(e) = std::fs::create_dir_all(&dir) {
+                    self.say(format!("Cannot save to {}: {e}", dir.display()), true);
+                } else {
+                    let c = self.files.download_cmd(&p, dir);
+                    self.send_files(c);
+                }
+            }
+        }
+        self.present();
+    }
+
+    /// Dropped files wait for the guest folder they go to.
+    fn flush_drops(&mut self) {
+        let Some(dir) = self.files.upload_target(self.s.upload_folder()) else {
+            return;
+        };
+        for f in std::mem::take(&mut self.drops) {
+            let c = self.files.upload_cmd(f, dir.clone());
+            self.send_files(c);
+        }
+        self.present();
+    }
+
+    fn dropped(&mut self, path: PathBuf) {
+        if !self.files.allowed {
+            self.say(
+                "This session does not allow files (VM.Console.Files)".into(),
+                true,
+            );
+            self.set_files_open(true);
+            return;
+        }
+        self.drops.push(path);
+        self.flush_drops();
+    }
+
+    fn file_event(&mut self, ev: FileEvent) {
+        let root_probe =
+            matches!(&ev, FileEvent::Listing { req, .. } if *req == filesui::RESOLVE_REQ);
+        match self.files.on_event(&ev) {
+            filesui::Note::None => {}
+            filesui::Note::Text(t) => {
+                let err = matches!(ev, FileEvent::Failed { .. });
+                self.say(t, err);
+            }
+            filesui::Note::Refresh(t) => {
+                self.say(t, false);
+                if self.files.open {
+                    let p = self.files.path().to_string();
+                    let c = self.files.list_cmd(p);
+                    self.send_files(c);
+                }
+            }
+            filesui::Note::Print { name, path } => {
+                let mut t = format!("Printed in the guest: {name}, saved to {}", path.display());
+                if self.s.open_print_jobs {
+                    if let Err(e) = open_with_system(&path) {
+                        t = format!("{t} (cannot open it: {e})");
+                    }
+                }
+                self.say(t, false);
+            }
+        }
+        if root_probe {
+            self.flush_drops();
+        }
+        self.present();
+    }
+
+    /// Keys while the Files window is open (it has the keyboard).
+    fn files_key(&mut self, ev: &winit::event::KeyEvent) {
+        if ev.state != ElementState::Pressed {
+            return;
+        }
+        for k in self.ui_key(ev) {
+            let a = self.files.key(k);
+            self.files_act(a);
+        }
+        self.present();
     }
 
     fn guest_xy(&self, x: f64, y: f64) -> Option<(i32, i32)> {
@@ -632,6 +980,10 @@ impl App {
         self.dec = Some(dec);
         self.pic = (vec![], vec![], vec![], 0, 0);
         self.mode = Mode::Console;
+        self.files.reset();
+        self.down.clear();
+        self.drops.clear();
+        self.notice.clear();
         self.status = "connecting".into();
         self.send_display();
         self.start_gamepads();
@@ -648,6 +1000,7 @@ impl App {
         }
         self.to = None;
         self.dec = None;
+        self.files.reset();
         self.mode = Mode::Connect;
         self.form.busy = false;
         self.form.error = true;
@@ -782,6 +1135,13 @@ impl App {
             }
         }
         self.present();
+    }
+
+    /// Ctrl+Alt+`files_key`: opens and closes the Files window.
+    fn files_chord(&self, ev: &winit::event::KeyEvent) -> bool {
+        self.mods.control_key()
+            && self.mods.alt_key()
+            && matches!(ev.physical_key, PhysicalKey::Code(k) if w3c_code(k) == self.s.files_key)
     }
 
     fn ui_key(&self, ev: &winit::event::KeyEvent) -> Vec<ui::Key> {
@@ -1000,8 +1360,20 @@ impl ApplicationHandler<UserEvent> for App {
                     self.relative_ok = v["relative"].as_bool().unwrap_or(false);
                     // the node records this session: shown in the title
                     self.recording = v["recording"].as_bool().unwrap_or(false);
+                    if self.files.set_hello(v["files"].as_bool().unwrap_or(false)) {
+                        // what the guest's root holds decides where drops go
+                        self.send_files(horcrux_console_client::files::FileCmd::List {
+                            req: filesui::RESOLVE_REQ,
+                            path: String::new(),
+                        });
+                    }
                     self.title();
+                    if self.files.open {
+                        self.present();
+                    }
                 } else if v["t"] == "reconnecting" {
+                    // transfers on the lost connection do not finish
+                    self.files.abort_running("connection lost");
                     // the guest's node failed or the guest moved: the
                     // session comes back by itself on its new node
                     self.status = format!(
@@ -1018,10 +1390,8 @@ impl ApplicationHandler<UserEvent> for App {
                     self.title();
                 }
             }
-            FromSession::Cursor(_)
-            | FromSession::Clip(_)
-            | FromSession::Audio(..)
-            | FromSession::File(_) => {}
+            FromSession::File(ev) => self.file_event(ev),
+            FromSession::Cursor(_) | FromSession::Clip(_) | FromSession::Audio(..) => {}
             FromSession::Closed(r) => {
                 eprintln!("console closed: {r}");
                 if self.from_window {
@@ -1085,6 +1455,47 @@ impl ApplicationHandler<UserEvent> for App {
             }
             return;
         }
+        if let WindowEvent::DroppedFile(p) = ev {
+            self.dropped(p);
+            return;
+        }
+        if self.files.open {
+            // the Files window has the keyboard and the mouse: nothing
+            // reaches the guest
+            match ev {
+                WindowEvent::KeyboardInput { event, .. } => {
+                    let chord = event.state == ElementState::Pressed
+                        && !event.repeat
+                        && self.files_chord(&event);
+                    if chord {
+                        self.set_files_open(false);
+                    } else {
+                        self.files_key(&event);
+                    }
+                }
+                WindowEvent::CursorMoved { position, .. } => {
+                    self.cursor = (position.x, position.y);
+                }
+                WindowEvent::MouseInput {
+                    state: ElementState::Pressed,
+                    button: MouseButton::Left,
+                    ..
+                } => {
+                    let a = self.files.click(self.cursor.0 as i32, self.cursor.1 as i32);
+                    self.files_act(a);
+                }
+                WindowEvent::MouseWheel { delta, .. } => {
+                    let dy = match delta {
+                        MouseScrollDelta::LineDelta(_, y) => -y.signum() as i32 * 3,
+                        MouseScrollDelta::PixelDelta(p) => -p.y.signum() as i32 * 3,
+                    };
+                    self.files.wheel(dy);
+                    self.present();
+                }
+                _ => {}
+            }
+            return;
+        }
         match ev {
             WindowEvent::Focused(false) => {
                 if self.captured {
@@ -1092,6 +1503,12 @@ impl ApplicationHandler<UserEvent> for App {
                 }
             }
             WindowEvent::KeyboardInput { event, .. } => {
+                if self.files_chord(&event) && event.state == ElementState::Pressed {
+                    if !event.repeat {
+                        self.set_files_open(true);
+                    }
+                    return;
+                }
                 if let PhysicalKey::Code(k) = event.physical_key {
                     let code = w3c_code(k);
                     if self.captured
@@ -1104,10 +1521,19 @@ impl ApplicationHandler<UserEvent> for App {
                     if event.repeat {
                         return;
                     }
-                    self.send(ToSession::Key(code, event.state == ElementState::Pressed));
+                    let pressed = event.state == ElementState::Pressed;
+                    if pressed {
+                        self.down.insert(code.clone());
+                    } else if !self.down.remove(&code) {
+                        // the guest never saw it pressed (the Files
+                        // window had the keyboard)
+                        return;
+                    }
+                    self.send(ToSession::Key(code, pressed));
                 }
             }
             WindowEvent::CursorMoved { position, .. } => {
+                self.cursor = (position.x, position.y);
                 if !self.captured {
                     if let Some((x, y)) = self.guest_xy(position.x, position.y) {
                         self.send(ToSession::Motion(1, x, y));
@@ -1144,6 +1570,25 @@ impl ApplicationHandler<UserEvent> for App {
         }
     }
 
+    fn about_to_wait(&mut self, el: &ActiveEventLoop) {
+        // a message over the picture ends by itself
+        let hold =
+            !self.notice.is_empty() && self.mode == Mode::Console && self.files.running() == 0;
+        if !hold {
+            el.set_control_flow(ControlFlow::Wait);
+            return;
+        }
+        let end = self.notice_at + Duration::from_secs(self.s.files_notice_secs);
+        if Instant::now() >= end {
+            self.notice.clear();
+            self.title();
+            self.present();
+            el.set_control_flow(ControlFlow::Wait);
+        } else {
+            el.set_control_flow(ControlFlow::WaitUntil(end));
+        }
+    }
+
     fn device_event(&mut self, _el: &ActiveEventLoop, _id: DeviceId, ev: DeviceEvent) {
         // raw, unaccelerated motion while the mouse is captured (WM_INPUT
         // on Windows, XInput2 raw events / relative-pointer on Linux,
@@ -1158,6 +1603,31 @@ impl ApplicationHandler<UserEvent> for App {
             }
         }
     }
+}
+
+/// Open a file with the system's default application (a print job's PDF).
+/// The viewer runs on its own; nothing waits for it.
+fn open_with_system(path: &std::path::Path) -> Result<(), String> {
+    let mut cmd = if cfg!(windows) {
+        // explorer opens the file with its default application and does
+        // not interpret the name
+        std::process::Command::new("explorer.exe")
+    } else if cfg!(target_os = "macos") {
+        std::process::Command::new("open")
+    } else {
+        std::process::Command::new("xdg-open")
+    };
+    let mut child = cmd
+        .arg(path)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map_err(|e| e.to_string())?;
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
+    Ok(())
 }
 
 fn forward(rx: std::sync::mpsc::Receiver<FromSession>, proxy: EventLoopProxy<UserEvent>) {
@@ -1330,6 +1800,12 @@ fn real_main(args: Args) -> Result<(), String> {
         frames: 0,
         cursor: (0.0, 0.0),
         mods: ModifiersState::empty(),
+        files: filesui::Files::default(),
+        notice: String::new(),
+        notice_at: Instant::now(),
+        notice_error: false,
+        down: HashSet::new(),
+        drops: Vec::new(),
     };
     if let Some(pw) = direct_pw {
         s.validate()?;
