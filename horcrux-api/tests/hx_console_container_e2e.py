@@ -294,6 +294,22 @@ KEYCODE.update({str(d): "Digit" + str(d) for d in range(10)})
 KEYCODE.update({" ": "Space", "-": "Minus", ".": "Period", "/": "Slash", "\n": "Enter"})
 
 
+def diag(page, fr, name):
+    """What the client saw (ICE pairs, state) when it did not connect."""
+    try:
+        page.screenshot(path=f"{OUT}/{name}-failed.png")
+        info = fr.evaluate("""async () => { const h = window.hxc || {}; const r = {state: h.state, err: h.lastError,
+            pc: h.pc ? [h.pc.connectionState, h.pc.iceConnectionState, h.pc.iceGatheringState] : null, pairs: [], cands: []};
+            if (h.pc) { const st = await h.pc.getStats(); st.forEach(s => {
+              if (s.type === 'candidate-pair') r.pairs.push([s.state, s.nominated, s.localCandidateId, s.remoteCandidateId]);
+              if (s.type === 'remote-candidate' || s.type === 'local-candidate') r.cands.push([s.type, s.id, s.address, s.port, s.protocol, s.candidateType]); }); }
+            return r; }""")
+        print(f"DIAG {name}: {json.dumps(info)[:3000]}", flush=True)
+        print(f"DIAG sessions: {json.dumps(sessions())[:1500]}", flush=True)
+    except Exception as e:  # noqa: BLE001
+        print(f"DIAG {name}: {e}", flush=True)
+
+
 def ui_console(ctx, name, secs=90):
     """The container console page of the UI; returns (page, frame, ms to
     the first decoded picture)."""
@@ -303,9 +319,14 @@ def ui_console(ctx, name, secs=90):
     page.goto(f"{BASE}/containers/{CT}/console")
     el = page.wait_for_selector("#hxc-frame", timeout=secs * 1000)
     fr = el.content_frame()
-    fr.wait_for_function("window.hxc && (window.hxc.state === 'connected' || window.hxc.state === 'failed')",
-                         timeout=secs * 1000)
+    try:
+        fr.wait_for_function("window.hxc && (window.hxc.state === 'connected' || window.hxc.state === 'failed')",
+                             timeout=secs * 1000)
+    except Exception as e:  # noqa: BLE001
+        diag(page, fr, name)
+        check(False, f"{name}: the Horcrux Console connects ({str(e)[:120]})")
     if fr.evaluate("window.hxc.state") != "connected":
+        diag(page, fr, name)
         page.screenshot(path=f"{OUT}/{name}-failed.png")
         check(False, f"{name}: the Horcrux Console connects ({fr.evaluate('window.hxc.lastError')})")
     fr.wait_for_function("window.hxc.framesDecoded > 0", timeout=secs * 1000)

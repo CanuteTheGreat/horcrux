@@ -31,8 +31,8 @@ if [ $rc -eq 0 ]; then
   HXC_BASE=$(cat /tmp/horcrux-incus-e2e.url) HXC_OUT="$OUT" HXCT_SIBLING="$SIB" \
     HXCT_DESKTOP_BIN="$DESK" HXCT_INCUS="bash $HERE/incus_e2e.sh exec" \
     ${PY:-python3} -u "$HERE/hx_console_container_e2e.py" || rc=$?
-  docker exec "$SIB" sh -c 'tail -200 /tmp/api.log' > "$OUT/api.log" 2>/dev/null || true
-  grep -iE "hxc|console|proxy|container" "$OUT/api.log" | tail -40 || true
+  docker exec "$SIB" cat /tmp/api.log > "$OUT/api.log" 2>/dev/null || true
+  [ $rc -eq 0 ] || { echo "--- node log (console)"; grep -iE "hxc|console|proxy|ice|webrtc|session" "$OUT/api.log" | tail -60 | cut -c1-400; docker exec "$SIB" sh -c 'ip -br addr; ss -lunp | head -20' || true; }
 fi
 bash "$HERE/incus_e2e.sh" stop || true
 exit $rc
