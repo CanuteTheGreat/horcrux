@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Files of the console's files sheet (downloads, guest print jobs) and
+     nothing else of the app's storage -->
+<paths>
+    <cache-path name="hxfiles" path="hxfiles/" />
+</paths>

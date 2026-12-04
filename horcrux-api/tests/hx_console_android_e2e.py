@@ -20,7 +20,16 @@ Every check is proven on the node or in the guest, not only in the app:
 * data saver: switched on, it caps the session on the node
   (`client_max_kbps`, `client_max_fps`);
 * keystroke-to-picture latency measured in the app (input sent -> next
-  decoded frame), printed as LATENCY.
+  decoded frame), printed as LATENCY;
+* files and the guest printer (C5), against a Debian guest running the
+  Horcrux guest tools (installed by the node from the tools CD): the Files
+  button is absent for a guest without tools and present with them; the
+  sheet lists the guest's folder; a file sent by the app's upload code is
+  byte-identical in the guest (sha256sum through guest-exec); a file
+  tapped in the sheet downloads byte-identical; `lp` in the guest delivers
+  a PDF to the app and the notice offers Open/Print/Save/Dismiss; leaving
+  to the system print service and back keeps the session; the sheet in
+  dark and light (screenshots), cache files are cleaned up.
 
 The same driver runs a real phone (HXA_DEVICE_NODE / HXA_CANDIDATE: the
 node's address as the phone reaches it over the LAN; ANDROID_SERIAL picks
@@ -63,6 +72,9 @@ CANDIDATE = os.environ.get("HXA_CANDIDATE") or outbound_ip()
 RELEASE = os.environ.get("HXA_RELEASE") == "1"
 ADB = os.environ.get("HXA_ADB", "adb")
 ALPINE_ISO = os.environ["HXC_ALPINE_ISO"]
+# files step (C5): the guest tools CD and the Debian test image, both inside the node's library
+TOOLS_ISO = os.environ.get("HXA_TOOLS_ISO", "")
+LINUX_IMAGE = os.environ.get("HXA_LINUX_IMAGE", "")
 OUT = os.environ.get("HXA_OUT", "/tmp/hxa-e2e")
 PKG = "solutions.errant.horcrux"
 CTX = ssl.create_default_context()
@@ -73,14 +85,14 @@ FAILS = []
 os.makedirs(OUT, exist_ok=True)
 
 
-def call(method, path, body=None, token=None, ok=(200, 201, 202, 204)):
+def call(method, path, body=None, token=None, ok=(200, 201, 202, 204), timeout=120):
     data = None if body is None else json.dumps(body).encode()
     req = urllib.request.Request(NODE + "/api" + path, data=data, method=method)
     req.add_header("Content-Type", "application/json")
     if token:
         req.add_header("Authorization", "Bearer " + token)
     try:
-        with urllib.request.urlopen(req, context=CTX, timeout=120) as r:
+        with urllib.request.urlopen(req, context=CTX, timeout=timeout) as r:
             status, text = r.status, r.read().decode()
     except urllib.error.HTTPError as e:
         status, text = e.code, e.read().decode()
@@ -439,6 +451,9 @@ ns = session_stats()
 check(ns.get("connected") and ns.get("path") == "direct",
       f"the node sees the app's session on the direct path ({ns.get('path')}, frames sent {ns.get('frames_sent')})")
 shot("connected")
+kb_btn = ui_find(lambda n: n.get("text") == "Keyboard", timeout=60)
+check(kb_btn is not None and ui_find(by_id("files"), timeout=4) is None,
+      "no Files button for a guest without the Horcrux guest tools (hello.files is false)")
 view = [int(x) for x in st.get("view", "0x0").split("x")]
 RESULTS["connect"] = {"app": st, "node_path": ns.get("path")}
 
@@ -525,6 +540,210 @@ if lat:
     print("LATENCY " + json.dumps({f"android_{MODEL.replace(' ', '_')}_input_to_picture": RESULTS["latency_ms"]}), flush=True)
 check(len(lat) >= 5, f"input-to-picture latency measured in the app ({len(lat)} samples)")
 shot("final")
+
+# ----------------------------------------------- files and the guest printer (C5)
+def run_as(*cmd, binary=False):
+    r = subprocess.run([ADB, "exec-out", "run-as", PKG, *cmd], capture_output=True, timeout=120)
+    return r.stdout if binary else r.stdout.decode(errors="replace")
+
+
+def log_lines(prefix):
+    out = adb("logcat", "-d", "-s", "HorcruxConsole:I", check_rc=False)
+    return [l.split(": ", 1)[1] if ": " in l else l for l in out.splitlines() if prefix in l]
+
+
+def wait_log(prefix, timeout=120):
+    end = time.time() + timeout
+    while time.time() < end:
+        got = log_lines(prefix)
+        if got:
+            return got[-1]
+        time.sleep(2)
+    return None
+
+
+def gexec(vm, path, args, timeout=60):
+    _, r = call("POST", f"/vms/{vm}/guest-exec", {"path": path, "args": args, "timeout_secs": timeout},
+                token=ADMIN, ok=None, timeout=timeout + 30)
+    return r if isinstance(r, dict) else {"exit_code": None, "stdout": "", "stderr": str(r)}
+
+
+def guest_sha(vm, path):
+    r = gexec(vm, "/usr/bin/sha256sum", [path])
+    return (r.get("stdout") or "").split(" ")[0] or None
+
+
+if TOOLS_ISO and LINUX_IMAGE and not RELEASE:
+    call("POST", f"/vms/{VM}/stop", token=ADMIN, ok=None)
+    _, S2 = call("GET", "/console/settings", token=ADMIN)
+    S2.update(guest_tools=True, guest_tools_auto_install=True, guest_tools_iso=TOOLS_ISO,
+              guest_tools_retry_secs=3, guest_tools_wait_ms=2000)
+    S2["desktop"] = dict(S2["desktop"], guest_capture=True)
+    call("PUT", "/console/settings", S2, token=ADMIN)
+    VM = "hxc-android-deb"
+    call("POST", f"/vms/{VM}/stop", token=ADMIN, ok=None)
+    call("DELETE", f"/vms/{VM}", token=ADMIN, ok=None)
+    call("POST", "/vms", {
+        "id": VM, "name": VM, "hypervisor": "qemu", "architecture": "x86_64",
+        "cpus": 2, "memory": 1536, "disk_size": 6, "status": "stopped",
+        "display": {"protocol": "vnc", "video": "std", "sound": "none"},
+        "hardware": {"nets": [], "boot": ["disk"], "guest_agent": True},
+    }, token=ADMIN)
+    t0 = time.time()
+    _, vmo = call("POST", f"/vms/{VM}/import-disk", {"source": LINUX_IMAGE}, token=ADMIN, timeout=1800)
+    check(vmo.get("id") == VM, f"files: the Debian test image is imported ({time.time() - t0:.0f} s)")
+    call("POST", f"/vms/{VM}/start", token=ADMIN, ok=(200, 202))
+    t0 = time.time()
+    st = {}
+    while time.time() < t0 + 300:
+        _, st = call("GET", f"/vms/{VM}/console/guest-tools", token=ADMIN)
+        if st.get("guest_agent"):
+            break
+        time.sleep(10)
+    check(st.get("guest_agent"), f"files: the Debian guest's agent answers {time.time() - t0:.0f} s after start ({st.get('guest_os')})")
+    code, st = call("POST", f"/vms/{VM}/console/guest-tools/install", {}, token=ADMIN, ok=(202,))
+    end = time.time() + 600
+    while time.time() < end:
+        _, st = call("GET", f"/vms/{VM}/console/guest-tools", token=ADMIN)
+        if st["last_install"]["state"] != "installing":
+            break
+        time.sleep(5)
+    li = st["last_install"]
+    check(li["state"] == "installed", f"files: the node installed the Horcrux guest tools from the tools CD ({li.get('report', {}).get('message')})")
+    if li["state"] != "installed":
+        raise SystemExit(f"FAIL guest tools install: {li}")
+    prep = gexec(VM, "/bin/sh", ["-c", "mkdir -p /root/Downloads /root/docs && head -c 1048589 /dev/urandom > /root/docs/report.txt"])
+    check(prep.get("exit_code") == 0, f"files: test files created in the guest through the guest agent ({(prep.get('stderr') or '')[-200:]!r})")
+    gsha_report = guest_sha(VM, "/root/docs/report.txt")
+
+    # the app, against the Debian guest with tools
+    night_before = adb("shell", "cmd", "uimode", "night", check_rc=False).strip()
+    adb("shell", "cmd", "uimode", "night", "no", check_rc=False)
+    start_app(vpad="off", touchMode="touch", dataSaver="off")
+    st = wait_app(lambda s: int(s.get("decoded", 0)) >= 5, timeout=180)
+    check(int(st.get("decoded", 0)) >= 5, f"files: the app shows the Debian guest ({st.get('decoded')} frames decoded)")
+    btn = ui_find(by_id("files"), timeout=120)
+    check(btn is not None, "the Files button appears for a guest with the guest tools (hello.files)")
+    if btn is None:
+        raise SystemExit("FAIL no Files button")
+    ui_tap(btn)
+    sheet = ui_find(by_id("files_sheet"), timeout=30)
+    check(sheet is not None, "tapping Files opens the files sheet")
+    names = []
+    end = time.time() + 40
+    while time.time() < end:
+        names = [n.get("text", "") for n in ui_dump()]
+        if "Downloads/" in names and "docs/" in names:
+            break
+        time.sleep(2)
+    lst = wait_log("files listing path=", 20)
+    check("Downloads/" in names and "docs/" in names,
+          f"the sheet lists the guest's root with folders first ({[n for n in names if n][:8]}; core: {lst})")
+    shot("files-sheet-light")
+    light_l = screen_luma()
+    adb("shell", "cmd", "uimode", "night", "yes", check_rc=False)
+    time.sleep(4)
+    still = ui_find(by_id("files_sheet"), timeout=20)
+    names2 = [n.get("text", "") for n in ui_dump()]
+    shot("files-sheet-dark")
+    dark_l = screen_luma()
+    check(still is not None and "Downloads/" in names2 and light_l > dark_l + 40,
+          f"the sheet follows the device's light/dark setting live (luma {light_l:.0f} light, {dark_l:.0f} dark), listing kept")
+    RESULTS["files_theme"] = {"light_luma": round(light_l), "dark_luma": round(dark_l)}
+
+    # open Downloads, upload (the document picker cannot be driven: a debug hook hands its content URI to the same code)
+    ui_tap(ui_find(lambda n: n.get("text") == "Downloads/", timeout=20))
+    crumb = ui_find(lambda n: n.get("text") == "Downloads" and n.get("resource-id") == "", timeout=20) or \
+        ui_find(lambda n: n.get("text") == "Downloads", timeout=20)
+    check(crumb is not None, "tapping a folder opens it (the breadcrumb shows Downloads)")
+    data = os.urandom(3 * 1024 * 1024 + 4321)
+    want = hashlib.sha256(data).hexdigest()
+    local = os.path.join(OUT, "hxa-upload.bin")
+    with open(local, "wb") as f:
+        f.write(data)
+    adb("push", local, "/data/local/tmp/hxa-seed.bin")
+    run_as("sh", "-c", "mkdir -p cache/hxfiles/seed && cp /data/local/tmp/hxa-seed.bin cache/hxfiles/seed/up.bin")
+    t0 = time.time()
+    adb("shell", "am", "broadcast", "-a", "solutions.errant.horcrux.AUTOTEST", "-p", PKG, "--es", "cmd", "upload", "--es", "name", "up.bin")
+    done = wait_log("files done up=true name=up.bin", 240)
+    secs = time.time() - t0
+    gpath = (re.search(r"path=(.*)$", done).group(1).strip() if done else "")
+    check(bool(done) and gpath.endswith("up.bin"), f"the upload finished in {secs:.1f} s as {gpath!r}")
+    got = guest_sha(VM, f"/root/{gpath}") if gpath else None
+    check(got == want, f"the uploaded file in the guest is byte-identical (sha256 {got} vs {want})")
+    row = ui_find(lambda n: n.get("text", "").startswith("Uploaded to"), timeout=20)
+    check(row is not None, "the transfers list shows the finished upload")
+    check(run_as("ls", "cache/hxfiles/up").split() == [], "the cache copy of the uploaded file is removed")
+    RESULTS["files_upload"] = {"bytes": len(data), "secs": round(secs, 2)}
+    shot("files-upload")
+
+    # download: up one folder, into docs, tap report.txt
+    ui_tap(ui_find(by_id("files_up"), timeout=20))
+    ui_tap(ui_find(lambda n: n.get("text") == "docs/", timeout=30))
+    rep_row = ui_find(lambda n: n.get("text") == "report.txt", timeout=30)
+    check(rep_row is not None, "docs lists report.txt with its size")
+    ui_tap(rep_row)
+    done = wait_log("files done up=false name=report.txt", 180)
+    lpath = (re.search(r"path=(.*)$", done).group(1).strip() if done else "")
+    body = run_as("cat", lpath, binary=True) if lpath else b""
+    check(len(body) == 1048589 and hashlib.sha256(body).hexdigest() == gsha_report,
+          f"tapping report.txt downloads it into the app cache, byte-identical ({len(body)} bytes)")
+    save_b = ui_find(lambda n: n.get("text") == "Save", timeout=20)
+    share_b = ui_find(lambda n: n.get("text") == "Share", timeout=20)
+    check(save_b is not None and share_b is not None, "the finished download offers Save (document picker) and Share")
+    shot("files-download")
+    RESULTS["files_download"] = {"bytes": len(body)}
+    ui_tap(ui_find(by_id("files_close"), timeout=20))
+    time.sleep(1)
+
+    # a print job from the guest
+    pr = gexec(VM, "/bin/sh", ["-c", "printf 'Horcrux Console print test\\n' > /tmp/p.txt && lpstat -v && lp -d Horcrux /tmp/p.txt"], 60)
+    check(pr.get("exit_code") == 0, f"files: lp in the guest printed to the Horcrux printer ({(pr.get('stdout') or '')[-100:]!r} {(pr.get('stderr') or '')[-100:]!r})")
+    pl = wait_log("files print name=", 120)
+    ppath = (re.search(r"path=(.*)$", pl).group(1).strip() if pl else "")
+    head = run_as("head", "-c", "5", ppath, binary=True) if ppath else b""
+    psize = len(run_as("cat", ppath, binary=True)) if ppath else 0
+    check(head == b"%PDF-" and psize > 200 and ppath.endswith(".pdf"),
+          f"the print job arrives in the app as a PDF file ({ppath.rsplit('/', 1)[-1]}, {psize} bytes)")
+    notice = ui_find(by_id("print_bar"), timeout=30)
+    btns = {t: ui_find(lambda n, t=t: n.get("text") == t, timeout=5) for t in ("Open", "Print", "Save", "Dismiss")}
+    check(notice is not None and all(btns.values()), "the print notice offers Open, Print, Save and Dismiss")
+    shot("print-notice-dark")
+    adb("shell", "cmd", "uimode", "night", "no", check_rc=False)
+    time.sleep(4)
+    shot("print-notice-light")
+    # Print: Android's print service takes the screen; coming back, the session lives
+    frames0 = int(app_stats().get("decoded", 0))
+    ui_tap(ui_find(lambda n: n.get("text") == "Print", timeout=20))
+    time.sleep(6)
+    focus = adb("shell", "dumpsys", "window", check_rc=False).split("mCurrentFocus=", 1)[-1][:200]
+    shot("print-service")
+    check(PKG + "/" not in focus, f"Print hands the PDF to Android's print service (focus: {focus.strip()[:80]})")
+    adb("shell", "input", "keyevent", "KEYCODE_BACK", check_rc=False)
+    time.sleep(2)
+    adb("shell", "input", "keyevent", "KEYCODE_BACK", check_rc=False)
+    time.sleep(5)
+    back = adb("shell", "dumpsys", "window", check_rc=False).split("mCurrentFocus=", 1)[-1][:200]
+    ns = session_stats()
+    st = wait_app(lambda s: int(s.get("decoded", 0)) > frames0 + 5, timeout=60)
+    check(PKG in back and ns.get("connected") and int(st.get("decoded", 0)) > frames0 + 5,
+          f"back from the print service the console session lives and decodes again (decoded {frames0} -> {st.get('decoded')}; node connected {ns.get('connected')})")
+    dis = ui_find(lambda n: n.get("text") == "Dismiss", timeout=30)
+    if dis is not None:
+        ui_tap(dis)
+    time.sleep(2)
+    check(bool(ppath) and run_as("ls", ppath).strip() == "", "Dismiss deletes the print job file")
+    # nothing of the transfers outlives the session
+    adb("shell", "am", "force-stop", PKG)
+    start_app(vpad="off", touchMode="touch", dataSaver="off")
+    time.sleep(8)
+    left = run_as("find", "cache/hxfiles", "-type", "f").split()
+    check(left == [], f"no transfer or print file is left in the cache after a new start ({left[:3]})")
+    restore = "auto" if "auto" in night_before else ("yes" if "yes" in night_before else "no")
+    adb("shell", "cmd", "uimode", "night", restore, check_rc=False)
+    call("POST", f"/vms/{VM}/stop", token=ADMIN, ok=None)
+else:
+    print("SKIP files: no guest tools CD / Debian test image given (HXA_TOOLS_ISO, HXA_LINUX_IMAGE)", flush=True)
 
 print("RESULTS " + json.dumps(RESULTS), flush=True)
 with open(os.path.join(OUT, "results.json"), "w") as f:
