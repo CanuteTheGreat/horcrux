@@ -12,18 +12,25 @@ use std::path::PathBuf;
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct HorcruxConfig {
     /// Server configuration
+    #[serde(default)]
     pub server: ServerConfig,
     /// Storage paths configuration
+    #[serde(default)]
     pub paths: PathsConfig,
     /// Database configuration
+    #[serde(default)]
     pub database: DatabaseConfig,
     /// TLS/SSL configuration
+    #[serde(default)]
     pub tls: TlsConfig,
     /// QEMU configuration
+    #[serde(default)]
     pub qemu: QemuConfig,
     /// Logging configuration
+    #[serde(default)]
     pub logging: LoggingConfig,
     /// CNI (Container Networking Interface) configuration
+    #[serde(default)]
     pub cni: CniConfig,
     /// Backup scheduler and LXC settings (`[backup]`)
     #[serde(default)]
@@ -893,5 +900,19 @@ mod tests {
         let c: BackupConfig = toml::from_str("scheduler_tick_secs = 60").unwrap();
         assert_eq!(c.scheduler_tick_secs, 60);
         assert_eq!(c.lxc_path, PathBuf::from("/var/lib/lxc"));
+    }
+}
+
+#[cfg(test)]
+mod partial_file_tests {
+    use super::*;
+
+    /// A config.toml that sets only `[auth]` (as the docs and conf.d say) must
+    /// apply, not be dropped whole for the missing sections.
+    #[test]
+    fn a_file_with_only_auth_applies() {
+        let c: HorcruxConfig = toml::from_str("[auth]\noperator_groups = [\"hxvm\"]\n").unwrap();
+        assert_eq!(c.auth.operator_groups, vec!["hxvm".to_string()]);
+        assert_eq!(c.server.port, HorcruxConfig::default().server.port);
     }
 }
