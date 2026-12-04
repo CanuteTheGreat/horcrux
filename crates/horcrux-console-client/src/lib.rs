@@ -11,8 +11,10 @@
 //!   data channels; input in, video/audio/control out.
 //! * [`touch`]: the web client's touch gesture model (tap, hold-drag,
 //!   trackpad mode, two-finger scroll and right click, pinch zoom).
+//! * [`files`]: file/drive transfer and the guest printer (C5).
 //! * [`keys`], [`pad`], [`link`]: text to key codes, the 16-byte gamepad
 //!   state, `horcrux-console://` links.
+pub mod files;
 pub mod keys;
 pub mod link;
 pub mod net;
@@ -43,6 +45,9 @@ pub struct Options {
     pub connect_timeout_ms: u64,
     /// Receive the guest's audio (Opus) as well as video.
     pub audio: bool,
+    /// Where print jobs of the guest's Horcrux printer are saved (C5);
+    /// empty = a `horcrux-console-print` folder in the temporary directory.
+    pub print_dir: String,
 }
 
 impl Default for Options {
@@ -57,6 +62,7 @@ impl Default for Options {
             cert_sha256: String::new(),
             connect_timeout_ms: 15_000,
             audio: false,
+            print_dir: String::new(),
         }
     }
 }

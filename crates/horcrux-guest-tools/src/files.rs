@@ -1,0 +1,967 @@
+//! File and drive redirection and the Horcrux printer (C5), the same on
+//! every guest OS: the node lists directories under the file root, uploads
+//! into it and downloads from it; finished print jobs in the spool go to
+//! the client. Wire format: `horcrux-guest-proto` (`FileList` ...
+//! `FileCancel`), flow control by the receiver's acknowledgements
+//! (`FileStatus::bytes`), never more than the node's window in flight.
+//!
+//! Nothing outside the root is reachable: every request path is checked
+//! part by part ([`proto::safe_rel_path`]) and the resolved directory must
+//! still be under the canonical root (a symbolic link pointing out is
+//! refused). An upload never overwrites: it is written to a hidden part
+//! file and renamed to a free name when complete.
+use crate::agent::Out;
+use horcrux_guest_proto::{
+    self as proto, FileEntry, FileGet, FileList, FileListing, FileOpen, FileStatus, HostHello, Msg,
+    GUEST_ID_BASE,
+};
+use std::collections::HashMap;
+use std::fs::File;
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
+
+/// Where files live for this guest, from the platform.
+#[derive(Debug, Clone)]
+pub struct Root {
+    pub dir: PathBuf,
+    /// Owner given to what an upload creates (Linux: the user whose home
+    /// the root is; the agent runs as root).
+    pub owner: Option<(u32, u32)>,
+}
+
+/// Acknowledgement state of one outgoing transfer.
+struct Sending {
+    acked: Mutex<(u64, bool, Option<String>)>,
+    cv: Condvar,
+    cancel: AtomicBool,
+}
+
+struct Upload {
+    file: File,
+    part: PathBuf,
+    dir: PathBuf,
+    name: String,
+    size: u64,
+    got: u64,
+}
+
+pub struct Files {
+    root: Option<Root>,
+    stall: Duration,
+    /// The node allows files for the connected session.
+    allowed: Arc<AtomicBool>,
+    /// ...and print jobs.
+    print_allowed: Arc<AtomicBool>,
+    window: Arc<AtomicU32>,
+    chunk: Arc<AtomicU32>,
+    max_bytes: u64,
+    uploads: HashMap<u32, Upload>,
+    sending: Arc<Mutex<HashMap<u32, Arc<Sending>>>>,
+    /// Print jobs sent, by transfer id: removed from the spool when done.
+    printing: Arc<Mutex<HashMap<u32, PathBuf>>>,
+    spool: Option<PathBuf>,
+    poll: Duration,
+    watcher: bool,
+    next_guest_id: Arc<AtomicU32>,
+}
+
+fn part_name(name: &str) -> String {
+    format!(".{name}.hxpart")
+}
+
+/// `name`, else `name (1).ext`, `name (2).ext`, ... whichever does not
+/// exist in `dir`.
+pub fn free_name(dir: &Path, name: &str) -> String {
+    if !dir.join(name).exists() {
+        return name.to_string();
+    }
+    let (stem, ext) = match name.rfind('.') {
+        Some(i) if i > 0 => (&name[..i], &name[i..]),
+        _ => (name, ""),
+    };
+    (1..)
+        .map(|n| format!("{stem} ({n}){ext}"))
+        .find(|c| !dir.join(c).exists())
+        .unwrap_or_else(|| name.to_string())
+}
+
+/// Resolve a request path under the root; `None` when it is not a safe
+/// relative path or leads outside the root.
+pub fn resolve(root: &Path, rel: &str) -> Option<PathBuf> {
+    if !proto::safe_rel_path(rel) {
+        return None;
+    }
+    let base = root.canonicalize().ok()?;
+    let mut p = base.clone();
+    for part in rel.split('/').filter(|s| !s.is_empty()) {
+        p.push(part);
+    }
+    let real = p.canonicalize().ok()?;
+    real.starts_with(&base).then_some(real)
+}
+
+fn mtime(m: &std::fs::Metadata) -> i64 {
+    m.modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+/// The entries of a directory: folders first, then by name (case
+/// insensitive); part files of running uploads are not shown.
+pub fn list_dir(dir: &Path) -> Result<Vec<FileEntry>, String> {
+    let mut v: Vec<FileEntry> = std::fs::read_dir(dir)
+        .map_err(|e| e.to_string())?
+        .filter_map(Result::ok)
+        .filter_map(|e| {
+            let name = e.file_name().to_string_lossy().into_owned();
+            if name.ends_with(".hxpart") {
+                return None;
+            }
+            // follows links: a link to a folder lists as a folder
+            let m = std::fs::metadata(e.path()).ok()?;
+            Some(FileEntry {
+                name,
+                dir: m.is_dir(),
+                size: if m.is_dir() { 0 } else { m.len() },
+                mtime: mtime(&m),
+            })
+        })
+        .collect();
+    v.sort_by(|a, b| {
+        b.dir
+            .cmp(&a.dir)
+            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+    });
+    Ok(v)
+}
+
+#[cfg(unix)]
+fn give(path: &Path, owner: Option<(u32, u32)>) {
+    if let Some((u, g)) = owner {
+        let _ = std::os::unix::fs::chown(path, Some(u), Some(g));
+    }
+}
+#[cfg(not(unix))]
+fn give(_: &Path, _: Option<(u32, u32)>) {}
+
+impl Files {
+    pub fn new(root: Option<Root>, spool: Option<PathBuf>, stall_ms: u64, poll_ms: u64) -> Self {
+        Self {
+            root,
+            stall: Duration::from_millis(stall_ms),
+            allowed: Arc::new(AtomicBool::new(false)),
+            print_allowed: Arc::new(AtomicBool::new(false)),
+            window: Arc::new(AtomicU32::new(1 << 20)),
+            chunk: Arc::new(AtomicU32::new(32 << 10)),
+            max_bytes: 0,
+            uploads: HashMap::new(),
+            sending: Arc::new(Mutex::new(HashMap::new())),
+            printing: Arc::new(Mutex::new(HashMap::new())),
+            spool,
+            poll: Duration::from_millis(poll_ms),
+            watcher: false,
+            next_guest_id: Arc::new(AtomicU32::new(GUEST_ID_BASE)),
+        }
+    }
+
+    pub fn has_root(&self) -> bool {
+        self.root.is_some()
+    }
+
+    /// The root can change between viewers (a user logged in since).
+    pub fn set_root(&mut self, root: Option<Root>) {
+        self.root = root;
+    }
+
+    /// The printer can appear later (CUPS started after the agent).
+    pub fn set_spool(&mut self, spool: Option<PathBuf>) {
+        if spool.is_some() {
+            self.spool = spool;
+        }
+    }
+
+    pub fn has_spool(&self) -> bool {
+        self.spool.is_some()
+    }
+
+    /// A node (re)connected: what it allows now. Transfers of the previous
+    /// connection are over (their peer is gone).
+    pub fn host_hello(&mut self, h: &HostHello, out: &Out) {
+        self.reset();
+        self.allowed.store(h.files, Ordering::Relaxed);
+        if h.file_window > 0 {
+            self.window.store(h.file_window, Ordering::Relaxed);
+        }
+        if h.file_chunk > 0 {
+            self.chunk
+                .store(h.file_chunk.clamp(1024, 1 << 20), Ordering::Relaxed);
+        }
+        self.max_bytes = h.file_max_bytes;
+        self.print_allowed
+            .store(h.files && h.print, Ordering::Relaxed);
+        if h.files && h.print && !self.watcher {
+            if let Some(dir) = self.spool.clone() {
+                self.watcher = true;
+                self.watch_spool(dir, out.clone());
+            }
+        }
+    }
+
+    /// The node went away: drop partial uploads, stop senders.
+    pub fn reset(&mut self) {
+        self.allowed.store(false, Ordering::Relaxed);
+        self.print_allowed.store(false, Ordering::Relaxed);
+        for (_, u) in self.uploads.drain() {
+            drop(u.file);
+            let _ = std::fs::remove_file(&u.part);
+        }
+        if let Ok(mut m) = self.sending.lock() {
+            for (_, s) in m.drain() {
+                s.cancel.store(true, Ordering::Relaxed);
+                s.cv.notify_all();
+            }
+        }
+        if let Ok(mut p) = self.printing.lock() {
+            p.clear();
+        }
+    }
+
+    fn refuse(out: &Out, id: u32, why: impl Into<String>) {
+        let _ = out.send(Msg::FileStatus(FileStatus {
+            id,
+            error: Some(why.into()),
+            ..Default::default()
+        }));
+    }
+
+    /// Handle one file message from the node. Returns false for messages
+    /// that are not file messages.
+    pub fn handle(&mut self, m: Msg, out: &Out) -> bool {
+        let allowed = self.allowed.load(Ordering::Relaxed);
+        match m {
+            Msg::FileList(FileList { req, path }) => {
+                let r = match (&self.root, allowed) {
+                    (_, false) => Err("file transfer is not allowed in this session".to_string()),
+                    (None, _) => Err("this guest has no file folder".to_string()),
+                    (Some(root), true) => match resolve(&root.dir, &path) {
+                        None => Err("no such folder".to_string()),
+                        Some(d) => list_dir(&d).map(|e| (root.dir.display().to_string(), e)),
+                    },
+                };
+                let l = match r {
+                    Ok((root, entries)) => FileListing {
+                        req,
+                        path,
+                        root,
+                        entries,
+                        error: None,
+                    },
+                    Err(e) => FileListing {
+                        req,
+                        path,
+                        error: Some(e),
+                        ..Default::default()
+                    },
+                };
+                let _ = out.send(Msg::FileListing(l));
+            }
+            Msg::FileOpen(o) => self.open_upload(o, allowed, out),
+            Msg::FileData(d) => {
+                let Some(u) = self.uploads.get_mut(&d.id) else {
+                    return true;
+                };
+                let end = u.got + d.data.len() as u64;
+                let err = if d.offset != u.got {
+                    Some(format!("data at {} but {} expected", d.offset, u.got))
+                } else if end > u.size {
+                    Some("more data than the announced size".into())
+                } else {
+                    u.file.write_all(&d.data).err().map(|e| e.to_string())
+                };
+                if let Some(e) = err {
+                    let u = self.uploads.remove(&d.id).unwrap();
+                    drop(u.file);
+                    let _ = std::fs::remove_file(&u.part);
+                    Self::refuse(out, d.id, e);
+                    return true;
+                }
+                u.got = end;
+                if u.got == u.size {
+                    let u = self.uploads.remove(&d.id).unwrap();
+                    self.finish_upload(d.id, u, out);
+                } else {
+                    let _ = out.send(Msg::FileStatus(FileStatus {
+                        id: d.id,
+                        bytes: u.got,
+                        ..Default::default()
+                    }));
+                }
+            }
+            Msg::FileGet(FileGet { id, path }) => self.start_download(id, &path, allowed, out),
+            Msg::FileStatus(st) => {
+                let s = self
+                    .sending
+                    .lock()
+                    .ok()
+                    .and_then(|m| m.get(&st.id).cloned());
+                if let Some(s) = s {
+                    if let Ok(mut a) = s.acked.lock() {
+                        a.0 = a.0.max(st.bytes);
+                        a.1 |= st.done;
+                        if st.error.is_some() {
+                            a.2 = st.error.clone();
+                        }
+                    }
+                    s.cv.notify_all();
+                }
+            }
+            Msg::FileCancel(id) => {
+                if let Some(u) = self.uploads.remove(&id) {
+                    drop(u.file);
+                    let _ = std::fs::remove_file(&u.part);
+                }
+                let s = self.sending.lock().ok().and_then(|mut m| m.remove(&id));
+                if let Some(s) = s {
+                    s.cancel.store(true, Ordering::Relaxed);
+                    s.cv.notify_all();
+                }
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    fn open_upload(&mut self, o: FileOpen, allowed: bool, out: &Out) {
+        if !allowed {
+            return Self::refuse(out, o.id, "file transfer is not allowed in this session");
+        }
+        let Some(root) = self.root.clone() else {
+            return Self::refuse(out, o.id, "this guest has no file folder");
+        };
+        if o.id >= GUEST_ID_BASE || self.uploads.contains_key(&o.id) {
+            return Self::refuse(out, o.id, "bad transfer id");
+        }
+        if !proto::safe_file_name(&o.name) {
+            return Self::refuse(out, o.id, "this file name cannot be used here");
+        }
+        if self.max_bytes > 0 && o.size > self.max_bytes {
+            return Self::refuse(out, o.id, "the file is larger than the node allows");
+        }
+        let Some(dir) = resolve(&root.dir, &o.path).filter(|d| d.is_dir()) else {
+            return Self::refuse(out, o.id, "no such folder");
+        };
+        let part = dir.join(part_name(&format!("{}-{}", o.id, o.name)));
+        let file = match File::create(&part) {
+            Ok(f) => f,
+            Err(e) => return Self::refuse(out, o.id, e.to_string()),
+        };
+        let u = Upload {
+            file,
+            part,
+            dir,
+            name: o.name,
+            size: o.size,
+            got: 0,
+        };
+        if o.size == 0 {
+            self.finish_upload(o.id, u, out);
+        } else {
+            self.uploads.insert(o.id, u);
+            let _ = out.send(Msg::FileStatus(FileStatus {
+                id: o.id,
+                ..Default::default()
+            }));
+        }
+    }
+
+    fn finish_upload(&mut self, id: u32, mut u: Upload, out: &Out) {
+        let r = u.file.flush().and_then(|_| u.file.sync_all());
+        drop(u.file);
+        let name = free_name(&u.dir, &u.name);
+        let dst = u.dir.join(&name);
+        let r = r.and_then(|_| std::fs::rename(&u.part, &dst));
+        if let Err(e) = r {
+            let _ = std::fs::remove_file(&u.part);
+            return Self::refuse(out, id, e.to_string());
+        }
+        let owner = self.root.as_ref().and_then(|r| r.owner);
+        give(&dst, owner);
+        let rel = self
+            .root
+            .as_ref()
+            .and_then(|r| r.dir.canonicalize().ok())
+            .and_then(|r| dst.strip_prefix(r).ok().map(|p| p.to_path_buf()))
+            .map(|p| {
+                p.components()
+                    .map(|c| c.as_os_str().to_string_lossy().into_owned())
+                    .collect::<Vec<_>>()
+                    .join("/")
+            })
+            .unwrap_or(name);
+        let _ = out.send(Msg::FileStatus(FileStatus {
+            id,
+            bytes: u.size,
+            done: true,
+            error: None,
+            path: Some(rel),
+        }));
+    }
+
+    fn start_download(&mut self, id: u32, path: &str, allowed: bool, out: &Out) {
+        if !allowed {
+            return Self::refuse(out, id, "file transfer is not allowed in this session");
+        }
+        let Some(root) = &self.root else {
+            return Self::refuse(out, id, "this guest has no file folder");
+        };
+        if id >= GUEST_ID_BASE {
+            return Self::refuse(out, id, "bad transfer id");
+        }
+        let Some(p) = resolve(&root.dir, path).filter(|p| p.is_file()) else {
+            return Self::refuse(out, id, "no such file");
+        };
+        let name = p
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        self.send_file(id, "file", p, name, String::new(), out.clone(), None);
+    }
+
+    /// Send a file to the node on its own thread, inside the window.
+    #[allow(clippy::too_many_arguments)]
+    fn send_file(
+        &self,
+        id: u32,
+        kind: &str,
+        path: PathBuf,
+        name: String,
+        mime: String,
+        out: Out,
+        on_done: Option<Box<dyn FnOnce(bool) + Send>>,
+    ) {
+        let st = Arc::new(Sending {
+            acked: Mutex::new((0, false, None)),
+            cv: Condvar::new(),
+            cancel: AtomicBool::new(false),
+        });
+        if let Ok(mut m) = self.sending.lock() {
+            m.insert(id, st.clone());
+        }
+        let sending = self.sending.clone();
+        let (window, chunk, stall) = (self.window.clone(), self.chunk.clone(), self.stall);
+        let max = self.max_bytes;
+        let kind = kind.to_string();
+        std::thread::spawn(move || {
+            let r = send_loop(
+                id, &kind, &path, &name, &mime, &out, &st, &window, &chunk, stall, max,
+            );
+            if let Ok(mut m) = sending.lock() {
+                m.remove(&id);
+            }
+            if let Err(e) = &r {
+                if !st.cancel.load(Ordering::Relaxed) {
+                    Files::refuse(&out, id, e.clone());
+                }
+            }
+            if let Some(f) = on_done {
+                f(r.is_ok());
+            }
+        });
+    }
+
+    /// Finished jobs in the spool (`*.pdf` / `*.ps`, renamed there by the
+    /// backend when complete) go to the client one at a time; a job is
+    /// removed once the client has it all.
+    fn watch_spool(&self, dir: PathBuf, out: Out) {
+        let allowed = self.print_allowed.clone();
+        let printing = self.printing.clone();
+        let next = self.next_guest_id.clone();
+        let poll = self.poll;
+        let me = Files {
+            root: None,
+            stall: self.stall,
+            allowed: self.allowed.clone(),
+            print_allowed: self.print_allowed.clone(),
+            window: self.window.clone(),
+            chunk: self.chunk.clone(),
+            max_bytes: 0,
+            uploads: HashMap::new(),
+            sending: self.sending.clone(),
+            printing: self.printing.clone(),
+            spool: None,
+            poll,
+            watcher: true,
+            next_guest_id: self.next_guest_id.clone(),
+        };
+        std::thread::spawn(move || loop {
+            std::thread::sleep(poll);
+            if !allowed.load(Ordering::Relaxed) {
+                continue;
+            }
+            let busy = printing.lock().map(|p| !p.is_empty()).unwrap_or(true);
+            if busy {
+                continue;
+            }
+            #[cfg(windows)]
+            crate::windows::print::claim(&dir);
+            let Some(job) = next_job(&dir) else { continue };
+            let id = next.fetch_add(1, Ordering::Relaxed).max(GUEST_ID_BASE);
+            let mime = match job.extension().and_then(|e| e.to_str()) {
+                Some("pdf") => "application/pdf",
+                Some("ps") => "application/postscript",
+                _ => "application/octet-stream",
+            }
+            .to_string();
+            let name = job
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "print.pdf".into());
+            if let Ok(mut p) = printing.lock() {
+                p.insert(id, job.clone());
+            }
+            let pr = printing.clone();
+            let jp = job.clone();
+            me.send_file(
+                id,
+                "print",
+                job,
+                name,
+                mime,
+                out.clone(),
+                Some(Box::new(move |ok| {
+                    if ok {
+                        let _ = std::fs::remove_file(&jp);
+                    }
+                    if let Ok(mut p) = pr.lock() {
+                        p.remove(&id);
+                    }
+                })),
+            );
+        });
+    }
+}
+
+/// The oldest finished job in the spool.
+pub fn next_job(dir: &Path) -> Option<PathBuf> {
+    std::fs::read_dir(dir)
+        .ok()?
+        .filter_map(Result::ok)
+        .filter(|e| {
+            let n = e.file_name().to_string_lossy().into_owned();
+            // job.pdf: the Windows printer's port file, still being
+            // written until the agent claims it under a name of its own
+            !n.starts_with('.') && n != "job.pdf" && (n.ends_with(".pdf") || n.ends_with(".ps"))
+        })
+        .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path())))
+        .min()
+        .map(|(_, p)| p)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn send_loop(
+    id: u32,
+    kind: &str,
+    path: &Path,
+    name: &str,
+    mime: &str,
+    out: &Out,
+    st: &Sending,
+    window: &AtomicU32,
+    chunk: &AtomicU32,
+    stall: Duration,
+    max: u64,
+) -> Result<(), String> {
+    let mut f = File::open(path).map_err(|e| e.to_string())?;
+    let size = f.metadata().map_err(|e| e.to_string())?.len();
+    if max > 0 && size > max {
+        return Err("the file is larger than the node allows".into());
+    }
+    out.send(Msg::FileOpen(FileOpen {
+        id,
+        kind: kind.into(),
+        path: String::new(),
+        name: name.into(),
+        size,
+        mime: mime.into(),
+    }))
+    .map_err(|_| "port closed".to_string())?;
+    let mut off = 0u64;
+    let mut buf = vec![0u8; chunk.load(Ordering::Relaxed) as usize];
+    loop {
+        // wait for room in the window (or the end)
+        let mut last = Instant::now();
+        let mut seen = 0u64;
+        loop {
+            if st.cancel.load(Ordering::Relaxed) {
+                return Err("cancelled".into());
+            }
+            let a = st.acked.lock().map_err(|_| "lock")?;
+            if let Some(e) = &a.2 {
+                return Err(e.clone());
+            }
+            if a.1 && off >= size {
+                return Ok(());
+            }
+            if a.0 != seen {
+                seen = a.0;
+                last = Instant::now();
+            }
+            let room = off < size && off - a.0.min(off) < window.load(Ordering::Relaxed) as u64;
+            if room {
+                break;
+            }
+            if last.elapsed() > stall {
+                return Err("the receiver stopped answering".into());
+            }
+            let _ = st.cv.wait_timeout(a, Duration::from_millis(200));
+        }
+        let n = f.read(&mut buf).map_err(|e| e.to_string())?;
+        if n == 0 {
+            return Err("the file got shorter while it was sent".into());
+        }
+        let n = n.min((size - off) as usize);
+        out.send(Msg::FileData(proto::FileData {
+            id,
+            offset: off,
+            data: buf[..n].to_vec(),
+        }))
+        .map_err(|_| "port closed".to_string())?;
+        off += n as u64;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::mpsc;
+
+    fn tmp(tag: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("hxgt-files-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    fn hh(files: bool) -> HostHello {
+        HostHello {
+            files,
+            print: files,
+            file_window: 64 << 10,
+            file_chunk: 16 << 10,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn names_never_overwrite() {
+        let d = tmp("names");
+        assert_eq!(free_name(&d, "a.txt"), "a.txt");
+        std::fs::write(d.join("a.txt"), "x").unwrap();
+        std::fs::write(d.join("a (1).txt"), "x").unwrap();
+        assert_eq!(free_name(&d, "a.txt"), "a (2).txt");
+        std::fs::write(d.join("noext"), "x").unwrap();
+        assert_eq!(free_name(&d, "noext"), "noext (1)");
+        std::fs::write(d.join(".bashrc"), "x").unwrap();
+        assert_eq!(free_name(&d, ".bashrc"), ".bashrc (1)");
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn paths_stay_under_the_root() {
+        let d = tmp("resolve");
+        let root = d.join("home");
+        std::fs::create_dir_all(root.join("Docs")).unwrap();
+        std::fs::create_dir_all(d.join("secret")).unwrap();
+        std::os::unix::fs::symlink(d.join("secret"), root.join("out")).unwrap();
+        std::os::unix::fs::symlink(root.join("Docs"), root.join("in")).unwrap();
+        assert!(resolve(&root, "Docs").is_some());
+        assert!(resolve(&root, "").is_some());
+        assert!(
+            resolve(&root, "in").is_some(),
+            "a link inside the root is fine"
+        );
+        assert!(
+            resolve(&root, "out").is_none(),
+            "a link out of the root is refused"
+        );
+        assert!(resolve(&root, "../secret").is_none());
+        assert!(resolve(&root, "/etc").is_none());
+        assert!(resolve(&root, "missing").is_none());
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn upload_list_download_and_refusals() {
+        let d = tmp("flow");
+        std::fs::create_dir_all(d.join("Downloads")).unwrap();
+        let (tx, rx) = mpsc::sync_channel::<Msg>(1024);
+        let mut f = Files::new(
+            Some(Root {
+                dir: d.clone(),
+                owner: None,
+            }),
+            None,
+            2000,
+            100,
+        );
+        // not allowed before the node says so
+        f.handle(
+            Msg::FileList(FileList {
+                req: 1,
+                path: String::new(),
+            }),
+            &tx,
+        );
+        match rx.recv().unwrap() {
+            Msg::FileListing(l) => assert!(l.error.is_some()),
+            m => panic!("{m:?}"),
+        }
+        f.host_hello(&hh(true), &tx);
+        // upload 40000 bytes in three pieces
+        let data: Vec<u8> = (0..40000u32).map(|i| (i % 251) as u8).collect();
+        f.handle(
+            Msg::FileOpen(FileOpen {
+                id: 5,
+                kind: "file".into(),
+                path: "Downloads".into(),
+                name: "a b.bin".into(),
+                size: data.len() as u64,
+                ..Default::default()
+            }),
+            &tx,
+        );
+        assert!(matches!(
+            rx.recv().unwrap(),
+            Msg::FileStatus(FileStatus {
+                id: 5,
+                bytes: 0,
+                done: false,
+                error: None,
+                ..
+            })
+        ));
+        let mut off = 0;
+        for c in data.chunks(16384) {
+            f.handle(
+                Msg::FileData(proto::FileData {
+                    id: 5,
+                    offset: off,
+                    data: c.to_vec(),
+                }),
+                &tx,
+            );
+            off += c.len() as u64;
+        }
+        let mut last = None;
+        while let Ok(m) = rx.try_recv() {
+            last = Some(m);
+        }
+        match last.unwrap() {
+            Msg::FileStatus(s) => {
+                assert!(s.done && s.error.is_none(), "{s:?}");
+                assert_eq!(s.path.as_deref(), Some("Downloads/a b.bin"));
+            }
+            m => panic!("{m:?}"),
+        }
+        assert_eq!(std::fs::read(d.join("Downloads/a b.bin")).unwrap(), data);
+        // list shows it (no part files)
+        f.handle(
+            Msg::FileList(FileList {
+                req: 2,
+                path: "Downloads".into(),
+            }),
+            &tx,
+        );
+        match rx.recv().unwrap() {
+            Msg::FileListing(l) => {
+                assert_eq!(l.req, 2);
+                assert_eq!(l.entries.len(), 1);
+                assert_eq!(l.entries[0].size, 40000);
+            }
+            m => panic!("{m:?}"),
+        }
+        // refusals: escape, bad name, wrong offset
+        for (path, name) in [("..", "x"), ("Downloads", "../x"), ("Downloads", "a:b")] {
+            f.handle(
+                Msg::FileOpen(FileOpen {
+                    id: 6,
+                    path: path.into(),
+                    name: name.into(),
+                    size: 3,
+                    ..Default::default()
+                }),
+                &tx,
+            );
+            assert!(matches!(
+                rx.recv().unwrap(),
+                Msg::FileStatus(FileStatus {
+                    id: 6,
+                    error: Some(_),
+                    ..
+                })
+            ));
+        }
+        f.handle(
+            Msg::FileOpen(FileOpen {
+                id: 7,
+                path: "Downloads".into(),
+                name: "z".into(),
+                size: 3,
+                ..Default::default()
+            }),
+            &tx,
+        );
+        rx.recv().unwrap();
+        f.handle(
+            Msg::FileData(proto::FileData {
+                id: 7,
+                offset: 1,
+                data: vec![1],
+            }),
+            &tx,
+        );
+        assert!(matches!(
+            rx.recv().unwrap(),
+            Msg::FileStatus(FileStatus {
+                id: 7,
+                error: Some(_),
+                ..
+            })
+        ));
+        assert!(!d.join("Downloads/z").exists());
+        // download with acknowledgements (window 64 KiB, chunk 16 KiB)
+        f.handle(
+            Msg::FileGet(FileGet {
+                id: 9,
+                path: "Downloads/a b.bin".into(),
+            }),
+            &tx,
+        );
+        let mut got = Vec::new();
+        let t0 = Instant::now();
+        while got.len() < data.len() {
+            match rx.recv_timeout(Duration::from_secs(5)).unwrap() {
+                Msg::FileOpen(o) => assert_eq!((o.id, o.size, o.kind.as_str()), (9, 40000, "file")),
+                Msg::FileData(c) => {
+                    assert_eq!(c.offset as usize, got.len());
+                    got.extend_from_slice(&c.data);
+                    f.handle(
+                        Msg::FileStatus(FileStatus {
+                            id: 9,
+                            bytes: got.len() as u64,
+                            done: got.len() == data.len(),
+                            ..Default::default()
+                        }),
+                        &tx,
+                    );
+                }
+                m => panic!("{m:?}"),
+            }
+            assert!(t0.elapsed() < Duration::from_secs(10));
+        }
+        assert_eq!(got, data);
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn sender_waits_for_the_window() {
+        let d = tmp("window");
+        std::fs::write(d.join("big"), vec![7u8; 200 << 10]).unwrap();
+        let (tx, rx) = mpsc::sync_channel::<Msg>(1024);
+        let mut f = Files::new(
+            Some(Root {
+                dir: d.clone(),
+                owner: None,
+            }),
+            None,
+            1000,
+            100,
+        );
+        f.host_hello(&hh(true), &tx);
+        f.handle(
+            Msg::FileGet(FileGet {
+                id: 1,
+                path: "big".into(),
+            }),
+            &tx,
+        );
+        std::thread::sleep(Duration::from_millis(300));
+        let mut bytes = 0;
+        let mut err = None;
+        while let Ok(m) = rx.try_recv() {
+            match m {
+                Msg::FileData(c) => bytes += c.data.len(),
+                Msg::FileStatus(s) => err = s.error,
+                _ => {}
+            }
+        }
+        assert_eq!(
+            bytes,
+            64 << 10,
+            "no more than the window without acknowledgements"
+        );
+        assert!(err.is_none());
+        // no acknowledgement at all: the sender gives up after file_stall_ms
+        let m = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(
+            matches!(
+                m,
+                Msg::FileStatus(FileStatus {
+                    id: 1,
+                    error: Some(_),
+                    ..
+                })
+            ),
+            "{m:?}"
+        );
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn print_jobs_go_out_and_leave_the_spool() {
+        let d = tmp("spool");
+        std::fs::write(d.join(".x.pdf.part"), b"partial").unwrap();
+        std::fs::write(d.join("job-1.pdf"), b"%PDF-1.4 test").unwrap();
+        let (tx, rx) = mpsc::sync_channel::<Msg>(64);
+        let mut f = Files::new(None, Some(d.clone()), 2000, 50);
+        f.host_hello(&hh(true), &tx);
+        let open = loop {
+            if let Msg::FileOpen(o) = rx.recv_timeout(Duration::from_secs(5)).unwrap() {
+                break o;
+            }
+        };
+        assert_eq!(open.kind, "print");
+        assert_eq!(open.mime, "application/pdf");
+        assert!(open.id >= GUEST_ID_BASE);
+        let data = match rx.recv_timeout(Duration::from_secs(5)).unwrap() {
+            Msg::FileData(c) => c,
+            m => panic!("{m:?}"),
+        };
+        assert_eq!(data.data, b"%PDF-1.4 test");
+        f.handle(
+            Msg::FileStatus(FileStatus {
+                id: open.id,
+                bytes: 13,
+                done: true,
+                ..Default::default()
+            }),
+            &tx,
+        );
+        let t0 = Instant::now();
+        while d.join("job-1.pdf").exists() && t0.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(
+            !d.join("job-1.pdf").exists(),
+            "a delivered job leaves the spool"
+        );
+        assert!(d.join(".x.pdf.part").exists(), "unfinished jobs stay");
+        let _ = std::fs::remove_dir_all(d);
+    }
+}

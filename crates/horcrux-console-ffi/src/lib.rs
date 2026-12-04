@@ -6,6 +6,7 @@
 //! Calls that talk to the node block: apps call them off the UI thread.
 //! Session events arrive on a thread of this library through
 //! [`ConsoleListener`].
+use horcrux_console_client::files::FileCmd;
 use horcrux_console_client::session::{FromSession, ToSession};
 use horcrux_console_client::touch::{Action, Mode, TouchModel, TouchSettings};
 use horcrux_console_client::{keys, link, net, pad, session, Options};
@@ -263,6 +264,9 @@ impl Node {
                                 listener.on_clip(t.to_string())
                             }
                         }
+                        FromSession::File(e) => {
+                            listener.on_files(serde_json::to_string(&e).unwrap_or_default())
+                        }
                         FromSession::Connected => listener.on_connected(),
                         FromSession::Closed(r) => {
                             listener.on_closed(r);
@@ -296,6 +300,9 @@ pub trait ConsoleListener: Send + Sync {
     fn on_cursor(&self, json: String);
     /// Text the guest put on its clipboard.
     fn on_clip(&self, text: String);
+    /// A file transfer or print job event (JSON, `t` = `listing`,
+    /// `progress`, `done`, `failed` or `print`; C5).
+    fn on_files(&self, json: String);
     /// The session ended (reason for the user).
     fn on_closed(&self, reason: String);
 }
@@ -401,6 +408,41 @@ impl Session {
 
     pub fn clipboard(&self, text: String) {
         self.send(ToSession::Clip(text));
+    }
+
+    /// List a folder of the guest (relative to its file root; "" = the
+    /// root); the answer is an `on_files` `listing` with the same `req`.
+    pub fn files_list(&self, req: u32, path: String) {
+        self.send(ToSession::Files(FileCmd::List { req, path }));
+    }
+
+    /// Upload a local file into a guest folder; `id` (below 2^31) names
+    /// the transfer in `on_files` events.
+    pub fn files_upload(&self, id: u32, local_path: String, guest_dir: String) {
+        self.send(ToSession::Files(FileCmd::Upload {
+            id,
+            local: local_path.into(),
+            dir: guest_dir,
+        }));
+    }
+
+    /// Download a guest file into a local folder.
+    pub fn files_download(&self, id: u32, guest_path: String, local_dir: String) {
+        self.send(ToSession::Files(FileCmd::Download {
+            id,
+            path: guest_path,
+            dest: local_dir.into(),
+        }));
+    }
+
+    pub fn files_cancel(&self, id: u32) {
+        self.send(ToSession::Files(FileCmd::Cancel { id }));
+    }
+
+    /// Where the guest's print jobs are saved (an app folder); `on_files`
+    /// `print` names the file.
+    pub fn files_print_dir(&self, dir: String) {
+        self.send(ToSession::Files(FileCmd::PrintDir { dir: dir.into() }));
     }
 
     /// Ask the guest for a screen size (guest tools).

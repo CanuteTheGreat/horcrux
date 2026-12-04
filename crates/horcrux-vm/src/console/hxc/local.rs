@@ -219,12 +219,16 @@ async fn handle(
         Some(sock) if settings.guest_tools && sock.exists() => guest::connect(
             sock,
             Duration::from_millis(settings.guest_tools_wait_ms as u64),
-            settings.clipboard_max_bytes,
-            // same rule as a browser session: the hand-off record decides
-            crate::vm::handoff::wants_virtual_display(
-                &settings.virtual_display,
-                crate::vm::handoff::load_record(&disk).as_ref(),
-            ),
+            horcrux_guest_proto::HostHello {
+                clipboard_max_bytes: settings.clipboard_max_bytes,
+                // same rule as a browser session: the hand-off record decides
+                virtual_display: crate::vm::handoff::wants_virtual_display(
+                    &settings.virtual_display,
+                    crate::vm::handoff::load_record(&disk).as_ref(),
+                ),
+                // the local viewer has no file channel
+                ..Default::default()
+            },
         )
         .await
         .ok()

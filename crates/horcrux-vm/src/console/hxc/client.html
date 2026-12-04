@@ -81,6 +81,39 @@
   #vpad .stick { width: 30vmin; height: 30vmin; max-width: 150px; max-height: 150px; border-radius: 50%; }
   #vpad .knob { width: 40%; height: 40%; border-radius: 50%; background: rgba(255,255,255,.55); pointer-events: none; }
   #vpad .dp { width: 11vmin; height: 11vmin; max-width: 54px; max-height: 54px; border-radius: 8px; }
+  /* files and drives (C5): a panel over the picture, full screen on phones */
+  #files { position: absolute; right: .6rem; top: .6rem; bottom: .6rem; width: min(30rem, calc(100% - 1.2rem)); z-index: 5;
+           display: flex; flex-direction: column; background: var(--bar); color: var(--fg); border: 1px solid var(--line);
+           border-radius: 8px; box-shadow: 0 6px 24px rgba(0,0,0,.45); }
+  #files header { display: flex; gap: .4rem; align-items: center; padding: .5rem .6rem; border-bottom: 1px solid var(--line); }
+  #files header strong { flex: 1; }
+  #files button, #toasts button, #toasts a { background: var(--btn); color: var(--fg); border: 1px solid var(--btnline); border-radius: 4px;
+           padding: .25rem .6rem; font: inherit; cursor: pointer; text-decoration: none; }
+  @media (hover: hover) { #files button:hover, #toasts button:hover, #toasts a:hover { background: var(--btnh); } }
+  body.touch #files button, body.touch #toasts button, body.touch #toasts a { min-height: 44px; min-width: 44px; }
+  #files-path { display: flex; flex-wrap: wrap; gap: .2rem; padding: .4rem .6rem; color: var(--muted); border-bottom: 1px solid var(--line); }
+  #files-path button { padding: .1rem .4rem; }
+  #files-list, #files-xfers { touch-action: pan-x pan-y; }
+  #files-list { flex: 1; overflow: auto; margin: 0; padding: 0; list-style: none; -webkit-overflow-scrolling: touch; }
+  #files-list li { display: flex; gap: .5rem; align-items: center; padding: .45rem .6rem; border-bottom: 1px solid var(--line); cursor: pointer; }
+  body.touch #files-list li { min-height: 44px; box-sizing: border-box; }
+  @media (hover: hover) { #files-list li:hover { background: var(--btnh); } }
+  #files-list .n { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #files-list .s { color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+  #files-note { padding: .5rem .6rem; color: var(--muted); }
+  #files-xfers { border-top: 1px solid var(--line); max-height: 35%; overflow: auto; }
+  .xfer { padding: .35rem .6rem; display: grid; grid-template-columns: 1fr auto; gap: .2rem .5rem; align-items: center; }
+  .xfer progress { grid-column: 1 / -1; width: 100%; height: 6px; accent-color: var(--on); }
+  .xfer.err { color: #f85149; }
+  #files.drop { outline: 3px dashed var(--on); outline-offset: -6px; }
+  #toasts { position: absolute; left: 50%; bottom: calc(1rem + env(safe-area-inset-bottom)); transform: translateX(-50%); z-index: 6;
+            display: flex; flex-direction: column; gap: .4rem; width: min(30rem, calc(100% - 1.2rem)); }
+  .toast { background: var(--bar); color: var(--fg); border: 1px solid var(--line); border-radius: 8px; padding: .6rem;
+           box-shadow: 0 6px 24px rgba(0,0,0,.45); display: flex; flex-wrap: wrap; gap: .4rem; align-items: center; }
+  .toast span { flex: 1 1 12rem; }
+  @media (max-width: 700px) {
+    #files { inset: 0; width: auto; border-radius: 0; border: 0; padding-bottom: env(safe-area-inset-bottom); }
+  }
   @media (max-width: 700px) {
     #title, #stats { display: none; }
     body.show-stats #stats { display: block; width: 100%; font-size: 11px; }
@@ -101,12 +134,22 @@
     <button id="btn-pad" class="touch-only" title="On-screen gamepad" aria-pressed="false" hidden>Gamepad</button>
     <button id="btn-fit" class="touch-only" title="Undo the zoom" hidden>Fit</button>
     <button id="btn-saver" class="touch-only" title="Data saver: lower bitrate and frame rate (mobile data, battery)" aria-pressed="false">Data saver</button>
+    <button id="btn-files" title="Files: browse the guest's folder, upload and download (drop files on the picture to upload)" aria-pressed="false" hidden>Files</button>
     <button id="btn-cad" title="Send Ctrl+Alt+Del"><span class="long">Ctrl+Alt+Del</span><span class="short">C-A-Del</span></button>
     <button id="btn-full" title="Full screen"><span class="long">Full screen</span><span class="short">Full</span></button>
     <a id="classic" href="#" title="VNC, SPICE or serial console"><span class="long">Classic console</span><span class="short">Classic</span></a>
   </span>
 </div>
-<div id="wrap"><video id="screen" autoplay muted playsinline tabindex="0"></video><div id="vcursor"></div><div id="vpad" hidden></div><div id="msg"><div id="msgtext"></div></div></div>
+<div id="wrap"><video id="screen" autoplay muted playsinline tabindex="0"></video><div id="vcursor"></div><div id="vpad" hidden></div><div id="msg"><div id="msgtext"></div></div>
+<section id="files" hidden aria-label="Files in the guest">
+  <header><strong>Files in the guest</strong><button id="files-up" title="Upload files into this folder">Upload</button><button id="files-close" title="Close">Close</button></header>
+  <nav id="files-path" aria-label="Folder"></nav>
+  <ul id="files-list"></ul>
+  <div id="files-note" hidden></div>
+  <div id="files-xfers" aria-live="polite"></div>
+  <input id="files-input" type="file" multiple hidden>
+</section>
+<div id="toasts" aria-live="polite"></div></div>
 <div id="keybar" hidden></div>
 <textarea id="kbd" aria-label="Keyboard input for the remote screen" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false" enterkeyhint="enter" rows="1"></textarea>
 <script>
@@ -458,6 +501,8 @@
       hxc.hello = m; hxc.codec = m.codec;
       // the node records this session: always visible while it runs
       hxc.recording = !!m.recording; document.getElementById("rec").hidden = !m.recording;
+      document.getElementById("btn-files").hidden = !m.files;
+      if (!m.files) showFiles(false);
       if (m.width) hxc.guest = { width: m.width, height: m.height };
       setState("connected", "Connected: " + (m.codec || "?") + " via " + (m.encoder || "?") + ", " + m.profile + (m.input ? "" : " (view only)") + (hxc.node ? " on " + hxc.node : ""));
       if (hxc.onHello) hxc.onHello(m);
@@ -670,7 +715,8 @@
     gst = null;
   }
   // touches on the on-screen gamepad are the gamepad's, not the screen's
-  const onPad = (e) => !!(e.target && e.target.closest && e.target.closest("#vpad .c"));
+  // ...and so are touches on the files panel and the print notices
+  const onPad = (e) => !!(e.target && e.target.closest && e.target.closest("#vpad .c, #files, #toasts"));
   function onDown(e) {
     lastPointerType = e.pointerType;
     if (e.pointerType !== "touch" || onPad(e)) return;
@@ -1119,6 +1165,198 @@
 
   // One WebRTC session: `t` = the ticket answer, `offer(sdp)` = sends the
   // offer and resolves with ConsoleAnswer/ConsoleError.
+  // ---- files, drives and the guest printer (C5) ----
+  // `files` channel: JSON control + binary data (id u32 LE, offset u64 LE,
+  // bytes). The receiver acknowledges ({t:"status",bytes}); a sender stays
+  // within the window. Uploads go to the folder shown in the panel.
+  const F = hxc.files = { path: "", root: "", entries: [], transfers: {}, prints: [], done: [], errors: [], nextId: 1, nextReq: 1, lists: new Map() };
+  const FWIN = 1024 * 1024, FCHUNK = 32 * 1024;
+  const fileEls = { panel: document.getElementById("files"), list: document.getElementById("files-list"), path: document.getElementById("files-path"),
+                    note: document.getElementById("files-note"), xfers: document.getElementById("files-xfers"), input: document.getElementById("files-input"),
+                    btn: document.getElementById("btn-files"), toasts: document.getElementById("toasts") };
+  function fsend(obj) { const c = ch.files; if (c && c.readyState === "open") { c.send(JSON.stringify(obj)); return true; } return false; }
+  function fsize(n) { return n < 1024 ? n + " B" : n < 1048576 ? (n / 1024).toFixed(1) + " KB" : n < 1073741824 ? (n / 1048576).toFixed(1) + " MB" : (n / 1073741824).toFixed(2) + " GB"; }
+  function el(tag, text, cls) { const e = document.createElement(tag); if (text !== undefined) e.textContent = text; if (cls) e.className = cls; return e; }
+  function showFiles(on) {
+    fileEls.panel.hidden = !on; fileEls.btn.setAttribute("aria-pressed", on ? "true" : "false");
+    if (on) listDir(F.path); else video.focus();
+  }
+  function listDir(path) {
+    const req = F.nextReq++;
+    return new Promise((res) => {
+      F.lists.set(req, res);
+      if (!fsend({ t: "list", req, path })) { F.lists.delete(req); res({ error: "not connected" }); }
+    }).then((l) => {
+      if (!l.error) { F.path = l.path || ""; F.root = l.root || ""; F.entries = l.entries || []; }
+      renderFiles(l.error);
+      return l;
+    });
+  }
+  function renderFiles(error) {
+    fileEls.path.replaceChildren();
+    const parts = F.path ? F.path.split("/").filter(Boolean) : [];
+    const crumb = (label, p) => { const b = el("button", label); b.onclick = () => listDir(p); fileEls.path.appendChild(b); };
+    crumb(F.root || "Home", "");
+    parts.forEach((p, i) => { fileEls.path.appendChild(el("span", "/")); crumb(p, parts.slice(0, i + 1).join("/")); });
+    fileEls.list.replaceChildren();
+    fileEls.note.hidden = !error && F.entries.length > 0;
+    fileEls.note.textContent = error ? error : "This folder is empty. Upload files, or drop them on the picture.";
+    if (error) return;
+    if (parts.length) {
+      const up = el("li"); up.appendChild(el("span", "..", "n")); up.appendChild(el("span", "up", "s"));
+      up.onclick = () => listDir(parts.slice(0, -1).join("/")); fileEls.list.appendChild(up);
+    }
+    for (const e of F.entries) {
+      const li = el("li"); li.setAttribute("role", "button"); li.tabIndex = 0;
+      li.appendChild(el("span", e.name + (e.dir ? "/" : ""), "n"));
+      li.appendChild(el("span", e.dir ? "" : fsize(e.size), "s"));
+      const p = (F.path ? F.path + "/" : "") + e.name;
+      li.onclick = () => e.dir ? listDir(p) : download(p).catch(() => {});
+      li.onkeydown = (k) => { if (k.key === "Enter") li.onclick(); };
+      li.title = e.dir ? "Open " + e.name : "Download " + e.name;
+      fileEls.list.appendChild(li);
+    }
+  }
+  function xferRow(t) {
+    if (!t.row) {
+      t.row = el("div", undefined, "xfer");
+      t.label = el("span"); t.pct = el("span", "", "s"); t.bar = el("progress"); t.bar.max = 1;
+      const cancel = el("button", "Cancel"); cancel.onclick = () => cancelXfer(t.id, "cancelled");
+      t.cancelBtn = cancel;
+      t.row.append(t.label, cancel, t.bar, t.pct);
+      fileEls.xfers.prepend(t.row);
+    }
+    t.label.textContent = (t.up ? "\u2191 " : "\u2193 ") + t.name;
+    t.bar.value = t.size ? t.acked / t.size : (t.done ? 1 : 0);
+    t.pct.textContent = t.error ? t.error : t.done ? "done" + (t.path ? ": " + t.path : "") : fsize(t.acked) + " of " + fsize(t.size);
+    t.row.classList.toggle("err", !!t.error);
+    t.cancelBtn.hidden = !!(t.done || t.error);
+  }
+  function finish(t, error) {
+    if (t.done || t.error) return;
+    if (error) { t.error = error; F.errors.push({ id: t.id, name: t.name, error }); } else { t.done = true; F.done.push({ id: t.id, name: t.name, up: t.up, size: t.size, path: t.path }); }
+    if (t.row) xferRow(t);
+    delete F.transfers[t.id];
+    if (error) { if (t.reject) t.reject(new Error(error)); } else if (t.resolve) t.resolve(t);
+  }
+  function cancelXfer(id, why) { const t = F.transfers[id]; if (!t) return; fsend({ t: "cancel", id }); finish(t, why); }
+  function filesReset(why) { for (const id of Object.keys(F.transfers)) finish(F.transfers[id], why); F.lists.forEach((r) => r({ error: why })); F.lists.clear(); }
+  // uploads: File objects (or {name, data: Uint8Array} from tests)
+  function upload(file, dir) {
+    const id = F.nextId++;
+    const t = { id, up: true, name: file.name, size: file.size !== undefined ? file.size : file.data.length, file, sent: 0, acked: 0, reading: false };
+    F.transfers[id] = t; xferRow(t);
+    return new Promise((resolve, reject) => {
+      t.resolve = resolve; t.reject = reject;
+      if (!fsend({ t: "put", id, path: dir === undefined ? F.path : dir, name: t.name, size: t.size })) finish(t, "not connected");
+      else pumpUploads();
+    });
+  }
+  async function pumpUploads() {
+    const c = ch.files;
+    if (!c || c.readyState !== "open") return;
+    for (const t of Object.values(F.transfers)) {
+      if (!t.up || t.reading) continue;
+      while (t.sent < t.size && t.sent - t.acked < FWIN && c.bufferedAmount < 4 * FCHUNK && F.transfers[t.id]) {
+        t.reading = true;
+        const end = Math.min(t.size, t.sent + FCHUNK);
+        let bytes;
+        try { bytes = t.file.data ? t.file.data.subarray(t.sent, end) : new Uint8Array(await t.file.slice(t.sent, end).arrayBuffer()); }
+        catch (e) { t.reading = false; cancelXfer(t.id, "could not read the file: " + e); break; }
+        t.reading = false;
+        if (!F.transfers[t.id] || c.readyState !== "open") break;
+        const m = new Uint8Array(12 + bytes.length), dv = new DataView(m.buffer);
+        dv.setUint32(0, t.id, true); dv.setBigUint64(4, BigInt(t.sent), true); m.set(bytes, 12);
+        c.send(m); t.sent = end;
+      }
+    }
+  }
+  function download(path) {
+    const id = F.nextId++;
+    const t = { id, up: false, name: path.split("/").pop(), path, size: 0, acked: 0, parts: [] };
+    F.transfers[id] = t; xferRow(t);
+    return new Promise((resolve, reject) => {
+      t.resolve = (x) => { saveBlob(x.blob, x.name); resolve(x); }; t.reject = reject;
+      if (!fsend({ t: "get", id, path })) finish(t, "not connected");
+    });
+  }
+  function saveBlob(blob, name) {
+    const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = name;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+  }
+  function toastPrint(t) {
+    const box = el("div", undefined, "toast");
+    box.appendChild(el("span", "Printed in the guest: " + t.name + " (" + fsize(t.size) + ")"));
+    const url = URL.createObjectURL(t.blob);
+    const open = el("a", "Open"); open.href = url; open.target = "_blank"; open.rel = "noopener";
+    const save = el("a", "Save"); save.href = url; save.download = t.name;
+    const close = el("button", "Dismiss"); close.onclick = () => { box.remove(); };
+    box.append(open, save, close);
+    fileEls.toasts.appendChild(box);
+  }
+  function filesMsg(data) {
+    if (typeof data !== "string") {
+      const b = new Uint8Array(data); if (b.length < 12) return;
+      const dv = new DataView(b.buffer, b.byteOffset), id = dv.getUint32(0, true), off = Number(dv.getBigUint64(4, true));
+      const t = F.transfers[id]; if (!t || t.up) return;
+      if (off !== t.acked) { cancelXfer(id, "data out of order"); return; }
+      t.parts.push(b.slice(12)); t.acked += b.length - 12;
+      const done = t.acked >= t.size;
+      fsend({ t: "status", id, bytes: t.acked, done });
+      if (t.row) xferRow(t);
+      if (done) completeIn(t);
+      return;
+    }
+    let m; try { m = JSON.parse(data); } catch { return; }
+    if (m.t === "listing") { const r = F.lists.get(m.req); if (r) { F.lists.delete(m.req); r(m); } return; }
+    const t = F.transfers[m.id];
+    if (m.t === "open") {
+      if (m.kind === "print") {
+        const p = { id: m.id, up: false, print: true, name: m.name, size: m.size, mime: m.mime || "application/pdf", acked: 0, parts: [] };
+        F.transfers[m.id] = p;
+        if (m.size === 0) { fsend({ t: "status", id: m.id, bytes: 0, done: true }); completeIn(p); }
+        return;
+      }
+      if (!t) { fsend({ t: "cancel", id: m.id }); return; }
+      t.size = m.size; t.name = m.name || t.name; t.mime = m.mime; xferRow(t);
+      if (m.size === 0) { fsend({ t: "status", id: m.id, bytes: 0, done: true }); completeIn(t); }
+    } else if (m.t === "status" && t) {
+      if (m.error) { finish(t, m.error); return; }
+      if (t.up) { t.acked = Math.max(t.acked, m.bytes || 0); if (m.done) { t.path = m.path; t.acked = t.size; finish(t); if (!fileEls.panel.hidden) listDir(F.path); } else { xferRow(t); pumpUploads(); } }
+    } else if (m.t === "cancel" && t) {
+      finish(t, "cancelled in the guest");
+    }
+  }
+  function completeIn(t) {
+    t.blob = new Blob(t.parts, { type: t.mime || "application/octet-stream" }); t.parts = [];
+    if (t.print) {
+      F.prints.push({ id: t.id, name: t.name, size: t.size, mime: t.mime, blob: t.blob });
+      delete F.transfers[t.id];
+      toastPrint(t);
+      return;
+    }
+    finish(t);
+  }
+  F.list = listDir; F.upload = upload; F.download = download; F.show = showFiles;
+  fileEls.btn.onclick = () => showFiles(fileEls.panel.hidden);
+  document.getElementById("files-close").onclick = () => showFiles(false);
+  document.getElementById("files-up").onclick = () => fileEls.input.click();
+  fileEls.input.onchange = () => { for (const f of fileEls.input.files) upload(f).catch(() => {}); fileEls.input.value = ""; };
+  // drop files on the picture or the panel: upload into the folder shown
+  // (the guest's home until the panel picks another one)
+  for (const target of [wrap]) {
+    target.addEventListener("dragover", (e) => { if (hxc.hello && hxc.hello.files && e.dataTransfer && [...e.dataTransfer.types].includes("Files")) { e.preventDefault(); fileEls.panel.classList.add("drop"); } });
+    target.addEventListener("dragleave", () => fileEls.panel.classList.remove("drop"));
+    target.addEventListener("drop", (e) => {
+      fileEls.panel.classList.remove("drop");
+      if (!(hxc.hello && hxc.hello.files) || !e.dataTransfer || !e.dataTransfer.files.length) return;
+      e.preventDefault();
+      if (fileEls.panel.hidden) showFiles(true);
+      for (const f of e.dataTransfer.files) upload(f).catch(() => {});
+    });
+  }
+
   async function connect(t, offer) {
     if (hxc.pc) { const old = hxc.pc; hxc.pc = null; try { old.close(); } catch (_) {} }
     for (const k of Object.keys(ch)) delete ch[k];
@@ -1138,6 +1376,11 @@
     mk("clip", { ordered: true }).onmessage = (e) => { try { clipMsg(JSON.parse(e.data)); } catch {} };
     mk("pad", { ordered: false, maxRetransmits: 0 });
     mk("console", { ordered: true }).onmessage = (e) => consoleMsg(e.data);
+    const fch = mk("files", { ordered: true });
+    fch.bufferedAmountLowThreshold = 256 * 1024;
+    fch.onbufferedamountlow = () => pumpUploads();
+    fch.onmessage = (e) => filesMsg(e.data);
+    filesReset("the connection was renewed");
     pc.ontrack = (e) => {
       if (hxc.pc !== pc) return;
       if (e.track.kind === "audio") {
