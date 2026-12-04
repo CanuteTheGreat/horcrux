@@ -58,6 +58,23 @@ pub struct Settings {
     pub remember_connection: bool,
     /// Connection window text size (1-4); 0: from the monitor's scale.
     pub ui_scale: u32,
+    /// Where files downloaded from the guest go; empty: the user's
+    /// Downloads folder.
+    pub download_dir: String,
+    /// Where the guest printer's jobs (PDF) are saved; empty: `download_dir`.
+    pub print_dir: String,
+    /// Open a received print job with the system's viewer.
+    pub open_print_jobs: bool,
+    /// Guest folder (relative to the guest's file root) that dropped files
+    /// are uploaded to; empty: `Downloads` if the guest root has it, else
+    /// the root.
+    pub upload_dir: String,
+    /// Key (W3C `code` name) that opens the Files window together with
+    /// Ctrl and Alt.
+    pub files_key: String,
+    /// Seconds a file or print message stays over the picture (running
+    /// transfers stay until they end).
+    pub files_notice_secs: u64,
 }
 
 impl Default for Settings {
@@ -85,6 +102,12 @@ impl Default for Settings {
             connect_timeout_ms: 15_000,
             remember_connection: true,
             ui_scale: 0,
+            download_dir: String::new(),
+            print_dir: String::new(),
+            open_print_jobs: true,
+            upload_dir: String::new(),
+            files_key: "KeyF".into(),
+            files_notice_secs: 6,
         }
     }
 }
@@ -117,6 +140,18 @@ pub struct Args {
     pub relative_mouse: Option<String>,
     #[arg(long)]
     pub refresh_hz: Option<u32>,
+    /// Where downloads from the guest are saved.
+    #[arg(long)]
+    pub download_dir: Option<String>,
+    /// Where guest print jobs are saved.
+    #[arg(long)]
+    pub print_dir: Option<String>,
+    /// Guest folder that dropped files are uploaded to.
+    #[arg(long)]
+    pub upload_dir: Option<String>,
+    /// Open received print jobs with the system's viewer (true/false).
+    #[arg(long)]
+    pub open_print_jobs: Option<bool>,
     /// No window: connect, decode, run the scripted checks below, print a
     /// JSON report (CI e2e and diagnostics).
     #[arg(long)]
@@ -146,6 +181,23 @@ pub struct Args {
     /// again (0 = hold the whole time).
     #[arg(long, default_value_t = 0)]
     pub hold_until_resumes: u32,
+    /// Headless: list this guest folder ("" = the file root) and report it.
+    #[arg(long)]
+    pub files_list: Option<String>,
+    /// Headless: upload LOCAL into the guest folder GUESTDIR (`LOCAL:GUESTDIR`,
+    /// repeatable).
+    #[arg(long)]
+    pub upload: Vec<String>,
+    /// Headless: download GUESTPATH into the local folder LOCALDIR
+    /// (`GUESTPATH:LOCALDIR`, repeatable).
+    #[arg(long)]
+    pub download: Vec<String>,
+    /// Headless: wait up to this many seconds for one guest print job.
+    #[arg(long, default_value_t = 0)]
+    pub wait_print: u64,
+    /// Headless: seconds to wait for each file transfer or listing.
+    #[arg(long, default_value_t = 120)]
+    pub files_timeout_secs: u64,
     /// Print the default settings file and exit.
     #[arg(long)]
     pub print_defaults: bool,
@@ -173,6 +225,53 @@ pub fn settings_dir() -> Option<std::path::PathBuf> {
             .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
     }?;
     Some(base.join("horcrux"))
+}
+
+/// The user's Downloads folder: `XDG_DOWNLOAD_DIR` (environment, then
+/// `user-dirs.dirs`) on Linux and other Unix, `Downloads` in the home
+/// folder elsewhere; the system's temporary folder without a home.
+pub fn default_download_dir() -> std::path::PathBuf {
+    use std::path::PathBuf;
+    let home = if cfg!(windows) {
+        std::env::var_os("USERPROFILE")
+    } else {
+        std::env::var_os("HOME")
+    }
+    .map(PathBuf::from);
+    if cfg!(all(unix, not(target_os = "macos"))) {
+        if let Some(d) = std::env::var_os("XDG_DOWNLOAD_DIR").map(PathBuf::from) {
+            if d.is_absolute() {
+                return d;
+            }
+        }
+        if let Some(h) = &home {
+            let cfg = std::env::var_os("XDG_CONFIG_HOME")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| h.join(".config"));
+            if let Ok(t) = std::fs::read_to_string(cfg.join("user-dirs.dirs")) {
+                if let Some(d) = xdg_download_from(&t, h) {
+                    return d;
+                }
+            }
+        }
+    }
+    match home {
+        Some(h) => h.join("Downloads"),
+        None => std::env::temp_dir().join("horcrux-console-downloads"),
+    }
+}
+
+/// `XDG_DOWNLOAD_DIR="$HOME/Downloads"` from a `user-dirs.dirs` file.
+fn xdg_download_from(text: &str, home: &std::path::Path) -> Option<std::path::PathBuf> {
+    let line = text
+        .lines()
+        .find_map(|l| l.trim().strip_prefix("XDG_DOWNLOAD_DIR="))?;
+    let v = line.trim().trim_matches('"');
+    let p = match v.strip_prefix("$HOME") {
+        Some(rest) => home.join(rest.trim_start_matches('/')),
+        None => std::path::PathBuf::from(v),
+    };
+    (p.is_absolute() && p != home).then_some(p)
 }
 
 pub fn default_path() -> Option<std::path::PathBuf> {
@@ -231,8 +330,33 @@ impl Settings {
             cert_sha256: self.cert_sha256.clone(),
             connect_timeout_ms: self.connect_timeout_ms,
             audio: false,
-            print_dir: String::new(),
+            print_dir: self.print_path().to_string_lossy().into_owned(),
         }
+    }
+
+    /// The folder downloads go to.
+    pub fn download_path(&self) -> std::path::PathBuf {
+        if self.download_dir.is_empty() {
+            default_download_dir()
+        } else {
+            self.download_dir.clone().into()
+        }
+    }
+
+    /// The folder print jobs are saved to.
+    pub fn print_path(&self) -> std::path::PathBuf {
+        if self.print_dir.is_empty() {
+            self.download_path()
+        } else {
+            self.print_dir.clone().into()
+        }
+    }
+
+    /// The guest folder dropped files go to when it is set (no `/` at the
+    /// ends); `None`: decided from the guest's root listing.
+    pub fn upload_folder(&self) -> Option<String> {
+        let d = self.upload_dir.trim().trim_matches('/');
+        (!d.is_empty()).then(|| d.to_string())
     }
 
     pub fn load(args: &Args) -> Result<Settings, String> {
@@ -259,6 +383,12 @@ impl Settings {
         set(&mut s.ca_file, &args.ca_file);
         set(&mut s.cert_sha256, &args.cert_sha256);
         set(&mut s.relative_mouse, &args.relative_mouse);
+        set(&mut s.download_dir, &args.download_dir);
+        set(&mut s.print_dir, &args.print_dir);
+        set(&mut s.upload_dir, &args.upload_dir);
+        if let Some(b) = args.open_print_jobs {
+            s.open_print_jobs = b;
+        }
         if args.fullscreen {
             s.fullscreen = true;
         }
@@ -334,6 +464,16 @@ impl Settings {
         {
             return Err("cert_sha256 must be 64 hex digits".into());
         }
+        let up = self.upload_dir.trim_matches('/');
+        if up.contains('\\') || up.split('/').any(|p| p == ".." || p == ".") || up.contains("//") {
+            return Err("upload_dir must be a folder inside the guest's file root".into());
+        }
+        if self.files_key.is_empty() || !self.files_key.chars().all(|c| c.is_ascii_alphanumeric()) {
+            return Err("files_key must be a key name such as KeyF".into());
+        }
+        if self.files_notice_secs == 0 || self.files_notice_secs > 3600 {
+            return Err("files_notice_secs must be 1 to 3600".into());
+        }
         if self.refresh_hz > 1000 || self.width < 64 || self.height < 64 {
             return Err("refresh_hz at most 1000, width/height at least 64".into());
         }
@@ -392,6 +532,90 @@ mod tests {
         w.decoder = "mediafoundation".into();
         w.gamepad_poll_hz = 0;
         assert!(w.validate_values().is_err());
+    }
+
+    #[test]
+    fn files_settings_defaults_and_overrides() {
+        let d = Settings::default();
+        assert!(d.download_dir.is_empty() && d.print_dir.is_empty());
+        assert!(d.open_print_jobs && d.upload_dir.is_empty());
+        assert_eq!((d.files_key.as_str(), d.files_notice_secs), ("KeyF", 6));
+        // print jobs follow the downloads folder unless set
+        assert_eq!(d.print_path(), d.download_path());
+        assert_eq!(d.client().print_dir, d.download_path().to_string_lossy());
+        let mut s = d.clone();
+        s.download_dir = "/data/dl".into();
+        assert_eq!(s.download_path(), std::path::PathBuf::from("/data/dl"));
+        assert_eq!(s.print_path(), std::path::PathBuf::from("/data/dl"));
+        s.print_dir = "/data/pr".into();
+        assert_eq!(s.client().print_dir, "/data/pr");
+        assert_eq!(s.upload_folder(), None);
+        s.upload_dir = "/in/box/".into();
+        assert_eq!(s.upload_folder().as_deref(), Some("in/box"));
+        assert!(s.validate_values().is_ok());
+        for bad in ["..", "a/../b", "a\\b", "a//b"] {
+            s.upload_dir = bad.into();
+            assert!(s.validate_values().is_err(), "{bad}");
+        }
+        s.upload_dir.clear();
+        s.files_key = "Ctrl+F".into();
+        assert!(s.validate_values().is_err());
+        // command line wins over the file
+        let a = Args::parse_from([
+            "horcrux-console",
+            "--download-dir",
+            "/x",
+            "--print-dir",
+            "/y",
+            "--upload-dir",
+            "Up",
+            "--open-print-jobs",
+            "false",
+            "--config",
+            "/nonexistent/console.toml",
+        ]);
+        assert!(Settings::load(&a).is_err(), "named file must exist");
+        let a = Args::parse_from([
+            "horcrux-console",
+            "--download-dir",
+            "/x",
+            "--print-dir",
+            "/y",
+            "--upload-dir",
+            "Up",
+            "--open-print-jobs",
+            "false",
+        ]);
+        let s = Settings::load(&a).unwrap();
+        assert_eq!(
+            (
+                s.download_dir.as_str(),
+                s.print_dir.as_str(),
+                s.upload_dir.as_str()
+            ),
+            ("/x", "/y", "Up")
+        );
+        assert!(!s.open_print_jobs);
+    }
+
+    #[test]
+    fn xdg_user_dirs() {
+        let home = std::path::Path::new("/home/u");
+        let t = "XDG_DESKTOP_DIR=\"$HOME/Desktop\"\nXDG_DOWNLOAD_DIR=\"$HOME/Herunterladen\"\n";
+        assert_eq!(
+            xdg_download_from(t, home),
+            Some(std::path::PathBuf::from("/home/u/Herunterladen"))
+        );
+        assert_eq!(
+            xdg_download_from("XDG_DOWNLOAD_DIR=\"/mnt/dl\"\n", home),
+            Some(std::path::PathBuf::from("/mnt/dl"))
+        );
+        // "$HOME/" means the home folder itself: not a downloads folder
+        assert_eq!(
+            xdg_download_from("XDG_DOWNLOAD_DIR=\"$HOME/\"\n", home),
+            None
+        );
+        assert_eq!(xdg_download_from("", home), None);
     }
 
     #[test]
