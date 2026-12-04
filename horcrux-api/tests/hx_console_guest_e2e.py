@@ -41,6 +41,8 @@ WIN = os.environ.get("HXG_WIN_IMAGE", "")
 LIN = os.environ.get("HXG_LINUX_IMAGE", "")
 TOOLS_ISO = os.environ["HXG_TOOLS_ISO"]
 ONLY = os.environ.get("HXG_ONLY", "")  # windows | linux | "" (both)
+# the autologon account of the Windows test image (ci/windows-test/autounattend.xml)
+WIN_USER = os.environ.get("HXG_WIN_USER", "hxci")
 CTX = ssl.create_default_context()
 CTX.check_hostname = False
 CTX.verify_mode = ssl.CERT_NONE
@@ -418,6 +420,23 @@ def windows(browser):
               f"windows: the browser receives the guest's Opus audio track ({a0} -> {a1})", fatal=False)
     else:
         check(False, "windows: the guest tools report audio (WASAPI loopback)", fatal=False)
+
+    def win_sha(rel):
+        r = gexec(vm, "powershell.exe", ["-NoProfile", "-Command",
+                  f"(Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $env:PUBLIC '..\\{WIN_USER}\\{rel}')).Hash.ToLower()"])
+        return (r.get("stdout") or "").strip() or None
+
+    def win_prep():
+        return gexec(vm, "powershell.exe", ["-NoProfile", "-Command",
+                     f"$h = Join-Path $env:PUBLIC '..\\{WIN_USER}'; New-Item -ItemType Directory -Force (Join-Path $h 'Downloads'),(Join-Path $h 'docs') | Out-Null; "
+                     "$b = New-Object byte[] 1048589; (New-Object Random 7).NextBytes($b); [IO.File]::WriteAllBytes((Join-Path $h 'docs\\report.txt'), $b)"])
+
+    def win_print():
+        return gexec(vm, "powershell.exe", ["-NoProfile", "-Command",
+                     "Set-Content -Path $env:TEMP\\p.txt -Value 'Horcrux Console print test'; "
+                     "Get-Printer -Name Horcrux | Out-String; "
+                     "Get-Content $env:TEMP\\p.txt | Out-Printer -Name Horcrux"], 90)
+    files_e2e(page, admin, vm, "windows", win_sha, win_prep, win_print)
     stats = session_stats(vm)
     RESULTS["windows_session_end"] = stats
     print("   windows session " + json.dumps(stats), flush=True)
@@ -425,6 +444,170 @@ def windows(browser):
     admin.close()
     call("POST", f"/vms/{vm}/stop", token=ADMIN, ok=None)
 
+
+
+# ------------------------------------------------------------ files (C5)
+def gexec(vm_id, path, args, timeout=60, ok=(200,)):
+    code, r = call("POST", f"/vms/{vm_id}/guest-exec", {"path": path, "args": args, "timeout_secs": timeout},
+                   token=ADMIN, ok=None, timeout=timeout + 30)
+    if code not in ok:
+        return {"exit_code": None, "stdout": "", "stderr": f"HTTP {code}: {r}"}
+    return r
+
+
+def page_sha(page, js_blob):
+    """sha256 (hex) of a Blob the page holds."""
+    return page.evaluate("async (b) => { const d = await crypto.subtle.digest('SHA-256', await b.arrayBuffer());"
+                         " return [...new Uint8Array(d)].map(x => x.toString(16).padStart(2, '0')).join(''); }",
+                         js_blob)
+
+
+def wait_js(page, expr, secs, every=0.3):
+    end = time.time() + secs
+    while time.time() < end:
+        v = page.evaluate(expr)
+        if v:
+            return v
+        time.sleep(every)
+    return page.evaluate(expr)
+
+
+def files_e2e(page, ctx, vm, name, guest_sha, guest_prep, print_cmd):
+    """File/drive transfer and the guest printer through the browser client
+    (real UI: Files button, panel, file chooser, list click = download).
+    guest_sha(relpath) -> sha256 of the file in the guest's file root;
+    guest_prep() creates Downloads/ and docs/report.txt (1 MiB + 13 bytes);
+    print_cmd() prints a text file to the Horcrux printer in the guest."""
+    import hashlib
+    hello = wait_js(page, "window.hxc.hello && window.hxc.hello.files ? window.hxc.hello : null", 60)
+    check(bool(hello and hello.get("files")),
+          f"{name}: the session offers files (VM.Console.Files + guest tools files cap; print={(hello or {}).get('print')})")
+    prep = guest_prep()
+    check(prep.get("exit_code") == 0, f"{name}: test files created in the guest through the guest agent "
+                                      f"({prep.get('stderr', '')[-200:]!r})")
+    # the Files button and panel
+    page.click("#btn-files")
+    listing = wait_js(page, "window.hxc.files.entries.length ? window.hxc.files.entries.map(e => e.name + (e.dir ? '/' : '')) : null", 20)
+    root = page.evaluate("window.hxc.files.root")
+    check(bool(listing) and "Downloads/" in listing and "docs/" in listing,
+          f"{name}: the Files panel lists the guest's file root {root!r}: {listing}")
+    page.screenshot(path=f"{OUT}/{name}-files-panel.png")
+    # into Downloads, then upload through the real file chooser
+    page.evaluate("window.hxc.files.list('Downloads')")
+    wait_js(page, "window.hxc.files.path === 'Downloads'", 10)
+    data = os.urandom(3 * 1024 * 1024 + 4321)
+    want = hashlib.sha256(data).hexdigest()
+    up_name = f"hxc5 upload {name}.bin"
+    local = os.path.join(OUT, up_name)
+    open(local, "wb").write(data)
+    t0 = time.time()
+    page.set_input_files("#files-input", local)
+    done = wait_js(page, f"window.hxc.files.done.find(d => d.up && d.name === {json.dumps(up_name)}) || "
+                         f"window.hxc.files.errors.find(d => d.name === {json.dumps(up_name)}) || null", 180)
+    secs = time.time() - t0
+    gpath = (done or {}).get("path")
+    check(bool(done) and done.get("path") and not done.get("error"),
+          f"{name}: upload through the file chooser finished in {secs:.1f} s "
+          f"({len(data) / secs / 1e6 if secs else 0:.1f} MB/s) as {gpath!r} ({done})")
+    got = guest_sha(gpath or f"Downloads/{up_name}")
+    check(got == want, f"{name}: the uploaded file in the guest is byte-identical (sha256 {got} vs {want})")
+    RESULTS[f"{name}_files_upload"] = {"bytes": len(data), "secs": round(secs, 2)}
+    # a second upload with the same name never overwrites
+    page.set_input_files("#files-input", local)
+    d2 = wait_js(page, f"window.hxc.files.done.filter(d => d.up && d.name === {json.dumps(up_name)}).length > 1 ? "
+                       f"window.hxc.files.done.filter(d => d.up && d.name === {json.dumps(up_name)})[1] : null", 120)
+    check(bool(d2) and d2.get("path") != gpath and "(1)" in (d2.get("path") or ""),
+          f"{name}: the same name again lands next to it, nothing overwritten ({(d2 or {}).get('path')})", fatal=False)
+    # download by clicking the file in the panel (a real browser download)
+    page.evaluate("window.hxc.files.list('docs')")
+    wait_js(page, "window.hxc.files.path === 'docs' && window.hxc.files.entries.length", 10)
+    t0 = time.time()
+    with page.expect_download(timeout=120000) as dl:
+        page.click("#files-list li:has-text('report.txt')")
+    path = dl.value.path()
+    secs = time.time() - t0
+    body = open(path, "rb").read()
+    gsha = guest_sha("docs/report.txt")
+    check(dl.value.suggested_filename == "report.txt" and hashlib.sha256(body).hexdigest() == gsha and len(body) == 1048589,
+          f"{name}: clicking report.txt downloads it, byte-identical ({len(body)} bytes, {secs:.1f} s)")
+    RESULTS[f"{name}_files_download"] = {"bytes": len(body), "secs": round(secs, 2)}
+    page.screenshot(path=f"{OUT}/{name}-files-transfers.png")
+    # nothing outside the root, no unsafe names
+    esc = page.evaluate("window.hxc.files.list('../..').then(l => l.error || null)")
+    check(bool(esc), f"{name}: a path out of the file root is refused ({esc!r})")
+    bad = page.evaluate("window.hxc.files.upload({name: '../evil.txt', data: new Uint8Array([1,2,3])}, '')"
+                        ".then(() => null, e => String(e.message || e))")
+    check(bool(bad), f"{name}: an upload named ../evil.txt is refused ({bad!r})")
+    miss = page.evaluate("window.hxc.files.download('docs/no such file').then(() => null, e => String(e.message || e))")
+    check(bool(miss), f"{name}: downloading a missing file reports it ({miss!r})")
+    page.click("#files-close")
+    # the guest prints: the job arrives as PDF and the page offers it
+    if hello.get("print"):
+        n0 = page.evaluate("window.hxc.files.prints.length")
+        pr = print_cmd()
+        check(pr.get("exit_code") == 0, f"{name}: printed to the Horcrux printer in the guest "
+                                        f"({(pr.get('stdout', '') + pr.get('stderr', ''))[-200:]!r})")
+        job = wait_js(page, f"window.hxc.files.prints.length > {n0} ? window.hxc.files.prints[window.hxc.files.prints.length - 1] : null", 120, 1)
+        magic = page.evaluate("async () => { const j = window.hxc.files.prints[window.hxc.files.prints.length - 1];"
+                              " return j ? new TextDecoder().decode(await j.blob.slice(0, 5).arrayBuffer()) : null; }")
+        check(bool(job) and magic == "%PDF-" and job.get("size", 0) > 500,
+              f"{name}: the print job reaches the browser as PDF ({(job or {}).get('name')}, {(job or {}).get('size')} bytes, {magic!r})")
+        toast = page.evaluate("document.querySelector('#toasts .toast') ? document.querySelector('#toasts .toast').innerText : null")
+        check(bool(toast) and "Printed in the guest" in toast, f"{name}: the page shows the print job with Open and Save ({toast!r})")
+        page.screenshot(path=f"{OUT}/{name}-print-job.png")
+        RESULTS[f"{name}_print"] = {"bytes": (job or {}).get("size")}
+    else:
+        check(False, f"{name}: the guest tools report the Horcrux printer (print cap)")
+    st = session_stats(vm)
+    check(st.get("files_in", 0) >= 2 and st.get("files_out", 0) >= 1 and st.get("file_bytes_in", 0) >= 2 * len(data),
+          f"{name}: session numbers count the transfers (in {st.get('files_in')}, out {st.get('files_out')}, "
+          f"{st.get('file_bytes_in')} B in, {st.get('file_bytes_out')} B out)")
+    _, audit = call("GET", "/audit/events?limit=500", token=ADMIN, ok=None)
+    text = json.dumps(audit)
+    check("ConsoleFileTransfer" in text and f"console file upload: {up_name}" in text
+          and "console file download: report.txt" in text and (not hello.get("print") or "console print job" in text),
+          f"{name}: uploads, downloads and print jobs are in the audit log (name and size, not content)")
+
+
+def files_denied(browser, vm, name):
+    """A console user without VM.Console.Files: no Files button, refused."""
+    ctx = login_context(browser, "hxgview", "Hxg-e2e-pass-1")
+    page = open_console(ctx, vm, f"{name}-nofiles")
+    wait_js(page, "window.hxc.hello && window.hxc.hello.guest_tools", 30)
+    hidden = page.evaluate("document.getElementById('btn-files').hidden")
+    err = page.evaluate("window.hxc.files.list('').then(l => l.error || null)")
+    check(hidden and err and "VM.Console.Files" in err,
+          f"{name}: a user without VM.Console.Files gets no Files button and the node refuses ({err!r})")
+    page.close()
+    ctx.close()
+
+
+def files_phone(browser, vm, name):
+    """The Files panel on a phone (Chromium as a Pixel 7, dark scheme)."""
+    import hashlib
+    from playwright.sync_api import devices
+    dev = dict(devices["Pixel 7"])
+    ctx = browser.new_context(**dev, ignore_https_errors=True, color_scheme="dark")
+    r = ctx.request.post(BASE + "/api/auth/login", data={"username": "admin", "password": "admin"})
+    assert r.ok
+    page = open_console(ctx, vm, f"{name}-phone")
+    wait_js(page, "window.hxc.hello && window.hxc.hello.files", 30)
+    page.tap("#btn-files")
+    wait_js(page, "window.hxc.files.entries.length", 20)
+    box = page.evaluate("(() => { const r = document.getElementById('files').getBoundingClientRect(); return [r.width, r.height, innerWidth, innerHeight]; })()")
+    tall = page.evaluate("Math.min(...[...document.querySelectorAll('#files-list li')].map(l => l.getBoundingClientRect().height))")
+    check(box[0] >= box[2] - 1 and tall >= 44, f"{name}: on a phone the Files panel fills the screen with finger-sized rows ({box}, rows {tall} px)")
+    data = os.urandom(200 * 1024)
+    local = os.path.join(OUT, f"phone-{name}.bin")
+    open(local, "wb").write(data)
+    page.evaluate("window.hxc.files.list('Downloads')")
+    wait_js(page, "window.hxc.files.path === 'Downloads'", 10)
+    page.set_input_files("#files-input", local)
+    done = wait_js(page, f"window.hxc.files.done.find(d => d.name === 'phone-{name}.bin') || null", 60)
+    check(bool(done), f"{name}: upload from the phone ({(done or {}).get('path')})")
+    page.screenshot(path=f"{OUT}/{name}-files-phone-dark.png")
+    page.close()
+    ctx.close()
 
 # -------------------------------------------------------------------- Linux
 def linux(browser):
@@ -485,7 +668,20 @@ def linux(browser):
           f"linux: keystrokes reach the guest and its reaction comes back in the guest-encoded picture "
           f"({len([x for x in lat if x is not None])}/{len(lat)})", fatal=False)
     latency_summary("linux_guest_encoded_key_to_picture", lat)
+
+    def lin_sha(rel):
+        r = gexec(vm, "/usr/bin/sha256sum", [f"/root/{rel}"])
+        return (r.get("stdout") or "").split(" ")[0] or None
+
+    def lin_prep():
+        return gexec(vm, "/bin/sh", ["-c", "mkdir -p /root/Downloads /root/docs && head -c 1048589 /dev/urandom > /root/docs/report.txt"])
+
+    def lin_print():
+        return gexec(vm, "/bin/sh", ["-c", "printf 'Horcrux Console print test\\n' > /tmp/p.txt && lpstat -v && lp -d Horcrux /tmp/p.txt"], 60)
+    files_e2e(page, admin, vm, "linux", lin_sha, lin_prep, lin_print)
     page.close()
+    files_denied(browser, vm, "linux")
+    files_phone(browser, vm, "linux")
     # the UI's guest tools bar on the VM console page
     ui = admin.new_page()
     ui.goto(f"{BASE}/vms/{vm}/console")

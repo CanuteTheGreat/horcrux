@@ -38,6 +38,22 @@ pub trait Platform: Send {
     fn input(&mut self, i: &Input);
     fn start_audio(&mut self, a: &StartAudio, out: Out) -> Result<(), String>;
     fn stop_audio(&mut self);
+    /// The folder file redirection works in (C5), when this guest has one.
+    fn files_root(&self) -> Option<crate::files::Root> {
+        None
+    }
+    /// Where the Horcrux printer leaves finished jobs, when it is set up.
+    fn print_spool(&self) -> Option<std::path::PathBuf> {
+        None
+    }
+}
+
+/// The platform's Hello with what the file module adds.
+fn hello_of(p: &dyn Platform, files: &crate::files::Files) -> Hello {
+    let mut h = p.hello();
+    h.caps.files = files.has_root();
+    h.caps.print = files.has_spool();
+    h
 }
 
 /// Placeholder on operating systems without guest tools.
@@ -101,7 +117,10 @@ pub fn run(cfg: &Config, mut p: Box<dyn Platform>) -> Result<(), String> {
         }
     });
     p.prepare_input();
-    let hello = p.hello();
+    let root = if cfg.files { p.files_root() } else { None };
+    let spool = if cfg.print { p.print_spool() } else { None };
+    let mut files = crate::files::Files::new(root, spool, cfg.file_stall_ms, cfg.print_poll_ms);
+    let hello = hello_of(p.as_ref(), &files);
     tx.send(Msg::Hello(hello)).map_err(|e| e.to_string())?;
     let mut clip_max = cfg.clipboard_max_bytes;
     let mut watching = false;
@@ -112,6 +131,7 @@ pub fn run(cfg: &Config, mut p: Box<dyn Platform>) -> Result<(), String> {
                 // node not connected: stop sending, wait for its HostHello
                 p.stop_video();
                 p.stop_audio();
+                files.reset();
                 std::thread::sleep(std::time::Duration::from_millis(cfg.reconnect_ms.min(250)));
                 continue;
             }
@@ -125,7 +145,14 @@ pub fn run(cfg: &Config, mut p: Box<dyn Platform>) -> Result<(), String> {
                 // opens; anything sent before that was dropped by QEMU, so
                 // every HostHello is answered with a fresh Hello.
                 p.prepare_input();
-                let _ = tx.send(Msg::Hello(p.hello()));
+                if cfg.files {
+                    files.set_root(p.files_root());
+                }
+                if cfg.print && !files.has_spool() {
+                    files.set_spool(p.print_spool());
+                }
+                files.host_hello(&h, &tx);
+                let _ = tx.send(Msg::Hello(hello_of(p.as_ref(), &files)));
                 if h.clipboard_max_bytes > 0 {
                     clip_max = clip_max.min(h.clipboard_max_bytes as usize);
                 }
@@ -160,11 +187,20 @@ pub fn run(cfg: &Config, mut p: Box<dyn Platform>) -> Result<(), String> {
             Msg::Ping(t) => {
                 let _ = tx.send(Msg::Pong(t));
             }
+            m @ (Msg::FileList(_)
+            | Msg::FileOpen(_)
+            | Msg::FileData(_)
+            | Msg::FileStatus(_)
+            | Msg::FileGet(_)
+            | Msg::FileCancel(_)) => {
+                files.handle(m, &tx);
+            }
             _ => {}
         }
     };
     p.stop_video();
     p.stop_audio();
+    files.reset();
     drop(tx);
     drop(p);
     let _ = writer.join();

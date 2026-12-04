@@ -46,8 +46,20 @@ pub mod kind {
     pub const STOP_AUDIO: u8 = 0x52;
     pub const PING: u8 = 0x60;
     pub const PONG: u8 = 0x61;
+    /// File and drive redirection (C5, [`FileOpen`] and friends).
+    pub const FILE_LIST: u8 = 0x70;
+    pub const FILE_LISTING: u8 = 0x71;
+    pub const FILE_OPEN: u8 = 0x72;
+    pub const FILE_DATA: u8 = 0x73;
+    pub const FILE_STATUS: u8 = 0x74;
+    pub const FILE_GET: u8 = 0x75;
+    pub const FILE_CANCEL: u8 = 0x76;
     pub const LOG: u8 = 0x7f;
 }
+
+/// Transfer ids at or above this value are chosen by the guest (print
+/// jobs); ids below it by the node/client (uploads, downloads).
+pub const GUEST_ID_BASE: u32 = 0x8000_0000;
 
 /// What the guest tools can do (sent once in [`Msg::Hello`]).
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -84,6 +96,12 @@ pub struct Caps {
     /// The guest tools take absolute pointer positions in the guest
     /// display's pixels without capturing it themselves.
     pub absolute_pointer: bool,
+    /// File and drive redirection: the tools list, read and write files
+    /// under their file root ([`FileList`], [`FileGet`], [`FileOpen`]).
+    pub files: bool,
+    /// The guest has the Horcrux printer: print jobs are sent to the
+    /// client as `print` transfers.
+    pub print: bool,
 }
 
 /// Guest -> node, first message after the port opens.
@@ -109,6 +127,101 @@ pub struct HostHello {
     /// node decided the guest's GPU has no monitor or no outputs). Guests
     /// whose tools have `virtual_display = auto` follow it.
     pub virtual_display: bool,
+    /// The session may move files (VM.Console.Files and the node's
+    /// `files` setting): the tools answer file requests and send print
+    /// jobs only while this is set.
+    pub files: bool,
+    /// Largest number of unacknowledged file bytes either sender keeps in
+    /// flight ([`FileStatus::bytes`] acknowledges).
+    pub file_window: u32,
+    /// Largest [`FileData`] payload (bytes).
+    pub file_chunk: u32,
+    /// Largest file the node lets through (bytes, 0 = no limit).
+    pub file_max_bytes: u64,
+    /// Send the Horcrux printer's jobs (needs `files` too).
+    pub print: bool,
+}
+
+/// Node -> guest: list a directory under the tools' file root.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct FileList {
+    /// Request number, echoed in [`FileListing`].
+    pub req: u32,
+    /// `/`-separated path relative to the file root (`""` = the root).
+    pub path: String,
+}
+
+/// One directory entry.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct FileEntry {
+    pub name: String,
+    pub dir: bool,
+    pub size: u64,
+    /// Modification time (unix seconds).
+    pub mtime: i64,
+}
+
+/// Guest -> node: answer to [`FileList`].
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct FileListing {
+    pub req: u32,
+    pub path: String,
+    /// What the root is, for people (`/home/ana`, `C:\Users\Ana`).
+    pub root: String,
+    pub entries: Vec<FileEntry>,
+    pub error: Option<String>,
+}
+
+/// Either way: a transfer starts. Node -> guest = an upload into `path`
+/// (a directory under the root); guest -> node = the answer to
+/// [`FileGet`] or a print job (`kind = "print"`, id >= [`GUEST_ID_BASE`]).
+/// The sender then sends [`FileData`] in order, never more than the
+/// window ahead of the receiver's last [`FileStatus::bytes`].
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct FileOpen {
+    pub id: u32,
+    /// `file` or `print`.
+    pub kind: String,
+    pub path: String,
+    pub name: String,
+    pub size: u64,
+    /// MIME type when known (`application/pdf` for print jobs).
+    pub mime: String,
+}
+
+/// Either way: bytes of a transfer at `offset`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileData {
+    pub id: u32,
+    pub offset: u64,
+    pub data: Vec<u8>,
+}
+
+/// Either way: the receiver's progress (an acknowledgement of every byte
+/// before `bytes`), the end of a transfer (`done`), or its failure
+/// (`error`; the transfer is over).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct FileStatus {
+    pub id: u32,
+    pub bytes: u64,
+    pub done: bool,
+    pub error: Option<String>,
+    /// Where an upload ended up (relative to the root; the name may have
+    /// been changed so nothing is overwritten).
+    pub path: Option<String>,
+}
+
+/// Node -> guest: send this file (a download).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct FileGet {
+    pub id: u32,
+    pub path: String,
 }
 
 /// Node -> guest: start (or reconfigure) capture + encode.
@@ -296,6 +409,13 @@ pub enum Msg {
     StopAudio,
     Ping(u64),
     Pong(u64),
+    FileList(FileList),
+    FileListing(FileListing),
+    FileOpen(FileOpen),
+    FileData(FileData),
+    FileStatus(FileStatus),
+    FileGet(FileGet),
+    FileCancel(u32),
     Log(String),
     /// A kind this version does not know (skipped by the receiver).
     Unknown(u8),
@@ -341,6 +461,13 @@ impl Msg {
             Msg::StopAudio => (kind::STOP_AUDIO, vec![]),
             Msg::Ping(t) => (kind::PING, t.to_le_bytes().to_vec()),
             Msg::Pong(t) => (kind::PONG, t.to_le_bytes().to_vec()),
+            Msg::FileList(m) => json(kind::FILE_LIST, m),
+            Msg::FileListing(m) => json(kind::FILE_LISTING, m),
+            Msg::FileOpen(m) => json(kind::FILE_OPEN, m),
+            Msg::FileData(d) => (kind::FILE_DATA, file_data_bytes(d.id, d.offset, &d.data)),
+            Msg::FileStatus(m) => json(kind::FILE_STATUS, m),
+            Msg::FileGet(m) => json(kind::FILE_GET, m),
+            Msg::FileCancel(id) => (kind::FILE_CANCEL, id.to_le_bytes().to_vec()),
             Msg::Log(s) => (kind::LOG, s.as_bytes().to_vec()),
             Msg::Unknown(k) => (*k, vec![]),
         }
@@ -398,10 +525,75 @@ impl Msg {
                     Msg::Pong(t)
                 }
             }
+            kind::FILE_LIST => Msg::FileList(j(p)?),
+            kind::FILE_LISTING => Msg::FileListing(j(p)?),
+            kind::FILE_OPEN => Msg::FileOpen(j(p)?),
+            kind::FILE_DATA => {
+                let (id, offset, data) = parse_file_data(p).ok_or("short file data")?;
+                Msg::FileData(FileData {
+                    id,
+                    offset,
+                    data: data.to_vec(),
+                })
+            }
+            kind::FILE_STATUS => Msg::FileStatus(j(p)?),
+            kind::FILE_GET => Msg::FileGet(j(p)?),
+            kind::FILE_CANCEL => Msg::FileCancel(u32::from_le_bytes(
+                p.get(..4).ok_or("short cancel")?.try_into().unwrap(),
+            )),
             kind::LOG => Msg::Log(String::from_utf8_lossy(p).into_owned()),
             other => Msg::Unknown(other),
         })
     }
+}
+
+/// The [`FileData`] layout, shared with the clients' `files` data
+/// channel: `id u32 LE`, `offset u64 LE`, the bytes.
+pub fn file_data_bytes(id: u32, offset: u64, data: &[u8]) -> Vec<u8> {
+    let mut b = Vec::with_capacity(12 + data.len());
+    b.extend_from_slice(&id.to_le_bytes());
+    b.extend_from_slice(&offset.to_le_bytes());
+    b.extend_from_slice(data);
+    b
+}
+
+/// Split a [`file_data_bytes`] message.
+pub fn parse_file_data(p: &[u8]) -> Option<(u32, u64, &[u8])> {
+    if p.len() < 12 {
+        return None;
+    }
+    Some((
+        u32::from_le_bytes(p[..4].try_into().ok()?),
+        u64::from_le_bytes(p[4..12].try_into().ok()?),
+        &p[12..],
+    ))
+}
+
+/// A file name the receiver may create: no path separators, no `..`, no
+/// control characters, not empty, at most 255 bytes. Windows-reserved
+/// characters are refused everywhere so a name works on every guest.
+pub fn safe_file_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 255
+        && name != "."
+        && name != ".."
+        && !name.ends_with('.')
+        && !name.ends_with(' ')
+        && !name.chars().any(|c| {
+            c.is_control() || matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|')
+        })
+}
+
+/// A `/`-separated path relative to a file root: every part a
+/// [`safe_file_name`] (so no `..`, no absolute paths, no drive letters).
+/// `""` is the root itself.
+pub fn safe_rel_path(path: &str) -> bool {
+    path.is_empty()
+        || path
+            .split('/')
+            .filter(|p| !p.is_empty())
+            .all(safe_file_name)
+            && !path.starts_with('/')
 }
 
 fn encode_input(i: &Input) -> Vec<u8> {
@@ -777,6 +969,11 @@ mod tests {
             v: 1,
             clipboard_max_bytes: 1 << 20,
             virtual_display: true,
+            files: true,
+            file_window: 1 << 20,
+            file_chunk: 32 << 10,
+            file_max_bytes: 0,
+            print: true,
         }));
         round(Msg::StartVideo(StartVideo {
             fps: 240,
@@ -867,6 +1064,75 @@ mod tests {
         round(Msg::Ping(42));
         round(Msg::Pong(42));
         round(Msg::Log("x".into()));
+        round(Msg::FileList(FileList {
+            req: 3,
+            path: "Documents/a b".into(),
+        }));
+        round(Msg::FileListing(FileListing {
+            req: 3,
+            path: "Documents".into(),
+            root: "/home/ana".into(),
+            entries: vec![FileEntry {
+                name: "x.pdf".into(),
+                dir: false,
+                size: 9,
+                mtime: 1_700_000_000,
+            }],
+            error: None,
+        }));
+        round(Msg::FileOpen(FileOpen {
+            id: GUEST_ID_BASE + 1,
+            kind: "print".into(),
+            name: "job.pdf".into(),
+            size: 1 << 33,
+            mime: "application/pdf".into(),
+            ..Default::default()
+        }));
+        round(Msg::FileData(FileData {
+            id: 7,
+            offset: 1 << 40,
+            data: vec![9; 100],
+        }));
+        round(Msg::FileStatus(FileStatus {
+            id: 7,
+            bytes: 100,
+            done: true,
+            path: Some("Downloads/x (1).pdf".into()),
+            ..Default::default()
+        }));
+        round(Msg::FileGet(FileGet {
+            id: 8,
+            path: "a/b".into(),
+        }));
+        round(Msg::FileCancel(8));
+    }
+
+    #[test]
+    fn file_paths_stay_under_the_root() {
+        for ok in ["", "a", "a/b c/d.txt", "Downloads/", "ünï cödé.pdf"] {
+            assert!(safe_rel_path(ok), "{ok}");
+        }
+        for bad in [
+            "..",
+            "a/../b",
+            "/etc/passwd",
+            "C:\\x",
+            "a\\..\\b",
+            "c:",
+            "a/./b",
+            "x\u{0}",
+            "trailing.",
+            "a/b ",
+        ] {
+            assert!(!safe_rel_path(bad), "{bad}");
+        }
+        assert!(!safe_file_name(""));
+        assert!(!safe_file_name(&"x".repeat(256)));
+        assert_eq!(
+            parse_file_data(&file_data_bytes(5, 9, b"hi")),
+            Some((5, 9, &b"hi"[..]))
+        );
+        assert_eq!(parse_file_data(&[0; 11]), None);
     }
 
     #[test]
@@ -902,7 +1168,8 @@ mod tests {
             Msg::HostHello(HostHello {
                 v: 2,
                 clipboard_max_bytes: 5,
-                virtual_display: false
+                virtual_display: false,
+                ..Default::default()
             })
         );
     }

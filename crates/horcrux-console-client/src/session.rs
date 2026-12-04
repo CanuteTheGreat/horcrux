@@ -29,6 +29,8 @@ pub enum ToSession {
     /// Text for the guest's clipboard (`clip` channel).
     Clip(String),
     Ctl(Value),
+    /// File/drive transfer (C5).
+    Files(crate::files::FileCmd),
     Keyframe,
     Bye,
 }
@@ -45,6 +47,8 @@ pub enum FromSession {
     Cursor(Value),
     /// A `clip` channel message (`{"t":"text","text":...}`).
     Clip(Value),
+    /// A file transfer or print job event (C5).
+    File(crate::files::FileEvent),
     Connected,
     Closed(String),
 }
@@ -59,7 +63,7 @@ pub struct Started {
 }
 
 /// The labels and delivery of the web client's channels.
-const CHANNELS: [(&str, bool, bool); 7] = [
+const CHANNELS: [(&str, bool, bool); 8] = [
     ("ctl", true, true),
     ("keys", true, true),
     ("input", false, false),
@@ -67,6 +71,7 @@ const CHANNELS: [(&str, bool, bool); 7] = [
     ("clip", true, true),
     ("pad", false, false),
     ("console", true, true),
+    ("files", true, true),
 ];
 
 fn local_ip_towards(peer: IpAddr) -> Option<IpAddr> {
@@ -323,8 +328,22 @@ async fn supervise(
     sig: net::Signalling,
 ) {
     let timeout = Duration::from_millis(s.connect_timeout_ms);
+    let print_dir: crate::files::PrintDir =
+        std::sync::Arc::new(std::sync::Mutex::new(if s.print_dir.is_empty() {
+            std::env::temp_dir().join("horcrux-console-print")
+        } else {
+            std::path::PathBuf::from(&s.print_dir)
+        }));
     let reason = loop {
-        let reason = run(link, &mut to, from.clone(), timeout, grant.clone()).await;
+        let reason = run(
+            link,
+            &mut to,
+            from.clone(),
+            timeout,
+            grant.clone(),
+            &print_dir,
+        )
+        .await;
         if user_ended(&reason) || grant.lock().map(|g| g.is_none()).unwrap_or(true) {
             break reason;
         }
@@ -419,6 +438,23 @@ async fn run(
     from: smpsc::Sender<FromSession>,
     connect_timeout: Duration,
     grant: Grant,
+    print_dir: &crate::files::PrintDir,
+) -> String {
+    let mut files = crate::files::FileClient::new(print_dir.clone());
+    let r = run_link(link, to, &from, connect_timeout, grant, &mut files).await;
+    for e in files.fail_all(&format!("the connection ended ({r})")) {
+        let _ = from.send(FromSession::File(e));
+    }
+    r
+}
+
+async fn run_link(
+    link: Link,
+    to: &mut mpsc::UnboundedReceiver<ToSession>,
+    from: &smpsc::Sender<FromSession>,
+    connect_timeout: Duration,
+    grant: Grant,
+    files: &mut crate::files::FileClient,
 ) -> String {
     let Link {
         mut rtc,
@@ -455,7 +491,7 @@ async fn run(
             }
         }
         // input state is only worth its latest value; control messages all
-        if label == "ctl" || pending.len() < 64 {
+        if label == "ctl" || label == "files" || pending.len() < 64 {
             pending.push((label.to_string(), binary, data.to_vec()));
         }
     };
@@ -522,6 +558,28 @@ async fn run(
                     }
                     Event::ChannelData(d) => {
                         let label = open.get(&d.id).map(String::as_str).unwrap_or("");
+                        if label == "files" {
+                            let (out, ev) = files.message(&d.data, d.binary);
+                            for o in out {
+                                match o {
+                                    crate::files::Out::Text(t) => send(
+                                        &mut rtc,
+                                        &open,
+                                        &mut pending,
+                                        "files",
+                                        false,
+                                        t.as_bytes(),
+                                    ),
+                                    crate::files::Out::Data(b) => {
+                                        send(&mut rtc, &open, &mut pending, "files", true, &b)
+                                    }
+                                }
+                            }
+                            for e in ev {
+                                let _ = from.send(FromSession::File(e));
+                            }
+                            continue;
+                        }
                         if let Ok(v) = serde_json::from_slice::<Value>(&d.data) {
                             if label == "ctl" && v["t"] == "grant" {
                                 note_grant(
@@ -588,6 +646,18 @@ async fn run(
                     ToSession::Pad(b) => send(&mut rtc, &open, &mut pending, "pad", true, &b),
                     ToSession::Clip(text) => send(&mut rtc, &open, &mut pending, "clip", false, json!({"t": "text", "text": text}).to_string().as_bytes()),
                     ToSession::Ctl(v) => send(&mut rtc, &open, &mut pending, "ctl", false, v.to_string().as_bytes()),
+                    ToSession::Files(c) => {
+                        let (out, ev) = files.command(c);
+                        for o in out {
+                            match o {
+                                crate::files::Out::Text(t) => send(&mut rtc, &open, &mut pending, "files", false, t.as_bytes()),
+                                crate::files::Out::Data(b) => send(&mut rtc, &open, &mut pending, "files", true, &b),
+                            }
+                        }
+                        for e in ev {
+                            let _ = from.send(FromSession::File(e));
+                        }
+                    }
                     ToSession::Keyframe => {
                         if let Some(s) = rtc.direct_api().stream_rx_by_mid(video, None) {
                             s.request_keyframe(KeyframeRequestKind::Pli);

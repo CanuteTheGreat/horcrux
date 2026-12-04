@@ -16,6 +16,7 @@ pub mod audio;
 pub mod deliver;
 pub mod encode;
 pub mod fec;
+pub mod files;
 pub mod guest;
 pub mod input_route;
 pub mod keymap;
@@ -52,6 +53,10 @@ pub struct HxcTicket {
     pub allow_input: bool,
     pub allow_clipboard: bool,
     pub allow_mic: bool,
+    /// File/drive transfer and print jobs (VM.Console.Files, C5).
+    pub allow_files: bool,
+    /// The client's USB devices in the guest (VM.Console.USB, C5).
+    pub allow_usb: bool,
     /// ICE host candidates for this client (from the address it used to
     /// reach the node when the ticket was issued).
     pub candidate_ips: Vec<IpAddr>,
@@ -396,6 +401,8 @@ mod tests {
             allow_input: true,
             allow_clipboard: false,
             allow_mic: false,
+            allow_files: false,
+            allow_usb: false,
             candidate_ips: Vec::new(),
             relay_tag: String::new(),
             expires_at: 0,

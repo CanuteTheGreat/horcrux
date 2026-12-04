@@ -705,6 +705,9 @@ pub struct ConsoleSettings {
     pub cluster: ClusterConsoleSettings,
     /// Session recording (opt-in per VM: display setting `record_console`).
     pub recording: RecordingSettings,
+    /// File and drive transfer and the guest printer (C5; needs
+    /// VM.Console.Files and the guest tools).
+    pub files: FileSettings,
     pub desktop: ProfileSettings,
     pub gaming: ProfileSettings,
     pub console: ProfileSettings,
@@ -742,6 +745,52 @@ impl RecordingSettings {
         }
         if !(64..=16 * 1024 * 1024).contains(&self.max_total_mib) {
             return Err("recording.max_total_mib must be 64..=16777216".into());
+        }
+        Ok(())
+    }
+}
+
+/// File and drive redirection and the guest printer (C5).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct FileSettings {
+    /// Off: no session moves files, whatever the user's rights.
+    pub enabled: bool,
+    /// Print jobs of the guest's Horcrux printer go to the viewer (needs
+    /// `enabled` and VM.Console.Files).
+    pub print: bool,
+    /// Largest file one transfer may carry (MiB, 0 = no limit).
+    pub max_file_mib: u32,
+    /// Unacknowledged bytes a sender keeps in flight (KiB): larger is
+    /// faster on long links, smaller shares the link better with the
+    /// picture.
+    pub window_kib: u32,
+    /// Size of one data message (KiB; 16-60, every browser takes 60).
+    pub chunk_kib: u32,
+    /// Audit every transfer (name, size, direction; never the content).
+    pub audit: bool,
+}
+
+impl Default for FileSettings {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            print: true,
+            max_file_mib: 4096,
+            window_kib: 1024,
+            chunk_kib: 32,
+            audit: true,
+        }
+    }
+}
+
+impl FileSettings {
+    pub fn validate(&self) -> Result<(), String> {
+        if !(16..=60).contains(&self.chunk_kib) {
+            return Err("files.chunk_kib must be 16..=60".into());
+        }
+        if !(64..=65536).contains(&self.window_kib) || self.window_kib < self.chunk_kib {
+            return Err("files.window_kib must be 64..=65536 and at least chunk_kib".into());
         }
         Ok(())
     }
@@ -923,6 +972,7 @@ impl Default for ConsoleSettings {
             audio_frame_ms: 10,
             cluster: ClusterConsoleSettings::default(),
             recording: RecordingSettings::default(),
+            files: FileSettings::default(),
             desktop: desktop(),
             gaming: gaming(),
             console: console(),
@@ -1079,6 +1129,7 @@ impl ConsoleSettings {
         }
         self.cluster.validate()?;
         self.recording.validate()?;
+        self.files.validate()?;
         self.desktop.validate("desktop")?;
         self.gaming.validate("gaming")?;
         self.console.validate("console")?;

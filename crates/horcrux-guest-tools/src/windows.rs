@@ -13,6 +13,7 @@ mod layout;
 mod mf;
 mod pad;
 pub mod port;
+pub mod print;
 pub mod service;
 pub mod shm;
 mod video;
@@ -325,6 +326,9 @@ impl Platform for Windows {
                 // devices, which reach every desktop.
                 keyboard: false,
                 absolute_pointer: false,
+                // set by the agent loop (files.rs)
+                files: false,
+                print: false,
             },
         }
     }
@@ -394,4 +398,31 @@ impl Platform for Windows {
             a.stop();
         }
     }
+
+    fn files_root(&self) -> Option<crate::files::Root> {
+        files_root(&self.cfg)
+    }
+
+    fn print_spool(&self) -> Option<std::path::PathBuf> {
+        print::spool(&self.cfg)
+    }
+}
+
+/// The file root: `files_root` when set, else the profile of the user the
+/// agent runs as; at the sign-in screen (the agent runs as SYSTEM) the
+/// public profile.
+fn files_root(cfg: &crate::config::Config) -> Option<crate::files::Root> {
+    let dir = if cfg.files_root != "auto" {
+        cfg.files_root.clone()
+    } else {
+        match std::env::var("USERPROFILE") {
+            Ok(p) if !p.to_ascii_lowercase().contains("systemprofile") => p,
+            _ => std::env::var("PUBLIC").unwrap_or_else(|_| r"C:\Users\Public".into()),
+        }
+    };
+    let p = std::path::PathBuf::from(dir);
+    p.is_dir().then_some(crate::files::Root {
+        dir: p,
+        owner: None,
+    })
 }

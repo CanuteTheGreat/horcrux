@@ -135,6 +135,9 @@ fn supervise() {
     for note in super::drivers::ensure(&cfg) {
         eprintln!("horcrux-guest-agent: drivers: {note}");
     }
+    if let Err(e) = super::print::ensure(&cfg) {
+        eprintln!("horcrux-guest-agent: printer: {e}");
+    }
     let poll = Duration::from_millis(cfg.service_poll_ms);
     let mut child: Option<Child> = None;
     let mut last_fail = String::new();

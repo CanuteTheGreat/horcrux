@@ -1018,7 +1018,10 @@ impl ApplicationHandler<UserEvent> for App {
                     self.title();
                 }
             }
-            FromSession::Cursor(_) | FromSession::Clip(_) | FromSession::Audio(..) => {}
+            FromSession::Cursor(_)
+            | FromSession::Clip(_)
+            | FromSession::Audio(..)
+            | FromSession::File(_) => {}
             FromSession::Closed(r) => {
                 eprintln!("console closed: {r}");
                 if self.from_window {
