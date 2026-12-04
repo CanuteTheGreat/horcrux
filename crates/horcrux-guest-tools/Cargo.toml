@@ -18,6 +18,13 @@ serde_json = { workspace = true }
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
+[target.'cfg(target_os = "linux")'.dependencies]
+# X11 protocol in pure Rust (MIT OR Apache-2.0, no libxcb, no unsafe code):
+# XTEST input into the container's X display (system containers must not
+# use uinput, whose devices belong to the host kernel).
+x11rb = { version = "0.13", default-features = false, features = ["xtest"] }
+x11rb-protocol = { version = "0.13", default-features = false, features = ["std"] }
+
 [target.'cfg(windows)'.dependencies]
 # Microsoft's Windows API bindings (MIT OR Apache-2.0).
 windows = { version = "0.58", features = [

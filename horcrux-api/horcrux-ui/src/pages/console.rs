@@ -87,7 +87,7 @@ struct HxcStatus {
 }
 
 /// `?classic=1` (the Horcrux Console's "Classic console" link).
-fn classic_requested() -> bool {
+pub(crate) fn classic_requested() -> bool {
     web_sys::window()
         .and_then(|w| w.location().search().ok())
         .map(|s| s.contains("classic=1"))
@@ -723,7 +723,7 @@ fn GuestToolsBar(vm_id: String) -> impl IntoView {
 /// `horcrux-console://HOST[:PORT]/VM`: the desktop app's link for this
 /// node (the page's own host) and VM. The app fills in its connection
 /// window from it and asks for the password; nothing secret is in the link.
-fn desktop_link(vm_id: &str) -> String {
+pub(crate) fn desktop_link(vm_id: &str) -> String {
     let host = web_sys::window()
         .and_then(|w| w.location().host().ok())
         .unwrap_or_default();
@@ -731,7 +731,16 @@ fn desktop_link(vm_id: &str) -> String {
 }
 
 fn desktop_link_for(host: &str, vm_id: &str) -> String {
-    format!("horcrux-console://{host}/{}", urlencoding::encode(vm_id))
+    format!("horcrux-console://{host}/{}", link_path(vm_id))
+}
+
+/// A guest in a link's path: a VM id, or `ct/<id>` for a system
+/// container's desktop (each part encoded, the separator kept).
+fn link_path(vm_id: &str) -> String {
+    match vm_id.strip_prefix("ct/") {
+        Some(ct) => format!("ct/{}", urlencoding::encode(ct)),
+        None => urlencoding::encode(vm_id).into_owned(),
+    }
 }
 
 /// Application id of the Horcrux Console Android app.
@@ -740,7 +749,7 @@ const ANDROID_APP_ID: &str = "solutions.errant.horcrux";
 /// The same `horcrux-console://` link as an Android intent link: Chrome
 /// opens the Android app, and without the app installed it opens the
 /// browser console of this VM on its own page instead (never a dead end).
-fn android_link(vm_id: &str) -> String {
+pub(crate) fn android_link(vm_id: &str) -> String {
     let loc = web_sys::window().map(|w| w.location());
     let host = loc.as_ref().and_then(|l| l.host().ok()).unwrap_or_default();
     let origin = loc
@@ -751,7 +760,7 @@ fn android_link(vm_id: &str) -> String {
 }
 
 fn android_link_for(origin: &str, host: &str, vm_id: &str) -> String {
-    let vm = urlencoding::encode(vm_id);
+    let vm = link_path(vm_id);
     let fallback = format!("{origin}/api/console/{vm}/hxc");
     format!(
         "intent://{host}/{vm}#Intent;scheme=horcrux-console;package={ANDROID_APP_ID};S.browser_fallback_url={};end",
@@ -770,7 +779,7 @@ pub(crate) enum ClientPlatform {
     Ios,
 }
 
-fn client_platform() -> ClientPlatform {
+pub(crate) fn client_platform() -> ClientPlatform {
     let Some(nav) = web_sys::window().map(|w| w.navigator()) else {
         return ClientPlatform::Desktop;
     };
@@ -1037,6 +1046,16 @@ mod tests {
         assert_eq!(
             desktop_link_for("node.example:8006", "web 1"),
             "horcrux-console://node.example:8006/web%201"
+        );
+        // a system container's desktop keeps its ct/ separator
+        assert_eq!(
+            desktop_link_for("n:8006", "ct/desk-1"),
+            "horcrux-console://n:8006/ct/desk-1"
+        );
+        assert_eq!(
+            android_link_for("https://n:8006", "n:8006", "ct/desk-1"),
+            "intent://n:8006/ct/desk-1#Intent;scheme=horcrux-console;package=solutions.errant.horcrux;\
+             S.browser_fallback_url=https%3A%2F%2Fn%3A8006%2Fapi%2Fconsole%2Fct%2Fdesk-1%2Fhxc;end"
         );
     }
 

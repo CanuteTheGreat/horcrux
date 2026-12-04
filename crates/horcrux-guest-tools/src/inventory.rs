@@ -74,6 +74,7 @@ fn collect() -> Inventory {
 }
 
 /// os-release ID, VERSION_ID and ID_LIKE.
+#[cfg_attr(target_os = "windows", allow(dead_code))]
 pub fn parse_os_release(text: &str) -> (String, String, Vec<String>) {
     let mut id = String::new();
     let mut ver = String::new();
@@ -139,6 +140,7 @@ fn linux_packages() -> Vec<Pkg> {
 }
 
 /// `dpkg-query -W -f='${Package}\t${Version}\t${Architecture}\n'`.
+#[cfg_attr(target_os = "windows", allow(dead_code))]
 pub fn parse_dpkg(text: &str) -> Vec<Pkg> {
     text.lines()
         .filter_map(|l| {
@@ -157,6 +159,7 @@ pub fn parse_dpkg(text: &str) -> Vec<Pkg> {
 }
 
 /// `rpm -qa --qf '%{NAME}\t%{VERSION}-%{RELEASE}\t%{ARCH}\n'`.
+#[cfg_attr(target_os = "windows", allow(dead_code))]
 pub fn parse_rpm(text: &str) -> Vec<Pkg> {
     text.lines()
         .filter_map(|l| {
@@ -176,6 +179,7 @@ pub fn parse_rpm(text: &str) -> Vec<Pkg> {
 
 /// `apk info -v` lines are `<name>-<version>-r<rev>`; the name ends at the
 /// last `-` that is followed by a digit.
+#[cfg_attr(target_os = "windows", allow(dead_code))]
 pub fn parse_apk(text: &str) -> Vec<Pkg> {
     text.lines()
         .filter_map(|l| {
@@ -196,6 +200,7 @@ pub fn parse_apk(text: &str) -> Vec<Pkg> {
 
 /// Split `foo-bar-1.2.3-r0` into (`foo-bar`, `1.2.3-r0`) at the first `-`
 /// that starts the version (a `-` followed by a digit).
+#[cfg_attr(target_os = "windows", allow(dead_code))]
 fn split_name_version(s: &str) -> Option<(String, String)> {
     let bytes = s.as_bytes();
     for (i, w) in bytes.windows(2).enumerate() {
@@ -207,6 +212,7 @@ fn split_name_version(s: &str) -> Option<(String, String)> {
 }
 
 /// `qlist -ICv` prints `category/name-version` lines; Portage package type.
+#[cfg_attr(target_os = "windows", allow(dead_code))]
 pub fn parse_portage(text: &str) -> Vec<Pkg> {
     text.lines()
         .filter_map(|l| {

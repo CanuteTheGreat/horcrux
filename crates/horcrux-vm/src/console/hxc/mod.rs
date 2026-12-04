@@ -13,6 +13,8 @@
 //! * [`page`]: the browser client served by the node.
 pub mod abr;
 pub mod audio;
+#[cfg(any(feature = "lxd", feature = "incus"))]
+pub mod container;
 pub mod deliver;
 pub mod encode;
 pub mod fec;
@@ -31,6 +33,17 @@ pub mod relay;
 pub mod session;
 pub mod usb;
 pub use super::hxc_settings as settings;
+
+/// Broker key of a system container's console sessions (C6): `ct/<id>`
+/// (VM ids never contain '/').
+pub fn container_key(id: &str) -> String {
+    format!("ct/{id}")
+}
+
+/// The container of a broker key (`ct/<id>`), None for a VM.
+pub fn container_of(key: &str) -> Option<&str> {
+    key.strip_prefix("ct/").filter(|id| !id.is_empty())
+}
 
 use horcrux_common::console::{ConsoleProfile, ConsoleSettings};
 use serde::Serialize;
@@ -288,6 +301,46 @@ pub struct Availability {
     /// member than the one answering).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub node: Option<String>,
+    /// A system container's desktop (C6): what the check found.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub container: Option<ContainerProbe>,
+}
+
+/// What a system container's availability check found (C6).
+#[derive(Debug, Clone, Default, Serialize, PartialEq)]
+pub struct ContainerProbe {
+    /// `incus`, `lxd`, ... (the container's runtime).
+    pub runtime: String,
+    pub running: bool,
+    /// The desktop agent answered: its OS version and agent version.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
+    /// The agent can capture (an X display and an H.264 encoder).
+    pub capture: bool,
+    /// Who views this desktop now (one viewer at a time).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub viewer: Option<String>,
+}
+
+impl Availability {
+    /// The answer for a system container: no QEMU display, no node encode.
+    pub fn container(
+        settings: &ConsoleSettings,
+        reason: Option<String>,
+        probe: ContainerProbe,
+    ) -> Self {
+        Self {
+            available: reason.is_none(),
+            reason,
+            enabled: settings.enabled,
+            vm_has_dbus_display: false,
+            encoder: encode::EncoderCaps::default(),
+            profile: settings.default_profile,
+            prefer_classic: settings.prefer_classic,
+            node: None,
+            container: Some(probe),
+        }
+    }
 }
 
 /// Was this run of the VM started with the D-Bus display?
@@ -331,6 +384,7 @@ pub async fn availability(settings: &ConsoleSettings, disk: Option<PathBuf>) -> 
         profile: settings.default_profile,
         prefer_classic: settings.prefer_classic,
         node: None,
+        container: None,
     }
 }
 

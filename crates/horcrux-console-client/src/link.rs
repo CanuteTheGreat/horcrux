@@ -15,6 +15,14 @@ pub struct Link {
 }
 
 pub fn vm_id_ok(v: &str) -> bool {
+    // a system container's desktop (C6): `ct/<container id>`
+    if let Some(ct) = v.strip_prefix("ct/") {
+        return !ct.is_empty()
+            && ct.len() <= 128
+            && ct
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || "-_".contains(c));
+    }
     !v.is_empty()
         && v.len() <= 128
         && v.chars()
@@ -34,8 +42,10 @@ pub fn parse_link(url: &str) -> Result<Link, String> {
     }
     let (path, query) = rest.split_once('?').unwrap_or((rest, ""));
     let (hostport, vm) = path.split_once('/').ok_or("link has no VM")?;
+    // "ct/" is a container prefix with no container, never the VM "ct"
+    let container = vm.starts_with("ct/");
     let vm = vm.trim_end_matches('/');
-    if !vm_id_ok(vm) {
+    if !vm_id_ok(vm) || container != vm.starts_with("ct/") {
         return Err("link's VM is not a VM id".into());
     }
     let u = reqwest::Url::parse(&format!("https://{hostport}/"))

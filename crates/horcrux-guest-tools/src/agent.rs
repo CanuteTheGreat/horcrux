@@ -89,7 +89,8 @@ impl Platform for Unsupported {
     fn stop_audio(&mut self) {}
 }
 
-/// Open the transport: TCP (`--connect`) or the guest-tools port.
+/// Open the transport: TCP (`--connect`), the next node connection on the
+/// listening socket (`listen`, system containers) or the guest-tools port.
 fn open(cfg: &Config) -> Result<crate::Port, String> {
     if let Some(addr) = &cfg.connect {
         let s = std::net::TcpStream::connect(addr).map_err(|e| format!("connect {addr}: {e}"))?;
@@ -97,7 +98,58 @@ fn open(cfg: &Config) -> Result<crate::Port, String> {
         let r = s.try_clone().map_err(|e| e.to_string())?;
         return Ok((Box::new(r), Box::new(s)));
     }
+    #[cfg(unix)]
+    if let Some(path) = cfg.listen_path() {
+        return listen::accept(path);
+    }
     crate::open_port(&cfg.port)
+}
+
+/// Listen mode (system containers): the node reaches the agent through a
+/// proxy device that connects to this socket once per viewer session.
+#[cfg(unix)]
+pub mod listen {
+    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::net::UnixListener;
+    use std::sync::{Mutex, OnceLock};
+
+    static LISTENER: OnceLock<Mutex<Option<(String, UnixListener)>>> = OnceLock::new();
+
+    /// Bind `path` (root only: the directory 0700, the socket 0600; a stale
+    /// socket file from an earlier run is replaced).
+    pub fn bind(path: &str) -> Result<UnixListener, String> {
+        let p = std::path::Path::new(path);
+        if let Some(dir) = p.parent() {
+            std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+            let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
+        }
+        match std::fs::symlink_metadata(p) {
+            Ok(m) if m.file_type().is_dir() => {
+                return Err(format!("{path} is a directory, not a socket"));
+            }
+            Ok(_) => std::fs::remove_file(p).map_err(|e| format!("{path}: {e}"))?,
+            Err(_) => {}
+        }
+        let l = UnixListener::bind(p).map_err(|e| format!("listen on {path}: {e}"))?;
+        std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o600))
+            .map_err(|e| format!("{path}: {e}"))?;
+        Ok(l)
+    }
+
+    /// Wait for the next node connection (one session at a time: the
+    /// next is accepted when this one ends).
+    pub fn accept(path: &str) -> Result<crate::Port, String> {
+        let cell = LISTENER.get_or_init(|| Mutex::new(None));
+        let mut g = cell.lock().map_err(|_| "listener lock".to_string())?;
+        if g.as_ref().map(|(p, _)| p != path).unwrap_or(true) {
+            *g = Some((path.to_string(), bind(path)?));
+            eprintln!("horcrux-guest-agent: listening on {path} for the Horcrux node");
+        }
+        let (_, l) = g.as_ref().ok_or("no listener")?;
+        let (s, _) = l.accept().map_err(|e| format!("accept on {path}: {e}"))?;
+        let r = s.try_clone().map_err(|e| e.to_string())?;
+        Ok((Box::new(r), Box::new(s)))
+    }
 }
 
 /// Serve one connection until the node closes it.
@@ -106,7 +158,11 @@ pub fn run(cfg: &Config, mut p: Box<dyn Platform>) -> Result<(), String> {
     // The virtio-serial port stays open across viewers: when the node's
     // end disconnects, reads return end-of-file and writes fail until it
     // reconnects (reopening would discard what the node sends meanwhile).
-    // A TCP connection (tests) ends with its peer.
+    // A TCP connection (tests) and a listening socket's connection (one
+    // per session, system containers) end with their peer.
+    #[cfg(unix)]
+    let persistent = cfg.connect.is_none() && cfg.listen_path().is_none();
+    #[cfg(not(unix))]
     let persistent = cfg.connect.is_none();
     let (tx, rx) = mpsc::sync_channel::<Msg>(64);
     let writer = std::thread::spawn(move || {
@@ -214,4 +270,63 @@ pub fn now_us() -> u64 {
     T0.get_or_init(std::time::Instant::now)
         .elapsed()
         .as_micros() as u64
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    /// Listen mode: the node's connection is one session; the agent says
+    /// Hello first, answers HostHello, and the session ends with the peer.
+    #[test]
+    fn listen_serves_one_session_per_connection() {
+        let dir = std::env::temp_dir().join(format!("hxgt-listen-{}", std::process::id()));
+        let sock = dir.join("sub").join("agent.sock");
+        let path = sock.display().to_string();
+        let mut cfg = Config::load(vec![
+            "--config=/nonexistent".into(),
+            format!("--listen={path}"),
+        ])
+        .unwrap();
+        cfg.resolve_listen(true);
+        assert_eq!(cfg.listen_path(), Some(path.as_str()));
+        let node = |sock: std::path::PathBuf| {
+            std::thread::spawn(move || {
+                let mut s = loop {
+                    match std::os::unix::net::UnixStream::connect(&sock) {
+                        Ok(s) => break s,
+                        Err(_) => std::thread::sleep(std::time::Duration::from_millis(20)),
+                    }
+                };
+                let first = proto::read_msg(&mut s).unwrap();
+                assert!(matches!(first, Msg::Hello(_)), "{first:?}");
+                proto::write_msg(&mut s, &Msg::HostHello(HostHello::default())).unwrap();
+                proto::write_msg(&mut s, &Msg::Ping(7)).unwrap();
+                let mut pong = false;
+                for _ in 0..4 {
+                    if let Msg::Pong(7) = proto::read_msg(&mut s).unwrap() {
+                        pong = true;
+                        break;
+                    }
+                }
+                assert!(pong);
+                // node goes away: the agent's session ends
+            })
+        };
+        for _ in 0..2 {
+            let t = node(sock.clone());
+            run(&cfg, Box::new(Unsupported)).unwrap();
+            t.join().unwrap();
+        }
+        let mode = std::fs::metadata(&sock).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+        let dmode = std::fs::metadata(sock.parent().unwrap())
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(dmode, 0o700);
+        std::fs::remove_dir_all(dir).ok();
+    }
 }

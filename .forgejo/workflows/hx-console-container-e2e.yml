@@ -1,0 +1,118 @@
+name: Horcrux Console for system containers (Incus desktop, browser + native client)
+
+# C6: a Debian Incus system container with a desktop (Xvfb + Openbox), the
+# job-built horcrux-guest-tools .deb in it (listen mode, XTEST input,
+# x11grab), viewed through the real UI's container console page in headless
+# Chromium and through the native desktop client (headless): picture from an
+# agent-only session, pointer, click, keys (checked with incus exec),
+# clipboard both ways, file upload into the user's home, RBAC refusal, Pixel 7
+# dark, the Incus proxy device added on demand and removed after the linger,
+# and no uinput device on the runner. Runs on the kvm-x86_64 runner like the
+# other console e2e jobs (the Incus daemon runs in a privileged sibling).
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'crates/horcrux-vm/src/console/hxc/**'
+      - 'crates/horcrux-vm/src/console/lxd.rs'
+      - 'crates/horcrux-guest-tools/**'
+      - 'crates/horcrux-guest-proto/**'
+      - 'horcrux-api/src/api/hx_console.rs'
+      - 'horcrux-api/horcrux-ui/src/pages/container_console.rs'
+      - 'horcrux-api/tests/hx_console_container_e2e.*'
+      - 'horcrux-api/tests/hx_console_files_native.py'
+      - 'horcrux-api/tests/incus_e2e.sh'
+      - 'packaging/linux/**'
+      - 'ci/build-guest-tools-pkgs.sh'
+      - '.forgejo/workflows/hx-console-container-e2e.yml'
+  workflow_dispatch: {}
+
+concurrency:
+  group: "replace:${{ github.workflow }}@${{ github.ref }}"
+  cancel-in-progress: false
+
+env:
+  RW_CACHE_HUB_HTTPS: ${{ vars.RW_CACHE_HUB_HTTPS }}
+  RW_CACHE_PIN: ${{ vars.RW_CACHE_PIN }}
+  CARGO_TERM_COLOR: never
+  CARGO_BUILD_JOBS: "3"
+
+jobs:
+  container-e2e:
+    name: Desktop in an Incus system container through the browser and native clients
+    runs-on: kvm-x86_64
+    container: catthehacker/ubuntu:act-26.04
+    timeout-minutes: 150
+    env:
+      HX_RUN_TAG: ${{ github.run_id }}-${{ github.job }}-${{ github.run_attempt }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: https://github.com/dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown,x86_64-unknown-linux-musl
+
+      - name: Ubuntu mirror failover (build-cache hub)
+        run: |
+          f=$(mktemp); if [ -n '${{ vars.RW_CACHE_PIN }}' ] && [ -n '${{ vars.RW_CACHE_HUB_HTTPS }}' ] && curl -fsS -m 10 -k --pinnedpubkey '${{ vars.RW_CACHE_PIN }}' -o "$f" 'https://${{ vars.RW_CACHE_HUB_HTTPS }}/ci/apt-mirror.sh'; then sh "$f" || true; else echo "rw-apt-mirror: hub script not fetched (unverified), skipped"; fi; rm -f "$f"
+
+      - name: Install tools
+        run: |
+          sudo apt-get update -qq || true
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
+            build-essential clang cmake libvirt-dev libpam0g-dev ffmpeg python3-venv curl \
+            libxkbcommon-dev libavcodec-dev libavformat-dev libavutil-dev libswscale-dev musl-tools
+
+      - name: Cache cargo registry
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-cargo-hx-ct-e2e-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-hx-ct-e2e-
+            ${{ runner.os }}-cargo-hx-guest-e2e-
+
+      - name: Build horcrux-api (all features), the desktop client and the web UI
+        run: |
+          cargo build -p horcrux-api --all-features
+          cargo build -p horcrux-desktop
+          bash ci/install-wasm-tools.sh
+          (cd horcrux-api/horcrux-ui && trunk build --release)
+
+      - name: Guest tools package (.deb)
+        run: |
+          cargo build -p horcrux-guest-tools --release --target x86_64-unknown-linux-musl
+          bash ci/build-guest-tools-pkgs.sh
+          ls -l dist/linux/x86_64/horcrux-guest-tools.deb
+
+      - name: Install Playwright + Chromium
+        run: |
+          python3 -m venv /tmp/pw
+          /tmp/pw/bin/pip install -q playwright
+          sudo /tmp/pw/bin/playwright install-deps chromium
+          /tmp/pw/bin/playwright install chromium
+
+      - name: Container desktop e2e (browser + native client)
+        run: |
+          set -o pipefail
+          PY=/tmp/pw/bin/python HXC_OUT=/tmp/hxct-e2e \
+            bash horcrux-api/tests/hx_console_container_e2e.sh target/debug/horcrux-api \
+              horcrux-api/horcrux-ui/dist dist/linux/x86_64/horcrux-guest-tools.deb \
+              "$PWD/target/debug/horcrux-console" 2>&1 | tee /tmp/hxct-e2e.log
+          grep -E '^(LATENCY|RESULTS)' /tmp/hxct-e2e.log || true
+
+      - name: Results
+        if: always()
+        run: |
+          cat /tmp/hxct-e2e/container-e2e.json 2>/dev/null || true
+          tail -30 /tmp/hxct-e2e/agent.log 2>/dev/null || true
+
+      - name: Remove leftover Incus siblings
+        if: always()
+        run: |
+          bash horcrux-api/tests/incus_e2e.sh stop || true
+          docker ps -a --filter "name=horcrux-incus-e2e-$HX_RUN_TAG" --format '{{.Names}}' | xargs -r docker rm -fv

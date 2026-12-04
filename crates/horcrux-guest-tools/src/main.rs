@@ -24,13 +24,17 @@ mod power;
 mod windows;
 
 fn main() {
-    let cfg = match config::Config::load(std::env::args().skip(1).collect()) {
+    #[allow(unused_mut)]
+    let mut cfg = match config::Config::load(std::env::args().skip(1).collect()) {
         Ok(c) => c,
         Err(e) => {
             eprintln!("horcrux-guest-agent: {e}");
             std::process::exit(2);
         }
     };
+    // System containers: listen for the node (no guest-tools port there)
+    #[cfg(target_os = "linux")]
+    cfg.resolve_listen(linux::in_container());
     if let Some(a) = cfg.action {
         std::process::exit(power::run(&cfg, a));
     }
@@ -75,18 +79,29 @@ fn main() {
     windows::port::use_inherited(cfg.port_handle);
     // Same-host raw frames run beside the port connection, independent of
     // it: they serve a local viewer even while no remote session is open.
+    // (not in a container: the PCI devices it would see are the host's)
     #[cfg(target_os = "linux")]
-    linux::shm::spawn(cfg.clone());
+    if cfg.listen_path().is_none() {
+        linux::shm::spawn(cfg.clone());
+    }
     #[cfg(windows)]
     windows::shm::spawn(cfg.clone());
     loop {
         let p = platform(&cfg);
-        match agent::run(&cfg, p) {
+        let r = agent::run(&cfg, p);
+        #[allow(unused_variables)]
+        let failed = r.is_err();
+        match r {
             Ok(()) => eprintln!("horcrux-guest-agent: node closed the port"),
             Err(e) => eprintln!("horcrux-guest-agent: {e}"),
         }
         if cfg.once {
             break;
+        }
+        // listening: the next node connection is simply accepted
+        #[cfg(unix)]
+        if cfg.listen_path().is_some() && !failed {
+            continue;
         }
         std::thread::sleep(std::time::Duration::from_millis(cfg.reconnect_ms));
     }

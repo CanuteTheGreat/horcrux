@@ -48,6 +48,24 @@ enum CtState {
     Unknown,
 }
 
+/// `GET /api/console/ct/:id/hxc/status`: can the Horcrux Console show this
+/// system container's desktop, and why not (C6).
+#[derive(Debug, Clone, Default, serde::Deserialize)]
+struct DesktopStatus {
+    #[serde(default)]
+    available: bool,
+    #[serde(default)]
+    reason: Option<String>,
+    #[serde(default)]
+    prefer_classic: bool,
+}
+
+/// Incus and LXD system containers can show a desktop (the Horcrux desktop
+/// agent inside them); the others have the text console only.
+fn desktop_runtime(rt: &str) -> bool {
+    matches!(rt, "incus" | "lxd")
+}
+
 /// A terminal or console needs a running container; logs work either way.
 fn needs_running(mode: ContainerWsMode) -> bool {
     mode != ContainerWsMode::Logs
@@ -85,6 +103,40 @@ fn ContainerConsole(mode: ContainerWsMode) -> impl IntoView {
     let (ct_state, set_ct_state) = create_signal(CtState::Loading);
     let (error, set_error) = create_signal(None::<String>);
     let (starting, set_starting) = create_signal(false);
+    // Horcrux Console (C6): the container's desktop, opened first when it
+    // can be shown (like a VM's); the text console stays one click away.
+    let (desktop, set_desktop) = create_signal(None::<DesktopStatus>);
+    let (use_desktop, set_use_desktop) = create_signal(false);
+    let desktop_capable =
+        move || mode == ContainerWsMode::Console && desktop_runtime(&runtime.get());
+    if mode == ContainerWsMode::Console {
+        create_effect(move |_| {
+            let id = container_id();
+            let running = ct_state.get() == CtState::Running;
+            if id.is_empty() || !running || !desktop_runtime(&runtime.get()) {
+                set_desktop.set(None);
+                set_use_desktop.set(false);
+                return;
+            }
+            spawn_local(async move {
+                let st = api::fetch_json::<DesktopStatus>(&format!(
+                    "/console/ct/{}/hxc/status",
+                    urlencoding::encode(&id)
+                ))
+                .await
+                .unwrap_or_else(|e| DesktopStatus {
+                    available: false,
+                    reason: Some(e.message),
+                    prefer_classic: false,
+                });
+                if st.available && !st.prefer_classic && !crate::pages::console::classic_requested()
+                {
+                    set_use_desktop.set(true);
+                }
+                set_desktop.set(Some(st));
+            });
+        });
+    }
 
     // Look the container up first: a stopped container's console used to try
     // to connect anyway and print the raw refusal, with no way to start it.
@@ -216,8 +268,20 @@ fn ContainerConsole(mode: ContainerWsMode) -> impl IntoView {
     // Connect/Reconnect stays available.
     if mode == ContainerWsMode::Console {
         create_effect(move |_| {
-            let _ = runtime.get();
+            let rt = runtime.get();
             let st = ct_state.get();
+            // a desktop-capable container waits for the desktop check; the
+            // text console connects when it is chosen (or the only one)
+            if use_desktop.get()
+                || (desktop_runtime(&rt) && st == CtState::Running && desktop.get().is_none())
+            {
+                if let Some(ws) = ws_handle.get_untracked() {
+                    ws.set_onclose(None);
+                    let _ = ws.close();
+                    set_connected.set(false);
+                }
+                return;
+            }
             if !container_id().is_empty() && matches!(st, CtState::Running | CtState::Unknown) {
                 connect(());
             }
@@ -295,11 +359,47 @@ fn ContainerConsole(mode: ContainerWsMode) -> impl IntoView {
                             view! {}.into_view()
                         }
                     }}
-                    <button id="console-connect" class="btn btn-primary" disabled=move || !can_connect() on:click=move |_| connect(())>
+                    {move || desktop_capable().then(|| view! {
+                        <select id="console-kind" aria-label="Console"
+                            on:change=move |ev| set_use_desktop.set(event_target_value(&ev) == "horcrux")>
+                            <option value="horcrux" selected=move || use_desktop.get()>"Horcrux Console (desktop)"</option>
+                            <option value="text" selected=move || !use_desktop.get()>"Text console"</option>
+                        </select>
+                    })}
+                    {move || (use_desktop.get() && desktop.get().map(|d| d.available).unwrap_or(false)).then(|| {
+                        let key = format!("ct/{}", container_id());
+                        view! {
+                            <a id="console-fullpage" class="btn btn-secondary"
+                                href=format!("/api/console/ct/{}/hxc", urlencoding::encode(&container_id()))
+                                target="_top"
+                                title="The desktop on its own page (on a phone: touch, keyboard bar, zoom)">
+                                "Full page"
+                            </a>
+                            {match crate::pages::console::client_platform() {
+                                crate::pages::console::ClientPlatform::Desktop => view! {
+                                    <a id="console-desktop-app" class="btn btn-secondary"
+                                        href=crate::pages::console::desktop_link(&key)
+                                        title="Opens this desktop in the Horcrux Console desktop app (Linux, Windows, macOS); it asks for your password">
+                                        "Open in the desktop app"
+                                    </a>
+                                }.into_view(),
+                                crate::pages::console::ClientPlatform::Android => view! {
+                                    <a id="console-android-app" class="btn btn-secondary"
+                                        href=crate::pages::console::android_link(&key)
+                                        title="Opens this desktop in the Horcrux Console Android app; without the app it opens on its own page">
+                                        "Open in the Android app"
+                                    </a>
+                                }.into_view(),
+                                _ => view! {}.into_view(),
+                            }}
+                        }
+                    })}
+                    <button id="console-connect" class="btn btn-primary" hidden=move || use_desktop.get() disabled=move || !can_connect() on:click=move |_| connect(())>
                         {move || if connected.get() { "Reconnect" } else { "Connect" }}
                     </button>
                     <span
                         id="console-status"
+                        hidden=move || use_desktop.get()
                         class=move || format!("console-status {}", if connected.get() { "connected" } else { "disconnected" })
                     >
                         {move || if connected.get() { "● connected" } else { "○ disconnected" }}
@@ -325,12 +425,42 @@ fn ContainerConsole(mode: ContainerWsMode) -> impl IntoView {
                 }.into_view(),
                 _ => view! {}.into_view(),
             }}
-            <pre id="console-output" class="console-output">
+            {move || (use_desktop.get() && ct_state.get() == CtState::Running).then(|| {
+                let st = desktop.get().unwrap_or_default();
+                if !st.available {
+                    return view! {
+                        <div class="error-banner" id="hxc-unavailable">
+                            "The Horcrux Console cannot show this container's desktop: "
+                            {st.reason.unwrap_or_else(|| "checking...".into())}
+                            " Choose \"Text console\" above for its console."
+                        </div>
+                    }
+                    .into_view();
+                }
+                view! {
+                    <div class="console-container console-stage">
+                        <iframe
+                            id="hxc-frame"
+                            class="console-iframe"
+                            src=format!("/api/console/ct/{}/hxc", urlencoding::encode(&container_id()))
+                            allow="fullscreen; autoplay; clipboard-read; clipboard-write"
+                            allowfullscreen=true
+                        />
+                    </div>
+                }
+                .into_view()
+            })}
+            {move || desktop.get().filter(|d| !d.available && !use_desktop.get()).map(|d| view! {
+                <p class="form-help" id="hxc-note">
+                    "Horcrux Console (desktop): " {d.reason.unwrap_or_default()}
+                </p>
+            })}
+            <pre id="console-output" class="console-output" hidden=move || use_desktop.get()>
                 {move || output.get()}
             </pre>
 
             {move || {
-                if mode != ContainerWsMode::Logs {
+                if mode != ContainerWsMode::Logs && !use_desktop.get() {
                     view! {
                         <div class="form-section">
                             <input

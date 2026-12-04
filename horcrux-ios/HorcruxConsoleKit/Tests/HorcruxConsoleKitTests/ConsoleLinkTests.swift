@@ -12,7 +12,13 @@ final class ConsoleLinkTests: XCTestCase {
         XCTAssertEqual(l.node, "https://[fd00::1]:8006")
         XCTAssertEqual(l.vm, "a_b.c")
         XCTAssertEqual(try parseConsoleLink("horcrux-console://n/v?user=bob%40corp").user, "bob@corp")
+        // a system container's desktop (C6)
+        XCTAssertEqual(try parseConsoleLink("horcrux-console://n/ct/desk-1").vm, "ct/desk-1")
         for bad in [
+            "horcrux-console://n/ct/",
+            "horcrux-console://n/ct/..",
+            "horcrux-console://n/ct/a.b",
+            "horcrux-console://n/ct/a/b",
             "https://n/v",
             "horcrux-console://n",
             "horcrux-console://n/",

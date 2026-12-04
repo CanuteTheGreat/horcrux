@@ -710,6 +710,9 @@ pub struct ConsoleSettings {
     pub files: FileSettings,
     /// The client's USB devices in the guest (C5; needs VM.Console.USB).
     pub usb: UsbSettings,
+    /// System containers with a desktop (C6): Incus/LXD containers viewed
+    /// through the desktop agent inside them.
+    pub containers: ContainerConsoleSettings,
     pub desktop: ProfileSettings,
     pub gaming: ProfileSettings,
     pub console: ProfileSettings,
@@ -826,6 +829,76 @@ impl UsbSettings {
     pub fn validate(&self) -> Result<(), String> {
         if !(1..=16).contains(&self.max_devices) {
             return Err("usb.max_devices must be 1..=16".into());
+        }
+        Ok(())
+    }
+}
+
+/// System containers with a desktop (C6). The node reaches the desktop
+/// agent (horcrux-guest-agent in listen mode) inside an Incus or LXD
+/// container through a `proxy` device it adds to the running container:
+/// `listen=unix:<socket_dir>/<container>.sock` on the node,
+/// `connect=unix:<agent_socket>` in the container, root-only (0600).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct ContainerConsoleSettings {
+    /// Off: containers have no Horcrux Console (the text console stays).
+    pub enabled: bool,
+    /// Node directory of the per-container sockets (created 0700).
+    pub socket_dir: String,
+    /// The agent's socket inside the container (its `listen` setting).
+    pub agent_socket: String,
+    /// Name of the proxy device the node adds to the container.
+    pub device_name: String,
+    /// Keep the proxy device after the last session ends (faster next
+    /// open). Off (default): it is removed, so the container's own
+    /// configuration carries no node path (a container that starts before
+    /// the node's runtime directory exists would fail on a dangling one).
+    pub keep_device: bool,
+    /// Seconds the device stays after the last session or check, so the
+    /// page's availability check and the session that follows share it.
+    pub device_linger_secs: u32,
+    /// How long a new session waits for the agent's answer (ms).
+    pub agent_wait_ms: u32,
+}
+
+impl Default for ContainerConsoleSettings {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            socket_dir: "/run/horcrux/hxct".into(),
+            agent_socket: "/run/horcrux-console/agent.sock".into(),
+            device_name: "horcrux-console".into(),
+            keep_device: false,
+            device_linger_secs: 30,
+            agent_wait_ms: 5000,
+        }
+    }
+}
+
+impl ContainerConsoleSettings {
+    pub fn validate(&self) -> Result<(), String> {
+        let abs = |p: &str| p.starts_with('/') && !p.contains("..") && !p.contains(',');
+        if !abs(&self.socket_dir) {
+            return Err("containers.socket_dir must be an absolute path".into());
+        }
+        if !abs(&self.agent_socket) || self.agent_socket.ends_with('/') {
+            return Err("containers.agent_socket must be an absolute socket path".into());
+        }
+        if self.device_name.is_empty()
+            || self.device_name.len() > 64
+            || !self
+                .device_name
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+        {
+            return Err("containers.device_name must be 1-64 letters, digits, '-' or '_'".into());
+        }
+        if self.device_linger_secs > 3600 {
+            return Err("containers.device_linger_secs must be 0..=3600".into());
+        }
+        if !(500..=60000).contains(&self.agent_wait_ms) {
+            return Err("containers.agent_wait_ms must be 500..=60000".into());
         }
         Ok(())
     }
@@ -1009,6 +1082,7 @@ impl Default for ConsoleSettings {
             recording: RecordingSettings::default(),
             files: FileSettings::default(),
             usb: UsbSettings::default(),
+            containers: ContainerConsoleSettings::default(),
             desktop: desktop(),
             gaming: gaming(),
             console: console(),
@@ -1167,6 +1241,7 @@ impl ConsoleSettings {
         self.recording.validate()?;
         self.files.validate()?;
         self.usb.validate()?;
+        self.containers.validate()?;
         self.desktop.validate("desktop")?;
         self.gaming.validate("gaming")?;
         self.console.validate("console")?;
@@ -1194,6 +1269,30 @@ mod tests {
         assert_eq!(partial.desktop.bitrate_kbps, 4000);
         assert_eq!(partial.codecs, vec!["h264", "vp8"]);
         assert!(partial.shm_frames && partial.shm_frames_size_mib == 128);
+    }
+
+    #[test]
+    fn container_console_settings_are_checked() {
+        let bad = |f: &dyn Fn(&mut ConsoleSettings)| {
+            let mut s = ConsoleSettings::default();
+            f(&mut s);
+            s.validate().is_err()
+        };
+        let d = ConsoleSettings::default().containers;
+        assert!(d.enabled && !d.keep_device);
+        assert_eq!(d.agent_socket, "/run/horcrux-console/agent.sock");
+        assert!(bad(&|s| s.containers.socket_dir = "hxct".into()));
+        assert!(bad(&|s| s.containers.socket_dir = "/run/../etc".into()));
+        // a comma would end the proxy device's listen= value
+        assert!(bad(&|s| s.containers.socket_dir = "/run/a,b".into()));
+        assert!(bad(&|s| s.containers.agent_socket = "/run/x/".into()));
+        assert!(bad(&|s| s.containers.device_name = "a b".into()));
+        assert!(bad(&|s| s.containers.device_name = String::new()));
+        assert!(bad(&|s| s.containers.agent_wait_ms = 10));
+        assert!(bad(&|s| s.containers.device_linger_secs = 7200));
+        assert!(!bad(&|s| s.containers.device_name = "hx_console-1".into()));
+        let old: ConsoleSettings = serde_json::from_str(r#"{"ticket_lifetime_secs":30}"#).unwrap();
+        assert_eq!(old.containers, ContainerConsoleSettings::default());
     }
 
     #[test]

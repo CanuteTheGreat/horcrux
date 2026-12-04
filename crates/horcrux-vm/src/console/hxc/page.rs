@@ -6,13 +6,42 @@
 
 const CLIENT: &str = include_str!("client.html");
 
+/// JSON string literal, safe inside the <script> (no "</" sequences).
+fn js(v: &str) -> String {
+    serde_json::to_string(v)
+        .unwrap_or_else(|_| "\"\"".into())
+        .replace("</", "<\\/")
+}
+
+fn page(key: &str, api: &str, classic: &str, kind: &str) -> String {
+    CLIENT
+        .replace("__VM_ID__", &js(key))
+        .replace("__API__", &js(api))
+        .replace("__CLASSIC__", &js(classic))
+        .replace("__KIND__", &js(kind))
+}
+
 /// The client page for one VM.
 pub fn html(vm_id: &str) -> String {
-    // JSON string literal: safe inside the <script> (no "</" sequences).
-    let id = serde_json::to_string(vm_id)
-        .unwrap_or_else(|_| "\"\"".into())
-        .replace("</", "<\\/");
-    CLIENT.replace("__VM_ID__", &id)
+    let id = urlencoding::encode(vm_id);
+    page(
+        vm_id,
+        &format!("/api/console/{id}/hxc"),
+        &format!("/vms/{id}/console?classic=1"),
+        "VM",
+    )
+}
+
+/// The client page for a system container's desktop (C6): served at
+/// `/api/console/ct/:id/hxc`; its sessions are the broker's `ct/<id>`.
+pub fn container_html(ct_id: &str) -> String {
+    let id = urlencoding::encode(ct_id);
+    page(
+        &super::container_key(ct_id),
+        &format!("/api/console/ct/{id}/hxc"),
+        &format!("/containers/{id}/console?classic=1"),
+        "container",
+    )
 }
 
 #[cfg(test)]
@@ -26,6 +55,20 @@ mod tests {
         let evil = html("</script><script>alert(1)</script>");
         assert!(!evil.contains("</script><script>alert(1)"));
         assert!(evil.contains("<\\/script>"));
+    }
+
+    #[test]
+    fn container_page_targets_the_container_routes() {
+        let h = container_html("desk 1");
+        assert!(h.contains("const VM = \"ct/desk 1\";"));
+        assert!(h.contains("const API = \"/api/console/ct/desk%201/hxc\";"));
+        assert!(h.contains("\"/containers/desk%201/console?classic=1\""));
+        assert!(h.contains("const KIND = \"container\";"));
+        let v = html("vm-1");
+        assert!(v.contains("const API = \"/api/console/vm-1/hxc\";"));
+        assert!(v.contains("\"/vms/vm-1/console?classic=1\""));
+        let evil = container_html("</script>");
+        assert!(!evil.contains("</script>\""));
     }
 
     #[test]

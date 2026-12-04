@@ -15,6 +15,10 @@
 //!   socket (`[console] local_socket`) by a peer with that Unix uid; it
 //!   hands over the VM's frame ring (raw frames, no encode) and takes input.
 //! * `GET /api/console/:vm/hxc/sessions`, `DELETE .../sessions/:id`.
+//! * `/api/console/ct/:id/hxc` (page), `.../status`, `.../ticket`,
+//!   `.../sessions[/:id]`: the same for an Incus/LXD system container's
+//!   desktop (C6; the desktop agent inside it, reached through a proxy
+//!   device; RBAC VM.Console* on `/containers/<id>`).
 //! * `GET /api/vms/:id/console/guest-tools` (VM.Audit): can the node
 //!   install the Horcrux guest tools into this VM (guest agent channel,
 //!   tools CD attached), are they in use, the latest install.
@@ -54,6 +58,20 @@ pub fn routes() -> Router<Arc<AppState>> {
         .route(
             "/api/console/recordings/:rec_id",
             get(qemu::recording_download).delete(qemu::recording_delete),
+        )
+        .route("/api/console/ct/:ct_id/hxc", get(qemu::ct_page))
+        .route("/api/console/ct/:ct_id/hxc/status", get(qemu::ct_status))
+        .route(
+            "/api/console/ct/:ct_id/hxc/ticket",
+            axum::routing::post(qemu::ct_ticket),
+        )
+        .route(
+            "/api/console/ct/:ct_id/hxc/sessions",
+            get(qemu::ct_sessions),
+        )
+        .route(
+            "/api/console/ct/:ct_id/hxc/sessions/:session_id",
+            axum::routing::delete(qemu::ct_stop_session),
         )
         .route("/api/console/:vm_id/hxc", get(qemu::page))
         .route("/api/console/:vm_id/hxc/status", get(qemu::status))
@@ -237,6 +255,11 @@ pub fn side_channel(state: &AppState) -> Arc<dyn crate::websocket::WsSideChannel
 #[cfg(feature = "qemu")]
 pub fn set_state(state: &Arc<AppState>) {
     let _ = qemu::STATE.set(state.clone());
+    // system containers (C6): console proxy devices an earlier run left
+    #[cfg(any(feature = "lxd", feature = "incus"))]
+    tokio::spawn(async move {
+        crate::console::hxc::container::sweep(&hxc_settings::get()).await;
+    });
     // recording retention: at start and every hour
     tokio::spawn(async move {
         loop {
@@ -772,6 +795,11 @@ mod qemu {
             return Err(ApiError::Forbidden(msg));
         }
         let settings = hxc_settings::get();
+        // a system container's desktop: served by the node that has it
+        if let Some(ct) = hxc::container_of(&g.vm) {
+            let ct = ct.to_string();
+            return ct_resume_ticket(&state, g, ct, req.resume, &uri, &headers).await;
+        }
         match hx_cluster::locate(&state, &g.vm).await {
             Located::Unknown => {
                 return Err(ApiError::NotFound(format!(
@@ -887,6 +915,83 @@ mod qemu {
             )
             .await;
         Ok(Json(ticket_json(&t, ice_servers, local_node(&state).await)))
+    }
+
+    /// A resume grant for a container's desktop (the session was lost,
+    /// e.g. the network dropped): a new ticket on this node, never with
+    /// more rights than this node gives the user now.
+    async fn ct_resume_ticket(
+        state: &Arc<AppState>,
+        g: ConsoleGrant,
+        ct_id: String,
+        resume: bool,
+        uri: &axum::http::Uri,
+        headers: &HeaderMap,
+    ) -> Result<Json<serde_json::Value>, ApiError> {
+        let settings = hxc_settings::get();
+        let c = state.container_manager.get_container(&ct_id).await?;
+        if c.status != horcrux_common::ContainerStatus::Running {
+            return Err(ApiError::Conflict(format!(
+                "container {ct_id} is not running"
+            )));
+        }
+        let acl = ct_acl(&ct_id);
+        let pool = state.database.pool();
+        let (input, clipboard, files) = match crate::auth::store::find_user(pool, &g.user).await {
+            Ok(Some(u)) => {
+                if !u.enabled {
+                    let msg = "this account is disabled".to_string();
+                    deny(state, &g.user, &g.vm, msg.clone()).await;
+                    return Err(ApiError::Forbidden(msg));
+                }
+                let p = crate::auth::store::Principal::load(pool, &u.id)
+                    .await
+                    .map_err(|e| ApiError::Internal(e.to_string()))?;
+                if !p.has(Privilege::VmConsole, &acl) {
+                    let msg = format!("{} has no VM.Console on {acl} here", g.user);
+                    deny(state, &g.user, &g.vm, msg.clone()).await;
+                    return Err(ApiError::Forbidden(msg));
+                }
+                (
+                    g.input && p.has(Privilege::VmConsoleInput, &acl),
+                    g.clipboard && p.has(Privilege::VmConsoleClipboard, &acl),
+                    g.files && p.has(Privilege::VmConsoleFiles, &acl),
+                )
+            }
+            _ => {
+                let msg = format!("{} is not a user of this node", g.user);
+                deny(state, &g.user, &g.vm, msg.clone()).await;
+                return Err(ApiError::Forbidden(msg));
+            }
+        };
+        let (ips, relay_tag, ice_servers) = ice_for(&settings, uri, headers).await;
+        let profile = serde_json::from_value::<ConsoleProfile>(serde_json::json!(g.profile))
+            .unwrap_or(settings.default_profile);
+        let t = broker()
+            .issue(
+                HxcTicket {
+                    ticket: String::new(),
+                    vm_id: g.vm.clone(),
+                    user_id: g.uid.clone(),
+                    username: g.user.clone(),
+                    conn_id: format!("grant:{}", g.gid),
+                    profile,
+                    allow_input: input,
+                    allow_clipboard: clipboard,
+                    allow_mic: false,
+                    allow_files: files,
+                    allow_usb: false,
+                    candidate_ips: ips,
+                    relay_tag,
+                    expires_at: 0,
+                    grant_id: g.gid.clone(),
+                    origin: g.origin.clone(),
+                    resumed: resume,
+                },
+                settings.ticket_lifetime_secs,
+            )
+            .await;
+        Ok(Json(ticket_json(&t, ice_servers, local_node(state).await)))
     }
 
     #[derive(serde::Deserialize)]
@@ -1222,6 +1327,332 @@ mod qemu {
         Ok((axum::http::StatusCode::ACCEPTED, Json(st)))
     }
 
+    // ------------------------------------- system containers (C6)
+    //
+    // `/api/console/ct/:id/hxc...`: the same page, ticket, offer and
+    // session handling as VMs, for an Incus/LXD system container whose
+    // desktop agent the node reaches through a proxy device
+    // (`hxc::container`). Sessions are the broker's `ct/<id>`; RBAC is
+    // VM.Console(.Input/.Clipboard/.Files) on `/containers/<id>` (the
+    // privileges cover VMs and containers, like the other consoles).
+
+    fn ct_acl(id: &str) -> String {
+        format!("/containers/{id}")
+    }
+
+    #[cfg(not(any(feature = "lxd", feature = "incus")))]
+    fn ct_not_compiled() -> String {
+        "this node was built without Incus/LXD support: system containers have no Horcrux Console"
+            .into()
+    }
+
+    /// The container behind `id` and its daemon (Incus or LXD), or why
+    /// its desktop cannot be shown.
+    #[cfg(any(feature = "lxd", feature = "incus"))]
+    fn ct_backend(
+        c: &horcrux_common::ContainerConfig,
+    ) -> Result<crate::console::lxd::Backend, String> {
+        use crate::console::lxd::Backend;
+        use horcrux_common::ContainerRuntime;
+        match c.runtime {
+            #[cfg(feature = "incus")]
+            ContainerRuntime::Incus => Ok(Backend::Incus),
+            #[cfg(feature = "lxd")]
+            ContainerRuntime::Lxd => Ok(Backend::Lxd),
+            ref rt => Err(format!(
+                "The Horcrux Console shows the desktop of Incus or LXD system containers; this is \
+                 {} container (it keeps its text console and terminal). Create an Incus system \
+                 container for a desktop.",
+                match rt {
+                    ContainerRuntime::Lxc => "an LXC",
+                    ContainerRuntime::Docker => "a Docker",
+                    ContainerRuntime::Podman => "a Podman",
+                    ContainerRuntime::Lxd => "an LXD (not compiled into this node)",
+                    ContainerRuntime::Incus => "an Incus (not compiled into this node)",
+                }
+            )),
+        }
+    }
+
+    fn runtime_name(c: &horcrux_common::ContainerConfig) -> String {
+        format!("{:?}", c.runtime).to_lowercase()
+    }
+
+    /// Who else views this container's desktop (one viewer at a time).
+    async fn ct_viewer(key: &str) -> Option<String> {
+        broker()
+            .sessions(Some(key))
+            .await
+            .into_iter()
+            .map(|s| s.user)
+            .next()
+    }
+
+    /// `GET /api/console/ct/:id/hxc`: the browser client for the desktop.
+    pub async fn ct_page(
+        State(state): State<Arc<AppState>>,
+        Path(ct_id): Path<String>,
+    ) -> Result<axum::response::Html<String>, ApiError> {
+        state.container_manager.get_container(&ct_id).await?;
+        Ok(axum::response::Html(hxc::page::container_html(&ct_id)))
+    }
+
+    /// `GET /api/console/ct/:id/hxc/status`: can this container's desktop
+    /// be viewed now, and exactly why not.
+    pub async fn ct_status(
+        State(state): State<Arc<AppState>>,
+        Path(ct_id): Path<String>,
+        user: Option<Extension<AuthUser>>,
+    ) -> Result<Json<hxc::Availability>, ApiError> {
+        let settings = hxc_settings::get();
+        let c = state.container_manager.get_container(&ct_id).await?;
+        let mut probe = hxc::ContainerProbe {
+            runtime: runtime_name(&c),
+            running: c.status == horcrux_common::ContainerStatus::Running,
+            ..Default::default()
+        };
+        let mut a = ct_availability(
+            &settings,
+            &c,
+            &mut probe,
+            user.map(|Extension(u)| u.username),
+        )
+        .await;
+        a.container = Some(probe);
+        a.node = Some(local_node(&state).await);
+        Ok(Json(a))
+    }
+
+    async fn ct_availability(
+        settings: &horcrux_common::console::ConsoleSettings,
+        c: &horcrux_common::ContainerConfig,
+        probe: &mut hxc::ContainerProbe,
+        user: Option<String>,
+    ) -> hxc::Availability {
+        let off = |r: &str| {
+            hxc::Availability::container(settings, Some(r.to_string()), Default::default())
+        };
+        if !settings.enabled {
+            return off("The Horcrux Console is turned off on this node (Settings > Console)");
+        }
+        if !settings.containers.enabled {
+            return off("The Horcrux Console for containers is turned off on this node (System > Horcrux Console > Containers)");
+        }
+        #[cfg(not(any(feature = "lxd", feature = "incus")))]
+        {
+            let _ = (c, probe, user);
+            off(&ct_not_compiled())
+        }
+        #[cfg(any(feature = "lxd", feature = "incus"))]
+        {
+            let backend = match ct_backend(c) {
+                Ok(b) => b,
+                Err(e) => return off(&e),
+            };
+            let key = hxc::container_key(&c.id);
+            if let Some(v) = ct_viewer(&key).await {
+                probe.running = true;
+                probe.viewer = Some(v.clone());
+                // the agent serves that session; the same user takes it over
+                if user.as_deref() == Some(v.as_str()) {
+                    probe.capture = true;
+                    return hxc::Availability::container(settings, None, Default::default());
+                }
+                return off(&format!(
+                    "{v} is viewing this container's desktop (one Horcrux Console session per container desktop)"
+                ));
+            }
+            let att = match hxc::container::attach(settings, backend, &c.name).await {
+                Ok(a) => a,
+                Err(e) => return off(&e),
+            };
+            probe.running = true;
+            let wait = std::time::Duration::from_millis(settings.containers.agent_wait_ms as u64);
+            let reason = match hxc::container::probe_agent(&att.socket, wait).await {
+                Ok(Some(h)) => {
+                    probe.agent = Some(format!("{} (agent {})", h.os_version, h.agent_version));
+                    let p = hxc::container::capture_problem(&h);
+                    probe.capture = p.is_none();
+                    p
+                }
+                Ok(None) => Some(format!(
+                    "No Horcrux desktop agent answers in the container: install the \
+                     horcrux-guest-tools package in it and enable the horcrux-guest-agent \
+                     service (it listens on {} in a container)",
+                    settings.containers.agent_socket
+                )),
+                Err(e) => Some(format!(
+                    "The container's console socket does not answer: {e}"
+                )),
+            };
+            hxc::container::release(settings, att).await;
+            hxc::Availability::container(settings, reason, Default::default())
+        }
+    }
+
+    /// `POST /api/console/ct/:id/hxc/ticket` `{conn_id, profile?}`.
+    pub async fn ct_ticket(
+        State(state): State<Arc<AppState>>,
+        Path(ct_id): Path<String>,
+        uri: axum::http::Uri,
+        headers: HeaderMap,
+        user: Option<Extension<AuthUser>>,
+        principal: Option<Extension<crate::auth::store::Principal>>,
+        Json(req): Json<TicketRequest>,
+    ) -> Result<Json<serde_json::Value>, ApiError> {
+        let Extension(user) = user.ok_or(ApiError::AuthenticationFailed)?;
+        let settings = hxc_settings::get();
+        if req.conn_id.trim().is_empty() || req.conn_id.len() > 64 {
+            return Err(ApiError::BadRequest("conn_id is required".into()));
+        }
+        let c = state.container_manager.get_container(&ct_id).await?;
+        if !settings.enabled || !settings.containers.enabled {
+            return Err(ApiError::ServiceUnavailable(
+                "The Horcrux Console for containers is turned off on this node".into(),
+            ));
+        }
+        let backend: Result<(), String> = {
+            #[cfg(any(feature = "lxd", feature = "incus"))]
+            {
+                ct_backend(&c).map(|_| ())
+            }
+            #[cfg(not(any(feature = "lxd", feature = "incus")))]
+            {
+                Err(ct_not_compiled())
+            }
+        };
+        backend.map_err(ApiError::ServiceUnavailable)?;
+        if c.status != horcrux_common::ContainerStatus::Running {
+            return Err(ApiError::Conflict(format!(
+                "Container {ct_id} is not running: start it to view its desktop"
+            )));
+        }
+        let acl = ct_acl(&ct_id);
+        let has = |p: Privilege| {
+            principal
+                .as_ref()
+                .map(|Extension(pr)| pr.has(p, &acl))
+                .unwrap_or(false)
+        };
+        let key = hxc::container_key(&ct_id);
+        if let Some(v) = ct_viewer(&key).await.filter(|v| *v != user.username) {
+            return Err(ApiError::Conflict(format!(
+                "{v} is viewing this container's desktop (one Horcrux Console session per container desktop)"
+            )));
+        }
+        let origin = local_node(&state).await;
+        let (ips, relay_tag, ice_servers) = ice_for(&settings, &uri, &headers).await;
+        let t = broker()
+            .issue(
+                HxcTicket {
+                    ticket: String::new(),
+                    vm_id: key,
+                    user_id: user.user_id.clone(),
+                    username: user.username.clone(),
+                    conn_id: req.conn_id,
+                    profile: req.profile.unwrap_or(settings.default_profile),
+                    allow_input: has(Privilege::VmConsoleInput),
+                    allow_clipboard: has(Privilege::VmConsoleClipboard),
+                    // no QEMU: no microphone path and no USB redirection
+                    allow_mic: false,
+                    allow_files: has(Privilege::VmConsoleFiles),
+                    allow_usb: false,
+                    candidate_ips: ips,
+                    relay_tag,
+                    expires_at: 0,
+                    grant_id: uuid::Uuid::new_v4().simple().to_string(),
+                    origin: origin.clone(),
+                    resumed: false,
+                },
+                settings.ticket_lifetime_secs,
+            )
+            .await;
+        Ok(Json(ticket_json(&t, ice_servers, origin)))
+    }
+
+    /// `GET /api/console/ct/:id/hxc/sessions`.
+    pub async fn ct_sessions(Path(ct_id): Path<String>) -> Json<Vec<hxc::SessionInfo>> {
+        Json(broker().sessions(Some(&hxc::container_key(&ct_id))).await)
+    }
+
+    /// `DELETE /api/console/ct/:id/hxc/sessions/:session`.
+    pub async fn ct_stop_session(
+        State(state): State<Arc<AppState>>,
+        Path((ct_id, session_id)): Path<(String, String)>,
+    ) -> Result<axum::http::StatusCode, ApiError> {
+        stop_session(State(state), Path((hxc::container_key(&ct_id), session_id))).await
+    }
+
+    #[cfg(any(feature = "lxd", feature = "incus"))]
+    impl Signalling {
+        /// The session request for a container's ticket, with the claim on
+        /// its proxy device (released when the session ends).
+        async fn ct_request(
+            &self,
+            t: &HxcTicket,
+            ct_id: &str,
+            sdp: &str,
+            session_id: &str,
+            settings: &horcrux_common::console::ConsoleSettings,
+        ) -> Result<(session::SessionRequest, hxc::container::Attached), String> {
+            let state = STATE.get().ok_or("the node is still starting")?;
+            let c = state
+                .container_manager
+                .get_container(ct_id)
+                .await
+                .map_err(|e| e.to_string())?;
+            let backend = ct_backend(&c)?;
+            // one viewer at a time (the agent serves one connection): the
+            // same user's earlier session is taken over
+            for s in broker().sessions(Some(&t.vm_id)).await {
+                if s.user != t.username {
+                    return Err(format!(
+                        "{} is viewing this container's desktop (one Horcrux Console session per container desktop)",
+                        s.user
+                    ));
+                }
+                broker().stop(Some(&t.vm_id), Some(&s.id)).await;
+            }
+            for _ in 0..50 {
+                if broker().live_sessions_for(&t.vm_id).await == 0 {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            }
+            let a = hxc::container::attach(settings, backend, &c.name).await?;
+            let req = session::SessionRequest {
+                session_id: session_id.to_string(),
+                vm_id: t.vm_id.clone(),
+                user: t.username.clone(),
+                profile: t.profile,
+                allow_input: t.allow_input,
+                encoder_caps: Default::default(),
+                settings: settings.clone(),
+                qmp_socket: std::path::PathBuf::new(),
+                agent_only: true,
+                candidate_ips: t.candidate_ips.clone(),
+                offer_sdp: sdp.to_string(),
+                allow_clipboard: t.allow_clipboard,
+                allow_files: t.allow_files,
+                on_file: self.file_hook(t, session_id, settings),
+                allow_usb: false,
+                on_usb: None,
+                guest_tools_socket: Some(a.socket.clone()),
+                serial_socket: None,
+                qga_socket: None,
+                guest_tools_cd: false,
+                relay_tag: (!t.relay_tag.is_empty()).then(|| t.relay_tag.clone()),
+                virtual_display: false,
+                grant_renew: (!t.grant_id.is_empty()).then(|| {
+                    let t = t.clone();
+                    Arc::new(move || grant_for(&t)) as session::GrantRenew
+                }),
+                record: false,
+            };
+            Ok((req, a))
+        }
+    }
+
     pub struct Signalling {
         pub vm_manager: Arc<crate::vm::VmManager>,
         pub audit: Arc<AuditLogger>,
@@ -1330,22 +1761,50 @@ mod qemu {
             }
         }
 
-        /// Start the WebRTC session a redeemed ticket buys: the session
-        /// id, the SDP answer and the session's first resume grant.
-        pub(super) async fn start_session(
+        /// The audit hook of a session's file transfers.
+        fn file_hook(
             &self,
-            t: HxcTicket,
+            t: &HxcTicket,
+            session_id: &str,
+            settings: &horcrux_common::console::ConsoleSettings,
+        ) -> Option<session::FileHook> {
+            settings.files.audit.then(|| {
+                let audit = self.audit.clone();
+                let (user, vm, sid) = (t.username.clone(), t.vm_id.clone(), session_id.to_string());
+                Arc::new(move |e: hxc::files::FileEvent| {
+                    let audit = audit.clone();
+                    let ev = event(
+                        AuditEventType::ConsoleFileTransfer,
+                        e.ok,
+                        &user,
+                        &vm,
+                        match e.direction {
+                            "upload" => format!("console file upload: {}", e.name),
+                            "download" => format!("console file download: {}", e.name),
+                            _ => format!("console print job: {}", e.name),
+                        },
+                        Some(format!(
+                            "direction={} path={:?} bytes={}{}",
+                            e.direction,
+                            e.path,
+                            e.size,
+                            e.error.map(|x| format!(" error={x:?}")).unwrap_or_default()
+                        )),
+                        Some(sid.clone()),
+                    );
+                    tokio::spawn(async move { audit.log(ev).await });
+                }) as session::FileHook
+            })
+        }
+
+        /// The session request for a QEMU VM's ticket.
+        async fn vm_request(
+            &self,
+            t: &HxcTicket,
             sdp: &str,
-        ) -> Result<(String, String, Option<(String, i64)>), String> {
-            let settings = hxc_settings::get();
-            if broker().live_sessions_for(&t.vm_id).await
-                >= settings.max_sessions_per_guest as usize
-            {
-                return Err(format!(
-                    "this VM already has {} console sessions (max_sessions_per_guest)",
-                    settings.max_sessions_per_guest
-                ));
-            }
+            session_id: &str,
+            settings: &horcrux_common::console::ConsoleSettings,
+        ) -> Result<session::SessionRequest, String> {
             let vm = match self.vm_manager.get_vm(&t.vm_id).await {
                 Ok(v) => v,
                 Err(e) => return Err(e.to_string()),
@@ -1361,14 +1820,13 @@ mod qemu {
                 }
                 Err(e) => return Err(e.to_string()),
             };
-            let session_id = uuid::Uuid::new_v4().simple().to_string();
-            let req = session::SessionRequest {
-                session_id: session_id.clone(),
+            Ok(session::SessionRequest {
+                session_id: session_id.to_string(),
                 vm_id: t.vm_id.clone(),
                 user: t.username.clone(),
                 profile: t.profile,
                 allow_input: t.allow_input,
-                encoder_caps: hxc::encode::caps(&settings).await,
+                encoder_caps: hxc::encode::caps(settings).await,
                 settings: settings.clone(),
                 qmp_socket: rt.qmp_socket,
                 agent_only: false,
@@ -1376,37 +1834,12 @@ mod qemu {
                 offer_sdp: sdp.to_string(),
                 allow_clipboard: t.allow_clipboard,
                 allow_files: t.allow_files,
-                on_file: settings.files.audit.then(|| {
-                    let audit = self.audit.clone();
-                    let (user, vm, sid) = (t.username.clone(), t.vm_id.clone(), session_id.clone());
-                    Arc::new(move |e: hxc::files::FileEvent| {
-                        let audit = audit.clone();
-                        let ev = event(
-                            AuditEventType::ConsoleFileTransfer,
-                            e.ok,
-                            &user,
-                            &vm,
-                            match e.direction {
-                                "upload" => format!("console file upload: {}", e.name),
-                                "download" => format!("console file download: {}", e.name),
-                                _ => format!("console print job: {}", e.name),
-                            },
-                            Some(format!(
-                                "direction={} path={:?} bytes={}{}",
-                                e.direction,
-                                e.path,
-                                e.size,
-                                e.error.map(|x| format!(" error={x:?}")).unwrap_or_default()
-                            )),
-                            Some(sid.clone()),
-                        );
-                        tokio::spawn(async move { audit.log(ev).await });
-                    }) as session::FileHook
-                }),
+                on_file: self.file_hook(t, session_id, settings),
                 allow_usb: t.allow_usb,
                 on_usb: settings.usb.audit.then(|| {
                     let audit = self.audit.clone();
-                    let (user, vm, sid) = (t.username.clone(), t.vm_id.clone(), session_id.clone());
+                    let (user, vm, sid) =
+                        (t.username.clone(), t.vm_id.clone(), session_id.to_string());
                     Arc::new(move |e: hxc::usb::UsbEvent| {
                         let audit = audit.clone();
                         let ev = event(
@@ -1452,9 +1885,65 @@ mod qemu {
                     Arc::new(move || grant_for(&t)) as session::GrantRenew
                 }),
                 record: vm.display.record_console,
+            })
+        }
+
+        /// Start the WebRTC session a redeemed ticket buys: the session
+        /// id, the SDP answer and the session's first resume grant.
+        pub(super) async fn start_session(
+            &self,
+            t: HxcTicket,
+            sdp: &str,
+        ) -> Result<(String, String, Option<(String, i64)>), String> {
+            let settings = hxc_settings::get();
+            let session_id = uuid::Uuid::new_v4().simple().to_string();
+            // a system container's desktop (C6): its agent, no QEMU
+            #[cfg(any(feature = "lxd", feature = "incus"))]
+            let mut attached = None;
+            let req = if let Some(ct) = hxc::container_of(&t.vm_id) {
+                #[cfg(any(feature = "lxd", feature = "incus"))]
+                {
+                    let (req, a) = self.ct_request(&t, ct, sdp, &session_id, &settings).await?;
+                    attached = Some(a);
+                    req
+                }
+                #[cfg(not(any(feature = "lxd", feature = "incus")))]
+                {
+                    let _ = ct;
+                    return Err(ct_not_compiled());
+                }
+            } else {
+                if broker().live_sessions_for(&t.vm_id).await
+                    >= settings.max_sessions_per_guest as usize
+                {
+                    return Err(format!(
+                        "this VM already has {} console sessions (max_sessions_per_guest)",
+                        settings.max_sessions_per_guest
+                    ));
+                }
+                self.vm_request(&t, sdp, &session_id, &settings).await?
             };
-            let record = vm.display.record_console;
-            match session::start(req).await {
+            let record = req.record;
+            let started = session::start(req).await;
+            #[cfg(any(feature = "lxd", feature = "incus"))]
+            if let Some(a) = attached {
+                // the proxy device stays while the session runs
+                match &started {
+                    Ok((handle, _)) => {
+                        let mut done = handle.done.clone();
+                        tokio::spawn(async move {
+                            while !*done.borrow() {
+                                if done.changed().await.is_err() {
+                                    break;
+                                }
+                            }
+                            hxc::container::release(&hxc_settings::get(), a).await;
+                        });
+                    }
+                    Err(_) => hxc::container::release(&settings, a).await,
+                }
+            }
+            match started {
                 Ok((handle, answer)) => {
                     let handle = broker().add_session(handle).await;
                     let grant = grant_for(&t);

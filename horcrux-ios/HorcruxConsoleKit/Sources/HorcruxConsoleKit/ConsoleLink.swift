@@ -43,7 +43,12 @@ public enum ConsoleLinkError: Error, Equatable, CustomStringConvertible {
 }
 
 func vmIdOK(_ v: String) -> Bool {
-    !v.isEmpty && v.utf8.count <= 128 && v.allSatisfy { ($0.isASCII && ($0.isLetter || $0.isNumber)) || "-_.".contains($0) }
+    // a system container's desktop (C6): `ct/<container id>`
+    if v.hasPrefix("ct/") {
+        let ct = v.dropFirst(3)
+        return !ct.isEmpty && ct.utf8.count <= 128 && ct.allSatisfy { ($0.isASCII && ($0.isLetter || $0.isNumber)) || "-_".contains($0) }
+    }
+    return !v.isEmpty && v.utf8.count <= 128 && v.allSatisfy { ($0.isASCII && ($0.isLetter || $0.isNumber)) || "-_.".contains($0) }
 }
 
 func userOK(_ v: String) -> Bool {
@@ -89,8 +94,10 @@ public func parseConsoleLink(_ url: String) throws -> ConsoleLink {
     guard let slash = path.firstIndex(of: "/") else { throw ConsoleLinkError.noVM }
     let hostport = String(path[..<slash])
     var vm = String(path[path.index(after: slash)...])
+    // "ct/" is a container prefix with no container, never the VM "ct"
+    let container = vm.hasPrefix("ct/")
     while vm.hasSuffix("/") { vm.removeLast() }
-    guard vmIdOK(vm) else { throw ConsoleLinkError.badVM }
+    guard vmIdOK(vm), container == vm.hasPrefix("ct/") else { throw ConsoleLinkError.badVM }
     guard !hostport.isEmpty, let c = URLComponents(string: "https://\(hostport)/"), let host = c.host, !host.isEmpty,
           c.user == nil, c.password == nil, c.path == "/"
     else { throw ConsoleLinkError.badHost }

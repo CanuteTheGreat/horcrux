@@ -9,6 +9,25 @@ pub struct Config {
     pub port: String,
     /// Connect over TCP instead (development and tests): `host:port`.
     pub connect: Option<String>,
+    /// Listen on a Unix socket for the node instead of opening the port
+    /// (system containers: the node reaches the agent through an Incus/LXD
+    /// `proxy` device). `auto` (default): listen on [`DEFAULT_LISTEN`] when
+    /// there is no guest-tools port and the agent runs in a container;
+    /// `off`; or a socket path. One node connection at a time; each is one
+    /// session. Resolved once at start ([`Config::resolve_listen`]).
+    pub listen: String,
+    /// How input is injected: `auto` (XTEST in listen mode or without
+    /// /dev/uinput, else uinput), `uinput` (never in a container: uinput
+    /// devices belong to the host kernel) or `xtest` (the X server's XTEST
+    /// extension: reaches only that display).
+    pub input_backend: String,
+    /// X display to capture and inject into (`:0`); empty = the graphical
+    /// session found (a process carrying DISPLAY, else the first live
+    /// socket in /tmp/.X11-unix).
+    pub x_display: String,
+    /// Xauthority file for that display; empty = the X server's own
+    /// `-auth` file, else none (servers without access control).
+    pub x_authority: String,
     /// FFmpeg used for capture/encode on Linux (and the software fallback).
     pub ffmpeg: String,
     /// Capture method: `auto`, `kmsgrab`, `x11grab` (Linux), `dxgi`
@@ -215,6 +234,10 @@ impl Default for Config {
         Self {
             port: default_port(),
             connect: None,
+            listen: "auto".into(),
+            input_backend: "auto".into(),
+            x_display: String::new(),
+            x_authority: String::new(),
             ffmpeg: "ffmpeg".into(),
             capture: "auto".into(),
             encoder: "auto".into(),
@@ -293,6 +316,45 @@ impl Default for Config {
             print_spool: default_print_spool(),
             print_printer_name: "Horcrux".into(),
             print_poll_ms: 500,
+        }
+    }
+}
+
+/// Socket the agent listens on in a system container (`listen = auto`).
+pub const DEFAULT_LISTEN: &str = "/run/horcrux-console/agent.sock";
+
+impl Config {
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    /// Settle `listen`: `auto` becomes [`DEFAULT_LISTEN`] when there is no
+    /// guest-tools port (and no `--connect`) and this runs in a container,
+    /// else `off`.
+    pub fn resolve_listen(&mut self, in_container: bool) {
+        if self.listen == "auto" {
+            let port = !self.port.is_empty() && std::path::Path::new(&self.port).exists();
+            self.listen = if self.connect.is_none() && !port && in_container {
+                DEFAULT_LISTEN.into()
+            } else {
+                "off".into()
+            };
+        }
+    }
+
+    #[cfg_attr(not(unix), allow(dead_code))]
+    /// The socket the agent listens on, when it does (after
+    /// [`Config::resolve_listen`]).
+    pub fn listen_path(&self) -> Option<&str> {
+        (self.listen.starts_with('/') && self.connect.is_none()).then_some(self.listen.as_str())
+    }
+
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    /// Inject input through XTEST (not uinput)?
+    pub fn use_xtest(&self, have_uinput: bool) -> bool {
+        match self.input_backend.as_str() {
+            "xtest" => true,
+            // uinput devices are global to the host kernel: input from a
+            // container's viewer would reach the host's own desktop
+            "uinput" => self.listen_path().is_some(),
+            _ => self.listen_path().is_some() || !have_uinput,
         }
     }
 }
@@ -394,6 +456,22 @@ impl Config {
         match k {
             "port" => self.port = v.into(),
             "connect" => self.connect = (!v.is_empty()).then(|| v.to_string()),
+            "listen" => {
+                if !(v == "auto" || v == "off" || v.starts_with('/')) {
+                    return Err(format!(
+                        "{k}: auto, off or an absolute socket path, not {v}"
+                    ));
+                }
+                self.listen = v.into()
+            }
+            "input_backend" => {
+                if !matches!(v, "auto" | "uinput" | "xtest") {
+                    return Err(format!("{k}: auto, uinput or xtest, not {v}"));
+                }
+                self.input_backend = v.into()
+            }
+            "x_display" => self.x_display = v.into(),
+            "x_authority" => self.x_authority = v.into(),
             "ffmpeg" => self.ffmpeg = v.into(),
             "capture" => self.capture = v.into(),
             "encoder" => self.encoder = v.into(),
@@ -522,7 +600,8 @@ fn parse_file(text: &str) -> Vec<(String, String)> {
         .collect()
 }
 
-const HELP: &str = "usage: horcrux-guest-agent [--config FILE] [--port PATH | --connect HOST:PORT] \
+const HELP: &str = "usage: horcrux-guest-agent [--config FILE] [--port PATH | --connect HOST:PORT | --listen auto|off|PATH] \
+[--input-backend auto|uinput|xtest] [--x-display :N] \
 [--capture auto|kmsgrab|x11grab|dxgi|idd] [--encoder auto|software|vaapi|nvenc|qsv|amf|mediafoundation] \
 [--ffmpeg PATH] [--once] [--print-caps] [--inventory] \
 [--hibernate-status | --hibernate-setup | --hibernate-enable | --hibernate] \
@@ -591,5 +670,54 @@ mod tests {
             "every default mode is valid"
         );
         std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn listen_mode_and_input_backend() {
+        let base = || {
+            Config::load(vec![
+                "--config=/nonexistent".into(),
+                "--port=/nonexistent/port".into(),
+            ])
+            .unwrap()
+        };
+        // a container without the port listens on the default socket
+        let mut c = base();
+        assert_eq!(c.listen, "auto");
+        c.resolve_listen(true);
+        assert_eq!(c.listen_path(), Some(DEFAULT_LISTEN));
+        assert!(c.use_xtest(true), "listen mode never uses uinput");
+        // a VM (or a host) does not
+        let mut v = base();
+        v.resolve_listen(false);
+        assert_eq!(v.listen_path(), None);
+        assert!(!v.use_xtest(true));
+        assert!(v.use_xtest(false), "no /dev/uinput: XTEST");
+        // uinput asked for in a container is still refused
+        let mut u = Config::load(vec![
+            "--config=/nonexistent".into(),
+            "--port=/nonexistent/port".into(),
+            "--input-backend=uinput".into(),
+        ])
+        .unwrap();
+        u.resolve_listen(true);
+        assert!(u.use_xtest(true));
+        // an explicit path, and --connect wins over listening
+        let mut p = Config::load(vec![
+            "--config=/nonexistent".into(),
+            "--listen=/tmp/x.sock".into(),
+            "--connect=127.0.0.1:1".into(),
+        ])
+        .unwrap();
+        p.resolve_listen(true);
+        assert_eq!(p.listen_path(), None);
+        assert!(Config::load(vec!["--listen=relative".into()]).is_err());
+        assert!(Config::load(vec!["--input-backend=evdev".into()]).is_err());
+        let x = Config::load(vec![
+            "--config=/nonexistent".into(),
+            "--x-display=:3".into(),
+        ])
+        .unwrap();
+        assert_eq!(x.x_display, ":3");
     }
 }

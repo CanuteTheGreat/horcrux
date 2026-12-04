@@ -351,6 +351,9 @@ pub fn requirement(method: &str, path: &str) -> Requirement {
             // the node's console relay (WAN access) status
             "relay" => read_write(m, P::SysAudit, P::SysModify, "/"),
             "" => need(P::SysAudit, "/"),
+            // a system container's desktop (C6): /api/console/ct/<id>/hxc...
+            // (a VM named "ct" has /api/console/ct/hxc..., never "hxc" third)
+            "ct" if arg(3) == "hxc" => need(P::VmConsole, format!("/containers/{}", arg(2))),
             vm => need(P::VmConsole, format!("/vms/{}", vm)),
         },
         "migrate" => {
@@ -891,6 +894,27 @@ mod tests {
         assert_eq!(
             priv_of(requirement("GET", "/api/vms/v1/console/guest-tools")),
             (P::VmAudit, "/vms/v1".into())
+        );
+        // A container's desktop (Horcrux Console, C6): VM.Console on it.
+        assert_eq!(
+            priv_of(requirement("POST", "/api/console/ct/desk1/hxc/ticket")),
+            (P::VmConsole, "/containers/desk1".into())
+        );
+        assert_eq!(
+            priv_of(requirement("GET", "/api/console/ct/desk1/hxc")),
+            (P::VmConsole, "/containers/desk1".into())
+        );
+        assert_eq!(
+            priv_of(requirement(
+                "DELETE",
+                "/api/console/ct/desk1/hxc/sessions/abc"
+            )),
+            (P::VmConsole, "/containers/desk1".into())
+        );
+        // a VM whose id is "ct" keeps its own console
+        assert_eq!(
+            priv_of(requirement("GET", "/api/console/ct/hxc/status")),
+            (P::VmConsole, "/vms/ct".into())
         );
         // A container's system console is a console, not a config change.
         assert_eq!(

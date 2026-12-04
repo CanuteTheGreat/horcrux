@@ -216,6 +216,20 @@ impl Client {
             .collect())
     }
 
+    /// Containers whose own configuration has device `device`.
+    pub async fn containers_with_device(&self, device: &str) -> Result<Vec<String>> {
+        let v = self.call("GET", "/1.0/instances?recursion=1", None).await?;
+        Ok(v["metadata"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+            .iter()
+            .filter(|i| i["type"].as_str() == Some("container"))
+            .filter(|i| i["devices"].get(device).is_some())
+            .filter_map(|i| i["name"].as_str().map(str::to_string))
+            .collect())
+    }
+
     async fn connect(&self) -> Result<UnixStream> {
         UnixStream::connect(&self.socket).await.map_err(|e| {
             sys(format!(
@@ -451,6 +465,82 @@ impl Client {
         self.finish_operation(&op.id, op_end_grace()).await;
     }
 
+    /// An instance's state and its own devices (not the profiles').
+    pub async fn instance_devices(
+        &self,
+        name: &str,
+    ) -> Result<(InstanceState, serde_json::Map<String, Value>)> {
+        let v = self
+            .call("GET", &format!("/1.0/instances/{}", enc(name)), None)
+            .await?;
+        let m = &v["metadata"];
+        Ok((
+            InstanceState {
+                instance_type: m["type"].as_str().unwrap_or("container").to_string(),
+                status: m["status"].as_str().unwrap_or("Unknown").to_string(),
+            },
+            m["devices"].as_object().cloned().unwrap_or_default(),
+        ))
+    }
+
+    /// Wait for an asynchronous answer's operation; its error becomes ours.
+    async fn settle(&self, v: Value, what: &str) -> Result<()> {
+        if v["type"].as_str() != Some("async") {
+            return Ok(());
+        }
+        let Some(id) = v["metadata"]["id"].as_str() else {
+            return Ok(());
+        };
+        let secs = self.timeout.as_secs().max(5);
+        let w = self
+            .call(
+                "GET",
+                &format!("{}/wait?timeout={secs}", operation_path(id)),
+                None,
+            )
+            .await?;
+        let m = &w["metadata"];
+        match m["status_code"].as_u64() {
+            Some(200) | None => Ok(()),
+            Some(_) => Err(sys(format!(
+                "{} {what}: {}",
+                self.backend.label(),
+                m["err"].as_str().unwrap_or("failed")
+            ))),
+        }
+    }
+
+    /// Add (or replace) one device of a running or stopped instance; a
+    /// running container gets it live (`PATCH` merges devices by name).
+    pub async fn add_device(&self, name: &str, device: &str, config: Value) -> Result<()> {
+        let mut devices = serde_json::Map::new();
+        devices.insert(device.to_string(), config);
+        let v = self
+            .call(
+                "PATCH",
+                &format!("/1.0/instances/{}", enc(name)),
+                Some(&json!({ "devices": devices })),
+            )
+            .await?;
+        self.settle(v, &format!("adding device {device}")).await
+    }
+
+    /// Remove one of the instance's own devices (live on a running
+    /// container). False when it had no such device.
+    pub async fn remove_device(&self, name: &str, device: &str) -> Result<bool> {
+        let path = format!("/1.0/instances/{}", enc(name));
+        let v = self.call("GET", &path, None).await?;
+        let m = &v["metadata"];
+        let mut devices = m["devices"].as_object().cloned().unwrap_or_default();
+        if devices.remove(device).is_none() {
+            return Ok(false);
+        }
+        let body = put_body(m, devices);
+        let v = self.call("PUT", &path, Some(&body)).await?;
+        self.settle(v, &format!("removing device {device}")).await?;
+        Ok(true)
+    }
+
     /// Interactive command on a PTY (containers; VMs need the guest agent).
     pub async fn exec_pty(&self, name: &str, command: &[String]) -> Result<Session> {
         let command: Vec<String> = if command.is_empty() {
@@ -473,6 +563,35 @@ impl Client {
         self.websocket_op(&format!("/1.0/instances/{}/exec", enc(name)), body)
             .await
     }
+}
+
+/// `PUT /1.0/instances/<name>` body: the instance's writable fields as the
+/// daemon reported them, with `devices` instead of its own.
+fn put_body(meta: &Value, devices: serde_json::Map<String, Value>) -> Value {
+    json!({
+        "architecture": meta["architecture"],
+        "config": meta["config"],
+        "devices": devices,
+        "ephemeral": meta["ephemeral"],
+        "profiles": meta["profiles"],
+        "stateful": meta["stateful"],
+        "description": meta["description"],
+    })
+}
+
+/// The `proxy` device that connects a node socket to the desktop agent's
+/// socket in a system container (Horcrux Console, C6): `bind=host` (the
+/// listening end is on the node), root-only.
+pub fn console_proxy_device(node_socket: &std::path::Path, agent_socket: &str) -> Value {
+    json!({
+        "type": "proxy",
+        "listen": format!("unix:{}", node_socket.display()),
+        "connect": format!("unix:{agent_socket}"),
+        "bind": "host",
+        "mode": "0600",
+        "uid": "0",
+        "gid": "0",
+    })
 }
 
 /// API path of an operation.
@@ -640,6 +759,115 @@ fn parse_http_response(raw: &[u8]) -> Result<(u16, Vec<u8>)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A fake daemon: answers each request (Connection: close) from
+    /// `answer(method, path, body)` and records it.
+    async fn fake_daemon(
+        sock: std::path::PathBuf,
+        answer: impl Fn(&str, &str, &Value) -> Value + Send + Sync + 'static,
+    ) -> std::sync::Arc<std::sync::Mutex<Vec<(String, String, Value)>>> {
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let l = tokio::net::UnixListener::bind(&sock).unwrap();
+        let rec = seen.clone();
+        tokio::spawn(async move {
+            while let Ok((mut s, _)) = l.accept().await {
+                let mut raw = Vec::new();
+                let mut buf = [0u8; 4096];
+                loop {
+                    let n = s.read(&mut buf).await.unwrap_or(0);
+                    if n == 0 {
+                        break;
+                    }
+                    raw.extend_from_slice(&buf[..n]);
+                    if let Some(h) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                        let head = String::from_utf8_lossy(&raw[..h]).to_string();
+                        let len = head
+                            .lines()
+                            .find_map(|l| l.strip_prefix("Content-Length: "))
+                            .and_then(|v| v.trim().parse::<usize>().ok())
+                            .unwrap_or(0);
+                        if raw.len() >= h + 4 + len {
+                            break;
+                        }
+                    }
+                }
+                let h = raw.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
+                let head = String::from_utf8_lossy(&raw[..h]).to_string();
+                let mut first = head.lines().next().unwrap().split(' ');
+                let (m, p) = (
+                    first.next().unwrap().to_string(),
+                    first.next().unwrap().to_string(),
+                );
+                let body: Value = serde_json::from_slice(&raw[h + 4..]).unwrap_or(Value::Null);
+                let out = answer(&m, &p, &body).to_string();
+                rec.lock().unwrap().push((m, p, body));
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{out}",
+                    out.len()
+                );
+                let _ = s.write_all(resp.as_bytes()).await;
+            }
+        });
+        seen
+    }
+
+    #[tokio::test]
+    async fn console_proxy_device_is_added_and_removed() {
+        let dir = std::env::temp_dir().join(format!("hx-lxd-dev-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let sock = dir.join("unix.socket");
+        let _ = std::fs::remove_file(&sock);
+        let seen = fake_daemon(sock.clone(), |m, p, _| match (m, p) {
+            ("GET", "/1.0/instances/desk1") => json!({"type": "sync", "metadata": {
+                "type": "container", "status": "Running", "architecture": "x86_64",
+                "config": {"limits.cpu": "2"}, "profiles": ["default"], "ephemeral": false,
+                "stateful": false, "description": "",
+                "devices": {"horcrux-console": {"type": "proxy"}, "data": {"type": "disk"}}}}),
+            ("PUT", _) => json!({"type": "async", "metadata": {"id": "op1"}}),
+            ("GET", p) if p.starts_with("/1.0/operations/op1/wait") => {
+                json!({"type": "sync", "metadata": {"status_code": 200}})
+            }
+            _ => json!({"type": "sync", "metadata": {}}),
+        })
+        .await;
+        let c = Client {
+            backend: Backend::Incus,
+            socket: sock.clone(),
+            timeout: std::time::Duration::from_secs(5),
+        };
+        let dev = console_proxy_device(
+            std::path::Path::new("/run/horcrux/hxct/desk1.sock"),
+            "/run/horcrux-console/agent.sock",
+        );
+        assert_eq!(dev["listen"], "unix:/run/horcrux/hxct/desk1.sock");
+        assert_eq!(dev["connect"], "unix:/run/horcrux-console/agent.sock");
+        assert_eq!(
+            (dev["bind"].as_str(), dev["mode"].as_str()),
+            (Some("host"), Some("0600"))
+        );
+        c.add_device("desk1", "horcrux-console", dev.clone())
+            .await
+            .unwrap();
+        let (st, devices) = c.instance_devices("desk1").await.unwrap();
+        assert!(st.is_running() && !st.is_vm() && devices.contains_key("data"));
+        assert!(c.remove_device("desk1", "horcrux-console").await.unwrap());
+        assert!(!c.remove_device("desk1", "nothing-here").await.unwrap());
+        let seen = seen.lock().unwrap().clone();
+        // add = PATCH with only that device (merged by the daemon)
+        let patch = seen.iter().find(|(m, _, _)| m == "PATCH").unwrap();
+        assert_eq!(patch.1, "/1.0/instances/desk1");
+        assert_eq!(patch.2, json!({"devices": {"horcrux-console": dev}}));
+        // remove = PUT of the instance without it, other devices kept
+        let put = seen.iter().find(|(m, _, _)| m == "PUT").unwrap();
+        assert_eq!(put.2["devices"], json!({"data": {"type": "disk"}}));
+        assert_eq!(put.2["profiles"], json!(["default"]));
+        assert_eq!(put.2["config"]["limits.cpu"], "2");
+        // the operation was waited for
+        assert!(seen
+            .iter()
+            .any(|(_, p, _)| p.starts_with("/1.0/operations/op1/wait")));
+        std::fs::remove_dir_all(dir).ok();
+    }
 
     #[test]
     fn parses_plain_and_chunked_responses() {

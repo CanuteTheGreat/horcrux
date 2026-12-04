@@ -649,12 +649,12 @@ pub async fn start(req: SessionRequest) -> Result<(SessionHandle, String), Strin
     // Guest tools, when the VM has the port and the tools answer in time.
     let link = match &req.guest_tools_socket {
         Some(sock) if (req.settings.guest_tools || req.agent_only) && sock.exists() => {
-            let wait =
-                Duration::from_millis(req.settings.guest_tools_wait_ms.max(if req.agent_only {
-                    5000
-                } else {
-                    0
-                }) as u64);
+            // an agent-only session (system container) has nothing else
+            let wait = Duration::from_millis(if req.agent_only {
+                req.settings.containers.agent_wait_ms
+            } else {
+                req.settings.guest_tools_wait_ms
+            } as u64);
             match guest::connect(sock, wait, host_hello(&req)).await {
                 Ok(l) => l,
                 Err(e) => {
@@ -1830,7 +1830,8 @@ async fn transport(
     // A VM run by this node has a pidfile; when its QEMU is gone (stopped,
     // crashed, migrated away: the QMP socket file can stay behind) the
     // session ends, so the client resumes wherever the VM runs now.
-    let watch_pid = std::path::Path::new(&crate::vm::qemu::pidfile(&ctx.req.vm_id)).exists();
+    let watch_pid = !ctx.req.agent_only
+        && std::path::Path::new(&crate::vm::qemu::pidfile(&ctx.req.vm_id)).exists();
     let mut grant_at = Instant::now() + grant_every;
     let allow_input = ctx.req.allow_input;
     let mut denied_reported = false;

@@ -19,6 +19,8 @@ console user that has VM.Console.Files) and passes:
   gexec(vm_id, path, args)        guest-exec through the node (returns the
                                   guest agent's answer with exit_code)
   admin_password                  password of the console user ("admin")
+  guest_home                      the guest's file root (the desktop user's
+                                  home; "/root" in the VM tests)
   print_cmd()                     optional: prints a text file to the Horcrux
                                   printer in the guest (called once the
                                   client says it is waiting for the job);
@@ -51,7 +53,7 @@ def _fingerprint(base_url):
 def desktop_files_e2e(check, results, out_dir, base_url, vm_id, bin_path, guest_sha, gexec,
                       admin_password, print_cmd=None, guest_upload_dir="Downloads",
                       guest_download="docs/desktop-dl.bin", print_wait_secs=120,
-                      warmup_secs=4, timeout_secs=300):
+                      warmup_secs=4, timeout_secs=300, guest_home="/root"):
     name = "desktop"
     work = os.path.join(out_dir, "desktop-files")
     shutil.rmtree(work, ignore_errors=True)
@@ -60,7 +62,8 @@ def desktop_files_e2e(check, results, out_dir, base_url, vm_id, bin_path, guest_
     # files in the guest to list and download
     gdir = os.path.dirname(guest_download) or "."
     prep = gexec(vm_id, "/bin/sh", ["-c",
-                 f"mkdir -p /root/{guest_upload_dir} /root/{gdir} && head -c {DL_SIZE} /dev/urandom > /root/{guest_download}"])
+                 f"mkdir -p {guest_home}/{guest_upload_dir} {guest_home}/{gdir} && head -c {DL_SIZE} /dev/urandom > {guest_home}/{guest_download}"
+                 + (f" && chown -R --reference={guest_home} {guest_home}/{guest_upload_dir} {guest_home}/{gdir}" if guest_home != "/root" else "")])
     check(prep.get("exit_code") == 0,
           f"{name}: files created in the guest ({(prep.get('stderr') or '')[-200:]!r})")
     # the file the client uploads

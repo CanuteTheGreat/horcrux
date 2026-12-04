@@ -168,7 +168,10 @@
 "use strict";
 (() => {
   const VM = __VM_ID__;
-  const API = "/api/console/" + encodeURIComponent(VM) + "/hxc";
+  // the routes of this guest (VMs: /api/console/<vm>/hxc; system
+  // containers: /api/console/ct/<id>/hxc)
+  const API = __API__;
+  const KIND = __KIND__;
   const statusEl = document.getElementById("status");
   const statsEl = document.getElementById("stats");
   const video = document.getElementById("screen");
@@ -183,7 +186,12 @@
   let lastPointerType = "mouse", lastTouchAt = -1e9;
   // compatibility mouse events a browser makes up after a touch
   const fromTouch = () => performance.now() - lastTouchAt < 1000;
-  document.getElementById("classic").href = "/vms/" + encodeURIComponent(VM) + "/console?classic=1";
+  document.getElementById("classic").href = __CLASSIC__;
+  if (KIND === "container") {
+    document.getElementById("classic").title = "The container's text console";
+    document.querySelector("#classic .long").textContent = "Text console";
+    document.querySelector("#classic .short").textContent = "Text";
+  }
   document.getElementById("classic").target = "_top";
 
   // State exposed for diagnostics and automated tests.
@@ -1850,7 +1858,7 @@
   async function run() {
     const st = await status();
     hxc.status = st;
-    if (!st.available) { fail(st.reason || "The Horcrux Console is not available for this VM"); return; }
+    if (!st.available) { fail(st.reason || ("The Horcrux Console is not available for this " + KIND)); return; }
     const sig = await openSignalling();
     hxc.connId = sig.connId;
     const t = await ticket(sig.connId);

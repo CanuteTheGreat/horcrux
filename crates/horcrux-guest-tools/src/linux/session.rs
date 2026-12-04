@@ -1,6 +1,9 @@
 //! The active graphical session of the guest: found by scanning processes
 //! for DISPLAY / WAYLAND_DISPLAY (the agent runs as a system service), so
-//! clipboard and layout commands run as that user in that session.
+//! clipboard and layout commands run as that user in that session. Without
+//! such a process (a bare Xvfb / Xorg dummy server in a system container,
+//! no logind session) the first live X socket in /tmp/.X11-unix is used;
+//! the setting `x_display` names the display outright.
 use horcrux_guest_proto::{Layout, Monitor};
 use std::io::Write;
 use std::os::unix::fs::MetadataExt;
@@ -26,9 +29,133 @@ pub fn which(prog: &str) -> bool {
         .any(|d| std::path::Path::new(d).join(prog).exists())
 }
 
+/// `x_display` / `x_authority` from the settings (set once at start).
+static X_OVERRIDE: std::sync::OnceLock<(String, String)> = std::sync::OnceLock::new();
+
+/// Take the display settings into account (`x_display`, `x_authority`).
+pub fn configure(x_display: &str, x_authority: &str) {
+    let _ = X_OVERRIDE.set((x_display.to_string(), x_authority.to_string()));
+}
+
+/// The X server process of display `num` (`:num` on its command line):
+/// (pid, uid, gid, its `-auth` file).
+fn x_server(num: &str) -> Option<(u32, u32, u32, Option<String>)> {
+    let want = format!(":{num}");
+    for e in std::fs::read_dir("/proc").ok()?.flatten() {
+        let name = e.file_name().to_string_lossy().to_string();
+        let Ok(pid) = name.parse::<u32>() else {
+            continue;
+        };
+        let Ok(raw) = std::fs::read(e.path().join("cmdline")) else {
+            continue;
+        };
+        let args: Vec<String> = raw
+            .split(|b| *b == 0)
+            .map(|a| String::from_utf8_lossy(a).into_owned())
+            .collect();
+        let prog = args
+            .first()
+            .map(|a| a.rsplit('/').next().unwrap_or(a).to_string())
+            .unwrap_or_default();
+        if !matches!(
+            prog.as_str(),
+            "Xvfb" | "Xorg" | "X" | "Xwayland" | "Xvnc" | "Xephyr"
+        ) || !args.contains(&want)
+        {
+            continue;
+        }
+        let auth = args
+            .iter()
+            .position(|a| a == "-auth")
+            .and_then(|i| args.get(i + 1).cloned());
+        let md = std::fs::metadata(e.path()).ok()?;
+        return Some((pid, md.uid(), md.gid(), auth));
+    }
+    None
+}
+
+/// Display numbers with a socket in `dir` (`X0`, `X1`, ...), lowest first.
+pub fn x_sockets(dir: &str) -> Vec<u32> {
+    let mut v: Vec<u32> = std::fs::read_dir(dir)
+        .map(|rd| {
+            rd.flatten()
+                .filter_map(|e| {
+                    e.file_name()
+                        .to_string_lossy()
+                        .strip_prefix('X')
+                        .and_then(|n| n.parse().ok())
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    v.sort_unstable();
+    v
+}
+
+/// A session for X display `display` with no process carrying it: run as
+/// the X server's user (else the socket's owner), with its `-auth` file.
+fn x_session(display: &str, xauthority: &str) -> Option<Session> {
+    let num = super::xtest::display_number(display)?;
+    let server = x_server(&num);
+    let (uid, gid) = match &server {
+        Some((_, u, g, _)) => (*u, *g),
+        None => {
+            let md = std::fs::metadata(format!("/tmp/.X11-unix/X{num}")).ok()?;
+            (md.uid(), md.gid())
+        }
+    };
+    let auth = if xauthority.is_empty() {
+        server.and_then(|s| s.3)
+    } else {
+        Some(xauthority.to_string())
+    };
+    let mut env = vec![("DISPLAY".to_string(), display.to_string())];
+    if let Some(a) = &auth {
+        env.push(("XAUTHORITY".into(), a.clone()));
+    }
+    Some(Session {
+        uid,
+        gid,
+        display: Some(display.to_string()),
+        wayland: None,
+        env,
+    })
+}
+
+/// The live X socket with the lowest number (a stale socket file of a
+/// server that is gone refuses connections).
+fn first_live_x() -> Option<String> {
+    x_sockets("/tmp/.X11-unix").into_iter().find_map(|n| {
+        std::os::unix::net::UnixStream::connect(format!("/tmp/.X11-unix/X{n}"))
+            .ok()
+            .map(|_| format!(":{n}"))
+    })
+}
+
 /// The newest process that carries a display in its environment. Ours
-/// (the agent's own environment) wins when it has one.
+/// (the agent's own environment) wins when it has one; `x_display` wins
+/// over both; without any, the first live X socket.
 pub fn find() -> Option<Session> {
+    if let Some((d, a)) = X_OVERRIDE.get().filter(|(d, _)| !d.is_empty()) {
+        // the configured display; a process on it lends its environment
+        if let Some(mut s) = scan().filter(|s| s.display.as_deref() == Some(d.as_str())) {
+            if !a.is_empty() {
+                s.env.retain(|(k, _)| k != "XAUTHORITY");
+                s.env.push(("XAUTHORITY".into(), a.clone()));
+            }
+            return Some(s);
+        }
+        return x_session(d, a);
+    }
+    if let Some(s) = scan() {
+        return Some(s);
+    }
+    let a = X_OVERRIDE.get().map(|(_, a)| a.as_str()).unwrap_or("");
+    first_live_x().and_then(|d| x_session(&d, a))
+}
+
+/// The agent's own display, else the newest process carrying one.
+fn scan() -> Option<Session> {
     let keep = [
         "DISPLAY",
         "WAYLAND_DISPLAY",
@@ -312,6 +439,18 @@ Virtual-3 disconnected (normal left inverted right x axis y axis)
         );
         assert_eq!(l.monitors[1].x, 2560);
         assert_eq!(l.monitors[1].refresh_hz, 60);
+    }
+
+    #[test]
+    fn x_socket_numbers() {
+        let dir = std::env::temp_dir().join(format!("hxgt-x11-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for n in ["X10", "X2", "Xnope", "other", "X0"] {
+            std::fs::write(dir.join(n), b"").unwrap();
+        }
+        assert_eq!(x_sockets(&dir.display().to_string()), vec![0, 2, 10]);
+        assert!(x_sockets("/nonexistent/x11").is_empty());
+        std::fs::remove_dir_all(dir).ok();
     }
 
     #[test]

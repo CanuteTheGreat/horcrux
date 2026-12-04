@@ -290,6 +290,18 @@ latency runs).
   session; it is off by default on a standalone machine until WAN access is
   enabled, and it never decrypts.
 - Optional session recording (C5) is opt-in per guest and audited.
+- System containers (C6): the console of an Incus/LXD container's desktop
+  needs the same privileges on `/containers/<id>` (`VM.Console` to view,
+  `VM.Console.Input`, `VM.Console.Clipboard`, `VM.Console.Files`); no new
+  privilege exists. Resume grants and audit events carry the broker key
+  `ct/<id>`. The agent in the container listens on a unix socket (0600,
+  root, directory 0700) that only the container's root can reach; the node
+  reaches it through an Incus/LXD `proxy` device whose node end is a 0600
+  root socket under `containers.socket_dir` (0700). In a container the agent
+  never creates a uinput device (the host's kernel input subsystem), never
+  uses kmsgrab (a DRM card there is the host's) and never uses the
+  same-host frame ring; input goes through XTEST to the container's own X
+  server. Microphone and USB redirection are off for containers.
 - Cluster (C4): a session carries a **resume grant** (who, which guest,
   which rights, which node signed the user in), signed with a key derived
   from the cluster's service secret (never usable as an API token), valid for
@@ -723,7 +735,10 @@ resume window, grant renewal); clipboard/file/USB/mic defaults for own vs
 shared guests; audit of clipboard sizes on/off; recording on/off and retention;
 native viewer default (window vs fullscreen, vsync); phones and tablets
 (`mobile`: touch mode, trackpad speed, tap/drag/scroll thresholds, largest
-zoom, key bar, virtual gamepad, data saver caps). No value is baked into
+zoom, key bar, virtual gamepad, data saver caps); system containers
+(`containers`: on/off, node socket directory, the agent's socket in the
+container, proxy device name, keep the device or remove it after a linger,
+how long to wait for the agent). No value is baked into
 code (owner rule: everything definable).
 
 ## 10. Libraries (licence-checked before use)
@@ -1554,6 +1569,72 @@ UsbManager's file descriptor into libusb). iOS and iPadOS have no API for
 an app to own an arbitrary USB device (DriverKit on iPad needs a
 per-driver Apple entitlement for a known device), so the iOS app has no
 USB redirection.
+
+### C6 status (system containers with a desktop, part 1; 2026-12-03)
+
+Done (branch `feat/hxc-c6-containers`):
+
+- **Guest tools in a container.** `listen` (default `auto`): with no virtio
+  port and the agent in a container (`systemd-detect-virt -c`,
+  `/run/.containerenv`, `/.dockerenv`, `container=` in PID 1's environment)
+  the agent listens on `/run/horcrux-console/agent.sock` (0600 root,
+  directory 0700). One node connection at a time; each connection is one
+  session. The packages' systemd unit and OpenRC script are unchanged (the
+  unit's `modprobe uinput` is allowed to fail). `input_backend`
+  (`auto|uinput|xtest`): in listen mode input always goes through XTEST
+  (x11rb, MIT/Apache-2.0): X keycode = evdev + 8, buttons 1/2/3/8/9, wheel as
+  buttons 4-7, absolute pointer scaled to the root window; uinput is refused.
+  Capture is x11grab of the container's Xvfb/Xorg-dummy display. The X
+  session is found from the running X server (`Xvfb`/`Xorg`/... `:N` and its
+  `-auth`), then `/tmp/.X11-unix`, or `x_display`/`x_authority`. Clipboard
+  (xclip) and files work as in a VM; the file root is the home of the user
+  who runs the X server.
+- **Node.** Routes `/api/console/ct/:id/hxc` (page), `/status`, `/ticket`,
+  `/sessions`, `/sessions/:session` - the same ticket/offer flow as VMs with
+  `agent_only: true`; the broker key is `ct/<id>`. The native clients use
+  `ct/<id>` as the guest id (links `horcrux-console://.../ct/<id>`).
+  Availability says exactly why a container cannot be viewed: console or
+  container console off, runtime not Incus/LXD (LXC, Podman and Docker get
+  a clear message), daemon down, an Incus VM, container stopped, no agent
+  answering, no X display, no H.264 encoder, another user viewing.
+- **Proxy device: added on demand, removed after a linger.** The node adds
+  `horcrux-console` (`type=proxy`, `listen=unix:<socket_dir>/<rt>-<name>.sock`
+  on the node, `connect=unix:/run/horcrux-console/agent.sock` in the
+  container, `bind=host`, mode 0600) when a viewer or a status check needs
+  it and removes it `device_linger_secs` (30 s) after the last one; a sweep
+  at start removes leftovers. Not persistent, because a device with a node
+  path in the container's configuration makes the container fail to start
+  wherever that directory does not exist yet (after a node reboot, on
+  another cluster member). `keep_device = true` keeps it.
+- **One viewer per container desktop.** The agent serves one connection; the
+  same user opening it again takes the session over, another user is told
+  who is viewing.
+- **RBAC/audit.** `VM.Console*` on `/containers/<id>` (section 5), resume
+  grants for `ct/<id>`, sessions and transfers audited like a VM's.
+- **UI.** The container console page offers "Horcrux Console (desktop)" when
+  the desktop can be shown (and opens it first, like a VM's) and keeps the
+  text console; full page and native-app links; the reason is shown when it
+  cannot. System > Horcrux Console > Containers holds every setting.
+
+**Desktop container recipe** (what the CI proof runs; any distribution with
+the package works the same way):
+
+1. A Debian system container (Incus or LXD).
+2. `apt-get install --no-install-recommends xvfb openbox xterm xclip ffmpeg ./horcrux-guest-tools.deb`
+   (any light desktop instead of Openbox; Xorg with `xserver-xorg-video-dummy` instead of Xvfb).
+3. A desktop user and a unit that starts `Xvfb :0 -screen 0 1280x800x24 -nolisten tcp`
+   and the desktop as that user (the agent finds the display by itself).
+4. `systemctl enable --now horcrux-guest-agent` (OpenRC: `rc-update add horcrux-guest-agent`).
+
+**Proof:** `.forgejo/workflows/hx-console-container-e2e.yml` (kvm-x86_64),
+RUNPROOF
+
+Limits: one viewer per container desktop; no audio, microphone, USB or
+printer redirection in containers yet; no resize of Xvfb from the client
+(the picture is the X screen's size); Wayland-only desktops in containers
+are not supported (X11 only); the native Android/iOS apps accept `ct/<id>`
+links but were not run against a container in CI; the host's own desktop
+(C6 part 2) is not started.
 
 ### C7 status (phones and tablets; step 1 = mobile web, 2026-11-29)
 

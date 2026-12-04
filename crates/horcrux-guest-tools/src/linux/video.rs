@@ -59,7 +59,10 @@ pub fn probe_encoders(cfg: &Config) -> Vec<String> {
 pub fn capture_methods(cfg: &Config) -> Vec<String> {
     let mut v = Vec::new();
     // kmsgrab needs CAP_SYS_ADMIN (the agent runs as root) and a KMS card.
-    if std::path::Path::new(&cfg.drm_card).exists() && unsafe { libc::geteuid() } == 0 {
+    // Not in a system container (listen mode) unless asked for by name: a
+    // card there is the host's, and kmsgrab would show the host's screen.
+    let kms_ok = cfg.listen_path().is_none() || cfg.capture == "kmsgrab";
+    if kms_ok && std::path::Path::new(&cfg.drm_card).exists() && unsafe { libc::geteuid() } == 0 {
         v.push("kmsgrab".to_string());
     }
     if super::session::find()
@@ -285,10 +288,16 @@ pub fn mode_size(capture: Capture, sv: &StartVideo) -> (u32, u32) {
         return (sv.width, sv.height);
     }
     if capture == Capture::X11 {
-        if let Some(l) = super::session::find().and_then(|s| s.layout().ok()) {
+        let s = super::session::find();
+        if let Some(l) = s.as_ref().and_then(|s| s.layout().ok()) {
             if let Some(m) = l.monitors.first() {
                 return (m.width, m.height);
             }
+        }
+        // no xrandr: the X screen's own size (never the KMS card's, which
+        // in a container is the host's)
+        if let Some(sz) = s.as_ref().and_then(super::xtest::screen_size) {
+            return sz;
         }
     }
     // /sys/class/drm/card0-*/modes: first line of a connected output

@@ -642,7 +642,16 @@ mod tests {
                 .user,
             Some("bob@corp".into())
         );
+        // a system container's desktop (C6)
+        assert_eq!(
+            parse_link("horcrux-console://n/ct/desk-1").unwrap().vm,
+            "ct/desk-1"
+        );
         for bad in [
+            "horcrux-console://n/ct/",
+            "horcrux-console://n/ct/..",
+            "horcrux-console://n/ct/a.b",
+            "horcrux-console://n/ct/a/b",
             "https://n/v",
             "horcrux-console://n",
             "horcrux-console://n/",

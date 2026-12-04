@@ -8,6 +8,7 @@ mod session;
 pub mod shm;
 mod uinput;
 mod video;
+mod xtest;
 
 use crate::agent::{Out, Platform};
 use crate::config::Config;
@@ -18,20 +19,104 @@ use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
+/// Does the agent run in a container (system container, OCI container)?
+/// `systemd-detect-virt -c`, else the markers container managers leave:
+/// `/run/.containerenv`, `/.dockerenv`, `container=` in init's environment.
+pub fn in_container() -> bool {
+    if let Ok(o) = Command::new("systemd-detect-virt")
+        .arg("-c")
+        .stderr(Stdio::null())
+        .output()
+    {
+        let v = String::from_utf8_lossy(&o.stdout).trim().to_string();
+        if o.status.success() && !v.is_empty() && v != "none" {
+            return true;
+        }
+    }
+    std::path::Path::new("/run/.containerenv").exists()
+        || std::path::Path::new("/.dockerenv").exists()
+        || std::fs::read("/proc/1/environ")
+            .map(|e| environ_says_container(&e))
+            .unwrap_or(false)
+}
+
+/// `container=<something>` in a NUL-separated environment block.
+pub fn environ_says_container(env: &[u8]) -> bool {
+    env.split(|b| *b == 0)
+        .any(|kv| kv.starts_with(b"container=") && kv.len() > b"container=".len())
+}
+
 pub struct Linux {
     cfg: Config,
     video: Option<video::Running>,
     input: Option<uinput::Devices>,
     input_failed: bool,
+    /// XTEST input (system containers, no /dev/uinput): opened lazily,
+    /// re-opened when the display goes away or changes.
+    xtest: Option<xtest::Xtest>,
+    xtest_error: Option<String>,
+    /// Input goes through XTEST (decided when the platform is created).
+    use_xtest: bool,
+    /// Last XTEST connection attempt (failures are retried once a second).
+    xtest_tried: Option<std::time::Instant>,
     clip_last: Arc<Mutex<String>>,
     clip_stop: Arc<AtomicBool>,
     audio: Option<Child>,
 }
 
 impl Linux {
+    fn xtest_mode(&self) -> bool {
+        self.use_xtest
+    }
+
+    /// Connect XTEST to the session's display (again when it changed).
+    fn ensure_xtest(&mut self) {
+        self.xtest_tried = Some(std::time::Instant::now());
+        let Some(s) = session::find() else {
+            self.xtest = None;
+            self.xtest_error = Some("no X display found".into());
+            return;
+        };
+        let Some(display) = s.display.clone() else {
+            self.xtest = None;
+            self.xtest_error = Some("the graphical session has no X display (Wayland)".into());
+            return;
+        };
+        if self
+            .xtest
+            .as_ref()
+            .map(|x| x.display == display)
+            .unwrap_or(false)
+        {
+            return;
+        }
+        let auth = s
+            .env
+            .iter()
+            .find(|(k, _)| k == "XAUTHORITY")
+            .map(|(_, v)| v.clone());
+        match xtest::Xtest::open(&display, auth.as_deref()) {
+            Ok(x) => {
+                self.xtest = Some(x);
+                self.xtest_error = None;
+            }
+            Err(e) => {
+                if self.xtest_error.as_deref() != Some(e.as_str()) {
+                    eprintln!("xtest: {e}");
+                }
+                self.xtest = None;
+                self.xtest_error = Some(e);
+            }
+        }
+    }
+
     /// Create the uinput keyboard/mouse/tablet once (a failure is not
-    /// retried: no /dev/uinput or no permission).
+    /// retried: no /dev/uinput or no permission). Never in XTEST mode.
     fn ensure_input(&mut self) {
+        if self.xtest_mode() {
+            self.ensure_xtest();
+            return;
+        }
         if self.input.is_none() && !self.input_failed {
             match uinput::Devices::create(&self.cfg.input_device_name) {
                 Ok(d) => self.input = Some(d),
@@ -44,11 +129,16 @@ impl Linux {
     }
 
     pub fn new(cfg: Config) -> Self {
+        session::configure(&cfg.x_display, &cfg.x_authority);
         Self {
-            cfg,
             video: None,
             input: None,
             input_failed: false,
+            xtest: None,
+            xtest_error: None,
+            use_xtest: cfg.use_xtest(std::path::Path::new("/dev/uinput").exists()),
+            xtest_tried: None,
+            cfg,
             clip_last: Arc::new(Mutex::new(String::new())),
             clip_stop: Arc::new(AtomicBool::new(false)),
             audio: None,
@@ -91,7 +181,15 @@ impl Platform for Linux {
             .as_ref()
             .map(|s| s.display.is_some() && has("xrandr"))
             .unwrap_or(false);
-        let uinput = std::path::Path::new("/dev/uinput").exists();
+        // raw relative motion and gamepads are uinput devices: not in
+        // XTEST mode (system containers)
+        let xtest = self.xtest_mode();
+        let uinput = !xtest && std::path::Path::new("/dev/uinput").exists();
+        let input_ready = if xtest {
+            self.xtest.is_some()
+        } else {
+            self.input.is_some()
+        };
         Hello {
             v: proto::VERSION,
             os: "linux".into(),
@@ -115,9 +213,9 @@ impl Platform for Linux {
                 chroma444: true,
                 hdr: false,
                 shm_frames: shm::available(&self.cfg),
-                // uinput keyboard/tablet created by prepare_input
-                keyboard: self.cfg.offer_input && self.input.is_some(),
-                absolute_pointer: self.cfg.offer_input && self.input.is_some(),
+                // uinput keyboard/tablet or XTEST, readied by prepare_input
+                keyboard: self.cfg.offer_input && input_ready,
+                absolute_pointer: self.cfg.offer_input && input_ready,
                 // set by the agent loop (files.rs)
                 files: false,
                 print: false,
@@ -211,6 +309,26 @@ impl Platform for Linux {
     }
 
     fn input(&mut self, i: &Input) {
+        if self.xtest_mode() {
+            // (the display is looked up per session in prepare_input, not
+            // per event; a lost connection is retried once a second)
+            let due = self
+                .xtest_tried
+                .map(|t| t.elapsed() >= std::time::Duration::from_secs(1))
+                .unwrap_or(true);
+            if self.xtest.is_none() && due {
+                self.ensure_xtest();
+            }
+            let size = video::current_size(&self.video);
+            if let Some(x) = self.xtest.as_mut() {
+                if let Err(e) = x.inject(i, size) {
+                    // the display went away (X restarted): reconnect next time
+                    eprintln!("xtest: {e}");
+                    self.xtest = None;
+                }
+            }
+            return;
+        }
         self.ensure_input();
         if let Some(d) = self.input.as_mut() {
             // Absolute positions are in the guest display's pixels: the
@@ -381,6 +499,15 @@ pub fn audio_args(cfg: &Config, a: &StartAudio) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn container_marker_in_init_environment() {
+        assert!(environ_says_container(b"PATH=/bin\0container=lxc\0HOME=/"));
+        assert!(environ_says_container(b"container=podman"));
+        assert!(!environ_says_container(b"PATH=/bin\0container=\0"));
+        assert!(!environ_says_container(b"notcontainer=lxc\0"));
+        assert!(!environ_says_container(b""));
+    }
 
     #[test]
     fn audio_is_low_delay_opus() {

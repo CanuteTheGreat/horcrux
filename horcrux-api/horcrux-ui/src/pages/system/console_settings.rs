@@ -224,6 +224,57 @@ fn RedirectFields(sig: RwSignal<ConsoleSettings>) -> impl IntoView {
     }
 }
 
+/// System containers with a desktop (C6): how the node reaches the
+/// desktop agent inside Incus/LXD containers.
+#[component]
+fn ContainerFields(sig: RwSignal<ConsoleSettings>) -> impl IntoView {
+    let c = move || sig.get().containers;
+    let set = move |g: &dyn Fn(&mut horcrux_common::console::ContainerConsoleSettings)| {
+        sig.update(|s| g(&mut s.containers))
+    };
+    view! {
+        <fieldset class="hxc-containers" id="hxc-containers">
+            <legend>"Containers"</legend>
+            <p class="help">
+                "Incus and LXD system containers with a desktop: the Horcrux desktop agent "
+                "(horcrux-guest-tools) runs inside them and the node reaches it through a proxy "
+                "device it adds while someone views the desktop. Users need VM.Console on the "
+                "container (VM.Console.Input, .Clipboard and .Files as for VMs)."
+            </p>
+            <label class="checkbox">
+                <input type="checkbox" name="containers-enabled" prop:checked=move || c().enabled
+                    on:change=move |ev| { let v = event_target_checked(&ev); set(&|x| x.enabled = v) }/>
+                "Horcrux Console for system containers"
+            </label>
+            <label>"Node socket directory"
+                <input type="text" name="containers-socket_dir" prop:value=move || c().socket_dir
+                    on:change=move |ev| { let v = event_target_value(&ev); set(&|x| x.socket_dir = v.clone()) }/>
+            </label>
+            <label>"Agent socket in the container"
+                <input type="text" name="containers-agent_socket" prop:value=move || c().agent_socket
+                    on:change=move |ev| { let v = event_target_value(&ev); set(&|x| x.agent_socket = v.clone()) }/>
+            </label>
+            <label>"Proxy device name"
+                <input type="text" name="containers-device_name" prop:value=move || c().device_name
+                    on:change=move |ev| { let v = event_target_value(&ev); set(&|x| x.device_name = v.clone()) }/>
+            </label>
+            <label class="checkbox">
+                <input type="checkbox" name="containers-keep_device" prop:checked=move || c().keep_device
+                    on:change=move |ev| { let v = event_target_checked(&ev); set(&|x| x.keep_device = v) }/>
+                "Keep the proxy device in the container between sessions"
+            </label>
+            <label>"Keep it after the last viewer for (s)"
+                <input type="number" min="0" max="3600" name="containers-device_linger_secs" prop:value=move || c().device_linger_secs.to_string()
+                    on:change=move |ev| { let v = num(&ev, c().device_linger_secs); set(&|x| x.device_linger_secs = v) }/>
+            </label>
+            <label>"Wait for the agent's answer (ms)"
+                <input type="number" min="500" max="60000" name="containers-agent_wait_ms" prop:value=move || c().agent_wait_ms.to_string()
+                    on:change=move |ev| { let v = num(&ev, c().agent_wait_ms); set(&|x| x.agent_wait_ms = v) }/>
+            </label>
+        </fieldset>
+    }
+}
+
 /// One recording (GET /api/console/recordings).
 #[derive(Debug, Clone, Default, serde::Deserialize)]
 struct Recording {
@@ -948,6 +999,7 @@ pub fn ConsoleSettingsPage() -> impl IntoView {
                 <ClusterFields sig=sig/>
                 <RecordingFields sig=sig/>
                 <RedirectFields sig=sig/>
+                <ContainerFields sig=sig/>
                 <label>"Audio frame length (ms; 5, 10, 20, 40 or 60)"
                     <input type="number" min="5" max="60" name="audio_frame_ms" prop:value=move || sig.get().audio_frame_ms.to_string()
                         on:change=move |ev| { let v = num(&ev, sig.get().audio_frame_ms); sig.update(|s| s.audio_frame_ms = v) }/>
