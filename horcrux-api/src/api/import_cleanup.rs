@@ -765,6 +765,8 @@ mod tests {
                 item("zfs-dataset", "tank/pve/vm-1-disk-1", Some("/h/a.tpm")),
             ],
             guest: None,
+            source_verified_at: None,
+            verify_method: None,
         };
         let planned: Vec<Planned> = z
             .items
@@ -810,6 +812,8 @@ mod tests {
                 item("zfs-dataset", "tank/gone", None),
             ],
             guest: None,
+            source_verified_at: None,
+            verify_method: None,
         };
         let p = evaluate(&r, &[vm("/dev/zvol/tank/pve/in-use")], &|k| {
             (k != "zfs:tank/gone").then(|| "4096".to_string())
