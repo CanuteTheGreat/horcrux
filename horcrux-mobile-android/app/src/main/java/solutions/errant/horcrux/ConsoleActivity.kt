@@ -80,6 +80,7 @@ class ConsoleActivity : AppCompatActivity(), SurfaceHolder.Callback {
     private lateinit var surfaceView: SurfaceView
     private lateinit var cursorView: View
     private lateinit var msg: TextView
+    private var retryBtn: Button? = null
     /// "REC": the node records this session (the VM's setting); always shown then
     private lateinit var recLabel: TextView
     private lateinit var toolbar: LinearLayout
@@ -287,19 +288,52 @@ class ConsoleActivity : AppCompatActivity(), SurfaceHolder.Callback {
     private fun start() {
         decoder = newDecoder(surfaceView.holder.surface)
         if (prefs.audio) audio = AudioPlayer()
+        openSession()
+    }
+
+    /**
+     * Log in (when needed) and open the session. The user always sees where it is
+     * ("Connecting ...", "... trying again (n of 3)") and, if the node cannot be reached,
+     * the reason with a Retry button: never a blank screen that waits for ever.
+     */
+    private fun openSession() {
         io.execute {
             try {
                 val node = Connection.node ?: autotestLogin() ?: throw ConsoleException.Failed("Not logged in")
-                val s = retrying(attempts = 3, onRetry = { i, why -> Log.w(TAG, "open attempt $i failed: $why") }) {
+                val s = retrying(attempts = 3, onRetry = { i, why ->
+                    Log.w(TAG, "open attempt $i failed: $why")
+                    ui.post { msg.visibility = View.VISIBLE; msg.text = getString(R.string.open_retrying, vm, i + 1, 3, why) }
+                }) {
                     node.open(vm, profile, prefs.audio, listener)
                 }
                 session = s
                 Log.i(TAG, "session ${s.id()} path ${s.path()}")
                 ui.post { setupFiles() }
             } catch (e: ConsoleException) {
-                ui.post { showClosed(e.why) }
+                ui.post { openFailed(e) }
             }
         }
+    }
+
+    private fun openFailed(e: ConsoleException) {
+        if (!e.isTransient()) { showClosed(e.why); return }
+        // the node did not answer: say why and offer another try (Back leaves)
+        Log.i(TAG, "open failed: ${e.why}")
+        msg.visibility = View.VISIBLE
+        msg.text = getString(R.string.open_failed, vm, e.why)
+        val b = retryBtn ?: Button(this).apply {
+            id = R.id.retry
+            text = getString(R.string.retry)
+            minimumHeight = dp(48)
+            setOnClickListener {
+                visibility = View.GONE
+                msg.text = getString(R.string.connecting, vm)
+                openSession()
+            }
+            retryBtn = this
+            root.addView(this, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER_HORIZONTAL or Gravity.BOTTOM).apply { bottomMargin = dp(96) })
+        }
+        b.visibility = View.VISIBLE
     }
 
     private fun newDecoder(surface: android.view.Surface) =

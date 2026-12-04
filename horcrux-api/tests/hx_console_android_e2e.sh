@@ -66,6 +66,16 @@ EMU_CORES=${HXA_CORES:-$(( $(nproc) >= 6 ? 4 : 2 ))}
 EMU=$!
 # What the host looked like during the run (an emulator that freezes on a
 # loaded runner is told from an app that blocks by this and the ANR evidence)
+# the job's own limits and, every 30 s, who reads the disk and how close the job is to its memory limit
+{ echo "cgroup: memory.max=$(cat /sys/fs/cgroup/memory.max 2>/dev/null) cpu.max=$(cat /sys/fs/cgroup/cpu.max 2>/dev/null) cpuset=$(cat /sys/fs/cgroup/cpuset.cpus.effective 2>/dev/null) /dev/shm=$(df -m /dev/shm | awk 'NR==2{print $2}')MB"; } > "$OUT/cgroup.log"
+( while :; do
+    { echo "== $(date +%T)"
+      echo "memory.current=$(cat /sys/fs/cgroup/memory.current 2>/dev/null) $(tr '\n' ' ' < /sys/fs/cgroup/memory.events 2>/dev/null)"
+      grep -E '^(anon|file|file_mapped|workingset_refault_file|pgmajfault) ' /sys/fs/cgroup/memory.stat 2>/dev/null | tr '\n' ' '; echo
+      echo "psi: $(tr '\n' ' ' < /sys/fs/cgroup/memory.pressure 2>/dev/null) $(tr '\n' ' ' < /sys/fs/cgroup/io.pressure 2>/dev/null)"
+      for p in /proc/[0-9]*; do r=$(awk '/^read_bytes/{print int($2/1048576)}' "$p/io" 2>/dev/null); [ -n "$r" ] && echo "$r MB read by $(cat "$p/comm" 2>/dev/null) (pid ${p#/proc/})"; done | sort -rn | head -4
+    } >> "$OUT/cgroup.log" 2>/dev/null; sleep 30; done ) &
+CGPID=$!
 { echo "host: $(nproc) cpus, $(free -m | awk '/Mem:/{print $2" MB RAM, "$7" MB available"}'), emulator -cores $EMU_CORES -memory 3072"; } > "$OUT/load.log"
 ( while :; do echo "$(date +%T) load $(cut -d' ' -f1-3 /proc/loadavg) $(vmstat 1 2 | tail -1) own_cpu_s=$(awk '/usage_usec/{print int($2/1e6)}' /sys/fs/cgroup/cpu.stat 2>/dev/null) own_read_mb=$(awk '{for(i=1;i<=NF;i++) if($i ~ /^rbytes=/){split($i,a,"=");s+=a[2]}} END{print int(s/1e6)}' /sys/fs/cgroup/io.stat 2>/dev/null)"; sleep 5; done >> "$OUT/load.log" 2>/dev/null ) &
 LOADPID=$!
@@ -90,7 +100,7 @@ if [ -s "${HXA_TOOLS_ISO:-}" ] && [ -s "${HXA_LINUX_IMAGE:-}" ]; then
 fi
 
 cleanup() {
-  kill "${LOADPID:-0}" 2>/dev/null || true
+  kill "${LOADPID:-0}" "${CGPID:-0}" 2>/dev/null || true
   "$ADB" emu kill >/dev/null 2>&1 || true
   sleep 2
   kill "$EMU" 2>/dev/null || true
@@ -170,7 +180,7 @@ if [ -n "$REL_APK" ] && [ $rc -eq 0 ]; then
     python3 -u "$HERE/hx_console_android_e2e.py" || rc=$?
 fi
 "$ADB" logcat -d -s HorcruxConsole HorcruxVideo HorcruxAudio AndroidRuntime > "$OUT/logcat.txt" 2>/dev/null || true
-kill "$LOADPID" 2>/dev/null || true
+kill "$LOADPID" "$CGPID" 2>/dev/null || true
 if [ $rc -ne 0 ]; then
   echo "---- logcat (tail)"; tail -60 "$OUT/logcat.txt"
   echo "---- api.log (tail)"; tail -80 "$DATA/api.log"
