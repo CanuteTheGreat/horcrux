@@ -953,12 +953,24 @@ def no_autologin_config_gate(sh, step_fn, step="installed-configs-have-no-autolo
 
 
 def dm_diag(sh, dm="gdm"):
-    """printed when the display manager is not up: the service list, the DM's own log and the boot messages tail (the step detail is cut to 300 chars)"""
-    rc, o = sh(f"echo '== services'; (rc-status -s 2>&1 || systemctl --no-pager list-units --state=failed 2>&1) | head -60; echo '== {dm}'; "
-               f"(rc-service display-manager status 2>&1; rc-service xdm status 2>&1; systemctl status {dm} --no-pager 2>&1 | head -20); "
-               f"ls -l /var/log/{dm}* /var/log/Xorg* 2>&1 | head; tail -n 30 /var/log/{dm}/*.log /var/log/rc.log 2>&1 | tail -n 60; "
-               "echo '== messages'; (tail -n 40 /var/log/messages 2>/dev/null || journalctl -b --no-pager 2>/dev/null | tail -n 40); true", timeout=90)
-    print("[DIAG] display manager down:\n" + o, flush=True)
+    """printed when the display manager is not up. Every section is ONE flattened [DIAG] line: ci-run.sh prints `grep -A30` after each [DIAG] line,
+    so one multi-line block was cut after ~30 lines (run 39022: only the first half of the service list showed, never the DM's own state or log)."""
+    def one(label, cmd, timeout=60):
+        rc, o = sh(cmd, timeout=timeout)
+        flat = re.sub(r"\s*\n\s*", " | ", (o or "").strip())
+        print(f"[DIAG] dm-{label} (rc {rc}): {flat[:5000]}", flush=True)
+    one("services", "(rc-status -a 2>&1 || systemctl --no-pager list-units --state=failed 2>&1) | head -80")
+    one("runlevels", "for l in /etc/runlevels/*; do echo \"$(basename $l): $(ls $l | tr '\\n' ' ')\"; done; ls -l /etc/init.d/display-manager /etc/init.d/xdm /etc/init.d/gdm 2>&1; "
+                     "cat /etc/conf.d/display-manager /etc/conf.d/xdm 2>&1 | grep -v '^#' | grep .; cat /usr/share/horcrux/desktop/display-manager 2>&1")
+    one("status", f"rc-service display-manager status 2>&1; rc-service xdm status 2>&1; systemctl status {dm} --no-pager 2>&1 | head -20; pgrep -a '{dm}|gnome-shell|Xorg|Xwayland|mutter' 2>&1 | head")
+    one("packages", "qlist -Iv gdm mutter gnome-shell gnome-session gnome-session-openrc gnome-extra/horcrux-gnome-defaults gui-libs/display-manager-init elogind seatd 2>&1 | head -20")
+    one("logs", f"ls -l /var/log/{dm}* /var/log/Xorg* 2>&1 | head; tail -n 40 /var/log/{dm}/*.log /var/log/rc.log 2>&1 | tail -n 60; "
+                f"grep -aiE '{dm}|mutter|gnome-shell|display-manager|xdm|wayland|seatd|logind|segfault|drm' /var/log/messages 2>/dev/null | tail -n 40; "
+                f"journalctl -b --no-pager -u {dm} 2>/dev/null | tail -n 40")
+    # try to start it by hand: the start script's own error text says why the boot did not
+    one("manual-start", f"rc-service display-manager start 2>&1 | tail -n 15; sleep 10; pgrep -a '{dm}|gnome-shell' 2>&1 | head -5; "
+                        f"rc-service display-manager status 2>&1; tail -n 30 /var/log/messages 2>/dev/null", timeout=120)
+    one("dmesg", "dmesg 2>/dev/null | grep -aiE 'drm|simpledrm|bochs|vga|segfault|oom|killed process|gdm|gnome' | tail -n 25")
 
 
 def greeter_no_session_gate(sh, step_fn, user, dm="lightdm", wait=180, step="greeter-shown-and-no-user-session-before-login"):
