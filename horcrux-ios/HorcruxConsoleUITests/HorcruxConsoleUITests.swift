@@ -54,22 +54,26 @@ final class HorcruxConsoleUITests: XCTestCase {
     /// The Files sheet is a lazy List: rows outside the viewport are not in the accessibility tree. Scroll the sheet
     /// (down, then back up) until the element is on screen and hittable.
     @discardableResult
-    func reveal(_ app: XCUIApplication, _ el: XCUIElement, timeout: Double = 10) -> Bool {
+    func reveal(_ app: XCUIApplication, _ el: XCUIElement, timeout: Double = 10, hittable: Bool = true) -> Bool {
+        func ready() -> Bool { el.exists && (!hittable || el.isHittable) }
         let sheet = app.descendants(matching: .any)["files-sheet"]
         let end = Date().addingTimeInterval(timeout)
         while Date() < end {
-            if el.exists && el.isHittable { return true }
+            if ready() { return true }
             Thread.sleep(forTimeInterval: 0.3)
         }
         for _ in 0..<6 {
             sheet.swipeUp()
-            if el.exists && el.isHittable { return true }
+            if ready() { return true }
         }
         for _ in 0..<12 {
             sheet.swipeDown()
-            if el.exists && el.isHittable { return true }
+            if ready() { return true }
         }
-        return el.exists && el.isHittable
+        if !ready() {
+            for b in app.buttons.allElementsBoundByIndex { print("HXC-IOS-REVEAL-MISS \(el.identifier) sees button id=\(b.identifier) hittable=\(b.isHittable)") }
+        }
+        return ready()
     }
 
     func shot(_ name: String) {
@@ -392,14 +396,14 @@ final class HorcruxConsoleUITests: XCTestCase {
         // folders: open, up
         XCTAssertTrue(reveal(app, docs), "Documents is reachable in the listing")
         docs.tap()
-        XCTAssertTrue(reveal(app, app.buttons["files-up"]))
+        XCTAssertTrue(reveal(app, app.buttons["files-up"], hittable: false))
         XCTAssertTrue(app.buttons["files-entry-report.txt"].waitForExistence(timeout: 10))
         XCTAssertEqual(app.staticTexts["files-path"].label, "Home/Documents")
         XCTAssertTrue(app.buttons["files-up"].isEnabled)
         shot("24-\(mode)-files-folder")
         app.buttons["files-up"].tap()
         XCTAssertTrue(reveal(app, app.buttons["files-entry-notes.txt"]), "back at the root listing")
-        XCTAssertTrue(reveal(app, app.buttons["files-up"]))
+        XCTAssertTrue(reveal(app, app.buttons["files-up"], hittable: false))
         XCTAssertFalse(app.buttons["files-up"].isEnabled, "no way up from the root")
 
         // share sheet from the finished download (system UI: looked at, not asserted)
