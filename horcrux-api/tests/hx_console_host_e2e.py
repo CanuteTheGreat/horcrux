@@ -513,7 +513,8 @@ def start_terminal(env, cwd_name):
     e = " ".join(f"{k}={shlex.quote(v)}" for k, v in env.items() if v)
     sh(f"install -d -o {USER} -g {USER} ~{USER}/{cwd_name}")
     cmd = f"cd ~/{cwd_name} && env {e} GDK_BACKEND=wayland setsid terminator -u >/tmp/hxh-term-{cwd_name}.log 2>&1 < /dev/null &"
-    sh(f"su - {USER} -c {shlex.quote(cmd)}", timeout=60)
+    # detached completely (su and its session hold the ssh channel open otherwise)
+    sh(f"setsid -f su - {USER} -c {shlex.quote(cmd)} >/dev/null 2>&1 </dev/null", timeout=60)
     return wait_for(lambda: out(f"pgrep -u {USER} -f terminator | head -1").strip(), 30, 1)
 
 
