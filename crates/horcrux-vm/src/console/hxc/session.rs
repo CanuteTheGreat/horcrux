@@ -409,15 +409,26 @@ pub fn start_video_for(p: &horcrux_common::console::ProfileSettings) -> gproto::
 /// that the encoder can produce and the client offered. For H.264 the
 /// browser's non-interleaved (packetization-mode 1) constrained-baseline
 /// entry is preferred, since that is what the encoders produce.
+/// The video codecs a session can send: the node's encoders', or for an
+/// agent-only session (no QEMU: system containers, host desktops) H.264,
+/// which the agent encodes and the node only forwards, whatever encoders
+/// the node itself has.
+pub(crate) fn session_codecs(caps: &encode::EncoderCaps, agent_only: bool) -> Vec<VideoCodec> {
+    if agent_only {
+        vec![VideoCodec::H264]
+    } else {
+        caps.codecs()
+    }
+}
+
 fn choose_pt(
     rtc: &mut Rtc,
     mid: Mid,
     prefs: &[String],
-    caps: &encode::EncoderCaps,
+    available: &[VideoCodec],
 ) -> Option<(Pt, VideoCodec)> {
     let writer = rtc.writer(mid)?;
     let params: Vec<_> = writer.payload_params().cloned().collect();
-    let available = caps.codecs();
     for name in prefs {
         let Some(codec) = VideoCodec::parse(name) else {
             continue;
@@ -503,14 +514,14 @@ pub async fn start(req: SessionRequest) -> Result<(SessionHandle, String), Strin
     )
     .await?;
 
-    let caps = &req.encoder_caps;
+    let available = session_codecs(&req.encoder_caps, req.agent_only);
     let mut cfg = Rtc::builder().set_ice_lite(true).clear_codecs();
     for name in &req.settings.codecs {
         match VideoCodec::parse(name) {
-            Some(VideoCodec::H264) if caps.codecs().contains(&VideoCodec::H264) => {
+            Some(VideoCodec::H264) if available.contains(&VideoCodec::H264) => {
                 cfg = cfg.enable_h264(true)
             }
-            Some(VideoCodec::Vp8) if caps.codecs().contains(&VideoCodec::Vp8) => {
+            Some(VideoCodec::Vp8) if available.contains(&VideoCodec::Vp8) => {
                 cfg = cfg.enable_vp8(true)
             }
             _ => {}
@@ -1948,8 +1959,9 @@ async fn transport(
                     }
                     Event::MediaAdded(m) if m.kind == MediaKind::Video && video.is_none() => {
                         let caps = &ctx.req.encoder_caps;
+                        let available = session_codecs(caps, ctx.req.agent_only);
                         if let Some((pt, codec)) =
-                            choose_pt(&mut rtc, m.mid, &settings.codecs, caps)
+                            choose_pt(&mut rtc, m.mid, &settings.codecs, &available)
                         {
                             let backend = match codec {
                                 VideoCodec::H264 => caps
@@ -2656,6 +2668,20 @@ fn record_au(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn agent_only_sessions_negotiate_h264_without_node_encoders() {
+        let none = encode::EncoderCaps::default();
+        // a node without FFmpeg/libx264 still answers H.264 for the agent's stream
+        assert_eq!(session_codecs(&none, true), vec![VideoCodec::H264]);
+        assert!(session_codecs(&none, false).is_empty());
+        let vp8 = encode::EncoderCaps {
+            libvpx: true,
+            ..Default::default()
+        };
+        assert_eq!(session_codecs(&vp8, true), vec![VideoCodec::H264]);
+        assert_eq!(session_codecs(&vp8, false), vec![VideoCodec::Vp8]);
+    }
 
     #[test]
     fn client_limits_and_fps_caps() {
