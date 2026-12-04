@@ -413,7 +413,10 @@ class ZRun(qt.Runner):
         self.luks_layout_checks("boot1")
         qt.no_autologin_config_gate(self.sh, self.step)
         qt.shadow_reuse_gate(self.sh, self.step, PASSPHRASE)
-        rc, o = self.sh(f"grep -rIlF -- '{PASSPHRASE}' /etc /boot /var/log /root /var/lib/horcrux /run 2>/dev/null | head; echo done")
+        rc, o = self.sh(f"grep -rIlF -- '{PASSPHRASE}' /etc /boot /var/log /root /var/lib/horcrux /run 2>/dev/null | head; echo done", timeout=int(qt.T(600)))   # reads every file under /boot + /var/log while the first-boot tree sync loads the guest: the default 60 s timed out (runs 39203, 38458, 38214: 'hits: timeout')
+        if o.strip() == "timeout":
+            _r, d = self.sh("du -sxk /etc /boot /var/log /root /var/lib/horcrux /run 2>&1 | tr '\\n' ' '; uptime", timeout=int(qt.T(120)))
+            print("[DIAG] passphrase scan timed out; sizes (KiB) and load: " + d.strip(), flush=True)
         self.step("passphrase-not-stored-anywhere", o.strip() == "done", f"hits: {o.strip()}")
         rc, o = self.sh("passwd -S root | awk '{print $2}'; grep -c '^root:[^:]' /etc/shadow >/dev/null; getent shadow root | cut -d: -f2 | cut -c1")
         self.step("root-account-is-locked", o.split()[:1] == ["L"] and o.split()[-1:] in (["!"], ["*"]), "passwd -S root: " + o.strip().replace("\n", " | "))
@@ -497,7 +500,10 @@ class ZRun(qt.Runner):
         self.step("no-apple-firmware-on-the-public-image", o.strip().splitlines()[-1] == "0", f"apple files under /lib/firmware/brcm: {o.strip()}")
         qt.no_autologin_config_gate(self.sh, self.step)             # OWNER RULE: no display-manager autologin in the installed configs (GDM/LightDM/SDDM/agetty)
         qt.shadow_reuse_gate(self.sh, self.step, PASSPHRASE)       # SECURITY: no account (user, root, ...) may have the disk passphrase as its password
-        rc, o = self.sh(f"grep -rIlF -- '{PASSPHRASE}' /etc /boot /var/log /root /var/lib/horcrux /run 2>/dev/null | head; echo done")
+        rc, o = self.sh(f"grep -rIlF -- '{PASSPHRASE}' /etc /boot /var/log /root /var/lib/horcrux /run 2>/dev/null | head; echo done", timeout=int(qt.T(600)))   # reads every file under /boot + /var/log while the first-boot tree sync loads the guest: the default 60 s timed out (runs 39203, 38458, 38214: 'hits: timeout')
+        if o.strip() == "timeout":
+            _r, d = self.sh("du -sxk /etc /boot /var/log /root /var/lib/horcrux /run 2>&1 | tr '\\n' ' '; uptime", timeout=int(qt.T(120)))
+            print("[DIAG] passphrase scan timed out; sizes (KiB) and load: " + d.strip(), flush=True)
         self.step("passphrase-not-stored-anywhere", o.strip() == "done", f"hits: {o.strip()}")
         rc, o = self.sh("zfs get -H -o value keylocation rpool; test -e /run/horcrux-zfs.key && echo KEYFILE || echo nokeyfile")
         self.step("key-file-removed", "nokeyfile" in o and "prompt" in o, o.strip().replace("\n", " "))
