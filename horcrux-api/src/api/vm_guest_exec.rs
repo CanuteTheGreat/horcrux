@@ -263,7 +263,17 @@ async fn guest_exec(
     }
     let started = Instant::now();
     let out = run(&state, &id, &req, &cfg, started).await;
-    audit(&state, who, &id, &req, &cfg, &out).await;
+    // the audit record is written after the command ran: a database that is slow (a
+    // saturated disk) must not hold the answer back, so the write gets 5 s
+    if tokio::time::timeout(
+        Duration::from_secs(5),
+        audit(&state, who, &id, &req, &cfg, &out),
+    )
+    .await
+    .is_err()
+    {
+        tracing::warn!("guest-exec audit record for {id} not written within 5 s (database slow)");
+    }
     out.map(Json)
 }
 
