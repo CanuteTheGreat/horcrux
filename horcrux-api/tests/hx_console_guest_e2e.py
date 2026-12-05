@@ -439,10 +439,11 @@ def windows(browser):
     def win_print():
         return gexec(vm, "powershell.exe", ["-NoProfile", "-Command",
                      "Set-Content -Path $env:TEMP\\p.txt -Value 'Horcrux Console print test'; "
+                     "for ($i = 0; $i -lt 90 -and -not (Get-Printer -Name Horcrux -ErrorAction SilentlyContinue); $i++) { Start-Sleep 2 }; "
                      "Get-Printer | Format-List Name,DriverName,PortName,PrinterStatus | Out-String; "
                      "Get-PrinterPort | Format-List Name | Out-String; (Get-PrinterDriver).Name -join '; '; "
                      "Test-Path C:\\ProgramData\\Horcrux\\print; whoami; "
-                     "Get-Content $env:TEMP\\p.txt | Out-Printer -Name Horcrux"], 90)
+                     "Get-Content $env:TEMP\\p.txt | Out-Printer -Name Horcrux"], 240)
     files_e2e(page, admin, vm, "windows", win_sha, win_prep, win_print)
 
     def win_usb_has():

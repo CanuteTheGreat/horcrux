@@ -49,6 +49,10 @@ pub fn setup_script(spool: &str, name: &str) -> String {
          New-Item -ItemType Directory -Force -Path $s | Out-Null\n\
          & icacls.exe $s /grant '*S-1-5-32-545:(OI)(CI)M' /Q | Out-Null\n\
          if (-not (Get-PrinterPort -Name $p -ErrorAction SilentlyContinue)) {{ Add-PrinterPort -Name $p }}\n\
+         if (-not (Get-PrinterDriver -Name 'Microsoft Print To PDF' -ErrorAction SilentlyContinue)) {{\n\
+           Enable-WindowsOptionalFeature -Online -FeatureName Printing-PrintToPDFServices-Features -NoRestart -ErrorAction SilentlyContinue | Out-Null\n\
+           Add-PrinterDriver -Name 'Microsoft Print To PDF'\n\
+         }}\n\
          $q = Get-Printer -Name $n -ErrorAction SilentlyContinue\n\
          if (-not $q) {{ Add-Printer -Name $n -DriverName 'Microsoft Print To PDF' -PortName $p -Comment 'Prints to the Horcrux Console viewer' }}\n\
          elseif ($q.PortName -ne $p) {{ Set-Printer -Name $n -PortName $p }}\n"
@@ -112,5 +116,8 @@ mod tests {
         let s = setup_script(r"C:\ProgramData\Horcrux\print", "Horcrux");
         assert!(s.contains(r"C:\ProgramData\Horcrux\print\job.pdf"));
         assert!(s.contains("Microsoft Print To PDF"));
+        // an image that ships the driver switched off (evaluation builds) gets it enabled
+        assert!(s.contains("Printing-PrintToPDFServices-Features"));
+        assert!(s.contains("Add-PrinterDriver"));
     }
 }
