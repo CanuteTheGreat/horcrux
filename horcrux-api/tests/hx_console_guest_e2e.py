@@ -800,6 +800,9 @@ def usb_phone(browser, vm, name, guest_has):
         assert ctx.request.post(BASE + "/api/auth/login", data={"username": "admin", "password": "admin"}).ok
         ctx.add_init_script(FAKE_USB_JS)
         page = open_console(ctx, vm, f"{name}-usb-phone")
+        perrs = []
+        page.on("pageerror", lambda e: perrs.append(str(e)))
+        page.on("console", lambda m: perrs.append("console." + m.type + ": " + m.text) if m.type in ("error", "warning") else None)
         wait_js(page, "window.hxc.hello && window.hxc.hello.usb", 30)
         page.tap("#btn-usb")
         page.tap("#usb-add")
@@ -808,8 +811,8 @@ def usb_phone(browser, vm, name, guest_has):
         tall = page.evaluate("document.querySelector('#usb-list li') ? document.querySelector('#usb-list li').getBoundingClientRect().height : 0")
         page.screenshot(path=f"{OUT}/{name}-usb-phone-dark.png")
         seen = wait_js_guest(guest_has, 60)
-        dbg = page.evaluate("JSON.stringify({events: window.hxc.usb.events, note: document.getElementById('usb-note') && document.getElementById('usb-note').textContent, list: document.getElementById('usb-list').innerText, fake: window.hxcFakeUsb && {opened: window.hxcFakeUsb.opened, closed: window.hxcFakeUsb.closed}})")
-        print("   usb phone state " + dbg, flush=True)
+        dbg = page.evaluate("JSON.stringify({events: window.hxc.usb.events, note: document.getElementById('usb-note') && document.getElementById('usb-note').textContent, list: document.getElementById('usb-list').innerText, toasts: document.getElementById('toasts').innerText, addHidden: document.getElementById('usb-add').hidden, supported: window.hxc.usb.supported, devs: window.hxc.usb.devs.size, fake: window.hxcFakeUsb && {opened: window.hxcFakeUsb.opened, closed: window.hxcFakeUsb.closed}})")
+        print("   usb phone state " + dbg + " page errors " + json.dumps(perrs[-8:]), flush=True)
         check(ev and ev.get("t") == "connected" and seen and box[0] >= box[1] - 1 and tall >= 44,
               f"{name}: on a phone (Android Chrome has WebUSB) the USB panel fills the screen and the device goes in ({ev}, {box}, row {tall} px)")
         page.tap("#usb-list button")
