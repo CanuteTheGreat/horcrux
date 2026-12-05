@@ -583,7 +583,7 @@ def files_e2e(page, ctx, vm, name, guest_sha, guest_prep, print_cmd):
         n0 = page.evaluate("window.hxc.files.prints.length")
         pr = print_cmd()
         check(pr.get("exit_code") == 0, f"{name}: printed to the Horcrux printer in the guest "
-                                        f"({(pr.get('stdout', '') + pr.get('stderr', ''))[-3500:]!r})")
+                                        f"({(lambda t: t if len(t) < 5000 else t[:3200] + ' ... ' + t[-1500:])(pr.get('stdout', '') + pr.get('stderr', ''))!r})")
         job = wait_js(page, f"window.hxc.files.prints.length > {n0} ? window.hxc.files.prints[window.hxc.files.prints.length - 1] : null", 120, 1)
         magic = page.evaluate("async () => { const j = window.hxc.files.prints[window.hxc.files.prints.length - 1];"
                               " return j ? new TextDecoder().decode(await j.blob.slice(0, 5).arrayBuffer()) : null; }")
