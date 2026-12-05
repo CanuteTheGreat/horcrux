@@ -53,7 +53,13 @@ pub fn setup_script(spool: &str, name: &str) -> String {
            Enable-WindowsOptionalFeature -Online -FeatureName Printing-PrintToPDFServices-Features -NoRestart -ErrorAction SilentlyContinue | Out-Null\n\
            try {{ Add-PrinterDriver -Name 'Microsoft Print To PDF' -ErrorAction Stop }} catch {{\n\
              $inf = Join-Path $env:windir 'inf\\prnms009.inf'\n\
-             if (-not (Test-Path $inf)) {{ throw }}\n\
+             if (-not (Test-Path $inf)) {{\n\
+               $inf = Get-ChildItem (Join-Path $env:windir 'WinSxS') -Directory -Filter '*microsoft-windows-printing-printtopdf*' |\n\
+                 ForEach-Object {{ Get-ChildItem $_.FullName -Recurse -Filter 'prnms009.inf' -ErrorAction SilentlyContinue }} |\n\
+                 Select-Object -First 1 -ExpandProperty FullName\n\
+               if (-not $inf) {{ throw }}\n\
+               & pnputil.exe /add-driver $inf | Out-Null\n\
+             }}\n\
              Add-PrinterDriver -Name 'Microsoft Print To PDF' -InfPath $inf\n\
            }}\n\
          }}\n\
@@ -124,5 +130,6 @@ mod tests {
         assert!(s.contains("Printing-PrintToPDFServices-Features"));
         assert!(s.contains("Add-PrinterDriver"));
         assert!(s.contains("prnms009.inf"));
+        assert!(s.contains("printing-printtopdf"));
     }
 }

@@ -449,6 +449,7 @@ def windows(browser):
                      "'INF:'; (Get-ChildItem $env:windir\\inf\\prn* -ErrorAction SilentlyContinue).Name -join ' '; "
                      "'STORE:'; (Get-ChildItem $env:windir\\System32\\DriverStore\\FileRepository -Filter 'prnms*' -ErrorAction SilentlyContinue).Name -join ' '; "
                      "'WINSXS:'; (Get-ChildItem $env:windir\\WinSxS -Filter '*printtopdf*' -ErrorAction SilentlyContinue).Name -join ' '; "
+                     "'SXS:'; Get-ChildItem $env:windir\\WinSxS -Directory -Filter '*printing-printtopdf*' | ForEach-Object { Get-ChildItem $_.FullName -Recurse | Select -Expand FullName } | Out-String; "
                      "'PNPUTIL:'; pnputil.exe /enum-drivers | Select-String -Context 0,3 'prnms|pdf' | Out-String; "
                      "'PENDING:'; Test-Path 'HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Component Based Servicing\\RebootPending'; "
                      "dism.exe /online /get-features /format:table | Select-String 'Print' | Out-String }; "
