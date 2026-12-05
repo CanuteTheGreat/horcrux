@@ -44,7 +44,7 @@ fn encoded(script: &str) -> String {
 pub fn setup_script(spool: &str, name: &str) -> String {
     let port = format!("{spool}\\{PORT_FILE}");
     format!(
-        "$ErrorActionPreference='Stop'\n\
+        "$ErrorActionPreference='Stop'; $ProgressPreference='SilentlyContinue'\n\
          $s='{spool}'; $p='{port}'; $n='{name}'\n\
          New-Item -ItemType Directory -Force -Path $s | Out-Null\n\
          & icacls.exe $s /grant '*S-1-5-32-545:(OI)(CI)M' /Q | Out-Null\n\
@@ -79,6 +79,8 @@ pub fn ensure(cfg: &Config) -> Result<(), String> {
             "-NoLogo",
             "-NoProfile",
             "-NonInteractive",
+            "-OutputFormat",
+            "Text",
             "-ExecutionPolicy",
             "Bypass",
             "-EncodedCommand",
