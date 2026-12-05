@@ -232,12 +232,18 @@ time.sleep(3)
 log("    node1's API is down (host powered off)")
 
 # --- 4. boot + rebalance ---------------------------------------------------------
-log("== 4. node1 boots: resumes its saved VM, leaves maintenance, the cluster rebalances")
+log("== 4. node1 boots: resumes its saved VM, keeps the administrator's maintenance until it is left, the cluster rebalances")
 sh(N1, "echo boot-2 > /var/lib/hx/bootid")
 restart_api(N1)
 wait("dr-pin resumed on node1", lambda: (vm_cfg(N1, "dr-pin") or {}).get("status") == "running", 300)
+# Maintenance entered by an administrator (step 2) survives the host shutdown and
+# the boot (docs/SAVE_STATE.md: only a maintenance the shutdown itself started is
+# left at boot; tools/vmtest/scenarios/cluster_maintenance.py checks the same).
+time.sleep(10)
+check(maint(N1)["enabled"], "an administrator's maintenance stays after the host boots")
+st, m = api(N1, "POST", "/nodes/maintenance", {"enabled": False})
+check(st == 200 and not m["enabled"], f"administrator leaves maintenance ({st})")
 wait("node1 out of maintenance", lambda: not maint(N1)["enabled"], 120)
-check(True, "node1 left its shutdown maintenance after boot")
 
 
 def a_back():
