@@ -16,6 +16,7 @@ from liveinst import sshunlock as SU  # noqa: E402
 
 MOD = os.path.join(COMMON, "overlay", "usr", "lib", "dracut", "modules.d", "93horcrux-sshunlock")
 PKG = os.path.join(COMMON, "..", "..", "..", "gentoo", "sys-kernel", "horcrux-unlock", "files", "sshunlock")
+HAVE_PKG = os.path.isdir(PKG)   # the sys-kernel/horcrux-unlock ebuild lives in Horcrux only; the vendored copy (Patronus) has no such tree
 CLI = os.path.join(COMMON, "overlay", "usr", "bin", "horcrux-unlock")
 KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOKfbDGNjC1Hk8jXG4PbvXEi+3sSdqkX4NQw8zWJKh0t test@example"
 ZFS_ENC = {"fs": "zfs", "zfs_encrypt": True, "ssh_keys": [KEY]}
@@ -85,6 +86,7 @@ class ModuleFiles(unittest.TestCase):
             self.assertTrue(os.access(p, os.X_OK), n)
             self.assertEqual(subprocess.run(["bash", "-n", p]).returncode, 0, n)
 
+    @unittest.skipUnless(HAVE_PKG, "sys-kernel/horcrux-unlock is not in this checkout (vendored common/)")
     def test_package_copy_is_identical(self):
         for n in os.listdir(MOD):
             self.assertEqual(open(os.path.join(MOD, n)).read(), open(os.path.join(PKG, n)).read(), n + " differs between the live overlay and sys-kernel/horcrux-unlock")
@@ -157,6 +159,7 @@ class PackageWiring(unittest.TestCase):
     def test_dropbear_is_in_the_image(self):
         self.assertIn("net-misc/dropbear", open(os.path.join(COMMON, "packages.txt")).read().split())
 
+    @unittest.skipUnless(HAVE_PKG, "sys-kernel/horcrux-unlock is not in this checkout (vendored common/)")
     def test_ebuild_installs_the_module(self):
         pk = os.path.join(PKG, "..", "..")
         ebs = [f for f in os.listdir(pk) if f.endswith(".ebuild")]
