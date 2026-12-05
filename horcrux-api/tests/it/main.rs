@@ -28,6 +28,7 @@ mod depth_upgrade;
 mod depth_vm_journey;
 mod esxi_import_tests;
 mod guest_exec_e2e;
+mod incus_adopt_tests;
 mod infra_map_tests;
 mod integration_tests;
 mod inventory_tests;

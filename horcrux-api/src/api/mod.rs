@@ -34,6 +34,8 @@ pub mod hx_console;
 #[cfg(feature = "cluster")]
 pub mod idle_power;
 pub mod import_cleanup;
+#[cfg(any(feature = "lxd", feature = "incus"))]
+pub mod incus_instances;
 pub mod infra_map;
 pub mod inventory;
 #[cfg(feature = "kubernetes")]

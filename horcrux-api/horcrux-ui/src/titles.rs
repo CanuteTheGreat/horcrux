@@ -53,6 +53,7 @@ fn exact(path: &str) -> Option<&'static str> {
         "/vms/import-ovf" => "Import OVF",
         "/vms/import-libvirt" => "Import from libvirt",
         "/vms/import-esxi" => "Import from ESXi",
+        "/vms/incus" => "Incus instances",
         "/resources" => "Resources",
         "/map" => "Infrastructure map",
         "/storage" => "Storage",

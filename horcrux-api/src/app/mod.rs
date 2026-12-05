@@ -53,6 +53,24 @@ use std::sync::Arc;
 use tokio::net::TcpListener;
 use tracing::{error, info, warn};
 
+/// A startup step failed: an error (not a panic) that says what to do when
+/// the cause is the usual one, running the server without root (read-only
+/// database / data directory).
+fn startup_failure(step: &str, e: &dyn std::fmt::Display) -> anyhow::Error {
+    let msg = e.to_string();
+    let lower = msg.to_ascii_lowercase();
+    let hint = if lower.contains("readonly")
+        || lower.contains("read-only")
+        || lower.contains("permission denied")
+    {
+        " (the Horcrux data directory is not writable by this user: the server runs as root; \
+         host commands are `horcrux-api guests <stop|boot|status>`)"
+    } else {
+        ""
+    };
+    anyhow::anyhow!("cannot {step}: {msg}{hint}")
+}
+
 /// Start the Horcrux API server (the `horcrux-api` binary just calls this).
 pub async fn run() -> anyhow::Result<()> {
     // Initialize tracing: info by default (HA decisions are logged at
@@ -96,20 +114,23 @@ pub async fn run() -> anyhow::Result<()> {
     let database = Arc::new(
         db::Database::new(&horcrux_config.database.url)
             .await
-            .expect("Failed to connect to database"),
+            .map_err(|e| startup_failure("connect to the database", &e))?,
     );
 
     // Run migrations
-    database.migrate().await.expect("Failed to run migrations");
+    database
+        .migrate()
+        .await
+        .map_err(|e| startup_failure("run the database migrations", &e))?;
     info!("Database initialized");
 
     // Access control: built-in roles (and the one-time conversion of
     // pre-RBAC admins), token signing secret, first-run administrator.
     auth::store::ensure_builtin_roles(database.pool())
         .await
-        .expect("Failed to set up roles");
+        .map_err(|e| startup_failure("set up the built-in roles", &e))?;
     middleware::auth::init_jwt_secret(&horcrux_config.paths.data_dir)
-        .expect("Failed to set up the token signing secret");
+        .map_err(|e| startup_failure("set up the token signing secret", &e))?;
     api::auth::bootstrap_admin(&database, &horcrux_config).await;
 
     let monitoring_manager = Arc::new(MonitoringManager::new());
@@ -658,6 +679,10 @@ pub async fn run() -> anyhow::Result<()> {
         .merge(api::drain::routes())
         .merge(api::ct_move::routes())
         .merge(api::cluster_join::routes());
+
+    // Raw Incus/LXD instances: list them, adopt VMs created outside Horcrux
+    #[cfg(any(feature = "lxd", feature = "incus"))]
+    let protected_routes = protected_routes.merge(api::incus_instances::routes());
 
     // LXC parity routes (templates, shutdown/reboot, pct set, resize, snapshots)
     #[cfg(feature = "lxc")]

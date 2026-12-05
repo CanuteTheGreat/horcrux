@@ -126,6 +126,94 @@ pub struct ContainerSummary {
     pub created_at: Option<String>,
 }
 
+/// Any instance (container or VM) as listed by the daemon, with the
+/// settings Horcrux must keep when it takes the instance over.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InstanceSummary {
+    pub name: String,
+    /// "container" or "virtual-machine"
+    pub instance_type: String,
+    /// "Running", "Stopped", "Frozen", ...
+    pub status: String,
+    pub cpus: u32,
+    pub memory_mb: u64,
+    /// Root disk size in GB (0 when the root device has no size).
+    pub disk_gb: u64,
+    pub created_at: Option<String>,
+    /// `migration.stateful` (needed for a stateful stop = save).
+    pub stateful: bool,
+    /// `boot.host_shutdown_action` (what the daemon does at host shutdown).
+    pub host_shutdown_action: Option<String>,
+    /// `size.state` of the root device (room for a stateful stop's RAM).
+    pub size_state: Option<String>,
+}
+
+impl InstanceSummary {
+    pub fn is_vm(&self) -> bool {
+        self.instance_type == "virtual-machine"
+    }
+}
+
+/// `limits.cpu` is a count ("4") or a pin list ("0-3,6"): the number of CPUs.
+fn parse_cpu_count(v: &str) -> u32 {
+    let v = v.trim();
+    if let Ok(n) = v.parse::<u32>() {
+        return n;
+    }
+    v.split(',')
+        .filter_map(|part| match part.trim().split_once('-') {
+            Some((a, b)) => {
+                let (a, b) = (a.parse::<u32>().ok()?, b.parse::<u32>().ok()?);
+                (b >= a).then(|| b - a + 1)
+            }
+            None => part.trim().parse::<u32>().ok().map(|_| 1),
+        })
+        .sum()
+}
+
+/// Root disk size ("20GiB", "256GB") in whole GB, rounded up.
+fn parse_size_gb(v: &str) -> u64 {
+    let mb = parse_memory_mb(v);
+    mb.div_ceil(1024)
+}
+
+/// The instances in a `GET /1.0/instances?recursion=1` reply (`metadata`).
+/// Uses the expanded config/devices (profiles applied) and falls back to
+/// the instance's own.
+pub fn summarize_instances(metadata: &Value) -> Vec<InstanceSummary> {
+    let list = metadata.as_array().cloned().unwrap_or_default();
+    list.iter()
+        .filter_map(|i| {
+            let cfg = |k: &str| {
+                i["expanded_config"][k]
+                    .as_str()
+                    .or_else(|| i["config"][k].as_str())
+                    .map(str::to_string)
+            };
+            let root = |k: &str| {
+                i["expanded_devices"]["root"][k]
+                    .as_str()
+                    .or_else(|| i["devices"]["root"][k].as_str())
+                    .map(str::to_string)
+            };
+            Some(InstanceSummary {
+                name: i["name"].as_str()?.to_string(),
+                instance_type: i["type"].as_str().unwrap_or("container").to_string(),
+                status: i["status"].as_str().unwrap_or("Unknown").to_string(),
+                cpus: cfg("limits.cpu").map(|c| parse_cpu_count(&c)).unwrap_or(0),
+                memory_mb: cfg("limits.memory")
+                    .map(|m| parse_memory_mb(&m))
+                    .unwrap_or(0),
+                disk_gb: root("size").map(|s| parse_size_gb(&s)).unwrap_or(0),
+                created_at: i["created_at"].as_str().map(str::to_string),
+                stateful: cfg("migration.stateful").as_deref() == Some("true"),
+                host_shutdown_action: cfg("boot.host_shutdown_action"),
+                size_state: root("size.state"),
+            })
+        })
+        .collect()
+}
+
 /// `limits.memory` ("512MB", "1GiB", "268435456") in MB.
 fn parse_memory_mb(v: &str) -> u64 {
     let v = v.trim();
@@ -214,6 +302,12 @@ impl Client {
                 })
             })
             .collect())
+    }
+
+    /// Every instance (containers and VMs) known to the daemon.
+    pub async fn instances(&self) -> Result<Vec<InstanceSummary>> {
+        let v = self.call("GET", "/1.0/instances?recursion=1", None).await?;
+        Ok(summarize_instances(&v["metadata"]))
     }
 
     async fn connect(&self) -> Result<UnixStream> {
@@ -640,6 +734,28 @@ fn parse_http_response(raw: &[u8]) -> Result<(u16, Vec<u8>)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn instances_keep_the_stateful_settings_and_size() {
+        let v: Value = serde_json::json!([
+            {"name":"labvm","type":"virtual-machine","status":"Running",
+             "config":{"limits.cpu":"6","limits.memory":"10GiB","migration.stateful":"true",
+                       "boot.host_shutdown_action":"stateful-stop"},
+             "expanded_devices":{"root":{"type":"disk","pool":"default","size":"40GiB","size.state":"12GiB"}}},
+            {"name":"web","type":"container","status":"Stopped","config":{"limits.cpu":"0-3"},
+             "devices":{}},
+            {"type":"container"}
+        ]);
+        let l = summarize_instances(&v);
+        assert_eq!(l.len(), 2);
+        let a = &l[0];
+        assert!(a.is_vm() && a.stateful);
+        assert_eq!((a.cpus, a.memory_mb, a.disk_gb), (6, 10240, 40));
+        assert_eq!(a.host_shutdown_action.as_deref(), Some("stateful-stop"));
+        assert_eq!(a.size_state.as_deref(), Some("12GiB"));
+        assert_eq!(l[1].cpus, 4);
+        assert!(!l[1].stateful && l[1].size_state.is_none() && l[1].disk_gb == 0);
+    }
 
     #[test]
     fn parses_plain_and_chunked_responses() {

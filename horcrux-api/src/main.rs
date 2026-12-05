@@ -1,7 +1,8 @@
 //! The `horcrux-api` binary: everything lives in the `horcrux_api` library;
 //! this only starts the server, or runs the host-integration command
 //! `horcrux-api guests <stop|boot|status>` (see api/guest_state/agent.rs), or the
-//! HA dead-man fence agent `horcrux-api ha-fence-agent` (api/ha_fence_agent.rs).
+//! HA dead-man fence agent `horcrux-api ha-fence-agent` (api/ha_fence_agent.rs),
+//! or `horcrux-api incus list` (api/incus_instances.rs).
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -9,9 +10,28 @@ async fn main() -> anyhow::Result<()> {
     if args.first().map(String::as_str) == Some("guests") {
         std::process::exit(horcrux_api::api::guest_state::agent::cli_main(&args[1..]).await);
     }
+    #[cfg(any(feature = "lxd", feature = "incus"))]
+    if args.first().map(String::as_str) == Some("incus") {
+        std::process::exit(horcrux_api::api::incus_instances::cli_main(&args[1..]).await);
+    }
     #[cfg(feature = "cluster")]
     if args.first().map(String::as_str) == Some("ha-fence-agent") {
         std::process::exit(horcrux_api::api::ha_fence_agent::agent_main().await);
+    }
+    if let Some(a) = args.first() {
+        // The server takes no arguments: anything else is a mistyped
+        // command, not a request to start (and fight over the database).
+        let help = matches!(a.as_str(), "-h" | "--help" | "help");
+        let usage = "usage: horcrux-api                      run the server (as root)\n       \
+                     horcrux-api guests <stop|boot|status>   host power integration\n       \
+                     horcrux-api ha-fence-agent              HA dead-man fence agent\n       \
+                     horcrux-api incus list                  Incus/LXD instances (read-only)";
+        if help {
+            println!("{usage}");
+            return Ok(());
+        }
+        eprintln!("horcrux-api: unknown argument {a:?}\n{usage}");
+        std::process::exit(2);
     }
     horcrux_api::app::run().await
 }

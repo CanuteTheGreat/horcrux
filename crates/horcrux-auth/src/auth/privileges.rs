@@ -238,6 +238,18 @@ pub fn requirement(method: &str, path: &str) -> Requirement {
             if id == "import" {
                 return need(P::VmAllocate, "/vms");
             }
+            // Raw Incus/LXD instances: listing needs VM.Audit anywhere,
+            // adopting one creates a VM record.
+            if id == "incus" {
+                return if is_read(m) {
+                    Requirement::AnyBelow {
+                        privilege: P::VmAudit,
+                        prefix: "/vms".into(),
+                    }
+                } else {
+                    need(P::VmAllocate, "/vms")
+                };
+            }
             // What the VM create/edit forms can offer (bridges, ISOs).
             if id == "host-options" {
                 return Requirement::AnyBelow {
@@ -1021,6 +1033,21 @@ mod tests {
         assert_eq!(
             priv_of(requirement("POST", "/api/brand-new/x")),
             (P::SysModify, "/".into())
+        );
+    }
+
+    #[test]
+    fn incus_instances_need_vm_audit_to_list_and_vm_allocate_to_adopt() {
+        assert!(matches!(
+            requirement("GET", "/api/vms/incus"),
+            Requirement::AnyBelow {
+                privilege: P::VmAudit,
+                ..
+            }
+        ));
+        assert_eq!(
+            priv_of(requirement("POST", "/api/vms/incus/adopt")),
+            (P::VmAllocate, "/vms".into())
         );
     }
 

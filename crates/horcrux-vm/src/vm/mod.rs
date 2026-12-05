@@ -13,6 +13,8 @@ pub mod hardware;
 pub mod hold;
 #[cfg(feature = "incus")]
 pub mod incus;
+#[cfg(any(feature = "lxd", feature = "incus"))]
+pub mod instances;
 pub mod iova;
 pub mod live_copy;
 #[cfg(feature = "lxd")]
@@ -206,6 +208,12 @@ impl VmManager {
             }
         }
         let stored = vm.status.clone();
+        #[cfg(any(feature = "lxd", feature = "incus"))]
+        let live = match instances::daemon_status(&vm).await {
+            Some(s) => s,
+            None => observed_status(&vm),
+        };
+        #[cfg(not(any(feature = "lxd", feature = "incus")))]
         let live = observed_status(&vm);
         if live != stored {
             vm.status = live.clone();
@@ -501,6 +509,16 @@ impl VmManager {
                 }
             }
         }
+        #[cfg(any(feature = "lxd", feature = "incus"))]
+        if let Some(live) = instances::daemon_status(&vm.to_config()).await {
+            // An LXD/Incus VM started or stopped outside Horcrux.
+            if live != vm.status {
+                vm.status = live;
+                if let Some(db) = &self.db {
+                    db.update_vm(&vm.to_config()).await?;
+                }
+            }
+        }
 
         // The stored status says "running" but its QEMU is gone (the guest
         // powered off, QEMU crashed or was killed): it is stopped, and must
@@ -594,6 +612,16 @@ impl VmManager {
         if vm.hypervisor == VmHypervisor::Qemu {
             // The in-memory status goes stale when QEMU dies on its own.
             let live = observed_status(&vm.to_config());
+            if live != vm.status {
+                vm.status = live;
+                if let Some(db) = &self.db {
+                    db.update_vm(&vm.to_config()).await?;
+                }
+            }
+        }
+        #[cfg(any(feature = "lxd", feature = "incus"))]
+        if let Some(live) = instances::daemon_status(&vm.to_config()).await {
+            // An LXD/Incus VM started or stopped outside Horcrux.
             if live != vm.status {
                 vm.status = live;
                 if let Some(db) = &self.db {
