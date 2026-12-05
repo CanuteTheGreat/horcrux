@@ -439,8 +439,8 @@ def windows(browser):
     def win_print():
         return gexec(vm, "powershell.exe", ["-NoProfile", "-Command",
                      "Set-Content -Path $env:TEMP\\p.txt -Value 'Horcrux Console print test'; "
-                     "for ($i = 0; $i -lt 90 -and -not (Get-Printer -Name Horcrux -ErrorAction SilentlyContinue); $i++) { Start-Sleep 2 }; "
-                     "if (-not (Get-Printer -Name Horcrux -ErrorAction SilentlyContinue)) { 'MANUAL SETUP'; "
+                     "for ($i = 0; $i -lt 20 -and -not (Get-Printer -Name Horcrux -ErrorAction SilentlyContinue); $i++) { Start-Sleep 2 }; "
+                     "if (-not (Get-Printer -Name Horcrux -ErrorAction SilentlyContinue)) { 'SETUP ERROR FILE:'; Get-Content C:\\ProgramData\\Horcrux\\print\\setup-error.txt -ErrorAction SilentlyContinue | Out-String; 'MANUAL SETUP'; "
                      "try { Get-WindowsOptionalFeature -Online -FeatureName Printing-PrintToPDFServices-Features | Format-List FeatureName,State | Out-String; "
                      "Enable-WindowsOptionalFeature -Online -FeatureName Printing-PrintToPDFServices-Features -NoRestart | Out-String; "
                      "try { Add-PrinterDriver -Name 'Microsoft Print To PDF' -ErrorAction Stop } catch { $_ | Out-String; "
@@ -456,7 +456,7 @@ def windows(browser):
                      "Get-Printer | Format-List Name,DriverName,PortName,PrinterStatus | Out-String; "
                      "Get-PrinterPort | Format-List Name | Out-String; (Get-PrinterDriver).Name -join '; '; "
                      "Test-Path C:\\ProgramData\\Horcrux\\print; whoami; "
-                     "Get-Content $env:TEMP\\p.txt | Out-Printer -Name Horcrux"], 240)
+                     "Get-Content $env:TEMP\\p.txt | Out-Printer -Name Horcrux"], 400)
     files_e2e(page, admin, vm, "windows", win_sha, win_prep, win_print)
 
     def win_usb_has():

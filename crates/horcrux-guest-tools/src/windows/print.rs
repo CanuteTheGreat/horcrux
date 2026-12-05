@@ -89,10 +89,21 @@ pub fn ensure(cfg: &Config) -> Result<(), String> {
         )))
         .output()
         .map_err(|e| e.to_string())?;
+    // the service has no console: keep the outcome next to the spool for support
+    let note = Path::new(&cfg.print_spool).join("setup-error.txt");
     if out.status.success() {
+        let _ = std::fs::remove_file(&note);
         Ok(())
     } else {
-        Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+        let e = format!(
+            "{}\n{}",
+            String::from_utf8_lossy(&out.stderr).trim(),
+            String::from_utf8_lossy(&out.stdout).trim()
+        )
+        .trim()
+        .to_string();
+        let _ = std::fs::write(&note, &e);
+        Err(e)
     }
 }
 
