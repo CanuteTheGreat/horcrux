@@ -42,6 +42,8 @@ class BootSyncSpace(unittest.TestCase):
     @unittest.skipUnless(_loop_usable(), "needs root + usable loop devices")
     def test_full_copy_repair(self):
         r = subprocess.run([str(D / "boot_sync_space_test.sh")], capture_output=True, text=True)
+        if r.returncode and "failed to set up loop device" in r.stderr:
+            self.skipTest("the runner has /dev/loop-control but cannot attach a loop device (no free /dev/loopN in the job container): " + r.stderr.strip()[-120:])
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
 
 

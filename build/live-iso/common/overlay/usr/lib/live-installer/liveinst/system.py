@@ -631,9 +631,11 @@ def default_config(profile):
     return c
 
 
-def apply_encryption_policy(profile, c, tpm_ok=None):
+def apply_encryption_policy(profile, c, tpm_ok=None, sb=None):
     """profile encryption = \"tpm-or-none\" (appliances): ZFS is encrypted only when a working TPM 2.0 can unlock it unattended, otherwise NOT
-    encrypted. No passphrase prompt at boot, ever. Sets zfs_encrypt / zfs_keymode / enc_why (shown on the disk page)."""
+    encrypted. No passphrase prompt at boot, ever. The TPM key is sealed only to a measured Secure Boot chain; with Secure Boot off the disk is NOT encrypted
+    unless the answer file accepts TPM-only binding (encryption = "tpm-no-secureboot"). Sets zfs_encrypt / zfs_keymode / enc_why (shown on the disk page)
+    and tpm_weak (sealed without Secure Boot: written to /etc/tpm-unlock/state)."""
     if profile.get("encryption") != "tpm-or-none":
         return
     c["zfs_keymode"], c["zfs_passphrase"] = "tpm", ""
@@ -644,8 +646,9 @@ def apply_encryption_policy(profile, c, tpm_ok=None):
     if want == "none":
         c["zfs_encrypt"], c["enc_why"] = False, "NOT encrypted: switched off in the answer file"
         return
-    ok, why = tpmunlock.decide(profile, tpm_ok)
+    ok, why, weak, weak_why = tpmunlock.evaluate(profile, tpm_ok, sb, want == tpmunlock.OPT_IN)
     c["zfs_encrypt"], c["enc_why"] = ok, why
+    c["tpm_weak"], c["tpm_weak_reason"] = weak, weak_why
 
 
 def _default_config(profile, fs, fs_why):
@@ -694,6 +697,10 @@ def config_from_answers(profile, path):
                         ("email", "email")):
         if g.get(k_in):
             c[k_out] = g[k_in]
+    wc = str(g.get("wifi_country", "")).strip().upper()
+    if wc and not (len(wc) == 2 and wc.isascii() and wc.isalpha()):
+        raise InstallError(f"answer file: wifi_country {wc!r} must be a two-letter country code (for example DE or US)")
+    c["wifi_country"] = wc          # written to the profile's country_file (Patronus: /etc/patronus/country); empty = unset, the web UI warns
     c["root_hash"] = g.get("root_password_hash", "")
     keys = g.get("ssh_keys", g.get("ssh_key", []))
     c["ssh_keys"] = [keys] if isinstance(keys, str) else list(keys)
@@ -733,7 +740,7 @@ def config_from_answers(profile, path):
     enc = d.get("encryption", d.get("encrypt", False))
     if profile.get("encryption") == "tpm-or-none":
         # appliance: encryption is decided by the machine (TPM present and working -> encrypted + unattended, else none); "auto" | "none" only
-        c["enc_request"] = enc if enc in ("auto", "none") else ("none" if enc is False and "encryption" in d else "auto")
+        c["enc_request"] = enc if enc in ("auto", "none", tpmunlock.OPT_IN) else ("none" if enc is False and "encryption" in d else "auto")
         if d.get("passphrase"):
             c["enc_passphrase_given"] = True
         apply_encryption_policy(profile, c)
@@ -1277,6 +1284,8 @@ class Installer:
     def cfg_locale(self):
         c, T = self.c, self.target
         self.write("/etc/timezone", c["timezone"] + "\n")
+        if c.get("wifi_country") and self.p.get("country_file"):
+            self.write(self.p["country_file"], c["wifi_country"] + "\n")
         if os.path.exists(f"{T}/usr/share/zoneinfo/{c['timezone']}"):
             lt = f"{T}/etc/localtime"
             if os.path.lexists(lt):

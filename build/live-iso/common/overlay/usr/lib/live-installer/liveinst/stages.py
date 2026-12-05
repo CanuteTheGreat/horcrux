@@ -264,7 +264,7 @@ class DiskStage(Stage):
         the machine itself decided: encrypted with TPM unlock, or not encrypted (never a boot-time passphrase)"""
         if p.get("encryption") == "tpm-or-none":
             from . import tpmunlock
-            ok, why = tpmunlock.decide(p)
+            ok, why = tpmunlock.decide(p, accept_no_secureboot=c.get("enc_request") == tpmunlock.OPT_IN)    # the answer file's explicit opt-in is part of the decision
             return [Field("encinfo", "Disk encryption: " + why, "label", "", visible=lambda v: v.get("fs") == "zfs"),
                     Field("encinfo2", "Disk encryption: NOT encrypted (only ZFS can be unlocked unattended by the TPM)", "label", "",
                           visible=lambda v: v.get("fs") != "zfs")]

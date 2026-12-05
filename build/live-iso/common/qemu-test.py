@@ -1033,6 +1033,10 @@ def answer_toml(a, pubkey, pwhash):
         lines += [f'luks_passphrase = "{PW_DISK}"']
     if a.fs == "zfs":
         lines += [f'zfs_raid = "{a.zfs_raid}"', 'disks = ["/dev/vda", "/dev/vdb"]' if a.zfs_raid == "mirror" else 'disks = ["/dev/vda"]']
+        if p == "patronus" and a.tpm == "swtpm" and not a.tpm_sb_required:
+            # the QEMU guest has no Secure Boot, so the installer refuses to seal the TPM key (owner rule: no insecure auto-unlock) unless the answer file
+            # explicitly accepts TPM-only binding. --tpm-sb-required leaves that out and asserts the refusal.
+            lines += ['encryption = "tpm-no-secureboot"']
     else:
         lines += ['disks = ["/dev/vda"]']
     if PROJECTS[p].get("web_user"):
@@ -2640,7 +2644,7 @@ class Runner:
             self.step("pool-with-block-cloning-endian-active-imports-read-write", "BCE-RW-OK" in o, re.sub(r"\s+", " ", o).strip()[-400:])
         if a.project != "patronus":
             return
-        want_enc = a.fs == "zfs" and a.tpm == "swtpm"
+        want_enc = a.fs == "zfs" and a.tpm == "swtpm" and not a.tpm_sb_required
         if a.fs == "zfs":
             rc, z = ssh(FWD_SSH, self.key, "zfs get -H -o value encryption,keyformat,keylocation,keystatus rpool | tr '\\n' ' '")
             if want_enc:
@@ -2902,6 +2906,7 @@ def main():
     ap.add_argument("--keep-disks", action="store_true", help="keep target*.qcow2/answers.img/OVMF_VARS.fd in --out (default: delete them when the run ends, pass or fail; they are 20-40 GB of regenerable state)")
     ap.add_argument("--mem", type=int, default=4096)
     ap.add_argument("--tpm", choices=["none", "swtpm"], default="none", help="attach a software TPM 2.0 (swtpm) that keeps its state across the install and every boot; Patronus then must install ENCRYPTED with TPM unlock")
+    ap.add_argument("--tpm-sb-required", action="store_true", help="with --tpm swtpm (Patronus): the answer file does NOT accept TPM-only binding; the guest has no Secure Boot, so the installer must refuse to seal and install NOT encrypted")
     ap.add_argument("--tpm-negative", action="store_true", help="with --tpm swtpm: afterwards boot the disk with a DIFFERENT (blank) TPM and assert the key is NOT released (no unattended boot)")
     ap.add_argument("--cpu", default=os.environ.get("QEMU_TEST_CPU", "qemu64,+ssse3,+sse4.1,+sse4.2,+popcnt,+cx16"),
                     help="QEMU CPU model. Default = x86-64-v2 (no AVX/BMI): catches binaries built for a host-tuned CPU. Never `host`.")
