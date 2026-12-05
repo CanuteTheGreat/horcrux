@@ -594,13 +594,18 @@ with sync_playwright() as pw:
               f"{tag}: a trackpad drag moves the pointer by the finger's travel x speed ({moved[0]:.0f},{moved[1]:.0f}"
               f" guest px for {want[0]:.0f},{want[1]:.0f}; od printed it)")
         wait_static(page, quiet_ms=800, timeout=10)
+        # the pointer as it is once the drag has fully settled (the drag's last
+        # moves can still be in flight when the picture first changes)
+        c1 = page.evaluate("Object.assign({}, window.hxc.mobile.cursor)")
         n0 = nsent(page)
         lat = changes_picture(page, lambda: (REAL.tap if REAL else fingers.tap)(b["x"] + b["w"] * 0.8, b["y"] + b["h"] * 0.2))
         sent = sent_since(page, n0)
         moves = [x["b"] for x in sent if x["ch"] == "input" and x["b"][0] == 1]
         mx = int.from_bytes(bytes(moves[-1][5:9]), "little", signed=True) if moves else None
+        c2 = page.evaluate("Object.assign({}, window.hxc.mobile.cursor)")
         check(lat is not None and mx is not None and abs(mx - round(c1["x"])) <= 1,
-              f"{tag}: a trackpad tap clicks where the pointer is, not where the finger is (x {mx})")
+              f"{tag}: a trackpad tap clicks where the pointer is, not where the finger is (x {mx}; pointer {c1['x']:.1f} before, "
+              f"{c2['x']:.1f} after; {len(moves)} moves, lat {lat})")
         shot(page, f"{tag}-trackpad")
         page.locator("#btn-mode").tap()
         wait_static(page, quiet_ms=800, timeout=10)
