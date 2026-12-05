@@ -51,7 +51,11 @@ pub fn setup_script(spool: &str, name: &str) -> String {
          if (-not (Get-PrinterPort -Name $p -ErrorAction SilentlyContinue)) {{ Add-PrinterPort -Name $p }}\n\
          if (-not (Get-PrinterDriver -Name 'Microsoft Print To PDF' -ErrorAction SilentlyContinue)) {{\n\
            Enable-WindowsOptionalFeature -Online -FeatureName Printing-PrintToPDFServices-Features -NoRestart -ErrorAction SilentlyContinue | Out-Null\n\
-           Add-PrinterDriver -Name 'Microsoft Print To PDF'\n\
+           try {{ Add-PrinterDriver -Name 'Microsoft Print To PDF' -ErrorAction Stop }} catch {{\n\
+             $inf = Join-Path $env:windir 'inf\\prnms009.inf'\n\
+             if (-not (Test-Path $inf)) {{ throw }}\n\
+             Add-PrinterDriver -Name 'Microsoft Print To PDF' -InfPath $inf\n\
+           }}\n\
          }}\n\
          $q = Get-Printer -Name $n -ErrorAction SilentlyContinue\n\
          if (-not $q) {{ Add-Printer -Name $n -DriverName 'Microsoft Print To PDF' -PortName $p -Comment 'Prints to the Horcrux Console viewer' }}\n\
@@ -119,5 +123,6 @@ mod tests {
         // an image that ships the driver switched off (evaluation builds) gets it enabled
         assert!(s.contains("Printing-PrintToPDFServices-Features"));
         assert!(s.contains("Add-PrinterDriver"));
+        assert!(s.contains("prnms009.inf"));
     }
 }
