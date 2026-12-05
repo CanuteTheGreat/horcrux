@@ -423,13 +423,18 @@ def windows(browser):
 
     def win_sha(rel):
         r = gexec(vm, "powershell.exe", ["-NoProfile", "-Command",
-                  f"(Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $env:PUBLIC '..\\{WIN_USER}\\{rel}')).Hash.ToLower()"])
-        return (r.get("stdout") or "").strip() or None
+                  f"(Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $env:PUBLIC '..\\{WIN_USER}\\{rel}')).Hash.ToLower()"], 180)
+        out = (r.get("stdout") or "").strip()
+        if not out:  # an overloaded runner: the guest agent was too slow once, ask again
+            r = gexec(vm, "powershell.exe", ["-NoProfile", "-Command",
+                      f"(Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $env:PUBLIC '..\\{WIN_USER}\\{rel}')).Hash.ToLower()"], 180)
+            out = (r.get("stdout") or "").strip()
+        return out or None
 
     def win_prep():
         return gexec(vm, "powershell.exe", ["-NoProfile", "-Command",
                      f"$h = Join-Path $env:PUBLIC '..\\{WIN_USER}'; New-Item -ItemType Directory -Force (Join-Path $h 'Downloads'),(Join-Path $h 'docs') | Out-Null; "
-                     "$b = New-Object byte[] 1048589; (New-Object Random 7).NextBytes($b); [IO.File]::WriteAllBytes((Join-Path $h 'docs\\report.txt'), $b)"])
+                     "$b = New-Object byte[] 1048589; (New-Object Random 7).NextBytes($b); [IO.File]::WriteAllBytes((Join-Path $h 'docs\\report.txt'), $b)"], 180)
 
     def win_print():
         return gexec(vm, "powershell.exe", ["-NoProfile", "-Command",
