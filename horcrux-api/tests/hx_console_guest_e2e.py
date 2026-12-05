@@ -446,6 +446,11 @@ def windows(browser):
                      "try { Add-PrinterDriver -Name 'Microsoft Print To PDF' -ErrorAction Stop } catch { $_ | Out-String; "
                      "Get-ChildItem $env:windir\\inf\\prnms* | Select -Expand Name | Out-String; "
                      "Add-PrinterDriver -Name 'Microsoft Print To PDF' -InfPath (Join-Path $env:windir 'inf\\prnms009.inf') } } catch { $_ | Out-String }; "
+                     "'INF:'; (Get-ChildItem $env:windir\\inf\\prn* -ErrorAction SilentlyContinue).Name -join ' '; "
+                     "'STORE:'; (Get-ChildItem $env:windir\\System32\\DriverStore\\FileRepository -Filter 'prnms*' -ErrorAction SilentlyContinue).Name -join ' '; "
+                     "'WINSXS:'; (Get-ChildItem $env:windir\\WinSxS -Filter '*printtopdf*' -ErrorAction SilentlyContinue).Name -join ' '; "
+                     "'PNPUTIL:'; pnputil.exe /enum-drivers | Select-String -Context 0,3 'prnms|pdf' | Out-String; "
+                     "'PENDING:'; Test-Path 'HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Component Based Servicing\\RebootPending'; "
                      "dism.exe /online /get-features /format:table | Select-String 'Print' | Out-String }; "
                      "Get-Printer | Format-List Name,DriverName,PortName,PrinterStatus | Out-String; "
                      "Get-PrinterPort | Format-List Name | Out-String; (Get-PrinterDriver).Name -join '; '; "
@@ -577,7 +582,7 @@ def files_e2e(page, ctx, vm, name, guest_sha, guest_prep, print_cmd):
         n0 = page.evaluate("window.hxc.files.prints.length")
         pr = print_cmd()
         check(pr.get("exit_code") == 0, f"{name}: printed to the Horcrux printer in the guest "
-                                        f"({(pr.get('stdout', '') + pr.get('stderr', ''))[-1800:]!r})")
+                                        f"({(pr.get('stdout', '') + pr.get('stderr', ''))[-3500:]!r})")
         job = wait_js(page, f"window.hxc.files.prints.length > {n0} ? window.hxc.files.prints[window.hxc.files.prints.length - 1] : null", 120, 1)
         magic = page.evaluate("async () => { const j = window.hxc.files.prints[window.hxc.files.prints.length - 1];"
                               " return j ? new TextDecoder().decode(await j.blob.slice(0, 5).arrayBuffer()) : null; }")
