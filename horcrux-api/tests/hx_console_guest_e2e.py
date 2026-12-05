@@ -434,7 +434,9 @@ def windows(browser):
     def win_print():
         return gexec(vm, "powershell.exe", ["-NoProfile", "-Command",
                      "Set-Content -Path $env:TEMP\\p.txt -Value 'Horcrux Console print test'; "
-                     "Get-Printer -Name Horcrux | Out-String; "
+                     "Get-Printer | Format-List Name,DriverName,PortName,PrinterStatus | Out-String; "
+                     "Get-PrinterPort | Format-List Name | Out-String; (Get-PrinterDriver).Name -join '; '; "
+                     "Test-Path C:\\ProgramData\\Horcrux\\print; whoami; "
                      "Get-Content $env:TEMP\\p.txt | Out-Printer -Name Horcrux"], 90)
     files_e2e(page, admin, vm, "windows", win_sha, win_prep, win_print)
 
@@ -562,7 +564,7 @@ def files_e2e(page, ctx, vm, name, guest_sha, guest_prep, print_cmd):
         n0 = page.evaluate("window.hxc.files.prints.length")
         pr = print_cmd()
         check(pr.get("exit_code") == 0, f"{name}: printed to the Horcrux printer in the guest "
-                                        f"({(pr.get('stdout', '') + pr.get('stderr', ''))[-200:]!r})")
+                                        f"({(pr.get('stdout', '') + pr.get('stderr', ''))[-1800:]!r})")
         job = wait_js(page, f"window.hxc.files.prints.length > {n0} ? window.hxc.files.prints[window.hxc.files.prints.length - 1] : null", 120, 1)
         magic = page.evaluate("async () => { const j = window.hxc.files.prints[window.hxc.files.prints.length - 1];"
                               " return j ? new TextDecoder().decode(await j.blob.slice(0, 5).arrayBuffer()) : null; }")
