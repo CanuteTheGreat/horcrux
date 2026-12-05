@@ -808,6 +808,8 @@ def usb_phone(browser, vm, name, guest_has):
         tall = page.evaluate("document.querySelector('#usb-list li') ? document.querySelector('#usb-list li').getBoundingClientRect().height : 0")
         page.screenshot(path=f"{OUT}/{name}-usb-phone-dark.png")
         seen = wait_js_guest(guest_has, 60)
+        dbg = page.evaluate("JSON.stringify({events: window.hxc.usb.events, note: document.getElementById('usb-note') && document.getElementById('usb-note').textContent, list: document.getElementById('usb-list').innerText, fake: window.hxcFakeUsb && {opened: window.hxcFakeUsb.opened, closed: window.hxcFakeUsb.closed}})")
+        print("   usb phone state " + dbg, flush=True)
         check(ev and ev.get("t") == "connected" and seen and box[0] >= box[1] - 1 and tall >= 44,
               f"{name}: on a phone (Android Chrome has WebUSB) the USB panel fills the screen and the device goes in ({ev}, {box}, row {tall} px)")
         page.tap("#usb-list button")
