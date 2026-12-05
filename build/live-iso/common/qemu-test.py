@@ -2694,7 +2694,10 @@ class Runner:
         rc, out = ssh(FWD_SSH, self.key, cmd, timeout=int(T(60)))
         o = out.replace("\r", "")
         flat = re.sub(r"\s+", " ", o)[:300]
-        self.step("secure-boot-enabled-in-installed-system", "SB=1" in o and "Secure boot enabled" in o, flat)
+        # the "Secure boot enabled" dmesg line is printed by arch/x86/kernel/setup.c only; the arm64 kernel never prints it,
+        # so on aarch64 the evidence is the firmware SecureBoot variable (SB=1) plus mokutil --sb-state agreeing ("SecureBoot enabled")
+        kern_sb = "Secure boot enabled" in o or (ARCH != "x86_64" and "SecureBoot enabled" in o)
+        self.step("secure-boot-enabled-in-installed-system", "SB=1" in o and kern_sb, flat)
         self.step("secure-boot-esp-is-shim-chain", all(x in o for x in ("BOOTX64.EFI" if ARCH == "x86_64" else "BOOTAA64.EFI", "mm", "grub.cfg")), flat)
         if self.a.fs == "zfs":
             self.step("secure-boot-zfs-module-signed-and-loaded", "ZFSMOD=2" in o, flat)
