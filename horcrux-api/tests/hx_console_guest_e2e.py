@@ -796,8 +796,7 @@ def usb_denied(browser, vm, name, guest_has):
 
 def usb_phone(browser, vm, name, guest_has):
     if True:
-        from playwright.sync_api import devices
-        ctx = browser.new_context(**dict(devices["Pixel 7"]), ignore_https_errors=True, color_scheme="dark")
+        ctx = browser.new_context(**dict(pw.devices["Pixel 7"]), ignore_https_errors=True, color_scheme="dark")
         assert ctx.request.post(BASE + "/api/auth/login", data={"username": "admin", "password": "admin"}).ok
         ctx.add_init_script(FAKE_USB_JS)
         page = open_console(ctx, vm, f"{name}-usb-phone")
