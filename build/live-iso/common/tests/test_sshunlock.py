@@ -169,5 +169,49 @@ class PackageWiring(unittest.TestCase):
         self.assertIn("net-misc/dropbear", txt)
 
 
+class NicRotation(unittest.TestCase):
+    """hx-net-up.sh run for real against a fake /sys/class/net and stub ip/dhcpcd/dropbear: a NIC with a link that never gets a lease (a virtual NIC, a
+    dock port with no cable behind it) must not starve the NIC that does (QEMU replay of a Surface install: eth0 sorted first, the USB NIC was never tried)"""
+
+    def run_up(self, lease_on, nics=("eth0", "eth1")):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            sysnet, run, bindir = (os.path.join(d, x) for x in ("sys", "run", "bin"))
+            for x in (run, bindir):
+                os.makedirs(x)
+            for n in nics:
+                os.makedirs(os.path.join(sysnet, n))
+                open(os.path.join(sysnet, n, "type"), "w").write("1\n")
+                open(os.path.join(sysnet, n, "carrier"), "w").write("1\n")
+            open(os.path.join(d, "lib.sh"), "w").write("getarg() { echo; }\n")
+            calls = os.path.join(d, "calls")
+            stubs = {
+                "ip": 'if [ "$1" = link ]; then exit 0; fi\nfor a; do last=$a; done\n[ -e "%s/lease.$last" ] && echo "2: $last    inet 10.0.2.15/24 scope global $last"\nexit 0\n' % d,
+                "dhcpcd": 'echo "dhcpcd $*" >> %s\nfor a; do last=$a; done\ncase "$1" in -x) exit 0;; esac\n[ "$last" = "%s" ] && touch "%s/lease.$last"\nexit 0\n' % (calls, lease_on, d),
+                "dropbear": 'echo "dropbear $*" >> %s\nexit 0\n' % calls,
+            }
+            for n, body in stubs.items():
+                p = os.path.join(bindir, n)
+                open(p, "w").write("#!/bin/sh\n" + body)
+                os.chmod(p, 0o755)
+            env = dict(os.environ, PATH=bindir + ":" + os.environ["PATH"], HX_SYSNET=sysnet, HX_RUN=run,
+                       HX_DRACUT_LIB=os.path.join(d, "lib.sh"), HX_NET_RETRY_S="0")
+            r = subprocess.run(["sh", os.path.join(MOD, "hx-net-up.sh")], env=env, capture_output=True, text=True, timeout=30)
+            iface_file = os.path.join(run, "net.iface")
+            return r, (open(calls).read() if os.path.exists(calls) else ""), (open(iface_file).read().strip() if os.path.exists(iface_file) else "")
+
+    def test_second_nic_gets_the_lease_when_the_first_never_does(self):
+        r, calls, iface = self.run_up(lease_on="eth1")
+        self.assertEqual(iface, "eth1", r.stdout + r.stderr)
+        self.assertIn("dhcpcd -4 -L -w -t 30 -C resolv.conf eth0", calls)       # tried first, got nothing
+        self.assertIn("dhcpcd -x eth0", calls)                                  # and released
+        self.assertIn("dropbear -F -E -s -j -k", calls)                         # sshd started once a NIC has the lease
+
+    def test_first_nic_with_a_lease_is_used_without_touching_the_others(self):
+        r, calls, iface = self.run_up(lease_on="eth0")
+        self.assertEqual(iface, "eth0", r.stdout + r.stderr)
+        self.assertNotIn("eth1", calls)
+
+
 if __name__ == "__main__":
     unittest.main()
