@@ -15,6 +15,9 @@ public enum ConsoleChannel: String, CaseIterable, Sendable {
     case clip
     /// Cursor shape/position from the node (JSON), reliable.
     case cursor
+    /// File transfer and print-job events from the node (JSON: listing, progress, done, failed, print), reliable.
+    /// The app shows no transfer UI yet: the events are delivered and ignored.
+    case files
     /// Serial text console bytes, reliable.
     case console
 }

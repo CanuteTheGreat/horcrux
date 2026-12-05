@@ -139,6 +139,8 @@ final class CoreTransport: ConsoleTransport, @unchecked Sendable {
         func onCtl(json: String) { owner?.delegate?.transport(didReceive: json, on: .ctl) }
         func onCursor(json: String) { owner?.delegate?.transport(didReceive: json, on: .cursor) }
 
+        func onFiles(json: String) { owner?.delegate?.transport(didReceive: json, on: .files) }
+
         func onClip(text: String) {
             let d = (try? JSONSerialization.data(withJSONObject: ["t": "text", "text": text])) ?? Data()
             owner?.delegate?.transport(didReceive: String(decoding: d, as: UTF8.self), on: .clip)
