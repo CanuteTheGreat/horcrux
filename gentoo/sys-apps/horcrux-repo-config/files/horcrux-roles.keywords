@@ -12,3 +12,7 @@ app-containers/aardvark-dns ~amd64 ~arm64
 
 # games-util/horcrux-game-scale: the nested compositor it runs games in (::gentoo keywords gamescope ~amd64 only)
 gui-wm/gamescope ~amd64
+
+# sys-apps/horcrux-idle-gate: X idle time for desktops without a session idle monitor (XFCE); ::gentoo keywords xprintidle ~amd64 only. Without this line
+# a machine profile that lists the idle gate fails to resolve ("All ebuilds that could satisfy x11-misc/xprintidle have been masked").
+x11-misc/xprintidle ~amd64
