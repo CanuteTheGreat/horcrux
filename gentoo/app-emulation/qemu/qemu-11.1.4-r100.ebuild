@@ -1,13 +1,13 @@
 # Copyright 1999-2026 Gentoo Authors
 # Distributed under the terms of the GNU General Public License v2
 
-# Horcrux copy of ::gentoo app-emulation/qemu-11.1.3 (unchanged apart from
-# PATCHES): adds qemu-11.1.3-dbus-listener-refresh-rate.patch, an optional
+# Horcrux copy of ::gentoo app-emulation/qemu-11.1.4 (unchanged apart from
+# PATCHES): adds qemu-11.1.4-dbus-listener-refresh-rate.patch, an optional
 # RefreshRate property on org.qemu.Display1.Listener so the Horcrux Console's
 # D-Bus listener can ask QEMU to poll polled display devices (std VGA,
 # cirrus, ...) faster than the fixed 30 ms gui timer (lower keystroke-to-
 # picture latency on host-encoded consoles). Not upstream (yet); the -r100
-# revision keeps it ahead of ::gentoo's 11.1.3. When ::gentoo bumps QEMU,
+# revision keeps it ahead of ::gentoo's 11.1.4. When ::gentoo bumps QEMU,
 # re-copy the new ebuild, keep the patch, and delete this one.
 
 EAPI=8
@@ -373,7 +373,7 @@ PATCHES=(
 	"${FILESDIR}"/${PN}-8.1.0-find-sphinx.patch
 	"${FILESDIR}"/${PN}-10.2.2-optionrom-pass-Wl-no-error-rwx-segments.patch
 	# Horcrux: D-Bus display listener RefreshRate (see the header)
-	"${FILESDIR}"/${PN}-11.1.3-dbus-listener-refresh-rate.patch
+	"${FILESDIR}"/${PN}-11.1.4-dbus-listener-refresh-rate.patch
 )
 
 QA_PREBUILT="
