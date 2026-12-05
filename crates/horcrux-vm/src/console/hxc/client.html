@@ -852,7 +852,9 @@
   // no page scroll/zoom, no long-press menu, no made-up mouse events
   if (TOUCH) {
     for (const t of ["touchstart", "touchmove", "touchend"]) {
-      wrap.addEventListener(t, (e) => { if (!e.target.closest || !e.target.closest("#vpad .c")) { if (e.cancelable) e.preventDefault(); } }, { passive: false });
+      // the Files/USB panels and toasts sit inside #wrap: cancelling their touches
+      // would also cancel the click a tap makes, so their buttons did nothing on touch screens
+      wrap.addEventListener(t, (e) => { if (!onPad(e)) { if (e.cancelable) e.preventDefault(); } }, { passive: false });
     }
     for (const t of ["gesturestart", "gesturechange", "gestureend"]) document.addEventListener(t, (e) => e.preventDefault());
   }
