@@ -251,6 +251,11 @@ if [ "$result" = pass ]; then
     echo "::group::QEMU test $name (Secure Boot: no key refused, MokManager enrollment, SB off)"
     with_deadline 2400 python3 -u "$HERE/secureboot-test.py" --iso "$ISO" --arch "$ARCH" --out "$EVI/$name" 2>&1 | tee "$EVI/test-$name.log" | tail -40
     rc=${PIPESTATUS[0]}
+    if [ "$rc" != 0 ]; then
+      # every [PASS]/[FAIL] line of the stage and the end of each serial log: `tail -40` above shows only the end, and a killed stage showed nothing
+      grep -a -E '^\[(PASS|FAIL)\]' "$EVI/test-$name.log" | cut -c1-400 || true
+      for f in "$EVI/$name"/*-serial.log; do [ -f "$f" ] && { echo "---- $(basename "$f") (last 40 lines) ----"; tail -n 40 "$f" | tr -d '\000' | cut -c1-300; }; done
+    fi
     echo "::endgroup::"
     if [ "$rc" != 0 ]; then failed_list="$failed_list $name"; [ -z "$failed_step" ] && fail "qemu-$name" "$(grep -E '^\[FAIL\]' "$EVI/test-$name.log" | head -1)"; fi
   elif [ "$ARCH" = x86_64 ] && [ -n "${SECUREBOOT_SIGNING_KEY:-}" ]; then

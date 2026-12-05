@@ -527,6 +527,79 @@ class KernelLayerTransaction(unittest.TestCase):
             self.assertFalse(seen[-1])
 
 
+class KernelLayerModulePackage(unittest.TestCase):
+    """live-iso gnome-light-openrc 2026-12-05: the stock lane published the same sys-fs/zfs-2.4.4-1 as the T2 lane, Portage ignored `priority` and merged the
+    stock one (zfs.ko under the stock kernel only): the T2 kernel's initramfs had no zfs.ko"""
+    REPOS = [{"name": "ctg-binhost-t2", "uri": "https://x.invalid/amd64/t2", "priority": 9000}]
+
+    def test_only_the_layers_binhost_is_visible_while_the_module_package_is_merged(self):
+        with tempfile.TemporaryDirectory() as d:
+            bd = os.path.join(d, "binrepos.conf")
+            os.makedirs(bd)
+            for fn in ("gentoo.conf", "horcrux-profile.conf"):
+                open(os.path.join(bd, fn), "w").write(fn)
+            sy = E.Sys(log=lambda *a: None)
+            with E.only_binrepos(sy, self.REPOS, d=bd):
+                self.assertEqual(os.listdir(bd), ["horcrux-profile-kernel-only.conf"])
+                txt = open(os.path.join(bd, "horcrux-profile-kernel-only.conf")).read()
+                self.assertIn("[ctg-binhost-t2]", txt)
+                self.assertIn("sync-uri = https://x.invalid/amd64/t2", txt)
+                self.assertNotIn("gentoo", txt.replace("# horcrux-profile", ""))
+            self.assertEqual(sorted(os.listdir(bd)), ["gentoo.conf", "horcrux-profile.conf"])
+            self.assertEqual(open(os.path.join(bd, "gentoo.conf")).read(), "gentoo.conf")
+            self.assertFalse(os.path.exists(bd + ".horcrux-keep"))
+
+    def test_binrepos_come_back_when_the_emerge_fails(self):
+        with tempfile.TemporaryDirectory() as d:
+            bd = os.path.join(d, "binrepos.conf")
+            os.makedirs(bd)
+            open(os.path.join(bd, "gentoo.conf"), "w").write("x")
+            with self.assertRaises(RuntimeError):
+                with E.only_binrepos(E.Sys(log=lambda *a: None), self.REPOS, d=bd):
+                    raise RuntimeError("emerge failed")
+            self.assertEqual(os.listdir(bd), ["gentoo.conf"])
+
+    def test_no_layer_binrepo_leaves_the_config_alone(self):
+        with tempfile.TemporaryDirectory() as d:
+            bd = os.path.join(d, "binrepos.conf")
+            os.makedirs(bd)
+            open(os.path.join(bd, "gentoo.conf"), "w").write("x")
+            with E.only_binrepos(E.Sys(log=lambda *a: None), [], d=bd):
+                self.assertEqual(os.listdir(bd), ["gentoo.conf"])
+
+    def test_module_missing_names_the_kernel_without_zfs_ko(self):
+        with tempfile.TemporaryDirectory() as d:
+            os.makedirs(os.path.join(d, "6.18.65-gentoo-dist-bin", "extra"))
+            open(os.path.join(d, "6.18.65-gentoo-dist-bin", "extra", "zfs.ko.xz"), "w").close()
+            os.makedirs(os.path.join(d, "6.18.65-gentoo-dist-t2", "kernel"))
+            open(os.path.join(d, "6.18.65-gentoo-dist-t2", "kernel", "nzfs.ko"), "w").close()      # not zfs.ko
+            self.assertEqual(E.module_missing(d, ["6.18.65-gentoo-dist-bin", "6.18.65-gentoo-dist-t2"]), ["6.18.65-gentoo-dist-t2"])
+
+    def test_a_zfs_reinstall_that_leaves_the_new_kernel_without_zfs_ko_fails(self):
+        with tempfile.TemporaryDirectory() as d:
+            mods = os.path.join(d, "modules")
+            conf = os.path.join(d, "dracut.conf")
+            cmds = []
+
+            class SY(E.Sys):
+                def run(self, cmd, check=True, capture=False, env=None):
+                    cmds.append(list(cmd))
+                    if cmd[:2] == ["emerge", "sys-kernel/gentoo-kernel"]:
+                        os.makedirs(os.path.join(mods, "6.18.65-gentoo-dist-t2", "kernel"))
+                    return "x86_64-pc-linux-gnu" if cmd[:2] == ["portageq", "envvar"] else 0
+
+            os.makedirs(mods)
+            old = E.DRACUT_KERNEL_TXN
+            E.DRACUT_KERNEL_TXN = conf
+            try:
+                with self.assertRaises(RuntimeError) as cm:
+                    E.kernel_transaction(SY(log=lambda *a: None), ["emerge", "sys-kernel/gentoo-kernel"], ["sys-fs/zfs"], mods=mods)
+            finally:
+                E.DRACUT_KERNEL_TXN = old
+            self.assertIn("6.18.65-gentoo-dist-t2", str(cm.exception))
+            self.assertFalse([c for c in cmds if c and c[0] == "dracut"])
+
+
 class KernelTransactionLater(unittest.TestCase):
     def test_second_apply_without_new_kernel_does_not_remerge_the_module(self):
         with tempfile.TemporaryDirectory() as d:

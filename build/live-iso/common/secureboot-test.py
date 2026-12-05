@@ -19,6 +19,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -35,6 +36,7 @@ FW = {
 KEYS = {"enter": b"\r", "down": b"\x1b[B", "up": b"\x1b[A", "space": b" "}
 ANSI = re.compile(rb"\x1b\[[0-9;?]*[a-zA-Z]|\x1b[()][0-9A-Za-z]")
 RESULTS = []
+VMS = []
 
 
 def step(name, ok, info=""):
@@ -72,7 +74,8 @@ class VM:
                                    "-drive", f"if=pflash,format=raw,unit=1,file={vars_path}", *cd,
                                    "-display", "none", "-monitor", "none", "-device", "virtio-rng-pci",
                                    "-chardev", f"socket,id=s0,path={self.sock},server=on,wait=off", "-serial", "chardev:s0"],
-                                  stderr=subprocess.PIPE)
+                                  stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        VMS.append(self)
         for _ in range(60):
             if os.path.exists(self.sock):
                 break
@@ -218,7 +221,22 @@ def scen_off(a):
         vm.stop()
 
 
+def on_deadline(signum, _frame):
+    """`timeout` (ci-run.sh with_deadline) sent SIGTERM: stop every QEMU (an orphan keeps the stage's `| tee | tail` pipe open, so the
+    stage printed nothing and hung for hours, gnome-light-systemd 2026-12-02..05) and say where each VM was"""
+    step("hard-deadline", False, f"signal {signum} after the stage deadline")
+    for vm in VMS:
+        try:
+            tail = vm.text(0)[-1500:].replace("\r", "")
+            print(f"---- {vm.name} serial tail ----\n{tail}\n----", flush=True)
+            vm.stop()
+        except Exception as e:  # noqa: BLE001 - diagnostics only
+            print(f"({vm.name}: {e})", flush=True)
+    os._exit(124)
+
+
 def main():
+    signal.signal(signal.SIGTERM, on_deadline)
     ap = argparse.ArgumentParser()
     ap.add_argument("--iso", required=True)
     ap.add_argument("--out", required=True)

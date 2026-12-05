@@ -21,6 +21,7 @@ REQUIRED_USE="${PYTHON_REQUIRED_USE}"
 # installer runs); build/live-iso/common/tests/test_machine_profile.py fails when they differ. files/hwlayers/*.toml likewise equal the
 # ISO's build/live-iso/project/overlay/usr/share/horcrux/hwlayers/.
 # -r4: a refusal for packages that would be compiled lists their emerge -p lines (the USE / binary reason), not only the names.
+# -r5: a kernel layer's module package (sys-fs/zfs) is merged with the layer's own binhost alone (the stock lane's same-version zfs shadowed it), and a missing zfs.ko is an error.
 RDEPEND="${PYTHON_DEPS}"
 
 src_install() {
