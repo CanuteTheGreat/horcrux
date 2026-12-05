@@ -31,8 +31,6 @@ mod guest_exec_e2e;
 mod guest_secrets_tests;
 mod incus_adopt_tests;
 mod infra_map_tests;
-mod guest_secrets_tests;
-mod infra_map_tests;
 mod integration_tests;
 mod inventory_tests;
 mod k8s_restart_tests;
