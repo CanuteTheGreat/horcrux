@@ -260,6 +260,18 @@ pub fn aarch64_firmware(candidates: &[&str]) -> Option<String> {
         .map(|p| p.to_string())
 }
 
+/// `-bios <edk2 image>` for an aarch64 guest when one of `candidates` exists;
+/// nothing for every other architecture.
+pub fn bios_args(arch: &horcrux_common::VmArchitecture, candidates: &[&str]) -> Vec<String> {
+    if *arch != horcrux_common::VmArchitecture::Aarch64 {
+        return Vec::new();
+    }
+    match aarch64_firmware(candidates) {
+        Some(fw) => vec!["-bios".into(), fw],
+        None => Vec::new(),
+    }
+}
+
 /// Input devices for the graphical console. x86 machines have PS/2 keyboard
 /// and mouse built in, so they only get the absolute USB tablet (see
 /// VmDisplay::relative_mouse). ARM and RISC-V `virt` machines have no input
@@ -398,11 +410,7 @@ pub fn qemu_command(
     // QEMU's aarch64 `virt` machine loads no firmware by itself: without
     // UEFI (edk2) from the distribution the guest boots neither a disk nor
     // an ISO (a blank screen).
-    if vm.architecture == horcrux_common::VmArchitecture::Aarch64 {
-        if let Some(fw) = aarch64_firmware(AARCH64_FIRMWARE) {
-            args.extend(["-bios".into(), fw]);
-        }
-    }
+    args.extend(bios_args(&vm.architecture, AARCH64_FIRMWARE));
 
     // CPU topology and memory.
     args.extend(super::advanced::cpu_mem_args(vm));
@@ -3084,6 +3092,21 @@ mod tests {
         assert!(args
             .join(" ")
             .ends_with("-S -incoming defer -daemonize -pidfile /var/run/horcrux-vm-t1.pid"));
+    }
+
+    #[test]
+    fn bios_args_only_for_aarch64_with_an_image() {
+        let d = tempfile::tempdir().unwrap();
+        let fw = d.path().join("fw.fd");
+        std::fs::write(&fw, b"fw").unwrap();
+        let fw = fw.to_str().unwrap();
+        assert_eq!(
+            bios_args(&VmArchitecture::Aarch64, &[fw]),
+            vec!["-bios".to_string(), fw.to_string()]
+        );
+        assert!(bios_args(&VmArchitecture::X86_64, &[fw]).is_empty());
+        assert!(bios_args(&VmArchitecture::Riscv64, &[fw]).is_empty());
+        assert!(bios_args(&VmArchitecture::Aarch64, &["/nonexistent/x.fd"]).is_empty());
     }
 
     #[test]
