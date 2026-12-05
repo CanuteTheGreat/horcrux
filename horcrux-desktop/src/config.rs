@@ -605,15 +605,16 @@ mod tests {
 
     #[test]
     fn xdg_user_dirs() {
-        let home = std::path::Path::new("/home/u");
+        // absolute paths need a drive letter on Windows
+        let root = if cfg!(windows) { "C:\\" } else { "/" };
+        let home_buf = std::path::Path::new(root).join("home").join("u");
+        let home = home_buf.as_path();
         let t = "XDG_DESKTOP_DIR=\"$HOME/Desktop\"\nXDG_DOWNLOAD_DIR=\"$HOME/Herunterladen\"\n";
+        assert_eq!(xdg_download_from(t, home), Some(home.join("Herunterladen")));
+        let mnt = std::path::Path::new(root).join("mnt");
         assert_eq!(
-            xdg_download_from(t, home),
-            Some(std::path::PathBuf::from("/home/u/Herunterladen"))
-        );
-        assert_eq!(
-            xdg_download_from("XDG_DOWNLOAD_DIR=\"/mnt/dl\"\n", home),
-            Some(std::path::PathBuf::from("/mnt/dl"))
+            xdg_download_from(&format!("XDG_DOWNLOAD_DIR=\"{}\"\n", mnt.display()), home),
+            Some(mnt)
         );
         // "$HOME/" means the home folder itself: not a downloads folder
         assert_eq!(
