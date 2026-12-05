@@ -59,7 +59,22 @@ patch_body() { # id body prerelease
   local b; b=$(pyj 'import json,sys;print(json.dumps({"body":sys.argv[1],"prerelease":sys.argv[2]=="true"}))' "$2" "$3")
   curl -fsS "${H[@]}" -X PATCH -H 'Content-Type: application/json' -d "$b" "$api/releases/$1" >/dev/null
 }
-assets_json() { curl -fsS "${H[@]}" "$api/releases/$1/assets?per_page=100"; }
+# ALL assets of a release as one JSON array: the daily release holds >100 assets (4 variants x 2 inits x 2 arches x 8 files + console/manager), and a single
+# per_page=100 page hid the tail, so put_asset never saw the old same-named asset, did not delete it and GitHub answered 422 already_exists (run 10576, xfce-openrc).
+assets_json() {
+  local p=1 d n; d=$(mktemp -d "$tmp/assets.XXXXXX")
+  while :; do
+    curl -fsS "${H[@]}" "$api/releases/$1/assets?per_page=100&page=$p" > "$d/$p.json" || return 1
+    n=$(pyj 'import json,sys;print(len(json.load(open(sys.argv[1]))))' "$d/$p.json") || return 1
+    [ "$n" -ge 100 ] && [ "$p" -lt 20 ] || break
+    p=$((p+1))
+  done
+  pyj 'import json,sys
+r=[]
+for f in sys.argv[1:]: r+=json.load(open(f))
+print(json.dumps(r))' "$d"/*.json
+  rm -rf "$d"
+}
 put_asset() { # id file name   (delete the same-named asset, then upload)
   local id=$1 f=$2 name=$3 size a
   size=$(stat -c %s "$f")
