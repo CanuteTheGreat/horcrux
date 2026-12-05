@@ -28,7 +28,7 @@ HOMEPAGE="https://github.com/CanuteTheGreat/horcrux"
 # installed. The plain 0.1.0 stays as the fallback for a tree without a stamped ebuild (image builds from a local tarball).
 # The two HORCRUX_MANAGER_SHA256_* values are filled in by the bump script (empty here): a tarball FETCHED by URL must match the build
 # this version was cut for (a replaced daily asset fails loudly instead of installing under the wrong version).
-HORCRUX_MANAGER_SHA256_x86_64="d356194362a94a1d87d207e16d87763f765ce3cd1a309f3c3ccc79838d0bb330"
+HORCRUX_MANAGER_SHA256_x86_64="f77873b529a55340adfdbc00431551c9e1acb8a432b69df09b3e54b54ba5a541"
 HORCRUX_MANAGER_SHA256_aarch64="0dded934a3174b9d9a4b90670402d96b87c6c25cad49043d0d0f92dd491d1b2a"
 RESTRICT="network-sandbox mirror strip"    # tarball fetch at src_unpack; the binaries are already stripped/cross built
 LICENSE="GPL-2"
@@ -122,6 +122,9 @@ src_install() {
 	systemd_dounit "${FILESDIR}"/horcrux-ha-fence.service
 	# the manager and the guest save/resume service: the image tarball carries only the OpenRC scripts, so the units come from files/
 	systemd_dounit "${FILESDIR}"/horcrux-api.service "${FILESDIR}"/horcrux-guests.service
+	# udev must not rewrite the MAC of VM tap/macvtap devices (see the file)
+	insinto /usr/lib/systemd/network
+	doins "${FILESDIR}"/10-horcrux-tap.link
 	keepdir /etc/horcrux/ssl /var/lib/horcrux /var/log/horcrux
 	fperms 0700 /etc/horcrux/ssl
 	# PAM realm (host accounts): the "horcrux" PAM service, same as the source ebuild
