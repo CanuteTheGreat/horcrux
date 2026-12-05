@@ -58,9 +58,14 @@ pub fn setup_script(spool: &str, name: &str) -> String {
                  ForEach-Object {{ Get-ChildItem $_.FullName -Recurse -Filter 'prnms009.inf' -ErrorAction SilentlyContinue }} |\n\
                  Select-Object -First 1 -ExpandProperty FullName\n\
                if (-not $inf) {{ throw }}\n\
-               & pnputil.exe /add-driver $inf | Out-Null\n\
              }}\n\
-             Add-PrinterDriver -Name 'Microsoft Print To PDF' -InfPath $inf\n\
+             Write-Output ('pnputil: ' + ((& pnputil.exe /add-driver $inf /install) -join ' '))\n\
+             try {{ Add-PrinterDriver -Name 'Microsoft Print To PDF' -ErrorAction Stop }} catch {{\n\
+               $st = Get-ChildItem (Join-Path $env:windir 'System32\\DriverStore\\FileRepository') -Directory -Filter 'prnms009.inf_*' |\n\
+                 Select-Object -First 1 -ExpandProperty FullName\n\
+               if (-not $st) {{ throw }}\n\
+               Add-PrinterDriver -Name 'Microsoft Print To PDF' -InfPath (Join-Path $st 'prnms009.inf')\n\
+             }}\n\
            }}\n\
          }}\n\
          $q = Get-Printer -Name $n -ErrorAction SilentlyContinue\n\
@@ -144,5 +149,6 @@ mod tests {
         assert!(s.contains("Add-PrinterDriver"));
         assert!(s.contains("prnms009.inf"));
         assert!(s.contains("printing-printtopdf"));
+        assert!(s.contains("pnputil.exe /add-driver"));
     }
 }
