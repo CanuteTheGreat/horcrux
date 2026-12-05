@@ -561,6 +561,11 @@ jobs:
           bash "$GITHUB_WORKSPACE/ci/mem-probe.sh" mark "Run tests"
           # Same order as one `cargo test --workspace`: horcrux-api first,
           # then the other packages (horcrux-ui's api_contract is last).
+          # The horcrux-api lib test build is the largest rustc of the job (~4 GiB
+          # anon); beside a second rustc, the running server and k3s it reached the
+          # 7 GiB cap and was SIGKILLed (oom_kill 1, runs 39822, 40040, 40099). Build
+          # it alone first (same as the --no-run lookups below), then run.
+          CARGO_BUILD_JOBS=1 cargo test --all-features -p horcrux-api --lib --bins --no-run
           cargo test --all-features -p horcrux-api --lib --bins
           bash ci/run-it-suites.sh --all-features
           cargo test --all-features -p horcrux-api --test nightly_realistic_tests
