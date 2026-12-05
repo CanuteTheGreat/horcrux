@@ -440,6 +440,11 @@ def windows(browser):
         return gexec(vm, "powershell.exe", ["-NoProfile", "-Command",
                      "Set-Content -Path $env:TEMP\\p.txt -Value 'Horcrux Console print test'; "
                      "for ($i = 0; $i -lt 90 -and -not (Get-Printer -Name Horcrux -ErrorAction SilentlyContinue); $i++) { Start-Sleep 2 }; "
+                     "if (-not (Get-Printer -Name Horcrux -ErrorAction SilentlyContinue)) { 'MANUAL SETUP'; "
+                     "try { Get-WindowsOptionalFeature -Online -FeatureName Printing-PrintToPDFServices-Features | Format-List FeatureName,State | Out-String; "
+                     "Enable-WindowsOptionalFeature -Online -FeatureName Printing-PrintToPDFServices-Features -NoRestart | Out-String; "
+                     "Add-PrinterDriver -Name 'Microsoft Print To PDF' } catch { $_ | Out-String }; "
+                     "dism.exe /online /get-features /format:table | Select-String 'Print' | Out-String }; "
                      "Get-Printer | Format-List Name,DriverName,PortName,PrinterStatus | Out-String; "
                      "Get-PrinterPort | Format-List Name | Out-String; (Get-PrinterDriver).Name -join '; '; "
                      "Test-Path C:\\ProgramData\\Horcrux\\print; whoami; "
