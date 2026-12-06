@@ -411,7 +411,7 @@ mod tests {
     fn arc_is_bounded_by_guests_and_a_quarter_of_ram() {
         // 31.5 GiB host, 18 GiB of guests in 7 VMs: ~8 GiB left of which the quarter cap (7.9) is the ceiling
         let a = arc_max_bytes(31_500 * MIB, 18 * GIB, 7, 0);
-        assert!(a >= 6 * GIB && a <= 8 * GIB, "{a}");
+        assert!((6 * GIB..=8 * GIB).contains(&a), "{a}");
         // guests fill the host: floor of 1 GiB
         assert_eq!(arc_max_bytes(16 * GIB, 15 * GIB, 3, 0), GIB);
         // no guests: a quarter of RAM
