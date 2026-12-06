@@ -299,6 +299,9 @@ class Tests:
                     if ok:
                         rc, osr = self.run(vm, "grep ^PRETTY_NAME= /etc/os-release")
                         self.step(f"live-os-release-says-live-{name}", bool(re.search(r"PRETTY_NAME=.*Live", osr)), osr.strip()[:100])
+                        # the live session keeps its own login text (RAM), and not the installed host's authorized-use banner
+                        rc, lm = self.run(vm, "cat /etc/motd; echo ---; ls /etc/issue.d /etc/ssh/sshd_config.d 2>&1")
+                        self.step(f"live-keeps-its-own-motd-{name}", "live-installer" in lm and "20-horcrux-banner" not in lm and "50-horcrux-authorized" not in lm, re.sub(r"\s+", " ", lm)[:100])
                 else:
                     ok = vm.expect_raw(pat, T(300))
                     self.step(f"mode-{name}", ok, what + ("" if ok else why()))

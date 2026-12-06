@@ -2172,6 +2172,17 @@ class Runner:
                     and not re.search(r"live|installer", kv.get("PRETTY_NAME", ""), re.I) and "git.canutethegreat.com" not in o \
                     and "sys-apps/horcrux-release" in o
                 self.step("installed-os-release-is-versioned-and-package-owned", good, kv.get("PRETTY_NAME", "?") + " | VARIANT_ID=" + kv.get("VARIANT_ID", "?") + " BUILD_ID=" + kv.get("BUILD_ID", "?"))
+            if a.project == "horcrux":
+                # installed-host login text: package-owned dynamic motd + pre-login banner, and none of the live medium's text
+                rc, o = ssh(FWD_SSH, self.key, "echo MOTD-BEGIN; cat /etc/motd 2>/dev/null; /usr/libexec/horcrux-motd; echo MOTD-END; echo ISSUE-BEGIN; cat /etc/issue.net; cat /etc/issue.d/*.issue; echo ISSUE-END; "
+                            "sshd -T 2>/dev/null | grep -i '^banner '; qfile -q /etc/issue.net /usr/libexec/horcrux-motd", timeout=60)
+                o = o if isinstance(o, str) else str(o)
+                motd = o.split("MOTD-BEGIN", 1)[-1].split("MOTD-END", 1)[0]
+                banner_ok = "Authorized use only. Activity on this system is logged and monitored." in o.split("ISSUE-BEGIN", 1)[-1].split("ISSUE-END", 1)[0]
+                good = banner_ok and re.search(r"(?im)^\s*banner\s+/etc/issue\.net\s*$", o) is not None and "sys-apps/horcrux-motd" in o \
+                    and re.search(r"Horcrux \S+", motd) and re.search(r"Role\s*:\s*(hypervisor|node)", motd) and "https://" in motd and re.search(r"https://\S+:\d+", motd) \
+                    and not re.search(r"live-installer|passwordless|sshd is OFF|Install to disk|<this-ip>", o)
+                self.step("installed-motd-and-ssh-banner-are-product-owned", bool(good), re.sub(r"\s+", " ", o)[:200])
             if a.flow == "gui":
                 self.gui_first_boot_shots(vm)
                 if a.hold_file:

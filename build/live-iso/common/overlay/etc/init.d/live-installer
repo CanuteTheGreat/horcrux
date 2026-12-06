@@ -51,6 +51,9 @@ unattended_guard() {
 start() {
 	grep -q 'rd.live.image' /proc/cmdline || return 0
 	/usr/libexec/live-os-release
+	# the live session's own login text goes into RAM (the image carries the installed host's: sys-apps/horcrux-motd); the authorized-use banner is for installed hosts
+	[ -f /usr/share/live-installer/live-motd ] && cp /usr/share/live-installer/live-motd /etc/motd
+	rm -f /etc/issue.d/50-horcrux-authorized.issue /etc/ssh/sshd_config.d/20-horcrux-banner.conf
 	p=$(proj)
 	serial=no; /usr/libexec/live-serial-dev >/dev/null && serial=yes
 	dmesg -n 1 2>/dev/null

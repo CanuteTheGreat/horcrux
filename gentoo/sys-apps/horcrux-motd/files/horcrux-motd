@@ -1,0 +1,23 @@
+#!/bin/sh
+# horcrux-motd: the short login message of an INSTALLED Horcrux host, built from facts of the running system (nothing baked in).
+# Init-neutral (plain POSIX sh). Printed by /etc/profile.d/horcrux-motd.sh at an interactive login (console and ssh); run it any time.
+OSR=${HORCRUX_OS_RELEASE:-/usr/lib/os-release}
+val() { sed -n "s/^$1=//p" "$OSR" 2>/dev/null | head -1 | tr -d '"'; }
+host=$(hostname 2>/dev/null); host=${host:-unknown}
+fqdn=$(hostname -f 2>/dev/null); case "$fqdn" in ''|*' '*|localhost*) fqdn= ;; esac
+# a name only counts when it carries a domain; otherwise the first global IPv4 of the host
+addr=
+case "$fqdn" in *.*) addr=$fqdn ;; esac
+[ -n "$addr" ] || addr=$(ip -4 -o addr show scope global 2>/dev/null | sed -n 's/.* inet \([0-9.]*\)\/.*/\1/p' | head -1)
+[ -n "$addr" ] || addr="<this-host>"
+port=$(sed -n 's/.*"port"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p' "${HORCRUX_WEB_JSON:-/var/lib/horcrux/web.json}" 2>/dev/null | head -1)
+port=${port:-8006}
+ver=$(val VERSION_ID); build=$(val BUILD_ID); ed=$(val VARIANT)
+v=${ver:-unknown}; [ -z "$build" ] || v="$v (build $build)"
+# role: a host that runs the manager (horcrux-api) is a hypervisor; one without it is a plain node
+if [ -x "${HORCRUX_API_BIN:-/usr/bin/horcrux-api}" ]; then role=hypervisor; else role=node; fi
+printf '\n  %s  -  Horcrux %s%s\n' "$host" "$v" "${ed:+, $ed edition}"
+printf '  Role    : %s\n' "$role"
+[ "$role" != hypervisor ] || printf '  Web UI  : https://%s:%s\n' "$addr" "$port"
+docs=$(val DOCUMENTATION_URL)
+printf '  Help    : horcrux --help%s\n\n' "${docs:+   |   docs: $docs}"

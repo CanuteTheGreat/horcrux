@@ -1442,7 +1442,9 @@ class Installer:
     def cfg_finish_config(self):
         c, p = self.c, self.p
         self.write("/etc/live-installer/install-type", c["install_type"] + "\n")
-        self.write("/etc/motd", self.motd())
+        # The installed system's login text is owned by sys-apps/horcrux-motd (dynamic motd + pre-login banner). The live medium's motd is not
+        # in the image at all (the live session writes it into RAM at boot), but a stale copy from an older image must never survive an install.
+        self.run(["rm", "-f", "/etc/motd"], chroot=True, check=False)
         self.write("/etc/live-installer/installed", time.strftime("%FT%TZ", time.gmtime()) + "\n")
         if c.get("install_type", "server") != "desktop" and not c["root_hash"] and not c["root_password"] and has_login_user(c):
             # root stays locked: the console menu is reached by the administrator through sudo (etc/profile.d/console-menu.sh)
@@ -1565,11 +1567,6 @@ class Installer:
         if self.zfs():
             from . import zfsroot
             zfsroot.ensure_initramfs_hostid(self)     # whichever step built the initramfs (or none did): it must hold the pool's hostid
-
-    def motd(self):
-        return (f"\n  {self.p['title']} (installed {time.strftime('%F')})\n"
-                f"  Web UI : {web_url(self.p, '<this-ip>')}   user: admin\n"
-                f"  SSH    : key-only for root{' (password login enabled by the installer)' if self.c['ssh_password_auth'] else ''}\n\n")
 
     def configure_network(self):
         c, p = self.c, self.p
