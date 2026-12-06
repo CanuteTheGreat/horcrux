@@ -3,6 +3,10 @@
 use horcrux_common::Result;
 use std::path::PathBuf;
 
+/// Per-boot fixup shared with `ci/cloudinit-nic-rename.py` (which proves it against cloud-init's own renderer).
+const NIC_MATCH_BOOTCMD: &str =
+    include_str!("../../../../ci/fixtures/cloudinit-nic-bootcmd.golden");
+
 pub use horcrux_common::cloudinit::{CloudInitConfig, EthernetConfig, NetworkConfig, UserConfig};
 
 async fn set_private(p: &std::path::Path) {
@@ -159,6 +163,18 @@ impl CloudInitManager {
             }
         }
 
+        // cloud-init's networkd renderer writes `Name=<id>` next to the MAC in [Match] (it relies on
+        // renaming the NIC itself); a NIC that arrives under another kernel name (eth0 -> enp0s3) is then
+        // left unmanaged. Every boot, drop the Name= line from the rendered files so the MAC alone matches.
+        if config
+            .network
+            .as_ref()
+            .is_some_and(|n| n.ethernets.iter().any(|e| e.mac.is_some()))
+        {
+            user_data.push('\n');
+            user_data.push_str(NIC_MATCH_BOOTCMD);
+        }
+
         // SSH configuration
         user_data.push_str("\nssh_pwauth: true\n");
         user_data.push_str("disable_root: false\n");
@@ -177,6 +193,15 @@ impl CloudInitManager {
 
             for eth in &network.ethernets {
                 config.push_str(&format!("  {}:\n", eth.name));
+                // Match on the MAC only: the kernel name (eth0/ens18/enp0s3)
+                // depends on PCI slot and machine type, and a seed that
+                // pins a name leaves the NIC unmanaged after a move.
+                if let Some(mac) = eth.mac.as_deref().filter(|m| !m.trim().is_empty()) {
+                    config.push_str(&format!(
+                        "    match:\n      macaddress: \"{}\"\n",
+                        mac.trim().to_ascii_lowercase()
+                    ));
+                }
 
                 if eth.dhcp4 {
                     config.push_str("    dhcp4: true\n");
@@ -364,6 +389,7 @@ mod tests {
             version: 2,
             ethernets: vec![EthernetConfig {
                 name: "eth0".to_string(),
+                mac: None,
                 dhcp4: false,
                 addresses: vec!["192.168.1.100/24".to_string()],
                 gateway4: Some("192.168.1.1".to_string()),
@@ -379,5 +405,39 @@ mod tests {
         assert!(config.contains("192.168.1.100/24"));
         assert!(config.contains("gateway4: 192.168.1.1"));
         assert!(config.contains("8.8.8.8"));
+    }
+
+    #[tokio::test]
+    async fn network_config_matches_the_nic_by_mac_never_by_kernel_name() {
+        let manager = CloudInitManager::new(PathBuf::from("/tmp"));
+        let network = NetworkConfig {
+            version: 2,
+            ethernets: vec![EthernetConfig {
+                name: "nic0".to_string(),
+                mac: Some("52:54:00:12:34:56".to_string()),
+                dhcp4: true,
+                addresses: vec![],
+                gateway4: None,
+                nameservers: vec![],
+            }],
+        };
+        let config = manager.generate_network_config(&network);
+        assert!(
+            config.contains("match:\n      macaddress: \"52:54:00:12:34:56\""),
+            "{config}"
+        );
+        assert!(!config.contains("set-name"), "{config}");
+        // golden file shared with ci/cloudinit-nic-rename.py, which renders it with cloud-init's own networkd renderer
+        let ud_cfg = CloudInitConfig {
+            network: Some(network.clone()),
+            ..Default::default()
+        };
+        let ud = manager.generate_user_data(&ud_cfg).await.unwrap();
+        assert!(
+            ud.contains("bootcmd:") && ud.contains("sed -i '/^Name=/d'"),
+            "{ud}"
+        );
+        let golden = include_str!("../../../../ci/fixtures/cloudinit-network-config.golden");
+        assert_eq!(config, golden);
     }
 }

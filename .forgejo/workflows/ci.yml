@@ -180,6 +180,19 @@ jobs:
         if: github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref != 'refs/heads/main' && !startsWith(github.ref, 'refs/tags/'))
         run: python3 ci/check-public-leaks.py --commits "origin/${{ github.base_ref || 'main' }}..HEAD"
 
+  cloudinit-nic-match:
+    name: cloud-init seed matches NICs by MAC (renamed-NIC proof)
+    # 2026-12-06: eth0 -> enp0s3 left two guests' NICs unmanaged (DNS outage). Renders the seed Horcrux
+    # generates with cloud-init's own networkd renderer and checks a renamed NIC stays matched. ci/cloudinit-nic-rename.py
+    runs-on: linux-any
+    container: catthehacker/ubuntu:act-26.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install cloud-init
+        run: bash "$GITHUB_WORKSPACE/ci/apt-install.sh" cloud-init python3
+      - name: Renamed-NIC render test
+        run: python3 ci/cloudinit-nic-rename.py
+
   mobile-theme:
     name: Mobile theme (light/dark)
     runs-on: linux-any
