@@ -41,7 +41,7 @@ def define(args):
         n.succeed("setup-interfaces -ar >/dev/null 2>&1; "
                   "echo https://dl-cdn.alpinelinux.org/alpine/v3.24/main > /etc/apk/repositories")
         n.wait_until_succeeds("apk add --no-cache python3 >/dev/null 2>&1", 180)
-        n.succeed("modprobe i6300esb; grep -q i6300esb /sys/class/watchdog/watchdog0/identity")
+        n.succeed("modprobe i6300esb; grep -qi i6300esb /sys/class/watchdog/watchdog0/identity")
         put(n, "/usr/sbin/horcrux-watchdog", (FILES / "horcrux-watchdog").read_bytes())
         put(n, "/etc/init.d/horcrux-watchdog", (FILES / "horcrux-watchdog.initd").read_bytes())
         put(n, "/tmp/heartbeat.py", HEARTBEAT)
