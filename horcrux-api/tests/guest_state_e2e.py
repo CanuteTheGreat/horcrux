@@ -295,6 +295,8 @@ ch = gview("gs-always")["critical_health"]
 check(ch is not None and ch["state"] == "ok", f"boot health gate says the critical guest is reachable ({ch})")
 st, _ = api("PUT", "/vms/gs-always/power-policy", {})
 check(st == 200, "gs-always policy cleared")
+# the set-aside states are kept on purpose; later sections look for leftover memory images
+sh("find /var/lib/hx/saved-state -maxdepth 3 -name 'stale-vm-*' -exec rm -rf {} + ; true")
 
 # ---------------------------------------------- 6. encryption of saved memory
 log("== 6. saved memory only goes to encrypted storage (this test host has none)")
