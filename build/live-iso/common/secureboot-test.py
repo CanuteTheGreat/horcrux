@@ -77,7 +77,9 @@ class VM:
                     "-global", "driver=cfi.pflash01,property=secure,value=on"]
             cd = ["-drive", f"if=none,id=cd,file={a.iso},format=raw,media=cdrom,readonly=on", "-device", "ide-cd,bus=ide.0,drive=cd,bootindex=0"]
         else:
-            mach = ["-machine", "virt" + (",accel=kvm" if kvm else ""), "-cpu", "host" if kvm else "cortex-a72"]
+            # no NIC: the default virtio-net-pci of `virt` needs efi-virtio.rom, which the CI container's qemu lacks
+            # ("failed to find romfile efi-virtio.rom", runs 6445/6370); this test only uses the serial console
+            mach = ["-machine", "virt" + (",accel=kvm" if kvm else ""), "-cpu", "host" if kvm else "cortex-a72", "-nic", "none"]
             cd = ["-device", "virtio-scsi-pci,id=scsi0", "-drive", f"if=none,id=cd,file={a.iso},format=raw,media=cdrom,readonly=on",
                   "-device", "scsi-cd,bus=scsi0.0,drive=cd,bootindex=0"]
         self.log = open(os.path.join(a.out, f"{name}-serial.log"), "wb")
