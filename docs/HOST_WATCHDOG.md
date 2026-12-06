@@ -60,5 +60,5 @@ separate evidence of a link-power issue.
 
 Run the `hardware_watchdog.py` scenario through `tools/vmtest`. It verifies
 startup gating, repeated feeding, magic close, and an i6300esb reset after
-a SysRq crash with kernel panic reboot disabled. Keep crash testing inside a
+a forced userspace freeze with kernel panic reboot disabled. Keep crash testing inside a
 disposable guest.

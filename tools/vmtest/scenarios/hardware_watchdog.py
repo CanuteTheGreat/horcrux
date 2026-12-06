@@ -35,13 +35,13 @@ def define(args):
         m.start_all()
         # Boot explicitly on the serial port; the stock ISO defaults to VGA.
         assert n.q.expect(r"boot:", n.T(45)), "Alpine boot prompt did not appear"
-        n.q.send("virt console=ttyS0,115200 loglevel=7\n")
+        n.q.send("virt console=ttyS0,115200 loglevel=7 modprobe.blacklist=iTCO_wdt\n")
         assert n.q.expect(r"login:", n.T(120)), "Alpine login did not appear"
         n.wait_for_shell()
         n.succeed("setup-interfaces -ar >/dev/null 2>&1; "
                   "echo https://dl-cdn.alpinelinux.org/alpine/v3.24/main > /etc/apk/repositories")
         n.wait_until_succeeds("apk add --no-cache python3 >/dev/null 2>&1", 180)
-        n.succeed("modprobe i6300esb; test -e /dev/watchdog0")
+        n.succeed("modprobe i6300esb; grep -q i6300esb /sys/class/watchdog/watchdog0/identity")
         put(n, "/usr/sbin/horcrux-watchdog", (FILES / "horcrux-watchdog").read_bytes())
         put(n, "/etc/init.d/horcrux-watchdog", (FILES / "horcrux-watchdog.initd").read_bytes())
         put(n, "/tmp/heartbeat.py", HEARTBEAT)
@@ -61,13 +61,13 @@ def define(args):
         n.wait_until_succeeds(f"grep -qx active {state}", 30)
         boot_count = n.q.serial_text().count("ISOLINUX ")
         assert boot_count > 0
-        n.succeed("echo 0 > /proc/sys/kernel/panic; echo 1 > /proc/sys/kernel/sysrq; "
-                  "(sleep 2; echo c > /proc/sysrq-trigger) </dev/null >/dev/null 2>&1 &")
-        n.wait_until(lambda: "sysrq triggered crash" in n.q.serial_text().lower(),
-                     timeout=15, what="guest panic with kernel.panic=0")
+        # Freeze the guest userspace with SIGSTOP. Unlike pausing the VM in
+        # QMP, this leaves the emulated PCI timer's virtual clock running.
+        n.succeed("echo 0 > /proc/sys/kernel/panic; "
+                  "(sleep 2; kill -STOP -1) </dev/null >/dev/null 2>&1 &")
         n.wait_until(lambda: n.q.serial_text().count("ISOLINUX ") > boot_count,
                      timeout=45, what="hardware watchdog reset and next boot")
-        m.check("watchdog-reset", True, "i6300esb reset a guest stuck in a panic")
+        m.check("watchdog-reset", True, "i6300esb reset a guest with frozen userspace")
 
     return Test("hardware-watchdog", nodes=nodes, networks=[], run=run, timeout=600,
                 description="i6300esb feeds, disarms, and resets a hung guest")
