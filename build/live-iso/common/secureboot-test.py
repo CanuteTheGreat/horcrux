@@ -19,7 +19,6 @@ import json
 import os
 import re
 import shutil
-import signal
 import socket
 import subprocess
 import sys
@@ -36,7 +35,6 @@ FW = {
 KEYS = {"enter": b"\r", "down": b"\x1b[B", "up": b"\x1b[A", "space": b" "}
 ANSI = re.compile(rb"\x1b\[[0-9;?]*[a-zA-Z]|\x1b[()][0-9A-Za-z]")
 RESULTS = []
-VMS = []
 
 
 def step(name, ok, info=""):
@@ -52,13 +50,27 @@ def firmware(arch, sb):
     raise SystemExit(f"no {'Secure Boot' if sb else 'plain'} UEFI firmware for {arch} (apt: ovmf / qemu-efi-aarch64)")
 
 
+SOCK_MAX = 100   # sun_path holds 108 bytes
+
+
+def sock_path(out, name):
+    """serial unix socket beside the logs when the path fits, else in a short per-process dir under /tmp (a deep CI workspace does not fit)"""
+    p = os.path.join(out, f"{name}.ser")
+    if len(p) <= SOCK_MAX:
+        return p
+    import atexit
+    d = f"/tmp/hxsb-{os.getpid()}"
+    if not os.path.isdir(d):
+        os.makedirs(d, mode=0o700, exist_ok=True)
+        atexit.register(shutil.rmtree, d, True)
+    return os.path.join(d, f"{name}.ser")
+
+
 class VM:
     def __init__(self, a, name, sb, vars_path):
         self.name, self.out = name, a.out
         code, _ = firmware(a.arch, sb)
-        self.sock = os.path.join(a.out, f"{name}.ser")
-        if os.path.exists(self.sock):
-            os.unlink(self.sock)
+        self.sock = sock_path(a.out, name)
         kvm = os.path.exists("/dev/kvm") and os.uname().machine == ("x86_64" if a.arch == "x86_64" else "aarch64")
         if a.arch == "x86_64":
             mach = ["-machine", "q35,smm=on" + (",accel=kvm" if kvm else ""), "-cpu", "qemu64,+ssse3,+sse4.1,+sse4.2,+popcnt,+cx16",
@@ -69,19 +81,45 @@ class VM:
             cd = ["-device", "virtio-scsi-pci,id=scsi0", "-drive", f"if=none,id=cd,file={a.iso},format=raw,media=cdrom,readonly=on",
                   "-device", "scsi-cd,bus=scsi0.0,drive=cd,bootindex=0"]
         self.log = open(os.path.join(a.out, f"{name}-serial.log"), "wb")
-        self.p = subprocess.Popen([FW[a.arch]["qemu"], *mach, "-m", "3072", "-smp", "2",
+        cmd = [FW[a.arch]["qemu"], *mach, "-m", "3072", "-smp", "2",
                                    "-drive", f"if=pflash,format=raw,unit=0,readonly=on,file={code}",
                                    "-drive", f"if=pflash,format=raw,unit=1,file={vars_path}", *cd,
                                    "-display", "none", "-monitor", "none", "-device", "virtio-rng-pci",
-                                   "-chardev", f"socket,id=s0,path={self.sock},server=on,wait=off", "-serial", "chardev:s0"],
-                                  stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        VMS.append(self)
-        for _ in range(60):
+                                   "-chardev", f"socket,id=s0,path={self.sock},server=on,wait=off", "-serial", "chardev:s0"]
+        # QEMU can be slow to listen (or die at start under a loaded TCG runner): connect with retries while it is alive, retry the
+        # whole start up to 3 times, and say what QEMU printed (the old single connect() gave a bare ConnectionRefusedError, run 6349/6370)
+        err = ""
+        self.s = None
+        for attempt in range(3):
             if os.path.exists(self.sock):
+                os.unlink(self.sock)
+            errf = os.path.join(a.out, f"{name}-qemu.err")
+            self.p = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=open(errf, "wb"))
+            for _ in range(300):
+                try:
+                    c = socket.socket(socket.AF_UNIX)
+                    c.connect(self.sock)
+                    self.s = c
+                    break
+                except OSError:
+                    if self.p.poll() is not None:
+                        break
+                    time.sleep(0.1)
+            if self.s is not None:
                 break
-            time.sleep(0.5)
-        self.s = socket.socket(socket.AF_UNIX)
-        self.s.connect(self.sock)
+            rc = self.p.poll()
+            try:
+                err = open(errf, "rb").read()[-600:].decode("utf-8", "replace").strip()
+            except OSError:
+                err = ""
+            print(f"[WARN] {name}: no QEMU serial socket (attempt {attempt + 1}/3, qemu exit={rc}; stderr: {err or 'empty'})", flush=True)
+            if rc is None:
+                self.p.kill()
+            self.p.wait()
+            time.sleep(2)
+        if self.s is None:
+            self.log.close()
+            raise SystemExit(f"{name}: cannot connect to the QEMU serial socket after 3 tries (stderr: {err or 'empty'})")
         self.s.settimeout(0.3)
         self.buf, self.mark = b"", 0
 
@@ -221,22 +259,7 @@ def scen_off(a):
         vm.stop()
 
 
-def on_deadline(signum, _frame):
-    """`timeout` (ci-run.sh with_deadline) sent SIGTERM: stop every QEMU (an orphan keeps the stage's `| tee | tail` pipe open, so the
-    stage printed nothing and hung for hours, gnome-light-systemd 2026-12-02..05) and say where each VM was"""
-    step("hard-deadline", False, f"signal {signum} after the stage deadline")
-    for vm in VMS:
-        try:
-            tail = vm.text(0)[-1500:].replace("\r", "")
-            print(f"---- {vm.name} serial tail ----\n{tail}\n----", flush=True)
-            vm.stop()
-        except Exception as e:  # noqa: BLE001 - diagnostics only
-            print(f"({vm.name}: {e})", flush=True)
-    os._exit(124)
-
-
 def main():
-    signal.signal(signal.SIGTERM, on_deadline)
     ap = argparse.ArgumentParser()
     ap.add_argument("--iso", required=True)
     ap.add_argument("--out", required=True)
