@@ -4,6 +4,7 @@ use leptos::*;
 #[component]
 pub fn SystemHealthPage() -> impl IntoView {
     let (system_health, set_system_health) = create_signal(None::<SystemHealth>);
+    let (memory, set_memory) = create_signal(None::<MemoryHeadroom>);
     let (loading, set_loading) = create_signal(false);
     let (error_message, set_error_message) = create_signal(None::<String>);
 
@@ -17,6 +18,7 @@ pub fn SystemHealthPage() -> impl IntoView {
             Err(e) => set_error_message.set(Some(format!("Failed to load system health: {}", e))),
         }
 
+        set_memory.set(get_memory_headroom().await.ok());
         set_loading.set(false);
     });
 
@@ -114,6 +116,21 @@ pub fn SystemHealthPage() -> impl IntoView {
                     <div class="health-dashboard">
                         // System Overview Cards
                         <div class="health-cards">
+                            {move || memory.get().map(|m| view! {
+                                <div class="health-card" id="memory-headroom">
+                                    <div class="card-content">
+                                        <h3>"Memory Headroom"</h3>
+                                        <div class="info-details">
+                                            <div class="detail-row"><span class="label">"Guests (running, configured):"</span><span class="value">{format!("{} MB in {} guests of {} MB RAM", m.guests_committed_mb, m.guests_running, m.ram_total_mb)}</span></div>
+                                            <div class="detail-row"><span class="label">"Headroom:"</span><span class="value">{format!("{} MB{}", m.headroom_mb, if m.overcommitted { " (overcommitted)" } else { "" })}</span></div>
+                                            <div class="detail-row"><span class="label">"ZFS ARC:"</span><span class="value">{match (m.arc_size_mb, m.arc_max_mb) { (Some(s), Some(x)) => format!("{} MB of max {} MB{}", s, x, if m.arc_unbounded { " (unbounded)" } else { "" }), _ => "no ZFS".to_string() }}</span></div>
+                                            <div class="detail-row"><span class="label">"zram swap:"</span><span class="value">{format!("{} MB used of {} MB", m.zram_used_mb, m.zram_total_mb)}</span></div>
+                                            <div class="detail-row"><span class="label">"Pressure (PSI some/full):"</span><span class="value">{format!("{:.1} / {:.1}", m.psi_some_avg10.unwrap_or(0.0), m.psi_full_avg10.unwrap_or(0.0))}</span></div>
+                                            {m.warnings.iter().map(|w| view! { <div class="alert alert-error">{w.clone()}</div> }).collect_view()}
+                                        </div>
+                                    </div>
+                                </div>
+                            })}
                             <div class="health-card">
                                 <div class="card-content">
                                     <h3>"System Info"</h3>

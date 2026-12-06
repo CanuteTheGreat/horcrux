@@ -51,6 +51,7 @@ pub mod migration_peer;
 pub mod net_dhcp;
 pub mod node_disks;
 pub mod node_shell;
+pub mod node_memory;
 pub mod node_summary;
 pub mod notifications;
 pub mod ovf;

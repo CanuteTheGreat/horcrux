@@ -757,3 +757,20 @@ including pools with `feature@block_cloning_endian` active (OpenZFS 2.3 could on
 - Nothing ever runs `zpool upgrade`: existing pools keep their feature set, so an older Horcrux ISO, the Proxmox host a pool came from,
   or GRUB can still read them. Upgrade a pool by hand only when nothing older needs it.
 - A pool created by a 2.4 install has the 2.4 features enabled and cannot be imported by OpenZFS 2.3 (older Horcrux ISOs as rescue systems).
+
+## Memory headroom (hypervisors)
+
+Servers and hypervisors never get disk swap: zram (`zram-swap`) is the only swap. `horcrux-api` runs a memory guard at start and every
+five minutes: it bounds the ZFS ARC (RAM left after the running guests' configured RAM, QEMU overhead and a 3 GiB host reserve, at most a
+quarter of RAM, at least 1 GiB; written live to `zfs_arc_max` and persisted in `/etc/modprobe.d/horcrux-zfs-arc.conf`), starts `zram-swap`
+(OpenRC or systemd) when the host has no swap, and sets `oom_score_adj` for the guests named in `/etc/horcrux/memory.conf`.
+`GET /api/nodes/memory` and the Node Health page show committed guest RAM against host RAM, ARC, zram, memory PSI and warnings.
+
+`/etc/horcrux/memory.conf` (all optional):
+
+    arc_max_mb=6144              # fixed ARC ceiling instead of the derived one
+    arc_manage=no                # leave the ARC alone
+    zram_manage=no               # never start zram
+    oom_manage=no                # never touch oom_score_adj
+    critical_guests=router,dns   # guest ids or names: protected from the OOM killer (-900)
+    expendable_guests=lab        # killed first (+500)

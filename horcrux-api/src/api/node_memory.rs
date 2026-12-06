@@ -1,0 +1,509 @@
+//! Host memory headroom: `GET /api/nodes/memory` and the guard that keeps a hypervisor from being driven into a
+//! silent reclaim livelock.
+//!
+//! The 2026 lesson: a host with no swap, a ZFS ARC allowed to take all of RAM and guests whose configured RAM filled the rest froze
+//! with no panic, no OOM kill and no log line. So the manager
+//!  * reports committed guest RAM against host RAM, the ARC, zram use and memory PSI, and warns when the host is overcommitted
+//!    (`GET /api/nodes/memory`, shown on the host page);
+//!  * bounds the ZFS ARC from RAM and the RAM configured for running guests (live through the module parameter, persisted in
+//!    `/etc/modprobe.d/horcrux-zfs-arc.conf`; the live write is repeated at every manager start because on a root-on-ZFS host the
+//!    initramfs loads zfs before modprobe.d is read);
+//!  * makes sure zram is the swap of a server (never a disk swap: the manager creates none) by starting the image's `zram-swap`
+//!    service when the host has no swap at all;
+//!  * protects the guests an operator named critical from the OOM killer (oom_score_adj) and makes lab guests go first.
+//!
+//! Override file `/etc/horcrux/memory.conf` (KEY=VALUE, `#` comments):
+//!   `arc_max_mb=N`            fixed ARC ceiling (0 or absent = derived), `arc_manage=no` leaves the ARC alone,
+//!   `zram_manage=no`          never start zram, `oom_manage=no` never touch oom_score_adj,
+//!   `critical_guests=a,b`     guest ids or names protected (oom_score_adj -900),
+//!   `expendable_guests=c,d`   guest ids or names the OOM killer takes first (+500).
+use crate::AppState;
+use axum::{extract::State, routing::get, Json, Router};
+use serde::Serialize;
+use std::path::Path;
+use std::sync::Arc;
+use std::time::Duration;
+
+pub const CONF_PATH: &str = "/etc/horcrux/memory.conf";
+pub const MODPROBE_PATH: &str = "/etc/modprobe.d/horcrux-zfs-arc.conf";
+const MIB: u64 = 1024 * 1024;
+const GIB: u64 = 1024 * MIB;
+/// Host overhead kept out of the ARC budget: kernel, manager, QEMU's own memory above the guest RAM, page cache.
+const HOST_RESERVE: u64 = 3 * GIB;
+/// QEMU needs more than `-m`: device models, TCG/KVM structures. Counted per running guest.
+const PER_GUEST_OVERHEAD: u64 = 256 * MIB;
+const ARC_FLOOR: u64 = GIB;
+
+pub fn routes() -> Router<Arc<AppState>> {
+    Router::new().route("/api/nodes/memory", get(memory))
+}
+
+#[derive(Serialize, Default, Clone, Debug, PartialEq)]
+pub struct Headroom {
+    pub ram_total_mb: u64,
+    pub ram_available_mb: u64,
+    /// RAM configured for the guests that run now (the hard commitment).
+    pub guests_committed_mb: u64,
+    pub guests_running: usize,
+    pub arc_size_mb: Option<u64>,
+    pub arc_max_mb: Option<u64>,
+    /// The ARC may grow to (nearly) all of RAM: nothing bounds it.
+    pub arc_unbounded: bool,
+    pub zram_total_mb: u64,
+    pub zram_used_mb: u64,
+    /// Swap that is not zram (a server must have none).
+    pub disk_swap_mb: u64,
+    pub psi_some_avg10: Option<f64>,
+    pub psi_full_avg10: Option<f64>,
+    /// Memory left after guests, ARC ceiling and reserve; negative = overcommitted.
+    pub headroom_mb: i64,
+    pub overcommitted: bool,
+    pub warnings: Vec<String>,
+}
+
+#[derive(Default, Clone, Debug, PartialEq)]
+pub struct Policy {
+    pub arc_max_mb: u64,
+    pub arc_manage: bool,
+    pub zram_manage: bool,
+    pub oom_manage: bool,
+    pub critical: Vec<String>,
+    pub expendable: Vec<String>,
+}
+
+pub fn parse_policy(text: &str) -> Policy {
+    let mut p = Policy {
+        arc_manage: true,
+        zram_manage: true,
+        oom_manage: true,
+        ..Default::default()
+    };
+    let no = |v: &str| matches!(v, "no" | "false" | "0" | "off");
+    let list = |v: &str| {
+        v.split(',')
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+    };
+    for line in text.lines() {
+        let line = line.trim();
+        if line.starts_with('#') {
+            continue;
+        }
+        let Some((k, v)) = line.split_once('=') else {
+            continue;
+        };
+        let v = v.trim().trim_matches('"');
+        match k.trim() {
+            "arc_max_mb" => p.arc_max_mb = v.parse().unwrap_or(0),
+            "arc_manage" => p.arc_manage = !no(v),
+            "zram_manage" => p.zram_manage = !no(v),
+            "oom_manage" => p.oom_manage = !no(v),
+            "critical_guests" => p.critical = list(v),
+            "expendable_guests" => p.expendable = list(v),
+            _ => {}
+        }
+    }
+    p
+}
+
+/// ZFS ARC ceiling in bytes: what is left of RAM after the running guests (plus QEMU overhead) and a host reserve, but never
+/// above a quarter of RAM and never below 1 GiB. `override_mb` (non-zero) wins. A host with no guests gets the quarter.
+pub fn arc_max_bytes(ram: u64, guests_committed: u64, running: usize, override_mb: u64) -> u64 {
+    if override_mb > 0 {
+        return (override_mb * MIB).max(ARC_FLOOR);
+    }
+    let used = guests_committed + running as u64 * PER_GUEST_OVERHEAD + HOST_RESERVE;
+    let left = ram.saturating_sub(used);
+    left.min(ram / 4).max(ARC_FLOOR)
+}
+
+pub fn parse_meminfo(text: &str) -> (u64, u64) {
+    let get = |key: &str| {
+        text.lines()
+            .find_map(|l| l.strip_prefix(key))
+            .and_then(|r| r.split_whitespace().next())
+            .and_then(|n| n.parse::<u64>().ok())
+            .unwrap_or(0)
+            * 1024
+    };
+    (get("MemTotal:"), get("MemAvailable:"))
+}
+
+/// (size, c_max) of the ARC in bytes.
+pub fn parse_arcstats(text: &str) -> Option<(u64, u64)> {
+    let f = |name: &str| {
+        text.lines().find_map(|l| {
+            let mut it = l.split_whitespace();
+            (it.next()? == name).then(|| it.nth(1)?.parse::<u64>().ok())?
+        })
+    };
+    Some((f("size")?, f("c_max")?))
+}
+
+/// (zram bytes, disk-swap bytes, zram used bytes) from /proc/swaps.
+pub fn parse_swaps(text: &str) -> (u64, u64, u64) {
+    let (mut zram, mut disk, mut used) = (0, 0, 0);
+    for l in text.lines().skip(1) {
+        let c: Vec<&str> = l.split_whitespace().collect();
+        if c.len() < 4 {
+            continue;
+        }
+        let size = c[2].parse::<u64>().unwrap_or(0) * 1024;
+        if c[0].starts_with("/dev/zram") {
+            zram += size;
+            used += c[3].parse::<u64>().unwrap_or(0) * 1024;
+        } else {
+            disk += size;
+        }
+    }
+    (zram, disk, used)
+}
+
+/// (some avg10, full avg10) of /proc/pressure/memory.
+pub fn parse_psi(text: &str) -> (Option<f64>, Option<f64>) {
+    let avg = |kind: &str| {
+        text.lines()
+            .find(|l| l.starts_with(kind))
+            .and_then(|l| l.split_whitespace().find_map(|t| t.strip_prefix("avg10=")))
+            .and_then(|v| v.parse::<f64>().ok())
+    };
+    (avg("some"), avg("full"))
+}
+
+/// Pure evaluation: fills headroom, overcommit and the warnings.
+pub fn evaluate(mut h: Headroom, is_server: bool) -> Headroom {
+    let arc_ceiling = h.arc_max_mb.unwrap_or(0).min(h.ram_total_mb);
+    h.headroom_mb = h.ram_total_mb as i64
+        - h.guests_committed_mb as i64
+        - (h.guests_running as u64 * PER_GUEST_OVERHEAD / MIB) as i64
+        - arc_ceiling as i64
+        - (HOST_RESERVE / MIB) as i64;
+    h.overcommitted = h.headroom_mb < 0;
+    if h.overcommitted {
+        h.warnings.push(format!(
+            "memory overcommitted: running guests {} MB + ARC ceiling {} MB + host reserve exceed {} MB RAM by {} MB",
+            h.guests_committed_mb, arc_ceiling, h.ram_total_mb, -h.headroom_mb
+        ));
+    }
+    if h.arc_unbounded {
+        h.warnings
+            .push("ZFS ARC is unbounded (zfs_arc_max covers nearly all of RAM)".into());
+    }
+    if is_server && h.zram_total_mb == 0 {
+        h.warnings
+            .push("no zram swap on a server (the only swap a server may have)".into());
+    }
+    if is_server && h.disk_swap_mb > 0 {
+        h.warnings.push(
+            "disk swap is active on a server (heavy disk I/O stalls the host); use zram only"
+                .into(),
+        );
+    }
+    if h.ram_total_mb > 0 && h.ram_available_mb * 100 / h.ram_total_mb < 10 {
+        h.warnings.push(format!(
+            "available memory is {} MB (under 10% of RAM)",
+            h.ram_available_mb
+        ));
+    }
+    if h.psi_some_avg10.unwrap_or(0.0) >= 10.0 || h.psi_full_avg10.unwrap_or(0.0) >= 1.0 {
+        h.warnings
+            .push("memory pressure (PSI) is high: the host is stalling on reclaim".into());
+    }
+    h
+}
+
+fn read(p: &str) -> String {
+    std::fs::read_to_string(p).unwrap_or_default()
+}
+
+fn policy() -> Policy {
+    parse_policy(&read(CONF_PATH))
+}
+
+/// RAM (MB) configured for the running guests: (sum, count).
+async fn committed(state: &Arc<AppState>) -> (u64, usize) {
+    use horcrux_common::VmStatus;
+    let mut sum = 0;
+    let mut n = 0;
+    for vm in state.vm_manager.list_vms().await {
+        if vm.status == VmStatus::Running {
+            sum += vm.memory;
+            n += 1;
+        }
+    }
+    (sum, n)
+}
+
+pub fn snapshot(guests_mb: u64, running: usize) -> Headroom {
+    let (ram, avail) = parse_meminfo(&read("/proc/meminfo"));
+    let arc = parse_arcstats(&read("/proc/spl/kstat/zfs/arcstats"));
+    let (zram, disk, zused) = parse_swaps(&read("/proc/swaps"));
+    let (some, full) = parse_psi(&read("/proc/pressure/memory"));
+    let h = Headroom {
+        ram_total_mb: ram / MIB,
+        ram_available_mb: avail / MIB,
+        guests_committed_mb: guests_mb,
+        guests_running: running,
+        arc_size_mb: arc.map(|a| a.0 / MIB),
+        arc_max_mb: arc.map(|a| a.1 / MIB),
+        arc_unbounded: arc.is_some_and(|a| ram > 0 && a.1 >= ram / 10 * 9),
+        zram_total_mb: zram / MIB,
+        zram_used_mb: zused / MIB,
+        disk_swap_mb: disk / MIB,
+        psi_some_avg10: some,
+        psi_full_avg10: full,
+        ..Default::default()
+    };
+    // a Horcrux host is a server: zram is its only swap
+    evaluate(h, true)
+}
+
+async fn memory(State(state): State<Arc<AppState>>) -> Json<Headroom> {
+    let (mb, n) = committed(&state).await;
+    Json(snapshot(mb, n))
+}
+
+fn zfs_param(name: &str) -> String {
+    format!("/sys/module/zfs/parameters/{name}")
+}
+
+/// Bound the ARC live and persist the module option. Returns the ceiling applied (bytes).
+pub fn apply_arc(guests_mb: u64, running: usize, pol: &Policy) -> Option<u64> {
+    if !pol.arc_manage || !Path::new(&zfs_param("zfs_arc_max")).exists() {
+        return None;
+    }
+    let (ram, _) = parse_meminfo(&read("/proc/meminfo"));
+    let max = arc_max_bytes(ram, guests_mb * MIB, running, pol.arc_max_mb);
+    let min = (max / 3).min(2 * GIB);
+    let cur_max: u64 = read(&zfs_param("zfs_arc_max")).trim().parse().unwrap_or(0);
+    let cur_eff = parse_arcstats(&read("/proc/spl/kstat/zfs/arcstats")).map(|a| a.1);
+    if cur_max != max || cur_eff != Some(max) {
+        // min first when lowering, max first when raising: the kernel refuses min > max
+        let _ = std::fs::write(zfs_param("zfs_arc_min"), min.to_string());
+        let _ = std::fs::write(zfs_param("zfs_arc_max"), max.to_string());
+        let _ = std::fs::write(zfs_param("zfs_arc_min"), min.to_string());
+    }
+    let want = format!(
+        "# written by horcrux-api (memory guard); override in {CONF_PATH}\noptions zfs zfs_arc_max={max}\noptions zfs zfs_arc_min={min}\n"
+    );
+    if read(MODPROBE_PATH) != want && Path::new("/etc/modprobe.d").is_dir() {
+        let _ = std::fs::write(MODPROBE_PATH, want);
+    }
+    Some(max)
+}
+
+/// Server with no swap at all: start the image's zram-swap service (OpenRC or systemd). Never creates disk swap.
+pub fn ensure_zram(pol: &Policy) -> bool {
+    if !pol.zram_manage
+        || !read("/proc/swaps")
+            .lines()
+            .nth(1)
+            .is_none_or(|l| l.is_empty())
+    {
+        return false;
+    }
+    let ok = |c: &str, a: &[&str]| {
+        std::process::Command::new(c)
+            .args(a)
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false)
+    };
+    if Path::new("/run/systemd/system").exists() {
+        ok("systemctl", &["start", "zram-swap.service"])
+    } else {
+        ok("rc-service", &["zram-swap", "start"])
+    }
+}
+
+/// Pids of one guest: its cgroup (OpenRC `horcrux-vms/<id>`, systemd `horcrux-vms.slice/horcrux-vm-<id>-*.scope`).
+fn guest_pids(id: &str) -> Vec<u32> {
+    let root = Path::new("/sys/fs/cgroup");
+    let mut dirs = vec![root.join("horcrux-vms").join(id)];
+    if let Ok(rd) = std::fs::read_dir(root.join("horcrux-vms.slice")) {
+        for e in rd.flatten() {
+            let n = e.file_name().to_string_lossy().to_string();
+            if n.starts_with(&format!("horcrux-vm-{id}-")) {
+                dirs.push(e.path());
+            }
+        }
+    }
+    dirs.iter()
+        .flat_map(|d| {
+            read(&d.join("cgroup.procs").to_string_lossy())
+                .lines()
+                .filter_map(|l| l.parse().ok())
+                .collect::<Vec<u32>>()
+        })
+        .collect()
+}
+
+pub fn adj_for(id: &str, name: &str, pol: &Policy) -> Option<i32> {
+    let hit = |l: &[String]| l.iter().any(|x| x == id || x == name);
+    if hit(&pol.critical) {
+        Some(-900)
+    } else if hit(&pol.expendable) {
+        Some(500)
+    } else {
+        None
+    }
+}
+
+pub async fn apply_oom(state: &Arc<AppState>, pol: &Policy) -> usize {
+    if !pol.oom_manage || (pol.critical.is_empty() && pol.expendable.is_empty()) {
+        return 0;
+    }
+    let mut n = 0;
+    for vm in state.vm_manager.list_vms().await {
+        if vm.status != horcrux_common::VmStatus::Running {
+            continue;
+        }
+        let Some(adj) = adj_for(&vm.id, &vm.name, pol) else {
+            continue;
+        };
+        for pid in guest_pids(&vm.id) {
+            let p = format!("/proc/{pid}/oom_score_adj");
+            if read(&p).trim() != adj.to_string() && std::fs::write(&p, adj.to_string()).is_ok() {
+                n += 1;
+            }
+        }
+    }
+    n
+}
+
+/// Start-up and every five minutes: the guard. Idempotent, never fails the manager.
+pub fn spawn(state: Arc<AppState>) {
+    tokio::spawn(async move {
+        loop {
+            let pol = policy();
+            let (mb, n) = committed(&state).await;
+            let st = state.clone();
+            let _ = tokio::task::spawn_blocking(move || {
+                let _ = &st;
+                if ensure_zram(&pol) {
+                    tracing::info!("memory guard: started zram swap (host had no swap)");
+                }
+                if let Some(m) = apply_arc(mb, n, &pol) {
+                    tracing::debug!("memory guard: ZFS ARC ceiling {} MB", m / MIB);
+                }
+            })
+            .await;
+            let pol = policy();
+            let changed = apply_oom(&state, &pol).await;
+            if changed > 0 {
+                tracing::info!("memory guard: set oom_score_adj on {changed} guest process(es)");
+            }
+            let h = snapshot(mb, n);
+            for w in &h.warnings {
+                tracing::warn!("memory headroom: {w}");
+            }
+            tokio::time::sleep(Duration::from_secs(300)).await;
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn arc_is_bounded_by_guests_and_a_quarter_of_ram() {
+        // 31.5 GiB host, 18 GiB of guests in 7 VMs: ~8 GiB left of which the quarter cap (7.9) is the ceiling
+        let a = arc_max_bytes(31_500 * MIB, 18 * GIB, 7, 0);
+        assert!(a >= 6 * GIB && a <= 8 * GIB, "{a}");
+        // guests fill the host: floor of 1 GiB
+        assert_eq!(arc_max_bytes(16 * GIB, 15 * GIB, 3, 0), GIB);
+        // no guests: a quarter of RAM
+        assert_eq!(arc_max_bytes(32 * GIB, 0, 0, 0), 8 * GIB);
+        // operator override wins (and keeps the floor)
+        assert_eq!(arc_max_bytes(32 * GIB, 0, 0, 12288), 12 * GIB);
+        assert_eq!(arc_max_bytes(32 * GIB, 0, 0, 100), GIB);
+    }
+
+    #[test]
+    fn policy_file_parses() {
+        let p = parse_policy("# c\narc_max_mb=6144\narc_manage=no\ncritical_guests=r1, dns-a\nexpendable_guests=lab\nbogus\n");
+        assert_eq!(p.arc_max_mb, 6144);
+        assert!(!p.arc_manage && p.zram_manage && p.oom_manage);
+        assert_eq!(p.critical, vec!["r1", "dns-a"]);
+        assert_eq!(adj_for("x", "dns-a", &p), Some(-900));
+        assert_eq!(adj_for("lab", "y", &p), Some(500));
+        assert_eq!(adj_for("o", "o", &p), None);
+        assert!(parse_policy("").arc_manage);
+    }
+
+    #[test]
+    fn kernel_files_parse() {
+        assert_eq!(
+            parse_meminfo("MemTotal:  1000 kB\nMemFree: 1 kB\nMemAvailable: 400 kB\n"),
+            (1000 * 1024, 400 * 1024)
+        );
+        let arc = "c_min 4 100\nc_max 4 31967342592\nsize 4 6891731312\n";
+        assert_eq!(parse_arcstats(arc), Some((6891731312, 31967342592)));
+        let sw = "Filename Type Size Used Priority\n/dev/zram0 partition 8066048 1024 100\n/dev/dm-0 partition 2048 0 1\n";
+        assert_eq!(parse_swaps(sw), (8066048 * 1024, 2048 * 1024, 1024 * 1024));
+        let psi = "some avg10=12.50 avg60=1.00 avg300=0.10 total=5\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=0\n";
+        assert_eq!(parse_psi(psi), (Some(12.5), Some(0.0)));
+    }
+
+    #[test]
+    fn the_frozen_host_shape_warns() {
+        // 31.5 GiB, ARC allowed 100%, 18 GiB guests (7 running), no swap: every warning that would have flagged it
+        let h = evaluate(
+            Headroom {
+                ram_total_mb: 31_500,
+                ram_available_mb: 2_000,
+                guests_committed_mb: 18_432,
+                guests_running: 7,
+                arc_size_mb: Some(6_900),
+                arc_max_mb: Some(31_500),
+                arc_unbounded: true,
+                psi_some_avg10: Some(40.0),
+                ..Default::default()
+            },
+            true,
+        );
+        assert!(h.overcommitted && h.headroom_mb < 0);
+        let all = h.warnings.join("|");
+        for k in ["overcommitted", "unbounded", "no zram", "under 10%", "PSI"] {
+            assert!(all.contains(k), "{k} missing in {all}");
+        }
+    }
+
+    #[test]
+    fn a_healthy_host_is_quiet() {
+        let h = evaluate(
+            Headroom {
+                ram_total_mb: 31_500,
+                ram_available_mb: 9_000,
+                guests_committed_mb: 18_432,
+                guests_running: 7,
+                arc_max_mb: Some(6_144),
+                zram_total_mb: 7_877,
+                psi_some_avg10: Some(0.0),
+                psi_full_avg10: Some(0.0),
+                ..Default::default()
+            },
+            true,
+        );
+        assert!(!h.overcommitted, "{h:?}");
+        assert!(h.warnings.is_empty(), "{:?}", h.warnings);
+    }
+
+    #[test]
+    fn disk_swap_on_a_server_warns() {
+        let h = evaluate(
+            Headroom {
+                ram_total_mb: 8000,
+                ram_available_mb: 4000,
+                arc_max_mb: None,
+                zram_total_mb: 100,
+                disk_swap_mb: 4096,
+                ..Default::default()
+            },
+            true,
+        );
+        assert!(h.warnings.iter().any(|w| w.contains("disk swap")));
+    }
+}

@@ -4756,6 +4756,30 @@ pub async fn get_system_health() -> Result<SystemHealth, ApiError> {
     fetch_json("/system/health").await
 }
 
+/// Host memory headroom (`GET /api/nodes/memory`): committed guest RAM vs host RAM, ARC, zram, PSI, warnings.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct MemoryHeadroom {
+    pub ram_total_mb: u64,
+    pub ram_available_mb: u64,
+    pub guests_committed_mb: u64,
+    pub guests_running: usize,
+    pub arc_size_mb: Option<u64>,
+    pub arc_max_mb: Option<u64>,
+    pub arc_unbounded: bool,
+    pub zram_total_mb: u64,
+    pub zram_used_mb: u64,
+    pub disk_swap_mb: u64,
+    pub psi_some_avg10: Option<f64>,
+    pub psi_full_avg10: Option<f64>,
+    pub headroom_mb: i64,
+    pub overcommitted: bool,
+    pub warnings: Vec<String>,
+}
+
+pub async fn get_memory_headroom() -> Result<MemoryHeadroom, ApiError> {
+    fetch_json("/nodes/memory").await
+}
+
 /// Get services status
 pub async fn get_services_status() -> Result<Vec<ServiceStatus>, ApiError> {
     fetch_json("/system/services").await

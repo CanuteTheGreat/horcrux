@@ -526,6 +526,8 @@ pub async fn run() -> anyhow::Result<()> {
     // Opt-in automatic idle power-down of `power-managed` lab nodes (leader only).
     #[cfg(feature = "cluster")]
     api::idle_power::spawn(state.clone());
+    // Memory headroom guard: bounded ZFS ARC, zram swap, OOM protection of critical guests.
+    api::node_memory::spawn(state.clone());
     // Scheduled vulnerability scans and hardening baseline checks.
     api::security::spawn_scheduler(state.clone());
     api::security::activity::spawn_detector(state.clone());
@@ -625,6 +627,7 @@ pub async fn run() -> anyhow::Result<()> {
         .merge(api::migration_jobs::routes())
         .merge(api::migration_peer::routes())
         .merge(api::node_summary::routes())
+        .merge(api::node_memory::routes())
         .merge(api::guest_state::routes())
         .merge(api::node_disks::routes())
         .merge(api::system_admin::routes(&state))
