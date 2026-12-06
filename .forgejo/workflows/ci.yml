@@ -312,6 +312,16 @@ jobs:
           grep -E '^default = \[.*"cluster"' horcrux-api/Cargo.toml
           grep -E '^\s+\+backup cli \+cluster ' gentoo/app-emulation/horcrux/horcrux-9999.ebuild
 
+      - name: Verify Incus is a default feature
+        run: |
+          grep -qE '^default = \[.*"incus"' horcrux-api/Cargo.toml
+          for ebuild in gentoo/app-emulation/horcrux/horcrux-*.ebuild deploy/gentoo/horcrux-*.ebuild; do
+            grep -qE '^[[:space:]]+.*[[:space:]]\+incus([[:space:]]|$)' "$ebuild" || {
+              echo "::error::Incus is not enabled by default in $ebuild"
+              exit 1
+            }
+          done
+
       - name: Check formatting
         run: |
           bash "$GITHUB_WORKSPACE/ci/mem-probe.sh" mark "Check formatting"
