@@ -2183,22 +2183,186 @@ async fn stop_vm(
     Ok(Json(vm))
 }
 
+/// `DELETE /api/vms/:id?purge=1`: like Proxmox's "Purge from job
+/// configurations", also take the VM out of every backup job (a job left
+/// with no targets is removed) and remove its replication jobs, so no job
+/// keeps failing on a VM that no longer exists. Off by default for API
+/// callers; the UI sends it.
+#[derive(serde::Deserialize, Default)]
+struct DeleteVmQuery {
+    #[serde(default, deserialize_with = "deserialize_flag")]
+    purge: bool,
+    /// Proxmox's "Destroy unreferenced disks owned by guest": also delete
+    /// disk images named for this VM in its disk directories that no VM has
+    /// attached (disks detached with "keep the file").
+    #[serde(default, deserialize_with = "deserialize_flag")]
+    destroy_unreferenced_disks: bool,
+}
+
+/// Is `file` a disk image Horcrux names for VM `id` (`<id>.qcow2`,
+/// `<id>-disk<N>.qcow2`)?
+fn owned_disk_name(id: &str, file: &str) -> bool {
+    file == format!("{id}.qcow2")
+        || file
+            .strip_prefix(&format!("{id}-disk"))
+            .and_then(|r| r.strip_suffix(".qcow2"))
+            .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// Disk images named for `vm` in the directories its disks live in that no
+/// VM (this one included) has attached.
+async fn unreferenced_disks(state: &AppState, vm: &VmConfig) -> Vec<std::path::PathBuf> {
+    let canon = |p: &std::path::Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let mut dirs: Vec<std::path::PathBuf> = vm
+        .disks
+        .iter()
+        .filter_map(|d| std::path::Path::new(&d.path).parent().map(canon))
+        .collect();
+    dirs.sort();
+    dirs.dedup();
+    let attached: std::collections::HashSet<std::path::PathBuf> = state
+        .vm_manager
+        .list_vms()
+        .await
+        .iter()
+        .flat_map(|v| v.disks.iter().map(|d| canon(std::path::Path::new(&d.path))))
+        .collect();
+    let mut out = Vec::new();
+    for dir in dirs {
+        let Ok(mut rd) = tokio::fs::read_dir(&dir).await else {
+            continue;
+        };
+        while let Ok(Some(e)) = rd.next_entry().await {
+            let p = e.path();
+            let named = p
+                .file_name()
+                .and_then(|f| f.to_str())
+                .is_some_and(|f| owned_disk_name(&vm.id, f));
+            if named && p.is_file() && !attached.contains(&canon(&p)) {
+                out.push(p);
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+/// `1`/`true`/`yes` (Proxmox sends `purge=1`).
+fn deserialize_flag<'de, D: serde::Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
+    let s = <String as serde::Deserialize>::deserialize(d)?;
+    Ok(matches!(
+        s.to_ascii_lowercase().as_str(),
+        "1" | "true" | "yes" | "on"
+    ))
+}
+
+/// The backup jobs that change when `vm_id` is purged: `(job, Some(new
+/// targets))` to update, `(job, None)` to delete (it had no other target).
+#[cfg(feature = "backup")]
+fn backup_job_purge_plan(
+    jobs: &[crate::backup::BackupJob],
+    vm_id: &str,
+) -> Vec<(String, Option<Vec<String>>)> {
+    jobs.iter()
+        .filter(|j| j.targets.iter().any(|t| t == vm_id))
+        .map(|j| {
+            let rest: Vec<String> = j.targets.iter().filter(|t| *t != vm_id).cloned().collect();
+            (j.id.clone(), (!rest.is_empty()).then_some(rest))
+        })
+        .collect()
+}
+
+async fn purge_vm_from_jobs(state: &AppState, vm_id: &str) {
+    #[cfg(feature = "backup")]
+    purge_vm_from_backup_jobs(state, vm_id).await;
+    purge_vm_from_replication_jobs(state, vm_id).await;
+}
+
+#[cfg(feature = "backup")]
+async fn purge_vm_from_backup_jobs(state: &AppState, vm_id: &str) {
+    match state.backup_manager.list_jobs().await {
+        Ok(jobs) => {
+            for (job_id, targets) in backup_job_purge_plan(&jobs, vm_id) {
+                let r = match targets {
+                    Some(t) => match jobs.iter().find(|j| j.id == job_id) {
+                        Some(j) => {
+                            let mut j = j.clone();
+                            j.targets = t;
+                            state
+                                .backup_manager
+                                .update_job(&job_id, j)
+                                .await
+                                .map(|_| ())
+                        }
+                        None => Ok(()),
+                    },
+                    None => state.backup_manager.delete_job(&job_id).await,
+                };
+                match r {
+                    Ok(()) => tracing::info!("VM {vm_id} purged from backup job {job_id}"),
+                    Err(e) => {
+                        tracing::warn!("VM {vm_id} deleted, backup job {job_id} kept it: {e}")
+                    }
+                }
+            }
+        }
+        Err(e) => tracing::warn!("VM {vm_id} deleted, backup jobs not purged: {e}"),
+    }
+}
+
+async fn purge_vm_from_replication_jobs(state: &AppState, vm_id: &str) {
+    for job in state.replication_manager.list_jobs().await {
+        if job.source_vm_id == vm_id {
+            match state.replication_manager.delete_job(&job.id).await {
+                Ok(()) => tracing::info!("VM {vm_id}: replication job {} removed", job.id),
+                Err(e) => {
+                    tracing::warn!("VM {vm_id} deleted, replication job {} kept: {e}", job.id)
+                }
+            }
+        }
+    }
+}
+
 async fn delete_vm(
     State(state): State<Arc<AppState>>,
     auth_user: Option<axum::Extension<middleware::auth::AuthUser>>,
     Path(id): Path<String>,
+    q: Option<Query<DeleteVmQuery>>,
 ) -> Result<StatusCode, ApiError> {
     api::protection::ensure_vm_unlocked(&state, &id, "deleting it").await?;
     api::protection::ensure_vm_unprotected(&state, &id).await?;
     // Get VM name before deletion
-    let vm_name = state
-        .vm_manager
-        .get_vm(&id)
-        .await
-        .map(|vm| vm.name)
-        .unwrap_or_else(|_| id.clone());
+    let q = q.map(|Query(q)| q).unwrap_or_default();
+    let before = state.vm_manager.get_vm(&id).await.ok();
+    let vm_name = before
+        .as_ref()
+        .map(|vm| vm.name.clone())
+        .unwrap_or_else(|| id.clone());
+    // found while the VM's disk directories are still known
+    let stray = match (&before, q.destroy_unreferenced_disks) {
+        (Some(vm), true) => unreferenced_disks(&state, vm).await,
+        _ => Vec::new(),
+    };
 
     state.vm_manager.delete_vm(&id).await?;
+    for p in stray {
+        // never under a linked clone (an overlay on that image)
+        let users = state.vm_manager.vms_backed_by(&p).await;
+        if !users.is_empty() {
+            tracing::warn!(
+                "VM {id} deleted; kept {} (base of {})",
+                p.display(),
+                users.join(", ")
+            );
+        } else if let Err(e) = tokio::fs::remove_file(&p).await {
+            tracing::warn!(
+                "VM {id} deleted; could not delete its unused disk {}: {e}",
+                p.display()
+            );
+        } else {
+            tracing::info!("VM {id}: unused disk {} deleted", p.display());
+        }
+    }
     api::protection::forget(&state, &api::protection::vm_key(&id)).await;
     // Its firewall goes with it: the rules used to stay stored, be
     // re-installed at every start, and apply to a new VM with the same id.
@@ -2208,6 +2372,9 @@ async fn delete_vm(
         .await
     {
         tracing::warn!("VM {id} deleted, but its firewall rules stayed: {e}");
+    }
+    if q.purge {
+        purge_vm_from_jobs(&state, &id).await;
     }
 
     // Broadcast VM deleted event
@@ -6486,3 +6653,59 @@ use k8s_handlers::{
     scale_statefulset as k8s_scale_statefulset,
     uncordon_node as k8s_uncordon_node,
 };
+
+#[cfg(all(test, feature = "backup"))]
+mod delete_purge_tests {
+    use super::*;
+
+    fn job(id: &str, targets: &[&str]) -> crate::backup::BackupJob {
+        serde_json::from_value(
+            serde_json::json!({"id": id, "schedule": "daily", "targets": targets}),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn purge_takes_the_vm_out_of_jobs_and_drops_jobs_left_empty() {
+        let jobs = [
+            job("a", &["vm-1", "vm-2"]),
+            job("b", &["vm-1"]),
+            job("c", &["vm-3"]),
+        ];
+        let plan = backup_job_purge_plan(&jobs, "vm-1");
+        assert_eq!(
+            plan,
+            vec![
+                ("a".to_string(), Some(vec!["vm-2".to_string()])),
+                ("b".to_string(), None),
+            ]
+        );
+        assert!(backup_job_purge_plan(&jobs, "vm-9").is_empty());
+    }
+
+    #[test]
+    fn purge_flag_reads_proxmox_style_values() {
+        let q = |s: &str| {
+            let uri: axum::http::Uri = format!("/api/vms/x?{s}").parse().unwrap();
+            Query::<DeleteVmQuery>::try_from_uri(&uri).unwrap().0.purge
+        };
+        assert!(q("purge=1") && q("purge=true"));
+        assert!(!q("purge=0") && !q(""));
+    }
+}
+
+#[cfg(test)]
+mod delete_unused_disk_tests {
+    use super::*;
+
+    #[test]
+    fn only_files_named_for_the_vm_count_as_its_disks() {
+        assert!(owned_disk_name("vm-1", "vm-1.qcow2"));
+        assert!(owned_disk_name("vm-1", "vm-1-disk3.qcow2"));
+        assert!(!owned_disk_name("vm-1", "vm-10.qcow2"));
+        assert!(!owned_disk_name("vm-1", "vm-1-disk.qcow2"));
+        assert!(!owned_disk_name("vm-1", "vm-1-diskx.qcow2"));
+        assert!(!owned_disk_name("vm-1", "vm-1-disk2.qcow2.bak"));
+        assert!(!owned_disk_name("vm-1", "vm-1.serial.log"));
+    }
+}

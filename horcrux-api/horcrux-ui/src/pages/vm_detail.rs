@@ -19,6 +19,8 @@ pub fn VmDetailPage() -> impl IntoView {
     let (inv, set_inv) = create_signal(None::<InvResource>);
     let (tags_text, set_tags_text) = create_signal(String::new());
     let (error, set_error) = create_signal(None::<String>);
+    // The VM doesn't exist (deleted, mistyped link): say so, no forms for it.
+    let (missing, set_missing) = create_signal(false);
     let (notice, set_notice) = create_signal(None::<String>);
     let (power, set_power) = create_signal(None::<api::GuestPolicyView>);
     let (last_exit, set_last_exit) = create_signal(None::<horcrux_common::VmLastExit>);
@@ -36,6 +38,12 @@ pub fn VmDetailPage() -> impl IntoView {
                     crate::titles::set_subject(&v.name);
                     set_vm.set(Some(v));
                     set_error.set(None);
+                    set_missing.set(false);
+                }
+                Err(e) if api::status_of(&e.message) == Some(404) => {
+                    set_vm.set(None);
+                    set_missing.set(true);
+                    return;
                 }
                 Err(e) => set_error.set(Some(e.message)),
             }
@@ -131,6 +139,16 @@ pub fn VmDetailPage() -> impl IntoView {
     };
 
     view! {
+        <Show when=move || !missing.get() fallback=move || view! {
+            <div class="vm-detail" id="vmd-missing">
+                <div class="page-header"><h1>"VM not found"</h1></div>
+                <p class="form-help">{move || format!("There is no VM with the ID {} on this node. It may have been deleted or moved to another node.", id())}</p>
+                <div class="form-row">
+                    <A href="/vms" class="btn btn-primary">"Back to the VM list"</A>
+                    <A href="/vms/create" class="btn">"Create VM"</A>
+                </div>
+            </div>
+        }>
         <div class="vm-detail">
             <div class="page-header"><h1>{move || vm.get().map(|v| format!("{} ({})", v.name, v.id)).unwrap_or_else(id)}</h1>
                 <div class="header-actions">
@@ -140,18 +158,8 @@ pub fn VmDetailPage() -> impl IntoView {
                     </crate::features::IfFeature>
                 </div>
             </div>
-            <nav class="tabs" id="vm-tabs">
-                <A href=move || format!("/vms/{}", id()) class="tab tab-active">"Summary"</A>
-                <A href=move || format!("/vms/{}/hardware", id()) class="tab">"Hardware"</A>
-                <A href=move || format!("/vms/{}/console", id()) class="tab">"Console"</A>
-                <A href=move || format!("/vms/{}/remote-play", id()) class="tab">"Remote Play"</A>
-                <A href=move || format!("/snapshots?vm={}", id()) class="tab">"Snapshots"</A>
-                <crate::features::IfFeature feature="backup">
-                    <A href=move || format!("/backup?guest={}", id()) class="tab" id="vm-tab-backups">"Backups"</A>
-                </crate::features::IfFeature>
-                <A href="/network/firewall-objects" class="tab">"Firewall"</A>
-                <A href="/security/vulnerabilities" class="tab">"Security"</A>
-            </nav>
+            <crate::components::vm_power::VmPowerBar vm=Signal::derive(move || vm.get()) on_changed=Callback::new(move |_| load())/>
+            <crate::components::vm_tabs::VmTabs vm_id=Signal::derive(id) active="Summary"/>
             {move || notice.get().map(|n| view! { <div class="alert alert-info" id="vmd-notice">{n}</div> })}
             {move || error.get().map(|e| view! { <div class="alert alert-error" id="vmd-error">{e}</div> })}
             {move || last_exit.get().map(|e| {
@@ -176,16 +184,18 @@ pub fn VmDetailPage() -> impl IntoView {
             })}
             {move || vm.get().map(|v| view! {
                 <table class="vm-table" id="vmd-summary">
-                    <tr><th>"State"</th><td class="vmd-status">{format!("{:?}", v.status)}</td></tr>
+                    <tr><th>"State"</th><td class="vmd-status">{v.status.to_string()}</td></tr>
                     <tr><th>"CPUs"</th><td>{v.cpus}</td></tr>
                     <tr><th>"Memory"</th><td>{format!("{} MB", v.memory)}</td></tr>
                     <tr><th>"Disks"</th><td>{v.disks.len()}</td></tr>
                     <tr><th>"Pool"</th><td class="vmd-pool">{inv.get().and_then(|i| i.pool).unwrap_or_else(|| "-".into())}</td></tr>
                 </table>
             })}
+            <crate::components::vm_usage::VmUsageGraphs vm_id=Signal::derive(id)
+                running=Signal::derive(move || vm.with(|v| v.as_ref().is_some_and(|v| v.status == horcrux_common::VmStatus::Running)))/>
             <h3>"When the host shuts down or restarts"</h3>
             <div class="form-row">
-                <select id="vmd-stop" prop:value=stop_sel
+                <select id="vmd-stop" aria-label="Shutdown method" prop:value=stop_sel
                     on:change=move |ev| stop_sel.set(event_target_value(&ev))>
                     <option value="">{move || format!("Node default ({})", power.get().map(|p| p.effective.stop_action).unwrap_or_default())}</option>
                     <option value="save">"Save state (resume where it was)"</option>
@@ -228,10 +238,11 @@ pub fn VmDetailPage() -> impl IntoView {
             })}
             <h3>"Tags"</h3>
             <div class="form-row">
-                <input id="vmd-tags" type="text" placeholder="prod, web" style="flex: 3" prop:value=tags_text
+                <input id="vmd-tags" aria-label="Tags" type="text" placeholder="prod, web" style="flex: 3" prop:value=tags_text
                     on:input=move |ev| set_tags_text.set(event_target_value(&ev))/>
                 <button id="vmd-tags-save" class="btn btn-primary" on:click=save_tags>"Save tags"</button>
             </div>
         </div>
+        </Show>
     }
 }

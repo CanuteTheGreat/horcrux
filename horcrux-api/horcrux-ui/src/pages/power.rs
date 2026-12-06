@@ -303,6 +303,7 @@ pub fn GuestPowerPage() -> impl IntoView {
             })}
 
             <h2>"Guests"</h2>
+            <div class="table-container">
             <table class="vm-table" id="power-table">
                 <thead><tr>
                     <th>"Guest"</th><th>"Status"</th><th>"Saved state"</th>
@@ -319,6 +320,7 @@ pub fn GuestPowerPage() -> impl IntoView {
                     }}
                 </tbody>
             </table>
+            </div>
         </div>
     }
 }

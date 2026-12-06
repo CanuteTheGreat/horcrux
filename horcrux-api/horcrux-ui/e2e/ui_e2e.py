@@ -248,7 +248,15 @@ def main():
         # The ONE dialog handler of this page (accepts confirm/prompt). Never add page.once("dialog", ...)
         # next to it: both would accept the same dialog and Playwright raises "Dialog.accept: Cannot
         # accept dialog which is already handled".
-        page.on("dialog", lambda d: d.accept(d.default_value) if d.type == "prompt" else d.accept())
+        # A delete prompt asks for the VM ID (like Proxmox): answer it the way a user does.
+        def answer_dialog(d):
+            if d.type == "prompt":
+                m = re.search(r"Type the VM ID \((.+?)\) to confirm", d.message)
+                d.accept(m.group(1) if m else d.default_value)
+            else:
+                d.accept()
+
+        page.on("dialog", answer_dialog)
 
         # ---- login ---------------------------------------------------------
         page.goto(f"{BASE}/login")
@@ -810,7 +818,7 @@ def main():
                 and vm_posts.append(f"-> {r.status} {r.url}"))
         page.locator("button[type=submit]").click()
         try:
-            page.wait_for_url(f"{BASE}/vms", timeout=120000)
+            page.wait_for_url(re.compile(rf"{re.escape(BASE)}/vms/(?!create$)[^/]+$"), timeout=120000)
         except Exception:
             # Say WHY the form did not navigate (error banner, disabled button, requests seen).
             err = page.locator("p.error")
@@ -823,7 +831,7 @@ def main():
                 "`${e.id || e.name || e.tagName}=${JSON.stringify(e.value)}: ${e.validationMessage}`)")
             name_now = page.locator("#vm-name").input_value() if page.locator("#vm-name").count() else "(no #vm-name)"
             raise AssertionError(
-                f"Create VM did not navigate to /vms from {page.url}: banner={banner!r}; "
+                f"Create VM did not open the new VM's page from {page.url}: banner={banner!r}; "
                 f"submit disabled={btn.is_disabled()}; text={btn.inner_text()!r}; "
                 f"invalid fields={invalid or 'none'}; #vm-name={name_now!r}; "
                 f"POST /api/vms seen: {vm_posts or 'none'}") from None
@@ -921,6 +929,7 @@ def main():
         page.locator(f"tr[data-vm-id='{vid}']").get_by_role("button", name="Stop").click()
         expect(page.locator(f"tr[data-vm-id='{vid}']")).to_contain_text("stopped", timeout=60000)
 
+        vm_power_checks(page, vid)
         s3_gateway_checks(page)
         monitoring_dashboard_checks(page)
         users_edit_checks(page)
@@ -1451,6 +1460,45 @@ def ceph_placement_checks(page):
     print("UI E2E: Ceph page placement panel matches /api/ceph/placement passed")
 
 
+def vm_power_checks(page, vid):
+    """The VM's own page has Proxmox-style power controls that really work (Start, then Stop after its
+    confirmation), a deleted/mistyped VM and an unknown address say so with a way on, and no error text
+    shows "HTTP 4xx" or a raw JSON object. `vid` is stopped on entry and on exit."""
+    page.goto(f"{BASE}/vms/{vid}")
+    bar = page.locator("#vm-power-bar")
+    expect(bar).to_be_visible(timeout=30000)
+    expect(page.locator("#vm-power-state")).to_contain_text("stopped", timeout=30000)
+    expect(page.locator("#vm-power-stop")).to_be_disabled()
+    expect(page.locator("#vm-power-shutdown")).to_be_disabled()
+    page.locator("#vm-power-start").click()
+    expect(page.locator("#vm-power-notice")).to_contain_text("is running", timeout=90000)
+    expect(page.locator("#vm-power-state")).to_contain_text("running", timeout=30000)
+    expect(page.locator("#vm-power-start")).to_be_disabled()
+    page.locator("#vm-power-stop").click()  # confirm accepted by the page's dialog handler
+    expect(page.locator("#vm-power-notice")).to_contain_text("is stopped", timeout=90000)
+    expect(page.locator("#vm-power-state")).to_contain_text("stopped", timeout=30000)
+
+    page.goto(f"{BASE}/vms/no-such-vm-e2e")
+    expect(page.locator("#vmd-missing")).to_contain_text("VM not found", timeout=30000)
+    expect(page.locator("#vmd-missing a[href='/vms']")).to_be_visible()
+    body = page.locator("body").inner_text()
+    assert "HTTP 404" not in body and '{"' not in body, body[:400]
+
+    # the Hardware page has the same power controls and tabs, and a missing VM is explained there too
+    page.goto(f"{BASE}/vms/{vid}/hardware")
+    expect(page.locator("#vm-power-bar")).to_be_visible(timeout=30000)
+    expect(page.locator("#vm-power-start")).to_be_enabled()
+    expect(page.locator("#vm-tabs a", has_text="Summary")).to_have_attribute("href", f"/vms/{vid}")
+    page.goto(f"{BASE}/vms/no-such-vm-e2e/hardware")
+    expect(page.locator("#vm-hw-missing")).to_contain_text("no-such-vm-e2e", timeout=30000)
+    expect(page.locator("#vm-hw-loading")).not_to_contain_text("Loading")
+
+    page.goto(f"{BASE}/no/such/page")
+    expect(page.locator("#page-not-found")).to_contain_text("/no/such/page", timeout=30000)
+    expect(page.locator("#page-not-found a[href='/']")).to_be_visible()
+    print("UI E2E: VM power bar, VM not found, unknown page passed")
+
+
 def vm_hardware_checks(page, vid):
     """ISO library download, VM Hardware page (CD-ROM, boot order, CPUs),
     Host Bridges page, and the Migration Center's resource cards (they were
@@ -1674,7 +1722,8 @@ def storage_volume_checks(page, vid):
     expect(disk1.locator(".vm-create-disk-size")).to_have_value("1")
     expect(page.locator("#vm-create-disk1-bus")).to_have_value("scsi")
     page.locator("button[type=submit]").click()
-    page.wait_for_url(f"{BASE}/vms", timeout=120000)
+    # Create opens the new VM's page (like Proxmox), not the list.
+    page.wait_for_url(re.compile(rf"{re.escape(BASE)}/vms/(?!create$)[^/]+$"), timeout=120000)
     mvm = next(v for v in api_get("/api/vms", tok) if v["name"] == "e2e-ui-multidisk")
     assert len(mvm["disks"]) == 2, mvm["disks"]
     md = mvm["disks"][1]
