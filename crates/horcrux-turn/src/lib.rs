@@ -172,11 +172,12 @@ mod tests {
         pa: SocketAddr,
         mut c: TurnClient,
         tag: &str,
+        password: &str,
     ) {
-        let relayed = c
-            .allocate(&relay.credentials(tag, Duration::from_secs(60)).1)
-            .await
-            .unwrap();
+        // the password must belong to the username the client was built
+        // with: minting a second ticket here could straddle a clock second,
+        // giving a different expiry and a 401
+        let relayed = c.allocate(password).await.unwrap();
         assert!((40000..=40999).contains(&relayed.port()));
         assert_eq!(
             c.mapped.map(|m| m.port()),
@@ -212,12 +213,12 @@ mod tests {
     #[tokio::test]
     async fn relays_over_tcp() {
         let (relay, peer, pa) = relay_with_peer(true).await;
-        let (u, _) = relay.credentials("tcp1", Duration::from_secs(60));
+        let (u, pw) = relay.credentials("tcp1", Duration::from_secs(60));
         let c = client::TurnClient::new_tcp(relay.tcp_addr.unwrap(), &u, Duration::from_secs(5))
             .await
             .unwrap();
         assert_eq!(c.transport, client::Transport::Tcp);
-        stream_flow(&relay, &peer, pa, c, "tcp1").await;
+        stream_flow(&relay, &peer, pa, c, "tcp1", &pw).await;
         // a closed connection drops its allocation
         let (u, p) = relay.credentials("tcp2", Duration::from_secs(60));
         let mut c =
@@ -296,12 +297,12 @@ mod tests {
                 });
             }
         });
-        let (u, _) = relay.credentials("tls1", Duration::from_secs(60));
+        let (u, pw) = relay.credentials("tls1", Duration::from_secs(60));
         let c = client::TurnClient::new_tls(addr, "relay.test", good, &u, Duration::from_secs(5))
             .await
             .unwrap();
         assert_eq!(c.transport, client::Transport::Tls);
-        stream_flow(&relay, &peer, pa, c, "tls1").await;
+        stream_flow(&relay, &peer, pa, c, "tls1", &pw).await;
         assert_eq!(
             alpn_seen.lock().unwrap()[0].as_deref(),
             Some(client::ALPN_TURN)
