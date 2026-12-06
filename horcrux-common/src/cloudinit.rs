@@ -41,7 +41,15 @@ pub struct NetworkConfig {
 /// Ethernet interface configuration
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct EthernetConfig {
-    pub name: String, // e.g., "eth0"
+    /// Netplan id of the NIC (a label only, e.g. "nic0"). It is NEVER matched
+    /// against the kernel interface name: that name changes with the PCI
+    /// slot / machine type (eth0 -> enp0s3 broke DNS on
+    /// 2026-12-06). The NIC is matched by `mac`.
+    pub name: String,
+    /// MAC address of the NIC (the VM's configured one). When set the seed
+    /// matches on it alone, with no interface name and no rename.
+    #[serde(default)]
+    pub mac: Option<String>,
     pub dhcp4: bool,
     pub addresses: Vec<String>, // CIDR notation
     pub gateway4: Option<String>,

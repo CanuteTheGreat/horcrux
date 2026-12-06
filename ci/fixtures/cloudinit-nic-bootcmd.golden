@@ -1,0 +1,2 @@
+bootcmd:
+  - ["sh", "-c", "for f in /etc/systemd/network/*cloud-init*.network; do [ -f \"$f\" ] && grep -q '^MACAddress=' \"$f\" && grep -q '^Name=' \"$f\" && { sed -i '/^Name=/d' \"$f\"; networkctl reload 2>/dev/null; }; done; true"]
