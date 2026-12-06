@@ -269,7 +269,11 @@ def main():
         # ------------------------------------------------------------------ J1 first login
         with step(j, "j1-login", "first login") as _:
             page.goto(BASE + "/", wait_until="load")
-            page.wait_for_timeout(1500)
+            # The redirect happens in the wasm app once it has loaded; on a busy runner that takes longer than any fixed sleep
+            try:
+                page.wait_for_function("() => location.pathname.startsWith('/login')", timeout=30000)
+            except Exception:
+                pass
             j.shot("first-visit")
             expect("j1-login", "redirect-to-login", "/login" in page.url, f"unauthenticated visit did not land on the login page ({page.url})")
             page.locator("input[type=password]").first.wait_for(timeout=30000)
@@ -418,9 +422,13 @@ def main():
             else:
                 vid = vm["id"]
                 page.goto(BASE + "/vms", wait_until="load")
-                page.wait_for_timeout(2000)
                 row = page.locator("tr", has_text=VM_NAME).first
                 start = row.locator("button:has-text('Start')").first
+                # The list renders once the wasm app has loaded and the VM list request answered: wait for the row's button, not a fixed sleep
+                try:
+                    start.wait_for(state="visible", timeout=30000)
+                except Exception:
+                    pass
                 expect("j4-boot-iso", "start-button", start.count() > 0, "no Start button for the new VM in the VM list")
                 if start.count():
                     start.click()

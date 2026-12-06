@@ -1,4 +1,4 @@
-# Security: vulnerability scans and the hardening baseline
+# Security: vulnerability scans, hardening, intrusion detection and file integrity
 
 Security (System menu > Security, or `/security`) has five pages:
 
@@ -16,6 +16,8 @@ Security (System menu > Security, or `/security`) has five pages:
   findings, with top failing clients and users, temporary blocks and click-through filters.
 - **Secrets**: passwords, SSH keys and tokens for guest provisioning, stored encrypted and
   write-only (see "Guest secrets" below), with their audit trail.
+- **Events** (intrusion and integrity): intrusion detection (Linux audit) and file integrity (AIDE) findings, with the
+  Initialize / Check now / Accept current files buttons.
 - **Settings**: everything below, also settable as the declarative `security:` section.
 
 Design and the comparison with other platforms: [design/security-suite.md](design/security-suite.md).
@@ -341,6 +343,42 @@ provisioning still names cannot be deleted. The declarative `guest_secrets:` sec
 names (kind, description) and `provisioning` by VM name; a spec never carries a value, so a declared
 secret that does not exist yet shows as blocked until its value is set.
 
+## Intrusion detection and file integrity (Security > Events)
+
+Two free tools watch the node itself:
+
+- **Linux audit (auditd).** Turn it on in Security > Settings > Intrusion detection. Horcrux
+  writes its rule set to `/etc/audit/rules.d/50-horcrux.rules`, loads it, and enables and
+  starts `auditd` (OpenRC or systemd). It records logins and failed logins, sudo/su use,
+  changes to `/etc/passwd`, `shadow`, `group`, `gshadow`, `sudoers`, `sshd_config`,
+  `/etc/horcrux` and the Horcrux programs, kernel module loads and clock changes, plus any
+  paths you add under "Also watch". Turning it off removes exactly these rules.
+- **File integrity (AIDE).** Turn it on in Security > Settings > File integrity, then press
+  **Initialize** on Security > Events: AIDE records a hash, owner and mode for every file
+  below `/usr`, `/etc` and `/boot` (VM disks, container and data directories are left out).
+  A check then runs every 24 hours at the lowest priority and reports what was added,
+  removed or changed. After updates you expect, press **Accept current files**.
+
+Security > Events lists both, newest first, with filters (source, severity, time, text).
+A user name opens that user's events, and "API audit log" opens what they did through the
+Horcrux API. Events of the kinds in `audit.notify_kinds` and integrity checks with
+differences send a `security` notification (Notifications > channels).
+
+Install the tools with USE `ids` on `app-emulation/horcrux` (Gentoo: `sys-process/audit`,
+`app-forensics/aide`) or the distribution's `auditd` and `aide` packages. Without them the
+page says what is missing. The hardening rules `svc-auditd` and `svc-integrity` pass once
+both are on.
+
+| Event kind | Source | From |
+|---|---|---|
+| `login`, `auth` | audit | PAM: logins (with address), failed authentications |
+| `sudo` | audit | sudo commands (with the command line), su/doas runs |
+| `identity` | audit | accounts, groups, shadow, sudoers, doas.conf, useradd/usermod records |
+| `sshd` | audit | sshd_config and sshd_config.d |
+| `horcrux`, `binaries` | audit | /etc/horcrux, the Horcrux programs |
+| `modules`, `time`, `watch` | audit | module loads, clock changes, your extra paths |
+| `added`, `removed`, `changed`, `summary`, `baseline` | integrity | AIDE |
+
 ## Settings reference
 
 `GET/PUT /api/security/settings`, declarative `security:` (`docs/design/declarative-config.md`).
@@ -398,6 +436,27 @@ secret that does not exist yet shows as blocked until its value is set.
 | `detection.brute_force.block_minutes` | `30` | how long a block lasts |
 | `detection.brute_force.allowlist` | `[]` | addresses / CIDR ranges never counted or blocked |
 | `detection.rules` | 3 starter rules | list of `{id, name, enabled, kinds, path_group, group_by, threshold, window_minutes, severity, cooldown_minutes}`; kinds: `login_failed`, `lockout`, `access_denied`, `rate_limited`, `not_found`, `server_error`, `permission_denied`, `auth_change`, `policy_change`, `brute_force`, `suspicious`, `rule_fired`, `blocked`, `unblocked` |
+| `audit.enabled` | `false` | load the rule set, run auditd, collect events |
+| `audit.rules_file` | `/etc/audit/rules.d/50-horcrux.rules` | the managed rule drop-in |
+| `audit.extra_watch` | `[]` | more files/directories watched for writes (kind `watch`) |
+| `audit.watch_modules` | `true` | record kernel module loads |
+| `audit.watch_time` | `true` | record clock changes |
+| `audit.immutable` | `false` | lock the rules until reboot (`-e 2`) |
+| `audit.backlog` | `8192` | kernel audit backlog |
+| `audit.collect_secs` | `60` | seconds between collections |
+| `audit.notify_kinds` | `identity, sshd, binaries, modules` | kinds that send a notification |
+| `audit.manage_service` | `true` | enable and start auditd |
+| `integrity.enabled` | `false` | scheduled checks and Initialize |
+| `integrity.aide_path` | empty | program; empty = `aide` in PATH |
+| `integrity.paths` | `/usr, /etc, /boot` | directories recorded |
+| `integrity.exclude` | VM, container and data dirs, volatile /etc files | paths left out |
+| `integrity.db_dir` | empty | database; empty = `<data_dir>/security/aide` |
+| `integrity.schedule_hours` | `24` | hours between checks; 0 = on demand only |
+| `integrity.nice` | `19` | CPU niceness (IO is idle class) |
+| `integrity.timeout_secs` | `7200` | a run that takes longer is stopped |
+| `integrity.notify` | `true` | notify when a check finds differences |
+| `integrity.max_file_events` | `200` | per-file events recorded per check |
+| `events.keep` | `20000` | security events kept |
 
 ## API
 
@@ -430,6 +489,10 @@ secret that does not exist yet shows as blocked until its value is set.
 | `GET /api/security/blocks` | clients blocked now | Sys.Audit |
 | `POST /api/security/blocks` `{ip, minutes?, reason?}` | block a client (400 for unsafe addresses, 424 `firewall-missing`) | Sys.Modify |
 | `DELETE /api/security/blocks?ip=` | unblock (404 when not blocked) | Sys.Modify |
+| `GET /api/security/ids` | audit and integrity state | Sys.Audit |
+| `GET /api/security/events?source=&kind=&severity=&user=&q=&since=&until=&limit=&offset=` | events, newest first (`{total, events}`) | Sys.Audit |
+| `POST /api/security/audit/collect` | take in new audit events now (424 `audit-disabled` / `auditd-missing`) | Sys.Modify |
+| `POST /api/security/integrity/init\|check\|accept` | run AIDE (202; 424 `integrity-disabled` / `aide-missing`; 409 no baseline or a run in progress) | Sys.Modify |
 
 ## Not planned: guest introspection
 

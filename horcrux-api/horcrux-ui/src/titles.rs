@@ -92,6 +92,7 @@ fn exact(path: &str) -> Option<&'static str> {
         "/security/activity" => "Security Activity",
         "/security/templates" => "Pentest templates",
         "/security/secrets" => "Guest secrets",
+        "/security/events" => "Security Events",
         "/security/settings" => "Security Settings",
         "/tasks" => "Tasks",
         "/gpu" => "GPU / PCI Passthrough",
