@@ -102,7 +102,19 @@ pub fn VmList() -> impl IntoView {
     let start_vm = move |vm_id: String| {
         set_notice.set(Some(format!("Starting VM {}...", vm_id)));
         spawn_local(async move {
-            let r = api::start_vm(&vm_id).await;
+            let mut r = api::start_vm(&vm_id).await;
+            // One click: a saved state that no longer matches the disks is set
+            // aside (kept) and the VM starts normally.
+            if let Err(e) = &r {
+                if api::is_stale_state_conflict(e)
+                    && vm_power::ask(&format!(
+                        "VM {vm_id} has a saved state that no longer matches its disks, so it cannot be resumed.\n\n\
+                         Discard it and start the VM normally? (The old state is kept aside on the host, not deleted.)"
+                    ))
+                {
+                    r = api::start_vm_discard_state(&vm_id).await;
+                }
+            }
             report(format!("VM {} started", vm_id), r);
         });
     };

@@ -2091,18 +2091,44 @@ async fn emit_vm_state(state: &Arc<AppState>, vm: &VmConfig, old: &str) {
     }
 }
 
+/// VM list/show/start/stop for the root-only local admin socket (no login).
+pub(crate) fn admin_vm_routes() -> Router<Arc<AppState>> {
+    Router::new()
+        .route("/api/vms", get(list_vms))
+        .route("/api/vms/:id", get(get_vm))
+        .route("/api/vms/:id/start", post(start_vm))
+        .route("/api/vms/:id/stop", post(stop_vm))
+}
+
+#[derive(Deserialize, Default)]
+struct StartVmQuery {
+    /// "Discard and start": set a saved state that no longer resumes aside
+    /// (kept, not deleted) and start the VM normally.
+    #[serde(default)]
+    discard_state: bool,
+}
+
 async fn start_vm(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
+    Query(q): Query<StartVmQuery>,
 ) -> Result<Json<VmConfig>, ApiError> {
     api::protection::ensure_vm_unlocked(&state, &id, "starting it").await?;
-    Ok(Json(start_vm_by_id(&state, &id).await?))
+    Ok(Json(start_vm_opts(&state, &id, q.discard_state).await?))
 }
 
 /// Start a VM the way the Start button does (resume from saved state when
 /// there is one, HA intent, events, unattended-install cleanup); also used
 /// by Wake-on-LAN (api::remote_play).
 pub(crate) async fn start_vm_by_id(state: &Arc<AppState>, id: &str) -> Result<VmConfig, ApiError> {
+    start_vm_opts(state, id, false).await
+}
+
+pub(crate) async fn start_vm_opts(
+    state: &Arc<AppState>,
+    id: &str,
+    discard_state: bool,
+) -> Result<VmConfig, ApiError> {
     let state = state.clone();
     let id = id.to_string();
     let old_status = state
@@ -2120,8 +2146,25 @@ pub(crate) async fn start_vm_by_id(state: &Arc<AppState>, id: &str) -> Result<Vm
     // A guest with saved state resumes from it (starting it cold would make
     // the saved state stale).
     let vm = if api::guest_state::engine::has_saved(&state, api::guest_state::GuestKind::Vm, &id) {
-        api::guest_state::engine::resume_guest(&state, api::guest_state::GuestKind::Vm, &id)
-            .await?;
+        if discard_state {
+            let g =
+                api::guest_state::engine::find_guest(&state, api::guest_state::GuestKind::Vm, &id)
+                    .await?;
+            api::guest_state::engine::discard_and_start(&state, &g).await?;
+        } else if let Err(e) =
+            api::guest_state::engine::resume_guest(&state, api::guest_state::GuestKind::Vm, &id)
+                .await
+        {
+            return Err(match e {
+                horcrux_common::Error::Conflict(m) => horcrux_common::Error::Conflict(format!(
+                    "{m} Use \"Discard and start\" (CLI: horcrux vm start {id} --discard-state; \
+                     API: POST /api/vms/{id}/start?discard_state=true): the stale state is set \
+                     aside, not deleted, and the VM starts normally."
+                ))
+                .into(),
+                e => e.into(),
+            });
+        }
         state.vm_manager.get_vm(&id).await?
     } else {
         state.vm_manager.start_vm(&id).await?

@@ -16,6 +16,7 @@ struct GuestRow {
     saved: String,
     stop_action: String,
     start_action: String,
+    critical: String,
     note: String,
 }
 
@@ -107,6 +108,14 @@ pub async fn handle_power_command(
                     },
                     stop_action: g["policy"]["stop_action"].as_str().unwrap_or("").into(),
                     start_action: g["policy"]["start_action"].as_str().unwrap_or("").into(),
+                    critical: match (
+                        g["policy"]["critical"].as_bool().unwrap_or(false),
+                        g["critical_health"]["state"].as_str(),
+                    ) {
+                        (false, _) => "-".into(),
+                        (true, Some(h)) => format!("critical: {h}"),
+                        (true, None) => "critical".into(),
+                    },
                     note: g["save_blocker"].as_str().unwrap_or("").into(),
                 })
                 .collect();
@@ -189,6 +198,9 @@ pub async fn handle_power_command(
             delay,
             order,
             guest_hibernate,
+            critical,
+            depends_on,
+            health_check,
             clear,
         } => {
             let path = format!("/api/{}/{}/power-policy", base(&kind)?, enc(&id));
@@ -212,6 +224,15 @@ pub async fn handle_power_command(
                 }
                 if let Some(h) = guest_hibernate {
                     o["guest_hibernate"] = json!(h);
+                }
+                if let Some(c) = critical {
+                    o["critical"] = json!(c);
+                }
+                if let Some(d) = depends_on {
+                    o["depends_on"] = json!(d);
+                }
+                if let Some(h) = health_check {
+                    o["health_check"] = json!(h);
                 }
                 o
             };

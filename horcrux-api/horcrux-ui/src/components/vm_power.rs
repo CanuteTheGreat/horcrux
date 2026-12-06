@@ -137,7 +137,13 @@ pub fn confirm_delete(id: &str, running: bool) -> bool {
 /// result. `Ok(true)` = reached, `Ok(false)` = still changing when we stopped waiting.
 pub async fn run_power_action(id: &str, action: PowerAction) -> Result<bool, api::ApiError> {
     match action {
-        PowerAction::Start => api::start_vm(id).await?,
+        PowerAction::Start => match api::start_vm(id).await {
+            Err(e) if api::is_stale_state_conflict(&e) && ask(&format!(
+                "VM {id} has a saved state that no longer matches its disks, so it cannot be resumed.\n\n\
+                 Discard it and start the VM normally? (The old state is kept aside on the host, not deleted.)"
+            )) => api::start_vm_discard_state(id).await?,
+            r => r?,
+        },
         PowerAction::Shutdown => {
             api::shutdown_vm(id, 120, false).await?;
         }

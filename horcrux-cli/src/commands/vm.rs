@@ -165,9 +165,17 @@ pub async fn handle_vm_command(
             }
         }
 
-        VmCommands::Start { id } => {
+        VmCommands::Start { id, discard_state } => {
+            let q = if discard_state {
+                "?discard_state=true"
+            } else {
+                ""
+            };
             let vm: VmConfig = api
-                .post(&format!("/api/vms/{}/start", id), &serde_json::json!({}))
+                .post(
+                    &format!("/api/vms/{}/start{}", id, q),
+                    &serde_json::json!({}),
+                )
                 .await?;
             output::print_started("VM", &vm.name);
         }

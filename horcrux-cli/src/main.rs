@@ -250,6 +250,16 @@ pub enum PowerCommands {
         /// Passthrough VMs hibernate themselves at host shutdown: true | false
         #[arg(long)]
         guest_hibernate: Option<bool>,
+        /// Infrastructure guest (router, DNS): never RAM-saved; clean shutdown at host
+        /// stop, cold start first at boot, watched by the boot health gate: true | false
+        #[arg(long)]
+        critical: Option<bool>,
+        /// Guests (ids) that must be up first, comma separated (critical guests only)
+        #[arg(long, value_delimiter = ',')]
+        depends_on: Option<Vec<String>>,
+        /// Boot health check: qga | running | tcp:<host>:<port>
+        #[arg(long)]
+        health_check: Option<String>,
         /// Remove all overrides (follow the node default)
         #[arg(long)]
         clear: bool,
@@ -346,7 +356,14 @@ enum VmCommands {
         clear: bool,
     },
     /// Start a VM
-    Start { id: String },
+    Start {
+        id: String,
+        /// The VM has a saved state that no longer resumes (its disks changed
+        /// since): set that state aside (kept, not deleted) and start the VM
+        /// normally ("discard and start")
+        #[arg(long)]
+        discard_state: bool,
+    },
     /// Stop a VM
     Stop { id: String },
     /// Restart a VM
@@ -1367,14 +1384,31 @@ async fn main() -> Result<()> {
         let local = std::path::PathBuf::from("/etc/horcrux/ssl/ca.pem");
         std::fs::File::open(&local).is_ok().then_some(local)
     });
-    let api_client = api::ApiClient::with_tls(&cli.server, ca_cert.as_deref(), cli.insecure)?;
+    let api_key = resolve_api_key(cli.api_key.as_deref(), cli.api_key_file.as_deref())?;
+    // Root on the manager's host: the local admin socket, no login (so recovery
+    // never depends on a cached token that has expired). `power` and `vm` only.
+    let served = matches!(cli.command, Commands::Power { .. } | Commands::Vm { .. });
+    let sock = std::path::Path::new(api::LOCAL_ADMIN_SOCKET);
+    let use_socket = api::prefer_local_socket(
+        std::env::var_os("HORCRUX_SERVER").is_some() || cli.server != "https://localhost",
+        api_key.is_some(),
+        api::running_as_root(),
+        tokio::net::UnixStream::connect(sock).await.is_ok(),
+        served,
+        std::env::var_os("HORCRUX_NO_LOCAL_SOCKET").is_some(),
+    );
+    let api_client = if use_socket {
+        api::ApiClient::with_unix_socket(sock)?
+    } else {
+        api::ApiClient::with_tls(&cli.server, ca_cert.as_deref(), cli.insecure)?
+    };
 
-    // Load token from config if available
-    if let Some(token) = &config.token {
+    // Load token from config if available (not needed on the local socket)
+    if let (false, Some(token)) = (use_socket, &config.token) {
         api_client.set_token(token.clone()).await;
     }
     // A service account's API key beats a stored login token.
-    if let Some(key) = resolve_api_key(cli.api_key.as_deref(), cli.api_key_file.as_deref())? {
+    if let Some(key) = api_key {
         api_client.set_token(key).await;
     }
 

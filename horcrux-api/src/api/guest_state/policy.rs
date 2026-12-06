@@ -118,6 +118,9 @@ pub struct NodePolicy {
     /// Whether a VM that owns host devices (SR-IOV functions, vGPU) is
     /// saved when the kernel says their drivers can migrate state.
     pub device_save: DeviceSaveMode,
+    /// Minutes after a critical guest was started before the boot health
+    /// gate reports it as not reachable (0 = 5).
+    pub critical_gate_minutes: u32,
 }
 
 impl Default for NodePolicy {
@@ -143,6 +146,7 @@ impl Default for NodePolicy {
             guest_agent_path_windows:
                 r"C:\Program Files\Horcrux\Guest Tools\horcrux-guest-agent.exe".into(),
             device_save: DeviceSaveMode::Auto,
+            critical_gate_minutes: 5,
         }
     }
 }
@@ -242,10 +246,38 @@ pub struct GuestOverride {
     /// Hibernate through the guest agent when state cannot be saved
     /// (passthrough hardware); `None` = the node default.
     pub guest_hibernate: Option<bool>,
+    /// Infrastructure guest (router, DNS, ...): never saved or resumed from
+    /// RAM. Clean shutdown at host stop, a cold start at boot before every
+    /// other guest, after the guests in `depends_on`, and watched by the
+    /// boot health gate.
+    pub critical: Option<bool>,
+    /// Guests (ids) that must be up and reachable before this one starts
+    /// (router first, then DNS). Only honoured for critical guests.
+    pub depends_on: Option<Vec<String>>,
+    /// How the boot health gate decides this guest is reachable:
+    /// `qga` (guest agent answers; the default for a VM), `tcp:<host>:<port>`
+    /// or `running` (the guest is merely up).
+    pub health_check: Option<String>,
+}
+
+/// `qga` | `running` | `tcp:<host>:<port>`
+pub fn valid_health_check(h: &str) -> bool {
+    match h {
+        "qga" | "running" => true,
+        _ => h
+            .strip_prefix("tcp:")
+            .and_then(|a| a.rsplit_once(':'))
+            .is_some_and(|(host, port)| !host.is_empty() && port.parse::<u16>().is_ok()),
+    }
 }
 
 impl GuestOverride {
     pub fn validate(&self) -> std::result::Result<(), String> {
+        if let Some(h) = self.health_check.as_deref().filter(|h| !h.is_empty()) {
+            if !valid_health_check(h) {
+                return Err("health_check must be qga, running or tcp:<host>:<port>".into());
+            }
+        }
         if self.start_delay_secs.is_some_and(|d| d > 86400) {
             return Err("start_delay_secs must be at most 86400".into());
         }
@@ -271,6 +303,10 @@ pub struct Effective {
     pub guest_agent_path_linux: String,
     pub guest_agent_path_windows: String,
     pub device_save: DeviceSaveMode,
+    pub critical: bool,
+    pub depends_on: Vec<String>,
+    pub health_check: Option<String>,
+    pub critical_gate_minutes: u32,
 }
 
 /// Combine node default and override (pure, unit-tested).
@@ -280,10 +316,38 @@ pub fn combine(node: &NodePolicy, o: &GuestOverride, default_dir: PathBuf) -> Ef
             .filter(|s| !s.trim().is_empty())
             .map(PathBuf::from)
     };
+    let critical = o.critical.unwrap_or(false);
+    // A critical guest never depends on a RAM-state resume: whatever the
+    // node default says, it is shut down cleanly and cold-started first.
+    let stop_action = match o.stop_action.unwrap_or(node.stop_action) {
+        StopAction::Poweroff => StopAction::Poweroff,
+        _ if critical => StopAction::Shutdown,
+        a => a,
+    };
     Effective {
-        stop_action: o.stop_action.unwrap_or(node.stop_action),
-        start_action: o.start_action.unwrap_or(node.start_action),
-        start_delay_secs: o.start_delay_secs.unwrap_or(node.start_delay_secs),
+        critical,
+        depends_on: if critical {
+            o.depends_on.clone().unwrap_or_default()
+        } else {
+            Vec::new()
+        },
+        health_check: o.health_check.clone().filter(|h| !h.is_empty()),
+        critical_gate_minutes: if node.critical_gate_minutes == 0 {
+            5
+        } else {
+            node.critical_gate_minutes
+        },
+        stop_action,
+        start_action: if critical {
+            StartAction::Always
+        } else {
+            o.start_action.unwrap_or(node.start_action)
+        },
+        start_delay_secs: if critical {
+            o.start_delay_secs.unwrap_or(0)
+        } else {
+            o.start_delay_secs.unwrap_or(node.start_delay_secs)
+        },
         start_order: o.start_order.unwrap_or(1000),
         save_dir: dir(&o.save_dir)
             .or_else(|| dir(&node.save_dir))
@@ -292,7 +356,7 @@ pub fn combine(node: &NodePolicy, o: &GuestOverride, default_dir: PathBuf) -> Ef
         shutdown_timeout_secs: node.shutdown_timeout_secs,
         save_fallback: node.save_fallback,
         save_encryption: node.save_encryption,
-        guest_hibernate: o.guest_hibernate.unwrap_or(node.guest_hibernate),
+        guest_hibernate: !critical && o.guest_hibernate.unwrap_or(node.guest_hibernate),
         hibernate_timeout_secs: node.hibernate_timeout_secs,
         hibernate_probe_secs: node.hibernate_probe_secs,
         guest_agent_path_linux: node.guest_agent_path_linux.clone(),
@@ -363,6 +427,43 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_critical_guest_is_shut_down_cleanly_and_started_cold() {
+        let node = NodePolicy::default(); // Save / ResumeIfRunning
+        let o = GuestOverride {
+            critical: Some(true),
+            depends_on: Some(vec!["router".into()]),
+            ..Default::default()
+        };
+        let e = combine(&node, &o, PathBuf::from("/s"));
+        assert!(e.critical);
+        assert_eq!(e.stop_action, StopAction::Shutdown);
+        assert_eq!(e.start_action, StartAction::Always);
+        assert!(!e.guest_hibernate);
+        assert_eq!(e.depends_on, ["router"]);
+        // not critical: depends_on is ignored, the node default stands
+        let e = combine(
+            &node,
+            &GuestOverride {
+                depends_on: Some(vec!["x".into()]),
+                ..Default::default()
+            },
+            PathBuf::from("/s"),
+        );
+        assert!(!e.critical && e.depends_on.is_empty());
+        assert_eq!(e.stop_action, StopAction::Save);
+    }
+
+    #[test]
+    fn health_checks_are_validated() {
+        for ok in ["qga", "running", "tcp:10.0.0.3:53", "tcp:dns.lan:53"] {
+            assert!(valid_health_check(ok), "{ok}");
+        }
+        for bad in ["", "tcp:", "tcp:host", "tcp::53", "tcp:h:99999", "ping"] {
+            assert!(!valid_health_check(bad), "{bad}");
+        }
+    }
+
+    #[test]
     fn defaults_follow_hyper_v() {
         let n = NodePolicy::default();
         assert_eq!(n.stop_action, StopAction::Save);
@@ -390,6 +491,7 @@ mod tests {
             start_order: Some(1),
             save_dir: Some("/mnt/slow".into()),
             guest_hibernate: Some(false),
+            ..Default::default()
         };
         let e = combine(&node, &o, "/d".into());
         assert_eq!(e.stop_action, StopAction::Poweroff);

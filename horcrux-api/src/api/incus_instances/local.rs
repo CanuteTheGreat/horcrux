@@ -1,9 +1,7 @@
 //! Root-only local access to the running manager. The socket serves only
 //! the Incus discovery/adoption routes and a view of the guest-power list.
 use super::{routes, AdoptRequest};
-use crate::api::guest_state::engine;
 use crate::AppState;
-use axum::{extract::State, routing::get, Json};
 use hyper::server::conn::http1;
 use hyper_util::{rt::TokioIo, service::TowerToHyperService};
 use nix::unistd::Uid;
@@ -16,7 +14,7 @@ use std::time::Duration;
 use tokio::net::{UnixListener, UnixStream};
 use tokio::task::{JoinHandle, JoinSet};
 
-const SOCKET: &str = "/run/horcrux-incus-admin.sock";
+pub const SOCKET: &str = "/run/horcrux-incus-admin.sock";
 
 pub struct Listener(JoinHandle<()>);
 
@@ -61,8 +59,13 @@ pub async fn start(state: &Arc<AppState>) -> Option<Listener> {
         tracing::warn!("Cannot set Incus admin socket permissions: {e}");
         return None;
     }
+    // Recovery never needs a login: root on the host may run the guest-power
+    // commands (status, discard, save, resume, policy) and start/stop/list
+    // VMs through this socket (peer uid 0 only, mode 0600), the same way
+    // `horcrux-api incus ...` works.
     let app = routes()
-        .route("/api/nodes/guest-power", get(guest_power_list))
+        .merge(crate::api::guest_state::routes())
+        .merge(crate::app::admin_vm_routes())
         .with_state(state.clone());
     Some(Listener(tokio::spawn(async move {
         let mut connections = JoinSet::new();
@@ -86,10 +89,6 @@ pub async fn start(state: &Arc<AppState>) -> Option<Listener> {
             }
         }
     })))
-}
-
-async fn guest_power_list(State(state): State<Arc<AppState>>) -> Json<Vec<engine::GuestView>> {
-    Json(engine::guest_views(&state).await)
 }
 
 fn request(method: Method, path: &str) -> anyhow::Result<RequestBuilder> {

@@ -221,9 +221,12 @@ fn write_manifest(state: &AppState, m: &Manifest) {
 }
 
 /// Remove the index first (so the state can never be resumed again), then
-/// the state files.
-fn delete_saved(state: &AppState, s: &SavedGuest) {
+/// the state files and the ZFS snapshots that vouched for the disks.
+async fn delete_saved(state: &AppState, s: &SavedGuest) {
     let _ = std::fs::remove_file(index_path(state, s.kind, &s.id));
+    if let Some(v) = &s.vm {
+        crate::vm::savestate::drop_zfs_snapshots(&v.stamps).await;
+    }
     let dir = Path::new(&s.state_dir);
     let ours = dir
         .file_name()
@@ -235,6 +238,39 @@ fn delete_saved(state: &AppState, s: &SavedGuest) {
     if ours && !s.state_dir.is_empty() {
         let _ = std::fs::remove_dir_all(dir);
     }
+}
+
+/// Set a saved state aside instead of deleting it: the index goes (so it can
+/// never be resumed or block a start again) and the state directory is
+/// renamed to `stale-<kind>-<id>-<time>` next to where it was, with the old
+/// index inside as `index.json`. Returns where it went. Nothing is removed;
+/// an administrator deletes the directory when the state is no longer wanted.
+pub async fn quarantine_saved(state: &AppState, s: &SavedGuest) -> Option<PathBuf> {
+    let _ = std::fs::remove_file(index_path(state, s.kind, &s.id));
+    if let Some(v) = &s.vm {
+        // the snapshot only matters to a resume; the stale state is not one
+        crate::vm::savestate::drop_zfs_snapshots(&v.stamps).await;
+    }
+    let dir = Path::new(&s.state_dir);
+    if s.state_dir.is_empty() || !dir.is_dir() {
+        return None;
+    }
+    let stamp = chrono::Utc::now().format("%Y%m%dT%H%M%SZ");
+    let aside = dir.with_file_name(format!("stale-{}-{}-{stamp}", s.kind.prefix(), safe(&s.id)));
+    if let Err(e) = std::fs::rename(dir, &aside) {
+        warn!(
+            "{} {}: cannot move the stale saved state {} aside: {e}; it stays where it is",
+            s.kind.prefix(),
+            s.id,
+            dir.display()
+        );
+        return Some(dir.to_path_buf());
+    }
+    let _ = std::fs::write(
+        aside.join("index.json"),
+        serde_json::to_string_pretty(s).unwrap_or_default(),
+    );
+    Some(aside)
 }
 
 // ----------------------------------------------------------- guest lookup
@@ -720,7 +756,7 @@ async fn resume_locked(state: &Arc<AppState>, k: GuestKind, id: &str) -> Result<
                 .await;
         }
     }
-    delete_saved(state, &saved);
+    delete_saved(state, &saved).await;
     info!("resumed {} {} from its saved state", k.prefix(), id);
     Ok(())
 }
@@ -753,7 +789,7 @@ pub async fn discard_guest(state: &Arc<AppState>, k: GuestKind, id: &str) -> Res
             .discard_container_state(id, &Path::new(&saved.state_dir).join("ckpt"))
             .await;
     }
-    delete_saved(state, &saved);
+    delete_saved(state, &saved).await;
     record(state, k, id, "discard", "discarded", true, None).await;
     Ok(())
 }
@@ -1112,6 +1148,294 @@ async fn ha_managed(state: &Arc<AppState>, kind: GuestKind, id: &str) -> bool {
     false
 }
 
+/// Resume a guest from its saved state; when that is refused or fails, do
+/// NOT leave the guest stopped: set the state aside (kept, never deleted) and
+/// cold-start it. Returns `(action, ok, message)` for the boot report.
+/// A guest is only ever cold-started here when it is not running.
+pub async fn resume_or_cold_start(
+    state: &Arc<AppState>,
+    g: &GuestInfo,
+) -> (&'static str, bool, Option<String>) {
+    let _guard = match lock_guest(g.kind, &g.id) {
+        Ok(g) => g,
+        Err(e) => return ("failed", false, Some(e.to_string())),
+    };
+    let why = match resume_locked(state, g.kind, &g.id).await {
+        Ok(_) => return ("resumed", true, None),
+        Err(e) => e.to_string(),
+    };
+    // a resume that got as far as starting the guest leaves it running: done
+    if find_guest(state, g.kind, &g.id)
+        .await
+        .map(|n| n.is_up())
+        .unwrap_or(false)
+    {
+        return ("resumed", true, Some(format!("resume reported: {why}")));
+    }
+    warn!(
+        "{} {}: resuming the saved state failed ({why}); setting it aside and cold-starting the guest",
+        g.kind.prefix(),
+        g.id
+    );
+    let aside = match load_saved(state, g.kind, &g.id) {
+        Some(sv) => quarantine_saved(state, &sv).await,
+        None => None,
+    };
+    let kept = aside
+        .map(|a| format!("The stale saved state was kept at {}.", a.display()))
+        .unwrap_or_else(|| "The stale saved state record was removed.".into());
+    match start_plain(state, g).await {
+        Ok(_) => (
+            "cold-started",
+            true,
+            Some(format!(
+                "Resuming the saved state failed ({why}); the guest was started normally instead. {kept}"
+            )),
+        ),
+        Err(e) => (
+            "failed",
+            false,
+            Some(format!(
+                "Resuming the saved state failed ({why}) and the normal start failed too: {e}. {kept}"
+            )),
+        ),
+    }
+}
+
+/// Start `g` normally even though it has a saved state: set the state aside
+/// first (the "discard and start" action). The state is kept, not deleted.
+pub async fn discard_and_start(state: &Arc<AppState>, g: &GuestInfo) -> Result<()> {
+    let _guard = lock_guest(g.kind, &g.id)?;
+    if g.is_up() {
+        return Err(Error::Conflict(format!("{} is already running", g.name)));
+    }
+    let aside = match load_saved(state, g.kind, &g.id) {
+        Some(sv) => quarantine_saved(state, &sv).await,
+        None => None,
+    };
+    start_plain(state, g).await?;
+    record(
+        state,
+        g.kind,
+        &g.id,
+        "discard-and-start",
+        "started",
+        true,
+        aside.map(|a| format!("The saved state was set aside at {}", a.display())),
+    )
+    .await;
+    Ok(())
+}
+
+/// Order critical guests so every guest comes after the critical guests it
+/// `depends_on` (ids or names), otherwise by the given order. Pure.
+/// `items` = (id, name, depends_on). Cycles and unknown names are ignored
+/// (the remaining guests keep their order).
+pub fn dependency_order(items: &[(String, String, Vec<String>)]) -> Vec<usize> {
+    let mut out: Vec<usize> = Vec::new();
+    let mut left: Vec<usize> = (0..items.len()).collect();
+    while !left.is_empty() {
+        let pick = left.iter().position(|&i| {
+            items[i].2.iter().all(|d| {
+                let known = items
+                    .iter()
+                    .position(|o| &o.0 == d || &o.1 == d)
+                    .filter(|&j| j != i);
+                known.is_none_or(|j| out.contains(&j))
+            })
+        });
+        // a cycle: take the first one rather than hang
+        out.push(left.remove(pick.unwrap_or(0)));
+    }
+    out
+}
+
+/// Is the guest up and answering the way its policy says?
+pub async fn probe_ready(
+    state: &Arc<AppState>,
+    g: &GuestInfo,
+    eff: &Effective,
+) -> std::result::Result<(), String> {
+    let cur = find_guest(state, g.kind, &g.id)
+        .await
+        .map_err(|e| e.to_string())?;
+    if !cur.is_up() {
+        return Err(format!("{} is not running", cur.name));
+    }
+    match eff.health_check.as_deref() {
+        Some("running") => Ok(()),
+        Some(h) if h.starts_with("tcp:") => {
+            let addr = &h[4..];
+            match tokio::time::timeout(Duration::from_secs(3), tokio::net::TcpStream::connect(addr))
+                .await
+            {
+                Ok(Ok(_)) => Ok(()),
+                Ok(Err(e)) => Err(format!("{addr}: {e}")),
+                Err(_) => Err(format!("{addr}: timed out")),
+            }
+        }
+        _ => {
+            // qga (default): the guest agent answers; no agent channel = up is all we can know
+            if cur.kind == GuestKind::Vm && cur.qemu {
+                if let Ok(Some(sock)) = state.vm_manager.guest_agent_socket(&cur.id).await {
+                    return crate::vm::devices::qga_exec(
+                        &sock,
+                        "guest-ping",
+                        serde_json::json!({}),
+                        4,
+                    )
+                    .await
+                    .map(|_| ())
+                    .map_err(|e| format!("guest agent: {e}"));
+                }
+            }
+            Ok(())
+        }
+    }
+}
+
+async fn wait_ready(
+    state: &Arc<AppState>,
+    g: &GuestInfo,
+    eff: &Effective,
+    limit: Duration,
+) -> std::result::Result<(), String> {
+    let end = tokio::time::Instant::now() + limit;
+    loop {
+        match probe_ready(state, g, eff).await {
+            Ok(()) => return Ok(()),
+            Err(e) if tokio::time::Instant::now() >= end => return Err(e),
+            Err(_) => tokio::time::sleep(Duration::from_secs(5)).await,
+        }
+    }
+}
+
+/// What the boot health gate knows about one critical guest.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CriticalHealth {
+    pub kind: GuestKind,
+    pub id: String,
+    pub name: String,
+    /// `starting` | `ok` | `unreachable` | `start-failed`
+    pub state: String,
+    pub detail: Option<String>,
+    pub started_at: String,
+    pub updated_at: String,
+}
+
+fn critical_health_path(state: &AppState) -> PathBuf {
+    root(state).join("critical-health.json")
+}
+
+pub fn read_critical_health(state: &AppState) -> Vec<CriticalHealth> {
+    std::fs::read_to_string(critical_health_path(state))
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_default()
+}
+
+fn write_critical_health(state: &AppState, v: &[CriticalHealth]) {
+    let _ = write_atomic(
+        &critical_health_path(state),
+        serde_json::to_string_pretty(v)
+            .unwrap_or_default()
+            .as_bytes(),
+    );
+}
+
+/// The boot health gate: after the boot pass, every critical guest must
+/// answer within its `critical_gate_minutes`. The verdict is in
+/// `<data>/saved-state/critical-health.json` and the guest's power result
+/// (`phase boot-health`); an unreachable guest is logged at ERROR with the
+/// words `CRITICAL GUEST UNREACHABLE` (what the monitoring lanes watch).
+/// It keeps checking so the file turns `ok` once the guest answers.
+async fn critical_gate(state: Arc<AppState>, started: Vec<(GuestInfo, Effective, bool)>) {
+    let now = || chrono::Utc::now().to_rfc3339();
+    let t0 = tokio::time::Instant::now();
+    let mut h: Vec<CriticalHealth> = started
+        .iter()
+        .map(|(g, _, ok)| CriticalHealth {
+            kind: g.kind,
+            id: g.id.clone(),
+            name: g.name.clone(),
+            state: if *ok { "starting" } else { "start-failed" }.into(),
+            detail: None,
+            started_at: now(),
+            updated_at: now(),
+        })
+        .collect();
+    write_critical_health(&state, &h);
+    let mut alerted = vec![false; h.len()];
+    for round in 0u32..(24 * 3600 / 10) {
+        let mut changed = false;
+        for (i, (g, eff, started_ok)) in started.iter().enumerate() {
+            if !started_ok || h[i].state == "ok" {
+                continue;
+            }
+            let limit = Duration::from_secs(eff.critical_gate_minutes as u64 * 60);
+            match probe_ready(&state, g, eff).await {
+                Ok(()) => {
+                    h[i].state = "ok".into();
+                    h[i].detail = None;
+                    h[i].updated_at = now();
+                    changed = true;
+                    if alerted[i] {
+                        info!("critical guest {} is reachable again", g.name);
+                        record(
+                            &state,
+                            g.kind,
+                            &g.id,
+                            "boot-health",
+                            "reachable",
+                            true,
+                            None,
+                        )
+                        .await;
+                    }
+                }
+                Err(e) if t0.elapsed() >= limit && !alerted[i] => {
+                    alerted[i] = true;
+                    let msg = format!(
+                        "{} not reachable {} minutes after the boot pass started it: {e}",
+                        g.name, eff.critical_gate_minutes
+                    );
+                    tracing::error!("CRITICAL GUEST UNREACHABLE: {msg}");
+                    h[i].state = "unreachable".into();
+                    h[i].detail = Some(msg.clone());
+                    h[i].updated_at = now();
+                    changed = true;
+                    record(
+                        &state,
+                        g.kind,
+                        &g.id,
+                        "boot-health",
+                        "unreachable",
+                        false,
+                        Some(msg),
+                    )
+                    .await;
+                }
+                Err(e) => {
+                    if h[i].detail.as_deref() != Some(e.as_str()) && h[i].state == "starting" {
+                        h[i].detail = Some(e);
+                        changed = true;
+                    }
+                }
+            }
+        }
+        if changed {
+            write_critical_health(&state, &h);
+        }
+        if h.iter()
+            .all(|x| x.state == "ok" || x.state == "start-failed")
+        {
+            break;
+        }
+        // after the first minutes the guests rarely change: slow down
+        tokio::time::sleep(Duration::from_secs(if round < 60 { 10 } else { 30 })).await;
+    }
+}
+
 /// What to do with a guest at boot (pure; unit-tested).
 pub fn boot_decision(start: StartAction, has_saved: bool, was_running: bool) -> BootAction {
     match start {
@@ -1170,18 +1494,45 @@ pub async fn boot_all(state: &Arc<AppState>, force: bool) -> Report {
         let eff = policy::effective(state, g.kind, &g.id).await;
         let was_running = was.iter().any(|w| w.kind == g.kind && w.id == g.id);
         let saved = has_saved(state, g.kind, &g.id);
-        let act = ha_boot_override(
+        let mut act = ha_boot_override(
             boot_decision(eff.start_action, saved, was_running),
             ha_managed(state, g.kind, &g.id).await,
         );
-        plan.push((eff.start_order, eff.start_delay_secs, g, act, saved));
+        // A critical guest never depends on a RAM-state resume: always a cold start.
+        if eff.critical && act != BootAction::LeaveToHa {
+            act = BootAction::Start;
+        }
+        plan.push((eff.start_order, eff.start_delay_secs, g, act, saved, eff));
     }
-    plan.sort_by(|a, b| (a.0, a.1, &a.2.name).cmp(&(b.0, b.1, &b.2.name)));
+    plan.sort_by(|a, b| {
+        (!a.5.critical, a.0, a.1, &a.2.name).cmp(&(!b.5.critical, b.0, b.1, &b.2.name))
+    });
+    // critical guests first, each after the critical guests it depends on
+    let ncrit = plan.iter().take_while(|p| p.5.critical).count();
+    if ncrit > 1 {
+        let items: Vec<(String, String, Vec<String>)> = plan[..ncrit]
+            .iter()
+            .map(|p| (p.2.id.clone(), p.2.name.clone(), p.5.depends_on.clone()))
+            .collect();
+        let ord = dependency_order(&items);
+        let mut head: Vec<_> = plan.drain(..ncrit).map(Some).collect();
+        let mut rest = plan.split_off(0);
+        for i in ord {
+            plan.push(head[i].take().unwrap());
+        }
+        plan.append(&mut rest);
+    }
+    let critical_infos: Vec<GuestInfo> = plan
+        .iter()
+        .filter(|p| p.5.critical)
+        .map(|p| p.2.clone())
+        .collect();
+    let mut critical_started: Vec<(GuestInfo, Effective, bool)> = Vec::new();
     let t0 = tokio::time::Instant::now();
     let stagger = Duration::from_secs(policy::load_node(state).await.resume_stagger_secs as u64);
     let mut started_any = false;
     let mut outcomes = Vec::new();
-    for (_, delay, g, act, saved) in plan {
+    for (_, delay, g, act, saved, eff) in plan {
         let mk = |action: &str, ok: bool, message: Option<String>| GuestOutcome {
             kind: g.kind,
             id: g.id.clone(),
@@ -1215,22 +1566,46 @@ pub async fn boot_all(state: &Arc<AppState>, force: bool) -> Report {
             _ if g.is_up() => mk("already-running", true, None),
             _ => {
                 tokio::time::sleep_until(t0 + Duration::from_secs(delay as u64)).await;
-                if started_any && !stagger.is_zero() {
+                if started_any && !stagger.is_zero() && !eff.critical {
                     tokio::time::sleep(stagger).await;
                 }
                 started_any = true;
                 if act == BootAction::Resume {
-                    let _guard = lock_guest(g.kind, &g.id);
-                    match resume_locked(state, g.kind, &g.id).await {
-                        Ok(_) => mk("resumed", true, None),
-                        Err(e) => mk(
-                            "failed",
-                            false,
-                            Some(format!("Resuming the saved state failed: {e}. The state was kept; fix the problem and press Resume, or Discard it to start the guest normally.")),
-                        ),
-                    }
+                    let (action, ok, msg) = resume_or_cold_start(state, &g).await;
+                    mk(action, ok, msg)
                 } else {
-                    match start_plain(state, &g).await {
+                    // a critical guest waits for the critical guests it depends on
+                    // (router first, then DNS); a dependency that never answers
+                    // does not keep this one down
+                    let mut dep_note = None;
+                    if eff.critical {
+                        for d in &eff.depends_on {
+                            let dep = critical_infos
+                                .iter()
+                                .find(|c| &c.id == d || &c.name == d)
+                                .filter(|c| c.id != g.id);
+                            let Some(dep) = dep else { continue };
+                            let deff = policy::effective(state, dep.kind, &dep.id).await;
+                            let limit = Duration::from_secs(deff.critical_gate_minutes as u64 * 60);
+                            if let Err(e) = wait_ready(state, dep, &deff, limit).await {
+                                warn!(
+                                    "{}: dependency {} is not reachable ({e}); starting anyway",
+                                    g.name, dep.name
+                                );
+                                dep_note = Some(format!(
+                                    "dependency {} was not reachable ({e}); started anyway",
+                                    dep.name
+                                ));
+                            }
+                        }
+                        if saved {
+                            if let Some(sv) = load_saved(state, g.kind, &g.id) {
+                                let aside = quarantine_saved(state, &sv).await;
+                                info!("{}: critical guest: stale saved state set aside at {:?}; cold start", g.name, aside);
+                            }
+                        }
+                    }
+                    let r = match start_plain(state, &g).await {
                         Ok(_) if hibernated.contains(&format!("{}:{}", g.kind.prefix(), g.id)) => {
                             mk(
                                 "started",
@@ -1238,9 +1613,13 @@ pub async fn boot_all(state: &Arc<AppState>, force: bool) -> Report {
                                 Some("Started: the guest resumes from its own hibernation.".into()),
                             )
                         }
-                        Ok(_) => mk("started", true, None),
+                        Ok(_) => mk("started", true, dep_note),
                         Err(e) => mk("failed", false, Some(e.to_string())),
+                    };
+                    if eff.critical {
+                        critical_started.push((g.clone(), eff.clone(), r.ok));
                     }
+                    r
                 }
             }
         };
@@ -1266,6 +1645,9 @@ pub async fn boot_all(state: &Arc<AppState>, force: bool) -> Report {
     );
     BOOT_DONE.store(true, Ordering::SeqCst);
     STOPPING.store(false, Ordering::SeqCst);
+    if !critical_started.is_empty() {
+        tokio::spawn(critical_gate(state.clone(), critical_started));
+    }
     let failed = outcomes.iter().filter(|o| !o.ok).count();
     Report {
         message: format!("{} guest(s) handled, {} failed", outcomes.len(), failed),
@@ -1438,6 +1820,9 @@ pub struct GuestView {
     /// state (per device, with the reason when it cannot).
     pub device_save: Option<horcrux_vm::vm::gpucap::DeviceSaveReport>,
     pub last_result: Option<GuestResult>,
+    /// Critical guests: what the boot health gate found (`ok`, `starting`,
+    /// `unreachable`, `start-failed`).
+    pub critical_health: Option<CriticalHealth>,
 }
 
 #[derive(Serialize)]
@@ -1637,6 +2022,7 @@ async fn view_of(
         save_blocker.as_deref(),
         &hib,
     );
+    let eff_critical = eff.critical;
     GuestView {
         host_stop_action,
         host_stop_reason,
@@ -1648,6 +2034,13 @@ async fn view_of(
         last_result: results
             .get(&format!("{}:{}", g.kind.prefix(), g.id))
             .cloned(),
+        critical_health: if eff_critical {
+            read_critical_health(state)
+                .into_iter()
+                .find(|c| c.kind == g.kind && c.id == g.id)
+        } else {
+            None
+        },
         kind: g.kind,
         id: g.id,
         name: g.name,
@@ -1686,6 +2079,32 @@ pub async fn guest_view(state: &Arc<AppState>, k: GuestKind, id: &str) -> Result
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn critical_guests_start_after_what_they_depend_on() {
+        let it = |id: &str, deps: &[&str]| {
+            (
+                id.to_string(),
+                format!("n-{id}"),
+                deps.iter().map(|d| d.to_string()).collect(),
+            )
+        };
+        // router first, then both DNS (by id and by name), regardless of input order
+        let v = vec![
+            it("dns-a", &["router"]),
+            it("dns-b", &["n-router"]),
+            it("router", &[]),
+        ];
+        assert_eq!(dependency_order(&v), vec![2, 0, 1]);
+        // a chain
+        let v = vec![it("c", &["b"]), it("b", &["a"]), it("a", &[])];
+        assert_eq!(dependency_order(&v), vec![2, 1, 0]);
+        // unknown dependency, self dependency and a cycle never hang
+        let v = vec![it("x", &["nope", "x"])];
+        assert_eq!(dependency_order(&v), vec![0]);
+        let v = vec![it("p", &["q"]), it("q", &["p"])];
+        assert_eq!(dependency_order(&v).len(), 2);
+    }
 
     #[test]
     fn boot_decisions() {

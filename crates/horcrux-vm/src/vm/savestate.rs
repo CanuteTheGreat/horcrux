@@ -27,19 +27,55 @@ use serde_json::json;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+/// Name of the ZFS snapshot taken of a zvol disk when its VM's state is
+/// saved. `written@<snapshot>` is exactly "bytes written since the save", so
+/// it tells a clean reboot (nothing written) from a modified disk without
+/// looking at the `/dev` node, which is recreated at every boot.
+pub const ZFS_STATE_SNAPSHOT: &str = "hx-saved-state";
+
+/// The ZFS side of a disk stamp: the snapshot taken right after QEMU exited.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ZfsStamp {
+    pub dataset: String,
+    /// The snapshot's guid: a snapshot destroyed and recreated is not ours.
+    pub guid: String,
+}
+
 /// Identity of one file a saved state depends on: if it changed since the
 /// state was saved, the state no longer matches the disks.
+///
+/// A regular file is identified by size and mtime. A block device (zvol, LVM
+/// volume) is not: its `/dev` node reports size 0 and an mtime that is the
+/// time devtmpfs/udev created it, i.e. every boot, so those fields say
+/// nothing about the data. A block device is identified by its path and
+/// capacity, and a zvol's content by a ZFS snapshot (see [`ZfsStamp`]).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct FileStamp {
     pub path: String,
     pub size: u64,
-    /// Modification time, nanoseconds since the epoch.
+    /// Modification time, nanoseconds since the epoch (0 for a block device).
     pub mtime_ns: u64,
+    /// The path is a block device (stamps from before this field existed
+    /// are `false` and cannot be verified for a device).
+    #[serde(default)]
+    pub block: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub zfs: Option<ZfsStamp>,
 }
 
 impl FileStamp {
     pub fn of(path: &Path) -> Option<FileStamp> {
+        use std::os::unix::fs::FileTypeExt;
         let md = std::fs::metadata(path).ok()?;
+        if md.file_type().is_block_device() {
+            return Some(FileStamp {
+                path: path.to_string_lossy().into_owned(),
+                size: block_device_size(path)?,
+                mtime_ns: 0,
+                block: true,
+                zfs: None,
+            });
+        }
         let mtime_ns = md
             .modified()
             .ok()?
@@ -50,7 +86,117 @@ impl FileStamp {
             path: path.to_string_lossy().into_owned(),
             size: md.len(),
             mtime_ns,
+            block: false,
+            zfs: None,
         })
+    }
+
+    /// Does the current stamp `now` of the same path still match what was
+    /// saved? (The ZFS identity is checked separately, see
+    /// [`zfs_unchanged`].) `Err` carries the reason.
+    pub fn still_matches(&self, now: &FileStamp) -> std::result::Result<(), String> {
+        if self.path != now.path {
+            return Err("it is a different file".into());
+        }
+        if now.block || self.block {
+            if !(now.block && self.block) {
+                return Err(
+                    "this state was saved by an older version that could not tell whether the \
+                     disk changed"
+                        .into(),
+                );
+            }
+            if self.size != now.size {
+                return Err("the disk was resized".into());
+            }
+            if self.zfs.is_none() {
+                return Err(
+                    "the state carries no proof that the disk is unchanged (no ZFS snapshot \
+                     of it was taken at save time)"
+                        .into(),
+                );
+            }
+            return Ok(());
+        }
+        if self.size != now.size || self.mtime_ns != now.mtime_ns {
+            return Err("its size or modification time changed".into());
+        }
+        Ok(())
+    }
+}
+
+/// Capacity of a block device in bytes.
+fn block_device_size(path: &Path) -> Option<u64> {
+    use std::io::{Seek, SeekFrom};
+    std::fs::File::open(path).ok()?.seek(SeekFrom::End(0)).ok()
+}
+
+fn zfs_bin() -> String {
+    std::env::var("HORCRUX_ZFS_BIN").unwrap_or_else(|_| "zfs".into())
+}
+
+async fn zfs_out(args: &[&str]) -> std::result::Result<String, String> {
+    let o = tokio::process::Command::new(zfs_bin())
+        .args(args)
+        .output()
+        .await
+        .map_err(|e| format!("zfs: {e}"))?;
+    if !o.status.success() {
+        return Err(String::from_utf8_lossy(&o.stderr).trim().to_string());
+    }
+    Ok(String::from_utf8_lossy(&o.stdout).trim().to_string())
+}
+
+/// Snapshot the zvol behind `disk` for a saved state (QEMU has exited, so
+/// the content is final). `None` when the disk is not a zvol or ZFS cannot
+/// do it: the state is then not provable and will not be resumed.
+async fn snapshot_zvol(disk: &Path) -> Option<ZfsStamp> {
+    let dataset = super::sidecar::zvol_dataset(disk)?;
+    let snap = format!("{dataset}@{ZFS_STATE_SNAPSHOT}");
+    let _ = zfs_out(&["destroy", &snap]).await; // a leftover of an older save
+    if let Err(e) = zfs_out(&["snapshot", &snap]).await {
+        tracing::warn!("saved state: cannot snapshot {dataset}: {e}");
+        return None;
+    }
+    let guid = zfs_out(&["get", "-Hp", "-o", "value", "guid", &snap])
+        .await
+        .ok()?;
+    Some(ZfsStamp { dataset, guid })
+}
+
+/// Has the zvol been written since its state snapshot was taken?
+pub async fn zfs_unchanged(z: &ZfsStamp) -> std::result::Result<(), String> {
+    let snap = format!("{}@{ZFS_STATE_SNAPSHOT}", z.dataset);
+    let guid = zfs_out(&["get", "-Hp", "-o", "value", "guid", &snap])
+        .await
+        .map_err(|_| "the ZFS snapshot taken when the state was saved is gone".to_string())?;
+    if guid != z.guid {
+        return Err("the ZFS snapshot taken when the state was saved was replaced".into());
+    }
+    let written = zfs_out(&[
+        "get",
+        "-Hp",
+        "-o",
+        "value",
+        &format!("written@{ZFS_STATE_SNAPSHOT}"),
+        &z.dataset,
+    ])
+    .await
+    .map_err(|e| format!("cannot read the zvol's change counter: {e}"))?;
+    if written != "0" {
+        return Err(format!("{written} bytes were written to it since the save"));
+    }
+    Ok(())
+}
+
+/// Remove the ZFS snapshots a saved state holds (when it is resumed,
+/// discarded or set aside). Never fails.
+pub async fn drop_zfs_snapshots(stamps: &[FileStamp]) {
+    for z in stamps.iter().filter_map(|s| s.zfs.as_ref()) {
+        let snap = format!("{}@{ZFS_STATE_SNAPSHOT}", z.dataset);
+        if zfs_out(&["destroy", &snap]).await.is_err() {
+            tracing::debug!("saved state: snapshot {snap} already gone");
+        }
     }
 }
 
@@ -149,7 +295,7 @@ pub fn config_fingerprint(config: &VmConfig) -> serde_json::Value {
 }
 
 /// Disks and UEFI variable store of `vm`, as stamps.
-fn stamps_of(vm: &QemuVm) -> Vec<FileStamp> {
+fn current_stamps(vm: &QemuVm) -> Vec<FileStamp> {
     let mut files: Vec<PathBuf> = vm
         .all_disks()
         .iter()
@@ -163,6 +309,15 @@ fn stamps_of(vm: &QemuVm) -> Vec<FileStamp> {
             .map(|(_, _, p)| p),
     );
     files.iter().filter_map(|f| FileStamp::of(f)).collect()
+}
+
+/// Stamps taken right after a save: also snapshots every zvol disk.
+async fn stamps_after_save(vm: &QemuVm) -> Vec<FileStamp> {
+    let mut v = current_stamps(vm);
+    for s in v.iter_mut().filter(|s| s.block) {
+        s.zfs = snapshot_zvol(Path::new(&s.path)).await;
+    }
+    v
 }
 
 /// A QMP command that can never block the shutdown pass: QEMU's monitor
@@ -414,7 +569,7 @@ impl VmManager {
         Ok(VmSaveOutcome {
             size_bytes: size,
             config: config_fingerprint(&vm.to_config()),
-            stamps: stamps_of(&vm),
+            stamps: stamps_after_save(&vm).await,
             accel: if tokio::fs::metadata("/dev/kvm").await.is_ok() {
                 "kvm"
             } else {
@@ -472,13 +627,23 @@ impl VmManager {
                     .into(),
             ));
         }
-        let now = stamps_of(&vm);
+        let now = current_stamps(&vm);
         for s in &saved.stamps {
-            if !now.contains(s) {
+            let why = match now.iter().find(|n| n.path == s.path) {
+                None => Some("it no longer exists".to_string()),
+                Some(n) => match s.still_matches(n) {
+                    Err(e) => Some(e),
+                    Ok(()) => match &s.zfs {
+                        Some(z) => zfs_unchanged(z).await.err(),
+                        None => None,
+                    },
+                },
+            };
+            if let Some(why) = why {
                 return Err(Error::Conflict(format!(
-                    "{} was modified since the state was saved, so the state no longer matches \
-                     the disks and resuming it would corrupt them. Discard the saved state to \
-                     start the VM normally.",
+                    "{} was modified since the state was saved ({why}), so the state no longer \
+                     matches the disks and resuming it would corrupt them. Discard the saved \
+                     state to start the VM normally.",
                     s.path
                 )));
             }
@@ -644,6 +809,122 @@ mod tests {
         assert_ne!(FileStamp::of(&f).unwrap(), a);
         assert!(FileStamp::of(&dir.path().join("none")).is_none());
     }
+
+    fn dev_stamp(zfs: bool) -> FileStamp {
+        FileStamp {
+            path: "/dev/zvol/rpool/horcrux/guests/dns-scsi0".into(),
+            size: 40 << 30,
+            mtime_ns: 0,
+            block: true,
+            zfs: zfs.then(|| ZfsStamp {
+                dataset: "rpool/horcrux/guests/dns-scsi0".into(),
+                guid: "123".into(),
+            }),
+        }
+    }
+
+    /// Regression (azkaban 2026-12-06): a zvol's /dev node is recreated at
+    /// every boot, so its mtime/size changed seconds after a clean save and
+    /// every zvol VM's state was rejected as "modified".
+    #[test]
+    fn a_zvol_stamp_ignores_the_recreated_dev_node() {
+        let saved = dev_stamp(true);
+        let after_reboot = dev_stamp(false); // node stamps carry no zfs part
+        let mut moved = after_reboot.clone();
+        moved.mtime_ns = 1_796_000_000_000_000_000; // boot-time node mtime
+        assert!(saved.still_matches(&after_reboot).is_ok());
+        assert!(saved.still_matches(&moved).is_ok());
+        let mut resized = after_reboot.clone();
+        resized.size += 1 << 30;
+        assert!(saved.still_matches(&resized).is_err());
+    }
+
+    #[test]
+    fn a_device_state_without_proof_is_not_resumed() {
+        assert!(dev_stamp(false).still_matches(&dev_stamp(false)).is_err());
+        // a stamp from before `block` existed: file-style stamp of a device
+        let legacy = FileStamp {
+            block: false,
+            mtime_ns: 5,
+            ..dev_stamp(false)
+        };
+        let e = legacy.still_matches(&dev_stamp(false)).unwrap_err();
+        assert!(e.contains("older version"), "{e}");
+    }
+
+    #[test]
+    fn old_stamps_without_new_fields_still_parse() {
+        let s: FileStamp =
+            serde_json::from_str(r#"{"path":"/v/a.qcow2","size":3,"mtime_ns":9}"#).unwrap();
+        assert!(!s.block && s.zfs.is_none());
+        assert!(s.still_matches(&s.clone()).is_ok());
+    }
+
+    #[test]
+    fn a_regular_file_is_still_caught_by_mtime() {
+        let a = FileStamp {
+            path: "/v/a.qcow2".into(),
+            size: 3,
+            mtime_ns: 9,
+            block: false,
+            zfs: None,
+        };
+        let mut b = a.clone();
+        b.mtime_ns = 10;
+        assert!(a.still_matches(&b).is_err());
+    }
+
+    /// A fake `zfs` that models snapshot + written@: proves the whole
+    /// save -> clean reboot -> check path and the modified-disk refusal.
+    #[tokio::test]
+    async fn zfs_snapshot_proves_the_zvol_unchanged() {
+        let d = tempfile::tempdir().unwrap();
+        let bin = d.path().join("zfs");
+        std::fs::write(
+            &bin,
+            r#"#!/bin/sh
+st="$(dirname "$0")"
+case "$1" in
+ destroy) rm -f "$st/snap"; exit 0;;
+ snapshot) echo 777 > "$st/snap"; echo 0 > "$st/written"; exit 0;;
+ get) case "$5" in
+   guid) cat "$st/snap" 2>/dev/null || exit 1;;
+   written@*) cat "$st/written";;
+   *) # the argument order is: get -Hp -o value <prop> <target>
+      case "$6" in *@hx-saved-state) cat "$st/snap" 2>/dev/null || exit 1;; esac;;
+  esac;;
+esac
+"#,
+        )
+        .unwrap();
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let _g = ZFS_ENV_LOCK.lock().await;
+        std::env::set_var("HORCRUX_ZFS_BIN", &bin);
+        let z = snapshot_zvol(Path::new("/dev/zvol/rpool/x/vm-scsi0"))
+            .await
+            .expect("snapshot");
+        assert_eq!(z.dataset, "rpool/x/vm-scsi0");
+        assert_eq!(z.guid, "777");
+        assert!(zfs_unchanged(&z).await.is_ok(), "clean reboot: unchanged");
+        std::fs::write(d.path().join("written"), "4096\n").unwrap();
+        let e = zfs_unchanged(&z).await.unwrap_err();
+        assert!(e.contains("4096 bytes"), "{e}");
+        std::fs::write(d.path().join("written"), "0\n").unwrap();
+        std::fs::write(d.path().join("snap"), "999\n").unwrap();
+        assert!(zfs_unchanged(&z).await.unwrap_err().contains("replaced"));
+        drop_zfs_snapshots(&[FileStamp {
+            zfs: Some(z),
+            ..dev_stamp(true)
+        }])
+        .await;
+        assert!(!d.path().join("snap").exists());
+        std::env::remove_var("HORCRUX_ZFS_BIN");
+    }
+
+    static ZFS_ENV_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
     #[test]
     fn fingerprint_ignores_status_and_name_only() {

@@ -256,6 +256,46 @@ check(index_files() == "", "index removed")
 st, b = api("POST", "/vms/gs-save/start")
 check(st == 200 and wait_status("gs-save", "running"), "the VM starts normally after discarding")
 
+# ------------------------- 5b. boot never leaves a guest stopped (cold-start fallback)
+log("== 5b. a stale saved state at boot: set aside, guest cold-started; Discard and start; critical guests")
+# the "Discard and start" answer for a hand Start (409 names the way out)
+st, _ = api("POST", "/vms/gs-save/save-state")
+check(st == 200, "saved (for the Start-refusal check)")
+sh(f"touch {disk}")
+st, b = api("POST", "/vms/gs-save/start")
+check(st == 409 and "Discard and start" in json.dumps(b), f"Start on a stale state is a 409 that offers Discard and start ({st} {json.dumps(b)[:240]})")
+st, b = api("POST", "/vms/gs-save/start?discard_state=true")
+check(st == 200 and wait_status("gs-save", "running"), f"Discard and start boots the VM normally ({st})")
+check(index_files() == "", "index gone after Discard and start")
+aside = sh("find /var/lib/hx/saved-state -maxdepth 3 -name 'stale-vm-gs-save-*' | head -1")
+check(aside != "", f"the stale state was set aside, not deleted ({aside})")
+sh("rm -rf /var/lib/hx/saved-state/data/stale-vm-gs-save-* /var/lib/hx/saved-state/stale-vm-gs-save-* 2>/dev/null; true")
+# the boot pass: state saved, disk changed, host 'rebooted'
+st, _ = api("POST", "/vms/gs-save/save-state")
+check(st == 200, "saved (for the boot-pass check)")
+sh(f"touch {disk}")
+reboot_host()
+check(wait_status("gs-save", "running", 300), "boot pass: a guest whose state was rejected is cold-started, not left stopped")
+check(index_files() == "", "boot pass: the stale state no longer blocks a start")
+check(sh("find /var/lib/hx/saved-state -maxdepth 3 -name 'stale-vm-gs-save-*' | head -1") != "", "boot pass: the stale state was kept aside")
+lr = gview("gs-save")["last_result"]
+check(lr["ok"] is True and lr["action"] == "cold-started", f"boot pass reports cold-started ({lr})")
+# critical guests: never saved, cold-started first, health gate reports
+st, _ = api("PUT", "/vms/gs-always/power-policy", {"critical": True, "health_check": "running"})
+check(st == 200, "gs-always marked critical")
+g = gview("gs-always")
+check(g["policy"]["critical"] and g["policy"]["stop_action"] == "shutdown" and g["policy"]["start_action"] == "always",
+      f"critical = clean shutdown + always cold start ({g['policy']})")
+out = guests_cmd("stop")
+check("shutdown vm gs-always" in out, f"critical guest is shut down cleanly at host stop ({out!r})")
+reboot_host()
+check(wait_status("gs-always", "running", 300), "critical guest is started at boot")
+time.sleep(20)
+ch = gview("gs-always")["critical_health"]
+check(ch is not None and ch["state"] == "ok", f"boot health gate says the critical guest is reachable ({ch})")
+st, _ = api("PUT", "/vms/gs-always/power-policy", {})
+check(st == 200, "gs-always policy cleared")
+
 # ---------------------------------------------- 6. encryption of saved memory
 log("== 6. saved memory only goes to encrypted storage (this test host has none)")
 _node = power()["node"]

@@ -440,6 +440,18 @@ pub async fn start_vm(vm_id: &str) -> Result<(), ApiError> {
     post_empty(&format!("/vms/{}/start", vm_id)).await
 }
 
+/// "Discard and start": the VM has a saved state that no longer matches its
+/// disks; set it aside (kept on the host, not deleted) and start normally.
+pub async fn start_vm_discard_state(vm_id: &str) -> Result<(), ApiError> {
+    post_empty(&format!("/vms/{}/start?discard_state=true", vm_id)).await
+}
+
+/// Did Start fail because the saved state is stale (HTTP 409 offering
+/// "Discard and start")?
+pub fn is_stale_state_conflict(e: &ApiError) -> bool {
+    e.message.contains("Discard and start")
+}
+
 /// Stop a VM
 pub async fn stop_vm(vm_id: &str) -> Result<(), ApiError> {
     post_empty(&format!("/vms/{}/stop", vm_id)).await
