@@ -298,10 +298,10 @@ if [ "$result" = pass ]; then
       if [ "$rc" != 0 ]; then failed_list="$failed_list $name"; [ -z "$failed_step" ] && fail "qemu-$name" "$(grep -E '^\[FAIL\]' "$EVI/test-$name.log" | head -1)"; fi
     fi
   fi
-  if [ "$IMG_DE" != server ] && [ "$ARCH" = x86_64 ] && [ "$ARCH" = "$HOST_ARCH" ] && [ -e /dev/kvm ]; then
-    # GNOME desktop VM gate: ONE unattended install of this ISO, then the attach-mode GNOME tests on the booted system through the real GDM greeter
+  if [ "$IMG_DE" != server ] && [ "$IMG_DE" != xfce ] && [ "$ARCH" = x86_64 ] && [ "$ARCH" = "$HOST_ARCH" ] && [ -e /dev/kvm ]; then
+    # GNOME desktop VM gate (GNOME images only: it logs in through GDM's greeter; the xfce ISO has LightDM and is covered by its own luks-desktop-xfce run above): ONE unattended install of this ISO, then the attach-mode GNOME tests on the booted system through the real GDM greeter
     # (QMP keys) and the real NetworkManager: gnome-vm-gate.py --tests (session-lifecycle: gnome-session-lifecycle-test.py --cycles 1, incl. the
-    # X11 UI-scale checks of gnome-session-openrc >= 50.0-r4). Runs on every desktop ISO, OpenRC and systemd (INIT from the image name).
+    # X11 UI-scale checks of gnome-session-openrc >= 50.0-r4). Runs on every GNOME desktop ISO, OpenRC and systemd (INIT from the image name).
     name=gnome-vm-gate
     echo "::group::QEMU test $name"
     with_deadline $DL_QEMU python3 -u "$HERE/gnome-vm-gate.py" --iso "$ISO" --project "$PROJECT" --init "$INIT" --tests "${GNOME_VM_TESTS:-session-lifecycle}" --out "$EVI/$name" 2>&1 | tee "$EVI/test-$name.log" | tail -200

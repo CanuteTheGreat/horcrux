@@ -2265,6 +2265,16 @@ impl QemuManager {
 
 #[cfg(test)]
 mod tests {
+    /// QMP `block_set_io_throttle` addresses a disk by these two ids; pin both
+    /// spellings (a mutant returning a constant would throttle the wrong disk).
+    #[test]
+    fn disk_ids_are_per_index() {
+        assert_eq!(super::disk_drive_id(0), "drive-disk0");
+        assert_eq!(super::disk_drive_id(3), "drive-disk3");
+        assert_eq!(super::disk_device_id(0), "disk0");
+        assert_eq!(super::disk_device_id(7), "disk7");
+    }
+
     #[test]
     fn zombie_leader_with_a_live_thread_is_alive() {
         let d = std::env::temp_dir().join(format!("hx-proc-{}", std::process::id()));
