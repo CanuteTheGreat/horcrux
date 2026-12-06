@@ -62,7 +62,7 @@ pub async fn start(state: &Arc<AppState>) -> Option<Listener> {
         return None;
     }
     let app = routes()
-        .route("/guest-power", get(guest_power_list))
+        .route("/api/nodes/guest-power", get(guest_power_list))
         .with_state(state.clone());
     Some(Listener(tokio::spawn(async move {
         let mut connections = JoinSet::new();
@@ -141,7 +141,7 @@ pub(super) async fn adopt(name: &str, runtime: Option<&str>) -> anyhow::Result<(
 }
 
 pub(super) async fn guest_power() -> anyhow::Result<()> {
-    let body = send(request(Method::GET, "/guest-power")?).await?;
+    let body = send(request(Method::GET, "/api/nodes/guest-power")?).await?;
     for guest in serde_json::from_value::<Vec<PowerEntry>>(body)? {
         println!(
             "{}\t{}\t{}\t{}",
