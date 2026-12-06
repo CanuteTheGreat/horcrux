@@ -1033,6 +1033,9 @@ jobs:
             cargo build --release
           fi
 
+      - name: Verify release binary supports Incus discovery
+        run: target/release/horcrux-api incus list >/dev/null
+
       - name: Memory probe report
         if: always()
         run: bash "$GITHUB_WORKSPACE/ci/mem-probe.sh" report

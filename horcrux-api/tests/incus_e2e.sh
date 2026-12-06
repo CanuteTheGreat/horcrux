@@ -152,6 +152,14 @@ bash /tmp/start-api.sh
 export HORCRUX_CA_FILE=/tmp/horcrux-ca.pem
 case "$MODE" in
   ct)
+    echo "[incus-e2e] local admin commands are available to root"
+    horcrux-api incus list --managed >/dev/null
+    horcrux-api incus guest-power >/dev/null
+    if runuser -u nobody -- horcrux-api incus adopt test-vm >/tmp/incus-cli-denied 2>&1; then
+      echo "::error::unprivileged Incus adoption unexpectedly succeeded"
+      exit 1
+    fi
+    grep -q 'this command requires root' /tmp/incus-cli-denied
     API=https://127.0.0.1:$PORT/api MODE=ct python3 /tmp/incus_e2e.py
     if [ -x /usr/local/bin/api_contract ]; then
       echo "[incus-e2e] UI contract test against a real Incus container"

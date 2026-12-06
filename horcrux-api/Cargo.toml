@@ -130,7 +130,7 @@ k8s-openapi = { workspace = true, optional = true }
 http = { workspace = true, optional = true }
 
 [features]
-default = ["qemu", "lxc", "podman", "docker", "backup", "cluster", "pam", "san"]
+default = ["qemu", "lxc", "incus", "lxd", "podman", "docker", "backup", "cluster", "pam", "san"]
 
 # Virtualization backends
 qemu = ["virt", "horcrux-core/qemu", "horcrux-monitoring/qemu", "horcrux-vm/qemu"]  # QEMU/KVM support with libvirt

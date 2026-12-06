@@ -38,6 +38,7 @@ RUN --mount=type=cache,target=/cache/target --mount=type=cache,target=/usr/local
     (cd horcrux-api/horcrux-ui && CARGO_TARGET_DIR=/cache/target-wasm trunk build --release); \
     mkdir -p /out/usr/bin /out/usr/share/horcrux/ui; \
     cp /cache/target/release/horcrux /cache/target/release/horcrux-api /out/usr/bin/; \
+    /out/usr/bin/horcrux-api incus list >/dev/null; \
     python3 build/live-iso/common/check-cpu-baseline.py /out/usr/bin/horcrux /out/usr/bin/horcrux-api; \
     cp -r horcrux-api/horcrux-ui/dist/. /out/usr/share/horcrux/ui/; \
     mkdir -p /out/etc/init.d /out/etc/conf.d

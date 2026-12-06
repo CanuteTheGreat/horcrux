@@ -134,6 +134,11 @@ fi
 set +x
 
 dir="${CARGO_TARGET_DIR:-target}/${target}/$([ "$profile" = dev ] && echo debug || echo "$profile")"
+# Cross-compiled API binaries are smoke-tested by the native release builds
+# in CI and the live-image Dockerfile.
+if $build_api && [ "$target" = "$(rustc -vV | sed -n 's/^host: //p')" ]; then
+    "$dir/horcrux-api" incus list >/dev/null
+fi
 for bin in horcrux horcrux-api; do
     [ -f "$dir/$bin" ] || continue
     file "$dir/$bin" 2>/dev/null || ls -l "$dir/$bin"

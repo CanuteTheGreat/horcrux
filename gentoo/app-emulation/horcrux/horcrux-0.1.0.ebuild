@@ -37,7 +37,7 @@ KEYWORDS="~amd64 ~arm64 ~riscv"  # not yet stabilized; promote once field-tested
 # NAS services: timemachine, s3-gateway, iscsi-target, rsync-server
 # NAS storage: nas-zfs, nas-btrfs, nas-mdraid, nas-lvm
 IUSE="
-	+backup cli +cluster docker incus kubernetes ldap lxc lxd +monitoring +pam +podman +qemu san systemd +webui
+	+backup cli +cluster docker +incus kubernetes ldap lxc lxd +monitoring +pam +podman +qemu san systemd +webui
 	nas smb nfs-server afp webdav ftp
 	ldap-server kerberos ad
 	timemachine s3-gateway iscsi-target rsync-server

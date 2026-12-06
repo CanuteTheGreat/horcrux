@@ -18,6 +18,8 @@ use horcrux_common::{ContainerRuntime, VmConfig, VmHypervisor};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
+pub mod local;
+
 pub fn routes() -> Router<Arc<AppState>> {
     Router::new()
         .route("/api/vms/incus", get(list))
@@ -25,7 +27,7 @@ pub fn routes() -> Router<Arc<AppState>> {
 }
 
 /// One instance of a daemon on this host.
-#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 pub struct DiscoveredInstance {
     /// "incus" or "lxd"
     pub runtime: String,
@@ -125,7 +127,7 @@ async fn list(
     Ok(Json(out))
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 struct AdoptRequest {
     name: String,
     /// "incus" (default) or "lxd"
@@ -150,14 +152,32 @@ async fn adopt(
     Ok((StatusCode::CREATED, Json(vm)))
 }
 
-/// `horcrux-api incus list`: the host's Incus/LXD instances straight from
-/// the daemons (read-only; no Horcrux database or API needed). Returns the
-/// exit code.
+pub const CLI_USAGE: &str =
+    "horcrux-api incus <list [--managed]|adopt NAME [incus|lxd]|guest-power>";
+
+/// Discover instances directly, or administer them via the running manager.
 pub async fn cli_main(args: &[String]) -> i32 {
-    if args != ["list"] {
-        eprintln!("usage: horcrux-api incus list");
-        return 2;
+    let result = match args {
+        [verb] if verb == "list" => return raw_list().await,
+        [verb, flag] if verb == "list" && flag == "--managed" => local::list().await,
+        [verb] if verb == "guest-power" => local::guest_power().await,
+        [verb, name] if verb == "adopt" => local::adopt(name, None).await,
+        [verb, name, runtime] if verb == "adopt" => local::adopt(name, Some(runtime)).await,
+        _ => {
+            eprintln!("usage: {CLI_USAGE}");
+            return 2;
+        }
+    };
+    match result {
+        Ok(()) => 0,
+        Err(e) => {
+            eprintln!("horcrux-api incus: {e}");
+            1
+        }
     }
+}
+
+async fn raw_list() -> i32 {
     let mut failed = 0;
     for b in backends() {
         let client = crate::console::lxd::Client::quick(b);

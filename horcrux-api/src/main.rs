@@ -2,7 +2,7 @@
 //! this only starts the server, or runs the host-integration command
 //! `horcrux-api guests <stop|boot|status>` (see api/guest_state/agent.rs), or the
 //! HA dead-man fence agent `horcrux-api ha-fence-agent` (api/ha_fence_agent.rs),
-//! or `horcrux-api incus list` (api/incus_instances.rs).
+//! or `horcrux-api incus` (api/incus_instances.rs).
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -24,8 +24,12 @@ async fn main() -> anyhow::Result<()> {
         let help = matches!(a.as_str(), "-h" | "--help" | "help");
         let usage = "usage: horcrux-api                      run the server (as root)\n       \
                      horcrux-api guests <stop|boot|status>   host power integration\n       \
-                     horcrux-api ha-fence-agent              HA dead-man fence agent\n       \
-                     horcrux-api incus list                  Incus/LXD instances (read-only)";
+                     horcrux-api ha-fence-agent              HA dead-man fence agent";
+        #[cfg(any(feature = "lxd", feature = "incus"))]
+        let usage = format!(
+            "{usage}\n       {}",
+            horcrux_api::api::incus_instances::CLI_USAGE
+        );
         if help {
             println!("{usage}");
             return Ok(());

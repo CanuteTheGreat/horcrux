@@ -887,6 +887,9 @@ pub async fn run() -> anyhow::Result<()> {
         }
     }
 
+    #[cfg(any(feature = "lxd", feature = "incus"))]
+    let incus_admin = api::incus_instances::local::start(&state).await;
+
     let shutdown_signal = graceful.signal();
     tls::server::serve(
         listeners,
@@ -899,6 +902,9 @@ pub async fn run() -> anyhow::Result<()> {
         shutdown_signal,
     )
     .await?;
+
+    #[cfg(any(feature = "lxd", feature = "incus"))]
+    drop(incus_admin);
 
     // Run cleanup after server stops
     info!("Server stopped, running cleanup...");
