@@ -97,7 +97,8 @@ class Package(unittest.TestCase):
         ebs = [f for f in os.listdir(PKG) if f.endswith(".ebuild")]
         self.assertEqual(len(ebs), 1, ebs)
         eb = open(os.path.join(PKG, ebs[0])).read()
-        for needle in ("inherit udev", "/usr/lib/udev/rules.d", "80-horcrux-udisks-hide.rules", "udev_reload"):
+        self.assertRegex(eb, r"(?m)^inherit\b.*\budev\b")      # may inherit systemd too
+        for needle in ("/usr/lib/udev/rules.d", "80-horcrux-udisks-hide.rules", "udev_reload"):
             self.assertIn(needle, eb)
         self.assertNotRegex(ebs[0], r"-r1\.ebuild$")     # a revbump: installed -r1 hosts must pick it up
 

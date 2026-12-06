@@ -48,16 +48,16 @@ def define(args):
         n.succeed("printf 'timeout=20\\ninterval=2\\nsoftdog=no\\n"
                   "manager_url=http://127.0.0.1:8080/api/health/live\\n' > /etc/conf.d/horcrux-watchdog")
         state = "/sys/class/watchdog/watchdog0/state"
-        n.succeed(f"rc-service horcrux-watchdog start; sleep 3; grep -qx inactive {state}")
+        n.succeed(n.init.start("horcrux-watchdog") + f"; sleep 3; grep -qx inactive {state}")
         m.check("unhealthy-startup-does-not-arm", True, "manager offline")
         n.succeed("python3 /tmp/heartbeat.py </dev/null >/tmp/heartbeat.log 2>&1 &")
         n.wait_until_succeeds(f"grep -qx active {state}", 30)
         n.succeed(f"sleep 22; grep -qx active {state}")
         m.check("fed-past-timeout", True, "i6300esb armed and fed for longer than its timeout")
-        n.succeed(f"rc-service horcrux-watchdog stop; grep -qx inactive {state}")
+        n.succeed(n.init.stop("horcrux-watchdog") + f"; grep -qx inactive {state}")
         m.check("magic-close", True, "watchdog disarmed on normal service stop")
 
-        n.succeed("rc-service horcrux-watchdog start")
+        n.succeed(n.init.start("horcrux-watchdog"))
         n.wait_until_succeeds(f"grep -qx active {state}", 30)
         boot_count = n.q.serial_text().count("ISOLINUX ")
         assert boot_count > 0
