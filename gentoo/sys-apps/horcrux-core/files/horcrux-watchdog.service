@@ -1,0 +1,13 @@
+[Unit]
+Description=Horcrux health-gated host watchdog
+After=local-fs.target systemd-sysctl.service horcrux.service horcrux-api.service
+Before=horcrux-guests.service
+ConditionVirtualization=!container
+
+[Service]
+Type=simple
+ExecStart=/usr/sbin/horcrux-watchdog
+TimeoutStopSec=10s
+
+[Install]
+WantedBy=multi-user.target
