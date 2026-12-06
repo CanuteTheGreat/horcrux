@@ -1,0 +1,198 @@
+#!/usr/bin/env python3
+"""Feed the Linux watchdog only after a fresh manager and root I/O check."""
+
+import array
+import configparser
+import fcntl
+import http.client
+import json
+import os
+from pathlib import Path
+import queue
+import signal
+import ssl
+import stat
+import subprocess
+import sys
+import threading
+import time
+import urllib.parse
+import urllib.request
+
+CONFIG = "/etc/conf.d/horcrux-watchdog"
+WATCHDOGS = Path("/sys/class/watchdog")
+HARDWARE_DRIVERS = ("iTCO_wdt", "sp5100_tco", "i6300esb")
+# Linux UAPI ioctl values for the supported Gentoo amd64 and arm64 targets.
+WDIOC_GETSUPPORT = 0x80285700
+WDIOC_SETTIMEOUT = 0xC0045706
+WDIOF_MAGICCLOSE = 0x0100
+
+
+def log(message):
+    print(message, file=sys.stderr, flush=True)
+
+
+def config():
+    parser = configparser.ConfigParser(interpolation=None)
+    parser["watchdog"] = {
+        "enabled": "yes",
+        "timeout": "90",
+        "interval": "5",
+        "softdog": "yes",
+        "manager_url": "https://127.0.0.1/api/health/live",
+    }
+    if Path(CONFIG).exists():
+        parser.read_string("[watchdog]\n" + Path(CONFIG).read_text())
+    return parser["watchdog"]
+
+
+def attribute(device, name):
+    return (device / name).read_text().strip()
+
+
+def find_device(software):
+    for device in sorted(WATCHDOGS.glob("watchdog[0-9]*")):
+        is_softdog = attribute(device, "identity") == "Software Watchdog"
+        if is_softdog == software:
+            return device
+    return None
+
+
+def select_device(allow_softdog):
+    device = find_device(False)
+    for driver in HARDWARE_DRIVERS:
+        if device:
+            return device
+        subprocess.run(["modprobe", "-q", driver], check=False)
+        device = find_device(False)
+    if device or not allow_softdog:
+        return device
+    subprocess.run(["modprobe", "-q", "softdog"], check=False)
+    return find_device(True)
+
+
+def check_manager(opener, url):
+    with opener.open(url, timeout=3) as response:
+        if response.status != 200 or json.loads(response.read(1024))["alive"] is not True:
+            raise ValueError("manager liveness response failed")
+
+
+def check_storage(directory):
+    # An anonymous file would be ideal, but O_TMPFILE is unavailable on some
+    # supported root filesystems. A fixed root-owned file also bounds disk use.
+    directory.mkdir(mode=0o700, exist_ok=True)
+    info = directory.lstat()
+    if (not stat.S_ISDIR(info.st_mode) or info.st_uid != 0 or
+            info.st_mode & 0o077 or info.st_dev != Path("/").stat().st_dev):
+        raise ValueError("probe directory must be private and on the root filesystem")
+    fd = os.open(directory / "probe", os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    try:
+        if os.write(fd, os.urandom(4096)) != 4096:
+            raise OSError("short storage probe write")
+        os.fdatasync(fd)
+    finally:
+        os.close(fd)
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
+def probe(url, interval, stop, samples):
+    # The manager ships a self-issued certificate. Restrict the probe to
+    # loopback and prohibit proxies and redirects. It carries no credentials.
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    context.check_hostname = False
+    context.verify_mode = ssl.CERT_NONE
+    opener = urllib.request.build_opener(
+        urllib.request.ProxyHandler({}), NoRedirect(), urllib.request.HTTPSHandler(context=context)
+    )
+    last_failure = None
+    while not stop.is_set():
+        start = time.monotonic()
+        try:
+            check_storage(Path("/.horcrux-watchdog"))
+            check_manager(opener, url)
+        except (OSError, ValueError, KeyError, TypeError, http.client.HTTPException) as error:
+            failure = type(error).__name__
+            if last_failure != failure:
+                log(f"health check failed ({failure}); withholding watchdog feed")
+                last_failure = failure
+        else:
+            if last_failure:
+                log("health checks recovered")
+                last_failure = None
+            try:
+                samples.put_nowait(start)
+            except queue.Full:
+                pass
+        stop.wait(interval)
+
+
+def run(settings):
+    timeout = settings.getint("timeout")
+    interval = settings.getint("interval")
+    url = settings["manager_url"]
+    parsed = urllib.parse.urlsplit(url)
+    if (parsed.scheme not in ("http", "https") or
+            parsed.hostname not in ("127.0.0.1", "::1") or
+            parsed.username is not None or parsed.password is not None or
+            parsed.path != "/api/health/live" or parsed.query or parsed.fragment):
+        raise ValueError("manager_url must be a loopback HTTP(S) liveness URL")
+    if not 1 <= interval <= 10 or not 15 <= timeout <= 120 or timeout < 4 * interval:
+        raise ValueError("invalid watchdog timeout or probe interval")
+
+    device = select_device(settings.getboolean("softdog"))
+    if not device:
+        log("no watchdog device available")
+        return 1
+    if attribute(device, "nowayout") != "0" or attribute(device, "state") != "inactive":
+        raise ValueError("watchdog must be inactive and allow disarming")
+
+    stop = threading.Event()
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        signal.signal(sig, lambda *_: stop.set())
+    samples = queue.Queue(maxsize=1)
+    threading.Thread(target=probe, args=(url, interval, stop, samples), daemon=True).start()
+    fd = None
+    try:
+        while not stop.is_set():
+            try:
+                started = samples.get(timeout=1)
+            except queue.Empty:
+                continue
+            if stop.is_set() or time.monotonic() - started >= timeout / 2:
+                continue
+            if fd is None:
+                fd = os.open(Path("/dev") / device.name, os.O_WRONLY)
+                support = bytearray(40)
+                fcntl.ioctl(fd, WDIOC_GETSUPPORT, support)
+                if not int.from_bytes(support[:4], sys.byteorder) & WDIOF_MAGICCLOSE:
+                    raise ValueError("watchdog lacks magic close support")
+                actual = array.array("i", [timeout])
+                fcntl.ioctl(fd, WDIOC_SETTIMEOUT, actual)
+                if not interval * 4 <= actual[0] <= 120:
+                    raise ValueError("watchdog negotiated an unsafe timeout")
+                log(f"{device.name} ({attribute(device, 'identity')}) armed: {actual[0]}s timeout")
+            os.write(fd, b"\0")
+    finally:
+        if fd is not None:
+            try:
+                os.write(fd, b"V")
+            finally:
+                os.close(fd)
+    return 0
+
+
+def main():
+    try:
+        settings = config()
+        return run(settings) if settings.getboolean("enabled") else 0
+    except (OSError, ValueError, configparser.Error) as error:
+        log(f"watchdog service failed ({type(error).__name__})")
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

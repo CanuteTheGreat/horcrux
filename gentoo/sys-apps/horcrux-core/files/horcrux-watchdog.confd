@@ -1,0 +1,7 @@
+# Both init systems read this file. Use unquoted values without inline comments.
+# Stop horcrux-watchdog before maintenance that will take the manager offline.
+enabled=yes
+timeout=90
+interval=5
+softdog=yes
+manager_url=https://127.0.0.1/api/health/live

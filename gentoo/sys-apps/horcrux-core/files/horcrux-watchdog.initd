@@ -1,0 +1,22 @@
+#!/sbin/openrc-run
+description="Feed the host watchdog while Horcrux and root storage are healthy"
+command=/usr/sbin/horcrux-watchdog
+command_background=true
+pidfile=/run/horcrux-watchdog.pid
+retry="TERM/10"
+output_log=/var/log/horcrux-watchdog.log
+error_log=/var/log/horcrux-watchdog.log
+
+depend() {
+	need localmount
+	after horcrux horcrux-api sysctl
+	before horcrux-guests
+}
+
+start() {
+	if [ "${enabled:-yes}" = no ]; then
+		einfo "Host watchdog disabled in /etc/conf.d/horcrux-watchdog"
+		return 0
+	fi
+	default_start
+}
