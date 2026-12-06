@@ -3683,6 +3683,28 @@ esac
         }
     }
 
+    /// `ensure_mac` stops looking once the address was right on more than
+    /// half of the looks (`checks / 2 + 1` of them, `checks / 2` sleeps of
+    /// 50 ms), not on fewer, not on all of them, and not at once.
+    #[tokio::test]
+    async fn ensure_mac_returns_after_half_the_looks_found_the_address() {
+        let mut f = FakeNet::new();
+        f.host.mac_settle_checks = 20;
+        f.add_dev("hxsettle0");
+        std::fs::write(f.net().join("hxsettle0/address"), "96:BA:38:DF:23:AE\n").unwrap();
+        let start = std::time::Instant::now();
+        f.host
+            .ensure_mac("hxsettle0", "96:ba:38:df:23:ae")
+            .await
+            .unwrap();
+        let took = start.elapsed();
+        // 10 sleeps of 50 ms; every look more would add 50 ms, every look less
+        // would take 50 ms off, a look at 0 or all of them is 0 / 1050 ms.
+        assert!(took >= std::time::Duration::from_millis(500), "{took:?}");
+        assert!(took < std::time::Duration::from_millis(800), "{took:?}");
+        assert!(f.calls().is_empty(), "{:?}", f.calls());
+    }
+
     #[test]
     fn bridge_vlan_aware_reads_bridge_and_vlan_filtering_from_sysfs() {
         let f = FakeNet::new();
