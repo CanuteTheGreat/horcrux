@@ -55,6 +55,11 @@ app-containers/podman apparmor btrfs fuse rootless seccomp systemd
 # LXC
 app-containers/lxc apparmor caps pam seccomp
 
+# Incus runtime dependencies
+dev-libs/raft lz4
+dev-util/xdelta lzma
+sys-libs/libcap static-libs
+
 # LXD
 app-containers/lxd apparmor dqlite ipv6 nls
 
