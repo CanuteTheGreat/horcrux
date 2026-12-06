@@ -160,7 +160,7 @@ grep -E '^POST /api/vms ' <<<"$out" | grep -vq NOT_COMPILED \
 expect '^GET / 200' "USE=webui: UI index not served"
 
 # ---- 2. minimal, systemd ---------------------------------------------------
-run_set minimal "lxc systemd -docker -podman -qemu -viewer -webui -cli -monitoring \
+run_set minimal "lxc systemd -docker -podman -incus -qemu -viewer -webui -cli -monitoring \
     -kubernetes -nas -backup -cluster -pam -san"
 has usr/bin/horcrux-api
 hasnt usr/bin/horcrux
