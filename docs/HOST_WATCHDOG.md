@@ -31,7 +31,9 @@ Check `state` and `timeout` in `/sys/class/watchdog/watchdog0/` and sample
 reports a repeating countdown if its driver supports reading time left.
 Core also enables kernel panics on oopses, soft lockups and tasks stuck for
 180 seconds, with a 10-second panic reboot delay. Site overrides belong in
-a later `/etc/sysctl.d/` file.
+a site-managed `/etc/sysctl.d/` file. Set `panic_sysctls=no` when
+using site-managed panic settings. Horcrux skips keys the running kernel
+does not expose.
 
 ## NVMe power-state stalls
 

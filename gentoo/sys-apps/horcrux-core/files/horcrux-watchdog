@@ -21,6 +21,7 @@ import urllib.request
 
 CONFIG = "/etc/conf.d/horcrux-watchdog"
 WATCHDOGS = Path("/sys/class/watchdog")
+PANIC_CONFIG = "/usr/share/horcrux/70-horcrux-watchdog.conf"
 HARDWARE_DRIVERS = ("iTCO_wdt", "sp5100_tco", "i6300esb")
 # Linux UAPI ioctl values for the supported Gentoo amd64 and arm64 targets.
 WDIOC_GETSUPPORT = 0x80285700
@@ -39,6 +40,7 @@ def config():
         "timeout": "90",
         "interval": "5",
         "softdog": "yes",
+        "panic_sysctls": "yes",
         "manager_url": "https://127.0.0.1/api/health/live",
     }
     if Path(CONFIG).exists():
@@ -149,6 +151,11 @@ def run(settings):
         return 1
     if attribute(device, "nowayout") != "0" or attribute(device, "state") != "inactive":
         raise ValueError("watchdog must be inactive and allow disarming")
+
+    if settings.getboolean("panic_sysctls") and Path(PANIC_CONFIG).is_file():
+        applied = subprocess.run(["sysctl", "-e", "-q", "-p", PANIC_CONFIG], check=False)
+        if applied.returncode:
+            log("some kernel panic settings could not be applied")
 
     stop = threading.Event()
     for sig in (signal.SIGTERM, signal.SIGINT):

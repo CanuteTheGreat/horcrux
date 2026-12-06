@@ -77,6 +77,7 @@ RDEPEND="
 	app-portage/gentoolkit
 	dev-lang/python
 	sys-apps/kmod
+	sys-process/procps
 	sys-apps/shadow
 	sys-auth/horcrux-ssh-pam
 	net-misc/chrony
@@ -99,7 +100,9 @@ src_install() {
 	newinitd "${FILESDIR}"/horcrux-watchdog.initd horcrux-watchdog
 	newconfd "${FILESDIR}"/horcrux-watchdog.confd horcrux-watchdog
 	systemd_dounit "${FILESDIR}"/horcrux-watchdog.service
-	insinto /usr/lib/sysctl.d
+	# Apply this file with sysctl -e when the feeder starts. procps --system
+	# can return failure for missing kernel features despite the '-' prefix.
+	insinto /usr/share/horcrux
 	doins "${FILESDIR}"/70-horcrux-watchdog.conf
 
 	insinto /etc/portage/package.use

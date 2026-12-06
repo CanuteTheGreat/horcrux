@@ -4,4 +4,5 @@ enabled=yes
 timeout=90
 interval=5
 softdog=yes
+panic_sysctls=yes
 manager_url=https://127.0.0.1/api/health/live
