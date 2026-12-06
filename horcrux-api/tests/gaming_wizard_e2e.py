@@ -166,13 +166,27 @@ for name, url in wanted.items():
         continue
     call("POST", "/storage/isos/download", {"url": url, "filename": name})
     print(f"... downloading {name} from {url}", flush=True)
+DL_TRIES = 4
+dl_tries = {}
 deadline = time.time() + 60 * 60
 while True:
     _, isos = call("GET", "/storage/isos")
     by = {i["name"]: i for i in isos}
     bad = [by[n]["error"] for n in wanted if n in by and by[n].get("error")]
     if bad:
-        raise SystemExit(f"FAIL ISO download: {bad}")
+        # go.microsoft.com / the virtio mirror drop connections mid-body now
+        # and then ("error decoding response body"): clear the failed entry
+        # and fetch again, bounded. Still failing after DL_TRIES = real failure.
+        for n in wanted:
+            if n in by and by[n].get("error"):
+                dl_tries[n] = dl_tries.get(n, 1) + 1
+                if dl_tries[n] > DL_TRIES:
+                    raise SystemExit(f"FAIL ISO download: {bad} (after {DL_TRIES} attempts)")
+                print(f"... {n} download failed ({by[n]['error']}); retry {dl_tries[n]}/{DL_TRIES}", flush=True)
+                call("DELETE", "/storage/isos/" + n, ok=(200, 204))
+                time.sleep(20)
+                call("POST", "/storage/isos/download", {"url": wanted[n], "filename": n})
+        continue
     if all(n in by and not by[n].get("downloading") for n in wanted):
         break
     if time.time() > deadline:
