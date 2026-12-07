@@ -60,6 +60,14 @@ class XsettingsSessionStart(unittest.TestCase):
         r = subprocess.run(["python3", "-m", "py_compile", str(t)], capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stderr)
 
+    def test_scale_probe_applies_the_monitor_scale_temporarily(self):
+        # method 2 (persistent) makes gnome-shell show "Keep changes?" and revert to the old scale after ~20 s: the lifecycle gate then
+        # measured scale 1 at every step (runs 11555/11581, reproduced in QEMU: scale back to 1.0 between 14 and 28 s after the apply)
+        src = Path(HERE, "gnome-session-lifecycle-test.py").read_text()
+        self.assertIn('(serial, 1, lm_out, {})', src)
+        self.assertNotIn('(serial, 2, lm_out, {})', src)
+        self.assertNotIn("SCALE_PROBE.replace", Path(HERE, "gnome-x11-scale-boot-test.py").read_text())
+
 
 if __name__ == "__main__":
     unittest.main()

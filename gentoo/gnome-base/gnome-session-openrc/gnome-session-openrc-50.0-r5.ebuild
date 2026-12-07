@@ -45,6 +45,9 @@ KEYWORDS="~alpha amd64 ~arm arm64 ~loong ~ppc ~ppc64 ~riscv ~sparc x86"
 #    Now gnome-settings-daemon wants gsd-xsettings (mutter reserves the X display and launches Xwayland on demand when the first X11
 #    client connects), the service keeps OpenRC's PATH/RC_* variables, and the helper finds Xwayland's X authority without the hook
 #    (x-authority). The QEMU lifecycle test checks the service state (started) and the X screen size at 1.25/1.333/1.5/2.0 (0004).
+#  - -r5: `gnome-session-openrc-helper x11-scale-status` read Xft.dpi with xrdb, which needs cpp and is not on a desktop image, so it reported
+#    "Xft.dpi=unset" on every healthy session (the QEMU lifecycle gate failed at every scale and horcrux-doctor x11-scale would on any
+#    machine without xrdb). It now falls back to xprop's RESOURCE_MANAGER (0005); x11-apps/xprop is a runtime dependency.
 COMMON_DEPEND="
 	>=dev-libs/glib-2.82.0:2
 	>=sys-auth/elogind-242
@@ -53,6 +56,7 @@ COMMON_DEPEND="
 RDEPEND="
 	${COMMON_DEPEND}
 	sys-apps/dbus
+	x11-apps/xprop
 	!<gnome-base/gnome-session-49
 "
 DEPEND="${COMMON_DEPEND}"
@@ -65,6 +69,7 @@ PATCHES=(
 	"${FILESDIR}"/0002-greeter-shell-session-mode.patch
 	"${FILESDIR}"/0003-xwayland-gsd-xsettings.patch
 	"${FILESDIR}"/0004-xsettings-from-session-not-hook.patch
+	"${FILESDIR}"/0005-x11-scale-status-without-xrdb.patch
 )
 
 src_prepare() {
@@ -74,6 +79,7 @@ src_prepare() {
 	[[ -f data/Xwayland-session.d/20-gnome-session-openrc-xsettings ]] && die "the Xwayland-session.d hook (never run by mutter) is still there"
 	grep -q '^[[:space:]]*want gsd-xsettings' data/openrc/gnome-settings-daemon || die "gnome-settings-daemon does not want gsd-xsettings"
 	! grep -q '^DISPLAY=:' data/openrc/gsd-xsettings || die "gsd-xsettings still has a hard-coded DISPLAY"
+	grep -q 'xprop -root -notype RESOURCE_MANAGER' data/gnome-session-openrc-helper || die "x11-scale-status still needs xrdb"
 }
 
 pkg_postinst() {

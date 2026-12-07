@@ -196,7 +196,7 @@ class Test:
             or run.as_user(f"{HP} x11-scale-status")
         self.check(n, "x11-scale-status", "FAIL" not in stat and "OK Xft.dpi" in stat, repr(stat))
         # 3. a runtime scale change reaches X11 apps (1.25 -> factor 2 -> Xft.dpi 192), then back
-        vm.sh("cat > /tmp/gxb-scale.py; chmod 644 /tmp/gxb-scale.py", inp=gsl.Run.SCALE_PROBE.replace('(serial, 2, lm_out, {})', '(serial, 1, lm_out, {})'))
+        vm.sh("cat > /tmp/gxb-scale.py; chmod 644 /tmp/gxb-scale.py", inp=gsl.Run.SCALE_PROBE)
         o = run.as_user("python3 /tmp/gxb-scale.py 1.25")
         try:
             sc = json.loads(o.strip().splitlines()[-1])

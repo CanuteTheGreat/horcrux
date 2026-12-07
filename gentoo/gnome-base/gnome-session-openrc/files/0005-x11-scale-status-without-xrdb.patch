@@ -1,0 +1,15 @@
+diff --git a/data/gnome-session-openrc-helper b/data/gnome-session-openrc-helper
+index 9785591..eb30775 100755
+--- a/data/gnome-session-openrc-helper
++++ b/data/gnome-session-openrc-helper
+@@ -341,7 +341,10 @@ cmd_x11_scale_status() {
+ 	else
+ 		echo "FAIL gsd-xsettings is not running for $d: X11 apps get no UI scale (tiny on a scaled monitor)"; rc=1
+ 	fi
++	# gsd-xsettings publishes Xft.dpi in the X resources (RESOURCE_MANAGER on the root window). xrdb reads it but needs cpp and is not on a
++	# desktop image (or fails without it): then xprop prints the same property with \t and \n as escapes.
+ 	got=$(DISPLAY="$d" timeout 10 xrdb -query 2>/dev/null | sed -n 's/^Xft\.dpi:[[:space:]]*//p' | head -n1)
++	[ -n "$got" ] || got=$(DISPLAY="$d" timeout 10 xprop -root -notype RESOURCE_MANAGER 2>/dev/null | sed -n 's/.*Xft\.dpi:\\t\([0-9.][0-9.]*\)\\n.*/\1/p' | head -n1)
+ 	got=${got%%.*}
+ 	if [ -n "$got" ] && [ "$got" -ge $((want - 1)) ] && [ "$got" -le $((want + 1)) ]; then
+ 		echo "OK Xft.dpi=$got on $d (X11 UI scale $f, text scaling $t)"

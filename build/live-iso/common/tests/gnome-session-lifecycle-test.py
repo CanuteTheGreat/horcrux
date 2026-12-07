@@ -347,8 +347,9 @@ class Run:
 
     # X11 apps under Xwayland at fractional scales (owner-ws 2026-11-23: Steam/Qt apps tiny at 133 %). mutter 50 always scales Xwayland
     # natively (X screen = ceil(scale) x logical size); X11 clients render at the right size only when gsd-xsettings publishes that factor.
-    # For each target scale the monitor is set (persistently: the temporary method makes gnome-shell revert after its "keep changes?"
-    # countdown; the original scale is restored at the end) to the closest scale mutter supports for its mode, then X11 clients
+    # For each target scale the monitor is set (ApplyMonitorsConfig method 1, TEMPORARY: the persistent method 2 makes gnome-shell show
+    # its "keep changes?" dialog and revert to the old scale after ~20 s, before the checks below finished (measured in the QEMU guest:
+    # every check then saw scale 1, X screen 1280x800); the original scale is restored at the end) to the closest scale mutter supports for its mode, then X11 clients
     # are checked: gsd-xsettings serves the display, Xft.dpi = 96 x UiScalingFactor, GTK3 on X11 reads the same factor from XSETTINGS, and
     # the X screen is logical size x factor.
     X11_SCALES = (1.25, 1.333, 1.5, 2.0)
@@ -373,7 +374,7 @@ for x, y, scale, transform, primary, mons, lp in logical:
     s = min(sup, key=lambda v: abs(v - want))
     applied.append(s)
     lm_out.append((x, y, s, transform, primary, [(c[0], mode_of[c[0]][0], {}) for c in mons]))
-dc.call_sync("ApplyMonitorsConfig", GLib.Variant("(uua(iiduba(ssa{sv}))a{sv})", (serial, 2, lm_out, {})), 0, 10000)
+dc.call_sync("ApplyMonitorsConfig", GLib.Variant("(uua(iiduba(ssa{sv}))a{sv})", (serial, 1, lm_out, {})), 0, 10000)
 w, h = mode_of[logical[0][5][0][0]][1:]
 print(json.dumps({"applied": applied, "mode": [w, h], "was": logical[0][2]}))
 '''

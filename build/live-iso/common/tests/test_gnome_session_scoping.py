@@ -272,6 +272,21 @@ class SessionScoping(unittest.TestCase):
                 self.assertIn(f"OK Xft.dpi=240 on :{n}", r.stdout)
                 self.assertIn(f"FAIL gsd-xsettings is not running for :{n}", r.stdout)
                 self.assertEqual(Path(d, "xrdb.env").read_text().strip(), f"DISPLAY=:{n}")
+                # -r5: without a working xrdb (not on a desktop image: it needs cpp) Xft.dpi comes from xprop's RESOURCE_MANAGER (0005);
+                # before, every healthy session reported "Xft.dpi=unset" (QEMU lifecycle gate, runs 11555/11581)
+                p5 = (GSO / "files" / "0005-x11-scale-status-without-xrdb.patch").read_text()
+                added = [l[1:] for l in p5.splitlines() if l.startswith("+") and not l.startswith("+++")]
+                self.assertTrue(any("xprop -root -notype RESOURCE_MANAGER" in l for l in added), p5)
+                old = next(l for l in helper.read_text().splitlines() if "xrdb -query" in l)
+                self.assertIn(old, p5.replace("\n ", "\n"))   # the patch keeps the xrdb read first (context) and adds the fallback after it
+                helper.write_text(helper.read_text().replace(old, old + "\n" + "\n".join(added)))
+                (bin_ / "xrdb").write_text("#!/bin/sh\nexit 1\n")
+                (bin_ / "xprop").write_text(f'#!/bin/sh\necho "DISPLAY=$DISPLAY $*" > {d}/xprop.env\n'
+                                           'printf \'RESOURCE_MANAGER = "Xft.dpi:\\\\t240\\\\nXft.antialias:\\\\t1\\\\n"\\n\'\n')
+                (bin_ / "xprop").chmod(0o755)
+                r = subprocess.run(["sh", str(helper), "x11-scale-status"], capture_output=True, text=True, env=env, timeout=30)
+                self.assertIn(f"OK Xft.dpi=240 on :{n}", r.stdout, r.stdout + r.stderr)
+                self.assertIn("-root -notype RESOURCE_MANAGER", Path(d, "xprop.env").read_text())
                 # not an X display / the login screen: nothing is started
                 Path(d, "rc").unlink()
                 for arg, cls in ((":0;rm -rf /", "user"), ("wayland-0", "user"), (f":{n}", "greeter")):
