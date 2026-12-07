@@ -375,6 +375,7 @@ board_serial chassis_vendor chassis_serial`. A volume for several machines holds
 HORCRUX-ANSWERS/machines/<name>/answer.toml     each MUST carry [match]
 HORCRUX-ANSWERS/machines/<name>/profile/        optional machine-profile bundle ([profile] source = "/run/answers-media/profile")
 HORCRUX-ANSWERS/machines/<name>/INSTALLED       left by consume (the [match] table + hostname + time, no secrets)
+HORCRUX-ANSWERS/machines/<name>/boot.cfg        left by consume (UEFI): GRUB snippet that boots the installed disk (its ESP UUID)
 ```
 
 Exactly one entry must match (none, or more than one = `AUTOINSTALL-REFUSED`, power off). A machine whose entry was consumed gets
@@ -392,8 +393,8 @@ Layout (GPT): an EFI system partition with the image's own signed boot chain (sh
 with the key enrolled, or off), each ISO's ISO9660 file system as its own partition byte for byte, and an ext4 `HORCRUX-ANSWERS`
 partition (files 0600 root, directories 0700). GRUB reads the machine's SMBIOS strings (`smbios` module, in every signed GRUB),
 picks the matching entry and boots that image's *Automated install* kernel line after the timeout (no key press); an unknown machine
-gets a message and is halted by GRUB; a machine whose entry is `INSTALLED` leaves GRUB at once (`exit`: the firmware boots the next
-device, the installed disk). The installer then checks the full `[match]` again (DMI + NIC addresses). The stick image is UEFI only
+gets a message and is halted by GRUB; a machine whose entry is `INSTALLED` starts its installed system: the stick's GRUB runs the
+installed disk's own `EFI/BOOT/grub.cfg` (found by the ESP UUID the installer left in `machines/<name>/boot.cfg`), else `exit`. The installer then checks the full `[match]` again (DMI + NIC addresses). The stick image is UEFI only
 (no BIOS boot). Write it with `tools/answer-stick/write-stick.sh` (refuses anything but a blank or Horcrux-labelled removable USB disk);
 the answer files hold the disk passphrase in plain text until they are consumed, so keep the stick like a key until every machine is
 installed.
