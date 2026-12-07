@@ -51,7 +51,7 @@ jobs:
         run: |
           # ISO builds run once a day in live-iso-nightly.yml; every image's daily-status marker must say pass (ci/iso-nightly-gate.sh).
           # Override for a release that must not wait for the ISO fix: put [allow-red-iso] in the tagged commit message.
-          git log -1 --format=%B | grep -q '\[allow-red-iso\]' && export ISO_RELEASE_OVERRIDE=1
+          case "$(git log -1 --format=%B)" in *'[allow-red-iso]'*) export ISO_RELEASE_OVERRIDE=1 ;; esac
           bash ci/iso-nightly-gate.sh release --all
 
   build-release:

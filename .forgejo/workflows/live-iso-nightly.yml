@@ -64,6 +64,14 @@ jobs:
       - name: Keep the host's AppArmor sysctls alone (policy-rc.d + dpkg path-exclude)
         run: bash ci/sysctl-guard.sh harden-self
 
+      - name: Release gate (the last nightly of every image must be green)
+        if: ${{ github.ref_type == 'tag' }}
+        env:
+          FORGEJO_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          case "$(git log -1 --format=%B)" in *'[allow-red-iso]'*) export ISO_RELEASE_OVERRIDE=1 ;; esac
+          bash ci/iso-nightly-gate.sh release --all
+
       - name: Build, test, publish
         env:
           FORGEJO_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -102,6 +110,14 @@ jobs:
 
       - name: Keep the host's AppArmor sysctls alone (policy-rc.d + dpkg path-exclude)
         run: bash ci/sysctl-guard.sh harden-self
+
+      - name: Release gate (the last nightly of every image must be green)
+        if: ${{ github.ref_type == 'tag' }}
+        env:
+          FORGEJO_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          case "$(git log -1 --format=%B)" in *'[allow-red-iso]'*) export ISO_RELEASE_OVERRIDE=1 ;; esac
+          bash ci/iso-nightly-gate.sh release --all
 
       - name: Build, test, publish
         env:
@@ -143,6 +159,14 @@ jobs:
       - name: Keep the host's AppArmor sysctls alone (policy-rc.d + dpkg path-exclude)
         run: bash ci/sysctl-guard.sh harden-self
 
+      - name: Release gate (the last nightly of every image must be green)
+        if: ${{ github.ref_type == 'tag' }}
+        env:
+          FORGEJO_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          case "$(git log -1 --format=%B)" in *'[allow-red-iso]'*) export ISO_RELEASE_OVERRIDE=1 ;; esac
+          bash ci/iso-nightly-gate.sh release --all
+
       - name: Build, test, publish
         env:
           FORGEJO_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -181,6 +205,14 @@ jobs:
 
       - name: Keep the host's AppArmor sysctls alone (policy-rc.d + dpkg path-exclude)
         run: bash ci/sysctl-guard.sh harden-self
+
+      - name: Release gate (the last nightly of every image must be green)
+        if: ${{ github.ref_type == 'tag' }}
+        env:
+          FORGEJO_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          case "$(git log -1 --format=%B)" in *'[allow-red-iso]'*) export ISO_RELEASE_OVERRIDE=1 ;; esac
+          bash ci/iso-nightly-gate.sh release --all
 
       - name: Build, test, publish
         env:
@@ -222,6 +254,14 @@ jobs:
       - name: Keep the host's AppArmor sysctls alone (policy-rc.d + dpkg path-exclude)
         run: bash ci/sysctl-guard.sh harden-self
 
+      - name: Release gate (the last nightly of every image must be green)
+        if: ${{ github.ref_type == 'tag' }}
+        env:
+          FORGEJO_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          case "$(git log -1 --format=%B)" in *'[allow-red-iso]'*) export ISO_RELEASE_OVERRIDE=1 ;; esac
+          bash ci/iso-nightly-gate.sh release --all
+
       - name: Build, test, publish
         env:
           FORGEJO_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -261,6 +301,14 @@ jobs:
 
       - name: Keep the host's AppArmor sysctls alone (policy-rc.d + dpkg path-exclude)
         run: bash ci/sysctl-guard.sh harden-self
+
+      - name: Release gate (the last nightly of every image must be green)
+        if: ${{ github.ref_type == 'tag' }}
+        env:
+          FORGEJO_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          case "$(git log -1 --format=%B)" in *'[allow-red-iso]'*) export ISO_RELEASE_OVERRIDE=1 ;; esac
+          bash ci/iso-nightly-gate.sh release --all
 
       - name: Build, test, publish
         env:
@@ -302,6 +350,14 @@ jobs:
 
       - name: Keep the host's AppArmor sysctls alone (policy-rc.d + dpkg path-exclude)
         run: bash ci/sysctl-guard.sh harden-self
+
+      - name: Release gate (the last nightly of every image must be green)
+        if: ${{ github.ref_type == 'tag' }}
+        env:
+          FORGEJO_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          case "$(git log -1 --format=%B)" in *'[allow-red-iso]'*) export ISO_RELEASE_OVERRIDE=1 ;; esac
+          bash ci/iso-nightly-gate.sh release --all
 
       - name: Build, test, publish
         env:

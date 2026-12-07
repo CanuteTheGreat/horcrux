@@ -31,6 +31,9 @@ for f in per:
     if "branches" in p or "paths" in p: bad.append(f"{n}: push builds branches/paths (only tags: ['v*'])")
     if p.get("tags") != ["v*"]: bad.append(f"{n}: push.tags must be ['v*'] (the release path), got {p.get('tags')}")
     if "workflow_dispatch" not in on: bad.append(f"{n}: no workflow_dispatch (manual build)")
+    if "name: Release gate" not in open(f).read() or "iso-nightly-gate.sh release" not in open(f).read().split("name: Release gate",1)[-1]:
+        bad.append(f"{n}: tag builds have no release gate step (a red nightly must block the release)")
+    if re.search(r"\|\s*grep -q", open(f).read()): bad.append(f"{n}: '| grep -q' is forbidden by the CI lint (SIGPIPE under pipefail)")
 if not os.path.exists(nightly):
     bad.append("live-iso-nightly.yml missing")
 else:
