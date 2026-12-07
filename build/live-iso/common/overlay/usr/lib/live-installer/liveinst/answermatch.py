@@ -361,6 +361,9 @@ Layout of the <PROJ>-ANSWERS volume (ext4, FAT or ISO9660):
     machines/<name>/answer.toml        one per machine, each MUST carry [match]
     machines/<name>/profile/           optional machine-profile bundle of that machine (the answer file says source = "/run/answers-media/profile")
     machines/<name>/INSTALLED          written after a successful install with [media] consume = true (no secrets: the [match] table only)
+    machines/<name>/boot.cfg           written with INSTALLED (UEFI): a GRUB snippet that chainloads the installed disk's EFI system partition
+                                       by its UUID; the stick's GRUB sources it, so a later boot from the stick starts the installed system
+                                       even on firmware that shows its setup menu when a boot loader returns (OVMF does)
 
     [match]                            every criterion given must hold
     dmi = { product_name = "...", sys_vendor = "...", product_serial = "..." }   /sys/class/dmi/id/<key>, compared case- and space-insensitive
@@ -597,7 +600,34 @@ def marker_text(match_tbl, hostname, when):
     return "\n".join(out) + "\n"
 
 
-def consume(sh, hostname, log=print, mnt="/run/answers-consume", when=None, state=None):
+UUID_RE = re.compile(r"^[0-9A-Fa-f-]{4,36}$")
+BOOT_CFG = "boot.cfg"
+
+
+def boot_cfg_text(esp_uuid):
+    """GRUB snippet (sourced by a multi-machine stick's grub.cfg): chainload the installed disk's removable-path loader"""
+    return ("# written by the installer: boot the installed system from its own disk (EFI system partition UUID " + esp_uuid + ")\n"
+            'set hx_esp=""\n'
+            f"search --no-floppy --fs-uuid --set=hx_esp {esp_uuid}\n"
+            'if [ -n "$hx_esp" ]; then\n'
+            '    if [ -f "($hx_esp)/EFI/BOOT/BOOTX64.EFI" ]; then\n'
+            '        chainloader "($hx_esp)/EFI/BOOT/BOOTX64.EFI"\n'
+            "        boot\n"
+            "    fi\n"
+            "fi\n")
+
+
+def esp_uuid(disks, sh):
+    """file-system UUID of the installed EFI system partition (vfat serial, e.g. 7192-A091), else None"""
+    esp = esp_of(disks, sh)
+    if not esp or len(esp) < 3:
+        return None
+    rc, out = sh(["blkid", "-s", "UUID", "-o", "value", esp[2]])
+    u = (out or "").strip()
+    return u if rc == 0 and UUID_RE.match(u) else None
+
+
+def consume(sh, hostname, log=print, mnt="/run/answers-consume", when=None, state=None, esp_uuid=None):
     """[media] consume = true: delete the used answer file + profile from the volume and leave the INSTALLED marker. Never raises."""
     st = state if state is not None else selected()
     if not st or not st.get("media", {}).get("consume"):
@@ -619,6 +649,9 @@ def consume(sh, hostname, log=print, mnt="/run/answers-consume", when=None, stat
                     n += 1
                 elif os.path.isdir(p):
                     os.rmdir(p)
+            if esp_uuid and UUID_RE.match(esp_uuid):
+                with open(os.path.join(base, BOOT_CFG), "w") as f:
+                    f.write(boot_cfg_text(esp_uuid))
             with open(os.path.join(base, MARKER), "w") as f:
                 f.write(marker_text(st.get("match", {}), hostname, when))
             os.sync()
@@ -632,7 +665,7 @@ def consume(sh, hostname, log=print, mnt="/run/answers-consume", when=None, stat
 
 
 def esp_of(disks, sh):
-    """(disk, partition number) of the EFI system partition the installer made on the first target disk, else None"""
+    """(disk, partition number, partition device) of the EFI system partition the installer made on the first target disk, else None"""
     for disk in disks:
         rc, out = sh(["lsblk", "-nrpo", "NAME,PARTTYPE", disk])
         if rc != 0:
@@ -642,7 +675,7 @@ def esp_of(disks, sh):
             if len(f) == 2 and f[1].lower() == ESP_TYPE:
                 num = _rd(f"/sys/class/block/{os.path.basename(f[0])}/partition")
                 if num and num.isdigit():
-                    return disk, int(num)
+                    return disk, int(num), f[0]
     return None
 
 
