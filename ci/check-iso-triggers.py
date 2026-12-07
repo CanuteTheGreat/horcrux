@@ -44,7 +44,7 @@ else:
     if set(on) - {"schedule", "workflow_dispatch"}: bad.append(f"nightly: only schedule + workflow_dispatch allowed, has {sorted(on)}")
     for f in per:
         img = os.path.basename(f)[len("live-iso-"):-4]
-        if f"Nightly ISO ({img})" not in t: bad.append(f"nightly does not build {img}")
+        if f"Nightly ISO build ({img})" not in t or f"Nightly ISO publish ({img})" not in t: bad.append(f"nightly does not build {img}")
     if "iso-nightly-gate.sh gate" not in t: bad.append("nightly: no no-stacking gate job")
     if "iso-stall-guard.sh" not in t: bad.append("nightly: ci-run not wrapped by the stall guard")
     for m in re.finditer(r"timeout-minutes:\s*(\d+)", t):

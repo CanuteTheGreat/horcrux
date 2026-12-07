@@ -7,7 +7,8 @@
 # only = comma list of variant ids to limit the run). Release: push a v* tag (per-variant files, stable ISO attached to the tag).
 # No stacking: the `gate` job skips the run when any other live-iso run of this repo is still running/waiting.
 # Red nightly: the run goes red, ci-red-tracker (scheduled runs on main) opens/refreshes its entry; releases are blocked by ci/iso-nightly-gate.sh release.
-# Slots: kvm jobs run in 2 chains, arm64 jobs in 1 chain (needs:), so this repo holds at most 2 kvm + 1 arm64 slot; the other repo starts 90 min later.
+# Shape per image (2026-12-07, iso-speed): build job -> N parallel QEMU test shards (ci-run.sh PHASE=test SHARD=i/N, balanced by estimated cost) -> publish job (merges the shards, fails when any planned test did not run, then SBOM/sign/publish).
+# The ISO travels as a 1-day artifact. Slots: a variant holds one runner for its build, then up to N for its shards.
 name: Live ISO nightly (all variants)
 
 on:
@@ -48,13 +49,15 @@ jobs:
           FORGEJO_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: bash ci/iso-nightly-gate.sh gate
 
-  iso_server_openrc_aarch64:
-    name: Nightly ISO (server-openrc-aarch64)
+  iso_server_openrc_aarch64_build:
+    name: Nightly ISO build (server-openrc-aarch64)
     needs: [gate]
     if: ${{ !cancelled() && needs.gate.outputs.go == 'yes' && (github.event.inputs.only == '' || contains(github.event.inputs.only, 'server-openrc-aarch64')) }}
     runs-on: nightly-arm64   # heavy on-demand lane: 8 h runner timeout (the TCG matrix takes 4+ h; the per-push arm64 runners cancel at 3 h)
     container: catthehacker/ubuntu:act-26.04
-    timeout-minutes: 1440   # no wall-clock cap of our own (the runner's platform limit still applies): a stalled build is killed by ci/iso-stall-guard.sh on lack of progress
+    timeout-minutes: 1440   # no wall-clock cap of our own (the runner's platform limit still applies): a stalled job is killed by ci/iso-stall-guard.sh on lack of progress
+    outputs:
+      skip: ${{ steps.b.outputs.skip }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -72,7 +75,8 @@ jobs:
           case "$(git log -1 --format=%B)" in *'[allow-red-iso]'*) export ISO_RELEASE_OVERRIDE=1 ;; esac
           bash ci/iso-nightly-gate.sh release --all
 
-      - name: Build, test, publish
+      - name: Build the ISO (unit tests + image build)
+        id: b
         env:
           FORGEJO_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_RELEASE_TOKEN: ${{ secrets.GH_RELEASE_TOKEN }}   # public GitHub mirror release (second publish step)
@@ -80,10 +84,11 @@ jobs:
           SECUREBOOT_SIGNING_KEY: ${{ secrets.SECUREBOOT_SIGNING_KEY }}   # UEFI Secure Boot signing key (common/boot/secureboot-sign.sh): the ISO's GRUB, kernels, modules
           ARCH: aarch64
           JOBS: '4'
+          PHASE: build
         run: |
           set -u
           # nightly: nothing new on main since the last PASSING daily of this image -> do not occupy the runner
-          if [ "${GITHUB_EVENT_NAME}" = schedule ] && sh build/live-iso/common/ci-already-published.sh server-openrc-aarch64; then exit 0; fi
+          if [ "${GITHUB_EVENT_NAME}" = schedule ] && sh build/live-iso/common/ci-already-published.sh server-openrc-aarch64; then echo "skip=yes" >> "$GITHUB_OUTPUT"; exit 0; fi
           case "${GITHUB_REF_TYPE:-}" in
             tag) mode=stable ;;
             *)   mode=daily ;;
@@ -94,14 +99,30 @@ jobs:
           else
             bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
           fi
+      - name: Upload server-openrc-aarch64-handoff
+        if: ${{ steps.b.outputs.skip != 'yes' }}
+        uses: actions/upload-artifact@v3
+        with:
+          name: server-openrc-aarch64-handoff
+          path: handoff/
+          retention-days: 1
+          if-no-files-found: error
+      - name: Upload server-openrc-aarch64-p-build
+        if: ${{ always() && steps.b.outputs.skip != 'yes' }}
+        uses: actions/upload-artifact@v3
+        with:
+          name: server-openrc-aarch64-p-build
+          path: phase-out/
+          retention-days: 1
+          if-no-files-found: ignore
 
-  iso_server_systemd_aarch64:
-    name: Nightly ISO (server-systemd-aarch64)
-    needs: [gate, iso_server_openrc_aarch64]
-    if: ${{ !cancelled() && needs.gate.outputs.go == 'yes' && (github.event.inputs.only == '' || contains(github.event.inputs.only, 'server-systemd-aarch64')) }}
+  iso_server_openrc_aarch64_t1:
+    name: Nightly ISO tests 1/3 (server-openrc-aarch64)
+    needs: [iso_server_openrc_aarch64_build]
+    if: ${{ !cancelled() && needs.iso_server_openrc_aarch64_build.result == 'success' && needs.iso_server_openrc_aarch64_build.outputs.skip != 'yes' }}
     runs-on: nightly-arm64   # heavy on-demand lane: 8 h runner timeout (the TCG matrix takes 4+ h; the per-push arm64 runners cancel at 3 h)
     container: catthehacker/ubuntu:act-26.04
-    timeout-minutes: 1440   # no wall-clock cap of our own (the runner's platform limit still applies): a stalled build is killed by ci/iso-stall-guard.sh on lack of progress
+    timeout-minutes: 1440   # no wall-clock cap of our own (the runner's platform limit still applies): a stalled job is killed by ci/iso-stall-guard.sh on lack of progress
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -119,19 +140,221 @@ jobs:
           case "$(git log -1 --format=%B)" in *'[allow-red-iso]'*) export ISO_RELEASE_OVERRIDE=1 ;; esac
           bash ci/iso-nightly-gate.sh release --all
 
-      - name: Build, test, publish
+      - name: Download server-openrc-aarch64-handoff
+        uses: actions/download-artifact@v3
+        with:
+          name: server-openrc-aarch64-handoff
+          path: handoff/
+
+      - name: QEMU test shard 1/3
+        env:
+          ARCH: aarch64
+          JOBS: '4'
+          PHASE: test
+          SHARD: 1/3
+        run: |
+          set -u
+          case "${GITHUB_REF_TYPE:-}" in
+            tag) mode=stable ;;
+            *)   mode=daily ;;
+          esac
+          if [ "${GITHUB_EVENT_NAME}" = workflow_dispatch ] && [ "${{ github.event.inputs.mode }}" != daily ]; then
+            # dry run: no token => nothing is published
+            FORGEJO_TOKEN= bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
+          else
+            bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
+          fi
+      - name: Upload server-openrc-aarch64-p-t1
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v3
+        with:
+          name: server-openrc-aarch64-p-t1
+          path: phase-out/
+          retention-days: 1
+          if-no-files-found: ignore
+
+  iso_server_openrc_aarch64_t2:
+    name: Nightly ISO tests 2/3 (server-openrc-aarch64)
+    needs: [iso_server_openrc_aarch64_build]
+    if: ${{ !cancelled() && needs.iso_server_openrc_aarch64_build.result == 'success' && needs.iso_server_openrc_aarch64_build.outputs.skip != 'yes' }}
+    runs-on: nightly-arm64   # heavy on-demand lane: 8 h runner timeout (the TCG matrix takes 4+ h; the per-push arm64 runners cancel at 3 h)
+    container: catthehacker/ubuntu:act-26.04
+    timeout-minutes: 1440   # no wall-clock cap of our own (the runner's platform limit still applies): a stalled job is killed by ci/iso-stall-guard.sh on lack of progress
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Keep the host's AppArmor sysctls alone (policy-rc.d + dpkg path-exclude)
+        run: bash ci/sysctl-guard.sh harden-self
+
+      - name: Release gate (the last nightly of every image must be green)
+        if: ${{ github.ref_type == 'tag' }}
+        env:
+          FORGEJO_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          case "$(git log -1 --format=%B)" in *'[allow-red-iso]'*) export ISO_RELEASE_OVERRIDE=1 ;; esac
+          bash ci/iso-nightly-gate.sh release --all
+
+      - name: Download server-openrc-aarch64-handoff
+        uses: actions/download-artifact@v3
+        with:
+          name: server-openrc-aarch64-handoff
+          path: handoff/
+
+      - name: QEMU test shard 2/3
+        env:
+          ARCH: aarch64
+          JOBS: '4'
+          PHASE: test
+          SHARD: 2/3
+        run: |
+          set -u
+          case "${GITHUB_REF_TYPE:-}" in
+            tag) mode=stable ;;
+            *)   mode=daily ;;
+          esac
+          if [ "${GITHUB_EVENT_NAME}" = workflow_dispatch ] && [ "${{ github.event.inputs.mode }}" != daily ]; then
+            # dry run: no token => nothing is published
+            FORGEJO_TOKEN= bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
+          else
+            bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
+          fi
+      - name: Upload server-openrc-aarch64-p-t2
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v3
+        with:
+          name: server-openrc-aarch64-p-t2
+          path: phase-out/
+          retention-days: 1
+          if-no-files-found: ignore
+
+  iso_server_openrc_aarch64_t3:
+    name: Nightly ISO tests 3/3 (server-openrc-aarch64)
+    needs: [iso_server_openrc_aarch64_build]
+    if: ${{ !cancelled() && needs.iso_server_openrc_aarch64_build.result == 'success' && needs.iso_server_openrc_aarch64_build.outputs.skip != 'yes' }}
+    runs-on: nightly-arm64   # heavy on-demand lane: 8 h runner timeout (the TCG matrix takes 4+ h; the per-push arm64 runners cancel at 3 h)
+    container: catthehacker/ubuntu:act-26.04
+    timeout-minutes: 1440   # no wall-clock cap of our own (the runner's platform limit still applies): a stalled job is killed by ci/iso-stall-guard.sh on lack of progress
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Keep the host's AppArmor sysctls alone (policy-rc.d + dpkg path-exclude)
+        run: bash ci/sysctl-guard.sh harden-self
+
+      - name: Release gate (the last nightly of every image must be green)
+        if: ${{ github.ref_type == 'tag' }}
+        env:
+          FORGEJO_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          case "$(git log -1 --format=%B)" in *'[allow-red-iso]'*) export ISO_RELEASE_OVERRIDE=1 ;; esac
+          bash ci/iso-nightly-gate.sh release --all
+
+      - name: Download server-openrc-aarch64-handoff
+        uses: actions/download-artifact@v3
+        with:
+          name: server-openrc-aarch64-handoff
+          path: handoff/
+
+      - name: QEMU test shard 3/3
+        env:
+          ARCH: aarch64
+          JOBS: '4'
+          PHASE: test
+          SHARD: 3/3
+        run: |
+          set -u
+          case "${GITHUB_REF_TYPE:-}" in
+            tag) mode=stable ;;
+            *)   mode=daily ;;
+          esac
+          if [ "${GITHUB_EVENT_NAME}" = workflow_dispatch ] && [ "${{ github.event.inputs.mode }}" != daily ]; then
+            # dry run: no token => nothing is published
+            FORGEJO_TOKEN= bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
+          else
+            bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
+          fi
+      - name: Upload server-openrc-aarch64-p-t3
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v3
+        with:
+          name: server-openrc-aarch64-p-t3
+          path: phase-out/
+          retention-days: 1
+          if-no-files-found: ignore
+
+  iso_server_openrc_aarch64_publish:
+    name: Nightly ISO publish (server-openrc-aarch64)
+    needs: [gate, iso_server_openrc_aarch64_build, iso_server_openrc_aarch64_t1, iso_server_openrc_aarch64_t2, iso_server_openrc_aarch64_t3]
+    if: ${{ !cancelled() && needs.gate.outputs.go == 'yes' && (github.event.inputs.only == '' || contains(github.event.inputs.only, 'server-openrc-aarch64')) && needs.iso_server_openrc_aarch64_build.outputs.skip != 'yes' }}
+    runs-on: nightly-arm64   # heavy on-demand lane: 8 h runner timeout (the TCG matrix takes 4+ h; the per-push arm64 runners cancel at 3 h)
+    container: catthehacker/ubuntu:act-26.04
+    timeout-minutes: 1440   # no wall-clock cap of our own (the runner's platform limit still applies): a stalled job is killed by ci/iso-stall-guard.sh on lack of progress
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Keep the host's AppArmor sysctls alone (policy-rc.d + dpkg path-exclude)
+        run: bash ci/sysctl-guard.sh harden-self
+
+      - name: Release gate (the last nightly of every image must be green)
+        if: ${{ github.ref_type == 'tag' }}
+        env:
+          FORGEJO_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          case "$(git log -1 --format=%B)" in *'[allow-red-iso]'*) export ISO_RELEASE_OVERRIDE=1 ;; esac
+          bash ci/iso-nightly-gate.sh release --all
+
+      - name: Download server-openrc-aarch64-handoff
+        if: ${{ needs.iso_server_openrc_aarch64_build.result == 'success' }}
+        continue-on-error: true
+        uses: actions/download-artifact@v3
+        with:
+          name: server-openrc-aarch64-handoff
+          path: handoff/
+      - name: Download server-openrc-aarch64-p-build
+        continue-on-error: true
+        uses: actions/download-artifact@v3
+        with:
+          name: server-openrc-aarch64-p-build
+          path: parts/server-openrc-aarch64-p-build
+      - name: Download server-openrc-aarch64-p-t1
+        continue-on-error: true
+        uses: actions/download-artifact@v3
+        with:
+          name: server-openrc-aarch64-p-t1
+          path: parts/server-openrc-aarch64-p-t1
+      - name: Download server-openrc-aarch64-p-t2
+        continue-on-error: true
+        uses: actions/download-artifact@v3
+        with:
+          name: server-openrc-aarch64-p-t2
+          path: parts/server-openrc-aarch64-p-t2
+      - name: Download server-openrc-aarch64-p-t3
+        continue-on-error: true
+        uses: actions/download-artifact@v3
+        with:
+          name: server-openrc-aarch64-p-t3
+          path: parts/server-openrc-aarch64-p-t3
+
+      - name: Merge results, SBOM, sign, publish
         env:
           FORGEJO_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_RELEASE_TOKEN: ${{ secrets.GH_RELEASE_TOKEN }}   # public GitHub mirror release (second publish step)
           RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}   # OpenPGP release key: every published file is signed (common/sign-artifacts.sh); unset = nothing is published
           SECUREBOOT_SIGNING_KEY: ${{ secrets.SECUREBOOT_SIGNING_KEY }}   # UEFI Secure Boot signing key (common/boot/secureboot-sign.sh): the ISO's GRUB, kernels, modules
           ARCH: aarch64
-          INIT: systemd
           JOBS: '4'
+          PHASE: publish
+          EXPECT_SHARDS: 3
         run: |
           set -u
-          # nightly: nothing new on main since the last PASSING daily of this image -> do not occupy the runner
-          if [ "${GITHUB_EVENT_NAME}" = schedule ] && sh build/live-iso/common/ci-already-published.sh server-systemd-aarch64; then exit 0; fi
           case "${GITHUB_REF_TYPE:-}" in
             tag) mode=stable ;;
             *)   mode=daily ;;
@@ -143,13 +366,15 @@ jobs:
             bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
           fi
 
-  iso_server_openrc_x86_64:
-    name: Nightly ISO (server-openrc-x86_64)
+  iso_server_openrc_x86_64_build:
+    name: Nightly ISO build (server-openrc-x86_64)
     needs: [gate]
     if: ${{ !cancelled() && needs.gate.outputs.go == 'yes' && (github.event.inputs.only == '' || contains(github.event.inputs.only, 'server-openrc-x86_64')) }}
     runs-on: kvm-x86_64
     container: catthehacker/ubuntu:act-26.04
-    timeout-minutes: 1440   # no wall-clock cap of our own (the runner's platform limit still applies): a stalled build is killed by ci/iso-stall-guard.sh on lack of progress
+    timeout-minutes: 1440   # no wall-clock cap of our own (the runner's platform limit still applies): a stalled job is killed by ci/iso-stall-guard.sh on lack of progress
+    outputs:
+      skip: ${{ steps.b.outputs.skip }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -167,7 +392,8 @@ jobs:
           case "$(git log -1 --format=%B)" in *'[allow-red-iso]'*) export ISO_RELEASE_OVERRIDE=1 ;; esac
           bash ci/iso-nightly-gate.sh release --all
 
-      - name: Build, test, publish
+      - name: Build the ISO (unit tests + image build)
+        id: b
         env:
           FORGEJO_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_RELEASE_TOKEN: ${{ secrets.GH_RELEASE_TOKEN }}   # public GitHub mirror release (second publish step)
@@ -175,10 +401,340 @@ jobs:
           SECUREBOOT_SIGNING_KEY: ${{ secrets.SECUREBOOT_SIGNING_KEY }}   # UEFI Secure Boot signing key (common/boot/secureboot-sign.sh): the ISO's GRUB, kernels, modules
           ARCH: x86_64
           JOBS: '4'
+          PHASE: build
         run: |
           set -u
           # nightly: nothing new on main since the last PASSING daily of this image -> do not occupy the runner
-          if [ "${GITHUB_EVENT_NAME}" = schedule ] && sh build/live-iso/common/ci-already-published.sh server-openrc-x86_64; then exit 0; fi
+          if [ "${GITHUB_EVENT_NAME}" = schedule ] && sh build/live-iso/common/ci-already-published.sh server-openrc-x86_64; then echo "skip=yes" >> "$GITHUB_OUTPUT"; exit 0; fi
+          case "${GITHUB_REF_TYPE:-}" in
+            tag) mode=stable ;;
+            *)   mode=daily ;;
+          esac
+          if [ "${GITHUB_EVENT_NAME}" = workflow_dispatch ] && [ "${{ github.event.inputs.mode }}" != daily ]; then
+            # dry run: no token => nothing is published
+            FORGEJO_TOKEN= bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
+          else
+            bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
+          fi
+      - name: Upload server-openrc-x86_64-handoff
+        if: ${{ steps.b.outputs.skip != 'yes' }}
+        uses: actions/upload-artifact@v3
+        with:
+          name: server-openrc-x86_64-handoff
+          path: handoff/
+          retention-days: 1
+          if-no-files-found: error
+      - name: Upload server-openrc-x86_64-p-build
+        if: ${{ always() && steps.b.outputs.skip != 'yes' }}
+        uses: actions/upload-artifact@v3
+        with:
+          name: server-openrc-x86_64-p-build
+          path: phase-out/
+          retention-days: 1
+          if-no-files-found: ignore
+
+  iso_server_openrc_x86_64_t1:
+    name: Nightly ISO tests 1/4 (server-openrc-x86_64)
+    needs: [iso_server_openrc_x86_64_build]
+    if: ${{ !cancelled() && needs.iso_server_openrc_x86_64_build.result == 'success' && needs.iso_server_openrc_x86_64_build.outputs.skip != 'yes' }}
+    runs-on: kvm-x86_64
+    container: catthehacker/ubuntu:act-26.04
+    timeout-minutes: 1440   # no wall-clock cap of our own (the runner's platform limit still applies): a stalled job is killed by ci/iso-stall-guard.sh on lack of progress
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Keep the host's AppArmor sysctls alone (policy-rc.d + dpkg path-exclude)
+        run: bash ci/sysctl-guard.sh harden-self
+
+      - name: Release gate (the last nightly of every image must be green)
+        if: ${{ github.ref_type == 'tag' }}
+        env:
+          FORGEJO_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          case "$(git log -1 --format=%B)" in *'[allow-red-iso]'*) export ISO_RELEASE_OVERRIDE=1 ;; esac
+          bash ci/iso-nightly-gate.sh release --all
+
+      - name: Download server-openrc-x86_64-handoff
+        uses: actions/download-artifact@v3
+        with:
+          name: server-openrc-x86_64-handoff
+          path: handoff/
+
+      - name: QEMU test shard 1/4
+        env:
+          ARCH: x86_64
+          JOBS: '4'
+          PHASE: test
+          SHARD: 1/4
+        run: |
+          set -u
+          case "${GITHUB_REF_TYPE:-}" in
+            tag) mode=stable ;;
+            *)   mode=daily ;;
+          esac
+          if [ "${GITHUB_EVENT_NAME}" = workflow_dispatch ] && [ "${{ github.event.inputs.mode }}" != daily ]; then
+            # dry run: no token => nothing is published
+            FORGEJO_TOKEN= bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
+          else
+            bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
+          fi
+      - name: Upload server-openrc-x86_64-p-t1
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v3
+        with:
+          name: server-openrc-x86_64-p-t1
+          path: phase-out/
+          retention-days: 1
+          if-no-files-found: ignore
+
+  iso_server_openrc_x86_64_t2:
+    name: Nightly ISO tests 2/4 (server-openrc-x86_64)
+    needs: [iso_server_openrc_x86_64_build]
+    if: ${{ !cancelled() && needs.iso_server_openrc_x86_64_build.result == 'success' && needs.iso_server_openrc_x86_64_build.outputs.skip != 'yes' }}
+    runs-on: kvm-x86_64
+    container: catthehacker/ubuntu:act-26.04
+    timeout-minutes: 1440   # no wall-clock cap of our own (the runner's platform limit still applies): a stalled job is killed by ci/iso-stall-guard.sh on lack of progress
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Keep the host's AppArmor sysctls alone (policy-rc.d + dpkg path-exclude)
+        run: bash ci/sysctl-guard.sh harden-self
+
+      - name: Release gate (the last nightly of every image must be green)
+        if: ${{ github.ref_type == 'tag' }}
+        env:
+          FORGEJO_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          case "$(git log -1 --format=%B)" in *'[allow-red-iso]'*) export ISO_RELEASE_OVERRIDE=1 ;; esac
+          bash ci/iso-nightly-gate.sh release --all
+
+      - name: Download server-openrc-x86_64-handoff
+        uses: actions/download-artifact@v3
+        with:
+          name: server-openrc-x86_64-handoff
+          path: handoff/
+
+      - name: QEMU test shard 2/4
+        env:
+          ARCH: x86_64
+          JOBS: '4'
+          PHASE: test
+          SHARD: 2/4
+        run: |
+          set -u
+          case "${GITHUB_REF_TYPE:-}" in
+            tag) mode=stable ;;
+            *)   mode=daily ;;
+          esac
+          if [ "${GITHUB_EVENT_NAME}" = workflow_dispatch ] && [ "${{ github.event.inputs.mode }}" != daily ]; then
+            # dry run: no token => nothing is published
+            FORGEJO_TOKEN= bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
+          else
+            bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
+          fi
+      - name: Upload server-openrc-x86_64-p-t2
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v3
+        with:
+          name: server-openrc-x86_64-p-t2
+          path: phase-out/
+          retention-days: 1
+          if-no-files-found: ignore
+
+  iso_server_openrc_x86_64_t3:
+    name: Nightly ISO tests 3/4 (server-openrc-x86_64)
+    needs: [iso_server_openrc_x86_64_build]
+    if: ${{ !cancelled() && needs.iso_server_openrc_x86_64_build.result == 'success' && needs.iso_server_openrc_x86_64_build.outputs.skip != 'yes' }}
+    runs-on: kvm-x86_64
+    container: catthehacker/ubuntu:act-26.04
+    timeout-minutes: 1440   # no wall-clock cap of our own (the runner's platform limit still applies): a stalled job is killed by ci/iso-stall-guard.sh on lack of progress
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Keep the host's AppArmor sysctls alone (policy-rc.d + dpkg path-exclude)
+        run: bash ci/sysctl-guard.sh harden-self
+
+      - name: Release gate (the last nightly of every image must be green)
+        if: ${{ github.ref_type == 'tag' }}
+        env:
+          FORGEJO_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          case "$(git log -1 --format=%B)" in *'[allow-red-iso]'*) export ISO_RELEASE_OVERRIDE=1 ;; esac
+          bash ci/iso-nightly-gate.sh release --all
+
+      - name: Download server-openrc-x86_64-handoff
+        uses: actions/download-artifact@v3
+        with:
+          name: server-openrc-x86_64-handoff
+          path: handoff/
+
+      - name: QEMU test shard 3/4
+        env:
+          ARCH: x86_64
+          JOBS: '4'
+          PHASE: test
+          SHARD: 3/4
+        run: |
+          set -u
+          case "${GITHUB_REF_TYPE:-}" in
+            tag) mode=stable ;;
+            *)   mode=daily ;;
+          esac
+          if [ "${GITHUB_EVENT_NAME}" = workflow_dispatch ] && [ "${{ github.event.inputs.mode }}" != daily ]; then
+            # dry run: no token => nothing is published
+            FORGEJO_TOKEN= bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
+          else
+            bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
+          fi
+      - name: Upload server-openrc-x86_64-p-t3
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v3
+        with:
+          name: server-openrc-x86_64-p-t3
+          path: phase-out/
+          retention-days: 1
+          if-no-files-found: ignore
+
+  iso_server_openrc_x86_64_t4:
+    name: Nightly ISO tests 4/4 (server-openrc-x86_64)
+    needs: [iso_server_openrc_x86_64_build]
+    if: ${{ !cancelled() && needs.iso_server_openrc_x86_64_build.result == 'success' && needs.iso_server_openrc_x86_64_build.outputs.skip != 'yes' }}
+    runs-on: kvm-x86_64
+    container: catthehacker/ubuntu:act-26.04
+    timeout-minutes: 1440   # no wall-clock cap of our own (the runner's platform limit still applies): a stalled job is killed by ci/iso-stall-guard.sh on lack of progress
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Keep the host's AppArmor sysctls alone (policy-rc.d + dpkg path-exclude)
+        run: bash ci/sysctl-guard.sh harden-self
+
+      - name: Release gate (the last nightly of every image must be green)
+        if: ${{ github.ref_type == 'tag' }}
+        env:
+          FORGEJO_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          case "$(git log -1 --format=%B)" in *'[allow-red-iso]'*) export ISO_RELEASE_OVERRIDE=1 ;; esac
+          bash ci/iso-nightly-gate.sh release --all
+
+      - name: Download server-openrc-x86_64-handoff
+        uses: actions/download-artifact@v3
+        with:
+          name: server-openrc-x86_64-handoff
+          path: handoff/
+
+      - name: QEMU test shard 4/4
+        env:
+          ARCH: x86_64
+          JOBS: '4'
+          PHASE: test
+          SHARD: 4/4
+        run: |
+          set -u
+          case "${GITHUB_REF_TYPE:-}" in
+            tag) mode=stable ;;
+            *)   mode=daily ;;
+          esac
+          if [ "${GITHUB_EVENT_NAME}" = workflow_dispatch ] && [ "${{ github.event.inputs.mode }}" != daily ]; then
+            # dry run: no token => nothing is published
+            FORGEJO_TOKEN= bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
+          else
+            bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
+          fi
+      - name: Upload server-openrc-x86_64-p-t4
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v3
+        with:
+          name: server-openrc-x86_64-p-t4
+          path: phase-out/
+          retention-days: 1
+          if-no-files-found: ignore
+
+  iso_server_openrc_x86_64_publish:
+    name: Nightly ISO publish (server-openrc-x86_64)
+    needs: [gate, iso_server_openrc_x86_64_build, iso_server_openrc_x86_64_t1, iso_server_openrc_x86_64_t2, iso_server_openrc_x86_64_t3, iso_server_openrc_x86_64_t4]
+    if: ${{ !cancelled() && needs.gate.outputs.go == 'yes' && (github.event.inputs.only == '' || contains(github.event.inputs.only, 'server-openrc-x86_64')) && needs.iso_server_openrc_x86_64_build.outputs.skip != 'yes' }}
+    runs-on: kvm-x86_64
+    container: catthehacker/ubuntu:act-26.04
+    timeout-minutes: 1440   # no wall-clock cap of our own (the runner's platform limit still applies): a stalled job is killed by ci/iso-stall-guard.sh on lack of progress
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Keep the host's AppArmor sysctls alone (policy-rc.d + dpkg path-exclude)
+        run: bash ci/sysctl-guard.sh harden-self
+
+      - name: Release gate (the last nightly of every image must be green)
+        if: ${{ github.ref_type == 'tag' }}
+        env:
+          FORGEJO_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          case "$(git log -1 --format=%B)" in *'[allow-red-iso]'*) export ISO_RELEASE_OVERRIDE=1 ;; esac
+          bash ci/iso-nightly-gate.sh release --all
+
+      - name: Download server-openrc-x86_64-handoff
+        if: ${{ needs.iso_server_openrc_x86_64_build.result == 'success' }}
+        continue-on-error: true
+        uses: actions/download-artifact@v3
+        with:
+          name: server-openrc-x86_64-handoff
+          path: handoff/
+      - name: Download server-openrc-x86_64-p-build
+        continue-on-error: true
+        uses: actions/download-artifact@v3
+        with:
+          name: server-openrc-x86_64-p-build
+          path: parts/server-openrc-x86_64-p-build
+      - name: Download server-openrc-x86_64-p-t1
+        continue-on-error: true
+        uses: actions/download-artifact@v3
+        with:
+          name: server-openrc-x86_64-p-t1
+          path: parts/server-openrc-x86_64-p-t1
+      - name: Download server-openrc-x86_64-p-t2
+        continue-on-error: true
+        uses: actions/download-artifact@v3
+        with:
+          name: server-openrc-x86_64-p-t2
+          path: parts/server-openrc-x86_64-p-t2
+      - name: Download server-openrc-x86_64-p-t3
+        continue-on-error: true
+        uses: actions/download-artifact@v3
+        with:
+          name: server-openrc-x86_64-p-t3
+          path: parts/server-openrc-x86_64-p-t3
+      - name: Download server-openrc-x86_64-p-t4
+        continue-on-error: true
+        uses: actions/download-artifact@v3
+        with:
+          name: server-openrc-x86_64-p-t4
+          path: parts/server-openrc-x86_64-p-t4
+
+      - name: Merge results, SBOM, sign, publish
+        env:
+          FORGEJO_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_RELEASE_TOKEN: ${{ secrets.GH_RELEASE_TOKEN }}   # public GitHub mirror release (second publish step)
+          RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}   # OpenPGP release key: every published file is signed (common/sign-artifacts.sh); unset = nothing is published
+          SECUREBOOT_SIGNING_KEY: ${{ secrets.SECUREBOOT_SIGNING_KEY }}   # UEFI Secure Boot signing key (common/boot/secureboot-sign.sh): the ISO's GRUB, kernels, modules
+          ARCH: x86_64
+          JOBS: '4'
+          PHASE: publish
+          EXPECT_SHARDS: 4
+        run: |
+          set -u
           case "${GITHUB_REF_TYPE:-}" in
             tag) mode=stable ;;
             *)   mode=daily ;;
@@ -190,13 +746,337 @@ jobs:
             bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
           fi
 
-  iso_server_systemd_x86_64:
-    name: Nightly ISO (server-systemd-x86_64)
+  iso_server_systemd_aarch64_build:
+    name: Nightly ISO build (server-systemd-aarch64)
+    needs: [gate]
+    if: ${{ !cancelled() && needs.gate.outputs.go == 'yes' && (github.event.inputs.only == '' || contains(github.event.inputs.only, 'server-systemd-aarch64')) }}
+    runs-on: nightly-arm64   # heavy on-demand lane: 8 h runner timeout (the TCG matrix takes 4+ h; the per-push arm64 runners cancel at 3 h)
+    container: catthehacker/ubuntu:act-26.04
+    timeout-minutes: 1440   # no wall-clock cap of our own (the runner's platform limit still applies): a stalled job is killed by ci/iso-stall-guard.sh on lack of progress
+    outputs:
+      skip: ${{ steps.b.outputs.skip }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Keep the host's AppArmor sysctls alone (policy-rc.d + dpkg path-exclude)
+        run: bash ci/sysctl-guard.sh harden-self
+
+      - name: Release gate (the last nightly of every image must be green)
+        if: ${{ github.ref_type == 'tag' }}
+        env:
+          FORGEJO_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          case "$(git log -1 --format=%B)" in *'[allow-red-iso]'*) export ISO_RELEASE_OVERRIDE=1 ;; esac
+          bash ci/iso-nightly-gate.sh release --all
+
+      - name: Build the ISO (unit tests + image build)
+        id: b
+        env:
+          FORGEJO_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_RELEASE_TOKEN: ${{ secrets.GH_RELEASE_TOKEN }}   # public GitHub mirror release (second publish step)
+          RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}   # OpenPGP release key: every published file is signed (common/sign-artifacts.sh); unset = nothing is published
+          SECUREBOOT_SIGNING_KEY: ${{ secrets.SECUREBOOT_SIGNING_KEY }}   # UEFI Secure Boot signing key (common/boot/secureboot-sign.sh): the ISO's GRUB, kernels, modules
+          ARCH: aarch64
+          INIT: systemd
+          JOBS: '4'
+          PHASE: build
+        run: |
+          set -u
+          # nightly: nothing new on main since the last PASSING daily of this image -> do not occupy the runner
+          if [ "${GITHUB_EVENT_NAME}" = schedule ] && sh build/live-iso/common/ci-already-published.sh server-systemd-aarch64; then echo "skip=yes" >> "$GITHUB_OUTPUT"; exit 0; fi
+          case "${GITHUB_REF_TYPE:-}" in
+            tag) mode=stable ;;
+            *)   mode=daily ;;
+          esac
+          if [ "${GITHUB_EVENT_NAME}" = workflow_dispatch ] && [ "${{ github.event.inputs.mode }}" != daily ]; then
+            # dry run: no token => nothing is published
+            FORGEJO_TOKEN= bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
+          else
+            bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
+          fi
+      - name: Upload server-systemd-aarch64-handoff
+        if: ${{ steps.b.outputs.skip != 'yes' }}
+        uses: actions/upload-artifact@v3
+        with:
+          name: server-systemd-aarch64-handoff
+          path: handoff/
+          retention-days: 1
+          if-no-files-found: error
+      - name: Upload server-systemd-aarch64-p-build
+        if: ${{ always() && steps.b.outputs.skip != 'yes' }}
+        uses: actions/upload-artifact@v3
+        with:
+          name: server-systemd-aarch64-p-build
+          path: phase-out/
+          retention-days: 1
+          if-no-files-found: ignore
+
+  iso_server_systemd_aarch64_t1:
+    name: Nightly ISO tests 1/3 (server-systemd-aarch64)
+    needs: [iso_server_systemd_aarch64_build]
+    if: ${{ !cancelled() && needs.iso_server_systemd_aarch64_build.result == 'success' && needs.iso_server_systemd_aarch64_build.outputs.skip != 'yes' }}
+    runs-on: nightly-arm64   # heavy on-demand lane: 8 h runner timeout (the TCG matrix takes 4+ h; the per-push arm64 runners cancel at 3 h)
+    container: catthehacker/ubuntu:act-26.04
+    timeout-minutes: 1440   # no wall-clock cap of our own (the runner's platform limit still applies): a stalled job is killed by ci/iso-stall-guard.sh on lack of progress
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Keep the host's AppArmor sysctls alone (policy-rc.d + dpkg path-exclude)
+        run: bash ci/sysctl-guard.sh harden-self
+
+      - name: Release gate (the last nightly of every image must be green)
+        if: ${{ github.ref_type == 'tag' }}
+        env:
+          FORGEJO_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          case "$(git log -1 --format=%B)" in *'[allow-red-iso]'*) export ISO_RELEASE_OVERRIDE=1 ;; esac
+          bash ci/iso-nightly-gate.sh release --all
+
+      - name: Download server-systemd-aarch64-handoff
+        uses: actions/download-artifact@v3
+        with:
+          name: server-systemd-aarch64-handoff
+          path: handoff/
+
+      - name: QEMU test shard 1/3
+        env:
+          ARCH: aarch64
+          INIT: systemd
+          JOBS: '4'
+          PHASE: test
+          SHARD: 1/3
+        run: |
+          set -u
+          case "${GITHUB_REF_TYPE:-}" in
+            tag) mode=stable ;;
+            *)   mode=daily ;;
+          esac
+          if [ "${GITHUB_EVENT_NAME}" = workflow_dispatch ] && [ "${{ github.event.inputs.mode }}" != daily ]; then
+            # dry run: no token => nothing is published
+            FORGEJO_TOKEN= bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
+          else
+            bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
+          fi
+      - name: Upload server-systemd-aarch64-p-t1
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v3
+        with:
+          name: server-systemd-aarch64-p-t1
+          path: phase-out/
+          retention-days: 1
+          if-no-files-found: ignore
+
+  iso_server_systemd_aarch64_t2:
+    name: Nightly ISO tests 2/3 (server-systemd-aarch64)
+    needs: [iso_server_systemd_aarch64_build]
+    if: ${{ !cancelled() && needs.iso_server_systemd_aarch64_build.result == 'success' && needs.iso_server_systemd_aarch64_build.outputs.skip != 'yes' }}
+    runs-on: nightly-arm64   # heavy on-demand lane: 8 h runner timeout (the TCG matrix takes 4+ h; the per-push arm64 runners cancel at 3 h)
+    container: catthehacker/ubuntu:act-26.04
+    timeout-minutes: 1440   # no wall-clock cap of our own (the runner's platform limit still applies): a stalled job is killed by ci/iso-stall-guard.sh on lack of progress
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Keep the host's AppArmor sysctls alone (policy-rc.d + dpkg path-exclude)
+        run: bash ci/sysctl-guard.sh harden-self
+
+      - name: Release gate (the last nightly of every image must be green)
+        if: ${{ github.ref_type == 'tag' }}
+        env:
+          FORGEJO_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          case "$(git log -1 --format=%B)" in *'[allow-red-iso]'*) export ISO_RELEASE_OVERRIDE=1 ;; esac
+          bash ci/iso-nightly-gate.sh release --all
+
+      - name: Download server-systemd-aarch64-handoff
+        uses: actions/download-artifact@v3
+        with:
+          name: server-systemd-aarch64-handoff
+          path: handoff/
+
+      - name: QEMU test shard 2/3
+        env:
+          ARCH: aarch64
+          INIT: systemd
+          JOBS: '4'
+          PHASE: test
+          SHARD: 2/3
+        run: |
+          set -u
+          case "${GITHUB_REF_TYPE:-}" in
+            tag) mode=stable ;;
+            *)   mode=daily ;;
+          esac
+          if [ "${GITHUB_EVENT_NAME}" = workflow_dispatch ] && [ "${{ github.event.inputs.mode }}" != daily ]; then
+            # dry run: no token => nothing is published
+            FORGEJO_TOKEN= bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
+          else
+            bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
+          fi
+      - name: Upload server-systemd-aarch64-p-t2
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v3
+        with:
+          name: server-systemd-aarch64-p-t2
+          path: phase-out/
+          retention-days: 1
+          if-no-files-found: ignore
+
+  iso_server_systemd_aarch64_t3:
+    name: Nightly ISO tests 3/3 (server-systemd-aarch64)
+    needs: [iso_server_systemd_aarch64_build]
+    if: ${{ !cancelled() && needs.iso_server_systemd_aarch64_build.result == 'success' && needs.iso_server_systemd_aarch64_build.outputs.skip != 'yes' }}
+    runs-on: nightly-arm64   # heavy on-demand lane: 8 h runner timeout (the TCG matrix takes 4+ h; the per-push arm64 runners cancel at 3 h)
+    container: catthehacker/ubuntu:act-26.04
+    timeout-minutes: 1440   # no wall-clock cap of our own (the runner's platform limit still applies): a stalled job is killed by ci/iso-stall-guard.sh on lack of progress
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Keep the host's AppArmor sysctls alone (policy-rc.d + dpkg path-exclude)
+        run: bash ci/sysctl-guard.sh harden-self
+
+      - name: Release gate (the last nightly of every image must be green)
+        if: ${{ github.ref_type == 'tag' }}
+        env:
+          FORGEJO_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          case "$(git log -1 --format=%B)" in *'[allow-red-iso]'*) export ISO_RELEASE_OVERRIDE=1 ;; esac
+          bash ci/iso-nightly-gate.sh release --all
+
+      - name: Download server-systemd-aarch64-handoff
+        uses: actions/download-artifact@v3
+        with:
+          name: server-systemd-aarch64-handoff
+          path: handoff/
+
+      - name: QEMU test shard 3/3
+        env:
+          ARCH: aarch64
+          INIT: systemd
+          JOBS: '4'
+          PHASE: test
+          SHARD: 3/3
+        run: |
+          set -u
+          case "${GITHUB_REF_TYPE:-}" in
+            tag) mode=stable ;;
+            *)   mode=daily ;;
+          esac
+          if [ "${GITHUB_EVENT_NAME}" = workflow_dispatch ] && [ "${{ github.event.inputs.mode }}" != daily ]; then
+            # dry run: no token => nothing is published
+            FORGEJO_TOKEN= bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
+          else
+            bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
+          fi
+      - name: Upload server-systemd-aarch64-p-t3
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v3
+        with:
+          name: server-systemd-aarch64-p-t3
+          path: phase-out/
+          retention-days: 1
+          if-no-files-found: ignore
+
+  iso_server_systemd_aarch64_publish:
+    name: Nightly ISO publish (server-systemd-aarch64)
+    needs: [gate, iso_server_systemd_aarch64_build, iso_server_systemd_aarch64_t1, iso_server_systemd_aarch64_t2, iso_server_systemd_aarch64_t3]
+    if: ${{ !cancelled() && needs.gate.outputs.go == 'yes' && (github.event.inputs.only == '' || contains(github.event.inputs.only, 'server-systemd-aarch64')) && needs.iso_server_systemd_aarch64_build.outputs.skip != 'yes' }}
+    runs-on: nightly-arm64   # heavy on-demand lane: 8 h runner timeout (the TCG matrix takes 4+ h; the per-push arm64 runners cancel at 3 h)
+    container: catthehacker/ubuntu:act-26.04
+    timeout-minutes: 1440   # no wall-clock cap of our own (the runner's platform limit still applies): a stalled job is killed by ci/iso-stall-guard.sh on lack of progress
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Keep the host's AppArmor sysctls alone (policy-rc.d + dpkg path-exclude)
+        run: bash ci/sysctl-guard.sh harden-self
+
+      - name: Release gate (the last nightly of every image must be green)
+        if: ${{ github.ref_type == 'tag' }}
+        env:
+          FORGEJO_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          case "$(git log -1 --format=%B)" in *'[allow-red-iso]'*) export ISO_RELEASE_OVERRIDE=1 ;; esac
+          bash ci/iso-nightly-gate.sh release --all
+
+      - name: Download server-systemd-aarch64-handoff
+        if: ${{ needs.iso_server_systemd_aarch64_build.result == 'success' }}
+        continue-on-error: true
+        uses: actions/download-artifact@v3
+        with:
+          name: server-systemd-aarch64-handoff
+          path: handoff/
+      - name: Download server-systemd-aarch64-p-build
+        continue-on-error: true
+        uses: actions/download-artifact@v3
+        with:
+          name: server-systemd-aarch64-p-build
+          path: parts/server-systemd-aarch64-p-build
+      - name: Download server-systemd-aarch64-p-t1
+        continue-on-error: true
+        uses: actions/download-artifact@v3
+        with:
+          name: server-systemd-aarch64-p-t1
+          path: parts/server-systemd-aarch64-p-t1
+      - name: Download server-systemd-aarch64-p-t2
+        continue-on-error: true
+        uses: actions/download-artifact@v3
+        with:
+          name: server-systemd-aarch64-p-t2
+          path: parts/server-systemd-aarch64-p-t2
+      - name: Download server-systemd-aarch64-p-t3
+        continue-on-error: true
+        uses: actions/download-artifact@v3
+        with:
+          name: server-systemd-aarch64-p-t3
+          path: parts/server-systemd-aarch64-p-t3
+
+      - name: Merge results, SBOM, sign, publish
+        env:
+          FORGEJO_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_RELEASE_TOKEN: ${{ secrets.GH_RELEASE_TOKEN }}   # public GitHub mirror release (second publish step)
+          RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}   # OpenPGP release key: every published file is signed (common/sign-artifacts.sh); unset = nothing is published
+          SECUREBOOT_SIGNING_KEY: ${{ secrets.SECUREBOOT_SIGNING_KEY }}   # UEFI Secure Boot signing key (common/boot/secureboot-sign.sh): the ISO's GRUB, kernels, modules
+          ARCH: aarch64
+          INIT: systemd
+          JOBS: '4'
+          PHASE: publish
+          EXPECT_SHARDS: 3
+        run: |
+          set -u
+          case "${GITHUB_REF_TYPE:-}" in
+            tag) mode=stable ;;
+            *)   mode=daily ;;
+          esac
+          if [ "${GITHUB_EVENT_NAME}" = workflow_dispatch ] && [ "${{ github.event.inputs.mode }}" != daily ]; then
+            # dry run: no token => nothing is published
+            FORGEJO_TOKEN= bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
+          else
+            bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
+          fi
+
+  iso_server_systemd_x86_64_build:
+    name: Nightly ISO build (server-systemd-x86_64)
     needs: [gate]
     if: ${{ !cancelled() && needs.gate.outputs.go == 'yes' && (github.event.inputs.only == '' || contains(github.event.inputs.only, 'server-systemd-x86_64')) }}
     runs-on: kvm-x86_64
     container: catthehacker/ubuntu:act-26.04
-    timeout-minutes: 1440   # no wall-clock cap of our own (the runner's platform limit still applies): a stalled build is killed by ci/iso-stall-guard.sh on lack of progress
+    timeout-minutes: 1440   # no wall-clock cap of our own (the runner's platform limit still applies): a stalled job is killed by ci/iso-stall-guard.sh on lack of progress
+    outputs:
+      skip: ${{ steps.b.outputs.skip }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -214,7 +1094,8 @@ jobs:
           case "$(git log -1 --format=%B)" in *'[allow-red-iso]'*) export ISO_RELEASE_OVERRIDE=1 ;; esac
           bash ci/iso-nightly-gate.sh release --all
 
-      - name: Build, test, publish
+      - name: Build the ISO (unit tests + image build)
+        id: b
         env:
           FORGEJO_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_RELEASE_TOKEN: ${{ secrets.GH_RELEASE_TOKEN }}   # public GitHub mirror release (second publish step)
@@ -223,10 +1104,345 @@ jobs:
           ARCH: x86_64
           INIT: systemd
           JOBS: '4'
+          PHASE: build
         run: |
           set -u
           # nightly: nothing new on main since the last PASSING daily of this image -> do not occupy the runner
-          if [ "${GITHUB_EVENT_NAME}" = schedule ] && sh build/live-iso/common/ci-already-published.sh server-systemd-x86_64; then exit 0; fi
+          if [ "${GITHUB_EVENT_NAME}" = schedule ] && sh build/live-iso/common/ci-already-published.sh server-systemd-x86_64; then echo "skip=yes" >> "$GITHUB_OUTPUT"; exit 0; fi
+          case "${GITHUB_REF_TYPE:-}" in
+            tag) mode=stable ;;
+            *)   mode=daily ;;
+          esac
+          if [ "${GITHUB_EVENT_NAME}" = workflow_dispatch ] && [ "${{ github.event.inputs.mode }}" != daily ]; then
+            # dry run: no token => nothing is published
+            FORGEJO_TOKEN= bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
+          else
+            bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
+          fi
+      - name: Upload server-systemd-x86_64-handoff
+        if: ${{ steps.b.outputs.skip != 'yes' }}
+        uses: actions/upload-artifact@v3
+        with:
+          name: server-systemd-x86_64-handoff
+          path: handoff/
+          retention-days: 1
+          if-no-files-found: error
+      - name: Upload server-systemd-x86_64-p-build
+        if: ${{ always() && steps.b.outputs.skip != 'yes' }}
+        uses: actions/upload-artifact@v3
+        with:
+          name: server-systemd-x86_64-p-build
+          path: phase-out/
+          retention-days: 1
+          if-no-files-found: ignore
+
+  iso_server_systemd_x86_64_t1:
+    name: Nightly ISO tests 1/4 (server-systemd-x86_64)
+    needs: [iso_server_systemd_x86_64_build]
+    if: ${{ !cancelled() && needs.iso_server_systemd_x86_64_build.result == 'success' && needs.iso_server_systemd_x86_64_build.outputs.skip != 'yes' }}
+    runs-on: kvm-x86_64
+    container: catthehacker/ubuntu:act-26.04
+    timeout-minutes: 1440   # no wall-clock cap of our own (the runner's platform limit still applies): a stalled job is killed by ci/iso-stall-guard.sh on lack of progress
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Keep the host's AppArmor sysctls alone (policy-rc.d + dpkg path-exclude)
+        run: bash ci/sysctl-guard.sh harden-self
+
+      - name: Release gate (the last nightly of every image must be green)
+        if: ${{ github.ref_type == 'tag' }}
+        env:
+          FORGEJO_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          case "$(git log -1 --format=%B)" in *'[allow-red-iso]'*) export ISO_RELEASE_OVERRIDE=1 ;; esac
+          bash ci/iso-nightly-gate.sh release --all
+
+      - name: Download server-systemd-x86_64-handoff
+        uses: actions/download-artifact@v3
+        with:
+          name: server-systemd-x86_64-handoff
+          path: handoff/
+
+      - name: QEMU test shard 1/4
+        env:
+          ARCH: x86_64
+          INIT: systemd
+          JOBS: '4'
+          PHASE: test
+          SHARD: 1/4
+        run: |
+          set -u
+          case "${GITHUB_REF_TYPE:-}" in
+            tag) mode=stable ;;
+            *)   mode=daily ;;
+          esac
+          if [ "${GITHUB_EVENT_NAME}" = workflow_dispatch ] && [ "${{ github.event.inputs.mode }}" != daily ]; then
+            # dry run: no token => nothing is published
+            FORGEJO_TOKEN= bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
+          else
+            bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
+          fi
+      - name: Upload server-systemd-x86_64-p-t1
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v3
+        with:
+          name: server-systemd-x86_64-p-t1
+          path: phase-out/
+          retention-days: 1
+          if-no-files-found: ignore
+
+  iso_server_systemd_x86_64_t2:
+    name: Nightly ISO tests 2/4 (server-systemd-x86_64)
+    needs: [iso_server_systemd_x86_64_build]
+    if: ${{ !cancelled() && needs.iso_server_systemd_x86_64_build.result == 'success' && needs.iso_server_systemd_x86_64_build.outputs.skip != 'yes' }}
+    runs-on: kvm-x86_64
+    container: catthehacker/ubuntu:act-26.04
+    timeout-minutes: 1440   # no wall-clock cap of our own (the runner's platform limit still applies): a stalled job is killed by ci/iso-stall-guard.sh on lack of progress
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Keep the host's AppArmor sysctls alone (policy-rc.d + dpkg path-exclude)
+        run: bash ci/sysctl-guard.sh harden-self
+
+      - name: Release gate (the last nightly of every image must be green)
+        if: ${{ github.ref_type == 'tag' }}
+        env:
+          FORGEJO_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          case "$(git log -1 --format=%B)" in *'[allow-red-iso]'*) export ISO_RELEASE_OVERRIDE=1 ;; esac
+          bash ci/iso-nightly-gate.sh release --all
+
+      - name: Download server-systemd-x86_64-handoff
+        uses: actions/download-artifact@v3
+        with:
+          name: server-systemd-x86_64-handoff
+          path: handoff/
+
+      - name: QEMU test shard 2/4
+        env:
+          ARCH: x86_64
+          INIT: systemd
+          JOBS: '4'
+          PHASE: test
+          SHARD: 2/4
+        run: |
+          set -u
+          case "${GITHUB_REF_TYPE:-}" in
+            tag) mode=stable ;;
+            *)   mode=daily ;;
+          esac
+          if [ "${GITHUB_EVENT_NAME}" = workflow_dispatch ] && [ "${{ github.event.inputs.mode }}" != daily ]; then
+            # dry run: no token => nothing is published
+            FORGEJO_TOKEN= bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
+          else
+            bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
+          fi
+      - name: Upload server-systemd-x86_64-p-t2
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v3
+        with:
+          name: server-systemd-x86_64-p-t2
+          path: phase-out/
+          retention-days: 1
+          if-no-files-found: ignore
+
+  iso_server_systemd_x86_64_t3:
+    name: Nightly ISO tests 3/4 (server-systemd-x86_64)
+    needs: [iso_server_systemd_x86_64_build]
+    if: ${{ !cancelled() && needs.iso_server_systemd_x86_64_build.result == 'success' && needs.iso_server_systemd_x86_64_build.outputs.skip != 'yes' }}
+    runs-on: kvm-x86_64
+    container: catthehacker/ubuntu:act-26.04
+    timeout-minutes: 1440   # no wall-clock cap of our own (the runner's platform limit still applies): a stalled job is killed by ci/iso-stall-guard.sh on lack of progress
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Keep the host's AppArmor sysctls alone (policy-rc.d + dpkg path-exclude)
+        run: bash ci/sysctl-guard.sh harden-self
+
+      - name: Release gate (the last nightly of every image must be green)
+        if: ${{ github.ref_type == 'tag' }}
+        env:
+          FORGEJO_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          case "$(git log -1 --format=%B)" in *'[allow-red-iso]'*) export ISO_RELEASE_OVERRIDE=1 ;; esac
+          bash ci/iso-nightly-gate.sh release --all
+
+      - name: Download server-systemd-x86_64-handoff
+        uses: actions/download-artifact@v3
+        with:
+          name: server-systemd-x86_64-handoff
+          path: handoff/
+
+      - name: QEMU test shard 3/4
+        env:
+          ARCH: x86_64
+          INIT: systemd
+          JOBS: '4'
+          PHASE: test
+          SHARD: 3/4
+        run: |
+          set -u
+          case "${GITHUB_REF_TYPE:-}" in
+            tag) mode=stable ;;
+            *)   mode=daily ;;
+          esac
+          if [ "${GITHUB_EVENT_NAME}" = workflow_dispatch ] && [ "${{ github.event.inputs.mode }}" != daily ]; then
+            # dry run: no token => nothing is published
+            FORGEJO_TOKEN= bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
+          else
+            bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
+          fi
+      - name: Upload server-systemd-x86_64-p-t3
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v3
+        with:
+          name: server-systemd-x86_64-p-t3
+          path: phase-out/
+          retention-days: 1
+          if-no-files-found: ignore
+
+  iso_server_systemd_x86_64_t4:
+    name: Nightly ISO tests 4/4 (server-systemd-x86_64)
+    needs: [iso_server_systemd_x86_64_build]
+    if: ${{ !cancelled() && needs.iso_server_systemd_x86_64_build.result == 'success' && needs.iso_server_systemd_x86_64_build.outputs.skip != 'yes' }}
+    runs-on: kvm-x86_64
+    container: catthehacker/ubuntu:act-26.04
+    timeout-minutes: 1440   # no wall-clock cap of our own (the runner's platform limit still applies): a stalled job is killed by ci/iso-stall-guard.sh on lack of progress
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Keep the host's AppArmor sysctls alone (policy-rc.d + dpkg path-exclude)
+        run: bash ci/sysctl-guard.sh harden-self
+
+      - name: Release gate (the last nightly of every image must be green)
+        if: ${{ github.ref_type == 'tag' }}
+        env:
+          FORGEJO_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          case "$(git log -1 --format=%B)" in *'[allow-red-iso]'*) export ISO_RELEASE_OVERRIDE=1 ;; esac
+          bash ci/iso-nightly-gate.sh release --all
+
+      - name: Download server-systemd-x86_64-handoff
+        uses: actions/download-artifact@v3
+        with:
+          name: server-systemd-x86_64-handoff
+          path: handoff/
+
+      - name: QEMU test shard 4/4
+        env:
+          ARCH: x86_64
+          INIT: systemd
+          JOBS: '4'
+          PHASE: test
+          SHARD: 4/4
+        run: |
+          set -u
+          case "${GITHUB_REF_TYPE:-}" in
+            tag) mode=stable ;;
+            *)   mode=daily ;;
+          esac
+          if [ "${GITHUB_EVENT_NAME}" = workflow_dispatch ] && [ "${{ github.event.inputs.mode }}" != daily ]; then
+            # dry run: no token => nothing is published
+            FORGEJO_TOKEN= bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
+          else
+            bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
+          fi
+      - name: Upload server-systemd-x86_64-p-t4
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v3
+        with:
+          name: server-systemd-x86_64-p-t4
+          path: phase-out/
+          retention-days: 1
+          if-no-files-found: ignore
+
+  iso_server_systemd_x86_64_publish:
+    name: Nightly ISO publish (server-systemd-x86_64)
+    needs: [gate, iso_server_systemd_x86_64_build, iso_server_systemd_x86_64_t1, iso_server_systemd_x86_64_t2, iso_server_systemd_x86_64_t3, iso_server_systemd_x86_64_t4]
+    if: ${{ !cancelled() && needs.gate.outputs.go == 'yes' && (github.event.inputs.only == '' || contains(github.event.inputs.only, 'server-systemd-x86_64')) && needs.iso_server_systemd_x86_64_build.outputs.skip != 'yes' }}
+    runs-on: kvm-x86_64
+    container: catthehacker/ubuntu:act-26.04
+    timeout-minutes: 1440   # no wall-clock cap of our own (the runner's platform limit still applies): a stalled job is killed by ci/iso-stall-guard.sh on lack of progress
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Keep the host's AppArmor sysctls alone (policy-rc.d + dpkg path-exclude)
+        run: bash ci/sysctl-guard.sh harden-self
+
+      - name: Release gate (the last nightly of every image must be green)
+        if: ${{ github.ref_type == 'tag' }}
+        env:
+          FORGEJO_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          case "$(git log -1 --format=%B)" in *'[allow-red-iso]'*) export ISO_RELEASE_OVERRIDE=1 ;; esac
+          bash ci/iso-nightly-gate.sh release --all
+
+      - name: Download server-systemd-x86_64-handoff
+        if: ${{ needs.iso_server_systemd_x86_64_build.result == 'success' }}
+        continue-on-error: true
+        uses: actions/download-artifact@v3
+        with:
+          name: server-systemd-x86_64-handoff
+          path: handoff/
+      - name: Download server-systemd-x86_64-p-build
+        continue-on-error: true
+        uses: actions/download-artifact@v3
+        with:
+          name: server-systemd-x86_64-p-build
+          path: parts/server-systemd-x86_64-p-build
+      - name: Download server-systemd-x86_64-p-t1
+        continue-on-error: true
+        uses: actions/download-artifact@v3
+        with:
+          name: server-systemd-x86_64-p-t1
+          path: parts/server-systemd-x86_64-p-t1
+      - name: Download server-systemd-x86_64-p-t2
+        continue-on-error: true
+        uses: actions/download-artifact@v3
+        with:
+          name: server-systemd-x86_64-p-t2
+          path: parts/server-systemd-x86_64-p-t2
+      - name: Download server-systemd-x86_64-p-t3
+        continue-on-error: true
+        uses: actions/download-artifact@v3
+        with:
+          name: server-systemd-x86_64-p-t3
+          path: parts/server-systemd-x86_64-p-t3
+      - name: Download server-systemd-x86_64-p-t4
+        continue-on-error: true
+        uses: actions/download-artifact@v3
+        with:
+          name: server-systemd-x86_64-p-t4
+          path: parts/server-systemd-x86_64-p-t4
+
+      - name: Merge results, SBOM, sign, publish
+        env:
+          FORGEJO_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_RELEASE_TOKEN: ${{ secrets.GH_RELEASE_TOKEN }}   # public GitHub mirror release (second publish step)
+          RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}   # OpenPGP release key: every published file is signed (common/sign-artifacts.sh); unset = nothing is published
+          SECUREBOOT_SIGNING_KEY: ${{ secrets.SECUREBOOT_SIGNING_KEY }}   # UEFI Secure Boot signing key (common/boot/secureboot-sign.sh): the ISO's GRUB, kernels, modules
+          ARCH: x86_64
+          INIT: systemd
+          JOBS: '4'
+          PHASE: publish
+          EXPECT_SHARDS: 4
+        run: |
+          set -u
           case "${GITHUB_REF_TYPE:-}" in
             tag) mode=stable ;;
             *)   mode=daily ;;
@@ -238,13 +1454,15 @@ jobs:
             bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
           fi
 
-  iso_gnome_light_openrc_x86_64:
-    name: Nightly ISO (gnome-light-openrc-x86_64)
-    needs: [gate, iso_server_openrc_x86_64]
+  iso_gnome_light_openrc_x86_64_build:
+    name: Nightly ISO build (gnome-light-openrc-x86_64)
+    needs: [gate]
     if: ${{ !cancelled() && needs.gate.outputs.go == 'yes' && (github.event.inputs.only == '' || contains(github.event.inputs.only, 'gnome-light-openrc-x86_64')) }}
     runs-on: kvm-x86_64
     container: catthehacker/ubuntu:act-26.04
-    timeout-minutes: 1440   # no wall-clock cap of our own (the runner's platform limit still applies): a stalled build is killed by ci/iso-stall-guard.sh on lack of progress
+    timeout-minutes: 1440   # no wall-clock cap of our own (the runner's platform limit still applies): a stalled job is killed by ci/iso-stall-guard.sh on lack of progress
+    outputs:
+      skip: ${{ steps.b.outputs.skip }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -262,7 +1480,8 @@ jobs:
           case "$(git log -1 --format=%B)" in *'[allow-red-iso]'*) export ISO_RELEASE_OVERRIDE=1 ;; esac
           bash ci/iso-nightly-gate.sh release --all
 
-      - name: Build, test, publish
+      - name: Build the ISO (unit tests + image build)
+        id: b
         env:
           FORGEJO_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_RELEASE_TOKEN: ${{ secrets.GH_RELEASE_TOKEN }}   # public GitHub mirror release (second publish step)
@@ -271,10 +1490,345 @@ jobs:
           ARCH: x86_64
           VARIANT: gnome-light
           JOBS: '4'
+          PHASE: build
         run: |
           set -u
           # nightly: nothing new on main since the last PASSING daily of this image -> do not occupy the runner
-          if [ "${GITHUB_EVENT_NAME}" = schedule ] && sh build/live-iso/common/ci-already-published.sh gnome-light-openrc-x86_64; then exit 0; fi
+          if [ "${GITHUB_EVENT_NAME}" = schedule ] && sh build/live-iso/common/ci-already-published.sh gnome-light-openrc-x86_64; then echo "skip=yes" >> "$GITHUB_OUTPUT"; exit 0; fi
+          case "${GITHUB_REF_TYPE:-}" in
+            tag) mode=stable ;;
+            *)   mode=daily ;;
+          esac
+          if [ "${GITHUB_EVENT_NAME}" = workflow_dispatch ] && [ "${{ github.event.inputs.mode }}" != daily ]; then
+            # dry run: no token => nothing is published
+            FORGEJO_TOKEN= bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
+          else
+            bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
+          fi
+      - name: Upload gnome-light-openrc-x86_64-handoff
+        if: ${{ steps.b.outputs.skip != 'yes' }}
+        uses: actions/upload-artifact@v3
+        with:
+          name: gnome-light-openrc-x86_64-handoff
+          path: handoff/
+          retention-days: 1
+          if-no-files-found: error
+      - name: Upload gnome-light-openrc-x86_64-p-build
+        if: ${{ always() && steps.b.outputs.skip != 'yes' }}
+        uses: actions/upload-artifact@v3
+        with:
+          name: gnome-light-openrc-x86_64-p-build
+          path: phase-out/
+          retention-days: 1
+          if-no-files-found: ignore
+
+  iso_gnome_light_openrc_x86_64_t1:
+    name: Nightly ISO tests 1/4 (gnome-light-openrc-x86_64)
+    needs: [iso_gnome_light_openrc_x86_64_build]
+    if: ${{ !cancelled() && needs.iso_gnome_light_openrc_x86_64_build.result == 'success' && needs.iso_gnome_light_openrc_x86_64_build.outputs.skip != 'yes' }}
+    runs-on: kvm-x86_64
+    container: catthehacker/ubuntu:act-26.04
+    timeout-minutes: 1440   # no wall-clock cap of our own (the runner's platform limit still applies): a stalled job is killed by ci/iso-stall-guard.sh on lack of progress
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Keep the host's AppArmor sysctls alone (policy-rc.d + dpkg path-exclude)
+        run: bash ci/sysctl-guard.sh harden-self
+
+      - name: Release gate (the last nightly of every image must be green)
+        if: ${{ github.ref_type == 'tag' }}
+        env:
+          FORGEJO_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          case "$(git log -1 --format=%B)" in *'[allow-red-iso]'*) export ISO_RELEASE_OVERRIDE=1 ;; esac
+          bash ci/iso-nightly-gate.sh release --all
+
+      - name: Download gnome-light-openrc-x86_64-handoff
+        uses: actions/download-artifact@v3
+        with:
+          name: gnome-light-openrc-x86_64-handoff
+          path: handoff/
+
+      - name: QEMU test shard 1/4
+        env:
+          ARCH: x86_64
+          VARIANT: gnome-light
+          JOBS: '4'
+          PHASE: test
+          SHARD: 1/4
+        run: |
+          set -u
+          case "${GITHUB_REF_TYPE:-}" in
+            tag) mode=stable ;;
+            *)   mode=daily ;;
+          esac
+          if [ "${GITHUB_EVENT_NAME}" = workflow_dispatch ] && [ "${{ github.event.inputs.mode }}" != daily ]; then
+            # dry run: no token => nothing is published
+            FORGEJO_TOKEN= bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
+          else
+            bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
+          fi
+      - name: Upload gnome-light-openrc-x86_64-p-t1
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v3
+        with:
+          name: gnome-light-openrc-x86_64-p-t1
+          path: phase-out/
+          retention-days: 1
+          if-no-files-found: ignore
+
+  iso_gnome_light_openrc_x86_64_t2:
+    name: Nightly ISO tests 2/4 (gnome-light-openrc-x86_64)
+    needs: [iso_gnome_light_openrc_x86_64_build]
+    if: ${{ !cancelled() && needs.iso_gnome_light_openrc_x86_64_build.result == 'success' && needs.iso_gnome_light_openrc_x86_64_build.outputs.skip != 'yes' }}
+    runs-on: kvm-x86_64
+    container: catthehacker/ubuntu:act-26.04
+    timeout-minutes: 1440   # no wall-clock cap of our own (the runner's platform limit still applies): a stalled job is killed by ci/iso-stall-guard.sh on lack of progress
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Keep the host's AppArmor sysctls alone (policy-rc.d + dpkg path-exclude)
+        run: bash ci/sysctl-guard.sh harden-self
+
+      - name: Release gate (the last nightly of every image must be green)
+        if: ${{ github.ref_type == 'tag' }}
+        env:
+          FORGEJO_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          case "$(git log -1 --format=%B)" in *'[allow-red-iso]'*) export ISO_RELEASE_OVERRIDE=1 ;; esac
+          bash ci/iso-nightly-gate.sh release --all
+
+      - name: Download gnome-light-openrc-x86_64-handoff
+        uses: actions/download-artifact@v3
+        with:
+          name: gnome-light-openrc-x86_64-handoff
+          path: handoff/
+
+      - name: QEMU test shard 2/4
+        env:
+          ARCH: x86_64
+          VARIANT: gnome-light
+          JOBS: '4'
+          PHASE: test
+          SHARD: 2/4
+        run: |
+          set -u
+          case "${GITHUB_REF_TYPE:-}" in
+            tag) mode=stable ;;
+            *)   mode=daily ;;
+          esac
+          if [ "${GITHUB_EVENT_NAME}" = workflow_dispatch ] && [ "${{ github.event.inputs.mode }}" != daily ]; then
+            # dry run: no token => nothing is published
+            FORGEJO_TOKEN= bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
+          else
+            bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
+          fi
+      - name: Upload gnome-light-openrc-x86_64-p-t2
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v3
+        with:
+          name: gnome-light-openrc-x86_64-p-t2
+          path: phase-out/
+          retention-days: 1
+          if-no-files-found: ignore
+
+  iso_gnome_light_openrc_x86_64_t3:
+    name: Nightly ISO tests 3/4 (gnome-light-openrc-x86_64)
+    needs: [iso_gnome_light_openrc_x86_64_build]
+    if: ${{ !cancelled() && needs.iso_gnome_light_openrc_x86_64_build.result == 'success' && needs.iso_gnome_light_openrc_x86_64_build.outputs.skip != 'yes' }}
+    runs-on: kvm-x86_64
+    container: catthehacker/ubuntu:act-26.04
+    timeout-minutes: 1440   # no wall-clock cap of our own (the runner's platform limit still applies): a stalled job is killed by ci/iso-stall-guard.sh on lack of progress
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Keep the host's AppArmor sysctls alone (policy-rc.d + dpkg path-exclude)
+        run: bash ci/sysctl-guard.sh harden-self
+
+      - name: Release gate (the last nightly of every image must be green)
+        if: ${{ github.ref_type == 'tag' }}
+        env:
+          FORGEJO_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          case "$(git log -1 --format=%B)" in *'[allow-red-iso]'*) export ISO_RELEASE_OVERRIDE=1 ;; esac
+          bash ci/iso-nightly-gate.sh release --all
+
+      - name: Download gnome-light-openrc-x86_64-handoff
+        uses: actions/download-artifact@v3
+        with:
+          name: gnome-light-openrc-x86_64-handoff
+          path: handoff/
+
+      - name: QEMU test shard 3/4
+        env:
+          ARCH: x86_64
+          VARIANT: gnome-light
+          JOBS: '4'
+          PHASE: test
+          SHARD: 3/4
+        run: |
+          set -u
+          case "${GITHUB_REF_TYPE:-}" in
+            tag) mode=stable ;;
+            *)   mode=daily ;;
+          esac
+          if [ "${GITHUB_EVENT_NAME}" = workflow_dispatch ] && [ "${{ github.event.inputs.mode }}" != daily ]; then
+            # dry run: no token => nothing is published
+            FORGEJO_TOKEN= bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
+          else
+            bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
+          fi
+      - name: Upload gnome-light-openrc-x86_64-p-t3
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v3
+        with:
+          name: gnome-light-openrc-x86_64-p-t3
+          path: phase-out/
+          retention-days: 1
+          if-no-files-found: ignore
+
+  iso_gnome_light_openrc_x86_64_t4:
+    name: Nightly ISO tests 4/4 (gnome-light-openrc-x86_64)
+    needs: [iso_gnome_light_openrc_x86_64_build]
+    if: ${{ !cancelled() && needs.iso_gnome_light_openrc_x86_64_build.result == 'success' && needs.iso_gnome_light_openrc_x86_64_build.outputs.skip != 'yes' }}
+    runs-on: kvm-x86_64
+    container: catthehacker/ubuntu:act-26.04
+    timeout-minutes: 1440   # no wall-clock cap of our own (the runner's platform limit still applies): a stalled job is killed by ci/iso-stall-guard.sh on lack of progress
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Keep the host's AppArmor sysctls alone (policy-rc.d + dpkg path-exclude)
+        run: bash ci/sysctl-guard.sh harden-self
+
+      - name: Release gate (the last nightly of every image must be green)
+        if: ${{ github.ref_type == 'tag' }}
+        env:
+          FORGEJO_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          case "$(git log -1 --format=%B)" in *'[allow-red-iso]'*) export ISO_RELEASE_OVERRIDE=1 ;; esac
+          bash ci/iso-nightly-gate.sh release --all
+
+      - name: Download gnome-light-openrc-x86_64-handoff
+        uses: actions/download-artifact@v3
+        with:
+          name: gnome-light-openrc-x86_64-handoff
+          path: handoff/
+
+      - name: QEMU test shard 4/4
+        env:
+          ARCH: x86_64
+          VARIANT: gnome-light
+          JOBS: '4'
+          PHASE: test
+          SHARD: 4/4
+        run: |
+          set -u
+          case "${GITHUB_REF_TYPE:-}" in
+            tag) mode=stable ;;
+            *)   mode=daily ;;
+          esac
+          if [ "${GITHUB_EVENT_NAME}" = workflow_dispatch ] && [ "${{ github.event.inputs.mode }}" != daily ]; then
+            # dry run: no token => nothing is published
+            FORGEJO_TOKEN= bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
+          else
+            bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
+          fi
+      - name: Upload gnome-light-openrc-x86_64-p-t4
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v3
+        with:
+          name: gnome-light-openrc-x86_64-p-t4
+          path: phase-out/
+          retention-days: 1
+          if-no-files-found: ignore
+
+  iso_gnome_light_openrc_x86_64_publish:
+    name: Nightly ISO publish (gnome-light-openrc-x86_64)
+    needs: [gate, iso_gnome_light_openrc_x86_64_build, iso_gnome_light_openrc_x86_64_t1, iso_gnome_light_openrc_x86_64_t2, iso_gnome_light_openrc_x86_64_t3, iso_gnome_light_openrc_x86_64_t4]
+    if: ${{ !cancelled() && needs.gate.outputs.go == 'yes' && (github.event.inputs.only == '' || contains(github.event.inputs.only, 'gnome-light-openrc-x86_64')) && needs.iso_gnome_light_openrc_x86_64_build.outputs.skip != 'yes' }}
+    runs-on: kvm-x86_64
+    container: catthehacker/ubuntu:act-26.04
+    timeout-minutes: 1440   # no wall-clock cap of our own (the runner's platform limit still applies): a stalled job is killed by ci/iso-stall-guard.sh on lack of progress
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Keep the host's AppArmor sysctls alone (policy-rc.d + dpkg path-exclude)
+        run: bash ci/sysctl-guard.sh harden-self
+
+      - name: Release gate (the last nightly of every image must be green)
+        if: ${{ github.ref_type == 'tag' }}
+        env:
+          FORGEJO_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          case "$(git log -1 --format=%B)" in *'[allow-red-iso]'*) export ISO_RELEASE_OVERRIDE=1 ;; esac
+          bash ci/iso-nightly-gate.sh release --all
+
+      - name: Download gnome-light-openrc-x86_64-handoff
+        if: ${{ needs.iso_gnome_light_openrc_x86_64_build.result == 'success' }}
+        continue-on-error: true
+        uses: actions/download-artifact@v3
+        with:
+          name: gnome-light-openrc-x86_64-handoff
+          path: handoff/
+      - name: Download gnome-light-openrc-x86_64-p-build
+        continue-on-error: true
+        uses: actions/download-artifact@v3
+        with:
+          name: gnome-light-openrc-x86_64-p-build
+          path: parts/gnome-light-openrc-x86_64-p-build
+      - name: Download gnome-light-openrc-x86_64-p-t1
+        continue-on-error: true
+        uses: actions/download-artifact@v3
+        with:
+          name: gnome-light-openrc-x86_64-p-t1
+          path: parts/gnome-light-openrc-x86_64-p-t1
+      - name: Download gnome-light-openrc-x86_64-p-t2
+        continue-on-error: true
+        uses: actions/download-artifact@v3
+        with:
+          name: gnome-light-openrc-x86_64-p-t2
+          path: parts/gnome-light-openrc-x86_64-p-t2
+      - name: Download gnome-light-openrc-x86_64-p-t3
+        continue-on-error: true
+        uses: actions/download-artifact@v3
+        with:
+          name: gnome-light-openrc-x86_64-p-t3
+          path: parts/gnome-light-openrc-x86_64-p-t3
+      - name: Download gnome-light-openrc-x86_64-p-t4
+        continue-on-error: true
+        uses: actions/download-artifact@v3
+        with:
+          name: gnome-light-openrc-x86_64-p-t4
+          path: parts/gnome-light-openrc-x86_64-p-t4
+
+      - name: Merge results, SBOM, sign, publish
+        env:
+          FORGEJO_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_RELEASE_TOKEN: ${{ secrets.GH_RELEASE_TOKEN }}   # public GitHub mirror release (second publish step)
+          RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}   # OpenPGP release key: every published file is signed (common/sign-artifacts.sh); unset = nothing is published
+          SECUREBOOT_SIGNING_KEY: ${{ secrets.SECUREBOOT_SIGNING_KEY }}   # UEFI Secure Boot signing key (common/boot/secureboot-sign.sh): the ISO's GRUB, kernels, modules
+          ARCH: x86_64
+          VARIANT: gnome-light
+          JOBS: '4'
+          PHASE: publish
+          EXPECT_SHARDS: 4
+        run: |
+          set -u
           case "${GITHUB_REF_TYPE:-}" in
             tag) mode=stable ;;
             *)   mode=daily ;;
@@ -286,13 +1840,15 @@ jobs:
             bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
           fi
 
-  iso_gnome_light_systemd_x86_64:
-    name: Nightly ISO (gnome-light-systemd-x86_64)
-    needs: [gate, iso_server_systemd_x86_64]
+  iso_gnome_light_systemd_x86_64_build:
+    name: Nightly ISO build (gnome-light-systemd-x86_64)
+    needs: [gate]
     if: ${{ !cancelled() && needs.gate.outputs.go == 'yes' && (github.event.inputs.only == '' || contains(github.event.inputs.only, 'gnome-light-systemd-x86_64')) }}
     runs-on: kvm-x86_64
     container: catthehacker/ubuntu:act-26.04
-    timeout-minutes: 1440   # no wall-clock cap of our own (the runner's platform limit still applies): a stalled build is killed by ci/iso-stall-guard.sh on lack of progress
+    timeout-minutes: 1440   # no wall-clock cap of our own (the runner's platform limit still applies): a stalled job is killed by ci/iso-stall-guard.sh on lack of progress
+    outputs:
+      skip: ${{ steps.b.outputs.skip }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -310,7 +1866,8 @@ jobs:
           case "$(git log -1 --format=%B)" in *'[allow-red-iso]'*) export ISO_RELEASE_OVERRIDE=1 ;; esac
           bash ci/iso-nightly-gate.sh release --all
 
-      - name: Build, test, publish
+      - name: Build the ISO (unit tests + image build)
+        id: b
         env:
           FORGEJO_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_RELEASE_TOKEN: ${{ secrets.GH_RELEASE_TOKEN }}   # public GitHub mirror release (second publish step)
@@ -320,10 +1877,11 @@ jobs:
           INIT: systemd
           VARIANT: gnome-light
           JOBS: '4'
+          PHASE: build
         run: |
           set -u
           # nightly: nothing new on main since the last PASSING daily of this image -> do not occupy the runner
-          if [ "${GITHUB_EVENT_NAME}" = schedule ] && sh build/live-iso/common/ci-already-published.sh gnome-light-systemd-x86_64; then exit 0; fi
+          if [ "${GITHUB_EVENT_NAME}" = schedule ] && sh build/live-iso/common/ci-already-published.sh gnome-light-systemd-x86_64; then echo "skip=yes" >> "$GITHUB_OUTPUT"; exit 0; fi
           case "${GITHUB_REF_TYPE:-}" in
             tag) mode=stable ;;
             *)   mode=daily ;;
@@ -334,14 +1892,30 @@ jobs:
           else
             bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
           fi
+      - name: Upload gnome-light-systemd-x86_64-handoff
+        if: ${{ steps.b.outputs.skip != 'yes' }}
+        uses: actions/upload-artifact@v3
+        with:
+          name: gnome-light-systemd-x86_64-handoff
+          path: handoff/
+          retention-days: 1
+          if-no-files-found: error
+      - name: Upload gnome-light-systemd-x86_64-p-build
+        if: ${{ always() && steps.b.outputs.skip != 'yes' }}
+        uses: actions/upload-artifact@v3
+        with:
+          name: gnome-light-systemd-x86_64-p-build
+          path: phase-out/
+          retention-days: 1
+          if-no-files-found: ignore
 
-  iso_xfce_openrc_x86_64:
-    name: Nightly ISO (xfce-openrc-x86_64)
-    needs: [gate, iso_gnome_light_openrc_x86_64]
-    if: ${{ !cancelled() && needs.gate.outputs.go == 'yes' && (github.event.inputs.only == '' || contains(github.event.inputs.only, 'xfce-openrc-x86_64')) }}
+  iso_gnome_light_systemd_x86_64_t1:
+    name: Nightly ISO tests 1/4 (gnome-light-systemd-x86_64)
+    needs: [iso_gnome_light_systemd_x86_64_build]
+    if: ${{ !cancelled() && needs.iso_gnome_light_systemd_x86_64_build.result == 'success' && needs.iso_gnome_light_systemd_x86_64_build.outputs.skip != 'yes' }}
     runs-on: kvm-x86_64
     container: catthehacker/ubuntu:act-26.04
-    timeout-minutes: 1440   # no wall-clock cap of our own (the runner's platform limit still applies): a stalled build is killed by ci/iso-stall-guard.sh on lack of progress
+    timeout-minutes: 1440   # no wall-clock cap of our own (the runner's platform limit still applies): a stalled job is killed by ci/iso-stall-guard.sh on lack of progress
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -359,7 +1933,333 @@ jobs:
           case "$(git log -1 --format=%B)" in *'[allow-red-iso]'*) export ISO_RELEASE_OVERRIDE=1 ;; esac
           bash ci/iso-nightly-gate.sh release --all
 
-      - name: Build, test, publish
+      - name: Download gnome-light-systemd-x86_64-handoff
+        uses: actions/download-artifact@v3
+        with:
+          name: gnome-light-systemd-x86_64-handoff
+          path: handoff/
+
+      - name: QEMU test shard 1/4
+        env:
+          ARCH: x86_64
+          INIT: systemd
+          VARIANT: gnome-light
+          JOBS: '4'
+          PHASE: test
+          SHARD: 1/4
+        run: |
+          set -u
+          case "${GITHUB_REF_TYPE:-}" in
+            tag) mode=stable ;;
+            *)   mode=daily ;;
+          esac
+          if [ "${GITHUB_EVENT_NAME}" = workflow_dispatch ] && [ "${{ github.event.inputs.mode }}" != daily ]; then
+            # dry run: no token => nothing is published
+            FORGEJO_TOKEN= bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
+          else
+            bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
+          fi
+      - name: Upload gnome-light-systemd-x86_64-p-t1
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v3
+        with:
+          name: gnome-light-systemd-x86_64-p-t1
+          path: phase-out/
+          retention-days: 1
+          if-no-files-found: ignore
+
+  iso_gnome_light_systemd_x86_64_t2:
+    name: Nightly ISO tests 2/4 (gnome-light-systemd-x86_64)
+    needs: [iso_gnome_light_systemd_x86_64_build]
+    if: ${{ !cancelled() && needs.iso_gnome_light_systemd_x86_64_build.result == 'success' && needs.iso_gnome_light_systemd_x86_64_build.outputs.skip != 'yes' }}
+    runs-on: kvm-x86_64
+    container: catthehacker/ubuntu:act-26.04
+    timeout-minutes: 1440   # no wall-clock cap of our own (the runner's platform limit still applies): a stalled job is killed by ci/iso-stall-guard.sh on lack of progress
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Keep the host's AppArmor sysctls alone (policy-rc.d + dpkg path-exclude)
+        run: bash ci/sysctl-guard.sh harden-self
+
+      - name: Release gate (the last nightly of every image must be green)
+        if: ${{ github.ref_type == 'tag' }}
+        env:
+          FORGEJO_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          case "$(git log -1 --format=%B)" in *'[allow-red-iso]'*) export ISO_RELEASE_OVERRIDE=1 ;; esac
+          bash ci/iso-nightly-gate.sh release --all
+
+      - name: Download gnome-light-systemd-x86_64-handoff
+        uses: actions/download-artifact@v3
+        with:
+          name: gnome-light-systemd-x86_64-handoff
+          path: handoff/
+
+      - name: QEMU test shard 2/4
+        env:
+          ARCH: x86_64
+          INIT: systemd
+          VARIANT: gnome-light
+          JOBS: '4'
+          PHASE: test
+          SHARD: 2/4
+        run: |
+          set -u
+          case "${GITHUB_REF_TYPE:-}" in
+            tag) mode=stable ;;
+            *)   mode=daily ;;
+          esac
+          if [ "${GITHUB_EVENT_NAME}" = workflow_dispatch ] && [ "${{ github.event.inputs.mode }}" != daily ]; then
+            # dry run: no token => nothing is published
+            FORGEJO_TOKEN= bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
+          else
+            bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
+          fi
+      - name: Upload gnome-light-systemd-x86_64-p-t2
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v3
+        with:
+          name: gnome-light-systemd-x86_64-p-t2
+          path: phase-out/
+          retention-days: 1
+          if-no-files-found: ignore
+
+  iso_gnome_light_systemd_x86_64_t3:
+    name: Nightly ISO tests 3/4 (gnome-light-systemd-x86_64)
+    needs: [iso_gnome_light_systemd_x86_64_build]
+    if: ${{ !cancelled() && needs.iso_gnome_light_systemd_x86_64_build.result == 'success' && needs.iso_gnome_light_systemd_x86_64_build.outputs.skip != 'yes' }}
+    runs-on: kvm-x86_64
+    container: catthehacker/ubuntu:act-26.04
+    timeout-minutes: 1440   # no wall-clock cap of our own (the runner's platform limit still applies): a stalled job is killed by ci/iso-stall-guard.sh on lack of progress
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Keep the host's AppArmor sysctls alone (policy-rc.d + dpkg path-exclude)
+        run: bash ci/sysctl-guard.sh harden-self
+
+      - name: Release gate (the last nightly of every image must be green)
+        if: ${{ github.ref_type == 'tag' }}
+        env:
+          FORGEJO_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          case "$(git log -1 --format=%B)" in *'[allow-red-iso]'*) export ISO_RELEASE_OVERRIDE=1 ;; esac
+          bash ci/iso-nightly-gate.sh release --all
+
+      - name: Download gnome-light-systemd-x86_64-handoff
+        uses: actions/download-artifact@v3
+        with:
+          name: gnome-light-systemd-x86_64-handoff
+          path: handoff/
+
+      - name: QEMU test shard 3/4
+        env:
+          ARCH: x86_64
+          INIT: systemd
+          VARIANT: gnome-light
+          JOBS: '4'
+          PHASE: test
+          SHARD: 3/4
+        run: |
+          set -u
+          case "${GITHUB_REF_TYPE:-}" in
+            tag) mode=stable ;;
+            *)   mode=daily ;;
+          esac
+          if [ "${GITHUB_EVENT_NAME}" = workflow_dispatch ] && [ "${{ github.event.inputs.mode }}" != daily ]; then
+            # dry run: no token => nothing is published
+            FORGEJO_TOKEN= bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
+          else
+            bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
+          fi
+      - name: Upload gnome-light-systemd-x86_64-p-t3
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v3
+        with:
+          name: gnome-light-systemd-x86_64-p-t3
+          path: phase-out/
+          retention-days: 1
+          if-no-files-found: ignore
+
+  iso_gnome_light_systemd_x86_64_t4:
+    name: Nightly ISO tests 4/4 (gnome-light-systemd-x86_64)
+    needs: [iso_gnome_light_systemd_x86_64_build]
+    if: ${{ !cancelled() && needs.iso_gnome_light_systemd_x86_64_build.result == 'success' && needs.iso_gnome_light_systemd_x86_64_build.outputs.skip != 'yes' }}
+    runs-on: kvm-x86_64
+    container: catthehacker/ubuntu:act-26.04
+    timeout-minutes: 1440   # no wall-clock cap of our own (the runner's platform limit still applies): a stalled job is killed by ci/iso-stall-guard.sh on lack of progress
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Keep the host's AppArmor sysctls alone (policy-rc.d + dpkg path-exclude)
+        run: bash ci/sysctl-guard.sh harden-self
+
+      - name: Release gate (the last nightly of every image must be green)
+        if: ${{ github.ref_type == 'tag' }}
+        env:
+          FORGEJO_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          case "$(git log -1 --format=%B)" in *'[allow-red-iso]'*) export ISO_RELEASE_OVERRIDE=1 ;; esac
+          bash ci/iso-nightly-gate.sh release --all
+
+      - name: Download gnome-light-systemd-x86_64-handoff
+        uses: actions/download-artifact@v3
+        with:
+          name: gnome-light-systemd-x86_64-handoff
+          path: handoff/
+
+      - name: QEMU test shard 4/4
+        env:
+          ARCH: x86_64
+          INIT: systemd
+          VARIANT: gnome-light
+          JOBS: '4'
+          PHASE: test
+          SHARD: 4/4
+        run: |
+          set -u
+          case "${GITHUB_REF_TYPE:-}" in
+            tag) mode=stable ;;
+            *)   mode=daily ;;
+          esac
+          if [ "${GITHUB_EVENT_NAME}" = workflow_dispatch ] && [ "${{ github.event.inputs.mode }}" != daily ]; then
+            # dry run: no token => nothing is published
+            FORGEJO_TOKEN= bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
+          else
+            bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
+          fi
+      - name: Upload gnome-light-systemd-x86_64-p-t4
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v3
+        with:
+          name: gnome-light-systemd-x86_64-p-t4
+          path: phase-out/
+          retention-days: 1
+          if-no-files-found: ignore
+
+  iso_gnome_light_systemd_x86_64_publish:
+    name: Nightly ISO publish (gnome-light-systemd-x86_64)
+    needs: [gate, iso_gnome_light_systemd_x86_64_build, iso_gnome_light_systemd_x86_64_t1, iso_gnome_light_systemd_x86_64_t2, iso_gnome_light_systemd_x86_64_t3, iso_gnome_light_systemd_x86_64_t4]
+    if: ${{ !cancelled() && needs.gate.outputs.go == 'yes' && (github.event.inputs.only == '' || contains(github.event.inputs.only, 'gnome-light-systemd-x86_64')) && needs.iso_gnome_light_systemd_x86_64_build.outputs.skip != 'yes' }}
+    runs-on: kvm-x86_64
+    container: catthehacker/ubuntu:act-26.04
+    timeout-minutes: 1440   # no wall-clock cap of our own (the runner's platform limit still applies): a stalled job is killed by ci/iso-stall-guard.sh on lack of progress
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Keep the host's AppArmor sysctls alone (policy-rc.d + dpkg path-exclude)
+        run: bash ci/sysctl-guard.sh harden-self
+
+      - name: Release gate (the last nightly of every image must be green)
+        if: ${{ github.ref_type == 'tag' }}
+        env:
+          FORGEJO_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          case "$(git log -1 --format=%B)" in *'[allow-red-iso]'*) export ISO_RELEASE_OVERRIDE=1 ;; esac
+          bash ci/iso-nightly-gate.sh release --all
+
+      - name: Download gnome-light-systemd-x86_64-handoff
+        if: ${{ needs.iso_gnome_light_systemd_x86_64_build.result == 'success' }}
+        continue-on-error: true
+        uses: actions/download-artifact@v3
+        with:
+          name: gnome-light-systemd-x86_64-handoff
+          path: handoff/
+      - name: Download gnome-light-systemd-x86_64-p-build
+        continue-on-error: true
+        uses: actions/download-artifact@v3
+        with:
+          name: gnome-light-systemd-x86_64-p-build
+          path: parts/gnome-light-systemd-x86_64-p-build
+      - name: Download gnome-light-systemd-x86_64-p-t1
+        continue-on-error: true
+        uses: actions/download-artifact@v3
+        with:
+          name: gnome-light-systemd-x86_64-p-t1
+          path: parts/gnome-light-systemd-x86_64-p-t1
+      - name: Download gnome-light-systemd-x86_64-p-t2
+        continue-on-error: true
+        uses: actions/download-artifact@v3
+        with:
+          name: gnome-light-systemd-x86_64-p-t2
+          path: parts/gnome-light-systemd-x86_64-p-t2
+      - name: Download gnome-light-systemd-x86_64-p-t3
+        continue-on-error: true
+        uses: actions/download-artifact@v3
+        with:
+          name: gnome-light-systemd-x86_64-p-t3
+          path: parts/gnome-light-systemd-x86_64-p-t3
+      - name: Download gnome-light-systemd-x86_64-p-t4
+        continue-on-error: true
+        uses: actions/download-artifact@v3
+        with:
+          name: gnome-light-systemd-x86_64-p-t4
+          path: parts/gnome-light-systemd-x86_64-p-t4
+
+      - name: Merge results, SBOM, sign, publish
+        env:
+          FORGEJO_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_RELEASE_TOKEN: ${{ secrets.GH_RELEASE_TOKEN }}   # public GitHub mirror release (second publish step)
+          RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}   # OpenPGP release key: every published file is signed (common/sign-artifacts.sh); unset = nothing is published
+          SECUREBOOT_SIGNING_KEY: ${{ secrets.SECUREBOOT_SIGNING_KEY }}   # UEFI Secure Boot signing key (common/boot/secureboot-sign.sh): the ISO's GRUB, kernels, modules
+          ARCH: x86_64
+          INIT: systemd
+          VARIANT: gnome-light
+          JOBS: '4'
+          PHASE: publish
+          EXPECT_SHARDS: 4
+        run: |
+          set -u
+          case "${GITHUB_REF_TYPE:-}" in
+            tag) mode=stable ;;
+            *)   mode=daily ;;
+          esac
+          if [ "${GITHUB_EVENT_NAME}" = workflow_dispatch ] && [ "${{ github.event.inputs.mode }}" != daily ]; then
+            # dry run: no token => nothing is published
+            FORGEJO_TOKEN= bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
+          else
+            bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
+          fi
+
+  iso_xfce_openrc_x86_64_build:
+    name: Nightly ISO build (xfce-openrc-x86_64)
+    needs: [gate]
+    if: ${{ !cancelled() && needs.gate.outputs.go == 'yes' && (github.event.inputs.only == '' || contains(github.event.inputs.only, 'xfce-openrc-x86_64')) }}
+    runs-on: kvm-x86_64
+    container: catthehacker/ubuntu:act-26.04
+    timeout-minutes: 1440   # no wall-clock cap of our own (the runner's platform limit still applies): a stalled job is killed by ci/iso-stall-guard.sh on lack of progress
+    outputs:
+      skip: ${{ steps.b.outputs.skip }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Keep the host's AppArmor sysctls alone (policy-rc.d + dpkg path-exclude)
+        run: bash ci/sysctl-guard.sh harden-self
+
+      - name: Release gate (the last nightly of every image must be green)
+        if: ${{ github.ref_type == 'tag' }}
+        env:
+          FORGEJO_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          case "$(git log -1 --format=%B)" in *'[allow-red-iso]'*) export ISO_RELEASE_OVERRIDE=1 ;; esac
+          bash ci/iso-nightly-gate.sh release --all
+
+      - name: Build the ISO (unit tests + image build)
+        id: b
         env:
           FORGEJO_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_RELEASE_TOKEN: ${{ secrets.GH_RELEASE_TOKEN }}   # public GitHub mirror release (second publish step)
@@ -368,10 +2268,345 @@ jobs:
           ARCH: x86_64
           VARIANT: xfce
           JOBS: '4'
+          PHASE: build
         run: |
           set -u
           # nightly: nothing new on main since the last PASSING daily of this image -> do not occupy the runner
-          if [ "${GITHUB_EVENT_NAME}" = schedule ] && sh build/live-iso/common/ci-already-published.sh xfce-openrc-x86_64; then exit 0; fi
+          if [ "${GITHUB_EVENT_NAME}" = schedule ] && sh build/live-iso/common/ci-already-published.sh xfce-openrc-x86_64; then echo "skip=yes" >> "$GITHUB_OUTPUT"; exit 0; fi
+          case "${GITHUB_REF_TYPE:-}" in
+            tag) mode=stable ;;
+            *)   mode=daily ;;
+          esac
+          if [ "${GITHUB_EVENT_NAME}" = workflow_dispatch ] && [ "${{ github.event.inputs.mode }}" != daily ]; then
+            # dry run: no token => nothing is published
+            FORGEJO_TOKEN= bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
+          else
+            bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
+          fi
+      - name: Upload xfce-openrc-x86_64-handoff
+        if: ${{ steps.b.outputs.skip != 'yes' }}
+        uses: actions/upload-artifact@v3
+        with:
+          name: xfce-openrc-x86_64-handoff
+          path: handoff/
+          retention-days: 1
+          if-no-files-found: error
+      - name: Upload xfce-openrc-x86_64-p-build
+        if: ${{ always() && steps.b.outputs.skip != 'yes' }}
+        uses: actions/upload-artifact@v3
+        with:
+          name: xfce-openrc-x86_64-p-build
+          path: phase-out/
+          retention-days: 1
+          if-no-files-found: ignore
+
+  iso_xfce_openrc_x86_64_t1:
+    name: Nightly ISO tests 1/4 (xfce-openrc-x86_64)
+    needs: [iso_xfce_openrc_x86_64_build]
+    if: ${{ !cancelled() && needs.iso_xfce_openrc_x86_64_build.result == 'success' && needs.iso_xfce_openrc_x86_64_build.outputs.skip != 'yes' }}
+    runs-on: kvm-x86_64
+    container: catthehacker/ubuntu:act-26.04
+    timeout-minutes: 1440   # no wall-clock cap of our own (the runner's platform limit still applies): a stalled job is killed by ci/iso-stall-guard.sh on lack of progress
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Keep the host's AppArmor sysctls alone (policy-rc.d + dpkg path-exclude)
+        run: bash ci/sysctl-guard.sh harden-self
+
+      - name: Release gate (the last nightly of every image must be green)
+        if: ${{ github.ref_type == 'tag' }}
+        env:
+          FORGEJO_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          case "$(git log -1 --format=%B)" in *'[allow-red-iso]'*) export ISO_RELEASE_OVERRIDE=1 ;; esac
+          bash ci/iso-nightly-gate.sh release --all
+
+      - name: Download xfce-openrc-x86_64-handoff
+        uses: actions/download-artifact@v3
+        with:
+          name: xfce-openrc-x86_64-handoff
+          path: handoff/
+
+      - name: QEMU test shard 1/4
+        env:
+          ARCH: x86_64
+          VARIANT: xfce
+          JOBS: '4'
+          PHASE: test
+          SHARD: 1/4
+        run: |
+          set -u
+          case "${GITHUB_REF_TYPE:-}" in
+            tag) mode=stable ;;
+            *)   mode=daily ;;
+          esac
+          if [ "${GITHUB_EVENT_NAME}" = workflow_dispatch ] && [ "${{ github.event.inputs.mode }}" != daily ]; then
+            # dry run: no token => nothing is published
+            FORGEJO_TOKEN= bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
+          else
+            bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
+          fi
+      - name: Upload xfce-openrc-x86_64-p-t1
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v3
+        with:
+          name: xfce-openrc-x86_64-p-t1
+          path: phase-out/
+          retention-days: 1
+          if-no-files-found: ignore
+
+  iso_xfce_openrc_x86_64_t2:
+    name: Nightly ISO tests 2/4 (xfce-openrc-x86_64)
+    needs: [iso_xfce_openrc_x86_64_build]
+    if: ${{ !cancelled() && needs.iso_xfce_openrc_x86_64_build.result == 'success' && needs.iso_xfce_openrc_x86_64_build.outputs.skip != 'yes' }}
+    runs-on: kvm-x86_64
+    container: catthehacker/ubuntu:act-26.04
+    timeout-minutes: 1440   # no wall-clock cap of our own (the runner's platform limit still applies): a stalled job is killed by ci/iso-stall-guard.sh on lack of progress
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Keep the host's AppArmor sysctls alone (policy-rc.d + dpkg path-exclude)
+        run: bash ci/sysctl-guard.sh harden-self
+
+      - name: Release gate (the last nightly of every image must be green)
+        if: ${{ github.ref_type == 'tag' }}
+        env:
+          FORGEJO_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          case "$(git log -1 --format=%B)" in *'[allow-red-iso]'*) export ISO_RELEASE_OVERRIDE=1 ;; esac
+          bash ci/iso-nightly-gate.sh release --all
+
+      - name: Download xfce-openrc-x86_64-handoff
+        uses: actions/download-artifact@v3
+        with:
+          name: xfce-openrc-x86_64-handoff
+          path: handoff/
+
+      - name: QEMU test shard 2/4
+        env:
+          ARCH: x86_64
+          VARIANT: xfce
+          JOBS: '4'
+          PHASE: test
+          SHARD: 2/4
+        run: |
+          set -u
+          case "${GITHUB_REF_TYPE:-}" in
+            tag) mode=stable ;;
+            *)   mode=daily ;;
+          esac
+          if [ "${GITHUB_EVENT_NAME}" = workflow_dispatch ] && [ "${{ github.event.inputs.mode }}" != daily ]; then
+            # dry run: no token => nothing is published
+            FORGEJO_TOKEN= bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
+          else
+            bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
+          fi
+      - name: Upload xfce-openrc-x86_64-p-t2
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v3
+        with:
+          name: xfce-openrc-x86_64-p-t2
+          path: phase-out/
+          retention-days: 1
+          if-no-files-found: ignore
+
+  iso_xfce_openrc_x86_64_t3:
+    name: Nightly ISO tests 3/4 (xfce-openrc-x86_64)
+    needs: [iso_xfce_openrc_x86_64_build]
+    if: ${{ !cancelled() && needs.iso_xfce_openrc_x86_64_build.result == 'success' && needs.iso_xfce_openrc_x86_64_build.outputs.skip != 'yes' }}
+    runs-on: kvm-x86_64
+    container: catthehacker/ubuntu:act-26.04
+    timeout-minutes: 1440   # no wall-clock cap of our own (the runner's platform limit still applies): a stalled job is killed by ci/iso-stall-guard.sh on lack of progress
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Keep the host's AppArmor sysctls alone (policy-rc.d + dpkg path-exclude)
+        run: bash ci/sysctl-guard.sh harden-self
+
+      - name: Release gate (the last nightly of every image must be green)
+        if: ${{ github.ref_type == 'tag' }}
+        env:
+          FORGEJO_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          case "$(git log -1 --format=%B)" in *'[allow-red-iso]'*) export ISO_RELEASE_OVERRIDE=1 ;; esac
+          bash ci/iso-nightly-gate.sh release --all
+
+      - name: Download xfce-openrc-x86_64-handoff
+        uses: actions/download-artifact@v3
+        with:
+          name: xfce-openrc-x86_64-handoff
+          path: handoff/
+
+      - name: QEMU test shard 3/4
+        env:
+          ARCH: x86_64
+          VARIANT: xfce
+          JOBS: '4'
+          PHASE: test
+          SHARD: 3/4
+        run: |
+          set -u
+          case "${GITHUB_REF_TYPE:-}" in
+            tag) mode=stable ;;
+            *)   mode=daily ;;
+          esac
+          if [ "${GITHUB_EVENT_NAME}" = workflow_dispatch ] && [ "${{ github.event.inputs.mode }}" != daily ]; then
+            # dry run: no token => nothing is published
+            FORGEJO_TOKEN= bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
+          else
+            bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
+          fi
+      - name: Upload xfce-openrc-x86_64-p-t3
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v3
+        with:
+          name: xfce-openrc-x86_64-p-t3
+          path: phase-out/
+          retention-days: 1
+          if-no-files-found: ignore
+
+  iso_xfce_openrc_x86_64_t4:
+    name: Nightly ISO tests 4/4 (xfce-openrc-x86_64)
+    needs: [iso_xfce_openrc_x86_64_build]
+    if: ${{ !cancelled() && needs.iso_xfce_openrc_x86_64_build.result == 'success' && needs.iso_xfce_openrc_x86_64_build.outputs.skip != 'yes' }}
+    runs-on: kvm-x86_64
+    container: catthehacker/ubuntu:act-26.04
+    timeout-minutes: 1440   # no wall-clock cap of our own (the runner's platform limit still applies): a stalled job is killed by ci/iso-stall-guard.sh on lack of progress
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Keep the host's AppArmor sysctls alone (policy-rc.d + dpkg path-exclude)
+        run: bash ci/sysctl-guard.sh harden-self
+
+      - name: Release gate (the last nightly of every image must be green)
+        if: ${{ github.ref_type == 'tag' }}
+        env:
+          FORGEJO_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          case "$(git log -1 --format=%B)" in *'[allow-red-iso]'*) export ISO_RELEASE_OVERRIDE=1 ;; esac
+          bash ci/iso-nightly-gate.sh release --all
+
+      - name: Download xfce-openrc-x86_64-handoff
+        uses: actions/download-artifact@v3
+        with:
+          name: xfce-openrc-x86_64-handoff
+          path: handoff/
+
+      - name: QEMU test shard 4/4
+        env:
+          ARCH: x86_64
+          VARIANT: xfce
+          JOBS: '4'
+          PHASE: test
+          SHARD: 4/4
+        run: |
+          set -u
+          case "${GITHUB_REF_TYPE:-}" in
+            tag) mode=stable ;;
+            *)   mode=daily ;;
+          esac
+          if [ "${GITHUB_EVENT_NAME}" = workflow_dispatch ] && [ "${{ github.event.inputs.mode }}" != daily ]; then
+            # dry run: no token => nothing is published
+            FORGEJO_TOKEN= bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
+          else
+            bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
+          fi
+      - name: Upload xfce-openrc-x86_64-p-t4
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v3
+        with:
+          name: xfce-openrc-x86_64-p-t4
+          path: phase-out/
+          retention-days: 1
+          if-no-files-found: ignore
+
+  iso_xfce_openrc_x86_64_publish:
+    name: Nightly ISO publish (xfce-openrc-x86_64)
+    needs: [gate, iso_xfce_openrc_x86_64_build, iso_xfce_openrc_x86_64_t1, iso_xfce_openrc_x86_64_t2, iso_xfce_openrc_x86_64_t3, iso_xfce_openrc_x86_64_t4]
+    if: ${{ !cancelled() && needs.gate.outputs.go == 'yes' && (github.event.inputs.only == '' || contains(github.event.inputs.only, 'xfce-openrc-x86_64')) && needs.iso_xfce_openrc_x86_64_build.outputs.skip != 'yes' }}
+    runs-on: kvm-x86_64
+    container: catthehacker/ubuntu:act-26.04
+    timeout-minutes: 1440   # no wall-clock cap of our own (the runner's platform limit still applies): a stalled job is killed by ci/iso-stall-guard.sh on lack of progress
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Keep the host's AppArmor sysctls alone (policy-rc.d + dpkg path-exclude)
+        run: bash ci/sysctl-guard.sh harden-self
+
+      - name: Release gate (the last nightly of every image must be green)
+        if: ${{ github.ref_type == 'tag' }}
+        env:
+          FORGEJO_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          case "$(git log -1 --format=%B)" in *'[allow-red-iso]'*) export ISO_RELEASE_OVERRIDE=1 ;; esac
+          bash ci/iso-nightly-gate.sh release --all
+
+      - name: Download xfce-openrc-x86_64-handoff
+        if: ${{ needs.iso_xfce_openrc_x86_64_build.result == 'success' }}
+        continue-on-error: true
+        uses: actions/download-artifact@v3
+        with:
+          name: xfce-openrc-x86_64-handoff
+          path: handoff/
+      - name: Download xfce-openrc-x86_64-p-build
+        continue-on-error: true
+        uses: actions/download-artifact@v3
+        with:
+          name: xfce-openrc-x86_64-p-build
+          path: parts/xfce-openrc-x86_64-p-build
+      - name: Download xfce-openrc-x86_64-p-t1
+        continue-on-error: true
+        uses: actions/download-artifact@v3
+        with:
+          name: xfce-openrc-x86_64-p-t1
+          path: parts/xfce-openrc-x86_64-p-t1
+      - name: Download xfce-openrc-x86_64-p-t2
+        continue-on-error: true
+        uses: actions/download-artifact@v3
+        with:
+          name: xfce-openrc-x86_64-p-t2
+          path: parts/xfce-openrc-x86_64-p-t2
+      - name: Download xfce-openrc-x86_64-p-t3
+        continue-on-error: true
+        uses: actions/download-artifact@v3
+        with:
+          name: xfce-openrc-x86_64-p-t3
+          path: parts/xfce-openrc-x86_64-p-t3
+      - name: Download xfce-openrc-x86_64-p-t4
+        continue-on-error: true
+        uses: actions/download-artifact@v3
+        with:
+          name: xfce-openrc-x86_64-p-t4
+          path: parts/xfce-openrc-x86_64-p-t4
+
+      - name: Merge results, SBOM, sign, publish
+        env:
+          FORGEJO_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_RELEASE_TOKEN: ${{ secrets.GH_RELEASE_TOKEN }}   # public GitHub mirror release (second publish step)
+          RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}   # OpenPGP release key: every published file is signed (common/sign-artifacts.sh); unset = nothing is published
+          SECUREBOOT_SIGNING_KEY: ${{ secrets.SECUREBOOT_SIGNING_KEY }}   # UEFI Secure Boot signing key (common/boot/secureboot-sign.sh): the ISO's GRUB, kernels, modules
+          ARCH: x86_64
+          VARIANT: xfce
+          JOBS: '4'
+          PHASE: publish
+          EXPECT_SHARDS: 4
+        run: |
+          set -u
           case "${GITHUB_REF_TYPE:-}" in
             tag) mode=stable ;;
             *)   mode=daily ;;
@@ -384,7 +2619,7 @@ jobs:
           fi
   finish:
     name: Status table + site refresh
-    needs: [gate, iso_server_openrc_aarch64, iso_server_systemd_aarch64, iso_server_openrc_x86_64, iso_server_systemd_x86_64, iso_gnome_light_openrc_x86_64, iso_gnome_light_systemd_x86_64, iso_xfce_openrc_x86_64]
+    needs: [gate, iso_server_openrc_aarch64_publish, iso_server_openrc_x86_64_publish, iso_server_systemd_aarch64_publish, iso_server_systemd_x86_64_publish, iso_gnome_light_openrc_x86_64_publish, iso_gnome_light_systemd_x86_64_publish, iso_xfce_openrc_x86_64_publish]
     if: ${{ always() && needs.gate.outputs.go == 'yes' }}
     runs-on: linux-any
     container: catthehacker/ubuntu:act-latest

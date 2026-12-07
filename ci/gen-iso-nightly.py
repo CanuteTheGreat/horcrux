@@ -47,36 +47,128 @@ def label(head):
     raise SystemExit("no runs-on")
 
 
+SHARDS = {"kvm": 4, "arm64": 3, "nightly-arm64": 3}   # parallel QEMU test shards per image, by runner label prefix (ci-run.sh PHASE=test SHARD=i/N)
+RETENTION = 1   # days the build->test hand-off artifact (the ISO) is kept
+
+
+def nshards(lab):
+    for k, v in SHARDS.items():
+        if lab.startswith(k):
+            return v
+    return 2
+
+
+def step_parts(steps):
+    """(steps before the Build/test/publish step, its env lines, its run body lines)"""
+    m = re.search(r"(?ms)^(?P<pre>.*?)^      - name: Build, test, publish\n        env:\n(?P<env>.*?)^        run: \|\n(?P<run>.*)\Z", steps)
+    if not m:
+        raise SystemExit("cannot find the 'Build, test, publish' step")
+    return m.group("pre"), m.group("env").rstrip("\n").splitlines(), m.group("run").rstrip("\n").splitlines()
+
+
+def runbody(run, build):
+    """the per-variant run body with ci-run.sh wrapped by the stall guard; only the build job keeps the 'already published' skip"""
+    out = []
+    for l in run:
+        if not build and ("ci-already-published" in l or l.strip().startswith("# nightly: nothing new")):
+            continue
+        l = re.sub(r'(?m)^(\s*)(FORGEJO_TOKEN= )?bash (\S+/ci-run\.sh) "\$mode"',
+                   lambda m: f'{m.group(1)}{m.group(2) or ""}bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash {m.group(3)} "$mode"', l)
+        out.append(l)
+    return out
+
+
+def art_up(name, path, cond="always()", keep=True):
+    return f"""      - name: Upload {name}
+        if: ${{{{ {cond} }}}}
+        uses: actions/upload-artifact@v3
+        with:
+          name: {name}
+          path: {path}
+          retention-days: {RETENTION}
+          if-no-files-found: {"error" if keep else "ignore"}
+"""
+
+
+def art_down(name, path, cond="", soft=False):
+    c = f"        if: ${{{{ {cond} }}}}\n" if cond else ""
+    return f"""      - name: Download {name}
+{c}        {"continue-on-error: true" + chr(10) + "        " if soft else ""}uses: actions/download-artifact@v3
+        with:
+          name: {name}
+          path: {path}
+"""
+
+
 def render():
     vs = variants()
-    jobs, chains = [], {}
+    out, publish_ids = [], []
+    only = "(github.event.inputs.only == '' || contains(github.event.inputs.only, '%s'))"
     for img, f in vs:
         head, steps = split(f)
         lab = label(head)
-        chains.setdefault(lab, []).append((img, head, steps))
-    out = []
-    order = []   # (job id, needs)
-    for lab, items in chains.items():
-        lanes = X86_LANES if lab.startswith("kvm") else 1
-        prev = [None] * lanes
-        for i, (img, head, steps) in enumerate(items):
-            lane = i % lanes
-            jid = "iso_" + re.sub(r"[^a-z0-9]", "_", img)
-            needs = ["gate"] + ([prev[lane]] if prev[lane] else [])
-            prev[lane] = jid
-            order.append(jid)
-            steps = re.sub(r'(?m)^(\s*)(FORGEJO_TOKEN= )?bash (\S+/ci-run\.sh) "\$mode"',
-                           lambda m: f'{m.group(1)}{m.group(2) or ""}bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash {m.group(3)} "$mode"', steps)
-            body = "\n".join(head)
-            out.append(f"""  {jid}:
-    name: Nightly ISO ({img})
+        n = nshards(lab)
+        pre, env, run = step_parts(steps)
+        base = "iso_" + re.sub(r"[^a-z0-9]", "_", img)
+        hd = "\n".join(head)
+        sec_free = [l for l in env if "secrets." not in l]   # test shards never see the signing/publish secrets
+        body_b = "\n".join(runbody(run, True))
+        body_tail = "\n".join(runbody(run, False))
+        def job(jid, name, needs, cond, steps_txt, outputs=""):
+            return f"""  {jid}:
+    name: {name}
     needs: [{", ".join(needs)}]
-    if: ${{{{ !cancelled() && needs.gate.outputs.go == 'yes' && (github.event.inputs.only == '' || contains(github.event.inputs.only, '{img}')) }}}}
-{body}
-    timeout-minutes: 1440   # no wall-clock cap of our own (the runner's platform limit still applies): a stalled build is killed by ci/iso-stall-guard.sh on lack of progress
-    steps:
-{steps.rstrip()}
-""")
+    if: ${{{{ {cond} }}}}
+{hd}
+    timeout-minutes: 1440   # no wall-clock cap of our own (the runner's platform limit still applies): a stalled job is killed by ci/iso-stall-guard.sh on lack of progress
+{outputs}    steps:
+{steps_txt.rstrip()}
+"""
+        go = "needs.gate.outputs.go == 'yes' && " + only % img
+        # --- build ---
+        envb = "\n".join(env + ["          PHASE: build"])
+        b = pre.rstrip() + f"""
+
+      - name: Build the ISO (unit tests + image build)
+        id: b
+        env:
+{envb}
+        run: |
+{body_b}
+""".replace("exit 0; fi", 'echo "skip=yes" >> "$GITHUB_OUTPUT"; exit 0; fi') + art_up(f"{img}-handoff", "handoff/", "steps.b.outputs.skip != 'yes'") \
+          + art_up(f"{img}-p-build", "phase-out/", "always() && steps.b.outputs.skip != 'yes'", keep=False)
+        out.append(job(f"{base}_build", f"Nightly ISO build ({img})", ["gate"], f"!cancelled() && {go}", b,
+                       "    outputs:\n      skip: ${{ steps.b.outputs.skip }}\n"))
+        # --- test shards ---
+        tids = []
+        for k in range(1, n + 1):
+            envt = "\n".join(sec_free + [f"          PHASE: test", f"          SHARD: {k}/{n}"])
+            t = pre.rstrip() + "\n\n" + art_down(f"{img}-handoff", "handoff/") + f"""
+      - name: QEMU test shard {k}/{n}
+        env:
+{envt}
+        run: |
+{body_tail}
+""" + art_up(f"{img}-p-t{k}", "phase-out/", "always()", keep=False)
+            jid = f"{base}_t{k}"; tids.append(jid)
+            out.append(job(jid, f"Nightly ISO tests {k}/{n} ({img})", [f"{base}_build"],
+                           f"!cancelled() && needs.{base}_build.result == 'success' && needs.{base}_build.outputs.skip != 'yes'", t))
+        # --- publish ---
+        envp = "\n".join(env + ["          PHASE: publish", f"          EXPECT_SHARDS: {n}"])
+        pp = pre.rstrip() + "\n\n" + art_down(f"{img}-handoff", "handoff/", f"needs.{base}_build.result == 'success'", soft=True)
+        for nm in [f"{img}-p-build"] + [f"{img}-p-t{k}" for k in range(1, n + 1)]:
+            pp += art_down(nm, f"parts/{nm}", "", soft=True)
+        pp += f"""
+      - name: Merge results, SBOM, sign, publish
+        env:
+{envp}
+        run: |
+{body_tail}
+"""
+        out.append(job(f"{base}_publish", f"Nightly ISO publish ({img})", ["gate", f"{base}_build"] + tids,
+                       f"!cancelled() && {go} && needs.{base}_build.outputs.skip != 'yes'", pp))
+        publish_ids.append(f"{base}_publish")
+    order = publish_ids
     ids = " ".join(v[0] for v in vs)
     head = f"""# GENERATED by ci/gen-iso-nightly.py from the per-variant live-iso-*.yml (edit those or the generator, then re-run it; iso-guard runs --check).
 # THE nightly ISO build of this repo (Ron 2026-12-07: ISO builds at most once a day). One scheduled run builds main HEAD for ALL variants:
@@ -87,7 +179,7 @@ def render():
 # only = comma list of variant ids to limit the run). Release: push a v* tag (per-variant files, stable ISO attached to the tag).
 # No stacking: the `gate` job skips the run when any other live-iso run of this repo is still running/waiting.
 # Red nightly: the run goes red, ci-red-tracker (scheduled runs on main) opens/refreshes its entry; releases are blocked by ci/iso-nightly-gate.sh release.
-# Slots: kvm jobs run in {X86_LANES} chains, arm64 jobs in 1 chain (needs:), so this repo holds at most {X86_LANES} kvm + 1 arm64 slot; the other repo starts 90 min later.
+# Shape per image (2026-12-07, iso-speed): build job -> N parallel QEMU test shards (ci-run.sh PHASE=test SHARD=i/N, balanced by estimated cost) -> publish job (merges the shards, fails when any planned test did not run, then SBOM/sign/publish).\n# The ISO travels as a 1-day artifact. Slots: a variant holds one runner for its build, then up to N for its shards.
 name: Live ISO nightly (all variants)
 
 on:
