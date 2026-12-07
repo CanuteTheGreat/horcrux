@@ -22,6 +22,8 @@ on:
       - 'ci/check-iso-triggers.py'
       - '.forgejo/workflows/live-iso-*.yml'
       - '.forgejo/workflows/iso-guard.yml'
+      - '.forgejo/workflows/release.yml'
+      - 'ci/release.sh'
   workflow_dispatch:
 
 concurrency:
