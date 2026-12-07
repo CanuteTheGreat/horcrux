@@ -347,7 +347,7 @@ class Tests:
                 if ok_shell:
                     break
             self.step("live-shell", ok_shell)
-            rc, o = self.run(vm, "echo \"M=$(grep -E '^/dev/(vd|sd|nvme)' /proc/mounts | grep -v iso9660 | wc -l) S=$(cat /proc/swaps | wc -l) RO=$(blockdev --getro /dev/vda /dev/vda1 /dev/vda4 | tr -d '\\n')\"")
+            rc, o = self.run(vm, "echo \"M=$(grep -E '^/dev/(vd|sd|nvme)' /proc/mounts | grep -v iso9660 | wc -l) S=$(tail -n +2 /proc/swaps | grep -vc ^/dev/zram) RO=$(blockdev --getro /dev/vda /dev/vda1 /dev/vda4 | tr -d '\\n')\"")
             mm = re.search(r"M=(\d+) S=(\d+) RO=(\d+)", o)
             nums = list(mm.groups()[:2]) if mm else []
             ro = mm and mm.group(3) == "111"
@@ -355,7 +355,7 @@ class Tests:
             if not nums or nums[0] != "0":
                 detail = re.sub(r"\s+", " ", self.run(vm, "grep -E '^/dev/(vd|sd|nvme)' /proc/mounts")[1])[:200]
             self.step("nothing-auto-mounted", nums and nums[0] == "0", f"disk mounts at session start: {nums[0] if nums else '?'} {detail}")
-            self.step("swap-never-enabled", len(nums) > 1 and nums[1] == "1", "/proc/swaps has only its header line")
+            self.step("swap-never-enabled", len(nums) > 1 and nums[1] == "0", "/proc/swaps lists no disk swap (zram is RAM-only and allowed)")
             self.step("block-layer-read-only", bool(ro), "blockdev --getro: 1 1 1 for the whole disk and its partitions")
             rc, o = self.run(vm, "dd if=/dev/zero of=/dev/vda4 bs=512 count=8 conv=notrunc 2>&1; echo DD-DONE; mount -o rw /dev/vda4 /mnt 2>&1; echo MOUNT-RC=$?; touch /mnt/x 2>&1; echo TOUCH-RC=$?; echo \"MNT=$(grep ' /mnt ' /proc/mounts)\"")
             # the guarantee is that nothing can be written: the device refuses the raw write, and the file system is either
@@ -530,9 +530,9 @@ class Tests:
             self.step("default-passwords-refused", self.web_code(self.P["old_pw"], 5, port=lp, user=user) in (401, 403), f"the product's old default is not accepted for {user}")
             self.step("live-sshd-off", not qt.ssh_banner(qt.FWD_SSH).startswith("SSH-"), "no sshd in the live session")
             self.step("live-shell", self.shell(vm))
-            rc, o = self.run(vm, "echo \"V=$(grep -c vda /proc/mounts) W=$(cat /proc/swaps | wc -l)\"")
+            rc, o = self.run(vm, "echo \"V=$(grep -c vda /proc/mounts) W=$(tail -n +2 /proc/swaps | grep -vc \"^/dev/zram\")\"")
             mm = re.search(r"V=(\d+) W=(\d+)", o)
-            self.step("live-disks-not-mounted-no-swap", bool(mm) and mm.groups() == ("0", "1"), f"disk mounts {mm.group(1) if mm else '?'}, swap lines {mm.group(2) if mm else '?'} (1 = header only)")
+            self.step("live-disks-not-mounted-no-swap", bool(mm) and mm.groups() == ("0", "0"), f"disk mounts {mm.group(1) if mm else '?'}, non-zram swap devices {mm.group(2) if mm else '?'} (zram is RAM-only: the product starts it on servers, see api/node_memory.rs)")
         finally:
             self.finish(vm)
         ok, written = self.untouched(disk)
