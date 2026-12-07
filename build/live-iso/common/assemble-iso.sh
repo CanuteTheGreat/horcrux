@@ -67,7 +67,7 @@ search --no-floppy --label --set=root ${VOLID}
 set prefix=(\$root)/boot/grub
 configfile (\$root)/boot/grub/grub.cfg
 CFG
-MODS="chain part_gpt part_msdos fat iso9660 normal linux search search_label search_fs_file configfile all_video terminal gzio echo test font gfxterm gfxterm_background png video"
+MODS="chain part_gpt part_msdos fat iso9660 normal linux search search_label search_fs_file configfile all_video terminal gzio echo test font gfxterm gfxterm_background png video smbios"
 [ "$GRUB_SERIAL" = 1 ] && MODS="serial $MODS"
 if [ "$HAS_BIOS" = 1 ]; then
 echo "== grub BIOS"

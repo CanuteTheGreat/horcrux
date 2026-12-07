@@ -89,9 +89,10 @@ sb_sign_pe() {
 
 # GRUB modules embedded in every signed GRUB image: under Secure Boot GRUB loads no module from disk (lockdown), so all
 # a grub.cfg may `insmod` (installer, grub-mkconfig, horcrux-be) must be inside. Missing ones on an arch are skipped.
+# smbios: a multi-machine install stick picks the machine's image by its DMI strings (docs/ISO-INSTALL.md "One stick for several machines").
 SB_GRUB_MODS="all_video boot cat chain configfile echo efifwsetup efinet ext2 fat font gfxmenu gfxterm gfxterm_background gzio halt
  iso9660 jpeg loadenv linux lsefi lvm mdraid09 mdraid1x minicmd normal part_apple part_gpt part_msdos png probe reboot regexp search
- search_fs_file search_fs_uuid search_label serial sleep terminal test true video xfs zstd"
+ search_fs_file search_fs_uuid search_label serial sleep smbios terminal test true video xfs zstd"
 
 sb_grub_image() {   # sb_grub_image <out.efi> <embedded cfg> <prefix>
     local out=$1 cfg=$2 prefix=$3 mods="" m sbat=$SB_TMP/sbat.csv ver

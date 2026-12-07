@@ -84,7 +84,12 @@ def main(argv=None):
     from . import system as S
     lab = "/etc/live-iso-label"
     proj = open(lab).read().strip().removesuffix("-live") if os.path.exists(lab) else "horcrux"
-    path = S.find_answer_file(proj, open("/proc/cmdline").read())
+    from . import answermatch as AM
+    try:
+        path = S.find_answer_file(proj, open("/proc/cmdline").read())
+    except (AM.Refused, AM.AlreadyInstalled) as e:
+        print(f"live-autoinstall-ssh: no answer file for this machine ({type(e).__name__}), sshd stays off")
+        return 0
     if not path:
         print("live-autoinstall-ssh: no answer file, sshd stays off")
         return 0

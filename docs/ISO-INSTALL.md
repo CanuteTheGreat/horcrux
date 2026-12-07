@@ -350,6 +350,54 @@ The installed system has no web `admin` account: log in to the web UI (https, po
 The installer powers the machine off when it is done (`AUTOINSTALL-OK` on the console and in
 `/var/log/autoinstall.log`). Invalid answer files stop with `ANSWER-FILE-ERROR ...` lines and start the guided installer instead.
 
+### One stick for several machines (hardware-matched answer files)
+
+An answer file may name the machine it is for. The installer checks it **before any disk is touched**; on any other machine it prints
+`AUTOINSTALL-REFUSED ...` and **powers off** (whatever `autoinstall.after` says: never a restart into the stick, never the guided
+installer). Nothing is written to any disk.
+
+```toml
+[match]                                   # every criterion given must hold
+dmi = { sys_vendor = "LENOVO", product_name = "21AB", product_serial = "PF0ABCDE" }   # /sys/class/dmi/id/<key>, case/space-insensitive
+macs = ["02:00:00:12:34:56"]              # at least one of them must be a NIC address of this machine (wired, Wi-Fi or USB)
+
+[media]                                   # only for answer files read from a HORCRUX-ANSWERS volume
+consume = true                            # after AUTOINSTALL-OK: zero-fill and delete this entry's answer file + profile on the volume
+                                          #   (they hold the disk passphrase and hashes) and leave machines/<name>/INSTALLED
+boot_disk_next = true                     # UEFI (not Apple): firmware boot entry for the installed disk, first in BootOrder + BootNext,
+                                          #   so the restart after the install starts the installed system, not the stick again
+```
+
+DMI keys: `sys_vendor product_name product_version product_serial product_uuid product_family product_sku board_vendor board_name
+board_serial chassis_vendor chassis_serial`. A volume for several machines holds one directory per machine:
+
+```
+HORCRUX-ANSWERS/machines/<name>/answer.toml     each MUST carry [match]
+HORCRUX-ANSWERS/machines/<name>/profile/        optional machine-profile bundle ([profile] source = "/run/answers-media/profile")
+HORCRUX-ANSWERS/machines/<name>/INSTALLED       left by consume (the [match] table + hostname + time, no secrets)
+```
+
+Exactly one entry must match (none, or more than one = `AUTOINSTALL-REFUSED`, power off). A machine whose entry was consumed gets
+`AUTOINSTALL-ALREADY-INSTALLED` and is not installed again.
+
+`tools/answer-stick/mk-answer-stick.py` builds a whole USB stick image from the **published, signed ISOs, unmodified**, one or more
+editions on one stick:
+
+```
+mk-answer-stick.py --out stick.img --iso xfce=horcrux-xfce-openrc-daily-x86_64.iso --iso gnome=horcrux-gnome-light-openrc-daily-x86_64.iso \
+    --machine tablet:xfce=machines/tablet --machine laptop:gnome=machines/laptop      # --timeout 3 (default)
+```
+
+Layout (GPT): an EFI system partition with the image's own signed boot chain (shim -> signed GRUB -> signed kernel; Secure Boot on
+with the key enrolled, or off), each ISO's ISO9660 file system as its own partition byte for byte, and an ext4 `HORCRUX-ANSWERS`
+partition (files 0600 root, directories 0700). GRUB reads the machine's SMBIOS strings (`smbios` module, in every signed GRUB),
+picks the matching entry and boots that image's *Automated install* kernel line after the timeout (no key press); an unknown machine
+gets a message and is halted by GRUB; a machine whose entry is `INSTALLED` leaves GRUB at once (`exit`: the firmware boots the next
+device, the installed disk). The installer then checks the full `[match]` again (DMI + NIC addresses). The stick image is UEFI only
+(no BIOS boot). Write it with `tools/answer-stick/write-stick.sh` (refuses anything but a blank or Horcrux-labelled removable USB disk);
+the answer files hold the disk passphrase in plain text until they are consumed, so keep the stick like a key until every machine is
+installed.
+
 ## Machine profiles: one ISO, any machine
 
 There is no per-machine ISO. The stock daily/stable ISO of an edition installs every machine; what makes a machine *that* machine is a

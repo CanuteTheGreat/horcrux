@@ -7,7 +7,7 @@ import shutil
 import subprocess
 import time
 
-from . import arch, hwprofile, initsys, luksroot, netlayout, netvirt, portageperms, portableswap, secretcheck, sshunlock, testmachine, tpmunlock, updchan, zfsswap
+from . import answermatch, arch, hwprofile, initsys, luksroot, netlayout, netvirt, portageperms, portableswap, secretcheck, sshunlock, testmachine, tpmunlock, updchan, zfsswap
 
 LOG = "/var/log/live-installer.log"
 
@@ -577,14 +577,30 @@ def find_answer_file(proj, cmdline):
             mnt = ANSWERS_MNT
             os.makedirs(mnt, exist_ok=True)
             if sh(["mount", "-o", "ro", dev.strip(), mnt])[0] == 0 or os.path.ismount(mnt):
-                for name in ("answer.toml", "answers.toml"):
-                    p = os.path.join(mnt, name)
+                # one medium for several machines (machines/<name>/answer.toml + [match]) or an answer file with [match]: pick THIS machine's
+                # entry; any other machine is refused here, before anything is written (answermatch.py)
+                try:
+                    sel = answermatch.select(mnt)
+                except (answermatch.Refused, answermatch.AlreadyInstalled):
+                    sh(["umount", mnt])
+                    raise
+                cands = [sel.answer] if sel else [os.path.join(mnt, n) for n in ("answer.toml", "answers.toml")]
+                for p in cands:
                     if os.path.exists(p):
                         shutil.copy(p, ANSWERS_COPY)
+                        try:
+                            os.chmod(ANSWERS_COPY, 0o600)          # it may hold the disk passphrase and password hashes
+                        except OSError:
+                            pass
+                        if sel and (sel.rel or sel.media() or "match" in sel.answers):
+                            try:
+                                answermatch.remember(dev.strip(), sel)   # for [media] consume after the install
+                            except OSError as e:
+                                print(f"AUTOINSTALL-MATCH cannot record the selected entry ({e}): it will not be consumed", flush=True)
                         # the answer file points at the volume's machine-profile bundle (source = "/run/answers-media/profile"): keep a
                         # copy of it where that path still resolves once the volume is unmounted
                         staged = None
-                        prof = os.path.join(mnt, "profile")
+                        prof = sel.profile if sel else os.path.join(mnt, "profile")
                         if os.path.isdir(prof):
                             staged = mnt + ".profile"
                             shutil.rmtree(staged, ignore_errors=True)
@@ -596,6 +612,7 @@ def find_answer_file(proj, cmdline):
                                 shutil.rmtree(staged, ignore_errors=True)    # still mounted: the bundle is readable in place
                             else:
                                 os.makedirs(mnt, exist_ok=True)
+                                shutil.rmtree(os.path.join(mnt, "profile"), ignore_errors=True)   # an earlier lookup (live sshd) left one
                                 shutil.move(staged, os.path.join(mnt, "profile"))
                         return ANSWERS_COPY
         time.sleep(2)

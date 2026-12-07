@@ -711,6 +711,18 @@ def unattended(profile, answers_path, halt=True):
     def say(s):
         print(s, flush=True)
     say("AUTOINSTALL-START answer file " + answers_path)
+    from . import answermatch as AM
+    try:
+        import tomllib
+        with open(answers_path, "rb") as f:
+            raw = tomllib.load(f)
+        AM.check_answers(raw)        # [match]: a wrong machine is refused before any disk is touched (multi-machine media: find_answer_file)
+    except AM.Refused as e:
+        say(f"AUTOINSTALL-REFUSED {e}")
+        say("AUTOINSTALL-REFUSED nothing was written to any disk")
+        return 4
+    except Exception:  # noqa - a syntax error is reported by config_from_answers below
+        raw = {}
     try:
         c = S.config_from_answers(profile, answers_path)
         apply_machine_profile(profile, c, answers_path, say)
@@ -769,6 +781,12 @@ def unattended(profile, answers_path, halt=True):
     except Exception as e:  # noqa
         say(f"AUTOINSTALL-FAILED {e}")
         return 1
+    media = raw.get("media", {}) if isinstance(raw.get("media", {}), dict) else {}
+    if media.get("boot_disk_next"):
+        AM.boot_disk_next(S.sh, c["disks"], profile.get("title", "Horcrux"), log=say)
+    st = AM.selected()          # set only when the answer came from a (multi-machine or [match]) answers volume; its own [media] decides
+    if st:
+        AM.consume(S.sh, c.get("hostname", ""), log=say, state=st)
     say("AUTOINSTALL-OK")
     return 0
 
@@ -803,7 +821,16 @@ def main(argv=None):
     if a.answers:
         path = a.answers
         if path == "auto":
-            path = S.find_answer_file(profile["name"], S.read("/proc/cmdline"))
+            from . import answermatch as AM
+            try:
+                path = S.find_answer_file(profile["name"], S.read("/proc/cmdline"))
+            except AM.Refused as e:
+                print(f"AUTOINSTALL-REFUSED {e}", flush=True)
+                print("AUTOINSTALL-REFUSED this medium does not install this machine; nothing was written to any disk", flush=True)
+                return 4
+            except AM.AlreadyInstalled as e:
+                print(f"AUTOINSTALL-ALREADY-INSTALLED {e}", flush=True)
+                return 5
             if not path:
                 print("No answer file found (kernel arg %s.answers=... or a volume labelled %s-ANSWERS with answer.toml)." %
                       (profile["name"], profile["name"].upper()), flush=True)

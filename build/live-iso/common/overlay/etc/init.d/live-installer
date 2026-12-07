@@ -3,6 +3,7 @@
 #   <proj>.installer=1   guided installer on tty1 (or on the serial UART when console= names one)
 #   <proj>.autoinstall=1 unattended install driven by an answer file (see docs/ISO-INSTALL.md)
 #   <proj>.autoinstall.after=reboot  restart (sysrq) instead of poweroff when done/failed; <proj>.autoinstall.log=UUID=<vfat> copies the log there
+#   AUTOINSTALL-REFUSED (answer [match] / multi-machine medium: not this machine) always powers off, nothing written
 #   neither              root shell on the consoles (the live system; sshd is OFF, root password is locked)
 description="Live session: guided installer / unattended install / console shells"
 depend() { need localmount; after local sysklogd dhcpcd; before live-serial; }
@@ -68,6 +69,13 @@ start() {
 		[ "$after" = reboot ] && unattended_guard "$p"
 		( /usr/bin/live-installer --answers auto $nohalt 2>&1; echo "AUTOINSTALL-EXIT rc=$?" ) | tee -a /var/log/autoinstall.log >/dev/console
 		[ -s /run/autoinstall-timer.pid ] && { t=$(cat /run/autoinstall-timer.pid); c=$(pgrep -P "$t" 2>/dev/null); kill "$t" 2>/dev/null; [ -z "$c" ] || kill $c 2>/dev/null; rm -f /run/autoinstall-timer.pid; }   # the subshell first, then its sleep (killing the sleep first would let it fire)
+		if grep -q '^AUTOINSTALL-REFUSED' /var/log/autoinstall.log; then
+			# wrong machine ([match] of the answer file / no entry of a multi-machine medium fits): nothing was written. Power off, whatever
+			# after= says: never restart into the medium again (a loop) and never offer the guided installer on a machine nobody asked to install
+			echo "AUTOINSTALL-POWEROFF refused: this medium does not install this machine (nothing was written)" >/dev/console
+			sync; sleep 15; echo 1 > /proc/sys/kernel/sysrq; echo o > /proc/sysrq-trigger
+			return 0
+		fi
 		if [ "$after" = reboot ]; then
 			# NOT /sbin/reboot: the live medium may live on the disk the installer just erased; sysrq needs no file from it
 			copy_install_log "$p"
