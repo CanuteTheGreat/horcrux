@@ -361,8 +361,8 @@ Layout of the <PROJ>-ANSWERS volume (ext4, FAT or ISO9660):
     machines/<name>/answer.toml        one per machine, each MUST carry [match]
     machines/<name>/profile/           optional machine-profile bundle of that machine (the answer file says source = "/run/answers-media/profile")
     machines/<name>/INSTALLED          written after a successful install with [media] consume = true (no secrets: the [match] table only)
-    machines/<name>/boot.cfg           written with INSTALLED (UEFI): a GRUB snippet that chainloads the installed disk's EFI system partition
-                                       by its UUID; the stick's GRUB sources it, so a later boot from the stick starts the installed system
+    machines/<name>/boot.cfg           written with INSTALLED (UEFI): a GRUB snippet that runs the installed disk's own GRUB config (its EFI
+                                       system partition by UUID; chainload as a fallback); the stick's GRUB sources it, so a later boot from the stick starts the installed system
                                        even on firmware that shows its setup menu when a boot loader returns (OVMF does)
 
     [match]                            every criterion given must hold
@@ -610,6 +610,12 @@ def boot_cfg_text(esp_uuid):
             'set hx_esp=""\n'
             f"search --no-floppy --fs-uuid --set=hx_esp {esp_uuid}\n"
             'if [ -n "$hx_esp" ]; then\n'
+            # the installed system's own GRUB config (written by the installer for its signed GRUB), run by THIS GRUB. Chainloading the
+            # installed shim from the stick's shim-loaded GRUB came back to the stick's grubx64.efi (same binary, cmdpath on the stick): a loop
+            '    if [ -f "($hx_esp)/EFI/BOOT/grub.cfg" ]; then\n'
+            '        set root=$hx_esp\n'
+            '        configfile "($hx_esp)/EFI/BOOT/grub.cfg"\n'
+            "    fi\n"
             '    if [ -f "($hx_esp)/EFI/BOOT/BOOTX64.EFI" ]; then\n'
             '        chainloader "($hx_esp)/EFI/BOOT/BOOTX64.EFI"\n'
             "        boot\n"

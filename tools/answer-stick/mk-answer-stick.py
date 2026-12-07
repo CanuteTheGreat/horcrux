@@ -342,8 +342,8 @@ Image layout (GPT, UEFI; every partition 1 MiB aligned):
   1  EFI system partition (label EFIBOOT): shim (Microsoft-signed) -> the image's signed GRUB (reads the grub.cfg next to itself) -> the ISO's signed kernel,
      so Secure Boot on (key enrolled once) and off both work. grub.cfg reads the machine's SMBIOS strings, picks the machine's entry,
      boots its image's "Automated install" kernel line (root=live:UUID=, since every image carries the same volume label) after a short
-     timeout; an unknown machine gets a message and GRUB halts it; a machine whose entry was consumed (INSTALLED marker) chainloads
-     its installed disk (boot.cfg written by the installer: ESP by UUID), else leaves GRUB (`exit`).
+     timeout; an unknown machine gets a message and GRUB halts it; a machine whose entry was consumed (INSTALLED marker) boots
+     its installed disk (boot.cfg written by the installer: the installed ESP's grub.cfg, by UUID), else leaves GRUB (`exit`).
   2..n  the ISO9660 file system of each image, byte for byte (partitions marked read-only, hidden, no automount).
   last  <PROJ>-ANSWERS (ext4): machines/<name>/answer.toml + profile/, files 0600 root, directories 0700 (they hold hashes and the disk passphrase).
 
@@ -464,7 +464,7 @@ def grub_cfg(machines, isos, timeout, extra, answers_label, assume=None):
             'if [ -f "($hx_answers)/machines/$hx_machine/INSTALLED" ]; then',
             '    echo "$hx_machine is already installed from this stick: starting the installed system from its own disk."',
             "    sleep 3",
-            # the installer's boot.cfg chainloads the installed ESP by UUID; `exit` alone is not enough: some firmware (OVMF) shows its
+            # the installer's boot.cfg runs the installed ESP's grub.cfg (by UUID); `exit` alone is not enough: some firmware (OVMF) shows its
             # setup menu when a boot loader returns instead of trying the next boot entry
             '    if [ -f "($hx_answers)/machines/$hx_machine/boot.cfg" ]; then source "($hx_answers)/machines/$hx_machine/boot.cfg"; fi',
             "    exit",

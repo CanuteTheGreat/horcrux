@@ -494,6 +494,7 @@ class Consume(unittest.TestCase):
         cfg = open(os.path.join(self.vol, "machines", "laptop", AM.BOOT_CFG)).read()
         self.assertIn("search --no-floppy --fs-uuid --set=hx_esp 7192-A091", cfg)
         self.assertIn('chainloader "($hx_esp)/EFI/BOOT/BOOTX64.EFI"', cfg)
+        self.assertLess(cfg.index('configfile "($hx_esp)/EFI/BOOT/grub.cfg"'), cfg.index("chainloader"), "the installed GRUB config first")
         self.assertNotIn("secret-passphrase", cfg)
 
     def test_consume_without_or_with_a_bad_esp_uuid_writes_no_boot_cfg(self):
