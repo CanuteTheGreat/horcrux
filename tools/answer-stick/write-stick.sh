@@ -2,7 +2,7 @@
 # write-stick.sh: write an install-stick image (read from STDIN) to a USB stick, refusing every other disk.
 #
 #   write-stick.sh check  /dev/disk/by-id/usb-...            guard only (exit 0 = this stick may be written)
-#   write-stick.sh write  /dev/disk/by-id/usb-... SIZE SHA256 < stick.img
+#   write-stick.sh write  /dev/disk/by-id/usb-... SIZE SHA256 MACHINE[,MACHINE...] [--multi-machine] < stick.img
 #
 # Run as root on the machine the stick is plugged into. The image is stdin, so a remote caller passes this script as an argument:
 #   ssh host "sudo -n bash -c \"\$(echo <base64 of this file> | base64 -d)\" write-stick write <by-id> SIZE SHA" < stick.img
@@ -11,7 +11,9 @@
 # removable=1, transport usb, size <= 128 GB and >= the image; its current content is blank (no partition table, no file system)
 # or carries only our labels (ALLOWED_LABELS); anything else is refused. Mounted partitions of an allowed stick are unmounted first.
 # While writing, a /run/udev rule (tmpfs, gone at reboot) sets UDISKS_IGNORE for the stick, so a desktop shows no mount/popup.
-# After dd: the written region is read back with O_DIRECT and its sha256 compared with SHA256.
+# After dd: the written region is read back with O_DIRECT and its sha256 compared with SHA256, and the answer volume's machines/
+# entries (listed with debugfs, nothing mounted) must be exactly MACHINE[,...]. One machine per stick unless --multi-machine; on a
+# mismatch the answer partition is zero-filled (it may hold another machine's passphrase) and the write fails.
 set -u
 MAX_BYTES=$((128 * 1000 * 1000 * 1000))
 ALLOWED_LABELS="HORCRUX_LIVE HORCRUX-ANSWERS HORCRUX-PROFILE EFIBOOT"
@@ -76,8 +78,12 @@ check)
 	log "OK $link -> $DEV model '$MODEL' serial $SERIAL size $BYTES labels: $LABELS_BEFORE"
 	;;
 write)
-	size=${3:-}; want=${4:-}
-	[[ "$size" =~ ^[0-9]+$ ]] && [[ "$want" =~ ^[0-9a-f]{64}$ ]] || die "usage: write <by-id> SIZE SHA256 < image"
+	size=${3:-}; want=${4:-}; machines=${5:-}; multi=${6:-}
+	[[ "$size" =~ ^[0-9]+$ ]] && [[ "$want" =~ ^[0-9a-f]{64}$ ]] && [[ "$machines" =~ ^[a-z0-9-]+(,[a-z0-9-]+)*$ ]] \
+		|| die "usage: write <by-id> SIZE SHA256 MACHINE[,MACHINE...] [--multi-machine] < image"
+	case "$multi" in ""|--multi-machine) ;; *) die "unknown option $multi";; esac
+	[[ "$machines" == *,* ]] && [ "$multi" != --multi-machine ] && die "several machines ($machines): one machine per stick unless --multi-machine"
+	command -v debugfs >/dev/null || die "debugfs (e2fsprogs) is needed to verify the answer volume"
 	guard "$link" "$size"
 	log "target $link -> $DEV model '$MODEL' serial $SERIAL size $BYTES; before: $LABELS_BEFORE"
 	[ "$SERIAL" ] && hide_from_desktop
@@ -93,8 +99,18 @@ write)
 	back=$(dd if="$DEV" bs=4M iflag=direct,count_bytes count="$size" status=none | sha256sum | cut -d' ' -f1)
 	[ "$back" = "$want" ] || die "read-back sha256 $back differs from $want"
 	partprobe "$DEV" 2>/dev/null; udevadm settle 2>/dev/null
+	ans=$(blkid -o device -t PARTLABEL=HORCRUX-ANSWERS "$DEV"* 2>/dev/null | head -1)
+	[ -n "$ans" ] || ans=$(lsblk -nrpo NAME,LABEL "$DEV" | awk '$2 ~ /-ANSWERS$/ {print $1; exit}')
+	[ -n "$ans" ] || die "no answer partition on $DEV after the write"
+	got_m=$(debugfs -R "ls -p /machines" "$ans" 2>/dev/null | awk -F/ '$6 != "." && $6 != ".." && $6 != "" && $3 ~ /^04/ {print $6}' | sort | paste -sd,)
+	want_m=$(echo "$machines" | tr , '\n' | sort | paste -sd,)
+	if [ "$got_m" != "$want_m" ]; then
+		dd if=/dev/zero of="$ans" bs=1M oflag=direct status=none 2>/dev/null; sync
+		die "answer volume holds machines '$got_m', expected '$want_m': answer partition $ans zero-filled, rewrite with the right image"
+	fi
+	log "answer volume $ans holds exactly: $got_m"
 	after=$(lsblk -nrpo LABEL "$DEV" | tr '\n' ' ')
 	log "WRITTEN $size bytes to $DEV ($MODEL, $SERIAL); read-back sha256 $back matches; labels after: $after"
 	;;
-*) die "usage: write-stick.sh check|write /dev/disk/by-id/... [SIZE SHA256]";;
+*) die "usage: write-stick.sh check|write /dev/disk/by-id/... [SIZE SHA256 MACHINE[,...] [--multi-machine]]";;
 esac

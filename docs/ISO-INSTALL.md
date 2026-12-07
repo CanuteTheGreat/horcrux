@@ -381,12 +381,19 @@ HORCRUX-ANSWERS/machines/<name>/boot.cfg        left by consume (UEFI): GRUB sni
 Exactly one entry must match (none, or more than one = `AUTOINSTALL-REFUSED`, power off). A machine whose entry was consumed gets
 `AUTOINSTALL-ALREADY-INSTALLED` and is not installed again.
 
-`tools/answer-stick/mk-answer-stick.py` builds a whole USB stick image from the **published, signed ISOs, unmodified**, one or more
-editions on one stick:
+`tools/answer-stick/mk-answer-stick.py` builds a whole USB stick image from the **published, signed ISOs, unmodified**. By default a
+stick is for **one machine** and holds only the ISO that machine installs, so it carries only that machine's passphrase and hashes:
 
 ```
-mk-answer-stick.py --out stick.img --iso xfce=horcrux-xfce-openrc-daily-x86_64.iso --iso gnome=horcrux-gnome-light-openrc-daily-x86_64.iso \
-    --machine tablet:xfce=machines/tablet --machine laptop:gnome=machines/laptop      # --timeout 3 (default)
+mk-answer-stick.py --out tablet.img --iso xfce=horcrux-xfce-openrc-daily-x86_64.iso --machine tablet:xfce=machines/tablet   # --timeout 3 (default)
+```
+
+Several machines (and editions) on one stick need `--multi-machine` (every machine's passphrase then travels on that stick until its
+entry is consumed):
+
+```
+mk-answer-stick.py --multi-machine --out stick.img --iso xfce=horcrux-xfce-openrc-daily-x86_64.iso \
+    --iso gnome=horcrux-gnome-light-openrc-daily-x86_64.iso --machine tablet:xfce=machines/tablet --machine laptop:gnome=machines/laptop
 ```
 
 Layout (GPT): an EFI system partition with the image's own signed boot chain (shim -> signed GRUB -> signed kernel; Secure Boot on
@@ -395,7 +402,9 @@ partition (files 0600 root, directories 0700). GRUB reads the machine's SMBIOS s
 picks the matching entry and boots that image's *Automated install* kernel line after the timeout (no key press); an unknown machine
 gets a message and is halted by GRUB; a machine whose entry is `INSTALLED` starts its installed system: the stick's GRUB runs the
 installed disk's own `EFI/BOOT/grub.cfg` (found by the ESP UUID the installer left in `machines/<name>/boot.cfg`), else `exit`. The installer then checks the full `[match]` again (DMI + NIC addresses). The stick image is UEFI only
-(no BIOS boot). Write it with `tools/answer-stick/write-stick.sh` (refuses anything but a blank or Horcrux-labelled removable USB disk);
+(no BIOS boot). Write it with `tools/answer-stick/write-stick.sh write <by-id> SIZE SHA256 MACHINE` (refuses anything but a blank or
+Horcrux-labelled removable USB disk, and fails, zero-filling the answer partition, if the written answer volume holds any machine but
+MACHINE; a comma list needs `--multi-machine`);
 the answer files hold the disk passphrase in plain text until they are consumed, so keep the stick like a key until every machine is
 installed.
 

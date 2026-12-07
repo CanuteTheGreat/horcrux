@@ -1,7 +1,12 @@
 #!/usr/bin/env python3
-"""mk-answer-stick.py: ONE unattended-install USB stick image for several machines, built from the published (signed) ISOs, unmodified.
+"""mk-answer-stick.py: an unattended-install USB stick image for ONE machine (or, with --multi-machine, several), built from the published (signed) ISOs, unmodified.
 
-    mk-answer-stick.py --out stick.img \\
+    mk-answer-stick.py --out tablet.img --iso xfce=horcrux-xfce-openrc-daily-x86_64.iso --machine tablet:xfce=machines/tablet
+
+Default: exactly one --machine per stick, so a stick carries only that machine's disk passphrase and hashes, and only the ISO it
+installs (an --iso no machine uses is refused). --multi-machine allows several machines (and editions) on one stick:
+
+    mk-answer-stick.py --multi-machine --out stick.img \\
         --iso xfce=horcrux-xfce-openrc-daily-x86_64.iso --iso gnome=horcrux-gnome-light-openrc-daily-x86_64.iso \\
         --machine tablet:xfce=machines/tablet --machine laptop:gnome=machines/laptop
 
@@ -167,7 +172,7 @@ def load_machine(spec):
         a = tomllib.load(f)
     rule = a.get("match")
     if not isinstance(rule, dict) or not (rule.get("dmi") or rule.get("macs")):
-        die(f"{ans}: a multi-machine stick needs a [match] table (dmi and/or macs)")
+        die(f"{ans}: an answer stick needs a [match] table (dmi and/or macs)")
     dmi = {k: str(v) for k, v in (rule.get("dmi") or {}).items() if k in GRUB_DMI}
     if not dmi:
         die(f"{ans}: [match] dmi needs at least one key GRUB can read ({', '.join(GRUB_DMI)}) to pick the image")
@@ -242,7 +247,10 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--out", required=True)
     ap.add_argument("--iso", action="append", default=[], metavar="KEY=ISO", help="a published image (repeatable)")
-    ap.add_argument("--machine", action="append", default=[], metavar="NAME:KEY=DIR", help="a machine entry (repeatable)")
+    ap.add_argument("--machine", action="append", default=[], metavar="NAME:KEY=DIR",
+                    help="the machine entry (exactly one, unless --multi-machine)")
+    ap.add_argument("--multi-machine", action="store_true", help="allow several --machine entries on one stick (every machine's "
+                    "passphrase and hashes then travel on the same stick until each is consumed)")
     ap.add_argument("--timeout", type=int, default=3, help="seconds the menu waits before the machine's install starts (default 3)")
     ap.add_argument("--arg", action="append", default=[], help="extra kernel argument for every install entry")
     ap.add_argument("--assume-machine", metavar="NAME", help="TEST ONLY: skip the SMBIOS pick in GRUB and boot NAME's entry (images "
@@ -251,6 +259,8 @@ def main(argv=None):
     a = ap.parse_args(argv)
     if not a.iso or not a.machine:
         die("need at least one --iso and one --machine")
+    if len(a.machine) > 1 and not a.multi_machine:
+        die(f"{len(a.machine)} --machine entries: a stick holds ONE machine by default (pass --multi-machine to put several on one stick)")
     tmp = tempfile.mkdtemp(prefix="answer-stick-", dir=os.path.dirname(os.path.abspath(a.out)))
     try:
         isos = {}
@@ -270,6 +280,9 @@ def main(argv=None):
         for m in machines:
             if m["iso"] not in isos:
                 die(f"machine {m['name']}: no --iso {m['iso']}=...")
+        unused = sorted(set(isos) - {m["iso"] for m in machines})
+        if unused:
+            die(f"--iso {', '.join(unused)}: no machine on this stick uses it")
         names = [m["name"] for m in machines]
         if len(set(names)) != len(names):
             die("machine names must be unique")
@@ -309,7 +322,7 @@ def main(argv=None):
         run(cmd + [a.out])
         for p in layout:
             copy_into(a.out, p["start"], p["src"], p["src_off"], p["size"])
-        man = {"image": os.path.basename(a.out), "size": total, "sha256": sha256(a.out), "proj": proj,
+        man = {"image": os.path.basename(a.out), "size": total, "multi_machine": len(machines) > 1, "sha256": sha256(a.out), "proj": proj,
                "isos": {k: {"file": os.path.basename(i["path"]), "uuid": i["uuid"], "iso_sha256": sha256(i["path"])} for k, i in isos.items()},
                "machines": {m["name"]: {"iso": m["iso"], "dmi": m["dmi"]} for m in machines},
                "partitions": [{"n": n, "name": p["name"], "start": p["start"], "size": p["size"],
