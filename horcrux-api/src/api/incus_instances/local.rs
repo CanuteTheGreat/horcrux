@@ -141,7 +141,9 @@ pub(super) async fn adopt(name: &str, runtime: Option<&str>) -> anyhow::Result<(
 
 pub(super) async fn guest_power() -> anyhow::Result<()> {
     let body = send(request(Method::GET, "/api/nodes/guest-power")?).await?;
-    for guest in serde_json::from_value::<Vec<PowerEntry>>(body)? {
+    // the full guest-power overview (its `guests` list); a bare list from an older manager too
+    let list = body.get("guests").cloned().unwrap_or(body);
+    for guest in serde_json::from_value::<Vec<PowerEntry>>(list)? {
         println!(
             "{}\t{}\t{}\t{}",
             guest.runtime, guest.name, guest.status, guest.id
