@@ -139,9 +139,9 @@ for x in sorted(a, key=lambda x: x["name"]):
     m = re.match(re.escape(p) + r"-((?:[a-z0-9]+-)*?[a-z0-9]+)-(openrc|systemd)-daily-(.+)\.iso$", n)
     if m:
         de = DE.get(m.group(1), m.group(1))
-        rows.append("- **%s %s - %s**: `%s` (%d MiB), SHA256 in `%s.sha256`, OpenPGP signature `%s.asc`, SBOM `%s.cdx.json`" % (de, m.group(2).replace("openrc", "OpenRC").replace("systemd", "systemd"), m.group(3), n, x["size"] >> 20, n, n, n[:-4]))
+        rows.append("- **%s %s - %s**: `%s` (%d MiB, built %s UTC), SHA256 in `%s.sha256`, OpenPGP signature `%s.asc`, SBOM `%s.cdx.json`" % (de, m.group(2).replace("openrc", "OpenRC").replace("systemd", "systemd"), m.group(3), n, x["size"] >> 20, (x.get("updated_at") or x.get("created_at") or "?")[:16].replace("T", " "), n, n, n[:-4]))
 print("Rolling **pre-release** build of the %s live/installer ISO from `main` (%s), updated %s UTC." % (p, os.environ["SHA"][:10], time.strftime("%F %T", time.gmtime())))
-print("Each architecture is replaced in place by its own daily job, only after the QEMU boot + install + reboot + web-probe tests passed on that architecture.\n")
+print("Rebuilt once a night (live-iso-nightly); the build time of each file is listed with it. Each architecture is replaced in place by its job, only after the QEMU boot + install + reboot + web-probe tests passed on that architecture.\n")
 print("\n".join(rows)); print()
 print("Last test result (%s): %s" % (os.environ["ARCH"], os.environ["SUMMARY"]))
 print("\nVerify: `gpg --verify <file>.asc <file>` with the release key https://%s.errant.solutions/signing-key.asc (fingerprint on that page)." % p)
