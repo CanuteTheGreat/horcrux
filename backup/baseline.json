@@ -1,7 +1,7 @@
 {
  "id": "backup",
  "last_full": "2026-12-04",
- "sha": "033fe07cf4e0779e8791ee6cd6ee17123891b47f",
+ "sha": "13c9b971b6278b29d32ccbb050e44cd73381f73e",
  "survivors": [
   "crates/horcrux-backup/src/backup/archive.rs: delete match arm Some(0) | Some(3) in check_disk",
   "crates/horcrux-backup/src/backup/archive.rs: replace != with == in verify_extracted",
