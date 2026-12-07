@@ -49,7 +49,7 @@ def css(scale, accent, hc, large):
         bg, fg, panel, side, dim, line, acc, acc_fg = "#000000", "#ffffff", "#000000", "#000000", "#ffffff", "#ffffff", "#ffff00", "#000000"
         err, warn, ok = "#ff6b6b", "#ffd60a", "#4cff4c"
     else:
-        bg, fg, panel, side, dim, line, acc, acc_fg = "#f4f5f7", "#1c1f24", "#ffffff", "#20242b", "#59606b", "#cfd4dc", accent, "#ffffff"
+        bg, fg, panel, side, dim, line, acc, acc_fg = "#f4f5f7", "#1c1f24", "#ffffff", "#20242b", "#444b57", "#8d96a3", accent, "#ffffff"
         err, warn, ok = "#b42318", "#8a5a00", "#18794e"
     return f"""
 * {{ font-family: "DejaVu Sans", sans-serif; }}
@@ -65,15 +65,24 @@ window, .page {{ background: {bg}; color: {fg}; font-size: {f:.1f}px; }}
 .step.done {{ color: {'#ffffff' if hc else '#c9d1dc'}; }}
 .title {{ font-size: {f * 1.7:.1f}px; font-weight: 800; }}
 .intro, .hint {{ color: {dim}; }}
+.arrow {{ color: {dim}; font-size: {f * 1.1:.1f}px; }}
 .hint {{ font-size: {f * 0.85:.1f}px; }}
 .flabel {{ font-weight: 700; }}
 .card {{ background: {panel}; border: 1px solid {line}; border-radius: {px(10)}px; padding: {px(14)}px; }}
-button {{ min-height: {px(40)}px; min-width: {px(40)}px; padding: {px(4)}px {px(16)}px; }}
+button {{ min-height: {px(46)}px; min-width: {px(46)}px; padding: {px(4)}px {px(16)}px; }}
+button, entry, passwordentry {{ background: {'#000000' if hc else '#ffffff'}; color: {fg}; border: 1px solid {line}; }}
+.bar button {{ min-height: {px(52)}px; min-width: {px(96)}px; }}
+.top button {{ padding: {px(2)}px {px(12)}px; }}
 button.suggested-action {{ background: {acc}; color: {acc_fg}; font-weight: 700; }}
 button.destructive-action {{ background: {err if hc else '#c0392b'}; color: {'#000000' if hc else '#ffffff'}; font-weight: 700; }}
-entry, dropdown, passwordentry {{ min-height: {px(40)}px; }}
-checkbutton, radiobutton {{ min-height: {px(36)}px; }}
-check, radio {{ min-width: {px(22)}px; min-height: {px(22)}px; }}
+entry, dropdown, passwordentry {{ min-height: {px(46)}px; }}
+checkbutton, radiobutton {{ min-height: {px(44)}px; }}
+expander > title {{ min-height: {px(44)}px; }}
+.xp {{ padding: {px(14)}px 0; }}
+checkbutton {{ min-width: {px(44)}px; }}
+row {{ min-height: {px(44)}px; }}
+check, radio {{ min-width: {px(26)}px; min-height: {px(26)}px; border: 2px solid {line}; background: {'#000000' if hc else '#ffffff'}; }}
+check:checked, radio:checked {{ background: {acc}; color: {acc_fg}; border-color: {acc}; }}
 togglebutton:checked {{ background: {acc}; color: {acc_fg}; }}
 .hc button, .hc entry, .hc passwordentry, .hc dropdown, .hc textview, .hc list, .hc row {{ background: #000000; color: #ffffff; border: 2px solid #ffffff; }}
 .hc button.suggested-action {{ background: #ffff00; color: #000000; }}
@@ -84,6 +93,7 @@ togglebutton:checked {{ background: {acc}; color: {acc_fg}; }}
 .hc label {{ color: #ffffff; }}
 .hc .hint, .hc .intro {{ color: #ffffff; }}
 .hc .step.current {{ color: #000000; }}
+.hc button.suggested-action label, .hc button.destructive-action label {{ color: #000000; }}
 .err {{ color: {err}; font-weight: 700; }}
 .warn {{ color: {warn}; }}
 .ok {{ color: {ok}; }}
@@ -98,7 +108,7 @@ togglebutton:checked {{ background: {acc}; color: {acc_fg}; }}
 .mono {{ font-family: "DejaVu Sans Mono", monospace; font-weight: 700; }}
 .overlay-dim {{ background: rgba(0,0,0,0.55); }}
 .modal {{ background: {panel}; color: {fg}; border-radius: {px(12)}px; padding: {px(22)}px; border: 2px solid {line}; }}
-.osk button {{ min-width: {px(46)}px; padding: {px(2)}px {px(6)}px; }}
+.osk button {{ min-width: 0; min-height: {px(44)}px; padding: {px(2)}px {px(2)}px; }}
 .bar {{ background: {panel}; border-top: 1px solid {line}; padding: {px(10)}px {px(18)}px; }}
 .top {{ background: {panel}; border-bottom: 1px solid {line}; padding: {px(6)}px {px(14)}px; }}
 progressbar trough, progressbar progress {{ min-height: {px(20)}px; }}
@@ -106,13 +116,27 @@ textview {{ font-family: "DejaVu Sans Mono", monospace; font-size: {f * 0.82:.1f
 """
 
 
+def monitor_size():
+    """logical (compositor) size of the monitor the installer runs on, or None"""
+    try:
+        env = os.environ.get("LIVEINST_SIZE")
+        if env:
+            w, h = env.split("x")
+            return int(w), int(h)
+        g = Gdk.Display.get_default().get_monitors().get_item(0).get_geometry()
+        return g.width, g.height
+    except Exception:  # noqa
+        return None
+
+
 def monitor_scale():
+    """UI scale: from the monitor's DPI, but never more than the logical size can carry (a 1368x912 tablet panel with a high DPI got
+    a 1.5x UI whose layout was wider than the screen, so Next was off screen). LIVEINST_SCALE is an exact override (tests)."""
     try:
         env = os.environ.get("LIVEINST_SCALE")
         if env:
             return float(env)
-        mons = Gdk.Display.get_default().get_monitors()
-        m = mons.get_item(0)
+        m = Gdk.Display.get_default().get_monitors().get_item(0)
         g = m.get_geometry()
         mm = m.get_width_mm()
         dpi = g.width / (mm / 25.4) if mm else 96
@@ -124,7 +148,8 @@ def monitor_scale():
             base = 1.5
         elif g.width >= 1700:
             base = 1.25
-        return max(base, float(sc))
+        cap = min(g.width / 1000.0, g.height / 640.0)       # at least ~1000 x 640 layout pixels
+        return max(min(max(base, float(sc)), cap), 0.85)
     except Exception:  # noqa
         return 1.0
 
@@ -159,6 +184,34 @@ def lbl(text="", css_class=None, wrap=True, xalign=0.0, markup=False):
     return l
 
 
+def tall_expander(text):
+    """an expander whose title row is a full-size touch target"""
+    e = Gtk.Expander()
+    l = lbl(text, "xp", wrap=False)
+    e.set_label_widget(l)
+    return e
+
+
+def wrapcb(cb):
+    """a check/radio button's own label wraps instead of widening the page (long file system / disk / acknowledgement texts)"""
+    def find(w):
+        c = w.get_first_child()
+        while c is not None:
+            if isinstance(c, Gtk.Label):
+                return c
+            r = find(c)
+            if r is not None:
+                return r
+            c = c.get_next_sibling()
+    l = find(cb)
+    if l is not None:
+        l.set_wrap(True)
+        l.set_wrap_mode(Pango.WrapMode.WORD_CHAR)
+        l.set_xalign(0.0)
+        l.set_hexpand(True)
+    return cb
+
+
 def a11y(widget, label):
     try:
         widget.update_property([Gtk.AccessibleProperty.LABEL], [label])
@@ -184,7 +237,7 @@ class FormView(Gtk.Box):
             if f.advanced:
                 if adv_box is None:
                     adv_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=win.px(10))
-                    self.expander = Gtk.Expander(label="Advanced options")
+                    self.expander = tall_expander("Advanced options")
                     self.expander.add_css_class("flabel")
                     self.expander.set_child(adv_box)
                     self.expander.set_margin_top(win.px(8))
@@ -212,7 +265,7 @@ class FormView(Gtk.Box):
             box.append(f._w)
             return box
         if f.kind == "check":
-            w = Gtk.CheckButton(label=f.label)
+            w = wrapcb(Gtk.CheckButton(label=f.label))
             w.set_active(bool(f.value))
             w.add_css_class("flabel")
             w.connect("toggled", lambda b, f=f: self.changed(f, b.get_active()))
@@ -223,7 +276,7 @@ class FormView(Gtk.Box):
             box.append(lbl(f.label, "flabel"))
             f._ws = {}
             for v, t in f.options:
-                cb = Gtk.CheckButton(label=t)
+                cb = wrapcb(Gtk.CheckButton(label=t))
                 cb.set_active(v in f.value)
                 cb.connect("toggled", lambda b, f=f, v=v: self.multi_changed(f, v, b.get_active()))
                 f._ws[v] = cb
@@ -237,17 +290,25 @@ class FormView(Gtk.Box):
                 w.set_size_request(win.px(min(max(f.width, 20), 60) * 9), -1)
                 w.connect("changed", lambda e, f=f: self.changed(f, e.get_text()))
                 w.connect("activate", lambda e: win.go_next())
+                tap = Gtk.GestureClick()          # a finger on a text field opens the on-screen keyboard (touch-only tablets)
+                tap.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
+                tap.connect("pressed", lambda g, n, x, y: win.touch_tap(g))
+                w.add_controller(tap)
                 a11y(w, f.label)
                 f._w = w
                 box.append(w)
+            elif f.kind == "choice" and len(f.options) == 1:       # nothing to choose (the ISO's edition): a statement, not a lone radio button
+                one = lbl(f.options[0][1], "flabel one", wrap=True)
+                f._w = one
+                box.append(one)
             elif f.kind == "choice" and len(f.options) <= 4:
                 grp = None
                 f._ws = {}
                 short = sum(len(t) for _v, t in f.options) < 60
-                holder = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL if short else Gtk.Orientation.VERTICAL, spacing=win.px(18))
+                holder = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL if short else Gtk.Orientation.VERTICAL, spacing=win.px(18) if short else win.px(2))
                 box.append(holder)
                 for v, t in f.options:
-                    rb = Gtk.CheckButton(label=t)
+                    rb = wrapcb(Gtk.CheckButton(label=t))
                     if grp is None:
                         grp = rb
                     else:
@@ -261,15 +322,20 @@ class FormView(Gtk.Box):
             else:       # list / long choice: a button that opens the in-window searchable picker (keyboard, mouse and touch)
                 vals = [v for v, _t in f.options]
                 texts = dict(f.options)
-                btn = Gtk.Button(label=texts.get(f.value, str(f.value)))
+                btn = Gtk.Button()
+                inner = Gtk.Box(spacing=win.px(8))
+                btn_l = lbl(texts.get(f.value, str(f.value)), None, wrap=False)
+                btn_l.set_hexpand(True)
+                inner.append(btn_l)
+                inner.append(lbl("\u25be", "arrow", wrap=False))     # a visible drop-down mark (no icon theme needed under the kiosk compositor)
+                btn.set_child(inner)
                 btn.set_hexpand(False)
                 btn.set_halign(Gtk.Align.START)
                 btn.set_size_request(win.px(420), -1)
-                btn.get_child().set_xalign(0.0) if hasattr(btn.get_child(), "set_xalign") else None
                 a11y(btn, texts.get(f.value, str(f.value)))
 
-                def picked(v, f=f, btn=btn, texts=texts):
-                    btn.set_label(texts.get(v, str(v)))
+                def picked(v, f=f, btn=btn, texts=texts, btn_l=btn_l):
+                    btn_l.set_text(texts.get(v, str(v)))
                     a11y(btn, texts.get(v, str(v)))
                     self.changed(f, v)
                 btn.connect("clicked", lambda b, f=f, picked=picked: win.picker(f.label, f.options, f.value, picked))
@@ -351,7 +417,7 @@ class FormPage(Page):
     def __init__(self, win, stage):
         super().__init__(win, stage)
         self.id = stage.id
-        self.title, self.intro = stage.title, stage.intro
+        self.title, self.intro = stage.title, stage.intro_text(win.ctx)
 
     def build(self):
         self.fields = self.stage.fields(self.win.ctx)
@@ -450,10 +516,12 @@ class DiskPage(Page):
             text = f"{d['path']}   {S.fmt_size(d['size'])}   {d['kind']}   {d['model']}"
             a11y(cb, "Disk " + text)
             row.append(cb)
-            l = lbl(text, "mono", wrap=False)
-            row.append(l)
+            col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)        # two lines: a long model name never widens the page
+            col.set_hexpand(True)
+            col.append(lbl(text, "mono"))
             parts = ", ".join(f"{p['fstype'] or '?'} {S.fmt_size(p['size'])}" for p in d["parts"][:4]) or "empty"
-            row.append(lbl("   existing: " + parts, "hint", wrap=False))
+            col.append(lbl("existing: " + parts, "hint"))
+            row.append(col)
             click = Gtk.GestureClick()
             click.connect("pressed", lambda g, n, x, y, p=d["path"]: self.focus(p))
             row.add_controller(click)
@@ -490,7 +558,7 @@ class DiskPage(Page):
         segs = ST.disk_layout(cfg, w.p, d["size"], w.ctx.efi, w.ctx.ram_mb)
         mark = "will be erased" if path in self.sel else "not selected"
         self.preview.append(lbl(f"Layout written to {path} ({S.fmt_size(d['size'])}) - {mark}", "flabel"))
-        total_px = w.px(760)
+        total_px = min(w.px(760), w.content_w() - w.px(40))
         self.preview.append(self.bar([(n, b, f"seg-{k}", f"{n}\n{S.fmt_size(b)}\n{fs}") for (n, b, fs, _m), k in zip(segs, [{"ESP": "esp", "BIOS boot": "esp", "boot": "boot", "swap": "swap"}.get(sg[0], "root") for sg in segs])], d["size"], total_px))
         if d["parts"]:
             self.preview.append(lbl("Existing contents (destroyed):", "hint"))
@@ -501,12 +569,20 @@ class DiskPage(Page):
     def bar(self, segs, total, px_total):
         row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=0)
         row.set_halign(Gtk.Align.START)
-        for name, size, klass, text in segs:
-            wpx = max(self.win.px(70), int(px_total * size / max(total, 1)))
+        mn = self.win.px(40)
+        widths = [max(mn, int(px_total * size / max(total, 1))) for _n, size, _k, _t in segs]
+        extra = sum(widths) - px_total            # tiny partitions are widened to be readable: take it back from the biggest ones
+        while extra > 0 and max(widths) > mn:
+            i = widths.index(max(widths))
+            cut = min(extra, widths[i] - mn)
+            widths[i] -= cut
+            extra -= cut
+        for (name, size, klass, text), wpx in zip(segs, widths):
             l = lbl(text, "seg " + klass, wrap=False, xalign=0.5)
             l.set_size_request(wpx, -1)
             l.set_justify(Gtk.Justification.CENTER)
             l.set_ellipsize(Pango.EllipsizeMode.END)
+            l.set_max_width_chars(1)             # the label never asks for more than its segment
             row.append(l)
         return row
 
@@ -1054,7 +1130,7 @@ class ReviewPage(Page):
             self.box.remove(c)
         w.ctx.disks = w.ctx.disks
         self.box.append(lbl(f"All data on {', '.join(w.c['disks'])} will be DESTROYED.", "err"))
-        self.ack = Gtk.CheckButton(label=f"I understand that everything on {', '.join(w.c['disks'])} will be erased.")
+        self.ack = wrapcb(Gtk.CheckButton(label=f"I understand that everything on {', '.join(w.c['disks'])} will be erased."))
         self.ack.connect("toggled", lambda b: w.update_nav())
         a11y(self.ack, "Confirm erasing the disk")
         self.box.append(self.ack)
@@ -1090,7 +1166,7 @@ class ProgressPage(Page):
         self.note = lbl("Starting", "flabel")
         box.append(self.note)
         box.append(self.bar)
-        exp = Gtk.Expander(label="Show details")
+        exp = tall_expander("Show details")
         self.tv = Gtk.TextView()
         self.tv.set_editable(False)
         self.tv.set_cursor_visible(False)
@@ -1173,7 +1249,8 @@ class DonePage(Page):
         card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=w.px(6))
         card.add_css_class("card")
         ssh = "off" if not c["ssh_enabled"] else "root with " + ("your key" if c["ssh_keys"] else "NO key (console only)") + (" or password" if c["ssh_password_auth"] else "")
-        rows = [("Web UI", url), ("Login", "admin  /  the password you just set"), ("SSH", ssh), ("Console", "root  /  the same password")]
+        lg = dict(S.login_rows(c, p))
+        rows = [("Web UI", url), ("Login", lg["Login"]), ("SSH", ssh), ("Console", lg["Console"])]
         if c.get("recovery_key"):
             rows.append(("Recovery key", c["recovery_key"]))
         from . import secureboot as SB
@@ -1182,8 +1259,11 @@ class DonePage(Page):
             r = Gtk.Box(spacing=w.px(10))
             kl = lbl(k, "flabel", wrap=False)
             kl.set_size_request(w.px(110), -1)
+            kl.set_valign(Gtk.Align.START)
             r.append(kl)
-            r.append(lbl(v, "mono" if k == "Web UI" else None, wrap=False))
+            vl = lbl(v, "mono" if k == "Web UI" else None)
+            vl.set_hexpand(True)
+            r.append(vl)
             card.append(r)
         self.box.append(card)
         if c.get("recovery_key"):
@@ -1202,10 +1282,12 @@ class Win(Gtk.ApplicationWindow):
     def __init__(self, app, profile, dry):
         super().__init__(application=app)
         self.p, self.dry = profile, dry
+        self.keys, self.picker_keys = [], []
         self.state = APP.State(profile)
         self.c = self.state.c
         self.ctx = self.state.ctx
         self.ctx.dry = dry
+        self.ctx.ui = "gui"
         self.result = "abort"
         self.idx = 0
         self.nics = []
@@ -1236,6 +1318,13 @@ class Win(Gtk.ApplicationWindow):
         self.idx = 0
         resume = self.load_resume()
         self.show_page(resume if resume is not None else 0)
+
+    def content_w(self):
+        """width the page area can use: the screen minus the step list and margins (pages size their fixed-width parts from it)"""
+        msz = monitor_size()
+        if not msz:
+            return self.px(900)
+        return msz[0] - min(self.px(250), int(msz[0] * 0.26)) - self.px(28) * 2 - self.px(16)
 
     def px(self, n):
         return int(round(n * self.scale * (1.2 if self.large else 1.0)))
@@ -1277,7 +1366,9 @@ class Win(Gtk.ApplicationWindow):
         # sidebar
         side = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         side.add_css_class("side")
-        side.set_size_request(self.px(250), -1)
+        msz = monitor_size()
+        self.narrow = bool(msz and msz[0] < 1500)       # compact toolbar labels on small screens
+        side.set_size_request(min(self.px(250), int(msz[0] * 0.26)) if msz else self.px(250), -1)
         mark = p.get("logo_mark", "")
         if mark and os.path.exists(mark):               # the official product mark (branding/), crop/scale only
             logo = Gtk.Image.new_from_file(mark)
@@ -1291,10 +1382,13 @@ class Win(Gtk.ApplicationWindow):
         side.append(lbl(p["title"], "brand", wrap=False))
         side.append(lbl("Installer", "sub", wrap=False))
         self.step_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
-        side.append(self.step_box)
-        filler = Gtk.Box()
-        filler.set_vexpand(True)
-        side.append(filler)
+        # the step list scrolls (13 steps do not fit a 768/912 px screen at a large UI scale: the window used to grow past the
+        # screen and push Back/Next off it); the current step is kept in view by show_page
+        self.side_sc = Gtk.ScrolledWindow()
+        self.side_sc.set_child(self.step_box)
+        self.side_sc.set_vexpand(True)
+        self.side_sc.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        side.append(self.side_sc)
         main.append(side)
         # right
         right = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
@@ -1306,16 +1400,18 @@ class Win(Gtk.ApplicationWindow):
         sp = Gtk.Box()
         sp.set_hexpand(True)
         top.append(sp)
-        self.hc_btn = Gtk.ToggleButton(label="High contrast")
+        self.hc_btn = Gtk.ToggleButton(label="Contrast" if self.narrow else "High contrast")
         self.hc_btn.set_active(self.hc)
         self.hc_btn.connect("toggled", lambda b: self.set_a11y(hc=b.get_active()))
-        self.lg_btn = Gtk.ToggleButton(label="Larger text")
+        self.lg_btn = Gtk.ToggleButton(label="Large text" if self.narrow else "Larger text")
         self.lg_btn.set_active(self.large)
         self.lg_btn.connect("toggled", lambda b: self.set_a11y(large=b.get_active()))
-        self.kb_btn = Gtk.ToggleButton(label="On-screen keyboard")
+        self.kb_btn = Gtk.ToggleButton(label="Keyboard" if self.narrow else "On-screen keyboard")
         self.kb_btn.connect("toggled", lambda b: self.osk_rev.set_reveal_child(b.get_active()))
-        for b in (self.hc_btn, self.lg_btn, self.kb_btn):
+        for b, tip in ((self.hc_btn, "High contrast"), (self.lg_btn, "Larger text"), (self.kb_btn, "On-screen keyboard")):
             b.set_focus_on_click(False)
+            b.set_tooltip_text(tip)
+            a11y(b, tip)
             top.append(b)
         right.append(top)
         self.title_l = lbl("", "title")
@@ -1326,17 +1422,27 @@ class Win(Gtk.ApplicationWindow):
         head.set_margin_top(self.px(18))
         head.append(self.title_l)
         head.append(self.intro_l)
-        right.append(head)
+        head.set_margin_start(0)
+        head.set_margin_end(0)
+        head.set_margin_top(self.px(8))
         self.stack = Gtk.Stack()
         self.stack.set_vexpand(True)
+        self.stack.set_hhomogeneous(False)      # the window is as wide as the VISIBLE page needs, not the widest one
+        self.stack.set_vhomogeneous(False)
         self.stack.add_css_class("page")
+        body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=self.px(8))
+        body.append(head)
+        body.append(self.stack)
         sc = Gtk.ScrolledWindow()
-        sc.set_child(self.stack)
+        sc.set_child(body)
         sc.set_vexpand(True)
-        sc.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        # AUTOMATIC (not NEVER): a page wider than the pane scrolls sideways instead of making the window wider than the screen
+        # (which pushed Next off it); the layout test fails when any page needs that, so the pages themselves stay narrow
+        sc.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
+        self.body_sc = sc
         sc.set_margin_start(self.px(28))
         sc.set_margin_end(self.px(28))
-        sc.set_margin_top(self.px(10))
+        sc.set_margin_top(self.px(4))
         right.append(sc)
         self.err_l = lbl("", "err")
         self.err_l.set_margin_start(self.px(28))
@@ -1395,23 +1501,28 @@ class Win(Gtk.ApplicationWindow):
         return pages
 
     # -- OSK ------------------------------------------------------------------------------
-    def make_osk(self):
+    def make_osk(self, keys=None):
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=self.px(4))
         box.add_css_class("osk")
-        box.set_margin_start(self.px(20))
+        box.set_margin_start(self.px(8))
+        box.set_margin_end(self.px(8))
         self.shift = False
+        keys = self.keys if keys is None else keys
         rows = ["1234567890-=", "qwertyuiop[]", "asdfghjkl;'", "zxcvbnm,./"]
         sh = {"1": "!", "2": "@", "3": "#", "4": "$", "5": "%", "6": "^", "7": "&", "8": "*", "9": "(", "0": ")", "-": "_", "=": "+",
               "[": "{", "]": "}", ";": ":", "'": '"', ",": "<", ".": ">", "/": "?"}
-        self.keys = []
+        if keys is self.keys:
+            self.keys.clear()
         for r in rows:
             hb = Gtk.Box(spacing=self.px(4))
+            hb.set_homogeneous(True)            # keys share the row width: the keyboard is never wider than the pane
             for ch in r:
                 b = Gtk.Button(label=ch)
+                b.set_hexpand(True)
                 b.set_focusable(False)
                 b.set_focus_on_click(False)
                 b.connect("clicked", lambda b, ch=ch: self.osk_type(sh.get(ch, ch.upper()) if self.shift else ch))
-                self.keys.append((b, ch, sh.get(ch, ch.upper())))
+                keys.append((b, ch, sh.get(ch, ch.upper())))
                 hb.append(b)
             box.append(hb)
         hb = Gtk.Box(spacing=self.px(4))
@@ -1422,9 +1533,21 @@ class Win(Gtk.ApplicationWindow):
             b.connect("clicked", lambda b, fn=fn: fn())
             if label == "Space":
                 b.set_hexpand(True)
+            else:
+                b.set_size_request(self.px(88 if label == "Shift" else 64), -1)
             hb.append(b)
         box.append(hb)
         return box
+
+    def touch_tap(self, gesture, revealer=None):
+        try:
+            dev = gesture.get_current_event_device()
+            if dev is not None and dev.get_source() in (Gdk.InputSource.TOUCHSCREEN, Gdk.InputSource.TABLET_PAD):
+                self.kb_btn.set_active(True)
+                if revealer is not None:
+                    revealer.set_reveal_child(True)
+        except Exception:  # noqa
+            pass
 
     def osk_target(self):
         f = self.get_focus()
@@ -1449,7 +1572,7 @@ class Win(Gtk.ApplicationWindow):
 
     def osk_shift(self):
         self.shift = not self.shift
-        for b, ch, up in self.keys:
+        for b, ch, up in self.keys + self.picker_keys:
             b.set_label(up if self.shift else ch)
 
     # -- a11y --------------------------------------------------------------------------------
@@ -1489,6 +1612,19 @@ class Win(Gtk.ApplicationWindow):
         autoname(self)
         self.update_nav()
         self.write_status()
+        GLib.idle_add(self.scroll_step_into_view)
+        self.body_sc.get_vadjustment().set_value(0)
+
+    def scroll_step_into_view(self):
+        try:
+            cur = self.pages[self.idx].side
+            ok, b = cur.compute_bounds(self.step_box)
+            adj = self.side_sc.get_vadjustment()
+            if ok:
+                adj.set_value(max(0, b.get_y() - (adj.get_page_size() - b.get_height()) / 2))
+        except Exception:  # noqa
+            pass
+        return False
 
     def update_nav(self):
         pg = self.pages[self.idx]
@@ -1603,10 +1739,19 @@ class Win(Gtk.ApplicationWindow):
         card.add_css_class("modal")
         card.set_halign(Gtk.Align.CENTER)
         card.set_valign(Gtk.Align.CENTER)
-        card.set_size_request(self.px(560), self.px(520))
+        msz = monitor_size() or (1366, 768)
+        card.set_size_request(min(self.px(700), msz[0] - self.px(40)), min(self.px(520), msz[1] - self.px(40)))
         card.append(lbl(title, "title"))
         search = Gtk.SearchEntry()
         search.set_placeholder_text("Type to filter")
+        self.picker_keys = []
+        posk = Gtk.Revealer()                 # the main keyboard sits under the dimmed overlay: the picker carries its own for touch
+        posk.set_child(self.make_osk(self.picker_keys))
+        posk.set_reveal_child(self.kb_btn.get_active())
+        ptap = Gtk.GestureClick()
+        ptap.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
+        ptap.connect("pressed", lambda g, n, x, y: (self.touch_tap(g, posk), None)[1])
+        search.add_controller(ptap)
         a11y(search, f"Filter {title}")
         card.append(search)
         lb = Gtk.ListBox()
@@ -1617,6 +1762,7 @@ class Win(Gtk.ApplicationWindow):
             r = Gtk.ListBoxRow()
             r._v, r._t = v, t
             l = lbl(t, None, wrap=False)
+            l.set_valign(Gtk.Align.CENTER)
             l.set_margin_top(self.px(6))
             l.set_margin_bottom(self.px(6))
             r.set_child(l)
@@ -1626,6 +1772,7 @@ class Win(Gtk.ApplicationWindow):
         sc.set_child(lb)
         sc.set_vexpand(True)
         card.append(sc)
+        card.append(posk)
         hb = Gtk.Box(spacing=self.px(10))
         hb.set_halign(Gtk.Align.END)
         cancel = Gtk.Button(label="Cancel")
@@ -1639,6 +1786,7 @@ class Win(Gtk.ApplicationWindow):
 
         def close(v=None):
             self.root.remove_overlay(group)
+            self.picker_keys = []
             if prev_focus is not None:
                 prev_focus.grab_focus()
             if v is not None:

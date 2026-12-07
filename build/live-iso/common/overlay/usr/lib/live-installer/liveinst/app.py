@@ -10,6 +10,7 @@ from . import stages as ST
 from . import system as S
 from . import portableswap
 from . import tui
+from . import tzdetect
 from . import useflags as UF
 from .stages import ERASE_WORD, Field
 from .tui import Abort, run_form, run_disk_picker, message, progress_screen
@@ -19,6 +20,10 @@ class State:
     def __init__(self, profile):
         self.p = profile
         self.c = S.default_config(profile)
+        it = ST.iso_install_type()[0]          # the install type is the ISO's edition (desktop ISO -> desktop)
+        self.c["install_type"] = it
+        if os.environ.get("LIVEINST_TZ_DETECT", "1") != "0":
+            tzdetect.apply_default(self.c, it == "desktop", root=ST.ISO_ROOT)    # interactive default: detected zone; desktop never silently UTC
         try:            # a machine profile found at boot prefills every screen (the user still confirms and types the secrets)
             apply_machine_profile(profile, self.c)
         except Exception as e:  # noqa - a broken profile must not stop the guided install
@@ -43,7 +48,7 @@ def tui_stage(t, st, stage, step, fields=None, buttons=("Back", "Next")):
         for x in adv:
             old = x.visible
             x.visible = (lambda v, old=old: bool(v.get("__adv")) and (old is None or old(v)))
-    b, v = run_form(t, step, stage.title, stage.intro, f, buttons=buttons, validate_all=lambda a: stage.validate(ctx, a))
+    b, v = run_form(t, step, stage.title, stage.intro_text(ctx), f, buttons=buttons, validate_all=lambda a: stage.validate(ctx, a))
     return b, v
 
 
@@ -601,9 +606,10 @@ def web_url(st):
 def s_done(t, st, step):
     c, p = st.c, st.p
     url = web_url(st)
-    lines = [("Web UI", url), ("Login", "admin  /  the password you just set"),
+    lg = dict(S.login_rows(c, p))
+    lines = [("Web UI", url), ("Login", lg["Login"]),
              ("SSH", "root with " + ("your key" if c["ssh_keys"] else "NO key (console only)") + (" or password" if c["ssh_password_auth"] else "")),
-             ("Console", "root  /  the same password")]
+             ("Console", lg["Console"])]
     if c.get("recovery_key"):
         lines.append(("Recovery key", c["recovery_key"]))
     from . import secureboot

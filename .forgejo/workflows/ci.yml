@@ -225,6 +225,24 @@ jobs:
       # /etc/portage config must stay readable for ordinary users whatever umask a packager or writer runs with.
       - run: python3 gentoo/ci/check-portage-perms.py gentoo build
 
+  installer-ui:
+    name: Installer UI (headless GTK screenshots + edition/time zone logic)
+    # Owner photo 2026-12-07 (Surface Pro, desktop ISO): the first screen said "Server (default)" / "Workstation (coming soon)", the window was
+    # wider than the screen so Next was off it, Time zone was UTC. build/live-iso/common/tests/test_gui_layout.py runs the REAL GTK installer
+    # window headless (Xvfb, dry run) at 1366x768 and 1368x912, walks every page, and fails on a window bigger than the screen, a missing/clipped
+    # Next/Back, controls too small for a finger, 'coming soon' on a shipped edition, an install type that does not follow the ISO, a silent UTC.
+    runs-on: linux-any
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: GTK 4 + Xvfb
+        run: |
+          SUDO=""; [ "$(id -u)" = 0 ] || SUDO=sudo
+          $SUDO apt-get update -qq || true
+          $SUDO apt-get install -y -qq --no-install-recommends python3-gi gir1.2-gtk-4.0 xvfb xauth fonts-dejavu-core
+      - run: python3 -m unittest discover -s build/live-iso/common/tests -p 'test_installer_edition.py' -v
+      - run: INSTALLER_UI_REQUIRED=1 python3 -m unittest discover -s build/live-iso/common/tests -p 'test_gui_layout.py' -v
+
   ux-qa-static:
     name: UX QA (static checkers)
     # Owner rule 2026-11-04: a bug the owner finds by hand gets a check for its CLASS (docs/qa/owner-findings.md).

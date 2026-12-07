@@ -150,7 +150,7 @@ highlighted button), **Left / Right / Space** change a choice or tick a box, in 
 **Ctrl-U** clears a field, **Ctrl-L** repaints, **Esc** asks whether to abort. Nothing is written to a disk
 before you type `ERASE` on the summary screen.
 
-1. **Language, keyboard and time zone** - installed-system locale, console keymap, time zone (type to filter the list).
+1. **Language, keyboard and time zone** - the edition this ISO installs, installed-system locale, console keymap, time zone (tap or type to filter the list).
 
    ![language, keyboard, time zone](images/installer/horcrux/01-language-keyboard-timezone.png)
 
@@ -206,7 +206,7 @@ GTK4 installer. It is the same installer as the text one - both walk the same *s
 * one screen per stage, a **step sidebar**, **Back / Next** (Alt+Left / Alt+Right), and an **Advanced options** expander on every screen that has expert settings;
 * a **live disk-layout preview** (ESP/BIOS-boot, `/boot`, swap, root drawn to scale, next to the partitions that will be destroyed);
 * **link state per NIC** (up / no link / Wi-Fi, address) refreshed live on the network screen;
-* **mouse, keyboard and touch**: large hit targets, an **on-screen keyboard** (top right) for machines without a keyboard, a searchable list instead of drop-downs for long lists (time zone, keyboard layout);
+* **mouse, keyboard and touch**: large hit targets (>= 44 px, the UI scale is capped so 1366x768 / 1368x912 panels never get a layout wider than the screen; the step list, the page and the pickers scroll, Back/Next stay pinned in a footer; tapping a text field opens the on-screen keyboard), an **on-screen keyboard** (top right) for machines without a keyboard, a searchable list instead of drop-downs for long lists (time zone, keyboard layout);
 * **HiDPI**: the interface scales with the screen (override with `LIVEINST_SCALE=2`), plus **High contrast** and **Larger text** switches (top right);
 * product branding (colour and monogram from the product profile).
 
@@ -225,7 +225,7 @@ answer.toml` prints the plan of an answer file.
 
 | stage | what it does |
 |---|---|
-| `keymap` | install type (**Server**, default; *Workstation* is reserved for a later desktop profile), language, keyboard layout, time zone |
+| `keymap` | install type (not a choice: it **is the ISO's edition**, *Desktop (XFCE)* / *Desktop (GNOME)* on the desktop ISOs and *Server* on the Server ISO), language, keyboard layout, time zone (preselected from the live system, a DHCP tz-database option or the network location of the public address - `horcrux.geoip=0` on the kernel command line switches the last one off - and always editable; a desktop whose zone cannot be found asks for one instead of defaulting to UTC) |
 | `hostname` | host name (FQDN) |
 | `disk` | file system, disk(s), partition layout (ext4, XFS, ZFS single/mirror) |
 | `extract` | copy the system image to the new root |
@@ -236,7 +236,7 @@ answer.toml` prints the plan of an answer file.
 | `use_flags` | Portage USE flags (below) |
 | `finish` | boot loader, unmount |
 
-On a **Server** install the graphical stack is removed again from the installed system (it is live-only); a future Workstation install keeps it.
+On a **Server** install the graphical stack is removed again from the installed system (it is live-only); a Desktop install keeps it.
 
 ### USE flags
 

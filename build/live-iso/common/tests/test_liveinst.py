@@ -629,17 +629,17 @@ class Stages(unittest.TestCase):
         self.assertEqual(sorted(ST.APPLY_ORDER), sorted(ST.UI_ORDER))
         self.assertEqual(ST.APPLY_ORDER[:2], ["disk", "extract"], "disks first, then the image, then everything that writes into it")
 
-    def test_install_type_default_server_workstation_refused(self):
+    def test_install_type_default_server_unknown_types_refused(self):
         c = S.default_config(PROFILE_X)
         self.assertEqual(c["install_type"], "server")
         c["install_type"] = "workstation"
         c["disks"] = ["/dev/vda"]
         c["root_hash"] = HASH
-        self.assertTrue(any("not available yet" in e for e in S.validate_config(PROFILE_X, c)))
+        self.assertTrue(any("install_type 'workstation'" in e for e in S.validate_config(PROFILE_X, c)))
         f = ST.BY_ID["keymap"].fields(ST.Ctx(PROFILE_X, c))
         it = next(x for x in f if x.key == "install_type")
-        self.assertIn("workstation", it.disabled)
-        self.assertIn("workstation", ST.TYPE_DEFAULTS, "the stage design keeps a place for a Workstation profile")
+        self.assertEqual([v for v, _t in it.options], ["server"], "the Server ISO offers only what it installs")
+        self.assertEqual(set(ST.TYPE_DEFAULTS), {"server", "desktop"})
 
     def test_desktop_install_type_needs_the_desktop_image(self):
         from liveinst import desktop as D
@@ -651,7 +651,7 @@ class Stages(unittest.TestCase):
         old = D.available
         try:
             D.available = lambda root="/": False
-            self.assertTrue(any("not available yet" in e for e in S.validate_config(PROFILE_X, c)))
+            self.assertTrue(any("needs the Desktop" in e for e in S.validate_config(PROFILE_X, c)))
             D.available = lambda root="/": True
             self.assertFalse(any("install_type" in e for e in S.validate_config(PROFILE_X, c)))
         finally:

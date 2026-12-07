@@ -827,7 +827,10 @@ def validate_config(profile, c, unattended=False, nic_names=None, require_secret
     if c.get("install_type", "server") != "server":
         from . import desktop            # the Desktop image variant (marker file) installs the desktop profile
         if not (c["install_type"] == "desktop" and desktop.available()):
-            errs.append(f"install_type {c['install_type']!r} is not available yet (only 'server')")
+            errs.append(f"install_type {c['install_type']!r}: this ISO installs a server; 'desktop' needs the Desktop (XFCE or GNOME) ISO "
+                        "(the only values are 'server' and 'desktop')")
+    if not c.get("timezone"):
+        errs.append("timezone is not set")
     bad_off = [x for x in c.get("services_off", []) if x not in profile.get("services_optional", [])]
     if bad_off:
         errs.append("services.disable may only name optional services: " + ", ".join(bad_off))
@@ -1799,7 +1802,7 @@ def plain_fstab_text(fs, root_uuid, boot_uuid, esp_uuid, efi=True):
     return "\n".join(lines) + "\n"
 
 
-TYPE_KEEP_GUI = {"server": False, "workstation": True, "desktop": True}
+TYPE_KEEP_GUI = {"server": False, "desktop": True}
 
 SSHD_DROPIN = "/etc/ssh/sshd_config.d/00-horcrux-installer.conf"
 
@@ -1817,7 +1820,7 @@ def sshd_hardening(password_auth):
 
 CONSOLE_OPEN_SYSCTL = "# live-installer: open console menu: only kernel errors on the console\nkernel.printk = 3 4 1 3\n"
 
-SYSCTL_HARDENING = """# live-installer: Server hardening (not applied to a Workstation install)
+SYSCTL_HARDENING = """# live-installer: Server hardening (not applied to a Desktop install)
 kernel.kptr_restrict = 2
 kernel.dmesg_restrict = 1
 kernel.unprivileged_bpf_disabled = 1
@@ -1844,6 +1847,22 @@ FIRSTBOOT = """#!/bin/sh
     sleep 2; n=$((n+2))
   done ) >/dev/null 2>&1 &
 """
+
+
+def login_rows(c, p):
+    """the 'how do I sign in' lines of the finish screen (GUI and text installer): what the installed system really has"""
+    user = c.get("user_name") or ""
+    if p.get("web_auth") == "pam" and user:
+        login = (user, "the password you set for this user (the web UI signs in system users)")
+    else:
+        login = ("admin", "the password you just set")
+    if c.get("root_password") or c.get("root_hash"):
+        console = "root  /  " + ("the root password you set" if user else "the same password")
+    elif user:
+        console = f"root is locked: sign in as {user} and use sudo"
+    else:
+        console = "root  /  the same password"
+    return [("Login", login[0] + "  /  " + login[1]), ("Console", console)]
 
 
 def web_url(p, host):
