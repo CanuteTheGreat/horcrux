@@ -44,6 +44,15 @@ jobs:
             { echo "::error::tag $tag but Cargo.toml says $cargo_ver: cut releases with ci/release.sh"; exit 1; }
           python3 ci/changelog.py --check
           python3 ci/changelog.py --section "$tag"
+      - name: Last nightly ISO builds are green (a red nightly blocks releases)
+        if: ${{ github.event_name == 'push' }}
+        env:
+          FORGEJO_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          # ISO builds run once a day in live-iso-nightly.yml; every image's daily-status marker must say pass (ci/iso-nightly-gate.sh).
+          # Override for a release that must not wait for the ISO fix: put [allow-red-iso] in the tagged commit message.
+          git log -1 --format=%B | grep -q '\[allow-red-iso\]' && export ISO_RELEASE_OVERRIDE=1
+          bash ci/iso-nightly-gate.sh release --all
 
   build-release:
     needs: [verify-release]

@@ -40,6 +40,12 @@ print(runs[0]["status"] if runs else "none")')"
     [ "$state" = success ] || { echo "ci.yml on $sha is '$state', not success: release a green commit" >&2; exit 3; }
 fi
 
+# ISO builds run once a day (live-iso-nightly.yml): a red nightly of any image blocks the release (override: SKIP_ISO_CHECK=1).
+if [ "${SKIP_CI_CHECK:-0}" != 1 ] && [ "${SKIP_ISO_CHECK:-0}" != 1 ]; then
+    GITHUB_REPOSITORY=CanuteTheGreat/horcrux bash ci/iso-nightly-gate.sh release --all >&2 ||
+        { echo "the last nightly ISO build is red for an image: fix it (ci-red tracker) or SKIP_ISO_CHECK=1" >&2; exit 3; }
+fi
+
 # workspace version (the [workspace.package] block of the root Cargo.toml)
 python3 - "$ver" <<'PY'
 import re, sys
