@@ -9,3 +9,7 @@ media-video/ffmpeg vpx x264 -drm -soc
 # ffmpeg (Console encoder) pulls media-libs/harfbuzz (drawtext/libass); harfbuzz's default `cairo` USE (hb-view/hb-shape tools only) dragged x11-libs/cairo into a
 # headless server's world update (daily server-systemd red 2026-11-20). Nothing on a Horcrux host needs harfbuzz's cairo tools.
 media-libs/harfbuzz -cairo
+# criu's `video_cards_amdgpu` USE (AMD GPU checkpoint plugin; profile VIDEO_CARDS enables it) RDEPENDs on x11-libs/libdrm[video_cards_amdgpu]: horcrux-bin pulls criu for
+# container save-state only, so the headless server image got libdrm (daily server-openrc red run 11566, 2026-12-07: server-has-no-display-stack-installed found x11-libs/libdrm,
+# reverse dep sys-process/criu-4.1). Containers carry no GPU state here; the allow-list stays unchanged.
+sys-process/criu -video_cards_amdgpu
