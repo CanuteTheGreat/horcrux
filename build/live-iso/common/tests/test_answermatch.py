@@ -169,6 +169,36 @@ class Consume(unittest.TestCase):
         self.assertEqual(AM.select(self.vol, SURFACE, log=lambda s: None).name, "tablet")
         self.assertTrue(any("AUTOINSTALL-CONSUMED" in l for l in out))
 
+    def test_consume_writes_the_boot_cfg_that_chainloads_the_installed_esp(self):
+        sel = AM.select(self.vol, LAPTOP, log=lambda s: None)
+        st = {"device": "/dev/sdb4", "rel": sel.rel, "media": sel.media(), "match": sel.answers["match"]}
+        self.assertTrue(AM.consume(self.fake_sh([]), "laptop", log=lambda s: None, mnt=self.mnt, state=st, esp_uuid="7192-A091"))
+        cfg = open(os.path.join(self.vol, "machines", "laptop", AM.BOOT_CFG)).read()
+        self.assertIn("search --no-floppy --fs-uuid --set=hx_esp 7192-A091", cfg)
+        self.assertIn('chainloader "($hx_esp)/EFI/BOOT/BOOTX64.EFI"', cfg)
+        self.assertNotIn("secret-passphrase", cfg)
+
+    def test_consume_without_or_with_a_bad_esp_uuid_writes_no_boot_cfg(self):
+        for u in (None, "7192 A091; boot"):
+            v = tempfile.mkdtemp()
+            self.addCleanup(shutil.rmtree, v, True)
+            entry(v, "laptop", LAPTOP)
+            self.vol = v
+            st = {"device": "/dev/sdb4", "rel": "machines/laptop", "media": {"consume": True}, "match": LAPTOP}
+            self.assertTrue(AM.consume(self.fake_sh([]), "laptop", log=lambda s: None, mnt=self.mnt + "x", state=st, esp_uuid=u))
+            self.assertFalse(os.path.exists(os.path.join(v, "machines", "laptop", AM.BOOT_CFG)))
+            self.assertTrue(os.path.exists(os.path.join(v, "machines", "laptop", AM.MARKER)))
+
+    def test_esp_uuid_reads_the_installed_esp(self):
+        def sh(argv, *a, **k):
+            if argv[0] == "blkid":
+                return 0, "7192-A091\n"
+            return 0, ""
+        with mock.patch.object(AM, "esp_of", lambda disks, sh: ("/dev/nvme0n1", 1, "/dev/nvme0n1p1")):
+            self.assertEqual(AM.esp_uuid(["/dev/nvme0n1"], sh), "7192-A091")
+        with mock.patch.object(AM, "esp_of", lambda disks, sh: None):
+            self.assertIsNone(AM.esp_uuid(["/dev/nvme0n1"], sh))
+
     def test_no_consume_without_the_media_flag(self):
         st = {"device": "/dev/sdb4", "rel": "machines/laptop", "media": {}, "match": {}}
         self.assertFalse(AM.consume(lambda *a, **k: (0, ""), "laptop", log=lambda s: None, mnt=self.mnt, state=st))

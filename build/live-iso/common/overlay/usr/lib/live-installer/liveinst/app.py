@@ -786,7 +786,7 @@ def unattended(profile, answers_path, halt=True):
         AM.boot_disk_next(S.sh, c["disks"], profile.get("title", "Horcrux"), log=say)
     st = AM.selected()          # set only when the answer came from a (multi-machine or [match]) answers volume; its own [media] decides
     if st:
-        AM.consume(S.sh, c.get("hostname", ""), log=say, state=st)
+        AM.consume(S.sh, c.get("hostname", ""), log=say, state=st, esp_uuid=AM.esp_uuid(c["disks"], S.sh) if os.path.isdir("/sys/firmware/efi") else None)
     say("AUTOINSTALL-OK")
     return 0
 
