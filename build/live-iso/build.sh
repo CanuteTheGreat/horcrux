@@ -170,8 +170,14 @@ for _try in 1 2 3; do
   assemble_run && break
   rc=$?
   [ "$_try" = 3 ] && exit "$rc"
-  docker image inspect "$TAG-tools" >/dev/null 2>&1 && exit "$rc"   # the image is there: a real assembly failure, not the untag race
-  echo "WARN: $TAG-tools vanished before the assembly run (rc=$rc); rebuilding it and retrying ($_try/3)"
+  # rc 137 = SIGKILL (kernel/cgroup OOM on a busy shared runner: horcrux run 11559 server-systemd-aarch64 died here with an empty
+  # error). The assembly is deterministic and BuildKit-cached, so a bounded retry (max 3 runs) is safe; any other rc is a real failure.
+  if [ "$rc" = 137 ]; then
+    echo "WARN: assembly run was SIGKILLed (rc=137, likely OOM on the runner); retrying ($_try/3)"; docker rm -f $TAG-asm >/dev/null 2>&1 || true; sleep 30
+  else
+    docker image inspect "$TAG-tools" >/dev/null 2>&1 && exit "$rc"   # the image is there: a real assembly failure, not the untag race
+    echo "WARN: $TAG-tools vanished before the assembly run (rc=$rc); rebuilding it and retrying ($_try/3)"
+  fi
   docker rm -f $TAG-asm >/dev/null 2>&1 || true
 done
 docker rm -v "$cid" >/dev/null; cid=
