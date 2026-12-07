@@ -1,0 +1,45 @@
+# ISO guard: the CHEAP check for pushes that touch what an ISO is built from (Ron 2026-12-07: ISO builds run once a day in live-iso-nightly.yml,
+# never per push). Runs on every branch push in a few minutes (syntax, shared-tree hash, generated workflows, trigger policy, installer unit
+# tests, stall-guard self-test) so breakage is caught before the nightly. NOT a gate for merges: ff-merge-when-green.sh / main-guard use ci.yml.
+name: ISO guard
+
+on:
+  push:
+    branches: ['**']
+    paths:
+      - 'crates/**'
+      - 'horcrux-api/**'
+      - 'horcrux-common/**'
+      - 'horcrux-cli/**'
+      - 'horcrux-ui/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'build/live-iso/**'
+      - 'gentoo/**'
+      - 'deploy/**'
+      - 'ci/iso-*'
+      - 'ci/gen-*'
+      - 'ci/check-iso-triggers.py'
+      - '.forgejo/workflows/live-iso-*.yml'
+      - '.forgejo/workflows/iso-guard.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: "latest:iso-guard@${{ github.ref }}"
+  cancel-in-progress: true
+
+jobs:
+  guard:
+    name: ISO guard (cheap checks)
+    runs-on: linux-any
+    container: catthehacker/ubuntu:act-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+      - name: Tools
+        run: python3 -c 'import yaml' 2>/dev/null || { apt-get update -qq && apt-get install -y -qq --no-install-recommends python3-yaml; }
+      - name: Guard
+        run: bash ci/iso-guard.sh

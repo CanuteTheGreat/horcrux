@@ -40,3 +40,18 @@ def openrc_listed(iso, assets):
 
 def evidence_name(iso):
     return iso[:-4] + "-test-evidence.tgz"
+
+
+def asset_dates(repo, tag="daily", timeout=15):
+    """{asset name: 'YYYY-MM-DD HH:MM' (UTC, upload time)} of the release, {} if unknown. DL_DATES_JSON=<file> overrides the network. Never raises.
+    The daily ISOs are rebuilt once a night (live-iso-nightly.yml): the download page shows when the linked file was built."""
+    fake = os.environ.get("DL_DATES_JSON")
+    if fake:
+        return json.load(open(fake))
+    try:
+        req = urllib.request.Request(f"https://api.github.com/repos/CanuteTheGreat/{repo}/releases/tags/{tag}",
+                                     headers={"Accept": "application/vnd.github+json", "User-Agent": "site-build"})
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return {a["name"]: (a.get("updated_at") or a.get("created_at") or "")[:16].replace("T", " ") for a in json.load(r)["assets"]}
+    except Exception:
+        return {}

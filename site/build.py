@@ -190,6 +190,7 @@ def main():
     DLD = rel("", "download/")
     SIGNING_FPR_SPACED = signing_fpr()
     assets = gating.release_assets(CFG["repo"])
+    dates = gating.asset_dates(CFG["repo"])
     def cell(iso, label, listed):
         if not listed:
             msg = "no tested build published" if label == "OpenRC" else "systemd build: coming soon"
@@ -200,7 +201,8 @@ def main():
         sig = f' &middot; <a href="{DLD}{iso}.asc">signature</a>' if assets is not None and iso + ".asc" in assets else ""
         sb = iso[:-4] + ".cdx.json"
         sbom = f' &middot; <a href="{DLD}{sb}">SBOM</a>' if assets is not None and sb in assets else ""
-        return (f'<td class="v"><a class="btn sm" href="{DLD}{iso}" title="{iso}">{label} ISO</a> '
+        built = f'<span class="aux">built {dates[iso]} UTC (nightly)</span>' if dates.get(iso) else ""
+        return (f'<td class="v"><a class="btn sm" href="{DLD}{iso}" title="{iso}">{label} ISO</a> {built}'
                 f'<span class="aux"><a href="{DLD}{iso}.sha256">sha256</a>{sig}{sbom}{evl}</span>'
                 f'<span class="fn">{iso}</span></td>')
     dl_rows = ""

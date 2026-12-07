@@ -29,7 +29,9 @@ SD_SLOTS = {
 # Twins that keep the OpenRC twin's own trigger block (event-driven: build + publish on image-input pushes to main) instead of the nightly slot.
 # gnome-light: a nightly-only systemd daily went stale whenever main had image-input commits (owner: nothing waits for a clock).
 # server-*: same reason (published systemd server daily was 43 h behind main's image inputs while only the nightly slot could build it).
-EVENT_DRIVEN = {"gnome-light-openrc-x86_64", "server-openrc-x86_64", "server-openrc-aarch64"}
+# 2026-12-07: ALL twins copy the OpenRC twin's trigger block, which is now tags + workflow_dispatch only: ISO builds run once a day in
+# live-iso-nightly.yml (ci/gen-iso-nightly.py), the per-variant files are the release/manual path. SLOTS/SD_SLOTS are no longer used for triggers.
+EVENT_DRIVEN = set(SLOTS)
 
 
 def render(src_text, img):

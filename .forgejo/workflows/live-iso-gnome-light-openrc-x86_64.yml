@@ -24,21 +24,12 @@
 name: Live ISO (gnome-light-openrc-x86_64)
 
 on:
-  # Nightly backstop (2026-12-01): pushes to main arrive faster than a saturated KVM queue drains, and the `latest:` sweeper then
-  # cancels every queued push run (no daily published for 4 days). The schedule event has its own concurrency group, so a push never
-  # cancels it; it skips itself when the published daily already is main's HEAD.
-  schedule:
-    - cron: '17 11 * * *'
-  # Event-driven (2026-11-06): build + test + publish the daily when main changes anything the image is built from
-  # (app source, gentoo/, build/live-iso/); docs/site/branding-only pushes do not build. v* tags still build the stable ISO.
+  # ISO builds run ONCE A DAY for all variants in live-iso-nightly.yml (Ron 2026-12-07). This file is the RELEASE path: a v* tag builds
+  # + tests + attaches the stable ISO of this variant (refused while the last nightly of any image was red: ci/iso-nightly-gate.sh release;
+  # put [allow-red-iso] in the tagged commit message to override), and workflow_dispatch builds this one variant by hand
+  # (mode=daily publishes to the rolling pre-release, dry = build + test only). Pushes, branches, PRs and the clock start nothing here.
   push:
-    branches: [main]
     tags: ['v*']
-    paths:
-      - 'build/live-iso/**'
-      - 'gentoo/**'
-      - 'deploy/**'
-      - '.forgejo/workflows/live-iso-gnome-light-openrc-x86_64.yml'
   workflow_dispatch:
     inputs:
       mode:
@@ -87,7 +78,7 @@ jobs:
           esac
           if [ "${GITHUB_EVENT_NAME}" = workflow_dispatch ] && [ "${{ github.event.inputs.mode }}" != daily ]; then
             # dry run: no token => nothing is published
-            FORGEJO_TOKEN= bash build/live-iso/common/ci-run.sh "$mode"
+            FORGEJO_TOKEN= bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
           else
-            bash build/live-iso/common/ci-run.sh "$mode"
+            bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
           fi
