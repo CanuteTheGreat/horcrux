@@ -58,6 +58,13 @@ pub fn routes(state: &Arc<AppState>) -> Router<Arc<AppState>> {
         });
     }
 
+    local_routes()
+}
+
+/// The backup routes without the runtime wiring: the authenticated router
+/// above and the root-only local admin socket (recovery without a login)
+/// serve the same handlers.
+pub fn local_routes() -> Router<Arc<AppState>> {
     Router::new()
         .route("/api/backups", get(list_backups).post(create_backup))
         .route("/api/backups/tasks", get(list_backup_tasks))

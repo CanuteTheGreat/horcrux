@@ -1,5 +1,6 @@
 //! Root-only local access to the running manager. The socket serves only
-//! the Incus discovery/adoption routes and a view of the guest-power list.
+//! the Incus discovery/adoption routes, the guest-power and VM start/stop
+//! routes and the backup routes (recovery never depends on a login).
 use super::{routes, AdoptRequest};
 use crate::AppState;
 use hyper::server::conn::http1;
@@ -61,11 +62,12 @@ pub async fn start(state: &Arc<AppState>) -> Option<Listener> {
     }
     // Recovery never needs a login: root on the host may run the guest-power
     // commands (status, discard, save, resume, policy) and start/stop/list
-    // VMs through this socket (peer uid 0 only, mode 0600), the same way
+    // VMs and manage backups and backup jobs through this socket (peer uid 0 only, mode 0600), the same way
     // `horcrux-api incus ...` works.
     let app = routes()
         .merge(crate::api::guest_state::routes())
         .merge(crate::app::admin_vm_routes())
+        .merge(crate::api::backup::local_routes())
         .with_state(state.clone());
     Some(Listener(tokio::spawn(async move {
         let mut connections = JoinSet::new();

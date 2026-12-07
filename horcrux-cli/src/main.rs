@@ -1372,6 +1372,44 @@ pub enum NasCommands {
 
 use commands::auth::AuthCommands;
 
+/// Commands the root-only local admin socket serves (it has a fixed route
+/// list: anything else would get a 405 there and must use HTTPS + login).
+fn socket_serves(command: &Commands) -> bool {
+    matches!(command, Commands::Power { .. } | Commands::Backup { .. })
+        || matches!(
+            command,
+            Commands::Vm {
+                command: VmCommands::List
+                    | VmCommands::Show { .. }
+                    | VmCommands::Start { .. }
+                    | VmCommands::Stop { .. }
+                    | VmCommands::Restart { .. }
+                    | VmCommands::Delete { .. }
+            }
+        )
+}
+
+#[cfg(test)]
+mod socket_serves_tests {
+    use super::*;
+
+    fn serves(args: &[&str]) -> bool {
+        let mut argv = vec!["horcrux"];
+        argv.extend_from_slice(args);
+        socket_serves(&Cli::try_parse_from(argv).unwrap().command)
+    }
+
+    #[test]
+    fn only_routes_the_socket_has() {
+        assert!(serves(&["vm", "delete", "x"]));
+        assert!(serves(&["vm", "list"]));
+        assert!(serves(&["backup", "jobs"]));
+        assert!(serves(&["power", "status"]));
+        assert!(!serves(&["vm", "reset", "x"]));
+        assert!(!serves(&["vm", "clone", "t", "--name", "n"]));
+    }
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     let cli = Cli::parse();
@@ -1386,8 +1424,9 @@ async fn main() -> Result<()> {
     });
     let api_key = resolve_api_key(cli.api_key.as_deref(), cli.api_key_file.as_deref())?;
     // Root on the manager's host: the local admin socket, no login (so recovery
-    // never depends on a cached token that has expired). `power` and `vm` only.
-    let served = matches!(cli.command, Commands::Power { .. } | Commands::Vm { .. });
+    // never depends on a cached token that has expired). `power`, `backup` and the `vm` subcommands whose routes the socket serves
+    // (any other `vm` subcommand would get a 405 there).
+    let served = socket_serves(&cli.command);
     let sock = std::path::Path::new(api::LOCAL_ADMIN_SOCKET);
     let use_socket = api::prefer_local_socket(
         std::env::var_os("HORCRUX_SERVER").is_some() || cli.server != "https://localhost",

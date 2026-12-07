@@ -2095,7 +2095,7 @@ async fn emit_vm_state(state: &Arc<AppState>, vm: &VmConfig, old: &str) {
 pub(crate) fn admin_vm_routes() -> Router<Arc<AppState>> {
     Router::new()
         .route("/api/vms", get(list_vms))
-        .route("/api/vms/:id", get(get_vm))
+        .route("/api/vms/:id", get(get_vm).delete(delete_vm))
         .route("/api/vms/:id/start", post(start_vm))
         .route("/api/vms/:id/stop", post(stop_vm))
 }
