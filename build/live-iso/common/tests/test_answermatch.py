@@ -77,6 +77,106 @@ class Match(unittest.TestCase):
         self.assertTrue(AM.match(SURFACE, ident)[0])
 
 
+class OnePortMachine(unittest.TestCase):
+    """madammalkins 2026-12-08: the stick took the Surface's only USB port, the USB network adapter was unplugged, the live system had NO
+    network card, the entry's MAC list could never match and the machine was refused. A stick matches on DMI only; every refusal says
+    what it saw and what was expected (screen + AUTOINSTALL-REFUSED.txt on the stick)"""
+    NO_NIC = {"dmi": dict(SURFACE["dmi"]), "macs": []}
+
+    def test_dmi_only_rule_matches_with_no_nic_at_all(self):
+        self.assertTrue(AM.match({"dmi": SURFACE["dmi"]}, self.NO_NIC)[0])
+
+    def test_mac_rule_with_no_nic_says_so(self):
+        ok, why = AM.match(SURFACE, self.NO_NIC)
+        self.assertFalse(ok)
+        self.assertIn("NO network card", why[0])
+
+    def test_refusal_report_shows_seen_and_expected(self):
+        vol = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, vol, True)
+        entry(vol, "madammalkins", {"dmi": SURFACE["dmi"]})
+        dell = {"dmi": {"sys_vendor": "Dell Inc.", "product_name": "Latitude 7490"}, "macs": ["52:54:00:00:00:09"]}
+        with self.assertRaises(AM.Refused) as cm:
+            AM.select(vol, dell, log=lambda s: None)
+        r = cm.exception.report
+        self.assertIn("THIS MACHINE REPORTS:", r)
+        self.assertIn("dmi product_name = 'Latitude 7490'", r)
+        self.assertIn("network cards: 52:54:00:00:00:09", r)
+        self.assertIn("THE STICK EXPECTS (madammalkins):", r)
+        self.assertIn("dmi product_name = 'Surface with Windows 8 Pro'   DIFFERENT (this machine: 'Latitude 7490')", r)
+        with self.assertRaises(AM.Refused) as cm:
+            AM.check_answers({"match": SURFACE}, self.NO_NIC)
+        self.assertIn("network cards: NONE", cm.exception.report)
+        self.assertIn("NOT PRESENT", cm.exception.report)
+        self.assertIn("dmi sys_vendor = 'Microsoft Corporation'   OK", cm.exception.report)
+
+    def test_report_is_written_to_the_answers_volume_only(self):
+        vol = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, vol, True)
+        calls = []
+
+        def sh(cmd, timeout=60):
+            calls.append(cmd)
+            if cmd[0] == "blkid":
+                return 0, "/dev/sdz3\n"
+            return 0, ""
+        self.assertTrue(AM.write_report("HORCRUX-ANSWERS", "REFUSED: x\nTHIS MACHINE REPORTS:\n", sh, log=lambda s: None, mnt=vol))
+        self.assertEqual(calls[0], ["blkid", "-L", "HORCRUX-ANSWERS"])
+        self.assertEqual(calls[1], ["mount", "-o", "rw", "/dev/sdz3", vol])
+        self.assertEqual(calls[-1], ["umount", vol])
+        self.assertIn("THIS MACHINE REPORTS", open(os.path.join(vol, AM.REPORT_FILE)).read())
+        # no answers volume: nothing written anywhere, no exception
+        self.assertFalse(AM.write_report("HORCRUX-ANSWERS", "x", lambda c, timeout=60: (2, ""), log=lambda s: None, mnt=vol + "/x"))
+
+
+class AnswerStickTool(unittest.TestCase):
+    """mk-answer-stick.py refuses [match] macs (unless --allow-mac-match); a one-machine stick's GRUB shows seen vs. expected and lets the
+    installer decide; the init script shows the outcome big on the screen and keeps it on the stick"""
+    TOOL = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(COMMON))), "tools", "answer-stick", "mk-answer-stick.py")
+    INIT = os.path.join(COMMON, "overlay", "etc", "init.d", "live-installer")
+
+    def load(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("mkstick", self.TOOL)
+        m = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(m)
+        return m
+
+    def test_mac_match_refused_by_default(self):
+        m = self.load()
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        write(os.path.join(d, "answer.toml"), '[match]\nmacs = ["7c:c2:c6:48:86:80"]\ndmi = { sys_vendor = "Microsoft Corporation", '
+              'product_name = "Surface with Windows 8 Pro" }\n[media]\nconsume = true\n')
+        with self.assertRaises(SystemExit):
+            m.load_machine(f"madammalkins:xfce={d}")
+        self.assertEqual(m.load_machine(f"madammalkins:xfce={d}", allow_macs=True)["name"], "madammalkins")
+
+    def test_grub_one_machine_boots_the_installer_on_a_mismatch(self):
+        m = self.load()
+        mm = [{"name": "madammalkins", "iso": "xfce", "dmi": {"sys_vendor": "Microsoft Corporation", "product_name": "Surface with Windows 8 Pro"}}]
+        isos = {"xfce": {"args": ["root=live:UUID=x", "horcrux.autoinstall=1"], "uuid": "x", "kernel": "/boot/vmlinuz", "initrd": "/boot/initramfs.img"}}
+        g = m.grub_cfg(mm, isos, 3, [], "HORCRUX-ANSWERS")
+        self.assertIn("This machine reports: product_name='$hx_product_name' sys_vendor='$hx_sys_vendor'", g)
+        self.assertIn("This stick expects (madammalkins): product_name='Surface with Windows 8 Pro' sys_vendor='Microsoft Corporation'", g)
+        blk = g.split('if [ -z "$hx_machine" ]; then', 1)[1].split("\nfi\n", 1)[0]
+        self.assertIn("set hx_machine=madammalkins", blk)
+        self.assertNotIn("halt", blk)
+        g2 = m.grub_cfg(mm + [dict(mm[0], name="other", dmi={"product_name": "21KH"})], isos, 3, [], "HORCRUX-ANSWERS")
+        self.assertIn("halt", g2.split('if [ -z "$hx_machine" ]; then', 1)[1].split("\nfi\n", 1)[0])
+
+    def test_init_script_screen_and_stick_log(self):
+        s = open(self.INIT).read()
+        self.assertIn("INSTALL DONE", s)
+        self.assertIn("Remove the stick.", s)
+        self.assertIn("Plug in the network adapter.", s)
+        self.assertIn("AUTOINSTALL-LAST.log", s)
+        self.assertIn("REFUSED - THIS STICK DOES NOT INSTALL THIS MACHINE", s)
+        self.assertIn('autoinstall.onfail)" = poweroff', s)
+        r = subprocess.run(["sh", "-n", self.INIT], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+
 class Select(unittest.TestCase):
     def setUp(self):
         self.vol = tempfile.mkdtemp()

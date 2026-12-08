@@ -12,7 +12,12 @@ Layout of the <PROJ>-ANSWERS volume (ext4, FAT or ISO9660):
 
     [match]                            every criterion given must hold
     dmi = { product_name = "...", sys_vendor = "...", product_serial = "..." }   /sys/class/dmi/id/<key>, compared case- and space-insensitive
-    macs = ["aa:bb:cc:dd:ee:ff", ...]   at least ONE of them is the address of a NIC of this machine (wired, Wi-Fi or USB)
+    macs = ["aa:bb:cc:dd:ee:ff", ...]   at least ONE of them is the address of a NIC of this machine (wired, Wi-Fi or USB). NOT for a stick:
+                                       a machine with one USB port has its USB NIC unplugged while the stick is in, and a Wi-Fi card may have no
+                                       driver/firmware in the live system (madammalkins 2026-12-08: refused for that). Match a stick on dmi only.
+
+Every refusal says what it saw and what was expected (Refused.report: this machine's DMI strings + NIC addresses, every entry's [match]);
+the installer shows it on the screen and writes it to the answers volume (AUTOINSTALL-REFUSED.txt), so a refusal explains itself.
 
     [media]
     consume = true                     after AUTOINSTALL-OK: overwrite and delete this machine's answer file and profile on the volume (they hold the
@@ -43,7 +48,10 @@ ESP_TYPE = "c12a7328-f81f-11d2-ba4b-00a0c93ec93b"
 
 
 class Refused(Exception):
-    """this machine must not be installed from this medium: nothing may be written"""
+    """this machine must not be installed from this medium: nothing may be written. .report = what was seen vs. what was expected"""
+    def __init__(self, msg, report=""):
+        super().__init__(msg)
+        self.report = report or msg
 
 
 class AlreadyInstalled(Exception):
@@ -112,7 +120,11 @@ def match(rule, ident):
             why.append(f"dmi {k} is {have!r}, the entry wants {v!r}")
     macs = {str(m).lower() for m in rule.get("macs", [])}
     if macs and not macs & set(ident["macs"]):
-        why.append(f"none of the entry's {len(macs)} MAC address(es) is on this machine")
+        if not ident["macs"]:
+            why.append(f"the entry wants one of {len(macs)} MAC address(es) but this machine has NO network card right now "
+                       "(USB network adapter unplugged? Wi-Fi without a driver?)")
+        else:
+            why.append(f"none of the entry's {len(macs)} MAC address(es) is on this machine")
     return not why, why
 
 
@@ -135,7 +147,7 @@ def select(mnt, ident=None, log=print):
     ident = ident or identity()
     mdir = os.path.join(mnt, MACHINES)
     if os.path.isdir(mdir):
-        hits, done, why = [], [], []
+        hits, done, why, seen = [], [], [], []
         for name in sorted(os.listdir(mdir)):
             d = os.path.join(mdir, name)
             ans, mark = os.path.join(d, "answer.toml"), os.path.join(d, MARKER)
@@ -155,6 +167,7 @@ def select(mnt, ident=None, log=print):
                 raise Refused(f"machine entry {name}: unreadable answer file ({e})")
             if "match" not in a:
                 raise Refused(f"machine entry {name} has no [match] table: a multi-machine medium only installs machines it can identify")
+            seen.append((name, a["match"]))
             ok, reasons = match(a["match"], ident)
             if ok:
                 hits.append(Selection(name, ans, os.path.join(d, "profile"), f"{MACHINES}/{name}", a))
@@ -167,7 +180,8 @@ def select(mnt, ident=None, log=print):
             return hits[0]
         if done:
             raise AlreadyInstalled(f"machine entry {done[0]} was already installed from this medium (its answer file was consumed)")
-        raise Refused("no machine entry matches this machine (" + _ident_text(ident) + "): " + (" | ".join(why) or "the medium has no entries left"))
+        msg = "no machine entry matches this machine (" + _ident_text(ident) + "): " + (" | ".join(why) or "the medium has no entries left")
+        raise Refused(msg, report(ident, seen, "REFUSED: " + msg))
     ans = os.path.join(mnt, "answer.toml")
     if not os.path.exists(ans):
         mark = os.path.join(mnt, MARKER)
@@ -181,7 +195,8 @@ def select(mnt, ident=None, log=print):
     if "match" in a:
         ok, reasons = match(a["match"], ident)
         if not ok:
-            raise Refused("the answer file's [match] does not fit this machine (" + _ident_text(ident) + "): " + "; ".join(reasons))
+            msg = "the answer file's [match] does not fit this machine (" + _ident_text(ident) + "): " + "; ".join(reasons)
+            raise Refused(msg, report(ident, [("", a["match"])], "REFUSED: " + msg))
         log("AUTOINSTALL-MATCH the answer file's [match] fits this machine")
     return Selection("", ans, os.path.join(mnt, "profile"), "", a)
 
@@ -190,14 +205,70 @@ def check_answers(a, ident=None):
     """an answer file from anywhere (kernel arg URL/path): enforce its [match] (raises Refused)"""
     if "match" not in a:
         return
-    ok, reasons = match(a["match"], ident or identity())
+    ident = ident or identity()
+    ok, reasons = match(a["match"], ident)
     if not ok:
-        raise Refused("the answer file's [match] does not fit this machine (" + _ident_text(ident or identity()) + "): " + "; ".join(reasons))
+        msg = "the answer file's [match] does not fit this machine (" + _ident_text(ident) + "): " + "; ".join(reasons)
+        raise Refused(msg, report(ident, [("", a["match"])], "REFUSED: " + msg))
+
+
+REPORT_KEYS = ("sys_vendor", "product_name", "product_version", "product_serial", "product_sku", "product_family", "board_vendor", "board_name")
+
+
+def report(ident, entries, verdict):
+    """plain text for the screen and the stick: what this machine reports vs. what each entry wants (DMI strings and MACs are not secrets)"""
+    d = ident.get("dmi", {})
+    keys = list(REPORT_KEYS) + sorted({k for _n, r in entries for k in (r.get("dmi", {}) if isinstance(r, dict) else {})} - set(REPORT_KEYS))
+    out = [verdict, "", "THIS MACHINE REPORTS:"]
+    out += [f"  dmi {k} = {d[k]!r}" for k in keys if k in d]
+    out.append("  network cards: " + (", ".join(ident.get("macs", [])) or "NONE (no network card present)"))
+    for name, rule in entries:
+        out += ["", f"THE STICK EXPECTS ({name or 'answer.toml'}):"]
+        if not isinstance(rule, dict) or not rule:
+            out.append("  (no [match] table)")
+            continue
+        for k, v in sorted((rule.get("dmi") or {}).items()):
+            have = d.get(k)
+            ok = have is not None and _norm(have) == _norm(v)
+            out.append(f"  dmi {k} = {v!r}   {'OK' if ok else 'DIFFERENT (this machine: ' + repr(have) + ')'}")
+        if rule.get("macs"):
+            hit = {str(m).lower() for m in rule["macs"]} & set(ident.get("macs", []))
+            out.append(f"  one of the MACs {', '.join(rule['macs'])}   {'OK' if hit else 'NOT PRESENT'}")
+    return "\n".join(out) + "\n"
 
 
 def _ident_text(ident):
     d = ident["dmi"]
     return f"vendor {d.get('sys_vendor', '?')!r}, product {d.get('product_name', '?')!r}, {len(ident['macs'])} NIC address(es)"
+
+
+REPORT_FILE = "AUTOINSTALL-REFUSED.txt"
+
+
+def write_report(label, text, sh, log=print, mnt="/run/answers-report", when=None):
+    """put a refusal report on the answers volume (by label) so a refusal explains itself later. Only the stick is written. Never raises."""
+    import time
+    when = when or time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    try:
+        rc, dev = sh(["blkid", "-L", label])
+        if rc != 0 or not dev.strip():
+            log(f"AUTOINSTALL-REPORT not written: no volume labelled {label}")
+            return False
+        os.makedirs(mnt, exist_ok=True)
+        if sh(["mount", "-o", "rw", dev.strip(), mnt])[0] != 0:
+            log(f"AUTOINSTALL-REPORT not written: cannot mount {dev.strip()} read-write")
+            return False
+        try:
+            with open(os.path.join(mnt, REPORT_FILE), "w") as f:
+                f.write(f"# written by the installer {when}: this machine was refused, nothing was written to its disks\n" + text)
+            os.sync()
+        finally:
+            sh(["umount", mnt])
+        log(f"AUTOINSTALL-REPORT written to {REPORT_FILE} on the {label} volume of the stick")
+        return True
+    except Exception as e:  # noqa
+        log(f"AUTOINSTALL-REPORT not written: {e}")
+        return False
 
 
 def remember(dev, sel, path=SELECTED):

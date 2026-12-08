@@ -22,7 +22,10 @@ Image layout (GPT, UEFI; every partition 1 MiB aligned):
   2..n  the ISO9660 file system of each image, byte for byte (partitions marked read-only, hidden, no automount).
   last  <PROJ>-ANSWERS (ext4): machines/<name>/answer.toml + profile/, files 0600 root, directories 0700 (they hold hashes and the disk passphrase).
 
-The installer then checks the machine again with the full [match] (DMI + NIC addresses) and refuses before touching any disk.
+The installer then checks the machine again with the full [match] and refuses before touching any disk. A stick matches on DMI only
+(sys_vendor + product_name [+ product_serial]): [match] macs is refused here (one-port machines run the install with no NIC at all).
+On a mismatch GRUB prints what the machine reports and what the stick expects; a ONE-machine stick then boots the installer anyway,
+which refuses (screen + AUTOINSTALL-REFUSED.txt on the stick); a multi-machine stick halts.
 Needs: sfdisk, sgdisk, mkfs.vfat, mtools, mke2fs, fakeroot, osirrox (xorriso), unsquashfs, blkid. Runs as an ordinary user (image file only).
 BIOS boot is not provided (UEFI machines only).
 """
@@ -130,12 +133,25 @@ def grub_cfg(machines, isos, timeout, extra, answers_label, assume=None):
         for c in reversed(cond):
             body = f"if {c}; then {body}; fi"
         out.append(body)
+    seen = " ".join(f"{k}='$hx_{k}'" for k in keys) if not assume else ""
     out += ['if [ -z "$hx_machine" ]; then',
-            '    echo "This stick does not install this machine (no entry matches its SMBIOS strings). Nothing was written."',
-            '    echo "Powering off in 30 seconds."',
-            "    sleep 30",
-            "    halt",
-            "fi",
+            f'    echo "This machine reports: {seen}"']
+    for m in machines_sel:
+        want = " ".join(f"{k}='{v}'" for k, v in sorted(m["dmi"].items()))
+        out.append(f'    echo "This stick expects ({m["name"]}): {want}"')
+    if len(machines_sel) == 1:
+        # ONE machine: GRUB compares raw SMBIOS bytes exactly (trailing blanks, case); the installer compares the normalised strings
+        # again with the full [match], refuses before any disk is touched and leaves the reason on the stick. So boot it and let it decide
+        out += ['    echo "Different strings: starting the installer anyway; it checks again and REFUSES before touching any disk"',
+                '    echo "(the reason is then shown on the screen and saved on the stick as AUTOINSTALL-REFUSED.txt)."',
+                "    sleep 15",
+                f"    set hx_machine={machines_sel[0]['name']}"]
+    else:
+        out += ['    echo "This stick does not install this machine (no entry matches its SMBIOS strings). Nothing was written."',
+                '    echo "Powering off in 60 seconds."',
+                "    sleep 60",
+                "    halt"]
+    out += ["fi",
             'if [ -f "($hx_answers)/machines/$hx_machine/INSTALLED" ]; then',
             '    echo "$hx_machine is already installed from this stick: starting the installed system from its own disk."',
             "    sleep 3",
@@ -160,7 +176,7 @@ def grub_cfg(machines, isos, timeout, extra, answers_label, assume=None):
     return "\n".join(out)
 
 
-def load_machine(spec):
+def load_machine(spec, allow_macs=False):
     m = re.match(r"^([^:=]+):([^=]+)=(.+)$", spec)
     if not m:
         die(f"--machine {spec!r}: want NAME:ISOKEY=DIR")
@@ -176,6 +192,11 @@ def load_machine(spec):
     dmi = {k: str(v) for k, v in (rule.get("dmi") or {}).items() if k in GRUB_DMI}
     if not dmi:
         die(f"{ans}: [match] dmi needs at least one key GRUB can read ({', '.join(GRUB_DMI)}) to pick the image")
+    if rule.get("macs") and not allow_macs:
+        die(f"{ans}: [match] macs on an answer stick: a machine with one USB port has its USB network adapter unplugged while the stick "
+            "is in (and a Wi-Fi card may have no driver in the live system), so a MAC match refuses the very machine it is for "
+            "(madammalkins 2026-12-08). Match on dmi only (sys_vendor + product_name, + product_serial when it is reliable); "
+            "--allow-mac-match overrides")
     if not (a.get("media") or {}).get("consume"):
         print(f"note: {name}: [media] consume is not set: its answer file (passphrase, hashes) stays on the stick after the install", file=sys.stderr)
     return {"name": name, "iso": key, "dir": d, "dmi": dmi}
@@ -255,6 +276,8 @@ def main(argv=None):
     ap.add_argument("--arg", action="append", default=[], help="extra kernel argument for every install entry")
     ap.add_argument("--assume-machine", metavar="NAME", help="TEST ONLY: skip the SMBIOS pick in GRUB and boot NAME's entry (images "
                     "whose GRUB has no smbios); the installer's [match] still refuses a wrong machine")
+    ap.add_argument("--allow-mac-match", action="store_true", help="accept [match] macs (refused by default: a stick must not depend on "
+                    "a network card being plugged in)")
     ap.add_argument("--no-reboot", action="store_true", help="do not add <proj>.autoinstall.after=reboot (the machine powers off when done)")
     a = ap.parse_args(argv)
     if not a.iso or not a.machine:
@@ -276,7 +299,7 @@ def main(argv=None):
         if len(projs) != 1:
             die(f"images of different products on one stick: {sorted(projs)}")
         proj = projs.pop()
-        machines = [load_machine(s) for s in a.machine]
+        machines = [load_machine(s, a.allow_mac_match) for s in a.machine]
         for m in machines:
             if m["iso"] not in isos:
                 die(f"machine {m['name']}: no --iso {m['iso']}=...")
@@ -292,7 +315,7 @@ def main(argv=None):
         dup = [v for v in sigs.values() if len(v) > 1]
         if dup:
             die(f"machines with identical GRUB-readable DMI strings cannot be told apart at boot: {dup}")
-        extra = list(a.arg) + ([] if a.no_reboot else [f"{proj}.autoinstall.after=reboot"])
+        extra = list(a.arg) + ([] if a.no_reboot else [f"{proj}.autoinstall.after=reboot", f"{proj}.autoinstall.onfail=poweroff"])
         label = f"{proj.upper()}-ANSWERS"
         if a.assume_machine and a.assume_machine not in names:
             die(f"--assume-machine {a.assume_machine}: no such machine")

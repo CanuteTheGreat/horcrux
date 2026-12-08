@@ -6,13 +6,23 @@
 check() { return 255; }
 depends() { echo base; }
 installkernel() {
+    # USB NICs are hot-plugged at the prompt on one-port machines (madammalkins: the port held the install stick): udev loads these by modalias
+    # whenever the adapter appears, and hx-net-up keeps looking for a NIC until the disk is unlocked
     # wired NICs seen on Horcrux machines (Intel I219/I210/I225, Realtek, Broadcom, USB Ethernet docks/dongles) + the USB stack a USB NIC needs
-    instmods e1000e e1000 igb igc ixgbe r8169 r8152 tg3 bnx2 atlantic ax88179_178a asix ax88179 cdc_ncm cdc_ether cdc_eem usbnet r8153_ecm smsc95xx lan78xx mii \
+    instmods e1000e e1000 igb igc ixgbe r8169 r8152 tg3 bnx2 atlantic ax88179_178a asix ax88179 cdc_ncm cdc_ether cdc_eem usbnet r8153_ecm smsc95xx lan78xx mii rndis_host cdc_subset \
         xhci_pci xhci_hcd xhci_pci_renesas ehci_pci ehci_hcd uhci_hcd ohci_pci usbcore usb_common virtio_net || :
 }
 install() {
     local d=/etc/horcrux/unlock
     inst_multiple dropbear ip dhcpcd stty cryptsetup zfs zpool tr cat sleep kill grep cut sed
+    # the waiting-for-network banner in a big console font (optional: the banner works without it)
+    inst_multiple -o setfont
+    local f
+    for f in ter-v32b ter-132b latarcyrheb-sun32; do
+        for p in /usr/share/consolefonts/$f.psf.gz /usr/share/consolefonts/$f.psfu.gz /usr/share/kbd/consolefonts/$f.psf.gz /usr/share/kbd/consolefonts/$f.psfu.gz; do
+            [ -f "$p" ] && { inst_simple "$p" /usr/share/consolefonts/hx-big.psf.gz; break 2; }
+        done
+    done
     inst_libdir_file 'libnss_files*'
     if [ ! -s "$d/dropbear_ed25519_host_key" ] || [ ! -s "$d/authorized_keys" ]; then
         dwarn "horcrux-sshunlock: $d/dropbear_ed25519_host_key or $d/authorized_keys missing: the ssh unlock is NOT built in"

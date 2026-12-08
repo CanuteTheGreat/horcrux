@@ -359,7 +359,8 @@ installer). Nothing is written to any disk.
 ```toml
 [match]                                   # every criterion given must hold
 dmi = { sys_vendor = "LENOVO", product_name = "21AB", product_serial = "PF0ABCDE" }   # /sys/class/dmi/id/<key>, case/space-insensitive
-macs = ["02:00:00:12:34:56"]              # at least one of them must be a NIC address of this machine (wired, Wi-Fi or USB)
+macs = ["02:00:00:12:34:56"]              # at least one of them must be a NIC address of this machine (wired, Wi-Fi or USB);
+                                          #   NOT on a USB stick (mk-answer-stick.py refuses it): see "One-port machines" below
 
 [media]                                   # only for answer files read from a HORCRUX-ANSWERS volume
 consume = true                            # after AUTOINSTALL-OK: zero-fill and delete this entry's answer file + profile on the volume
@@ -377,6 +378,22 @@ HORCRUX-ANSWERS/machines/<name>/profile/        optional machine-profile bundle 
 HORCRUX-ANSWERS/machines/<name>/INSTALLED       left by consume (the [match] table + hostname + time, no secrets)
 HORCRUX-ANSWERS/machines/<name>/boot.cfg        left by consume (UEFI): GRUB snippet that boots the installed disk (its ESP UUID)
 ```
+
+Every refusal explains itself: the screen shows what the machine reports (its DMI strings and NIC addresses, or "network cards: NONE")
+next to what the stick expects, key by key (`OK` / `DIFFERENT` / `NOT PRESENT`), for `autoinstall.refusedwait` seconds (default 600)
+before the power-off, and the same text is written to `AUTOINSTALL-REFUSED.txt` on the answers volume (only the stick is written).
+Every unattended run also leaves `AUTOINSTALL-LAST.log` there (the `AUTOINSTALL-*` lines only, never the answer file).
+
+**One-port machines** (a Surface Pro: the stick takes the only USB port, so the USB network adapter is unplugged during the whole
+install): match on `dmi` only, and give the machine profile an `[offline]` payload (`horcrux-profile stage-offline DIR` on a networked
+throw-away copy of the same image: binary packages + ::gentoo) so the install needs no network at all (no DHCP, DNS, binhost, NTP).
+When it is done the screen says **INSTALL DONE - 1. Remove the stick. 2. Plug in the network adapter.** and the machine restarts into
+the installed disk (BootNext), where the initramfs shows the same words and waits; with `[unlock] ssh = true` it keeps looking for a
+wired NIC for as long as the prompt waits (USB adapters: r8152, ax88179_178a, asix, cdc_ether/ncm, rndis_host, ... are in the
+initramfs), takes a DHCP lease on whatever adapter appears and its key holder unlocks it over ssh: nobody types anything on the
+machine. A failed install on a stick (`autoinstall.onfail=poweroff`, set by mk-answer-stick.py) shows the reason, keeps it on the
+stick and powers off instead of restarting into the stick and installing again. CI: `common/answer-stick-test.py` (no NIC in the VM,
+NIC hot-plugged at the unlock prompt, a foreign machine refused with its report on the stick).
 
 Exactly one entry must match (none, or more than one = `AUTOINSTALL-REFUSED`, power off). A machine whose entry was consumed gets
 `AUTOINSTALL-ALREADY-INSTALLED` and is not installed again.

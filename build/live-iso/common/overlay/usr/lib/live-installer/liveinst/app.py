@@ -713,6 +713,15 @@ def apply_machine_profile(profile, c, answers_path=None, say=print):
     return mp
 
 
+def refused_report(profile, e, say):
+    """a refusal explains itself: what this machine reports vs. what the stick expects, on the screen (indented AUTOINSTALL-REPORT lines,
+    the console shows them until the power-off) and in AUTOINSTALL-REFUSED.txt on the answers volume (only the stick is written)"""
+    from . import answermatch as AM
+    for line in (getattr(e, "report", "") or str(e)).splitlines():
+        say("AUTOINSTALL-REPORT " + line)
+    AM.write_report(f"{profile['name'].upper()}-ANSWERS", getattr(e, "report", "") or str(e), S.sh, log=say)
+
+
 def unattended(profile, answers_path, halt=True):
     def say(s):
         print(s, flush=True)
@@ -726,6 +735,7 @@ def unattended(profile, answers_path, halt=True):
     except AM.Refused as e:
         say(f"AUTOINSTALL-REFUSED {e}")
         say("AUTOINSTALL-REFUSED nothing was written to any disk")
+        refused_report(profile, e, say)
         return 4
     except Exception:  # noqa - a syntax error is reported by config_from_answers below
         raw = {}
@@ -833,6 +843,7 @@ def main(argv=None):
             except AM.Refused as e:
                 print(f"AUTOINSTALL-REFUSED {e}", flush=True)
                 print("AUTOINSTALL-REFUSED this medium does not install this machine; nothing was written to any disk", flush=True)
+                refused_report(profile, e, lambda l: print(l, flush=True))
                 return 4
             except AM.AlreadyInstalled as e:
                 print(f"AUTOINSTALL-ALREADY-INSTALLED {e}", flush=True)

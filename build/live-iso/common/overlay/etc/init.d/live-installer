@@ -3,7 +3,10 @@
 #   <proj>.installer=1   guided installer on tty1 (or on the serial UART when console= names one)
 #   <proj>.autoinstall=1 unattended install driven by an answer file (see docs/ISO-INSTALL.md)
 #   <proj>.autoinstall.after=reboot  restart (sysrq) instead of poweroff when done/failed; <proj>.autoinstall.log=UUID=<vfat> copies the log there
-#   AUTOINSTALL-REFUSED (answer [match] / multi-machine medium: not this machine) always powers off, nothing written
+#   AUTOINSTALL-REFUSED (answer [match] / multi-machine medium: not this machine) always powers off, nothing written (the screen shows
+#   what was seen vs. expected for autoinstall.refusedwait=SECONDS, default 600; the stick keeps AUTOINSTALL-REFUSED.txt + AUTOINSTALL-LAST.log)
+#   after=reboot: OK -> "INSTALL DONE remove the stick, plug in the network adapter" then restart; FAILED -> restart, or with
+#   <proj>.autoinstall.onfail=poweroff (answer sticks) the reason on the screen + the stick and a power-off (never a reinstall loop)
 #   neither              root shell on the consoles (the live system; sshd is OFF, root password is locked)
 description="Live session: guided installer / unattended install / console shells"
 depend() { need localmount; after local sysklogd dhcpcd; before live-serial; }
@@ -30,6 +33,22 @@ set_tty1() {
 # copy the (possibly partial) install log to the vfat volume named by <proj>.autoinstall.log=UUID=<esp> (only when it still exists: the disk may have been erased)
 copy_install_log() {
 	lg=$(cmdarg "$1" autoinstall.log | sed 's/^UUID=//'); [ -z "$lg" ] || { mkdir -p /run/autoinstall-log && mount -t vfat "/dev/disk/by-uuid/$lg" /run/autoinstall-log 2>/dev/null && { mkdir -p /run/autoinstall-log/EFI/HXSTAGE; cp /var/log/autoinstall.log /run/autoinstall-log/EFI/HXSTAGE/autoinstall.log 2>/dev/null; sync; umount /run/autoinstall-log 2>/dev/null; }; }
+}
+
+# big plain text on the machine's own screen (tty1: the largest console font the image has), also on /dev/console (serial in the lab)
+big_screen() {
+	for f in ter-v32b ter-132b ter-v28b latarcyrheb-sun32; do setfont -C /dev/tty1 "$f" 2>/dev/null && break; done
+	{ printf '\033[2J\033[H\n'; cat; } > /dev/tty1 2>/dev/null
+}
+
+# the outcome of an unattended run on the answers volume of the stick (AUTOINSTALL-*.log: only the AUTOINSTALL-/ANSWER-FILE-ERROR/
+# MACHINE-PROFILE lines, never the answer file), so the stick explains a refusal or a failure later, read on any other machine
+stick_log() {
+	lab=$(echo "$1" | tr a-z A-Z)-ANSWERS; d=$(blkid -L "$lab" 2>/dev/null); [ -n "$d" ] || return 0
+	mkdir -p /run/answers-log && mount -o rw "$d" /run/answers-log 2>/dev/null || return 0
+	grep -a -E '^(AUTOINSTALL-|ANSWER-FILE-ERROR|MACHINE-PROFILE|INSTALLER-)' /var/log/autoinstall.log > /run/answers-log/AUTOINSTALL-LAST.log 2>/dev/null
+	sync; umount /run/answers-log 2>/dev/null
+	return 0
 }
 
 # Unattended restart flow: an install that never ends must not strand the machine (gringotts, 2026-11-07: answered ping for hours, every port closed,
@@ -72,13 +91,39 @@ start() {
 		if grep -q '^AUTOINSTALL-REFUSED' /var/log/autoinstall.log; then
 			# wrong machine ([match] of the answer file / no entry of a multi-machine medium fits): nothing was written. Power off, whatever
 			# after= says: never restart into the medium again (a loop) and never offer the guided installer on a machine nobody asked to install
-			echo "AUTOINSTALL-POWEROFF refused: this medium does not install this machine (nothing was written)" >/dev/console
-			sync; sleep 15; echo 1 > /proc/sys/kernel/sysrq; echo o > /proc/sysrq-trigger
+			# the screen says what was seen and what was expected (liveinst answermatch.report; also AUTOINSTALL-REFUSED.txt on the stick)
+			# and stays readable for <proj>.autoinstall.refusedwait=SECONDS (default 600) before the power-off
+			stick_log "$p"
+			rw=$(cmdarg "$p" autoinstall.refusedwait); case "$rw" in ''|*[!0-9]*) rw=600 ;; esac
+			{ echo "  REFUSED - THIS STICK DOES NOT INSTALL THIS MACHINE"; echo "  Nothing was written to this machine's disks."; echo
+			  grep -a '^AUTOINSTALL-REPORT ' /var/log/autoinstall.log | sed 's/^AUTOINSTALL-REPORT /  /'
+			  echo; echo "  (saved on the stick as AUTOINSTALL-REFUSED.txt; powering off in $((rw / 60)) min)"; } | big_screen
+			echo "AUTOINSTALL-POWEROFF refused: this medium does not install this machine (nothing was written); power off in ${rw}s" >/dev/console
+			sync; sleep "$rw"; echo 1 > /proc/sys/kernel/sysrq; echo o > /proc/sysrq-trigger
 			return 0
 		fi
 		if [ "$after" = reboot ]; then
 			# NOT /sbin/reboot: the live medium may live on the disk the installer just erased; sysrq needs no file from it
 			copy_install_log "$p"
+			stick_log "$p"
+			if grep -q '^AUTOINSTALL-OK' /var/log/autoinstall.log; then
+				# one-port machines (madammalkins): the stick is not needed any more; the installed system waits at its disk prompt and is
+				# unlocked over the network once a USB network adapter is plugged in (initramfs ssh unlock waits for a NIC for as long as it takes)
+				{ echo "  INSTALL DONE"; echo; echo "  1. Remove the stick."; echo "  2. Plug in the network adapter."; echo
+				  echo "  The machine restarts now and waits. It is unlocked over"; echo "  the network: nothing to type."; } | big_screen
+				echo "AUTOINSTALL-DONE remove the stick, plug in the network adapter (restart in 20 s)" >/dev/console
+				sync; sleep 20
+			elif [ "$(cmdarg "$p" autoinstall.onfail)" = poweroff ]; then
+				# <proj>.autoinstall.onfail=poweroff (answer sticks, mk-answer-stick.py): a failed install must not restart into the stick and
+				# install again (a loop): say why on the screen, keep the reason on the stick (AUTOINSTALL-LAST.log), power off after
+				# <proj>.autoinstall.refusedwait seconds (default 600). Without it a failure restarts into the disk as before (disk-staged labs)
+				rw=$(cmdarg "$p" autoinstall.refusedwait); case "$rw" in ''|*[!0-9]*) rw=600 ;; esac
+				{ echo "  INSTALL FAILED"; echo; grep -a -E '^(AUTOINSTALL-FAILED|ANSWER-FILE-ERROR)' /var/log/autoinstall.log | tail -3 | cut -c1-200 | sed 's/^/  /'
+				  echo; echo "  (saved on the stick as AUTOINSTALL-LAST.log; powering off in $((rw / 60)) min)"; } | big_screen
+				echo "AUTOINSTALL-POWEROFF failed: power off in ${rw}s (no restart into the stick)" >/dev/console
+				sync; sleep "$rw"; echo 1 > /proc/sys/kernel/sysrq; echo o > /proc/sysrq-trigger
+				return 0
+			fi
 			echo "AUTOINSTALL-REBOOT after=reboot" >/dev/console; sync; sleep 3; echo 1 > /proc/sys/kernel/sysrq; echo b > /proc/sysrq-trigger
 			return 0
 		fi

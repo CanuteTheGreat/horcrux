@@ -47,10 +47,10 @@ if [ "${APT_DROP_PPAS:-1}" = 1 ]; then
     case $f in *.sources) rm -f "$f" ;; *) sed -i -E '/ppa\.launchpad(content)?\.net/d' "$f" ;; esac
   done
 fi
-host_deps() { apt-get update -qq && apt-get install -y -qq --no-install-recommends $QEMU_PKGS swtpm qemu-utils python3 curl ca-certificates openssh-client sshpass e2fsprogs openssl gnupg gpgv xorriso squashfs-tools gdisk dosfstools mtools binutils rsync >/dev/null; }
+host_deps() { apt-get update -qq && apt-get install -y -qq --no-install-recommends $QEMU_PKGS swtpm qemu-utils python3 curl ca-certificates openssh-client sshpass e2fsprogs openssl gnupg gpgv xorriso squashfs-tools gdisk dosfstools mtools binutils rsync fakeroot fdisk >/dev/null; }
 # An archive outage (archive.ubuntu.com answered 521 for ~20 min, run 32726) must not fail a 2 h daily: retry with backoff
 # (20/60/120/240 s), and skip apt entirely when the runner image already carries every tool.
-deps_present() { for c in qemu-img swtpm xorriso mksquashfs sgdisk mkfs.vfat mcopy sshpass rsync openssl gpgv curl python3 ssh; do command -v "$c" >/dev/null 2>&1 || return 1; done; command -v ${QEMU_BIN:-qemu-system-x86_64} >/dev/null 2>&1; }
+deps_present() { for c in qemu-img swtpm xorriso mksquashfs sgdisk mkfs.vfat mcopy sshpass rsync openssl gpgv curl python3 ssh fakeroot sfdisk debugfs; do command -v "$c" >/dev/null 2>&1 || return 1; done; command -v ${QEMU_BIN:-qemu-system-x86_64} >/dev/null 2>&1; }
 if [ "${HOST_DEPS_SKIP_IF_PRESENT:-1}" = 1 ] && deps_present; then
   echo "host deps already present, skipping apt"
 else
@@ -272,6 +272,20 @@ if [ "$result" = pass ]; then
     if [ "$rc" != 0 ]; then failed_list="$failed_list $name"; [ -z "$failed_step" ] && fail "qemu-$name" "$(grep -E '^\[FAIL\]' "$EVI/test-$name.log" | head -1)"; fi
   elif [ "$ARCH" = x86_64 ] && [ -n "${SECUREBOOT_SIGNING_KEY:-}" ]; then
     fail secureboot "SECUREBOOT_SIGNING_KEY is set but the ISO carries no signed boot chain"
+  fi
+  if [ "$PROJECT" = horcrux ] && [ "$IMG_DE" != server ] && [ "$ARCH" = x86_64 ] && [ "$ARCH" = "$HOST_ARCH" ] && [ -e /dev/kvm ]; then
+    # ONE-PORT MACHINE answer stick (madammalkins 2026-12-08: the stick held the Surface's only USB port, the install ran with NO network
+    # card and the stick's MAC match refused it): tools/answer-stick/mk-answer-stick.py stick, DMI-only [match], NO NIC in the VM:
+    # install with no network, INSTALL DONE on the screen, restart into the installed disk (not the stick), stick pulled, USB NIC
+    # hot-plugged at the unlock prompt, ssh unlock over it; foreign SMBIOS: refused before any disk access, seen-vs-expected report on
+    # the screen and on the stick, 0 bytes on the disk. --assume-machine when this image's signed GRUB has no smbios module.
+    name=answer-stick-one-port
+    asm=""; xorriso -osirrox on -indev "$ISO" -extract /EFI/BOOT "$EVI/.sbchk" >/dev/null 2>&1; grep -aqs smbios "$EVI"/.sbchk/grubx64.efi "$EVI"/.sbchk/*.EFI 2>/dev/null || asm=--assume-machine; rm -rf "$EVI/.sbchk"
+    echo "::group::QEMU test $name"
+    with_deadline 3000 python3 -u "$HERE/answer-stick-test.py" --iso "$ISO" --out "$EVI/$name" $asm 2>&1 | tee "$EVI/test-$name.log" | tail -40
+    rc=${PIPESTATUS[0]}
+    echo "::endgroup::"
+    if [ "$rc" != 0 ]; then grep -a -E '^\[(PASS|FAIL)\]' "$EVI/test-$name.log" | cut -c1-400 || true; failed_list="$failed_list $name"; [ -z "$failed_step" ] && fail "qemu-$name" "$(grep -E '^\[FAIL\]' "$EVI/test-$name.log" | head -1)"; fi
   fi
   if [ "$PROJECT" = horcrux ] || { [ "$PROJECT" = patronus ] && [ "$ARCH" = x86_64 ]; }; then
     # (both products boot an installed system with GRUB: Horcrux ships the menu scripts in sys-apps/horcrux-core, Patronus in net-firewall/patronus;
