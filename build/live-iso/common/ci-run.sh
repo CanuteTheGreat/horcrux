@@ -393,7 +393,11 @@ run_tests() {   # one pass over the whole test plan; PLANNING=1 only lists it (w
     rm -f "$EVI/$name"/install/target*.qcow2 "$EVI/$name"/install/answers.img
     if [ "$rc" != 0 ]; then failed_list="$failed_list $name"; [ -z "$failed_step" ] && fail "qemu-$name" "$(grep -aE '^\[FAIL\]|^RESULT gnome-vm-gate' "$EVI/test-$name.log" | head -1)"; fi
   fi
-  if [ "$IMG_DE" = server ] && [ "$PROJECT" = horcrux ] && want server-headless-zfs-enc; then
+  # ONE encrypted-ZFS headless gate per architecture per night under TCG (iso-speed 2026-12-07: ~2.4 h of emulation each): the openrc image runs it (it also carries the
+  # ssh-unlock gate); the systemd aarch64 image skips it. Still covered: systemd + encrypted ZFS + serial reboot on x86_64 KVM (same dracut/zfs code, nightly),
+  # and arm64 boot/initramfs/ZFS-unlock on the openrc aarch64 gate; the systemd aarch64 image keeps its auto-install, ZFS-mirror, Secure Boot, grub-autoboot and boot-modes runs.
+  # Set ZFS_GATE_EVERY_IMAGE=1 to run it anyway.
+  if [ "$IMG_DE" = server ] && [ "$PROJECT" = horcrux ] && { [ "$INIT" = openrc ] || [ -e /dev/kvm ] || [ -n "${ZFS_GATE_EVERY_IMAGE:-}" ]; } && want server-headless-zfs-enc; then
     # HEADLESS SERVER GATE (server-first, both architectures): encrypted-ZFS answer-file install, then a REBOOT into the installed system on the SERIAL console only
     # (no VGA, no USB keyboard) with the NIC link down at boot (late network), months-off RTC on every boot, and the same regression gates as the desktop:
     # chrony steps the clock, package-contents-complete, kernel module builds, zfs module dist-kernel rule, shadow reuse, no autologin, web UI reachable,
