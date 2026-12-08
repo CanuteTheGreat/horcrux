@@ -203,7 +203,8 @@ class ZRun(qt.Runner):
 
     def sh(self, cmd, timeout=None):
         # the default scales with the emulation factor: under TCG a command that takes 20 s on KVM (systemctl list-unit-files, qfile) needs minutes
-        return qt.ssh(qt.FWD_SSH, self.key, cmd, timeout=int(qt.T(60)) if timeout is None else timeout)
+        # an explicit timeout is a KVM-speed budget too: scale it by the emulation factor (run 42756: zfsforce_checks' 120 s expired on the aarch64 TCG guest after the rollback boot -> three bogus [FAIL]s from `None` output)
+        return qt.ssh(qt.FWD_SSH, self.key, cmd, timeout=int(qt.T(60)) if timeout is None else int(qt.T(timeout)))
 
     def sh_until(self, cmd, ok, label, tries=4, pause=20):
         """`sh` for a status query that can answer empty or late while an emulated guest is still busy (systemd's manager answers `systemctl list-unit-files`
