@@ -183,17 +183,35 @@ def define(args):
         if fs == "zfs":
             m.check("newest-initramfs-has-zfs", re.search(rf"initramfs-{re.escape(kv)}[^\n]*\n[1-9]", k) is not None or re.search(r"\n[1-9]\d*\n", k) is not None, k)
 
-        m.phase("reboot")
-        n.succeed("sync")
-        n.reboot()
-        n.wait_for_ssh(300)
-        n.wait_for_unit(P["svc"], 300)
-        n.wait_until(lambda: n.http("web", P["health"])[0] == 200, 300, 5, "web health 200")
-        run_k = n.succeed("uname -r").strip()
-        m.check("reboots-on-the-newest-installed-kernel", run_k in kv or kv in run_k, f"running {run_k}, newest {kv}")
+        def reboot_and_wait():
+            n.succeed("sync")
+            try:
+                n.execute("reboot", timeout=15)
+            except Exception:    # noqa: BLE001 - the connection drops with the guest
+                pass
+            n.ssh_ok = n.shell_ready = False
+            time.sleep(25)
+            n.wait_for_ssh(600)
+            n.wait_for_unit(P["svc"], 600)
+            n.wait_until(lambda: n.http("web", P["health"])[0] == 200, 600, 5, "web health 200")
+            return n.succeed("uname -r").strip()
+
+        m.phase("reboot 1: the trial boot of the new kernel (GRUB next_entry, previous kernel stays the known-good default)")
+        env0 = n.succeed("grub-editenv /boot/grub/grubenv list 2>&1; true")
+        m.note("grubenv-before-reboot", True, env0)
+        k1 = reboot_and_wait()
+        m.check("first-reboot-boots-the-newest-installed-kernel", k1 in kv or kv in k1, f"running {k1}, newest {kv}\ngrubenv before:\n{env0}")
         m.check("product-healthy-after-reboot", True, P["health"])
         fl = n.succeed("rc-status -f ini 2>/dev/null | grep -i crashed; systemctl --failed --no-legend 2>/dev/null; true")
         m.check("no-failed-services-after-reboot", not fl.strip(), fl)
+
+        m.phase("the new kernel is confirmed good (horcrux-be mark-good) and becomes the default: reboot 2 boots it again")
+        n.wait_until(lambda: "hx_be_tries=x" not in n.execute("grub-editenv /boot/grub/grubenv list 2>&1", 30)[1], 900, 15, "mark-good clears hx_be_tries")
+        env1 = n.succeed("grub-editenv /boot/grub/grubenv list 2>&1; true")
+        m.note("grubenv-after-mark-good", True, env1)
+        k2 = reboot_and_wait()
+        m.check("second-reboot-boots-the-new-kernel-as-default", k2 in kv or kv in k2, f"running {k2}, newest {kv}\ngrubenv:\n{env1}")
+        m.check("previous-kernel-entry-kept-for-rollback", n.execute("grep -c 'previous kernel' /boot/grub/grub.cfg", 30)[1].strip() not in ("", "0"), "")
         n.power_off()
         shutil.rmtree(os.path.dirname(key), ignore_errors=True)
 
