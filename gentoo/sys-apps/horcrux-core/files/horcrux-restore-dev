@@ -75,6 +75,23 @@ def candidates(root):
     return out
 
 
+def slot_atoms(root, cp):
+    """cat/pkg:SLOT of every installed instance of cat/pkg (a multi-slot package such as llvm-core/llvm must come back in the slot that is installed,
+    not in the newest one the binhost has)"""
+    cat, pn = cp.split("/")
+    base = os.path.join(root, "var/db/pkg", cat)
+    out = set()
+    if os.path.isdir(base):
+        for d in os.listdir(base):
+            if re.match(re.escape(pn) + r"-\d", d):
+                try:
+                    slot = open(os.path.join(base, d, "SLOT")).read().strip().split("/")[0]
+                except OSError:
+                    continue
+                out.add(f"{cp}:{slot}")
+    return sorted(out) or [cp]
+
+
 def plan_source_builds(text):
     """cat/pkg-ver of every `[ebuild` line of an `emerge -pq` listing"""
     res = []
@@ -160,6 +177,7 @@ def main(argv=None):
     rc = 0
     try:
         cands = candidates(a.root)
+        a_root = a.root
         base_db = os.path.join(a.root, "var/db/pkg")
         for cp in ALWAYS:
             c, pn = cp.split("/")
@@ -184,8 +202,10 @@ def main(argv=None):
             return 0
         # only what the binhost has a binary for: a missing binary would be a source build of its own, without its dependencies' headers
         base = ["emerge", "--oneshot", "--nodeps", "--usepkg", "--getbinpkg", "--color=n", "--nospinner"]
-        pp = subprocess.run(base + ["--pretend", "--quiet"] + sorted(want), capture_output=True, text=True)
-        atoms = sorted(set(binary_atoms(pp.stdout)) & want)
+        every = sorted(a for cp in want for a in slot_atoms(a_root, cp))
+        pp = subprocess.run(base + ["--pretend", "--quiet"] + every, capture_output=True, text=True)
+        have = set(binary_atoms(pp.stdout))
+        atoms = [a for a in every if a.split(":")[0] in have]
         if len(atoms) < len(want):
             say(f"{len(want) - len(atoms)} without a binary on the binhost are left to their own build")
         if not atoms:

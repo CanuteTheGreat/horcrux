@@ -43,6 +43,15 @@ class T(unittest.TestCase):
         txt = "[binary   R    ] dev-libs/a-1\n[ebuild  N     ] media-libs/harfbuzz-12.3.2:0/6.0.0::gentoo  USE=\"x\" 18 KiB\n[ebuild     U  ] sys-apps/openrc-0.64.4::gentoo [0.64.1]\n"
         self.assertEqual(m.plan_source_builds(txt), ["media-libs/harfbuzz-12.3.2", "sys-apps/openrc-0.64.4"])
 
+    def test_slot_atoms(self):
+        m = load()
+        with tempfile.TemporaryDirectory() as r:
+            for pv, slot in (("llvm-22.1.8", "22/22.1"), ("llvm-21.1.8", "21/21.1")):
+                pkg(r, "llvm-core", pv, ["obj /usr/lib/llvm/x/lib64/libLLVM.so abc 1\n"])
+                open(os.path.join(r, "var/db/pkg/llvm-core", pv, "SLOT"), "w").write(slot + "\n")
+            self.assertEqual(m.slot_atoms(r, "llvm-core/llvm"), ["llvm-core/llvm:21", "llvm-core/llvm:22"])
+            self.assertEqual(m.slot_atoms(r, "dev-libs/none"), ["dev-libs/none"])
+
     def test_binary_atoms(self):
         m = load()
         txt = "[binary   R    ] dev-libs/icu-78.1-1:0/78::gentoo  USE=x\n[ebuild   R    ] app-emulation/spice-0.16.0:0/0::gentoo\n[binary  N g   ] x11-libs/gtk+-3.24.52-5:3/3::gentoo\n"
