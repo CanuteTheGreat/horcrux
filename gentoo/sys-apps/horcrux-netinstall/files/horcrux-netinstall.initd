@@ -1,0 +1,13 @@
+#!/sbin/openrc-run
+description="Horcrux network install server (boot scripts over HTTP, one-time answers over HTTPS); local boot unless a machine is armed"
+supervisor=supervise-daemon
+command=/usr/bin/horcrux-netinstall
+command_args="serve"
+command_background=false
+pidfile=/run/horcrux-netinstall.pid
+output_log=/var/log/horcrux-netinstall/serve.log
+error_log=/var/log/horcrux-netinstall/serve.log
+respawn_delay=5
+respawn_max=0
+depend() { need net localmount; }
+start_pre() { checkpath -d -m 0750 /var/log/horcrux-netinstall; /usr/bin/horcrux-netinstall check >/dev/null; }

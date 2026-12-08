@@ -1,0 +1,13 @@
+[Unit]
+Description=Horcrux netinstall proxyDHCP + TFTP (dnsmasq proxy mode: no addresses, no DNS)
+After=network-online.target horcrux-netinstall.service
+Wants=network-online.target
+[Service]
+RuntimeDirectory=horcrux-netinstall
+LogsDirectory=horcrux-netinstall
+ExecStartPre=/bin/sh -c '/usr/bin/horcrux-netinstall render-dnsmasq > /run/horcrux-netinstall/proxydhcp.conf'
+ExecStart=/usr/sbin/dnsmasq --keep-in-foreground --conf-file=/run/horcrux-netinstall/proxydhcp.conf --pid-file= --log-facility=/var/log/horcrux-netinstall/proxydhcp.log
+Restart=always
+RestartSec=5
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,12 @@
+[Unit]
+Description=Horcrux network install server (local boot unless a machine is armed)
+After=network-online.target
+Wants=network-online.target
+[Service]
+ExecStartPre=/usr/bin/horcrux-netinstall check
+ExecStart=/usr/bin/horcrux-netinstall serve
+LogsDirectory=horcrux-netinstall
+Restart=always
+RestartSec=5
+[Install]
+WantedBy=multi-user.target
