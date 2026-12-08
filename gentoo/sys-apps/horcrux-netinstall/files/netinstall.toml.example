@@ -1,0 +1,8 @@
+# /etc/horcrux-netinstall/netinstall.toml  (every key optional except the first three; defaults in horcrux_netinstall.DEFAULTS)
+listen_ip = "192.0.2.40"          # this server's LAN address
+lan_cidr = "192.0.2.0/24"         # only clients in this network are served
+interface = "eth0"                # proxyDHCP + TFTP interface
+# http_port = 8080                # boot scripts + public boot files
+# https_port = 8443               # one-time answers (TLS, CA pinned in the netaddon)
+# default_ttl_s = 7200            # an arm expires after 2 h
+# download_url = "https://horcrux.errant.solutions/download"

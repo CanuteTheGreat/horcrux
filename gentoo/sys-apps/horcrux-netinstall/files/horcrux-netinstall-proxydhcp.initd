@@ -1,0 +1,15 @@
+#!/sbin/openrc-run
+description="Horcrux netinstall proxyDHCP + TFTP (dnsmasq in proxy mode: never hands out addresses, no DNS)"
+supervisor=supervise-daemon
+command=/usr/sbin/dnsmasq
+command_args="--keep-in-foreground --conf-file=/run/horcrux-netinstall/proxydhcp.conf --pid-file= --log-facility=/var/log/horcrux-netinstall/proxydhcp.log"
+command_background=false
+pidfile=/run/horcrux-netinstall-proxydhcp.pid
+respawn_delay=5
+respawn_max=0
+depend() { need net; after horcrux-netinstall; }
+start_pre() {
+	checkpath -d -m 0750 /run/horcrux-netinstall /var/log/horcrux-netinstall
+	# rendered from /etc/horcrux-netinstall/netinstall.toml at every start; render-dnsmasq refuses a non-proxy range or DNS
+	/usr/bin/horcrux-netinstall render-dnsmasq > /run/horcrux-netinstall/proxydhcp.conf
+}

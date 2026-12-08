@@ -1,0 +1,6 @@
+#!/usr/bin/env python3
+# horcrux-netinstall CLI (see /usr/lib/horcrux-netinstall/horcrux_netinstall.py and docs NETINSTALL.md)
+import sys
+sys.path.insert(0, "/usr/lib/horcrux-netinstall")
+import horcrux_netinstall
+sys.exit(horcrux_netinstall.main())
