@@ -70,10 +70,12 @@ def define(args):
 
         m.phase("emaint sync" if do_sync else "binhost-only (no sync)")
         if do_sync:
-            rc, log = bg("sync", "emaint sync -a", 1800)
-            if rc != 0:    # a rotating rsync mirror can serve a broken transfer: Gentoo's own advice is to run it again
-                m.note("emaint-sync-first-try-failed", False, log[-600:])
-                rc, log = bg("sync2", "emaint sync -a", 1800)
+            for i in range(3):    # a rotating rsync mirror can serve a half-updated tree (mkdir / Manifest errors): Gentoo's advice is to run it again
+                rc, log = bg("sync" if i == 0 else f"sync{i + 1}", "emaint sync -a", 1800)
+                if rc == 0:
+                    break
+                m.note(f"emaint-sync-try-{i + 1}-failed", False, log[-500:])
+                time.sleep(120)
             m.check("emaint-sync-ok", rc == 0, log[-600:])
 
         if args.get("overlay"):
