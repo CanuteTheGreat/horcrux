@@ -1,0 +1,49 @@
+#!ipxe
+# Horcrux netinstall boot stub: the script embedded in every iPXE binary of the stub (USB stick, TFTP shim chain, BIOS PXE).
+# It does ONE thing: bring up a wired NIC by DHCP, ask the netinstall server what to do with THIS machine (identified by its
+# firmware DMI strings, never by anything on the stick), and run what the server answers. The server's answer prints the
+# armed / not-armed banner and either installs (armed) or exits. EVERY failure here exits to the firmware, which then boots
+# the next device (the local disk): a stub left plugged in is harmless. No address, name or secret is baked in.
+# ${hxnextdrive} is set only in the BIOS stick binary (ipxe.lkrn): a script that wants to "boot the next device" there must
+# `sanboot --no-describe --drive ${hxnextdrive}` (the netinstall server's not-armed answer does), everywhere else `exit`.
+set hxs Horcrux netinstall stub
+echo ${hxs} (iPXE ${version}, ${platform}/${buildarch})
+echo ${hxs}: this machine says it is: ${manufacturer} / ${product} / serial ${serial}
+isset ${net0/mac} || goto nonic
+echo ${hxs}: wired NIC ${net0/mac} (${net0/chip}); asking DHCP
+dhcp || dhcp || goto nodhcp
+# where is the server? 1. the proxyDHCP offer's next-server (the netinstall server's own dnsmasq), 2. the proxyDHCP server itself
+# (its server identifier: BIOS PXE menus carry no next-server), 3. the PXE boot server, 4. the DHCP next-server, unless it is
+# 0.0.0.0 or the DHCP server itself (a router's default siaddr, not a pointer to a netinstall server)
+echo ${hxs}: proxyDHCP ${proxydhcp/next-server} from ${proxydhcp/dhcp-server}, DHCP next-server ${next-server} from ${dhcp-server}
+set hxsrv ${proxydhcp/next-server}
+iseq ${hxsrv} 0.0.0.0 && clear hxsrv ||
+isset ${hxsrv} || set hxsrv ${proxydhcp/dhcp-server}
+iseq ${hxsrv} 0.0.0.0 && clear hxsrv ||
+isset ${hxsrv} || set hxsrv ${pxebs/next-server}
+iseq ${hxsrv} 0.0.0.0 && clear hxsrv ||
+isset ${hxsrv} && goto ask ||
+isset ${next-server} || goto noserver
+iseq ${next-server} 0.0.0.0 && goto noserver ||
+iseq ${next-server} ${dhcp-server} && goto noserver ||
+set hxsrv ${next-server}
+:ask
+echo ${hxs}: ${ip} on ${mac}; asking the netinstall server ${hxsrv} what to do
+chain --autofree http://${hxsrv}:8080/ni/v1/boot.ipxe?mfr=${manufacturer:uristring}&product=${product:uristring}&serial=${serial:uristring}&uuid=${uuid}&mac=${mac}&ip=${ip}&netmask=${netmask}&platform=${platform}&arch=${buildarch} || goto noanswer
+goto noanswer
+:nonic
+echo ${hxs}: no wired network card found (Wi-Fi is not supported); booting the next device in 5 s
+goto next
+:nodhcp
+echo ${hxs}: no DHCP answer on the wired network; booting the next device in 5 s
+goto next
+:noserver
+echo ${hxs}: no netinstall server on this network (no proxyDHCP / next-server); booting the next device in 5 s
+goto next
+:noanswer
+echo ${hxs}: the netinstall server ${hxsrv} gave no usable answer; booting the next device in 5 s
+:next
+sleep 5
+# BIOS stick (ipxe.lkrn, started by syslinux): there is no firmware to return to, so boot the next BIOS disk (the stick is 0x80)
+isset ${hxnextdrive} && sanboot --no-describe --drive ${hxnextdrive} ||
+exit 1

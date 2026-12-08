@@ -1,0 +1,71 @@
+name: Netinstall boot stub (iPXE, signed, reproducible)
+
+# Builds the Horcrux netinstall boot stub (tools/netinstall-stub): iPXE from a pinned upstream commit with the embedded script,
+# twice (byte-identical or red), signed with the project Secure Boot key, the hybrid BIOS+UEFI stub image, the signed TFTP/HTTP
+# payload tar the netinstall server serves, and boots all of it in QEMU (tests/qemu_smoke.py). Runs when its inputs change.
+# On main (push or dispatch) with both keys present the tar, the stub image and SHA256SUMS are signed with the release key and
+# attached to the rolling pre-release `netinstall-daily`. Branch runs never publish.
+on:
+  push:
+    paths:
+      - 'tools/netinstall-stub/**'
+      - '.forgejo/workflows/netinstall-stub.yml'
+      - 'build/live-iso/common/boot/secureboot/signing.crt'
+  workflow_dispatch: {}
+
+concurrency:
+  group: "latest:netinstall-stub-${{ github.ref }}"
+  cancel-in-progress: false
+
+jobs:
+  stub:
+    name: Build + reproduce + sign + QEMU smoke (boot stub)
+    runs-on: kvm-x86_64
+    container: catthehacker/ubuntu:act-26.04
+    timeout-minutes: 120
+    env:
+      OUT: /tmp/hx-stub
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Keep the host's AppArmor sysctls alone (policy-rc.d + dpkg path-exclude)
+        run: bash ci/sysctl-guard.sh harden-self
+
+      - name: Host deps
+        run: |
+          export DEBIAN_FRONTEND=noninteractive
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends qemu-system-x86 ovmf ipxe-qemu python3 python3-virt-firmware dnsmasq-base iproute2 openssl gnupg ca-certificates curl >/dev/null
+          ls -l /dev/kvm || echo "no /dev/kvm: QEMU runs under TCG (slower)"
+
+      - name: Unit tests (sources only)
+        run: python3 -m unittest discover -s tools/netinstall-stub/tests -v
+
+      - name: Build twice, compare, sign, assemble
+        env:
+          SECUREBOOT_SIGNING_KEY: ${{ secrets.SECUREBOOT_SIGNING_KEY }}
+        run: |
+          # with the project key: the real signed stub; without it (forks): a throw-away key, test-only artifacts
+          [ -n "${SECUREBOOT_SIGNING_KEY:-}" ] || export STUB_TEST_KEY=1
+          bash tools/netinstall-stub/ci-build.sh "$OUT"
+          cat "$OUT/dist/BUILDINFO"
+
+      - name: QEMU smoke (OVMF, SeaBIOS, USB NIC, Secure Boot, proxyDHCP/PXE when namespaces are allowed)
+        run: |
+          cert=build/live-iso/common/boot/secureboot/signing.crt; [ -f "$OUT/TEST-SIGNED" ] && cert=$OUT/test-cert.pem
+          pxe=""
+          if sudo ip netns add hxni-probe 2>/dev/null; then sudo ip netns del hxni-probe; pxe=--pxe; else echo "::notice::no network namespaces here: proxyDHCP/PXE scenarios skipped"; fi
+          sudo python3 -I tools/netinstall-stub/tests/qemu_smoke.py "$OUT/dist" "$OUT/testdisks" "$OUT/smoke" --cert "$cert" $pxe
+      - name: Smoke logs (on failure)
+        if: failure()
+        run: for f in "$OUT"/smoke/*/serial.log; do echo "== $f"; tr -d '\r' < "$f" | tail -40; done; cat "$OUT"/smoke/*.log 2>/dev/null | tail -60 || true
+
+      - name: Publish (main only, release-signed)
+        if: ${{ github.ref == 'refs/heads/main' }}
+        env:
+          RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
+          FORGEJO_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          [ ! -f "$OUT/TEST-SIGNED" ] && grep -q '^signed=yes' "$OUT/dist/BUILDINFO" || { echo "::notice::not signed with the project key: nothing published"; exit 0; }
+          [ -n "${RELEASE_SIGNING_KEY:-}" ] || { echo "::notice::no release key: nothing published"; exit 0; }
+          bash tools/netinstall-stub/publish.sh "$OUT/dist"

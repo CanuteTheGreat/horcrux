@@ -27,6 +27,7 @@ CI work runs **when its inputs change**, not on a clock (owner principle 2026-11
 | `live-iso-server-openrc-aarch64.yml` | Live ISO (server-openrc-aarch64) | push main tags (paths: 11 filters); dispatch |
 | `live-iso-server-openrc-x86_64.yml` | Live ISO (server-openrc-x86_64) | push main tags (paths: 11 filters); dispatch |
 | `live-iso.yml` | Live ISO (moved) | dispatch |
+| `netinstall-stub.yml` | Netinstall boot stub (iPXE, signed, reproducible) | push any branch (paths: tools/netinstall-stub, its workflow, the Secure Boot cert); dispatch; publishes only from main |
 | `mutation.yml` | Mutation testing (nightly incremental, weekly full per group) | push main (paths: 8 filters); dispatch |
 | `nightly-depth.yml` | Nightly depth (journeys, restart/crash, upgrade) | push main (paths: 8 filters); dispatch |
 | `nightly-realistic-test.yml` | Nightly Realistic VM/Container/CNI Test | push main (paths: 8 filters); dispatch |

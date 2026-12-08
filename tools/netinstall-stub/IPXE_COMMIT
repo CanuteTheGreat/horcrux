@@ -1,0 +1,2 @@
+# iPXE source pin (upstream https://github.com/ipxe/ipxe, v2.0.0-470). build-ipxe.sh fetches exactly this commit and refuses any other.
+2a565762995e8c9267d9b883d257d79454b1adfa
