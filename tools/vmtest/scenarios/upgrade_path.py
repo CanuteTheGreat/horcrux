@@ -167,7 +167,8 @@ def define(args):
         open(os.path.join(out, "upgrade-cfg.txt"), "w").write("before preen:\n" + "\n".join(left0) + "\nafter preen:\n" + "\n".join(left) + "\n")
         m.note("config-files-pending", True, f"{len(left0)} ._cfg files after emerge, {len(left)} after etc-update --preen (left for the administrator: " + ", ".join(sorted({os.path.dirname(x) for x in left}))[:300] + ")")
         md_after = n.succeed(f"md5sum {USERCFG} 2>/dev/null; true")
-        m.check("no-silent-overwrite-of-user-config", md_before == md_after, f"before:\n{md_before}\nafter:\n{md_after}")
+        changed = sorted({ln.split()[-1] for ln in set(md_before.splitlines()) ^ set(md_after.splitlines()) if ln.strip()})
+        m.check("no-silent-overwrite-of-user-config", not changed, "changed: " + ", ".join(changed))
         pend = n.succeed("emerge -pvuUND --with-bdeps=y --color=n @world 2>&1 | grep -c '^\\[ebuild'; true").strip()
         m.check("second-pass-is-empty", pend in ("0", ""), f"{pend} packages still pending after the update")
 
@@ -206,7 +207,9 @@ def define(args):
         m.check("no-failed-services-after-reboot", not fl.strip(), fl)
 
         m.phase("the new kernel is confirmed good (horcrux-be mark-good) and becomes the default: reboot 2 boots it again")
-        n.wait_until(lambda: "hx_be_tries=x" not in n.execute("grub-editenv /boot/grub/grubenv list 2>&1", 30)[1], 900, 15, "mark-good clears hx_be_tries")
+        n.wait_until(lambda: "hx_be_tries=x" not in n.execute("grub-editenv /boot/grub/grubenv list 2>&1", 30)[1]
+                     and kv in n.execute("cat /boot/be/*/good 2>/dev/null", 30)[1], 900, 15, "mark-good: tries cleared and the running kernel recorded as known-good")
+        m.note("be-state-after-mark-good", True, n.execute("cat /boot/be/*/good; ls /boot/be/*/kernels; grep -n -E 'default=|set default' /boot/grub/grub.cfg | head", 30)[1])
         env1 = n.succeed("grub-editenv /boot/grub/grubenv list 2>&1; true")
         m.note("grubenv-after-mark-good", True, env1)
         k2 = reboot_and_wait()
