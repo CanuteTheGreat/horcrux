@@ -1264,7 +1264,7 @@ class Runner:
     def qemu_args(self, iso, installed, nvars):
         a, A = self.a, ARCHS[ARCH]
         kvm, mach = self.accel()
-        args = [A["qemu"]] + mach + ["-smp", "2", "-m", str(a.mem), "-drive", f"file={self.disk},if=virtio,format=qcow2"]
+        args = [A["qemu"]] + mach + ["-smp", os.environ.get("QEMU_SMP", "2"), "-m", str(a.mem), "-drive", f"file={self.disk},if=virtio,format=qcow2"]
         if a.fs == "zfs" and a.zfs_raid == "mirror":
             args += ["-drive", f"file={self.disk2},if=virtio,format=qcow2"]
         if a.headless_gates:

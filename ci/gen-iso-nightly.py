@@ -47,7 +47,7 @@ def label(head):
     raise SystemExit("no runs-on")
 
 
-SHARDS = {"kvm": 4, "arm64": 3, "nightly-arm64": 3}   # parallel QEMU test shards per image, by runner label prefix (ci-run.sh PHASE=test SHARD=i/N)
+SHARDS = {"kvm": 5, "arm64": 3, "nightly-arm64": 3}   # parallel QEMU test shards per image, by runner label prefix (ci-run.sh PHASE=test SHARD=i/N)
 RETENTION = 1   # days the build->test hand-off artifact (the ISO) is kept
 
 

@@ -33,11 +33,11 @@ result=pass; failed_step=""; summary=""
 fail() { result=fail; failed_step=$1; summary="$1: $2"; echo "::error::$summary"; }
 PLANNING=0; PLAN=$OUT/plan.txt; MYTESTS=""; RAN=""
 # want NAME: should this process run test NAME? (PLANNING=1: record "<est. minutes> NAME" in $PLAN and say no; PHASE=test: only the shard's own tests)
-cost() {  # rough minutes per test on KVM (x6 under TCG), from run 40976 / 40584 logs: only used to balance the shards
+cost() {  # measured minutes per test on KVM (run 42276, loaded host), x6 under TCG (run 41936: 40-90 min installs, ~180 min zfs-enc): only used to balance the shards
   local base f=1; { [ "$ARCH" = "$HOST_ARCH" ] && [ -e /dev/kvm ]; } || f=6
   case $1 in
-    server-headless-zfs-enc|zfs-enc-*|luks-*) base=31 ;; machine-profile) base=19 ;; boot-modes-*) base=15 ;; grub-autoboot) base=14 ;;
-    secureboot) base=10 ;; gnome-vm-gate) base=15 ;; *zfs*|*secureboot*) base=12 ;; *gui*) base=11 ;; *) base=7 ;;
+    server-headless-zfs-enc) base=37 ;; zfs-enc-*|luks-*) base=31 ;; boot-modes-uefi) base=27 ;; boot-modes-bios) base=20 ;; grub-autoboot) base=18 ;;
+    machine-profile) base=11 ;; secureboot) base=3 ;; gnome-vm-gate) base=15 ;; *zfs*|*secureboot*) base=13 ;; *gui*) base=14 ;; *fallback*) base=2 ;; *) base=7 ;;
   esac
   echo $(( base * f ))
 }
@@ -255,6 +255,8 @@ run_tests() {   # one pass over the whole test plan; PLANNING=1 only lists it (w
   if [ "$ARCH" = "$HOST_ARCH" ] && [ -e /dev/kvm ]; then DL_QEMU=2700; DL_ZFS=3600; DL_MODES=3000; else DL_QEMU=5400; DL_ZFS=10800; DL_MODES=10800; fi   # DL_ZFS under TCG 7200 -> 10800: systemd aarch64 run 3281 passed every step of the headless gate and was cut by the 7200 s deadline in its last stage (install alone 1446 s)
   # DL_MODES under TCG: boot-modes = 8 menu-mode boots + a ~1900 s base install + forensic + rescue boots; it hit the old 6000 s deadline on a loaded
   # arm64 runner (patronus run 783: all asserts passed up to 'rescue', then hard-deadline). Only the deadline moved; the job cap is 420 min.
+  # TCG guests get 4 vCPUs (MTTCG spreads them over the host cores; the unsquashfs/ZFS/xz work of an install is parallel): 2 was the KVM-era default
+  if [ "$DL_QEMU" = 5400 ] && [ -z "${QEMU_SMP:-}" ]; then export QEMU_SMP=4; fi
   with_deadline() { local s=$1; shift; QEMU_TEST_DEADLINE=$s timeout -k 30 $((s+180)) "$@"; }
   # zfs-enc-test.py with its hard deadline. A run that dies by SIGKILL (rc 137: exit status of a process killed from OUTSIDE the harness, which prints
   # [FAIL] hard-deadline and exits 124 on its own deadline/SIGTERM and prints a [FAIL]/FAILED STEPS line on every assertion) says nothing about the image:

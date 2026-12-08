@@ -434,7 +434,7 @@ jobs:
           if-no-files-found: ignore
 
   iso_server_openrc_x86_64_t1:
-    name: Nightly ISO tests 1/4 (server-openrc-x86_64)
+    name: Nightly ISO tests 1/5 (server-openrc-x86_64)
     needs: [iso_server_openrc_x86_64_build]
     if: ${{ !cancelled() && needs.iso_server_openrc_x86_64_build.result == 'success' && needs.iso_server_openrc_x86_64_build.outputs.skip != 'yes' }}
     runs-on: kvm-x86_64
@@ -463,12 +463,12 @@ jobs:
           name: server-openrc-x86_64-handoff
           path: handoff/
 
-      - name: QEMU test shard 1/4
+      - name: QEMU test shard 1/5
         env:
           ARCH: x86_64
           JOBS: '4'
           PHASE: test
-          SHARD: 1/4
+          SHARD: 1/5
         run: |
           set -u
           case "${GITHUB_REF_TYPE:-}" in
@@ -491,7 +491,7 @@ jobs:
           if-no-files-found: ignore
 
   iso_server_openrc_x86_64_t2:
-    name: Nightly ISO tests 2/4 (server-openrc-x86_64)
+    name: Nightly ISO tests 2/5 (server-openrc-x86_64)
     needs: [iso_server_openrc_x86_64_build]
     if: ${{ !cancelled() && needs.iso_server_openrc_x86_64_build.result == 'success' && needs.iso_server_openrc_x86_64_build.outputs.skip != 'yes' }}
     runs-on: kvm-x86_64
@@ -520,12 +520,12 @@ jobs:
           name: server-openrc-x86_64-handoff
           path: handoff/
 
-      - name: QEMU test shard 2/4
+      - name: QEMU test shard 2/5
         env:
           ARCH: x86_64
           JOBS: '4'
           PHASE: test
-          SHARD: 2/4
+          SHARD: 2/5
         run: |
           set -u
           case "${GITHUB_REF_TYPE:-}" in
@@ -548,7 +548,7 @@ jobs:
           if-no-files-found: ignore
 
   iso_server_openrc_x86_64_t3:
-    name: Nightly ISO tests 3/4 (server-openrc-x86_64)
+    name: Nightly ISO tests 3/5 (server-openrc-x86_64)
     needs: [iso_server_openrc_x86_64_build]
     if: ${{ !cancelled() && needs.iso_server_openrc_x86_64_build.result == 'success' && needs.iso_server_openrc_x86_64_build.outputs.skip != 'yes' }}
     runs-on: kvm-x86_64
@@ -577,12 +577,12 @@ jobs:
           name: server-openrc-x86_64-handoff
           path: handoff/
 
-      - name: QEMU test shard 3/4
+      - name: QEMU test shard 3/5
         env:
           ARCH: x86_64
           JOBS: '4'
           PHASE: test
-          SHARD: 3/4
+          SHARD: 3/5
         run: |
           set -u
           case "${GITHUB_REF_TYPE:-}" in
@@ -605,7 +605,7 @@ jobs:
           if-no-files-found: ignore
 
   iso_server_openrc_x86_64_t4:
-    name: Nightly ISO tests 4/4 (server-openrc-x86_64)
+    name: Nightly ISO tests 4/5 (server-openrc-x86_64)
     needs: [iso_server_openrc_x86_64_build]
     if: ${{ !cancelled() && needs.iso_server_openrc_x86_64_build.result == 'success' && needs.iso_server_openrc_x86_64_build.outputs.skip != 'yes' }}
     runs-on: kvm-x86_64
@@ -634,12 +634,12 @@ jobs:
           name: server-openrc-x86_64-handoff
           path: handoff/
 
-      - name: QEMU test shard 4/4
+      - name: QEMU test shard 4/5
         env:
           ARCH: x86_64
           JOBS: '4'
           PHASE: test
-          SHARD: 4/4
+          SHARD: 4/5
         run: |
           set -u
           case "${GITHUB_REF_TYPE:-}" in
@@ -661,9 +661,66 @@ jobs:
           retention-days: 1
           if-no-files-found: ignore
 
+  iso_server_openrc_x86_64_t5:
+    name: Nightly ISO tests 5/5 (server-openrc-x86_64)
+    needs: [iso_server_openrc_x86_64_build]
+    if: ${{ !cancelled() && needs.iso_server_openrc_x86_64_build.result == 'success' && needs.iso_server_openrc_x86_64_build.outputs.skip != 'yes' }}
+    runs-on: kvm-x86_64
+    container: catthehacker/ubuntu:act-26.04
+    timeout-minutes: 1440   # no wall-clock cap of our own (the runner's platform limit still applies): a stalled job is killed by ci/iso-stall-guard.sh on lack of progress
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Keep the host's AppArmor sysctls alone (policy-rc.d + dpkg path-exclude)
+        run: bash ci/sysctl-guard.sh harden-self
+
+      - name: Release gate (the last nightly of every image must be green)
+        if: ${{ github.ref_type == 'tag' }}
+        env:
+          FORGEJO_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          case "$(git log -1 --format=%B)" in *'[allow-red-iso]'*) export ISO_RELEASE_OVERRIDE=1 ;; esac
+          bash ci/iso-nightly-gate.sh release --all
+
+      - name: Download server-openrc-x86_64-handoff
+        uses: actions/download-artifact@v3
+        with:
+          name: server-openrc-x86_64-handoff
+          path: handoff/
+
+      - name: QEMU test shard 5/5
+        env:
+          ARCH: x86_64
+          JOBS: '4'
+          PHASE: test
+          SHARD: 5/5
+        run: |
+          set -u
+          case "${GITHUB_REF_TYPE:-}" in
+            tag) mode=stable ;;
+            *)   mode=daily ;;
+          esac
+          if [ "${GITHUB_EVENT_NAME}" = workflow_dispatch ] && [ "${{ github.event.inputs.mode }}" != daily ]; then
+            # dry run: no token => nothing is published
+            FORGEJO_TOKEN= bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
+          else
+            bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
+          fi
+      - name: Upload server-openrc-x86_64-p-t5
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v3
+        with:
+          name: server-openrc-x86_64-p-t5
+          path: phase-out/
+          retention-days: 1
+          if-no-files-found: ignore
+
   iso_server_openrc_x86_64_publish:
     name: Nightly ISO publish (server-openrc-x86_64)
-    needs: [gate, iso_server_openrc_x86_64_build, iso_server_openrc_x86_64_t1, iso_server_openrc_x86_64_t2, iso_server_openrc_x86_64_t3, iso_server_openrc_x86_64_t4]
+    needs: [gate, iso_server_openrc_x86_64_build, iso_server_openrc_x86_64_t1, iso_server_openrc_x86_64_t2, iso_server_openrc_x86_64_t3, iso_server_openrc_x86_64_t4, iso_server_openrc_x86_64_t5]
     if: ${{ !cancelled() && needs.gate.outputs.go == 'yes' && (github.event.inputs.only == '' || contains(github.event.inputs.only, 'server-openrc-x86_64')) && needs.iso_server_openrc_x86_64_build.outputs.skip != 'yes' }}
     runs-on: kvm-x86_64
     container: catthehacker/ubuntu:act-26.04
@@ -722,6 +779,12 @@ jobs:
         with:
           name: server-openrc-x86_64-p-t4
           path: parts/server-openrc-x86_64-p-t4
+      - name: Download server-openrc-x86_64-p-t5
+        continue-on-error: true
+        uses: actions/download-artifact@v3
+        with:
+          name: server-openrc-x86_64-p-t5
+          path: parts/server-openrc-x86_64-p-t5
 
       - name: Merge results, SBOM, sign, publish
         env:
@@ -732,7 +795,7 @@ jobs:
           ARCH: x86_64
           JOBS: '4'
           PHASE: publish
-          EXPECT_SHARDS: 4
+          EXPECT_SHARDS: 5
         run: |
           set -u
           case "${GITHUB_REF_TYPE:-}" in
@@ -1137,7 +1200,7 @@ jobs:
           if-no-files-found: ignore
 
   iso_server_systemd_x86_64_t1:
-    name: Nightly ISO tests 1/4 (server-systemd-x86_64)
+    name: Nightly ISO tests 1/5 (server-systemd-x86_64)
     needs: [iso_server_systemd_x86_64_build]
     if: ${{ !cancelled() && needs.iso_server_systemd_x86_64_build.result == 'success' && needs.iso_server_systemd_x86_64_build.outputs.skip != 'yes' }}
     runs-on: kvm-x86_64
@@ -1166,13 +1229,13 @@ jobs:
           name: server-systemd-x86_64-handoff
           path: handoff/
 
-      - name: QEMU test shard 1/4
+      - name: QEMU test shard 1/5
         env:
           ARCH: x86_64
           INIT: systemd
           JOBS: '4'
           PHASE: test
-          SHARD: 1/4
+          SHARD: 1/5
         run: |
           set -u
           case "${GITHUB_REF_TYPE:-}" in
@@ -1195,7 +1258,7 @@ jobs:
           if-no-files-found: ignore
 
   iso_server_systemd_x86_64_t2:
-    name: Nightly ISO tests 2/4 (server-systemd-x86_64)
+    name: Nightly ISO tests 2/5 (server-systemd-x86_64)
     needs: [iso_server_systemd_x86_64_build]
     if: ${{ !cancelled() && needs.iso_server_systemd_x86_64_build.result == 'success' && needs.iso_server_systemd_x86_64_build.outputs.skip != 'yes' }}
     runs-on: kvm-x86_64
@@ -1224,13 +1287,13 @@ jobs:
           name: server-systemd-x86_64-handoff
           path: handoff/
 
-      - name: QEMU test shard 2/4
+      - name: QEMU test shard 2/5
         env:
           ARCH: x86_64
           INIT: systemd
           JOBS: '4'
           PHASE: test
-          SHARD: 2/4
+          SHARD: 2/5
         run: |
           set -u
           case "${GITHUB_REF_TYPE:-}" in
@@ -1253,7 +1316,7 @@ jobs:
           if-no-files-found: ignore
 
   iso_server_systemd_x86_64_t3:
-    name: Nightly ISO tests 3/4 (server-systemd-x86_64)
+    name: Nightly ISO tests 3/5 (server-systemd-x86_64)
     needs: [iso_server_systemd_x86_64_build]
     if: ${{ !cancelled() && needs.iso_server_systemd_x86_64_build.result == 'success' && needs.iso_server_systemd_x86_64_build.outputs.skip != 'yes' }}
     runs-on: kvm-x86_64
@@ -1282,13 +1345,13 @@ jobs:
           name: server-systemd-x86_64-handoff
           path: handoff/
 
-      - name: QEMU test shard 3/4
+      - name: QEMU test shard 3/5
         env:
           ARCH: x86_64
           INIT: systemd
           JOBS: '4'
           PHASE: test
-          SHARD: 3/4
+          SHARD: 3/5
         run: |
           set -u
           case "${GITHUB_REF_TYPE:-}" in
@@ -1311,7 +1374,7 @@ jobs:
           if-no-files-found: ignore
 
   iso_server_systemd_x86_64_t4:
-    name: Nightly ISO tests 4/4 (server-systemd-x86_64)
+    name: Nightly ISO tests 4/5 (server-systemd-x86_64)
     needs: [iso_server_systemd_x86_64_build]
     if: ${{ !cancelled() && needs.iso_server_systemd_x86_64_build.result == 'success' && needs.iso_server_systemd_x86_64_build.outputs.skip != 'yes' }}
     runs-on: kvm-x86_64
@@ -1340,13 +1403,13 @@ jobs:
           name: server-systemd-x86_64-handoff
           path: handoff/
 
-      - name: QEMU test shard 4/4
+      - name: QEMU test shard 4/5
         env:
           ARCH: x86_64
           INIT: systemd
           JOBS: '4'
           PHASE: test
-          SHARD: 4/4
+          SHARD: 4/5
         run: |
           set -u
           case "${GITHUB_REF_TYPE:-}" in
@@ -1368,9 +1431,67 @@ jobs:
           retention-days: 1
           if-no-files-found: ignore
 
+  iso_server_systemd_x86_64_t5:
+    name: Nightly ISO tests 5/5 (server-systemd-x86_64)
+    needs: [iso_server_systemd_x86_64_build]
+    if: ${{ !cancelled() && needs.iso_server_systemd_x86_64_build.result == 'success' && needs.iso_server_systemd_x86_64_build.outputs.skip != 'yes' }}
+    runs-on: kvm-x86_64
+    container: catthehacker/ubuntu:act-26.04
+    timeout-minutes: 1440   # no wall-clock cap of our own (the runner's platform limit still applies): a stalled job is killed by ci/iso-stall-guard.sh on lack of progress
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Keep the host's AppArmor sysctls alone (policy-rc.d + dpkg path-exclude)
+        run: bash ci/sysctl-guard.sh harden-self
+
+      - name: Release gate (the last nightly of every image must be green)
+        if: ${{ github.ref_type == 'tag' }}
+        env:
+          FORGEJO_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          case "$(git log -1 --format=%B)" in *'[allow-red-iso]'*) export ISO_RELEASE_OVERRIDE=1 ;; esac
+          bash ci/iso-nightly-gate.sh release --all
+
+      - name: Download server-systemd-x86_64-handoff
+        uses: actions/download-artifact@v3
+        with:
+          name: server-systemd-x86_64-handoff
+          path: handoff/
+
+      - name: QEMU test shard 5/5
+        env:
+          ARCH: x86_64
+          INIT: systemd
+          JOBS: '4'
+          PHASE: test
+          SHARD: 5/5
+        run: |
+          set -u
+          case "${GITHUB_REF_TYPE:-}" in
+            tag) mode=stable ;;
+            *)   mode=daily ;;
+          esac
+          if [ "${GITHUB_EVENT_NAME}" = workflow_dispatch ] && [ "${{ github.event.inputs.mode }}" != daily ]; then
+            # dry run: no token => nothing is published
+            FORGEJO_TOKEN= bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
+          else
+            bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
+          fi
+      - name: Upload server-systemd-x86_64-p-t5
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v3
+        with:
+          name: server-systemd-x86_64-p-t5
+          path: phase-out/
+          retention-days: 1
+          if-no-files-found: ignore
+
   iso_server_systemd_x86_64_publish:
     name: Nightly ISO publish (server-systemd-x86_64)
-    needs: [gate, iso_server_systemd_x86_64_build, iso_server_systemd_x86_64_t1, iso_server_systemd_x86_64_t2, iso_server_systemd_x86_64_t3, iso_server_systemd_x86_64_t4]
+    needs: [gate, iso_server_systemd_x86_64_build, iso_server_systemd_x86_64_t1, iso_server_systemd_x86_64_t2, iso_server_systemd_x86_64_t3, iso_server_systemd_x86_64_t4, iso_server_systemd_x86_64_t5]
     if: ${{ !cancelled() && needs.gate.outputs.go == 'yes' && (github.event.inputs.only == '' || contains(github.event.inputs.only, 'server-systemd-x86_64')) && needs.iso_server_systemd_x86_64_build.outputs.skip != 'yes' }}
     runs-on: kvm-x86_64
     container: catthehacker/ubuntu:act-26.04
@@ -1429,6 +1550,12 @@ jobs:
         with:
           name: server-systemd-x86_64-p-t4
           path: parts/server-systemd-x86_64-p-t4
+      - name: Download server-systemd-x86_64-p-t5
+        continue-on-error: true
+        uses: actions/download-artifact@v3
+        with:
+          name: server-systemd-x86_64-p-t5
+          path: parts/server-systemd-x86_64-p-t5
 
       - name: Merge results, SBOM, sign, publish
         env:
@@ -1440,7 +1567,7 @@ jobs:
           INIT: systemd
           JOBS: '4'
           PHASE: publish
-          EXPECT_SHARDS: 4
+          EXPECT_SHARDS: 5
         run: |
           set -u
           case "${GITHUB_REF_TYPE:-}" in
@@ -1523,7 +1650,7 @@ jobs:
           if-no-files-found: ignore
 
   iso_gnome_light_openrc_x86_64_t1:
-    name: Nightly ISO tests 1/4 (gnome-light-openrc-x86_64)
+    name: Nightly ISO tests 1/5 (gnome-light-openrc-x86_64)
     needs: [iso_gnome_light_openrc_x86_64_build]
     if: ${{ !cancelled() && needs.iso_gnome_light_openrc_x86_64_build.result == 'success' && needs.iso_gnome_light_openrc_x86_64_build.outputs.skip != 'yes' }}
     runs-on: kvm-x86_64
@@ -1552,13 +1679,13 @@ jobs:
           name: gnome-light-openrc-x86_64-handoff
           path: handoff/
 
-      - name: QEMU test shard 1/4
+      - name: QEMU test shard 1/5
         env:
           ARCH: x86_64
           VARIANT: gnome-light
           JOBS: '4'
           PHASE: test
-          SHARD: 1/4
+          SHARD: 1/5
         run: |
           set -u
           case "${GITHUB_REF_TYPE:-}" in
@@ -1581,7 +1708,7 @@ jobs:
           if-no-files-found: ignore
 
   iso_gnome_light_openrc_x86_64_t2:
-    name: Nightly ISO tests 2/4 (gnome-light-openrc-x86_64)
+    name: Nightly ISO tests 2/5 (gnome-light-openrc-x86_64)
     needs: [iso_gnome_light_openrc_x86_64_build]
     if: ${{ !cancelled() && needs.iso_gnome_light_openrc_x86_64_build.result == 'success' && needs.iso_gnome_light_openrc_x86_64_build.outputs.skip != 'yes' }}
     runs-on: kvm-x86_64
@@ -1610,13 +1737,13 @@ jobs:
           name: gnome-light-openrc-x86_64-handoff
           path: handoff/
 
-      - name: QEMU test shard 2/4
+      - name: QEMU test shard 2/5
         env:
           ARCH: x86_64
           VARIANT: gnome-light
           JOBS: '4'
           PHASE: test
-          SHARD: 2/4
+          SHARD: 2/5
         run: |
           set -u
           case "${GITHUB_REF_TYPE:-}" in
@@ -1639,7 +1766,7 @@ jobs:
           if-no-files-found: ignore
 
   iso_gnome_light_openrc_x86_64_t3:
-    name: Nightly ISO tests 3/4 (gnome-light-openrc-x86_64)
+    name: Nightly ISO tests 3/5 (gnome-light-openrc-x86_64)
     needs: [iso_gnome_light_openrc_x86_64_build]
     if: ${{ !cancelled() && needs.iso_gnome_light_openrc_x86_64_build.result == 'success' && needs.iso_gnome_light_openrc_x86_64_build.outputs.skip != 'yes' }}
     runs-on: kvm-x86_64
@@ -1668,13 +1795,13 @@ jobs:
           name: gnome-light-openrc-x86_64-handoff
           path: handoff/
 
-      - name: QEMU test shard 3/4
+      - name: QEMU test shard 3/5
         env:
           ARCH: x86_64
           VARIANT: gnome-light
           JOBS: '4'
           PHASE: test
-          SHARD: 3/4
+          SHARD: 3/5
         run: |
           set -u
           case "${GITHUB_REF_TYPE:-}" in
@@ -1697,7 +1824,7 @@ jobs:
           if-no-files-found: ignore
 
   iso_gnome_light_openrc_x86_64_t4:
-    name: Nightly ISO tests 4/4 (gnome-light-openrc-x86_64)
+    name: Nightly ISO tests 4/5 (gnome-light-openrc-x86_64)
     needs: [iso_gnome_light_openrc_x86_64_build]
     if: ${{ !cancelled() && needs.iso_gnome_light_openrc_x86_64_build.result == 'success' && needs.iso_gnome_light_openrc_x86_64_build.outputs.skip != 'yes' }}
     runs-on: kvm-x86_64
@@ -1726,13 +1853,13 @@ jobs:
           name: gnome-light-openrc-x86_64-handoff
           path: handoff/
 
-      - name: QEMU test shard 4/4
+      - name: QEMU test shard 4/5
         env:
           ARCH: x86_64
           VARIANT: gnome-light
           JOBS: '4'
           PHASE: test
-          SHARD: 4/4
+          SHARD: 4/5
         run: |
           set -u
           case "${GITHUB_REF_TYPE:-}" in
@@ -1754,9 +1881,67 @@ jobs:
           retention-days: 1
           if-no-files-found: ignore
 
+  iso_gnome_light_openrc_x86_64_t5:
+    name: Nightly ISO tests 5/5 (gnome-light-openrc-x86_64)
+    needs: [iso_gnome_light_openrc_x86_64_build]
+    if: ${{ !cancelled() && needs.iso_gnome_light_openrc_x86_64_build.result == 'success' && needs.iso_gnome_light_openrc_x86_64_build.outputs.skip != 'yes' }}
+    runs-on: kvm-x86_64
+    container: catthehacker/ubuntu:act-26.04
+    timeout-minutes: 1440   # no wall-clock cap of our own (the runner's platform limit still applies): a stalled job is killed by ci/iso-stall-guard.sh on lack of progress
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Keep the host's AppArmor sysctls alone (policy-rc.d + dpkg path-exclude)
+        run: bash ci/sysctl-guard.sh harden-self
+
+      - name: Release gate (the last nightly of every image must be green)
+        if: ${{ github.ref_type == 'tag' }}
+        env:
+          FORGEJO_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          case "$(git log -1 --format=%B)" in *'[allow-red-iso]'*) export ISO_RELEASE_OVERRIDE=1 ;; esac
+          bash ci/iso-nightly-gate.sh release --all
+
+      - name: Download gnome-light-openrc-x86_64-handoff
+        uses: actions/download-artifact@v3
+        with:
+          name: gnome-light-openrc-x86_64-handoff
+          path: handoff/
+
+      - name: QEMU test shard 5/5
+        env:
+          ARCH: x86_64
+          VARIANT: gnome-light
+          JOBS: '4'
+          PHASE: test
+          SHARD: 5/5
+        run: |
+          set -u
+          case "${GITHUB_REF_TYPE:-}" in
+            tag) mode=stable ;;
+            *)   mode=daily ;;
+          esac
+          if [ "${GITHUB_EVENT_NAME}" = workflow_dispatch ] && [ "${{ github.event.inputs.mode }}" != daily ]; then
+            # dry run: no token => nothing is published
+            FORGEJO_TOKEN= bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
+          else
+            bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
+          fi
+      - name: Upload gnome-light-openrc-x86_64-p-t5
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v3
+        with:
+          name: gnome-light-openrc-x86_64-p-t5
+          path: phase-out/
+          retention-days: 1
+          if-no-files-found: ignore
+
   iso_gnome_light_openrc_x86_64_publish:
     name: Nightly ISO publish (gnome-light-openrc-x86_64)
-    needs: [gate, iso_gnome_light_openrc_x86_64_build, iso_gnome_light_openrc_x86_64_t1, iso_gnome_light_openrc_x86_64_t2, iso_gnome_light_openrc_x86_64_t3, iso_gnome_light_openrc_x86_64_t4]
+    needs: [gate, iso_gnome_light_openrc_x86_64_build, iso_gnome_light_openrc_x86_64_t1, iso_gnome_light_openrc_x86_64_t2, iso_gnome_light_openrc_x86_64_t3, iso_gnome_light_openrc_x86_64_t4, iso_gnome_light_openrc_x86_64_t5]
     if: ${{ !cancelled() && needs.gate.outputs.go == 'yes' && (github.event.inputs.only == '' || contains(github.event.inputs.only, 'gnome-light-openrc-x86_64')) && needs.iso_gnome_light_openrc_x86_64_build.outputs.skip != 'yes' }}
     runs-on: kvm-x86_64
     container: catthehacker/ubuntu:act-26.04
@@ -1815,6 +2000,12 @@ jobs:
         with:
           name: gnome-light-openrc-x86_64-p-t4
           path: parts/gnome-light-openrc-x86_64-p-t4
+      - name: Download gnome-light-openrc-x86_64-p-t5
+        continue-on-error: true
+        uses: actions/download-artifact@v3
+        with:
+          name: gnome-light-openrc-x86_64-p-t5
+          path: parts/gnome-light-openrc-x86_64-p-t5
 
       - name: Merge results, SBOM, sign, publish
         env:
@@ -1826,7 +2017,7 @@ jobs:
           VARIANT: gnome-light
           JOBS: '4'
           PHASE: publish
-          EXPECT_SHARDS: 4
+          EXPECT_SHARDS: 5
         run: |
           set -u
           case "${GITHUB_REF_TYPE:-}" in
@@ -1910,7 +2101,7 @@ jobs:
           if-no-files-found: ignore
 
   iso_gnome_light_systemd_x86_64_t1:
-    name: Nightly ISO tests 1/4 (gnome-light-systemd-x86_64)
+    name: Nightly ISO tests 1/5 (gnome-light-systemd-x86_64)
     needs: [iso_gnome_light_systemd_x86_64_build]
     if: ${{ !cancelled() && needs.iso_gnome_light_systemd_x86_64_build.result == 'success' && needs.iso_gnome_light_systemd_x86_64_build.outputs.skip != 'yes' }}
     runs-on: kvm-x86_64
@@ -1939,14 +2130,14 @@ jobs:
           name: gnome-light-systemd-x86_64-handoff
           path: handoff/
 
-      - name: QEMU test shard 1/4
+      - name: QEMU test shard 1/5
         env:
           ARCH: x86_64
           INIT: systemd
           VARIANT: gnome-light
           JOBS: '4'
           PHASE: test
-          SHARD: 1/4
+          SHARD: 1/5
         run: |
           set -u
           case "${GITHUB_REF_TYPE:-}" in
@@ -1969,7 +2160,7 @@ jobs:
           if-no-files-found: ignore
 
   iso_gnome_light_systemd_x86_64_t2:
-    name: Nightly ISO tests 2/4 (gnome-light-systemd-x86_64)
+    name: Nightly ISO tests 2/5 (gnome-light-systemd-x86_64)
     needs: [iso_gnome_light_systemd_x86_64_build]
     if: ${{ !cancelled() && needs.iso_gnome_light_systemd_x86_64_build.result == 'success' && needs.iso_gnome_light_systemd_x86_64_build.outputs.skip != 'yes' }}
     runs-on: kvm-x86_64
@@ -1998,14 +2189,14 @@ jobs:
           name: gnome-light-systemd-x86_64-handoff
           path: handoff/
 
-      - name: QEMU test shard 2/4
+      - name: QEMU test shard 2/5
         env:
           ARCH: x86_64
           INIT: systemd
           VARIANT: gnome-light
           JOBS: '4'
           PHASE: test
-          SHARD: 2/4
+          SHARD: 2/5
         run: |
           set -u
           case "${GITHUB_REF_TYPE:-}" in
@@ -2028,7 +2219,7 @@ jobs:
           if-no-files-found: ignore
 
   iso_gnome_light_systemd_x86_64_t3:
-    name: Nightly ISO tests 3/4 (gnome-light-systemd-x86_64)
+    name: Nightly ISO tests 3/5 (gnome-light-systemd-x86_64)
     needs: [iso_gnome_light_systemd_x86_64_build]
     if: ${{ !cancelled() && needs.iso_gnome_light_systemd_x86_64_build.result == 'success' && needs.iso_gnome_light_systemd_x86_64_build.outputs.skip != 'yes' }}
     runs-on: kvm-x86_64
@@ -2057,14 +2248,14 @@ jobs:
           name: gnome-light-systemd-x86_64-handoff
           path: handoff/
 
-      - name: QEMU test shard 3/4
+      - name: QEMU test shard 3/5
         env:
           ARCH: x86_64
           INIT: systemd
           VARIANT: gnome-light
           JOBS: '4'
           PHASE: test
-          SHARD: 3/4
+          SHARD: 3/5
         run: |
           set -u
           case "${GITHUB_REF_TYPE:-}" in
@@ -2087,7 +2278,7 @@ jobs:
           if-no-files-found: ignore
 
   iso_gnome_light_systemd_x86_64_t4:
-    name: Nightly ISO tests 4/4 (gnome-light-systemd-x86_64)
+    name: Nightly ISO tests 4/5 (gnome-light-systemd-x86_64)
     needs: [iso_gnome_light_systemd_x86_64_build]
     if: ${{ !cancelled() && needs.iso_gnome_light_systemd_x86_64_build.result == 'success' && needs.iso_gnome_light_systemd_x86_64_build.outputs.skip != 'yes' }}
     runs-on: kvm-x86_64
@@ -2116,14 +2307,14 @@ jobs:
           name: gnome-light-systemd-x86_64-handoff
           path: handoff/
 
-      - name: QEMU test shard 4/4
+      - name: QEMU test shard 4/5
         env:
           ARCH: x86_64
           INIT: systemd
           VARIANT: gnome-light
           JOBS: '4'
           PHASE: test
-          SHARD: 4/4
+          SHARD: 4/5
         run: |
           set -u
           case "${GITHUB_REF_TYPE:-}" in
@@ -2145,9 +2336,68 @@ jobs:
           retention-days: 1
           if-no-files-found: ignore
 
+  iso_gnome_light_systemd_x86_64_t5:
+    name: Nightly ISO tests 5/5 (gnome-light-systemd-x86_64)
+    needs: [iso_gnome_light_systemd_x86_64_build]
+    if: ${{ !cancelled() && needs.iso_gnome_light_systemd_x86_64_build.result == 'success' && needs.iso_gnome_light_systemd_x86_64_build.outputs.skip != 'yes' }}
+    runs-on: kvm-x86_64
+    container: catthehacker/ubuntu:act-26.04
+    timeout-minutes: 1440   # no wall-clock cap of our own (the runner's platform limit still applies): a stalled job is killed by ci/iso-stall-guard.sh on lack of progress
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Keep the host's AppArmor sysctls alone (policy-rc.d + dpkg path-exclude)
+        run: bash ci/sysctl-guard.sh harden-self
+
+      - name: Release gate (the last nightly of every image must be green)
+        if: ${{ github.ref_type == 'tag' }}
+        env:
+          FORGEJO_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          case "$(git log -1 --format=%B)" in *'[allow-red-iso]'*) export ISO_RELEASE_OVERRIDE=1 ;; esac
+          bash ci/iso-nightly-gate.sh release --all
+
+      - name: Download gnome-light-systemd-x86_64-handoff
+        uses: actions/download-artifact@v3
+        with:
+          name: gnome-light-systemd-x86_64-handoff
+          path: handoff/
+
+      - name: QEMU test shard 5/5
+        env:
+          ARCH: x86_64
+          INIT: systemd
+          VARIANT: gnome-light
+          JOBS: '4'
+          PHASE: test
+          SHARD: 5/5
+        run: |
+          set -u
+          case "${GITHUB_REF_TYPE:-}" in
+            tag) mode=stable ;;
+            *)   mode=daily ;;
+          esac
+          if [ "${GITHUB_EVENT_NAME}" = workflow_dispatch ] && [ "${{ github.event.inputs.mode }}" != daily ]; then
+            # dry run: no token => nothing is published
+            FORGEJO_TOKEN= bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
+          else
+            bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
+          fi
+      - name: Upload gnome-light-systemd-x86_64-p-t5
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v3
+        with:
+          name: gnome-light-systemd-x86_64-p-t5
+          path: phase-out/
+          retention-days: 1
+          if-no-files-found: ignore
+
   iso_gnome_light_systemd_x86_64_publish:
     name: Nightly ISO publish (gnome-light-systemd-x86_64)
-    needs: [gate, iso_gnome_light_systemd_x86_64_build, iso_gnome_light_systemd_x86_64_t1, iso_gnome_light_systemd_x86_64_t2, iso_gnome_light_systemd_x86_64_t3, iso_gnome_light_systemd_x86_64_t4]
+    needs: [gate, iso_gnome_light_systemd_x86_64_build, iso_gnome_light_systemd_x86_64_t1, iso_gnome_light_systemd_x86_64_t2, iso_gnome_light_systemd_x86_64_t3, iso_gnome_light_systemd_x86_64_t4, iso_gnome_light_systemd_x86_64_t5]
     if: ${{ !cancelled() && needs.gate.outputs.go == 'yes' && (github.event.inputs.only == '' || contains(github.event.inputs.only, 'gnome-light-systemd-x86_64')) && needs.iso_gnome_light_systemd_x86_64_build.outputs.skip != 'yes' }}
     runs-on: kvm-x86_64
     container: catthehacker/ubuntu:act-26.04
@@ -2206,6 +2456,12 @@ jobs:
         with:
           name: gnome-light-systemd-x86_64-p-t4
           path: parts/gnome-light-systemd-x86_64-p-t4
+      - name: Download gnome-light-systemd-x86_64-p-t5
+        continue-on-error: true
+        uses: actions/download-artifact@v3
+        with:
+          name: gnome-light-systemd-x86_64-p-t5
+          path: parts/gnome-light-systemd-x86_64-p-t5
 
       - name: Merge results, SBOM, sign, publish
         env:
@@ -2218,7 +2474,7 @@ jobs:
           VARIANT: gnome-light
           JOBS: '4'
           PHASE: publish
-          EXPECT_SHARDS: 4
+          EXPECT_SHARDS: 5
         run: |
           set -u
           case "${GITHUB_REF_TYPE:-}" in
@@ -2301,7 +2557,7 @@ jobs:
           if-no-files-found: ignore
 
   iso_xfce_openrc_x86_64_t1:
-    name: Nightly ISO tests 1/4 (xfce-openrc-x86_64)
+    name: Nightly ISO tests 1/5 (xfce-openrc-x86_64)
     needs: [iso_xfce_openrc_x86_64_build]
     if: ${{ !cancelled() && needs.iso_xfce_openrc_x86_64_build.result == 'success' && needs.iso_xfce_openrc_x86_64_build.outputs.skip != 'yes' }}
     runs-on: kvm-x86_64
@@ -2330,13 +2586,13 @@ jobs:
           name: xfce-openrc-x86_64-handoff
           path: handoff/
 
-      - name: QEMU test shard 1/4
+      - name: QEMU test shard 1/5
         env:
           ARCH: x86_64
           VARIANT: xfce
           JOBS: '4'
           PHASE: test
-          SHARD: 1/4
+          SHARD: 1/5
         run: |
           set -u
           case "${GITHUB_REF_TYPE:-}" in
@@ -2359,7 +2615,7 @@ jobs:
           if-no-files-found: ignore
 
   iso_xfce_openrc_x86_64_t2:
-    name: Nightly ISO tests 2/4 (xfce-openrc-x86_64)
+    name: Nightly ISO tests 2/5 (xfce-openrc-x86_64)
     needs: [iso_xfce_openrc_x86_64_build]
     if: ${{ !cancelled() && needs.iso_xfce_openrc_x86_64_build.result == 'success' && needs.iso_xfce_openrc_x86_64_build.outputs.skip != 'yes' }}
     runs-on: kvm-x86_64
@@ -2388,13 +2644,13 @@ jobs:
           name: xfce-openrc-x86_64-handoff
           path: handoff/
 
-      - name: QEMU test shard 2/4
+      - name: QEMU test shard 2/5
         env:
           ARCH: x86_64
           VARIANT: xfce
           JOBS: '4'
           PHASE: test
-          SHARD: 2/4
+          SHARD: 2/5
         run: |
           set -u
           case "${GITHUB_REF_TYPE:-}" in
@@ -2417,7 +2673,7 @@ jobs:
           if-no-files-found: ignore
 
   iso_xfce_openrc_x86_64_t3:
-    name: Nightly ISO tests 3/4 (xfce-openrc-x86_64)
+    name: Nightly ISO tests 3/5 (xfce-openrc-x86_64)
     needs: [iso_xfce_openrc_x86_64_build]
     if: ${{ !cancelled() && needs.iso_xfce_openrc_x86_64_build.result == 'success' && needs.iso_xfce_openrc_x86_64_build.outputs.skip != 'yes' }}
     runs-on: kvm-x86_64
@@ -2446,13 +2702,13 @@ jobs:
           name: xfce-openrc-x86_64-handoff
           path: handoff/
 
-      - name: QEMU test shard 3/4
+      - name: QEMU test shard 3/5
         env:
           ARCH: x86_64
           VARIANT: xfce
           JOBS: '4'
           PHASE: test
-          SHARD: 3/4
+          SHARD: 3/5
         run: |
           set -u
           case "${GITHUB_REF_TYPE:-}" in
@@ -2475,7 +2731,7 @@ jobs:
           if-no-files-found: ignore
 
   iso_xfce_openrc_x86_64_t4:
-    name: Nightly ISO tests 4/4 (xfce-openrc-x86_64)
+    name: Nightly ISO tests 4/5 (xfce-openrc-x86_64)
     needs: [iso_xfce_openrc_x86_64_build]
     if: ${{ !cancelled() && needs.iso_xfce_openrc_x86_64_build.result == 'success' && needs.iso_xfce_openrc_x86_64_build.outputs.skip != 'yes' }}
     runs-on: kvm-x86_64
@@ -2504,13 +2760,13 @@ jobs:
           name: xfce-openrc-x86_64-handoff
           path: handoff/
 
-      - name: QEMU test shard 4/4
+      - name: QEMU test shard 4/5
         env:
           ARCH: x86_64
           VARIANT: xfce
           JOBS: '4'
           PHASE: test
-          SHARD: 4/4
+          SHARD: 4/5
         run: |
           set -u
           case "${GITHUB_REF_TYPE:-}" in
@@ -2532,9 +2788,67 @@ jobs:
           retention-days: 1
           if-no-files-found: ignore
 
+  iso_xfce_openrc_x86_64_t5:
+    name: Nightly ISO tests 5/5 (xfce-openrc-x86_64)
+    needs: [iso_xfce_openrc_x86_64_build]
+    if: ${{ !cancelled() && needs.iso_xfce_openrc_x86_64_build.result == 'success' && needs.iso_xfce_openrc_x86_64_build.outputs.skip != 'yes' }}
+    runs-on: kvm-x86_64
+    container: catthehacker/ubuntu:act-26.04
+    timeout-minutes: 1440   # no wall-clock cap of our own (the runner's platform limit still applies): a stalled job is killed by ci/iso-stall-guard.sh on lack of progress
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Keep the host's AppArmor sysctls alone (policy-rc.d + dpkg path-exclude)
+        run: bash ci/sysctl-guard.sh harden-self
+
+      - name: Release gate (the last nightly of every image must be green)
+        if: ${{ github.ref_type == 'tag' }}
+        env:
+          FORGEJO_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          case "$(git log -1 --format=%B)" in *'[allow-red-iso]'*) export ISO_RELEASE_OVERRIDE=1 ;; esac
+          bash ci/iso-nightly-gate.sh release --all
+
+      - name: Download xfce-openrc-x86_64-handoff
+        uses: actions/download-artifact@v3
+        with:
+          name: xfce-openrc-x86_64-handoff
+          path: handoff/
+
+      - name: QEMU test shard 5/5
+        env:
+          ARCH: x86_64
+          VARIANT: xfce
+          JOBS: '4'
+          PHASE: test
+          SHARD: 5/5
+        run: |
+          set -u
+          case "${GITHUB_REF_TYPE:-}" in
+            tag) mode=stable ;;
+            *)   mode=daily ;;
+          esac
+          if [ "${GITHUB_EVENT_NAME}" = workflow_dispatch ] && [ "${{ github.event.inputs.mode }}" != daily ]; then
+            # dry run: no token => nothing is published
+            FORGEJO_TOKEN= bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
+          else
+            bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
+          fi
+      - name: Upload xfce-openrc-x86_64-p-t5
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v3
+        with:
+          name: xfce-openrc-x86_64-p-t5
+          path: phase-out/
+          retention-days: 1
+          if-no-files-found: ignore
+
   iso_xfce_openrc_x86_64_publish:
     name: Nightly ISO publish (xfce-openrc-x86_64)
-    needs: [gate, iso_xfce_openrc_x86_64_build, iso_xfce_openrc_x86_64_t1, iso_xfce_openrc_x86_64_t2, iso_xfce_openrc_x86_64_t3, iso_xfce_openrc_x86_64_t4]
+    needs: [gate, iso_xfce_openrc_x86_64_build, iso_xfce_openrc_x86_64_t1, iso_xfce_openrc_x86_64_t2, iso_xfce_openrc_x86_64_t3, iso_xfce_openrc_x86_64_t4, iso_xfce_openrc_x86_64_t5]
     if: ${{ !cancelled() && needs.gate.outputs.go == 'yes' && (github.event.inputs.only == '' || contains(github.event.inputs.only, 'xfce-openrc-x86_64')) && needs.iso_xfce_openrc_x86_64_build.outputs.skip != 'yes' }}
     runs-on: kvm-x86_64
     container: catthehacker/ubuntu:act-26.04
@@ -2593,6 +2907,12 @@ jobs:
         with:
           name: xfce-openrc-x86_64-p-t4
           path: parts/xfce-openrc-x86_64-p-t4
+      - name: Download xfce-openrc-x86_64-p-t5
+        continue-on-error: true
+        uses: actions/download-artifact@v3
+        with:
+          name: xfce-openrc-x86_64-p-t5
+          path: parts/xfce-openrc-x86_64-p-t5
 
       - name: Merge results, SBOM, sign, publish
         env:
@@ -2604,7 +2924,7 @@ jobs:
           VARIANT: xfce
           JOBS: '4'
           PHASE: publish
-          EXPECT_SHARDS: 4
+          EXPECT_SHARDS: 5
         run: |
           set -u
           case "${GITHUB_REF_TYPE:-}" in
