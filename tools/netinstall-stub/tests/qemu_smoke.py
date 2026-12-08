@@ -22,6 +22,8 @@ Scenarios (default: every one that the host can run; --pxe adds the root-only pr
                     "not armed" -> sanboot of the next BIOS disk
 Exit 0 only when every scenario run passed. Nothing touches the host's real network: user-mode networking or private namespaces.
 """
+import atexit
+import tempfile
 import argparse
 import http.server
 import json
@@ -203,6 +205,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("dist"); ap.add_argument("testdir"); ap.add_argument("out")
     ap.add_argument("--only", default=""); ap.add_argument("--pxe", action="store_true")
+    ap.add_argument("--ramdir", default="/dev/shm", help="tmpfs for the disk images and QEMU's snapshot overlays")
     ap.add_argument("--cert", default=None, help="certificate the stub is signed with (MOK for the Secure Boot scenarios)")
     a = ap.parse_args()
     a.out, a.dist, a.testdir = (os.path.abspath(x) for x in (a.out, a.dist, a.testdir))   # dnsmasq resolves its tftp-root from /
@@ -210,6 +213,23 @@ def main():
     stub = os.path.join(a.dist, "horcrux-netinstall-stub.img")
     unsigned = os.path.join(a.dist, "unsigned-stub.img")
     nefi, nbios = os.path.join(a.testdir, "next-efi.img"), os.path.join(a.testdir, "next.usb")
+    # disks (and QEMU's snapshot overlays) in RAM: on a busy CI host slow disk reads made OVMF's USB mass-storage driver miss
+    # the stick, read garbage or stall (never seen on an idle host)
+    need = sum(os.path.getsize(f) for f in (stub, unsigned, nefi, nbios) if os.path.exists(f)) + (96 << 20)
+    if os.path.isdir(a.ramdir) and os.access(a.ramdir, os.W_OK) and shutil.disk_usage(a.ramdir).free > need:
+        ram = tempfile.mkdtemp(prefix="hx-smoke-", dir=a.ramdir)
+        atexit.register(shutil.rmtree, ram, True)
+        os.environ["TMPDIR"] = ram
+        copies = []
+        for f in (stub, unsigned, nefi, nbios):
+            if os.path.exists(f):
+                copies.append(shutil.copy(f, os.path.join(ram, os.path.basename(f))))
+            else:
+                copies.append(f)
+        stub, unsigned, nefi, nbios = copies
+        print(f"qemu_smoke: disks + overlays in RAM ({a.ramdir})", flush=True)
+    else:
+        print(f"qemu_smoke: {a.ramdir} too small or not writable: disks stay on disk", flush=True)
     only = set(filter(None, a.only.split(",")))
     results = []
 
