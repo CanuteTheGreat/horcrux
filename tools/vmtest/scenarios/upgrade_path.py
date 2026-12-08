@@ -68,14 +68,20 @@ def define(args):
         rc, o = n.execute("getent hosts git.canutethegreat.com github.com | head -3; curl -sS -o /dev/null -m 20 -w '%{http_code}' https://github.com/ ", 60)
         m.check("guest-has-internet", rc == 0, o)
 
+        # strict ("an image that carries the fixes must update with the plain commands") only means something for an image built after the fixes landed
+        carries_fix = n.execute("test -x /usr/sbin/horcrux-restore-dev", 20)[0] == 0
+        strict = bool(args.get("strict")) and carries_fix
+        m.note("image-carries-the-update-fixes", carries_fix, "strict mode is on" if strict else "strict mode off: this image predates the fixes (the bridge is expected)")
+
         m.phase("emaint sync" if do_sync else "binhost-only (no sync)")
         if do_sync:
-            for i in range(3):    # a rotating rsync mirror can serve a half-updated tree (mkdir / Manifest errors): Gentoo's advice is to run it again
+            for i in range(6):    # a rotating rsync mirror can serve a half-updated tree (mkdir / Manifest errors): Gentoo's advice is to run it again
                 rc, log = bg("sync" if i == 0 else f"sync{i + 1}", "emaint sync -a", 1800)
                 if rc == 0:
                     break
                 m.note(f"emaint-sync-try-{i + 1}-failed", False, log[-500:])
-                time.sleep(120)
+                n.execute("rm -rf /var/db/repos/gentoo/.tmp-unverified-download-quarantine", 30)
+                time.sleep(240)
             m.check("emaint-sync-ok", rc == 0, log[-600:])
 
         if args.get("overlay"):
@@ -120,7 +126,7 @@ def define(args):
         if problems and args.get("bridge", "1") != "0":
             # a system installed before its configuration package carried the fix cannot resolve the world: record it, apply the documented bridge
             m.note("plan-needed-the-config-bridge", False, ", ".join(problems) + "\n" + plan[-1500:])
-            m.check("no-bridge-needed-on-this-image", not args.get("strict"), "strict: an image that carries the fixes must update with the plain commands")
+            m.check("no-bridge-needed-on-this-image", not strict, "strict: an image that carries the fixes must update with the plain commands")
             bridge()
             rc, plan = bg("plan2", "emerge -vpuUND --with-bdeps=y --color=n @world", 1500)
             problems = judge(plan) if rc == 0 else ["plan rc=%d" % rc]
@@ -145,7 +151,7 @@ def define(args):
         m.note("update-seconds", True, f"{int(time.time() - t0)} s")
         if rc != 0 and args.get("bridge", "1") != "0" and not bridged:
             m.note("update-needed-the-bridge", False, log[-1200:])
-            m.check("no-bridge-needed-on-this-image", not args.get("strict"), "strict: the plain update failed on an image that carries the fixes")
+            m.check("no-bridge-needed-on-this-image", not strict, "strict: the plain update failed on an image that carries the fixes")
             bridge()
             rc, log = bg("update2", "emerge -vuUND --with-bdeps=y --color=n @world", 7200)
         if rc != 0:
