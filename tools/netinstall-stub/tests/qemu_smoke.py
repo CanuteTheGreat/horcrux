@@ -101,6 +101,9 @@ def wait_for(path, pats, timeout, proc):
 
 USB_RACE = "USB HARDDRIVE 1-0000:00:02.0-1\" from PciRoot(0x0)/Pci(0x2,0x0)/USB(0x0,0x0): Not Found"
 STUB_STARTED = "BdsDxe: starting Boot"
+# shim read garbage from the stick (relocation block size 0xAFAFAFAF = OVMF's freed-memory fill: a USB mass-storage read that
+# returned no data); seen once on the CI KVM runner, never in 15 + 6 local runs of the same image: the same xHCI flakiness
+USB_BAD_READ = "Relocation failed"
 
 
 def qemu(name, out, args, pats, timeout=180, absent=None, netns=None):
@@ -110,10 +113,14 @@ def qemu(name, out, args, pats, timeout=180, absent=None, netns=None):
     for attempt in range(3):
         ok, why = _qemu(name, out, args, pats, timeout, absent, netns)
         s = open(os.path.join(out, name, "serial.log"), "rb").read().decode("utf-8", "replace")
-        if ok or USB_RACE not in s or (STUB_STARTED in s and "USB HARDDRIVE" in s.split(STUB_STARTED, 1)[1][:200]):
+        race = USB_RACE in s and not (STUB_STARTED in s and "USB HARDDRIVE" in s.split(STUB_STARTED, 1)[1][:200])
+        bad_read = USB_BAD_READ in s
+        if ok or not (race or bad_read):
             return ok, why + why_extra
         shutil.copy(os.path.join(out, name, "serial.log"), os.path.join(out, name, f"serial.usb-race-{attempt}.log"))
-        why_extra = f" (after {attempt + 1} re-run(s): the firmware missed the USB stick at first)"
+        print(f"  {name}: attempt {attempt + 1}: " + ("the firmware missed the USB stick" if race else
+              "shim read garbage from the USB stick ('Relocation failed')") + "; re-running", flush=True)
+        why_extra = f" (after {attempt + 1} re-run(s): USB stick not seen / misread by the firmware at first)"
     return ok, why + why_extra
 
 
