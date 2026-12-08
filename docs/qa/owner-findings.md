@@ -62,7 +62,7 @@ fails when a row names no check or a check file that does not exist. `pending:<b
 - **Per push (CI), user journey:** `ci/ux-qa/user_journey.py` (ui-e2e job, fresh data dir) logs in as the admin, fills the ISO Library, creates a VM with ISO + NIC + sound + console, boots it to the ISO (the test ISO prints a marker and powers the guest off), checks QEMU got the ISO/NIC/sound, the console shows the guest, then walks containers, storage, networks, backups, settings. Known failures live in `ci/ux-qa/user-journey-baseline.json`; a NEW one fails the job.
 - **Per push (CI):** `ci/ux-qa/test_ux_qa.py` (checker self-tests), `check_public_text.py` on docs, `check_owner_findings.py`,
   `ux_crawl.py` against the built UI (every nav page, desktop + 1440 + phone, light + dark), `check_foreign_vms.py`.
-- **Per new build (QA cron `horcrux-ux-review`, gated on the published build changing, >= 5 h apart; the gate cannot wedge: see `~/.hermes/scripts/ux-review.py` gate()):** also runs the journey with screenshots and reviews them against `ci/ux-qa/journey-review-checklist.md`.
+- **Per new build (QA cron `horcrux-ux-review`, gated on the published build changing, >= 5 h apart; the gate cannot wedge: see `~/.ctg/scripts/ux-review.py` gate()):** also runs the journey with screenshots and reviews them against `ci/ux-qa/journey-review-checklist.md`.
 - **(previously) per release:** deploys the release build to a throwaway
   container on rw-man-01, runs `ux_crawl.py` with screenshots, `check_public_text.py` on the release tarball, then a Sonnet
   vision review of the screenshots against `ci/ux-qa/ux-checklist.md`. Fixable findings are fixed with a test; judgement

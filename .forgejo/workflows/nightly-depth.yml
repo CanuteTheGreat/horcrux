@@ -1,7 +1,7 @@
 name: Nightly depth (journeys, restart/crash, upgrade)
 
 # Real-workload customer journeys on the KVM runner, too slow for every
-# push (see ~/.hermes/state/test-depth/horcrux.md for the program):
+# push (see ~/.ctg/state/test-depth/horcrux.md for the program):
 # - VM from a cloud image -> boot -> serial console -> live snapshots +
 #   rollback -> clone -> backup -> restore to a new VM -> data identical
 #   inside the guest (tests/depth_vm_journey.rs);

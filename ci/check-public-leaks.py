@@ -24,7 +24,7 @@ f38d2441193e413285371ffac98a54d9da43392881e0f440025888a4405c3c84
 TOKEN = re.compile(r"[A-Za-z0-9]+")
 PATTERNS = [
     (re.compile(r"\b10\.66\.69\.\d{1,3}\b"), "owner home LAN address"),
-    (re.compile(r"/home/[a-z][a-z0-9_-]*/\.hermes"), "personal home path"),
+    (re.compile(r"/home/[a-z][a-z0-9_-]*/\.ctg"), "personal home path"),
     (re.compile(r"\b(?:owner|ron|he)\b[^.\n]{0,24}\b(?:is|are|was|went|gets?|comes?|coming)\s+(?:back|away|home|idle|asleep|active|out)\b", re.I), "owner presence language"),
     (re.compile(r"while (?:he|the owner) (?:is|was) (?:away|home|out|asleep|idle)", re.I), "owner presence language"),
     (re.compile(r"\bHogsm\w*\s+Station\b", re.I), "home network name"),

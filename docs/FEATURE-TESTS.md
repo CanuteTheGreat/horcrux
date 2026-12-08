@@ -1,7 +1,7 @@
 # Feature tests
 
 Every user-facing Horcrux feature, the end-to-end test that drives the REAL product (API / UI, real guests and containers, results checked from inside the guest or system; no mocks), where it runs, and its last result.
-Generated from the lab's feature matrix (`scripts/lab/vmcluster/matrix.py` in the hermes lab repo) and the daily/on-change VM-cluster runs; edit the matrix, not this file.
+Generated from the lab's feature matrix (`scripts/lab/vmcluster/matrix.py` in the ctg-lab repo) and the daily/on-change VM-cluster runs; edit the matrix, not this file.
 
 **Where tests run.** `VM` = in a 3-node cluster of Horcrux VMs on the kvm runners (nested KVM, REAL manager, REAL guests), on every relevant change and the full suite daily. `HW` = needs the physical machine (Wake-on-LAN, power loss, hardware watchdog, real NIC/Wi-Fi, suspend, GPU/PCI passthrough, real-disk ZFS/SMART, firmware/T2); weekly hardware-validation batch on the 3 lab laptops.
 

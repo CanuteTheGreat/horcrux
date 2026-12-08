@@ -2,7 +2,7 @@
 # ci-run.sh daily|stable   -- run by .forgejo/workflows/live-iso-<variant>.yml, once per architecture (ARCH env; default = the host's):
 #   x86_64 on the kvm-x86_64 runner (KVM), aarch64 on the arm64 runner (native build, QEMU TCG: Graviton has no /dev/kvm).
 # build ISO -> QEMU boot/install/reboot/web tests (x86: UEFI+USB, BIOS+CD; arm64/riscv64: UEFI) -> publish only if ALL passed.
-# The outcome goes to the `daily-status-*` marker release and the job summary (~/.hermes iso-status-watch reads the
+# The outcome goes to the `daily-status-*` marker release and the job summary (~/.ctg/scripts/iso-status-watch.py reads the
 # marker), and a failed build/test/publish step FAILS THE RUN (exit 1, after the marker is written): a green run
 # must mean an image was built, tested and published (run 8637 was green while `dracut: Failed to find module zfs`).
 set -uo pipefail

@@ -26,5 +26,5 @@ for attempt in $(seq 1 "$max"); do
   echo "purge attempt ${attempt}/${max}: HTTP ${code}; retrying in ${wait}s" >&2
   [ "$attempt" = "$max" ] || sleep "$wait"
 done
-echo "::error::Cloudflare purge FAILED after ${max} attempts - the deploy is live but stale pages may stay cached (up to 4 h). Purge by hand: bash ~/.hermes/scripts/cloudflare-purge.sh <domain>" >&2
+echo "::error::Cloudflare purge FAILED after ${max} attempts - the deploy is live but stale pages may stay cached (up to 4 h). Purge by hand: bash ~/.ctg/scripts/cloudflare-purge.sh <domain>" >&2
 exit 1

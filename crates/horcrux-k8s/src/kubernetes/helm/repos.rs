@@ -487,7 +487,7 @@ entries:
     keywords: [demo, web]
     maintainers:
     - name: Horcrux
-      email: hermes@errant.solutions
+      email: canutethegreat@errant.solutions
     name: hello
     version: 0.2.0
   - name: hello

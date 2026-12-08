@@ -2,7 +2,7 @@
 <!DOCTYPE pkgmetadata SYSTEM "https://www.gentoo.org/dtd/metadata.dtd">
 <pkgmetadata>
 	<maintainer type="person">
-		<email>hermes@errant.solutions</email>
+		<email>canutethegreat@errant.solutions</email>
 		<name>Horcrux overlay</name>
 	</maintainer>
 	<upstream>
