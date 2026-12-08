@@ -77,8 +77,7 @@ def candidates(root):
                         continue
                     if p.startswith("/usr/include/"):
                         inc = True
-                        break
-                    if not dev and DEV_RE.search(p):
+                    elif not dev and DEV_RE.search(p):
                         dev = True
             # a package that kept a few headers (the strip keeps a short list) still lost the rest: the recorded install size (SIZE) says so
             if dev and (not inc or shrunk(os.path.join(base, cat, pv), root, cf)):
