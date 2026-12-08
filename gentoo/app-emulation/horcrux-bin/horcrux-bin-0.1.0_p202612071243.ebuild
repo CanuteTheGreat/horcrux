@@ -142,12 +142,18 @@ src_install() {
 pkg_preinst() {
 	# /etc/conf.d/horcrux-api is the HOST's file (admin groups, rate limits, lab ADMIN_PASSWORD): the tarball carries the image's stock copy, which
 	# made every emerge leave a ._cfg0000_horcrux-api that, accepted, drops the host's active lines. Ship it only where none exists yet.
+	# The previous version OWNS the file: when it is not in this version's image, Portage unmerges it (an unmodified file is removed, which
+	# is how an update used to delete the host's config). Keep a copy and put it back in pkg_postinst, after the old version is gone.
 	if [[ -e ${EROOT}/etc/conf.d/horcrux-api ]]; then
 		rm -f "${ED}"/etc/conf.d/horcrux-api
+		cp -p "${EROOT}"/etc/conf.d/horcrux-api "${T}"/horcrux-api.host || die
 	fi
 }
 
 pkg_postinst() {
+	if [[ -e ${T}/horcrux-api.host && ! -e ${EROOT}/etc/conf.d/horcrux-api ]]; then
+		cp -p "${T}"/horcrux-api.host "${EROOT}"/etc/conf.d/horcrux-api && elog "kept this host's /etc/conf.d/horcrux-api"
+	fi
 	# Enable the fence agent where HA can be configured: a node whose manager starts at boot (server editions, every cluster member: the manager
 	# is enabled on create/join) also gets its fence agent in the default runlevel. A desktop edition without the manager enabled stays as is.
 	# (A symlink, not rc-update: this also works with ROOT != /; the manager's ensure_service does the same at runtime.)
