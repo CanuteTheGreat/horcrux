@@ -4,8 +4,9 @@
 # firmware DMI strings, never by anything on the stick), and run what the server answers. The server's answer prints the
 # armed / not-armed banner and either installs (armed) or exits. EVERY failure here exits to the firmware, which then boots
 # the next device (the local disk): a stub left plugged in is harmless. No address, name or secret is baked in.
-# ${hxnextdrive} is set only in the BIOS stick binary (ipxe.lkrn): a script that wants to "boot the next device" there must
-# `sanboot --no-describe --drive ${hxnextdrive}` (the netinstall server's not-armed answer does), everywhere else `exit`.
+# Server contract: an answer that does not install simply ENDS (no `exit`, or `exit 0`); the stub then boots the next device
+# at once (EFI/BIOS PXE: exit to the firmware; BIOS stick: sanboot of the next BIOS disk, ${hxnextdrive}, set only in ipxe.lkrn).
+# A failing answer (download error, `exit 1`) is reported as "no usable answer" and also ends in the next device after 5 s.
 set hxs Horcrux netinstall stub
 echo ${hxs} (iPXE ${version}, ${platform}/${buildarch})
 echo ${hxs}: this machine says it is: ${manufacturer} / ${product} / serial ${serial}
@@ -30,7 +31,8 @@ set hxsrv ${next-server}
 :ask
 echo ${hxs}: ${ip} on ${mac}; asking the netinstall server ${hxsrv} what to do
 chain --autofree http://${hxsrv}:8080/ni/v1/boot.ipxe?mfr=${manufacturer:uristring}&product=${product:uristring}&serial=${serial:uristring}&uuid=${uuid}&mac=${mac}&ip=${ip}&netmask=${netmask}&platform=${platform}&arch=${buildarch} || goto noanswer
-goto noanswer
+# the server's script ended without booting anything (not armed: it printed its own banner and countdown): next device now
+goto leave
 :nonic
 echo ${hxs}: no wired network card found (Wi-Fi is not supported); booting the next device in 5 s
 goto next
@@ -44,6 +46,7 @@ goto next
 echo ${hxs}: the netinstall server ${hxsrv} gave no usable answer; booting the next device in 5 s
 :next
 sleep 5
+:leave
 # BIOS stick (ipxe.lkrn, started by syslinux): there is no firmware to return to, so boot the next BIOS disk (the stick is 0x80)
 isset ${hxnextdrive} && sanboot --no-describe --drive ${hxnextdrive} ||
 exit 1

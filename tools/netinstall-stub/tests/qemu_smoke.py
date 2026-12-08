@@ -40,8 +40,7 @@ SMB_ARG = "type=1," + ",".join(f"{k}={v}" for k, v in SMBIOS.items())
 OVMF = ("/usr/share/OVMF/OVMF_CODE_4M.fd", "/usr/share/OVMF/OVMF_VARS_4M.fd")
 OVMF_SB = ("/usr/share/OVMF/OVMF_CODE_4M.secboot.fd", "/usr/share/OVMF/OVMF_VARS_4M.ms.fd")
 MOK_OWNER = "605dab50-e046-4300-abb6-3dd810dd8b23"
-NOT_ARMED = ("#!ipxe\necho HXNI-TEST-SERVER-ANSWER: this test machine is not armed; booting the next device\nsleep 1\n"
-             "isset ${hxnextdrive} && sanboot --no-describe --drive ${hxnextdrive} ||\nexit 1\n")
+NOT_ARMED = "#!ipxe\necho HXNI-TEST-SERVER-ANSWER: this test machine is not armed; booting the next device in 1 s\nsleep 1\n"
 
 
 class Server:
@@ -100,7 +99,25 @@ def wait_for(path, pats, timeout, proc):
     return False, f"timeout waiting for {pats[i]!r}"
 
 
+USB_RACE = "USB HARDDRIVE 1-0000:00:02.0-1\" from PciRoot(0x0)/Pci(0x2,0x0)/USB(0x0,0x0): Not Found"
+STUB_STARTED = "BdsDxe: starting Boot"
+
+
 def qemu(name, out, args, pats, timeout=180, absent=None, netns=None):
+    """one scenario; a firmware that looked for the USB stick before xHCI had enumerated it (OVMF: 'failed to load ... USB HARDDRIVE
+    ...: Not Found', seen on fast KVM hosts) is re-run, at most twice, and that is said in the result"""
+    why_extra = ""
+    for attempt in range(3):
+        ok, why = _qemu(name, out, args, pats, timeout, absent, netns)
+        s = open(os.path.join(out, name, "serial.log"), "rb").read().decode("utf-8", "replace")
+        if ok or USB_RACE not in s or (STUB_STARTED in s and "USB HARDDRIVE" in s.split(STUB_STARTED, 1)[1][:200]):
+            return ok, why + why_extra
+        shutil.copy(os.path.join(out, name, "serial.log"), os.path.join(out, name, f"serial.usb-race-{attempt}.log"))
+        why_extra = f" (after {attempt + 1} re-run(s): the firmware missed the USB stick at first)"
+    return ok, why + why_extra
+
+
+def _qemu(name, out, args, pats, timeout, absent, netns):
     d = os.path.join(out, name)
     os.makedirs(d, exist_ok=True)
     ser = os.path.join(d, "serial.log")
@@ -116,8 +133,10 @@ def qemu(name, out, args, pats, timeout=180, absent=None, netns=None):
             # negative test: the banner must NOT appear (wait the whole window), and something must have run (firmware output)
             time.sleep(timeout)
             s = open(ser, "rb").read().decode("utf-8", "replace")
-            ok = absent not in s and len(s) > 0
-            why = f"{absent!r} never appeared in {timeout} s ({len(s)} bytes of firmware output)" if ok else f"{absent!r} appeared"
+            started = "starting Boot" in s and "USB HARDDRIVE" in s
+            ok = absent not in s and started
+            why = (f"the firmware started the stick, {absent!r} never appeared in {timeout} s" if ok else
+                   f"{absent!r} appeared" if absent in s else "the firmware never started the stick (test proves nothing)")
         else:
             ok, why = wait_for(ser, pats, timeout * (1 if kvm else 3), p)
     finally:
@@ -213,7 +232,7 @@ def main():
         v = ovmf_vars(a.out, "efi-usbnet", OVMF[1])
         net = ["-netdev", "user,id=n0", "-device", "usb-net,bus=xhci.0,netdev=n0"]
         return qemu("efi-usbnet", a.out, efi_args(OVMF[0], v) + ["-nic", "none"] + usb_stub(stub) + net + next_disk(nefi),
-                    ["wired NIC 40:54:00:12:34:56", "DHCP next-server 10.0.2.2 from 10.0.2.2", "no netinstall server on this network", NEXT])
+                    ["(cdc-ecm); asking DHCP", "DHCP next-server 10.0.2.2 from 10.0.2.2", "no netinstall server on this network", NEXT])
     run("efi-usbnet", efi_usbnet)
 
     if a.cert and shutil.which("virt-fw-vars"):

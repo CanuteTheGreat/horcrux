@@ -45,9 +45,11 @@ class EmbeddedScript(unittest.TestCase):
 
     def test_every_failure_exits_to_the_firmware(self):
         labels = {l[1:] for l in self.lines if l.startswith(":")}
-        for lab in ("nonic", "nodhcp", "noserver", "noanswer"):
+        i = self.lines.index(next(l for l in self.lines if l.startswith("chain ")))
+        self.assertEqual(self.lines[i + 1], "goto leave", "a server answer that just ends boots the next device at once")
+        for lab in ("nonic", "nodhcp", "noserver", "noanswer", "leave"):
             self.assertIn(lab, labels)
-        self.assertEqual(self.lines[-3:], ["sleep 5", "isset ${hxnextdrive} && sanboot --no-describe --drive ${hxnextdrive} ||", "exit 1"],
+        self.assertEqual(self.lines[-4:], ["sleep 5", ":leave", "isset ${hxnextdrive} && sanboot --no-describe --drive ${hxnextdrive} ||", "exit 1"],
                          "the script ends by booting the next device (BIOS stick) or returning to the firmware")
         for l in self.lines:
             for tgt in re.findall(r"goto (\w+)", l):

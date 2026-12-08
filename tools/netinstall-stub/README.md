@@ -44,12 +44,10 @@ Server payload tar (`horcrux-netinstall-boot-x86_64.tar`): `shimx64.efi` + `mmx6
 `ipxe.efi` (signed, native drivers), `undionly.kpxe` (dnsmasq's BIOS `pxe-service` appends `.0`: serve it as `undionly.0`),
 `ipxe.lkrn`, `horcrux-netinstall-stub.img`, `ENROLL_THIS_KEY_IN_MOKMANAGER.cer`, `BUILDINFO`, `SHA256SUMS`.
 
-For server scripts: the variable `${hxnextdrive}` is set only in the BIOS stick binary. A "boot the next device" answer must be
-
-```
-isset ${hxnextdrive} && sanboot --no-describe --drive ${hxnextdrive} ||
-exit 1
-```
+Contract for the server's `boot.ipxe` answer: an answer that does not install (not armed, unknown machine) prints its banner
+and countdown and then simply **ends** (no `exit`, or `exit 0`); the stub then boots the next device at once (EFI / BIOS PXE:
+exit to the firmware; BIOS stick: `sanboot` of the next BIOS disk, `${hxnextdrive}`). A failing answer (download error,
+`exit 1`) is shown as "no usable answer" and ends the same way after 5 s.
 
 ## Writing a stick
 
