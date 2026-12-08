@@ -40,6 +40,11 @@ class T(unittest.TestCase):
         txt = "[binary   R    ] dev-libs/a-1\n[ebuild  N     ] media-libs/harfbuzz-12.3.2:0/6.0.0::gentoo  USE=\"x\" 18 KiB\n[ebuild     U  ] sys-apps/openrc-0.64.4::gentoo [0.64.1]\n"
         self.assertEqual(m.plan_source_builds(txt), ["media-libs/harfbuzz-12.3.2", "sys-apps/openrc-0.64.4"])
 
+    def test_binary_atoms(self):
+        m = load()
+        txt = "[binary   R    ] dev-libs/icu-78.1-1:0/78::gentoo  USE=x\n[ebuild   R    ] app-emulation/spice-0.16.0:0/0::gentoo\n[binary  N g   ] x11-libs/gtk+-3.24.52-5:3/3::gentoo\n"
+        self.assertEqual(m.binary_atoms(txt), ["dev-libs/icu", "x11-libs/gtk+"])
+
     def test_pruned_list(self):
         m = load()
         with tempfile.TemporaryDirectory() as r:

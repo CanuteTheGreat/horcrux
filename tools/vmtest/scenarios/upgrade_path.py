@@ -71,6 +71,9 @@ def define(args):
         m.phase("emaint sync" if do_sync else "binhost-only (no sync)")
         if do_sync:
             rc, log = bg("sync", "emaint sync -a", 1800)
+            if rc != 0:    # a rotating rsync mirror can serve a broken transfer: Gentoo's own advice is to run it again
+                m.note("emaint-sync-first-try-failed", False, log[-600:])
+                rc, log = bg("sync2", "emaint sync -a", 1800)
             m.check("emaint-sync-ok", rc == 0, log[-600:])
 
         if args.get("overlay"):

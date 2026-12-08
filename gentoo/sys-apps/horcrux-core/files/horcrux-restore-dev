@@ -83,6 +83,16 @@ def plan_source_builds(text):
     return res
 
 
+def binary_atoms(text):
+    """cat/pkg of every `[binary` line of an `emerge -pq` listing (the packages whose binary the binhost has)"""
+    res = []
+    for ln in text.splitlines():
+        m = re.match(r"\[binary[^\]]*\]\s+(\S+?)(?::\S+)?(?:\s|$)", ln)
+        if m:
+            res.append(re.sub(r"-\d[^/]*$", "", re.sub(r"::.*$", "", m.group(1))))
+    return res
+
+
 def needed(cands, builds, deps_of):
     """closure: candidates among the dependencies of `builds`, followed through the candidates' own dependencies. deps_of(cpv_or_cp) -> set of cp"""
     want, todo = set(), []
@@ -160,14 +170,22 @@ def main(argv=None):
                 return 0
             builds = plan_source_builds(p.stdout)
             want = needed(cands, builds, portage_deps()) if builds else set()
+            want -= {re.sub(r"-\d[^/]*$", "", b) for b in builds}      # a package that is rebuilt anyway gets its files back by that build
             say(f"{len(builds)} source build(s) planned, {len(want)} of {len(cands)} slimmed package(s) needed")
         if not want:
             return 0
-        atoms = sorted(want)
+        # only what the binhost has a binary for: a missing binary would be a source build of its own, without its dependencies' headers
+        base = ["emerge", "--oneshot", "--nodeps", "--usepkg", "--getbinpkg", "--color=n", "--nospinner"]
+        pp = subprocess.run(base + ["--pretend", "--quiet"] + sorted(want), capture_output=True, text=True)
+        atoms = sorted(set(binary_atoms(pp.stdout)) & want)
+        if len(atoms) < len(want):
+            say(f"{len(want) - len(atoms)} without a binary on the binhost are left to their own build")
+        if not atoms:
+            return 0
         say("restoring development files of: " + " ".join(atoms))
         if a.dry_run:
             return 0
-        p = subprocess.run(["emerge", "--oneshot", "--nodeps", "--usepkg", "--getbinpkg", "--keep-going", "--quiet-build=y", "--color=n", "--nospinner"] + atoms)
+        p = subprocess.run(base + ["--usepkgonly", "--keep-going", "--quiet-build=y"] + atoms)
         if p.returncode != 0:
             say(f"emerge returned {p.returncode} (a package whose binary is missing is built from source)")
             rc = p.returncode
