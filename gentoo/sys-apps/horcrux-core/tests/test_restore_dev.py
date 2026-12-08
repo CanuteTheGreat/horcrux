@@ -34,6 +34,9 @@ class T(unittest.TestCase):
             deps = {"media-libs/harfbuzz-12.3.2": {"dev-libs/icu", "dev-libs/libfoo"}, "dev-libs/icu": {"dev-libs/glib"}}
             self.assertEqual(m.needed(c, ["media-libs/harfbuzz-12.3.2"], lambda x: deps.get(x, set())), {"dev-libs/icu", "dev-libs/glib"})
             self.assertEqual(m.needed(c, [], lambda x: set()), set())
+            # reached only through a virtual (virtual/libudev -> systemd-utils): the walk goes through non-candidates too
+            deps2 = {"dev-libs/libinput-1": {"virtual/libudev"}, "virtual/libudev": {"dev-libs/icu"}}
+            self.assertEqual(m.needed(c, ["dev-libs/libinput-1"], lambda x: deps2.get(x, set())), {"dev-libs/icu"})
 
     def test_plan_parser(self):
         m = load()

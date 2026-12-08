@@ -26,6 +26,8 @@ import subprocess
 import sys
 
 PRUNED_LIST = "usr/share/horcrux/pruned-dev.list"
+# images built before the list existed: the C library loses its static pieces too (libc_nonshared.a, libpthread.a: every 32-bit multilib source build links them)
+ALWAYS = ("sys-libs/glibc",)
 DEV_RE = re.compile(r"(/pkgconfig/[^/ ]+\.pc|/lib(64)?/lib[^/ ]+\.so)( |$)")
 
 
@@ -94,18 +96,19 @@ def binary_atoms(text):
 
 
 def needed(cands, builds, deps_of):
-    """closure: candidates among the dependencies of `builds`, followed through the candidates' own dependencies. deps_of(cpv_or_cp) -> set of cp"""
-    want, todo = set(), []
+    """candidates among the dependencies of `builds`, found by walking the whole dependency graph (virtuals such as virtual/libudev and
+    ordinary libraries are walked through, since a header of a candidate is reached through them). deps_of(cpv_or_cp) -> set of cp"""
+    seen, want, todo = set(), set(), []
     for b in builds:
-        for cp in deps_of(b):
-            if cp in cands and cp not in want:
-                want.add(cp)
-                todo.append(cp)
+        todo.extend(deps_of(b))
     while todo:
-        for cp in deps_of(todo.pop()):
-            if cp in cands and cp not in want:
-                want.add(cp)
-                todo.append(cp)
+        cp = todo.pop()
+        if cp in seen:
+            continue
+        seen.add(cp)
+        if cp in cands:
+            want.add(cp)
+        todo.extend(deps_of(cp))
     return want
 
 
@@ -157,6 +160,11 @@ def main(argv=None):
     rc = 0
     try:
         cands = candidates(a.root)
+        base_db = os.path.join(a.root, "var/db/pkg")
+        for cp in ALWAYS:
+            c, pn = cp.split("/")
+            if os.path.isdir(os.path.join(base_db, c)) and any(re.match(re.escape(pn) + r"-\d", d) for d in os.listdir(os.path.join(base_db, c))):
+                cands.setdefault(cp, cp)
         if not cands:
             say("no installed package is missing its development files")
             return 0

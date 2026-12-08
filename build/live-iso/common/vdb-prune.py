@@ -68,6 +68,7 @@ def main():
     root = args[0] if args else "/"
     dropped = 0
     pkgs = 0
+    slimmed = []      # cat/pkg-ver of every package that lost development files: horcrux-restore-dev gives them back before a source build needs them
     for cf in glob.glob(os.path.join(root, "var/db/pkg/*/*/CONTENTS")):
         keep, changed = [], False
         with open(cf, errors="surrogateescape") as f:
@@ -80,9 +81,16 @@ def main():
                 keep.append(line)
         if changed:
             pkgs += 1
+            slimmed.append("/".join(cf.split("/")[-3:-1]))
             with open(cf + ".new", "w", errors="surrogateescape") as f:
                 f.writelines(keep)
             os.replace(cf + ".new", cf)
+    if any(g in groups for g in ("dev",)) and slimmed:
+        d = os.path.join(root, "usr/share/horcrux")
+        os.makedirs(d, exist_ok=True)
+        with open(os.path.join(d, "pruned-dev.list"), "w") as f:
+            f.write("# packages whose development files (headers, static libraries) the image strip removed: see /usr/sbin/horcrux-restore-dev\n")
+            f.write("\n".join(sorted(slimmed)) + "\n")
     print(f"vdb-prune: dropped {dropped} CONTENTS entries of intentionally stripped files in {pkgs} packages")
 
 
