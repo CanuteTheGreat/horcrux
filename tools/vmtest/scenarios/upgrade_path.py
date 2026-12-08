@@ -137,6 +137,8 @@ def define(args):
             be0 = n.succeed("zfs list -H -o name -t snapshot,filesystem -r rpool/ROOT 2>&1 | head -20; ls /usr/sbin/horcrux-be* /usr/bin/horcrux-be* 2>&1 | head; ls /etc/portage/bashrc /etc/portage/env 2>&1 | head -4")
             m.note("be-state-before", True, be0)
 
+        USERCFG = "/etc/default/grub /etc/ssh/sshd_config /etc/portage/make.conf /etc/conf.d/horcrux-api /etc/hostname /etc/fstab"
+        md_before = n.succeed(f"md5sum {USERCFG} 2>/dev/null; true")
         m.phase("emerge -vuUND --with-bdeps=y @world (the real run)")
         t0 = time.time()
         rc, log = bg("update", "emerge -vuUND --with-bdeps=y --color=n @world", 7200)
@@ -157,8 +159,15 @@ def define(args):
         after = n.succeed(after_cmd, timeout=600)
         open(os.path.join(out, "upgrade-after.txt"), "w").write(after)
         m.note("after-update", True, after[:1500])
-        cfg = n.succeed("find /etc -name '._cfg*' 2>/dev/null | wc -l").strip()
-        m.check("no-pending-config-merges-or-they-are-managed", cfg == "0", f"{cfg} ._cfg files (dispatch-conf/etc-update must be automatic and safe)")
+        # config protection: Portage leaves ._cfg files for the files the user may have edited; what the nightly autoupdate does with them is `etc-update --preen`
+        # (trivial changes only). Nothing the user owns may be replaced silently, by either.
+        left0 = n.succeed("find /etc -name '._cfg*' 2>/dev/null | sort").split()
+        n.succeed("etc-update --preen >/dev/null 2>&1; true", timeout=300)
+        left = n.succeed("find /etc -name '._cfg*' 2>/dev/null | sort").split()
+        open(os.path.join(out, "upgrade-cfg.txt"), "w").write("before preen:\n" + "\n".join(left0) + "\nafter preen:\n" + "\n".join(left) + "\n")
+        m.note("config-files-pending", True, f"{len(left0)} ._cfg files after emerge, {len(left)} after etc-update --preen (left for the administrator: " + ", ".join(sorted({os.path.dirname(x) for x in left}))[:300] + ")")
+        md_after = n.succeed(f"md5sum {USERCFG} 2>/dev/null; true")
+        m.check("no-silent-overwrite-of-user-config", md_before == md_after, f"before:\n{md_before}\nafter:\n{md_after}")
         pend = n.succeed("emerge -pvuUND --with-bdeps=y --color=n @world 2>&1 | grep -c '^\\[ebuild'; true").strip()
         m.check("second-pass-is-empty", pend in ("0", ""), f"{pend} packages still pending after the update")
 
