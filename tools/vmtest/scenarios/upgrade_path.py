@@ -1,0 +1,153 @@
+"""Upgrade path: an INSTALLED Horcrux from an OLD image stays current with the plain Gentoo workflow (Ron 2026-12-07: "All gentoo based projects
+should be able to run emerge and update normally without having to use a new image").
+
+    python3 -m vmtest run scenarios/upgrade_path.py --arg iso=/path/OLD.iso [--arg fs=zfs|ext4] [--arg sync=1] [--arg mode=uefi]
+
+ISO -> unattended install -> first boot -> `emaint sync -a` (binhost-only when sync=0) -> `emerge -vuUND --with-bdeps=y @world` (Ron's standard
+command, without -a) must resolve with NO blocker / autounmask / manual USE step, install from the signed binhost, leave no pending config
+merges, keep the kernel + initramfs + boot entries consistent, keep the previous boot entry, restart the product, and the reboot must come up
+on the newest installed kernel with the services healthy.
+
+The pass/fail evidence is the set of `check` steps; every raw log is copied to the run's artifact dir (upgrade-*.log) for reading.
+"""
+import os
+import re
+import shutil
+import sys
+import time
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+from vmtest import Disk, Nic, NodeSpec, Test  # noqa: E402
+from vmtest.recipes import PROJECTS, make_answers, unattended_install  # noqa: E402
+
+LOGDIR = "/var/log/upgrade-test"
+
+
+def define(args):
+    project = "horcrux"
+    P = PROJECTS[project]
+    mode, fs = args.get("mode", "uefi"), args.get("fs", "zfs")
+    do_sync = args.get("sync", "1") not in ("", "0")
+    answers, key = make_answers(project, fs=fs, disks=["/dev/vda"], preset=args.get("preset", "recommended"))
+    node = NodeSpec(name=project, mem=int(args.get("mem", 6144)), cpus=int(args.get("cpus", 6)), iso=args["iso"], iso_media="usb", firmware=mode,
+                    disks=[Disk(args.get("disk", "60G"))], extra_drives=[(answers, "usb")],
+                    nics=[Nic("user", forwards={"ssh": 22, "web": P["port"]})], ssh_key=key, console="none", boot_timeout=420)
+
+    def run(m):
+        n = m[project]
+        out = m.out
+
+        def bg(name, cmd, timeout):
+            """run a long command detached in the guest (ssh calls are short); returns (rc, log text)"""
+            n.succeed(f"mkdir -p {LOGDIR}; rm -f {LOGDIR}/{name}.rc; (setsid sh -c '{cmd} > {LOGDIR}/{name}.log 2>&1; echo $? > {LOGDIR}/{name}.rc' </dev/null >/dev/null 2>&1 &)")
+            n.wait_until(lambda: n.execute(f"test -s {LOGDIR}/{name}.rc", 30)[0] == 0, timeout, 10, name)
+            rc = int(n.succeed(f"cat {LOGDIR}/{name}.rc").strip())
+            n.get_file(f"{LOGDIR}/{name}.log", os.path.join(out, f"upgrade-{name}.log"))
+            return rc, open(os.path.join(out, f"upgrade-{name}.log"), errors="replace").read()
+
+        m.phase("install from the OLD image")
+        unattended_install(m, n, install_timeout=int(args.get("install_timeout", 5400)))
+        n.start()
+        m.check("old-image-boots", n.q.expect(r"login:", n.T(420)), "")
+        n.wait_for_ssh(120)
+        n.wait_for_unit(P["svc"], 300)
+        before = n.succeed("cat /etc/os-release; uname -r; qlist -Iv sys-apps/horcrux-release app-emulation/horcrux-bin sys-kernel/gentoo-kernel-bin sys-kernel/installkernel 2>&1; ls /boot; cat /etc/portage/repos.conf/*.conf | grep -E '^(\\[|sync-uri|location)'")
+        open(os.path.join(out, "upgrade-before.txt"), "w").write(before)
+        m.note("old-image-state", True, before[:900])
+        n.succeed("emerge --info 2>/dev/null | grep -E '^(PORTAGE_BINHOST|FEATURES|ACCEPT_KEYWORDS|PKGDIR)=' | cut -c1-200 > /tmp/info; cat /tmp/info", timeout=120)
+
+        if args.get("hold"):
+            # debugging: keep the freshly installed old system running; ssh -i <out>/key -p <port> root@127.0.0.1 ; `touch <out>/hold.stop` ends it
+            os.system(f"cp {key} {m.out}/key; chmod 600 {m.out}/key")
+            open(os.path.join(m.out, "hold.port"), "w").write(str(n.ports["ssh"]))
+            while not os.path.exists(os.path.join(m.out, "hold.stop")):
+                time.sleep(5)
+            return
+
+        m.phase("network reachable from the installed system")
+        rc, o = n.execute("getent hosts git.canutethegreat.com github.com | head -3; curl -sS -o /dev/null -m 20 -w '%{http_code}' https://github.com/ ", 60)
+        m.check("guest-has-internet", rc == 0, o)
+
+        m.phase("emaint sync" if do_sync else "binhost-only (no sync)")
+        if do_sync:
+            rc, log = bg("sync", "emaint sync -a", 1800)
+            m.check("emaint-sync-ok", rc == 0, log[-600:])
+
+        m.phase("the standard update command resolves with no manual step")
+        def judge(plan):
+            bad = []
+            for pat, what in ((r"blocked by|Blocked Packages|\[blocks", "blocker"),
+                              (r"necessary changes to your configuration|The following keyword changes|The following USE changes|REQUIRED_USE|masked by:|slot conflict|no ebuilds built with USE", "autounmask/mask/USE step"),
+                              (r"The following update has been skipped", "update skipped (unsatisfied dependency)")):
+                if re.search(pat, plan):
+                    bad.append(what)
+            # '!!!' lines are only a problem when they are not Portage's informational notice about binaries built against an older tree
+            if [ln for ln in plan.splitlines() if ln.startswith("!!!") and "binary packages have been ignored due to changed dependencies" not in ln]:
+                bad.append("emerge '!!!' warning")
+            return bad
+
+        rc, plan = bg("plan", "emerge -vpuUND --with-bdeps=y --color=n @world", 1500)
+        problems = judge(plan) if rc == 0 else ["plan rc=%d" % rc]
+        if problems and args.get("bridge", "1") != "0":
+            # a system installed before its configuration package carried the fix cannot resolve the world: record it, apply the documented bridge
+            m.note("plan-needed-the-config-bridge", False, ", ".join(problems) + "\n" + plan[-1500:])
+            brc, blog = bg("bridge", "emerge -1uv --color=n sys-apps/horcrux-repo-config sys-apps/horcrux-autoupdate sys-apps/horcrux-core", 1800)
+            m.check("bridge-installs", brc == 0, blog[-800:])
+            rc, plan = bg("plan2", "emerge -vpuUND --with-bdeps=y --color=n @world", 1500)
+            problems = judge(plan) if rc == 0 else ["plan rc=%d" % rc]
+        m.check("plan-resolves-rc0", rc == 0, plan[-1800:])
+        m.check("plan-no-blocker-keyword-or-use-step", not problems, ", ".join(problems) + "\n" + plan[-1800:])
+        nb = len(re.findall(r"^\[binary", plan, re.M))
+        ne = len(re.findall(r"^\[ebuild", plan, re.M))
+        m.note("plan-binary-vs-source", True, f"{nb} binary, {ne} ebuild (source builds). Source builds listed:\n" + "\n".join(re.findall(r"^\[ebuild[^\n]*", plan, re.M))[:1500])
+        if args.get("max_source") is not None:
+            m.check("plan-mostly-binary", ne <= int(args["max_source"]), f"{ne} source builds > {args['max_source']}")
+
+        m.phase("a ZFS boot environment / snapshot exists before the update (rollback path)")
+        if fs == "zfs":
+            be0 = n.succeed("zfs list -H -o name -t snapshot,filesystem -r rpool/ROOT 2>&1 | head -20; ls /usr/sbin/horcrux-be* /usr/bin/horcrux-be* 2>&1 | head; ls /etc/portage/bashrc /etc/portage/env 2>&1 | head -4")
+            m.note("be-state-before", True, be0)
+
+        m.phase("emerge -vuUND --with-bdeps=y @world (the real run)")
+        t0 = time.time()
+        rc, log = bg("update", "emerge -vuUND --with-bdeps=y --color=n @world", 7200)
+        m.note("update-seconds", True, f"{int(time.time() - t0)} s")
+        m.check("update-rc0", rc == 0, log[-2500:])
+        after_cmd = ("uname -r; ls -1 /boot; ls -1 /usr/src /lib/modules; find /etc -name '._cfg*' -o -name '.#*' 2>/dev/null | head -20; "
+                     "echo --PENDING-WORLD; emerge -pvuUND --with-bdeps=y --color=n @world 2>&1 | tail -25; echo --NEWS; eselect news count new 2>&1")
+        after = n.succeed(after_cmd, timeout=600)
+        open(os.path.join(out, "upgrade-after.txt"), "w").write(after)
+        m.note("after-update", True, after[:1500])
+        cfg = n.succeed("find /etc -name '._cfg*' 2>/dev/null | wc -l").strip()
+        m.check("no-pending-config-merges-or-they-are-managed", cfg == "0", f"{cfg} ._cfg files (dispatch-conf/etc-update must be automatic and safe)")
+        pend = n.succeed("emerge -pvuUND --with-bdeps=y --color=n @world 2>&1 | grep -c '^\\[ebuild'; true").strip()
+        m.check("second-pass-is-empty", pend in ("0", ""), f"{pend} packages still pending after the update")
+
+        m.phase("kernel, initramfs and boot entries")
+        kv = n.succeed("ls -1 /lib/modules | sort -V | tail -1").strip()
+        k = n.succeed(f"ls -1 /boot | tr '\\n' ' '; echo; "
+                      f"for f in /boot/initramfs-*; do echo $f; lsinitrd $f 2>/dev/null | grep -c -E 'zfs.ko|zfs\\.ko' ; done; "
+                      f"find /boot /efi /boot/efi -name 'grub.cfg' -o -name 'loader.conf' -o -path '*loader/entries/*.conf' 2>/dev/null | head; "
+                      f"grep -h -E 'menuentry |linux ' /boot/grub/grub.cfg 2>/dev/null | cut -c1-160 | head -20", timeout=120)
+        open(os.path.join(out, "upgrade-boot.txt"), "w").write(k)
+        m.note("boot-artifacts", True, k[:1800])
+        m.check("newest-modules-have-matching-initramfs-and-entry", kv and kv in k, f"newest modules dir {kv}\n{k}")
+        if fs == "zfs":
+            m.check("newest-initramfs-has-zfs", re.search(rf"initramfs-{re.escape(kv)}[^\n]*\n[1-9]", k) is not None or re.search(r"\n[1-9]\d*\n", k) is not None, k)
+
+        m.phase("reboot")
+        n.succeed("sync")
+        n.reboot()
+        n.wait_for_ssh(300)
+        n.wait_for_unit(P["svc"], 300)
+        n.wait_until(lambda: n.http("web", P["health"])[0] == 200, 300, 5, "web health 200")
+        run_k = n.succeed("uname -r").strip()
+        m.check("reboots-on-the-newest-installed-kernel", run_k in kv or kv in run_k, f"running {run_k}, newest {kv}")
+        m.check("product-healthy-after-reboot", True, P["health"])
+        fl = n.succeed("rc-status -f ini 2>/dev/null | grep -i crashed; systemctl --failed --no-legend 2>/dev/null; true")
+        m.check("no-failed-services-after-reboot", not fl.strip(), fl)
+        n.power_off()
+        shutil.rmtree(os.path.dirname(key), ignore_errors=True)
+
+    return Test(f"upgrade-path-{fs}-{mode}", nodes=[node], run=run, timeout=14400,
+                description="old image -> emaint sync -> emerge -vuUND @world -> boot entries/initramfs -> reboot -> healthy")

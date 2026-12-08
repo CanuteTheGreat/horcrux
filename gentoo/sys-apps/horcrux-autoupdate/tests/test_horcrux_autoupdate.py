@@ -922,5 +922,30 @@ class KernelModuleBinpkgs(Base):
         self.assertIn("sys-fs/zfs", self.m.DEFAULTS["REBOOT_PACKAGES"].split())
 
 
+class ConfigFirstTests(unittest.TestCase):
+    """the configuration packages are updated before @world, so an old install whose world cannot resolve is repaired by the nightly run"""
+
+    def setUp(self):
+        self.m = load()
+
+    def test_updates_the_config_packages_first_and_oneshot(self):
+        calls = []
+        r = self.m.config_first(dict(self.m.DEFAULTS), None, lambda argv, log, **k: (calls.append(argv) or (0, [])))
+        self.assertEqual(r, "ok")
+        argv = [a for a in calls[0] if a != "nice"]
+        self.assertIn("--oneshot", argv)
+        for p in ("sys-apps/horcrux-repo-config", "sys-apps/horcrux-core", "sys-apps/horcrux-autoupdate"):
+            self.assertIn(p, argv)
+        self.assertNotIn("@world", argv)
+
+    def test_failure_is_reported_not_raised(self):
+        r = self.m.config_first(dict(self.m.DEFAULTS), None, lambda argv, log, **k: (1, ["boom"]))
+        self.assertTrue(r.startswith("rc=1"))
+
+    def test_can_be_disabled(self):
+        c = dict(self.m.DEFAULTS, CONFIG_FIRST="no")
+        self.assertEqual(self.m.config_first(c, None, lambda *a, **k: self.fail("must not run")), "disabled")
+
+
 if __name__ == "__main__":
     unittest.main()

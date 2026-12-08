@@ -30,6 +30,8 @@ A tagged release is only cut from a `main` commit whose full CI run (`ci.yml`) i
 
 ## How a node is updated
 
+The short version, with the manual commands and the repair for old installs, is [UPDATING.md](UPDATING.md).
+
 Every installed node keeps itself current through Portage with `sys-apps/horcrux-autoupdate`
 (on by default; details in [design/autoupdate.md](design/autoupdate.md)):
 

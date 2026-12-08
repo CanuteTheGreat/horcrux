@@ -16,7 +16,7 @@ PROJECTS = {
 }
 
 
-def answer_toml(project, pubkey, pwhash, lan_ip="10.77.0.1", fs="ext4", luks=None, disks=("/dev/vda",), zfs_raid=None, zfs_pool=None, hostname=None, mgmt=()):
+def answer_toml(project, pubkey, pwhash, lan_ip="10.77.0.1", fs="ext4", luks=None, disks=("/dev/vda",), zfs_raid=None, zfs_pool=None, hostname=None, mgmt=(), preset="minimal"):
     """mgmt: extra TOML lines for [network.management] (Horcrux), e.g. interfaces / vlan / an inline bond table"""
     p, P = project, PROJECTS[project]
     hostname = hostname or f"{p}-vmt.test.lan"          # several nodes of one test need their own names
@@ -25,7 +25,7 @@ def answer_toml(project, pubkey, pwhash, lan_ip="10.77.0.1", fs="ext4", luks=Non
          "", "[disk]", f'filesystem = "{fs}"', *([f'luks_passphrase = "{luks}"'] if luks else []),
          *([f'zfs_raid = "{zfs_raid}"'] if zfs_raid else []), *([f'zfs_pool = "{zfs_pool}"'] if zfs_pool else []),
          "disks = [" + ", ".join(f'"{d}"' for d in disks) + "]", "", "[user]", f'name = "{P["web_user"]}"', f'password_hash = "{pwhash}"', "",
-         "[hardening]", "ssh = true", "sysctl = true", "", "[use_flags]", 'preset = "minimal"', ""]
+         "[hardening]", "ssh = true", "sysctl = true", "", "[use_flags]", f'preset = "{preset}"', ""]
     L += ["[network.management]", 'mode = "dhcp"', *mgmt] if p == "horcrux" else ["[network.wan]", 'mode = "dhcp"', "", "[network.lan]", f'address = "{lan_ip}/24"']
     return "\n".join(L) + "\n"
 

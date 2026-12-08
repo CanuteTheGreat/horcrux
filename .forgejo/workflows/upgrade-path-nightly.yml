@@ -1,0 +1,69 @@
+# Nightly (ONCE a day, never per push; Ron 2026-12-07 "ISO builds at most once a day"): the update path of an INSTALLED system.
+# Install from an image, then update it with the plain Gentoo workflow (emaint sync; emerge -vuUND --with-bdeps=y @world), check the boot
+# entries / initramfs / services, reboot, check again (tools/vmtest/scenarios/upgrade_path.py, docs/UPDATING.md).
+#   baseline: the OLDEST image still in use (release asset upgrade-baseline-20261129 on this repo's Forgejo: the 2026-11-29 GNOME OpenRC installer)
+#   current:  the rolling `daily` GNOME-light OpenRC ISO
+# Red = a system installed from that image can no longer stay current without a new image. ci-red-tracker picks up scheduled failures on main.
+# Runs at 17:30 UTC, after the 09:00 UTC ISO nightly has published; no wall-clock cap of our own (the vmtest deadline kills a stuck VM).
+name: Upgrade path nightly (old image -> emerge update -> reboot)
+
+on:
+  schedule:
+    - cron: '30 17 * * *'
+  workflow_dispatch:
+    inputs:
+      only:
+        description: 'baseline | current | empty = both'
+        required: false
+        default: ''
+
+concurrency:
+  group: "upgrade-path-nightly"
+  cancel-in-progress: false
+
+jobs:
+  upgrade:
+    name: Upgrade path (${{ matrix.image }})
+    runs-on: kvm-x86_64
+    container: catthehacker/ubuntu:act-26.04
+    timeout-minutes: 600
+    strategy:
+      fail-fast: false
+      matrix:
+        image: [baseline, current]
+    env:
+      OUT: /tmp/upgrade-out
+    steps:
+      - uses: actions/checkout@v4
+        if: ${{ github.event.inputs.only == '' || github.event.inputs.only == matrix.image }}
+      - name: Host deps
+        if: ${{ github.event.inputs.only == '' || github.event.inputs.only == matrix.image }}
+        run: |
+          export DEBIAN_FRONTEND=noninteractive
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends qemu-system-x86 qemu-utils ovmf python3 curl ca-certificates openssh-client e2fsprogs openssl >/dev/null
+          ls -l /dev/kvm
+      - name: Fetch the image
+        if: ${{ github.event.inputs.only == '' || github.event.inputs.only == matrix.image }}
+        run: |
+          if [ '${{ matrix.image }}' = baseline ]; then
+            u="https://git.canutethegreat.com/CanuteTheGreat/horcrux/releases/download/upgrade-baseline-20261129/horcrux-gnome-openrc-20261129.iso"
+          else
+            u="https://github.com/CanuteTheGreat/horcrux/releases/download/daily/horcrux-gnome-light-openrc-daily-x86_64.iso"
+          fi
+          curl -fsSL --retry 3 -o /tmp/image.iso "$u"; ls -l /tmp/image.iso
+      - name: Install, update with plain emerge, reboot
+        if: ${{ github.event.inputs.only == '' || github.event.inputs.only == matrix.image }}
+        run: cd tools/vmtest && python3 -u -m vmtest run scenarios/upgrade_path.py --arg iso=/tmp/image.iso --arg cpus=4 --arg mem=5120 --arg disk=80G --out $OUT/${{ matrix.image }}
+      - name: Evidence (always)
+        if: always()
+        run: |
+          cat $OUT/*/result.json 2>/dev/null | head -c 6000
+          for f in $OUT/*/upgrade-*.log $OUT/*/upgrade-*.txt; do [ -f "$f" ] && { echo "== $f"; tail -60 "$f"; }; done 2>/dev/null | head -400 || true
+      - uses: actions/upload-artifact@v3
+        if: always()
+        with:
+          name: upgrade-path-${{ matrix.image }}
+          path: |
+            /tmp/upgrade-out/*/result.json
+            /tmp/upgrade-out/*/upgrade-*

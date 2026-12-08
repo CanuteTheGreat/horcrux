@@ -65,6 +65,7 @@ DEFAULTS = {
     "SNAPSHOT": "yes",            # boot-environment / ZFS snapshot before the update (ZFS root only)
     "DEPCLEAN": "safe",           # safe | no. safe = only when `--pretend` shows no protected package and no more than DEPCLEAN_MAX removals
     "DEPCLEAN_MAX": "20",
+    "CONFIG_FIRST": "yes",         # update the packages that carry the Portage configuration (horcrux-repo-config/-core/-autoupdate) BEFORE @world, so an old install whose world cannot resolve is repaired
     "WITH_BDEPS": "yes",          # yes (default): exactly `emerge -uUND --with-bdeps=y @world` on every Horcrux install, desktop and server: build dependencies of
                                   # installed packages are kept updated too. A host that must not carry them sets WITH_BDEPS=no itself (never changed for it here).
                                   # On a headless server the first run therefore also merges build-only packages (compilers, headers, X11 libraries);
@@ -314,6 +315,20 @@ def resolve_opts(conf):
 
 def world_args(conf):
     return emerge_opts(conf) + resolve_opts(conf) + ["--keep-going", "@world"]
+
+
+# The packages that carry the Portage configuration the world resolution depends on (masks, USE, keywords of the Horcrux roles, the hooks).
+# A system installed from an old image can fail to resolve @world (slot conflict, REQUIRED_USE) only because its copy of that configuration is
+# old, and the package that would fix it cannot be installed while the world does not resolve. Updating just these first breaks the knot.
+CONFIG_PKGS = ("sys-apps/horcrux-repo-config", "sys-apps/horcrux-core", "sys-apps/horcrux-autoupdate")
+
+
+def config_first(conf, log, runner):
+    """emerge --oneshot --update the configuration packages before the world update; the outcome is recorded, never fatal"""
+    if not yes(conf.get("CONFIG_FIRST", "yes")):
+        return "disabled"
+    rc, tail = runner(prio(["emerge"] + emerge_opts(conf) + ["--oneshot", "--update"] + list(CONFIG_PKGS)), log, stall=int(float(conf["STALL_MINUTES"]) * 60))
+    return "ok" if rc == 0 else f"rc={rc}: " + " | ".join(tail[-2:])
 
 
 def on_battery():
@@ -1040,6 +1055,10 @@ def do_run(conf, reason="manual", runner=None):
             if mig:
                 st["steps"]["zfs24"] = mig
                 log.write("zfs 2.4 migration: " + "; ".join(mig) + "\n")
+            try:
+                st["steps"]["config_first"] = config_first(conf, log, runner)
+            except Exception as e:  # never block the update on it
+                st["steps"]["config_first"] = f"error: {e}"
             off = size_of(EMERGE_LOG)
             rc, tail = runner(prio(["emerge"] + world_args(conf)), log, stall=int(float(conf["STALL_MINUTES"]) * 60))
             st["steps"]["update"] = rc
