@@ -27,7 +27,7 @@ import sys
 
 PRUNED_LIST = "usr/share/horcrux/pruned-dev.list"
 # images built before the list existed: the C library loses its static pieces too (libc_nonshared.a, libpthread.a: every 32-bit multilib source build links them)
-ALWAYS = ("sys-libs/glibc",)
+ALWAYS = ("sys-libs/glibc", "llvm-core/llvm", "llvm-core/clang")      # + the LLVM/Clang headers (/usr/lib/llvm/N/include) that mesa_clc, mesa, rust-bin consumers compile against
 DEV_RE = re.compile(r"(/pkgconfig/[^/ ]+\.pc|/lib(64)?/lib[^/ ]+\.so)( |$)")
 
 
@@ -56,7 +56,7 @@ def candidates(root):
                     p = entry_path(ln)
                     if not p:
                         continue
-                    if p.startswith("/usr/include/"):
+                    if p.startswith("/usr/include/") or "/include/" in p:
                         inc = True
                         break
                     if not dev and DEV_RE.search(p):
