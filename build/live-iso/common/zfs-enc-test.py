@@ -672,7 +672,7 @@ zpool export -f hxforeign 2>/dev/null; rm -rf $d; echo CLEANED
             self.probe_upgrade_and_rollback()
             rc, o = self.sh("echo CHANGE > /root/marker-after-snapshot && "
                             "horcrux-be rollback --name rolledback && horcrux-be list && zpool get -H -o value bootfs rpool && "
-                            "grep -c 'be-rolledback' /boot/grub/grub.cfg && grep -Eq 'console=tty(S0|AMA0)' /boot/grub/grub.cfg")
+                            "grep -c 'be-rolledback' /boot/grub/grub.cfg && grep -Eq 'console=tty(S0|AMA0)' /boot/grub/grub.cfg", timeout=int(qt.T(300)))   # clone + grub-mkconfig: > 180 s under TCG (run 42434, systemd aarch64)
             self.step("rollback-boot-environment-created", rc == 0 and "rpool/ROOT/rolledback" in o, o.strip().replace("\n", " | ")[-300:])
             self.sh("cat /boot/grub/grub.cfg > /root/grub.cfg.copy")
             return
@@ -728,10 +728,10 @@ zpool export -f hxforeign 2>/dev/null; rm -rf $d; echo CLEANED
     # regression gates as the desktop. Everything below runs over ssh/serial; nothing needs VGA, a USB keyboard or a GPU, so it works under x86_64 KVM and
     # aarch64 TCG alike.
     # display-stack packages that must not be on a server (the live-only graphical installer stack is removed by the installer; a few non-GUI LIBRARIES live in
-    # x11-libs/x11-misc because Portage categorises them there: libpciaccess + pixman are qemu/libvirt dependencies, shared-mime-info is data)
+    # x11-libs/x11-misc because Portage categorises them there: libpciaccess + pixman are qemu/libvirt dependencies, libdrm is a GPU-access library that sys-process/criu (container checkpoint, VIDEO_CARDS amdgpu) depends on since criu-4.1 (no display server), shared-mime-info is data)
     DISPLAY_RE = (r"^(gui-libs|gui-wm|x11-base|x11-libs|x11-misc|x11-apps|x11-drivers|x11-themes|x11-terms|gnome-base|gnome-extra|kde-[a-z]+|xfce-[a-z]+|dev-qt|"
                   r"media-libs/(mesa|libglvnd|libepoxy)|x11-wm|www-client|media-video/(pipewire|wireplumber)|sys-auth/(seatd|elogind)|net-misc/networkmanager)/")
-    DISPLAY_ALLOW = ("x11-libs/libpciaccess", "x11-libs/pixman", "x11-misc/shared-mime-info", "x11-apps/bdftopcf", "x11-base/xorg-proto")   # bdftopcf: font compiler, build dependency of media-fonts/terminus-font (the console font); xorg-proto: header-only build dependency (no server, no library) that the default --with-bdeps=y world update installs
+    DISPLAY_ALLOW = ("x11-libs/libpciaccess", "x11-libs/libdrm", "x11-libs/pixman", "x11-misc/shared-mime-info", "x11-apps/bdftopcf", "x11-base/xorg-proto")   # bdftopcf: font compiler, build dependency of media-fonts/terminus-font (the console font); xorg-proto: header-only build dependency (no server, no library) that the default --with-bdeps=y world update installs
     CORE_PKGS = ("sys-apps/horcrux-core", "net-misc/horcrux-time", "net-misc/horcrux-chrony-nm", "sys-apps/horcrux-firstboot", "sys-apps/horcrux-backup", "net-misc/chrony")
 
     def public_image_checks(self):
