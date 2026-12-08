@@ -39,6 +39,25 @@ def entry_path(line):
     return None
 
 
+def shrunk(pkgdir, root, contents, ratio=0.01):
+    """True when the files of the package that are still on disk add up to more than `ratio` less than the SIZE recorded at install time"""
+    try:
+        size = int(open(os.path.join(pkgdir, "SIZE")).read().strip())
+    except (OSError, ValueError):
+        return False
+    if size <= 0:
+        return False
+    have = 0
+    with open(contents, errors="surrogateescape") as f:
+        for ln in f:
+            if ln.startswith("obj "):
+                try:
+                    have += os.lstat(os.path.join(root, entry_path(ln).lstrip("/"))).st_size
+                except OSError:
+                    pass
+    return (size - have) > ratio * size
+
+
 def candidates(root):
     """{cat/pkg: cat/pkg-ver dir name} of installed packages that have a development interface but lost their headers"""
     out = {}
@@ -56,12 +75,13 @@ def candidates(root):
                     p = entry_path(ln)
                     if not p:
                         continue
-                    if p.startswith("/usr/include/") or "/include/" in p:
+                    if p.startswith("/usr/include/"):
                         inc = True
                         break
                     if not dev and DEV_RE.search(p):
                         dev = True
-            if dev and not inc:
+            # a package that kept a few headers (the strip keeps a short list) still lost the rest: the recorded install size (SIZE) says so
+            if dev and (not inc or shrunk(os.path.join(base, cat, pv), root, cf)):
                 m = re.match(r"(.*?)-(\d[^-]*(?:-r\d+)?)$", pv)
                 out[f"{cat}/{m.group(1) if m else pv}"] = f"{cat}/{pv}"
     lst = os.path.join(root, PRUNED_LIST)

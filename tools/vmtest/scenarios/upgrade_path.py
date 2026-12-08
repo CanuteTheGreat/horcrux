@@ -144,6 +144,11 @@ def define(args):
             m.check("no-bridge-needed-on-this-image", not args.get("strict"), "strict: the plain update failed on an image that carries the fixes")
             bridge()
             rc, log = bg("update2", "emerge -vuUND --with-bdeps=y --color=n @world", 7200)
+        if rc != 0:
+            # the failed builds' own logs (the emerge output is quiet): the evidence of WHY
+            bl = n.execute("for f in /var/tmp/portage/*/*/temp/build.log; do echo \"== $f\"; grep -a -n -i -E 'error|not found|fatal|cannot|No such|NO$' $f | tail -25 | cut -c1-260; done 2>/dev/null | head -250", 120)[1]
+            open(os.path.join(out, "upgrade-buildlogs.txt"), "w").write(bl)
+            m.note("failed-build-logs", False, bl[:2500])
         m.check("update-rc0", rc == 0, log[-2500:])
         after_cmd = ("uname -r; ls -1 /boot; ls -1 /usr/src /lib/modules; find /etc -name '._cfg*' -o -name '.#*' 2>/dev/null | head -20; "
                      "echo --PENDING-WORLD; emerge -pvuUND --with-bdeps=y --color=n @world 2>&1 | tail -25; echo --NEWS; eselect news count new 2>&1")

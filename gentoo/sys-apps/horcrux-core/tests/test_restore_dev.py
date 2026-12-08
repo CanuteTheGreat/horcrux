@@ -43,6 +43,18 @@ class T(unittest.TestCase):
         txt = "[binary   R    ] dev-libs/a-1\n[ebuild  N     ] media-libs/harfbuzz-12.3.2:0/6.0.0::gentoo  USE=\"x\" 18 KiB\n[ebuild     U  ] sys-apps/openrc-0.64.4::gentoo [0.64.1]\n"
         self.assertEqual(m.plan_source_builds(txt), ["media-libs/harfbuzz-12.3.2", "sys-apps/openrc-0.64.4"])
 
+    def test_partly_kept_headers_still_count_when_the_size_shrank(self):
+        m = load()
+        with tempfile.TemporaryDirectory() as r:
+            os.makedirs(os.path.join(r, "usr/include"))
+            open(os.path.join(r, "usr/include/kept.h"), "w").write("x" * 10)
+            pkg(r, "media-libs", "gst-1.0", ["obj /usr/include/kept.h abc 1\n", "obj /usr/lib64/pkgconfig/gst.pc abc 1\n"])
+            open(os.path.join(r, "var/db/pkg/media-libs/gst-1.0/SIZE"), "w").write("100000\n")      # installed 100 kB, 10 bytes left
+            pkg(r, "media-libs", "whole-1.0", ["obj /usr/include/w.h abc 1\n", "obj /usr/lib64/pkgconfig/w.pc abc 1\n"])
+            open(os.path.join(r, "usr/include/w.h"), "w").write("y" * 50)
+            open(os.path.join(r, "var/db/pkg/media-libs/whole-1.0/SIZE"), "w").write("50\n")
+            self.assertEqual(sorted(m.candidates(r)), ["media-libs/gst"])
+
     def test_slot_atoms(self):
         m = load()
         with tempfile.TemporaryDirectory() as r:
