@@ -1,0 +1,5 @@
+#!/bin/sh
+# sys-apps/horcrux-core: after every tree sync (emaint sync / emerge --sync, so also the manual `emerge --sync; emerge -avuUND @world`), put back the
+# development files the slimmed image lacks, for the source builds the coming update will do. See /usr/sbin/horcrux-restore-dev. Never fails the sync.
+[ -x /usr/sbin/horcrux-restore-dev ] && /usr/sbin/horcrux-restore-dev --quiet
+exit 0

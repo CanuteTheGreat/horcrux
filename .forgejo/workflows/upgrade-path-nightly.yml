@@ -54,7 +54,7 @@ jobs:
           curl -fsSL --retry 3 -o /tmp/image.iso "$u"; ls -l /tmp/image.iso
       - name: Install, update with plain emerge, reboot
         if: ${{ github.event.inputs.only == '' || github.event.inputs.only == matrix.image }}
-        run: cd tools/vmtest && python3 -u -m vmtest run scenarios/upgrade_path.py --arg iso=/tmp/image.iso --arg cpus=4 --arg mem=5120 --arg disk=80G --out $OUT/${{ matrix.image }}
+        run: cd tools/vmtest && python3 -u -m vmtest run scenarios/upgrade_path.py --arg iso=/tmp/image.iso --arg cpus=4 --arg mem=5120 --arg disk=80G ${{ matrix.image == 'current' && '--arg strict=1' || '' }} --out $OUT/${{ matrix.image }}
       - name: Evidence (always)
         if: always()
         run: |

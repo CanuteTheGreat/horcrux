@@ -328,7 +328,12 @@ def config_first(conf, log, runner):
     if not yes(conf.get("CONFIG_FIRST", "yes")):
         return "disabled"
     rc, tail = runner(prio(["emerge"] + emerge_opts(conf) + ["--oneshot", "--update"] + list(CONFIG_PKGS)), log, stall=int(float(conf["STALL_MINUTES"]) * 60))
-    return "ok" if rc == 0 else f"rc={rc}: " + " | ".join(tail[-2:])
+    res = "ok" if rc == 0 else f"rc={rc}: " + " | ".join(tail[-2:])
+    # the slimmed image lacks the headers a source build needs: restore the ones the update will use (never fatal)
+    if os.path.exists("/usr/sbin/horcrux-restore-dev"):
+        rrc, rtail = runner(prio(["/usr/sbin/horcrux-restore-dev"]), log, stall=int(float(conf["STALL_MINUTES"]) * 60))
+        res += "; restore-dev " + ("ok" if rrc == 0 else f"rc={rrc}")
+    return res
 
 
 def on_battery():

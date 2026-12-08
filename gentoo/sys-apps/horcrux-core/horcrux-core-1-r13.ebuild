@@ -135,10 +135,12 @@ src_install() {
 	insinto /usr/lib/udev/rules.d
 	doins "${FILESDIR}"/80-horcrux-udisks-hide.rules
 	dosbin "${FILESDIR}"/horcrux-admin-groups
-	dosbin "${FILESDIR}"/horcrux-doctor
+	dosbin "${FILESDIR}"/horcrux-doctor "${FILESDIR}"/horcrux-restore-dev
 	exeinto /etc/portage/postsync.d
 	newexe "${FILESDIR}"/postsync-admin-groups 60-horcrux-admin-groups
 	newexe "${FILESDIR}"/postsync-doctor 60-horcrux-doctor
+	# -r13: the slimmed image lacks /usr/include (vdb-prune.py): give back the headers the coming update's source builds need, after every sync
+	newexe "${FILESDIR}"/postsync-restore-dev 70-horcrux-restore-dev
 	# marker: this is a Horcrux install (the installer, the QEMU gates and `horcrux-time-config` read it)
 	insinto /usr/share/horcrux
 	newins - core-release <<-EOF

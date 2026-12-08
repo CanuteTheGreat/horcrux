@@ -73,6 +73,17 @@ def define(args):
             rc, log = bg("sync", "emaint sync -a", 1800)
             m.check("emaint-sync-ok", rc == 0, log[-600:])
 
+        if args.get("overlay"):
+            # test a branch's overlay (gentoo/ of this repo, as a tar) before it is merged: laid over the synced horcrux repo
+            import functools
+            import http.server
+            import threading
+            d = os.path.dirname(os.path.abspath(args["overlay"]))
+            srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(http.server.SimpleHTTPRequestHandler, directory=d))
+            threading.Thread(target=srv.serve_forever, daemon=True).start()
+            n.succeed(f"curl -fsS http://10.0.2.2:{srv.server_address[1]}/{os.path.basename(args['overlay'])} | tar -x -C /var/db/repos/horcrux && rm -rf /var/db/repos/horcrux/metadata/md5-cache", timeout=300)
+            m.note("branch-overlay-applied", True, args["overlay"])
+
         m.phase("the standard update command resolves with no manual step")
         def judge(plan):
             bad = []
@@ -88,11 +99,24 @@ def define(args):
 
         rc, plan = bg("plan", "emerge -vpuUND --with-bdeps=y --color=n @world", 1500)
         problems = judge(plan) if rc == 0 else ["plan rc=%d" % rc]
+        bridged = []
+
+        def bridge():
+            """the documented repair of a system installed before the fixes: the configuration packages first, then the missing development files"""
+            if bridged:
+                return
+            bridged.append(1)
+            brc, blog = bg("bridge", "emerge -1uv --color=n sys-apps/horcrux-repo-config sys-apps/horcrux-autoupdate sys-apps/horcrux-core", 1800)
+            m.check("bridge-installs", brc == 0, blog[-800:])
+            if n.execute("test -x /usr/sbin/horcrux-restore-dev", 20)[0] == 0:
+                rrc, rlog = bg("restore-dev", "/usr/sbin/horcrux-restore-dev", 3600)
+                m.note("restore-dev", rrc == 0, rlog[-1200:])
+
         if problems and args.get("bridge", "1") != "0":
             # a system installed before its configuration package carried the fix cannot resolve the world: record it, apply the documented bridge
             m.note("plan-needed-the-config-bridge", False, ", ".join(problems) + "\n" + plan[-1500:])
-            brc, blog = bg("bridge", "emerge -1uv --color=n sys-apps/horcrux-repo-config sys-apps/horcrux-autoupdate sys-apps/horcrux-core", 1800)
-            m.check("bridge-installs", brc == 0, blog[-800:])
+            m.check("no-bridge-needed-on-this-image", not args.get("strict"), "strict: an image that carries the fixes must update with the plain commands")
+            bridge()
             rc, plan = bg("plan2", "emerge -vpuUND --with-bdeps=y --color=n @world", 1500)
             problems = judge(plan) if rc == 0 else ["plan rc=%d" % rc]
         m.check("plan-resolves-rc0", rc == 0, plan[-1800:])
@@ -112,6 +136,11 @@ def define(args):
         t0 = time.time()
         rc, log = bg("update", "emerge -vuUND --with-bdeps=y --color=n @world", 7200)
         m.note("update-seconds", True, f"{int(time.time() - t0)} s")
+        if rc != 0 and args.get("bridge", "1") != "0" and not bridged:
+            m.note("update-needed-the-bridge", False, log[-1200:])
+            m.check("no-bridge-needed-on-this-image", not args.get("strict"), "strict: the plain update failed on an image that carries the fixes")
+            bridge()
+            rc, log = bg("update2", "emerge -vuUND --with-bdeps=y --color=n @world", 7200)
         m.check("update-rc0", rc == 0, log[-2500:])
         after_cmd = ("uname -r; ls -1 /boot; ls -1 /usr/src /lib/modules; find /etc -name '._cfg*' -o -name '.#*' 2>/dev/null | head -20; "
                      "echo --PENDING-WORLD; emerge -pvuUND --with-bdeps=y --color=n @world 2>&1 | tail -25; echo --NEWS; eselect news count new 2>&1")
