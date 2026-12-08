@@ -6,7 +6,8 @@ QEMU proof of the one-machine unattended-install stick (tools/answer-stick/mk-an
 the USB network adapter is plugged in only after the stick is pulled out). The stick is a removable usb-storage device on xHCI,
 the target an NVMe disk, OVMF UEFI, SMBIOS strings of the machine.
 
-  nonic    NO NIC in the VM. [match] on DMI only -> AUTOINSTALL-MATCH, the install finishes with no network at all (xfs-luks,
+  nonic    NO NIC in the VM. [match] on DMI only -> AUTOINSTALL-MATCH, the install finishes with no network at all (xfs-luks, no
+           hardware layers: hw_layers = "none"; with layers or a profile the stick needs the profile's [offline] payload,
            [unlock] ssh), the screen says INSTALL DONE (remove the stick, plug in the network adapter), the VM restarts into the
            installed disk (not the stick), the initramfs shows its waiting banner; the stick is pulled out (device_del), and only
            after --hotplug-after seconds (default 90; 360 proves "an adapter plugged in 5+ minutes later") a USB CDC-Ethernet adapter
@@ -65,7 +66,10 @@ class Run:
         t = ["[match]", f'dmi = {{ sys_vendor = "{SURFACE[0]}", product_name = "{SURFACE[1]}" }}', "",
              "[media]", "consume = true", "boot_disk_next = true", "",
              "[global]", 'keyboard = "us"', 'timezone = "UTC"', 'hostname = "onepoint"', 'email = "ops@example.test"',
-             f'ssh_keys = ["{pub}"]', "ssh_password_auth = false", f'install_type = "{self.a.install_type}"', "",
+             f'ssh_keys = ["{pub}"]', "ssh_password_auth = false", f'install_type = "{self.a.install_type}"',
+             # no machine profile here, and no hardware layers: their packages come from the binhost (a real one-port machine's stick
+             # carries them in the profile's [offline] payload: horcrux-profile stage-offline); a CI host has an Intel CPU (intel-cpu layer)
+             'hw_layers = "none"', "",
              "[disk]", 'filesystem = "xfs-luks"', 'disks = ["first"]', 'swap = "auto"', f'luks_passphrase = "{self.passphrase}"', "",
              "[network.management]", 'mode = "dhcp"', "",
              "[unlock]", "ssh = true", f'ssh_keys = ["{pub}"]', "net_wait_s = 30", "",

@@ -772,6 +772,7 @@ def config_from_answers(profile, path):
     # TEST ONLY (QEMU cannot be a T2 Mac): "skip" leaves out the T2 kernel and the apple-bce initramfs gate so the rest of the T2 layer
     # (packages, firmware capture, config) can be exercised in a VM. Never set by the installer UI or a machine profile.
     c["t2_kernel"] = str(g.get("t2_kernel", "auto"))
+    c["hw_layers"] = str(g.get("hw_layers", "auto"))     # "none": no hardware layers (TEST ONLY: answer-stick-test.py's no-network install on an Intel CI host)
     c["install_type"] = str(g.get("install_type", "server"))
     u = a.get("user", {})
     c["user_name"], c["user_fullname"] = u.get("name", ""), u.get("fullname", u.get("name", ""))

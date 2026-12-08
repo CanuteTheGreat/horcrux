@@ -226,6 +226,8 @@ def choose_layers(inst):
         sel = [l for l in sel if l["id"] != "apple-t2"]       # the installer's T2 decision (answer file t2 = no) wins
     if inst.c.get("t2_kernel") == "skip":                    # TEST ONLY (QEMU): no T2 kernel, see system.config_from_answers
         sel = [{k: v for k, v in l.items() if k != "kernel"} if l["id"] == "apple-t2" else l for l in sel]
+    if inst.c.get("hw_layers") == "none" and not mp:         # TEST ONLY: [global] hw_layers = "none" (no profile): no layer packages, no network
+        sel = []
     return sel
 
 
