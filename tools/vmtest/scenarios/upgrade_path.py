@@ -167,8 +167,12 @@ def define(args):
         open(os.path.join(out, "upgrade-cfg.txt"), "w").write("before preen:\n" + "\n".join(left0) + "\nafter preen:\n" + "\n".join(left) + "\n")
         m.note("config-files-pending", True, f"{len(left0)} ._cfg files after emerge, {len(left)} after etc-update --preen (left for the administrator: " + ", ".join(sorted({os.path.dirname(x) for x in left}))[:300] + ")")
         md_after = n.succeed(f"md5sum {USERCFG} 2>/dev/null; true")
-        changed = sorted({ln.split()[-1] for ln in set(md_before.splitlines()) ^ set(md_after.splitlines()) if ln.strip()})
-        m.check("no-silent-overwrite-of-user-config", not changed, "changed: " + ", ".join(changed))
+        # a file that did not exist before (the update installs its stock copy) is new, not overwritten; one that existed and now differs is the bug
+        mb = {ln.split()[-1]: ln.split()[0] for ln in md_before.splitlines() if ln.strip()}
+        ma = {ln.split()[-1]: ln.split()[0] for ln in md_after.splitlines() if ln.strip()}
+        changed = sorted(f for f in mb if ma.get(f) != mb[f])
+        m.note("user-config-created-by-update", True, ", ".join(sorted(set(ma) - set(mb))) or "none")
+        m.check("no-silent-overwrite-of-user-config", not changed, "before:\n" + md_before + "after:\n" + md_after + "changed: " + ", ".join(changed))
         pend = n.succeed("emerge -pvuUND --with-bdeps=y --color=n @world 2>&1 | grep -c '^\\[ebuild'; true").strip()
         m.check("second-pass-is-empty", pend in ("0", ""), f"{pend} packages still pending after the update")
 
