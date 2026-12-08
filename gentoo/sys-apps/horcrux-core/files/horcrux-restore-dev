@@ -205,6 +205,7 @@ def main(argv=None):
         if not cands:
             say("no installed package is missing its development files")
             return 0
+        order = []
         if a.all:
             want = set(cands)
         else:
@@ -215,7 +216,7 @@ def main(argv=None):
                 return 0
             builds = plan_source_builds(p.stdout)
             want = needed(cands, builds, portage_deps()) if builds else set()
-            want -= {re.sub(r"-\d[^/]*$", "", b) for b in builds}      # a package that is rebuilt anyway gets its files back by that build
+            order = [re.sub(r"-\d[^/]*$", "", b) for b in builds]       # the plan's merge order
             say(f"{len(builds)} source build(s) planned, {len(want)} of {len(cands)} slimmed package(s) needed")
         if not want:
             return 0
@@ -227,15 +228,25 @@ def main(argv=None):
         atoms = [a for a in every if a.split(":")[0] in have]
         if len(atoms) < len(want):
             say(f"{len(want) - len(atoms)} without a binary on the binhost are left to their own build")
-        if not atoms:
+        # a package that has no binary (gcr 4.4.1) but is only rebuilt LATER in the plan still lacks its headers when a consumer that is built earlier needs
+        # them (Portage does not order a consumer after an upgrade the installed version already satisfies): build those first, one by one, in the plan's order
+        src = [cp for cp in (order if not a.all else []) if cp in want and cp not in have]
+        if not atoms and not src:
             return 0
         say("restoring development files of: " + " ".join(atoms))
         if a.dry_run:
             return 0
-        p = subprocess.run(base + ["--usepkgonly", "--keep-going", "--quiet-build=y"] + atoms)
-        if p.returncode != 0:
-            say(f"emerge returned {p.returncode} (a package whose binary is missing is built from source)")
-            rc = p.returncode
+        if atoms:
+            p = subprocess.run(base + ["--usepkgonly", "--keep-going", "--quiet-build=y"] + atoms)
+            if p.returncode != 0:
+                say(f"emerge returned {p.returncode}")
+                rc = p.returncode
+        for cp in src:
+            say(f"no binary for {cp}: building it now (its headers are needed by a package built earlier)")
+            p = subprocess.run(base + ["--quiet-build=y"] + slot_atoms(a_root, cp))
+            if p.returncode != 0:
+                say(f"{cp}: emerge returned {p.returncode}")
+                rc = p.returncode
     except Exception as e:  # never break the update flow
         say(f"error: {e}")
         rc = 1
