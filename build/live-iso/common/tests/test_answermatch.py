@@ -230,6 +230,43 @@ class Select(unittest.TestCase):
             AM.check_answers({"match": LAPTOP}, SURFACE)
 
 
+class AnyMachine(unittest.TestCase):
+    """a ONE-machine stick without [match] and with [media] any_machine = true installs whatever machine boots it (Ron 2026-12-08)"""
+    def mk(self, entries):
+        vol = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, vol, True)
+        for n, flag in entries:
+            write(os.path.join(vol, "machines", n, "answer.toml"),
+                  '[media]\nconsume = true\n' + ('any_machine = true\n' if flag else '') + '[global]\nhostname = "x"\n')
+        return vol
+
+    def test_installs_any_machine(self):
+        vol = self.mk([("solo", True)])
+        for ident in (SURFACE, LAPTOP, {"dmi": {}, "macs": []}):
+            self.assertEqual(AM.select(vol, ident, log=lambda s: None).name, "solo")
+
+    def test_log_line_names_it(self):
+        lines = []
+        AM.select(self.mk([("solo", True)]), LAPTOP, log=lines.append)
+        self.assertTrue(any(l.startswith("AUTOINSTALL-ANYMACHINE") for l in lines))
+        self.assertFalse(any("REFUSED" in l for l in lines))
+
+    def test_flag_is_required(self):
+        with self.assertRaises(AM.Refused):
+            AM.select(self.mk([("solo", False)]), LAPTOP, log=lambda s: None)
+
+    def test_two_entries_refuse_even_when_flagged(self):
+        with self.assertRaises(AM.Refused):
+            AM.select(self.mk([("a", True), ("b", True)]), LAPTOP, log=lambda s: None)
+
+    def test_consumed_entry_is_done_not_refused(self):
+        vol = self.mk([("solo", True)])
+        os.unlink(os.path.join(vol, "machines", "solo", "answer.toml"))
+        write(os.path.join(vol, "machines", "solo", AM.MARKER), AM.marker_text({}, "solo", "2026-12-08T00:00:00Z", True))
+        with self.assertRaises(AM.AlreadyInstalled):
+            AM.select(vol, LAPTOP, log=lambda s: None)
+
+
 class Consume(unittest.TestCase):
     def setUp(self):
         self.vol = tempfile.mkdtemp()

@@ -63,8 +63,8 @@ class Run:
         with open(os.path.join(self.a.out, PASS_FILE), "w") as f:
             f.write(self.passphrase)
         uh = subprocess.check_output(["openssl", "passwd", "-6", "-salt", "stickuser", "stick-user-pw"]).decode().strip()
-        t = ["[match]", f'dmi = {{ sys_vendor = "{SURFACE[0]}", product_name = "{SURFACE[1]}" }}', "",
-             "[media]", "consume = true", "boot_disk_next = true", "",
+        # NO [match]: the stick holds one machine's answer and installs whatever machine boots it (Ron 2026-12-08)
+        t = ["[media]", "consume = true", "boot_disk_next = true", "any_machine = true", "",
              "[global]", 'keyboard = "us"', 'timezone = "UTC"', 'hostname = "onepoint"', 'email = "ops@example.test"',
              f'ssh_keys = ["{pub}"]', "ssh_password_auth = false", f'install_type = "{self.a.install_type}"',
              # no machine profile here, and no hardware layers: their packages come from the binhost (a real one-port machine's stick
@@ -83,7 +83,7 @@ class Run:
         d = self.machine_dir()
         self.stick = os.path.join(self.a.out, "stick.img")
         cmd = [sys.executable, MK, "--out", self.stick, "--iso", f"img={self.a.iso}", "--machine", f"onepoint:img={d}",
-               "--arg", "console=tty0", "--arg", "console=ttyS0,115200"]
+               "--any-machine", "--arg", "console=tty0", "--arg", "console=ttyS0,115200"]
         if self.a.assume_machine:
             cmd += ["--assume-machine", "onepoint"]
         r = subprocess.run(cmd, capture_output=True, text=True)
@@ -95,11 +95,11 @@ class Run:
         shutil.rmtree(bad, ignore_errors=True)
         shutil.copytree(d, bad)
         p = os.path.join(bad, "answer.toml")
-        s = open(p).read().replace("[media]", 'macs = ["7c:c2:c6:48:86:80"]\n\n[media]', 1)
+        s = '[match]\nmacs = ["7c:c2:c6:48:86:80"]\n\n' + open(p).read()
         open(p, "w").write(s)
         r = subprocess.run([sys.executable, MK, "--out", os.path.join(self.a.out, "macs.img"), "--iso", f"img={self.a.iso}",
-                            "--machine", f"onepoint:img={bad}"], capture_output=True, text=True)
-        self.step("stick-with-mac-match-refused", r.returncode != 0 and "macs" in r.stderr and not os.path.exists(os.path.join(self.a.out, "macs.img")),
+                            "--machine", f"onepoint:img={bad}", "--any-machine"], capture_output=True, text=True)
+        self.step("stick-with-match-refused-by-the-tool", r.returncode != 0 and "[match]" in r.stderr and not os.path.exists(os.path.join(self.a.out, "macs.img")),
                   r.stderr.strip()[-200:])
 
     # --- one VM
@@ -188,8 +188,8 @@ class Run:
         p, w = self.vm("nonic", SURFACE, nic=False)
         m = self.wait(p, w, r"AUTOINSTALL-(OK|FAILED|REFUSED)[^\n]*", self.a.install_timeout)
         out = self.serial(w)
-        self.step("nonic-grub-picked-the-machine", "Different strings" not in out and "AUTOINSTALL-MATCH" in out,
-                  "GRUB matched the SMBIOS strings, installer AUTOINSTALL-MATCH")
+        self.step("nonic-no-hardware-check", "AUTOINSTALL-ANYMACHINE" in out and not re.search(r"AUTOINSTALL-(MATCH|REFUSED)|This stick expects", out),
+                  "installer AUTOINSTALL-ANYMACHINE, no match step, no refusal path")
         self.step("nonic-no-network-card-in-the-live-system", not re.search(r"\b(eth\d|en[ops]\w+)\b: (link|renamed)", out),
                   "no NIC came up in the live system")
         if not self.step("nonic-install-finished-without-network", m and m.group(1) == "OK",
@@ -232,43 +232,41 @@ class Run:
         self.step("nonic-installed-system-up-on-luks", ok and "crypt" in o, o.strip()[-300:])
 
     def foreign(self):
+        """a machine with other DMI strings (and a NIC): no hardware check, it installs; the stick itself stays untouched"""
         p, w = self.vm("foreign", FOREIGN, nic=True)
-        m = self.wait(p, w, r"AUTOINSTALL-POWEROFF refused[^\n]*", 420)
+        m = self.wait(p, w, r"AUTOINSTALL-(OK|FAILED|REFUSED)[^\n]*", self.a.install_timeout)
         out = self.serial(w)
-        self.step("foreign-grub-shows-seen-vs-expected", self.a.assume_machine or ("This machine reports: product_name='Latitude 7490'" in out
-                  and "This stick expects (onepoint)" in out), " | ".join(re.findall(r"This (?:machine reports|stick expects)[^\n]*", out))[:300])
-        self.step("foreign-refused", m is not None and "AUTOINSTALL-REFUSED" in out and not re.search(r"AUTOINSTALL-(PLAN|PROGRESS)", out),
-                  " | ".join(re.findall(r"AUTOINSTALL-REFUSED[^\n]{0,160}", out))[:300])
-        rep = "\n".join(re.findall(r"AUTOINSTALL-REPORT [^\n]*", out))
-        self.step("foreign-report-on-screen", "THIS MACHINE REPORTS" in rep and "Latitude 7490" in rep and "THE STICK EXPECTS" in rep
-                  and SURFACE[1] in rep and "DIFFERENT" in rep, rep[:400].replace("\n", " | "))
-        self.step("foreign-report-written-to-the-stick", "AUTOINSTALL-REPORT written to AUTOINSTALL-REFUSED.txt" in out)
+        self.step("foreign-no-refusal-path", "AUTOINSTALL-REFUSED" not in out and "AUTOINSTALL-ANYMACHINE" in out and "This stick expects" not in out)
+        self.step("foreign-installs-whatever-boots-it", m is not None and m.group(1) == "OK", (m.group(0) if m else "no AUTOINSTALL-OK"))
+        self.wait(p, w, r"AUTOINSTALL-DONE", 120)
         time.sleep(5)
         self.mon(w, "quit")
         try:
             p.wait(30)
         except subprocess.TimeoutExpired:
             p.kill()
-        mp = json.loads(subprocess.check_output(["qemu-img", "map", "--output=json", f"{w}/nvme.qcow2"]))
-        n = sum(1 for e in mp if e.get("data") and e.get("depth", 0) == 0)
-        self.step("foreign-nothing-written-to-the-disk", n == 0, f"{n} data extents on the NVMe disk")
-        # the report on the answers volume (ext4, last partition of the stick), read with debugfs: nothing mounted
         raw = f"{w}/stick.raw"
         subprocess.check_call(["qemu-img", "convert", "-O", "raw", f"{w}/stick.qcow2", raw])
         pt = json.loads(subprocess.check_output(["sfdisk", "-J", raw]))["partitiontable"]
         last = pt["partitions"][-1]
         ss = pt.get("sectorsize", 512)
+        n = last["start"] * ss
+        with open(raw, "rb") as f1, open(self.stick, "rb") as f2:
+            same = True
+            while n > 0 and same:
+                c = min(n, 1 << 24)
+                same = f1.read(c) == f2.read(c)
+                n -= c
+        self.step("foreign-stick-boot-and-iso-partitions-untouched", same, "EFI + ISO partitions of the stick byte-identical after the install")
         part = f"{w}/answers.part"
         with open(raw, "rb") as f, open(part, "wb") as o:
             f.seek(last["start"] * ss)
             o.write(f.read(last["size"] * ss))
         os.unlink(raw)
-        r = subprocess.run(["debugfs", "-R", "cat /AUTOINSTALL-REFUSED.txt", part], capture_output=True, text=True)
-        txt = r.stdout
-        self.step("foreign-report-file-on-the-stick-says-why", "Latitude 7490" in txt and SURFACE[1] in txt and "network cards:" in txt,
-                  txt.strip().replace("\n", " | ")[:300])
-        r = subprocess.run(["debugfs", "-R", "cat /machines/onepoint/answer.toml", part], capture_output=True, text=True)
-        self.step("foreign-entry-left-intact", "[match]" in r.stdout, "the refused machine did not consume the entry")
+        r = subprocess.run(["debugfs", "-R", "ls -l /machines/onepoint", part], capture_output=True, text=True)
+        r2 = subprocess.run(["debugfs", "-R", "cat /machines/onepoint/INSTALLED", part], capture_output=True, text=True)
+        self.step("foreign-answer-entry-wiped", "answer.toml" not in r.stdout and "INSTALLED" in r.stdout and "any_machine = true" in r2.stdout,
+                  r.stdout.strip().replace("\n", " | ")[-200:])
         os.unlink(part)
 
     def run(self):

@@ -393,7 +393,13 @@ wired NIC for as long as the prompt waits (USB adapters: r8152, ax88179_178a, as
 initramfs), takes a DHCP lease on whatever adapter appears and its key holder unlocks it over ssh: nobody types anything on the
 machine. A failed install on a stick (`autoinstall.onfail=poweroff`, set by mk-answer-stick.py) shows the reason, keeps it on the
 stick and powers off instead of restarting into the stick and installing again. CI: `common/answer-stick-test.py` (no NIC in the VM,
-NIC hot-plugged at the unlock prompt, a foreign machine refused with its report on the stick).
+NIC hot-plugged at the unlock prompt; a machine with other DMI strings installs too, the stick's boot and ISO partitions stay byte-identical).
+
+**One machine, no hardware check** (`mk-answer-stick.py --any-machine`): the stick holds exactly one machine's answer, `answer.toml` has no
+`[match]` and says `[media] any_machine = true`. GRUB reads no SMBIOS, the installer logs `AUTOINSTALL-ANYMACHINE` and installs whatever machine boots
+the stick, so there is no refusal path on it. Safety is in the disk choice (`disks = ["first"]` = the first fixed, non-USB, non-removable disk of
+8 GB or more; `resolve_disk_spec` refuses a removable device) and in the stick never being written during the install except for the answer
+entry wipe and the log. Not available on a stick with more than one machine.
 
 Exactly one entry must match (none, or more than one = `AUTOINSTALL-REFUSED`, power off). A machine whose entry was consumed gets
 `AUTOINSTALL-ALREADY-INSTALLED` and is not installed again.

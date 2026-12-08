@@ -142,6 +142,16 @@ class Selection:
         return m if isinstance(m, dict) else {}
 
 
+def _any_machine(a):
+    m = a.get("media", {})
+    return isinstance(m, dict) and m.get("any_machine") is True
+
+
+def _entries(mdir):
+    """machine entries that still carry an answer file"""
+    return sum(1 for n in os.listdir(mdir) if os.path.exists(os.path.join(mdir, n, "answer.toml")))
+
+
 def select(mnt, ident=None, log=print):
     """the answer file for THIS machine on the mounted volume `mnt` (see the module doc for the outcomes)"""
     ident = ident or identity()
@@ -156,7 +166,8 @@ def select(mnt, ident=None, log=print):
             if not os.path.exists(ans):
                 if os.path.exists(mark):
                     try:
-                        if match(_load(mark).get("match", {}), ident)[0]:
+                        mk = _load(mark)
+                        if mk.get("any_machine") or match(mk.get("match", {}), ident)[0]:
                             done.append(name)
                     except (OSError, tomllib.TOMLDecodeError):
                         pass
@@ -165,6 +176,11 @@ def select(mnt, ident=None, log=print):
                 a = _load(ans)
             except (OSError, tomllib.TOMLDecodeError) as e:
                 raise Refused(f"machine entry {name}: unreadable answer file ({e})")
+            if "match" not in a and _any_machine(a) and _entries(mdir) == 1:
+                # a ONE-machine stick that boots only on its own machine (Ron 2026-12-08: no hardware check on a stick that
+                # has exactly one entry and says so): no [match], no refusal; it installs whatever machine boots it
+                log(f"AUTOINSTALL-ANYMACHINE machine entry {name}: no hardware check (one-machine stick, [media] any_machine = true)")
+                return Selection(name, ans, os.path.join(d, "profile"), f"{MACHINES}/{name}", a)
             if "match" not in a:
                 raise Refused(f"machine entry {name} has no [match] table: a multi-machine medium only installs machines it can identify")
             seen.append((name, a["match"]))
@@ -274,7 +290,8 @@ def write_report(label, text, sh, log=print, mnt="/run/answers-report", when=Non
 def remember(dev, sel, path=SELECTED):
     """note which entry of which volume was used (consume() runs after the volume was unmounted)"""
     with open(path, "w") as f:
-        json.dump({"device": dev, "rel": sel.rel, "media": sel.media(), "match": sel.answers.get("match", {})}, f)
+        json.dump({"device": dev, "rel": sel.rel, "media": sel.media(), "match": sel.answers.get("match", {}),
+                   "any_machine": _any_machine(sel.answers) and "match" not in sel.answers}, f)
     os.chmod(path, 0o600)
 
 
@@ -306,9 +323,12 @@ def _toml_str(s):
     return '"' + str(s).replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
-def marker_text(match_tbl, hostname, when):
+def marker_text(match_tbl, hostname, when, any_machine=False):
     out = [f"# written by the installer after a successful install ({when}); the answer file of this entry was deleted",
-           f"hostname = {_toml_str(hostname)}", f"installed = {_toml_str(when)}", "", "[match]"]
+           f"hostname = {_toml_str(hostname)}", f"installed = {_toml_str(when)}"]
+    if any_machine:
+        out += ["any_machine = true"]
+    out += ["", "[match]"]
     if match_tbl.get("macs"):
         out.append("macs = [" + ", ".join(_toml_str(m) for m in match_tbl["macs"]) + "]")
     if match_tbl.get("dmi"):
@@ -375,7 +395,7 @@ def consume(sh, hostname, log=print, mnt="/run/answers-consume", when=None, stat
                 with open(os.path.join(base, BOOT_CFG), "w") as f:
                     f.write(boot_cfg_text(esp_uuid))
             with open(os.path.join(base, MARKER), "w") as f:
-                f.write(marker_text(st.get("match", {}), hostname, when))
+                f.write(marker_text(st.get("match", {}), hostname, when, bool(st.get("any_machine"))))
             os.sync()
             log(f"AUTOINSTALL-CONSUMED {n} file(s) of entry {st['rel'] or '/'} deleted from the medium; {MARKER} marker written")
             return True
