@@ -314,5 +314,15 @@ class GrubModules(unittest.TestCase):
         self.assertIn("smbios", a.split('MODS="chain ')[1].split('"')[0].split())
 
 
+class UnattendedFinish(unittest.TestCase):
+    """app.unattended() finishes the medium exactly once: a second boot_disk_next adds a duplicate firmware boot entry
+    (seen 2026-12-08 when a landing-train merge doubled the block)."""
+
+    def test_finish_steps_called_once(self):
+        src = open(os.path.join(COMMON, "overlay/usr/lib/live-installer/liveinst/app.py")).read()
+        self.assertEqual(src.count("AM.boot_disk_next("), 1)
+        self.assertEqual(src.count("AM.consume("), 1)
+
+
 if __name__ == "__main__":
     unittest.main()
