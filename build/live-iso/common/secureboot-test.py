@@ -236,7 +236,7 @@ def scen_enroll(a):
         if not mok_walk(vm, "enroll"):
             return
         menu_to_kernel(vm, a, "enroll-after-reboot")
-        ok = vm.expect(r"Choose the install type|install type|Enter an option", 300)
+        ok = vm.expect(r"Choose the install type|install type|Enter an option|\[1/\d+\] Language, keyboard", 300)   # the first screen since the install type follows the ISO edition
         step("enroll-installer-up-under-secure-boot", ok, "the live installer runs (signed kernel, signed modules)")
         bad = re.search(r"Loading of unsigned module is rejected|bad shim signature", vm.text(0))
         step("enroll-no-signature-rejections", not bad, bad.group(0) if bad else "no unsigned module rejected, no bad kernel signature")
@@ -255,7 +255,7 @@ def scen_off(a):
     vm = VM(a, "sb-off", False, fresh_vars(a, False, "sb-off"))
     try:
         menu_to_kernel(vm, a, "off")
-        ok = vm.expect(r"Choose the install type|install type|Enter an option", 300)
+        ok = vm.expect(r"Choose the install type|install type|Enter an option|\[1/\d+\] Language, keyboard", 300)   # the first screen since the install type follows the ISO edition
         step("off-installer-up", ok)
     finally:
         vm.stop()
