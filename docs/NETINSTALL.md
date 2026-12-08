@@ -42,6 +42,11 @@ Requirements: RAM >= squashfs size + 1.5 GB (the live system runs from RAM; the 
 use the USB stick there), a wired NIC (Wi-Fi is not supported), and every package the machine profile needs reachable (the house
 network, or the profile's `[offline]` payload inside the bundle for a machine that must install with no other network).
 
+Inventory MACs: list **every** NIC the machine may boot from, including a USB Ethernet adapter (its MAC, not the laptop's), or
+the boot is refused ("this NIC is not one of the MAC addresses of this machine"). Boot order: keep the **local disk first** and pick
+network boot once (F12 / boot menu) or arm and use the stub; with the network first, every normal boot costs the firmware's own
+PXE/HTTP timeouts (minutes on some firmware) before the disk.
+
 ## Machines
 
 | Machine | Path | Why |

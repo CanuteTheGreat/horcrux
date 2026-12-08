@@ -34,6 +34,8 @@ src_install() {
 	doins "${FILESDIR}"/netinstall-hook.sh "${FILESDIR}"/netinstall.toml.example "${FILESDIR}"/machine.toml.example
 	insinto /usr/share/horcrux-netinstall/keys
 	doins "${FILESDIR}"/keys/release-signing.asc
+	exeinto /usr/libexec/horcrux-netinstall
+	doexe "${FILESDIR}"/write-stub.sh
 	newinitd "${FILESDIR}"/horcrux-netinstall.initd horcrux-netinstall
 	newinitd "${FILESDIR}"/horcrux-netinstall-proxydhcp.initd horcrux-netinstall-proxydhcp
 	systemd_dounit "${FILESDIR}"/horcrux-netinstall.service "${FILESDIR}"/horcrux-netinstall-proxydhcp.service

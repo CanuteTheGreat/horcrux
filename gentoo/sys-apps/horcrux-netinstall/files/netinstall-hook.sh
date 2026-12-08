@@ -53,8 +53,9 @@ ni_main() {
     ip addr add "$ipm" dev "$ni_if" || ni_fail "cannot set $ipm on $ni_if"
     for ((n = 0; n < 40; n++)); do [ "$(cat /sys/class/net/$ni_if/carrier 2>/dev/null)" = 1 ] && break; sleep 0.5; done
 
-    mkdir -p /run/netinstall /run/initramfs
-    chmod 0700 /run/netinstall
+    # no chmod in the initramfs: mkdir -m sets the mode, umask 077 below keeps every secret file 0600
+    mkdir -p /run/initramfs
+    mkdir -m 0700 -p /run/netinstall
     local host=${srv#https://}; host=${host%%/*}; local plain="http://${host%:*}"
     local http_port; http_port=$(getarg horcrux.netinstall.http_port=); plain="$plain:${http_port:-8080}"
     local ed; ed=$(getarg horcrux.netinstall.edition=)
@@ -77,7 +78,6 @@ ni_main() {
         rm -f /run/netinstall/bundle.tar      # machines without a profile bundle: the answer file alone
     fi
     rm -f /run/netinstall/.hdr
-    chmod 0600 /run/netinstall/answer.toml /run/netinstall/bundle.tar 2>/dev/null
     ni_down
     ni_say "live system and answer file received: starting the unattended installer"
 }

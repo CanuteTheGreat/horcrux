@@ -334,6 +334,22 @@ class HttpEndToEnd(Base):
         ev = [e["event"] for e in self.audit()]
         self.assertEqual(ev.count("deliver"), 2)
 
+    def test_mac_refusals_through_handler(self):
+        """the right DMI from the wrong NIC: a clean refusal banner + audit 'why', never a server error, the arm survives"""
+        self.arm()
+        for arp_mac, q_mac, why in (("02:00:00:00:00:77", "02:00:00:00:00:77", "mac-mismatch"),
+                                    ("02:00:00:00:00:77", "02:00:00:00:00:01", "mac-spoof")):
+            with open(self.arp, "w") as f:
+                f.write(f"IP address HW type Flags HW address Mask Device\n127.0.0.1 0x1 0x2 {arp_mac} * lo\n")
+            st, body = self.get("/ni/v1/boot.ipxe?" + urllib.parse.urlencode(self.q(ip="127.0.0.1", mac=q_mac)))
+            self.assertEqual(st, 200)
+            self.assertIn(b"refused", body)
+            self.assertNotIn(b"kernel ", body)
+            last = self.audit()[-1]
+            self.assertEqual((last["event"], last["why"]), ("boot", why))
+        self.assertNotIn("error", [e["event"] for e in self.audit()])
+        self.assertTrue(NI.read_state(self.conf, "laptop1")["armed"])
+
     def test_lan_only(self):
         self.conf["lan_cidr"] = "10.0.0.0/8"
         st, _ = self.get("/ni/v1/boot.ipxe?" + urllib.parse.urlencode(self.q()))
@@ -347,11 +363,51 @@ class Packaging(unittest.TestCase):
         with open(a, "rb") as f, open(b, "rb") as g:
             self.assertEqual(f.read(), g.read(), "files/keys/release-signing.asc must equal keys/release-signing.asc")
 
+    def test_stub_writer_copy(self):
+        a = os.path.join(HERE, "..", "files", "write-stub.sh")
+        b = os.path.join(HERE, "..", "..", "..", "..", "tools", "netinstall-stub", "write-stub.sh")
+        with open(a, "rb") as f, open(b, "rb") as g:
+            self.assertEqual(f.read(), g.read(), "files/write-stub.sh must equal tools/netinstall-stub/write-stub.sh")
+
     def test_ebuild_installs_every_file(self):
-        eb = open(os.path.join(HERE, "..", "horcrux-netinstall-1.ebuild")).read()
+        with open(os.path.join(HERE, "..", "horcrux-netinstall-1.ebuild")) as f:
+            eb = f.read()
         for fn in os.listdir(os.path.join(HERE, "..", "files")):
             if fn not in ("keys", "__pycache__"):
                 self.assertIn(fn, eb, f"files/{fn} is not installed by the ebuild")
+
+
+class Payload(Base):
+    """the boot payload as tools/netinstall-stub writes it (members "./name" under a "./" directory), and hostile members"""
+
+    def mk(self, path, files, extra=None):
+        sums = "".join(f"{hashlib.sha256(d).hexdigest()}  {n}\n" for n, d in files.items()).encode()
+        with tarfile.open(path, "w") as t:
+            ti = tarfile.TarInfo("./")
+            ti.type = tarfile.DIRTYPE
+            t.addfile(ti)
+            for n, d in list(files.items()) + [("SHA256SUMS", sums)] + list((extra or {}).items()):
+                ti = tarfile.TarInfo("./" + n)
+                ti.size = len(d)
+                t.addfile(ti, io.BytesIO(d))
+
+    def test_stub_layout(self):
+        files = {"shimx64.efi": b"s", "grubx64.efi": b"g", "undionly.kpxe": b"u", "horcrux-netinstall-stub.img": b"i"}
+        p = os.path.join(self.t, "p.tar")
+        self.mk(p, files)
+        NI.install_boot_payload(self.conf, p)
+        tftp = os.path.join(self.conf["data_dir"], "tftp")
+        self.assertEqual(open(os.path.join(tftp, "undionly.0"), "rb").read(), b"u")
+        self.assertEqual(open(os.path.join(tftp, "grubx64.efi"), "rb").read(), b"g")
+
+    def test_refusals(self):
+        p = os.path.join(self.t, "bad.tar")
+        self.mk(p, {"shimx64.efi": b"s", "grubx64.efi": b"g", "undionly.kpxe": b"u"}, {"../x": b"x"})
+        with self.assertRaises(NI.NIError):
+            NI.install_boot_payload(self.conf, p)
+        self.mk(p, {"shimx64.efi": b"s", "grubx64.efi": b"g"})
+        with self.assertRaises(NI.NIError):
+            NI.install_boot_payload(self.conf, p)
 
 
 class ArmTar(unittest.TestCase):

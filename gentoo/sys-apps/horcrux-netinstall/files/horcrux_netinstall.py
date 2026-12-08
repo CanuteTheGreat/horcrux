@@ -433,8 +433,8 @@ def boot_decision(conf, machines, q, client_ip, neigh_mac=None):
     macs = [norm_mac(x) for x in m["match"].get("macs", [])]
     seen = {x for x in (norm_mac(q.get("mac", "")), norm_mac(neigh_mac or "")) if x}
     if macs and not (seen & set(macs)):
-        return local_boot_script(conf, head + ["State   : armed, but this NIC is not one of the machine's MAC addresses: refused"]), \
-            {"decision": "local", "why": "mac-mismatch", "host": name, "mac": ",".join(sorted(seen))}
+        return local_boot_script(conf, head + ["State   : armed, but this NIC is not one of the MAC addresses of this machine: refused"]), \
+            {"decision": "local", "why": "mac-mismatch", "host": name, "seen_macs": ",".join(sorted(seen))}
     if neigh_mac and norm_mac(q.get("mac", "")) and norm_mac(neigh_mac) != norm_mac(q.get("mac", "")):
         return local_boot_script(conf, head + ["State   : armed, but the request did not come from the NIC it names: refused"]), \
             {"decision": "local", "why": "mac-spoof", "host": name}
@@ -580,7 +580,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if u.path == "/ni/v1/boot.ipxe" and not self.secure:
                 machines = load_machines(conf)
                 text, dec = boot_decision(conf, machines, q, ip, neighbour_mac(ip, self.arp))
-                audit(conf, "boot", ip=ip, mac=q.get("mac"), platform=q.get("platform"), **dec)
+                # one dict: a decision key can never collide with the request fields (a collision was a TypeError = server error)
+                audit(conf, "boot", **{"ip": ip, "mac": q.get("mac"), "platform": q.get("platform"), **dec})
                 return self._send(200, text)
             m = re.match(r"^/ni/v1/files/([a-z0-9-]+)/([a-z0-9._-]+)$", u.path)
             if m and EDITION_RE.match(m.group(1)) and m.group(2) in PUBLIC_FILES:
@@ -1026,14 +1027,19 @@ def install_boot_payload(conf, tar_path, sums_sig=None):
     try:
         with tarfile.open(tar_path) as t:
             for m in t.getmembers():
-                if not m.isfile() or "/" in m.name.strip("./") or m.name.startswith(".."):
+                n = m.name[2:] if m.name.startswith("./") else m.name
+                if m.isdir() and n in ("", "."):
+                    continue                    # the tar's own top directory ("./", as tools/netinstall-stub writes it)
+                if not m.isfile() or not n or "/" in n or n.startswith("."):
                     raise NIError(f"payload member {m.name!r} refused")
             t.extractall(work, filter="data") if hasattr(tarfile, "data_filter") else t.extractall(work)  # noqa: S202
         sums = os.path.join(work, "SHA256SUMS")
         if sums_sig:
             gpg_verify(conf["keyring_dir"], sums_sig, sums)
         listed = {}
-        for line in open(sums).read().splitlines():
+        with open(sums) as f:
+            sums_lines = f.read().splitlines()
+        for line in sums_lines:
             h, _, n = line.partition("  ")
             listed[n.strip()] = h
         for n, h in listed.items():
