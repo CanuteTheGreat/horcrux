@@ -3,7 +3,7 @@ hostname = "laptop1"
 edition = "gnome-light"           # which published ISO installs it (horcrux-netinstall import <edition>)
 
 [match]                           # what iPXE reports: sys_vendor, product_name, product_serial, product_uuid
-dmi = { sys_vendor = "LENOVO", product_name = "21KH", product_serial = "PF0ABCDE" }
+dmi = { sys_vendor = "LENOVO", product_name = "20XY", product_serial = "PF0ABCDE" }
 macs = ["02:00:00:12:34:56"]      # optional: when given, the booting NIC must be one of these
 
 [boot]

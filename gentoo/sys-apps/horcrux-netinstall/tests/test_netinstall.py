@@ -20,15 +20,15 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "files"))
 import horcrux_netinstall as NI  # noqa: E402
 
-GR = {"hostname": "gringotts", "edition": "gnome-light",
-      "match": {"dmi": {"sys_vendor": "LENOVO", "product_name": "21KH", "product_serial": "PW0TEST0"}, "macs": ["02:00:00:00:00:01"]},
+GR = {"hostname": "laptop1", "edition": "gnome-light",
+      "match": {"dmi": {"sys_vendor": "LENOVO", "product_name": "20XY", "product_serial": "PW0TEST0"}, "macs": ["02:00:00:00:00:01"]},
       "boot": {"kernel_args": "console=ttyS0,115200n8"}}
 MM = {"hostname": "tablet", "edition": "xfce", "match": {"dmi": {"sys_vendor": "Microsoft Corporation", "product_name": "Surface Pro",
                                                                   "product_serial": "SN1"}}}
 ANSWER = b'''[global]
-hostname = "gringotts"
+hostname = "laptop1"
 [match]
-dmi = { sys_vendor = "LENOVO", product_name = "21KH", product_serial = "PW0TEST0" }
+dmi = { sys_vendor = "LENOVO", product_name = "20XY", product_serial = "PW0TEST0" }
 [disk]
 filesystem = "zfs"
 passphrase = "correct horse battery staple"
@@ -63,7 +63,7 @@ class Base(unittest.TestCase):
                          machines_dir=os.path.join(self.t, "machines"), data_dir=os.path.join(self.t, "data"),
                          log_dir=os.path.join(self.t, "log"), tls_dir=os.path.join(self.t, "tls"), banner_wait_s=5)
         os.makedirs(self.conf["machines_dir"])
-        for n, m in (("gringotts", GR), ("tablet", MM)):
+        for n, m in (("laptop1", GR), ("tablet", MM)):
             with open(os.path.join(self.conf["machines_dir"], n + ".toml"), "w") as f:
                 f.write(toml_dump(m))
         for ed in ("gnome-light", "xfce"):
@@ -81,13 +81,13 @@ class Base(unittest.TestCase):
         shutil.rmtree(self.t, ignore_errors=True)
 
     def q(self, **kw):
-        base = {"mfr": "LENOVO", "product": "21KH", "serial": "PW0TEST0", "uuid": "", "mac": "02:00:00:00:00:01", "ip": "127.0.0.5",
+        base = {"mfr": "LENOVO", "product": "20XY", "serial": "PW0TEST0", "uuid": "", "mac": "02:00:00:00:00:01", "ip": "127.0.0.5",
                 "netmask": "255.255.255.0", "platform": "efi", "arch": "x86_64"}
         base.update(kw)
         return base
 
     def arm(self, ttl=None, answer=ANSWER, bundle=b"tar"):
-        return NI.arm(self.conf, self.ms, "gringotts", answer, bundle, ttl, "test")
+        return NI.arm(self.conf, self.ms, "laptop1", answer, bundle, ttl, "test")
 
     def audit(self):
         with open(os.path.join(self.conf["log_dir"], "audit.log")) as f:
@@ -96,8 +96,8 @@ class Base(unittest.TestCase):
 
 class Inventory(Base):
     def test_problems(self):
-        self.assertEqual(NI.machine_problems(GR, "gringotts"), [])
-        bad = dict(GR, match={"dmi": {"sys_vendor": "LENOVO", "product_name": "21KH"}})
+        self.assertEqual(NI.machine_problems(GR, "laptop1"), [])
+        bad = dict(GR, match={"dmi": {"sys_vendor": "LENOVO", "product_name": "20XY"}})
         self.assertTrue(any("product_serial" in p for p in NI.machine_problems(bad)))           # model alone matches every unit
         bad = dict(GR, match={"dmi": {"board_serial": "x"}, "macs": ["02:00:00:00:00:01"]})
         self.assertTrue(any("cannot be reported" in p for p in NI.machine_problems(bad)))
@@ -111,7 +111,7 @@ class Inventory(Base):
         self.assertFalse(NI.dmi_match(rule, {"sys_vendor": "LENOVO", "product_uuid": ""}))
 
     def test_find_unique(self):
-        self.assertEqual(NI.find_machine(self.ms, NI.ident_from_query(self.q()))[0], "gringotts")
+        self.assertEqual(NI.find_machine(self.ms, NI.ident_from_query(self.q()))[0], "laptop1")
         self.assertIsNone(NI.find_machine(self.ms, NI.ident_from_query(self.q(serial="OTHER")))[0])
 
 
@@ -126,7 +126,7 @@ class SafeDefault(Base):
     def test_not_armed_boots_local(self):
         s, d = NI.boot_decision(self.conf, self.ms, self.q(), "127.0.0.5")
         self.assertEqual((d["decision"], d["why"]), ("local", "not-armed"))
-        self.assertIn("Machine : gringotts", s)
+        self.assertIn("Machine : laptop1", s)
         self.assertIn("not armed", s)
         self.assertIn("in 5 s", s)
         self.assertNotIn("kernel ", s)
@@ -154,24 +154,24 @@ class Armed(Base):
             self.assertIn(want, k)
         self.assertNotIn("LABEL=", k)
         tok = k.split("horcrux.netinstall.token=")[1].split()[0]
-        st = NI.read_state(self.conf, "gringotts")
+        st = NI.read_state(self.conf, "laptop1")
         self.assertEqual(st["token_sha256"], hashlib.sha256(tok.encode()).hexdigest())
         self.assertNotIn(tok, json.dumps(st))
         self.assertNotIn(tok, open(os.path.join(self.conf["log_dir"], "audit.log")).read())
         # wrong address and wrong token are refused, the right one gets each file once
         with self.assertRaises(NI.NIError):
-            NI.take_secret(self.conf, "gringotts", "answer", tok, "127.0.0.9")
+            NI.take_secret(self.conf, "laptop1", "answer", tok, "127.0.0.9")
         with self.assertRaises(NI.NIError):
-            NI.take_secret(self.conf, "gringotts", "answer", tok + "x", "127.0.0.5")
-        self.assertEqual(NI.take_secret(self.conf, "gringotts", "answer", tok, "127.0.0.5"), ANSWER)
+            NI.take_secret(self.conf, "laptop1", "answer", tok + "x", "127.0.0.5")
+        self.assertEqual(NI.take_secret(self.conf, "laptop1", "answer", tok, "127.0.0.5"), ANSWER)
         with self.assertRaises(NI.NIError):
-            NI.take_secret(self.conf, "gringotts", "answer", tok, "127.0.0.5")
-        self.assertTrue(NI.read_state(self.conf, "gringotts")["armed"])          # bundle still due
-        self.assertEqual(NI.take_secret(self.conf, "gringotts", "bundle", tok, "127.0.0.5"), b"tar")
-        st = NI.read_state(self.conf, "gringotts")
+            NI.take_secret(self.conf, "laptop1", "answer", tok, "127.0.0.5")
+        self.assertTrue(NI.read_state(self.conf, "laptop1")["armed"])          # bundle still due
+        self.assertEqual(NI.take_secret(self.conf, "laptop1", "bundle", tok, "127.0.0.5"), b"tar")
+        st = NI.read_state(self.conf, "laptop1")
         self.assertFalse(st["armed"])
         self.assertEqual(st["stage"], "delivered")
-        self.assertFalse(os.path.exists(os.path.join(self.conf["data_dir"], "secrets", "gringotts")))
+        self.assertFalse(os.path.exists(os.path.join(self.conf["data_dir"], "secrets", "laptop1")))
         # one-shot: the next network boot of the same machine boots its disk
         s, d = NI.boot_decision(self.conf, self.ms, self.q(), "127.0.0.5")
         self.assertEqual(d["why"], "not-armed")
@@ -184,26 +184,26 @@ class Armed(Base):
         t2 = s2.split("token=")[1].split()[0]
         self.assertTrue(d2["reissued_token"])
         with self.assertRaises(NI.NIError):
-            NI.take_secret(self.conf, "gringotts", "answer", t1, "127.0.0.5")
-        self.assertEqual(NI.take_secret(self.conf, "gringotts", "answer", t2, "127.0.0.5"), ANSWER)
+            NI.take_secret(self.conf, "laptop1", "answer", t1, "127.0.0.5")
+        self.assertEqual(NI.take_secret(self.conf, "laptop1", "answer", t2, "127.0.0.5"), ANSWER)
 
     def test_expiry_wipes(self):
         self.arm(ttl=60)
-        st = NI.read_state(self.conf, "gringotts")
+        st = NI.read_state(self.conf, "laptop1")
         st["expires"] = time.time() - 1
-        NI.write_state(self.conf, "gringotts", st)
+        NI.write_state(self.conf, "laptop1", st)
         self.assertEqual(NI.expire_sweep(self.conf), 1)
-        self.assertFalse(NI.read_state(self.conf, "gringotts")["armed"])
-        self.assertFalse(os.path.exists(os.path.join(self.conf["data_dir"], "secrets", "gringotts")))
+        self.assertFalse(NI.read_state(self.conf, "laptop1")["armed"])
+        self.assertFalse(os.path.exists(os.path.join(self.conf["data_dir"], "secrets", "laptop1")))
         s, d = NI.boot_decision(self.conf, self.ms, self.q(), "127.0.0.5")
         self.assertEqual(d["decision"], "local")
 
     def test_disarm_wipes(self):
         self.arm()
-        d = os.path.join(self.conf["data_dir"], "secrets", "gringotts")
+        d = os.path.join(self.conf["data_dir"], "secrets", "laptop1")
         self.assertEqual(oct(os.stat(d).st_mode & 0o777), "0o700")
         self.assertEqual(oct(os.stat(os.path.join(d, "answer.toml")).st_mode & 0o777), "0o600")
-        NI.disarm(self.conf, "gringotts", "test")
+        NI.disarm(self.conf, "laptop1", "test")
         self.assertFalse(os.path.exists(d))
         self.assertIn("answer.toml", [e for e in self.audit() if e["event"] == "disarm"][0]["wiped"])
 
@@ -215,22 +215,22 @@ class Armed(Base):
         self.assertEqual(d["why"], "mac-spoof")
         _, d = NI.boot_decision(self.conf, self.ms, self.q(ip="127.0.0.6"), "127.0.0.5")
         self.assertEqual(d["why"], "bad-request")
-        self.assertTrue(NI.read_state(self.conf, "gringotts")["armed"])          # refusals do not consume the arm
+        self.assertTrue(NI.read_state(self.conf, "laptop1")["armed"])          # refusals do not consume the arm
 
     def test_arm_refusals(self):
         with self.assertRaises(NI.NIError):
             NI.arm(self.conf, self.ms, "nosuch", ANSWER)
         with self.assertRaises(NI.NIError):      # no [match]
-            self.arm(answer=b'[global]\nhostname = "gringotts"\n')
+            self.arm(answer=b'[global]\nhostname = "laptop1"\n')
         with self.assertRaises(NI.NIError):      # bundle but profile source elsewhere
             self.arm(answer=ANSWER.replace(b"/run/netinstall/bundle.tar", b"/run/answers-media/profile"))
         with self.assertRaises(NI.NIError):      # another machine's answer
             self.arm(answer=ANSWER.replace(b"PW0TEST0", b"OTHER"))
         with self.assertRaises(NI.NIError):
-            self.arm(answer=ANSWER.replace(b'hostname = "gringotts"', b'hostname = "tablet"'))
+            self.arm(answer=ANSWER.replace(b'hostname = "laptop1"', b'hostname = "tablet"'))
         with self.assertRaises(NI.NIError):
             self.arm(ttl=10 ** 7)
-        self.assertFalse(NI.read_state(self.conf, "gringotts").get("armed"))
+        self.assertFalse(NI.read_state(self.conf, "laptop1").get("armed"))
 
     def test_bios_has_no_shim(self):
         self.arm()
@@ -241,11 +241,11 @@ class Armed(Base):
 
 class Dnsmasq(Base):
     def test_proxy_only(self):
-        t = NI.render_dnsmasq(dict(self.conf, lan_cidr="10.66.69.0/24", listen_ip="10.66.69.40", interface="eth0"))
-        self.assertIn("dhcp-range=10.66.69.0,proxy,255.255.255.0", t)
+        t = NI.render_dnsmasq(dict(self.conf, lan_cidr="192.0.2.0/24", listen_ip="192.0.2.40", interface="eth0"))
+        self.assertIn("dhcp-range=192.0.2.0,proxy,255.255.255.0", t)
         self.assertIn("port=0", t.splitlines())
         self.assertIn("shimx64.efi", t)
-        for bad in ("dhcp-range=10.66.69.100,10.66.69.200", "port=53", "dhcp-authoritative", "dhcp-option=3,10.66.69.40"):
+        for bad in ("dhcp-range=192.0.2.100,192.0.2.200", "port=53", "dhcp-authoritative", "dhcp-option=3,192.0.2.40"):
             with self.assertRaises(NI.NIError):
                 NI.check_dnsmasq_text(t + bad + "\n")
 
