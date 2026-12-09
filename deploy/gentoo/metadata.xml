@@ -6,13 +6,11 @@
 		<name>CanuteTheGreat</name>
 	</maintainer>
 	<longdescription lang="en">
-		Horcrux is a Proxmox VE alternative built natively for Gentoo Linux,
-		combining enterprise-grade virtualization with full-featured NAS capabilities.
-
-		It provides virtualization management with support for QEMU/KVM, LXC containers,
-		Docker, and Podman, plus comprehensive NAS functionality rivaling TrueNAS and
-		FreeNAS. Horcrux embraces the Gentoo philosophy of choice by offering extensive
-		USE flags for customization.
+		Horcrux is a Gentoo-based hypervisor and hyperconverged (HCI) operating system
+		with a web UI. Security is its first priority, and it is still a practical
+		Proxmox VE alternative for virtual machines, containers, storage and clusters.
+		Our goal is to compete with Qubes OS on isolation between security domains;
+		that work is on the roadmap and is not built yet.
 
 		Virtualization Features:
 		- Multi-hypervisor support (QEMU/KVM, LXD, Incus)

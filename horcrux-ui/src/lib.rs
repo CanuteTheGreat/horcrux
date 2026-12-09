@@ -76,7 +76,7 @@ pub fn App() -> impl IntoView {
 
     view! {
         <Stylesheet id="leptos" href="/pkg/horcrux-ui.css"/>
-        <Title text="Horcrux - Gentoo Virtualization Platform"/>
+        <Title text="Horcrux - Security-first virtualization"/>
         <Router>
             <nav class="top-nav">
                 <div class="nav-brand">

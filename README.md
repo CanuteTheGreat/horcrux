@@ -4,8 +4,12 @@
 
 # Horcrux
 
-> **A headless hypervisor/server OS (Proxmox VE-style virtualization manager) for Gentoo Linux, written in Rust, with an optional desktop.**
+<!-- positioning:lead:begin -->
+> **A security-first hypervisor and HCI operating system.**
 >
+> Horcrux is a Gentoo-based hypervisor and hyperconverged (HCI) operating system with a web UI. Security is its first priority, and it is still a practical Proxmox VE alternative for virtual machines, containers, storage and clusters. Our goal is to compete with Qubes OS on isolation between security domains; that work is on the roadmap and is not built yet.
+<!-- positioning:lead:end -->
+
 > **Status: in active development (v0.1.x).** Not yet suitable for production use.
 > APIs, config and on-disk formats can still change between releases. Try it on test hardware.
 
@@ -20,6 +24,20 @@
 **[Documentation](docs/)** | **[Roadmap to 1.0](docs/ROADMAP.md)** | **[API reference](docs/API_DOCS.md)** | **[Installation](docs/INSTALLATION.md)** | **[Docker guide](docs/DOCKER.md)**
 
 **[Updates, supported versions and rollback](docs/UPDATE-POLICY.md)** | **[Privacy](docs/PRIVACY.md)** | **[Third-party licenses](THIRD-PARTY-LICENSES.txt)** | **[Changelog](CHANGELOG.md)**
+
+<!-- positioning:security:begin -->
+## Security first
+
+Everything under "Today" below exists in the current daily builds and is covered by the source or tests named in docs/POSITIONING.md. Everything under "Goal" is not built. Horcrux is pre-1.0 and has had no independent security review.
+
+1. **Signed, verifiable releases** (Today). Every published ISO, package and checksum file has a detached OpenPGP signature, and every image has a CycloneDX SBOM. Only images that passed the QEMU boot and install tests are published.
+2. **Protected boot and encrypted disks** (Today). UEFI Secure Boot works on x86_64 with a one-time key enrollment (shim, then our signed GRUB, kernel and modules); arm64 is not proven yet. Installs can use encrypted ZFS or XFS on LUKS2, the disk passphrase is kept separate from the login password, root is locked and there is no autologin.
+3. **A management plane that starts closed** (Today). There is no built-in admin and no default password. Login is by PAM, LDAP, Active Directory or OpenID Connect, with TOTP and passkeys. Every API route has an RBAC rule (a test fails otherwise), HTTPS is the default and the API keeps a per-request access log.
+4. **Hardening and detection in the product** (Today). A CIS-derived hardening baseline with apply, revert and daily drift alerts; a check of the host against Gentoo security advisories; vulnerability scanning of container images and containers; intrusion detection (Linux audit) and file integrity (AIDE) findings. These are early features and several need optional packages.
+5. **Isolation between security domains** (Goal, not built). A planned secure host role (working name Occlumency): a hardened minimal host, drivers and services moved into their own VMs, one VM per security domain, a policy engine for what may cross between domains, and a secure desktop edition. None of this is built and the design study is still in progress. Today guests are isolated by KVM and LXC as shipped by Gentoo, and QEMU sandboxing is a known open gap.
+
+How we compare with Qubes OS, what it does better today and the trademark note: [docs/POSITIONING.md](docs/POSITIONING.md). Threat model: [docs/THREAT-MODEL.md](docs/THREAT-MODEL.md).
+<!-- positioning:security:end -->
 
 ## What is Horcrux?
 

@@ -10,6 +10,7 @@ import markdown
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import gating
 import give
+import positioning
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -28,6 +29,8 @@ SUPPORT = give.support_url(CFG["key"])
 # The version shown on the site is the workspace version in Cargo.toml, so the page can never show a stale hand-kept copy.
 VERSION = re.search(r'(?ms)^\[workspace\.package\].*?^version\s*=\s*"([^"]+)"',
                     open(os.path.join(ROOT, "Cargo.toml"), encoding="utf-8").read()).group(1)
+CFG["tagline"] = positioning.P["tagline"] + " " + CFG["tagline_tail"]
+CFG["lead"] = positioning.P["lead"]
 CFG["status"] = CFG["status"].replace("{version}", VERSION)
 TREE = SRC + "/tree/main/"
 
@@ -82,7 +85,7 @@ def md_to_html(text):
 
 def page(page_dir, title, body, active="", desc=None):
     r = lambda to: rel(page_dir, to)
-    items = [("download", (r("") .rstrip("/") + "/#download") if page_dir else "#download", "Download"),
+    items = [("security", r("docs/positioning/"), "Security"), ("download", (r("") .rstrip("/") + "/#download") if page_dir else "#download", "Download"),
              ("docs", r("docs/"), "Docs"), ("roadmap", r("roadmap/"), "Roadmap"),
              ("updates", r("docs/update-policy/"), "Updates"),
              ("source", SRC, "Source"),
@@ -249,12 +252,13 @@ def main():
 <p class="cta"><a class="btn" href="#download">Get a daily build</a> <a class="btn ghost" href="{rel('', 'roadmap/')}">Roadmap to 1.0</a> <a class="btn ghost" href="{rel('', 'docs/')}">Docs</a></p></div>
 <img class="logo" src="{rel('', 'assets/logo.png')}" alt="{CFG['name']} logo" width="{CFG['logo_w']}" height="{CFG['logo_h']}"></div></section>
 {give.strip(CFG["name"], CFG["key"])}
+{positioning.render_site_landing()}
 <section class="wrap"><h2>What it is</h2>{CFG['what_html']}</section>
 <section class="wrap"><h2>Status: pre-1.0</h2><p>{CFG['status']}</p>
 <div class="two"><div><h3>What CI proves today</h3><ul>{feats}</ul></div><div><h3>What is not done</h3><ul>{gaps}</ul></div></div>
 <p>The measurable exit criteria for 1.0, and how far each one is, are on the <a href="{rel('', 'roadmap/')}">roadmap checklist</a>.</p></section>
 <section class="wrap" id="download"><h2>Download</h2>
-<p>Daily builds are test builds of the <code>main</code> branch, replaced in place. A build is published only after QEMU boot, install, reboot and web probe tests passed. They are not releases: use test hardware or a VM. There is no stable release yet. Secure Boot must be off.</p>
+<p>Daily builds are test builds of the <code>main</code> branch, replaced in place. A build is published only after QEMU boot, install, reboot and web probe tests passed. They are not releases: use test hardware or a VM. There is no stable release yet. Secure Boot works on x86_64 after a one-time key enrollment (see <a href="{rel('', 'docs/secure-boot/')}">Secure Boot</a>); leaving it off also works.</p>
 <p><strong>OpenRC or systemd:</strong> the same edition built on either init system. The installed system uses the init of the image you download; the installer does not switch it. Pick systemd if you want upstream GNOME session and systemd tooling, OpenRC for the classic Gentoo init.</p>
 <div class="tw"><table class="dl"><thead><tr><th>Image: desktop &middot; architecture</th><th>OpenRC</th><th>systemd</th></tr></thead><tbody>{dl_rows}</tbody></table></div>
 <p>{CFG['dl_note']} Verify with <code>sha256sum -c</code>, write to a USB stick with <code>dd</code> (see the <a href="{rel('', 'docs/iso-install/')}">install guide</a>), or boot it in a VM. The test evidence (serial logs and screenshots) is attached to every build.</p>

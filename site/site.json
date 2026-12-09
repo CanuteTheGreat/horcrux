@@ -3,8 +3,6 @@
  "repo": "horcrux",
  "name": "Horcrux",
  "banner": "Daily builds for testing. Not for production.",
- "tagline": "Horcrux is a free, Gentoo-based hypervisor and server OS with a web UI: VMs, containers and clusters, headless by default, with an optional desktop. Pre-1.0.",
- "lead": "A headless Gentoo-based hypervisor/server OS with a web UI, in the style of Proxmox VE: virtual machines, containers, storage and clusters, written in Rust. A desktop is an optional edition on top.",
  "logo_w": 340,
  "logo_h": 340,
  "what_html": "<p>Horcrux manages QEMU/KVM virtual machines and Incus (preferred), LXD, LXC, Podman (preferred) and Docker containers from one web UI, CLI, API and Terraform provider. It adds clustering with live migration and HA, an nftables firewall and SDN, ZFS, Ceph, LVM, directory and iSCSI storage, backups, RBAC with PAM, LDAP, Active Directory and OpenID Connect logins plus TOTP and passkeys, and a gaming-VM wizard with GPU hand-off. It is built for Gentoo: the ebuild and USE flags choose which backends get compiled in, and every image comes in an OpenRC and a systemd variant.</p><p>The server image is the product: it installs and runs with no display (serial console or SSH, answer-file install, web UI on the standard HTTPS port 443). On ZFS every update is taken as a boot environment, so the previous system is one boot-menu entry away. Updates are automatic by default, in a nightly window, and running guests keep running. A GNOME desktop is an optional edition layered on the same core, for laptops and workstations; nothing personal or machine-specific is in a public image.</p><p>It is a one-person project in early development, measured against Proxmox VE: the <a href=\"https://github.com/CanuteTheGreat/horcrux/blob/main/docs/design/proxmox-9.3-parity.md\">Proxmox VE 9.3 parity review</a> lists, item by item, what Horcrux has and what is still missing. It does not claim parity.</p>",
@@ -20,9 +18,9 @@
  "gaps": [
   "No stable release yet, so there is no release-to-release upgrade test either.",
   "Not at Proxmox VE 9.3 parity: SAN multipath (iSCSI, FC, NVMe-oF) and third-party storage plugins are missing; Ceph release selection at install is in progress (see the parity review).",
-  "Secure Boot is not supported.",
   "aarch64 is tested under QEMU emulation only; riscv64 binaries are cross-compiled but not tested on hardware.",
-  "No independent security review has been done yet."
+  "Secure Boot works on x86_64 only, with a one-time key enrollment; arm64 Secure Boot is not proven yet.",
+  "No independent security review has been done yet, and the isolation features behind the security-first goal (secure host role, per-domain VMs, secure desktop) are not built."
  ],
  "isos": [
   [
@@ -62,6 +60,18 @@
   ]
  ],
  "docs": [
+  [
+   "POSITIONING.md",
+   "Security first, and Qubes OS"
+  ],
+  [
+   "SECURE-BOOT.md",
+   "Secure Boot"
+  ],
+  [
+   "THREAT-MODEL.md",
+   "Threat model"
+  ],
   [
    "ISO-INSTALL.md",
    "Installing from the ISO"
@@ -144,6 +154,21 @@
   ]
  ],
  "docs_index": [
+  [
+   "POSITIONING.md",
+   "Security first, and how we compare with Qubes OS",
+   "Focus, what exists today, what is a goal, the honest comparison"
+  ],
+  [
+   "THREAT-MODEL.md",
+   "Threat model",
+   "What is protected, the controls and the open gaps"
+  ],
+  [
+   "SECURE-BOOT.md",
+   "Secure Boot",
+   "Signed boot chain and one-time key enrollment"
+  ],
   [
    "UPDATE-POLICY.md",
    "Updates and support policy",
@@ -244,5 +269,6 @@
    "T2 Macs",
    "Kernel pin and patches for T2 Apple hardware"
   ]
- ]
+ ],
+ "tagline_tail": "VMs, containers and clusters, headless by default, with an optional desktop. A Proxmox VE alternative. Pre-1.0."
 }

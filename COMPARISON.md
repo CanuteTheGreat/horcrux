@@ -1,5 +1,7 @@
 # Horcrux vs Proxmox VE: Feature Comparison
 
+> **Note (2026-12):** this is an older feature table and may be out of date. Horcrux's focus is security first, and the Proxmox VE comparison that is kept current is the [parity review](docs/design/proxmox-9.3-parity.md). Horcrux is pre-1.0 and does not claim parity with Proxmox VE. How Horcrux compares with Qubes OS: [docs/POSITIONING.md](docs/POSITIONING.md).
+
 ## Overview
 
 | Feature | Horcrux | Proxmox VE | Notes |

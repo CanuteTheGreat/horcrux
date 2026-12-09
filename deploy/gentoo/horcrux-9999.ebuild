@@ -7,7 +7,7 @@ CRATES=""
 
 inherit cargo git-r3 optfeature pam systemd
 
-DESCRIPTION="Proxmox VE alternative built natively for Gentoo"
+DESCRIPTION="Security-first Gentoo hypervisor and HCI OS with a web UI: VMs, containers and clusters, and a Proxmox VE alternative"
 HOMEPAGE="https://github.com/CanuteTheGreat/horcrux"
 
 EGIT_REPO_URI="https://github.com/CanuteTheGreat/horcrux.git"
