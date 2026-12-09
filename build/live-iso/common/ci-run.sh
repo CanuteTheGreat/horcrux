@@ -335,7 +335,8 @@ run_tests() {   # one pass over the whole test plan; PLANNING=1 only lists it (w
     # hot-plugged at the unlock prompt, ssh unlock over it; foreign SMBIOS: refused before any disk access, seen-vs-expected report on
     # the screen and on the stick, 0 bytes on the disk. --assume-machine when this image's signed GRUB has no smbios module.
     name=answer-stick-one-port
-    asm=""; xorriso -osirrox on -indev "$ISO" -extract /EFI/BOOT "$EVI/.sbchk" >/dev/null 2>&1; grep -aqs smbios "$EVI"/.sbchk/grubx64.efi "$EVI"/.sbchk/*.EFI 2>/dev/null || asm=--assume-machine; rm -rf "$EVI/.sbchk"
+    asm=""; [ "$INIT" = systemd ] && asm="--no-unlock"   # systemd images refuse [unlock] ssh ("not available on the systemd images yet"): the install-without-network part still runs
+    xorriso -osirrox on -indev "$ISO" -extract /EFI/BOOT "$EVI/.sbchk" >/dev/null 2>&1; grep -aqs smbios "$EVI"/.sbchk/grubx64.efi "$EVI"/.sbchk/*.EFI 2>/dev/null || asm="$asm --assume-machine"; rm -rf "$EVI/.sbchk"
     echo "::group::QEMU test $name"
     with_deadline 3000 python3 -u "$HERE/answer-stick-test.py" --iso "$ISO" --out "$EVI/$name" $asm 2>&1 | tee "$EVI/test-$name.log" | tail -40
     rc=${PIPESTATUS[0]}

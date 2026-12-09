@@ -72,7 +72,7 @@ class Run:
              'hw_layers = "none"', "",
              "[disk]", 'filesystem = "xfs-luks"', 'disks = ["first"]', 'swap = "auto"', f'luks_passphrase = "{self.passphrase}"', "",
              "[network.management]", 'mode = "dhcp"', "",
-             "[unlock]", "ssh = true", f'ssh_keys = ["{pub}"]', "net_wait_s = 30", "",
+             ] + ([] if self.a.no_unlock else ["[unlock]", "ssh = true", f'ssh_keys = ["{pub}"]', "net_wait_s = 30", ""]) + [
              "[user]", 'name = "owner"', f'password_hash = "{uh}"', ""]
         with open(os.path.join(d, "answer.toml"), "w") as f:
             f.write("\n".join(t))
@@ -205,6 +205,10 @@ class Run:
             return
         n = len(out)
         self.step("nonic-screen-says-install-done", self.wait(p, w, r"AUTOINSTALL-DONE remove the stick, plug in the network adapter", 120) is not None)
+        if self.a.no_unlock:
+            # systemd images refuse [unlock] ssh (the dracut module hooks the scripted OpenRC initramfs; the installer's validate says so), so the
+            # stick carries no unlock and the remote-unlock tail (restart banner, hot-plugged USB NIC, ssh unlock) is the OpenRC images' gate
+            return
         # the restart must start the INSTALLED disk (BootNext), not the stick again: the initramfs banner, no second GRUB stick menu
         mb = self.wait(p, w, r"WAITING TO BE UNLOCKED OVER THE NETWORK", 900, since=n)
         after = self.serial(w)[n:]
@@ -321,6 +325,7 @@ def main():
     ap.add_argument("--install-type", default="desktop")
     ap.add_argument("--install-timeout", type=int, default=2400)
     ap.add_argument("--assume-machine", action="store_true", help="images whose signed GRUB has no smbios: skip the GRUB pick")
+    ap.add_argument("--no-unlock", action="store_true", help="systemd images: no [unlock] ssh in the answer (refused there); stop after the install-done screen")
     ap.add_argument("--keep", action="store_true")
     a = ap.parse_args()
     a.out = os.path.abspath(a.out)
