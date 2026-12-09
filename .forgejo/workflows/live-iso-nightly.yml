@@ -2033,7 +2033,7 @@ jobs:
 
   iso_gnome_light_systemd_x86_64_build:
     name: Nightly ISO build (gnome-light-systemd-x86_64)
-    needs: [gate]
+    needs: [gate, iso_server_openrc_x86_64_build]
     if: ${{ !cancelled() && needs.gate.outputs.go == 'yes' && (github.event.inputs.only == '' || contains(github.event.inputs.only, 'gnome-light-systemd-x86_64')) }}
     runs-on: kvm-x86_64
     container: catthehacker/ubuntu:act-26.04
@@ -2490,7 +2490,7 @@ jobs:
 
   iso_xfce_openrc_x86_64_build:
     name: Nightly ISO build (xfce-openrc-x86_64)
-    needs: [gate]
+    needs: [gate, iso_server_systemd_x86_64_build]
     if: ${{ !cancelled() && needs.gate.outputs.go == 'yes' && (github.event.inputs.only == '' || contains(github.event.inputs.only, 'xfce-openrc-x86_64')) }}
     runs-on: kvm-x86_64
     container: catthehacker/ubuntu:act-26.04
