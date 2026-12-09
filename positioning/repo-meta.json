@@ -1,0 +1,16 @@
+{
+ "description": "Security-first hypervisor and HCI OS for Gentoo, written in Rust, with a web UI. A Proxmox VE alternative; the goal is to compete with Qubes OS on isolation (not built yet). Pre-1.0.",
+ "homepage": "https://horcrux.errant.solutions",
+ "topics": [
+  "gentoo",
+  "hci",
+  "hypervisor",
+  "kvm",
+  "proxmox-alternative",
+  "qubes-alternative",
+  "rust",
+  "security",
+  "self-hosted",
+  "virtualization"
+ ]
+}

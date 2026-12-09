@@ -1,0 +1,77 @@
+{
+ "_comment": "Single source of the Horcrux positioning. Edit this file, then run: python3 positioning/gen.py write. CI runs: python3 positioning/gen.py check. Never edit the generated blocks by hand.",
+ "reviewed": "2026-12-08",
+ "name": "Horcrux",
+ "tagline": "The security-first hypervisor and HCI OS. Also a Proxmox VE alternative.",
+ "description": "Horcrux is a Gentoo-based hypervisor and hyperconverged OS, written in Rust, where security comes first: signed releases, a hardened host and least-privilege access today, with per-domain isolation as the roadmap goal. It is still a server-first Proxmox VE alternative (VMs, containers, storage, clustering, web UI), and a stated goal is to compete with Qubes OS on isolation, which is not built yet.",
+ "repo_description": "Security-first hypervisor and HCI OS for Gentoo, written in Rust, with a web UI. A Proxmox VE alternative; the goal is to compete with Qubes OS on isolation (not built yet). Pre-1.0.",
+ "ebuild_description": "Security-first hypervisor and HCI OS for Gentoo, and a Proxmox VE alternative",
+ "ui_tagline": "Security-first hypervisor and HCI OS",
+ "install_banner": "Security-first hypervisor and HCI OS for Gentoo Linux",
+ "homepage": "https://horcrux.errant.solutions",
+ "topics": ["gentoo", "hci", "hypervisor", "kvm", "proxmox-alternative", "qubes-alternative", "rust", "security", "self-hosted", "virtualization"],
+ "status_note": "Pre-1.0 (0.1.x). Security-first is the focus and the direction. The isolation features below marked Goal are not built yet.",
+ "pillars": [
+  {
+   "title": "Verified from the first byte",
+   "today": "Every published ISO, checksum, SBOM and evidence file has a detached OpenPGP signature, and CI refuses to publish what it cannot sign and verify. Binhost packages are signed. UEFI Secure Boot works on x86_64 with our own signing key (shim, signed GRUB, kernel and modules; one-time key enrollment).",
+   "goal": "Reproducible-build checks and measured boot with TPM-bound disk unlock."
+  },
+  {
+   "title": "A hardened host",
+   "today": "A hardening baseline with a score, per-rule apply and revert, and drift reporting. Linux audit and AIDE file-integrity findings, host CVE exposure from Gentoo security advisories, vulnerability scanning of containers and images (Grype or Trivy). Encrypted installs: ZFS, or XFS in LUKS2 with a disk passphrase that is never the user password.",
+   "goal": "A secure host role (working name Occlumency): a minimal hardened host that runs only the hypervisor and its policy engine."
+  },
+  {
+   "title": "Least privilege by default",
+   "today": "No default password and no built-in admin: login is by PAM, LDAP/AD or OpenID Connect, with TOTP, passkeys and recovery codes. Every API route is mapped to an RBAC privilege (a test fails if one is not). Failed logins, denials and policy changes go to an audit log.",
+   "goal": "A policy engine that decides which domain may talk to which, enforced outside the guests."
+  },
+  {
+   "title": "Isolation by domain",
+   "today": "VMs and containers on KVM, Incus and LXC, per-VM nftables firewall chains, opt-in device passthrough, an emulated TPM 2.0 per VM. There is no default-deny between guests and no QEMU sandbox profile yet (see the threat model).",
+   "goal": "Driver and service VMs (network, storage, USB) kept out of the host, one VM per domain, and QEMU sandboxing."
+  },
+  {
+   "title": "A secure desktop edition",
+   "today": "Optional GNOME and XFCE editions on the same core, with encrypted installs. These are ordinary desktops on the host; they do not isolate your applications from each other.",
+   "goal": "A secure desktop edition with per-domain windows, comparable in purpose to the Qubes OS desktop."
+  }
+ ],
+ "qubes": {
+  "title": "How Horcrux compares with Qubes OS",
+  "intro": "Qubes OS is a security-focused desktop operating system that runs each part of your digital life in its own Xen virtual machine. Horcrux has set itself the goal of competing with it on isolation. Today it does not: Qubes OS is far ahead on everything that matters for that goal. This page says where, and what has to be built.",
+  "rows": [
+   ["Hypervisor", "Xen. A small hypervisor with the management domain (dom0) as the privileged guest.", "Linux KVM with QEMU, plus Incus and LXC containers. The host is a full Gentoo Linux system."],
+   ["Unit of isolation", "The qube: an application or service VM, built from a template, with disposable VMs for one-off tasks.", "A VM or container as a workload. No per-domain desktop and no disposable VMs. Administrators can see every guest."],
+   ["Trusted base", "Xen, dom0 and the hardware. Networking and USB run in separate service qubes; dom0 has no network access by default.", "The host Linux kernel, QEMU, and the Horcrux API, which runs with host privileges. Administrators and cluster nodes are fully trusted (see the threat model)."],
+   ["Device drivers", "Isolated in service VMs (sys-net, sys-usb) behind the IOMMU.", "Drivers run in the host kernel. Device passthrough to a guest is opt-in. Driver and service VMs are a goal."],
+   ["Policy between domains", "qrexec policy for inter-qube services; controlled clipboard and file copy.", "Per-VM nftables rules and RBAC for who may manage what. No inter-domain policy engine yet; that is a goal."],
+   ["Desktop", "One integrated desktop with a colored window border per domain.", "Optional GNOME or XFCE edition on the host. No per-domain windows; that is a goal."],
+   ["Boot integrity", "Anti Evil Maid is documented for supported setups.", "UEFI Secure Boot on x86_64 with our own key and a one-time enrollment; signed releases."],
+   ["Maturity and review", "A public project with releases since 2012, public security bulletins and wide use by security-minded people.", "Pre-1.0, a one-person project, no independent security review yet."],
+   ["Servers and clusters", "Not a goal. Qubes OS is a single-user desktop system.", "The main use today: web UI and API, clustering, live migration, HA, ZFS, Ceph, backups."],
+   ["GPU and gaming", "Limited by design; GPU access for guests is restricted.", "GPU passthrough and a gaming-VM wizard exist today."]
+  ],
+  "trusted_base_note": "On the trusted base: Xen is a much smaller piece of code than the Linux kernel, so on this one point the Xen design has the smaller attack surface. KVM turns the Linux kernel into the hypervisor, which is a larger surface but also very widely deployed and reviewed. Both designs still rely on a privileged Linux system (dom0 for Qubes OS, the host for Horcrux). Horcrux's goal is to shrink the host to a minimal role; until that exists, do not treat Horcrux as a replacement for Qubes OS.",
+  "better_today": [
+   "Qubes OS has the working isolation model: per-domain VMs, service qubes, disposable VMs, inter-VM policy and a secure GUI.",
+   "Qubes OS has more than a decade of use, public security bulletins and community review. Horcrux has had no independent review.",
+   "Qubes OS has a hardware compatibility list built from user reports. Horcrux has been run on the maintainer's machines and a few lab laptops."
+  ],
+  "differs": [
+   "Horcrux is server-first: a web UI, API, clustering, live migration, HA, ZFS and Ceph. Qubes OS does not aim at that.",
+   "Horcrux uses KVM, containers and Rust (the API server and UI), on Gentoo with OpenRC or systemd.",
+   "Horcrux adds signed releases with SBOMs and a hardening baseline with drift reporting to the same product that runs your VMs."
+  ],
+  "to_build": [
+   "A secure host role (working name Occlumency): a minimal hardened host.",
+   "Driver and service VMs for network, storage and USB.",
+   "Per-domain VMs with a policy engine between them.",
+   "A secure desktop edition with per-domain windows.",
+   "QEMU sandboxing, and an independent security review."
+  ],
+  "design_note": "The design for these items is being written; nothing in this list is shipped. The plan will be published on the roadmap when it is firm.",
+  "disclaimer": "Horcrux is an independent project. It is not affiliated with, endorsed by or sponsored by the Qubes OS Project. Qubes OS is a name of its owners and is used here only to identify the product we compare with. The Qubes OS statements on this page describe its public documentation as we understand it on the review date; if one is wrong, please open an issue and we will correct it."
+ }
+}

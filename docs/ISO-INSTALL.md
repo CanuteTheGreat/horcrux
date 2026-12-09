@@ -1,6 +1,6 @@
 # Installing Horcrux from the live ISO
 
-Horcrux is a **headless hypervisor/server OS** (VMs, containers, ZFS, clustering, web UI, API, SSH) with an **optional desktop**. It ships as a Gentoo-based
+Horcrux is a **security-first, headless hypervisor/server OS** (see [Security first](POSITIONING.md); VMs, containers, ZFS, clustering, web UI, API, SSH) with an **optional desktop**. It ships as a Gentoo-based
 **live + installer ISO** (x86_64 UEFI **and** legacy BIOS, aarch64 UEFI; hybrid: the same file boots from a CD/VM *and* from a USB stick; see "Architectures").
 The **server image is the product** and installs and runs with no display at all: serial console or SSH only, answer-file (unattended) install, web UI on
 ports 443 (HTTPS) and 80 (redirect). A desktop (GNOME, or XFCE for small devices) is an optional edition layered on top of the same core (see "Layers").

@@ -13,6 +13,7 @@ on:
     paths:
       - 'site/**'
       - 'docs/**'
+      - 'positioning/**'
       - 'branding/**'
       - 'keys/**'
       - 'SECURITY.md'
@@ -52,6 +53,7 @@ jobs:
       - name: Build the site and check every link
         run: |
           set -e
+          python3 positioning/gen.py check
           python3 site/build.py
           python3 site/check.py
           # no unreviewed "not supported / must be off / coming soon" claim ships (owner-findings: Secure Boot claim)

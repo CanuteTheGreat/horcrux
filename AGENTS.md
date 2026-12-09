@@ -86,3 +86,7 @@ path changes. Rules:
   to a higher one (core <- auth/monitoring/storage/sdn/vm <- container,
   cluster <- backup <- api); move the shared type down instead.
 
+
+## Positioning text
+
+The product positioning (tagline, description, pillars, Qubes OS comparison) has ONE source: `positioning/positioning.json`. Edit it, run `python3 positioning/gen.py write`, commit the generated files. CI (`ux-qa-static`) runs `gen.py check` and fails on drift. Claim only what exists: mark unbuilt isolation features as goals, and never claim parity with or superiority over Qubes OS.

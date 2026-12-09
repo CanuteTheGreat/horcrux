@@ -254,6 +254,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: python3 -m unittest discover -s ci/ux-qa -p 'test_*.py'
+      - name: Positioning text matches its single source (README, docs, ebuilds, UI tagline, site)
+        run: python3 positioning/gen.py check
       - run: python3 ci/ux-qa/check_ascii_icons.py
       - run: python3 ci/ux-qa/check_owner_findings.py
       - name: "Shared map component (ui-kit/map: budget, scoped classes, layout + Mermaid tests)"

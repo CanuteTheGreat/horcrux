@@ -102,7 +102,7 @@ cat << "EOF"
  / __  / /_/ / /  / /__/ /_/ />  <
 /_/ /_/\____/_/   \___/\__,_/_/|_|
 
-Proxmox VE Alternative for Gentoo Linux
+Security-first hypervisor and HCI OS for Gentoo Linux
 EOF
 echo -e "${NC}"
 
