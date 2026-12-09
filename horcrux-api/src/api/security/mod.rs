@@ -505,7 +505,10 @@ async fn run_scanner(
     input: vulnscan::ScanInput<'_>,
     db: &std::path::Path,
 ) -> Result<Vec<horcrux_common::security::VulnFinding>, String> {
-    let (args, env) = vulnscan::command(vs, kind, target, input, db);
+    let (args, mut env) = vulnscan::command(vs, kind, target, input, db);
+    let cap_mb = scanner_memory_cap_mb(vs);
+    // Go runtimes (grype, trivy) collect harder as they near this soft limit.
+    env.push(("GOMEMLIMIT".into(), format!("{}MiB", cap_mb * 3 / 4)));
     let mut cmd = tokio::process::Command::new(bin);
     cmd.args(&args)
         .envs(env)
@@ -518,6 +521,15 @@ async fn run_scanner(
     unsafe {
         cmd.pre_exec(move || {
             nix::libc::setpriority(nix::libc::PRIO_PROCESS, 0, nice);
+            // The kernel OOM killer takes the scanner before any guest.
+            let fd = nix::libc::open(
+                c"/proc/self/oom_score_adj".as_ptr(),
+                nix::libc::O_WRONLY,
+            );
+            if fd >= 0 {
+                nix::libc::write(fd, b"1000".as_ptr().cast(), 4);
+                nix::libc::close(fd);
+            }
             // ioprio_set(IOPRIO_WHO_PROCESS, self, IOPRIO_CLASS_IDLE << 13)
             nix::libc::syscall(
                 nix::libc::SYS_ioprio_set,
@@ -528,8 +540,43 @@ async fn run_scanner(
             Ok(())
         });
     }
-    let out = tokio::time::timeout(Duration::from_secs(vs.timeout_secs as u64), cmd.output())
-        .await
+    cmd.stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    let child = cmd.spawn().map_err(|e| format!("{}: {e}", bin.display()))?;
+    let pid = child.id();
+    let capped = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let watcher = pid.map(|pid| {
+        let capped = capped.clone();
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(Duration::from_secs(2)).await;
+                match proc_rss_mb(pid) {
+                    Some(mb) if mb > cap_mb => {
+                        capped.store(true, std::sync::atomic::Ordering::SeqCst);
+                        // SAFETY: plain kill(2) of our own child.
+                        unsafe { nix::libc::kill(pid as i32, nix::libc::SIGKILL) };
+                        break;
+                    }
+                    Some(_) => {}
+                    None => break,
+                }
+            }
+        })
+    });
+    let res = tokio::time::timeout(
+        Duration::from_secs(vs.timeout_secs as u64),
+        child.wait_with_output(),
+    )
+    .await;
+    if let Some(w) = watcher {
+        w.abort();
+    }
+    if capped.load(std::sync::atomic::Ordering::SeqCst) {
+        return Err(format!(
+            "memory cap: the scanner passed {cap_mb} MiB and was stopped (vuln_scan.max_memory_mb)"
+        ));
+    }
+    let out = res
         .map_err(|_| {
             format!(
                 "the scan took longer than {} s and was stopped",
@@ -548,6 +595,35 @@ async fn run_scanner(
         ));
     }
     vulnscan::parse_output(&vs.scanner, &stdout)
+}
+
+/// Scanner memory cap in MiB: the setting, or 25% of MemTotal when 0.
+fn scanner_memory_cap_mb(vs: &horcrux_common::security::VulnScanSettings) -> u64 {
+    if vs.max_memory_mb > 0 {
+        return vs.max_memory_mb as u64;
+    }
+    let total_kb = std::fs::read_to_string("/proc/meminfo")
+        .ok()
+        .and_then(|m| {
+            m.lines()
+                .find_map(|l| l.strip_prefix("MemTotal:"))
+                .and_then(|v| v.split_whitespace().next()?.parse::<u64>().ok())
+        })
+        .unwrap_or(8 * 1024 * 1024);
+    (total_kb / 1024 / 4).max(512)
+}
+
+/// Resident set size of a process in MiB (None once it is gone).
+fn proc_rss_mb(pid: u32) -> Option<u64> {
+    let st = std::fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
+    let kb = st
+        .lines()
+        .find_map(|l| l.strip_prefix("VmRSS:"))?
+        .split_whitespace()
+        .next()?
+        .parse::<u64>()
+        .ok()?;
+    Some(kb / 1024)
 }
 
 pub(crate) fn node_name() -> String {
