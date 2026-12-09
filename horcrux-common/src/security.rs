@@ -302,6 +302,10 @@ pub struct VulnScanSettings {
     /// A VM disk scan whose mount/export preparation runs longer than this is
     /// given up (separate from the scanner's own `timeout_secs`).
     pub vm_mount_timeout_secs: u32,
+    /// Resident-memory cap of one scanner process in MiB (0 = 25% of the
+    /// node's RAM). A scanner above it is killed and the scan fails with
+    /// "memory cap"; it is also the first process the kernel OOM killer picks.
+    pub max_memory_mb: u32,
 }
 
 impl Default for VulnScanSettings {
@@ -326,6 +330,7 @@ impl Default for VulnScanSettings {
             vm_disk_scan: true,
             vm_agent_scan: true,
             vm_mount_timeout_secs: 120,
+            max_memory_mb: 0,
         }
     }
 }

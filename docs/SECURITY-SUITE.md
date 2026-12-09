@@ -395,6 +395,7 @@ both are on.
 | `vuln_scan.schedule_kinds` | all | `podman`, `docker`, `lxc`, `incus`, `vm` |
 | `vuln_scan.max_concurrent` | `1` | scans at the same time (1-16) |
 | `vuln_scan.nice` | `15` | CPU niceness of the scanner (0-19) |
+| `vuln_scan.max_memory_mb` | `0` | resident-memory cap of one scanner in MiB (0 = 25% of RAM); above it the scanner is killed and the scan fails with "memory cap"; the scanner also runs with `oom_score_adj` 1000 and a Go `GOMEMLIMIT` |
 | `vuln_scan.timeout_secs` | `1800` | a scan that runs longer is stopped |
 | `vuln_scan.keep_scans` | `200` | finished scans kept |
 | `vuln_scan.only_fixed` | `false` | leave out findings without a fix |
