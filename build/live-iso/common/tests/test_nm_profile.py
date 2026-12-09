@@ -21,6 +21,17 @@ class NMProfile(unittest.TestCase):
             self.assertIn("autoconnect=true", t)
             self.assertIn("psk=secret123", t)
 
+    def test_wired_dhcp_any_adapter(self):
+        with tempfile.TemporaryDirectory() as d:
+            self.assertFalse(S.has_nm_ethernet_profile(d))
+            p = S.write_nm_wired_dhcp_profile(d)
+            txt = open(p).read()
+            self.assertIn("type=ethernet", txt)
+            self.assertNotIn("interface-name", txt)
+            self.assertIn("[ipv4]\nmethod=auto", txt)
+            self.assertEqual(os.stat(p).st_mode & 0o777, 0o600)
+            self.assertTrue(S.has_nm_ethernet_profile(d))
+
     def test_strip_pinned(self):
         with tempfile.TemporaryDirectory() as d:
             sc = os.path.join(d, "etc/NetworkManager/system-connections")

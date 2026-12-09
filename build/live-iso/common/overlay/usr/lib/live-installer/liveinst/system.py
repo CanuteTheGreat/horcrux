@@ -393,6 +393,34 @@ def write_nm_wifi_profile(root, ssid, psk):
     return path
 
 
+def write_nm_wired_dhcp_profile(root):
+    """NetworkManager keyfile: DHCP on ANY wired adapter, whenever one shows up (no interface-name, lowest priority, so a specific profile wins).
+    A one-port machine is installed with NO network card (madammalkins 2026-12-08: the live system had none to carry over) and its USB adapter
+    is plugged in later: NetworkManager's own default profile for it came up as ipv4.method=link-local (169.254.x.x), the installed system was
+    never reachable. Mode 0600 or NM ignores the file."""
+    import uuid
+    d = os.path.join(root, "etc/NetworkManager/system-connections")
+    os.makedirs(d, exist_ok=True)
+    path = os.path.join(d, "horcrux-wired-dhcp.nmconnection")
+    txt = ("[connection]\nid=Wired (DHCP, any adapter)\nuuid=%s\ntype=ethernet\nautoconnect=true\nautoconnect-priority=-10\n\n[ethernet]\n\n"
+           "[ipv4]\nmethod=auto\n\n[ipv6]\nmethod=auto\n" % uuid.uuid4())
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        f.write(txt)
+    return path
+
+
+def has_nm_ethernet_profile(root):
+    d = os.path.join(root, "etc/NetworkManager/system-connections")
+    for f in (os.listdir(d) if os.path.isdir(d) else []):
+        try:
+            if re.search(r"(?m)^type=ethernet\s*$", open(os.path.join(d, f)).read()):
+                return True
+        except OSError:
+            pass
+    return False
+
+
 def strip_pinned_interfaces(root):
     """drop `interface-name=` lines from every NM profile under root (carried-over profiles)"""
     d = os.path.join(root, "etc/NetworkManager/system-connections")
@@ -1625,6 +1653,8 @@ class Installer:
             # server / no NetworkManager: wpa_supplicant.conf holds the network, dhcpcd starts wpa_supplicant for the interface and does DHCP.
             # No iwd, no extra service on either init.
             write_wifi_profile(self.target, wifi["ssid"], wifi.get("psk", ""))
+        if initsys.installed(self, "NetworkManager") and c.get("mgmt", {}).get("mode") != "static" and not has_nm_ethernet_profile(self.target):
+            self.log("NetworkManager: " + write_nm_wired_dhcp_profile(self.target) + " (DHCP on any wired adapter, also one plugged in after the install)")
         n_pinned = strip_pinned_interfaces(self.target)
         if n_pinned:
             self.log(f"removed the pinned interface-name from {n_pinned} NetworkManager profile(s)")
