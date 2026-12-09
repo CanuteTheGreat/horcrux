@@ -190,10 +190,25 @@ class Run:
         except subprocess.TimeoutExpired:
             return 124, "timeout"
 
+    def boot_installing(self, name, smbios, nic):
+        """boot the stick until the installer reports; a firmware-level boot failure ("No bootable option": OVMF could not read shim
+        from the USB stick, seen once in t3 of a loaded nightly, 2026-12-09) is retried on a fresh VM, up to 3 times"""
+        for attempt in range(3):
+            p, w = self.vm(name, smbios, nic=nic)
+            m = self.wait(p, w, r"AUTOINSTALL-(OK|FAILED|REFUSED)[^\n]*|BdsDxe: No bootable option[^\n]*", self.a.install_timeout)
+            if m and m.group(0).startswith("BdsDxe") and attempt < 2:
+                self.step(f"{name}-firmware-boot-retry-{attempt + 1}", True, "OVMF could not start the stick (infrastructure): new VM")
+                p.kill()
+                p.wait()
+                continue
+            return p, w, m
+        return p, w, m
+
     # --- scenarios
     def nonic(self):
-        p, w = self.vm("nonic", SURFACE, nic=False)
-        m = self.wait(p, w, r"AUTOINSTALL-(OK|FAILED|REFUSED)[^\n]*", self.a.install_timeout)
+        p, w, m = self.boot_installing("nonic", SURFACE, nic=False)
+        if m is not None and not m.group(0).startswith("AUTOINSTALL"):
+            m = None
         out = self.serial(w)
         self.step("nonic-no-hardware-check", "AUTOINSTALL-ANYMACHINE" in out and not re.search(r"AUTOINSTALL-(MATCH|REFUSED)|This stick expects", out),
                   "installer AUTOINSTALL-ANYMACHINE, no match step, no refusal path")
@@ -250,8 +265,10 @@ class Run:
 
     def foreign(self):
         """a machine with other DMI strings (and a NIC): no hardware check, it installs; the stick itself stays untouched"""
-        p, w = self.vm("foreign", FOREIGN, nic=True)
-        m = self.wait(p, w, r"AUTOINSTALL-(OK|FAILED|REFUSED)[^\n]*", self.a.install_timeout)
+        # no NIC either: the bare test answer has no offline payload, a NIC without a route would make it wait for the binhost
+        p, w, m = self.boot_installing("foreign", FOREIGN, nic=False)
+        if m is not None and not m.group(0).startswith("AUTOINSTALL"):
+            m = None
         out = self.serial(w)
         self.step("foreign-no-refusal-path", "AUTOINSTALL-REFUSED" not in out and "AUTOINSTALL-ANYMACHINE" in out and "This stick expects" not in out)
         self.step("foreign-installs-whatever-boots-it", m is not None and m.group(1) == "OK", (m.group(0) if m else "no AUTOINSTALL-OK"))
