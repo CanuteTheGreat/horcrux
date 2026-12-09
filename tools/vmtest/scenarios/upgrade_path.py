@@ -143,6 +143,7 @@ def define(args):
             be0 = n.succeed("zfs list -H -o name -t snapshot,filesystem -r rpool/ROOT 2>&1 | head -20; ls /usr/sbin/horcrux-be* /usr/bin/horcrux-be* 2>&1 | head; ls /etc/portage/bashrc /etc/portage/env 2>&1 | head -4")
             m.note("be-state-before", True, be0)
 
+        k_old = n.succeed("uname -r").strip()    # the kernel the old image runs: a rollback entry only exists when the update brought a different one
         USERCFG = "/etc/default/grub /etc/ssh/sshd_config /etc/portage/make.conf /etc/conf.d/horcrux-api /etc/hostname /etc/fstab"
         md_before = n.succeed(f"md5sum {USERCFG} 2>/dev/null; true")
         m.phase("emerge -vuUND --with-bdeps=y @world (the real run)")
@@ -224,7 +225,10 @@ def define(args):
         m.note("grubenv-after-mark-good", True, env1)
         k2 = reboot_and_wait()
         m.check("second-reboot-boots-the-new-kernel-as-default", k2 in kv or kv in k2, f"running {k2}, newest {kv}\ngrubenv:\n{env1}")
-        m.check("previous-kernel-entry-kept-for-rollback", n.execute("grep -c 'previous kernel' /boot/grub/grub.cfg", 30)[1].strip() not in ("", "0"), "")
+        if k_old == kv:
+            m.note("previous-kernel-entry-kept-for-rollback", True, f"not applicable: the update did not change the kernel ({kv})")
+        else:
+            m.check("previous-kernel-entry-kept-for-rollback", n.execute("grep -c 'previous kernel' /boot/grub/grub.cfg", 30)[1].strip() not in ("", "0"), "")
         n.power_off()
         shutil.rmtree(os.path.dirname(key), ignore_errors=True)
 
