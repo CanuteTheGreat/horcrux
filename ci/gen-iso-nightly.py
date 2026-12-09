@@ -48,6 +48,7 @@ def label(head):
 
 
 SHARDS = {"kvm": 5, "arm64": 3, "nightly-arm64": 3}   # parallel QEMU test shards per image, by runner label prefix (ci-run.sh PHASE=test SHARD=i/N)
+BUILD_LANES = {"kvm": 3, "arm64": 2, "nightly-arm64": 2}   # concurrent ISO BUILDS per label: two builds on one host OOM-kill each other (run 43873: rc=137 on server-systemd + gnome-light-openrc)
 RETENTION = 1   # days the build->test hand-off artifact (the ISO) is kept
 
 
@@ -103,6 +104,7 @@ def art_down(name, path, cond="", soft=False):
 def render():
     vs = variants()
     out, publish_ids = [], []
+    counts, lane_prev = {}, {}
     only = "(github.event.inputs.only == '' || contains(github.event.inputs.only, '%s'))"
     for img, f in vs:
         head, steps = split(f)
@@ -125,6 +127,11 @@ def render():
 {steps_txt.rstrip()}
 """
         go = "needs.gate.outputs.go == 'yes' && " + only % img
+        lanes = next((v for k, v in BUILD_LANES.items() if lab.startswith(k)), 1)
+        cnt = counts.get(lab, 0); counts[lab] = cnt + 1
+        lane = (lab, cnt % lanes)
+        bneeds = ["gate"] + ([lane_prev[lane]] if lane in lane_prev else [])
+        lane_prev[lane] = f"{base}_build"
         # --- build ---
         envb = "\n".join(env + ["          PHASE: build"])
         b = pre.rstrip() + f"""
@@ -137,7 +144,7 @@ def render():
 {body_b}
 """.replace("exit 0; fi", 'echo "skip=yes" >> "$GITHUB_OUTPUT"; exit 0; fi') + art_up(f"{img}-handoff", "handoff/", "steps.b.outputs.skip != 'yes'") \
           + art_up(f"{img}-p-build", "phase-out/", "always() && steps.b.outputs.skip != 'yes'", keep=False)
-        out.append(job(f"{base}_build", f"Nightly ISO build ({img})", ["gate"], f"!cancelled() && {go}", b,
+        out.append(job(f"{base}_build", f"Nightly ISO build ({img})", bneeds, f"!cancelled() && {go}", b,
                        "    outputs:\n      skip: ${{ steps.b.outputs.skip }}\n"))
         # --- test shards ---
         tids = []
