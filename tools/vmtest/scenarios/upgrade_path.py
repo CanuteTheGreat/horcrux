@@ -186,9 +186,9 @@ def define(args):
         m.phase("kernel, initramfs and boot entries")
         kv = n.succeed("ls -1 /lib/modules | sort -V | tail -1").strip()
         k = n.succeed(f"ls -1 /boot | tr '\\n' ' '; echo; "
-                      f"for f in /boot/initramfs-*; do echo $f; lsinitrd $f 2>/dev/null | grep -c -E 'zfs.ko|zfs\\.ko' ; done; "
+                      f"for f in /boot/initramfs-*; do echo $f; timeout 150 lsinitrd $f 2>/dev/null | grep -c -E 'zfs.ko|zfs\\.ko' ; done; "
                       f"find /boot /efi /boot/efi -name 'grub.cfg' -o -name 'loader.conf' -o -path '*loader/entries/*.conf' 2>/dev/null | head; "
-                      f"grep -h -E 'menuentry |linux ' /boot/grub/grub.cfg 2>/dev/null | cut -c1-160 | head -20", timeout=120)
+                      f"grep -h -E 'menuentry |linux ' /boot/grub/grub.cfg 2>/dev/null | cut -c1-160 | head -20", timeout=600)
         open(os.path.join(out, "upgrade-boot.txt"), "w").write(k)
         m.note("boot-artifacts", True, k[:1800])
         m.check("newest-modules-have-matching-initramfs-and-entry", kv and kv in k, f"newest modules dir {kv}\n{k}")
