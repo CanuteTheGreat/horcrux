@@ -214,7 +214,7 @@ def define(args):
         k1 = reboot_and_wait()
         m.check("first-reboot-boots-the-newest-installed-kernel", k1 in kv or kv in k1, f"running {k1}, newest {kv}\ngrubenv before:\n{env0}")
         m.check("product-healthy-after-reboot", True, P["health"])
-        fl = n.succeed("rc-status -f ini 2>/dev/null | grep -i crashed; systemctl --failed --no-legend 2>/dev/null; true")
+        fl = n.succeed(n.init.failed_all())
         m.check("no-failed-services-after-reboot", not fl.strip(), fl)
 
         m.phase("the new kernel is confirmed good (horcrux-be mark-good) and becomes the default: reboot 2 boots it again")

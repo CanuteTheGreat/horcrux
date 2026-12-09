@@ -36,6 +36,7 @@ class InitSystem:
     def status_all(self): raise NotImplementedError
     def log(self, u, lines=200): raise NotImplementedError
     def diag(self): raise NotImplementedError
+    def failed_all(self): raise NotImplementedError
 
 
 class Systemd(InitSystem):
@@ -53,6 +54,7 @@ class Systemd(InitSystem):
     def boot_complete(self): return "s=$(systemctl is-system-running 2>/dev/null); [ \"$s\" = running ] || [ \"$s\" = degraded ]"
     def status_all(self): return "systemctl list-units --all --no-pager --no-legend 2>&1 | head -150"
     def log(self, u, lines=200): return f"journalctl -u {shlex.quote(u)} --no-pager -n {lines} 2>&1"
+    def failed_all(self): return "systemctl --failed --no-legend 2>/dev/null; true"
     def diag(self): return "systemctl --failed --no-pager 2>&1; journalctl -b --no-pager -p warning -n 300 2>&1"
 
 
@@ -74,6 +76,7 @@ class OpenRC(InitSystem):
         q = shlex.quote(u)
         return (f"for f in /var/log/{q}.log /var/log/{q}/*.log /var/log/messages /var/log/syslog; do "
                 f"[ -r \"$f\" ] && {{ echo \"== $f\"; tail -n {lines} \"$f\" | grep -i -E {q} || tail -n 40 \"$f\"; }}; done 2>&1")
+    def failed_all(self): return "rc-status -f ini 2>/dev/null | grep -i crashed; true"
     def diag(self): return "rc-status -a 2>&1; (dmesg | tail -150) 2>&1; tail -n 200 /var/log/messages /var/log/syslog 2>/dev/null"
 
 
