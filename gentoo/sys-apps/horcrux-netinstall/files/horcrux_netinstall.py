@@ -668,6 +668,27 @@ def serve(conf):
 # ----------------------------------------------------------------------------------------------------------------------------
 # dnsmasq (proxyDHCP + TFTP only: never a DHCP server of its own)
 # ----------------------------------------------------------------------------------------------------------------------------
+def tftp_problems(conf):
+    """dnsmasq serves TFTP as an unprivileged user: every directory up to the TFTP root must be traversable by others and every
+    boot file readable, or it refuses to start ('TFTP directory ... inaccessible') and the proxyDHCP never runs"""
+    tftp = _paths(conf)["tftp"]
+    out = []
+    if not os.path.isdir(tftp):
+        return [f"{tftp} is missing (run: horcrux-netinstall init)"]
+    d = os.path.abspath(tftp)
+    while True:
+        if not os.stat(d).st_mode & 0o001:
+            out.append(f"{d} is not traversable by the dnsmasq user (needs o+x; run: horcrux-netinstall init)")
+        if d == os.path.dirname(d):
+            break
+        d = os.path.dirname(d)
+    for n in os.listdir(tftp):
+        p = os.path.join(tftp, n)
+        if os.path.isfile(p) and not os.stat(p).st_mode & 0o004:
+            out.append(f"{p} is not readable by the dnsmasq user")
+    return out
+
+
 def render_dnsmasq(conf):
     net = ipaddress.ip_network(conf["lan_cidr"], strict=False)
     if not conf["interface"] or not conf["listen_ip"]:
@@ -1178,8 +1199,14 @@ def main(argv=None):
                 if not conf[k]:
                     raise NIError(f"{k} is not set")
             render_dnsmasq(conf)
+            bad = tftp_problems(conf)
+            if bad:
+                raise NIError("; ".join(bad))
             print(f"ok: {len(ms)} machine(s): {', '.join(sorted(ms)) or '-'}")
         elif a.cmd == "init":
+            # data_dir 0711: dnsmasq drops to an unprivileged user and must traverse it to tftp/ (images/ is public too);
+            # nothing can be listed, and state/ + secrets/ stay 0700 on their own
+            _mkdir(conf["data_dir"], 0o711)
             for k, mode in (("state", 0o700), ("secrets", 0o700), ("images", 0o755), ("tftp", 0o755)):
                 _mkdir(_paths(conf)[k], mode)
             _mkdir(conf["log_dir"], 0o750)

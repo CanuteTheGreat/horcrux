@@ -40,7 +40,8 @@ src_install() {
 	newinitd "${FILESDIR}"/horcrux-netinstall-proxydhcp.initd horcrux-netinstall-proxydhcp
 	systemd_dounit "${FILESDIR}"/horcrux-netinstall.service "${FILESDIR}"/horcrux-netinstall-proxydhcp.service
 	keepdir /etc/horcrux-netinstall/machines /var/lib/horcrux-netinstall /var/log/horcrux-netinstall
-	fperms 0700 /var/lib/horcrux-netinstall
+	# 0711: the unprivileged dnsmasq must traverse it to tftp/; state/ and secrets/ are 0700 themselves
+	fperms 0711 /var/lib/horcrux-netinstall
 	fperms 0750 /var/log/horcrux-netinstall
 }
 

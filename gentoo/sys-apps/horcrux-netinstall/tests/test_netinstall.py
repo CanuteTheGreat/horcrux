@@ -370,7 +370,10 @@ class Packaging(unittest.TestCase):
             self.assertEqual(f.read(), g.read(), "files/write-stub.sh must equal tools/netinstall-stub/write-stub.sh")
 
     def test_ebuild_installs_every_file(self):
-        with open(os.path.join(HERE, "..", "horcrux-netinstall-1.ebuild")) as f:
+        import glob
+        ebs = sorted(glob.glob(os.path.join(HERE, "..", "horcrux-netinstall-*.ebuild")))
+        self.assertEqual(len(ebs), 1, ebs)
+        with open(ebs[0]) as f:
             eb = f.read()
         for fn in os.listdir(os.path.join(HERE, "..", "files")):
             if fn not in ("keys", "__pycache__"):
@@ -408,6 +411,26 @@ class Payload(Base):
         self.mk(p, {"shimx64.efi": b"s", "grubx64.efi": b"g"})
         with self.assertRaises(NI.NIError):
             NI.install_boot_payload(self.conf, p)
+
+
+class TftpReach(Base):
+    """dnsmasq drops to an unprivileged user: a 0700 data_dir made it refuse to start ('TFTP directory ... inaccessible')"""
+
+    def test_modes(self):
+        tftp = os.path.join(self.conf["data_dir"], "tftp")
+        os.makedirs(tftp, exist_ok=True)
+        with open(os.path.join(tftp, "shimx64.efi"), "w") as f:
+            f.write("x")
+        os.chmod(self.t, 0o711)      # the temp dir itself is 0700 by default
+        os.chmod(self.conf["data_dir"], 0o700)
+        os.chmod(tftp, 0o755)
+        os.chmod(os.path.join(tftp, "shimx64.efi"), 0o644)
+        self.assertTrue(any("not traversable" in p for p in NI.tftp_problems(self.conf)))
+        os.chmod(self.conf["data_dir"], 0o711)
+        self.assertEqual([p for p in NI.tftp_problems(self.conf) if not p.startswith(("/tmp ", "/tmp is"))
+                          and self.t in p], [])
+        os.chmod(os.path.join(tftp, "shimx64.efi"), 0o600)
+        self.assertTrue(any("not readable" in p for p in NI.tftp_problems(self.conf)))
 
 
 class ArmTar(unittest.TestCase):
