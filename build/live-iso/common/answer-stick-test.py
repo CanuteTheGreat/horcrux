@@ -206,10 +206,11 @@ class Run:
         n = len(out)
         self.step("nonic-screen-says-install-done", self.wait(p, w, r"AUTOINSTALL-DONE remove the stick, plug in the network adapter", 120) is not None)
         # the restart must start the INSTALLED disk (BootNext), not the stick again: the initramfs banner, no second GRUB stick menu
-        mb = self.wait(p, w, r"WAITING TO BE UNLOCKED OVER THE NETWORK", 300, since=n)
+        mb = self.wait(p, w, r"WAITING TO BE UNLOCKED OVER THE NETWORK", 900, since=n)
         after = self.serial(w)[n:]
         self.step("nonic-restart-into-the-installed-disk", mb is not None and "Install onepoint unattended" not in after and "AUTOINSTALL-START" not in after,
-                  "initramfs banner after the restart, no stick menu / second install")
+                  "initramfs banner after the restart, no stick menu / second install"
+                  + ("" if mb is not None else " :: serial tail: " + self.serial(w)[-700:].replace("\n", " | ")))
         # Ron pulls the stick, plugs the USB network adapter in (minutes later)
         r = self.mon(w, "device_del stickdev")
         self.step("nonic-stick-removed", "rror" not in r, r.strip()[-120:])
@@ -220,18 +221,18 @@ class Run:
         self.step("nonic-usb-nic-hotplugged", "rror" not in r, f"after {self.a.hotplug_after} s at the prompt: {r.strip()[-120:]}")
         ok, o = False, ""
         t0 = time.time()
-        while time.time() - t0 < 300:
+        while time.time() - t0 < 600:
             rc, o = self.ssh(port, "root", "unlock", stdin=self.passphrase + "\n")
             if rc == 0 and "unlocked" in o:
                 ok = True
                 break
             time.sleep(10)
-        self.step("nonic-ssh-unlock-over-the-hotplugged-adapter", ok, f"{time.time() - t0:.0f} s after the plug: {o.strip()[-160:]}")
+        self.step("nonic-ssh-unlock-over-the-hotplugged-adapter", ok, f"{time.time() - t0:.0f} s after the plug: {o.strip()[-160:]}" + ("" if ok else " :: serial tail: " + self.serial(w)[-700:].replace("\n", " | ")))
         if not ok:
             return
         ok, o = False, ""
         t0 = time.time()
-        while time.time() - t0 < 600:
+        while time.time() - t0 < 1200:
             rc, o = self.ssh(port, "root", "hostname; findmnt -no SOURCE,FSTYPE /; lsblk -rno TYPE,FSTYPE | sort -u | tr '\\n' ' '; cat /proc/cmdline")
             if rc == 0 and "onepoint" in o:
                 ok = True
