@@ -87,6 +87,7 @@ class Run:
         if self.a.assume_machine:
             cmd += ["--assume-machine", "onepoint"]
         r = subprocess.run(cmd, capture_output=True, text=True)
+        os.sync()
         self.step("stick-built", r.returncode == 0 and os.path.exists(self.stick), (r.stdout + r.stderr).strip()[-300:])
         if r.returncode != 0:
             sys.exit(1)
@@ -127,6 +128,29 @@ class Run:
             args += ["-nic", "none"]
         p = subprocess.Popen(args, stderr=open(f"{w}/qemu.log", "w"))
         self.procs.append(p)
+        return p, w
+
+    def boot(self, name, smbios, nic):
+        """start a VM; OVMF sometimes fails to load GRUB off the freshly built stick on a loaded CI host ('Reloc 0 block size 0 is
+        invalid / Relocation failed / No bootable option', run 12220: a transient read error, the same stick booted fine in the next
+        scenario). Nothing of the stick's content is wrong, so a VM that never reached GRUB is restarted, up to 3 boots."""
+        for attempt in range(3):
+            p, w = self.vm(name, smbios, nic)
+            t0 = time.time()
+            while time.time() - t0 < 150:
+                s = self.serial(w)
+                if "GNU GRUB" in s or "AUTOINSTALL" in s or p.poll() is not None:
+                    break
+                if "No bootable option" in s or "Relocation failed" in s:
+                    break
+                time.sleep(3)
+            s = self.serial(w)
+            if "GNU GRUB" in s or "AUTOINSTALL" in s or attempt == 2:
+                return p, w
+            print(f"[retry] {name}: firmware did not load the bootloader off the stick (attempt {attempt + 1}); restarting the VM", flush=True)
+            p.kill()
+            p.wait()
+            time.sleep(5)
         return p, w
 
     def mon(self, w, cmd):
@@ -192,7 +216,7 @@ class Run:
 
     # --- scenarios
     def nonic(self):
-        p, w = self.vm("nonic", SURFACE, nic=False)
+        p, w = self.boot("nonic", SURFACE, nic=False)
         m = self.wait(p, w, r"AUTOINSTALL-(OK|FAILED|REFUSED)[^\n]*", self.a.install_timeout)
         out = self.serial(w)
         self.step("nonic-no-hardware-check", "AUTOINSTALL-ANYMACHINE" in out and not re.search(r"AUTOINSTALL-(MATCH|REFUSED)|This stick expects", out),
@@ -250,7 +274,7 @@ class Run:
 
     def foreign(self):
         """a machine with other DMI strings (and a NIC): no hardware check, it installs; the stick itself stays untouched"""
-        p, w = self.vm("foreign", FOREIGN, nic=True)
+        p, w = self.boot("foreign", FOREIGN, nic=True)
         m = self.wait(p, w, r"AUTOINSTALL-(OK|FAILED|REFUSED)[^\n]*", self.a.install_timeout)
         out = self.serial(w)
         self.step("foreign-no-refusal-path", "AUTOINSTALL-REFUSED" not in out and "AUTOINSTALL-ANYMACHINE" in out and "This stick expects" not in out)
