@@ -10,6 +10,8 @@ import markdown
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import gating
 import give
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "positioning"))
+import gen as positioning   # single source of the positioning text (positioning/positioning.json)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -29,6 +31,9 @@ SUPPORT = give.support_url(CFG["key"])
 VERSION = re.search(r'(?ms)^\[workspace\.package\].*?^version\s*=\s*"([^"]+)"',
                     open(os.path.join(ROOT, "Cargo.toml"), encoding="utf-8").read()).group(1)
 CFG["status"] = CFG["status"].replace("{version}", VERSION)
+# tagline and lead come from the one positioning source, never from a hand-kept copy in site.json
+CFG["tagline"] = positioning.P["tagline"] + " " + positioning.P["status_note"]
+CFG["lead"] = "<strong>" + html.escape(positioning.P["tagline"]) + "</strong> " + html.escape(positioning.P["description"])
 TREE = SRC + "/tree/main/"
 
 def rel(frm, to):
@@ -44,6 +49,8 @@ def rel(frm, to):
 PAGES = {}   # source path under docs/ -> (site dir, title)
 PAGES["ROADMAP.md"] = ("roadmap/", "Roadmap to 1.0")
 PAGES["stable-channel.md"] = ("stable-channel/", "Stable channel design")
+PAGES["POSITIONING.md"] = ("security-first/", "Security first")
+PAGES["QUBES-COMPARISON.md"] = ("compare/qubes-os/", "How Horcrux compares with Qubes OS")
 for fn, title in CFG["docs"]:
     PAGES[fn] = ("docs/" + re.sub(r"[^a-z0-9]+", "-", fn[:-3].lower()).strip("-") + "/", title)
 
@@ -83,7 +90,7 @@ def md_to_html(text):
 def page(page_dir, title, body, active="", desc=None):
     r = lambda to: rel(page_dir, to)
     items = [("download", (r("") .rstrip("/") + "/#download") if page_dir else "#download", "Download"),
-             ("docs", r("docs/"), "Docs"), ("roadmap", r("roadmap/"), "Roadmap"),
+             ("security-first", r("security-first/"), "Security first"), ("docs", r("docs/"), "Docs"), ("roadmap", r("roadmap/"), "Roadmap"),
              ("updates", r("docs/update-policy/"), "Updates"),
              ("source", SRC, "Source"),
              ("donate", (r("").rstrip("/") + "/#support") if page_dir else "#support", "Donate")]
@@ -171,7 +178,7 @@ def main():
 
     for name in PAGES:
         if os.path.exists(os.path.join(ROOT, "docs", name)):
-            doc_page(name, "roadmap" if name == "ROADMAP.md" else "updates" if name == "UPDATE-POLICY.md" else ("docs" if name != "stable-channel.md" else ""))
+            doc_page(name, "roadmap" if name == "ROADMAP.md" else "security-first" if name in ("POSITIONING.md", "QUBES-COMPARISON.md") else "updates" if name == "UPDATE-POLICY.md" else ("docs" if name != "stable-channel.md" else ""))
         else:
             print("missing doc", name, file=sys.stderr); sys.exit(1)
 
@@ -249,12 +256,13 @@ def main():
 <p class="cta"><a class="btn" href="#download">Get a daily build</a> <a class="btn ghost" href="{rel('', 'roadmap/')}">Roadmap to 1.0</a> <a class="btn ghost" href="{rel('', 'docs/')}">Docs</a></p></div>
 <img class="logo" src="{rel('', 'assets/logo.png')}" alt="{CFG['name']} logo" width="{CFG['logo_w']}" height="{CFG['logo_h']}"></div></section>
 {give.strip(CFG["name"], CFG["key"])}
+<section class="wrap" id="security-first"><h2>Security first</h2><p>{html.escape(positioning.P["description"])}</p>{positioning.pillars_html()}<p><strong>Today</strong> is what exists and is tested. <strong>Goal</strong> is the roadmap and is not built yet. Read <a href="{rel('', 'compare/qubes-os/')}">how Horcrux compares with Qubes OS</a>, including where Qubes OS is ahead, and the <a href="{rel('', 'docs/threat-model/')}">threat model</a>, which lists the open gaps.</p></section>
 <section class="wrap"><h2>What it is</h2>{CFG['what_html']}</section>
 <section class="wrap"><h2>Status: pre-1.0</h2><p>{CFG['status']}</p>
 <div class="two"><div><h3>What CI proves today</h3><ul>{feats}</ul></div><div><h3>What is not done</h3><ul>{gaps}</ul></div></div>
 <p>The measurable exit criteria for 1.0, and how far each one is, are on the <a href="{rel('', 'roadmap/')}">roadmap checklist</a>.</p></section>
 <section class="wrap" id="download"><h2>Download</h2>
-<p>Daily builds are test builds of the <code>main</code> branch, replaced in place. A build is published only after QEMU boot, install, reboot and web probe tests passed. They are not releases: use test hardware or a VM. There is no stable release yet. Secure Boot must be off.</p>
+<p>Daily builds are test builds of the <code>main</code> branch, replaced in place. A build is published only after QEMU boot, install, reboot and web probe tests passed. They are not releases: use test hardware or a VM. There is no stable release yet. Secure Boot works on x86_64 with a one-time key enrollment (<a href="{rel('', 'docs/secure-boot/')}">how</a>).</p>
 <p><strong>OpenRC or systemd:</strong> the same edition built on either init system. The installed system uses the init of the image you download; the installer does not switch it. Pick systemd if you want upstream GNOME session and systemd tooling, OpenRC for the classic Gentoo init.</p>
 <div class="tw"><table class="dl"><thead><tr><th>Image: desktop &middot; architecture</th><th>OpenRC</th><th>systemd</th></tr></thead><tbody>{dl_rows}</tbody></table></div>
 <p>{CFG['dl_note']} Verify with <code>sha256sum -c</code>, write to a USB stick with <code>dd</code> (see the <a href="{rel('', 'docs/iso-install/')}">install guide</a>), or boot it in a VM. The test evidence (serial logs and screenshots) is attached to every build.</p>

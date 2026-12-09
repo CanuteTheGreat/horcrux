@@ -6,44 +6,7 @@
 		<name>CanuteTheGreat</name>
 	</maintainer>
 	<longdescription lang="en">
-		Horcrux is a Proxmox VE alternative built natively for Gentoo Linux,
-		combining enterprise-grade virtualization with full-featured NAS capabilities.
-
-		It provides virtualization management with support for QEMU/KVM, LXC containers,
-		Docker, and Podman, plus comprehensive NAS functionality rivaling TrueNAS and
-		FreeNAS. Horcrux embraces the Gentoo philosophy of choice by offering extensive
-		USE flags for customization.
-
-		Virtualization Features:
-		- Multi-hypervisor support (QEMU/KVM, Incus, LXD)
-		- Container runtimes (LXC, Docker, Podman)
-		- Multiple storage backends (ZFS, Ceph, LVM, NFS, CIFS, iSCSI)
-		- Software-defined networking with VXLAN and VLANs
-		- High availability clustering with Corosync/Pacemaker
-		- Automated backups with retention policies
-		- Live VM migration
-		- VM templates and cloning
-		- Cloud-init integration
-
-		NAS Features:
-		- File sharing protocols: SMB/Samba, NFS, AFP/Netatalk, WebDAV, FTP/SFTP
-		- Storage management: ZFS pools/datasets, Btrfs, mdraid, LVM
-		- Snapshot management with periodic scheduling and retention policies
-		- ZFS send/receive and rsync-based replication
-		- User/group management with quota support
-		- POSIX and NFSv4 ACL management
-		- Time Machine backup target for macOS
-		- S3-compatible object storage via MinIO gateway
-		- iSCSI block storage targets
-		- Authentication: Local users, LDAP, Kerberos, Active Directory
-
-		Platform Features:
-		- Role-based access control (RBAC)
-		- OpenID Connect (OIDC) authentication
-		- Web-based management interface (Yew/WebAssembly)
-		- RESTful API for automation
-		- Advanced monitoring with OpenTelemetry
-		- Alert system with multiple notification channels
+		Horcrux is a Gentoo-based hypervisor and hyperconverged OS, written in Rust, where security comes first: signed releases, a hardened host and least-privilege access today, with per-domain isolation as the roadmap goal. It is still a server-first Proxmox VE alternative (VMs, containers, storage, clustering, web UI), and a stated goal is to compete with Qubes OS on isolation, which is not built yet.
 	</longdescription>
 	<use>
 		<!-- Virtualization backends -->

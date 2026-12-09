@@ -1,5 +1,7 @@
 # Horcrux vs Proxmox VE 9.0 - Feature Comparison
 
+> **Note (2026-12-08):** this page is an older Proxmox VE comparison. Some rows and the "Winner" verdicts overstate; the reviewed comparisons are [horcrux-vs-proxmox-parity.md](docs/design/horcrux-vs-proxmox-parity.md) and [proxmox-9.3-parity.md](docs/design/proxmox-9.3-parity.md). Horcrux's focus is now security first, and it also has the goal of competing with Qubes OS: see [docs/QUBES-COMPARISON.md](docs/QUBES-COMPARISON.md).
+
 > Comprehensive comparison between Horcrux and Proxmox VE 9.0 (Released August 2025)
 
 ## Summary

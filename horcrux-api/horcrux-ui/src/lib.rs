@@ -98,7 +98,7 @@ pub fn App() -> impl IntoView {
                 <div class="navbar-brand">
                     <img class="brand-mark" src="/brand/mark.png" alt="" width="40" height="40"/>
                     <h1>"Horcrux"</h1>
-                    <span class="tagline">"Gentoo Virtualization Platform"</span>
+                    <span class="tagline">"Security-first hypervisor and HCI OS"</span>
                 </div>
                 <div class="navbar-menu" on:click=move |ev| {
                     if event_target::<web_sys::Element>(&ev).closest("a").ok().flatten().is_some() {

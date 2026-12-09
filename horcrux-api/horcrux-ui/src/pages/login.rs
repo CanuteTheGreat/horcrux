@@ -377,7 +377,7 @@ pub fn Login() -> impl IntoView {
                 </div>
                 <div class="login-body">
                     <h1>"Sign in to Horcrux"</h1>
-                    <p class="tagline">"Gentoo Virtualization Platform"</p>
+                    <p class="tagline">"Security-first hypervisor and HCI OS"</p>
 
                     {move || error.get().map(|msg| view! {
                         <div class="alert alert-error" id="login-error" role="alert">{msg}</div>
