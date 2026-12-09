@@ -1605,9 +1605,11 @@ jobs:
           bash "$GITHUB_WORKSPACE/ci/mem-probe.sh" mark "Install Playwright + Chromium"
           python3 -m venv /tmp/pw
           /tmp/pw/bin/pip install -q playwright
-          sudo /tmp/pw/bin/playwright install-deps chromium
+          # the runner's apt cache mirror intermittently 404s a .deb whose index went stale: refresh the index and retry the install (not the assertion)
+          deps() { for i in 1 2 3 4; do sudo /tmp/pw/bin/playwright install-deps "$1" && return 0; echo "install-deps $1 failed (try $i); apt-get update + retry"; sudo apt-get update -qq || true; sleep $((i * 10)); done; return 1; }
+          deps chromium
           /tmp/pw/bin/playwright install chromium
-          sudo /tmp/pw/bin/playwright install-deps firefox
+          deps firefox
           /tmp/pw/bin/playwright install firefox
 
       - name: VM console overlay check (Firefox; nothing covers the VNC canvas)
