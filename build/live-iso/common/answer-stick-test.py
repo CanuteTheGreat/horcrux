@@ -120,7 +120,7 @@ class Run:
                 "-drive", f"if=none,id=nv,file={w}/nvme.qcow2,format=qcow2", "-device", "nvme,drive=nv,serial=HXSTICK01,bootindex=2",
                 "-object", "rng-random,id=rng,filename=/dev/urandom", "-device", "virtio-rng-pci,rng=rng",
                 "-display", "none", "-vga", "std", "-serial", f"file:{w}/serial.log",
-                "-monitor", f"unix:{w}/mon.sock,server,nowait"]
+                "-monitor", f"unix:{self.sockdir}/{name}.sock,server,nowait"]
         if nic:
             args += ["-netdev", f"user,id=n0,restrict=on,hostfwd=tcp:127.0.0.1:{self.a.port + 1}-:22", "-device", "e1000e,netdev=n0"]
         else:
@@ -133,7 +133,7 @@ class Run:
         s = socket.socket(socket.AF_UNIX)
         for _ in range(50):
             try:
-                s.connect(f"{w}/mon.sock")
+                s.connect(f"{self.sockdir}/{os.path.basename(w)}.sock")
                 break
             except OSError:
                 time.sleep(0.2)
@@ -153,6 +153,13 @@ class Run:
             pass
         s.close()
         return out.decode(errors="replace")
+
+    @staticmethod
+    def tail(path, n=300):
+        try:
+            return open(path, errors="replace").read()[-n:].replace("\n", " | ")
+        except OSError:
+            return "(none)"
 
     @staticmethod
     def serial(w):
@@ -193,7 +200,8 @@ class Run:
         self.step("nonic-no-network-card-in-the-live-system", not re.search(r"\b(eth\d|en[ops]\w+)\b: (link|renamed)", out),
                   "no NIC came up in the live system")
         if not self.step("nonic-install-finished-without-network", m and m.group(1) == "OK",
-                         (m.group(0) if m else "no AUTOINSTALL-OK") + " :: " + " | ".join(re.findall(r"AUTOINSTALL-FAILED[^\n]{0,200}", out))[:400]):
+                         (m.group(0) if m else "no AUTOINSTALL-OK") + " :: " + " | ".join(re.findall(r"AUTOINSTALL-FAILED[^\n]{0,200}", out))[:400]
+                         + " :: qemu.log: " + self.tail(f"{w}/qemu.log")):
             return
         n = len(out)
         self.step("nonic-screen-says-install-done", self.wait(p, w, r"AUTOINSTALL-DONE remove the stick, plug in the network adapter", 120) is not None)
@@ -229,7 +237,7 @@ class Run:
                 ok = True
                 break
             time.sleep(10)
-        self.step("nonic-installed-system-up-on-luks", ok and "crypt" in o, o.strip()[-300:])
+        self.step("nonic-installed-system-up-on-luks", ok and "crypt" in o, o.strip()[-300:] + ("" if ok else " :: serial tail: " + self.serial(w)[-600:].replace("\n", " | ")))
 
     def foreign(self):
         """a machine with other DMI strings (and a NIC): no hardware check, it installs; the stick itself stays untouched"""
@@ -271,11 +279,14 @@ class Run:
 
     def run(self):
         self.procs = []
+        # QEMU monitor sockets live in a SHORT path: sun_path is 108 bytes and the CI evidence dir is longer (gnome-light: QEMU exited at once)
+        self.sockdir = tempfile.mkdtemp(prefix="ast-")
         try:
             self.build_stick()
             for sc in self.a.scenarios.split(","):
                 getattr(self, sc)()
         finally:
+            shutil.rmtree(self.sockdir, ignore_errors=True)
             for p in self.procs:
                 if p.poll() is None:
                     p.kill()
