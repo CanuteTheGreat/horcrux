@@ -37,7 +37,7 @@ cost() {  # measured minutes per test on KVM (run 42276, loaded host), x6 under 
   local base f=1; { [ "$ARCH" = "$HOST_ARCH" ] && [ -e /dev/kvm ]; } || f=6
   case $1 in
     server-headless-zfs-enc) base=37 ;; zfs-enc-*|luks-*) base=31 ;; boot-modes-uefi) base=27 ;; boot-modes-bios) base=20 ;; grub-autoboot) base=18 ;;
-    machine-profile) base=11 ;; secureboot) base=3 ;; gnome-vm-gate) base=15 ;; *zfs*|*secureboot*) base=13 ;; *gui*) base=14 ;; *fallback*) base=2 ;; *) base=7 ;;
+    installed-*) base=40 ;; machine-profile) base=11 ;; secureboot) base=3 ;; gnome-vm-gate) base=15 ;; *zfs*|*secureboot*) base=13 ;; *gui*) base=14 ;; *fallback*) base=2 ;; *) base=7 ;;
   esac
   echo $(( base * f ))
 }
@@ -446,7 +446,7 @@ run_tests() {   # one pass over the whole test plan; PLANNING=1 only lists it (w
   # Product gates beyond the shared QEMU matrix (e.g. a vmtest scenario driving the installed system): <project>/ci-gates.sh is SOURCED here with
   # $ISO, $EVI, $HERE, $PROJECT, $ARCH, with_deadline, failed_list and fail() in scope; it appends a failing gate to failed_list and calls fail like
   # the matrix loop above. Horcrux has none.
-  if [ -f "$HERE/../project/ci-gates.sh" ] && [ -z "$VARIANT" ] && want ci-gates; then . "$HERE/../project/ci-gates.sh"; fi
+  if [ -f "$HERE/../project/ci-gates.sh" ] && [ -z "$VARIANT" ]; then . "$HERE/../project/ci-gates.sh"; fi   # the gates file calls `want <name>` for each of its gates (shard planning)
   TEST_S=$(( $(date +%s)-t ))
 }
 if [ "$result" = pass ] && [ -n "$ISO" ]; then
