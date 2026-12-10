@@ -311,6 +311,12 @@ class Run:
             self.build_stick()
             for sc in self.a.scenarios.split(","):
                 getattr(self, sc)()
+                # one VM at a time: the previous scenario's VM (the installed system, 3.9 GB) must not compete for the CI host's memory
+                # (the foreign VM was killed mid-unsquashfs in all 3 shards of nightly 44344, 2026-12-09)
+                for p in self.procs:
+                    if p.poll() is None:
+                        p.kill()
+                        p.wait()
         finally:
             shutil.rmtree(self.sockdir, ignore_errors=True)
             for p in self.procs:
