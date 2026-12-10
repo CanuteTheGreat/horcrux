@@ -669,6 +669,39 @@ class KernelPreflightWaits(unittest.TestCase):
                 index.write("CPV: sys-fs/zfs-kmod-2.3.9\n")
             self.assertEqual(MP.kernel_preflight(inst, self.LAY, fetch=network_must_not_be_used), [])
 
+    def _payload(self, bundle, data=b"gpkg-bytes"):
+        import hashlib
+        pk = os.path.join(bundle, "offline", "binpkgs")
+        os.makedirs(os.path.join(pk, "sys-fs", "zfs"))
+        with open(os.path.join(pk, "sys-fs", "zfs", "zfs-1-1.gpkg.tar"), "wb") as f:
+            f.write(data)
+        with open(os.path.join(pk, "Packages"), "w") as f:
+            f.write(f"CPV: sys-fs/zfs-1\nPATH: sys-fs/zfs/zfs-1-1.gpkg.tar\nSIZE: {len(data)}\n\n")
+        with open(os.path.join(bundle, "PACKS.sha256"), "w") as f:
+            for rel in ("offline/binpkgs/Packages", "offline/binpkgs/sys-fs/zfs/zfs-1-1.gpkg.tar"):
+                f.write(hashlib.sha256(open(os.path.join(bundle, rel), "rb").read()).hexdigest() + "  " + rel + "\n")
+
+    def test_payload_problems_good_missing_truncated_damaged(self):
+        with tempfile.TemporaryDirectory() as bundle:
+            self._payload(bundle)
+            self.assertEqual(MP.payload_problems(bundle, "bundle:offline"), [])
+            f = os.path.join(bundle, "offline", "binpkgs", "sys-fs", "zfs", "zfs-1-1.gpkg.tar")
+            with open(f, "wb") as fh:
+                fh.write(b"gpkg-bytez")                      # same size, one byte flipped: only PACKS.sha256 sees it
+            bad = MP.payload_problems(bundle, "bundle:offline")
+            self.assertTrue(any("damaged" in b for b in bad) and any("nothing was written" in b for b in bad))
+            with open(f, "wb") as fh:
+                fh.write(b"gpkg")                            # truncated
+            self.assertTrue(any("truncated" in b for b in MP.payload_problems(bundle, "bundle:offline")))
+            os.remove(f)
+            self.assertTrue(any("is missing" in b for b in MP.payload_problems(bundle, "bundle:offline")))
+
+    def test_payload_problems_no_payload_dir(self):
+        with tempfile.TemporaryDirectory() as bundle:
+            bad = MP.payload_problems(bundle, "bundle:offline")
+            self.assertEqual(len(bad), 1)
+            self.assertIn("offline payload", bad[0])
+
     def test_unreachable_is_not_unpublished(self):
         def fetch(uri):
             raise OSError("certificate is not yet valid")
