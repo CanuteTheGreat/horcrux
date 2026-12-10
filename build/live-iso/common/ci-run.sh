@@ -37,7 +37,7 @@ cost() {  # measured minutes per test on KVM (run 42276, loaded host), x6 under 
   local base f=1; { [ "$ARCH" = "$HOST_ARCH" ] && [ -e /dev/kvm ]; } || f=6
   case $1 in
     server-headless-zfs-enc) base=37 ;; zfs-enc-*|luks-*) base=31 ;; boot-modes-uefi) base=27 ;; boot-modes-bios) base=20 ;; grub-autoboot) base=18 ;;
-    machine-profile) base=11 ;; secureboot) base=3 ;; gnome-vm-gate) base=15 ;; *zfs*|*secureboot*) base=13 ;; *gui*) base=14 ;; *fallback*) base=2 ;; *) base=7 ;;
+    machine-profile) base=11 ;; answer-stick-one-port) base=20 ;; secureboot) base=3 ;; gnome-vm-gate) base=15 ;; *zfs*|*secureboot*) base=13 ;; *gui*) base=14 ;; *fallback*) base=2 ;; *) base=7 ;;
   esac
   echo $(( base * f ))
 }
@@ -328,7 +328,8 @@ run_tests() {   # one pass over the whole test plan; PLANNING=1 only lists it (w
     echo "::endgroup::"
     if [ "$rc" != 0 ]; then failed_list="$failed_list $name"; [ -z "$failed_step" ] && fail "qemu-$name" "$(grep -E '^\[FAIL\]' "$EVI/test-$name.log" | head -1)"; fi
   fi
-  if [ "$PROJECT" = horcrux ] && [ "$IMG_DE" != server ] && [ "$ARCH" = x86_64 ] && [ "$ARCH" = "$HOST_ARCH" ] && [ -e /dev/kvm ]; then
+  if [ "$PROJECT" = horcrux ] && [ "$IMG_DE" != server ] && [ "$ARCH" = x86_64 ] && [ "$ARCH" = "$HOST_ARCH" ] && [ -e /dev/kvm ] && want answer-stick-one-port; then
+    # (gated by want: it ran un-gated in EVERY test shard since the 12-07 shard split - 5 concurrent copies per image, each a full 2-VM install, starving each other on the kvm lane)
     # ONE-PORT MACHINE answer stick (madammalkins 2026-12-08: the stick held the Surface's only USB port, the install ran with NO network
     # card and the stick's MAC match refused it): tools/answer-stick/mk-answer-stick.py stick, DMI-only [match], NO NIC in the VM:
     # install with no network, INSTALL DONE on the screen, restart into the installed disk (not the stick), stick pulled, USB NIC
