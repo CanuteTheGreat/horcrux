@@ -231,6 +231,10 @@ class Run:
                   "initramfs banner after the restart, no stick menu / second install"
                   + ("" if mb is not None else " :: serial tail: " + self.serial(w)[-700:].replace("\n", " | ")))
         # Ron pulls the stick, plugs the USB network adapter in (minutes later)
+        # let the initramfs settle first: the banner prints ~3 s into the boot, and pulling the stick that instant (uptime 5.8 s, the usb-storage
+        # scan of the stick still running beside luksOpen) reset the VM into "No bootable option" with no unlock ever possible (nightly 44533 t3
+        # gnome-light-openrc; xfce / earlier runs pulled it a hair later and unlocked fine). Ron pulls it minutes later, not in the same second.
+        time.sleep(20)
         r = self.mon(w, "device_del stickdev")
         self.step("nonic-stick-removed", "rror" not in r, r.strip()[-120:])
         time.sleep(self.a.hotplug_after)
