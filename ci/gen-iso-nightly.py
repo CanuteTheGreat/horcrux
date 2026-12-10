@@ -105,7 +105,7 @@ def render():
     vs = variants()
     out, publish_ids = [], []
     counts, lane_prev = {}, {}
-    only = "(github.event.inputs.only == '' || contains(github.event.inputs.only, '%s'))"
+    only = "(needs.gate.outputs.sel == 'all' || contains(needs.gate.outputs.sel, ',%s,'))"   # the gate resolves only/variant tokens to ids
     for img, f in vs:
         head, steps = split(f)
         lab = label(head)
@@ -183,8 +183,8 @@ def render():
 # Pushes, branches, train branches and PRs never start an ISO build (they get the cheap iso-guard checks instead). The per-variant
 # live-iso-<variant>.yml files now trigger on v* tags (a release gets its ISOs there) and workflow_dispatch only.
 # Manual build: workflow_dispatch of THIS file (inputs: mode=daily publishes to the rolling `daily` pre-release, dry = build + test only;
-# only = comma list of variant ids to limit the run). Release: push a v* tag (per-variant files, stable ISO attached to the tag).
-# No stacking: the `gate` job skips the run when any other live-iso run of this repo is still running/waiting.
+# variant = on-demand lane: only these variants, e.g. variant=xfce; `python3 ci/iso-dispatch.py xfce` prints queue + ETA, then dispatches). Release: push a v* tag (per-variant files, stable ISO attached to the tag).
+# No stacking: one run of this workflow in flight (concurrency group); the `gate` job skips a run when another ISO run is running or a newer queued run covers it (ci/iso-queue.py).
 # Red nightly: the run goes red, ci-red-tracker (scheduled runs on main) opens/refreshes its entry; releases are blocked by ci/iso-nightly-gate.sh release.
 # Shape per image (2026-12-07, iso-speed): build job -> N parallel QEMU test shards (ci-run.sh PHASE=test SHARD=i/N, balanced by estimated cost) -> publish job (merges the shards, fails when any planned test did not run, then SBOM/sign/publish).\n# The ISO travels as a 1-day artifact. Slots: a variant holds one runner for its build, then up to N for its shards.
 name: Live ISO nightly (all variants)
@@ -198,14 +198,19 @@ on:
         description: 'daily (publish to the rolling pre-release) or dry (build + test only)'
         required: false
         default: 'dry'
+      variant:
+        description: 'ON-DEMAND LANE: build/test/publish only these variants, e.g. xfce or server-systemd,aarch64 (a name matches every id that contains all its - parts; empty = all). Same queue as the nightly: never in parallel with it. Use ci/iso-dispatch.py: it prints the queue and an ETA first'
+        required: false
+        default: ''
       only:
-        description: 'optional comma list of variant ids to build (empty = all)'
+        description: 'exact variant ids, comma list (same as variant, kept for older callers)'
         required: false
         default: ''
 
-# one nightly at a time; a newer dispatch never cancels a running build (the gate job skips it instead)
+# ONE ISO nightly in flight per repo, whatever the ref (Ron 2026-12-05/07: no stacking): every run of this workflow queues in this one group, a
+# queued run that a newer queued run covers is skipped by its gate (ci/iso-queue.py) and cancelled by ci-lane-policy; nothing cancels a running build
 concurrency:
-  group: "live-iso-nightly-${{{{ github.ref }}}}"
+  group: "live-iso-nightly"
   cancel-in-progress: false
 
 jobs:
@@ -216,6 +221,7 @@ jobs:
     timeout-minutes: 10
     outputs:
       go: ${{{{ steps.g.outputs.go }}}}
+      sel: ${{{{ steps.g.outputs.sel }}}}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -225,6 +231,9 @@ jobs:
         id: g
         env:
           FORGEJO_TOKEN: ${{{{ secrets.GITHUB_TOKEN }}}}
+          ISO_ONLY: ${{{{ github.event.inputs.only }}}}
+          ISO_VARIANT: ${{{{ github.event.inputs.variant }}}}
+          ISO_MODE: ${{{{ github.event.inputs.mode }}}}
         run: bash ci/iso-nightly-gate.sh gate
 
 """
