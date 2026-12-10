@@ -549,7 +549,7 @@ elliptic-curve 0.13.8
 elliptic-curve 0.14.3
     license: Apache-2.0 OR MIT
     source:  https://github.com/RustCrypto/traits
-email-encoding 0.4.3
+email-encoding 0.4.4
     license: MIT OR Apache-2.0
     source:  https://github.com/lettre/email-encoding
 email_address 0.2.9
@@ -1044,7 +1044,7 @@ leptos_router 0.6.15
 leptos_server 0.6.15
     license: MIT
     source:  https://github.com/leptos-rs/leptos
-lettre 0.11.24
+lettre 0.11.26
     license: MIT
     source:  https://github.com/lettre/lettre
 libc 0.2.191
@@ -4236,7 +4236,7 @@ DEALINGS IN THE SOFTWARE.
 
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-[29] used by: as-raw-xcb-connection 1.0.1, ciborium 0.2.2, ciborium-io 0.2.2, ciborium-ll 0.2.2, cmov 0.5.4, ctutils 0.4.8, derive-where 1.7.0, dimpl 0.9.0, email-encoding 0.4.3, encode_unicode 1.0.0, flagset 0.4.7, flume 0.11.1, instant-acme 0.8.5, lru-slab 0.1.3, qrcode 0.14.1, quinn 0.11.12, quinn-proto 0.11.19, quinn-udp 0.5.16, rustls-platform-verifier 0.7.1, self_cell 1.3.0, serdect 0.4.3, static_assertions 1.1.0, tinyvec 1.13.3, utf8_iter 1.0.4, x11rb 0.13.2, x11rb-protocol 0.13.2, zeroize 1.9.0
+[29] used by: as-raw-xcb-connection 1.0.1, ciborium 0.2.2, ciborium-io 0.2.2, ciborium-ll 0.2.2, cmov 0.5.4, ctutils 0.4.8, derive-where 1.7.0, dimpl 0.9.0, email-encoding 0.4.4, encode_unicode 1.0.0, flagset 0.4.7, flume 0.11.1, instant-acme 0.8.5, lru-slab 0.1.3, qrcode 0.14.1, quinn 0.11.12, quinn-proto 0.11.19, quinn-udp 0.5.16, rustls-platform-verifier 0.7.1, self_cell 1.3.0, serdect 0.4.3, static_assertions 1.1.0, tinyvec 1.13.3, utf8_iter 1.0.4, x11rb 0.13.2, x11rb-protocol 0.13.2, zeroize 1.9.0
 
 Apache License
                            Version 2.0, January 2004
@@ -11443,7 +11443,7 @@ DEALINGS IN THE SOFTWARE.
 
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-[133] used by: email-encoding 0.4.3
+[133] used by: email-encoding 0.4.4
 
 MIT License
 
@@ -14722,7 +14722,7 @@ SOFTWARE.
 
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-[203] used by: lettre 0.11.24
+[203] used by: lettre 0.11.26
 
 Copyright (c) 2014-2024 Alexis Mousset <contact@amousset.me>
 Copyright (c) 2019-2025 Paolo Barbolini <paolo@paolo565.org>
@@ -25250,3 +25250,4 @@ yew 0.21.0: MIT OR Apache-2.0
 yew-macro 0.21.0: MIT OR Apache-2.0
 yew-router 0.18.0: MIT OR Apache-2.0
 yew-router-macro 0.18.0: MIT OR Apache-2.0
+wrote /dev/stdout (1231 KiB)
