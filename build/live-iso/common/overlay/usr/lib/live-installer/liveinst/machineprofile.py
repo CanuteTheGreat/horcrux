@@ -246,6 +246,68 @@ def _wait_index(uri, wait_s, sleep=time.sleep, fetch=None):
         sleep(5)
 
 
+def payload_problems(bundle, offline_ref, engine=None):
+    """Integrity of an offline payload BEFORE any disk is touched: [] when usable, else clear refusal reasons.
+
+    Checks, in order: the payload directory and its binpkgs/Packages index exist; every package file the index lists is present with
+    the size it names; and, when the bundle root carries PACKS.sha256 (written by tools/offline-packs/hx-packs.py), every file in it
+    matches its sha256. A half-copied, truncated or bit-flipped stick therefore refuses here instead of failing mid-install."""
+    import hashlib
+    engine = engine or _engine()
+    try:
+        d = engine.bundle_path(bundle, offline_ref)
+        payload = engine.offline_payload(d)
+    except (OSError, RuntimeError, ValueError) as exc:
+        return [f"offline payload: {exc}"]
+    out = []
+    pk = payload["binpkgs"]
+    try:
+        text = open(os.path.join(pk, "Packages"), encoding="utf-8").read()
+    except OSError as exc:
+        return [f"offline payload: cannot read the package index: {exc}"]
+    entries, cur = [], {}
+    for line in text.splitlines() + [""]:
+        if not line.strip():
+            if cur.get("PATH"):
+                entries.append(cur)
+            cur = {}
+        elif ": " in line:
+            k, v = line.split(": ", 1)
+            cur[k] = v
+    for e in entries:
+        f = os.path.join(pk, e["PATH"])
+        if not os.path.isfile(f):
+            out.append(f"offline payload: package file {e['PATH']} is missing")
+        elif e.get("SIZE", "").isdigit() and os.path.getsize(f) != int(e["SIZE"]):
+            out.append(f"offline payload: package file {e['PATH']} has {os.path.getsize(f)} bytes, the index says {e['SIZE']} (truncated copy?)")
+    sums = os.path.join(bundle, "PACKS.sha256")
+    if os.path.isfile(sums) and not out:
+        bad = 0
+        for line in open(sums, encoding="utf-8"):
+            want, _, rel = line.rstrip("\n").partition("  ")
+            rel = os.path.normpath(rel)
+            if not want or rel.startswith(("/", "..")):
+                continue
+            h, f = hashlib.sha256(), os.path.join(bundle, rel)
+            try:
+                with open(f, "rb") as fh:
+                    for chunk in iter(lambda: fh.read(1 << 20), b""):
+                        h.update(chunk)
+            except OSError:
+                out.append(f"offline payload: {rel} is missing")
+                bad += 1
+            else:
+                if h.hexdigest() != want:
+                    out.append(f"offline payload: {rel} is damaged (sha256 differs from PACKS.sha256)")
+                    bad += 1
+            if bad >= 5:
+                out.append("offline payload: more damaged files not listed")
+                break
+    if out:
+        out.append("nothing was written to the disk; rewrite the packs partition (hx-packs.py add) or install online")
+    return out
+
+
 def kernel_preflight(inst, layers, has=None, wait_s=None, sleep=time.sleep, fetch=None):
     """Check required hardware kernel packages before touching the disk.
 
@@ -258,6 +320,10 @@ def kernel_preflight(inst, layers, has=None, wait_s=None, sleep=time.sleep, fetc
     profile = config.get("machine_profile") or {}
     offline = profile.get("offline", {}).get("dir")
     offline_index = None
+    if offline and config.get("machine_profile_dir"):
+        bad = payload_problems(config["machine_profile_dir"], offline)
+        if bad:
+            return bad
     if wait_s is None:
         wait_s = int(config.get("binhost_wait_s", 300))
     for lay in layers:
