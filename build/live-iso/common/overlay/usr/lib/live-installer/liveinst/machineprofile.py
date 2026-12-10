@@ -247,18 +247,38 @@ def _wait_index(uri, wait_s, sleep=time.sleep, fetch=None):
 
 
 def kernel_preflight(inst, layers, has=None, wait_s=None, sleep=time.sleep, fetch=None):
-    """before the disk is touched: a layer that brings its own kernel (T2) must find it on its binhost, unless the ISO already boots one.
-    `has` (tests) answers per atom without waiting; otherwise the index is fetched, waiting up to answer key binhost_wait_s (default 300 s)
-    for the network and the clock, and "cannot reach" is told apart from "not published yet"."""
+    """Check required hardware kernel packages before touching the disk.
+
+    An offline profile uses its staged binary package index. Other profiles
+    wait for the layer's binhost, unless the ISO already boots the T2 kernel.
+    """
     from . import hwlayers, t2
     out = []
+    config = getattr(inst, "c", {})
+    profile = config.get("machine_profile") or {}
+    offline = profile.get("offline", {}).get("dir")
+    offline_index = None
     if wait_s is None:
-        wait_s = int(getattr(inst, "c", {}).get("binhost_wait_s", 300))
+        wait_s = int(config.get("binhost_wait_s", 300))
     for lay in layers:
         k = lay.get("kernel", {})
         if not k.get("packages"):
             continue
         if lay["id"] == "apple-t2" and t2.image_has_t2_kernel("/"):
+            continue
+        if offline:
+            if offline_index is None:
+                try:
+                    engine = _engine()
+                    bundle = config["machine_profile_dir"]
+                    payload = engine.offline_payload(engine.bundle_path(bundle, offline))
+                    with open(os.path.join(payload["binpkgs"], "Packages"), encoding="utf-8") as index:
+                        offline_index = index.read()
+                except (KeyError, OSError, RuntimeError, ValueError) as exc:
+                    return [f"offline kernel preflight: {exc}"]
+            for atom in k["packages"]:
+                if not hwlayers.index_has(offline_index, atom):
+                    out.append(f"hardware layer {lay['id']}: {atom} is missing from the offline package index")
             continue
         b = k.get("binrepo", {})
         uri = b.get("uri", "")

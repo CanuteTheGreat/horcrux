@@ -648,6 +648,27 @@ class KernelPreflightWaits(unittest.TestCase):
         self.assertEqual(MP.kernel_preflight(self.Inst(), self.LAY, wait_s=60, sleep=lambda s: None, fetch=fetch), [])
         self.assertEqual(len(calls), 3)
 
+    def test_offline_kernel_preflight_uses_only_local_index(self):
+        def network_must_not_be_used(uri):
+            self.fail(f"offline kernel check tried {uri}")
+
+        with tempfile.TemporaryDirectory() as bundle:
+            inst = self.Inst()
+            inst.c = {
+                "machine_profile": {"offline": {"dir": "bundle:offline"}},
+                "machine_profile_dir": bundle,
+            }
+            pkgdir = os.path.join(bundle, "offline", "binpkgs")
+            os.makedirs(pkgdir)
+            with open(os.path.join(pkgdir, "Packages"), "w") as index:
+                index.write("CPV: sys-kernel/gentoo-kernel-6.18.64_p1\n")
+            bad = MP.kernel_preflight(inst, self.LAY, fetch=network_must_not_be_used)
+            self.assertEqual(len(bad), 1)
+            self.assertIn("sys-fs/zfs-kmod is missing from the offline package index", bad[0])
+            with open(os.path.join(pkgdir, "Packages"), "a") as index:
+                index.write("CPV: sys-fs/zfs-kmod-2.3.9\n")
+            self.assertEqual(MP.kernel_preflight(inst, self.LAY, fetch=network_must_not_be_used), [])
+
     def test_unreachable_is_not_unpublished(self):
         def fetch(uri):
             raise OSError("certificate is not yet valid")
