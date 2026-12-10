@@ -274,7 +274,8 @@ class Run:
         self.step("foreign-installs-whatever-boots-it", m is not None and m.group(1) == "OK", (m.group(0) if m else "no AUTOINSTALL-OK"))
         self.wait(p, w, r"AUTOINSTALL-DONE", 120)
         time.sleep(5)
-        self.mon(w, "quit")
+        if p.poll() is None:
+            self.mon(w, "quit")
         try:
             p.wait(30)
         except subprocess.TimeoutExpired:
@@ -310,7 +311,16 @@ class Run:
         try:
             self.build_stick()
             for sc in self.a.scenarios.split(","):
-                getattr(self, sc)()
+                try:
+                    getattr(self, sc)()
+                finally:
+                    # a scenario's VM must not outlive it: the nonic VM used to keep its 3.9 GB + the installed system running while the
+                    # foreign VM installed, and on a loaded 8 GB runner the host OOM-killed the foreign qemu mid-unsquashfs
+                    # (nightly 12287 t3 gnome-light-openrc: qemu.log empty, serial cut off, then mon() EINVAL on the dead monitor socket)
+                    for p in self.procs:
+                        if p.poll() is None:
+                            p.kill()
+                            p.wait()
         finally:
             shutil.rmtree(self.sockdir, ignore_errors=True)
             for p in self.procs:
