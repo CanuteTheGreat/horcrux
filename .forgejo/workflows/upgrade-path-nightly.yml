@@ -58,8 +58,10 @@ jobs:
       - name: Evidence (always)
         if: always()
         run: |
-          cat $OUT/*/result.json 2>/dev/null | head -c 6000
+          # skipped matrix leg (workflow_dispatch only=...) has no output: do not fail on pipefail
+          cat $OUT/*/result.json 2>/dev/null | head -c 6000 || true
           for f in $OUT/*/upgrade-*.log $OUT/*/upgrade-*.txt; do [ -f "$f" ] && { echo "== $f"; tail -60 "$f"; }; done 2>/dev/null | head -400 || true
+          exit 0
       - uses: actions/upload-artifact@v3
         if: always()
         with:
