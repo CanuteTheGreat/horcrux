@@ -25250,4 +25250,3 @@ yew 0.21.0: MIT OR Apache-2.0
 yew-macro 0.21.0: MIT OR Apache-2.0
 yew-router 0.18.0: MIT OR Apache-2.0
 yew-router-macro 0.18.0: MIT OR Apache-2.0
-wrote /dev/stdout (1231 KiB)
