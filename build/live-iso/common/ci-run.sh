@@ -37,7 +37,7 @@ cost() {  # measured minutes per test on KVM (run 42276, loaded host), x6 under 
   local base f=1; { [ "$ARCH" = "$HOST_ARCH" ] && [ -e /dev/kvm ]; } || f=6
   case $1 in
     server-headless-zfs-enc) base=37 ;; zfs-enc-*|luks-*) base=31 ;; boot-modes-uefi) base=27 ;; boot-modes-bios) base=20 ;; grub-autoboot) base=18 ;;
-    machine-profile) base=11 ;; secureboot) base=3 ;; gnome-vm-gate) base=15 ;; *zfs*|*secureboot*) base=13 ;; *gui*) base=14 ;; *fallback*) base=2 ;; *) base=7 ;;
+    answer-stick-one-port) base=22 ;; machine-profile) base=11 ;; secureboot) base=3 ;; gnome-vm-gate) base=15 ;; *zfs*|*secureboot*) base=13 ;; *gui*) base=14 ;; *fallback*) base=2 ;; *) base=7 ;;
   esac
   echo $(( base * f ))
 }
@@ -328,15 +328,12 @@ run_tests() {   # one pass over the whole test plan; PLANNING=1 only lists it (w
     echo "::endgroup::"
     if [ "$rc" != 0 ]; then failed_list="$failed_list $name"; [ -z "$failed_step" ] && fail "qemu-$name" "$(grep -E '^\[FAIL\]' "$EVI/test-$name.log" | head -1)"; fi
   fi
-  if [ "$PROJECT" = horcrux ] && [ "$IMG_DE" != server ] && [ "$ARCH" = x86_64 ] && [ "$ARCH" = "$HOST_ARCH" ] && [ -e /dev/kvm ]; then
-    # ONE-PORT MACHINE answer stick (madammalkins 2026-12-08: the stick held the Surface's only USB port, the install ran with NO network
-    # card and the stick's MAC match refused it): tools/answer-stick/mk-answer-stick.py stick, DMI-only [match], NO NIC in the VM:
-    # install with no network, INSTALL DONE on the screen, restart into the installed disk (not the stick), stick pulled, USB NIC
-    # hot-plugged at the unlock prompt, ssh unlock over it; foreign SMBIOS: refused before any disk access, seen-vs-expected report on
-    # the screen and on the stick, 0 bytes on the disk. --assume-machine when this image's signed GRUB has no smbios module.
+  if [ "$PROJECT" = horcrux ] && [ "$IMG_DE" != server ] && [ "$ARCH" = x86_64 ] && [ "$ARCH" = "$HOST_ARCH" ] && [ -e /dev/kvm ] && want answer-stick-one-port; then
+    # One-machine USB stick: install with no NIC, reboot into the encrypted
+    # internal disk, remove the stick, then unlock over a hot-plugged USB NIC.
+    # A second VM boots with different SMBIOS and checks answer consumption.
     name=answer-stick-one-port
-    asm=""; [ "$INIT" = systemd ] && asm="--no-unlock"   # systemd images refuse [unlock] ssh ("not available on the systemd images yet"): the install-without-network part still runs
-    xorriso -osirrox on -indev "$ISO" -extract /EFI/BOOT "$EVI/.sbchk" >/dev/null 2>&1; grep -aqs smbios "$EVI"/.sbchk/grubx64.efi "$EVI"/.sbchk/*.EFI 2>/dev/null || asm="$asm --assume-machine"; rm -rf "$EVI/.sbchk"
+    asm=""; [ "$INIT" = systemd ] && asm="--no-unlock"
     echo "::group::QEMU test $name"
     with_deadline 3000 python3 -u "$HERE/answer-stick-test.py" --iso "$ISO" --out "$EVI/$name" $asm 2>&1 | tee "$EVI/test-$name.log" | tail -40
     rc=${PIPESTATUS[0]}

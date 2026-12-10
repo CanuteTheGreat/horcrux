@@ -121,6 +121,11 @@ class Run:
                 "-object", "rng-random,id=rng,filename=/dev/urandom", "-device", "virtio-rng-pci,rng=rng",
                 "-display", "none", "-vga", "std", "-serial", f"file:{w}/serial.log",
                 "-monitor", f"unix:{self.sockdir}/{name}.sock,server,nowait"]
+        # q35's emulated iTCO watchdog can reset a VM while it waits at the
+        # LUKS prompt, as in the installed-system hibernate gate. Log expiry
+        # without letting the harness watchdog interrupt the USB swap.
+        if qt.watchdog_action_supported():
+            args += ["-action", "watchdog=debug"]
         if nic:
             args += ["-netdev", f"user,id=n0,restrict=on,hostfwd=tcp:127.0.0.1:{self.a.port + 1}-:22", "-device", "e1000e,netdev=n0"]
         else:
@@ -231,15 +236,13 @@ class Run:
                   "initramfs banner after the restart, no stick menu / second install"
                   + ("" if mb is not None else " :: serial tail: " + self.serial(w)[-700:].replace("\n", " | ")))
         # Ron pulls the stick, plugs the USB network adapter in (minutes later)
-        # let the initramfs settle first: the banner prints ~3 s into the boot, and pulling the stick that instant (uptime 5.8 s, the usb-storage
-        # scan of the stick still running beside luksOpen) reset the VM into "No bootable option" with no unlock ever possible (nightly 44533 t3
-        # gnome-light-openrc; xfce / earlier runs pulled it a hair later and unlocked fine). Ron pulls it minutes later, not in the same second.
+        # Give the USB mass-storage probe time to finish before simulating unplug.
         time.sleep(20)
         r = self.mon(w, "device_del stickdev")
         self.step("nonic-stick-removed", "rror" not in r, r.strip()[-120:])
         time.sleep(self.a.hotplug_after)
         port = self.a.port
-        self.mon(w, f"netdev_add user,id=h0,hostfwd=tcp:127.0.0.1:{port}-:22")
+        self.mon(w, f"netdev_add user,id=h0,restrict=on,hostfwd=tcp:127.0.0.1:{port}-:22")
         r = self.mon(w, "device_add usb-net,netdev=h0,bus=xhci.0,id=usbnic,mac=7c:c2:c6:00:5e:01")
         self.step("nonic-usb-nic-hotplugged", "rror" not in r, f"after {self.a.hotplug_after} s at the prompt: {r.strip()[-120:]}")
         ok, o = False, ""
