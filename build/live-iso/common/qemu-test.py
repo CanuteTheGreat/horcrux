@@ -1734,10 +1734,10 @@ class Runner:
         return self.gsh(vm, f"/usr/libexec/live-installer-atspi {q}", timeout)
 
     def gfocus(self, vm, name, tries=45):
-        """Tab until the widget whose accessible name starts with `name` has the keyboard focus (real keyboard navigation)"""
+        """Tab until the widget whose accessible name starts with `name` (or any of a tuple of alternatives) has the keyboard focus (real keyboard navigation)"""
         for i in range(tries):
             rc, out = self.atspi(vm, "focused")
-            if out and re.search(r"\|" + re.escape(name), out):
+            if out and re.search(r"\|(?:" + "|".join(re.escape(n) for n in ((name,) if isinstance(name, str) else name)) + ")", out):
                 return True
             self.gkey(vm, "tab", pause=0.3)
         return False
@@ -1774,10 +1774,16 @@ class Runner:
         pm = re.search(r"PAGES=([\w,]+)", pout or "")
         pages = pm.group(1).split(",") if pm else []
         netadv = "netadv" in pages
-        want = ["Next", "Abort", "High contrast", "Larger text", "Server (default)", "1  Keyboard", f"{len(pages) or 11}  Finish"]
+        # each entry: names of which ONE must exist. fd567c10 (2026-12-07): screens < 1500 px wide get the short toolbar labels
+        # (Contrast / Large text; the test guest is 1280x800) and the install type is the ISO's edition ("Server - this ISO",
+        # "Desktop (XFCE) - this ISO"), no longer "Server (default)"
+        want_any = [("Next",), ("Abort",), ("High contrast", "Contrast"), ("Larger text", "Large text"), ("Server - this ISO", "Server (default)"),
+                    ("1  Keyboard",), (f"{len(pages) or 11}  Finish",)]
+        want = [n for g in want_any for n in g]
         n, missing = 0, want
         for _ in range(10):                       # the toolkit registers with the accessibility bus a few seconds after the first frame
-            n, missing = self.gnames(vm, *want)
+            n, absent = self.gnames(vm, *want)
+            missing = [g[0] for g in want_any if all(x in absent for x in g)]
             if n > 40 and not missing:
                 break
             time.sleep(6)
@@ -1889,10 +1895,10 @@ class Runner:
         if a.console_open:
             self.gfocus(vm, "Open console menu"); self.gkey(vm, "spc")
         self.gshot(vm, "hardening-advanced", "Hardening with Advanced options (risky options OFF by default, with warnings)")
-        for name, shot, desc in (("High contrast", "hardening-high-contrast", "High-contrast theme (accessibility switch, top right)"),
-                                 ("Larger text", "hardening-larger-text", "Larger text (accessibility switch, top right)")):
+        for name, shot, desc in ((("High contrast", "Contrast"), "hardening-high-contrast", "High-contrast theme (accessibility switch, top right)"),
+                                 (("Larger text", "Large text"), "hardening-larger-text", "Larger text (accessibility switch, top right)")):
             ok = self.gfocus(vm, name)
-            self.step(f"gui-a11y-{name.split()[0].lower()}-switch", ok, f"'{name}' reachable with the keyboard")
+            self.step(f"gui-a11y-{name[0].split()[0].lower()}-switch", ok, f"'{name[0]}' reachable with the keyboard")
             self.gkey(vm, "spc", pause=2)
             self.gshot(vm, shot, desc)
             self.gkey(vm, "spc", pause=2)
