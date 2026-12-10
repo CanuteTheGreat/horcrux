@@ -17,7 +17,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends libcairo2-dev l
         libgbm-dev libdrm-dev librsvg2-dev libglib2.0-dev git && rm -rf /var/lib/apt/lists/*
 ARG TINY_DFR_REF=a79f2f43e6c6a9b855968e54eb243c20642ebc89
 ARG T2FANRD_REF=48baf962697ec3d4d969c74cf601ee8e15b7aeaa
-RUN --mount=type=cache,target=/cache/t2target --mount=type=cache,target=/usr/local/cargo/registry --mount=type=cache,target=/usr/local/cargo/git \
+RUN --mount=type=cache,target=/cache/t2target,sharing=locked --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked --mount=type=cache,target=/usr/local/cargo/git,sharing=locked \
     set -e; mkdir -p /out/usr/bin /out/usr/share/tiny-dfr /out/usr/lib/udev/rules.d /w; \
     case "$(uname -m)" in x86_64) export RUSTFLAGS="-C target-cpu=x86-64-v2";; aarch64) export RUSTFLAGS="-C target-cpu=generic";; *) echo "no T2 userland on this arch"; exit 0;; esac; \
     export CARGO_TARGET_DIR=/cache/t2target; \
@@ -30,8 +30,9 @@ WORKDIR /src
 COPY . .
 ENV CARGO_TARGET_DIR=/cache/target CARGO_PROFILE_RELEASE_DEBUG=0
 ARG JOBS=4
-RUN --mount=type=cache,target=/cache/target --mount=type=cache,target=/usr/local/cargo/registry --mount=type=cache,target=/usr/local/cargo/git \
+RUN --mount=type=cache,target=/cache/target,sharing=locked --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked --mount=type=cache,target=/usr/local/cargo/git,sharing=locked \
     set -e; export CARGO_BUILD_JOBS=${JOBS}; \
+    for i in 1 2 3; do cargo fetch --locked && break || { echo "cargo fetch failed (try $i), clearing unpacked registry sources (stale half-unpacked crate from an interrupted build)"; rm -rf /usr/local/cargo/registry/src; [ $i = 3 ] && exit 1; }; done; \
     case "$(uname -m)" in x86_64) cpu=x86-64-v2; trip=X86_64_UNKNOWN_LINUX_GNU;; aarch64) cpu=generic; trip=AARCH64_UNKNOWN_LINUX_GNU;; riscv64) cpu=generic-rv64; trip=RISCV64GC_UNKNOWN_LINUX_GNU;; *) echo "unsupported arch"; exit 1;; esac; \
     export CARGO_TARGET_${trip}_RUSTFLAGS="-C target-cpu=$cpu"; \
     cargo build --release -p horcrux-api -p horcrux-cli; \
