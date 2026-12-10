@@ -506,6 +506,20 @@ psk_file = "bundle:secrets/office.psk"
 Tested by `build/live-iso/common/machine-profile-test.py` (QEMU: stock ISO + profile, unlock, packages, groups, greeter, a declarative
 add/remove as generations 2 and 3; `--fake-t2` adds a synthetic Mac EFI partition and checks the T2 layer and the firmware package).
 
+### Adding offline packs to an existing stick
+
+A stick that is already a raw `dd` of the ISO (or a `mk-answer-stick.py` stick) can carry the offline packs (`offline/binpkgs/`,
+`gentoo.tar.xz`, `manifest.json`) in an extra `HORCRUX-PROFILE` partition after the ISO, without rewriting it:
+
+```
+tools/offline-packs/hx-packs.py make-bundle --payload DIR_with_offline/ --out bundle/ [--profile profile.toml]
+tools/offline-packs/hx-packs.py add --disk /dev/disk/by-id/usb-... --bundle bundle/ [--dry-run] [--fill]
+tools/offline-packs/hx-packs.py verify --disk /dev/disk/by-id/usb-...     # VERIFY-OK n files bytes
+```
+
+`add` only appends/replaces the `HORCRUX-PROFILE` partition (the ISO partitions are hashed before and after and must be identical) and
+refuses non-GPT sticks, foreign partitions, non-removable or non-USB disks. `remove` deletes just that partition. See `tools/offline-packs/README.md`.
+
 ## XFCE edition
 
 `horcrux-xfce-openrc-daily-x86_64.iso` is the server core plus XFCE on X11 with the LightDM GTK greeter (OpenRC + elogind; no GNOME stack, no CUPS/avahi/virt-manager),
