@@ -372,8 +372,7 @@ pub fn App() -> impl IntoView {
             </main>
 
             <footer class="footer" class:logged-out=move || use_location().pathname.get() == "/login">
-                <p>"Horcrux v" {env!("CARGO_PKG_VERSION")} " - Built with Rust + Leptos"</p>
-                <p>"50,000+ lines of memory-safe code"</p>
+                <p>"Horcrux v" {env!("CARGO_PKG_VERSION")}</p>
             </footer>
         </Router>
     }
