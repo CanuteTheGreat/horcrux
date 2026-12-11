@@ -102,9 +102,9 @@ class PackRun(ZE.ZRun):
             ok = vm.expect_raw(r"Serial console \(ttyS0", 120)
             time.sleep(2)
             good, why = qt.grub_serial_keys(vm, ["s", "4"], r"Automated install")
-            m = vm.expect_raw(r"AUTOINSTALL-(OK|FAILED[^\n]*)|offline payload[^\n]*", 900)
+            m = vm.expect_raw(r"AUTOINSTALL-(OK|FAILED[^\n]*)", 900)
             txt = m.group(0).decode(errors="replace") if m else "no verdict"
-            self.step("corrupt-bundle-refused-with-a-clear-message", bool(m) and "AUTOINSTALL-OK" not in txt and "offline payload" in open(log, errors="replace").read(), txt[:300])
+            self.step("corrupt-bundle-refused-with-a-clear-message", bool(m) and "AUTOINSTALL-OK" not in txt and "nothing was written to the disk" in open(log, errors="replace").read(), txt[:300])
             time.sleep(5)
         finally:
             if vm.alive():
