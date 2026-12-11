@@ -178,9 +178,19 @@ jobs:
           # dependents are rebuilt. --no-shuffle keeps runs comparable
           # week to week.
           set +e
-          cargo mutants -p "$pkg" --test-workspace=true --all-features $files $diff $shard --jobs 2 --no-shuffle \
-            --cargo-arg=--lib --timeout-multiplier 3 --minimum-test-timeout 300 --output /tmp/mutants
-          rc=$?
+          # 2026-12-11 (run 12467): shards 1, 2, 4 and 5 of vm-runtime were SIGKILLed (exit 137, "Killed cargo mutants") 14-36 min in, on
+          # loaded shared hosts, so no outcomes were saved and the merged mutation-score job died on fail-on-cache-miss. A SIGKILL is the
+          # host (OOM / container reaped), not a verdict on any mutant: rerun the same shard from scratch (same mutants, nothing skipped,
+          # same timeouts, same floor), twice at --jobs 2 and then at --jobs 1 (half the memory). Only exit 137 is retried.
+          for attempt in 1 2 3; do
+            rm -rf /tmp/mutants
+            mj=2; [ "$attempt" = 3 ] && mj=1
+            cargo mutants -p "$pkg" --test-workspace=true --all-features $files $diff $shard --jobs "$mj" --no-shuffle \
+              --cargo-arg=--lib --timeout-multiplier 3 --minimum-test-timeout 300 --output /tmp/mutants
+            rc=$?
+            [ "$rc" = 137 ] || break
+            echo "cargo-mutants was SIGKILLed (137) on attempt $attempt; rerunning the shard" >&2
+          done
           set -e
           echo "cargo-mutants exit $rc (2 = missed mutants, 3 = timeouts: scored below)"
           if [ -f /tmp/mutants/mutants.out/outcomes.json ]; then
