@@ -100,6 +100,8 @@ jobs:
             bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
           fi
       - name: Upload server-openrc-aarch64-handoff
+        id: up_server_openrc_aarch64_handoff_1
+        continue-on-error: true
         if: ${{ steps.b.outputs.skip != 'yes' }}
         uses: actions/upload-artifact@v3
         with:
@@ -107,8 +109,62 @@ jobs:
           path: handoff/
           retention-days: 1
           if-no-files-found: error
+      - name: Upload server-openrc-aarch64-handoff (retry 2 after B2 500)
+        id: up_server_openrc_aarch64_handoff_2
+        continue-on-error: true
+        if: ${{ (steps.b.outputs.skip != 'yes') && steps.up_server_openrc_aarch64_handoff_1.outcome == 'failure' }}
+        run: sleep 45
+      - name: Upload server-openrc-aarch64-handoff (attempt 2)
+        id: up_server_openrc_aarch64_handoff_2u
+        continue-on-error: true
+        if: ${{ (steps.b.outputs.skip != 'yes') && steps.up_server_openrc_aarch64_handoff_1.outcome == 'failure' }}
+        uses: actions/upload-artifact@v3
+        with:
+          name: server-openrc-aarch64-handoff
+          path: handoff/
+          retention-days: 1
+          if-no-files-found: error
+      - name: Pause before upload attempt 3 of server-openrc-aarch64-handoff
+        if: ${{ (steps.b.outputs.skip != 'yes') && steps.up_server_openrc_aarch64_handoff_2u.outcome == 'failure' }}
+        run: sleep 120
+      - name: Upload server-openrc-aarch64-handoff (attempt 3)
+        if: ${{ (steps.b.outputs.skip != 'yes') && steps.up_server_openrc_aarch64_handoff_2u.outcome == 'failure' }}
+        uses: actions/upload-artifact@v3
+        with:
+          name: server-openrc-aarch64-handoff
+          path: handoff/
+          retention-days: 1
+          if-no-files-found: error
       - name: Upload server-openrc-aarch64-p-build
+        id: up_server_openrc_aarch64_p_build_1
+        continue-on-error: true
         if: ${{ always() && steps.b.outputs.skip != 'yes' }}
+        uses: actions/upload-artifact@v3
+        with:
+          name: server-openrc-aarch64-p-build
+          path: phase-out/
+          retention-days: 1
+          if-no-files-found: ignore
+      - name: Upload server-openrc-aarch64-p-build (retry 2 after B2 500)
+        id: up_server_openrc_aarch64_p_build_2
+        continue-on-error: true
+        if: ${{ (always() && steps.b.outputs.skip != 'yes') && steps.up_server_openrc_aarch64_p_build_1.outcome == 'failure' }}
+        run: sleep 45
+      - name: Upload server-openrc-aarch64-p-build (attempt 2)
+        id: up_server_openrc_aarch64_p_build_2u
+        continue-on-error: true
+        if: ${{ (always() && steps.b.outputs.skip != 'yes') && steps.up_server_openrc_aarch64_p_build_1.outcome == 'failure' }}
+        uses: actions/upload-artifact@v3
+        with:
+          name: server-openrc-aarch64-p-build
+          path: phase-out/
+          retention-days: 1
+          if-no-files-found: ignore
+      - name: Pause before upload attempt 3 of server-openrc-aarch64-p-build
+        if: ${{ (always() && steps.b.outputs.skip != 'yes') && steps.up_server_openrc_aarch64_p_build_2u.outcome == 'failure' }}
+        run: sleep 120
+      - name: Upload server-openrc-aarch64-p-build (attempt 3)
+        if: ${{ (always() && steps.b.outputs.skip != 'yes') && steps.up_server_openrc_aarch64_p_build_2u.outcome == 'failure' }}
         uses: actions/upload-artifact@v3
         with:
           name: server-openrc-aarch64-p-build
@@ -165,7 +221,35 @@ jobs:
             bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
           fi
       - name: Upload server-openrc-aarch64-p-t1
+        id: up_server_openrc_aarch64_p_t1_1
+        continue-on-error: true
         if: ${{ always() }}
+        uses: actions/upload-artifact@v3
+        with:
+          name: server-openrc-aarch64-p-t1
+          path: phase-out/
+          retention-days: 1
+          if-no-files-found: ignore
+      - name: Upload server-openrc-aarch64-p-t1 (retry 2 after B2 500)
+        id: up_server_openrc_aarch64_p_t1_2
+        continue-on-error: true
+        if: ${{ (always()) && steps.up_server_openrc_aarch64_p_t1_1.outcome == 'failure' }}
+        run: sleep 45
+      - name: Upload server-openrc-aarch64-p-t1 (attempt 2)
+        id: up_server_openrc_aarch64_p_t1_2u
+        continue-on-error: true
+        if: ${{ (always()) && steps.up_server_openrc_aarch64_p_t1_1.outcome == 'failure' }}
+        uses: actions/upload-artifact@v3
+        with:
+          name: server-openrc-aarch64-p-t1
+          path: phase-out/
+          retention-days: 1
+          if-no-files-found: ignore
+      - name: Pause before upload attempt 3 of server-openrc-aarch64-p-t1
+        if: ${{ (always()) && steps.up_server_openrc_aarch64_p_t1_2u.outcome == 'failure' }}
+        run: sleep 120
+      - name: Upload server-openrc-aarch64-p-t1 (attempt 3)
+        if: ${{ (always()) && steps.up_server_openrc_aarch64_p_t1_2u.outcome == 'failure' }}
         uses: actions/upload-artifact@v3
         with:
           name: server-openrc-aarch64-p-t1
@@ -222,7 +306,35 @@ jobs:
             bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
           fi
       - name: Upload server-openrc-aarch64-p-t2
+        id: up_server_openrc_aarch64_p_t2_1
+        continue-on-error: true
         if: ${{ always() }}
+        uses: actions/upload-artifact@v3
+        with:
+          name: server-openrc-aarch64-p-t2
+          path: phase-out/
+          retention-days: 1
+          if-no-files-found: ignore
+      - name: Upload server-openrc-aarch64-p-t2 (retry 2 after B2 500)
+        id: up_server_openrc_aarch64_p_t2_2
+        continue-on-error: true
+        if: ${{ (always()) && steps.up_server_openrc_aarch64_p_t2_1.outcome == 'failure' }}
+        run: sleep 45
+      - name: Upload server-openrc-aarch64-p-t2 (attempt 2)
+        id: up_server_openrc_aarch64_p_t2_2u
+        continue-on-error: true
+        if: ${{ (always()) && steps.up_server_openrc_aarch64_p_t2_1.outcome == 'failure' }}
+        uses: actions/upload-artifact@v3
+        with:
+          name: server-openrc-aarch64-p-t2
+          path: phase-out/
+          retention-days: 1
+          if-no-files-found: ignore
+      - name: Pause before upload attempt 3 of server-openrc-aarch64-p-t2
+        if: ${{ (always()) && steps.up_server_openrc_aarch64_p_t2_2u.outcome == 'failure' }}
+        run: sleep 120
+      - name: Upload server-openrc-aarch64-p-t2 (attempt 3)
+        if: ${{ (always()) && steps.up_server_openrc_aarch64_p_t2_2u.outcome == 'failure' }}
         uses: actions/upload-artifact@v3
         with:
           name: server-openrc-aarch64-p-t2
@@ -279,7 +391,35 @@ jobs:
             bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
           fi
       - name: Upload server-openrc-aarch64-p-t3
+        id: up_server_openrc_aarch64_p_t3_1
+        continue-on-error: true
         if: ${{ always() }}
+        uses: actions/upload-artifact@v3
+        with:
+          name: server-openrc-aarch64-p-t3
+          path: phase-out/
+          retention-days: 1
+          if-no-files-found: ignore
+      - name: Upload server-openrc-aarch64-p-t3 (retry 2 after B2 500)
+        id: up_server_openrc_aarch64_p_t3_2
+        continue-on-error: true
+        if: ${{ (always()) && steps.up_server_openrc_aarch64_p_t3_1.outcome == 'failure' }}
+        run: sleep 45
+      - name: Upload server-openrc-aarch64-p-t3 (attempt 2)
+        id: up_server_openrc_aarch64_p_t3_2u
+        continue-on-error: true
+        if: ${{ (always()) && steps.up_server_openrc_aarch64_p_t3_1.outcome == 'failure' }}
+        uses: actions/upload-artifact@v3
+        with:
+          name: server-openrc-aarch64-p-t3
+          path: phase-out/
+          retention-days: 1
+          if-no-files-found: ignore
+      - name: Pause before upload attempt 3 of server-openrc-aarch64-p-t3
+        if: ${{ (always()) && steps.up_server_openrc_aarch64_p_t3_2u.outcome == 'failure' }}
+        run: sleep 120
+      - name: Upload server-openrc-aarch64-p-t3 (attempt 3)
+        if: ${{ (always()) && steps.up_server_openrc_aarch64_p_t3_2u.outcome == 'failure' }}
         uses: actions/upload-artifact@v3
         with:
           name: server-openrc-aarch64-p-t3
@@ -417,6 +557,8 @@ jobs:
             bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
           fi
       - name: Upload server-openrc-x86_64-handoff
+        id: up_server_openrc_x86_64_handoff_1
+        continue-on-error: true
         if: ${{ steps.b.outputs.skip != 'yes' }}
         uses: actions/upload-artifact@v3
         with:
@@ -424,8 +566,62 @@ jobs:
           path: handoff/
           retention-days: 1
           if-no-files-found: error
+      - name: Upload server-openrc-x86_64-handoff (retry 2 after B2 500)
+        id: up_server_openrc_x86_64_handoff_2
+        continue-on-error: true
+        if: ${{ (steps.b.outputs.skip != 'yes') && steps.up_server_openrc_x86_64_handoff_1.outcome == 'failure' }}
+        run: sleep 45
+      - name: Upload server-openrc-x86_64-handoff (attempt 2)
+        id: up_server_openrc_x86_64_handoff_2u
+        continue-on-error: true
+        if: ${{ (steps.b.outputs.skip != 'yes') && steps.up_server_openrc_x86_64_handoff_1.outcome == 'failure' }}
+        uses: actions/upload-artifact@v3
+        with:
+          name: server-openrc-x86_64-handoff
+          path: handoff/
+          retention-days: 1
+          if-no-files-found: error
+      - name: Pause before upload attempt 3 of server-openrc-x86_64-handoff
+        if: ${{ (steps.b.outputs.skip != 'yes') && steps.up_server_openrc_x86_64_handoff_2u.outcome == 'failure' }}
+        run: sleep 120
+      - name: Upload server-openrc-x86_64-handoff (attempt 3)
+        if: ${{ (steps.b.outputs.skip != 'yes') && steps.up_server_openrc_x86_64_handoff_2u.outcome == 'failure' }}
+        uses: actions/upload-artifact@v3
+        with:
+          name: server-openrc-x86_64-handoff
+          path: handoff/
+          retention-days: 1
+          if-no-files-found: error
       - name: Upload server-openrc-x86_64-p-build
+        id: up_server_openrc_x86_64_p_build_1
+        continue-on-error: true
         if: ${{ always() && steps.b.outputs.skip != 'yes' }}
+        uses: actions/upload-artifact@v3
+        with:
+          name: server-openrc-x86_64-p-build
+          path: phase-out/
+          retention-days: 1
+          if-no-files-found: ignore
+      - name: Upload server-openrc-x86_64-p-build (retry 2 after B2 500)
+        id: up_server_openrc_x86_64_p_build_2
+        continue-on-error: true
+        if: ${{ (always() && steps.b.outputs.skip != 'yes') && steps.up_server_openrc_x86_64_p_build_1.outcome == 'failure' }}
+        run: sleep 45
+      - name: Upload server-openrc-x86_64-p-build (attempt 2)
+        id: up_server_openrc_x86_64_p_build_2u
+        continue-on-error: true
+        if: ${{ (always() && steps.b.outputs.skip != 'yes') && steps.up_server_openrc_x86_64_p_build_1.outcome == 'failure' }}
+        uses: actions/upload-artifact@v3
+        with:
+          name: server-openrc-x86_64-p-build
+          path: phase-out/
+          retention-days: 1
+          if-no-files-found: ignore
+      - name: Pause before upload attempt 3 of server-openrc-x86_64-p-build
+        if: ${{ (always() && steps.b.outputs.skip != 'yes') && steps.up_server_openrc_x86_64_p_build_2u.outcome == 'failure' }}
+        run: sleep 120
+      - name: Upload server-openrc-x86_64-p-build (attempt 3)
+        if: ${{ (always() && steps.b.outputs.skip != 'yes') && steps.up_server_openrc_x86_64_p_build_2u.outcome == 'failure' }}
         uses: actions/upload-artifact@v3
         with:
           name: server-openrc-x86_64-p-build
@@ -482,7 +678,35 @@ jobs:
             bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
           fi
       - name: Upload server-openrc-x86_64-p-t1
+        id: up_server_openrc_x86_64_p_t1_1
+        continue-on-error: true
         if: ${{ always() }}
+        uses: actions/upload-artifact@v3
+        with:
+          name: server-openrc-x86_64-p-t1
+          path: phase-out/
+          retention-days: 1
+          if-no-files-found: ignore
+      - name: Upload server-openrc-x86_64-p-t1 (retry 2 after B2 500)
+        id: up_server_openrc_x86_64_p_t1_2
+        continue-on-error: true
+        if: ${{ (always()) && steps.up_server_openrc_x86_64_p_t1_1.outcome == 'failure' }}
+        run: sleep 45
+      - name: Upload server-openrc-x86_64-p-t1 (attempt 2)
+        id: up_server_openrc_x86_64_p_t1_2u
+        continue-on-error: true
+        if: ${{ (always()) && steps.up_server_openrc_x86_64_p_t1_1.outcome == 'failure' }}
+        uses: actions/upload-artifact@v3
+        with:
+          name: server-openrc-x86_64-p-t1
+          path: phase-out/
+          retention-days: 1
+          if-no-files-found: ignore
+      - name: Pause before upload attempt 3 of server-openrc-x86_64-p-t1
+        if: ${{ (always()) && steps.up_server_openrc_x86_64_p_t1_2u.outcome == 'failure' }}
+        run: sleep 120
+      - name: Upload server-openrc-x86_64-p-t1 (attempt 3)
+        if: ${{ (always()) && steps.up_server_openrc_x86_64_p_t1_2u.outcome == 'failure' }}
         uses: actions/upload-artifact@v3
         with:
           name: server-openrc-x86_64-p-t1
@@ -539,7 +763,35 @@ jobs:
             bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
           fi
       - name: Upload server-openrc-x86_64-p-t2
+        id: up_server_openrc_x86_64_p_t2_1
+        continue-on-error: true
         if: ${{ always() }}
+        uses: actions/upload-artifact@v3
+        with:
+          name: server-openrc-x86_64-p-t2
+          path: phase-out/
+          retention-days: 1
+          if-no-files-found: ignore
+      - name: Upload server-openrc-x86_64-p-t2 (retry 2 after B2 500)
+        id: up_server_openrc_x86_64_p_t2_2
+        continue-on-error: true
+        if: ${{ (always()) && steps.up_server_openrc_x86_64_p_t2_1.outcome == 'failure' }}
+        run: sleep 45
+      - name: Upload server-openrc-x86_64-p-t2 (attempt 2)
+        id: up_server_openrc_x86_64_p_t2_2u
+        continue-on-error: true
+        if: ${{ (always()) && steps.up_server_openrc_x86_64_p_t2_1.outcome == 'failure' }}
+        uses: actions/upload-artifact@v3
+        with:
+          name: server-openrc-x86_64-p-t2
+          path: phase-out/
+          retention-days: 1
+          if-no-files-found: ignore
+      - name: Pause before upload attempt 3 of server-openrc-x86_64-p-t2
+        if: ${{ (always()) && steps.up_server_openrc_x86_64_p_t2_2u.outcome == 'failure' }}
+        run: sleep 120
+      - name: Upload server-openrc-x86_64-p-t2 (attempt 3)
+        if: ${{ (always()) && steps.up_server_openrc_x86_64_p_t2_2u.outcome == 'failure' }}
         uses: actions/upload-artifact@v3
         with:
           name: server-openrc-x86_64-p-t2
@@ -596,7 +848,35 @@ jobs:
             bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
           fi
       - name: Upload server-openrc-x86_64-p-t3
+        id: up_server_openrc_x86_64_p_t3_1
+        continue-on-error: true
         if: ${{ always() }}
+        uses: actions/upload-artifact@v3
+        with:
+          name: server-openrc-x86_64-p-t3
+          path: phase-out/
+          retention-days: 1
+          if-no-files-found: ignore
+      - name: Upload server-openrc-x86_64-p-t3 (retry 2 after B2 500)
+        id: up_server_openrc_x86_64_p_t3_2
+        continue-on-error: true
+        if: ${{ (always()) && steps.up_server_openrc_x86_64_p_t3_1.outcome == 'failure' }}
+        run: sleep 45
+      - name: Upload server-openrc-x86_64-p-t3 (attempt 2)
+        id: up_server_openrc_x86_64_p_t3_2u
+        continue-on-error: true
+        if: ${{ (always()) && steps.up_server_openrc_x86_64_p_t3_1.outcome == 'failure' }}
+        uses: actions/upload-artifact@v3
+        with:
+          name: server-openrc-x86_64-p-t3
+          path: phase-out/
+          retention-days: 1
+          if-no-files-found: ignore
+      - name: Pause before upload attempt 3 of server-openrc-x86_64-p-t3
+        if: ${{ (always()) && steps.up_server_openrc_x86_64_p_t3_2u.outcome == 'failure' }}
+        run: sleep 120
+      - name: Upload server-openrc-x86_64-p-t3 (attempt 3)
+        if: ${{ (always()) && steps.up_server_openrc_x86_64_p_t3_2u.outcome == 'failure' }}
         uses: actions/upload-artifact@v3
         with:
           name: server-openrc-x86_64-p-t3
@@ -653,7 +933,35 @@ jobs:
             bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
           fi
       - name: Upload server-openrc-x86_64-p-t4
+        id: up_server_openrc_x86_64_p_t4_1
+        continue-on-error: true
         if: ${{ always() }}
+        uses: actions/upload-artifact@v3
+        with:
+          name: server-openrc-x86_64-p-t4
+          path: phase-out/
+          retention-days: 1
+          if-no-files-found: ignore
+      - name: Upload server-openrc-x86_64-p-t4 (retry 2 after B2 500)
+        id: up_server_openrc_x86_64_p_t4_2
+        continue-on-error: true
+        if: ${{ (always()) && steps.up_server_openrc_x86_64_p_t4_1.outcome == 'failure' }}
+        run: sleep 45
+      - name: Upload server-openrc-x86_64-p-t4 (attempt 2)
+        id: up_server_openrc_x86_64_p_t4_2u
+        continue-on-error: true
+        if: ${{ (always()) && steps.up_server_openrc_x86_64_p_t4_1.outcome == 'failure' }}
+        uses: actions/upload-artifact@v3
+        with:
+          name: server-openrc-x86_64-p-t4
+          path: phase-out/
+          retention-days: 1
+          if-no-files-found: ignore
+      - name: Pause before upload attempt 3 of server-openrc-x86_64-p-t4
+        if: ${{ (always()) && steps.up_server_openrc_x86_64_p_t4_2u.outcome == 'failure' }}
+        run: sleep 120
+      - name: Upload server-openrc-x86_64-p-t4 (attempt 3)
+        if: ${{ (always()) && steps.up_server_openrc_x86_64_p_t4_2u.outcome == 'failure' }}
         uses: actions/upload-artifact@v3
         with:
           name: server-openrc-x86_64-p-t4
@@ -710,7 +1018,35 @@ jobs:
             bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
           fi
       - name: Upload server-openrc-x86_64-p-t5
+        id: up_server_openrc_x86_64_p_t5_1
+        continue-on-error: true
         if: ${{ always() }}
+        uses: actions/upload-artifact@v3
+        with:
+          name: server-openrc-x86_64-p-t5
+          path: phase-out/
+          retention-days: 1
+          if-no-files-found: ignore
+      - name: Upload server-openrc-x86_64-p-t5 (retry 2 after B2 500)
+        id: up_server_openrc_x86_64_p_t5_2
+        continue-on-error: true
+        if: ${{ (always()) && steps.up_server_openrc_x86_64_p_t5_1.outcome == 'failure' }}
+        run: sleep 45
+      - name: Upload server-openrc-x86_64-p-t5 (attempt 2)
+        id: up_server_openrc_x86_64_p_t5_2u
+        continue-on-error: true
+        if: ${{ (always()) && steps.up_server_openrc_x86_64_p_t5_1.outcome == 'failure' }}
+        uses: actions/upload-artifact@v3
+        with:
+          name: server-openrc-x86_64-p-t5
+          path: phase-out/
+          retention-days: 1
+          if-no-files-found: ignore
+      - name: Pause before upload attempt 3 of server-openrc-x86_64-p-t5
+        if: ${{ (always()) && steps.up_server_openrc_x86_64_p_t5_2u.outcome == 'failure' }}
+        run: sleep 120
+      - name: Upload server-openrc-x86_64-p-t5 (attempt 3)
+        if: ${{ (always()) && steps.up_server_openrc_x86_64_p_t5_2u.outcome == 'failure' }}
         uses: actions/upload-artifact@v3
         with:
           name: server-openrc-x86_64-p-t5
@@ -861,6 +1197,8 @@ jobs:
             bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
           fi
       - name: Upload server-systemd-aarch64-handoff
+        id: up_server_systemd_aarch64_handoff_1
+        continue-on-error: true
         if: ${{ steps.b.outputs.skip != 'yes' }}
         uses: actions/upload-artifact@v3
         with:
@@ -868,8 +1206,62 @@ jobs:
           path: handoff/
           retention-days: 1
           if-no-files-found: error
+      - name: Upload server-systemd-aarch64-handoff (retry 2 after B2 500)
+        id: up_server_systemd_aarch64_handoff_2
+        continue-on-error: true
+        if: ${{ (steps.b.outputs.skip != 'yes') && steps.up_server_systemd_aarch64_handoff_1.outcome == 'failure' }}
+        run: sleep 45
+      - name: Upload server-systemd-aarch64-handoff (attempt 2)
+        id: up_server_systemd_aarch64_handoff_2u
+        continue-on-error: true
+        if: ${{ (steps.b.outputs.skip != 'yes') && steps.up_server_systemd_aarch64_handoff_1.outcome == 'failure' }}
+        uses: actions/upload-artifact@v3
+        with:
+          name: server-systemd-aarch64-handoff
+          path: handoff/
+          retention-days: 1
+          if-no-files-found: error
+      - name: Pause before upload attempt 3 of server-systemd-aarch64-handoff
+        if: ${{ (steps.b.outputs.skip != 'yes') && steps.up_server_systemd_aarch64_handoff_2u.outcome == 'failure' }}
+        run: sleep 120
+      - name: Upload server-systemd-aarch64-handoff (attempt 3)
+        if: ${{ (steps.b.outputs.skip != 'yes') && steps.up_server_systemd_aarch64_handoff_2u.outcome == 'failure' }}
+        uses: actions/upload-artifact@v3
+        with:
+          name: server-systemd-aarch64-handoff
+          path: handoff/
+          retention-days: 1
+          if-no-files-found: error
       - name: Upload server-systemd-aarch64-p-build
+        id: up_server_systemd_aarch64_p_build_1
+        continue-on-error: true
         if: ${{ always() && steps.b.outputs.skip != 'yes' }}
+        uses: actions/upload-artifact@v3
+        with:
+          name: server-systemd-aarch64-p-build
+          path: phase-out/
+          retention-days: 1
+          if-no-files-found: ignore
+      - name: Upload server-systemd-aarch64-p-build (retry 2 after B2 500)
+        id: up_server_systemd_aarch64_p_build_2
+        continue-on-error: true
+        if: ${{ (always() && steps.b.outputs.skip != 'yes') && steps.up_server_systemd_aarch64_p_build_1.outcome == 'failure' }}
+        run: sleep 45
+      - name: Upload server-systemd-aarch64-p-build (attempt 2)
+        id: up_server_systemd_aarch64_p_build_2u
+        continue-on-error: true
+        if: ${{ (always() && steps.b.outputs.skip != 'yes') && steps.up_server_systemd_aarch64_p_build_1.outcome == 'failure' }}
+        uses: actions/upload-artifact@v3
+        with:
+          name: server-systemd-aarch64-p-build
+          path: phase-out/
+          retention-days: 1
+          if-no-files-found: ignore
+      - name: Pause before upload attempt 3 of server-systemd-aarch64-p-build
+        if: ${{ (always() && steps.b.outputs.skip != 'yes') && steps.up_server_systemd_aarch64_p_build_2u.outcome == 'failure' }}
+        run: sleep 120
+      - name: Upload server-systemd-aarch64-p-build (attempt 3)
+        if: ${{ (always() && steps.b.outputs.skip != 'yes') && steps.up_server_systemd_aarch64_p_build_2u.outcome == 'failure' }}
         uses: actions/upload-artifact@v3
         with:
           name: server-systemd-aarch64-p-build
@@ -927,7 +1319,35 @@ jobs:
             bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
           fi
       - name: Upload server-systemd-aarch64-p-t1
+        id: up_server_systemd_aarch64_p_t1_1
+        continue-on-error: true
         if: ${{ always() }}
+        uses: actions/upload-artifact@v3
+        with:
+          name: server-systemd-aarch64-p-t1
+          path: phase-out/
+          retention-days: 1
+          if-no-files-found: ignore
+      - name: Upload server-systemd-aarch64-p-t1 (retry 2 after B2 500)
+        id: up_server_systemd_aarch64_p_t1_2
+        continue-on-error: true
+        if: ${{ (always()) && steps.up_server_systemd_aarch64_p_t1_1.outcome == 'failure' }}
+        run: sleep 45
+      - name: Upload server-systemd-aarch64-p-t1 (attempt 2)
+        id: up_server_systemd_aarch64_p_t1_2u
+        continue-on-error: true
+        if: ${{ (always()) && steps.up_server_systemd_aarch64_p_t1_1.outcome == 'failure' }}
+        uses: actions/upload-artifact@v3
+        with:
+          name: server-systemd-aarch64-p-t1
+          path: phase-out/
+          retention-days: 1
+          if-no-files-found: ignore
+      - name: Pause before upload attempt 3 of server-systemd-aarch64-p-t1
+        if: ${{ (always()) && steps.up_server_systemd_aarch64_p_t1_2u.outcome == 'failure' }}
+        run: sleep 120
+      - name: Upload server-systemd-aarch64-p-t1 (attempt 3)
+        if: ${{ (always()) && steps.up_server_systemd_aarch64_p_t1_2u.outcome == 'failure' }}
         uses: actions/upload-artifact@v3
         with:
           name: server-systemd-aarch64-p-t1
@@ -985,7 +1405,35 @@ jobs:
             bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
           fi
       - name: Upload server-systemd-aarch64-p-t2
+        id: up_server_systemd_aarch64_p_t2_1
+        continue-on-error: true
         if: ${{ always() }}
+        uses: actions/upload-artifact@v3
+        with:
+          name: server-systemd-aarch64-p-t2
+          path: phase-out/
+          retention-days: 1
+          if-no-files-found: ignore
+      - name: Upload server-systemd-aarch64-p-t2 (retry 2 after B2 500)
+        id: up_server_systemd_aarch64_p_t2_2
+        continue-on-error: true
+        if: ${{ (always()) && steps.up_server_systemd_aarch64_p_t2_1.outcome == 'failure' }}
+        run: sleep 45
+      - name: Upload server-systemd-aarch64-p-t2 (attempt 2)
+        id: up_server_systemd_aarch64_p_t2_2u
+        continue-on-error: true
+        if: ${{ (always()) && steps.up_server_systemd_aarch64_p_t2_1.outcome == 'failure' }}
+        uses: actions/upload-artifact@v3
+        with:
+          name: server-systemd-aarch64-p-t2
+          path: phase-out/
+          retention-days: 1
+          if-no-files-found: ignore
+      - name: Pause before upload attempt 3 of server-systemd-aarch64-p-t2
+        if: ${{ (always()) && steps.up_server_systemd_aarch64_p_t2_2u.outcome == 'failure' }}
+        run: sleep 120
+      - name: Upload server-systemd-aarch64-p-t2 (attempt 3)
+        if: ${{ (always()) && steps.up_server_systemd_aarch64_p_t2_2u.outcome == 'failure' }}
         uses: actions/upload-artifact@v3
         with:
           name: server-systemd-aarch64-p-t2
@@ -1043,7 +1491,35 @@ jobs:
             bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
           fi
       - name: Upload server-systemd-aarch64-p-t3
+        id: up_server_systemd_aarch64_p_t3_1
+        continue-on-error: true
         if: ${{ always() }}
+        uses: actions/upload-artifact@v3
+        with:
+          name: server-systemd-aarch64-p-t3
+          path: phase-out/
+          retention-days: 1
+          if-no-files-found: ignore
+      - name: Upload server-systemd-aarch64-p-t3 (retry 2 after B2 500)
+        id: up_server_systemd_aarch64_p_t3_2
+        continue-on-error: true
+        if: ${{ (always()) && steps.up_server_systemd_aarch64_p_t3_1.outcome == 'failure' }}
+        run: sleep 45
+      - name: Upload server-systemd-aarch64-p-t3 (attempt 2)
+        id: up_server_systemd_aarch64_p_t3_2u
+        continue-on-error: true
+        if: ${{ (always()) && steps.up_server_systemd_aarch64_p_t3_1.outcome == 'failure' }}
+        uses: actions/upload-artifact@v3
+        with:
+          name: server-systemd-aarch64-p-t3
+          path: phase-out/
+          retention-days: 1
+          if-no-files-found: ignore
+      - name: Pause before upload attempt 3 of server-systemd-aarch64-p-t3
+        if: ${{ (always()) && steps.up_server_systemd_aarch64_p_t3_2u.outcome == 'failure' }}
+        run: sleep 120
+      - name: Upload server-systemd-aarch64-p-t3 (attempt 3)
+        if: ${{ (always()) && steps.up_server_systemd_aarch64_p_t3_2u.outcome == 'failure' }}
         uses: actions/upload-artifact@v3
         with:
           name: server-systemd-aarch64-p-t3
@@ -1183,6 +1659,8 @@ jobs:
             bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
           fi
       - name: Upload server-systemd-x86_64-handoff
+        id: up_server_systemd_x86_64_handoff_1
+        continue-on-error: true
         if: ${{ steps.b.outputs.skip != 'yes' }}
         uses: actions/upload-artifact@v3
         with:
@@ -1190,8 +1668,62 @@ jobs:
           path: handoff/
           retention-days: 1
           if-no-files-found: error
+      - name: Upload server-systemd-x86_64-handoff (retry 2 after B2 500)
+        id: up_server_systemd_x86_64_handoff_2
+        continue-on-error: true
+        if: ${{ (steps.b.outputs.skip != 'yes') && steps.up_server_systemd_x86_64_handoff_1.outcome == 'failure' }}
+        run: sleep 45
+      - name: Upload server-systemd-x86_64-handoff (attempt 2)
+        id: up_server_systemd_x86_64_handoff_2u
+        continue-on-error: true
+        if: ${{ (steps.b.outputs.skip != 'yes') && steps.up_server_systemd_x86_64_handoff_1.outcome == 'failure' }}
+        uses: actions/upload-artifact@v3
+        with:
+          name: server-systemd-x86_64-handoff
+          path: handoff/
+          retention-days: 1
+          if-no-files-found: error
+      - name: Pause before upload attempt 3 of server-systemd-x86_64-handoff
+        if: ${{ (steps.b.outputs.skip != 'yes') && steps.up_server_systemd_x86_64_handoff_2u.outcome == 'failure' }}
+        run: sleep 120
+      - name: Upload server-systemd-x86_64-handoff (attempt 3)
+        if: ${{ (steps.b.outputs.skip != 'yes') && steps.up_server_systemd_x86_64_handoff_2u.outcome == 'failure' }}
+        uses: actions/upload-artifact@v3
+        with:
+          name: server-systemd-x86_64-handoff
+          path: handoff/
+          retention-days: 1
+          if-no-files-found: error
       - name: Upload server-systemd-x86_64-p-build
+        id: up_server_systemd_x86_64_p_build_1
+        continue-on-error: true
         if: ${{ always() && steps.b.outputs.skip != 'yes' }}
+        uses: actions/upload-artifact@v3
+        with:
+          name: server-systemd-x86_64-p-build
+          path: phase-out/
+          retention-days: 1
+          if-no-files-found: ignore
+      - name: Upload server-systemd-x86_64-p-build (retry 2 after B2 500)
+        id: up_server_systemd_x86_64_p_build_2
+        continue-on-error: true
+        if: ${{ (always() && steps.b.outputs.skip != 'yes') && steps.up_server_systemd_x86_64_p_build_1.outcome == 'failure' }}
+        run: sleep 45
+      - name: Upload server-systemd-x86_64-p-build (attempt 2)
+        id: up_server_systemd_x86_64_p_build_2u
+        continue-on-error: true
+        if: ${{ (always() && steps.b.outputs.skip != 'yes') && steps.up_server_systemd_x86_64_p_build_1.outcome == 'failure' }}
+        uses: actions/upload-artifact@v3
+        with:
+          name: server-systemd-x86_64-p-build
+          path: phase-out/
+          retention-days: 1
+          if-no-files-found: ignore
+      - name: Pause before upload attempt 3 of server-systemd-x86_64-p-build
+        if: ${{ (always() && steps.b.outputs.skip != 'yes') && steps.up_server_systemd_x86_64_p_build_2u.outcome == 'failure' }}
+        run: sleep 120
+      - name: Upload server-systemd-x86_64-p-build (attempt 3)
+        if: ${{ (always() && steps.b.outputs.skip != 'yes') && steps.up_server_systemd_x86_64_p_build_2u.outcome == 'failure' }}
         uses: actions/upload-artifact@v3
         with:
           name: server-systemd-x86_64-p-build
@@ -1249,7 +1781,35 @@ jobs:
             bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
           fi
       - name: Upload server-systemd-x86_64-p-t1
+        id: up_server_systemd_x86_64_p_t1_1
+        continue-on-error: true
         if: ${{ always() }}
+        uses: actions/upload-artifact@v3
+        with:
+          name: server-systemd-x86_64-p-t1
+          path: phase-out/
+          retention-days: 1
+          if-no-files-found: ignore
+      - name: Upload server-systemd-x86_64-p-t1 (retry 2 after B2 500)
+        id: up_server_systemd_x86_64_p_t1_2
+        continue-on-error: true
+        if: ${{ (always()) && steps.up_server_systemd_x86_64_p_t1_1.outcome == 'failure' }}
+        run: sleep 45
+      - name: Upload server-systemd-x86_64-p-t1 (attempt 2)
+        id: up_server_systemd_x86_64_p_t1_2u
+        continue-on-error: true
+        if: ${{ (always()) && steps.up_server_systemd_x86_64_p_t1_1.outcome == 'failure' }}
+        uses: actions/upload-artifact@v3
+        with:
+          name: server-systemd-x86_64-p-t1
+          path: phase-out/
+          retention-days: 1
+          if-no-files-found: ignore
+      - name: Pause before upload attempt 3 of server-systemd-x86_64-p-t1
+        if: ${{ (always()) && steps.up_server_systemd_x86_64_p_t1_2u.outcome == 'failure' }}
+        run: sleep 120
+      - name: Upload server-systemd-x86_64-p-t1 (attempt 3)
+        if: ${{ (always()) && steps.up_server_systemd_x86_64_p_t1_2u.outcome == 'failure' }}
         uses: actions/upload-artifact@v3
         with:
           name: server-systemd-x86_64-p-t1
@@ -1307,7 +1867,35 @@ jobs:
             bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
           fi
       - name: Upload server-systemd-x86_64-p-t2
+        id: up_server_systemd_x86_64_p_t2_1
+        continue-on-error: true
         if: ${{ always() }}
+        uses: actions/upload-artifact@v3
+        with:
+          name: server-systemd-x86_64-p-t2
+          path: phase-out/
+          retention-days: 1
+          if-no-files-found: ignore
+      - name: Upload server-systemd-x86_64-p-t2 (retry 2 after B2 500)
+        id: up_server_systemd_x86_64_p_t2_2
+        continue-on-error: true
+        if: ${{ (always()) && steps.up_server_systemd_x86_64_p_t2_1.outcome == 'failure' }}
+        run: sleep 45
+      - name: Upload server-systemd-x86_64-p-t2 (attempt 2)
+        id: up_server_systemd_x86_64_p_t2_2u
+        continue-on-error: true
+        if: ${{ (always()) && steps.up_server_systemd_x86_64_p_t2_1.outcome == 'failure' }}
+        uses: actions/upload-artifact@v3
+        with:
+          name: server-systemd-x86_64-p-t2
+          path: phase-out/
+          retention-days: 1
+          if-no-files-found: ignore
+      - name: Pause before upload attempt 3 of server-systemd-x86_64-p-t2
+        if: ${{ (always()) && steps.up_server_systemd_x86_64_p_t2_2u.outcome == 'failure' }}
+        run: sleep 120
+      - name: Upload server-systemd-x86_64-p-t2 (attempt 3)
+        if: ${{ (always()) && steps.up_server_systemd_x86_64_p_t2_2u.outcome == 'failure' }}
         uses: actions/upload-artifact@v3
         with:
           name: server-systemd-x86_64-p-t2
@@ -1365,7 +1953,35 @@ jobs:
             bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
           fi
       - name: Upload server-systemd-x86_64-p-t3
+        id: up_server_systemd_x86_64_p_t3_1
+        continue-on-error: true
         if: ${{ always() }}
+        uses: actions/upload-artifact@v3
+        with:
+          name: server-systemd-x86_64-p-t3
+          path: phase-out/
+          retention-days: 1
+          if-no-files-found: ignore
+      - name: Upload server-systemd-x86_64-p-t3 (retry 2 after B2 500)
+        id: up_server_systemd_x86_64_p_t3_2
+        continue-on-error: true
+        if: ${{ (always()) && steps.up_server_systemd_x86_64_p_t3_1.outcome == 'failure' }}
+        run: sleep 45
+      - name: Upload server-systemd-x86_64-p-t3 (attempt 2)
+        id: up_server_systemd_x86_64_p_t3_2u
+        continue-on-error: true
+        if: ${{ (always()) && steps.up_server_systemd_x86_64_p_t3_1.outcome == 'failure' }}
+        uses: actions/upload-artifact@v3
+        with:
+          name: server-systemd-x86_64-p-t3
+          path: phase-out/
+          retention-days: 1
+          if-no-files-found: ignore
+      - name: Pause before upload attempt 3 of server-systemd-x86_64-p-t3
+        if: ${{ (always()) && steps.up_server_systemd_x86_64_p_t3_2u.outcome == 'failure' }}
+        run: sleep 120
+      - name: Upload server-systemd-x86_64-p-t3 (attempt 3)
+        if: ${{ (always()) && steps.up_server_systemd_x86_64_p_t3_2u.outcome == 'failure' }}
         uses: actions/upload-artifact@v3
         with:
           name: server-systemd-x86_64-p-t3
@@ -1423,7 +2039,35 @@ jobs:
             bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
           fi
       - name: Upload server-systemd-x86_64-p-t4
+        id: up_server_systemd_x86_64_p_t4_1
+        continue-on-error: true
         if: ${{ always() }}
+        uses: actions/upload-artifact@v3
+        with:
+          name: server-systemd-x86_64-p-t4
+          path: phase-out/
+          retention-days: 1
+          if-no-files-found: ignore
+      - name: Upload server-systemd-x86_64-p-t4 (retry 2 after B2 500)
+        id: up_server_systemd_x86_64_p_t4_2
+        continue-on-error: true
+        if: ${{ (always()) && steps.up_server_systemd_x86_64_p_t4_1.outcome == 'failure' }}
+        run: sleep 45
+      - name: Upload server-systemd-x86_64-p-t4 (attempt 2)
+        id: up_server_systemd_x86_64_p_t4_2u
+        continue-on-error: true
+        if: ${{ (always()) && steps.up_server_systemd_x86_64_p_t4_1.outcome == 'failure' }}
+        uses: actions/upload-artifact@v3
+        with:
+          name: server-systemd-x86_64-p-t4
+          path: phase-out/
+          retention-days: 1
+          if-no-files-found: ignore
+      - name: Pause before upload attempt 3 of server-systemd-x86_64-p-t4
+        if: ${{ (always()) && steps.up_server_systemd_x86_64_p_t4_2u.outcome == 'failure' }}
+        run: sleep 120
+      - name: Upload server-systemd-x86_64-p-t4 (attempt 3)
+        if: ${{ (always()) && steps.up_server_systemd_x86_64_p_t4_2u.outcome == 'failure' }}
         uses: actions/upload-artifact@v3
         with:
           name: server-systemd-x86_64-p-t4
@@ -1481,7 +2125,35 @@ jobs:
             bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
           fi
       - name: Upload server-systemd-x86_64-p-t5
+        id: up_server_systemd_x86_64_p_t5_1
+        continue-on-error: true
         if: ${{ always() }}
+        uses: actions/upload-artifact@v3
+        with:
+          name: server-systemd-x86_64-p-t5
+          path: phase-out/
+          retention-days: 1
+          if-no-files-found: ignore
+      - name: Upload server-systemd-x86_64-p-t5 (retry 2 after B2 500)
+        id: up_server_systemd_x86_64_p_t5_2
+        continue-on-error: true
+        if: ${{ (always()) && steps.up_server_systemd_x86_64_p_t5_1.outcome == 'failure' }}
+        run: sleep 45
+      - name: Upload server-systemd-x86_64-p-t5 (attempt 2)
+        id: up_server_systemd_x86_64_p_t5_2u
+        continue-on-error: true
+        if: ${{ (always()) && steps.up_server_systemd_x86_64_p_t5_1.outcome == 'failure' }}
+        uses: actions/upload-artifact@v3
+        with:
+          name: server-systemd-x86_64-p-t5
+          path: phase-out/
+          retention-days: 1
+          if-no-files-found: ignore
+      - name: Pause before upload attempt 3 of server-systemd-x86_64-p-t5
+        if: ${{ (always()) && steps.up_server_systemd_x86_64_p_t5_2u.outcome == 'failure' }}
+        run: sleep 120
+      - name: Upload server-systemd-x86_64-p-t5 (attempt 3)
+        if: ${{ (always()) && steps.up_server_systemd_x86_64_p_t5_2u.outcome == 'failure' }}
         uses: actions/upload-artifact@v3
         with:
           name: server-systemd-x86_64-p-t5
@@ -1633,6 +2305,8 @@ jobs:
             bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
           fi
       - name: Upload gnome-light-openrc-x86_64-handoff
+        id: up_gnome_light_openrc_x86_64_handoff_1
+        continue-on-error: true
         if: ${{ steps.b.outputs.skip != 'yes' }}
         uses: actions/upload-artifact@v3
         with:
@@ -1640,8 +2314,62 @@ jobs:
           path: handoff/
           retention-days: 1
           if-no-files-found: error
+      - name: Upload gnome-light-openrc-x86_64-handoff (retry 2 after B2 500)
+        id: up_gnome_light_openrc_x86_64_handoff_2
+        continue-on-error: true
+        if: ${{ (steps.b.outputs.skip != 'yes') && steps.up_gnome_light_openrc_x86_64_handoff_1.outcome == 'failure' }}
+        run: sleep 45
+      - name: Upload gnome-light-openrc-x86_64-handoff (attempt 2)
+        id: up_gnome_light_openrc_x86_64_handoff_2u
+        continue-on-error: true
+        if: ${{ (steps.b.outputs.skip != 'yes') && steps.up_gnome_light_openrc_x86_64_handoff_1.outcome == 'failure' }}
+        uses: actions/upload-artifact@v3
+        with:
+          name: gnome-light-openrc-x86_64-handoff
+          path: handoff/
+          retention-days: 1
+          if-no-files-found: error
+      - name: Pause before upload attempt 3 of gnome-light-openrc-x86_64-handoff
+        if: ${{ (steps.b.outputs.skip != 'yes') && steps.up_gnome_light_openrc_x86_64_handoff_2u.outcome == 'failure' }}
+        run: sleep 120
+      - name: Upload gnome-light-openrc-x86_64-handoff (attempt 3)
+        if: ${{ (steps.b.outputs.skip != 'yes') && steps.up_gnome_light_openrc_x86_64_handoff_2u.outcome == 'failure' }}
+        uses: actions/upload-artifact@v3
+        with:
+          name: gnome-light-openrc-x86_64-handoff
+          path: handoff/
+          retention-days: 1
+          if-no-files-found: error
       - name: Upload gnome-light-openrc-x86_64-p-build
+        id: up_gnome_light_openrc_x86_64_p_build_1
+        continue-on-error: true
         if: ${{ always() && steps.b.outputs.skip != 'yes' }}
+        uses: actions/upload-artifact@v3
+        with:
+          name: gnome-light-openrc-x86_64-p-build
+          path: phase-out/
+          retention-days: 1
+          if-no-files-found: ignore
+      - name: Upload gnome-light-openrc-x86_64-p-build (retry 2 after B2 500)
+        id: up_gnome_light_openrc_x86_64_p_build_2
+        continue-on-error: true
+        if: ${{ (always() && steps.b.outputs.skip != 'yes') && steps.up_gnome_light_openrc_x86_64_p_build_1.outcome == 'failure' }}
+        run: sleep 45
+      - name: Upload gnome-light-openrc-x86_64-p-build (attempt 2)
+        id: up_gnome_light_openrc_x86_64_p_build_2u
+        continue-on-error: true
+        if: ${{ (always() && steps.b.outputs.skip != 'yes') && steps.up_gnome_light_openrc_x86_64_p_build_1.outcome == 'failure' }}
+        uses: actions/upload-artifact@v3
+        with:
+          name: gnome-light-openrc-x86_64-p-build
+          path: phase-out/
+          retention-days: 1
+          if-no-files-found: ignore
+      - name: Pause before upload attempt 3 of gnome-light-openrc-x86_64-p-build
+        if: ${{ (always() && steps.b.outputs.skip != 'yes') && steps.up_gnome_light_openrc_x86_64_p_build_2u.outcome == 'failure' }}
+        run: sleep 120
+      - name: Upload gnome-light-openrc-x86_64-p-build (attempt 3)
+        if: ${{ (always() && steps.b.outputs.skip != 'yes') && steps.up_gnome_light_openrc_x86_64_p_build_2u.outcome == 'failure' }}
         uses: actions/upload-artifact@v3
         with:
           name: gnome-light-openrc-x86_64-p-build
@@ -1699,7 +2427,35 @@ jobs:
             bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
           fi
       - name: Upload gnome-light-openrc-x86_64-p-t1
+        id: up_gnome_light_openrc_x86_64_p_t1_1
+        continue-on-error: true
         if: ${{ always() }}
+        uses: actions/upload-artifact@v3
+        with:
+          name: gnome-light-openrc-x86_64-p-t1
+          path: phase-out/
+          retention-days: 1
+          if-no-files-found: ignore
+      - name: Upload gnome-light-openrc-x86_64-p-t1 (retry 2 after B2 500)
+        id: up_gnome_light_openrc_x86_64_p_t1_2
+        continue-on-error: true
+        if: ${{ (always()) && steps.up_gnome_light_openrc_x86_64_p_t1_1.outcome == 'failure' }}
+        run: sleep 45
+      - name: Upload gnome-light-openrc-x86_64-p-t1 (attempt 2)
+        id: up_gnome_light_openrc_x86_64_p_t1_2u
+        continue-on-error: true
+        if: ${{ (always()) && steps.up_gnome_light_openrc_x86_64_p_t1_1.outcome == 'failure' }}
+        uses: actions/upload-artifact@v3
+        with:
+          name: gnome-light-openrc-x86_64-p-t1
+          path: phase-out/
+          retention-days: 1
+          if-no-files-found: ignore
+      - name: Pause before upload attempt 3 of gnome-light-openrc-x86_64-p-t1
+        if: ${{ (always()) && steps.up_gnome_light_openrc_x86_64_p_t1_2u.outcome == 'failure' }}
+        run: sleep 120
+      - name: Upload gnome-light-openrc-x86_64-p-t1 (attempt 3)
+        if: ${{ (always()) && steps.up_gnome_light_openrc_x86_64_p_t1_2u.outcome == 'failure' }}
         uses: actions/upload-artifact@v3
         with:
           name: gnome-light-openrc-x86_64-p-t1
@@ -1757,7 +2513,35 @@ jobs:
             bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
           fi
       - name: Upload gnome-light-openrc-x86_64-p-t2
+        id: up_gnome_light_openrc_x86_64_p_t2_1
+        continue-on-error: true
         if: ${{ always() }}
+        uses: actions/upload-artifact@v3
+        with:
+          name: gnome-light-openrc-x86_64-p-t2
+          path: phase-out/
+          retention-days: 1
+          if-no-files-found: ignore
+      - name: Upload gnome-light-openrc-x86_64-p-t2 (retry 2 after B2 500)
+        id: up_gnome_light_openrc_x86_64_p_t2_2
+        continue-on-error: true
+        if: ${{ (always()) && steps.up_gnome_light_openrc_x86_64_p_t2_1.outcome == 'failure' }}
+        run: sleep 45
+      - name: Upload gnome-light-openrc-x86_64-p-t2 (attempt 2)
+        id: up_gnome_light_openrc_x86_64_p_t2_2u
+        continue-on-error: true
+        if: ${{ (always()) && steps.up_gnome_light_openrc_x86_64_p_t2_1.outcome == 'failure' }}
+        uses: actions/upload-artifact@v3
+        with:
+          name: gnome-light-openrc-x86_64-p-t2
+          path: phase-out/
+          retention-days: 1
+          if-no-files-found: ignore
+      - name: Pause before upload attempt 3 of gnome-light-openrc-x86_64-p-t2
+        if: ${{ (always()) && steps.up_gnome_light_openrc_x86_64_p_t2_2u.outcome == 'failure' }}
+        run: sleep 120
+      - name: Upload gnome-light-openrc-x86_64-p-t2 (attempt 3)
+        if: ${{ (always()) && steps.up_gnome_light_openrc_x86_64_p_t2_2u.outcome == 'failure' }}
         uses: actions/upload-artifact@v3
         with:
           name: gnome-light-openrc-x86_64-p-t2
@@ -1815,7 +2599,35 @@ jobs:
             bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
           fi
       - name: Upload gnome-light-openrc-x86_64-p-t3
+        id: up_gnome_light_openrc_x86_64_p_t3_1
+        continue-on-error: true
         if: ${{ always() }}
+        uses: actions/upload-artifact@v3
+        with:
+          name: gnome-light-openrc-x86_64-p-t3
+          path: phase-out/
+          retention-days: 1
+          if-no-files-found: ignore
+      - name: Upload gnome-light-openrc-x86_64-p-t3 (retry 2 after B2 500)
+        id: up_gnome_light_openrc_x86_64_p_t3_2
+        continue-on-error: true
+        if: ${{ (always()) && steps.up_gnome_light_openrc_x86_64_p_t3_1.outcome == 'failure' }}
+        run: sleep 45
+      - name: Upload gnome-light-openrc-x86_64-p-t3 (attempt 2)
+        id: up_gnome_light_openrc_x86_64_p_t3_2u
+        continue-on-error: true
+        if: ${{ (always()) && steps.up_gnome_light_openrc_x86_64_p_t3_1.outcome == 'failure' }}
+        uses: actions/upload-artifact@v3
+        with:
+          name: gnome-light-openrc-x86_64-p-t3
+          path: phase-out/
+          retention-days: 1
+          if-no-files-found: ignore
+      - name: Pause before upload attempt 3 of gnome-light-openrc-x86_64-p-t3
+        if: ${{ (always()) && steps.up_gnome_light_openrc_x86_64_p_t3_2u.outcome == 'failure' }}
+        run: sleep 120
+      - name: Upload gnome-light-openrc-x86_64-p-t3 (attempt 3)
+        if: ${{ (always()) && steps.up_gnome_light_openrc_x86_64_p_t3_2u.outcome == 'failure' }}
         uses: actions/upload-artifact@v3
         with:
           name: gnome-light-openrc-x86_64-p-t3
@@ -1873,7 +2685,35 @@ jobs:
             bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
           fi
       - name: Upload gnome-light-openrc-x86_64-p-t4
+        id: up_gnome_light_openrc_x86_64_p_t4_1
+        continue-on-error: true
         if: ${{ always() }}
+        uses: actions/upload-artifact@v3
+        with:
+          name: gnome-light-openrc-x86_64-p-t4
+          path: phase-out/
+          retention-days: 1
+          if-no-files-found: ignore
+      - name: Upload gnome-light-openrc-x86_64-p-t4 (retry 2 after B2 500)
+        id: up_gnome_light_openrc_x86_64_p_t4_2
+        continue-on-error: true
+        if: ${{ (always()) && steps.up_gnome_light_openrc_x86_64_p_t4_1.outcome == 'failure' }}
+        run: sleep 45
+      - name: Upload gnome-light-openrc-x86_64-p-t4 (attempt 2)
+        id: up_gnome_light_openrc_x86_64_p_t4_2u
+        continue-on-error: true
+        if: ${{ (always()) && steps.up_gnome_light_openrc_x86_64_p_t4_1.outcome == 'failure' }}
+        uses: actions/upload-artifact@v3
+        with:
+          name: gnome-light-openrc-x86_64-p-t4
+          path: phase-out/
+          retention-days: 1
+          if-no-files-found: ignore
+      - name: Pause before upload attempt 3 of gnome-light-openrc-x86_64-p-t4
+        if: ${{ (always()) && steps.up_gnome_light_openrc_x86_64_p_t4_2u.outcome == 'failure' }}
+        run: sleep 120
+      - name: Upload gnome-light-openrc-x86_64-p-t4 (attempt 3)
+        if: ${{ (always()) && steps.up_gnome_light_openrc_x86_64_p_t4_2u.outcome == 'failure' }}
         uses: actions/upload-artifact@v3
         with:
           name: gnome-light-openrc-x86_64-p-t4
@@ -1931,7 +2771,35 @@ jobs:
             bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
           fi
       - name: Upload gnome-light-openrc-x86_64-p-t5
+        id: up_gnome_light_openrc_x86_64_p_t5_1
+        continue-on-error: true
         if: ${{ always() }}
+        uses: actions/upload-artifact@v3
+        with:
+          name: gnome-light-openrc-x86_64-p-t5
+          path: phase-out/
+          retention-days: 1
+          if-no-files-found: ignore
+      - name: Upload gnome-light-openrc-x86_64-p-t5 (retry 2 after B2 500)
+        id: up_gnome_light_openrc_x86_64_p_t5_2
+        continue-on-error: true
+        if: ${{ (always()) && steps.up_gnome_light_openrc_x86_64_p_t5_1.outcome == 'failure' }}
+        run: sleep 45
+      - name: Upload gnome-light-openrc-x86_64-p-t5 (attempt 2)
+        id: up_gnome_light_openrc_x86_64_p_t5_2u
+        continue-on-error: true
+        if: ${{ (always()) && steps.up_gnome_light_openrc_x86_64_p_t5_1.outcome == 'failure' }}
+        uses: actions/upload-artifact@v3
+        with:
+          name: gnome-light-openrc-x86_64-p-t5
+          path: phase-out/
+          retention-days: 1
+          if-no-files-found: ignore
+      - name: Pause before upload attempt 3 of gnome-light-openrc-x86_64-p-t5
+        if: ${{ (always()) && steps.up_gnome_light_openrc_x86_64_p_t5_2u.outcome == 'failure' }}
+        run: sleep 120
+      - name: Upload gnome-light-openrc-x86_64-p-t5 (attempt 3)
+        if: ${{ (always()) && steps.up_gnome_light_openrc_x86_64_p_t5_2u.outcome == 'failure' }}
         uses: actions/upload-artifact@v3
         with:
           name: gnome-light-openrc-x86_64-p-t5
@@ -2084,6 +2952,8 @@ jobs:
             bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
           fi
       - name: Upload gnome-light-systemd-x86_64-handoff
+        id: up_gnome_light_systemd_x86_64_handoff_1
+        continue-on-error: true
         if: ${{ steps.b.outputs.skip != 'yes' }}
         uses: actions/upload-artifact@v3
         with:
@@ -2091,8 +2961,62 @@ jobs:
           path: handoff/
           retention-days: 1
           if-no-files-found: error
+      - name: Upload gnome-light-systemd-x86_64-handoff (retry 2 after B2 500)
+        id: up_gnome_light_systemd_x86_64_handoff_2
+        continue-on-error: true
+        if: ${{ (steps.b.outputs.skip != 'yes') && steps.up_gnome_light_systemd_x86_64_handoff_1.outcome == 'failure' }}
+        run: sleep 45
+      - name: Upload gnome-light-systemd-x86_64-handoff (attempt 2)
+        id: up_gnome_light_systemd_x86_64_handoff_2u
+        continue-on-error: true
+        if: ${{ (steps.b.outputs.skip != 'yes') && steps.up_gnome_light_systemd_x86_64_handoff_1.outcome == 'failure' }}
+        uses: actions/upload-artifact@v3
+        with:
+          name: gnome-light-systemd-x86_64-handoff
+          path: handoff/
+          retention-days: 1
+          if-no-files-found: error
+      - name: Pause before upload attempt 3 of gnome-light-systemd-x86_64-handoff
+        if: ${{ (steps.b.outputs.skip != 'yes') && steps.up_gnome_light_systemd_x86_64_handoff_2u.outcome == 'failure' }}
+        run: sleep 120
+      - name: Upload gnome-light-systemd-x86_64-handoff (attempt 3)
+        if: ${{ (steps.b.outputs.skip != 'yes') && steps.up_gnome_light_systemd_x86_64_handoff_2u.outcome == 'failure' }}
+        uses: actions/upload-artifact@v3
+        with:
+          name: gnome-light-systemd-x86_64-handoff
+          path: handoff/
+          retention-days: 1
+          if-no-files-found: error
       - name: Upload gnome-light-systemd-x86_64-p-build
+        id: up_gnome_light_systemd_x86_64_p_build_1
+        continue-on-error: true
         if: ${{ always() && steps.b.outputs.skip != 'yes' }}
+        uses: actions/upload-artifact@v3
+        with:
+          name: gnome-light-systemd-x86_64-p-build
+          path: phase-out/
+          retention-days: 1
+          if-no-files-found: ignore
+      - name: Upload gnome-light-systemd-x86_64-p-build (retry 2 after B2 500)
+        id: up_gnome_light_systemd_x86_64_p_build_2
+        continue-on-error: true
+        if: ${{ (always() && steps.b.outputs.skip != 'yes') && steps.up_gnome_light_systemd_x86_64_p_build_1.outcome == 'failure' }}
+        run: sleep 45
+      - name: Upload gnome-light-systemd-x86_64-p-build (attempt 2)
+        id: up_gnome_light_systemd_x86_64_p_build_2u
+        continue-on-error: true
+        if: ${{ (always() && steps.b.outputs.skip != 'yes') && steps.up_gnome_light_systemd_x86_64_p_build_1.outcome == 'failure' }}
+        uses: actions/upload-artifact@v3
+        with:
+          name: gnome-light-systemd-x86_64-p-build
+          path: phase-out/
+          retention-days: 1
+          if-no-files-found: ignore
+      - name: Pause before upload attempt 3 of gnome-light-systemd-x86_64-p-build
+        if: ${{ (always() && steps.b.outputs.skip != 'yes') && steps.up_gnome_light_systemd_x86_64_p_build_2u.outcome == 'failure' }}
+        run: sleep 120
+      - name: Upload gnome-light-systemd-x86_64-p-build (attempt 3)
+        if: ${{ (always() && steps.b.outputs.skip != 'yes') && steps.up_gnome_light_systemd_x86_64_p_build_2u.outcome == 'failure' }}
         uses: actions/upload-artifact@v3
         with:
           name: gnome-light-systemd-x86_64-p-build
@@ -2151,7 +3075,35 @@ jobs:
             bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
           fi
       - name: Upload gnome-light-systemd-x86_64-p-t1
+        id: up_gnome_light_systemd_x86_64_p_t1_1
+        continue-on-error: true
         if: ${{ always() }}
+        uses: actions/upload-artifact@v3
+        with:
+          name: gnome-light-systemd-x86_64-p-t1
+          path: phase-out/
+          retention-days: 1
+          if-no-files-found: ignore
+      - name: Upload gnome-light-systemd-x86_64-p-t1 (retry 2 after B2 500)
+        id: up_gnome_light_systemd_x86_64_p_t1_2
+        continue-on-error: true
+        if: ${{ (always()) && steps.up_gnome_light_systemd_x86_64_p_t1_1.outcome == 'failure' }}
+        run: sleep 45
+      - name: Upload gnome-light-systemd-x86_64-p-t1 (attempt 2)
+        id: up_gnome_light_systemd_x86_64_p_t1_2u
+        continue-on-error: true
+        if: ${{ (always()) && steps.up_gnome_light_systemd_x86_64_p_t1_1.outcome == 'failure' }}
+        uses: actions/upload-artifact@v3
+        with:
+          name: gnome-light-systemd-x86_64-p-t1
+          path: phase-out/
+          retention-days: 1
+          if-no-files-found: ignore
+      - name: Pause before upload attempt 3 of gnome-light-systemd-x86_64-p-t1
+        if: ${{ (always()) && steps.up_gnome_light_systemd_x86_64_p_t1_2u.outcome == 'failure' }}
+        run: sleep 120
+      - name: Upload gnome-light-systemd-x86_64-p-t1 (attempt 3)
+        if: ${{ (always()) && steps.up_gnome_light_systemd_x86_64_p_t1_2u.outcome == 'failure' }}
         uses: actions/upload-artifact@v3
         with:
           name: gnome-light-systemd-x86_64-p-t1
@@ -2210,7 +3162,35 @@ jobs:
             bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
           fi
       - name: Upload gnome-light-systemd-x86_64-p-t2
+        id: up_gnome_light_systemd_x86_64_p_t2_1
+        continue-on-error: true
         if: ${{ always() }}
+        uses: actions/upload-artifact@v3
+        with:
+          name: gnome-light-systemd-x86_64-p-t2
+          path: phase-out/
+          retention-days: 1
+          if-no-files-found: ignore
+      - name: Upload gnome-light-systemd-x86_64-p-t2 (retry 2 after B2 500)
+        id: up_gnome_light_systemd_x86_64_p_t2_2
+        continue-on-error: true
+        if: ${{ (always()) && steps.up_gnome_light_systemd_x86_64_p_t2_1.outcome == 'failure' }}
+        run: sleep 45
+      - name: Upload gnome-light-systemd-x86_64-p-t2 (attempt 2)
+        id: up_gnome_light_systemd_x86_64_p_t2_2u
+        continue-on-error: true
+        if: ${{ (always()) && steps.up_gnome_light_systemd_x86_64_p_t2_1.outcome == 'failure' }}
+        uses: actions/upload-artifact@v3
+        with:
+          name: gnome-light-systemd-x86_64-p-t2
+          path: phase-out/
+          retention-days: 1
+          if-no-files-found: ignore
+      - name: Pause before upload attempt 3 of gnome-light-systemd-x86_64-p-t2
+        if: ${{ (always()) && steps.up_gnome_light_systemd_x86_64_p_t2_2u.outcome == 'failure' }}
+        run: sleep 120
+      - name: Upload gnome-light-systemd-x86_64-p-t2 (attempt 3)
+        if: ${{ (always()) && steps.up_gnome_light_systemd_x86_64_p_t2_2u.outcome == 'failure' }}
         uses: actions/upload-artifact@v3
         with:
           name: gnome-light-systemd-x86_64-p-t2
@@ -2269,7 +3249,35 @@ jobs:
             bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
           fi
       - name: Upload gnome-light-systemd-x86_64-p-t3
+        id: up_gnome_light_systemd_x86_64_p_t3_1
+        continue-on-error: true
         if: ${{ always() }}
+        uses: actions/upload-artifact@v3
+        with:
+          name: gnome-light-systemd-x86_64-p-t3
+          path: phase-out/
+          retention-days: 1
+          if-no-files-found: ignore
+      - name: Upload gnome-light-systemd-x86_64-p-t3 (retry 2 after B2 500)
+        id: up_gnome_light_systemd_x86_64_p_t3_2
+        continue-on-error: true
+        if: ${{ (always()) && steps.up_gnome_light_systemd_x86_64_p_t3_1.outcome == 'failure' }}
+        run: sleep 45
+      - name: Upload gnome-light-systemd-x86_64-p-t3 (attempt 2)
+        id: up_gnome_light_systemd_x86_64_p_t3_2u
+        continue-on-error: true
+        if: ${{ (always()) && steps.up_gnome_light_systemd_x86_64_p_t3_1.outcome == 'failure' }}
+        uses: actions/upload-artifact@v3
+        with:
+          name: gnome-light-systemd-x86_64-p-t3
+          path: phase-out/
+          retention-days: 1
+          if-no-files-found: ignore
+      - name: Pause before upload attempt 3 of gnome-light-systemd-x86_64-p-t3
+        if: ${{ (always()) && steps.up_gnome_light_systemd_x86_64_p_t3_2u.outcome == 'failure' }}
+        run: sleep 120
+      - name: Upload gnome-light-systemd-x86_64-p-t3 (attempt 3)
+        if: ${{ (always()) && steps.up_gnome_light_systemd_x86_64_p_t3_2u.outcome == 'failure' }}
         uses: actions/upload-artifact@v3
         with:
           name: gnome-light-systemd-x86_64-p-t3
@@ -2328,7 +3336,35 @@ jobs:
             bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
           fi
       - name: Upload gnome-light-systemd-x86_64-p-t4
+        id: up_gnome_light_systemd_x86_64_p_t4_1
+        continue-on-error: true
         if: ${{ always() }}
+        uses: actions/upload-artifact@v3
+        with:
+          name: gnome-light-systemd-x86_64-p-t4
+          path: phase-out/
+          retention-days: 1
+          if-no-files-found: ignore
+      - name: Upload gnome-light-systemd-x86_64-p-t4 (retry 2 after B2 500)
+        id: up_gnome_light_systemd_x86_64_p_t4_2
+        continue-on-error: true
+        if: ${{ (always()) && steps.up_gnome_light_systemd_x86_64_p_t4_1.outcome == 'failure' }}
+        run: sleep 45
+      - name: Upload gnome-light-systemd-x86_64-p-t4 (attempt 2)
+        id: up_gnome_light_systemd_x86_64_p_t4_2u
+        continue-on-error: true
+        if: ${{ (always()) && steps.up_gnome_light_systemd_x86_64_p_t4_1.outcome == 'failure' }}
+        uses: actions/upload-artifact@v3
+        with:
+          name: gnome-light-systemd-x86_64-p-t4
+          path: phase-out/
+          retention-days: 1
+          if-no-files-found: ignore
+      - name: Pause before upload attempt 3 of gnome-light-systemd-x86_64-p-t4
+        if: ${{ (always()) && steps.up_gnome_light_systemd_x86_64_p_t4_2u.outcome == 'failure' }}
+        run: sleep 120
+      - name: Upload gnome-light-systemd-x86_64-p-t4 (attempt 3)
+        if: ${{ (always()) && steps.up_gnome_light_systemd_x86_64_p_t4_2u.outcome == 'failure' }}
         uses: actions/upload-artifact@v3
         with:
           name: gnome-light-systemd-x86_64-p-t4
@@ -2387,7 +3423,35 @@ jobs:
             bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
           fi
       - name: Upload gnome-light-systemd-x86_64-p-t5
+        id: up_gnome_light_systemd_x86_64_p_t5_1
+        continue-on-error: true
         if: ${{ always() }}
+        uses: actions/upload-artifact@v3
+        with:
+          name: gnome-light-systemd-x86_64-p-t5
+          path: phase-out/
+          retention-days: 1
+          if-no-files-found: ignore
+      - name: Upload gnome-light-systemd-x86_64-p-t5 (retry 2 after B2 500)
+        id: up_gnome_light_systemd_x86_64_p_t5_2
+        continue-on-error: true
+        if: ${{ (always()) && steps.up_gnome_light_systemd_x86_64_p_t5_1.outcome == 'failure' }}
+        run: sleep 45
+      - name: Upload gnome-light-systemd-x86_64-p-t5 (attempt 2)
+        id: up_gnome_light_systemd_x86_64_p_t5_2u
+        continue-on-error: true
+        if: ${{ (always()) && steps.up_gnome_light_systemd_x86_64_p_t5_1.outcome == 'failure' }}
+        uses: actions/upload-artifact@v3
+        with:
+          name: gnome-light-systemd-x86_64-p-t5
+          path: phase-out/
+          retention-days: 1
+          if-no-files-found: ignore
+      - name: Pause before upload attempt 3 of gnome-light-systemd-x86_64-p-t5
+        if: ${{ (always()) && steps.up_gnome_light_systemd_x86_64_p_t5_2u.outcome == 'failure' }}
+        run: sleep 120
+      - name: Upload gnome-light-systemd-x86_64-p-t5 (attempt 3)
+        if: ${{ (always()) && steps.up_gnome_light_systemd_x86_64_p_t5_2u.outcome == 'failure' }}
         uses: actions/upload-artifact@v3
         with:
           name: gnome-light-systemd-x86_64-p-t5
@@ -2540,6 +3604,8 @@ jobs:
             bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
           fi
       - name: Upload xfce-openrc-x86_64-handoff
+        id: up_xfce_openrc_x86_64_handoff_1
+        continue-on-error: true
         if: ${{ steps.b.outputs.skip != 'yes' }}
         uses: actions/upload-artifact@v3
         with:
@@ -2547,8 +3613,62 @@ jobs:
           path: handoff/
           retention-days: 1
           if-no-files-found: error
+      - name: Upload xfce-openrc-x86_64-handoff (retry 2 after B2 500)
+        id: up_xfce_openrc_x86_64_handoff_2
+        continue-on-error: true
+        if: ${{ (steps.b.outputs.skip != 'yes') && steps.up_xfce_openrc_x86_64_handoff_1.outcome == 'failure' }}
+        run: sleep 45
+      - name: Upload xfce-openrc-x86_64-handoff (attempt 2)
+        id: up_xfce_openrc_x86_64_handoff_2u
+        continue-on-error: true
+        if: ${{ (steps.b.outputs.skip != 'yes') && steps.up_xfce_openrc_x86_64_handoff_1.outcome == 'failure' }}
+        uses: actions/upload-artifact@v3
+        with:
+          name: xfce-openrc-x86_64-handoff
+          path: handoff/
+          retention-days: 1
+          if-no-files-found: error
+      - name: Pause before upload attempt 3 of xfce-openrc-x86_64-handoff
+        if: ${{ (steps.b.outputs.skip != 'yes') && steps.up_xfce_openrc_x86_64_handoff_2u.outcome == 'failure' }}
+        run: sleep 120
+      - name: Upload xfce-openrc-x86_64-handoff (attempt 3)
+        if: ${{ (steps.b.outputs.skip != 'yes') && steps.up_xfce_openrc_x86_64_handoff_2u.outcome == 'failure' }}
+        uses: actions/upload-artifact@v3
+        with:
+          name: xfce-openrc-x86_64-handoff
+          path: handoff/
+          retention-days: 1
+          if-no-files-found: error
       - name: Upload xfce-openrc-x86_64-p-build
+        id: up_xfce_openrc_x86_64_p_build_1
+        continue-on-error: true
         if: ${{ always() && steps.b.outputs.skip != 'yes' }}
+        uses: actions/upload-artifact@v3
+        with:
+          name: xfce-openrc-x86_64-p-build
+          path: phase-out/
+          retention-days: 1
+          if-no-files-found: ignore
+      - name: Upload xfce-openrc-x86_64-p-build (retry 2 after B2 500)
+        id: up_xfce_openrc_x86_64_p_build_2
+        continue-on-error: true
+        if: ${{ (always() && steps.b.outputs.skip != 'yes') && steps.up_xfce_openrc_x86_64_p_build_1.outcome == 'failure' }}
+        run: sleep 45
+      - name: Upload xfce-openrc-x86_64-p-build (attempt 2)
+        id: up_xfce_openrc_x86_64_p_build_2u
+        continue-on-error: true
+        if: ${{ (always() && steps.b.outputs.skip != 'yes') && steps.up_xfce_openrc_x86_64_p_build_1.outcome == 'failure' }}
+        uses: actions/upload-artifact@v3
+        with:
+          name: xfce-openrc-x86_64-p-build
+          path: phase-out/
+          retention-days: 1
+          if-no-files-found: ignore
+      - name: Pause before upload attempt 3 of xfce-openrc-x86_64-p-build
+        if: ${{ (always() && steps.b.outputs.skip != 'yes') && steps.up_xfce_openrc_x86_64_p_build_2u.outcome == 'failure' }}
+        run: sleep 120
+      - name: Upload xfce-openrc-x86_64-p-build (attempt 3)
+        if: ${{ (always() && steps.b.outputs.skip != 'yes') && steps.up_xfce_openrc_x86_64_p_build_2u.outcome == 'failure' }}
         uses: actions/upload-artifact@v3
         with:
           name: xfce-openrc-x86_64-p-build
@@ -2606,7 +3726,35 @@ jobs:
             bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
           fi
       - name: Upload xfce-openrc-x86_64-p-t1
+        id: up_xfce_openrc_x86_64_p_t1_1
+        continue-on-error: true
         if: ${{ always() }}
+        uses: actions/upload-artifact@v3
+        with:
+          name: xfce-openrc-x86_64-p-t1
+          path: phase-out/
+          retention-days: 1
+          if-no-files-found: ignore
+      - name: Upload xfce-openrc-x86_64-p-t1 (retry 2 after B2 500)
+        id: up_xfce_openrc_x86_64_p_t1_2
+        continue-on-error: true
+        if: ${{ (always()) && steps.up_xfce_openrc_x86_64_p_t1_1.outcome == 'failure' }}
+        run: sleep 45
+      - name: Upload xfce-openrc-x86_64-p-t1 (attempt 2)
+        id: up_xfce_openrc_x86_64_p_t1_2u
+        continue-on-error: true
+        if: ${{ (always()) && steps.up_xfce_openrc_x86_64_p_t1_1.outcome == 'failure' }}
+        uses: actions/upload-artifact@v3
+        with:
+          name: xfce-openrc-x86_64-p-t1
+          path: phase-out/
+          retention-days: 1
+          if-no-files-found: ignore
+      - name: Pause before upload attempt 3 of xfce-openrc-x86_64-p-t1
+        if: ${{ (always()) && steps.up_xfce_openrc_x86_64_p_t1_2u.outcome == 'failure' }}
+        run: sleep 120
+      - name: Upload xfce-openrc-x86_64-p-t1 (attempt 3)
+        if: ${{ (always()) && steps.up_xfce_openrc_x86_64_p_t1_2u.outcome == 'failure' }}
         uses: actions/upload-artifact@v3
         with:
           name: xfce-openrc-x86_64-p-t1
@@ -2664,7 +3812,35 @@ jobs:
             bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
           fi
       - name: Upload xfce-openrc-x86_64-p-t2
+        id: up_xfce_openrc_x86_64_p_t2_1
+        continue-on-error: true
         if: ${{ always() }}
+        uses: actions/upload-artifact@v3
+        with:
+          name: xfce-openrc-x86_64-p-t2
+          path: phase-out/
+          retention-days: 1
+          if-no-files-found: ignore
+      - name: Upload xfce-openrc-x86_64-p-t2 (retry 2 after B2 500)
+        id: up_xfce_openrc_x86_64_p_t2_2
+        continue-on-error: true
+        if: ${{ (always()) && steps.up_xfce_openrc_x86_64_p_t2_1.outcome == 'failure' }}
+        run: sleep 45
+      - name: Upload xfce-openrc-x86_64-p-t2 (attempt 2)
+        id: up_xfce_openrc_x86_64_p_t2_2u
+        continue-on-error: true
+        if: ${{ (always()) && steps.up_xfce_openrc_x86_64_p_t2_1.outcome == 'failure' }}
+        uses: actions/upload-artifact@v3
+        with:
+          name: xfce-openrc-x86_64-p-t2
+          path: phase-out/
+          retention-days: 1
+          if-no-files-found: ignore
+      - name: Pause before upload attempt 3 of xfce-openrc-x86_64-p-t2
+        if: ${{ (always()) && steps.up_xfce_openrc_x86_64_p_t2_2u.outcome == 'failure' }}
+        run: sleep 120
+      - name: Upload xfce-openrc-x86_64-p-t2 (attempt 3)
+        if: ${{ (always()) && steps.up_xfce_openrc_x86_64_p_t2_2u.outcome == 'failure' }}
         uses: actions/upload-artifact@v3
         with:
           name: xfce-openrc-x86_64-p-t2
@@ -2722,7 +3898,35 @@ jobs:
             bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
           fi
       - name: Upload xfce-openrc-x86_64-p-t3
+        id: up_xfce_openrc_x86_64_p_t3_1
+        continue-on-error: true
         if: ${{ always() }}
+        uses: actions/upload-artifact@v3
+        with:
+          name: xfce-openrc-x86_64-p-t3
+          path: phase-out/
+          retention-days: 1
+          if-no-files-found: ignore
+      - name: Upload xfce-openrc-x86_64-p-t3 (retry 2 after B2 500)
+        id: up_xfce_openrc_x86_64_p_t3_2
+        continue-on-error: true
+        if: ${{ (always()) && steps.up_xfce_openrc_x86_64_p_t3_1.outcome == 'failure' }}
+        run: sleep 45
+      - name: Upload xfce-openrc-x86_64-p-t3 (attempt 2)
+        id: up_xfce_openrc_x86_64_p_t3_2u
+        continue-on-error: true
+        if: ${{ (always()) && steps.up_xfce_openrc_x86_64_p_t3_1.outcome == 'failure' }}
+        uses: actions/upload-artifact@v3
+        with:
+          name: xfce-openrc-x86_64-p-t3
+          path: phase-out/
+          retention-days: 1
+          if-no-files-found: ignore
+      - name: Pause before upload attempt 3 of xfce-openrc-x86_64-p-t3
+        if: ${{ (always()) && steps.up_xfce_openrc_x86_64_p_t3_2u.outcome == 'failure' }}
+        run: sleep 120
+      - name: Upload xfce-openrc-x86_64-p-t3 (attempt 3)
+        if: ${{ (always()) && steps.up_xfce_openrc_x86_64_p_t3_2u.outcome == 'failure' }}
         uses: actions/upload-artifact@v3
         with:
           name: xfce-openrc-x86_64-p-t3
@@ -2780,7 +3984,35 @@ jobs:
             bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
           fi
       - name: Upload xfce-openrc-x86_64-p-t4
+        id: up_xfce_openrc_x86_64_p_t4_1
+        continue-on-error: true
         if: ${{ always() }}
+        uses: actions/upload-artifact@v3
+        with:
+          name: xfce-openrc-x86_64-p-t4
+          path: phase-out/
+          retention-days: 1
+          if-no-files-found: ignore
+      - name: Upload xfce-openrc-x86_64-p-t4 (retry 2 after B2 500)
+        id: up_xfce_openrc_x86_64_p_t4_2
+        continue-on-error: true
+        if: ${{ (always()) && steps.up_xfce_openrc_x86_64_p_t4_1.outcome == 'failure' }}
+        run: sleep 45
+      - name: Upload xfce-openrc-x86_64-p-t4 (attempt 2)
+        id: up_xfce_openrc_x86_64_p_t4_2u
+        continue-on-error: true
+        if: ${{ (always()) && steps.up_xfce_openrc_x86_64_p_t4_1.outcome == 'failure' }}
+        uses: actions/upload-artifact@v3
+        with:
+          name: xfce-openrc-x86_64-p-t4
+          path: phase-out/
+          retention-days: 1
+          if-no-files-found: ignore
+      - name: Pause before upload attempt 3 of xfce-openrc-x86_64-p-t4
+        if: ${{ (always()) && steps.up_xfce_openrc_x86_64_p_t4_2u.outcome == 'failure' }}
+        run: sleep 120
+      - name: Upload xfce-openrc-x86_64-p-t4 (attempt 3)
+        if: ${{ (always()) && steps.up_xfce_openrc_x86_64_p_t4_2u.outcome == 'failure' }}
         uses: actions/upload-artifact@v3
         with:
           name: xfce-openrc-x86_64-p-t4
@@ -2838,7 +4070,35 @@ jobs:
             bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
           fi
       - name: Upload xfce-openrc-x86_64-p-t5
+        id: up_xfce_openrc_x86_64_p_t5_1
+        continue-on-error: true
         if: ${{ always() }}
+        uses: actions/upload-artifact@v3
+        with:
+          name: xfce-openrc-x86_64-p-t5
+          path: phase-out/
+          retention-days: 1
+          if-no-files-found: ignore
+      - name: Upload xfce-openrc-x86_64-p-t5 (retry 2 after B2 500)
+        id: up_xfce_openrc_x86_64_p_t5_2
+        continue-on-error: true
+        if: ${{ (always()) && steps.up_xfce_openrc_x86_64_p_t5_1.outcome == 'failure' }}
+        run: sleep 45
+      - name: Upload xfce-openrc-x86_64-p-t5 (attempt 2)
+        id: up_xfce_openrc_x86_64_p_t5_2u
+        continue-on-error: true
+        if: ${{ (always()) && steps.up_xfce_openrc_x86_64_p_t5_1.outcome == 'failure' }}
+        uses: actions/upload-artifact@v3
+        with:
+          name: xfce-openrc-x86_64-p-t5
+          path: phase-out/
+          retention-days: 1
+          if-no-files-found: ignore
+      - name: Pause before upload attempt 3 of xfce-openrc-x86_64-p-t5
+        if: ${{ (always()) && steps.up_xfce_openrc_x86_64_p_t5_2u.outcome == 'failure' }}
+        run: sleep 120
+      - name: Upload xfce-openrc-x86_64-p-t5 (attempt 3)
+        if: ${{ (always()) && steps.up_xfce_openrc_x86_64_p_t5_2u.outcome == 'failure' }}
         uses: actions/upload-artifact@v3
         with:
           name: xfce-openrc-x86_64-p-t5

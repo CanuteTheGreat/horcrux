@@ -80,15 +80,36 @@ def runbody(run, build):
 
 
 def art_up(name, path, cond="always()", keep=True):
-    return f"""      - name: Upload {name}
-        if: ${{{{ {cond} }}}}
-        uses: actions/upload-artifact@v3
+    # Forgejo stores artifacts on Backblaze B2, which intermittently answers the v3 "Finalize artifact upload" with 500
+    # (bursts of 5/5 internal attempts failing; a finished ISO build was lost that way, runs 12519/12393). Retry the whole
+    # upload twice more after a pause; only the last attempt can fail the job.
+    ident = "up_" + "".join(c if c.isalnum() else "_" for c in name)
+    body = f"""        uses: actions/upload-artifact@v3
         with:
           name: {name}
           path: {path}
           retention-days: {RETENTION}
           if-no-files-found: {"error" if keep else "ignore"}
 """
+    return (f"""      - name: Upload {name}
+        id: {ident}_1
+        continue-on-error: true
+        if: ${{{{ {cond} }}}}
+""" + body + f"""      - name: Upload {name} (retry 2 after B2 500)
+        id: {ident}_2
+        continue-on-error: true
+        if: ${{{{ ({cond}) && steps.{ident}_1.outcome == 'failure' }}}}
+        run: sleep 45
+      - name: Upload {name} (attempt 2)
+        id: {ident}_2u
+        continue-on-error: true
+        if: ${{{{ ({cond}) && steps.{ident}_1.outcome == 'failure' }}}}
+""" + body + f"""      - name: Pause before upload attempt 3 of {name}
+        if: ${{{{ ({cond}) && steps.{ident}_2u.outcome == 'failure' }}}}
+        run: sleep 120
+      - name: Upload {name} (attempt 3)
+        if: ${{{{ ({cond}) && steps.{ident}_2u.outcome == 'failure' }}}}
+""" + body)
 
 
 def art_down(name, path, cond="", soft=False):
