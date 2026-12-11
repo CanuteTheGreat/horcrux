@@ -2646,6 +2646,9 @@ class Runner:
         kernel (what the zfs module needs after every kernel update), (3) sys-fs/zfs carries USE="dist-kernel modules" so a kernel update rebuilds the module in the same transaction,
         (4) the disk encryption is exactly what the profile promises: Patronus = ZFS native encryption sealed to a working TPM 2.0 (unattended), else NO encryption."""
         a = self.a
+        # a background emerge (xfce: media-fonts/urw-fonts, nightly 12642 xfce-openrc-x86_64 luks-desktop-xfce, twice) has a -MERGING-<pkg>/CONTENTS in the VDB that vanishes when
+        # the merge completes; the DB matches the disk only once Portage is idle, so wait for that (bounded) and then run the same strict check
+        self._b64run("sh", "i=0; while [ $i -lt 90 ]; do if pgrep -x emerge >/dev/null || pgrep -f 'bin/emerge|ebuild.sh' >/dev/null || ls -d /var/db/pkg/*/-MERGING-* >/dev/null 2>&1; then sleep 10; i=$((i+1)); else break; fi; done; true", 1000)
         rc, o = self._b64run("python3", CONTENTS_CHECK)
         m = re.search(r"CONTENTS-MISSING (\d+) files", o)
         self.step("package-contents-complete-no-missing-files", bool(m) and m.group(1) == "0" and "CONTENTS-PACKAGES" in o, re.sub(r"\s+", " ", o).strip()[:400])
