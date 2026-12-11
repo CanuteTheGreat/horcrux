@@ -723,6 +723,12 @@ fn GuestToolsBar(vm_id: String) -> impl IntoView {
                         title=title disabled=blocked.is_some() on:click=install.clone()>
                         "Install guest tools"
                     </button>
+                    // A disabled button's title attribute is an unreliable way to explain why: Firefox never
+                    // shows a title tooltip on a disabled control at all, and Chrome only shows it after a
+                    // long hover. Say it visibly instead, next to the button, so it's seen without hovering.
+                    {blocked.clone().map(|reason| view! {
+                        <span class="muted" id="guest-tools-blocked-reason">{reason}</span>
+                    })}
                 }
             }}
             {move || note.get().map(|n| view! { <span class="muted" id="guest-tools-note">{n}</span> })}
