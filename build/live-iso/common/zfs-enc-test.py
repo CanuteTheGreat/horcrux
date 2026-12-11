@@ -1428,9 +1428,12 @@ zpool export -f hxforeign 2>/dev/null; rm -rf $d; echo CLEANED
     def package_contents_check(self):
         """gringotts 2026-11-03: the image strip deleted 444 packages' dev files and the unpack dropped every dir named `dev`: a package database that lies, so no
         file-level repair and no kernel-module rebuild. FAIL if any installed package has a missing CONTENTS file (beyond the runtime-state allowlist above)."""
+        # nightly 45604 t2 xfce luks-desktop: the installed system's horcrux-autoupdate was merging dev-python/mako under the walk (CONTENTS vanished between glob and open): hold it and let a running emerge finish first
+        rc, q = self.sh(qt.QUIESCE_UPDATER, timeout=3000)
+        self.step("package-updater-held-and-idle-before-the-database-check", "QUIESCED" in q, re.sub(r"\s+", " ", q).strip()[:200])
         rc, o = self.sh(self._b64sh("python3", self.CONTENTS_CHECK), timeout=300)
         m = re.search(r"CONTENTS-MISSING (\d+) files", o)
-        self.step("package-contents-complete-no-missing-files", bool(m) and m.group(1) == "0" and "CONTENTS-PACKAGES" in o, re.sub(r"\s+", " ", o).strip()[:400])
+        self.step("package-contents-complete-no-missing-files", bool(m) and m.group(1) == "0" and "CONTENTS-PACKAGES" in o and "MERGING-LEFT 0" in o, re.sub(r"\s+", " ", o).strip()[:400])
 
     def kmod_build_check(self):
         """a kernel module builds against the RUNNING kernel's build tree (what the zfs module needs after every kernel update: kernel tree + compiler + libelf/openssl)"""
