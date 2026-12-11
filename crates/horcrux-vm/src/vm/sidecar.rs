@@ -95,16 +95,26 @@ pub async fn destroy_owned_zvol(disk: &Path, id: &str) -> horcrux_common::Result
         );
         return Ok(());
     }
-    let d = tokio::process::Command::new("zfs")
-        .args(["destroy", &ds])
-        .output()
-        .await
-        .map_err(|e| horcrux_common::Error::System(format!("zfs destroy {ds}: {e}")))?;
-    if !d.status.success() {
-        return Err(horcrux_common::Error::System(format!(
-            "zfs destroy {ds}: {}",
-            String::from_utf8_lossy(&d.stderr).trim()
-        )));
+    // A zvol that was just made or opened is briefly held by udev (blkid
+    // probe of /dev/zvol/...), so `zfs destroy` can answer "dataset is busy"
+    // for a moment; a guest delete must not leave its clone behind for that.
+    let mut tries = 0;
+    loop {
+        tries += 1;
+        let d = tokio::process::Command::new("zfs")
+            .args(["destroy", &ds])
+            .output()
+            .await
+            .map_err(|e| horcrux_common::Error::System(format!("zfs destroy {ds}: {e}")))?;
+        if d.status.success() {
+            break;
+        }
+        let err = String::from_utf8_lossy(&d.stderr).trim().to_string();
+        if tries < 15 && err.contains("busy") {
+            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+            continue;
+        }
+        return Err(horcrux_common::Error::System(format!("zfs destroy {ds}: {err}")));
     }
     Ok(())
 }

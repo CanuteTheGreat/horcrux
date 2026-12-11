@@ -402,10 +402,11 @@ def run():
     wait_for("adopt-vm stopped", lambda: not sh("ps -eo args | grep '[q]emu-system.*adopt-vm' || true"), timeout=60)
     req("POST", "/containers/adopt-ct/stop", {}, expect=None)
     time.sleep(2)
+    answers = {}
     for path in ["/vms/adopt-vm", "/vms/adopt-dup", "/vms/adopt-cold", "/containers/adopt-ct"]:
-        req("DELETE", path, None, expect=None)
+        answers[path] = req("DELETE", path, None, expect=None)
     left = sh(f"zfs list -H -o name -r {PARENT} | tail -n +2 || true").strip()
-    check(left == "", f"every clone destroyed: {left!r}")
+    check(left == "", f"every clone destroyed: {left!r} (delete answers: {answers!r})")
     check(not os.path.exists(f"{side}.efivars.qcow2"), "sidecar files removed with the VM")
     final = fingerprint()
     for n in SOURCES:
