@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE pkgmetadata SYSTEM "https://www.gentoo.org/dtd/metadata.dtd">
+<pkgmetadata>
+	<maintainer type="person">
+		<email>hermes@errant.solutions</email>
+		<name>Horcrux overlay</name>
+	</maintainer>
+	<longdescription>The Horcrux guest tools CD image the node attaches to VMs (Windows MSI, Linux agent and packages), installed at the node's default guest tools path. Prebuilt by the guest-tools CI workflow; the in-guest agent built from source is app-emulation/horcrux-guest-tools.</longdescription>
+	<upstream>
+		<remote-id type="github">CanuteTheGreat/horcrux</remote-id>
+	</upstream>
+</pkgmetadata>

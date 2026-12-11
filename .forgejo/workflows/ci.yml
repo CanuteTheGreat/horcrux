@@ -210,6 +210,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: python3 gentoo/ci/check-manifests.py
+      # the node's default guest tools CD path == where app-emulation/horcrux-guest-tools-iso installs it; no dependency on it before an ebuild exists
+      - run: python3 gentoo/ci/check-guest-tools-iso.py
       # Every ebuild that ships an OpenRC script ships a systemd unit too (init parity; EXEMPT list inside the script).
       - run: python3 gentoo/ci/check-init-parity.py
       # pkgcheck errors: every IUSE flag described in metadata.xml, no := inside || groups (QA 2026-11-30).

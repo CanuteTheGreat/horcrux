@@ -39,6 +39,8 @@ on:
       - 'packaging/linux/**'
       - 'ci/build-guest-tools-*.sh'
       - 'ci/test-guest-tools-pkgs.sh'
+      - 'ci/*guest-tools-iso*'
+      - 'horcrux-common/src/console.rs'
       - 'ci/build-guest-drivers.sh'
       - '.forgejo/workflows/guest-tools.yml'
   workflow_dispatch: {}
@@ -58,7 +60,7 @@ jobs:
     name: Build MSI + Linux agent, Linux guest e2e (KVM)
     runs-on: kvm-x86_64
     container: catthehacker/ubuntu:act-26.04
-    timeout-minutes: 60
+    timeout-minutes: 75  # was 60: + the Gentoo install test (~5 min) and the publish
     steps:
       - uses: actions/checkout@v4
 
@@ -80,7 +82,7 @@ jobs:
           done
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
             gcc-mingw-w64-x86-64 cmake msitools wixl xorriso qemu-system-x86 qemu-utils ffmpeg curl \
-            clang lld llvm unzip
+            clang lld llvm unzip gnupg
           ls -l /dev/kvm
 
       - name: Cache cargo registry
@@ -158,11 +160,43 @@ jobs:
             cat /tmp/shm-out/$vga/shm-guest-e2e.json
           done
 
+      - name: Gentoo package install test (real Portage, default path)
+        run: |
+          # The node reads the CD at the path compiled into horcrux-common (guest_tools_iso). Emerge the package for THIS image in a
+          # gentoo/stage3 container and assert the file lands there, is owned, byte-identical, an HXTOOLS ISO9660, and that a
+          # distfile not matching the Manifest is refused. Also run on branches (workflow_dispatch) so the ebuild is proven before main.
+          python3 gentoo/ci/check-guest-tools-iso.py
+          bash ci/test-guest-tools-iso-ebuild.sh dist/horcrux-guest-tools.iso
+
+      - name: Publish the guest tools image and cut the ebuild (main only, after every test above passed)
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          GH_RELEASE_TOKEN: ${{ secrets.GH_RELEASE_TOKEN }}
+          RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
+          BUMP_KEY: ${{ secrets.HORCRUX_BUMP_DEPLOY_KEY }}
+        run: |
+          set -eu
+          # 1. signed, versioned, never-replaced asset on the GitHub `daily` release (the channel horcrux-bin uses); read back and compared
+          bash ci/publish-guest-tools-iso.sh dist/horcrux-guest-tools.iso | tee /tmp/publish.log
+          ver=$(sed -n 's/^ISO_VERSION=//p' /tmp/publish.log | tail -1)
+          [ -n "$ver" ] || { echo "::error::publish printed no ISO_VERSION"; exit 1; }
+          # 2. the ebuild + Manifest for it: digests computed from the asset as GitHub serves it (not from the local file)
+          bash ci/bump-guest-tools-iso.sh --version "$ver" --wire   # --wire: the node packages depend on it from this commit on (never before an ebuild exists)
+          git config user.name "Horcrux CI"; git config user.email "ci@horcrux.invalid"
+          git add -A gentoo/app-emulation
+          git commit -q -m "gentoo: horcrux-guest-tools-iso $ver for the published guest tools image [skip ci]; no version bump"
+          # the job token cannot push to main: same write deploy key as bump-horcrux-bin.yml
+          w=$(mktemp -d); umask 077; printf '%s\n' "${BUMP_KEY:?secret HORCRUX_BUMP_DEPLOY_KEY is empty}" > $w/key; umask 022
+          export GIT_SSH_COMMAND="ssh -i $w/key -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile=$w/kh"
+          url=ssh://git@git.canutethegreat.com/CanuteTheGreat/horcrux.git
+          rc=0; git fetch -q "$url" main && git rebase -q FETCH_HEAD && git push -q "$url" HEAD:main || rc=$?
+          shred -u $w/key; exit $rc
+
       - name: Checksums of what was built
         if: always()
         # No artifact upload: the Forgejo artifact backend fails the finalize
         # step of upload-artifact on this instance (see docs.yml). Shipping the
-        # tools to nodes is the packaging work of phase C2b.
+        # tools to nodes is the publish step above (app-emulation/horcrux-guest-tools-iso).
         run: sha256sum dist/horcrux-guest-tools-*-x64.msi dist/horcrux-guest-tools.iso dist/linux/x86_64/horcrux-guest-tools.* target/x86_64-unknown-linux-musl/release/horcrux-guest-agent 2>/dev/null || true
 
   viewer-window:
