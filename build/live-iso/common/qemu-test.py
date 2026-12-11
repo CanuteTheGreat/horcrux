@@ -2152,7 +2152,13 @@ class Runner:
             else:
                 webpw = PW
                 how = "the password typed in the installer"
-            sc, code, resp = http(FWD_WEB, "/api/auth/login", "POST", {"username": P.get("web_user", "admin"), "password": webpw}, timeout=T(40))
+            # the first PAM login after boot under TCG can outlast one probe (aarch64 nightly 12642 secureboot-mok: 'read operation timed out',
+            # status 0 = no answer at all). Re-probe only on NO ANSWER (never on a 401, which counts toward the lockout); the 200 assertion stays.
+            for _try in range(3):
+                sc, code, resp = http(FWD_WEB, "/api/auth/login", "POST", {"username": P.get("web_user", "admin"), "password": webpw}, timeout=T(40))
+                if code != 0:
+                    break
+                time.sleep(5)
             self.step("web-login", code == 200 and (a.project == "patronus" or b"token" in resp or b"ticket" in resp), f"{how}: POST /api/auth/login -> {code} {resp[:60]!r}")
             if P.get("web_user"):
                 # no built-in admin, root and a wrong password are refused with the same 401; the old first-boot files do not exist
