@@ -545,7 +545,22 @@ async fn all_guests_job_includes_guests_created_later_minus_excluded() {
         .collect();
     mgr.update_job("everything", j).await.unwrap();
     let r = mgr.run_job("everything").await.unwrap();
-    assert!(r.ok, "{:?}", r.results);
+    // Judge only this test's guests: the host's container runtime is shared
+    // with tests running in parallel, so a container created between the
+    // exclude snapshot above and the run is a target we neither own nor can
+    // back up (it may already be gone), and must not fail this assertion.
+    let ours: Vec<_> = r
+        .results
+        .iter()
+        .filter(|t| t.target_id.starts_with("vm-all-"))
+        .collect();
+    assert_eq!(ours.len(), 2, "{:?}", r.results);
+    assert!(
+        ours.iter()
+            .all(|t| t.error.is_none() && t.backup_id.is_some()),
+        "{:?}",
+        r.results
+    );
     for (id, want) in [("vm-all-a", 1), ("vm-all-new", 1), ("vm-all-skip", 0)] {
         let n = mgr.list_backups(Some(id.into())).await.unwrap().len();
         assert_eq!(n, want, "{id}");
