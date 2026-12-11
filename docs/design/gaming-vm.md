@@ -369,7 +369,7 @@ shutdown. One answer-file fix found: the oobeSystem pass needs the
 International-Core component or OOBE stops at the region page (the wizard's
 generator includes it).
 
-### Real hardware attempt, 2026-12-10 (Alienware 18 Area-51, RTX 5090 Laptop GB203M 10de:2c58, nested L1 VM)
+### Real hardware attempts, 2026-12-10 (RTX 5090 Laptop GB203M 10de:2c58, nested L1 VM)
 
 Setup: The test laptop (Gentoo, OpenRC, kernel 6.18.65, nvidia-drivers 620.85, IOMMU on,
 GPU + its audio function alone in IOMMU group 14, internal panel on the Intel
@@ -404,12 +404,49 @@ Failed (the known Blackwell problem, now seen on the laptop GB203M part):
 - Not reached: driver bind inside the guest, frame times, Windows L2, viewer,
   external monitor.
 
-Open question for the next attempt (after a reboot): whether the crash comes
-from the vIOMMU / the unassigned audio function left in D3hot on vfio-pci
-(assign both functions, or bind neither to vfio before the guest starts), or
-from any FLR of this device regardless of setup. Test order: (1) no vIOMMU, both
-functions via one multifunction slot; (2) same with `disable_idle_d3=1` on
-vfio-pci; (3) only then the vIOMMU.
+Diagnosis (round 4, from the previous boot's kernel log): the guest's serial
+console stopped at OpenRC's "Populating /dev with existing devices through
+uevents", i.e. when udev autoloaded a driver for the card. The L1 image ships
+`nouveau` (with the GB203 GSP firmware) and did not blacklist it; the host
+blacklists it on its own command line for the same reason. Within a second of
+that moment the host root port logged correctable DLL errors (replay-number
+rollover, replay-timer timeout) and then `MalfTLP` (a completion with a byte
+count but no data from 02:00.0), fatal AER, and the D3hot -> D0 failure on the
+unassigned audio function was only a consequence of the link already being
+down. Not the vIOMMU, not the ROM, not the audio function, not the host's
+sysfs PM state. The retry with `modprobe.blacklist=nouveau` in the guest
+(plus `rombar=0`, runtime PM `on` and `d3cold_allowed=0` for the GPU, its
+audio function and the root port, all per-boot sysfs, nothing permanent)
+passed every step below. The cause was not re-proven by loading nouveau
+again, because a second loss would need another power cycle. Rule for guest
+images and the wizard: for NVIDIA Blackwell blacklist `nouveau` in the guest
+until the guest's own NVIDIA driver is installed.
+
+Proven on the real card, retry (same vIOMMU, nested KVM, 24 GiB L1):
+- L1 first boot with the GPU assigned: past the 35 s point, up for 4 minutes of
+  testing with no AER line, host link still 10de readable, LnkSta unchanged.
+- L1 guest reboot (QEMU system reset of the assigned device): survived.
+- In L1 (`intel_iommu=on`, IOMMU group 6): bind to vfio-pci, three
+  `echo 1 > .../reset` cycles (flr), config space readable after each.
+- Nested: a tiny L2 guest (L1's kernel, no root fs) with the GPU assigned,
+  started and stopped three times from L1 (20 s each): the L2 kernel
+  enumerated `10de:2c58` every time, no AER on the host. Note for L2 on a
+  42-bit CPU: a 32 GiB BAR needs `pci-hole64-size` and a `phys-bits` that
+  keeps the window below 2^42, or QEMU fails with `KVM_SET_USER_MEMORY_REGION
+  ... Invalid argument`; Horcrux already caps the width from the IOVA ranges
+  (`vm/iova.rs`), a hand-written command line must do it itself.
+- Afterwards: L1 powered off, GPU rebound to nvidia (`NVIDIA GeForce RTX 5090
+  Laptop GPU, P4, 620.85.02`), display manager and comfyui back; the owner's
+  VMs were never stopped (the GPU is not theirs).
+- Recovery watchdog (v2) design that worked: probe config space first
+  (`setpci ... 0.w` under `timeout -s KILL`), rebind to nvidia only if it reads
+  `10de`, otherwise only restart the display manager so nothing hangs on a
+  dead card; also trigger on a fatal-AER line in dmesg, not only on a deadline.
+
+Still not proven: a driver bound inside a guest (no NVIDIA driver in the L1
+image and nouveau is the suspected trigger, so no `glxgears`/`vkcube` number),
+Windows L2, frame times, the viewer, external monitor output, host AER/reset
+behaviour after a guest that used the card with a real driver.
 
 Only provable on a host with a real discrete GPU (planned on a
 hybrid laptop with a discrete NVIDIA GPU): NVIDIA driver unbind/rebind under a live
