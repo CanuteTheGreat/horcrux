@@ -1733,11 +1733,13 @@ class Runner:
         q = " ".join("'" + x.replace("'", "'\\''") + "'" for x in args)
         return self.gsh(vm, f"/usr/libexec/live-installer-atspi {q}", timeout)
 
-    def gfocus(self, vm, name, tries=45):
-        """Tab until the widget whose accessible name starts with `name` (or any of a tuple of alternatives) has the keyboard focus (real keyboard navigation)"""
+    def gfocus(self, vm, name, tries=45, rx=None):
+        """Tab until the widget whose accessible name starts with `name` (or any of a tuple of alternatives) has the keyboard focus (real keyboard navigation).
+        `rx` adds a raw regex alternative (matched right after the `|` that starts the name)"""
+        alts = [re.escape(n) for n in ((name,) if isinstance(name, str) else name)] + ([rx] if rx else [])
         for i in range(tries):
             rc, out = self.atspi(vm, "focused")
-            if out and re.search(r"\|(?:" + "|".join(re.escape(n) for n in ((name,) if isinstance(name, str) else name)) + ")", out):
+            if out and re.search(r"\|(?:" + "|".join(alts) + ")", out):
                 return True
             self.gkey(vm, "tab", pause=0.3)
         return False
@@ -1794,7 +1796,9 @@ class Runner:
         self.step("gui-atspi-tree", n > 40 and not missing, f"{n} accessible nodes; missing: {missing}")
         self.gshot(vm, "keyboard", "Language, keyboard and install type (Server default)")
         # timezone through the keyboard-only picker
-        ok = self.gfocus(vm, "UTC")
+        # the time zone button is named after the zone the installer detected (fd567c10: live zone, DHCP, network location of the
+        # CI host), so it is only "UTC" when nothing was detected on a server: accept UTC, the desktop prompt or any Area/Location zone
+        ok = self.gfocus(vm, ("UTC", "Choose your time zone"), rx=r"[A-Z][A-Za-z_]+/[A-Za-z0-9_+-]+")
         self.step("gui-keyboard-tab-navigation", ok, "Tab reaches the time zone button (AT-SPI reports the focused widget)")
         self.gkey(vm, "spc", pause=1)
         self.gtype(vm, "Berlin")
