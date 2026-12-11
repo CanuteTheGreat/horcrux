@@ -68,11 +68,19 @@ EOS
 done
 rm -f /tmp/$TAG-cirros.img /tmp/$TAG-start-api.sh
 
+# Retry the whole update+install: a mirror mid-sync answers "File has unexpected size" (run 12741) and the
+# install silently left libvirt0 out, so horcrux-api died on libvirt.so.0. A final failure now fails the step.
+pids=()
 for n in "$N1" "$N2"; do
-  docker exec "$n" bash -c 'apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq \
-    qemu-system-x86 qemu-utils ovmf swtpm swtpm-tools iproute2 nftables curl python3 libvirt0 genisoimage >/dev/null' &
+  docker exec "$n" bash -c 'for i in 1 2 3 4 5 6; do
+    apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq \
+      qemu-system-x86 qemu-utils ovmf swtpm swtpm-tools iproute2 nftables curl python3 libvirt0 genisoimage >/dev/null \
+      && ldconfig -p | grep -q libvirt.so.0 && exit 0
+    echo "apt attempt $i failed; retrying" >&2; sleep $((i*10))
+  done; exit 1' &
+  pids+=($!)
 done
-wait
+for p in "${pids[@]}"; do wait "$p" || { echo "package install failed in a sibling node" >&2; exit 1; }; done
 for n in "$N1" "$N2"; do docker exec "$n" bash /hx/start-api.sh; done
 
 IP1=$(docker inspect -f "{{(index .NetworkSettings.Networks \"$NET\").IPAddress}}" "$N1")
