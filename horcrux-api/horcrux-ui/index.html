@@ -4,10 +4,9 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>Horcrux</title>
-    <!-- data-integrity="none": trunk otherwise puts integrity= on the modulepreload link but not on the
-         generated `import ... from '/horcrux-ui-<hash>.js'`; Chrome rejects the import with "the module was
-         previously requested with different integrity metadata" (console.error on first load, user journey
-         j1-login). The assets are same-origin and served by the node itself, so SRI added nothing. -->
+    <!-- data-integrity none: trunk otherwise adds integrity to the modulepreload link but not to the generated
+         module import, and Chrome then reports "previously requested with different integrity metadata" as a
+         console error on first load (user journey j1-login). The files are same-origin, so SRI added nothing. -->
     <link data-trunk rel="rust" data-target-name="horcrux-ui" data-cargo-profile-release="wasm-release" data-integrity="none" />
     <link data-trunk rel="css" href="style/main.css">
     <link data-trunk rel="copy-file" href="assets/favicon.ico">
