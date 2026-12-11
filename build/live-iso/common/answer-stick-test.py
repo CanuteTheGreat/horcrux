@@ -230,7 +230,19 @@ class Run:
             # stick carries no unlock and the remote-unlock tail (restart banner, hot-plugged USB NIC, ssh unlock) is the OpenRC images' gate
             return
         # the restart must start the INSTALLED disk (BootNext), not the stick again: the initramfs banner, no second GRUB stick menu
-        mb = self.wait(p, w, r"WAITING TO BE UNLOCKED OVER THE NETWORK", 900, since=n)
+        # OVMF can fail to read the just-written ESP right after the installer's sysrq reset when the CI host is loaded (nightly 45046 t3: shim
+        # "Failed to open fs: Device Error", "BdsDxe: failed to start Boot0005", then the boot menu; the same image restarted fine in the runs
+        # before and after). Retry with a plain firmware reset, up to twice: a really broken ESP fails again and the step stays red.
+        for attempt in range(3):
+            mb = self.wait(p, w, r"WAITING TO BE UNLOCKED OVER THE NETWORK|BdsDxe: failed to start Boot0005[^\n]*", 900, since=n)
+            if mb is None or mb.group(0).startswith("WAITING") or attempt == 2:
+                break
+            self.step(f"nonic-firmware-restart-retry-{attempt + 1}", True, "OVMF could not start the installed ESP (" + mb.group(0)[-40:] + "): system_reset")
+            time.sleep(5)
+            self.mon(w, "system_reset")
+            n = len(self.serial(w))
+        if mb is not None and not mb.group(0).startswith("WAITING"):
+            mb = None
         after = self.serial(w)[n:]
         self.step("nonic-restart-into-the-installed-disk", mb is not None and "Install onepoint unattended" not in after and "AUTOINSTALL-START" not in after,
                   "initramfs banner after the restart, no stick menu / second install"
