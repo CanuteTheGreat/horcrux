@@ -2655,9 +2655,14 @@ class Runner:
         # a background emerge (xfce: media-fonts/urw-fonts, nightly 12642 xfce-openrc-x86_64 luks-desktop-xfce, twice) has a -MERGING-<pkg>/CONTENTS in the VDB that vanishes when
         # the merge completes; the DB matches the disk only once Portage is idle, so wait for that (bounded) and then run the same strict check
         self._b64run("sh", "i=0; while [ $i -lt 90 ]; do if pgrep -x emerge >/dev/null || pgrep -f 'bin/emerge|ebuild.sh' >/dev/null || ls -d /var/db/pkg/*/-MERGING-* >/dev/null 2>&1; then sleep 10; i=$((i+1)); else break; fi; done; true", 1000)
+        # nightly 45432 t2 xfce: the hourly cron tick (:17) of the installed system's horcrux-autoupdate started `emerge -uDN @world` under the test and merged
+        # media-fonts/urw-fonts while the check walked /var/db/pkg (glob saw -MERGING-urw-fonts-*/CONTENTS, the merge renamed it away: FileNotFoundError).
+        # Hold the updater (the documented test-lab hold) and let a running emerge finish before the database is read.
+        rc, q = ssh(FWD_SSH, self.key, QUIESCE_UPDATER, timeout=int(T(3000)))
+        self.step("package-updater-held-and-idle-before-the-database-check", "QUIESCED" in q, re.sub(r"\s+", " ", q).strip()[:200])
         rc, o = self._b64run("python3", CONTENTS_CHECK)
         m = re.search(r"CONTENTS-MISSING (\d+) files", o)
-        self.step("package-contents-complete-no-missing-files", bool(m) and m.group(1) == "0" and "CONTENTS-PACKAGES" in o, re.sub(r"\s+", " ", o).strip()[:400])
+        self.step("package-contents-complete-no-missing-files", bool(m) and m.group(1) == "0" and "CONTENTS-PACKAGES" in o and "MERGING-LEFT 0" in o, re.sub(r"\s+", " ", o).strip()[:400])
         rc, o = self._b64run("sh", KMOD_CHECK, 600)
         self.step("kernel-module-builds-against-running-kernel", "KMOD-OK" in o, re.sub(r"\s+", " ", o).strip()[-300:])
         if a.fs == "zfs":
@@ -2837,13 +2842,26 @@ class Runner:
 
 
 # ---- shared storage gates (Portage database complete, kernel modules buildable): used by every project's server runs and by zfs-enc-test.py
+# horcrux-autoupdate (cron :17 hourly on the installed Horcrux systems) must not start under a running test: hold it, then wait for an emerge that is already running
+QUIESCE_UPDATER = r"""
+mkdir -p /run; : > /run/horcrux-autoupdate.hold
+i=0
+while pgrep -f '/[e]merge( |$)' >/dev/null 2>&1 || pgrep -f '[h]orcrux-autoupdate (cron|run)' >/dev/null 2>&1; do
+  i=$((i+1)); [ $i -gt 540 ] && { echo "QUIESCE-TIMEOUT emerge still running after 45 min"; exit 0; }
+  sleep 5
+done
+echo "QUIESCED after $((i*5)) s"
+"""
+
 CONTENTS_CHECK = r"""
 import glob, os, collections, re
 # the ONLY files that may be missing: runtime state dirs Portage records with .keep markers. Intentional strips are removed from the CONTENTS records at build
 # time by common/vdb-prune.py (reviewed list); anything else missing here is a bug in the image (tar --exclude, a strip eating a toolchain file, ...).
 ALLOW_PREFIX = ("/var/log/", "/var/spool/", "/var/cache/", "/var/tmp/", "/run/", "/tmp/")
 miss = collections.OrderedDict(); n = 0; pk = 0
-for cf in sorted(glob.glob("/var/db/pkg/*/*/CONTENTS")):
+# an interrupted merge leaves /var/db/pkg/<cat>/-MERGING-<pf>: it is not an installed package (and is a failure of its own, reported below)
+left = sorted(glob.glob("/var/db/pkg/*/-MERGING-*"))
+for cf in sorted(glob.glob("/var/db/pkg/*/[!-]*/CONTENTS")):
     pkg = "/".join(cf.split("/")[-3:-1]); pk += 1
     for line in open(cf, errors="replace"):
         if line.startswith("obj "):
@@ -2862,6 +2880,7 @@ for cf in sorted(glob.glob("/var/db/pkg/*/*/CONTENTS")):
             continue
         miss.setdefault(pkg, []).append(path); n += 1
 print("CONTENTS-PACKAGES", pk)
+print("MERGING-LEFT", len(left), " ".join(left[:3]))
 print("CONTENTS-MISSING", n, "files in", len(miss), "packages")
 for p, m in sorted(miss.items(), key=lambda x: -len(x[1]))[:8]:
     print("  ", len(m), p, " ".join(m[:4]))
