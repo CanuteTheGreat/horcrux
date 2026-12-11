@@ -835,7 +835,7 @@ pub fn ConsoleSettingsPage() -> impl IntoView {
                     <input type="number" min="0" max="86400" name="guest_tools_auto_install_retry_secs" prop:value=move || sig.get().guest_tools_auto_install_retry_secs.to_string()
                         on:change=move |ev| { let v = num(&ev, sig.get().guest_tools_auto_install_retry_secs); sig.update(|s| s.guest_tools_auto_install_retry_secs = v) }/>
                 </label>
-                <label>"Guest tools CD image"
+                <label id="guest-tools-iso-field">"Guest tools CD image"
                     <input type="text" name="guest_tools_iso" prop:value=move || sig.get().guest_tools_iso
                         on:change=move |ev| { let v = event_target_value(&ev); sig.update(|s| s.guest_tools_iso = v) }/>
                 </label>

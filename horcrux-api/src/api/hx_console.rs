@@ -1143,7 +1143,7 @@ mod qemu {
         st.blocked = if !st.running {
             Some("the VM is not running".into())
         } else if !st.tools_cd {
-            Some("this run of the VM has no guest tools CD (the node needs the guest tools image, [console] guest_tools_iso; restart the VM after installing it)".into())
+            Some("no guest tools image found on this node".into())
         } else if !st.guest_agent {
             Some("the QEMU guest agent does not answer (enable \"QEMU guest agent\" in the VM's hardware and install qemu-guest-agent / the virtio-win guest agent in the guest)".into())
         } else if st

@@ -609,6 +609,8 @@ struct GuestToolsStatus {
     #[serde(default)]
     running: bool,
     #[serde(default)]
+    tools_cd: bool,
+    #[serde(default)]
     guest_os: Option<String>,
     #[serde(default)]
     in_use: Option<String>,
@@ -715,6 +717,7 @@ fn GuestToolsBar(vm_id: String) -> impl IntoView {
             {move || {
                 let s = st.get().unwrap_or_default();
                 let blocked = s.blocked.clone();
+                let no_iso = s.running && !s.tools_cd;
                 let title = blocked.clone().unwrap_or_else(|| {
                     "Install the Horcrux guest tools through the QEMU guest agent (Windows MSI, Linux package)".into()
                 });
@@ -725,9 +728,18 @@ fn GuestToolsBar(vm_id: String) -> impl IntoView {
                     </button>
                     // A disabled button's title attribute is an unreliable way to explain why: Firefox never
                     // shows a title tooltip on a disabled control at all, and Chrome only shows it after a
-                    // long hover. Say it visibly instead, next to the button, so it's seen without hovering.
-                    {blocked.clone().map(|reason| view! {
-                        <span class="muted" id="guest-tools-blocked-reason">{reason}</span>
+                    // long hover. Say it visibly instead, next to the button, with a direct one-click fix
+                    // where there is one - never just a reason that leaves the admin to go figure out the
+                    // next step themselves.
+                    {no_iso.then(|| view! {
+                        <span class="muted" id="guest-tools-blocked-reason">
+                            "No guest tools image is set up on this node. "
+                            <A href="/system/console#guest-tools-iso-field">"Set it up in Console settings"</A>
+                            "."
+                        </span>
+                    })}
+                    {(!no_iso).then(|| blocked.clone()).flatten().map(|reason| view! {
+                        <span class="muted" id="guest-tools-blocked-reason-2">{reason}</span>
                     })}
                 }
             }}

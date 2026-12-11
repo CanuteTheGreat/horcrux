@@ -1708,3 +1708,8 @@ a.sev-badge { text-decoration: none; }
 .diagnostic-card .metric-value.text-green-600 { color: var(--success); }
 .diagnostic-card .metric-value.text-yellow-600 { color: var(--warning-text); }
 .diagnostic-card .metric-value.text-red-600 { color: var(--danger); }
+
+/* A link to a settings field (e.g. "fix this" from a console error) lands here: highlight it
+   briefly so the admin sees where they landed, instead of a silent scroll to an unmarked label. */
+label:target { outline: 2px solid var(--warning-text, orange); outline-offset: 2px; animation: hx-target-fade 3s ease-out; }
+@keyframes hx-target-fade { from { background: var(--warning-bg, rgba(255,165,0,0.15)); } to { background: transparent; } }
