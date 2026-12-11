@@ -32,7 +32,10 @@ export INIT
 mkdir -p "$OUT"; OUT=$(cd "$OUT" && pwd)
 export DOCKER_BUILDKIT=1
 T0=$(date +%s); lap() { echo "== [$(( $(date +%s)-T0 ))s] $*"; }
-TAG=${REUSE_ROOTFS:-${BUILD_TAG:-$PROJECT-live-$$}}   # BUILD_TAG + KEEP_IMAGES=1: dev loop, keep the images for REUSE_ROOTFS
+# $$ alone is NOT unique: every CI job runs in its own container (own PID namespace) against the SAME host docker, so two concurrent builds both
+# got horcrux-live-9668 and shared image/container names (run 45086: the pair server-{openrc,systemd}-aarch64 -> "docker rm -f $TAG-asm" killed the
+# other build's assembly with rc 137 and its cleanup removed the other's -tools image: "pull access denied"). Add a random suffix.
+TAG=${REUSE_ROOTFS:-${BUILD_TAG:-$PROJECT-live-$$-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')}}   # BUILD_TAG + KEEP_IMAGES=1: dev loop, keep the images for REUSE_ROOTFS
 cid=
 # Always-run cleanup (success, failure, SIGTERM): this build's assembly container (+ its anonymous volumes), the export
 # container, the per-build tools image and, unless kept for the dev loop, the app/rootfs images. Layers stay in the
