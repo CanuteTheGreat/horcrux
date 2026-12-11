@@ -180,9 +180,16 @@ def portage_group_gate(sh, step, user, wait=0):
     (owner 2026-11-17). `wait`: at most this many seconds for a RUNNING first-boot tree sync + eix index (horcrux-firstboot), so eix is
     checked against the real tree where the guest gets one; no first-boot sync running = check at once."""
     end = time.time() + wait
+    cut = 0
     while True:
         rc, o = sh(portage_group_script(user))
         ok, info = portage_group_verdict(o)
+        # the ssh session itself died mid-script (no PG-DONE marker: "Connection ... closed by remote host" / timeout on a loaded
+        # aarch64 TCG guest, live-iso run 12587): that proves nothing about the group or equery/eix, so rerun the same unchanged check
+        if "PG-DONE" not in (o or "") and cut < 3:
+            cut += 1
+            time.sleep(20)
+            continue
         if "FIRSTBOOT-RUNNING" not in (o or "") or time.time() >= end:
             break
         time.sleep(15)

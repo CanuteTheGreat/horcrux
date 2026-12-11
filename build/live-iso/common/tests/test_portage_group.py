@@ -188,6 +188,24 @@ class Gate(unittest.TestCase):
         self.assertEqual(seen, [("admin-user-in-portage-group-equery-eix-work", True)])
         self.assertEqual(outs, [])
 
+    def _gate(self, outs):
+        seen = []
+        HG.time.sleep, real = (lambda s: None), HG.time.sleep
+        try:
+            HG.portage_group_gate(lambda cmd: (255, outs.pop(0)), lambda n, ok, info: seen.append(ok), "hxadmin", wait=0)
+        finally:
+            HG.time.sleep = real
+        return seen
+
+    def test_gate_reruns_when_the_ssh_session_died_midway(self):
+        cut = "GROUPS hxadmin portage\nConnection to 127.0.0.1 closed by remote host."
+        self.assertEqual(self._gate([cut, cut, self.GOOD]), [True])
+
+    def test_gate_still_fails_when_the_session_keeps_dying_or_the_check_really_fails(self):
+        cut = "GROUPS hxadmin portage\nConnection to 127.0.0.1 closed by remote host."
+        self.assertEqual(self._gate([cut] * 4), [False])
+        self.assertEqual(self._gate([self.GOOD.replace("EQUERY-RC=0", "EQUERY-RC=127")]), [False])
+
     def test_script_runs_the_tools_as_the_user(self):
         s = HG.portage_group_script("hxadmin")
         self.assertIn("U=hxadmin", s)
