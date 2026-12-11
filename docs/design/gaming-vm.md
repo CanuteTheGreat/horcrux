@@ -369,6 +369,48 @@ shutdown. One answer-file fix found: the oobeSystem pass needs the
 International-Core component or OOBE stops at the region page (the wizard's
 generator includes it).
 
+### Real hardware attempt, 2026-12-10 (Alienware 18 Area-51, RTX 5090 Laptop GB203M 10de:2c58, nested L1 VM)
+
+Setup: HOGSMEADE (Gentoo, OpenRC, kernel 6.18.65, nvidia-drivers 620.85, IOMMU on,
+GPU + its audio function alone in IOMMU group 14, internal panel on the Intel
+iGPU). L1 = a Horcrux server image built from main 114001da (UEFI, ext4, 24 GiB,
+12 vCPU, `intel-iommu,intremap=on,caching-mode=on`, `kernel-irqchip=split`).
+
+Proven on the real card:
+- Host driver cycle without a guest: nvidia -> vfio-pci -> sysfs reset ->
+  nvidia, three times; `nvidia-smi` healthy after each (persistenced restarted).
+- No logout was needed once the GNOME session was gone: the dGPU is not the
+  display GPU, only mutter/Xwayland/comfyui/persistenced held it.
+- L1 boots with nested KVM and a vIOMMU on this host; `horcrux-api` and libvirt
+  start. A vIOMMU needs `aw-bits=39` here (host address width is 41 bits; the
+  default 48 is refused by VFIO), and only ONE function of a group may be given
+  to the guest when the vIOMMU is on ("group 14 used in multiple address
+  spaces"), so the audio function stays on vfio-pci on the host.
+
+Failed (the known Blackwell problem, now seen on the laptop GB203M part):
+- About 35 s into L1's first boot with the 5090 assigned (the guest had no
+  NVIDIA driver; OVMF/kernel only probed it) the host logged `vfio_bar_restore:
+  reset recovery`, then `0000:02:00.1: Unable to change power state from D3hot
+  to D0, device inaccessible` and an uncorrectable fatal AER on 02:00.0. The
+  guest stopped with `internal-error`.
+- Afterwards the card did not come back: sysfs reset "succeeded" but the nvidia
+  driver reported `PCIe link reported as permanently failed; GPU remains
+  inaccessible` and `nvidia-smi` found no devices. `rmmod nvidia` then blocked
+  forever in uninterruptible sleep (`rmGpuLocksAcquire`), so remove/rescan and a
+  root-port secondary bus reset could not be completed. Only a reboot (cold
+  power cycle) clears this. The quirks table entry for Blackwell is therefore
+  correct, and hand-off of this GPU must not be offered on a machine that cannot
+  be power cycled by its owner.
+- Not reached: driver bind inside the guest, frame times, Windows L2, viewer,
+  external monitor.
+
+Open question for the next attempt (after a reboot): whether the crash comes
+from the vIOMMU / the unassigned audio function left in D3hot on vfio-pci
+(assign both functions, or bind neither to vfio before the guest starts), or
+from any FLR of this device regardless of setup. Test order: (1) no vIOMMU, both
+functions via one multifunction slot; (2) same with `disable_idle_d3=1` on
+vfio-pci; (3) only then the vIOMMU.
+
 Only provable on a host with a real discrete GPU (planned on a
 hybrid laptop with a discrete NVIDIA GPU): NVIDIA driver unbind/rebind under a live
 GNOME session (mutter ignore tag), the Blackwell reset behaviour after guest
