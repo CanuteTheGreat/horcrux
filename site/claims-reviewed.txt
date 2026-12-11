@@ -6,5 +6,5 @@
 ^/roadmap/\|It is not ready for production use  # accurate: pre-1.0 daily builds, no stable release yet (until 2027-01-25)
 ^/roadmap/\|Supported set: x86_64 and aarch64 \(riscv64 listed as unsupported  # accurate: riscv64 has no native builder or hardware test (until 2027-01-25)
 ^/roadmap/\|Not yet tracked: 14 days in a row green  # accurate: the stable-channel criterion is not measured yet (until 2027-01-25)
-^/roadmap/\|A build crashed on an Intel machine on 2026-10-28  # accurate per the roadmap; re-check on the Intel lab machine and drop the line once confirmed (until 2026-12-10)
+^/roadmap/\|A build crashed on an Intel machine on 2026-10-28  # accurate per the roadmap; re-checked 2026-12-10: docs/ROADMAP.md row 4 still records the x86-64-v2 pin as not yet confirmed on that Intel hardware and no confirmation run exists in the repo, so the sentence stays true; confirm on the Intel lab machine, then update the roadmap and drop this line (until 2027-01-09)
 ^/stable-channel/\|Policy to publish before the first sale  # "unsupported versions" = support-scope wording, not a product gap (the page itself is a planning doc: public-pages ledger item) (until 2026-12-26)
