@@ -177,8 +177,13 @@ jobs:
           # one horcrux-api library, and only the mutated crate and its
           # dependents are rebuilt. --no-shuffle keeps runs comparable
           # week to week.
+          # Memory: the job container is capped at 6 GiB (runner --memory=6g); 2 concurrent mutants x 2 rustc each (~3 GB per big-crate
+          # rustc) memcg-OOM-killed cargo-mutants (exit 137, run 12467 shard 1 on rw-man-03 at 23:16Z, kernel 'Memory cgroup out of memory: Killed
+          # process (rustc)', limit 6291456kB). One mutant at a time keeps the peak at ~one build + one test run. Same mutants, nothing skipped,
+          # floor unchanged; the 360 min job budget covers ~39-54 mutants per shard at one at a time.
+          MUT_JOBS=1
           set +e
-          cargo mutants -p "$pkg" --test-workspace=true --all-features $files $diff $shard --jobs 2 --no-shuffle \
+          cargo mutants -p "$pkg" --test-workspace=true --all-features $files $diff $shard --jobs $MUT_JOBS --no-shuffle \
             --cargo-arg=--lib --timeout-multiplier 3 --minimum-test-timeout 300 --output /tmp/mutants
           rc=$?
           set -e
