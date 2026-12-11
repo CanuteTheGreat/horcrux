@@ -231,10 +231,10 @@ class Run:
             return
         # the restart must start the INSTALLED disk (BootNext), not the stick again: the initramfs banner, no second GRUB stick menu
         # OVMF can fail to read the just-written ESP right after the installer's sysrq reset when the CI host is loaded (nightly 45046 t3: shim
-        # "Failed to open fs: Device Error", "BdsDxe: failed to start Boot0005", then the boot menu; the same image restarted fine in the runs
+        # "Failed to open fs: Device Error", "BdsDxe: failed to start Boot0005" (the entry number varies: Boot0004 in nightly 12770 t3, which the retry then missed), then the boot menu; the same image restarted fine in the runs
         # before and after). Retry with a plain firmware reset, up to twice: a really broken ESP fails again and the step stays red.
         for attempt in range(3):
-            mb = self.wait(p, w, r"WAITING TO BE UNLOCKED OVER THE NETWORK|BdsDxe: failed to start Boot0005[^\n]*", 900, since=n)
+            mb = self.wait(p, w, r"WAITING TO BE UNLOCKED OVER THE NETWORK|BdsDxe: failed to start Boot00[0-9A-F]{2}[^\n]*", 900, since=n)
             if mb is None or mb.group(0).startswith("WAITING") or attempt == 2:
                 break
             self.step(f"nonic-firmware-restart-retry-{attempt + 1}", True, "OVMF could not start the installed ESP (" + mb.group(0)[-40:] + "): system_reset")
