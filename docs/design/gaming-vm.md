@@ -371,7 +371,7 @@ generator includes it).
 
 ### Real hardware attempt, 2026-12-10 (Alienware 18 Area-51, RTX 5090 Laptop GB203M 10de:2c58, nested L1 VM)
 
-Setup: HOGSMEADE (Gentoo, OpenRC, kernel 6.18.65, nvidia-drivers 620.85, IOMMU on,
+Setup: The test laptop (Gentoo, OpenRC, kernel 6.18.65, nvidia-drivers 620.85, IOMMU on,
 GPU + its audio function alone in IOMMU group 14, internal panel on the Intel
 iGPU). L1 = a Horcrux server image built from main 114001da (UEFI, ext4, 24 GiB,
 12 vCPU, `intel-iommu,intremap=on,caching-mode=on`, `kernel-irqchip=split`).
