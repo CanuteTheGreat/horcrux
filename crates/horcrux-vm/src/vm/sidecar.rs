@@ -114,7 +114,9 @@ pub async fn destroy_owned_zvol(disk: &Path, id: &str) -> horcrux_common::Result
             tokio::time::sleep(std::time::Duration::from_secs(1)).await;
             continue;
         }
-        return Err(horcrux_common::Error::System(format!("zfs destroy {ds}: {err}")));
+        return Err(horcrux_common::Error::System(format!(
+            "zfs destroy {ds}: {err}"
+        )));
     }
     Ok(())
 }
