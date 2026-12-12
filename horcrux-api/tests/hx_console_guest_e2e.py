@@ -582,10 +582,9 @@ def files_denied(browser, vm, name):
     ctx.close()
 
 
-def files_phone(browser, vm, name):
+def files_phone(browser, vm, name, devices):
     """The Files panel on a phone (Chromium as a Pixel 7, dark scheme)."""
     import hashlib
-    from playwright.sync_api import devices
     dev = dict(devices["Pixel 7"])
     ctx = browser.new_context(**dev, ignore_https_errors=True, color_scheme="dark")
     r = ctx.request.post(BASE + "/api/auth/login", data={"username": "admin", "password": "admin"})
@@ -681,7 +680,7 @@ def linux(browser):
     files_e2e(page, admin, vm, "linux", lin_sha, lin_prep, lin_print)
     page.close()
     files_denied(browser, vm, "linux")
-    files_phone(browser, vm, "linux")
+    files_phone(browser, vm, "linux", pw.devices)
     # the native desktop client (horcrux-console, headless) moves files too
     desk = os.environ.get("HXG_DESKTOP_BIN", "")
     if desk:
