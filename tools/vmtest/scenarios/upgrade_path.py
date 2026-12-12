@@ -19,6 +19,7 @@ import time
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 from vmtest import Disk, Nic, NodeSpec, Test  # noqa: E402
 from vmtest.recipes import PROJECTS, make_answers, unattended_install  # noqa: E402
+from vmtest.node import Timeout  # noqa: E402
 
 LOGDIR = "/var/log/upgrade-test"
 
@@ -76,7 +77,13 @@ def define(args):
         m.phase("emaint sync" if do_sync else "binhost-only (no sync)")
         if do_sync:
             for i in range(6):    # a rotating rsync mirror can serve a half-updated tree (mkdir / Manifest errors): Gentoo's advice is to run it again
-                rc, log = bg("sync" if i == 0 else f"sync{i + 1}", "emaint sync -a", 1800)
+                name = "sync" if i == 0 else f"sync{i + 1}"
+                try:
+                    rc, log = bg(name, "emaint sync -a", 900)
+                except Timeout:
+                    # a stalled rsync mirror connection hangs emaint with no exit (nightly run 12713: 1800s, rc never written): kill it and try again like a failed sync
+                    n.execute("pkill -f 'emaint sync' ; pkill rsync; sleep 2; pkill -9 -f 'emaint sync'; pkill -9 rsync; true", 60)
+                    rc, log = 124, n.execute(f"tail -c 500 {LOGDIR}/{name}.log", 30)[1]
                 if rc == 0:
                     break
                 m.note(f"emaint-sync-try-{i + 1}-failed", False, log[-500:])
