@@ -765,6 +765,16 @@ pub async fn start(req: SessionRequest) -> Result<(SessionHandle, String), Strin
             s.end_reason = Some(reason);
             s.connected = false;
         }
+        // Release the guest-tools port. `guest_task` holds `ctx` while it
+        // waits on the port, and `ctx` holds the reader guard, so without
+        // this the connection (QEMU's chardev serves ONE client) outlived
+        // the session and every later session got EAGAIN on connect.
+        if let Ok(mut g) = ctx.guest_tx.lock() {
+            g.take();
+        }
+        if let Ok(mut g) = ctx.guest_reader.lock() {
+            g.take();
+        }
         if let Some(tag) = ctx.req.relay_tag.as_deref() {
             super::relay::revoke(tag);
         }
