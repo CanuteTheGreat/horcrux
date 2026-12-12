@@ -589,8 +589,18 @@ def files_phone(browser, vm, name, devices):
     ctx = browser.new_context(**dev, ignore_https_errors=True, color_scheme="dark")
     r = ctx.request.post(BASE + "/api/auth/login", data={"username": "admin", "password": "admin"})
     assert r.ok
-    page = open_console(ctx, vm, f"{name}-phone")
-    wait_js(page, "window.hxc.hello && window.hxc.hello.files", 30)
+    # The previous browser session (files_denied) may still hold the guest's
+    # single virtio-serial port while the node tears it down; this session
+    # then starts without the guest tools (EAGAIN on connect) and offers no
+    # Files button. Re-open the console until the node offers files.
+    page = None
+    for attempt in range(1, 7):
+        page = open_console(ctx, vm, f"{name}-phone")
+        if wait_js(page, "window.hxc.hello && window.hxc.hello.files", 20):
+            break
+        print(f"   {name}-phone: attempt {attempt}: no files cap yet (guest tools port busy); reopening", flush=True)
+        page.close()
+        time.sleep(10)
     page.tap("#btn-files")
     wait_js(page, "window.hxc.files.entries.length", 20)
     box = page.evaluate("(() => { const r = document.getElementById('files').getBoundingClientRect(); return [r.width, r.height, innerWidth, innerHeight]; })()")
