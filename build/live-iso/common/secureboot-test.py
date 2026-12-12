@@ -209,8 +209,8 @@ def scen_nokey(a):
         vm.stop()
 
 
-def mok_walk(vm, prefix):
-    """the documented enrollment path, keystroke by keystroke"""
+def mok_walk(vm, prefix, refused=False):
+    """the documented enrollment path, keystroke by keystroke; refused=True: the caller already saw shim's Security Violation box"""
     seq = [(r"Security Violation", "enter", "shim refuses the unknown signature"),
            (r"Press any key to perform MOK management", "space", "MokManager countdown"),
            (r"Enroll hash from disk", ["down", "enter"], "menu: Enroll key from disk"),
@@ -220,7 +220,8 @@ def mok_walk(vm, prefix):
            (r"Yes", ["down", "enter"], "Enroll the key(s)? Yes"),
            (r"Reboot", "enter", "Reboot")]
     for rx, keys, what in seq:
-        ok = vm.expect(rx, 90)
+        ok = True if refused else vm.expect(rx, 90)
+        refused = False
         if not step(f"{prefix}-mokmanager: {what}", ok):
             return False
         time.sleep(1)
@@ -230,10 +231,20 @@ def mok_walk(vm, prefix):
 
 
 def scen_enroll(a):
-    vars_path = fresh_vars(a, True, "enroll")
-    vm = VM(a, "enroll", True, vars_path)
+    # The very first boot occasionally never shows shim's "Security Violation" box on a loaded runner (gnome-light-openrc
+    # nightly 12888 t2: box drawn, text never matched in 90 s; the same job passed 22/0 the day before and the identical
+    # nokey boot just before it passed). Restart the VM from fresh NVRAM up to 3 times; every assertion stays as it was.
+    for attempt in range(3):
+        vars_path = fresh_vars(a, True, "enroll")
+        vm = VM(a, "enroll", True, vars_path)
+        seen = vm.expect(r"Security Violation", 90)
+        if seen:
+            break
+        print(f"[WARN] enroll: no shim Security Violation screen in 90 s (attempt {attempt + 1}/3), restarting the VM", flush=True)
+        if attempt < 2:
+            vm.stop()
     try:
-        if not mok_walk(vm, "enroll"):
+        if not mok_walk(vm, "enroll", refused=bool(seen)):
             return
         menu_to_kernel(vm, a, "enroll-after-reboot")
         ok = vm.expect(r"Choose the install type|install type|Enter an option|\[1/\d+\] Language, keyboard", 300)   # the first screen since the install type follows the ISO edition
