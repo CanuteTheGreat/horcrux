@@ -180,9 +180,16 @@ def portage_group_gate(sh, step, user, wait=0):
     (owner 2026-11-17). `wait`: at most this many seconds for a RUNNING first-boot tree sync + eix index (horcrux-firstboot), so eix is
     checked against the real tree where the guest gets one; no first-boot sync running = check at once."""
     end = time.time() + wait
+    lost = 0
     while True:
         rc, o = sh(portage_group_script(user))
         ok, info = portage_group_verdict(o)
+        # the script never reached its PG-DONE marker: the ssh transport itself failed (aarch64 TCG nightly 12840: "root@127.0.0.1: Permission denied
+        # (publickey)" for this one call, seconds after ssh-key-login-accepted passed). Retry the call; the verdict logic is untouched
+        if "PG-DONE" not in (o or "") and lost < 4:
+            lost += 1
+            time.sleep(15)
+            continue
         if "FIRSTBOOT-RUNNING" not in (o or "") or time.time() >= end:
             break
         time.sleep(15)

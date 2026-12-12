@@ -188,6 +188,25 @@ class Gate(unittest.TestCase):
         self.assertEqual(seen, [("admin-user-in-portage-group-equery-eix-work", True)])
         self.assertEqual(outs, [])
 
+    def test_gate_retries_a_lost_ssh_call(self):
+        seen = []
+        outs = [(255, "root@127.0.0.1: Permission denied (publickey)."), (255, ""), (0, self.GOOD)]
+        HG.time.sleep, real = (lambda s: None), HG.time.sleep
+        try:
+            HG.portage_group_gate(lambda cmd: outs.pop(0), lambda n, ok, info: seen.append((n, ok)), "hxadmin")
+        finally:
+            HG.time.sleep = real
+        self.assertEqual(seen, [("admin-user-in-portage-group-equery-eix-work", True)])
+
+    def test_gate_still_fails_when_every_ssh_call_is_lost(self):
+        seen = []
+        HG.time.sleep, real = (lambda s: None), HG.time.sleep
+        try:
+            HG.portage_group_gate(lambda cmd: (255, "Permission denied (publickey)."), lambda n, ok, info: seen.append((n, ok)), "hxadmin")
+        finally:
+            HG.time.sleep = real
+        self.assertEqual(seen, [("admin-user-in-portage-group-equery-eix-work", False)])
+
     def test_script_runs_the_tools_as_the_user(self):
         s = HG.portage_group_script("hxadmin")
         self.assertIn("U=hxadmin", s)
