@@ -70,7 +70,7 @@ pub async fn connect(
             }
         }
     });
-    let reader = ReaderGuard(tokio::spawn(async move {
+    let read_task = tokio::spawn(async move {
         let mut dec = Decoder::default();
         let mut buf = vec![0u8; 1 << 16];
         loop {
@@ -88,7 +88,8 @@ pub async fn connect(
                 }
             }
         }
-    }), writer);
+    });
+    let reader = ReaderGuard(read_task, writer);
     to_guest
         .send(Msg::HostHello(HostHello { v: VERSION, ..hh }))
         .await
