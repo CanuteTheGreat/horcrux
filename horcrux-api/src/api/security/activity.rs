@@ -325,6 +325,7 @@ async fn alert(state: &AppState, i: AlertInfo<'_>, title: String, body: String) 
             acknowledged_at: None,
             acknowledged_by: None,
         }),
+        details: None,
     };
     if let Some(store) = state.alert_manager.channel_store() {
         store.dispatch(&msg).await;
