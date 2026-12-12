@@ -2768,6 +2768,7 @@ class Runner:
         rc, out = ssh(FWD_SSH, self.key, "echo KEYLOGIN-OK; sshd -T 2>/dev/null | grep -Ei '^(permitrootlogin|passwordauthentication) '; hostname; cat /etc/timezone; findmnt -no FSTYPE /; id -u")
         flat = out.strip().replace("\n", " | ")[:220]
         self.step("ssh-key-login-accepted", rc == 0 and "KEYLOGIN-OK" in out, flat)
+        ssh(FWD_SSH, self.key, HOLD_UPDATER)   # no cron-started update under the remaining (slow, TCG) gates
         if SECURE_BOOT == "mok":
             self.secure_boot_checks()
         HG.admin_tools_gate(lambda cmd, timeout=60: ssh(FWD_SSH, self.key, cmd, timeout=int(T(timeout))), self.step)
@@ -2843,14 +2844,24 @@ class Runner:
 
 # ---- shared storage gates (Portage database complete, kernel modules buildable): used by every project's server runs and by zfs-enc-test.py
 # horcrux-autoupdate (cron :17 hourly on the installed Horcrux systems) must not start under a running test: hold it, then wait for an emerge that is already running
+# nightly 12888 t1 server-openrc-aarch64: an update started before the hold was an `emerge -uDN @world` that SOURCE-built podman under TCG: still running after 45 min, then the
+# 3 h hard deadline killed the other test of the shard. The hold is taken as early as the first ssh login (HOLD_UPDATER); a run that started before it and is still compiling after
+# 10 min is stopped (never while a -MERGING- dir exists: a merge in progress is always allowed to finish), because the test is about the image, not about the updater's build.
+HOLD_UPDATER = "mkdir -p /run; : > /run/horcrux-autoupdate.hold"
 QUIESCE_UPDATER = r"""
 mkdir -p /run; : > /run/horcrux-autoupdate.hold
-i=0
-while pgrep -f '/[e]merge( |$)' >/dev/null 2>&1 || pgrep -f '[h]orcrux-autoupdate (cron|run)' >/dev/null 2>&1; do
-  i=$((i+1)); [ $i -gt 540 ] && { echo "QUIESCE-TIMEOUT emerge still running after 45 min"; exit 0; }
+busy() { pgrep -f '/[e]merge( |$)' >/dev/null 2>&1 || pgrep -f '[h]orcrux-autoupdate (cron|run)' >/dev/null 2>&1; }
+i=0; stopped=""
+while busy; do
+  i=$((i+1))
+  if [ $i -gt 120 ] && [ -z "$stopped" ] && ! ls -d /var/db/pkg/*/-MERGING-* >/dev/null 2>&1; then
+    pkill -TERM -f '[h]orcrux-autoupdate (cron|run)'; pkill -TERM -f '/[e]merge( |$)'; sleep 20
+    pkill -KILL -f '/[e]merge( |$)' >/dev/null 2>&1; stopped=" (a still-compiling update was stopped after 10 min)"
+  fi
+  [ $i -gt 540 ] && { echo "QUIESCE-TIMEOUT emerge still running after 45 min"; exit 0; }
   sleep 5
 done
-echo "QUIESCED after $((i*5)) s"
+echo "QUIESCED after $((i*5)) s$stopped"
 """
 
 CONTENTS_CHECK = r"""

@@ -197,6 +197,7 @@ class ZRun(qt.Runner):
                 time.sleep(3)
                 rc, o = qt.ssh(qt.FWD_SSH, self.key, "echo up")
                 if rc == 0 and "up" in o:
+                    qt.ssh(qt.FWD_SSH, self.key, qt.HOLD_UPDATER)   # no cron-started update under the remaining (slow, TCG) gates
                     return True
             time.sleep(4)
         return False
