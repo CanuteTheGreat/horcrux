@@ -26,11 +26,15 @@ pub struct GuestLink {
 /// serves one connection at a time: a reader left blocked on a silent
 /// guest (no tools) kept the connection, so no later session or retry
 /// could reach the tools once they were installed (connect: EAGAIN).
-pub struct ReaderGuard(tokio::task::JoinHandle<()>);
+pub struct ReaderGuard(tokio::task::JoinHandle<()>, tokio::task::JoinHandle<()>);
 
 impl Drop for ReaderGuard {
+    // Both halves of the connection must go: QEMU keeps serving the
+    // connection until the write half is closed too (guest-tools e2e: a
+    // session opened after an earlier one never got the tools back).
     fn drop(&mut self) {
         self.0.abort();
+        self.1.abort();
     }
 }
 
@@ -54,7 +58,7 @@ pub async fn connect(
     let (mut rd, mut wr) = stream.into_split();
     let (to_guest, mut from_node) = mpsc::channel::<Msg>(256);
     let (to_node, mut from_guest) = mpsc::channel::<Msg>(256);
-    tokio::spawn(async move {
+    let writer = tokio::spawn(async move {
         while let Some(m) = from_node.recv().await {
             let (k, p) = m.encode();
             if wr
@@ -84,7 +88,7 @@ pub async fn connect(
                 }
             }
         }
-    }));
+    }), writer);
     to_guest
         .send(Msg::HostHello(HostHello { v: VERSION, ..hh }))
         .await
