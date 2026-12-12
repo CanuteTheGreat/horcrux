@@ -702,8 +702,12 @@ def linux(browser):
         return gexec(vm, "/bin/sh", ["-c", "printf 'Horcrux Console print test\\n' > /tmp/p.txt && lpstat -v && lp -d Horcrux /tmp/p.txt"], 60)
     files_e2e(page, admin, vm, "linux", lin_sha, lin_prep, lin_print)
     page.close()
-    files_denied(browser, vm, "linux")
+    # phone before denied: in runs 12905/12920/12937 the phone session that
+    # follows files_denied never got the guest tools (node: EAGAIN connecting
+    # the guest port, no session listed) -- probe whether files_denied is what
+    # leaves the port unusable
     files_phone(browser, vm, "linux", pw.devices)
+    files_denied(browser, vm, "linux")
     # the native desktop client (horcrux-console, headless) moves files too
     desk = os.environ.get("HXG_DESKTOP_BIN", "")
     if desk:
