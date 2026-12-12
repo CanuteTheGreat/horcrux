@@ -522,10 +522,7 @@ async fn run_scanner(
         cmd.pre_exec(move || {
             nix::libc::setpriority(nix::libc::PRIO_PROCESS, 0, nice);
             // The kernel OOM killer takes the scanner before any guest.
-            let fd = nix::libc::open(
-                c"/proc/self/oom_score_adj".as_ptr(),
-                nix::libc::O_WRONLY,
-            );
+            let fd = nix::libc::open(c"/proc/self/oom_score_adj".as_ptr(), nix::libc::O_WRONLY);
             if fd >= 0 {
                 nix::libc::write(fd, b"1000".as_ptr().cast(), 4);
                 nix::libc::close(fd);
