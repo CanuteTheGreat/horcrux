@@ -593,6 +593,19 @@ def files_phone(browser, vm, name, devices):
     # single virtio-serial port while the node tears it down; this session
     # then starts without the guest tools (EAGAIN on connect) and offers no
     # Files button. Re-open the console until the node offers files.
+    # Say what still holds the VM, and stop sessions of closed browsers that
+    # the node has not reaped yet, so the guest port is free for this one.
+    for _ in range(12):
+        _, left = call("GET", f"/console/{vm}/hxc/sessions", token=ADMIN, ok=None)
+        left = left if isinstance(left, list) else []
+        if not left:
+            break
+        print(f"   {name}-phone: {len(left)} console session(s) still open on the VM: "
+              f"{[{k: x.get(k) for k in ('id', 'user', 'state', 'age_secs')} for x in left]}", flush=True)
+        time.sleep(5)
+    for x in left:
+        if x.get("id"):
+            call("DELETE", f"/console/{vm}/hxc/sessions/{x['id']}", token=ADMIN, ok=None)
     page = None
     for attempt in range(1, 7):
         page = open_console(ctx, vm, f"{name}-phone")
