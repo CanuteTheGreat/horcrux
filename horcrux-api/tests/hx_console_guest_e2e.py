@@ -432,10 +432,19 @@ def windows(browser):
                      "$b = New-Object byte[] 1048589; (New-Object Random 7).NextBytes($b); [IO.File]::WriteAllBytes((Join-Path $h 'docs\\report.txt'), $b)"])
 
     def win_print():
+        # The guest agent runs as SYSTEM in session 0: Out-Printer (System.Drawing) rejects the
+        # queue there (InvalidPrinterException, run 13041) although the spooler has it, so try the
+        # GDI route (notepad /pt, which opens the queue by name) when it does, and say what the
+        # guest has so a real "no printer" is visible in the failure.
         return gexec(vm, "powershell.exe", ["-NoProfile", "-Command",
-                     "Set-Content -Path $env:TEMP\\p.txt -Value 'Horcrux Console print test'; "
-                     "Get-Printer -Name Horcrux | Out-String; "
-                     "Get-Content $env:TEMP\\p.txt | Out-Printer -Name Horcrux"], 90)
+                     "$ErrorActionPreference = 'Continue'; $p = Join-Path $env:TEMP 'p.txt'; "
+                     "Set-Content -Path $p -Value 'Horcrux Console print test'; "
+                     "$d = (whoami) + ' | ' + ((Get-Printer | ForEach-Object { $_.Name + '/' + $_.DriverName + '/' + $_.PortName + '/' + $_.PrinterStatus }) -join '; '); "
+                     "$ok = $false; "
+                     "try { Get-Content $p | Out-Printer -Name Horcrux -ErrorAction Stop; $ok = $true } catch { $d += ' | Out-Printer: ' + $_.Exception.GetType().Name } "
+                     "if (-not $ok) { $n = Start-Process -FilePath notepad.exe -ArgumentList '/pt', $p, 'Horcrux' -PassThru; "
+                     "if ($n.WaitForExit(60000)) { $ok = $true } else { $d += ' | notepad /pt timed out'; $n.Kill() } } "
+                     "Write-Output $d; if (-not $ok) { exit 1 }"], 120)
     files_e2e(page, admin, vm, "windows", win_sha, win_prep, win_print)
     stats = session_stats(vm)
     RESULTS["windows_session_end"] = stats
@@ -546,7 +555,7 @@ def files_e2e(page, ctx, vm, name, guest_sha, guest_prep, print_cmd):
         n0 = page.evaluate("window.hxc.files.prints.length")
         pr = print_cmd()
         check(pr.get("exit_code") == 0, f"{name}: printed to the Horcrux printer in the guest "
-                                        f"({(pr.get('stdout', '') + pr.get('stderr', ''))[-200:]!r})")
+                                        f"({(pr.get('stdout', '') + pr.get('stderr', ''))[-1500:]!r})")
         job = wait_js(page, f"window.hxc.files.prints.length > {n0} ? window.hxc.files.prints[window.hxc.files.prints.length - 1] : null", 120, 1)
         magic = page.evaluate("async () => { const j = window.hxc.files.prints[window.hxc.files.prints.length - 1];"
                               " return j ? new TextDecoder().decode(await j.blob.slice(0, 5).arrayBuffer()) : null; }")
