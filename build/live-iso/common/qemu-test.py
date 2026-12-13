@@ -1429,6 +1429,18 @@ class Runner:
                 # re-sent until GRUB shows it took it (a lost key let the countdown boot the graphical installer: run 2319)
                 key, want = {"tui": ("2", r"Install \(text mode\)"), "auto": ("4", r"Automated install"), "gui": ("1", r"Graphical install")}[a.flow]
                 ok, why = grub_serial_keys(vm, ["s", key], want)
+                if not ok and why.startswith("GRUB silent"):
+                    # GRUB went deaf to the UART on a loaded runner (nightly 13134 t3 server-openrc-x86_64 bios-cdrom-auto-ext4-dhcp-openconsole:
+                    # menu reached after 1 s, then 4 x '4' with no byte back; every other boot mode and night passed). Boot the ISO once more
+                    # from the same disk state; a second silent GRUB or any wrong entry still fails exactly as before.
+                    print(f"[WARN] grub-silent-retry {why}; restarting the VM once", flush=True)
+                    vm.p.kill()
+                    vm.p.wait()
+                    vm = VM("1-install", self.qemu_args(a.iso, False, nvars), a.out)
+                    kb = Kbd(vm, False)
+                    if vm.expect_raw(r"Serial console \(" + re.escape(ARCHS[a.arch]["serial"]), 120):
+                        time.sleep(2)
+                        ok, why = grub_serial_keys(vm, ["s", key], want)
                 self.step("grub-entry-chosen", ok, why)
                 self.step("kernel-boot-started", vm.expect_raw(init_cmds.BOOT_RE, 90))
             if a.flow == "auto":

@@ -200,8 +200,15 @@ def scen_nokey(a):
     try:
         ok = vm.expect(r"Security Violation", 90)
         step("nokey-shim-refuses-unknown-signature", ok, "Verification failed: (0x1A) Security Violation")
-        vm.key("enter")
-        ok = vm.expect(r"Press any key to perform MOK management", 60)
+        # The Enter that dismisses the Security Violation box is occasionally lost on a loaded runner (nightly 13134 t1
+        # server-openrc-x86_64: box seen, MokManager never opened in 60 s, while the enroll scenario's identical
+        # keystroke passed). Resend it every 20 s (3 tries); the assertion itself is unchanged.
+        ok = None
+        for _ in range(3):
+            vm.key("enter")
+            ok = vm.expect(r"Press any key to perform MOK management", 20)
+            if ok:
+                break
         step("nokey-mokmanager-opens", ok)
         vm.pump(25)                           # let MokManager's countdown run out: GRUB must still never start
         step("nokey-grub-never-runs", "GNU GRUB" not in vm.text(0) and "Serial console (" not in vm.text(0), "no GRUB output without the key")
