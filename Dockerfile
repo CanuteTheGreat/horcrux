@@ -94,6 +94,8 @@ RUN mkdir -p /var/db/repos/horcrux-overlay/{app-emulation,metadata,profiles} && 
 # horcrux-bin is bumped several times a day and would otherwise invalidate the
 # dependency layer below on every build.
 COPY gentoo/app-emulation/horcrux /var/db/repos/horcrux-overlay/app-emulation/horcrux
+# horcrux-9999's RDEPEND names app-emulation/horcrux-guest-tools-iso (80b26745): it must resolve for the --onlydeps step below (landing run 13197: "no ebuilds to satisfy")
+COPY gentoo/app-emulation/horcrux-guest-tools-iso /var/db/repos/horcrux-overlay/app-emulation/horcrux-guest-tools-iso
 # S3 gateway server + client (USE=s3-gateway)
 COPY gentoo/app-misc /var/db/repos/horcrux-overlay/app-misc
 # acct-group/horcrux-admin (horcrux's PAM login group, 25a90eb8): the ebuild's RDEPEND must resolve in this image build
