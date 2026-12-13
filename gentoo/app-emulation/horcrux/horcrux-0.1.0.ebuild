@@ -75,6 +75,7 @@ REQUIRED_USE="
 # kubernetes? pulls app-admin/helm: Helm repositories/charts/releases are
 # driven through the helm CLI.
 RDEPEND="
+	app-emulation/horcrux-guest-tools-iso
 	qemu? (
 		app-emulation/qemu[spice,usbredir,virtfs,vnc]
 		media-video/ffmpeg[vpx,x264]

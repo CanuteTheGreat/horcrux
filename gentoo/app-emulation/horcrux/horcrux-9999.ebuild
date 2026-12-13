@@ -80,6 +80,7 @@ REQUIRED_USE="
 # kubernetes? pulls app-admin/helm: Helm repositories/charts/releases are
 # driven through the helm CLI.
 RDEPEND="
+	app-emulation/horcrux-guest-tools-iso
 	viewer? (
 		dev-libs/wayland
 		x11-libs/libxkbcommon

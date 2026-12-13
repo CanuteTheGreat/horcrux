@@ -49,6 +49,7 @@ IUSE="+lxc san +security"
 # lxc-create/-start/-attach/-info/-checkpoint; without the tools GET /api/lxc/host answers available=false and every imported CT is refused.
 # On by default in every edition (small: lxc + libcap/libseccomp); Incus/Podman/Buildah stay in sys-apps/horcrux-role-containers.
 RDEPEND="
+	app-emulation/horcrux-guest-tools-iso
 	acct-group/horcrux-admin
 	acct-group/kvm
 	app-arch/zstd
