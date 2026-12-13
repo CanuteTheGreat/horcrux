@@ -77,6 +77,18 @@ class T(unittest.TestCase):
             open(os.path.join(r, "usr/share/horcrux/pruned-dev.list"), "w").write("# x\ndev-libs/zlib-1.3\nnot-installed/foo-1\n")
             self.assertEqual(list(m.candidates(r)), ["dev-libs/zlib"])
 
+    def test_broken_consumers(self):
+        m = load()
+        with tempfile.TemporaryDirectory() as r:
+            os.makedirs(os.path.join(r, "usr/lib64"))
+            pkg(r, "net-libs", "nghttp3-1.15", ["obj /usr/lib64/libnghttp3.so.10 abc 1\n"])          # the restore left only the new soname
+            open(os.path.join(r, "usr/lib64/libnghttp3.so.10"), "w").write("x")
+            pkg(r, "net-misc", "curl-8.20.0", ["obj /usr/lib64/libcurl.so.4 abc 1\n"])
+            open(os.path.join(r, "var/db/pkg/net-misc/curl-8.20.0/NEEDED.ELF.2"), "w").write("X86_64;/usr/lib64/libcurl.so.4;libcurl.so.4;;libnghttp3.so.9,libc.so.6\n")
+            pkg(r, "sys-libs", "glibc-2.43", ["obj /usr/lib64/libc.so.6 abc 1\n"])
+            open(os.path.join(r, "usr/lib64/libc.so.6"), "w").write("x")
+            self.assertEqual(m.broken_consumers(r), {"net-misc/curl": "net-misc/curl-8.20.0"})
+
 
 if __name__ == "__main__":
     unittest.main()

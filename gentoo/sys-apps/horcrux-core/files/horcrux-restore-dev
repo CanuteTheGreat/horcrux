@@ -148,6 +148,52 @@ def needed(cands, builds, deps_of):
     return want
 
 
+def broken_consumers(root):
+    """{cat/pkg: cat/pkg-ver} of installed packages whose binaries need a shared library (NEEDED.ELF.2 of the package database) that no installed
+    package provides on disk any more. Restoring the headers of a library from the binhost installs the binhost's NEWER version, and the old soname goes
+    with it: nightly 13186 lost libnghttp3.so.9 that way and net-misc/curl (so git-remote-https, so every later `emaint sync`) stopped working until
+    the real update, which never got to run"""
+    base = os.path.join(root, "var/db/pkg")
+    need = {}
+    if not os.path.isdir(base):
+        return {}
+    for cat in os.listdir(base):
+        for pv in os.listdir(os.path.join(base, cat)):
+            nf = os.path.join(base, cat, pv, "NEEDED.ELF.2")
+            if not os.path.isfile(nf):
+                continue
+            try:
+                with open(nf, errors="surrogateescape") as f:
+                    for ln in f:
+                        parts = ln.rstrip("\n").split(";")
+                        if len(parts) >= 5:
+                            for so in parts[4].split(","):
+                                if so:
+                                    need.setdefault(so, set()).add(f"{cat}/{pv}")
+            except OSError:
+                pass
+    if not need:
+        return {}
+    provided = set()
+    for cat in os.listdir(base):
+        for pv in os.listdir(os.path.join(base, cat)):
+            cf = os.path.join(base, cat, pv, "CONTENTS")
+            if not os.path.isfile(cf):
+                continue
+            with open(cf, errors="surrogateescape") as f:
+                for ln in f:
+                    p = entry_path(ln)
+                    if p and os.path.basename(p) in need and os.path.basename(p) not in provided and os.path.lexists(os.path.join(root, p.lstrip("/"))):
+                        provided.add(os.path.basename(p))
+    out = {}
+    for so, pvs in need.items():
+        if so not in provided:
+            for pv in pvs:
+                m = re.match(r"(.*?)-(\d[^-]*(?:-r\d+)?)$", pv)
+                out[m.group(1) if m else pv] = pv
+    return out
+
+
 def portage_deps():
     import portage  # only here: unit tests inject deps_of
     from portage.dep import Atom, use_reduce
@@ -195,6 +241,7 @@ def main(argv=None):
         return 2
     rc = 0
     try:
+        broken_before = set(broken_consumers(a.root)) if not a.dry_run else set()
         cands = candidates(a.root)
         a_root = a.root
         base_db = os.path.join(a.root, "var/db/pkg")
@@ -247,6 +294,18 @@ def main(argv=None):
             if p.returncode != 0:
                 say(f"{cp}: emerge returned {p.returncode}")
                 rc = p.returncode
+        # the restore upgraded libraries out from under their consumers: put the consumers on the matching binhost build right away (still before the update)
+        for _ in range(3):
+            fix = sorted(set(broken_consumers(a.root)) - broken_before)
+            if not fix:
+                break
+            say("installed packages that lost a shared library to the restore, reinstalled from the binhost: " + " ".join(fix))
+            p = subprocess.run(["emerge", "--oneshot", "--nodeps", "--usepkg", "--getbinpkg", "--keep-going", "--color=n", "--nospinner", "--quiet-build=y"]
+                               + [a2 for cp in fix for a2 in slot_atoms(a_root, cp)])
+            if p.returncode != 0:
+                say(f"consumer reinstall: emerge returned {p.returncode}")
+                rc = p.returncode
+                break
     except Exception as e:  # never break the update flow
         say(f"error: {e}")
         rc = 1
