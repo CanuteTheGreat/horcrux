@@ -186,6 +186,8 @@ jobs:
           git add -A gentoo/app-emulation
           git commit -q -m "gentoo: horcrux-guest-tools-iso $ver for the published guest tools image [skip ci]; no version bump"
           # the job token cannot push to main: same write deploy key as bump-horcrux-bin.yml
+          # main-guard (ctg-infrastructure ollivanders/forgejo/main-guard BOT_PATHS_RE) only accepts bot commits touching horcrux-guest-tools-iso/, horcrux-bin/
+          # and horcrux/horcrux-*.ebuild: a new path cut here must be added there first (run 13085: pre-receive REJECTED the cut commit).
           w=$(mktemp -d); umask 077; printf '%s\n' "${BUMP_KEY:?secret HORCRUX_BUMP_DEPLOY_KEY is empty}" > $w/key; umask 022
           export GIT_SSH_COMMAND="ssh -i $w/key -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile=$w/kh"
           url=ssh://git@git.canutethegreat.com/CanuteTheGreat/horcrux.git
