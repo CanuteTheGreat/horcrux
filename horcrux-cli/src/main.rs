@@ -364,7 +364,7 @@ enum VmCommands {
         #[arg(long)]
         discard_state: bool,
     },
-    /// Stop a VM
+    /// Stop a VM (cold: for a resumable alternative use `power save`)
     Stop { id: String },
     /// Restart a VM
     Restart { id: String },
@@ -781,7 +781,7 @@ enum ContainerCommands {
     },
     /// Start a container
     Start { id: String },
-    /// Stop a container (LXC: immediate, like `pct stop`)
+    /// Stop a container (LXC: immediate, like `pct stop`; for a resumable alternative use `power save`)
     Stop { id: String },
     /// Clean shutdown of an LXC container (`pct shutdown`)
     Shutdown {

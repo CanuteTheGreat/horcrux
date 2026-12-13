@@ -185,6 +185,11 @@ pub async fn handle_vm_command(
                 .post(&format!("/api/vms/{}/stop", id), &serde_json::json!({}))
                 .await?;
             output::print_stopped("VM", &vm.name);
+            output::print_info(&format!(
+                "tip: `horcrux power save vm {}` saves state instead of a cold stop — \
+                 resumes where it left off next time, no boot (or disk passphrase) needed",
+                id
+            ));
         }
 
         VmCommands::Restart { id } => {

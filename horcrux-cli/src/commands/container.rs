@@ -173,6 +173,11 @@ pub async fn handle_container_command(
                 )
                 .await?;
             output::print_stopped("Container", &container.name);
+            output::print_info(&format!(
+                "tip: `horcrux power save container {}` saves state instead of a cold stop — \
+                 resumes where it left off next time",
+                id
+            ));
         }
 
         ContainerCommands::Shutdown { id, timeout, force } => {
