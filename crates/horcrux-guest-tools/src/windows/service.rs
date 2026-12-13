@@ -135,13 +135,29 @@ fn supervise() {
     for note in super::drivers::ensure(&cfg) {
         eprintln!("horcrux-guest-agent: drivers: {note}");
     }
-    if let Err(e) = super::print::ensure(&cfg) {
+    // At boot the spooler may not be up yet, so a failed setup is retried
+    // (every 20 s) until the printer exists.
+    let mut printer_err = super::print::ensure(&cfg).err();
+    if let Some(e) = &printer_err {
         eprintln!("horcrux-guest-agent: printer: {e}");
     }
+    let mut printer_try = std::time::Instant::now();
     let poll = Duration::from_millis(cfg.service_poll_ms);
     let mut child: Option<Child> = None;
     let mut last_fail = String::new();
     while !STOP.load(Ordering::SeqCst) {
+        if let Some(prev) = &printer_err {
+            if printer_try.elapsed() >= Duration::from_secs(20) {
+                printer_try = std::time::Instant::now();
+                let now = super::print::ensure(&cfg).err();
+                if now.as_ref() != Some(prev) {
+                    if let Some(e) = &now {
+                        eprintln!("horcrux-guest-agent: printer: {e}");
+                    }
+                }
+                printer_err = now;
+            }
+        }
         // SAFETY: plain query.
         let session = unsafe { WTSGetActiveConsoleSessionId() };
         if let Some(c) = &child {

@@ -439,7 +439,7 @@ def windows(browser):
         return gexec(vm, "powershell.exe", ["-NoProfile", "-Command",
                      "$ErrorActionPreference = 'Continue'; $p = Join-Path $env:TEMP 'p.txt'; "
                      "Set-Content -Path $p -Value 'Horcrux Console print test'; "
-                     "$d = (whoami) + ' | ' + ((Get-Printer | ForEach-Object { $_.Name + '/' + $_.DriverName + '/' + $_.PortName + '/' + $_.PrinterStatus }) -join '; '); "
+                     "$d = (whoami) + ' | spooler ' + (Get-Service Spooler).Status + ' | drivers ' + ((Get-PrinterDriver | ForEach-Object { $_.Name }) -join ',') + ' | ' + ((Get-Printer | ForEach-Object { $_.Name + '/' + $_.DriverName + '/' + $_.PortName + '/' + $_.PrinterStatus }) -join '; '); "
                      "$ok = $false; "
                      "try { Get-Content $p | Out-Printer -Name Horcrux -ErrorAction Stop; $ok = $true } catch { $d += ' | Out-Printer: ' + $_.Exception.GetType().Name } "
                      "if (-not $ok) { $n = Start-Process -FilePath notepad.exe -ArgumentList '/pt', $p, 'Horcrux' -PassThru; "

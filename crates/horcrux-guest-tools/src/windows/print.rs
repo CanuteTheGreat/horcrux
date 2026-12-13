@@ -47,6 +47,8 @@ pub fn setup_script(spool: &str, name: &str) -> String {
         "$ErrorActionPreference='Stop'\n\
          $s='{spool}'; $p='{port}'; $n='{name}'\n\
          New-Item -ItemType Directory -Force -Path $s | Out-Null\n\
+         if ((Get-Service Spooler).Status -ne 'Running') {{ Start-Service Spooler; (Get-Service Spooler).WaitForStatus('Running', [TimeSpan]::FromSeconds(30)) }}\n\
+         if (-not (Get-PrinterDriver -Name 'Microsoft Print To PDF' -ErrorAction SilentlyContinue)) {{ Add-PrinterDriver -Name 'Microsoft Print To PDF' }}\n\
          & icacls.exe $s /grant '*S-1-5-32-545:(OI)(CI)M' /Q | Out-Null\n\
          if (-not (Get-PrinterPort -Name $p -ErrorAction SilentlyContinue)) {{ Add-PrinterPort -Name $p }}\n\
          $q = Get-Printer -Name $n -ErrorAction SilentlyContinue\n\
