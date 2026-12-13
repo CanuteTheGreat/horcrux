@@ -118,10 +118,21 @@ def main(out):
     if not wait("login:", 300):
         q.kill()
         raise SystemExit("FAIL no login prompt on the serial console: " + text()[-1500:])
-    send("root\n")
-    if wait("Password:", 15):
-        send(PASSWORD + "\n")
-    time.sleep(3)
+    # the first "login:" can show up (or the typed login can be swallowed) while the
+    # guest is still starting its services (run 13086: root + the apt line were lost and
+    # the 15 min apt wait ran out), so log in until a probe command is answered
+    for _ in range(6):
+        send("\x03\nroot\n")
+        if wait("Password:", 15):
+            send(PASSWORD + "\n")
+        time.sleep(3)
+        send("echo HXL_$((40+1))_UP\n")
+        if wait("HXL_41_UP", 30):
+            break
+        time.sleep(10)
+    else:
+        q.kill()
+        raise SystemExit("FAIL no root shell on the serial console: " + text()[-1500:])
     # one marker per step; the arithmetic keeps the echo of the command
     # itself from matching
     send("export DEBIAN_FRONTEND=noninteractive; apt-get update -q >/dev/null 2>&1; "
