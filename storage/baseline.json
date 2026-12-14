@@ -1,7 +1,7 @@
 {
  "id": "storage",
  "last_full": "2026-11-14",
- "sha": "9e37e9e644400e86dc6dc57d821b98503639f8bb",
+ "sha": "1016dbc9bdbf72283f374a8e4a89ee1c1977a7a9",
  "survivors": [
   "crates/horcrux-storage/src/storage/mod.rs: replace += with *= in StorageManager::create_volume",
   "crates/horcrux-storage/src/storage/mod.rs: replace += with -= in StorageManager::create_volume"
