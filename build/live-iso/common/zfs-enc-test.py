@@ -913,7 +913,20 @@ zpool export -f hxforeign 2>/dev/null; rm -rf $d; echo CLEANED
                 time.sleep(a.late_network)
                 vm.qmp("human-monitor-command", **{"command-line": "set_link n0 on"})
             up = self.wait_ssh(timeout=600 if a.late_network else 420)
-            self.step("boot2-ssh-after-serial-passphrase-reboot", up, "installed system rebooted and reachable")
+            detail = "installed system rebooted and reachable"
+            if not up:
+                # nightlies 12888 and 13164 (server-openrc-x86_64) failed here with no evidence (the serial log is not uploaded): say whether QEMU is
+                # still alive and what the guest's console last showed after the passphrase (stuck unlock, no DHCP lease, sshd down, reset loop)
+                try:
+                    vm.p.wait(timeout=30)
+                except Exception:
+                    pass
+                if not vm.alive():
+                    detail += " | " + self.vm_death_report(vm, "boot2-ssh-after-serial-passphrase-reboot")
+                else:
+                    detail += " | QEMU still running; ssh banner on the forward: " + repr(qt.ssh_banner(qt.FWD_SSH)[:60]) + qt.serial_tail(vm, 60)
+                print("[DIAG] boot2-ssh-after-serial-passphrase-reboot: " + detail, flush=True)
+            self.step("boot2-ssh-after-serial-passphrase-reboot", up, detail)
             if not up:
                 return
             rc, o = self.sh("zpool get -H -o value bootfs rpool; findmnt -no SOURCE /; test -e /root/marker-after-snapshot && echo MARKER || echo NOMARKER")
