@@ -196,9 +196,17 @@ def menu_to_kernel(vm, a, prefix):
 
 
 def scen_nokey(a):
-    vm = VM(a, "nokey", True, fresh_vars(a, True, "nokey"))
-    try:
+    # Same lost-first-boot flake as the enroll scenario (nightly 13267 t2 gnome-light-systemd-x86_64: no Security Violation
+    # text in 90 s on a loaded runner): restart from fresh NVRAM up to 3 times; every assertion stays as it was.
+    for attempt in range(3):
+        vm = VM(a, "nokey", True, fresh_vars(a, True, "nokey"))
         ok = vm.expect(r"Security Violation", 90)
+        if ok:
+            break
+        print(f"[WARN] nokey: no shim Security Violation screen in 90 s (attempt {attempt + 1}/3), restarting the VM", flush=True)
+        if attempt < 2:
+            vm.stop()
+    try:
         step("nokey-shim-refuses-unknown-signature", ok, "Verification failed: (0x1A) Security Violation")
         # The Enter that dismisses the Security Violation box is occasionally lost on a loaded runner (nightly 13134 t1
         # server-openrc-x86_64: box seen, MokManager never opened in 60 s, while the enroll scenario's identical
