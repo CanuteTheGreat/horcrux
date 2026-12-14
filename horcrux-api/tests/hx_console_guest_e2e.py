@@ -440,6 +440,8 @@ def windows(browser):
                      "$ErrorActionPreference = 'Continue'; $p = Join-Path $env:TEMP 'p.txt'; "
                      "Set-Content -Path $p -Value 'Horcrux Console print test'; "
                      "$d = (whoami) + ' | spooler ' + (Get-Service Spooler).Status + ' | drivers ' + ((Get-PrinterDriver | ForEach-Object { $_.Name }) -join ',') + ' | ' + ((Get-Printer | ForEach-Object { $_.Name + '/' + $_.DriverName + '/' + $_.PortName + '/' + $_.PrinterStatus }) -join '; ') + ' | feature ' + ((Get-WindowsOptionalFeature -Online -FeatureName Printing-PrintToPDFServices-Features -ErrorAction SilentlyContinue).State); "
+                     "if (-not (Get-Printer -Name Horcrux -ErrorAction SilentlyContinue)) { try { Add-PrinterDriver -Name 'Microsoft Print To PDF' -ErrorAction Stop; $d += ' | Add-PrinterDriver ok' } catch { $d += ' | Add-PrinterDriver: ' + $_.Exception.Message }; "
+                     "$d += ' | services ' + ((Get-Service | Where-Object { $_.Name -like '*orcrux*' } | ForEach-Object { $_.Name + '=' + $_.Status }) -join ',') + ' | inf ' + ((Get-ChildItem C:\\Windows\\System32\\DriverStore\\FileRepository -Filter 'prnms009*' -ErrorAction SilentlyContinue | ForEach-Object { $_.Name }) -join ',') + ' | ' + ((Get-WindowsDriver -Online -ErrorAction SilentlyContinue | Where-Object { $_.OriginalFileName -like '*prnms009*' } | ForEach-Object { $_.Driver }) -join ',') }; "
                      "$ok = $false; "
                      "try { Get-Content $p | Out-Printer -Name Horcrux -ErrorAction Stop; $ok = $true } catch { $d += ' | Out-Printer: ' + $_.Exception.GetType().Name } "
                      "if (-not $ok) { $n = Start-Process -FilePath notepad.exe -ArgumentList '/pt', $p, 'Horcrux' -PassThru; "
