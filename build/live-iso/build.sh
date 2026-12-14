@@ -119,9 +119,21 @@ if [ -n "$(echo $CHAIN)" ]; then
     PRIVCTX=${PRIV_DIR:-}; [ -n "$PRIVCTX" ] || { PRIVCTX=$(mktemp -d); trap 'rmdir "$PRIVCTX" 2>/dev/null; cleanup_build' EXIT; }
     VCTX="$VCTX --build-context priv=$PRIVCTX"
     docker image inspect "$TAG-app" >/dev/null 2>&1 && VCTX="$VCTX --build-context app=docker-image://$TAG-app"
-    docker build $PLAT $ARCHARGS $VCTX -f "project/variants/$v/Dockerfile" --build-arg BASE=$ROOTFS_IMG --build-arg VARIANT=$v --build-arg KEEP_DEV=${KEEP_DEV:-} \
-        -t $TAG-rootfs-$v . 2>&1 | tee "$OUT/variant-$v-build.log" | tail -40
-    [ "${PIPESTATUS[0]}" = 0 ] || { echo "variant $v build failed (log: $OUT/variant-$v-build.log)"; exit 1; }
+    # `set -e` + pipefail killed the script SILENTLY here when the pipeline failed after the last BuildKit step printed DONE (nightly 13311 / 13-12:
+    # "build.sh exited 1: " with no message): take the status explicitly, say what failed and the host's disk/memory state, and retry ONCE (BuildKit
+    # layers are cached, so a retry costs about a minute; a second failure still fails the build with its real output)
+    for _vtry in 1 2; do
+      set +e
+      docker build $PLAT $ARCHARGS $VCTX -f "project/variants/$v/Dockerfile" --build-arg BASE=$ROOTFS_IMG --build-arg VARIANT=$v --build-arg KEEP_DEV=${KEEP_DEV:-} \
+          -t $TAG-rootfs-$v . 2>&1 | tee "$OUT/variant-$v-build.log" | tail -40
+      _vrc=${PIPESTATUS[0]}
+      set -e
+      [ "$_vrc" = 0 ] && docker image inspect "$TAG-rootfs-$v" >/dev/null 2>&1 && break
+      [ "$_vrc" != 0 ] || _vrc=125
+      echo "variant $v build failed (rc=$_vrc, try $_vtry/2, log: $OUT/variant-$v-build.log)"; df -h / "$OUT" 2>&1 | tail -3; free -m 2>&1 | head -2; grep -E 'ERROR|failed|Failed' "$OUT/variant-$v-build.log" | tail -5 | cut -c1-300
+      [ "$_vtry" = 2 ] && exit 1
+      sleep 20
+    done
     ROOTFS_IMG=$TAG-rootfs-$v; VIMGS="$VIMGS $TAG-rootfs-$v"
   done
 fi
