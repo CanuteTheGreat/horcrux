@@ -90,6 +90,16 @@ def req(method, path, body=None, expect=200, timeout=900):
             log(f"transient upstream error {status} on {method} {path}, retry {attempt + 1}/5")
             time.sleep(10 * (attempt + 1))
             continue
+        # lxc-start races the kernel's asynchronous removal of the payload cgroup of a
+        # container that was stopped/deleted a moment before ("Could not enable
+        # controllers in the unified cgroup: Device or resource busy" -> ABORTING;
+        # run 13181 ct3 right after ct2's delete). Retry only that start failure.
+        if (method == "POST" and path.endswith("/start") and status == 500
+                and ("Device or resource busy" in text or "\"ABORTING\"" in text or "ABORTING" in text)
+                and attempt < 5):
+            log(f"lxc start hit a cgroup-teardown race on {path}, retry {attempt + 1}/5")
+            time.sleep(3 * (attempt + 1))
+            continue
         break
     if expect is not None and status != expect:
         fail(f"{method} {path} -> {status} (expected {expect}): {text[:600]}")
