@@ -48,7 +48,7 @@ pub fn setup_script(spool: &str, name: &str) -> String {
          $s='{spool}'; $p='{port}'; $n='{name}'\n\
          New-Item -ItemType Directory -Force -Path $s | Out-Null\n\
          if ((Get-Service Spooler).Status -ne 'Running') {{ Start-Service Spooler; (Get-Service Spooler).WaitForStatus('Running', [TimeSpan]::FromSeconds(30)) }}\n\
-         if (-not (Get-PrinterDriver -Name 'Microsoft Print To PDF' -ErrorAction SilentlyContinue)) {{ Add-PrinterDriver -Name 'Microsoft Print To PDF' }}\n\
+         if (-not (Get-PrinterDriver -Name 'Microsoft Print To PDF' -ErrorAction SilentlyContinue)) {{ try {{ Add-PrinterDriver -Name 'Microsoft Print To PDF' -ErrorAction Stop }} catch {{ Enable-WindowsOptionalFeature -Online -FeatureName 'Printing-PrintToPDFServices-Features' -NoRestart -All | Out-Null; Restart-Service Spooler -Force; Start-Sleep -Seconds 3; Add-PrinterDriver -Name 'Microsoft Print To PDF' }} }}\n\
          & icacls.exe $s /grant '*S-1-5-32-545:(OI)(CI)M' /Q | Out-Null\n\
          if (-not (Get-PrinterPort -Name $p -ErrorAction SilentlyContinue)) {{ Add-PrinterPort -Name $p }}\n\
          $q = Get-Printer -Name $n -ErrorAction SilentlyContinue\n\
@@ -114,5 +114,6 @@ mod tests {
         let s = setup_script(r"C:\ProgramData\Horcrux\print", "Horcrux");
         assert!(s.contains(r"C:\ProgramData\Horcrux\print\job.pdf"));
         assert!(s.contains("Microsoft Print To PDF"));
+        assert!(s.contains("Printing-PrintToPDFServices-Features"));
     }
 }
