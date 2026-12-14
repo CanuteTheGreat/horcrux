@@ -537,7 +537,7 @@ dyn-clone 1.0.20
 ecdsa 0.16.9
     license: Apache-2.0 OR MIT
     source:  https://github.com/RustCrypto/signatures/tree/master/ecdsa
-ecdsa 0.17.0
+ecdsa 0.17.1
     license: Apache-2.0 OR MIT
     source:  https://github.com/RustCrypto/signatures
 either 1.18.0
@@ -11117,7 +11117,7 @@ DEALINGS IN THE SOFTWARE.
 
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-[128] used by: ecdsa 0.16.9, ecdsa 0.17.0, rfc6979 0.4.0, rfc6979 0.6.0
+[128] used by: ecdsa 0.16.9, ecdsa 0.17.1, rfc6979 0.4.0, rfc6979 0.6.0
 
 Apache License
                         Version 2.0, January 2004
@@ -11323,7 +11323,7 @@ limitations under the License.
 
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-[129] used by: ecdsa 0.17.0, rfc6979 0.6.0, signature 3.0.0
+[129] used by: ecdsa 0.17.1, rfc6979 0.6.0, signature 3.0.0
 
 Copyright (c) 2018-2026 RustCrypto Developers
 
