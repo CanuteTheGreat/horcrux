@@ -23,7 +23,7 @@ Qubes OS is a security-focused desktop operating system that runs each part of y
 
 ## The trusted base
 
-On the trusted base: Xen is a much smaller piece of code than the Linux kernel, so on this one point the Xen design has the smaller attack surface. KVM turns the Linux kernel into the hypervisor, which is a larger surface but also very widely deployed and reviewed. Both designs still rely on a privileged Linux system (dom0 for Qubes OS, the host for Horcrux). Horcrux's goal is to shrink the host to a minimal role; until that exists, do not treat Horcrux as a replacement for Qubes OS.
+On the trusted base: Xen is a much smaller piece of code than the Linux kernel, so on this one point the Xen design has the smaller attack surface. KVM turns the Linux kernel into the hypervisor, which is a larger surface but also very widely deployed and reviewed. Both designs still rely on a privileged Linux system (dom0 for Qubes OS, the host for Horcrux). Horcrux's goal is to shrink the host to a minimal role; until that exists, do not treat Horcrux as a replacement for Qubes OS. The design commits to publishing a measured line count for our hardened kernel config instead of quoting a Xen-vs-Linux figure, and to stating plainly what we still cannot claim once that host role ships: not "as small a TCB as Xen" (the host kernel stays the hypervisor), not "VM escape is impossible" (QEMU/KVM escapes happen, which is the reason for the confinement work), and not "independently reviewed" (none has happened).
 
 ## Where Qubes OS is better today
 
@@ -39,13 +39,13 @@ On the trusted base: Xen is a much smaller piece of code than the Linux kernel, 
 
 ## What Horcrux has to build to compete
 
-- A secure host role (working name Occlumency): a minimal hardened host.
-- Driver and service VMs for network, storage and USB.
-- Per-domain VMs with a policy engine between them.
-- A secure desktop edition with per-domain windows.
-- QEMU sandboxing, and an independent security review.
+- A secure host role ("Occlumency"): no network, no login and no apps on the host. Every NIC, USB controller and audio device is claimed by vfio-pci at boot and handed to a dedicated service VM behind the IOMMU, so the host itself never runs a driver for anything that talks to the outside world.
+- Domains cloned from read-only ZFS templates, each carrying a signed trust label (work, personal, vault, disposable, untrusted) that the GUI cannot forge, replacing today's model where administrators can see and manage every guest.
+- A declarative policy file compiled to nftables rules (default-deny between domain bridges) and a vsock allow-list, so a domain can reach only what policy names instead of relying on per-VM firewall rules an administrator wrote by hand.
+- A kiosk-compositor GUI that draws the trust-colored window frame itself, so a compromised guest cannot fake its own color; it reuses the existing Horcrux Console remote-viewer stack before any GPU-passthrough GUI VM work.
+- QEMU sandboxing (seccomp, a per-guest unprivileged user), measured boot with TPM-sealed disk unlock, and an independent security review.
 
-The design for these items is being written; nothing in this list is shipped. The plan will be published on the roadmap when it is firm.
+The design for these items is written: [docs/design/occlumency-and-patronus-vm.md](design/occlumency-and-patronus-vm.md) (reviewed 2026-12-08), sequenced across roughly ten milestones (estimated 135-160 engineer-days) with the hardened host role and the policy engine landing before any GUI work. Nothing in this list is shipped; the design document itself states which claims we will still not be able to make once it is.
 
 ## Not affiliated
 
