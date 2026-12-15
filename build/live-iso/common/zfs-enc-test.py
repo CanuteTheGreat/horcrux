@@ -393,7 +393,7 @@ class ZRun(qt.Runner):
                 while vm.alive() and time.time() - t < 90:
                     time.sleep(1)
                 return
-            m = vm.expect_raw(r"(?i)(encrypted zfs password|enter passphrase|password for rpool|disk passphrase)[^\n]*", 420)
+            m = vm.expect_raw(r"(?i)(encrypted zfs password|enter passphrase|password for rpool|disk passphrase(?! also works))[^\n]*", 420)
             self.step("boot1-passphrase-prompt", m, m.group(0).decode(errors="replace").strip() if m else "no prompt (system booted without asking?)")
             time.sleep(1)
             vm.send(PASSPHRASE + "\r")
@@ -905,7 +905,7 @@ zpool export -f hxforeign 2>/dev/null; rm -rf $d; echo CLEANED
                 time.sleep(1)
                 vm.qmp("human-monitor-command", **{"command-line": "set_link n0 off"})
                 self.step("late-network-link-down-from-the-start", True, f"set_link n0 off right after QEMU start; up again in {a.late_network} s (wall clock)")
-            m = vm.expect_raw(r"(?i)(encrypted zfs password|enter passphrase|password for rpool|disk passphrase)[^\n]*", 420)
+            m = vm.expect_raw(r"(?i)(encrypted zfs password|enter passphrase|password for rpool|disk passphrase(?! also works))[^\n]*", 420)
             self.step("boot2-passphrase-prompt-on-serial", m, m.group(0).decode(errors="replace").strip() if m else "no prompt")
             time.sleep(1)
             vm.send(PASSPHRASE + "\r")
@@ -966,7 +966,7 @@ zpool export -f hxforeign 2>/dev/null; rm -rf $d; echo CLEANED
         if usb:
             return self.vga_stable(vm, label)
         # consume the match: after a reboot an OLD prompt still in the serial buffer must not count as the new one (the passphrase would be typed too early)
-        return bool(vm.expect_raw(r"(?i)(encrypted zfs password|enter passphrase|password for rpool|disk passphrase)[^\n]*", 420))
+        return bool(vm.expect_raw(r"(?i)(encrypted zfs password|enter passphrase|password for rpool|disk passphrase(?! also works))[^\n]*", 420))
 
     def console_unlock(self, vm, usb, label):
         if usb:
