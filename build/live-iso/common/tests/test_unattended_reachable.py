@@ -152,7 +152,7 @@ class GuardBehaviour(unittest.TestCase):
                          ("/usr/libexec/live-autoinstall-ssh", f"{d}/fake-ssh")):
                 funcs = funcs.replace(a, b)
             open(f"{d}/fake-ssh", "w").write("#!/bin/sh\necho live-autoinstall-ssh: fake sshd up\n"); os.chmod(f"{d}/fake-ssh", 0o755)
-            script = ("cmdarg() { case \"$2\" in autoinstall.timeout) echo %s;; *) echo;; esac; }\n" % timeout) + funcs + (
+            script = ("sync() { :; }\n" "cmdarg() { case \"$2\" in autoinstall.timeout) echo %s;; *) echo;; esac; }\n" % timeout) + funcs + (
                 "unattended_guard horcrux\n" + ("t=$(cat %s/timer.pid); c=$(pgrep -P $t); kill $t; [ -z \"$c\" ] || kill $c\n" % d if kill_timer else "") + "sleep 4\n")
             subprocess.run(["sh", "-c", script], capture_output=True, text=True, timeout=30)
             rd = lambda n: open(f"{d}/{n}").read() if os.path.exists(f"{d}/{n}") else ""
