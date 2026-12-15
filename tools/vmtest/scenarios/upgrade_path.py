@@ -81,6 +81,23 @@ def define(args):
                 try:
                     rc, log = bg(name, "emaint sync -a", 900)
                 except Timeout:
+                    # `emaint sync` also runs the post-sync hook (horcrux-restore-dev: a binary merge of hundreds of packages, 20+ min): killing it
+                    # mid-merge left pipewire/pango half installed (nightly 13358: sync killed at "Installing 148 of 312", then the update's qemu build
+                    # lacked spa/param headers and gtk+ postinst lacked libpangocairo). Only a sync whose log stopped growing is stalled.
+                    for _ in range(24):          # up to 2 h more while the log keeps growing
+                        sz1 = n.execute(f"stat -c %s {LOGDIR}/{name}.log", 30)[1].strip()
+                        time.sleep(300)
+                        if n.execute(f"test -s {LOGDIR}/{name}.rc", 30)[0] == 0 or n.execute(f"stat -c %s {LOGDIR}/{name}.log", 30)[1].strip() == sz1:
+                            break
+                    if n.execute(f"test -s {LOGDIR}/{name}.rc", 30)[0] == 0:
+                        rc = int(n.succeed(f"cat {LOGDIR}/{name}.rc").strip())
+                        n.get_file(f"{LOGDIR}/{name}.log", os.path.join(out, f"upgrade-{name}.log"))
+                        log = open(os.path.join(out, f"upgrade-{name}.log"), errors="replace").read()
+                        if rc == 0:
+                            break
+                        m.note(f"emaint-sync-try-{i + 1}-failed", False, log[-500:])
+                        time.sleep(240)
+                        continue
                     # a stalled rsync mirror connection hangs emaint with no exit (nightly run 12713: 1800s, rc never written): kill it and try again like a failed sync
                     n.execute("pkill -f 'emaint sync' ; pkill rsync; sleep 2; pkill -9 -f 'emaint sync'; pkill -9 rsync; true", 60)
                     rc, log = 124, n.execute(f"tail -c 500 {LOGDIR}/{name}.log", 30)[1]
