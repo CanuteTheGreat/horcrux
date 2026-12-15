@@ -122,7 +122,7 @@ def define(args):
         m.phase("the standard update command resolves with no manual step")
         def judge(plan):
             bad = []
-            for pat, what in ((r"blocked by|Blocked Packages|\[blocks", "blocker"),
+            for pat, what in ((r"blocked by|Blocked Packages|\d+ blocks? \((?!all satisfied)[^)]*\)", "blocker"),   # a SATISFIED soft block ("Conflict: 1 block (all satisfied)", [blocks b ] qtsvg<6.12.1 vs qtbase-6.12.1-r2) is resolved by Portage's own merge order: no manual step
                               (r"necessary changes to your configuration|The following keyword changes|The following USE changes|REQUIRED_USE|masked by:|slot conflict|no ebuilds built with USE", "autounmask/mask/USE step"),
                               (r"The following update has been skipped", "update skipped (unsatisfied dependency)")):
                 if re.search(pat, plan):
