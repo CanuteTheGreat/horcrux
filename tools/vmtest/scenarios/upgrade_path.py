@@ -119,6 +119,10 @@ def define(args):
             n.succeed(f"curl -fsS http://10.0.2.2:{srv.server_address[1]}/{os.path.basename(args['overlay'])} | tar -x -C /var/db/repos/horcrux && rm -rf /var/db/repos/horcrux/metadata/md5-cache", timeout=300)
             m.note("branch-overlay-applied", True, args["overlay"])
 
+        # evidence for the restore step (the post-sync hook runs --quiet): what a second run still wants to restore, and whether pipewire's headers are back
+        # (nightly 13488: qemu's source build lacked spa/param/audio/format-utils.h after a complete sync)
+        m.note("restore-dev-after-sync", True, n.execute("/usr/sbin/horcrux-restore-dev --dry-run 2>&1 | tail -15; echo ---; ls -d /usr/include/spa-0.2 /usr/include/pipewire-0.3 2>&1; qlist -Iv media-video/pipewire libnghttp3 net-misc/curl 2>&1; ls /usr/lib64/libnghttp3.so* 2>&1", 300)[1][-1500:])
+
         m.phase("the standard update command resolves with no manual step")
         def judge(plan):
             bad = []
