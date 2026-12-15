@@ -103,7 +103,9 @@ jobs:
           # the native desktop client, run headless by the file e2e (C5)
           cargo build -p horcrux-desktop
           if ! command -v trunk >/dev/null; then
-            curl -fsSL https://github.com/trunk-rs/trunk/releases/latest/download/trunk-x86_64-unknown-linux-gnu.tar.gz | sudo tar xz -C /usr/local/bin trunk
+            # github release downloads drop mid-stream now and then (run 13318: curl 92 HTTP/2 INTERNAL_ERROR): download to a file with retries, then unpack
+            curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 --http1.1 -o /tmp/trunk.tgz https://github.com/trunk-rs/trunk/releases/latest/download/trunk-x86_64-unknown-linux-gnu.tar.gz
+            sudo tar xz -C /usr/local/bin -f /tmp/trunk.tgz trunk
           fi
           (cd horcrux-api/horcrux-ui && trunk build --release)
 
