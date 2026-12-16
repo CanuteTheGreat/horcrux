@@ -458,7 +458,7 @@ Packages that own `/etc/portage` keyword/USE/licence files for the rest of the p
 installed first, so Portage sees their files before it resolves everything else.
 
 A GNOME or GNOME (light) edition on OpenRC also gets the Horcrux desktop-apps binary repository
-(`https://binhost.canutethegreat.com/amd64/gnome`): common desktop applications built with the desktop's own USE flags,
+(the `amd64/gnome` lane of the ctg binhost): common desktop applications built with the desktop's own USE flags,
 so a profile can ask for them without compiling anything. `[software] edition_binrepos = false` leaves it out.
 
 After the install the profile lives in `/var/lib/horcrux/profile/bundle/` and stays the source of truth:
