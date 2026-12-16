@@ -91,6 +91,29 @@ def art_up(name, path, cond="always()", keep=True):
 """
 
 
+def art_up_retry(name, path, cond):
+    """The handoff upload is the one artifact every test shard needs; the Forgejo artifact service flakes (503 / finalize
+    timeout, horcrux run 13441) and v3 retries only 5x in ~1 min. Re-attempt twice after a pause before failing the job."""
+    def one(n, extra):
+        return f"""      - name: Upload {name}{extra[0]}
+        id: up{n}
+        if: ${{{{ {extra[1]} }}}}
+        {"continue-on-error: true" + chr(10) + "        " if n < 3 else ""}uses: actions/upload-artifact@v3
+        with:
+          name: {name}
+          path: {path}
+          retention-days: {RETENTION}
+          if-no-files-found: error
+"""
+    pause = lambda n: f"""      - name: Pause before handoff upload retry {n}
+        if: ${{{{ steps.up{n}.outcome == 'failure' }}}}
+        run: sleep 120
+"""
+    return (one(1, ("", cond)) + pause(1)
+            + one(2, (" (retry 1)", f"steps.up1.outcome == 'failure'")) + pause(2)
+            + one(3, (" (retry 2)", f"steps.up2.outcome == 'failure'")))
+
+
 def art_down(name, path, cond="", soft=False):
     c = f"        if: ${{{{ {cond} }}}}\n" if cond else ""
     return f"""      - name: Download {name}
@@ -142,7 +165,7 @@ def render():
 {envb}
         run: |
 {body_b}
-""".replace("exit 0; fi", 'echo "skip=yes" >> "$GITHUB_OUTPUT"; exit 0; fi') + art_up(f"{img}-handoff", "handoff/", "steps.b.outputs.skip != 'yes'") \
+""".replace("exit 0; fi", 'echo "skip=yes" >> "$GITHUB_OUTPUT"; exit 0; fi') + art_up_retry(f"{img}-handoff", "handoff/", "steps.b.outputs.skip != 'yes'") \
           + art_up(f"{img}-p-build", "phase-out/", "always() && steps.b.outputs.skip != 'yes'", keep=False)
         out.append(job(f"{base}_build", f"Nightly ISO build ({img})", bneeds, f"!cancelled() && {go}", b,
                        "    outputs:\n      skip: ${{ steps.b.outputs.skip }}\n"))

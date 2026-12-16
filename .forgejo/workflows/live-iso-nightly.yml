@@ -100,7 +100,34 @@ jobs:
             bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
           fi
       - name: Upload server-openrc-aarch64-handoff
+        id: up1
         if: ${{ steps.b.outputs.skip != 'yes' }}
+        continue-on-error: true
+        uses: actions/upload-artifact@v3
+        with:
+          name: server-openrc-aarch64-handoff
+          path: handoff/
+          retention-days: 1
+          if-no-files-found: error
+      - name: Pause before handoff upload retry 1
+        if: ${{ steps.up1.outcome == 'failure' }}
+        run: sleep 120
+      - name: Upload server-openrc-aarch64-handoff (retry 1)
+        id: up2
+        if: ${{ steps.up1.outcome == 'failure' }}
+        continue-on-error: true
+        uses: actions/upload-artifact@v3
+        with:
+          name: server-openrc-aarch64-handoff
+          path: handoff/
+          retention-days: 1
+          if-no-files-found: error
+      - name: Pause before handoff upload retry 2
+        if: ${{ steps.up2.outcome == 'failure' }}
+        run: sleep 120
+      - name: Upload server-openrc-aarch64-handoff (retry 2)
+        id: up3
+        if: ${{ steps.up2.outcome == 'failure' }}
         uses: actions/upload-artifact@v3
         with:
           name: server-openrc-aarch64-handoff
@@ -417,7 +444,34 @@ jobs:
             bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
           fi
       - name: Upload server-openrc-x86_64-handoff
+        id: up1
         if: ${{ steps.b.outputs.skip != 'yes' }}
+        continue-on-error: true
+        uses: actions/upload-artifact@v3
+        with:
+          name: server-openrc-x86_64-handoff
+          path: handoff/
+          retention-days: 1
+          if-no-files-found: error
+      - name: Pause before handoff upload retry 1
+        if: ${{ steps.up1.outcome == 'failure' }}
+        run: sleep 120
+      - name: Upload server-openrc-x86_64-handoff (retry 1)
+        id: up2
+        if: ${{ steps.up1.outcome == 'failure' }}
+        continue-on-error: true
+        uses: actions/upload-artifact@v3
+        with:
+          name: server-openrc-x86_64-handoff
+          path: handoff/
+          retention-days: 1
+          if-no-files-found: error
+      - name: Pause before handoff upload retry 2
+        if: ${{ steps.up2.outcome == 'failure' }}
+        run: sleep 120
+      - name: Upload server-openrc-x86_64-handoff (retry 2)
+        id: up3
+        if: ${{ steps.up2.outcome == 'failure' }}
         uses: actions/upload-artifact@v3
         with:
           name: server-openrc-x86_64-handoff
@@ -861,7 +915,34 @@ jobs:
             bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
           fi
       - name: Upload server-systemd-aarch64-handoff
+        id: up1
         if: ${{ steps.b.outputs.skip != 'yes' }}
+        continue-on-error: true
+        uses: actions/upload-artifact@v3
+        with:
+          name: server-systemd-aarch64-handoff
+          path: handoff/
+          retention-days: 1
+          if-no-files-found: error
+      - name: Pause before handoff upload retry 1
+        if: ${{ steps.up1.outcome == 'failure' }}
+        run: sleep 120
+      - name: Upload server-systemd-aarch64-handoff (retry 1)
+        id: up2
+        if: ${{ steps.up1.outcome == 'failure' }}
+        continue-on-error: true
+        uses: actions/upload-artifact@v3
+        with:
+          name: server-systemd-aarch64-handoff
+          path: handoff/
+          retention-days: 1
+          if-no-files-found: error
+      - name: Pause before handoff upload retry 2
+        if: ${{ steps.up2.outcome == 'failure' }}
+        run: sleep 120
+      - name: Upload server-systemd-aarch64-handoff (retry 2)
+        id: up3
+        if: ${{ steps.up2.outcome == 'failure' }}
         uses: actions/upload-artifact@v3
         with:
           name: server-systemd-aarch64-handoff
@@ -1183,7 +1264,34 @@ jobs:
             bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
           fi
       - name: Upload server-systemd-x86_64-handoff
+        id: up1
         if: ${{ steps.b.outputs.skip != 'yes' }}
+        continue-on-error: true
+        uses: actions/upload-artifact@v3
+        with:
+          name: server-systemd-x86_64-handoff
+          path: handoff/
+          retention-days: 1
+          if-no-files-found: error
+      - name: Pause before handoff upload retry 1
+        if: ${{ steps.up1.outcome == 'failure' }}
+        run: sleep 120
+      - name: Upload server-systemd-x86_64-handoff (retry 1)
+        id: up2
+        if: ${{ steps.up1.outcome == 'failure' }}
+        continue-on-error: true
+        uses: actions/upload-artifact@v3
+        with:
+          name: server-systemd-x86_64-handoff
+          path: handoff/
+          retention-days: 1
+          if-no-files-found: error
+      - name: Pause before handoff upload retry 2
+        if: ${{ steps.up2.outcome == 'failure' }}
+        run: sleep 120
+      - name: Upload server-systemd-x86_64-handoff (retry 2)
+        id: up3
+        if: ${{ steps.up2.outcome == 'failure' }}
         uses: actions/upload-artifact@v3
         with:
           name: server-systemd-x86_64-handoff
@@ -1633,7 +1741,34 @@ jobs:
             bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
           fi
       - name: Upload gnome-light-openrc-x86_64-handoff
+        id: up1
         if: ${{ steps.b.outputs.skip != 'yes' }}
+        continue-on-error: true
+        uses: actions/upload-artifact@v3
+        with:
+          name: gnome-light-openrc-x86_64-handoff
+          path: handoff/
+          retention-days: 1
+          if-no-files-found: error
+      - name: Pause before handoff upload retry 1
+        if: ${{ steps.up1.outcome == 'failure' }}
+        run: sleep 120
+      - name: Upload gnome-light-openrc-x86_64-handoff (retry 1)
+        id: up2
+        if: ${{ steps.up1.outcome == 'failure' }}
+        continue-on-error: true
+        uses: actions/upload-artifact@v3
+        with:
+          name: gnome-light-openrc-x86_64-handoff
+          path: handoff/
+          retention-days: 1
+          if-no-files-found: error
+      - name: Pause before handoff upload retry 2
+        if: ${{ steps.up2.outcome == 'failure' }}
+        run: sleep 120
+      - name: Upload gnome-light-openrc-x86_64-handoff (retry 2)
+        id: up3
+        if: ${{ steps.up2.outcome == 'failure' }}
         uses: actions/upload-artifact@v3
         with:
           name: gnome-light-openrc-x86_64-handoff
@@ -2084,7 +2219,34 @@ jobs:
             bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
           fi
       - name: Upload gnome-light-systemd-x86_64-handoff
+        id: up1
         if: ${{ steps.b.outputs.skip != 'yes' }}
+        continue-on-error: true
+        uses: actions/upload-artifact@v3
+        with:
+          name: gnome-light-systemd-x86_64-handoff
+          path: handoff/
+          retention-days: 1
+          if-no-files-found: error
+      - name: Pause before handoff upload retry 1
+        if: ${{ steps.up1.outcome == 'failure' }}
+        run: sleep 120
+      - name: Upload gnome-light-systemd-x86_64-handoff (retry 1)
+        id: up2
+        if: ${{ steps.up1.outcome == 'failure' }}
+        continue-on-error: true
+        uses: actions/upload-artifact@v3
+        with:
+          name: gnome-light-systemd-x86_64-handoff
+          path: handoff/
+          retention-days: 1
+          if-no-files-found: error
+      - name: Pause before handoff upload retry 2
+        if: ${{ steps.up2.outcome == 'failure' }}
+        run: sleep 120
+      - name: Upload gnome-light-systemd-x86_64-handoff (retry 2)
+        id: up3
+        if: ${{ steps.up2.outcome == 'failure' }}
         uses: actions/upload-artifact@v3
         with:
           name: gnome-light-systemd-x86_64-handoff
@@ -2540,7 +2702,34 @@ jobs:
             bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
           fi
       - name: Upload xfce-openrc-x86_64-handoff
+        id: up1
         if: ${{ steps.b.outputs.skip != 'yes' }}
+        continue-on-error: true
+        uses: actions/upload-artifact@v3
+        with:
+          name: xfce-openrc-x86_64-handoff
+          path: handoff/
+          retention-days: 1
+          if-no-files-found: error
+      - name: Pause before handoff upload retry 1
+        if: ${{ steps.up1.outcome == 'failure' }}
+        run: sleep 120
+      - name: Upload xfce-openrc-x86_64-handoff (retry 1)
+        id: up2
+        if: ${{ steps.up1.outcome == 'failure' }}
+        continue-on-error: true
+        uses: actions/upload-artifact@v3
+        with:
+          name: xfce-openrc-x86_64-handoff
+          path: handoff/
+          retention-days: 1
+          if-no-files-found: error
+      - name: Pause before handoff upload retry 2
+        if: ${{ steps.up2.outcome == 'failure' }}
+        run: sleep 120
+      - name: Upload xfce-openrc-x86_64-handoff (retry 2)
+        id: up3
+        if: ${{ steps.up2.outcome == 'failure' }}
         uses: actions/upload-artifact@v3
         with:
           name: xfce-openrc-x86_64-handoff
