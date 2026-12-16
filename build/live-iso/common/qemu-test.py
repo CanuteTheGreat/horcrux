@@ -1419,6 +1419,16 @@ class Runner:
                 self.step("grub-text-install-entry", True, "VGA text installer (hotkey 2)")
             else:
                 ok = vm.expect_raw(r"Serial console \(" + re.escape(ARCHS[a.arch]["serial"]), 120)  # the LAST menu line: the menu is fully drawn
+                if not ok:
+                    # first VM of a shard on a cold/loaded runner printed nothing on the UART for 120 s (nightly 13564 t4 server-openrc-x86_64
+                    # bios-cdrom-tui-serial-xfs-static; the same ISO booted fine in every other mode that night). Boot the ISO once more from
+                    # the same disk state; a second silent boot still fails grub-menu-reached exactly as before.
+                    print(f"[WARN] grub-menu-retry no GRUB menu on the serial console after {int(time.time()-t0)}s; restarting the VM once", flush=True)
+                    vm.p.kill()
+                    vm.p.wait()
+                    vm = VM("1-install", self.qemu_args(a.iso, False, nvars), a.out)
+                    kb = Kbd(vm, False)
+                    ok = vm.expect_raw(r"Serial console \(" + re.escape(ARCHS[a.arch]["serial"]), 120)
                 self.step("grub-menu-reached", ok, f"after {int(time.time()-t0)}s")
                 time.sleep(2)
                 vm.shot("grub-menu")
