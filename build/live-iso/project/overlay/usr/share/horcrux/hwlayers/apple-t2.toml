@@ -23,7 +23,7 @@ packages = ["sys-kernel/gentoo-kernel", "sys-fs/zfs"]
 unmerge = ["sys-kernel/gentoo-kernel-bin"]
 # module packages merged again from the lane once the kernel is in (a kernel of the same version as the stock one does not trigger the slot-operator rebuild)
 reinstall = ["sys-fs/zfs"]
-binrepo = { name = "ctg-binhost-t2", uri = "https://f002.backblazeb2.com/file/ctg-binhost/amd64/t2", priority = 9000 }
+binrepo = { name = "ctg-binhost-t2", uri = "https://binhost.canutethegreat.com/amd64/t2", priority = 9000 }
 
 # the USE the kernel binhost lane (ctg-binhost/amd64/t2) is built with: a binary package is only used when the USE matches
 # (no vmlinux with debug info: gentoo-kernel IUSE-defaults debug on, and kernel-build.eclass then installs it, hundreds of MB)

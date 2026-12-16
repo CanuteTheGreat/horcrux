@@ -12,7 +12,7 @@ Horcrux supports Macs with the Apple T2 chip (MacBookPro15,x/16,x, MacBookAir8,x
 
 ## The T2 kernel as binary packages (binhost lane `amd64/t2`, 2026-11-21)
 
-The stock installer does not need a T2-specific image: the `apple-t2` hardware layer installs the T2 kernel from the binhost lane `https://f002.backblazeb2.com/file/ctg-binhost/amd64/t2` (the same lane for OpenRC and systemd machines; the kernel is init-neutral).
+The stock installer does not need a T2-specific image: the `apple-t2` hardware layer installs the T2 kernel from the binhost lane `https://binhost.canutethegreat.com/amd64/t2` (the same lane for OpenRC and systemd machines; the kernel is init-neutral).
 
 * Series: **6.18 LTS**. Gentoo no longer ships any 7.2.x kernel and OpenZFS 2.3.x stops at 7.2, so the older 7.2.13 notes in this file are history. `sys-kernel/horcrux-t2-config-2` pins the t2linux `6.18` branch (commit `bf06511`) and masks `gentoo-kernel` >= 6.19; `gentoo/t2/PATCHSET` carries the same pin. 22 non-APFS patches apply to `gentoo-kernel-6.18.64_p1`.
 * The lane (gentoo-binhost, set tiers 43-45 `t2`): dependencies from the official binhost, then `horcrux-t2-config` is installed (patches in `/etc/portage/patches/sys-kernel/gentoo-kernel`, config fragment, dracut config), then `sys-kernel/gentoo-kernel` is compiled with them (never the unpatched official binary) and `sys-fs/zfs-kmod` (USE=dist-kernel) against it; everything is GPG-signed like the other lanes. A kernel build is about 42 min on 6 CPUs.
