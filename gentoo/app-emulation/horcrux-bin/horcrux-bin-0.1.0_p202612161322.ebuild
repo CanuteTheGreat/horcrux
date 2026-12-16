@@ -28,8 +28,8 @@ HOMEPAGE="https://github.com/CanuteTheGreat/horcrux"
 # installed. The plain 0.1.0 stays as the fallback for a tree without a stamped ebuild (image builds from a local tarball).
 # The two HORCRUX_MANAGER_SHA256_* values are filled in by the bump script (empty here): a tarball FETCHED by URL must match the build
 # this version was cut for (a replaced daily asset fails loudly instead of installing under the wrong version).
-HORCRUX_MANAGER_SHA256_x86_64="9d7fcca97afdbdad34c2efe0760a59c8643d4896220d6d6d4793d2eb1228c379"
-HORCRUX_MANAGER_SHA256_aarch64="7c8bfb7c1c7a350085d770839b88aa181e41797c9689f1f384175017959512a9"
+HORCRUX_MANAGER_SHA256_x86_64="2069b4c686fad6f180fae866c8df77be0a7f7878bf9d1ca652fe6d630258a760"
+HORCRUX_MANAGER_SHA256_aarch64="6eb2ea74cb19320cd855773845a4f777e54b5e96c02f64328406943cb9888695"
 RESTRICT="network-sandbox mirror strip"    # tarball fetch at src_unpack; the binaries are already stripped/cross built
 LICENSE="GPL-2"
 SLOT="0"
