@@ -5,3 +5,5 @@ net-libs/libnetfilter_cthelper ~arm64
 net-libs/libnetfilter_cttimeout ~arm64
 # mokutil has no arm64 keyword in ::gentoo (plain C, builds and works on arm64 shim systems)
 sys-boot/mokutil **
+# lxc: the only ::gentoo ebuild (7.0.0-r1) is ~arm64; horcrux-bin[lxc] needs lxc[caps,tools] (nightly 13597 server-systemd-aarch64 build: 'All ebuilds that could satisfy app-containers/lxc[caps,tools] have been masked')
+app-containers/lxc ~arm64
