@@ -163,7 +163,55 @@ jobs:
           command -v curl >/dev/null || { apt-get update -qq && apt-get install -y -qq curl; }
           bash .forgejo/scripts/indexnow.sh horcrux.errant.solutions 5bd2340b776c5d0b43933a1f02f4281e
 
-  # (Removed 2026-12-16: the "standby-amd64" twin published a signed linux/amd64 image to a Backblaze B2 bucket.
-  # B2 is suspended for good (403 "B2 Storage API(s) not Enabled"), so the job could only fail. Never design on B2:
-  # the standby copy now lives at home (azkaban ollivanders-standby); ollivanders may only be an optional,
-  # non-failing off-site copy. ci/standby-image.py is kept for when a home S3 target exists.)
+  # Standby twin: the same image built for linux/amd64 on an x86 runner and
+  # published, signed (namespace ctg-standby), to the standby image store as horcrux/horcrux-site/<tag>.tar.zst, so the
+  # standby host can run this app if the arm64 production host is gone. Runs only after the deploy above; never touches the
+  # deploy target. ci/standby-image.py is a verbatim copy of the standby tooling's client.
+  standby-amd64:
+    needs: deploy-site
+    if: github.ref == 'refs/heads/main'
+    runs-on: colo-light-x86_64
+    timeout-minutes: 30
+    steps:
+      - name: Ubuntu mirror failover (build-cache hub)
+        run: |
+          # HTTPS + pinned hub key (owner variables); unverified or failed fetch = script not run
+          f=$(mktemp); if [ -n '${{ vars.RW_CACHE_PIN }}' ] && [ -n '${{ vars.RW_CACHE_HUB_HTTPS }}' ] && curl -fsS -m 10 -k --pinnedpubkey '${{ vars.RW_CACHE_PIN }}' -o "$f" 'https://${{ vars.RW_CACHE_HUB_HTTPS }}/ci/apt-mirror.sh'; then sh "$f" || true; else echo "rw-apt-mirror: hub script not fetched (unverified), skipped"; fi; rm -f "$f"
+      - name: Install tools
+        run: |
+          apt-get update -qq
+          apt-get install -y -qq zstd openssh-client python3 python3-markdown gnupg >/dev/null
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Already published?
+        id: have
+        env:
+          STANDBY_STORE: ${{ secrets.STANDBY_STORE }}   # ssh:standby-images@binhost-ssh.canutethegreat.com (home image store behind Cloudflare Access; B2 is gone)
+          STANDBY_SSH_KEY_DATA: ${{ secrets.STANDBY_SSH_KEY }}
+          CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
+          CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
+        run: |
+          if python3 ci/standby-image.py exists "horcrux/horcrux-site" "${{ github.sha }}"; then echo "skip=1" >> "$GITHUB_OUTPUT"; echo "already stored"; else echo "skip=0" >> "$GITHUB_OUTPUT"; fi
+      - name: Build the site (same as the deploy job)
+        if: steps.have.outputs.skip != '1'
+        run: |
+          set -e
+          python3 site/build.py
+          echo "${{ github.sha }}" > site/dist/version.txt
+      - name: Build linux/amd64 image
+        if: steps.have.outputs.skip != '1'
+        run: |
+          set -e
+          docker build --platform linux/amd64 -t "horcrux-site:${{ github.sha }}-amd64" site
+          test "$(docker image inspect -f '{{.Architecture}}' "horcrux-site:${{ github.sha }}-amd64")" = amd64
+      - name: Publish to the standby image store
+        if: steps.have.outputs.skip != '1'
+        env:
+          STANDBY_STORE: ${{ secrets.STANDBY_STORE }}   # ssh:standby-images@binhost-ssh.canutethegreat.com (home image store behind Cloudflare Access; B2 is gone)
+          STANDBY_SSH_KEY_DATA: ${{ secrets.STANDBY_SSH_KEY }}
+          CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
+          CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
+          STANDBY_SIGNING_KEY: ${{ secrets.DEPLOY_SIGNING_KEY }}
+        run: python3 ci/standby-image.py publish "horcrux-site:${{ github.sha }}-amd64" "horcrux/horcrux-site" "${{ github.sha }}"
+      - name: Remove this run's image
+        if: always()
+        run: docker image rm "horcrux-site:${{ github.sha }}-amd64" >/dev/null 2>&1 || true
