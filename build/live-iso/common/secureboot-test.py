@@ -234,13 +234,30 @@ def mok_walk(vm, prefix, refused=False):
            (r"Continue", ["down", "enter"], "[Enroll MOK]: View key / Continue"),
            (r"Yes", ["down", "enter"], "Enroll the key(s)? Yes"),
            (r"Reboot", "enter", "Reboot")]
+    prev = None
     for rx, keys, what in seq:
-        ok = True if refused else vm.expect(rx, 90)
+        if refused:
+            ok = True
+        else:
+            # A keystroke is occasionally lost on a loaded runner (nightly 13701 t5 xfce-openrc-x86_64: the volume list never
+            # appeared after the menu's Down+Enter). If the next screen does not show, resend the previous step's keys
+            # (3 tries x 30 s); the assertion itself is unchanged.
+            ok = vm.expect(rx, 30 if prev else 90)
+            for _ in range(2):
+                if ok or prev is None:
+                    break
+                print(f"[WARN] {prefix}-mokmanager: '{what}' screen not seen in 30 s, resending the previous keys", flush=True)
+                for k in prev:
+                    vm.key(k)
+                ok = vm.expect(rx, 30)
+            if not ok:
+                ok = vm.expect(rx, 30)
         refused = False
         if not step(f"{prefix}-mokmanager: {what}", ok):
             return False
         time.sleep(1)
-        for k in ([keys] if isinstance(keys, str) else keys):
+        prev = [keys] if isinstance(keys, str) else list(keys)
+        for k in prev:
             vm.key(k)
     return True
 
