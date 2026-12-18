@@ -14,6 +14,7 @@
 // A window application on Windows (no console window of its own); command
 // line use attaches to the parent's console (see `attach_console`).
 #![cfg_attr(windows, windows_subsystem = "windows")]
+mod clipboard;
 mod config;
 mod filesrun;
 mod filesui;
@@ -21,7 +22,12 @@ mod gamepad;
 #[cfg(target_os = "macos")]
 mod macos_link;
 use filesui::key_label;
-use horcrux_console_client::{files::FileEvent, keys::text_keys, net, session};
+use horcrux_console_client::{
+    files::FileEvent,
+    follow::{ClipSync, ResizeFollow},
+    keys::text_keys,
+    net, session,
+};
 mod ui;
 
 use clap::Parser;
@@ -127,6 +133,10 @@ struct Counters {
     /// file events not yet looked at, and the guest's print jobs so far
     file_events: std::collections::VecDeque<FileEvent>,
     prints: Vec<FileEvent>,
+    /// `guest_layout` messages (the guest's displays after a resize) and
+    /// the guest's clipboard texts, for the scripted checks
+    layouts: Vec<Value>,
+    clips: Vec<String>,
 }
 
 /// No window: connect, decode, measure, report JSON (CI e2e).
@@ -209,6 +219,16 @@ fn headless(
                 }
                 Ok(FromSession::Ctl(v)) if v["t"] == "hello" => {
                     c.hello = Some(v);
+                    Ok(None)
+                }
+                Ok(FromSession::Ctl(v)) if v["t"] == "guest_layout" => {
+                    c.layouts.push(v);
+                    Ok(None)
+                }
+                Ok(FromSession::Clip(v)) => {
+                    if let Some(t) = v["text"].as_str().filter(|_| v["t"] == "text") {
+                        c.clips.push(t.to_string());
+                    }
                     Ok(None)
                 }
                 Ok(FromSession::File(e @ FileEvent::Print { .. })) => {
@@ -295,6 +315,15 @@ fn headless(
     } else {
         None
     };
+    let sync = if args.clip_send.is_some()
+        || args.clip_wait > 0
+        || args.resize.is_some()
+        || args.keys.is_some()
+    {
+        Some(headless_sync(args, &st, &mut c, &mut dec, &step)?)
+    } else {
+        None
+    };
     if args.hold_secs > 0 {
         eprintln!(
             "HXC holding session={} node={} frames={}",
@@ -353,7 +382,103 @@ fn headless(
         "frames_since_last_resume": c.since_resume,
         "events": c.events,
         "files": files,
+        "sync": sync,
     }))
+}
+
+/// The scripted clipboard and dynamic-resolution checks (`--clip-send`,
+/// `--clip-wait`, `--resize`): what the hello allows, what was sent, what
+/// the guest answered with; the report's `sync` object.
+#[allow(clippy::type_complexity)]
+fn headless_sync(
+    args: &Args,
+    st: &session::Started,
+    c: &mut Counters,
+    dec: &mut Decoder,
+    step: &dyn Fn(&mut Counters, &mut Decoder, Duration) -> Result<Option<Instant>, String>,
+) -> Result<Value, String> {
+    let pump =
+        |c: &mut Counters, dec: &mut Decoder, ms: u64| step(c, dec, Duration::from_millis(ms));
+    let end = Instant::now() + Duration::from_secs(15);
+    while c.hello.is_none() && Instant::now() < end {
+        pump(c, dec, 20)?;
+    }
+    let hello = c.hello.clone().unwrap_or(Value::Null);
+    let mut report = json!({
+        "clipboard_allowed": hello["clipboard"].as_bool().unwrap_or(false),
+        "resize_allowed": hello["resize"].as_bool().unwrap_or(false),
+    });
+    if let Some(r) = &args.resize {
+        let (w, h) = r
+            .split_once('x')
+            .and_then(|(w, h)| Some((w.parse::<u32>().ok()?, h.parse::<u32>().ok()?)))
+            .ok_or("--resize wants WIDTHxHEIGHT")?;
+        let before = c.size;
+        c.layouts.clear();
+        let _ = st.to.send(ToSession::Ctl(
+            json!({"t": "resize", "width": w, "height": h, "refresh_hz": 0}),
+        ));
+        // the guest reports its layout, then pictures of the new size arrive
+        let end = Instant::now() + Duration::from_secs(args.files_timeout_secs.min(60));
+        let want = (w as usize & !1, h as usize & !1);
+        while Instant::now() < end && c.size != want {
+            pump(c, dec, 50)?;
+        }
+        report["resize"] = json!({
+            "asked": [w, h],
+            "size_before": [before.0, before.1],
+            "decoded_size": [c.size.0, c.size.1],
+            "layouts": c.layouts,
+            "followed": c.size == want,
+        });
+    }
+    if let Some(t) = &args.clip_send {
+        let _ = st.to.send(ToSession::Clip(t.clone()));
+        // let it travel; a guest that echoes nothing is fine
+        let end = Instant::now() + Duration::from_millis(1500);
+        while Instant::now() < end {
+            pump(c, dec, 50)?;
+        }
+        report["clip_sent"] = json!(t);
+    }
+    if let Some(spec) = &args.keys {
+        for step_spec in spec.split(';').filter(|x| !x.is_empty()) {
+            let chords: Vec<(String, bool)> = match step_spec.strip_prefix("text:") {
+                Some(t) => text_keys(t)?,
+                None => vec![(step_spec.to_string(), false)],
+            };
+            for (code, shift) in chords {
+                let mut codes: Vec<String> = code.split('+').map(String::from).collect();
+                if shift {
+                    codes.insert(0, "ShiftLeft".into());
+                }
+                for k in &codes {
+                    let _ = st.to.send(ToSession::Key(k.clone(), true));
+                }
+                for k in codes.iter().rev() {
+                    let _ = st.to.send(ToSession::Key(k.clone(), false));
+                }
+                let end = Instant::now() + Duration::from_millis(60);
+                while Instant::now() < end {
+                    pump(c, dec, 10)?;
+                }
+            }
+            // let the guest act on it (a Run box opens, a copy lands)
+            let end = Instant::now() + Duration::from_millis(700);
+            while Instant::now() < end {
+                pump(c, dec, 20)?;
+            }
+        }
+        report["keys"] = json!(spec);
+    }
+    if args.clip_wait > 0 {
+        let end = Instant::now() + Duration::from_secs(args.clip_wait);
+        while Instant::now() < end && c.clips.is_empty() {
+            pump(c, dec, 50)?;
+        }
+        report["clip_received"] = json!(c.clips);
+    }
+    Ok(report)
 }
 
 /// The scripted file checks (`--files-list`, `--upload`, `--download`,
@@ -614,9 +739,82 @@ struct App {
     down: HashSet<String>,
     /// Files dropped before the guest folder for uploads was known.
     drops: Vec<PathBuf>,
+    /// Dynamic resolution: the guest follows the window (hello.resize).
+    resize: ResizeFollow,
+    resize_ok: bool,
+    /// Clipboard text sync (hello.clipboard) and the system clipboard.
+    clip: ClipSync,
+    clip_ok: bool,
+    sysclip: Option<Box<dyn clipboard::Clip>>,
+    clip_polled: Instant,
 }
 
+/// How often the local clipboard is looked at while a session is open.
+const CLIP_POLL: Duration = Duration::from_millis(400);
+
 impl App {
+    /// The session's hello says what it allows: switch dynamic resolution
+    /// and clipboard sync on or off, and match the guest to the window.
+    fn sync_hello(&mut self, hello: &Value) {
+        self.resize_ok = self.s.follow_window
+            && hello["resize"].as_bool().unwrap_or(false)
+            && hello["input"].as_bool().unwrap_or(false);
+        self.resize = ResizeFollow::new(Duration::from_millis(self.s.follow_window_delay_ms));
+        self.clip_ok = self.s.clipboard && hello["clipboard"].as_bool().unwrap_or(false);
+        self.clip = ClipSync::new(self.s.clipboard_max_bytes);
+        self.sysclip = None;
+        if self.clip_ok {
+            self.sysclip = clipboard::SystemClip::open().map(|c| Box::new(c) as _);
+            if self.sysclip.is_none() {
+                tracing::warn!("clipboard sync is on but no system clipboard is reachable");
+            }
+        }
+        self.note_window_size();
+    }
+
+    fn note_window_size(&mut self) {
+        if let (true, Some(w)) = (self.resize_ok, self.window.as_ref()) {
+            let sz = w.inner_size();
+            self.resize.window_size(sz.width, sz.height, Instant::now());
+        }
+    }
+
+    /// Timers of the session: a settled window size is asked of the guest,
+    /// the local clipboard is looked at. Returns when to be called next.
+    fn sync_tick(&mut self) -> Option<Instant> {
+        if self.mode != Mode::Console || self.to.is_none() {
+            return None;
+        }
+        let now = Instant::now();
+        let mut next: Option<Instant> = None;
+        if self.resize_ok {
+            let hz = if self.s.refresh_hz > 0 {
+                self.s.refresh_hz
+            } else {
+                60
+            };
+            if let Some(m) = self.resize.poll(now, hz) {
+                self.send(ToSession::Ctl(m));
+            }
+            next = self.resize.due_at();
+        }
+        if self.clip_ok && self.sysclip.is_some() {
+            if now.saturating_duration_since(self.clip_polled) >= CLIP_POLL {
+                self.clip_polled = now;
+                let mut sys = self.sysclip.take();
+                if let Some(c) = sys.as_mut() {
+                    if let Some(t) = clipboard::step(&mut self.clip, c.as_mut(), None) {
+                        self.send(ToSession::Clip(t));
+                    }
+                }
+                self.sysclip = sys;
+            }
+            let at = self.clip_polled + CLIP_POLL;
+            next = Some(next.map_or(at, |n| n.min(at)));
+        }
+        next
+    }
+
     fn send(&self, m: ToSession) {
         if let Some(to) = &self.to {
             let _ = to.send(m);
@@ -1002,6 +1200,9 @@ impl App {
         self.to = None;
         self.dec = None;
         self.files.reset();
+        self.resize_ok = false;
+        self.clip_ok = false;
+        self.sysclip = None;
         self.mode = Mode::Connect;
         self.form.busy = false;
         self.form.error = true;
@@ -1361,6 +1562,7 @@ impl ApplicationHandler<UserEvent> for App {
                     self.relative_ok = v["relative"].as_bool().unwrap_or(false);
                     // the node records this session: shown in the title
                     self.recording = v["recording"].as_bool().unwrap_or(false);
+                    self.sync_hello(&v);
                     if self.files.set_hello(v["files"].as_bool().unwrap_or(false)) {
                         // what the guest's root holds decides where drops go
                         self.send_files(horcrux_console_client::files::FileCmd::List {
@@ -1371,6 +1573,12 @@ impl ApplicationHandler<UserEvent> for App {
                     self.title();
                     if self.files.open {
                         self.present();
+                    }
+                } else if v["t"] == "guest_layout" {
+                    if let Some(m) = v["monitors"].get(0) {
+                        if let (Some(w), Some(h)) = (m["width"].as_u64(), m["height"].as_u64()) {
+                            self.resize.guest_size(w as u32, h as u32);
+                        }
                     }
                 } else if v["t"] == "reconnecting" {
                     // transfers on the lost connection do not finish
@@ -1388,11 +1596,25 @@ impl ApplicationHandler<UserEvent> for App {
                         _ => "connected".into(),
                     };
                     self.send(ToSession::Keyframe);
+                    self.resize.reset();
+                    self.clip.reset();
+                    self.note_window_size();
                     self.title();
                 }
             }
             FromSession::File(ev) => self.file_event(ev),
-            FromSession::Cursor(_) | FromSession::Clip(_) | FromSession::Audio(..) => {}
+            FromSession::Clip(v) => {
+                if self.clip_ok {
+                    if let Some(mut c) = self.sysclip.take() {
+                        let out = clipboard::step(&mut self.clip, c.as_mut(), Some(&v));
+                        self.sysclip = Some(c);
+                        if let Some(t) = out {
+                            self.send(ToSession::Clip(t));
+                        }
+                    }
+                }
+            }
+            FromSession::Cursor(_) | FromSession::Audio(..) => {}
             FromSession::Closed(r) => {
                 eprintln!("console closed: {r}");
                 if self.from_window {
@@ -1411,7 +1633,14 @@ impl ApplicationHandler<UserEvent> for App {
                 el.exit();
                 return;
             }
-            WindowEvent::RedrawRequested | WindowEvent::Resized(_) => {
+            WindowEvent::Resized(sz) => {
+                if self.resize_ok && self.mode == Mode::Console {
+                    self.resize.window_size(sz.width, sz.height, Instant::now());
+                }
+                self.present();
+                return;
+            }
+            WindowEvent::RedrawRequested => {
                 self.present();
                 return;
             }
@@ -1572,21 +1801,24 @@ impl ApplicationHandler<UserEvent> for App {
     }
 
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
+        let tick = self.sync_tick();
         // a message over the picture ends by itself
         let hold =
             !self.notice.is_empty() && self.mode == Mode::Console && self.files.running() == 0;
-        if !hold {
-            el.set_control_flow(ControlFlow::Wait);
-            return;
+        let mut wake = tick;
+        if hold {
+            let end = self.notice_at + Duration::from_secs(self.s.files_notice_secs);
+            if Instant::now() >= end {
+                self.notice.clear();
+                self.title();
+                self.present();
+            } else {
+                wake = Some(wake.map_or(end, |w| w.min(end)));
+            }
         }
-        let end = self.notice_at + Duration::from_secs(self.s.files_notice_secs);
-        if Instant::now() >= end {
-            self.notice.clear();
-            self.title();
-            self.present();
-            el.set_control_flow(ControlFlow::Wait);
-        } else {
-            el.set_control_flow(ControlFlow::WaitUntil(end));
+        match wake {
+            Some(at) => el.set_control_flow(ControlFlow::WaitUntil(at)),
+            None => el.set_control_flow(ControlFlow::Wait),
         }
     }
 
@@ -1807,6 +2039,12 @@ fn real_main(args: Args) -> Result<(), String> {
         notice_error: false,
         down: HashSet::new(),
         drops: Vec::new(),
+        resize: ResizeFollow::new(Duration::from_millis(s.follow_window_delay_ms)),
+        resize_ok: false,
+        clip: ClipSync::new(s.clipboard_max_bytes),
+        clip_ok: false,
+        sysclip: None,
+        clip_polled: Instant::now(),
     };
     if let Some(pw) = direct_pw {
         s.validate()?;

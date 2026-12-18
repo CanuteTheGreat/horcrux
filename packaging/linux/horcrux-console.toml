@@ -33,3 +33,7 @@ open_print_jobs = true
 upload_dir = ""
 files_key = "KeyF"
 files_notice_secs = 6
+clipboard = true
+clipboard_max_bytes = 1048576
+follow_window = true
+follow_window_delay_ms = 400

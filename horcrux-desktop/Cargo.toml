@@ -28,6 +28,8 @@ rpassword = "7.3"
 font8x8 = { version = "0.3", default-features = false }
 # Window and input (licences: Apache-2.0 / MIT OR Apache-2.0)
 winit = { version = "0.30", default-features = false, features = ["rwh_06", "x11", "wayland", "wayland-dlopen", "wayland-csd-adwaita-notitle"] }
+# System clipboard text (MIT OR Apache-2.0): X11, Wayland (data-control), Windows, macOS
+arboard = { version = "3", default-features = false, features = ["wayland-data-control"] }
 softbuffer = { version = "0.4", default-features = false, features = ["x11", "x11-dlopen", "wayland", "wayland-dlopen"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]

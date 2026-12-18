@@ -141,6 +141,10 @@ Settings (`console.toml`, or `--download-dir`, `--print-dir`, `--upload-dir`,
 | `upload_dir` | empty: `Downloads` or the root | guest folder for dropped files |
 | `files_key` | `KeyF` | key that opens the Files window with Ctrl+Alt |
 | `files_notice_secs` | `6` | seconds a message stays over the picture |
+| `clipboard` | `true` | text clipboard sync both ways (guest tools and VM.Console.Clipboard needed) |
+| `clipboard_max_bytes` | `1048576` | largest text sent to the guest |
+| `follow_window` | `true` | the guest's display follows the window size (dynamic resolution) |
+| `follow_window_delay_ms` | `400` | the window must keep its size this long before the guest is asked |
 
 ### Headless checks (CI)
 

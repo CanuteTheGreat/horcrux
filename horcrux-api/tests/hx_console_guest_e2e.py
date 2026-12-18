@@ -452,6 +452,24 @@ def windows(browser):
     RESULTS["windows_session_end"] = stats
     print("   windows session " + json.dumps(stats), flush=True)
     page.close()
+    # the native desktop client (headless): dynamic resolution and the clipboard against the Windows guest.
+    # One session at a time holds the guest tools port, so the browser's is ended first.
+    desk = os.environ.get("HXG_DESKTOP_BIN", "")
+    if desk:
+        for _ in range(12):
+            _, left = call("GET", f"/console/{vm}/hxc/sessions", token=ADMIN, ok=None)
+            left = left if isinstance(left, list) else []
+            for x in left:
+                if x.get("id"):
+                    call("DELETE", f"/console/{vm}/hxc/sessions/{x['id']}", token=ADMIN, ok=None)
+            if not left:
+                break
+            time.sleep(5)
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        from hx_console_desktop_sync import desktop_sync_e2e
+        desktop_sync_e2e(check, RESULTS, OUT, BASE, vm, desk, "admin", open_box="MetaLeft+KeyR", name="windows desktop")
+    else:
+        print("note - HXG_DESKTOP_BIN not set: the desktop client's resize/clipboard checks did not run", flush=True)
     admin.close()
     call("POST", f"/vms/{vm}/stop", token=ADMIN, ok=None)
 
