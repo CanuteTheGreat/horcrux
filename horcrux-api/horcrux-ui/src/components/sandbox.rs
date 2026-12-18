@@ -61,13 +61,21 @@ pub fn SandboxLaunch() -> impl IntoView {
             Launch::default()
         };
         spawn_local(async move {
+            let before = sandbox_ids().await;
             match api::post_json::<Session, _>("/api/sandbox", &request).await {
                 Ok(session) => {
                     if let Err(e) = window().location().assign(&session.console_url) {
                         set_error.set(Some(format!("Could not open the console: {e:?}")));
                     }
                 }
-                Err(e) => set_error.set(Some(e.message)),
+                Err(e) => match launched_meanwhile(&before).await {
+                    Some(session) => {
+                        if let Err(e) = window().location().assign(&session.console_url) {
+                            set_error.set(Some(format!("Could not open the console: {e:?}")));
+                        }
+                    }
+                    None => set_error.set(Some(e.message)),
+                },
             }
             set_busy.set(false);
         });
@@ -130,6 +138,37 @@ pub fn SandboxLaunch() -> impl IntoView {
             {move || error.get().map(|text| view! { <p role="alert">{text}</p> })}
         </Show>
     }
+}
+
+async fn sandbox_ids() -> Vec<String> {
+    api::fetch_json::<Vec<Session>>("/api/sandbox")
+        .await
+        .map(|all| all.into_iter().map(|s| s.id).collect())
+        .unwrap_or_default()
+}
+
+/// The launch request can fail on the wire although the node started the sandbox: a browser on
+/// the node itself sees the sandbox's new network link as a network change and aborts the request
+/// in flight (Chromium ERR_NETWORK_CHANGED, run 14266). The node completes the launch regardless,
+/// so look for the session that appeared instead of reporting a failure (and never relaunch: that
+/// would start a second desktop). A request the node rejected creates no session, so give up soon.
+async fn launched_meanwhile(before: &[String]) -> Option<Session> {
+    let mut idle = 0;
+    for _ in 0..60 {
+        let all = api::fetch_json::<Vec<Session>>("/api/sandbox").await.unwrap_or_default();
+        match all.into_iter().find(|s| !before.contains(&s.id)) {
+            Some(session) if session.start_ms > 0 => return Some(session),
+            Some(_) => {}
+            None => {
+                idle += 1;
+                if idle >= 3 {
+                    return None;
+                }
+            }
+        }
+        gloo_timers::future::TimeoutFuture::new(1000).await;
+    }
+    None
 }
 
 fn nonempty(value: String) -> Option<String> {
