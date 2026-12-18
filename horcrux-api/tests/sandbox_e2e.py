@@ -237,6 +237,19 @@ def exercise(bin_path, image, root):
                 page.on("response", lambda r: net.append(f"{r.status} {r.request.method} {r.url}")
                         if r.request.method != "GET" else None)
                 page.on("console", lambda m: net.append(f"console.{m.type}: {m.text[:200]}"))
+
+                # The browser runs on the node under test and the launch builds the sandbox's
+                # veth link and address while the POST is in flight. Chromium treats any host
+                # address change as a network change and aborts in-flight fetches with
+                # net::ERR_NETWORK_CHANGED, so the UI saw "Failed to fetch" for a launch that
+                # had succeeded (CI run 14266). Send that one request through Playwright's own
+                # HTTP client: the page, click, fetch and navigation are unchanged.
+                def launch_request(route):
+                    if route.request.method == "POST":
+                        route.fulfill(response=route.fetch(timeout=120000))
+                    else:
+                        route.continue_()
+                page.route("**/api/sandbox", launch_request)
                 page.get_by_role("button", name="Sandbox", exact=True).click(timeout=90000)
                 # Resolve on commit, not load, and say what the page showed if it never navigated
                 # (run 14192: the launch POST reached the server and started the VM, yet the wait
