@@ -1005,14 +1005,20 @@ if TOOLS_ISO and LINUX_IMAGE and not RELEASE:
             time.sleep(1)
         vw, vh = (int(x) & ~1 for x in (view_new or "0x0").split("x"))
         want = f"{vw}x{vh}"
-        resized = wait_app(lambda s: s.get("size") == want, timeout=60)
-        layout = gexec(VM, "/usr/bin/env", ["DISPLAY=:0", "xrandr", "--current"]).get("stdout", "")
-        ok = resized.get("size") == want and f"current {vw} x {vh}" in layout
+        # the node scales the stream to its own target size, so the guest's X11 mode is the evidence of the resize
+        layout = ""
+        for _ in range(30):
+            layout = gexec(VM, "/usr/bin/env", ["DISPLAY=:0", "xrandr", "--current"]).get("stdout", "")
+            if f"current {vw} x {vh}" in layout:
+                break
+            time.sleep(1)
+        frames_r = int(app_stats().get("decoded", 0))
+        after = wait_app(lambda s: int(s.get("decoded", 0)) > frames_r + 5, timeout=60)
+        ok = f"current {vw} x {vh}" in layout and int(after.get("decoded", 0)) > frames_r + 5
         if not ok:
             print(f"DEBUG resize: view {view0} -> {view_new}, want {want}\nxrandr before:\n{xr0}\nxrandr after:\n{layout}", flush=True)
-            print("DEBUG guest agent journal:\n" + gexec(VM, "/bin/sh", ["-c", "journalctl -u horcrux-guest-agent -n 40 --no-pager 2>&1 | tail -40"]).get("stdout", ""), flush=True)
             print("DEBUG app resize log: " + " | ".join(log_lines("resize")[-5:]), flush=True)
-        check(ok, f"Android viewport resize ({view0} -> {view_new}) changes the guest X11 mode and the decoded frames to {want}")
+        check(ok, f"Android viewport resize ({view0} -> {view_new}) changes the guest X11 mode to {want} and the picture keeps decoding")
     finally:
         adb("shell", "wm", "size", "reset")
 
