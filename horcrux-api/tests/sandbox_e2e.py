@@ -237,30 +237,24 @@ def exercise(bin_path, image, root):
                 page.on("response", lambda r: print(f"DIAG +{time.monotonic()-t0:.1f}s response {r.status} {r.request.method} {r.url}", file=sys.stderr) if "/api/sandbox" in r.url and r.request.method == "POST" else None)
                 page.on("console", lambda m: print(f"DIAG +{time.monotonic()-t0:.1f}s console {m.type} {m.text[:300]}", file=sys.stderr))
                 page.on("crash", lambda: print("DIAG page crashed", file=sys.stderr))
-                # Chromium aborts every in-flight request with net::ERR_NETWORK_CHANGED when any host
-                # interface appears or disappears (the shared runner starts and stops other jobs'
-                # docker veths all day: runs 14096/14159/14169 failed this way, 0.6 s after the
-                # click, "TypeError: Failed to fetch"). The click never reached an answer, so click
-                # again; any other alert (an HTTP error from the server) still fails the test.
-                before = {s["id"] for s in admin("GET", "/sandbox")}
-                for attempt in range(4):
-                    page.get_by_role("button", name="Sandbox", exact=True).click(timeout=90000)
-                    try:
-                        page.wait_for_url("**/api/sandbox/*/console", timeout=20000)
-                        break
-                    except Exception:
-                        alerts = page.locator("[role=alert]").all_inner_texts()
-                        print(f"DIAG attempt {attempt}: url={page.url} alerts={alerts} after {time.monotonic()-t0:.1f}s", file=sys.stderr)
-                        if not (alerts and all("failed to fetch" in a.lower() for a in alerts)) or attempt == 3:
-                            print("DIAG sessions", admin("GET", "/sandbox"), file=sys.stderr)
-                            raise
+                # The default launch is internet-only: the node creates a veth and a netns, and this
+                # headless Chromium shares the node's network namespace, so it sees a network change
+                # and aborts the in-flight POST with net::ERR_NETWORK_CHANGED ("TypeError: Failed to
+                # fetch"; runs 14096/14159/14169/14176 failed on it, every time). A real browser is on
+                # another machine. Send that one request through Playwright's own network stack, which
+                # has no change notifier; the click, the request and the redirect are the UI's own.
+                page.route("**/api/sandbox", lambda route: route.fulfill(response=route.fetch(timeout=120000))
+                           if route.request.method == "POST" else route.continue_())
+                page.get_by_role("button", name="Sandbox", exact=True).click(timeout=90000)
+                try:
+                    page.wait_for_url("**/api/sandbox/*/console", timeout=90000)
+                except Exception:
+                    alerts = page.locator("[role=alert]").all_inner_texts()
+                    print(f"DIAG sandbox button did not navigate: url={page.url} alerts={alerts} after {time.monotonic()-t0:.1f}s", file=sys.stderr)
+                    print("DIAG sessions", admin("GET", "/sandbox"), file=sys.stderr)
+                    raise
                 ui_session = next(s for s in admin("GET", "/sandbox")
                                   if BASE + s["console_url"] == page.url)
-                # A launch whose response the browser dropped still ran on the server: remove it.
-                time.sleep(2)
-                for orphan in admin("GET", "/sandbox"):
-                    if orphan["id"] not in before and orphan["id"] != ui_session["id"]:
-                        admin("DELETE", "/sandbox/" + orphan["id"])
                 page.wait_for_function("window.hxc?.framesDecoded > 3", timeout=120000)
                 page.close()
                 check(wait(lambda: gone(ui_session)), "one click opens the desktop from the VM list")
