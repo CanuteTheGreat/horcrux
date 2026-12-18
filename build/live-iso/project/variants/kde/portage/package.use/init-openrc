@@ -1,0 +1,11 @@
+# KDE Plasma on OpenRC: elogind, no systemd (the kde Dockerfile deletes this file on a systemd image)
+kde-plasma/plasma-meta elogind -systemd
+gui-apps/sddm elogind -systemd
+sys-auth/polkit elogind -systemd
+sys-fs/udisks elogind -systemd
+sys-apps/dbus elogind -systemd
+media-video/wireplumber elogind -systemd
+media-video/pipewire elogind -systemd
+sys-apps/fwupd -systemd
+net-print/cups -systemd
+net-wireless/bluez -systemd

@@ -1,0 +1,44 @@
+# Horcrux KDE Plasma desktop edition (public image): KDE Plasma 6 (Wayland session by default, X11 session as fallback) + SDDM on top of the server core
+# (project/variants/core, sys-apps/horcrux-core: chrony + clock rules, first boot, backup, ZFS rules). OpenRC (elogind) and systemd (systemd-logind), both
+# first-class. The whole edition is ONE package, app-misc/horcrux-kde-defaults (overlay), whose RDEPEND is the real list; the atoms here are the ones emerged
+# BEFORE the overlay is copied in (long, cache-friendly layer: binary packages from the official and the home binhost where the USE flags match).
+# Personal apps are never here (project/public-forbidden.txt). Hardware layers (touch/pen, Apple T2, Surface) are not part of this edition.
+# the os-release is rebuilt for this edition (the core layer built the Server one; package.use/horcrux-release sets the kde flag)
+sys-apps/horcrux-release
+# --- Plasma session (profile default/linux/amd64/23.0/desktop/plasma[/systemd]); plasma-meta[sddm kwallet networkmanager bluetooth xwayland] is the session
+kde-plasma/plasma-meta
+kde-plasma/kwin-x11
+kde-plasma/plasma-nm
+kde-plasma/plasma-pa
+kde-plasma/powerdevil
+kde-plasma/kscreen
+kde-plasma/kde-gtk-config
+kde-plasma/xdg-desktop-portal-kde
+kde-plasma/kwallet-pam
+kde-plasma/sddm-kcm
+gui-apps/sddm
+gui-apps/sddm-gentoo-config
+# --- KDE applications (a small useful set, not kde-apps/kdeapps-meta)
+kde-apps/konsole
+kde-apps/dolphin
+kde-apps/kate
+kde-apps/ark
+kde-apps/gwenview
+kde-apps/okular
+kde-apps/kcalc
+kde-plasma/spectacle
+# --- system
+net-misc/networkmanager
+media-video/pipewire
+media-video/wireplumber
+app-editors/vim
+app-portage/portage-utils
+sys-power/upower
+openrc? sys-auth/elogind
+www-client/firefox-bin
+media-fonts/noto
+media-fonts/noto-cjk
+sys-firmware/intel-microcode
+sys-firmware/sof-firmware
+sys-kernel/linux-firmware
+sys-process/cronie

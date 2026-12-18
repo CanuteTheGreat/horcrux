@@ -1,0 +1,2 @@
+# sys-apps/horcrux-release (os-release): this machine runs KDE Plasma, so its edition is KDE (never GNOME); a host name is not an edition
+sys-apps/horcrux-release kde

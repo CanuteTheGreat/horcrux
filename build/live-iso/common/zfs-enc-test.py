@@ -14,6 +14,8 @@ Phases (UEFI, USB stick, unattended answer file with encryption=true):
      (QMP send-key) at the VGA prompt (screenshot saved), the system boots into the ROLLED-BACK boot environment: the change is gone.
   4. --desktop: GDM + GNOME Wayland session processes are running and the login screen is on the VGA console (screenshot).
      XFCE edition (ISO name horcrux-xfce-*, or --de xfce): LightDM + its GTK greeter instead, no user session before the login.
+     KDE edition (ISO name horcrux-kde-*, or --de kde): SDDM + its Wayland (kwin_wayland) greeter, no user session before the login, and the
+     kwallet-pam login wallet stack (sddm + sddm-autologin PAM lines) intact.
   --fs xfs-luks: the portable XFS-on-LUKS2 layout instead of ZFS (encrypted LVM swap, root LOCKED, no root password in the answer file): passphrase
      typed on the serial console at boot #1 and on the USB keyboard at boot #2, then the same desktop checks.
   --ssh-unlock: the OPT-IN remote unlock ([unlock] ssh = true in the answer file, dracut module horcrux-sshunlock): the boot WAITS at the prompt (nothing
@@ -73,7 +75,7 @@ class ZRun(qt.Runner):
         super().__init__(ns)
         self.z = a
         self.luks = getattr(a, "fs", "zfs") == "xfs-luks"
-        self.de = getattr(a, "de", "") or ("xfce" if "-xfce-" in os.path.basename(a.iso) else "gnome")
+        self.de = getattr(a, "de", "") or next((d for d in ("xfce", "kde") if f"-{d}-" in os.path.basename(a.iso)), "gnome")
         self.no_ps2 = False
         self.vga_only = False
 
@@ -1474,11 +1476,23 @@ zpool export -f hxforeign 2>/dev/null; rm -rf $d; echo CLEANED
         self.step("gdm-login-starts-one-keyring-daemon-after-elogind", "OK keyring PAM" in o and "rc=0" in o and "SLL=0" in o and "GDM=3" in o and "PASSWD=1" in o
                   and "gnome-extra/horcrux-gnome-defaults" in o, re.sub(r"\s+", " ", o)[:300])
 
+    def kwallet_pam_checks(self):
+        """KDE edition: an SDDM password login must open the login wallet (kwallet-pam: auth + session lines in sddm and sddm-autologin, the session
+        line after the system-login include so /run/user/UID exists), with the helper and the autostart that start kwallet at the session."""
+        rc, o = self.sh("/usr/libexec/horcrux-kwallet-pam check; echo rc=$?; qfile /usr/libexec/horcrux-kwallet-pam /usr/bin/horcrux-kwallet-status; "
+                        "echo SDDM_SESS=$(grep -c 'pam_kwallet5.so.*auto_start' /etc/pam.d/sddm); "
+                        "test -x /usr/libexec/pam_kwallet_init && echo INIT-OK")
+        self.step("sddm-login-opens-the-kwallet-wallet", "rc=0" in o and "INIT-OK" in o and "SDDM_SESS=1" in o
+                  and "app-misc/horcrux-kde-defaults" in o, re.sub(r"\s+", " ", o)[:300])
+
     def desktop_checks(self, vm=None):
         end = time.time() + qt.T(240)
         o = ""
         while time.time() < end:
-            if self.de == "xfce":
+            if self.de == "kde":
+                rc, o = self.sh("pgrep -x sddm >/dev/null && echo GDM; pgrep -af 'sddm-greeter|kwin_wayland' | grep -v pgrep >/dev/null && echo SHELL; pgrep -x NetworkManager >/dev/null && echo NM; "
+                                + init_cmds.running_list_sh("sddm|display-manager|elogind|logind|NetworkManager|dbus") + "; id owner")
+            elif self.de == "xfce":
                 rc, o = self.sh("pgrep -x lightdm >/dev/null && echo GDM; pgrep -f lightdm-gtk-greeter >/dev/null && echo SHELL; pgrep -x NetworkManager >/dev/null && echo NM; "
                                 + init_cmds.running_list_sh("lightdm|display-manager|elogind|logind|NetworkManager|dbus") + "; id owner")
             else:
@@ -1487,8 +1501,8 @@ zpool export -f hxforeign 2>/dev/null; rm -rf $d; echo CLEANED
             if "GDM" in o and "SHELL" in o:
                 break
             time.sleep(6)
-        dm = "lightdm" if self.de == "xfce" else "gdm"
-        self.step(f"desktop-{dm}-and-{'greeter' if self.de == 'xfce' else 'gnome-shell'}-running", "GDM" in o and "SHELL" in o, o.strip().replace("\n", " | ")[:300])
+        dm = {"xfce": "lightdm", "kde": "sddm"}.get(self.de, "gdm")
+        self.step(f"desktop-{dm}-and-{'greeter' if self.de in ('xfce', 'kde') else 'gnome-shell'}-running", "GDM" in o and "SHELL" in o, o.strip().replace("\n", " | ")[:300])
         if not ("GDM" in o and "SHELL" in o):
             qt.dm_diag(self.sh, dm)
         qt.greeter_no_session_gate(self.sh, self.step, "owner", dm, wait=60)            # OWNER RULE: after the disk unlock the greeter shows, no user session exists before a greeter login
@@ -1496,7 +1510,9 @@ zpool export -f hxforeign 2>/dev/null; rm -rf $d; echo CLEANED
         qt.HG.portage_group_gate(self.sh, self.step, "owner", wait=int(qt.T(300)))       # the desktop user is an administrator: portage group, equery + eix (owner 2026-11-17)
         if getattr(self.z, "public", False):
             self.public_image_checks()
-        if self.de != "xfce":
+        if self.de == "kde":
+            self.kwallet_pam_checks()
+        elif self.de != "xfce":
             self.keyring_pam_checks()
         self.clock_checks()
         self.toolchain_check()
@@ -1535,7 +1551,7 @@ def main():
     ap.add_argument("--out", required=True)
     ap.add_argument("--desktop", action="store_true")
     ap.add_argument("--fs", choices=["zfs", "xfs-luks"], default="zfs", help="root file system: encrypted ZFS (default) or the portable XFS-on-LUKS2 layout (root locked, no root password in the answer file)")
-    ap.add_argument("--de", choices=["", "gnome", "xfce"], default="", help="desktop environment of the ISO (default: from its file name)")
+    ap.add_argument("--de", choices=["", "gnome", "xfce", "kde"], default="", help="desktop environment of the ISO (default: from its file name)")
     ap.add_argument("--server", action="store_true", help="HEADLESS SERVER gate (server-first): serial console + ssh only, no VGA/USB keyboard path; the same checks as the desktop run "
                     "(months-off RTC, late network, package-contents-complete, kernel-module build, zfs module dist-kernel rule, shadow reuse, no autologin, reboot into the installed system) "
                     "plus: no display stack installed, web UI answers, core packages present, nothing personal. Runs on x86_64 (KVM) and aarch64 (TCG).")

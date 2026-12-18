@@ -8,7 +8,7 @@ installs (an --iso no machine uses is refused). --multi-machine allows several m
 
     mk-answer-stick.py --multi-machine --out stick.img \\
         --iso xfce=horcrux-xfce-openrc-daily-x86_64.iso --iso gnome=horcrux-gnome-light-openrc-daily-x86_64.iso \\
-        --machine tablet:xfce=machines/tablet --machine laptop:gnome=machines/laptop
+        --machine tablet:xfce=machines/tablet --machine laptop:gnome=machines/laptop   # kde=horcrux-kde-openrc-daily-x86_64.iso works the same
 
 Each machine directory holds answer.toml (with a [match] table: docs/ISO-INSTALL.md "One stick for several machines") and optionally
 profile/ (its machine-profile bundle; the answer file then says [profile] source = "/run/answers-media/profile").

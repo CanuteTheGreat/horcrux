@@ -307,14 +307,16 @@ class PRun(ZE.ZRun):
         end = time.time() + qt.T(240)
         o = ""
         while time.time() < end:
-            if self.de == "xfce":
+            if self.de == "kde":
+                rc, o = self.sh("pgrep -x sddm >/dev/null && echo GDM; pgrep -af 'sddm-greeter|kwin_wayland' | grep -v pgrep >/dev/null && echo SHELL")
+            elif self.de == "xfce":
                 rc, o = self.sh("pgrep -x lightdm >/dev/null && echo GDM; pgrep -f lightdm-gtk-greeter >/dev/null && echo SHELL")
             else:
                 rc, o = self.sh("pgrep -x gdm >/dev/null && echo GDM; pgrep -x gnome-shell >/dev/null && echo SHELL")
             if "GDM" in o and "SHELL" in o:
                 break
             time.sleep(6)
-        dm = "lightdm" if self.de == "xfce" else "gdm"
+        dm = {"xfce": "lightdm", "kde": "sddm"}.get(self.de, "gdm")
         self.step(f"desktop-{dm}-greeter-running", "GDM" in o and "SHELL" in o, o.strip().replace("\n", " | "))
         if not ("GDM" in o and "SHELL" in o):
             qt.dm_diag(self.sh, dm)

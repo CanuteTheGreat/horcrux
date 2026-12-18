@@ -1,0 +1,7 @@
+# sorts AFTER the base image's package.use/gui (installer kiosk: gtk -X, mesa -X -llvm VIDEO_CARDS: -*) and live: the Plasma desktop needs the real GTK3/4 (kde-gtk-config,
+# portals), X for Xwayland and the GPU drivers (llvmpipe/virgl for the VM guests, the Intel/AMD/nouveau drivers for hardware)
+*/* X
+gui-libs/gtk X wayland
+x11-libs/gtk+ X wayland
+media-libs/libglvnd X
+media-libs/mesa X llvm wayland VIDEO_CARDS: intel amdgpu radeonsi nouveau virgl vmware

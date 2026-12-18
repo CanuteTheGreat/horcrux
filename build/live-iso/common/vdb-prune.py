@@ -10,7 +10,7 @@ bug, a strip that eats /usr/src or a toolchain header) stays visible and fails t
 Every pattern here must match a deletion made in the Dockerfile strips (gnome-light / gringotts / setup-rootfs.sh). Adding a pattern is a review
 decision: it means "a user of the installed system does not need this, and re-emerging the package brings it back".
 
-usage: vdb-prune.py [--groups core,dev[,desktop-size][,gringotts-fw]] [ROOT]   (default groups: core,dev)
+usage: vdb-prune.py [--groups core,dev[,desktop-size][,kde-size][,gringotts-fw]] [ROOT]   (default groups: core,dev)
 """
 import glob
 import os
@@ -41,6 +41,12 @@ GROUPS = {
     r"^/(usr/)?lib/firmware/nvidia/",            # nouveau GSP firmware; the image's mesa has no nouveau driver
     r"^/usr/share/fonts/noto/Noto[^/]*(Condensed|SemiBold|Extra)[^/]*\.tt[fc]$",   # what media-fonts/noto[-extra] leaves out
     r"^/usr/share/fonts/noto-cjk/Noto(Sans|Serif)CJK-(Thin|Light|ExtraLight|DemiLight|SemiBold|Black)\.ttc$",
+  ],
+  # the KDE edition (the only desktop that needs it: it carries Firefox + a full Plasma stack and must still fit below 2 GiB on both inits):
+  # of Noto CJK only Sans Regular and Sans Bold stay (CJK UI text renders; Serif and Sans Medium are ~90 MB of fonts that barely compress)
+  "kde-size": [
+    r"^/usr/share/fonts/noto-cjk/NotoSerifCJK-[A-Za-z]+\.ttc$",
+    r"^/usr/share/fonts/noto-cjk/NotoSansCJK-Medium\.ttc$",
   ],
   # the private gringotts image also drops firmware of hardware that laptop does not have
   "gringotts-fw": [

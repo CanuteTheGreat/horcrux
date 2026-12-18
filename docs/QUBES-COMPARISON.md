@@ -15,7 +15,7 @@ Qubes OS is a security-focused desktop operating system that runs each part of y
 | Trusted base | Xen, dom0 and the hardware. Networking and USB run in separate service qubes; dom0 has no network access by default. | The host Linux kernel, QEMU, and the Horcrux API, which runs with host privileges. Administrators and cluster nodes are fully trusted (see the threat model). |
 | Device drivers | Isolated in service VMs (sys-net, sys-usb) behind the IOMMU. | Drivers run in the host kernel. Device passthrough to a guest is opt-in. Driver and service VMs are a goal. |
 | Policy between domains | qrexec policy for inter-qube services; controlled clipboard and file copy. | Per-VM nftables rules and RBAC for who may manage what. No inter-domain policy engine yet; that is a goal. |
-| Desktop | One integrated desktop with a colored window border per domain. | Optional GNOME or XFCE edition on the host. No per-domain windows; that is a goal. |
+| Desktop | One integrated desktop with a colored window border per domain. | Optional GNOME, KDE or XFCE edition on the host. No per-domain windows; that is a goal. |
 | Boot integrity | Anti Evil Maid is documented for supported setups. | UEFI Secure Boot on x86_64 with our own key and a one-time enrollment; signed releases. |
 | Maturity and review | A public project with releases since 2012, public security bulletins and wide use by security-minded people. | Pre-1.0, a one-person project, no independent security review yet. |
 | Servers and clusters | Not a goal. Qubes OS is a single-user desktop system. | The main use today: web UI and API, clustering, live migration, HA, ZFS, Ceph, backups. |

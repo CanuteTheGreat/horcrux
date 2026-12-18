@@ -19,7 +19,7 @@ PUBLIC_URL = {
     "horcrux": r"^https://(horcrux\.errant\.solutions(/|$)|github\.com/CanuteTheGreat/horcrux(/|$))",
     "patronus": r"^https://(patronus\.errant\.solutions(/|$)|github\.com/CanuteTheGreat/patronus(/|$))",
 }
-EDITIONS = {"server", "gnome", "xfce", "desktop", "router", "firewall", "appliance"}
+EDITIONS = {"server", "gnome", "xfce", "kde", "desktop", "router", "firewall", "appliance"}
 MACHINES = ("hogshead", "gringotts", "madammalkins", "surface", "test-machine", "test machine", "ollivanders", "azkaban", "rw-man")
 
 

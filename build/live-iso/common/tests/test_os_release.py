@@ -26,9 +26,9 @@ def parse(t):
 
 @unittest.skipUnless(HAVE, "no horcrux-release package")
 class OsRelease(unittest.TestCase):
-    CASES = [("server",), ("gnome-light",), ("xfce",)]
+    CASES = [("server",), ("gnome-light",), ("xfce",), ("kde",)]
     MACHINES = ("owner-ws", "hogshead", "gringotts", "surface", "test-machine", "test machine", "ollivanders")
-    LABELS = {"server": ("Server", "server"), "gnome-light": ("GNOME", "gnome"), "xfce": ("XFCE", "xfce")}
+    LABELS = {"server": ("Server", "server"), "gnome-light": ("GNOME", "gnome"), "xfce": ("XFCE", "xfce"), "kde": ("KDE", "kde")}
 
     def test_every_variant_is_complete_and_clean(self):
         for c in self.CASES:
@@ -65,8 +65,8 @@ class OsRelease(unittest.TestCase):
     def test_no_machine_use_flags(self):
         for f in ("horcrux-release-0.1.0.ebuild", sorted(x for x in os.listdir(PKG) if "_p" in x)[-1]):
             e = open(os.path.join(PKG, f)).read()
-            self.assertRegex(e, r'(?m)^IUSE="gnome-light xfce"$')
-            self.assertRegex(e, r"(?m)^REQUIRED_USE=\"\?\? \( gnome-light xfce \)\"$")
+            self.assertRegex(e, r'(?m)^IUSE="gnome-light kde xfce"$')
+            self.assertRegex(e, r"(?m)^REQUIRED_USE=\"\?\? \( gnome-light kde xfce \)\"$")
         for r, _, fs in os.walk(os.path.join(REPO, "gentoo")):
             for f in fs:
                 if f.endswith(".ebuild"):

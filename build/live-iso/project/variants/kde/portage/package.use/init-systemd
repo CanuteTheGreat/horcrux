@@ -1,0 +1,12 @@
+# KDE Plasma on systemd: systemd-logind, as on any systemd distribution (the kde Dockerfile deletes this file on an OpenRC image)
+kde-plasma/plasma-meta systemd -elogind
+gui-apps/sddm systemd -elogind
+gui-apps/sddm-gentoo-config systemd
+sys-auth/polkit systemd -elogind
+sys-fs/udisks systemd -elogind
+sys-apps/dbus systemd -elogind
+media-video/wireplumber systemd -elogind
+media-video/pipewire systemd -elogind
+sys-apps/fwupd systemd
+net-print/cups systemd
+net-wireless/bluez systemd

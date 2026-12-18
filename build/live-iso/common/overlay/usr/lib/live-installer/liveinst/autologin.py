@@ -18,6 +18,7 @@ LIGHTDM_KEYS = re.compile(r"^\s*(autologin-user|autologin-guest|autologin-sessio
 GDM_KEYS = re.compile(r"^\s*(AutomaticLoginEnable|AutomaticLogin|TimedLoginEnable|TimedLogin|TimedLoginDelay)\s*=\s*(\S.*)$", re.I)
 SDDM_KEYS = re.compile(r"^\s*(User|Session|Relogin)\s*=\s*(\S.*)$", re.I)       # only inside [Autologin]
 OPT_IN_FILE_LIGHTDM = "/etc/lightdm/lightdm.conf.d/60-horcrux-autologin.conf"
+OPT_IN_FILE_SDDM = "/etc/sddm.conf.d/60-horcrux-autologin.conf"
 
 
 def _read(p):
@@ -96,7 +97,7 @@ def scrub(root="/"):
         if not hits:
             continue
         rel = p[len(root):]
-        if rel.startswith("/etc/lightdm/lightdm.conf.d/") and os.path.basename(p).startswith(("60-horcrux-autologin", "zz-autologin")):
+        if rel.startswith(("/etc/lightdm/lightdm.conf.d/", "/etc/sddm.conf.d/")) and os.path.basename(p).startswith(("60-horcrux-autologin", "zz-autologin")):
             os.unlink(p)
             changed.append(rel)
             continue
@@ -124,6 +125,14 @@ def enable_lightdm(inst, user, session="xfce"):
     inst.run(["groupadd", "-f", "autologin"], chroot=True, check=False)
     inst.run(["gpasswd", "-a", user, "autologin"], chroot=True, check=False)
     inst.log(WARNING + f" ({OPT_IN_FILE_LIGHTDM})")
+
+
+def enable_sddm(inst, user, session="plasma.desktop"):
+    """OPT-IN ONLY. Writes the one well-known file (so `audit` and the docs can point at it) and warns. plasma.desktop = the Wayland Plasma session."""
+    inst.write(OPT_IN_FILE_SDDM, f"[Autologin]\nUser={user}\nSession={session}\nRelogin=false\n")
+    inst.run(["groupadd", "-f", "autologin"], chroot=True, check=False)
+    inst.run(["gpasswd", "-a", user, "autologin"], chroot=True, check=False)
+    inst.log(WARNING + f" ({OPT_IN_FILE_SDDM})")
 
 
 def enable_gdm(inst, user):

@@ -17,6 +17,7 @@ COMMON = "build/live-iso/common"
 SLOTS = {
     "server-openrc-x86_64": "17 9 * * *",
     "gnome-light-openrc-x86_64": "17 11 * * *",
+    "kde-openrc-x86_64": "17 12 * * *",
     "server-openrc-aarch64": "47 9 * * *",
 }
 # Same for the systemd twins of the event-driven images, whose trigger block is copied from the OpenRC twin: its cron is replaced by this slot
@@ -24,6 +25,7 @@ SLOTS = {
 SD_SLOTS = {
     "server-openrc-x86_64": "17 13 * * *",
     "gnome-light-openrc-x86_64": "17 15 * * *",
+    "kde-openrc-x86_64": "17 16 * * *",
     "server-openrc-aarch64": "47 11 * * *",
 }
 # Twins that keep the OpenRC twin's own trigger block (event-driven: build + publish on image-input pushes to main) instead of the nightly slot.

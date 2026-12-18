@@ -856,7 +856,7 @@ def validate_config(profile, c, unattended=False, nic_names=None, require_secret
     if c.get("install_type", "server") != "server":
         from . import desktop            # the Desktop image variant (marker file) installs the desktop profile
         if not (c["install_type"] == "desktop" and desktop.available()):
-            errs.append(f"install_type {c['install_type']!r}: this ISO installs a server; 'desktop' needs the Desktop (XFCE or GNOME) ISO "
+            errs.append(f"install_type {c['install_type']!r}: this ISO installs a server; 'desktop' needs the Desktop (GNOME, KDE or XFCE) ISO "
                         "(the only values are 'server' and 'desktop')")
     if not c.get("timezone"):
         errs.append("timezone is not set")

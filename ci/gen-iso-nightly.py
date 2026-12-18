@@ -16,7 +16,7 @@ WF = os.path.join(HERE, "..", ".forgejo", "workflows")
 OUT = os.path.join(WF, "live-iso-nightly.yml")
 CRON = "0 9 * * *"   # UTC: 09:00 = 01:00 PST (02:00 PDT). Patronus uses 30 10 (90 min later) so the two repos never start on the same slots together
 X86_LANES = 2
-ORDER = ["server-openrc", "server-systemd", "gnome-light-openrc", "gnome-light-systemd", "xfce-openrc"]
+ORDER = ["server-openrc", "server-systemd", "gnome-light-openrc", "gnome-light-systemd", "xfce-openrc", "kde-openrc", "kde-systemd"]
 
 
 def variants():

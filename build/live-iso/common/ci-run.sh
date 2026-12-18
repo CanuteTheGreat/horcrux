@@ -379,8 +379,8 @@ run_tests() {   # one pass over the whole test plan; PLANNING=1 only lists it (w
       if [ "$rc" != 0 ]; then failed_list="$failed_list $name"; [ -z "$failed_step" ] && fail "qemu-$name" "$(grep -E '^\[FAIL\]' "$EVI/test-$name.log" | head -1)"; fi
     fi
   fi
-  if [ "$IMG_DE" != server ] && [ "$IMG_DE" != xfce ] && [ "$ARCH" = x86_64 ] && [ "$ARCH" = "$HOST_ARCH" ] && [ -e /dev/kvm ] && want gnome-vm-gate; then
-    # GNOME desktop VM gate (GNOME images only: it logs in through GDM's greeter; the xfce ISO has LightDM and is covered by its own luks-desktop-xfce run above): ONE unattended install of this ISO, then the attach-mode GNOME tests on the booted system through the real GDM greeter
+  if [ "$IMG_DE" != server ] && [ "$IMG_DE" != xfce ] && [ "$IMG_DE" != kde ] && [ "$ARCH" = x86_64 ] && [ "$ARCH" = "$HOST_ARCH" ] && [ -e /dev/kvm ] && want gnome-vm-gate; then
+    # GNOME desktop VM gate (GNOME images only: it logs in through GDM's greeter; the xfce ISO has LightDM, luks-desktop-xfce; the KDE ISO has SDDM, zfs-enc-desktop-hibernate): ONE unattended install of this ISO, then the attach-mode GNOME tests on the booted system through the real GDM greeter
     # (QMP keys) and the real NetworkManager: gnome-vm-gate.py --tests (session-lifecycle: gnome-session-lifecycle-test.py --cycles 1, incl. the
     # X11 UI-scale checks of gnome-session-openrc >= 50.0-r4). Runs on every GNOME desktop ISO, OpenRC and systemd (INIT from the image name).
     name=gnome-vm-gate
@@ -417,6 +417,7 @@ run_tests() {   # one pass over the whole test plan; PLANNING=1 only lists it (w
     # synthetic Mac EFI partition) with the REAL T2 kernel installed from the binhost lane amd64/t2 and booted (--real-t2-kernel: no TEST-ONLY t2_kernel = skip). Install wall time is a gate (< 30 min). Branch runs bundle the branch's overlay (not published yet).
     name=machine-profile; prof=generic-server; margs=""
     if [ "$IMG_DE" = xfce ]; then prof=generic-xfce; margs="--desktop"
+    elif [ "$IMG_DE" = kde ]; then prof=generic-kde; margs="--desktop"
     elif [ "$IMG_DE" != server ]; then prof=generic-desktop; margs="--desktop --fake-t2 --real-t2-kernel"; fi
     movl=""
     if [ "${GITHUB_REF_TYPE:-}" = branch ] && [ -n "${GITHUB_REF_NAME:-}" ] && [ "${GITHUB_REF_NAME}" != main ]; then movl="--dev-overlay $(cd "$HERE/../../.." && pwd)/gentoo"; fi

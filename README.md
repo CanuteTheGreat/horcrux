@@ -18,7 +18,7 @@ The five pillars. **Today** is what exists and is tested; **Goal** is the roadma
 2. **A hardened host.** Today: A hardening baseline with a score, per-rule apply and revert, and drift reporting. Linux audit and AIDE file-integrity findings, host CVE exposure from Gentoo security advisories, vulnerability scanning of containers and images (Grype or Trivy). Encrypted installs: ZFS, or XFS in LUKS2 with a disk passphrase that is never the user password. Goal: A secure host role (working name Occlumency): a minimal hardened host that runs only the hypervisor and its policy engine.
 3. **Least privilege by default.** Today: No default password and no built-in admin: login is by PAM, LDAP/AD or OpenID Connect, with TOTP, passkeys and recovery codes. Every API route is mapped to an RBAC privilege (a test fails if one is not). Failed logins, denials and policy changes go to an audit log. Goal: A policy engine that decides which domain may talk to which, enforced outside the guests.
 4. **Isolation by domain.** Today: VMs and containers on KVM, Incus and LXC, per-VM nftables firewall chains, opt-in device passthrough, an emulated TPM 2.0 per VM. There is no default-deny between guests and no QEMU sandbox profile yet (see the threat model). Goal: Driver and service VMs (network, storage, USB) kept out of the host, one VM per domain, and QEMU sandboxing.
-5. **A secure desktop edition.** Today: Optional GNOME and XFCE editions on the same core, with encrypted installs. These are ordinary desktops on the host; they do not isolate your applications from each other. Goal: A secure desktop edition with per-domain windows, comparable in purpose to the Qubes OS desktop.
+5. **A secure desktop edition.** Today: Optional GNOME, KDE and XFCE editions on the same core, with encrypted installs. These are ordinary desktops on the host; they do not isolate your applications from each other. Goal: A secure desktop edition with per-domain windows, comparable in purpose to the Qubes OS desktop.
 
 More: [the positioning in full](docs/POSITIONING.md) and [how Horcrux compares with Qubes OS](docs/QUBES-COMPARISON.md) (including where Qubes OS is ahead).
 <!-- positioning:end -->
@@ -46,6 +46,7 @@ edition** (GNOME today) layered on the same core, for laptops and workstations t
 | `horcrux-server-openrc-daily-x86_64.iso`, `horcrux-server-openrc-daily-aarch64.iso` | the headless server (the product) |
 | `horcrux-gnome-light-openrc-daily-x86_64.iso` | server core + GNOME (optional desktop edition) |
 | `horcrux-xfce-openrc-daily-x86_64.iso` | server core + XFCE (optional desktop edition for small machines, OpenRC only) |
+| `horcrux-kde-openrc-daily-x86_64.iso`, `horcrux-kde-systemd-daily-x86_64.iso` | server core + KDE Plasma with SDDM (optional desktop edition, Wayland by default) |
 
 Image names are `<product>-<desktop environment or "server">-<init system>-<channel>-<arch>.iso` ([details](docs/ISO-INSTALL.md#image-names)).
 

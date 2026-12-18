@@ -46,6 +46,8 @@ class Layering(unittest.TestCase):
         self.assertIn("app-admin/rustinion-agent", forb)
         gl = set(atoms(os.path.join(LIVE, "project", "variants", "gnome-light", "packages.txt")))
         self.assertEqual(sorted(gl & forb), [], "personal apps in the PUBLIC gnome-light image")
+        for de in ("xfce", "kde"):
+            self.assertEqual(sorted(set(atoms(os.path.join(LIVE, "project", "variants", de, "packages.txt"))) & forb), [], f"personal apps in the PUBLIC {de} image")
         for f in ("packages.txt", "packages-late.txt"):
             self.assertEqual(sorted(set(atoms(os.path.join(LIVE, "project", f))) & forb), [], f"personal apps in the public server image ({f})")
         self.assertEqual(sorted(set(atoms(os.path.join(LIVE, "common", "packages.txt"))) & forb), [])
@@ -57,6 +59,12 @@ class Layering(unittest.TestCase):
             self.assertIn(need, core)
         gd = rdepend(ebuild("gnome-extra", "horcrux-gnome-defaults"))
         self.assertIn("sys-apps/horcrux-core", gd)
+        # every desktop edition sits on the core, none repeats what the core carries
+        for cat, pn in (("app-misc", "horcrux-xfce-defaults"), ("app-misc", "horcrux-kde-defaults")):
+            ed = rdepend(ebuild(cat, pn))
+            self.assertIn("sys-apps/horcrux-core", ed, pn)
+            for moved in ("net-misc/chrony", "net-misc/horcrux-chrony-nm", "sys-apps/horcrux-repo-config"):
+                self.assertNotIn(moved, ed, f"{moved} must come from the core, not {pn}")
         for moved in ("net-misc/chrony", "net-misc/horcrux-chrony-nm", "sys-apps/horcrux-repo-config"):
             self.assertNotIn(moved, gd, f"{moved} must come from the core, not the GNOME package")
         # the core is headless: nothing graphical in any core package's RDEPEND
@@ -67,7 +75,7 @@ class Layering(unittest.TestCase):
     def test_dependency_strings_are_clean_atoms(self):
         """a `#` comment inside RDEPEND="..." is part of the string: Portage then masks the package as `corruption` (it broke the aarch64 build)"""
         for cat, pn in (("sys-apps", "horcrux-core"), ("net-misc", "horcrux-time"), ("net-misc", "horcrux-chrony-nm"), ("sys-apps", "horcrux-firstboot"),
-                        ("sys-apps", "horcrux-backup"), ("gnome-extra", "horcrux-gnome-defaults")):
+                        ("sys-apps", "horcrux-backup"), ("gnome-extra", "horcrux-gnome-defaults"), ("app-misc", "horcrux-kde-defaults")):
             for tok in rdepend(ebuild(cat, pn)):
                 self.assertRegex(tok, ATOM, f"{cat}/{pn}: {tok!r} is not a dependency atom")
 

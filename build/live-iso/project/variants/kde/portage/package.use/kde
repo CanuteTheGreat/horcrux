@@ -1,0 +1,14 @@
+# KDE Plasma 6 on Wayland (X11 session as fallback) with SDDM; the init-specific flags (elogind vs systemd) are in init-openrc / init-systemd (the image keeps the one for its INIT)
+# plasma-meta: the standard session. No Discover/Flatpak/PackageKit (Portage is the package manager), no firewall KCM (it needs systemd + firewalld), no WebEngine browser integration, no extra wallpaper pack (plasma-workspace-wallpapers is ~260 MB of images that do not compress; the default wallpaper ships with kde-plasma/breeze, the ISO must fit the 2 GiB release-asset limit).
+kde-plasma/plasma-meta sddm kwallet networkmanager bluetooth xwayland browser-integration -discover -flatpak -firewall -webengine -plymouth -grub -sdk -rdp -wallpapers
+# SDDM greets on Wayland (kwin_wayland compositor), as Plasma's own greeter does; the X11 greeter stays available through the user's session choice
+gui-apps/sddm-gentoo-config kwin
+# Wi-Fi backend = wpa_supplicant (net-misc/horcrux-nm-wifi sets it at runtime; iwd roam aborts popped "Activation of network connection failed"); iwd is not built in (opt-in: emerge it and set USE=iwd)
+net-misc/networkmanager -iwd wpa_supplicant wifi bluetooth modemmanager -ppp
+net-wireless/wpa_supplicant dbus
+media-video/pipewire sound-server pipewire-alsa -jack-sdk
+net-wireless/bluez cups
+net-print/cups-browsed zeroconf
+net-libs/ngtcp2 gnutls
+# kdeplasma-addons -> qtquick3d -> assimp -> virtual/minizip needs minizip-ng's zlib-compat API
+sys-libs/minizip-ng compat

@@ -48,7 +48,7 @@ class OnIso(unittest.TestCase):
 
 class InstallType(OnIso):
     def test_desktop_iso_installs_the_desktop(self):
-        for ed, name in (("xfce", "XFCE"), ("gnome", "GNOME"), ("gnome-light", "GNOME")):
+        for ed, name in (("xfce", "XFCE"), ("kde", "KDE"), ("gnome", "GNOME"), ("gnome-light", "GNOME")):
             self.use(ed)
             v, label, hint = ST.iso_install_type()
             self.assertEqual(v, "desktop", ed)
@@ -62,7 +62,7 @@ class InstallType(OnIso):
         self.assertIn("Server", label)
 
     def test_first_screen_has_exactly_the_iso_edition_and_never_coming_soon(self):
-        for ed in ("xfce", "gnome", "gnome-light", "server"):
+        for ed in ("xfce", "kde", "gnome", "gnome-light", "server"):
             self.use(ed)
             ctx = self.ctx()
             f = ST.STAGES[0].fields(ctx)
@@ -131,7 +131,7 @@ class InstallType(OnIso):
         finally:
             D.available = old
         msg = " ".join(errs)
-        self.assertIn("Desktop (XFCE or GNOME) ISO", msg)
+        self.assertIn("Desktop (GNOME, KDE or XFCE) ISO", msg)
         self.assertNotIn("not available yet", msg)
 
 

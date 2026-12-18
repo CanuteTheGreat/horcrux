@@ -1,0 +1,8 @@
+# service runlevel  - enabled by the installer on a Desktop install (OpenRC; on systemd the same names map to their units), KDE Plasma edition
+elogind boot
+dbus default
+NetworkManager default
+display-manager default
+bluetooth default
+cronie default
+# upower, polkit and udisks2 are D-Bus activated (no init script)

@@ -29,6 +29,7 @@ class ImageName(unittest.TestCase):
     def test_future_de_and_init(self):
         self.assertEqual(names("xfce", "systemd", "aarch64")[4:6], ["xfce-systemd", "xfce-systemd-aarch64"])
         self.assertEqual(names("kde")[4], "kde-openrc")
+        self.assertEqual(names("kde", "systemd")[4:6], ["kde-systemd", "kde-systemd-x86_64"])
 
     def test_unknown_init_refused(self):
         r = subprocess.run(["bash", "-c", f". {SH}"], env={"PATH": os.environ["PATH"], "INIT": "runit"}, capture_output=True, text=True)

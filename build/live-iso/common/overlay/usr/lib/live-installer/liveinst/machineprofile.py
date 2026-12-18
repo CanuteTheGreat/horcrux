@@ -25,7 +25,7 @@ import urllib.request
 
 BUNDLE = "/run/live-installer-profile"
 ENGINE = "/usr/lib/live-installer/horcrux_profile.py"
-DESKTOP_EDITIONS = ("gnome-light", "gnome", "xfce")
+DESKTOP_EDITIONS = ("gnome-light", "gnome", "xfce", "kde")
 
 
 def _engine():
@@ -124,7 +124,7 @@ def load(bundle):
 
 
 def iso_edition(root="/"):
-    """the edition family this ISO installs, from the live system's os-release VARIANT_ID: server | gnome | xfce"""
+    """the edition family this ISO installs, from the live system's os-release VARIANT_ID: server | gnome | xfce | kde"""
     try:
         for l in open(os.path.join(root, "usr/lib/os-release")):
             if l.startswith("VARIANT_ID="):
@@ -144,7 +144,7 @@ def edition_problem(want, iso):
     GNOME packages come from the binhost). A server ISO never becomes a desktop or the other way round."""
     if family(want) == family(iso):
         return None
-    hint = {"gnome": "GNOME", "xfce": "XFCE", "server": "server"}.get(family(want), want)
+    hint = {"gnome": "GNOME", "xfce": "XFCE", "kde": "KDE", "server": "server"}.get(family(want), want)
     return f"the profile wants the {want} edition: boot the {hint} installer ISO (this one installs {iso})"
 
 

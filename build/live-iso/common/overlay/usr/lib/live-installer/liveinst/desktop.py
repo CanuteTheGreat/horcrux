@@ -1,4 +1,4 @@
-"""Desktop profile (GNOME on Wayland, or XFCE + LightDM) for the installer.
+"""Desktop profile (GNOME on Wayland + GDM, KDE Plasma + SDDM, or XFCE + LightDM) for the installer.
 
 The desktop packages are part of the Desktop image variant (build.sh VARIANT=desktop); the installer only
 creates the user and wires the services from /usr/share/horcrux/desktop/services.list, so installing needs no
@@ -52,7 +52,7 @@ REPLACED = ["dhcpcd", "iwd"]
 
 
 def display_manager(root="/"):
-    """the image's display manager (package data /usr/share/horcrux/desktop/display-manager: lightdm on the XFCE edition); gdm when the image names none (GNOME)"""
+    """the image's display manager (package data /usr/share/horcrux/desktop/display-manager: lightdm on the XFCE edition, sddm on the KDE one); gdm when the image names none (GNOME)"""
     try:
         dm = open(os.path.join(root, DIR.lstrip("/"), "display-manager")).read().strip()
     except OSError:
@@ -131,7 +131,7 @@ def apply(inst):
                 initsys.enable(inst, svc, lvl)
             else:
                 inst.log(f"desktop: service {svc} not in the image, skipped")
-    # OpenRC's display-manager service reads this (xdm is only a compat alias); gdm is the GNOME display manager, lightdm the XFCE one
+    # OpenRC's display-manager service reads this (xdm is only a compat alias); gdm is the GNOME display manager, lightdm the XFCE one, sddm the KDE one
     dm = display_manager(T)
     inst.write("/etc/conf.d/display-manager", f'DISPLAYMANAGER="{dm}"\n')
     inst.write("/etc/conf.d/xdm", f'DISPLAYMANAGER="{dm}"\n')
@@ -151,15 +151,17 @@ def apply(inst):
     if c.get("user_autologin") is True:
         if dm == "lightdm":
             autologin.enable_lightdm(inst, name)
+        elif dm == "sddm":
+            autologin.enable_sddm(inst, name)
         else:
             autologin.enable_gdm(inst, name)
-    # the GNOME defaults package (AppIndicator tray icons enabled system-wide) belongs to @world of every GNOME install, so later `emerge -uDN @world` keeps it
+    # the edition defaults package (GNOME: AppIndicator tray icons enabled system-wide; XFCE; KDE: SDDM + wallet PAM) belongs to @world of every install of that edition, so later `emerge -uDN @world` keeps it
     # (also net-misc/horcrux-chrony-nm, the NetworkManager hook that gives chrony its sources when Wi-Fi comes up: a dependency of the defaults
     # package, listed explicitly so a depclean or a world edit can never drop it)
     w = f"{T}/var/lib/portage/world"
-    for cat, pkg in (("gnome-extra", "horcrux-gnome-defaults"), ("app-misc", "horcrux-xfce-defaults"), ("net-misc", "horcrux-chrony-nm")):
+    for cat, pkg in (("gnome-extra", "horcrux-gnome-defaults"), ("app-misc", "horcrux-xfce-defaults"), ("app-misc", "horcrux-kde-defaults"), ("net-misc", "horcrux-chrony-nm")):
         pk = f"{T}/var/db/pkg/{cat}"
         if os.path.isdir(pk) and any(d.startswith(pkg + "-") for d in os.listdir(pk)):
             if f"{cat}/{pkg}" not in (open(w).read().split() if os.path.exists(w) else []):
                 inst.write("/var/lib/portage/world", f"{cat}/{pkg}\n", append=True)
-    inst.log(f"desktop profile: user {name}, display manager {dm}" + (" (GNOME on Wayland)" if dm == "gdm" else ""))
+    inst.log(f"desktop profile: user {name}, display manager {dm}" + (" (GNOME on Wayland)" if dm == "gdm" else " (KDE Plasma on Wayland, X11 session as fallback)" if dm == "sddm" else ""))

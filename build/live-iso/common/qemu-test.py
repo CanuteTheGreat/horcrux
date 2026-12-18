@@ -974,17 +974,18 @@ def dm_diag(sh, dm="gdm"):
 
 
 def greeter_no_session_gate(sh, step_fn, user, dm="lightdm", wait=180, step="greeter-shown-and-no-user-session-before-login"):
-    """After the disk unlock the DISPLAY MANAGER'S GREETER is shown and NO session of `user` exists until somebody logs in at it. `dm` = lightdm|gdm."""
-    greeter_re = {"lightdm": "lightdm-gtk-greeter|unity-greeter|slick-greeter", "gdm": "gdm-wayland-session|gdm-x-session|gnome-shell"}[dm]
+    """After the disk unlock the DISPLAY MANAGER'S GREETER is shown and NO session of `user` exists until somebody logs in at it. `dm` = lightdm|gdm|sddm."""
+    greeter_re = {"lightdm": "lightdm-gtk-greeter|unity-greeter|slick-greeter", "gdm": "gdm-wayland-session|gdm-x-session|gnome-shell",
+                  "sddm": "sddm-greeter-qt6|sddm-greeter|kwin_wayland"}[dm]
     end, o = time.time() + wait, ""
     while time.time() < end:
-        rc, o = sh(f"pgrep -x {'lightdm' if dm == 'lightdm' else 'gdm'} >/dev/null && echo DM; (pgrep -af '{greeter_re}' | grep -v pgrep | head -2) ; true")
+        rc, o = sh(f"pgrep -x {dm} >/dev/null && echo DM; (pgrep -af '{greeter_re}' | grep -v pgrep | head -2) ; true")
         if "DM" in o and re.search(greeter_re.split("|")[0].replace("-", "-"), o):
             break
         time.sleep(5)
     time.sleep(20)                       # an autologin session would be up well within this time
     rc, o2 = sh(f"echo @@S; loginctl list-sessions --no-legend; echo @@P; ps -u {user} -o pid=,comm= 2>/dev/null | head -20; echo @@L; "
-                f"pgrep -u {user} -x 'xfce4-session|gnome-shell|gnome-session-binary|startxfce4' | head -3; id -u {user}")
+                f"pgrep -u {user} -x 'xfce4-session|gnome-shell|gnome-session-binary|startxfce4|plasmashell|startplasma-wayland|startplasma-x11' | head -3; id -u {user}")
     sess = o2.split("@@S")[-1].split("@@P")[0]
     procs = o2.split("@@P")[-1].split("@@L")[0].strip()
     user_sessions = [l for l in sess.splitlines() if re.search(rf"\s{re.escape(user)}\s", " " + l + " ")]

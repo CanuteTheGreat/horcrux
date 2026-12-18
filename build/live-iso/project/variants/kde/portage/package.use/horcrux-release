@@ -1,0 +1,2 @@
+# sys-apps/horcrux-release (the os-release): this image is the KDE edition; also shipped by app-misc/horcrux-kde-defaults for installed systems
+sys-apps/horcrux-release kde

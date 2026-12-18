@@ -1,0 +1,3 @@
+# Horcrux KDE Plasma edition: system-wide defaults (a user's own ~/.config/kdeglobals wins). Firefox is the browser.
+[General]
+BrowserApplication=firefox

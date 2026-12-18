@@ -108,7 +108,7 @@ Use --autounmask-write to write changes to config files
         self.assertFalse(any("hunter2" in e for e in errs))
 
     def test_bad_values(self):
-        bad = {"schema": 2, "machine": {"hostname": "-x", "edition": "kde"}, "users": [{"name": "root"}],
+        bad = {"schema": 2, "machine": {"hostname": "-x", "edition": "cinnamon"}, "users": [{"name": "root"}],
                "software": {"packages": ["not an atom"]}, "binrepos": [{"name": "x", "uri": "http://plain"}],
                "files": [{"path": "/boot/x", "content": "", "source": "bundle:y"}], "wifi": [{"ssid": "n", "psk": "short"}]}
         errs = " | ".join(E.problems(bad))

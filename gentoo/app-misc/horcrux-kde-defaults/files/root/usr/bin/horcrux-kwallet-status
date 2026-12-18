@@ -1,0 +1,4 @@
+#!/bin/sh
+# horcrux-kwallet-status: is the KDE Wallet login-unlock wired up on this machine? (PAM lines + the session helper)
+/usr/libexec/horcrux-kwallet-pam check || exit 1
+if [ -x /usr/libexec/pam_kwallet_init ]; then echo "OK pam_kwallet_init present"; else echo "BAD pam_kwallet_init missing (kde-plasma/kwallet-pam)"; exit 1; fi

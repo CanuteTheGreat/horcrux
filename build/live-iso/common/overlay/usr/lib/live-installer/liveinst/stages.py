@@ -33,17 +33,17 @@ TYPE_DEFAULTS = {
 
 
 def iso_install_type(root=None):
-    """(value, label, hint) of the one install type this ISO installs: 'desktop' on the XFCE/GNOME images (marker file of the
+    """(value, label, hint) of the one install type this ISO installs: 'desktop' on the XFCE/GNOME/KDE images (marker file of the
     Desktop variant), 'server' on the Server image"""
     from . import desktop, machineprofile
     root = root or ISO_ROOT
     if desktop.available(root):
         ed = machineprofile.iso_edition(root)
-        name = {"xfce": "XFCE", "gnome": "GNOME"}.get(ed, ed.upper())
+        name = {"xfce": "XFCE", "gnome": "GNOME", "kde": "KDE"}.get(ed, ed.upper())
         return ("desktop", f"Desktop ({name}) - this ISO",
                 f"This is the {name} desktop edition: it installs the {name} desktop with a login user. For a headless server, boot the Server ISO.")
     return ("server", "Server - this ISO",
-            "Headless appliance with hardened defaults. For a desktop (XFCE or GNOME), boot a Desktop ISO.")
+            "Headless appliance with hardened defaults. For a desktop (GNOME, KDE or XFCE), boot a Desktop ISO.")
 
 
 class Field:
@@ -935,7 +935,7 @@ class T2Stage(Stage):
 
 
 class GnomeStage(Stage):
-    """the Desktop image variant: a normal user for the desktop session (XFCE or GNOME) (backend: desktop.py, keys user_name / user_fullname / user_password / user_autologin)"""
+    """the Desktop image variant: a normal user for the desktop session (GNOME, KDE or XFCE) (backend: desktop.py, keys user_name / user_fullname / user_password / user_autologin)"""
     id, title, short = "gnome", "Desktop user", "Desktop user"
     intro = "The desktop session needs a normal user account (the desktop never logs in as root)."
 

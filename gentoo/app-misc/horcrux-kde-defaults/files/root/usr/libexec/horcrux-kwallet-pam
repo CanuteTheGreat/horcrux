@@ -1,0 +1,48 @@
+#!/bin/sh
+# horcrux-kwallet-pam: the KDE Wallet unlocks with the SDDM password login on both inits (owner order 2026-11-03: never sign in again after a reboot).
+#
+#   horcrux-kwallet-pam check [ROOT]   report only (exit 1 = broken)
+#   horcrux-kwallet-pam fix   [ROOT]   repair /etc/pam.d/sddm and sddm-autologin (idempotent; run from pkg_postinst)
+#
+# kde-plasma/kwallet-pam installs pam_kwallet5.so (the name is kept in Plasma 6) and the session helper pam_kwallet_init (XDG autostart on OpenRC, the
+# plasma-kwallet-pam.service user unit on systemd). Gentoo's gui-apps/sddm ships the PAM lines as `-auth optional pam_kwallet5.so` and
+# `-session optional pam_kwallet5.so auto_start` (the leading `-` skips a missing module silently). This keeps them there on BOTH inits: auth in the
+# password stack and the session line AFTER the `session substack system-login` line (pam_elogind/pam_systemd must have created /run/user/UID first).
+# The KWallet password is the login password: kwalletd opens the wallet with the PAM hash, no second prompt (the wallet is created on first use).
+ROOT=${2:-}
+PAMD=$ROOT/etc/pam.d
+mod=
+for d in lib64/security lib/security usr/lib64/security usr/lib/security; do [ -e "$ROOT/$d/pam_kwallet5.so" ] && mod=$ROOT/$d/pam_kwallet5.so; done
+
+problems=""
+[ -n "$mod" ] || problems="$problems pam_kwallet5.so-not-installed"
+for f in sddm sddm-autologin; do
+	p=$PAMD/$f
+	if [ ! -f "$p" ]; then problems="$problems no-$f"; continue; fi
+	grep -q '^-\?auth[[:space:]].*pam_kwallet5\.so' "$p" || problems="$problems $f-has-no-kwallet-auth"
+	grep -q '^-\?session[[:space:]].*pam_kwallet5\.so.*auto_start' "$p" || problems="$problems $f-has-no-kwallet-session"
+done
+# the session line must come after the line that brings pam_elogind / pam_systemd (/run/user/UID must exist)
+p=$PAMD/sddm
+if [ -f "$p" ]; then
+	inc=$(grep -n '^session[[:space:]]\+\(substack\|include\)[[:space:]]\+system-login' "$p" | head -1 | cut -d: -f1)
+	ses=$(grep -n '^-\?session[[:space:]].*pam_kwallet5\.so' "$p" | head -1 | cut -d: -f1)
+	[ -n "$inc" ] && [ -n "$ses" ] && [ "$ses" -lt "$inc" ] && problems="$problems kwallet-session-before-logind"
+fi
+
+case "$1" in
+check)
+	if [ -z "$problems" ]; then echo "OK kwallet PAM: pam_kwallet5.so in the sddm auth and session stacks, session line after logind"; exit 0; fi
+	echo "BAD kwallet PAM:$problems"; exit 1 ;;
+fix)
+	[ -f "$PAMD/sddm" ] || { echo "horcrux-kwallet-pam: no $PAMD/sddm (SDDM not installed), nothing to do"; exit 0; }
+	for f in sddm sddm-autologin; do
+		p=$PAMD/$f
+		[ -f "$p" ] || continue
+		grep -q '^-\?auth[[:space:]].*pam_kwallet5\.so' "$p" || { printf -- '-auth\t\toptional\tpam_kwallet5.so\n' >> "$p"; echo "horcrux-kwallet-pam: added the kwallet auth line to $p"; }
+		grep -q '^-\?session[[:space:]].*pam_kwallet5\.so.*auto_start' "$p" || { printf -- '-session\t\toptional\tpam_kwallet5.so\tauto_start\n' >> "$p"; echo "horcrux-kwallet-pam: added the kwallet session line to $p"; }
+	done
+	exec "$0" check "$ROOT" ;;
+*)
+	echo "usage: $0 check|fix [ROOT]" >&2; exit 2 ;;
+esac

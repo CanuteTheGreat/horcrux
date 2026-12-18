@@ -153,7 +153,7 @@ def add_desktop_user(inst, d):
     except OSError:
         pass
     if dm:
-        # XFCE profile: the display manager (LightDM) owns the login screen; its name comes from the image's own package data
+        # XFCE / KDE profile: the display manager (LightDM / SDDM) owns the login screen; its name comes from the image's own package data
         inst.write("/etc/conf.d/display-manager", f'DISPLAYMANAGER="{dm}"\n')
         inst.write("/etc/conf.d/xdm", f'DISPLAYMANAGER="{dm}"\n')
         # no autologin unless the installer choice says so; stale files from the image are removed either way
@@ -161,6 +161,8 @@ def add_desktop_user(inst, d):
             inst.log(f"autologin: removed the setting in {f}")
         if d.get("autologin") is True and dm == "lightdm":
             autologin.enable_lightdm(inst, u)
+        elif d.get("autologin") is True and dm == "sddm":
+            autologin.enable_sddm(inst, u)
         return
     for f in autologin.scrub(inst.target):
         inst.log(f"autologin: removed the setting in {f}")

@@ -282,7 +282,7 @@ jobs:
       - name: os-release rendered by the package passes the installed-system rules
         run: |
           set -e
-          for e in server gnome-light xfce; do
+          for e in server gnome-light kde xfce; do
             bash gentoo/sys-apps/horcrux-release/files/render-os-release.sh 0.1.0_p202611122159 $e > /tmp/os-release.$e
             python3 ci/ux-qa/check_os_release.py /tmp/os-release.$e
           done
