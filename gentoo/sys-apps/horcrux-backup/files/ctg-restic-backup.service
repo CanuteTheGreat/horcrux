@@ -1,5 +1,5 @@
 [Unit]
-Description=ctg-restic daily encrypted backup to B2
+Description=ctg-restic daily encrypted backup
 After=network-online.target
 Wants=network-online.target
 [Service]

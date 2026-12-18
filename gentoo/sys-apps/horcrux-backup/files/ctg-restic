@@ -1,11 +1,11 @@
 #!/bin/bash
-# ctg-restic: one restic wrapper for every Linux host (owner standard 2026-10-30: encrypted, B2, 30 days).
+# ctg-restic: one restic wrapper for every Linux host (owner standard 2026-10-30: encrypted, 30 days).
 #   ctg-restic backup   daily; runs /etc/ctg-backup/pre.sh first if present, then backs up the paths file
 #   ctg-restic prune    weekly; forget --keep-within 30d --prune
 #   ctg-restic check    monthly; check --read-data-subset=5%
 #   ctg-restic content  after every backup: the newest snapshot must really hold the sign-in state (keyring, browser profiles, app configs), see /etc/ctg-backup/required
 #   ctg-restic <other>  passed through to restic (snapshots, restore, ...)
-# Config dir /etc/ctg-backup (root:root 0700): env (RESTIC_REPOSITORY, AWS_*/B2_* credentials, RESTIC_PASSWORD_FILE),
+# Config dir /etc/ctg-backup (root:root 0700): env (RESTIC_REPOSITORY, backend credentials, RESTIC_PASSWORD_FILE),
 # paths (+ paths.d/*; one path per line), excludes (restic --exclude-file), optional pre.sh / post.sh.
 # State dir /var/lib/ctg-backup: last-backup-ok, last-prune-ok, last-check-ok, last-check-fail (epoch seconds).
 set -uo pipefail
@@ -36,7 +36,15 @@ case "$cmd" in
     args+=(--files-from "$CONF/paths")
     # a machine layer adds its own paths without touching the generic set (files /etc/ctg-backup/paths.d/*, one path per line)
     for f in "$CONF"/paths.d/*; do [ -f "$f" ] && args+=(--files-from "$f"); done
-    restic "${args[@]}" "$@"; rc=$?
+    # A repo-lock problem that is not "already locked" (which --retry-lock handles) is transient on a shared repo host: e.g. a root job there left a lock
+    # file the repo's sftp account could not read ("permission denied" on locks/). Retry those a few times instead of failing the day's backup.
+    # CTG_LOCK_RETRIES x CTG_LOCK_RETRY_WAIT (seconds), default 6 x 300.
+    tries=${CTG_LOCK_RETRIES:-6}; wait_s=${CTG_LOCK_RETRY_WAIT:-300}; berr=$(mktemp); trap 'rm -f "$berr"' EXIT
+    while :; do
+      restic "${args[@]}" "$@" 2> >(tee "$berr" >&2); rc=$?; wait
+      { [ $rc -ne 0 ] && [ $rc -ne 3 ] && [ "$tries" -gt 0 ] && grep -qiE 'locks.*(permission denied|access is denied)|(permission denied|access is denied).*locks|unable to create lock' "$berr"; } || break
+      tries=$((tries-1)); echo "ctg-restic: backup hit a repository lock error (rc $rc); retrying in ${wait_s}s ($tries left)" >&2; sleep "$wait_s"
+    done
     # rc 3 = some source files unreadable (vanished while running): snapshot still written
     if [ $rc -eq 0 ] || [ $rc -eq 3 ]; then now > "$STATE/last-backup-ok"; rc=0; fi
     [ -x "$CONF/post.sh" ] && "$CONF/post.sh"

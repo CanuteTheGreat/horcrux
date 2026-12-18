@@ -1,5 +1,5 @@
 #!/bin/sh
-# cron wrapper: laptops only back up on AC power; random delay so machines do not hit B2 at the same second.
+# cron wrapper: laptops only back up on AC power; random delay so machines do not hit the backup repo at the same second.
 # usage: ctg-restic-cron backup|prune|check
 [ -r /etc/ctg-backup/env ] || { logger -t ctg-restic "not provisioned (/etc/ctg-backup/env missing); skipping"; exit 0; }
 for ps in /sys/class/power_supply/*; do

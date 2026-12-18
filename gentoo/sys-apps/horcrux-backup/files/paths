@@ -1,4 +1,4 @@
-# Generic host backup set (owner standard: encrypted restic -> B2, 30 days). A machine layer adds its own entries with /etc/ctg-backup/paths.d/*
+# Generic host backup set (owner standard: encrypted restic, 30 days). A machine layer adds its own entries with /etc/ctg-backup/paths.d/*
 # (see ctg-restic) and its own `required` list; nothing here names a person or an application.
 /home
 /etc
