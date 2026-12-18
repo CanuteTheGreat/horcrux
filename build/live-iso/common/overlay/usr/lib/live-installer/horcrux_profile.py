@@ -57,7 +57,7 @@ EDITION_PACKAGES = {"gnome": ["gnome-base/gnome", "gnome-extra/horcrux-gnome-ext
 # binary repositories an edition adds: desktop packages built under the GNOME ISO's own Portage profile, so their USE matches a desktop
 # install (ctg-binhost lane amd64/gnome, OpenRC). Keyed by (edition, init system, arch); listed after the profile's own [[binrepos]].
 # `[software] edition_binrepos = false` in a profile leaves them out.
-_GNOME_OPENRC = [{"name": "ctg-binhost-gnome", "uri": "https://binhost.canutethegreat.com/amd64/gnome", "priority": 8000}]
+_GNOME_OPENRC = [{"name": "ctg-binhost-gnome", "uri": "https://binhost.errant.solutions/amd64/gnome", "priority": 8000}]
 EDITION_BINREPOS = {("gnome", "openrc", "amd64"): _GNOME_OPENRC, ("gnome-light", "openrc", "amd64"): _GNOME_OPENRC}
 ATOM_RE = re.compile(r"^(@[A-Za-z0-9_.+-]+|[<>=~]{0,2}[A-Za-z0-9+_.-]+/[A-Za-z0-9+_-]+(-[0-9][A-Za-z0-9._*-]*)?(:[A-Za-z0-9._/*-]+)?(::[A-Za-z0-9_-]+)?)$")
 # package.* files also take wildcards: */*, */*::repo, cat/*, */pkg (never in software.packages)
