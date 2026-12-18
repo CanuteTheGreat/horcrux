@@ -1,6 +1,6 @@
 From: Sam James <sam@gentoo.org>
 Date: Sun, 6 Oct 2024 09:47:03 +0100
-Subject: [PATCH] Forward ported from qemu-7.1.0-capstone-include-path.patch.
+Subject: [PATCH] Forward ported from qemu-7.1.0-capstone-include-path.patch (refreshed for 11.2.0).
 
 Bug: https://bugs.gentoo.org/873157
 Signed-off-by: Sam James <sam@gentoo.org>
@@ -14,10 +14,9 @@ diff --git a/include/disas/capstone.h b/include/disas/capstone.h
 index c43033f7f6..02bc067cd8 100644
 --- a/include/disas/capstone.h
 +++ b/include/disas/capstone.h
-@@ -5,7 +5,7 @@
+@@ -5,6 +5,6 @@
  
  #define CAPSTONE_AARCH64_COMPAT_HEADER
- #define CAPSTONE_SYSTEMZ_COMPAT_HEADER
 -#include <capstone.h>
 +#include <capstone/capstone.h>
  
