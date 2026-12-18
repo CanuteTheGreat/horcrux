@@ -233,7 +233,12 @@ def exercise(bin_path, image, root):
             if os.environ.get("HORCRUX_UI_DIR"):
                 page.goto(BASE + "/vms")
                 page.get_by_role("button", name="Sandbox", exact=True).click(timeout=90000)
-                page.wait_for_url("**/api/sandbox/*/console", timeout=90000)
+                try:
+                    page.wait_for_url("**/api/sandbox/*/console", timeout=90000)
+                except Exception:
+                    alerts = page.locator("[role=alert]").all_inner_texts()
+                    print(f"DIAG sandbox button did not navigate: url={page.url} alerts={alerts}", file=sys.stderr)
+                    raise
                 ui_session = next(s for s in admin("GET", "/sandbox")
                                   if BASE + s["console_url"] == page.url)
                 page.wait_for_function("window.hxc?.framesDecoded > 3", timeout=120000)
@@ -324,6 +329,9 @@ def exercise(bin_path, image, root):
     except BaseException:
         log.flush()
         print((root / "api.log").read_text()[-18000:], file=sys.stderr)
+        subprocess.run("for f in /var/run/horcrux-vm-*.qemu.log; do echo \"== $f\"; tail -n 30 \"$f\"; done; "
+                       "free -m; df -h /dev/shm; dmesg 2>/dev/null | tail -n 30; ps aux | grep -c qemu",
+                       shell=True, stdout=sys.stderr, stderr=sys.stderr)
         raise
     finally:
         process.terminate()
