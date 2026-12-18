@@ -40,6 +40,10 @@
   #status { flex: 1; min-width: 8rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   #stats { color: var(--muted); font-variant-numeric: tabular-nums; }
   #rec { color: #f85149; font-weight: 700; white-space: nowrap; }
+  #quality, #quality-manual { display: inline-flex; flex-wrap: wrap; align-items: center; gap: .35rem; }
+  #quality select { background: var(--btn); color: var(--fg); border: 1px solid var(--btnline);
+                    border-radius: 4px; padding: .2rem .3rem; font: inherit; }
+  body.touch #quality select { min-height: 44px; }
   #tools { display: flex; flex-wrap: wrap; gap: .4rem; }
   .touch-only, .short { display: none; }
   body.touch .touch-only { display: inline-block; }
@@ -136,6 +140,26 @@
     <button id="btn-saver" class="touch-only" title="Data saver: lower bitrate and frame rate (mobile data, battery)" aria-pressed="false">Data saver</button>
     <button id="btn-files" title="Files: browse the guest's folder, upload and download (drop files on the picture to upload)" aria-pressed="false" hidden>Files</button>
     <button id="btn-cad" title="Send Ctrl+Alt+Del"><span class="long">Ctrl+Alt+Del</span><span class="short">C-A-Del</span></button>
+    <span id="quality" hidden>
+      <select id="quality-mode" aria-label="Stream quality" title="Stream quality">
+        <option value="auto">Auto quality</option><option value="manual">Manual quality</option>
+      </select>
+      <span id="quality-manual" hidden>
+        <select id="quality-kbps" aria-label="Target bitrate" title="Target bitrate">
+          <option value="500">500 kbps</option><option value="1000">1 Mbps</option>
+          <option value="2000">2 Mbps</option><option value="4000" selected>4 Mbps</option>
+          <option value="8000">8 Mbps</option><option value="16000">16 Mbps</option><option value="32000">32 Mbps</option>
+        </select>
+        <select id="quality-scale" aria-label="Resolution scale" title="Resolution scale">
+          <option value="100">100% scale</option><option value="75">75% scale</option>
+          <option value="50">50% scale</option><option value="25">25% scale</option>
+        </select>
+        <select id="quality-fps" aria-label="Frame rate limit" title="Frame rate limit">
+          <option value="10">10 fps</option><option value="15">15 fps</option><option value="30">30 fps</option>
+          <option value="60" selected>60 fps</option><option value="120">120 fps</option><option value="240">240 fps</option>
+        </select>
+      </span>
+    </span>
     <button id="btn-full" title="Full screen"><span class="long">Full screen</span><span class="short">Full</span></button>
     <a id="classic" href="#" title="VNC, SPICE or serial console"><span class="long">Classic console</span><span class="short">Classic</span></a>
   </span>
@@ -498,9 +522,34 @@
     }
   }
 
+  const quality = document.getElementById("quality");
+  const qualityManual = document.getElementById("quality-manual");
+  const qualityMode = document.getElementById("quality-mode");
+  const qualityKbps = document.getElementById("quality-kbps");
+  const qualityScale = document.getElementById("quality-scale");
+  const qualityFps = document.getElementById("quality-fps");
+  function sendQuality() {
+    const mode = qualityMode.value;
+    qualityManual.hidden = mode !== "manual";
+    if (quality.hidden) return;
+    const message = { t: "quality", mode };
+    if (mode === "manual") {
+      message.kbps = Number(qualityKbps.value);
+      message.fps = Number(qualityFps.value);
+      message.scale_pct = Number(qualityScale.value);
+    }
+    send("ctl", JSON.stringify(message));
+  }
+  for (const el of [qualityMode, qualityKbps, qualityScale, qualityFps]) {
+    el.addEventListener("change", sendQuality);
+  }
+
   function ctlMsg(m) {
     if (m.t === "hello") {
       hxc.hello = m; hxc.codec = m.codec;
+      const restoreQuality = quality.hidden && m.quality && qualityMode.value === "manual";
+      quality.hidden = !m.quality;
+      if (restoreQuality) sendQuality();
       // the node records this session: always visible while it runs
       hxc.recording = !!m.recording; document.getElementById("rec").hidden = !m.recording;
       document.getElementById("btn-files").hidden = !m.files;
@@ -560,7 +609,7 @@
     let t = " | " + (l.path === "relay" ? "via relay (WAN)" : l.path === "direct" ? "direct" : "");
     if (l.estimate_kbps) t += ", link ~" + mbit(l.estimate_kbps);
     if (l.target) {
-      const why = { link: "the link", uplink: "the node's upload", profile: "the profile", floor: "the minimum", client: "the data saver" }[l.target.limit] || l.target.limit;
+      const why = { link: "the link", uplink: "the node's upload", profile: "the profile", floor: "the minimum", client: "the data saver", manual: "manual quality" }[l.target.limit] || l.target.limit;
       t += ", sending " + l.target.width + "x" + l.target.height + " " + l.target.fps + " fps at " + mbit(l.target.kbps) + " (limited by " + why + ")";
     }
     const s = hxc.server;
@@ -1389,6 +1438,7 @@
     if (hxc.pc) { const old = hxc.pc; hxc.pc = null; try { old.close(); } catch (_) {} }
     for (const k of Object.keys(ch)) delete ch[k];
     limitsSent = null;
+    quality.hidden = true;
     hxc.iceServers = t.ice_servers || [];
     const pc = new RTCPeerConnection({ iceServers: hxc.iceServers, iceTransportPolicy: t.ice_transport_policy || "all" });
     hxc.pc = pc;

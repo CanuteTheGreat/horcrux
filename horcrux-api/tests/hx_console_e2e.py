@@ -23,9 +23,11 @@ the browser) and data-channel RTT, printed as `LATENCY {...}` lines.
 """
 import json
 import os
+import re
 import socket
 import ssl
 import statistics
+import subprocess
 import sys
 import time
 import urllib.error
@@ -75,7 +77,7 @@ def login(user, pw):
 ADMIN = login("admin", "admin")
 
 
-def make_vm(vm_id, iso, memory, cpus=2, extra_hw=None, relative_mouse=False, sound="none"):
+def make_vm(vm_id, iso, memory, cpus=2, extra_hw=None, relative_mouse=False, sound="none", video=None):
     call("POST", f"/vms/{vm_id}/stop", token=ADMIN, ok=None)
     call("DELETE", f"/vms/{vm_id}", token=ADMIN, ok=None)
     hw = {"nets": [], "cdrom": iso, "boot": ["cdrom", "disk"]}
@@ -83,7 +85,7 @@ def make_vm(vm_id, iso, memory, cpus=2, extra_hw=None, relative_mouse=False, sou
     call("POST", "/vms", {
         "id": vm_id, "name": vm_id, "hypervisor": "qemu", "architecture": "x86_64",
         "cpus": cpus, "memory": memory, "disk_size": 1, "status": "stopped",
-        "display": {"protocol": "vnc", "video": os.environ.get("HXC_VIDEO", "std"), "sound": sound, "relative_mouse": relative_mouse},
+        "display": {"protocol": "vnc", "video": video or os.environ.get("HXC_VIDEO", "std"), "sound": sound, "relative_mouse": relative_mouse},
         "hardware": hw,
     }, token=ADMIN)
     call("POST", f"/vms/{vm_id}/start", token=ADMIN, ok=(200, 202))
@@ -319,6 +321,116 @@ def stage_summary(page, name, n):
     return out
 
 
+def web_quality(page):
+    mode = page.get_by_label("Stream quality")
+    mode.select_option("manual")
+    page.get_by_label("Target bitrate").select_option("8000")
+    page.get_by_label("Frame rate limit").select_option("15")
+    page.wait_for_function("""() => window.hxc.link?.target?.manual &&
+        window.hxc.link.target.fps === 15 && window.hxc.link.target.kbps === 8000 &&
+        document.querySelector('video').videoWidth === window.hxc.guest.width""")
+    full = page.locator("video").evaluate("v => [v.videoWidth, v.videoHeight]")
+    page.get_by_label("Resolution scale").select_option("50")
+    page.wait_for_function("""([w,h]) => {
+        const v = document.querySelector('video');
+        return v.videoWidth === (Math.floor(w / 2) & ~1) &&
+               v.videoHeight === (Math.floor(h / 2) & ~1);
+    }""", arg=full)
+    half = page.locator("video").evaluate("v => [v.videoWidth, v.videoHeight]")
+    mode.select_option("auto")
+    page.wait_for_function("window.hxc.link?.target?.manual === false")
+    RESULTS["web_quality_dimensions"] = [full, half]
+    check(half[0] < full[0], f"web quality changes decoded video from {full} to {half} and returns to Auto")
+
+
+def native_cursor_and_quality(page, vm, type_text):
+    # Only invoked by the Xvfb-backed harness. The browser sends the guest
+    # commands, leaving the desktop's local pointer parked outside its window.
+    from hx_console_files_native import _fingerprint
+
+    def xdo(*args):
+        return subprocess.check_output(["xdotool", *map(str, args)], text=True).strip()
+
+    def until(read, what, timeout=30):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if value := read():
+                return value
+            time.sleep(0.15)
+        raise SystemExit("FAIL " + what)
+
+    def dimensions(win):
+        match = re.search(r"\b(\d+)x(\d+) \d+ fps", xdo("getwindowname", win))
+        return tuple(map(int, match.groups())) if match else None
+
+    # The guest waits until the desktop window has changed quality, then draws.
+    type_text("ls /dev/dri; sleep 40; /media/*/hxcursor 2>&1\n")
+    time.sleep(3)
+    page.screenshot(path=f"{OUT}/cursor-typed.png")
+    config = f"{OUT}/native-cursor.toml"
+    with open(config, "w") as f:
+        f.write("width = 900\nheight = 660\nui_scale = 1\nremember_connection = false\n")
+
+    with open(f"{OUT}/desktop-cursor.log", "w") as log:
+        client = subprocess.Popen([
+            os.environ["HXC_DESKTOP_BIN"], "--node", BASE, "--vm", vm, "--user", "admin",
+            "--cert-sha256", _fingerprint(BASE), "--config", config, "--relative-mouse", "off",
+        ], env=dict(os.environ, HORCRUX_PASSWORD="admin", XDG_CONFIG_HOME=f"{OUT}/native-config"),
+            stdout=log, stderr=log)
+        try:
+            win = subprocess.check_output(["xdotool", "search", "--sync", "--pid", str(client.pid),
+                                           "--name", "Horcrux Console"], timeout=45, text=True).splitlines()[0]
+            until(lambda: dimensions(win), "desktop did not decode video")
+            geometry = dict(line.split("=", 1) for line in xdo("getwindowgeometry", "--shell", win).splitlines())
+            width = int(geometry["WIDTH"])
+
+            def toolbar(i):
+                xdo("mousemove", "--window", win, (2 * i + 1) * width // 8, 10, "click", 1)
+
+            toolbar(0)  # Manual, native resolution.
+            guest = page.evaluate("window.hxc.guest")
+            full = (guest["width"] & ~1, guest["height"] & ~1)
+            until(lambda: dimensions(win) == full, "desktop Manual did not decode at native resolution")
+            toolbar(2)  # 75%.
+            scaled = tuple((n * 3 // 4) & ~1 for n in full)
+            until(lambda: dimensions(win) == scaled, f"desktop did not decode {scaled} after changing scale")
+            xdo("mousemove", 1430, 990)
+            RESULTS["desktop_quality_dimensions"] = [full, scaled]
+            check(scaled[0] < full[0], f"desktop quality changes decoded video from {full} to {scaled}")
+
+            def cursor_pixels():
+                shot = subprocess.check_output(["import", "-window", win, "-depth", "8", "rgb:-"], timeout=5)
+                offsets = []
+                start = 0
+                while (i := shot.find(b"\xff\x00\xff", start)) >= 0:
+                    if i % 3 == 0:
+                        offsets.append(i // 3)
+                    start = i + 1
+                if len(offsets) < 12:
+                    return None
+                return (sum(i % width for i in offsets) / len(offsets),
+                        sum(i // width for i in offsets) / len(offsets))
+
+            check(cursor_pixels() is None, "desktop framebuffer initially has no magenta cursor pixels")
+            page.screenshot(path=f"{OUT}/cursor-guest.png")
+            subprocess.run(["import", "-window", "root", f"{OUT}/cursor-root.png"], timeout=5)
+            first = until(cursor_pixels, "desktop did not draw the guest hardware cursor", timeout=60)
+            subprocess.run(["import", "-window", win, f"{OUT}/desktop-cursor.png"], check=True, timeout=5)
+
+            def cursor_moved():
+                p = cursor_pixels()
+                return p if p and p[0] > first[0] + 40 and p[1] > first[1] + 20 else None
+
+            second = until(cursor_moved, "desktop cursor did not follow the guest's position", timeout=12)
+            until(lambda: cursor_pixels() is None, "desktop cursor did not hide", timeout=12)
+            RESULTS["desktop_cursor_pixels"] = [first, second]
+            check(True, f"desktop drew, moved and hid the guest hardware cursor at {first} and {second}")
+        finally:
+            if client.poll() is None:
+                client.terminate()
+                client.wait(timeout=10)
+
+
 with sync_playwright() as pw:
     browser = pw.chromium.launch(args=["--autoplay-policy=no-user-gesture-required"])
     admin = login_context(browser, "admin", "admin")
@@ -330,6 +442,8 @@ with sync_playwright() as pw:
     page.screenshot(path=f"{OUT}/linux-preos.png")
     check(page.evaluate("window.hxc.guest.width") >= 640, "pre-OS screen (boot loader) is visible: "
           + str(page.evaluate("window.hxc.guest")))
+
+    web_quality(page)
 
     # Pre-OS keyboard: type at the ISOLINUX "boot:" prompt, it echoes.
     wait_static(page)
@@ -615,6 +729,20 @@ with sync_playwright() as pw:
               f"+{played['quiet_energy']} in 3 s before)")
         page.close()
         call("POST", f"/vms/{AVM}/stop", token=ADMIN, ok=None)
+
+    if os.environ.get("HXC_DESKTOP_BIN"):
+        call("POST", f"/vms/{VM}/stop", token=ADMIN, ok=None)
+        CVM = "hxc-cursor"
+        make_vm(CVM, os.environ["HXC_CURSOR_ISO"], 512, video="virtio")
+        page = open_console(admin, CVM, "cursor")
+        time.sleep(int(os.environ.get("HXC_CURSOR_BOOT_SECS", "90")))
+        type_text("root\n")
+        time.sleep(3)
+        type_text("modprobe virtio-gpu\n")
+        time.sleep(3)
+        native_cursor_and_quality(page, CVM, type_text)
+        page.close()
+        call("POST", f"/vms/{CVM}/stop", token=ADMIN, ok=None)
 
     # ------------------------------------------------------------ Windows VM
     if WIN_ISO:

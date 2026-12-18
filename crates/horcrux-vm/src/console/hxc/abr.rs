@@ -21,6 +21,7 @@ pub enum Limit {
     Floor,
     /// The client's own cap (the mobile data saver).
     Client,
+    Manual,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -30,6 +31,16 @@ pub struct Target {
     pub height: u32,
     pub fps: u32,
     pub limit: Limit,
+    pub manual: bool,
+}
+
+/// Explicit encoder settings requested by the viewer. Node and mobile
+/// data-saver caps still apply.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ManualQuality {
+    pub kbps: u32,
+    pub fps: u32,
+    pub scale_pct: u32,
 }
 
 #[derive(Debug, Clone)]
@@ -40,6 +51,7 @@ pub struct AbrConfig {
     pub uplink_kbps: Option<u32>,
     /// Cap the client asked for (the mobile data saver), when it did.
     pub client_kbps: Option<u32>,
+    pub manual: Option<ManualQuality>,
     pub min_millibits_per_pixel: u32,
     /// Source (guest) size; outputs are scaled from it.
     pub src_width: u32,
@@ -62,6 +74,7 @@ impl AbrConfig {
             max_kbps,
             uplink_kbps: None,
             client_kbps: None,
+            manual: None,
             min_millibits_per_pixel: w.min_millibits_per_pixel.max(1),
             src_width: 0,
             src_height: 0,
@@ -95,8 +108,10 @@ fn even(x: u32) -> u32 {
 
 /// Target for an available link rate (kbit/s), without hysteresis.
 pub fn plan(c: &AbrConfig, link_kbps: u32) -> Target {
-    let mut kbps = link_kbps;
-    let mut limit = Limit::Link;
+    let (mut kbps, mut limit) = match c.manual {
+        Some(m) => (m.kbps, Limit::Manual),
+        None => (link_kbps, Limit::Link),
+    };
     if let Some(u) = c.uplink_kbps.filter(|u| *u > 0) {
         if u <= kbps {
             kbps = u;
@@ -113,11 +128,21 @@ pub fn plan(c: &AbrConfig, link_kbps: u32) -> Target {
             limit = Limit::Client;
         }
     }
-    if kbps < c.min_kbps {
+    if c.manual.is_none() && kbps < c.min_kbps {
         kbps = c.min_kbps;
         limit = Limit::Floor;
     }
     let (sw, sh) = (c.src_width.max(2), c.src_height.max(2));
+    if let Some(m) = c.manual {
+        return Target {
+            kbps,
+            width: even(sw * m.scale_pct / 100),
+            height: even(sh * m.scale_pct / 100),
+            fps: m.fps.min(c.max_fps),
+            limit,
+            manual: true,
+        };
+    }
     // bits per frame the quality floor needs at scale s and fps f
     let fits = |s: (u32, u32), f: u32| -> bool {
         let w = (sw * s.0 / s.1) as u64;
@@ -156,6 +181,7 @@ pub fn plan(c: &AbrConfig, link_kbps: u32) -> Target {
         height: even(sh * scale.0 / scale.1),
         fps,
         limit,
+        manual: false,
     }
 }
 
@@ -220,6 +246,13 @@ impl Abr {
         }
     }
 
+    pub fn set_manual(&mut self, manual: Option<ManualQuality>) {
+        if self.cfg.manual != manual {
+            self.cfg.manual = manual;
+            self.current = None;
+        }
+    }
+
     /// A new link estimate (kbit/s); returns a target to apply when it
     /// should change now.
     pub fn on_estimate(&mut self, estimate_kbps: u32, now: Instant) -> Option<Target> {
@@ -273,6 +306,29 @@ impl Abr {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn manual_quality_ignores_link_estimates_and_respects_caps() {
+        let mut a = Abr::new(cfg(false));
+        a.set_source(1920, 1080);
+        a.set_max_fps(30);
+        a.set_manual(Some(ManualQuality {
+            kbps: 2000,
+            fps: 60,
+            scale_pct: 50,
+        }));
+        let now = Instant::now();
+        let t = a.on_estimate(300, now).unwrap();
+        assert_eq!(
+            (t.kbps, t.width, t.height, t.fps, t.limit),
+            (2000, 960, 540, 30, Limit::Manual)
+        );
+        assert!(a.on_estimate(10000, now).is_none());
+        a.set_client_cap(Some(500));
+        assert_eq!(a.on_estimate(10000, now).unwrap().kbps, 500);
+        a.set_manual(None);
+        assert!(!a.on_estimate(10000, now).unwrap().manual);
+    }
 
     fn cfg(keep_fps: bool) -> AbrConfig {
         let mut c = AbrConfig::new(&WanSettings::default(), 50_000, 120, keep_fps);

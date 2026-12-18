@@ -33,8 +33,9 @@ Kotlin over the Rust core), **iOS** (`horcrux-ios`, Swift over the same core).
 | Dynamic resolution (guest follows window) | yes | yes | T | - | - | - | P | - | Node `ctl resize` -> guest tools (hx_console_guest_e2e, Windows and Linux guests). Web sends it on window resize. Android sends `resize` from a layout runnable (no assertion). The desktop client never sends `resize` (only `display refresh_hz`); iOS has no call. |
 | Multi-monitor (several guest displays, client shows them) | yes | yes | - | - | - | - | - | - | The node accepts `resize` with `monitors[]` and Windows IDD / Linux xrandr report layouts back (`guest_layout`; unit tests in guest-tools `linux/session.rs`), but capture streams the first monitor only (`linux/video.rs`), and no client draws more than one. Missing end to end. |
 | High refresh / low latency pacing | yes | partial | T | P | P | P | P | P | Latency measured in hx_console_e2e (web) and the Windows e2e; desktop sends `display` refresh. |
-| Adaptive bitrate / link adaptation | yes | yes | T | P | P | P | T | P | Node: TWCC-driven `abr.rs` (WAN e2e hx_console_wan_e2e, netem). Mobile data saver caps kbps/fps (hx_console_mobile_e2e, android e2e). No client UI for a manual quality slider on any platform. |
-| Client-side cursor shape | yes | yes | T | - | - | - | P | P | Desktop ignores `cursor` channel messages (`FromSession::Cursor`). Mobile draws a trackpad pointer from cursor positions only. |
+| Adaptive bitrate / link adaptation | yes | yes | T | P | P | P | T | P | Node: TWCC-driven `abr.rs` (WAN e2e hx_console_wan_e2e, netem). Mobile data saver caps kbps/fps (hx_console_mobile_e2e, android e2e). |
+| Manual stream quality | yes | yes | P | P | P | P | - | - | Web and desktop can set target bitrate, resolution scale and frame rate or return to Auto. The existing data-saver caps still apply. |
+| Client-side cursor shape | yes | yes | T | P | P | P | P | P | Desktop composites the guest's shape and hotspot at the guest position. Mobile draws a trackpad pointer from cursor positions only. |
 | Full screen | yes | yes | T | P | P | P | n/a | n/a | Desktop `fullscreen` setting, no e2e. |
 | **Input** | | | | | | | | | |
 | Keyboard (incl. pre-OS screens) | yes | yes | T | T | T | P | T | P | hx_console_e2e (before and after OS), desktop win e2e (keystrokes echoed), android e2e (20+ keys). |
@@ -68,7 +69,7 @@ Kotlin over the Rust core), **iOS** (`horcrux-ios`, Swift over the same core).
 ## Reading the matrix
 
 The platform that matters most for the "compete with NoMachine/RDP" bar is the desktop client, and it is the thinnest: it has no clipboard,
-no audio, no cursor shape and no dynamic resolution, although the node, the web client and the mobile apps already have most of them.
+no audio and no dynamic resolution, although the node, the web client and the mobile apps already have most of them.
 Multi-monitor, microphone, USB, webcam and smart card are missing everywhere.
 
 ## Gaps in order of user value (plan)
@@ -79,7 +80,6 @@ Multi-monitor, microphone, USB, webcam and smart card are missing everywhere.
 4. Multi-monitor: capture of every monitor in the guest tools (one stream per monitor or a composited layout), `monitors` in the ticket hello, desktop: one window per monitor or span; web/mobile: monitor switcher.
 5. USB redirection: node-side usbredir bridge on the VM (QEMU `usb-redir` over a chardev bridged to a `usb` data channel), client side per platform (libusb on desktop, UsbManager on Android; iOS has no raw USB access).
 6. Webcam, smart card: after USB (both ride on it or on dedicated channels).
-7. Client-side cursor shape on desktop; manual quality control.
 
 Each landed feature adds its real-effect check to the existing harness (`hx_console_e2e`, `hx_console_guest_e2e`, `hx_console_files_native`,
 the Windows desktop e2e, `hx_console_android_e2e`) and a row update here.

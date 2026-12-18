@@ -85,6 +85,16 @@ if [ ! -s "$AISO" ]; then
 fi
 cp "$AISO" "$DATA/images/alpine-virt.iso"
 
+# Enable the native Xvfb checks when a desktop app was built. The same Alpine
+# guest drives the virtio-gpu cursor plane from a small static test program.
+if [ -n "${HXC_DESKTOP_BIN:-}" ]; then
+  cc -Wall -Wextra -Werror -static -I/usr/include/libdrm \
+    "$HERE/hx_console_cursor_guest.c" -o "$DATA/hxcursor"
+  xorriso -indev "$AISO" -outdev "$DATA/images/alpine-cursor.iso" \
+    -boot_image any replay -map "$DATA/hxcursor" /hxcursor >/dev/null 2>&1
+  export HXC_CURSOR_ISO="$DATA/images/alpine-cursor.iso"
+fi
+
 # Guest-originated audio: the same Alpine ISO with alsa-utils and its
 # dependencies added under /hxapk (the test VMs have no NIC), for the
 # branch the ISO itself names. Off with HXC_AUDIO=0.

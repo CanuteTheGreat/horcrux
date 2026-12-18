@@ -16,6 +16,7 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 mod clipboard;
 mod config;
+mod cursor;
 mod filesrun;
 mod filesui;
 mod gamepad;
@@ -28,6 +29,7 @@ use horcrux_console_client::{
     keys::text_keys,
     net, session,
 };
+mod quality;
 mod ui;
 
 use clap::Parser;
@@ -718,6 +720,13 @@ struct App {
     /// last decoded picture
     pic: I420,
     shown: yuv::Rect,
+    guest_size: (usize, usize),
+    guest_cursor: cursor::Cursor,
+    guest_input: bool,
+    quality: quality::Quality,
+    quality_height: i32,
+    guest_buttons: HashSet<u32>,
+
     captured: bool,
     relative_ok: bool,
     /// The node records this session (the VM's setting).
@@ -726,6 +735,8 @@ struct App {
     title_at: Instant,
     frames: u64,
     cursor: (f64, f64),
+    pointer_inside: bool,
+    host_cursor_visible: bool,
     mods: ModifiersState,
     /// The Files window and the session's transfers (C5).
     files: filesui::Files,
@@ -833,14 +844,43 @@ impl App {
                 .set_cursor_grab(CursorGrabMode::Locked)
                 .or_else(|_| w.set_cursor_grab(CursorGrabMode::Confined))
                 .is_ok();
-            w.set_cursor_visible(!ok);
             self.captured = ok;
         } else {
             let _ = w.set_cursor_grab(CursorGrabMode::None);
-            w.set_cursor_visible(true);
             self.captured = false;
         }
+        self.update_cursor_visibility();
         self.title();
+    }
+
+    fn on_picture(&self) -> bool {
+        let r = self.shown;
+        let (x, y) = self.cursor;
+        self.pointer_inside
+            && x >= r.x as f64
+            && x < (r.x + r.w) as f64
+            && y >= r.y as f64
+            && y < (r.y + r.h) as f64
+    }
+
+    fn update_cursor_visibility(&mut self) {
+        let visible = self.mode == Mode::Connect
+            || self.files.open
+            || (!self.captured && !(self.on_picture() && self.guest_cursor.replaces_host()));
+        if visible != self.host_cursor_visible {
+            if let Some(w) = &self.window {
+                w.set_cursor_visible(visible);
+            }
+            self.host_cursor_visible = visible;
+        }
+    }
+
+    fn display_size(&self) -> (usize, usize) {
+        if self.guest_size.0 > 0 && self.guest_size.1 > 0 {
+            self.guest_size
+        } else {
+            (self.pic.3, self.pic.4)
+        }
     }
 
     fn title(&self) {
@@ -924,6 +964,7 @@ impl App {
 
     fn present(&mut self) {
         let scale = self.ui_scale();
+        let guest_size = self.display_size();
         let toast = self.toast_text();
         let (Some(w), Some(surf)) = (self.window.as_ref(), self.surface.as_mut()) else {
             return;
@@ -961,8 +1002,12 @@ impl App {
             self.pic.3,
             self.pic.4,
         );
+        self.quality_height = self.quality.height(scale).min(dh.get() as i32 / 2);
+        let bar = self.quality_height as usize;
+        let width = dw.get() as usize;
         if pw == 0 {
             buf.fill(0);
+            self.shown = yuv::Rect::default();
         } else {
             self.shown = yuv::i420_to_xrgb(
                 y,
@@ -973,10 +1018,11 @@ impl App {
                 pw.div_ceil(2),
                 pw,
                 ph,
-                &mut buf,
-                dw.get() as usize,
-                dh.get() as usize,
+                &mut buf[width * bar..],
+                width,
+                dh.get() as usize - bar,
             );
+            self.shown.y += bar;
         }
         let (cw, chh) = (dw.get() as i32, dh.get() as i32);
         let mut canvas = ui::Canvas {
@@ -984,13 +1030,18 @@ impl App {
             w: cw,
             h: chh,
         };
+        self.quality.draw(&mut canvas, scale, self.quality_height);
         if self.files.open {
             self.files.resize(cw, chh, scale);
             self.files.draw(&mut canvas);
-        } else if let Some((t, err)) = toast {
-            filesui::draw_toast(&mut canvas, scale, &t, err);
+        } else {
+            if let Some((t, err)) = toast {
+                filesui::draw_toast(&mut canvas, scale, &t, err);
+            }
+            self.guest_cursor.draw(&mut canvas, self.shown, guest_size);
         }
         let _ = buf.present();
+        self.update_cursor_visibility();
     }
 
     fn say(&mut self, text: String, error: bool) {
@@ -1017,6 +1068,10 @@ impl App {
             let held: Vec<String> = self.down.drain().collect();
             for k in held {
                 self.send(ToSession::Key(k, false));
+            }
+            let buttons: Vec<u32> = self.guest_buttons.drain().collect();
+            for b in buttons {
+                self.send(ToSession::Button(b, false));
             }
         }
         if let Some(c) = self.files.set_open(on) {
@@ -1118,13 +1173,12 @@ impl App {
 
     fn guest_xy(&self, x: f64, y: f64) -> Option<(i32, i32)> {
         let r = self.shown;
-        if r.w == 0 || self.pic.3 == 0 {
+        let (gw, gh) = self.display_size();
+        if r.w == 0 || gw == 0 || gh == 0 {
             return None;
         }
-        let gx =
-            ((x - r.x as f64) * self.pic.3 as f64 / r.w as f64).clamp(0.0, self.pic.3 as f64 - 1.0);
-        let gy =
-            ((y - r.y as f64) * self.pic.4 as f64 / r.h as f64).clamp(0.0, self.pic.4 as f64 - 1.0);
+        let gx = ((x - r.x as f64) * gw as f64 / r.w as f64).clamp(0.0, gw as f64 - 1.0);
+        let gy = ((y - r.y as f64) * gh as f64 / r.h as f64).clamp(0.0, gh as f64 - 1.0);
         Some((gx as i32, gy as i32))
     }
 
@@ -1180,6 +1234,11 @@ impl App {
         self.pic = (vec![], vec![], vec![], 0, 0);
         self.mode = Mode::Console;
         self.files.reset();
+        self.guest_cursor = cursor::Cursor::default();
+        self.guest_size = (0, 0);
+        self.guest_input = false;
+        self.quality = quality::Quality::default();
+        self.guest_buttons.clear();
         self.down.clear();
         self.drops.clear();
         self.notice.clear();
@@ -1204,6 +1263,7 @@ impl App {
         self.clip_ok = false;
         self.sysclip = None;
         self.mode = Mode::Connect;
+        self.update_cursor_visibility();
         self.form.busy = false;
         self.form.error = true;
         self.form.status = format!("Console closed: {why}");
@@ -1557,7 +1617,22 @@ impl ApplicationHandler<UserEvent> for App {
                 self.title();
             }
             FromSession::Ctl(v) => {
+                if matches!(v["t"].as_str(), Some("hello" | "layout" | "source")) {
+                    let (w, h) = (
+                        v["width"].as_u64().unwrap_or(0),
+                        v["height"].as_u64().unwrap_or(0),
+                    );
+                    if w > 0 && h > 0 {
+                        self.guest_size = (w as usize, h as usize);
+                    }
+                }
                 if v["t"] == "hello" {
+                    let available = v["quality"].as_bool().unwrap_or(false);
+                    if available && !self.quality.available && self.quality.manual() {
+                        self.send(ToSession::Ctl(self.quality.message()));
+                    }
+                    self.quality.available = available;
+                    self.guest_input = v["input"].as_bool().unwrap_or(false);
                     // guest tools can take raw relative motion
                     self.relative_ok = v["relative"].as_bool().unwrap_or(false);
                     // the node records this session: shown in the title
@@ -1571,16 +1646,21 @@ impl ApplicationHandler<UserEvent> for App {
                         });
                     }
                     self.title();
-                    if self.files.open {
-                        self.present();
-                    }
+                    self.present();
                 } else if v["t"] == "guest_layout" {
                     if let Some(m) = v["monitors"].get(0) {
                         if let (Some(w), Some(h)) = (m["width"].as_u64(), m["height"].as_u64()) {
                             self.resize.guest_size(w as u32, h as u32);
                         }
                     }
+                } else if v["t"] == "disabled" {
+                    self.guest_cursor = cursor::Cursor::default();
+                    self.present();
                 } else if v["t"] == "reconnecting" {
+                    self.guest_cursor = cursor::Cursor::default();
+                    self.guest_size = (0, 0);
+                    self.quality.available = false;
+                    self.present();
                     // transfers on the lost connection do not finish
                     self.files.abort_running("connection lost");
                     // the guest's node failed or the guest moved: the
@@ -1595,6 +1675,7 @@ impl ApplicationHandler<UserEvent> for App {
                         Some(n) if !n.is_empty() => format!("connected (on {n})"),
                         _ => "connected".into(),
                     };
+                    self.send_display();
                     self.send(ToSession::Keyframe);
                     self.resize.reset();
                     self.clip.reset();
@@ -1614,7 +1695,13 @@ impl ApplicationHandler<UserEvent> for App {
                     }
                 }
             }
-            FromSession::Cursor(_) | FromSession::Audio(..) => {}
+            FromSession::Cursor(v) => {
+                self.guest_cursor.update(&v);
+                if let Some(w) = &self.window {
+                    w.request_redraw();
+                }
+            }
+            FromSession::Audio(..) => {}
             FromSession::Closed(r) => {
                 eprintln!("console closed: {r}");
                 if self.from_window {
@@ -1651,6 +1738,11 @@ impl ApplicationHandler<UserEvent> for App {
             WindowEvent::ModifiersChanged(m) => {
                 self.mods = m.state();
                 return;
+            }
+            WindowEvent::CursorEntered { .. } => self.pointer_inside = true,
+            WindowEvent::CursorLeft { .. } => {
+                self.pointer_inside = false;
+                self.update_cursor_visibility();
             }
             _ => {}
         }
@@ -1764,11 +1856,22 @@ impl ApplicationHandler<UserEvent> for App {
             }
             WindowEvent::CursorMoved { position, .. } => {
                 self.cursor = (position.x, position.y);
-                if !self.captured {
+                self.pointer_inside = true;
+                if !self.captured
+                    && self.guest_input
+                    && self.cursor.1 >= f64::from(self.quality_height)
+                {
                     if let Some((x, y)) = self.guest_xy(position.x, position.y) {
                         self.send(ToSession::Motion(1, x, y));
+                        self.guest_cursor.move_to(x, y);
+                        if self.guest_cursor.replaces_host() {
+                            if let Some(w) = &self.window {
+                                w.request_redraw();
+                            }
+                        }
                     }
                 }
+                self.update_cursor_visibility();
             }
             WindowEvent::MouseInput { state, button, .. } => {
                 let b = match button {
@@ -1779,6 +1882,28 @@ impl ApplicationHandler<UserEvent> for App {
                     MouseButton::Forward => 4,
                     MouseButton::Other(n) => n as u32,
                 };
+                let pressed = state == ElementState::Pressed;
+                if !pressed {
+                    if self.guest_buttons.remove(&b) {
+                        self.send(ToSession::Button(b, false));
+                    }
+                    return;
+                }
+                if !self.captured && self.cursor.1 < f64::from(self.quality_height) {
+                    if let Some(w) = &self.window {
+                        if matches!(button, MouseButton::Left | MouseButton::Right)
+                            && self.quality.click(
+                                self.cursor.0 as i32,
+                                w.inner_size().width as i32,
+                                button == MouseButton::Right,
+                            )
+                        {
+                            self.send(ToSession::Ctl(self.quality.message()));
+                            self.present();
+                        }
+                    }
+                    return;
+                }
                 let want_capture = match self.s.relative_mouse.as_str() {
                     "on" => true,
                     "auto" => self.relative_ok,
@@ -1787,9 +1912,13 @@ impl ApplicationHandler<UserEvent> for App {
                 if state == ElementState::Pressed && !self.captured && want_capture {
                     self.set_capture(true);
                 }
-                self.send(ToSession::Button(b, state == ElementState::Pressed));
+                self.guest_buttons.insert(b);
+                self.send(ToSession::Button(b, true));
             }
             WindowEvent::MouseWheel { delta, .. } => {
+                if !self.captured && self.cursor.1 < f64::from(self.quality_height) {
+                    return;
+                }
                 let (dx, dy) = match delta {
                     MouseScrollDelta::LineDelta(x, y) => (x.signum() as i32, -y.signum() as i32),
                     MouseScrollDelta::PixelDelta(p) => (p.x.signum() as i32, -p.y.signum() as i32),
@@ -2025,6 +2154,12 @@ fn real_main(args: Args) -> Result<(), String> {
         dec: None,
         pic: (vec![], vec![], vec![], 0, 0),
         shown: yuv::Rect::default(),
+        guest_size: (0, 0),
+        guest_cursor: cursor::Cursor::default(),
+        guest_input: false,
+        quality: quality::Quality::default(),
+        quality_height: 0,
+        guest_buttons: HashSet::new(),
         captured: false,
         relative_ok: false,
         recording: false,
@@ -2032,6 +2167,8 @@ fn real_main(args: Args) -> Result<(), String> {
         title_at: Instant::now(),
         frames: 0,
         cursor: (0.0, 0.0),
+        pointer_inside: false,
+        host_cursor_visible: true,
         mods: ModifiersState::empty(),
         files: filesui::Files::default(),
         notice: String::new(),

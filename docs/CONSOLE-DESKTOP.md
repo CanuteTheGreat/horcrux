@@ -102,6 +102,24 @@ kept on the release for the three newest builds), with Manifest checksums.
 - Debian/Ubuntu: `sudo apt remove horcrux-console`; Fedora: `sudo dnf remove horcrux-console`;
   Gentoo: `emerge --depclean app-emulation/horcrux-console-bin`; tarball: `./install.sh --uninstall`.
 
+## Cursor and stream quality
+
+The desktop client draws the guest's cursor shape, hotspot and position over
+the picture when the guest display provides them. The cursor scales with the
+guest picture. While the mouse is captured, use the configured release key
+to reach the quality controls.
+
+Click **Auto** in the toolbar above the picture to switch to **Manual**.
+Click the bitrate, resolution scale or frame-rate control to cycle its
+values. Right-click cycles backward. In the web console, select **Manual
+quality** and choose the same settings from the dropdowns. Resolution scale
+changes the encoded picture size while the guest keeps its display layout.
+
+**Auto** uses the node's link adaptation policy. **Manual** requests a
+target bitrate, resolution scale and frame-rate limit for this session.
+The node applies its console profile, maximum encoding size and relay
+uplink caps. A data-saver cap, when enabled, also applies.
+
 ## Files and printing
 
 When the session allows files (the console user has `VM.Console.Files` on the

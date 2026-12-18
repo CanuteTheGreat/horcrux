@@ -24,6 +24,7 @@ on:
       - 'horcrux-api/horcrux-ui/src/pages/system/console_settings.rs'
       - 'horcrux-common/src/console.rs'
       - 'horcrux-api/tests/hx_console_e2e.*'
+      - 'horcrux-api/tests/hx_console_cursor_guest.c'
       - 'horcrux-api/tests/hx_console_record_e2e.py'
       - 'horcrux-api/tests/hx_console_mobile_e2e.*'
       - 'horcrux-api/tests/hx_console_wan_e2e.*'
@@ -76,7 +77,8 @@ jobs:
           done
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
             build-essential clang libvirt-dev libpam0g-dev qemu-system-x86 qemu-utils \
-            qemu-system-modules-opengl ffmpeg ovmf python3-venv curl
+            qemu-system-modules-opengl ffmpeg ovmf python3-venv curl \
+            libdrm-dev xorriso xvfb xauth xdotool imagemagick libxkbcommon-x11-0
           ls -l /dev/kvm
           qemu-system-x86_64 -display help | grep -x dbus
 
@@ -94,6 +96,7 @@ jobs:
       - name: Build horcrux-api (all features) and the web UI
         run: |
           cargo build -p horcrux-api --all-features
+          cargo build -p horcrux-desktop
           bash ci/install-wasm-tools.sh
           (cd horcrux-api/horcrux-ui && trunk build --release --offline)
 
@@ -114,8 +117,8 @@ jobs:
       - name: Horcrux Console e2e
         run: |
           set -o pipefail
-          export HXC_WIN_ISO=/tmp/win11-eval.iso
-          HXC_OUT=/tmp/hxc-e2e bash horcrux-api/tests/hx_console_e2e.sh target/debug/horcrux-api horcrux-api/horcrux-ui/dist 2>&1 | tee /tmp/hxc-e2e.log
+          export HXC_WIN_ISO=/tmp/win11-eval.iso HXC_DESKTOP_BIN="$PWD/target/debug/horcrux-console"
+          HXC_OUT=/tmp/hxc-e2e xvfb-run -a -s "-screen 0 1440x1000x24" bash horcrux-api/tests/hx_console_e2e.sh target/debug/horcrux-api horcrux-api/horcrux-ui/dist 2>&1 | tee /tmp/hxc-e2e.log
           grep -E '^(LATENCY|RESULTS)' /tmp/hxc-e2e.log || true
 
       - name: Session recording (C5; opt-in per VM, REC notice, RBAC, audit, retention)

@@ -233,7 +233,9 @@ enum ToRtc {
     /// An access unit encoded in the guest, forwarded as it is.
     GuestFrame(Vec<u8>, Instant),
     Ctl(String),
-    Cursor(String),
+    CursorShape(String),
+    CursorPosition(String),
+    SourceChanged(String),
     Clip(String),
     /// A file message of the guest tools (C5).
     Files(gproto::Msg),
@@ -250,7 +252,7 @@ enum ToRtc {
 enum ToCompositor {
     KeyframeRequest,
     /// Adaptation changed the bitrate, output size or frame rate.
-    Rate(abr::Target),
+    Rate,
 }
 
 /// Client input, decoded from the data channels.
@@ -978,7 +980,7 @@ async fn guest_task(
                         }
                     }
                     let msg = serde_json::json!({"t": "source", "video": "guest", "width": p.width, "height": p.height}).to_string();
-                    let _ = to_rtc.send(ToRtc::Ctl(msg)).await;
+                    let _ = to_rtc.send(ToRtc::SourceChanged(msg)).await;
                 }
                 enc.push_back(p.encode_us as f64 / 1000.0);
                 if enc.len() > 60 {
@@ -1301,6 +1303,7 @@ async fn compositor(
         super::pace::FramePacer::new(profile.max_fps, profile.frame_burst, Instant::now());
     // adaptation target (bitrate, output size, frame rate), when set
     let mut rate: Option<abr::Target> = None;
+    let mut guest_source = false;
     // (kbit/s, output width, output height, fps) of the running encoder
     let mut running: Option<(u32, u32, u32, u32)> = None;
     let idle_gap = (profile.idle_refresh_fps > 0)
@@ -1341,7 +1344,7 @@ async fn compositor(
                                 s.guest_height = height;
                             }
                             let msg = serde_json::json!({"t": "layout", "width": width, "height": height}).to_string();
-                            let _ = to_rtc.send(ToRtc::Ctl(msg)).await;
+                            let _ = to_rtc.send(ToRtc::SourceChanged(msg)).await;
                         }
                         dirty = true;
                         mark_update(&ctx, &mut answer);
@@ -1366,13 +1369,13 @@ async fn compositor(
                                 bgra: base64::engine::general_purpose::STANDARD.encode(&data),
                             };
                             if let Ok(s) = serde_json::to_string(&msg) {
-                                let _ = to_rtc.send(ToRtc::Cursor(s)).await;
+                                let _ = to_rtc.send(ToRtc::CursorShape(s)).await;
                             }
                         }
                     }
                     DisplayEvent::MouseSet { x, y, on } => {
                         let msg = serde_json::json!({"t": "pos", "x": x, "y": y, "on": on != 0}).to_string();
-                        let _ = to_rtc.try_send(ToRtc::Cursor(msg));
+                        let _ = to_rtc.send(ToRtc::CursorPosition(msg)).await;
                     }
                     DisplayEvent::AudioInit { id, bits, is_signed, is_float, freq, channels } => {
                         let f = super::audio::PcmFormat { bits, is_signed, is_float, freq, channels };
@@ -1441,7 +1444,7 @@ async fn compositor(
                             dirty = true;
                         }
                     }
-                    Some(ToCompositor::Rate(_)) => {
+                    Some(ToCompositor::Rate) => {
                         // wake-up only: the target is read from the session stats below,
                         // so a full channel never loses one
                     }
@@ -1569,14 +1572,22 @@ async fn compositor(
         }
         // Apply the newest link-adaptation target (set by the transport).
         let want = ctx.stats.lock().ok().and_then(|s| s.target);
-        if let Some(t) = want.filter(|t| Some(*t) != rate) {
+        let guest = ctx.guest_video.load(Ordering::Relaxed);
+        let guest_started = guest && !guest_source;
+        guest_source = guest;
+        if let Some(t) = want.filter(|t| Some(*t) != rate || (guest_started && t.manual)) {
             pacer.set_fps(t.fps, Instant::now());
+            let was_manual = rate.is_some_and(|r| r.manual);
             rate = Some(t);
-            if ctx.guest_video.load(Ordering::Relaxed) {
+            if guest {
                 // the guest encoder restarts with the new rate
                 let mut sv = start_video_for(&profile);
                 sv.bitrate_kbps = t.kbps;
                 sv.max_bitrate_kbps = t.kbps;
+                if t.manual {
+                    (sv.width, sv.height) =
+                        encode::fit(t.width, t.height, settings.max_width, settings.max_height);
+                }
                 sv.fps = t.fps.max(1);
                 sv.keyframe_interval_frames = sv.fps * profile.keyframe_interval_secs.max(1);
                 let _ = ctx.to_guest(gproto::Msg::StartVideo(sv));
@@ -1606,6 +1617,7 @@ async fn compositor(
                 // a restart costs a keyframe: restart for a new size or
                 // frame rate, or a bitrate change of -30% / +50%.
                 } else if size
+                    || ((t.manual || was_manual) && t.kbps != kbps)
                     || t.fps.max(1) != fps
                     || t.kbps * 10 < kbps * 7
                     || t.kbps * 10 > kbps * 15
@@ -1637,6 +1649,7 @@ fn hello_msg(ctx: &Ctx, audio: bool, absolute: bool) -> String {
         "session": ctx.req.session_id,
         "vm": ctx.req.vm_id,
         "profile": ctx.req.profile,
+        "quality": true,
         "codec": codec, "encoder": backend,
         "width": w, "height": h,
         "input": ctx.req.allow_input,
@@ -1688,6 +1701,23 @@ fn parse_limits(v: &serde_json::Value) -> (Option<u32>, Option<u32>) {
     )
 }
 
+/// Validate a complete quality selection. Ignore an invalid manual
+/// message so a malformed packet cannot clear the current selection.
+fn parse_quality(v: &serde_json::Value) -> Option<Option<abr::ManualQuality>> {
+    match v.get("mode")?.as_str()? {
+        "auto" => Some(None),
+        "manual" => {
+            let setting = |key, min, max| v.get(key)?.as_u64().map(|n| n.clamp(min, max) as u32);
+            Some(Some(abr::ManualQuality {
+                kbps: setting("kbps", 100, 100_000)?,
+                fps: setting("fps", 1, 500)?,
+                scale_pct: setting("scale_pct", 25, 100)?,
+            }))
+        }
+        _ => None,
+    }
+}
+
 /// Re-plan with the last link estimate after a cap changed (path, display
 /// rate): estimates only arrive when the link changes.
 fn replan(
@@ -1696,15 +1726,23 @@ fn replan(
     to_comp: &mpsc::Sender<ToCompositor>,
     pending_ctl: &mut Vec<String>,
     link_msg: &dyn Fn(&SessionStats) -> String,
+    fallback_kbps: Option<u32>,
 ) {
-    if abr.last_estimate_kbps == 0 {
+    if abr.last_estimate_kbps == 0 && fallback_kbps.is_none() {
         return;
     }
     if let Ok(mut s) = ctx.stats.lock() {
         abr.set_source(s.guest_width, s.guest_height);
-        if let Some(t) = abr.on_estimate(abr.last_estimate_kbps, Instant::now()) {
+        let target = if abr.last_estimate_kbps > 0 {
+            abr.on_estimate(abr.last_estimate_kbps, Instant::now())
+        } else {
+            fallback_kbps
+                .filter(|_| s.guest_width > 0)
+                .map(|k| abr::plan(&abr.cfg, k))
+        };
+        if let Some(t) = target.filter(|t| s.target != Some(*t)) {
             s.target = Some(t);
-            let _ = to_comp.try_send(ToCompositor::Rate(t));
+            let _ = to_comp.try_send(ToCompositor::Rate);
             pending_ctl.push(link_msg(&s));
         }
     }
@@ -1763,7 +1801,8 @@ async fn transport(
     let mut channels: HashMap<String, ChannelId> = HashMap::new();
     let mut labels: HashMap<ChannelId, String> = HashMap::new();
     let mut pending_ctl: Vec<String> = Vec::new();
-    let mut pending_cursor: Option<String> = None;
+    let mut cursor_shape: Option<String> = None;
+    let mut cursor_position: Option<String> = None;
     let start = Instant::now();
     let low_latency = ctx.profile().low_latency_playout;
     // keyboard/pointer: guest tools devices or QEMU (input_route.rs)
@@ -1791,11 +1830,12 @@ async fn transport(
     // limit (data saver)
     let mut display_hz: Option<u32> = None;
     let mut client_fps: Option<u32> = None;
+    let mut client_selected_quality = false;
     let link_msg = |stats: &SessionStats| {
         serde_json::json!({"t": "link", "path": stats.path, "estimate_kbps": stats.link_estimate_kbps,
             "usable_kbps": stats.link_estimate_kbps.map(|e| abr::usable_kbps(e, wan.headroom_pct)),
             "target": stats.target, "uplink_kbps": wan.uplink_kbps, "rtt_ms": stats.rtt_ms,
-            "loss_pct": stats.loss_pct, "adaptive": wan.adaptive})
+            "loss_pct": stats.loss_pct, "adaptive": wan.adaptive && !stats.target.is_some_and(|t| t.manual)})
         .to_string()
     };
 
@@ -1830,7 +1870,7 @@ async fn transport(
                             abr.set_source(s.guest_width, s.guest_height);
                             if let Some(t) = abr.on_estimate(kbps, Instant::now()) {
                                 s.target = Some(t);
-                                let _ = to_comp.try_send(ToCompositor::Rate(t));
+                                let _ = to_comp.try_send(ToCompositor::Rate);
                                 pending_ctl.push(link_msg(&s));
                             }
                         }
@@ -2067,6 +2107,8 @@ async fn transport(
                                                     &to_comp,
                                                     &mut pending_ctl,
                                                     &link_msg,
+                                                    client_selected_quality
+                                                        .then_some(tprofile.bitrate_kbps),
                                                 );
                                             }
                                         }
@@ -2085,25 +2127,28 @@ async fn transport(
                                                 display_hz,
                                                 client_fps,
                                             ));
-                                            if wan.adaptive {
+                                            replan(
+                                                &mut abr,
+                                                &ctx,
+                                                &to_comp,
+                                                &mut pending_ctl,
+                                                &link_msg,
+                                                (!wan.adaptive || client_selected_quality)
+                                                    .then_some(tprofile.bitrate_kbps),
+                                            );
+                                        }
+                                        Some("quality") => {
+                                            if let Some(manual) = parse_quality(&v) {
+                                                client_selected_quality = true;
+                                                abr.set_manual(manual);
                                                 replan(
                                                     &mut abr,
                                                     &ctx,
                                                     &to_comp,
                                                     &mut pending_ctl,
                                                     &link_msg,
+                                                    Some(tprofile.bitrate_kbps),
                                                 );
-                                            } else if let Ok(mut s) = ctx.stats.lock() {
-                                                // fixed rates: the profile's rate
-                                                // under the client's caps
-                                                abr.set_source(s.guest_width, s.guest_height);
-                                                if abr.cfg.src_width > 0 {
-                                                    let t =
-                                                        abr::plan(&abr.cfg, tprofile.bitrate_kbps);
-                                                    s.target = Some(t);
-                                                    let _ = to_comp.try_send(ToCompositor::Rate(t));
-                                                    pending_ctl.push(link_msg(&s));
-                                                }
                                             }
                                         }
                                         Some("resize") if allow_input => {
@@ -2235,14 +2280,23 @@ async fn transport(
                 }
             }
         }
-        if let Some(msg) = pending_cursor.take() {
-            if let Some(id) = channels.get("cursor").copied() {
-                if let Some(mut ch) = rtc.channel(id) {
-                    let _ = ch.write(false, msg.as_bytes());
+        if let Some(mut ch) = channels.get("cursor").and_then(|id| rtc.channel(*id)) {
+            let mut written = false;
+            for pending in [&mut cursor_shape, &mut cursor_position] {
+                if let Some(msg) = pending.take() {
+                    match ch.write(false, msg.as_bytes()) {
+                        Ok(true) => written = true,
+                        Ok(false) => {
+                            *pending = Some(msg);
+                            break;
+                        }
+                        Err(e) => tracing::debug!("console cursor channel: {e}"),
+                    }
                 }
+            }
+            if written {
                 continue;
             }
-            pending_cursor = Some(msg);
         }
         if last_rx.elapsed() > idle_timeout {
             break "client went silent (session_idle_timeout_secs)".to_string();
@@ -2282,7 +2336,8 @@ async fn transport(
                         s.path = Some(p.to_string());
                         pending_ctl.push(link_msg(&s));
                     }
-                    replan(&mut abr, &ctx, &to_comp, &mut pending_ctl, &link_msg);
+                    replan(&mut abr, &ctx, &to_comp, &mut pending_ctl, &link_msg,
+                        client_selected_quality.then_some(tprofile.bitrate_kbps));
                 }
                 if let Ok(contents) = data.as_slice().try_into() {
                     let input = Input::Receive(Instant::now(), Receive { proto: Protocol::Udp, source, destination, contents });
@@ -2399,6 +2454,14 @@ async fn transport(
                         }
                     }
                     Some(ToRtc::Ctl(m)) => pending_ctl.push(m),
+                    Some(ToRtc::SourceChanged(m)) => {
+                        if client_selected_quality {
+                            // A scanout or guest video may have arrived after the quality request.
+                            replan(&mut abr, &ctx, &to_comp, &mut pending_ctl, &link_msg,
+                                Some(tprofile.bitrate_kbps));
+                        }
+                        pending_ctl.push(m);
+                    }
                     Some(ToRtc::GuestLinked) => {
                         if let Some((_, _, VideoCodec::H264)) = video {
                             if ctx.profile().guest_capture
@@ -2415,18 +2478,8 @@ async fn transport(
                         }
                         pending_ctl.push(hello_msg(&ctx, audio.is_some(), absolute));
                     }
-                    Some(ToRtc::Cursor(m)) => {
-                        // Only the newest cursor state matters, except that
-                        // a pending shape is never replaced by a position.
-                        let keep_shape = pending_cursor
-                            .as_deref()
-                            .map(|p| p.contains("\"shape\""))
-                            .unwrap_or(false)
-                            && !m.contains("\"shape\"");
-                        if !keep_shape {
-                            pending_cursor = Some(m);
-                        }
-                    }
+                    Some(ToRtc::CursorShape(m)) => cursor_shape = Some(m),
+                    Some(ToRtc::CursorPosition(m)) => cursor_position = Some(m),
                     None => break "session ended".into(),
                 }
             }
@@ -2548,6 +2601,28 @@ fn record_au(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn quality_messages_validate_mode_and_manual_settings() {
+        assert_eq!(
+            parse_quality(&serde_json::json!({"mode": "auto"})),
+            Some(None)
+        );
+        assert_eq!(
+            parse_quality(&serde_json::json!({"mode": "manual", "kbps": 2000})),
+            None
+        );
+        assert_eq!(
+            parse_quality(
+                &serde_json::json!({"mode": "manual", "kbps": 10, "fps": 700, "scale_pct": 110})
+            ),
+            Some(Some(abr::ManualQuality {
+                kbps: 100,
+                fps: 500,
+                scale_pct: 100
+            })),
+        );
+    }
 
     #[test]
     fn client_limits_and_fps_caps() {
