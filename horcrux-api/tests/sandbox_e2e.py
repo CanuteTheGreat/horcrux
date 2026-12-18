@@ -241,8 +241,26 @@ def exercise(bin_path, image, root):
                 check(wait(lambda: gone(ui_session)), "one click opens the desktop from the VM list")
                 page = console.new_page()
             page.goto(BASE + b["console_url"])
-            page.wait_for_function("window.hxc?.framesDecoded > 3 && window.hxc?.hello?.clipboard",
-                                   timeout=120000)
+            # The hello message reports guest-tools clipboard support as of connect time; a freshly
+            # resumed guest may not have announced it yet, so reconnect until it does.
+            deadline = time.monotonic() + 120
+            while True:
+                # An idle desktop encodes few frames: wiggle the pointer so some arrive.
+                for step in range(40):
+                    page.mouse.move(300 + step * 5, 300 + step * 3)
+                    if page.evaluate("window.hxc?.framesDecoded > 3 || window.hxc?.state === 'failed'"):
+                        break
+                    time.sleep(0.5)
+                if (page.evaluate("window.hxc.framesDecoded") > 3 and
+                        page.evaluate("window.hxc.hello.clipboard") is True):
+                    break
+                if time.monotonic() >= deadline:
+                    raise AssertionError(
+                      f"console of the clipboard sandbox streams frames with clipboard "
+                      f"({page.evaluate('window.hxc.lastError')}, {page.evaluate('JSON.stringify(window.hxc.hello)')[:200]})")
+                time.sleep(3)
+                page.goto(BASE + b["console_url"])
+            check(True, "console of the clipboard sandbox streams frames with clipboard")
             clip = "runuser -u sandbox -- env DISPLAY=:0 XAUTHORITY=/home/sandbox/.Xauthority xclip -selection clipboard -o"
             page.evaluate("window.hxc.sendClipboard('sandbox clipboard works')")
             wait(lambda: guest(b, clip)[1].strip() == "sandbox clipboard works")
@@ -267,9 +285,10 @@ def exercise(bin_path, image, root):
               f"custom hardware cold boot: {cold['start_ms']} ms to QEMU, {time.monotonic() - started:.1f} s to XFCE")
         check(guest(cold, "grep -qx 'host-only write' /mnt/sandbox/readme")[0] == 0,
               "the golden image makes the share available at /mnt/sandbox")
-        check(guest(cold, "mkdir /tmp/share; mount -t 9p -o trans=virtio,version=9p2000.L,rw sandbox /tmp/share; "
-                          "grep -qx 'host-only write' /tmp/share/readme && ! touch /tmp/share/escape")[0] == 0,
-              "the guest can read the optional share and cannot write to it")
+        shared = guest(cold, "mkdir -p /tmp/share; umount /mnt/sandbox; mount -t 9p -o trans=virtio,version=9p2000.L,rw sandbox /tmp/share 2>&1; "
+                             "echo mount=$?; cat /tmp/share/readme 2>&1; touch /tmp/share/escape 2>&1; echo touch=$?")
+        check("host-only write" in shared[1] and "touch=0" not in shared[1],
+              f"the guest can read the optional share and cannot write to it ({shared[1].strip()!r})")
         # Use a guest-initiated graceful shutdown so the API notices a QEMU exit.
         qga(str(disk(cold).with_suffix(".qga.sock")), "guest-exec",
             {"path": "/bin/systemctl", "arg": ["poweroff"]})
