@@ -1,7 +1,7 @@
 //! Session management: who is connected to a guest's console and ending a
 //! session (docs/design/horcrux-console.md, "console sessions"). The node
 //! lists a user's own sessions to everyone with VM.Console, every session
-//! of the VM to users with VM.Audit or VM.PowerMgmt, and lets a user end
+//! of the VM to users with VM.PowerMgmt, and lets a user end
 //! their own; ending another user's needs VM.PowerMgmt. A client shows the
 //! list and calls [`end`]; asking for a view-only session (shadowing) is the
 //! `view_only` option of [`crate::Options`].

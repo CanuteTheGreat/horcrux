@@ -244,7 +244,7 @@ impl Node {
     }
 
     /// The console sessions of `vm` this user may see: their own, and every
-    /// user's with VM.Audit or VM.PowerMgmt on the VM.
+    /// user's with VM.PowerMgmt on the VM.
     pub fn sessions(&self, vm: String) -> Result<Vec<SessionRow>, ConsoleError> {
         let rows = self
             .rt
