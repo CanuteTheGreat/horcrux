@@ -17,6 +17,8 @@ pub struct Device {
 /// What the picker calls a device. Webcams and smart-card readers are USB
 /// devices like any other: they ride the same redirection channel and the same
 /// `VM.Console.USB` gate, the kind only labels them for the user.
+// Only the Linux device scan classifies devices; other platforms never build one.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
     Webcam,
@@ -27,6 +29,7 @@ pub enum Kind {
 /// USB-IF base classes: 0x0e is Video (UVC; cameras often use the
 /// "miscellaneous" device class 0xef and say Video per interface) and 0x0b is
 /// Smart Card (CCID readers, whose card is reached by PC/SC in the guest).
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub fn kind_of(device_class: u8, interface_classes: &[u8]) -> Kind {
     if device_class == 0x0e || interface_classes.contains(&0x0e) {
         Kind::Webcam
