@@ -61,7 +61,7 @@ jobs:
     name: Guest tools in Windows + Debian VMs through the browser client
     runs-on: kvm-x86_64
     container: catthehacker/ubuntu:act-26.04
-    timeout-minutes: 240
+    timeout-minutes: 330  # a runner that has no cached image yet also installs the cumulative update (ci/windows-test/updates.json, about 50 min in a nested KVM guest) on top of the Windows install; the runner's own job limit is 6 h
     steps:
       - uses: actions/checkout@v4
 

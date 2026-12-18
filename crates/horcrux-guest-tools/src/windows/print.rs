@@ -47,8 +47,11 @@ pub fn setup_script(spool: &str, name: &str) -> String {
         "$ErrorActionPreference='Stop'\n\
          $s='{spool}'; $p='{port}'; $n='{name}'\n\
          New-Item -ItemType Directory -Force -Path $s | Out-Null\n\
-         if ((Get-Service Spooler).Status -ne 'Running') {{ Start-Service Spooler; (Get-Service Spooler).WaitForStatus('Running', [TimeSpan]::FromSeconds(30)) }}\n\
-         if (-not (Get-PrinterDriver -Name 'Microsoft Print To PDF' -ErrorAction SilentlyContinue)) {{ try {{ Add-PrinterDriver -Name 'Microsoft Print To PDF' -ErrorAction Stop }} catch {{ Enable-WindowsOptionalFeature -Online -FeatureName 'Printing-PrintToPDFServices-Features' -NoRestart -All | Out-Null; Restart-Service Spooler -Force; Start-Sleep -Seconds 3; Add-PrinterDriver -Name 'Microsoft Print To PDF' }} }}\n\
+         function Wait-Spooler {{ $d = (Get-Date).AddSeconds(60); while ((Get-Date) -lt $d) {{ try {{ if ((Get-Service Spooler).Status -ne 'Running') {{ Start-Service Spooler }}; $null = Get-PrinterDriver -ErrorAction Stop; return }} catch {{ Start-Sleep -Seconds 2 }} }}; throw 'the print spooler does not answer' }}\n\
+         function Restart-Spooler {{ Restart-Service Spooler -Force; Wait-Spooler }}\n\
+         Wait-Spooler\n\
+         if (-not (Get-PrinterDriver -Name 'Microsoft Print To PDF' -ErrorAction SilentlyContinue)) {{ try {{ Add-PrinterDriver -Name 'Microsoft Print To PDF' -ErrorAction Stop }} catch {{ Disable-WindowsOptionalFeature -Online -FeatureName 'Printing-PrintToPDFServices-Features' -NoRestart -ErrorAction SilentlyContinue | Out-Null; Enable-WindowsOptionalFeature -Online -FeatureName 'Printing-PrintToPDFServices-Features' -NoRestart -All | Out-Null; Restart-Spooler; Add-PrinterDriver -Name 'Microsoft Print To PDF' }} }}\n\
+         Wait-Spooler\n\
          & icacls.exe $s /grant '*S-1-5-32-545:(OI)(CI)M' /Q | Out-Null\n\
          if (-not (Get-PrinterPort -Name $p -ErrorAction SilentlyContinue)) {{ Add-PrinterPort -Name $p }}\n\
          $q = Get-Printer -Name $n -ErrorAction SilentlyContinue\n\
@@ -115,5 +118,12 @@ mod tests {
         assert!(s.contains(r"C:\ProgramData\Horcrux\print\job.pdf"));
         assert!(s.contains("Microsoft Print To PDF"));
         assert!(s.contains("Printing-PrintToPDFServices-Features"));
+        // a spooler that is down, or whose RPC answers an error after a failed driver add,
+        // is restarted and waited for before the printer is created
+        // an already enabled feature keeps its broken component until it is toggled once
+        assert!(s.contains("Disable-WindowsOptionalFeature"));
+        assert!(s.contains("function Wait-Spooler"));
+        assert!(s.contains("Restart-Service Spooler -Force; Wait-Spooler"));
+        assert!(s.matches("Wait-Spooler\n").count() >= 2);
     }
 }

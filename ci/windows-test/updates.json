@@ -1,0 +1,11 @@
+{
+  "_comment": "Cumulative update applied to the Windows test image at build time. Why: the 26100.1742 evaluation ISO ships a Print To PDF driver package (10.0.26100.1591) whose prnms009.inf is not in its own catalog, so the driver can never be added; a later cumulative update replaces the package (KB5048667 brings 10.0.26100.1882 and Add-PrinterDriver then works). Newer updates were tried on 2026-12-18: KB5143899 (26100.10253, with the KB5043080 baseline, one dism call) failed in DISM with error 552 after 22 min, so the newest update that is proven to install on the 1742 base is pinned. To bump: pick a 'Cumulative Update for Windows 11, version 24H2 for x64-based Systems' at catalog.update.microsoft.com, prove it on a copy of the cached image (dism /online /add-package, reboot, Add-PrinterDriver 'Microsoft Print To PDF'), and put the sha256 here.",
+  "updates": [
+    {
+      "kb": "KB5048667",
+      "file": "windows11.0-kb5048667-x64_d4ad0ca69de9a02bc356757581e0e0d6960c9f93.msu",
+      "url": "https://catalog.sf.dl.delivery.mp.microsoft.com/filestreamingservice/files/09ba511a-e6ca-4e90-8e3a-ec4e558f6c98/public/windows11.0-kb5048667-x64_d4ad0ca69de9a02bc356757581e0e0d6960c9f93.msu",
+      "sha256": "63a8c38fe98ad1516edc9a500c05d9023fe9a056f8e973a83c521cddf91feeeb"
+    }
+  ]
+}
