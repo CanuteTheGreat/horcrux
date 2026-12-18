@@ -232,8 +232,16 @@ def exercise(bin_path, image, root):
             page = console.new_page()
             if os.environ.get("HORCRUX_UI_DIR"):
                 page.goto(BASE + "/vms")
+                page.on("console", lambda m: print("[page console]", m.type, m.text, flush=True))
+                page.on("pageerror", lambda e: print("[page error]", e, flush=True))
+                page.on("response", lambda r: print("[page response]", r.status, r.request.method, r.url, flush=True) if "/api/sandbox" in r.url else None)
                 page.get_by_role("button", name="Sandbox", exact=True).click(timeout=90000)
-                page.wait_for_url("**/api/sandbox/*/console", timeout=90000)
+                try:
+                    page.wait_for_url("**/api/sandbox/*/console", timeout=90000)
+                except Exception:
+                    print("[diag] url", page.url, flush=True)
+                    print("[diag] body", page.inner_text("body")[:2000], flush=True)
+                    raise
                 ui_session = next(s for s in admin("GET", "/sandbox")
                                   if BASE + s["console_url"] == page.url)
                 page.wait_for_function("window.hxc?.framesDecoded > 3", timeout=120000)

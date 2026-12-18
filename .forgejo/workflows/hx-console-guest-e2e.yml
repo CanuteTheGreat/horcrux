@@ -122,6 +122,7 @@ jobs:
           bash ci/build-guest-tools-iso.sh
 
       - name: Disposable Linux desktop (real QEMU, nft, and headless browser)
+        continue-on-error: true  # DIAG BRANCH ONLY
         run: |
           HX_SANDBOX_UI_DIR=horcrux-api/horcrux-ui/dist \
             bash horcrux-api/tests/sandbox_e2e.sh target/debug/horcrux-api dist/linux/x86_64/horcrux-guest-tools.deb
