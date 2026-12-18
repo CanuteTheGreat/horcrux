@@ -389,6 +389,19 @@ class Bundle(unittest.TestCase):
         self.assertTrue(any(n.endswith("cmd/ip-addr.txt") for n in names), names)
 
 
+class Gates(unittest.TestCase):
+    def test_ci_matrix_runs_the_network_fault_boots_for_both_products(self):
+        ci = open(os.path.join(COMMON, "ci-run.sh")).read()
+        self.assertRegex(ci, r"auto-ext4-dhcp-openconsole\|[^\"]*--net-faults no-lan-address,rename")
+        self.assertRegex(ci, r"auto-sshpw\|[^\"]*--net-faults no-lan-address,rename,swap")
+
+    def test_qemu_test_has_the_fault_phase_and_the_swapped_cable_wiring(self):
+        q = open(os.path.join(COMMON, "qemu-test.py")).read()
+        for w in ("def netfault_phase", '"--net-faults"', 'fault == "swap"', 'fault == "rename"', "netfault-swap-console-names-the-fix",
+                  "netfault-{fault}-dhcpcd-conf-layout", "netfault-{fault}-no-link-local-address"):
+            self.assertIn(w, q)
+
+
 class InstallerSelfTest(unittest.TestCase):
     def inst(self, c, p=FW, dh=BROKEN, ports=None):
         d = tempfile.mkdtemp()

@@ -183,7 +183,7 @@ run_tests() {   # one pass over the whole test plan; PLANNING=1 only lists it (w
   if [ "$ARCH" = x86_64 ]; then
   if [ "$PROJECT" = horcrux ]; then
     MATRIX=(
-      "bios-cdrom-auto-ext4-dhcp-openconsole|--mode bios --media cdrom --flow auto --fs ext4 --console-open --restarts 2"
+      "bios-cdrom-auto-ext4-dhcp-openconsole|--mode bios --media cdrom --flow auto --fs ext4 --console-open --restarts 2 --net-faults no-lan-address,rename"
       "bios-cdrom-tui-serial-xfs-static|--mode bios --media cdrom --flow tui --fs xfs --static-ip 10.0.2.77"
       "uefi-usb-tui-vga-zfs-mirror-static|--mode uefi --media usb --flow tui-vga --fs zfs --zfs-raid mirror --static-ip 10.0.2.88"
       "bios-cdrom-fallback-no-answer-file|--mode bios --media cdrom --flow fallback"
@@ -193,7 +193,7 @@ run_tests() {   # one pass over the whole test plan; PLANNING=1 only lists it (w
     )
   else
     MATRIX=(
-      "bios-cdrom-auto-sshpw|--mode bios --media cdrom --flow auto --ssh-password-opt-in --restarts 2"
+      "bios-cdrom-auto-sshpw|--mode bios --media cdrom --flow auto --ssh-password-opt-in --restarts 2 --net-faults no-lan-address,rename,swap"
       "bios-cdrom-tui-serial|--mode bios --media cdrom --flow tui"
       "uefi-usb-tui-vga|--mode uefi --media usb --flow tui-vga"
       "uefi-usb-auto-openconsole|--mode uefi --media usb --flow auto --console-open --restarts 2"
