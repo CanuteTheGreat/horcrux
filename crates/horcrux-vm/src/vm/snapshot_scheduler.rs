@@ -353,6 +353,9 @@ impl SnapshotScheduler {
 
     /// Add a new snapshot schedule
     pub async fn add_schedule(&self, mut schedule: SnapshotSchedule) -> Result<()> {
+        if let Some(store) = &self.store {
+            super::sandbox::ensure_writable(store, &schedule.vm_id).await?;
+        }
         schedule.frequency.validate()?;
         // Calculate next run if not set
         if schedule.next_run == 0 {
@@ -399,6 +402,9 @@ impl SnapshotScheduler {
     /// upsert here would resurrect (and persist) a schedule deleted while a
     /// snapshot was being taken.
     pub async fn update_schedule(&self, schedule: SnapshotSchedule) -> Result<()> {
+        if let Some(store) = &self.store {
+            super::sandbox::ensure_writable(store, &schedule.vm_id).await?;
+        }
         schedule.frequency.validate()?;
         let schedule_id = schedule.id.clone();
         let mut schedules = self.schedules.write().await;

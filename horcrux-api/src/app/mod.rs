@@ -436,6 +436,18 @@ pub async fn run() -> anyhow::Result<()> {
         kubernetes_manager,
     });
 
+    #[cfg(feature = "qemu")]
+    {
+        api::sandbox::sweep(&state, true).await;
+        let state = state.clone();
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                api::sandbox::sweep(&state, false).await;
+            }
+        });
+    }
+
     // Gaming VMs: the managed GPU hand-off stops/starts helper services
     // through the host's init system (OpenRC or systemd), and VMs that were
     // running across an API restart get their exit watchers back.
@@ -629,6 +641,7 @@ pub async fn run() -> anyhow::Result<()> {
         .merge(api::node_summary::routes())
         .merge(api::node_memory::routes())
         .merge(api::guest_state::routes())
+        .merge(sandbox_routes())
         .merge(api::node_disks::routes())
         .merge(api::system_admin::routes(&state))
         .merge(api::tasks::routes())
@@ -716,6 +729,10 @@ pub async fn run() -> anyhow::Result<()> {
         // Guest operations (start, shutdown, clone, backup, ...) go to the
         // task log; innermost, so only authorized calls are recorded.
         .layer(axum_middleware::from_fn(api::tasks::record_guest_actions))
+        .layer(axum_middleware::from_fn_with_state(
+            state.clone(),
+            sandbox_protection,
+        ))
         // Every protected route: permission check (inner) after
         // authentication (outer layer, runs first).
         .layer(axum_middleware::from_fn_with_state(
@@ -1997,8 +2014,37 @@ async fn readiness_probe(
     }
 }
 
+fn sandbox_routes() -> Router<Arc<AppState>> {
+    #[cfg(feature = "qemu")]
+    return api::sandbox::routes();
+    #[cfg(not(feature = "qemu"))]
+    Router::new()
+}
+
+async fn sandbox_protection(
+    State(state): State<Arc<AppState>>,
+    params: Option<Path<std::collections::HashMap<String, String>>>,
+    request: axum::extract::Request,
+    next: axum_middleware::Next,
+) -> axum::response::Response {
+    #[cfg(feature = "qemu")]
+    return api::sandbox::protect(State(state), params, request, next).await;
+    #[cfg(not(feature = "qemu"))]
+    {
+        let _ = (state, params);
+        next.run(request).await
+    }
+}
+
 async fn list_vms(State(state): State<Arc<AppState>>) -> Json<Vec<VmConfig>> {
     let vms = state.vm_manager.list_vms().await;
+    #[cfg(feature = "qemu")]
+    let vms = {
+        let hidden = api::sandbox::disposable_ids(&state).await;
+        vms.into_iter()
+            .filter(|vm| !hidden.contains(&vm.id))
+            .collect()
+    };
     Json(vms)
 }
 

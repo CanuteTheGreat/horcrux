@@ -75,6 +75,11 @@ enum Commands {
         #[command(subcommand)]
         command: PowerCommands,
     },
+    /// Launch and manage disposable desktops
+    Sandbox {
+        #[command(subcommand)]
+        command: commands::sandbox::SandboxCommands,
+    },
     /// Manage virtual machines
     Vm {
         #[command(subcommand)]
@@ -1426,6 +1431,9 @@ async fn main() -> Result<()> {
         }
         Commands::Import { command } => {
             commands::import::handle_import_command(command, &api_client, &cli.output).await?
+        }
+        Commands::Sandbox { command } => {
+            commands::sandbox::run(command, &api_client, &cli.output).await?
         }
         Commands::Vm { command } => {
             commands::vm::handle_vm_command(command, &api_client, &cli.output).await?

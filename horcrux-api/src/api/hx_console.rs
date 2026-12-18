@@ -255,7 +255,7 @@ pub fn set_state(state: &Arc<AppState>) {
 }
 
 #[cfg(feature = "qemu")]
-mod qemu {
+pub(super) mod qemu {
     use super::*;
     use crate::api::hx_cluster::{self, Located};
     use crate::audit::{AuditEvent, AuditEventType, AuditLogger, AuditResult, AuditSeverity};
@@ -560,6 +560,12 @@ mod qemu {
                 .map(|Extension(pr)| pr.has(p, &acl_path))
                 .unwrap_or(false)
         };
+        let sandbox = uri.path().starts_with("/api/sandbox/");
+        let sandbox_clipboard = if sandbox {
+            crate::api::sandbox::clipboard(&state, &vm_id, &user).await?
+        } else {
+            false
+        };
         let profile = req.profile.unwrap_or(settings.default_profile);
         let origin = local_node(&state).await;
         match hx_cluster::locate(&state, &vm_id).await {
@@ -644,15 +650,23 @@ mod qemu {
                     username: user.username.clone(),
                     conn_id: req.conn_id,
                     profile,
-                    allow_input: has(Privilege::VmConsoleInput),
-                    allow_clipboard: has(Privilege::VmConsoleClipboard),
-                    allow_mic: has(Privilege::VmConsoleAudioMic),
-                    allow_files: has(Privilege::VmConsoleFiles),
-                    allow_usb: has(Privilege::VmConsoleUsb),
+                    allow_input: sandbox || has(Privilege::VmConsoleInput),
+                    allow_clipboard: if sandbox {
+                        sandbox_clipboard
+                    } else {
+                        has(Privilege::VmConsoleClipboard)
+                    },
+                    allow_mic: !sandbox && has(Privilege::VmConsoleAudioMic),
+                    allow_files: !sandbox && has(Privilege::VmConsoleFiles),
+                    allow_usb: !sandbox && has(Privilege::VmConsoleUsb),
                     candidate_ips: ips,
                     relay_tag,
                     expires_at: 0,
-                    grant_id: uuid::Uuid::new_v4().simple().to_string(),
+                    grant_id: if sandbox {
+                        String::new()
+                    } else {
+                        uuid::Uuid::new_v4().simple().to_string()
+                    },
                     origin: origin.clone(),
                     resumed: false,
                 },
@@ -1427,6 +1441,20 @@ mod qemu {
                 Ok((handle, answer)) => {
                     let handle = broker().add_session(handle).await;
                     let grant = grant_for(&t);
+                    if t.vm_id.starts_with("hxs") && t.grant_id.is_empty() {
+                        let mut done = handle.done.clone();
+                        let id = t.vm_id.clone();
+                        tokio::spawn(async move {
+                            while !*done.borrow() {
+                                if done.changed().await.is_err() {
+                                    break;
+                                }
+                            }
+                            if let Some(state) = STATE.get() {
+                                crate::api::sandbox::console_closed(state, &id).await;
+                            }
+                        });
+                    }
                     if record {
                         // recordings are always audited (audit_sessions or not)
                         self.audit

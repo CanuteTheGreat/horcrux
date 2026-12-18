@@ -8,11 +8,21 @@ const CLIENT: &str = include_str!("client.html");
 
 /// The client page for one VM.
 pub fn html(vm_id: &str) -> String {
+    render(vm_id, false)
+}
+
+pub fn sandbox_html(vm_id: &str) -> String {
+    render(vm_id, true)
+}
+
+fn render(vm_id: &str, sandbox: bool) -> String {
     // JSON string literal: safe inside the <script> (no "</" sequences).
     let id = serde_json::to_string(vm_id)
         .unwrap_or_else(|_| "\"\"".into())
         .replace("</", "<\\/");
-    CLIENT.replace("__VM_ID__", &id)
+    CLIENT
+        .replace("__SANDBOX__", if sandbox { "true" } else { "false" })
+        .replace("__VM_ID__", &id)
 }
 
 #[cfg(test)]

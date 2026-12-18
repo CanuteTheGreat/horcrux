@@ -84,6 +84,7 @@ impl VmManager {
     /// name and the CD-ROM can change while the VM runs; everything else
     /// needs it stopped and applies at the next start.
     pub async fn update_config(&self, id: &str, upd: VmConfigUpdate) -> Result<VmConfig> {
+        self.ensure_writable_sandbox_base(id).await?;
         let cdrom_live = {
             let mut vms = self.vms.write().await;
             self.hydrate(&mut vms, id).await?;
@@ -352,6 +353,7 @@ impl VmManager {
     /// a qcow2 image of `size_gb` in the VM storage directory, attached on
     /// the given bus at the next start.
     pub async fn add_disk(&self, id: &str, spec: DiskSpec) -> Result<VmConfig> {
+        self.ensure_writable_sandbox_base(id).await?;
         let mut vms = self.vms.write().await;
         self.hydrate(&mut vms, id).await?;
         let vm = vms
@@ -438,6 +440,7 @@ impl VmManager {
     /// Change a disk's bus/cache/options (stopped VM) and/or grow it
     /// (`qm resize`; also while the VM runs, through QMP `block_resize`).
     pub async fn update_disk(&self, id: &str, index: usize, upd: DiskUpdate) -> Result<VmConfig> {
+        self.ensure_writable_sandbox_base(id).await?;
         let (live_resize, new_size, new_throttle) = {
             let mut vms = self.vms.write().await;
             self.hydrate(&mut vms, id).await?;
@@ -585,6 +588,7 @@ impl VmManager {
     /// sockets, EFI vars and TPM state live next to it). `delete_file`
     /// also deletes the image; otherwise it stays on disk.
     pub async fn remove_disk(&self, id: &str, index: usize, delete_file: bool) -> Result<VmConfig> {
+        self.ensure_writable_sandbox_base(id).await?;
         let mut vms = self.vms.write().await;
         self.hydrate(&mut vms, id).await?;
         let vm = vms

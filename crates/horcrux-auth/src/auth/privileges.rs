@@ -94,6 +94,7 @@ pub const KNOWN_AREAS: &[&str] = &[
     "container-networks",
     "stacks",
     "snapshot-schedules",
+    "sandbox",
     "snapshot-quotas",
     "clone-jobs",
     "replication",
@@ -335,6 +336,8 @@ pub fn requirement(method: &str, path: &str) -> Requirement {
 
         "snapshot-schedules" => read_write(m, P::VmAudit, P::VmSnapshot, "/vms"),
         "snapshot-quotas" => read_write(m, P::DatastoreAudit, P::DatastoreAllocate, "/storage"),
+        "sandbox" if arg(1) == "settings" => need(P::SysModify, "/"),
+        "sandbox" => need(P::VmSandbox, "/vms"),
         "clone-jobs" => read_write(m, P::VmAudit, P::VmClone, "/vms"),
         "replication" => read_write(m, P::VmAudit, P::VmMigrate, "/vms"),
         // The peer API is node-to-node only: the handlers accept nothing but

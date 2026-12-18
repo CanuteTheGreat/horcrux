@@ -29,6 +29,7 @@ pub mod rbd;
 pub mod remote_play;
 pub mod replication;
 pub mod rxfilter;
+pub mod sandbox;
 pub mod savestate;
 pub mod scope;
 pub mod sidecar;
@@ -440,6 +441,7 @@ impl VmManager {
     /// firmware or TPM file is touched. For rolling back an adoption of
     /// disks that existed before Horcrux knew the VM.
     pub async fn forget_vm(&self, id: &str) -> Result<()> {
+        self.ensure_writable_sandbox_base(id).await?;
         self.vms.write().await.remove(id);
         if let Some(db) = &self.db {
             db.delete_vm(id).await?;
@@ -494,6 +496,7 @@ impl VmManager {
 
     /// Start a virtual machine
     pub async fn start_vm(&self, id: &str) -> Result<VmConfig> {
+        self.ensure_writable_sandbox_base(id).await?;
         let mut vms = self.vms.write().await;
         self.hydrate(&mut vms, id).await?;
         let vm = vms
@@ -724,6 +727,7 @@ impl VmManager {
     /// Delete a virtual machine. A QEMU VM is refused (Conflict) while it
     /// runs or while linked clones are backed by its disk.
     pub async fn delete_vm(&self, id: &str) -> Result<()> {
+        self.ensure_writable_sandbox_base(id).await?;
         let mut vms = self.vms.write().await;
         // Load DB-only VMs too, so their disk/process are cleaned up, not
         // just the row.

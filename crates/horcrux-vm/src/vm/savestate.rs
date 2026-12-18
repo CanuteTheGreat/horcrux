@@ -662,7 +662,20 @@ impl VmManager {
         saved: &VmSaveOutcome,
         timeout: Duration,
     ) -> Result<VmConfig> {
+        self.ensure_writable_sandbox_base(id).await?;
         self.check_saved_state(id, file, saved).await?;
+        self.resume_with_runtime(id, file, saved, timeout, &Default::default())
+            .await
+    }
+
+    pub(super) async fn resume_with_runtime(
+        &self,
+        id: &str,
+        file: &Path,
+        saved: &VmSaveOutcome,
+        timeout: Duration,
+        runtime: &super::sandbox::Runtime<'_>,
+    ) -> Result<VmConfig> {
         let mut vm = self.qemu_vm(id).await?;
         if QemuManager::process_running(&vm.id) {
             return Err(Error::Conflict(format!("VM {id} is already running")));
@@ -672,7 +685,7 @@ impl VmManager {
         for what in super::gpucap::restore_devices(Path::new("/sys"), &saved.devices).await? {
             tracing::info!("VM {id}: {what}");
         }
-        self.qemu.start_vm_incoming(&vm).await?;
+        self.qemu.start_vm_with(&vm, true, runtime).await?;
         let sock = DisplayRuntime::qmp_socket(&vm.disk_path);
         let uri = format!("exec:cat '{}'", shell_safe(file)?);
         if let Err(e) = qmp_command(

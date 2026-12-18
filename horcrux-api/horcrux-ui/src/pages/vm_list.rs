@@ -298,6 +298,7 @@ pub fn VmList() -> impl IntoView {
         <div class="vm-list">
             <div class="page-header">
                 <h1>"Virtual Machines"</h1>
+                <crate::components::sandbox::SandboxLaunch />
                 <A href="/vms/create" class="btn btn-primary">"Create VM"</A>
                 <A href="/vms/gaming/new" class="btn" id="vm-new-gaming">"New Gaming VM"</A>
                 <A href="/vms/import-ovf" class="btn">"Import OVF / OVA"</A>

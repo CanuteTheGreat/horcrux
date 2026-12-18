@@ -15,6 +15,7 @@ pub mod node;
 pub mod platform;
 pub mod power;
 pub mod replication;
+pub mod sandbox;
 pub mod snapshot;
 pub mod storage;
 pub mod user;

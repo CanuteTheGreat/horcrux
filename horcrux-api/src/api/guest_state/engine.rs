@@ -277,7 +277,13 @@ pub async fn quarantine_saved(state: &AppState, s: &SavedGuest) -> Option<PathBu
 
 pub async fn list_guests(state: &Arc<AppState>) -> Vec<GuestInfo> {
     let mut out = Vec::new();
+    #[cfg(feature = "qemu")]
+    let managed = crate::api::sandbox::managed_ids(state).await;
     for v in state.vm_manager.list_vms().await {
+        #[cfg(feature = "qemu")]
+        if managed.contains(&v.id) {
+            continue;
+        }
         out.push(vm_info(&v));
     }
     for c in state.container_manager.list_containers().await {
@@ -984,6 +990,11 @@ pub async fn stop_budget(state: &Arc<AppState>) -> u64 {
 }
 
 static STOPPING: AtomicBool = AtomicBool::new(false);
+
+#[cfg(feature = "qemu")]
+pub fn stopping() -> bool {
+    STOPPING.load(Ordering::SeqCst)
+}
 static BOOT_DONE: AtomicBool = AtomicBool::new(false);
 static BOOT_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
@@ -992,6 +1003,8 @@ static BOOT_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 /// next boot can bring it back.
 pub async fn stop_all(state: &Arc<AppState>) -> Report {
     STOPPING.store(true, Ordering::SeqCst);
+    #[cfg(feature = "qemu")]
+    crate::api::sandbox::sweep(state, true).await;
     let node = policy::load_node(state).await;
     // Clustered: move running VMs to other nodes first (live migration);
     // what stays is handled by the stop action below.

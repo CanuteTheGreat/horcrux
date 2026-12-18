@@ -128,6 +128,8 @@ pub enum Privilege {
     VmBackup, // Backup VM
     #[serde(rename = "VM.Clone", alias = "VmClone")]
     VmClone, // Clone VM / container
+    #[serde(rename = "VM.Sandbox", alias = "VmSandbox")]
+    VmSandbox,
 
     // Storage privileges
     #[serde(rename = "Datastore.Audit", alias = "DatastoreAudit")]
@@ -166,7 +168,7 @@ pub enum Privilege {
 
 impl Privilege {
     /// Every privilege, in a stable order.
-    pub const ALL: [Privilege; 26] = [
+    pub const ALL: [Privilege; 27] = [
         Privilege::VmAudit,
         Privilege::VmConsole,
         Privilege::VmConsoleInput,
@@ -181,6 +183,7 @@ impl Privilege {
         Privilege::VmSnapshot,
         Privilege::VmBackup,
         Privilege::VmClone,
+        Privilege::VmSandbox,
         Privilege::DatastoreAudit,
         Privilege::DatastoreAllocate,
         Privilege::DatastoreAllocateSpace,
@@ -212,6 +215,7 @@ impl Privilege {
             Privilege::VmSnapshot => "VM.Snapshot",
             Privilege::VmBackup => "VM.Backup",
             Privilege::VmClone => "VM.Clone",
+            Privilege::VmSandbox => "VM.Sandbox",
             Privilege::DatastoreAudit => "Datastore.Audit",
             Privilege::DatastoreAllocate => "Datastore.Allocate",
             Privilege::DatastoreAllocateSpace => "Datastore.AllocateSpace",

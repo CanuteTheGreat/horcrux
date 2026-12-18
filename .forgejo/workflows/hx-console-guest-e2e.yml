@@ -25,6 +25,10 @@ on:
       - 'horcrux-api/src/api/hx_console.rs'
       - 'horcrux-api/horcrux-ui/src/pages/console.rs'
       - 'horcrux-api/tests/hx_console_guest_e2e.*'
+      - 'horcrux-api/tests/sandbox_e2e.*'
+      - 'horcrux-api/src/api/sandbox.rs'
+      - 'crates/horcrux-vm/src/vm/sandbox.rs'
+      - 'tools/sandbox/**'
       - 'ci/windows-test-image.py'
       - 'ci/windows-test-image-cached.sh'
       - 'ci/windows-test/**'
@@ -115,6 +119,11 @@ jobs:
           cargo build -p horcrux-guest-tools --release --target x86_64-unknown-linux-musl
           if [ -f ci/build-guest-tools-pkgs.sh ]; then bash ci/build-guest-tools-pkgs.sh; fi
           bash ci/build-guest-tools-iso.sh
+
+      - name: Disposable Linux desktop (real QEMU, nft, and headless browser)
+        run: |
+          HX_SANDBOX_UI_DIR=horcrux-api/horcrux-ui/dist \
+            bash horcrux-api/tests/sandbox_e2e.sh target/debug/horcrux-api dist/linux/x86_64/horcrux-guest-tools.deb
 
       - name: Windows test image (runner cache volume hxc-win-img)
         run: bash ci/windows-test-image-cached.sh /tmp/hxw/win-test.qcow2

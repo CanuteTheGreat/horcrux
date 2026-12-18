@@ -91,3 +91,6 @@ use std::sync::Arc;
 pub fn access_routes() -> Router<Arc<AppState>> {
     auth::protected_routes().merge(tls::routes())
 }
+
+#[cfg(feature = "qemu")]
+pub mod sandbox;

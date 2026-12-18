@@ -156,7 +156,9 @@
 "use strict";
 (() => {
   const VM = __VM_ID__;
-  const API = "/api/console/" + encodeURIComponent(VM) + "/hxc";
+  const SANDBOX = __SANDBOX__;
+  const sandboxAPI = "/api/sandbox/" + encodeURIComponent(VM);
+  const API = SANDBOX ? sandboxAPI + "/console" : "/api/console/" + encodeURIComponent(VM) + "/hxc";
   const statusEl = document.getElementById("status");
   const statsEl = document.getElementById("stats");
   const video = document.getElementById("screen");
@@ -1097,7 +1099,33 @@
     relayout();
   };
 
+  let sandboxKept = false;
+  if (SANDBOX) {
+    const keep = document.createElement("button");
+    keep.type = "button";
+    keep.textContent = "Keep this sandbox";
+    document.title = "Sandbox · Horcrux";
+    document.getElementById("classic").hidden = true;
+    keep.onclick = async () => {
+      keep.disabled = true;
+      try {
+        const response = await fetch(sandboxAPI + "/keep", { method: "POST" });
+        if (!response.ok) throw new Error(await response.text());
+        sandboxKept = true;
+        keep.textContent = "Saved as a VM";
+      } catch (error) {
+        keep.disabled = false;
+        keep.title = String(error);
+        keep.textContent = "Keep failed · retry";
+      }
+    };
+    document.getElementById("tools").append(keep);
+  }
+
   window.addEventListener("pagehide", () => {
+    if (SANDBOX && !sandboxKept) {
+      fetch(sandboxAPI, { method: "DELETE", keepalive: true }).catch(() => {});
+    }
     grant = null; hxc.state = "ended";
     try { send("ctl", JSON.stringify({ t: "bye" })); } catch (_) {}
     try { hxc.pc && hxc.pc.close(); } catch (_) {}

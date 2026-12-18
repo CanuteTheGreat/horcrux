@@ -1770,17 +1770,22 @@ impl QemuManager {
 
     /// Start a QEMU virtual machine
     pub async fn start_vm(&self, vm: &QemuVm) -> Result<()> {
-        self.start_vm_with(vm, false).await
+        self.start_vm_with(vm, false, &Default::default()).await
     }
 
     /// Start QEMU for the receiving side of a live migration: everything
     /// as for a normal start, but with `-incoming defer` (the guest stays
     /// paused until `migrate-incoming` brings its state over QMP).
     pub async fn start_vm_incoming(&self, vm: &QemuVm) -> Result<()> {
-        self.start_vm_with(vm, true).await
+        self.start_vm_with(vm, true, &Default::default()).await
     }
 
-    async fn start_vm_with(&self, vm: &QemuVm, incoming: bool) -> Result<()> {
+    pub(super) async fn start_vm_with(
+        &self,
+        vm: &QemuVm,
+        incoming: bool,
+        sandbox: &super::sandbox::Runtime<'_>,
+    ) -> Result<()> {
         info!("Starting VM: {} (ID: {})", vm.name, vm.id);
 
         if vm.status == VmStatus::Running {
@@ -1839,10 +1844,10 @@ impl QemuManager {
         // before the readiness checks; a failed start undoes them, a
         // running VM gets its CPU pinning and an exit watcher.
         if !super::tuning::needs_lifecycle(vm) {
-            return self.start_vm_launch(vm, runtime, incoming).await;
+            return self.start_vm_launch(vm, runtime, incoming, sandbox).await;
         }
         super::tuning::prepare_start(vm).await?;
-        match self.start_vm_launch(vm, runtime, incoming).await {
+        match self.start_vm_launch(vm, runtime, incoming, sandbox).await {
             Ok(()) => {
                 super::tuning::after_start(vm).await;
                 Ok(())
@@ -1860,6 +1865,7 @@ impl QemuManager {
         vm: &QemuVm,
         runtime: super::display::DisplayRuntime,
         incoming: bool,
+        sandbox: &super::sandbox::Runtime<'_>,
     ) -> Result<()> {
         // Passed-through PCI / mediated devices must be ready (vfio-pci,
         // IOMMU group): QEMU's own failure is far less readable.
@@ -1977,6 +1983,15 @@ impl QemuManager {
         if incoming {
             args = with_incoming(args);
         }
+        if let Some(path) = sandbox.share {
+            args.extend([
+                "-virtfs".into(),
+                format!(
+                    "local,path={},mount_tag=sandbox,security_model=none,readonly=on",
+                    escape(&path.to_string_lossy())
+                ),
+            ]);
+        }
         // macvtap NICs: QEMU gets their character devices as descriptors.
         let macvtaps = match HostNet::system().open_macvtaps(vm).await {
             Ok(f) => f,
@@ -1990,7 +2005,13 @@ impl QemuManager {
         // A new run: the previous run's exit reason no longer applies.
         super::exitlog::clear(&vm.disk_path);
         // QEMU runs in a cgroup/scope of its own: a manager restart or upgrade never ends a running guest (vm::scope)
-        let mut cmd = super::scope::command(&vm.id, "qemu", binary);
+        let mut cmd = if let Some(namespace) = sandbox.namespace {
+            let mut cmd = super::scope::command(&vm.id, "qemu", "ip");
+            cmd.args(["netns", "exec", namespace, binary]);
+            cmd
+        } else {
+            super::scope::command(&vm.id, "qemu", binary)
+        };
         cmd.args(&args).stdout(Stdio::null()).stderr(Stdio::piped());
         pass_fds(&mut cmd, &macvtaps);
 
@@ -3017,7 +3038,10 @@ mod tests {
             ..Default::default()
         }];
         let rt = super::super::display::DisplayRuntime::plan(&v.disk_path, &v.display).unwrap();
-        let err = mgr.start_vm_launch(&v, rt, false).await.unwrap_err();
+        let err = mgr
+            .start_vm_launch(&v, rt, false, &Default::default())
+            .await
+            .unwrap_err();
         assert!(
             matches!(&err, horcrux_common::Error::Validation(m) if m.contains("0000:ff:1f.7")),
             "{err}"
