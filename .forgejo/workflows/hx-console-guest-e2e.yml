@@ -85,7 +85,7 @@ jobs:
             build-essential clang cmake libvirt-dev libpam0g-dev qemu-system-x86 qemu-utils \
             qemu-system-modules-opengl ffmpeg ovmf swtpm swtpm-tools xorriso \
             gcc-mingw-w64-x86-64 msitools wixl python3-venv curl \
-            libxkbcommon-dev libavcodec-dev \
+            libxkbcommon-dev libavcodec-dev libasound2-dev \
             lld llvm unzip   # the guest drivers in the MSI: clang-cl + lld-link (ci/build-guest-drivers.sh)
           ls -l /dev/kvm
           qemu-system-x86_64 -display help | grep -x dbus

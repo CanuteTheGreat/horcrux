@@ -319,7 +319,7 @@ jobs:
       - name: Install build tools
         run: |
           bash "$GITHUB_WORKSPACE/ci/mem-probe.sh" mark "Install build tools"
-          bash "$GITHUB_WORKSPACE/ci/apt-install.sh" build-essential clang mold libvirt-dev libpam0g-dev
+          bash "$GITHUB_WORKSPACE/ci/apt-install.sh" build-essential clang mold libvirt-dev libpam0g-dev cmake libasound2-dev
 
       - name: Ensure Node.js is present (self-heal)
         # catthehacker/ubuntu:act-26.04 job containers on the the emulated runner host
@@ -470,7 +470,7 @@ jobs:
           if apt-cache show qemu-system-modules-spice >/dev/null 2>&1; then
             spice_mods="qemu-system-modules-spice"
           fi
-          sudo apt-get install -y -o Acquire::Retries=5 -o Acquire::http::Timeout=20 build-essential clang mold libvirt-dev libpam0g-dev qemu-system-x86 qemu-system-arm qemu-utils qemu-guest-agent zstd $spice_mods
+          sudo apt-get install -y -o Acquire::Retries=5 -o Acquire::http::Timeout=20 build-essential clang mold libvirt-dev libpam0g-dev qemu-system-x86 qemu-system-arm qemu-utils qemu-guest-agent zstd cmake libasound2-dev $spice_mods
           # Fail here, not deep in a test, if this QEMU can't do SPICE.
           qemu-system-x86_64 --version
           qemu-system-x86_64 -audiodev help | grep -qx spice || { echo "qemu-system-x86_64 lacks SPICE (no spice audiodev)" >&2; exit 1; }
@@ -1034,7 +1034,7 @@ jobs:
       - name: Install build tools
         run: |
           bash "$GITHUB_WORKSPACE/ci/mem-probe.sh" mark "Install build tools"
-          bash "$GITHUB_WORKSPACE/ci/apt-install.sh" build-essential clang mold libvirt-dev libpam0g-dev
+          bash "$GITHUB_WORKSPACE/ci/apt-install.sh" build-essential clang mold libvirt-dev libpam0g-dev cmake libasound2-dev
 
       - name: Ensure Node.js is present (self-heal)
         # catthehacker/ubuntu:act-26.04 job containers on the the emulated runner host
@@ -1134,7 +1134,7 @@ jobs:
       - name: Install build tools
         run: |
           bash "$GITHUB_WORKSPACE/ci/mem-probe.sh" mark "Install build tools"
-          bash "$GITHUB_WORKSPACE/ci/apt-install.sh" build-essential clang mold libvirt-dev libpam0g-dev
+          bash "$GITHUB_WORKSPACE/ci/apt-install.sh" build-essential clang mold libvirt-dev libpam0g-dev cmake libasound2-dev
 
       - name: Shared build cache (rw-build-cache)
         continue-on-error: true
@@ -1222,7 +1222,7 @@ jobs:
       - name: Install build tools
         run: |
           bash "$GITHUB_WORKSPACE/ci/mem-probe.sh" mark "Install build tools"
-          bash "$GITHUB_WORKSPACE/ci/apt-install.sh" build-essential clang mold libvirt-dev libpam0g-dev
+          bash "$GITHUB_WORKSPACE/ci/apt-install.sh" build-essential clang mold libvirt-dev libpam0g-dev cmake libasound2-dev
 
       - name: Shared build cache (rw-build-cache)
         continue-on-error: true
@@ -1464,7 +1464,7 @@ jobs:
       - name: Install build tools
         run: |
           bash "$GITHUB_WORKSPACE/ci/mem-probe.sh" mark "Install build tools"
-          bash "$GITHUB_WORKSPACE/ci/apt-install.sh" build-essential clang mold libvirt-dev libpam0g-dev
+          bash "$GITHUB_WORKSPACE/ci/apt-install.sh" build-essential clang mold libvirt-dev libpam0g-dev cmake libasound2-dev
 
       - name: Ensure Node.js is present (self-heal)
         run: |
@@ -1575,7 +1575,7 @@ jobs:
           if apt-cache show qemu-system-modules-spice >/dev/null 2>&1; then
             spice_mods="qemu-system-modules-spice"
           fi
-          sudo apt-get install -y -o Acquire::Retries=5 -o Acquire::http::Timeout=20 build-essential clang mold libvirt-dev python3-venv libpam0g-dev libnss3-tools qemu-utils zstd qemu-system-x86 $spice_mods
+          sudo apt-get install -y -o Acquire::Retries=5 -o Acquire::http::Timeout=20 build-essential clang mold libvirt-dev python3-venv libpam0g-dev cmake libasound2-dev libnss3-tools qemu-utils zstd qemu-system-x86 $spice_mods
           # the S3 Gateway page drives a real server (ui_e2e.py s3 checks)
           bash ci/install-s3-gateway.sh
 
@@ -1970,7 +1970,7 @@ jobs:
             sleep 15
           done
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
-            build-essential clang mold libxkbcommon-dev libavcodec-dev libx264-dev ffmpeg
+            build-essential clang mold libxkbcommon-dev libavcodec-dev libx264-dev ffmpeg cmake libasound2-dev
       - name: Cache cargo
         uses: actions/cache@v4
         with:

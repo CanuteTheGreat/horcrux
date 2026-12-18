@@ -663,7 +663,10 @@ pub(super) mod qemu {
                     } else {
                         has(Privilege::VmConsoleClipboard)
                     },
-                    allow_mic: !sandbox && has(Privilege::VmConsoleAudioMic) && !req.view_only,
+                    allow_mic: !sandbox
+                        && has(Privilege::VmConsoleInput)
+                        && has(Privilege::VmConsoleAudioMic)
+                        && !req.view_only,
                     allow_files: !sandbox && has(Privilege::VmConsoleFiles),
                     allow_usb: !sandbox
                         && has(Privilege::VmConsoleInput)
@@ -902,7 +905,7 @@ pub(super) mod qemu {
                     profile,
                     allow_input: input,
                     allow_clipboard: clipboard,
-                    allow_mic: mic,
+                    allow_mic: input && mic,
                     allow_files: files,
                     allow_usb: input && usb,
                     candidate_ips: ips,
@@ -1044,7 +1047,7 @@ pub(super) mod qemu {
                     profile: req.profile.unwrap_or(settings.default_profile),
                     allow_input: has(Privilege::VmConsoleInput),
                     allow_clipboard: has(Privilege::VmConsoleClipboard),
-                    allow_mic: has(Privilege::VmConsoleAudioMic),
+                    allow_mic: has(Privilege::VmConsoleInput) && has(Privilege::VmConsoleAudioMic),
                     allow_files: has(Privilege::VmConsoleFiles),
                     allow_usb: has(Privilege::VmConsoleInput) && has(Privilege::VmConsoleUsb),
                     candidate_ips: Vec::new(),
@@ -1437,6 +1440,7 @@ pub(super) mod qemu {
                 user: t.username.clone(),
                 profile: t.profile,
                 allow_input: t.allow_input,
+                allow_mic: t.allow_input && t.allow_mic,
                 encoder_caps: hxc::encode::caps(&settings).await,
                 settings: settings.clone(),
                 qmp_socket: rt.qmp_socket,

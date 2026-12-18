@@ -174,6 +174,7 @@ pub trait Mouse {
 )]
 pub trait Audio {
     fn register_out_listener(&self, listener: zvariant::Fd<'_>) -> zbus::Result<()>;
+    fn register_in_listener(&self, listener: zvariant::Fd<'_>) -> zbus::Result<()>;
 }
 
 /// The listener QEMU pushes the framebuffer to.
@@ -374,7 +375,7 @@ impl AudioOutListener {
     }
 }
 
-fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+pub(super) fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|p| p.into_inner())
 }
 
@@ -492,6 +493,7 @@ impl Control {
 struct Shared {
     control: std::sync::Weak<Control>,
     audio: std::sync::Weak<AudioFan>,
+    mic: std::sync::Weak<super::microphone::Mic>,
 }
 
 fn registry() -> &'static tokio::sync::Mutex<HashMap<PathBuf, Shared>> {
@@ -624,6 +626,49 @@ async fn audio_for(qmp_socket: &Path, control: &Control, session: &str) -> Optio
     let a = Arc::new(audio_out(&control.conn, session).await?);
     entry.audio = Arc::downgrade(&a);
     Some(a)
+}
+
+/// Register QEMU's one input listener lazily when an authorized client
+/// opens the microphone channel. The display already holds the control.
+pub(super) async fn microphone(
+    qmp_socket: &Path,
+    session: String,
+) -> Option<super::microphone::Source> {
+    use super::microphone::{Listener, Mic, Source};
+    let mut registry = registry().lock().await;
+    let entry = registry.get_mut(qmp_socket)?;
+    let mic = if let Some(mic) = entry.mic.upgrade() {
+        mic
+    } else {
+        let control = entry.control.upgrade()?;
+        let proxy = AudioProxy::new(&control.conn).await.ok()?;
+        let (ours, theirs) = pair().ok()?;
+        let state = Arc::new(Mutex::new(Default::default()));
+        let serve = serve_listener(
+            ours,
+            "/org/qemu/Display1/AudioInListener",
+            Listener(state.clone()),
+        );
+        let register = proxy.register_in_listener(zvariant::Fd::from(&theirs));
+        let wait = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            tokio::try_join!(register, serve)
+        })
+        .await;
+        let listener = match wait {
+            Ok(Ok(((), listener))) => listener,
+            other => {
+                tracing::debug!("no D-Bus microphone for {session}: {other:?}");
+                return None;
+            }
+        };
+        let mic = Arc::new(Mic {
+            state,
+            _listener: listener,
+        });
+        entry.mic = Arc::downgrade(&mic);
+        mic
+    };
+    Some(Source { mic, session })
 }
 
 impl DbusDisplay {

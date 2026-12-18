@@ -139,6 +139,7 @@
     <button id="btn-fit" class="touch-only" title="Undo the zoom" hidden>Fit</button>
     <button id="btn-saver" class="touch-only" title="Data saver: lower bitrate and frame rate (mobile data, battery)" aria-pressed="false">Data saver</button>
     <button id="btn-files" title="Files: browse the guest's folder, upload and download (drop files on the picture to upload)" aria-pressed="false" hidden>Files</button>
+    <button id="btn-audio" aria-pressed="false" hidden>Sound</button>
     <button id="btn-cad" title="Send Ctrl+Alt+Del"><span class="long">Ctrl+Alt+Del</span><span class="short">C-A-Del</span></button>
     <span id="quality" hidden>
       <select id="quality-mode" aria-label="Stream quality" title="Stream quality">
@@ -186,6 +187,32 @@
   const statusEl = document.getElementById("status");
   const statsEl = document.getElementById("stats");
   const video = document.getElementById("screen");
+  const btnAudio = document.getElementById("btn-audio");
+  let audioMuted = false;
+  function setSound(playing) {
+    btnAudio.textContent = playing ? "Mute sound" : "Play sound";
+    btnAudio.setAttribute("aria-pressed", String(playing));
+  }
+  async function playSound(audio) {
+    try { await audio.play(); }
+    catch (_) { /* The Play sound button supplies a user gesture. */ }
+    if (hxc.audioEl === audio) setSound(!audio.paused && !audio.muted);
+  }
+  btnAudio.onclick = () => {
+    const audio = hxc.audioEl;
+    if (!audio) return;
+    audioMuted = !audio.paused && !audio.muted;
+    audio.muted = audioMuted;
+    setSound(!audioMuted && !audio.paused);
+    if (!audioMuted) void playSound(audio);
+  };
+  function clearSound() {
+    const audio = hxc.audioEl;
+    hxc.audioEl = null;
+    if (audio) { audio.pause(); audio.srcObject = null; audio.remove(); }
+    btnAudio.hidden = true;
+    setSound(false);
+  }
   const msg = document.getElementById("msg");
   const wrap = document.getElementById("wrap");
   const kbd = document.getElementById("kbd");
@@ -210,6 +237,7 @@
     hxc.state = s; statusEl.dataset.state = s; statusEl.textContent = text;
   }
   function fail(text) {
+    clearSound();
     hxc.lastError = text; setState("failed", "Not connected");
     document.getElementById("msgtext").textContent = text; msg.classList.add("show");
   }
@@ -1176,6 +1204,7 @@
       fetch(sandboxAPI, { method: "DELETE", keepalive: true }).catch(() => {});
     }
     grant = null; hxc.state = "ended";
+    clearSound();
     try { send("ctl", JSON.stringify({ t: "bye" })); } catch (_) {}
     try { hxc.pc && hxc.pc.close(); } catch (_) {}
   });
@@ -1435,6 +1464,7 @@
   }
 
   async function connect(t, offer) {
+    clearSound();
     if (hxc.pc) { const old = hxc.pc; hxc.pc = null; try { old.close(); } catch (_) {} }
     for (const k of Object.keys(ch)) delete ch[k];
     limitsSent = null;
@@ -1462,10 +1492,15 @@
     pc.ontrack = (e) => {
       if (hxc.pc !== pc) return;
       if (e.track.kind === "audio") {
-        if (hxc.audioEl) { try { hxc.audioEl.remove(); } catch (_) {} }
-        const a = document.createElement("audio"); a.autoplay = true; a.style.display = "none";
-        a.srcObject = new MediaStream([e.track]); document.body.appendChild(a); hxc.audioEl = a;
-        a.play().catch(() => {});
+        clearSound();
+        const a = document.createElement("audio");
+        a.hidden = true;
+        a.muted = audioMuted;
+        a.srcObject = new MediaStream([e.track]);
+        document.body.appendChild(a);
+        hxc.audioEl = a;
+        btnAudio.hidden = false;
+        if (!audioMuted) void playSound(a);
         return;
       }
       // interactive console: play frames as soon as they decode

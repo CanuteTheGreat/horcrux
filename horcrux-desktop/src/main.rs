@@ -14,6 +14,7 @@
 // A window application on Windows (no console window of its own); command
 // line use attaches to the parent's console (see `attach_console`).
 #![cfg_attr(windows, windows_subsystem = "windows")]
+mod audio;
 mod clipboard;
 mod config;
 mod cursor;
@@ -119,6 +120,8 @@ type I420 = (Vec<u8>, Vec<u8>, Vec<u8>, usize, usize);
 
 #[derive(Default)]
 struct Counters {
+    playback: Option<audio::Playback>,
+    microphone: Option<cpal::Stream>,
     decoded: u64,
     errors: u64,
     size: (usize, usize),
@@ -155,6 +158,10 @@ fn headless(
     let keep = args.snapshot.is_some();
     let t0 = Instant::now();
     let mut c = Counters::default();
+    if args.play_audio {
+        let volume = if s.audio_muted { 0 } else { s.audio_volume };
+        c.playback = Some(audio::Playback::open(volume)?);
+    }
     let step =
         |c: &mut Counters, dec: &mut Decoder, wait: Duration| -> Result<Option<Instant>, String> {
             match st.from.recv_timeout(wait) {
@@ -203,6 +210,7 @@ fn headless(
                 Ok(FromSession::Closed(r)) => Err(r),
                 Ok(FromSession::Ctl(v)) if v["t"] == "reconnecting" || v["t"] == "resumed" => {
                     let ms = t0.elapsed().as_millis() as u64;
+                    c.microphone = None;
                     if v["t"] == "resumed" {
                         c.resumes += 1;
                         c.since_resume = 0;
@@ -228,6 +236,13 @@ fn headless(
                         .into())
                 }
                 Ok(FromSession::Ctl(v)) if v["t"] == "hello" => {
+                    if v["microphone"] == true && args.microphone {
+                        if c.microphone.is_none() {
+                            c.microphone = Some(audio::microphone(st.mic.clone())?);
+                        }
+                    } else {
+                        c.microphone = None;
+                    }
                     c.hello = Some(v);
                     Ok(None)
                 }
@@ -238,6 +253,14 @@ fn headless(
                 Ok(FromSession::Clip(v)) => {
                     if let Some(t) = v["text"].as_str().filter(|_| v["t"] == "text") {
                         c.clips.push(t.to_string());
+                    }
+                    Ok(None)
+                }
+                Ok(FromSession::Audio(packet, at)) => {
+                    if at.elapsed() < Duration::from_millis(100) {
+                        if let Some(playback) = &mut c.playback {
+                            playback.packet(&packet);
+                        }
                     }
                     Ok(None)
                 }
@@ -372,6 +395,7 @@ fn headless(
             }
         }
     }
+    c.microphone = None;
     drop(attached);
     let total = t0.elapsed().as_secs_f64();
     // the node's view of this session (input counters, path, encoder)
@@ -415,6 +439,7 @@ fn headless(
         "events": c.events,
         "files": files,
         "sync": sync,
+        "microphone_allowed": c.hello.as_ref().is_some_and(|h| h["microphone"] == true),
     }))
 }
 
@@ -747,6 +772,10 @@ struct App {
     pads: Arc<Mutex<Option<UnboundedSender<ToSession>>>>,
     gamepads_started: bool,
     dec: Option<Decoder>,
+    playback: Option<audio::Playback>,
+    mic_allowed: bool,
+    mic_sender: Option<tokio::sync::mpsc::Sender<session::MicPacket>>,
+    mic_stream: Option<cpal::Stream>,
     /// last decoded picture
     pic: I420,
     shown: yuv::Rect,
@@ -944,13 +973,20 @@ impl App {
         } else {
             ""
         };
+        let mic = if self.mic_stream.is_some() {
+            " - Mic on (Ctrl+Alt+M)"
+        } else if self.mic_allowed {
+            " - Mic off (Ctrl+Alt+M)"
+        } else {
+            ""
+        };
         let note = if self.notice.is_empty() {
             String::new()
         } else {
             format!(" - {}", self.notice)
         };
         w.set_title(&format!(
-            "{rec}{} - Horcrux Console{cap}{files}{usb} {}{note}",
+            "{rec}{} - Horcrux Console{cap}{files}{usb}{mic} {}{note}",
             self.s.vm, self.status
         ));
     }
@@ -1267,6 +1303,8 @@ impl App {
         };
         tracing::info!("decoder: {}", dec.describe());
         self.s = s;
+        self.mic_sender = Some(st.mic);
+        self.mic_allowed = false;
         forward(st.from, self.proxy.clone());
         if let Ok(mut g) = self.pads.lock() {
             *g = Some(st.to.clone());
@@ -1291,6 +1329,58 @@ impl App {
         self.present();
     }
 
+    fn audio_volume(&self) -> u8 {
+        if self.s.audio_muted {
+            0
+        } else {
+            self.s.audio_volume
+        }
+    }
+
+    fn audio_key(&mut self, key: KeyCode, repeat: bool) -> bool {
+        match key {
+            KeyCode::KeyM if self.mic_allowed => {
+                if !repeat {
+                    if self.mic_stream.take().is_none() {
+                        if let Some(sender) = &self.mic_sender {
+                            match audio::microphone(sender.clone()) {
+                                Ok(stream) => self.mic_stream = Some(stream),
+                                Err(e) => self.say(format!("Microphone: {e}"), true),
+                            }
+                        }
+                    }
+                    self.title();
+                }
+            }
+            KeyCode::KeyS | KeyCode::ArrowUp | KeyCode::ArrowDown if self.playback.is_some() => {
+                if key == KeyCode::KeyS {
+                    if !repeat {
+                        self.s.audio_muted = !self.s.audio_muted;
+                    }
+                } else {
+                    self.s.audio_muted = false;
+                    self.s.audio_volume = if key == KeyCode::ArrowUp {
+                        self.s.audio_volume.saturating_add(10).min(100)
+                    } else {
+                        self.s.audio_volume.saturating_sub(10)
+                    };
+                }
+                let volume = self.audio_volume();
+                if let Some(playback) = &self.playback {
+                    playback.volume(volume);
+                }
+                let text = if self.s.audio_muted {
+                    "Audio muted".into()
+                } else {
+                    format!("Audio volume: {volume}%")
+                };
+                self.say(text, false);
+            }
+            _ => return false,
+        }
+        true
+    }
+
     fn end_console(&mut self, why: String) {
         if self.captured {
             self.set_capture(false);
@@ -1300,6 +1390,9 @@ impl App {
         }
         self.to = None;
         self.dec = None;
+        self.playback = None;
+        self.mic_stream = None;
+        self.mic_sender = None;
         self.files.reset();
         self.resize_ok = false;
         self.clip_ok = false;
@@ -1670,6 +1763,16 @@ impl ApplicationHandler<UserEvent> for App {
                     }
                 }
                 if v["t"] == "hello" {
+                    self.mic_allowed = v["microphone"] == true;
+                    if !self.mic_allowed {
+                        self.mic_stream = None;
+                    }
+                    if v["audio"] == true && self.playback.is_none() {
+                        match audio::Playback::open(self.audio_volume()) {
+                            Ok(out) => self.playback = Some(out),
+                            Err(e) => self.say(format!("Audio output: {e}"), true),
+                        }
+                    }
                     let available = v["quality"].as_bool().unwrap_or(false);
                     if available && !self.quality.available && self.quality.manual() {
                         self.send(ToSession::Ctl(self.quality.message()));
@@ -1711,6 +1814,11 @@ impl ApplicationHandler<UserEvent> for App {
                 } else if v["t"] == "reconnecting" {
                     self.usb.allowed = false;
                     self.usb.detach();
+                    self.mic_allowed = false;
+                    self.mic_stream = None;
+                    if let Some(playback) = &mut self.playback {
+                        playback.reset();
+                    }
                     self.guest_cursor = cursor::Cursor::default();
                     self.guest_size = (0, 0);
                     self.quality.available = false;
@@ -1755,7 +1863,13 @@ impl ApplicationHandler<UserEvent> for App {
                     w.request_redraw();
                 }
             }
-            FromSession::Audio(..) => {}
+            FromSession::Audio(packet, at) => {
+                if at.elapsed() < Duration::from_millis(100) {
+                    if let Some(playback) = &mut self.playback {
+                        playback.packet(&packet);
+                    }
+                }
+            }
             FromSession::Closed(r) => {
                 eprintln!("console closed: {r}");
                 if self.from_window {
@@ -1938,6 +2052,13 @@ impl ApplicationHandler<UserEvent> for App {
                     return;
                 }
                 if let PhysicalKey::Code(k) = event.physical_key {
+                    if self.mods.control_key()
+                        && self.mods.alt_key()
+                        && event.state == ElementState::Pressed
+                        && self.audio_key(k, event.repeat)
+                    {
+                        return;
+                    }
                     let code = w3c_code(k);
                     if self.captured
                         && code == self.s.release_key
@@ -2251,10 +2372,13 @@ fn real_main(args: Args) -> Result<(), String> {
             Some(p) => p,
             None => terminal_password(&s)?,
         };
-        let t = net::tls(&s.client())?;
+        let mut options = s.client();
+        options.audio = args.play_audio;
+        options.microphone = args.microphone;
+        let t = net::tls(&options)?;
         let (api, st) = rt.block_on(async {
-            let api = net::Api::login(&s.client(), &t, &pw).await?;
-            let st = session::start(&s.client(), &api).await?;
+            let api = net::Api::login(&options, &t, &pw).await?;
+            let st = session::start(&options, &api).await?;
             Ok::<_, String>((api, st))
         })?;
         let report = headless(&s, &args, &rt, &api, st)?;
@@ -2293,6 +2417,10 @@ fn real_main(args: Args) -> Result<(), String> {
         pads: Arc::new(Mutex::new(None)),
         gamepads_started: false,
         dec: None,
+        playback: None,
+        mic_allowed: false,
+        mic_sender: None,
+        mic_stream: None,
         pic: (vec![], vec![], vec![], 0, 0),
         shown: yuv::Rect::default(),
         guest_size: (0, 0),

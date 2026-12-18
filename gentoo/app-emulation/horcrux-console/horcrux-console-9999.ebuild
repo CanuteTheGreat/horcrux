@@ -18,14 +18,16 @@ REQUIRED_USE="|| ( X wayland )"
 # Decoding uses the system FFmpeg libraries (libavcodec's native H.264
 # decoder) and the window system libraries, all loaded at run time; a client
 # app, so there is no init script or unit.
+DEPEND="media-libs/alsa-lib"
 RDEPEND="
+	${DEPEND}
 	media-video/ffmpeg
 	sys-apps/usbredir
 	x11-libs/libxkbcommon[X?,wayland?]
 	X? ( x11-libs/libX11 x11-libs/libXcursor x11-libs/libXi x11-libs/libXrandr )
 	wayland? ( dev-libs/wayland )
 "
-BDEPEND="virtual/rust"
+BDEPEND="virtual/rust dev-build/cmake virtual/pkgconfig"
 
 src_unpack() {
 	git-r3_src_unpack

@@ -47,8 +47,8 @@ Kotlin over the Rust core), **iOS** (`horcrux-ios`, Swift over the same core).
 | Clipboard (text, both ways) | yes | yes | T | - | - | - | T | P | Web: hx_console_guest_e2e both directions. Android and iOS copy guest text to the system clipboard and send local text on request. Desktop drops `Clip` (main.rs `FromSession::Clip(_) => {}`) and never sends `ToSession::Clip`. Clipboard images/files: none. Android: hx_console_android_e2e checks both directions against the guest X11 clipboard (xclip). |
 | File transfer (upload, download, browse) | yes | yes (drives) | T | T | P | P | T | P | Web + Lin: hx_console_guest_e2e / hx_console_files_native. Android: files sheet in the android e2e. iOS: guest folders, document picker uploads, and downloads with Save or Share. Win/Mac: shared code, no e2e. |
 | Printing (guest printer -> client) | yes | yes | T | T | P | P | P | - | Guest virtual PDF printer, job delivered over `files` (guest e2e, native files e2e). Android hands the PDF to the system print UI (PrintNotice/PdfPrintAdapter), not tested. |
-| Audio out (guest -> client) | yes | yes | T | - | - | - | T | P | Web: hx_console_e2e packets>50; Android AudioPlayer. Desktop client sets `audio: false` and drops `Audio`. iOS decodes Opus with AudioToolbox, no test. |
-| Audio in (client microphone -> guest) | yes | yes | - | - | - | - | - | - | The `VM.Console.Audio.Mic` privilege and `allow_mic` flag exist; nothing carries microphone audio. |
+| Audio out (guest -> client) | yes | yes | T | T | P | P | T | P | Web and Linux desktop: hx_console_e2e (440 Hz tone decoded; the desktop plays it to a virtual ALSA/Pulse device). Desktop: Opus playback via ALSA, WASAPI or Core Audio. Android: AudioPlayer. iOS: AudioToolbox. |
+| Audio in (client microphone -> guest) | yes | yes | - | T | P | P | - | - | Linux desktop: hx_console_e2e (a 997 Hz tone captured on the client is recorded by the guest). Desktop shares the default microphone over `audio_in` and QEMU D-Bus to the guest sound card. The ticket requires `VM.Console.Input` and `VM.Console.Audio.Mic`. |
 | USB device redirection | yes | yes | - | T | - | - | - | - | Linux desktop (picker Ctrl+Alt+U, headless `--usb-device`) bridges usbredir over a `usb` data channel to a hot-plugged `usb-redir` device. Needs `VM.Console.Input` + `VM.Console.USB` (view-only gets none). hx_console_usb_e2e: a QEMU USB disk local to a client VM enumerates in the guest, bytes read, gone after close; the picker UI itself is not UI-tested. |
 | Webcam redirection | yes | yes | - | T | - | - | - | - | A webcam is a USB video-class device: the Linux desktop picker labels it `webcam` and redirects it through the USB channel (same `VM.Console.USB` + `VM.Console.Input` gate). hx_console_usb_e2e: a virtual camera in the client VM (dummy_hcd + FunctionFS, video-class interfaces) reaches the guest with its video interfaces and is gone after close. Not covered: real UVC frames (QEMU and dummy_hcd cannot model a streaming UVC camera). |
 | Smart card | yes | yes | - | T | - | - | - | - | A CCID reader is a USB smart-card-class device: the Linux desktop picker labels it `smart card` and redirects the reader through the USB channel, so the guest's own pcscd/PC/SC stack talks to the real reader and card (same `VM.Console.USB` + `VM.Console.Input` gate). hx_console_usb_e2e: a QEMU usb-ccid reader with an emulated card in the client VM; the guest's `pcsc_scan` reports the reader with a card inserted, and the reader is gone after close. Not covered: a physical reader, and PIN/certificate use from guest applications. |
@@ -68,14 +68,12 @@ Kotlin over the Rust core), **iOS** (`horcrux-ios`, Swift over the same core).
 
 ## Reading the matrix
 
-The platform that matters most for the "compete with NoMachine/RDP" bar is the desktop client, and it is the thinnest: it has no clipboard,
-no audio and no dynamic resolution, although the node, the web client and the mobile apps already have most of them.
-Multi-monitor, microphone, webcam and smart card are missing everywhere.
+The platform that matters most for the "compete with NoMachine/RDP" bar is the desktop client; the rows above show what each platform has.
 
 ## Gaps in order of user value (plan)
 
 1. Desktop client: clipboard (text, both ways) and dynamic resolution. Small, client-only, protocol exists.
-2. Desktop client: audio playback; microphone path (client capture -> `audio_in` channel -> guest tools virtual source) once for the core, then per platform.
+2. Audio: verify desktop playback and microphone sharing on Windows and macOS, and extend microphone sharing to other clients.
 3. Session management in the core: list and end sessions, request a view-only session, exposed in the desktop client and FFI (Android/iOS call the same core).
 4. Multi-monitor: capture of every monitor in the guest tools (one stream per monitor or a composited layout), `monitors` in the ticket hello, desktop: one window per monitor or span; web/mobile: monitor switcher.
 5. USB redirection: node-side usbredir bridge on the VM (QEMU `usb-redir` over a chardev bridged to a `usb` data channel), client side per platform (libusb on desktop, UsbManager on Android; iOS has no raw USB access).

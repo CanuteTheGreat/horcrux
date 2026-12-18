@@ -23,10 +23,11 @@ KEYWORDS="amd64 arm64"
 RESTRICT="mirror strip"
 QA_PREBUILT="usr/bin/horcrux-console"
 
-# Everything below is loaded at run time (dlopen): the H.264 decoder from FFmpeg, the window system libraries.
+# The desktop client links ALSA and loads the video decoder and window libraries at run time.
 RDEPEND="
 	!app-emulation/horcrux-console
 	media-video/ffmpeg
+	media-libs/alsa-lib
 	sys-apps/usbredir
 	x11-libs/libxkbcommon
 	|| (

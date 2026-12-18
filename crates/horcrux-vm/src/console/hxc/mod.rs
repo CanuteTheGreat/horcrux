@@ -21,6 +21,7 @@ pub mod guest;
 pub mod input_route;
 pub mod keymap;
 pub mod local;
+mod microphone;
 pub mod pace;
 pub mod page;
 pub mod portmap;

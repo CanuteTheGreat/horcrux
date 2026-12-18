@@ -120,6 +120,25 @@ target bitrate, resolution scale and frame-rate limit for this session.
 The node applies its console profile, maximum encoding size and relay
 uplink caps. A data-saver cap, when enabled, also applies.
 
+## Sound and microphone
+
+A VM with a virtual sound card can play audio through the desktop's default
+output device. Press **Ctrl+Alt+S** to mute or unmute, or **Ctrl+Alt+Up/Down**
+to change the volume in 10-point steps. Set the starting level with
+`audio_volume` (0–100, default 100) and `audio_muted` in `console.toml`,
+or use `--volume` and `--mute`. Linux desktop audio uses ALSA.
+
+Press **Ctrl+Alt+M** to share the desktop's default microphone. The title
+shows when it is on. Sharing requires a VM sound card, audio enabled on
+the node, and a ticket with both `VM.Console.Input` and
+`VM.Console.Audio.Mic`. Use the guest's sound settings to select the
+virtual card's capture device. Sharing starts off and turns off when
+the connection ends or reconnects. Where several viewers share a microphone,
+the first active source feeds the guest until it stops.
+
+The browser console has a **Play sound** button for browsers that require a
+click before playing audio. The same button mutes playback.
+
 ## Files and printing
 
 When the session allows files (the console user has `VM.Console.Files` on the

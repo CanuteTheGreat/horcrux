@@ -56,6 +56,7 @@ pub struct SessionRequest {
     pub user: String,
     pub profile: ConsoleProfile,
     pub allow_input: bool,
+    pub allow_mic: bool,
     pub settings: ConsoleSettings,
     pub qmp_socket: PathBuf,
     pub candidate_ips: Vec<IpAddr>,
@@ -133,6 +134,7 @@ pub struct SessionStats {
     /// Id of this session's recording (C5), when it is recorded.
     pub recording: Option<String>,
     pub audio_packets: u64,
+    pub microphone_packets: u64,
     /// Gamepad states handed to the guest tools.
     pub gamepad_in: u64,
     /// Gamepad states received from the client (whether or not a guest
@@ -245,6 +247,7 @@ enum ToRtc {
     Rehello,
     Console(Vec<u8>),
     Audio(Vec<u8>),
+    MicrophoneReady(ChannelId, Option<super::microphone::Source>),
     /// The guest tools answered after the session started (just
     /// installed, or started at logon): start the guest streams.
     GuestLinked,
@@ -1640,7 +1643,7 @@ async fn compositor(
 
 /// The `ctl` hello: what this session offers the client. Sent again when
 /// the guest tools link up mid-session.
-fn hello_msg(ctx: &Ctx, audio: bool, absolute: bool) -> String {
+fn hello_msg(ctx: &Ctx, audio: bool, absolute: bool, microphone: bool) -> String {
     let (codec, backend, w, h) = ctx
         .stats
         .lock()
@@ -1665,6 +1668,7 @@ fn hello_msg(ctx: &Ctx, audio: bool, absolute: bool) -> String {
             && ctx.guest_can(|c| c.print),
         // Host-side audio (QEMU D-Bus) serves guests without tools too.
         "audio": audio && (ctx.req.settings.audio || ctx.guest_can(|c| c.audio)),
+        "microphone": microphone,
         "gamepad": ctx.req.allow_input && ctx.guest_can(|c| c.gamepad),
         "resize": ctx.req.allow_input && ctx.guest_can(|c| c.resize),
         "relative": ctx.guest_can(|c| c.relative_mouse),
@@ -1791,6 +1795,8 @@ async fn transport(
     let mut last_rx = Instant::now();
     let mut video: Option<(Mid, Pt, VideoCodec)> = None;
     let mut audio: Option<(Mid, Pt)> = None;
+    let mut mic_channel = None;
+    let mut microphone = None::<super::microphone::Source>;
     // session recording (C5): started with the first picture
     let mut rec: Option<super::record::Recorder> = None;
     let mut rec_failed = false;
@@ -2015,8 +2021,24 @@ async fn transport(
                         channels.insert(label.clone(), id);
                         labels.insert(id, label.clone());
                         if label == "ctl" {
-                            let hello = hello_msg(&ctx, audio.is_some(), absolute);
+                            let hello =
+                                hello_msg(&ctx, audio.is_some(), absolute, microphone.is_some());
                             pending_ctl.insert(0, hello);
+                        }
+                        if label == "audio_in"
+                            && mic_channel.is_none()
+                            && ctx.req.allow_input
+                            && ctx.req.allow_mic
+                            && settings.audio
+                        {
+                            mic_channel = Some(id);
+                            let tx = to_rtc_self.clone();
+                            let socket = ctx.req.qmp_socket.clone();
+                            let session = ctx.req.session_id.clone();
+                            tokio::spawn(async move {
+                                let source = super::qemu_dbus::microphone(&socket, session).await;
+                                let _ = tx.send(ToRtc::MicrophoneReady(id, source)).await;
+                            });
                         }
                         if label == "console" && serial_tx.is_none() {
                             if let Some(sock) = ctx.req.serial_socket.clone() {
@@ -2032,6 +2054,11 @@ async fn transport(
                         if let Some((_, bridge)) = usb.as_mut().filter(|(ch, _)| *ch == id) {
                             bridge.stop();
                         }
+                        if mic_channel == Some(id) {
+                            mic_channel = None;
+                            microphone = None;
+                            pending_ctl.push(hello_msg(&ctx, audio.is_some(), absolute, false));
+                        }
                     }
                     Event::ChannelData(d) => {
                         if let Some((id, bridge)) = usb.as_mut().filter(|(id, _)| *id == d.id) {
@@ -2039,6 +2066,14 @@ async fn transport(
                                 rtc.direct_api().close_data_channel(*id);
                                 bridge.stop();
                                 pending_ctl.push(r#"{"t":"usb-error","message":"USB channel received invalid data or became congested"}"#.into());
+                            }
+                            continue;
+                        }
+                        if mic_channel == Some(d.id) {
+                            if d.binary && microphone.as_ref().is_some_and(|m| m.push(&d.data)) {
+                                if let Ok(mut s) = ctx.stats.lock() {
+                                    s.microphone_packets += 1;
+                                }
                             }
                             continue;
                         }
@@ -2507,7 +2542,13 @@ async fn transport(
                         }
                     }
                     Some(ToRtc::Clip(m)) => pending_out.push_back(("clip", m.into_bytes(), false)),
-                    Some(ToRtc::Rehello) => pending_ctl.push(hello_msg(&ctx, audio.is_some(), absolute)),
+                    Some(ToRtc::MicrophoneReady(id, source)) => {
+                        if mic_channel == Some(id) {
+                            microphone = source;
+                            pending_ctl.push(hello_msg(&ctx, audio.is_some(), absolute, microphone.is_some()));
+                        }
+                    }
+                    Some(ToRtc::Rehello) => pending_ctl.push(hello_msg(&ctx, audio.is_some(), absolute, microphone.is_some())),
                     Some(ToRtc::Files(m)) => {
                         let acts = files.from_guest(m);
                         file_actions(&ctx, &files, acts, &mut pending_out);
@@ -2572,7 +2613,7 @@ async fn transport(
                         if audio.is_some() && settings.audio && ctx.guest_can(|c| c.audio) {
                             let _ = ctx.start_in_guest(gproto::Msg::StartAudio(start_audio_for(settings)));
                         }
-                        pending_ctl.push(hello_msg(&ctx, audio.is_some(), absolute));
+                        pending_ctl.push(hello_msg(&ctx, audio.is_some(), absolute, microphone.is_some()));
                     }
                     Some(ToRtc::CursorShape(m)) => cursor_shape = Some(m),
                     Some(ToRtc::CursorPosition(m)) => cursor_position = Some(m),

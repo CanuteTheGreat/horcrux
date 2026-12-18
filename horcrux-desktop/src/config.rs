@@ -41,6 +41,8 @@ pub struct Settings {
     /// guest tools: on click), `on`, `off`.
     pub relative_mouse: String,
     pub fullscreen: bool,
+    pub audio_volume: u8,
+    pub audio_muted: bool,
     pub gamepads: bool,
     /// How often gamepads are read where the system is polled (XInput on
     /// Windows, GameController on macOS); Linux reads evdev events.
@@ -107,6 +109,8 @@ impl Default for Settings {
             release_key: "ControlRight".into(),
             relative_mouse: "auto".into(),
             fullscreen: false,
+            audio_volume: 100,
+            audio_muted: false,
             gamepads: true,
             gamepad_poll_hz: 250,
             refresh_hz: 0,
@@ -158,6 +162,18 @@ pub struct Args {
     pub relative_mouse: Option<String>,
     #[arg(long)]
     pub refresh_hz: Option<u32>,
+    /// Guest audio volume (0–100).
+    #[arg(long)]
+    pub volume: Option<u8>,
+    /// Start with guest audio muted.
+    #[arg(long)]
+    pub mute: bool,
+    /// Headless: play the guest audio on the default output device.
+    #[arg(long, requires = "headless")]
+    pub play_audio: bool,
+    /// Headless: share the default microphone when the node permits it.
+    #[arg(long, requires = "headless")]
+    pub microphone: bool,
     /// Where downloads from the guest are saved.
     #[arg(long)]
     pub download_dir: Option<String>,
@@ -382,7 +398,8 @@ impl Settings {
             ca_pem: Vec::new(),
             cert_sha256: self.cert_sha256.clone(),
             connect_timeout_ms: self.connect_timeout_ms,
-            audio: false,
+            audio: true,
+            microphone: true,
             print_dir: self.print_path().to_string_lossy().into_owned(),
             view_only: self.view_only,
         }
@@ -446,6 +463,10 @@ impl Settings {
         if let Some(b) = args.open_print_jobs {
             s.open_print_jobs = b;
         }
+        if let Some(volume) = args.volume {
+            s.audio_volume = volume;
+        }
+        s.audio_muted |= args.mute;
         if args.fullscreen {
             s.fullscreen = true;
         }
@@ -492,6 +513,9 @@ impl Settings {
 
     /// The values that have to be right whether or not a target is set.
     pub fn validate_values(&self) -> Result<(), String> {
+        if self.audio_volume > 100 {
+            return Err("audio_volume must be 0 to 100".into());
+        }
         if !self.vm.is_empty() && !vm_id_ok(&self.vm) {
             return Err("vm must be a VM id".into());
         }

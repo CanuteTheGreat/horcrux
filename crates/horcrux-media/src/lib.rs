@@ -28,3 +28,5 @@ pub mod vtdec;
 #[cfg(unix)]
 pub mod x264;
 pub mod yuv;
+
+pub mod audio;

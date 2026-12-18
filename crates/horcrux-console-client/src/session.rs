@@ -54,7 +54,14 @@ pub enum FromSession {
     Closed(String),
 }
 
+/// Microphone wire format: 10 ms of 16 kHz mono signed PCM (little endian),
+/// preceded by a wrapping little-endian u32 sequence number.
+pub const MIC_RATE: u32 = 16_000;
+pub const MIC_SAMPLES: usize = MIC_RATE as usize / 100;
+pub type MicPacket = (Instant, [i16; MIC_SAMPLES]);
+
 pub struct Started {
+    pub mic: mpsc::Sender<MicPacket>,
     pub to: mpsc::UnboundedSender<ToSession>,
     pub from: smpsc::Receiver<FromSession>,
     pub session: String,
@@ -151,7 +158,7 @@ async fn allocate_relay(
 }
 
 /// The labels and delivery of the web client's channels.
-const CHANNELS: [(&str, bool, bool); 8] = [
+const CHANNELS: [(&str, bool, bool); 9] = [
     ("ctl", true, true),
     ("keys", true, true),
     ("input", false, false),
@@ -160,6 +167,7 @@ const CHANNELS: [(&str, bool, bool); 8] = [
     ("pad", false, false),
     ("console", true, true),
     ("files", true, true),
+    ("audio_in", false, false),
 ];
 
 fn local_ip_towards(peer: IpAddr) -> Option<IpAddr> {
@@ -249,6 +257,7 @@ pub async fn start(s: &Options, api: &Api) -> Result<Started, String> {
     .await?;
     let (link, sig) = link;
     let (to_tx, to_rx) = mpsc::unbounded_channel();
+    let (mic, mic_rx) = mpsc::channel(4);
     let (from_tx, from_rx) = smpsc::channel();
     let session = link.session.clone();
     let path = link.path;
@@ -260,10 +269,12 @@ pub async fn start(s: &Options, api: &Api) -> Result<Started, String> {
         link,
         grant,
         to_rx,
+        mic_rx,
         from_tx,
         sig,
     ));
     Ok(Started {
+        mic,
         to: to_tx,
         from: from_rx,
         session,
@@ -335,6 +346,9 @@ where
         .then(|| api_sdp.add_media(MediaKind::Audio, Direction::RecvOnly, None, None, None));
     let mut ids: HashMap<String, ChannelId> = HashMap::new();
     for (label, ordered, reliable) in CHANNELS {
+        if label == "audio_in" && !(s.microphone && t["input"] == true && t["microphone"] == true) {
+            continue;
+        }
         let id = api_sdp.add_channel_with_config(ChannelConfig {
             label: label.into(),
             ordered,
@@ -411,12 +425,14 @@ fn user_ended(reason: &str) -> bool {
 /// the guest now: `ctl` `{"t":"reconnecting","reason"}` while it tries,
 /// `{"t":"resumed","session","node"}` when it is back. Ends with
 /// `Closed` when the user closes it or it cannot come back.
+#[allow(clippy::too_many_arguments)]
 async fn supervise(
     s: Options,
     res: net::Resumer,
     mut link: Link,
     grant: Grant,
     mut to: mpsc::UnboundedReceiver<ToSession>,
+    mut mic: mpsc::Receiver<MicPacket>,
     from: smpsc::Sender<FromSession>,
     sig: net::Signalling,
 ) {
@@ -431,6 +447,7 @@ async fn supervise(
         let reason = run(
             link,
             &mut to,
+            &mut mic,
             from.clone(),
             timeout,
             grant.clone(),
@@ -528,13 +545,14 @@ fn chrono_now() -> i64 {
 async fn run(
     link: Link,
     to: &mut mpsc::UnboundedReceiver<ToSession>,
+    mic: &mut mpsc::Receiver<MicPacket>,
     from: smpsc::Sender<FromSession>,
     connect_timeout: Duration,
     grant: Grant,
     print_dir: &crate::files::PrintDir,
 ) -> String {
     let mut files = crate::files::FileClient::new(print_dir.clone());
-    let r = run_link(link, to, &from, connect_timeout, grant, &mut files).await;
+    let r = run_link(link, to, mic, &from, connect_timeout, grant, &mut files).await;
     for e in files.fail_all(&format!("the connection ended ({r})")) {
         let _ = from.send(FromSession::File(e));
     }
@@ -544,6 +562,7 @@ async fn run(
 async fn run_link(
     link: Link,
     to: &mut mpsc::UnboundedReceiver<ToSession>,
+    mic: &mut mpsc::Receiver<MicPacket>,
     from: &smpsc::Sender<FromSession>,
     connect_timeout: Duration,
     grant: Grant,
@@ -564,6 +583,8 @@ async fn run_link(
     let ch_of_peer: HashMap<SocketAddr, u16> = peers.iter().map(|(c, p)| (*p, *c)).collect();
     let mut open: HashMap<ChannelId, String> = HashMap::new();
     let mut seq: u32 = 0;
+    let mut mic_seq = 0u32;
+    let mut mic_allowed = false;
     let mut buf = vec![0u8; 65536];
     let mut tbuf = vec![0u8; 65536];
     let started = Instant::now();
@@ -711,6 +732,9 @@ async fn run_link(
                             continue;
                         }
                         if let Ok(v) = serde_json::from_slice::<Value>(&d.data) {
+                            if label == "ctl" && v["t"] == "hello" {
+                                mic_allowed = v["microphone"] == true;
+                            }
                             if label == "ctl" && v["t"] == "grant" {
                                 note_grant(
                                     &grant,
@@ -875,6 +899,24 @@ async fn run_link(
                             let _ = tokio::time::timeout(Duration::from_secs(2), c.refresh(0)).await;
                         }
                         return "closed by the user".into();
+                    }
+                }
+            }
+            Some((at, samples)) = mic.recv() => {
+                if mic_allowed && at.elapsed() < Duration::from_millis(50) {
+                    if let Some(mut channel) = ids.get("audio_in").filter(|id| open.contains_key(id))
+                        .and_then(|id| rtc.channel(*id))
+                    {
+                        let mut data = [0; 4 + MIC_SAMPLES * 2];
+                        data[..4].copy_from_slice(&mic_seq.to_le_bytes());
+                        for (i, sample) in samples.iter().enumerate() {
+                            data[4 + i * 2..6 + i * 2].copy_from_slice(&sample.to_le_bytes());
+                        }
+                        // Real-time data is dropped when the channel is busy.
+                        if channel.buffered_amount() < data.len() * 3 {
+                            let _ = channel.write(true, &data);
+                        }
+                        mic_seq = mic_seq.wrapping_add(1);
                     }
                 }
             }

@@ -55,7 +55,8 @@ iconutil -c icns -o "$APP/Contents/Resources/HorcruxConsole.icns" "$IS"
 cp packaging/linux/horcrux-console.toml "$APP/Contents/Resources/console.toml.example"
 cp LICENSE "$APP/Contents/Resources/LICENSE"
 if [ -n "${APP_SIGN_IDENTITY:-}" ]; then
-  codesign --force --options runtime --timestamp --sign "$APP_SIGN_IDENTITY" "$APP"   # hardened runtime: needed for notarization
+  codesign --force --options runtime --timestamp \
+    --entitlements packaging/macos/console-entitlements.plist --sign "$APP_SIGN_IDENTITY" "$APP"
 else
   codesign --force --sign - "$APP"
 fi

@@ -11,6 +11,8 @@ name = "horcrux-console"
 path = "src/main.rs"
 
 [dependencies]
+cpal = "=0.16.0"
+opus = "0.4"
 horcrux-media = { path = "../crates/horcrux-media" }
 horcrux-console-client = { path = "../crates/horcrux-console-client" }
 tokio = { workspace = true }

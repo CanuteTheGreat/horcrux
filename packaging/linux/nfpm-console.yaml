@@ -58,6 +58,7 @@ overrides:
       - libc6 (>= 2.35)
       - libavcodec62 | libavcodec61 | libavcodec60 | libavcodec59 | libavcodec58 | libavcodec-extra62 | libavcodec-extra61 | libavcodec-extra60 | libavcodec-extra59 | libavcodec-extra58
       - libxkbcommon0
+      - libasound2 | libasound2t64
     recommends:
       - libxkbcommon-x11-0
       - libx11-6
@@ -70,6 +71,7 @@ overrides:
     depends:
       - (libavcodec.so.62()(64bit) or libavcodec.so.61()(64bit) or libavcodec.so.60()(64bit) or libavcodec.so.59()(64bit) or libavcodec.so.58()(64bit))
       - libxkbcommon.so.0()(64bit)
+      - alsa-lib
       # Fedora's libavcodec-free has no native H.264 decoder: it decodes with Cisco's OpenH264
       # (fedora-cisco-openh264 repository, enabled by default); RPM Fusion's ffmpeg-libs has its own
       - (ffmpeg-libs or openh264)

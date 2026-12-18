@@ -21,6 +21,7 @@ a real Chromium through the node's WebRTC client page:
 Latency: input-to-picture (client sends input -> changed frame decoded in
 the browser) and data-channel RTT, printed as `LATENCY {...}` lines.
 """
+from contextlib import nullcontext
 import json
 import os
 import re
@@ -177,18 +178,6 @@ call("POST", "/acl", {"path": "/vms", "subject_type": "user", "subject": "hxcvie
      token=ADMIN, ok=(200, 201, 409))
 _, roles = call("GET", "/roles", token=ADMIN)
 check(any(r.get("name") == "HxcViewer" for r in roles), "a view-only role exists for the RBAC checks")
-
-# ---------------------------------------------------------------- Linux VM
-VM = "hxc-linux"
-# Pre-OS check on Tiny Core's boot prompt, relative (PS/2) mouse; the
-# Alpine and Windows guests then use the default USB tablet.
-make_vm(VM, ISO, 768, relative_mouse=True)
-argv = " ".join(qemu_cmdline(VM))
-check("-display dbus,p2p=yes" in argv, "the VM runs with QEMU's D-Bus display")
-check("-vnc 127.0.0.1:" in argv, "the classic VNC console is still configured")
-_, avail = call("GET", f"/console/{VM}/hxc/status", token=ADMIN)
-check(avail["available"], f"console status: available ({avail['encoder']})")
-RESULTS["encoder_caps"] = avail["encoder"]
 
 from playwright.sync_api import sync_playwright  # noqa: E402
 
@@ -431,6 +420,198 @@ def native_cursor_and_quality(page, vm, type_text):
                 client.wait(timeout=10)
 
 
+
+
+def code_of(c):
+    return {" ": "Space", "-": "Minus", "/": "Slash", ".": "Period", "\n": "Enter", ";": "Semicolon",
+            "=": "Equal", ",": "Comma"}.get(
+        c, f"Digit{c}" if c.isdigit() else f"Key{c.upper()}")
+
+SHIFTED = {">": "Period", "_": "Minus", "*": "Digit8", "%": "Digit5", ":": "Semicolon", "&": "Digit7"}
+
+def keystroke(c):
+    if c in SHIFTED:
+        return ("window.hxc.sendKey('ShiftLeft', true);" + key(SHIFTED[c])
+                + "window.hxc.sendKey('ShiftLeft', false);")
+    return key(code_of(c))
+
+def type_text(page, text, measure=None):
+    for c in text:
+        if measure is None:
+            page.evaluate(keystroke(c))
+            time.sleep(0.06)
+        else:
+            measure.append(trial(page, keystroke(c), timeout=4))
+            time.sleep(0.15)
+
+def run_audio(browser, admin):
+    # ------------------------------------------------------------ guest audio
+    # A guest that plays sound, no guest tools: the sound card's PCM goes
+    # through QEMU's D-Bus audio to the node, FFmpeg/libopus, and the
+    # session's WebRTC audio track. The browser's own receive statistics
+    # must count packets AND audio energy (a silent stream fails), measured
+    # against the same session before the guest plays.
+    from hx_console_audio_native import desktop_audio
+    AUDIO_ISO = os.environ.get("HXC_AUDIO_ISO", "")
+    if AUDIO_ISO:
+        AVM = "hxc-audio"
+        make_vm(AVM, AUDIO_ISO, 512, sound="intel-hda")
+        aargv = " ".join(qemu_cmdline(AVM))
+        check("-audiodev dbus" in aargv and "audiodev=snd0" in aargv.split("-display", 1)[-1].split(" ", 2)[1]
+              and "hda-duplex" in aargv,
+              "the audio VM's sound card plays into QEMU's D-Bus audio (-audiodev dbus named by -display dbus, "
+              "intel-hda + hda-duplex)")
+        page = open_console(admin, AVM, "audio")
+
+        def send_text(text):
+            type_text(page, text)
+
+        check(page.evaluate("window.hxc.hello.audio") is True, "the session offers an audio track for a VM with a sound card")
+        time.sleep(int(os.environ.get("HXC_ALPINE_BOOT_SECS", "40")))
+        send_text("root\n")
+        time.sleep(3)
+        # the data dir on the boot CD carries alsa-utils (no network here)
+        # and play.sh (driver, packages, mixer; `play.sh tone` plays)
+        send_text("sh /media/*/hxapk/play.sh\n")
+        time.sleep(20)
+        page.screenshot(path=f"{OUT}/audio-setup.png")
+        send_text("clear\n")
+        time.sleep(3)
+
+        def audio_stats():
+            return page.evaluate("""async () => {
+              const st = await window.hxc.pc.getStats(); let r = {packets: 0, energy: 0, level: 0, samples: 0};
+              st.forEach(s => { if (s.type === 'inbound-rtp' && s.kind === 'audio')
+                r = {packets: s.packetsReceived || 0, energy: s.totalAudioEnergy || 0, level: s.audioLevel || 0,
+                     samples: s.totalSamplesReceived || 0}; });
+              return r; }""")
+        sound = page.locator("#btn-audio")
+        sound.wait_for(state="visible")
+        page.wait_for_function("!window.hxc.audioEl.paused")
+        sound.click()
+        check(page.evaluate("window.hxc.audioEl.muted"), "the browser sound button mutes guest audio")
+        sound.click()
+        check(page.evaluate("!window.hxc.audioEl.paused && !window.hxc.audioEl.muted"),
+              "the browser sound button starts guest audio")
+        page.evaluate("""() => {
+          const context = new AudioContext();
+          const analyser = context.createAnalyser();
+          const source = context.createMediaStreamSource(window.hxc.audioEl.srcObject);
+          source.connect(analyser);
+          analyser.fftSize = 4096;
+          window.testAudioPeak = () => {
+            const bins = new Float32Array(analyser.frequencyBinCount);
+            analyser.getFloatFrequencyData(bins);
+            let peak = 1;
+            for (let i = 2; i < bins.length; ++i) if (bins[i] > bins[peak]) peak = i;
+            return bins[peak] > -45 ? peak * context.sampleRate / analyser.fftSize : 0;
+          };
+          return context.resume();
+        }""")
+
+        def audio_sessions():
+            return call("GET", f"/console/{AVM}/hxc/sessions", token=ADMIN)[1]
+
+        binary = os.environ.get("HXC_DESKTOP_BIN")
+        serial = next(a.split("logfile=", 1)[1].split(",")[0] for a in qemu_cmdline(AVM)
+                      if "id=serial0," in a)
+        native = (desktop_audio(check, RESULTS, OUT, BASE, AVM, binary, audio_sessions, send_text, serial)
+                  if binary else nullcontext())
+        with native:
+            a0 = audio_stats()
+            time.sleep(3)
+            a1 = audio_stats()
+            quiet_energy = a1["energy"] - a0["energy"]
+            send_text("sh /media/*/hxapk/play.sh tone\n")
+            hz = page.wait_for_function("""() => {
+              const hz = window.testAudioPeak();
+              return Math.abs(hz - 440) < 15 && hz;
+            }""", timeout=15000).json_value()
+            check(abs(hz - 440) < 15, f"the browser decodes the guest's 440 Hz tone ({hz:.1f} Hz)")
+            time.sleep(8)
+            a2 = audio_stats()
+        _, asess = call("GET", f"/console/{AVM}/hxc/sessions", token=ADMIN, ok=None)
+        node_packets = asess[0]["stats"]["audio_packets"] if asess else None
+        played = {"packets": a2["packets"] - a1["packets"], "energy": round(a2["energy"] - a1["energy"], 4),
+                  "seconds": 8, "quiet_energy": round(quiet_energy, 6), "node_audio_packets": node_packets,
+                  "level_after": a2["level"]}
+        RESULTS["guest_audio"] = played
+        print("AUDIO " + json.dumps(played), flush=True)
+        if played["packets"] <= 50 or played["energy"] <= max(0.01, 10 * quiet_energy):
+            page.screenshot(path=f"{OUT}/audio-failed.png")
+        check(played["packets"] > 50,
+              f"the browser receives the guest's sound on the WebRTC audio track ({played['packets']} Opus packets "
+              f"in 8 s while the guest played a 440 Hz tone, node sent {node_packets})")
+        check(played["energy"] > max(0.01, 10 * quiet_energy),
+              f"the received audio is not silence (totalAudioEnergy +{played['energy']} while playing vs "
+              f"+{played['quiet_energy']} in 3 s before)")
+        # A user who has the mic privilege but lacks VM.Console.Input must
+        # receive a view-only ticket and be unable to inject valid mic frames.
+        call("POST", "/roles", {"name": "HxcViewMic", "description": "view without input",
+                                 "privileges": ["VM.Audit", "VM.Console", "VM.Console.Audio.Mic"]}, token=ADMIN)
+        call("POST", "/acl", {"path": f"/vms/{AVM}", "subject_type": "user", "subject": "hxcview",
+                             "role": "HxcViewMic"}, token=ADMIN)
+        mic_viewer = login_context(browser, "hxcview", "Hxc-e2e-pass-1")
+        mic_viewer.add_init_script("""(() => {
+          const create = RTCPeerConnection.prototype.createDataChannel;
+          RTCPeerConnection.prototype.createDataChannel = function (label, opts) {
+            if (label === "ctl") window.testMic = create.call(this, "audio_in",
+                {ordered: false, maxRetransmits: 0});
+            return create.call(this, label, opts);
+          };
+          const fetchTicket = window.fetch;
+          window.fetch = async (...args) => {
+            const response = await fetchTicket(...args);
+            if (typeof args[0] === "string" && args[0].endsWith("/hxc/ticket"))
+              window.testTicketMic = (await response.clone().json()).microphone;
+            return response;
+          };
+        })();""")
+        denied = open_console(mic_viewer, AVM, "audio-view-only")
+        denied.wait_for_function("window.testMic?.readyState === 'open'")
+        check(denied.evaluate("window.testTicketMic === false && window.hxc.hello.microphone === false"),
+              "a view-only ticket disallows microphone sharing even with VM.Console.Audio.Mic")
+        denied.evaluate("""async () => {
+          for (let seq = 0; seq < 30; ++seq) {
+            const data = new DataView(new ArrayBuffer(324));
+            data.setUint32(0, seq, true);
+            for (let i = 0; i < 160; ++i) data.setInt16(4 + 2*i, 10000 * Math.sin((i + seq * 160) / 10), true);
+            window.testMic.send(data.buffer);
+            await new Promise(resolve => setTimeout(resolve, 10));
+          }
+        }""")
+        session = denied.evaluate("window.hxc.hello.session")
+        check(any(s["id"] == session and s["stats"]["microphone_packets"] == 0 for s in audio_sessions()),
+              "the node discards microphone PCM sent directly by a view-only client")
+        mic_viewer.close()
+        page.close()
+        call("POST", f"/vms/{AVM}/stop", token=ADMIN, ok=None)
+
+
+if os.environ.get("HXC_AUDIO_ONLY") == "1":
+    check(os.environ.get("HXC_AUDIO_ISO"), "the Alpine audio fixture is available")
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(args=["--autoplay-policy=no-user-gesture-required"])
+        run_audio(browser, login_context(browser, "admin", "admin"))
+        browser.close()
+    with open(f"{OUT}/results.json", "w") as report:
+        json.dump(RESULTS, report, indent=1)
+    print("PASS hx_console_e2e audio", flush=True)
+    sys.exit(0)
+
+
+# ---------------------------------------------------------------- Linux VM
+VM = "hxc-linux"
+# Pre-OS check on Tiny Core's boot prompt, relative (PS/2) mouse; the
+# Alpine and Windows guests then use the default USB tablet.
+make_vm(VM, ISO, 768, relative_mouse=True)
+argv = " ".join(qemu_cmdline(VM))
+check("-display dbus,p2p=yes" in argv, "the VM runs with QEMU's D-Bus display")
+check("-vnc 127.0.0.1:" in argv, "the classic VNC console is still configured")
+_, avail = call("GET", f"/console/{VM}/hxc/status", token=ADMIN)
+check(avail["available"], f"console status: available ({avail['encoder']})")
+RESULTS["encoder_caps"] = avail["encoder"]
+
 with sync_playwright() as pw:
     browser = pw.chromium.launch(args=["--autoplay-policy=no-user-gesture-required"])
     admin = login_context(browser, "admin", "admin")
@@ -475,38 +656,16 @@ with sync_playwright() as pw:
     page.screenshot(path=f"{OUT}/linux-login.png")
     g = page.evaluate("window.hxc.guest")
 
-    def code_of(c):
-        return {" ": "Space", "-": "Minus", "/": "Slash", ".": "Period", "\n": "Enter", ";": "Semicolon",
-                "=": "Equal", ",": "Comma"}.get(
-            c, f"Digit{c}" if c.isdigit() else f"Key{c.upper()}")
-
-    SHIFTED = {">": "Period", "_": "Minus", "*": "Digit8", "%": "Digit5", ":": "Semicolon", "&": "Digit7"}
-
-    def keystroke(c):
-        if c in SHIFTED:
-            return ("window.hxc.sendKey('ShiftLeft', true);" + key(SHIFTED[c])
-                    + "window.hxc.sendKey('ShiftLeft', false);")
-        return key(code_of(c))
-
-    def type_text(text, measure=None):
-        for c in text:
-            if measure is None:
-                page.evaluate(keystroke(c))
-                time.sleep(0.06)
-            else:
-                measure.append(trial(page, keystroke(c), timeout=4))
-                time.sleep(0.15)
-
     # The framebuffer console blinks its cursor (a new picture every
     # ~200 ms): the first command stops that, so "nothing changed" means
     # something from here on.
-    type_text("root\n")
+    type_text(page, "root\n")
     time.sleep(3)
-    type_text("echo 0 >/sys/class/graphics/fbcon/cursor_blink\n")
+    type_text(page, "echo 0 >/sys/class/graphics/fbcon/cursor_blink\n")
     check(wait_static(page, quiet_ms=2000, timeout=30),
           "logged in on the Alpine console; the picture is still once the cursor stops blinking")
     oskeys = []
-    type_text("echo hello", measure=oskeys)
+    type_text(page, "echo hello", measure=oskeys)
     got = len([x for x in oskeys if x is not None])
     check(got >= 8, f"keyboard input reaches the running OS ({got}/10 keystrokes echoed at the shell)")
     latency_summary("os_key_input_to_picture", oskeys)
@@ -525,7 +684,7 @@ with sync_playwright() as pw:
         st = stage_summary(page, "os_key_stages_long", len([x for x in extra if x is not None]))
         check(st["held_in_browser"] == 0,
               f"no keystroke picture of the long series waits in the browser ({st['held_in_browser']} held)")
-    type_text("\nod -tx1 -w3 -v /dev/input/mice\n")
+    type_text(page, "\nod -tx1 -w3 -v /dev/input/mice\n")
     wait_static(page, quiet_ms=1500, timeout=30)
     page.screenshot(path=f"{OUT}/linux-od.png")
 
@@ -694,66 +853,9 @@ with sync_playwright() as pw:
     check("ConsoleSessionStarted" in text and "ConsoleAccessDenied" in text,
           "console sessions and refused tickets are in the audit log")
 
-    # ------------------------------------------------------------ guest audio
-    # A guest that plays sound, no guest tools: the sound card's PCM goes
-    # through QEMU's D-Bus audio to the node, FFmpeg/libopus, and the
-    # session's WebRTC audio track. The browser's own receive statistics
-    # must count packets AND audio energy (a silent stream fails), measured
-    # against the same session before the guest plays.
-    AUDIO_ISO = os.environ.get("HXC_AUDIO_ISO", "")
-    if AUDIO_ISO:
+    if os.environ.get("HXC_AUDIO_ISO"):
         call("POST", f"/vms/{VM}/stop", token=ADMIN, ok=None)
-        AVM = "hxc-audio"
-        make_vm(AVM, AUDIO_ISO, 512, sound="intel-hda")
-        aargv = " ".join(qemu_cmdline(AVM))
-        check("-audiodev dbus" in aargv and "audiodev=snd0" in aargv.split("-display", 1)[-1].split(" ", 2)[1]
-              and "hda-duplex" in aargv,
-              "the audio VM's sound card plays into QEMU's D-Bus audio (-audiodev dbus named by -display dbus, "
-              "intel-hda + hda-duplex)")
-        page = open_console(admin, AVM, "audio")
-        check(page.evaluate("window.hxc.hello.audio") is True, "the session offers an audio track for a VM with a sound card")
-        time.sleep(int(os.environ.get("HXC_ALPINE_BOOT_SECS", "40")))
-        type_text("root\n")
-        time.sleep(3)
-        # the data dir on the boot CD carries alsa-utils (no network here)
-        # and play.sh (driver, packages, mixer; `play.sh tone` plays)
-        type_text("sh /media/*/hxapk/play.sh\n")
-        time.sleep(20)
-        page.screenshot(path=f"{OUT}/audio-setup.png")
-        type_text("clear\n")
-        time.sleep(3)
-
-        def audio_stats():
-            return page.evaluate("""async () => {
-              const st = await window.hxc.pc.getStats(); let r = {packets: 0, energy: 0, level: 0, samples: 0};
-              st.forEach(s => { if (s.type === 'inbound-rtp' && s.kind === 'audio')
-                r = {packets: s.packetsReceived || 0, energy: s.totalAudioEnergy || 0, level: s.audioLevel || 0,
-                     samples: s.totalSamplesReceived || 0}; });
-              return r; }""")
-        a0 = audio_stats()
-        time.sleep(3)
-        a1 = audio_stats()
-        quiet_energy = a1["energy"] - a0["energy"]
-        type_text("sh /media/*/hxapk/play.sh tone\n")
-        time.sleep(8)
-        a2 = audio_stats()
-        _, asess = call("GET", f"/console/{AVM}/hxc/sessions", token=ADMIN, ok=None)
-        node_packets = asess[0]["stats"]["audio_packets"] if asess else None
-        played = {"packets": a2["packets"] - a1["packets"], "energy": round(a2["energy"] - a1["energy"], 4),
-                  "seconds": 8, "quiet_energy": round(quiet_energy, 6), "node_audio_packets": node_packets,
-                  "level_after": a2["level"]}
-        RESULTS["guest_audio"] = played
-        print("AUDIO " + json.dumps(played), flush=True)
-        if played["packets"] <= 50 or played["energy"] <= max(0.01, 10 * quiet_energy):
-            page.screenshot(path=f"{OUT}/audio-failed.png")
-        check(played["packets"] > 50,
-              f"the browser receives the guest's sound on the WebRTC audio track ({played['packets']} Opus packets "
-              f"in 8 s while the guest played a 440 Hz tone, node sent {node_packets})")
-        check(played["energy"] > max(0.01, 10 * quiet_energy),
-              f"the received audio is not silence (totalAudioEnergy +{played['energy']} while playing vs "
-              f"+{played['quiet_energy']} in 3 s before)")
-        page.close()
-        call("POST", f"/vms/{AVM}/stop", token=ADMIN, ok=None)
+        run_audio(browser, admin)
 
     if os.environ.get("HXC_DESKTOP_BIN"):
         call("POST", f"/vms/{VM}/stop", token=ADMIN, ok=None)
@@ -765,7 +867,7 @@ with sync_playwright() as pw:
         time.sleep(3)
         type_text("modprobe virtio-gpu\n")
         time.sleep(3)
-        native_cursor_and_quality(page, CVM, type_text)
+        native_cursor_and_quality(page, CVM, lambda text: type_text(page, text))
         page.close()
         call("POST", f"/vms/{CVM}/stop", token=ADMIN, ok=None)
 

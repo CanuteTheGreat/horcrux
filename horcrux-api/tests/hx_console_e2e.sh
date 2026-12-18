@@ -7,6 +7,7 @@
 # Env:   HXC_CACHE (ISO cache, default ~/.cache/hxc), HXC_WIN_ISO (optional
 #        Windows ISO: also view Windows Setup), HXC_OUT (screenshots/results),
 #        HXC_PW_PY (python with playwright; installed into /tmp/hxc-pw if unset)
+#        HXC_AUDIO_ONLY=1 (only the Alpine audio checks), HXC_DESKTOP_BIN (desktop audio e2e)
 set -euo pipefail
 BIN=$(readlink -f "${1:?usage: $0 <horcrux-api binary> [ui dist dir]}")
 UI=${2:-}
@@ -58,16 +59,19 @@ fi
 
 # Tiny Core Linux: a ~25 MB ISO that boots to an X desktop (test fixture,
 # downloaded at test time; GPL, not shipped).
-ISO="$CACHE/TinyCore-current.iso"
-if [ ! -s "$ISO" ]; then
-  for v in 17.x 16.x 15.x; do
-    if curl -fsSL --retry 3 -o "$ISO.part" "http://tinycorelinux.net/$v/x86/release/TinyCore-current.iso"; then
-      mv "$ISO.part" "$ISO"; break
-    fi
-  done
+mkdir -p "$DATA/images"
+if [ "${HXC_AUDIO_ONLY:-0}" != 1 ]; then
+  ISO="$CACHE/TinyCore-current.iso"
+  if [ ! -s "$ISO" ]; then
+    for v in 17.x 16.x 15.x; do
+      if curl -fsSL --retry 3 -o "$ISO.part" "http://tinycorelinux.net/$v/x86/release/TinyCore-current.iso"; then
+        mv "$ISO.part" "$ISO"; break
+      fi
+    done
+  fi
+  [ -s "$ISO" ] || { echo "FAIL cannot download the Tiny Core ISO"; exit 1; }
+  cp "$ISO" "$DATA/images/tinycore.iso"
 fi
-[ -s "$ISO" ] || { echo "FAIL cannot download the Tiny Core ISO"; exit 1; }
-mkdir -p "$DATA/images" && cp "$ISO" "$DATA/images/tinycore.iso"
 # Alpine "virt" ISO (~70 MB, root console without a password): the in-OS
 # keyboard, pointer and click checks read /dev/input/mice in the guest.
 # Tiny Core's X server ignores QEMU's pointer devices, so it only serves the
@@ -87,7 +91,7 @@ cp "$AISO" "$DATA/images/alpine-virt.iso"
 
 # Enable the native Xvfb checks when a desktop app was built. The same Alpine
 # guest drives the virtio-gpu cursor plane from a small static test program.
-if [ -n "${HXC_DESKTOP_BIN:-}" ]; then
+if [ -n "${HXC_DESKTOP_BIN:-}" ] && [ "${HXC_AUDIO_ONLY:-0}" != 1 ]; then
   cc -Wall -Wextra -Werror -static -I/usr/include/libdrm \
     "$HERE/hx_console_cursor_guest.c" -o "$DATA/hxcursor"
   xorriso -indev "$AISO" -outdev "$DATA/images/alpine-cursor.iso" \

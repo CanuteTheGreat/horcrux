@@ -77,7 +77,7 @@ jobs:
           done
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
             build-essential clang libvirt-dev libpam0g-dev qemu-system-x86 qemu-utils \
-            qemu-system-modules-opengl ffmpeg ovmf python3-venv curl \
+            qemu-system-modules-opengl ffmpeg ovmf python3-venv curl cmake libasound2-dev libasound2-plugins pulseaudio pulseaudio-utils \
             libdrm-dev xorriso xvfb xauth xdotool imagemagick libxkbcommon-x11-0
           ls -l /dev/kvm
           qemu-system-x86_64 -display help | grep -x dbus
@@ -93,7 +93,7 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-cargo-hx-console-
 
-      - name: Build horcrux-api (all features) and the web UI
+      - name: Build horcrux-api (all features), the desktop client and the web UI
         run: |
           cargo build -p horcrux-api --all-features
           cargo build -p horcrux-desktop
@@ -236,7 +236,7 @@ jobs:
           done
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
             build-essential clang libvirt-dev libpam0g-dev qemu-system-x86 qemu-utils \
-            qemu-system-modules-opengl ffmpeg python3-venv curl iproute2 iptables
+            qemu-system-modules-opengl ffmpeg python3-venv curl iproute2 iptables cmake libasound2-dev
           ls -l /dev/kvm
 
       - name: Cache cargo registry

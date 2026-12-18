@@ -50,6 +50,8 @@ pub struct Options {
     pub connect_timeout_ms: u64,
     /// Receive the guest's audio (Opus) as well as video.
     pub audio: bool,
+    /// Negotiate microphone transport when the node grants microphone access.
+    pub microphone: bool,
     /// Where print jobs of the guest's Horcrux printer are saved (C5);
     /// empty = a `horcrux-console-print` folder in the temporary directory.
     pub print_dir: String,
@@ -70,6 +72,7 @@ impl Default for Options {
             cert_sha256: String::new(),
             connect_timeout_ms: 15_000,
             audio: false,
+            microphone: false,
             print_dir: String::new(),
             view_only: false,
         }
