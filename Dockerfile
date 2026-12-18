@@ -65,7 +65,7 @@ RUN getuto >/dev/null 2>&1 || true; \
     mkdir -p /etc/portage/binrepos.conf; \
     printf '[gentoo]\npriority = 1\nsync-uri = https://distfiles.gentoo.org/releases/%s\nlocation = /var/cache/binhost/gentoo\nverify-signature = true\n' \
       "$gentoo_bh" > /etc/portage/binrepos.conf/gentoobinhost.conf; \
-    (curl -fsSL --retry 3 https://f002.backblazeb2.com/file/ctg-binhost/ctg-binhost-setup.sh \
+    (curl -fsSL --retry 3 https://binhost.canutethegreat.com/ctg-binhost-setup.sh \
       | sh -s -- --arch "$ctg_arch" --init systemd) \
       || echo "ctg binhost not configured (official binhost only)"; \
     ls /etc/portage/binrepos.conf/

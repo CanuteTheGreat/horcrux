@@ -300,7 +300,7 @@ class PRun(ZE.ZRun):
         self.step("t2-kernel-has-zfs-ko-and-apple-bce-modules", "ZFSKO /lib/modules" in o and "T2KO /lib/modules" in o, flat[:300])
         m = re.search(r"(?m)^INITRD (\d+)$", o)
         self.step("t2-initramfs-lists-apple-bce-and-hid-apple", bool(m) and int(m.group(1)) >= 4, flat[:300])
-        self.step("t2-binrepo-written-by-the-layer", "ctg-binhost/amd64/t2" in o, flat[:300])
+        self.step("t2-binrepo-written-by-the-layer", "/amd64/t2" in o, flat[:300])
 
     def desktop_profile_checks(self, vm):
         u = self.user

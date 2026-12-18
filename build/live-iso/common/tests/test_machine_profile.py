@@ -303,8 +303,8 @@ class Layers(unittest.TestCase):
         """a GNOME edition on OpenRC gets the desktop-apps binhost lane; server and systemd do not; a profile can opt out"""
         conf = "/etc/portage/binrepos.conf/horcrux-profile.conf"
         g = {"machine": {"edition": "gnome"}}
-        self.assertIn("ctg-binhost/amd64/gnome", E.portage_files(g, init="openrc")[conf])
-        self.assertIn("ctg-binhost/amd64/gnome", E.portage_files({"machine": {"edition": "gnome-light"}}, init="openrc")[conf])
+        self.assertIn("/amd64/gnome", E.portage_files(g, init="openrc")[conf])
+        self.assertIn("/amd64/gnome", E.portage_files({"machine": {"edition": "gnome-light"}}, init="openrc")[conf])
         self.assertNotIn(conf, E.portage_files(g, init="systemd"))
         self.assertNotIn(conf, E.portage_files({"machine": {"edition": "server"}}, init="openrc"))
         self.assertNotIn(conf, E.portage_files(dict(g, software={"edition_binrepos": False}), init="openrc"))

@@ -32,6 +32,15 @@ src_install() {
 }
 
 pkg_postinst() {
+	# Backblaze B2 (where the ctg binhost lived) was suspended for good on 2026-12-16; the binhost is now https://binhost.canutethegreat.com.
+	# Machines installed earlier carry the old URL in /etc/portage/binrepos.conf/*.conf (ctg-binhost.conf, horcrux-profile.conf): re-point them
+	# here so a normal `emerge` update repairs every machine. Idempotent.
+	local f n=0 old='https://f002.backblazeb2.com/file/ctg-binhost'
+	for f in "${EROOT}"/etc/portage/binrepos.conf/*.conf; do
+		[[ -f ${f} ]] && grep -q "${old}" "${f}" || continue
+		sed -i "s#${old}#https://binhost.canutethegreat.com#g" "${f}" && (( n++ ))
+	done
+	(( n )) && elog "binhost: ${n} binrepos.conf file(s) now point at https://binhost.canutethegreat.com"
 	if has_version "<x11-wm/mutter-51.2"; then
 		elog "The Mutter ScreenCast frame-limiter patch is installed. It takes effect when x11-wm/mutter is next built from source:"
 		elog "  emerge -1 --usepkg-exclude=x11-wm/mutter x11-wm/mutter   (then log out and back in)"
