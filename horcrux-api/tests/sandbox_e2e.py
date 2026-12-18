@@ -232,6 +232,11 @@ def exercise(bin_path, image, root):
             page = console.new_page()
             if os.environ.get("HORCRUX_UI_DIR"):
                 page.goto(BASE + "/vms")
+                net = []
+                page.on("requestfailed", lambda r: net.append(f"FAILED {r.method} {r.url} {r.failure}"))
+                page.on("response", lambda r: net.append(f"{r.status} {r.request.method} {r.url}")
+                        if r.request.method != "GET" else None)
+                page.on("console", lambda m: net.append(f"console.{m.type}: {m.text[:200]}"))
                 page.get_by_role("button", name="Sandbox", exact=True).click(timeout=90000)
                 # Resolve on commit, not load, and say what the page showed if it never navigated
                 # (run 14192: the launch POST reached the server and started the VM, yet the wait
@@ -241,7 +246,7 @@ def exercise(bin_path, image, root):
                 except Exception as exc:
                     alert = page.locator("[role=alert]").all_inner_texts()
                     raise AssertionError(f"one click did not open the desktop: url={page.url} alert={alert} "
-                                         f"sandboxes={[s['id'] for s in admin('GET', '/sandbox')]}") from exc
+                                         f"sandboxes={[s['id'] for s in admin('GET', '/sandbox')]} net={net[-12:]}") from exc
                 ui_session = next(s for s in admin("GET", "/sandbox")
                                   if BASE + s["console_url"] == page.url)
                 page.wait_for_function("window.hxc?.framesDecoded > 3", timeout=120000)
