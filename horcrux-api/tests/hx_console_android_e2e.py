@@ -1065,6 +1065,9 @@ if TOOLS_ISO and LINUX_IMAGE and not RELEASE:
     # (run-as prints its errors on stdout: a missing file answers "No such file")
     check(bool(ppath) and dis is not None and (still == "" or "No such file" in still),
           f"Dismiss deletes the print job file (button found: {dis is not None}; file left: {still!r})")
+    # let the watchdog bookkeeping see the picture move on before the session goes away
+    base = int(app_stats().get("decoded", 0))
+    wait_app(lambda s: int(s.get("decoded", 0)) > base + 10, timeout=60)
     # End the real live session through the Android list.
     rows_path = f"/console/{VM}/hxc/sessions"
     _, active = call("GET", rows_path, token=ADMIN)
