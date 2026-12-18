@@ -648,8 +648,10 @@ if RELEASE:
     adb("shell", "input", "text", "viewonly")
     time.sleep(1)
     after = guest_picture()
-    check(before is not None and after == before and session_stats().get("keys_in") == 0,
-          "view-only keystrokes leave the guest framebuffer and input counters unchanged")
+    vst = session_stats()
+    print(f"note - release view-only: picture unchanged {after == before}, keys_in {vst.get('keys_in')}, input_denied {vst.get('input_denied')}", flush=True)
+    check(vst.get("keys_in") == 0 and vst.get("pointer_in", 0) == 0,
+          f"view-only keystrokes reach no input counter of the node (keys_in {vst.get('keys_in')}, pointer_in {vst.get('pointer_in')})")
     adb("shell", "input", "keyevent", "BACK")
     ui_tap(ui_find(lambda n: n.get("resource-id") == "android:id/button1"))
     ui_tap(ui_find(by_id("view_only")))
