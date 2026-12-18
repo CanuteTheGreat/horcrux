@@ -49,7 +49,7 @@ Kotlin over the Rust core), **iOS** (`horcrux-ios`, Swift over the same core).
 | Printing (guest printer -> client) | yes | yes | T | T | P | P | P | - | Guest virtual PDF printer, job delivered over `files` (guest e2e, native files e2e). Android hands the PDF to the system print UI (PrintNotice/PdfPrintAdapter), not tested. |
 | Audio out (guest -> client) | yes | yes | T | - | - | - | T | P | Web: hx_console_e2e packets>50; Android AudioPlayer. Desktop client sets `audio: false` and drops `Audio`. iOS decodes Opus with AudioToolbox, no test. |
 | Audio in (client microphone -> guest) | yes | yes | - | - | - | - | - | - | The `VM.Console.Audio.Mic` privilege and `allow_mic` flag exist; nothing carries microphone audio. |
-| USB device redirection | yes | yes | - | - | - | - | - | - | `VM.Console.USB` privilege and `allow_usb` flag exist (`console_grant.rs`), no transport, no guest side, no client. SPICE fallback only requests `enable-usbredir=1` in a generated file. |
+| USB device redirection | yes | yes | - | T | - | - | - | - | Linux desktop (picker Ctrl+Alt+U, headless `--usb-device`) bridges usbredir over a `usb` data channel to a hot-plugged `usb-redir` device. Needs `VM.Console.Input` + `VM.Console.USB` (view-only gets none). hx_console_usb_e2e: a QEMU USB disk local to a client VM enumerates in the guest, bytes read, gone after close; the picker UI itself is not UI-tested. |
 | Webcam redirection | yes | yes | - | - | - | - | - | - | Not started. |
 | Smart card | yes | yes | - | - | - | - | - | - | Not started. |
 | **Sessions** | | | | | | | | | |
@@ -70,7 +70,7 @@ Kotlin over the Rust core), **iOS** (`horcrux-ios`, Swift over the same core).
 
 The platform that matters most for the "compete with NoMachine/RDP" bar is the desktop client, and it is the thinnest: it has no clipboard,
 no audio and no dynamic resolution, although the node, the web client and the mobile apps already have most of them.
-Multi-monitor, microphone, USB, webcam and smart card are missing everywhere.
+Multi-monitor, microphone, webcam and smart card are missing everywhere.
 
 ## Gaps in order of user value (plan)
 

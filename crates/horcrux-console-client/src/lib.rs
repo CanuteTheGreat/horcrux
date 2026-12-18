@@ -24,6 +24,7 @@ pub mod net;
 pub mod pad;
 pub mod session;
 pub mod touch;
+pub mod usb;
 
 /// What a client connects to and how. Every value comes from the
 /// client's own settings; nothing here has a built-in node or path.

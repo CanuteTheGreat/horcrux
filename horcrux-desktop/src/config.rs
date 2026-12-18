@@ -171,6 +171,9 @@ pub struct Args {
     /// JSON report (CI e2e and diagnostics).
     #[arg(long)]
     pub headless: bool,
+    /// Headless Linux: redirect a local USB device by bus-address (e.g. 1-4).
+    #[arg(long, requires = "headless")]
+    pub usb_device: Option<String>,
     /// Headless: keystroke trials (key-to-picture latency).
     #[arg(long, default_value_t = 0)]
     pub trials: u32,

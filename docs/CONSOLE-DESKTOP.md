@@ -189,6 +189,27 @@ more than once. The report:
 `horcrux-api/tests/hx_console_files_native.py` runs this against a real guest
 (`desktop_files_e2e`).
 
+## USB devices on Linux
+
+Press **Ctrl+Alt+U** in an interactive console window to show the local USB
+devices. Select a device and press Enter to attach it to the VM. Press Enter
+again to disconnect, R to refresh the list, or Esc to return to the console.
+Closing the console releases the device. After a reconnect, select it again.
+
+The session needs both `VM.Console.Input` and `VM.Console.USB`, and the VM
+needs a QEMU USB controller. If the VM was started without one, enable the
+USB controller in its hardware settings and restart it. Install
+`sys-apps/usbredir` on Gentoo or the package providing
+`libusbredirhost.so.1` on other Linux distributions. The desktop user needs
+access to the selected device through the local USB device permissions.
+Unmount any filesystems on a local USB drive before redirecting it.
+
+The headless client accepts `--usb-device BUS-ADDRESS` with `--hold-secs`.
+The bus and address are shown in the picker and in the first two fields of
+`lsusb`. The USB end-to-end test uses a QEMU disk local to a throwaway
+desktop-client VM and checks enumeration, disk contents, and removal from
+the target guest.
+
 ## Versions, tags and CI of the client
 
 The client has its own version and tags, independent of the Horcrux (hypervisor) release:

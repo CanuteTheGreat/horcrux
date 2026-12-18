@@ -27,6 +27,7 @@ QA_PREBUILT="usr/bin/horcrux-console"
 RDEPEND="
 	!app-emulation/horcrux-console
 	media-video/ffmpeg
+	sys-apps/usbredir
 	x11-libs/libxkbcommon
 	|| (
 		( x11-libs/libX11 x11-libs/libXcursor x11-libs/libXi x11-libs/libXrandr x11-libs/libxkbcommon[X] )

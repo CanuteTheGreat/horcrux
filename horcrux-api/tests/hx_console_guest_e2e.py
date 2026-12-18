@@ -40,7 +40,7 @@ IMAGES = os.environ["HXG_IMAGES"]  # <data>/images
 WIN = os.environ.get("HXG_WIN_IMAGE", "")
 LIN = os.environ.get("HXG_LINUX_IMAGE", "")
 TOOLS_ISO = os.environ["HXG_TOOLS_ISO"]
-ONLY = os.environ.get("HXG_ONLY", "")  # windows | linux | "" (both)
+ONLY = os.environ.get("HXG_ONLY", "")  # windows | linux | usb | "" (all configured)
 # the autologon account of the Windows test image (ci/windows-test/autounattend.xml)
 WIN_USER = os.environ.get("HXG_WIN_USER", "hxci")
 CTX = ssl.create_default_context()
@@ -109,13 +109,14 @@ def latency_summary(name, values):
 ADMIN = login("admin", "admin")
 
 # ---------------------------------------------------------------- settings
-_, s = call("GET", "/console/settings", token=ADMIN)
-s.update(guest_tools=True, guest_tools_auto_install=True, guest_tools_iso=TOOLS_ISO,
-         guest_tools_retry_secs=3, guest_tools_wait_ms=2000, audio=True)
-s["desktop"] = dict(s["desktop"], guest_capture=True)
-_, s = call("PUT", "/console/settings", s, token=ADMIN)
-check(s["guest_tools_iso"] == TOOLS_ISO and s["guest_tools_retry_secs"] == 3,
-      "console settings: guest tools CD, automatic install, in-session retry (3 s)")
+if ONLY != "usb":
+    _, s = call("GET", "/console/settings", token=ADMIN)
+    s.update(guest_tools=True, guest_tools_auto_install=True, guest_tools_iso=TOOLS_ISO,
+             guest_tools_retry_secs=3, guest_tools_wait_ms=2000, audio=True)
+    s["desktop"] = dict(s["desktop"], guest_capture=True)
+    _, s = call("PUT", "/console/settings", s, token=ADMIN)
+    check(s["guest_tools_iso"] == TOOLS_ISO and s["guest_tools_retry_secs"] == 3,
+          "console settings: guest tools CD, automatic install, in-session retry (3 s)")
 
 
 def make_vm(vm_id, image, hw, memory, cpus, sound="none", video="std"):
@@ -767,10 +768,32 @@ def linux(browser):
     call("POST", f"/vms/{vm}/stop", token=ADMIN, ok=None)
 
 
+def usb(browser):
+    from hx_console_usb_e2e import desktop_usb_e2e, refused
+
+    desktop = os.environ.get("HXG_DESKTOP_BIN")
+    if not desktop:
+        check(False, "HXG_DESKTOP_BIN is required for the USB e2e")
+    vm = "hxg-usb"
+    make_vm(vm, LIN, {"disk_size": 8, "nets": [], "boot": ["disk"], "guest_agent": True,
+                      "usb_controller": True}, memory=1536, cpus=2)
+    try:
+        check(wait_agent(vm, 300).get("guest_agent"), "USB target guest agent answers")
+        for privilege in ("VM.Console.Input", "VM.Console.USB"):
+            refused(browser, vm, call, ADMIN, login_context, open_console, privilege)
+            check(True, f"a ticket with only {privilege} cannot open a USB channel")
+        desktop_usb_e2e(check, RESULTS, OUT, BASE, vm, desktop, LIN, gexec)
+    finally:
+        call("POST", f"/vms/{vm}/stop", token=ADMIN, ok=None)
+
+
 with sync_playwright() as pw:
     browser = pw.chromium.launch(args=["--autoplay-policy=no-user-gesture-required"])
     if LIN and ONLY in ("", "linux"):
         linux(browser)
+    if ONLY == "usb":
+        check(bool(LIN), "HXG_LINUX_IMAGE is required for the USB e2e")
+        usb(browser)
     if WIN and ONLY in ("", "windows"):
         windows(browser)
     browser.close()

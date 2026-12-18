@@ -32,7 +32,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use str0m::bwe::{Bitrate, BweKind};
 use str0m::change::SdpOffer;
-use str0m::channel::ChannelId;
+use str0m::channel::{ChannelId, Reliability};
 use str0m::format::Codec;
 use str0m::media::{MediaKind, MediaTime, Mid, Pt};
 use str0m::net::{Protocol, Receive};
@@ -66,6 +66,8 @@ pub struct SessionRequest {
     /// File/drive transfer and print jobs allowed (VM.Console.Files; the
     /// node's `files.enabled` is checked here too).
     pub allow_files: bool,
+    /// Ticket permits this interactive viewer to redirect local USB devices.
+    pub allow_usb: bool,
     /// Finished file transfers (audit).
     pub on_file: Option<FileHook>,
     /// Host end of the guest-tools port, when this VM run has one.
@@ -1657,6 +1659,7 @@ fn hello_msg(ctx: &Ctx, audio: bool, absolute: bool) -> String {
         // C2 (guest tools) adds clipboard/resize/audio.
         "clipboard": ctx.req.allow_clipboard && ctx.guest_can(|c| c.clipboard),
         // C5: file/drive transfer and the guest printer
+        "usb": ctx.req.allow_usb,
         "files": ctx.req.allow_files && ctx.req.settings.files.enabled && ctx.guest_can(|c| c.files),
         "print": ctx.req.allow_files && ctx.req.settings.files.enabled && ctx.req.settings.files.print
             && ctx.guest_can(|c| c.print),
@@ -1792,6 +1795,7 @@ async fn transport(
     let mut rec: Option<super::record::Recorder> = None;
     let mut rec_failed = false;
     let mut pending_out: VecDeque<(&'static str, Vec<u8>, bool)> = VecDeque::new();
+    let mut usb: Option<(ChannelId, super::usb::Bridge)> = None;
     let mut serial_tx: Option<mpsc::Sender<Vec<u8>>> = None;
     let allow_clipboard = ctx.req.allow_clipboard;
     let mut files = super::files::Relay::new(
@@ -1976,6 +1980,38 @@ async fn transport(
                         let _ = to_comp.try_send(ToCompositor::KeyframeRequest);
                     }
                     Event::ChannelOpen(id, label) => {
+                        if label == "usb" {
+                            let reliable = rtc
+                                .channel(id)
+                                .and_then(|ch| {
+                                    ch.config().map(|cfg| {
+                                        cfg.ordered && cfg.reliability == Reliability::Reliable
+                                    })
+                                })
+                                .unwrap_or(false);
+                            let refusal = if !ctx.req.allow_usb {
+                                Some("USB redirection requires VM.Console.Input and VM.Console.USB")
+                            } else if !reliable {
+                                Some("USB redirection requires an ordered, reliable channel")
+                            } else if usb.is_some() {
+                                Some("Wait for the current USB device to disconnect")
+                            } else {
+                                None
+                            };
+                            if let Some(message) = refusal {
+                                pending_ctl.push(
+                                    serde_json::json!({"t":"usb-error","message":message})
+                                        .to_string(),
+                                );
+                                rtc.direct_api().close_data_channel(id);
+                            } else {
+                                usb = Some((
+                                    id,
+                                    super::usb::Bridge::start(ctx.req.qmp_socket.clone()),
+                                ));
+                            }
+                            continue;
+                        }
                         channels.insert(label.clone(), id);
                         labels.insert(id, label.clone());
                         if label == "ctl" {
@@ -1992,7 +2028,20 @@ async fn transport(
                         // A new viewer needs a keyframe.
                         let _ = to_comp.try_send(ToCompositor::KeyframeRequest);
                     }
+                    Event::ChannelClose(id) => {
+                        if let Some((_, bridge)) = usb.as_mut().filter(|(ch, _)| *ch == id) {
+                            bridge.stop();
+                        }
+                    }
                     Event::ChannelData(d) => {
+                        if let Some((id, bridge)) = usb.as_mut().filter(|(id, _)| *id == d.id) {
+                            if !bridge.stopping() && !bridge.receive(d.binary, &d.data) {
+                                rtc.direct_api().close_data_channel(*id);
+                                bridge.stop();
+                                pending_ctl.push(r#"{"t":"usb-error","message":"USB channel received invalid data or became congested"}"#.into());
+                            }
+                            continue;
+                        }
                         let label = labels.get(&d.id).map(String::as_str).unwrap_or("");
                         if label == "files" {
                             let acts = files.from_client(&d.data, d.binary);
@@ -2280,6 +2329,15 @@ async fn transport(
                 }
             }
         }
+        if let Some((id, bridge)) = &mut usb {
+            if let Some(data) = bridge.pending.take() {
+                match rtc.channel(*id).map(|mut c| c.write(true, &data)) {
+                    Some(Ok(true)) => continue,
+                    Some(Ok(false)) => bridge.pending = Some(data),
+                    _ => bridge.stop(),
+                }
+            }
+        }
         if let Some(mut ch) = channels.get("cursor").and_then(|id| rtc.channel(*id)) {
             let mut written = false;
             for pending in [&mut cursor_shape, &mut cursor_position] {
@@ -2320,8 +2378,46 @@ async fn transport(
         let wait = timeout
             .saturating_duration_since(now)
             .min(Duration::from_millis(250));
+        let (usb_finished, usb_data) = match usb.as_mut() {
+            Some((_, bridge)) => {
+                let ready = !bridge.stopping()
+                    && bridge.pending.is_none()
+                    && (!bridge.from_vm.is_closed() || !bridge.from_vm.is_empty());
+                (
+                    Some(&mut bridge.finished),
+                    ready.then_some(&mut bridge.from_vm),
+                )
+            }
+            None => (None, None),
+        };
         tokio::select! {
             _ = stop.changed() => break "stopped".to_string(),
+            result = async {
+                match usb_finished {
+                    Some(done) => done.await,
+                    None => std::future::pending().await,
+                }
+            } => {
+                let stopping = usb.as_ref().is_some_and(|(_, bridge)| bridge.stopping());
+                if let Some((id, _)) = usb.take() {
+                    rtc.direct_api().close_data_channel(id);
+                }
+                if let (false, Ok(Err(message))) = (stopping, result) {
+                    tracing::debug!(%message, "console USB redirection ended");
+                    pending_ctl.push(serde_json::json!({"t":"usb-error","message":
+                        "USB redirection failed. Check that the VM has a USB controller and QEMU supports usbredir."}).to_string());
+                }
+            }
+            data = async {
+                match usb_data {
+                    Some(rx) => rx.recv().await,
+                    _ => std::future::pending().await,
+                }
+            } => {
+                if let Some((_, bridge)) = &mut usb {
+                    bridge.pending = data;
+                }
+            }
             _ = tokio::time::sleep(wait) => {
                 let _ = rtc.handle_input(Input::Timeout(Instant::now()));
             }
@@ -2485,6 +2581,7 @@ async fn transport(
             }
         }
     };
+    drop(usb);
     for r in readers {
         r.abort();
     }

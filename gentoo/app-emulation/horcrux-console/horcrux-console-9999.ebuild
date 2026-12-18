@@ -20,6 +20,7 @@ REQUIRED_USE="|| ( X wayland )"
 # app, so there is no init script or unit.
 RDEPEND="
 	media-video/ffmpeg
+	sys-apps/usbredir
 	x11-libs/libxkbcommon[X?,wayland?]
 	X? ( x11-libs/libX11 x11-libs/libXcursor x11-libs/libXi x11-libs/libXrandr )
 	wayland? ( dev-libs/wayland )

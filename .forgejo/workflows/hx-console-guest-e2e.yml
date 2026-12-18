@@ -29,6 +29,7 @@ on:
       - 'horcrux-api/src/api/sandbox.rs'
       - 'crates/horcrux-vm/src/vm/sandbox.rs'
       - 'tools/sandbox/**'
+      - 'horcrux-api/tests/hx_console_usb_e2e.py'
       - 'ci/windows-test-image.py'
       - 'ci/windows-test-image-cached.sh'
       - 'ci/windows-test/**'
@@ -130,6 +131,13 @@ jobs:
 
       - name: Debian test image (FFmpeg + qemu-guest-agent, no Horcrux tools)
         run: python3 -u ci/linux-test-image.py /tmp/hxw/debian-test.qcow2
+
+      - name: Linux desktop USB redirection (QEMU USB disk)
+        run: |
+          set -o pipefail
+          HXG_ONLY=usb HXG_LINUX_IMAGE=/tmp/hxw/debian-test.qcow2 \
+          HXG_DESKTOP_BIN=$PWD/target/debug/horcrux-console HXC_OUT=/tmp/hxg-usb \
+            bash horcrux-api/tests/hx_console_guest_e2e.sh target/debug/horcrux-api horcrux-api/horcrux-ui/dist 2>&1 | tee /tmp/hxg-usb.log
 
       - name: Guest tools e2e (Windows + Debian through the browser client)
         run: |

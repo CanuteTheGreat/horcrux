@@ -6,7 +6,7 @@
 # Env:   HXG_TOOLS_ISO   the guest tools CD (ci/build-guest-tools-iso.sh)
 #        HXG_WIN_IMAGE   Windows test image (ci/windows-test-image.py), optional
 #        HXG_LINUX_IMAGE Debian test image (ci/linux-test-image.py), optional
-#        HXG_ONLY        windows | linux (default both)
+#        HXG_ONLY        windows | linux | usb (default windows and linux)
 #        HXC_OUT         screenshots/results (default /tmp/hxg-e2e)
 #        HXC_PW_PY       python with playwright (installed into /tmp/hxc-pw if unset)
 set -euo pipefail
@@ -17,7 +17,10 @@ OUT=${HXC_OUT:-/tmp/hxg-e2e}
 DATA=$(mktemp -d /tmp/hxg-data.XXXXXX)
 SUDO=""; [ "$(id -u)" = 0 ] || SUDO=sudo
 mkdir -p "$OUT" "$DATA/images" "$DATA/guest-tools"
-[ -s "${HXG_TOOLS_ISO:-}" ] || { echo "FAIL HXG_TOOLS_ISO is not set or empty"; exit 1; }
+if [ "${HXG_ONLY:-}" != usb ]; then
+  [ -s "${HXG_TOOLS_ISO:-}" ] || { echo "FAIL HXG_TOOLS_ISO is not set or empty"; exit 1; }
+  cp "$HXG_TOOLS_ISO" "$DATA/guest-tools/horcrux-guest-tools.iso"
+fi
 
 need=()
 for c in qemu-system-x86_64:qemu-system-x86 qemu-img:qemu-utils ffmpeg:ffmpeg swtpm:swtpm swtpm_setup:swtpm-tools curl:curl; do
@@ -51,7 +54,6 @@ fi
 
 # images go into the node's image library (import sources must live there)
 link() { ln "$1" "$2" 2>/dev/null || cp --sparse=always "$1" "$2"; }
-cp "$HXG_TOOLS_ISO" "$DATA/guest-tools/horcrux-guest-tools.iso"
 WIN_IMG=""; LIN_IMG=""
 [ -s "${HXG_WIN_IMAGE:-}" ] && { link "$HXG_WIN_IMAGE" "$DATA/images/win-test.qcow2"; WIN_IMG="$DATA/images/win-test.qcow2"; }
 [ -s "${HXG_LINUX_IMAGE:-}" ] && { link "$HXG_LINUX_IMAGE" "$DATA/images/debian-test.qcow2"; LIN_IMG="$DATA/images/debian-test.qcow2"; }

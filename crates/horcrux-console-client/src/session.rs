@@ -31,6 +31,7 @@ pub enum ToSession {
     Ctl(Value),
     /// File/drive transfer (C5).
     Files(crate::files::FileCmd),
+    Usb(crate::usb::Request),
     Keyframe,
     Bye,
 }
@@ -591,6 +592,13 @@ async fn run_link(
             pending.push((label.to_string(), binary, data.to_vec()));
         }
     };
+    let mut usb_allowed = false;
+    let mut usb: Option<(ChannelId, crate::usb::Port)> = None;
+    let mut usb_open = false;
+    let mut usb_pending = None::<Vec<u8>>;
+    let usb_error = |msg: &str| {
+        let _ = from.send(FromSession::Ctl(json!({"t":"usb-error","message":msg})));
+    };
     loop {
         let timeout = loop {
             match rtc.poll_output() {
@@ -639,6 +647,10 @@ async fn run_link(
                         }
                     }
                     Event::ChannelOpen(id, label) => {
+                        if label == "usb" {
+                            usb_open |= usb.as_ref().is_some_and(|(ch, _)| *ch == id);
+                            continue;
+                        }
                         let mut keep = Vec::new();
                         for (l, b, d) in pending.drain(..) {
                             if l == label {
@@ -652,7 +664,26 @@ async fn run_link(
                         pending = keep;
                         open.insert(id, label);
                     }
+                    Event::ChannelClose(id) if usb.as_ref().is_some_and(|(ch, _)| *ch == id) => {
+                        usb = None;
+                        usb_open = false;
+                        usb_pending = None;
+                    }
                     Event::ChannelData(d) => {
+                        if let Some((id, port)) = usb.as_ref().filter(|(id, _)| *id == d.id) {
+                            if !d.binary
+                                || d.data.is_empty()
+                                || d.data.len() > crate::usb::CHUNK
+                                || port.send.try_send(d.data.to_vec()).is_err()
+                            {
+                                rtc.direct_api().close_data_channel(*id);
+                                usb = None;
+                                usb_open = false;
+                                usb_pending = None;
+                                usb_error("USB channel received invalid data or became congested");
+                            }
+                            continue;
+                        }
                         let label = open.get(&d.id).map(String::as_str).unwrap_or("");
                         if label == "files" {
                             let (out, ev) = files.message(&d.data, d.binary);
@@ -683,6 +714,9 @@ async fn run_link(
                                     &json!({"grant": v["grant"], "expires_at": v["expires_at"]}),
                                 );
                             }
+                            if label == "ctl" && v["t"] == "hello" {
+                                usb_allowed = v["usb"].as_bool() == Some(true);
+                            }
                             let m = match label {
                                 "ctl" => FromSession::Ctl(v),
                                 "cursor" => FromSession::Cursor(v),
@@ -703,11 +737,42 @@ async fn run_link(
         if !connected && started.elapsed() > connect_timeout {
             return "no media connection (timeout)".into();
         }
+        if let Some((id, _)) = &usb {
+            if usb_open {
+                if let Some(data) = usb_pending.take() {
+                    match rtc.channel(*id).map(|mut ch| ch.write(true, &data)) {
+                        Some(Ok(true)) => continue,
+                        Some(Ok(false)) => usb_pending = Some(data),
+                        _ => {
+                            rtc.direct_api().close_data_channel(*id);
+                            usb = None;
+                            usb_open = false;
+                        }
+                    }
+                }
+            }
+        }
         let wait = timeout
             .saturating_duration_since(Instant::now())
             .min(Duration::from_millis(100));
         let turn_conn = turn.as_ref().map(|(c, _)| c);
         tokio::select! {
+            data = async {
+                match &mut usb {
+                    Some((_, port)) if usb_open && usb_pending.is_none() => port.recv.recv().await,
+                    _ => std::future::pending().await,
+                }
+            } => {
+                match data {
+                    Some(data) if !data.is_empty() && data.len() <= crate::usb::CHUNK => usb_pending = Some(data),
+                    _ => {
+                        if let Some((id, _)) = usb.take() {
+                            rtc.direct_api().close_data_channel(id);
+                        }
+                        usb_open = false;
+                    }
+                }
+            }
             r = sock.recv_from(&mut buf) => {
                 if let (Ok((n, src)), Some(dst)) = (r, local) {
                     if let Ok(contents) = buf[..n].try_into() {
@@ -763,6 +828,26 @@ async fn run_link(
                         }
                         for e in ev {
                             let _ = from.send(FromSession::File(e));
+                        }
+                    }
+                    ToSession::Usb(request) => {
+                        if let Some(port) = request.take() {
+                            if usb_allowed && usb.is_none() {
+                                let id = rtc.direct_api().create_data_channel(ChannelConfig {
+                                    label: "usb".into(),
+                                    ordered: true,
+                                    reliability: Reliability::Reliable,
+                                    negotiated: None,
+                                    protocol: String::new(),
+                                });
+                                usb = Some((id, port));
+                            } else {
+                                usb_error(if usb_allowed {
+                                    "Disconnect the current USB device first"
+                                } else {
+                                    "This session does not allow USB redirection"
+                                });
+                            }
                         }
                     }
                     ToSession::Keyframe => {

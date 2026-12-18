@@ -597,7 +597,7 @@ pub(super) mod qemu {
                         clipboard: has(Privilege::VmConsoleClipboard),
                         mic: has(Privilege::VmConsoleAudioMic),
                         files: has(Privilege::VmConsoleFiles),
-                        usb: has(Privilege::VmConsoleUsb),
+                        usb: has(Privilege::VmConsoleInput) && has(Privilege::VmConsoleUsb),
                         profile: profile.name().to_string(),
                         origin,
                         iat: 0,
@@ -658,7 +658,9 @@ pub(super) mod qemu {
                     },
                     allow_mic: !sandbox && has(Privilege::VmConsoleAudioMic),
                     allow_files: !sandbox && has(Privilege::VmConsoleFiles),
-                    allow_usb: !sandbox && has(Privilege::VmConsoleUsb),
+                    allow_usb: !sandbox
+                        && has(Privilege::VmConsoleInput)
+                        && has(Privilege::VmConsoleUsb),
                     candidate_ips: ips,
                     relay_tag,
                     expires_at: 0,
@@ -894,7 +896,7 @@ pub(super) mod qemu {
                     allow_clipboard: clipboard,
                     allow_mic: mic,
                     allow_files: files,
-                    allow_usb: usb,
+                    allow_usb: input && usb,
                     candidate_ips: ips,
                     relay_tag,
                     expires_at: 0,
@@ -1036,7 +1038,7 @@ pub(super) mod qemu {
                     allow_clipboard: has(Privilege::VmConsoleClipboard),
                     allow_mic: has(Privilege::VmConsoleAudioMic),
                     allow_files: has(Privilege::VmConsoleFiles),
-                    allow_usb: has(Privilege::VmConsoleUsb),
+                    allow_usb: has(Privilege::VmConsoleInput) && has(Privilege::VmConsoleUsb),
                     candidate_ips: Vec::new(),
                     // Same-host viewers use the local socket, never the relay.
                     relay_tag: String::new(),
@@ -1394,6 +1396,7 @@ pub(super) mod qemu {
                 offer_sdp: sdp.to_string(),
                 allow_clipboard: t.allow_clipboard,
                 allow_files: t.allow_files,
+                allow_usb: t.allow_input && t.allow_usb,
                 on_file: settings.files.audit.then(|| {
                     let audit = self.audit.clone();
                     let (user, vm, sid) = (t.username.clone(), t.vm_id.clone(), session_id.clone());

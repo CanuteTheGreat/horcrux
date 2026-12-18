@@ -31,6 +31,8 @@ use horcrux_console_client::{
 };
 mod quality;
 mod ui;
+mod usb;
+mod usbui;
 
 use clap::Parser;
 use config::{Args, Recent, Settings};
@@ -219,6 +221,12 @@ fn headless(
                     c.events.push(e);
                     Ok(None)
                 }
+                Ok(FromSession::Ctl(v)) if v["t"] == "usb-error" && args.usb_device.is_some() => {
+                    Err(v["message"]
+                        .as_str()
+                        .unwrap_or("USB redirection failed")
+                        .into())
+                }
                 Ok(FromSession::Ctl(v)) if v["t"] == "hello" => {
                     c.hello = Some(v);
                     Ok(None)
@@ -253,6 +261,22 @@ fn headless(
     while Instant::now() < warm_end {
         step(&mut c, &mut dec, Duration::from_millis(50))?;
     }
+    let attached = if let Some(id) = &args.usb_device {
+        let end = Instant::now() + Duration::from_millis(s.connect_timeout_ms);
+        while c.hello.is_none() && Instant::now() < end {
+            step(&mut c, &mut dec, Duration::from_millis(50))?;
+        }
+        if !c.hello.as_ref().is_some_and(|v| v["usb"] == true) {
+            return Err("This session does not allow USB redirection".into());
+        }
+        let device = usb::devices()?
+            .into_iter()
+            .find(|d| &d.id() == id)
+            .ok_or_else(|| format!("USB device {id} is not connected"))?;
+        Some(usb::attach(device, &st.to)?)
+    } else {
+        None
+    };
     let warm_frames = c.decoded;
     if let Some(t) = &args.type_text {
         // a literal backslash-n is Enter too (handy from scripts)
@@ -334,6 +358,11 @@ fn headless(
         let end = Instant::now() + Duration::from_secs(args.hold_secs);
         while Instant::now() < end {
             step(&mut c, &mut dec, Duration::from_millis(50))?;
+            if let Some(result) = attached.as_ref().and_then(|a| a.finished.try_recv().ok()) {
+                return Err(result
+                    .err()
+                    .unwrap_or_else(|| "USB device disconnected".into()));
+            }
             // pictures again after the wanted number of resumes: done
             if args.hold_until_resumes > 0
                 && c.resumes >= args.hold_until_resumes
@@ -343,6 +372,7 @@ fn headless(
             }
         }
     }
+    drop(attached);
     let total = t0.elapsed().as_secs_f64();
     // the node's view of this session (input counters, path, encoder)
     let node = rt
@@ -740,6 +770,7 @@ struct App {
     mods: ModifiersState,
     /// The Files window and the session's transfers (C5).
     files: filesui::Files,
+    usb: usbui::Picker,
     /// Last file/print message and when it came (shown over the picture
     /// for `files_notice_secs`, and in the title).
     notice: String,
@@ -904,13 +935,18 @@ impl App {
         } else {
             String::new()
         };
+        let usb = if self.usb.allowed && cfg!(target_os = "linux") {
+            " - USB: Ctrl+Alt+U"
+        } else {
+            ""
+        };
         let note = if self.notice.is_empty() {
             String::new()
         } else {
             format!(" - {}", self.notice)
         };
         w.set_title(&format!(
-            "{rec}{} - Horcrux Console{cap}{files} {}{note}",
+            "{rec}{} - Horcrux Console{cap}{files}{usb} {}{note}",
             self.s.vm, self.status
         ));
     }
@@ -1031,7 +1067,9 @@ impl App {
             h: chh,
         };
         self.quality.draw(&mut canvas, scale, self.quality_height);
-        if self.files.open {
+        if self.usb.open {
+            self.usb.draw(&mut canvas, scale);
+        } else if self.files.open {
             self.files.resize(cw, chh, scale);
             self.files.draw(&mut canvas);
         } else {
@@ -1262,6 +1300,7 @@ impl App {
         self.resize_ok = false;
         self.clip_ok = false;
         self.sysclip = None;
+        self.usb = usbui::Picker::default();
         self.mode = Mode::Connect;
         self.update_cursor_visibility();
         self.form.busy = false;
@@ -1633,6 +1672,10 @@ impl ApplicationHandler<UserEvent> for App {
                     }
                     self.quality.available = available;
                     self.guest_input = v["input"].as_bool().unwrap_or(false);
+                    self.usb.allowed = v["usb"].as_bool().unwrap_or(false);
+                    if !self.usb.allowed {
+                        self.usb.detach();
+                    }
                     // guest tools can take raw relative motion
                     self.relative_ok = v["relative"].as_bool().unwrap_or(false);
                     // the node records this session: shown in the title
@@ -1653,10 +1696,17 @@ impl ApplicationHandler<UserEvent> for App {
                             self.resize.guest_size(w as u32, h as u32);
                         }
                     }
+                } else if v["t"] == "usb-error" {
+                    let message = v["message"].as_str().unwrap_or("USB redirection failed");
+                    self.usb.error(message);
+                    self.say(message.into(), true);
+                    self.present();
                 } else if v["t"] == "disabled" {
                     self.guest_cursor = cursor::Cursor::default();
                     self.present();
                 } else if v["t"] == "reconnecting" {
+                    self.usb.allowed = false;
+                    self.usb.detach();
                     self.guest_cursor = cursor::Cursor::default();
                     self.guest_size = (0, 0);
                     self.quality.available = false;
@@ -1771,6 +1821,58 @@ impl ApplicationHandler<UserEvent> for App {
                         &self.layout.clone(),
                     );
                     self.act(el, a);
+                    self.present();
+                }
+                _ => {}
+            }
+            return;
+        }
+        if cfg!(target_os = "linux") && !self.files.open {
+            if let WindowEvent::KeyboardInput { event, .. } = &ev {
+                if event.physical_key == PhysicalKey::Code(KeyCode::KeyU)
+                    && event.state == ElementState::Pressed
+                    && self.mods.control_key()
+                    && self.mods.alt_key()
+                {
+                    if !event.repeat {
+                        self.usb.open = !self.usb.open;
+                        if self.usb.open {
+                            self.set_capture(false);
+                            for key in std::mem::take(&mut self.down) {
+                                self.send(ToSession::Key(key, false));
+                            }
+                            self.usb.refresh();
+                        }
+                        self.present();
+                    }
+                    return;
+                }
+            }
+        }
+        if self.usb.open {
+            match ev {
+                WindowEvent::KeyboardInput { event, .. }
+                    if event.state == ElementState::Pressed =>
+                {
+                    if let PhysicalKey::Code(key) = event.physical_key {
+                        match key {
+                            KeyCode::Escape => self.usb.open = false,
+                            KeyCode::ArrowUp => self.usb.move_selection(-1),
+                            KeyCode::ArrowDown => self.usb.move_selection(1),
+                            KeyCode::KeyR if !event.repeat => self.usb.refresh(),
+                            KeyCode::Enter if !event.repeat => self.usb.activate(self.to.as_ref()),
+                            _ => {}
+                        }
+                    }
+                    self.present();
+                }
+                WindowEvent::CursorMoved { position, .. } => self.cursor = (position.x, position.y),
+                WindowEvent::MouseInput {
+                    state: ElementState::Pressed,
+                    button: MouseButton::Left,
+                    ..
+                } => {
+                    self.usb.click(self.cursor.0 as i32, self.cursor.1 as i32);
                     self.present();
                 }
                 _ => {}
@@ -1930,7 +2032,14 @@ impl ApplicationHandler<UserEvent> for App {
     }
 
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
-        let tick = self.sync_tick();
+        if self.usb.poll() {
+            self.present();
+        }
+        let mut tick = self.sync_tick();
+        if self.usb.running() {
+            let poll = Instant::now() + Duration::from_millis(250);
+            tick = Some(tick.map_or(poll, |t| t.min(poll)));
+        }
         // a message over the picture ends by itself
         let hold =
             !self.notice.is_empty() && self.mode == Mode::Console && self.files.running() == 0;
@@ -2171,6 +2280,7 @@ fn real_main(args: Args) -> Result<(), String> {
         host_cursor_visible: true,
         mods: ModifiersState::empty(),
         files: filesui::Files::default(),
+        usb: usbui::Picker::default(),
         notice: String::new(),
         notice_at: Instant::now(),
         notice_error: false,
