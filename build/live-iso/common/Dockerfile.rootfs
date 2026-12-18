@@ -57,7 +57,12 @@ RUN --mount=type=cache,id=${BINPKG_ID},target=/var/cache/binpkgs,sharing=locked 
     --mount=type=cache,id=ccache-${ARCH},target=/var/cache/ccache,sharing=locked \
     set -e; \
     emerge --oneshot dev-util/ccache; \
-    emerge --noreplace $(live-pkglist /tmp/packages.common.txt /tmp/packages.txt) ; \
+    pk=$(live-pkglist /tmp/packages.common.txt /tmp/packages.txt); \
+    for t in 1 2 3; do \
+      emerge --noreplace $pk && break; rc=$?; \
+      echo "emerge failed (rc=$rc, try $t/3; portage's async binpkg fetch can crash with 'Event loop is closed' on a flaky binhost transfer; completed packages are kept, so a retry resumes)"; \
+      [ "$t" = 3 ] && exit "$rc"; sleep 30; \
+    done; \
     ls /lib/modules /boot
 
 # Packages that build kernel modules (ZFS) need the kernel from the step above already installed
