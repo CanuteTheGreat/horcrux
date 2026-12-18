@@ -3433,7 +3433,7 @@ dependencies = [
 
 [[package]]
 name = "horcrux-console-client"
-version = "0.1.7"
+version = "0.1.8"
 dependencies = [
  "futures",
  "hex",
@@ -3454,7 +3454,7 @@ dependencies = [
 
 [[package]]
 name = "horcrux-console-ffi"
-version = "0.1.7"
+version = "0.1.8"
 dependencies = [
  "horcrux-console-client",
  "serde_json",
@@ -3514,7 +3514,7 @@ dependencies = [
 
 [[package]]
 name = "horcrux-desktop"
-version = "0.1.7"
+version = "0.1.8"
 dependencies = [
  "arboard",
  "base64 0.22.1",

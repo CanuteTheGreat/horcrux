@@ -1,7 +1,7 @@
 [package]
 name = "horcrux-desktop"
 description = "Horcrux desktop client: the Horcrux Console in a native window (same WebRTC protocol, tickets and signalling as the web client) with raw mouse capture, gamepads and high refresh"
-version = "0.1.7"
+version = "0.1.8"
 edition.workspace = true
 authors.workspace = true
 license.workspace = true
