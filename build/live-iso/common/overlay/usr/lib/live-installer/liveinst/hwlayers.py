@@ -104,7 +104,10 @@ def select(layers, spec, f=None, edition=None, force=()):
 def binrepo_index(uri, timeout=20):
     """the text of the binhost's Packages index (network; raises when it cannot be read)"""
     import urllib.request
-    with urllib.request.urlopen(uri.rstrip("/") + "/Packages", timeout=timeout) as r:
+    # the binhost sits behind a CDN that answers the default "Python-urllib/x.y" agent with 403 (nightly 14009: apple-t2 layer
+    # "cannot reach ... HTTP Error 403" while curl and portage get the index): send our own agent
+    req = urllib.request.Request(uri.rstrip("/") + "/Packages", headers={"User-Agent": "horcrux-installer/1"})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
         return r.read().decode("utf-8", "replace")
 
 

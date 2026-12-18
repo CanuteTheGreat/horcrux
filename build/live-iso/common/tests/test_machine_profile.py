@@ -683,5 +683,28 @@ class KernelPreflightWaits(unittest.TestCase):
         self.assertIn("sys-fs/zfs-kmod is not published", r[0])
 
 
+class BinrepoIndexAgent(unittest.TestCase):
+    def test_index_fetch_sends_its_own_user_agent(self):
+        # the CDN in front of the binhost answers the default Python-urllib agent with 403
+        seen = []
+
+        class Resp(io.BytesIO):
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+        def fake(req, timeout=None):
+            seen.append(req)
+            return Resp(b"CPV: sys-kernel/x-1\n")
+
+        with mock.patch("urllib.request.urlopen", fake):
+            text = HL.binrepo_index("https://binhost.invalid/amd64/t2/")
+        self.assertIn("CPV: sys-kernel/x-1", text)
+        self.assertEqual(seen[0].full_url, "https://binhost.invalid/amd64/t2/Packages")
+        self.assertTrue(seen[0].get_header("User-agent", "").startswith("horcrux-installer/"))
+
+
 if __name__ == "__main__":
     unittest.main()
