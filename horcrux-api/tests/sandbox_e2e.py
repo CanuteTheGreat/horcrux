@@ -232,6 +232,19 @@ def exercise(bin_path, image, root):
             page = console.new_page()
             if os.environ.get("HORCRUX_UI_DIR"):
                 page.goto(BASE + "/vms")
+
+                # The browser runs on the node under test and the launch builds the sandbox's
+                # veth link and address while the POST is in flight. Chromium treats any host
+                # address change as a network change and aborts in-flight fetches with
+                # net::ERR_NETWORK_CHANGED, so the UI saw "Failed to fetch" for a launch that
+                # had succeeded (CI run 14266). Send that one request through Playwright's own
+                # HTTP client: the page, click, fetch and navigation are unchanged.
+                def launch_request(route):
+                    if route.request.method == "POST":
+                        route.fulfill(response=route.fetch(timeout=120000))
+                    else:
+                        route.continue_()
+                page.route("**/api/sandbox", launch_request)
                 page.get_by_role("button", name="Sandbox", exact=True).click(timeout=90000)
                 page.wait_for_url("**/api/sandbox/*/console", timeout=90000)
                 ui_session = next(s for s in admin("GET", "/sandbox")
