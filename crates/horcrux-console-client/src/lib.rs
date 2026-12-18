@@ -23,6 +23,7 @@ pub mod link;
 pub mod net;
 pub mod pad;
 pub mod session;
+pub mod sessions;
 pub mod touch;
 
 /// What a client connects to and how. Every value comes from the
@@ -51,6 +52,9 @@ pub struct Options {
     /// Where print jobs of the guest's Horcrux printer are saved (C5);
     /// empty = a `horcrux-console-print` folder in the temporary directory.
     pub print_dir: String,
+    /// Ask for a view-only session (watch without input, microphone or USB)
+    /// even when the user may send input: shadowing.
+    pub view_only: bool,
 }
 
 impl Default for Options {
@@ -66,6 +70,7 @@ impl Default for Options {
             connect_timeout_ms: 15_000,
             audio: false,
             print_dir: String::new(),
+            view_only: false,
         }
     }
 }

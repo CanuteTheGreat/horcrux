@@ -518,6 +518,31 @@ with sync_playwright() as pw:
     check(moved is not None and moved != after,
           "the same guest screendump changes when the admin moves the pointer (od printed it)")
     check(len(vpage.evaluate("window.hxc.denied")) >= 1, "the view-only user is told input needs VM.Console.Input")
+    # Session management: a user sees and ends only their own sessions; the administrator sees and ends any.
+    vtok = login("hxcview", "Hxc-e2e-pass-1")
+    _, own = call("GET", f"/console/{VM}/hxc/sessions", token=vtok)
+    check(len(own) == 1 and own[0]["user"] == "hxcview",
+          f"a VM.Console-only user lists only their own session ({[x['user'] for x in own]})")
+    _, allsess = call("GET", f"/console/{VM}/hxc/sessions", token=ADMIN)
+    admin_ids = [x["id"] for x in allsess if x["user"] == "admin"]
+    check(len(admin_ids) >= 1 and {x["user"] for x in allsess} >= {"admin", "hxcview"},
+          "the administrator lists every user's sessions")
+    st, _ = call("DELETE", f"/console/{VM}/hxc/sessions/{admin_ids[0]}", token=vtok, ok=None)
+    _, still = call("GET", f"/console/{VM}/hxc/sessions", token=ADMIN)
+    check(st == 404 and admin_ids[0] in [x["id"] for x in still],
+          f"a VM.Console-only user cannot end the administrator's session (HTTP {st}); it is still listed")
+    # view-only on request: the same admin asks for a ticket that carries no input
+    _, t_full = call("POST", f"/console/{VM}/hxc/ticket", {"conn_id": "e2e-full"}, token=ADMIN)
+    _, t_view = call("POST", f"/console/{VM}/hxc/ticket", {"conn_id": "e2e-view", "view_only": True}, token=ADMIN)
+    check(t_full.get("input") is True and t_view.get("input") is False and t_view.get("microphone") is False
+          and t_view.get("usb") is False,
+          f"a view_only ticket drops input, microphone and USB although the administrator may use them "
+          f"(full input={t_full.get('input')}, view_only input={t_view.get('input')})")
+    st, _ = call("DELETE", f"/console/{VM}/hxc/sessions/{own[0]['id']}", token=vtok, ok=None)
+    time.sleep(1.5)
+    _, after_own = call("GET", f"/console/{VM}/hxc/sessions", token=ADMIN)
+    check(st == 204 and own[0]["id"] not in [x["id"] for x in after_own],
+          f"a user can end their own session (HTTP {st}); it leaves the list")
     vpage.close()
     nobody = login_context(browser, "hxcnone", "Hxc-e2e-pass-1")
     r = nobody.request.post(f"{BASE}/api/console/{VM}/hxc/ticket", data={"conn_id": "x"})

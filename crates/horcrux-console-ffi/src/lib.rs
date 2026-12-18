@@ -87,6 +87,19 @@ pub struct VmList {
     pub hidden: i32,
 }
 
+/// One console session of a VM (who is connected).
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct SessionRow {
+    pub id: String,
+    pub user: String,
+    pub profile: String,
+    /// RFC 3339 start time.
+    pub started: String,
+    pub connected: bool,
+    pub video_source: String,
+    pub input_denied: u64,
+}
+
 /// A `horcrux-console://` link.
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct ConsoleLink {
@@ -230,6 +243,46 @@ impl Node {
         })
     }
 
+    /// The console sessions of `vm` this user may see: their own, and every
+    /// user's with VM.Audit or VM.PowerMgmt on the VM.
+    pub fn sessions(&self, vm: String) -> Result<Vec<SessionRow>, ConsoleError> {
+        let rows = self
+            .rt
+            .block_on(horcrux_console_client::sessions::list(&self.api, &vm))
+            .map_err(failed)?;
+        Ok(rows
+            .into_iter()
+            .map(|r| SessionRow {
+                id: r.id,
+                user: r.user,
+                profile: r.profile,
+                started: r.started,
+                connected: r.connected,
+                video_source: r.video_source,
+                input_denied: r.input_denied,
+            })
+            .collect())
+    }
+
+    /// End console session `id` of `vm` (your own; others need VM.PowerMgmt).
+    pub fn end_session(&self, vm: String, id: String) -> Result<(), ConsoleError> {
+        self.rt
+            .block_on(horcrux_console_client::sessions::end(&self.api, &vm, &id))
+            .map_err(failed)
+    }
+
+    /// Open a console session that only watches (no input, microphone or
+    /// USB), even when the user may send input; otherwise like [`Node::open`].
+    pub fn open_view_only(
+        &self,
+        vm: String,
+        profile: String,
+        audio: bool,
+        listener: Arc<dyn ConsoleListener>,
+    ) -> Result<Arc<Session>, ConsoleError> {
+        self.open_with(vm, profile, audio, true, listener)
+    }
+
     /// Open a console session; events go to `listener` until
     /// [`ConsoleListener::on_closed`].
     pub fn open(
@@ -239,10 +292,24 @@ impl Node {
         audio: bool,
         listener: Arc<dyn ConsoleListener>,
     ) -> Result<Arc<Session>, ConsoleError> {
+        self.open_with(vm, profile, audio, false, listener)
+    }
+}
+
+impl Node {
+    fn open_with(
+        &self,
+        vm: String,
+        profile: String,
+        audio: bool,
+        view_only: bool,
+        listener: Arc<dyn ConsoleListener>,
+    ) -> Result<Arc<Session>, ConsoleError> {
         let opts = Options {
             vm,
             profile,
             audio,
+            view_only,
             ..self.opts.clone()
         };
         // opening is a chain of calls (status, signalling socket, ticket, offer/answer, ICE):

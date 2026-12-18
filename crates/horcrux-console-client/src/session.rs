@@ -230,6 +230,9 @@ pub async fn start(s: &Options, api: &Api) -> Result<Started, String> {
     if !s.profile.is_empty() {
         body["profile"] = json!(s.profile);
     }
+    if s.view_only {
+        body["view_only"] = json!(true);
+    }
     let t = api.post(&format!("/console/{vm}/hxc/ticket"), body).await?;
     let ticket = t["ticket"]
         .as_str()

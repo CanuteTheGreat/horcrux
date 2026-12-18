@@ -26,7 +26,7 @@ use horcrux_console_client::{
     files::FileEvent,
     follow::{ClipSync, ResizeFollow},
     keys::text_keys,
-    net, session,
+    net, session, sessions,
 };
 mod ui;
 
@@ -742,6 +742,8 @@ struct App {
     /// Dynamic resolution: the guest follows the window (hello.resize).
     resize: ResizeFollow,
     resize_ok: bool,
+    /// The session sends no input (the user's rights or --view-only).
+    view_only: bool,
     /// Clipboard text sync (hello.clipboard) and the system clipboard.
     clip: ClipSync,
     clip_ok: bool,
@@ -756,6 +758,7 @@ impl App {
     /// The session's hello says what it allows: switch dynamic resolution
     /// and clipboard sync on or off, and match the guest to the window.
     fn sync_hello(&mut self, hello: &Value) {
+        self.view_only = !hello["input"].as_bool().unwrap_or(true);
         self.resize_ok = self.s.follow_window
             && hello["resize"].as_bool().unwrap_or(false)
             && hello["input"].as_bool().unwrap_or(false);
@@ -854,10 +857,11 @@ impl App {
         } else {
             String::new()
         };
-        let rec = if self.recording {
-            "[REC: this session is recorded] "
-        } else {
-            ""
+        let rec = match (self.recording, self.view_only) {
+            (true, true) => "[REC: recorded] [VIEW ONLY] ",
+            (true, false) => "[REC: this session is recorded] ",
+            (false, true) => "[VIEW ONLY] ",
+            (false, false) => "",
         };
         let files = if self.files.allowed {
             format!(" - Files: Ctrl+Alt+{}", key_label(&self.s.files_key))
@@ -1975,6 +1979,34 @@ fn real_main(args: Args) -> Result<(), String> {
             .build()
             .map_err(|e| e.to_string())?,
     );
+    if args.list_sessions || args.end_session.is_some() {
+        s.validate()?;
+        let pw = match env_password(&s) {
+            Some(p) => p,
+            None => terminal_password(&s)?,
+        };
+        let t = net::tls(&s.client())?;
+        return rt.block_on(async {
+            let api = net::Api::login(&s.client(), &t, &pw).await?;
+            if let Some(id) = &args.end_session {
+                sessions::end(&api, &s.vm, id).await?;
+                println!("{}", json!({"ended": id}));
+            }
+            if args.list_sessions {
+                let rows = sessions::list(&api, &s.vm).await?;
+                let out: Vec<Value> = rows
+                    .iter()
+                    .map(|r| {
+                        json!({"id": r.id, "user": r.user, "profile": r.profile, "started": r.started,
+                               "connected": r.connected, "video_source": r.video_source,
+                               "input_denied": r.input_denied})
+                    })
+                    .collect();
+                println!("{}", json!({"sessions": out}));
+            }
+            Ok::<(), String>(())
+        });
+    }
     if args.headless {
         s.validate()?;
         let pw = match env_password(&s) {
@@ -2041,6 +2073,7 @@ fn real_main(args: Args) -> Result<(), String> {
         drops: Vec::new(),
         resize: ResizeFollow::new(Duration::from_millis(s.follow_window_delay_ms)),
         resize_ok: false,
+        view_only: false,
         clip: ClipSync::new(s.clipboard_max_bytes),
         clip_ok: false,
         sysclip: None,
