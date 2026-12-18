@@ -232,12 +232,18 @@ def exercise(bin_path, image, root):
             page = console.new_page()
             if os.environ.get("HORCRUX_UI_DIR"):
                 page.goto(BASE + "/vms")
+                t0 = time.monotonic()
+                page.on("requestfailed", lambda r: print(f"DIAG +{time.monotonic()-t0:.1f}s requestfailed {r.method} {r.url} {r.failure}", file=sys.stderr))
+                page.on("response", lambda r: print(f"DIAG +{time.monotonic()-t0:.1f}s response {r.status} {r.request.method} {r.url}", file=sys.stderr) if "/api/sandbox" in r.url and r.request.method == "POST" else None)
+                page.on("console", lambda m: print(f"DIAG +{time.monotonic()-t0:.1f}s console {m.type} {m.text[:300]}", file=sys.stderr))
+                page.on("crash", lambda: print("DIAG page crashed", file=sys.stderr))
                 page.get_by_role("button", name="Sandbox", exact=True).click(timeout=90000)
                 try:
                     page.wait_for_url("**/api/sandbox/*/console", timeout=90000)
                 except Exception:
                     alerts = page.locator("[role=alert]").all_inner_texts()
-                    print(f"DIAG sandbox button did not navigate: url={page.url} alerts={alerts}", file=sys.stderr)
+                    print(f"DIAG sandbox button did not navigate: url={page.url} alerts={alerts} after {time.monotonic()-t0:.1f}s", file=sys.stderr)
+                    print("DIAG sessions", admin("GET", "/sandbox"), file=sys.stderr)
                     raise
                 ui_session = next(s for s in admin("GET", "/sandbox")
                                   if BASE + s["console_url"] == page.url)
