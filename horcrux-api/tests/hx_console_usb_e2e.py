@@ -22,6 +22,86 @@ VID_PID = "46f4:0001"
 PASSWORD = "Hxc-usb-e2e-pass-1"
 
 
+def _lsusb(client_exec, vid_pid):
+    try:
+        return client_exec(f"lsusb -d {vid_pid}")
+    except AssertionError:
+        return None
+
+
+def _disk_args(work):
+    (work / "disk.raw").write_bytes(DISK_BYTES)
+    return ["-drive", f"if=none,id=usb-drive,file={work}/disk.raw,format=raw",
+            "-device", "usb-storage,drive=usb-drive,bus=client-usb.0,serial=HXCONSOLE"]
+
+
+DISK_BYTES = os.urandom(64 * 1024)
+DISK = {
+    "name": "USB disk", "vid_pid": VID_PID, "qemu": _disk_args, "result": "usb_disk",
+    "effect": "reads its bytes",
+    "guest": """disk=$(lsblk -ndo NAME,TRAN | awk '$2 == "usb" {print $1; exit}')
+test -n "$disk"
+dd if="/dev/$disk" bs=1024 count=64 status=none | sha256sum""",
+    "expect": lambda seen: hashlib.sha256(DISK_BYTES).hexdigest() in seen,
+}
+
+
+# A virtual camera made by the client VM's own kernel (dummy_hcd + FunctionFS):
+# a USB device whose interfaces are the USB video class (VideoControl and
+# VideoStreaming), so the redirection sees what a UVC webcam presents, with no
+# host hardware. (dummy_hcd cannot allocate the isochronous endpoint of the
+# configfs uvc function, and QEMU has no UVC device model.)
+WEBCAM_VID_PID = "1d6b:0104"
+FFS_DESCRIPTORS = r"""
+import os, struct, sys, time
+def intf(num, sub):
+    return struct.pack("<BBBBBBBBB", 9, 4, num, 0, 0, 0x0e, sub, 0, 1)
+descs = intf(0, 1) + intf(1, 2)
+blob = struct.pack("<IIIII", 3, 20 + 2 * len(descs), 3, 2, 2) + descs + descs
+text = "Horcrux Test Camera".encode() + b"\0"
+strings = struct.pack("<IIII", 2, 16 + 2 + len(text), 1, 1) + struct.pack("<H", 0x0409) + text
+ep0 = os.open("/dev/hxffs/ep0", os.O_RDWR)
+os.write(ep0, blob)
+os.write(ep0, strings)
+open("/tmp/hxffs.ready", "w").close()
+while True:
+    os.read(ep0, 4096)
+"""
+WEBCAM_SETUP = r"""
+echo 'blacklist uvcvideo' > /etc/modprobe.d/hx-no-uvc.conf
+command -v python3 >/dev/null || { echo 'python3 missing in the client VM'; exit 1; }
+modprobe dummy_hcd
+modprobe libcomposite
+modprobe usb_f_fs
+mountpoint -q /sys/kernel/config || mount -t configfs none /sys/kernel/config
+g=/sys/kernel/config/usb_gadget/hxcam
+mkdir -p $g && cd $g
+echo 0x1d6b > idVendor; echo 0x0104 > idProduct
+mkdir -p strings/0x409 configs/c.1/strings/0x409 functions/ffs.cam
+echo HXCAM01 > strings/0x409/serialnumber
+echo Horcrux > strings/0x409/manufacturer
+echo "Horcrux Test Camera" > strings/0x409/product
+echo "Video" > configs/c.1/strings/0x409/configuration
+ln -s functions/ffs.cam configs/c.1/
+mkdir -p /dev/hxffs
+mount -t functionfs cam /dev/hxffs
+rm -f /tmp/hxffs.ready
+cat > /tmp/hxffs.py <<'PY'
+""" + FFS_DESCRIPTORS + r"""PY
+nohup python3 /tmp/hxffs.py > /tmp/hxffs.log 2>&1 &
+for i in $(seq 1 50); do test -e /tmp/hxffs.ready && break; sleep 0.2; done
+test -e /tmp/hxffs.ready || { cat /tmp/hxffs.log; exit 1; }
+ls /sys/class/udc > UDC
+"""
+WEBCAM = {
+    "name": "webcam", "vid_pid": WEBCAM_VID_PID, "qemu": lambda work: [], "result": "usb_webcam",
+    "client_setup": WEBCAM_SETUP, "wait": 60,
+    "effect": "it keeps its USB video class interfaces",
+    "guest": r"""lsusb -d 1d6b:0104 -v 2>/dev/null | grep -E 'bInterfaceClass +14 Video' | sort -u""",
+    "expect": lambda seen: "14 Video" in seen,
+}
+
+
 def eventually(probe, seconds, what):
     deadline = time.monotonic() + seconds
     while time.monotonic() < deadline:
@@ -54,7 +134,13 @@ def refused(browser, vm, call, admin, login_context, open_console, privilege):
         ctx.close()
 
 
-def desktop_usb_e2e(check, results, out, base, vm, desktop, image, gexec):
+def desktop_usb_e2e(check, results, out, base, vm, desktop, image, gexec, kind=None):
+    """Redirect one device local to a disposable desktop-client VM into `vm`.
+
+    `kind` is None for the USB disk or a Kind with the QEMU arguments and
+    scripts that create the device (webcam, smart card)."""
+    kind = kind or DISK
+    vid_pid = kind["vid_pid"]
     port = urlsplit(base).port or 443
     pin = _fingerprint(base)
     # Keep QMP and QGA socket paths short. The backing image remains read-only.
@@ -64,8 +150,6 @@ def desktop_usb_e2e(check, results, out, base, vm, desktop, image, gexec):
         share.mkdir()
         shutil.copyfile(desktop, share / "horcrux-console")
         (share / "horcrux-console").chmod(0o755)
-        raw = os.urandom(64 * 1024)
-        (work / "disk.raw").write_bytes(raw)
         overlay = work / "client.qcow2"
         subprocess.run(["qemu-img", "create", "-q", "-f", "qcow2", "-F", "qcow2", "-b",
                         str(Path(image).resolve()), str(overlay)], check=True)
@@ -79,8 +163,7 @@ def desktop_usb_e2e(check, results, out, base, vm, desktop, image, gexec):
                 "-netdev", "user,id=net", "-device", "virtio-net-pci,netdev=net",
                 "-virtfs", f"local,path={share},mount_tag=hx-test,security_model=none,readonly=on",
                 "-device", "qemu-xhci,id=client-usb",
-                "-drive", f"if=none,id=usb-drive,file={work}/disk.raw,format=raw",
-                "-device", "usb-storage,drive=usb-drive,bus=client-usb.0,serial=HXCONSOLE",
+                *kind["qemu"](work),
                 "-device", "virtio-serial-pci",
                 "-chardev", f"socket,id=ga,path={qga},server=on,wait=off",
                 "-device", "virtserialport,chardev=ga,name=org.qemu.guest_agent.0",
@@ -104,12 +187,15 @@ def desktop_usb_e2e(check, results, out, base, vm, desktop, image, gexec):
                     return stdout.strip()
 
                 client_exec("mkdir -p /mnt/hx-test; mount -t 9p -o trans=virtio,version=9p2000.L,ro hx-test /mnt/hx-test")
-                client_lsusb = client_exec(f"lsusb -d {VID_PID}")
+                if kind.get("client_setup"):
+                    client_exec(kind["client_setup"], timeout=120)
+                client_lsusb = eventually(lambda: _lsusb(client_exec, vid_pid), 30,
+                                          f"client VM does not enumerate {vid_pid}")
                 fields = client_lsusb.split()
                 device = f"{int(fields[1])}-{int(fields[3].rstrip(':'))}"
-                check("QEMU USB HARDDRIVE" in client_lsusb, f"client VM enumerates the USB disk ({client_lsusb})")
-                check(gexec(vm, "/bin/sh", ["-c", f"command -v lsusb && ! lsusb -d {VID_PID}"])["exit_code"] == 0,
-                      "the Horcrux guest starts without the USB disk")
+                check(vid_pid in client_lsusb, f"client VM enumerates the {kind['name']} ({client_lsusb})")
+                check(gexec(vm, "/bin/sh", ["-c", f"command -v lsusb && ! lsusb -d {vid_pid}"])["exit_code"] == 0,
+                      f"the Horcrux guest starts without the {kind['name']}")
 
                 argv = ["/mnt/hx-test/horcrux-console", "--headless",
                         "--node", f"https://10.0.2.2:{port}", "--user", "admin", "--vm", vm,
@@ -129,18 +215,14 @@ def desktop_usb_e2e(check, results, out, base, vm, desktop, image, gexec):
 
                 def check_guest_disk():
                     alive()
-                    result = gexec(vm, "/bin/sh", ["-ec", f"""
-                        lsusb -d {VID_PID}
-                        disk=$(lsblk -ndo NAME,TRAN | awk '$2 == "usb" {{print $1; exit}}')
-                        test -n "$disk"
-                        dd if="/dev/$disk" bs=1024 count=64 status=none | sha256sum
-                    """], timeout=5)
+                    result = gexec(vm, "/bin/sh", ["-ec", f"lsusb -d {vid_pid}\n" + kind["guest"]], timeout=8)
                     return result["stdout"] if result["exit_code"] == 0 else None
 
-                seen = eventually(check_guest_disk, 35, "USB disk did not enumerate in the Horcrux guest")
-                check(VID_PID in seen and hashlib.sha256(raw).hexdigest() in seen,
-                      f"the Horcrux guest enumerates the redirected USB disk and reads its bytes ({seen.strip()})")
-                results["usb_disk"] = seen.strip()
+                seen = eventually(check_guest_disk, kind.get("wait", 35),
+                                  f"{kind['name']} did not enumerate in the Horcrux guest")
+                check(vid_pid in seen and kind["expect"](seen),
+                      f"the Horcrux guest enumerates the redirected {kind['name']} and {kind['effect']} ({seen.strip()})")
+                results[kind["result"]] = seen.strip()
                 def client_exited():
                     status = hx_qga.call(qga, "guest-exec-status", {"pid": pid}, timeout=10)
                     if not status.get("exited"):
@@ -151,9 +233,9 @@ def desktop_usb_e2e(check, results, out, base, vm, desktop, image, gexec):
                     return True
 
                 eventually(client_exited, 55, "desktop console did not close")
-                eventually(lambda: gexec(vm, "/bin/sh", ["-c", f"! lsusb -d {VID_PID}"], timeout=5)["exit_code"] == 0,
-                           40, "USB device remained connected after the client exited")
-                check(True, "closing the desktop console disconnects the guest USB disk")
+                eventually(lambda: gexec(vm, "/bin/sh", ["-c", f"! lsusb -d {vid_pid}"], timeout=5)["exit_code"] == 0,
+                           40, f"{kind['name']} remained connected after the client exited")
+                check(True, f"closing the desktop console disconnects the guest {kind['name']}")
             finally:
                 qemu.terminate()
                 try:

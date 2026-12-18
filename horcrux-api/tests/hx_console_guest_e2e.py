@@ -769,7 +769,7 @@ def linux(browser):
 
 
 def usb(browser):
-    from hx_console_usb_e2e import desktop_usb_e2e, refused
+    from hx_console_usb_e2e import WEBCAM, desktop_usb_e2e, refused
 
     desktop = os.environ.get("HXG_DESKTOP_BIN")
     if not desktop:
@@ -783,6 +783,7 @@ def usb(browser):
             refused(browser, vm, call, ADMIN, login_context, open_console, privilege)
             check(True, f"a ticket with only {privilege} cannot open a USB channel")
         desktop_usb_e2e(check, RESULTS, OUT, BASE, vm, desktop, LIN, gexec)
+        desktop_usb_e2e(check, RESULTS, OUT, BASE, vm, desktop, LIN, gexec, WEBCAM)
     finally:
         call("POST", f"/vms/{vm}/stop", token=ADMIN, ok=None)
 

@@ -11,6 +11,26 @@ pub struct Device {
     pub vendor: u16,
     pub product: u16,
     pub name: String,
+    pub kind: Kind,
+}
+
+/// What the picker calls a device. Webcams and smart-card readers are USB
+/// devices like any other: they ride the same redirection channel and the same
+/// `VM.Console.USB` gate, the kind only labels them for the user.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Webcam,
+    Other,
+}
+
+/// USB-IF base classes: 0x0e is Video (UVC), 0xef/0x02 is the "miscellaneous"
+/// device class UVC cameras use with interface association descriptors.
+pub fn kind_of(device_class: u8, interface_classes: &[u8]) -> Kind {
+    if device_class == 0x0e || interface_classes.contains(&0x0e) {
+        Kind::Webcam
+    } else {
+        Kind::Other
+    }
 }
 
 impl Device {
@@ -19,11 +39,16 @@ impl Device {
     }
 
     pub fn label(&self) -> String {
+        let kind = match self.kind {
+            Kind::Webcam => " webcam,",
+            Kind::Other => "",
+        };
         format!(
-            "{} [{:04x}:{:04x}, {}]",
+            "{} [{:04x}:{:04x},{} {}]",
             self.name,
             self.vendor,
             self.product,
+            kind,
             self.id()
         )
     }
@@ -84,6 +109,21 @@ mod platform {
                 .map(|s| s.trim().to_string())
         };
         let class = read("bDeviceClass")?;
+        let hex = |s: &str| u8::from_str_radix(s, 16).ok();
+        let interfaces: Vec<u8> = fs::read_dir(path)
+            .into_iter()
+            .flatten()
+            .filter_map(|e| {
+                let e = e.ok()?;
+                e.file_name()
+                    .to_string_lossy()
+                    .contains(':')
+                    .then_some(())?;
+                hex(fs::read_to_string(e.path().join("bInterfaceClass"))
+                    .ok()?
+                    .trim())
+            })
+            .collect();
         // Root hubs and downstream hubs cannot be redirected as endpoints.
         if class == "09" {
             return None;
@@ -93,6 +133,7 @@ mod platform {
             address: read("devnum")?.parse().ok()?,
             vendor: u16::from_str_radix(&read("idVendor")?, 16).ok()?,
             product: u16::from_str_radix(&read("idProduct")?, 16).ok()?,
+            kind: kind_of(hex(&class)?, &interfaces),
             name: read("product")
                 .filter(|s| !s.is_empty())
                 .unwrap_or_else(|| "USB device".into()),
@@ -332,5 +373,30 @@ mod platform {
             close(host);
             result
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn video_interfaces_make_a_webcam() {
+        assert_eq!(kind_of(0xef, &[0x0e, 0x0e]), Kind::Webcam);
+        assert_eq!(kind_of(0x00, &[0x0e]), Kind::Webcam);
+        assert_eq!(kind_of(0x00, &[0x08]), Kind::Other);
+    }
+
+    #[test]
+    fn the_label_names_a_webcam() {
+        let d = Device {
+            bus: 1,
+            address: 4,
+            vendor: 0x1d6b,
+            product: 0x0104,
+            name: "Cam".into(),
+            kind: Kind::Webcam,
+        };
+        assert_eq!(d.label(), "Cam [1d6b:0104, webcam, 1-4]");
     }
 }

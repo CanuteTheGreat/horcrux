@@ -204,6 +204,10 @@ USB controller in its hardware settings and restart it. Install
 access to the selected device through the local USB device permissions.
 Unmount any filesystems on a local USB drive before redirecting it.
 
+Webcams are redirected the same way: the list marks USB video-class devices
+with `webcam`, and selecting one hands the whole camera to the VM (the local
+system no longer sees it until the console closes).
+
 The headless client accepts `--usb-device BUS-ADDRESS` with `--hold-secs`.
 The bus and address are shown in the picker and in the first two fields of
 `lsusb`. The USB end-to-end test uses a QEMU disk local to a throwaway
