@@ -222,7 +222,7 @@ the target guest.
 
 ### Sessions
 
-`horcrux-console --node ... --vm ID --list-sessions` prints the console sessions of the guest you may see as JSON (your own; every user's with VM.Audit or VM.PowerMgmt on the VM), `--end-session ID` ends one (your own, or any with VM.PowerMgmt). `--view-only` opens a session that only watches, even if your account may send input (the title shows `[VIEW ONLY]`).
+`horcrux-console --node ... --vm ID --list-sessions` prints the console sessions of the guest you may see as JSON (your own; every user's with VM.PowerMgmt on the VM), `--end-session ID` ends one (your own, or any with VM.PowerMgmt). `--view-only` opens a session that only watches, even if your account may send input (the title shows `[VIEW ONLY]`).
 
 ## Versions, tags and CI of the client
 

@@ -1066,8 +1066,8 @@ pub(super) mod qemu {
         }))
     }
 
-    /// Who may see other users' console sessions of a VM (VM.Audit) and who
-    /// may end them (VM.PowerMgmt). Everyone with VM.Console sees and ends
+    /// Who may see and end other users' console sessions of a VM
+    /// (VM.PowerMgmt). Everyone with VM.Console sees and ends
     /// their own.
     fn sees_all_sessions(
         principal: &Option<Extension<crate::auth::store::Principal>>,
@@ -1077,7 +1077,7 @@ pub(super) mod qemu {
         principal
             .as_ref()
             .map(|Extension(pr)| {
-                pr.has(Privilege::VmAudit, &acl_path) || pr.has(Privilege::VmPowerMgmt, &acl_path)
+                pr.has(Privilege::VmPowerMgmt, &acl_path)
             })
             .unwrap_or(false)
     }
