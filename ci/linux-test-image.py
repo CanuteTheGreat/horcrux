@@ -136,7 +136,7 @@ def main(out):
     # one marker per step; the arithmetic keeps the echo of the command
     # itself from matching
     send("export DEBIAN_FRONTEND=noninteractive; apt-get update -q >/dev/null 2>&1; "
-         "apt-get install -y -q --no-install-recommends ffmpeg qemu-guest-agent cups cups-client cups-filters fdisk usbutils libusbredirhost1t64 >/tmp/apt.log 2>&1; "
+         "apt-get install -y -q --no-install-recommends ffmpeg qemu-guest-agent cups cups-client cups-filters fdisk usbutils libusbredirhost1t64 pcscd libccid pcsc-tools >/tmp/apt.log 2>&1; "
          "echo HXL_$((40+2))_APT $?\n")
     if not wait("HXL_42_APT 0", 900):
         q.kill()

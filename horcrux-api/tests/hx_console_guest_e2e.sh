@@ -26,6 +26,7 @@ need=()
 for c in qemu-system-x86_64:qemu-system-x86 qemu-img:qemu-utils ffmpeg:ffmpeg swtpm:swtpm swtpm_setup:swtpm-tools curl:curl; do
   command -v "${c%%:*}" >/dev/null || need+=("${c#*:}")
 done
+[ "${HXG_ONLY:-}" != usb ] || command -v certutil >/dev/null || need+=(libnss3-tools)  # the USB e2e's emulated smart card
 [ -e /usr/share/OVMF/OVMF_CODE_4M.secboot.fd ] || need+=(ovmf)
 ldd "$BIN" 2>/dev/null | grep -q 'libvirt.so.* not found' && need+=(libvirt0)
 if ! command -v qemu-system-x86_64 >/dev/null || ! qemu-system-x86_64 -display help | grep -qx dbus; then

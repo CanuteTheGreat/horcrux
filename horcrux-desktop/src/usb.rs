@@ -20,14 +20,18 @@ pub struct Device {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
     Webcam,
+    SmartCard,
     Other,
 }
 
-/// USB-IF base classes: 0x0e is Video (UVC), 0xef/0x02 is the "miscellaneous"
-/// device class UVC cameras use with interface association descriptors.
+/// USB-IF base classes: 0x0e is Video (UVC; cameras often use the
+/// "miscellaneous" device class 0xef and say Video per interface) and 0x0b is
+/// Smart Card (CCID readers, whose card is reached by PC/SC in the guest).
 pub fn kind_of(device_class: u8, interface_classes: &[u8]) -> Kind {
     if device_class == 0x0e || interface_classes.contains(&0x0e) {
         Kind::Webcam
+    } else if device_class == 0x0b || interface_classes.contains(&0x0b) {
+        Kind::SmartCard
     } else {
         Kind::Other
     }
@@ -41,6 +45,7 @@ impl Device {
     pub fn label(&self) -> String {
         let kind = match self.kind {
             Kind::Webcam => " webcam,",
+            Kind::SmartCard => " smart card,",
             Kind::Other => "",
         };
         format!(
@@ -385,6 +390,12 @@ mod tests {
         assert_eq!(kind_of(0xef, &[0x0e, 0x0e]), Kind::Webcam);
         assert_eq!(kind_of(0x00, &[0x0e]), Kind::Webcam);
         assert_eq!(kind_of(0x00, &[0x08]), Kind::Other);
+    }
+
+    #[test]
+    fn a_ccid_reader_is_a_smart_card() {
+        assert_eq!(kind_of(0x00, &[0x0b]), Kind::SmartCard);
+        assert_eq!(kind_of(0x0b, &[]), Kind::SmartCard);
     }
 
     #[test]

@@ -102,6 +102,38 @@ WEBCAM = {
 }
 
 
+# A QEMU CCID smart-card reader with an emulated card (three self-signed
+# certificates in an NSS database), local to the client VM. The Horcrux guest
+# reaches the reader through the USB channel, and its own pcscd sees the card.
+SMARTCARD_VID_PID = "08e6:4433"
+
+
+def _card_args(work):
+    db = work / "nssdb"
+    db.mkdir()
+    noise = work / "noise"
+    noise.write_bytes(os.urandom(2048))
+    subprocess.run(["certutil", "-N", "-d", f"sql:{db}", "--empty-password"], check=True)
+    for i in (1, 2, 3):
+        subprocess.run(["certutil", "-S", "-d", f"sql:{db}", "-s", f"CN=Horcrux test card {i}",
+                        "-n", f"cert{i}", "-x", "-t", "CT,C,C", "-v", "12", "-z", str(noise),
+                        "-k", "rsa", "-g", "2048"], check=True, stdout=subprocess.DEVNULL)
+    return ["-device", "usb-ccid,bus=client-usb.0",
+            "-device", f"ccid-card-emulated,backend=certificates,db=sql:{db},"
+                       "cert1=cert1,cert2=cert2,cert3=cert3"]
+
+
+SMARTCARD = {
+    "name": "smart card reader", "vid_pid": SMARTCARD_VID_PID, "qemu": _card_args,
+    "result": "usb_smartcard", "wait": 60,
+    "effect": "the guest's pcscd sees the reader with a card inserted",
+    "guest": r"""systemctl restart pcscd
+sleep 2
+timeout 8 pcsc_scan 2>&1 | grep -E 'Reader 0|Card inserted|ATR' | head -5 || true""",
+    "expect": lambda seen: "Card inserted" in seen,
+}
+
+
 def eventually(probe, seconds, what):
     deadline = time.monotonic() + seconds
     while time.monotonic() < deadline:
@@ -215,11 +247,16 @@ def desktop_usb_e2e(check, results, out, base, vm, desktop, image, gexec, kind=N
 
                 def check_guest_disk():
                     alive()
-                    result = gexec(vm, "/bin/sh", ["-ec", f"lsusb -d {vid_pid}\n" + kind["guest"]], timeout=8)
-                    return result["stdout"] if result["exit_code"] == 0 else None
+                    result = gexec(vm, "/bin/sh", ["-ec", f"lsusb -d {vid_pid}\n" + kind["guest"]], timeout=15)
+                    last.update(result)
+                    return result["stdout"] if result["exit_code"] == 0 and kind["expect"](result["stdout"]) else None
 
-                seen = eventually(check_guest_disk, kind.get("wait", 35),
-                                  f"{kind['name']} did not enumerate in the Horcrux guest")
+                last = {}
+                try:
+                    seen = eventually(check_guest_disk, kind.get("wait", 35),
+                                      f"{kind['name']} did not enumerate in the Horcrux guest")
+                except AssertionError as e:
+                    raise AssertionError(f"{e} (last probe: {last})") from None
                 check(vid_pid in seen and kind["expect"](seen),
                       f"the Horcrux guest enumerates the redirected {kind['name']} and {kind['effect']} ({seen.strip()})")
                 results[kind["result"]] = seen.strip()

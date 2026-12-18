@@ -208,6 +208,11 @@ Webcams are redirected the same way: the list marks USB video-class devices
 with `webcam`, and selecting one hands the whole camera to the VM (the local
 system no longer sees it until the console closes).
 
+Smart-card readers (USB CCID) are marked `smart card`. The reader and its card
+appear in the VM, so the guest needs its own PC/SC stack (`pcscd` and `libccid`
+on Linux, built in on Windows); a local `pcscd` holding the reader must be
+stopped first.
+
 The headless client accepts `--usb-device BUS-ADDRESS` with `--hold-secs`.
 The bus and address are shown in the picker and in the first two fields of
 `lsusb`. The USB end-to-end test uses a QEMU disk local to a throwaway
