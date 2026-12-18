@@ -75,6 +75,17 @@ pub struct Settings {
     /// Seconds a file or print message stays over the picture (running
     /// transfers stay until they end).
     pub files_notice_secs: u64,
+    /// Text clipboard sync with the guest (needs the guest tools and
+    /// VM.Console.Clipboard; the session's hello says whether it is on).
+    pub clipboard: bool,
+    /// Largest clipboard text sent to the guest, in bytes.
+    pub clipboard_max_bytes: usize,
+    /// The guest's display follows the window size (dynamic resolution;
+    /// needs the guest tools and VM.Console.Input).
+    pub follow_window: bool,
+    /// How long the window must keep its size before the guest is asked to
+    /// change its display (ms).
+    pub follow_window_delay_ms: u64,
 }
 
 impl Default for Settings {
@@ -108,6 +119,10 @@ impl Default for Settings {
             upload_dir: String::new(),
             files_key: "KeyF".into(),
             files_notice_secs: 6,
+            clipboard: true,
+            clipboard_max_bytes: 1 << 20,
+            follow_window: true,
+            follow_window_delay_ms: 400,
         }
     }
 }
@@ -198,6 +213,24 @@ pub struct Args {
     /// Headless: seconds to wait for each file transfer or listing.
     #[arg(long, default_value_t = 120)]
     pub files_timeout_secs: u64,
+    /// Headless: put this text on the guest's clipboard (hello.clipboard
+    /// must be true) and report it.
+    #[arg(long)]
+    pub clip_send: Option<String>,
+    /// Headless: wait up to this many seconds for the guest's clipboard
+    /// text and report what arrived (`clipboard.received`).
+    #[arg(long, default_value_t = 0)]
+    pub clip_wait: u64,
+    /// Headless: ask the guest for a display of WIDTHxHEIGHT and report the
+    /// layout the guest answered with (`resize`).
+    #[arg(long)]
+    pub resize: Option<String>,
+    /// Headless, with `--clip-send/--clip-wait/--resize`: key steps run after
+    /// `--clip-send` and before `--clip-wait`, separated by `;`: a chord such
+    /// as `ControlLeft+KeyA` (W3C key codes, pressed in order, released in
+    /// reverse) or `text:hello` (typed).
+    #[arg(long)]
+    pub keys: Option<String>,
     /// Print the default settings file and exit.
     #[arg(long)]
     pub print_defaults: bool,
@@ -475,6 +508,12 @@ impl Settings {
         }
         if self.files_key.is_empty() || !self.files_key.chars().all(|c| c.is_ascii_alphanumeric()) {
             return Err("files_key must be a key name such as KeyF".into());
+        }
+        if self.clipboard_max_bytes == 0 || self.clipboard_max_bytes > (64 << 20) {
+            return Err("clipboard_max_bytes must be 1 to 67108864".into());
+        }
+        if self.follow_window_delay_ms < 50 || self.follow_window_delay_ms > 10_000 {
+            return Err("follow_window_delay_ms must be 50 to 10000".into());
         }
         if self.files_notice_secs == 0 || self.files_notice_secs > 3600 {
             return Err("files_notice_secs must be 1 to 3600".into());

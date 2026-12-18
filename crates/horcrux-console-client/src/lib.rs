@@ -12,9 +12,12 @@
 //! * [`touch`]: the web client's touch gesture model (tap, hold-drag,
 //!   trackpad mode, two-finger scroll and right click, pinch zoom).
 //! * [`files`]: file/drive transfer and the guest printer (C5).
+//! * [`follow`]: dynamic resolution (the guest follows the window) and
+//!   clipboard sync state machines for clients with a window and a clipboard.
 //! * [`keys`], [`pad`], [`link`]: text to key codes, the 16-byte gamepad
 //!   state, `horcrux-console://` links.
 pub mod files;
+pub mod follow;
 pub mod keys;
 pub mod link;
 pub mod net;
