@@ -1,7 +1,7 @@
 [package]
 name = "horcrux-console-ffi"
 description = "Horcrux Console client core for the mobile apps: uniffi bindings (Kotlin for Android, Swift for iOS) over horcrux-console-client"
-version = "0.1.6"
+version = "0.1.7"
 edition.workspace = true
 authors.workspace = true
 license.workspace = true
