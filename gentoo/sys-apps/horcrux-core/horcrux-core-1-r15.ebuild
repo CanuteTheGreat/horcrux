@@ -71,6 +71,9 @@ KEYWORDS="amd64 arm64"
 #   build fails in it, as zfs-kmod's did: the images had `sys-fs/zfs-kmod noccache.conf`). Installs made with 2.3 also carry the image's
 #   /etc/portage/package.mask/zfs (the 2.3 pair mask) and sys-fs/zfs-kmod in the world file: horcrux-autoupdate (-r6) undoes both once before its
 #   update; pkg_postinst tells an administrator who updates by hand. No pool is ever upgraded (a 2.4 install imports 2.3 and 2.4 pools as they are).
+# sys-apps/horcrux-netguard (-r15): the management network checks itself at every boot (address on the management NIC / bond / VLAN, not 169.254, default route, DNS,
+#   web UI answers on that address), repairs once, falls back to the last known good configuration and puts a plain notice with the exact fix on the console;
+#   `horcrux doctor [--repair] [--bundle]` and a rollback timer for network changes. A fresh image and a plain `emerge -uDN @world` both bring it in.
 # sys-apps/horcrux-motd (-r12): installed hosts get a dynamic login message and a pre-login authorized-use banner instead of the live medium's motd.
 RDEPEND="
 	acct-group/portage
@@ -85,6 +88,7 @@ RDEPEND="
 	net-misc/horcrux-time
 	net-misc/horcrux-chrony-nm
 	sys-apps/horcrux-firstboot
+	sys-apps/horcrux-netguard
 	sys-apps/horcrux-repo-config
 	sys-apps/horcrux-backup
 	sys-fs/zfs

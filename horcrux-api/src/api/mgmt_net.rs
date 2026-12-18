@@ -12,11 +12,26 @@
 //!   config for the running init. Without `apply_now` the change takes effect
 //!   at the next boot, so a wrong layout never cuts the node off mid-request.
 //!
+//! - `POST /api/network/management/confirm` and `/rollback`: answer the
+//!   rollback timer of a change applied with `apply_now`.
+//!
+//! An `apply_now` change goes through `horcrux-netguard try-apply` (package
+//! sys-apps/horcrux-netguard) when it is installed: the old files are
+//! remembered, a guard puts them back unless the node proves itself
+//! reachable with the new settings (`confirm: auto`, the default: address,
+//! default route, gateway, web UI) or an operator confirms (`confirm:
+//! manual`, within `rollback_secs`, default 120). So a wrong VLAN or address
+//! never leaves the node cut off for good.
+//!
 //! A node installed before the record existed answers 424
 //! (`management-link-not-recorded`) with what to do.
 use crate::error::ApiError;
 use crate::AppState;
-use axum::{extract::State, routing::get, Json, Router};
+use axum::{
+    extract::State,
+    routing::{get, post},
+    Json, Router,
+};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use tokio::io::AsyncWriteExt;
@@ -119,6 +134,9 @@ pub struct MgmtView {
     pub live: LiveState,
     pub bond_modes: Vec<String>,
     pub hash_policies: Vec<String>,
+    /// A change that waits for confirmation (id, deadline, confirm), if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_confirm: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -128,6 +146,14 @@ pub struct MgmtUpdate {
     /// link does not come up); default: written for the next boot.
     #[serde(default)]
     pub apply_now: bool,
+    /// Rollback timer of an `apply_now` change: `auto` (default) keeps it
+    /// once the node checks itself reachable, `manual` waits for
+    /// `POST /api/network/management/confirm`. Ignored without netguard.
+    #[serde(default)]
+    pub confirm: Option<String>,
+    /// Seconds before an unconfirmed change is undone (10-900, default 120).
+    #[serde(default)]
+    pub rollback_secs: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -136,10 +162,36 @@ pub struct MgmtUpdateResult {
     pub applied: bool,
     /// What the node tool reported (files written per init system).
     pub log: Vec<String>,
+    /// The change is applied but not kept yet: it is undone at
+    /// `rollback_deadline` (unix seconds) unless confirmed (`confirm` says how).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pending_confirm: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rollback_deadline: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confirm: Option<String>,
 }
 
 pub fn routes() -> Router<Arc<AppState>> {
-    Router::new().route("/api/network/management", get(show).put(update))
+    Router::new()
+        .route("/api/network/management", get(show).put(update))
+        .route("/api/network/management/confirm", post(confirm_change))
+        .route("/api/network/management/rollback", post(rollback_change))
+}
+
+const NETGUARD: &str = "/usr/sbin/horcrux-netguard";
+const PENDING_FILE: &str = "/var/lib/horcrux/netguard/pending/current.json";
+
+/// The rollback-timer tool (`HORCRUX_NETGUARD_TOOL` points the tests elsewhere).
+pub fn netguard_tool() -> std::path::PathBuf {
+    std::env::var_os("HORCRUX_NETGUARD_TOOL")
+        .map(Into::into)
+        .unwrap_or_else(|| NETGUARD.into())
+}
+
+fn pending_change() -> Option<serde_json::Value> {
+    let p = std::env::var_os("HORCRUX_NETGUARD_PENDING").unwrap_or_else(|| PENDING_FILE.into());
+    serde_json::from_str(&std::fs::read_to_string(p).ok()?).ok()
 }
 
 /// Host-independent checks (the node tool re-checks against the real NICs).
@@ -313,6 +365,7 @@ async fn show(State(state): State<Arc<AppState>>) -> Result<Json<MgmtView>, ApiE
         live,
         bond_modes: BOND_MODES.iter().map(|s| s.to_string()).collect(),
         hash_policies: HASH_POLICIES.iter().map(|s| s.to_string()).collect(),
+        pending_confirm: pending_change(),
     }))
 }
 
@@ -402,11 +455,141 @@ pub async fn run_tool(
     Ok(v)
 }
 
+/// Apply `record` now behind the rollback timer (`horcrux-netguard try-apply`).
+pub async fn run_guarded(
+    tool: &std::path::Path,
+    record: &MgmtRecord,
+    confirm: &str,
+    secs: u64,
+    tool_timeout_secs: u64,
+) -> Result<serde_json::Value, ApiError> {
+    let mut child = tokio::process::Command::new(tool)
+        .args([
+            "try-apply",
+            "/dev/stdin",
+            "--timeout",
+            &secs.to_string(),
+            "--confirm",
+            confirm,
+        ])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(|e| ApiError::Internal(format!("{}: {e}", tool.display())))?;
+    let body = serde_json::to_vec(record).map_err(|e| ApiError::Internal(e.to_string()))?;
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin
+            .write_all(&body)
+            .await
+            .map_err(|e| ApiError::Internal(e.to_string()))?;
+    }
+    let out = tokio::time::timeout(
+        std::time::Duration::from_secs(tool_timeout_secs + secs),
+        child.wait_with_output(),
+    )
+    .await
+    .map_err(|_| ApiError::Internal("the network change took too long".into()))?
+    .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    let json = text
+        .lines()
+        .rev()
+        .find_map(|l| serde_json::from_str::<serde_json::Value>(l).ok());
+    if !out.status.success() {
+        let tail: String = text
+            .trim()
+            .chars()
+            .rev()
+            .take(300)
+            .collect::<String>()
+            .chars()
+            .rev()
+            .collect();
+        return Err(ApiError::Internal(format!(
+            "the new management settings did not work and the old ones were put back: {tail}"
+        )));
+    }
+    let mut v = json.unwrap_or(serde_json::Value::Null);
+    v["log"] = serde_json::Value::Array(
+        text.lines()
+            .filter(|l| !l.starts_with('{') && !l.trim().is_empty())
+            .map(|l| serde_json::Value::String(l.trim().to_string()))
+            .collect(),
+    );
+    Ok(v)
+}
+
+async fn answer_change(verb: &'static str) -> Result<Json<serde_json::Value>, ApiError> {
+    let tool = netguard_tool();
+    if !tool.exists() {
+        return Err(ApiError::NotAvailable {
+            reason: "netguard-missing",
+            message: "The rollback timer tool is not on this node".into(),
+            hint: "Install it with: emerge --ask sys-apps/horcrux-netguard".into(),
+        });
+    }
+    let out = tokio::process::Command::new(&tool)
+        .arg(verb)
+        .output()
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    Ok(Json(serde_json::json!({
+        "ok": out.status.success(),
+        "message": String::from_utf8_lossy(&out.stdout).trim(),
+    })))
+}
+
+async fn confirm_change() -> Result<Json<serde_json::Value>, ApiError> {
+    answer_change("confirm").await
+}
+
+async fn rollback_change() -> Result<Json<serde_json::Value>, ApiError> {
+    answer_change("rollback").await
+}
+
 async fn update(
     State(state): State<Arc<AppState>>,
     Json(req): Json<MgmtUpdate>,
 ) -> Result<Json<MgmtUpdateResult>, ApiError> {
     validate(&req.record).map_err(ApiError::ValidationError)?;
+    let guard_tool = netguard_tool();
+    if req.apply_now && guard_tool.exists() {
+        let confirm = req.confirm.as_deref().unwrap_or("auto");
+        if !["auto", "manual"].contains(&confirm) {
+            return Err(ApiError::ValidationError("confirm: auto or manual".into()));
+        }
+        let secs = req.rollback_secs.unwrap_or(120);
+        if !(10..=900).contains(&secs) {
+            return Err(ApiError::ValidationError("rollback_secs: 10-900".into()));
+        }
+        let cfg = &state.config.management_network;
+        let v = run_guarded(
+            &guard_tool,
+            &req.record,
+            confirm,
+            secs,
+            cfg.tool_timeout_secs,
+        )
+        .await?;
+        let log = v["log"]
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .filter_map(|x| x.as_str().map(String::from))
+                    .collect()
+            })
+            .unwrap_or_default();
+        return Ok(Json(MgmtUpdateResult {
+            record: req.record,
+            applied: true,
+            log,
+            pending_confirm: v["pending"].as_bool().unwrap_or(false),
+            rollback_deadline: v["deadline"].as_u64(),
+            confirm: Some(confirm.to_string()),
+        }));
+    }
     let v = run_tool(&state.config.management_network, &req.record, req.apply_now).await?;
     let record = serde_json::from_value(v["record"].clone()).unwrap_or(req.record);
     let log = v["log"]
@@ -421,6 +604,9 @@ async fn update(
         record,
         applied: v["applied"].as_bool().unwrap_or(false),
         log,
+        pending_confirm: false,
+        rollback_deadline: None,
+        confirm: None,
     }))
 }
 
@@ -482,6 +668,44 @@ mod tests {
         assert_eq!(st.members[0].link, "up");
         assert_eq!(st.members[1].link, "down");
         assert_eq!(st.members[1].aggregator_id.as_deref(), Some("2"));
+    }
+
+    #[tokio::test]
+    async fn guarded_apply_reports_the_rollback_deadline() {
+        let dir = std::env::temp_dir().join(format!("hx-mgmt-guard-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let ok = dir.join("ng-ok.sh");
+        std::fs::write(&ok, "#!/bin/sh\ncat >/dev/null\necho 'applied the layout'\necho \"{\\\"ok\\\": true, \\\"pending\\\": true, \\\"deadline\\\": 1800000120, \\\"args\\\": \\\"$*\\\"}\"\n").unwrap();
+        let bad = dir.join("ng-bad.sh");
+        std::fs::write(&bad, "#!/bin/sh\ncat >/dev/null\necho 'rolled back: the node was not reachable with the new settings'\nexit 1\n").unwrap();
+        for f in [&ok, &bad] {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(f, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let v = run_guarded(&ok, &lacp42(), "manual", 90, 5).await.unwrap();
+        assert_eq!(v["pending"], true);
+        assert_eq!(v["deadline"], 1800000120u64);
+        assert_eq!(
+            v["args"],
+            "try-apply /dev/stdin --timeout 90 --confirm manual"
+        );
+        assert_eq!(v["log"][0], "applied the layout");
+        match run_guarded(&bad, &lacp42(), "auto", 90, 5).await {
+            Err(ApiError::Internal(m)) => {
+                assert!(m.contains("old ones were put back") && m.contains("rolled back"))
+            }
+            other => panic!("expected the rollback message, got {other:?}"),
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn update_body_defaults_keep_old_clients_working() {
+        let u: MgmtUpdate = serde_json::from_str(
+            r#"{"record":{"interfaces":["eth0"],"address_interface":"eth0"},"apply_now":true}"#,
+        )
+        .unwrap();
+        assert!(u.apply_now && u.confirm.is_none() && u.rollback_secs.is_none());
     }
 
     #[tokio::test]

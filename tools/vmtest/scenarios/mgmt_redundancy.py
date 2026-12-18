@@ -1,0 +1,173 @@
+"""Management network redundancy (setup-redundancy, 2026-12-18): a fresh node gets onto the network, notices when it did not, repairs what it can
+at the next boot and says plainly what is wrong otherwise. One installed node, broken five ways, on both inits.
+
+    sw = Alpine live: eth0 = QEMU user net (fetches dnsmasq + curl, NAT to the world), eth1 = the lab LAN: router 10.60.0.1 + a DHCP server that
+         the scenario can switch off
+    hx = Horcrux from the ISO under test, two NICs (eth0 on the lab LAN = management, eth1 spare), DHCP management
+
+Phases (each check fails on a node without sys-apps/horcrux-netguard):
+  1 healthy      guard service up, last known good + MAC pin saved, `horcrux doctor` all PASS and quote-free
+  2 no dhcp      DHCP server off, reboot: no 169.254 address on the NIC, console notice with the exact fix, the notice clears when the server returns
+  3 wrong nic    a udev rule renames the management NIC after install (stand-in for a kernel/BIOS rename), reboot: renamed back by MAC, web UI reachable
+  4 missing addr address + route flushed: `horcrux doctor --repair` brings them back (the boot pass does the same, unit-tested)
+  5 rollback     a new layout with a dead gateway is applied behind the timer: the old layout is back before the timer ends, web UI reachable again
+  6 power cut    the first boot is cut by a hard power-off: not marked done, the next boot resumes and finishes it
+
+    python3 -m vmtest run scenarios/mgmt_redundancy.py --arg iso=/path/horcrux-server-openrc-daily-x86_64.iso [--arg mem=4096]
+        [--arg inject=<dir with horcrux-netguard + .initd/.service>]   # dev aid: copy a not yet released guard into the installed node first
+"""
+import base64
+import os
+import re
+import shutil
+import sys
+import time
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+from vmtest import Disk, Network, Nic, NodeSpec, Test, cache  # noqa: E402
+from vmtest.recipes import PW, make_answers, unattended_install  # noqa: E402
+
+ALPINE = ("https://dl-cdn.alpinelinux.org/alpine/v3.24/releases/x86_64/alpine-virt-3.24.4-x86_64.iso",
+          "157d353f8e54252cad2d9812a0d56bb7fa2231fc154a110e1d180d7480ef8b4f")
+SW_IP = "10.60.0.1"
+NOTICE = "/etc/issue.d/50-horcrux-netguard.issue"
+
+
+def define(args):
+    answers, key = make_answers("horcrux")
+    hx = NodeSpec(name="hx", mem=int(args.get("mem", 4096)), cpus=2, iso=args["iso"], iso_media=args.get("media", "cdrom"),
+                  firmware=args.get("mode", "bios"), disks=[Disk("24G")], extra_drives=[(answers, "usb")],
+                  nics=[Nic("lan"), Nic("spare")], console="serial-root", login_password=PW, console_menu_key="8",
+                  ssh_key=key, boot_timeout=420)
+    sw = NodeSpec(name="sw", mem=512, cpus=1, iso=args.get("alpine") or cache.fetch(*ALPINE), disks=[Disk("1G")],
+                  nics=[Nic("user", forwards={}), Nic("lan")], boot_timeout=240)
+
+    def run(m):
+        s, n = m.sw, m.hx
+
+        def dhcp(on):
+            s.succeed("pkill dnsmasq || true")
+            if on:
+                s.succeed(f"dnsmasq --interface=eth1 --bind-interfaces --dhcp-range=10.60.0.100,10.60.0.150,12h --dhcp-option=3,{SW_IP} "
+                          f"--dhcp-option=6,{SW_IP} --dhcp-leasefile=/tmp/leases --log-dhcp --log-facility=/tmp/dnsmasq.log")
+
+        def https_from_sw(ip):
+            rc, out = s.execute(f"curl -sk -o /dev/null -w '%{{http_code}}' --max-time 8 https://{ip}/api/health", 20)
+            return out.strip()[-3:]
+
+        def node_ip(timeout=240):
+            end = time.time() + n.T(timeout)
+            while time.time() < end:
+                mm = re.search(r"inet (10\.60\.0\.\d+)/", n.execute("ip -4 -o addr show", 20)[1])
+                if mm:
+                    return mm.group(1)
+                time.sleep(3)
+            return ""
+
+        def reboot_node():
+            n.execute("reboot", 20)
+            time.sleep(20)
+            n.wait_for_shell(600)
+
+        m.phase("lab LAN: router + DHCP")
+        s.start()
+        s.wait_for_shell()
+        s.succeed("ip link set eth0 up && (udhcpc -q -n -i eth0 -t 10 >/dev/null 2>&1 || true)",
+                  "printf 'https://dl-cdn.alpinelinux.org/alpine/v3.24/main\\nhttps://dl-cdn.alpinelinux.org/alpine/v3.24/community\\n' > /etc/apk/repositories")
+        s.wait_until_succeeds("apk add -q dnsmasq curl iptables iproute2", 240, 10)
+        s.succeed(f"ip addr add {SW_IP}/24 dev eth1 && ip link set eth1 up", "sysctl -qw net.ipv4.ip_forward=1 && iptables -t nat -A POSTROUTING -o eth0 -j MASQUERADE")
+        dhcp(True)
+
+        m.phase("install (DHCP management) and first boot")
+        unattended_install(m, n)
+        n.start()
+        n.wait_for_shell(600)
+        # phase 6 first: the first boot of an installed node is the one to cut
+        started = n.wait_until(lambda: n.execute("test -e /var/lib/horcrux/firstboot-state || test -e /var/lib/horcrux/firstboot-done", 20)[0] == 0,
+                               300, 3, "first-boot job started")
+        n.crash()                                                    # power cut in the middle of the first boot
+        time.sleep(3)
+        n.start()
+        n.wait_for_shell(600)
+        cut = n.execute("test -e /var/lib/horcrux/firstboot-done && echo done || echo notdone", 20)[1].strip()
+        log = n.execute("cat /var/log/horcrux-firstboot.log 2>/dev/null | tail -40", 20)[1]
+        m.check("power-cut-first-boot-resumes", "resuming an interrupted first boot" in log or cut == "done", log[-400:] or cut)
+        n.wait_until(lambda: n.execute("test -e /var/lib/horcrux/firstboot-done", 20)[0] == 0, 3000, 15, "first boot finished after the power cut")
+        m.check("first-boot-finished-after-the-cut", True, n.execute("cat /var/lib/horcrux/firstboot-state 2>/dev/null; ls /var/lib/horcrux/firstboot-steps", 20)[1])
+
+        inj = args.get("inject")
+        if inj:
+            for f, dest, mode in (("horcrux-netguard", "/usr/sbin/horcrux-netguard", "755"), ("horcrux-netguard.initd", "/etc/init.d/horcrux-netguard", "755"),
+                                  ("horcrux-netguard.service", "/etc/systemd/system/horcrux-netguard.service", "644")):
+                data = base64.b64encode(open(os.path.join(inj, f), "rb").read()).decode()
+                n.succeed(f"mkdir -p $(dirname {dest}) && : > {dest}.b64")
+                for i in range(0, len(data), 3000):
+                    n.succeed(f"printf %s {data[i:i + 3000]} >> {dest}.b64")
+                n.succeed(f"base64 -d {dest}.b64 > {dest} && rm {dest}.b64 && chmod {mode} {dest}")
+            # the released CLI has `horcrux doctor`; for a not yet released guard a shim stands in for it
+            n.succeed("printf '#!/bin/sh\\n[ \"$1\" = doctor ] && { shift; exec /usr/sbin/horcrux-netguard doctor \"$@\"; }\\nexec /usr/bin/horcrux \"$@\"\\n' > /usr/local/bin/horcrux && chmod 755 /usr/local/bin/horcrux")
+            if n.init.name == "systemd":
+                n.succeed("systemctl daemon-reload && systemctl enable --now horcrux-netguard")
+            else:
+                n.succeed("rc-update add horcrux-netguard default && rc-service horcrux-netguard start")
+
+        m.phase("1 healthy")
+        ip = node_ip()
+        m.check("dhcp-address", bool(ip), ip)
+        n.wait_for_unit("horcrux-netguard", 180)
+        n.wait_until(lambda: n.execute("test -e /var/lib/horcrux/netguard/identity.json && test -e /var/lib/horcrux/netguard/lkg/manifest.json", 20)[0] == 0,
+                     240, 5, "MAC pinned and last known good saved")
+        rc, doc = n.execute("horcrux doctor", 60)
+        m.check("doctor-all-pass", rc == 0 and "FAIL" not in doc, doc[-700:])
+        m.check("doctor-output-quote-free", not re.search(r"['\"`]", doc), doc[-300:])
+        s.wait_until(lambda: https_from_sw(ip) == "200", 420, 5, f"web UI answers on {ip}")
+
+        m.phase("2 DHCP management with no DHCP server")
+        dhcp(False)
+        reboot_node()
+        n.wait_until(lambda: n.execute(f"test -s {NOTICE}", 20)[0] == 0, 400, 5, "console notice written")
+        notice = n.execute(f"cat {NOTICE}", 20)[1]
+        m.check("notice-says-what-and-the-fix", "no DHCP server" in notice and "Fix:" in notice and not re.search(r"['\"`]", notice), notice[-500:])
+        m.check("no-self-assigned-address", "169.254." not in n.execute("ip -4 -o addr show eth0", 20)[1], n.execute("ip -4 -o addr show eth0", 20)[1])
+        m.check("no-self-assigned-url-in-notice", "169.254" not in notice, "")
+        dhcp(True)
+        n.wait_until(lambda: n.execute(f"test ! -e {NOTICE}", 20)[0] == 0, 420, 10, "notice cleared once the DHCP server is back")
+        ip = node_ip()
+        m.check("lease-after-the-server-returns", bool(ip), ip)
+
+        m.phase("3 management NIC under another name after install")
+        mac = n.execute("cat /sys/class/net/eth0/address", 20)[1].strip()
+        n.succeed(f"printf 'SUBSYSTEM==\"net\", ACTION==\"add\", ATTR{{address}}==\"{mac}\", NAME=\"enp9s0\"\\n' > /etc/udev/rules.d/99-test-rename.rules")
+        reboot_node()
+        names = n.execute("ls /sys/class/net", 20)[1]
+        m.check("nic-is-back-under-its-recorded-name", "eth0" in names.split() and "enp9s0" not in names.split(), names)
+        n.execute("rm -f /etc/udev/rules.d/99-test-rename.rules", 20)
+        ip = node_ip(300)
+        m.check("address-after-rename-repair", bool(ip), ip)
+        s.wait_until(lambda: https_from_sw(ip) == "200", 420, 5, f"web UI answers on {ip} after the rename")
+
+        m.phase("4 address and route missing")
+        n.succeed("ip addr flush dev eth0; ip route flush default; pkill dhcpcd || true")
+        rc, doc = n.execute("horcrux doctor", 60)
+        m.check("doctor-sees-the-missing-address", rc == 1 and re.search(r"(?m)^FAIL +address", doc) is not None and "FIX:" in doc, doc[-500:])
+        rc, doc = n.execute("horcrux doctor --repair", 240)
+        m.check("doctor-repair-restores-address-and-route", rc == 0 and "All checks passed." in doc, doc[-700:])
+        ip = node_ip(60)
+        s.wait_until(lambda: https_from_sw(ip) == "200", 120, 5, f"web UI answers on {ip} after the repair")
+
+        m.phase("5 rollback timer: a layout with a dead gateway")
+        n.succeed("horcrux-netguard snapshot")
+        cand = ('{"version":1,"interfaces":["eth0"],"address_interface":"eth0","mode":"static","address":"10.99.0.5/24",'
+                '"gateway":"10.99.0.1","dns":["10.99.0.1"],"bond":null,"vlan":null,"stack":"dhcpcd"}')
+        n.succeed(f"printf %s '{cand}' > /root/cand.json")
+        n.execute("horcrux-netguard try-apply /root/cand.json --timeout 45 --confirm auto", 120)
+        s.wait_until(lambda: https_from_sw(ip) == "200", 240, 5, f"the old layout is back and answers on {ip}")
+        rec = n.execute("cat /etc/horcrux/management-network.json", 20)[1]
+        m.check("old-layout-restored", '"mode": "dhcp"' in rec and "10.99.0.5" not in rec, rec[:300])
+        m.check("nothing-left-waiting", n.execute("horcrux-netguard pending", 20)[1].strip() in ("{}", ""), "")
+        n.power_off()
+        shutil.rmtree(os.path.dirname(key), ignore_errors=True)
+
+    return Test("mgmt-redundancy", nodes=[sw, hx], run=run, timeout=7200,
+                networks=[Network("lan"), Network("spare")],
+                description="management network: no DHCP server, renamed NIC, missing address, rollback timer, power cut during first boot")

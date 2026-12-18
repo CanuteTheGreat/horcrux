@@ -6,6 +6,7 @@ pub mod cluster;
 pub mod console;
 pub mod container;
 pub mod declarative;
+pub mod doctor;
 pub mod ha;
 pub mod import;
 pub mod migrate;

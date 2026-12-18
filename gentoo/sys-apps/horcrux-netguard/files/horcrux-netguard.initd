@@ -1,0 +1,25 @@
+#!/sbin/openrc-run
+# Horcrux management network guard: every boot it checks that the management address, route, DNS and web UI work, repairs once, and
+# puts a plain notice on the console when it cannot. It keeps watching afterwards (a DHCP server that shows up late clears the notice).
+description="Horcrux management network self-check, repair and console notice"
+command=/usr/sbin/horcrux-netguard
+command_args="run"
+command_background=true
+pidfile=/run/horcrux-netguard.pid
+output_log=/var/log/horcrux-netguard.log
+error_log=/var/log/horcrux-netguard.log
+
+depend() {
+	use net dhcpcd
+	after net dhcpcd horcrux-api
+	before horcrux-firstboot
+}
+
+start() {
+	# the live medium has its own console menu: nothing to guard there
+	if grep -q 'rd.live.image' /proc/cmdline; then
+		einfo "live medium: the management network guard is for installed systems"
+		return 0
+	fi
+	default_start
+}

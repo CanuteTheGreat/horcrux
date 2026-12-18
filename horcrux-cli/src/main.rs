@@ -70,6 +70,12 @@ enum Commands {
     },
     /// Kernel, QEMU, Incus/LXC, OpenZFS and Ceph versions on this node
     Versions,
+    /// Check this node's management network and web UI (PASS/FAIL with the exact fix); --repair fixes it, --bundle writes a support bundle
+    Doctor {
+        /// Flags for the check: --repair, --bundle [DIR], --json
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
     /// Save state on host shutdown / resume on boot (Hyper-V style)
     Power {
         #[command(subcommand)]
@@ -1381,6 +1387,11 @@ use commands::auth::AuthCommands;
 async fn main() -> Result<()> {
     let cli = Cli::parse();
 
+    // `horcrux doctor` runs on the node itself and must work with the API down: no login, no client
+    if let Commands::Doctor { args } = &cli.command {
+        std::process::exit(commands::doctor::run(args));
+    }
+
     // Load config
     let mut config = config::Config::load().unwrap_or_default();
 
@@ -1425,6 +1436,7 @@ async fn main() -> Result<()> {
         Commands::Kernel { command } => {
             commands::platform::handle_kernel(command, &api_client, &cli.output).await?
         }
+        Commands::Doctor { .. } => unreachable!("handled before the API client is built"),
         Commands::Versions => commands::platform::handle_versions(&api_client, &cli.output).await?,
         Commands::Power { command } => {
             commands::power::handle_power_command(command, &api_client, &cli.output).await?

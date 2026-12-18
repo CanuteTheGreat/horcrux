@@ -25,9 +25,26 @@ until incus info >/dev/null 2>&1; do
 	n=$((n+1)); [ $((n % 30)) -eq 0 ] && echo "== incus: waiting for the daemon ($((n * ${INCUS_POLL:-2})) s)"
 	sleep ${INCUS_POLL:-2}
 done
-if [ -n "$(incus storage list --format csv 2>/dev/null)" ]; then done_marker "already initialised (storage pool present): left alone"; exit 0; fi
-if out=$(incus admin init --minimal 2>&1); then
-	done_marker "initialised with: incus admin init --minimal"
+STARTED=${INCUS_INIT_STARTED:-$STATE_DIR/incus-init-started}
+# `incus admin init --minimal` makes a pool, the incusbr0 bridge and the two devices of the default profile in turn: a power cut between them leaves a
+# pool without a network. The stamp says OUR run was cut (an administrator's own setup has none), so only then the missing pieces are added.
+complete_init() {
+	pool=$(incus storage list --format csv 2>/dev/null | head -1 | cut -d, -f1)
+	if [ -z "$pool" ]; then pool=default; incus storage create default dir || return 1; fi
+	incus network show incusbr0 >/dev/null 2>&1 || incus network create incusbr0 || return 1
+	incus profile device show default 2>/dev/null | grep -q '^root:' || incus profile device add default root disk path=/ pool="$pool" || return 1
+	incus profile device show default 2>/dev/null | grep -q '^eth0:' || incus profile device add default eth0 nic network=incusbr0 name=eth0 || return 1
+}
+if [ -n "$(incus storage list --format csv 2>/dev/null)" ]; then
+	if [ -e "$STARTED" ]; then
+		if complete_init; then rm -f "$STARTED"; done_marker "finished an init that was cut short (pool, incusbr0, default profile)"; exit 0; fi
+		echo "== incus: could not finish the interrupted init"; exit 1
+	fi
+	done_marker "already initialised (storage pool present): left alone"; exit 0
+fi
+mkdir -p "$(dirname "$STARTED")"; date -u > "$STARTED.tmp" && sync "$STARTED.tmp" 2>/dev/null; mv -f "$STARTED.tmp" "$STARTED"
+if out=$(incus admin init --minimal 2>&1) || { echo "== incus: admin init --minimal said: $out"; complete_init; }; then
+	rm -f "$STARTED"; done_marker "initialised with: incus admin init --minimal"
 else
-	echo "== incus: admin init --minimal failed: $out"; exit 1
+	echo "== incus: init failed, it runs again at the next boot"; exit 1
 fi

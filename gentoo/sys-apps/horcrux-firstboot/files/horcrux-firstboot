@@ -7,7 +7,7 @@
 #
 # Machine hooks: executable files in /usr/libexec/horcrux-firstboot.d/ (a machine layer ships its own, e.g. a remote hand-off); run in name
 # order after the network is up, a failing hook is logged and does not stop the sync. Core knows no machine.
-PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin; export PATH
+PATH=${HX_EXTRA_PATH:+$HX_EXTRA_PATH:}/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin; export PATH   # HX_EXTRA_PATH: tests put fake commands first
 STATE_DIR=${FIRSTBOOT_STATE_DIR:-/var/lib/horcrux}
 DONE_MARKER=${FIRSTBOOT_DONE_MARKER:-$STATE_DIR/firstboot-done}
 # --adopt (package postinst): a host that is already initialised (Horcrux database present, i.e. converted in place or the package was
@@ -21,23 +21,56 @@ if [ "${1:-}" = "--adopt" ]; then
 	fi
 	exit 0
 fi
+# Idempotent and resumable (a power cut anywhere must leave nothing half-configured; the next boot runs this again and completes it):
+#  - every step leaves a stamp in $STEP_DIR once it FINISHED (written atomically: temp file, sync, rename), a rerun skips the stamped steps and
+#    redoes the one that was cut, so each step is itself safe to run twice (hooks are asked to be);
+#  - the done marker is written the same atomic way and only after every step is stamped, so it never exists half-written;
+#  - $STATE_FILE says what was running (horcrux doctor shows it); it goes away with the done marker.
+STEP_DIR=${FIRSTBOOT_STEP_DIR:-$STATE_DIR/firstboot-steps}
+STATE_FILE=${FIRSTBOOT_STATE_FILE:-$STATE_DIR/firstboot-state}
+atomic_write() { # atomic_write FILE [text...]: whole file or nothing, on disk before it counts
+	mkdir -p "$(dirname "$1")" || return 1
+	t="$1.tmp.$$"; f=$1; shift
+	{ printf '%s\n' "$@"; } > "$t" && sync "$t" 2>/dev/null; mv -f "$t" "$f" && sync -f "$(dirname "$f")" 2>/dev/null; return 0
+}
+step_done() { [ -e "$STEP_DIR/$1" ]; }
+mark_step() { atomic_write "$STEP_DIR/$1" "$(date -u)"; }
+progress() { atomic_write "$STATE_FILE" "$1" "since $(date -u)"; }
+# a leftover temp file of a cut write is noise, never a marker
+rm -f "$STATE_DIR"/*.tmp.* "$STEP_DIR"/*.tmp.* 2>/dev/null
+if [ -e "$STATE_FILE" ]; then echo "== resuming an interrupted first boot ($(head -1 "$STATE_FILE" 2>/dev/null))"; fi
 PIDFILE=/run/horcrux-firstboot.pid
 echo $$ > "$PIDFILE"; trap 'rm -f "$PIDFILE"' EXIT
 echo "== horcrux-firstboot $(date -u)"
+progress "starting"
 # Incus (the default container/VM runtime) needs a one-time `incus admin init --minimal` and no network: start it in the background now, so it works on the
 # first boot and never delays the network wait below (idempotent; nothing happens where Incus is not installed or its service is not enabled)
-[ -x /usr/libexec/horcrux-incus-init ] && { /usr/libexec/horcrux-incus-init >>"${FIRSTBOOT_INCUS_LOG:-/var/log/horcrux-firstboot.log}" 2>&1 </dev/null & }
+INCUS_INIT=${FIRSTBOOT_INCUS_INIT:-/usr/libexec/horcrux-incus-init}
+[ -x "$INCUS_INIT" ] && { "$INCUS_INIT" >>"${FIRSTBOOT_INCUS_LOG:-/var/log/horcrux-firstboot.log}" 2>&1 </dev/null & }
 have_net() { ip -4 route show default 2>/dev/null | grep -q . || ip -6 route show default 2>/dev/null | grep -q .; }
 if ! have_net; then
 	echo "== waiting for a network (no limit); the first connection continues this automatically"
-	while ! have_net; do sleep ${FIRSTBOOT_POLL:-10}; done
+	progress "waiting for a network"
+	# second line of defence: the boot-time guard (horcrux-netguard) already tried to repair the management link; when there is still no
+	# route after a while, ask it once more (it prints the exact fix on the console when it cannot)
+	waited=0; asked=0
+	while ! have_net; do
+		sleep ${FIRSTBOOT_POLL:-10}; waited=$((waited + ${FIRSTBOOT_POLL:-10}))
+		if [ $asked = 0 ] && [ $waited -ge ${FIRSTBOOT_NETGUARD_AFTER:-180} ] && [ -x "${FIRSTBOOT_NETGUARD:-/usr/sbin/horcrux-netguard}" ]; then
+			asked=1; echo "== no network after ${waited}s: asking horcrux-netguard to repair once"
+			"${FIRSTBOOT_NETGUARD:-/usr/sbin/horcrux-netguard}" doctor --repair || true
+		fi
+	done
 	echo "== network is up $(date -u)"
 fi
 sleep ${FIRSTBOOT_SETTLE:-5}      # DHCP lease + the chrony burst (horcrux-timesync / the NetworkManager hook) settle first
-for h in /usr/libexec/horcrux-firstboot.d/*; do
+progress "machine hooks"
+for h in "${FIRSTBOOT_HOOK_DIR:-/usr/libexec/horcrux-firstboot.d}"/*; do
 	[ -x "$h" ] || continue
+	hk="hook-$(basename "$h")"
+	if step_done "$hk"; then echo "== hook $h already finished: skipped"; continue; fi
 	echo "== hook $h"
-	"$h" || echo "hook $h incomplete (see above)"
+	if "$h"; then mark_step "$hk"; else echo "hook $h incomplete (see above): runs again at the next boot of this script"; fi
 done
 # One sync attempt. Returns 0 when every repo that CAN sync is current. Two things made the first version loop forever on real laptops (found on
 # gringotts + the Surface, 2026-11-05: "tree sync not done" every 10 minutes while the trees were in fact current):
@@ -60,6 +93,10 @@ sync_trees() {
 		d=$(portageq get_repo_path / "$r" 2>/dev/null)
 		# a repo without a sync-uri / with sync disabled is not ours to sync: skip it before touching its directory
 		[ -n "$d" ] && [ ! -d "$d/.git" ] && repo_syncable "$r" && find "$d" -mindepth 1 -delete 2>/dev/null
+		# a checkout that a power cut left without a commit is not a repository: start it over (nothing of it was ever complete)
+		if [ -n "$d" ] && [ -d "$d/.git" ] && repo_syncable "$r" && ! git -C "$d" rev-parse --verify -q HEAD >/dev/null 2>&1; then
+			echo "== repo $r: unfinished checkout from an interrupted run, starting it over"; find "$d" -mindepth 1 -delete 2>/dev/null
+		fi
 		# an image snapshot (git init + commit + remote add) has no upstream branch: Portage's git sync dies with "no upstream configured for branch 'main'"
 		# (found by the headless server gate, 2026-11-04). Give the checkout its tracking ref so `emaint sync` can fetch + reset.
 		if [ -d "$d/.git" ] && ! git -C "$d" rev-parse --abbrev-ref '@{upstream}' >/dev/null 2>&1; then
@@ -84,7 +121,9 @@ repo_syncable() {
 # network is up but the sync keeps failing for another reason (DNS/proxy/mirror down, a broken repo): do not block "first boot done" for ever.
 # After FIRSTBOOT_MAX_FAILS (default 6 = about an hour) the marker is written with a warning line; `emaint sync -a` stays a manual/cron action.
 MAX_FAILS=${FIRSTBOOT_MAX_FAILS:-6}; fails=0
-until have_net && sync_trees; do
+progress "tree sync"
+if step_done trees; then echo "== trees already synced by an earlier run: skipped"; fi
+until step_done trees || { have_net && sync_trees; }; do
 	if have_net; then fails=$((fails+1)); else fails=0; fi
 	if [ "$fails" -ge "$MAX_FAILS" ]; then
 		echo "== tree sync still failing with a network after $fails attempts: first boot marked done WITH WARNINGS (run: emaint sync -a)"
@@ -92,11 +131,15 @@ until have_net && sync_trees; do
 	fi
 	echo "== tree sync not done (network?): retry in 10 minutes"; sleep ${FIRSTBOOT_RETRY:-600}
 done
+step_done trees || { [ -n "${partial:-}" ] || mark_step trees; }
 # eix answers only from its cache, and emerge-webrsync runs no post-sync hook: index the freshly synced tree now (before the done marker, which
 # means "trees synced and indexed"), so `eix` finds every package from the first day (the installer's cache only knew the image's empty tree)
-if command -v eix-update >/dev/null 2>&1; then
-	echo "== eix cache"; eix-update -q || echo "== eix-update failed (run it by hand)"
+if command -v eix-update >/dev/null 2>&1 && ! step_done eix; then
+	progress "eix cache"
+	echo "== eix cache"; if eix-update -q; then mark_step eix; else echo "== eix-update failed (run it by hand)"; fi
 fi
-mkdir -p "$(dirname "$DONE_MARKER")"; { date -u; [ -n "${partial:-}" ] && echo "partial: tree sync failed with a network"; } > "$DONE_MARKER"
+# the marker goes last and in one piece: before it the node counts as not finished (and a rerun completes it), after it nothing is left to do
+if [ -n "${partial:-}" ]; then atomic_write "$DONE_MARKER" "$(date -u)" "partial: tree sync failed with a network"; else atomic_write "$DONE_MARKER" "$(date -u)"; fi
+rm -f "$STATE_FILE"
 echo "== done"
 exit 0

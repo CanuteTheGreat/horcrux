@@ -1,0 +1,1219 @@
+#!/usr/bin/env python3
+"""horcrux-netguard: the management network of a Horcrux node checks itself, repairs what it can and says plainly what is wrong.
+
+  horcrux-netguard run                   service: check + repair once at boot, then keep watching (OpenRC and systemd start this)
+  horcrux-netguard boot [--once]         the boot pass only (--once: no waiting for a slow link, no watching)
+  horcrux-netguard check [--json]        print every check (PASS / FAIL / WARN / SKIP) with the exact fix, change nothing
+  horcrux-netguard repair                repair once, then print the checks again
+  horcrux-netguard doctor [--repair] [--bundle [DIR]] [--json]    what `horcrux doctor` runs
+  horcrux-netguard try-apply FILE [--timeout S] [--confirm auto|manual]   apply a new management layout with a rollback timer
+  horcrux-netguard confirm | rollback | pending                           answer / inspect the rollback timer
+  horcrux-netguard snapshot              remember the working configuration as the last known good one
+
+What it guards (the record is /etc/horcrux/management-network.json, written by the installer and the console menu):
+  nics      every NIC of the record exists under its recorded name (a NIC that came back under another name after a kernel or
+            hardware change is renamed back by its MAC address, which is pinned on the first healthy pass)
+  link      the address interface is up and has a carrier (bond members and VLAN parents too)
+  address   static: the recorded address is on the interface; DHCP: a real lease (a 169.254 self-assigned address is no address)
+  route     a default route exists (static: the recorded gateway) and the gateway answers
+  dns       a name server is configured and answers
+  webui     horcrux-api answers on the management address (not only on localhost or a dead address)
+
+Repair, once per boot, in this order: drop the self-assigned address, put NICs back under their recorded names, re-apply the record
+(the console menu tool, else plain iproute2), restart horcrux-api when it listens on the wrong address, and as the last resort fall back
+to the last known good configuration. What is still wrong afterwards goes to the console, /etc/issue.d and the system log, with the
+exact fix. All text is plain: no quotes, no URLs with self-assigned addresses.
+
+Rollback timer (commit-confirmed): try-apply remembers the working files, applies the new layout and starts a guard that puts the old
+layout back unless the node proves itself reachable (auto: address, route, gateway, web UI) or an operator confirms (manual).
+A reboot with an unanswered timer rolls back too. Exit status: 0 healthy, 1 a check failed, 2 usage error.
+"""
+import contextlib
+import fcntl
+import glob
+import hashlib
+import json
+import os
+import re
+import shutil
+import socket
+import ssl
+import struct
+import subprocess
+import sys
+import tarfile
+import tempfile
+import time
+
+PRODUCT = "horcrux"
+ROOT = os.environ.get("HX_ROOT", "")
+RECORD_DEFAULT = "/etc/horcrux/management-network.json"
+STATE_REL = "/var/lib/horcrux/netguard"
+RUN_REL = "/run/horcrux"
+CONSOLE_FIX = "log in as root on the console, run console-menu and choose the network entry"
+SNAP_FILES = ["/etc/dhcpcd.conf", "/etc/conf.d/net", "/etc/udev/rules.d/70-horcrux-mgmt-names.rules"]
+SNAP_GLOBS = ["/etc/systemd/network/10-mgmt-*", "/etc/NetworkManager/system-connections/mgmt-*"]
+UDEV_RULES = "/etc/udev/rules.d/70-horcrux-mgmt-names.rules"
+ISSUE_FILE = "/etc/issue.d/50-horcrux-netguard.issue"
+ROLLBACK_SECS = 120
+SECRET_RE = re.compile(r"(pass(word|wd)?|secret|token|psk|private|api[_-]?key|auth|credential)", re.I)
+
+
+def p(rel):
+    return ROOT + rel
+
+
+# ----------------------------------------------------------------------------------------------------------------------
+# the machine (everything that touches the system is here, so the tests can swap it for an in-memory one)
+# ----------------------------------------------------------------------------------------------------------------------
+class Host:
+    def read(self, path, default=""):
+        try:
+            with open(p(path), errors="replace") as f:
+                return f.read()
+        except OSError:
+            return default
+
+    def exists(self, path):
+        return os.path.lexists(p(path))
+
+    def write(self, path, text, mode=0o644):
+        full = p(path)
+        os.makedirs(os.path.dirname(full), exist_ok=True)
+        fd, tmp = tempfile.mkstemp(dir=os.path.dirname(full), prefix=".ng-")
+        with os.fdopen(fd, "w") as f:
+            f.write(text)
+            f.flush()
+            os.fsync(f.fileno())
+        os.chmod(tmp, mode)
+        os.replace(tmp, full)
+        try:
+            dfd = os.open(os.path.dirname(full), os.O_RDONLY)
+            os.fsync(dfd)
+            os.close(dfd)
+        except OSError:
+            pass
+
+    def remove(self, path):
+        try:
+            os.remove(p(path))
+        except OSError:
+            pass
+
+    def mode(self, path):
+        try:
+            return os.stat(p(path)).st_mode & 0o7777
+        except OSError:
+            return 0o644
+
+    def glob(self, pattern):
+        return sorted(x[len(ROOT):] for x in glob.glob(p(pattern)))
+
+    def sh(self, argv, timeout=60):
+        try:
+            r = subprocess.run(argv, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=timeout, text=True)
+            return r.returncode, r.stdout
+        except FileNotFoundError:
+            return 127, "not installed: " + argv[0]
+        except subprocess.TimeoutExpired:
+            return 124, "timed out: " + " ".join(argv)
+
+    def now(self):
+        return time.time()
+
+    def sleep(self, s):
+        time.sleep(s)
+
+    def init_system(self):
+        return "systemd" if os.path.isdir(p("/run/systemd/system")) else "openrc"
+
+    def nics(self):
+        """name -> {mac, up, carrier, physical, speed}"""
+        out = {}
+        base = p("/sys/class/net")
+        for name in sorted(os.listdir(base)) if os.path.isdir(base) else []:
+            if name == "lo":
+                continue
+            d = os.path.join(base, name)
+
+            def rd(f):
+                try:
+                    return open(os.path.join(d, f)).read().strip()
+                except OSError:
+                    return ""
+            out[name] = {"mac": rd("address").lower(), "up": rd("operstate") in ("up", "unknown") and rd("carrier") != "0",
+                         "carrier": rd("carrier") == "1", "physical": os.path.exists(os.path.join(d, "device")),
+                         "speed": rd("speed")}
+        return out
+
+    def perm_macs(self):
+        """permanent MAC of every bond member (a member's own address is overwritten by the bond)"""
+        res = {}
+        for f in self.glob("/proc/net/bonding/*"):
+            cur = None
+            for line in self.read(f).splitlines():
+                m = re.match(r"Slave Interface: (\S+)", line)
+                if m:
+                    cur = m.group(1)
+                m = re.match(r"Permanent HW addr: (\S+)", line)
+                if m and cur:
+                    res[cur] = m.group(1).lower()
+        return res
+
+    def addrs(self, name):
+        rc, out = self.sh(["ip", "-4", "-o", "addr", "show", "dev", name])
+        return re.findall(r"inet (\d+\.\d+\.\d+\.\d+/\d+)", out) if rc == 0 else []
+
+    def default_routes(self):
+        rc, out = self.sh(["ip", "-4", "route", "show", "default"])
+        res = []
+        for line in out.splitlines() if rc == 0 else []:
+            m = re.search(r"default(?: via (\S+))?(?: dev (\S+))?", line)
+            if m:
+                dev = m.group(2) or (re.search(r"dev (\S+)", line) or [None, ""])[1]
+                res.append({"gateway": m.group(1) or "", "dev": dev})
+        return res
+
+    def listeners(self):
+        rc, out = self.sh(["ss", "-H", "-ltn"])
+        res = []
+        for line in out.splitlines() if rc == 0 else []:
+            f = line.split()
+            if len(f) >= 4 and ":" in f[3]:
+                a, _, pt = f[3].rpartition(":")
+                if pt.isdigit():
+                    res.append((a.strip("[]"), int(pt)))
+        return res
+
+    def http_health(self, addr, port):
+        """HTTP status of GET /api/health over HTTPS (certificate not verified: it is the node's own), or None"""
+        try:
+            ctx = ssl.create_default_context()
+            ctx.check_hostname = False
+            ctx.verify_mode = ssl.CERT_NONE
+            with socket.create_connection((addr, port), timeout=4) as s, ctx.wrap_socket(s, server_hostname=addr) as t:
+                t.settimeout(5)
+                t.sendall(("GET /api/health HTTP/1.0\r\nHost: %s\r\n\r\n" % addr).encode())
+                m = re.match(rb"HTTP/1\.\d (\d+)", t.recv(64))
+                return int(m.group(1)) if m else None
+        except (OSError, ssl.SSLError):
+            return None
+
+    def gateway_alive(self, addr):
+        """the gateway answers a ping, or at least its MAC address resolved (many routers drop pings but not ARP)"""
+        rc, _ = self.sh(["ping", "-c", "1", "-W", "2", addr], timeout=8)
+        if rc == 0:
+            return True
+        rc, out = self.sh(["ip", "neigh", "show", addr])
+        return bool(re.search(r"lladdr \S+ .*(REACHABLE|STALE|DELAY|PROBE|PERMANENT)", out))
+
+    def dns_ok(self, server):
+        """True when the name server answers an A query for gentoo.org, False when it does not, None when it cannot be asked"""
+        q = struct.pack(">HHHHHH", 0x4858, 0x0100, 1, 0, 0, 0) + b"".join(bytes([len(x)]) + x.encode() for x in "gentoo.org".split(".")) + b"\0" + struct.pack(">HH", 1, 1)
+        fam = socket.AF_INET6 if ":" in server else socket.AF_INET
+        try:
+            with socket.socket(fam, socket.SOCK_DGRAM) as s:
+                s.settimeout(3)
+                s.sendto(q, (server, 53))
+                return s.recv(512)[:2] == b"HX"
+        except OSError:
+            return False
+
+    def spawn_guard(self):
+        subprocess.Popen([sys.argv[0], "guard"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                         start_new_session=True)
+
+    def pid_alive(self, pid):
+        try:
+            os.kill(int(pid), 0)
+            st = self.read("/proc/%d/stat" % int(pid))
+            return not re.search(r"\) Z ", st)
+        except (OSError, ValueError):
+            return False
+
+    @contextlib.contextmanager
+    def lock(self, wait=150):
+        """one repair at a time (the boot service, horcrux doctor and the first-boot job may meet)"""
+        path = p(RUN_REL + "/netguard.lock")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        f = open(path, "a+")
+        end = time.time() + wait
+        while True:
+            try:
+                fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except OSError:
+                if time.time() > end:
+                    break
+                time.sleep(1)
+        try:
+            yield
+        finally:
+            f.close()
+
+    def console(self, text):
+        for dev in ("/dev/console",):
+            try:
+                with open(p(dev), "w") as f:
+                    f.write(text)
+                return
+            except OSError:
+                pass
+
+    def log(self, level, text):
+        self.sh(["logger", "-p", "daemon." + level, "-t", "horcrux-netguard", text])
+
+
+# ----------------------------------------------------------------------------------------------------------------------
+# configuration and the record
+# ----------------------------------------------------------------------------------------------------------------------
+def conf_value(h, key, section):
+    txt, cur = h.read("/etc/horcrux/config.toml"), None
+    for line in txt.splitlines():
+        m = re.match(r"\s*\[([^\]]+)\]", line)
+        if m:
+            cur = m.group(1)
+        elif cur == section:
+            m = re.match(r"\s*%s\s*=\s*(.+?)\s*(#.*)?$" % re.escape(key), line)
+            if m:
+                return m.group(1).strip().strip('"')
+    return None
+
+
+def record_path(h):
+    return os.environ.get("HORCRUX_MGMT_NETWORK_RECORD") or conf_value(h, "record_path", "management_network") or RECORD_DEFAULT
+
+
+def tool_path(h):
+    return os.environ.get("HORCRUX_MGMT_NETWORK_TOOL") or conf_value(h, "tool_path", "management_network") or "/usr/bin/console-menu"
+
+
+def load_record(h):
+    txt = h.read(record_path(h))
+    if not txt.strip():
+        return None
+    try:
+        r = json.loads(txt)
+        return r if isinstance(r, dict) and (r.get("interfaces") or r.get("address_interface")) else None
+    except ValueError:
+        return None
+
+
+def addr_iface(rec):
+    return rec.get("address_interface") or (rec.get("interfaces") or [""])[0]
+
+
+def web_ports(h):
+    ports = []
+    for src in (h.read("/var/lib/horcrux/web.json"),):
+        try:
+            j = json.loads(src) if src.strip() else {}
+        except ValueError:
+            j = {}
+        if j.get("port"):
+            ports.append(int(j["port"]))
+        ports += [int(x) for x in j.get("extra_https_ports") or []]
+    cp = conf_value(h, "port", "server")
+    if cp and cp.isdigit():
+        ports.append(int(cp))
+    m = re.search(r"^\s*(?:export\s+)?HORCRUX_PORT=\"?(\d+)", h.read("/etc/conf.d/horcrux-api"), re.M)
+    if m:
+        ports.append(int(m.group(1)))
+    ports += [443, 8006]
+    seen = []
+    for x in ports:
+        if x not in seen:
+            seen.append(x)
+    return seen
+
+
+def api_installed(h):
+    return h.exists("/usr/bin/horcrux-api")
+
+
+def svc(h, action):
+    return ["systemctl", action, "horcrux-api"] if h.init_system() == "systemd" else ["rc-service", "horcrux-api", action]
+
+
+def is_ll(a):
+    return a.startswith("169.254.")
+
+
+def global_addr(h, name):
+    for a in h.addrs(name):
+        if not is_ll(a) and not a.startswith("127."):
+            return a.split("/")[0]
+    return ""
+
+
+# ----------------------------------------------------------------------------------------------------------------------
+# checks
+# ----------------------------------------------------------------------------------------------------------------------
+class R:
+    def __init__(self, cid, status, what, fix=None, repair=None):
+        self.id, self.status, self.what, self.fix, self.repair = cid, status, what, fix or [], repair
+
+    def as_dict(self):
+        return {"id": self.id, "status": self.status, "what": self.what, "fix": self.fix, "repairable": bool(self.repair)}
+
+
+def identity(h):
+    try:
+        return json.loads(h.read(STATE_REL + "/identity.json") or "{}")
+    except ValueError:
+        return {}
+
+
+def member_names(rec):
+    """the physical NICs of the record (bond members, or the one NIC); the VLAN and bond devices are virtual"""
+    return [n for n in rec.get("interfaces") or [] if n]
+
+
+def check_record(h, rec):
+    if rec is None:
+        return R("record", "WARN", "no management network record at " + record_path(h) + " (a node installed before the record existed)",
+                 ["open the console menu and save the management network once: " + CONSOLE_FIX])
+    return R("record", "PASS", "%s on %s, mode %s" % (record_path(h), addr_iface(rec), rec.get("mode", "dhcp")))
+
+
+def check_nics(h, rec):
+    nics, pin, perm = h.nics(), identity(h), h.perm_macs()
+    names = member_names(rec)
+    missing = [n for n in names if n not in nics]
+    wrong = [n for n in names if n in nics and pin.get(n) and pin[n] != perm.get(n, nics[n]["mac"])]
+    if not missing and not wrong:
+        return R("nics", "PASS", "network cards present: " + (", ".join(names) or "none recorded"))
+    parts = []
+    if missing:
+        parts.append("missing under the recorded name: " + ", ".join(missing))
+    if wrong:
+        parts.append("a different card than at install: " + ", ".join(wrong))
+    have = ", ".join("%s %s%s" % (n, v["mac"], " (link)" if v["carrier"] else "") for n, v in nics.items() if v["physical"]) or "no wired card"
+    return R("nics", "FAIL", "; ".join(parts) + ". Cards now: " + have,
+             ["horcrux doctor --repair (renames the card back by its pinned MAC address, or adopts the only free card with a link)",
+              "or choose the right card: " + CONSOLE_FIX], repair="nics")
+
+
+def check_link(h, rec):
+    ai = addr_iface(rec)
+    nics = h.nics()
+    if ai not in nics:
+        return R("link", "FAIL", "interface %s does not exist (bond or VLAN not created)" % ai, ["horcrux doctor --repair"], repair="apply")
+    bad = [n for n in member_names(rec) if n in nics and not nics[n]["carrier"]]
+    if bad and len(bad) == len(member_names(rec)):
+        return R("link", "FAIL", "no cable link on %s" % ", ".join(bad),
+                 ["check the cable and the switch port of %s, then run: horcrux doctor" % bad[0]])
+    if bad:
+        return R("link", "WARN", "no link on %s (the others carry the traffic)" % ", ".join(bad), ["check the cable of %s" % bad[0]])
+    if not nics[ai]["up"] and ai in member_names(rec):
+        return R("link", "FAIL", "%s is down" % ai, ["ip link set dev %s up" % ai, "or: horcrux doctor --repair"], repair="apply")
+    return R("link", "PASS", "%s is up" % ai)
+
+
+def check_address(h, rec):
+    ai = addr_iface(rec)
+    have = h.addrs(ai)
+    real = [a for a in have if not is_ll(a)]
+    if rec.get("mode") == "static":
+        want = rec.get("address", "")
+        if want and want not in have:
+            return R("address", "FAIL", "%s should have %s but has %s" % (ai, want, ", ".join(have) or "no address"),
+                     ["horcrux doctor --repair", "or by hand: ip addr add %s dev %s" % (want, ai)], repair="apply")
+        if any(is_ll(a) for a in have):
+            return R("address", "WARN", "%s also carries a self-assigned address (%s); it is not an address of this node" % (ai, ", ".join(a for a in have if is_ll(a))),
+                     ["horcrux doctor --repair"], repair="strip-ll")
+        return R("address", "PASS", "%s has %s (fixed)" % (ai, want))
+    if real:
+        if any(is_ll(a) for a in have):
+            return R("address", "WARN", "%s has a lease (%s) and also a self-assigned address" % (ai, real[0]), ["horcrux doctor --repair"], repair="strip-ll")
+        return R("address", "PASS", "%s has %s (DHCP)" % (ai, real[0]))
+    return R("address", "FAIL", "%s has no address: no DHCP server answered%s" % (ai, " (only a self-assigned address)" if have else ""),
+             ["plug the cable into a network that has a DHCP server, it is picked up by itself",
+              "or give the node a fixed address: " + CONSOLE_FIX, "then check again: horcrux doctor"], repair="apply")
+
+
+def check_route(h, rec):
+    ai = addr_iface(rec)
+    routes = h.default_routes()
+    if not routes:
+        return R("route", "FAIL", "no default route, the node cannot leave its own network",
+                 ["horcrux doctor --repair"] + (["or by hand: ip route add default via %s dev %s" % (rec["gateway"], ai)] if rec.get("gateway") else []),
+                 repair="apply")
+    gw = rec.get("gateway") if rec.get("mode") == "static" else ""
+    if gw and not any(r["gateway"] == gw for r in routes):
+        return R("route", "FAIL", "default route goes via %s, the record says %s" % (routes[0]["gateway"] or "nowhere", gw),
+                 ["horcrux doctor --repair"], repair="apply")
+    via = gw or routes[0]["gateway"]
+    if via:
+        if not h.gateway_alive(via):
+            return R("route", "FAIL", "the default gateway %s does not answer (no ping, no ARP reply): the node cannot leave its network" % via,
+                     ["check that %s is the router of this network, that the cable is in the right port and the VLAN is right" % via,
+                      "wrong address or gateway: " + CONSOLE_FIX])
+    return R("route", "PASS", "default route via %s" % (via or routes[0]["dev"]))
+
+
+def check_dns(h, rec):
+    servers = re.findall(r"^\s*nameserver\s+(\S+)", h.read("/etc/resolv.conf"), re.M)
+    if not servers:
+        fix = ["horcrux doctor --repair"]
+        if rec.get("mode") == "static" and rec.get("dns"):
+            fix.append("or by hand: write the line nameserver %s into /etc/resolv.conf" % rec["dns"][0])
+        return R("dns", "FAIL", "no name server in /etc/resolv.conf", fix, repair="apply")
+    ok = [s for s in servers if h.dns_ok(s)]
+    if not ok:
+        return R("dns", "WARN", "name server %s does not answer (an isolated network may have none)" % servers[0],
+                 ["check that %s is reachable from this node, or set a working one: %s" % (servers[0], CONSOLE_FIX)])
+    return R("dns", "PASS", "name server %s answers" % ok[0])
+
+
+def check_webui(h, rec):
+    if not api_installed(h):
+        return R("webui", "SKIP", "horcrux-api is not installed on this node")
+    ai = addr_iface(rec)
+    addr = global_addr(h, ai)
+    ports = web_ports(h)
+    lst = h.listeners()
+    if not any(pt in ports for _, pt in lst):
+        return R("webui", "FAIL", "horcrux-api is not listening on any web port (%s)" % ", ".join(map(str, ports[:3])),
+                 [" ".join(svc(h, "restart")), "look at /var/log/horcrux/horcrux-api.log"], repair="restart-api")
+    if not addr:
+        return R("webui", "SKIP", "no address on %s to test the web UI on" % ai)
+    for pt in ports:
+        if h.http_health(addr, pt) == 200:
+            return R("webui", "PASS", "web UI answers on %s port %d" % (addr, pt))
+    bound = sorted({a for a, pt in lst if pt in ports})
+    wild = any(a in ("0.0.0.0", "*", "::") for a in bound)
+    if bound and not wild and addr not in bound:
+        return R("webui", "FAIL", "web UI listens on %s only, not on the management address %s" % (", ".join(bound), addr),
+                 ["horcrux doctor --repair (sets the listen address back to all addresses and restarts horcrux-api)"], repair="web-host")
+    return R("webui", "FAIL", "web UI does not answer on %s (listening on %s)" % (addr, ", ".join(bound) or "nothing"),
+             [" ".join(svc(h, "restart")), "look at /var/log/horcrux/horcrux-api.log"], repair="restart-api")
+
+
+CHECKS = [("record", check_record), ("nics", check_nics), ("link", check_link), ("address", check_address),
+          ("route", check_route), ("dns", check_dns), ("webui", check_webui)]
+CORE = ("nics", "link", "address", "route")      # what the rollback timer waits for, besides the web UI
+
+
+def run_checks(h, rec=None):
+    rec = rec if rec is not None else load_record(h)
+    if rec is None:
+        return [check_record(h, None)]
+    return [fn(h, rec) for _, fn in CHECKS]
+
+
+def failed(results):
+    return [r for r in results if r.status == "FAIL"]
+
+
+# ----------------------------------------------------------------------------------------------------------------------
+# last known good configuration and snapshots
+# ----------------------------------------------------------------------------------------------------------------------
+def snap_paths(h):
+    files = [record_path(h)] + SNAP_FILES
+    globs = []
+    for g in SNAP_GLOBS:
+        globs += h.glob(g)
+    return files, globs
+
+
+def take_snapshot(h, dest):
+    files, globs = snap_paths(h)
+    man = {"created": int(h.now()), "files": [], "globs": SNAP_GLOBS, "record_path": record_path(h)}
+    for f in files + globs:
+        if h.exists(f):
+            h.write("%s/files%s" % (dest, f), h.read(f), h.mode(f))
+            man["files"].append(f)
+    h.write(dest + "/manifest.json", json.dumps(man, indent=1, sort_keys=True) + "\n")
+    return man
+
+
+def snapshot_digest(h, d):
+    try:
+        man = json.loads(h.read(d + "/manifest.json"))
+    except ValueError:
+        return None
+    m = hashlib.sha256()
+    for f in sorted(man.get("files", [])):
+        m.update(f.encode() + b"\0" + h.read("%s/files%s" % (d, f)).encode())
+    return m.hexdigest()
+
+
+def current_digest(h):
+    files, globs = snap_paths(h)
+    m = hashlib.sha256()
+    for f in sorted(f for f in files + globs if h.exists(f)):
+        m.update(f.encode() + b"\0" + h.read(f).encode())
+    return m.hexdigest()
+
+
+def restore_snapshot(h, d):
+    try:
+        man = json.loads(h.read(d + "/manifest.json"))
+    except ValueError:
+        return False
+    keep = set(man.get("files", []))
+    files, globs = snap_paths(h)
+    for f in set(files + globs) - keep:
+        h.remove(f)
+    for f in keep:
+        h.write(f, h.read("%s/files%s" % (d, f)), h.mode("%s/files%s" % (d, f)))
+    return True
+
+
+def lkg_dir():
+    return STATE_REL + "/lkg"
+
+
+def save_lkg(h):
+    """remember the configuration that works (only called after every core check passed)"""
+    if h.exists(lkg_dir() + "/manifest.json") and snapshot_digest(h, lkg_dir()) == current_digest(h):
+        return False
+    take_snapshot(h, lkg_dir())
+    return True
+
+
+def pin_identity(h, rec):
+    """pin name -> MAC of the record NICs on the first healthy pass (never overwrite a pin: a mismatch is the signal)"""
+    if not rec:
+        return
+    nics, perm, pin = h.nics(), h.perm_macs(), identity(h)
+    changed = False
+    for n in member_names(rec):
+        if n in nics and n not in pin and nics[n]["mac"]:
+            pin[n] = perm.get(n, nics[n]["mac"])
+            changed = True
+    if changed:
+        h.write(STATE_REL + "/identity.json", json.dumps(pin, indent=1, sort_keys=True) + "\n")
+
+
+# ----------------------------------------------------------------------------------------------------------------------
+# repair
+# ----------------------------------------------------------------------------------------------------------------------
+def ensure_noipv4ll(text):
+    """dhcpcd reads options before the first interface/ssid block as global ones: a noipv4ll after an interface block belongs to that block"""
+    lines = text.splitlines()
+    for line in lines:
+        s = line.strip()
+        if re.match(r"(interface|ssid|profile|arping)\b", s):
+            break
+        if s == "noipv4ll":
+            return text
+    out, placed = [], False
+    for line in lines:
+        if not placed and re.match(r"\s*(interface|ssid|profile|arping)\b", line):
+            out += ["# a self-assigned 169.254 address is no address of this node (horcrux-netguard)", "noipv4ll", ""]
+            placed = True
+        out.append(line)
+    if not placed:
+        out += ["", "# a self-assigned 169.254 address is no address of this node (horcrux-netguard)", "noipv4ll"]
+    return "\n".join(out).strip("\n") + "\n"
+
+
+def rename_plan(h, rec):
+    """[(current name, wanted name)] for NICs whose pinned MAC sits under another name"""
+    nics, pin, perm = h.nics(), identity(h), h.perm_macs()
+    mac_of = {n: perm.get(n, v["mac"]) for n, v in nics.items()}
+    plan = []
+    for want in member_names(rec):
+        mac = pin.get(want)
+        if not mac or mac_of.get(want) == mac:
+            continue
+        cur = [n for n, m in mac_of.items() if m == mac and n != want]
+        if cur:
+            plan.append((cur[0], want))
+    return plan
+
+
+def write_udev_pins(h, rec):
+    pin = identity(h)
+    lines = ["# written by horcrux-netguard: the management NICs keep their names (a pinned MAC address -> the name in the record)"]
+    for n in member_names(rec):
+        if pin.get(n):
+            lines.append('SUBSYSTEM=="net", ACTION=="add", ATTR{address}=="%s", NAME="%s"' % (pin[n], n))
+    if len(lines) > 1:
+        h.write(UDEV_RULES, "\n".join(lines) + "\n")
+
+
+def fix_nics(h, rec, log):
+    """rename back by pinned MAC; with no pin adopt the only unrecorded wired card (rewrites the record names)"""
+    renamed = False
+    for _ in range(4):                                     # a swap needs two moves: recompute until every pinned card is under its name
+        plan = rename_plan(h, rec)
+        if not plan:
+            break
+        cur, want = plan[0]
+        nics = h.nics()
+        if want in nics:                                   # the wanted name is taken by another card: it takes this card's name instead
+            h.sh(["ip", "link", "set", "dev", want, "down"])
+            h.sh(["ip", "link", "set", "dev", want, "name", "hxpark0"])
+            h.sh(["ip", "link", "set", "dev", cur, "down"])
+            rc, out = h.sh(["ip", "link", "set", "dev", cur, "name", want])
+            h.sh(["ip", "link", "set", "dev", "hxpark0", "name", cur])
+            h.sh(["ip", "link", "set", "dev", cur, "up"])
+        else:
+            h.sh(["ip", "link", "set", "dev", cur, "down"])
+            rc, out = h.sh(["ip", "link", "set", "dev", cur, "name", want])
+        h.sh(["ip", "link", "set", "dev", want, "up"])
+        log.append("renamed %s back to %s (%s)" % (cur, want, "ok" if rc == 0 else out.strip()[-80:]))
+        renamed = True
+    nics = h.nics()
+    if renamed:
+        write_udev_pins(h, rec)
+        return True
+    missing = [n for n in member_names(rec) if n not in nics]
+    if not missing:
+        return False
+    free = [n for n, v in nics.items() if v["physical"] and n not in member_names(rec)]
+    withlink = [n for n in free if nics[n]["carrier"]]
+    cand = withlink if len(withlink) == len(missing) else (free if len(free) == len(missing) else [])
+    if not cand:
+        log.append("cannot tell which card replaces %s: %d free wired cards, %d with link" % (", ".join(missing), len(free), len(withlink)))
+        return False
+    ren = dict(zip(missing, sorted(cand)))
+    new = dict(rec)
+    new["interfaces"] = [ren.get(n, n) for n in rec.get("interfaces", [])]
+    if rec.get("address_interface") in ren:
+        new["address_interface"] = ren[rec["address_interface"]]
+    if new.get("bond") and new["bond"].get("primary") in ren:
+        new["bond"] = dict(new["bond"], primary=ren[new["bond"]["primary"]])
+    h.write(record_path(h), json.dumps(new, indent=2, sort_keys=True) + "\n")
+    log.append("adopted %s for the missing %s in the record" % (", ".join(ren.values()), ", ".join(ren)))
+    rec.clear()
+    rec.update(new)
+    pin = identity(h)
+    for old, nn in ren.items():
+        pin.pop(old, None)
+        pin[nn] = nics[nn]["mac"]
+    h.write(STATE_REL + "/identity.json", json.dumps(pin, indent=1, sort_keys=True) + "\n")
+    write_udev_pins(h, rec)
+    return True
+
+
+def apply_record(h, rec, log):
+    """write and apply the layout: the console menu tool (netifrc / networkd / NetworkManager aware), else plain iproute2"""
+    rp = record_path(h)
+    tool = tool_path(h)
+    if h.exists(tool):
+        rc, out = h.sh([tool, "--mgmt-apply", p(rp), "--live"], timeout=150)
+        log.append("re-applied the record with %s: %s" % (os.path.basename(tool), "ok" if rc == 0 else out.strip()[-120:]))
+        if rc == 0:
+            return True
+    ai = addr_iface(rec)
+    for n in member_names(rec):
+        h.sh(["ip", "link", "set", "dev", n, "up"])
+    if rec.get("mode") == "static" and rec.get("address"):
+        h.sh(["ip", "link", "set", "dev", ai, "up"])
+        h.sh(["ip", "addr", "replace", rec["address"], "dev", ai])
+        if rec.get("gateway"):
+            h.sh(["ip", "route", "replace", "default", "via", rec["gateway"], "dev", ai])
+        if rec.get("dns") and not re.search(r"^\s*nameserver", h.read("/etc/resolv.conf"), re.M):
+            h.write("/etc/resolv.conf", "".join("nameserver %s\n" % d for d in rec["dns"]))
+        log.append("applied the fixed address %s on %s with iproute2" % (rec["address"], ai))
+        return True
+    if h.init_system() == "systemd":
+        h.sh(["systemctl", "restart", "dhcpcd"])
+    else:
+        h.sh(["rc-service", "dhcpcd", "restart"])
+    log.append("restarted dhcpcd for %s" % ai)
+    return True
+
+
+def strip_ll(h, rec, log):
+    ai = addr_iface(rec)
+    n = 0
+    for a in h.addrs(ai):
+        if is_ll(a):
+            h.sh(["ip", "addr", "del", a, "dev", ai])
+            n += 1
+    if n:
+        log.append("removed %d self-assigned address(es) from %s" % (n, ai))
+    conf = h.read("/etc/dhcpcd.conf")
+    if rec.get("mode") != "static" and h.exists("/etc/dhcpcd.conf") and rec.get("stack", "dhcpcd") == "dhcpcd":
+        new = ensure_noipv4ll(conf)
+        if new != conf:
+            h.write("/etc/dhcpcd.conf", new)
+            log.append("dhcpcd.conf: noipv4ll in the global part")
+    return bool(n)
+
+
+def fix_web_host(h, log):
+    f = "/var/lib/horcrux/web.json"
+    try:
+        j = json.loads(h.read(f) or "{}")
+    except ValueError:
+        j = {}
+    if j.get("host") and j["host"] not in ("0.0.0.0", "::"):
+        j["host"] = "0.0.0.0"
+        h.write(f, json.dumps(j, indent=2, sort_keys=True) + "\n")
+        log.append("web UI listen address set back to all addresses")
+    h.sh(svc(h, "restart"), timeout=90)
+    log.append("restarted horcrux-api")
+
+
+def settle(h, rec, secs, every=3, ids=CORE):
+    """wait until the address, route and link checks pass (a lease takes seconds); ids adds the web UI after a boot"""
+    end = h.now() + secs
+    while True:
+        rs = {r.id: r for r in run_checks(h, rec)}
+        if all(rs[c].status != "FAIL" for c in ids if c in rs):
+            return True
+        if h.now() >= end:
+            return False
+        h.sleep(every)
+
+
+def repair(h, results, rec, log, wait=45):
+    """one repair round for the failed checks, in a fixed order. -> new results"""
+    todo = {r.repair for r in results if r.repair and r.status in ("FAIL", "WARN")}
+    if "strip-ll" in todo or any(r.id == "address" and r.status == "FAIL" for r in results):
+        strip_ll(h, rec, log)
+    if "nics" in todo:
+        fix_nics(h, rec, log)
+    if todo & {"nics", "apply"}:
+        apply_record(h, rec, log)
+        settle(h, rec, wait)
+    web_bad = check_webui(h, rec).status == "FAIL"
+    if web_bad and "web-host" in todo:
+        fix_web_host(h, log)
+    elif web_bad:
+        h.sh(svc(h, "restart"), timeout=90)
+        log.append("restarted horcrux-api")
+    if web_bad:
+        end = h.now() + wait
+        while h.now() < end and check_webui(h, rec).status == "FAIL":
+            h.sleep(3)
+    return run_checks(h, rec)
+
+
+# ----------------------------------------------------------------------------------------------------------------------
+# notice, events
+# ----------------------------------------------------------------------------------------------------------------------
+def notice_text(host, results):
+    bad = failed(results)
+    out = ["", "Horcrux network problem on " + host + ":"]
+    for r in bad:
+        out.append("  " + r.what)
+        for f in r.fix[:2]:
+            out.append("  Fix: " + f)
+    out += ["  More: horcrux doctor", ""]
+    return "\n".join(out)
+
+
+def set_notice(h, results):
+    host = socket.gethostname()
+    txt = notice_text(host, results)
+    h.write(ISSUE_FILE, txt)
+    h.write(RUN_REL + "/netguard.json", json.dumps({"ok": False, "time": int(h.now()), "results": [r.as_dict() for r in results]}, indent=1))
+    h.console(txt.replace("\n", "\r\n"))
+    for r in failed(results):
+        h.log("err", "management network: %s | fix: %s" % (r.what, "; ".join(r.fix[:1])))
+
+
+def clear_notice(h, results):
+    if h.exists(ISSUE_FILE):
+        h.remove(ISSUE_FILE)
+        h.log("notice", "management network healthy again")
+    h.write(RUN_REL + "/netguard.json", json.dumps({"ok": True, "time": int(h.now()), "results": [r.as_dict() for r in results]}, indent=1))
+
+
+# ----------------------------------------------------------------------------------------------------------------------
+# rollback timer (commit-confirmed)
+# ----------------------------------------------------------------------------------------------------------------------
+PENDING = STATE_REL + "/pending"
+
+
+def pending(h):
+    try:
+        return json.loads(h.read(PENDING + "/current.json") or "null")
+    except ValueError:
+        return None
+
+
+def do_rollback(h, why, out=print):
+    cur = pending(h)
+    if not cur:
+        return False
+    d = PENDING + "/" + cur["id"]
+    restore_snapshot(h, d + "/snapshot")
+    rec = load_record(h)
+    log = []
+    if rec:
+        apply_record(h, rec, log)
+        settle(h, rec, 40)
+    for line in log:
+        out(line)
+    h.remove(PENDING + "/current.json")
+    h.log("err", "management network change rolled back (%s): the previous configuration is active again" % why)
+    out("rolled back: " + why)
+    return True
+
+
+def do_commit(h):
+    cur = pending(h)
+    if not cur:
+        return False
+    h.remove(PENDING + "/current.json")
+    take_snapshot(h, lkg_dir() + ".new")
+    shutil.rmtree(p(lkg_dir()), ignore_errors=True)
+    os.replace(p(lkg_dir() + ".new"), p(lkg_dir()))
+    h.log("notice", "management network change confirmed and kept as the last known good configuration")
+    return True
+
+
+def try_apply(h, cand_path, timeout, confirm, out=print):
+    if pending(h):
+        out("another change is waiting for its confirmation: run horcrux-netguard confirm or rollback first")
+        return 2
+    try:
+        with open(cand_path) as f:
+            cand = json.load(f)
+    except (OSError, ValueError):
+        out("cannot read the new layout from " + cand_path)
+        return 2
+    pid = "%d" % int(h.now())
+    h.write(PENDING + "/" + pid + "/candidate.json", json.dumps(cand))
+    take_snapshot(h, PENDING + "/" + pid + "/snapshot")
+    deadline = int(h.now()) + int(timeout)
+    h.write(PENDING + "/current.json", json.dumps({"id": pid, "deadline": deadline, "confirm": confirm, "started": int(h.now())}))
+    h.spawn_guard()
+    log = []
+    tool = tool_path(h)
+    if h.exists(tool):
+        rc, o = h.sh([tool, "--mgmt-apply", p(PENDING + "/" + pid + "/candidate.json"), "--live"], timeout=int(timeout))
+        out(o.strip()[-300:])
+        if rc != 0:
+            do_rollback(h, "the new layout was refused: " + o.strip()[-100:], out)
+            return 1
+    else:
+        h.write(record_path(h), json.dumps(cand, indent=2, sort_keys=True) + "\n")
+        apply_record(h, cand, log)
+        for line in log:
+            out(line)
+    h.write(PENDING + "/" + pid + "/applied", "yes\n")
+    out(json.dumps({"ok": True, "pending": True, "id": pid, "deadline": deadline, "confirm": confirm, "timeout_secs": int(timeout)}))
+    return 0
+
+
+def guard(h, out=print):
+    """watch one pending change until it is confirmed (auto: the node proves itself; manual: an operator) or the time is up"""
+    ok_streak = 0
+    while True:
+        cur = pending(h)
+        if not cur:
+            return 0
+        d = PENDING + "/" + cur["id"]
+        h.write(d + "/guard.pid", "%d\n" % os.getpid())
+        if h.exists(d + "/confirmed"):
+            do_commit(h)
+            return 0
+        if cur["confirm"] == "auto" and h.exists(d + "/applied"):
+            rec = load_record(h) or {}
+            rs = {r.id: r for r in run_checks(h, rec)} if rec else {}
+            good = bool(rs) and all(rs[c].status != "FAIL" for c in CORE) and rs["webui"].status != "FAIL"
+            ok_streak = ok_streak + 1 if good else 0
+            if ok_streak >= 2:
+                do_commit(h)
+                return 0
+        if h.now() >= cur["deadline"]:
+            do_rollback(h, "not confirmed in time" if cur["confirm"] == "manual" else "the node was not reachable with the new settings", out)
+            return 1
+        h.sleep(3)
+
+
+def settle_pending(h):
+    """boot: an unanswered change from before the reboot is rolled back (nobody confirmed it)"""
+    cur = pending(h)
+    if cur:
+        do_rollback(h, "the node restarted before the change was confirmed")
+        return True
+    return False
+
+
+# ----------------------------------------------------------------------------------------------------------------------
+# boot pass and service
+# ----------------------------------------------------------------------------------------------------------------------
+def boot_once(h, wait=45, out=print):
+    with h.lock():
+        return _boot_once(h, wait, out)
+
+
+def _boot_once(h, wait, out):
+    settle_pending(h)
+    rec = load_record(h)
+    if rec is None:
+        out("no management network record: nothing to guard")
+        return 0
+    pin_identity(h, rec)
+    settle(h, rec, wait)
+    settle(h, rec, wait, ids=CORE + ("webui",))        # horcrux-api needs a moment after the network
+    results = run_checks(h, rec)
+    if not failed(results) and not [r for r in results if r.repair and r.status == "WARN"]:
+        save_lkg(h)
+        clear_notice(h, results)
+        return 0
+    log = []
+    results = repair(h, results, rec, log, wait)
+    if failed(results) and h.exists(lkg_dir() + "/manifest.json") and snapshot_digest(h, lkg_dir()) != current_digest(h):
+        restore_snapshot(h, lkg_dir())
+        rec2 = load_record(h) or rec
+        apply_record(h, rec2, log)
+        log.append("fell back to the last known good configuration")
+        settle(h, rec2, wait)
+        rec = rec2
+        results = run_checks(h, rec)
+    for line in log:
+        out(line)
+        h.log("notice", line)
+    if failed(results):
+        set_notice(h, results)
+        return 1
+    pin_identity(h, rec)
+    save_lkg(h)
+    clear_notice(h, results)
+    return 0
+
+
+def run_service(h, once=False, wait=45):
+    rc = boot_once(h, wait)
+    if once:
+        return rc
+    delay = 30
+    while True:
+        h.sleep(delay)
+        rec = load_record(h)
+        if rec is None:
+            continue
+        results = run_checks(h, rec)
+        if failed(results):
+            if not h.exists(ISSUE_FILE):
+                set_notice(h, results)
+            delay = min(delay * 2, 300)
+        else:
+            clear_notice(h, results)
+            pin_identity(h, rec)
+            save_lkg(h)
+            delay = 300
+
+
+# ----------------------------------------------------------------------------------------------------------------------
+# doctor, bundle
+# ----------------------------------------------------------------------------------------------------------------------
+def extra_checks(h):
+    res = []
+    done = h.exists("/var/lib/horcrux/firstboot-done")
+    if done:
+        res.append(R("firstboot", "PASS", "first boot finished"))
+    elif h.exists("/var/lib/horcrux/firstboot-state"):
+        res.append(R("firstboot", "WARN", "first boot was interrupted or is still running (" + h.read("/var/lib/horcrux/firstboot-state").strip().splitlines()[0] + ")",
+                     ["it continues by itself at the next boot, or now: " + ("systemctl start horcrux-firstboot" if h.init_system() == "systemd" else "rc-service horcrux-firstboot start")]))
+    elif h.exists("/usr/libexec/horcrux-firstboot"):
+        res.append(R("firstboot", "WARN", "first boot has not run yet", ["it starts at the next boot"]))
+    cur = pending(h)
+    if cur:
+        left = int(cur["deadline"] - h.now())
+        res.append(R("rollback", "WARN", "a network change waits for confirmation, rollback in %d s" % max(left, 0),
+                     ["keep it: horcrux-netguard confirm", "undo it: horcrux-netguard rollback"]))
+    if h.exists(lkg_dir() + "/manifest.json"):
+        res.append(R("lastgood", "PASS", "last known good network configuration saved"))
+    else:
+        res.append(R("lastgood", "WARN", "no last known good network configuration saved yet", ["it is saved at the first healthy boot check, or now: horcrux-netguard snapshot"]))
+    return res
+
+
+def render(results):
+    lines = []
+    for r in results:
+        lines.append("%-5s %-9s %s" % (r.status, r.id, r.what))
+        if r.status in ("FAIL", "WARN"):
+            for f in r.fix:
+                lines.append("      FIX: " + f)
+    return lines
+
+
+def redact(text):
+    out = []
+    for line in text.splitlines():
+        if SECRET_RE.search(line) and re.search(r"[=:]\s*\S", line):
+            out.append(re.split(r"[=:]", line, 1)[0] + "= <removed>")
+        else:
+            out.append(line)
+    return "\n".join(out) + "\n"
+
+
+BUNDLE_FILES = ["/etc/horcrux/management-network.json", "/etc/horcrux/config.toml", "/etc/dhcpcd.conf", "/etc/conf.d/net", "/etc/resolv.conf",
+                "/etc/conf.d/horcrux-api", "/var/lib/horcrux/web.json", "/etc/udev/rules.d/70-horcrux-mgmt-names.rules",
+                "/var/lib/horcrux/netguard/identity.json", "/var/lib/horcrux/firstboot-state", "/var/log/horcrux-firstboot.log"]
+BUNDLE_GLOBS = ["/etc/systemd/network/*", "/etc/NetworkManager/system-connections/mgmt-*", "/var/lib/horcrux/firstboot-steps/*"]
+BUNDLE_CMDS = [("ip-link", ["ip", "-d", "link", "show"]), ("ip-addr", ["ip", "addr", "show"]), ("ip-route", ["ip", "route", "show", "table", "all"]),
+               ("ip-neigh", ["ip", "neigh", "show"]), ("listening", ["ss", "-ltnp"]), ("dmesg-net", ["dmesg"]), ("mounts-free", ["df", "-h"])]
+
+
+def make_bundle(h, results, dest_dir="/root"):
+    host = socket.gethostname()
+    stamp = time.strftime("%Y%m%d-%H%M%S", time.gmtime(h.now()))
+    stem = "horcrux-support-%s-%s" % (host, stamp)
+    tmp = tempfile.mkdtemp(prefix="hxbundle-")
+    top = os.path.join(tmp, stem)
+    removed = []
+
+    def put(rel, text):
+        full = os.path.join(top, rel)
+        os.makedirs(os.path.dirname(full), exist_ok=True)
+        with open(full, "w") as f:
+            f.write(text)
+
+    files = list(BUNDLE_FILES)
+    for g in BUNDLE_GLOBS:
+        files += h.glob(g)
+    for f in files:
+        if h.exists(f):
+            txt = h.read(f)
+            red = redact(txt)
+            if red != txt + ("" if txt.endswith("\n") else "\n"):
+                removed.append(f)
+            put("config" + f, red)
+    for name, cmd in BUNDLE_CMDS:
+        rc, o = h.sh(cmd, timeout=20)
+        put("net/%s.txt" % name if name.startswith("ip") or name == "listening" else "system/%s.txt" % name, o[-60000:] if name != "dmesg-net" else "\n".join(l for l in o.splitlines() if re.search(r"eth|enp|bond|link|dhcp|net|NIC", l, re.I))[-20000:])
+    for n in sorted(h.nics()):
+        rc, o = h.sh(["ethtool", n], timeout=10)
+        put("net/ethtool-%s.txt" % n, o)
+    for unit in ("horcrux-api", "horcrux-netguard", "horcrux-firstboot", "dhcpcd"):
+        rc, o = h.sh(["systemctl", "status", unit, "--no-pager"] if h.init_system() == "systemd" else ["rc-service", unit, "status"], timeout=15)
+        put("services/%s.txt" % unit, o)
+    for logf in ("/var/log/horcrux/horcrux-api.log", "/var/log/messages", "/var/log/syslog"):
+        if h.exists(logf):
+            put("logs/" + os.path.basename(logf), redact("\n".join(h.read(logf).splitlines()[-1500:])))
+    if h.init_system() == "systemd":
+        rc, o = h.sh(["journalctl", "-b", "--no-pager", "-n", "2000"], timeout=30)
+        put("logs/journal.txt", redact(o))
+    put("doctor.txt", "\n".join(render(results)) + "\n")
+    put("summary.json", json.dumps({"product": PRODUCT, "host": host, "created_utc": stamp, "ok": not failed(results),
+                                    "results": [r.as_dict() for r in results]}, indent=1))
+    put("REDACTED.txt", "Values of lines that look like secrets (password, token, key, psk, auth) are replaced by <removed>.\n"
+                        "Never included: private keys, the user database, TLS key files, the Horcrux database.\nEdited files:\n" +
+        "".join("  " + f + "\n" for f in removed))
+    put("README.txt", "Horcrux support bundle (format: docs/SUPPORT-BUNDLE.md)\nhost: %s\ncreated (UTC): %s\n"
+                      "Send this one file to support. Start with doctor.txt.\n" % (host, stamp))
+    listing = []
+    for dp, _, fns in os.walk(top):
+        for fn in sorted(fns):
+            fp = os.path.join(dp, fn)
+            listing.append("%8d  %s" % (os.path.getsize(fp), os.path.relpath(fp, top)))
+    put("MANIFEST.txt", "\n".join(sorted(listing, key=lambda x: x.split("  ", 1)[1])) + "\n")
+    os.makedirs(p(dest_dir), exist_ok=True)
+    out = os.path.join(p(dest_dir), stem + ".tar.gz")
+    with tarfile.open(out, "w:gz") as t:
+        t.add(top, arcname=stem)
+    os.chmod(out, 0o600)
+    shutil.rmtree(tmp, ignore_errors=True)
+    return out
+
+
+def doctor(h, args, out=print):
+    if "--repair" in args:
+        with h.lock():
+            return _doctor(h, args, out)
+    return _doctor(h, args, out)
+
+
+def _doctor(h, args, out):
+    do_repair = "--repair" in args
+    results = run_checks(h) + extra_checks(h)
+    log = []
+    if do_repair and failed(results) + [r for r in results if r.status == "WARN" and r.repair]:
+        rec = load_record(h)
+        if rec is not None:
+            results = repair(h, [r for r in results], rec, log) + extra_checks(h)
+            if failed(results) and h.exists(lkg_dir() + "/manifest.json") and snapshot_digest(h, lkg_dir()) != current_digest(h):
+                restore_snapshot(h, lkg_dir())
+                rec = load_record(h) or rec
+                apply_record(h, rec, log)
+                log.append("fell back to the last known good configuration")
+                settle(h, rec, 45)
+                results = run_checks(h, rec) + extra_checks(h)
+    if "--json" in args:
+        out(json.dumps({"ok": not failed(results), "repair_log": log, "results": [r.as_dict() for r in results]}, indent=1))
+    else:
+        out("Horcrux doctor on %s, %s" % (socket.gethostname(), time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime(h.now()))))
+        for line in log:
+            out("DONE  " + line)
+        for line in render(results):
+            out(line)
+        bad = failed(results)
+        if bad:
+            out("%d problem(s) found." % len(bad) + ("" if do_repair else " Try: horcrux doctor --repair"))
+        else:
+            out("All checks passed.")
+    if "--bundle" in args:
+        i = args.index("--bundle")
+        dest = args[i + 1] if i + 1 < len(args) and not args[i + 1].startswith("-") else "/root"
+        out("Support bundle written: " + make_bundle(h, results, dest))
+    return 1 if failed(results) else 0
+
+
+def main(argv=None, h=None, out=print):
+    argv = sys.argv[1:] if argv is None else argv
+    h = h or Host()
+    cmd = argv[0] if argv else "check"
+    rest = argv[1:]
+    if cmd in ("-h", "--help", "help"):
+        out(__doc__)
+        return 0
+    if cmd == "doctor":
+        return doctor(h, rest, out)
+    if cmd == "check":
+        results = run_checks(h) + extra_checks(h)
+        if "--json" in rest:
+            out(json.dumps({"ok": not failed(results), "results": [r.as_dict() for r in results]}, indent=1))
+        else:
+            for line in render(results):
+                out(line)
+        return 1 if failed(results) else 0
+    if cmd == "repair":
+        return doctor(h, ["--repair"] + rest, out)
+    if cmd in ("boot", "run"):
+        return run_service(h, once=(cmd == "boot" and "--once" in rest) or "--once" in rest, wait=int(os.environ.get("NETGUARD_WAIT", "60")))
+    if cmd == "snapshot":
+        take_snapshot(h, lkg_dir() + ".new")
+        shutil.rmtree(p(lkg_dir()), ignore_errors=True)
+        os.replace(p(lkg_dir() + ".new"), p(lkg_dir()))
+        out("saved the current network configuration as the last known good one")
+        return 0
+    if cmd == "try-apply":
+        if not rest:
+            out("usage: horcrux-netguard try-apply FILE [--timeout S] [--confirm auto|manual]")
+            return 2
+        t = int(rest[rest.index("--timeout") + 1]) if "--timeout" in rest else ROLLBACK_SECS
+        c = rest[rest.index("--confirm") + 1] if "--confirm" in rest else "auto"
+        if c not in ("auto", "manual"):
+            out("--confirm is auto or manual")
+            return 2
+        return try_apply(h, rest[0], t, c, out)
+    if cmd == "guard":
+        return guard(h, out)
+    if cmd == "confirm":
+        cur = pending(h)
+        if not cur:
+            out("nothing waits for confirmation")
+            return 0
+        h.write(PENDING + "/" + cur["id"] + "/confirmed", "yes\n")
+        if not h.pid_alive(h.read(PENDING + "/" + cur["id"] + "/guard.pid").strip() or 0):
+            do_commit(h)
+        out("confirmed: the new network settings stay")
+        return 0
+    if cmd == "rollback":
+        if not do_rollback(h, "an operator asked for it", out):
+            out("nothing waits for confirmation")
+        return 0
+    if cmd == "pending":
+        cur = pending(h)
+        out(json.dumps(cur or {}, sort_keys=True))
+        return 0
+    out("unknown command " + cmd + ", see horcrux-netguard help")
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

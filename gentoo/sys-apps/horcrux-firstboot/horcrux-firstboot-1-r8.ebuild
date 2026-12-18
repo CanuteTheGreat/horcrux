@@ -20,6 +20,11 @@ LICENSE="MIT"
 SLOT="0"
 KEYWORDS="amd64 arm64"
 
+# -r8 (setup redundancy, 2026-12-18): idempotent and resumable. Every step (machine hook, tree sync, eix cache) leaves an atomic stamp in
+#   /var/lib/horcrux/firstboot-steps once it finished, the done marker is written whole and last, /var/lib/horcrux/firstboot-state says what was
+#   running, so a power cut anywhere leaves nothing half-configured and the next boot completes it without repeating finished work. An Incus init that
+#   was cut after the pool is completed (bridge + default profile devices). A first boot that still has no route after a while asks
+#   horcrux-netguard doctor --repair once. Reaches installed hosts through a normal emerge; a host that finished its first boot is not touched.
 RDEPEND="
 	sys-apps/iproute2
 	|| ( sys-apps/openrc sys-apps/systemd )

@@ -233,6 +233,8 @@ jobs:
       - run: python3 gentoo/ci/check-use-docs.py
       - run: python3 -m unittest discover -s gentoo/sys-apps/horcrux-autoupdate/tests   # horcrux-autoupdate (no Portage needed)
       - run: python3 -m unittest discover -s gentoo/sys-apps/horcrux-core/tests   # host boot guards: rc_sys, kernel boot entry, lab netwatch (no Portage needed)
+      - run: python3 -m unittest discover -s gentoo/sys-apps/horcrux-netguard/tests   # management network guard: wrong NIC, missing address, DHCP without a server, last known good, rollback timer, doctor + bundle (fake machine, no root)
+      - run: python3 -m unittest discover -s gentoo/sys-apps/horcrux-firstboot/tests   # first boot is idempotent + resumable: power cut in a hook / tree sync / eix / Incus init, then a rerun completes it
       - run: python3 -m unittest discover -s gentoo/sys-apps/horcrux-motd/tests   # installed-host motd + pre-login banner (no Portage needed)
       - run: python3 -m unittest discover -s gentoo/sys-apps/horcrux-idle-gate/tests   # idle gate for lent-out machines: home + AC + user idle, guard freeze/cancel, runner wrapper (fake /proc, /sys, loginctl)
       - run: python3 -m unittest discover -s gentoo/sys-apps/horcrux-backup/tests   # ctg-restic backup retries a transient repo locks/ error (fake restic, no Portage needed)

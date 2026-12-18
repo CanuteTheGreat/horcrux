@@ -1,0 +1,17 @@
+[Unit]
+Description=Horcrux management network self-check, repair and console notice
+ConditionKernelCommandLine=!rd.live.image
+After=network.target dhcpcd.service systemd-networkd.service NetworkManager.service horcrux-api.service
+Before=horcrux-firstboot.service
+Wants=network.target
+
+[Service]
+Type=simple
+ExecStart=/usr/sbin/horcrux-netguard run
+Restart=on-failure
+RestartSec=20
+StandardOutput=append:/var/log/horcrux-netguard.log
+StandardError=append:/var/log/horcrux-netguard.log
+
+[Install]
+WantedBy=multi-user.target

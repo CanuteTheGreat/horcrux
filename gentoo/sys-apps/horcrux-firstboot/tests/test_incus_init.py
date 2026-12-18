@@ -36,7 +36,7 @@ class IncusInit(unittest.TestCase):
         sd = os.path.join(d, "sd")
         if systemd:
             os.makedirs(sd, exist_ok=True)
-        env = {"PATH": "/usr/bin:/bin", "FAKE": os.path.join(d, "f"), "INCUS_INIT_MARKER": self.marker, "INCUS_POLL": "0.1", "HX_SYSTEMD_RUN_DIR": sd if systemd else os.path.join(d, "nosd")}
+        env = {"PATH": "/usr/bin:/bin", "FAKE": os.path.join(d, "f"), "INCUS_INIT_MARKER": self.marker, "INCUS_INIT_STARTED": os.path.join(d, "started"), "INCUS_POLL": "0.1", "HX_SYSTEMD_RUN_DIR": sd if systemd else os.path.join(d, "nosd")}
         if bin_dir:
             env["HX_EXTRA_PATH"] = os.path.join(d, "bin")
         return subprocess.run(["sh", SCRIPT], env=env, capture_output=True, text=True, timeout=30)
