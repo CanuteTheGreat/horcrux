@@ -159,7 +159,12 @@ with sync_playwright() as p:
     dialogs = []
     pg.on("dialog", lambda d: (dialogs.append((d.type, d.message)), d.dismiss()))
     paste("x" * 20001)
-    pg.wait_for_timeout(300)
+    # the alert is raised by the page's message handler; on a loaded runner it can take longer than a fixed 300 ms
+    # (train 50737 UI E2E: dialog not yet seen). Wait for it (up to 5 s); the assertion itself is unchanged.
+    for _ in range(50):
+        if dialogs:
+            break
+        pg.wait_for_timeout(100)
     check(dialogs and dialogs[-1][0] == "alert" and pg.evaluate("window.__keys.length") == 0,
           "text over the limit is refused with a message")
     dialogs.clear()
