@@ -259,6 +259,10 @@ def exercise(bin_path, image, root):
                 page.close()
                 check(wait(lambda: gone(ui_session)), "one click opens the desktop from the VM list")
                 page = console.new_page()
+            for ev, fmt in (("requestfailed", lambda r: f"requestfailed {r.url} {r.failure}"),
+                            ("pageerror", lambda e: f"pageerror {e}"),
+                            ("console", lambda m: f"console {m.type} {m.text[:300]}")):
+                page.on(ev, lambda x, ev=ev, fmt=fmt: print(f"DIAG b-console {fmt(x)}", file=sys.stderr))
             page.goto(BASE + b["console_url"])
             # The hello message reports guest-tools clipboard support as of connect time; a freshly
             # resumed guest may not have announced it yet, so reconnect until it does.
@@ -274,6 +278,7 @@ def exercise(bin_path, image, root):
                         page.evaluate("window.hxc?.hello?.clipboard") is True):
                     break
                 if time.monotonic() >= deadline:
+                    print(f"DIAG b-console url={page.url} html={page.content()[:1500]!r}", file=sys.stderr)
                     raise AssertionError(
                       f"console of the clipboard sandbox streams frames with clipboard "
                       f"({page.evaluate('window.hxc?.lastError')}, {page.evaluate('JSON.stringify(window.hxc?.hello)')})")
