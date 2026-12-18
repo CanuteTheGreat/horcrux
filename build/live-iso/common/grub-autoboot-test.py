@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Headless-boot gate for the boot-environment GRUB menu (horcrux-be grubcfg / liveinst.be.render_grub).
+"""Headless-boot gate for the boot-environment GRUB menu (the BE tool's grubcfg / liveinst.be.render_grub).
 
 A machine must NEVER sit at the boot menu waiting for a key. GRUB turns its countdown off for good once an automatic boot attempt
 comes back to the menu (grub_menu_execute_entry unsets `timeout`), so a kernel/initrd that fails to load once leaves the machine at
@@ -44,7 +44,8 @@ import uuid as uuidlib
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "overlay/usr/lib/live-installer"))
-from liveinst import be as BE  # noqa: E402  (the same program the image installs as horcrux-be)
+from liveinst import be as BE  # noqa: E402  (the same program the image installs as <product>-be)
+MENU_TITLE = "Test"   # title= of the generated menu: the test makes no assumption about the product it runs for
 
 ARCHES = {
     "x86_64": dict(target="x86_64-efi", efi="BOOTX64.EFI", qemu="qemu-system-x86_64", console="ttyS0,115200",
@@ -145,7 +146,7 @@ def build_disk(img, case, d):
     installed system (/be/<be>/vmlinuz, /be/<be>/kernels/<kver>/, /grub/grub.cfg, /grub/grubenv, /grub/<target>/*.mod)"""
     w = os.path.join(d, "tree")
     shutil.rmtree(w, ignore_errors=True)
-    for p in ("be/horcrux/kernels/" + PREV, "grub"):
+    for p in ("be/testbe/kernels/" + PREV, "grub"):
         os.makedirs(os.path.join(w, p))
     good = open(img.kernel, "rb").read()
     bad = b"not a kernel " * 4096
@@ -154,15 +155,15 @@ def build_disk(img, case, d):
         newest = bad
     if case["broken"] == "all":
         prev = bad
-    open(os.path.join(w, "be/horcrux/vmlinuz"), "wb").write(newest)
-    open(os.path.join(w, "be/horcrux/kernels", PREV, "vmlinuz"), "wb").write(prev)
-    for p in ("be/horcrux/initramfs.img", f"be/horcrux/kernels/{PREV}/initramfs.img"):
+    open(os.path.join(w, "be/testbe/vmlinuz"), "wb").write(newest)
+    open(os.path.join(w, "be/testbe/kernels", PREV, "vmlinuz"), "wb").write(prev)
+    for p in ("be/testbe/initramfs.img", f"be/testbe/kernels/{PREV}/initramfs.img"):
         open(os.path.join(w, p), "wb").write(b"07070100000000000000000000000000000000000000000000000000000000000000000000000000000000000b00000000TRAILER!!!\0")
     shutil.copytree(img.mods, os.path.join(w, "grub", img.a["target"]))
     uuid = str(uuidlib.uuid4())
-    cfg = BE.render_grub(["horcrux"], "horcrux", "rpool", uuid, f"console={img.a['console']} panic=0 loglevel=7", TIMEOUT,
-                         img.a["serial"], kernels={"horcrux": "0.0.2-newest"}, previous={"horcrux": [PREV]},
-                         default=case.get("default"), good={"horcrux": case.get("good", "0.0.2-newest")})
+    cfg = BE.render_grub(["testbe"], "testbe", "rpool", uuid, f"console={img.a['console']} panic=0 loglevel=7", TIMEOUT,
+                         img.a["serial"], kernels={"testbe": "0.0.2-newest"}, previous={"testbe": [PREV]},
+                         title=MENU_TITLE, default=case.get("default"), good={"testbe": case.get("good", "0.0.2-newest")})
     # the installed default: the boot entries do NOT force the root pool import (be.conf ZFS_FORCE_IMPORT, tests/test_zfs_force_import.py)
     assert "zfsforce" not in cfg, "the generated menu forces the pool import"
     if case.get("strip"):
@@ -345,7 +346,7 @@ def read_env(disk, start, d):
     return dict(l.split("=", 1) for l in out.splitlines() if "=" in l and not l.startswith("#"))
 
 
-def boot(img, disk, d, name, readonly=False, limit=240, mark="Horcrux - horcrux"):
+def boot(img, disk, d, name, readonly=False, limit=240, mark=f"{MENU_TITLE} - testbe"):
     """boot once with NO input at all; returns (serial text, seconds from menu to kernel or None, qemu exited by itself)"""
     a = img.a
     code, vars_ = next(((c, v) for c, v in a["fw"] if os.path.exists(c) and os.path.exists(v)), (None, None))
@@ -399,15 +400,15 @@ def booted(txt):
 
 
 def run_be_cases(img, a, slack, only):
-    DEF, PRV = "/be/horcrux/vmlinuz", f"/be/horcrux/kernels/{PREV}/vmlinuz"
-    PRV_ID = BE.entry_id("horcrux", PREV)
+    DEF, PRV = "/be/testbe/vmlinuz", f"/be/testbe/kernels/{PREV}/vmlinuz"
+    PRV_ID = BE.entry_id("testbe", PREV)
     cases = [
         dict(name="normal", env={}, broken="", want=DEF, fails=0),
         dict(name="no-env", env=None, broken="", want=DEF, fails=0),
         dict(name="one-shot", env={"next_entry": PRV_ID}, broken="", want=PRV, fails=0, then=DEF),
         dict(name="readonly-env", env={"next_entry": PRV_ID}, broken="", want=DEF, fails=0, readonly=True),
         dict(name="broken-default", env={}, broken="default", want=PRV, fails=1),
-        dict(name="trial-broken", env={"next_entry": "be-horcrux"}, broken="default", want=PRV, fails=1, default=PRV_ID, good=PREV),
+        dict(name="trial-broken", env={"next_entry": "be-testbe"}, broken="default", want=PRV, fails=1, default=PRV_ID, good=PREV),
         dict(name="all-broken", env={}, broken="all", want=None, fails=6),
         # control: the same broken default WITHOUT `fallback` (the config that left a machine at a menu with no countdown) must hang;
         # proves this gate detects a menu waiting for a key
@@ -421,7 +422,7 @@ def run_be_cases(img, a, slack, only):
         disk, start = build_disk(img, c, d)
         # every kernel fails: RETRY_ROUNDS rounds of (countdown + one pause per kernel), then GRUB restarts the machine
         restart_budget = (BE.RETRY_ROUNDS + 1) * (TIMEOUT + 3 * ERR_PAUSE) + 60 + slack
-        judge(img, c, d, disk, start, slack, "Horcrux - horcrux", restart_budget)
+        judge(img, c, d, disk, start, slack, f"{MENU_TITLE} - testbe", restart_budget)
 
 
 def run_mk_cases(img, a, slack, only):
@@ -516,7 +517,7 @@ def main():
     ap.add_argument("--arch", default=os.environ.get("ARCH", os.uname().machine.replace("arm64", "aarch64")))
     ap.add_argument("--only", default="", help="comma list of cases")
     ap.add_argument("--mode", default="all", choices=("all", "be", "mkconfig"),
-                    help="be = horcrux-be menu, mkconfig = grub-mkconfig menu (installs without boot environments)")
+                    help="be = boot-environment menu, mkconfig = grub-mkconfig menu (installs without boot environments)")
     ap.add_argument("--grubd-script", default=None,
                     help=f"use this file as /etc/grub.d/{GRUBD_SCRIPT} instead of the image's (testing a change against an older ISO)")
     a = ap.parse_args()

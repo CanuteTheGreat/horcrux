@@ -15,7 +15,16 @@ import re
 from . import tpmunlock
 
 POOL = "rpool"
-BE = "horcrux"
+
+
+def be_cmd(inst):
+    """the project's boot-environment command (profile be_command, else <name>-be); its image installs it"""
+    return inst.p.get("be_command") or f"{inst.p['name']}-be"
+
+
+def be_name(inst):
+    """first boot environment = the product's name (rpool/ROOT/<name>); installs made before this used the shared installer's name and keep it"""
+    return inst.p["name"]
 KEY_FILE = "/run/horcrux-zfs.key"
 ENC_ALGO = "aes-256-gcm"
 MIN_PASSPHRASE = 12
@@ -102,9 +111,9 @@ def pool_args(encrypt, devs, mirror, target, keyformat="passphrase", pool=POOL):
 
 
 def datasets(with_docker=False, product="horcrux"):
-    """(name, properties) in creation order; the first BE is rpool/ROOT/horcrux"""
+    """(name, properties) in creation order; the first BE is rpool/ROOT/<product>"""
     d = [("ROOT", ["canmount=off", "mountpoint=none"]),
-         (f"ROOT/{BE}", ["canmount=noauto", "mountpoint=/", "org.horcrux:be=1"]),
+         (f"ROOT/{product}", ["canmount=noauto", "mountpoint=/", "org.horcrux:be=1"]),
          ("home", ["mountpoint=/home"]),
          ("var", ["canmount=off", "mountpoint=/var"]),
          ("var/log", []),
@@ -234,7 +243,7 @@ def mkpool(inst):
     for name, props in datasets(docker, inst.p.get("name", "horcrux")):
         argv = ["zfs", "create"] + [x for p in props for x in ("-o", p)] + [f"{pool}/{name}"]
         inst.run(argv)
-    inst.run(["zpool", "set", f"bootfs={pool}/ROOT/{BE}", pool])
+    inst.run(["zpool", "set", f"bootfs={pool}/ROOT/{be_name(inst)}", pool])
 
 
 def mount(inst):
@@ -242,7 +251,7 @@ def mount(inst):
     # the BE mounted on top of them hid them, and the desktop user's home was created in the BE's own /home (hidden by the empty home dataset
     # at every boot: GNOME could not start). Unmount them first, mount the BE, then mount_rest() mounts the shared datasets above it.
     inst.run(["zfs", "umount", "-a"], check=False)
-    inst.run(["zfs", "mount", f"{pool_name(inst.c)}/ROOT/{BE}"])
+    inst.run(["zfs", "mount", f"{pool_name(inst.c)}/ROOT/{be_name(inst)}"])
 
 
 def mount_rest(inst):
@@ -254,13 +263,13 @@ def mount_rest(inst):
         raise InstallError(f"{pool_name(inst.c)}/home is not mounted at {home}: the user's home would be created in the boot environment and hidden at boot")
 
 
-ZRAM_CONF = """# written by the Horcrux installer: compressed RAM swap instead of swap on ZFS (unsafe) or a disk partition
+ZRAM_CONF = """# written by the installer: compressed RAM swap instead of swap on ZFS (unsafe) or a disk partition
 # read by the image's /etc/init.d/zram-swap (and zram-swap.service); same sizing the old zram-init file had
 zram_percent=50
 zram_max_mb={max_mb}
 """
 
-BE_CONF = """# horcrux-be (boot environments)
+BE_CONF = """# boot environments
 POOL="{pool}"
 KEEP="5"
 AUTO_SNAPSHOT="yes"
@@ -270,15 +279,15 @@ CMDLINE="{cmdline}"
 ZFS_FORCE_IMPORT="{force}"
 KERNEL_GLOB="{kglob}"
 # kernels kept bootable per boot environment (one boot-menu entry each); a new kernel boots once as a trial and becomes the default only
-# after horcrux-be-good marked it known-good (KERNEL_TRIAL=no: the newest kernel is the default at once); GOOD_DELAY = seconds into a boot
+# after the boot-time good-marker marked it known-good (KERNEL_TRIAL=no: the newest kernel is the default at once); GOOD_DELAY = seconds into a boot
 KERNELS_KEEP="2"
 KERNEL_TRIAL="yes"
 GOOD_DELAY="60"
 """
 
-PORTAGE_BASHRC = """# Horcrux: snapshot the boot environment before the first package operation of an emerge run
-if [ "${EBUILD_PHASE}" = "setup" ] && command -v horcrux-be >/dev/null 2>&1; then
-    horcrux-be auto-snapshot >/dev/null 2>&1 || true
+PORTAGE_BASHRC = """# snapshot the boot environment before the first package operation of an emerge run
+if [ "${{EBUILD_PHASE}}" = "setup" ] && command -v {cmd} >/dev/null 2>&1; then
+    {cmd} auto-snapshot >/dev/null 2>&1 || true
 fi
 """
 
@@ -302,8 +311,8 @@ def configure(inst, cmdline_extra="", kernel_glob="*"):
     # systemd: the image's zram-swap.service (the same script as OpenRC's zram-swap, reads /etc/conf.d/zram-swap) is the one zram swap,
     # enabled by cfg_finish_config
     inst.write("/etc/horcrux/be.conf", BE_CONF.format(pool=pool_name(inst.c), cmdline=cmdline_extra.strip(), kglob=kernel_glob, force=inst.c.get("zfs_force_import", "auto")))
-    inst.write("/etc/portage/bashrc", PORTAGE_BASHRC)
-    inst.write("/etc/kernel/postinst.d/90-horcrux-be", "#!/bin/sh\nexec horcrux-be sync\n", 0o755)
+    inst.write("/etc/portage/bashrc", PORTAGE_BASHRC.format(cmd=be_cmd(inst)))
+    inst.write("/etc/kernel/postinst.d/90-horcrux-be", f"#!/bin/sh\nexec {be_cmd(inst)} sync\n", 0o755)
     # the boot-time import of the other pools/datasets: zfs-import/zfs-mount (OpenRC) or zfs-import-cache/zfs-mount + zfs.target (systemd);
     # dracut already mounted /
     for svc in ("zfs-import", "zfs-mount", "zfs-zed"):
@@ -320,7 +329,7 @@ def configure(inst, cmdline_extra="", kernel_glob="*"):
     # (OpenRC aborts `localmount` -> runlevel 3 without network/sshd): nofail + no fsck pass on those two mounts
     multi = len(inst.c["disks"]) > 1
     opt, pas = ("noatime,nofail", 0) if multi else ("noatime", 2)
-    fstab = ["# written by the Horcrux installer", f"UUID={boot_uuid} /boot ext4 {opt} 0 {pas}"]
+    fstab = ["# written by the installer", f"UUID={boot_uuid} /boot ext4 {opt} 0 {pas}"]
     if inst.efi and esp_uuid:
         fstab.append(f"UUID={esp_uuid} /boot/efi vfat umask=0077,{opt} 0 {pas}")
     inst.write("/etc/fstab", "\n".join(fstab) + "\n")
@@ -341,12 +350,12 @@ def tpm_seal(inst):
 
 
 def write_grubcfg(inst, extra_cmdline=""):
-    """first BE kernel directory + the static grub.cfg, generated by horcrux-be inside the chroot"""
+    """first BE kernel directory + the static grub.cfg, generated by the BE tool inside the chroot"""
     L = inst.layout(inst.c["disks"][0])
     from .system import fsuuid
-    inst.run(["horcrux-be", "init", "--be", BE, "--boot-uuid", fsuuid(L[2])], chroot=True)
+    inst.run([be_cmd(inst), "init", "--be", be_name(inst), "--boot-uuid", fsuuid(L[2])], chroot=True)
     cfg = open(f"{inst.target}/boot/grub/grub.cfg").read()
-    if f"root=ZFS={pool_name(inst.c)}/ROOT/{BE}" not in cfg:
+    if f"root=ZFS={pool_name(inst.c)}/ROOT/{be_name(inst)}" not in cfg:
         from .system import InstallError
         raise InstallError("grub.cfg has no ZFS boot environment entry")
     mirror_boot(inst)
@@ -354,7 +363,7 @@ def write_grubcfg(inst, extra_cmdline=""):
 
 def mirror_conf(rows):
     """/etc/horcrux/boot-mirrors.conf (pure): one line per extra drive: <disk> <ESP uuid> <boot uuid>"""
-    return "# written by the Horcrux installer: extra drives that carry a copy of /boot + an ESP (horcrux-boot-sync)\n" + \
+    return "# written by the installer: extra drives that carry a copy of /boot + an ESP (horcrux-boot-sync)\n" + \
         "".join(f"{d} {e} {b}\n" for d, e, b in rows)
 
 

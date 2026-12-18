@@ -5,6 +5,7 @@ import sys
 import tarfile
 import tempfile
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "overlay", "usr", "lib", "live-installer"))
@@ -238,8 +239,13 @@ class ZfsEncryption(unittest.TestCase):
 
 class BootEnvironments(unittest.TestCase):
     def test_grub_cfg_default_is_active_be_and_root_is_zfs_dataset(self):
-        t = BE.render_grub(["horcrux", "rollback-1"], "rollback-1", "rpool", "1111-2222", "pm_async=off", 5,
-                           "serial --unit=0 --speed=115200", kernels={"horcrux": "7.2.13-t2", "rollback-1": "7.2.12-t2"})
+        with tempfile.TemporaryDirectory() as d:        # the menu title and the legacy BE name come from the project profile
+            prof = os.path.join(d, "profile.toml")
+            with open(prof, "w") as f:
+                f.write('name = "horcrux"\ntitle = "Horcrux"\n')
+            with mock.patch.object(BE, "PROFILE", prof):
+                t = BE.render_grub(["horcrux", "rollback-1"], "rollback-1", "rpool", "1111-2222", "pm_async=off", 5,
+                                   "serial --unit=0 --speed=115200", kernels={"horcrux": "7.2.13-t2", "rollback-1": "7.2.12-t2"})
         self.assertIn('set default="be-rollback-1"', t)
         self.assertIn("root=ZFS=rpool/ROOT/rollback-1", t)
         self.assertIn("root=ZFS=rpool/ROOT/horcrux", t)

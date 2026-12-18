@@ -121,7 +121,7 @@ if [ "$result" = pass ] && in_phase build; then
   if [ "$loop_ok" = 1 ]; then
     python3 -W ignore "$HERE/be-boot-space-test.py" > "$EVI/be-boot-space.log" 2>&1; bs_rc=$?
     grep -E '^(RESULT|ok)' "$EVI/be-boot-space.log"
-    if [ "$bs_rc" != 0 ]; then tail -n 30 "$EVI/be-boot-space.log"; fail be-boot-space "horcrux-be /boot space test failed (rc=$bs_rc): $(tail -n 1 "$EVI/be-boot-space.log" | cut -c1-200)"; fi
+    if [ "$bs_rc" != 0 ]; then tail -n 30 "$EVI/be-boot-space.log"; fail be-boot-space "boot-environment /boot space test failed (rc=$bs_rc): $(tail -n 1 "$EVI/be-boot-space.log" | cut -c1-200)"; fi
   fi
   echo "::endgroup::"
 fi

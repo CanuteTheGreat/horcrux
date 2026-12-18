@@ -27,6 +27,17 @@ KEY_RE = re.compile(r"^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(?:256|384|521)) [A-
 NETWAIT_RE = re.compile(r"\s*rd\.hx\.netwait=\d+")
 
 
+def be_cmd(root=""):
+    """this project's boot-environment command (profile be_command, else <name>-be); "" when there is no profile"""
+    try:
+        import tomllib
+        with open(root + "/etc/live-installer/profile.toml", "rb") as f:
+            p = tomllib.load(f)
+        return p.get("be_command") or f"{p['name']}-be"
+    except Exception:  # noqa
+        return ""
+
+
 def sh(cmd, check=True):
     r = subprocess.run(cmd, capture_output=True, text=True)
     if check and r.returncode:
@@ -57,9 +68,10 @@ def rebuild():
         r = subprocess.run(["dracut", "--force", "--kver", k, img, k], env=env)
         if r.returncode:
             sys.exit(f"horcrux-unlock: dracut failed for {k}")
-    if os.path.exists("/usr/bin/horcrux-be") and sh(["zpool", "list", "-H", "-o", "name"], check=False).stdout.strip():
-        sh(["horcrux-be", "sync"])
-        sh(["horcrux-be", "grubcfg"], check=False)
+    be = be_cmd()
+    if be and os.path.exists("/usr/bin/" + be) and sh(["zpool", "list", "-H", "-o", "name"], check=False).stdout.strip():
+        sh([be, "sync"])
+        sh([be, "grubcfg"], check=False)
 
 
 def set_netwait(n):
@@ -76,7 +88,7 @@ def set_netwait(n):
         txt = txt[:m.start()] + f'{key}="{new}"' + txt[m.end():]
         open(path, "w").write(txt)
         if path.endswith("be.conf"):
-            sh(["horcrux-be", "grubcfg"], check=False)
+            sh([be, "grubcfg"], check=False)
         elif os.path.exists("/usr/sbin/grub-mkconfig") and os.path.exists("/boot/grub/grub.cfg"):
             sh(["grub-mkconfig", "-o", "/boot/grub/grub.cfg"], check=False)
         return

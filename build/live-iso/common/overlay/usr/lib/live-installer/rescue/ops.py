@@ -16,6 +16,18 @@ import tempfile
 import time
 
 from liveinst import system as S
+
+
+def _be_cmd(root=""):
+    """this project's boot-environment command (profile be_command, else <name>-be); "" when there is no profile"""
+    try:
+        import tomllib
+        with open(root + "/etc/live-installer/profile.toml", "rb") as f:
+            p = tomllib.load(f)
+        return p.get("be_command") or f"{p['name']}-be"
+    except Exception:  # noqa
+        return ""
+
 from liveinst.consolemenu import Console, argon2_encode
 from . import scan as SC
 
@@ -527,12 +539,13 @@ class Rescue:
             if rc != 0:
                 raise RescueError(f"{' '.join(c)} failed: {o.strip()[-300:]}")
         extra = "console=tty0 console=ttyS0,115200n8" if "console=ttyS0" in self.cmdline else ""
-        if rec["kind"] == "zfs" and os.path.isdir(root + "/boot/be") and os.path.exists(root + "/usr/bin/horcrux-be"):
+        be_cmd = _be_cmd(root)
+        if rec["kind"] == "zfs" and os.path.isdir(root + "/boot/be") and be_cmd and os.path.exists(root + "/usr/bin/" + be_cmd):
             # boot-environment layout (liveinst/be.py): kernels live in /boot/be/<name>/, grub.cfg lists every BE
-            rc, o = self.chroot_run(root, ["horcrux-be", "grubcfg"])
-            log.append(f"horcrux-be grubcfg -> rc={rc}")
+            rc, o = self.chroot_run(root, [be_cmd, "grubcfg"])
+            log.append(f"{be_cmd} grubcfg -> rc={rc}")
             if rc != 0:
-                raise RescueError("horcrux-be grubcfg failed: " + o.strip()[-300:])
+                raise RescueError(f"{be_cmd} grubcfg failed: " + o.strip()[-300:])
         elif rec["kind"] == "zfs":
             kvers = sorted(os.listdir(root + "/lib/modules"))
             boot_dev = self.run(["findmnt", "-n", "-o", "SOURCE", root + "/boot"])[1].strip()

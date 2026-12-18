@@ -32,7 +32,7 @@ Profile (schema 1), every key optional except schema and machine.hostname:
                 syncs nothing; later applies use the binhosts again. The installer drops the payload from the stored bundle.)
 
 Generations: every apply records /var/lib/horcrux/profile/generations/<N>.json (profile hash, packages, files) and, on a ZFS root with
-boot environments, takes a `horcrux-be snapshot profile-<N>` first; `horcrux-profile rollback <N>` re-activates that boot environment.
+boot environments, takes a boot-environment snapshot (`<name>-be snapshot profile-<N>`) first; `horcrux-profile rollback <N>` re-activates that boot environment.
 Removal is declarative too: a package dropped from the profile is deselected from @world (never depcleaned here), a file or
 portage line dropped from the profile is removed (only files this program wrote are ever touched).
 """
@@ -77,6 +77,17 @@ SELF_ATOM = "sys-apps/horcrux-profile"
 # Same rule as liveinst/portageperms.py in the installer; test_portage_writers.py keeps both honest.
 PORTAGE_DIR = "/etc/portage"        # tests point it at a scratch directory
 
+
+
+def be_cmd(root=""):
+    """this project's boot-environment command (profile be_command, else <name>-be); "" when there is no profile"""
+    try:
+        import tomllib
+        with open(root + "/etc/live-installer/profile.toml", "rb") as f:
+            p = tomllib.load(f)
+        return p.get("be_command") or f"{p['name']}-be"
+    except Exception:  # noqa
+        return ""
 
 def portage_config_path(path):
     """True for PORTAGE_DIR itself and everything below it except its gnupg/ keyring directory"""
@@ -832,8 +843,8 @@ def apply(mp, layers, sy, install=False, sync=True, emerge_args=(), offline=None
     t0 = time.time()
     rec = {"generation": gen, "time": time.strftime("%FT%TZ", time.gmtime()), "profile_sha256": profile_hash(mp),
            "hostname": mp["machine"]["hostname"], "layers": [l.get("id") for l in layers], "install": install}
-    if not install and zfs_root() and shutil.which("horcrux-be"):
-        sy.run(["horcrux-be", "snapshot", f"profile-{gen}"], check=False)
+    if not install and zfs_root() and be_cmd() and shutil.which(be_cmd()):
+        sy.run([be_cmd(), "snapshot", f"profile-{gen}"], check=False)
         rec["boot_environment_snapshot"] = f"profile-{gen}"
     # 1. repositories: deploy keys, bundled snapshots, repos.conf / binrepos.conf, portage config
     for r in mp.get("repos", []):
@@ -1121,10 +1132,10 @@ def main(argv=None):
     if a.cmd == "rollback":
         g = load_json(f"{GEN_DIR}/{a.generation}.json")
         snap = g.get("boot_environment_snapshot") or (load_json(f"{GEN_DIR}/{a.generation + 1}.json").get("boot_environment_snapshot"))
-        if not snap or not shutil.which("horcrux-be"):
+        if not snap or not be_cmd() or not shutil.which(be_cmd()):
             print("no boot-environment snapshot recorded for that generation: edit the profile back and run `horcrux-profile apply`")
             return 2
-        return subprocess.call(["horcrux-be", "rollback", snap])
+        return subprocess.call([be_cmd(), "rollback", snap])
     path = a.profile or default_profile()
     mp = load(path)
     bundle = os.path.dirname(os.path.abspath(path))

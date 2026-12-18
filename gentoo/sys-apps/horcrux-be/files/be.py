@@ -1,4 +1,4 @@
-"""Boot environments (BE) for a ZFS-root Horcrux: `horcrux-be`.
+"""Boot environments (BE) for a ZFS-root system: `<name>-be` (the name comes from the project profile, see product_name/be_command).
 
 Layout (pool `rpool`, written by the installer, see zfsroot.py):
   rpool/ROOT/<name>   root file systems (mountpoint=/, canmount=noauto), one per boot environment
@@ -27,6 +27,45 @@ import subprocess
 import sys
 import time
 
+PROFILE = "/etc/live-installer/profile.toml"
+
+
+def profile():
+    """the project profile (name, title, optional be_command); {} when there is none (unit tests, a host without the installer)"""
+    try:
+        import tomllib
+        with open(PROFILE, "rb") as f:
+            return tomllib.load(f)
+    except Exception:  # noqa
+        return {}
+
+
+def product_name():
+    """the product's short name from its profile; without one, derived from the command it was started as (<name>-be)"""
+    n = profile().get("name")
+    if n:
+        return str(n)
+    stem = os.path.basename(sys.argv[0] or "")
+    return stem[:-3] if stem.endswith("-be") and len(stem) > 3 else "be"
+
+
+def product_title():
+    return str(profile().get("title") or product_name().capitalize())
+
+
+def be_command():
+    """this project's name for the tool: profile key be_command, else <name>-be (each project's image installs that command)"""
+    return str(profile().get("be_command") or f"{product_name()}-be")
+
+
+PROG = be_command()
+# installs made before the first boot environment took the product's name call it this (rpool/ROOT/<it>): shown under the product's own name
+SHARED_INSTALLER_BE = "horcrux"
+
+
+def be_label(be):
+    """what the boot menu calls a boot environment: the legacy shared-installer name is shown as the product's name (the dataset keeps it)"""
+    return product_name() if be == SHARED_INSTALLER_BE else be
 CONF = "/etc/horcrux/be.conf"
 PIN_PROP = "horcrux:pin"  # ZFS user property on a snapshot or boot environment: "yes" = never pruned/destroyed automatically
 BOOT = "/boot"
@@ -65,7 +104,7 @@ def conf(path=CONF):
 def sh(cmd, check=True):
     r = subprocess.run(cmd, shell=isinstance(cmd, str), capture_output=True, text=True)
     if check and r.returncode != 0:
-        raise SystemExit(f"horcrux-be: {cmd if isinstance(cmd, str) else ' '.join(cmd)}: {r.stderr.strip() or r.stdout.strip()}")
+        raise SystemExit(f"{PROG}: {cmd if isinstance(cmd, str) else ' '.join(cmd)}: {r.stderr.strip() or r.stdout.strip()}")
     return r.stdout.strip()
 
 
@@ -118,7 +157,7 @@ def running_kernel():
 
 
 def say(msg):
-    print(f"horcrux-be: {msg}", file=sys.stderr)
+    print(f"{PROG}: {msg}", file=sys.stderr)
 
 
 def file_hash(path):
@@ -279,9 +318,9 @@ def cmd_pin(c, name, on=True):
     pool = c["POOL"]
     be = name.partition("@")[0]
     if be not in be_datasets(pool):
-        raise SystemExit(f"horcrux-be: no boot environment {be}")
+        raise SystemExit(f"{PROG}: no boot environment {be}")
     if "@" in name and name.partition("@")[2] not in {s for b, s, _ in (snapshots(pool) or []) if b == be}:
-        raise SystemExit(f"horcrux-be: no snapshot {name}")
+        raise SystemExit(f"{PROG}: no snapshot {name}")
     sh(["zfs", "set" if on else "inherit", *([f"{PIN_PROP}=yes"] if on else [PIN_PROP]), f"{pool}/ROOT/{name}"])
     print(f"{'pinned' if on else 'unpinned'} {name}")
 
@@ -306,7 +345,7 @@ def data_isolation(c):
 def isolation_guard(c, force=False):
     bad = [d for d in data_isolation(c) if not d["safe"]]
     if bad and not force:
-        raise SystemExit("horcrux-be: refusing: " + ", ".join(d["path"] for d in bad) + " live on the boot environment dataset itself, so booting "
+        raise SystemExit(f"{PROG}: refusing: " + ", ".join(d["path"] for d in bad) + " live on the boot environment dataset itself, so booting "
                          "another environment would hide (not delete, but cut you off from) their current contents. Move them to their own "
                          "datasets (see docs/design/boot-environments.md), or pass --force.")
     return bad
@@ -482,7 +521,7 @@ RETRY_ROUNDS = 3
 
 def menu_timeout(value, fallback=5):
     """boot menu countdown in seconds, always > 0: an unset, invalid, zero or negative TIMEOUT would leave the machine waiting at the
-    menu (or hide it); a Horcrux machine must boot unattended"""
+    menu (or hide it); a machine must boot unattended"""
     try:
         t = int(str(value).strip())
     except (TypeError, ValueError):
@@ -515,13 +554,13 @@ def watchdog_cmdline(cmdline, panic=30):
     return " ".join(words + add)
 
 
-def render_grub(bes, active, pool, boot_uuid, cmdline="", timeout=5, serial_lines=None, title="Horcrux", kernels=None,
+def render_grub(bes, active, pool, boot_uuid, cmdline="", timeout=5, serial_lines=None, title=None, kernels=None,
                 previous=None, default=None, good=None, env_file="/grub/grubenv", cfg_file="/grub/grub.cfg",
                 be_fallback=None, be_tries=0, force=False):
     """grub.cfg text. bes: list of BE names that have a kernel dir; active goes first and is the default.
     kernels {be: kver of the newest kernel}; previous {be: [kver, ...]} older kernels kept bootable (newest first), each its own menu
     entry; good {be: kver known to have booted}; default = menu id to boot by default (the known-good kernel while the newest one is
-    still on trial). A one-shot `next_entry` in grubenv (set by `horcrux-be sync`, cleared by GRUB before it boots) wins over default.
+    still on trial). A one-shot `next_entry` in grubenv (set by `<name>-be sync`, cleared by GRUB before it boots) wins over default.
 
     UNATTENDED BOOT (a machine once sat at this menu with no countdown until someone pressed Enter): GRUB turns the countdown off for
     good once an automatic boot attempt comes back to the menu (grub_menu_execute_entry unsets `timeout`: a kernel or initrd that fails
@@ -535,7 +574,7 @@ def render_grub(bes, active, pool, boot_uuid, cmdline="", timeout=5, serial_line
     - the countdown is always > 0 (menu_timeout).
 
     BOOT-ENVIRONMENT WATCHDOG (be_fallback = menu id of another BE's known-good kernel, be_tries = how many boots in a row may stay
-    unconfirmed, 0 = off): every automatic boot appends an `x` to `hx_be_tries` in the environment block and `horcrux-be mark-good`
+    unconfirmed, 0 = off): every automatic boot appends an `x` to `hx_be_tries` in the environment block and `<name>-be mark-good`
     (a booted, healthy system) clears it. With be_tries x's already there, the previous boots of this BE never got healthy (userspace
     hung, init missing, restart loop), so this boot goes to be_fallback. It needs a boot that restarts by itself: see watchdog_cmdline.
 
@@ -551,7 +590,7 @@ def render_grub(bes, active, pool, boot_uuid, cmdline="", timeout=5, serial_line
     fb_ids = fallback_ids(order, kernels, previous, good, default) + [RETRY_ID]
     fb = " ".join(str(menu_ids.index(i)) for i in fb_ids)
     fb_trial = " ".join(str(menu_ids.index(i)) for i in ([default] if default in menu_ids else []) + fb_ids)
-    out = [f"# generated by horcrux-be ({time.strftime('%F %T')}): do not edit, run `horcrux-be grubcfg`",
+    out = [f"# generated by {PROG} ({time.strftime('%F %T')}): do not edit, run `{PROG} grubcfg`",
            f"set timeout={timeout}", "set timeout_style=menu", ser.rstrip("\n"),
            "insmod part_gpt", "insmod ext2", "set gfxpayload=keep", f"search --no-floppy --fs-uuid --set=root {boot_uuid}",
            f'set default="{default}"' if order else "",
@@ -573,7 +612,7 @@ def render_grub(bes, active, pool, boot_uuid, cmdline="", timeout=5, serial_line
                 "fi"]
         if be_tries and be_tries > 0 and be_fallback in menu_ids:
             xs = "x" * be_tries
-            out += ["# boot-environment watchdog: this BE's last boots never reached `horcrux-be mark-good` (hung, no init, restart loop):",
+            out += [f"# boot-environment watchdog: this BE's last boots never reached `{PROG} mark-good` (hung, no init, restart loop):",
                     "# boot another boot environment's known-good kernel instead. A healthy boot clears the counter.",
                     f"if [ -s {env_file} ] ; then",
                     f"    load_env -f {env_file} hx_be_tries",
@@ -595,7 +634,7 @@ def render_grub(bes, active, pool, boot_uuid, cmdline="", timeout=5, serial_line
             tags.append("default")
         if gk and kver == gk:
             tags.append("known good")
-        label = f"{title} - {b}" + ("" if newest else ", previous kernel") + (f" ({', '.join(tags)})" if tags else "") + (f"  [kernel {kver}]" if kver else "")
+        label = f"{title or product_title()} - {be_label(b)}" + ("" if newest else ", previous kernel") + (f" ({', '.join(tags)})" if tags else "") + (f"  [kernel {kver}]" if kver else "")
         img = f"/be/{b}/vmlinuz" if newest else f"/be/{b}/kernels/{kver}/vmlinuz"
         ird = f"/be/{b}/initramfs.img" if newest else f"/be/{b}/kernels/{kver}/initramfs.img"
         zf = " zfsforce=1" if (force.get(d, True) if isinstance(force, dict) else force) else ""
@@ -849,10 +888,10 @@ def grubcfg(c, boot=BOOT, uuid=None):
 
 def cmd_sync(c, boot=BOOT):
     """save the newest installed kernel as /boot/be/<running BE>/ (keeping the previous ones bootable) and refresh grub.cfg"""
-    be = running_be() or active_be(c["POOL"]) or "horcrux"
+    be = running_be() or active_be(c["POOL"]) or product_name()
     k = kernel_files(boot, c.get("KERNEL_GLOB", "*"))
     if not k:
-        raise SystemExit("horcrux-be: no kernel + initramfs pair in /boot")
+        raise SystemExit(f"{PROG}: no kernel + initramfs pair in /boot")
     # a machine that never ran mark-good: the kernel it is running now is the known-good one (that is how an existing install migrates)
     if not good_kernel(boot, be):
         run = running_kernel()
@@ -930,7 +969,7 @@ def cmd_mark_good(c, boot=BOOT, kver=None, wait=0):
     if tries >= max(tries_limit(c), 1) and act and act != be and be in be_datasets(pool):
         # GRUB's watchdog gave up on the active BE (its boots never got healthy) and started this one: make that stick, or every
         # later restart would spend the same failed attempts on the broken BE again
-        say(f"boot environment {act} failed {tries} boots in a row: {be} is now the active one (horcrux-be activate {act} to retry it)")
+        say(f"boot environment {act} failed {tries} boots in a row: {be} is now the active one ({PROG} activate {act} to retry it)")
         sh(["zpool", "set", f"bootfs={pool}/ROOT/{be}", pool], check=False)
         act, switched = be, True
     if good_kernel(boot, be) == kver:
@@ -949,10 +988,10 @@ def cmd_boot_previous(c, boot=BOOT):
     be = running_be() or active_be(c["POOL"])
     top, rest = be_kernels(boot, be)
     if not rest:
-        raise SystemExit(f"horcrux-be: {be} keeps no previous kernel (KERNELS_KEEP={kernel_keep(c)})")
+        raise SystemExit(f"{PROG}: {be} keeps no previous kernel (KERNELS_KEEP={kernel_keep(c)})")
     pick = good_kernel(boot, be) if good_kernel(boot, be) in rest else rest[0]
     if not set_next_entry(c, boot, entry_id(be, pick)):
-        raise SystemExit("horcrux-be: cannot write GRUB's environment block (grub-editenv)")
+        raise SystemExit(f"{PROG}: cannot write GRUB's environment block (grub-editenv)")
     print(f"the next boot (only) uses kernel {pick}")
 
 
@@ -976,10 +1015,10 @@ def cmd_snapshot(c, name=None, boot=BOOT):
     pool = c["POOL"]
     be = running_be() or active_be(pool)
     if not be:
-        raise SystemExit("horcrux-be: no active boot environment")
+        raise SystemExit(f"{PROG}: no active boot environment")
     name = name or time.strftime("manual-%Y%m%d-%H%M%S")
     if not valid_name(name):
-        raise SystemExit("horcrux-be: bad snapshot name")
+        raise SystemExit(f"{PROG}: bad snapshot name")
     src = os.path.join(boot, "be", be)
     if os.path.isdir(src):
         try:
@@ -1018,7 +1057,7 @@ def cmd_auto(c, boot=BOOT):
         cmd_snapshot(c, time.strftime("pre-upgrade-%Y%m%d-%H%M%S"), boot)
         open(stamp, "w").close()
     except (SystemExit, OSError) as e:
-        print(f"horcrux-be: auto snapshot skipped: {e}", file=sys.stderr)
+        print(f"{PROG}: auto snapshot skipped: {e}", file=sys.stderr)
 
 
 def snapshots(pool):
@@ -1061,12 +1100,12 @@ def prune(c, boot=BOOT):
 def cmd_create(c, name, from_snap=None, boot=BOOT):
     pool = c["POOL"]
     if not valid_name(name):
-        raise SystemExit("horcrux-be: bad boot environment name")
+        raise SystemExit(f"{PROG}: bad boot environment name")
     if name in be_datasets(pool):
-        raise SystemExit(f"horcrux-be: {name} already exists")
+        raise SystemExit(f"{PROG}: {name} already exists")
     be = running_be() or active_be(pool)
     if not be:
-        raise SystemExit("horcrux-be: no active boot environment")
+        raise SystemExit(f"{PROG}: no active boot environment")
     if from_snap:
         src_be, _, snap = from_snap.rpartition("@") if "@" in from_snap else (be, "", from_snap)
         src_be = src_be or be
@@ -1079,7 +1118,7 @@ def cmd_create(c, name, from_snap=None, boot=BOOT):
     if os.path.isdir(saved):
         copy_tree(boot, saved, os.path.join(boot, "be", name))
     else:
-        print("horcrux-be: warning: no kernel was saved with this snapshot; using the current kernel (modules may not match)", file=sys.stderr)
+        print(f"{PROG}: warning: no kernel was saved with this snapshot; using the current kernel (modules may not match)", file=sys.stderr)
         copy_tree(boot, os.path.join(boot, "be", be), os.path.join(boot, "be", name))
     grubcfg(c, boot)
     print(f"created {pool}/ROOT/{name} from {src_be}@{snap}")
@@ -1088,9 +1127,9 @@ def cmd_create(c, name, from_snap=None, boot=BOOT):
 def cmd_activate(c, name, boot=BOOT):
     pool = c["POOL"]
     if name not in be_datasets(pool):
-        raise SystemExit(f"horcrux-be: no boot environment {name}")
+        raise SystemExit(f"{PROG}: no boot environment {name}")
     if not os.path.isfile(os.path.join(boot, "be", name, "vmlinuz")):
-        raise SystemExit(f"horcrux-be: {name} has no kernel in /boot/be/{name}")
+        raise SystemExit(f"{PROG}: {name} has no kernel in /boot/be/{name}")
     sh(["zpool", "set", f"bootfs={pool}/ROOT/{name}", pool])
     grubcfg(c, boot)
     print(f"{name} will boot next (default in the GRUB menu)")
@@ -1099,9 +1138,9 @@ def cmd_activate(c, name, boot=BOOT):
 def cmd_destroy(c, name, boot=BOOT):
     pool = c["POOL"]
     if name in (running_be(), active_be(pool)):
-        raise SystemExit("horcrux-be: refusing to destroy the running/active boot environment")
+        raise SystemExit(f"{PROG}: refusing to destroy the running/active boot environment")
     if name in pinned(pool):
-        raise SystemExit(f"horcrux-be: {name} is pinned (horcrux-be unpin {name} first)")
+        raise SystemExit(f"{PROG}: {name} is pinned ({PROG} unpin {name} first)")
     sh(["zfs", "destroy", "-r", f"{pool}/ROOT/{name}"])
     shutil.rmtree(os.path.join(boot, "be", name), ignore_errors=True)
     gc_objects(boot)
@@ -1173,15 +1212,16 @@ def previous_snapshot(c):
     be = running_be() or active_be(c["POOL"])
     auto = [f"{b}@{s}" for b, s, _ in (snapshots(c["POOL"]) or []) if b == be and AUTO_SNAP.fullmatch(s)]
     if not auto:
-        raise SystemExit(f"horcrux-be: {be} has no pre-upgrade snapshot to return to (see `horcrux-be list`)")
+        raise SystemExit(f"{PROG}: {be} has no pre-upgrade snapshot to return to (see `{PROG} list`)")
     return auto[-1]
 
 
-def init_installer(c, be="horcrux", boot=BOOT, uuid=None):
+def init_installer(c, be=None, boot=BOOT, uuid=None):
     """called by the installer in the chroot: first BE kernel dir + grub.cfg"""
+    be = be or product_name()
     k = kernel_files(boot, c.get("KERNEL_GLOB", "*"))
     if not k:
-        raise SystemExit("horcrux-be: no kernel + initramfs pair in /boot")
+        raise SystemExit(f"{PROG}: no kernel + initramfs pair in /boot")
     save_kernel(os.path.join(boot, "be", be), *k, boot=boot)
     write_text(os.path.join(boot, "be", be, "good"), k[0] + "\n")  # the installer's own kernel is the baseline: nothing older to fall back to
     sh(["zpool", "set", f"bootfs={c['POOL']}/ROOT/{be}", c["POOL"]], check=False)
@@ -1203,7 +1243,7 @@ def cmd_import_policy(c, boot=BOOT):
 
 
 def main(argv=None):
-    ap = argparse.ArgumentParser(prog="horcrux-be", description="ZFS boot environments and rollback")
+    ap = argparse.ArgumentParser(prog=PROG, description="ZFS boot environments and rollback")
     sub = ap.add_subparsers(dest="cmd", required=True)
     p = sub.add_parser("list"); p.add_argument("--json", action="store_true")
     p = sub.add_parser("pin", help="keep a boot environment or BE@snapshot forever (never pruned)"); p.add_argument("name")
@@ -1224,10 +1264,10 @@ def main(argv=None):
     sub.add_parser("boot-previous", help="boot the previous kernel on the NEXT boot only (does not reboot)")
     p = sub.add_parser("kernels", help="kernels kept bootable per boot environment"); p.add_argument("--json", action="store_true")
     sub.add_parser("sync"); sub.add_parser("grubcfg"); sub.add_parser("auto-snapshot"); sub.add_parser("prune")
-    p = sub.add_parser("init"); p.add_argument("--be", default="horcrux"); p.add_argument("--boot-uuid")
+    p = sub.add_parser("init"); p.add_argument("--be", default=None); p.add_argument("--boot-uuid")
     a = ap.parse_args(argv)
     if os.geteuid() != 0:
-        raise SystemExit("horcrux-be: run as root")
+        raise SystemExit(f"{PROG}: run as root")
     c = conf()
     if a.cmd == "list":
         if a.json:
@@ -1265,9 +1305,9 @@ def main(argv=None):
     elif a.cmd == "destroy-snapshot":
         be, _, sn = a.snapshot.partition("@")
         if f"{be}@{sn}" in pinned(c["POOL"]):
-            raise SystemExit(f"horcrux-be: {a.snapshot} is pinned (horcrux-be unpin {a.snapshot} first)")
+            raise SystemExit(f"{PROG}: {a.snapshot} is pinned ({PROG} unpin {a.snapshot} first)")
         if not sn or not destroy_snapshot(c, be, sn):
-            raise SystemExit(f"horcrux-be: could not destroy {a.snapshot}")
+            raise SystemExit(f"{PROG}: could not destroy {a.snapshot}")
     elif a.cmd == "dedupe":
         print(f"saved {dedupe() >> 20} MB")
         prune(c)

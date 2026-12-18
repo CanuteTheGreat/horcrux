@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Real-file-system test of horcrux-be's /boot handling: 30 snapshots (a new 75 MB kernel every 3rd) on a 512 MB ext4 /boot
+"""Real-file-system test of the BE tool's /boot handling: 30 snapshots (a new 75 MB kernel every 3rd) on a 512 MB ext4 /boot
 must never exceed 80% used and never raise. Needs root + loop devices (run on a CI host / in a --privileged container);
 `zfs` is faked (tests/test_be_boot_space.FakeZfs), everything on /boot is real."""
 import os
