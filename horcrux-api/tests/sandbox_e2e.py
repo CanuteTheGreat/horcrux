@@ -270,13 +270,13 @@ def exercise(bin_path, image, root):
                     if page.evaluate("window.hxc?.framesDecoded > 3 || window.hxc?.state === 'failed'"):
                         break
                     time.sleep(0.5)
-                if (page.evaluate("window.hxc.framesDecoded") > 3 and
-                        page.evaluate("window.hxc.hello.clipboard") is True):
+                if (page.evaluate("window.hxc?.framesDecoded ?? 0") > 3 and
+                        page.evaluate("window.hxc?.hello?.clipboard") is True):
                     break
                 if time.monotonic() >= deadline:
                     raise AssertionError(
                       f"console of the clipboard sandbox streams frames with clipboard "
-                      f"({page.evaluate('window.hxc.lastError')}, {page.evaluate('JSON.stringify(window.hxc.hello)')[:200]})")
+                      f"({page.evaluate('window.hxc?.lastError')}, {page.evaluate('JSON.stringify(window.hxc?.hello)')})")
                 time.sleep(3)
                 page.goto(BASE + b["console_url"])
             check(True, "console of the clipboard sandbox streams frames with clipboard")
