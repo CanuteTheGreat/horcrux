@@ -602,7 +602,9 @@ pub(super) mod qemu {
                         clipboard: has(Privilege::VmConsoleClipboard),
                         mic: has(Privilege::VmConsoleAudioMic) && !req.view_only,
                         files: has(Privilege::VmConsoleFiles),
-                        usb: has(Privilege::VmConsoleInput) && has(Privilege::VmConsoleUsb) && !req.view_only,
+                        usb: has(Privilege::VmConsoleInput)
+                            && has(Privilege::VmConsoleUsb)
+                            && !req.view_only,
                         profile: profile.name().to_string(),
                         origin,
                         iat: 0,
