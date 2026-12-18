@@ -394,7 +394,7 @@ def cmd_banner():
     st = state()
     print(" Persistence    : " + {"active": "ACTIVE (" + (find()[0] or "?") + ")", "locked": "locked (not unlocked)", "none": "requested, no partition",
                                   "off": "off (changes are lost at power-off)"}.get(st, st))
-    print(" To install     : run 'live-installer'.  Root shell below; sshd is off.")
+    print(" To install     : type live-installer.  Root shell below; sshd is off.")
     print("LIVE-SESSION-READY")
     print()
     return 0

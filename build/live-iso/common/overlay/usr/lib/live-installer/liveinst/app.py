@@ -885,5 +885,5 @@ def main(argv=None):
             S.sh("reboot")
         return 0
     if r == "abort":
-        print("\nInstaller aborted. You are on the live system; run 'live-installer' to start again.")
+        print("\nInstaller aborted. You are on the live system. To start the installer again, type: live-installer")
     return 0
