@@ -20,7 +20,8 @@ use std::sync::{Arc, Mutex};
 
 pub struct Linux {
     cfg: Config,
-    video: Option<video::Running>,
+    video: std::collections::BTreeMap<u32, video::Running>,
+    capture_layout: Option<Layout>,
     input: Option<uinput::Devices>,
     input_failed: bool,
     clip_last: Arc<Mutex<String>>,
@@ -46,7 +47,8 @@ impl Linux {
     pub fn new(cfg: Config) -> Self {
         Self {
             cfg,
-            video: None,
+            video: Default::default(),
+            capture_layout: None,
             input: None,
             input_failed: false,
             clip_last: Arc::new(Mutex::new(String::new())),
@@ -125,11 +127,21 @@ impl Platform for Linux {
         }
     }
 
-    fn start_video(&mut self, cfg: &StartVideo, out: Out) -> VideoStatus {
-        self.stop_video();
-        match video::start(&self.cfg, cfg, out) {
+    fn start_video(
+        &mut self,
+        cfg: &StartVideo,
+        region: Option<&proto::Monitor>,
+        out: Out,
+    ) -> VideoStatus {
+        if cfg.monitor_count == 0 {
+            if self.capture_layout.is_some() {
+                eprintln!("video: single-display capture requested, layout dropped");
+            }
+            self.capture_layout = None;
+        }
+        match video::start(&self.cfg, cfg, region, out) {
             Ok((r, st)) => {
-                self.video = Some(r);
+                self.video.insert(cfg.monitor, r);
                 st
             }
             Err(e) => VideoStatus {
@@ -140,15 +152,31 @@ impl Platform for Linux {
     }
 
     fn stop_video(&mut self) {
-        if let Some(v) = self.video.take() {
+        for (_, v) in std::mem::take(&mut self.video) {
             v.stop();
         }
     }
 
-    fn keyframe(&mut self) {
-        if let Some(v) = self.video.as_mut() {
-            v.keyframe();
+    fn keyframe(&mut self, monitor: Option<u16>) {
+        for (i, v) in &mut self.video {
+            if monitor.is_none_or(|m| u32::from(m) == *i) {
+                v.keyframe();
+            }
         }
+    }
+
+    fn layout(&mut self) -> Option<Layout> {
+        // X11 exposes the per-output rectangles of its root framebuffer.
+        let session = session::find().filter(|s| s.wayland.is_none());
+        let found = session.is_some();
+        let layout = session.map(|s| s.layout());
+        if let Some(Err(e)) = &layout {
+            eprintln!("video: layout read failed: {e}");
+        } else if !found && self.capture_layout.is_some() {
+            eprintln!("video: no X11 session for the layout");
+        }
+        self.capture_layout = layout.and_then(|l| l.ok());
+        self.capture_layout.clone()
     }
 
     fn set_clipboard(&mut self, c: &Clipboard) {
@@ -216,11 +244,32 @@ impl Platform for Linux {
             // Absolute positions are in the guest display's pixels: the
             // captured size while the tools capture, else the display mode
             // (the node encodes QEMU's display, same size).
-            let size = match video::current_size(&self.video) {
+            let size = match video::current_size(self.video.get(&0)) {
                 (0, 0) => video::display_size(),
                 s => s,
             };
-            if let Err(e) = d.inject(i, size) {
+            let mapped = match (i, self.capture_layout.as_ref()) {
+                (Input::Abs { x, y, monitor }, Some(layout)) => {
+                    session::desktop_position(layout, *monitor, *x, *y)
+                }
+                _ => None,
+            };
+            if let Input::Abs { x, y, monitor } = i {
+                // first few absolute events: where they land (journal)
+                static SEEN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+                if *monitor > 0 && SEEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 6 {
+                    eprintln!(
+                        "input: abs {x},{y} monitor {monitor}: layout {:?}, mapped {:?}, fallback size {size:?}",
+                        self.capture_layout.as_ref().map(|l| l.monitors.len()),
+                        mapped.as_ref().map(|(m, s)| (m, s)),
+                    );
+                }
+            }
+            let result = match mapped {
+                Some((input, desktop_size)) => d.inject(&input, desktop_size),
+                None => d.inject(i, size),
+            };
+            if let Err(e) = result {
                 eprintln!("uinput: {e}");
             }
         }

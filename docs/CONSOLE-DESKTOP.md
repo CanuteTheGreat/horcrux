@@ -55,6 +55,21 @@ sha256sum -c horcrux-console-daily-amd64.deb.sha256
   `horcrux-console --print-defaults` prints every setting.
 - Linux gamepads are read from `/dev/input`: add your user to the `input` group.
 
+## Guest displays
+
+When guest capture is enabled and the Horcrux guest tools report several
+displays, the console window starts on display 1. Press **Ctrl+Alt+M** to
+cycle through the guest displays. The title shows the selected display and
+the current display count. The switcher follows the guest's display
+settings while connected. If the displayed monitor is removed, the window
+returns to display 1.
+
+The node forwards separate H.264 tracks for up to 16 active guest displays.
+Linux multi-monitor capture uses the X11/RandR outputs. Windows can capture
+each attached display and reads hxidd's per-monitor surfaces when the guest
+tools use `capture = idd`. The node's pre-OS video and single-track viewers
+use the first video track. Session recordings cover that track.
+
 ## Code signing status
 
 - **OpenPGP**: every package is signed with the release key (above).

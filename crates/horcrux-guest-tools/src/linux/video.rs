@@ -3,7 +3,7 @@
 //! (FFmpeg's CLI cannot be told to emit an IDR mid-stream), rate-limited.
 use crate::agent::{now_us, Out};
 use crate::config::Config;
-use horcrux_guest_proto::{AudSplitter, Msg, StartVideo, VideoPacket, VideoStatus};
+use horcrux_guest_proto::{AudSplitter, Monitor, Msg, StartVideo, VideoPacket, VideoStatus};
 use std::io::Read;
 use std::os::unix::io::AsRawFd;
 use std::process::{Child, Command, Stdio};
@@ -250,16 +250,20 @@ pub struct Running {
     restart: Arc<AtomicBool>,
     child: Arc<Mutex<Option<Child>>>,
     size: Arc<Mutex<(u32, u32)>>,
+    thread: Option<std::thread::JoinHandle<()>>,
 }
 
 impl Running {
-    pub fn stop(self) {
+    pub fn stop(mut self) {
         self.stop.store(true, Ordering::Relaxed);
         if let Ok(mut c) = self.child.lock() {
             if let Some(mut c) = c.take() {
                 let _ = c.kill();
                 let _ = c.wait();
             }
+        }
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
         }
     }
     pub fn keyframe(&mut self) {
@@ -272,9 +276,8 @@ impl Running {
     }
 }
 
-pub fn current_size(v: &Option<Running>) -> (u32, u32) {
-    v.as_ref()
-        .and_then(|r| r.size.lock().ok().map(|s| *s))
+pub fn current_size(v: Option<&Running>) -> (u32, u32) {
+    v.and_then(|r| r.size.lock().ok().map(|s| *s))
         .unwrap_or((0, 0))
 }
 
@@ -330,22 +333,50 @@ pub fn display_size() -> (u32, u32) {
     }
 }
 
-pub fn start(cfg: &Config, sv: &StartVideo, out: Out) -> Result<(Running, VideoStatus), String> {
-    let (capture, backend) = pick(cfg)?;
-    let display = super::session::find().and_then(|s| s.display.clone());
-    let args = ffmpeg_args(cfg, sv, capture, backend, display.as_deref());
-    let size = Arc::new(Mutex::new(mode_size(capture, sv)));
+pub fn start(
+    cfg: &Config,
+    sv: &StartVideo,
+    region: Option<&Monitor>,
+    out: Out,
+) -> Result<(Running, VideoStatus), String> {
+    let mut config = cfg.clone();
+    if region.is_some() {
+        config.capture = "x11grab".into();
+    }
+    let (capture, backend) = pick(&config)?;
+    let session = super::session::find();
+    let display = session.as_ref().and_then(|s| s.display.as_deref());
+    let input = region.map(|m| (m.x, m.y, m.width & !1, m.height & !1));
+    let mut args = ffmpeg_args(cfg, sv, capture, backend, display);
+    if let Some((x, y, w, h)) = input {
+        if x < 0 || y < 0 || w == 0 || h == 0 {
+            return Err("invalid X11 capture rectangle".into());
+        }
+        let i = args.iter().position(|arg| arg == "-i").unwrap();
+        args[i + 1] = format!("{}+{x},{y}", display.unwrap_or(":0"));
+        args.splice(i..i, ["-video_size".into(), format!("{w}x{h}")]);
+        args.splice(0..0, ["-filter_threads".into(), "1".into()]);
+        let output = args.len() - 1;
+        args.splice(output..output, ["-threads".into(), "2".into()]);
+    }
+    let size = Arc::new(Mutex::new(
+        input
+            .map(|(_, _, w, h)| (w, h))
+            .unwrap_or_else(|| mode_size(capture, sv)),
+    ));
     let stop = Arc::new(AtomicBool::new(false));
     let restart = Arc::new(AtomicBool::new(false));
     let child: Arc<Mutex<Option<Child>>> = Arc::new(Mutex::new(None));
-    let r = Running {
+    let mut r = Running {
         stop: stop.clone(),
         restart: restart.clone(),
         child: child.clone(),
         size: size.clone(),
+        thread: None,
     };
     let ffmpeg = cfg.ffmpeg.clone();
-    let env = super::session::find().filter(|_| capture == Capture::X11);
+    let env = session.filter(|_| capture == Capture::X11);
+    let monitor = sv.monitor as u16;
     let fps = sv.fps.max(1);
     // Start once synchronously so a broken pipeline is reported.
     let spawn = move || -> Result<Child, String> {
@@ -362,6 +393,7 @@ pub fn start(cfg: &Config, sv: &StartVideo, out: Out) -> Result<(Running, VideoS
     let first = spawn()?;
     *child.lock().unwrap() = Some(first);
     let st = VideoStatus {
+        monitor,
         running: true,
         codec: "h264".into(),
         encoder: backend.name().into(),
@@ -375,7 +407,7 @@ pub fn start(cfg: &Config, sv: &StartVideo, out: Out) -> Result<(Running, VideoS
         fps,
         error: None,
     };
-    std::thread::spawn(move || {
+    r.thread = Some(std::thread::spawn(move || {
         let mut last_start = Instant::now();
         let mut first_failure_reported = false;
         loop {
@@ -408,7 +440,9 @@ pub fn start(cfg: &Config, sv: &StartVideo, out: Out) -> Result<(Running, VideoS
                 let ready = unsafe { libc::poll(&mut pfd, 1, 2) };
                 if ready == 0 {
                     if let Some(au) = split.take_pending() {
-                        if !emit(&out, &size, au, &mut t_first) {
+                        if stop.load(Ordering::Relaxed)
+                            || !emit(&out, &size, monitor, au, &mut t_first)
+                        {
                             break 'read;
                         }
                         sent += 1;
@@ -423,7 +457,8 @@ pub fn start(cfg: &Config, sv: &StartVideo, out: Out) -> Result<(Running, VideoS
                     t_first = Some(now_us());
                 }
                 for au in split.push(&buf[..n]) {
-                    if !emit(&out, &size, au, &mut t_first) {
+                    if stop.load(Ordering::Relaxed) || !emit(&out, &size, monitor, au, &mut t_first)
+                    {
                         break 'read;
                     }
                     sent += 1;
@@ -445,7 +480,8 @@ pub fn start(cfg: &Config, sv: &StartVideo, out: Out) -> Result<(Running, VideoS
             if !asked {
                 if sent == 0 && !first_failure_reported {
                     first_failure_reported = true;
-                    let _ = out.send(Msg::VideoStatus(VideoStatus {
+                    let _ = out.try_send(Msg::VideoStatus(VideoStatus {
+                        monitor,
                         error: Some(format!("encoder exited: {}", errtext.trim())),
                         ..Default::default()
                     }));
@@ -458,10 +494,15 @@ pub fn start(cfg: &Config, sv: &StartVideo, out: Out) -> Result<(Running, VideoS
                 std::thread::sleep(Duration::from_millis(200) - since);
             }
             last_start = Instant::now();
+            let mut child = child.lock().unwrap();
+            if stop.load(Ordering::Relaxed) {
+                break;
+            }
             match spawn() {
-                Ok(c) => *child.lock().unwrap() = Some(c),
+                Ok(c) => *child = Some(c),
                 Err(e) => {
-                    let _ = out.send(Msg::VideoStatus(VideoStatus {
+                    let _ = out.try_send(Msg::VideoStatus(VideoStatus {
+                        monitor,
                         error: Some(e),
                         ..Default::default()
                     }));
@@ -469,17 +510,23 @@ pub fn start(cfg: &Config, sv: &StartVideo, out: Out) -> Result<(Running, VideoS
                 }
             }
         }
-    });
+    }));
     Ok((r, st))
 }
 
-fn emit(out: &Out, size: &Arc<Mutex<(u32, u32)>>, au: Vec<u8>, t_first: &mut Option<u64>) -> bool {
+fn emit(
+    out: &Out,
+    size: &Arc<Mutex<(u32, u32)>>,
+    monitor: u16,
+    au: Vec<u8>,
+    t_first: &mut Option<u64>,
+) -> bool {
     let now = now_us();
     let cap = t_first.take().unwrap_or(now);
     let (w, h) = size.lock().map(|s| *s).unwrap_or((0, 0));
     let p = VideoPacket {
         keyframe: horcrux_guest_proto::h264_is_keyframe(&au),
-        monitor: 0,
+        monitor,
         capture_us: cap,
         encode_us: now.saturating_sub(cap) as u32,
         width: w,

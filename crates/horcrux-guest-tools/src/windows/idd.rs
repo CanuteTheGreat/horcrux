@@ -53,6 +53,73 @@ pub fn interface_paths(guid: &GUID) -> Vec<Vec<u16>> {
         .collect()
 }
 
+/// Resolve the GDI display's monitor interface to the container ID that hxidd
+/// assigned in IddCxMonitorCreate. The GDI order changes as displays reattach.
+pub fn monitor_id(display: &[u16]) -> Option<u32> {
+    use windows::Win32::Devices::Properties::{
+        DEVPKEY_Device_ContainerId, DEVPKEY_Device_InstanceId, DEVPROP_TYPE_GUID,
+        DEVPROP_TYPE_STRING,
+    };
+    use windows::Win32::Graphics::Gdi::{EnumDisplayDevicesW, DISPLAY_DEVICEW};
+    use windows::Win32::UI::WindowsAndMessaging::EDD_GET_DEVICE_INTERFACE_NAME;
+
+    let mut monitor = DISPLAY_DEVICEW {
+        cb: std::mem::size_of::<DISPLAY_DEVICEW>() as u32,
+        ..Default::default()
+    };
+    let mut instance = [0u16; MAX_DEVICE_ID_LEN as usize];
+    let mut size = std::mem::size_of_val(&instance) as u32;
+    let mut kind = Default::default();
+    let mut node = 0;
+    let mut container = GUID::zeroed();
+    // SAFETY: all strings and writable buffers live through the synchronous
+    // calls and the buffer sizes are given in bytes.
+    unsafe {
+        if !EnumDisplayDevicesW(
+            PCWSTR(display.as_ptr()),
+            0,
+            &mut monitor,
+            EDD_GET_DEVICE_INTERFACE_NAME,
+        )
+        .as_bool()
+            || CM_Get_Device_Interface_PropertyW(
+                PCWSTR(monitor.DeviceID.as_ptr()),
+                &DEVPKEY_Device_InstanceId,
+                &mut kind,
+                Some(instance.as_mut_ptr().cast()),
+                &mut size,
+                0,
+            ) != CR_SUCCESS
+            || kind != DEVPROP_TYPE_STRING
+            || CM_Locate_DevNodeW(
+                &mut node,
+                PCWSTR(instance.as_ptr()),
+                CM_LOCATE_DEVNODE_NORMAL,
+            ) != CR_SUCCESS
+        {
+            return None;
+        }
+        size = std::mem::size_of::<GUID>() as u32;
+        if CM_Get_DevNode_PropertyW(
+            node,
+            &DEVPKEY_Device_ContainerId,
+            &mut kind,
+            Some((&mut container as *mut GUID).cast()),
+            &mut size,
+            0,
+        ) != CR_SUCCESS
+            || kind != DEVPROP_TYPE_GUID
+            || size as usize != std::mem::size_of::<GUID>()
+        {
+            return None;
+        }
+    }
+    // Matches HxIddContainerBase in the driver, with the ID in the last byte.
+    let id = u32::from(container.data4[7]);
+    container.data4[7] = 0;
+    (container == GUID::from_u128(0x4f1c2b7a_93d5_4e18_a62c_710e5b3d9800)).then_some(id)
+}
+
 pub struct Idd {
     h: HANDLE,
 }

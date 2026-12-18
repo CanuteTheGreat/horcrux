@@ -23,6 +23,7 @@ pub enum ToSession {
     Key(String, bool),
     /// 1: absolute (guest pixels), 2: relative (raw motion).
     Motion(u8, i32, i32),
+    MonitorMotion(u16, i32, i32),
     Button(u32, bool),
     Wheel(i32, i32),
     Pad([u8; 16]),
@@ -33,6 +34,7 @@ pub enum ToSession {
     Files(crate::files::FileCmd),
     Usb(crate::usb::Request),
     Keyframe,
+    MonitorKeyframe(u16),
     Bye,
 }
 
@@ -41,6 +43,8 @@ pub enum ToSession {
 pub enum FromSession {
     /// An H.264 access unit and when its last packet arrived.
     Frame(Vec<u8>, Instant),
+    /// An H.264 access unit from an additional guest monitor.
+    MonitorFrame(u16, Vec<u8>),
     /// An Opus packet of the guest's audio (only with `Options::audio`).
     Audio(Vec<u8>, Instant),
     Ctl(Value),
@@ -150,6 +154,9 @@ async fn allocate_relay(
     best
 }
 
+/// Maximum number of video m-lines, matching the guest-tools protocol.
+pub const MAX_MONITORS: usize = 16;
+
 /// The labels and delivery of the web client's channels.
 const CHANNELS: [(&str, bool, bool); 8] = [
     ("ctl", true, true),
@@ -194,7 +201,7 @@ struct Link {
     sock: UdpSocket,
     turn: Option<(TurnClient, SocketAddr)>,
     peers: HashMap<u16, SocketAddr>,
-    video: Mid,
+    video: Vec<Mid>,
     audio: Option<Mid>,
     ids: HashMap<String, ChannelId>,
     session: String,
@@ -326,7 +333,9 @@ where
     }
 
     let mut api_sdp = rtc.sdp_api();
-    let video = api_sdp.add_media(MediaKind::Video, Direction::RecvOnly, None, None, None);
+    let video: Vec<_> = (0..if s.multi_monitor { MAX_MONITORS } else { 1 })
+        .map(|_| api_sdp.add_media(MediaKind::Video, Direction::RecvOnly, None, None, None))
+        .collect();
     let audio = s
         .audio
         .then(|| api_sdp.add_media(MediaKind::Audio, Direction::RecvOnly, None, None, None));
@@ -538,6 +547,14 @@ async fn run(
     r
 }
 
+fn request_keyframe(rtc: &mut Rtc, tracks: &[Mid], index: usize) {
+    if let Some(&mid) = tracks.get(index) {
+        if let Some(s) = rtc.direct_api().stream_rx_by_mid(mid, None) {
+            s.request_keyframe(KeyframeRequestKind::Pli);
+        }
+    }
+}
+
 async fn run_link(
     link: Link,
     to: &mut mpsc::UnboundedReceiver<ToSession>,
@@ -625,25 +642,27 @@ async fn run_link(
                     Event::IceConnectionStateChange(IceConnectionState::Disconnected) => {
                         return "connection lost".into();
                     }
-                    Event::MediaData(d) if d.mid == video => {
-                        if !d.contiguous {
-                            if let Some(s) = rtc.direct_api().stream_rx_by_mid(video, None) {
-                                s.request_keyframe(KeyframeRequestKind::Pli);
-                            }
-                        }
-                        if from
-                            .send(FromSession::Frame(d.data.to_vec(), Instant::now()))
-                            .is_err()
-                        {
-                            return "closed".into();
-                        }
-                    }
                     Event::MediaData(d) if Some(d.mid) == audio => {
                         if from
                             .send(FromSession::Audio(d.data.to_vec(), Instant::now()))
                             .is_err()
                         {
                             return "closed".into();
+                        }
+                    }
+                    Event::MediaData(d) => {
+                        if let Some(index) = video.iter().position(|mid| *mid == d.mid) {
+                            if !d.contiguous {
+                                request_keyframe(&mut rtc, &video, index);
+                            }
+                            let event = if index == 0 {
+                                FromSession::Frame(d.data.to_vec(), Instant::now())
+                            } else {
+                                FromSession::MonitorFrame(index as u16, d.data.to_vec())
+                            };
+                            if from.send(event).is_err() {
+                                return "closed".into();
+                            }
                         }
                     }
                     Event::ChannelOpen(id, label) => {
@@ -815,6 +834,12 @@ async fn run_link(
                     ToSession::Button(b, down) => send(&mut rtc, &open, &mut pending, "keys", false, json!({"t": "btn", "b": b, "down": down}).to_string().as_bytes()),
                     ToSession::Wheel(dx, dy) => send(&mut rtc, &open, &mut pending, "keys", false, json!({"t": "wheel", "dx": dx, "dy": dy}).to_string().as_bytes()),
                     ToSession::Motion(k, x, y) => { seq = seq.wrapping_add(1); send(&mut rtc, &open, &mut pending, "input", true, &motion_bytes(k, seq, x, y)) }
+                    ToSession::MonitorMotion(monitor, x, y) => {
+                        seq = seq.wrapping_add(1);
+                        let mut b = motion_bytes(3, seq, x, y);
+                        b.extend_from_slice(&monitor.to_le_bytes());
+                        send(&mut rtc, &open, &mut pending, "input", true, &b);
+                    }
                     ToSession::Pad(b) => send(&mut rtc, &open, &mut pending, "pad", true, &b),
                     ToSession::Clip(text) => send(&mut rtc, &open, &mut pending, "clip", false, json!({"t": "text", "text": text}).to_string().as_bytes()),
                     ToSession::Ctl(v) => send(&mut rtc, &open, &mut pending, "ctl", false, v.to_string().as_bytes()),
@@ -850,11 +875,8 @@ async fn run_link(
                             }
                         }
                     }
-                    ToSession::Keyframe => {
-                        if let Some(s) = rtc.direct_api().stream_rx_by_mid(video, None) {
-                            s.request_keyframe(KeyframeRequestKind::Pli);
-                        }
-                    }
+                    ToSession::Keyframe => request_keyframe(&mut rtc, &video, 0),
+                    ToSession::MonitorKeyframe(i) => request_keyframe(&mut rtc, &video, usize::from(i)),
                     ToSession::Bye => {
                         send(&mut rtc, &open, &mut pending, "ctl", false, br#"{"t":"bye"}"#);
                         // let the bye leave before closing

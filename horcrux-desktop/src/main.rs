@@ -17,6 +17,7 @@
 mod clipboard;
 mod config;
 mod cursor;
+mod displays;
 mod filesrun;
 mod filesui;
 mod gamepad;
@@ -162,23 +163,7 @@ fn headless(
                     match dec.decode(&au, |p| {
                         c.size = (p.width, p.height);
                         if keep {
-                            let (w, h, cw) = (p.width, p.height, p.width.div_ceil(2));
-                            let ch = h.div_ceil(2);
-                            let copy = |src: &[u8], stride: usize, w: usize, h: usize| {
-                                let mut d = vec![0u8; w * h];
-                                for r in 0..h {
-                                    d[r * w..(r + 1) * w]
-                                        .copy_from_slice(&src[r * stride..r * stride + w]);
-                                }
-                                d
-                            };
-                            c.last = Some((
-                                copy(p.y, p.y_stride, w, h),
-                                copy(p.u, p.u_stride, cw, ch),
-                                copy(p.v, p.v_stride, cw, ch),
-                                w,
-                                h,
-                            ));
+                            c.last = Some(displays::copy_picture(p));
                         }
                     }) {
                         Ok(true) => {
@@ -746,9 +731,7 @@ struct App {
     /// Where gamepad threads send (the current session, if any).
     pads: Arc<Mutex<Option<UnboundedSender<ToSession>>>>,
     gamepads_started: bool,
-    dec: Option<Decoder>,
-    /// last decoded picture
-    pic: I420,
+    displays: displays::Displays,
     shown: yuv::Rect,
     guest_size: (usize, usize),
     guest_cursor: cursor::Cursor,
@@ -763,6 +746,7 @@ struct App {
     recording: bool,
     status: String,
     title_at: Instant,
+    monitor_kf_at: Instant,
     frames: u64,
     cursor: (f64, f64),
     pointer_inside: bool,
@@ -910,7 +894,7 @@ impl App {
         if self.guest_size.0 > 0 && self.guest_size.1 > 0 {
             self.guest_size
         } else {
-            (self.pic.3, self.pic.4)
+            self.displays.picture().map_or((0, 0), |p| (p.3, p.4))
         }
     }
 
@@ -945,8 +929,17 @@ impl App {
         } else {
             format!(" - {}", self.notice)
         };
+        let displays = if self.displays.count() > 1 {
+            format!(
+                " - Display {}/{} (Ctrl+Alt+M)",
+                self.displays.selected() + 1,
+                self.displays.count()
+            )
+        } else {
+            String::new()
+        };
         w.set_title(&format!(
-            "{rec}{} - Horcrux Console{cap}{files}{usb} {}{note}",
+            "{rec}{} - Horcrux Console{cap}{files}{usb}{displays} {}{note}",
             self.s.vm, self.status
         ));
     }
@@ -1031,20 +1024,11 @@ impl App {
             let _ = buf.present();
             return;
         }
-        let (y, u, v, pw, ph) = (
-            &self.pic.0,
-            &self.pic.1,
-            &self.pic.2,
-            self.pic.3,
-            self.pic.4,
-        );
-        self.quality_height = self.quality.height(scale).min(dh.get() as i32 / 2);
-        let bar = self.quality_height as usize;
-        let width = dw.get() as usize;
-        if pw == 0 {
-            buf.fill(0);
-            self.shown = yuv::Rect::default();
-        } else {
+        if let Some((y, u, v, pw, ph)) = self.displays.picture() {
+            let (pw, ph) = (*pw, *ph);
+            self.quality_height = self.quality.height(scale).min(dh.get() as i32 / 2);
+            let bar = self.quality_height as usize;
+            let width = dw.get() as usize;
             self.shown = yuv::i420_to_xrgb(
                 y,
                 pw,
@@ -1059,6 +1043,10 @@ impl App {
                 dh.get() as usize - bar,
             );
             self.shown.y += bar;
+        } else {
+            self.quality_height = self.quality.height(scale).min(dh.get() as i32 / 2);
+            buf.fill(0);
+            self.shown = yuv::Rect::default();
         }
         let (cw, chh) = (dw.get() as i32, dh.get() as i32);
         let mut canvas = ui::Canvas {
@@ -1209,10 +1197,32 @@ impl App {
         self.present();
     }
 
+    fn decode_display(&mut self, monitor: u16, data: &[u8]) {
+        match self
+            .displays
+            .decode(monitor, data, || decoder_config(&self.s))
+        {
+            Ok(true) if monitor == self.displays.selected() => {
+                self.frames += 1;
+                self.present();
+                if self.title_at.elapsed() > Duration::from_secs(1) {
+                    self.title_at = Instant::now();
+                    if let Some((_, _, _, w, h)) = self.displays.picture() {
+                        self.status = format!("{w}x{h} {} fps", self.frames);
+                    }
+                    self.frames = 0;
+                    self.title();
+                }
+            }
+            Err(_) => self.send(ToSession::MonitorKeyframe(monitor)),
+            _ => {}
+        }
+    }
+
     fn guest_xy(&self, x: f64, y: f64) -> Option<(i32, i32)> {
         let r = self.shown;
         let (gw, gh) = self.display_size();
-        if r.w == 0 || gw == 0 || gh == 0 {
+        if r.w == 0 || r.h == 0 || gw == 0 || gh == 0 {
             return None;
         }
         let gx = ((x - r.x as f64) * gw as f64 / r.w as f64).clamp(0.0, gw as f64 - 1.0);
@@ -1268,8 +1278,7 @@ impl App {
             *g = Some(st.to.clone());
         }
         self.to = Some(st.to);
-        self.dec = Some(dec);
-        self.pic = (vec![], vec![], vec![], 0, 0);
+        self.displays = displays::Displays::new(dec);
         self.mode = Mode::Console;
         self.files.reset();
         self.guest_cursor = cursor::Cursor::default();
@@ -1295,7 +1304,7 @@ impl App {
             *g = None;
         }
         self.to = None;
-        self.dec = None;
+        self.displays = Default::default();
         self.files.reset();
         self.resize_ok = false;
         self.clip_ok = false;
@@ -1614,43 +1623,8 @@ impl ApplicationHandler<UserEvent> for App {
             UserEvent::Session(m) => m,
         };
         match m {
-            FromSession::Frame(au, _) => {
-                let Some(dec) = self.dec.as_mut() else { return };
-                let mut got = None;
-                match dec.decode(&au, |p| {
-                    let (w, h) = (p.width, p.height);
-                    let (cw, ch) = (w.div_ceil(2), h.div_ceil(2));
-                    let mut y = vec![0u8; w * h];
-                    let mut u = vec![0u8; cw * ch];
-                    let mut v = vec![0u8; cw * ch];
-                    for r in 0..h {
-                        y[r * w..(r + 1) * w]
-                            .copy_from_slice(&p.y[r * p.y_stride..r * p.y_stride + w]);
-                    }
-                    for r in 0..ch {
-                        u[r * cw..(r + 1) * cw]
-                            .copy_from_slice(&p.u[r * p.u_stride..r * p.u_stride + cw]);
-                        v[r * cw..(r + 1) * cw]
-                            .copy_from_slice(&p.v[r * p.v_stride..r * p.v_stride + cw]);
-                    }
-                    got = Some((y, u, v, w, h));
-                }) {
-                    Ok(_) => {
-                        if let Some(p) = got {
-                            self.pic = p;
-                            self.frames += 1;
-                            self.present();
-                        }
-                    }
-                    Err(_) => self.send(ToSession::Keyframe),
-                }
-                if self.title_at.elapsed() > Duration::from_secs(1) {
-                    self.title_at = Instant::now();
-                    self.status = format!("{}x{} {} fps", self.pic.3, self.pic.4, self.frames);
-                    self.frames = 0;
-                    self.title();
-                }
-            }
+            FromSession::Frame(au, _) => self.decode_display(0, &au),
+            FromSession::MonitorFrame(i, au) => self.decode_display(i, &au),
             FromSession::Connected => {
                 self.status = "connected".into();
                 self.title();
@@ -1704,7 +1678,14 @@ impl ApplicationHandler<UserEvent> for App {
                 } else if v["t"] == "disabled" {
                     self.guest_cursor = cursor::Cursor::default();
                     self.present();
+                } else if v["t"] == "monitor_layout" {
+                    if let Some(monitors) = v["monitors"].as_array() {
+                        self.displays.apply_layout(monitors);
+                        self.title();
+                        self.present();
+                    }
                 } else if v["t"] == "reconnecting" {
+                    self.displays.apply_layout(&[]);
                     self.usb.allowed = false;
                     self.usb.detach();
                     self.guest_cursor = cursor::Cursor::default();
@@ -1933,6 +1914,24 @@ impl ApplicationHandler<UserEvent> for App {
                     }
                     return;
                 }
+                if self.displays.count() > 1
+                    && event.physical_key == PhysicalKey::Code(KeyCode::KeyM)
+                    && self.mods.control_key()
+                    && self.mods.alt_key()
+                {
+                    if event.state == ElementState::Pressed && !event.repeat {
+                        if self.captured {
+                            self.set_capture(false);
+                        }
+                        self.displays.next();
+                        self.title();
+                        self.present();
+                        if self.displays.picture().is_none() {
+                            self.send(ToSession::MonitorKeyframe(self.displays.selected()));
+                        }
+                    }
+                    return;
+                }
                 if let PhysicalKey::Code(k) = event.physical_key {
                     let code = w3c_code(k);
                     if self.captured
@@ -1964,7 +1963,11 @@ impl ApplicationHandler<UserEvent> for App {
                     && self.cursor.1 >= f64::from(self.quality_height)
                 {
                     if let Some((x, y)) = self.guest_xy(position.x, position.y) {
-                        self.send(ToSession::Motion(1, x, y));
+                        if self.displays.count() > 1 {
+                            self.send(ToSession::MonitorMotion(self.displays.selected(), x, y));
+                        } else {
+                            self.send(ToSession::Motion(1, x, y));
+                        }
                         self.guest_cursor.move_to(x, y);
                         if self.guest_cursor.replaces_host() {
                             if let Some(w) = &self.window {
@@ -2035,15 +2038,30 @@ impl ApplicationHandler<UserEvent> for App {
         if self.usb.poll() {
             self.present();
         }
-        let mut tick = self.sync_tick();
+        let mut wake = self.sync_tick();
         if self.usb.running() {
             let poll = Instant::now() + Duration::from_millis(250);
-            tick = Some(tick.map_or(poll, |t| t.min(poll)));
+            wake = Some(wake.map_or(poll, |t| t.min(poll)));
+        }
+        // a selected guest display that still has no picture (its first
+        // keyframe was lost, or the screen is static): ask again every second
+        if self.mode == Mode::Console
+            && self.displays.count() > 1
+            && self.displays.picture().is_none()
+        {
+            let next = self.monitor_kf_at + Duration::from_secs(1);
+            let at = if Instant::now() >= next {
+                self.monitor_kf_at = Instant::now();
+                self.send(ToSession::MonitorKeyframe(self.displays.selected()));
+                self.monitor_kf_at + Duration::from_secs(1)
+            } else {
+                next
+            };
+            wake = Some(wake.map_or(at, |t| t.min(at)));
         }
         // a message over the picture ends by itself
         let hold =
             !self.notice.is_empty() && self.mode == Mode::Console && self.files.running() == 0;
-        let mut wake = tick;
         if hold {
             let end = self.notice_at + Duration::from_secs(self.s.files_notice_secs);
             if Instant::now() >= end {
@@ -2054,10 +2072,10 @@ impl ApplicationHandler<UserEvent> for App {
                 wake = Some(wake.map_or(end, |w| w.min(end)));
             }
         }
-        match wake {
-            Some(at) => el.set_control_flow(ControlFlow::WaitUntil(at)),
-            None => el.set_control_flow(ControlFlow::Wait),
-        }
+        el.set_control_flow(match wake {
+            Some(t) => ControlFlow::WaitUntil(t),
+            None => ControlFlow::Wait,
+        });
     }
 
     fn device_event(&mut self, _el: &ActiveEventLoop, _id: DeviceId, ev: DeviceEvent) {
@@ -2219,10 +2237,12 @@ fn real_main(args: Args) -> Result<(), String> {
             Some(p) => p,
             None => terminal_password(&s)?,
         };
-        let t = net::tls(&s.client())?;
+        let mut client = s.client();
+        client.multi_monitor = false;
+        let t = net::tls(&client)?;
         let (api, st) = rt.block_on(async {
-            let api = net::Api::login(&s.client(), &t, &pw).await?;
-            let st = session::start(&s.client(), &api).await?;
+            let api = net::Api::login(&client, &t, &pw).await?;
+            let st = session::start(&client, &api).await?;
             Ok::<_, String>((api, st))
         })?;
         let report = headless(&s, &args, &rt, &api, st)?;
@@ -2260,8 +2280,7 @@ fn real_main(args: Args) -> Result<(), String> {
         to: None,
         pads: Arc::new(Mutex::new(None)),
         gamepads_started: false,
-        dec: None,
-        pic: (vec![], vec![], vec![], 0, 0),
+        displays: Default::default(),
         shown: yuv::Rect::default(),
         guest_size: (0, 0),
         guest_cursor: cursor::Cursor::default(),
@@ -2274,6 +2293,7 @@ fn real_main(args: Args) -> Result<(), String> {
         recording: false,
         status: String::new(),
         title_at: Instant::now(),
+        monitor_kf_at: Instant::now(),
         frames: 0,
         cursor: (0.0, 0.0),
         pointer_inside: false,
@@ -2309,7 +2329,7 @@ fn real_main(args: Args) -> Result<(), String> {
             *g = Some(st.to.clone());
         }
         app.to = Some(st.to);
-        app.dec = Some(dec);
+        app.displays = displays::Displays::new(dec);
         app.mode = Mode::Console;
         app.start_gamepads();
     } else {

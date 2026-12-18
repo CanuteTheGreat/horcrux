@@ -35,7 +35,7 @@ pub fn open_port(path: &str) -> Result<crate::Port, String> {
 pub struct Windows {
     cfg: Config,
     clip: Sender<clip::Cmd>,
-    video: Option<video::Video>,
+    video: std::collections::BTreeMap<u32, video::Video>,
     audio: Option<audio::Audio>,
     /// The node asked for virtual monitors (HostHello.virtual_display).
     host_virtual: bool,
@@ -55,7 +55,7 @@ impl Windows {
         let w = Self {
             cfg,
             clip,
-            video: None,
+            video: Default::default(),
             audio: None,
             host_virtual: false,
             pads: None,
@@ -333,25 +333,28 @@ impl Platform for Windows {
         }
     }
 
-    fn start_video(&mut self, cfg: &StartVideo, out: Out) -> VideoStatus {
-        if let Some(mut v) = self.video.take() {
-            v.stop();
-        }
+    fn start_video(&mut self, cfg: &StartVideo, _: Option<&Monitor>, out: Out) -> VideoStatus {
         let (v, st) = video::Video::start(&self.cfg, cfg, out);
-        self.video = v;
+        if let Some(v) = v {
+            self.video.insert(cfg.monitor, v);
+        }
         st
     }
 
     fn stop_video(&mut self) {
-        if let Some(mut v) = self.video.take() {
-            v.stop();
+        self.video.clear();
+    }
+
+    fn keyframe(&mut self, monitor: Option<u16>) {
+        for (i, v) in &self.video {
+            if monitor.is_none_or(|m| u32::from(m) == *i) {
+                v.keyframe();
+            }
         }
     }
 
-    fn keyframe(&mut self) {
-        if let Some(v) = &self.video {
-            v.keyframe();
-        }
+    fn layout(&mut self) -> Option<Layout> {
+        Some(layout::layout())
     }
 
     fn set_clipboard(&mut self, c: &Clipboard) {

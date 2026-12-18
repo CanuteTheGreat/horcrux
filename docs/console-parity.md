@@ -31,7 +31,7 @@ Kotlin over the Rust core), **iOS** (`horcrux-ios`, Swift over the same core).
 | **Display** | | | | | | | | | |
 | Video decode (H.264) | yes | yes | T | T | T | P | T | P | Web: hx_console_e2e. Lin: hx_console_files_native / hx_local_viewer_e2e (libavcodec). Win: hx_console_desktop_win_e2e (Media Foundation, decoded frames asserted). Mac: VideoToolbox, install + `--self-test` in the release workflow only. And: hx_console_android_e2e (decoded count). iOS: HorcruxConsoleKit H264DecoderTests, app test on a Mac runner only. |
 | Dynamic resolution (guest follows window) | yes | yes | T | - | - | - | P | - | Node `ctl resize` -> guest tools (hx_console_guest_e2e, Windows and Linux guests). Web sends it on window resize. Android sends `resize` from a layout runnable (no assertion). The desktop client never sends `resize` (only `display refresh_hz`); iOS has no call. |
-| Multi-monitor (several guest displays, client shows them) | yes | yes | - | - | - | - | - | - | The node accepts `resize` with `monitors[]` and Windows IDD / Linux xrandr report layouts back (`guest_layout`; unit tests in guest-tools `linux/session.rs`), but capture streams the first monitor only (`linux/video.rs`), and no client draws more than one. Missing end to end. |
+| Multi-monitor (several guest displays, client shows them) | yes | yes | - | P | P | P | - | - | Native display switcher over separate H.264 tracks. Guest capture uses X11/RandR on Linux and per-display capture, including hxidd, on Windows. The Linux guest test in hx_console_guest_e2e checks native window pixels, pointer routing and live display removal. |
 | High refresh / low latency pacing | yes | partial | T | P | P | P | P | P | Latency measured in hx_console_e2e (web) and the Windows e2e; desktop sends `display` refresh. |
 | Adaptive bitrate / link adaptation | yes | yes | T | P | P | P | T | P | Node: TWCC-driven `abr.rs` (WAN e2e hx_console_wan_e2e, netem). Mobile data saver caps kbps/fps (hx_console_mobile_e2e, android e2e). |
 | Manual stream quality | yes | yes | T | T | P | P | - | - | Web and desktop can set target bitrate, resolution scale and frame rate or return to Auto (hx_console_e2e measures the decoded resolution change on web and on the Linux desktop under Xvfb). The existing data-saver caps still apply. |
@@ -70,14 +70,14 @@ Kotlin over the Rust core), **iOS** (`horcrux-ios`, Swift over the same core).
 
 The platform that matters most for the "compete with NoMachine/RDP" bar is the desktop client, and it is the thinnest: it has no clipboard,
 no audio and no dynamic resolution, although the node, the web client and the mobile apps already have most of them.
-Multi-monitor, microphone, webcam and smart card are missing everywhere.
+Microphone, webcam and smart card are missing everywhere.
 
 ## Gaps in order of user value (plan)
 
 1. Desktop client: clipboard (text, both ways) and dynamic resolution. Small, client-only, protocol exists.
 2. Desktop client: audio playback; microphone path (client capture -> `audio_in` channel -> guest tools virtual source) once for the core, then per platform.
 3. Session management in the core: list and end sessions, request a view-only session, exposed in the desktop client and FFI (Android/iOS call the same core).
-4. Multi-monitor: capture of every monitor in the guest tools (one stream per monitor or a composited layout), `monitors` in the ticket hello, desktop: one window per monitor or span; web/mobile: monitor switcher.
+4. Multi-monitor: extend the native display switcher to web and mobile, and extend Linux capture beyond X11.
 5. USB redirection: node-side usbredir bridge on the VM (QEMU `usb-redir` over a chardev bridged to a `usb` data channel), client side per platform (libusb on desktop, UsbManager on Android; iOS has no raw USB access).
 6. Webcam, smart card: after USB (both ride on it or on dedicated channels).
 

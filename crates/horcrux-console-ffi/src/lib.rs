@@ -270,6 +270,7 @@ impl Node {
                 while let Ok(m) = from.recv() {
                     match m {
                         FromSession::Frame(au, _) => listener.on_video(au),
+                        FromSession::MonitorFrame(..) => {}
                         FromSession::Audio(p, _) => listener.on_audio(p),
                         FromSession::Ctl(v) => listener.on_ctl(v.to_string()),
                         FromSession::Cursor(v) => listener.on_cursor(v.to_string()),

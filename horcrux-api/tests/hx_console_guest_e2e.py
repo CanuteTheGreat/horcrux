@@ -28,6 +28,7 @@ Results: `ok - ...` / `FAIL ...`, `LATENCY {...}` lines, OUT/guest-e2e.json.
 import json
 import os
 import ssl
+import subprocess
 import statistics
 import sys
 import time
@@ -40,7 +41,7 @@ IMAGES = os.environ["HXG_IMAGES"]  # <data>/images
 WIN = os.environ.get("HXG_WIN_IMAGE", "")
 LIN = os.environ.get("HXG_LINUX_IMAGE", "")
 TOOLS_ISO = os.environ["HXG_TOOLS_ISO"]
-ONLY = os.environ.get("HXG_ONLY", "")  # windows | linux | usb | "" (all configured)
+ONLY = os.environ.get("HXG_ONLY", "")  # windows | linux | linux-multimon | usb | "" (all configured)
 # the autologon account of the Windows test image (ci/windows-test/autounattend.xml)
 WIN_USER = os.environ.get("HXG_WIN_USER", "hxci")
 CTX = ssl.create_default_context()
@@ -661,6 +662,169 @@ def files_phone(browser, vm, name, devices):
     page.close()
     ctx.close()
 
+def desktop_multimon(vm, desk):
+    """Check the native renderer and input while the XRandR topology changes."""
+    from hx_console_files_native import _fingerprint
+
+    def guest(command):
+        r = gexec(vm, "/bin/sh", ["-c", "export DISPLAY=:99; " + command])
+        check(r.get("exit_code") == 0, f"linux multimon: {command.splitlines()[-1]} ({r.get('stderr')})")
+        return r.get("stdout") or ""
+
+    guest("""cat >/tmp/horcrux-multimon-xorg.conf <<'CONF'
+Section "Device"
+    Identifier "dummy"
+    Driver "dummy"
+    VideoRam 32768
+EndSection
+Section "Monitor"
+    Identifier "dummy-monitor"
+    HorizSync 30-90
+    VertRefresh 50-90
+EndSection
+Section "Screen"
+    Identifier "screen"
+    Device "dummy"
+    Monitor "dummy-monitor"
+    DefaultDepth 24
+    SubSection "Display"
+        Depth 24
+        Modes "800x600"
+        Virtual 1920 1200
+    EndSubSection
+EndSection
+CONF
+systemd-run --unit=hxg-xorg Xorg :99 -config /tmp/horcrux-multimon-xorg.conf -noreset -nolisten tcp
+for i in $(seq 1 30); do xrandr --query && break; sleep 1; done
+xrandr --output DUMMY0 --mode 800x600 --primary --pos 0x0
+xrandr --addmode DUMMY1 800x600
+xsetroot -solid '#e02020'
+systemd-run --unit=hxg-red --setenv=DISPLAY=:99 xmessage -bg '#e02020' -geometry 760x560+10+10 Red
+""")
+    # Xorg has no physical outputs and the host client connects only to its
+    # private Xvfb server. Give it an isolated config and a fresh window.
+    cfg = os.path.join(OUT, "linux-multimon.toml")
+    with open(cfg, "w") as f:
+        f.write('relative_mouse = "off"\ngamepads = false\n')
+    with open(os.path.join(OUT, "linux-multimon-client.log"), "w") as log:
+        with subprocess.Popen(
+            ["Xvfb", "-displayfd", "1", "-screen", "0", "1280x960x24", "-nolisten", "tcp"],
+            stdout=subprocess.PIPE, stderr=log, text=True,
+        ) as xvfb:
+            client = None
+            try:
+                import select
+
+                check(bool(select.select([xvfb.stdout], [], [], 10)[0]), "linux multimon: Xvfb started")
+                display = xvfb.stdout.readline().strip()
+                check(display.isdigit(), "linux multimon: private X display")
+                env = dict(os.environ, DISPLAY=f":{display}", HORCRUX_PASSWORD="admin")
+                env.pop("WAYLAND_DISPLAY", None)
+                client = subprocess.Popen(
+                    [desk, "--config", cfg, "--node", BASE, "--user", "admin", "--vm", vm,
+                     "--cert-sha256", _fingerprint(BASE)],
+                    env=env, stdout=log, stderr=log,
+                )
+
+                def x(*args):
+                    return subprocess.check_output(args, env=env, timeout=10).decode().strip()
+
+                last_pixel = [None]
+
+                def wait(label, predicate, secs=45):
+                    deadline = time.monotonic() + secs
+                    while time.monotonic() < deadline and client.poll() is None:
+                        try:
+                            value = predicate()
+                            if value:
+                                check(True, f"linux multimon: {label} ({value})")
+                                return value
+                        except subprocess.CalledProcessError:
+                            pass
+                        time.sleep(0.4)
+                    try:
+                        names = subprocess.run("xdotool search --name '' getwindowname %@", shell=True, env=env,
+                                               capture_output=True, text=True, timeout=10).stdout
+                    except Exception as e:  # diagnostics only
+                        names = str(e)
+                    try:
+                        gx = gexec(vm, "/bin/sh", ["-c", "export DISPLAY=:99; xrandr --query | head -6; xwininfo -root -children | tail -12; "
+                                                   "pgrep -a ffmpeg | cut -c1-200; "
+                                                   "for r in 0,0 800,0; do echo region $r mean rgb: $(ffmpeg -loglevel error -f x11grab "
+                                                   "-video_size 800x600 -i :99+$r -frames:v 1 -vf scale=1:1 -pix_fmt rgb24 -f rawvideo - | od -An -tu1); done"])
+                        gx = gx.get("stdout") or gx.get("stderr") or ""
+                    except Exception as e:  # diagnostics only
+                        gx = str(e)
+                    print(f"---- {label}: last window colour {last_pixel[0]}; guest X:\n{gx}")
+                    print(f"---- {label}: client rc={client.poll()}, windows:\n{names}\n---- client log tail\n"
+                          + open(os.path.join(OUT, "linux-multimon-client.log"), errors="replace").read()[-3000:],
+                          flush=True)
+                    check(False, f"linux multimon: {label}; see linux-multimon-client.log")
+
+                win = wait("desktop console opened", lambda: (
+                    x("xdotool", "search", "--onlyvisible", "--name", f"{vm} - Horcrux Console").splitlines() or [None]
+                )[0])
+
+                def color(name, channel):
+                    # A center crop of the actual composited native window
+                    # avoids borders, cursor pixels and the Xmessage label.
+                    command = ["import", "-window", win, "-gravity", "center", "-crop", "80x80+0+0",
+                               "+repage", "-depth", "8", "rgb:-"]
+                    raw = subprocess.check_output(command, env=env, timeout=10)
+                    # mean colour of the crop (import has no -scale)
+                    n = len(raw) // 3
+                    pixel = tuple(sum(raw[c::3]) // n for c in range(3)) if n else ()
+                    last_pixel[0] = pixel
+                    if len(pixel) == 3 and pixel[channel] > 160 and all(
+                        v < 95 for i, v in enumerate(pixel) if i != channel
+                    ):
+                        subprocess.run(["import", "-window", win, os.path.join(OUT, f"linux-multimon-{name}.png")],
+                                       env=env, timeout=10, check=True)
+                        return pixel
+                    return None
+
+                wait("first monitor rendered red", lambda: color("red", 0))
+                guest("xrandr --output DUMMY1 --mode 800x600 --pos 800x0 && "
+                      "systemd-run --unit=hxg-blue --setenv=DISPLAY=:99 "
+                      "xmessage -bg '#2020e0' -geometry 760x560+810+10 Blue")
+                wait("second monitor appeared without reconnecting",
+                     lambda: "Display 1/2" in x("xdotool", "getwindowname", win))
+                x("xdotool", "windowfocus", win, "key", "ctrl+alt+m")
+                wait("switcher rendered blue pixels from the second stream",
+                     lambda: color("blue", 2))
+                check("Display 2/2" in x("xdotool", "getwindowname", win), "linux multimon: second display selected")
+
+                # the input travels client -> node -> guest tools -> uinput -> X: move
+                # again until the guest's pointer shows up on the second display
+                seen = []
+                for i in range(30):
+                    x("xdotool", "mousemove", "--window", win, str(160 + i % 3 * 8), "180")
+                    time.sleep(0.5)
+                    r = gexec(vm, "/bin/sh", ["-c", "export DISPLAY=:99; xdotool getmouselocation --shell"])
+                    coords = r.get("stdout") or ""
+                    seen.append(coords.replace("\n", " ").strip())
+                    if any(line.startswith("X=") and int(line[2:]) >= 800 for line in coords.splitlines()):
+                        break
+                RESULTS["linux_multimon_pointer"] = seen[-5:]
+                if not any(line.startswith("X=") and int(line[2:]) >= 800 for line in coords.splitlines()):
+                    d = gexec(vm, "/bin/sh", ["-c", "export DISPLAY=:99; journalctl -u horcrux-guest-agent --no-pager -n 400 2>&1 | grep -E 'video:|input:|Started|Stopp' | tail -50; "
+                                                   "xrandr --query | head -8; xinput list 2>&1 | head -20; "
+                                                   "tail -20 /var/log/Xorg.99.log 2>&1"])
+                    print("---- multimon pointer diagnostics, positions " + json.dumps(seen[-8:]) + "\n"
+                          + (d.get("stdout") or d.get("stderr") or ""), flush=True)
+                check(any(line.startswith("X=") and int(line[2:]) >= 800 for line in coords.splitlines()),
+                      f"linux multimon: pointer reached the second guest display ({seen[-1]}; tries {len(seen)})")
+                guest("xrandr --output DUMMY1 --off")
+                wait("removal selected the first monitor again", lambda: (
+                    "Display 2/2" not in x("xdotool", "getwindowname", win) and color("after-removal", 0)
+                ))
+            finally:
+                if client and client.poll() is None:
+                    client.terminate()
+                    client.wait(timeout=10)
+                xvfb.terminate()
+
+
 # -------------------------------------------------------------------- Linux
 def linux(browser):
     vm = "hxg-deb"
@@ -695,6 +859,10 @@ def linux(browser):
           f"linux: the node installed the .deb from the tools CD with apt and started the service in "
           f"{time.time() - t1:.0f} s ({li.get('report', {}).get('message')}; "
           f"{(li.get('report') or {}).get('output', '')[-200:]!r})")
+    if ONLY == "linux-multimon":
+        desktop_multimon(vm, os.environ["HXG_DESKTOP_BIN"])
+        call("POST", f"/vms/{vm}/stop", token=ADMIN, ok=None)
+        return
     _, audit = call("GET", "/audit/events?limit=200", token=ADMIN, ok=None)
     text = json.dumps(audit)
     check("GuestToolsInstall" in text and "guest tools installed" in text,
@@ -705,6 +873,10 @@ def linux(browser):
     page.screenshot(path=f"{OUT}/linux-guest-video.png")
     stats = session_stats(vm)
     RESULTS["linux_session"] = stats
+    if not (got and stats.get("video_source") == "guest"):
+        diag = gexec(vm, "/bin/sh", ["-c", "journalctl -u horcrux-guest-agent --no-pager -n 80 2>&1; "
+                                           "pgrep -a ffmpeg; ls /dev/dri /dev/vport* 2>&1"])
+        print("---- guest agent journal\n" + (diag.get("stdout") or diag.get("stderr") or ""), flush=True)
     check(got and stats.get("video_source") == "guest",
           f"linux: the browser shows the guest-encoded stream (video_source={stats.get('video_source')}, "
           f"guest_encoder={stats.get('guest_encoder')}, tools={stats.get('guest_tools')})")
@@ -765,6 +937,8 @@ def linux(browser):
         check(False, f"linux: console page guest tools bar ({e})", fatal=False)
     ui.screenshot(path=f"{OUT}/linux-console-page.png")
     admin.close()
+    if desk:
+        desktop_multimon(vm, desk)
     call("POST", f"/vms/{vm}/stop", token=ADMIN, ok=None)
 
 
@@ -793,7 +967,7 @@ def usb(browser):
 
 with sync_playwright() as pw:
     browser = pw.chromium.launch(args=["--autoplay-policy=no-user-gesture-required"])
-    if LIN and ONLY in ("", "linux"):
+    if LIN and ONLY in ("", "linux", "linux-multimon"):
         linux(browser)
     if ONLY == "usb":
         check(bool(LIN), "HXG_LINUX_IMAGE is required for the USB e2e")

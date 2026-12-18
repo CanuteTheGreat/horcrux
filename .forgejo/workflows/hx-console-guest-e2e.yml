@@ -23,6 +23,8 @@ on:
       - 'crates/horcrux-guest-proto/**'
       - 'crates/horcrux-guest-tools/**'
       - 'horcrux-api/src/api/hx_console.rs'
+      - 'crates/horcrux-console-client/**'
+      - 'horcrux-desktop/**'
       - 'horcrux-api/horcrux-ui/src/pages/console.rs'
       - 'horcrux-api/tests/hx_console_guest_e2e.*'
       - 'horcrux-api/tests/sandbox_e2e.*'
@@ -85,7 +87,8 @@ jobs:
             build-essential clang cmake libvirt-dev libpam0g-dev qemu-system-x86 qemu-utils \
             qemu-system-modules-opengl ffmpeg ovmf swtpm swtpm-tools xorriso \
             gcc-mingw-w64-x86-64 msitools wixl python3-venv curl \
-            libxkbcommon-dev libavcodec-dev \
+            libxkbcommon-dev libavcodec-dev xvfb xdotool imagemagick \
+            libx11-6 libxcursor1 libxi6 libxrandr2 libxkbcommon-x11-0 \
             lld llvm unzip   # the guest drivers in the MSI: clang-cl + lld-link (ci/build-guest-drivers.sh)
           ls -l /dev/kvm
           qemu-system-x86_64 -display help | grep -x dbus

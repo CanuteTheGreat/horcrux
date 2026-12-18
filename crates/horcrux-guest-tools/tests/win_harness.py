@@ -12,11 +12,11 @@ bitstream checks when present (`analyze`).
   win_harness.py analyze-audio audio.ogg [--tone-hz F]
 
 Tests (`--tests`): hello, video, video-damage, input, clipboard, layout, video-native, audio,
-audio-recover, virtual-display, video-virtual, gamepad. `audio` needs a render endpoint in the guest
+audio-recover, virtual-display, video-virtual, video-multimon, gamepad. `audio` needs a render endpoint in the guest
 (e.g. QEMU ich9-intel-hda + hda-output and the Windows Audio service running): it checks the 10 ms
 packet cadence while nothing plays, plays a tone in the guest session (System.Media.SoundPlayer) and
 decodes the collected Opus packets (Ogg + ffmpeg) to measure the tone's frequency and level;
-`audio-recover` stops and restarts the Windows Audio service under a running stream. The last three
+`audio-recover` stops and restarts the Windows Audio service under a running stream. The virtual-display and gamepad tests
 need the Horcrux guest drivers: `--virtual-display` makes the HostHello ask for virtual monitors, as
 the node does when the guest's GPU has no monitor or outputs; `--expect-gamepad` when hxpad is
 installed.
@@ -30,7 +30,7 @@ import argparse, base64, json, os, queue, shutil, socket, struct, subprocess, sy
 
 K = dict(HELLO=1, HOST_HELLO=2, START_VIDEO=0x10, STOP_VIDEO=0x11, KEYFRAME=0x12, VIDEO=0x13,
          VIDEO_STATUS=0x14, CLIPBOARD=0x20, SET_LAYOUT=0x30, LAYOUT=0x31, INPUT=0x40, PING=0x60,
-         PONG=0x61, LOG=0x7f, START_AUDIO=0x50, AUDIO=0x51, STOP_AUDIO=0x52)
+         VIDEO_LAYOUT=0x33, PONG=0x61, LOG=0x7f, START_AUDIO=0x50, AUDIO=0x51, STOP_AUDIO=0x52)
 KN = {v: k for k, v in K.items()}
 
 # QEMU qnum (PC XT set 1; +0x80 = E0 extended) for a US layout.
@@ -833,6 +833,82 @@ def t_video_virtual(ctx):
     return ok
 
 
+def t_video_multimon(ctx):
+    """Decode distinct color patches drawn on two hxidd swap chains."""
+    a = ctx.a
+    monitors = [
+        dict(x=0, y=0, width=1280, height=720, refresh_hz=60, primary=True),
+        dict(x=1280, y=0, width=1600, height=900, refresh_hz=60),
+    ]
+    a.drain("LAYOUT")
+    a.sendj(K["SET_LAYOUT"], dict(monitors=monitors))
+    now = a.wait("LAYOUT", 45) or {}
+    virtual = [(i, m) for i, m in enumerate(now.get("monitors", [])) if m["virtual_display"]]
+    if not check(ctx, "video-multimon.layout", len(virtual) == 2, str(now)):
+        return False
+    virtual.sort(key=lambda item: item[1]["width"])
+    windows = []
+    for (_, m), color in zip(virtual, ["Red", "Blue"]):
+        windows.append(f"""
+$f = [Windows.Forms.Form]::new()
+$f.FormBorderStyle = 'None'
+$f.StartPosition = 'Manual'
+$f.Bounds = [Drawing.Rectangle]::new({m['x']}, {m['y']}, {m['width']}, {m['height']})
+$f.BackColor = [Drawing.Color]::{color}
+$f.TopMost = $true
+$f.Show()
+$forms += $f""")
+    paint = r"""
+Add-Type -AssemblyName System.Windows.Forms
+$forms = @()
+""" + "\n".join(windows) + r"""
+[Windows.Forms.Application]::DoEvents()
+Invoke-RestMethod -Method Put -Uri http://10.0.2.2:8001/hx-multimon.txt -Body painted | Out-Null
+$until = (Get-Date).AddSeconds(25)
+while ((Get-Date) -lt $until) {
+    [Windows.Forms.Application]::DoEvents()
+    Start-Sleep -Milliseconds 20
+}
+$forms | ForEach-Object { $_.Dispose() }
+"""
+    if not check(ctx, "video-multimon.paint", ctx.probe("multimon", paint) == "painted", "guest drew both patches"):
+        return False
+    _, first = a.start_video(monitor_count=len(now["monitors"]), width=0, height=0, fps=15)
+    statuses = {first["monitor"]: first} if first else {}
+    for _ in range(len(now["monitors"]) - 1):
+        st = a.wait("VIDEO_STATUS", 20)
+        if st:
+            statuses[st["monitor"]] = st
+    time.sleep(3)
+    with a.vlock:
+        frames = list(a.video)
+    ok = True
+    for (i, m), channel in zip(virtual, (0, 2)):
+        stream = os.path.join(ctx.out, f"monitor-{i}.h264")
+        with open(stream, "wb") as f:
+            for packet in frames:
+                if packet["monitor"] == i:
+                    f.write(packet["data"])
+        result = subprocess.run(
+            ["ffmpeg", "-v", "error", "-i", stream, "-vf", "crop=2:2", "-frames:v", "1",
+             "-pix_fmt", "rgb24", "-f", "rawvideo", "-"],
+            capture_output=True, timeout=20,
+        )
+        pixel = tuple(result.stdout[:3])
+        status = statuses.get(i) or {}
+        match = (status.get("capture") == "idd" and status.get("width") == m["width"]
+                 and result.returncode == 0 and len(pixel) == 3 and pixel[channel] > 160
+                 and all(v < 95 for j, v in enumerate(pixel) if j != channel))
+        ok &= check(ctx, f"video-multimon.monitor-{i}", match, f"decoded {pixel} through {status}")
+    a.drain("VIDEO_LAYOUT")
+    a.sendj(K["SET_LAYOUT"], dict(monitors=monitors[:1]))
+    changed = a.wait("VIDEO_LAYOUT", 45) or {}
+    ok &= check(ctx, "video-multimon.removed",
+                sum(m["virtual_display"] for m in changed.get("monitors", [])) == 1, str(changed))
+    a.stop_video()
+    return ok
+
+
 GAMEPAD_PROBE = r"""
 if (-not ('HxJoy' -as [type])) { Add-Type -TypeDefinition @"
 using System; using System.Runtime.InteropServices;
@@ -902,7 +978,8 @@ def t_gamepad(ctx):
 TESTS = [("hello", t_hello), ("video", t_video), ("video-damage", t_video_damage), ("input", t_input),
          ("clipboard", t_clipboard), ("layout", t_layout), ("video-native", t_video_native),
          ("layout-restore", t_layout_restore), ("audio", t_audio), ("audio-recover", t_audio_recover),
-         ("virtual-display", t_virtual_display), ("video-virtual", t_video_virtual), ("gamepad", t_gamepad)]
+         ("virtual-display", t_virtual_display), ("video-virtual", t_video_virtual),
+         ("video-multimon", t_video_multimon), ("gamepad", t_gamepad)]
 
 
 def serve(args):
@@ -928,7 +1005,7 @@ def serve(args):
     ctx.hello = h
     a.sendj(K["HOST_HELLO"], dict(v=1, clipboard_max_bytes=1 << 20, virtual_display=args.virtual_display))
     sel = [t for t in args.tests.split(",") if t]
-    if {"input", "clipboard", "audio", "audio-recover", "gamepad"} & set(sel):
+    if {"input", "clipboard", "audio", "audio-recover", "video-multimon", "gamepad"} & set(sel):
         print("--- starting the guest-side probe poller (typed through the agent)", flush=True)
         check(ctx, "poller.start", ctx._start_poller(), "typed a PowerShell launcher into Win+R through the agent's keyboard injection")
     for name, fn in TESTS:

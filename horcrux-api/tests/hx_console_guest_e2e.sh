@@ -6,7 +6,7 @@
 # Env:   HXG_TOOLS_ISO   the guest tools CD (ci/build-guest-tools-iso.sh)
 #        HXG_WIN_IMAGE   Windows test image (ci/windows-test-image.py), optional
 #        HXG_LINUX_IMAGE Debian test image (ci/linux-test-image.py), optional
-#        HXG_ONLY        windows | linux | usb (default windows and linux)
+#        HXG_ONLY        windows | linux | linux-multimon | usb (default windows and linux)
 #        HXC_OUT         screenshots/results (default /tmp/hxg-e2e)
 #        HXC_PW_PY       python with playwright (installed into /tmp/hxc-pw if unset)
 set -euo pipefail

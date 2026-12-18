@@ -79,10 +79,7 @@ impl Drop for Video {
 pub fn open_capture(cfg: &Config, sv: &StartVideo) -> Result<Box<dyn Capturer>, String> {
     let mons = layout::monitors();
     let idx = sv.monitor as usize;
-    let m = mons
-        .get(idx)
-        .or(mons.first())
-        .ok_or("no display attached to the desktop")?;
+    let m = mons.get(idx).ok_or("no display attached to the desktop")?;
     let origin = (m.x, m.y);
     let gdi = || {
         Gdi::open(origin, (m.w, m.h), cfg.gdi_poll_ms as u32)
@@ -91,13 +88,17 @@ pub fn open_capture(cfg: &Config, sv: &StartVideo) -> Result<Box<dyn Capturer>, 
     match cfg.capture.as_str() {
         "gdi" => gdi(),
         "idd" => {
-            // the n-th Horcrux virtual monitor = hxidd monitor id n
-            let vid = mons.iter().take(idx + 1).filter(|m| m.is_virtual()).count();
+            if sv.monitor_count > 0 && !m.is_virtual() {
+                return gdi();
+            }
             let id = if m.is_virtual() {
-                vid.saturating_sub(1)
+                super::idd::monitor_id(&m.device)
+                    .ok_or("could not map the Horcrux display to its hxidd monitor")?
             } else {
+                // Legacy single-display viewers used hxidd slot 0 even when
+                // Windows enumerated the QEMU display first.
                 0
-            } as u32;
+            };
             super::idd::IddShared::open(id).map(|c| Box::new(c) as Box<dyn Capturer>)
         }
         _ => {
@@ -271,6 +272,7 @@ fn run(
         let cap_name = cap.as_ref().map(|c| c.name()).unwrap_or("");
         if let Some(r) = reply.take() {
             let _ = r.send(Ok(VideoStatus {
+                monitor: sv.monitor as u16,
                 running: true,
                 codec: "h264".into(),
                 encoder: enc.kind.clone(),

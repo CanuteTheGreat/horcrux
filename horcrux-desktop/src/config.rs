@@ -371,6 +371,7 @@ impl Settings {
             cert_sha256: self.cert_sha256.clone(),
             connect_timeout_ms: self.connect_timeout_ms,
             audio: false,
+            multi_monitor: true,
             print_dir: self.print_path().to_string_lossy().into_owned(),
         }
     }

@@ -27,7 +27,7 @@ use serde::Serialize;
 use std::collections::{HashMap, VecDeque};
 use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use str0m::bwe::{Bitrate, BweKind};
@@ -233,7 +233,8 @@ enum ToRtc {
     /// it answers (the first picture change after an input).
     Frame(EncodedFrame, Instant, Option<super::probe::FrameTiming>),
     /// An access unit encoded in the guest, forwarded as it is.
-    GuestFrame(Vec<u8>, Instant),
+    GuestFrame(u16, Vec<u8>),
+    GuestVideoLayout(gproto::Layout),
     Ctl(String),
     CursorShape(String),
     CursorPosition(String),
@@ -307,6 +308,18 @@ pub fn parse_motion(b: &[u8]) -> Option<InputEvent> {
         }),
         _ => None,
     }
+}
+
+/// Monitor-relative absolute motion uses kind 3 and appends a u16 track
+/// index to the original absolute motion fields.
+fn parse_monitor_motion(b: &[u8]) -> Option<(u16, u32, u32)> {
+    if b.len() != 15 || b[0] != 3 {
+        return None;
+    }
+    let x = i32::from_le_bytes(b[5..9].try_into().ok()?).max(0) as u32;
+    let y = i32::from_le_bytes(b[9..13].try_into().ok()?).max(0) as u32;
+    let monitor = u16::from_le_bytes(b[13..15].try_into().ok()?);
+    Some((monitor, x, y))
 }
 
 /// `pad` channel binary: index u8, buttons u32 LE (W3C standard order),
@@ -387,6 +400,7 @@ pub fn start_video_for(p: &horcrux_common::console::ProfileSettings) -> gproto::
         hdr: p.hdr,
         intra_refresh: p.intra_refresh,
         monitor: 0,
+        monitor_count: 0,
     }
 }
 
@@ -700,6 +714,7 @@ pub async fn start(req: SessionRequest) -> Result<(SessionHandle, String), Strin
         guest_caps: Mutex::new(guest_caps),
         guest_reader: Mutex::new(reader),
         guest_video: AtomicBool::new(false),
+        guest_monitors: AtomicUsize::new(0),
         guest_audio: AtomicBool::new(false),
         guest_started: Mutex::new(Vec::new()),
     };
@@ -845,6 +860,9 @@ struct Ctx {
     guest_reader: Mutex<Option<guest::ReaderGuard>>,
     /// The guest tools are capturing + encoding: the node's encoder rests.
     guest_video: AtomicBool,
+    /// Displays the running guest capture was asked for (0 = the first only);
+    /// every later StartVideo (link adaptation) keeps it.
+    guest_monitors: AtomicUsize,
     /// The guest tools send Opus audio: the node's audio encoder rests.
     guest_audio: AtomicBool,
     /// What the guest tools were asked to run, re-sent when they say
@@ -856,6 +874,7 @@ impl Ctx {
     /// Start a guest stream and remember it for a re-Hello.
     fn start_in_guest(&self, m: gproto::Msg) -> bool {
         if let Ok(mut v) = self.guest_started.lock() {
+            v.retain(|old| std::mem::discriminant(old) != std::mem::discriminant(&m));
             v.push(m.clone());
         }
         self.to_guest(m)
@@ -964,16 +983,18 @@ async fn guest_task(
 ) {
     let mut enc: VecDeque<f64> = VecDeque::new();
     let linked_at = Instant::now();
+    let mut ready = [false; gproto::MAX_MONITORS];
     while let Some(m) = rx.recv().await {
         match m {
             gproto::Msg::Video(p) => {
-                if !ctx.guest_video.load(Ordering::Relaxed) {
-                    // first packet must be decodable on its own
-                    if !p.keyframe {
-                        let _ = ctx.to_guest(gproto::Msg::Keyframe);
-                        continue;
-                    }
-                    ctx.guest_video.store(true, Ordering::Relaxed);
+                let Some(track_ready) = ready.get_mut(usize::from(p.monitor)) else {
+                    continue;
+                };
+                if !*track_ready && !p.keyframe {
+                    continue;
+                }
+                *track_ready = true;
+                if p.monitor == 0 && !ctx.guest_video.swap(true, Ordering::Relaxed) {
                     if let Ok(mut s) = ctx.stats.lock() {
                         s.video_source = "guest".into();
                         if p.width > 0 {
@@ -994,15 +1015,32 @@ async fn guest_task(
                     s.guest_encode_ms = v.get(v.len() / 2).copied();
                 }
                 // a full queue drops the frame rather than adding delay
-                let _ = to_rtc.try_send(ToRtc::GuestFrame(p.data, Instant::now()));
+                if to_rtc
+                    .try_send(ToRtc::GuestFrame(p.monitor, p.data))
+                    .is_err()
+                    && p.keyframe
+                {
+                    *track_ready = false;
+                    let request = if p.monitor == 0 {
+                        gproto::Msg::Keyframe
+                    } else {
+                        gproto::Msg::MonitorKeyframe(p.monitor)
+                    };
+                    let _ = ctx.to_guest(request);
+                }
             }
             gproto::Msg::VideoStatus(st) => {
                 if let Ok(mut s) = ctx.stats.lock() {
-                    if st.running {
+                    if st.running && st.monitor == 0 {
                         s.guest_encoder = Some(st.encoder.clone());
                     }
                 }
-                if let Some(e) = &st.error {
+                if st.error.is_some() {
+                    if let Some(track_ready) = ready.get_mut(usize::from(st.monitor)) {
+                        *track_ready = false;
+                    }
+                }
+                if let Some(e) = st.error.as_ref().filter(|_| st.monitor == 0) {
                     tracing::info!("console guest tools video: {e}; using the node's capture");
                     ctx.guest_video.store(false, Ordering::Relaxed);
                     if let Ok(mut s) = ctx.stats.lock() {
@@ -1033,6 +1071,10 @@ async fn guest_task(
                 if to_rtc.send(ToRtc::Files(m)).await.is_err() {
                     break;
                 }
+            }
+            gproto::Msg::VideoLayout(l) => {
+                ready.fill(false);
+                let _ = to_rtc.send(ToRtc::GuestVideoLayout(l)).await;
             }
             gproto::Msg::Layout(l) => {
                 let msg =
@@ -1082,6 +1124,9 @@ async fn guest_task(
     }
     // tools went away: back to the node's own capture
     ctx.guest_video.store(false, Ordering::Relaxed);
+    let _ = to_rtc
+        .send(ToRtc::GuestVideoLayout(gproto::Layout::default()))
+        .await;
     if let Ok(mut s) = ctx.stats.lock() {
         s.video_source = "host".into();
     }
@@ -1584,6 +1629,7 @@ async fn compositor(
             if guest {
                 // the guest encoder restarts with the new rate
                 let mut sv = start_video_for(&profile);
+                sv.monitor_count = ctx.guest_monitors.load(Ordering::Relaxed) as u16;
                 sv.bitrate_kbps = t.kbps;
                 sv.max_bitrate_kbps = t.kbps;
                 if t.manual {
@@ -1791,6 +1837,26 @@ async fn transport(
     let mut last_rx = Instant::now();
     let mut video: Option<(Mid, Pt, VideoCodec)> = None;
     let mut audio: Option<(Mid, Pt)> = None;
+    let mut tracks = Vec::new();
+    let mut monitor_layout = gproto::Layout::default();
+    // The guest restarts capture on every StartVideo: ask once per track count.
+    let guest_video_asked = AtomicUsize::new(0);
+    let mut connected = false;
+    let mut media_changed = false;
+    let start_guest_video = |track_count: usize| {
+        if ctx.profile().guest_capture
+            && ctx.guest_can(|c| c.codecs.iter().any(|x| x == "h264") && !c.capture.is_empty())
+        {
+            let mut sv = start_video_for(ctx.profile());
+            if track_count > 1 {
+                sv.monitor_count = track_count.min(gproto::MAX_MONITORS) as u16;
+            }
+            ctx.guest_monitors
+                .store(usize::from(sv.monitor_count), Ordering::Relaxed);
+            guest_video_asked.store(track_count, Ordering::Relaxed);
+            let _ = ctx.start_in_guest(gproto::Msg::StartVideo(sv));
+        }
+    };
     // session recording (C5): started with the first picture
     let mut rec: Option<super::record::Recorder> = None;
     let mut rec_failed = false;
@@ -1848,7 +1914,17 @@ async fn transport(
         // Drain str0m's output until it asks for a timeout.
         let timeout = loop {
             match rtc.poll_output() {
-                Ok(Output::Timeout(t)) => break t,
+                Ok(Output::Timeout(t)) => {
+                    // media negotiated after the connection came up (the
+                    // tracks of one offer arrive together)
+                    if std::mem::take(&mut media_changed)
+                        && guest_video_asked.load(Ordering::Relaxed) != tracks.len()
+                        && matches!(video, Some((_, _, VideoCodec::H264)))
+                    {
+                        start_guest_video(tracks.len());
+                    }
+                    break t;
+                }
                 Ok(Output::Transmit(t)) => {
                     let sock = by_addr.get(&t.source).or_else(|| sockets.first());
                     if let Some(s) = sock {
@@ -1859,6 +1935,12 @@ async fn transport(
                     Event::Connected => {
                         if let Ok(mut s) = ctx.stats.lock() {
                             s.connected = true;
+                        }
+                        connected = true;
+                        if guest_video_asked.load(Ordering::Relaxed) == 0
+                            && matches!(video, Some((_, _, VideoCodec::H264)))
+                        {
+                            start_guest_video(tracks.len());
                         }
                         if wan.adaptive {
                             rtc.bwe().set_bitrate(
@@ -1933,11 +2015,19 @@ async fn transport(
                     Event::IceConnectionStateChange(IceConnectionState::Disconnected) => {
                         rtc.disconnect();
                     }
-                    Event::MediaAdded(m) if m.kind == MediaKind::Video && video.is_none() => {
+                    Event::MediaAdded(m)
+                        if m.kind == MediaKind::Video && tracks.len() < gproto::MAX_MONITORS =>
+                    {
                         let caps = &ctx.req.encoder_caps;
-                        if let Some((pt, codec)) =
-                            choose_pt(&mut rtc, m.mid, &settings.codecs, caps)
-                        {
+                        let prefs = if tracks.is_empty() {
+                            settings.codecs.as_slice()
+                        } else {
+                            &["h264".into()]
+                        };
+                        let codec = choose_pt(&mut rtc, m.mid, prefs, caps);
+                        tracks.push((m.mid, codec));
+                        media_changed = connected;
+                        if let Some((pt, codec)) = codec.filter(|_| tracks.len() == 1) {
                             let backend = match codec {
                                 VideoCodec::H264 => caps
                                     .h264_backend(settings.encoder)
@@ -1948,16 +2038,6 @@ async fn transport(
                             if let Ok(mut s) = ctx.stats.lock() {
                                 s.codec = Some(codec);
                                 s.encoder = Some(backend);
-                            }
-                            // guest tools encode H.264 in the guest
-                            if codec == VideoCodec::H264
-                                && ctx.profile().guest_capture
-                                && ctx.guest_can(|c| {
-                                    c.codecs.iter().any(|x| x == "h264") && !c.capture.is_empty()
-                                })
-                            {
-                                let sv = start_video_for(ctx.profile());
-                                let _ = ctx.start_in_guest(gproto::Msg::StartVideo(sv));
                             }
                         }
                     }
@@ -1976,8 +2056,16 @@ async fn transport(
                             }
                         }
                     }
-                    Event::KeyframeRequest(_) => {
-                        let _ = to_comp.try_send(ToCompositor::KeyframeRequest);
+                    Event::KeyframeRequest(r) => {
+                        match tracks.iter().position(|(mid, _)| *mid == r.mid) {
+                            Some(0) => {
+                                let _ = to_comp.try_send(ToCompositor::KeyframeRequest);
+                            }
+                            Some(i) => {
+                                let _ = ctx.to_guest(gproto::Msg::MonitorKeyframe(i as u16));
+                            }
+                            None => {}
+                        }
                     }
                     Event::ChannelOpen(id, label) => {
                         if label == "usb" {
@@ -2050,7 +2138,28 @@ async fn transport(
                         }
                         let ev = match label {
                             "keys" => std::str::from_utf8(&d.data).ok().and_then(parse_keys),
-                            "input" => parse_motion(&d.data),
+                            "input" => {
+                                if let Some((monitor, x, y)) = parse_monitor_motion(&d.data) {
+                                    if allow_input
+                                        && settings.input_via_guest_tools
+                                        && ctx.guest_video.load(Ordering::Relaxed)
+                                        && monitor_layout
+                                            .monitors
+                                            .get(usize::from(monitor))
+                                            .is_some()
+                                    {
+                                        let _ =
+                                            ctx.to_guest(gproto::Msg::Input(gproto::Input::Abs {
+                                                x,
+                                                y,
+                                                monitor,
+                                            }));
+                                    }
+                                    None
+                                } else {
+                                    parse_motion(&d.data)
+                                }
+                            }
                             "clip" => {
                                 let text = serde_json::from_slice::<serde_json::Value>(&d.data)
                                     .ok()
@@ -2445,6 +2554,9 @@ async fn transport(
                 }
             }
             _ = stats_tick.tick() => {
+                if tracks.len() > 1 {
+                    let _ = ctx.to_guest(gproto::Msg::GetLayout);
+                }
                 if !ctx.req.qmp_socket.exists()
                     || (watch_pid && !crate::vm::qemu::QemuManager::process_running(&ctx.req.vm_id))
                 {
@@ -2472,19 +2584,33 @@ async fn transport(
             }
             m = from_tasks.recv() => {
                 match m {
-                    Some(ToRtc::GuestFrame(data, at)) => {
-                        if let Some((mid, pt, VideoCodec::H264)) = video {
+                    Some(ToRtc::GuestVideoLayout(mut layout)) => {
+                        if tracks.len() > 1 {
+                            layout.monitors.truncate(tracks.len());
+                            pending_ctl.push(serde_json::json!({
+                                "t": "monitor_layout", "monitors": layout.monitors,
+                            }).to_string());
+                            monitor_layout = layout;
+                        }
+                    }
+                    Some(ToRtc::GuestFrame(monitor, data)) => {
+                        let index = usize::from(monitor);
+                        if index > 0 && index >= monitor_layout.monitors.len() {
+                            continue;
+                        }
+                        if let Some(&(mid, Some((pt, VideoCodec::H264)))) = tracks.get(index) {
                             let now = Instant::now();
                             let rtp = MediaTime::new(
                                 (now - start).as_micros() as u64 * 90 / 1000,
                                 str0m::media::Frequency::NINETY_KHZ,
                             );
                             let len = data.len();
-                            if let Err(e) = record_au(&ctx, &mut rec, &mut rec_failed, VideoCodec::H264, &data) {
-                                break e;
+                            if monitor == 0 {
+                                if let Err(e) = record_au(&ctx, &mut rec, &mut rec_failed, VideoCodec::H264, &data) {
+                                    break e;
+                                }
                             }
-                            write_video(&mut rtc, &fec, low_latency, (mid, pt), now, rtp, data);
-                            let _ = at;
+                            write_video(&mut rtc, if monitor == 0 { &fec } else { &None }, low_latency, (mid, pt), now, rtp, data);
                             if let Ok(mut s) = ctx.stats.lock() {
                                 s.frames_sent += 1;
                                 s.bytes_sent += len as u64;
@@ -2559,15 +2685,8 @@ async fn transport(
                         pending_ctl.push(m);
                     }
                     Some(ToRtc::GuestLinked) => {
-                        if let Some((_, _, VideoCodec::H264)) = video {
-                            if ctx.profile().guest_capture
-                                && ctx.guest_can(|c| {
-                                    c.codecs.iter().any(|x| x == "h264") && !c.capture.is_empty()
-                                })
-                            {
-                                let sv = start_video_for(ctx.profile());
-                                let _ = ctx.start_in_guest(gproto::Msg::StartVideo(sv));
-                            }
+                        if matches!(video, Some((_, _, VideoCodec::H264))) {
+                            start_guest_video(tracks.len());
                         }
                         if audio.is_some() && settings.audio && ctx.guest_can(|c| c.audio) {
                             let _ = ctx.start_in_guest(gproto::Msg::StartAudio(start_audio_for(settings)));
@@ -2760,6 +2879,17 @@ mod tests {
         );
         assert_eq!(parse_keys("not json"), None);
         assert_eq!(parse_keys(r#"{"t":"paste","text":"x"}"#), None);
+    }
+
+    #[test]
+    fn monitor_motion_is_distinct_from_legacy_absolute_input() {
+        let mut motion = vec![3, 0, 0, 0, 0];
+        motion.extend_from_slice(&10i32.to_le_bytes());
+        motion.extend_from_slice(&20i32.to_le_bytes());
+        motion.extend_from_slice(&2u16.to_le_bytes());
+        assert_eq!(parse_monitor_motion(&motion), Some((2, 10, 20)));
+        assert_eq!(parse_motion(&motion), None);
+        assert_eq!(parse_monitor_motion(&motion[..13]), None);
     }
 
     #[test]

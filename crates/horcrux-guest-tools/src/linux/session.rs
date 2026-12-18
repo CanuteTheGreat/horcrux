@@ -175,6 +175,11 @@ impl Session {
             let Some(out) = outputs.get(i) else { break };
             let hz = if m.refresh_hz == 0 { 60 } else { m.refresh_hz };
             let name = format!("{}x{}_{}", m.width, m.height, hz);
+            let x =
+                m.x.saturating_sub(l.monitors.iter().map(|m| m.x).min().unwrap_or(0).min(0));
+            let y =
+                m.y.saturating_sub(l.monitors.iter().map(|m| m.y).min().unwrap_or(0).min(0));
+            let pos = format!("{x}x{y}");
             let have = self.run(
                 "xrandr",
                 &[
@@ -182,6 +187,8 @@ impl Session {
                     out,
                     "--mode",
                     &format!("{}x{}", m.width, m.height),
+                    "--pos",
+                    &pos,
                 ],
                 None,
             );
@@ -194,7 +201,6 @@ impl Session {
             let a: Vec<&str> = args.iter().map(String::as_str).collect();
             let _ = self.run("xrandr", &a, None);
             let _ = self.run("xrandr", &["--addmode", out, &name], None);
-            let pos = format!("{}x{}", m.x.max(0), m.y.max(0));
             self.run(
                 "xrandr",
                 &["--output", out, "--mode", &name, "--pos", &pos],
@@ -218,13 +224,24 @@ pub fn parse_xrandr(text: &str) -> (Layout, Vec<String>) {
         outs.push(parts[0].to_string());
         let primary = parts.contains(&"primary");
         // geometry WxH+X+Y
-        let geo = parts.iter().find(|p| p.contains('x') && p.contains('+'));
+        let geo = parts
+            .iter()
+            .find(|p| p.contains('x') && p.contains(['+', '-']));
         let Some(geo) = geo else { continue };
-        let mut it = geo.split(['x', '+']);
-        let w = it.next().and_then(|v| v.parse().ok()).unwrap_or(0);
-        let h = it.next().and_then(|v| v.parse().ok()).unwrap_or(0);
-        let x = it.next().and_then(|v| v.parse().ok()).unwrap_or(0);
-        let y = it.next().and_then(|v| v.parse().ok()).unwrap_or(0);
+        let Some((w, rest)) = geo.split_once('x') else {
+            continue;
+        };
+        let Some(x_at) = rest.find(['+', '-']) else {
+            continue;
+        };
+        let (h, xy) = rest.split_at(x_at);
+        let Some(y_at) = xy[1..].find(['+', '-']).map(|i| i + 1) else {
+            continue;
+        };
+        let (x, y) = xy.split_at(y_at);
+        let (Ok(w), Ok(h), Ok(x), Ok(y)) = (w.parse(), h.parse(), x.parse(), y.parse()) else {
+            continue;
+        };
         let mut hz = 0;
         while let Some(next) = lines.peek() {
             if !next.starts_with(' ') {
@@ -250,6 +267,40 @@ pub fn parse_xrandr(text: &str) -> (Layout, Vec<String>) {
         });
     }
     (l, outs)
+}
+
+/// Translate coordinates in a captured X11 output into root desktop pixels
+/// for the guest's absolute input device.
+pub fn desktop_position(
+    layout: &Layout,
+    monitor: u16,
+    x: u32,
+    y: u32,
+) -> Option<(horcrux_guest_proto::Input, (u32, u32))> {
+    let m = layout.monitors.get(usize::from(monitor))?;
+    let size = (
+        layout
+            .monitors
+            .iter()
+            .map(|m| (i64::from(m.x) + i64::from(m.width)).max(0) as u32)
+            .max()?,
+        layout
+            .monitors
+            .iter()
+            .map(|m| (i64::from(m.y) + i64::from(m.height)).max(0) as u32)
+            .max()?,
+    );
+    let pos = |start: i32, offset: u32, size: u32| {
+        (i64::from(start) + i64::from(offset.min(size.saturating_sub(1)))).max(0) as u32
+    };
+    Some((
+        horcrux_guest_proto::Input::Abs {
+            x: pos(m.x, x, m.width),
+            y: pos(m.y, y, m.height),
+            monitor,
+        },
+        size,
+    ))
 }
 
 /// VESA CVT reduced-blanking modeline numbers (clock MHz, h timings, v
@@ -292,6 +343,24 @@ Virtual-2 connected 1920x1080+2560+0 (normal) 0mm x 0mm
    1920x1080     60.00*+
 Virtual-3 disconnected (normal left inverted right x axis y axis)
 ";
+
+    #[test]
+    fn absolute_position_is_relative_to_the_selected_output() {
+        let (layout, _) = parse_xrandr(
+            "DUMMY0 connected primary 800x600+0+0\nDUMMY1 connected 1024x768+800+120\n",
+        );
+        let (event, size) = desktop_position(&layout, 1, 10, 900).unwrap();
+        assert_eq!(size, (1824, 888));
+        assert!(matches!(
+            event,
+            horcrux_guest_proto::Input::Abs {
+                x: 810,
+                y: 887,
+                monitor: 1
+            }
+        ));
+        assert!(desktop_position(&layout, 2, 10, 10).is_none());
+    }
 
     #[test]
     fn xrandr_layout() {

@@ -26,10 +26,18 @@ pub trait Platform: Send {
     /// What the node asked for in its `HostHello` (before anything else).
     fn host_hello(&mut self, _h: &HostHello) {}
     /// Start or restart capture + encode with these parameters.
-    fn start_video(&mut self, cfg: &StartVideo, out: Out) -> VideoStatus;
+    fn start_video(
+        &mut self,
+        cfg: &StartVideo,
+        region: Option<&proto::Monitor>,
+        out: Out,
+    ) -> VideoStatus;
     fn stop_video(&mut self);
     /// Next frame must be a keyframe.
-    fn keyframe(&mut self);
+    fn keyframe(&mut self, monitor: Option<u16>);
+    fn layout(&mut self) -> Option<Layout> {
+        None
+    }
     fn set_clipboard(&mut self, c: &Clipboard);
     /// Start watching the guest clipboard; changes go to `out`.
     fn watch_clipboard(&mut self, out: Out, max_bytes: usize);
@@ -69,14 +77,14 @@ impl Platform for Unsupported {
             ..Default::default()
         }
     }
-    fn start_video(&mut self, _: &StartVideo, _: Out) -> VideoStatus {
+    fn start_video(&mut self, _: &StartVideo, _: Option<&proto::Monitor>, _: Out) -> VideoStatus {
         VideoStatus {
             error: Some("capture is not supported on this OS".into()),
             ..Default::default()
         }
     }
     fn stop_video(&mut self) {}
-    fn keyframe(&mut self) {}
+    fn keyframe(&mut self, _: Option<u16>) {}
     fn set_clipboard(&mut self, _: &Clipboard) {}
     fn watch_clipboard(&mut self, _: Out, _: usize) {}
     fn set_layout(&mut self, _: &Layout) -> Option<Layout> {
@@ -98,6 +106,39 @@ fn open(cfg: &Config) -> Result<crate::Port, String> {
         return Ok((Box::new(r), Box::new(s)));
     }
     crate::open_port(&cfg.port)
+}
+
+/// Stop the old workers before announcing the layout, so queued frames cannot
+/// take on the identities of the new displays.
+fn capture(p: &mut dyn Platform, request: &StartVideo, layout: Option<&Layout>, tx: &Out) {
+    p.stop_video();
+    if let Some(layout) = layout {
+        let _ = tx.send(Msg::VideoLayout(layout.clone()));
+    }
+    let regions = layout.map(|l| l.monitors.as_slice()).unwrap_or_default();
+    let count = regions.len().max(1);
+    for i in 0..count {
+        let mut s = request.clone();
+        if !regions.is_empty() {
+            s.monitor = i as u32;
+            s.bitrate_kbps /= count as u32;
+            s.max_bitrate_kbps /= count as u32;
+        }
+        let mut status = p.start_video(&s, regions.get(i), tx.clone());
+        status.monitor = s.monitor as u16;
+        let _ = tx.send(Msg::VideoStatus(status));
+    }
+}
+
+fn capture_layout(p: &mut dyn Platform, request: &StartVideo) -> Option<Layout> {
+    if request.monitor_count == 0 {
+        return None;
+    }
+    let mut layout = p.layout().unwrap_or_default();
+    layout
+        .monitors
+        .truncate(usize::from(request.monitor_count).min(proto::MAX_MONITORS));
+    Some(layout)
 }
 
 /// Serve one connection until the node closes it.
@@ -124,12 +165,16 @@ pub fn run(cfg: &Config, mut p: Box<dyn Platform>) -> Result<(), String> {
     tx.send(Msg::Hello(hello)).map_err(|e| e.to_string())?;
     let mut clip_max = cfg.clipboard_max_bytes;
     let mut watching = false;
+    let mut video = None;
+    let mut layout = None;
     let result = loop {
         let m = match proto::read_msg(&mut r) {
             Ok(m) => m,
             Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof && persistent => {
                 // node not connected: stop sending, wait for its HostHello
                 p.stop_video();
+                video = None;
+                layout = None;
                 p.stop_audio();
                 files.reset();
                 std::thread::sleep(std::time::Duration::from_millis(cfg.reconnect_ms.min(250)));
@@ -162,11 +207,30 @@ pub fn run(cfg: &Config, mut p: Box<dyn Platform>) -> Result<(), String> {
                 }
             }
             Msg::StartVideo(s) => {
-                let st = p.start_video(&s, tx.clone());
-                let _ = tx.send(Msg::VideoStatus(st));
+                eprintln!(
+                    "video: start monitor {} of {} requested",
+                    s.monitor, s.monitor_count
+                );
+                layout = capture_layout(p.as_mut(), &s);
+                capture(p.as_mut(), &s, layout.as_ref(), &tx);
+                video = Some(s);
             }
-            Msg::StopVideo => p.stop_video(),
-            Msg::Keyframe => p.keyframe(),
+            Msg::StopVideo => {
+                video = None;
+                layout = None;
+                p.stop_video();
+            }
+            Msg::Keyframe => p.keyframe(None),
+            Msg::MonitorKeyframe(i) => p.keyframe(Some(i)),
+            Msg::GetLayout => {
+                if let Some(request) = &video {
+                    let now = capture_layout(p.as_mut(), request);
+                    if now != layout {
+                        capture(p.as_mut(), request, now.as_ref(), &tx);
+                        layout = now;
+                    }
+                }
+            }
             Msg::Clipboard(c) => {
                 if c.text.len() <= clip_max {
                     p.set_clipboard(&c);
@@ -174,7 +238,17 @@ pub fn run(cfg: &Config, mut p: Box<dyn Platform>) -> Result<(), String> {
             }
             Msg::SetLayout(l) => {
                 if let Some(now) = p.set_layout(&l) {
-                    let _ = tx.send(Msg::Layout(now));
+                    if let Some(request) = video.as_ref().filter(|s| s.monitor_count > 0) {
+                        let now = capture_layout(p.as_mut(), request);
+                        if now != layout {
+                            capture(p.as_mut(), request, now.as_ref(), &tx);
+                            layout = now;
+                        } else if let Some(layout) = &layout {
+                            let _ = tx.send(Msg::Layout(layout.clone()));
+                        }
+                    } else {
+                        let _ = tx.send(Msg::Layout(now));
+                    }
                 }
             }
             Msg::Input(i) => p.input(&i),

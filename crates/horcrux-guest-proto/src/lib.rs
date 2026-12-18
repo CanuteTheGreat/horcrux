@@ -27,6 +27,8 @@ pub const VERSION: u32 = 1;
 pub const PORT_NAME: &str = "org.horcrux.console.0";
 /// Largest frame either side accepts (a 4K keyframe at high quality fits).
 pub const MAX_FRAME: usize = 16 * 1024 * 1024;
+/// Maximum number of independently negotiated console video tracks.
+pub const MAX_MONITORS: usize = 16;
 
 /// Message kinds.
 pub mod kind {
@@ -40,6 +42,9 @@ pub mod kind {
     pub const CLIPBOARD: u8 = 0x20;
     pub const SET_LAYOUT: u8 = 0x30;
     pub const LAYOUT: u8 = 0x31;
+    pub const GET_LAYOUT: u8 = 0x32;
+    pub const VIDEO_LAYOUT: u8 = 0x33;
+    pub const MONITOR_KEYFRAME: u8 = 0x15;
     pub const INPUT: u8 = 0x40;
     pub const START_AUDIO: u8 = 0x50;
     pub const AUDIO: u8 = 0x51;
@@ -247,6 +252,8 @@ pub struct StartVideo {
     /// Periodic intra refresh instead of big keyframes (smooth bitrate).
     pub intra_refresh: bool,
     pub monitor: u32,
+    /// 0 captures only `monitor`. Otherwise capture up to this many active displays.
+    pub monitor_count: u16,
 }
 
 impl Default for StartVideo {
@@ -265,6 +272,7 @@ impl Default for StartVideo {
             hdr: false,
             intra_refresh: false,
             monitor: 0,
+            monitor_count: 0,
         }
     }
 }
@@ -273,6 +281,7 @@ impl Default for StartVideo {
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct VideoStatus {
+    pub monitor: u16,
     pub running: bool,
     pub codec: String,
     pub encoder: String,
@@ -398,10 +407,13 @@ pub enum Msg {
     StartVideo(StartVideo),
     StopVideo,
     Keyframe,
+    MonitorKeyframe(u16),
     Video(VideoPacket),
     VideoStatus(VideoStatus),
     Clipboard(Clipboard),
     SetLayout(Layout),
+    GetLayout,
+    VideoLayout(Layout),
     Layout(Layout),
     Input(Input),
     StartAudio(StartAudio),
@@ -434,6 +446,7 @@ impl Msg {
             Msg::StartVideo(s) => json(kind::START_VIDEO, s),
             Msg::StopVideo => (kind::STOP_VIDEO, vec![]),
             Msg::Keyframe => (kind::KEYFRAME, vec![]),
+            Msg::MonitorKeyframe(i) => (kind::MONITOR_KEYFRAME, i.to_le_bytes().to_vec()),
             Msg::Video(p) => {
                 let mut b = Vec::with_capacity(24 + p.data.len());
                 b.push(p.keyframe as u8);
@@ -450,6 +463,8 @@ impl Msg {
             Msg::Clipboard(c) => json(kind::CLIPBOARD, c),
             Msg::SetLayout(l) => json(kind::SET_LAYOUT, l),
             Msg::Layout(l) => json(kind::LAYOUT, l),
+            Msg::GetLayout => (kind::GET_LAYOUT, vec![]),
+            Msg::VideoLayout(l) => json(kind::VIDEO_LAYOUT, l),
             Msg::Input(i) => (kind::INPUT, encode_input(i)),
             Msg::StartAudio(a) => json(kind::START_AUDIO, a),
             Msg::Audio(a) => {
@@ -483,6 +498,9 @@ impl Msg {
             kind::START_VIDEO => Msg::StartVideo(j(p)?),
             kind::STOP_VIDEO => Msg::StopVideo,
             kind::KEYFRAME => Msg::Keyframe,
+            kind::MONITOR_KEYFRAME => Msg::MonitorKeyframe(u16::from_le_bytes(
+                p.try_into().map_err(|_| "bad monitor keyframe request")?,
+            )),
             kind::VIDEO => {
                 if p.len() < 20 {
                     return Err("short video packet".into());
@@ -501,6 +519,8 @@ impl Msg {
             kind::CLIPBOARD => Msg::Clipboard(j(p)?),
             kind::SET_LAYOUT => Msg::SetLayout(j(p)?),
             kind::LAYOUT => Msg::Layout(j(p)?),
+            kind::GET_LAYOUT => Msg::GetLayout,
+            kind::VIDEO_LAYOUT => Msg::VideoLayout(j(p)?),
             kind::INPUT => Msg::Input(decode_input(p).ok_or("bad input event")?),
             kind::START_AUDIO => Msg::StartAudio(j(p)?),
             kind::AUDIO => {
@@ -982,6 +1002,9 @@ mod tests {
         }));
         round(Msg::StopVideo);
         round(Msg::Keyframe);
+        round(Msg::MonitorKeyframe(2));
+        round(Msg::GetLayout);
+        round(Msg::VideoLayout(Layout::default()));
         round(Msg::Video(VideoPacket {
             keyframe: true,
             monitor: 1,
