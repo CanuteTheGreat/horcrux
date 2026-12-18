@@ -243,17 +243,18 @@ class Console:
     # -- status ---------------------------------------------------------------
     def web_url(self):
         ip = ""
-        roles = self.roles()
-        for n in ([roles[1], roles[0]] if self.p["network_mode"] == "wan-lan" else [None]):
-            if n:
-                ip = S.nic_ip(n).split("/")[0]
-                if ip:
-                    break
-        if not ip:
-            for n in S.list_nics():
-                ip = S.nic_ip(n["name"]).split("/")[0]
-                if ip:
-                    break
+        if self.p["network_mode"] == "wan-lan":
+            _, lan = self.roles()
+            if lan:
+                ip = S.nic_ip(lan).split("/")[0]
+                if not ip or ip.startswith("169.254."):
+                    return "LAN has no address"
+                return S.web_url(self.p, ip)
+        for n in S.list_nics():
+            ip = S.nic_ip(n["name"]).split("/")[0]
+            if ip and not ip.startswith("169.254."):
+                break
+            ip = ""
         return S.web_url(self.p, ip or '<no address yet>')
 
     def roles(self):

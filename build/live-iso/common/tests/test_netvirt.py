@@ -169,7 +169,8 @@ class Bootstrap(unittest.TestCase):
         c = answers('[network.wan]\niface = "enp0s2"\nvlan = 35\nmode = "static"\naddress = "198.51.100.2/24"\n'
                     'gateway = "198.51.100.1"\ndns = ["9.9.9.9", "1.1.1.1"]\n[network.lan]\niface = "enp0s3"\naddress = "192.168.1.1/24"\n')
         d = tomllib.loads(NV.apply_bootstrap(self.SHIPPED, c))
-        self.assertEqual(d["firstboot"], {"lan_address": "192.168.1.1/24", "wan_mode": "static", "wan_address": "198.51.100.2/24",
+        self.assertEqual(d["firstboot"], {"lan_address": "192.168.1.1/24", "dhcp_start": "192.168.1.100", "dhcp_end": "192.168.1.199",
+                                          "wan_mode": "static", "wan_address": "198.51.100.2/24",
                                           "wan_gateway": "198.51.100.1", "wan_dns": ["9.9.9.9", "1.1.1.1"]})
         self.assertEqual(d["network"]["wan_interface"], "enp0s2.35")
         c = answers('[network.wan]\niface = "enp0s2"\nmode = "pppoe"\npppoe_user = "a\\"b"\npppoe_password = "p\\\\w"\n')
@@ -238,3 +239,19 @@ class Screen(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PlainLan(unittest.TestCase):
+    def test_plain_ports_seed_a_pool_away_from_router(self):
+        c = answers('[network.wan]\niface = "enp0s2"\n[network.lan]\niface = "enp0s3"\naddress = "10.77.0.120/24"\n')
+        self.assertTrue(NV.store_network(FW, c))
+        fb = tomllib.loads(NV.bootstrap_tables(c))["firstboot"]
+        self.assertEqual((fb["dhcp_start"], fb["dhcp_end"]), ("10.77.0.200", "10.77.0.249"))
+
+    def test_no_link_local_or_wan_fallback(self):
+        from unittest.mock import Mock, patch
+        from liveinst.consolemenu import Console
+        con = Mock(p=FW)
+        con.roles.return_value = ("enp1s0", "enp2s0")
+        with patch.object(S, "nic_ip", return_value="169.254.40.168/16"):
+            self.assertEqual(Console.web_url(con), "LAN has no address")

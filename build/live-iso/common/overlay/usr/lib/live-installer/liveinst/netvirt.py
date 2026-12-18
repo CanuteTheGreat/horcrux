@@ -90,6 +90,10 @@ def members(c):
     return [m for b in c.get("bonds", []) for m in b.get("members", [])]
 
 
+def store_network(profile, c):
+    return enabled(profile) and (in_use(c) or bool(device(c["lan"])))
+
+
 def in_use(c):
     """True when the store (not the installer's dhcpcd.conf) must own the network: any bond, VLAN, management network or PPPoE."""
     return bool(c.get("bonds") or _vlan(c["wan"].get("vlan")) > 0 or _vlan(c["lan"].get("vlan")) > 0
@@ -318,6 +322,13 @@ def bootstrap_tables(c):
     w, l, m = c["wan"], c["lan"], c["mgmt_net"]
     if device(l) and l.get("address"):
         fb.append(f"lan_address = {_q(l['address'])}")
+        lan = ipaddress.ip_interface(l["address"])
+        if lan.version == 4 and not lan.ip.is_link_local and lan.network.prefixlen <= 29:
+            net = lan.network
+            lo, hi = (100, 199) if net.num_addresses >= 256 else (net.num_addresses // 2, net.num_addresses - 2)
+            if net[lo] <= lan.ip <= net[hi]:
+                lo, hi = (200, 249) if net.num_addresses >= 256 else (1, lo - 1)
+            fb += [f'dhcp_start = "{net[lo]}"', f'dhcp_end = "{net[hi]}"']
     if device(w):
         fb.append(f"wan_mode = {_q(w.get('mode') or 'dhcp')}")
         if w.get("mode") == "static":

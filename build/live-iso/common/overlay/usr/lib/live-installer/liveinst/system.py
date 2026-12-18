@@ -264,8 +264,8 @@ def carrier(name):
 
 def nic_ip(name):
     rc, out = sh(["ip", "-4", "-o", "addr", "show", "dev", name])
-    m = re.search(r"inet (\S+)", out)
-    return m.group(1) if m else ""
+    ips = re.findall(r"inet (\S+)", out)
+    return next((ip for ip in ips if not ip.startswith("169.254.")), ips[0] if ips else "")
 
 
 def nic_line(n):
@@ -1624,7 +1624,12 @@ class Installer:
         mgmt = [("mgmt", "Management")] if p["network_mode"] != "wan-lan" else [("wan", "WAN"), ("lan", "LAN")]
         # bonds / VLANs / a management network / PPPoE: the product's own network stack creates and addresses them at the
         # first boot from the bootstrap file (write_roles); the system dhcpcd gets no static block for them
-        store_net = netvirt.enabled(p) and netvirt.in_use(c)
+        store_net = netvirt.store_network(p, c)
+        if store_net and netvirt.device(c["lan"]):
+            # Exclude the static LAN before the manager's very first start. The
+            # interfaces applier replaces this block when port roles change.
+            dh = ["# BEGIN patronus-managed", "noipv4ll", "denyinterfaces " + netvirt.device(c["lan"]),
+                  "# END patronus-managed"] + dh
         for key, _lbl in mgmt:
             n = c[key]
             if not n.get("iface") or store_net:
@@ -1643,8 +1648,9 @@ class Installer:
                     dh.append("static domain_name_servers=" + " ".join(re.split(r"[\s,]+", n["dns"].strip())))
         if wifi:
             dh += ["", "# Wi-Fi: wpa_supplicant (started by dhcpcd's hook on the Wi-Fi interface) + dhcpcd, or NetworkManager on a desktop"]
-        self.write("/etc/dhcpcd.conf", open(f"{self.target}/etc/dhcpcd.conf").read() + "\n".join(dh) + "\n") \
-            if os.path.exists(f"{self.target}/etc/dhcpcd.conf") else self.write("/etc/dhcpcd.conf", "\n".join(dh) + "\n")
+        existing = read(f"{self.target}/etc/dhcpcd.conf")
+        generated = "\n".join(dh) + "\n"
+        self.write("/etc/dhcpcd.conf", generated + existing if store_net else (existing + "\n" if existing else "") + generated)
         if wifi and initsys.installed(self, "NetworkManager"):
             # NetworkManager machine (desktop editions, Surface profile; wpa_supplicant backend, iwd is not enabled there): carry the Wi-Fi over as an NM keyfile that is NOT pinned to the live
             # system's interface name (wlan0 vs wlp1s0 differs on the installed system), mode 600, autoconnect
@@ -1697,7 +1703,7 @@ class Installer:
         wan = c["wan"].get("iface") or (c["wifi"] and c["wifi"].get("iface")) or ""
         lan = c["lan"].get("iface") or ""
         from .consolemenu import apply_roles
-        if netvirt.enabled(self.p) and netvirt.in_use(c):
+        if netvirt.store_network(self.p, c):
             open(path, "w").write(netvirt.apply_bootstrap(txt, c))
             self.log("first-boot network written to /etc/patronus/patronus.toml: " + "; ".join(netvirt.plan_lines(c)[:-1]))
         else:

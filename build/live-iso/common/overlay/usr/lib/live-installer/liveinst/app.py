@@ -332,7 +332,7 @@ def s_addr(t, st, step):
         f.append(Field("laddr", "LAN address/prefix", "text", l["address"], validate=lambda v, a: S.cidr_problem(v),
                        hint="The firewall's own LAN address; also the web UI address"))
     b, v = run_form(t, step, "WAN / LAN addressing",
-                    "Set how the WAN gets its address. The LAN is static (a DHCP server for LAN clients can be enabled later in the web UI)."
+                    "Set how the WAN gets its address. The LAN is static (LAN DHCP starts on first boot for IPv4 prefixes up to /29)."
                     + (" WAN is Wi-Fi (DHCP)." if wifi else ""), f)
     if b == "Back":
         return "back"
