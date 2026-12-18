@@ -1099,6 +1099,24 @@ if TOOLS_ISO and LINUX_IMAGE and not RELEASE:
     time.sleep(8)
     left = run_as("sh", "-c", "find cache/hxfiles -type f 2>/dev/null").split()
     check(left == [], f"no transfer or print file is left in the cache after a new start ({left[:3]})")
+    # view-only connect (the intent asks for it while the account may type): label, picture, no input reaches the guest
+    start_app(vpad="off", touchMode="touch", dataSaver="off", viewOnly=True)
+    check(ui_find(lambda n: n.get("text") == "View only", timeout=90) is not None,
+          "Android connects view only on request (the View only label is shown)")
+    vo = {}
+    for _ in range(60):
+        vo = session_stats()
+        if vo.get("connected") and vo.get("frames_sent", 0) >= 10:
+            break
+        time.sleep(1)
+    adb("shell", "input", "text", "viewonly")
+    adb("shell", "input", "keyevent", "66")
+    w, h = (int(x) for x in app_stats().get("view", "800x600").split("x"))
+    adb("shell", "input", "tap", str(w // 2), str(h // 2))
+    time.sleep(2)
+    vo2 = session_stats()
+    check(vo.get("connected") and vo.get("frames_sent", 0) >= 10 and vo2.get("keys_in", 0) == 0 and vo2.get("pointer_in", 0) == 0,
+          f"a view-only session streams the guest but no key or pointer input reaches it (keys_in {vo2.get('keys_in')}, pointer_in {vo2.get('pointer_in')})")
     restore = "auto" if "auto" in night_before else ("yes" if "yes" in night_before else "no")
     adb("shell", "cmd", "uimode", "night", restore, check_rc=False)
     call("POST", f"/vms/{VM}/stop", token=ADMIN, ok=None)
