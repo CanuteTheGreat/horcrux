@@ -77,3 +77,11 @@ App Store screenshots and an unsigned Release archive; the TestFlight upload lan
 Program account exists (design doc, "Apple enrollment checklist"). The test node: `ci/ios/qa-node-provision.sh` (on the
 node) and the repository secrets HXC_QA_NODE, HXC_QA_USER, HXC_QA_PASSWORD; `ci/ios/qa-node.py` creates and starts its
 VM when needed.
+
+
+For the clipboard, resize and Files journey, set the `HXC_QA_MOBILE_IMAGE` repository secret to the
+path of a disposable Debian test disk on the QA node. Build that disk with `HXL_MOBILE=1 python3
+ci/linux-test-image.py <out.qcow2>`. Enable guest capture for the desktop profile and configure the
+guest tools CD on the QA node. The workflow imports the disk into a fresh VM for the run and removes
+the VM on exit. Set `require_mobile=true` when dispatching `ios-app.yml` to require both simulator
+proofs.

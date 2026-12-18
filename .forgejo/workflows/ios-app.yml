@@ -24,12 +24,16 @@ on:
       - 'crates/horcrux-console-client/**'
       - 'crates/horcrux-console-ffi/**'
       - 'horcrux-common/src/console.rs'
+      - 'ci/mobile-console-guest.sh'
       - '.forgejo/workflows/ios-app.yml'
   workflow_dispatch:
     inputs:
       upload:
         description: "override IOS_UPLOAD for this run (off | testflight | testflight+metadata); empty = repo variable"
         default: ""
+      require_mobile:
+        description: "Require the disposable Debian guest for mobile parity (true | false)"
+        default: "false"
       no_core:
         description: "smoke run of a branch without crates/horcrux-console-ffi: no core, no real-console test (true | false)"
         default: "false"
@@ -98,6 +102,8 @@ jobs:
           HXC_QA_NODE: ${{ secrets.HXC_QA_NODE }}
           HXC_QA_USER: ${{ secrets.HXC_QA_USER }}
           HXC_QA_PASSWORD: ${{ secrets.HXC_QA_PASSWORD }}
+          HXC_QA_MOBILE_IMAGE: ${{ secrets.HXC_QA_MOBILE_IMAGE }}
+          HXC_QA_REQUIRE_MOBILE: ${{ github.event.inputs.require_mobile || 'false' }}
         run: ci/ios/run-ui-tests.sh "$RUNNER_TEMP/dd" out/ios
       - name: Release archive for devices (unsigned; proves the App Store build compiles)
         working-directory: src/horcrux-ios

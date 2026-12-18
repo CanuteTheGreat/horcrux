@@ -72,6 +72,29 @@ final class WireTests: XCTestCase {
         XCTAssertNil(old.mobile)
     }
 
+    func testMobileResizeRequiresAnInteractiveCapableSession() {
+        let sink = RecordingSink()
+        let session = ConsoleSession(sink: sink, clock: { 0 })
+        session.requestResize(widthPx: 601, heightPx: 801)
+        session.handleCtl(#"{"t":"hello","input":false,"resize":true}"#)
+        session.requestResize(widthPx: 601, heightPx: 801)
+        XCTAssertTrue(sink.texts(.ctl).filter { $0.contains("resize") }.isEmpty)
+
+        session.handleCtl(#"{"t":"hello","input":true,"resize":true,"files":true,"clipboard":true}"#)
+        XCTAssertEqual(session.hello?.files, true)
+        XCTAssertEqual(session.hello?.clipboard, true)
+        session.requestResize(widthPx: 63, heightPx: 801)
+        session.requestResize(widthPx: 601, heightPx: 801)
+        XCTAssertEqual(sink.texts(.ctl).filter { $0.contains("resize") }, [Ctl.resize(width: 600, height: 800)])
+    }
+
+    func testClipboardTextKeepsLineBreaksAndUnicode() {
+        let sink = RecordingSink()
+        ConsoleInput(sink: sink).clipboard("Hi θ\nGuest")
+        let json = try? JSONSerialization.jsonObject(with: Data(sink.texts(.clip)[0].utf8)) as? [String: String]
+        XCTAssertEqual(json?["text"], "Hi θ\nGuest")
+    }
+
     func testOtherCtl() {
         XCTAssertEqual(CtlMessage.parse(#"{"t":"layout","width":1920,"height":1080}"#), .layout(width: 1920, height: 1080))
         XCTAssertEqual(CtlMessage.parse(#"{"t":"pong","id":7}"#), .pong(id: 7))

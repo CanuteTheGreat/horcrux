@@ -473,7 +473,7 @@ def start_app(**extra):
             "--es", "node", DEVICE_NODE, "--es", "user", USER, "--es", "password", PASSWORD,
             "--es", "vm", VM, "--es", "profile", "desktop", "--ez", "autotrust", "true", "--ez", "audio", "false"]
     for k, v in extra.items():
-        args += ["--es", k, v]
+        args += ["--ez" if isinstance(v, bool) else "--es", k, str(v).lower() if isinstance(v, bool) else v]
     adb(*args)
 
 
@@ -631,6 +631,29 @@ if RELEASE:
     vm_btn = ui_find(lambda n: n.get("content-desc") == f"vm-{VM}", timeout=60)
     check(vm_btn is not None, "release: after trusting, the app logs in and lists the console VM")
     shot("release-vms")
+    ui_tap(ui_find(by_id("view_only")))
+    ui_tap(vm_btn)
+    check(ui_find(lambda n: n.get("text") == "View only", timeout=90) is not None,
+          "release: the administrator can request a view-only console")
+    end = time.time() + 60
+    viewed = {}
+    while time.time() < end:
+        viewed = session_stats()
+        if viewed.get("frames_sent", 0) >= 10:
+            break
+        time.sleep(1)
+    check(viewed.get("frames_sent", 0) >= 10, "view only still receives the real guest picture")
+    wait_static()
+    before = guest_picture()
+    adb("shell", "input", "text", "viewonly")
+    time.sleep(1)
+    after = guest_picture()
+    check(before is not None and after == before and session_stats().get("keys_in") == 0,
+          "view-only keystrokes leave the guest framebuffer and input counters unchanged")
+    adb("shell", "input", "keyevent", "BACK")
+    ui_tap(ui_find(lambda n: n.get("resource-id") == "android:id/button1"))
+    ui_tap(ui_find(by_id("view_only")))
+    vm_btn = ui_find(lambda n: n.get("content-desc") == f"vm-{VM}", timeout=30)
     if vm_btn is None:
         raise SystemExit("FAIL release: VM not listed")
     ui_tap(vm_btn)
@@ -836,6 +859,11 @@ if TOOLS_ISO and LINUX_IMAGE and not RELEASE:
             break
         time.sleep(10)
     check(st.get("guest_agent"), f"files: the Debian guest's agent answers {time.time() - t0:.0f} s after start ({st.get('guest_os')})")
+    fixture = os.path.join(os.path.dirname(__file__), "../../ci/mobile-console-guest.sh")
+    with open(fixture) as f:
+        display = gexec(VM, "/bin/sh", ["-c", f.read()])
+    check(display.get("exit_code") == 0,
+          f"mobile guest: the headless X11 fixture starts ({(display.get('stderr') or '')[-200:]})")
     code, st = call("POST", f"/vms/{VM}/console/guest-tools/install", {}, token=ADMIN, ok=(202,))
     end = time.time() + 600
     while time.time() < end:
@@ -847,7 +875,7 @@ if TOOLS_ISO and LINUX_IMAGE and not RELEASE:
     check(li["state"] == "installed", f"files: the node installed the Horcrux guest tools from the tools CD ({li.get('report', {}).get('message')})")
     if li["state"] != "installed":
         raise SystemExit(f"FAIL guest tools install: {li}")
-    prep = gexec(VM, "/bin/sh", ["-c", "mkdir -p /root/Downloads /root/docs && head -c 1048589 /dev/urandom > /root/docs/report.txt"])
+    prep = gexec(VM, "/bin/sh", ["-c", "head -c 1048589 /dev/urandom > /root/docs/report.txt"])
     check(prep.get("exit_code") == 0, f"files: test files created in the guest through the guest agent ({(prep.get('stderr') or '')[-200:]!r})")
     if prep.get("exit_code") != 0:
         dg = gexec(VM, "/bin/sh", ["-c", "df -h /root /; df -i /root; mount | grep ' / '; lsblk"])
@@ -935,6 +963,44 @@ if TOOLS_ISO and LINUX_IMAGE and not RELEASE:
     ui_tap(ui_find(by_id("files_close"), timeout=20))
     time.sleep(1)
 
+    def hook(cmd, *extra):
+        adb("shell", "am", "broadcast", "-a", "solutions.errant.horcrux.AUTOTEST", "-p", PKG,
+            "--es", "cmd", cmd, *extra)
+
+    def guest_clip():
+        return gexec(VM, "/usr/bin/env", ["DISPLAY=:0", "xclip", "-selection", "clipboard", "-o"]).get("stdout", "")
+
+    mobile_text = "android-to-guest-491"
+    hook("seed-clipboard", "--es", "text", mobile_text)
+    ui_tap(ui_find(by_id("paste"), timeout=20))
+    for _ in range(20):
+        if guest_clip() == mobile_text:
+            break
+        time.sleep(1)
+    check(guest_clip() == mobile_text, "Android clipboard reaches the guest X11 clipboard")
+
+    guest_text = "guest-to-android-924"
+    gexec(VM, "/bin/sh", ["-c", f"printf %s {guest_text} | DISPLAY=:0 xclip -selection clipboard -i >/dev/null 2>&1"])
+    want_clip = hashlib.sha256(guest_text.encode()).hexdigest()
+    for _ in range(20):
+        hook("inspect-clipboard")
+        if log_lines(f"clipboard sha256={want_clip}"):
+            break
+        time.sleep(1)
+    check(bool(log_lines(f"clipboard sha256={want_clip}")), "guest clipboard reaches Android's system clipboard")
+
+    # Force a viewport the dummy X11 display can adopt, then prove both ends switch.
+    adb("shell", "settings", "put", "system", "accelerometer_rotation", "0")
+    adb("shell", "settings", "put", "system", "user_rotation", "0")
+    try:
+        adb("shell", "wm", "size", "800x600")
+        resized = wait_app(lambda s: s.get("size") == "800x600", timeout=90)
+        layout = gexec(VM, "/usr/bin/env", ["DISPLAY=:0", "xrandr", "--current"]).get("stdout", "")
+        check(resized.get("size") == "800x600" and "current 800 x 600" in layout,
+              "Android viewport resize changes the guest X11 mode and the decoded frames")
+    finally:
+        adb("shell", "wm", "size", "reset")
+
     # a print job from the guest
     pr = gexec(VM, "/bin/sh", ["-c", "printf 'Horcrux Console print test\\n' > /tmp/p.txt && lpstat -v && lp -d Horcrux /tmp/p.txt"], 60)
     check(pr.get("exit_code") == 0, f"files: lp in the guest printed to the Horcrux printer ({(pr.get('stdout') or '')[-100:]!r} {(pr.get('stderr') or '')[-100:]!r})")
@@ -978,6 +1044,29 @@ if TOOLS_ISO and LINUX_IMAGE and not RELEASE:
     # (run-as prints its errors on stdout: a missing file answers "No such file")
     check(bool(ppath) and dis is not None and (still == "" or "No such file" in still),
           f"Dismiss deletes the print job file (button found: {dis is not None}; file left: {still!r})")
+    # End the real live session through the Android list.
+    rows_path = f"/console/{VM}/hxc/sessions"
+    _, active = call("GET", rows_path, token=ADMIN)
+    session_id = next(row["id"] for row in active if row["stats"]["connected"])
+    sessions_btn = ui_find(by_id("sessions"), timeout=5)
+    if sessions_btn is None:
+        width = int(app_stats()["view"].split("x")[0])
+        adb("shell", "input", "swipe", str(width - 30), "32", str(width // 3), "32", "300")
+        sessions_btn = ui_find(by_id("sessions"), timeout=20)
+    ui_tap(sessions_btn)
+    row = ui_find(lambda n: n.get("text", "").startswith(f"{USER} ·") and "Connected" in n.get("text", ""), timeout=30)
+    check(row is not None, "Android lists the live session with its user, profile and connection state")
+    ui_tap(row)
+    ui_tap(ui_find(lambda n: n.get("resource-id") == "android:id/button1"))
+    deadline = time.time() + 30
+    while time.time() < deadline:
+        _, rows = call("GET", rows_path, token=ADMIN)
+        if all(r["id"] != session_id for r in rows):
+            break
+        time.sleep(1)
+    check(all(r["id"] != session_id for r in rows) and wait_log("closed:", 30) is not None,
+          "End session removes the live session on the node and closes the Android viewer")
+
     # nothing of the transfers outlives the session
     adb("shell", "am", "force-stop", PKG)
     start_app(vpad="off", touchMode="touch", dataSaver="off")

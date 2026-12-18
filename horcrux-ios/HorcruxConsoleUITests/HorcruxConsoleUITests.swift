@@ -60,8 +60,9 @@ final class HorcruxConsoleUITests: XCTestCase {
 
     /// Sign in through the connect screen; with `confirmTrust` the node's certificate is unknown to the app and the
     /// test confirms the fingerprint in the prompt (else the QA run passes the expected fingerprint).
-    func signIn(_ q: QANode, transport: String?, confirmTrust: Bool) -> XCUIApplication {
+    func signIn(_ q: QANode, transport: String?, confirmTrust: Bool, appEnv: [String: String] = [:]) -> XCUIApplication {
         let app = XCUIApplication()
+        app.launchEnvironment = appEnv
         var args = ["-qaNode", q.url, "-qaUser", q.user, "-qaPassword", q.password]
         if let transport {
             args += ["-qaTransport", transport]
@@ -186,6 +187,33 @@ final class HorcruxConsoleUITests: XCTestCase {
             print("HXC-IOS-REAL " + String(decoding: d, as: UTF8.self))
         }
 
+        app.buttons["btn-more"].tap()
+        app.buttons["btn-sessions"].tap()
+        let listed = app.buttons["session-\(sid)"]
+        XCTAssertTrue(listed.waitForExistence(timeout: 30))
+        XCTAssertTrue(listed.label.contains(q.user))
+        listed.tap()
+        app.alerts.buttons["End session"].tap()
+        try probe.eventually("session removed from the node") {
+            try !probe.sessions().contains { $0["id"] as? String == sid }
+        }
+        app.buttons["Close"].tap()
+        wait(app, "viewer disconnected from the ended session") { ($0["state"] as? String)?.hasPrefix("failed") == true }
+
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        app.switches["connect-view-only"].tap()
+        app.buttons["vm-\(vm)"].tap()
+        let view = wait(app, "view-only frames", timeout: 90) { int($0, "frames") >= 5 }
+        XCTAssertTrue(app.staticTexts["console-status"].label.contains("view only"))
+        XCTAssertFalse(app.buttons["btn-kbd"].isEnabled)
+        let viewSID = try XCTUnwrap(view["session_id"] as? String)
+        let screen = app.descendants(matching: .any)["console-screen"]
+        screen.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        let viewStats = try probe.session(viewSID)
+        XCTAssertGreaterThan(int(viewStats, "frames_sent"), 0)
+        XCTAssertEqual(int(viewStats, "pointer_in"), 0)
+        XCTAssertEqual(int(viewStats, "keys_in"), 0)
+
         // the trust decision is in the app's Keychain: a fresh start signs in without asking again
         app.terminate()
         app.launchArguments = ["-qaNode", q.url, "-qaUser", q.user, "-qaPassword", q.password]
@@ -194,6 +222,63 @@ final class HorcruxConsoleUITests: XCTestCase {
         app.buttons["connect-go"].tap()
         XCTAssertTrue(app.buttons["vm-\(q.vm)"].waitForExistence(timeout: 30), "VM list after a restart")
         XCTAssertFalse(app.alerts["Trust this node?"].exists, "the node's certificate was remembered")
+    }
+
+    func testRealMobileParity() throws {
+        let real = try qaNode()
+        guard let vm = env["HXC_QA_MOBILE_VM"], !vm.isEmpty else {
+            throw XCTSkip("The disposable Debian mobile QA guest is not configured")
+        }
+        let q = QANode(url: real.url, fp: real.fp, user: real.user, password: real.password, vm: vm)
+        let probe = NodeProbe(q)
+        try probe.login()
+        let fromIOS = "ios-to-guest-491"
+        let fromGuest = "guest-to-ios-924"
+        let app = signIn(q, transport: nil, confirmTrust: false,
+                         appEnv: ["HXC_QA_CLIPBOARD": fromIOS, "HXC_QA_FILES": "1"])
+        app.buttons["vm-\(vm)"].tap()
+        let first = wait(app, "decoded frames", timeout: 90) { int($0, "frames") >= 5 }
+        let sid = try XCTUnwrap(first["session_id"] as? String)
+
+        app.buttons["btn-more"].tap()
+        app.buttons["send-clipboard"].tap()
+        try probe.eventually("iOS clipboard in the guest") {
+            try probe.guest("DISPLAY=:0 xclip -selection clipboard -o") == fromIOS
+        }
+        _ = try probe.guest("printf %s \(fromGuest) | DISPLAY=:0 xclip -selection clipboard -i >/dev/null 2>&1")
+        wait(app, "guest clipboard on iOS") { $0["clipboard_sha256"] as? String == self.digest(fromGuest) }
+
+        let before = try probe.guest("DISPLAY=:0 xrandr --current | head -1")
+        XCUIDevice.shared.orientation = .landscapeLeft
+        defer { XCUIDevice.shared.orientation = .portrait }
+        try probe.eventually("new X11 mode and decoded dimensions", timeout: 90) {
+            let layout = try probe.guest("DISPLAY=:0 xrandr --current | head -1")
+            let video = self.stats(app)
+            let w = self.int(video, "width"), h = self.int(video, "height")
+            return w > h && layout != before && layout.contains("current \(w) x \(h)")
+        }
+
+        app.buttons["btn-more"].tap()
+        app.buttons["btn-files"].tap()
+        XCTAssertTrue(app.buttons["docs"].waitForExistence(timeout: 30))
+        app.buttons["docs"].tap()
+        app.buttons["mobile.txt"].tap()
+        let download = app.buttons["download-mobile.txt"]
+        XCTAssertTrue(download.waitForExistence(timeout: 45))
+        XCTAssertEqual(download.value as? String, digest("Horcrux mobile download fixture\n"))
+        app.buttons["Parent folder"].tap()
+        app.buttons["Downloads"].tap()
+        app.buttons["Upload"].tap()
+        try probe.eventually("iOS file in the guest") {
+            try probe.guest("cat /root/Downloads/ios-upload.txt 2>/dev/null || true") == "Horcrux iOS upload fixture\n"
+        }
+        app.buttons["Close"].tap()
+
+        print("HXC-IOS-MOBILE PASS")
+    }
+
+    private func digest(_ text: String) -> String {
+        SHA256.hash(data: Data(text.utf8)).map { String(format: "%02x", $0) }.joined()
     }
 
     // MARK: gesture model against the synthetic node
@@ -341,10 +426,29 @@ final class NodeProbe: NSObject, URLSessionDelegate {
         return s["mobile"] is [String: Any]
     }
 
+    func guest(_ command: String) throws -> String {
+        let reply = try request("POST", "/vms/\(q.vm)/guest-exec",
+                                ["path": "/bin/sh", "args": ["-c", command], "timeout_secs": 15]) as? [String: Any]
+        return reply?["stdout"] as? String ?? ""
+    }
+
+    func eventually(_ what: String, timeout: Double = 40, _ ok: () throws -> Bool) throws {
+        let until = Date().addingTimeInterval(timeout)
+        repeat {
+            if try ok() { return }
+            Thread.sleep(forTimeInterval: 1)
+        } while Date() < until
+        XCTFail("timed out waiting for \(what)")
+    }
+
+    func sessions() throws -> [[String: Any]] {
+        let vm = q.vm.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? q.vm
+        return try request("GET", "/console/\(vm)/hxc/sessions") as? [[String: Any]] ?? []
+    }
+
     /// The stats of one session of the QA VM.
     func session(_ id: String) throws -> [String: Any] {
-        let vm = q.vm.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? q.vm
-        let all = try request("GET", "/console/\(vm)/hxc/sessions") as? [[String: Any]] ?? []
+        let all = try sessions()
         guard let s = all.first(where: { ($0["id"] as? String) == id }) else {
             throw NSError(domain: "probe", code: 3, userInfo: [NSLocalizedDescriptionKey: "no session \(id) on the node: \(all.map { $0["id"] ?? "?" })"])
         }

@@ -32,15 +32,17 @@ public struct ConsoleTarget: Equatable, Sendable {
     public var token: String
     public var vm: String
     public var profile: String?
+    public var viewOnly: Bool
     /// SHA-256 of the node certificate the user trusted (nil = system trust).
     public var pinnedSHA256: String?
 
-    public init(node: URL, user: String = "", token: String, vm: String, profile: String? = nil, pinnedSHA256: String? = nil) {
+    public init(node: URL, user: String = "", token: String, vm: String, profile: String? = nil, pinnedSHA256: String? = nil, viewOnly: Bool = false) {
         self.node = node
         self.user = user
         self.token = token
         self.vm = vm
         self.profile = profile
+        self.viewOnly = viewOnly
         self.pinnedSHA256 = pinnedSHA256
     }
 }

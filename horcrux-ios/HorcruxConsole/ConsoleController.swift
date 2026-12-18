@@ -4,6 +4,7 @@ import HorcruxConsoleKit
 import Network
 import SwiftUI
 import UIKit
+import CryptoKit
 
 /// Which transport a console session uses. The production one is the shared Rust client core (`CoreTransport`, module
 /// `HorcruxClientCore` from ci/ios/build-core.sh); the UI tests' gesture checks use the synthetic node.
@@ -58,6 +59,15 @@ final class ConsoleController: NSObject, ObservableObject, ConsoleTransportDeleg
     @Published var padOn: Bool?
     @Published var physicalPads = 0
     @Published var zoomed = false
+    @Published private(set) var viewOnly = false
+    @Published private(set) var clipboardAvailable = false
+    @Published private(set) var filesAvailable = false
+    #if canImport(HorcruxClientCore)
+    let files = GuestFiles()
+    #endif
+    private var clipboardDigest: String?
+    private var lastViewport: Pt?
+    private var pendingResize: Task<Void, Never>?
     /// Machine-readable session state for the UI tests, in its own object: it changes four times a second, and if it
     /// were published here the whole console screen (toolbar and its open menu included) would re-render with it, so
     /// the app never became idle for XCUITest and an open menu kept animating.
@@ -96,6 +106,10 @@ final class ConsoleController: NSObject, ObservableObject, ConsoleTransportDeleg
         }
         decoder.onFrame = { [weak self] pb, pts in self?.show(pb, pts) }
         guard let t, let target else { return }
+        viewOnly = target.viewOnly
+        #if canImport(HorcruxClientCore)
+        files.core = t as? CoreTransport
+        #endif
         t.delegate = self
         pathMonitor.pathUpdateHandler = { [weak self] p in
             let np = NetworkPath(isExpensive: p.isExpensive, isConstrained: p.isConstrained)
@@ -103,6 +117,9 @@ final class ConsoleController: NSObject, ObservableObject, ConsoleTransportDeleg
         }
         pathMonitor.start(queue: .main)
         gamepads = GamepadBridge(input: session.input) { [weak self] n in self?.physicalPads = n }
+        if let fixture = ProcessInfo.processInfo.environment["HXC_QA_CLIPBOARD"], QA.node != nil {
+            UIPasteboard.general.string = fixture
+        }
         t.connect(target)
         tickTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.tick() }
@@ -110,6 +127,10 @@ final class ConsoleController: NSObject, ObservableObject, ConsoleTransportDeleg
     }
 
     func stop() {
+        pendingResize?.cancel()
+        #if canImport(HorcruxClientCore)
+        files.disconnect()
+        #endif
         session.bye()
         transport?.close()
         tickTimer?.invalidate()
@@ -131,6 +152,7 @@ final class ConsoleController: NSObject, ObservableObject, ConsoleTransportDeleg
             "keyboard": keyboardOn, "input_to_frame_ms": s.inputToFrameMs, "rtt_ms": s.rttMs ?? -1,
             "has_settings": s.settings != nil,
         ]
+        if let clipboardDigest { o["clipboard_sha256"] = clipboardDigest }
         if let n = transport as? SyntheticNode, let d = try? JSONEncoder().encode(n.stats()),
            let ns = try? JSONSerialization.jsonObject(with: d) { o["node"] = ns }
         #if canImport(HorcruxClientCore)
@@ -152,7 +174,7 @@ final class ConsoleController: NSObject, ObservableObject, ConsoleTransportDeleg
     private func show(_ pb: CVPixelBuffer, _ pts: CMTime) {
         let changed = frameChanged(pb)
         session.frameDecoded(changed: changed)
-        if session.guest.x == 0 || (decoder.width > 0 && session.hello?.width == nil) {
+        if decoder.width > 0 && (session.guest.x != Double(decoder.width) || session.guest.y != Double(decoder.height)) {
             session.setGuest(decoder.width, decoder.height)
         }
         guard let sample = H264Decoder.displaySample(pb, pts: pts) else { return }
@@ -202,9 +224,26 @@ final class ConsoleController: NSObject, ObservableObject, ConsoleTransportDeleg
 
     nonisolated func transport(didReceive text: String, on channel: ConsoleChannel) {
         onMain { [self] in
+            if channel == .clip, clipboardAvailable,
+               let object = (try? JSONSerialization.jsonObject(with: Data(text.utf8))) as? [String: Any],
+               let clipboard = object["text"] as? String {
+                UIPasteboard.general.string = clipboard
+                if ProcessInfo.processInfo.environment["HXC_QA_CLIPBOARD"] != nil, QA.node != nil,
+                   let actual = UIPasteboard.general.string {
+                    clipboardDigest = SHA256.hash(data: Data(actual.utf8)).map { String(format: "%02x", $0) }.joined()
+                }
+                return
+            }
+            #if canImport(HorcruxClientCore)
+            if channel == .files { files.receive(text); return }
+            #endif
             guard channel == .ctl, let m = session.handleCtl(text) else { return }
             switch m {
             case let .hello(h):
+                viewOnly = h.viewOnly
+                clipboardAvailable = h.clipboard == true
+                filesAvailable = h.files == true
+                lastViewport = nil
                 statusText = (h.recording == true ? "● REC (this session is recorded) - " : "")
                     + "Connected: \(h.codec ?? "?") \(h.profile ?? "")" + (h.viewOnly ? " (view only)" : "")
                     + (h.mobile == nil ? " (this node sends no touch settings: update it for touch input)" : "")
@@ -240,6 +279,23 @@ final class ConsoleController: NSObject, ObservableObject, ConsoleTransportDeleg
         }
     }
 
+    func viewportChanged(width: Double, height: Double) {
+        guard session.hello?.resize == true, !viewOnly, !keyboardOn, width >= 64, height >= 64 else { return }
+        let viewport = Pt(width, height)
+        pendingResize?.cancel()
+        pendingResize = Task { [weak self] in
+            do { try await Task.sleep(for: .milliseconds(400)) } catch { return }
+            guard let self, !keyboardOn, viewport != lastViewport else { return }
+            lastViewport = viewport
+            session.requestResize(widthPx: width, heightPx: height)
+        }
+    }
+
+    func sendClipboard() {
+        guard clipboardAvailable, !viewOnly, let text = UIPasteboard.general.string else { return }
+        session.input.clipboard(text)
+    }
+
     // MARK: user switches
 
     func toggleMode() {
@@ -257,6 +313,7 @@ final class ConsoleController: NSObject, ObservableObject, ConsoleTransportDeleg
     }
 
     var padVisible: Bool {
+        if viewOnly { return false }
         guard let s = session.settings else { return padOn ?? false }
         return virtualGamepadVisible(setting: s.virtualGamepad, userChoice: padOn, hello: session.hello, physicalPads: physicalPads)
     }

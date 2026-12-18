@@ -94,14 +94,20 @@ struct ConnectView: View {
 
 struct VmListView: View {
     @EnvironmentObject var model: AppModel
+    @State private var viewOnly = false
+    #if canImport(HorcruxClientCore)
+    @State private var sessionsVM: VmSummary?
+    #endif
 
     var body: some View {
         List {
             if model.vms.isEmpty {
                 Text("No VMs you can open on this node.").foregroundStyle(.secondary)
             }
+            Toggle("Connect view only", isOn: $viewOnly)
+                .accessibilityIdentifier("connect-view-only")
             ForEach(model.vms) { vm in
-                NavigationLink(value: Route.console(vm)) {
+                NavigationLink(value: Route.console(vm, viewOnly: viewOnly)) {
                     HStack {
                         Image(systemName: vm.running ? "play.circle.fill" : "stop.circle")
                             .foregroundStyle(vm.running ? .green : .secondary)
@@ -114,8 +120,17 @@ struct VmListView: View {
                 }
                 .disabled(!vm.running)
                 .accessibilityIdentifier("vm-\(vm.id)")
+                #if canImport(HorcruxClientCore)
+                Button("Sessions for \(vm.name)") { sessionsVM = vm }
+                    .accessibilityIdentifier("sessions-\(vm.id)")
+                #endif
             }
         }
+        #if canImport(HorcruxClientCore)
+        .sheet(item: $sessionsVM) { vm in
+            if let target = model.target(for: vm) { SessionsView(target: target, title: vm.name) }
+        }
+        #endif
         .refreshable { await model.refreshVms() }
         .navigationTitle(model.client?.base.host ?? "VMs")
         .toolbar {

@@ -30,4 +30,7 @@
     <item name="print_dismiss" type="id" />
     <item name="print_text" type="id" />
     <item name="retry" type="id" />
+    <item type="id" name="view_only" />
+    <item type="id" name="paste" />
+    <item type="id" name="sessions" />
 </resources>

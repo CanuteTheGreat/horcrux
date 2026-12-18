@@ -29,13 +29,22 @@ final class CoreTransport: ConsoleTransport, @unchecked Sendable {
         queue.async { [weak self] in self?.open(target) }
     }
 
-    private func open(_ target: ConsoleTarget) {
+    static func node(for target: ConsoleTarget) throws -> HorcruxClientCore.Node {
         let config = NodeConfig(node: target.node.absoluteString, user: target.user,
                                 certSha256: target.pinnedSHA256 ?? "", caPem: Data(), connectTimeoutMs: 20000)
+        return try HorcruxClientCore.Node.withToken(config: config, token: target.token)
+    }
+
+    private func open(_ target: ConsoleTarget) {
         let l = Listener(owner: self)
         do {
-            let node = try HorcruxClientCore.Node.withToken(config: config, token: target.token)
-            let s = try node.open(vm: target.vm, profile: target.profile ?? "", audio: true, listener: l)
+            let node = try Self.node(for: target)
+            let profile = target.profile ?? ""
+            let s = if target.viewOnly {
+                try node.openViewOnly(vm: target.vm, profile: profile, audio: true, listener: l)
+            } else {
+                try node.open(vm: target.vm, profile: profile, audio: true, listener: l)
+            }
             lock.lock()
             if closed {
                 lock.unlock()
@@ -113,6 +122,15 @@ final class CoreTransport: ConsoleTransport, @unchecked Sendable {
         default:
             break
         }
+    }
+
+    func withSession(_ action: (HorcruxClientCore.Session) -> Void) -> Bool {
+        lock.lock()
+        let current = session
+        lock.unlock()
+        guard let current else { return false }
+        action(current)
+        return true
     }
 
     static func i32(_ d: Data, _ at: Int) -> Int32 {

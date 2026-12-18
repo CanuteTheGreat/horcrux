@@ -54,8 +54,10 @@ boot() { # udid
 
 [ -f "$IOS/Generated/core.yml" ] || fail "the Rust core is not built (ci/ios/build-core.sh)"
 NOCORE=0; SKIP=()
+MOBILE_ENV="$OUT/.mobile-qa.env"
 if [ -e "$IOS/Generated/.no-core" ]; then
   NOCORE=1; SKIP=(-skip-testing:HorcruxConsoleUITests/HorcruxConsoleUITests/testRealNodeSignInTrustConsoleAndInput)
+  SKIP+=(-skip-testing:HorcruxConsoleUITests/HorcruxConsoleUITests/testRealMobileParity)
   echo "NO-CORE smoke run: the real-console test and the console screenshots are skipped"
 fi
 xcrun simctl list runtimes | grep -i ios || fail "no iOS simulator runtime in this Xcode image"
@@ -103,6 +105,20 @@ unset QA_ADDR
 /usr/bin/python3 "$HERE/ci/ios/qa-node.py" ensure "$OUT/.qa.env" || fail "the QA node is not usable"
 set -a; . "$OUT/.qa.env"; set +a
 rm -f "$OUT/.qa.env"
+if [ "$NOCORE" = 0 ] && [ -n "${HXC_QA_MOBILE_IMAGE:-}" ]; then
+  export HXC_QA_MOBILE_VM="ios-mobile-$(/usr/bin/uuidgen | tr -d '-' | tr '[:upper:]' '[:lower:]' | cut -c1-12)"
+  cleanup_mobile() {
+    if [ -f "$MOBILE_ENV" ]; then
+      rm -f "$MOBILE_ENV"
+      /usr/bin/python3 "$HERE/ci/ios/qa-node.py" cleanup-mobile
+    fi
+  }
+  trap cleanup_mobile EXIT
+  /usr/bin/python3 "$HERE/ci/ios/qa-node.py" ensure-mobile "$MOBILE_ENV"
+else
+  [ "${HXC_QA_REQUIRE_MOBILE:-false}" != true ] || fail "the disposable mobile QA image is unavailable (HXC_QA_MOBILE_IMAGE)"
+  SKIP+=(-skip-testing:HorcruxConsoleUITests/HorcruxConsoleUITests/testRealMobileParity)
+fi
 HELLO=$(/usr/bin/python3 -c 'import json,sys; print(json.dumps(json.load(open(sys.argv[1]))))' \
   "$IOS/HorcruxConsoleKit/Tests/HorcruxConsoleKitTests/Fixtures/hello-desktop.json")
 
@@ -111,6 +127,7 @@ boot "$UP"
 for d in "$U" "$UP"; do xcrun simctl ui "$d" appearance light; done
 TEST_RUNNER_HXC_QA_NODE=$HXC_QA_NODE TEST_RUNNER_HXC_QA_FP=$HXC_QA_FP TEST_RUNNER_HXC_QA_USER=$HXC_QA_USER \
 TEST_RUNNER_HXC_QA_PASSWORD=$HXC_QA_PASSWORD TEST_RUNNER_HXC_QA_VM=$HXC_QA_VM TEST_RUNNER_HXC_QA_HELLO=$HELLO \
+TEST_RUNNER_HXC_QA_MOBILE_VM=${HXC_QA_MOBILE_VM:-} \
   xcodebuild test -project "$IOS/HorcruxConsole.xcodeproj" -scheme HorcruxConsole -configuration "$CONFIG" \
   -destination "id=$U" -destination "id=$UP" -disable-concurrent-destination-testing ${SKIP[@]+"${SKIP[@]}"} \
   -derivedDataPath "$DD" -resultBundlePath "$OUT/ui-tests.xcresult" CODE_SIGN_IDENTITY=- > "$OUT/ui-tests.log" 2>&1 \
@@ -124,6 +141,9 @@ grep -E "Executed [0-9]+ tests|Test Case .* (passed|failed)" "$OUT/ui-tests.log"
 grep -o 'HXC-IOS-REAL .*' "$OUT/ui-tests.log" | tee "$OUT/real-node-stats.txt"
 grep -o 'HXC-IOS-UITEST .*' "$OUT/ui-tests.log" | tee "$OUT/ui-stats.txt"
 [ "$NOCORE" = 1 ] || [ "$(grep -c . "$OUT/real-node-stats.txt")" -ge 2 ] || fail "the real-node journey did not report on both devices"
+if [ -f "$MOBILE_ENV" ]; then
+  [ "$(grep -c 'HXC-IOS-MOBILE PASS' "$OUT/ui-tests.log")" -ge 2 ] || fail "mobile parity did not pass on both devices"
+fi
 [ "$(grep -c . "$OUT/ui-stats.txt")" -ge 2 ] || fail "the gesture journey did not report on both devices"
 
 # 4. App Store screenshots: the Release app, the real node, the real picture

@@ -11,6 +11,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.inputmethod.InputMethodManager
 import android.widget.Button
+import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.RadioButton
@@ -42,6 +43,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var connectBtn: Button
     private lateinit var status: TextView
     private lateinit var vmBox: LinearLayout
+    private lateinit var viewOnly: CheckBox
     private var pendingVm: String? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -76,6 +78,8 @@ class MainActivity : AppCompatActivity() {
         status = TextView(this).apply { id = R.id.status; setPadding(0, pad / 2, 0, pad / 2); setTextIsSelectable(true) }
         col.addView(status)
         vmBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; id = R.id.vms }
+        viewOnly = CheckBox(this).apply { id = R.id.view_only; setText(R.string.view_only_connect); visibility = View.GONE }
+        col.addView(viewOnly)
         col.addView(vmBox)
         // Play policy: the privacy policy is reachable from inside the app (TVs without a browser get the address)
         col.addView(Button(this, null, android.R.attr.borderlessButtonStyle).apply {
@@ -143,6 +147,7 @@ class MainActivity : AppCompatActivity() {
         (getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager).hideSoftInputFromWindow(passIn.windowToken, 0)
         status.text = getString(R.string.logging_in, node)
         vmBox.removeAllViews()
+        viewOnly.visibility = View.GONE
         val cfg = config(node, user)
         io.execute {
             try {
@@ -195,26 +200,35 @@ class MainActivity : AppCompatActivity() {
     private fun showVms(vms: List<Vm>, hidden: Int) {
         vmBox.removeAllViews()
         status.text = if (vms.isEmpty()) getString(R.string.no_vms) else getString(R.string.vms_title, prefs.node)
+        viewOnly.visibility = if (vms.isEmpty()) View.GONE else View.VISIBLE
         for (vm in vms) {
-            vmBox.addView(Button(this).apply {
+            val row = LinearLayout(this)
+            row.addView(Button(this).apply {
                 text = vm.name; tag = vm.id; contentDescription = "vm-${vm.id}"
                 gravity = Gravity.START or Gravity.CENTER_VERTICAL
                 setOnClickListener { open(vm.id) }
+            }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+            row.addView(Button(this).apply {
+                setText(R.string.sessions)
+                contentDescription = "sessions-${vm.id}"
+                setOnClickListener { Connection.node?.let { showSessions(it, vm.id, vm.name, io) } }
             })
+            vmBox.addView(row)
         }
         if (hidden > 0) vmBox.addView(TextView(this).apply { text = getString(R.string.vms_hidden, hidden) })
         vmBox.addView(Button(this).apply { text = getString(R.string.refresh); setOnClickListener { Connection.node?.let { listVms(it) } } })
         vmBox.addView(Button(this).apply {
             text = getString(R.string.log_out)
-            setOnClickListener { Connection.node = null; vmBox.removeAllViews(); status.text = "" }
+            setOnClickListener { Connection.node = null; vmBox.removeAllViews(); viewOnly.visibility = View.GONE; status.text = "" }
         })
-        (vmBox.getChildAt(0) as? View)?.requestFocus()
+        vmBox.getChildAt(0)?.requestFocus()
         pendingVm?.let { p -> pendingVm = null; if (vms.any { it.id == p }) open(p) }
     }
 
     private fun open(vm: String) {
         prefs.profile = profile()
-        startActivity(Intent(this, ConsoleActivity::class.java).putExtra("vm", vm).putExtra("profile", profile()))
+        startActivity(Intent(this, ConsoleActivity::class.java).putExtra("vm", vm).putExtra("profile", profile())
+            .putExtra("viewOnly", viewOnly.isChecked))
     }
 
     override fun onDestroy() {

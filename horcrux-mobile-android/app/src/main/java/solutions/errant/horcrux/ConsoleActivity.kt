@@ -83,6 +83,7 @@ class ConsoleActivity : AppCompatActivity(), SurfaceHolder.Callback {
     private var retryBtn: Button? = null
     /// "REC": the node records this session (the VM's setting); always shown then
     private lateinit var recLabel: TextView
+    private lateinit var viewOnlyLabel: TextView
     private lateinit var toolbar: LinearLayout
     private lateinit var keybarScroll: HorizontalScrollView
     private lateinit var kbd: KeyInputView
@@ -110,7 +111,9 @@ class ConsoleActivity : AppCompatActivity(), SurfaceHolder.Callback {
     private val saveAny = registerForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri -> finishSave(uri) }
     private val savePdf = registerForActivityResult(ActivityResultContracts.CreateDocument("application/pdf")) { uri -> finishSave(uri) }
 
+    private var lastResize: Pair<Int, Int>? = null
     @Volatile private var session: Session? = null
+    private var sessionNode: Node? = null
     @Volatile private var touch: Touch? = null
     private var settings: MobileSettings? = null
     private var hello: JSONObject? = null
@@ -219,7 +222,7 @@ class ConsoleActivity : AppCompatActivity(), SurfaceHolder.Callback {
         btnSaver = barButton(getString(R.string.saver)) { prefs.setChoice("dataSaver", if (saverOn().first) "off" else "on"); applySaver() }.also { toolbar.addView(it) }
         btnFit = barButton(getString(R.string.fit)) { apply(touch?.setZoom(1.0, 0.0, 0.0)) }.also { toolbar.addView(it); it.visibility = View.GONE }
         btnFiles = barButton(getString(R.string.files)) { openFiles() }.also { it.id = R.id.files; toolbar.addView(it) }
-        toolbar.addView(barButton(getString(R.string.paste)) { pasteToGuest() })
+        toolbar.addView(barButton(getString(R.string.paste)) { pasteToGuest() }.apply { id = R.id.paste })
         recLabel = TextView(this).apply {
             text = getString(R.string.rec)
             contentDescription = getString(R.string.rec_desc)
@@ -229,6 +232,16 @@ class ConsoleActivity : AppCompatActivity(), SurfaceHolder.Callback {
             setPadding(16, 0, 16, 0)
         }
         toolbar.addView(recLabel, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        viewOnlyLabel = TextView(this).apply {
+            setText(R.string.console_view_only)
+            setPadding(dp(6), 0, dp(6), 0)
+            setTextColor(getColor(R.color.on_bar))
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        toolbar.addView(viewOnlyLabel, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        toolbar.addView(barButton(getString(R.string.sessions)) {
+            sessionNode?.let { showSessions(it, vm, vm, io) }
+        }.apply { id = R.id.sessions })
         toolbar.addView(barButton(getString(R.string.close)) { leave() })
         for (i in 0 until toolbar.childCount) toolbar.getChildAt(i).visibility = if (i == toolbar.childCount - 1) View.VISIBLE else View.GONE
         // more buttons than a phone is wide: the bar scrolls sideways instead of clipping
@@ -304,11 +317,22 @@ class ConsoleActivity : AppCompatActivity(), SurfaceHolder.Callback {
                     Log.w(TAG, "open attempt $i failed: $why")
                     ui.post { msg.visibility = View.VISIBLE; msg.text = getString(R.string.open_retrying, vm, i + 1, 3, why) }
                 }) {
-                    node.open(vm, profile, prefs.audio, listener)
+                    if (intent.getBooleanExtra("viewOnly", false)) node.openViewOnly(vm, profile, prefs.audio, listener)
+                    else node.open(vm, profile, prefs.audio, listener)
                 }
-                session = s
-                Log.i(TAG, "session ${s.id()} path ${s.path()}")
-                ui.post { setupFiles() }
+                ui.post {
+                    if (closed || isFinishing || isDestroyed) {
+                        s.end()
+                        s.close()
+                    } else {
+                        sessionNode = node
+                        session = s
+                        Log.i(TAG, "session ${s.id()} path ${s.path()}")
+                        if (hello != null) toolbar.findViewById<View>(R.id.sessions).visibility = View.VISIBLE
+                        setupFiles()
+                        scheduleResize()
+                    }
+                }
             } catch (e: ConsoleException) {
                 ui.post { openFailed(e) }
             }
@@ -391,6 +415,7 @@ class ConsoleActivity : AppCompatActivity(), SurfaceHolder.Callback {
 
     private fun onHello(m: JSONObject, json: String) {
         hello = m
+        lastResize = null
         try {
             val t = Touch.fromHello(json)
             touch = t
@@ -408,7 +433,10 @@ class ConsoleActivity : AppCompatActivity(), SurfaceHolder.Callback {
             val v = toolbar.getChildAt(i)
             v.visibility = when (v) {
                 btnFit -> View.GONE
+                viewOnlyLabel -> if (input) View.GONE else View.VISIBLE
                 recLabel -> if (m.optBoolean("recording", false)) View.VISIBLE else View.GONE
+                toolbar.findViewById<View>(R.id.sessions) -> if (sessionNode != null) View.VISIBLE else View.GONE
+                toolbar.findViewById<View>(R.id.paste) -> if (input && (touchUi || m.optBoolean("clipboard"))) View.VISIBLE else View.GONE
                 btnPad -> if (touchUi && input) View.VISIBLE else View.GONE
                 btnSaver -> if (settings != null) View.VISIBLE else View.GONE
                 btnFiles -> if (m.optBoolean("files")) View.VISIBLE else View.GONE
@@ -434,6 +462,7 @@ class ConsoleActivity : AppCompatActivity(), SurfaceHolder.Callback {
     private fun finishSession(why: String) {
         session?.let { it.end(); it.close() }
         session = null
+        sessionNode = null
         decoder?.close(); decoder = null
         audio?.close(); audio = null
         if (why.isNotEmpty()) Log.i(TAG, why)
@@ -445,6 +474,7 @@ class ConsoleActivity : AppCompatActivity(), SurfaceHolder.Callback {
     }
 
     override fun onDestroy() {
+        ui.removeCallbacks(resizeRun)
         hookRx?.let { unregisterReceiver(it) }
         sheet?.dismiss()
         finishSession("")
@@ -486,9 +516,12 @@ class ConsoleActivity : AppCompatActivity(), SurfaceHolder.Callback {
 
     private val resizeRun = Runnable {
         val h = hello ?: return@Runnable
-        if (!h.optBoolean("resize") || kbd.open) return@Runnable
-        val w = screenBox.width and 1.inv(); val hh = screenBox.height and 1.inv()
-        if (w > 0 && hh > 0) session?.resize(w, hh, 0)
+        if (!h.optBoolean("resize") || !h.optBoolean("input", true) || kbd.open || closed) return@Runnable
+        val current = session ?: return@Runnable
+        val size = consoleViewport(screenBox.width, screenBox.height) ?: return@Runnable
+        if (size == lastResize) return@Runnable
+        lastResize = size
+        current.resize(size.first, size.second, 0)
     }
 
     private fun scheduleResize() {
@@ -699,6 +732,7 @@ class ConsoleActivity : AppCompatActivity(), SurfaceHolder.Callback {
     private fun setKeyboard(on: Boolean) {
         if (on) kbd.show() else { kbd.hide(); for (c in modState.keys.toList()) setMod(c, null) }
         keybarScroll.visibility = if (on && settings?.keyBar == true) View.VISIBLE else View.GONE
+        if (!on) scheduleResize()
     }
 
     override fun dispatchKeyEvent(e: KeyEvent): Boolean {
@@ -732,6 +766,7 @@ class ConsoleActivity : AppCompatActivity(), SurfaceHolder.Callback {
     }
 
     private fun pasteToGuest() {
+        if (hello?.optBoolean("input", true) != true || closed) return
         val c = (getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).primaryClip ?: return
         val t = c.getItemAt(0)?.coerceToText(this)?.toString() ?: return
         if (hello?.optBoolean("clipboard") == true) session?.clipboard(t) else typeText(t)
@@ -1026,6 +1061,17 @@ class ConsoleActivity : AppCompatActivity(), SurfaceHolder.Callback {
         val rx = object : BroadcastReceiver() {
             override fun onReceive(c: Context, i: Intent) {
                 when (i.getStringExtra("cmd")) {
+                    "seed-clipboard" -> {
+                        val text = i.getStringExtra("text") ?: return
+                        (getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager)
+                            .setPrimaryClip(ClipData.newPlainText("test", text))
+                    }
+                    "inspect-clipboard" -> {
+                        val clip = (getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).primaryClip
+                        val text = clip?.getItemAt(0)?.text?.toString() ?: return
+                        val digest = java.security.MessageDigest.getInstance("SHA-256").digest(text.toByteArray())
+                        Log.i(TAG, "clipboard sha256=${digest.joinToString("") { "%02x".format(it) }}")
+                    }
                     "upload" -> {
                         val f = File(filesRoot(), "seed/" + (i.getStringExtra("name") ?: return))
                         if (f.isFile) { Log.i(TAG, "hook upload ${f.name} into '${files.path}'"); uploadUris(listOf(fileUri(f))) }

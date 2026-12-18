@@ -59,6 +59,7 @@ public struct SessionHello: Decodable, Equatable, Sendable {
     public var relative: Bool?
     public var gamepad: Bool?
     public var clipboard: Bool?
+    public var files: Bool?
     public var resize: Bool?
     public var mobile: MobileSettings?
     /// The node records this session (the VM's setting): shown all the time.

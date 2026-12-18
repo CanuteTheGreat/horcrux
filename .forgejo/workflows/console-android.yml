@@ -23,6 +23,7 @@ on:
       - 'ci/linux-test-image.py'
       - 'ci/build-guest-tools-*.sh'
       - 'crates/horcrux-vm/src/console/**'
+      - 'ci/mobile-console-guest.sh'
       - '.forgejo/workflows/console-android.yml'
   workflow_dispatch: {}
 
@@ -96,7 +97,7 @@ jobs:
           : > /tmp/placeholder-x64.msi
           MSI=/tmp/placeholder-x64.msi bash ci/build-guest-tools-iso.sh
           mkdir -p /tmp/hxw
-          python3 -u ci/linux-test-image.py /tmp/hxw/debian-test.qcow2
+          HXL_MOBILE=1 python3 -u ci/linux-test-image.py /tmp/hxw/debian-test.qcow2
 
       - name: Android SDK, NDK cross-builds of the core, Kotlin bindings
         run: |

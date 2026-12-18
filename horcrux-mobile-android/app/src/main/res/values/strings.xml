@@ -85,4 +85,14 @@
     <string name="print_dismiss">Dismiss</string>
     <string name="print_no_viewer">No app on this device can open PDF files. Use Save or Print.</string>
     <string name="print_failed">Cannot print this file: %1$s</string>
+    <string name="view_only_connect">Connect view only</string>
+    <string name="console_view_only">View only</string>
+    <string name="sessions">Sessions</string>
+    <string name="sessions_title">%1$s sessions</string>
+    <string name="sessions_empty">No active console sessions</string>
+    <string name="session_row">%1$s · %2$s · %3$s\n%4$s</string>
+    <string name="session_connected">Connected</string>
+    <string name="session_connecting">Connecting</string>
+    <string name="session_end_title">End the console session for %1$s?</string>
+    <string name="session_end">End session</string>
 </resources>

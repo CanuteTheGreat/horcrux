@@ -25,7 +25,7 @@ struct RootView: View {
                 .navigationDestination(for: Route.self) { r in
                     switch r {
                     case .vms: VmListView()
-                    case let .console(vm): ConsoleScreen(vm: vm)
+                    case let .console(vm, viewOnly): ConsoleScreen(vm: vm, viewOnly: viewOnly)
                     }
                 }
         }
@@ -44,7 +44,7 @@ struct RootView: View {
 
 enum Route: Hashable {
     case vms
-    case console(VmSummary)
+    case console(VmSummary, viewOnly: Bool = false)
 }
 
 /// Saved connection (no password: that is asked every time, or kept by iOS Passwords autofill).
@@ -267,9 +267,9 @@ final class AppModel: ObservableObject {
         path = []
     }
 
-    func target(for vm: VmSummary) -> ConsoleTarget? {
+    func target(for vm: VmSummary, viewOnly: Bool = false) -> ConsoleTarget? {
         guard let c = client, let t = c.token else { return nil }
         return ConsoleTarget(node: c.base, user: user, token: t, vm: vm.id,
-                             pinnedSHA256: trust.fingerprint(for: NodeAPI.trustKey(c.base)))
+                             pinnedSHA256: trust.fingerprint(for: NodeAPI.trustKey(c.base)), viewOnly: viewOnly)
     }
 }

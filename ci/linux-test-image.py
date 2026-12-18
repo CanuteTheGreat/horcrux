@@ -13,7 +13,7 @@ e2e proves that the node installs their .deb through the guest agent.
 
 Env: HXL_RELEASE (default trixie), HXL_DEBIAN_NUM (13), HXL_MIRROR
 (https://cloud.debian.org/images/cloud), HXL_CACHE (download cache dir,
-default next to OUT).
+default next to OUT). HXL_MOBILE=1 adds a headless X11 server, xrandr and xclip.
 """
 import hashlib
 import os
@@ -135,8 +135,9 @@ def main(out):
         raise SystemExit("FAIL no root shell on the serial console: " + text()[-1500:])
     # one marker per step; the arithmetic keeps the echo of the command
     # itself from matching
+    mobile_packages = " xserver-xorg-core xserver-xorg-video-dummy x11-xserver-utils xclip" if os.environ.get("HXL_MOBILE") == "1" else ""
     send("export DEBIAN_FRONTEND=noninteractive; apt-get update -q >/dev/null 2>&1; "
-         "apt-get install -y -q --no-install-recommends ffmpeg qemu-guest-agent cups cups-client cups-filters fdisk usbutils libusbredirhost1t64 pcscd libccid pcsc-tools >/tmp/apt.log 2>&1; "
+         f"apt-get install -y -q --no-install-recommends ffmpeg qemu-guest-agent cups cups-client cups-filters fdisk usbutils libusbredirhost1t64 pcscd libccid pcsc-tools{mobile_packages} >/tmp/apt.log 2>&1; "
          "echo HXL_$((40+2))_APT $?\n")
     if not wait("HXL_42_APT 0", 900):
         q.kill()

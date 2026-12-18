@@ -63,6 +63,12 @@ final class ScreenView: UIView, UIKeyInput {
         c.session.touch.viewSize = Pt(Double(bounds.width), Double(bounds.height))
         c.session.touch.screenScale = Double(window?.screen.scale ?? 2)
         applyZoom()
+        reportSize()
+    }
+
+    func reportSize() {
+        let scale = window?.screen.scale ?? 1
+        controller?.viewportChanged(width: Double(bounds.width * scale), height: Double(bounds.height * scale))
     }
 
     /// Zoom and pan: content point p shows at t + zoom * p (anchor top-left), the touch model's geometry.
@@ -107,7 +113,8 @@ final class ScreenView: UIView, UIKeyInput {
     func helloArrived() {
         layer.addSublayer(cursorLayer)
         applyZoom()
-        becomeFirstResponder() // hardware keys
+        if session?.hello?.viewOnly == false { becomeFirstResponder() }
+        reportSize()
     }
 
     // MARK: touches
@@ -368,6 +375,7 @@ struct ScreenRepresentable: UIViewControllerRepresentable {
 /// The console page: the screen, a slim toolbar, and the on-screen gamepad.
 struct ConsoleScreen: View {
     let vm: VmSummary
+    let viewOnly: Bool
     @EnvironmentObject var model: AppModel
     @StateObject private var c: ConsoleHolder = .init()
     @Environment(\.openURL) private var openURL
@@ -375,14 +383,14 @@ struct ConsoleScreen: View {
     var body: some View {
         Group {
             if let ctl = c.controller, ctl.available {
-                ConsoleBody(c: ctl)
+                ConsoleBody(c: ctl, target: model.target(for: vm, viewOnly: viewOnly), vmName: vm.name)
             } else {
                 unavailable
             }
         }
         .navigationTitle(vm.name)
         .navigationBarTitleDisplayMode(.inline)
-        .onAppear { c.start(model.target(for: vm)) }
+        .onAppear { c.start(model.target(for: vm, viewOnly: viewOnly)) }
         .onDisappear { c.stop() }
     }
 
@@ -421,6 +429,10 @@ final class ConsoleHolder: ObservableObject {
 
 struct ConsoleBody: View {
     @ObservedObject var c: ConsoleController
+    let target: ConsoleTarget?
+    let vmName: String
+    @State private var showFiles = false
+    @State private var showSessions = false
 
     var body: some View {
         ZStack(alignment: .top) {
@@ -436,13 +448,30 @@ struct ConsoleBody: View {
             ToolbarItemGroup(placement: .topBarTrailing) {
                 Button { c.keyboardOn.toggle() } label: { Image(systemName: c.keyboardOn ? "keyboard.chevron.compact.down" : "keyboard") }
                     .accessibilityIdentifier("btn-kbd").accessibilityLabel("Keyboard")
+                    .disabled(c.viewOnly)
                 Button { c.toggleMode() } label: {
                     Image(systemName: c.session.touch.mode == .trackpad ? "rectangle.and.hand.point.up.left" : "hand.point.up.left")
                 }
                 .accessibilityIdentifier("btn-mode").accessibilityLabel(c.session.touch.mode == .trackpad ? "Trackpad mode" : "Touch mode")
                 Menu {
-                    Button("Ctrl+Alt+Del") { c.session.input.ctrlAltDel() }
-                    Button(c.padVisible ? "Hide gamepad" : "Show gamepad") { c.padOn = !c.padVisible }
+                    if !c.viewOnly {
+                        Button("Ctrl+Alt+Del") { c.session.input.ctrlAltDel() }
+                        Button(c.padVisible ? "Hide gamepad" : "Show gamepad") { c.padOn = !c.padVisible }
+                    }
+                    if c.clipboardAvailable && !c.viewOnly {
+                        Button("Send clipboard") { c.sendClipboard() }
+                            .accessibilityIdentifier("send-clipboard")
+                    }
+                    #if canImport(HorcruxClientCore)
+                    if target != nil {
+                        Button("Sessions") { c.keyboardOn = false; showSessions = true }
+                            .accessibilityIdentifier("btn-sessions")
+                    }
+                    if c.filesAvailable {
+                        Button("Files") { c.keyboardOn = false; showFiles = true }
+                            .accessibilityIdentifier("btn-files")
+                    }
+                    #endif
                     Button(c.session.saver.on ? "Data saver: on (\(c.session.saver.why))" : "Data saver: off (\(c.session.saver.why))") { c.toggleSaver() }
                         .accessibilityIdentifier("btn-saver")
                     if c.zoomed { Button("Fit to screen") { c.session.touch.fitToScreen() } }
@@ -450,6 +479,13 @@ struct ConsoleBody: View {
                     .accessibilityIdentifier("btn-more")
             }
         }
+        #if canImport(HorcruxClientCore)
+        .sheet(isPresented: $showFiles) { FilesView(files: c.files) }
+        .sheet(isPresented: $showSessions) {
+            if let target { SessionsView(target: target, title: vmName) }
+        }
+        #endif
+        .onChange(of: c.keyboardOn) { _, on in if !on { c.screen?.reportSize() } }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             Text(c.statusText).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
                 .padding(.horizontal, 8).padding(.vertical, 2)

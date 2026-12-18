@@ -3,6 +3,8 @@
 
   qa-node.py ensure <envfile>   sign in, make sure the QA VM exists and runs and its console is available, then write
                                 <envfile> (HXC_QA_NODE, HXC_QA_FP, HXC_QA_USER, HXC_QA_PASSWORD, HXC_QA_VM)
+  qa-node.py ensure-mobile <envfile>  create the disposable Debian guest used by the mobile parity test
+  qa-node.py cleanup-mobile           remove that run’s disposable guest
   qa-node.py sessions           print the QA VM's console sessions (node-side stats) as JSON
 
 Input (CI secrets; see ci/ios/qa-node-provision.sh for the node side):
@@ -20,6 +22,8 @@ before it trusts it. Nothing secret is printed.
 import hashlib
 import json
 import os
+import pathlib
+import shlex
 import socket
 import ssl
 import sys
@@ -55,14 +59,14 @@ def pinned_ok():
     return fingerprint() == FP
 
 
-def call(method, path, body=None, token=None, ok=(200, 201, 202, 204)):
+def call(method, path, body=None, token=None, ok=(200, 201, 202, 204), timeout=60):
     data = json.dumps(body).encode() if body is not None else None
     r = urllib.request.Request(NODE + "/api" + path, data=data, method=method)
     r.add_header("Content-Type", "application/json")
     if token:
         r.add_header("Authorization", "Bearer " + token)
     try:
-        with urllib.request.urlopen(r, context=CTX, timeout=60) as resp:
+        with urllib.request.urlopen(r, context=CTX, timeout=timeout) as resp:
             status, text = resp.status, resp.read().decode()
     except urllib.error.HTTPError as e:
         status, text = e.code, e.read().decode(errors="replace")
@@ -122,11 +126,70 @@ def ensure():
     if not pinned_ok():
         raise SystemExit("QA NODE FAIL: the node's certificate changed during the run")
     print(f"qa-node: {VM} running, console available, node certificate SHA-256 {FP}", flush=True)
-    with open(sys.argv[2], "w") as f:
+    write_env(sys.argv[2], VM)
+
+
+def write_env(path, vm):
+    fd = os.open(path, os.O_CREAT | os.O_WRONLY | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
         for k, val in (("HXC_QA_NODE", NODE), ("HXC_QA_FP", FP), ("HXC_QA_USER", USER), ("HXC_QA_PASSWORD", PASSWORD),
-                       ("HXC_QA_VM", VM)):
-            f.write(f"{k}={val}\n")
-    os.chmod(sys.argv[2], 0o600)
+                       ("HXC_QA_VM", vm)):
+            f.write(f"{k}={shlex.quote(val)}\n")
+
+
+def mobile_vm():
+    vm = os.environ["HXC_QA_MOBILE_VM"]
+    if not vm.startswith("ios-mobile-") or not vm.removeprefix("ios-mobile-").isalnum():
+        raise SystemExit("QA NODE FAIL: expected a disposable ios-mobile-* VM id")
+    return vm
+
+
+def ensure_mobile(path):
+    vm = mobile_vm()
+    image = os.environ["HXC_QA_MOBILE_IMAGE"]
+    tok = login()
+    call("POST", "/vms", {
+        "id": vm, "name": vm, "hypervisor": "qemu", "architecture": "x86_64",
+        "cpus": 2, "memory": 1536, "disk_size": 8, "status": "stopped",
+        "display": {"protocol": "vnc", "video": "std", "sound": "none"},
+        "hardware": {"nets": [], "boot": ["disk"], "guest_agent": True},
+    }, token=tok)
+    # Record ownership only after the create succeeds, so the caller can always clean up its VM.
+    write_env(path, vm)
+    call("POST", f"/vms/{vm}/import-disk", {"source": image}, token=tok, timeout=900)
+    call("POST", f"/vms/{vm}/start", token=tok)
+    endpoint = f"/vms/{vm}/console/guest-tools"
+    for _ in range(60):
+        _, info = call("GET", endpoint, token=tok)
+        if info.get("guest_agent"):
+            break
+        time.sleep(5)
+    else:
+        raise SystemExit("QA NODE FAIL: QEMU guest agent did not answer")
+    fixture = (pathlib.Path(__file__).resolve().parents[1] / "mobile-console-guest.sh").read_text()
+    _, result = call("POST", f"/vms/{vm}/guest-exec",
+                     {"path": "/bin/sh", "args": ["-c", fixture], "timeout_secs": 90},
+                     token=tok, timeout=120)
+    if result.get("exit_code") != 0:
+        raise SystemExit("QA NODE FAIL: the mobile clipboard and display fixture did not start")
+    call("POST", endpoint + "/install", {}, token=tok, ok=(202,))
+    for _ in range(120):
+        _, info = call("GET", endpoint, token=tok)
+        status = info["last_install"]["state"]
+        if status == "installed":
+            print(f"qa-node: {vm} ready for mobile parity", flush=True)
+            return
+        if status != "installing":
+            break
+        time.sleep(5)
+    raise SystemExit("QA NODE FAIL: guest tools did not install from the configured tools CD")
+
+
+def cleanup_mobile():
+    vm = mobile_vm()
+    tok = login()
+    call("POST", f"/vms/{vm}/stop", token=tok, ok=None)
+    call("DELETE", f"/vms/{vm}", token=tok)
 
 
 def sessions():
@@ -139,6 +202,10 @@ if __name__ == "__main__":
     cmd = sys.argv[1] if len(sys.argv) > 1 else ""
     if cmd == "ensure" and len(sys.argv) == 3:
         ensure()
+    elif cmd == "ensure-mobile" and len(sys.argv) == 3:
+        ensure_mobile(sys.argv[2])
+    elif cmd == "cleanup-mobile":
+        cleanup_mobile()
     elif cmd == "sessions":
         sessions()
     else:

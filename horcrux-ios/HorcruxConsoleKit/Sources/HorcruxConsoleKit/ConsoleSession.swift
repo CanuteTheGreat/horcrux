@@ -128,7 +128,9 @@ public final class ConsoleSession {
 
     /// The guest screen should follow the view (guest tools can resize): pixel size, even numbers.
     public func requestResize(widthPx: Double, heightPx: Double) {
-        guard hello?.resize == true else { return }
+        guard hello?.resize == true, hello?.viewOnly == false,
+              widthPx.isFinite, heightPx.isFinite,
+              (64 ... Double(Int32.max)).contains(widthPx), (64 ... Double(Int32.max)).contains(heightPx) else { return }
         sink?.send(.ctl, .text(Ctl.resize(width: Int(widthPx) & ~1, height: Int(heightPx) & ~1)))
     }
 
