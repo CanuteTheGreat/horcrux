@@ -1970,7 +1970,7 @@ jobs:
             sleep 15
           done
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
-            build-essential clang libxkbcommon-dev libavcodec-dev libx264-dev ffmpeg
+            build-essential clang mold libxkbcommon-dev libavcodec-dev libx264-dev ffmpeg
       - name: Cache cargo
         uses: actions/cache@v4
         with:
