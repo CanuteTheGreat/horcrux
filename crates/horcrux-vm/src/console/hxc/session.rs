@@ -1051,8 +1051,12 @@ async fn guest_task(
             // but its capabilities are the newer ones (input devices made
             // ready in between)
             gproto::Msg::Hello(h) if linked_at.elapsed() < Duration::from_secs(2) => {
-                let was = (ctx.guest_can(|c| c.files), ctx.guest_can(|c| c.print));
-                let now = (h.caps.files, h.caps.print);
+                let was = (
+                    ctx.guest_can(|c| c.files),
+                    ctx.guest_can(|c| c.print),
+                    ctx.guest_can(|c| c.clipboard),
+                );
+                let now = (h.caps.files, h.caps.print, h.caps.clipboard);
                 if let Ok(mut g) = ctx.guest_caps.lock() {
                     *g = Some(h.caps);
                 }
@@ -1062,8 +1066,12 @@ async fn guest_task(
                 }
             }
             gproto::Msg::Hello(h) => {
-                let was = (ctx.guest_can(|c| c.files), ctx.guest_can(|c| c.print));
-                let now = (h.caps.files, h.caps.print);
+                let was = (
+                    ctx.guest_can(|c| c.files),
+                    ctx.guest_can(|c| c.print),
+                    ctx.guest_can(|c| c.clipboard),
+                );
+                let now = (h.caps.files, h.caps.print, h.caps.clipboard);
                 if let Ok(mut g) = ctx.guest_caps.lock() {
                     *g = Some(h.caps);
                 }

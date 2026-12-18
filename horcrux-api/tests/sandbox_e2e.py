@@ -267,8 +267,9 @@ def exercise(bin_path, image, root):
                 check(wait(lambda: gone(ui_session)), "one click opens the desktop from the VM list")
                 page = console.new_page()
             page.goto(BASE + b["console_url"])
-            # The hello message reports guest-tools clipboard support as of connect time; a freshly
-            # resumed guest may not have announced it yet, so reconnect until it does.
+            # A disposable desktop is destroyed when its console closes, so the console cannot be
+            # reconnected to wait for the guest tools: the session re-sends its hello when the
+            # guest announces clipboard support late, and the page must pick that up.
             deadline = time.monotonic() + 120
             while True:
                 # An idle desktop encodes few frames: wiggle the pointer so some arrive.
@@ -277,15 +278,14 @@ def exercise(bin_path, image, root):
                     if page.evaluate("window.hxc?.framesDecoded > 3 || window.hxc?.state === 'failed'"):
                         break
                     time.sleep(0.5)
-                if (page.evaluate("window.hxc.framesDecoded") > 3 and
-                        page.evaluate("window.hxc.hello.clipboard") is True):
+                if (page.evaluate("window.hxc?.framesDecoded") > 3 and
+                        page.evaluate("window.hxc?.hello?.clipboard") is True):
                     break
                 if time.monotonic() >= deadline:
                     raise AssertionError(
                       f"console of the clipboard sandbox streams frames with clipboard "
-                      f"({page.evaluate('window.hxc.lastError')}, {page.evaluate('JSON.stringify(window.hxc.hello)')[:200]})")
-                time.sleep(3)
-                page.goto(BASE + b["console_url"])
+                      f"({page.evaluate('window.hxc?.lastError')}, {page.evaluate('JSON.stringify(window.hxc?.hello)')[:200]})")
+                time.sleep(1)
             check(True, "console of the clipboard sandbox streams frames with clipboard")
             clip = "runuser -u sandbox -- env DISPLAY=:0 XAUTHORITY=/home/sandbox/.Xauthority xclip -selection clipboard -o"
             page.evaluate("window.hxc.sendClipboard('sandbox clipboard works')")
