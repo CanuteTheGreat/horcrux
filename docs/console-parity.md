@@ -1,0 +1,85 @@
+# Horcrux Console parity matrix
+
+Scope (Ron, 2026-12-17): the Horcrux Console is the remote-access client for Horcrux guests and nodes. It is not a standalone
+remote-desktop product: rows that only make sense for connecting to arbitrary non-Horcrux machines (a standalone host agent,
+shadowing a physical desktop, Active Directory/LDAP single sign-on to a foreign server, RemoteApp-style published apps,
+NoMachine Cloud Server gateways) are left out. The bar still comes from NoMachine Enterprise Desktop and Microsoft RDP
+(MS-RDPBCGR and the Windows App / Remote Desktop clients), judged on the features that matter when the other end is a Horcrux guest.
+
+Sources for the reference columns (read 2026-12-17): NoMachine Enterprise Desktop product and knowledge-base pages
+(USB forwarding in both directions, multi-monitor with switch view, microphone/webcam sharing, printer export both ways,
+session recording, web access) and Microsoft Learn "Configure device redirections" / "Compare the clients: redirections"
+(clipboard, drives, printers, USB, camera, microphone, audio, multi-monitor, smart card, dynamic resolution).
+
+How cells were judged: from the code and its tests in this repository at the commit named below, not from the design doc.
+
+| mark | meaning |
+|---|---|
+| **T** | works, and a test exercises the real effect (named in the notes) |
+| **P** | implemented but not tested end to end on that platform, or only part of the feature |
+| **-** | missing |
+| n/a | not applicable to the platform |
+
+Platforms: **Web** (browser client served by the node, `crates/horcrux-vm/src/console/hxc/client.html`), **Lin / Win / Mac**
+(`horcrux-desktop`, binary `horcrux-console`; one Rust code base on winit + the OS decoder), **And** (`horcrux-mobile-android`,
+Kotlin over the Rust core), **iOS** (`horcrux-ios`, Swift over the same core).
+
+## Matrix
+
+| Feature | NoMachine Ent. | MS RDP | Web | Lin | Win | Mac | And | iOS | Notes |
+|---|---|---|---|---|---|---|---|---|---|
+| **Display** | | | | | | | | | |
+| Video decode (H.264) | yes | yes | T | T | T | P | T | P | Web: hx_console_e2e. Lin: hx_console_files_native / hx_local_viewer_e2e (libavcodec). Win: hx_console_desktop_win_e2e (Media Foundation, decoded frames asserted). Mac: VideoToolbox, install + `--self-test` in the release workflow only. And: hx_console_android_e2e (decoded count). iOS: HorcruxConsoleKit H264DecoderTests, app test on a Mac runner only. |
+| Dynamic resolution (guest follows window) | yes | yes | T | - | - | - | P | - | Node `ctl resize` -> guest tools (hx_console_guest_e2e, Windows and Linux guests). Web sends it on window resize. Android sends `resize` from a layout runnable (no assertion). The desktop client never sends `resize` (only `display refresh_hz`); iOS has no call. |
+| Multi-monitor (several guest displays, client shows them) | yes | yes | - | - | - | - | - | - | The node accepts `resize` with `monitors[]` and Windows IDD / Linux xrandr report layouts back (`guest_layout`; unit tests in guest-tools `linux/session.rs`), but capture streams the first monitor only (`linux/video.rs`), and no client draws more than one. Missing end to end. |
+| High refresh / low latency pacing | yes | partial | T | P | P | P | P | P | Latency measured in hx_console_e2e (web) and the Windows e2e; desktop sends `display` refresh. |
+| Adaptive bitrate / link adaptation | yes | yes | T | P | P | P | T | P | Node: TWCC-driven `abr.rs` (WAN e2e hx_console_wan_e2e, netem). Mobile data saver caps kbps/fps (hx_console_mobile_e2e, android e2e). No client UI for a manual quality slider on any platform. |
+| Client-side cursor shape | yes | yes | T | - | - | - | P | P | Desktop ignores `cursor` channel messages (`FromSession::Cursor`). Mobile draws a trackpad pointer from cursor positions only. |
+| Full screen | yes | yes | T | P | P | P | n/a | n/a | Desktop `fullscreen` setting, no e2e. |
+| **Input** | | | | | | | | | |
+| Keyboard (incl. pre-OS screens) | yes | yes | T | T | T | P | T | P | hx_console_e2e (before and after OS), desktop win e2e (keystrokes echoed), android e2e (20+ keys). |
+| Pointer, buttons, wheel | yes | yes | T | T | T | P | T | P | Same suites; mobile gestures in hx_console_mobile_e2e. |
+| Raw / relative mouse, pointer lock | yes | partial | T | P | P | P | n/a | n/a | Node route to guest tools tested in guest e2e; desktop grab code has no e2e. |
+| Gamepad | no | no | T | P | T | P | T | P | Windows virtual HID pad: Win e2e `gamepad_rx`. Android e2e `gamepad_rx`. Desktop Linux (evdev) / macOS (GameController) not run in CI. |
+| Touch / trackpad modes | n/a | yes | T | n/a | n/a | n/a | T | P | hx_console_mobile_e2e (web + Android emulation); iOS TouchModelTests. |
+| **Redirection** | | | | | | | | | |
+| Clipboard (text, both ways) | yes | yes | T | - | - | - | P | P | Web: hx_console_guest_e2e both directions. Android `onClip`/`clipboard`; iOS `onClip`. Desktop drops `Clip` (main.rs `FromSession::Clip(_) => {}`) and never sends `ToSession::Clip`. Clipboard images/files: none. |
+| File transfer (upload, download, browse) | yes | yes (drives) | T | T | P | P | T | - | Web + Lin: hx_console_guest_e2e / hx_console_files_native. Android: files sheet in the android e2e. iOS: transport hook only, no UI. Win/Mac: shared code, no e2e. |
+| Printing (guest printer -> client) | yes | yes | T | T | P | P | P | - | Guest virtual PDF printer, job delivered over `files` (guest e2e, native files e2e). Android hands the PDF to the system print UI (PrintNotice/PdfPrintAdapter), not tested. |
+| Audio out (guest -> client) | yes | yes | T | - | - | - | T | P | Web: hx_console_e2e packets>50; Android AudioPlayer. Desktop client sets `audio: false` and drops `Audio`. iOS decodes Opus with AudioToolbox, no test. |
+| Audio in (client microphone -> guest) | yes | yes | - | - | - | - | - | - | The `VM.Console.Audio.Mic` privilege and `allow_mic` flag exist; nothing carries microphone audio. |
+| USB device redirection | yes | yes | - | - | - | - | - | - | `VM.Console.USB` privilege and `allow_usb` flag exist (`console_grant.rs`), no transport, no guest side, no client. SPICE fallback only requests `enable-usbredir=1` in a generated file. |
+| Webcam redirection | yes | yes | - | - | - | - | - | - | Not started. |
+| Smart card | yes | yes | - | - | - | - | - | - | Not started. |
+| **Sessions** | | | | | | | | | |
+| Reconnect / resume after link loss, failover, migration | yes | yes | T | T | P | P | P | P | Cluster resume grant (hx_console_cluster_e2e, web browser + desktop `--hold-until-resumes`). Android/iOS show "reconnecting" from `ctl`; no e2e of a drop. |
+| Session list (who is connected to this guest) | yes | yes | - | - | - | - | - | - | Node `GET /api/console/<vm>/hxc/sessions` exists and is tested (hx_console_e2e); the only consumer is the headless desktop report (its own session's counters). No client lists other users' sessions. |
+| End another session | yes | yes | - | - | - | - | - | - | Node `DELETE .../sessions/<id>` exists (`stop_session`); no client surface and no e2e of a user-driven kick. |
+| View-only / shadow (watch without input) | yes | yes | T | - | - | - | P | P | Enforced by the node when the user lacks VM.Console.Input (hx_console_e2e: input_denied, nothing changes). A user with input cannot ask for a view-only session; iOS/Android show "view only" from `hello.input`. |
+| Several users on one guest | yes | restricted | T | T | T | T | T | T | Broker shares one QEMU D-Bus control; hx_console_e2e opens two sessions (admin + view-only user). |
+| Session recording (audit) | yes | no | T | n/a | n/a | n/a | n/a | n/a | Node-side, opt-in; hx_console_record_e2e; clients show a REC marker (iOS, web). |
+| **Connection & security** | | | | | | | | | |
+| TLS pinning / CA, login, SSO via node (PAM/OIDC) | yes | yes | T | T | T | P | T | P | Certificate fingerprint dialog tested on Android and desktop connection window. |
+| WAN through relay (UDP, TCP, TLS 443) | yes | yes | T | T | P | P | T | P | hx_console_wan_e2e; `horcrux-turn` relay; Android demo-node run via TURN-over-TLS. |
+| Links `horcrux-console://` + app registration | n/a | n/a | T | T | T | P | T | P | MSI/pkg install tests in console-desktop-release. |
+| **Delivery** | | | | | | | | | |
+| Packages / stores | yes | yes | n/a | T | T | P | P | P | Linux deb/rpm/tar, Windows MSI (install test on the Windows runner), macOS pkg (Tart VM install test; not notarised), Android closed testing track, iOS waits for Apple enrollment. |
+
+## Reading the matrix
+
+The platform that matters most for the "compete with NoMachine/RDP" bar is the desktop client, and it is the thinnest: it has no clipboard,
+no audio, no cursor shape and no dynamic resolution, although the node, the web client and the mobile apps already have most of them.
+Multi-monitor, microphone, USB, webcam and smart card are missing everywhere.
+
+## Gaps in order of user value (plan)
+
+1. Desktop client: clipboard (text, both ways) and dynamic resolution. Small, client-only, protocol exists.
+2. Desktop client: audio playback; microphone path (client capture -> `audio_in` channel -> guest tools virtual source) once for the core, then per platform.
+3. Session management in the core: list and end sessions, request a view-only session, exposed in the desktop client and FFI (Android/iOS call the same core).
+4. Multi-monitor: capture of every monitor in the guest tools (one stream per monitor or a composited layout), `monitors` in the ticket hello, desktop: one window per monitor or span; web/mobile: monitor switcher.
+5. USB redirection: node-side usbredir bridge on the VM (QEMU `usb-redir` over a chardev bridged to a `usb` data channel), client side per platform (libusb on desktop, UsbManager on Android; iOS has no raw USB access).
+6. Webcam, smart card: after USB (both ride on it or on dedicated channels).
+7. Client-side cursor shape on desktop; manual quality control.
+
+Each landed feature adds its real-effect check to the existing harness (`hx_console_e2e`, `hx_console_guest_e2e`, `hx_console_files_native`,
+the Windows desktop e2e, `hx_console_android_e2e`) and a row update here.
