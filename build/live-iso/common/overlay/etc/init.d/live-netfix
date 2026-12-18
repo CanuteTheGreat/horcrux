@@ -1,0 +1,14 @@
+#!/sbin/openrc-run
+# Network safety net, every boot, before dhcpcd (the systemd twin live-netfix.service runs the same program):
+# dhcpcd.conf layout (noipv4ll + denyinterfaces in the global part), port roles found again by MAC when a NIC got another name.
+# Never fails the boot: it is the second line of defence, the product's own boot pass is the first.
+description="Network repair pass (dhcpcd.conf layout, port roles by MAC)"
+depend() {
+	need localmount
+	before dhcpcd net
+}
+start() {
+	ebegin "Checking the network configuration"
+	PYTHONPATH=/usr/lib/live-installer python3 -m liveinst.netfix
+	eend 0
+}

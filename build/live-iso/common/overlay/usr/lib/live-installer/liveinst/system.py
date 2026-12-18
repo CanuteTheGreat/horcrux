@@ -7,7 +7,7 @@ import shutil
 import subprocess
 import time
 
-from . import answermatch, arch, hwprofile, initsys, luksroot, netlayout, netvirt, portageperms, portableswap, secretcheck, sshunlock, testmachine, tpmunlock, updchan, zfsswap
+from . import answermatch, arch, hwprofile, initsys, luksroot, netdiag, netlayout, netvirt, portageperms, portableswap, secretcheck, sshunlock, testmachine, tpmunlock, updchan, zfsswap
 
 LOG = "/var/log/live-installer.log"
 
@@ -1157,6 +1157,7 @@ class Installer:
             t2.preflight(self, layer_kernel=any(l["id"] == "apple-t2" and l.get("kernel", {}).get("packages") for l in self.hw_layers))
             t2.capture_firmware(self)   # the Mac's own Wi-Fi/BT firmware, read BEFORE the disk (and its EFI partition) is erased
         stages.run_stages(self)
+        self.selftest_network()
         self.prog(100, "Done")
 
     # per-stage entry points (stages.Stage.apply calls stage_<id>)
@@ -1435,6 +1436,9 @@ class Installer:
             if s_ == "sshd" or s_ in c["services_off"]:
                 continue
             initsys.enable(self, s_, "default")
+        # second line of defence for the network: before dhcpcd, every boot (dhcpcd.conf layout, ports found again by MAC)
+        if initsys.installed(self, "live-netfix"):
+            initsys.enable(self, "live-netfix", "boot")
         self.cfg_clock()
         # serial console keeps working when the installer was driven over a serial line
         if arch.serial_console():
@@ -1650,7 +1654,12 @@ class Installer:
             dh += ["", "# Wi-Fi: wpa_supplicant (started by dhcpcd's hook on the Wi-Fi interface) + dhcpcd, or NetworkManager on a desktop"]
         existing = read(f"{self.target}/etc/dhcpcd.conf")
         generated = "\n".join(dh) + "\n"
-        self.write("/etc/dhcpcd.conf", generated + existing if store_net else (existing + "\n" if existing else "") + generated)
+        conf = generated + existing if store_net else (existing + "\n" if existing else "") + generated
+        if p["network_mode"] == "wan-lan":
+            # the LAN/OPT ports are addressed by the product, never by the system dhcpcd: noipv4ll + denyinterfaces in the GLOBAL part
+            # (a denyinterfaces line below an `interface` block is silently ignored by dhcpcd)
+            conf = netdiag.dhcpcd_normalise(conf, deny=[x for x in [netvirt.device(c["lan"]) or c["lan"].get("iface")] + list(c.get("opt") or []) if x])
+        self.write("/etc/dhcpcd.conf", conf)
         if wifi and initsys.installed(self, "NetworkManager"):
             # NetworkManager machine (desktop editions, Surface profile; wpa_supplicant backend, iwd is not enabled there): carry the Wi-Fi over as an NM keyfile that is NOT pinned to the live
             # system's interface name (wlan0 vs wlp1s0 differs on the installed system), mode 600, autoconnect
@@ -1667,6 +1676,44 @@ class Installer:
         if p["network_mode"] == "wan-lan":
             self.write_roles()
         self.write_update_channel()
+
+    def selftest_network(self):
+        """Before the installer reports success: read back what it wrote for the network and prove it is what the installed system needs.
+        Repairs the dhcpcd.conf layout itself; refuses (InstallError, plain words) only for what would leave the box unreachable."""
+        c, p, T = self.c, self.p, self.target
+        if not os.path.isdir(T):
+            return
+        bad, warn = [], []
+        path = f"{T}/etc/dhcpcd.conf"
+        txt = read(path)
+        if p["network_mode"] == "wan-lan":
+            lan = c["lan"].get("iface") or ""
+            deny = [x for x in [netvirt.device(c["lan"]) or lan] + list(c.get("opt") or []) if x]
+            probs = netdiag.dhcpcd_problems(txt, deny)
+            if probs:
+                self.write("/etc/dhcpcd.conf", netdiag.dhcpcd_normalise(txt, deny=deny))
+                probs = netdiag.dhcpcd_problems(read(path), deny)
+                self.log("self-test: dhcpcd.conf layout repaired")
+            bad += [x for x in probs]
+            wan = c["wan"].get("iface") or ""
+            if wan and wan == lan:
+                bad.append("WAN and LAN are the same port")
+            if lan and (netdiag.is_link_local(c["lan"].get("address", "")) or not c["lan"].get("address")) and not netvirt.device(c["lan"]):
+                warn.append("the LAN port has no address of its own: LAN clients will not get an address")
+            ports = read(f"{T}/etc/live-installer/ports.json")
+            try:
+                rec = json.loads(ports or "{}")
+            except ValueError:
+                rec = {}
+            if lan and not (rec.get("LAN") or {}).get("mac"):
+                warn.append("the MAC address of the LAN port was not recorded: a renamed port cannot be found again at boot")
+        if not initsys.exists("live-netfix", T) and not initsys.exists("live-netfix", "/"):
+            warn.append("the boot-time network repair service is not part of this image")
+        for w in warn:
+            self.log("self-test: warning: " + w)
+        if bad:
+            raise InstallError("network self-test failed, the installed system would not come up on the network: " + "; ".join(bad))
+        self.log("self-test: network configuration read back from the installed system and verified")
 
     def write_update_channel(self):
         """the update channel picked at install, into the product's config file ([update] channel; updchan.py)"""
@@ -1712,6 +1759,11 @@ class Installer:
             self.log("OPT interfaces: " + ", ".join(f"OPT{i}={o}" for i, o in enumerate(c["opt"], 1)))
         self.run(["chgrp", "patronus", "/etc/patronus/patronus.toml"], chroot=True, check=False)
         self.run(["chmod", "0640", "/etc/patronus/patronus.toml"], chroot=True, check=False)
+        # role -> name + MAC: a NIC that gets another name after the install (new kernel, other slot) is found again by its MAC
+        mac = {n["name"]: n.get("mac", "") for n in sh_nics()}
+        roles = {k: v for k, v in [("WAN", wan), ("LAN", lan)] + [(f"OPT{i}", o) for i, o in enumerate(c.get("opt") or [], 1)] if v}
+        self.write("/etc/live-installer/ports.json", json.dumps({r: {"name": n, "mac": mac.get(n) or read(f"/sys/class/net/{n}/address")}
+                                                               for r, n in roles.items()}, indent=1) + "\n")
 
     # -- boot loader ------------------------------------------------------------------
     def bootloader(self):
@@ -1822,6 +1874,13 @@ menuentry "{self.p['title']} (ZFS root)" {{
         if self.luks():
             luksroot.finish_stage(self)
         self.log("install finished")
+
+
+def sh_nics():
+    try:
+        return list_nics()
+    except OSError:
+        return []
 
 
 def fsuuid(dev):

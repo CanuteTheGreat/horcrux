@@ -42,6 +42,7 @@ UNIT_MAP = {
     "swap": (),                       # fstab swap entries become swap units
     "sysklogd": (),                   # journald
     "zram-init": ("zram-swap.service",),
+    "live-netfix": ("live-netfix.service",),
     "cupsd": ("cups.service",),
     # display-manager / xdm: OpenRC's generic DM script; on systemd the DM's own unit (enabling it creates the display-manager.service
     # alias), resolved per target by enable() (DISPLAY_MANAGERS)

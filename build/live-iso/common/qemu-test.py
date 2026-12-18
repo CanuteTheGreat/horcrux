@@ -1290,16 +1290,21 @@ class Runner:
         if a.headless_gates:
             args += ["-rtc", f"base={self.rtc_base}"]     # every boot (live and installed) starts with a hardware clock MONTHS off
         nic = A["nic"]
+        fault = getattr(self, "fault", "")
+        # rename: the same NICs (same MACs) on other PCI slots, so the installed system sees new interface names (enp0sN)
+        slot = (lambda n: f",addr=0x{0x10 + n:x}") if fault == "rename" and ARCH == "x86_64" else (lambda n: "")
         if a.project == "horcrux":
             ip = self.guest_ip(installed)
             args += ["-netdev", f"user,id=n0,hostfwd=tcp:{FWD_BIND}:{FWD_WEB}-{ip}:{self.P['port']},hostfwd=tcp:{FWD_BIND}:{FWD_SSH}-{ip}:22",
-                     "-device", f"{nic},netdev=n0,mac=52:54:00:00:00:01"]
+                     "-device", f"{nic},netdev=n0,mac=52:54:00:00:00:01{slot(1)}"]
         else:
             # n0 = WAN (QEMU user net, DHCP), n1 = LAN (own user net; the firewall's LAN address is static)
             wan = f"hostfwd=tcp:{FWD_BIND}:{FWD_WAN}-10.0.2.15:{self.P['port']},hostfwd=tcp:{FWD_BIND}:{FWD_SSH + 1}-10.0.2.15:22"
-            args += ["-netdev", f"user,id=n0,{wan}", "-device", f"{nic},netdev=n0,mac=52:54:00:00:00:01",
+            # swap: the two cables exchanged (the WAN card now sits on the LAN network and the other way round)
+            d0, d1 = ("n1", "n0") if fault == "swap" else ("n0", "n1")
+            args += ["-netdev", f"user,id=n0,{wan}", "-device", f"{nic},netdev={d0},mac=52:54:00:00:00:01{slot(1)}",
                      "-netdev", f"user,id=n1,net=10.77.0.0/24,host=10.77.0.2,hostfwd=tcp:{FWD_BIND}:{FWD_WEB}-{a.lan_ip}:{self.P['port']},hostfwd=tcp:{FWD_BIND}:{FWD_SSH}-{a.lan_ip}:22",
-                     "-device", f"{nic},netdev=n1,mac=52:54:00:00:00:02"]
+                     "-device", f"{nic},netdev={d1},mac=52:54:00:00:00:02{slot(2)}"]
         if getattr(self, "tpm_ctrl", None):
             self.tpm_ctrl = self.ensure_swtpm("tpm2" if self.tpm_ctrl == getattr(self, "tpm_socks", {}).get("tpm2") else "tpm")
             args += ["-chardev", f"socket,id=chrtpm,path={self.tpm_ctrl}", "-tpmdev", "emulator,id=tpm0,chardev=chrtpm",
@@ -1371,6 +1376,8 @@ class Runner:
                 self.restart_phase(nvars)
             if a.tpm == "swtpm" and a.tpm_negative:
                 self.tpm_negative_phase(nvars)
+            for f in [x for x in a.net_faults.split(",") if x]:
+                self.netfault_phase(nvars, f)
         finally:
             if self.shots:
                 json.dump(self.shots, open(f"{a.out}/gui-shots.json", "w"), indent=1)
@@ -2655,6 +2662,105 @@ class Runner:
             if vm.alive():
                 vm.p.kill()
 
+    NETFAULT_BREAK = r"""
+set -e
+LAN=$(sed -n 's/^lan_interface *= *"\(.*\)"/\1/p' /etc/patronus/patronus.toml | head -1)
+# the akfirewall state: no global noipv4ll / denyinterfaces, a denyinterfaces BELOW an interface block (dhcpcd ignores it), the LAN on 169.254
+python3 - "$LAN" <<'PY'
+import re, sys
+lan = sys.argv[1]
+t = open("/etc/dhcpcd.conf").read()
+t = re.sub(r"(?ms)^# BEGIN (live-installer-net|patronus-managed).*?^# END \1\n?", "", t)
+t = re.sub(r"(?m)^(noipv4ll|denyinterfaces .*)\n", "", t)
+t += "\ninterface %s\nstatic ip_address=%s/24\ndenyinterfaces %s\n" % (lan, sys.argv[2] if len(sys.argv) > 2 else "10.77.0.1", lan)
+open("/etc/dhcpcd.conf", "w").write(t)
+PY
+sync
+"""
+
+    def netfault_phase(self, nvars, fault):
+        """Boot the INSTALLED disk with one network fault and require a working LAN or a console message that names the fix.
+        no-lan-address: dhcpcd.conf put back into the broken layout of a real user report (the LAN port ends on 169.254 and gets no
+          DHCP service); after the reboot the boot passes must have repaired it (layout normalised, LAN address back, web UI on the LAN).
+        rename: the NICs sit on other PCI slots (new interface names, same MACs); roles follow the MACs.
+        swap: the cables exchanged; the console must say so in plain words and name the fix (the box never swaps roles by itself)."""
+        a, P = self.a, self.P
+        if fault not in ("swap", "no-lan-address", "rename") or (fault == "swap" and a.project != "patronus"):
+            self.step(f"netfault-{fault}-skipped", True, "not applicable to this product")
+            return
+        self.fault = ""
+        if fault == "no-lan-address":
+            vm = VM("4-netfault-prep", self.qemu_args(None, True, nvars), a.out)
+            try:
+                ok = any(ssh(FWD_SSH, self.key, "true", timeout=15)[0] == 0 or time.sleep(5) for _ in range(60)) and ssh(FWD_SSH, self.key, "true", timeout=15)[0] == 0
+                self.step("netfault-prep-ssh-up", ok, "installed system reachable before the fault is injected")
+                if a.project == "patronus":
+                    rc, o = ssh(FWD_SSH, self.key, self.NETFAULT_BREAK.replace("10.77.0.1", a.lan_ip) + "\ntrue", timeout=60)
+                else:
+                    # Horcrux: the management port loses its address (flushed) and dhcpcd.conf gets a stray static stanza for a port that does not exist
+                    rc, o = ssh(FWD_SSH, self.key, "printf '\\ninterface enp9s9\\nstatic ip_address=192.0.2.9/24\\ndenyinterfaces enp9s9\\n' >> /etc/dhcpcd.conf; sync", timeout=30)
+                self.step("netfault-no-lan-address-injected", rc == 0, o.strip()[:100])
+                ssh(FWD_SSH, self.key, "poweroff", timeout=10)
+                time.sleep(8)
+            finally:
+                if vm.alive():
+                    vm.p.kill()
+        self.fault = fault
+        vm = VM(f"4-netfault-{fault}", self.qemu_args(None, True, nvars), a.out)
+        try:
+            if fault == "swap":
+                ok = vm.expect_raw(r"(login:|Enter an option)", 420)
+                if ok and not vm.expect_raw(r"Enter an option", 1):
+                    root_unlocked = a.flow == "auto" and not getattr(a, "answer_file", "")
+                    ok = self.serial_login(vm, PW, True, user="root" if root_unlocked else P.get("web_user", "root"))
+                self.step("netfault-swap-console-up", bool(ok), "installed system booted with WAN and LAN cables exchanged")
+                t = self.opt(vm, "16", [("r = repair now", "")], done=r"Enter = back|PROBLEM|No problem found", timeout=120)
+                vm.expect_raw("Press Enter to return", 20)
+                vm.send("\r")
+                self.step("netfault-swap-console-names-the-fix", "swapped" in t and "option 1" in t.lower() and "169.254" not in t,
+                          re.sub(r"\s+", " ", t)[-240:])
+                return
+            deadline = time.time() + T(420)
+            up = False
+            while time.time() < deadline and vm.alive():
+                if ssh(FWD_SSH, self.key, "true", timeout=15)[0] == 0:
+                    up = True
+                    break
+                time.sleep(5)
+            if not up:
+                # not reachable: then the console MUST say what is wrong and the fix (never a silent dead box)
+                root_unlocked = a.flow == "auto" and not getattr(a, "answer_file", "")
+                ok = vm.expect_raw(r"(login:|Enter an option)", 60)
+                if ok and not vm.expect_raw(r"Enter an option", 1):
+                    self.serial_login(vm, PW, True, user="root" if root_unlocked else P.get("web_user", "root"))
+                scr = vm.screen()
+                self.step(f"netfault-{fault}-console-names-the-fix", bool(re.search(r"ATTENTION: .*(option|Option) ", scr)), re.sub(r"\s+", " ", scr)[-240:])
+                return
+            code = http(FWD_WEB, P["health"][0])[1]
+            self.step(f"netfault-{fault}-web-ui-reachable-on-the-lan-forward", code == 200, f"{P['health'][0]} -> {code}")
+            rc, o = ssh(FWD_SSH, self.key, "cat /etc/dhcpcd.conf; echo ==; ip -4 -o addr; echo ==; cat /etc/live-installer/ports.json 2>/dev/null; echo ==; "
+                        "cat /etc/patronus/patronus.toml 2>/dev/null; echo ==; ss -lnu", timeout=30)
+            conf = o.split("==")[0]
+            lines = conf.splitlines()
+            scope = next((i for i, l in enumerate(lines) if re.match(r"\s*interface\s", l)), len(lines))
+            self.step(f"netfault-{fault}-dhcpcd-conf-layout", not any(l.startswith("denyinterfaces") for l in lines[scope:]),
+                      "no denyinterfaces below an interface block" + ("" if not any(l.startswith("denyinterfaces") for l in lines[scope:]) else f": {conf[-200:]!r}"))
+            self.step(f"netfault-{fault}-no-link-local-address", "169.254." not in o.split("==")[1], re.sub(r"\s+", " ", o.split("==")[1])[:160])
+            if a.project == "patronus":
+                self.step(f"netfault-{fault}-lan-dhcp-server-listening", re.search(r":67\b", o.split("==")[-1]) is not None, "udp 67 listening on the firewall")
+            if fault == "rename":
+                ports = o.split("==")[2]
+                toml = o.split("==")[3]
+                self.step("netfault-rename-roles-follow-the-mac", a.project != "patronus" or (re.search(r"enp\d+s\d+", ports) and "0x" not in ports and
+                          all(n in toml for n in re.findall(r'"(enp\w+)"', ports))), re.sub(r"\s+", " ", ports)[:160])
+        finally:
+            self.fault = ""
+            if vm.alive():
+                ssh(FWD_SSH, self.key, "poweroff", timeout=10)
+                time.sleep(8)
+            if vm.alive():
+                vm.p.kill()
+
     def late_link_up(self, vm, netnames, reached):
         """the console prompt is up with the links still down: bring the NICs up now"""
         self.link_up_t = time.time()
@@ -3018,6 +3124,8 @@ def main():
                     help="QEMU CPU model. Default = x86-64-v2 (no AVX/BMI): catches binaries built for a host-tuned CPU. Never `host`.")
     ap.add_argument("--restarts", type=int, default=0, help="after the install checks: boot the installed disk again and restart it N times from inside the guest, asserting service health after each boot")
     ap.add_argument("--headless-gates", action="store_true", help="headless-first gates (headless_gates.py): every boot starts with an RTC months off, the installed system boots with the NIC links down until the login prompt, no GUI stack, no empty password/autologin, chrony steps the clock after the late network")
+    ap.add_argument("--net-faults", default="", help="comma list of swap,no-lan-address,rename (Patronus) / no-lan-address,rename (Horcrux): after the install boot the installed disk "
+                    "with that network fault and assert a working LAN (web UI reachable through the LAN/management forward) or a console message naming the fix")
     ap.add_argument("--disk-gb", type=int, default=24)
     ap.add_argument("--secure-boot", choices=["off", "mok", "nokey"], default="off",
                     help="UEFI Secure Boot: mok = ON with the ISO's certificate enrolled in MokList (installer + installed system must boot), "

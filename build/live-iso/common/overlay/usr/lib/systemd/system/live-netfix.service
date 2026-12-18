@@ -1,0 +1,16 @@
+# systemd twin of /etc/init.d/live-netfix (same program): the network safety net before dhcpcd on every boot of an installed system.
+# A normal service (not early boot): the default dependencies apply, so there is no ordering cycle with the swap/tmp units.
+[Unit]
+Description=Network repair pass (dhcpcd.conf layout, port roles by MAC)
+After=local-fs.target
+Wants=network-pre.target
+Before=network-pre.target dhcpcd.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+Environment=PYTHONPATH=/usr/lib/live-installer
+ExecStart=/usr/bin/python3 -m liveinst.netfix
+
+[Install]
+WantedBy=multi-user.target

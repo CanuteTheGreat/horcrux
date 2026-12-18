@@ -16,6 +16,8 @@ import tempfile
 import time
 
 from . import initsys
+from . import netdiag as ND
+from . import netfix
 from . import netlayout as NL
 from . import system as S
 
@@ -276,9 +278,10 @@ class Console:
         for n in S.list_nics():
             role = ("WAN" if n["name"] == wan else "LAN" if n["name"] == lan else
                     f"OPT{opts.index(n['name']) + 1}" if n["name"] in opts else "")
-            ip = S.nic_ip(n["name"]) or "-"
-            link = "wifi" if n["wifi"] else ("up" if S.carrier(n["name"]) else "no link")
-            self.say(f" {role:<5}{n['name']:<10}{link:<8}{ip}")
+            ip = ND.addr_text(S.nic_ip(n["name"]))
+            lf = ND.link_facts(n["name"])
+            link = "wifi" if n["wifi"] else (ND.fmt_speed(lf) if lf["link"] else "no link")
+            self.say(f" {role:<5}{n['name']:<10}{link:<14}{ip}")
         m = self.mgmt()
         if m is not None and not NL.is_plain(m):
             l3 = NL.l3_iface(m)
@@ -286,13 +289,19 @@ class Console:
         self.say("")
         self.say(f" Web UI: {self.web_url()}   (user: " + ("a system user in wheel/" + self.p.get("web_admin_group", "horcrux-admin") if self.p.get("web_auth") == "pam" else "admin") + ")")
         self.say("")
+        al = self.alerts()
+        for a in al[:3]:
+            self.say(" ATTENTION: " + a)
+        if al:
+            self.say(" Option 16 shows every port, what is wrong and the repair.")
+            self.say("")
 
     MENU = [
         ("1", "Assign interfaces"), ("2", "Set interface IP address (DHCP / static)"), ("3", "Reset the admin password"),
         ("4", "Reset to factory defaults"), ("5", "Power off"), ("6", "Reboot"), ("7", "Ping host"), ("8", "Shell"),
         ("9", "Show web UI URL and status"), ("10", "Restore a configuration backup"), ("11", "Create a configuration backup"),
         ("12", "Restart the web UI"), ("13", "Turn SSH on or off"), ("14", "Live system view (top, q quits)"),
-        ("15", "Management link: bond / VLAN"), ("0", "Log out"),
+        ("15", "Management link: bond / VLAN"), ("16", "Network status, repair and support bundle"), ("0", "Log out"),
     ]
 
     def items(self):
@@ -318,6 +327,8 @@ class Console:
             acts[it["key"]] = (lambda it=it: self.run_item(it))
         if self.p["network_mode"] != "wan-lan":
             acts["15"] = self.mgmt_link
+        acts["16"] = self.netstatus
+        self.startup_probe()
         while True:
             self.show_menu()
             try:
@@ -489,7 +500,7 @@ class Console:
                                  nic_ip=S.nic_ip, wait_secs=int(NL.default(self.p, "live_wait_secs")), prev=old)
         self.say(("Management link up: " + (info or new_l3)) if ok else ("Not up yet: " + info))
 
-    def pick_nic(self, prompt, allow_none=False, allow_detect=True):
+    def pick_nic(self, prompt, allow_none=False, allow_detect=True, probe=False):
         nics = S.list_nics()
         m = self.mgmt()
         if m is not None and not NL.is_plain(m) and NL.l3_iface(m):
@@ -500,8 +511,9 @@ class Console:
             return None
         S.bring_up(nics)
         time.sleep(1)
+        probes = self.probe_all(nics) if probe else {}
         for i, n in enumerate(nics, 1):
-            self.say(f"  {i}) {S.nic_line(n)}")
+            self.say(f"  {i}) {S.nic_line(n)}{self.probe_note(n['name'], probes)}")
         extra = "  d) detect by unplug/replug" if allow_detect else ""
         if allow_none:
             extra += "  n) none"
@@ -526,7 +538,8 @@ class Console:
         if self.p["network_mode"] == "wan-lan":
             wan0, lan0 = self.roles()
             self.say(f"Current: WAN={wan0 or '-'}  LAN={lan0 or '-'}")
-            wan = self.pick_nic("WAN interface (number, name or d)")
+            self._probes = None
+            wan = self.pick_nic("WAN interface (number, name or d)", probe=True)
             if wan is None:
                 return
             lan = self.pick_nic("LAN interface (number, name, d or n for none)", allow_none=True)
@@ -534,6 +547,9 @@ class Console:
                 return
             if wan == lan:
                 self.say("WAN and LAN must be different.")
+                return
+            wan, lan = self.role_check(wan, lan)
+            if wan is None:
                 return
             opts = []
             while lan and len(S.list_nics()) > 2 + len(opts):
@@ -550,6 +566,12 @@ class Console:
             S.sh(["chgrp", "patronus", path])
             S.sh(["chmod", "0640", path])
             self.say(f"WAN={wan}  LAN={lan}" + "".join(f"  OPT{i}={o}" for i, o in enumerate(opts, 1)) + " written to /etc/patronus/patronus.toml")
+            try:
+                netfix.record_ports({k: v for k, v in [("WAN", wan), ("LAN", lan)] + [(f"OPT{i}", o) for i, o in enumerate(opts, 1)] if v},
+                                    self.root + netfix.PORTS_JSON.lstrip("/"))
+                self.write_dhcpcd_global()
+            except OSError as e:
+                self.say(f"  (could not record the port MAC addresses: {e})")
             sync = self.p.get("roles_sync_cmd")            # the product's command that moves the roles from that file into its config store
             if sync:
                 r = subprocess.run(list(sync), capture_output=True, text=True)
@@ -650,23 +672,299 @@ class Console:
             if not e:
                 break
             self.say(e)
+        self.apply_ip(nm, cfg, v6, v6a)
+
+    def lan_ports(self):
+        """ports the product addresses itself (Patronus LAN and OPTn): dhcpcd must never manage them"""
+        if self.p["network_mode"] != "wan-lan":
+            return []
+        wan, lan = self.roles()
+        return [n for n in [lan] + self.opts() if n]
+
+    def write_dhcpcd_global(self, extra=()):
+        """normalise dhcpcd.conf: noipv4ll + denyinterfaces for the LAN/OPT ports in the GLOBAL part. Returns the new text."""
         path = self.root + DHCPCD.lstrip("/")
         txt = open(path).read() if os.path.exists(path) else ""
-        open(path, "w").write(apply_iface_config(txt, nm, *cfg, v6=v6, v6_address=v6a))
-        S.sh(["ip", "-4", "addr", "flush", "dev", nm])
+        new = ND.dhcpcd_normalise(txt, deny=self.lan_ports() + list(extra))
+        if new != txt:
+            open(path, "w").write(new)
+        return new
+
+    def apply_ip(self, nm, cfg, v6="auto", v6a=""):
+        """write the port's address into dhcpcd.conf the way dhcpcd really reads it, release the port from the manager when the product
+        addresses it itself, put the address on the port, then CHECK it is there and say so (or say exactly what failed)."""
+        path = self.root + DHCPCD.lstrip("/")
+        txt = open(path).read() if os.path.exists(path) else ""
+        static = cfg[0] == "static"
+        mine = nm in self.lan_ports()
+        txt = apply_iface_config(txt, nm, *cfg, v6=v6, v6_address=v6a)
+        deny = self.lan_ports()
+        new = ND.dhcpcd_normalise(txt, deny=deny, noipv4ll=True if static else None)
+        open(path, "w").write(new)
+        bad = ND.dhcpcd_problems(new, deny)
         S.sh(["ip", "link", "set", nm, "up"])
-        rc, o = S.sh(self.svc_cmd("restart", "dhcpcd"), timeout=90)
-        if cfg[0] == "static":
-            S.sh(["ip", "addr", "replace", cfg[1], "dev", nm])          # apply right now even if dhcpcd is slow
+        rc, o = S.sh(self.svc_cmd("restart", "dhcpcd"), timeout=90)       # the manager rereads the file; a denied port is now left alone
+        S.sh(["ip", "-4", "addr", "flush", "dev", nm])                   # the old lease / 169.254 address goes
+        if static:
+            S.sh(["ip", "addr", "replace", cfg[1], "dev", nm])           # apply right now even if dhcpcd is slow
             if cfg[2]:
                 S.sh(["ip", "route", "replace", "default", "via", cfg[2], "dev", nm])
         else:
             end = time.time() + 25
-            while time.time() < end and not S.nic_ip(nm):
+            while time.time() < end and not ND.global_ip(nm)[0]:
                 time.sleep(1)
         if v6 == "static":
             S.sh(["ip", "-6", "addr", "replace", v6a, "dev", nm])
+        ok, text = self.verify_ip(nm, cfg, bad, rc, o)
         self.say(f"{nm}: {S.nic_ip(nm) or 'no address (yet)'}" + (f"   IPv6 {v6a}" if v6 == "static" else f"   IPv6 {v6}"))
+        self.say(("  OK: " if ok else "  NOT DONE: ") + text)
+        return ok
+
+    def verify_ip(self, nm, cfg, layout_problems=(), restart_rc=0, restart_out=""):
+        """did the address stick? -> (ok, one plain sentence; on failure it names the fix)"""
+        for a in re.findall(r"inet (169\.254\.\S+)", S.sh(["ip", "-4", "-o", "addr", "show", "dev", nm])[1]):
+            S.sh(["ip", "-4", "addr", "del", a, "dev", nm])               # a self-assigned address is never what we want
+        got, ll = ND.global_ip(nm)
+        if cfg[0] == "static":
+            want = cfg[1]
+            if got.split("/")[0] == want.split("/")[0]:
+                note = " dhcpcd.conf is in order." if not layout_problems else " But: " + "; ".join(layout_problems) + "."
+                return True, f"{nm} has {want}, set in /etc/dhcpcd.conf and on the port." + note
+            why = f"{nm} does not have {want} (it has {got or 'no address'})."
+            if layout_problems:
+                why += " " + "; ".join(layout_problems) + "."
+            if restart_rc != 0:
+                why += f" The dhcpcd restart failed: {restart_out.strip()[-80:]}."
+            return False, why + " Fix: console option 16, then r, repairs it; or check the cable and run option 2 again."
+        if got:
+            return True, f"{nm} got {got} from DHCP."
+        return False, (f"no DHCP answer on {nm} within 25 seconds. Fix: check the cable and that a DHCP server is on that network"
+                       + ("; a LAN port normally has a fixed address: use option 2 and answer s." if nm in self.lan_ports() else "."))
+
+    # -- port probes: what answers on each port ------------------------------------------
+    _probes = None
+
+    def probe_all(self, nics=None):
+        if self._probes is None:
+            nics = nics if nics is not None else S.list_nics()
+            wired = [n["name"] for n in nics if not n["wifi"] and S.carrier(n["name"])]
+            self.say("Checking each cabled port for an upstream DHCP server (about 5 seconds) ...")
+            self._probes = ND.probe_ports(wired, 4.0)
+        return self._probes
+
+    def probe_note(self, name, probes):
+        pr = (probes or {}).get(name)
+        if not pr:
+            return ""
+        if pr.get("error"):
+            return f"   upstream DHCP: unknown ({pr['error']})"
+        if pr.get("seen"):
+            return f"   upstream DHCP: YES ({pr['server']})"
+        return "   upstream DHCP: no" + ("  (this box's own DHCP server answered)" if pr.get("ours") else "")
+
+    def role_check(self, wan, lan):
+        """warn loudly about swapped cables and offer to swap the roles; returns (wan, lan) or (None, None) to cancel"""
+        pr = self._probes or {}
+        rows = [{"name": n, "link": S.carrier(n), "upstream": (pr[n]["seen"] if n in pr and not pr[n].get("error") else None),
+                 "server": pr.get(n, {}).get("server", ""), "ip": ""} for n in (wan, lan) if n]
+        wan_static = wan in ND.static_ifaces(S.read(self.root + "etc/dhcpcd.conf"))
+        probs, sug = ND.advise(rows, wan, lan, wan_static=wan_static)
+        probs = [x for x in probs if "swapped" in x or "no DHCP server" in x]      # a cable that is simply not plugged in yet is no reason to stop
+        if sug.get("wan") and sug["wan"] != wan and not probs:
+            self.say(f"  Suggestion: {sug['wan']} has an upstream DHCP server, so it is probably the WAN.")
+        if not probs:
+            return wan, lan
+        self.say("")
+        self.say("  *** WARNING ***")
+        for x in probs:
+            self.say("  " + x)
+        if lan and self.yes(f"Swap the roles (WAN={lan}, LAN={wan})?", bool(pr.get(lan, {}).get("seen"))):
+            return lan, wan
+        if not self.yes("Keep these roles anyway?", False):
+            self.say("Nothing was changed.")
+            return None, None
+        return wan, lan
+
+    # -- 16 network status, repair, support bundle -----------------------------------------
+    def role_map(self):
+        wan, lan = self.roles()
+        m = {n: r for n, r in [(wan, "WAN"), (lan, "LAN")] if n}
+        m.update({o: f"OPT{i}" for i, o in enumerate(self.opts(), 1)})
+        return m
+
+    def alerts(self):
+        """quick plain-word problems for the header (no network probing, no waiting)"""
+        out = []
+        try:
+            if self.p["network_mode"] == "wan-lan":
+                roles = self.roles()
+                present = {n["name"] for n in S.list_nics()}
+                for r, n in zip(("WAN", "LAN"), roles):
+                    if n and n not in present:
+                        out.append(f"{r} is set to {n}, but this machine has no such port. Option 1 assigns the ports again.")
+                if roles[1] and roles[1] in present:
+                    ip = S.nic_ip(roles[1])
+                    if not ip or ND.is_link_local(ip):
+                        out.append(f"The LAN port {roles[1]} has no address, so LAN clients cannot get one from this box.")
+                if roles[0] in present and roles[1] in present:
+                    st = ND.load_state(self.root + ND.STATE_FILE.lstrip("/"))
+                    lan_up = next((r for r in st.get("ports", []) if r["name"] == roles[1] and r.get("upstream")), None)
+                    if lan_up:
+                        out.append(f"The LAN port {roles[1]} is receiving an upstream DHCP offer: the cables may be swapped.")
+            st = ND.load_state(self.root + ND.STATE_FILE.lstrip("/"))
+            out += [x for x in st.get("problems", []) if x not in out]
+            bad = ND.dhcpcd_problems(S.read(self.root + "etc/dhcpcd.conf"), self.lan_ports())
+            if bad:
+                out.append("/etc/dhcpcd.conf: " + bad[0] + ". Option 16, then r, repairs it.")
+        except Exception:  # noqa - the header must always draw
+            pass
+        return out
+
+    def lan_dhcp_state(self):
+        """(listening, leases) for the product's LAN DHCP server; leases from the profile's lease_files"""
+        rc, o = S.sh("ss -lnu 2>/dev/null")
+        listening = bool(re.search(r":67\s", o))
+        n = 0
+        for lf in self.p.get("lease_files", ["/var/lib/kea/kea-leases4.csv", "/var/lib/misc/dnsmasq.leases"]):
+            t = S.read(lf)
+            if not t:
+                continue
+            lines = [x for x in t.splitlines() if x.strip() and not x.startswith(("address,", "#"))]
+            n += len(lines)
+        return listening, n
+
+    def web_answers(self):
+        """does the web UI answer on the management address? -> (ok, text)"""
+        import ssl
+        import urllib.request
+        ip = ""
+        for nic in S.list_nics():
+            a = S.nic_ip(nic["name"]).split("/")[0]
+            if a and not ND.is_link_local(a):
+                ip = a
+                break
+        if not ip:
+            return False, "no address to ask"
+        url = S.web_url(self.p, ip)
+        ctx = ssl.create_default_context()
+        ctx.check_hostname, ctx.verify_mode = False, ssl.CERT_NONE
+        try:
+            r = urllib.request.urlopen(url, timeout=6, context=ctx)
+            return True, f"{url} answers ({r.status})"
+        except urllib.error.HTTPError as e:
+            return True, f"{url} answers ({e.code})"
+        except Exception as e:  # noqa
+            return False, f"{url} does not answer ({str(e)[:50]})"
+
+    def netstatus(self):
+        nics = S.list_nics()
+        self.say("Checking the ports (about 5 seconds) ...")
+        rows = ND.collect(nics, self.role_map())
+        wan, lan = self.roles()
+        for r in rows:
+            self.say(" " + ND.row_text(r))
+        listening = None
+        if self.p["network_mode"] == "wan-lan":
+            listening, leases = self.lan_dhcp_state()
+            self.say(f" LAN DHCP server: {'listening' if listening else 'NOT listening'}, {leases} lease(s) given")
+        else:
+            ok, t = self.web_answers()
+            self.say(f" Web UI: {t}")
+        wan_static = wan in ND.static_ifaces(S.read(self.root + "etc/dhcpcd.conf")) if wan else False
+        probs, sug = ND.advise(rows, wan, lan, wan_static, listening if self.p["network_mode"] == "wan-lan" else None)
+        probs += ["/etc/dhcpcd.conf: " + x + "." for x in ND.dhcpcd_problems(S.read(self.root + "etc/dhcpcd.conf"), self.lan_ports())]
+        probs += [x for x in ND.load_state(self.root + ND.STATE_FILE.lstrip("/")).get("problems", []) if x not in probs]
+        probs += self.product_findings()
+        ND.save_state(rows, probs, self.root + ND.STATE_FILE.lstrip("/"))
+        self.say("")
+        if probs:
+            for x in probs:
+                self.say(" PROBLEM: " + x)
+        else:
+            self.say(" No problem found.")
+        self.say("")
+        c = self.ask("r = repair now, b = save a support bundle, Enter = back", "").lower()[:1]
+        if c == "r":
+            self.repair()
+        elif c == "b":
+            self.bundle()
+
+    def startup_probe(self):
+        """once per login (state older than 10 minutes): look for an upstream DHCP server on the WAN/LAN ports so the header can say the
+        cables look swapped without anyone opening option 16. Never blocks longer than the probe timeout; never raises."""
+        try:
+            if self.p["network_mode"] != "wan-lan" or os.geteuid() != 0:
+                return
+            st = ND.load_state(self.root + ND.STATE_FILE.lstrip("/"), max_age=600)
+            if st.get("ports"):
+                return
+            wan, lan = self.roles()
+            names = [n for n in (wan, lan) if n and S.carrier(n)]
+            if not names:
+                return
+            rows = ND.collect([{"name": n, "wifi": False, "mac": ""} for n in names], self.role_map(), probe=True, timeout=3.0)
+            ND.save_state(rows, [x for x in ND.load_state(self.root + ND.STATE_FILE.lstrip("/")).get("problems", [])], self.root + ND.STATE_FILE.lstrip("/"))
+        except Exception:  # noqa
+            pass
+
+    def product_findings(self):
+        """what the product's own boot pass / doctor found (profile setup_status_file, JSON: findings[{ok,title,detail,fix}]), plain words"""
+        f = self.p.get("setup_status_file")
+        try:
+            d = json.loads(S.read(self.root + f.lstrip("/"))) if f else {}
+        except ValueError:
+            return []
+        out = []
+        for x in d.get("findings", []):
+            if not x.get("ok", True):
+                out.append(" ".join(y for y in (x.get("title", ""), x.get("detail", ""), ("Fix: " + x["fix"]) if x.get("fix") else "") if y))
+        return out
+
+    def repair(self):
+        """the same steps the boot pass runs (netfix), then the product's re-apply, then a fresh look"""
+        self.say("Repairing: dhcpcd.conf layout, port roles by MAC address, product network apply ...")
+        r = netfix.run(self.p, root=self.root, log=lambda x: self.say("  " + x))
+        if not (r["changed"] or r["problems"]):
+            self.say("  nothing needed fixing in the files")
+        if self.p["network_mode"] == "wan-lan":
+            for nm in self.lan_ports():                      # a LAN port with a 169.254 address: the static one from dhcpcd.conf goes on it
+                want = ND.static_ifaces(S.read(self.root + "etc/dhcpcd.conf")).get(nm)
+                got, ll = ND.global_ip(nm)
+                if want and (not got or ll and want.split("/")[0] != got.split("/")[0]):
+                    S.sh(["ip", "-4", "addr", "flush", "dev", nm])
+                    S.sh(["ip", "addr", "replace", want, "dev", nm])
+                    self.say(f"  {nm}: set {want} from /etc/dhcpcd.conf")
+        S.sh(self.svc_cmd("restart", "dhcpcd"), timeout=90)
+        for cmd in self.p.get("repair_cmds", []):
+            rc, o = S.sh(list(cmd), timeout=self.RESTART_TIMEOUT)
+            self.say(f"  {' '.join(cmd)}: " + ("done" if rc == 0 else "failed: " + o.strip()[-100:]))
+        self.reapply()
+        time.sleep(2)
+        self._probes = None
+        ND.save_state([], [], self.root + ND.STATE_FILE.lstrip("/"))
+        self.say("Done. Option 16 again shows the result.")
+
+    def bundle(self):
+        """one tar.gz under /root: config, dhcpcd.conf, ip/ethtool output, service status, logs; secrets redacted"""
+        bc = self.p.get("bundle_cmd")
+        if bc:                                   # the product writes the same layout itself (Patronus: patronus doctor --bundle) and prints the path
+            rc, o = S.sh(list(bc), timeout=120)
+            if rc == 0 and o.strip():
+                self.say("Support bundle saved: " + o.strip().splitlines()[-1])
+                self.say("Passwords, keys and tokens are blanked in it. Copy it off with scp and send it to support.")
+                return
+        svc = " ".join(self.p.get("services", []))
+        cmds = list(ND.BUNDLE_CMDS) + [("netdiag.txt", "python3 -m liveinst.netdiag")]
+        cmds.append(("service-status.txt", f"for s in {svc}; do echo == $s; " + " ".join(self.svc_cmd("status", "$s")) + " 2>&1 | head -12; done"))
+        logs = ["/var/log/messages", "/var/log/live-netfix.log"] + [f"/var/log/{self.name}/{x}" for x in
+                (os.listdir(f"/var/log/{self.name}") if os.path.isdir(f"/var/log/{self.name}") else [])[:12]]
+        try:
+            path = ND.make_bundle(self.name, [c for c in self.cfg_paths if not c.endswith(".db")] + ["/etc/live-installer"], cmds, logs)
+        except OSError as e:
+            self.say(f"Could not write the support bundle: {e}. Free some space under /root and try again.")
+            return
+        self.say(f"Support bundle saved: {path}")
+        self.say("Passwords, keys and tokens are blanked in it. Copy it off with scp and send it to support.")
 
     def wifi(self, iface):
         nets = S.wifi_scan(iface)
