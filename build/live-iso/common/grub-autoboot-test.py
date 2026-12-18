@@ -466,6 +466,13 @@ def judge(img, c, d, disk, start, slack, mark, restart_budget):
         # -no-reboot: GRUB's restart makes QEMU exit
         txt, took, exited, since = boot(img, disk, d, "1", limit=restart_budget + 120, mark=mark)
         ok = exited and "restarting the machine" in txt and since is not None and since <= restart_budget
+        if not ok:
+            # same host-stall tolerance as the kernel cases: a loaded shared runner can stall one boot for minutes (kde-systemd nightly
+            # 14126: 317 s vs a 200 s budget). The regression this proves (GRUB waits for a key / loops on the dead entries forever) is
+            # deterministic, so boot the same disk once more with the SAME budget; the second boot must restart within it.
+            log(f"[WARN] {c['name']}: first boot did not restart within {restart_budget} s (exited={exited}, {since}); booting once more to tell a host stall from a regression")
+            txt, took, exited, since = boot(img, disk, d, "1b", limit=restart_budget + 120, mark=mark)
+            ok = exited and "restarting the machine" in txt and since is not None and since <= restart_budget
         step(f"{c['name']}: no kernel can start -> GRUB retries, then restarts the machine on its own", ok,
              f"qemu exited={exited}, {since} s after the menu (budget {restart_budget} s)")
     else:
