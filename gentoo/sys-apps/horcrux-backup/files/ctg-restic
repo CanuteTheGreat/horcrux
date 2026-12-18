@@ -41,7 +41,7 @@ case "$cmd" in
     # CTG_LOCK_RETRIES x CTG_LOCK_RETRY_WAIT (seconds), default 6 x 300.
     tries=${CTG_LOCK_RETRIES:-6}; wait_s=${CTG_LOCK_RETRY_WAIT:-300}; berr=$(mktemp); trap 'rm -f "$berr"' EXIT
     while :; do
-      restic "${args[@]}" "$@" 2> >(tee "$berr" >&2); rc=$?; wait
+      restic "${args[@]}" "$@" 2>"$berr"; rc=$?; cat "$berr" >&2   # plain file (no process substitution: tee can lag behind the grep below)
       { [ $rc -ne 0 ] && [ $rc -ne 3 ] && [ "$tries" -gt 0 ] && grep -qiE 'locks.*(permission denied|access is denied)|(permission denied|access is denied).*locks|unable to create lock' "$berr"; } || break
       tries=$((tries-1)); echo "ctg-restic: backup hit a repository lock error (rc $rc); retrying in ${wait_s}s ($tries left)" >&2; sleep "$wait_s"
     done
