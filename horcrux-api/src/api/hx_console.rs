@@ -511,6 +511,11 @@ pub(super) mod qemu {
         conn_id: String,
         #[serde(default)]
         profile: Option<ConsoleProfile>,
+        /// Ask for a view-only session even though the user may send input
+        /// (shadowing: watch without touching). Never grants anything the
+        /// user's privileges do not: input, microphone and USB are dropped.
+        #[serde(default)]
+        view_only: bool,
     }
 
     pub async fn relay_status() -> Json<hxc::relay::RelayStatus> {
@@ -593,11 +598,11 @@ pub(super) mod qemu {
                         vm: vm_id.clone(),
                         user: user.username.clone(),
                         uid: user.user_id.clone(),
-                        input: has(Privilege::VmConsoleInput),
+                        input: has(Privilege::VmConsoleInput) && !req.view_only,
                         clipboard: has(Privilege::VmConsoleClipboard),
-                        mic: has(Privilege::VmConsoleAudioMic),
+                        mic: has(Privilege::VmConsoleAudioMic) && !req.view_only,
                         files: has(Privilege::VmConsoleFiles),
-                        usb: has(Privilege::VmConsoleInput) && has(Privilege::VmConsoleUsb),
+                        usb: has(Privilege::VmConsoleInput) && has(Privilege::VmConsoleUsb) && !req.view_only,
                         profile: profile.name().to_string(),
                         origin,
                         iat: 0,
@@ -650,17 +655,18 @@ pub(super) mod qemu {
                     username: user.username.clone(),
                     conn_id: req.conn_id,
                     profile,
-                    allow_input: sandbox || has(Privilege::VmConsoleInput),
+                    allow_input: (sandbox || has(Privilege::VmConsoleInput)) && !req.view_only,
                     allow_clipboard: if sandbox {
                         sandbox_clipboard
                     } else {
                         has(Privilege::VmConsoleClipboard)
                     },
-                    allow_mic: !sandbox && has(Privilege::VmConsoleAudioMic),
+                    allow_mic: !sandbox && has(Privilege::VmConsoleAudioMic) && !req.view_only,
                     allow_files: !sandbox && has(Privilege::VmConsoleFiles),
                     allow_usb: !sandbox
                         && has(Privilege::VmConsoleInput)
-                        && has(Privilege::VmConsoleUsb),
+                        && has(Privilege::VmConsoleUsb)
+                        && !req.view_only,
                     candidate_ips: ips,
                     relay_tag,
                     expires_at: 0,
@@ -1060,14 +1066,56 @@ pub(super) mod qemu {
         }))
     }
 
-    pub async fn sessions(Path(vm_id): Path<String>) -> Json<Vec<hxc::SessionInfo>> {
-        Json(broker().sessions(Some(&vm_id)).await)
+    /// Who may see other users' console sessions of a VM (VM.Audit) and who
+    /// may end them (VM.PowerMgmt). Everyone with VM.Console sees and ends
+    /// their own.
+    fn sees_all_sessions(
+        principal: &Option<Extension<crate::auth::store::Principal>>,
+        vm_id: &str,
+    ) -> bool {
+        let acl_path = format!("/vms/{vm_id}");
+        principal
+            .as_ref()
+            .map(|Extension(pr)| {
+                pr.has(Privilege::VmAudit, &acl_path) || pr.has(Privilege::VmPowerMgmt, &acl_path)
+            })
+            .unwrap_or(false)
+    }
+
+    pub async fn sessions(
+        Path(vm_id): Path<String>,
+        user: Option<Extension<AuthUser>>,
+        principal: Option<Extension<crate::auth::store::Principal>>,
+    ) -> Result<Json<Vec<hxc::SessionInfo>>, ApiError> {
+        let Extension(user) = user.ok_or(ApiError::AuthenticationFailed)?;
+        let mut all = broker().sessions(Some(&vm_id)).await;
+        if !sees_all_sessions(&principal, &vm_id) {
+            all.retain(|s| s.user == user.username);
+        }
+        Ok(Json(all))
     }
 
     pub async fn stop_session(
         State(state): State<Arc<AppState>>,
         Path((vm_id, session_id)): Path<(String, String)>,
+        user: Option<Extension<AuthUser>>,
+        principal: Option<Extension<crate::auth::store::Principal>>,
     ) -> Result<axum::http::StatusCode, ApiError> {
+        let Extension(user) = user.ok_or(ApiError::AuthenticationFailed)?;
+        let acl_path = format!("/vms/{vm_id}");
+        let may_end_any = principal
+            .as_ref()
+            .map(|Extension(pr)| pr.has(Privilege::VmPowerMgmt, &acl_path))
+            .unwrap_or(false);
+        let owned = broker()
+            .sessions(Some(&vm_id))
+            .await
+            .iter()
+            .any(|s| s.id == session_id && s.user == user.username);
+        if !owned && !may_end_any {
+            // not theirs: the same answer as for a session that does not exist
+            return Err(ApiError::NotFound(format!("console session {session_id}")));
+        }
         if broker().stop(Some(&vm_id), Some(&session_id)).await == 0 {
             return Err(ApiError::NotFound(format!("console session {session_id}")));
         }

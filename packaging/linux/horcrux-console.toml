@@ -37,3 +37,4 @@ clipboard = true
 clipboard_max_bytes = 1048576
 follow_window = true
 follow_window_delay_ms = 400
+view_only = false

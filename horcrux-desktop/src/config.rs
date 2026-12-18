@@ -86,6 +86,8 @@ pub struct Settings {
     /// How long the window must keep its size before the guest is asked to
     /// change its display (ms).
     pub follow_window_delay_ms: u64,
+    /// Open sessions view-only (watch without input, microphone or USB).
+    pub view_only: bool,
 }
 
 impl Default for Settings {
@@ -123,6 +125,7 @@ impl Default for Settings {
             clipboard_max_bytes: 1 << 20,
             follow_window: true,
             follow_window_delay_ms: 400,
+            view_only: false,
         }
     }
 }
@@ -216,6 +219,15 @@ pub struct Args {
     /// Headless: seconds to wait for each file transfer or listing.
     #[arg(long, default_value_t = 120)]
     pub files_timeout_secs: u64,
+    /// Open the session view-only: watch the guest without sending input.
+    #[arg(long)]
+    pub view_only: bool,
+    /// List the console sessions of --vm that this user may see (JSON) and exit.
+    #[arg(long)]
+    pub list_sessions: bool,
+    /// End console session ID of --vm and exit (your own; others need VM.PowerMgmt).
+    #[arg(long)]
+    pub end_session: Option<String>,
     /// Headless: put this text on the guest's clipboard (hello.clipboard
     /// must be true) and report it.
     #[arg(long)]
@@ -372,6 +384,7 @@ impl Settings {
             connect_timeout_ms: self.connect_timeout_ms,
             audio: false,
             print_dir: self.print_path().to_string_lossy().into_owned(),
+            view_only: self.view_only,
         }
     }
 
@@ -424,6 +437,9 @@ impl Settings {
         set(&mut s.ca_file, &args.ca_file);
         set(&mut s.cert_sha256, &args.cert_sha256);
         set(&mut s.relative_mouse, &args.relative_mouse);
+        if args.view_only {
+            s.view_only = true;
+        }
         set(&mut s.download_dir, &args.download_dir);
         set(&mut s.print_dir, &args.print_dir);
         set(&mut s.upload_dir, &args.upload_dir);

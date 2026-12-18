@@ -163,6 +163,7 @@ Settings (`console.toml`, or `--download-dir`, `--print-dir`, `--upload-dir`,
 | `clipboard_max_bytes` | `1048576` | largest text sent to the guest |
 | `follow_window` | `true` | the guest's display follows the window size (dynamic resolution) |
 | `follow_window_delay_ms` | `400` | the window must keep its size this long before the guest is asked |
+| `view_only` | `false` | open sessions view-only (`--view-only`): watch without input, microphone or USB |
 
 ### Headless checks (CI)
 
@@ -218,6 +219,10 @@ The bus and address are shown in the picker and in the first two fields of
 `lsusb`. The USB end-to-end test uses a QEMU disk local to a throwaway
 desktop-client VM and checks enumeration, disk contents, and removal from
 the target guest.
+
+### Sessions
+
+`horcrux-console --node ... --vm ID --list-sessions` prints the console sessions of the guest you may see as JSON (your own; every user's with VM.Audit or VM.PowerMgmt on the VM), `--end-session ID` ends one (your own, or any with VM.PowerMgmt). `--view-only` opens a session that only watches, even if your account may send input (the title shows `[VIEW ONLY]`).
 
 ## Versions, tags and CI of the client
 

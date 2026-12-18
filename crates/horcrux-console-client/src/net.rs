@@ -286,6 +286,23 @@ impl Api {
         Ok(v)
     }
 
+    /// `DELETE /api<path>` (answers without a body).
+    pub async fn delete(&self, path: &str) -> Result<(), String> {
+        let r = self
+            .http
+            .delete(format!("{}/api{path}", self.base))
+            .bearer_auth(&self.token)
+            .send()
+            .await
+            .map_err(|e| e.to_string())?;
+        let st = r.status();
+        if !st.is_success() {
+            let body = r.text().await.unwrap_or_default();
+            return Err(format!("DELETE {path}: {st} {body}"));
+        }
+        Ok(())
+    }
+
     /// The node's address and HTTP client for the sign-in-free resume
     /// calls (`/api/console/resume/*`, cluster console C4).
     pub fn resumer(&self) -> Resumer {
