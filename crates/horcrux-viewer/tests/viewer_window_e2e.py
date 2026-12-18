@@ -431,6 +431,15 @@ check(win.get("shell") == "xdg_shell" and "Horcrux Console" in win["name"] and w
 s0 = ring_seq()
 time.sleep(2)
 s1 = ring_seq()
+# The guest writer starts its capture only once it sees the reader, and the
+# 2-vCPU guest shares a loaded CI host (run 13880: 0 -> 1 in the 2 s window
+# while the host compiled for minutes; the same build gives 0 -> 127 on an idle
+# host). Same assertion (>= 10 frames), measured over up to 45 s of windows.
+_end = time.time() + 45
+while s1 - s0 < 10 and time.time() < _end:
+    s0 = ring_seq()
+    time.sleep(2)
+    s1 = ring_seq()
 check(s1 - s0 >= 10, f"the guest tools write raw frames into the ring while the window reads (sequence {s0} -> {s1})")
 a1, shot1, g1 = wait_match("window-bands")
 RESULTS["bands_agreement"] = a1
