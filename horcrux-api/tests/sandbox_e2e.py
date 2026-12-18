@@ -233,7 +233,15 @@ def exercise(bin_path, image, root):
             if os.environ.get("HORCRUX_UI_DIR"):
                 page.goto(BASE + "/vms")
                 page.get_by_role("button", name="Sandbox", exact=True).click(timeout=90000)
-                page.wait_for_url("**/api/sandbox/*/console", timeout=90000)
+                # Resolve on commit, not load, and say what the page showed if it never navigated
+                # (run 14192: the launch POST reached the server and started the VM, yet the wait
+                # timed out with no clue whether the UI errored, never navigated, or just never fired load).
+                try:
+                    page.wait_for_url("**/api/sandbox/*/console", timeout=90000, wait_until="commit")
+                except Exception as exc:
+                    alert = page.locator("[role=alert]").all_inner_texts()
+                    raise AssertionError(f"one click did not open the desktop: url={page.url} alert={alert} "
+                                         f"sandboxes={[s['id'] for s in admin('GET', '/sandbox')]}") from exc
                 ui_session = next(s for s in admin("GET", "/sandbox")
                                   if BASE + s["console_url"] == page.url)
                 page.wait_for_function("window.hxc?.framesDecoded > 3", timeout=120000)
