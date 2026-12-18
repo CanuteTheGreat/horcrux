@@ -1076,9 +1076,7 @@ pub(super) mod qemu {
         let acl_path = format!("/vms/{vm_id}");
         principal
             .as_ref()
-            .map(|Extension(pr)| {
-                pr.has(Privilege::VmPowerMgmt, &acl_path)
-            })
+            .map(|Extension(pr)| pr.has(Privilege::VmPowerMgmt, &acl_path))
             .unwrap_or(false)
     }
 
