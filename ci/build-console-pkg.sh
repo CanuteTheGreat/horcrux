@@ -20,8 +20,8 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 [ "$(uname -s)" = Darwin ] || { echo "build-console-pkg.sh runs on macOS only" >&2; exit 1; }
 OUT_DIR="${OUT_DIR:-dist}"
-VERSION="$(awk '/^\[workspace.package\]/{f=1;next} /^\[/{f=0} f&&/^version *=/{gsub(/[" ]/,"",$3);print $3;exit}' Cargo.toml)"
-[ -n "$VERSION" ] || { echo "cannot read the workspace version from Cargo.toml" >&2; exit 1; }
+VERSION="$(bash ci/console-version.sh)"
+[ -n "$VERSION" ] || { echo "cannot read the client version (ci/console-version.sh)" >&2; exit 1; }
 BUILD="${HX_BUILD:-$VERSION}"
 TARGET_DIR="${CARGO_TARGET_DIR:-target}"
 if [ -z "${SKIP_BUILD:-}" ]; then

@@ -76,6 +76,7 @@ jobs:
       heavy: ${{ steps.p.outputs.heavy }}
       dup: ${{ steps.p.outputs.dup }}
       tier: ${{ steps.p.outputs.tier }}
+      client: ${{ steps.p.outputs.client }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -90,7 +91,7 @@ jobs:
           TOKEN: ${{ github.token }}
           LANDING: ${{ github.event.inputs.landing }}
         run: |
-          rust=true; app=true; heavy=true; dup=false
+          rust=true; app=true; heavy=true; dup=false; client=false
           ORIG_EVENT=$EVENT
           # a landing dispatch (ff-merge-when-green.sh) is planned like a branch push of the same head, tier full
           [ "$EVENT" = workflow_dispatch ] && [ "${LANDING:-}" = true ] && EVENT=push
@@ -125,8 +126,19 @@ jobs:
                     ! grep -qE '^gentoo/app-emulation/horcrux[^/]*/files/|^docs/openapi\.yaml$' <<<"$paths" &&
                     ! grep -vqE '^(build/|\.nvchecker/|gentoo/|docs/)|\.md$' <<<"$paths" && { rust=false; app=false; }
                   fi
+                  # Client-only branch (Horcrux Console: desktop app, Android, iOS, the shared client core, their packaging and
+                  # e2e scripts, docs): the hypervisor matrix (Test, Build, UI E2E, Gentoo/USE jobs) tests none of it, so it is
+                  # skipped; Check (fmt/clippy/wasm) and Client tests below run instead, and ff-merge-when-green.sh dispatches the
+                  # console workflows (console e2e, desktop, android, ios) for such a branch. Fails closed: any other path = full.
+                  # The client keeps its own version (crates/horcrux-console-*, horcrux-desktop) and tags (console-v*).
+                  if [ "$REF" != refs/heads/main ] && [ "$base_ok" = true ]; then
+                    [ -n "${paths:-}" ] &&
+                    ! grep -vqE '^(horcrux-desktop/|horcrux-mobile-android/|horcrux-ios/|crates/horcrux-console-client/|crates/horcrux-console-ffi/|ci/ios/|ci/build-console-|ci/test-console-|ci/publish-console|ci/release-console|packaging/macos/|packaging/windows/horcrux-console|packaging/linux/(horcrux-console|nfpm-console)|horcrux-api/tests/hx_console_(android|desktop|mobile|files)|docs/|site/|branding/|\.forgejo/workflows/(console-[a-z-]+|ios-app)\.yml$)|\.md$' <<<"$paths" &&
+                      { rust=false; app=false; client=true; }
+                  fi
                   files=$(git diff --name-only "$base" HEAD 2>/dev/null) && {
                     if grep -qE '^(gentoo/|Dockerfile|\.dockerignore|Cargo\.toml$|Cargo\.lock$|\.forgejo/workflows/ci\.yml$)' <<<"$files"; then heavy=true; else heavy=false; fi
+                    [ "$client" = true ] && heavy=false
                   }
                 fi
               ;; esac
@@ -153,12 +165,13 @@ jobs:
           tier=full
           if [ "$ORIG_EVENT" = push ] && [ "${REF#refs/heads/}" != "$REF" ] && [ "$REF" != refs/heads/main ] \
              && ! git log -1 --format=%B HEAD | grep -qiF '[ci full]'; then tier=light; fi
-          echo "event=$ORIG_EVENT landing=${LANDING:-} heavy=$heavy dup=$dup rust=$rust app=$app tier=$tier"
+          echo "event=$ORIG_EVENT landing=${LANDING:-} heavy=$heavy dup=$dup rust=$rust app=$app client=$client tier=$tier"
           echo "tier=$tier" >> "$GITHUB_OUTPUT"
           echo "rust=$rust" >> "$GITHUB_OUTPUT"
           echo "app=$app" >> "$GITHUB_OUTPUT"
           echo "heavy=$heavy" >> "$GITHUB_OUTPUT"
           echo "dup=$dup" >> "$GITHUB_OUTPUT"
+          echo "client=$client" >> "$GITHUB_OUTPUT"
 
   # Owner rule 2026-10-30: mobile UI follows the device's light/dark setting (cheap static check;
   # rendered light/dark proof: horcrux-mobile/tests/render_theme.py).
@@ -1931,6 +1944,44 @@ jobs:
       # Owner rule 2026-10-30: the UI follows the device's light/dark setting (palette + contrast of both).
       # The rendered proof is theme_checks() in horcrux-api/horcrux-ui/e2e/ui_e2e.py (UI E2E job).
       - run: python3 horcrux-api/horcrux-ui/tests/check_theme.py
+
+  # Client-only branches (plan.client): the Console client crates' unit tests, the only compiled tests the hypervisor
+  # Test job would have run for them. The native packaging, Android, iOS and console e2e lanes are dispatched by
+  # ff-merge-when-green.sh at landing (workflows console-desktop, console-android, ios-app, hx-console-e2e).
+  client-test:
+    name: Client tests (Horcrux Console only)
+    runs-on: linux-cross-x86_64
+    container: catthehacker/ubuntu:act-26.04
+    needs: plan
+    if: needs.plan.outputs.client == 'true' && needs.plan.outputs.dup != 'true' && needs.plan.outputs.tier != 'light'
+    timeout-minutes: 60
+    env:
+      CARGO_BUILD_JOBS: "3"
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust toolchain
+        uses: https://github.com/dtolnay/rust-toolchain@stable
+      - name: Install tools
+        run: |
+          for i in 1 2 3; do
+            sudo apt-get update -qq || true
+            apt-cache policy libavcodec-dev | grep -q 'Candidate: [0-9]' && break
+            sleep 15
+          done
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
+            build-essential clang libxkbcommon-dev libavcodec-dev libx264-dev ffmpeg
+      - name: Cache cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-cargo-hx-client-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-hx-client-
+      - name: Client unit tests
+        run: HX_REQUIRE_DECODER=1 cargo test --locked -p horcrux-media -p horcrux-console-client -p horcrux-console-ffi -p horcrux-desktop
 
   light-tier:
     name: Light tier (x86 matrix deferred to landing)

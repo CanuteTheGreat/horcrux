@@ -166,3 +166,11 @@ more than once. The report:
 
 `horcrux-api/tests/hx_console_files_native.py` runs this against a real guest
 (`desktop_files_e2e`).
+
+## Versions, tags and CI of the client
+
+The client has its own version and tags, independent of the Horcrux (hypervisor) release:
+
+- Version: `version` in `horcrux-desktop/Cargo.toml` (`ci/console-version.sh` prints it; the client crates `horcrux-console-client` and `horcrux-console-ffi` carry the same number). The Android `versionName/versionCode` and the iOS `MARKETING_VERSION` follow their store tracks.
+- Release: `ci/release-console.sh X.Y.Z` bumps the three crates and creates the tag `console-vX.Y.Z`; pushing that tag runs `console-desktop-release.yml`. The Horcrux `v*` tags (`ci/release.sh`) no longer build the client.
+- CI: a branch that touches only client paths (the desktop app, the Android and iOS apps, the client core and FFI crates, their packaging, build scripts and e2e scripts, docs) skips the hypervisor matrix in `ci.yml` (plan output `client`): Check and the "Client tests" job run instead. `iso-guard.yml` does not start for the client crates. The console workflows (`hx-console-e2e`, `console-desktop`, `console-android`, `ios-app`) run on main and by dispatch.

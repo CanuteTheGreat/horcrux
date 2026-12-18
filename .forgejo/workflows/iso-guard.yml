@@ -7,7 +7,24 @@ on:
   push:
     branches: ['**']
     paths:
-      - 'crates/**'
+      # every crate that goes into an ISO; the Horcrux Console client crates (horcrux-console-client, horcrux-console-ffi) and
+      # horcrux-desktop / the mobile apps are not in any image, so client-only pushes do not start this guard
+      - 'crates/horcrux-auth/**'
+      - 'crates/horcrux-backup/**'
+      - 'crates/horcrux-cluster/**'
+      - 'crates/horcrux-container/**'
+      - 'crates/horcrux-core/**'
+      - 'crates/horcrux-guest-proto/**'
+      - 'crates/horcrux-guest-tools/**'
+      - 'crates/horcrux-k8s/**'
+      - 'crates/horcrux-media/**'
+      - 'crates/horcrux-monitoring/**'
+      - 'crates/horcrux-nas/**'
+      - 'crates/horcrux-sdn/**'
+      - 'crates/horcrux-storage/**'
+      - 'crates/horcrux-turn/**'
+      - 'crates/horcrux-viewer/**'
+      - 'crates/horcrux-vm/**'
       - 'horcrux-api/**'
       - 'horcrux-common/**'
       - 'horcrux-cli/**'

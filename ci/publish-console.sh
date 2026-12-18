@@ -9,7 +9,7 @@
 #          that read it stay as they are; assets replaced in place, stable names horcrux-console-daily-*);
 #          the Linux tarballs also go up under their stamped, never-replaced name
 #          horcrux-console-<version>_p<stamp>-linux-<arch>.tar.gz for the Gentoo package (newest 3 kept).
-#   tag:   the release of the pushed v* tag (GITHUB_REF_NAME), names horcrux-console-<tag>-*.
+#   tag:   the release of the pushed console-v* tag (GITHUB_REF_NAME), names horcrux-console-<tag>-*.
 # Published names (CH = daily or the tag):
 #   horcrux-console-CH-linux-{x86_64,aarch64}.tar.gz   horcrux-console-CH-{amd64,arm64}.deb
 #   horcrux-console-CH-{x86_64,aarch64}.rpm            horcrux-console-CH-windows-x64.msi
@@ -32,7 +32,7 @@ case "$mode" in
 esac
 # never the ISO release `daily` (its scripts read its asset list; the console has its own release)
 [ "$tag" != daily ] || { echo "refusing to publish console packages to the ISO release daily" >&2; exit 2; }
-VERSION="$(sed -n '/^\[workspace.package\]/,/^\[/{s/^version *= *"\(.*\)"/\1/p}' "$HERE/../Cargo.toml" | head -1)"
+VERSION="$(bash "$HERE/console-version.sh")"
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 pyj() { python3 -c "$@"; }
 

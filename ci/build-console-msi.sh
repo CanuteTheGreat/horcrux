@@ -11,8 +11,8 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 TARGET="${TARGET:-x86_64-pc-windows-gnu}"
 OUT_DIR="${OUT_DIR:-dist}"
-VERSION="$(awk '/^\[workspace.package\]/{f=1;next} /^\[/{f=0} f&&/^version *=/{gsub(/["  ]/,"",$3);print $3;exit}' Cargo.toml)"
-[ -n "$VERSION" ] || { echo "cannot read the workspace version from Cargo.toml" >&2; exit 1; }
+VERSION="$(bash ci/console-version.sh)"
+[ -n "$VERSION" ] || { echo "cannot read the client version (ci/console-version.sh)" >&2; exit 1; }
 TARGET_DIR="${CARGO_TARGET_DIR:-target}"
 if [ -z "${SKIP_BUILD:-}" ]; then
   # shellcheck disable=SC2086

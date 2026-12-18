@@ -5,7 +5,7 @@ name: Horcrux Console desktop client release (Linux, Windows, macOS)
 # (the site's /download/horcrux-console-* URLs redirect there; no downloads on Forgejo), every file with a
 # .sha256 and an OpenPGP signature by the Errant Solutions release key (ci/publish-console.sh).
 #   main push (client paths) / dispatch publish=daily -> rolling pre-release `console-daily`, names horcrux-console-daily-*
-#   v* tag                                            -> that tag's release, names horcrux-console-<tag>-*
+#   console-v* tag (ci/release-console.sh)            -> that tag's release, names horcrux-console-<tag>-*; the client's own version and tags, never the Horcrux v* ones
 #   dispatch publish=no                               -> build + install tests only
 # Per platform, build -> install test -> publish, so a closed macOS lane never holds back Linux or Windows:
 #   linux (x86_64 on linux-cross-x86_64, aarch64 on arm64): ci/build-console-linux.sh in Ubuntu 22.04 (glibc
@@ -25,7 +25,7 @@ name: Horcrux Console desktop client release (Linux, Windows, macOS)
 on:
   push:
     branches: [main]
-    tags: ['v*']
+    tags: ['console-v*']
     paths:
       - 'horcrux-desktop/**'
       - 'crates/horcrux-console-client/**'
@@ -136,7 +136,7 @@ jobs:
           set -eu
           stamp=$(git -C . log -1 --format=%H >/dev/null; TZ=UTC git log -1 --format=%cd --date=format-local:%Y%m%d%H%M ${{ github.sha }} 2>/dev/null || true)
           [ -n "$stamp" ] || { git fetch -q --depth 1 origin ${{ github.sha }}; stamp=$(TZ=UTC git log -1 --format=%cd --date=format-local:%Y%m%d%H%M FETCH_HEAD); }
-          ver=$(sed -n '/^\[workspace.package\]/,/^\[/{s/^version *= *"\(.*\)"/\1/p}' Cargo.toml | head -1)
+          ver=$(bash ci/console-version.sh)
           pv=${ver}_p${stamp}; d=gentoo/app-emulation/horcrux-console-bin; mkdir -p /tmp/dl
           for a in x86_64 aarch64; do
             curl -fsSL --retry 5 --retry-delay 10 -o /tmp/dl/horcrux-console-$pv-linux-$a.tar.gz \

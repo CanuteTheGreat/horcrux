@@ -28,8 +28,8 @@ case "$ARCH" in
   aarch64|arm64) ARCH=aarch64; DEBARCH=arm64; NFPM_ARCH=arm64;;
   *) echo "unsupported architecture $ARCH" >&2; exit 1;;
 esac
-VERSION="$(sed -n '/^\[workspace.package\]/,/^\[/{s/^version *= *"\(.*\)"/\1/p}' Cargo.toml | head -1)"
-[ -n "$VERSION" ] || { echo "no workspace version in Cargo.toml" >&2; exit 1; }
+VERSION="$(bash ci/console-version.sh)"
+[ -n "$VERSION" ] || { echo "no client version (ci/console-version.sh)" >&2; exit 1; }
 TARGET_DIR="${CARGO_TARGET_DIR:-target}"
 [ -n "${SKIP_BUILD:-}" ] || cargo build -p horcrux-desktop --release --locked
 BIN="$TARGET_DIR/release/horcrux-console"
