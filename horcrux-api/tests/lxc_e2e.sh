@@ -38,6 +38,7 @@ cleanup_sibling() {
     P=$(cat /tmp/lxcpath)
     for c in $(lxc-ls -P "$P" 2>/dev/null); do timeout 30 lxc-stop -P "$P" -n "$c" -k 2>/dev/null; done
     umount "$P"/*/.setup-mnt 2>/dev/null
+    umount /srv/e2e-idmap 2>/dev/null; losetup -a | grep "/srv/e2e-idmap.img" | cut -d: -f1 | xargs -r -n1 losetup -d
     losetup -a | grep "($P/" | cut -d: -f1 | xargs -r -n1 losetup -d
     ip link del hxbr0 2>/dev/null; [ -f /tmp/dnsmasq.pid ] && kill "$(cat /tmp/dnsmasq.pid)"
     # a test ZFS pool lives in the runner kernel, not in this container

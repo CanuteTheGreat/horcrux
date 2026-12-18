@@ -1559,6 +1559,7 @@ pub fn plan_ct(vmid: u32, conf: &PveConf, resolve: Resolver, host: &HostCtx) -> 
                 source: Some(vol.volume.clone()),
                 volume: None,
                 read_only: ro,
+                idmap: false,
             });
             p.row(
                 &key,
@@ -1587,6 +1588,7 @@ pub fn plan_ct(vmid: u32, conf: &PveConf, resolve: Resolver, host: &HostCtx) -> 
                 source: None,
                 volume: Some(format!("mp{n}")),
                 read_only: ro,
+                idmap: false,
             });
             p.row(
                 &key,

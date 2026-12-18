@@ -242,9 +242,17 @@ pub fn render_config(i: &ConfigInput) -> String {
         let src = mount_source(i.dir, n, m);
         let target = m.path.trim_start_matches('/');
         let ro = if m.read_only { ",ro" } else { "" };
+        // LXC >= 5.0: idmapped mount through the container's own id map.
+        // A plain (non-recursive) bind: the kernel cannot idmap a tree that
+        // carries sub-mounts of filesystems without idmapped-mount support.
+        let (bind, idmap) = if m.idmap {
+            ("bind", ",idmap=container")
+        } else {
+            ("rbind", "")
+        };
         let _ = writeln!(
             c,
-            "lxc.mount.entry = {} {target} none rbind,create=dir{ro} 0 0",
+            "lxc.mount.entry = {} {target} none {bind},create=dir{ro}{idmap} 0 0",
             src.display()
         );
     }
@@ -773,6 +781,12 @@ mod tests {
                     path: "/var/lib/app/".into(),
                     ..Default::default()
                 },
+                LxcMount {
+                    path: "/srv/owned".into(),
+                    source: Some("/tank/owned".into()),
+                    idmap: true,
+                    ..Default::default()
+                },
             ],
             features: LxcFeatures {
                 nesting: true,
@@ -827,6 +841,7 @@ mod tests {
             "lxc.net.1.name = eth1",
             "lxc.mount.entry = /tank/data srv/data none rbind,create=dir,ro 0 0",
             "lxc.mount.entry = /var/lib/lxc/ct1/volumes/mp1 var/lib/app/ none rbind,create=dir 0 0",
+            "lxc.mount.entry = /tank/owned srv/owned none bind,create=dir,idmap=container 0 0",
             "lxc.mount.auto = cgroup:rw:force",
             "lxc.mount.entry = /dev/fuse dev/fuse none bind,create=file,optional 0 0",
         ] {

@@ -236,6 +236,15 @@ pub struct LxcMount {
     pub volume: Option<String>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub read_only: bool,
+    /// Idmapped bind mount (`idmap=container`): the files keep their
+    /// on-disk owners 1:1 inside the container (a file owned by uid 0 on the
+    /// host shows as root, uid 1000 as 1000, and a write from container uid
+    /// N is stored as uid N), instead of every unmapped owner showing as
+    /// `nobody`. Needs an unprivileged container, a host `source` and a
+    /// filesystem that supports idmapped mounts (ext4, xfs, btrfs, tmpfs,
+    /// ZFS 2.2+).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub idmap: bool,
 }
 
 // ---- Proxmox-style one-line specs (CLI flags, UI text fields) ----
@@ -349,7 +358,7 @@ impl LxcNet {
 }
 
 impl LxcMount {
-    /// Parse `mp=/srv/data,source=/host/dir,ro=1` (bind mount) or
+    /// Parse `mp=/srv/data,source=/host/dir,ro=1,idmap=1` (bind mount) or
     /// `mp=/var/lib/app[,volume=mp0]` (managed volume).
     pub fn parse_spec(spec: &str) -> Result<LxcMount, String> {
         let mut m = LxcMount::default();
@@ -359,6 +368,7 @@ impl LxcMount {
                 "source" | "src" => m.source = spec_opt(v),
                 "volume" => m.volume = spec_opt(v),
                 "ro" => m.read_only = matches!(v.as_str(), "1" | "true" | "yes"),
+                "idmap" => m.idmap = matches!(v.as_str(), "1" | "true" | "yes"),
                 other => return Err(format!("unknown mount option '{other}'")),
             }
         }
@@ -379,6 +389,9 @@ impl LxcMount {
         }
         if m.read_only {
             parts.push("ro=1".into());
+        }
+        if m.idmap {
+            parts.push("idmap=1".into());
         }
         parts.join(",")
     }
@@ -645,6 +658,11 @@ impl LxcOptions {
                     ));
                 }
             }
+            if m.idmap && (m.source.is_none() || !self.unprivileged) {
+                return Err(format!(
+                    "mp{i}: idmap needs a host source path and an unprivileged container"
+                ));
+            }
             if let Some(s) = &m.source {
                 if !safe_config_path(s) {
                     return Err(format!(
@@ -899,7 +917,23 @@ mod tests {
         assert_eq!((n.bridge.as_str(), n.vlan), ("vmbr0", Some(20)));
         assert_eq!(n.to_spec(0), "name=eth0,bridge=vmbr0,tag=20,ip=dhcp");
         let m = LxcMount::parse_spec("mp=/a,source=/b,ro=1").unwrap();
-        assert!(m.read_only && m.source.as_deref() == Some("/b"));
+        assert!(m.read_only && m.source.as_deref() == Some("/b") && !m.idmap);
+        let m = LxcMount::parse_spec("mp=/a,source=/b,idmap=1").unwrap();
+        assert!(m.idmap);
+        assert_eq!(m.to_spec(), "mp=/a,source=/b,idmap=1");
+        let idm = |source: Option<&str>, unprivileged: bool| LxcOptions {
+            unprivileged,
+            mounts: vec![LxcMount {
+                path: "/ok".into(),
+                source: source.map(String::from),
+                idmap: true,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        assert!(idm(Some("/srv/x"), true).validate().is_ok());
+        assert!(idm(None, true).validate().is_err(), "managed volume");
+        assert!(idm(Some("/srv/x"), false).validate().is_err(), "privileged");
         let f = LxcFeatures::parse_spec("nesting=1,keyctl=0,fuse=yes").unwrap();
         assert_eq!(
             f,

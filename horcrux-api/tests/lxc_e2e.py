@@ -32,6 +32,7 @@ _CA = os.environ.get("HORCRUX_CA_FILE")
 SSL_CTX = ssl.create_default_context(cafile=_CA) if _CA else ssl._create_unverified_context()
 LXC_PATH = os.environ.get("LXC_PATH", "/var/lib/lxc")
 BIND_SRC = "/srv/e2e-bind"
+IDMAP_SRC = "/srv/e2e-idmap"
 STEP = [0]
 TOKEN = [None]
 
@@ -260,6 +261,17 @@ def main():
     os.makedirs(BIND_SRC, exist_ok=True)
     with open(f"{BIND_SRC}/hello", "w") as f:
         f.write("from host\n")
+    # Host-owned data for the idmapped bind mount: one file owned by host root,
+    # one by uid 1000 (an idmapped mount shows on-disk ids 1:1).
+    # On its own ext4 loop mount: idmapped mounts need a filesystem that
+    # supports them (the sibling's overlayfs root may not).
+    os.makedirs(IDMAP_SRC, exist_ok=True)
+    subprocess.run(f"truncate -s 64M /srv/e2e-idmap.img && mkfs.ext4 -q -F /srv/e2e-idmap.img "
+                   f"&& mount -o loop /srv/e2e-idmap.img {IDMAP_SRC}", shell=True, check=True)
+    for name, uid in (("rootfile", 0), ("userfile", 1000)):
+        with open(f"{IDMAP_SRC}/{name}", "w") as f:
+            f.write(name)
+        os.chown(f"{IDMAP_SRC}/{name}", uid, uid)
     ct = {
         **base, "id": "ct1", "name": "ct1", "memory": 256, "cpus": 1,
         "lxc": {
@@ -272,6 +284,8 @@ def main():
             "mounts": [
                 {"path": "/mnt/host", "source": BIND_SRC, "read_only": True},
                 {"path": "/data"},
+                {"path": "/mnt/owned", "source": IDMAP_SRC, "read_only": True, "idmap": True},
+                {"path": "/mnt/plain", "source": IDMAP_SRC, "read_only": True},
             ],
             "features": {"nesting": True, "fuse": True},
             "onboot": True, "startup_order": 3, "nameserver": "10.20.0.1", "searchdomain": "e2e.lan",
@@ -349,6 +363,15 @@ def main():
     step("mounts: read-only bind, managed volume owned by container root")
     check(exec_ct("ct1", "cat /mnt/host/hello") == "from host", "bind mount visible")
     check("Read-only" in exec_ct("ct1", "touch /mnt/host/nope 2>&1 || true"), "bind mount is read-only")
+    step("mounts: idmapped bind mount shows host ownership through the container id map")
+    check(exec_ct("ct1", "stat -c '%u' /mnt/owned/rootfile") == "0", "idmap: host-root file is root inside")
+    check(exec_ct("ct1", "stat -c '%u' /mnt/owned/userfile") == "1000", "idmap: host uid 1000 file is uid 1000 inside")
+    check(exec_ct("ct1", "cat /mnt/owned/userfile") == "userfile", "idmap: content readable")
+    check(exec_ct("ct1", "stat -c '%u' /mnt/plain/rootfile") == "65534", "plain bind of the same path: nobody")
+    req("POST", "/containers", {**base, "id": "ct-badidmap", "name": "ct-badidmap",
+        "lxc": {"unprivileged": False, "mounts": [{"path": "/x", "source": BIND_SRC, "idmap": True}]}}, expect=422)
+    req("POST", "/containers", {**base, "id": "ct-badidmap", "name": "ct-badidmap",
+        "lxc": {"mounts": [{"path": "/x", "idmap": True}]}}, expect=422)
     exec_ct("ct1", "echo vol > /data/f")
     st = os.stat(f"{LXC_PATH}/ct1/volumes/mp0/f")
     check(st.st_uid == 100000, "volume file owned by mapped root (uid 100000) on the host")
