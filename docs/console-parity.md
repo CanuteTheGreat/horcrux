@@ -34,8 +34,8 @@ Kotlin over the Rust core), **iOS** (`horcrux-ios`, Swift over the same core).
 | Multi-monitor (several guest displays, client shows them) | yes | yes | - | - | - | - | - | - | The node accepts `resize` with `monitors[]` and Windows IDD / Linux xrandr report layouts back (`guest_layout`; unit tests in guest-tools `linux/session.rs`), but capture streams the first monitor only (`linux/video.rs`), and no client draws more than one. Missing end to end. |
 | High refresh / low latency pacing | yes | partial | T | P | P | P | P | P | Latency measured in hx_console_e2e (web) and the Windows e2e; desktop sends `display` refresh. |
 | Adaptive bitrate / link adaptation | yes | yes | T | P | P | P | T | P | Node: TWCC-driven `abr.rs` (WAN e2e hx_console_wan_e2e, netem). Mobile data saver caps kbps/fps (hx_console_mobile_e2e, android e2e). |
-| Manual stream quality | yes | yes | P | P | P | P | - | - | Web and desktop can set target bitrate, resolution scale and frame rate or return to Auto. The existing data-saver caps still apply. |
-| Client-side cursor shape | yes | yes | T | P | P | P | P | P | Desktop composites the guest's shape and hotspot at the guest position. Mobile draws a trackpad pointer from cursor positions only. |
+| Manual stream quality | yes | yes | T | T | P | P | - | - | Web and desktop can set target bitrate, resolution scale and frame rate or return to Auto (hx_console_e2e measures the decoded resolution change on web and on the Linux desktop under Xvfb). The existing data-saver caps still apply. |
+| Client-side cursor shape | yes | yes | T | T | P | P | P | P | Desktop composites the guest's shape and hotspot at the guest position (hx_console_e2e: a guest drives the virtio-gpu cursor plane, the Xvfb desktop framebuffer shows it drawn, moved, hidden). Mobile draws a trackpad pointer from cursor positions only. |
 | Full screen | yes | yes | T | P | P | P | n/a | n/a | Desktop `fullscreen` setting, no e2e. |
 | **Input** | | | | | | | | | |
 | Keyboard (incl. pre-OS screens) | yes | yes | T | T | T | P | T | P | hx_console_e2e (before and after OS), desktop win e2e (keystrokes echoed), android e2e (20+ keys). |
