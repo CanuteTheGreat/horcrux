@@ -989,15 +989,30 @@ if TOOLS_ISO and LINUX_IMAGE and not RELEASE:
         time.sleep(1)
     check(bool(log_lines(f"clipboard sha256={want_clip}")), "guest clipboard reaches Android's system clipboard")
 
-    # Force a viewport the dummy X11 display can adopt, then prove both ends switch.
+    # Force a smaller viewport; the app asks the guest for its own (even-sized) console area, so both ends must follow that size.
     adb("shell", "settings", "put", "system", "accelerometer_rotation", "0")
     adb("shell", "settings", "put", "system", "user_rotation", "0")
+    xr0 = gexec(VM, "/usr/bin/env", ["DISPLAY=:0", "xrandr", "--current"]).get("stdout", "")
+    view0 = app_stats().get("view")
     try:
         adb("shell", "wm", "size", "800x600")
-        resized = wait_app(lambda s: s.get("size") == "800x600", timeout=90)
+        view_new = None
+        for _ in range(30):
+            v = app_stats().get("view")
+            if v and v != view0:
+                view_new = v
+                break
+            time.sleep(1)
+        vw, vh = (int(x) & ~1 for x in (view_new or "0x0").split("x"))
+        want = f"{vw}x{vh}"
+        resized = wait_app(lambda s: s.get("size") == want, timeout=60)
         layout = gexec(VM, "/usr/bin/env", ["DISPLAY=:0", "xrandr", "--current"]).get("stdout", "")
-        check(resized.get("size") == "800x600" and "current 800 x 600" in layout,
-              "Android viewport resize changes the guest X11 mode and the decoded frames")
+        ok = resized.get("size") == want and f"current {vw} x {vh}" in layout
+        if not ok:
+            print(f"DEBUG resize: view {view0} -> {view_new}, want {want}\nxrandr before:\n{xr0}\nxrandr after:\n{layout}", flush=True)
+            print("DEBUG guest agent journal:\n" + gexec(VM, "/bin/sh", ["-c", "journalctl -u horcrux-guest-agent -n 40 --no-pager 2>&1 | tail -40"]).get("stdout", ""), flush=True)
+            print("DEBUG app resize log: " + " | ".join(log_lines("resize")[-5:]), flush=True)
+        check(ok, f"Android viewport resize ({view0} -> {view_new}) changes the guest X11 mode and the decoded frames to {want}")
     finally:
         adb("shell", "wm", "size", "reset")
 
@@ -1051,7 +1066,9 @@ if TOOLS_ISO and LINUX_IMAGE and not RELEASE:
     sessions_btn = ui_find(by_id("sessions"), timeout=5)
     if sessions_btn is None:
         width = int(app_stats()["view"].split("x")[0])
-        adb("shell", "input", "swipe", str(width - 30), "32", str(width // 3), "32", "300")
+        anchor = ui_find(by_id("files"), timeout=5) or ui_find(by_id("paste"), timeout=5)
+        bar_y = anchor["cy"] if anchor else 140
+        adb("shell", "input", "swipe", str(width - 30), str(bar_y), str(width // 3), str(bar_y), "300")
         sessions_btn = ui_find(by_id("sessions"), timeout=20)
     ui_tap(sessions_btn)
     row = ui_find(lambda n: n.get("text", "").startswith(f"{USER} ·") and "Connected" in n.get("text", ""), timeout=30)

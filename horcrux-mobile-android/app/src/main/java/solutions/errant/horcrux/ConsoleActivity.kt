@@ -521,6 +521,7 @@ class ConsoleActivity : AppCompatActivity(), SurfaceHolder.Callback {
         val size = consoleViewport(screenBox.width, screenBox.height) ?: return@Runnable
         if (size == lastResize) return@Runnable
         lastResize = size
+        Log.i(TAG, "resize ${size.first}x${size.second} sent")
         current.resize(size.first, size.second, 0)
     }
 
