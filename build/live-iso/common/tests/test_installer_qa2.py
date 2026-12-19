@@ -128,7 +128,9 @@ class StubBootSector(unittest.TestCase):         # H-30 / H-31 / H-32
         inst = Fake([], efi=True)
         INC.esp_notice(inst, inst.target)
         cmd = [c for c in inst.ran if isinstance(c, list) and c[0] == "grub-mkstandalone"][0]
-        self.assertIn("EFI/BOOT/BOOTX64.EFI", " ".join(cmd))
+        from liveinst import arch as ARCH
+        # the removable boot file depends on the CPU the tests run on (CI has arm64 runners)
+        self.assertIn("EFI/BOOT/" + ARCH.boot()["efi_file"], " ".join(cmd))
         cfg = INC.esp_notice_cfg("Horcrux")
         self.assertIn("NOT finished", cfg)
         self.assertIn("serial", cfg)
