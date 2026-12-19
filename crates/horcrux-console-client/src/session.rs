@@ -72,27 +72,65 @@ pub struct Started {
     pub relay_transport: Option<&'static str>,
 }
 
+/// Every address `target` resolves to, IPv4 first. A node's ICE-lite
+/// candidates and its router's port forward are IPv4 unless the owner set
+/// up IPv6 on purpose, while a dual-stack name (a DDNS name with an AAAA
+/// record the router does not forward) resolves to IPv6 first on IPv6-capable
+/// phones: taking the first address then gave an IPv6 host candidate that
+/// no pair could ever match (the node ended the session at once, "no
+/// possible pairs") and a relay connection that never opened.
+async fn resolve_ordered(
+    target: impl tokio::net::ToSocketAddrs,
+) -> std::io::Result<Vec<SocketAddr>> {
+    Ok(order_v4_first(
+        tokio::net::lookup_host(target).await?.collect(),
+    ))
+}
+
+fn order_v4_first(mut addrs: Vec<SocketAddr>) -> Vec<SocketAddr> {
+    addrs.sort_by_key(|a| a.is_ipv6()); // stable: the resolver's order within a family
+    addrs.dedup();
+    addrs
+}
+
 /// Connect to the relay over one transport and allocate.
 async fn allocate_one(
     t: net::TurnServer,
     tls: Option<std::sync::Arc<rustls::ClientConfig>>,
 ) -> Result<(TurnClient, SocketAddr), String> {
     let what = format!("relay {} over {}", t.host_port, t.transport.name());
-    let server = tokio::net::lookup_host(t.host_port.as_str())
+    let servers = resolve_ordered(t.host_port.as_str())
         .await
-        .map_err(|e| format!("{what}: {e}"))?
-        .next()
-        .ok_or_else(|| format!("{what}: does not resolve"))?;
+        .map_err(|e| format!("{what}: {e}"))?;
     let connect = Duration::from_secs(5);
-    let mut c = match t.transport {
-        Transport::Udp => TurnClient::new(server, &t.username).await,
-        Transport::Tcp => TurnClient::new_tcp(server, &t.username, connect).await,
-        Transport::Tls => {
-            let cfg = tls.ok_or_else(|| format!("{what}: no TLS settings"))?;
-            TurnClient::new_tls(server, &t.host, cfg, &t.username, connect).await
+    // UDP has no connection to fail: the first (IPv4) address. TCP and TLS
+    // try each address in turn, so a name whose IPv6 address the node's
+    // router does not forward still reaches the relay over IPv4.
+    let mut c = None;
+    let mut last = String::new();
+    for server in servers
+        .into_iter()
+        .take(if t.transport == Transport::Udp { 1 } else { 4 })
+    {
+        let r = match t.transport {
+            Transport::Udp => TurnClient::new(server, &t.username).await,
+            Transport::Tcp => TurnClient::new_tcp(server, &t.username, connect).await,
+            Transport::Tls => {
+                let cfg = tls
+                    .clone()
+                    .ok_or_else(|| format!("{what}: no TLS settings"))?;
+                TurnClient::new_tls(server, &t.host, cfg, &t.username, connect).await
+            }
+        };
+        match r {
+            Ok(x) => {
+                c = Some(x);
+                break;
+            }
+            Err(e) => last = format!("{server}: {e}"),
         }
     }
-    .map_err(|e| format!("{what}: {e}"))?;
+    let mut c = c.ok_or_else(|| format!("{what}: {last}"))?;
     let relayed = c
         .allocate(&t.credential)
         .await
@@ -297,10 +335,10 @@ where
         .ok()
         .and_then(|u| u.host_str().map(String::from))
         .ok_or("node URL has no host")?;
-    let node_ip: IpAddr = tokio::net::lookup_host((node_host.as_str(), 0))
+    let node_ip: IpAddr = resolve_ordered((node_host.as_str(), 0))
         .await
         .map_err(|e| format!("{node_host}: {e}"))?
-        .next()
+        .first()
         .ok_or("node host does not resolve")?
         .ip();
 
@@ -957,6 +995,32 @@ async fn run_link(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn dual_stack_names_try_ipv4_first() {
+        let a = |s: &str| s.parse::<std::net::SocketAddr>().unwrap();
+        let got = super::order_v4_first(vec![
+            a("[2001:db8::1]:443"),
+            a("192.0.2.7:443"),
+            a("[2001:db8::2]:443"),
+            a("192.0.2.8:443"),
+            a("192.0.2.7:443"),
+        ]);
+        assert_eq!(
+            got,
+            vec![
+                a("192.0.2.7:443"),
+                a("192.0.2.8:443"),
+                a("[2001:db8::1]:443"),
+                a("[2001:db8::2]:443")
+            ]
+        );
+        // an IPv6-only node stays reachable
+        assert_eq!(
+            super::order_v4_first(vec![a("[2001:db8::1]:443")]),
+            vec![a("[2001:db8::1]:443")]
+        );
+    }
+
     use super::*;
 
     #[test]
