@@ -1,7 +1,7 @@
 # Nightly (ONCE a day, never per push; Ron 2026-12-07 "ISO builds at most once a day"): the update path of an INSTALLED system.
 # Install from an image, then update it with the plain Gentoo workflow (emaint sync; emerge -vuUND --with-bdeps=y @world), check the boot
 # entries / initramfs / services, reboot, check again (tools/vmtest/scenarios/upgrade_path.py, docs/UPDATING.md).
-#   baseline: the OLDEST image still in use (release asset upgrade-baseline-20261129 on this repo's Forgejo: the 2026-11-29 GNOME OpenRC installer)
+#   baseline: the OLDEST image still in use (release asset upgrade-baseline-20261218 on this repo's Forgejo: the 2026-12-18 gnome-light OpenRC daily, sha256-pinned in the Fetch step)
 #   current:  the rolling `daily` GNOME-light OpenRC ISO
 # Red = a system installed from that image can no longer stay current without a new image. ci-red-tracker picks up scheduled failures on main.
 # Runs at 17:30 UTC, after the 09:00 UTC ISO nightly has published; no wall-clock cap of our own (the vmtest deadline kills a stuck VM).
@@ -47,11 +47,13 @@ jobs:
         if: ${{ github.event.inputs.only == '' || github.event.inputs.only == matrix.image }}
         run: |
           if [ '${{ matrix.image }}' = baseline ]; then
-            u="https://git.canutethegreat.com/CanuteTheGreat/horcrux/releases/download/upgrade-baseline-20261129/horcrux-gnome-openrc-20261129.iso"
+            u="https://git.canutethegreat.com/CanuteTheGreat/horcrux/releases/download/upgrade-baseline-20261218/horcrux-gnome-light-openrc-20261218.iso"
+            want=a949111f8618407a01673f10514cb87f5241dbf7977528baa436c3c80ae162e1   # sha256 of that asset (the 20261129 one was corrupt: unsquashfs xz error 7)
           else
             u="https://github.com/CanuteTheGreat/horcrux/releases/download/daily/horcrux-gnome-light-openrc-daily-x86_64.iso"
           fi
           curl -fsSL --retry 3 -o /tmp/image.iso "$u"; ls -l /tmp/image.iso
+          if [ -n "${want:-}" ]; then echo "$want  /tmp/image.iso" | sha256sum -c - || { echo "::error::baseline image sha256 mismatch"; exit 1; }; fi
       - name: Install, update with plain emerge, reboot
         if: ${{ github.event.inputs.only == '' || github.event.inputs.only == matrix.image }}
         run: cd tools/vmtest && python3 -u -m vmtest run scenarios/upgrade_path.py --arg iso=/tmp/image.iso --arg cpus=4 --arg mem=5120 --arg disk=80G ${{ matrix.image == 'current' && '--arg strict=1' || '' }} --out $OUT/${{ matrix.image }}
