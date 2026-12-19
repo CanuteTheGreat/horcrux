@@ -626,6 +626,7 @@ pub async fn run() -> anyhow::Result<()> {
         .merge(api::hx_console::routes())
         .merge(api::hx_cluster::routes())
         .merge(api::web_listeners::routes())
+        .merge(api::system_role::routes())
         .merge(api::vm_import::routes(&state))
         .merge(container_routes())
         .merge(api::container_runtimes::routes())

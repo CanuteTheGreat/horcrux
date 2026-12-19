@@ -17,6 +17,7 @@ path = "src/main.rs"
 horcrux-common = { path = "../horcrux-common" }
 horcrux-backup = { path = "../crates/horcrux-backup", optional = true }
 horcrux-container = { path = "../crates/horcrux-container" }
+horcrux-convert = { path = "../crates/horcrux-convert" }
 horcrux-vm = { path = "../crates/horcrux-vm" }
 horcrux-cluster = { path = "../crates/horcrux-cluster" }
 horcrux-auth = { path = "../crates/horcrux-auth" }

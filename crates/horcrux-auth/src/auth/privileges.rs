@@ -839,6 +839,18 @@ mod tests {
     }
 
     #[test]
+    fn system_role_is_a_read_only_audit_route() {
+        assert_eq!(
+            priv_of(requirement("GET", "/api/system/role")),
+            (P::SysAudit, "/nodes".into())
+        );
+        assert_eq!(
+            priv_of(requirement("PUT", "/api/system/role")),
+            (P::SysModify, "/nodes".into())
+        );
+    }
+
+    #[test]
     fn system_log_routes_map_to_privileges() {
         for (m, p, want) in [
             ("GET", "/api/system/logs", P::SysAudit),

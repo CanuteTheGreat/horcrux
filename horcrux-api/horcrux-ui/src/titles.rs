@@ -85,6 +85,7 @@ fn exact(path: &str) -> Option<&'static str> {
         "/system/licenses" => "Open-source licenses",
         "/system/certificates" => "Certificates",
         "/system/web" => "Web listeners",
+        "/system/role" => "Security role",
         "/system/console" => "Horcrux Console",
         "/audit" => "Audit Log",
         "/security" => "Security",

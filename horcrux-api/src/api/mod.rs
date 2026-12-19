@@ -72,6 +72,7 @@ pub mod security;
 pub mod storage_content;
 pub mod storage_volumes;
 pub mod system_admin;
+pub mod system_role;
 pub mod tasks;
 pub mod tls;
 pub mod unavailable;
