@@ -248,6 +248,11 @@ def list_disks(include_live=False):
             parts.append({"path": c.get("path") or "/dev/" + c["name"], "size": int(c.get("size") or 0),
                           "fstype": c.get("fstype") or "", "label": c.get("label") or "",
                           "partlabel": c.get("partlabel") or ""})
+        if not parts and d.get("fstype"):
+            # a file system (or LUKS / RAID / LVM / ZFS member) written straight onto the whole disk has no partition table: it used to be shown as
+            # "no partitions - looks empty" right above the ERASE prompt (installer QA 2026-12-18)
+            parts.append({"path": d.get("path") or "/dev/" + d["name"], "size": int(d.get("size") or 0), "fstype": d["fstype"],
+                          "label": d.get("label") or "", "partlabel": "(whole disk, no partition table)"})
         model = (d.get("model") or "").strip() or "(unknown model)"
         disks.append({"path": d.get("path") or "/dev/" + d["name"], "name": d["name"], "size": int(d.get("size") or 0),
                       "model": model, "kind": kind, "removable": str(d.get("rm")) in ("1", "True", "true"),
@@ -1188,7 +1193,23 @@ class Installer:
         self.prog(100, "Done")
 
     # per-stage entry points (stages.Stage.apply calls stage_<id>)
+    def release_stale_target(self):
+        """an earlier attempt that was interrupted (Ctrl+C in the copy step, installer restarted) leaves the target mounted and the LUKS volume
+        open; mkfs then fails with '/dev/vda2 is mounted; will not make a filesystem here' (installer QA 2026-12-18, Patronus P-25).
+        Release exactly what this installer mounted before touching the disk."""
+        try:
+            mounted = [l.split()[1] for l in open("/proc/mounts") if l.split()[1] == self.target or l.split()[1].startswith(self.target + "/")]
+        except OSError:
+            mounted = []
+        if mounted:
+            self.log(f"releasing {len(mounted)} mount(s) left by an interrupted earlier install attempt")
+            self.run(["umount", "-R", "-l", self.target], check=False)
+        if os.path.exists(f"/dev/mapper/{luksroot.MAPPER}"):
+            self.log(f"closing the encrypted volume {luksroot.MAPPER} left by an interrupted earlier install attempt")
+            self.run(["cryptsetup", "close", luksroot.MAPPER], check=False)
+
     def stage_disk(self):
+        self.release_stale_target()
         portableswap.resolve(self)       # portable (battery / laptop chassis / desktop / Surface) = hibernate swap, server = none
         self.prog(2, "Partitioning")
         self.partition()
