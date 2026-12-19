@@ -58,7 +58,7 @@ overrides:
       - libc6 (>= 2.35)
       - libavcodec62 | libavcodec61 | libavcodec60 | libavcodec59 | libavcodec58 | libavcodec-extra62 | libavcodec-extra61 | libavcodec-extra60 | libavcodec-extra59 | libavcodec-extra58
       - libxkbcommon0
-      - libasound2 | libasound2t64
+      - libasound2t64 | libasound2   # t64 first: on Ubuntu 24.04 apt resolves the virtual libasound2 to the OSS stub liboss4-salsa-asound2 (no real ALSA symbols)
     recommends:
       - libxkbcommon-x11-0
       - libx11-6
