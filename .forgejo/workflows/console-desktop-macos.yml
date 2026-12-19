@@ -15,18 +15,11 @@ name: Horcrux Console desktop client on macOS (native aarch64-apple-darwin, oppo
 #     MACOS_SMOKE_PASSWORD), the same `--headless --exercise-input --type-text --snapshot` run as the Windows
 #     e2e (console-desktop-win-e2e.yml) with the frame / error / snapshot checks.
 # The release workflow (console-desktop-release.yml, macos job) additionally installs the .pkg and publishes.
+# Manual only until a runner with label macos-aarch64 is registered (none exists today: a push-triggered run
+# waited hours in the queue and tripped the queue-age alarm). Restore the push trigger (branches [main], the paths
+# horcrux-desktop/**, crates/horcrux-console-client/**, crates/horcrux-media/**, crates/horcrux-turn/**,
+# packaging/macos/**, ci/build-console-pkg.sh, ci/macos-smoke.sh) when the Tart-VM runner is registered.
 on:
-  push:
-    branches: [main]
-    paths:
-      - 'horcrux-desktop/**'
-      - 'crates/horcrux-console-client/**'
-      - 'crates/horcrux-media/**'
-      - 'crates/horcrux-turn/**'
-      - 'packaging/macos/**'
-      - 'ci/build-console-pkg.sh'
-      - 'ci/macos-smoke.sh'
-      - '.forgejo/workflows/console-desktop-macos.yml'
   workflow_dispatch: {}
 
 concurrency:
