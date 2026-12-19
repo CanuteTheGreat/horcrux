@@ -512,11 +512,12 @@ class ConsoleMenuFlows(unittest.TestCase):
         open(root + "etc/patronus/patronus.toml", "w").write('[system]\nhostname = "x"\n\n[network]\n')
         nics = [{"name": n, "wifi": False} for n in ("eth0", "eth1", "eth2", "eth3")]
         calls, ran = [], []
-        orig = (CM.S.list_nics, CM.S.bring_up, CM.S.sh, CM.subprocess.run, CM.time.sleep, CM.S.nic_line)
+        orig = (CM.S.list_nics, CM.S.bring_up, CM.S.sh, CM.subprocess.run, CM.time.sleep, CM.S.nic_line, CM.ND.probe_ports)
         try:
             CM.S.list_nics, CM.S.bring_up, CM.S.nic_line = (lambda: nics), (lambda n: None), (lambda n: n["name"])
             CM.S.sh = lambda cmd, timeout=60: (calls.append(cmd), (0, ""))[1]
             CM.time.sleep = lambda s: None
+            CM.ND.probe_ports = lambda ports, secs: {}     # never probe the runner's real interfaces (root in a container raised here)
 
             class R:
                 returncode, stdout, stderr = 0, "interface eth2 -> OPT1\n", ""
@@ -533,7 +534,7 @@ class ConsoleMenuFlows(unittest.TestCase):
             self.assertIn("OPT1=eth2", out.getvalue())
             self.assertIn("interface eth2 -> OPT1", out.getvalue())
         finally:
-            CM.S.list_nics, CM.S.bring_up, CM.S.sh, CM.subprocess.run, CM.time.sleep, CM.S.nic_line = orig
+            CM.S.list_nics, CM.S.bring_up, CM.S.sh, CM.subprocess.run, CM.time.sleep, CM.S.nic_line, CM.ND.probe_ports = orig
 
     def test_reset_password_updates_db_and_drops_sessions(self):
         import sqlite3
