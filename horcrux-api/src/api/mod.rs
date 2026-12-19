@@ -4,7 +4,6 @@
 pub mod access_log;
 pub mod alert_rules;
 pub mod audit_view;
-pub mod config_merge;
 pub mod auth;
 #[cfg(feature = "backup")]
 pub mod backup;
@@ -12,6 +11,7 @@ pub mod ceph_admin;
 pub mod ceph_install;
 #[cfg(feature = "cluster")]
 pub mod cluster_join;
+pub mod config_merge;
 pub mod container_runtimes;
 #[cfg(feature = "cluster")]
 pub mod ct_move;

@@ -372,7 +372,9 @@ fn comment_out(text: &str, p: &Plan, note: &str) -> Result<String, MergeError> {
     let im = ImDocument::parse(text).map_err(|e| MergeError::Msg(format!("live file: {e}")))?;
     let mut ranges: Vec<(usize, usize)> = Vec::new();
     for path in &p.comment_keys {
-        let (last, parents) = path.split_last().ok_or_else(|| MergeError::Msg("empty key path".into()))?;
+        let (last, parents) = path
+            .split_last()
+            .ok_or_else(|| MergeError::Msg("empty key path".into()))?;
         let t = nav(im.as_table(), parents)
             .ok_or_else(|| MergeError::Msg(format!("cannot locate {}", dotted(path))))?;
         let (k, item) = t
@@ -457,31 +459,46 @@ fn edit(
             .and_then(|t| t.get(last))
             .and_then(|i| i.as_value())
             .cloned();
-        let dst = nav_mut(doc.as_table_mut(), parents).ok_or_else(|| MergeError::Msg(format!("cannot locate {}", dotted(path))))?;
+        let dst = nav_mut(doc.as_table_mut(), parents)
+            .ok_or_else(|| MergeError::Msg(format!("cannot locate {}", dotted(path))))?;
         let (Some(mut nv), Some(old)) = (src, dst.get(last).and_then(|i| i.as_value())) else {
             return msg(format!("cannot update {}", dotted(path)));
         };
         *nv.decor_mut() = old.decor().clone();
         dst.insert(last, Item::Value(nv));
         if let Some(mut k) = dst.key_mut(last) {
-            let pre = k.leaf_decor().prefix().and_then(|r| r.as_str()).unwrap_or("").to_string();
-            k.leaf_decor_mut().set_prefix(format!("{pre}# config-merge: {note_upd}\n"));
+            let pre = k
+                .leaf_decor()
+                .prefix()
+                .and_then(|r| r.as_str())
+                .unwrap_or("")
+                .to_string();
+            k.leaf_decor_mut()
+                .set_prefix(format!("{pre}# config-merge: {note_upd}\n"));
         }
     }
     for path in &p.add_keys {
         let (last, parents) = path.split_last().unwrap();
-        let tparent = nav(theirs.as_table(), parents).ok_or_else(|| MergeError::Msg(format!("cannot locate default {}", dotted(path))))?;
+        let tparent = nav(theirs.as_table(), parents)
+            .ok_or_else(|| MergeError::Msg(format!("cannot locate default {}", dotted(path))))?;
         let item = tparent
             .get(last)
             .cloned()
             .ok_or_else(|| MergeError::Msg(format!("cannot locate default {}", dotted(path))))?;
         let pre = prefix_of(tparent, last);
-        let dst = nav_mut(doc.as_table_mut(), parents).ok_or_else(|| MergeError::Msg(format!("cannot locate {}", dotted(path))))?;
+        let dst = nav_mut(doc.as_table_mut(), parents)
+            .ok_or_else(|| MergeError::Msg(format!("cannot locate {}", dotted(path))))?;
         dst.insert(last, item);
         if let Some(mut k) = dst.key_mut(last) {
-            let pre = if pre.contains('\n') || pre.is_empty() { pre } else { format!("{pre}\n") };
-            k.leaf_decor_mut()
-                .set_prefix(format!("\n# config-merge: {note_new}\n{}", pre.trim_start_matches('\n')));
+            let pre = if pre.contains('\n') || pre.is_empty() {
+                pre
+            } else {
+                format!("{pre}\n")
+            };
+            k.leaf_decor_mut().set_prefix(format!(
+                "\n# config-merge: {note_new}\n{}",
+                pre.trim_start_matches('\n')
+            ));
         }
     }
     let mut out = doc.to_string();
@@ -503,29 +520,58 @@ pub struct Merged {
 
 /// Pure three-way merge. `base` = `None`: no previous default is known
 /// (new keys are added, differing values are kept, nothing is commented out).
-pub fn merge(base: Option<&str>, ours: &str, theirs: &str, date: &str, version: &str) -> Result<Merged, MergeError> {
-    let ours_sem: Sem = ours.parse().map_err(|e| MergeError::Msg(format!("live file: {e}")))?;
-    let theirs_sem: Sem = theirs.parse().map_err(|e| MergeError::Msg(format!("shipped default: {e}")))?;
+pub fn merge(
+    base: Option<&str>,
+    ours: &str,
+    theirs: &str,
+    date: &str,
+    version: &str,
+) -> Result<Merged, MergeError> {
+    let ours_sem: Sem = ours
+        .parse()
+        .map_err(|e| MergeError::Msg(format!("live file: {e}")))?;
+    let theirs_sem: Sem = theirs
+        .parse()
+        .map_err(|e| MergeError::Msg(format!("shipped default: {e}")))?;
     let base_sem: Option<Sem> = match base {
-        Some(b) => Some(b.parse().map_err(|e| MergeError::Msg(format!("previous default: {e}")))?),
+        Some(b) => Some(
+            b.parse()
+                .map_err(|e| MergeError::Msg(format!("previous default: {e}")))?,
+        ),
         None => None,
     };
-    let ours_doc: DocumentMut = ours.parse().map_err(|e| MergeError::Msg(format!("live file: {e}")))?;
-    let theirs_doc: DocumentMut = theirs.parse().map_err(|e| MergeError::Msg(format!("shipped default: {e}")))?;
+    let ours_doc: DocumentMut = ours
+        .parse()
+        .map_err(|e| MergeError::Msg(format!("live file: {e}")))?;
+    let theirs_doc: DocumentMut = theirs
+        .parse()
+        .map_err(|e| MergeError::Msg(format!("shipped default: {e}")))?;
 
     let mut plan = Plan::default();
     // without a base nothing can be called "removed upstream" or "changed upstream"
     let eff_base = base_sem.as_ref();
     let mut path = Vec::new();
-    walk(&mut path, eff_base, &ours_sem, &theirs_sem, ours_doc.as_table(), &mut plan);
+    walk(
+        &mut path,
+        eff_base,
+        &ours_sem,
+        &theirs_sem,
+        ours_doc.as_table(),
+        &mut plan,
+    );
     if base_sem.is_none() {
         // no base: every leaf that differs is "kept", never a conflict/update
         let c = std::mem::take(&mut plan.rep.conflicts);
         plan.rep.kept.extend(c.into_iter().map(|c| c.key));
     }
 
-    let v = if version.is_empty() { String::new() } else { format!(" {version}") };
-    let note_gone = format!("{date}: removed upstream in{v}, no longer read; kept here for reference");
+    let v = if version.is_empty() {
+        String::new()
+    } else {
+        format!(" {version}")
+    };
+    let note_gone =
+        format!("{date}: removed upstream in{v}, no longer read; kept here for reference");
     let note_new = format!("{date}: new in{v}");
     let note_upd = format!("{date}: default changed in{v}");
     let t1 = comment_out(ours, &plan, &note_gone)?;
@@ -546,16 +592,25 @@ pub fn merge(base: Option<&str>, ours: &str, theirs: &str, date: &str, version: 
             continue;
         }
         if lr.get(k) != Some(v) {
-            return msg(format!("internal check failed: the value of {} would change", dotted(k)));
+            return msg(format!(
+                "internal check failed: the value of {} would change",
+                dotted(k)
+            ));
         }
     }
     for k in &plan.set_keys {
         if lr.get(k) != lt.get(k) {
-            return msg(format!("internal check failed: {} did not take the new default", dotted(k)));
+            return msg(format!(
+                "internal check failed: {} did not take the new default",
+                dotted(k)
+            ));
         }
     }
     let _ = plan.add_keys.len();
-    Ok(Merged { text: t2, report: plan.rep })
+    Ok(Merged {
+        text: t2,
+        report: plan.rep,
+    })
 }
 
 // ------------------------------------------------------------------ diff ---
@@ -564,7 +619,9 @@ fn looks_secret(line: &str) -> bool {
     let l = line.trim_start().trim_start_matches('#').trim_start();
     let Some(eq) = l.find('=') else { return false };
     let k = l[..eq].to_ascii_lowercase();
-    ["pass", "secret", "token", "psk", "key", "auth"].iter().any(|w| k.contains(w))
+    ["pass", "secret", "token", "psk", "key", "auth"]
+        .iter()
+        .any(|w| k.contains(w))
         && !k.contains("keyring")
         && !k.contains("_file")
         && !k.contains("_path")
@@ -588,7 +645,8 @@ pub fn unified_diff(old: &str, new: &str, old_label: &str, new_label: &str) -> S
         pre += 1;
     }
     let mut suf = 0;
-    while suf < a.len() - pre && suf < b.len() - pre && a[a.len() - 1 - suf] == b[b.len() - 1 - suf] {
+    while suf < a.len() - pre && suf < b.len() - pre && a[a.len() - 1 - suf] == b[b.len() - 1 - suf]
+    {
         suf += 1;
     }
     let am = &a[pre..a.len() - suf];
@@ -601,7 +659,11 @@ pub fn unified_diff(old: &str, new: &str, old_label: &str, new_label: &str) -> S
     let mut t = vec![vec![0u32; m + 1]; n + 1];
     for i in (0..n).rev() {
         for j in (0..m).rev() {
-            t[i][j] = if am[i] == bm[j] { t[i + 1][j + 1] + 1 } else { t[i + 1][j].max(t[i][j + 1]) };
+            t[i][j] = if am[i] == bm[j] {
+                t[i + 1][j + 1] + 1
+            } else {
+                t[i + 1][j].max(t[i][j + 1])
+            };
         }
     }
     // ops: (' '|'-'|'+', line)
@@ -623,7 +685,12 @@ pub fn unified_diff(old: &str, new: &str, old_label: &str, new_label: &str) -> S
     ops.extend(a[a.len() - suf..].iter().map(|l| (' ', *l)));
     // hunks
     let ctx = 3usize;
-    let changed: Vec<usize> = ops.iter().enumerate().filter(|(_, o)| o.0 != ' ').map(|(i, _)| i).collect();
+    let changed: Vec<usize> = ops
+        .iter()
+        .enumerate()
+        .filter(|(_, o)| o.0 != ' ')
+        .map(|(i, _)| i)
+        .collect();
     let mut out = format!("--- {old_label}\n+++ {new_label}\n");
     let mut idx = 0;
     while idx < changed.len() {
@@ -639,11 +706,19 @@ pub fn unified_diff(old: &str, new: &str, old_label: &str, new_label: &str) -> S
         let (mut os, mut ns) = (1, 1);
         for (k, o) in ops.iter().enumerate() {
             if k < start {
-                if o.0 != '+' { os += 1; }
-                if o.0 != '-' { ns += 1; }
+                if o.0 != '+' {
+                    os += 1;
+                }
+                if o.0 != '-' {
+                    ns += 1;
+                }
             } else if k < stop {
-                if o.0 != '+' { ol += 1; }
-                if o.0 != '-' { nl += 1; }
+                if o.0 != '+' {
+                    ol += 1;
+                }
+                if o.0 != '-' {
+                    nl += 1;
+                }
             }
         }
         out.push_str(&format!("@@ -{os},{ol} +{ns},{nl} @@\n"));
@@ -684,7 +759,10 @@ pub enum Mode {
 
 impl Spec {
     fn name(&self) -> String {
-        self.live.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+        self.live
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default()
     }
     fn base_file(&self) -> PathBuf {
         self.base_dir.join(self.name())
@@ -706,7 +784,9 @@ impl Spec {
                     .filter(|p| {
                         p.file_name().map(|n| {
                             let n = n.to_string_lossy();
-                            n.starts_with("._cfg") && n.ends_with(&suffix) && n.len() == "._cfg0000".len() + suffix.len()
+                            n.starts_with("._cfg")
+                                && n.ends_with(&suffix)
+                                && n.len() == "._cfg0000".len() + suffix.len()
                         }) == Some(true)
                     })
                     .collect()
@@ -732,23 +812,44 @@ fn fsync_dir(dir: &Path) {
 pub fn write_atomic(dest: &Path, bytes: &[u8], like: Option<&Path>) -> Result<(), MergeError> {
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
     let dir = dest.parent().unwrap_or(Path::new("."));
-    io(format!("creating {}", dir.display()), fs::create_dir_all(dir))?;
-    let tmp = dir.join(format!(".{}.merge-{}", dest.file_name().unwrap_or_default().to_string_lossy(), std::process::id()));
+    io(
+        format!("creating {}", dir.display()),
+        fs::create_dir_all(dir),
+    )?;
+    let tmp = dir.join(format!(
+        ".{}.merge-{}",
+        dest.file_name().unwrap_or_default().to_string_lossy(),
+        std::process::id()
+    ));
     let r = (|| -> Result<(), MergeError> {
-        let mut f = io(format!("creating {}", tmp.display()), fs::File::create(&tmp))?;
+        let mut f = io(
+            format!("creating {}", tmp.display()),
+            fs::File::create(&tmp),
+        )?;
         io("writing", f.write_all(bytes))?;
-        let meta = like.and_then(|l| fs::metadata(l).ok()).or_else(|| fs::metadata(dest).ok());
+        let meta = like
+            .and_then(|l| fs::metadata(l).ok())
+            .or_else(|| fs::metadata(dest).ok());
         match &meta {
             Some(m) => {
                 let _ = std::os::unix::fs::fchown(&f, Some(m.uid()), Some(m.gid()));
-                io("chmod", f.set_permissions(fs::Permissions::from_mode(m.mode() & 0o7777)))?;
+                io(
+                    "chmod",
+                    f.set_permissions(fs::Permissions::from_mode(m.mode() & 0o7777)),
+                )?;
             }
             None => {
-                io("chmod", f.set_permissions(fs::Permissions::from_mode(0o600)))?;
+                io(
+                    "chmod",
+                    f.set_permissions(fs::Permissions::from_mode(0o600)),
+                )?;
             }
         }
         io("fsync", f.sync_all())?;
-        io(format!("renaming onto {}", dest.display()), fs::rename(&tmp, dest))?;
+        io(
+            format!("renaming onto {}", dest.display()),
+            fs::rename(&tmp, dest),
+        )?;
         fsync_dir(dir);
         Ok(())
     })();
@@ -771,7 +872,11 @@ impl Lock {
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
                     let pid = fs::read_to_string(&p).unwrap_or_default();
-                    let alive = pid.trim().parse::<u32>().map(|n| Path::new(&format!("/proc/{n}")).exists()).unwrap_or(false);
+                    let alive = pid
+                        .trim()
+                        .parse::<u32>()
+                        .map(|n| Path::new(&format!("/proc/{n}")).exists())
+                        .unwrap_or(false);
                     if alive {
                         return msg("another config merge is running");
                     }
@@ -795,7 +900,16 @@ fn stamp(now: DateTime<Utc>) -> String {
 
 fn prune_backups(dir: &Path, name: &str, keep: usize) {
     let mut v: Vec<PathBuf> = fs::read_dir(dir)
-        .map(|rd| rd.flatten().map(|e| e.path()).filter(|p| p.file_name().map(|n| n.to_string_lossy().starts_with(&format!("{name}."))) == Some(true)).collect())
+        .map(|rd| {
+            rd.flatten()
+                .map(|e| e.path())
+                .filter(|p| {
+                    p.file_name()
+                        .map(|n| n.to_string_lossy().starts_with(&format!("{name}.")))
+                        == Some(true)
+                })
+                .collect()
+        })
         .unwrap_or_default();
     v.sort();
     while v.len() > keep {
@@ -804,8 +918,10 @@ fn prune_backups(dir: &Path, name: &str, keep: usize) {
 }
 
 fn full_validate(text: &str, validate: &dyn Fn(&str) -> Result<(), String>) -> Result<(), String> {
-    text.parse::<DocumentMut>().map_err(|e| format!("does not parse: {e}"))?;
-    text.parse::<Sem>().map_err(|e| format!("does not parse: {e}"))?;
+    text.parse::<DocumentMut>()
+        .map_err(|e| format!("does not parse: {e}"))?;
+    text.parse::<Sem>()
+        .map_err(|e| format!("does not parse: {e}"))?;
     validate(text)
 }
 
@@ -820,7 +936,14 @@ pub fn last_outcome(spec: &Spec) -> Option<Outcome> {
     serde_json::from_str(&fs::read_to_string(spec.report_file()).ok()?).ok()
 }
 
-fn outcome(spec: &Spec, now: DateTime<Utc>, status: Status, report: MergeReport, diff: String, message: String) -> Outcome {
+fn outcome(
+    spec: &Spec,
+    now: DateTime<Utc>,
+    status: Status,
+    report: MergeReport,
+    diff: String,
+    message: String,
+) -> Outcome {
     Outcome {
         status,
         file: spec.live.display().to_string(),
@@ -837,10 +960,22 @@ fn outcome(spec: &Spec, now: DateTime<Utc>, status: Status, report: MergeReport,
 
 /// Run the merge for one file. `validate` is the product's schema check of the
 /// merged text. Nothing is written for `DryRun`, nor when anything is invalid.
-pub fn run(spec: &Spec, mode: Mode, validate: &dyn Fn(&str) -> Result<(), String>, now: DateTime<Utc>) -> Result<Outcome, MergeError> {
+pub fn run(
+    spec: &Spec,
+    mode: Mode,
+    validate: &dyn Fn(&str) -> Result<(), String>,
+    now: DateTime<Utc>,
+) -> Result<Outcome, MergeError> {
     let name = spec.name();
     if !spec.live.exists() {
-        return Ok(outcome(spec, now, Status::Skipped, Default::default(), String::new(), format!("{} does not exist: nothing to merge", spec.live.display())));
+        return Ok(outcome(
+            spec,
+            now,
+            Status::Skipped,
+            Default::default(),
+            String::new(),
+            format!("{} does not exist: nothing to merge", spec.live.display()),
+        ));
     }
     let cfgs = spec.cfg_files();
     let theirs_text = if spec.shipped.exists() {
@@ -848,21 +983,60 @@ pub fn run(spec: &Spec, mode: Mode, validate: &dyn Fn(&str) -> Result<(), String
     } else if let Some(c) = cfgs.last() {
         read(c)?
     } else {
-        return Ok(outcome(spec, now, Status::Skipped, Default::default(), String::new(), format!("no shipped default ({}) and no ._cfg file", spec.shipped.display())));
+        return Ok(outcome(
+            spec,
+            now,
+            Status::Skipped,
+            Default::default(),
+            String::new(),
+            format!(
+                "no shipped default ({}) and no ._cfg file",
+                spec.shipped.display()
+            ),
+        ));
     };
-    let base_text: Option<String> = if spec.base_file().exists() { Some(read(&spec.base_file())?) } else { spec.legacy_base.clone() };
+    let base_text: Option<String> = if spec.base_file().exists() {
+        Some(read(&spec.base_file())?)
+    } else {
+        spec.legacy_base.clone()
+    };
 
-    if mode == Mode::Apply && cfgs.is_empty() && base_text.as_deref() == Some(theirs_text.as_str()) {
-        return Ok(outcome(spec, now, Status::UpToDate, Default::default(), String::new(), format!("{name}: already merged with this version's default")));
+    if mode == Mode::Apply && cfgs.is_empty() && base_text.as_deref() == Some(theirs_text.as_str())
+    {
+        return Ok(outcome(
+            spec,
+            now,
+            Status::UpToDate,
+            Default::default(),
+            String::new(),
+            format!("{name}: already merged with this version's default"),
+        ));
     }
-    let _lock = if mode == Mode::Apply { Some(Lock::take(&spec.state_dir)?) } else { None };
+    let _lock = if mode == Mode::Apply {
+        Some(Lock::take(&spec.state_dir)?)
+    } else {
+        None
+    };
 
     let ours_text = read(&spec.live)?;
     let date = now.format("%Y-%m-%d").to_string();
-    let merged = match merge(base_text.as_deref(), &ours_text, &theirs_text, &date, &spec.version) {
+    let merged = match merge(
+        base_text.as_deref(),
+        &ours_text,
+        &theirs_text,
+        &date,
+        &spec.version,
+    ) {
         Ok(m) => m,
         Err(e) => {
-            let mut o = outcome(spec, now, Status::Rejected, Default::default(), String::new(), format!("{name} left unchanged: {e}"));
+            let mut o = outcome(
+                spec,
+                now,
+                Status::Rejected,
+                Default::default(),
+                String::new(),
+                format!("{name} left unchanged: {e}"),
+            );
             if mode == Mode::Apply {
                 save_outcome(spec, &o);
             }
@@ -870,18 +1044,42 @@ pub fn run(spec: &Spec, mode: Mode, validate: &dyn Fn(&str) -> Result<(), String
             return Ok(o);
         }
     };
-    let diff = unified_diff(&ours_text, &merged.text, &spec.live.display().to_string(), &format!("{} (merged)", spec.live.display()));
+    let diff = unified_diff(
+        &ours_text,
+        &merged.text,
+        &spec.live.display().to_string(),
+        &format!("{} (merged)", spec.live.display()),
+    );
     let file_changes = merged.text != ours_text;
     if let Err(why) = full_validate(&merged.text, validate) {
-        let o = outcome(spec, now, Status::Rejected, merged.report, diff, format!("{name} left unchanged: the merged result is invalid ({why})"));
+        let o = outcome(
+            spec,
+            now,
+            Status::Rejected,
+            merged.report,
+            diff,
+            format!("{name} left unchanged: the merged result is invalid ({why})"),
+        );
         if mode == Mode::Apply {
             save_outcome(spec, &o);
         }
         return Ok(o);
     }
     if mode == Mode::DryRun {
-        let status = if file_changes { Status::DryRun } else { Status::Unchanged };
-        let msg = format!("{name}: {}{}", merged.report.summary(), if cfgs.is_empty() { String::new() } else { format!("; would remove {} ._cfg file(s)", cfgs.len()) });
+        let status = if file_changes {
+            Status::DryRun
+        } else {
+            Status::Unchanged
+        };
+        let msg = format!(
+            "{name}: {}{}",
+            merged.report.summary(),
+            if cfgs.is_empty() {
+                String::new()
+            } else {
+                format!("; would remove {} ._cfg file(s)", cfgs.len())
+            }
+        );
         return Ok(outcome(spec, now, status, merged.report, diff, msg));
     }
 
@@ -907,8 +1105,19 @@ pub fn run(spec: &Spec, mode: Mode, validate: &dyn Fn(&str) -> Result<(), String
             removed.push(c.display().to_string());
         }
     }
-    let status = if file_changes { Status::Merged } else { Status::Unchanged };
-    let mut o = outcome(spec, now, status, merged.report.clone(), diff, format!("{name}: {}", merged.report.summary()));
+    let status = if file_changes {
+        Status::Merged
+    } else {
+        Status::Unchanged
+    };
+    let mut o = outcome(
+        spec,
+        now,
+        status,
+        merged.report.clone(),
+        diff,
+        format!("{name}: {}", merged.report.summary()),
+    );
     o.backup = backup;
     o.removed_cfg = removed;
     save_outcome(spec, &o);
@@ -916,7 +1125,11 @@ pub fn run(spec: &Spec, mode: Mode, validate: &dyn Fn(&str) -> Result<(), String
 }
 
 /// Restore the live file from the backup the last merge took.
-pub fn revert(spec: &Spec, validate: &dyn Fn(&str) -> Result<(), String>, now: DateTime<Utc>) -> Result<Outcome, MergeError> {
+pub fn revert(
+    spec: &Spec,
+    validate: &dyn Fn(&str) -> Result<(), String>,
+    now: DateTime<Utc>,
+) -> Result<Outcome, MergeError> {
     let _lock = Lock::take(&spec.state_dir)?;
     let name = spec.name();
     let Some(last) = last_outcome(spec) else {
@@ -930,15 +1143,33 @@ pub fn revert(spec: &Spec, validate: &dyn Fn(&str) -> Result<(), String>, now: D
     };
     let backup_text = read(Path::new(&b))?;
     if let Err(why) = full_validate(&backup_text, validate) {
-        return msg(format!("the backup {b} is not valid ({why}); nothing changed"));
+        return msg(format!(
+            "the backup {b} is not valid ({why}); nothing changed"
+        ));
     }
     let cur = read(&spec.live)?;
     let bdir = spec.backup_dir();
     io("creating backup dir", fs::create_dir_all(&bdir))?;
-    write_atomic(&bdir.join(format!("{name}.{}.pre-revert.bak", stamp(now))), cur.as_bytes(), Some(&spec.live))?;
+    write_atomic(
+        &bdir.join(format!("{name}.{}.pre-revert.bak", stamp(now))),
+        cur.as_bytes(),
+        Some(&spec.live),
+    )?;
     write_atomic(&spec.live, backup_text.as_bytes(), Some(&spec.live))?;
-    let diff = unified_diff(&cur, &backup_text, &format!("{} (before revert)", spec.live.display()), &spec.live.display().to_string());
-    let mut o = outcome(spec, now, Status::Reverted, last.report.clone(), diff, format!("{name}: restored from {b}"));
+    let diff = unified_diff(
+        &cur,
+        &backup_text,
+        &format!("{} (before revert)", spec.live.display()),
+        &spec.live.display().to_string(),
+    );
+    let mut o = outcome(
+        spec,
+        now,
+        Status::Reverted,
+        last.report.clone(),
+        diff,
+        format!("{name}: restored from {b}"),
+    );
     o.backup = Some(b);
     o.reverted = true;
     save_outcome(spec, &o);
@@ -983,14 +1214,21 @@ enabled = false
 
     #[test]
     fn new_key_and_section_are_added_with_defaults_and_their_comments() {
-        let theirs = format!("{BASE}\n[extra]\n# the extra thing\nlevel = 3\n").replace("port = 443\n", "port = 443\n# the new knob\nnew_knob = 7  # inline\n");
+        let theirs = format!("{BASE}\n[extra]\n# the extra thing\nlevel = 3\n").replace(
+            "port = 443\n",
+            "port = 443\n# the new knob\nnew_knob = 7  # inline\n",
+        );
         let r = m(Some(BASE), BASE, &theirs);
         let mut added = r.report.added.clone();
         added.sort();
         assert_eq!(added, vec!["extra.level", "web.new_knob"]);
         assert!(r.text.contains("new_knob = 7  # inline"), "{}", r.text);
         assert!(r.text.contains("# the new knob"), "{}", r.text);
-        assert!(r.text.contains("[extra]") && r.text.contains("# the extra thing"), "{}", r.text);
+        assert!(
+            r.text.contains("[extra]") && r.text.contains("# the extra thing"),
+            "{}",
+            r.text
+        );
         assert!(r.text.contains("# config-merge: 2026-12-18: new in 1.2"));
         // the knob sits inside [web], before [dhcp]
         assert!(r.text.find("new_knob").unwrap() < r.text.find("[dhcp]").unwrap());
@@ -999,7 +1237,9 @@ enabled = false
 
     #[test]
     fn user_changed_key_is_kept_and_counted() {
-        let ours = BASE.replace("port = 443", "port = 8443").replace("\"box\"", "\"edge1\"");
+        let ours = BASE
+            .replace("port = 443", "port = 8443")
+            .replace("\"box\"", "\"edge1\"");
         let theirs = format!("{BASE}[x]\na = 1\n");
         let r = m(Some(BASE), &ours, &theirs);
         assert_eq!(r.report.kept, vec!["system.hostname", "web.port"]);
@@ -1015,7 +1255,11 @@ enabled = false
         assert_eq!(r.report.removed[0].key, "dhcp.enabled");
         assert!(!r.report.removed[0].user_modified);
         assert!(r.text.contains("# enabled = false"), "{}", r.text);
-        assert!(r.text.contains("# [dhcp]"), "empty section header is commented too: {}", r.text);
+        assert!(
+            r.text.contains("# [dhcp]"),
+            "empty section header is commented too: {}",
+            r.text
+        );
         assert!(r.text.contains("removed upstream"));
         let t: toml::Table = r.text.parse().unwrap();
         assert!(t.get("dhcp").is_none());
@@ -1043,7 +1287,15 @@ enabled = false
         let r = m(Some(BASE), &ours, &theirs);
         assert_eq!(r.report.conflicts.len(), 1);
         let c = &r.report.conflicts[0];
-        assert_eq!((c.key.as_str(), c.ours.as_str(), c.theirs.as_str(), c.base.as_str()), ("web.port", "8443", "4443", "443"));
+        assert_eq!(
+            (
+                c.key.as_str(),
+                c.ours.as_str(),
+                c.theirs.as_str(),
+                c.base.as_str()
+            ),
+            ("web.port", "8443", "4443", "443")
+        );
         assert!(r.text.contains("port = 8443") && !r.text.contains("4443"));
         assert!(r.report.summary().contains("1 conflicts"));
     }
@@ -1061,10 +1313,18 @@ enabled = false
         let ours = "# my router\n\n[web]\n  port=9000   # mine\n# listen\nlisten_addr = '10.0.0.1'\n\n[zzz]\nfoo = [1,\n  2]\n\n[system]\nhostname =\"edge\"\n";
         let theirs = format!("{BASE}[extra]\nlevel = 3\n");
         let r = m(Some(BASE), ours, &theirs);
-        assert!(r.text.starts_with(ours.trim_end_matches('\n')), "{}", r.text);
+        assert!(
+            r.text.starts_with(ours.trim_end_matches('\n')),
+            "{}",
+            r.text
+        );
         assert!(r.text.contains("port=9000   # mine"));
         assert!(r.text.contains("foo = [1,\n  2]"));
-        let (a, b, c) = (r.text.find("[web]").unwrap(), r.text.find("[zzz]").unwrap(), r.text.find("[system]").unwrap());
+        let (a, b, c) = (
+            r.text.find("[web]").unwrap(),
+            r.text.find("[zzz]").unwrap(),
+            r.text.find("[system]").unwrap(),
+        );
         assert!(a < b && b < c);
     }
 
@@ -1098,7 +1358,12 @@ enabled = false
 
     #[test]
     fn diff_hides_secrets_and_shows_changes() {
-        let d = unified_diff("a = 1\npassword = \"hunter2\"\nb = 2\n", "a = 1\npassword = \"hunter2\"\nb = 3\nc = 4\n", "old", "new");
+        let d = unified_diff(
+            "a = 1\npassword = \"hunter2\"\nb = 2\n",
+            "a = 1\npassword = \"hunter2\"\nb = 3\nc = 4\n",
+            "old",
+            "new",
+        );
         assert!(d.contains("-b = 2") && d.contains("+b = 3") && d.contains("+c = 4"));
         assert!(!d.contains("hunter2") && d.contains("(hidden)"));
         assert_eq!(unified_diff("x\n", "x\n", "a", "b"), "");
@@ -1125,7 +1390,9 @@ enabled = false
         Ok(())
     }
     fn now() -> DateTime<Utc> {
-        DateTime::parse_from_rfc3339("2026-12-18T10:00:00Z").unwrap().with_timezone(&Utc)
+        DateTime::parse_from_rfc3339("2026-12-18T10:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc)
     }
 
     #[test]
@@ -1142,7 +1409,11 @@ enabled = false
 
         let dry = run(&s, Mode::DryRun, &ok, now()).unwrap();
         assert_eq!(dry.status, Status::DryRun);
-        assert_eq!(fs::read_to_string(&s.live).unwrap(), ours, "dry run writes nothing");
+        assert_eq!(
+            fs::read_to_string(&s.live).unwrap(),
+            ours,
+            "dry run writes nothing"
+        );
         assert!(cfg.exists());
 
         let o = run(&s, Mode::Apply, &ok, now()).unwrap();
@@ -1152,8 +1423,14 @@ enabled = false
         let live = fs::read_to_string(&s.live).unwrap();
         assert!(live.contains("port = 8443") && live.contains("level = 3"));
         assert!(!cfg.exists(), "the ._cfg file is resolved");
-        assert_eq!(fs::read_to_string(o.backup.as_ref().unwrap()).unwrap(), ours);
-        assert_eq!(fs::read_to_string(s.base_dir.join("t.toml")).unwrap(), theirs);
+        assert_eq!(
+            fs::read_to_string(o.backup.as_ref().unwrap()).unwrap(),
+            ours
+        );
+        assert_eq!(
+            fs::read_to_string(s.base_dir.join("t.toml")).unwrap(),
+            theirs
+        );
         assert!(last_outcome(&s).unwrap().diff.contains("+level = 3"));
 
         // running it again is a no-op
@@ -1177,13 +1454,23 @@ enabled = false
         put(&s.base_dir.join("t.toml"), BASE);
         let cfg = d.path().join("etc/._cfg0000_t.toml");
         put(&cfg, &theirs);
-        let bad = |t: &str| if t.contains("level") { Err("level not allowed".to_string()) } else { Ok(()) };
+        let bad = |t: &str| {
+            if t.contains("level") {
+                Err("level not allowed".to_string())
+            } else {
+                Ok(())
+            }
+        };
         let o = run(&s, Mode::Apply, &bad, now()).unwrap();
         assert_eq!(o.status, Status::Rejected);
         assert!(o.message.contains("level not allowed"));
         assert_eq!(fs::read_to_string(&s.live).unwrap(), BASE);
         assert!(cfg.exists(), "the ._cfg stays until a merge succeeds");
-        assert_eq!(fs::read_to_string(s.base_dir.join("t.toml")).unwrap(), BASE, "base not advanced");
+        assert_eq!(
+            fs::read_to_string(s.base_dir.join("t.toml")).unwrap(),
+            BASE,
+            "base not advanced"
+        );
         assert!(!s.backup_dir().exists() || fs::read_dir(s.backup_dir()).unwrap().count() == 0);
     }
 
@@ -1208,7 +1495,9 @@ enabled = false
         put(&s.shipped, &theirs);
         let o = run(&s, Mode::Apply, &ok, now()).unwrap();
         assert_eq!(o.status, Status::Merged);
-        assert!(fs::read_to_string(&s.live).unwrap().contains("# enabled = false"));
+        assert!(fs::read_to_string(&s.live)
+            .unwrap()
+            .contains("# enabled = false"));
     }
 
     #[test]
@@ -1217,7 +1506,10 @@ enabled = false
         let s = spec(d.path());
         put(&s.live, BASE);
         put(&d.path().join("etc/._cfg0000_t.toml"), "[web]\nport = 1\n");
-        put(&d.path().join("etc/._cfg0001_t.toml"), &format!("{BASE}[extra]\nlevel = 3\n"));
+        put(
+            &d.path().join("etc/._cfg0001_t.toml"),
+            &format!("{BASE}[extra]\nlevel = 3\n"),
+        );
         put(&s.base_dir.join("t.toml"), BASE);
         let o = run(&s, Mode::Apply, &ok, now()).unwrap();
         assert_eq!(o.report.added, vec!["extra.level"]);

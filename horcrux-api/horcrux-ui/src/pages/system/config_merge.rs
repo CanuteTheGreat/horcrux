@@ -10,7 +10,12 @@ use serde_json::{json, Value};
 /// "configuration updated: 2 keys added, 5 kept, 1 conflicts" for one report.
 pub fn summary_text(last: &Value) -> Option<String> {
     let r = last.get("report")?;
-    let n = |k: &str| r.get(k).and_then(Value::as_array).map(Vec::len).unwrap_or(0);
+    let n = |k: &str| {
+        r.get(k)
+            .and_then(Value::as_array)
+            .map(Vec::len)
+            .unwrap_or(0)
+    };
     if last.get("reverted").and_then(Value::as_bool) == Some(true) {
         return Some("configuration merge reverted: the previous file is back".into());
     }
@@ -18,7 +23,9 @@ pub fn summary_text(last: &Value) -> Option<String> {
     if status == "rejected" {
         return Some(format!(
             "configuration NOT updated: {}",
-            last.get("message").and_then(Value::as_str).unwrap_or("the merged result was invalid")
+            last.get("message")
+                .and_then(Value::as_str)
+                .unwrap_or("the merged result was invalid")
         ));
     }
     Some(format!(
@@ -59,10 +66,14 @@ pub fn ConfigMergeCard() -> impl IntoView {
             }
         }
         spawn_local(async move {
-            let r: Result<Value, ApiError> = post_json("/system/config-merge/revert", &json!({})).await;
+            let r: Result<Value, ApiError> =
+                post_json("/system/config-merge/revert", &json!({})).await;
             match r {
                 Ok(_) => {
-                    set_msg.set(Some((true, "Configuration restored from the backup.".into())));
+                    set_msg.set(Some((
+                        true,
+                        "Configuration restored from the backup.".into(),
+                    )));
                     load();
                 }
                 Err(e) => set_msg.set(Some((false, e.message))),
@@ -119,14 +130,19 @@ mod tests {
     #[test]
     fn summary_counts_the_report() {
         let last = json!({"status":"merged","backup":"/x","report":{"added":["a","b"],"kept":["c"],"conflicts":[]}});
-        assert_eq!(summary_text(&last).unwrap(), "configuration updated: 2 keys added, 1 kept, 0 conflicts");
+        assert_eq!(
+            summary_text(&last).unwrap(),
+            "configuration updated: 2 keys added, 1 kept, 0 conflicts"
+        );
         assert!(can_revert(&last));
     }
 
     #[test]
     fn rejected_and_reverted_say_so_and_cannot_be_reverted_again() {
         let rej = json!({"status":"rejected","message":"f left unchanged: invalid","report":{}});
-        assert!(summary_text(&rej).unwrap().starts_with("configuration NOT updated"));
+        assert!(summary_text(&rej)
+            .unwrap()
+            .starts_with("configuration NOT updated"));
         assert!(!can_revert(&rej));
         let rv = json!({"status":"reverted","reverted":true,"backup":"/x","report":{}});
         assert!(summary_text(&rv).unwrap().contains("reverted"));
