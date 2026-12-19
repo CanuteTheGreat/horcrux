@@ -105,7 +105,9 @@ class InstallerUserCreation(unittest.TestCase):
 
     def test_installer_builds_the_eix_cache(self):
         s = open(os.path.join(COMMON, "overlay", "usr", "lib", "live-installer", "liveinst", "system.py")).read()
-        self.assertRegex(s, r'os\.path\.exists\(f"\{T\}/usr/bin/eix-update"\):\s*\n\s*self\.run\(\["eix-update", "-q"\], chroot=True, check=False\)')
+        # still built for the administrator, but only from a Gentoo tree that exists (installer-qa2 H-41: no red ebuild failures without one)
+        self.assertRegex(s, r'os\.path\.exists\(f"\{T\}/usr/bin/eix-update"\):\s*\n\s*return\n(.|\n)*?self\.run\(\["eix-update", "-q"\], chroot=True, check=False, line_cb=out\.append\)')
+        self.assertIn("self.eix_update()", s)
 
     def test_eix_is_in_every_image(self):
         atoms = [l.split("#")[0].strip() for l in open(os.path.join(COMMON, "packages.txt"))]

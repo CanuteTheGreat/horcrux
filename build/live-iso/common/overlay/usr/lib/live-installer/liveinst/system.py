@@ -7,7 +7,7 @@ import shutil
 import subprocess
 import time
 
-from . import answermatch, arch, hwprofile, initsys, luksroot, netdiag, netlayout, netvirt, portageperms, portableswap, secretcheck, sshunlock, testmachine, tpmunlock, updchan, zfsswap
+from . import answermatch, arch, hwprofile, incomplete, initsys, luksroot, netdiag, netlayout, netvirt, portageperms, portableswap, secretcheck, sshunlock, testmachine, tpmunlock, updchan, zfsswap
 
 LOG = "/var/log/live-installer.log"
 
@@ -97,6 +97,19 @@ def password_strength(pw):
     score = min(score, 100)
     word = "weak" if score < 60 else "ok" if score < 80 else "strong"
     return f"{word} ({score}/100)"
+
+
+def password_hint(pw):
+    """non-blocking warning for a password that looks typed with Caps Lock on or that a console may not be able to type again (installer QA H-07).
+    A serial/SSH terminal cannot see the Caps Lock key, so the only signal is the text itself."""
+    if not pw:
+        return ""
+    if any(ord(ch) > 127 for ch in pw):
+        return "Non-ASCII characters: the boot-time prompts and a serial console may use another layout. Prefer plain ASCII."
+    letters = [ch for ch in pw if ch.isalpha()]
+    if len(letters) >= 4 and not any(ch.islower() for ch in letters):
+        return "No lower-case letters: is Caps Lock on? Passwords are case-sensitive."
+    return ""
 
 
 GENERIC_HOSTNAMES = {"surface-pro", "surface", "localhost", "gentoo", "ubuntu", "debian"}
@@ -225,10 +238,13 @@ def list_disks(include_live=False):
         return []
     live = live_disk_name()
     disks = []
+    list_disks.too_small = []
     for d in json.loads(out).get("blockdevices", []):
         if d.get("type") != "disk" or d["name"].startswith(("loop", "ram", "zram", "sr", "fd", "nbd")):
             continue
         if int(d.get("size") or 0) < 2 * 1000**3:
+            if d["name"] != live:             # a disk that is not offered says so (QA P-10: a 1 GB disk next to a 20 GB one vanished silently)
+                list_disks.too_small.append(f"{d.get('path') or '/dev/' + d['name']} ({fmt_size(int(d.get('size') or 0))})")
             continue
         if d["name"] == live and not include_live:
             continue
@@ -256,8 +272,17 @@ def list_disks(include_live=False):
         model = (d.get("model") or "").strip() or "(unknown model)"
         disks.append({"path": d.get("path") or "/dev/" + d["name"], "name": d["name"], "size": int(d.get("size") or 0),
                       "model": model, "kind": kind, "removable": str(d.get("rm")) in ("1", "True", "true"),
-                      "parts": parts})
+                      "parts": parts, "interrupted": incomplete.is_interrupted(d.get("path") or "/dev/" + d["name"])})
     return disks
+
+
+list_disks.too_small = []
+
+
+def too_small_note():
+    """one sentence naming the disks list_disks() left out for being under 2 GB ('' when none)"""
+    t = getattr(list_disks, "too_small", [])
+    return ("Not offered, smaller than 2 GB: " + ", ".join(t) + ".") if t else ""
 
 
 NIC_SKIP = ("lo", "veth", "docker", "br-", "virbr", "bond", "dummy", "sit", "tun", "tap", "ifb", "gre", "wg")
@@ -1208,15 +1233,35 @@ class Installer:
             self.log(f"closing the encrypted volume {luksroot.MAPPER} left by an interrupted earlier install attempt")
             self.run(["cryptsetup", "close", luksroot.MAPPER], check=False)
 
+    def eix_update(self):
+        """build eix's cache, but only from a tree it can read. The image ships an EMPTY ::gentoo (it is fetched by the machine-profile step): with
+        no tree eix sources every ::horcrux ebuild itself, which cannot inherit the ::gentoo eclasses, and printed a red "ebuild failed ...
+        python-single-r1.eclass could not be found by inherit()" block per package while the install still said "successful" (installer QA
+        2026-12-18, H-41). Whatever eix says is captured: one plain line is logged instead of the raw failures."""
+        T = self.target
+        if not os.path.exists(f"{T}/usr/bin/eix-update"):
+            return
+        if not os.path.exists(f"{T}/var/db/repos/gentoo/profiles/categories"):
+            self.log("package search index (eix): not built yet, the Gentoo tree is fetched later (it is built after the first sync)")
+            return
+        out = []
+        rc = self.run(["eix-update", "-q"], chroot=True, check=False, line_cb=out.append)
+        text = "".join(out)
+        if rc != 0 or "could not be found by inherit" in text or "ebuild failed" in text:
+            self.log("warning: the package search index (eix) could not be built; run eix-update once the system is on the network")
+
     def stage_disk(self):
         self.release_stale_target()
         portableswap.resolve(self)       # portable (battery / laptop chassis / desktop / Surface) = hibernate swap, server = none
         self.prog(2, "Partitioning")
         self.partition()
+        incomplete.mark(self)            # from here on the disk says "installation not finished" (power cut, H-30..H-32) until finish()
         self.prog(8, "Creating file systems")
         self.mkfs()
         self.prog(12, "Mounting")
         self.mount()
+        if self.efi:
+            incomplete.esp_notice(self, self.target + "/boot/efi")
 
     def stage_extract(self):
         self.prog(14, "Copying the system (this takes a few minutes)")
@@ -1262,6 +1307,7 @@ class Installer:
         self.prog(88, "Machine profile and hardware support (binary packages)")
         from . import machineprofile
         machineprofile.stage(self)
+        self.eix_update()                     # the profile step fetched the Gentoo tree: now the index can be built (skipped when it did not)
 
     def stage_finish(self):
         self.cfg_finish_config()
@@ -1451,8 +1497,7 @@ class Installer:
             desktop.create_user(self)
         # eix answers only from its cache: build it now so `eix` works for the administrator from the first login (the post-sync
         # hooks of eix and horcrux-firstboot refresh it once the tree is synced)
-        if os.path.exists(f"{T}/usr/bin/eix-update"):
-            self.run(["eix-update", "-q"], chroot=True, check=False)
+        self.eix_update()
         # legacy first-boot web password file (products whose web UI keeps its own accounts, e.g. Patronus)
         pf = p.get("admin_password_file")
         if c["web_password"] and pf:
@@ -1518,6 +1563,15 @@ class Installer:
         (initsys.enable if c["ssh_enabled"] else initsys.disable)(self, "sshd", "default")
         if c["sysctl_hardening"]:
             self.write("/etc/sysctl.d/90-live-installer-hardening.conf", SYSCTL_HARDENING)
+        # a server has no OpenRC user services: pam_openrc would start user.<admin> at the first console login and print a failure (H-25)
+        if c.get("install_type", "server") != "desktop" and initsys.target_init(T) == "openrc":
+            pam = T + initsys.PAM_SYSTEM_LOGIN
+            if os.path.exists(pam):
+                with open(pam) as f:
+                    cur = f.read()
+                new_text = initsys.pam_openrc_off(cur)
+                if new_text != cur:
+                    self.write(initsys.PAM_SYSTEM_LOGIN, new_text)
         # post-install console menu: login first (default) or OPNsense-style open console
         if c.get("console_open"):
             self.write("/etc/live-installer/console-open", "1\n")
@@ -1855,8 +1909,10 @@ class Installer:
             if sb:
                 secureboot.finish(self)
         else:
+            incomplete.release(self)      # grub-install keeps boot code that is already there: take the notice out for the moment
             for disk in c["disks"]:
                 self.run(["grub-install", "--target=i386-pc", disk], chroot=True)
+            incomplete.park(self)         # grub-install replaced the notice: until the last step a cut must still say "not finished"
         if self.luks():
             return self.bootloader_luks(L)
         fsfix = fsuuid(L[4]) if not self.zfs() else ""
@@ -1910,6 +1966,7 @@ menuentry "{self.p['title']} (ZFS root)" {{
             rtc.sync(self.log)
         except Exception as e:  # never fail an install over the clock
             self.log(f"rtc: skipped ({e})")
+        incomplete.write_done_marker(self)
         self.run("sync", check=False)
         for d in ("dev", "proc", "sys"):
             self.run(["umount", "-R", "-l", f"{T}/{d}"], check=False)
@@ -1921,6 +1978,7 @@ menuentry "{self.p['title']} (ZFS root)" {{
             self.run(["umount", "-R", T], check=False)
         if self.luks():
             luksroot.finish_stage(self)
+        incomplete.clear(self)            # the very last act: the disk no longer says "not finished"
         self.log("install finished")
 
 

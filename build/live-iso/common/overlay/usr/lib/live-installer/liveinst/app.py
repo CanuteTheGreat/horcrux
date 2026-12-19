@@ -83,13 +83,18 @@ def s_disk(t, st, step):
     disks = st.ctx.disks if st.dry else S.list_disks()
     st.ctx.disks = disks
     if not disks:
-        message(t, "No disk found", "No usable internal disk (>= 2 GB) was found. If the disk is behind a RAID/VMD "
-                "controller, switch the firmware to AHCI mode. The installer will exit to a shell.", "err")
+        message(t, "No disk found", "No usable internal disk (>= 2 GB) was found. " + (S.too_small_note() + " " if S.too_small_note() else "")
+                + "If the disk is behind a RAID/VMD controller, switch the firmware to AHCI mode. The installer will exit to a shell.", "err")
         raise Abort()
     mirror = stage.multi_disk(c)
     need = stage.need_disks(c)
     intro = (stage.intro.split(".")[0] + ". ") + (f"Select the disks for the ZFS {c['zfs_raid']} (at least {need})." if mirror else "Select the disk to install to.") + \
             " Everything on a selected disk will be ERASED. The live USB stick is not listed."
+    if S.too_small_note():
+        intro += " " + S.too_small_note()
+    for d in disks:                 # a power cut left this disk half-installed (H-30..H-32): say exactly what to do, on top of the list
+        if d.get("interrupted"):
+            intro += f" NOTE: an earlier install on {d['path']} was NOT finished, so that disk cannot boot. Select it and install again."
     sel = [d for d in c["disks"] if any(x["path"] == d for x in disks)]
     while True:
         b, sel = run_disk_picker(t, step, "Target disk" + ("s" if mirror else ""), intro, disks, sel, mirror, S.fmt_size)

@@ -44,9 +44,9 @@ class BootMenu(unittest.TestCase):
         cfg = gen()
         top = cfg.split("submenu")[0]
         titles = re.findall(r'menuentry "Horcrux - ([^"]+)" --hotkey=(\w)', top)
-        self.assertEqual([k for _, k in titles][:9], list("123456789"))
+        self.assertEqual([k for _, k in titles if k != "h"][:9], list("123456789"))      # h = boot-the-installed-disk entry, only shown when one is found
         self.assertIn("0", [k for _, k in titles])            # memory test
-        names = [t for t, _ in titles]
+        names = [t for t, k in titles if k != "h"]
         for want in ("Graphical install", "Install (text mode)", "Advanced (expert) install", "Automated install", "Rescue mode",
                      "Rescue (forensic, no-touch", "Try it live (no", "Try it live with persistence", "Safe graphics (nomodeset)", "Memory test"):
             self.assertTrue(any(n.startswith(want) for n in names), want)

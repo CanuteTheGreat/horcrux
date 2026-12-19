@@ -476,6 +476,12 @@ def run_disk_picker(term, step, heading, intro, disks, selected, multi, fmt_size
             term.put(y, 2, f"Existing content of {d['path']} (will be DESTROYED if selected):", term.a("bold"))
             y += 1
             room = max(1, h - y - 4)
+            if d.get("interrupted"):
+                for l in term.wrap("An installation on this disk was NOT finished (power cut or reset). The disk cannot boot. "
+                                   "Select it and install again: the install starts from scratch and erases the disk.", w - 6):
+                    term.put(y, 4, l, term.a("err"))
+                    y += 1
+                room = max(1, room - 3)
             if not d["parts"]:
                 term.put(y, 4, "(no partitions - looks empty)")
             for p in d["parts"][:room]:

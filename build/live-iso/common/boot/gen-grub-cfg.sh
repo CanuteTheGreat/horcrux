@@ -102,6 +102,30 @@ entries() {   # <indent> <console args>
   entry "$i" 9 "Safe graphics (nomodeset)"               "$c nomodeset ${PROJ}.installer=1"
 }
 
+# The install medium was left in after the install (installer QA 2026-12-18, H-21): when a finished install (the installer's last act is
+# /.horcrux-installed on the /boot partition) is on a local disk, the FIRST entry, and so the default, boots that disk. The medium's own
+# menu stays below it, so a re-install is one key away.
+case "$ARCH" in aarch64) EFIFILE=BOOTAA64.EFI ;; riscv64) EFIFILE=BOOTRISCV64.EFI ;; *) EFIFILE=BOOTX64.EFI ;; esac
+cat <<CFG
+insmod ext2
+insmod regexp
+set hxdisk=
+search --no-floppy --file --set=hxinst /.horcrux-installed
+if [ -n "\$hxinst" ]; then
+    regexp --set=1:hxdisk '^(hd[0-9]+),' "\$hxinst"
+fi
+if [ -n "\$hxdisk" ]; then
+    menuentry "${TITLE} - Boot the INSTALLED system on the hard disk (already installed: remove the install medium)" --hotkey=h {
+        if [ "\$grub_platform" = efi ]; then
+            set root=(\$hxdisk,gpt1)
+            chainloader /EFI/BOOT/${EFIFILE}
+        else
+            set root=(\$hxdisk)
+            chainloader +1
+        fi
+    }
+fi
+CFG
 entries "" ""
 if [ "$ARCH" = x86_64 ]; then
   case "$MEMTEST" in bios|both)

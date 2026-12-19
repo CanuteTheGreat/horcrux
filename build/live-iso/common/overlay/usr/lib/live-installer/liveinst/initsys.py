@@ -226,3 +226,19 @@ def set_tty1(root, agetty_args):
     with open(p, "w") as f:
         f.write(tty1_dropin_text(agetty_args))
     return p
+
+
+PAM_SYSTEM_LOGIN = "/etc/pam.d/system-login"
+
+
+def pam_openrc_off(text):
+    """pambase's system-login minus pam_openrc: OpenRC's per-user session (service user.<name>, openrc-user) needs XDG_RUNTIME_DIR, which only a
+    desktop session stack (elogind/seatd + a user session) provides. A server has no user services to run, so on its first console login
+    pam_openrc started user.<name> anyway and the admin saw "* failed to start user.sysop [ !! ] ERROR: user.sysop failed to start" before
+    the menu (installer QA 2026-12-18, H-25). Lines are commented, not deleted, so the change is visible and reversible."""
+    out = []
+    for line in text.splitlines():
+        if "pam_openrc.so" in line and not line.lstrip().startswith("#"):
+            line = "# (server install: no user OpenRC services) " + line
+        out.append(line)
+    return "\n".join(out) + ("\n" if text.endswith("\n") else "")

@@ -5,6 +5,7 @@ Plain line-oriented text: identical on the VGA console and on a serial line. Sta
 installer was told to open the console menu), `console-menu` runs it by hand.
 """
 import datetime
+import ipaddress
 import json
 import os
 import re
@@ -131,6 +132,45 @@ def read_opts(text):
     """opt_interfaces = ["eth2", "eth3"] -> ["eth2", "eth3"] (OPT1, OPT2)"""
     m = re.search(r'(?m)^\s*opt_interfaces\s*=\s*\[([^\]]*)\]', text)
     return re.findall(r'"([^"]+)"', m.group(1)) if m else []
+
+
+def subnet_clash(addr, others):
+    """(name, cidr) of the first port in `others` [(name, cidr)] whose network overlaps addr's, else None. Two ports on one subnet leave the box
+    with two connected routes for it: whichever the kernel prefers wins and the other side stops working (QA P-05, P-18)."""
+    try:
+        mine = ipaddress.ip_interface(addr).network
+    except ValueError:
+        return None
+    for name, cidr in others:
+        try:
+            if ipaddress.ip_interface(cidr).network.overlaps(mine):
+                return name, cidr
+        except ValueError:
+            continue
+    return None
+
+
+def port_problems(roles, opts, ports):
+    """plain-word findings about the ports of a WAN/LAN box (QA P-01/P-12/P-13/P-18/P-27/P-28). roles = (wan, lan), opts = [optional ports],
+    ports = [{"name", "link" (bool), "ip" (CIDR or "")}]. Pure, so it is unit tested."""
+    wan, lan = roles
+    out = []
+    by = {p["name"]: p for p in ports}
+    w, l = by.get(wan), by.get(lan)
+    if w and w["link"] and (not w["ip"] or w["ip"].startswith("169.254.")):
+        out.append(f"The WAN port {wan} has no address (no DHCP answer on it). Check the cable to the upstream router; if it is plugged into "
+                   f"{lan or 'the other port'}, the cables or roles are swapped: option 1 assigns the ports again.")
+    for p in ports:
+        if p["name"] in (wan, lan) or p["name"] in opts:
+            continue
+        if p["link"]:
+            out.append(f"Port {p['name']} has a cable but no role (it is neither WAN nor LAN) and is not used. Option 1 gives it a role.")
+    if w and l and w["ip"] and l["ip"] and not w["ip"].startswith("169.254."):
+        c = subnet_clash(l["ip"], [(wan, w["ip"])])
+        if c:
+            out.append(f"The LAN {l['ip']} overlaps the WAN {w['ip']} (same network): LAN clients and the upstream cannot both work. "
+                       "Option 2 on the LAN port sets another LAN address.")
+    return out
 
 
 def console_items(profile, taken):
@@ -538,7 +578,8 @@ class Console:
         time.sleep(1)
         probes = self.probe_all(nics) if probe else {}
         for i, n in enumerate(nics, 1):
-            self.say(f"  {i}) {S.nic_line(n)}{self.probe_note(n['name'], probes)}")
+            role = self.role_map().get(n["name"]) if self.p["network_mode"] == "wan-lan" else ""
+            self.say(f"  {i}) {S.nic_line(n)}{self.probe_note(n['name'], probes)}" + (f"   [{role}]" if role else ""))
         extra = "  d) detect by unplug/replug" if allow_detect else ""
         if allow_none:
             extra += "  n) none"
@@ -668,6 +709,11 @@ class Console:
             while True:
                 addr = self.ask("IP address/prefix (e.g. 192.168.1.50/24)")
                 e = S.cidr_problem(addr)
+                if not e:
+                    others = [(n["name"], S.nic_ip(n["name"])) for n in S.list_nics() if n["name"] != nm and S.nic_ip(n["name"])]
+                    c = subnet_clash(addr, others)
+                    if c:
+                        e = f"{c[0]} already uses {c[1]} (same network as {addr}). Choose an address in a different network."
                 if not e:
                     break
                 self.say(e)
@@ -836,6 +882,9 @@ class Console:
                     lan_up = next((r for r in st.get("ports", []) if r["name"] == roles[1] and r.get("upstream")), None)
                     if lan_up:
                         out.append(f"The LAN port {roles[1]} is receiving an upstream DHCP offer: the cables may be swapped.")
+            if self.p["network_mode"] == "wan-lan":
+                ports = [{"name": n["name"], "link": bool(S.carrier(n["name"])), "ip": S.nic_ip(n["name"])} for n in S.list_nics()]
+                out += [x for x in port_problems(self.roles(), self.opts(), ports) if x not in out]
             st = ND.load_state(self.root + ND.STATE_FILE.lstrip("/"))
             out += [x for x in st.get("problems", []) if x not in out]
             bad = ND.dhcpcd_problems(S.read(self.root + "etc/dhcpcd.conf"), self.lan_ports())
