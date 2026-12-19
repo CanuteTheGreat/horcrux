@@ -243,7 +243,7 @@ class SafetyNetPackage(unittest.TestCase):
 
     def test_firstboot_indexes_eix_before_the_done_marker(self):
         f = open(os.path.join(REPO, "gentoo", "sys-apps", "horcrux-firstboot", "files", "horcrux-firstboot")).read()
-        self.assertLess(f.index("eix-update -q"), f.rindex("> \"$DONE_MARKER\"\n"))
+        self.assertLess(f.index("eix-update -q"), f.rindex("atomic_write \"$DONE_MARKER\""))   # the done marker is written atomically since the resumable first boot (13a6c453)
         self.assertTrue(glob.glob(os.path.join(REPO, "gentoo", "sys-apps", "horcrux-firstboot", "horcrux-firstboot-1-r*.ebuild"))
                         or any(int(re.search(r"-r(\d+)\.ebuild$", p).group(1)) > 4
                                for p in glob.glob(os.path.join(REPO, "gentoo", "sys-apps", "horcrux-firstboot", "horcrux-firstboot-1-r*.ebuild"))))

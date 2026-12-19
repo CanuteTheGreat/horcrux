@@ -28,7 +28,7 @@ def run(script, stubs, env=None, args=(), timeout=60):
         os.mkdir(bindir)
         for k, v in stubs.items():
             stub(bindir, k, v)
-        e = dict(os.environ, PATH=bindir + ":/usr/bin:/bin", STUBBIN=bindir, HOME=d, TD=d)
+        e = dict(os.environ, PATH=bindir + ":/usr/bin:/bin", STUBBIN=bindir, HX_EXTRA_PATH=bindir, HOME=d, TD=d)   # horcrux-firstboot resets PATH itself and puts $HX_EXTRA_PATH first (without it the stubs were never found: the script waited for a network for ever, nightly 14621)
         e.update(env or {})
         r = subprocess.run(["/bin/sh", script, *args], env=e, capture_output=True, text=True, timeout=timeout)
         marks = {}
