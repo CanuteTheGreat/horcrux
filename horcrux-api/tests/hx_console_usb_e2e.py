@@ -182,6 +182,22 @@ def desktop_usb_e2e(check, results, out, base, vm, desktop, image, gexec, kind=N
         share.mkdir()
         shutil.copyfile(desktop, share / "horcrux-console")
         (share / "horcrux-console").chmod(0o755)
+        # The runner builds the client against its own (newer) glibc than the Debian client VM
+        # has (run 14377: GLIBC_2.43 not found). Ship the runner's shared libraries, including
+        # the dynamic loader, and start the client through that loader so it never meets the
+        # guest's older libc.
+        lib = share / "lib"
+        lib.mkdir()
+        loader = None
+        listing = subprocess.run(["ldd", str(desktop)], check=True, capture_output=True,
+                                 text=True).stdout
+        for line in listing.splitlines():
+            for word in line.split():
+                if word.startswith("/") and Path(word).is_file():
+                    shutil.copy(Path(word).resolve(), lib / Path(word).name)
+                    if Path(word).name.startswith("ld-linux"):
+                        loader = Path(word).name
+        assert loader, f"no dynamic loader in the ldd output of {desktop}: {listing}"
         overlay = work / "client.qcow2"
         subprocess.run(["qemu-img", "create", "-q", "-f", "qcow2", "-F", "qcow2", "-b",
                         str(Path(image).resolve()), str(overlay)], check=True)
@@ -229,7 +245,8 @@ def desktop_usb_e2e(check, results, out, base, vm, desktop, image, gexec, kind=N
                 check(gexec(vm, "/bin/sh", ["-c", f"command -v lsusb && ! lsusb -d {vid_pid}"])["exit_code"] == 0,
                       f"the Horcrux guest starts without the {kind['name']}")
 
-                argv = ["/mnt/hx-test/horcrux-console", "--headless",
+                argv = [f"/mnt/hx-test/lib/{loader}", "--library-path", "/mnt/hx-test/lib",
+                        "/mnt/hx-test/horcrux-console", "--headless",
                         "--node", f"https://10.0.2.2:{port}", "--user", "admin", "--vm", vm,
                         "--cert-sha256", pin, "--usb-device", device, "--hold-secs", "40"]
                 start = hx_qga.call(qga, "guest-exec", {
