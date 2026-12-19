@@ -1,0 +1,19 @@
+[package]
+name = "horcrux-convert"
+description = "Shared conversion framework (docs/design/occlumency-and-patronus-vm.md section 12): preflight library, state file, dry-run report, rollback contract"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+hex = { workspace = true }
+thiserror = { workspace = true }
+libc = "0.2"
+flate2 = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }

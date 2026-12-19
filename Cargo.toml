@@ -12,6 +12,7 @@ members = [
     "crates/horcrux-sdn",
     "crates/horcrux-k8s",
     "crates/horcrux-core",
+    "crates/horcrux-convert",
     "crates/horcrux-nas",
     "crates/horcrux-guest-proto",
     "crates/horcrux-turn",
