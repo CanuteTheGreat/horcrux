@@ -167,6 +167,31 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # horcrux-desktop -> opus -> opusic-sys builds the bundled libopus with
+      # cmake; the Windows CI VM does not ship it. Fetch a portable cmake once
+      # (cached in C:\ci\tools) with retries, and put it on PATH for later steps.
+      - name: Ensure cmake (opusic-sys builds libopus with it)
+        shell: pwsh
+        run: |
+          if (-not (Get-Command cmake -ErrorAction SilentlyContinue)) {
+            $ver = "3.31.6"
+            $root = "C:\ci\tools\cmake-$ver-windows-x86_64"
+            if (-not (Test-Path "$root\bin\cmake.exe")) {
+              New-Item -ItemType Directory -Force C:\ci\tools | Out-Null
+              $zip = "C:\ci\tools\cmake-$ver.zip"
+              $url = "https://github.com/Kitware/CMake/releases/download/v$ver/cmake-$ver-windows-x86_64.zip"
+              for ($i = 1; $i -le 5; $i++) {
+                try { Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $zip; break }
+                catch { if ($i -eq 5) { throw }; Start-Sleep -Seconds (10 * $i) }
+              }
+              Expand-Archive -Force $zip C:\ci\tools
+              Remove-Item $zip
+            }
+            Add-Content -Path $env:GITHUB_PATH -Value "$root\bin"
+            $env:PATH = "$root\bin;$env:PATH"
+          }
+          cmake --version
+
       - name: Unit tests (the H.264 test stream is decoded by Media Foundation)
         shell: pwsh
         run: |
