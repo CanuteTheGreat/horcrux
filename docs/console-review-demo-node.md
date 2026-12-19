@@ -14,30 +14,30 @@ isolated VM.
 ## Layout
 
 ```
-internet --443--> kingscross (Patronus) DNAT 443 -> 10.66.69.27:8006
-                         |  new connections FROM 10.66.69.27 are dropped (forward and input); replies are not
-                  azkaban bridge `lan`: nft table bridge hxdemo_isolation (MAC 52:54:00:de:00:01)
-                         |  the VM may send frames ONLY to the router's MAC (+ ARP for 10.66.69.1);
+internet --443--> the house router (Patronus) DNAT 443 -> <vm-ip>:8006
+                         |  new connections FROM <vm-ip> are dropped (forward and input); replies are not
+                  the home hypervisor bridge `lan`: nft table bridge hxdemo_isolation (MAC <vm-mac>)
+                         |  the VM may send frames ONLY to the router's MAC (+ ARP for <router-ip>);
                          |  nothing but the router can reach the VM at L2
                   VM hxdemo (Debian 13, 2 vCPU, 2 GiB; horcrux-api release build of main, unit hxqa-node.service)
                          |  iptables default-deny: input 8006 only, no new outbound; sshd disabled (admin = guest agent)
                   Horcrux VM `hx-demo` (Tiny Core Linux live ISO, no NIC, no disk) = what the reviewer sees
 ```
 
-* DNS: `hx-demo.errant.solutions` CNAME `wg.canutethegreat.com` (not proxied), which the router keeps current by DDNS.
+* DNS: `hx-demo.errant.solutions` CNAME `the owner's DDNS name` (not proxied), which the router keeps current by DDNS.
 * TLS: a real Let's Encrypt certificate (DNS-01 through the Cloudflare API, so no port 80), uploaded with
-  `POST /api/tls/certificate/upload`. The VM has no outbound access, so the cert is issued and renewed from crystalcave
-  (podman `certbot/dns-cloudflare`) and pushed through the guest agent. Renewal: `~/.ctg/scripts/hxdemo-cert-renew.sh`
+  `POST /api/tls/certificate/upload`. The VM has no outbound access, so the cert is issued and renewed from the agent host
+  (podman `certbot/dns-cloudflare`) and pushed through the guest agent. Renewal: `the maintainers private state`
   (user timer `hxdemo-cert-renew.timer`, weekly; renews when < 30 days are left).
 * Accounts: `admin` (never shown to reviewers) and `reviewer` (role `DemoConsole`: VM.Audit, VM.Console,
-  VM.Console.Input, VM.Console.Clipboard on `/vms/hx-demo` only). Passwords are in `~/.ctg/state/hxc-play-demo/{admin,reviewer}.pw`
+  VM.Console.Input, VM.Console.Clipboard on `/vms/hx-demo` only). Passwords are in `the maintainers private state`
   (unchanged by the move: the Play "App access" text stays valid).
 * Keep-up: `hx-demo-keepup.timer` in the VM starts `hx-demo` again if it stopped (a live ISO: a restart is a full reset).
 * `/` serves a one-page notice (`HORCRUX_UI_DIR=/opt/horcrux/review-landing`) so the address answers 200.
 * Router rows (Patronus config store, HA-synced): NAT `hxdemo-https`; firewall `hxdemo-no-forward`, `hxdemo-no-input`
   (priority 50, before "LAN may reach any destination"). Rollback: `patronus config revisions` / `rollback`.
-* Gateway MAC: the bridge rule names kingscross-alpha's LAN MAC. If HA step 2 changes it (VIP), update
-  `/etc/ctg-hostplat/hxdemo-isolation.nft` on azkaban (loaded by `/etc/local.d/hxdemo-isolation.start`).
+* Gateway MAC: the bridge rule names the router's LAN MAC. If HA step 2 changes it (VIP), update
+  `/etc/ctg-hostplat/hxdemo-isolation.nft` on the home hypervisor (loaded by `/etc/local.d/hxdemo-isolation.start`).
 
 ## Proof (state 2026-12-18)
 
