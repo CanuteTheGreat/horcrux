@@ -32,6 +32,8 @@ live_services = ["horcrux-api", "dbus", "libvirtd"]
 # installer pages (stages.py): optional services the user may switch off, hardening defaults, USE-flag page
 brand_color = "#6a3fa0"
 services_optional = ["incus", "podman", "libvirtd"]
+# host security role page (stages.RoleStage): Occlumency is a Horcrux role, opt-in (docs/OCCLUMENCY.md); other products of the shared installer never offer it
+occlumency_role = true
 # kernel line page (liveinst/kernelline.py): default | newest (opt-in, held at what OpenZFS supports); the manager owns the setting file + pins afterwards
 kernel_line_choice = true
 kernel_line_state = "/var/lib/horcrux/kernel-line.json"

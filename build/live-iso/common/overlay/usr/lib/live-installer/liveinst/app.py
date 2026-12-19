@@ -526,6 +526,8 @@ def summary_lines(st):
         out.append(("Update channel", c.get("update_channel") or S.updchan.default(p)))
     out.append(("SSH", ("off" if not c["ssh_enabled"] else (("key" if c["ssh_keys"] else "no key") + (", PASSWORD login ON" if c["ssh_password_auth"] else ", password login off")))))
     out.append(("Hardening", "sysctl " + ("on" if c["sysctl_hardening"] else "off") + "; console menu " + ("OPEN (no login)" if c["console_open"] else "after root login")))
+    if ST.BY_ID["role"].applies(st.ctx):
+        out.append(("Role", ST.BY_ID["role"].plan(st.ctx)[0]))
     out.append(("Software", ST.BY_ID["use_flags"].plan(st.ctx)[0]))
     return out
 
@@ -640,6 +642,8 @@ def flow(profile, st=None):
     else:
         scr += [s_rootpass] + desk + [s_mgmt]
     scr += [s_stage("services"), s_stage("hardening")]
+    if st is not None and ST.BY_ID["role"].applies(st.ctx):
+        scr += [s_stage("role")]
     if ST.BY_ID["kernel"].applies(ST.Ctx(profile, {})):
         scr += [s_stage("kernel")]
     scr += [s_use, s_summary, s_install, s_done]

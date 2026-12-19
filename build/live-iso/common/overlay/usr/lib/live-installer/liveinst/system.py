@@ -751,6 +751,8 @@ def _default_config(profile, fs, fs_why):
         "install_type": "server",
         "user_name": "", "user_fullname": "", "user_hash": "", "user_password": "", "user_autologin": False,
         "services_off": [], "ssh_enabled": True,
+        # host security role (stages.RoleStage, profile occlumency_role): server | occlumency; applied by `horcrux role apply` on the first boot
+        "role": "server", "role_accept_network_loss": False, "role_host_owned": [],
         "sysctl_hardening": bool(profile.get("sysctl_hardening", True)),
         "use": {"preset": "recommended", "flags": {}},
         # UEFI Secure Boot (secureboot.py): auto = shim + signed GRUB/kernel whenever the image is signed; machine key for updates
@@ -787,6 +789,15 @@ def config_from_answers(profile, path):
         c["ssh_password_auth"] = bool(h["ssh_password_auth"])
     if "console_menu_open" in h:
         c["console_open"] = bool(h["console_menu_open"])
+    ro = a.get("role", {})
+    if ro:
+        c["role"] = str(ro.get("name", "server")).lower()
+        if c["role"] not in ("server", "occlumency"):
+            raise InstallError(f"answer file: [role] name {c['role']!r} must be server or occlumency")
+        if c["role"] == "occlumency" and not profile.get("occlumency_role"):
+            raise InstallError("answer file: [role] name = \"occlumency\" is not offered by this product")
+        c["role_accept_network_loss"] = bool(ro.get("accept_network_loss", False))
+        c["role_host_owned"] = [str(x) for x in ro.get("host_owned", [])]
     sv = a.get("services", {})
     c["services_off"] = list(sv.get("disable", []))
     u = a.get("use_flags", {})
@@ -1089,6 +1100,22 @@ def _disk_is_removable(dev):
 # --------------------------------------------------------------------------
 # the installer
 # --------------------------------------------------------------------------
+# first-boot hook (horcrux-firstboot runs /usr/libexec/horcrux-firstboot.d/* once the network is up; a failing hook never stops the first boot)
+FIRSTBOOT_ROLE_HOOK = """#!/bin/sh
+# Occlumency role requested at install time: install the role packages and apply it (snapshot first). Runs once.
+[ -e /var/lib/horcrux/role-applied ] && exit 0
+grep -Eq '^role[[:space:]]*=[[:space:]]*"occlumency"' /etc/horcrux/role.toml 2>/dev/null || exit 0
+emaint sync -r horcrux >/dev/null 2>&1 || true      # the image's overlay copy predates the role packages
+if horcrux role apply --fresh-install --emerge; then
+	mkdir -p /var/lib/horcrux; date -u > /var/lib/horcrux/role-applied
+	echo "Occlumency role applied: reboot to claim the devices (then: horcrux role resume)"
+else
+	echo "Occlumency role NOT applied: see 'horcrux role status' and 'horcrux role preflight'; the host stays a normal server"
+	exit 1
+fi
+"""
+
+
 class InstallError(Exception):
     pass
 
@@ -1226,6 +1253,25 @@ class Installer:
         self.cfg_hardening()
         if testmachine.requested(self.c):
             testmachine.install_payload(self)         # watchdog + never-suspend from the first boot (a lab machine must never need a power-cycle)
+
+    def stage_role(self):
+        self.cfg_role()
+
+    def cfg_role(self):
+        """role = occlumency: write the REQUEST (role.toml) and a first-boot hook; `horcrux role apply --fresh-install --emerge` does the rest
+        on the first boot, when the network is up (it takes the boot environment snapshot, installs @horcrux-occlumency, writes the claim list
+        for the hardware it runs on and rebuilds the initramfs; the reboot is the owner's). The installer itself changes nothing else."""
+        c = self.c
+        if c.get("role", "server") != "occlumency":
+            return
+        if c.get("fs") != "zfs":
+            raise InstallError("the Occlumency role needs the ZFS file system (boot environments are its rollback)")
+        lines = ['role = "occlumency"', 'source = "installer"', f"accept_network_loss = {str(bool(c.get('role_accept_network_loss'))).lower()}",
+                 "lock_modules = false"]
+        ho = ", ".join('"' + x.replace('"', "") + '"' for x in c.get("role_host_owned", []))
+        lines.append(f"host_owned = [{ho}]")
+        self.write("/etc/horcrux/role.toml", "# written by the installer (docs/OCCLUMENCY.md)\n" + "\n".join(lines) + "\n")
+        self.write("/usr/libexec/horcrux-firstboot.d/50-occlumency-role", FIRSTBOOT_ROLE_HOOK, mode=0o755)
 
     def stage_kernel(self):
         self.prog(86, "Kernel line")

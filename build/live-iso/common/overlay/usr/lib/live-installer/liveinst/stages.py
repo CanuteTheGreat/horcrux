@@ -787,6 +787,49 @@ class HardeningStage(Stage):
         return out
 
 
+class RoleStage(Stage):
+    """host security role (docs/OCCLUMENCY.md): server (default) | occlumency. Only offered by a profile that sets occlumency_role (Horcrux server)."""
+    id, title, short = "role", "Security role", "Role"
+    intro = ("The default role is a normal Horcrux server. The Occlumency role makes the host a minimal, headless hypervisor: its network, USB and audio "
+             "devices are claimed by vfio-pci at boot and are meant for service VMs behind the IOMMU. Nothing changes for the server role.")
+
+    def applies(self, ctx):
+        return bool(ctx.p.get("occlumency_role")) and ctx.c.get("install_type", "server") != "desktop"
+
+    def fields(self, ctx):
+        c = ctx.c
+        return [
+            Field("role", "Role of this host", "choice", c.get("role", "server"),
+                  [("server", "Server (default): web UI, shell login, host network"),
+                   ("occlumency", "Occlumency: secure headless host, devices claimed by vfio-pci (needs ZFS)")],
+                  hint="Opt-in. A reversible change: a boot environment is taken before the role is applied on the first boot"),
+            Field("occ_net", "Also claim the network cards (the host will have NO network of its own)", "check", c.get("role_accept_network_loss", False),
+                  visible=lambda v: v.get("role") == "occlumency", advanced=True,
+                  hint="Until the network service VM exists (a later release) a claimed NIC leaves the host without network. OFF = NICs stay with the host"),
+            Field("occ_warn", "Occlumency isolation statement: KVM, the host kernel stays in the trusted base; it has had no independent review.",
+                  "label", "", hint="warn", visible=lambda v: v.get("role") == "occlumency"),
+        ]
+
+    def commit(self, ctx, v):
+        ctx.c["role"] = v.get("role", "server")
+        ctx.c["role_accept_network_loss"] = bool(v.get("occ_net")) and ctx.c["role"] == "occlumency"
+
+    def validate(self, ctx, v):
+        if v.get("role") == "occlumency" and ctx.c.get("fs") != "zfs":
+            return "The Occlumency role needs the ZFS file system (boot environments are its rollback). Choose ZFS on the disk page, or the Server role."
+        return None
+
+    def plan(self, ctx):
+        c = ctx.c
+        if c.get("role", "server") != "occlumency":
+            return ["Role: server (default)"]
+        out = ["Role: Occlumency (secure headless host). Applied on the first boot after a boot environment snapshot; reboot afterwards claims the devices",
+               "Isolation statement: KVM, host kernel in TCB (no independent review yet)"]
+        out.append("Network cards: " + ("CLAIMED, the host will have no network of its own" if c.get("role_accept_network_loss") else "stay with the host"))
+        out.append("USB controllers and audio devices: claimed by vfio-pci")
+        return out
+
+
 class KernelStage(Stage):
     """kernel line (backend: kernelline.py, key kernel_line): offered when the profile sets kernel_line_choice"""
     id, title, short = "kernel", "Kernel", "Kernel"
@@ -974,11 +1017,11 @@ class GnomeStage(Stage):
 
 
 STAGES = [KeymapStage(), HostnameStage(), DiskStage(), ExtractStage(), RootpassStage(), DesktopStage(), T2Stage(), GnomeStage(), NetconfigStage(), NetAdvStage(),
-          ServicesStage(), HardeningStage(), KernelStage(), UseFlagsStage(), MachineStage(), FinishStage()]
+          ServicesStage(), HardeningStage(), RoleStage(), KernelStage(), UseFlagsStage(), MachineStage(), FinishStage()]
 BY_ID = {s.id: s for s in STAGES}
 UI_ORDER = [s.id for s in STAGES]
 # disks must exist and be extracted before anything is written into the new system
-APPLY_ORDER = ["disk", "extract", "keymap", "hostname", "rootpass", "desktop", "t2", "gnome", "netconfig", "netadv", "services", "hardening", "kernel", "use_flags", "machine", "finish"]
+APPLY_ORDER = ["disk", "extract", "keymap", "hostname", "rootpass", "desktop", "t2", "gnome", "netconfig", "netadv", "services", "hardening", "role", "kernel", "use_flags", "machine", "finish"]
 
 
 def stage_list(ctx, ui_only=False):
