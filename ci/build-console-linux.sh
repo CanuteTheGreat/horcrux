@@ -43,10 +43,10 @@ cp "$BIN" "$S/bin/horcrux-console"; strip "$S/bin/horcrux-console"
 need="$(objdump -T "$S/bin/horcrux-console" | grep -o 'GLIBC_[0-9][0-9.]*' | sed 's/GLIBC_//' | sort -V | tail -1)"
 [ "$(printf '%s\n%s\n' "$need" "$MAX_GLIBC" | sort -V | tail -1)" = "$MAX_GLIBC" ] \
   || { echo "the binary needs glibc $need, newer than the supported baseline $MAX_GLIBC: build on an older system" >&2; exit 1; }
-if objdump -p "$S/bin/horcrux-console" | awk '/NEEDED/{print $2}' | grep -v -E '^(libc|libm|libdl|libpthread|librt|libgcc_s|ld-linux.*)\.so' ; then
-  echo "the binary links a library other than glibc/libgcc (listed above): it would not run everywhere" >&2; exit 1
+if objdump -p "$S/bin/horcrux-console" | awk '/NEEDED/{print $2}' | grep -v -E '^(libc|libm|libdl|libpthread|librt|libgcc_s|libasound|ld-linux.*)\.so' ; then
+  echo "the binary links a library other than glibc/libgcc/ALSA (listed above): it would not run everywhere" >&2; exit 1
 fi
-echo "binary: glibc >= $need, links only glibc"
+echo "binary: glibc >= $need, links only glibc (and libasound, the audio dependency declared in nfpm-console.yaml)"
 cp packaging/linux/horcrux-console.desktop "$S/share/applications/"
 cp packaging/linux/horcrux-console.toml "$S/share/horcrux-console/console.toml.example"
 for px in 16 32 48 64 128 256 512; do
