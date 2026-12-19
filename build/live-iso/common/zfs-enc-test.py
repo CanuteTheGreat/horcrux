@@ -1142,7 +1142,7 @@ zpool export -f hxforeign 2>/dev/null; rm -rf $d; echo CLEANED
                 self.step("loginctl-hibernate", False, o.strip().replace("\n", " | ")[:300])
                 self.sh("echo disk > /sys/power/state", timeout=30)
             t = time.time()
-            while vm.alive() and time.time() - t < qt.T(180):
+            while vm.alive() and time.time() - t < qt.T(420):   # a loaded shared KVM runner took > 180 s to write the image (nightly 14126 xfce-openrc)
                 time.sleep(2)
             gone = not vm.alive()
             if not refused:
