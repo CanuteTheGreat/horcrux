@@ -1176,7 +1176,7 @@ class Console:
         subprocess.run(["ping", "-c", "4", "-W", "2", h])
 
     def shell(self):
-        self.say("Root shell. Type 'exit' to return to the console menu.")
+        self.say("Root shell. Type exit to return to the console menu.")
         env = dict(os.environ, CONSOLE_MENU_INNER="1")
         subprocess.run(["/bin/bash", "-l"], env=env)
 
