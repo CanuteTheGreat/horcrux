@@ -58,11 +58,11 @@ T
 for img in "${images[@]}"; do
   case "$img" in fedora*|rocky*|alma*|centos*) run_in "$img" "$s" "$rpm";; *) run_in "$img" "$s" "$deb";; esac
 done
-# portable tarball as an unprivileged user (Debian: libavcodec from the distribution)
+# portable tarball as an unprivileged user (Debian: libavcodec and libasound2 from the distribution)
 cat > "$s" <<'T'
 set -eu
 export DEBIAN_FRONTEND=noninteractive
-apt-get update -qq >/dev/null && apt-get install -y -qq --no-install-recommends libavcodec59 >/dev/null
+apt-get update -qq >/dev/null && apt-get install -y -qq --no-install-recommends libavcodec59 libasound2 >/dev/null
 useradd -m tester; cp /t/horcrux-console-*.tar.gz /home/tester/; chown tester /home/tester/*.tar.gz
 su tester -c 'set -eu; cd ~; tar -xzf horcrux-console-*.tar.gz; d=$(ls -d horcrux-console-*-linux-*/)
   ./"$d"bin/horcrux-console --self-test
