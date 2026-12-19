@@ -322,8 +322,9 @@ class Console:
         wan, lan = self.roles()
         opts = self.opts()
         self.say("\033[H\033[2J" if os.environ.get("TERM", "dumb") != "dumb" else "")
+        # the menu (16 options since the port probes / management link items) must fit a 24-row console with the header still on screen: no
+        # blank line under the title, and one blank line between the addresses and the options (nightly 14650: the header scrolled off, qemu-test console-menu-shown)
         self.say(f"*** {self.p['title']} - console menu ***   {S.read('/etc/hostname')}")
-        self.say("")
         for n in S.list_nics():
             role = ("WAN" if n["name"] == wan else "LAN" if n["name"] == lan else
                     f"OPT{opts.index(n['name']) + 1}" if n["name"] in opts else "")
@@ -337,7 +338,6 @@ class Console:
             self.say(f" {'MGMT':<5}{l3:<10}{'up' if S.carrier(l3) else 'no link':<8}{S.nic_ip(l3) or '-'}   ({NL.describe(m)})")
         self.say("")
         self.say(f" Web UI: {self.web_url()}   (user: " + ("a system user in wheel/" + self.p.get("web_admin_group", "horcrux-admin") if self.p.get("web_auth") == "pam" else "admin") + ")")
-        self.say("")
         al = self.alerts()
         for a in al[:3]:
             self.say(" ATTENTION: " + a)

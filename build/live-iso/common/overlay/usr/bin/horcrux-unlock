@@ -88,7 +88,9 @@ def set_netwait(n):
         txt = txt[:m.start()] + f'{key}="{new}"' + txt[m.end():]
         open(path, "w").write(txt)
         if path.endswith("be.conf"):
-            sh([be, "grubcfg"], check=False)
+            be = be_cmd()      # (be-name 60c6eb40 made the command a per-project name; the bare `be` here was never defined: NameError, nightly 14650 sshunlock-cli-*)
+            if be:
+                sh([be, "grubcfg"], check=False)
         elif os.path.exists("/usr/sbin/grub-mkconfig") and os.path.exists("/boot/grub/grub.cfg"):
             sh(["grub-mkconfig", "-o", "/boot/grub/grub.cfg"], check=False)
         return
