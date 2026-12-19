@@ -24,7 +24,13 @@ internet --443--> the house router (Patronus) DNAT 443 -> <vm-ip>:8006
                   Horcrux VM `hx-demo` (Tiny Core Linux live ISO, no NIC, no disk) = what the reviewer sees
 ```
 
-* DNS: `hx-demo.errant.solutions` CNAME `the owner's DDNS name` (not proxied), which the router keeps current by DDNS.
+* DNS: `hx-demo.errant.solutions` is an **A record only** (not proxied, TTL 60), copied from the house DDNS name's A record
+  by a user timer every 10 minutes. It must not be a CNAME to the DDNS name: that name also has an AAAA record, the router
+  forwards IPv4 only, and an app that resolves the AAAA first gets an IPv6 ICE host candidate no pair can match (the node's
+  ICE-lite agent says `no possible pairs` and ends the session in 1 ms) and a relay connection that never opens.
+* Node console settings (managed, `PUT /api/console/settings`): `wan.enabled=true`, `wan.force_relay=true` (the node's only
+  candidate is private), `wan.relay_public_address=hx-demo.errant.solutions`, `wan.relay_tls_public_port=443`,
+  `wan.relay_peer_address=<vm-ip>`. With `wan.enabled=false` no relay is offered at all.
 * TLS: a real Let's Encrypt certificate (DNS-01 through the Cloudflare API, so no port 80), uploaded with
   `POST /api/tls/certificate/upload`. The VM has no outbound access, so the cert is issued and renewed from the agent host
   (podman `certbot/dns-cloudflare`) and pushed through the guest agent. Renewal: `the maintainers private state`
@@ -41,13 +47,12 @@ internet --443--> the house router (Patronus) DNAT 443 -> <vm-ip>:8006
 
 ## Proof (state 2026-12-18)
 
-Verified: from the internet (ollivanders as vantage point) `https://hx-demo.errant.solutions/` answers 200 with a valid
-Let's Encrypt chain; no other home port answers; from the VM neither the LAN, the router nor the internet is reachable
-(curl to a LAN host, the router and 1.1.1.1 all fail); from the LAN the VM answers only through the router.
-The Play universal APK vc6 on the real phone (`hx_console_android_e2e.py`, `HXA_RELEASE=1`) logs in, trusts the
-certificate and lists the VM, but the console session then ends at once on the node (session started/ended within 2 ms,
-repeated by the app's reconnect loop): **the media path is NOT proven yet** (7 checks fail: view-only, stream, keys, tap,
-gamepad). Not yet isolated: node-side debug logs of that session, or an app/node mismatch (node = main of 2026-12-18).
+Verified: from the internet `https://hx-demo.errant.solutions/` answers 200 with a valid Let's Encrypt chain; no other home
+port answers; from the VM neither the LAN, the router nor the internet is reachable.
+The Play universal APK vc6 on the real phone (`hx_console_android_e2e.py`, `HXA_RELEASE=1`, `HXA_EXPECT_PATH=relay`,
+node commands through the guest agent) passes all checks against the public URL: login, view-only, stream (path relay),
+keys, tap, gamepad. Root causes of the earlier "session ends in 1 ms": relay disabled on the node, and the DNS name's AAAA
+record (see DNS above). Client fix for later apps: the console client resolves every address and tries IPv4 first.
 
 ## Updating the node
 
