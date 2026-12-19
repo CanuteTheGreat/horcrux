@@ -200,8 +200,8 @@ class Run:
         from the USB stick, seen once in t3 of a loaded nightly, 2026-12-09) is retried on a fresh VM, up to 3 times"""
         for attempt in range(3):
             p, w = self.vm(name, smbios, nic=nic)
-            m = self.wait(p, w, r"AUTOINSTALL-(OK|FAILED|REFUSED)[^\n]*|BdsDxe: No bootable option[^\n]*", self.a.install_timeout)
-            if m and m.group(0).startswith("BdsDxe") and attempt < 2:
+            m = self.wait(p, w, r"AUTOINSTALL-(OK|FAILED|REFUSED)[^\n]*|BdsDxe: No bootable option[^\n]*|!!!! X64 Exception Type[^\n]*", self.a.install_timeout)
+            if m and m.group(0).startswith(("BdsDxe", "!!!!")) and attempt < 2:   # "!!!! X64 Exception Type - 0D(#GP)": OVMF itself crashed on a loaded runner (nightly 14126 t2/t3, gnome-light + xfce)
                 self.step(f"{name}-firmware-boot-retry-{attempt + 1}", True, "OVMF could not start the stick (infrastructure): new VM")
                 p.kill()
                 p.wait()
@@ -234,7 +234,7 @@ class Run:
         # "Failed to open fs: Device Error", "BdsDxe: failed to start Boot0005" (the entry number varies: Boot0004 in nightly 12770 t3, which the retry then missed), then the boot menu; the same image restarted fine in the runs
         # before and after). Retry with a plain firmware reset, up to twice: a really broken ESP fails again and the step stays red.
         for attempt in range(3):
-            mb = self.wait(p, w, r"WAITING TO BE UNLOCKED OVER THE NETWORK|BdsDxe: failed to start Boot00[0-9A-F]{2}[^\n]*", 900, since=n)
+            mb = self.wait(p, w, r"WAITING TO BE UNLOCKED OVER THE NETWORK|BdsDxe: failed to start Boot00[0-9A-F]{2}[^\n]*|!!!! X64 Exception Type[^\n]*", 900, since=n)
             if mb is None or mb.group(0).startswith("WAITING") or attempt == 2:
                 break
             self.step(f"nonic-firmware-restart-retry-{attempt + 1}", True, "OVMF could not start the installed ESP (" + mb.group(0)[-40:] + "): system_reset")
