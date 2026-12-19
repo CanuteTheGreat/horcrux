@@ -1,0 +1,90 @@
+name: Horcrux Console desktop client on macOS (native aarch64-apple-darwin, opportunistic lane)
+
+# The native macOS build + test lane of the desktop client (horcrux-desktop, binary horcrux-console).
+# console-desktop.yml only clippy-checks the Apple targets from Linux; this runs on a real macOS guest:
+#   - label macos-aarch64: a throwaway Tart macOS VM (Virtualization.framework, Xcode command line tools) on
+#     a borrowed Mac, a lane that is open only at times (screen locked + home LAN + AC power, see the
+#     docs/CONSOLE-DESKTOP.md "macOS lane"). When the gate closes the daemon freezes
+#     the VM, so a job just waits; this workflow never gates a branch (ci.yml does), so a closed lane is not red.
+#   - native `cargo test` of horcrux-media, horcrux-console-client and horcrux-desktop for aarch64-apple-darwin
+#     (the H.264 test stream is decoded by VideoToolbox: HX_REQUIRE_DECODER=1)
+#   - the .app / .pkg / .dmg (ci/build-console-pkg.sh; ad-hoc signed: Developer ID signing and notarization run
+#     only when the secrets APPLE_APP_SIGN_IDENTITY / APPLE_PKG_SIGN_IDENTITY exist, which they do not yet)
+#   - a headless smoke run of the built app: --version, --self-test, --print-defaults and, when a throwaway
+#     node is configured (repo variables MACOS_SMOKE_NODE / MACOS_SMOKE_VM / MACOS_SMOKE_CERT_SHA256, secret
+#     MACOS_SMOKE_PASSWORD), the same `--headless --exercise-input --type-text --snapshot` run as the Windows
+#     e2e (console-desktop-win-e2e.yml) with the frame / error / snapshot checks.
+# The release workflow (console-desktop-release.yml, macos job) additionally installs the .pkg and publishes.
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'horcrux-desktop/**'
+      - 'crates/horcrux-console-client/**'
+      - 'crates/horcrux-media/**'
+      - 'crates/horcrux-turn/**'
+      - 'packaging/macos/**'
+      - 'ci/build-console-pkg.sh'
+      - 'ci/macos-smoke.sh'
+      - '.forgejo/workflows/console-desktop-macos.yml'
+  workflow_dispatch: {}
+
+concurrency:
+  group: "latest:console-desktop-macos-${{ github.ref }}"
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: never
+  HX_REQUIRE_DECODER: "1"
+
+jobs:
+  macos:
+    name: macOS aarch64 (native tests, .app/.pkg/.dmg, headless smoke)
+    # waits (queued) while the lane is closed; 3 h = the runner's own job timeout in the VM
+    runs-on: macos-aarch64
+    timeout-minutes: 180
+    steps:
+      - name: Checkout (host-mode runner inside the macOS VM, plain git)
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          git -c "http.extraHeader=Authorization: token $TOKEN" clone -q "${{ github.server_url }}/${{ github.repository }}.git" src
+          git -C src checkout -q "${{ github.sha }}"
+      - name: Toolchain (Xcode command line tools are in the image; rustup, cmake via Homebrew)
+        run: |
+          sw_vers; uname -m; xcode-select -p
+          brew install rustup cmake >/dev/null
+          echo "/opt/homebrew/bin" >> "$GITHUB_PATH"; echo "/opt/homebrew/opt/rustup/bin" >> "$GITHUB_PATH"
+      - name: Native tests (aarch64-apple-darwin)
+        working-directory: src
+        run: |
+          rustup default stable >/dev/null
+          rustc -vV | grep -E '^(release|host)'
+          cargo test --locked -p horcrux-media -p horcrux-console-client -p horcrux-desktop > ../test.log 2>&1 || { tail -80 ../test.log; exit 1; }
+          grep -E '^test result' ../test.log
+      - name: Build .app, .pkg, .dmg
+        working-directory: src
+        env:
+          APP_SIGN_IDENTITY: ${{ secrets.APPLE_APP_SIGN_IDENTITY }}
+          PKG_SIGN_IDENTITY: ${{ secrets.APPLE_PKG_SIGN_IDENTITY }}
+        run: |
+          stamp=$(TZ=UTC git log -1 --format=%cd --date=format-local:%Y%m%d%H%M)
+          HX_BUILD=$stamp OUT_DIR=dist bash ci/build-console-pkg.sh > ../pkg.log 2>&1 || { tail -80 ../pkg.log; exit 1; }
+          tail -3 ../pkg.log
+          ls -l dist
+      - name: Headless smoke run of the built app
+        working-directory: src
+        env:
+          HXD_NODE: ${{ vars.MACOS_SMOKE_NODE }}
+          HXD_VM: ${{ vars.MACOS_SMOKE_VM }}
+          HXD_CERT_SHA256: ${{ vars.MACOS_SMOKE_CERT_SHA256 }}
+          HORCRUX_PASSWORD: ${{ secrets.MACOS_SMOKE_PASSWORD }}
+        run: bash ci/macos-smoke.sh dist "$RUNNER_TEMP/smoke"
+      - uses: actions/upload-artifact@v3
+        with:
+          name: console-macos-native
+          path: |
+            src/dist/horcrux-console-*-macos.pkg
+            src/dist/horcrux-console-*-macos.dmg
+            ${{ runner.temp }}/smoke/*.png
+            ${{ runner.temp }}/smoke/*.json

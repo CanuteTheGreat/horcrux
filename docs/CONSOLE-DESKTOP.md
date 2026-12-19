@@ -91,6 +91,41 @@ sha256sum -c horcrux-console-daily-amd64.deb.sha256
   `horcrux-console://` registration with Launch Services and `--self-test`
   through VideoToolbox, mounts the .dmg and removes the app.
 
+### macOS lane (native build and test)
+
+Linux CI only clippy-checks the Apple targets (`console-desktop.yml`); the real
+macOS build and tests run on a Mac that is borrowed, not dedicated:
+
+- **Runner**: label `macos-aarch64` (also `macos-arm64`, `macos-xcode-arm64`),
+  a throwaway Tart macOS VM (Apple Virtualization.framework, image with Xcode
+  and its command line tools, a fresh clone per job) managed by the
+  `ctg-mac-ci-runner` daemon (`CanuteTheGreat/homebrew-tap`). Rust comes from
+  rustup inside the job.
+- **Gate**: the daemon runs VMs only while the owner's screen is locked, the
+  Mac is on the home LAN (pinned gateway MAC; a VPN does not count) and on AC
+  power. When the gate closes it freezes the VM within seconds and thaws it
+  when the gate opens; after 10 minutes closed it cancels the job. A job
+  therefore waits in the queue while the lane is closed. **Expect a job to be
+  late, not red**; a run that was cancelled after a long closure is a gate
+  event: re-run it (workflow_dispatch) instead of treating it as a code failure.
+- **`console-desktop-macos.yml`** (main pushes to the client paths, or
+  dispatch): native `cargo test` of `horcrux-media`, `horcrux-console-client`
+  and `horcrux-desktop` on `aarch64-apple-darwin` (decoder = VideoToolbox),
+  the universal `.app` / `.pkg` / `.dmg` (`ci/build-console-pkg.sh`), and
+  `ci/macos-smoke.sh`: `--version`, `--self-test`, `--print-defaults` of the app
+  from the .dmg, plus a headless `--exercise-input --type-text --snapshot`
+  run (same assertions as the Windows e2e) against a throwaway node when the
+  repository variables `MACOS_SMOKE_NODE`, `MACOS_SMOKE_VM`,
+  `MACOS_SMOKE_CERT_SHA256` and the secret `MACOS_SMOKE_PASSWORD` are set;
+  without them that step prints a NOTICE and is skipped. The Mac VM has no
+  route into the Linux e2e jobs' nodes, so the node has to be one that is
+  reachable from the home network.
+- **Signing**: ad-hoc only. Developer ID signing and notarization stay off
+  until the secrets `APPLE_APP_SIGN_IDENTITY` / `APPLE_PKG_SIGN_IDENTITY` exist
+  (no Apple account is created for this).
+- The lane never gates a branch merge (`ci.yml` does); the release workflow's
+  `macos` job uses the same lane.
+
 The Gentoo package `horcrux-console-bin` is cut by the same workflow for each
 daily build from that build's stamped tarballs (`horcrux-console-<version>_p<stamp>-linux-<arch>.tar.gz`,
 kept on the release for the three newest builds), with Manifest checksums.
