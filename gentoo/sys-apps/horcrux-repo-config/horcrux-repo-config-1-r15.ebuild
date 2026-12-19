@@ -45,6 +45,25 @@ pkg_postinst() {
 		done
 	done
 	(( n )) && elog "binhost: ${n} binrepos.conf update(s): they now point at ${new}"
+	# Kernel-module packages are never taken from a binhost (a binpkg made for another kernel package, e.g. zfs built against gentoo-kernel-bin,
+	# installs its modules into /lib/modules/<that release> and runs dracut for a kernel that does not exist: 2026-12-18). Existing installs carry the
+	# old EMERGE_DEFAULT_OPTS in make.conf: add the exclude once. Same list as horcrux-autoupdate KMOD_PACKAGES. Idempotent.
+	local mc=${EROOT}/etc/portage/make.conf
+	if [[ -f ${mc} ]] && grep -q '^EMERGE_DEFAULT_OPTS=' "${mc}" && ! grep -q 'usepkg-exclude=.*sys-fs/zfs' "${mc}"; then
+		sed -i '/^EMERGE_DEFAULT_OPTS=/{s|"$| --usepkg-exclude=sys-fs/zfs --usepkg-exclude=sys-fs/zfs-kmod --usepkg-exclude=x11-drivers/nvidia-drivers"|;:a;n;ba}' "${mc}" \
+			&& elog "make.conf: kernel-module packages (zfs, zfs-kmod, nvidia-drivers) are now always built here, never installed from a binhost"
+	elif [[ -f ${mc} ]] && ! grep -q '^EMERGE_DEFAULT_OPTS=' "${mc}" && ! grep -qs 'usepkg-exclude=.*sys-fs/zfs' "${mc}"; then
+		ewarn "${mc} sets no EMERGE_DEFAULT_OPTS: pass --usepkg-exclude for sys-fs/zfs, sys-fs/zfs-kmod and x11-drivers/nvidia-drivers to emerge when a binhost is used"
+	fi
+	# The live ISO's dracut config (dmsquash-live, hostonly=no) must not stay on an installed system (older installers copied it): the initramfs of
+	# every kernel update would be a live-ISO one. Keep the zfs module it added, in its own file. Never touch a running live system.
+	local dc=${EROOT}/etc/dracut.conf.d
+	if [[ -f ${dc}/live.conf ]] && grep -q dmsquash-live "${dc}/live.conf" && ! grep -qsE 'rd\.live\.image|root=live:' /proc/cmdline; then
+		if grep -q 'zfs' "${dc}/live.conf" && [[ ! -f ${dc}/06-zfs.conf ]]; then
+			echo 'add_dracutmodules+=" zfs "' > "${dc}/06-zfs.conf"
+		fi
+		rm -f "${dc}/live.conf" && elog "removed the live-ISO dracut config ${dc}/live.conf (dmsquash-live); the next kernel update builds a normal initramfs"
+	fi
 	if has_version "<x11-wm/mutter-51.2"; then
 		elog "The Mutter ScreenCast frame-limiter patch is installed. It takes effect when x11-wm/mutter is next built from source:"
 		elog "  emerge -1 --usepkg-exclude=x11-wm/mutter x11-wm/mutter   (then log out and back in)"

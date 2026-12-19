@@ -108,6 +108,7 @@ COPY common/overlay/ /
 COPY common/setup-rootfs.sh /tmp/setup-rootfs.sh
 COPY common/mk-portage-meta.py /tmp/mk-portage-meta.py
 COPY common/vdb-prune.py /tmp/vdb-prune.py
+COPY common/check-kmod-binpkg-kver.py /tmp/check-kmod-binpkg-kver.py
 COPY project/setup.sh /tmp/project-setup.sh
 RUN --mount=type=cache,id=${BINPKG_ID},target=/var/cache/binpkgs,sharing=locked \
     --mount=type=cache,id=distfiles-${ARCH},target=/var/cache/distfiles,sharing=locked \

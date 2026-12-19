@@ -227,6 +227,8 @@ jobs:
       - run: python3 gentoo/ci/check-guest-tools-iso.py
       # Every ebuild that ships an OpenRC script ships a systemd unit too (init parity; EXEMPT list inside the script).
       - run: python3 gentoo/ci/check-init-parity.py
+      # kernel-module binpkg kernel-release gate + its test (a zfs binpkg for another kernel package must never reach an image/host)
+      - run: python3 build/live-iso/common/tests/test_kmod_binpkg_kver.py
       # pkgcheck errors: every IUSE flag described in metadata.xml, no := inside || groups (QA 2026-11-30).
       - run: python3 gentoo/ci/check-use-docs.py
       - run: python3 -m unittest discover -s gentoo/sys-apps/horcrux-autoupdate/tests   # horcrux-autoupdate (no Portage needed)

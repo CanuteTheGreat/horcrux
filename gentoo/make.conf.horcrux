@@ -34,7 +34,8 @@ FFLAGS="${COMMON_FLAGS}"
 MAKEOPTS="-j$(nproc) -l$(nproc)"
 
 # Emerge parallelization
-EMERGE_DEFAULT_OPTS="--jobs=$(nproc) --load-average=$(nproc)"
+# kernel-module packages are always built here (a binpkg for another kernel package breaks the kernel update: 2026-12-18)
+EMERGE_DEFAULT_OPTS="--jobs=$(nproc) --load-average=$(nproc) --usepkg-exclude=sys-fs/zfs --usepkg-exclude=sys-fs/zfs-kmod --usepkg-exclude=x11-drivers/nvidia-drivers"
 EMERGE_DEFAULT_OPTS="${EMERGE_DEFAULT_OPTS} --with-bdeps=y --complete-graph=y"
 
 # Binary packages

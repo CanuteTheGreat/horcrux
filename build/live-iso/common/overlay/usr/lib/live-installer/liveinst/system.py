@@ -1448,6 +1448,12 @@ class Installer:
         # live-only services are not wanted on the installed system
         for s_ in ("live-installer",):
             initsys.disable(self, s_, "default")
+        # the live image's dracut config (dmsquash-live, hostonly=no) must not stay: every kernel update on the installed system would build a
+        # live-ISO initramfs. The zfs module is added by 06-zfs.conf, the machine's own settings by the other dracut.conf.d files.
+        try:
+            os.remove(os.path.join(self.target, "etc/dracut.conf.d/live.conf"))
+        except OSError:
+            pass
         if initsys.target_init(self.target) == "systemd":
             # live-image-only systemd settings: the live tty1 program (getty@tty1 drop-in) and the in-RAM journal
             for f in (initsys.GETTY_DROPIN_DIR + "/00-live.conf", "etc/systemd/journald.conf.d/50-live.conf"):

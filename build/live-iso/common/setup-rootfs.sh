@@ -156,6 +156,7 @@ DR
 # systemd images use the SAME script-based dracut initramfs as the OpenRC images (dmsquash-live, zfs, the horcrux-unlock/tpm-unlock modules,
 # their hooks and prompts are then identical on both inits; systemd starts as PID 1 after switch_root). docs/design/init-parity.md, phase 3.
 # Own file: it stays on the installed system, so every kernel update builds the same kind of initramfs.
+# live.conf itself is LIVE-ONLY (dmsquash-live, hostonly=no): the installer deletes it, and sys-apps/horcrux-repo-config removes it on existing installs.
 if [ "$INIT" = systemd ]; then
   # every systemd dracut module (systemd, systemd-*, dracut-systemd: e.g. systemd-battery-check errors out when only `systemd` is omitted), read
   # from the installed modules so a dracut update that adds one cannot break the build. Modules that only use systemd WHEN it is included
@@ -166,7 +167,7 @@ if [ "$INIT" = systemd ]; then
   printf '# Horcrux/Patronus systemd images: script-based initramfs (same as the OpenRC images); systemd runs from the real root.\n# setup-rootfs.sh lists every module that is or needs systemd.\nomit_dracutmodules+=" %s "\nadd_dracutmodules+=" horcrux-scripted-init "\n' "$sdmods" > /etc/dracut.conf.d/05-init.conf
 fi
 # root on ZFS (Horcrux, Patronus): put the zfs dracut module into the generic initramfs when it is installed
-if [ -d /usr/lib/dracut/modules.d/90zfs ]; then echo 'add_dracutmodules+=" zfs "' >> /etc/dracut.conf.d/live.conf; fi
+if [ -d /usr/lib/dracut/modules.d/90zfs ]; then echo 'add_dracutmodules+=" zfs "' > /etc/dracut.conf.d/06-zfs.conf; fi   # own file: live.conf (dmsquash-live) is removed on install
 # dracut exits 0 after `dracut[E]: FAILED: dracut-install ...` (a module it could not find): fail the build on any [E] line, and below on a missing zfs/squashfs in the result
 rm -f /tmp/dracut.log
 dracut -f --no-hostonly --kver "$kver" "/boot/initramfs-${kver}.img" "$kver" 2>&1 | tee /tmp/dracut.log
@@ -178,6 +179,8 @@ fi
 if [ "$INIT" = systemd ] && grep -Eq ' (usr/)?bin/systemctl$' /tmp/initrd.lst; then echo "FATAL: the script-based initramfs contains systemctl (zfs-load-key.sh would wait for systemd forever)" >&2; exit 1; fi
 grep -Eq 'squashfs' /tmp/initrd.lst || grep -q '/squashfs\.ko' "/lib/modules/$kver/modules.builtin" || { echo "FATAL: the initramfs of $kver has no squashfs support" >&2; exit 1; }
 rm -f /tmp/dracut.log /tmp/initrd.lst
+# kernel-module gate: no modules for any kernel but the image's (a binpkg built for another kernel package lands in a different /lib/modules/<rel>)
+python3 /tmp/check-kmod-binpkg-kver.py --kver "$kver" --rootfs / || exit 1
 ls -l /boot
 ls /boot/vmlinuz-* >/dev/null
 
