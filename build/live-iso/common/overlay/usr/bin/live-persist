@@ -104,7 +104,7 @@ def cmd_start():
     dev, luks = find()
     if not dev:
         state("none")
-        print("persistence requested but no", label(), "partition found (run 'live-persist create' or use the console prompt)")
+        print("persistence requested but no", label(), "partition found (type: live-persist create, or use the console prompt)")
         return 0
     if luks:
         state("locked")
