@@ -12,7 +12,7 @@ mode=${1:?daily|stable}
 # EVERY planned test ran and passed, SBOM, sign, publish, status marker). The nightly workflow runs build -> N test shards in parallel -> publish.
 PHASE=${PHASE:-all}; SHARD=${SHARD:-}
 case $PHASE in all|build|test|publish) ;; *) echo "::error::PHASE must be all|build|test|publish"; exit 1 ;; esac
-in_phase() { [ "$PHASE" = all ] || case ",$1," in *",$PHASE,"*) return 0 ;; esac; return 1; }
+in_phase() { [ "$PHASE" = all ] && return 0; case ",$1," in *",$PHASE,"*) return 0 ;; esac; return 1; }   # PHASE=all runs every phase (the old `[ all ] || case ...; return 1` returned 1 for all: the Patronus nightly then built nothing and "published" no ISO)
 WS=${GITHUB_WORKSPACE:-$PWD}
 HANDOFF=${HANDOFF:-$WS/handoff}; PHASE_OUT=${PHASE_OUT:-$WS/phase-out}; PARTS=${PARTS:-$WS/parts}
 HERE=$(cd "$(dirname "$0")" && pwd); cd "$HERE"
