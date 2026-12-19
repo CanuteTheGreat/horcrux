@@ -108,7 +108,10 @@ mod tests {
             merge_args(true, false, false, true),
             ["config-merge", "--dry-run", "--json"]
         );
-        assert_eq!(merge_args(false, true, false, false), ["config-merge", "--revert"]);
+        assert_eq!(
+            merge_args(false, true, false, false),
+            ["config-merge", "--revert"]
+        );
     }
 
     #[test]

@@ -91,7 +91,10 @@ pub fn run_all(root: &Path, mode: Mode) -> Vec<(String, Result<Outcome, String>)
             }
             let original = std::fs::read_to_string(&s.live).unwrap_or_default();
             let v = validator(&original);
-            (name, cm::run(&s, mode, &v, Utc::now()).map_err(|e| e.to_string()))
+            (
+                name,
+                cm::run(&s, mode, &v, Utc::now()).map_err(|e| e.to_string()),
+            )
         })
         .collect()
 }
@@ -103,7 +106,10 @@ pub fn revert_all(root: &Path) -> Vec<(String, Result<Outcome, String>)> {
             let name = s.live.display().to_string();
             // validate the backup the way the daemon would load it
             let v = validator("");
-            (name, cm::revert(&s, &v, Utc::now()).map_err(|e| e.to_string()))
+            (
+                name,
+                cm::revert(&s, &v, Utc::now()).map_err(|e| e.to_string()),
+            )
         })
         .collect()
 }
@@ -124,20 +130,30 @@ fn print_outcome(o: &Outcome, quiet: bool) {
         println!("  added      {k}");
     }
     for u in &r.updated {
-        println!("  updated    {}: {} -> {} (was still the old default)", u.key, u.from, u.to);
+        println!(
+            "  updated    {}: {} -> {} (was still the old default)",
+            u.key, u.from, u.to
+        );
     }
     for k in &r.kept {
         println!("  kept       {k}");
     }
     for c in &r.conflicts {
-        println!("  CONFLICT   {}: yours {} kept, new default {} (old default {})", c.key, c.ours, c.theirs, c.base);
+        println!(
+            "  CONFLICT   {}: yours {} kept, new default {} (old default {})",
+            c.key, c.ours, c.theirs, c.base
+        );
     }
     for x in &r.removed {
         println!(
             "  commented  {} = {}{}",
             x.key,
             x.value,
-            if x.user_modified { " (your value, no longer read)" } else { "" }
+            if x.user_modified {
+                " (your value, no longer read)"
+            } else {
+                ""
+            }
         );
     }
     if let Some(b) = &o.backup {
@@ -175,7 +191,8 @@ pub fn cli_main(args: &[String]) -> i32 {
             .map(|s| {
                 (
                     s.live.display().to_string(),
-                    cm::last_outcome(s).ok_or_else(|| "no merge has run on this system yet".to_string()),
+                    cm::last_outcome(s)
+                        .ok_or_else(|| "no merge has run on this system yet".to_string()),
                 )
             })
             .collect()
@@ -245,7 +262,11 @@ async fn revert_route() -> Result<Json<Value>, crate::error::ApiError> {
     for (name, r) in res {
         match r {
             Ok(o) => out.push(outcome_json(&o)),
-            Err(e) => return Err(crate::error::ApiError::ValidationError(format!("{name}: {e}"))),
+            Err(e) => {
+                return Err(crate::error::ApiError::ValidationError(format!(
+                    "{name}: {e}"
+                )))
+            }
         }
     }
     Ok(Json(json!({ "files": out })))
@@ -272,28 +293,49 @@ mod tests {
     fn merge_adds_new_default_keeps_settings_and_resolves_cfg() {
         let d = tempfile::tempdir().unwrap();
         let r = d.path();
-        let user = OLD.replace("port = 443", "port = 8443").replace("level = \"info\"", "level = \"debug\"");
-        let new = OLD.replace("[logging]", "[logging]\n# new in this version\naccess_style = \"short\"");
+        let user = OLD
+            .replace("port = 443", "port = 8443")
+            .replace("level = \"info\"", "level = \"debug\"");
+        let new = OLD.replace(
+            "[logging]",
+            "[logging]\n# new in this version\naccess_style = \"short\"",
+        );
         put(&at(r, "/etc/horcrux/config.toml"), &user);
         put(&at(r, "/usr/share/horcrux/defaults/config.toml"), &new);
         put(&at(r, "/var/lib/horcrux/config-base/config.toml"), OLD);
         put(&at(r, "/etc/horcrux/._cfg0000_config.toml"), &new);
 
         let dry = run_all(r, Mode::DryRun).remove(0).1.unwrap();
-        assert!(dry.report.added.contains(&"logging.access_style".to_string()), "{:?}", dry.report);
-        assert_eq!(fs::read_to_string(at(r, "/etc/horcrux/config.toml")).unwrap(), user);
+        assert!(
+            dry.report
+                .added
+                .contains(&"logging.access_style".to_string()),
+            "{:?}",
+            dry.report
+        );
+        assert_eq!(
+            fs::read_to_string(at(r, "/etc/horcrux/config.toml")).unwrap(),
+            user
+        );
 
         let o = run_all(r, Mode::Apply).remove(0).1.unwrap();
         assert!(matches!(o.status, Status::Merged), "{}", o.message);
         let live = fs::read_to_string(at(r, "/etc/horcrux/config.toml")).unwrap();
-        assert!(live.contains("port = 8443") && live.contains("level = \"debug\"") && live.contains("access_style"));
+        assert!(
+            live.contains("port = 8443")
+                && live.contains("level = \"debug\"")
+                && live.contains("access_style")
+        );
         assert!(!at(r, "/etc/horcrux/._cfg0000_config.toml").exists());
         let cfg: horcrux_core::config::HorcruxConfig = toml::from_str(&live).unwrap();
         assert_eq!(cfg.server.port, 8443);
         // revert restores the exact previous file
         let rv = revert_all(r).remove(0).1.unwrap();
         assert!(matches!(rv.status, Status::Reverted));
-        assert_eq!(fs::read_to_string(at(r, "/etc/horcrux/config.toml")).unwrap(), user);
+        assert_eq!(
+            fs::read_to_string(at(r, "/etc/horcrux/config.toml")).unwrap(),
+            user
+        );
     }
 
     #[test]
@@ -305,7 +347,10 @@ mod tests {
         put(&at(r, "/usr/share/horcrux/defaults/config.toml"), OLD);
         let o = run_all(r, Mode::Apply).remove(0).1.unwrap();
         assert!(matches!(o.status, Status::UpToDate), "{}", o.message);
-        assert_eq!(fs::read_to_string(at(r, "/etc/horcrux/config.toml")).unwrap(), user);
+        assert_eq!(
+            fs::read_to_string(at(r, "/etc/horcrux/config.toml")).unwrap(),
+            user
+        );
         assert!(at(r, "/var/lib/horcrux/config-base/config.toml").exists());
     }
 
@@ -321,13 +366,19 @@ mod tests {
         let o = run_all(r, Mode::Apply).remove(0).1.unwrap();
         // untouched default moved to the bad value -> rejected
         assert!(matches!(o.status, Status::Rejected), "{}", o.message);
-        assert_eq!(fs::read_to_string(at(r, "/etc/horcrux/config.toml")).unwrap(), OLD);
+        assert_eq!(
+            fs::read_to_string(at(r, "/etc/horcrux/config.toml")).unwrap(),
+            OLD
+        );
     }
 
     #[test]
     fn missing_live_file_is_skipped() {
         let d = tempfile::tempdir().unwrap();
-        put(&at(d.path(), "/usr/share/horcrux/defaults/config.toml"), OLD);
+        put(
+            &at(d.path(), "/usr/share/horcrux/defaults/config.toml"),
+            OLD,
+        );
         let o = run_all(d.path(), Mode::Apply).remove(0).1.unwrap();
         assert!(matches!(o.status, Status::Skipped));
     }
@@ -337,12 +388,18 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let r = d.path();
         put(&at(r, "/etc/horcrux/config.toml"), OLD);
-        put(&at(r, "/usr/share/horcrux/defaults/config.toml"), &OLD.replace("[logging]", "[logging]\nnewkey = 1"));
+        put(
+            &at(r, "/usr/share/horcrux/defaults/config.toml"),
+            &OLD.replace("[logging]", "[logging]\nnewkey = 1"),
+        );
         put(&at(r, "/var/lib/horcrux/config-base/config.toml"), OLD);
         run_all(r, Mode::Apply);
         // the routes read through root(); exercise the data path directly
         let s = &specs_in(r)[0];
         let last = cm::last_outcome(s).unwrap();
-        assert_eq!(outcome_json(&last)["summary"], "1 keys added, 0 kept, 0 conflicts");
+        assert_eq!(
+            outcome_json(&last)["summary"],
+            "1 keys added, 0 kept, 0 conflicts"
+        );
     }
 }
