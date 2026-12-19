@@ -164,7 +164,16 @@ impl Probe {
             let f: Vec<&str> = l.split_whitespace().collect();
             (f.len() > 7 && f[1] == "00000000" && f[7] == "00000000").then(|| f[0].to_string())
         })?;
-        let pci = self.link_name(&format!("/sys/class/net/{iface}/device"));
+        let dev = format!("/sys/class/net/{iface}/device");
+        let mut pci = self.link_name(&dev);
+        // a virtio NIC's device link names the virtio device (virtio1); its PCI function is the parent directory
+        if pci.as_deref().is_some_and(|n| n.starts_with("virtio")) {
+            pci = std::fs::canonicalize(self.path(&dev)).ok().and_then(|c| {
+                c.parent()
+                    .and_then(|p| p.file_name())
+                    .map(|n| n.to_string_lossy().into_owned())
+            });
+        }
         Some((iface, pci))
     }
 }

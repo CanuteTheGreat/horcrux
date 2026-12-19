@@ -628,3 +628,287 @@ fn failed_rollback_stage_is_retryable() {
     assert_eq!(st.phase, Phase::RolledBack);
     assert!(w.borrow().applied.is_empty());
 }
+
+// ---------- role: fresh-install adapter on a synthetic root ----------
+
+mod occlumency_role {
+    use super::*;
+    use horcrux_convert::occlumency::{FreshInstall, Recorder};
+    use horcrux_convert::role::{self, RoleConfig};
+
+    fn host(d: &Path) {
+        good_host(d);
+        w(
+            d,
+            "/usr/lib/dracut/modules.d/90horcrux-vfio/module-setup.sh",
+            "#!/bin/sh\n",
+        );
+        w(
+            d,
+            "/proc/cmdline",
+            "BOOT_IMAGE=/vmlinuz root=ZFS=rpool/ROOT/horcrux ro\n",
+        );
+        w(d, "/config", role::KCONFIG_FRAGMENT);
+    }
+
+    fn cfg() -> RoleConfig {
+        let mut c = RoleConfig::occlumency("cli");
+        c.accept_network_loss = true;
+        c
+    }
+
+    #[test]
+    fn preflight_is_go_on_a_fresh_synthetic_host_and_lists_the_claims() {
+        let d = tempfile::tempdir().unwrap();
+        host(d.path());
+        let rec = Recorder::default();
+        let e = Engine::new(
+            d.path().join("state"),
+            FreshInstall::new(d.path(), cfg(), rec, false),
+            Probe::new(d.path()),
+        );
+        let r = e.plan().unwrap();
+        assert_ne!(r.verdict, Verdict::NoGo, "{:?}", r.blockers);
+        let claims: Vec<_> = r
+            .changes
+            .iter()
+            .filter(|c| c.kind == "claim")
+            .map(|c| c.target.as_str())
+            .collect();
+        assert_eq!(claims, ["0000:00:14.0", "0000:00:1f.6"]);
+        assert!(r.changes.iter().any(|c| c.kind == "network"));
+        assert!(role::status(&Probe::new(d.path())).state == "server");
+    }
+
+    #[test]
+    fn host_with_guests_is_not_a_fresh_install() {
+        let d = tempfile::tempdir().unwrap();
+        host(d.path());
+        w(d.path(), "/var/lib/horcrux/vms/web1.json", "{}");
+        let r = Engine::new(
+            d.path().join("state"),
+            FreshInstall::new(d.path(), cfg(), Recorder::default(), false),
+            Probe::new(d.path()),
+        )
+        .plan()
+        .unwrap();
+        assert_eq!(r.verdict, Verdict::NoGo);
+        assert!(r
+            .blockers
+            .iter()
+            .any(|b| b.starts_with("role.fresh_install")));
+    }
+
+    #[test]
+    fn network_is_not_claimed_without_the_owners_acceptance() {
+        let d = tempfile::tempdir().unwrap();
+        host(d.path());
+        let mut c = cfg();
+        c.accept_network_loss = false;
+        let cl = role::plan_claims(&Probe::new(d.path()), &c);
+        assert_eq!(
+            cl.device
+                .iter()
+                .map(|x| x.addr.as_str())
+                .collect::<Vec<_>>(),
+            ["0000:00:14.0"]
+        );
+    }
+
+    #[test]
+    fn apply_writes_files_stops_at_reboot_and_rollback_restores() {
+        let d = tempfile::tempdir().unwrap();
+        host(d.path());
+        let rec = Recorder::default();
+        let log = rec.0.clone();
+        let mut e = Engine::new(
+            d.path().join("state"),
+            FreshInstall::new(d.path(), cfg(), rec, false),
+            Probe::new(d.path()),
+        );
+        let r = e.plan().unwrap();
+        let st = e.apply(&r.id).unwrap();
+        assert_eq!(st.phase, Phase::AwaitingReboot);
+        assert!(d
+            .path()
+            .join("etc/horcrux/occlumency/devices.list")
+            .exists());
+        assert_eq!(
+            fs::read_to_string(d.path().join("etc/horcrux/occlumency/devices.list")).unwrap(),
+            "0000:00:14.0\n0000:00:1f.6\n"
+        );
+        assert!(
+            fs::read_to_string(d.path().join("etc/horcrux/cmdline.d/90-occlumency.cmdline"))
+                .unwrap()
+                .contains("iommu.strict=1")
+        );
+        assert!(
+            fs::read_to_string(d.path().join("etc/dracut.conf.d/90-horcrux-vfio.conf"))
+                .unwrap()
+                .contains("horcrux-vfio")
+        );
+        assert_eq!(st.claims.len(), 2);
+        assert_eq!(st.be_names.len(), 1);
+        let cmds = log.lock().unwrap().clone();
+        assert!(
+            cmds[0].starts_with("horcrux-be snapshot pre-role-"),
+            "{cmds:?}"
+        );
+        assert!(cmds[1].starts_with("horcrux-be pin "));
+        assert!(cmds.iter().any(|c| c == "dracut --regenerate-all --force"));
+        assert!(!cmds.iter().any(|c| c.contains("reboot")), "never reboots");
+        // before the reboot nothing is bound yet
+        assert_eq!(role::status(&Probe::new(d.path())).state, "awaiting-reboot");
+        // rollback: files gone, initramfs regenerated again, snapshot kept
+        let n_before = cmds.len();
+        let st = e.rollback(&r.id).unwrap();
+        assert_eq!(st.phase, Phase::RolledBack);
+        for f in [
+            "etc/horcrux/occlumency/devices.toml",
+            "etc/horcrux/occlumency/devices.list",
+            "etc/horcrux/cmdline.d/90-occlumency.cmdline",
+            "etc/dracut.conf.d/90-horcrux-vfio.conf",
+            "etc/horcrux/role.toml",
+        ] {
+            assert!(!d.path().join(f).exists(), "{f} still there");
+        }
+        let cmds = log.lock().unwrap().clone();
+        assert!(cmds[n_before..]
+            .iter()
+            .any(|c| c == "dracut --regenerate-all --force"));
+        assert!(
+            !cmds.iter().any(|c| c.contains("destroy")),
+            "the old boot environment is never deleted"
+        );
+        assert_eq!(role::status(&Probe::new(d.path())).state, "server");
+    }
+
+    #[test]
+    fn status_becomes_active_when_the_devices_are_on_vfio_and_verify_passes() {
+        let d = tempfile::tempdir().unwrap();
+        host(d.path());
+        let mut e = Engine::new(
+            d.path().join("state"),
+            FreshInstall::new(d.path(), cfg(), Recorder::default(), false),
+            Probe::new(d.path()),
+        );
+        let r = e.plan().unwrap();
+        e.apply(&r.id).unwrap();
+        // verify before the reboot must fail (not bound yet) and leave rollback available
+        assert!(matches!(e.resume(&r.id), Err(EngineError::Stage { .. })));
+        assert!(state::load(&d.path().join("state"), &r.id)
+            .unwrap()
+            .phase
+            .rollback_available());
+        // "reboot": the claimed devices are now bound to vfio-pci
+        for a in ["0000:00:14.0", "0000:00:1f.6"] {
+            link(
+                d.path(),
+                &format!("/sys/bus/pci/devices/{a}/driver"),
+                "../../../bus/pci/drivers/vfio-pci",
+            );
+        }
+        let st = e.resume(&r.id).unwrap();
+        assert_eq!(st.phase, Phase::Done);
+        let s = role::status(&Probe::new(d.path()));
+        assert_eq!(s.state, "active");
+        assert!(s.claims.iter().all(|c| c.claimed));
+        assert_eq!(s.isolation, "isolation: KVM, host kernel in TCB");
+    }
+
+    #[test]
+    fn missing_role_package_stops_the_stage_step() {
+        let d = tempfile::tempdir().unwrap();
+        host(d.path());
+        fs::remove_dir_all(d.path().join("usr/lib/dracut")).unwrap();
+        let mut e = Engine::new(
+            d.path().join("state"),
+            FreshInstall::new(d.path(), cfg(), Recorder::default(), false),
+            Probe::new(d.path()),
+        );
+        let r = e.plan().unwrap();
+        let err = e.apply(&r.id).unwrap_err();
+        assert!(err.to_string().contains("install the role first"), "{err}");
+        assert!(!d
+            .path()
+            .join("etc/horcrux/occlumency/devices.list")
+            .exists());
+    }
+
+    #[test]
+    fn sshd_is_disabled_and_reenabled_by_rollback_on_openrc_and_systemd() {
+        for systemd in [false, true] {
+            let d = tempfile::tempdir().unwrap();
+            host(d.path());
+            if systemd {
+                fs::create_dir_all(d.path().join("run/systemd/system")).unwrap();
+            }
+            let rec = Recorder::default();
+            let log = rec.0.clone();
+            let mut e = Engine::new(
+                d.path().join("state"),
+                FreshInstall::new(d.path(), cfg(), rec, false),
+                Probe::new(d.path()),
+            );
+            let r = e.plan().unwrap();
+            e.apply(&r.id).unwrap();
+            // the recorder answers Ok to `is-enabled`, so systemd sees sshd as enabled; OpenRC's listing is empty -> not enabled
+            let cmds = log.lock().unwrap().clone();
+            if systemd {
+                assert!(
+                    cmds.iter().any(|c| c == "systemctl disable sshd.service"),
+                    "{cmds:?}"
+                );
+                e.rollback(&r.id).unwrap();
+                assert!(log
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .any(|c| c == "systemctl enable sshd.service"));
+            } else {
+                assert!(!cmds.iter().any(|c| c.starts_with("rc-update del")));
+            }
+        }
+    }
+}
+
+#[test]
+fn blocked_request_is_visible_in_status() {
+    use horcrux_convert::role;
+    let d = tempfile::tempdir().unwrap();
+    w(
+        d.path(),
+        "/etc/horcrux/role.toml",
+        "role = \"occlumency\"\nsource = \"installer\"\n",
+    );
+    let p = Probe::new(d.path());
+    assert_eq!(role::status(&p).state, "pending-apply");
+    role::mark_blocked(&p, &["iommu.enabled: none".into()]).unwrap();
+    let s = role::status(&p);
+    assert_eq!(s.state, "blocked");
+    assert!(s.notes[0].contains("iommu.enabled"));
+}
+
+#[test]
+fn self_cut_resolves_a_virtio_nic_to_its_pci_function() {
+    let d = tempfile::tempdir().unwrap();
+    good_host(d.path());
+    fs::create_dir_all(d.path().join("sys/devices/pci0000:00/0000:00:1f.6/virtio1")).unwrap();
+    link(
+        d.path(),
+        "/sys/class/net/eth0/device",
+        "../../../devices/pci0000:00/0000:00:1f.6/virtio1",
+    );
+    w(d.path(), "/proc/net/route", "Iface\tDestination\tGateway\tFlags\tRefCnt\tUse\tMetric\tMask\neth0\t00000000\t0100A8C0\t0003\t0\t0\t100\t00000000\n");
+    let p = Probe::new(d.path());
+    assert_eq!(
+        p.default_route_iface(),
+        Some(("eth0".into(), Some("0000:00:1f.6".into())))
+    );
+    let mut o = opts();
+    o.claim = vec![preflight::DeviceClass::Net];
+    assert_eq!(
+        status_of(&preflight::run_all(&p, &o), "net.self_cut"),
+        Status::Warn
+    );
+}

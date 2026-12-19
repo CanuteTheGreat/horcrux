@@ -23,7 +23,11 @@ horcrux-common = { path = "../horcrux-common" }
 rpassword = "7.3"
 urlencoding = "2.1"
 base64 = "0.22"
+horcrux-convert = { path = "../crates/horcrux-convert" }
 
 [[bin]]
 name = "horcrux"
 path = "src/main.rs"
+
+[dev-dependencies]
+tempfile = "3.8"

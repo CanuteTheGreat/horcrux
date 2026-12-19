@@ -76,6 +76,11 @@ enum Commands {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
+    /// Host security role: show it, check this machine for the Occlumency role, apply it to a fresh install
+    Role {
+        #[command(subcommand)]
+        command: commands::role::RoleCommands,
+    },
     /// Save state on host shutdown / resume on boot (Hyper-V style)
     Power {
         #[command(subcommand)]
@@ -1392,6 +1397,11 @@ async fn main() -> Result<()> {
         std::process::exit(commands::doctor::run(args));
     }
 
+    // `role` works on this machine only (no manager, no login): it must also work on a host whose manager is not running.
+    if let Commands::Role { command } = &cli.command {
+        return commands::role::run(command);
+    }
+
     // Load config
     let mut config = config::Config::load().unwrap_or_default();
 
@@ -1438,6 +1448,7 @@ async fn main() -> Result<()> {
         }
         Commands::Doctor { .. } => unreachable!("handled before the API client is built"),
         Commands::Versions => commands::platform::handle_versions(&api_client, &cli.output).await?,
+        Commands::Role { .. } => unreachable!("handled before the API client is built"),
         Commands::Power { command } => {
             commands::power::handle_power_command(command, &api_client, &cli.output).await?
         }

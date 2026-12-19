@@ -17,9 +17,11 @@
 //! M0 ships no mutating adapter: the only adapters that exist are test doubles.
 
 pub mod engine;
+pub mod occlumency;
 pub mod plan;
 pub mod preflight;
 pub mod probe;
+pub mod role;
 pub mod state;
 
 pub use engine::{Adapter, Engine, EngineError, StageCtx};

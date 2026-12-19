@@ -1,0 +1,259 @@
+//! `horcrux role`: the host security role on THIS machine (design docs/design/occlumency-and-patronus-vm.md sections 2, 11, 12).
+//! Local only: it reads sysfs and writes /etc, so it needs no manager and no login. Milestone M1 applies the role to FRESH
+//! installs only (`apply --fresh-install`); in-place conversion of a host with guests is milestone M3.
+
+use anyhow::{bail, Context, Result};
+use clap::Subcommand;
+use horcrux_convert::engine::{Engine, EngineError};
+use horcrux_convert::occlumency::{FreshInstall, Recorder, Sh};
+use horcrux_convert::plan::{self, Verdict};
+use horcrux_convert::preflight::DeviceClass;
+use horcrux_convert::probe::Probe;
+use horcrux_convert::role::{self, Role, RoleConfig};
+use horcrux_convert::state;
+use std::path::PathBuf;
+
+#[derive(Subcommand)]
+pub enum RoleCommands {
+    /// Show the configured role, its state and the claimed devices
+    Status {
+        #[arg(long)]
+        json: bool,
+        /// Read a synthetic or captured root instead of / (tests, CI evidence)
+        #[arg(long, hide = true, default_value = "/")]
+        root: PathBuf,
+    },
+    /// Read-only check of this machine for the Occlumency role (IOMMU groups, TPM, ZFS boot environments, self-cut risk)
+    Preflight {
+        #[arg(long)]
+        json: bool,
+        #[command(flatten)]
+        opts: RoleOpts,
+        #[arg(long, hide = true, default_value = "/")]
+        root: PathBuf,
+    },
+    /// Dry run: the go/no-go report and the exact change list. Saved in /var/lib/horcrux/convert/<id>/
+    Plan {
+        #[arg(long)]
+        json: bool,
+        #[command(flatten)]
+        opts: RoleOpts,
+        #[arg(long, hide = true, default_value = "/")]
+        root: PathBuf,
+    },
+    /// Apply the Occlumency role to a FRESH install: boot environment snapshot, claim list, initramfs. Never reboots.
+    Apply {
+        /// Required: this machine has no guests of its own (in-place conversion of an installed host arrives with M3)
+        #[arg(long)]
+        fresh_install: bool,
+        /// Install the role packages first (emerge --usepkgonly @horcrux-occlumency)
+        #[arg(long)]
+        emerge: bool,
+        #[command(flatten)]
+        opts: RoleOpts,
+    },
+    /// Continue after the reboot (verifies that the devices are on vfio-pci)
+    Resume { id: Option<String> },
+    /// Undo an applied or failed role change (available until it is done)
+    Rollback { id: Option<String> },
+}
+
+#[derive(clap::Args, Clone)]
+pub struct RoleOpts {
+    /// Device classes to claim (net, usb, audio)
+    #[arg(long, value_delimiter = ',', default_value = "net,usb,audio")]
+    claim: Vec<String>,
+    /// PCI address that stays with the host (repeatable); stated in the dry run
+    #[arg(long = "host-owned")]
+    host_owned: Vec<String>,
+    /// Until the net service VM exists (M2) a claimed NIC leaves the host without network: say so, or NICs are not claimed
+    #[arg(long)]
+    accept_network_loss: bool,
+}
+
+fn config_from(opts: &RoleOpts, probe: &Probe) -> Result<RoleConfig> {
+    // an existing role.toml (written by the installer) is the base; flags add to it
+    let mut c = match role::load_config(probe) {
+        Some(Ok(c)) if c.role == Role::Occlumency => c,
+        Some(Err(e)) => bail!(e),
+        _ => RoleConfig::occlumency("cli"),
+    };
+    let mut claim = vec![];
+    for w in &opts.claim {
+        claim.push(match w.as_str() {
+            "net" => DeviceClass::Net,
+            "usb" => DeviceClass::Usb,
+            "audio" => DeviceClass::Audio,
+            o => bail!("unknown device class {o:?} (net, usb, audio)"),
+        });
+    }
+    c.claim = claim;
+    c.host_owned.extend(opts.host_owned.iter().cloned());
+    c.host_owned.sort();
+    c.host_owned.dedup();
+    c.accept_network_loss |= opts.accept_network_loss;
+    Ok(c)
+}
+
+fn state_dir(probe: &Probe) -> PathBuf {
+    probe.path(role::STATE_DIR)
+}
+
+fn print_json<T: serde::Serialize>(v: &T) -> Result<()> {
+    println!("{}", serde_json::to_string_pretty(v)?);
+    Ok(())
+}
+
+pub fn run(cmd: &RoleCommands) -> Result<()> {
+    match cmd {
+        RoleCommands::Status { json, root } => {
+            let st = role::status(&Probe::new(root));
+            if *json {
+                return print_json(&st);
+            }
+            println!("role:      {} ({})", st.configured, st.state);
+            if !st.isolation.is_empty() {
+                println!("           {}", st.isolation);
+            }
+            if let Some(c) = &st.conversion {
+                println!("change:    {c}");
+            }
+            for c in &st.claims {
+                println!(
+                    "  {} {} {:?} -> {} service VM: {}",
+                    c.addr,
+                    c.id,
+                    c.class,
+                    c.service,
+                    if c.claimed {
+                        "on vfio-pci"
+                    } else {
+                        "NOT claimed yet"
+                    }
+                );
+            }
+            for n in &st.notes {
+                println!("note: {n}");
+            }
+            Ok(())
+        }
+        RoleCommands::Preflight { json, opts, root } => {
+            let p = Probe::new(root);
+            let cfg = config_from(opts, &p)?;
+            let checks = role::preflight_checks(&p, &cfg);
+            let verdict = plan::verdict_of(&checks);
+            if *json {
+                print_json(&serde_json::json!({ "verdict": verdict.as_str(), "checks": checks }))?;
+            } else {
+                println!("VERDICT: {}", verdict.as_str());
+                for c in &checks {
+                    println!("  [{:?}] {}: {}", c.status, c.id, c.evidence);
+                    if c.status != horcrux_convert::preflight::Status::Ok && !c.fix_hint.is_empty()
+                    {
+                        println!("          fix: {}", c.fix_hint);
+                    }
+                }
+            }
+            if verdict == Verdict::NoGo {
+                std::process::exit(2);
+            }
+            Ok(())
+        }
+        RoleCommands::Plan { json, opts, root } => {
+            let p = Probe::new(root);
+            let cfg = config_from(opts, &p)?;
+            let engine = Engine::new(
+                state_dir(&p),
+                FreshInstall::new(root, cfg, Recorder::default(), false),
+                p,
+            );
+            let r = engine.plan()?;
+            if *json {
+                print_json(&r)?;
+            } else {
+                print!("{}", plan::render_text(&r));
+            }
+            if r.verdict == Verdict::NoGo {
+                std::process::exit(2);
+            }
+            Ok(())
+        }
+        RoleCommands::Apply {
+            fresh_install,
+            emerge,
+            opts,
+        } => {
+            if !*fresh_install {
+                bail!("`horcrux role apply` changes a machine that has no guests of its own and needs --fresh-install; converting an installed host (adoption of guests, cut-over, rollback timer) arrives with milestone M3 as `horcrux role convert`");
+            }
+            let p = Probe::real();
+            let cfg = config_from(opts, &p)?;
+            let mut e = Engine::new(state_dir(&p), FreshInstall::new("/", cfg, Sh, *emerge), p);
+            let r = e.plan()?;
+            print!("{}", plan::render_text(&r));
+            if r.verdict == Verdict::NoGo {
+                // an installer request stays visible as "blocked" with the reasons; nothing else was changed
+                let _ = role::mark_blocked(&Probe::real(), &r.blockers);
+                eprintln!("NO-GO: nothing was changed");
+                std::process::exit(2);
+            }
+            finish(e.apply(&r.id), &r.id)
+        }
+        RoleCommands::Resume { id } => {
+            let p = Probe::real();
+            let id = pick(&p, id)?;
+            let cfg = config_from(
+                &RoleOpts {
+                    claim: vec!["net".into(), "usb".into(), "audio".into()],
+                    host_owned: vec![],
+                    accept_network_loss: false,
+                },
+                &p,
+            )?;
+            let mut e = Engine::new(state_dir(&p), FreshInstall::new("/", cfg, Sh, false), p);
+            finish(e.resume(&id), &id)
+        }
+        RoleCommands::Rollback { id } => {
+            let p = Probe::real();
+            let id = pick(&p, id)?;
+            let cfg = config_from(
+                &RoleOpts {
+                    claim: vec!["net".into(), "usb".into(), "audio".into()],
+                    host_owned: vec![],
+                    accept_network_loss: false,
+                },
+                &p,
+            )?;
+            let mut e = Engine::new(state_dir(&p), FreshInstall::new("/", cfg, Sh, false), p);
+            let st = e.rollback(&id).context("rollback")?;
+            println!("{}: {:?}. The pre-role boot environment is kept for at least 7 days; reboot to leave the claimed state.", st.id, st.phase);
+            Ok(())
+        }
+    }
+}
+
+fn pick(p: &Probe, id: &Option<String>) -> Result<String> {
+    if let Some(i) = id {
+        return Ok(i.clone());
+    }
+    match state::find_active(&state_dir(p))? {
+        Some(a) => Ok(a.id),
+        None => bail!("no active role change (give an id)"),
+    }
+}
+
+fn finish(r: Result<state::State, EngineError>, id: &str) -> Result<()> {
+    match r {
+        Ok(st) => {
+            println!("{}: {:?}", st.id, st.phase);
+            if st.reboot_needed {
+                println!("Reboot when you are ready (the tool never reboots). Then: horcrux role resume {id}");
+            }
+            Ok(())
+        }
+        Err(e) => {
+            eprintln!("{e}\nroll back with: horcrux role rollback {id}");
+            std::process::exit(1);
+        }
+    }
+}
