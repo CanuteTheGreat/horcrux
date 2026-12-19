@@ -14,7 +14,8 @@ IMG=${STUB_TOOLS_IMAGE:-hx-netinstall-stub-tools:ci}
 log() { echo "== ci-build: $*"; }
 log "toolbox image $IMG"
 (cd "$REPO" && tar cf - tools/netinstall-stub build/live-iso/common/arch/x86_64.binrepos.conf build/live-iso/common/portage/make.conf \
-    build/live-iso/common/boot/secureboot/signing.crt) | docker build -q -f tools/netinstall-stub/Dockerfile -t "$IMG" - >/dev/null
+    build/live-iso/common/boot/secureboot/signing.crt) | docker build -q -f tools/netinstall-stub/Dockerfile -t "$IMG" - >/dev/null 2>"$OUT/toolbox-build.err" \
+  || { echo "ci-build: toolbox image build FAILED:" >&2; tail -c 6000 "$OUT/toolbox-build.err" >&2; exit 1; }
 for r in a b; do
   log "iPXE build $r"
   docker run --rm -e TEST_APPS=1 "$IMG" bash -c 'bash /opt/hx-stub/tools/netinstall-stub/build-ipxe.sh /o >&2 && tar -C /o --exclude=.src -cf - .' > "$OUT/bin-$r.tar"
