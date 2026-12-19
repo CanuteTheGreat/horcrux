@@ -1119,11 +1119,15 @@ pub(super) mod qemu {
             // not theirs: the same answer as for a session that does not exist
             return Err(ApiError::NotFound(format!("console session {session_id}")));
         }
+        // an administrator ended it: the client must not resume it anywhere.
+        // Revoke the grant BEFORE closing the session: a client that sees the
+        // connection drop resumes at once, and with the grant still valid
+        // that resume could win the race and reopen the session it was
+        // just ended from.
+        revoke_session_grant(&state, &session_id).await;
         if broker().stop(Some(&vm_id), Some(&session_id)).await == 0 {
             return Err(ApiError::NotFound(format!("console session {session_id}")));
         }
-        // an administrator ended it: the client must not resume it anywhere
-        revoke_session_grant(&state, &session_id).await;
         Ok(axum::http::StatusCode::NO_CONTENT)
     }
 
