@@ -418,8 +418,24 @@ class Console:
                     break
 
     # -- 9 status ---------------------------------------------------------------
+    def web_login_text(self):
+        """who can sign in to the web UI: the real user names when the product signs in system users (PAM), else the built-in admin.
+        QA 2026-12-18: option 9 said 'login: admin' on installs whose only account is the one the admin chose (admin is a reserved name)."""
+        if self.p.get("web_auth") != "pam":
+            return "admin"
+        grp = self.p.get("web_admin_group", "horcrux-admin")
+        names = []
+        try:
+            for line in open(self.root + "etc/group"):
+                f = line.rstrip("\n").split(":")
+                if len(f) >= 4 and f[0] in (grp, "wheel"):
+                    names += [u for u in f[3].split(",") if u and u not in names]
+        except OSError:
+            pass
+        return ", ".join(names) if names else f"a system user in the {grp} group"
+
     def status(self):
-        self.say(f"Web UI : {self.web_url()}   login: admin")
+        self.say(f"Web UI : {self.web_url()}   login: {self.web_login_text()}")
         self.say(f"Host   : {S.read('/etc/hostname')}   up: {S.sh('uptime -p')[1].strip()}   kernel {os.uname().release}")
         for svc in self.p.get("services", []):
             rc, o = S.sh(self.svc_cmd("status", svc))
