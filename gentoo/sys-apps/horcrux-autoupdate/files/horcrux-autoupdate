@@ -9,7 +9,7 @@
   horcrux-autoupdate restart-services [--now]  restart a Horcrux service whose program an update replaced (guests keep running)
 
 One run: lock, `emaint sync -a`, boot-environment snapshot (ZFS root), `emerge --update --changed-use --newuse --deep @world` (--with-bdeps=y, the default; WITH_BDEPS=no selects --with-bdeps=n; CHANGED_USE=no drops --changed-use) (binary packages from the
-binhost preferred, source build as the fallback), a guarded `emerge --depclean`, `@preserved-rebuild`, `etc-update --preen`. Low CPU and I/O priority.
+binhost preferred, source build as the fallback), a guarded `emerge --depclean`, `@preserved-rebuild`, `horcrux-api config-merge` (the shipped default config merged into /etc/horcrux, never replacing it), `etc-update --preen`. Low CPU and I/O priority.
 After the update, a Horcrux service whose program was replaced (horcrux-api) is restarted so the new code runs; its guests keep running,
 and it waits while a client is connected (checked again hourly). Results land in STATE_DIR (status.json, failed, reboot-required) and LOG_DIR (one log per run). A new kernel, microcode or other package that
 needs a reboot is recorded in `reboot-required` (also /run/reboot-required); nothing is rebooted and nothing pops up.
@@ -1099,6 +1099,12 @@ def do_run(conf, reason="manual", runner=None):
                 merged += merged_since(off2)
                 if rc != 0:
                     fail("preserved-rebuild", "emerge @preserved-rebuild failed: " + " | ".join(tail[-3:]))
+            if failed_step is None and shutil.which("horcrux-api"):
+                # Horcrux's own configuration: the shipped default is merged three-way into /etc/horcrux (the admin's values stay, a backup
+                # is taken first, an invalid result changes nothing), never copied over it. Before etc-update, which must not be asked
+                # about those files. A failure is recorded, it does not fail the update (the packages are installed).
+                rc, tail = runner(prio(["horcrux-api", "config-merge", "--quiet"]), log)
+                st["steps"]["config-merge"] = rc
             if failed_step is None and conf["ETC_UPDATE"] != "off" and shutil.which("etc-update"):
                 args = ["etc-update", "--preen"] if conf["ETC_UPDATE"] == "preen" else ["etc-update", "--automode", "-5"]
                 rc, tail = runner(prio(args), log)

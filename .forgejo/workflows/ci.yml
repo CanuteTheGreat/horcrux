@@ -518,6 +518,9 @@ jobs:
           bash "$GITHUB_WORKSPACE/ci/mem-probe.sh" mark "Build horcrux-api server (for integration tests)"
           cargo build --all-features -p horcrux-api --bin horcrux-api
 
+      - name: Config merge proof (update merges the shipped default into /etc/horcrux, never replaces it)
+        run: bash ci/config-merge-proof.sh "${CARGO_TARGET_DIR:-target}/debug/horcrux-api"
+
       - name: Start horcrux-api server
         # integration_tests.rs (horcrux-api/tests/) is a real end-to-end
         # suite: it talks to a live server over HTTP at localhost:8006

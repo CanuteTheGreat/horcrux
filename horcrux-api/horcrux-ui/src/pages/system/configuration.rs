@@ -326,6 +326,8 @@ pub fn SystemConfigurationPage() -> impl IntoView {
                 }
             })}
 
+            <crate::pages::system::config_merge::ConfigMergeCard/>
+
             <div class="configuration-tabs">
                 <div class="tab-buttons">
                     <button

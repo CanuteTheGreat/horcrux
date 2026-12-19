@@ -529,6 +529,20 @@ fn apt_args(extra: &[&str], names: &[String]) -> Vec<String> {
     a
 }
 
+/// `sh -c` arguments that run `emerge <args>`, then the configuration merge, and exit with emerge's status.
+pub(crate) fn upgrade_shell(emerge_args: &[String]) -> Vec<String> {
+    let mut a = vec![
+        "-c".to_string(),
+        format!(
+            "emerge \"$@\"; rc=$?; {}; exit $rc",
+            crate::api::config_merge::AFTER_EMERGE
+        ),
+        "emerge".to_string(),
+    ];
+    a.extend(emerge_args.iter().cloned());
+    a
+}
+
 async fn start(
     kind: &str,
     target: &str,
@@ -539,6 +553,11 @@ async fn start(
     let pm = need_pm()?;
     guard_one_at_a_time()?;
     let upid = match pm {
+        // an upgrade ends with the config merge (the shipped defaults are merged into /etc/horcrux, never copied over it)
+        Pm::Portage if kind == "package-upgrade" => {
+            let a = upgrade_shell(&portage);
+            tasks::spawn_command(kind, target, who, "sh", &a, &[])?
+        }
         Pm::Portage => tasks::spawn_command(kind, target, who, "emerge", &portage, &[])?,
         Pm::Apt => tasks::spawn_command(
             kind,
@@ -720,6 +739,15 @@ async fn update_db(u: AuthExt) -> Res<TaskRef> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn upgrade_task_runs_emerge_then_the_config_merge_and_keeps_emerges_status() {
+        let a = super::upgrade_shell(&["--update".into(), "app-editors/vim".into()]);
+        assert_eq!(a[0], "-c");
+        assert!(a[1].starts_with("emerge \"$@\"; rc=$?; horcrux-api config-merge"));
+        assert!(a[1].ends_with("exit $rc"));
+        assert_eq!(&a[2..], ["emerge", "--update", "app-editors/vim"]);
+    }
+
     use super::*;
 
     #[test]

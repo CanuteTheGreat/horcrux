@@ -41,6 +41,8 @@ IUSE="systemd"
 #   MAX_RUNTIME_HOURS line in /etc/horcrux/autoupdate.conf is ignored. The AC-power (SKIP_ON_BATTERY) and other-emerge guards are unchanged.
 # -r8: a gentoo sync that FAILS (a LAN mirror older than the local tree: "SERVER OUT OF DATE", or unreachable) also falls back to SYNC_FALLBACK_URI; depclean
 #   output "No packages selected for removal" is not a failure, and virtual/dist-kernel joins DEPCLEAN_KEEP (it failed every run on a guest with a dist-kernel).
+# -r11: after the world update `horcrux-api config-merge` merges the shipped default of /etc/horcrux/config.toml into the live file (three-way: the admin's
+#   values stay, backup first, an invalid result changes nothing) BEFORE etc-update runs; ETC_UPDATE=all is documented as replacing edited files.
 RDEPEND="
 	dev-lang/python
 	sys-apps/portage

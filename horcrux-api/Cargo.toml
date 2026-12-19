@@ -25,6 +25,7 @@ horcrux-monitoring = { path = "../crates/horcrux-monitoring" }
 horcrux-sdn = { path = "../crates/horcrux-sdn" }
 horcrux-k8s = { path = "../crates/horcrux-k8s", optional = true }
 horcrux-core = { path = "../crates/horcrux-core" }
+horcrux-config-merge = { path = "../crates/horcrux-config-merge" }
 horcrux-nas = { path = "../crates/horcrux-nas", optional = true }
 
 # Web framework

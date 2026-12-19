@@ -644,6 +644,7 @@ pub async fn run() -> anyhow::Result<()> {
         .merge(sandbox_routes())
         .merge(api::node_disks::routes())
         .merge(api::system_admin::routes(&state))
+        .merge(api::config_merge::routes())
         .merge(api::tasks::routes())
         .merge(api::ceph_admin::routes())
         .merge(api::ceph_install::routes())

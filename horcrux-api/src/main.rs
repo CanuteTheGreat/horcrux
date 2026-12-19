@@ -10,6 +10,9 @@ async fn main() -> anyhow::Result<()> {
     if args.first().map(String::as_str) == Some("guests") {
         std::process::exit(horcrux_api::api::guest_state::agent::cli_main(&args[1..]).await);
     }
+    if args.first().map(String::as_str) == Some("config-merge") {
+        std::process::exit(horcrux_api::api::config_merge::cli_main(&args[1..]));
+    }
     #[cfg(any(feature = "lxd", feature = "incus"))]
     if args.first().map(String::as_str) == Some("incus") {
         std::process::exit(horcrux_api::api::incus_instances::cli_main(&args[1..]).await);
@@ -24,7 +27,8 @@ async fn main() -> anyhow::Result<()> {
         let help = matches!(a.as_str(), "-h" | "--help" | "help");
         let usage = "usage: horcrux-api                      run the server (as root)\n       \
                      horcrux-api guests <stop|boot|status>   host power integration\n       \
-                     horcrux-api ha-fence-agent              HA dead-man fence agent";
+                     horcrux-api ha-fence-agent              HA dead-man fence agent\n       \
+                     horcrux-api config-merge [--dry-run|--revert|--status]   merge the shipped default config (horcrux config merge)";
         #[cfg(any(feature = "lxd", feature = "incus"))]
         let usage = format!(
             "{usage}\n       {}",

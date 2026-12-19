@@ -4,6 +4,7 @@
 pub mod access_log;
 pub mod alert_rules;
 pub mod audit_view;
+pub mod config_merge;
 pub mod auth;
 #[cfg(feature = "backup")]
 pub mod backup;

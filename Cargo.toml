@@ -24,6 +24,7 @@ members = [
     "horcrux-api/horcrux-ui",
     "horcrux-mobile",
     "horcrux-common",
+    "crates/horcrux-config-merge",
     "horcrux-cli",
     "terraform-provider-horcrux",
 ]
