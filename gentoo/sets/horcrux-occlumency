@@ -1,0 +1,5 @@
+# Horcrux Occlumency role (docs/OCCLUMENCY.md): the role meta package, its kernel fragment and the boot-environment tool it depends on.
+# Install with: emerge --usepkgonly @horcrux-occlumency   (horcrux role apply --emerge does exactly this in its `stage` step)
+sys-apps/horcrux-occlumency
+sys-kernel/horcrux-occlumency-kconfig
+sys-apps/horcrux-be

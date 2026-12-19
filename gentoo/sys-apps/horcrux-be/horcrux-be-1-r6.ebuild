@@ -31,6 +31,8 @@ REQUIRED_USE="${PYTHON_REQUIRED_USE}"
 # (default auto, also for installs whose be.conf has no such key): auto forces only an entry whose initramfs host id differs from the pool's or is
 # unknown, so a consistent install keeps ZFS's "pool is in use by another host" protection and an inconsistent one still boots. pkg_postinst
 # regenerates grub.cfg, which is how an existing install picks the new rule up. `horcrux-be import-policy` shows the decision per entry.
+# -r6: boot entries append the words of /etc/horcrux/cmdline.d/*.cmdline (sys-apps/horcrux-occlumency drops the strict IOMMU line there; without such a file
+# nothing changes). files/be.py and the installer copy stay identical (tests/test_be_cmdline_d.py).
 RDEPEND="
 	${PYTHON_DEPS}
 	net-misc/rsync

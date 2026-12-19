@@ -74,7 +74,23 @@ BIG = 64 * 1024  # files below this are copied, not stored as objects
 AUTO_SNAP = re.compile(r"(pre-upgrade|create)-\d{8}-\d{6}")  # created by horcrux-be itself; anything else is the user's
 
 
-def conf(path=CONF):
+CMDLINE_D = "/etc/horcrux/cmdline.d"  # *.cmdline: kernel words other packages contribute (sys-apps/horcrux-occlumency: IOMMU strict), appended to CMDLINE
+
+
+def cmdline_dropins(d):
+    """words of every <d>/*.cmdline, in file name order (a missing directory = none)"""
+    words = []
+    try:
+        for n in sorted(os.listdir(d)):
+            if n.endswith(".cmdline"):
+                with open(os.path.join(d, n)) as f:
+                    words += [w for line in f for w in line.split("#")[0].split()]
+    except OSError:
+        pass
+    return words
+
+
+def conf(path=CONF, cmdline_d=None):
     c = {"POOL": "rpool", "KEEP": "5", "AUTO_SNAPSHOT": "yes", "TIMEOUT": "5", "CMDLINE": "", "KERNEL_GLOB": "*",
          "BOOT_MAX_USED_PCT": "80", "BOOT_MIN_FREE_MB": "32",
          # kernels kept bootable per BE (current + previous ones); a new kernel boots ONCE as a trial (grub next_entry) and becomes the
@@ -98,6 +114,10 @@ def conf(path=CONF):
                 c[m.group(1)] = m.group(2)
     except OSError:
         pass
+    # only the real be.conf reads the drop-in directory: a test or a tool pointing conf() at another file stays hermetic
+    extra = cmdline_dropins(cmdline_d if cmdline_d is not None else (CMDLINE_D if path == CONF else "/nonexistent"))
+    if extra:
+        c["CMDLINE"] = " ".join(c["CMDLINE"].split() + [w for w in extra if w not in c["CMDLINE"].split()])
     return c
 
 

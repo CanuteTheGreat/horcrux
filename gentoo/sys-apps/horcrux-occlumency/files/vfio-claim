@@ -1,0 +1,35 @@
+#!/bin/sh
+# horcrux-occlumency: bind the devices listed in devices.list to vfio-pci BEFORE any host driver can claim them.
+# Runs from the initramfs (dracut module 90horcrux-vfio, hook pre-udev: udev has not loaded a single device driver yet) and again,
+# idempotently, from the boot service for devices a late-loaded driver might have taken (it only reports those, see horcrux-occlumency-boot).
+#   vfio-claim LIST [SYSFS_ROOT]      LIST: one PCI address per line (# comments allowed)
+# driver_override makes the kernel pick vfio-pci for the device and no other driver, whatever module loads later.
+LIST=${1:-/etc/horcrux/occlumency/devices.list}
+SYS=${2:-/sys}
+[ -r "$LIST" ] || exit 0
+modprobe vfio-pci >/dev/null 2>&1 || true      # builtin or already loaded: fine
+rc=0
+while read -r addr _rest; do
+	case "$addr" in ''|'#'*) continue ;; esac
+	d="$SYS/bus/pci/devices/$addr"
+	if [ ! -e "$d" ]; then
+		echo "horcrux-occlumency: $addr is not present (listed in $LIST)" >&2
+		rc=1
+		continue
+	fi
+	echo vfio-pci > "$d/driver_override" 2>/dev/null || { echo "horcrux-occlumency: cannot set driver_override for $addr" >&2; rc=1; continue; }
+	if [ -e "$d/driver" ]; then
+		cur=$(basename "$(readlink "$d/driver")")
+		if [ "$cur" != vfio-pci ]; then
+			echo "$addr" > "$d/driver/unbind" 2>/dev/null || { echo "horcrux-occlumency: $addr is bound to $cur and cannot be unbound" >&2; rc=1; continue; }
+		fi
+	fi
+	[ -e "$d/driver" ] || echo "$addr" > "$SYS/bus/pci/drivers_probe" 2>/dev/null
+	if [ "$(basename "$(readlink "$d/driver" 2>/dev/null)")" = vfio-pci ]; then
+		echo "horcrux-occlumency: $addr -> vfio-pci"
+	else
+		echo "horcrux-occlumency: $addr NOT bound to vfio-pci" >&2
+		rc=1
+	fi
+done < "$LIST"
+exit $rc

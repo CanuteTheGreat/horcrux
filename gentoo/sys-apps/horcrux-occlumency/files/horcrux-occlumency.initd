@@ -1,0 +1,14 @@
+#!/sbin/openrc-run
+# Horcrux Occlumency role: verify the vfio claim at boot, optionally lock module loading (role.toml lock_modules).
+description="Horcrux Occlumency: verify vfio-pci claim of NIC/USB/audio devices"
+
+depend() {
+	need localmount
+	before horcrux-api libvirtd
+}
+
+start() {
+	ebegin "Occlumency role: verifying device claim"
+	/usr/libexec/horcrux-occlumency/boot
+	eend $?
+}

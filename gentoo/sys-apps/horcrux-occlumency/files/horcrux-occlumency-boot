@@ -1,0 +1,22 @@
+#!/bin/sh
+# horcrux-occlumency boot service body (OpenRC and systemd both run this): verify the claim, then optionally lock module loading.
+# Fail closed: a claimed device that is NOT on vfio-pci is reported (/run/horcrux/occlumency-degraded, console, log) and modules are
+# NOT locked; nothing here ever hands a device back to a host driver.
+LIST=/etc/horcrux/occlumency/devices.list
+ROLE=/etc/horcrux/role.toml
+mkdir -p /run/horcrux
+rm -f /run/horcrux/occlumency-degraded
+[ -r "$ROLE" ] && grep -Eq '^role[[:space:]]*=[[:space:]]*"occlumency"' "$ROLE" || exit 0   # role is not occlumency: nothing to do
+[ -r "$LIST" ] || { echo "role is occlumency but $LIST is missing: run 'horcrux role apply'" >&2; exit 0; }
+# host hardening sysctl (role on only; a role-off host never reads this file)
+sysctl -q -p /usr/share/horcrux/occlumency/90-horcrux-occlumency.sysctl >/dev/null 2>&1 || true
+if ! /usr/libexec/horcrux-occlumency/vfio-claim "$LIST"; then
+	echo "horcrux-occlumency: claim incomplete" > /run/horcrux/occlumency-degraded
+	echo "horcrux-occlumency: DEGRADED: claim incomplete, modules not locked (see /run/horcrux/occlumency-degraded)" >&2
+	exit 0
+fi
+if grep -Eq '^lock_modules[[:space:]]*=[[:space:]]*true' "$ROLE"; then
+	# one-way until the next boot: only after VFIO and the service VMs are up (milestone M2 orders this); off by default in M1
+	sysctl -w kernel.modules_disabled=1 >/dev/null && echo "horcrux-occlumency: module loading locked"
+fi
+exit 0
