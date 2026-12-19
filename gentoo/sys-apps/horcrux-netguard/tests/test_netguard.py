@@ -131,6 +131,8 @@ class FakeHost(NG.Host):
             self.apply(rec)
             NG.Host.write(self, NG.record_path(self), json.dumps(rec))
             return 0, '{"ok": true}'
+        elif a[0] == "pidof":
+            return (0 if getattr(self, "dhcpcd_running", True) else 1), ""
         elif "horcrux-api" in a and "restart" in a:
             self.api_restarts += 1
             self.api_answers = True
@@ -224,6 +226,17 @@ class WrongNic(Base):
         self.assertIn('NAME="eth0"', rules)
         self.assertFalse(self.h.exists(NG.ISSUE_FILE))
 
+    def test_the_alternative_name_is_dropped_before_the_rename(self):
+        # field finding (rw-man-06 run): RTNETLINK answers File exists, the wanted name was still an altname of the renamed card
+        self.h.healthy_static()
+        NG.boot_once(self.h, wait=3, out=self.out.append)
+        self.rename_after_install()
+        self.h.cmds.clear()
+        NG.boot_once(self.h, wait=3, out=self.out.append)
+        want = ["ip", "link", "property", "del", "dev", "enp3s0", "altname", "eth0"]
+        self.assertIn(want, self.h.cmds)
+        self.assertLess(self.h.cmds.index(want), self.h.cmds.index(["ip", "link", "set", "dev", "enp3s0", "name", "eth0"]))
+
     def test_swapped_names_are_straightened(self):
         self.h.nic["eth1"] = {"mac": MAC1, "carrier": True, "up": True, "physical": True, "speed": "1000"}
         self.h.ad["eth1"] = []
@@ -294,6 +307,16 @@ class MissingAddress(Base):
         conf = h.read("/etc/dhcpcd.conf").splitlines()
         self.assertLess(conf.index("noipv4ll"), conf.index("interface eth0"))
 
+    def test_a_dead_dhcpcd_is_started_by_the_repair(self):
+        # field finding (rw-man-06 run): the tool rewrote the layout but nothing was left to ask for a lease
+        h = self.h
+        h.write_record(rec_dhcp())
+        h.put("/etc/dhcpcd.conf", "hostname\n")
+        h.put("/etc/resolv.conf", "nameserver 192.168.7.1\n")
+        h.dhcpcd_running = False
+        self.assertEqual(NG.boot_once(h, wait=3, out=self.out.append), 0)
+        self.assertIn(["rc-service", "dhcpcd", "restart"], h.cmds)
+
     def test_ensure_noipv4ll_keeps_a_global_one(self):
         txt = "hostname\nnoipv4ll\ninterface eth0\nstatic ip_address=1.2.3.4/24\n"
         self.assertEqual(NG.ensure_noipv4ll(txt), txt)
@@ -328,6 +351,27 @@ class DhcpWithoutServer(Base):
         self.assertFalse(NG.failed(results))
         NG.clear_notice(self.h, results)
         self.assertFalse(self.h.exists(NG.ISSUE_FILE))
+
+    def test_dhcpcd_is_told_to_reload_and_the_fix_survives_the_lkg_check(self):
+        # field finding (rw-man-06 run, real dhcpcd): the running dhcpcd keeps its IPv4LL address until it re-reads the file, and a
+        # fallback to the last known good must not put the old dhcpcd.conf (without noipv4ll) back
+        h = self.h
+        good = rec_dhcp()
+        h.dhcp_server = "192.168.7.77/24"
+        h.write_record(good)
+        h.put("/etc/dhcpcd.conf", "hostname\n")
+        h.apply(good)
+        h.put("/etc/resolv.conf", "nameserver 192.168.7.1\n")
+        NG.boot_once(h, wait=3, out=self.out.append)                  # healthy: last known good saved without noipv4ll
+        h.dhcp_server = None
+        h.ad["eth0"], h.routes = [], []
+        self.assertEqual(NG.boot_once(h, wait=6, out=self.out.append), 1)
+        self.assertIn(["dhcpcd", "-n"], h.cmds)
+        self.assertIn("noipv4ll", h.read("/etc/dhcpcd.conf").splitlines())
+        self.assertFalse(any("last known good" in o for o in self.out))
+        text = h.read(NG.ISSUE_FILE)
+        self.assertIn("no DHCP server", text)
+        self.assertNotIn("name server", text)                         # one clear problem, not a list of follow-ups
 
     def test_repair_runs_once_only(self):
         NG.boot_once(self.h, wait=6, out=self.out.append)

@@ -64,10 +64,15 @@ def define(args):
                 time.sleep(3)
             return ""
 
+        def up():
+            # wait for the login / console menu first: keys typed into the GRUB countdown would open its editor
+            n.q.expect(r"login:|Enter an option:", n.T(600))
+            n.wait_for_shell(600)
+
         def reboot_node():
             n.execute("reboot", 20)
             time.sleep(20)
-            n.wait_for_shell(600)
+            up()
 
         m.phase("lab LAN: router + DHCP")
         s.start()
@@ -81,19 +86,21 @@ def define(args):
         m.phase("install (DHCP management) and first boot")
         unattended_install(m, n)
         n.start()
-        n.wait_for_shell(600)
+        up()
         # phase 6 first: the first boot of an installed node is the one to cut
+        # with --arg inject the ISO still has the old first-boot script: the cut is exercised but only reported (the unit tests cover the new script)
+        chk = m.note if args.get("inject") else m.check
         started = n.wait_until(lambda: n.execute("test -e /var/lib/horcrux/firstboot-state || test -e /var/lib/horcrux/firstboot-done", 20)[0] == 0,
                                300, 3, "first-boot job started")
         n.crash()                                                    # power cut in the middle of the first boot
         time.sleep(3)
         n.start()
-        n.wait_for_shell(600)
+        up()
         cut = n.execute("test -e /var/lib/horcrux/firstboot-done && echo done || echo notdone", 20)[1].strip()
         log = n.execute("cat /var/log/horcrux-firstboot.log 2>/dev/null | tail -40", 20)[1]
-        m.check("power-cut-first-boot-resumes", "resuming an interrupted first boot" in log or cut == "done", log[-400:] or cut)
+        chk("power-cut-first-boot-resumes", "resuming an interrupted first boot" in log or cut == "done", log[-400:] or cut)
         n.wait_until(lambda: n.execute("test -e /var/lib/horcrux/firstboot-done", 20)[0] == 0, 3000, 15, "first boot finished after the power cut")
-        m.check("first-boot-finished-after-the-cut", True, n.execute("cat /var/lib/horcrux/firstboot-state 2>/dev/null; ls /var/lib/horcrux/firstboot-steps", 20)[1])
+        chk("first-boot-finished-after-the-cut", True, n.execute("cat /var/lib/horcrux/firstboot-state 2>/dev/null; ls /var/lib/horcrux/firstboot-steps", 20)[1])
 
         inj = args.get("inject")
         if inj:
@@ -112,6 +119,9 @@ def define(args):
                 n.succeed("rc-update add horcrux-netguard default && rc-service horcrux-netguard start")
 
         m.phase("1 healthy")
+        # the installed NIC name is the guest kernel's (enp0s1 here), the one in the record
+        nic = n.execute("sed -n 's/.*\"address_interface\": \"\\(.*\\)\".*/\\1/p' /etc/horcrux/management-network.json", 20)[1].strip() or "eth0"
+        m.note("management-nic", True, nic)
         ip = node_ip()
         m.check("dhcp-address", bool(ip), ip)
         n.wait_for_unit("horcrux-netguard", 180)
@@ -128,7 +138,7 @@ def define(args):
         n.wait_until(lambda: n.execute(f"test -s {NOTICE}", 20)[0] == 0, 400, 5, "console notice written")
         notice = n.execute(f"cat {NOTICE}", 20)[1]
         m.check("notice-says-what-and-the-fix", "no DHCP server" in notice and "Fix:" in notice and not re.search(r"['\"`]", notice), notice[-500:])
-        m.check("no-self-assigned-address", "169.254." not in n.execute("ip -4 -o addr show eth0", 20)[1], n.execute("ip -4 -o addr show eth0", 20)[1])
+        m.check("no-self-assigned-address", "169.254." not in n.execute(f"ip -4 -o addr show {nic}", 20)[1], n.execute(f"ip -4 -o addr show {nic}", 20)[1])
         m.check("no-self-assigned-url-in-notice", "169.254" not in notice, "")
         dhcp(True)
         n.wait_until(lambda: n.execute(f"test ! -e {NOTICE}", 20)[0] == 0, 420, 10, "notice cleared once the DHCP server is back")
@@ -136,18 +146,24 @@ def define(args):
         m.check("lease-after-the-server-returns", bool(ip), ip)
 
         m.phase("3 management NIC under another name after install")
-        mac = n.execute("cat /sys/class/net/eth0/address", 20)[1].strip()
-        n.succeed(f"printf 'SUBSYSTEM==\"net\", ACTION==\"add\", ATTR{{address}}==\"{mac}\", NAME=\"enp9s0\"\\n' > /etc/udev/rules.d/99-test-rename.rules")
+        mac = n.execute(f"cat /sys/class/net/{nic}/address", 20)[1].strip()
+        n.succeed(f"mkdir -p /etc/udev/rules.d && printf 'SUBSYSTEM==\"net\", ACTION==\"add\", ATTR{{address}}==\"{mac}\", NAME=\"enp9s0\"\\n' > /etc/udev/rules.d/99-test-rename.rules")
         reboot_node()
+        # the guard waits for a lease first (about two minutes), then renames
+        end = time.time() + n.T(420)
+        while time.time() < end and nic not in n.execute("ls /sys/class/net", 20)[1].split():
+            time.sleep(5)
         names = n.execute("ls /sys/class/net", 20)[1]
-        m.check("nic-is-back-under-its-recorded-name", "eth0" in names.split() and "enp9s0" not in names.split(), names)
+        gl = n.execute("grep -a netguard /var/log/messages /var/log/syslog 2>/dev/null | tail -8; cat /var/lib/horcrux/netguard/identity.json", 20)[1]
+        m.note("guard-log-after-rename", True, gl[-600:])
+        m.check("nic-is-back-under-its-recorded-name", nic in names.split() and "enp9s0" not in names.split(), names)
         n.execute("rm -f /etc/udev/rules.d/99-test-rename.rules", 20)
         ip = node_ip(300)
         m.check("address-after-rename-repair", bool(ip), ip)
         s.wait_until(lambda: https_from_sw(ip) == "200", 420, 5, f"web UI answers on {ip} after the rename")
 
         m.phase("4 address and route missing")
-        n.succeed("ip addr flush dev eth0; ip route flush default; pkill dhcpcd || true")
+        n.succeed(f"ip addr flush dev {nic}; ip route flush default; pkill dhcpcd || true")
         rc, doc = n.execute("horcrux doctor", 60)
         m.check("doctor-sees-the-missing-address", rc == 1 and re.search(r"(?m)^FAIL +address", doc) is not None and "FIX:" in doc, doc[-500:])
         rc, doc = n.execute("horcrux doctor --repair", 240)
@@ -157,13 +173,15 @@ def define(args):
 
         m.phase("5 rollback timer: a layout with a dead gateway")
         n.succeed("horcrux-netguard snapshot")
-        cand = ('{"version":1,"interfaces":["eth0"],"address_interface":"eth0","mode":"static","address":"10.99.0.5/24",'
-                '"gateway":"10.99.0.1","dns":["10.99.0.1"],"bond":null,"vlan":null,"stack":"dhcpcd"}')
+        cand = ('{"version":1,"interfaces":["NIC"],"address_interface":"NIC","mode":"static","address":"10.99.0.5/24",'
+                '"gateway":"10.99.0.1","dns":["10.99.0.1"],"bond":null,"vlan":null,"stack":"dhcpcd"}').replace("NIC", nic)
         n.succeed(f"printf %s '{cand}' > /root/cand.json")
         n.execute("horcrux-netguard try-apply /root/cand.json --timeout 45 --confirm auto", 120)
+        # the guard decides at the deadline (45 s) and then rolls back: wait for it, the old address can still answer meanwhile
+        n.wait_until(lambda: n.execute("horcrux-netguard pending", 20)[1].strip() in ("{}", ""), 240, 5, "the timer ran out and the guard finished")
         s.wait_until(lambda: https_from_sw(ip) == "200", 240, 5, f"the old layout is back and answers on {ip}")
         rec = n.execute("cat /etc/horcrux/management-network.json", 20)[1]
-        m.check("old-layout-restored", '"mode": "dhcp"' in rec and "10.99.0.5" not in rec, rec[:300])
+        m.check("old-layout-restored", re.search(r'"mode":\s*"dhcp"', rec) is not None and "10.99.0.5" not in rec, rec[:400])
         m.check("nothing-left-waiting", n.execute("horcrux-netguard pending", 20)[1].strip() in ("{}", ""), "")
         n.power_off()
         shutil.rmtree(os.path.dirname(key), ignore_errors=True)

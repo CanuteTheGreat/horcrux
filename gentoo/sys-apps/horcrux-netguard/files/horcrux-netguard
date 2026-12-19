@@ -499,7 +499,11 @@ def run_checks(h, rec=None):
     rec = rec if rec is not None else load_record(h)
     if rec is None:
         return [check_record(h, None)]
-    return [fn(h, rec) for _, fn in CHECKS]
+    res = [fn(h, rec) for _, fn in CHECKS]
+    if any(r.id == "address" and r.status == "FAIL" for r in res):
+        # route, DNS and web UI cannot work without an address: one clear problem instead of four
+        res = [R(r.id, "SKIP", "waiting for an address") if r.id in ("route", "dns", "webui") and r.status == "FAIL" else r for r in res]
+    return res
 
 
 def failed(results):
@@ -528,22 +532,35 @@ def take_snapshot(h, dest):
     return man
 
 
+def _norm(h, path, text):
+    """the record is compared by content (a rewrite by another tool may reformat it)"""
+    if path == record_path(h):
+        try:
+            return json.dumps(json.loads(text), sort_keys=True)
+        except ValueError:
+            pass
+    return text
+
+
+LAYOUT_SKIP = ("/etc/dhcpcd.conf", UDEV_RULES)      # tuning that the guard itself maintains: not part of what makes a layout different
+
+
 def snapshot_digest(h, d):
     try:
         man = json.loads(h.read(d + "/manifest.json"))
     except ValueError:
         return None
     m = hashlib.sha256()
-    for f in sorted(man.get("files", [])):
-        m.update(f.encode() + b"\0" + h.read("%s/files%s" % (d, f)).encode())
+    for f in sorted(x for x in man.get("files", []) if x not in LAYOUT_SKIP):
+        m.update(f.encode() + b"\0" + _norm(h, f, h.read("%s/files%s" % (d, f))).encode())
     return m.hexdigest()
 
 
 def current_digest(h):
     files, globs = snap_paths(h)
     m = hashlib.sha256()
-    for f in sorted(f for f in files + globs if h.exists(f)):
-        m.update(f.encode() + b"\0" + h.read(f).encode())
+    for f in sorted(f for f in files + globs if h.exists(f) and f not in LAYOUT_SKIP):
+        m.update(f.encode() + b"\0" + _norm(h, f, h.read(f)).encode())
     return m.hexdigest()
 
 
@@ -554,9 +571,11 @@ def restore_snapshot(h, d):
         return False
     keep = set(man.get("files", []))
     files, globs = snap_paths(h)
-    for f in set(files + globs) - keep:
+    for f in set(files + globs) - keep - set(LAYOUT_SKIP):
         h.remove(f)
     for f in keep:
+        if f == "/etc/dhcpcd.conf" and h.exists(f):
+            continue                                    # the live dhcpcd.conf keeps the guard fixes (noipv4ll); only the layout comes back
         h.write(f, h.read("%s/files%s" % (d, f)), h.mode("%s/files%s" % (d, f)))
     return True
 
@@ -644,6 +663,8 @@ def fix_nics(h, rec, log):
             break
         cur, want = plan[0]
         nics = h.nics()
+        # the kernel refuses a rename to a name that is still an alternative name of a card (udev keeps the predictable name that way): drop it first
+        h.sh(["ip", "link", "property", "del", "dev", cur, "altname", want])
         if want in nics:                                   # the wanted name is taken by another card: it takes this card's name instead
             h.sh(["ip", "link", "set", "dev", want, "down"])
             h.sh(["ip", "link", "set", "dev", want, "name", "hxpark0"])
@@ -698,6 +719,9 @@ def apply_record(h, rec, log):
         rc, out = h.sh([tool, "--mgmt-apply", p(rp), "--live"], timeout=150)
         log.append("re-applied the record with %s: %s" % (os.path.basename(tool), "ok" if rc == 0 else out.strip()[-120:]))
         if rc == 0:
+            if rec.get("mode") != "static" and h.sh(["pidof", "dhcpcd"])[0] != 0:      # the tool writes the layout; a dead dhcpcd must be started too
+                h.sh(["systemctl", "restart", "dhcpcd"] if h.init_system() == "systemd" else ["rc-service", "dhcpcd", "restart"])
+                log.append("dhcpcd was not running: started it")
             return True
     ai = addr_iface(rec)
     for n in member_names(rec):
@@ -721,6 +745,13 @@ def apply_record(h, rec, log):
 
 def strip_ll(h, rec, log):
     ai = addr_iface(rec)
+    conf = h.read("/etc/dhcpcd.conf")
+    if rec.get("mode") != "static" and h.exists("/etc/dhcpcd.conf") and rec.get("stack", "dhcpcd") == "dhcpcd":
+        new = ensure_noipv4ll(conf)
+        if new != conf:
+            h.write("/etc/dhcpcd.conf", new)
+            h.sh(["dhcpcd", "-n"])                      # the running dhcpcd re-reads its configuration (it keeps its IPv4LL address otherwise)
+            log.append("dhcpcd.conf: noipv4ll in the global part, dhcpcd reloaded")
     n = 0
     for a in h.addrs(ai):
         if is_ll(a):
@@ -728,12 +759,6 @@ def strip_ll(h, rec, log):
             n += 1
     if n:
         log.append("removed %d self-assigned address(es) from %s" % (n, ai))
-    conf = h.read("/etc/dhcpcd.conf")
-    if rec.get("mode") != "static" and h.exists("/etc/dhcpcd.conf") and rec.get("stack", "dhcpcd") == "dhcpcd":
-        new = ensure_noipv4ll(conf)
-        if new != conf:
-            h.write("/etc/dhcpcd.conf", new)
-            log.append("dhcpcd.conf: noipv4ll in the global part")
     return bool(n)
 
 
