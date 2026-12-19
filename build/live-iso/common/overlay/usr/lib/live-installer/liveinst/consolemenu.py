@@ -225,6 +225,15 @@ class Console:
         v = (v or "").strip()
         return v or default
 
+    def choice(self, prompt, letters, default):
+        """one-letter answer that must be one of `letters` (Enter = default). A tired admin typing 2 or x for (s)tatic used to get DHCP with no
+        message (installer QA 2026-12-18); now it asks again and names the keys."""
+        while True:
+            v = self.ask(prompt, default).lower()[:1]
+            if v in letters:
+                return v
+            self.say(f"Type one of: {', '.join(letters)} (or just press Enter for {default}).")
+
     def yes(self, prompt, default=False):
         v = self.ask(prompt + (" [Y/n]" if default else " [y/N]")).lower()
         return default if not v else v[0] == "y"
@@ -638,7 +647,7 @@ class Console:
         nic = next((n for n in S.list_nics() if n["name"] == nm), None)
         if nic and nic["wifi"] and self.yes(f"{nm} is Wi-Fi. (Re)connect to a network?", not S.nic_ip(nm)):
             self.wifi(nm)
-        mode = self.ask("IP configuration: (d)hcp or (s)tatic", "d").lower()[:1]
+        mode = self.choice("IP configuration: (d)hcp or (s)tatic", "ds", "d")
         if mode == "s":
             while True:
                 addr = self.ask("IP address/prefix (e.g. 192.168.1.50/24)")
@@ -664,7 +673,7 @@ class Console:
             cfg = ("static", addr, gw, dns)
         else:
             cfg = ("dhcp", "", "", "")
-        v6 = {"a": "auto", "s": "static", "n": "none"}.get(self.ask("IPv6: (a)uto (router advertisements / DHCPv6), (s)tatic or (n)one", "a").lower()[:1], "auto")
+        v6 = {"a": "auto", "s": "static", "n": "none"}[self.choice("IPv6: (a)uto (router advertisements / DHCPv6), (s)tatic or (n)one", "asn", "a")]
         v6a = ""
         while v6 == "static":
             v6a = self.ask("IPv6 address/prefix (e.g. 2001:db8::2/64)")
