@@ -132,6 +132,12 @@ src_install() {
 	pamd_mimic_system horcrux auth account
 	insinto /etc/portage/package.use
 	newins "${FILESDIR}"/package.use horcrux-manager
+	# The shipped default of /etc/horcrux/config.toml. It is NOT installed into /etc (the daemon's built-in defaults apply when the file
+	# is absent, and a protected-config copy there would only produce ._cfg files): `horcrux-api config-merge` (pkg_postinst, the web
+	# update tasks, horcrux-autoupdate, `horcrux update`) merges it three-way into the admin's file and never replaces that file.
+	# Kept equal to horcrux-api/config.example.toml (ci/config-merge-proof.sh checks it).
+	insinto /usr/share/horcrux/defaults
+	doins "${FILESDIR}"/config.toml
 	# marker read by the lab (cluster-prereq) and the QEMU gates
 	insinto /usr/share/horcrux
 	newins - manager-release <<-EOF
@@ -141,6 +147,10 @@ src_install() {
 }
 
 pkg_preinst() {
+	# merge base: the default of the version being replaced, unless a previous merge already recorded one (see horcrux-api config-merge)
+	if [[ -z ${ROOT} && -f ${EROOT}/usr/share/horcrux/defaults/config.toml && ! -f ${EROOT}/var/lib/horcrux/config-base/config.toml ]]; then
+		mkdir -p "${EROOT}"/var/lib/horcrux/config-base && cp -p "${EROOT}"/usr/share/horcrux/defaults/config.toml "${EROOT}"/var/lib/horcrux/config-base/config.toml
+	fi
 	# /etc/conf.d/horcrux-api is the HOST's file (admin groups, rate limits, lab ADMIN_PASSWORD): the tarball carries the image's stock copy, which
 	# made every emerge leave a ._cfg0000_horcrux-api that, accepted, drops the host's active lines. Ship it only where none exists yet.
 	# The previous version OWNS the file: when it is not in this version's image, Portage unmerges it (an unmodified file is removed, which
@@ -152,6 +162,12 @@ pkg_preinst() {
 }
 
 pkg_postinst() {
+	# Merge the new shipped default into the live /etc/horcrux/config.toml (three-way; the admin's values stay, backup first, an invalid
+	# result changes nothing) and resolve any ._cfg file for it. Never fails the merge of the package: a tarball built before the
+	# subcommand existed simply has nothing to run. Both inits: no service is touched.
+	if [[ -z ${ROOT} ]] && "${EROOT}"/usr/bin/horcrux-api config-merge --help >/dev/null 2>&1; then
+		PVR=${PVR} "${EROOT}"/usr/bin/horcrux-api config-merge || ewarn "configuration merge did not complete: horcrux config merge --status, then docs/UPDATING.md"
+	fi
 	if [[ -e ${T}/horcrux-api.host && ! -e ${EROOT}/etc/conf.d/horcrux-api ]]; then
 		cp -p "${T}"/horcrux-api.host "${EROOT}"/etc/conf.d/horcrux-api && elog "kept this host's /etc/conf.d/horcrux-api"
 	fi

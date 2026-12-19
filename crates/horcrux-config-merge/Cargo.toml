@@ -1,0 +1,18 @@
+[package]
+name = "horcrux-config-merge"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "Three-way merge of a shipped TOML default into the live /etc file (same module as Patronus patronus-config::config_merge)"
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+chrono = { version = "0.4", features = ["serde"] }
+toml = "0.8"
+toml_edit = "0.22"
+
+[dev-dependencies]
+tempfile = { workspace = true }

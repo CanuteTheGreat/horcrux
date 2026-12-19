@@ -20,5 +20,6 @@ pub mod role;
 pub mod sandbox;
 pub mod snapshot;
 pub mod storage;
+pub mod update;
 pub mod user;
 pub mod vm;

@@ -216,11 +216,41 @@ enum Commands {
         #[arg(short, long)]
         file: Option<String>,
     },
+    /// Configuration files of this host (merge the shipped defaults after an update)
+    Config {
+        #[command(subcommand)]
+        command: ConfigCommands,
+    },
+    /// Update this host (the nightly update job, then the config merge)
+    Update {
+        /// Do not run the configuration merge afterwards
+        #[arg(long)]
+        no_config_merge: bool,
+    },
     /// Generate shell completions
     Completions {
         /// Shell type
         #[arg(value_enum)]
         shell: clap_complete::Shell,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum ConfigCommands {
+    /// Merge the shipped default /etc/horcrux/config.toml into the live file (keeps your values, backs up first)
+    Merge {
+        /// Show what would change (diff + report), write nothing
+        #[arg(long)]
+        dry_run: bool,
+        /// Restore the backup the last merge took
+        #[arg(long)]
+        revert: bool,
+        /// Show the report of the last merge
+        #[arg(long)]
+        status: bool,
+        /// Machine-readable report
+        #[arg(long)]
+        json: bool,
     },
 }
 
@@ -1402,6 +1432,21 @@ async fn main() -> Result<()> {
         return commands::role::run(command);
     }
 
+    // Host-local commands: root on the node, no API and no login.
+    match &cli.command {
+        Commands::Config {
+            command:
+                ConfigCommands::Merge {
+                    dry_run,
+                    revert,
+                    status,
+                    json,
+                },
+        } => return commands::update::config_merge(*dry_run, *revert, *status, *json),
+        Commands::Update { no_config_merge } => return commands::update::update(*no_config_merge),
+        _ => {}
+    }
+
     // Load config
     let mut config = config::Config::load().unwrap_or_default();
 
@@ -1531,6 +1576,7 @@ async fn main() -> Result<()> {
         Commands::Export { file } => {
             commands::declarative::export(&api_client, file.as_deref()).await?
         }
+        Commands::Config { .. } | Commands::Update { .. } => unreachable!("handled above"),
         Commands::Completions { shell } => {
             generate_completions(shell);
         }

@@ -3250,6 +3250,7 @@ dependencies = [
  "horcrux-backup",
  "horcrux-cluster",
  "horcrux-common",
+ "horcrux-config-merge",
  "horcrux-container",
  "horcrux-convert",
  "horcrux-core",
@@ -3432,6 +3433,19 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 1.0.69",
+]
+
+[[package]]
+name = "horcrux-config-merge"
+version = "0.1.5"
+dependencies = [
+ "chrono",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 1.0.69",
+ "toml 0.8.23",
+ "toml_edit 0.22.27",
 ]
 
 [[package]]

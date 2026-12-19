@@ -179,6 +179,18 @@ class Runs(Base):
         self.m.root_zfs = conf.pop("zfs", lambda: None)
         return self.m.do_run(self.conf(**conf), "test", runner=self.fake_sh)
 
+    def test_config_merge_runs_before_etc_update_and_does_not_fail_the_run(self):
+        self.out = {"@world --pretend": WORLD_PRETEND, "--pretend --update": WORLD_PRETEND, "--depclean --pretend": DEPCLEAN_PRETEND}
+        self.rc = {"config-merge": 1}
+        self.m.shutil.which = lambda n: "/usr/bin/" + n if n in ("etc-update", "horcrux-api") else None
+        st = self.run_it()
+        cmds = [" ".join(c) for c in self.calls]
+        i_merge = next(i for i, c in enumerate(cmds) if "horcrux-api config-merge" in c)
+        i_etc = next(i for i, c in enumerate(cmds) if "etc-update" in c)
+        self.assertLess(i_merge, i_etc)
+        self.assertEqual(st["steps"]["config-merge"], 1)
+        self.assertEqual(st["result"], "ok")
+
     def test_full_run_order_and_ok_status(self):
         self.out = {"@world --pretend": WORLD_PRETEND, "--pretend --update": WORLD_PRETEND, "--depclean --pretend": DEPCLEAN_PRETEND}
         with open(self.m.PRESERVED, "w") as f:

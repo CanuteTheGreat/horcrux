@@ -1,5 +1,6 @@
 pub mod about;
 pub mod boot_environments;
+pub mod config_merge;
 pub mod configuration;
 pub mod console_settings;
 pub mod diagnostics;
