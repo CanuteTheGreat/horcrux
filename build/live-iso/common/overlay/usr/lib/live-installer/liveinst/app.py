@@ -544,6 +544,9 @@ def s_summary(t, st, step):
     return "back" if b == "Back" else "next"
 
 
+INTERRUPT_NOTE = "Ctrl+C ignored: the installation cannot be stopped safely, please wait"
+
+
 def s_install(t, st, step):
     state = {"pct": 0, "note": "Starting", "lines": [], "err": None, "done": False}
 
@@ -574,17 +577,23 @@ def s_install(t, st, step):
     t.scr.nodelay(True)            # never block in a curses read while the worker runs
     last, last_draw = None, 0.0
     while not state["done"]:
-        snap = (state["pct"], state["note"], len(state["lines"]))
-        # repaint only on change (a serial line is slow) and at most ~3x per second; the heartbeat
-        # repaint every 5 s also un-sticks a terminal that missed a frame
-        if (snap != last and time.time() - last_draw > 0.3) or time.time() - last_draw > 5:
-            progress_screen(t, step, "Installing", state["pct"], state["lines"], state["note"])
-            last, last_draw = snap, time.time()
         try:
-            t.scr.get_wch()        # drain stray key presses
-        except curses.error:
-            pass
-        time.sleep(0.15)
+            snap = (state["pct"], state["note"], len(state["lines"]))
+            # repaint only on change (a serial line is slow) and at most ~3x per second; the heartbeat
+            # repaint every 5 s also un-sticks a terminal that missed a frame
+            if (snap != last and time.time() - last_draw > 0.3) or time.time() - last_draw > 5:
+                progress_screen(t, step, "Installing", state["pct"], state["lines"], state["note"])
+                last, last_draw = snap, time.time()
+            try:
+                t.scr.get_wch()        # drain stray key presses
+            except curses.error:
+                pass
+            time.sleep(0.15)
+        except KeyboardInterrupt:
+            # Ctrl+C used to raise a traceback here, restart the wizard at step 1 and leave /mnt/target mounted while the copy kept running
+            # (installer QA 2026-12-18, Patronus P-25). The installation cannot be stopped safely: say so and keep waiting.
+            state["note"] = INTERRUPT_NOTE
+            log(INTERRUPT_NOTE)
     t.scr.nodelay(False)
     t.scr.timeout(-1)
     progress_screen(t, step, "Installing", state["pct"], state["lines"], state["note"])
