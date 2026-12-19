@@ -77,7 +77,13 @@ pub struct Engine<A: Adapter> {
 }
 
 fn new_id(product: &str) -> String {
-    format!("{product}-{}-{:x}", state::now(), std::process::id())
+    static SEQ: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    format!(
+        "{product}-{}-{:x}-{}",
+        state::now(),
+        std::process::id(),
+        SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    )
 }
 
 impl<A: Adapter> Engine<A> {

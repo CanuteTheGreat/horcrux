@@ -335,9 +335,11 @@ pub fn boot_environments(p: &Probe) -> Check {
 pub fn boot_space(p: &Probe) -> Check {
     const NEED: u64 = 256 << 20;
     match p.free_bytes("/boot") {
-        Some(f) if f >= NEED => {
-            Check::ok("disk.boot_space", format!("{} MiB free in /boot", f >> 20))
-        }
+        // no exact number in a passing check's evidence: it would change the dry-run hash with every write
+        Some(f) if f >= NEED => Check::ok(
+            "disk.boot_space",
+            format!("at least {} MiB free in /boot", NEED >> 20),
+        ),
         Some(f) => Check::new(
             "disk.boot_space",
             Status::Block,
