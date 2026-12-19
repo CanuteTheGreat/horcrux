@@ -180,9 +180,16 @@ def portage_group_gate(sh, step, user, wait=0):
     (owner 2026-11-17). `wait`: at most this many seconds for a RUNNING first-boot tree sync + eix index (horcrux-firstboot), so eix is
     checked against the real tree where the guest gets one; no first-boot sync running = check at once."""
     end = time.time() + wait
+    lost = 0
     while True:
         rc, o = sh(portage_group_script(user))
         ok, info = portage_group_verdict(o)
+        # sshd of a 2-vCPU guest that is busy with the first-boot sync can miss the banner timeout (nightly 14701 xfce 3/5 + 4/5: "Connection timed out
+        # during banner exchange" right after the previous ssh step passed): that is no verdict on the portage group, ask again (up to 8 times, 20 s apart)
+        if "PG-DONE" not in (o or "") and re.search(r"banner exchange|Connection (timed out|refused|reset|closed)|ssh_exchange_identification", o or "") and lost < 8:
+            lost += 1
+            time.sleep(20)
+            continue
         if "FIRSTBOOT-RUNNING" not in (o or "") or time.time() >= end:
             break
         time.sleep(15)
