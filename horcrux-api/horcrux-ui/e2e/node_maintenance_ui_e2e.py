@@ -99,8 +99,19 @@ def main():
         expect(toggle).to_be_visible(timeout=30000)
         check("no-badge-before", page.locator(".node-maint-badge").count() == 0)
         check("enter-offered", "Enter maintenance" in toggle.inner_text(), toggle.inner_text())
-        toggle.click()
         panel = page.locator("#node-maint-dialog .node-maint-panel[data-node=nb]")
+        # The members table re-renders when the cluster data / maintenance
+        # reloads land; a click on a row that is replaced a moment later is
+        # lost (run 14329: no dialog opened). Re-click until the panel opens;
+        # the assertion that it opens stays.
+        for _attempt in range(5):
+            page.locator(".node-maint-toggle[data-node=nb]").click()
+            try:
+                expect(panel).to_be_visible(timeout=4000)
+                break
+            except AssertionError:
+                if _attempt == 4:
+                    raise
         expect(panel).to_be_visible(timeout=10000)
         try:
             expect(panel.locator("#node-maint-plan tbody tr")).to_have_count(2, timeout=10000)
