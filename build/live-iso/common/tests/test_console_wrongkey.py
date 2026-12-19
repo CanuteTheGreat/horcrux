@@ -42,5 +42,25 @@ class WrongKeyAtOption2(unittest.TestCase):
         self.assertEqual((got["cfg"][0], got["v6"]), ("dhcp", "auto"))
 
 
+class WebLoginText(unittest.TestCase):
+    """installer-qa: option 9 said 'login: admin' on a PAM product where the only account is the user the admin chose (admin is reserved)."""
+    def con(self, groups, auth="pam"):
+        import tempfile
+        d = tempfile.mkdtemp()
+        os.makedirs(os.path.join(d, "etc"))
+        open(os.path.join(d, "etc/group"), "w").write(groups)
+        return CM.Console(dict(FW, web_auth=auth, web_admin_group="horcrux-admin"), inp=lambda p="": "", out=io.StringIO(), root=d + "/")
+
+    def test_names_the_real_users(self):
+        c = self.con("root:x:0:\nwheel:x:10:sysop\nhorcrux-admin:x:990:sysop,bob\n")
+        self.assertEqual(c.web_login_text(), "sysop, bob")
+
+    def test_never_admin_on_pam(self):
+        self.assertNotEqual(self.con("wheel:x:10:\n").web_login_text(), "admin")
+
+    def test_built_in_admin_when_not_pam(self):
+        self.assertEqual(self.con("wheel:x:10:\n", auth="builtin").web_login_text(), "admin")
+
+
 if __name__ == "__main__":
     unittest.main()
