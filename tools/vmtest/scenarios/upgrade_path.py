@@ -188,6 +188,15 @@ def define(args):
         if rc != 0 and args.get("bridge", "1") != "0" and not bridged:
             m.note("update-needed-the-bridge", False, log[-1200:])
             capture_buildlogs("plain-update-failed-build-logs", "upgrade-buildlogs-plain.txt")
+            # why the post-sync restore did not give the failed build its headers (nightlies 14238/14569: harfbuzz needs unicode/uscript.h, qemu needs
+            # headers; the same restore works on the live root): the hook, its plan, the package database record and the files, in full
+            dg = n.execute("ls -l /etc/portage/postsync.d/ /usr/sbin/horcrux-restore-dev 2>&1; echo ---header; ls -l /usr/include/unicode/uscript.h /usr/include/spa-0.2 2>&1 | head -5; "
+                           "echo ---vdb-icu; grep -c '/usr/include' /var/db/pkg/dev-libs/icu-*/CONTENTS 2>&1; "
+                           "echo ---dry-run; /usr/sbin/horcrux-restore-dev --dry-run 2>&1 | cut -c1-600 | head -40; "
+                           "echo ---plan-source-builds; emerge -pq -uUND --with-bdeps=y @world 2>&1 | grep '^\\[ebuild' | cut -c1-140; "
+                           "echo ---df; df -h / /var /var/tmp /usr 2>&1; echo ---restore-log; ls -la /var/log/horcrux* 2>&1 | head; grep -a -h -i 'restore' /var/log/emerge.log 2>/dev/null | tail -5", 400)[1]
+            open(os.path.join(out, "upgrade-restore-diag.txt"), "w").write(dg)
+            m.note("restore-dev-diagnosis", False, dg[:2500])
             m.check("no-bridge-needed-on-this-image", not strict, "strict: the plain update failed on an image that carries the fixes")
             bridge()
             rc, log = bg("update2", "emerge -vuUND --with-bdeps=y --color=n @world", 7200)
