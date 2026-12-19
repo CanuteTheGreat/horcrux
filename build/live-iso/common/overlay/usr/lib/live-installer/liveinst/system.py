@@ -114,15 +114,37 @@ def hostname_problem(h):
     return None
 
 
+def _unusable_address_problem(a):
+    """addresses a tired admin types by mistake that can never be a host's own address (QA 2026-12-18: 169.254.5.5/16 was accepted as the
+    management address, the same dead address a real user ended up with after DHCP failed)"""
+    if a.is_link_local:
+        return "169.254.x.x is the self-assigned 'no DHCP answered' range and is not reachable. Use a real address from your network."
+    if a.is_loopback or a.is_multicast or a.is_unspecified or a.is_reserved:
+        return f"{a} cannot be a host address. Use an address from your own network."
+    return None
+
+
 def cidr_problem(v):
+    v = v if v is not None else ""
+    if v != v.strip():
+        return "Remove the space before or after the address."
+    if "/" not in v:
+        return f"Add the prefix length after the address, for example {v or '192.168.1.10'}/24 (the /24 is the netmask)."
+    if re.search(r"/\d+\.\d+\.\d+\.\d+$", v):
+        return "Write the netmask as a prefix length, for example /24 instead of /255.255.255.0."
     try:
         i = ipaddress.ip_interface(v)
     except ValueError:
         return "Use CIDR notation, e.g. 192.168.1.10/24"
     if i.version != 4:
         return "Only IPv4 static addresses are supported here."
+    bad = _unusable_address_problem(i.ip)
+    if bad:
+        return bad
     if i.network.prefixlen > 30:
         return "Prefix length must be 30 or smaller."
+    if i.network.prefixlen < 8:
+        return "Prefix length must be 8 or larger (a /24 is typical); a very short prefix would send all traffic to this port."
     if i.ip == i.network.network_address or i.ip == i.network.broadcast_address:
         return "That is the network/broadcast address."
     return None
@@ -135,10 +157,15 @@ def ip_problem(v, inside=None):
         return "Not a valid IP address."
     if inside:
         try:
-            if a not in ipaddress.ip_interface(inside).network:
-                return f"Gateway must be inside {ipaddress.ip_interface(inside).network}."
+            iface = ipaddress.ip_interface(inside)
         except ValueError:
-            pass
+            return None
+        if a not in iface.network:
+            return f"Gateway must be inside {iface.network}."
+        if a == iface.ip:
+            return "The gateway cannot be this machine's own address: enter the router's address."
+        if a == iface.network.network_address or a == iface.network.broadcast_address:
+            return f"{a} is the network/broadcast address, not a router. Enter the router's address."
     return None
 
 
