@@ -1780,9 +1780,10 @@ can be sideloaded for tests. Managed publishing is off.
 - App access ("Sign in details"): reviewers log in to a public demo node,
   https://hx-demo.errant.solutions, as a console-only user (role with
   VM.Audit, VM.Console, VM.Console.Input, VM.Console.Clipboard on one VM).
-  The node runs in an LXD container on the public host, behind HAProxy's
-  TLS SNI passthrough on 443; the VM is an Alpine live ISO (aarch64 under
-  TCG, no NIC, no disk state), kept running by a timer in the container.
+  Since 2026-12-18 the node lives at home, not on the public host: an
+  isolated azkaban VM behind one router port forward (443), see
+  [console-review-demo-node.md](../console-review-demo-node.md); the VM is a
+  Tiny Core live ISO (no NIC, no disk state), kept running by a timer.
   Media goes over TURN over TLS on the node's HTTPS port (C3 status), so the
   reviewer needs nothing but HTTPS. Target audience 18+, data safety "no
   data collected or shared".
@@ -1800,8 +1801,8 @@ can be sideloaded for tests. Managed publishing is off.
   pointer at all (the virt machine has no PS/2); fixed with a USB keyboard
   and tablet.
 
-Open: Google's first review of the closed testing release (production only
-when the owner says so), the guest tools' clipboard path for characters outside the US layout (as in the
+Google's first review of the closed testing release passed (2026-12-17; alpha 0.1.3 (6) is published). Open: production only
+when the owner says so, the guest tools' clipboard path for characters outside the US layout (as in the
 web client).
 
 Open, node database on a slow disk (CI run 39089, 2026-12-04): the node's
