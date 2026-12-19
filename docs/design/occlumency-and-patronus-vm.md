@@ -285,6 +285,12 @@ recommended (host ~1 GB, net VM 512 MB-1 GB, each domain 2-4 GB). Thunderbolt/US
 | CI/test | QEMU/nested-KVM conversion matrix, upgrade-from-old-image runs (continuous across M1-M7) | 12 |
 Total about 135-160 days. Order by value: M0, M1, M2, M3, M4, M5, then the rest.
 
+**Status (2026-12-18).** M0 is built: `crates/horcrux-convert` ([CONVERT-FRAMEWORK.md](../CONVERT-FRAMEWORK.md)), no mutating adapter except the M1 fresh-install one. M1 is built, with these
+scope notes against the table above: the role applies to **fresh installs only** (`horcrux role apply --fresh-install`; in-place conversion is M3); the hardening
+kconfig is a dist-kernel fragment that is compared against the running kernel, not yet built and booted in CI; `USE=occlumency` on `horcrux-bin` was not added (the role
+is the `@horcrux-occlumency` set plus `/etc/horcrux/role.toml`, because `horcrux-bin` is owned by the release bot); the UI page is read-only; the nested-KVM gate proves the
+claim script under an emulated IOMMU and the preflight on real guest sysfs, not real VFIO DMA, board IOMMU groups or the TPM. Details: [OCCLUMENCY.md](../OCCLUMENCY.md).
+
 **Top risks.** (1) **IOMMU groups and firmware** on laptops make the strict claim unachievable on some machines; mitigated
 by the preflight go/no-go and by saying "not isolatable" instead of weakening it. (2) **Scope and false assurance**: the host
 kernel is the hypervisor, so overselling the TCB would be dishonest; mitigated by section 1 wording in UI/docs and published

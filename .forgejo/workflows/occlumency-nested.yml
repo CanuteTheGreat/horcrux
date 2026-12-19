@@ -1,0 +1,76 @@
+name: Occlumency role (nested KVM)
+
+# Nested-KVM gate of the Occlumency host role (docs/OCCLUMENCY.md, design docs/design/occlumency-and-patronus-vm.md section 11.7):
+# a QEMU guest with an emulated Intel IOMMU runs the SHIPPED vfio claim script (the one the initramfs hook and the boot service run) and the
+# Rust role preflight reads that guest's real sysfs. Also the role's unit/golden tests and the packaging gates of its two ebuilds.
+# Does NOT prove real VFIO DMA, board IOMMU-group quirks or TPM behaviour: those need the lab-hardware lane (never nested).
+on:
+  push:
+    branches: [main, 'occlumency-*']
+    paths:
+      - 'crates/horcrux-convert/**'
+      - 'horcrux-cli/src/commands/role.rs'
+      - 'horcrux-cli/tests/role.rs'
+      - 'gentoo/sys-apps/horcrux-occlumency/**'
+      - 'gentoo/sys-kernel/horcrux-occlumency-kconfig/**'
+      - 'tools/vmtest/scenarios/occlumency_claim.py'
+      - '.forgejo/workflows/occlumency-nested.yml'
+  workflow_dispatch: {}
+
+concurrency:
+  group: "replace:${{ github.workflow }}@${{ github.ref }}"
+  cancel-in-progress: false
+
+jobs:
+  occlumency-nested:
+    name: vfio claim under a vIOMMU + role preflight on real sysfs (KVM)
+    runs-on: kvm-x86_64
+    container: catthehacker/ubuntu:act-26.04
+    timeout-minutes: 60
+    env:
+      VMTEST_CACHE: /tmp/vmtest-cache
+      OUT: /tmp/vmtest-out
+      CARGO_BUILD_JOBS: "4"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: https://github.com/dtolnay/rust-toolchain@stable
+
+      - name: Ubuntu mirror failover (build-cache hub)
+        run: |
+          f=$(mktemp); if [ -n '${{ vars.RW_CACHE_PIN }}' ] && [ -n '${{ vars.RW_CACHE_HUB_HTTPS }}' ] && curl -fsS -m 10 -k --pinnedpubkey '${{ vars.RW_CACHE_PIN }}' -o "$f" 'https://${{ vars.RW_CACHE_HUB_HTTPS }}/ci/apt-mirror.sh'; then sh "$f" || true; else echo "rw-apt-mirror: hub script not fetched (unverified), skipped"; fi; rm -f "$f"
+      - name: Host deps
+        run: |
+          export DEBIAN_FRONTEND=noninteractive
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends qemu-system-x86 qemu-utils ovmf python3 curl ca-certificates openssh-client e2fsprogs openssl xorriso build-essential >/dev/null
+          ls -l /dev/kvm || { echo "::error::no /dev/kvm: the nested gate needs KVM (a vIOMMU under TCG is not the claim)"; exit 1; }
+
+      - name: Role unit and golden tests (synthetic hosts, rollback contract, CLI)
+        run: |
+          cargo test -p horcrux-convert
+          cargo test -p horcrux-cli --test role
+
+      - name: Build the horcrux CLI
+        run: cargo build -p horcrux-cli
+
+      - name: Packaging gates of the role ebuilds
+        run: |
+          python3 gentoo/ci/check-init-parity.py
+          python3 gentoo/ci/check-manifests.py
+          python3 gentoo/ci/check-portage-perms.py
+          sh -n gentoo/sys-apps/horcrux-occlumency/files/vfio-claim
+          sh -n gentoo/sys-apps/horcrux-occlumency/files/horcrux-occlumency-boot
+          bash -n gentoo/sys-apps/horcrux-occlumency/files/dracut/module-setup.sh
+
+      - name: Nested guest - claim a NIC under an emulated IOMMU, preflight on its sysfs
+        run: |
+          cd tools/vmtest
+          python3 -B -u -m vmtest run scenarios/occlumency_claim.py --arg horcrux=$GITHUB_WORKSPACE/target/debug/horcrux --out $OUT/claim
+
+      - name: Evidence (always)
+        if: always()
+        run: |
+          for d in $OUT/*/; do echo "== $d"; head -c 4000 $d/result.json 2>/dev/null; done
+          for f in $OUT/*/*/*-serial.log; do [ -f "$f" ] && { echo "== tail $f"; tail -c 2500 "$f" | tr -d '\r'; }; done 2>/dev/null | head -120 || true

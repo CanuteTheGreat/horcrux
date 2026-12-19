@@ -1,0 +1,59 @@
+# Occlumency role (headless host), milestone M1
+
+Occlumency is **a role of Horcrux, not a product**: the same image, installer and `emerge` updates, opt-in per host
+([design](design/occlumency-and-patronus-vm.md), honest status in [QUBES-COMPARISON.md](QUBES-COMPARISON.md)). A host that does not
+choose it pays nothing and nothing of it is loaded.
+
+**What M1 is, and is not.** M1 is the host side only: a hardened kernel fragment, devices claimed by `vfio-pci` before any host driver
+loads, a role option in the installer, `horcrux role`, a read-only card in the web UI, boot-environment integration and a nested-KVM
+CI gate. There are **no service VMs yet** (the net/USB/audio VMs, domains and the policy engine are M2 and later). So a claimed NIC
+leaves the host with no network at all; that is why NICs are claimed only when the owner says so (`accept_network_loss`). The statement
+the UI shows next to the role is the honest one: **isolation: KVM, host kernel in TCB**. No independent review has happened.
+
+## Packages (Portage, from the overlay; nothing is hand-copied)
+
+| Package | What |
+|---|---|
+| `sys-apps/horcrux-occlumency` | claim script (`vfio-claim`), dracut module `90horcrux-vfio` (runs at `pre-udev`, before any NIC/USB/audio driver can load), boot service (OpenRC `horcrux-occlumency` and systemd unit), host sysctl set |
+| `sys-kernel/horcrux-occlumency-kconfig` | hardened kernel fragment, merged by dist-kernel from `/etc/kernel/config.d` on the next kernel build, in the NEW boot environment |
+| `@horcrux-occlumency` (set) | the two above plus `sys-apps/horcrux-be` |
+
+The kernel fragment is one file (`gentoo/sys-kernel/horcrux-occlumency-kconfig/files/occlumency.config`); `horcrux role preflight`
+compares the running kernel against the same text.
+
+## Files and defaults
+
+| File | Meaning |
+|---|---|
+| `/etc/horcrux/role.toml` | `role = "occlumency"`, `claim = [net, usb, audio]`, `host_owned = [PCI addresses that stay with the host]`, `accept_network_loss`, `lock_modules` (off in M1: it is only safe once service VMs exist) |
+| `/etc/horcrux/occlumency/devices.toml`, `devices.list` | the claim list written by `role apply` for THIS machine (the initramfs reads the plain list) |
+| `/etc/horcrux/cmdline.d/90-occlumency.cmdline` | strict IOMMU command line, appended by `horcrux-be` to every boot entry |
+| `/etc/dracut.conf.d/90-horcrux-vfio.conf` | adds the dracut module |
+| `/var/lib/horcrux/convert/<id>/` | state.json + report.json of the change (framework: [CONVERT-FRAMEWORK.md](CONVERT-FRAMEWORK.md)) |
+
+## Commands
+
+```
+horcrux role status [--json]          role, state (server | pending-apply | awaiting-reboot | active | blocked), claimed devices
+horcrux role preflight [--json]       read-only go/no-go: IOMMU + interrupt remapping, IOMMU groups per device, TPM, ZFS BE, self-cut risk
+horcrux role plan                     the dry-run report and exact change list (saved)
+horcrux role apply --fresh-install [--emerge] [--accept-network-loss] [--claim net,usb,audio] [--host-owned ADDR]
+horcrux role resume [ID]              after the reboot: verifies the devices are on vfio-pci
+horcrux role rollback [ID]            until done: files removed, initramfs rebuilt, sshd re-enabled; the pre-role boot environment is kept
+```
+
+`apply` takes a pinned boot environment snapshot (`pre-role-<ts>`), writes the claim list, rebuilds the initramfs, disables sshd at
+boot and **stops at awaiting-reboot: it never reboots**. It refuses a machine that already has guests (`role.fresh_install`): converting an
+installed host (adoption of guests, cut-over, timed rollback, cluster rolling) is milestone M3 and is **not implemented**.
+
+At install time the installer's "Security role" page (or `[role] name = "occlumency"` in the answer file) writes only the request;
+the first boot runs `horcrux role apply --fresh-install --emerge` (network is up then). A NO-GO leaves a normal server and `role status`
+says `blocked` with the reasons.
+
+## Proof
+
+* Unit and synthetic-host tests (`crates/horcrux-convert`, `horcrux-cli/tests/role.rs`, `build/live-iso/common/tests/test_installer_role.py`, `test_be_cmdline_d.py`).
+* `tools/vmtest/scenarios/occlumency_claim.py` (CI workflow `occlumency-nested.yml`, kvm lane): a nested QEMU guest with an emulated
+  Intel IOMMU runs the shipped claim script; asserts the extra NIC is on `vfio-pci`, the management NIC keeps its driver, the preflight run on the
+  guest's real sysfs gives the expected verdicts. Real VFIO on real hardware and TPM behaviour are **not** covered by nested CI (design 11.7).
+* Nothing has enabled the role on any existing host.
