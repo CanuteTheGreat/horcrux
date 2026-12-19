@@ -521,6 +521,7 @@ class ConsoleMenuFlows(unittest.TestCase):
             CM.S.carrier = lambda n: False
             CM.S.sh = lambda cmd, timeout=60: (calls.append(cmd), (0, ""))[1]
             CM.time.sleep = lambda s: None
+            CM.S.carrier = lambda n: False          # not the CI host's real /sys/class/net: a live link with no upstream DHCP would raise the swapped-cable prompt
 
             class R:
                 returncode, stdout, stderr = 0, "interface eth2 -> OPT1\n", ""
