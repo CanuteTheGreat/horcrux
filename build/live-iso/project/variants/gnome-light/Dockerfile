@@ -22,10 +22,12 @@ RUN --mount=type=cache,id=${BINPKG_ID},target=/var/cache/binpkgs,sharing=locked 
     --mount=type=cache,id=distfiles-${ARCH},target=/var/cache/distfiles,sharing=locked \
     set -e; unset ARCH; \
     case "${INIT}" in systemd) rm -f /etc/portage/package.use/init-openrc; eselect profile set default/linux/amd64/23.0/desktop/gnome/systemd ;; \
-      *) rm -f /etc/portage/package.use/init-systemd; eselect profile set default/linux/amd64/23.0/desktop/gnome ;; esac; \
+      *) rm -f /etc/portage/package.use/init-systemd; eselect profile set default/linux/amd64/23.0/desktop/gnome; \
+         install -Dm644 /var/db/repos/horcrux/gnome-extra/horcrux-gnome-defaults/files/horcrux-gnome.conf /etc/portage/binrepos.conf/horcrux-gnome.conf ;; esac; \
     export FEATURES="-ccache"; \
     pk=$(sed -E -e 's/#.*//' -e "/^(openrc|systemd)\? /{/^${INIT}\? /!d; s/^${INIT}\? //}" /tmp/packages-desktop.txt | tr '\n' ' '); \
-    emerge --update --newuse $pk || { rc=$?; \
+    # Reconcile the inherited server and installer dependencies under the final profile before stripping headers.
+    emerge --update --newuse --deep --with-bdeps=y @world $pk || { rc=$?; \
       echo "== desktop emerge failed (rc=$rc): failing build logs (BuildKit truncates the real compiler error)"; \
       for f in $(ls -t /var/tmp/portage/*/*/temp/build.log 2>/dev/null | head -3); do echo "=== $f"; grep -n -E 'FAILED:|error:|Killed|signal|internal compiler|No space' "$f" | tail -15; tail -30 "$f"; done; free -m | head -2; \
       echo '== retrying once with MAKEOPTS=-j2 (intermittent compile failures, e.g. mutter ninja)'; \

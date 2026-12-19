@@ -3,6 +3,8 @@ import importlib.util
 import os
 import tempfile
 import unittest
+from unittest.mock import patch
+import subprocess
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
@@ -37,6 +39,43 @@ class T(unittest.TestCase):
             # reached only through a virtual (virtual/libudev -> systemd-utils): the walk goes through non-candidates too
             deps2 = {"dev-libs/libinput-1": {"virtual/libudev"}, "virtual/libudev": {"dev-libs/icu"}}
             self.assertEqual(m.needed(c, ["dev-libs/libinput-1"], lambda x: deps2.get(x, set())), {"dev-libs/icu"})
+
+    def test_missing_desktop_headers(self):
+        m = load()
+        with tempfile.TemporaryDirectory() as r:
+            pkg(r, "media-video", "pipewire-1.6.1-r1", ["obj /usr/include/kept.h abc 1\n"])
+            pkg(r, "dev-libs", "icu-78.1", [])
+            c = m.candidates(r)
+            for build, provider in (("app-emulation/qemu-10.2.3-r4", "media-video/pipewire"),
+                                    ("media-libs/harfbuzz-12.3.2", "dev-libs/icu")):
+                self.assertEqual(m.needed(c, [build], lambda _: set()), {provider})
+                for header in m.REQUIRED_HEADERS[provider]:
+                    path = os.path.join(r, "usr/include", header)
+                    os.makedirs(os.path.dirname(path), exist_ok=True)
+                    open(path, "w").close()
+            self.assertEqual(m.candidates(r), {})
+
+    def test_current_provider_missing_from_merge_order(self):
+        m = load()
+        with tempfile.TemporaryDirectory() as r:
+            pkg(r, "media-video", "pipewire-1.6.1", [])
+            commands = []
+
+            def run(cmd, **kwargs):
+                commands.append(cmd)
+                if "@world" in cmd:
+                    return subprocess.CompletedProcess(cmd, 0, "[ebuild R ] app-emulation/qemu-10.2.3\n")
+                if "--pretend" not in cmd:
+                    for h in m.REQUIRED_HEADERS["media-video/pipewire"]:
+                        path = os.path.join(r, "usr/include", h)
+                        os.makedirs(os.path.dirname(path), exist_ok=True)
+                        open(path, "w").close()
+                return subprocess.CompletedProcess(cmd, 0, "")
+
+            with patch.object(m, "portage_deps", return_value=lambda _: set()), patch.object(m.subprocess, "run", run):
+                self.assertEqual(m.main(["--root", r, "--quiet", "--strict"]), 0)
+            self.assertIn("media-video/pipewire", commands[-1])
+            self.assertNotIn("--pretend", commands[-1])
 
     def test_plan_parser(self):
         m = load()

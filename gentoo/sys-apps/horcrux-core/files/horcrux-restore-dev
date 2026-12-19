@@ -58,6 +58,13 @@ def shrunk(pkgdir, root, contents, ratio=0.01):
     return (size - have) > ratio * size
 
 
+# A retained header or missing .pc record can fool the generic VDB heuristic.
+REQUIRED_HEADERS = {
+    "media-video/pipewire": ("spa-0.2/spa/param/audio/format-utils.h", "pipewire-0.3/pipewire/pipewire.h"),
+    "dev-libs/icu": ("unicode/uscript.h", "unicode/utypes.h"),
+}
+
+
 def candidates(root):
     """{cat/pkg: cat/pkg-ver dir name} of installed packages that have a development interface but lost their headers"""
     out = {}
@@ -68,6 +75,11 @@ def candidates(root):
         for pv in sorted(os.listdir(os.path.join(base, cat))):
             cf = os.path.join(base, cat, pv, "CONTENTS")
             if not os.path.isfile(cf):
+                continue
+            cp = cat + "/" + re.sub(r"-\d[^-]*(?:-r\d+)?$", "", pv)
+            if cp in REQUIRED_HEADERS:
+                if any(not os.path.isfile(os.path.join(root, "usr/include", h)) for h in REQUIRED_HEADERS[cp]):
+                    out[cp] = f"{cat}/{pv}"
                 continue
             dev = inc = False
             with open(cf, errors="surrogateescape") as f:
@@ -89,7 +101,7 @@ def candidates(root):
             ln = ln.strip()
             if ln and not ln.startswith("#"):
                 cp = re.sub(r"-\d.*$", "", ln)
-                if os.path.isdir(os.path.join(base, cp.split("/")[0])) and any(d.startswith(cp.split("/")[1] + "-") for d in os.listdir(os.path.join(base, cp.split("/")[0]))):
+                if cp not in REQUIRED_HEADERS and os.path.isdir(os.path.join(base, cp.split("/")[0])) and any(d.startswith(cp.split("/")[1] + "-") for d in os.listdir(os.path.join(base, cp.split("/")[0]))):
                     out.setdefault(cp, ln)
     return out
 
@@ -136,6 +148,11 @@ def needed(cands, builds, deps_of):
     ordinary libraries are walked through, since a header of a candidate is reached through them). deps_of(cpv_or_cp) -> set of cp"""
     seen, want, todo = set(), set(), []
     for b in builds:
+        # Include the providers even if Portage cannot read the source CPV metadata.
+        if b.startswith("app-emulation/qemu-"):
+            todo.append("media-video/pipewire")
+        if b.startswith("media-libs/harfbuzz-"):
+            todo.append("dev-libs/icu")
         todo.extend(deps_of(b))
     while todo:
         cp = todo.pop()
@@ -278,6 +295,11 @@ def main(argv=None):
         # a package that has no binary (gcr 4.4.1) but is only rebuilt LATER in the plan still lacks its headers when a consumer that is built earlier needs
         # them (Portage does not order a consumer after an upgrade the installed version already satisfies): build those first, one by one, in the plan's order
         src = [cp for cp in (order if not a.all else []) if cp in want and cp not in have]
+        # A provider can already be current and therefore absent from the update
+        # order. If no matching binary exists, restore it after its dependencies.
+        for cp in sorted(want.intersection(REQUIRED_HEADERS) - have):
+            if cp not in src:
+                src.append(cp)
         if not atoms and not src:
             return 0
         say("restoring development files of: " + " ".join(atoms))
@@ -294,6 +316,11 @@ def main(argv=None):
             if p.returncode != 0:
                 say(f"{cp}: emerge returned {p.returncode}")
                 rc = p.returncode
+        for cp in want.intersection(REQUIRED_HEADERS):
+            for header in REQUIRED_HEADERS[cp]:
+                if not os.path.isfile(os.path.join(a.root, "usr/include", header)):
+                    say(f"{cp}: still missing {header}")
+                    rc = rc or 1
         # the restore upgraded libraries out from under their consumers: put the consumers on the matching binhost build right away (still before the update)
         for _ in range(3):
             fix = sorted(set(broken_consumers(a.root)) - broken_before)

@@ -53,6 +53,11 @@ RDEPEND="
 BDEPEND="gnome-base/dconf"
 
 src_install() {
+	# Stock installs have no machine profile to register the desktop lane.
+	if use amd64 && ! use systemd; then
+		insinto /etc/portage/binrepos.conf
+		doins "${FILESDIR}/horcrux-gnome.conf"
+	fi
 	insinto /etc/portage/package.mask
 	newins - horcrux-gnome-session-openrc <<-'EOF4'
 		# owned by gnome-extra/horcrux-gnome-defaults: GNOME on OpenRC is gnome-base/gnome-session-openrc::horcrux (session-scoped user services,
