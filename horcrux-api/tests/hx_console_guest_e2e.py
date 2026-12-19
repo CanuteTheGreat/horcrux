@@ -448,7 +448,14 @@ def windows(browser):
                      "if (-not $ok) { $n = Start-Process -FilePath notepad.exe -ArgumentList '/pt', $p, 'Horcrux' -PassThru; "
                      "if ($n.WaitForExit(60000)) { $ok = $true } else { $d += ' | notepad /pt timed out'; $n.Kill() } } "
                      "Write-Output $d; if (-not $ok) { exit 1 }"], 120)
-    files_e2e(page, admin, vm, "windows", win_sha, win_prep, win_print)
+    def win_print_diag():
+        return gexec(vm, "powershell.exe", ["-NoProfile", "-Command",
+                     "$d = 'dir: ' + ((Get-ChildItem C:\\ProgramData\\Horcrux\\print -ErrorAction SilentlyContinue | ForEach-Object { $_.Name + '=' + $_.Length }) -join ','); "
+                     "$d += ' | jobs: ' + ((Get-PrintJob -PrinterName Horcrux -ErrorAction SilentlyContinue | ForEach-Object { '' + $_.Id + ':' + $_.JobStatus }) -join ','); "
+                     "$d += ' | procs: ' + ((Get-Process | Where-Object { $_.Name -like '*orcrux*' } | ForEach-Object { $_.Name + '/' + $_.SessionId }) -join ','); "
+                     "$d += ' | events: ' + ((Get-WinEvent -LogName 'Microsoft-Windows-PrintService/Admin' -MaxEvents 5 -ErrorAction SilentlyContinue | ForEach-Object { '' + $_.Id + ' ' + $_.Message }) -join ' ;; '); "
+                     "Write-Output $d"], 60)
+    files_e2e(page, admin, vm, "windows", win_sha, win_prep, win_print, win_print_diag)
     stats = session_stats(vm)
     RESULTS["windows_session_end"] = stats
     print("   windows session " + json.dumps(stats), flush=True)
@@ -502,7 +509,7 @@ def wait_js(page, expr, secs, every=0.3):
     return page.evaluate(expr)
 
 
-def files_e2e(page, ctx, vm, name, guest_sha, guest_prep, print_cmd):
+def files_e2e(page, ctx, vm, name, guest_sha, guest_prep, print_cmd, print_diag=None):
     """File/drive transfer and the guest printer through the browser client
     (real UI: Files button, panel, file chooser, list click = download).
     guest_sha(relpath) -> sha256 of the file in the guest's file root;
@@ -578,6 +585,13 @@ def files_e2e(page, ctx, vm, name, guest_sha, guest_prep, print_cmd):
         check(pr.get("exit_code") == 0, f"{name}: printed to the Horcrux printer in the guest "
                                         f"({(pr.get('stdout', '') + pr.get('stderr', ''))[-1500:]!r})")
         job = wait_js(page, f"window.hxc.files.prints.length > {n0} ? window.hxc.files.prints[window.hxc.files.prints.length - 1] : null", 120, 1)
+        if not job and print_diag:
+            # Where did the job stop: spooler queue, port file, claimed copies, agent processes?
+            try:
+                pd = print_diag()
+                print(f"print diag ({name}): {(pd.get('stdout', '') + pd.get('stderr', ''))[-3000:]}", flush=True)
+            except Exception as e:  # diagnostics only; the assertion below still fails the run
+                print(f"print diag ({name}) failed: {e}", flush=True)
         magic = page.evaluate("async () => { const j = window.hxc.files.prints[window.hxc.files.prints.length - 1];"
                               " return j ? new TextDecoder().decode(await j.blob.slice(0, 5).arrayBuffer()) : null; }")
         check(bool(job) and magic == "%PDF-" and job.get("size", 0) > 500,
