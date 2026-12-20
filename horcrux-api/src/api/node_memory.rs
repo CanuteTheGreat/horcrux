@@ -225,6 +225,9 @@ fn policy() -> Policy {
 async fn committed(state: &Arc<AppState>) -> (u64, usize) {
     use horcrux_common::VmStatus;
     let mut sum = 0;
+    if !pol.critical.is_empty() {
+        delegate_guest_weights(Path::new("/sys/fs/cgroup/horcrux-vms"));
+    }
     let mut n = 0;
     for vm in state.vm_manager.list_vms().await {
         if vm.status == VmStatus::Running {
@@ -374,9 +377,32 @@ pub fn adj_for(id: &str, name: &str, pol: &Policy) -> Option<i32> {
     }
 }
 
+// Only the OpenRC subtree belongs to Horcrux. The root and systemd
+// hierarchy are administered by the init system.
+fn delegate_guest_weights(root: &Path) {
+    let control = root.join("cgroup.subtree_control");
+    let Ok(enabled) = std::fs::read_to_string(&control) else {
+        return;
+    };
+    let available = std::fs::read_to_string(root.join("cgroup.controllers")).unwrap_or_default();
+    for controller in ["cpu", "io"] {
+        if !available.split_whitespace().any(|c| c == controller)
+            || enabled.split_whitespace().any(|c| c == controller)
+        {
+            continue;
+        }
+        if let Err(error) = std::fs::write(&control, format!("+{controller}")) {
+            tracing::warn!(controller, %error, "cannot delegate guest scheduling controller");
+        }
+    }
+}
+
 pub async fn apply_oom(state: &Arc<AppState>, pol: &Policy) -> usize {
     if !pol.oom_manage || (pol.critical.is_empty() && pol.expendable.is_empty()) {
         return 0;
+    }
+    if !pol.critical.is_empty() {
+        delegate_guest_weights(Path::new("/sys/fs/cgroup/horcrux-vms"));
     }
     let mut n = 0;
     for vm in state.vm_manager.list_vms().await {
