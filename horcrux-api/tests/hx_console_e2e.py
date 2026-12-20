@@ -352,8 +352,10 @@ def native_cursor_and_quality(page, vm, type_text):
         match = re.search(r"\b(\d+)x(\d+) \d+ fps", xdo("getwindowname", win))
         return tuple(map(int, match.groups())) if match else None
 
-    # The guest waits until the desktop window has changed quality, then draws.
-    type_text("ls /dev/dri; sleep 40; /media/*/hxcursor 2>&1\n")
+    # The guest waits (read) until the desktop window has changed quality and
+    # the host presses Enter, then draws: a blind sleep raced the host's
+    # decode/quality steps on a loaded runner (run 14929: nothing drawn in 60 s).
+    type_text("ls /dev/dri; read go; /media/*/hxcursor 2>&1\n")
     time.sleep(3)
     page.screenshot(path=f"{OUT}/cursor-typed.png")
     config = f"{OUT}/native-cursor.toml"
@@ -402,6 +404,7 @@ def native_cursor_and_quality(page, vm, type_text):
 
             check(cursor_pixels() is None, "desktop framebuffer initially has no magenta cursor pixels")
             page.screenshot(path=f"{OUT}/cursor-guest.png")
+            type_text("\n")  # releases the guest's `read go`; it draws now
             subprocess.run(["import", "-window", "root", f"{OUT}/cursor-root.png"], timeout=5)
             first = until(cursor_pixels, "desktop did not draw the guest hardware cursor", timeout=60)
             subprocess.run(["import", "-window", win, f"{OUT}/desktop-cursor.png"], check=True, timeout=5)
