@@ -332,11 +332,26 @@ class Tests:
         disk = self.disk_copy("forensic-disk", raw=True)
         before = self.sha(disk)
         self.step("disk-hash-before", True, before[:16])
-        vm = self.boot("forensic", disks=[disk])
-        try:
+        # A loaded host can lose the GRUB hotkeys or stall the boot (nightly 14922 bios: banner not seen in 300 s although mode-forensic
+        # passed minutes earlier in the same run): boot the entry once more before calling the banner missing. The assertion is unchanged;
+        # a deterministic regression fails both attempts, and the step detail carries the serial tail.
+        vm = None
+        banner = False
+        tail = ""
+        for attempt in (1, 2):
+            vm = self.boot("forensic", disks=[disk])
             self.menu_ready(vm)
-            self.pick(vm, "6")
-            self.step("forensic-banner", vm.expect_raw(r"FORENSIC RESCUE \(no-touch\)", T(300)), "all disks read-only message")
+            picked = self.pick(vm, "6")
+            banner = bool(vm.expect_raw(r"FORENSIC RESCUE \(no-touch\)", T(300)))
+            if banner:
+                break
+            tail += f" | attempt {attempt}: GRUB 'Booting' seen={picked}, serial tail: {vm.raw[-300:]!r}"
+            print(f"[WARN] forensic-banner not seen (attempt {attempt}/2){tail[-400:]}", flush=True)
+            if attempt == 1:
+                self.finish(vm, False)
+                time.sleep(10)
+        try:
+            self.step("forensic-banner", banner, "all disks read-only message" + ("" if banner else tail))
             self.step("forensic-menu", vm.expect_raw(r"Enter an option", T(60)))
             # 0 -> the live shell: inspect the state the session start left behind
             # the menu can swallow the first keystroke on a loaded host (BIOS runs 10240/10335): re-send "0" if no shell answers
