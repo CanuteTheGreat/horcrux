@@ -136,6 +136,13 @@ class FirstbootResume(unittest.TestCase):
         self.finish()
         self.assertIn("partial: tree sync failed", open(self.marker).read())
 
+    def test_webrsync_same_day_snapshot_message_is_not_a_failed_sync(self):
+        # emerge-webrsync exits 1 with "...local timestamp is possibly identical to the timestamp of the latest snapshot" when the tree is current
+        self.env["FIRSTBOOT_MAX_FAILS"] = "1"
+        self.script(os.path.join(self.t.name, "bin", "emerge-webrsync"), 'echo " * The current local timestamp is possibly identical to the"; exit 1')
+        self.finish()
+        self.assertNotIn("partial", open(self.marker).read())
+
     def test_no_network_for_a_while_asks_the_network_guard_once(self):
         os.remove(self.f("net"))
         self.script(os.path.join(self.t.name, "bin", "ng"), 'echo "$*" >> "$FAKE/ng"; touch "$FAKE/net"')

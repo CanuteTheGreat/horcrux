@@ -76,6 +76,7 @@ done
 # gringotts + the Surface, 2026-11-05: "tree sync not done" every 10 minutes while the trees were in fact current):
 #  - emerge-webrsync exits non-zero with "The current local timestamp is newer than the timestamp of the latest snapshot" when the tree is
 #    already newer than the daily snapshot (a git/rsync-synced or just-updated tree): that is "nothing to do", not a failure;
+#    (or "...is possibly identical to the timestamp of the latest snapshot" when it is the same day's one: same meaning);
 #  - `emaint sync -r <repo>` on a repo with auto-sync = no ("The specified repo(s) have sync disabled": the image's local/private overlays)
 #    returns non-zero: such a repo is skipped, it was never syncable.
 sync_trees() {
@@ -84,7 +85,7 @@ sync_trees() {
 	out=$(emerge-webrsync -q 2>&1); rc=$?
 	echo "$out"
 	if [ $rc -ne 0 ]; then
-		case "$out" in *"local timestamp is newer"*) echo "== gentoo tree already newer than the snapshot: nothing to do" ;; *) ok=0 ;; esac
+		case "$out" in *"local timestamp is newer"*|*"local timestamp is possibly identical"*) echo "== gentoo tree already newer than (or identical to) the snapshot: nothing to do" ;; *) ok=0 ;; esac
 	fi
 	# every other repo of /etc/portage/repos.conf with a sync-uri (the horcrux overlay, machine overlays): the image ships their
 	# directories empty or as a frozen copy, the first sync turns them into a checkout
