@@ -10,7 +10,7 @@ class GuestIO(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             wrapper = (Path(__file__).resolve().parents[1] / "files/ctg-restic").read_text()
-            (root / "wrapper").write_text(wrapper.replace("/dev/zvol/rpool/horcrux/guests", tmp))
+            (root / "wrapper").write_text(wrapper.replace("/dev/zvol/rpool/horcrux/guests", tmp).replace("/proc/pressure/io", tmp + "/absent"))
             (root / "paths").write_text("/tmp\n")
             (root / "restic").write_text('#!/bin/sh\necho "$GOMAXPROCS $*"\n')
             (root / "restic").chmod(0o700)

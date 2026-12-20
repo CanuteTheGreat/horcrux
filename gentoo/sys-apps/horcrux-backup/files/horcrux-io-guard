@@ -1,0 +1,66 @@
+#!/usr/bin/env python3
+"""Pace a direct child including cached reads that bypass block I/O limits."""
+from pathlib import Path
+import signal
+import subprocess
+import sys
+import time
+
+RATE = 8 * 1024 * 1024
+
+
+def pressure():
+    lines = Path("/proc/pressure/io").read_text().splitlines()
+    return tuple(float(line.split()[1].split("=")[1]) for line in lines)
+
+
+def busy(previous, some, full):
+    if previous:
+        return some >= 8 or full >= 2
+    return some >= 20 or full >= 5
+
+
+def run(argv):
+    if not Path("/proc/self/io").exists():
+        raise SystemExit("I/O accounting unavailable, refusing unpaced work")
+    while busy(False, *pressure()):
+        time.sleep(5)
+    child = subprocess.Popen(["nice", "-n", "19", "ionice", "-c", "3", *argv])
+    def terminate(signum, frame):
+        child.send_signal(signum)
+        child.send_signal(signal.SIGCONT)
+        raise SystemExit(128 + signum)
+
+    for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+        signal.signal(sig, terminate)
+    io = Path(f"/proc/{child.pid}/io")
+    stopped = high = False
+    last = 0
+    stamp = time.monotonic()
+    debt = 0
+    try:
+        while child.poll() is None:
+            try:
+                counters = dict(row.split(": ") for row in io.read_text().splitlines())
+            except (FileNotFoundError, ProcessLookupError):
+                break
+            now = time.monotonic()
+            total = int(counters["rchar"]) + int(counters["wchar"])
+            debt = max(0, debt + total - last - RATE * (now - stamp))
+            last, stamp = total, now
+            high = busy(high, *pressure())
+            pause = high or debt > RATE / 4
+            if pause != stopped:
+                child.send_signal(signal.SIGSTOP if pause else signal.SIGCONT)
+                stopped = pause
+            time.sleep(0.1)
+    finally:
+        if child.poll() is None:
+            child.terminate()
+            child.send_signal(signal.SIGCONT)
+            child.wait()
+    return child.wait()
+
+
+if __name__ == "__main__":
+    sys.exit(run(sys.argv[1:]))

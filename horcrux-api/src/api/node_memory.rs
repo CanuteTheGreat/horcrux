@@ -317,8 +317,11 @@ pub fn ensure_zram(pol: &Policy) -> bool {
     }
 }
 
-/// Pids of one guest: its cgroup (OpenRC `horcrux-vms/<id>`, systemd `horcrux-vms.slice/horcrux-vm-<id>-*.scope`).
-fn guest_pids(id: &str) -> Vec<u32> {
+/// Scheduler directories for one guest: its cgroup (OpenRC `horcrux-vms/<id>`, systemd `horcrux-vms.slice/horcrux-vm-<id>-*.scope`).
+fn guest_dirs(id: &str) -> Vec<std::path::PathBuf> {
+    if id.is_empty() || id.contains('/') || id == "." || id == ".." {
+        return Vec::new();
+    }
     let root = Path::new("/sys/fs/cgroup");
     let mut dirs = vec![root.join("horcrux-vms").join(id)];
     if let Ok(rd) = std::fs::read_dir(root.join("horcrux-vms.slice")) {
@@ -329,7 +332,28 @@ fn guest_pids(id: &str) -> Vec<u32> {
             }
         }
     }
-    dirs.iter()
+    dirs
+}
+
+// Host scheduler weights only. Never change the guest or its disk configuration.
+fn prioritize_critical(dir: &Path) {
+    for (file, target) in [("cpu.weight", "10000"), ("io.weight", "default 10000")] {
+        let path = dir.join(file);
+        let Ok(current) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        if current.lines().next() == Some(target) {
+            continue;
+        }
+        if let Err(err) = std::fs::write(&path, target) {
+            tracing::warn!(?path, %err, "cannot prioritize critical guest");
+        }
+    }
+}
+
+fn guest_pids(id: &str) -> Vec<u32> {
+    guest_dirs(id)
+        .iter()
         .flat_map(|d| {
             read(&d.join("cgroup.procs").to_string_lossy())
                 .lines()
@@ -362,6 +386,11 @@ pub async fn apply_oom(state: &Arc<AppState>, pol: &Policy) -> usize {
         let Some(adj) = adj_for(&vm.id, &vm.name, pol) else {
             continue;
         };
+        if adj == -900 {
+            for dir in guest_dirs(&vm.id) {
+                prioritize_critical(&dir);
+            }
+        }
         for pid in guest_pids(&vm.id) {
             let p = format!("/proc/{pid}/oom_score_adj");
             if read(&p).trim() != adj.to_string() && std::fs::write(&p, adj.to_string()).is_ok() {
@@ -423,7 +452,9 @@ mod tests {
 
     #[test]
     fn policy_file_parses() {
-        let p = parse_policy("# c\narc_max_mb=6144\narc_manage=no\ncritical_guests=r1, dns-a\nexpendable_guests=lab\nbogus\n");
+        let p = parse_policy(
+            "# c\narc_max_mb=6144\narc_manage=no\ncritical_guests=r1, dns-a\nexpendable_guests=lab\nbogus\n",
+        );
         assert_eq!(p.arc_max_mb, 6144);
         assert!(!p.arc_manage && p.zram_manage && p.oom_manage);
         assert_eq!(p.critical, vec!["r1", "dns-a"]);

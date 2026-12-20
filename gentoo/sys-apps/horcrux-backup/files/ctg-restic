@@ -26,6 +26,17 @@ set -a; . "$CONF/env"; set +a
 export HOME=${HOME:-/root}
 mkdir -p "$STATE"
 cmd=${1:-backup}; [ $# -gt 0 ] && shift
+# Serialize the entire transaction, including guest dump hooks. The recursive
+# content check inherits the same open file description.
+if ! [[ /proc/$$/fd/9 -ef "$STATE/job.lock" ]]; then
+  exec 9>>"$STATE/job.lock" || exit 1
+fi
+flock -x 9 || exit 1
+runner=()
+if [[ -d /dev/zvol/rpool/horcrux/guests && -r /proc/pressure/io ]]; then
+  runner=(/usr/sbin/horcrux-io-guard)
+  export GOMAXPROCS=2
+fi
 now() { date +%s; }
 case "$cmd" in
   backup)
@@ -51,7 +62,7 @@ case "$cmd" in
     # CTG_LOCK_RETRIES x CTG_LOCK_RETRY_WAIT (seconds), default 6 x 300.
     tries=${CTG_LOCK_RETRIES:-6}; wait_s=${CTG_LOCK_RETRY_WAIT:-300}; berr=$(mktemp); trap 'rm -f "$berr"' EXIT
     while :; do
-      restic "${args[@]}" "$@" 2>"$berr"; rc=$?; cat "$berr" >&2   # plain file (no process substitution: tee can lag behind the grep below)
+      "${runner[@]}" restic "${args[@]}" "$@" 2>"$berr"; rc=$?; cat "$berr" >&2   # plain file (no process substitution: tee can lag behind the grep below)
       { [ $rc -ne 0 ] && [ $rc -ne 3 ] && [ "$tries" -gt 0 ] && grep -qiE 'locks.*(permission denied|access is denied)|(permission denied|access is denied).*locks|unable to create lock' "$berr"; } || break
       tries=$((tries-1)); echo "ctg-restic: backup hit a repository lock error (rc $rc); retrying in ${wait_s}s ($tries left)" >&2; sleep "$wait_s"
     done
@@ -81,7 +92,7 @@ ABSENT-ON-HOST $p"
       fi
       n=$((n+1))
       # count, not grep -q: with pipefail an early-exiting grep SIGPIPEs restic on big directories and reports a false miss
-      found=$(restic ls --no-lock latest "$p" 2>/dev/null | grep -c '^/')
+      found=$("${runner[@]}" restic ls --no-lock latest "$p" 2>/dev/null | grep -c '^/')
       if [ "${found:-0}" -eq 0 ]; then miss="$miss
 NOT-IN-SNAPSHOT $p"; fi
     done < <(cat "${req[@]}")
@@ -92,8 +103,8 @@ NOT-IN-SNAPSHOT $p"; fi
     fi
     rm -f "$STATE/content-missing"; now > "$STATE/content-ok"; echo "content ok ($n required paths present in the newest snapshot)" ;;
   prune)
-    restic forget --keep-within "$KEEP" --prune "$@" && now > "$STATE/last-prune-ok" ;;
+    "${runner[@]}" restic forget --keep-within "$KEEP" --prune "$@" && now > "$STATE/last-prune-ok" ;;
   check)
-    if restic check --read-data-subset=5% "$@"; then now > "$STATE/last-check-ok"; rm -f "$STATE/last-check-fail"; else now > "$STATE/last-check-fail"; exit 1; fi ;;
-  *) exec restic "$cmd" "$@" ;;
+    if "${runner[@]}" restic check --read-data-subset=5% "$@"; then now > "$STATE/last-check-ok"; rm -f "$STATE/last-check-fail"; else now > "$STATE/last-check-fail"; exit 1; fi ;;
+  *) exec "${runner[@]}" restic "$cmd" "$@" ;;
 esac

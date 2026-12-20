@@ -18,12 +18,15 @@ IUSE="systemd +personal-backup"
 
 RDEPEND="
 	app-backup/restic
+	dev-lang/python
+	sys-apps/util-linux
 	app-arch/zstd
 	sys-process/cronie
 "
 
 src_install() {
 	dosbin "${FILESDIR}"/ctg-restic "${FILESDIR}"/ctg-restic-cron
+	dosbin "${FILESDIR}"/horcrux-io-guard
 	insinto /etc/ctg-backup
 	doins "${FILESDIR}"/paths "${FILESDIR}"/excludes
 	keepdir /etc/ctg-backup/paths.d /etc/ctg-backup/excludes.d /etc/ctg-backup/required.d
