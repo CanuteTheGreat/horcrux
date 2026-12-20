@@ -326,14 +326,19 @@ def screendump(name):
     return read_ppm(path)
 
 
-def wait_match(name, secs=30):
-    """Screenshot + guest screendump pairs until the window shows the guest."""
+def wait_match(name, secs=30, guest_ok=None):
+    """Screenshot + guest screendump pairs until the window shows the guest
+    (and, when guest_ok is given, until the guest's own screen satisfies it:
+    the serial echo precedes the paint, so a loaded runner can still show the
+    old picture, which the window then matches perfectly)."""
     end, best = time.time() + secs, (0.0, None, None)
     while True:
         g = screendump(name)
         s = grim(name)
         a = agreement(s, g)
-        if a > best[0]:
+        if guest_ok is not None and not guest_ok(g):
+            a = min(a, 0.0)
+        if a > best[0] or best[1] is None:
             best = (a, s, g)
         if a >= MATCH_MIN or time.time() > end:
             return best
@@ -484,7 +489,12 @@ check(True, "keys typed into the compositor reached the viewer window and ran a 
 _, sess = call("GET", f"/console/{VM}/hxc/sessions", token=ADMIN, ok=None)
 loc = [x for x in (sess or []) if x["stats"].get("video_source") == "shm"]
 check(loc and loc[0]["stats"]["keys_in"] >= 20, f"the node counts the viewer's keys (keys_in {loc[0]['stats']['keys_in'] if loc else None})")
-a2, shot2, g2 = wait_match("window-after-keys")
+def guest_red(g):
+    c = px(g, g[0] // 2, g[1] // 2)
+    return c[0] > 120 and c[1] < 60 and c[2] < 60
+
+
+a2, shot2, g2 = wait_match("window-after-keys", 60, guest_ok=guest_red)
 RESULTS["after_keys_agreement"] = a2
 sw, sh, _ = shot2
 ox, oy, vw, vh = fit_rect(sw, sh, g2[0], g2[1])
