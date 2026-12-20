@@ -225,9 +225,6 @@ fn policy() -> Policy {
 async fn committed(state: &Arc<AppState>) -> (u64, usize) {
     use horcrux_common::VmStatus;
     let mut sum = 0;
-    if !pol.critical.is_empty() {
-        delegate_guest_weights(Path::new("/sys/fs/cgroup/horcrux-vms"));
-    }
     let mut n = 0;
     for vm in state.vm_manager.list_vms().await {
         if vm.status == VmStatus::Running {
