@@ -202,7 +202,13 @@ jobs:
           w=$(mktemp -d); umask 077; printf '%s\n' "${BUMP_KEY:?secret HORCRUX_BUMP_DEPLOY_KEY is empty}" > $w/key; umask 022
           export GIT_SSH_COMMAND="ssh -i $w/key -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile=$w/kh"
           url=ssh://git@git.canutethegreat.com/CanuteTheGreat/horcrux.git
-          rc=0; git fetch -q "$url" main && git rebase -q FETCH_HEAD && git push -q "$url" HEAD:main || rc=$?
+          # main moves constantly (landing train): a push racing another lands "rejected (fetch first)" (run 14775); re-fetch+rebase and retry
+          rc=1
+          for i in 1 2 3 4 5 6; do
+            if git fetch -q "$url" main && git rebase -q FETCH_HEAD && git push -q "$url" HEAD:main; then rc=0; break; fi
+            git rebase --abort 2>/dev/null || true
+            echo "push to main raced (attempt $i); retrying"; sleep $((i * 3))
+          done
           shred -u $w/key; exit $rc
 
       - name: Checksums of what was built
