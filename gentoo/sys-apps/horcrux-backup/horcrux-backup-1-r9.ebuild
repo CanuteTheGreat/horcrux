@@ -5,7 +5,7 @@ EAPI=8
 
 inherit systemd
 
-DESCRIPTION="Encrypted daily restic backup, 30-day retention (owner standard), generic host paths (a machine layer adds paths.d/ + required.d/ lists: keyring, browser profiles, app logins); secrets are provisioned after first boot"
+DESCRIPTION="Encrypted daily restic backup, 30-day retention (owner standard), generic host paths (a machine layer adds paths.d/ + excludes.d/ + required.d/ lists: keyring, browser profiles, app logins); secrets are provisioned after first boot"
 HOMEPAGE="https://github.com/CanuteTheGreat/horcrux"
 S="${WORKDIR}"
 
@@ -26,7 +26,7 @@ src_install() {
 	dosbin "${FILESDIR}"/ctg-restic "${FILESDIR}"/ctg-restic-cron
 	insinto /etc/ctg-backup
 	doins "${FILESDIR}"/paths "${FILESDIR}"/excludes
-	keepdir /etc/ctg-backup/paths.d /etc/ctg-backup/required.d
+	keepdir /etc/ctg-backup/paths.d /etc/ctg-backup/excludes.d /etc/ctg-backup/required.d
 	fperms 0700 /etc/ctg-backup
 	use personal-backup || return 0
 	if use systemd; then
@@ -44,6 +44,7 @@ src_install() {
 }
 
 pkg_postinst() {
+	elog "Put local restic exclude patterns in /etc/ctg-backup/excludes.d/ instead of editing /etc/ctg-backup/excludes."
 	if ! use personal-backup; then
 		elog "USE=-personal-backup: no backup schedule installed (test machine)."
 		[[ -f ${EROOT}/etc/cron.d/horcrux-backup ]] && ewarn "${EROOT}/etc/cron.d/horcrux-backup is left from an earlier revision: delete it (config-protected files are not removed when edited)."

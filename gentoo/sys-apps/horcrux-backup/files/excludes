@@ -11,3 +11,6 @@
 # browser CACHES only (never Cookies, Local Storage, IndexedDB, Extension data: that is what keeps the owner signed in)
 **/Proton*/Cache
 **/.mozilla/firefox/*/cache2
+# re-downloadable game data
+/home/*/.local/share/Steam/steamapps
+/home/*/.local/share/Steam/steamrt64
