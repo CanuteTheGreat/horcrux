@@ -180,7 +180,14 @@ pub async fn recover_stale(sock: &Path) -> Result<usize> {
 /// Copy the disks of a running VM (see the module docs), at the configured
 /// rate cap.
 pub async fn live_copy_disks(sock: &Path, disks: &[(PathBuf, PathBuf)]) -> Result<()> {
-    live_copy_disks_with_speed(sock, disks, SPEED_LIMIT.load(Ordering::Relaxed)).await
+    let mut speed = SPEED_LIMIT.load(Ordering::Relaxed);
+    if Path::new("/dev/zvol/rpool/horcrux/guests").is_dir() {
+        let cap = 8 * 1024 * 1024 / disks.len().max(1) as u64;
+        if speed == 0 || speed > cap {
+            speed = cap;
+        }
+    }
+    live_copy_disks_with_speed(sock, disks, speed).await
 }
 
 /// `live_copy_disks` with an explicit read-rate cap in bytes/s (0 = none).

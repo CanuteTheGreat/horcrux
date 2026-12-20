@@ -331,6 +331,28 @@ pub struct BackupRuntime {
     pub on_job_finished: Option<JobHook>,
 }
 
+/// Serialize disk-intensive operations with scheduled restic jobs on ZFS hosts.
+/// Acquire before staging, so waiting never extends a guest suspension.
+async fn io_slot() -> Result<Option<std::fs::File>> {
+    if !Path::new("/dev/zvol/rpool/horcrux/guests").is_dir() {
+        return Ok(None);
+    }
+    std::fs::create_dir_all("/var/lib/ctg-backup")?;
+    let lock = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open("/var/lib/ctg-backup/job.lock")?;
+    loop {
+        match lock.try_lock() {
+            Ok(()) => return Ok(Some(lock)),
+            Err(std::fs::TryLockError::WouldBlock) => {
+                tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+            }
+            Err(std::fs::TryLockError::Error(err)) => return Err(err.into()),
+        }
+    }
+}
+
 /// Releases a busy-guest claim on drop.
 struct BusyGuard<'a> {
     set: &'a Mutex<HashSet<String>>,
@@ -666,6 +688,7 @@ impl BackupManager {
             None => self.detect_target(&target_id).await?,
         };
         let (storage_label, storage_dir) = self.resolve_storage(&config.storage).await?;
+        let _io_slot = io_slot().await?;
         let _busy = claim(&self.busy, &target_id, &target_id)?;
 
         tokio::fs::create_dir_all(&storage_dir).await.map_err(|e| {
@@ -891,7 +914,13 @@ impl BackupManager {
                         .await
                         .map_err(|e| Error::System(format!("disk export task failed: {e}")))??;
                 }
-                let (sha256, size) = archive::sha256_file_async(dst).await?;
+                let (sha256, size) = if force_share || restart {
+                    // Never pace I/O while a guest waits for us to resume it.
+                    tokio::task::spawn_blocking(move || archive::hash_payload(&dst, false))
+                        .await.map_err(|e| Error::System(format!("checksum task failed: {e}")))??
+                } else {
+                    archive::sha256_file_async(dst).await?
+                };
                 files.push(ArchiveFile {
                     name,
                     kind: "disk".into(),
@@ -1202,6 +1231,7 @@ impl BackupManager {
             // '.', a leading '-' and 128 characters).
             crate::validation::validate_vm_id(&target)?;
         }
+        let _io_slot = io_slot().await?;
         let _busy = claim(&self.busy, &target, &target)?;
         tracing::info!("Restoring backup {} to {}", b.id, target);
 

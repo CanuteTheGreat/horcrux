@@ -74,7 +74,7 @@ fn compressor(
         Compression::None | Compression::Dedup => None,
         Compression::Gzip => Some(("gzip", &["-c"], &["-d", "-c"])),
         Compression::Lzo => Some(("lzop", &["-c"], &["-d", "-c"])),
-        Compression::Zstd => Some(("zstd", &["-q", "-T0", "-c"], &["-q", "-d", "-c"])),
+        Compression::Zstd => Some(("zstd", &["-q", "-T2", "-c"], &["-q", "-d", "-c"])),
     }
 }
 
@@ -140,6 +140,10 @@ fn check_status(prog: &str, out: std::process::Output) -> Result<std::process::O
 fn command(prog: &str) -> Command {
     #[allow(unused_mut)]
     let mut c = Command::new(prog);
+    if prog == "tar" && Path::new("/dev/zvol/rpool/horcrux/guests").is_dir() {
+        // GNU tar writes 10 KiB records. Pace both packing and extraction.
+        c.args(["--checkpoint=819", "--checkpoint-action=sleep=1"]);
+    }
     #[cfg(target_os = "linux")]
     {
         use std::os::unix::process::CommandExt;
@@ -299,6 +303,31 @@ pub fn extract_archive(archive: &Path, dir: &Path, c: &Compression) -> Result<()
 
 /// SHA-256 (hex) and size of a file (blocking).
 pub fn sha256_file(path: &Path) -> Result<(String, u64)> {
+    hash_payload(path, Path::new("/dev/zvol/rpool/horcrux/guests").is_dir())
+}
+
+fn pressure_high(sample: &str) -> bool {
+    sample.lines().any(|line| {
+        let mut fields = line.split_whitespace();
+        let limit = match fields.next() {
+            Some("some") => 20.0,
+            Some("full") => 10.0,
+            _ => return false,
+        };
+        fields
+            .filter_map(|v| v.strip_prefix("avg10="))
+            .any(|v| v.parse::<f64>().is_ok_and(|value| value >= limit))
+    })
+}
+
+#[test]
+fn pressure_uses_short_average() {
+    assert!(pressure_high("some avg10=22.11 avg60=2.0"));
+    assert!(pressure_high("full avg10=11.00"));
+    assert!(!pressure_high("some avg10=1.0 avg60=28.0"));
+}
+
+pub(super) fn hash_payload(path: &Path, paced: bool) -> Result<(String, u64)> {
     use sha2::{Digest, Sha256};
     use std::io::Read;
     let mut f = std::fs::File::open(path)
@@ -313,6 +342,12 @@ pub fn sha256_file(path: &Path) -> Result<(String, u64)> {
         }
         total += n as u64;
         h.update(&buf[..n]);
+        if paced {
+            while std::fs::read_to_string("/proc/pressure/io").is_ok_and(|s| pressure_high(&s)) {
+                std::thread::sleep(std::time::Duration::from_secs(5));
+            }
+            std::thread::sleep(std::time::Duration::from_secs_f64(n as f64 / 8388608.0));
+        }
     }
     Ok((hex::encode(h.finalize()), total))
 }
@@ -501,7 +536,7 @@ mod tests {
         );
         assert_eq!(
             compressor(&Compression::Zstd),
-            Some(("zstd", &["-q", "-T0", "-c"][..], &["-q", "-d", "-c"][..]))
+            Some(("zstd", &["-q", "-T2", "-c"][..], &["-q", "-d", "-c"][..]))
         );
     }
 
