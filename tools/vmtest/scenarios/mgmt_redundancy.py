@@ -114,9 +114,8 @@ def define(args):
             # the released CLI has `horcrux doctor`; for a not yet released guard a shim stands in for it
             n.succeed("printf '#!/bin/sh\\n[ \"$1\" = doctor ] && { shift; exec /usr/sbin/horcrux-netguard doctor \"$@\"; }\\nexec /usr/bin/horcrux \"$@\"\\n' > /usr/local/bin/horcrux && chmod 755 /usr/local/bin/horcrux")
             if n.init.name == "systemd":
-                n.succeed("systemctl daemon-reload && systemctl enable --now horcrux-netguard")
-            else:
-                n.succeed("rc-update add horcrux-netguard default && rc-service horcrux-netguard start")
+                n.succeed(n.init.reload_units())
+            n.succeed(n.init.enable("horcrux-netguard") + " && " + n.init.start("horcrux-netguard"))
 
         m.phase("1 healthy")
         # the installed NIC name is the guest kernel's (enp0s1 here), the one in the record
