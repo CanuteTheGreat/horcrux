@@ -33,7 +33,16 @@ case "$cmd" in
     args=(backup --tag ctg-daily --exclude-caches --one-file-system=false)
     [ -f "$CONF/excludes" ] && args+=(--exclude-file "$CONF/excludes")
     for f in "$CONF"/excludes.d/*; do [ -f "$f" ] && args+=(--exclude-file "$f"); done
-    [ -n "${CTG_LIMIT_UPLOAD:-}" ] && args+=(--limit-upload "$CTG_LIMIT_UPLOAD")   # KiB/s, optional (set in env)
+    # On a ZFS guest host, leave headroom for VM I/O during guest dumps.
+    # A lower configured upload ceiling still takes precedence.
+    if [[ -d /dev/zvol/rpool/horcrux/guests ]]; then
+      export GOMAXPROCS=2
+      args+=(--read-concurrency 1)
+      if [[ ${CTG_LIMIT_UPLOAD:-0} == 0 || ${CTG_LIMIT_UPLOAD:-0} -gt 8192 ]]; then
+        CTG_LIMIT_UPLOAD=8192
+      fi
+    fi
+    [ -n "${CTG_LIMIT_UPLOAD:-}" ] && args+=(--limit-upload "$CTG_LIMIT_UPLOAD")   # KiB/s
     args+=(--files-from "$CONF/paths")
     # a machine layer adds its own paths without touching the generic set (files /etc/ctg-backup/paths.d/*, one path per line)
     for f in "$CONF"/paths.d/*; do [ -f "$f" ] && args+=(--files-from "$f"); done
