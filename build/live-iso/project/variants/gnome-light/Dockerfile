@@ -27,11 +27,14 @@ RUN --mount=type=cache,id=${BINPKG_ID},target=/var/cache/binpkgs,sharing=locked 
     export FEATURES="-ccache"; \
     pk=$(sed -E -e 's/#.*//' -e "/^(openrc|systemd)\? /{/^${INIT}\? /!d; s/^${INIT}\? //}" /tmp/packages-desktop.txt | tr '\n' ' '); \
     # Reconcile the inherited server and installer dependencies under the final profile before stripping headers.
-    emerge --update --newuse --deep --with-bdeps=y @world $pk || { rc=$?; \
-      echo "== desktop emerge failed (rc=$rc): failing build logs (BuildKit truncates the real compiler error)"; \
+    # Up to 3 tries: portage's async binpkg fetch can crash on a flaky binhost transfer ('Task was destroyed but it is pending' / 'Event loop is closed', nightly 14922
+    # died 206s in); completed packages are kept, so a retry resumes. The last try uses MAKEOPTS=-j2 (intermittent compile failures, e.g. mutter ninja). Real failures still fail.
+    for t in 1 2 3; do \
+      emerge --update --newuse --deep --with-bdeps=y @world $pk && break; rc=$?; \
+      echo "== desktop emerge failed (rc=$rc, try $t/3): failing build logs (BuildKit truncates the real compiler error)"; \
       for f in $(ls -t /var/tmp/portage/*/*/temp/build.log 2>/dev/null | head -3); do echo "=== $f"; grep -n -E 'FAILED:|error:|Killed|signal|internal compiler|No space' "$f" | tail -15; tail -30 "$f"; done; free -m | head -2; \
-      echo '== retrying once with MAKEOPTS=-j2 (intermittent compile failures, e.g. mutter ninja)'; \
-      MAKEOPTS=-j2 emerge --resume || exit $rc; }
+      [ "$t" = 3 ] && exit "$rc"; [ "$t" = 2 ] && export MAKEOPTS=-j2; sleep 30; \
+    done
 
 # Mutter's ScreenCast frame limiter (patch in /etc/portage/patches/x11-wm/mutter, copied above with the rest of portage/; --usepkg-exclude in make.conf made the
 # desktop emerge build mutter from source): remote desktop / screen sharing delivered 30-40 fps at a 60 Hz display. Fail the build when the patch was not applied.
