@@ -1,7 +1,7 @@
 {
  "id": "vm-snapshot",
  "last_full": "2026-12-14",
- "sha": "2143cb148c6707bd5159f8100d6b59473073b6ef",
+ "sha": "1e3f4597f9f32f6d3e6245b47e94b31ba422c9a8",
  "survivors": [
   "crates/horcrux-vm/src/vm/snapshot.rs: replace != with == in VmSnapshotManager::create_live_snapshot"
  ]
