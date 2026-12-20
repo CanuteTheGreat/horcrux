@@ -179,7 +179,7 @@ call("POST", "/acl", {"path": "/vms", "subject_type": "user", "subject": "hxcvie
 _, roles = call("GET", "/roles", token=ADMIN)
 check(any(r.get("name") == "HxcViewer" for r in roles), "a view-only role exists for the RBAC checks")
 
-from playwright.sync_api import sync_playwright  # noqa: E402
+from playwright.sync_api import TimeoutError as PlaywrightTimeout, sync_playwright  # noqa: E402
 
 os.makedirs(OUT, exist_ok=True)
 
@@ -522,11 +522,21 @@ def run_audio(browser, admin):
             time.sleep(3)
             a1 = audio_stats()
             quiet_energy = a1["energy"] - a0["energy"]
-            send_text("sh /media/*/hxapk/play.sh tone\n")
-            hz = page.wait_for_function("""() => {
-              const hz = window.testAudioPeak();
-              return Math.abs(hz - 440) < 15 && hz;
-            }""", timeout=15000).json_value()
+            # A tone the browser's analyser misses (loaded runner: typed line
+            # lost or played before the analyser ran, run 14911) is played
+            # again; the 440 Hz assertion itself is unchanged.
+            for attempt in range(3):
+                send_text("sh /media/*/hxapk/play.sh tone\n")
+                try:
+                    hz = page.wait_for_function("""() => {
+                      const hz = window.testAudioPeak();
+                      return Math.abs(hz - 440) < 15 && hz;
+                    }""", timeout=15000).json_value()
+                    break
+                except PlaywrightTimeout:
+                    if attempt == 2:
+                        raise
+                    time.sleep(8)
             check(abs(hz - 440) < 15, f"the browser decodes the guest's 440 Hz tone ({hz:.1f} Hz)")
             time.sleep(8)
             a2 = audio_stats()
