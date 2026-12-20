@@ -32,6 +32,20 @@ hx_sibling_apt_prep() {
                 printf "Acquire::Retries \"5\";\nAcquire::http::Timeout \"60\";\n" \
                     > /etc/apt/apt.conf.d/80hx-ci-retries
             fi
+            # `apt-get update` exits 100 while the build-cache mirror is mid-sync ("File has unexpected size ...
+            # Mirror sync in progress?"; Acquire::Retries does not cover it). Retry just `update`, a few times.
+            if [ -x /usr/bin/apt-get ] && [ ! -e /usr/local/bin/apt-get ]; then
+                cat > /usr/local/bin/apt-get <<'"'"'W'"'"'
+#!/bin/sh
+case " $* " in
+  *" update "*)
+    for i in 1 2 3 4 5; do /usr/bin/apt-get "$@" && exit 0; rc=$?; echo "apt-get update failed (try $i); retrying" >&2; sleep $((i * 15)); done
+    exit $rc ;;
+esac
+exec /usr/bin/apt-get "$@"
+W
+                chmod 755 /usr/local/bin/apt-get
+            fi
         ' || { echo "hx_sibling_apt_prep: could not prepare $c" >&2; return 1; }
         if [ -n "$helper" ] && docker cp "$helper" "$c:/tmp/rw-apt-mirror.sh" 2>/dev/null; then
             docker exec -e RW_CACHE_HUB="${RW_CACHE_HUB:-10.1.10.103:8088}" "$c" sh /tmp/rw-apt-mirror.sh || true
