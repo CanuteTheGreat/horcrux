@@ -861,6 +861,82 @@ impl NasScheduler {
         })))
     }
 
+    #[cfg(feature = "nas-zfs")]
+    async fn guarded_scrub(pool: &str) -> Result<Option<serde_json::Value>> {
+        use tokio::process::Command;
+        async fn zpool(args: &[&str]) -> Result<String> {
+            let output = Command::new("zpool")
+                .env("LC_ALL", "C")
+                .args(args)
+                .output()
+                .await?;
+            if !output.status.success() {
+                return Err(Error::Internal(
+                    String::from_utf8_lossy(&output.stderr).into_owned(),
+                ));
+            }
+            Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+        }
+        if pool.is_empty() || pool.starts_with('-') {
+            return Err(Error::Validation("Invalid scrub pool".into()));
+        }
+        tokio::fs::create_dir_all("/var/lib/ctg-backup").await?;
+        let lock = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open("/var/lib/ctg-backup/job.lock")?;
+        loop {
+            match lock.try_lock() {
+                Ok(()) => break,
+                Err(std::fs::TryLockError::WouldBlock) => {
+                    tokio::time::sleep(Duration::from_secs(30)).await
+                }
+                Err(std::fs::TryLockError::Error(e)) => return Err(e.into()),
+            }
+        }
+        // Never adopt a scrub paused by an operator.
+        let status = zpool(&["status", pool]).await?;
+        if status.contains("scrub paused") || status.contains("scrub in progress") {
+            return Err(Error::Conflict("Scrub already active or paused".into()));
+        }
+        let mut started = false;
+        let mut paused = false;
+        loop {
+            if started {
+                let status = zpool(&["status", pool]).await?;
+                if !(status.contains("scrub in progress")
+                    || paused && status.contains("scrub paused"))
+                {
+                    break;
+                }
+                if paused && !status.contains("scrub paused") {
+                    paused = false;
+                }
+            }
+            let sample = tokio::fs::read_to_string("/proc/pressure/io").await?;
+            let mut averages = sample.lines().filter_map(|line| {
+                line.split_whitespace()
+                    .nth(1)?
+                    .strip_prefix("avg10=")?
+                    .parse::<f64>()
+                    .ok()
+            });
+            let (Some(some), Some(full)) = (averages.next(), averages.next()) else {
+                return Err(Error::Internal("Missing I/O pressure counters".into()));
+            };
+            if (!started || paused) && some < 8.0 && full < 2.0 {
+                zpool(&["scrub", pool]).await?;
+                started = true;
+                paused = false;
+            } else if started && !paused && (some >= 15.0 || full >= 5.0) {
+                zpool(&["scrub", "-p", pool]).await?;
+                paused = true;
+            }
+            tokio::time::sleep(Duration::from_secs(10)).await;
+        }
+        Ok(Some(serde_json::json!({"pool":pool, "status":"ended"})))
+    }
+
     /// Run scrub job
     #[cfg(feature = "nas-zfs")]
     async fn run_scrub_job(job: &ScheduledJob) -> Result<Option<serde_json::Value>> {
@@ -868,6 +944,9 @@ impl NasScheduler {
 
         let pool = &job.target;
 
+        if std::path::Path::new("/dev/zvol/rpool/horcrux/guests").is_dir() {
+            return Self::guarded_scrub(pool).await;
+        }
         let output = Command::new("zpool")
             .args(["scrub", pool])
             .output()
