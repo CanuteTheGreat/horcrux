@@ -262,11 +262,12 @@ class EixWithoutTree(unittest.TestCase):          # H-41
         i.run = run
         return i
 
-    def test_no_tree_no_eix_run_and_no_red_errors(self):
+    def test_no_tree_builds_an_empty_index_without_sourcing_overlays(self):
         i = self.inst(False)
         i.eix_update()
-        self.assertEqual(i.ran, [])
-        self.assertTrue(any("not built yet" in l for l in i.logs))
+        self.assertEqual(i.ran, [["eix-update", "-q", "-X"]])      # a valid empty cache, so eix never says "forget to eix-update"
+        self.assertTrue(any("empty for now" in l for l in i.logs))
+        self.assertFalse(any("inherit" in l for l in i.logs))
 
     def test_tree_present_runs_eix_and_hides_its_raw_failures(self):
         i = self.inst(True, ("ebuild failed with status 1", "python-single-r1.eclass could not be found by inherit()"), rc=0)
@@ -282,7 +283,7 @@ class EixWithoutTree(unittest.TestCase):          # H-41
 
     def test_eix_update_is_only_called_through_the_guard(self):
         src = inspect.getsource(S)
-        self.assertEqual(src.count('"eix-update", "-q"'), 1)
+        self.assertEqual(src.count('"eix-update", "-q"'), 1)      # the only call site; -X is appended only for the empty-tree case
         self.assertIn("self.eix_update()", inspect.getsource(S.Installer.stage_machine))
 
 

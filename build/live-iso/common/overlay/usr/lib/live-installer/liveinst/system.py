@@ -1268,11 +1268,14 @@ class Installer:
         T = self.target
         if not os.path.exists(f"{T}/usr/bin/eix-update"):
             return
-        if not os.path.exists(f"{T}/var/db/repos/gentoo/profiles/categories"):
-            self.log("package search index (eix): not built yet, the Gentoo tree is fetched later (it is built after the first sync)")
-            return
+        # No readable tree: index NOTHING (-X = exclude every overlay, so no ::horcrux ebuild is sourced and nothing can fail to inherit) so eix
+        # still finds a valid, empty cache. Without any cache every eix run says "Did you forget to create it with eix-update?" until the first-boot
+        # sync builds the real one (nightly 14922 server-openrc-aarch64: the portage-group gate on a guest with no network).
+        empty = not os.path.exists(f"{T}/var/db/repos/gentoo/profiles/categories")
+        if empty:
+            self.log("package search index (eix): empty for now, the Gentoo tree is fetched later (the first sync builds the full index)")
         out = []
-        rc = self.run(["eix-update", "-q"], chroot=True, check=False, line_cb=out.append)
+        rc = self.run(["eix-update", "-q"] + (["-X"] if empty else []), chroot=True, check=False, line_cb=out.append)
         text = "".join(out)
         if rc != 0 or "could not be found by inherit" in text or "ebuild failed" in text:
             self.log("warning: the package search index (eix) could not be built; run eix-update once the system is on the network")
