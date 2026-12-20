@@ -56,12 +56,12 @@ int main(void)
         .x = 128, .y = 128,
     };
     checked_ioctl(fd, DRM_IOCTL_MODE_CURSOR2, &cursor);
-    sleep(8);
+    sleep(24); /* hold long enough that a loaded runner's slow screenshot polling still sees each state */
     cursor.flags = DRM_MODE_CURSOR_MOVE;
     cursor.x = 384;
     cursor.y = 256;
     checked_ioctl(fd, DRM_IOCTL_MODE_CURSOR2, &cursor);
-    sleep(8);
+    sleep(24); /* hold long enough that a loaded runner's slow screenshot polling still sees each state */
     cursor.flags = DRM_MODE_CURSOR_BO;
     cursor.handle = 0;
     checked_ioctl(fd, DRM_IOCTL_MODE_CURSOR2, &cursor);

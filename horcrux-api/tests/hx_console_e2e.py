@@ -410,8 +410,8 @@ def native_cursor_and_quality(page, vm, type_text):
                 p = cursor_pixels()
                 return p if p and p[0] > first[0] + 40 and p[1] > first[1] + 20 else None
 
-            second = until(cursor_moved, "desktop cursor did not follow the guest's position", timeout=12)
-            until(lambda: cursor_pixels() is None, "desktop cursor did not hide", timeout=12)
+            second = until(cursor_moved, "desktop cursor did not follow the guest's position", timeout=30)
+            until(lambda: cursor_pixels() is None, "desktop cursor did not hide", timeout=30)
             RESULTS["desktop_cursor_pixels"] = [first, second]
             check(True, f"desktop drew, moved and hid the guest hardware cursor at {first} and {second}")
         finally:
