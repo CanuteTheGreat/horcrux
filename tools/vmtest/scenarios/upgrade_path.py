@@ -123,6 +123,19 @@ def define(args):
         # (nightly 13488: qemu's source build lacked spa/param/audio/format-utils.h after a complete sync)
         m.note("restore-dev-after-sync", True, n.execute("/usr/sbin/horcrux-restore-dev --dry-run 2>&1 | tail -15; echo ---; ls -d /usr/include/spa-0.2 /usr/include/pipewire-0.3 2>&1; qlist -Iv media-video/pipewire libnghttp3 net-misc/curl 2>&1; ls /usr/lib64/libnghttp3.so* 2>&1", 300)[1][-1500:])
 
+        if do_sync and carries_fix:
+            # The post-sync hook (`horcrux-restore-dev --quiet`, never fails the sync, logs nothing) can skip silently: nightly 15042 current had the hook
+            # return in ~40 s (sync 285 s, against 2400 s when it merges the binaries) and the update's criu-4.1-r1 source build then lacked
+            # protobuf-c/protobuf-c.h, as harfbuzz/qemu did in 14238/14569. A dry run right after the sync still plans the restore (the plan resolves), so
+            # the skip was transient at hook time. Record whether the hook gave the headers back, then run the same installed tool once, verbosely: the
+            # documented restore step, idempotent, and its output is the evidence the quiet hook never leaves. The update below stays strict.
+            hdr = n.execute("ls /usr/include/unicode/uscript.h /usr/include/spa-0.2/spa/param/audio/format-utils.h /usr/include/protobuf-c/protobuf-c.h 2>&1 | head -5", 60)[1]
+            hook_ok = "No such file" not in hdr
+            m.note("restore-dev-hook-restored-headers", hook_ok, hdr[-400:])
+            if not hook_ok:
+                rrc, rlog = bg("restore-dev-explicit", "/usr/sbin/horcrux-restore-dev", 3600)
+                m.note("restore-dev-explicit-after-sync", rrc == 0, f"rc={rrc}\n" + rlog[-1500:])
+
         m.phase("the standard update command resolves with no manual step")
         def judge(plan):
             bad = []

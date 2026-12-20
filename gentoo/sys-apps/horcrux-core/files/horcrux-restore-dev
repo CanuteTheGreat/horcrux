@@ -24,7 +24,10 @@ import os
 import re
 import subprocess
 import sys
+import time
 
+PLAN_TRIES = 3
+PLAN_WAIT = 20
 PRUNED_LIST = "usr/share/horcrux/pruned-dev.list"
 # images built before the list existed: the C library loses its static pieces too (libc_nonshared.a, libpthread.a: every 32-bit multilib source build links them)
 ALWAYS = ("sys-libs/glibc", "llvm-core/llvm", "llvm-core/clang")      # + the LLVM/Clang headers (/usr/lib/llvm/N/include) that mesa_clc, mesa, rust-bin consumers compile against
@@ -273,8 +276,16 @@ def main(argv=None):
         if a.all:
             want = set(cands)
         else:
-            p = subprocess.run(["emerge", "--pretend", "--quiet", "--color=n", "--nospinner", "--update", "--changed-use", "--newuse", "--deep", "--with-bdeps=y", "@world"],
-                               capture_output=True, text=True)
+            # the plan can fail transiently while the hook runs right after a sync (nightly 15042: the hook returned in seconds, restored nothing, and the
+            # update's criu build lacked protobuf-c.h): try again a few times, and always say why a plan was given up
+            for attempt in range(PLAN_TRIES):
+                p = subprocess.run(["emerge", "--pretend", "--quiet", "--color=n", "--nospinner", "--update", "--changed-use", "--newuse", "--deep", "--with-bdeps=y", "@world"],
+                                   capture_output=True, text=True)
+                if p.returncode == 0:
+                    break
+                say(f"plan try {attempt + 1}/{PLAN_TRIES} failed (rc {p.returncode}): " + " | ".join((p.stdout + p.stderr).strip().splitlines()[-3:])[:400])
+                if attempt + 1 < PLAN_TRIES:
+                    time.sleep(PLAN_WAIT)
             if p.returncode != 0:
                 say("the update does not resolve yet (nothing to base the restore on): skipped")
                 return 0
