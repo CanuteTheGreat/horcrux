@@ -1640,6 +1640,9 @@ class Runner:
             kb.key("TAB"); kb.key("TAB"); kb.key("ENTER", 1)
         else:
             kb.key("TAB"); kb.key("TAB"); kb.key("TAB"); kb.key("ENTER", 1)
+        if installer_profile().get("occlumency_role"):      # host security role page (liveinst RoleStage, since 5863edd6): keep the Server default
+            wait(r"\] Security role", "09a-security-role")
+            kb.key("TAB"); kb.key("TAB"); kb.key("ENTER", 1)   # role choice -> 'Show advanced options' -> buttons (Next) -> Next
         if a.project == "horcrux":                          # kernel line page (profile kernel_line_choice): one choice field, keep Default
             wait(r"\] Kernel", "09c-kernel-line")
             kb.key("TAB"); kb.key("ENTER", 1)               # field -> buttons (Next) -> Next
@@ -1955,6 +1958,9 @@ class Runner:
             self.gkey(vm, "spc", pause=2)
             self.gshot(vm, shot, desc)
             self.gkey(vm, "spc", pause=2)
+        if installer_profile().get("occlumency_role"):      # host security role page (liveinst RoleStage, since 5863edd6): keep the Server default
+            self.gnext(vm, "role")
+            self.gshot(vm, "role", "Security role: Server (default) or Occlumency (opt-in, ZFS only)")
         if a.project == "horcrux":                          # kernel line page (profile kernel_line_choice): keep Default
             self.gnext(vm, "kernel")
             self.gshot(vm, "kernel-line", "Kernel line: Default (stable) or Newest (opt-in, held at what OpenZFS supports)")
