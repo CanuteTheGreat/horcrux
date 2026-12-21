@@ -1,3 +1,4 @@
+import os
 import runpy
 from pathlib import Path
 import subprocess
@@ -8,35 +9,158 @@ import unittest
 FILES = Path(__file__).resolve().parents[1] / "files"
 
 
-class Guard(unittest.TestCase):
-    def test_hysteresis(self):
-        busy = runpy.run_path(str(FILES / "horcrux-io-guard"))["busy"]
-        self.assertTrue(busy(False, 21, 0))
-        self.assertTrue(busy(False, 6, 5))
-        self.assertTrue(busy(True, 10, 3))
-        self.assertFalse(busy(False, 10, 3))
-        self.assertFalse(busy(True, 7, 1))
+def guard():
+    return runpy.run_path(str(FILES / "horcrux-io-guard"))
 
-    def test_pause_and_recover(self):
+
+class Sim:
+    """Governor + fake pressure source on a simulated clock (1 s ticks)."""
+
+    def __init__(self, baseline_full=3.7, **conf):
+        g = guard()
+        self.cfg = g["load_config"](path="/nonexistent", environ={})
+        self.cfg.update(conf)
+        self.base = g["Baseline"](self.cfg)
+        self.gov = g["Governor"](self.cfg, self.base)
+        self.now = 0.0
+        self.some, self.full = 5.0, baseline_full
+        self.runs = []
+        for _ in range(120):  # two minutes of idle history
+            self.tick()
+
+    def tick(self):
+        self.base.add(self.now, self.some, self.full)
+        out = self.gov.step(self.now, self.some, self.full)
+        self.runs.append(out[0])
+        self.now += 1.0
+        return out
+
+    def hold(self, secs, some=None, full=None):
+        if some is not None:
+            self.some = some
+        if full is not None:
+            self.full = full
+        return [self.tick() for _ in range(int(secs))]
+
+
+class Guard(unittest.TestCase):
+    def test_idle_baseline_runs(self):
+        sim = Sim(3.7)
+        out = sim.hold(300)
+        self.assertTrue(all(o[0] for o in out), "idle full avg10 3.7 must never pause the job")
+
+    def test_idle_baseline_above_old_resume_limit_after_pause(self):
+        # the production bug: paused once, idle full 3.7 > old resume limit 2
+        sim = Sim(3.7)
+        sim.hold(20, some=30, full=12)
+        self.assertFalse(sim.tick()[0])
+        sim.hold(1, some=5, full=3.7)
+        out = sim.hold(40)
+        self.assertTrue(out[-1][0], "job must run again at idle baseline 3.7")
+
+    def test_real_spike_pauses_and_recovers_within_30s(self):
+        sim = Sim(3.7)
+        out = sim.hold(5, some=40, full=15)
+        self.assertFalse(any(o[0] for o in out))
+        self.assertEqual(out[-1][1], "hard")
+        out = sim.hold(1, some=25, full=6)  # not yet below the hard release
+        self.assertFalse(out[-1][0])
+        out = sim.hold(30, some=5, full=3.7)  # spike over
+        first = next(i for i, o in enumerate(out) if o[0])
+        self.assertLess(first, 30)
+        self.assertTrue(out[-1][0])
+
+    def test_full_starvation_pauses(self):
+        sim = Sim(0.5)
+        self.assertEqual(sim.hold(1, some=8, full=6)[-1][:2], (False, "soft"))
+        self.assertEqual(sim.hold(1, some=8, full=11)[-1][:2], (False, "hard"))
+
+    def test_hard_pause_never_runs_slices(self):
+        sim = Sim(3.7)
+        out = sim.hold(300, some=45, full=12)
+        self.assertFalse(any(o[0] for o in out))
+
+    def test_soft_pause_still_gets_duty_slices(self):
+        sim = Sim(0.5)
+        out = sim.hold(300, some=10, full=7)  # elevated but not truly high
+        ran = sum(o[0] for o in out)
+        self.assertEqual(out[0][:2], (False, "soft"))
+        self.assertGreaterEqual(ran, 8 * 5, "at least one 5 s slice per 30 s")
+        self.assertLess(ran, 300 * 0.3, "but the duty cycle stays small")
+
+    def test_slice_aborts_when_pressure_turns_hard(self):
+        sim = Sim(0.5)
+        sim.hold(40, some=10, full=7)
+        sim.gov.next_slice = sim.now
+        self.assertTrue(sim.tick()[0])
+        self.assertFalse(sim.hold(1, some=30, full=7)[-1][0])
+
+    def test_baseline_pins_thresholds(self):
+        sim = Sim(3.7)
+        self.assertAlmostEqual(sim.gov.limits()[0], 3.7)
+        self.assertGreater(sim.gov.limits()[1], 5.0)  # pause above old fixed 5
+        pinned = Sim(9.0, BASELINE_FULL=1.0)
+        self.assertAlmostEqual(pinned.gov.limits()[0], 1.0)
+
+    def test_baseline_cannot_disarm_protection(self):
+        sim = Sim(9.0)  # a host "always" at 9 still pauses at the hard limit
+        self.assertLessEqual(sim.gov.limits()[1], 8.0)
+        self.assertFalse(sim.hold(1, some=5, full=10.5)[-1][0])
+
+    def test_log_rate_limit(self):
+        out = []
+        t = [0.0]
+        log = guard()["Logger"](60.0, emit=out.append, clock=lambda: t[0])
+        self.assertTrue(log.event("pause-soft", "a"))
+        t[0] = 10
+        self.assertFalse(log.event("pause-soft", "b"))
+        self.assertTrue(log.event("resume", "c"))  # other kind is independent
+        t[0] = 61
+        self.assertTrue(log.event("pause-soft", "d"))
+        self.assertEqual(out, ["a", "c", "d [1 similar suppressed]"])
+
+    def test_conf_file_and_env(self):
         with tempfile.TemporaryDirectory() as tmp:
-            psi = Path(tmp) / "io"
-            script = Path(tmp) / "guard"
-            counters = Path(tmp) / "counters"
-            counters.write_text("rchar: 0\nwchar: 0\n")
-            script.write_text((FILES / "horcrux-io-guard").read_text().replace("/proc/pressure/io", str(psi)).replace("/proc/self/io", str(counters)).replace("/proc/{child.pid}/io", str(counters)))
-            def pressure(value):
-                new = psi.with_suffix(".new")
-                new.write_text(f"some avg10={value}\nfull avg10=0\n")
-                new.replace(psi)
-            pressure(0)
-            with subprocess.Popen(["python3", script, "sh", "-c", "echo ready; sleep 1; exit 7"],
-                                  stdout=subprocess.PIPE) as proc:
+            conf = Path(tmp) / "c"
+            conf.write_text('IO_GUARD_FULL_PAUSE="6"\n#IO_GUARD_DUTY_SLICE=99\nIO_GUARD_DUTY_PERIOD=45\n')
+            cfg = guard()["load_config"](path=str(conf), environ={"HORCRUX_IO_GUARD_DUTY_PERIOD": "20"})
+            self.assertEqual(cfg["FULL_PAUSE"], 6.0)
+            self.assertEqual(cfg["DUTY_SLICE"], 5.0)
+            self.assertEqual(cfg["DUTY_PERIOD"], 20.0)
+
+    def run_guard(self, tmp, child, steps):
+        psi = Path(tmp) / "io"
+        counters = Path(tmp) / "counters"
+        counters.write_text("rchar: 0\nwchar: 0\n")
+        env = dict(os.environ, HORCRUX_IO_GUARD_PSI=str(psi), HORCRUX_IO_GUARD_SELF_IO=str(counters),
+                   HORCRUX_IO_GUARD_CHILD_IO=str(counters), HORCRUX_IO_GUARD_CONF="/nonexistent",
+                   HORCRUX_IO_GUARD_DUTY_PERIOD="1", HORCRUX_IO_GUARD_DUTY_SLICE="0.3",
+                   HORCRUX_IO_GUARD_SAMPLE="0.05")
+
+        def pressure(some, full):
+            new = psi.with_suffix(".new")
+            new.write_text(f"some avg10={some}\nfull avg10={full}\n")
+            new.replace(psi)
+        pressure(*steps[0])
+        return pressure, subprocess.Popen(["python3", FILES / "horcrux-io-guard", *child],
+                                          stdout=subprocess.PIPE, env=env)
+
+    def test_process_idle_baseline_job_finishes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            pressure, proc = self.run_guard(tmp, ["sh", "-c", "sleep 1; exit 7"], [(5, 3.7)])
+            with proc:
+                self.assertEqual(proc.wait(timeout=6), 7)
+
+    def test_process_pause_and_recover(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            pressure, proc = self.run_guard(tmp, ["sh", "-c", "echo ready; sleep 1; exit 7"], [(0, 0)])
+            with proc:
                 self.assertEqual(proc.stdout.readline(), b"ready\n")
-                pressure(50)
-                time.sleep(1.3)
+                pressure(50, 12)
+                time.sleep(1.5)
                 self.assertIsNone(proc.poll())
-                pressure(0)
-                self.assertEqual(proc.wait(timeout=4), 7)
+                pressure(5, 3.7)
+                self.assertEqual(proc.wait(timeout=6), 7)
 
     def test_prune_waits_for_backup(self):
         import os

@@ -1,0 +1,22 @@
+# /etc/conf.d/horcrux-io-guard: settings for /usr/sbin/horcrux-io-guard, the
+# pacing wrapper around backup jobs (SIGSTOP/SIGCONT on /proc/pressure/io).
+# Values are PSI avg10 percentages. Uncomment to override; the defaults suit
+# a QLC pool whose idle full pressure sits around 3-6.
+#
+# Hard pause (real starvation; the job is frozen and gets NO run slices):
+#IO_GUARD_SOME_HARD=20
+#IO_GUARD_FULL_HARD=10
+# Soft pause: full >= max(FULL_PAUSE, baseline + FULL_MARGIN). The job then
+# still runs DUTY_SLICE seconds every DUTY_PERIOD seconds, so it always moves.
+#IO_GUARD_FULL_PAUSE=5
+#IO_GUARD_FULL_MARGIN=2
+#IO_GUARD_DUTY_PERIOD=30
+#IO_GUARD_DUTY_SLICE=5
+# Idle baseline: a low percentile of the last BASELINE_WINDOW seconds of
+# samples, capped at BASELINE_CAP_FULL. Set BASELINE_FULL to pin it.
+#IO_GUARD_BASELINE_FULL=
+#IO_GUARD_BASELINE_WINDOW=1800
+#IO_GUARD_BASELINE_CAP_FULL=4
+# Throughput ceiling (MiB/s) and syslog rate limit (seconds per event kind).
+#IO_GUARD_RATE_MB=8
+#IO_GUARD_LOG_INTERVAL=60

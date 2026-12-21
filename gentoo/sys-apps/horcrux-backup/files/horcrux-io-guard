@@ -1,29 +1,200 @@
 #!/usr/bin/env python3
-"""Pace a direct child including cached reads that bypass block I/O limits."""
+"""Pace a direct child including cached reads that bypass block I/O limits.
+
+The child is SIGSTOPped while the host is short of I/O and SIGCONTed when it
+is not.  Pressure thresholds are relative to a measured idle baseline (a low
+percentile of recent /proc/pressure/io samples), so a host whose idle pressure
+is non-zero (QLC pools) never freezes a job for good.  Two states pause it:
+
+  hard  some >= SOME_HARD or full >= FULL_HARD: real starvation, no run slices.
+  soft  full >= max(FULL_PAUSE, baseline + FULL_MARGIN): the job gets a short
+        run slice (DUTY_SLICE s) every DUTY_PERIOD s, so it always moves.
+
+Every pause/resume is logged to syslog (tag horcrux-io-guard), at most once a
+minute per event kind.  Settings: /etc/conf.d/horcrux-io-guard (KEY=value),
+see the shipped file for the list.  Environment variables of the same name
+with the HORCRUX_IO_GUARD_ prefix override it (used by the unit tests).
+"""
+from collections import deque
 from pathlib import Path
+import os
+import re
 import signal
 import subprocess
 import sys
+import syslog
 import time
 
-RATE = 8 * 1024 * 1024
+DEFAULTS = {
+    "SOME_HARD": 20.0,      # some avg10 at/above: hard pause (no slices)
+    "FULL_HARD": 10.0,      # full avg10 at/above: hard pause (no slices)
+    "FULL_PAUSE": 5.0,      # full avg10 floor for a soft pause
+    "FULL_MARGIN": 2.0,     # ... and it must exceed the baseline by this much
+    "FULL_RESUME": 2.0,     # floor of the soft-resume threshold
+    "RESUME_MARGIN": 1.5,   # soft resume below baseline + this
+    "HARD_RELEASE": 0.8,    # leave hard pause below this fraction of the hard limits
+    "BASELINE_SOME": None,  # fixed baselines; unset = measure
+    "BASELINE_FULL": None,
+    "BASELINE_WINDOW": 1800.0,  # seconds of samples the baseline is taken from
+    "BASELINE_PCT": 20.0,       # percentile of those samples
+    "BASELINE_CAP_FULL": 4.0,   # a measured baseline never counts above this
+    "DUTY_PERIOD": 30.0,    # soft pause: seconds between run slices
+    "DUTY_SLICE": 5.0,      # soft pause: length of a run slice
+    "LOG_INTERVAL": 60.0,   # at most one syslog line per event kind per interval
+    "RATE_MB": 8.0,         # pacing ceiling, MiB/s
+    "TICK": 0.1,
+    "SAMPLE": 5.0,          # baseline sampling interval
+}
+CONF = "/etc/conf.d/horcrux-io-guard"
+PSI = "/proc/pressure/io"
+SELF_IO = "/proc/self/io"
+CHILD_IO = "/proc/{pid}/io"
+
+
+def load_config(path=None, environ=None):
+    environ = os.environ if environ is None else environ
+    cfg = dict(DEFAULTS)
+    values = {}
+    path = path or environ.get("HORCRUX_IO_GUARD_CONF", CONF)
+    try:
+        for line in Path(path).read_text().splitlines():
+            m = re.match(r'\s*(?:export\s+)?(?:IO_GUARD_)?([A-Z_]+)=["\']?([^"\'#\s]*)', line)
+            if m:
+                values[m.group(1)] = m.group(2)
+    except OSError:
+        pass
+    for key in DEFAULTS:
+        raw = environ.get("HORCRUX_IO_GUARD_" + key, values.get(key))
+        if raw not in (None, ""):
+            try:
+                cfg[key] = float(raw)
+            except ValueError:
+                pass
+    return cfg
 
 
 def pressure():
-    lines = Path("/proc/pressure/io").read_text().splitlines()
+    lines = Path(os.environ.get("HORCRUX_IO_GUARD_PSI", PSI)).read_text().splitlines()
     return tuple(float(line.split()[1].split("=")[1]) for line in lines)
 
 
-def busy(previous, some, full):
-    if previous:
-        return some >= 8 or full >= 2
-    return some >= 20 or full >= 5
+class Baseline:
+    """Low percentile of recent full/some avg10 samples (idle pressure)."""
+
+    MIN_SAMPLES = 12
+
+    def __init__(self, cfg):
+        self.cfg = cfg
+        self.samples = deque()
+
+    def add(self, now, some, full):
+        self.samples.append((now, some, full))
+        while self.samples and self.samples[0][0] < now - self.cfg["BASELINE_WINDOW"]:
+            self.samples.popleft()
+
+    def _pct(self, idx):
+        vals = sorted(s[idx] for s in self.samples)
+        return vals[int((len(vals) - 1) * self.cfg["BASELINE_PCT"] / 100)]
+
+    def full(self):
+        if self.cfg["BASELINE_FULL"] is not None:
+            return self.cfg["BASELINE_FULL"]
+        if len(self.samples) < self.MIN_SAMPLES:
+            return 0.0  # unknown: be protective (floors apply)
+        return min(self._pct(2), self.cfg["BASELINE_CAP_FULL"])
+
+
+class Governor:
+    """Pure decision logic: step(now, some, full) -> (run, state, reason)."""
+
+    def __init__(self, cfg, baseline):
+        self.cfg = cfg
+        self.baseline = baseline
+        self.state = "run"
+        self.next_slice = 0.0
+        self.slice_end = None
+
+    def limits(self):
+        c = self.cfg
+        base = self.baseline.full()
+        pause = min(max(c["FULL_PAUSE"], base + c["FULL_MARGIN"]), c["FULL_HARD"] * c["HARD_RELEASE"])
+        resume = min(max(c["FULL_RESUME"], base + c["RESUME_MARGIN"]), pause - 0.5)
+        return base, pause, resume
+
+    def step(self, now, some, full):
+        c = self.cfg
+        base, pause, resume = self.limits()
+        hard = some >= c["SOME_HARD"] or full >= c["FULL_HARD"]
+        if self.state == "hard":
+            if some < c["SOME_HARD"] * c["HARD_RELEASE"] and full < c["FULL_HARD"] * c["HARD_RELEASE"]:
+                self.state = "run"
+            else:
+                return False, "hard", f"hard pause: some={some:.1f} full={full:.1f} (release below some<{c['SOME_HARD'] * c['HARD_RELEASE']:.1f} full<{c['FULL_HARD'] * c['HARD_RELEASE']:.1f})"
+        if hard:
+            self.state, self.slice_end = "hard", None
+            return False, "hard", f"hard pause, I/O starvation: some={some:.1f} full={full:.1f} (limits some>={c['SOME_HARD']:.0f} full>={c['FULL_HARD']:.0f})"
+        if self.state == "run":
+            if full >= pause:
+                self.state, self.slice_end = "soft", None
+                self.next_slice = now + c["DUTY_PERIOD"]
+                return False, "soft", f"pause: full={full:.1f} >= {pause:.1f} (baseline {base:.1f}); run slice {c['DUTY_SLICE']:.0f}s every {c['DUTY_PERIOD']:.0f}s"
+            return True, "run", f"run: some={some:.1f} full={full:.1f} (pause at full>={pause:.1f}, baseline {base:.1f})"
+        # soft
+        if full < resume:
+            self.state, self.slice_end = "run", None
+            return True, "run", f"resume: full={full:.1f} < {resume:.1f} (baseline {base:.1f})"
+        if self.slice_end is not None:
+            if now < self.slice_end:
+                return True, "soft", "duty slice"
+            self.slice_end = None
+            self.next_slice = now + c["DUTY_PERIOD"]
+            return False, "soft", f"pause: slice over, full={full:.1f} still >= {resume:.1f}"
+        if now >= self.next_slice:
+            self.slice_end = now + c["DUTY_SLICE"]
+            return True, "soft", f"duty slice: full={full:.1f}, forward progress after {c['DUTY_PERIOD']:.0f}s paused"
+        return False, "soft", "paused"
+
+
+class Logger:
+    """syslog, at most once per LOG_INTERVAL per event kind."""
+
+    def __init__(self, interval, emit=None, clock=time.monotonic):
+        self.interval, self.clock, self.last, self.dropped = interval, clock, {}, {}
+        self.emit = emit or (lambda msg: syslog.syslog(syslog.LOG_NOTICE, msg))
+
+    def event(self, kind, msg):
+        now = self.clock()
+        if kind in self.last and now - self.last[kind] < self.interval:
+            self.dropped[kind] = self.dropped.get(kind, 0) + 1
+            return False
+        n = self.dropped.pop(kind, 0)
+        self.last[kind] = now
+        self.emit(msg + (f" [{n} similar suppressed]" if n else ""))
+        return True
+
+
+def kind_of(run, state, reason):
+    if state == "hard":
+        return "pause-hard"
+    if state == "soft":
+        return "slice-run" if run else "pause-soft"
+    return "resume"
 
 
 def run(argv):
-    if not Path("/proc/self/io").exists():
+    cfg = load_config()
+    if not Path(os.environ.get("HORCRUX_IO_GUARD_SELF_IO", SELF_IO)).exists():
         raise SystemExit("I/O accounting unavailable, refusing unpaced work")
-    while busy(False, *pressure()):
+    syslog.openlog("horcrux-io-guard", syslog.LOG_PID, syslog.LOG_DAEMON)
+    log = Logger(cfg["LOG_INTERVAL"])
+    baseline = Baseline(cfg)
+    gov = Governor(cfg, baseline)
+    rate = cfg["RATE_MB"] * 1024 * 1024
+    while True:  # never start the job into real starvation
+        some, full = pressure()
+        if not (some >= cfg["SOME_HARD"] or full >= cfg["FULL_HARD"]):
+            break
+        log.event("start-wait", f"not starting {argv[0]}: some={some:.1f} full={full:.1f} (hard limits)")
         time.sleep(5)
     child = subprocess.Popen(["nice", "-n", "19", "ionice", "-c", "3", *argv])
     def terminate(signum, frame):
@@ -33,10 +204,11 @@ def run(argv):
 
     for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
         signal.signal(sig, terminate)
-    io = Path(f"/proc/{child.pid}/io")
-    stopped = high = False
+    io = Path(os.environ.get("HORCRUX_IO_GUARD_CHILD_IO", CHILD_IO.format(pid=child.pid)))
+    stopped = False
     last = 0
     stamp = time.monotonic()
+    next_sample = 0.0
     debt = 0
     try:
         while child.poll() is None:
@@ -46,14 +218,20 @@ def run(argv):
                 break
             now = time.monotonic()
             total = int(counters["rchar"]) + int(counters["wchar"])
-            debt = max(0, debt + total - last - RATE * (now - stamp))
+            debt = max(0, debt + total - last - rate * (now - stamp))
             last, stamp = total, now
-            high = busy(high, *pressure())
-            pause = high or debt > RATE / 4
+            some, full = pressure()
+            if now >= next_sample:
+                baseline.add(now, some, full)
+                next_sample = now + cfg["SAMPLE"]
+            want_run, state, reason = gov.step(now, some, full)
+            pause = (not want_run) or debt > rate / 4
             if pause != stopped:
                 child.send_signal(signal.SIGSTOP if pause else signal.SIGCONT)
                 stopped = pause
-            time.sleep(0.1)
+                if not (pause and want_run):  # a debt-only pause is pacing, not pressure
+                    log.event(kind_of(want_run, state, reason), ("pausing " if pause else "resuming ") + f"{argv[0]} pid {child.pid}: {reason}")
+            time.sleep(cfg["TICK"])
     finally:
         if child.poll() is None:
             child.terminate()
