@@ -89,7 +89,7 @@ pub fn ConfigMergeCard() -> impl IntoView {
                 let fs = files.get();
                 let any = fs.iter().any(|f| !f["last"].is_null());
                 if !any {
-                    return view! { <p id="config-merge-none">"No configuration merge has run on this node yet."</p> }.into_view();
+                    return view! { <p id="config-merge-none">"Your configuration has not needed any merge since this node was installed."</p> }.into_view();
                 }
                 fs.into_iter().filter(|f| !f["last"].is_null()).map(|f| {
                     let last = f["last"].clone();
