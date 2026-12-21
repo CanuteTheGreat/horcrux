@@ -155,7 +155,9 @@ async fn sandbox_ids() -> Vec<String> {
 async fn launched_meanwhile(before: &[String]) -> Option<Session> {
     let mut idle = 0;
     for _ in 0..60 {
-        let all = api::fetch_json::<Vec<Session>>("/api/sandbox").await.unwrap_or_default();
+        let all = api::fetch_json::<Vec<Session>>("/api/sandbox")
+            .await
+            .unwrap_or_default();
         match all.into_iter().find(|s| !before.contains(&s.id)) {
             Some(session) if session.start_ms > 0 => return Some(session),
             Some(_) => {}
