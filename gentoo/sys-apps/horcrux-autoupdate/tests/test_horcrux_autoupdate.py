@@ -848,6 +848,261 @@ class RestartServices(Base):
         self.assertFalse([c for c in self.calls if c[:1] == ["emerge"]])
 
 
+INCUS_INITD_OK = """#!/sbin/openrc-run
+stop() {
+	if [ "${RC_CMD}" = restart ]; then
+		start-stop-daemon --stop --quiet -p "${PIDFILE}"
+	else
+		start-stop-daemon --stop --quiet -R SIGPWR/40 -p "${PIDFILE}"
+	fi
+}
+"""
+
+
+class IncusRestart(Base):
+    """an incus upgrade leaves the old incusd running and `incus exec` broken for every instance: restart it without ending an instance"""
+
+    def setUp(self):
+        super().setUp()
+        self.m.SLEEP = lambda s: None
+        self.m.other_emerge_running = lambda: False
+        self.initd = os.path.join(self.t.name, "incus.initd")
+        with open(self.initd, "w") as f:
+            f.write(INCUS_INITD_OK)
+        self.m.INCUS_INITD = self.initd
+        # the simulated host: what `incus` answers and what a restart changes
+        self.host = {"running": "7.7", "installed": "7.8", "instances": ["vault", "web"], "exec_ok_stale": False, "exec_ok_fresh": True,
+                     "restarted": False, "restart_rc": 0, "drop_instance_on_restart": None}
+        self.execs = []
+        self.m.guest_power_pass_running = lambda: False
+
+    def proc(self, pid, exe, args, maps=""):
+        d = os.path.join(self.m.PROC, str(pid))
+        os.makedirs(d, exist_ok=True)
+        os.symlink(exe, os.path.join(d, "exe"))
+        with open(os.path.join(d, "cmdline"), "wb") as f:
+            f.write(b"\0".join(a.encode() for a in args) + b"\0")
+        with open(os.path.join(d, "maps"), "w") as f:
+            f.write(maps)
+
+    def stale_incusd(self):
+        self.proc(300, "/usr/sbin/incusd (deleted)", ["/usr/sbin/incusd", "--group", "incus-admin"])
+
+    def fresh_incusd(self):
+        shutil_rm = __import__("shutil").rmtree
+        shutil_rm(os.path.join(self.m.PROC, "300"), ignore_errors=True)
+        self.proc(301, "/usr/sbin/incusd", ["/usr/sbin/incusd", "--group", "incus-admin"])
+
+    def fake_sh(self, argv, log=None, timeout=None, env=None, full=False, stall=None):
+        rc, lines = super().fake_sh(argv, log, timeout, env, full, stall)
+        h, key = self.host, " ".join(argv)
+        if key == "incus version":
+            return 0, ["Client version: " + h["installed"], "Server version: " + h["running"]]
+        if key == "incus --version":
+            return 0, [h["installed"]]
+        if argv[:2] in (["rc-service", "incus"], ["systemctl", "restart"]) and argv[-1:] in (["restart"], ["incus.service"]):
+            if h["restart_rc"] == 0:
+                h["restarted"], h["running"] = True, h["installed"]
+                if h["drop_instance_on_restart"]:
+                    h["instances"].remove(h["drop_instance_on_restart"])
+                self.fresh_incusd()
+            return h["restart_rc"], ["boom"] if h["restart_rc"] else []
+        if key.startswith("incus list"):
+            return 0, [f"{n},RUNNING,CONTAINER,default" for n in h["instances"]] + ["stopped1,STOPPED,CONTAINER,default"]
+        if argv[:2] == ["incus", "exec"]:
+            self.execs.append(argv)
+            ok = h["exec_ok_fresh"] if h["restarted"] else h["exec_ok_stale"]
+            return (0, []) if ok else (1, ["Error: Failed to retrieve PID of executing child process"])
+        return rc, lines
+
+    def restarts(self):
+        return [c for c in self.calls if c[:2] == ["rc-service", "incus"] or c[:2] == ["systemctl", "restart"]]
+
+    def test_replaced_incusd_restarted_the_openrc_way_and_exec_proven(self):
+        self.stale_incusd()
+        summary, pending = self.m.restart_incus(self.conf())
+        self.assertEqual(self.restarts(), [["rc-service", "incus", "restart"]])
+        self.assertIsNone(pending)
+        self.assertIn("restarted incus (now 7.8; instances kept 2/2, exec ok in vault)", summary)
+        self.assertEqual(self.execs, [["incus", "exec", "vault", "--project", "default", "--", "true"]])
+        # order: the restart comes before waitready and the exec probe
+        order = [" ".join(c[:3]) for c in self.calls if c[0] in ("rc-service", "incus") and c[1] in ("incus", "admin", "exec")]
+        self.assertLess(order.index("rc-service incus restart"), order.index("incus admin waitready"))
+        self.assertLess(order.index("incus admin waitready"), order.index("incus exec vault"))
+
+    def test_systemd_uses_systemctl_restart(self):
+        self.assertEqual(self.m.incus_restart_argv("systemd"), ["systemctl", "restart", "incus.service"])
+        self.assertEqual(self.m.incus_restart_argv("openrc"), ["rc-service", "incus", "restart"])
+        self.m.init_system = lambda: "systemd"
+        self.stale_incusd()
+        self.out["show -p KillMode"] = "process"
+        summary, pending = self.m.restart_incus(self.conf())
+        self.assertEqual(self.restarts(), [["systemctl", "restart", "incus.service"]])
+        self.assertIsNone(pending, summary)
+
+    def test_systemd_unit_that_kills_the_instances_is_refused(self):
+        self.m.init_system = lambda: "systemd"
+        self.stale_incusd()
+        self.out["show -p KillMode"] = "control-group"
+        summary, pending = self.m.restart_incus(self.conf())
+        self.assertEqual(self.restarts(), [])
+        self.assertTrue(summary.startswith("restart failed: incus not restarted"))
+
+    def test_nothing_to_do_when_in_step(self):
+        self.host["running"] = "7.8"
+        self.proc(301, "/usr/sbin/incusd", ["/usr/sbin/incusd", "--group", "incus-admin"])
+        self.assertEqual(self.m.restart_incus(self.conf()), ("nothing to restart", None))
+        self.assertEqual(self.restarts(), [])
+
+    def test_no_incusd_no_incus_calls(self):
+        self.assertEqual(self.m.restart_incus(self.conf()), ("nothing to restart", None))
+        self.assertEqual(self.m.drift_findings(), [])
+        self.assertEqual([c for c in self.calls if c[0] == "incus"], [])
+
+    def test_helper_processes_with_the_old_program_are_not_drift(self):
+        # incusd re-executes itself per instance (forkproxy/forkfile) and those keep the old file while the instance runs
+        self.host["running"] = "7.8"
+        self.proc(301, "/usr/sbin/incusd", ["/usr/sbin/incusd", "--group", "incus-admin"])
+        self.proc(400, "/usr/sbin/incusd (deleted)", ["/usr/sbin/incusd", "forkproxy", "--", "x"])
+        self.assertEqual(self.m.incus_drift(), [])
+
+    def test_lxc_monitor_processes_are_not_the_daemon(self):
+        # seen on a real host: every running container's `[lxc monitor]` process is the incusd binary under a process title, and it keeps the
+        # old (deleted) program for as long as the container runs, so it would flag drift forever after a correct restart
+        self.host["running"] = "7.8"
+        self.proc(301, "/usr/sbin/incusd", ["/usr/sbin/incusd", "--group", "incus-admin"])
+        self.proc(5336, "/usr/sbin/incusd (deleted)", ["[lxc monitor] /var/lib/incus/containers vault"],
+                  maps="7f00-7f01 r-xp 0 08:01 5 /usr/lib64/liblxc.so.1.8.0 (deleted)\n")
+        self.assertEqual(self.m.incus_drift(), [])
+        self.assertEqual(self.m.drift_findings(), [])
+
+    def test_version_drift_alone_triggers(self):
+        self.proc(301, "/usr/sbin/incusd", ["/usr/sbin/incusd"])  # program file not marked replaced
+        reasons = self.m.incus_drift()
+        self.assertEqual(reasons, ["running incusd 7.7, installed 7.8"])
+
+    def test_replaced_liblxc_triggers(self):
+        self.host["running"] = "7.8"
+        self.proc(301, "/usr/sbin/incusd", ["/usr/sbin/incusd"], maps="7f00-7f01 r-xp 0 08:01 5 /usr/lib64/liblxc.so.1.8.0 (deleted)\n")
+        self.assertIn("replaced liblxc", self.m.incus_drift()[0])
+
+    def test_openrc_script_without_a_preserving_restart_is_refused(self):
+        with open(self.initd, "w") as f:
+            f.write("stop() {\n\tstart-stop-daemon --stop -R SIGPWR/40\n}\n")
+        self.stale_incusd()
+        summary, pending = self.m.restart_incus(self.conf())
+        self.assertEqual(self.restarts(), [])
+        self.assertTrue(summary.startswith("restart failed: incus not restarted"))
+        self.assertEqual(summary, pending)
+
+    def test_exec_still_broken_after_restart_is_a_failure(self):
+        self.stale_incusd()
+        self.host["exec_ok_fresh"] = False
+        summary, pending = self.m.restart_incus(self.conf())
+        self.assertTrue(summary.startswith("restart failed: incus: `incus exec vault -- true` fails"), summary)
+        self.assertEqual(summary, pending)
+
+    def test_an_instance_that_stopped_during_the_restart_is_a_failure(self):
+        self.stale_incusd()
+        self.host["drop_instance_on_restart"] = "web"
+        summary, _ = self.m.restart_incus(self.conf())
+        self.assertIn("instances not running after the restart: web", summary)
+
+    def test_restart_command_failing_is_a_failure(self):
+        self.stale_incusd()
+        self.host["restart_rc"] = 1
+        summary, _ = self.m.restart_incus(self.conf())
+        self.assertIn("incus restart rc=1", summary)
+
+    def test_no_running_instance_still_restarts_and_says_so(self):
+        self.stale_incusd()
+        self.host["instances"] = []
+        summary, pending = self.m.restart_incus(self.conf())
+        self.assertIn("no running instance to exec into", summary)
+        self.assertIsNone(pending)
+        self.assertEqual(self.execs, [])
+
+    def test_vms_are_probed_last(self):
+        self.stale_incusd()
+        base = self.fake_sh
+
+        def listing(argv, *a, **k):
+            if " ".join(argv).startswith("incus list"):
+                return 0, ["vm1,RUNNING,VIRTUAL-MACHINE,default", "ct1,RUNNING,CONTAINER,default"]
+            return base(argv, *a, **k)
+        self.m.sh = listing
+        self.m.restart_incus(self.conf())
+        self.assertEqual(self.execs[0][2], "ct1")
+
+    def test_disabled_and_guest_power_pass(self):
+        self.stale_incusd()
+        self.assertEqual(self.m.restart_incus(self.conf(INCUS_RESTART_ENABLED="no")), ("disabled", None))
+        self.m.guest_power_pass_running = lambda: True
+        summary, pending = self.m.restart_incus(self.conf())
+        self.assertTrue(summary.startswith("waiting: incus"))
+        self.assertEqual(self.restarts(), [])
+        self.assertTrue(pending)
+
+    def test_lxcfs_is_flagged_and_never_restarted(self):
+        self.proc(500, "/usr/bin/lxcfs (deleted)", ["/usr/bin/lxcfs", "/var/lib/lxcfs"])
+        self.host["running"] = "7.8"
+        self.proc(301, "/usr/sbin/incusd", ["/usr/sbin/incusd"])
+        self.assertEqual(self.m.restart_all(self.conf(), force=True), ("nothing to restart", None))
+        self.assertFalse([c for c in self.calls if "lxcfs" in " ".join(c)])
+        f = self.m.drift_findings()
+        self.assertEqual([s for s, _ in f], [1])
+        self.assertIn("lxcfs", f[0][1])
+        self.assertIn("never restarted", f[0][1])
+        self.assertEqual(self.m.check_result(self.conf(), {"result": "ok", "last_success": int(time.time())}, False, f)[0], 1)
+
+    def test_check_is_critical_when_incus_drift_persists(self):
+        self.stale_incusd()
+        st = {"result": "ok", "last_success": int(time.time()), "pending": 0}
+        f = self.m.drift_findings()
+        self.assertEqual(f[0][0], 1)  # just upgraded: the hourly trigger has not run yet
+        code, text = self.m.check_result(self.conf(), st, False, f)
+        self.assertEqual(code, 1)
+        self.assertIn("incus daemon is not the installed version", text)
+        self.m.record_restart("restart failed: incus: x", "restart failed: incus: x")
+        self.assertEqual(self.m.drift_findings()[0][0], 2)
+        self.assertEqual(self.m.check_result(self.conf(ENABLED="no"), {}, False, self.m.drift_findings())[0], 2)  # also with updates switched off
+        self.m.record_restart("", None)
+        with open(os.path.join(self.m.STATE_DIR, "restart-pending"), "w") as fh:
+            fh.write(f"{int(time.time()) - 3 * 3600} waiting: incus\n")
+        self.assertEqual(self.m.drift_findings()[0][0], 2)  # waiting for 3 h
+
+    def test_restart_all_combines_manager_and_incus(self):
+        self.stale_incusd()
+        self.proc(100, "/usr/bin/horcrux-api (deleted)", ["/usr/bin/horcrux-api"])
+        os.makedirs(os.path.join(self.m.CGROUP, "openrc.horcrux-api"))
+        with open(os.path.join(self.m.CGROUP, "openrc.horcrux-api", "cgroup.procs"), "w") as f:
+            f.write("100\n")
+        base = self.fake_sh
+
+        def sh2(argv, *a, **k):
+            r = base(argv, *a, **k)
+            if argv[-1:] == ["restart"] and "horcrux-api" in argv[0]:
+                shutil_rm = __import__("shutil").rmtree
+                shutil_rm(os.path.join(self.m.PROC, "100"))
+                self.proc(101, "/usr/bin/horcrux-api", ["/usr/bin/horcrux-api"])
+                with open(os.path.join(self.m.CGROUP, "openrc.horcrux-api", "cgroup.procs"), "w") as f:
+                    f.write("101\n")
+            return r
+        self.m.sh = sh2
+        summary, pending = self.m.restart_all(self.conf(RESTART_IDLE="no"))
+        self.assertIsNone(pending, summary)
+        self.assertIn("restarted horcrux-api", summary)
+        self.assertIn("restarted incus", summary)
+
+    def test_restart_all_failure_is_one_failed_line(self):
+        self.stale_incusd()
+        self.host["exec_ok_fresh"] = False
+        summary, pending = self.m.restart_all(self.conf())
+        self.assertTrue(summary.startswith("restart failed: incus:"))
+        self.assertEqual(summary, pending)
+
+
+
 class Zfs24Migration(Base):
     """OpenZFS 2.3 -> 2.4: the image's pair mask and the world entry of the retired sys-fs/zfs-kmod are undone once, nothing else"""
     MASK = "# keep zfs and zfs-kmod a matching pair (stable zfs-kmod lags the ~arch zfs userland)\n>=sys-fs/zfs-2.4\n>=sys-fs/zfs-kmod-2.4\n"

@@ -11,7 +11,8 @@
 One run: lock, `emaint sync -a`, boot-environment snapshot (ZFS root), `emerge --update --changed-use --newuse --deep @world` (--with-bdeps=y, the default; WITH_BDEPS=no selects --with-bdeps=n; CHANGED_USE=no drops --changed-use) (binary packages from the
 binhost preferred, source build as the fallback), a guarded `emerge --depclean`, `@preserved-rebuild`, `etc-update --preen`. Low CPU and I/O priority.
 After the update, a Horcrux service whose program was replaced (horcrux-api) is restarted so the new code runs; its guests keep running,
-and it waits while a client is connected (checked again hourly). Results land in STATE_DIR (status.json, failed, reboot-required) and LOG_DIR (one log per run). A new kernel, microcode or other package that
+and it waits while a client is connected (checked again hourly). The same goes for incusd after an incus/lxc upgrade
+(restarted the instance-preserving way, then `incus exec` is proven; a stale lxcfs is only flagged, `check` reports both). Results land in STATE_DIR (status.json, failed, reboot-required) and LOG_DIR (one log per run). A new kernel, microcode or other package that
 needs a reboot is recorded in `reboot-required` (also /run/reboot-required); nothing is rebooted and nothing pops up.
 Policy and knobs: /etc/horcrux/autoupdate.conf (docs/design/autoupdate.md in the repository).
 """
@@ -84,6 +85,8 @@ DEFAULTS = {
     "RESTART_PROGRAMS": "/usr/bin/horcrux-api",  # what counts as the service's own program (everything else in its cgroup = its guests)
     "RESTART_IDLE": "yes",        # yes: wait while a client (web UI, API, console viewer) is connected; the hourly trigger retries
     "RESTART_WAIT_SECS": "90",    # how long the restarted service may take to run again
+    "INCUS_RESTART_ENABLED": "yes",  # an update replaced incus (or liblxc under it): restart incusd the instance-preserving way, then prove `incus exec`
+    "INCUS_WAIT_SECS": "120",     # how long the restarted incusd may take to answer
     "REBOOT_PACKAGES": "sys-kernel/gentoo-kernel sys-kernel/gentoo-kernel-bin sys-kernel/vanilla-kernel sys-kernel/vanilla-kernel-bin "
                        "sys-kernel/linux-firmware sys-firmware/intel-microcode sys-fs/zfs sys-fs/zfs-kmod x11-drivers/nvidia-drivers sys-apps/systemd",
     # kernel-module packages: built against the installed kernel tree. A binary package of them is only right for the binhost's binary kernel
@@ -498,6 +501,7 @@ def alive(pid):
 
 
 RC_CONF = os.environ.get("HX_AU_RC_CONF", "/etc/rc.conf")
+INCUS_GRACE = 2 * 3600  # an incus restart that has not happened for this long turns the check critical
 
 
 def guests_survive_restart(svc, init=None, runner=None):
@@ -577,6 +581,215 @@ def restart_replaced(conf, log=None, runner=None, force=False, wait=None):
     if failed:
         return "restart failed: " + "; ".join(failed), "restart failed: " + "; ".join(failed)
     return "restarted " + ", ".join(done), None
+
+
+# ---------------------------------------------------------------- incus: a stale daemon breaks `incus exec` for every instance
+#
+# An incus (or lxc) upgrade replaces incusd on disk, but the running daemon keeps the old code and the old liblxc. A client of the new version
+# then talks to a daemon of the old one and `incus exec` / `incus shell` fail for EVERY instance ("Failed to retrieve PID of executing child
+# process") until the daemon is restarted. The restart must keep the instances running: OpenRC `rc-service incus restart` (the init script
+# SIGTERMs incusd on restart, a plain stop shuts the instances down) and systemd `systemctl restart incus` (KillMode=process, the socket
+# keeps clients queued). Afterwards `incus exec <running instance> -- true` must work, else the restart is reported as failed.
+# lxcfs is different: restarting it breaks the /proc views of every running container, so it is only FLAGGED (check / restart.log), never restarted.
+
+INCUS_INITD = os.environ.get("HX_AU_INCUS_INITD", "/etc/init.d/incus")
+
+
+def main_daemon_procs(name, skip_subcommands=False):
+    """[(pid, exe path, replaced, cmdline args)] of the main `name` daemon processes. incusd re-executes itself for per-instance helpers
+    (`incusd forkproxy ...`, `forkfile`) and liblxc's `[lxc monitor]` processes: those keep the old program for as long as their instance runs and are not the daemon
+    (skip_subcommands; lxcfs takes its mount point as the first argument, so it must not use that filter)."""
+    out = []
+    try:
+        pids = [p for p in os.listdir(PROC) if p.isdigit()]
+    except OSError:
+        return out
+    for p in pids:
+        path, replaced = proc_exe(int(p))
+        if os.path.basename(path or "") != name:
+            continue
+        try:
+            with open(os.path.join(PROC, p, "cmdline"), "rb") as f:
+                args = [a.decode(errors="replace") for a in f.read().split(b"\0") if a]
+        except OSError:
+            continue
+        if not args or os.path.basename(args[0]) != name:
+            continue  # liblxc's per-container `[lxc monitor] /var/lib/incus/containers <name>` runs the incusd binary under a process title
+        if skip_subcommands and len(args) > 1 and not args[1].startswith("-"):
+            continue  # a subcommand: helper process
+        out.append((int(p), path, replaced, args))
+    return out
+
+
+def maps_replaced(pid, needle):
+    """True when the process still maps a library whose file was replaced (liblxc.so.1 (deleted))"""
+    try:
+        with open(os.path.join(PROC, str(pid), "maps")) as f:
+            return any(needle in ln and "(deleted)" in ln for ln in f)
+    except OSError:
+        return False
+
+
+def parse_server_version(lines):
+    for ln in lines:
+        k, _, v = ln.partition(":")
+        if k.strip().lower() == "server version":
+            return v.strip()
+    return None
+
+
+def incus_versions(runner=None):
+    """(running daemon version, installed client/binary version); None for what cannot be read"""
+    runner = runner or sh
+    rc, out = runner(["incus", "version"], None, timeout=30)
+    running = parse_server_version(out) if rc == 0 else None
+    rc, out = runner(["incus", "--version"], None, timeout=30)
+    installed = (out[-1].strip() if out else None) if rc == 0 else None
+    return running, installed
+
+
+def incus_drift(runner=None):
+    """why the running incusd is not the installed one: a list of reasons (empty = in step, or no incusd running)"""
+    daemons = main_daemon_procs("incusd", skip_subcommands=True)
+    if not daemons:
+        return []
+    reasons = []
+    for pid, path, replaced, _ in daemons:
+        if replaced:
+            reasons.append(f"incusd (pid {pid}) runs a replaced program file")
+        if maps_replaced(pid, "liblxc"):
+            reasons.append(f"incusd (pid {pid}) runs with a replaced liblxc")
+    running, installed = incus_versions(runner)
+    if running and installed and running != installed:
+        reasons.append(f"running incusd {running}, installed {installed}")
+    return reasons
+
+
+def lxcfs_stale():
+    """lxcfs whose program was replaced: flagged only (restarting it breaks /proc in every running container)"""
+    return [pid for pid, _, replaced, _ in main_daemon_procs("lxcfs") if replaced]
+
+
+def incus_instances(runner):
+    """[(name, project, type)] of running instances, containers first (a VM needs its guest agent for exec)"""
+    rc, out = runner(["incus", "list", "--all-projects", "--format", "csv", "-c", "nstP"], None, timeout=60)
+    found = []
+    if rc == 0:
+        for ln in out:
+            f = ln.strip().split(",")
+            if len(f) >= 4 and f[1].upper() == "RUNNING":
+                found.append((f[0], f[3], f[2].lower()))
+    return sorted(found, key=lambda x: x[2] != "container")
+
+
+def incus_restart_argv(init=None):
+    if (init or init_system()) == "systemd":
+        return ["systemctl", "restart", "incus.service"]
+    return ["rc-service", "incus", "restart"]
+
+
+def incus_restart_unsafe(init=None, runner=None):
+    """None when a restart keeps the instances running, else why it would not"""
+    init = init or init_system()
+    if init == "openrc":
+        try:
+            text = open(INCUS_INITD).read()
+        except OSError as e:
+            return f"cannot read {INCUS_INITD}: {e}"
+        if "RC_CMD" not in text or "restart" not in text:
+            return f"{INCUS_INITD} has no instance-preserving restart (a plain stop shuts every instance down)"
+    return guests_survive_restart("incus", init=init, runner=runner)
+
+
+def restart_incus(conf, log=None, runner=None, force=False, wait=None):
+    """restart incusd when it is not the installed one, keep every instance running and prove `incus exec` works. Returns (summary, pending)"""
+    runner = runner or sh
+    if not yes(conf["INCUS_RESTART_ENABLED"]):
+        return "disabled", None
+    reasons = incus_drift(runner)
+    if not reasons:
+        return "nothing to restart", None
+    wait = int(conf["INCUS_WAIT_SECS"]) if wait is None else wait
+    if not force and guest_power_pass_running():
+        return "waiting: incus (a guest power pass is running)", "incus: a guest power pass is running"
+    unsafe = incus_restart_unsafe(runner=runner)
+    if unsafe:
+        msg = f"incus not restarted: {unsafe}"
+        return "restart failed: " + msg, "restart failed: " + msg
+    if log:
+        log.write("restart incus: " + "; ".join(reasons) + "\n")
+    before = incus_instances(runner)
+    if log:
+        log.write(f"restart incus: {len(before)} running instance(s) before: {' '.join(n for n, _, _ in before) or '-'}\n")
+    rc, tail = runner(incus_restart_argv(), log, timeout=wait + 60)
+    problems = []
+    if rc != 0:
+        problems.append(f"incus restart rc={rc}: {' | '.join(tail[-2:])}")
+    rc, tail = runner(["incus", "admin", "waitready", f"--timeout={wait}"], log, timeout=wait + 30)
+    if rc != 0:
+        problems.append(f"incusd not ready after {wait}s: {' | '.join(tail[-2:])}")
+    after = incus_instances(runner) if not problems else []
+    lost = sorted({n for n, _, _ in before} - {n for n, _, _ in after}) if not problems else []
+    if lost:
+        problems.append(f"instances not running after the restart: {' '.join(lost)}")
+    still = incus_drift(runner) if not problems else []
+    if still:
+        problems.append("still stale after the restart: " + "; ".join(still))
+    probe = None
+    if not problems and after:
+        # prefer an instance that was running before: that is the one the old daemon could no longer exec into
+        names = {n for n, _, _ in before}
+        name, project, _ = next((i for i in after if i[0] in names), after[0])
+        probe = name
+        rc, tail = runner(["incus", "exec", name, "--project", project, "--", "true"], log, timeout=60)
+        if rc != 0:
+            problems.append(f"`incus exec {name} -- true` fails after the restart: {' | '.join(tail[-2:])}")
+    if problems:
+        msg = "incus: " + "; ".join(problems)
+        if log:
+            log.write("restart incus: FAILED " + msg + "\n")
+        return "restart failed: " + msg, "restart failed: " + msg
+    running, installed = incus_versions(runner)
+    how = f"exec ok in {probe}" if probe else "no running instance to exec into"
+    summary = f"restarted incus (now {running or installed or '?'}; instances kept {len(before) - len(lost)}/{len(before)}, {how})"
+    if log:
+        log.write("restart incus: " + summary + "\n")
+    return summary, None
+
+
+def restart_all(conf, log=None, runner=None, force=False):
+    """restart_replaced (horcrux-api ...) + restart_incus: one summary, one pending reason"""
+    results = [restart_replaced(conf, log, runner, force=force), restart_incus(conf, log, runner, force=force)]
+    quiet = ("nothing to restart", "disabled")
+    parts = [(s, p) for s, p in results if s not in quiet]
+    if not parts:
+        return ("disabled", None) if all(s == "disabled" for s, _ in results) else ("nothing to restart", None)
+    fails = [s[len("restart failed: "):] for s, _ in parts if s.startswith("restart failed: ")]
+    if fails:
+        msg = "restart failed: " + "; ".join(fails)
+        return msg, msg
+    pend = [p for _, p in parts if p]
+    return "; ".join(s for s, _ in parts), ("; ".join(pend) if pend else None)
+
+
+def drift_findings(runner=None):
+    """[(severity 1/2, text)] for `check`: a stale incusd (critical: `incus exec` is broken for every instance) and a stale lxcfs (warning)"""
+    out = []
+    try:
+        reasons = incus_drift(runner)
+    except Exception:  # a health check never crashes on an odd host
+        reasons = []
+    if reasons:
+        since, why = restart_pending()
+        failed = bool(since) and "incus" in (why or "") and why.startswith("restart failed")
+        sev = 2 if failed or (since and now() - since > INCUS_GRACE) else 1
+        out.append((sev, "incus daemon is not the installed version, instances cannot be exec'd into until it is restarted "
+                         "(`horcrux-autoupdate restart-services --now`): " + "; ".join(reasons)))
+    stale = lxcfs_stale()
+    if stale:
+        out.append((1, f"lxcfs (pid {stale[0]}) still runs a replaced program: flagged only, never restarted automatically "
+                       "(restarting it breaks /proc in running containers); restart it when the instances can be stopped, or at the next reboot"))
+    return out
 
 
 def record_restart(summary, pending):
@@ -1108,7 +1321,7 @@ def do_run(conf, reason="manual", runner=None):
             if failed_step is None:
                 st["config_updates_pending"] = count_config_updates()
             # the update replaced the manager's program: run the new one (guests keep running; waits while somebody uses it)
-            summary, pending = restart_replaced(conf, log, runner)
+            summary, pending = restart_all(conf, log, runner)
             st["steps"]["restart"] = summary
             record_restart(summary, pending)
             log.write(f"restart: {summary}\n")
@@ -1224,7 +1437,7 @@ def restart_only(conf, force=False, quiet=True):
             return 0  # a merge may be replacing the program right now
         os.makedirs(LOG_DIR, exist_ok=True)
         with open(os.path.join(LOG_DIR, "restart.log"), "a") as log:
-            summary, pending = restart_replaced(conf, log, force=force)
+            summary, pending = restart_all(conf, log, force=force)
             if summary != "nothing to restart" or restart_pending()[0]:
                 log.write(f"{iso(now())} {summary}\n")
         record_restart(summary, pending)
@@ -1281,8 +1494,16 @@ def cmd_run(a, only_if_due):
     return 0 if st["result"] == "ok" else 1
 
 
-def check_result(conf, st, rb=None):
-    """(code, text) for `check`"""
+def check_result(conf, st, rb=None, drift=None):
+    """(code, text) for `check`; drift: findings of drift_findings() (a stale incusd / lxcfs), they raise the level and add to the text"""
+    code, text = update_result(conf, st, rb)
+    for sev, msg in drift or []:
+        code = max(code, sev)
+        text += "; " + msg
+    return code, text
+
+
+def update_result(conf, st, rb=None):
     if not yes(conf["ENABLED"]):
         return 0, "autoupdate disabled by configuration"
     if not st:
@@ -1345,7 +1566,7 @@ def main(argv=None):
               "\n".join(f"{k}: {v}" for k, v in sorted(st.items())) or "no run yet")
         return 0
     if a.cmd == "check":
-        code, text = check_result(read_conf(), st, needed)
+        code, text = check_result(read_conf(), st, needed, drift_findings())
         print(text)
         return code
     if a.cmd == "pending":

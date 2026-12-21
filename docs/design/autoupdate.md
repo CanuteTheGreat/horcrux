@@ -40,6 +40,26 @@ web UI, API, console relay; or a client on one of its unix sockets: local viewer
 `RESTART_IDLE=no` drops the wait, `horcrux-autoupdate restart-services [--now]` runs the step by hand, `RESTART_SERVICES_ENABLED=no`
 turns it off. A waiting restart is in `restart-pending`, `status` and `check` (warning after `STALE_DAYS`, or when a restart failed).
 
+
+## Restarting incusd after an incus/lxc update
+
+An incus (or lxc) upgrade replaces `incusd` and liblxc on disk, but the running daemon keeps the old code. A new `incus` client against the old
+daemon fails `incus exec` / `incus shell` for EVERY instance ("Failed to retrieve PID of executing child process") until the daemon is
+restarted (2026-12-20: incus 7.7 -> 7.8). The same step that restarts the manager therefore also handles incus: when the main `incusd` process
+runs a replaced program file or a replaced liblxc, or `incus version` shows a server version other than the installed binary's, it runs
+OpenRC `rc-service incus restart` (the init script SIGTERMs the daemon on `restart`; a plain stop would shut the instances down, so a script
+without that path is refused) or systemd `systemctl restart incus.service` (refused unless `KillMode=process|none`; socket activation keeps
+clients queued). It then waits for `incus admin waitready`, checks that every instance that ran before still runs, and requires
+`incus exec <running instance> -- true` to work (containers are probed before VMs). Anything else is `restart failed: incus: ...`, logged
+in `restart.log`, syslog and `status`, and `check` goes critical. Per-container helpers (`[lxc monitor]`, `incusd forkproxy`) run the same
+binary and keep the old program while their instance runs: they never count as drift. `INCUS_RESTART_ENABLED=no` turns it off.
+
+**lxcfs is never restarted automatically.** Restarting it breaks the /proc views of the running containers. A running lxcfs whose program was
+replaced is only reported by `check` (warning), until it is restarted by hand when the instances can be stopped, or at the next reboot.
+
+`check` evaluates this live, also with `ENABLED=no`: stale incusd = warning until the hourly restart ran, critical after 2 h or a failed
+restart. Rustinion already runs `horcrux-autoupdate check` on Horcrux hosts, so the alert reaches the agents without a separate detector.
+
 ## Reboots
 Never executed. A new kernel, microcode, ZFS module, NVIDIA driver or systemd update is written to
 `/var/lib/horcrux-autoupdate/reboot-required` (one reason per line) and `/run/reboot-required`. A later boot clears the marker.
@@ -55,4 +75,4 @@ wire it into a health check or a Rustinion custom check. Nothing is mailed.
 `/etc/horcrux/autoupdate.conf` (all optional; see the file). `ENABLED=no` turns it off. Machine-specific values belong in a private overlay, not here.
 
 ## Tests
-`gentoo/sys-apps/horcrux-autoupdate/tests` (unit, no Portage; fake /proc + cgroup trees for the restart step) and `tools/vmtest/scenarios/autoupdate_openrc.py` (OpenRC guest, real KVM: run, lock, failed marker, reboot marker, crond trigger, with stand-in portage tools). The restart step is also exercised on a real installed host in `tools/vmtest/scenarios/host_shutdown_save.py` (a running VM keeps its QEMU process and memory across the restart, OpenRC and systemd). The systemd units are checked by `gentoo/ci/check-init-parity.py` and `systemd-analyze`.
+`gentoo/sys-apps/horcrux-autoupdate/tests` (unit, no Portage; fake /proc + cgroup trees for the restart step) and `tools/vmtest/scenarios/autoupdate_incus_openrc.py` (a fake incus upgraded under the real OpenRC restart semantics: exec breaks, restart keeps every instance PID, exec proven, lxcfs untouched) and `tools/vmtest/scenarios/autoupdate_openrc.py` (OpenRC guest, real KVM: run, lock, failed marker, reboot marker, crond trigger, with stand-in portage tools). The restart step is also exercised on a real installed host in `tools/vmtest/scenarios/host_shutdown_save.py` (a running VM keeps its QEMU process and memory across the restart, OpenRC and systemd). The systemd units are checked by `gentoo/ci/check-init-parity.py` and `systemd-analyze`.
