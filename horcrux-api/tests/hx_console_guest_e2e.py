@@ -438,15 +438,24 @@ def windows(browser):
         # GDI route (notepad /pt, which opens the queue by name) when it does, and say what the
         # guest has so a real "no printer" is visible in the failure.
         return gexec(vm, "powershell.exe", ["-NoProfile", "-Command",
-                     "$ErrorActionPreference = 'Continue'; wevtutil.exe sl Microsoft-Windows-PrintService/Operational /e:true 2>&1 | Out-Null; $p = Join-Path $env:TEMP 'p.txt'; "
+                     "$ErrorActionPreference = 'Continue'; wevtutil.exe sl Microsoft-Windows-PrintService/Operational /e:true 2>&1 | Out-Null; $p = 'C:\\Users\\Public\\hxprint.txt'; "
                      "Set-Content -Path $p -Value 'Horcrux Console print test'; "
                      "$d = (whoami) + ' | spooler ' + (Get-Service Spooler).Status + ' | drivers ' + ((Get-PrinterDriver | ForEach-Object { $_.Name }) -join ',') + ' | ' + ((Get-Printer | ForEach-Object { $_.Name + '/' + $_.DriverName + '/' + $_.PortName + '/' + $_.PrinterStatus }) -join '; ') + ' | feature ' + ((Get-WindowsOptionalFeature -Online -FeatureName Printing-PrintToPDFServices-Features -ErrorAction SilentlyContinue).State); "
                      "if (-not (Get-Printer -Name Horcrux -ErrorAction SilentlyContinue)) { try { Add-PrinterDriver -Name 'Microsoft Print To PDF' -ErrorAction Stop; $d += ' | Add-PrinterDriver ok' } catch { $d += ' | Add-PrinterDriver: ' + $_.Exception.Message }; "
                      "$d += ' | services ' + ((Get-Service | Where-Object { $_.Name -like '*orcrux*' } | ForEach-Object { $_.Name + '=' + $_.Status }) -join ',') + ' | inf ' + ((Get-ChildItem C:\\Windows\\System32\\DriverStore\\FileRepository -Filter 'prnms009*' -ErrorAction SilentlyContinue | ForEach-Object { $_.Name }) -join ',') + ' | ' + ((Get-WindowsDriver -Online -ErrorAction SilentlyContinue | Where-Object { $_.OriginalFileName -like '*prnms009*' } | ForEach-Object { $_.Driver }) -join ',') }; "
-                     "$ok = $false; "
-                     "try { Get-Content $p | Out-Printer -Name Horcrux -ErrorAction Stop; $ok = $true } catch { $d += ' | Out-Printer: ' + $_.Exception.GetType().Name } "
-                     "if (-not $ok) { $n = Start-Process -FilePath notepad.exe -ArgumentList '/pt', $p, 'Horcrux' -PassThru; "
-                     "if ($n.WaitForExit(60000)) { $ok = $true } else { $d += ' | notepad /pt timed out'; $n.Kill() } } "
+                     # Print as the signed-in user in the console session, like a real application:
+                     # a GDI job from SYSTEM in session 0 (what this exec is) stays "Error, Printing"
+                     # in the v4 Print To PDF pipeline (lab repro on the cached image, 2026-12-21: the same
+                     # job from the user's session writes the PDF), so run it as an interactive task.
+                     "$ok = $false; $log = 'C:\\Users\\Public\\hxprint.log'; Remove-Item $log -ErrorAction SilentlyContinue; "
+                     "$u = (Get-CimInstance Win32_ComputerSystem).UserName; $d += ' | console user ' + $u; "
+                     "$s = @'\n$r = try { Get-Content 'C:\\Users\\Public\\hxprint.txt' | Out-Printer -Name Horcrux -ErrorAction Stop; 'out-printer ok' } catch { 'Out-Printer: ' + $_.Exception.GetType().Name }; Set-Content 'C:\\Users\\Public\\hxprint.log' $r\n'@; "
+                     "$a = New-ScheduledTaskAction -Execute powershell.exe -Argument ('-NoProfile -EncodedCommand ' + [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($s))); "
+                     "$pr = New-ScheduledTaskPrincipal -UserId $u -LogonType Interactive; "
+                     "Register-ScheduledTask -TaskName hxprint -Action $a -Principal $pr -Force | Out-Null; Start-ScheduledTask -TaskName hxprint; "
+                     "$t0 = Get-Date; while (((Get-ScheduledTask -TaskName hxprint).State -eq 'Running' -or -not (Test-Path $log)) -and ((Get-Date) - $t0).TotalSeconds -lt 90) { Start-Sleep -Seconds 1 }; "
+                     "if (Test-Path $log) { $r = (Get-Content $log) -join ' '; $d += ' | ' + $r; $ok = $r -like '*out-printer ok*' } else { $d += ' | the print task wrote no result' }; "
+                     "Unregister-ScheduledTask -TaskName hxprint -Confirm:$false -ErrorAction SilentlyContinue; "
                      "Write-Output $d; if (-not $ok) { exit 1 }"], 120)
     def win_print_diag():
         # One line per fact (CI logs keep the first line of a multi-line message): every recent
