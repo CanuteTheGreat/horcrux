@@ -27,5 +27,13 @@ class WantGuard(unittest.TestCase):
         self.assertRegex(SRC, r"answer-stick-one-port\) base=\d+")
 
 
+class IsoSurvivesPhaseAll(unittest.TestCase):
+    """PHASE=all (single-variant workflows, dispatches) must keep the ISO the build step made: an unconditional `ISO=""` before the
+    test/publish unpack skipped the whole QEMU matrix and ran sbom.py with `--from-iso ""` (TypeError, run 15116, 2026-12-21)."""
+    def test_iso_is_reset_only_for_test_and_publish(self):
+        self.assertNotRegex(SRC, r"(?m)^ISO=\"\"\s*$")
+        self.assertRegex(SRC, r'case \$PHASE in test\|publish\) ISO="" ;; esac')
+
+
 if __name__ == "__main__":
     unittest.main()
