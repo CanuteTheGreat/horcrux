@@ -35,5 +35,15 @@ class IsoSurvivesPhaseAll(unittest.TestCase):
         self.assertRegex(SRC, r'case \$PHASE in test\|publish\) ISO="" ;; esac')
 
 
+class BootModesMenuReady(unittest.TestCase):
+    """boot-modes-test.py menu_ready must not depend on the LAST GRUB menu line alone: with an installed disk the extra first entry pushes
+    "Serial console (" out of the BIOS serial viewport and every disk scenario waited 150 s until GRUB booted the installed system."""
+    def test_menu_ready_accepts_the_first_entry(self):
+        src = open(os.path.join(HERE, "..", "boot-modes-test.py")).read()
+        m = re.search(r"def menu_ready\(self, vm\):\n(.*?)\n    def ", src, re.S)
+        self.assertTrue(m, "menu_ready missing")
+        self.assertIn("- Graphical install", m.group(1))
+
+
 if __name__ == "__main__":
     unittest.main()

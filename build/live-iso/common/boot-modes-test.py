@@ -108,7 +108,11 @@ class Tests:
         raise SystemExit("QEMU would not start")
 
     def menu_ready(self, vm):
-        ok = vm.expect_raw(r"Serial console \(" + self.serial, T(150))
+        # "Serial console (" is the LAST menu line. With an install on a local disk GRUB lists "Boot the INSTALLED system" first (09cee3c0),
+        # and on BIOS the 80x24 serial viewport then no longer shows the last line (measured with a grub.cfg of that shape: 12 lines drawn,
+        # no "Serial console"): every scenario with a disk waited the full 150 s, GRUB's 6 s countdown booted the installed system and the
+        # hotkeys were typed into its login prompt (nightly 14922 / run 15133 forensic-banner, BIOS only). The first entry is always drawn.
+        ok = vm.expect_raw(r"Serial console \(" + self.serial + r"|- Graphical install", T(150))
         time.sleep(1.5)
         return ok
 
