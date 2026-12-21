@@ -168,7 +168,9 @@ case "$*" in
  "profile device add default eth0"*) touch "$S/eth0"; exit 0 ;;
  "admin init --minimal")
     touch "$S/pool"
-    [ -e "$FAKE/cut-after-pool" ] && pkill -9 -f horcrux-incus-init     # the power cut: the script dies with the pool made
+    # the power cut: the script dies with the pool made. This fake dies with it (killing only the parent left this child to
+    # touch net/root/eth0 before the test looked: CI run 15094 saw net present)
+    [ -e "$FAKE/cut-after-pool" ] && { pkill -9 -f horcrux-incus-init; kill -9 $$; }
     touch "$S/net" "$S/root" "$S/eth0"; exit 0 ;;
 esac
 exit 0
