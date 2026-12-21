@@ -397,6 +397,14 @@ def main():
                         continue
                     settle(page)
                     f = page.evaluate(FACTS_JS)
+                    if f["textLen"] < 20:
+                        # A wasm app that has not mounted yet on a loaded runner (run 15328: /auth/realms once
+                        # blank in 488 loads) is not a blank page: reload once and look again. A page that is
+                        # still empty after the reload is reported unchanged by the blank rule below.
+                        page.wait_for_timeout(3000)
+                        if goto(page, base + route) is None:
+                            settle(page)
+                        f = page.evaluate(FACTS_JS)
                     pages.append({"route": route, "viewport": vp, "scheme": scheme, "title": f["title"], "h1": f["h1"], "textLen": f["textLen"]})
                     for e in errs[:3]:
                         add("js-error", "fail", route, vp, scheme, e)
