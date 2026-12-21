@@ -339,11 +339,23 @@ class Console:
         self.say("")
         self.say(f" Web UI: {self.web_url()}   (user: " + ("a system user in wheel/" + self.p.get("web_admin_group", "horcrux-admin") if self.p.get("web_auth") == "pam" else "admin") + ")")
         al = self.alerts()
-        for a in al[:3]:
-            self.say(" ATTENTION: " + a)
         if al:
-            self.say(" Option 16 shows every port, what is wrong and the repair.")
-            self.say("")
+            # Whatever the problems are, the header must stay on a 24-row console (each alert wraps to 2 rows at 80 columns): the rows left after the
+            # title, ports and web line are shared out, and a summary line replaces the alerts that do not fit (nightly 8602 patronus aarch64:
+            # console-menu-shown lost the title off the top of the screen).
+            rows = 24 - 2 - self.menu_rows() - (2 + len(S.list_nics()) + (1 if m is not None and not NL.is_plain(m) else 0) + 1 + 1)
+            shown = []
+            for a in al[:3]:
+                need = 1 + (len(" ATTENTION: " + a) - 1) // 80
+                if rows - need < 1:        # keep one row for the summary line
+                    break
+                shown.append(a)
+                rows -= need
+            for a in shown:
+                self.say(" ATTENTION: " + a)
+            if rows >= 1:
+                self.say(" Option 16 shows every port, what is wrong and the repair." if len(shown) == len(al) else
+                         f" ATTENTION: {len(al) - len(shown)} more problem(s). Option 16 shows every port and the repair.")
 
     MENU = [
         ("1", "Assign interfaces"), ("2", "Set interface IP address (DHCP / static)"), ("3", "Reset the admin password"),
@@ -358,13 +370,22 @@ class Console:
         it, bad = console_items(self.p, [k for k, _ in self.MENU])
         return it
 
-    def show_menu(self):
-        self.header()
+    def menu_entries(self):
+        out = []
         for k, t in self.MENU[:-1] + [(i["key"], i["title"]) for i in self.items()] + self.MENU[-1:]:
             if k == "15" and self.p["network_mode"] == "wan-lan":
                 continue                        # a firewall assigns WAN/LAN instead (option 1)
             if k == "3" and self.p.get("web_auth") == "pam":
                 t = "Reset a user password"          # the web UI signs in system users: this is chpasswd, not a web database
+            out.append((k, t))
+        return out
+
+    def menu_rows(self):
+        return len(self.menu_entries())
+
+    def show_menu(self):
+        self.header()
+        for k, t in self.menu_entries():
             self.say(f"  {k:>2}) {t}")
         self.say("")
 
