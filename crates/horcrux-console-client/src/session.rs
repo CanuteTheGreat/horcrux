@@ -89,7 +89,8 @@ async fn resolve_ordered(
 
 fn order_v4_first(mut addrs: Vec<SocketAddr>) -> Vec<SocketAddr> {
     addrs.sort_by_key(|a| a.is_ipv6()); // stable: the resolver's order within a family
-    addrs.dedup();
+    let mut seen = std::collections::HashSet::new();
+    addrs.retain(|a| seen.insert(*a)); // dedup non-adjacent repeats too, keeping first occurrence
     addrs
 }
 
