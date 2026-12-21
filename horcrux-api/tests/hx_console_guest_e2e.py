@@ -438,7 +438,7 @@ def windows(browser):
         # GDI route (notepad /pt, which opens the queue by name) when it does, and say what the
         # guest has so a real "no printer" is visible in the failure.
         return gexec(vm, "powershell.exe", ["-NoProfile", "-Command",
-                     "$ErrorActionPreference = 'Continue'; $p = Join-Path $env:TEMP 'p.txt'; "
+                     "$ErrorActionPreference = 'Continue'; wevtutil.exe sl Microsoft-Windows-PrintService/Operational /e:true 2>&1 | Out-Null; $p = Join-Path $env:TEMP 'p.txt'; "
                      "Set-Content -Path $p -Value 'Horcrux Console print test'; "
                      "$d = (whoami) + ' | spooler ' + (Get-Service Spooler).Status + ' | drivers ' + ((Get-PrinterDriver | ForEach-Object { $_.Name }) -join ',') + ' | ' + ((Get-Printer | ForEach-Object { $_.Name + '/' + $_.DriverName + '/' + $_.PortName + '/' + $_.PrinterStatus }) -join '; ') + ' | feature ' + ((Get-WindowsOptionalFeature -Online -FeatureName Printing-PrintToPDFServices-Features -ErrorAction SilentlyContinue).State); "
                      "if (-not (Get-Printer -Name Horcrux -ErrorAction SilentlyContinue)) { try { Add-PrinterDriver -Name 'Microsoft Print To PDF' -ErrorAction Stop; $d += ' | Add-PrinterDriver ok' } catch { $d += ' | Add-PrinterDriver: ' + $_.Exception.Message }; "
@@ -462,7 +462,12 @@ def windows(browser):
                      "L 'driver' (Get-PrinterDriver -Name 'Microsoft Print To PDF' -ErrorAction SilentlyContinue | Select-Object Name,MajorVersion,DriverVersion,PrinterEnvironment,InfPath | Format-List); "
                      "L 'procs' ((Get-Process | Where-Object { $_.Name -like '*orcrux*' -or $_.Name -like '*PrintFilter*' } | ForEach-Object { $_.Name + '/' + $_.SessionId }) -join ','); "
                      "Get-WinEvent -LogName 'Microsoft-Windows-PrintService/Admin' -MaxEvents 12 -ErrorAction SilentlyContinue | ForEach-Object { L ('event ' + $_.TimeCreated.ToString('HH:mm:ss') + ' ' + $_.Id) $_.Message }; "
-                     "L 'now' (Get-Date -Format 'HH:mm:ss')"], 90)
+                     "Get-WinEvent -LogName 'Microsoft-Windows-PrintService/Operational' -MaxEvents 15 -ErrorAction SilentlyContinue | ForEach-Object { L ('op ' + $_.TimeCreated.ToString('HH:mm:ss') + ' ' + $_.Id) $_.Message }; "
+                     "Get-WinEvent -FilterHashtable @{LogName='Application','System'; Level=1,2; StartTime=(Get-Date).AddMinutes(-15)} -MaxEvents 10 -ErrorAction SilentlyContinue | ForEach-Object { L ('err ' + $_.TimeCreated.ToString('HH:mm:ss') + ' ' + $_.ProviderName + ' ' + $_.Id) $_.Message }; "
+                     # control: the same driver on a port path outside the spool, printed from the same SYSTEM context
+                     "try { $t = 'C:\\Windows\\Temp\\hxt.pdf'; Remove-Item $t -ErrorAction SilentlyContinue; Add-PrinterPort -Name $t -ErrorAction Stop; Add-Printer -Name HxT -DriverName 'Microsoft Print To PDF' -PortName $t -ErrorAction Stop; "
+                     "'control print' | Out-Printer -Name HxT; Start-Sleep -Seconds 20; L 'control' ((Get-Item $t -ErrorAction SilentlyContinue | ForEach-Object { '' + $_.Length + ' bytes' }) + ' / ' + ((Get-PrintJob -PrinterName HxT -ErrorAction SilentlyContinue | ForEach-Object { $_.JobStatus }) -join ',') + ' / ' + (Get-Printer -Name HxT).PrinterStatus) } catch { L 'control' ('failed: ' + $_.Exception.Message) }; "
+                     "L 'now' (Get-Date -Format 'HH:mm:ss')"], 150)
     files_e2e(page, admin, vm, "windows", win_sha, win_prep, win_print, win_print_diag)
     stats = session_stats(vm)
     RESULTS["windows_session_end"] = stats
