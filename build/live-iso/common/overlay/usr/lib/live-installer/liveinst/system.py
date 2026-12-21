@@ -1260,6 +1260,27 @@ class Installer:
             self.log(f"closing the encrypted volume {luksroot.MAPPER} left by an interrupted earlier install attempt")
             self.run(["cryptsetup", "close", luksroot.MAPPER], check=False)
 
+    def eix_exclude_overlays(self):
+        """`-x <repo>` for every non-gentoo repository in the target's repos.conf. eix-update has no "exclude all" option (`-X` is "unknown
+        option", exit 1, no cache written: nightly 54360 server-openrc-aarch64, the gate's "Did you forget to create it with eix-update?");
+        `-x` also works when a name matches nothing."""
+        import configparser
+        T = self.target
+        rc_path = f"{T}/etc/portage/repos.conf"
+        files = sorted(os.path.join(rc_path, f) for f in os.listdir(rc_path)) if os.path.isdir(rc_path) else [rc_path]
+        names = []
+        for f in files:
+            cp = configparser.RawConfigParser(strict=False)
+            try:
+                cp.read(f)
+            except configparser.Error:
+                continue
+            names += [n for n in cp.sections() if n.lower() not in ("gentoo", "default")]
+        args = []
+        for n in dict.fromkeys(names):
+            args += ["-x", n]
+        return args
+
     def eix_update(self):
         """build eix's cache, but only from a tree it can read. The image ships an EMPTY ::gentoo (it is fetched by the machine-profile step): with
         no tree eix sources every ::horcrux ebuild itself, which cannot inherit the ::gentoo eclasses, and printed a red "ebuild failed ...
@@ -1268,14 +1289,14 @@ class Installer:
         T = self.target
         if not os.path.exists(f"{T}/usr/bin/eix-update"):
             return
-        # No readable tree: index NOTHING (-X = exclude every overlay, so no ::horcrux ebuild is sourced and nothing can fail to inherit) so eix
+        # No readable tree: index NOTHING (-x <repo> for every overlay, so no ::horcrux ebuild is sourced and nothing can fail to inherit) so eix
         # still finds a valid, empty cache. Without any cache every eix run says "Did you forget to create it with eix-update?" until the first-boot
         # sync builds the real one (nightly 14922 server-openrc-aarch64: the portage-group gate on a guest with no network).
         empty = not os.path.exists(f"{T}/var/db/repos/gentoo/profiles/categories")
         if empty:
             self.log("package search index (eix): empty for now, the Gentoo tree is fetched later (the first sync builds the full index)")
         out = []
-        rc = self.run(["eix-update", "-q"] + (["-X"] if empty else []), chroot=True, check=False, line_cb=out.append)
+        rc = self.run(["eix-update", "-q"] + (self.eix_exclude_overlays() if empty else []), chroot=True, check=False, line_cb=out.append)
         text = "".join(out)
         if rc != 0 or "could not be found by inherit" in text or "ebuild failed" in text:
             self.log("warning: the package search index (eix) could not be built; run eix-update once the system is on the network")

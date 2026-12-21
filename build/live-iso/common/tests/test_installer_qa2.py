@@ -250,6 +250,9 @@ class EixWithoutTree(unittest.TestCase):          # H-41
         i = Fake([])
         os.makedirs(i.target + "/usr/bin")
         open(i.target + "/usr/bin/eix-update", "w").close()
+        os.makedirs(i.target + "/etc/portage/repos.conf")
+        open(i.target + "/etc/portage/repos.conf/a.conf", "w").write("[DEFAULT]\nmain-repo = gentoo\n[gentoo]\nlocation = /var/db/repos/gentoo\n[horcrux]\nlocation = /var/db/repos/horcrux\n")
+        open(i.target + "/etc/portage/repos.conf/b.conf", "w").write("[hx-local]\nlocation = /etc/portage/hx-local-repo\n")
         if tree:
             os.makedirs(i.target + "/var/db/repos/gentoo/profiles")
             open(i.target + "/var/db/repos/gentoo/profiles/categories", "w").close()
@@ -265,7 +268,8 @@ class EixWithoutTree(unittest.TestCase):          # H-41
     def test_no_tree_builds_an_empty_index_without_sourcing_overlays(self):
         i = self.inst(False)
         i.eix_update()
-        self.assertEqual(i.ran, [["eix-update", "-q", "-X"]])      # a valid empty cache, so eix never says "forget to eix-update"
+        self.assertEqual(i.ran, [["eix-update", "-q", "-x", "horcrux", "-x", "hx-local"]])      # a valid empty cache, so eix never says "forget to eix-update"
+        self.assertNotIn("-X", i.ran[0])          # eix-update has no -X: "unknown option", exit 1, no cache (nightly 54360)
         self.assertTrue(any("empty for now" in l for l in i.logs))
         self.assertFalse(any("inherit" in l for l in i.logs))
 
