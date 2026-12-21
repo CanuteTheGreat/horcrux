@@ -24,6 +24,11 @@ from vmtest.node import Timeout  # noqa: E402
 LOGDIR = "/var/log/upgrade-test"
 
 
+# a package build or merge is running in the guest (rc 0 = busy): a log that stopped growing is only a stall when nothing of that kind is alive
+# ([x] keeps pgrep from matching the very ssh shell that carries this pattern)
+BUSY = "pgrep -f '[e]build\\.sh|[e]merge --|[h]orcrux-restore-dev' >/dev/null"
+
+
 def define(args):
     project = "horcrux"
     P = PROJECTS[project]
@@ -87,7 +92,11 @@ def define(args):
                     for _ in range(24):          # up to 2 h more while the log keeps growing
                         sz1 = n.execute(f"stat -c %s {LOGDIR}/{name}.log", 30)[1].strip()
                         time.sleep(300)
-                        if n.execute(f"test -s {LOGDIR}/{name}.rc", 30)[0] == 0 or n.execute(f"stat -c %s {LOGDIR}/{name}.log", 30)[1].strip() == sz1:
+                        if n.execute(f"test -s {LOGDIR}/{name}.rc", 30)[0] == 0:
+                            break
+                        # a quiet compile (zfs, libass: tens of minutes with no output) is not a stall; nightly 15251 current: the log sat still 300 s
+                        # while the hook built zfs, the kill below cut the merge in half, libnghttp3.so.9 was gone and git/curl never worked again
+                        if n.execute(f"stat -c %s {LOGDIR}/{name}.log", 30)[1].strip() == sz1 and n.execute(BUSY, 30)[0] != 0:
                             break
                     if n.execute(f"test -s {LOGDIR}/{name}.rc", 30)[0] == 0:
                         rc = int(n.succeed(f"cat {LOGDIR}/{name}.rc").strip())
