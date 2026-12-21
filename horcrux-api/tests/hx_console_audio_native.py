@@ -123,7 +123,10 @@ def desktop_audio(check, results, out, base_url, vm_id, binary, sessions, type_t
                                        for i in range(48000)))
             if sys.byteorder != "little":
                 one_sec.byteswap()
-            f.writeframes(one_sec.tobytes() * 45)
+            # Long enough to outlast the harness steps between the mic start
+            # and the guest's recording (a loaded runner took >45 s, so the
+            # tone had ended and the guest recorded silence/its own 440 Hz).
+            f.writeframes(one_sec.tobytes() * 900)
         argv = [binary, "--headless", "--node", base_url, "--user", "admin", "--vm", vm_id,
                 "--cert-sha256", _fingerprint(base_url), "--warmup-secs", "30",
                 "--play-audio", "--microphone", "--volume", "60"]
