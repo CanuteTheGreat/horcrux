@@ -3043,6 +3043,11 @@ for cf in sorted(glob.glob("/var/db/pkg/*/[!-]*/CONTENTS")):
         # dist-kernel records the initramfs / unified kernel image it assembles beside the kernel and moves them to /boot
         if re.match(r"^/usr/src/linux-[^/]+/arch/[^/]+/boot/(initrd|uki\.efi)", path):
             continue
+        # dev-libs/glib owns placeholder cache files that its own pkg_postinst (glib-compile-schemas, gio-querymodules) REMOVES again when the system has no schemas /
+        # GIO modules, which is every server: a glib merged by the guest's first-boot update (daily 15155 bios-cdrom-auto-ext4-dhcp-openconsole, glib-2.88.4-r1) reports exactly these two
+        # paths missing. That is Portage/glib behaviour, not an image defect; every other file of glib (and any other package) is still checked.
+        if pkg.startswith("dev-libs/glib-") and path in ("/usr/lib64/gio/modules/giomodule.cache", "/usr/lib/gio/modules/giomodule.cache", "/usr/share/glib-2.0/schemas/gschemas.compiled"):
+            continue
         miss.setdefault(pkg, []).append(path); n += 1
 print("CONTENTS-PACKAGES", pk)
 print("MERGING-LEFT", len(left), " ".join(left[:3]))
