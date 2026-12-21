@@ -1687,6 +1687,18 @@ jobs:
           bash "$GITHUB_WORKSPACE/ci/mem-probe.sh" mark "Run browser E2E"
           /tmp/pw/bin/python horcrux-api/horcrux-ui/e2e/ui_e2e.py
 
+      - name: Container terminal (Docker, typed into the browser page)
+        # Opens /containers/<name>/exec, connects, types commands key by key and
+        # checks the echo on the page and the effect inside the container. The
+        # Incus variant (bash + readline) runs in the Incus browser E2E step
+        # and Podman in podman_e2e.sh.
+        env:
+          BASE_URL: https://localhost:8006
+          HORCRUX_CA_FILE: /tmp/horcrux-ca.pem
+        run: |
+          bash "$GITHUB_WORKSPACE/ci/mem-probe.sh" mark "Container terminal (Docker, typed into the browser page)"
+          RUNTIME=docker /tmp/pw/bin/python horcrux-api/horcrux-ui/e2e/container_terminal_ui_e2e.py
+
       - name: Login page fits the first viewport (no scroll, no app chrome, one background, no layout shift; Firefox + Chromium, 1366x768 + 1920x1080 + 360x800, light + dark)
         env:
           BASE_URL: https://localhost:8006
@@ -1841,7 +1853,9 @@ jobs:
         run: |
           bash "$GITHUB_WORKSPACE/ci/mem-probe.sh" mark "Incus browser E2E (container console + terminal)"
           rc=0
-          bash horcrux-api/tests/incus_e2e.sh serve target/debug/horcrux-api horcrux-api/horcrux-ui/dist 8008 || rc=$?
+          # Incus from the upstream repo (7.x, what owners run): the API-level step above stays on
+          # Ubuntu's 6.0.x, so both daemons are covered.
+          INCUS_REPO=stable bash horcrux-api/tests/incus_e2e.sh serve target/debug/horcrux-api horcrux-api/horcrux-ui/dist 8008 || rc=$?
           if [ $rc -eq 0 ]; then
             BASE_URL=$(cat /tmp/horcrux-incus-e2e.url) HORCRUX_CA_FILE=/tmp/horcrux-incus-e2e-ca.pem MODE=ct \
               /tmp/pw/bin/python horcrux-api/horcrux-ui/e2e/incus_ui_e2e.py || rc=$?

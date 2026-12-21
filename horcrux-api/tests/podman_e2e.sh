@@ -60,6 +60,7 @@ done
 '
 docker cp "$BIN" "$NAME":/usr/local/bin/horcrux-api
 docker cp "$TESTBIN" "$NAME":/usr/local/bin/it
+docker cp "$(dirname "$0")/container_terminal_e2e.py" "$NAME":/tmp/container_terminal_e2e.py
 docker exec "$NAME" bash -c '
 set -e
 for i in 1 2 3; do apt-get update -qq && break; sleep 5; done
@@ -106,6 +107,9 @@ code=$(curl -sk -o /tmp/pm/images.out -w "%{http_code}" -H "Authorization: Beare
 [ "$code" = 200 ] || { echo "GET /api/images (default runtime) -> $code: $(cat /tmp/pm/images.out)"; exit 1; }
 grep -q busybox /tmp/pm/images.out || { echo "default runtime did not list podman images:"; cat /tmp/pm/images.out; exit 1; }
 echo "ok - default OCI runtime is podman"
+# The web Terminal on a Podman container: a real PTY, a prompt, typed commands run (it used
+# to be `podman exec -i` on pipes: no prompt, so the page said connected and did nothing).
+API=https://127.0.0.1:8006/api python3 /tmp/container_terminal_e2e.py podman busybox:latest
 cd /tmp
 export HORCRUX_TEST_OCI=podman HORCRUX_TEST_REQUIRE_DOCKER=1
 it --test-threads=1 --exact \

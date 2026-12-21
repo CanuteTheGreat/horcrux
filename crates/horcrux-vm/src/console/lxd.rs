@@ -612,16 +612,52 @@ pub async fn send_control(ws: &mut Ws, msg: Value) {
     let _ = ws.send(WsMessage::Text(msg.to_string())).await;
 }
 
+/// Why a bridged session ended, and how much moved each way. Written to the
+/// log when the session closes: with `up_bytes == 0` after a long session the
+/// browser's keystrokes never reached the daemon, `down_bytes == 0` means the
+/// daemon never answered, and `reason` says which side hung up.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BridgeEnd {
+    /// Bytes forwarded browser -> daemon (stdin).
+    pub up_bytes: u64,
+    /// Bytes forwarded daemon -> browser (terminal output).
+    pub down_bytes: u64,
+    /// Which side ended the session.
+    pub reason: &'static str,
+}
+
+impl std::fmt::Display for BridgeEnd {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{} (browser->daemon {} B, daemon->browser {} B)",
+            self.reason, self.up_bytes, self.down_bytes
+        )
+    }
+}
+
+/// What the control websocket of a session said (daemon -> client): `true`
+/// when it means the session is over. Control carries no data towards the
+/// client, but it still has to be read: pings are answered and a close frame
+/// noticed only while the socket is polled, and a daemon that ends an
+/// operation closes this socket first.
+fn control_ended(
+    msg: Option<std::result::Result<WsMessage, tokio_tungstenite::tungstenite::Error>>,
+) -> bool {
+    matches!(msg, None | Some(Err(_)) | Some(Ok(WsMessage::Close(_))))
+}
+
 /// Bridge a browser websocket to a daemon console/exec session, both ways,
 /// until either side closes. `history` is sent to the browser first.
-/// `on_close` decides what to tell the daemon when the browser leaves.
+/// `hangup_exec` makes the shell get SIGHUP when the browser leaves.
 pub async fn bridge(
     browser: axum::extract::ws::WebSocket,
     session: Session,
     history: Vec<u8>,
     hangup_exec: bool,
-) {
+) -> BridgeEnd {
     use axum::extract::ws::Message as AxMsg;
+    use std::sync::atomic::{AtomicU64, Ordering};
     let (mut b_tx, mut b_rx) = browser.split();
     let Session {
         data,
@@ -630,9 +666,15 @@ pub async fn bridge(
         backend,
     } = session;
     let (mut d_tx, mut d_rx) = data.split();
+    let up_bytes = AtomicU64::new(0);
+    let down_bytes = AtomicU64::new(0);
 
     if !history.is_empty() && b_tx.send(AxMsg::Binary(history)).await.is_err() {
-        return;
+        return BridgeEnd {
+            up_bytes: 0,
+            down_bytes: 0,
+            reason: "browser gone before the first output",
+        };
     }
 
     let up = async {
@@ -640,13 +682,16 @@ pub async fn bridge(
             let bytes = match msg {
                 Ok(AxMsg::Binary(d)) => d,
                 Ok(AxMsg::Text(t)) => t.into_bytes(),
-                Ok(AxMsg::Close(_)) | Err(_) => break,
+                Ok(AxMsg::Close(_)) | Err(_) => return "browser closed",
                 Ok(_) => continue,
             };
+            let n = bytes.len() as u64;
             if d_tx.send(WsMessage::Binary(bytes)).await.is_err() {
-                break;
+                return "daemon data websocket refused input";
             }
+            up_bytes.fetch_add(n, Ordering::Relaxed);
         }
+        "browser closed"
     };
     let down = async {
         while let Some(msg) = d_rx.next().await {
@@ -660,16 +705,27 @@ pub async fn bridge(
             if bytes.is_empty() {
                 continue;
             }
+            let n = bytes.len() as u64;
             if b_tx.send(AxMsg::Binary(bytes)).await.is_err() {
-                break;
+                return "browser gone while output was pending";
             }
+            down_bytes.fetch_add(n, Ordering::Relaxed);
         }
         let _ = b_tx.close().await;
+        "daemon closed the data websocket"
     };
-    tokio::select! {
-        _ = up => {}
-        _ = down => {}
-    }
+    let ctl = async {
+        loop {
+            if control_ended(control.next().await) {
+                return "daemon closed the control websocket";
+            }
+        }
+    };
+    let reason = tokio::select! {
+        r = up => r,
+        r = down => r,
+        r = ctl => r,
+    };
     if hangup_exec {
         // The shell gets SIGHUP like a closed terminal; otherwise it would
         // keep running inside the container after the tab is closed.
@@ -685,6 +741,11 @@ pub async fn bridge(
     Client::quick(backend)
         .finish_operation(&op_id, op_end_grace())
         .await;
+    BridgeEnd {
+        up_bytes: up_bytes.load(Ordering::Relaxed),
+        down_bytes: down_bytes.load(Ordering::Relaxed),
+        reason,
+    }
 }
 
 /// Minimal HTTP/1.1 response parser (Content-Length, chunked, or EOF body).
@@ -755,6 +816,32 @@ mod tests {
         assert_eq!(a.size_state.as_deref(), Some("12GiB"));
         assert_eq!(l[1].cpus, 4);
         assert!(!l[1].stateful && l[1].size_state.is_none() && l[1].disk_gb == 0);
+    }
+
+    #[test]
+    fn control_socket_end_is_recognised() {
+        use tokio_tungstenite::tungstenite::Error as WsError;
+        // The daemon hung up / the socket broke: the session is over.
+        assert!(control_ended(None));
+        assert!(control_ended(Some(Ok(WsMessage::Close(None)))));
+        assert!(control_ended(Some(Err(WsError::ConnectionClosed))));
+        // Anything else (the daemon never sends data on control, but pings
+        // and stray frames must not end a live session).
+        assert!(!control_ended(Some(Ok(WsMessage::Ping(vec![1])))));
+        assert!(!control_ended(Some(Ok(WsMessage::Text("{}".into())))));
+    }
+
+    #[test]
+    fn bridge_end_reads_in_the_log() {
+        let e = BridgeEnd {
+            up_bytes: 12,
+            down_bytes: 3456,
+            reason: "browser closed",
+        };
+        assert_eq!(
+            e.to_string(),
+            "browser closed (browser->daemon 12 B, daemon->browser 3456 B)"
+        );
     }
 
     #[test]

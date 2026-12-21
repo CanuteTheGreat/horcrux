@@ -188,17 +188,32 @@ fn ContainerConsole(mode: ContainerWsMode) -> impl IntoView {
     };
 
     let do_send = move || {
-        if let Some(ws) = ws_handle.get() {
-            let mut line = input_line.get();
-            // A console tty wants Enter (CR); the exec PTY takes either.
-            line.push(if mode == ContainerWsMode::Console {
-                '\r'
-            } else {
-                '\n'
-            });
-            let _ = ws.send_with_str(&line);
-            set_input_line.set(String::new());
+        // Never swallow a line: with no open connection the text stays in the
+        // box and the page says why (it used to clear the box and do nothing).
+        let open = ws_handle
+            .get_untracked()
+            .filter(|ws| ws.ready_state() == WebSocket::OPEN);
+        let Some(ws) = open else {
+            set_error.set(Some(
+                "Not connected: press Connect (or Reconnect) first; nothing was sent.".into(),
+            ));
+            return;
+        };
+        let mut line = input_line.get_untracked();
+        // A console tty wants Enter (CR); the exec PTY takes either.
+        line.push(if mode == ContainerWsMode::Console {
+            '\r'
+        } else {
+            '\n'
+        });
+        if ws.send_with_str(&line).is_err() {
+            set_error.set(Some(
+                "Could not send to the container: the connection is closing.".into(),
+            ));
+            return;
         }
+        set_error.set(None);
+        set_input_line.set(String::new());
     };
 
     on_cleanup(move || {

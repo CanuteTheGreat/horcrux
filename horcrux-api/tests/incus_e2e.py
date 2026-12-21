@@ -263,9 +263,43 @@ def ensure_incusd():
         return
     log("WARN: incusd is not answering (upstream concurrent-websocket-write panic); restarting it")
     sh("tail -5 /tmp/incusd.log", False)
-    sh("PATH=/usr/libexec/incus:$PATH nohup /usr/libexec/incus/incusd --group root "
-       ">> /tmp/incusd.log 2>&1 &", False)
+    sh("D=$(cat /tmp/incusd.path 2>/dev/null || echo /usr/libexec/incus/incusd); "
+       "PATH=$(dirname $D):$PATH nohup $D --group root >> /tmp/incusd.log 2>&1 &", False)
     sh("incus admin waitready --timeout=120")
+
+
+def terminal_session(ct, command, what, idle=0):
+    """Open the exec terminal WebSocket the way the web page does and prove a
+    shell is really interactive: a prompt arrives, then three commands typed
+    one key at a time (the page sends whole lines, a user types keys) each come
+    back echoed and executed, on a real PTY, and the shell leaves on `exit`.
+    `idle` seconds pass before typing (a user reads the prompt first; a session
+    the daemon or the bridge drops while idle shows up as a dead terminal)."""
+    _, t = req("POST", f"/containers/{ct}/exec-ticket", {"runtime": "incus", "command": command})
+    ws = WS(t["ws_path"])
+    prompt = ws.read_until(r"[#$>]\s*$|[#$>]\s", 60, f"{what}: shell prompt")
+    check(True, f"{what}: prompt arrived ({prompt[-40:]!r})")
+    if idle:
+        end = time.time() + idle
+        while time.time() < end:
+            ws._pump(1)
+            if ws.closed:
+                fail(f"{what}: session dropped after {idle - int(end - time.time())}s idle")
+    ptys = []
+    for i, word in enumerate(("alpha", "beta", "gamma")):
+        line = f"echo HX-{word}-$((6*7)) && tty\n"
+        for ch in line:
+            ws.send(ch)
+            time.sleep(0.01)
+        out = ws.read_until(rf"HX-{word}-42\s+/dev/pts/\d+", 30, f"{what}: command {i + 1}")
+        ptys.append(re.search(r"/dev/pts/\d+", out).group(0))
+    check(len(set(ptys)) == 1, f"{what}: three typed commands round-tripped on one PTY {ptys[0]}")
+    ws.send("exit\n")
+    end = time.time() + 20
+    while not ws.closed and time.time() < end:
+        ws._pump(1)
+    check(ws.closed, f"{what}: the session ends when the shell exits")
+    ws.close()
 
 
 # ---- shell login on a console (getty) -------------------------------------
@@ -385,7 +419,7 @@ def run_ct():
     rel = wait_for("container running", lambda: incus(f"exec {CT} -- cat /etc/alpine-release", False), 120)
     check(re.match(r"3\.\d+", rel), f"container runs the chosen image (alpine {rel}), not the old hardcoded Ubuntu")
 
-    step("Terminal: exec WebSocket on a real PTY")
+    step("Terminal: exec WebSocket on a real PTY (busybox ash)")
     _, t = req("POST", f"/containers/{CT}/exec-ticket", {"runtime": "incus", "command": []})
     ws = WS(t["ws_path"])
     ws.send("echo HX$((6*7)) && tty\n")
@@ -393,6 +427,41 @@ def run_ct():
     check(True, f"terminal round-trip: {re.search(r'HX42\s+(/dev/pts/[0-9]+)', out).group(1)}")
     ws.send("exit\n")
     ws.close()
+    terminal_session(CT, ["/bin/sh"], "alpine /bin/sh, typed key by key")
+
+    step("Terminal: bash + readline (bracketed paste, line editing) after an idle wait")
+    # Busybox ash is the easy case. Most images (Debian, Ubuntu, Arch, Gentoo, Fedora)
+    # give bash with readline, which has its own terminal handshakes; a terminal
+    # that works for ash and goes silent for bash looks "connected" and does nothing.
+    BASH_CT = CT + "-bash"
+    req("DELETE", f"/containers/{BASH_CT}", expect=None)
+    incus(f"delete -f {BASH_CT}", check_rc=False)
+    req("POST", "/containers", {
+        "id": BASH_CT, "name": BASH_CT, "runtime": "incus", "memory": 256, "cpus": 1,
+        "rootfs": os.environ.get("CT_BASH_IMAGE", "debian/13"), "status": "stopped",
+    })
+    req("POST", f"/containers/{BASH_CT}/start")
+    wait_for("bash container running", lambda: incus(f"exec {BASH_CT} -- true", False) is not None
+             and sh(f"incus exec {BASH_CT} -- sh -c 'command -v bash'", False), 240)
+    terminal_session(BASH_CT, ["/bin/bash"], "debian /bin/bash", idle=20)
+    # Two sessions at once on the same container must not disturb each other.
+    _, t1 = req("POST", f"/containers/{BASH_CT}/exec-ticket", {"runtime": "incus", "command": ["/bin/bash"]})
+    _, t2 = req("POST", f"/containers/{BASH_CT}/exec-ticket", {"runtime": "incus", "command": ["/bin/bash"]})
+    w1, w2 = WS(t1["ws_path"]), WS(t2["ws_path"])
+    w1.read_until(r"[#$]\s", 60, "first parallel session prompt")
+    w2.read_until(r"[#$]\s", 60, "second parallel session prompt")
+    w1.send("echo ONE-$((20+1))\n")
+    w2.send("echo TWO-$((20+2))\n")
+    w1.read_until(r"ONE-21", 30, "first parallel session")
+    w2.read_until(r"TWO-22", 30, "second parallel session")
+    check(True, "two terminals on one container work side by side")
+    w1.send("exit\n")
+    w2.send("exit\n")
+    w1.close()
+    w2.close()
+    req("POST", f"/containers/{BASH_CT}/stop", expect=None)
+    req("DELETE", f"/containers/{BASH_CT}", expect=None)
+    incus(f"delete -f {BASH_CT}", check_rc=False)
 
     step("Console: type=console WebSocket (history, getty, log in, command)")
     incus(f"exec {CT} -- passwd -d root")

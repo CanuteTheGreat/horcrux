@@ -100,7 +100,7 @@ elif [ -n "${3:-}" ]; then
   docker cp "$3" "$NAME":/usr/local/bin/api_contract
 fi
 
-docker exec -e MODE="$MODE" -e PORT="$PORT" -e BIND="$BIND" -e KVM="$KVM" -i "$NAME" bash -s <<'EOS'
+docker exec -e MODE="$MODE" -e INCUS_REPO="${INCUS_REPO:-}" -e PORT="$PORT" -e BIND="$BIND" -e KVM="$KVM" -i "$NAME" bash -s <<'EOS'
 set -euo pipefail
 # Leave the root cgroup so delegated controllers can be enabled (cgroup2
 # forbids processes in a cgroup whose controllers are delegated).
@@ -111,13 +111,40 @@ for i in $(seq 0 63); do [ -e /dev/loop$i ] || mknod -m 660 /dev/loop$i b 7 $i; 
 
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq >/dev/null
-pkgs="incus python3 python3-cryptography curl iproute2 libvirt0"
+pkgs="python3 python3-cryptography curl iproute2 libvirt0"
+# INCUS_REPO=stable|lts-6.0 installs Incus from the upstream (zabbly) repo
+# instead of Ubuntu's 6.0.x, to test the newest daemon (owners run Incus 7.x).
+if [ -n "${INCUS_REPO:-}" ]; then
+  apt-get install -y -qq curl ca-certificates gnupg >/dev/null 2>&1
+  mkdir -p /etc/apt/keyrings
+  curl -fsSL https://pkgs.zabbly.com/key.asc -o /etc/apt/keyrings/zabbly.asc
+  cat > /etc/apt/sources.list.d/zabbly-incus.sources <<ZEOF
+Enabled: yes
+Types: deb
+URIs: https://pkgs.zabbly.com/incus/$INCUS_REPO
+Suites: $(. /etc/os-release && echo "$VERSION_CODENAME")
+Components: main
+Architectures: $(dpkg --print-architecture)
+Signed-By: /etc/apt/keyrings/zabbly.asc
+ZEOF
+  apt-get update -qq >/dev/null
+fi
+pkgs="$pkgs incus"
 [ "$KVM" = 1 ] && pkgs="$pkgs qemu-system-x86 ovmf"
 apt-get install -y -qq $pkgs >/tmp/apt.log 2>&1 || { tail -30 /tmp/apt.log; exit 1; }
 incus --version
 # incusd finds incus-agent (put on every VM's config drive, needed for
 # `incus exec` into VMs) via PATH; the packaged systemd unit adds this dir.
-PATH=/usr/libexec/incus:$PATH nohup /usr/libexec/incus/incusd --group root > /tmp/incusd.log 2>&1 &
+# Ubuntu's package keeps incusd in /usr/libexec/incus, the upstream (zabbly)
+# one under /opt/incus (its `incus` client is on PATH via /usr/bin).
+INCUSD=""
+for c in /usr/libexec/incus/incusd /opt/incus/lib/systemd/incusd; do
+  if [ -x "$c" ]; then INCUSD=$c; break; fi
+done
+[ -n "$INCUSD" ] || { echo "::error::incusd not found after installing incus"; exit 1; }
+ln -sf "$INCUSD" /usr/local/bin/incusd
+echo "$INCUSD" > /tmp/incusd.path
+PATH=$(dirname "$INCUSD"):/opt/incus/bin:$PATH nohup "$INCUSD" --group root > /tmp/incusd.log 2>&1 &
 incus admin waitready --timeout=120 || { tail -40 /tmp/incusd.log; exit 1; }
 incus admin init --minimal </dev/null
 incus profile show default </dev/null | head -20

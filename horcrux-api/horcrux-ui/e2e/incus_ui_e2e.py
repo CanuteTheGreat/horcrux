@@ -162,6 +162,50 @@ def run_ct(page):
     log("ok: container terminal round-trip from the browser")
     no_cli_hint(page, "container terminal page")
 
+    # bash + readline (most images: Debian, Ubuntu, Arch, Gentoo, Fedora), typed
+    # key by key after a pause, like a person. Busybox ash above is the easy
+    # case; a shell that is "connected" but never answers must fail here.
+    bash_ct = CT + "-bash"
+    api("DELETE", f"/containers/{bash_ct}")
+    sibling(f"incus delete -f {bash_ct}")
+    st, body = api("POST", "/containers", {
+        "id": bash_ct, "name": bash_ct, "runtime": "incus", "memory": 256, "cpus": 1,
+        "rootfs": os.environ.get("CT_BASH_IMAGE", "debian/13"), "status": "stopped",
+    })
+    assert st == 200, (st, body)
+    st, body = api("POST", f"/containers/{bash_ct}/start")
+    assert st == 200, (st, body)
+    wait_for(lambda: sibling(f"incus exec {bash_ct} -- sh -c 'command -v bash'")[0] == 0, "bash container running", 240)
+    page.goto(f"{BASE}/containers/{bash_ct}/exec?runtime=incus")
+    expect(page.locator("#console-runtime")).to_have_value("incus")
+    page.get_by_label("Command to run (default /bin/sh)").fill("/bin/bash")
+    box = page.locator("#console-input")
+    # Send before Connect keeps the line and says so (it used to swallow it).
+    box.fill("echo not-sent")
+    page.get_by_role("button", name="Send").click()
+    expect(page.locator("#console-error")).to_contain_text("Not connected", timeout=10000)
+    assert box.input_value() == "echo not-sent", "the unsent line was thrown away"
+    box.fill("")
+    page.locator("#console-connect").click()
+    expect(page.get_by_text("● connected")).to_be_visible(timeout=30000)
+    out = page.locator("#console-output")
+    expect(out).to_contain_text(re.compile(r"[#$]"), timeout=30000)
+    time.sleep(15)
+    for i, (word, enter) in enumerate((("alpha", False), ("beta", True), ("gamma", False)), 1):
+        box.click()
+        box.press_sequentially(f"echo ui-bash-{word}-$((6*7)) && echo ran > /tmp/hx-{word}", delay=30)
+        if enter:
+            box.press("Enter")
+        else:
+            page.get_by_role("button", name="Send").click()
+        expect(out).to_contain_text(f"ui-bash-{word}-42", timeout=30000)
+        rc, got = sibling(f"incus exec {bash_ct} -- cat /tmp/hx-{word}")
+        assert rc == 0 and got.strip() == "ran", f"{word}: the typed command did not run in the container: {got!r}"
+        log(f"ok: bash terminal: typed command {i} ({word}) echoed in the page and ran in the container")
+    api("POST", f"/containers/{bash_ct}/stop")
+    api("DELETE", f"/containers/{bash_ct}")
+    sibling(f"incus delete -f {bash_ct}")
+
     api("POST", f"/containers/{CT}/stop")
     api("DELETE", f"/containers/{CT}")
 

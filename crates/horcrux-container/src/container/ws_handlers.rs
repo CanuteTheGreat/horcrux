@@ -119,16 +119,25 @@ async fn instance_session(
     };
     match opened {
         Ok((history, session)) => {
-            bridge(ws_socket, session, history, exec.is_some()).await;
+            let kind = if exec.is_some() {
+                "terminal"
+            } else {
+                "console"
+            };
             info!(
-                "{} {} session closed for {}",
+                "{} {} session opened for {} (operation {})",
                 backend.label(),
-                if exec.is_some() {
-                    "terminal"
-                } else {
-                    "console"
-                },
-                name
+                kind,
+                name,
+                session.op_id
+            );
+            let end = bridge(ws_socket, session, history, exec.is_some()).await;
+            info!(
+                "{} {} session closed for {}: {}",
+                backend.label(),
+                kind,
+                name,
+                end
             );
         }
         Err(e) => {
@@ -204,7 +213,7 @@ async fn handle_console(ws_socket: WebSocket, container_id: String, runtime: Con
             Ok(b) => b[b.len().saturating_sub(16 * 1024)..].to_vec(),
             Err(_) => Vec::new(),
         };
-        return run_on_pty(ws_socket, argv, name, history).await;
+        return run_on_pty(ws_socket, argv, name, history, "LXC console").await;
     }
     let (mut tx, _) = ws_socket.split();
     let _ = tx
@@ -425,13 +434,19 @@ async fn handle_exec_lxc(ws_socket: WebSocket, container_id: String, cmd: Vec<St
     let mgr = super::lxc::LxcManager::new();
     let name = mgr.resolve_name(&container_id);
     let argv = mgr.attach_argv(&name, &cmd);
-    run_on_pty(ws_socket, argv, name, Vec::new()).await
+    run_on_pty(ws_socket, argv, name, Vec::new(), "LXC terminal").await
 }
 
-/// Run `argv` (lxc-attach / lxc-console) on a fresh PTY bridged to the
-/// browser; `history` is sent first.
-#[cfg(feature = "lxc")]
-async fn run_on_pty(ws_socket: WebSocket, argv: Vec<String>, name: String, history: Vec<u8>) {
+/// Run `argv` (lxc-attach / lxc-console / `podman exec -it`) on a fresh PTY
+/// bridged to the browser; `history` is sent first. `label` names the kind of
+/// session in the log line written when it ends.
+async fn run_on_pty(
+    ws_socket: WebSocket,
+    argv: Vec<String>,
+    name: String,
+    history: Vec<u8>,
+    label: &str,
+) {
     let (mut ws_sender, mut ws_receiver) = ws_socket.split();
     if !history.is_empty() && ws_sender.send(Message::Binary(history)).await.is_err() {
         return;
@@ -583,7 +598,7 @@ async fn run_on_pty(ws_socket: WebSocket, argv: Vec<String>, name: String, histo
     {
         let _ = child.kill().await;
     }
-    info!("LXC terminal session closed for {}", name);
+    info!("{} session closed for {}", label, name);
 }
 
 async fn handle_exec_docker(ws_socket: WebSocket, container_id: String, cmd: Vec<String>) {
@@ -691,13 +706,14 @@ async fn handle_exec_docker(ws_socket: WebSocket, container_id: String, cmd: Vec
     );
 }
 
-/// Podman / CLI-fallback interactive exec. This uses `podman exec -i`
-/// (stdin attached) over plain pipes rather than a real PTY - it is
-/// functional for running commands and seeing their output, but does not
-/// support terminal resize, job control signals, or raw-mode line editing
-/// the way Docker's bollard-attached TTY exec above does. That gap is
-/// intentional and documented in PORTAINER_COMPARISON.md rather than
-/// silently pretending to be a full PTY.
+/// Podman / CLI-fallback interactive exec: `podman exec -it` (or `docker exec
+/// -it`) on a real PTY, like the Docker API path and the LXC/Incus ones.
+///
+/// It used to run `exec -i` over plain pipes. A shell without a terminal
+/// prints no prompt and no job-control or error output on stdout (an
+/// interactive `sh` writes its prompt to stderr, which was piped but never
+/// read), so the terminal page showed a connected, silent session where
+/// typing seemed to do nothing.
 async fn handle_exec_cli(
     ws_socket: WebSocket,
     container_id: String,
@@ -709,76 +725,15 @@ async fn handle_exec_cli(
     } else {
         "docker"
     };
-    let mut command = Command::new(bin);
-    command
-        .arg("exec")
-        .arg("-i")
-        .arg(&container_id)
-        .args(&cmd)
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped());
-
-    let mut child = match command.spawn() {
-        Ok(c) => c,
-        Err(e) => {
-            error!("Failed to spawn {} exec: {}", bin, e);
-            return;
-        }
-    };
-    let mut stdin = child.stdin.take().unwrap();
-    let mut stdout = child.stdout.take().unwrap();
-
-    let (mut ws_sender, mut ws_receiver) = ws_socket.split();
-
-    let stdin_task = tokio::spawn(async move {
-        while let Some(msg) = ws_receiver.next().await {
-            match msg {
-                Ok(Message::Binary(data)) => {
-                    if stdin.write_all(&data).await.is_err() {
-                        break;
-                    }
-                }
-                Ok(Message::Text(text)) => {
-                    if stdin.write_all(text.as_bytes()).await.is_err() {
-                        break;
-                    }
-                }
-                Ok(Message::Close(_)) => break,
-                Ok(_) => {}
-                Err(_) => break,
-            }
-        }
-    });
-
-    let stdout_task = tokio::spawn(async move {
-        let mut buf = vec![0u8; 4096];
-        loop {
-            match stdout.read(&mut buf).await {
-                Ok(0) => break,
-                Ok(n) => {
-                    if ws_sender
-                        .send(Message::Binary(buf[..n].to_vec()))
-                        .await
-                        .is_err()
-                    {
-                        break;
-                    }
-                }
-                Err(_) => break,
-            }
-        }
-    });
-
-    tokio::select! {
-        _ = stdin_task => {}
-        _ = stdout_task => {}
-    }
-    let _ = child.kill().await;
-    info!(
-        "CLI exec session closed for container {} ({})",
-        container_id, bin
-    );
+    let mut argv = vec![
+        bin.to_string(),
+        "exec".to_string(),
+        "-it".to_string(),
+        container_id.clone(),
+    ];
+    argv.extend(cmd);
+    let label = format!("{bin} terminal");
+    run_on_pty(ws_socket, argv, container_id, Vec::new(), &label).await
 }
 
 // ---------------------------------------------------------------------
