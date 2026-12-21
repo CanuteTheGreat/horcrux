@@ -449,12 +449,20 @@ def windows(browser):
                      "if ($n.WaitForExit(60000)) { $ok = $true } else { $d += ' | notepad /pt timed out'; $n.Kill() } } "
                      "Write-Output $d; if (-not $ok) { exit 1 }"], 120)
     def win_print_diag():
+        # One line per fact (CI logs keep the first line of a multi-line message): every recent
+        # PrintService/Admin event with its time, the job and printer/port the spooler holds,
+        # and the ACL of the spool the spooler writes the port file into.
         return gexec(vm, "powershell.exe", ["-NoProfile", "-Command",
-                     "$d = 'dir: ' + ((Get-ChildItem C:\\ProgramData\\Horcrux\\print -ErrorAction SilentlyContinue | ForEach-Object { $_.Name + '=' + $_.Length }) -join ','); "
-                     "$d += ' | jobs: ' + ((Get-PrintJob -PrinterName Horcrux -ErrorAction SilentlyContinue | ForEach-Object { '' + $_.Id + ':' + $_.JobStatus }) -join ','); "
-                     "$d += ' | procs: ' + ((Get-Process | Where-Object { $_.Name -like '*orcrux*' } | ForEach-Object { $_.Name + '/' + $_.SessionId }) -join ','); "
-                     "$d += ' | events: ' + ((Get-WinEvent -LogName 'Microsoft-Windows-PrintService/Admin' -MaxEvents 5 -ErrorAction SilentlyContinue | ForEach-Object { '' + $_.Id + ' ' + $_.Message }) -join ' ;; '); "
-                     "Write-Output $d"], 60)
+                     "function L($k, $v) { Write-Output ($k + ': ' + (($v | Out-String).Trim() -replace '\\s*[\\r\\n]+\\s*', ' // ')) }; "
+                     "L 'dir' ((Get-ChildItem C:\\ProgramData\\Horcrux\\print -ErrorAction SilentlyContinue | ForEach-Object { $_.Name + '=' + $_.Length }) -join ','); "
+                     "L 'acl' ((icacls C:\\ProgramData\\Horcrux\\print) -join ' '); "
+                     "L 'jobs' (Get-PrintJob -PrinterName Horcrux -ErrorAction SilentlyContinue | Select-Object Id,JobStatus,UserName,DocumentName,SubmittedTime,TotalPages,Size | Format-List); "
+                     "L 'printer' (Get-Printer -Name Horcrux -ErrorAction SilentlyContinue | Select-Object Name,DriverName,PortName,PrinterStatus,Type,Shared | Format-List); "
+                     "L 'port' (Get-PrinterPort -ErrorAction SilentlyContinue | Where-Object { $_.Name -like '*orcrux*' } | Select-Object Name,Description,PortMonitor | Format-List); "
+                     "L 'driver' (Get-PrinterDriver -Name 'Microsoft Print To PDF' -ErrorAction SilentlyContinue | Select-Object Name,MajorVersion,DriverVersion,PrinterEnvironment,InfPath | Format-List); "
+                     "L 'procs' ((Get-Process | Where-Object { $_.Name -like '*orcrux*' -or $_.Name -like '*PrintFilter*' } | ForEach-Object { $_.Name + '/' + $_.SessionId }) -join ','); "
+                     "Get-WinEvent -LogName 'Microsoft-Windows-PrintService/Admin' -MaxEvents 12 -ErrorAction SilentlyContinue | ForEach-Object { L ('event ' + $_.TimeCreated.ToString('HH:mm:ss') + ' ' + $_.Id) $_.Message }; "
+                     "L 'now' (Get-Date -Format 'HH:mm:ss')"], 90)
     files_e2e(page, admin, vm, "windows", win_sha, win_prep, win_print, win_print_diag)
     stats = session_stats(vm)
     RESULTS["windows_session_end"] = stats
@@ -589,7 +597,7 @@ def files_e2e(page, ctx, vm, name, guest_sha, guest_prep, print_cmd, print_diag=
             # Where did the job stop: spooler queue, port file, claimed copies, agent processes?
             try:
                 pd = print_diag()
-                print(f"print diag ({name}): {(pd.get('stdout', '') + pd.get('stderr', ''))[-3000:]}", flush=True)
+                print(f"print diag ({name}):\n{(pd.get('stdout', '') + pd.get('stderr', ''))[-6000:]}", flush=True)
             except Exception as e:  # diagnostics only; the assertion below still fails the run
                 print(f"print diag ({name}) failed: {e}", flush=True)
         magic = page.evaluate("async () => { const j = window.hxc.files.prints[window.hxc.files.prints.length - 1];"
