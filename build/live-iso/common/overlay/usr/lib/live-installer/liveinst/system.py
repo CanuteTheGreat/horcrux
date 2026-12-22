@@ -1876,8 +1876,9 @@ class Installer:
                 probs = netdiag.dhcpcd_problems(read(path), deny)
                 self.log("self-test: dhcpcd.conf layout repaired")
             bad += [x for x in probs]
-            wan = c["wan"].get("iface") or ""
-            if wan and wan == lan:
+            # compare the kernel devices, not the raw ports: WAN and LAN may sit on ONE bond/port as different VLANs (bond0.20 vs bond0.30)
+            wan = netvirt.device(c["wan"]) or c["wan"].get("iface") or ""
+            if wan and wan == (netvirt.device(c["lan"]) or lan):
                 bad.append("WAN and LAN are the same port")
             if lan and (netdiag.is_link_local(c["lan"].get("address", "")) or not c["lan"].get("address")) and not netvirt.device(c["lan"]):
                 warn.append("the LAN port has no address of its own: LAN clients will not get an address")

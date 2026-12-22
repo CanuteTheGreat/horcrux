@@ -331,7 +331,8 @@ def advise(ports, wan, lan, wan_static=False, lan_dhcp_server=None):
     if l and l.get("upstream"):
         probs.append(f"The LAN port {lan} is getting an address offer from another DHCP server ({l.get('server') or 'unknown'}). "
                      f"That is an upstream network, not your LAN. The cables are probably swapped"
-                     + (f": the WAN port {wan} sees no upstream." if w and w.get("link") and not w.get("upstream") and not wan_static else "."))
+                     + (f": the WAN port {wan} sees no upstream." if w and w.get("link") and not w.get("upstream") and not wan_static else ".")
+                     + " Console option 1 assigns the ports again (answer s to swap the roles).")
     if w and wan and not wan_static and w.get("link") and w.get("upstream") is False and not (l and l.get("upstream")):
         probs.append(f"The WAN port {wan} has a link but no DHCP server answers on it. Check the cable to the modem or upstream router.")
     if w and wan and not w.get("link"):

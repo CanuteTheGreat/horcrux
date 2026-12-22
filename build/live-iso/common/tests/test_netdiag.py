@@ -432,6 +432,13 @@ class InstallerSelfTest(unittest.TestCase):
             i.selftest_network()
         self.assertIn("same port", str(e.exception))
 
+    def test_wan_and_lan_as_two_vlans_on_one_bond_are_not_the_same_port(self):
+        c = {"wan": {"iface": "bond0", "vlan": 20}, "lan": {"iface": "bond0", "vlan": 30, "address": "192.168.1.1/24"}, "opt": []}
+        i = self.inst(c, ports={"LAN": {"name": "bond0.30", "mac": "aa"}})
+        with patch.object(S.initsys, "exists", return_value=True):
+            i.selftest_network()
+        self.assertTrue(any("verified" in x for x in i.logs), i.logs)
+
     def test_missing_mac_record_and_service_are_warnings_not_failures(self):
         i = self.inst(self.C, ports={})
         with patch.object(S.initsys, "exists", return_value=False):
