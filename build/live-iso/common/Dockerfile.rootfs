@@ -63,6 +63,8 @@ RUN --mount=type=cache,id=${BINPKG_ID},target=/var/cache/binpkgs,sharing=locked 
       echo "emerge failed (rc=$rc, try $t/3; portage's async binpkg fetch can crash with 'Event loop is closed' on a flaky binhost transfer; completed packages are kept, so a retry resumes)"; \
       [ "$t" = 3 ] && exit "$rc"; sleep 30; \
     done; \
+    # nano comes with the stage3; vim (above) satisfies virtual/editor, so it goes (owner rule 2026-12-22: no nano on any Gentoo system)
+    emerge --deselect app-editors/nano >/dev/null 2>&1 || true; emerge --depclean app-editors/nano; \
     ls /lib/modules /boot
 
 # Packages that build kernel modules (ZFS) need the kernel from the step above already installed

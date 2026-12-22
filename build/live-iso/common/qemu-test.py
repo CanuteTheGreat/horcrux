@@ -2935,6 +2935,7 @@ sync
         if SECURE_BOOT == "mok":
             self.secure_boot_checks()
         HG.admin_tools_gate(lambda cmd, timeout=60: ssh(FWD_SSH, self.key, cmd, timeout=int(T(timeout))), self.step)
+        HG.editor_defaults_gate(lambda cmd, timeout=60: ssh(FWD_SSH, self.key, cmd, timeout=int(T(timeout))), self.step)
         if getattr(self, "P", {}).get("web_user"):
             # the installer-created administrator: in the portage group, runs equery + eix itself (owner 2026-11-17)
             HG.portage_group_gate(lambda cmd, timeout=90: ssh(FWD_SSH, self.key, cmd, timeout=int(T(timeout))), self.step, self.P["web_user"], wait=int(T(300)))

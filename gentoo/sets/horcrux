@@ -185,7 +185,8 @@ app-arch/zstd
 
 # Editors
 app-editors/vim
-# app-editors/nano
+app-editors/neovim
+# app-editors/nano is ABSENT and masked on every Gentoo system (owner 2026-12-22)
 
 # =============================================================================
 # OPTIONAL: KUBERNETES

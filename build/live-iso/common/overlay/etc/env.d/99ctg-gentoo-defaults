@@ -1,0 +1,3 @@
+# Installed by app-admin/ctg-gentoo-defaults: vim is the default editor everywhere, never nano.
+EDITOR="/usr/bin/vim"
+VISUAL="/usr/bin/vim"

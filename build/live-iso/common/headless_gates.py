@@ -131,6 +131,22 @@ def admin_tools_gate(sh, step):
     return ok
 
 
+def editor_defaults_gate(sh, step):
+    """vim and neovim are installed, nano is absent, EDITOR/VISUAL resolve to vim on the INSTALLED system (owner rule 2026-12-22)"""
+    cmd = ("for t in vim nvim; do command -v $t >/dev/null 2>&1 && echo ED-OK $t || echo ED-MISSING $t; done; "
+           "command -v nano >/dev/null 2>&1 && echo NANO-PRESENT || echo NANO-ABSENT; "
+           "qlist -Iv app-editors/nano 2>&1 | head -1 | sed 's/^/NANO-PKG /'; "
+           "sh -c '. /etc/profile >/dev/null 2>&1; echo \"ENV $EDITOR $VISUAL\"'; echo ED-DONE")
+    rc, o = sh(cmd)
+    o = (o or "").replace("\r", "")
+    missing = re.findall(r"(?m)^ED-MISSING (\S+)", o)
+    env = re.search(r"(?m)^ENV (\S*) (\S*)", o)
+    ok = ("ED-DONE" in o and not missing and "NANO-ABSENT" in o and not re.search(r"(?m)^NANO-PKG \S", o)
+          and bool(env) and "vim" in env.group(1) and "vim" in env.group(2))
+    step("vim-neovim-installed-nano-absent-editor-is-vim", ok, re.sub(r"\s+", " ", f"missing {missing}; {o.strip()[-160:]}")[:300])
+    return ok
+
+
 def portage_group_script(user):
     """shell (run as root) that reports the admin user's groups and runs equery + eix AS that user (setpriv: no PAM, no password; su otherwise)"""
     return (f"U={user}; id -nG $U 2>&1 | sed 's/^/GROUPS /'; "

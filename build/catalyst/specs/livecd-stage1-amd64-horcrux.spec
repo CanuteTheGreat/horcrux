@@ -28,7 +28,7 @@ livecd/packages:
     app-misc/screen
     app-misc/tmux
     app-editors/vim
-    app-editors/nano
+    app-editors/neovim
 
     # Networking
     net-misc/curl

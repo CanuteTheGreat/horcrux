@@ -37,7 +37,10 @@ app-admin/sudo
 openrc? app-admin/sysklogd
 net-firewall/nftables
 sys-apps/iproute2
-app-editors/nano
+# Owner rule 2026-12-22: vim and neovim are DEFAULTS on every Gentoo-based system and nano is ABSENT (it is also masked in
+# overlay/etc/portage/package.mask and depcleaned in Dockerfile.rootfs). Mirrors app-admin/ctg-gentoo-defaults (public overlay).
+app-editors/vim
+app-editors/neovim
 app-misc/tmux
 sys-process/htop
 sys-process/cronie
