@@ -196,6 +196,7 @@ def define(args):
         k_old = n.succeed("uname -r").strip()    # the kernel the old image runs: a rollback entry only exists when the update brought a different one
         USERCFG = "/etc/default/grub /etc/ssh/sshd_config /etc/portage/make.conf /etc/conf.d/horcrux-api /etc/hostname /etc/fstab"
         md_before = n.succeed(f"md5sum {USERCFG} 2>/dev/null; true")
+        gpu_before = n.succeed("test -x /usr/sbin/horcrux-gpu && echo yes || echo no").strip() == "yes"
         m.phase("emerge -vuUND --with-bdeps=y @world (the real run)")
         t0 = time.time()
         rc, log = bg("update", "emerge -vuUND --with-bdeps=y --color=n @world", 7200)
@@ -244,7 +245,19 @@ def define(args):
         changed = sorted(f for f in mb if ma.get(f) != mb[f])
         m.note("user-config-created-by-update", True, ", ".join(sorted(set(ma) - set(mb))) or "none")
         m.check("no-silent-overwrite-of-user-config", not changed, "before:\n" + md_before + "after:\n" + md_after + "changed: " + ", ".join(changed))
-        pend = n.succeed("emerge -pvuUND --with-bdeps=y --color=n @world 2>&1 | grep -c '^\\[ebuild'; true").strip()
+        pend_cmd = "emerge -pvuUND --with-bdeps=y --color=n @world 2>&1 | grep '^\\[ebuild'; true"
+        pend_lines = [ln for ln in n.succeed(pend_cmd).splitlines() if ln.strip()]
+        # One-time transition: an image that predates sys-apps/horcrux-gpu gets it in this very update, and its postinst then sets VIDEO_CARDS from the
+        # hardware (a VM: no intel). Packages merged earlier in the same run (horcrux-video-accel) were resolved with the profile's VIDEO_CARDS, so Portage
+        # lists them as a flag-change reinstall ("R", VIDEO_CARDS flags starred) that the next update performs. That is by design and is not a stuck
+        # update: allow exactly those lines, run that next update now and require the pass after it to be empty. Anything else stays a failure.
+        video_only = bool(pend_lines) and all(re.match(r"\[ebuild\s+R\s*\]", ln) and re.search(r'VIDEO_CARDS="[^"]*\*', ln) for ln in pend_lines)
+        if pend_lines and not gpu_before and video_only:
+            m.note("second-pass-gpu-transition", True, "horcrux-gpu arrived with this update and changed VIDEO_CARDS; converging once:\n" + "\n".join(pend_lines)[:1500])
+            rc2, log2 = bg("update3", "emerge -vuUND --with-bdeps=y --color=n @world", 3600)
+            m.check("gpu-transition-converge-rc0", rc2 == 0, log2[-1500:])
+            pend_lines = [ln for ln in n.succeed(pend_cmd).splitlines() if ln.strip()]
+        pend = str(len(pend_lines))
         m.check("second-pass-is-empty", pend in ("0", ""), f"{pend} packages still pending after the update")
 
         m.phase("kernel, initramfs and boot entries")
