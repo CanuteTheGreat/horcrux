@@ -29,6 +29,8 @@ RUN --mount=type=cache,id=${BINPKG_ID},target=/var/cache/binpkgs,sharing=locked 
     # Reconcile the inherited server and installer dependencies under the final profile before stripping headers.
     # Up to 3 tries: portage's async binpkg fetch can crash on a flaky binhost transfer ('Task was destroyed but it is pending' / 'Event loop is closed', nightly 14922
     # died 206s in); completed packages are kept, so a retry resumes. The last try uses MAKEOPTS=-j2 (intermittent compile failures, e.g. mutter ninja). Real failures still fail.
+    # snapshot of the installed packages before the desktop emerge: the --with-bdeps=y world reconcile also installs BUILD-only dependencies, and the strip below depcleans the ones it added (size)\
+    qlist -IC | sort -u > /tmp/pre-desktop.lst; \
     for t in 1 2 3; do \
       emerge --update --newuse --deep --with-bdeps=y @world $pk && break; rc=$?; \
       echo "== desktop emerge failed (rc=$rc, try $t/3): failing build logs (BuildKit truncates the real compiler error)"; \
@@ -99,6 +101,12 @@ RUN set -e; chmod 644 /usr/share/horcrux/desktop/*; \
     # build-only toolchains the source rebuilds (gsd patches, horcrux-gnome-defaults) can leave behind: depclean removes them only when nothing
     # in @world/runtime deps needs them (rust-bin alone is ~1 GB uncompressed); never fails the build
     emerge --depclean --with-bdeps=n dev-lang/rust-bin dev-lang/go dev-util/rustup app-eselect/eselect-rust > /tmp/depclean-tools.log 2>&1 || true; tail -8 /tmp/depclean-tools.log; rm -f /tmp/depclean-tools.log; \
+    # the same for every package the desktop emerge ADDED that nothing needs at runtime (build-only dependencies of the --with-bdeps=y @world reconcile from 9c96c60f:\
+    # gnome-light grew from 2.10 GB to 2.28 GB, over the 2 GiB release-asset limit, run 15349). Only packages that were not in the server image are named, and depclean\
+    # removes one only when nothing in @world/runtime deps needs it; an installed system's own `emerge -uUND --with-bdeps=y @world` brings them back when it needs them. Never fails the build.\
+    qlist -IC | sort -u > /tmp/post-desktop.lst; new=$(comm -13 /tmp/pre-desktop.lst /tmp/post-desktop.lst | tr '\n' ' '); echo "== packages added by the desktop emerge: $(echo $new | wc -w)"; \
+    if [ -n "$new" ]; then emerge --depclean --with-bdeps=n $new > /tmp/depclean-new.log 2>&1 || true; tail -60 /tmp/depclean-new.log; fi; \
+    rm -f /tmp/depclean-new.log /tmp/pre-desktop.lst /tmp/post-desktop.lst; \
     cd /usr/lib/firmware && rm -rf qcom netronome mellanox mrvl qed dpaa2 liquidio cavium cxgb4 bnx2x bnx2; cd /; \
     # English-only message catalogs + emoji dictionaries (~530 MB uncompressed): the image has to fit below 2 GiB
     find /usr/share/locale -mindepth 1 -maxdepth 1 ! -name 'en*' ! -name locale.alias -exec rm -rf {} + ; \
@@ -132,10 +140,13 @@ RUN set -e; chmod 644 /usr/share/horcrux/desktop/*; \
     rm -rf /usr/lib/firmware/nvidia; \
     find /usr/share/fonts/noto -maxdepth 1 -type f \( -name 'Noto*Condensed*.tt[fc]' -o -name 'Noto*SemiBold*.tt[fc]' -o -name 'Noto*Extra*.tt[fc]' \) -delete; \
     rm -f /usr/share/fonts/noto-cjk/Noto*CJK-Thin.ttc /usr/share/fonts/noto-cjk/Noto*CJK-Light.ttc /usr/share/fonts/noto-cjk/Noto*CJK-ExtraLight.ttc /usr/share/fonts/noto-cjk/Noto*CJK-DemiLight.ttc /usr/share/fonts/noto-cjk/Noto*CJK-SemiBold.ttc /usr/share/fonts/noto-cjk/Noto*CJK-Black.ttc; \
-    test -f /usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc && test -f /usr/share/fonts/noto-cjk/NotoSerifCJK-Bold.ttc; \
+    # (4) as on the KDE edition (vdb-prune group kde-size): Noto Serif CJK and Sans CJK Medium (~95 MB of fonts that barely compress); Sans Regular + Bold stay so CJK text still renders.\
+    # With the 2.28 GB ISO of run 15349 (2 GiB limit) the gnome-light image has no headroom left for them\
+    rm -f /usr/share/fonts/noto-cjk/NotoSerifCJK-*.ttc /usr/share/fonts/noto-cjk/NotoSansCJK-Medium.ttc; \
+    test -f /usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc && test -f /usr/share/fonts/noto-cjk/NotoSansCJK-Bold.ttc; \
     fc-cache -f >/dev/null 2>&1 || true; \
     fi; \
     rm -rf /var/db/repos/gentoo/* /var/cache/distfiles/* /var/cache/binhost /usr/share/doc /usr/share/gtk-doc /var/tmp/portage /var/log/emerge* 2>/dev/null || true; \
     find / -xdev -name '*.pyc' -path '*/__pycache__/*' -delete 2>/dev/null || true; \
     # Portage's records match what was stripped on purpose (the reviewed list in common/vdb-prune.py); anything else missing fails the package-contents gate
-    g=core,dev,desktop-size; [ -z "$KEEP_DEV" ] || g=core; python3 /tmp/vdb-prune.py --groups $g && rm -f /tmp/vdb-prune.py
+    g=core,dev,desktop-size,kde-size; [ -z "$KEEP_DEV" ] || g=core; python3 /tmp/vdb-prune.py --groups $g && rm -f /tmp/vdb-prune.py
