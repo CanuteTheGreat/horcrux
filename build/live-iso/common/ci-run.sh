@@ -137,7 +137,7 @@ if [ "$result" = pass ] && in_phase build; then
   build_rc=${PIPESTATUS[0]}
   BUILD_S=$(( $(date +%s)-t ))
   # the console only keeps the last 60 lines of build.sh: show the whole uncompressed size breakdown (the 2 GiB gate has no other measurement)
-  sed -n '/== size breakdown/,/== memtest/p' "$EVI/build.log" | head -60
+  sed -n '/== size breakdown/,/== memtest/p' "$EVI/build.log" | head -100
   ISO=$(ls "$OUT"/*-"$suffix"-$ARCH.iso 2>/dev/null | head -1)
   if [ "$build_rc" != 0 ]; then fail build "build.sh exited $build_rc: $(grep -E 'ERROR|Failed|failed' "$EVI/build.log" | tail -1 | cut -c1-200)"
   elif [ -z "$ISO" ] || [ ! -s "$ISO" ]; then fail build "no ISO produced (see build.log)"; fi

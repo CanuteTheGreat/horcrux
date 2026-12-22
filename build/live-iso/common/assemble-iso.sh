@@ -35,7 +35,20 @@ echo "== squashfs"
 SQFS_BLOCK=256K; grep -qx desktop "$ROOT/etc/live-iso-variant" 2>/dev/null && SQFS_BLOCK=1M
 # x86_64 images of every variant too: the server-systemd image crossed 2 GiB (2152480768 B, nightly 13267 size gate) and 256K blocks leave no headroom; the other server ISOs sit within 20-70 MB of the limit
 case "${SQFS_BCJ:-}" in *x86*) SQFS_BLOCK=1M;; esac
-[ "$SQFS_BLOCK" = 1M ] && { echo "== size breakdown (MB, uncompressed)"; du -xsm "$ROOT"/usr/* "$ROOT"/usr/lib/* "$ROOT"/usr/share/* "$ROOT"/opt/* "$ROOT"/var/* 2>/dev/null | sort -rn | head -40 || true; }  # '|| true': head closing early SIGPIPEs du/sort -> pipefail+set -e killed build.sh silently (nightly 13370)
+[ "$SQFS_BLOCK" = 1M ] && { echo "== size breakdown (MB, uncompressed)"; du -xm --max-depth=3 "$ROOT/usr" "$ROOT/opt" "$ROOT/var" 2>/dev/null | sort -rn | sed -n '2,46p' | sed "s#$ROOT##" || true
+  echo "== package sizes (MB, installed files, top 40)"; python3 - "$ROOT" <<'PYEOF' || true
+import glob, os, sys
+r = sys.argv[1]; out = []
+for cf in glob.glob(os.path.join(r, "var/db/pkg/*/*/CONTENTS")):
+    tot = 0
+    for ln in open(cf, errors="surrogateescape"):
+        if ln.startswith("obj "):
+            try: tot += os.lstat(r + " ".join(ln.rstrip("\n").split(" ")[1:-2])).st_size
+            except OSError: pass
+    out.append((tot >> 20, cf.split("/var/db/pkg/")[1][:-9]))
+for mb, p in sorted(out, reverse=True)[:40]: print(mb, p)
+PYEOF
+}  # '|| true': head closing early SIGPIPEs du/sort -> pipefail+set -e killed build.sh silently
 # -mem: mksquashfs sizes its cache as 25 % of the HOST RAM (8 GiB on a 32 GiB arm64 runner) although the job runs in a 5-6 GiB cgroup: patronus run 800
 # (aarch64 daily, 2026-11-07) had it OOM-killed at 4.1 GB anon on nightly-arm64. 1 GiB is plenty for a streaming xz build; the image is byte-identical.
 mksquashfs "$ROOT" "$ISO/LiveOS/squashfs.img" -mem 1G ${SQUASH_COMP:--comp xz -b $SQFS_BLOCK $SQFS_BCJ} -no-progress -noappend 2>&1 | tail -3
