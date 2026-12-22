@@ -1479,7 +1479,7 @@ class Runner:
                         time.sleep(2)
                         ok, why = grub_serial_keys(vm, ["s", key], want)
                 self.step("grub-entry-chosen", ok, why)
-                self.step("kernel-boot-started", vm.expect_raw(init_cmds.BOOT_RE, 90))
+                self.step("kernel-boot-started", vm.expect_raw(init_cmds.BOOT_RE, T(90)))
             if a.flow == "auto":
                 ok = vm.expect_raw(r"AUTOINSTALL-START", 420)
                 self.step("live-userland-up", ok, "live system booted, answer file found")
@@ -1487,7 +1487,7 @@ class Runner:
                 self.step("live-sshd-off", not b.startswith("SSH-"), f"banner on the live system: {b!r}")
                 bad = vm.expect_raw(r"(ANSWER-FILE-ERROR[^\n]*|No answer file found[^\n]*)", 3, consume=False)
                 self.step("answer-file-accepted", not bad, bad.group(0).decode() if bad else "validated")
-                ok = self.wait_installer(vm, 1700 * (2 if a.fs == "zfs" and SLOW > 1 else 1), stall_retry)   # ZFS under TCG: 2x the budget
+                ok = self.wait_installer(vm, 1700 * (3 if a.fs == "zfs" and SLOW > 1 else 1), stall_retry)   # ZFS under TCG: 3x the budget (2x ran out in the last step, dracut+lsinitrd of server-headless-zfs-enc aarch64, nightly 15579)
                 good = bool(ok and b"AUTOINSTALL-OK" in ok.group(0))
                 # a FAILED install names only the command; the command's own output is the lines before it, so print them (run 7208 apple-t2 apply)
                 self.step("installer-finished", good, (ok.group(0).decode() + ("" if good else serial_tail(vm, 40))) if ok else "timeout" + serial_tail(vm))
