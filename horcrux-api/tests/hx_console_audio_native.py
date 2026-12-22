@@ -145,12 +145,25 @@ def desktop_audio(check, results, out, base_url, vm_id, binary, sessions, type_t
                 raise AssertionError("desktop microphone did not start; see desktop-audio.log")
             # The surrounding harness now plays the guest's outgoing tone.
             yield
-            offset = Path(serial_log).stat().st_size if Path(serial_log).exists() else 0
-            type_text("sh /media/*/hxapk/play.sh record\n")
-            guest_recording(serial_log, recording, offset)
+            # The guest's typed lines run one after another on its console, so
+            # on a loaded runner its own 440 Hz speaker-test can still be
+            # draining when the recording starts and the guest then records
+            # that residue (444 Hz, runs 15264 and 15378) instead of the
+            # desktop's 997 Hz. The recording is repeated a few times; the
+            # 997 Hz assertion below is unchanged.
+            mic_hz = 0
+            for attempt in range(4):
+                if attempt:
+                    time.sleep(10)
+                offset = Path(serial_log).stat().st_size if Path(serial_log).exists() else 0
+                type_text("sh /media/*/hxapk/play.sh record\n")
+                guest_recording(serial_log, recording, offset)
+                mic_hz = frequency(recording, 16000)
+                print(f"desktop microphone attempt {attempt + 1}: guest recorded {mic_hz} Hz", flush=True)
+                if abs(mic_hz - 997) <= 15:
+                    break
 
     play_hz = frequency(playback, 44100)
-    mic_hz = frequency(recording, 16000)
     check(abs(play_hz - 440) <= 15, f"desktop decodes and plays the guest tone on its audio device ({play_hz} Hz)")
     check(abs(mic_hz - 997) <= 15, f"guest records the desktop microphone tone through its sound card ({mic_hz} Hz)")
     results["desktop_audio"] = {"playback_hz": play_hz, "guest_recording_hz": mic_hz}
