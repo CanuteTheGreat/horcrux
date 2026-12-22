@@ -92,13 +92,17 @@ def define(args):
         chk = m.note if args.get("inject") else m.check
         started = n.wait_until(lambda: n.execute("test -e /var/lib/horcrux/firstboot-state || test -e /var/lib/horcrux/firstboot-done", 20)[0] == 0,
                                300, 3, "first-boot job started")
+        # the cut must land AFTER the state the test just saw reached the disk: the script publishes it with rename + syncfs, and the test can
+        # observe the rename while that syncfs is still running (incus init writes in the background); a cut in that window loses the state, the next
+        # boot then correctly starts from scratch and prints no "resuming" line (run 15425). Cutting a machine whose state is durable is still a power cut.
+        n.execute("sync", 120)
         n.crash()                                                    # power cut in the middle of the first boot
         time.sleep(3)
         n.start()
         up()
         cut = n.execute("test -e /var/lib/horcrux/firstboot-done && echo done || echo notdone", 20)[1].strip()
         log = n.execute("cat /var/log/horcrux-firstboot.log 2>/dev/null | tail -40", 20)[1]
-        chk("power-cut-first-boot-resumes", "resuming an interrupted first boot" in log or cut == "done", log[-400:] or cut)
+        chk("power-cut-first-boot-resumes", "resuming an interrupted first boot" in log or cut == "done", log.replace("\x00", "")[-400:] or cut)
         n.wait_until(lambda: n.execute("test -e /var/lib/horcrux/firstboot-done", 20)[0] == 0, 3000, 15, "first boot finished after the power cut")
         chk("first-boot-finished-after-the-cut", True, n.execute("cat /var/lib/horcrux/firstboot-state 2>/dev/null; ls /var/lib/horcrux/firstboot-steps", 20)[1])
 
