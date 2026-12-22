@@ -655,54 +655,68 @@ async fn handle_exec_docker(ws_socket: WebSocket, container_id: String, cmd: Vec
 
     let (mut ws_sender, mut ws_receiver) = ws_socket.split();
 
+    // Bytes that moved each way, so the close line says where input stopped.
+    let to_container = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let from_container = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let (to_c, from_c) = (to_container.clone(), from_container.clone());
+
     let stdin_task = tokio::spawn(async move {
         while let Some(msg) = ws_receiver.next().await {
-            match msg {
-                Ok(Message::Binary(data)) => {
-                    if input.write_all(&data).await.is_err() {
-                        break;
-                    }
-                }
-                Ok(Message::Text(text)) => {
-                    if input.write_all(text.as_bytes()).await.is_err() {
-                        break;
-                    }
-                }
-                Ok(Message::Close(_)) => break,
-                Ok(_) => {}
-                Err(_) => break,
+            let data: Vec<u8> = match msg {
+                Ok(Message::Binary(data)) => data,
+                Ok(Message::Text(text)) => text.into_bytes(),
+                Ok(Message::Close(_)) => return "the browser closed the page connection",
+                Ok(_) => continue,
+                Err(_) => return "the browser connection broke",
+            };
+            if input.write_all(&data).await.is_err() || input.flush().await.is_err() {
+                return "the container no longer accepts input";
             }
+            to_c.fetch_add(data.len() as u64, std::sync::atomic::Ordering::Relaxed);
         }
+        "the browser connection ended"
     });
 
     let stdout_task = tokio::spawn(async move {
-        while let Some(chunk) = output.next().await {
-            match chunk {
-                Ok(log) => {
+        let why = loop {
+            match output.next().await {
+                Some(Ok(log)) => {
                     let bytes = log.into_bytes();
+                    from_c.fetch_add(bytes.len() as u64, std::sync::atomic::Ordering::Relaxed);
                     if ws_sender
                         .send(Message::Binary(bytes.to_vec()))
                         .await
                         .is_err()
                     {
-                        break;
+                        break "the browser connection broke while output was sent";
                     }
                 }
-                Err(e) => {
+                Some(Err(e)) => {
                     debug!("exec output stream ended: {}", e);
-                    break;
+                    break "the exec output stream failed";
                 }
+                None => break "the shell exited or the container went away",
             }
-        }
+        };
+        // Tell the page the session is over. Without this the socket stayed
+        // open (the input half still held it) and the page kept saying
+        // "connected" over a dead terminal that took no input.
+        let _ = ws_sender.close().await;
+        why
     });
-
-    tokio::select! {
-        _ = stdin_task => {}
-        _ = stdout_task => {}
-    }
+    let (stdin_abort, stdout_abort) = (stdin_task.abort_handle(), stdout_task.abort_handle());
+    let end = tokio::select! {
+        r = stdin_task => r.unwrap_or("the input task failed"),
+        r = stdout_task => r.unwrap_or("the output task failed"),
+    };
+    stdin_abort.abort();
+    stdout_abort.abort();
     info!(
-        "Interactive exec session closed for container {}",
-        container_id
+        "Interactive exec session closed for container {}: {} ({} bytes to the container, {} back)",
+        container_id,
+        end,
+        to_container.load(std::sync::atomic::Ordering::Relaxed),
+        from_container.load(std::sync::atomic::Ordering::Relaxed)
     );
 }
 

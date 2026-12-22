@@ -12,7 +12,14 @@ The Incus variant of the same flow lives in incus_ui_e2e.py (it needs the
 nested Incus sibling); Podman is covered at the API level by
 tests/container_terminal_e2e.py inside podman_e2e.sh.
 
-Environment: BASE_URL (default https://localhost:8006), RUNTIME (docker).
+Every websocket frame the page sends or receives is recorded with a timestamp
+and printed when a step fails, so a lost line shows on which side it vanished:
+no "sent" frame = the page never sent it; a "sent" frame and no echo = the
+server or container side.
+
+Environment: BASE_URL (default https://localhost:8006), RUNTIME (docker),
+COMMANDS (consecutive commands per input path, default 8; the typed-and-Enter
+path and the typed-and-Send-button path each run this many on one session).
 """
 import os
 import re
@@ -24,7 +31,12 @@ from playwright.sync_api import expect, sync_playwright
 
 BASE = os.environ.get("BASE_URL", "https://localhost:8006")
 RUNTIME = os.environ.get("RUNTIME", "docker")
-NAME = f"hx-term-ui-{RUNTIME}"
+# A name of its own per run: CI jobs on one runner host share one Docker daemon,
+# and two UI E2E jobs reaching this step together used a fixed name, so one run's
+# `docker rm -f` (at its start or in `finally`) removed the container the other
+# run's terminal was attached to. The page had sent the line; nothing came back
+# (run 55128, 2026-12-21). Never remove anything but this run's own container.
+NAME = f"hx-term-ui-{RUNTIME}-{os.getpid()}-{int(time.time())}{os.environ.get('NAME_SUFFIX', '')}"
 
 
 def log(msg):
@@ -46,6 +58,26 @@ def login(page):
     page.wait_for_url(f"{BASE}/")
 
 
+FRAMES = []
+T0 = time.time()
+
+
+def record_frames(page):
+    def on_ws(ws):
+        FRAMES.append((time.time() - T0, "open", ws.url))
+        ws.on("framesent", lambda p: FRAMES.append((time.time() - T0, "sent", p if isinstance(p, str) else bytes(p))))
+        ws.on("framereceived", lambda p: FRAMES.append((time.time() - T0, "recv", p if isinstance(p, str) else bytes(p))))
+        ws.on("close", lambda _w: FRAMES.append((time.time() - T0, "close", "")))
+
+    page.on("websocket", on_ws)
+
+
+def dump_frames():
+    print(f"[container-terminal-ui:{RUNTIME}] websocket frames ({len(FRAMES)}):")
+    for t, kind, data in FRAMES:
+        print(f"  {t:8.3f}s {kind:5} {data!r}"[:300])
+
+
 def type_line(page, text, send_with_enter):
     box = page.locator("#console-input")
     box.click()
@@ -63,6 +95,7 @@ def main():
         with sync_playwright() as p:
             browser = p.chromium.launch()
             page = browser.new_page(ignore_https_errors=True)
+            record_frames(page)
             errors = []
             page.on("pageerror", lambda e: errors.append(str(e)))
             login(page)
@@ -83,11 +116,27 @@ def main():
             expect(out).to_contain_text(re.compile(r"[#$]"), timeout=30000)
             log("ok: connected and the shell prompt is on screen")
 
-            for i, (word, enter) in enumerate((("alpha", False), ("beta", True), ("gamma", False)), 1):
-                type_line(page, f"echo ui-{word}-$((6*7)) && echo ran > /tmp/hx-{word}", enter)
-                expect(out).to_contain_text(f"ui-{word}-42", timeout=30000)
-                assert sh(f"{RUNTIME} exec {NAME} cat /tmp/hx-{word}") == "ran", f"{word}: the command did not run in the container"
-                log(f"ok: typed command {i} ({word}) echoed in the terminal and ran in the container")
+            n = int(os.environ.get("COMMANDS", "8"))
+            i = 0
+            # Both input paths, many commands on ONE session: the first two
+            # lines of a session were the only ones the first version of this
+            # test covered.
+            for enter in (False, True):
+                for k in range(n):
+                    i += 1
+                    word = f"w{i}"
+                    type_line(page, f"echo ui-{word}-$((6*7)) && echo ran > /tmp/hx-{word}", enter)
+                    expect(out).to_contain_text(f"ui-{word}-42", timeout=30000)
+                    assert sh(f"{RUNTIME} exec {NAME} cat /tmp/hx-{word}") == "ran", f"{word}: the command did not run in the container"
+                    log(f"ok: command {i} ({'typed + Enter' if enter else 'typed + Send button'}) echoed in the terminal and ran in the container")
+            sent = [d for _, k, d in FRAMES if k == "sent"]
+            assert len(sent) >= 2 * n, f"page sent only {len(sent)} frames for {2 * n} commands"
+            # The session ends visibly: when the container goes away the page
+            # must say "disconnected" (it used to stay "connected" over a dead
+            # terminal that took no input).
+            sh(f"{RUNTIME} rm -f {NAME}")
+            expect(page.get_by_text("○ disconnected")).to_be_visible(timeout=10000)
+            log("ok: container removed under the terminal -> the page shows disconnected")
             assert not errors, f"uncaught page errors: {errors}"
             browser.close()
         log("PASS")
@@ -100,4 +149,5 @@ if __name__ == "__main__":
         main()
     except AssertionError as e:
         print(f"[container-terminal-ui:{RUNTIME}] FAIL: {e}")
+        dump_frames()
         sys.exit(1)

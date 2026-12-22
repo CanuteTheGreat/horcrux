@@ -34,7 +34,7 @@ IMAGE = sys.argv[2] if len(sys.argv) > 2 else "busybox:latest"
 API = os.environ.get("API", "https://127.0.0.1:8006/api")
 CA = os.environ.get("HORCRUX_CA_FILE")
 CTX = ssl.create_default_context(cafile=CA) if CA else ssl._create_unverified_context()
-NAME = f"hx-term-e2e-{RUNTIME}"
+NAME = f"hx-term-e2e-{RUNTIME}-{os.getpid()}-{int(time.time())}"  # own name: concurrent jobs share one daemon
 TOKEN = []
 
 
@@ -169,7 +169,7 @@ def main():
         prompt = ws.read_until(r"[#$>]\s", 60, "shell prompt")
         log(f"ok: prompt arrived {prompt[-30:]!r}")
         ptys = []
-        for word in ("alpha", "beta", "gamma"):
+        for word in [f"c{k}" for k in range(int(os.environ.get("COMMANDS", "12")))]:
             for ch in f"echo HX-{word}-$((6*7)) && tty\n":
                 ws.send(ch)
                 time.sleep(0.01)
@@ -177,7 +177,7 @@ def main():
             ptys.append(re.search(r"/dev/pts/\d+", out).group(0))
         if len(set(ptys)) != 1:
             fail(f"commands ran on different ttys: {ptys}")
-        log(f"ok: three typed commands round-tripped on one PTY {ptys[0]}")
+        log(f"ok: {len(ptys)} typed commands round-tripped on one PTY {ptys[0]}")
         ws.send("exit\n")
         end = time.time() + 20
         while not ws.closed and time.time() < end:
