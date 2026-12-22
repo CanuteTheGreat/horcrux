@@ -272,9 +272,9 @@ def baseline_video_cards(root):
             rc = p(root, "etc/portage/repos.conf")
             if os.path.exists(rc):
                 os.symlink(rc, os.path.join(t, "etc/portage/repos.conf"))
-            env = dict(os.environ, PORTAGE_CONFIGROOT=t, ROOT="/" if root == "/" else root)
-            for k in ("VIDEO_CARDS", "USE"):
-                env.pop(k, None)
+            # a clean environment: inside pkg_postinst Portage exports VIDEO_CARDS, USE and PORTAGE_* of the running emerge, and an environment value wins over any profile
+            env = {"PATH": os.environ.get("PATH", "/usr/sbin:/usr/bin:/sbin:/bin"), "HOME": "/root", "LC_ALL": "C", "PORTAGE_CONFIGROOT": t,
+                   "ROOT": "/" if root == "/" else root}
             out = subprocess.run(["portageq", "envvar", "VIDEO_CARDS"], env=env, capture_output=True, text=True, timeout=60)
             vc = out.stdout.split()
             if out.returncode == 0 and vc:
