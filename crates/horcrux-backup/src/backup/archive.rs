@@ -327,6 +327,25 @@ fn pressure_uses_short_average() {
     assert!(!pressure_high("some avg10=1.0 avg60=28.0"));
 }
 
+/// Sleep that holds hashing to ~8 MiB/s while paced.
+fn pace_delay(n: usize) -> std::time::Duration {
+    std::time::Duration::from_secs_f64(n as f64 / 8388608.0)
+}
+
+#[test]
+fn pace_delay_is_bytes_over_8mib_per_sec() {
+    assert_eq!(pace_delay(0), std::time::Duration::ZERO);
+    assert_eq!(
+        pace_delay(8 * 1024 * 1024),
+        std::time::Duration::from_secs(1)
+    );
+    assert_eq!(pace_delay(1 << 20), std::time::Duration::from_millis(125));
+    assert_eq!(
+        pace_delay(16 * 1024 * 1024),
+        std::time::Duration::from_secs(2)
+    );
+}
+
 pub(super) fn hash_payload(path: &Path, paced: bool) -> Result<(String, u64)> {
     use sha2::{Digest, Sha256};
     use std::io::Read;
@@ -346,7 +365,7 @@ pub(super) fn hash_payload(path: &Path, paced: bool) -> Result<(String, u64)> {
             while std::fs::read_to_string("/proc/pressure/io").is_ok_and(|s| pressure_high(&s)) {
                 std::thread::sleep(std::time::Duration::from_secs(5));
             }
-            std::thread::sleep(std::time::Duration::from_secs_f64(n as f64 / 8388608.0));
+            std::thread::sleep(pace_delay(n));
         }
     }
     Ok((hex::encode(h.finalize()), total))
