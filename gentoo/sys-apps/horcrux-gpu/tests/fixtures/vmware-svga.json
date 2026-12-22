@@ -1,0 +1,25 @@
+{
+ "devices": [
+  {
+   "addr": "0000:00:0f.0",
+   "class": "030000",
+   "device": "0405",
+   "driver": "vmwgfx",
+   "vendor": "15ad"
+  }
+ ],
+ "expect": {
+  "kinds": [
+   "virtual"
+  ],
+  "legacy": false,
+  "passthrough": [],
+  "vc": [
+   "dummy",
+   "fbdev",
+   "vesa",
+   "vmware"
+  ]
+ },
+ "pkgs": []
+}

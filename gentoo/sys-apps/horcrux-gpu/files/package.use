@@ -1,0 +1,16 @@
+# owned by sys-apps/horcrux-gpu: the flags `horcrux-gpu` leaves OFF although VIDEO_CARDS now lists the machine's real GPUs. Each one is an
+# exception to "VIDEO_CARDS drives the flag", with the reason next to it. The drivers per machine live in /etc/portage/profile/make.defaults
+# and package.use/00-horcrux-video-cards-detected (written by horcrux-gpu); this file sorts first, so a line of yours in any other file wins.
+
+# sys-apps/hwloc: video_cards_nvidia = GL/NVML device discovery, and it needs x11-drivers/nvidia-drivers[static-libs] (ebuild: the static NVML/GL
+# libraries). Nobody here wants a static NVIDIA driver build for a topology tool: with the flag on, `emerge -uDN @world` fails on every machine
+# with an NVIDIA GPU ("no ebuilds built with USE flags to satisfy x11-drivers/nvidia-drivers[static-libs]", seen on a hybrid NVIDIA laptop with
+# VIDEO_CARDS="intel nvidia"). hwloc still sees the GPU through PCI (lstopo), only the NVML overlay is off.
+sys-apps/hwloc -video_cards_nvidia
+
+# x11-wm/mutter: video_cards_nvidia = EGLStream support (-Dwayland_eglstream, -Degl_device, +gui-libs/egl-wayland). Drivers since 495 present
+# GBM/KMS buffers (nvidia_drm modeset=1) and GNOME uses that path; the EGLStream backend is the legacy route for drivers without GBM. Mutter is
+# also excluded from binary packages (the ScreenCast patch of horcrux-repo-config), so the flag would mean a ~10 minute source build of mutter on
+# every NVIDIA machine and again at each mutter update, for a code path the driver does not take. Measured on a recent NVIDIA laptop GPU (driver 620,
+# modeset=Y, GNOME on the Intel iGPU): no EGLStream client, GBM everywhere.
+x11-wm/mutter -video_cards_nvidia

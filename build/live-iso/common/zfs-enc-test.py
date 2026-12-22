@@ -891,6 +891,7 @@ zpool export -f hxforeign 2>/dev/null; rm -rf $d; echo CLEANED
             self.clock_checks()                 # months-off RTC on every boot: chrony steps it after the network is up (dhcpcd/static, no NetworkManager)
         self.toolchain_check()
         self.package_contents_check()
+        self.gpu_settings_check()
         self.kmod_build_check()
         if first_boot:
             self.firstboot_check()
@@ -1451,6 +1452,11 @@ zpool export -f hxforeign 2>/dev/null; rm -rf $d; echo CLEANED
         m = re.search(r"CONTENTS-MISSING (\d+) files", o)
         self.step("package-contents-complete-no-missing-files", bool(m) and m.group(1) == "0" and "CONTENTS-PACKAGES" in o and "MERGING-LEFT 0" in o, re.sub(r"\s+", " ", o).strip()[:400])
 
+    def gpu_settings_check(self):
+        """the installer/first boot wrote Portage's graphics settings for this machine (sys-apps/horcrux-gpu); a build without the tool passes"""
+        rc, o = self.sh(self._b64sh("sh", qt.GPU_CHECK), timeout=120)
+        self.step("gpu-settings-written-for-this-machine", qt.gpu_check_ok(o), re.sub(r"\s+", " ", o).strip()[-300:])
+
     def kmod_build_check(self):
         """a kernel module builds against the RUNNING kernel's build tree (what the zfs module needs after every kernel update: kernel tree + compiler + libelf/openssl)"""
         rc, o = self.sh(self._b64sh("sh", self.KMOD_CHECK), timeout=600)
@@ -1517,6 +1523,7 @@ zpool export -f hxforeign 2>/dev/null; rm -rf $d; echo CLEANED
         self.clock_checks()
         self.toolchain_check()
         self.package_contents_check()
+        self.gpu_settings_check()
         self.kmod_build_check()
         # hogshead hand-off: an account with an EMPTY, expired (day 0) password must force the owner to choose a password at the first
         # login (PAM nullok + new_authtok_reqd), with no temporary password stored anywhere. Exercised through login(1) on a pty: no password prompt (nullok), forced new-password prompt, passwdqc.

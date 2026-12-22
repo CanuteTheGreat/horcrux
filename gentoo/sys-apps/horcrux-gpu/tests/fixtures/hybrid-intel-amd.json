@@ -1,0 +1,35 @@
+{
+ "devices": [
+  {
+   "addr": "0000:00:02.0",
+   "class": "030000",
+   "device": "9a49",
+   "driver": "i915",
+   "vendor": "8086"
+  },
+  {
+   "addr": "0000:03:00.0",
+   "class": "030000",
+   "device": "73ff",
+   "driver": "amdgpu",
+   "vendor": "1002"
+  }
+ ],
+ "expect": {
+  "kinds": [
+   "amd",
+   "intel"
+  ],
+  "legacy": false,
+  "passthrough": [],
+  "vc": [
+   "amdgpu",
+   "dummy",
+   "fbdev",
+   "intel",
+   "radeonsi",
+   "vesa"
+  ]
+ },
+ "pkgs": []
+}

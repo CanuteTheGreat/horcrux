@@ -1,0 +1,25 @@
+{
+ "devices": [
+  {
+   "addr": "0000:00:02.0",
+   "class": "030000",
+   "device": "0100",
+   "driver": "qxl",
+   "vendor": "1b36"
+  }
+ ],
+ "expect": {
+  "kinds": [
+   "virtual"
+  ],
+  "legacy": false,
+  "passthrough": [],
+  "vc": [
+   "dummy",
+   "fbdev",
+   "qxl",
+   "vesa"
+  ]
+ },
+ "pkgs": []
+}

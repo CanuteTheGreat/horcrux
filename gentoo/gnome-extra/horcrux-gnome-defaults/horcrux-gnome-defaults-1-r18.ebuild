@@ -32,6 +32,7 @@ IUSE="awcc systemd"
 # this package any more: a headless server gets the same fixes without a single GNOME package. This package only adds the GNOME defaults below.
 RDEPEND="
 	sys-apps/horcrux-core
+	sys-apps/horcrux-video-accel
 	media-fonts/noto
 	media-fonts/noto-cjk
 	media-fonts/crosextrafonts-carlito

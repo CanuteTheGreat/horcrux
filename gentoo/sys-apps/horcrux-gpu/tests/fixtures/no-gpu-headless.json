@@ -1,0 +1,16 @@
+{
+ "devices": [],
+ "expect": {
+  "kinds": [
+   "none"
+  ],
+  "legacy": false,
+  "passthrough": [],
+  "vc": [
+   "dummy",
+   "fbdev",
+   "vesa"
+  ]
+ },
+ "pkgs": []
+}

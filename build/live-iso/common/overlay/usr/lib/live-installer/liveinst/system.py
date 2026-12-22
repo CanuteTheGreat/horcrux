@@ -1677,6 +1677,9 @@ class Installer:
         # in the image at all (the live session writes it into RAM at boot), but a stale copy from an older image must never survive an install.
         self.run(["rm", "-f", "/etc/motd"], chroot=True, check=False)
         self.write("/etc/live-installer/installed", time.strftime("%FT%TZ", time.gmtime()) + "\n")
+        # Portage's graphics settings (VIDEO_CARDS, binary-package-safe pins, the Intel VA-API generation) from the GPUs of THIS machine, read through the chroot's
+        # /sys bind mount. --force: the chroot has no booted init of its own. A failure never stops the install: first boot and every tree sync run it again.
+        self.run(["/usr/sbin/horcrux-gpu", "apply", "--force"], chroot=True, check=False)
         if c.get("install_type", "server") != "desktop" and not c["root_hash"] and not c["root_password"] and has_login_user(c):
             # root stays locked: the console menu is reached by the administrator through sudo (etc/profile.d/console-menu.sh)
             self.write("/etc/live-installer/root-locked", "1\n")

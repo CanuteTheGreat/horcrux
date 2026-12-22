@@ -16,6 +16,7 @@ KEYWORDS="~amd64"
 # Everything the Surface desktop needs, as dependencies of ONE package: `emerge -uDN @world` keeps all of it current.
 # onboard + iio-sensor-proxy come from GURU (public), rustinion-agent from the Horcrux overlay. No personal apps (test-machine rule).
 RDEPEND="
+	sys-apps/horcrux-video-accel
 	sys-kernel/horcrux-surface-config
 	<sys-kernel/gentoo-kernel-6.19
 	sys-kernel/horcrux-unlock

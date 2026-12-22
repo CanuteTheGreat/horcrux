@@ -15,6 +15,7 @@ KEYWORDS="amd64"
 # (hardware layers), no personal apps (project/public-forbidden.txt).
 RDEPEND="
 	sys-apps/horcrux-core
+	sys-apps/horcrux-video-accel
 	xfce-base/xfce4-meta
 	xfce-base/xfce4-power-manager
 	xfce-extra/xfce4-screensaver

@@ -1024,8 +1024,25 @@ def run_service(h, once=False, wait=45):
 # ----------------------------------------------------------------------------------------------------------------------
 # doctor, bundle
 # ----------------------------------------------------------------------------------------------------------------------
-def extra_checks(h):
+def gpu_checks(h):
+    """the GPU line of `horcrux doctor`: what sys-apps/horcrux-gpu found and whether Portage's graphics settings match it (skipped where the package is not installed)"""
+    tool = "/usr/sbin/horcrux-gpu"
+    if not h.exists(tool):
+        return []
+    rc, out = h.sh([tool, "check", "--json"], timeout=90)
+    try:
+        rows = json.loads(out)
+    except ValueError:
+        return [R("gpu", "WARN", "horcrux-gpu check gave no answer", ["run: horcrux-gpu check"])]
     res = []
+    for row in rows:
+        quote = {ord(c): None for c in "'\"`"}  # a bare console may not type quotes: the fix lines and texts carry none
+        res.append(R("gpu", row.get("status", "WARN"), str(row.get("what", "")).translate(quote), [str(f).translate(quote) for f in row.get("fix", [])]))
+    return res
+
+
+def extra_checks(h):
+    res = gpu_checks(h)
     done = h.exists("/var/lib/horcrux/firstboot-done")
     if done:
         res.append(R("firstboot", "PASS", "first boot finished"))

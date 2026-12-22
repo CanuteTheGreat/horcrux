@@ -1,0 +1,25 @@
+{
+ "devices": [
+  {
+   "addr": "0000:00:02.0",
+   "class": "030000",
+   "device": "beef",
+   "driver": "vboxvideo",
+   "vendor": "80ee"
+  }
+ ],
+ "expect": {
+  "kinds": [
+   "virtual"
+  ],
+  "legacy": false,
+  "passthrough": [],
+  "vc": [
+   "dummy",
+   "fbdev",
+   "vesa",
+   "vmware"
+  ]
+ },
+ "pkgs": []
+}

@@ -1,0 +1,5 @@
+#!/bin/sh
+# sys-apps/horcrux-gpu: after every tree sync (daily through horcrux-autoupdate) look at the GPUs again and rewrite the Portage graphics settings
+# when the hardware changed (a GPU added, removed, passed through to a VM, or the NVIDIA driver installed). Idempotent, never fails the sync.
+[ -x /usr/sbin/horcrux-gpu ] && /usr/sbin/horcrux-gpu apply --quiet
+exit 0

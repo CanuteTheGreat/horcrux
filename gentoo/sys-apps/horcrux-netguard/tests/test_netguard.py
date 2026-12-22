@@ -617,11 +617,49 @@ class Cli(Base):
         self.assertEqual(NG.main(["frobnicate"], self.h, self.out.append), 2)
 
 
+class GpuLine(Base):
+    """`horcrux doctor` shows what horcrux-gpu found (a package that may be absent)"""
+
+    def with_gpu(self, rows):
+        h = self.h
+        h.healthy_static()
+        h.put("/usr/sbin/horcrux-gpu", "#!/bin/sh\n")
+        real = h.sh
+        h.sh = lambda argv, timeout=60: (1 if any(r["status"] == "WARN" for r in rows) else 0, json.dumps(rows)) if argv[:2] == ["/usr/sbin/horcrux-gpu", "check"] else real(argv, timeout)
+        return h
+
+    def test_absent_package_adds_no_line(self):
+        h = self.h
+        h.healthy_static()
+        self.assertEqual([r for r in NG.extra_checks(h) if r.id == "gpu"], [])
+
+    def test_pass_and_warn_lines_are_shown_without_quotes(self):
+        h = self.with_gpu([{"status": "PASS", "what": 'VIDEO_CARDS="intel nvidia" from: Intel (i915)', "fix": []}])
+        out = []
+        self.assertEqual(NG.main(["doctor"], h, out.append), 0)
+        self.assertRegex("\n".join(out), r"(?m)^PASS +gpu +VIDEO_CARDS=intel nvidia from: Intel \(i915\)")
+        h = self.with_gpu([{"status": "WARN", "what": "graphics settings do not match the hardware", "fix": ["horcrux-gpu apply"]}])
+        out = []
+        NG.main(["doctor"], h, out.append)
+        text = "\n".join(out)
+        self.assertRegex(text, r"(?m)^WARN +gpu +graphics settings do not match")
+        self.assertIn("FIX: horcrux-gpu apply", text)
+        self.assertEqual(NG.main(["doctor"], h, out.append), 0)  # a warning is not a failed check
+
+    def test_garbled_answer_is_a_warning_not_a_crash(self):
+        h = self.h
+        h.healthy_static()
+        h.put("/usr/sbin/horcrux-gpu", "x")
+        real = h.sh
+        h.sh = lambda argv, timeout=60: (0, "Traceback...") if argv[:2] == ["/usr/sbin/horcrux-gpu", "check"] else real(argv, timeout)
+        self.assertEqual([r.status for r in NG.extra_checks(h) if r.id == "gpu"], ["WARN"])
+
+
 class Packaging(unittest.TestCase):
     D = os.path.join(HERE, "..")
 
     def test_units_for_both_inits_and_postinst_enables_them(self):
-        e = open(os.path.join(self.D, "horcrux-netguard-1.ebuild")).read()
+        e = open(os.path.join(self.D, "horcrux-netguard-1-r1.ebuild")).read()
         for needle in ("newinitd", "systemd_dounit", "systemd_enable_service multi-user.target horcrux-netguard.service",
                        "etc/runlevels/default", "horcrux-netguard boot --once"):
             self.assertIn(needle, e)

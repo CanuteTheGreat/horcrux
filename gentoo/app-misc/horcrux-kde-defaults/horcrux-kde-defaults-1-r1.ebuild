@@ -19,6 +19,7 @@ IUSE="systemd"
 # profile default/linux/amd64/23.0/desktop/plasma[/systemd]. kwin-x11 is the X11 session (Plasma 6.7+ splits it from kwin).
 RDEPEND="
 	sys-apps/horcrux-core
+	sys-apps/horcrux-video-accel
 	kde-plasma/plasma-meta
 	kde-plasma/kwin-x11
 	kde-plasma/plasma-nm

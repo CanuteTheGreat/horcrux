@@ -1,0 +1,25 @@
+{
+ "devices": [
+  {
+   "addr": "0000:01:00.0",
+   "class": "030000",
+   "device": "2684",
+   "driver": "",
+   "vendor": "10de"
+  }
+ ],
+ "expect": {
+  "kinds": [
+   "nvidia"
+  ],
+  "legacy": false,
+  "passthrough": [],
+  "vc": [
+   "dummy",
+   "fbdev",
+   "nouveau",
+   "vesa"
+  ]
+ },
+ "pkgs": []
+}

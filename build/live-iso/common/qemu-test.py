@@ -2817,6 +2817,8 @@ sync
         rc, o = self._b64run("python3", CONTENTS_CHECK)
         m = re.search(r"CONTENTS-MISSING (\d+) files", o)
         self.step("package-contents-complete-no-missing-files", bool(m) and m.group(1) == "0" and "CONTENTS-PACKAGES" in o and "MERGING-LEFT 0" in o, re.sub(r"\s+", " ", o).strip()[:400])
+        rc, o = self._b64run("sh", GPU_CHECK, 120)
+        self.step("gpu-settings-written-for-this-machine", gpu_check_ok(o), re.sub(r"\s+", " ", o).strip()[-300:])
         rc, o = self._b64run("sh", KMOD_CHECK, 600)
         self.step("kernel-module-builds-against-running-kernel", "KMOD-OK" in o, re.sub(r"\s+", " ", o).strip()[-300:])
         if a.fs == "zfs":
@@ -3002,6 +3004,25 @@ sync
 # 3 h hard deadline killed the other test of the shard. The hold is taken as early as the first ssh login (HOLD_UPDATER); a run that started before it and is still compiling after
 # 10 min is stopped (never while a -MERGING- dir exists: a merge in progress is always allowed to finish), because the test is about the image, not about the updater's build.
 HOLD_UPDATER = "mkdir -p /run; : > /run/horcrux-autoupdate.hold"
+# Horcrux images carry sys-apps/horcrux-gpu (Portage's VIDEO_CARDS from the GPUs the machine has: the installer or first boot wrote it on this very machine). Other
+# projects built from this tree have no such tool: GPU-ABSENT is a pass for them. A Horcrux install without the file, or a failing doctor line, is a failure.
+GPU_CHECK = r"""
+if [ -x /usr/sbin/horcrux-gpu ]; then
+  /usr/sbin/horcrux-gpu check; echo "GPU-CHECK-RC $?"
+  grep -q '^VIDEO_CARDS="-\* ' /etc/portage/profile/make.defaults 2>/dev/null && echo GPU-MAKEDEFAULTS-OK
+  test -s /var/lib/horcrux/gpu/state.json && echo GPU-STATE-OK
+  echo "GPU-EFFECTIVE $(portageq envvar VIDEO_CARDS 2>&1)"
+else
+  echo GPU-ABSENT
+fi
+"""
+
+
+def gpu_check_ok(out):
+    """True for a project without the tool, or when the tool's own check passes and the files exist"""
+    return "GPU-ABSENT" in out or ("GPU-CHECK-RC 0" in out and "GPU-MAKEDEFAULTS-OK" in out and "GPU-STATE-OK" in out)
+
+
 QUIESCE_UPDATER = r"""
 mkdir -p /run; : > /run/horcrux-autoupdate.hold
 busy() { pgrep -f '/[e]merge( |$)' >/dev/null 2>&1 || pgrep -f '[h]orcrux-autoupdate (cron|run)' >/dev/null 2>&1; }

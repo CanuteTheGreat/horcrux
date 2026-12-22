@@ -1,0 +1,25 @@
+{
+ "devices": [
+  {
+   "addr": "0000:00:02.0",
+   "class": "030000",
+   "device": "7d67",
+   "driver": "i915",
+   "vendor": "8086"
+  }
+ ],
+ "expect": {
+  "kinds": [
+   "intel"
+  ],
+  "legacy": false,
+  "passthrough": [],
+  "vc": [
+   "dummy",
+   "fbdev",
+   "intel",
+   "vesa"
+  ]
+ },
+ "pkgs": []
+}

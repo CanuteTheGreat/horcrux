@@ -1,0 +1,26 @@
+{
+ "devices": [
+  {
+   "addr": "0000:01:00.0",
+   "class": "030000",
+   "device": "2684",
+   "driver": "vfio-pci",
+   "vendor": "10de"
+  }
+ ],
+ "expect": {
+  "kinds": [
+   "none"
+  ],
+  "legacy": false,
+  "passthrough": [
+   "0000:01:00.0"
+  ],
+  "vc": [
+   "dummy",
+   "fbdev",
+   "vesa"
+  ]
+ },
+ "pkgs": []
+}

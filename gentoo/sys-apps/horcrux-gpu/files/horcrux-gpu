@@ -1,0 +1,520 @@
+#!/usr/bin/env python3
+"""horcrux-gpu: set Portage's graphics settings from the GPUs this machine really has.
+
+  horcrux-gpu detect [--json]            what is in the machine (PCI ids + the driver bound to each); writes nothing
+  horcrux-gpu apply  [--quiet] [--dry-run]
+                                         write the settings below when they changed (idempotent); runs after every tree sync,
+                                         when the package is installed or updated, at first boot and from the installer
+  horcrux-gpu check  [--json]            PASS / WARN lines for `horcrux doctor`; exit 1 when something needs attention
+  horcrux-gpu status [--json]            the recorded result (/var/lib/horcrux/gpu/state.json)
+
+What it writes (all of it owned by sys-apps/horcrux-gpu):
+  /etc/portage/profile/make.defaults                      VIDEO_CARDS="-* <drivers of the GPUs found> dummy fbdev vesa" (a Portage profile layer:
+                                                          a VIDEO_CARDS in the administrator's make.conf, or an environment variable, always wins)
+  /etc/portage/package.use/00-horcrux-video-cards-detected
+                                                          keeps the packages the binary host builds for the stock profile (x11-libs/libdrm,
+                                                          llvm-runtimes/libclc, ...) on that flag set, so a narrower VIDEO_CARDS never turns a
+                                                          binary package into a source build; the Intel VA-API generation for horcrux-video-accel
+  /var/lib/horcrux/gpu/state.json                         what was found and written
+Never overridden: a VIDEO_CARDS the administrator set in make.conf / make.conf.d, a make.defaults that is not ours, and any package.use line
+of the administrator's (our files sort first, so Portage applies theirs after ours; a file that would sort before ours is detected and our line left out).  /etc/horcrux/gpu.conf `mode=off` switches it all off.
+
+GPU classes: Intel (i915/xe); AMD (amdgpu, or the legacy radeon driver); NVIDIA with the proprietary driver (bound, or
+x11-drivers/nvidia-drivers installed) or nouveau; hybrids (every GPU counts); virtual GPUs (virtio, VMware SVGA, QXL, VirtualBox,
+Hyper-V, Bochs, Cirrus); no GPU; and a GPU bound to vfio-pci / pci-stub, which belongs to a virtual machine and is left out.
+"""
+import argparse
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+
+MARK = "# managed by sys-apps/horcrux-gpu (horcrux-gpu apply): do not edit, it is rewritten when the hardware changes"
+STATE_REL = "var/lib/horcrux/gpu/state.json"
+MAKE_DEFAULTS_REL = "etc/portage/profile/make.defaults"
+PINS_REL = "etc/portage/package.use/00-horcrux-video-cards-detected"
+STATIC_REL = "etc/portage/package.use/00-horcrux-video-cards"
+CONF_REL = "etc/horcrux/gpu.conf"
+STATE_VERSION = 1
+
+# VIDEO_CARDS every machine keeps: the generic fallbacks the stock server profile lists (X11 without KMS, headless X)
+FALLBACK = ["dummy", "fbdev", "vesa"]
+# what the official binary host builds for the stock amd64 profile when `portageq` cannot tell (arm64 and others are always asked)
+BASELINE_FALLBACK = ["amdgpu", "intel", "nouveau", "radeon", "radeonsi"]
+# packages whose binary packages come from a host that builds them for the stock profile's VIDEO_CARDS: a narrower VIDEO_CARDS would make
+# Portage compile them (--binpkg-respect-use=y). They stay on the stock set. media-libs/mesa is not here: every Horcrux edition states its
+# own mesa set in package.use (the set the Horcrux binary host builds).
+PINNED = ["x11-libs/libdrm", "llvm-runtimes/libclc", "sys-power/switcheroo-control"]
+
+VIRTUAL = {  # vendor:device (device "*" = any) -> (name, VIDEO_CARDS)
+    ("1af4", "1050"): ("virtio-gpu", ["virgl"]),
+    ("1af4", "1110"): ("virtio-vga-compat", ["virgl"]),
+    ("15ad", "*"): ("VMware SVGA", ["vmware"]),
+    ("1b36", "0100"): ("QXL", ["qxl"]),
+    ("80ee", "beef"): ("VirtualBox graphics", ["vmware"]),
+    ("1414", "5353"): ("Hyper-V video", ["fbdev", "vesa"]),
+    ("1234", "1111"): ("Bochs / QEMU standard VGA", ["fbdev", "vesa"]),
+    ("1013", "00b8"): ("Cirrus Logic (QEMU)", ["fbdev", "vesa"]),
+    ("1af4", "*"): ("virtio display", ["virgl"]),
+}
+PASSTHROUGH_DRIVERS = ("vfio-pci", "pci-stub", "vfio_pci")
+
+# Intel generations before Broadwell are served by the older i965 VA-API driver (media-libs/libva-intel-driver); Broadwell (2014) and newer
+# by the iHD media driver (media-libs/libva-intel-media-driver). PCI device id ranges, inclusive.
+INTEL_LEGACY = [(0x0042, 0x0046), (0x0100, 0x012F), (0x0150, 0x016F), (0x0400, 0x042F), (0x0A00, 0x0A2F), (0x0B00, 0x0B2F),
+                (0x0C00, 0x0C2F), (0x0D00, 0x0D2F), (0x0F30, 0x0F33), (0x2500, 0x2FFF), (0x3500, 0x35FF), (0xA000, 0xA01F)]
+
+
+def p(root, rel):
+    return os.path.join(root, rel)
+
+
+def read(path, default=""):
+    try:
+        with open(path, errors="replace") as f:
+            return f.read()
+    except OSError:
+        return default
+
+
+def hex4(text):
+    return text.strip().lower().replace("0x", "").zfill(4)[-4:]
+
+
+def intel_is_legacy(device):
+    try:
+        d = int(device, 16)
+    except ValueError:
+        return False
+    return any(lo <= d <= hi for lo, hi in INTEL_LEGACY)
+
+
+def scan_pci(sysroot):
+    """every PCI display controller (class 03xx): address, ids, the bound driver, its IOMMU group"""
+    base = p(sysroot, "sys/bus/pci/devices")
+    out = []
+    try:
+        names = sorted(os.listdir(base))
+    except OSError:
+        return out
+    for n in names:
+        d = os.path.join(base, n)
+        cls = read(os.path.join(d, "class")).strip().lower().replace("0x", "")
+        if not cls.startswith("03"):
+            continue
+        drv = ""
+        try:
+            drv = os.path.basename(os.readlink(os.path.join(d, "driver")))
+        except OSError:
+            pass
+        out.append({"addr": n, "vendor": hex4(read(os.path.join(d, "vendor"))), "device": hex4(read(os.path.join(d, "device"))),
+                    "class": cls[:6], "driver": drv})
+    return out
+
+
+def has_pkg(root, cat_pn):
+    cat, pn = cat_pn.split("/")
+    try:
+        return any(re.match(re.escape(pn) + r"-\d", n) for n in os.listdir(p(root, "var/db/pkg/" + cat)))
+    except OSError:
+        return False
+
+
+def classify(dev, root):
+    """-> dict with kind, name, video_cards (list), passthrough (bool), vaapi (intel generation) for one display controller"""
+    v, d, drv = dev["vendor"], dev["device"], dev["driver"]
+    r = dict(dev)
+    r.update({"kind": "unknown", "name": "display controller %s:%s" % (v, d), "video_cards": [], "passthrough": False})
+    if drv in PASSTHROUGH_DRIVERS:
+        r.update(kind="passthrough", passthrough=True, name="%s:%s passed through to a virtual machine (%s)" % (v, d, drv))
+        return r
+    if v == "8086":
+        r.update(kind="intel", name="Intel %s:%s" % (v, d), video_cards=["intel"], intel_legacy=intel_is_legacy(d))
+    elif v == "1002":
+        legacy = drv == "radeon"
+        r.update(kind="amd", name="AMD %s:%s" % (v, d), video_cards=["radeon", "r300", "r600", "radeonsi"] if legacy else ["amdgpu", "radeonsi"])
+    elif v == "10de":
+        proprietary = drv in ("nvidia", "nvidia_drm") or (drv not in ("nouveau",) and has_pkg(root, "x11-drivers/nvidia-drivers"))
+        r.update(kind="nvidia", name="NVIDIA %s:%s" % (v, d), proprietary=proprietary, video_cards=["nvidia"] if proprietary else ["nouveau"])
+    else:
+        for (vv, dd), (name, vc) in sorted(VIRTUAL.items(), key=lambda kv: kv[0][1] == "*"):
+            if vv == v and dd in (d, "*"):
+                r.update(kind="virtual", name=name, video_cards=list(vc))
+                break
+    return r
+
+
+def detect(sysroot="/", root="/"):
+    gpus = [classify(x, root) for x in scan_pci(sysroot)]
+    vc = []
+    for g in gpus:
+        for c in g["video_cards"]:
+            if c not in vc:
+                vc.append(c)
+    for c in FALLBACK:
+        if c not in vc:
+            vc.append(c)
+    host = [g for g in gpus if not g["passthrough"]]
+    intel = [g for g in host if g["kind"] == "intel"]
+    vaapi = {}
+    if intel:
+        vaapi["intel"] = "i965" if all(g.get("intel_legacy") for g in intel) else "iHD"
+    if any(g["kind"] == "nvidia" and g.get("proprietary") for g in host):
+        vaapi["nvidia"] = "nvidia-vaapi-driver"
+    if any(g["kind"] == "amd" for g in host):
+        vaapi["amd"] = "mesa (radeonsi): needs media-libs/mesa[vaapi], which the binary host does not build, so it is not enabled by default"
+    res = {"gpus": gpus, "video_cards": sorted(vc), "vaapi": vaapi,
+           "intel_legacy": bool(intel) and all(g.get("intel_legacy") for g in intel),
+           "passthrough": [g["addr"] for g in gpus if g["passthrough"]],
+           "kinds": sorted({g["kind"] for g in host}) or ["none"]}
+    return res
+
+
+def init_system(root):
+    for rel in ("sbin/openrc-run", "usr/sbin/openrc-run", "lib/rc/sh/openrc-run.sh", "usr/libexec/rc/sh/openrc-run.sh"):
+        if os.path.exists(p(root, rel)):
+            return "openrc"
+    return "systemd"
+
+
+# ---------------------------------------------------------------------------------------------------------------------------------
+# the administrator's own settings
+# ---------------------------------------------------------------------------------------------------------------------------------
+def make_conf_files(root):
+    base = p(root, "etc/portage/make.conf")
+    files = []
+    if os.path.isdir(base):
+        files += [os.path.join(base, n) for n in sorted(os.listdir(base)) if not n.startswith(".")]
+    elif os.path.exists(base):
+        files.append(base)
+    seen, i = set(files), 0
+    while i < len(files):  # `source other.conf` (one level of includes is common: make.conf.arch)
+        for line in read(files[i]).splitlines():
+            m = re.match(r"\s*(?:source|\.)\s+[\"']?([^\"'\s]+)", line)
+            if m:
+                path = m.group(1)
+                path = path if os.path.isabs(path) is False else p(root, path.lstrip("/"))
+                path = os.path.join(p(root, "etc/portage"), path) if not os.path.isabs(path) else path
+                if os.path.isfile(path) and path not in seen:
+                    seen.add(path)
+                    files.append(path)
+        i += 1
+    return files
+
+
+def user_video_cards(root):
+    """the VIDEO_CARDS line the administrator put into make.conf (or a file it sources), else None"""
+    for f in make_conf_files(root):
+        for line in read(f).splitlines():
+            m = re.match(r"\s*(?:export\s+)?VIDEO_CARDS\s*=\s*(.*)$", line)
+            if m:
+                return m.group(1).strip().strip("\"'")
+    return None
+
+
+def make_defaults_state(root):
+    """'absent' | 'ours' | 'foreign' for /etc/portage/profile/make.defaults"""
+    path = p(root, MAKE_DEFAULTS_REL)
+    if not os.path.exists(path):
+        return "absent"
+    return "ours" if read(path).startswith(MARK) else "foreign"
+
+
+def other_package_use_atoms(root):
+    """atoms the administrator gave VIDEO_CARDS flags in a package.use file that Portage reads BEFORE ours (file names sort first): our line would override theirs.
+    A file that sorts after ours wins by itself (Portage applies the later line last), so nothing is left out for it."""
+    base = p(root, "etc/portage/package.use")
+    found = set()
+    paths = []
+    if os.path.isdir(base):
+        for dp, _dn, fns in os.walk(base):
+            paths += [os.path.join(dp, f) for f in sorted(fns)]
+    ours = os.path.relpath(p(root, PINS_REL), base)
+    for f in paths:
+        rel = os.path.relpath(f, base)
+        if rel >= ours or rel == os.path.relpath(p(root, STATIC_REL), base):
+            continue
+        for line in read(f).splitlines():
+            line = line.split("#", 1)[0].strip()
+            if not line:
+                continue
+            atom, _, flags = line.partition(" ")
+            if re.search(r"VIDEO_CARDS:|video_cards_", flags):
+                found.add(re.sub(r"^[<>=~!]+", "", atom).rsplit("-", 1)[0] if re.search(r"-\d", atom) else atom)
+    return found
+
+
+def mode(root):
+    for line in read(p(root, CONF_REL)).splitlines():
+        m = re.match(r"\s*mode\s*=\s*[\"']?(\w+)", line)
+        if m:
+            return m.group(1).lower()
+    return "auto"
+
+
+# ---------------------------------------------------------------------------------------------------------------------------------
+# baseline: what the stock profile says (the flag set the official binary host builds)
+# ---------------------------------------------------------------------------------------------------------------------------------
+def baseline_video_cards(root):
+    """VIDEO_CARDS of the stock profile, asked from Portage with a configuration that has only the profile symlink and repos.conf"""
+    forced = os.environ.get("HORCRUX_GPU_BASELINE")
+    if forced is not None:
+        return forced.split()
+    try:
+        prof = os.path.realpath(p(root, "etc/portage/make.profile"))
+        if not os.path.isdir(prof):
+            raise OSError("no profile")
+        with tempfile.TemporaryDirectory(prefix="horcrux-gpu-") as t:
+            os.makedirs(os.path.join(t, "etc/portage"))
+            os.symlink(prof, os.path.join(t, "etc/portage/make.profile"))
+            rc = p(root, "etc/portage/repos.conf")
+            if os.path.exists(rc):
+                os.symlink(rc, os.path.join(t, "etc/portage/repos.conf"))
+            env = dict(os.environ, PORTAGE_CONFIGROOT=t, ROOT="/" if root == "/" else root)
+            for k in ("VIDEO_CARDS", "USE"):
+                env.pop(k, None)
+            out = subprocess.run(["portageq", "envvar", "VIDEO_CARDS"], env=env, capture_output=True, text=True, timeout=60)
+            vc = out.stdout.split()
+            if out.returncode == 0 and vc:
+                return sorted(vc)
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return list(BASELINE_FALLBACK)
+
+
+def booted_host():
+    """False inside an image build (a container, or a build shell as PID 1): its /sys is the build machine's, not the future machine's"""
+    if os.path.exists("/.dockerenv") or os.path.exists("/run/.containerenv"):
+        return False
+    return read("/proc/1/comm").strip() in ("systemd", "init", "openrc-init")
+
+
+def effective_video_cards():
+    try:
+        out = subprocess.run(["portageq", "envvar", "VIDEO_CARDS"], capture_output=True, text=True, timeout=60)
+        return sorted(out.stdout.split()) if out.returncode == 0 else None
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
+# ---------------------------------------------------------------------------------------------------------------------------------
+# rendering
+# ---------------------------------------------------------------------------------------------------------------------------------
+def render_make_defaults(det):
+    found = "; ".join(g["name"] + (" [%s]" % g["driver"] if g["driver"] else " [no driver bound]") for g in det["gpus"]) or "no GPU found"
+    return "\n".join([MARK, "# GPUs: " + found,
+                      "# A VIDEO_CARDS in /etc/portage/make.conf overrides this. Details: horcrux-gpu detect",
+                      'VIDEO_CARDS="-* %s"' % " ".join(det["video_cards"]), ""])
+
+
+def render_pins(det, baseline, skip, init):
+    out = [MARK,
+           "# Packages the binary host builds for the stock profile's VIDEO_CARDS stay on that set: with --binpkg-respect-use=y a narrower",
+           "# VIDEO_CARDS would turn their binary packages into source builds (libdrm, libclc: minutes of compiling for nothing).",
+           "# baseline (stock profile): " + " ".join(baseline)]
+    for atom in PINNED:
+        if atom in skip:
+            out.append("# %s: you set VIDEO_CARDS flags for it in another package.use file, left alone" % atom)
+        else:
+            out.append("%s VIDEO_CARDS: -* %s" % (atom, " ".join(baseline)))
+    if "nvidia" in det["video_cards"] and init != "systemd":
+        out += ["# gnome-base/gdm: video_cards_nvidia installs the NVIDIA device ACL only with systemd (gdm ebuild); on OpenRC the flag changes nothing",
+                "# but a dependency, and the Horcrux binary host builds gdm without it: keep the binary package."]
+        if "gnome-base/gdm" in skip:
+            out.append("# gnome-base/gdm: you set VIDEO_CARDS flags for it in another package.use file, left alone")
+        else:
+            out.append("gnome-base/gdm -video_cards_nvidia")
+    if "intel" in det["video_cards"]:
+        out += ["# Intel VA-API driver for sys-apps/horcrux-video-accel: " + ("older i965 driver (GPU older than Broadwell)" if det["intel_legacy"]
+                                                                          else "iHD media driver (Broadwell and newer)")]
+        if det["intel_legacy"]:
+            out.append("sys-apps/horcrux-video-accel intel-legacy")
+    return "\n".join(out) + "\n"
+
+
+def write_if_changed(path, text, dry):
+    old = read(path, None)
+    if old == text:
+        return False
+    if not dry:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), prefix=".horcrux-gpu-")
+        with os.fdopen(fd, "w") as f:
+            f.write(text)
+        os.chmod(tmp, 0o644)
+        os.replace(tmp, path)
+    return True
+
+
+def remove_if_ours(path, dry):
+    if os.path.exists(path) and read(path).startswith(MARK):
+        if not dry:
+            os.unlink(path)
+        return True
+    return False
+
+
+def plan(sysroot, root):
+    """everything apply would do, decided but not written"""
+    det = detect(sysroot, root)
+    md_state = make_defaults_state(root)
+    user = user_video_cards(root)
+    m = mode(root)
+    init = init_system(root)
+    res = {"version": STATE_VERSION, "mode": m, "init": init, "detected": det, "make_defaults": md_state, "user_video_cards": user}
+    if m == "off":
+        res["result"] = "off"
+    elif user is not None:
+        res["result"] = "user"
+    elif md_state == "foreign":
+        res["result"] = "blocked"
+        res["reason"] = "make.defaults"
+    elif os.path.isfile(p(root, "etc/portage/package.use")) or os.path.isfile(p(root, "etc/portage/profile")):
+        res["result"] = "blocked"  # package.use / profile kept as a single file: nothing of ours can live beside the administrator's lines
+        res["reason"] = "single-file"
+    else:
+        res["result"] = "managed"
+    res["video_cards"] = det["video_cards"]
+    if res["result"] == "managed":
+        baseline = baseline_video_cards(root)
+        skip = other_package_use_atoms(root)
+        res["baseline"] = baseline
+        res["files"] = {MAKE_DEFAULTS_REL: render_make_defaults(det), PINS_REL: render_pins(det, baseline, skip, init)}
+    return res
+
+
+def apply(sysroot="/", root="/", dry=False):
+    pl = plan(sysroot, root)
+    changed = []
+    if pl["result"] == "managed":
+        for rel, text in pl["files"].items():
+            if write_if_changed(p(root, rel), text, dry):
+                changed.append(rel)
+    else:  # not ours to manage now: take our own files away so nothing half-applies (never a file that is not ours)
+        for rel in (MAKE_DEFAULTS_REL, PINS_REL):
+            if remove_if_ours(p(root, rel), dry):
+                changed.append(rel + " (removed)")
+    state = {k: v for k, v in pl.items() if k != "files"}
+    state["changed"] = changed
+    if not dry:
+        write_if_changed(p(root, STATE_REL), json.dumps({k: v for k, v in state.items() if k != "changed"}, indent=1, sort_keys=True) + "\n", False)
+    return state
+
+
+# ---------------------------------------------------------------------------------------------------------------------------------
+# doctor
+# ---------------------------------------------------------------------------------------------------------------------------------
+def describe(det):
+    parts = []
+    for g in det["gpus"]:
+        s = g["name"]
+        if g["driver"] and not g["passthrough"]:
+            s += " (%s)" % g["driver"]
+        parts.append(s)
+    return "; ".join(parts) or "no GPU"
+
+
+def check(sysroot="/", root="/"):
+    """-> list of (status, text, [fix lines]); PASS WARN SKIP"""
+    pl = plan(sysroot, root)
+    det = pl["detected"]
+    out = []
+    state = json.loads(read(p(root, STATE_REL), "null") or "null")
+    res = pl["result"]
+    if res == "off":
+        return [("SKIP", "GPU settings are switched off (%s mode=off)" % p("/", CONF_REL), [])]
+    if res == "user":
+        miss = [c for c in det["video_cards"] if c not in pl["user_video_cards"].split() and c not in FALLBACK]
+        txt = "VIDEO_CARDS=\"%s\" is set in your make.conf, Horcrux leaves it alone" % pl["user_video_cards"]
+        if miss:
+            return [("WARN", txt + "; it does not list %s, which this machine has" % " ".join(miss),
+                     ["add %s to VIDEO_CARDS in /etc/portage/make.conf, or remove your line so Horcrux sets it" % " ".join(miss)])]
+        return [("PASS", txt + " (GPUs: %s)" % describe(det), [])]
+    if res == "blocked" and pl.get("reason") == "single-file":
+        return [("WARN", "/etc/portage/package.use is a single file, so VIDEO_CARDS cannot be set from the hardware",
+                 ["turn it into a directory: mkdir /etc/portage/package.use.d && mv /etc/portage/package.use /etc/portage/package.use.d/local && "
+                  "mv /etc/portage/package.use.d /etc/portage/package.use, then run: horcrux-gpu apply"])]
+    if res == "blocked":
+        return [("WARN", "/etc/portage/profile/make.defaults is not managed by Horcrux, so VIDEO_CARDS is not set from the hardware",
+                 ["move your lines to /etc/portage/make.conf and delete that file, then run: horcrux-gpu apply"])]
+    drift = [rel for rel, text in pl["files"].items() if read(p(root, rel), None) != text]
+    if drift:
+        out.append(("WARN", "graphics settings do not match the hardware (%s); %s" % (describe(det), ", ".join(os.path.basename(x) for x in drift) + " out of date"),
+                    ["horcrux-gpu apply (it also runs after every tree sync and update)"]))
+        return out
+    if root == "/":
+        eff = effective_video_cards()
+        want = sorted(det["video_cards"])
+        if eff is not None and eff != want:
+            out.append(("WARN", "Portage resolves VIDEO_CARDS=\"%s\", expected \"%s\" (an environment variable or another profile layer wins)" % (" ".join(eff), " ".join(want)),
+                        ["check: portageq envvar VIDEO_CARDS; env | grep VIDEO_CARDS"]))
+            return out
+    extra = ""
+    if det["vaapi"]:
+        extra = ", VA-API: " + ", ".join("%s %s" % (k, v) for k, v in sorted(det["vaapi"].items()))
+    if det["passthrough"]:
+        extra += ", left out (passed through to a VM): " + " ".join(det["passthrough"])
+    out.append(("PASS", "VIDEO_CARDS=\"%s\" from: %s%s%s" % (" ".join(det["video_cards"]), describe(det), extra,
+                                                              "" if state else " (not recorded yet: run horcrux-gpu apply)"), []))
+    return out
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(prog="horcrux-gpu", description=__doc__.split("\n")[0])
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    for name in ("detect", "apply", "check", "status"):
+        s = sub.add_parser(name)
+        s.add_argument("--json", action="store_true")
+        s.add_argument("--root", default=os.environ.get("HORCRUX_GPU_ROOT", "/"), help="the system whose /etc/portage is written (default /)")
+        s.add_argument("--sys-root", default=os.environ.get("HORCRUX_GPU_SYSROOT", "/"), help="where the hardware is read from (/sys; default /)")
+        s.add_argument("--quiet", action="store_true")
+        s.add_argument("--dry-run", action="store_true")
+        s.add_argument("--force", action="store_true", help="also write where this does not look like a booted host (the installer, from the target's chroot)")
+    a = ap.parse_args(argv)
+    if a.cmd == "detect":
+        det = detect(a.sys_root, a.root)
+        if a.json:
+            print(json.dumps(det, indent=1, sort_keys=True))
+        else:
+            for g in det["gpus"]:
+                print("%s %s:%s %-11s driver=%-10s -> %s" % (g["addr"], g["vendor"], g["device"], g["kind"], g["driver"] or "-",
+                                                             "left out (passthrough)" if g["passthrough"] else " ".join(g["video_cards"]) or "-"))
+            print("VIDEO_CARDS=\"%s\"" % " ".join(det["video_cards"]))
+        return 0
+    if a.cmd == "apply":
+        if os.geteuid() != 0 and not a.dry_run and a.root == "/":
+            print("horcrux-gpu apply must run as root", file=sys.stderr)
+            return 2
+        if a.root == "/" and a.sys_root == "/" and not a.force and not a.dry_run and not booted_host():
+            if not a.quiet:
+                print("horcrux-gpu: not a booted host (image build or container): nothing written; the installer and first boot do it on the real machine")
+            return 0
+        st = apply(a.sys_root, a.root, a.dry_run)
+        if a.json:
+            print(json.dumps(st, indent=1, sort_keys=True))
+        elif not a.quiet or st["changed"]:
+            print("horcrux-gpu: %s: VIDEO_CARDS=\"%s\"%s" % (st["result"], " ".join(st["video_cards"]),
+                                                              ("; wrote " + ", ".join(st["changed"])) if st["changed"] else "; nothing to change"))
+        return 0
+    if a.cmd == "status":
+        text = read(p(a.root, STATE_REL), "")
+        if not text:
+            print("horcrux-gpu: nothing recorded yet (horcrux-gpu apply)", file=sys.stderr)
+            return 1
+        print(text if a.json else "\n".join("%s: %s" % (k, v) for k, v in sorted(json.loads(text).items()) if k != "detected"))
+        return 0
+    rows = check(a.sys_root, a.root)
+    if a.json:
+        print(json.dumps([{"status": s, "what": t, "fix": f} for s, t, f in rows], indent=1))
+    else:
+        for s, t, f in rows:
+            print("%-5s gpu       %s" % (s, t))
+            for line in f:
+                print("      FIX: " + line)
+    return 1 if any(s == "WARN" for s, _t, _f in rows) else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

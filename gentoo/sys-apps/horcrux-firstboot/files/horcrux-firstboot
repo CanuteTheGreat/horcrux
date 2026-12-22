@@ -47,6 +47,13 @@ progress "starting"
 # first boot and never delays the network wait below (idempotent; nothing happens where Incus is not installed or its service is not enabled)
 INCUS_INIT=${FIRSTBOOT_INCUS_INIT:-/usr/libexec/horcrux-incus-init}
 [ -x "$INCUS_INIT" ] && { "$INCUS_INIT" >>"${FIRSTBOOT_INCUS_LOG:-/var/log/horcrux-firstboot.log}" 2>&1 </dev/null & }
+# Graphics settings from the GPUs this machine really has (sys-apps/horcrux-gpu): Intel / AMD / NVIDIA / virtual GPU / none, passthrough GPUs left out. Needs no
+# network, so it runs before anything waits for one; a machine installed from an image the installer did not touch gets it here. Re-run by the tree-sync hook.
+GPU_TOOL=${FIRSTBOOT_GPU_TOOL:-/usr/sbin/horcrux-gpu}
+if [ -x "$GPU_TOOL" ] && ! step_done gpu; then
+	echo "== graphics settings"
+	if "$GPU_TOOL" apply; then mark_step gpu; else echo "== horcrux-gpu apply failed (see above): it runs again at the next boot and after every tree sync"; fi
+fi
 have_net() { ip -4 route show default 2>/dev/null | grep -q . || ip -6 route show default 2>/dev/null | grep -q .; }
 if ! have_net; then
 	echo "== waiting for a network (no limit); the first connection continues this automatically"

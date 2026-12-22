@@ -74,6 +74,10 @@ KEYWORDS="amd64 arm64"
 # sys-apps/horcrux-netguard (-r15): the management network checks itself at every boot (address on the management NIC / bond / VLAN, not 169.254, default route, DNS,
 #   web UI answers on that address), repairs once, falls back to the last known good configuration and puts a plain notice with the exact fix on the console;
 #   `horcrux doctor [--repair] [--bundle]` and a rollback timer for network changes. A fresh image and a plain `emerge -uDN @world` both bring it in.
+# sys-apps/horcrux-gpu (-r18): VIDEO_CARDS from the GPUs the machine really has (PCI ids + bound driver; Intel, AMD, NVIDIA proprietary/nouveau, hybrids,
+#   virtual GPUs, none, vfio-pci passthrough), written as a Portage profile layer so the administrator's make.conf still wins, with the exceptions
+#   (hwloc, mutter) and the pins that keep libdrm/libclc on the flag set the binary host builds. Every install, headless included: a headless GPU node
+#   needs `hashcat`/CUDA tools built the right way too. `horcrux doctor` shows the result.
 # sys-apps/horcrux-motd (-r12): installed hosts get a dynamic login message and a pre-login authorized-use banner instead of the live medium's motd.
 RDEPEND="
 	acct-group/portage
@@ -90,6 +94,7 @@ RDEPEND="
 	sys-apps/horcrux-firstboot
 	sys-apps/horcrux-netguard
 	sys-apps/horcrux-repo-config
+	sys-apps/horcrux-gpu
 	sys-apps/horcrux-backup
 	sys-fs/zfs
 	sys-kernel/dracut

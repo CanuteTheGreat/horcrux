@@ -1,0 +1,26 @@
+{
+ "devices": [
+  {
+   "addr": "0000:03:00.0",
+   "class": "030000",
+   "device": "73bf",
+   "driver": "amdgpu",
+   "vendor": "1002"
+  }
+ ],
+ "expect": {
+  "kinds": [
+   "amd"
+  ],
+  "legacy": false,
+  "passthrough": [],
+  "vc": [
+   "amdgpu",
+   "dummy",
+   "fbdev",
+   "radeonsi",
+   "vesa"
+  ]
+ },
+ "pkgs": []
+}

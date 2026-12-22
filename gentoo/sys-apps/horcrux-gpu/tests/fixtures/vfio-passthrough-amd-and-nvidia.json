@@ -1,0 +1,34 @@
+{
+ "devices": [
+  {
+   "addr": "0000:03:00.0",
+   "class": "030000",
+   "device": "73bf",
+   "driver": "vfio-pci",
+   "vendor": "1002"
+  },
+  {
+   "addr": "0000:01:00.0",
+   "class": "030000",
+   "device": "2684",
+   "driver": "nvidia",
+   "vendor": "10de"
+  }
+ ],
+ "expect": {
+  "kinds": [
+   "nvidia"
+  ],
+  "legacy": false,
+  "passthrough": [
+   "0000:03:00.0"
+  ],
+  "vc": [
+   "dummy",
+   "fbdev",
+   "nvidia",
+   "vesa"
+  ]
+ },
+ "pkgs": []
+}

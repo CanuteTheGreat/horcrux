@@ -1,0 +1,27 @@
+{
+ "devices": [
+  {
+   "addr": "0000:01:00.0",
+   "class": "030000",
+   "device": "1c82",
+   "driver": "nouveau",
+   "vendor": "10de"
+  }
+ ],
+ "expect": {
+  "kinds": [
+   "nvidia"
+  ],
+  "legacy": false,
+  "passthrough": [],
+  "vc": [
+   "dummy",
+   "fbdev",
+   "nouveau",
+   "vesa"
+  ]
+ },
+ "pkgs": [
+  "x11-drivers/nvidia-drivers-620.85.02"
+ ]
+}

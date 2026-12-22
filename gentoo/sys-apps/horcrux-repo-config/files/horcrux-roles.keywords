@@ -13,6 +13,10 @@ app-containers/aardvark-dns ~amd64 ~arm64
 # games-util/horcrux-game-scale: the nested compositor it runs games in (::gentoo keywords gamescope ~amd64 only)
 gui-wm/gamescope ~amd64
 
+# sys-apps/horcrux-video-accel: VA-API decode on the proprietary NVIDIA driver (NVDEC through libva); ::gentoo keywords it ~amd64 only. Tested on an RTX-class GPU with
+# driver 620 (nvidia_drm modeset=1), headless over DRM: vainfo lists H.264/HEVC/VP9/AV1 decode and an ffmpeg VA-API decode of a generated clip runs.
+media-libs/nvidia-vaapi-driver ~amd64
+
 # sys-apps/horcrux-idle-gate: X idle time for desktops without a session idle monitor (XFCE); ::gentoo keywords xprintidle ~amd64 only. Without this line
 # a machine profile that lists the idle gate fails to resolve ("All ebuilds that could satisfy x11-misc/xprintidle have been masked").
 x11-misc/xprintidle ~amd64

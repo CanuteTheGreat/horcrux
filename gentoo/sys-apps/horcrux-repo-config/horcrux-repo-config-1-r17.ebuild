@@ -13,6 +13,7 @@ KEYWORDS="amd64 arm64"
 
 RDEPEND="dev-vcs/git"
 
+# -r17: media-libs/nvidia-vaapi-driver ~amd64 (horcrux-roles keywords), for sys-apps/horcrux-video-accel on machines with the proprietary NVIDIA driver.
 src_install() {
 	# Keep the remote kernel-module policy out of the administrator's make.conf.
 	insinto /etc/portage/binrepos.conf

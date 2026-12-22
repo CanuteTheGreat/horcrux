@@ -1,0 +1,35 @@
+{
+ "devices": [
+  {
+   "addr": "0000:06:00.0",
+   "class": "030000",
+   "device": "1681",
+   "driver": "amdgpu",
+   "vendor": "1002"
+  },
+  {
+   "addr": "0000:01:00.0",
+   "class": "030000",
+   "device": "25a2",
+   "driver": "nvidia",
+   "vendor": "10de"
+  }
+ ],
+ "expect": {
+  "kinds": [
+   "amd",
+   "nvidia"
+  ],
+  "legacy": false,
+  "passthrough": [],
+  "vc": [
+   "amdgpu",
+   "dummy",
+   "fbdev",
+   "nvidia",
+   "radeonsi",
+   "vesa"
+  ]
+ },
+ "pkgs": []
+}

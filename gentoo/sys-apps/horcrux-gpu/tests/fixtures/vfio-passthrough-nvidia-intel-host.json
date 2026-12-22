@@ -1,0 +1,36 @@
+{
+ "devices": [
+  {
+   "addr": "0000:00:02.0",
+   "class": "030000",
+   "device": "7d67",
+   "driver": "i915",
+   "vendor": "8086"
+  },
+  {
+   "addr": "0000:01:00.0",
+   "class": "030000",
+   "device": "2684",
+   "driver": "vfio-pci",
+   "vendor": "10de"
+  }
+ ],
+ "expect": {
+  "kinds": [
+   "intel"
+  ],
+  "legacy": false,
+  "passthrough": [
+   "0000:01:00.0"
+  ],
+  "vc": [
+   "dummy",
+   "fbdev",
+   "intel",
+   "vesa"
+  ]
+ },
+ "pkgs": [
+  "x11-drivers/nvidia-drivers-620.85.02"
+ ]
+}

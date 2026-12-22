@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE pkgmetadata SYSTEM "https://www.gentoo.org/dtd/metadata.dtd">
+<pkgmetadata>
+	<maintainer type="person">
+		<email>canutethegreat@gmail.com</email>
+	</maintainer>
+	<use>
+		<flag name="intel-legacy">The Intel GPU is older than Broadwell: install the i965 VA-API driver (media-libs/libva-intel-driver) instead of the iHD media driver. Set by sys-apps/horcrux-gpu from the PCI id.</flag>
+		<flag name="video_cards_intel">The machine has an Intel GPU (VIDEO_CARDS, set by sys-apps/horcrux-gpu from the hardware): install its VA-API decode driver.</flag>
+		<flag name="video_cards_nvidia">The machine uses the proprietary NVIDIA driver (VIDEO_CARDS): install media-libs/nvidia-vaapi-driver (NVDEC decode through VA-API).</flag>
+	</use>
+</pkgmetadata>
