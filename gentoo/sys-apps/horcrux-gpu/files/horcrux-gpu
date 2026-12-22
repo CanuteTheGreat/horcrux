@@ -399,7 +399,12 @@ def apply(sysroot="/", root="/", dry=False):
     state = {k: v for k, v in pl.items() if k != "files"}
     state["changed"] = changed
     if not dry:
-        write_if_changed(p(root, STATE_REL), json.dumps({k: v for k, v in state.items() if k != "changed"}, indent=1, sort_keys=True) + "\n", False)
+        rec = {k: v for k, v in state.items() if k != "changed"}
+        if "files" in pl:  # what is on disk after this run, so a second run records the same thing
+            rec["make_defaults"] = "ours"
+        elif rec.get("make_defaults") == "ours":
+            rec["make_defaults"] = "absent"
+        write_if_changed(p(root, STATE_REL), json.dumps(rec, indent=1, sort_keys=True) + "\n", False)
     return state
 
 
