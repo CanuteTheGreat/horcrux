@@ -103,7 +103,15 @@ RUN set -e; chmod 644 /usr/share/horcrux/desktop/*; \
     # clang in the 2026-12-18 image, 0 needed at runtime: mesa links the newest slot). Same rule as above: depclean removes one only when nothing in @world/runtime deps needs it,
     # and an installed system's `emerge -uUND --with-bdeps=y @world` brings them back when a source build needs them. (A first attempt that depcleaned EVERY package the
     # desktop emerge added also removed media-fonts/noto: runtime-needed through a path depclean does not see; never do that.) Never fails the build.
-    emerge --depclean --with-bdeps=n dev-util/mesa_clc dev-util/spirv-llvm-translator llvm-core/clang llvm-core/llvm media-libs/libclc > /tmp/depclean-llvm.log 2>&1 || true; tail -25 /tmp/depclean-llvm.log; rm -f /tmp/depclean-llvm.log; \
+    # Why the first attempt (859736cd) removed nothing (run 15517: llvm 21+22+23, clang 22+23 and cargo-c still in the image, 2225934336 B): its atom list named a package that
+    # does not exist (media-libs/libclc is llvm-runtimes/libclc; emerge aborts the WHOLE depclean on an unmatched atom, and `|| true` hid it) and it left the satellites
+    # (llvm-toolchain-symlinks-N, clang-runtime-N, compiler-rt, openmp, llvmgold ...) installed, and those RDEPEND on their llvm slot, so even a valid run keeps every slot alive.
+    # So name the WHOLE llvm family from the vdb; depclean still keeps whatever something installed needs at runtime (only mesa: llvm:<its slot>, checked below) and the
+    # remaining bdep leftover dev-util/cargo-c (92 MB, nothing installed needs it). Every atom now comes from the vdb, so none can be unmatched.
+    LLVMFAM="$(qlist -IC | grep -E '^(llvm-core|llvm-runtimes)/' | sort -u | tr '\n' ' ')"; echo "== llvm family before depclean: $LLVMFAM"; \
+    emerge --depclean --with-bdeps=n dev-util/mesa_clc dev-util/spirv-llvm-translator $(qlist -IC dev-util/cargo-c) $LLVMFAM > /tmp/depclean-llvm.log 2>&1 || echo "depclean of the build-only LLVM stack returned non-zero (size gate decides)"; tail -40 /tmp/depclean-llvm.log; rm -f /tmp/depclean-llvm.log; \
+    ms=$(grep -ohE 'llvm-core/llvm:[0-9]+' /var/db/pkg/media-libs/mesa-*/RDEPEND | head -1 | cut -d: -f2); echo "== mesa runtime LLVM slot: $ms; llvm family left: $(qlist -IC | grep -E '^(llvm-core|llvm-runtimes)/' | tr '\n' ' ')"; \
+    test -n "$ms" && ls /usr/lib/llvm/$ms/lib*/libLLVM*.so* > /dev/null; \
     test -d /usr/share/fonts/noto && test -d /usr/share/fonts/noto-cjk; \
     cd /usr/lib/firmware && rm -rf qcom netronome mellanox mrvl qed dpaa2 liquidio cavium cxgb4 bnx2x bnx2; cd /; \
     # English-only message catalogs + emoji dictionaries (~530 MB uncompressed): the image has to fit below 2 GiB
