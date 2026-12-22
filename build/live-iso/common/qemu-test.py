@@ -2742,7 +2742,14 @@ sync
                 scr = vm.screen()
                 self.step(f"netfault-{fault}-console-names-the-fix", bool(re.search(r"ATTENTION: .*(option|Option) ", scr)), re.sub(r"\s+", " ", scr)[-240:])
                 return
-            code = http(FWD_WEB, P["health"][0])[1]
+            # sshd answers before the web service has bound its port (run 8888: /login -> 0 right after ssh came up); wait for it like web-api-health does
+            code = 0
+            wdl = time.time() + T(180)
+            while time.time() < wdl:
+                code = http(FWD_WEB, P["health"][0])[1]
+                if code == 200:
+                    break
+                time.sleep(5)
             self.step(f"netfault-{fault}-web-ui-reachable-on-the-lan-forward", code == 200, f"{P['health'][0]} -> {code}")
             rc, o = ssh(FWD_SSH, self.key, "cat /etc/dhcpcd.conf; echo ==; ip -4 -o addr; echo ==; cat /etc/live-installer/ports.json 2>/dev/null; echo ==; "
                         "cat /etc/patronus/patronus.toml 2>/dev/null; echo ==; ss -lnu", timeout=30)
