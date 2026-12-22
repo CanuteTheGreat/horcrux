@@ -395,7 +395,7 @@ jobs:
   test:
     name: Test
     runs-on: linux-cross-x86_64
-    timeout-minutes: 120  # a hung job must fail, not hold the serialized main queue (run 15251: Test hung 2.5 h). Green Test now takes 72-83 min (runs 3908-3948 list); 90 clipped two healthy runs at 90 min
+    timeout-minutes: 150  # a hung job must fail, not hold the serialized main queue (run 15251: Test hung 2.5 h). Run 15387 (2026-12-21) was clipped at 120 min while every test still passed: cargo build 13m + test-profile build 36m, then the suites and e2e ran 65 min and were in VM networking e2e. The suite grew past 120; 150 gives headroom, a true hang still fails. Green Test now takes 72-83 min (runs 3908-3948 list); 90 clipped two healthy runs at 90 min
     # Pin to a multi-arch tag (not a single-platform sha256 digest) so
     # this job succeeds regardless of which x86_64-labeled runner picks
     # it up. Confirmed 2026-10-04: a second runner registered under the
