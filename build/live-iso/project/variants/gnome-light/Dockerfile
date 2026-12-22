@@ -29,8 +29,6 @@ RUN --mount=type=cache,id=${BINPKG_ID},target=/var/cache/binpkgs,sharing=locked 
     # Reconcile the inherited server and installer dependencies under the final profile before stripping headers.
     # Up to 3 tries: portage's async binpkg fetch can crash on a flaky binhost transfer ('Task was destroyed but it is pending' / 'Event loop is closed', nightly 14922
     # died 206s in); completed packages are kept, so a retry resumes. The last try uses MAKEOPTS=-j2 (intermittent compile failures, e.g. mutter ninja). Real failures still fail.
-    # snapshot of the installed packages before the desktop emerge: the --with-bdeps=y world reconcile also installs BUILD-only dependencies, and the strip below depcleans the ones it added (size)\
-    qlist -IC | sort -u > /tmp/pre-desktop.lst; \
     for t in 1 2 3; do \
       emerge --update --newuse --deep --with-bdeps=y @world $pk && break; rc=$?; \
       echo "== desktop emerge failed (rc=$rc, try $t/3): failing build logs (BuildKit truncates the real compiler error)"; \
@@ -101,12 +99,12 @@ RUN set -e; chmod 644 /usr/share/horcrux/desktop/*; \
     # build-only toolchains the source rebuilds (gsd patches, horcrux-gnome-defaults) can leave behind: depclean removes them only when nothing
     # in @world/runtime deps needs them (rust-bin alone is ~1 GB uncompressed); never fails the build
     emerge --depclean --with-bdeps=n dev-lang/rust-bin dev-lang/go dev-util/rustup app-eselect/eselect-rust > /tmp/depclean-tools.log 2>&1 || true; tail -8 /tmp/depclean-tools.log; rm -f /tmp/depclean-tools.log; \
-    # the same for every package the desktop emerge ADDED that nothing needs at runtime (build-only dependencies of the --with-bdeps=y @world reconcile from 9c96c60f:\
-    # gnome-light grew from 2.10 GB to 2.28 GB, over the 2 GiB release-asset limit, run 15349). Only packages that were not in the server image are named, and depclean\
-    # removes one only when nothing in @world/runtime deps needs it; an installed system's own `emerge -uUND --with-bdeps=y @world` brings them back when it needs them. Never fails the build.\
-    qlist -IC | sort -u > /tmp/post-desktop.lst; new=$(comm -13 /tmp/pre-desktop.lst /tmp/post-desktop.lst | tr '\n' ' '); echo "== packages added by the desktop emerge: $(echo $new | wc -w)"; \
-    if [ -n "$new" ]; then emerge --depclean --with-bdeps=n $new > /tmp/depclean-new.log 2>&1 || true; tail -60 /tmp/depclean-new.log; fi; \
-    rm -f /tmp/depclean-new.log /tmp/pre-desktop.lst /tmp/post-desktop.lst; \
+    # mesa is built from source here, so its BUILD-only LLVM stack stays behind (the older LLVM slot with clang, SPIRV-LLVM-Translator and mesa_clc: ~265 MB of libLLVM +
+    # clang in the 2026-12-18 image, 0 needed at runtime: mesa links the newest slot). Same rule as above: depclean removes one only when nothing in @world/runtime deps needs it,
+    # and an installed system's `emerge -uUND --with-bdeps=y @world` brings them back when a source build needs them. (A first attempt that depcleaned EVERY package the
+    # desktop emerge added also removed media-fonts/noto: runtime-needed through a path depclean does not see; never do that.) Never fails the build.
+    emerge --depclean --with-bdeps=n dev-util/mesa_clc dev-util/spirv-llvm-translator llvm-core/clang llvm-core/llvm media-libs/libclc > /tmp/depclean-llvm.log 2>&1 || true; tail -25 /tmp/depclean-llvm.log; rm -f /tmp/depclean-llvm.log; \
+    test -d /usr/share/fonts/noto && test -d /usr/share/fonts/noto-cjk; \
     cd /usr/lib/firmware && rm -rf qcom netronome mellanox mrvl qed dpaa2 liquidio cavium cxgb4 bnx2x bnx2; cd /; \
     # English-only message catalogs + emoji dictionaries (~530 MB uncompressed): the image has to fit below 2 GiB
     find /usr/share/locale -mindepth 1 -maxdepth 1 ! -name 'en*' ! -name locale.alias -exec rm -rf {} + ; \
