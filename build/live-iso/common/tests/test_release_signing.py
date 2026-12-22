@@ -214,6 +214,14 @@ class Wiring(unittest.TestCase):
         for f in names:
             self.assertIn("RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}", open(os.path.join(wf, f)).read(), f)
 
+    def test_publish_drops_old_sidecars_before_replacing_the_iso(self):
+        """An interrupted publish must never leave the new ISO next to the old .sha256/.asc (openrc x86_64 daily, 2026-12-18)."""
+        s = open(os.path.join(C, "publish-github.sh")).read()
+        body = s[s.index("upload_signed() {"):s.index("case \"$mode\" in")]
+        drop = body.index('"$isoname.sha256" "$isoname.sha256.asc" "$isoname.asc"')
+        self.assertIn("-X DELETE", body[drop:body.index('put_asset "$id" "$iso" "$isoname"')])
+        self.assertLess(drop, body.index('put_asset "$id" "$iso" "$isoname"'))
+
 
 if __name__ == "__main__":
     unittest.main()

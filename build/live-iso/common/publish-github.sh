@@ -102,7 +102,15 @@ stage() {
 }
 # upload_signed <release id> <iso-asset-name> <evidence-asset-name>: the ISO, then every staged file and its signature
 upload_signed() {
-  local id=$1 isoname=$2 evname=$3 base=${2%.iso} f
+  local id=$1 isoname=$2 evname=$3 base=${2%.iso} f a
+  # The ISO is replaced first and its sidecars after: if the job dies between the two, the release would hold the NEW ISO with the OLD
+  # .sha256/.asc (qa-manager 2026-12-22: openrc x86_64 ISO of 12-18 next to the 12-17 checksum + signature = every download fails verification).
+  # So drop the old checksum + signatures BEFORE touching the ISO: an interrupted publish leaves them missing (loud), never mismatched.
+  for f in "$isoname.sha256" "$isoname.sha256.asc" "$isoname.asc"; do
+    for a in $(assets_json "$id" | pyj 'import json,sys;print(" ".join(str(a["id"]) for a in json.load(sys.stdin) if a["name"]==sys.argv[1]))' "$f"); do
+      curl -fsS -X DELETE "${H[@]}" "$api/releases/assets/$a"
+    done
+  done
   put_asset "$id" "$iso" "$isoname"
   for f in "$isoname.asc" "$isoname.sha256" "$isoname.sha256.asc" "$base.cdx.json" "$base.cdx.json.asc" ${evidence:+"$evname" "$evname.asc"}; do
     put_asset "$id" "$tmp/pub/$f" "$f"
