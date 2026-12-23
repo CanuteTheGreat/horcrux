@@ -474,6 +474,13 @@ def judge(img, c, d, disk, start, slack, mark, restart_budget):
             log(f"[WARN] {c['name']}: first boot did not restart within {restart_budget} s (exited={exited}, {since}); booting once more to tell a host stall from a regression")
             txt, took, exited, since = boot(img, disk, d, "1b", limit=restart_budget + 120, mark=mark)
             ok = exited and "restarting the machine" in txt and since is not None and since <= restart_budget
+            if not ok:
+                # patronus nightly 9035 (server-openrc-x86_64): two consecutive boots took 267 s and 315 s against the usual 130 s while the whole
+                # grub-autoboot job took 30 min instead of 15 (a stalled host, not GRUB). A third boot with the same budget; GRUB that waits for a
+                # key or loops on the dead entries never restarts the machine, so it still fails all three.
+                log(f"[WARN] {c['name']}: second boot did not restart within {restart_budget} s either (exited={exited}, {since}); one last boot")
+                txt, took, exited, since = boot(img, disk, d, "1c", limit=restart_budget + 120, mark=mark)
+                ok = exited and "restarting the machine" in txt and since is not None and since <= restart_budget
         step(f"{c['name']}: no kernel can start -> GRUB retries, then restarts the machine on its own", ok,
              f"qemu exited={exited}, {since} s after the menu (budget {restart_budget} s)")
     else:
