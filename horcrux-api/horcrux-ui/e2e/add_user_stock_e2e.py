@@ -90,6 +90,14 @@ def check(name, ok, detail=""):
         fails.append(name)
 
 
+def new_ctx(browser, **kw):
+    """A browser context that tolerates a loaded CI host: the first page load (the wasm bundle) can take far longer than 30 s."""
+    ctx = browser.new_context(**kw)
+    ctx.set_default_navigation_timeout(180000)
+    ctx.set_default_timeout(60000)
+    return ctx
+
+
 def ui_login(page, user, password):
     page.goto(f"{BASE}/login")
     page.fill("#login-username", user)
@@ -131,7 +139,7 @@ def add_user(page, name, password, role, why_checks=False):
 def main():
     with sync_playwright() as p:
         browser = p.chromium.launch()
-        ctx = browser.new_context(ignore_https_errors=True, timezone_id="America/Los_Angeles", locale="en-US")
+        ctx = new_ctx(browser, ignore_https_errors=True, timezone_id="America/Los_Angeles", locale="en-US")
         page = ctx.new_page()
         errors = []
         page.on("pageerror", lambda e: errors.append(str(e)))
@@ -176,7 +184,7 @@ def main():
             check("VMAdmin may not list users", api_status(rights.get("carol1", ""), "/api/users") == 403)
             check("every role may list VMs", all(api_status(t, "/api/vms") == 200 for t in rights.values()))
         # the same in the browser
-        ctx2 = browser.new_context(ignore_https_errors=True)
+        ctx2 = new_ctx(browser, ignore_https_errors=True)
         pg2 = ctx2.new_page()
         ui_login(pg2, "carol1", PW % "carol1")
         pg2.wait_for_url(f"{BASE}/", timeout=60000)
@@ -202,7 +210,7 @@ def main():
         page.locator("#edit-tfa-required").check()
         page.locator("#edit-save").click()
         expect(page.locator("#edit-user-panel")).to_have_count(0, timeout=30000)
-        ctx3 = browser.new_context(ignore_https_errors=True)
+        ctx3 = new_ctx(browser, ignore_https_errors=True)
         pg3 = ctx3.new_page()
         ui_login(pg3, "erin1", PW % "erin1")
         pg3.wait_for_url(re.compile(r"/auth/mfa|/$"), timeout=60000)

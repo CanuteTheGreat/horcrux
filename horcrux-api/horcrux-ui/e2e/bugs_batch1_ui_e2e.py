@@ -84,6 +84,14 @@ def cleanup():
             api("DELETE", f"/vms/{v['id']}")
 
 
+def new_ctx(browser, **kw):
+    """A browser context that tolerates a loaded CI host: the first page load (the wasm bundle) can take far longer than 30 s."""
+    ctx = browser.new_context(**kw)
+    ctx.set_default_navigation_timeout(180000)
+    ctx.set_default_timeout(60000)
+    return ctx
+
+
 def login(page):
     page.goto(f"{BASE}/login")
     page.fill("#login-username", "admin")
@@ -102,7 +110,7 @@ def times(browser):
     mine = [t for t in tasks if t.get("target") == first or (t.get("target") or "").startswith(first)] if st == 200 else []
     for label, zone, locale, want_ampm in [("Los Angeles, US clock", "America/Los_Angeles", "en-US", True),
                                            ("Kolkata, UK clock", "Asia/Kolkata", "en-GB", False)]:
-        ctx = browser.new_context(ignore_https_errors=True, timezone_id=zone, locale=locale, viewport={"width": 1440, "height": 900})
+        ctx = new_ctx(browser, ignore_https_errors=True, timezone_id=zone, locale=locale, viewport={"width": 1440, "height": 900})
         page = ctx.new_page()
         login(page)
         tz = ZoneInfo(zone)
@@ -163,7 +171,7 @@ def times(browser):
 def migrate(browser):
     for i in range(3):
         make_vm(f"{PREFIX}-mig{i}")
-    ctx = browser.new_context(ignore_https_errors=True, viewport={"width": 1440, "height": 900})
+    ctx = new_ctx(browser, ignore_https_errors=True, viewport={"width": 1440, "height": 900})
     page = ctx.new_page()
     login(page)
 
@@ -188,7 +196,7 @@ def migrate(browser):
               "architecture": "x86_64", "cpu_cores": 4, "memory_total": 8 << 30},
              {"id": 1, "name": "nb", "ip": "192.0.2.11", "status": "online", "priority": 100, "is_local": False,
               "architecture": "x86_64", "cpu_cores": 4, "memory_total": 8 << 30}]
-    ctx2 = browser.new_context(ignore_https_errors=True, viewport={"width": 1440, "height": 900})
+    ctx2 = new_ctx(browser, ignore_https_errors=True, viewport={"width": 1440, "height": 900})
     p2 = ctx2.new_page()
     p2.route("**/api/cluster/nodes", lambda r: r.fulfill(status=200, content_type="application/json", body=json.dumps(nodes))
              if r.request.method == "GET" else r.continue_())
@@ -211,7 +219,7 @@ def packages(browser):
     if st != 200 or not isinstance(pk, list) or len(pk) < 5:
         check("the package list is there", False, f"{st} {str(pk)[:100]}")
         return
-    ctx = browser.new_context(ignore_https_errors=True, viewport={"width": 1440, "height": 900})
+    ctx = new_ctx(browser, ignore_https_errors=True, viewport={"width": 1440, "height": 900})
     page = ctx.new_page()
     dialogs = []
     page.on("dialog", lambda d: (dialogs.append(d.message), d.dismiss()))
@@ -253,7 +261,7 @@ def failed_start(browser):
     names = [f"{PREFIX}-st{i}" for i in range(6)]
     for n in names:
         make_vm(n, broken=True)
-    ctx = browser.new_context(ignore_https_errors=True, viewport={"width": 1440, "height": 700})
+    ctx = new_ctx(browser, ignore_https_errors=True, viewport={"width": 1440, "height": 700})
     page = ctx.new_page()
     login(page)
     page.goto(f"{BASE}/vms")
