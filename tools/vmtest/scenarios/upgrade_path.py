@@ -43,10 +43,32 @@ def define(args):
         n = m[project]
         out = m.out
 
-        def bg(name, cmd, timeout):
+        def bg(name, cmd, timeout, patient=0):
             """run a long command detached in the guest (ssh calls are short); returns (rc, log text)"""
             n.succeed(f"mkdir -p {LOGDIR}; rm -f {LOGDIR}/{name}.rc; (setsid sh -c '{cmd} > {LOGDIR}/{name}.log 2>&1; echo $? > {LOGDIR}/{name}.rc' </dev/null >/dev/null 2>&1 &)")
-            n.wait_until(lambda: n.execute(f"test -s {LOGDIR}/{name}.rc", 30)[0] == 0, timeout, 10, name)
+            done = lambda: n.execute(f"test -s {LOGDIR}/{name}.rc", 30)[0] == 0
+            try:
+                n.wait_until(done, timeout, 10, name)
+            except Timeout:
+                # keep the guest's log of a step that ran out of time (nightly 16022: restore-dev-explicit hit 3600 s and nothing was kept to say why)
+                n.execute(f"tail -c 200000 {LOGDIR}/{name}.log > /tmp/{name}.tail", 30)
+                try:
+                    n.get_file(f"/tmp/{name}.tail", os.path.join(out, f"upgrade-{name}.timeout.log"))
+                except Exception:
+                    pass
+                # a merge that is still alive and still writing is slow, not stuck (restore-dev merges hundreds of binaries, then source-builds
+                # providers with no binary: 16022 had it busy past 3600 s); only a quiet, idle log is a stall
+                if not patient:
+                    raise
+                for _ in range(patient):
+                    sz = n.execute(f"stat -c %s {LOGDIR}/{name}.log", 30)[1].strip()
+                    time.sleep(300)
+                    if done():
+                        break
+                    if n.execute(f"stat -c %s {LOGDIR}/{name}.log", 30)[1].strip() == sz and n.execute(BUSY, 30)[0] != 0:
+                        raise
+                else:
+                    raise
             rc = int(n.succeed(f"cat {LOGDIR}/{name}.rc").strip())
             n.get_file(f"{LOGDIR}/{name}.log", os.path.join(out, f"upgrade-{name}.log"))
             return rc, open(os.path.join(out, f"upgrade-{name}.log"), errors="replace").read()
@@ -142,7 +164,7 @@ def define(args):
             hook_ok = "No such file" not in hdr
             m.note("restore-dev-hook-restored-headers", hook_ok, hdr[-400:])
             if not hook_ok:
-                rrc, rlog = bg("restore-dev-explicit", "/usr/sbin/horcrux-restore-dev", 3600)
+                rrc, rlog = bg("restore-dev-explicit", "/usr/sbin/horcrux-restore-dev", 3600, patient=24)
                 m.note("restore-dev-explicit-after-sync", rrc == 0, f"rc={rrc}\n" + rlog[-1500:])
 
         m.phase("the standard update command resolves with no manual step")
@@ -170,7 +192,7 @@ def define(args):
             brc, blog = bg("bridge", "emerge -1uv --color=n sys-apps/horcrux-repo-config sys-apps/horcrux-autoupdate sys-apps/horcrux-core", 1800)
             m.check("bridge-installs", brc == 0, blog[-800:])
             if n.execute("test -x /usr/sbin/horcrux-restore-dev", 20)[0] == 0:
-                rrc, rlog = bg("restore-dev", "/usr/sbin/horcrux-restore-dev", 3600)
+                rrc, rlog = bg("restore-dev", "/usr/sbin/horcrux-restore-dev", 3600, patient=24)
                 m.note("restore-dev", rrc == 0, rlog[-1200:])
 
         if problems and args.get("bridge", "1") != "0":
