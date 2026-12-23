@@ -5,6 +5,7 @@ pub mod cloudinit;
 pub mod console;
 pub mod guest_secrets;
 pub mod lxc;
+pub mod memory;
 pub mod pci_layout;
 pub mod pentest;
 pub mod remote_play;

@@ -47,6 +47,32 @@ impl PanelAccess {
 #[component]
 pub fn Dashboard() -> impl IntoView {
     let (node_metrics, set_node_metrics) = create_signal(None::<api::NodeMetrics>);
+    // Memory comes from /api/nodes/memory (guests / programs / cache / free), polled while the tab is visible:
+    // MemTotal - MemAvailable counted the ZFS cache as used and said "57 / 62 GB" on a host with nothing short.
+    let (memory, set_memory) = create_signal(None::<api::MemoryHeadroom>);
+    {
+        let load = move || {
+            spawn_local(async move {
+                if let Ok(m) = api::get_memory_headroom().await {
+                    set_memory.set(Some(m));
+                }
+            })
+        };
+        load();
+        if let Ok(h) = set_interval_with_handle(
+            move || {
+                let hidden = web_sys::window()
+                    .and_then(|w| w.document())
+                    .is_some_and(|d| d.hidden());
+                if !hidden {
+                    load();
+                }
+            },
+            std::time::Duration::from_secs(5),
+        ) {
+            on_cleanup(move || h.clear());
+        }
+    }
     let (cluster_nodes, set_cluster_nodes) = create_signal(Vec::<api::ClusterNode>::new());
     let (active_alerts, set_active_alerts) = create_signal(Vec::<api::ActiveAlert>::new());
     let (vms, set_vms) = create_signal(Vec::<horcrux_common::VmConfig>::new());
@@ -238,10 +264,10 @@ pub fn Dashboard() -> impl IntoView {
                     node_metrics.get().map(|metrics| view! {
                         <A href="/system/health" class="system-info dash-link" attr:id="dash-system-status">
                             <p><strong>"Hostname:"</strong> " " {metrics.hostname.clone()}</p>
-                            <p><strong>"Memory:"</strong> " " {format!("{} / {} GB",
-                                metrics.memory_used / 1024 / 1024 / 1024,
-                                metrics.memory_total / 1024 / 1024 / 1024
-                            )}</p>
+                            <p id="dash-memory"><strong>"Memory:"</strong> " " {move || match memory.get() {
+                                Some(m) => m.summary(),
+                                None => "reading...".to_string(),
+                            }}</p>
                             <p><strong>"Uptime:"</strong> " " {format_uptime(metrics.uptime_seconds)}</p>
                         </A>
                     }).into_view()

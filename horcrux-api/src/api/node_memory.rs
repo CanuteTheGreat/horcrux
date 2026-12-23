@@ -44,8 +44,15 @@ pub struct Headroom {
     pub ram_available_mb: u64,
     /// RAM configured for the guests that run now (the hard commitment).
     pub guests_committed_mb: u64,
+    /// RAM the running guests really use (their resident memory), when metrics know it.
+    pub guests_used_mb: Option<u64>,
     pub guests_running: usize,
+    /// MemFree and the page cache (Buffers + Cached + reclaimable slab): with the ARC they make "cache".
+    pub ram_free_mb: Option<u64>,
+    pub page_cache_mb: Option<u64>,
     pub arc_size_mb: Option<u64>,
+    /// The ARC's floor: only what is above it is given back.
+    pub arc_min_mb: Option<u64>,
     pub arc_max_mb: Option<u64>,
     /// The ARC may grow to (nearly) all of RAM: nothing bounds it.
     pub arc_unbounded: bool,
@@ -200,10 +207,15 @@ pub fn evaluate(mut h: Headroom, is_server: bool) -> Headroom {
                 .into(),
         );
     }
-    if h.ram_total_mb > 0 && h.ram_available_mb * 100 / h.ram_total_mb < 10 {
+    // MemAvailable does not count the ZFS ARC, which is given back on demand: it is not a shortage.
+    let can_give = h.ram_available_mb
+        + h.arc_size_mb
+            .unwrap_or(0)
+            .saturating_sub(h.arc_min_mb.unwrap_or(0));
+    if h.ram_total_mb > 0 && can_give * 100 / h.ram_total_mb < 10 {
         h.warnings.push(format!(
             "available memory is {} MB (under 10% of RAM)",
-            h.ram_available_mb
+            can_give
         ));
     }
     if h.psi_some_avg10.unwrap_or(0.0) >= 10.0 || h.psi_full_avg10.unwrap_or(0.0) >= 1.0 {
@@ -235,9 +247,29 @@ async fn committed(state: &Arc<AppState>) -> (u64, usize) {
     (sum, n)
 }
 
+/// (MemFree, Buffers + Cached + SReclaimable) in bytes.
+pub fn parse_free_and_cache(text: &str) -> (u64, u64) {
+    let get = |key: &str| {
+        text.lines()
+            .find_map(|l| l.strip_prefix(key))
+            .and_then(|r| r.split_whitespace().next())
+            .and_then(|n| n.parse::<u64>().ok())
+            .unwrap_or(0)
+            * 1024
+    };
+    (
+        get("MemFree:"),
+        get("Buffers:") + get("Cached:") + get("SReclaimable:"),
+    )
+}
+
 pub fn snapshot(guests_mb: u64, running: usize) -> Headroom {
-    let (ram, avail) = parse_meminfo(&read("/proc/meminfo"));
+    let meminfo = read("/proc/meminfo");
+    let (ram, avail) = parse_meminfo(&meminfo);
+    let (free, page_cache) = parse_free_and_cache(&meminfo);
     let arc = parse_arcstats(&read("/proc/spl/kstat/zfs/arcstats"));
+    let arc_min =
+        horcrux_common::memory::parse_arc(&read("/proc/spl/kstat/zfs/arcstats")).map(|a| a.c_min);
     let (zram, disk, zused) = parse_swaps(&read("/proc/swaps"));
     let (some, full) = parse_psi(&read("/proc/pressure/memory"));
     let h = Headroom {
@@ -245,7 +277,10 @@ pub fn snapshot(guests_mb: u64, running: usize) -> Headroom {
         ram_available_mb: avail / MIB,
         guests_committed_mb: guests_mb,
         guests_running: running,
+        ram_free_mb: Some(free / MIB),
+        page_cache_mb: Some(page_cache / MIB),
         arc_size_mb: arc.map(|a| a.0 / MIB),
+        arc_min_mb: arc_min.map(|m| m / MIB),
         arc_max_mb: arc.map(|a| a.1 / MIB),
         arc_unbounded: arc.is_some_and(|a| ram > 0 && a.1 >= ram / 10 * 9),
         zram_total_mb: zram / MIB,
@@ -261,7 +296,35 @@ pub fn snapshot(guests_mb: u64, running: usize) -> Headroom {
 
 async fn memory(State(state): State<Arc<AppState>>) -> Json<Headroom> {
     let (mb, n) = committed(&state).await;
-    Json(snapshot(mb, n))
+    let mut h = snapshot(mb, n);
+    h.guests_used_mb = guests_used_mb(&state).await;
+    Json(h)
+}
+
+/// RAM the running guests really use: the sum of their last measured memory use. `None` when no running guest
+/// has been measured yet (then the page falls back to the configured RAM).
+async fn guests_used_mb(state: &Arc<AppState>) -> Option<u64> {
+    use horcrux_common::VmStatus;
+    let running: std::collections::HashSet<String> = state
+        .vm_manager
+        .list_vms()
+        .await
+        .into_iter()
+        .filter(|v| v.status == VmStatus::Running)
+        .map(|v| v.id)
+        .collect();
+    if running.is_empty() {
+        return Some(0);
+    }
+    let mut sum = 0u64;
+    let mut seen = 0usize;
+    for m in state.monitoring_manager.list_vm_metrics().await {
+        if running.contains(&m.id) {
+            sum += m.memory.used_bytes;
+            seen += 1;
+        }
+    }
+    (seen == running.len()).then_some(sum / MIB)
 }
 
 fn zfs_param(name: &str) -> String {
@@ -488,6 +551,44 @@ mod tests {
     }
 
     #[test]
+    fn zfs_cache_is_not_a_shortage() {
+        // 62 GiB host; MemAvailable says 5 GiB (the ARC is not in it) but 12.2 GiB of ARC is freeable
+        let h = evaluate(
+            Headroom {
+                ram_total_mb: 62 * 1024,
+                ram_available_mb: 5 * 1024,
+                arc_size_mb: Some(12_493),
+                arc_min_mb: Some(1024),
+                arc_max_mb: Some(12_493),
+                zram_total_mb: 100,
+                ..Default::default()
+            },
+            true,
+        );
+        assert!(
+            !h.warnings.iter().any(|w| w.contains("under 10%")),
+            "{:?}",
+            h.warnings
+        );
+        let no_zfs = evaluate(
+            Headroom {
+                ram_total_mb: 62 * 1024,
+                ram_available_mb: 5 * 1024,
+                zram_total_mb: 100,
+                ..Default::default()
+            },
+            true,
+        );
+        assert!(no_zfs.warnings.iter().any(|w| w.contains("under 10%")));
+    }
+
+    #[test]
+    fn free_and_cache_parse() {
+        let t = "MemTotal: 100 kB\nMemFree: 10 kB\nMemAvailable: 40 kB\nBuffers: 2 kB\nCached: 20 kB\nSReclaimable: 3 kB\n";
+        assert_eq!(parse_free_and_cache(t), (10 * 1024, 25 * 1024));
+    }
+
+    #[test]
     fn kernel_files_parse() {
         assert_eq!(
             parse_meminfo("MemTotal:  1000 kB\nMemFree: 1 kB\nMemAvailable: 400 kB\n"),
@@ -520,7 +621,9 @@ mod tests {
         );
         assert!(h.overcommitted && h.headroom_mb < 0);
         let all = h.warnings.join("|");
-        for k in ["overcommitted", "unbounded", "no zram", "under 10%", "PSI"] {
+        // "under 10%" is not expected: 6.9 GiB of that host's ARC is freeable, so it is not counted as short
+        // (the overcommit, unbounded-ARC and PSI warnings are what flag this host)
+        for k in ["overcommitted", "unbounded", "no zram", "PSI"] {
             assert!(all.contains(k), "{k} missing in {all}");
         }
     }

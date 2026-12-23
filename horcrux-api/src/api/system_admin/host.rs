@@ -1067,11 +1067,14 @@ async fn set_ntp(u: AuthExt, Json(c): Json<NtpConfiguration>) -> Res<NtpConfigur
 #[derive(Debug, Clone, Serialize, PartialEq, Default)]
 pub struct MemoryUsage {
     pub total: u64,
+    /// In use by programs and guests: total - available - ZFS ARC above its floor (cache is not use).
     pub used: u64,
     pub free: u64,
     pub available: u64,
     pub buffers: u64,
     pub cached: u64,
+    /// ZFS ARC above its floor, bytes (0 without ZFS); already left out of `used`.
+    pub arc_freeable: u64,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -1116,6 +1119,10 @@ pub struct SystemHealth {
 }
 
 pub fn parse_meminfo(text: &str) -> MemoryUsage {
+    parse_meminfo_arc(text, 0)
+}
+
+pub fn parse_meminfo_arc(text: &str, arc_freeable: u64) -> MemoryUsage {
     let kb = |key: &str| -> u64 {
         text.lines()
             .find_map(|l| {
@@ -1133,11 +1140,12 @@ pub fn parse_meminfo(text: &str) -> MemoryUsage {
     let cached = kb("Cached");
     MemoryUsage {
         total,
-        used: total.saturating_sub(available),
+        used: horcrux_common::memory::used_without_cache(total, available, arc_freeable),
         free,
         available,
         buffers,
         cached,
+        arc_freeable,
     }
 }
 
@@ -1242,7 +1250,10 @@ pub(crate) fn cpu_cores() -> u32 {
 }
 
 pub(crate) fn mem() -> MemoryUsage {
-    parse_meminfo(&std::fs::read_to_string("/proc/meminfo").unwrap_or_default())
+    parse_meminfo_arc(
+        &std::fs::read_to_string("/proc/meminfo").unwrap_or_default(),
+        horcrux_common::memory::read_arc().map_or(0, |a| a.freeable()),
+    )
 }
 
 async fn health() -> Json<SystemHealth> {
@@ -1496,6 +1507,12 @@ mod tests {
     fn proc_files_parse() {
         let m = parse_meminfo("MemTotal: 1000 kB\nMemFree: 100 kB\nMemAvailable: 400 kB\nBuffers: 10 kB\nCached: 50 kB\n");
         assert_eq!((m.total, m.used, m.available), (1024000, 614400, 409600));
+        let z = parse_meminfo_arc("MemTotal: 1000 kB\nMemAvailable: 400 kB\n", 150 * 1024);
+        assert_eq!(
+            (z.used, z.arc_freeable),
+            (450 * 1024, 150 * 1024),
+            "ARC is not use"
+        );
         let n = parse_net_dev("h1\nh2\n  eth0: 100 2 3 0 0 0 0 0 200 4 5 0 0 0 0 0\n");
         assert_eq!(n.len(), 1);
         assert_eq!(

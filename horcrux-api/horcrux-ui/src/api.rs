@@ -4785,7 +4785,15 @@ pub struct MemoryHeadroom {
     pub ram_available_mb: u64,
     pub guests_committed_mb: u64,
     pub guests_running: usize,
+    #[serde(default)]
+    pub guests_used_mb: Option<u64>,
+    #[serde(default)]
+    pub ram_free_mb: Option<u64>,
+    #[serde(default)]
+    pub page_cache_mb: Option<u64>,
     pub arc_size_mb: Option<u64>,
+    #[serde(default)]
+    pub arc_min_mb: Option<u64>,
     pub arc_max_mb: Option<u64>,
     pub arc_unbounded: bool,
     pub zram_total_mb: u64,
@@ -4796,6 +4804,38 @@ pub struct MemoryHeadroom {
     pub headroom_mb: i64,
     pub overcommitted: bool,
     pub warnings: Vec<String>,
+}
+
+impl MemoryHeadroom {
+    /// guests / programs / cache / free (see `horcrux_common::memory`): the one place the UI says what is used.
+    pub fn split(&self) -> horcrux_common::memory::MemSplit {
+        horcrux_common::memory::split(horcrux_common::memory::MemInput {
+            total_mb: self.ram_total_mb,
+            available_mb: self.ram_available_mb,
+            free_mb: self.ram_free_mb,
+            arc_size_mb: self.arc_size_mb,
+            arc_min_mb: self.arc_min_mb.unwrap_or(0),
+            page_cache_mb: self.page_cache_mb,
+            guests_mb: self.guests_used_mb.unwrap_or(self.guests_committed_mb),
+            refused: false,
+        })
+    }
+
+    /// "17.9 GiB of 62.0 GiB in use (guests 12.0, programs 5.9) - 12.2 GiB cache, 31.9 GiB free - Nothing is short"
+    pub fn summary(&self) -> String {
+        use horcrux_common::memory::{fmt_gib, gib, verdict};
+        let s = self.split();
+        format!(
+            "{} of {} in use (guests {:.1}, programs {:.1}); {} cache can be given back, {} free. {}",
+            fmt_gib(s.guests_mb + s.programs_mb),
+            fmt_gib(s.total_mb),
+            gib(s.guests_mb),
+            gib(s.programs_mb),
+            fmt_gib(s.cache_mb),
+            fmt_gib(s.free_mb),
+            verdict(&s)
+        )
+    }
 }
 
 pub async fn get_memory_headroom() -> Result<MemoryHeadroom, ApiError> {
@@ -6074,6 +6114,24 @@ mod tests {
     //! actually sends. Each sample below is the real serialized shape of the
     //! named server type.
     use super::*;
+
+    #[test]
+    fn zfs_host_with_cache_is_not_short() {
+        // 62 GiB host: the old formula said 57 used; 12.2 GiB of it is ARC.
+        let m = MemoryHeadroom {
+            ram_total_mb: 62 * 1024,
+            ram_available_mb: 5 * 1024,
+            ram_free_mb: Some(5 * 1024),
+            page_cache_mb: Some(0),
+            arc_size_mb: Some(12_493),
+            guests_committed_mb: 30 * 1024,
+            ..Default::default()
+        };
+        let text = m.summary();
+        assert!(text.contains("12.2 GiB cache"), "{text}");
+        assert!(text.ends_with("Nothing is short"), "{text}");
+        assert!(text.contains("of 62.0 GiB in use"), "{text}");
+    }
 
     #[test]
     fn storage_totals_count_a_shared_zpool_once() {

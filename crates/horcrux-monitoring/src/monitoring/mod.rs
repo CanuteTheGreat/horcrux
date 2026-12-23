@@ -653,7 +653,9 @@ impl MonitoringManager {
             }
         }
 
-        let used = total.saturating_sub(available);
+        // ZFS ARC above its floor is cache the kernel does not count as available: not use
+        let arc_freeable = horcrux_common::memory::read_arc().map_or(0, |a| a.freeable());
+        let used = horcrux_common::memory::used_without_cache(total, available, arc_freeable);
         let usage_percent = if total > 0 {
             (used as f64 / total as f64) * 100.0
         } else {

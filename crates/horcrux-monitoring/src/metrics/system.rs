@@ -84,13 +84,16 @@ pub struct MemoryStats {
     pub available: u64,
     pub buffers: u64,
     pub cached: u64,
+    /// ZFS ARC above its floor (bytes): the kernel does not count it as available, but it is given back on demand.
+    pub arc_freeable: u64,
 }
 
 impl MemoryStats {
-    /// Calculate used memory
+    /// Memory in use by programs and guests: cache the host gives back (page cache, ARC) is not use.
     pub fn used(&self) -> u64 {
         self.total
             .saturating_sub(self.free + self.buffers + self.cached)
+            .saturating_sub(self.arc_freeable)
     }
 
     /// Calculate usage percentage
@@ -134,6 +137,7 @@ pub fn read_memory_stats() -> io::Result<MemoryStats> {
         available,
         buffers,
         cached,
+        arc_freeable: horcrux_common::memory::read_arc().map_or(0, |a| a.freeable()),
     })
 }
 

@@ -220,12 +220,14 @@ fn mark_missed(node: &mut Node, why: String, now: i64) {
 }
 
 /// Memory in use from a /proc/meminfo snapshot: MemTotal - MemAvailable
-/// (what the kernel can't hand to a new workload without reclaim/swap).
+/// (what the kernel can't hand to a new workload without reclaim/swap),
+/// minus the ZFS ARC above its floor, which the kernel does not count as
+/// available but gives back on demand.
 /// Falls back to total - free - buffers - cached on kernels without
 /// MemAvailable.
 pub fn memory_in_use(mem: &system::MemoryStats) -> u64 {
     if mem.available > 0 {
-        mem.total.saturating_sub(mem.available)
+        horcrux_common::memory::used_without_cache(mem.total, mem.available, mem.arc_freeable)
     } else {
         mem.used()
     }
@@ -824,8 +826,14 @@ mod tests {
             available: 600,
             buffers: 50,
             cached: 250,
+            arc_freeable: 0,
         };
         assert_eq!(memory_in_use(&mem), 400);
+        let zfs = system::MemoryStats {
+            arc_freeable: 150,
+            ..mem.clone()
+        };
+        assert_eq!(memory_in_use(&zfs), 250, "freeable ARC is not use");
         let old_kernel = system::MemoryStats {
             available: 0,
             ..mem

@@ -121,6 +121,7 @@ pub fn SystemHealthPage() -> impl IntoView {
                                     <div class="card-content">
                                         <h3>"Memory Headroom"</h3>
                                         <div class="info-details">
+                                            <div class="detail-row" id="memory-split"><span class="label">"In use now:"</span><span class="value">{m.summary()}</span></div>
                                             <div class="detail-row"><span class="label">"Guests (running, configured):"</span><span class="value">{format!("{} MB in {} guests of {} MB RAM", m.guests_committed_mb, m.guests_running, m.ram_total_mb)}</span></div>
                                             <div class="detail-row"><span class="label">"Headroom:"</span><span class="value">{format!("{} MB{}", m.headroom_mb, if m.overcommitted { " (overcommitted)" } else { "" })}</span></div>
                                             <div class="detail-row"><span class="label">"ZFS ARC:"</span><span class="value">{match (m.arc_size_mb, m.arc_max_mb) { (Some(s), Some(x)) => format!("{} MB of max {} MB{}", s, x, if m.arc_unbounded { " (unbounded)" } else { "" }), _ => "no ZFS".to_string() }}</span></div>
