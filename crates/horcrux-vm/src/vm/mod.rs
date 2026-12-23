@@ -16,6 +16,7 @@ pub mod incus;
 #[cfg(any(feature = "lxd", feature = "incus"))]
 pub mod instances;
 pub mod iova;
+pub mod isolation;
 pub mod live_copy;
 #[cfg(feature = "lxd")]
 pub mod lxd;

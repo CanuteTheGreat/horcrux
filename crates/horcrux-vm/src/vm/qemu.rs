@@ -4,7 +4,7 @@ use horcrux_common::{Result, VmConfig, VmHypervisor, VmStatus};
 use std::path::PathBuf;
 use std::process::Stdio;
 use tokio::process::Command;
-use tracing::{debug, error, info};
+use tracing::{debug, error, info, warn};
 
 /// QEMU virtual machine instance
 #[derive(Debug, Clone)]
@@ -1335,7 +1335,10 @@ impl HostNet {
         if self.exists(&tap) {
             let _ = Self::run(&self.ip, &["link", "del", &tap]).await;
         }
-        Self::run(&self.ip, &["tuntap", "add", "dev", &tap, "mode", "tap"]).await?;
+        let owner = super::isolation::tap_owner_args(&vm.id);
+        let mut add: Vec<&str> = vec!["tuntap", "add", "dev", &tap, "mode", "tap"];
+        add.extend(owner.iter().map(String::as_str));
+        Self::run(&self.ip, &add).await?;
         Self::run(&self.ip, &["link", "set", &tap, "master", &nic.bridge]).await?;
         if let Some(vid) = nic.vlan {
             let vid = vid.to_string();
@@ -2104,57 +2107,99 @@ impl QemuManager {
         };
         // A new run: the previous run's exit reason no longer applies.
         super::exitlog::clear(&vm.disk_path);
-        // QEMU runs in a cgroup/scope of its own: a manager restart or upgrade never ends a running guest (vm::scope)
-        let mut cmd = if let Some(namespace) = sandbox.namespace {
-            let mut cmd = super::scope::command(&vm.id, "qemu", "ip");
-            cmd.args(["netns", "exec", namespace, binary]);
-            cmd
+        // Unprivileged QEMU (vm::isolation): when this command line allows
+        // it, QEMU runs as an account of its own under seccomp. A VM that
+        // cannot, or whose isolated start fails for any reason, is started
+        // exactly as before and the reason is recorded: this never makes a
+        // start fail.
+        let mut started = false;
+        if sandbox.namespace.is_some() {
+            super::isolation::note(
+                &vm.id,
+                false,
+                "sandbox VMs run in their own network namespace",
+            );
         } else {
-            super::scope::command(&vm.id, "qemu", binary)
-        };
-        cmd.args(&args).stdout(Stdio::null()).stderr(Stdio::piped());
-        pass_fds(&mut cmd, &macvtaps);
-
-        debug!("QEMU command: {:?}", cmd);
-
-        let output = cmd
-            .output()
-            .await
-            .map_err(|e| horcrux_common::Error::System(format!("Failed to start VM: {}", e)))?;
-        // QEMU has daemonized with its own copies; the API keeps none open.
-        drop(macvtaps);
-
-        if !output.status.success() {
-            let mut stderr = String::from_utf8_lossy(&output.stderr).into_owned();
-            if stderr.trim().is_empty() {
-                // A process that dies on a signal or says nothing: the exit status is the only clue.
-                // QEMU's own log (-D) holds what the daemonized child said before it died.
-                let log = std::fs::read_to_string(qemu_log(&vm.id)).unwrap_or_default();
-                let tail: Vec<&str> = log.lines().rev().take(20).collect();
-                let tail = tail.into_iter().rev().collect::<Vec<_>>().join("\n");
-                stderr = format!(
-                    "QEMU exited with {} and printed nothing; its log: {}",
-                    output.status,
-                    if tail.trim().is_empty() {
-                        "(empty)"
-                    } else {
-                        tail.as_str()
+            match super::isolation::prepare(&vm.id, &args) {
+                Ok(prep) => {
+                    match Self::launch_isolated(vm, binary, &prep, &runtime, &macvtaps).await {
+                        Ok(()) => {
+                            super::isolation::note(&vm.id, true, "");
+                            info!(
+                                "VM {} runs as account {} under seccomp",
+                                vm.id, prep.account.uid
+                            );
+                            started = true;
+                        }
+                        Err(reason) => {
+                            warn!(
+                                "VM {} cannot start unprivileged ({reason}); starting it as before",
+                                vm.id
+                            );
+                            Self::undo_isolated_attempt(vm, &runtime).await;
+                            super::isolation::note(&vm.id, false, &reason);
+                        }
                     }
-                );
+                }
+                Err(reason) => {
+                    info!("VM {} stays privileged: {reason}", vm.id);
+                    super::isolation::note(&vm.id, false, &reason);
+                }
             }
-            error!("QEMU failed to start: {}", stderr);
-            // QEMU creates the serial/QMP sockets before it opens the disks;
-            // a start that fails afterwards (e.g. a missing backing file)
-            // would otherwise leave them behind.
-            let _ = tokio::fs::remove_file(pidfile(&vm.id)).await;
-            super::display::DisplayRuntime::remove(&vm.disk_path).await;
-            HostNet::system().remove_taps(&vm.id).await;
-            super::firmware::stop_swtpm(&vm.disk_path).await;
-            super::advanced::stop_virtiofsd(vm).await;
-            return Err(horcrux_common::Error::System(format!(
-                "Failed to start VM: {}",
-                stderr
-            )));
+        }
+        if !started {
+            // QEMU runs in a cgroup/scope of its own: a manager restart or upgrade never ends a running guest (vm::scope)
+            let mut cmd = if let Some(namespace) = sandbox.namespace {
+                let mut cmd = super::scope::command(&vm.id, "qemu", "ip");
+                cmd.args(["netns", "exec", namespace, binary]);
+                cmd
+            } else {
+                super::scope::command(&vm.id, "qemu", binary)
+            };
+            cmd.args(&args).stdout(Stdio::null()).stderr(Stdio::piped());
+            pass_fds(&mut cmd, &macvtaps);
+
+            debug!("QEMU command: {:?}", cmd);
+
+            let output = cmd
+                .output()
+                .await
+                .map_err(|e| horcrux_common::Error::System(format!("Failed to start VM: {}", e)))?;
+            // QEMU has daemonized with its own copies; the API keeps none open.
+            drop(macvtaps);
+
+            if !output.status.success() {
+                let mut stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+                if stderr.trim().is_empty() {
+                    // A process that dies on a signal or says nothing: the exit status is the only clue.
+                    // QEMU's own log (-D) holds what the daemonized child said before it died.
+                    let log = std::fs::read_to_string(qemu_log(&vm.id)).unwrap_or_default();
+                    let tail: Vec<&str> = log.lines().rev().take(20).collect();
+                    let tail = tail.into_iter().rev().collect::<Vec<_>>().join("\n");
+                    stderr = format!(
+                        "QEMU exited with {} and printed nothing; its log: {}",
+                        output.status,
+                        if tail.trim().is_empty() {
+                            "(empty)"
+                        } else {
+                            tail.as_str()
+                        }
+                    );
+                }
+                error!("QEMU failed to start: {}", stderr);
+                // QEMU creates the serial/QMP sockets before it opens the disks;
+                // a start that fails afterwards (e.g. a missing backing file)
+                // would otherwise leave them behind.
+                let _ = tokio::fs::remove_file(pidfile(&vm.id)).await;
+                super::display::DisplayRuntime::remove(&vm.disk_path).await;
+                HostNet::system().remove_taps(&vm.id).await;
+                super::firmware::stop_swtpm(&vm.disk_path).await;
+                super::advanced::stop_virtiofsd(vm).await;
+                return Err(horcrux_common::Error::System(format!(
+                    "Failed to start VM: {}",
+                    stderr
+                )));
+            }
         }
 
         runtime.save(&vm.disk_path).await?;
@@ -2217,6 +2262,114 @@ impl QemuManager {
 
         info!("VM {} started successfully", vm.id);
         Ok(())
+    }
+
+    /// Start QEMU as the VM's own account (see `vm::isolation`): in the
+    /// foreground below `setsid -f`, ready when its QMP monitor answers.
+    async fn launch_isolated(
+        vm: &QemuVm,
+        binary: &str,
+        prep: &super::isolation::Prepared,
+        runtime: &super::display::DisplayRuntime,
+        macvtaps: &[(std::fs::File, i32)],
+    ) -> std::result::Result<(), String> {
+        let log = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(qemu_log(&vm.id))
+            .map_err(|e| format!("cannot open the QEMU log: {e}"))?;
+        let mut cmd =
+            super::isolation::command(binary, prep, |p| super::scope::command(&vm.id, "qemu", p));
+        cmd.stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::from(log));
+        super::isolation::pass(&mut cmd, prep);
+        pass_fds(&mut cmd, macvtaps);
+        debug!("QEMU command (isolated): {:?}", cmd);
+        let st = cmd
+            .status()
+            .await
+            .map_err(|e| format!("cannot run the launcher: {e}"))?;
+        if !st.success() {
+            return Err(format!("the launcher exited with {st}"));
+        }
+        Self::wait_monitor(&vm.id, &runtime.qmp_socket).await
+    }
+
+    /// QEMU answers on QMP only after its initialisation (devices realised,
+    /// disks open): the point `-daemonize` used to wait for.
+    async fn wait_monitor(vm_id: &str, qmp: &std::path::Path) -> std::result::Result<(), String> {
+        use tokio::io::AsyncReadExt;
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(120);
+        let mut pid_seen = false;
+        loop {
+            let up = Self::process_running(vm_id);
+            if up {
+                pid_seen = true;
+            }
+            if pid_seen && !up {
+                return Err(Self::log_tail(vm_id, "QEMU exited during start"));
+            }
+            if let Ok(Ok(mut s)) = tokio::time::timeout(
+                std::time::Duration::from_millis(500),
+                tokio::net::UnixStream::connect(qmp),
+            )
+            .await
+            {
+                let mut b = [0u8; 16];
+                if let Ok(Ok(n)) =
+                    tokio::time::timeout(std::time::Duration::from_millis(700), s.read(&mut b))
+                        .await
+                {
+                    if n > 0 && b.starts_with(b"{\"QMP\"") {
+                        return Ok(());
+                    }
+                }
+            }
+            if tokio::time::Instant::now() > deadline {
+                return Err(Self::log_tail(vm_id, "QEMU did not become ready in 120 s"));
+            }
+            if !pid_seen
+                && tokio::time::Instant::now() > deadline - std::time::Duration::from_secs(100)
+            {
+                // 20 s and no QEMU process at all: the launcher failed quietly
+                return Err(Self::log_tail(vm_id, "QEMU did not start"));
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+    }
+
+    fn log_tail(vm_id: &str, what: &str) -> String {
+        let log = std::fs::read_to_string(qemu_log(vm_id)).unwrap_or_default();
+        match log.lines().rev().find(|l| !l.trim().is_empty()) {
+            Some(l) => format!("{what}: {}", l.trim()),
+            None => what.to_string(),
+        }
+    }
+
+    /// An isolated attempt failed: nothing of it may linger before the VM is
+    /// started the old way.
+    async fn undo_isolated_attempt(vm: &QemuVm, runtime: &super::display::DisplayRuntime) {
+        let vm_id = vm.id.as_str();
+        if let Some(pid) = std::fs::read_to_string(pidfile(vm_id))
+            .ok()
+            .and_then(|s| s.trim().parse::<i32>().ok())
+        {
+            let _ = nix::sys::signal::kill(
+                nix::unistd::Pid::from_raw(pid),
+                nix::sys::signal::Signal::SIGKILL,
+            );
+        }
+        let _ = tokio::fs::remove_file(pidfile(vm_id)).await;
+        super::isolation::release(vm_id);
+        for s in [
+            &runtime.serial_socket,
+            &runtime.qmp_socket,
+            &super::display::DisplayRuntime::qga_socket(&vm.disk_path),
+            &super::display::DisplayRuntime::guest_tools_socket_path(&vm.disk_path),
+        ] {
+            let _ = tokio::fs::remove_file(s).await;
+        }
     }
 
     /// Stop a QEMU virtual machine
@@ -2294,6 +2447,7 @@ impl QemuManager {
 
         // Remove pidfile
         tokio::fs::remove_file(&pidfile).await.ok(); // Ignore errors if file doesn't exist
+        super::isolation::release(&vm.id);
         super::display::DisplayRuntime::remove(&vm.disk_path).await;
         HostNet::system().remove_taps(&vm.id).await;
         super::advanced::after_exit(vm).await;

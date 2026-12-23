@@ -221,6 +221,9 @@ pub async fn live_copy_disks_with_speed(
             let device = block_device_for(sock, &src.to_string_lossy()).await?;
             let size = crate::vm::qemu::QemuManager::virtual_size(src).await?;
             crate::vm::qemu::QemuManager::create_disk_image_bytes(dst, size).await?;
+            // an isolated QEMU opens the new target as its own account
+            crate::vm::isolation::grant_for_socket(sock, dst, crate::vm::isolation::Access::Rw)
+                .map_err(Error::System)?;
             let (node, job) = (format!("{tag}-t{i}"), format!("{tag}-j{i}"));
             qmp_exec(
                 sock,

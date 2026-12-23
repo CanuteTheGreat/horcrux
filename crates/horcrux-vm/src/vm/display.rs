@@ -552,6 +552,72 @@ async fn qmp_command_unbounded(
     Ok(reply["return"].clone())
 }
 
+/// Hand `file` to QEMU under `fdname` (QMP `getfd`, descriptor passed with
+/// SCM_RIGHTS) and then send `command` on the same connection, which may name
+/// it as `fd:<fdname>` (`migrate`, `migrate-incoming`). An unprivileged,
+/// sandboxed QEMU cannot run `exec:` helpers or open the state file itself;
+/// the manager opens it and passes the descriptor instead.
+pub async fn qmp_command_with_fd(
+    socket: &Path,
+    file: &std::fs::File,
+    fdname: &str,
+    command: serde_json::Value,
+) -> Result<serde_json::Value> {
+    use std::os::fd::AsRawFd;
+    let fail = |e: String| horcrux_common::Error::System(format!("QMP {}: {e}", socket.display()));
+    let stream = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        tokio::net::UnixStream::connect(socket),
+    )
+    .await
+    .map_err(|_| fail("timed out connecting".into()))?
+    .map_err(|e| fail(e.to_string()))?;
+    let raw = stream.as_raw_fd();
+    let (r, mut w) = stream.into_split();
+    let mut lines = BufReader::new(r).lines();
+    qmp_reply(&mut lines).await.map_err(fail)?;
+    w.write_all(b"{\"execute\":\"qmp_capabilities\"}\n")
+        .await
+        .map_err(|e| fail(e.to_string()))?;
+    qmp_reply(&mut lines).await.map_err(fail)?;
+    let req = format!(
+        "{}\n",
+        serde_json::json!({"execute": "getfd", "arguments": {"fdname": fdname}})
+    );
+    let fds = [file.as_raw_fd()];
+    let iov = [std::io::IoSlice::new(req.as_bytes())];
+    let cmsg = [nix::sys::socket::ControlMessage::ScmRights(&fds)];
+    let mut tries = 0;
+    loop {
+        match nix::sys::socket::sendmsg::<()>(
+            raw,
+            &iov,
+            &cmsg,
+            nix::sys::socket::MsgFlags::empty(),
+            None,
+        ) {
+            Ok(_) => break,
+            Err(nix::errno::Errno::EAGAIN) if tries < 50 => {
+                tries += 1;
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+            Err(e) => return Err(fail(format!("passing the descriptor: {e}"))),
+        }
+    }
+    let reply = qmp_reply(&mut lines).await.map_err(fail)?;
+    if let Some(err) = reply.get("error") {
+        return Err(fail(format!("getfd: {err}")));
+    }
+    w.write_all(format!("{command}\n").as_bytes())
+        .await
+        .map_err(|e| fail(e.to_string()))?;
+    let reply = qmp_reply(&mut lines).await.map_err(fail)?;
+    if let Some(err) = reply.get("error") {
+        return Err(fail(err.to_string()));
+    }
+    Ok(reply["return"].clone())
+}
+
 /// Next greeting/reply line from QMP, skipping asynchronous events.
 async fn qmp_reply(
     lines: &mut tokio::io::Lines<BufReader<tokio::net::unix::OwnedReadHalf>>,

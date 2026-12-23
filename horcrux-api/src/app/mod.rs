@@ -123,6 +123,7 @@ pub async fn run() -> anyhow::Result<()> {
         .await
         .map_err(|e| startup_failure("run the database migrations", &e))?;
     info!("Database initialized");
+    api::vm_isolation::harden_manager_files(&horcrux_config);
 
     // Access control: built-in roles (and the one-time conversion of
     // pre-RBAC admins), token signing secret, first-run administrator.
@@ -687,6 +688,7 @@ pub async fn run() -> anyhow::Result<()> {
         .merge(api::sdn_ovs::routes(&state))
         .merge(api::vm_hw::routes())
         .merge(api::vm_guest_exec::routes())
+        .merge(api::vm_isolation::routes())
         .merge(api::gaming::routes())
         .merge(api::remote_play::routes(&state))
         .merge(api::vm_devices::routes())

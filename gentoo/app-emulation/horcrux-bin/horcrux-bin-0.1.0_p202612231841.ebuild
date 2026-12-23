@@ -55,6 +55,8 @@ RDEPEND="
 	app-arch/zstd
 	app-emulation/libvirt[qemu]
 	app-emulation/qemu[spice,usbredir,virtfs,vnc,zstd]
+	sys-apps/acl
+	sys-apps/util-linux
 	media-video/ffmpeg[vpx,x264]
 	net-dns/dnsmasq
 	net-fs/nfs-utils

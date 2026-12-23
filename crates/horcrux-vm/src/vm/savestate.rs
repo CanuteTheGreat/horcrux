@@ -463,12 +463,28 @@ impl VmManager {
                    "arguments": {"max-bandwidth": 1u64 << 40}}),
         )
         .await;
-        if let Err(e) = qmp_command(
-            &sock,
-            json!({"execute": "migrate", "arguments": {"uri": uri}}),
-        )
-        .await
-        {
+        let sent = if super::isolation::is_isolated(&vm.id) {
+            // An isolated QEMU cannot spawn `cat`: it gets the open file.
+            match std::fs::OpenOptions::new().write(true).open(&tmp) {
+                Ok(f) => {
+                    super::display::qmp_command_with_fd(
+                        &sock,
+                        &f,
+                        "hxsave",
+                        json!({"execute": "migrate", "arguments": {"uri": "fd:hxsave"}}),
+                    )
+                    .await
+                }
+                Err(e) => Err(Error::System(format!("cannot open {}: {e}", tmp.display()))),
+            }
+        } else {
+            qmp_command(
+                &sock,
+                json!({"execute": "migrate", "arguments": {"uri": uri}}),
+            )
+            .await
+        };
+        if let Err(e) = sent {
             return Err(undo(
                 &sock,
                 &tmp,
@@ -688,12 +704,29 @@ impl VmManager {
         self.qemu.start_vm_with(&vm, true, runtime).await?;
         let sock = DisplayRuntime::qmp_socket(&vm.disk_path);
         let uri = format!("exec:cat '{}'", shell_safe(file)?);
-        if let Err(e) = qmp_command(
-            &sock,
-            json!({"execute": "migrate-incoming", "arguments": {"uri": uri}}),
-        )
-        .await
-        {
+        let loaded =
+            if super::isolation::is_isolated(&vm.id) {
+                match std::fs::File::open(file) {
+                    Ok(f) => super::display::qmp_command_with_fd(
+                        &sock,
+                        &f,
+                        "hxload",
+                        json!({"execute": "migrate-incoming", "arguments": {"uri": "fd:hxload"}}),
+                    )
+                    .await,
+                    Err(e) => Err(Error::System(format!(
+                        "cannot open {}: {e}",
+                        file.display()
+                    ))),
+                }
+            } else {
+                qmp_command(
+                    &sock,
+                    json!({"execute": "migrate-incoming", "arguments": {"uri": uri}}),
+                )
+                .await
+            };
+        if let Err(e) = loaded {
             return Err(
                 abort_resume(&vm, format!("QEMU refused to load the saved state: {e}")).await,
             );
@@ -701,11 +734,19 @@ impl VmManager {
         let deadline = tokio::time::Instant::now() + timeout;
         loop {
             if !QemuManager::process_running(&vm.id) {
+                let said = std::fs::read_to_string(qemu::qemu_log(&vm.id))
+                    .unwrap_or_default()
+                    .lines()
+                    .rev()
+                    .find(|l| !l.trim().is_empty())
+                    .map(|l| format!(": {}", l.trim()))
+                    .unwrap_or_default();
                 return Err(abort_resume(
                     &vm,
-                    "QEMU exited while loading the saved state (it does not match this \
-                     QEMU/host any more)"
-                        .into(),
+                    format!(
+                        "QEMU exited while loading the saved state (it does not match this \
+                         QEMU/host any more){said}"
+                    ),
                 )
                 .await);
             }

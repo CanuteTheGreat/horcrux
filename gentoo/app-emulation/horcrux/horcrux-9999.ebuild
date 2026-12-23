@@ -87,6 +87,8 @@ RDEPEND="
 	)
 	qemu? (
 		app-emulation/qemu[spice,usbredir,virtfs,vnc]
+		sys-apps/acl
+		sys-apps/util-linux
 		media-video/ffmpeg[vpx,x264]
 		app-emulation/libvirt
 	)

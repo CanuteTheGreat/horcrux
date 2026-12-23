@@ -203,6 +203,7 @@ pub async fn kill_qemu(vm_id: &str) {
         return;
     };
     if !QemuManager::process_running(vm_id) {
+        super::isolation::release(vm_id);
         return;
     }
     use nix::sys::signal::{kill, Signal};
@@ -210,6 +211,7 @@ pub async fn kill_qemu(vm_id: &str) {
     let _ = kill(p, Signal::SIGTERM);
     for i in 0..100 {
         if !qemu::pid_alive(pid as u32) {
+            super::isolation::release(vm_id);
             return;
         }
         if i == 50 {

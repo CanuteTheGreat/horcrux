@@ -462,6 +462,8 @@ impl VmManager {
                     "this VM was started without a USB controller: enable \"USB controller\" in its hardware and restart it".into(),
                 ));
             }
+            super::isolation::grant_usb_for_vm(id, &dev.vendor_id, &dev.product_id)
+                .map_err(Error::System)?;
             qmp_command(
                 &sock,
                 json!({"execute": "device_add", "arguments": {

@@ -1093,6 +1093,17 @@ jobs:
           bash "$GITHUB_WORKSPACE/ci/mem-probe.sh" mark "VM devices"
           bash horcrux-api/tests/vm_devices_e2e.sh target/debug/horcrux-api
 
+      - name: "VM isolation (unprivileged sandboxed QEMU per VM, real QEMU)"
+        # vm_isolation_e2e.sh starts VMs through the API in a throwaway
+        # privileged sibling and checks, from /proc, that each QEMU runs under
+        # its own account with a seccomp filter and no capabilities, that one
+        # VM's account cannot reach another's files, and that disks, UEFI, TPM,
+        # tap NIC, consoles, snapshots, save/restore and hot-plug still work;
+        # a VM that cannot run that way starts as before and says why.
+        run: |
+          bash "$GITHUB_WORKSPACE/ci/mem-probe.sh" mark "VM isolation"
+          bash horcrux-api/tests/vm_isolation_e2e.sh target/debug/horcrux-api
+
       - name: "Snapshot schedules (cron runs, retention, disable, delete; real qcow2)"
         if: ${{ matrix.shard == 's2' }}
         # snapshot_schedule_e2e.sh lets a custom cron schedule snapshot a VM
