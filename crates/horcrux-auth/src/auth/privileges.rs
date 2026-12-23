@@ -1037,6 +1037,12 @@ mod tests {
             requirement("GET", "/api/auth/mfa/status"),
             Requirement::Authenticated
         );
+        for m in ["GET", "PUT"] {
+            assert_eq!(
+                requirement(m, "/api/auth/me/prefs"),
+                Requirement::Authenticated
+            );
+        }
         assert_eq!(requirement("POST", "/api/auth/login"), Requirement::Public);
         assert!(matches!(
             requirement("POST", "/api/users/bob/api-keys"),

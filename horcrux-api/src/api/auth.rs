@@ -60,6 +60,7 @@ pub fn protected_routes() -> Router<Arc<AppState>> {
         .route("/api/auth/logout", post(logout))
         .route("/api/auth/verify", get(verify))
         .route("/api/auth/me", get(me))
+        .route("/api/auth/me/prefs", get(get_prefs).put(put_prefs))
         .route("/api/auth/sessions", get(list_sessions))
         .route("/api/auth/sessions/:id", delete(delete_session))
         .route("/api/auth/password", post(change_own_password))
@@ -1401,6 +1402,131 @@ async fn me(State(state): St, u: Option<Extension<AuthUser>>) -> ApiResult<Json<
         "scope": user.scope,
         "tfa_required": tfa_required(&state, &resolve_user(&state, &user.user_id).await?).await?,
     })))
+}
+
+// ===========================================================================
+// per-user UI preferences (GET/PUT /api/auth/me/prefs)
+// ===========================================================================
+
+const PREFS_MAX_BYTES: usize = 16 * 1024;
+const PREFS_MAX_KEY_LEN: usize = 64;
+const PREFS_MAX_DEPTH: usize = 4;
+
+/// Nesting depth of a value: a scalar is 1, a container is 1 + its deepest child.
+fn prefs_depth(v: &Value) -> usize {
+    match v {
+        Value::Object(m) => 1 + m.values().map(prefs_depth).max().unwrap_or(0),
+        Value::Array(a) => 1 + a.iter().map(prefs_depth).max().unwrap_or(0),
+        _ => 1,
+    }
+}
+
+/// Merge the top-level keys of `patch` into `old`; a `null` value deletes
+/// the key. Both must be JSON objects. The error is a plain message for a 422.
+fn merge_prefs(old: &Value, patch: &Value) -> Result<Value, String> {
+    let Some(patch) = patch.as_object() else {
+        return Err("preferences must be a JSON object".into());
+    };
+    let mut out = match old {
+        Value::Object(m) => m.clone(),
+        Value::Null => serde_json::Map::new(),
+        _ => return Err("stored preferences are not a JSON object".into()),
+    };
+    for (k, v) in patch {
+        if k.is_empty()
+            || k.len() > PREFS_MAX_KEY_LEN
+            || !k
+                .bytes()
+                .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'_' | b'.' | b'-'))
+        {
+            return Err(format!(
+                "invalid preference key '{}': use 1-{} characters from [a-z0-9_.-]",
+                k.chars().take(32).collect::<String>(),
+                PREFS_MAX_KEY_LEN
+            ));
+        }
+        if v.is_null() {
+            out.remove(k);
+            continue;
+        }
+        if prefs_depth(v) > PREFS_MAX_DEPTH {
+            return Err(format!(
+                "value of '{k}' is nested deeper than {PREFS_MAX_DEPTH} levels"
+            ));
+        }
+        out.insert(k.clone(), v.clone());
+    }
+    let merged = Value::Object(out);
+    let size = serde_json::to_vec(&merged).map(|b| b.len()).unwrap_or(0);
+    if size > PREFS_MAX_BYTES {
+        return Err(format!(
+            "stored preferences would be {size} bytes, the limit is {PREFS_MAX_BYTES}"
+        ));
+    }
+    Ok(merged)
+}
+
+async fn load_prefs(pool: &sqlx::SqlitePool, user_id: &str) -> ApiResult<(Value, Option<i64>)> {
+    use sqlx::Row;
+    let row = sqlx::query("SELECT prefs, updated_at FROM user_prefs WHERE user_id = ?")
+        .bind(user_id)
+        .fetch_optional(pool)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    Ok(match row {
+        None => (json!({}), None),
+        Some(r) => (
+            serde_json::from_str(&r.get::<String, _>("prefs")).unwrap_or_else(|_| json!({})),
+            Some(r.get::<i64, _>("updated_at")),
+        ),
+    })
+}
+
+async fn get_prefs(State(state): St, u: Option<Extension<AuthUser>>) -> ApiResult<Json<Value>> {
+    let user = me_user(u)?;
+    let (prefs, updated_at) = load_prefs(state.database.pool(), &user.user_id).await?;
+    Ok(Json(json!({"prefs": prefs, "updated_at": updated_at})))
+}
+
+async fn put_prefs(
+    State(state): St,
+    u: Option<Extension<AuthUser>>,
+    body: axum::body::Bytes,
+) -> ApiResult<Json<Value>> {
+    let user = me_user(u)?;
+    let patch: Value = serde_json::from_slice(&body)
+        .map_err(|e| ApiError::ValidationError(format!("body is not valid JSON: {e}")))?;
+    let pool = state.database.pool();
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let old = {
+        use sqlx::Row;
+        let row = sqlx::query("SELECT prefs FROM user_prefs WHERE user_id = ?")
+            .bind(&user.user_id)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(|e| ApiError::Internal(e.to_string()))?;
+        row.and_then(|r| serde_json::from_str::<Value>(&r.get::<String, _>("prefs")).ok())
+            .unwrap_or_else(|| json!({}))
+    };
+    let merged = merge_prefs(&old, &patch).map_err(ApiError::ValidationError)?;
+    let now = store::now();
+    sqlx::query(
+        "INSERT INTO user_prefs (user_id, prefs, updated_at) VALUES (?, ?, ?) \
+         ON CONFLICT(user_id) DO UPDATE SET prefs = excluded.prefs, updated_at = excluded.updated_at",
+    )
+    .bind(&user.user_id)
+    .bind(merged.to_string())
+    .bind(now)
+    .execute(&mut *tx)
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?;
+    tx.commit()
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    Ok(Json(json!({"prefs": merged, "updated_at": now})))
 }
 
 async fn list_sessions(
@@ -3098,5 +3224,66 @@ mod client_host_tests {
         );
         assert_eq!(client_host(&h, &uri), "horcrux.example");
         assert_eq!(client_host(&HeaderMap::new(), &uri), "");
+    }
+}
+
+#[cfg(test)]
+mod prefs_tests {
+    use super::merge_prefs;
+    use serde_json::{json, Value};
+
+    #[test]
+    fn merges_top_level_keys_and_replaces_values() {
+        let old = json!({"theme": "dark", "ui_v2": false});
+        let out = merge_prefs(&old, &json!({"ui_v2": true, "lang": "en"})).unwrap();
+        assert_eq!(out, json!({"theme": "dark", "ui_v2": true, "lang": "en"}));
+        // replacement is shallow: nested objects are replaced, not merged
+        let out = merge_prefs(&json!({"a": {"x": 1}}), &json!({"a": {"y": 2}})).unwrap();
+        assert_eq!(out, json!({"a": {"y": 2}}));
+    }
+
+    #[test]
+    fn null_deletes_and_missing_key_is_fine() {
+        let out = merge_prefs(&json!({"a": 1, "b": 2}), &json!({"a": null, "zz": null})).unwrap();
+        assert_eq!(out, json!({"b": 2}));
+        assert_eq!(merge_prefs(&json!({}), &json!({})).unwrap(), json!({}));
+    }
+
+    #[test]
+    fn rejects_non_objects() {
+        for bad in [json!([1]), json!("x"), json!(3), Value::Null] {
+            assert!(merge_prefs(&json!({}), &bad).is_err());
+        }
+    }
+
+    #[test]
+    fn key_rules() {
+        assert!(merge_prefs(&json!({}), &json!({"ok_key.1-x": 1})).is_ok());
+        assert!(merge_prefs(&json!({}), &json!({"a".repeat(64): 1})).is_ok());
+        assert!(merge_prefs(&json!({}), &json!({"a".repeat(65): 1})).is_err());
+        for k in ["", "Upper", "sp ace", "slash/x", "uml\u{e4}ut"] {
+            assert!(merge_prefs(&json!({}), &json!({ k: 1 })).is_err(), "{k}");
+        }
+    }
+
+    #[test]
+    fn depth_limit_is_four_levels() {
+        let ok = json!({"k": {"a": {"b": {"c": 1}}}});
+        assert!(merge_prefs(&json!({}), &ok).is_ok());
+        let deep = json!({"k": {"a": {"b": {"c": {"d": 1}}}}});
+        let e = merge_prefs(&json!({}), &deep).unwrap_err();
+        assert!(e.contains("deeper"), "{e}");
+        let deep_arr = json!({"k": [[[[1]]]]});
+        assert!(merge_prefs(&json!({}), &deep_arr).is_err());
+    }
+
+    #[test]
+    fn size_limit_applies_to_the_stored_object() {
+        let big = "x".repeat(10 * 1024);
+        let once = merge_prefs(&json!({}), &json!({"a": big})).unwrap();
+        assert!(merge_prefs(&once, &json!({"b": big})).is_err());
+        // deleting makes room again
+        let out = merge_prefs(&once, &json!({"a": null, "b": big})).unwrap();
+        assert!(out.get("a").is_none());
     }
 }

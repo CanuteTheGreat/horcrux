@@ -49,6 +49,22 @@ Authorization: Bearer <token>
 Response 200: OK
 ```
 
+### Own preferences
+Per-user key/value store for UI settings (any logged-in user, own data only).
+PUT merges the top-level keys of the body into the stored object; a `null`
+value deletes the key. Keys: 1-64 chars of `[a-z0-9_.-]`, values at most 4
+levels deep, stored object at most 16 KiB (otherwise 422).
+```http
+GET /auth/me/prefs
+PUT /auth/me/prefs
+Authorization: Bearer <token>
+
+{"ui_v2": true, "theme": "dark"}
+
+Response 200:
+{"prefs": {"ui_v2": true, "theme": "dark"}, "updated_at": 1234567890}
+```
+
 ---
 
 ## Virtual Machines

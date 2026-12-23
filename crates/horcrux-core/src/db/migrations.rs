@@ -212,6 +212,14 @@ pub async fn run_migrations(pool: &SqlitePool) -> Result<()> {
     )
     .await?;
 
+    // Per-user UI preferences (GET/PUT /api/auth/me/prefs).
+    run_migration(
+        pool,
+        "030_create_user_prefs_table",
+        MIGRATION_030_CREATE_USER_PREFS,
+    )
+    .await?;
+
     Ok(())
 }
 
@@ -1249,5 +1257,14 @@ CREATE TABLE notification_matchers (
     rule TEXT NOT NULL,
     targets TEXT NOT NULL,
     created_at TEXT NOT NULL
+);
+"#;
+
+const MIGRATION_030_CREATE_USER_PREFS: &str = r#"
+CREATE TABLE user_prefs (
+    user_id TEXT PRIMARY KEY,
+    prefs TEXT NOT NULL,
+    updated_at INTEGER NOT NULL,
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
 );
 "#;
