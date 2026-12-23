@@ -8,6 +8,7 @@ pub mod lxc;
 pub mod memory;
 pub mod pci_layout;
 pub mod pentest;
+pub mod power_ops;
 pub mod remote_play;
 pub mod sandbox;
 pub mod security;

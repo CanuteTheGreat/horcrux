@@ -174,6 +174,10 @@ async fn shutdown(
 #[derive(Debug, Default, Deserialize)]
 struct RebootRequest {
     timeout: Option<u32>,
+    /// Kill the container when its init ignores the request (default: leave
+    /// it running and fail after the timeout).
+    #[serde(default)]
+    force: bool,
 }
 
 /// `pct reboot`: shutdown + start, applying pending changes.
@@ -186,7 +190,7 @@ async fn reboot(
     let timeout = req.timeout.unwrap_or(DEFAULT_SHUTDOWN_TIMEOUT).min(3600);
     let mgr = state.container_manager.clone();
     let cid = id.clone();
-    let c = tokio::spawn(async move { mgr.reboot_container(&cid, timeout).await })
+    let c = tokio::spawn(async move { mgr.reboot_container(&cid, timeout, req.force).await })
         .await
         .map_err(|e| ApiError::Internal(format!("reboot task failed: {e}")))??;
     status_event(&state, &id, "running", "running");

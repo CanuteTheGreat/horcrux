@@ -452,7 +452,25 @@ pub fn is_stale_state_conflict(e: &ApiError) -> bool {
     e.message.contains("Discard and start")
 }
 
-/// Stop a VM
+/// Was a shut down / reboot ended because the user used Force off meanwhile?
+/// (Then Force off is the result to show, not an error.)
+pub fn is_cancelled_by_force_off(e: &ApiError) -> bool {
+    e.message.contains("Force off was requested")
+}
+
+/// A VM's real state and what its running power action (shut down, reboot,
+/// ...) is doing right now: "waiting for the guest to power off, 25 s left".
+#[derive(Clone, Debug, serde::Deserialize)]
+pub struct VmPowerView {
+    pub state: horcrux_common::VmStatus,
+    pub action: Option<horcrux_common::power_ops::PowerStatus>,
+}
+
+pub async fn vm_power_status(vm_id: &str) -> Result<VmPowerView, ApiError> {
+    fetch_json(&format!("/vms/{}/power", urlencoding::encode(vm_id))).await
+}
+
+/// Stop (force off) a VM; answers only once the VM process is really gone.
 pub async fn stop_vm(vm_id: &str) -> Result<(), ApiError> {
     post_empty(&format!("/vms/{}/stop", vm_id)).await
 }

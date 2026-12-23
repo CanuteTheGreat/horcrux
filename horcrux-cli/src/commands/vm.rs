@@ -192,18 +192,26 @@ pub async fn handle_vm_command(
             ));
         }
 
-        VmCommands::Restart { id } => {
-            // Stop then start
-            api.post::<VmConfig, _>(&format!("/api/vms/{}/stop", id), &serde_json::json!({}))
-                .await?;
-            output::print_info(&format!("VM {} stopped, restarting...", id));
-
-            tokio::time::sleep(tokio::time::Duration::from_secs(2)).await;
-
+        VmCommands::Shutdown { id, timeout, force } => {
+            // Returns only when the VM really is off (or says why not).
             let vm: VmConfig = api
-                .post(&format!("/api/vms/{}/start", id), &serde_json::json!({}))
+                .post(
+                    &format!("/api/vms/{}/shutdown", id),
+                    &serde_json::json!({"timeout": timeout, "force_stop": force}),
+                )
                 .await?;
-            output::print_success(&format!("VM '{}' restarted", vm.name));
+            output::print_stopped("VM", &vm.name);
+        }
+
+        VmCommands::Restart { id, timeout, force } => {
+            // Clean shutdown, then start; no stop-then-start race.
+            let vm: VmConfig = api
+                .post(
+                    &format!("/api/vms/{}/reboot", id),
+                    &serde_json::json!({"timeout": timeout, "force_stop": force}),
+                )
+                .await?;
+            output::print_success(&format!("VM '{}' rebooted", vm.name));
         }
 
         VmCommands::Reset { id } => {

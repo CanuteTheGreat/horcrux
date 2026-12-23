@@ -596,11 +596,18 @@ pub async fn protect(
     let Some(id) = params.get("id").or_else(|| params.get("vm_id")) else {
         return next.run(request).await;
     };
-    let _lock = if !uri.starts_with("/api/sandbox/")
+    // Sandbox launch/cleanup/keep are serialized with writes to the sandbox's
+    // own VM (`hxs...`) and to the designated base VM. Every other VM's
+    // writes must NOT queue here: this lock was held for a whole request,
+    // so a Reboot/Shut down waiting up to a minute for a guest that ignores
+    // ACPI blocked every Stop and Start on the node (a Stop clicked during
+    // the wait sat invisible behind it, and was dropped when the browser
+    // gave up).
+    let writes_vm = !uri.starts_with("/api/sandbox/")
         && method != Method::GET
         && method != Method::HEAD
-        && (uri.starts_with("/api/vms/") || uri.starts_with("/api/console/"))
-    {
+        && (uri.starts_with("/api/vms/") || uri.starts_with("/api/console/"));
+    let _lock = if writes_vm && serialized_with_sandbox(&state, id).await {
         Some(OPERATIONS.lock().await)
     } else {
         None
@@ -637,6 +644,16 @@ pub async fn clipboard(state: &AppState, id: &str, user: &AuthUser) -> Result<bo
         .options
         .clipboard
         .unwrap_or(false))
+}
+
+/// Whether writes to VM `id` must wait for sandbox operations: a sandbox's
+/// own VM, or the designated base VM.
+async fn serialized_with_sandbox(state: &AppState, id: &str) -> bool {
+    id.starts_with("hxs")
+        || settings(state)
+            .await
+            .map(|s| s.base.as_deref() == Some(id))
+            .unwrap_or(true)
 }
 
 pub async fn disposable_ids(state: &AppState) -> HashSet<String> {

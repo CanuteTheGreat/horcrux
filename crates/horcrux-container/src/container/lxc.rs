@@ -1438,12 +1438,24 @@ impl LxcManager {
             )));
         }
         run(self.lxc("stop", &container.name).arg("-k"), "lxc-stop").await?;
+        if self.get_container_status(&container.name).await? != ContainerStatus::Stopped {
+            return Err(Error::System(format!(
+                "container {} is NOT stopped: lxc-stop -k returned but it still runs",
+                container.id
+            )));
+        }
         Ok(())
     }
 
     /// Clean shutdown (`pct shutdown`): ask init to power off, wait up to
     /// `timeout` seconds; then kill if `force`, else report the failure.
-    pub async fn shutdown_container(&self, name: &str, timeout: u32, force: bool) -> Result<()> {
+    pub async fn shutdown_container(
+        &self,
+        name: &str,
+        timeout: u32,
+        force: bool,
+        cancelled: &(dyn Fn() -> bool + Sync),
+    ) -> Result<()> {
         info!("Shutting down LXC container {name} (timeout {timeout}s, force {force})");
         if self.get_container_status(name).await? == ContainerStatus::Stopped {
             return Err(Error::InvalidConfig(format!(
@@ -1464,6 +1476,11 @@ impl LxcManager {
             if left == 0 {
                 break;
             }
+            if cancelled() {
+                return Err(Error::Conflict(format!(
+                    "container {name}: shut down cancelled, Force off was requested"
+                )));
+            }
             let mut c = self.lxc("stop", name);
             c.arg("-t")
                 .arg(left.min(SHUTDOWN_SIGNAL_EVERY_SECS).to_string())
@@ -1480,6 +1497,11 @@ impl LxcManager {
         }
         if force {
             run(self.lxc("stop", name).arg("-k"), "lxc-stop").await?;
+            if self.get_container_status(name).await? != ContainerStatus::Stopped {
+                return Err(Error::System(format!(
+                    "container {name} is NOT stopped: lxc-stop -k returned but it still runs"
+                )));
+            }
             return Ok(());
         }
         last?;
@@ -1490,15 +1512,29 @@ impl LxcManager {
 
     /// Reboot (`pct reboot`): clean shutdown (killed after `timeout`), then
     /// start, which also applies pending configuration changes.
-    pub async fn reboot_container(&self, container: &Container, timeout: u32) -> Result<()> {
+    pub async fn reboot_container(
+        &self,
+        container: &Container,
+        timeout: u32,
+        force: bool,
+        cancelled: &(dyn Fn() -> bool + Sync),
+        phase: &(dyn Fn(&str) + Sync),
+    ) -> Result<()> {
         if self.get_container_status(&container.name).await? != ContainerStatus::Running {
             return Err(Error::InvalidConfig(format!(
                 "Container {} is not running",
                 container.id
             )));
         }
-        self.shutdown_container(&container.name, timeout, true)
+        self.shutdown_container(&container.name, timeout, force, cancelled)
             .await?;
+        if cancelled() {
+            return Err(Error::Conflict(format!(
+                "container {}: reboot cancelled, Force off was requested",
+                container.id
+            )));
+        }
+        phase("starting the container again");
         self.start_container(container).await
     }
 

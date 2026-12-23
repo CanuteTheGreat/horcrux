@@ -149,6 +149,7 @@ impl IncusManager {
 
         let output = Command::new("incus")
             .arg("stop")
+            .arg("--force") // Stop = force off; a plain stop waits forever for a guest that ignores it
             .arg(&vm.name)
             .output()
             .await

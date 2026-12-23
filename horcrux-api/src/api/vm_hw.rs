@@ -58,6 +58,7 @@ pub fn routes() -> Router<Arc<AppState>> {
         .route("/api/vms/:id/tpm/import-state", post(tpm_import_state))
         .route("/api/vms/:id/shutdown", post(shutdown))
         .route("/api/vms/:id/reboot", post(reboot))
+        .route("/api/vms/:id/power", get(power_status))
         .route("/api/vms/:id/reset", post(reset))
         .route("/api/vms/:id/pause", post(pause))
         .route("/api/vms/:id/resume", post(resume))
@@ -1053,10 +1054,18 @@ async fn shutdown(
 ) -> Result<Json<VmConfig>, ApiError> {
     crate::api::protection::ensure_vm_unlocked(&state, &id, "shutting it down").await?;
     let req = body.map(|Json(b)| b).unwrap_or_default();
-    let vm = state
-        .vm_manager
-        .shutdown_vm(&id, timeout_of(req.timeout), req.force_stop)
-        .await?;
+    // Runs to the end even when the client gives up waiting.
+    let vm = tokio::spawn({
+        let (state, id) = (state.clone(), id.clone());
+        async move {
+            state
+                .vm_manager
+                .shutdown_vm(&id, timeout_of(req.timeout), req.force_stop)
+                .await
+        }
+    })
+    .await
+    .map_err(|e| ApiError::Internal(format!("shutdown task failed: {e}")))??;
     state
         .ws_state
         .broadcast_vm_status(id, "Running".into(), format!("{:?}", vm.status));
@@ -1069,12 +1078,41 @@ async fn reboot(
     body: Option<Json<ShutdownRequest>>,
 ) -> Result<Json<VmConfig>, ApiError> {
     let req = body.map(|Json(b)| b).unwrap_or_default();
-    Ok(Json(
-        state
-            .vm_manager
-            .reboot_vm(&id, timeout_of(req.timeout))
-            .await?,
-    ))
+    // Runs to the end even when the client gives up waiting: a reboot cut
+    // off between its stop and its start would leave the VM off.
+    let vm = tokio::spawn({
+        let (state, id) = (state.clone(), id.clone());
+        async move {
+            state
+                .vm_manager
+                .reboot_vm(&id, timeout_of(req.timeout), req.force_stop)
+                .await
+        }
+    })
+    .await
+    .map_err(|e| ApiError::Internal(format!("reboot task failed: {e}")))??;
+    Ok(Json(vm))
+}
+
+/// What the VM's running power action (shut down, reboot, ...) is doing
+/// right now, and the VM's real state (from its process). The UI polls it
+/// to say "waiting for the guest to power off, 25 s left" and to offer
+/// Force off.
+#[derive(Serialize)]
+struct PowerStatusResponse {
+    state: horcrux_common::VmStatus,
+    action: Option<horcrux_common::power_ops::PowerStatus>,
+}
+
+async fn power_status(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> Result<Json<PowerStatusResponse>, ApiError> {
+    let vm = state.vm_manager.get_vm(&id).await?;
+    Ok(Json(PowerStatusResponse {
+        state: vm.status,
+        action: state.vm_manager.power_status(&id),
+    }))
 }
 
 async fn reset(

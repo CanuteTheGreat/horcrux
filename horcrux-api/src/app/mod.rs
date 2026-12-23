@@ -1056,6 +1056,7 @@ fn container_routes() -> Router<Arc<AppState>> {
         .route("/api/containers/:id/pause", post(pause_container))
         .route("/api/containers/:id/resume", post(resume_container))
         .route("/api/containers/:id/status", get(get_container_status))
+        .route("/api/containers/:id/power", get(get_container_power))
         .route("/api/containers/:id/exec", post(exec_container_command))
         .route("/api/containers/:id/clone", post(clone_container))
 }
@@ -2239,10 +2240,31 @@ pub(crate) async fn start_vm_opts(
     Ok(vm)
 }
 
+/// What the container's running power action is doing now (see
+/// `GET /api/vms/:id/power`), with the runtime's own state.
+async fn get_container_power(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let st = state.container_manager.get_container_status(&id).await?;
+    Ok(Json(serde_json::json!({
+        "state": st,
+        "action": state.container_manager.power_status(&id),
+    })))
+}
+
 async fn stop_vm(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
 ) -> Result<Json<VmConfig>, ApiError> {
+    // Runs to the end even when the client gives up (a closed tab must not
+    // leave a half-done force off).
+    tokio::spawn(stop_vm_task(state, id))
+        .await
+        .map_err(|e| ApiError::Internal(format!("stop task failed: {e}")))?
+}
+
+async fn stop_vm_task(state: Arc<AppState>, id: String) -> Result<Json<VmConfig>, ApiError> {
     api::protection::ensure_vm_unlocked(&state, &id, "stopping it").await?;
     let old_status = state
         .vm_manager

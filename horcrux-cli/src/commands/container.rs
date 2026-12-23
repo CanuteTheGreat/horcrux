@@ -190,11 +190,11 @@ pub async fn handle_container_command(
             output::print_stopped("Container", &container.name);
         }
 
-        ContainerCommands::Reboot { id } => {
+        ContainerCommands::Reboot { id, timeout, force } => {
             let container: Container = api
                 .post(
                     &format!("/api/containers/{}/reboot", enc(&id)),
-                    &serde_json::json!({}),
+                    &serde_json::json!({"timeout": timeout, "force": force}),
                 )
                 .await?;
             output::print_success(&format!("Container {} rebooted", container.name));

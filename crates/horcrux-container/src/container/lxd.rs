@@ -118,6 +118,7 @@ impl LxdContainerManager {
 
         let output = Command::new("lxc")
             .arg("stop")
+            .arg("--force") // Stop = force off; a plain stop waits forever for a guest that ignores it
             .arg(&container.name)
             .output()
             .await

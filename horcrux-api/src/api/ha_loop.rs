@@ -1507,6 +1507,11 @@ async fn local_restarts(
             }
             continue;
         }
+        // A power action of the operator (reboot: the gap between its stop
+        // and its start) is not a failure: leave the VM alone until it ends.
+        if state.vm_manager.power_status(&r.vm_id).is_some() {
+            continue;
+        }
         match state.ha_manager.handle_vm_failure(&r.vm_id, local).await {
             Ok(HaAction::Restart)
                 if state

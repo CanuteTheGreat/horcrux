@@ -494,6 +494,32 @@ pub fn qemu_args(display: &VmDisplay, arch: &VmArchitecture, rt: &DisplayRuntime
 
 /// Send one QMP command (after the capabilities handshake).
 pub async fn qmp_command(socket: &Path, command: serde_json::Value) -> Result<serde_json::Value> {
+    qmp_command_within(socket, command, std::time::Duration::from_secs(30)).await
+}
+
+/// [`qmp_command`] that gives up after `limit` in total: a QEMU that is
+/// stopped, wedged in the kernel or busy never answers, and the power
+/// actions must say so instead of hanging with the VM's state unknown.
+pub async fn qmp_command_within(
+    socket: &Path,
+    command: serde_json::Value,
+    limit: std::time::Duration,
+) -> Result<serde_json::Value> {
+    tokio::time::timeout(limit, qmp_command_unbounded(socket, command))
+        .await
+        .map_err(|_| {
+            horcrux_common::Error::System(format!(
+                "QMP {}: QEMU did not answer within {} s (the VM may be hung)",
+                socket.display(),
+                limit.as_secs()
+            ))
+        })?
+}
+
+async fn qmp_command_unbounded(
+    socket: &Path,
+    command: serde_json::Value,
+) -> Result<serde_json::Value> {
     let fail = |e: String| horcrux_common::Error::System(format!("QMP {}: {e}", socket.display()));
     let stream = tokio::time::timeout(std::time::Duration::from_secs(5), async {
         loop {
