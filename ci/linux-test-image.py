@@ -14,6 +14,9 @@ e2e proves that the node installs their .deb through the guest agent.
 Env: HXL_RELEASE (default trixie), HXL_DEBIAN_NUM (13), HXL_MIRROR
 (https://cloud.debian.org/images/cloud), HXL_CACHE (download cache dir,
 default next to OUT). HXL_MOBILE=1 adds a headless X11 server, xrandr and xclip.
+HXL_GNOME=1 adds a real GNOME desktop (gdm3 + gnome-shell, graphical.target,
+12 GiB disk) and leaves tty1 to GDM: the guest where the greeter, the
+Wayland/X11 session and the console capture have to coexist.
 """
 import hashlib
 import os
@@ -58,7 +61,7 @@ def main(out):
     print(f"ok - {NAME} ({want[:16]}...)", flush=True)
     work = out + ".part"
     subprocess.run(["qemu-img", "convert", "-O", "qcow2", src, work], check=True)
-    subprocess.run(["qemu-img", "resize", "-q", work, "8G"], check=True)
+    subprocess.run(["qemu-img", "resize", "-q", work, "12G" if os.environ.get("HXL_GNOME") == "1" else "8G"], check=True)
     ser = out + ".serial.sock"
     log = out + ".serial.log"
     for p in (ser, log):
@@ -135,25 +138,44 @@ def main(out):
         raise SystemExit("FAIL no root shell on the serial console: " + text()[-1500:])
     # one marker per step; the arithmetic keeps the echo of the command
     # itself from matching
+    gnome = os.environ.get("HXL_GNOME") == "1"
+    gnome_packages = (" gdm3 gnome-shell gnome-session gnome-settings-daemon xwayland mesa-vulkan-drivers"
+                      " libgl1-mesa-dri adwaita-icon-theme fonts-dejavu-core dbus-x11") if gnome else ""
     mobile_packages = " xserver-xorg-core xserver-xorg-video-dummy x11-xserver-utils xclip" if os.environ.get("HXL_MOBILE") == "1" else ""
+    mobile_packages += gnome_packages
+    if gnome:
+        send("export DEBIAN_FRONTEND=noninteractive; apt-get update -q >/dev/null 2>&1; apt-get install -y -q fdisk >/dev/null 2>&1; echo HXL_$((40+3))_FDISK $?\n")
+        if not wait("HXL_43_FDISK 0", 300):
+            q.kill()
+            raise SystemExit("FAIL installing fdisk: " + text()[-1500:])
+        send("r=$(findmnt -no SOURCE /); d=/dev/$(lsblk -no PKNAME $r); n=$(cat /sys/class/block/${r#/dev/}/partition); "
+             "sfdisk --relocate gpt-bak-std $d && echo ', +' | sfdisk -q -N $n --no-reread --force $d && "
+             "partx -u $d && resize2fs $r >/dev/null 2>&1 && df -h / | tail -1; echo HXL_$((40+5))_GROW $?\n")
+        if not wait("HXL_45_GROW 0", 120):
+            q.kill()
+            raise SystemExit("FAIL growing the root file system: " + text()[-1500:])
     send("export DEBIAN_FRONTEND=noninteractive; apt-get update -q >/dev/null 2>&1; "
          f"apt-get install -y -q --no-install-recommends ffmpeg qemu-guest-agent cups cups-client cups-filters fdisk usbutils libusbredirhost1t64 pcscd libccid pcsc-tools{mobile_packages} >/tmp/apt.log 2>&1; "
          "echo HXL_$((40+2))_APT $?\n")
-    if not wait("HXL_42_APT 0", 900):
+    if not wait("HXL_42_APT 0", 1800 if gnome else 900):
         q.kill()
         raise SystemExit("FAIL apt-get install ffmpeg qemu-guest-agent cups: " + text()[-1500:])
     print("ok - ffmpeg, qemu-guest-agent and CUPS installed", flush=True)
     # the image's root file system is ~3 GiB: grow it to the resized disk
     # (FFmpeg + CUPS and the e2e's files need the room)
-    send("r=$(findmnt -no SOURCE /); d=/dev/$(lsblk -no PKNAME $r); n=$(cat /sys/class/block/${r#/dev/}/partition); "
-         "sfdisk --relocate gpt-bak-std $d && echo ', +' | sfdisk -q -N $n --no-reread --force $d && "
-         "partx -u $d && resize2fs $r >/dev/null 2>&1 && df -h / | tail -1; echo HXL_$((40+5))_GROW $?\n")
-    if not wait("HXL_45_GROW 0", 120):
-        q.kill()
-        raise SystemExit("FAIL growing the root file system: " + text()[-1500:])
+    if not gnome:
+        send("r=$(findmnt -no SOURCE /); d=/dev/$(lsblk -no PKNAME $r); n=$(cat /sys/class/block/${r#/dev/}/partition); "
+             "sfdisk --relocate gpt-bak-std $d && echo ', +' | sfdisk -q -N $n --no-reread --force $d && "
+             "partx -u $d && resize2fs $r >/dev/null 2>&1 && df -h / | tail -1; echo HXL_$((40+5))_GROW $?\n")
+        if not wait("HXL_45_GROW 0", 120):
+            q.kill()
+            raise SystemExit("FAIL growing the root file system: " + text()[-1500:])
     print("ok - root file system grown: " + [l for l in text().splitlines() if l.startswith("/dev/")][-1:].__repr__(), flush=True)
     # root shell on the graphical console (tty1) so the e2e can type into it
-    send("mkdir -p /etc/systemd/system/getty@tty1.service.d; printf '[Service]\\nExecStart=\\n"
+    if gnome:
+        send("systemctl set-default graphical.target; systemctl enable gdm3 >/dev/null 2>&1; echo HXL_$((40+4))_TTY $?\n")
+    else:
+        send("mkdir -p /etc/systemd/system/getty@tty1.service.d; printf '[Service]\\nExecStart=\\n"
          "ExecStart=-/sbin/agetty --autologin root --noclear %%I $TERM\\n' "
          ">/etc/systemd/system/getty@tty1.service.d/autologin.conf; echo HXL_$((40+4))_TTY $?\n")
     wait("HXL_44_TTY 0", 30)

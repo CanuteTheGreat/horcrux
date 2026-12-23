@@ -15,6 +15,8 @@ use std::time::{Duration, Instant};
 pub enum Capture {
     Kms,
     X11,
+    /// The legacy framebuffer: shows the text console, never needs DRM master.
+    Fb,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -68,18 +70,44 @@ pub fn capture_methods(cfg: &Config) -> Vec<String> {
     {
         v.push("x11grab".to_string());
     }
+    if super::drm::fb_available() {
+        v.push("fbdev".to_string());
+    }
     v
 }
 
-pub fn pick(cfg: &Config) -> Result<(Capture, Backend), String> {
+/// Which capture to start NOW. kmsgrab opens the DRM primary node, and the
+/// first opener of an unclaimed node becomes DRM master and locks the
+/// display server out (see `drm`), so it is chosen only while another
+/// process already has the card open. With none (boot before the display
+/// manager, a greeter -> session switch, a text console) an X session is
+/// grabbed, else the framebuffer is, which needs no master.
+pub fn choose_capture(cfg: &Config) -> Result<Capture, String> {
     let caps = capture_methods(cfg);
-    let capture = match cfg.capture.as_str() {
-        "kmsgrab" => Capture::Kms,
-        "x11grab" => Capture::X11,
-        _ if caps.iter().any(|c| c == "kmsgrab") => Capture::Kms,
-        _ if caps.iter().any(|c| c == "x11grab") => Capture::X11,
-        _ => return Err("no capture method: needs root + a KMS device, or an X session".into()),
-    };
+    let has = |n: &str| caps.iter().any(|c| c == n);
+    let kms = has("kmsgrab") && super::drm::display_server_holds(&cfg.drm_card);
+    match cfg.capture.as_str() {
+        "x11grab" if has("x11grab") => return Ok(Capture::X11),
+        "fbdev" if has("fbdev") => return Ok(Capture::Fb),
+        _ => {}
+    }
+    let forced_kms = cfg.capture == "kmsgrab";
+    if kms {
+        Ok(Capture::Kms)
+    } else if !forced_kms && has("x11grab") {
+        Ok(Capture::X11)
+    } else if has("fbdev") {
+        Ok(Capture::Fb)
+    } else {
+        Err(
+            "no picture yet: no display server has the screen and there is no framebuffer console"
+                .into(),
+        )
+    }
+}
+
+pub fn pick(cfg: &Config) -> Result<(Capture, Backend), String> {
+    let capture = choose_capture(cfg)?;
     let enc = probe_encoders(cfg);
     let backend = match cfg.encoder.as_str() {
         "vaapi" => Backend::Vaapi,
@@ -132,6 +160,14 @@ pub fn ffmpeg_args(
             "-i",
             "-",
         ]),
+        Capture::Fb => push(&[
+            "-framerate",
+            &fps.to_string(),
+            "-f",
+            "fbdev",
+            "-i",
+            super::drm::FB_DEVICE,
+        ]),
         Capture::X11 => push(&[
             "-draw_mouse",
             "1",
@@ -158,7 +194,7 @@ pub fn ffmpeg_args(
             vf.push("hwdownload".into());
             vf.push("format=bgr0".into());
         }
-        (Capture::X11, Backend::Vaapi) => {
+        (Capture::X11 | Capture::Fb, Backend::Vaapi) => {
             vf.push("format=nv12".into());
             vf.push("hwupload".into());
         }
@@ -173,7 +209,7 @@ pub fn ffmpeg_args(
             if chroma444 { "yuv444p" } else { "yuv420p" }
         ));
     }
-    if capture == Capture::X11 && backend == Backend::Vaapi {
+    if capture != Capture::Kms && backend == Backend::Vaapi {
         push(&["-vaapi_device", &cfg.vaapi_device]);
     }
     if !vf.is_empty() {
@@ -245,6 +281,14 @@ pub fn ffmpeg_args(
     a
 }
 
+fn capture_name(c: Capture) -> &'static str {
+    match c {
+        Capture::Kms => "kmsgrab",
+        Capture::X11 => "x11grab",
+        Capture::Fb => "fbdev",
+    }
+}
+
 pub struct Running {
     stop: Arc<AtomicBool>,
     restart: Arc<AtomicBool>,
@@ -291,6 +335,11 @@ pub fn mode_size(capture: Capture, sv: &StartVideo) -> (u32, u32) {
             }
         }
     }
+    if capture == Capture::Fb {
+        if let Some(sz) = fb_size() {
+            return sz;
+        }
+    }
     // /sys/class/drm/card0-*/modes: first line of a connected output
     if let Ok(rd) = std::fs::read_dir("/sys/class/drm") {
         for e in rd.flatten() {
@@ -315,6 +364,17 @@ pub fn mode_size(capture: Capture, sv: &StartVideo) -> (u32, u32) {
     (0, 0)
 }
 
+/// Visible size of the framebuffer console (`modes` is `U:1024x768p-0`;
+/// `virtual_size` can be taller when the driver double-buffers).
+pub fn fb_size() -> Option<(u32, u32)> {
+    let m = std::fs::read_to_string("/sys/class/graphics/fb0/modes").ok()?;
+    let l = m.lines().next()?.trim();
+    let l = l.split_once(':').map_or(l, |x| x.1);
+    let (w, rest) = l.split_once('x')?;
+    let h: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+    Some((w.parse().ok()?, h.parse().ok()?)).filter(|(w, h): &(u32, u32)| *w > 0 && *h > 0)
+}
+
 /// Size of the guest's display when the tools are not capturing it: the
 /// first connected KMS output's mode, else the framebuffer console's size.
 pub fn display_size() -> (u32, u32) {
@@ -332,52 +392,112 @@ pub fn display_size() -> (u32, u32) {
 
 pub fn start(cfg: &Config, sv: &StartVideo, out: Out) -> Result<(Running, VideoStatus), String> {
     let (capture, backend) = pick(cfg)?;
-    let display = super::session::find().and_then(|s| s.display.clone());
-    let args = ffmpeg_args(cfg, sv, capture, backend, display.as_deref());
     let size = Arc::new(Mutex::new(mode_size(capture, sv)));
     let stop = Arc::new(AtomicBool::new(false));
     let restart = Arc::new(AtomicBool::new(false));
     let child: Arc<Mutex<Option<Child>>> = Arc::new(Mutex::new(None));
+    let current = Arc::new(Mutex::new(capture));
     let r = Running {
         stop: stop.clone(),
         restart: restart.clone(),
         child: child.clone(),
         size: size.clone(),
     };
-    let ffmpeg = cfg.ffmpeg.clone();
-    let env = super::session::find().filter(|_| capture == Capture::X11);
     let fps = sv.fps.max(1);
-    // Start once synchronously so a broken pipeline is reported.
-    let spawn = move || -> Result<Child, String> {
-        let mut c = Command::new(&ffmpeg);
-        c.args(&args)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        if let Some(s) = &env {
-            s.apply(&mut c);
+    // Every (re)spawn picks its capture again: kmsgrab only while a display
+    // server has the card, the framebuffer otherwise (see `drm`).
+    let spawn = {
+        let cfg = cfg.clone();
+        let sv = sv.clone();
+        let size = size.clone();
+        let current = current.clone();
+        move |first: Option<Capture>| -> Result<Child, String> {
+            let capture = match first {
+                Some(c) => c,
+                None => choose_capture(&cfg)?,
+            };
+            let display = super::session::find().and_then(|s| s.display.clone());
+            let args = ffmpeg_args(&cfg, &sv, capture, backend, display.as_deref());
+            let mut c = Command::new(&cfg.ffmpeg);
+            c.args(&args)
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped());
+            if capture == Capture::X11 {
+                if let Some(s) = super::session::find() {
+                    s.apply(&mut c);
+                }
+            }
+            let ch = c.spawn().map_err(|e| format!("{}: {e}", cfg.ffmpeg))?;
+            if capture == Capture::Kms {
+                let (pid, card) = (ch.id(), cfg.drm_card.clone());
+                std::thread::spawn(move || super::drm::drop_master_of(pid, &card));
+            }
+            if let Ok(mut z) = size.lock() {
+                let m = mode_size(capture, &sv);
+                if m != (0, 0) {
+                    *z = m;
+                }
+            }
+            *current.lock().unwrap() = capture;
+            Ok(ch)
         }
-        c.spawn().map_err(|e| format!("{ffmpeg}: {e}"))
     };
-    let first = spawn()?;
+    let first = spawn(Some(capture))?;
     *child.lock().unwrap() = Some(first);
+    // Swap the capture when the display server comes or goes.
+    {
+        let (cfg, stop, restart, child, current) = (
+            cfg.clone(),
+            stop.clone(),
+            restart.clone(),
+            child.clone(),
+            current.clone(),
+        );
+        std::thread::spawn(move || {
+            let mut watch = super::drm::Watch::new();
+            while !stop.load(Ordering::Relaxed) {
+                std::thread::sleep(Duration::from_secs(1));
+                let cur = *current.lock().unwrap();
+                let swap = match cur {
+                    Capture::Kms => {
+                        watch.kms_should_yield(&cfg.drm_card)
+                            && cfg.capture != "kmsgrab"
+                            && super::drm::fb_available()
+                    }
+                    _ => {
+                        cfg.capture != "x11grab"
+                            && cfg.capture != "fbdev"
+                            && capture_methods(&cfg).iter().any(|c| c == "kmsgrab")
+                            && super::drm::display_server_holds(&cfg.drm_card)
+                    }
+                };
+                if swap {
+                    restart.store(true, Ordering::Relaxed);
+                    if let Ok(mut g) = child.lock() {
+                        if let Some(c) = g.as_mut() {
+                            let _ = c.kill();
+                        }
+                    }
+                }
+            }
+        });
+    }
     let st = VideoStatus {
         running: true,
         codec: "h264".into(),
         encoder: backend.name().into(),
-        capture: match capture {
-            Capture::Kms => "kmsgrab",
-            Capture::X11 => "x11grab",
-        }
-        .into(),
+        capture: capture_name(capture).into(),
         width: size.lock().map(|s| s.0).unwrap_or(0),
         height: size.lock().map(|s| s.1).unwrap_or(0),
         fps,
         error: None,
     };
+    let fps_now = fps;
     std::thread::spawn(move || {
         let mut last_start = Instant::now();
         let mut first_failure_reported = false;
+        let mut last_capture = capture;
         loop {
             let (stdout, stderr) = {
                 let mut g = child.lock().unwrap();
@@ -458,14 +578,43 @@ pub fn start(cfg: &Config, sv: &StartVideo, out: Out) -> Result<(Running, VideoS
                 std::thread::sleep(Duration::from_millis(200) - since);
             }
             last_start = Instant::now();
-            match spawn() {
-                Ok(c) => *child.lock().unwrap() = Some(c),
-                Err(e) => {
-                    let _ = out.send(Msg::VideoStatus(VideoStatus {
-                        error: Some(e),
-                        ..Default::default()
-                    }));
-                    break;
+            let mut reported = false;
+            loop {
+                match spawn(None) {
+                    Ok(c) => {
+                        *child.lock().unwrap() = Some(c);
+                        // the viewer learns that the picture now comes from another
+                        // source (a desktop started, or went away)
+                        let cur = *current.lock().unwrap();
+                        if cur != last_capture {
+                            last_capture = cur;
+                            let (w, h) = size.lock().map(|s| *s).unwrap_or((0, 0));
+                            let _ = out.send(Msg::VideoStatus(VideoStatus {
+                                running: true,
+                                codec: "h264".into(),
+                                encoder: backend.name().into(),
+                                capture: capture_name(cur).into(),
+                                width: w,
+                                height: h,
+                                fps: fps_now,
+                                error: None,
+                            }));
+                        }
+                        break;
+                    }
+                    Err(e) => {
+                        if !reported {
+                            reported = true;
+                            let _ = out.send(Msg::VideoStatus(VideoStatus {
+                                error: Some(e),
+                                ..Default::default()
+                            }));
+                        }
+                        std::thread::sleep(Duration::from_secs(1));
+                        if stop.load(Ordering::Relaxed) {
+                            return;
+                        }
+                    }
                 }
             }
         }

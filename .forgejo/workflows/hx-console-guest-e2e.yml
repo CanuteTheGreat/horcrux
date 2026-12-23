@@ -139,6 +139,16 @@ jobs:
           HXG_DESKTOP_BIN=$PWD/target/debug/horcrux-console HXC_OUT=/tmp/hxg-usb \
             bash horcrux-api/tests/hx_console_guest_e2e.sh target/debug/horcrux-api horcrux-api/horcrux-ui/dist 2>&1 | tee /tmp/hxg-usb.log
 
+      - name: GNOME test image (Debian + gdm3, no Horcrux tools)
+        run: HXL_GNOME=1 python3 -u ci/linux-test-image.py /tmp/hxw/gnome-test.qcow2
+
+      - name: GNOME guest reboots with a viewer attached (login screen, classic console and back, tools line)
+        run: |
+          set -o pipefail
+          HXG_ONLY=gnome HXG_TOOLS_ISO=dist/horcrux-guest-tools.iso HXG_GNOME_IMAGE=/tmp/hxw/gnome-test.qcow2 \
+          HXG_GNOME_BOOTS=10 HXC_OUT=/tmp/hxg-gnome \
+            bash horcrux-api/tests/hx_console_guest_e2e.sh target/debug/horcrux-api horcrux-api/horcrux-ui/dist 2>&1 | tee /tmp/hxg-gnome.log
+
       - name: Guest tools e2e (Windows + Debian through the browser client)
         run: |
           set -o pipefail

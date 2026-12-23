@@ -3,7 +3,9 @@
 //! uinput keyboard/mouse/gamepad, clipboard and display layout through the
 //! active graphical session (wl-clipboard / xclip, xrandr), PulseAudio /
 //! PipeWire audio to Opus.
+mod drm;
 mod print;
+pub mod recover;
 mod session;
 pub mod shm;
 mod uinput;

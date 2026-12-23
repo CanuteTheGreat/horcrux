@@ -6,7 +6,9 @@
 # Env:   HXG_TOOLS_ISO   the guest tools CD (ci/build-guest-tools-iso.sh)
 #        HXG_WIN_IMAGE   Windows test image (ci/windows-test-image.py), optional
 #        HXG_LINUX_IMAGE Debian test image (ci/linux-test-image.py), optional
-#        HXG_ONLY        windows | linux | usb (default windows and linux)
+#        HXG_GNOME_IMAGE Debian + GNOME desktop (HXL_GNOME=1 ci/linux-test-image.py), optional
+#        HXG_GNOME_BOOTS reboots with a viewer attached (default 10); HXG_GNOME_VIDEO qxl | virtio
+#        HXG_ONLY        windows | linux | gnome | usb (default windows and linux)
 #        HXC_OUT         screenshots/results (default /tmp/hxg-e2e)
 #        HXC_PW_PY       python with playwright (installed into /tmp/hxc-pw if unset)
 set -euo pipefail
@@ -55,8 +57,9 @@ fi
 
 # images go into the node's image library (import sources must live there)
 link() { ln "$1" "$2" 2>/dev/null || cp --sparse=always "$1" "$2"; }
-WIN_IMG=""; LIN_IMG=""
+WIN_IMG=""; LIN_IMG=""; GNOME_IMG=""
 [ -s "${HXG_WIN_IMAGE:-}" ] && { link "$HXG_WIN_IMAGE" "$DATA/images/win-test.qcow2"; WIN_IMG="$DATA/images/win-test.qcow2"; }
+[ -s "${HXG_GNOME_IMAGE:-}" ] && { link "$HXG_GNOME_IMAGE" "$DATA/images/gnome-test.qcow2"; GNOME_IMG="$DATA/images/gnome-test.qcow2"; }
 [ -s "${HXG_LINUX_IMAGE:-}" ] && { link "$HXG_LINUX_IMAGE" "$DATA/images/debian-test.qcow2"; LIN_IMG="$DATA/images/debian-test.qcow2"; }
 
 cleanup() {
@@ -80,7 +83,7 @@ curl -skf https://127.0.0.1:8006/api/health >/dev/null || { echo "FAIL API did n
 
 rc=0
 HXG_IMAGES="$DATA/images" HXG_TOOLS_ISO="$DATA/guest-tools/horcrux-guest-tools.iso" \
-  HXG_WIN_IMAGE="$WIN_IMG" HXG_LINUX_IMAGE="$LIN_IMG" HXC_OUT="$OUT" \
+  HXG_WIN_IMAGE="$WIN_IMG" HXG_LINUX_IMAGE="$LIN_IMG" HXG_GNOME_IMAGE="$GNOME_IMG" HXC_OUT="$OUT" \
   "$PY" -u "$HERE/hx_console_guest_e2e.py" || rc=$?
 cp "$DATA/api.log" "$OUT/api.log" 2>/dev/null || true
 if [ $rc -ne 0 ]; then

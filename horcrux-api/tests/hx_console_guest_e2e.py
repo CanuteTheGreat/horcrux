@@ -39,8 +39,13 @@ OUT = os.environ.get("HXC_OUT", "/tmp/hxg-e2e")
 IMAGES = os.environ["HXG_IMAGES"]  # <data>/images
 WIN = os.environ.get("HXG_WIN_IMAGE", "")
 LIN = os.environ.get("HXG_LINUX_IMAGE", "")
+# Debian with a real GNOME desktop (ci/linux-test-image.py with HXL_GNOME=1); the
+# tools are installed by the node like on any guest
+GNOME = os.environ.get("HXG_GNOME_IMAGE", "")
+GNOME_BOOTS = int(os.environ.get("HXG_GNOME_BOOTS", "10"))
+GNOME_VIDEO = os.environ.get("HXG_GNOME_VIDEO", "qxl")
 TOOLS_ISO = os.environ["HXG_TOOLS_ISO"]
-ONLY = os.environ.get("HXG_ONLY", "")  # windows | linux | usb | "" (all configured)
+ONLY = os.environ.get("HXG_ONLY", "")  # windows | linux | gnome | usb | "" (all configured)
 # the autologon account of the Windows test image (ci/windows-test/autounattend.xml)
 WIN_USER = os.environ.get("HXG_WIN_USER", "hxci")
 CTX = ssl.create_default_context()
@@ -507,8 +512,11 @@ def windows(browser):
 
 # ------------------------------------------------------------ files (C5)
 def gexec(vm_id, path, args, timeout=60, ok=(200,)):
-    code, r = call("POST", f"/vms/{vm_id}/guest-exec", {"path": path, "args": args, "timeout_secs": timeout},
-                   token=ADMIN, ok=None, timeout=timeout + 30)
+    try:
+        code, r = call("POST", f"/vms/{vm_id}/guest-exec", {"path": path, "args": args, "timeout_secs": timeout},
+                       token=ADMIN, ok=None, timeout=timeout + 30)
+    except OSError as e:  # a stalled guest agent is not a test crash; the caller retries
+        return {"exit_code": None, "stdout": "", "stderr": f"transport: {e}"}
     if code not in ok:
         return {"exit_code": None, "stdout": "", "stderr": f"HTTP {code}: {r}"}
     return r
@@ -804,6 +812,168 @@ def linux(browser):
     call("POST", f"/vms/{vm}/stop", token=ADMIN, ok=None)
 
 
+# ------------------------------------------------- GNOME guest: login screen
+GUEST_LOGIN_PROBE = r"""
+gdm=$(systemctl is-active gdm3 2>/dev/null || systemctl is-active display-manager 2>/dev/null)
+shells=$(pgrep -c gnome-shell)
+# bracketed so this script's own text (the agent logs every command line it runs) never matches
+bad=$(journalctl -b --no-pager -t gnome-shell 2>/dev/null | grep -c -E 'No GPUs foun[d]|Failed to open gp[u]')
+echo "gdm=$gdm shells=$shells bad=$bad"
+"""
+
+GUEST_DIAG = r"""
+journalctl -b --no-pager -o short-monotonic -t gnome-shell -t gdm -t horcrux-guest-agent 2>/dev/null | cut -c1-200 | head -60
+echo '--- dri clients'; cat /sys/kernel/debug/dri/0/clients 2>&1 | head
+echo '--- holders'; for p in /proc/[0-9]*; do ls -l $p/fd 2>/dev/null | grep -q 'dri/card' && echo "$(basename $p) $(tr '\\0' ' ' < $p/cmdline | cut -c1-80)"; done
+"""
+
+# a picture that is not black: lit pixels and distinct colours in a 160x120 copy
+PICTURE_JS = """() => {
+  const v = document.getElementById('screen'); if (!v || !v.videoWidth) return null;
+  const c = document.createElement('canvas'); c.width = 160; c.height = 120;
+  const x = c.getContext('2d', {willReadFrequently: true}); x.drawImage(v, 0, 0, 160, 120);
+  const d = x.getImageData(0, 0, 160, 120).data; let lit = 0; const cols = new Set();
+  for (let i = 0; i < d.length; i += 4) { if (d[i] * .3 + d[i+1] * .59 + d[i+2] * .11 > 24) lit++; cols.add((d[i] >> 3) << 10 | (d[i+1] >> 3) << 5 | d[i+2] >> 3); }
+  return {lit: lit / 19200, colors: cols.size, w: v.videoWidth, h: v.videoHeight};
+}"""
+
+
+def guest_login_state(vm):
+    r = gexec(vm, "/bin/sh", ["-c", GUEST_LOGIN_PROBE], 30)
+    out = r.get("stdout") or ""
+    kv = dict(p.split("=", 1) for p in out.split() if "=" in p)
+    return {"gdm": kv.get("gdm"), "shells": int(kv.get("shells", "-1") or -1), "bad": int(kv.get("bad", "-1") or -1)}
+
+
+def wait_login_screen(vm, secs):
+    """Poll the guest until its display manager and greeter run. Returns the last state."""
+    end = time.time() + secs
+    st = {}
+    while time.time() < end:
+        try:
+            st = guest_login_state(vm)
+        except SystemExit:
+            st = {}
+        if st.get("gdm") == "active" and st.get("shells", 0) > 0 and st.get("bad") == 0:
+            return st
+        if st.get("bad", 0) > 0 and st.get("gdm") in ("failed", "inactive"):
+            return st
+        time.sleep(4)
+    return st
+
+
+def gnome(browser):
+    vm = "hxg-gnome"
+    make_vm(vm, GNOME, {"disk_size": 12, "nets": [], "boot": ["disk"], "guest_agent": True}, memory=3072, cpus=2,
+            video=GNOME_VIDEO)
+    st = wait_agent(vm, 420)
+    check(st.get("guest_agent"), f"gnome: guest agent answers ({st.get('guest_os')})")
+    # HXG_GNOME_TOOLS=image: the image already carries the tools (lab runs without a tools CD)
+    if os.environ.get("HXG_GNOME_TOOLS") != "image" and not st.get("in_use"):
+        code, st = call("POST", f"/vms/{vm}/console/guest-tools/install", {}, token=ADMIN, ok=(202,))
+        end = time.time() + 600
+        while time.time() < end:
+            st = tools_status(vm)
+            if st["last_install"]["state"] != "installing":
+                break
+            time.sleep(5)
+        check(st["last_install"]["state"] == "installed",
+              f"gnome: the node installed the tools ({(st.get('last_install') or {}).get('error')})")
+    admin = login_context(browser, "admin", "admin")
+    tok = ADMIN
+    admin.add_init_script(f"localStorage.setItem('horcrux_auth_token', {json.dumps(tok)})")
+    # the user opens the VM page and keeps it open across every reboot below
+    ui = admin.new_page()
+    ui.set_viewport_size({"width": 1440, "height": 900})
+    ui.on("pageerror", lambda e: print(f"[gnome ui pageerror] {e}", flush=True))
+    ui.goto(f"{BASE}/vms/{vm}/console")
+    ui.wait_for_selector("#hxc-frame", timeout=60000)
+    frame = ui.frame_locator("#hxc-frame")
+    results = []
+    for boot in range(1, GNOME_BOOTS + 1):
+        r = {"boot": boot}
+        if boot > 1:
+            # a guest-level reboot with the viewer attached the whole time
+            gexec(vm, "/bin/sh", ["-c", "(sleep 2; systemctl reboot) >/dev/null 2>&1 &"], 15, ok=(200, 500, 504))
+            time.sleep(10)
+        st = wait_login_screen(vm, 240)
+        r["login"] = st
+        ok = st.get("gdm") == "active" and st.get("shells", 0) > 0 and st.get("bad") == 0
+        check(ok, f"gnome boot {boot}/{GNOME_BOOTS}: the login screen came up with a console viewer connected {st}",
+              fatal=False)
+        if not ok:
+            try:
+                for _try in range(4):
+                    d = gexec(vm, "/bin/sh", ["-c", GUEST_DIAG], 40)
+                    if d.get("stdout"):
+                        break
+                    time.sleep(10)
+                print("--- guest diagnostics (boot %d) ---\n%s\n---" % (boot, d.get("stdout")), flush=True)
+            except BaseException as e:  # noqa: BLE001
+                print(f"guest diagnostics unavailable: {e}", flush=True)
+        # the viewer sees a real picture (not a bare cursor) from the guest tools
+        fr = next((f for f in ui.frames if "/hxc" in f.url), None)
+        pic = None
+        end = time.time() + 120
+        while time.time() < end:
+            try:
+                # (sync Playwright only learns about a new iframe while it is inside a call: never time.sleep here)
+                fr = [f for f in ui.frames if "/hxc" in f.url][-1]
+                pic = fr.evaluate(PICTURE_JS)
+            except Exception:  # noqa: BLE001
+                pic = None
+            if pic and pic["lit"] > 0.05 and pic["colors"] > 40:
+                break
+            ui.wait_for_timeout(3000)
+        r["picture"] = pic
+        ui.screenshot(path=f"{OUT}/gnome-boot{boot}.png")
+        check(bool(pic and pic["lit"] > 0.05 and pic["colors"] > 40),
+              f"gnome boot {boot}: the console page shows the greeter, not a black screen ({pic})", fatal=False)
+        if boot <= 2:
+            # classic console and back: the viewer leaves the tools, noVNC attaches, then the tools return
+            ui.select_option("#console-type", "vnc")
+            time.sleep(8)
+            ui.screenshot(path=f"{OUT}/gnome-boot{boot}-classic.png")
+            gexec(vm, "/bin/sh", ["-c", "systemctl restart gdm3 || systemctl restart display-manager"], 60, ok=(200, 500, 504))
+            time.sleep(6)
+            st2 = wait_login_screen(vm, 120)
+            check(st2.get("gdm") == "active" and st2.get("shells", 0) > 0 and st2.get("bad") == 0,
+                  f"gnome boot {boot}: the greeter restarts under the classic console ({st2})", fatal=False)
+            ui.select_option("#console-type", "horcrux")
+            fr = None
+            end = time.time() + 90
+            while time.time() < end and not fr:
+                fr = next((f for f in ui.frames if "/hxc" in f.url), None)
+                ui.wait_for_timeout(1000)
+            pic = None
+            end = time.time() + 90
+            while time.time() < end:
+                try:
+                    # the iframe is a new document after the switch: look it up again on every poll
+                    fr = [f for f in ui.frames if "/hxc" in f.url][-1]
+                    pic = fr.evaluate(PICTURE_JS)
+                except Exception:  # noqa: BLE001
+                    pic = None
+                if pic and pic["lit"] > 0.05 and pic["colors"] > 40:
+                    break
+                ui.wait_for_timeout(3000)
+            ui.screenshot(path=f"{OUT}/gnome-boot{boot}-back.png")
+            check(bool(pic and pic["lit"] > 0.05), f"gnome boot {boot}: back from the classic console the picture is there ({pic})",
+                  fatal=False)
+            st3 = guest_login_state(vm)
+            check(st3.get("gdm") == "active" and st3.get("bad") == 0,
+                  f"gnome boot {boot}: switching to the classic console and back leaves the greeter running ({st3})",
+                  fatal=False)
+        results.append(r)
+    RESULTS["gnome"] = {"boots": GNOME_BOOTS, "results": results}
+    ok_boots = sum(1 for r in results if r["login"].get("gdm") == "active" and r["login"].get("shells", 0) > 0
+                   and r["login"].get("bad") == 0)
+    RESULTS["gnome_login_ok"] = ok_boots
+    check(ok_boots == GNOME_BOOTS, f"gnome: {ok_boots} of {GNOME_BOOTS} reboots reached the login screen")
+    admin.close()
+    call("POST", f"/vms/{vm}/stop", token=ADMIN, ok=None)
+
+
 def usb(browser):
     from hx_console_usb_e2e import SMARTCARD, WEBCAM, desktop_usb_e2e, refused
 
@@ -831,6 +1001,8 @@ with sync_playwright() as pw:
     browser = pw.chromium.launch(args=["--autoplay-policy=no-user-gesture-required"])
     if LIN and ONLY in ("", "linux"):
         linux(browser)
+    if GNOME and ONLY in ("", "gnome"):
+        gnome(browser)
     if ONLY == "usb":
         check(bool(LIN), "HXG_LINUX_IMAGE is required for the USB e2e")
         usb(browser)

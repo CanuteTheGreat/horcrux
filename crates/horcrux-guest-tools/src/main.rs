@@ -77,6 +77,8 @@ fn main() {
     // it: they serve a local viewer even while no remote session is open.
     #[cfg(target_os = "linux")]
     linux::shm::spawn(cfg.clone());
+    #[cfg(target_os = "linux")]
+    linux::recover::spawn(cfg.drm_card.clone());
     #[cfg(windows)]
     windows::shm::spawn(cfg.clone());
     loop {

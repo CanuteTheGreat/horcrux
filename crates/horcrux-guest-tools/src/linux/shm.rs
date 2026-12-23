@@ -152,6 +152,14 @@ pub fn raw_args(cfg: &Config, capture: Capture, fps: u32, display: Option<&str>)
             "-vf",
             "hwdownload,format=bgr0",
         ]),
+        Capture::Fb => push(&[
+            "-framerate",
+            &fps,
+            "-f",
+            "fbdev",
+            "-i",
+            super::drm::FB_DEVICE,
+        ]),
         Capture::X11 => push(&[
             "-draw_mouse",
             "0",
@@ -172,18 +180,12 @@ pub fn raw_args(cfg: &Config, capture: Capture, fps: u32, display: Option<&str>)
 }
 
 fn pick_capture(cfg: &Config) -> Option<Capture> {
-    let caps = video::capture_methods(cfg);
-    match cfg.capture.as_str() {
-        "kmsgrab" => Some(Capture::Kms),
-        "x11grab" => Some(Capture::X11),
-        _ if caps.iter().any(|c| c == "kmsgrab") => Some(Capture::Kms),
-        _ if caps.iter().any(|c| c == "x11grab") => Some(Capture::X11),
-        _ => None,
-    }
+    video::choose_capture(cfg).ok()
 }
 
 struct Capturing {
     child: Child,
+    capture: Capture,
     size: (u32, u32),
     fps: u32,
 }
@@ -215,7 +217,16 @@ fn start(cfg: &Config, fps: u32) -> Result<Capturing, String> {
         }
     }
     let child = c.spawn().map_err(|e| format!("{}: {e}", cfg.ffmpeg))?;
-    Ok(Capturing { child, size, fps })
+    if capture == Capture::Kms {
+        let (pid, card) = (child.id(), cfg.drm_card.clone());
+        std::thread::spawn(move || super::drm::drop_master_of(pid, &card));
+    }
+    Ok(Capturing {
+        child,
+        capture,
+        size,
+        fps,
+    })
 }
 
 /// Run the frame-ring writer forever (its own thread).
@@ -231,6 +242,7 @@ fn writer(cfg: Config) {
     let timeout = Duration::from_millis(cfg.shm_reader_timeout_ms);
     let mut last_probe = Instant::now() - Duration::from_secs(3600);
     let mut ringm: Option<(Mapping, Ring)> = None;
+    let mut watch = super::drm::Watch::new();
     loop {
         if ringm.is_none() {
             if last_probe.elapsed() < Duration::from_secs(10) {
@@ -319,11 +331,22 @@ fn writer(cfg: Config) {
                 }
                 // mode or frame-rate change: restart the capture
                 let want = r.want_fps().max(1);
-                let now = video::mode_size(
-                    pick_capture(&cfg).unwrap_or(Capture::Kms),
-                    &StartVideo::default(),
-                );
-                if want != cap.fps || (now != (0, 0) && now != cap.size) {
+                let now = video::mode_size(cap.capture, &StartVideo::default());
+                // the display server came (kmsgrab) or went (framebuffer)
+                let swap = match cap.capture {
+                    Capture::Kms => {
+                        watch.kms_should_yield(&cfg.drm_card)
+                            && cfg.capture != "kmsgrab"
+                            && super::drm::fb_available()
+                    }
+                    _ => {
+                        cfg.capture != "x11grab"
+                            && cfg.capture != "fbdev"
+                            && video::capture_methods(&cfg).iter().any(|c| c == "kmsgrab")
+                            && super::drm::display_server_holds(&cfg.drm_card)
+                    }
+                };
+                if swap || want != cap.fps || (now != (0, 0) && now != cap.size) {
                     break;
                 }
             }
