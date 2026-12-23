@@ -139,7 +139,7 @@ ANSWER = r"""<?xml version="1.0" encoding="utf-8"?>
         <Password><Value>HxTest-Throwaway-1</Value><PlainText>true</PlainText></Password><LogonCount>5</LogonCount></AutoLogon>
       <FirstLogonCommands>
         <SynchronousCommand wcm:action="add"><Order>1</Order>
-          <CommandLine>powershell -NoProfile -Command "$d=Get-Disk|Select-Object -First 1; $n=Get-NetAdapter|Select-Object -First 1; $u='http://10.77.0.1:8099/done?disk='+$d.BusType+'&amp;size='+[int]($d.Size/1GB)+'&amp;nic='+[uri]::EscapeDataString($n.InterfaceDescription)+'&amp;status='+$n.Status; for($i=0;$i&lt;90;$i++){try{Invoke-WebRequest -UseBasicParsing $u|Out-Null;break}catch{Start-Sleep 5}}"</CommandLine>
+          <CommandLine>powershell -NoProfile -ExecutionPolicy Bypass -EncodedCommand @@REPORT@@</CommandLine>
           <Description>report the disk and the network card</Description></SynchronousCommand>
         <SynchronousCommand wcm:action="add"><Order>2</Order>
           <CommandLine>cmd /c start "" powershell -NoExit -Command "Get-Disk | Format-Table Number,FriendlyName,BusType,@{n='GB';e={[int]($_.Size/1GB)}}; Get-NetAdapter | Format-Table Name,InterfaceDescription,Status,LinkSpeed; Get-NetIPAddress -AddressFamily IPv4 | Format-Table InterfaceAlias,IPAddress"</CommandLine>
@@ -151,12 +151,29 @@ ANSWER = r"""<?xml version="1.0" encoding="utf-8"?>
 """
 
 
+# What the desktop's first logon reports to the node: the disk's bus and size, the card's name and state.
+# Passed as -EncodedCommand (UTF-16LE base64): no quoting rules of the answer file or the command line apply.
+REPORT_PS = (
+    "$d=Get-Disk|Select-Object -First 1; $n=Get-NetAdapter|Select-Object -First 1;"
+    "$u='http://10.77.0.1:8099/done?disk='+$d.BusType+'&size='+[int]($d.Size/1GB)"
+    "+'&nic='+[uri]::EscapeDataString($n.InterfaceDescription)+'&status='+$n.Status;"
+    "for($i=0;$i -lt 90;$i++){try{Invoke-WebRequest -UseBasicParsing $u|Out-Null;break}catch{Start-Sleep 5}}"
+)
+
+
+def answer_file():
+    import base64
+
+    enc = base64.b64encode(REPORT_PS.encode("utf-16-le")).decode()
+    return ANSWER.replace("@@REPORT@@", enc)
+
+
 def main():
     threading.Thread(
         target=lambda: http.server.ThreadingHTTPServer(("10.77.0.1", 8099), Handler).serve_forever(), daemon=True
     ).start()
     os.makedirs("/hx/answer", exist_ok=True)
-    open("/hx/answer/autounattend.xml", "w").write(ANSWER)
+    open("/hx/answer/autounattend.xml", "w").write(answer_file())
     sh(f"genisoimage -quiet -J -r -V HXANSWER -o {LIB}/answer.iso /hx/answer")
     isos = [i["name"] for i in api("GET", "/storage/isos")[1]]
     log(f"ISO library: {isos}")
@@ -222,6 +239,8 @@ def main():
     check("at" in DONE, "the installed Windows reported in (first logon)")
     log(f"  install to desktop: {int(DONE['at'] - t0)} s; Windows reported {DONE}")
     time.sleep(45)
+    press(sock, ["esc"])  # close the Start menu if it is open
+    time.sleep(3)
     shot(sock, "99-desktop")
     leases = open("/tmp/dnsmasq.leases").read().strip()
     check(bool(leases), f"DHCP lease on the bridge: {leases}")
