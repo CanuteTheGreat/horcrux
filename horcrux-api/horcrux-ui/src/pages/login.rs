@@ -41,7 +41,7 @@ pub fn login_href() -> String {
     login_href_for(&here)
 }
 
-fn fragment_params() -> Vec<(String, String)> {
+pub(crate) fn fragment_params() -> Vec<(String, String)> {
     let hash = web_sys::window()
         .and_then(|w| w.location().hash().ok())
         .unwrap_or_default();
@@ -59,7 +59,7 @@ fn fragment_params() -> Vec<(String, String)> {
         .collect()
 }
 
-fn clear_fragment() {
+pub(crate) fn clear_fragment() {
     if let Some(w) = web_sys::window() {
         if let Ok(h) = w.history() {
             let _ = h.replace_state_with_url(&wasm_bindgen::JsValue::NULL, "", Some("/login"));
@@ -68,7 +68,7 @@ fn clear_fragment() {
 }
 
 /// A failed sign-in in words, not a raw HTTP status.
-fn login_error_text(message: &str) -> String {
+pub(crate) fn login_error_text(message: &str) -> String {
     if message.starts_with("HTTP 401") {
         "Wrong user name or password.".into()
     } else if message.starts_with("HTTP 429") {
