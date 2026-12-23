@@ -26,7 +26,11 @@ services:
       - HORCRUX_TLS_SAN=horcrux-api
     networks:
       - horcrux-net
-    privileged: true  # Required for KVM/QEMU
+    # Not privileged: the image runs as the unprivileged `horcrux` user (Dockerfile USER), so the only host
+    # access the container needs for KVM/QEMU is the /dev/kvm device node.
+    privileged: false
+    security_opt:
+      - no-new-privileges:true
     devices:
       - /dev/kvm:/dev/kvm  # Pass through KVM device
     healthcheck:
