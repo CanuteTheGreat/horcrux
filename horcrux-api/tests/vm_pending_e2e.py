@@ -292,4 +292,5 @@ def main():
     log("PROVED: " + " ".join(sorted(PROVED)))
 
 
-main()
+if __name__ == "__main__":
+    main()
