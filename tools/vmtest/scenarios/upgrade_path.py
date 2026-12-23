@@ -148,7 +148,8 @@ def define(args):
 
             def vercmp(a, b):
                 if (a, b) not in cache:
-                    cache[(a, b)] = int(n.execute(f"portageq vercmp {a} {b}", 30)[1].strip() or 0)
+                    rc_, o_ = n.execute(f"python3 -c 'import portage,sys; print(portage.vercmp(sys.argv[1], sys.argv[2]))' {a} {b}", 60)
+                    cache[(a, b)] = int(o_.strip().splitlines()[-1]) if rc_ == 0 and o_.strip() else 0
                 return cache[(a, b)]
             while True:
                 k += 1
