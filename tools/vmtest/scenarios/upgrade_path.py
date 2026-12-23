@@ -10,9 +10,11 @@ on the newest installed kernel with the services healthy.
 
 The pass/fail evidence is the set of `check` steps; every raw log is copied to the run's artifact dir (upgrade-*.log) for reading.
 """
+import json
 import os
 import re
 import shutil
+import subprocess
 import sys
 import time
 
@@ -20,6 +22,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 from vmtest import Disk, Nic, NodeSpec, Test  # noqa: E402
 from vmtest.recipes import PROJECTS, make_answers, unattended_install  # noqa: E402
 from vmtest.node import Timeout  # noqa: E402
+from vmtest import binhost as bh  # noqa: E402
 
 LOGDIR = "/var/log/upgrade-test"
 
@@ -82,6 +85,9 @@ def define(args):
         before = n.succeed("cat /etc/os-release; uname -r; qlist -Iv sys-apps/horcrux-release app-emulation/horcrux-bin sys-kernel/gentoo-kernel-bin sys-kernel/installkernel 2>&1; ls /boot; cat /etc/portage/repos.conf/*.conf | grep -E '^(\\[|sync-uri|location)'")
         open(os.path.join(out, "upgrade-before.txt"), "w").write(before)
         m.note("old-image-state", True, before[:900])
+        # Did the OLD IMAGE ship sys-apps/horcrux-gpu? Asked here, before the config bridge or any restore step can pull it in as a dependency (run 15559: the
+        # bridge installed it, the old late check said "present", the VIDEO_CARDS transition below was never converged and the second pass kept one package)
+        gpu_before = n.succeed("test -x /usr/sbin/horcrux-gpu && echo yes || echo no").strip() == "yes"
         n.succeed("emerge --info 2>/dev/null | grep -E '^(PORTAGE_BINHOST|FEATURES|ACCEPT_KEYWORDS|PKGDIR)=' | cut -c1-200 > /tmp/info; cat /tmp/info", timeout=120)
 
         if args.get("hold"):
@@ -95,6 +101,80 @@ def define(args):
         m.phase("network reachable from the installed system")
         rc, o = n.execute("getent hosts git.canutethegreat.com github.com | head -3; curl -sS -o /dev/null -m 20 -w '%{http_code}' https://github.com/ ", 60)
         m.check("guest-has-internet", rc == 0, o)
+
+        # ---- binhost readiness: read what the binhosts publish; never build anything here ----
+        lag_deadline = time.time() + int(args.get("lag_wait", 10800))     # total time the run may wait for the binhosts to catch up with the tree
+        PLAN_CMD = "emerge -vpuUND --with-bdeps=y --color=n @world"
+
+        def guest_index_urls():
+            """Packages URL of every binhost the guest consults now (the retired Backblaze URL of an old image maps to the same lane on the new host)"""
+            urls = []
+            for u in bh.binrepo_uris(n.execute("cat /etc/portage/binrepos.conf/* 2>/dev/null", 60)[1]):
+                lane = bh.lane_of(u)
+                urls.append(f"https://binhost.errant.solutions/{lane}/Packages" if lane else u + "/Packages")
+            return sorted(set(urls))
+
+        def upstream_tree_epoch():
+            try:
+                t = subprocess.run(["rsync", "-q", "--timeout=60", "rsync://rsync.gentoo.org/gentoo-portage/metadata/timestamp.chk", "/tmp/upstream-timestamp.chk"], capture_output=True, text=True, timeout=120)
+                return bh.tree_epoch(open("/tmp/upstream-timestamp.chk").read()) if t.returncode == 0 else None
+            except Exception:  # noqa: BLE001
+                return None
+
+        def lanes_state():
+            lanes = sorted({bh.lane_of(u) for u in bh.binrepo_uris(n.execute("cat /etc/portage/binrepos.conf/* 2>/dev/null", 60)[1]) if bh.lane_of(u)}) or ["amd64/openrc"]
+            return {lane: bh.lane_status(lane) for lane in lanes}
+
+        m.phase("binhost ready (status.json of the lanes this system uses; no builds)")
+        want = upstream_tree_epoch()
+        unreadable = 0
+        while True:
+            st = lanes_state()
+            behind = [lane for lane, v in st.items() if not bh.lane_ready(v) or (want and v.get("tree_epoch", 0) < want)]
+            unreadable = unreadable + 1 if all(v is None for v in st.values()) else 0
+            if not behind or time.time() > lag_deadline or unreadable >= 3:     # status.json unreachable 3x: no signal to wait on, the post-sync plan check still judges
+                break
+            m.note("waiting-for-binhost", True, f"lanes not ready for the tree of {want}: {behind}; " + json.dumps({k: (v or {}).get("tree_epoch") for k, v in st.items()}))
+            time.sleep(300)
+        m.note("binhost-ready-before-sync", not behind, json.dumps({k: {"complete": (v or {}).get("complete"), "tree_epoch": (v or {}).get("tree_epoch"), "published_utc": (v or {}).get("published_utc")} for k, v in st.items()}) + f" upstream tree {want}")
+
+        def settle(tag):
+            """plan the update and judge its source builds. LAG (the binhosts do not carry the version yet): wait for them, bounded, re-syncing the tree when a binhost
+            is already AHEAD of it. REAL (the exact version is published but Portage compiles it): never waited out. Returns (rc, plan, classification|None)"""
+            k = 0
+            cache = {}
+
+            def vercmp(a, b):
+                if (a, b) not in cache:
+                    cache[(a, b)] = int(n.execute(f"portageq vercmp {a} {b}", 30)[1].strip() or 0)
+                return cache[(a, b)]
+            while True:
+                k += 1
+                rc, plan = bg(f"{tag}" if k == 1 else f"{tag}-r{k}", PLAN_CMD, 1500)
+                if rc != 0:
+                    return rc, plan, None
+                try:
+                    idx = [bh.parse_index(bh.http_get(u).decode("utf8", "replace")) for u in guest_index_urls()]
+                except Exception as e:  # noqa: BLE001
+                    m.note(f"binhost-index-unreadable-{tag}", False, repr(e))
+                    return rc, plan, None
+                cls = bh.classify_source_builds(plan, idx, vercmp)
+                if cls["real"] or not cls["lag"] or time.time() > lag_deadline:
+                    return rc, plan, cls
+                m.note(f"binhost-lag-{tag}-{k}", False, "no binary published yet for: " + ", ".join(f"{c} ({w})" for c, w in cls["lag"][:12]))
+                if any(w == "ahead" for _, w in cls["lag"]):
+                    bg(f"resync-{tag}-{k}", "emaint sync -a", 3000)      # a binhost has a NEWER version than this tree: the tree is the stale side
+                else:
+                    t_end = time.time() + 900
+                    while time.time() < t_end:
+                        time.sleep(120)
+                        try:
+                            now = [bh.parse_index(bh.http_get(u).decode("utf8", "replace")) for u in guest_index_urls()]
+                        except Exception:  # noqa: BLE001
+                            continue
+                        if all(any(v in i.get(bh.split_cpv(c)[0], ()) for i in now for v in [bh.split_cpv(c)[1]]) for c, _ in cls["lag"]):
+                            break
+                n.execute("rm -f /var/cache/binhost/*/Packages", 30)       # make Portage read the binhost index again, not its cached copy
 
         # strict ("an image that carries the fixes must update with the plain commands") only means something for an image built after the fixes landed
         carries_fix = n.execute("test -x /usr/sbin/horcrux-restore-dev", 20)[0] == 0
@@ -164,6 +244,8 @@ def define(args):
             hook_ok = "No such file" not in hdr
             m.note("restore-dev-hook-restored-headers", hook_ok, hdr[-400:])
             if not hook_ok:
+                # the explicit restore compiles whatever has no binary yet (icu, pipewire: an hour or more): do not start it while the binhosts lag the tree
+                settle("plan-pre-restore")
                 rrc, rlog = bg("restore-dev-explicit", "/usr/sbin/horcrux-restore-dev", 3600, patient=24)
                 m.note("restore-dev-explicit-after-sync", rrc == 0, f"rc={rrc}\n" + rlog[-1500:])
 
@@ -180,7 +262,7 @@ def define(args):
                 bad.append("emerge '!!!' warning")
             return bad
 
-        rc, plan = bg("plan", "emerge -vpuUND --with-bdeps=y --color=n @world", 1500)
+        rc, plan, cls = settle("plan")
         problems = judge(plan) if rc == 0 else ["plan rc=%d" % rc]
         bridged = []
 
@@ -200,10 +282,16 @@ def define(args):
             m.note("plan-needed-the-config-bridge", False, ", ".join(problems) + "\n" + plan[-1500:])
             m.check("no-bridge-needed-on-this-image", not strict, "strict: an image that carries the fixes must update with the plain commands")
             bridge()
-            rc, plan = bg("plan2", "emerge -vpuUND --with-bdeps=y --color=n @world", 1500)
+            rc, plan, cls = settle("plan2")
             problems = judge(plan) if rc == 0 else ["plan rc=%d" % rc]
         m.check("plan-resolves-rc0", rc == 0, plan[-1800:])
         m.check("plan-no-blocker-keyword-or-use-step", not problems, ", ".join(problems) + "\n" + plan[-1800:])
+        if cls is not None:
+            # REAL: the exact version is published by a binhost this system uses, yet Portage compiles it (USE or keyword mismatch). Never waited out.
+            m.check("no-source-build-of-a-published-binary", not cls["real"], "CAUSE=real: " + ", ".join(cls["real"]) + "\n" + plan[-1500:])
+            # LAG: still no binary after the bounded wait = the binhost pipeline did not keep up with the tree (the cause is labelled so it is not mistaken for a product bug)
+            m.check("binhost-carries-the-tree", not cls["lag"], "CAUSE=binhost-lag (waited up to the lag_wait budget): " + ", ".join(f"{c} ({w})" for c, w in cls["lag"]))
+            m.note("expected-source-builds", True, ", ".join(cls["expected"])[:1500])
         nb = len(re.findall(r"^\[binary", plan, re.M))
         ne = len(re.findall(r"^\[ebuild", plan, re.M))
         m.note("plan-binary-vs-source", True, f"{nb} binary, {ne} ebuild (source builds). Source builds listed:\n" + "\n".join(re.findall(r"^\[ebuild[^\n]*", plan, re.M))[:1500])
@@ -218,7 +306,6 @@ def define(args):
         k_old = n.succeed("uname -r").strip()    # the kernel the old image runs: a rollback entry only exists when the update brought a different one
         USERCFG = "/etc/default/grub /etc/ssh/sshd_config /etc/portage/make.conf /etc/conf.d/horcrux-api /etc/hostname /etc/fstab"
         md_before = n.succeed(f"md5sum {USERCFG} 2>/dev/null; true")
-        gpu_before = n.succeed("test -x /usr/sbin/horcrux-gpu && echo yes || echo no").strip() == "yes"
         m.phase("emerge -vuUND --with-bdeps=y @world (the real run)")
         t0 = time.time()
         rc, log = bg("update", "emerge -vuUND --with-bdeps=y --color=n @world", 7200)
@@ -331,5 +418,5 @@ def define(args):
         n.power_off()
         shutil.rmtree(os.path.dirname(key), ignore_errors=True)
 
-    return Test(f"upgrade-path-{fs}-{mode}", nodes=[node], run=run, timeout=14400,
+    return Test(f"upgrade-path-{fs}-{mode}", nodes=[node], run=run, timeout=int(args.get("test_timeout", 28800)),
                 description="old image -> emaint sync -> emerge -vuUND @world -> boot entries/initramfs -> reboot -> healthy")

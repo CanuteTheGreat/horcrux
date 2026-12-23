@@ -1,0 +1,108 @@
+"""Binhost readiness for the upgrade-path test: read what the binhosts PUBLISH (status.json, Packages), never build anything.
+
+A scheduled run that starts while a binhost lane is still catching up with a new Gentoo tree sees `[ebuild` (source build) lines for packages
+whose binary is simply not there yet (qemu, criu, icu: hours of compiling, nightlies 14722/15042). That is binhost LAG, not a product bug. A
+source build whose exact version IS published (Portage refused the binary: USE/keyword mismatch) is a REAL bug and is never retried.
+
+classify_source_builds() therefore splits the plan's source builds three ways:
+  expected  overlay packages (repo != gentoo) and the kernel-module family that is always built on the machine
+  lag       the binhosts do not carry that version (behind: older/none published; ahead: a NEWER version is published, so the guest tree is stale)
+  real      the exact cat/pkg-version is published by a binhost the guest uses, yet Portage compiles it
+"""
+import json
+import re
+import time
+import urllib.request
+
+# Always compiled on the machine, never taken from a binhost (build/live-iso/common/portage/make.conf: kernel modules follow the running kernel)
+EXPECTED_SOURCE = re.compile(r"^(sys-fs/zfs(-kmod)?|x11-drivers/nvidia-drivers|sys-kernel/[^/]+|app-emulation/virtualbox-modules)-\d")
+LANE_RE = re.compile(r"https://binhost\.(?:errant\.solutions|canutethegreat\.com)/(\w+/\w+)|ctg-binhost/(\w+/\w+)")
+
+
+def http_get(url, timeout=120, tries=3):
+    last = None
+    for i in range(tries):
+        try:
+            with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "horcrux-upgrade-test"}), timeout=timeout) as r:
+                return r.read()
+        except Exception as e:  # noqa: BLE001 - network flake: retry, then report
+            last = e
+            time.sleep(5 * (i + 1))
+    raise last
+
+
+def binrepo_uris(binrepos_text):
+    """sync-uri of every binrepo of /etc/portage/binrepos.conf/* (the binhosts the guest really consults)"""
+    return [m.group(1).rstrip("/") for m in re.finditer(r"^\s*sync-uri\s*=\s*(\S+)", binrepos_text, re.M)]
+
+
+def lane_of(uri):
+    """'amd64/openrc' for a ctg binhost URI, else None (the official Gentoo binhost has no lane status)"""
+    m = LANE_RE.search(uri)
+    return (m.group(1) or m.group(2)) if m else None
+
+
+def parse_index(text):
+    """{cat/pkg: set(versions)} of a binhost `Packages` index (CPV: lines)"""
+    out = {}
+    for ln in text.splitlines():
+        if ln.startswith("CPV: "):
+            cpv = ln[5:].strip()
+            m = re.match(r"(.+?)-(\d[^/]*)$", cpv)
+            if m:
+                out.setdefault(m.group(1), set()).add(m.group(2))
+    return out
+
+
+def split_cpv(cpv):
+    m = re.match(r"(.+?)-(\d[^/]*)$", cpv)
+    return (m.group(1), m.group(2)) if m else (cpv, "")
+
+
+def plan_source_cpvs(plan):
+    """[(cat/pkg-version, repo)] of every `[ebuild` line of an `emerge -vp` listing"""
+    out = []
+    for ln in plan.splitlines():
+        m = re.match(r"\[ebuild[^\]]*\]\s+([^\s:]+)(?::\S+?)?::(\S+)", ln)
+        if m:
+            out.append((m.group(1), m.group(2)))
+    return out
+
+
+def classify_source_builds(plan, indexes, vercmp):
+    """indexes: [{cat/pkg: set(versions)}] of the binhosts the guest uses; vercmp(a, b) -> -1/0/1 (Portage's own ordering).
+    Returns {"expected": [cpv], "lag": [(cpv, 'behind'|'ahead')], "real": [cpv]}"""
+    res = {"expected": [], "lag": [], "real": []}
+    for cpv, repo in plan_source_cpvs(plan):
+        cp, ver = split_cpv(cpv)
+        if repo != "gentoo" or EXPECTED_SOURCE.match(cpv):
+            res["expected"].append(cpv)
+            continue
+        published = set()
+        for idx in indexes:
+            published |= idx.get(cp, set())
+        if ver in published:
+            res["real"].append(cpv)
+        elif any(vercmp(v, ver) > 0 for v in published):
+            res["lag"].append((cpv, "ahead"))
+        else:
+            res["lag"].append((cpv, "behind"))
+    return res
+
+
+def lane_ready(status):
+    """a lane that finished its last build and has nothing left to continue"""
+    return bool(status) and status.get("complete") is True and not status.get("continue")
+
+
+def tree_epoch(timestamp_chk):
+    """epoch of a Gentoo metadata/timestamp.chk ('Wed, 23 Dec 2026 17:15:00 +0000')"""
+    from email.utils import parsedate_to_datetime
+    return int(parsedate_to_datetime(timestamp_chk.strip()).timestamp())
+
+
+def lane_status(lane, root="https://binhost.errant.solutions"):
+    try:
+        return json.loads(http_get(f"{root}/{lane}/status.json", timeout=60))
+    except Exception:  # noqa: BLE001
+        return None

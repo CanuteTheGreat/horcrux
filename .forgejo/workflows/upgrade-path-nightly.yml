@@ -4,7 +4,7 @@
 #   baseline: the OLDEST image still in use (release asset upgrade-baseline-20261218 on this repo's Forgejo: the 2026-12-18 gnome-light OpenRC daily, sha256-pinned in the Fetch step)
 #   current:  the rolling `daily` GNOME-light OpenRC ISO
 # Red = a system installed from that image can no longer stay current without a new image. ci-red-tracker picks up scheduled failures on main.
-# Runs at 17:30 UTC, after the 09:00 UTC ISO nightly has published; no wall-clock cap of our own (the vmtest deadline kills a stuck VM).
+# Runs at 17:30 UTC (9:30 PT), after the 09:00 UTC ISO nightly has published; before the update it reads the binhosts' published status (no builds) and waits, bounded (lag_wait, 3 h), for them to carry the current Gentoo tree; a source build of a version the binhost really has is red at once (CAUSE=real), a binhost that never catches up is red labelled CAUSE=binhost-lag; no wall-clock cap of our own (the vmtest deadline kills a stuck VM).
 name: Upgrade path nightly (old image -> emerge update -> reboot)
 
 on:
@@ -41,7 +41,7 @@ jobs:
         run: |
           export DEBIAN_FRONTEND=noninteractive
           sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends qemu-system-x86 qemu-utils ovmf python3 curl ca-certificates openssh-client e2fsprogs openssl >/dev/null
+          sudo apt-get install -y -qq --no-install-recommends qemu-system-x86 qemu-utils ovmf python3 curl ca-certificates openssh-client e2fsprogs openssl rsync >/dev/null
           ls -l /dev/kvm
       - name: Fetch the image
         if: ${{ github.event.inputs.only == '' || github.event.inputs.only == matrix.image }}
@@ -62,6 +62,19 @@ jobs:
         run: |
           # skipped matrix leg (workflow_dispatch only=...) has no output: do not fail on pipefail
           cat $OUT/*/result.json 2>/dev/null | head -c 6000 || true
+          # one line: the first failed step and its cause label (CAUSE=binhost-lag = the binhosts did not keep up with the tree; CAUSE=real = a product/config bug; none = see the step)
+          python3 - $OUT/*/result.json <<'PY' || true
+          import json, sys
+          for f in sys.argv[1:]:
+              r = json.load(open(f))
+              bad = [x for x in r.get("steps", []) if not x.get("ok") and not x.get("advisory")]
+              if r.get("ok"):
+                  print("RESULT: pass")
+              else:
+                  d = (bad[0]["detail"] if bad else r.get("error", ""))
+                  c = "binhost-lag" if "CAUSE=binhost-lag" in d else "real" if "CAUSE=real" in d else "unlabelled"
+                  print("RESULT: FAIL first fatal:", bad[0]["step"] if bad else r.get("error"), "| cause:", c)
+          PY
           for f in $OUT/*/upgrade-*.log $OUT/*/upgrade-*.txt; do [ -f "$f" ] && { echo "== $f"; tail -60 "$f"; }; done 2>/dev/null | head -400 || true
           exit 0
       - uses: actions/upload-artifact@v3

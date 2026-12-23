@@ -78,6 +78,8 @@ KEYWORDS="amd64 arm64"
 #   virtual GPUs, none, vfio-pci passthrough), written as a Portage profile layer so the administrator's make.conf still wins, with the exceptions
 #   (hwloc, mutter) and the pins that keep libdrm/libclc on the flag set the binary host builds. Every install, headless included: a headless GPU node
 #   needs `hashcat`/CUDA tools built the right way too. `horcrux doctor` shows the result.
+# horcrux-restore-dev (-r19): a library that goes missing during the restore (libnghttp3.so.9: git-remote-https and so every `emaint sync` broke after an
+#   interrupted run, nightly 15251) is repaired from the binhost WITH its dependencies, also at the start of the next run, not only the consumer alone.
 # sys-apps/horcrux-motd (-r12): installed hosts get a dynamic login message and a pre-login authorized-use banner instead of the live medium's motd.
 RDEPEND="
 	acct-group/portage

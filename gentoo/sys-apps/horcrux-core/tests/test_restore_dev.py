@@ -128,6 +128,36 @@ class T(unittest.TestCase):
             open(os.path.join(r, "usr/lib64/libc.so.6"), "w").write("x")
             self.assertEqual(m.broken_consumers(r), {"net-misc/curl": "net-misc/curl-8.20.0"})
 
+    def test_interrupted_restore_is_repaired_from_the_provider(self):
+        """a library lost to an interrupted earlier run (libcurl wants libnghttp3.so.9, nothing installed provides it) is repaired FIRST: the binary that PROVIDES
+        it (PROVIDES line of the cached binhost index) is installed alone; reinstalling curl with --nodeps cannot bring net-libs/nghttp3 back"""
+        m = load()
+        with tempfile.TemporaryDirectory() as r:
+            os.makedirs(os.path.join(r, "usr/lib64"))
+            pkg(r, "net-misc", "curl-8.23.0", ["obj /usr/lib64/libcurl.so.4 abc 1\n"])
+            open(os.path.join(r, "var/db/pkg/net-misc/curl-8.23.0/NEEDED.ELF.2"), "w").write("X86_64;/usr/lib64/libcurl.so.4;libcurl.so.4;;libnghttp3.so.9\n")
+            idx = os.path.join(r, "var/cache/edb/binhost/binhost.example/amd64/openrc")
+            os.makedirs(idx)
+            open(os.path.join(idx, "Packages"), "w").write(
+                "CPV: net-libs/nghttp3-1.18.0\nBUILD_TIME: 10\nPROVIDES: x86_64: libnghttp3.so.9\n\n"
+                "CPV: net-libs/nghttp3-1.19.0\nBUILD_TIME: 20\nPROVIDES: x86_64: libnghttp3.so.10\n\n"
+                "CPV: net-libs/nghttp3-1.18.1\nBUILD_TIME: 15\nPROVIDES: x86_64: libnghttp3.so.9\n")
+            cmds = []
+
+            def run(cmd, **kwargs):
+                cmds.append(cmd)
+                if "=net-libs/nghttp3-1.18.1" in cmd:
+                    pkg(r, "net-libs", "nghttp3-1.18.1", ["obj /usr/lib64/libnghttp3.so.9 abc 1\n"])
+                    open(os.path.join(r, "usr/lib64/libnghttp3.so.9"), "w").write("x")
+                return subprocess.CompletedProcess(cmd, 0, "")
+            with patch.object(m.subprocess, "run", run):
+                self.assertEqual(m.main(["--root", r, "--quiet"]), 0)
+            self.assertEqual(m.broken_consumers(r), {})
+            self.assertEqual(len(cmds), 1)                                    # the provider alone fixed it: no consumer reinstall, no with-deps run
+            self.assertIn("--nodeps", cmds[0])
+            self.assertIn("--usepkgonly", cmds[0])
+            self.assertEqual(cmds[0][-1], "=net-libs/nghttp3-1.18.1")        # the newest build that still provides the soname the consumer needs
+
 
 if __name__ == "__main__":
     unittest.main()

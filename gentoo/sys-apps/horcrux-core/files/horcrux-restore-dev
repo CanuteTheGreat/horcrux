@@ -168,8 +168,9 @@ def needed(cands, builds, deps_of):
     return want
 
 
-def broken_consumers(root):
-    """{cat/pkg: cat/pkg-ver} of installed packages whose binaries need a shared library (NEEDED.ELF.2 of the package database) that no installed
+def missing_libs(root):
+    """{soname: {cat/pkg-ver}}: shared libraries that installed packages need (NEEDED.ELF.2) and no installed package provides on disk.
+    Used by broken_consumers. Originally: {cat/pkg: cat/pkg-ver} of installed packages whose binaries need a shared library (NEEDED.ELF.2 of the package database) that no installed
     package provides on disk any more. Restoring the headers of a library from the binhost installs the binhost's NEWER version, and the old soname goes
     with it: nightly 13186 lost libnghttp3.so.9 that way and net-misc/curl (so git-remote-https, so every later `emaint sync`) stopped working until
     the real update, which never got to run"""
@@ -205,13 +206,72 @@ def broken_consumers(root):
                     p = entry_path(ln)
                     if p and os.path.basename(p) in need and os.path.basename(p) not in provided and os.path.lexists(os.path.join(root, p.lstrip("/"))):
                         provided.add(os.path.basename(p))
+    return {so: pvs for so, pvs in need.items() if so not in provided}
+
+
+def broken_consumers(root):
+    """{cat/pkg: cat/pkg-ver} of installed packages that need a shared library no installed package provides (see missing_libs)"""
     out = {}
-    for so, pvs in need.items():
-        if so not in provided:
-            for pv in pvs:
-                m = re.match(r"(.*?)-(\d[^-]*(?:-r\d+)?)$", pv)
-                out[m.group(1) if m else pv] = pv
+    for pvs in missing_libs(root).values():
+        for pv in pvs:
+            m = re.match(r"(.*?)-(\d[^-]*(?:-r\d+)?)$", pv)
+            out[m.group(1) if m else pv] = pv
     return out
+
+
+def binhost_providers(root, sonames):
+    """{soname: '=cat/pkg-ver'}: the newest binary package the cached binhost indexes (var/cache/edb/binhost/**/Packages, PROVIDES lines) list as providing each soname"""
+    want, best = set(sonames), {}
+    for dp, _dirs, files in os.walk(os.path.join(root, "var/cache/edb/binhost")):
+        if "Packages" not in files:
+            continue
+        cpv, prov, bt = None, [], 0
+
+        def flush():
+            for so in want.intersection(prov):
+                if cpv and (so not in best or bt >= best[so][0]):
+                    best[so] = (bt, "=" + cpv)
+        with open(os.path.join(dp, "Packages"), errors="replace") as f:
+            for ln in f:
+                if not ln.strip():
+                    flush()
+                    cpv, prov, bt = None, [], 0
+                elif ln.startswith("CPV: "):
+                    cpv = ln[5:].strip()
+                elif ln.startswith("PROVIDES:"):
+                    prov = [t for t in ln.split(":", 1)[1].split() if not t.endswith(":")]
+                elif ln.startswith("BUILD_TIME:"):
+                    try:
+                        bt = int(ln.split(":", 1)[1])
+                    except ValueError:
+                        pass
+            flush()
+    return {so: v[1] for so, v in best.items()}
+
+
+
+
+def repair_consumers(fix, say, root, a_root):
+    """Put installed packages whose shared library went missing back on a consistent set of binaries. Three steps, each only if the previous left something broken:
+      1. the PROVIDER of every missing soname, found in the binhost indexes (a newer libcurl wants libnghttp3.so.9 from net-libs/nghttp3, which a `--nodeps`
+         restore never fetched; reinstalling the consumer cannot give it back), installed alone from its binary;
+      2. the consumers themselves from the binhost (the old behaviour: they were built against the library that came with the restore);
+      3. the consumers with their dependencies, binaries only.
+    Returns True when none of `fix` is broken afterwards."""
+    def left():
+        return set(broken_consumers(root)) & set(fix)
+    base = ["emerge", "--oneshot", "--usepkg", "--getbinpkg", "--keep-going", "--color=n", "--nospinner", "--quiet-build=y"]
+    miss = {so: pvs for so, pvs in missing_libs(root).items() if any(re.sub(r"-\d.*$", "", pv) in fix for pv in pvs)}
+    prov = binhost_providers(root, miss)
+    if prov:
+        say("missing " + ", ".join(sorted(miss)) + ": installing " + " ".join(sorted(set(prov.values()))))
+        subprocess.run(base + ["--nodeps", "--usepkgonly"] + sorted(set(prov.values())))
+    if left():
+        subprocess.run(base + ["--nodeps"] + [a2 for cp in fix for a2 in slot_atoms(a_root, cp)])
+    if left():
+        say("still broken after the provider and consumer reinstall, trying the consumers with their dependencies: " + " ".join(sorted(left())))
+        subprocess.run(base + ["--usepkgonly"] + [a2 for cp in sorted(left()) for a2 in slot_atoms(a_root, cp)])
+    return not left()
 
 
 def portage_deps():
@@ -262,6 +322,13 @@ def main(argv=None):
     rc = 0
     try:
         broken_before = set(broken_consumers(a.root)) if not a.dry_run else set()
+        if broken_before:
+            # an earlier run that was interrupted (ssh dropped, the sync killed, power loss) left packages without a library they need: nightly 15251 lost
+            # libnghttp3.so.9 that way and git-remote-https, so every later `emaint sync`, stayed broken until someone repaired it by hand. Repair first.
+            say("installed packages already miss a shared library (an interrupted restore?), repairing from the binhost: " + " ".join(sorted(broken_before)))
+            if not repair_consumers(sorted(broken_before), say, a.root, a.root):
+                say("repair incomplete: " + " ".join(sorted(broken_consumers(a.root))))
+            broken_before = set(broken_consumers(a.root))
         cands = candidates(a.root)
         a_root = a.root
         base_db = os.path.join(a.root, "var/db/pkg")
@@ -338,11 +405,9 @@ def main(argv=None):
             if not fix:
                 break
             say("installed packages that lost a shared library to the restore, reinstalled from the binhost: " + " ".join(fix))
-            p = subprocess.run(["emerge", "--oneshot", "--nodeps", "--usepkg", "--getbinpkg", "--keep-going", "--color=n", "--nospinner", "--quiet-build=y"]
-                               + [a2 for cp in fix for a2 in slot_atoms(a_root, cp)])
-            if p.returncode != 0:
-                say(f"consumer reinstall: emerge returned {p.returncode}")
-                rc = p.returncode
+            if not repair_consumers(fix, say, a.root, a_root):
+                say("consumer reinstall left: " + " ".join(sorted(set(broken_consumers(a.root)) - broken_before)))
+                rc = 1
                 break
     except Exception as e:  # never break the update flow
         say(f"error: {e}")
