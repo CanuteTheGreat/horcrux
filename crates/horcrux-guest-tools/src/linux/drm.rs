@@ -113,7 +113,8 @@ impl Default for Watch {
     }
 }
 
-const DRM_IOCTL_DROP_MASTER: libc::c_ulong = 0x641f;
+// `libc::Ioctl` is c_ulong on glibc and c_int on musl (the release agent is a static musl build)
+const DRM_IOCTL_DROP_MASTER: libc::Ioctl = 0x641f;
 
 /// Drop DRM master on every descriptor `pid` has open on the card (ffmpeg's
 /// kmsgrab). Polls for a short while because the child opens the card a few
