@@ -10,25 +10,23 @@ Horcrux never reads `/etc/shadow`.
 
 Rights come from the user's **system groups** (resolved through NSS):
 
-| Group (default)           | Horcrux role                       | Config key                  |
+| Group (default)           | Horcrux role                       | Setting (Settings page / API) |
 |---------------------------|------------------------------------|-----------------------------|
-| `horcrux-admin`, `wheel`  | `Administrator` (full rights)      | `[auth] admin_groups`       |
-| (none)                    | `VMAdmin` (manage guests)          | `[auth] operator_groups`    |
-| (none)                    | `Auditor` (read-only)              | `[auth] readonly_groups`    |
+| `horcrux-admin`, `wheel`  | `Administrator` (full rights)      | `auth.admin_groups`         |
+| (none)                    | `VMAdmin` (manage guests)          | `auth.operator_groups`      |
+| (none)                    | `Auditor` (read-only)              | `auth.readonly_groups`      |
 
 Users in none of the mapped groups are **denied**. The highest matching role wins. The role is
 re-synced on every login (remove a user from the group and his next login is refused; his web
-sessions are dropped). `root` (uid 0) cannot sign in to the web UI unless `[auth] allow_root = true`
-(`HORCRUX_ALLOW_ROOT_LOGIN=1`). `HORCRUX_ADMIN_GROUPS=a,b` overrides `admin_groups`.
+sessions are dropped). `root` (uid 0) cannot sign in to the web UI unless the setting `auth.allow_root` is on.
+These are run-time settings in the database, not config.toml keys: change them with
+`PUT /api/system/settings/<key>` (`{"value": ...}`; history and revert under `/api/system/settings/history`).
+On the first start after the upgrade the values found in config.toml / `HORCRUX_*` are imported once; later
+values in the file are ignored with a warning. `auth.admin_groups` can never be empty.
 
-```toml
-# /etc/horcrux/config.toml
-[auth]
-admin_groups    = ["horcrux-admin", "wheel"]
-operator_groups = ["hx-operators"]
-readonly_groups = ["hx-viewers"]
-allow_root      = false
-legacy_local_login = true     # old Horcrux-only accounts keep working this release (see Migration)
+```sh
+curl -sk -X PUT -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{"value":["hx-operators"]}' https://node/api/system/settings/auth.operator_groups
 ```
 
 Add a user: `useradd -m -G horcrux-admin alice && passwd alice` (or `gpasswd -a alice horcrux-admin`).
@@ -69,6 +67,6 @@ a separate account store. Create them under that user; they stop working when it
   account can be created.
 * The first time a PAM administrator signs in, the legacy `admin` account is **disabled** automatically.
 * `/var/lib/horcrux/initial-admin-password` (and `/etc/horcrux/admin-password`) are deleted on start.
-* `legacy_local_login = false` turns the old accounts off earlier; the next release removes them.
+* Setting `auth.legacy_local_login` to false turns the old accounts off earlier; the next release removes them.
 * Do not lock yourself out: before upgrading make sure your Linux user is in `wheel` or `horcrux-admin`
   (`id <user>`), then log in once with it.

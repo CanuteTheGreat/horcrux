@@ -29,6 +29,8 @@ use crate::{
 #[derive(Clone)]
 pub struct AppState {
     pub config: Arc<config::HorcruxConfig>,
+    /// Run-time settings from the database (see `horcrux_core::settings`).
+    pub settings: Arc<crate::settings::SettingsStore>,
     pub vm_manager: Arc<VmManager>,
     pub container_manager: Arc<container::ContainerManager>,
     #[cfg(feature = "backup")]

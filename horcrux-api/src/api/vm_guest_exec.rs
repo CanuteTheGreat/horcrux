@@ -251,7 +251,8 @@ async fn guest_exec(
     user: Option<Extension<AuthUser>>,
     Json(req): Json<ExecRequest>,
 ) -> Result<Json<ExecResponse>, ApiError> {
-    let cfg = state.config.guest_exec.clone();
+    let mut cfg = state.config.guest_exec.clone();
+    cfg.enabled = state.settings.guest_exec_enabled();
     let who = user.map(|Extension(u)| u.username);
     if !cfg.enabled {
         return Err(ApiError::NotAvailable {

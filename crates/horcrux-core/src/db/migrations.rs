@@ -220,6 +220,14 @@ pub async fn run_migrations(pool: &SqlitePool) -> Result<()> {
     )
     .await?;
 
+    // Run-time settings store (crate::settings).
+    run_migration(
+        pool,
+        "031_create_settings_tables",
+        MIGRATION_031_CREATE_SETTINGS,
+    )
+    .await?;
+
     Ok(())
 }
 
@@ -1267,4 +1275,23 @@ CREATE TABLE user_prefs (
     updated_at INTEGER NOT NULL,
     FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
 );
+"#;
+
+const MIGRATION_031_CREATE_SETTINGS: &str = r#"
+CREATE TABLE settings (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL,
+    updated_by TEXT NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+CREATE TABLE settings_history (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    key TEXT NOT NULL,
+    old_value TEXT,
+    new_value TEXT,
+    changed_by TEXT NOT NULL,
+    changed_at INTEGER NOT NULL,
+    action TEXT NOT NULL
+);
+CREATE INDEX idx_settings_history_key ON settings_history(key, id);
 "#;

@@ -131,7 +131,22 @@ pub async fn run() -> anyhow::Result<()> {
         .map_err(|e| startup_failure("set up the built-in roles", &e))?;
     middleware::auth::init_jwt_secret(&horcrux_config.paths.data_dir)
         .map_err(|e| startup_failure("set up the token signing secret", &e))?;
-    api::auth::bootstrap_admin(&database, &horcrux_config).await;
+    // Run-time settings: import the old file values once, then the database
+    // is the only source. A failure keeps the last good values / defaults.
+    let settings = Arc::new(crate::settings::SettingsStore::new(
+        &horcrux_config.paths.data_dir,
+    ));
+    match settings.load(database.pool(), &horcrux_config).await {
+        Ok(()) => {
+            for k in crate::settings::moved_keys_in_file(&config::HorcruxConfig::file_text()) {
+                tracing::warn!("config.toml key {k} is ignored: it is a run-time setting now, change it in Settings (/api/system/settings)");
+            }
+        }
+        Err(e) => tracing::warn!(
+            "settings store unavailable ({e}); running with the last good settings or the defaults"
+        ),
+    }
+    api::auth::bootstrap_admin(&database, &horcrux_config, &settings.auth()).await;
 
     let monitoring_manager = Arc::new(MonitoringManager::new());
 
@@ -381,6 +396,7 @@ pub async fn run() -> anyhow::Result<()> {
     ));
     let state = Arc::new(AppState {
         config: horcrux_config.clone(),
+        settings: settings.clone(),
         vm_manager: Arc::new(VmManager::with_database_and_storage_path(
             database.clone(),
             horcrux_config.paths.vm_storage.clone(),
@@ -635,6 +651,7 @@ pub async fn run() -> anyhow::Result<()> {
         .merge(api::hx_console::routes())
         .merge(api::hx_cluster::routes())
         .merge(api::web_listeners::routes())
+        .merge(api::settings::routes())
         .merge(api::system_role::routes())
         .merge(api::vm_import::routes(&state))
         .merge(container_routes())

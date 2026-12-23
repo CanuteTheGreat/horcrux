@@ -724,6 +724,13 @@ impl HorcruxConfig {
         v.get(section)?.get(key).cloned()
     }
 
+    /// Text of the config file in use ("" when there is none).
+    pub fn file_text() -> String {
+        Self::find_config_file()
+            .and_then(|p| std::fs::read_to_string(p).ok())
+            .unwrap_or_default()
+    }
+
     /// Load configuration from a specific file path
     pub fn load_from_file(path: &PathBuf) -> Result<Self, ConfigError> {
         let content = std::fs::read_to_string(path)

@@ -20,8 +20,7 @@ API route.
   `horcrux-admin-groups` on update and after every tree sync for accounts added
   by hand (members of `wheel`/`horcrux-admin`, UID >= 1000).
 - Public self-registration (`POST /api/auth/register`) is **off**. Turn it on
-  only deliberately (`HORCRUX_ALLOW_REGISTRATION=true` or
-  `[auth] allow_registration = true`); such accounts start with no
+  only deliberately (setting `auth.allow_registration`, `PUT /api/system/settings/auth.allow_registration`); such accounts start with no
   permissions at all.
 - Token signing secret: `JWT_SECRET`, or generated once into
   `/var/lib/horcrux/jwt.secret`. All nodes of a cluster need the same

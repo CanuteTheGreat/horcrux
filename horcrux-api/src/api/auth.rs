@@ -181,12 +181,12 @@ fn pam_realm_record() -> RealmRecord {
     }
 }
 
-fn group_map(cfg: &crate::config::HorcruxConfig) -> sysgroups::GroupMap {
+fn group_map(auth: &crate::config::AuthConfig) -> sysgroups::GroupMap {
     sysgroups::GroupMap {
-        admin_groups: cfg.auth.admin_groups.clone(),
-        operator_groups: cfg.auth.operator_groups.clone(),
-        readonly_groups: cfg.auth.readonly_groups.clone(),
-        allow_root: cfg.auth.allow_root,
+        admin_groups: auth.admin_groups.clone(),
+        operator_groups: auth.operator_groups.clone(),
+        readonly_groups: auth.readonly_groups.clone(),
+        allow_root: auth.allow_root,
     }
 }
 
@@ -196,7 +196,11 @@ fn group_map(cfg: &crate::config::HorcruxConfig) -> sysgroups::GroupMap {
 /// Horcrux-only accounts for this release (read-only; the legacy `admin` is
 /// disabled by the first PAM administrator login). The only way a local
 /// account is still created is an explicit `ADMIN_PASSWORD` (test harnesses).
-pub async fn bootstrap_admin(db: &crate::db::Database, cfg: &crate::config::HorcruxConfig) {
+pub async fn bootstrap_admin(
+    db: &crate::db::Database,
+    cfg: &crate::config::HorcruxConfig,
+    auth: &crate::config::AuthConfig,
+) {
     let pool = db.pool();
     // the pre-PAM first-run password file is a plaintext secret: never leave it behind
     let _ = std::fs::remove_file(cfg.paths.data_dir.join("initial-admin-password"));
@@ -220,13 +224,13 @@ pub async fn bootstrap_admin(db: &crate::db::Database, cfg: &crate::config::Horc
                 .count()
         });
         if let Ok(k) = legacy {
-            if k > 0 && cfg.auth.legacy_local_login {
+            if k > 0 && auth.legacy_local_login {
                 tracing::warn!(
                     "MIGRATION: {} legacy Horcrux-only account(s) still enabled (read-only this release). \
                      Log in with a system user in group(s) {:?}; the legacy 'admin' is disabled once that works. \
-                     Set [auth] legacy_local_login = false to refuse legacy logins now.",
+                     Turn off auth.legacy_local_login in Settings to refuse legacy logins now.",
                     k,
-                    cfg.auth.admin_groups
+                    auth.admin_groups
                 );
             }
         }
@@ -235,7 +239,7 @@ pub async fn bootstrap_admin(db: &crate::db::Database, cfg: &crate::config::Horc
     let Some(pw) = explicit else {
         tracing::info!(
             "No Horcrux-only accounts: sign in with a system user in group(s) {:?} (PAM service 'horcrux')",
-            cfg.auth.admin_groups
+            auth.admin_groups
         );
         return;
     };
@@ -676,7 +680,7 @@ async fn pam_login_checked(
     password: &str,
 ) -> Result<User, &'static str> {
     let pool = state.database.pool();
-    let map = group_map(&state.config);
+    let map = group_map(&state.settings.auth());
     let n = name.to_string();
     let found = tokio::task::spawn_blocking(move || sysgroups::lookup(&n))
         .await
@@ -827,7 +831,7 @@ async fn login_inner(
         }
     };
 
-    let legacy_ok = state.config.auth.legacy_local_login;
+    let legacy_ok = state.settings.auth().legacy_local_login;
     let legacy_check = |pw: String, nm: String| async move {
         let found = store::find_user(pool, &nm)
             .await
@@ -1097,7 +1101,7 @@ struct RegisterBody {
 /// Public self-registration. Off by default; when an operator turns it on,
 /// the new account has no permissions until an administrator grants some.
 async fn register(State(state): St, Json(req): Json<RegisterBody>) -> ApiResult<StatusCode> {
-    if !crate::auth::registration_enabled(state.config.auth.allow_registration) {
+    if !crate::auth::registration_enabled(state.settings.auth().allow_registration) {
         return Err(ApiError::Forbidden(
             "self-registration is disabled; ask an administrator for an account".into(),
         ));
@@ -1130,7 +1134,7 @@ async fn login_realms(State(state): St) -> ApiResult<Json<Value>> {
     let mut out =
         vec![json!({"name": PAM_REALM, "type": "pam", "comment": "System users (Linux accounts)"})];
     // the legacy Horcrux-only store is only offered while it is still accepted and has accounts
-    if state.config.auth.legacy_local_login
+    if state.settings.auth().legacy_local_login
         && store::list_user_records(state.database.pool())
             .await?
             .iter()
