@@ -47,6 +47,10 @@ concurrency:
   group: "latest:iso-guard@${{ github.ref }}"
   cancel-in-progress: true
 
+# read-only checkout token: this workflow pushes and publishes nothing with it
+permissions:
+  contents: read
+
 jobs:
   guard:
     name: ISO guard (cheap checks)

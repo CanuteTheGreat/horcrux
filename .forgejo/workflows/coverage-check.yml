@@ -3,6 +3,10 @@ name: coverage-check
 on:
   push:
   pull_request:
+# read-only checkout token: this workflow pushes and publishes nothing with it
+permissions:
+  contents: read
+
 jobs:
   coverage:
     runs-on: colo-light-x86_64

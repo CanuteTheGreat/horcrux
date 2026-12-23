@@ -8,6 +8,10 @@ on:
       - 'gentoo/sys-apps/horcrux-core/**'
   workflow_dispatch:
 
+# read-only checkout token: this workflow pushes and publishes nothing with it
+permissions:
+  contents: read
+
 jobs:
   watchdog:
     runs-on: kvm-x86_64

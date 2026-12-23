@@ -30,6 +30,10 @@ env:
   CARGO_TERM_COLOR: always
   RUST_BACKTRACE: 1
 
+# read-only checkout token: this workflow pushes and publishes nothing with it
+permissions:
+  contents: read
+
 jobs:
   stress-test:
     name: Concurrent VM/container fleet + isolation + failure-injection + load test

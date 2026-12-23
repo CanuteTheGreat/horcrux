@@ -34,6 +34,10 @@ env:
   RW_CACHE_PIN: ${{ vars.RW_CACHE_PIN }}
   CARGO_TERM_COLOR: always
 
+# read-only checkout token: this workflow pushes and publishes nothing with it
+permissions:
+  contents: read
+
 jobs:
   incus-vm-console:
     name: Incus VM serial + SPICE consoles (real KVM)

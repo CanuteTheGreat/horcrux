@@ -21,6 +21,10 @@ concurrency:
   group: "replace:${{ github.workflow }}@${{ github.ref }}"
   cancel-in-progress: false
 
+# read-only checkout token: this workflow pushes and publishes nothing with it
+permissions:
+  contents: read
+
 jobs:
   occlumency-nested:
     name: vfio claim under a vIOMMU + role preflight on real sysfs (KVM)
