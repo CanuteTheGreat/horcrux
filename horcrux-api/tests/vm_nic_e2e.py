@@ -232,11 +232,18 @@ check(status == 200 and disk_limits(qsock) == (0, 0, 0, 0),
       "a throttle of zeros replaces and clears the limits live")
 call("PUT", f"/vms/{VM}/disks/0", {"throttle": {"bps_rd": 104857600, "bps_wr": 41943040}})
 
+# A running VM's edits are kept as pending changes (never refused, never lost).
 hw2 = dict(hw, nets=[])
-status, _ = call("PUT", f"/vms/{VM}/config", {"hardware": hw2}, ok=None)
-check(status == 409, "removing a NIC while running is refused (409)")
-status, _ = call("PUT", f"/vms/{VM}/config", {"memory": 256}, ok=None)
-check(status == 409, "changing memory while running is refused (409)")
+status, body = call("PUT", f"/vms/{VM}/config", {"hardware": hw2}, ok=None)
+pend = (body.get("apply") or {}).get("pending_restart") or []
+check(status == 200 and any("nets" in json.dumps(x) for x in pend),
+      "removing a NIC while running is stored as pending (applies at next start)")
+status, body = call("PUT", f"/vms/{VM}/config", {"memory": 256}, ok=None)
+pend = (body.get("apply") or {}).get("pending_restart") or []
+check(status == 200 and "memory" in json.dumps(pend),
+      "changing memory while running is stored as pending")
+status, _ = call("DELETE", f"/vms/{VM}/pending", ok=None)
+check(status in (200, 204), "reverting all pending changes")
 
 # --- Power actions -------------------------------------------------------------
 status, body = call("POST", f"/vms/{VM}/reset", {})
