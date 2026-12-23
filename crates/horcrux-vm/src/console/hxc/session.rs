@@ -146,6 +146,13 @@ pub struct SessionStats {
     pub link_estimate_kbps: Option<u32>,
     /// What adaptation currently sends.
     pub target: Option<abr::Target>,
+    /// Video actually sent over the last stats interval (kbit/s).
+    pub sent_kbps: Option<u32>,
+    /// The sender is not filling the pipe (a still picture sends next to
+    /// nothing): congestion control can only measure what is sent, so the
+    /// estimate says nothing about the link and must not be reported as its
+    /// limit.
+    pub app_limited: bool,
     /// Round trip and loss reported by the client's receiver reports.
     pub rtt_ms: Option<f64>,
     pub loss_pct: Option<f64>,
@@ -1853,11 +1860,13 @@ async fn transport(
         serde_json::json!({"t": "link", "path": stats.path, "estimate_kbps": stats.link_estimate_kbps,
             "usable_kbps": stats.link_estimate_kbps.map(|e| abr::usable_kbps(e, wan.headroom_pct)),
             "target": stats.target, "uplink_kbps": wan.uplink_kbps, "rtt_ms": stats.rtt_ms,
+            "sent_kbps": stats.sent_kbps, "app_limited": stats.app_limited,
             "loss_pct": stats.loss_pct, "adaptive": wan.adaptive && !stats.target.is_some_and(|t| t.manual)})
         .to_string()
     };
 
     let mut inline_timeouts = 0u32;
+    let mut sent_mark: (Instant, u64) = (Instant::now(), 0);
     let reason = loop {
         // Drain str0m's output until it asks for a timeout.
         let timeout = loop {
@@ -2493,8 +2502,21 @@ async fn transport(
                 {
                     break "the VM stopped".to_string();
                 }
-                if let Ok(s) = ctx.stats.lock() {
+                if let Ok(mut s) = ctx.stats.lock() {
+                    let dt = sent_mark.0.elapsed().as_secs_f64();
+                    if dt >= 1.0 {
+                        let kbps = (s.bytes_sent.saturating_sub(sent_mark.1) as f64 * 8.0 / dt / 1000.0) as u32;
+                        sent_mark = (Instant::now(), s.bytes_sent);
+                        let limited = abr::is_app_limited(kbps, s.target.map(|t| t.kbps));
+                        let flipped = s.app_limited != limited;
+                        s.sent_kbps = Some(kbps);
+                        s.app_limited = limited;
+                        if flipped {
+                            pending_ctl.push(link_msg(&s));
+                        }
+                    }
                     let msg = serde_json::json!({"t": "stats", "frames": s.frames_sent, "bytes": s.bytes_sent,
+                        "sent_kbps": s.sent_kbps, "app_limited": s.app_limited,
                         "encode_ms": s.encode_ms_avg, "codec": s.codec, "encoder": s.encoder,
                         "width": s.guest_width, "height": s.guest_height, "path": s.path,
                         "estimate_kbps": s.link_estimate_kbps, "target": s.target,

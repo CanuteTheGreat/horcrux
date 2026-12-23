@@ -1,5 +1,6 @@
 //! Reusable components.
 pub mod not_found;
+pub mod product_version;
 pub mod sandbox;
 mod unavailable;
 pub mod vm_power;
