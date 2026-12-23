@@ -113,7 +113,7 @@ class Serial:
         self.s.send((ROOT_PW + "\n").encode())
         self.expect(r"[#$] $", 60, poke="\n")
         # no echo, no bracketed-paste codes: command output reads plain
-        self.s.send(b"stty -echo; bind 'set enable-bracketed-paste off'\n")
+        self.s.send(b"stty -echo; bind 'set enable-bracketed-paste off'; dmesg -n 1\n")
         self.read(2)
 
     def run(self, cmd, secs=60):
@@ -220,8 +220,12 @@ def scenario(machine):
     # 3. disk
     st, r = api("POST", f"/vms/{vm}/changes", {"set": {"disks.1": {"size_gb": 1, "bus": "virtio"}}})
     check(st == 200 and r["applied"] == ["disks.1"], f"disk applied live ({st} {r if st >= 300 else ''})")
-    rc, t = g.run("lsblk -dn -o NAME,SIZE | grep -E '^vdb'")
-    check(rc == 0 and "1G" in t, f"guest sees the new disk: {t!r}")
+    def sees_disk():
+        # the kernel prints PCI messages on the serial console: only trust lsblk's own line
+        rc, t = g.run("lsblk -dn -o NAME,SIZE | grep -E '^vdb '")
+        return rc == 0 and "1G" in t
+    wait_for("guest sees the new disk", 60, sees_disk)
+    check(True, "guest sees the new disk without a restart")
     rc, t = g.run("mkfs.ext4 -q /dev/vdb && mount /dev/vdb /mnt && echo hello > /mnt/f && sync && cat /mnt/f && umount /mnt", 120)
     check(rc == 0 and "hello" in t, "the new disk takes a file system and data")
     PROVED.add("disk")
@@ -229,9 +233,12 @@ def scenario(machine):
     # 4. network card on a second bridge
     st, r = api("POST", f"/vms/{vm}/changes", {"set": {"hardware.nets.1": {"model": "virtio", "bridge": "hxbr1"}}})
     check(st == 200 and r["applied"] == ["hardware.nets.1"], f"card applied live ({st} {r if st >= 300 else ''})")
-    rc, t = g.run("ls /sys/class/net")
-    nics = [n for n in t.split() if n != "lo"]
-    check(len(nics) == 2, f"guest sees 2 network cards: {nics}")
+    def nic_count():
+        # count in the guest (kernel messages on the serial console would pollute a listing)
+        rc, t = g.run("ls /sys/class/net | grep -vc '^lo$'")
+        return t.strip().splitlines()[-1].strip() == "2" if t.strip() else False
+    wait_for("guest sees 2 network cards", 60, nic_count)
+    check(True, "guest sees 2 network cards without a restart")
     rc, t = g.run("for n in $(ls /sys/class/net | grep -v lo); do ip -4 addr show $n | grep -q 'inet 10.77' || echo NEW:$n; done")
     new = re.search(r"NEW:(\S+)", t).group(1)
     rc, t = g.run(f"ip addr add 10.78.0.50/24 dev {new} && ip link set {new} up && sleep 2 && "
