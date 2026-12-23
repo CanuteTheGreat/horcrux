@@ -44,6 +44,16 @@ cost() {  # measured minutes per test on KVM (run 42276, loaded host), x6 under 
 want() {
   if [ "$PLANNING" = 1 ]; then echo "$(cost "$1") $1" >> "$PLAN"; return 1; fi
   if [ "$PHASE" = test ]; then case " $MYTESTS " in *" $1 "*) ;; *) return 1 ;; esac; fi
+  # Stop at the first fatal failure (owner 2026-12-23: 60 h/day went to nightly image runs that fail; one shard kept running 3 more hours
+  # after its first red test). Once a test of this process failed the run is red whatever the rest does, and publish fails because a
+  # planned test did not run, so the remaining tests are not started. On by default in CI test shards and CI nightly/dispatch runs
+  # (never for a v* tag release, never locally); ISO_STOP_AT_FIRST_FAIL=0 runs the whole plan to collect every failure.
+  if [ "${ISO_STOP_AT_FIRST_FAIL:-auto}" = auto ]; then
+    if [ -n "${GITHUB_ACTIONS:-}" ] && [ "${GITHUB_REF_TYPE:-}" != tag ] && { [ "$PHASE" = test ] || [ "$PHASE" = all ]; }; then ISO_STOP_AT_FIRST_FAIL=1; else ISO_STOP_AT_FIRST_FAIL=0; fi
+  fi
+  if [ "$ISO_STOP_AT_FIRST_FAIL" = 1 ] && [ "$result" = fail ]; then
+    echo "::notice::not running $1: stopped at the first failure ($failed_step); ISO_STOP_AT_FIRST_FAIL=0 runs the whole plan"; return 1
+  fi
   RAN="$RAN $1"; return 0
 }
 # write this phase's result + its (small) evidence for the publish job, then end the process
