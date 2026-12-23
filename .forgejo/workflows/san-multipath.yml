@@ -61,8 +61,17 @@ jobs:
           f=$(mktemp); if [ -n '${{ vars.RW_CACHE_PIN }}' ] && [ -n '${{ vars.RW_CACHE_HUB_HTTPS }}' ] && curl -fsS -m 10 -k --pinnedpubkey '${{ vars.RW_CACHE_PIN }}' -o "$f" 'https://${{ vars.RW_CACHE_HUB_HTTPS }}/ci/apt-mirror.sh'; then sh "$f" || true; else echo "rw-apt-mirror: hub script not fetched (unverified), skipped"; fi; rm -f "$f"
       - name: Install build tools and QEMU
         run: |
-          sudo apt-get update
-          sudo apt-get install -y build-essential libvirt-dev libpam0g-dev qemu-system-x86 qemu-utils openssh-client
+          # The build-cache hub apt mirror can go away mid-job (index fetched, then every .deb "Unable to connect").
+          # Retry the whole install; after a failed attempt point apt back at the public Ubuntu archive (apt resumes).
+          APT_OPTS="-o Acquire::Retries=3 -o Acquire::http::Timeout=20"
+          ok=0
+          for attempt in 1 2 3; do
+            if sudo apt-get $APT_OPTS update && sudo timeout 600 apt-get $APT_OPTS install -y build-essential libvirt-dev libpam0g-dev qemu-system-x86 qemu-utils openssh-client; then ok=1; break; fi
+            echo "::warning::apt attempt $attempt failed; falling back to the public Ubuntu archive"
+            sudo sh -c 'for f in /etc/apt/sources.list /etc/apt/sources.list.d/*.sources /etc/apt/sources.list.d/*.list; do [ -f "$f" ] && sed -i "s#http://10\.1\.10\.103:8088/ubuntu#http://archive.ubuntu.com/ubuntu#g" "$f"; done; true'
+            sleep $((attempt * 10))
+          done
+          [ "$ok" = 1 ] || { echo "apt install failed after 3 attempts" >&2; exit 1; }
           ls -l /dev/kvm
 
       - name: Cache cargo registry
