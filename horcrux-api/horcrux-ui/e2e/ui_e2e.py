@@ -715,7 +715,8 @@ def sec_container_events(page, context):
     docker("stop", "-t", "1", EV_CT, check=True)
     ev = page.locator("#events-table tbody tr", has_text=EV_CT).filter(has_text="die")
     expect(ev.first).to_be_visible(timeout=30000)
-    expect(ev.first.locator("td").first).to_have_text(re.compile(r"^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d UTC$"))
+    # times follow the browser's own zone and clock style (e.g. "12/23/2026, 12:28:35 PM UTC"), named zone included
+    expect(ev.first.locator("td").first).to_have_text(re.compile(r"^\d{1,4}[/.-]\d{1,2}[/.-]\d{1,4},? \d{1,2}:\d\d:\d\d(\s?[AP]M)?\s+\S+$", re.I))
     docker("rm", "-f", EV_CT)
 
 
@@ -812,8 +813,9 @@ def sec_vm_snapshot(page, context):
     srow = page.locator("tr[data-snapshot-name='e2e-snap']")
     expect(srow.locator(".snapshot-parent")).to_have_text("-")
     srow.get_by_role("button", name="Restore").click()  # confirm accepted by the dialog handler
-    expect(page.locator("#snapshot-notice")).to_contain_text("rolled back to snapshot e2e-snap",
-                                                             timeout=60000)
+    # the notice names the snapshot and says what was really rolled back (disks, settings, memory)
+    expect(page.locator("#snapshot-notice")).to_contain_text("snapshot e2e-snap", timeout=60000)
+    expect(page.locator("#snapshot-notice")).to_contain_text("Rolled back")
     page.get_by_role("button", name="Create Snapshot").click()
     page.fill("#snap-name", "e2e-snap2")
     page.locator("#snap-submit").click()
