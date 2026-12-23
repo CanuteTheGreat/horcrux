@@ -59,6 +59,7 @@ mod storage_volume_tests;
 mod user_prefs_tests;
 mod vm_clone_tests;
 mod vm_create_form_tests;
+mod vm_os_type_tests;
 mod vm_pending_tests;
 mod vm_snapshot_settings_tests;
 mod webhook_events_tests;

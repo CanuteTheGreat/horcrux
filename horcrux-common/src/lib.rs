@@ -6,6 +6,8 @@ pub mod console;
 pub mod guest_secrets;
 pub mod lxc;
 pub mod memory;
+pub mod os_type;
+pub use os_type::OsKind;
 pub mod pci_layout;
 pub mod pentest;
 pub mod power_ops;
@@ -527,6 +529,10 @@ pub enum BootDevice {
 /// Per-VM hardware beyond CPU/memory/disk/display.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
 pub struct VmHardware {
+    /// Guest OS type chosen at creation (sets the device models and
+    /// firmware, see `os_type`); informational afterwards.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub os_type: Option<os_type::OsKind>,
     /// Network cards (net0, net1, ...). Empty = no network at all.
     #[serde(default)]
     pub nets: Vec<VmNic>,

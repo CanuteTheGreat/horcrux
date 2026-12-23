@@ -710,6 +710,7 @@ pub fn compose(
         .unwrap_or_else(|| format!("vm-{}", chrono::Utc::now().timestamp()));
 
     let mut hw = VmHardware {
+        os_type: Some(horcrux_common::OsKind::Windows11),
         nets: bridge
             .into_iter()
             .map(|b| VmNic {

@@ -415,6 +415,31 @@ pub async fn create_vm(config: VmConfig) -> Result<VmConfig, ApiError> {
     post_json("/vms", &config).await
 }
 
+/// Create a QEMU VM with an OS type (`linux`, `windows11`, `windows_server`,
+/// `other`): the server sets machine, firmware, TPM, disk and network models.
+pub async fn create_vm_with_os(
+    config: VmConfig,
+    os: horcrux_common::OsKind,
+) -> Result<VmConfig, ApiError> {
+    let mut body = serde_json::to_value(&config).map_err(|e| ApiError {
+        message: e.to_string(),
+    })?;
+    body["os_type"] = serde_json::to_value(os).unwrap_or_default();
+    post_json("/vms", &body).await
+}
+
+/// `GET /api/vms/os-types`: only what the form shows beyond the shared type.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct OsTypes {
+    /// Path of the virtio-win driver disc in the ISO library, if any.
+    #[serde(default)]
+    pub drivers_iso: Option<String>,
+}
+
+pub async fn get_os_types() -> Result<OsTypes, ApiError> {
+    fetch_json("/vms/os-types").await
+}
+
 /// Create an LXD/Incus VM from an instance image (`debian/12`,
 /// `images:alpine/3.20`, or a local alias).
 pub async fn create_vm_from_image(config: VmConfig, image: &str) -> Result<VmConfig, ApiError> {

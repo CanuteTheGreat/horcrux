@@ -1003,6 +1003,7 @@ fn vm_routes() -> Router<Arc<AppState>> {
         .route("/api/vms", get(list_vms))
         .route("/api/vms/next-id", get(get_next_vm_id))
         .route("/api/vms", post(create_vm))
+        .route("/api/vms/os-types", get(list_os_types))
         .route("/api/vms/:id", get(get_vm))
         .route("/api/vms/:id/start", post(start_vm))
         .route("/api/vms/:id/stop", post(stop_vm))
@@ -2110,6 +2111,36 @@ struct CreateVmRequest {
     config: VmConfig,
     #[serde(default)]
     image: Option<String>,
+    /// Guest OS type: sets machine, firmware, TPM, disk and network models
+    /// (`GET /api/vms/os-types`). Absent or `other` = used as sent.
+    #[serde(default)]
+    os_type: Option<horcrux_common::OsKind>,
+    /// Windows types: attach the virtio-win driver disc (default true;
+    /// ignored when no such ISO is in the library).
+    #[serde(default)]
+    attach_drivers: Option<bool>,
+}
+
+/// `GET /api/vms/os-types`: the OS types of VM creation and what each sets.
+async fn list_os_types(State(state): State<Arc<AppState>>) -> Json<serde_json::Value> {
+    let drivers = api::vm_hw::find_drivers_iso(&state).await;
+    let types: Vec<_> = horcrux_common::OsKind::ALL
+        .iter()
+        .map(|k| {
+            let (min_mem, min_disk) = k.minimum();
+            serde_json::json!({
+                "id": k.id(), "label": k.label(), "summary": k.summary(),
+                "windows": k.is_windows(),
+                "min_memory_mb": min_mem, "min_disk_gb": min_disk,
+                "drivers_disc": k.is_windows().then_some(drivers.is_some()),
+            })
+        })
+        .collect();
+    Json(serde_json::json!({
+        "types": types,
+        "drivers_iso": drivers,
+        "drivers_hint": "Add virtio-win.iso to the ISO library (ISO page > download) to have it attached to new Windows VMs.",
+    }))
 }
 
 async fn create_vm(
@@ -2118,6 +2149,15 @@ async fn create_vm(
     Json(mut payload): Json<CreateVmRequest>,
 ) -> Result<(StatusCode, Json<VmConfig>), ApiError> {
     let vm_name = payload.config.name.clone();
+    if let Some(kind) = payload.os_type {
+        let drivers = if kind.is_windows() && payload.attach_drivers.unwrap_or(true) {
+            api::vm_hw::find_drivers_iso(&state).await
+        } else {
+            None
+        };
+        horcrux_common::os_type::apply_os_preset(&mut payload.config, kind, drivers.as_deref())
+            .map_err(ApiError::BadRequest)?;
+    }
     // Disks placed on a storage pool: resolve the pool to its directory.
     api::storage_volumes::place_vm_disks(&state, &mut payload.config).await?;
     // Bridges exist on this host, the ISO is in the ISO library.

@@ -78,6 +78,15 @@ pub fn VmCreate() -> impl IntoView {
     });
     let id_problem = move || vm_id_problem(&vm_id.get(), &existing_ids.get());
     let name_problem = move || vm_name_problem(&name.get());
+    // Guest OS type: the server sets machine, firmware, TPM and the disk and
+    // network models from it (Windows gets drivers-free ones plus the driver disc).
+    let os_type = create_rw_signal(horcrux_common::OsKind::Linux);
+    let drivers_iso = create_rw_signal(None::<String>);
+    spawn_local(async move {
+        if let Ok(t) = api::get_os_types().await {
+            drivers_iso.set(t.drivers_iso);
+        }
+    });
     let cpus = create_rw_signal(2u64);
     let memory = create_rw_signal(2048u64);
     let disk_size = create_rw_signal(32u64);
@@ -233,6 +242,9 @@ pub fn VmCreate() -> impl IntoView {
         // LXD/Incus VMs are created from an instance image; QEMU VMs get a
         // disk image imported after creation.
         let instance = matches!(config.hypervisor, VmHypervisor::Lxd | VmHypervisor::Incus);
+        let os_for_qemu = (matches!(config.hypervisor, VmHypervisor::Qemu)
+            && config.architecture == VmArchitecture::X86_64)
+            .then(|| os_type.get_untracked());
         let already = created_id.get_untracked();
         spawn_local(async move {
             let result = match &already {
@@ -240,7 +252,10 @@ pub fn VmCreate() -> impl IntoView {
                 None if instance && !image.is_empty() => {
                     api::create_vm_from_image(config, &image).await
                 }
-                None => api::create_vm(config).await,
+                None => match os_for_qemu {
+                    Some(os) => api::create_vm_with_os(config, os).await,
+                    None => api::create_vm(config).await,
+                },
             };
             if let Ok(vm) = &result {
                 set_created_id.set(Some(vm.id.clone()));
@@ -361,6 +376,36 @@ pub fn VmCreate() -> impl IntoView {
                         <option value="ppc64le">"ppc64le (PowerPC)"</option>
                     </select>
                 </div>
+
+                <Show when=move || matches!(hypervisor.get(), VmHypervisor::Qemu) && architecture.get() == VmArchitecture::X86_64>
+                    <div class="form-group">
+                        <label for="vm-os-type">"Operating system"</label>
+                        <select id="vm-os-type" on:change=move |ev| {
+                            let os = match event_target_value(&ev).as_str() {
+                                "windows11" => horcrux_common::OsKind::Windows11,
+                                "windows_server" => horcrux_common::OsKind::WindowsServer,
+                                "other" => horcrux_common::OsKind::Other,
+                                _ => horcrux_common::OsKind::Linux,
+                            };
+                            // Start from sizes the OS installs with.
+                            let (min_mem, min_disk) = os.minimum();
+                            if memory.get_untracked() < min_mem { memory.set(min_mem); }
+                            if disk_size.get_untracked() < min_disk { disk_size.set(min_disk); }
+                            os_type.set(os);
+                        }>
+                            {horcrux_common::OsKind::ALL.iter().map(|k| view! {
+                                <option value=k.id() selected=move || os_type.get() == *k>{k.label()}</option>
+                            }).collect_view()}
+                        </select>
+                        <p class="hint" id="vm-os-summary">{move || os_type.get().summary()}</p>
+                        <Show when=move || os_type.get().is_windows()>
+                            <p class="hint" id="vm-os-drivers">{move || match drivers_iso.get() {
+                                Some(p) => format!("Driver disc attached as a second CD-ROM: {p}"),
+                                None => "No virtio-win.iso in the ISO library: Windows installs anyway (its disk and network card need no driver); add the disc on the ISO page to switch to virtio later.".to_string(),
+                            }}</p>
+                        </Show>
+                    </div>
+                </Show>
 
                 <crate::components::ResourceSlider label="CPUs" id="vm-cpus" value=cpus
                     steps=Signal::derive(move || crate::components::cpu_steps(host_options.get().map(|o| o.host.cpus).unwrap_or(4)))

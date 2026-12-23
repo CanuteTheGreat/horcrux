@@ -612,6 +612,18 @@ fn partial_path(target: &FsPath) -> PathBuf {
     target.with_file_name(format!(".{name}.part"))
 }
 
+/// Path of the virtio-win driver disc in the ISO library, if there is one.
+pub async fn find_drivers_iso(state: &AppState) -> Option<String> {
+    let mut found: Vec<IsoFile> = scan_isos(state)
+        .await
+        .into_iter()
+        .filter(|i| i.name.to_lowercase().starts_with("virtio-win") && !i.downloading)
+        .collect();
+    // "virtio-win.iso" before a versioned name
+    found.sort_by_key(|i| (i.name.len(), i.name.clone()));
+    found.into_iter().next().map(|i| i.path)
+}
+
 async fn scan_isos(state: &AppState) -> Vec<IsoFile> {
     let mut out: Vec<IsoFile> = Vec::new();
     for (root, storage, storage_name) in iso_sources(state).await {
