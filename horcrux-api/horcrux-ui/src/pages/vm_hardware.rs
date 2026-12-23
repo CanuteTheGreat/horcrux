@@ -310,7 +310,7 @@ pub fn HardwareFields(
                             .collect();
                         if let Some(c) = &current {
                             if !isos.iter().any(|i| &i.path == c) {
-                                isos.push(api::IsoFile { name: c.clone(), path: c.clone(), size: 0, downloading: false, error: None, storage: String::new(), storage_name: String::new() });
+                                isos.push(api::IsoFile { name: c.clone(), path: c.clone(), size: 0, downloading: false, error: None, storage: String::new(), storage_name: String::new(), task: None });
                             }
                         }
                         isos.into_iter().map(|iso| {

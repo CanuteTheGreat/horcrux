@@ -5,15 +5,21 @@ use crate::api::*;
 use leptos::*;
 use leptos_router::use_query_map;
 
+/// The browser's own time zone and clock style (never UTC).
 fn fmt_time(t: i64) -> String {
-    let d = web_sys::js_sys::Date::new(&wasm_bindgen::JsValue::from_f64(t as f64 * 1000.0));
-    let iso: String = d.to_iso_string().into();
-    iso.replace('T', " ")
-        .trim_end_matches('Z')
-        .split('.')
-        .next()
-        .unwrap_or("")
-        .to_string()
+    crate::utils::format_unix_secs(t)
+}
+
+/// "1 h 02 min", "3 min 05 s", "12 s"
+fn fmt_duration(secs: i64) -> String {
+    let (h, m, s) = (secs / 3600, secs % 3600 / 60, secs % 60);
+    if h > 0 {
+        format!("{h} h {m:02} min")
+    } else if m > 0 {
+        format!("{m} min {s:02} s")
+    } else {
+        format!("{s} s")
+    }
 }
 
 fn status_class(s: &str) -> &'static str {
@@ -114,7 +120,7 @@ pub fn TasksPage() -> impl IntoView {
                 <thead>
                     <tr>
                         <th>"Started"</th><th>"Type"</th><th>"Target"</th>
-                        <th>"User"</th><th>"Status"</th><th>"Duration"</th><th></th>
+                        <th>"User"</th><th>"Status"</th><th>"Duration"</th><th>"Result"</th><th></th>
                     </tr>
                 </thead>
                 <tbody>
@@ -124,12 +130,12 @@ pub fn TasksPage() -> impl IntoView {
                             // Empty state with the way forward: tasks are created by guest and storage
                             // operations; a filtered empty list offers to show every task instead.
                             return if filter.get().is_empty() {
-                                view! { <tr class="empty-tasks"><td colspan="7">
+                                view! { <tr class="empty-tasks"><td colspan="8">
                                     "No tasks yet. Starting, stopping, migrating or backing up a guest records a task here. "
                                     <a href="/vms">"Go to Virtual Machines"</a>
                                 </td></tr> }.into_view()
                             } else {
-                                view! { <tr class="empty-tasks"><td colspan="7">
+                                view! { <tr class="empty-tasks"><td colspan="8">
                                     "No tasks with this status. "
                                     <a href="/tasks" on:click=move |_| { set_filter.set(String::new()); reload(); }>"Show all tasks"</a>
                                 </td></tr> }.into_view()
@@ -140,15 +146,25 @@ pub fn TasksPage() -> impl IntoView {
                             let upid2 = t.upid.clone();
                             let upid3 = t.upid.clone();
                             let running = t.status == "running";
-                            let dur = t.end_time.map(|e| format!("{} s", e - t.start_time)).unwrap_or_else(|| "-".into());
+                            let dur = t.duration_secs
+                                .or_else(|| t.end_time.map(|e| e - t.start_time))
+                                .map(fmt_duration)
+                                .unwrap_or_else(|| "-".into());
+                            // "running 42 %" while a task knows how far it is
+                            let status = match (running, t.progress) {
+                                (true, Some(p)) => format!("running {p} %"),
+                                _ => t.status.clone(),
+                            };
+                            let result = t.result.clone().unwrap_or_default();
                             view! {
                                 <tr class="task-row" id=upid.clone()>
                                     <td>{fmt_time(t.start_time)}</td>
                                     <td>{t.task_type.clone()}</td>
                                     <td>{t.target.clone().unwrap_or_default()}</td>
                                     <td>{t.user.clone()}</td>
-                                    <td class=status_class(&t.status)>{t.status.clone()}</td>
+                                    <td class=status_class(&t.status)>{status}</td>
                                     <td>{dur}</td>
+                                    <td>{result}</td>
                                     <td>
                                         <button class="btn btn-small" on:click=move |_| {
                                             set_selected.set(Some(upid2.clone()));

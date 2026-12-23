@@ -48,23 +48,52 @@ pub fn format_headers(headers: &HashMap<String, String>) -> String {
         .join("\n")
 }
 
-/// Render an RFC 3339 timestamp as `YYYY-MM-DD HH:MM:SS UTC`; unparseable
-/// input is shown as-is rather than hidden.
+/// Render an RFC 3339 timestamp; unparseable input is shown as-is rather than
+/// hidden. In the browser: in the browser's own time zone and clock style.
 pub fn format_rfc3339(ts: &str) -> String {
     chrono::DateTime::parse_from_rfc3339(ts)
-        .map(|t| {
-            t.with_timezone(&chrono::Utc)
-                .format("%Y-%m-%d %H:%M:%S UTC")
-                .to_string()
-        })
+        .map(|t| format_unix_secs(t.timestamp()))
         .unwrap_or_else(|_| ts.to_string())
 }
 
-/// Render Unix epoch seconds as `YYYY-MM-DD HH:MM:SS UTC`.
+/// Render Unix epoch seconds. In the browser: the browser's own time zone and
+/// clock style (12 or 24 hour), with the zone's short name, e.g.
+/// `12/22/2026, 1:52:34 PM PST`. Never UTC unless that is the browser's zone.
+/// Elsewhere (unit tests, server side): `YYYY-MM-DD HH:MM:SS UTC`.
 pub fn format_unix_secs(secs: i64) -> String {
+    #[cfg(target_arch = "wasm32")]
+    {
+        if let Some(s) = browser_local(secs) {
+            return s;
+        }
+    }
     chrono::DateTime::from_timestamp(secs, 0)
         .map(|t| t.format("%Y-%m-%d %H:%M:%S UTC").to_string())
         .unwrap_or_else(|| secs.to_string())
+}
+
+/// `Date.toLocaleString(undefined, {...})`: the user's zone and clock style.
+#[cfg(target_arch = "wasm32")]
+fn browser_local(secs: i64) -> Option<String> {
+    use wasm_bindgen::{JsCast, JsValue};
+    let date = js_sys::Date::new(&JsValue::from_f64(secs as f64 * 1000.0));
+    let opts = js_sys::Object::new();
+    for (k, v) in [
+        ("year", "numeric"),
+        ("month", "2-digit"),
+        ("day", "2-digit"),
+        ("hour", "numeric"),
+        ("minute", "2-digit"),
+        ("second", "2-digit"),
+        ("timeZoneName", "short"),
+    ] {
+        js_sys::Reflect::set(&opts, &k.into(), &v.into()).ok()?;
+    }
+    let f = js_sys::Reflect::get(&date, &"toLocaleString".into())
+        .ok()?
+        .dyn_into::<js_sys::Function>()
+        .ok()?;
+    f.call2(&date, &JsValue::UNDEFINED, &opts).ok()?.as_string()
 }
 
 /// Options for a `<select>`: the node's own list plus the current value, so a

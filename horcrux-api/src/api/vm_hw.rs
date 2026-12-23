@@ -121,6 +121,9 @@ pub struct IsoFile {
     pub storage: String,
     #[serde(default)]
     pub storage_name: String,
+    /// A download's task (`GET /api/tasks/<task>`: progress, log, result).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task: Option<String>,
 }
 
 /// A place an ISO can be picked from, uploaded to or downloaded into.
@@ -648,6 +651,7 @@ async fn scan_isos(state: &AppState) -> Vec<IsoFile> {
                 error: None,
                 storage: storage.clone(),
                 storage_name: storage_name.clone(),
+                task: None,
             });
         }
     }
@@ -677,6 +681,7 @@ async fn scan_isos(state: &AppState) -> Vec<IsoFile> {
             error: err,
             storage: st.as_ref().map(|s| s.id.clone()).unwrap_or_default(),
             storage_name: st.map(|s| s.name).unwrap_or_default(),
+            task: None,
         });
     }
     out.sort_by(|a, b| a.name.cmp(&b.name));
@@ -1519,6 +1524,7 @@ pub fn iso_file_name(url: &str, filename: Option<&str>) -> Result<String, String
 /// download never shows up as a usable ISO.
 async fn download_iso(
     State(state): State<Arc<AppState>>,
+    auth_user: Option<axum::Extension<crate::middleware::auth::AuthUser>>,
     Json(req): Json<DownloadRequest>,
 ) -> Result<(StatusCode, Json<IsoFile>), ApiError> {
     if !(req.url.starts_with("http://") || req.url.starts_with("https://")) {
@@ -1554,17 +1560,35 @@ async fn download_iso(
     let url = req.url.clone();
     let t = target.clone();
     let want = req.sha256.clone();
+    // A task: who started it, when, how far it is, the log, the result.
+    let user = auth_user
+        .map(|u| u.username.clone())
+        .unwrap_or_else(|| "system".to_string());
+    let task = crate::api::tasks::begin_background(
+        "iso-download",
+        &name,
+        &user,
+        &format!("downloading {} to {}", req.url, target.display()),
+    );
+    let upid = task.upid();
     tokio::spawn(async move {
-        let result = fetch(&url, &t, want.as_deref()).await;
+        let result = fetch(&url, &t, want.as_deref(), Some(&task)).await;
         let mut d = downloads().lock().unwrap();
         match result {
             Ok(()) => {
                 tracing::info!("ISO {} downloaded from {url}", t.display());
                 d.remove(&t);
+                let size = std::fs::metadata(&t).map(|m| m.len()).unwrap_or(0);
+                task.finish(Ok(format!(
+                    "downloaded {} ({})",
+                    t.file_name().unwrap_or_default().to_string_lossy(),
+                    human_bytes(size)
+                )));
             }
             Err(e) => {
                 tracing::warn!("ISO download {url} failed: {e}");
-                d.insert(t, Some(e));
+                d.insert(t, Some(e.clone()));
+                task.finish(Err(e));
             }
         }
     });
@@ -1578,11 +1602,33 @@ async fn download_iso(
             error: None,
             storage: req.storage.clone().unwrap_or_default(),
             storage_name: String::new(),
+            task: Some(upid),
         }),
     ))
 }
 
-async fn fetch(url: &str, target: &FsPath, sha256: Option<&str>) -> Result<(), String> {
+/// 5.4 GB style size for task logs.
+fn human_bytes(n: u64) -> String {
+    const U: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
+    let mut v = n as f64;
+    let mut i = 0;
+    while v >= 1000.0 && i < U.len() - 1 {
+        v /= 1000.0;
+        i += 1;
+    }
+    if i == 0 {
+        format!("{n} B")
+    } else {
+        format!("{v:.1} {}", U[i])
+    }
+}
+
+async fn fetch(
+    url: &str,
+    target: &FsPath,
+    sha256: Option<&str>,
+    task: Option<&crate::api::tasks::TaskHandle>,
+) -> Result<(), String> {
     use sha2::{Digest, Sha256};
     use tokio::io::AsyncWriteExt;
     let mut hasher = Sha256::new();
@@ -1604,9 +1650,39 @@ async fn fetch(url: &str, target: &FsPath, sha256: Option<&str>) -> Result<(), S
         let mut f = tokio::fs::File::create(&part)
             .await
             .map_err(|e| e.to_string())?;
+        let total = resp.content_length().filter(|n| *n > 0);
+        let (mut got, mut last_step, mut next_unknown_log) = (0u64, 0u8, 100_000_000u64);
         while let Some(chunk) = resp.chunk().await.map_err(|e| e.to_string())? {
             hasher.update(&chunk);
             f.write_all(&chunk).await.map_err(|e| e.to_string())?;
+            got += chunk.len() as u64;
+            let Some(t) = task else { continue };
+            match total {
+                // A log line every 5 %.
+                Some(n) => {
+                    let pct = (got * 100 / n).min(99) as u8;
+                    let step = pct / 5;
+                    if step > last_step {
+                        last_step = step;
+                        t.progress(
+                            pct,
+                            Some(&format!(
+                                "{} of {} ({pct} %)",
+                                human_bytes(got),
+                                human_bytes(n)
+                            )),
+                        );
+                    } else {
+                        t.progress(pct, None);
+                    }
+                }
+                // Size unknown: no percentage, a line every 100 MB.
+                None if got >= next_unknown_log => {
+                    next_unknown_log = got + 100_000_000;
+                    t.log(&format!("{} downloaded", human_bytes(got)));
+                }
+                None => {}
+            }
         }
         f.flush().await.map_err(|e| e.to_string())?;
         f.sync_all().await.map_err(|e| e.to_string())?;
@@ -1668,6 +1744,7 @@ async fn upload_iso(
             error: None,
             storage,
             storage_name,
+            task: None,
         }),
     ))
 }
@@ -1764,7 +1841,7 @@ mod tests {
             format!("http://localhost:{port}/x.iso"),
             "http://169.254.169.254/latest/meta-data/x.iso".to_string(),
         ] {
-            let err = fetch(&url, &to, None).await.unwrap_err();
+            let err = fetch(&url, &to, None, None).await.unwrap_err();
             assert!(err.contains("refusing"), "{url}: {err}");
         }
         tokio::time::sleep(Duration::from_millis(100)).await;

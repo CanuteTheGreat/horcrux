@@ -62,4 +62,5 @@ mod vm_create_form_tests;
 mod vm_os_type_tests;
 mod vm_pending_tests;
 mod vm_snapshot_settings_tests;
+mod vm_tasks_tests;
 mod webhook_events_tests;

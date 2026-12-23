@@ -33,7 +33,7 @@ pub fn routes() -> Router<Arc<AppState>> {
         .route("/api/tasks/:upid/log", get(task_log))
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct TaskRecord {
     pub upid: String,
     pub node: String,
@@ -45,9 +45,39 @@ pub struct TaskRecord {
     pub status: String,
     #[serde(default)]
     pub exit_code: Option<i32>,
+    /// Unix seconds (absolute); clients show them in their own time zone.
     pub start_time: i64,
     #[serde(default)]
     pub end_time: Option<i64>,
+    /// 0-100 while a task knows how far it is (a download); None = unknown.
+    /// 100 once it ended ok.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub progress: Option<u8>,
+    /// One line: what came of it ("downloaded x.iso (5.4 GB)", "failed: ...").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result: Option<String>,
+    /// `start_time` / `end_time` as ISO 8601 with an explicit offset (UTC,
+    /// `...Z`), filled in on every read. Absolute, never a local wall clock.
+    #[serde(default)]
+    pub started_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finished_at: Option<String>,
+    /// Seconds from start to end (to now while running).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_secs: Option<i64>,
+}
+
+impl TaskRecord {
+    /// Fill the derived time fields.
+    fn stamp(&mut self) {
+        let iso = |t: i64| {
+            chrono::DateTime::from_timestamp(t, 0)
+                .map(|d| d.to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
+        };
+        self.started_at = iso(self.start_time).unwrap_or_default();
+        self.finished_at = self.end_time.and_then(iso);
+        self.duration_secs = Some((self.end_time.unwrap_or_else(now) - self.start_time).max(0));
+    }
 }
 
 struct Registry {
@@ -157,6 +187,7 @@ fn load(upid: &str) -> Option<TaskRecord> {
     if rec.status == "running" && !in_registry {
         rec.status = "interrupted".into();
     }
+    rec.stamp();
     Some(rec)
 }
 
@@ -248,6 +279,7 @@ pub fn spawn_command(
         exit_code: None,
         start_time: now(),
         end_time: None,
+        ..Default::default()
     };
     if let Some(pid) = child.id() {
         registry().running.lock().unwrap().insert(upid.clone(), pid);
@@ -277,6 +309,15 @@ pub fn spawn_command(
             }
         }
         append_log(&u, &format!("TASK {}", rec.status.to_uppercase()));
+        rec.result = Some(match (rec.status.as_str(), rec.exit_code) {
+            ("ok", _) => "finished".to_string(),
+            ("stopped", _) => "stopped by a user".to_string(),
+            (_, Some(c)) => format!("failed (exit code {c}); see the log"),
+            _ => "failed; see the log".to_string(),
+        });
+        if rec.status == "ok" {
+            rec.progress = Some(100);
+        }
         save(&rec);
         // Leave the registry only AFTER the final record is on disk: load()
         // calls a "running" record that is not in the registry "interrupted",
@@ -299,6 +340,13 @@ pub fn record_done(task_type: &str, target: &str, user: &str, result: &Result<St
         log_path(&upid),
         format!("{text}\nTASK {}\n", status.to_uppercase()),
     );
+    let result_line: String = text
+        .lines()
+        .next()
+        .unwrap_or("")
+        .chars()
+        .take(300)
+        .collect();
     save(&TaskRecord {
         upid,
         node: hostname::get()
@@ -311,6 +359,9 @@ pub fn record_done(task_type: &str, target: &str, user: &str, result: &Result<St
         exit_code: Some(if status == "ok" { 0 } else { 1 }),
         start_time: now(),
         end_time: Some(now()),
+        progress: (status == "ok").then_some(100),
+        result: Some(result_line),
+        ..Default::default()
     });
     prune();
 }
@@ -374,6 +425,8 @@ async fn get_task(Path(upid): Path<String>) -> Result<Json<TaskRecord>, ApiError
 
 #[derive(Deserialize)]
 struct LogQuery {
+    /// First line wanted (0-based); `from` is the same thing.
+    #[serde(alias = "from")]
     start: Option<usize>,
 }
 
@@ -475,6 +528,7 @@ pub fn guest_action(method: &axum::http::Method, path: &str) -> Option<(&'static
         .collect();
     let post = method == Method::POST;
     let del = method == Method::DELETE;
+    let put = method == Method::PUT;
     let t = |kind: &'static str, target: &str| Some((kind, target.to_string()));
     match segs.as_slice() {
         // Virtual machines
@@ -485,6 +539,11 @@ pub fn guest_action(method: &axum::http::Method, path: &str) -> Option<(&'static
         }
         ["vms", "import", ..] => None,
         ["vms", id] if del => t("vm-destroy", id),
+        // Edits of a VM's settings (also while it runs: applied now or pending)
+        ["vms", id, "config"] if put => t("vm-config", id),
+        ["vms", id, "changes"] if post => t("vm-config", id),
+        ["vms", id, "pending"] | ["vms", id, "pending", _] if del => t("vm-config-revert", id),
+        ["vms", id, "disks"] if post => t("vm-disk-add", id),
         ["vms", id, action] if post => match *action {
             "start" => t("vm-start", id),
             "stop" => t("vm-stop", id),
@@ -523,6 +582,24 @@ pub fn guest_action(method: &axum::http::Method, path: &str) -> Option<(&'static
         },
         ["containers", id, "snapshots", _snap] if del => t("ct-snapshot-delete", id),
         ["containers", id, "snapshots", _snap, "rollback"] if post => t("ct-rollback", id),
+        // ISO library, storage pools, networks
+        ["storage", "isos", "upload"] if post => t("iso-upload", "new"),
+        ["storage", "isos", name] if del && *name != "download" => t("iso-delete", name),
+        ["storage", "pools"] if post => t("storage-add", "new"),
+        ["storage", "pools", id] if del => t("storage-remove", id),
+        ["storage", "pools", id] if put => t("storage-update", id),
+        ["network", "bridges"] if post => t("network-bridge-create", "new"),
+        ["network", "bridges", n] if del => t("network-bridge-delete", n),
+        ["network", "bridges", n] if put => t("network-bridge-update", n),
+        ["network", "vlans"] if post => t("network-vlan-create", "new"),
+        ["network", "vlans", n] if del => t("network-vlan-delete", n),
+        ["network", "bonds"] if post => t("network-bond-create", "new"),
+        ["network", "bonds", n] if del => t("network-bond-delete", n),
+        ["network", "management"] if put => t("network-management", "node"),
+        ["sdn", "apply"] if post => t("sdn-apply", "all"),
+        ["sdn", "zones"] if post => t("sdn-zone-create", "new"),
+        ["sdn", "vnets"] if post => t("sdn-vnet-create", "new"),
+        ["sdn", "vnets", id] if del => t("sdn-vnet-delete", id),
         // Backups
         ["backups"] if post => t("backup", "new"),
         ["backups", "prune"] if post => t("backup-prune", "all"),
@@ -531,6 +608,78 @@ pub fn guest_action(method: &axum::http::Method, path: &str) -> Option<(&'static
         ["backups", id, "verify"] if post => t("backup-verify", id),
         ["backup-jobs", id, "run"] if post => t("backup-job", id),
         _ => None,
+    }
+}
+
+/// A task that runs on after its request returned (an ISO download): it
+/// reports progress and log lines while it runs and ends with `finish`.
+/// Dropped without `finish` (the worker died) it ends as an error.
+pub struct TaskHandle {
+    rec: Mutex<Option<TaskRecord>>,
+    last_save: Mutex<std::time::Instant>,
+}
+
+/// Start a background task. `what` is the first log line.
+pub fn begin_background(task_type: &str, target: &str, user: &str, what: &str) -> TaskHandle {
+    let t = InlineTask::begin(task_type, target, user, what);
+    let rec = t.rec.clone();
+    // The handle owns the record from here on: `InlineTask`'s drop must not end it.
+    let mut t = t;
+    t.rec = None;
+    TaskHandle {
+        rec: Mutex::new(rec),
+        last_save: Mutex::new(std::time::Instant::now()),
+    }
+}
+
+impl TaskHandle {
+    pub fn upid(&self) -> String {
+        self.rec
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(|r| r.upid.clone())
+            .unwrap_or_default()
+    }
+
+    /// New progress (0-100) and, optionally, a log line. Saved at most once a second.
+    pub fn progress(&self, pct: u8, line: Option<&str>) {
+        let mut g = self.rec.lock().unwrap();
+        let Some(rec) = g.as_mut() else { return };
+        rec.progress = Some(pct.min(100));
+        if let Some(l) = line {
+            append_log(&rec.upid, l);
+        }
+        let mut last = self.last_save.lock().unwrap();
+        if last.elapsed() >= std::time::Duration::from_secs(1) {
+            save(rec);
+            *last = std::time::Instant::now();
+        }
+    }
+
+    pub fn log(&self, line: &str) {
+        if let Some(rec) = self.rec.lock().unwrap().as_ref() {
+            append_log(&rec.upid, line);
+        }
+    }
+
+    /// End the task: `Ok(summary)` or `Err(what went wrong)`.
+    pub fn finish(self, result: Result<String, String>) {
+        if let Some(rec) = self.rec.lock().unwrap().take() {
+            let (ok, line) = match result {
+                Ok(t) => (true, t),
+                Err(e) => (false, format!("failed: {e}")),
+            };
+            end_inline(rec, ok, None, &line);
+        }
+    }
+}
+
+impl Drop for TaskHandle {
+    fn drop(&mut self) {
+        if let Some(rec) = self.rec.lock().unwrap().take() {
+            end_inline(rec, false, None, "the operation ended without a result");
+        }
     }
 }
 
@@ -556,6 +705,7 @@ impl InlineTask {
             exit_code: None,
             start_time: now(),
             end_time: None,
+            ..Default::default()
         };
         registry().inline.lock().unwrap().insert(upid);
         save(&rec);
@@ -592,6 +742,10 @@ fn end_inline(mut rec: TaskRecord, ok: bool, target: Option<String>, line: &str)
     rec.end_time = Some(now());
     if !line.is_empty() {
         append_log(&rec.upid, line);
+        rec.result = Some(line.chars().take(300).collect());
+    }
+    if ok {
+        rec.progress = Some(100);
     }
     append_log(&rec.upid, &format!("TASK {}", rec.status.to_uppercase()));
     save(&rec);
@@ -628,6 +782,64 @@ fn created_target(body: &[u8]) -> Option<(String, Option<String>)> {
     Some((id, name))
 }
 
+/// "applied now: memory; after the next start: cpus" from the answer of a settings edit.
+fn config_summary(body: &[u8]) -> Option<String> {
+    let v: serde_json::Value = serde_json::from_slice(body).ok()?;
+    let v = v.get("apply").unwrap_or(&v);
+    let list = |k: &str| -> Vec<String> {
+        v.get(k)
+            .and_then(|a| a.as_array())
+            .map(|a| {
+                a.iter()
+                    .filter_map(|x| x.as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let (now_, later) = (list("applied"), list("pending_restart"));
+    if now_.is_empty() && later.is_empty() {
+        return Some("nothing changed".into());
+    }
+    let mut parts = Vec::new();
+    if !now_.is_empty() {
+        parts.push(format!("applied now: {}", now_.join(", ")));
+    }
+    if !later.is_empty() {
+        parts.push(format!("after the next start: {}", later.join(", ")));
+    }
+    Some(parts.join("; "))
+}
+
+/// Is this settings edit only a preview (`?dry_run=1`, or `"dry_run": true` in
+/// the body of `POST .../changes`)? The request is handed back intact.
+async fn is_preview(request: axum::extract::Request) -> (axum::extract::Request, bool) {
+    let in_query = request.uri().query().is_some_and(|q| {
+        q.split('&').any(|kv| {
+            kv.starts_with("dry_run=1") || kv == "dry_run" || kv.starts_with("dry_run=true")
+        })
+    });
+    if in_query || !request.uri().path().ends_with("/changes") {
+        return (request, in_query);
+    }
+    let (parts, body) = request.into_parts();
+    match axum::body::to_bytes(body, 1 << 20).await {
+        Ok(bytes) => {
+            let preview = serde_json::from_slice::<serde_json::Value>(&bytes)
+                .ok()
+                .and_then(|v| v.get("dry_run").and_then(|d| d.as_bool()))
+                .unwrap_or(false);
+            (
+                axum::extract::Request::from_parts(parts, axum::body::Body::from(bytes)),
+                preview,
+            )
+        }
+        Err(_) => (
+            axum::extract::Request::from_parts(parts, axum::body::Body::empty()),
+            false,
+        ),
+    }
+}
+
 /// Middleware: record guest operations (`guest_action`) as tasks.
 pub async fn record_guest_actions(
     request: axum::extract::Request,
@@ -637,6 +849,15 @@ pub async fn record_guest_actions(
     let Some((kind, target)) = guest_action(request.method(), request.uri().path()) else {
         return next.run(request).await;
     };
+    // A preview ("what would saving do?") changes nothing: not a task.
+    let mut request = request;
+    if kind == "vm-config" {
+        let (r, preview) = is_preview(request).await;
+        request = r;
+        if preview {
+            return next.run(request).await;
+        }
+    }
     let user = request
         .extensions()
         .get::<crate::middleware::auth::AuthUser>()
@@ -647,7 +868,7 @@ pub async fn record_guest_actions(
     let resp = next.run(request).await;
     let status = resp.status();
     let ok = status.is_success();
-    let wants_body = !ok || target == "new";
+    let wants_body = !ok || target == "new" || kind == "vm-config";
     let small = resp
         .body()
         .size_hint()
@@ -674,7 +895,10 @@ pub async fn record_guest_actions(
             return axum::response::Response::from_parts(parts, Body::empty());
         }
     };
-    if ok {
+    if ok && kind == "vm-config" {
+        let line = config_summary(&bytes).unwrap_or_else(|| format!("HTTP {}", status.as_u16()));
+        task.finish(true, None, &line);
+    } else if ok {
         match created_target(&bytes) {
             Some((id, name)) => {
                 let line = match &name {
@@ -765,6 +989,74 @@ mod tests {
     }
 
     #[test]
+    fn storage_network_and_settings_changes_are_tasks() {
+        use axum::http::Method;
+        let g = |m: Method, p: &str| guest_action(&m, p).map(|(k, t)| (k.to_string(), t));
+        let some = |k: &str, t: &str| Some((k.to_string(), t.to_string()));
+        assert_eq!(
+            g(Method::PUT, "/api/vms/101/config"),
+            some("vm-config", "101")
+        );
+        assert_eq!(
+            g(Method::POST, "/api/vms/101/changes"),
+            some("vm-config", "101")
+        );
+        assert_eq!(
+            g(Method::DELETE, "/api/vms/101/pending/memory"),
+            some("vm-config-revert", "101")
+        );
+        assert_eq!(
+            g(Method::DELETE, "/api/storage/isos/x.iso"),
+            some("iso-delete", "x.iso")
+        );
+        assert_eq!(
+            g(Method::POST, "/api/storage/pools"),
+            some("storage-add", "new")
+        );
+        assert_eq!(
+            g(Method::POST, "/api/network/bridges"),
+            some("network-bridge-create", "new")
+        );
+        // The download is a background task of its own, not an inline one.
+        assert_eq!(g(Method::POST, "/api/storage/isos/download"), None);
+        assert_eq!(g(Method::GET, "/api/vms/101/pending"), None);
+    }
+
+    #[tokio::test]
+    async fn a_background_task_has_progress_result_and_absolute_times() {
+        let h = begin_background("unit-test-bg", "x.iso", "tester", "starting");
+        let upid = h.upid();
+        h.progress(40, Some("40%"));
+        h.progress(41, None);
+        h.finish(Ok("downloaded x.iso".into()));
+        let r = find(&upid).unwrap();
+        assert_eq!(r.status, "ok");
+        assert_eq!(r.progress, Some(100));
+        assert_eq!(r.result.as_deref(), Some("downloaded x.iso"));
+        assert!(r.started_at.ends_with('Z'), "{}", r.started_at);
+        assert!(r.finished_at.is_some() && r.duration_secs.is_some());
+        let log = std::fs::read_to_string(log_path(&upid)).unwrap();
+        assert!(log.contains("40%") && log.contains("TASK OK"), "{log}");
+
+        // Dropped without a result: an error, never "running" forever.
+        let h = begin_background("unit-test-bg", "y.iso", "tester", "starting");
+        let upid = h.upid();
+        drop(h);
+        assert_eq!(find(&upid).unwrap().status, "error");
+    }
+
+    #[test]
+    fn a_settings_edit_task_says_what_applied_and_what_waits() {
+        let b = br#"{"applied":["memory"],"pending_restart":["cpus"]}"#;
+        assert_eq!(
+            config_summary(b).unwrap(),
+            "applied now: memory; after the next start: cpus"
+        );
+        let nested = br#"{"id":"vm-1","apply":{"applied":[],"pending_restart":[]}}"#;
+        assert_eq!(config_summary(nested).unwrap(), "nothing changed");
+    }
+
+    #[test]
     fn guest_operations_are_tasks_reads_and_edits_are_not() {
         use axum::http::Method;
         let g = |m: Method, p: &str| guest_action(&m, p).map(|(k, t)| (k.to_string(), t));
@@ -807,7 +1099,6 @@ mod tests {
         );
         assert_eq!(g(Method::GET, "/api/vms/101"), None);
         assert_eq!(g(Method::GET, "/api/vms/101/start"), None);
-        assert_eq!(g(Method::PUT, "/api/vms/101/config"), None);
         assert_eq!(g(Method::POST, "/api/vms/101/agent/ping"), None);
         assert_eq!(g(Method::POST, "/api/tasks"), None);
     }
@@ -871,7 +1162,12 @@ mod tests {
             String::from_utf8_lossy(&body).contains("VM is not running"),
             "the error body still reaches the client"
         );
-        app.oneshot(call("PUT", "/api/vms/unit-vm-9/config"))
+        // A settings edit is a task; its preview (`?dry_run=1`) is not.
+        app.clone()
+            .oneshot(call("PUT", "/api/vms/unit-vm-9/config"))
+            .await
+            .unwrap();
+        app.oneshot(call("PUT", "/api/vms/unit-vm-9/config?dry_run=1"))
             .await
             .unwrap();
         let mine: Vec<TaskRecord> = list_all()
@@ -880,8 +1176,12 @@ mod tests {
             .collect();
         assert_eq!(
             mine.len(),
-            2,
-            "start + stop recorded, config edit not: {mine:?}"
+            3,
+            "start, stop and the config edit recorded, the preview not: {mine:?}"
+        );
+        assert_eq!(
+            mine.iter().filter(|t| t.task_type == "vm-config").count(),
+            1
         );
         let start = mine.iter().find(|t| t.task_type == "vm-start").unwrap();
         assert_eq!(start.status, "ok");

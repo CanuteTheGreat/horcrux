@@ -7024,6 +7024,9 @@ pub struct HostBridge {
 /// An ISO image in the ISO library.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct IsoFile {
+    /// A download's task (progress, log, result on the Tasks page).
+    #[serde(default)]
+    pub task: Option<String>,
     pub name: String,
     pub path: String,
     pub size: u64,
@@ -8973,6 +8976,14 @@ pub struct TaskRecord {
     pub start_time: i64,
     #[serde(default)]
     pub end_time: Option<i64>,
+    /// 0-100 when the task knows how far it is.
+    #[serde(default)]
+    pub progress: Option<u8>,
+    /// One line: what came of it.
+    #[serde(default)]
+    pub result: Option<String>,
+    #[serde(default)]
+    pub duration_secs: Option<i64>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -8998,6 +9009,11 @@ pub async fn list_tasks(status: &str) -> Result<Vec<TaskRecord>, ApiError> {
 
 pub async fn get_task_log(upid: &str) -> Result<TaskLog, ApiError> {
     fetch_json(&format!("/tasks/{}/log", upid)).await
+}
+
+/// Log lines from line `from` on (a running task's live log).
+pub async fn get_task_log_from(upid: &str, from: usize) -> Result<TaskLog, ApiError> {
+    fetch_json(&format!("/tasks/{}/log?from={}", upid, from)).await
 }
 
 pub async fn stop_task(upid: &str) -> Result<(), ApiError> {
