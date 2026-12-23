@@ -1455,6 +1455,8 @@ impl VmHardware {
         }
         hw.adv.protection = false;
         hw.adv.lock = None;
+        // Edits waiting for the source's next start are the source's.
+        hw.adv.pending.clear();
         hw
     }
 
