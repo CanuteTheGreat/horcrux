@@ -1,0 +1,22 @@
+# Least-privilege gate: refuses a new or changed unit, init script, ebuild,
+# Dockerfile, compose file, sudo rule or workflow token that runs as root or
+# with broad scope unless PRIVILEGES.md names it with the reason and its limit.
+# ci/privgate.py is vendored from ctg-infrastructure/ci/privgate/.
+name: privgate
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch: {}
+permissions:
+  contents: read
+
+jobs:
+  gate:
+    runs-on: linux-any
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - run: python3 ci/privgate.py

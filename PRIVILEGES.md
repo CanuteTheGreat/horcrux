@@ -1,0 +1,143 @@
+# PRIVILEGES
+
+Least privilege is the default here. Anything that runs as root, keeps broad
+capabilities or a broad token must be named below, with the reason and what
+limits it. CI (`ci/privgate.py`, workflow `privgate`) refuses a new or changed
+unit, init script, ebuild, Dockerfile, compose file, sudo rule or workflow token
+that is not named.
+
+Line format (fields separated by `|`):
+
+    - path-or-glob | justified | why it needs this | what limits it
+    - path-or-glob | open      | why it is like this today | owner or lane
+
+`justified` needs both a reason and a real limit. `open` is an existing gap, listed
+honestly, not approved; it never covers a file added later or a new kind of
+privilege on an existing file. Audit of 2026-12-22 (lane least-privilege-20261222).
+
+## Entries
+
+- .forgejo/workflows/build-iso.yaml | open | no top-level permissions: block (default token scope) (existing, not yet narrowed) | lane: least-privilege-20261222
+- .forgejo/workflows/bump-horcrux-bin.yml | open | no top-level permissions: block (default token scope) (existing, not yet narrowed) | lane: least-privilege-20261222
+- .forgejo/workflows/ci.yml | open | job container is privileged / mounts the runtime socket / host namespace; no top-level permissions: block (default token scope) (existing, not yet narrowed) | lane: least-privilege-20261222
+- .forgejo/workflows/console-android.yml | open | no top-level permissions: block (default token scope) (existing, not yet narrowed) | lane: least-privilege-20261222
+- .forgejo/workflows/console-desktop-macos.yml | open | no top-level permissions: block (default token scope) (existing, not yet narrowed) | lane: least-privilege-20261222
+- .forgejo/workflows/console-desktop-release.yml | open | no top-level permissions: block (default token scope) (existing, not yet narrowed) | lane: least-privilege-20261222
+- .forgejo/workflows/console-desktop-win-e2e.yml | open | no top-level permissions: block (default token scope) (existing, not yet narrowed) | lane: least-privilege-20261222
+- .forgejo/workflows/console-desktop.yml | open | no top-level permissions: block (default token scope) (existing, not yet narrowed) | lane: least-privilege-20261222
+- .forgejo/workflows/coverage-check.yml | open | no top-level permissions: block (default token scope) (existing, not yet narrowed) | lane: least-privilege-20261222
+- .forgejo/workflows/deploy-site.yml | open | no top-level permissions: block (default token scope) (existing, not yet narrowed) | lane: least-privilege-20261222
+- .forgejo/workflows/docs.yml | open | no top-level permissions: block (default token scope) (existing, not yet narrowed) | lane: least-privilege-20261222
+- .forgejo/workflows/gaming-handoff-e2e.yml | open | no top-level permissions: block (default token scope) (existing, not yet narrowed) | lane: least-privilege-20261222
+- .forgejo/workflows/gaming-wizard-e2e.yml | open | no top-level permissions: block (default token scope) (existing, not yet narrowed) | lane: least-privilege-20261222
+- .forgejo/workflows/guest-power.yml | open | no top-level permissions: block (default token scope) (existing, not yet narrowed) | lane: least-privilege-20261222
+- .forgejo/workflows/guest-tools.yml | open | no top-level permissions: block (default token scope) (existing, not yet narrowed) | lane: least-privilege-20261222
+- .forgejo/workflows/ha-failover.yml | open | no top-level permissions: block (default token scope) (existing, not yet narrowed) | lane: least-privilege-20261222
+- .forgejo/workflows/host-watchdog.yml | open | no top-level permissions: block (default token scope) (existing, not yet narrowed) | lane: least-privilege-20261222
+- .forgejo/workflows/hx-console-cluster.yml | open | no top-level permissions: block (default token scope) (existing, not yet narrowed) | lane: least-privilege-20261222
+- .forgejo/workflows/hx-console-e2e.yml | open | no top-level permissions: block (default token scope) (existing, not yet narrowed) | lane: least-privilege-20261222
+- .forgejo/workflows/hx-console-guest-e2e.yml | open | no top-level permissions: block (default token scope) (existing, not yet narrowed) | lane: least-privilege-20261222
+- .forgejo/workflows/incus-vm-console.yml | open | no top-level permissions: block (default token scope) (existing, not yet narrowed) | lane: least-privilege-20261222
+- .forgejo/workflows/ios-app.yml | open | no top-level permissions: block (default token scope) (existing, not yet narrowed) | lane: least-privilege-20261222
+- .forgejo/workflows/iso-guard.yml | open | no top-level permissions: block (default token scope) (existing, not yet narrowed) | lane: least-privilege-20261222
+- .forgejo/workflows/live-iso-gnome-light-openrc-x86_64.yml | open | no top-level permissions: block (default token scope) (existing, not yet narrowed) | lane: least-privilege-20261222
+- .forgejo/workflows/live-iso-gnome-light-systemd-x86_64.yml | open | no top-level permissions: block (default token scope) (existing, not yet narrowed) | lane: least-privilege-20261222
+- .forgejo/workflows/live-iso-kde-openrc-x86_64.yml | open | no top-level permissions: block (default token scope) (existing, not yet narrowed) | lane: least-privilege-20261222
+- .forgejo/workflows/live-iso-kde-systemd-x86_64.yml | open | no top-level permissions: block (default token scope) (existing, not yet narrowed) | lane: least-privilege-20261222
+- .forgejo/workflows/live-iso-nightly.yml | open | no top-level permissions: block (default token scope) (existing, not yet narrowed) | lane: least-privilege-20261222
+- .forgejo/workflows/live-iso-server-openrc-aarch64.yml | open | no top-level permissions: block (default token scope) (existing, not yet narrowed) | lane: least-privilege-20261222
+- .forgejo/workflows/live-iso-server-openrc-x86_64.yml | open | no top-level permissions: block (default token scope) (existing, not yet narrowed) | lane: least-privilege-20261222
+- .forgejo/workflows/live-iso-server-systemd-aarch64.yml | open | no top-level permissions: block (default token scope) (existing, not yet narrowed) | lane: least-privilege-20261222
+- .forgejo/workflows/live-iso-server-systemd-x86_64.yml | open | no top-level permissions: block (default token scope) (existing, not yet narrowed) | lane: least-privilege-20261222
+- .forgejo/workflows/live-iso-xfce-openrc-x86_64.yml | open | no top-level permissions: block (default token scope) (existing, not yet narrowed) | lane: least-privilege-20261222
+- .forgejo/workflows/mgmt-redundancy.yml | open | no top-level permissions: block (default token scope) (existing, not yet narrowed) | lane: least-privilege-20261222
+- .forgejo/workflows/mutation.yml | open | no top-level permissions: block (default token scope) (existing, not yet narrowed) | lane: least-privilege-20261222
+- .forgejo/workflows/netinstall-stub.yml | open | no top-level permissions: block (default token scope) (existing, not yet narrowed) | lane: least-privilege-20261222
+- .forgejo/workflows/nightly-depth.yml | open | no top-level permissions: block (default token scope) (existing, not yet narrowed) | lane: least-privilege-20261222
+- .forgejo/workflows/nightly-realistic-test.yml | open | no top-level permissions: block (default token scope) (existing, not yet narrowed) | lane: least-privilege-20261222
+- .forgejo/workflows/nightly-stress-test.yml | open | no top-level permissions: block (default token scope) (existing, not yet narrowed) | lane: least-privilege-20261222
+- .forgejo/workflows/occlumency-nested.yml | open | no top-level permissions: block (default token scope) (existing, not yet narrowed) | lane: least-privilege-20261222
+- .forgejo/workflows/overlay-sync.yml | open | no top-level permissions: block (default token scope) (existing, not yet narrowed) | lane: least-privilege-20261222
+- .forgejo/workflows/release.yml | open | no top-level permissions: block (default token scope) (existing, not yet narrowed) | lane: least-privilege-20261222
+- .forgejo/workflows/san-multipath.yml | open | no top-level permissions: block (default token scope) (existing, not yet narrowed) | lane: least-privilege-20261222
+- .forgejo/workflows/update-check.yml | open | no top-level permissions: block (default token scope) (existing, not yet narrowed) | lane: least-privilege-20261222
+- .forgejo/workflows/upgrade-path-nightly.yml | open | no top-level permissions: block (default token scope) (existing, not yet narrowed) | lane: least-privilege-20261222
+- .forgejo/workflows/vm-migration.yml | open | no top-level permissions: block (default token scope) (existing, not yet narrowed) | lane: least-privilege-20261222
+- .forgejo/workflows/vmtest.yml | open | no top-level permissions: block (default token scope) (existing, not yet narrowed) | lane: least-privilege-20261222
+- deploy/openrc/horcrux | open | OpenRC service runs as root (command_user=root) (existing, not yet narrowed) | lane: least-privilege-20261222
+- deploy/openrc/horcrux-guests | open | OpenRC service runs as root (no command_user) (existing, not yet narrowed) | lane: least-privilege-20261222
+- deploy/openrc/horcrux-ha-fence | open | OpenRC service runs as root (no command_user) (existing, not yet narrowed) | lane: least-privilege-20261222
+- deploy/openrc/horcrux-monitoring | open | OpenRC service runs as root (command_user=root) (existing, not yet narrowed) | lane: least-privilege-20261222
+- deploy/systemd/horcrux-api.service | open | broad capabilities: CAP_DAC_OVERRIDE,CAP_SYS_ADMIN,CAP_SYS_PTRACE (existing, not yet narrowed) | lane: least-privilege-20261222
+- deploy/systemd/horcrux-guests.service | open | systemd service runs as root (root) (existing, not yet narrowed) | lane: least-privilege-20261222
+- deploy/systemd/horcrux-ha-fence.service | open | systemd service runs as root (root) (existing, not yet narrowed) | lane: least-privilege-20261222
+- deploy/systemd/horcrux-monitoring.service | open | systemd service runs as root (root) (existing, not yet narrowed) | lane: least-privilege-20261222
+- deploy/systemd/horcrux.service | open | systemd service runs as root (root) (existing, not yet narrowed) | lane: least-privilege-20261222
+- docker-compose.yml | open | compose service is privileged (existing, not yet narrowed) | lane: least-privilege-20261222
+- gentoo/app-admin/rustinion-agent/files/rustinion.initd | open | OpenRC service runs as root (command_user=root) (existing, not yet narrowed) | lane: least-privilege-20261222
+- gentoo/app-admin/rustinion-agent/files/rustinion.service | open | systemd service runs as root (root) (existing, not yet narrowed) | lane: least-privilege-20261222
+- gentoo/app-emulation/horcrux-bin/files/horcrux-api.service | open | systemd service runs as root (root) (existing, not yet narrowed) | lane: least-privilege-20261222
+- gentoo/app-emulation/horcrux-bin/files/horcrux-guests.service | open | systemd service runs as root (root) (existing, not yet narrowed) | lane: least-privilege-20261222
+- gentoo/app-emulation/horcrux-bin/files/horcrux-ha-fence.initd | open | OpenRC service runs as root (no command_user) (existing, not yet narrowed) | lane: least-privilege-20261222
+- gentoo/app-emulation/horcrux-bin/files/horcrux-ha-fence.service | open | systemd service runs as root (root) (existing, not yet narrowed) | lane: least-privilege-20261222
+- gentoo/app-emulation/horcrux/files/horcrux-api.initd | open | OpenRC service runs as root (no command_user) (existing, not yet narrowed) | lane: least-privilege-20261222
+- gentoo/app-emulation/horcrux/files/horcrux-api.service | open | systemd service runs as root (root) (existing, not yet narrowed) | lane: least-privilege-20261222
+- gentoo/app-emulation/horcrux/files/horcrux-guests.initd | open | OpenRC service runs as root (no command_user) (existing, not yet narrowed) | lane: least-privilege-20261222
+- gentoo/app-emulation/horcrux/files/horcrux-guests.service | open | systemd service runs as root (root) (existing, not yet narrowed) | lane: least-privilege-20261222
+- gentoo/app-emulation/qemu/files/qemu-binfmt.initd.head | open | OpenRC service runs as root (no command_user) (existing, not yet narrowed) | lane: least-privilege-20261222
+- gentoo/app-emulation/qemu/qemu-11.2.0-r100.ebuild | open | ebuild installs a setuid/setgid file; ebuild sets file capabilities (existing, not yet narrowed) | lane: least-privilege-20261222
+- gentoo/app-misc/awccd/files/awccd.initd | open | OpenRC service runs as root (no command_user) (existing, not yet narrowed) | lane: least-privilege-20261222
+- gentoo/app-misc/awccd/files/awccd.service | open | systemd service runs as root (no User=) (existing, not yet narrowed) | lane: least-privilege-20261222
+- gentoo/app-misc/horcrux-test-machine/files/horcrux-test-klog.initd | open | OpenRC service runs as root (no command_user) (existing, not yet narrowed) | lane: least-privilege-20261222
+- gentoo/app-misc/horcrux-test-machine/files/horcrux-test-klog.service | open | systemd service runs as root (no User=) (existing, not yet narrowed) | lane: least-privilege-20261222
+- gentoo/app-misc/horcrux-test-machine/files/horcrux-test-netwatch.initd | open | OpenRC service runs as root (no command_user) (existing, not yet narrowed) | lane: least-privilege-20261222
+- gentoo/app-misc/horcrux-test-machine/files/horcrux-test-netwatch.service | open | systemd service runs as root (no User=) (existing, not yet narrowed) | lane: least-privilege-20261222
+- gentoo/app-misc/horcrux-test-machine/files/horcrux-test-power.initd | open | OpenRC service runs as root (no command_user) (existing, not yet narrowed) | lane: least-privilege-20261222
+- gentoo/app-misc/horcrux-test-machine/files/horcrux-test-power.service | open | systemd service runs as root (no User=) (existing, not yet narrowed) | lane: least-privilege-20261222
+- gentoo/app-misc/horcrux-test-machine/files/horcrux-test-watchdog.initd | open | OpenRC service runs as root (no command_user) (existing, not yet narrowed) | lane: least-privilege-20261222
+- gentoo/app-misc/horcrux-test-machine/files/horcrux-test-watchdog.service | open | systemd service runs as root (no User=) (existing, not yet narrowed) | lane: least-privilege-20261222
+- gentoo/net-misc/ctg-ssh-ca/files/ctg-ssh-ca-renew.service | open | systemd service runs as root (no User=) (existing, not yet narrowed) | lane: least-privilege-20261222
+- gentoo/net-misc/horcrux-time/files/horcrux-timesync.initd | open | OpenRC service runs as root (no command_user) (existing, not yet narrowed) | lane: least-privilege-20261222
+- gentoo/net-misc/horcrux-time/files/horcrux-timesync.service | open | systemd service runs as root (no User=) (existing, not yet narrowed) | lane: least-privilege-20261222
+- gentoo/sys-apps/horcrux-autoupdate/files/horcrux-autoupdate.service | open | systemd service runs as root (no User=) (existing, not yet narrowed) | lane: least-privilege-20261222
+- gentoo/sys-apps/horcrux-backup/files/ctg-restic-backup.service | open | systemd service runs as root (no User=) (existing, not yet narrowed) | lane: least-privilege-20261222
+- gentoo/sys-apps/horcrux-backup/files/ctg-restic-check.service | open | systemd service runs as root (no User=) (existing, not yet narrowed) | lane: least-privilege-20261222
+- gentoo/sys-apps/horcrux-backup/files/ctg-restic-prune.service | open | systemd service runs as root (no User=) (existing, not yet narrowed) | lane: least-privilege-20261222
+- gentoo/sys-apps/horcrux-be/files/horcrux-be-good.service | open | systemd service runs as root (no User=) (existing, not yet narrowed) | lane: least-privilege-20261222
+- gentoo/sys-apps/horcrux-core/files/horcrux-watchdog.initd | open | OpenRC service runs as root (no command_user) (existing, not yet narrowed) | lane: least-privilege-20261222
+- gentoo/sys-apps/horcrux-core/files/horcrux-watchdog.service | open | systemd service runs as root (no User=) (existing, not yet narrowed) | lane: least-privilege-20261222
+- gentoo/sys-apps/horcrux-firstboot/files/horcrux-firstboot.initd | open | OpenRC service runs as root (no command_user) (existing, not yet narrowed) | lane: least-privilege-20261222
+- gentoo/sys-apps/horcrux-firstboot/files/horcrux-firstboot.service | open | systemd service runs as root (no User=) (existing, not yet narrowed) | lane: least-privilege-20261222
+- gentoo/sys-apps/horcrux-firstboot/files/horcrux-podman-restart.initd | open | OpenRC service runs as root (no command_user) (existing, not yet narrowed) | lane: least-privilege-20261222
+- gentoo/sys-apps/horcrux-idle-gate/files/horcrux-idle-gate.sudoers | open | sudo rule: passwordless command(s) (existing, not yet narrowed) | lane: least-privilege-20261222
+- gentoo/sys-apps/horcrux-idle-gate/files/horcrux-idle-guard.initd | open | OpenRC service runs as root (no command_user) (existing, not yet narrowed) | lane: least-privilege-20261222
+- gentoo/sys-apps/horcrux-idle-gate/files/horcrux-idle-guard.service | open | systemd service runs as root (no User=) (existing, not yet narrowed) | lane: least-privilege-20261222
+- gentoo/sys-apps/horcrux-idle-gate/horcrux-idle-gate-1.ebuild | open | ebuild installs a sudo rule (existing, not yet narrowed) | lane: least-privilege-20261222
+- gentoo/sys-apps/horcrux-netguard/files/horcrux-netguard.initd | open | OpenRC service runs as root (no command_user) (existing, not yet narrowed) | lane: least-privilege-20261222
+- gentoo/sys-apps/horcrux-netguard/files/horcrux-netguard.service | open | systemd service runs as root (no User=) (existing, not yet narrowed) | lane: least-privilege-20261222
+- gentoo/sys-apps/horcrux-netinstall/files/horcrux-netinstall-proxydhcp.initd | open | OpenRC service runs as root (no command_user) (existing, not yet narrowed) | lane: least-privilege-20261222
+- gentoo/sys-apps/horcrux-netinstall/files/horcrux-netinstall-proxydhcp.service | open | systemd service runs as root (no User=) (existing, not yet narrowed) | lane: least-privilege-20261222
+- gentoo/sys-apps/horcrux-netinstall/files/horcrux-netinstall.initd | open | OpenRC service runs as root (no command_user) (existing, not yet narrowed) | lane: least-privilege-20261222
+- gentoo/sys-apps/horcrux-netinstall/files/horcrux-netinstall.service | open | systemd service runs as root (no User=) (existing, not yet narrowed) | lane: least-privilege-20261222
+- gentoo/sys-apps/horcrux-occlumency/files/horcrux-occlumency.initd | open | OpenRC service runs as root (no command_user) (existing, not yet narrowed) | lane: least-privilege-20261222
+- gentoo/sys-apps/horcrux-occlumency/files/horcrux-occlumency.service | open | systemd service runs as root (no User=) (existing, not yet narrowed) | lane: least-privilege-20261222
+- gentoo/sys-apps/t2fanrd/files/t2fanrd.initd | open | OpenRC service runs as root (no command_user) (existing, not yet narrowed) | lane: least-privilege-20261222
+- gentoo/sys-apps/t2fanrd/files/t2fanrd.service | open | systemd service runs as root (no User=) (existing, not yet narrowed) | lane: least-privilege-20261222
+- gentoo/sys-apps/tiny-dfr/files/tiny-dfr.initd | open | OpenRC service runs as root (no command_user) (existing, not yet narrowed) | lane: least-privilege-20261222
+- gentoo/sys-apps/tiny-dfr/files/tiny-dfr.service | open | systemd service runs as root (no User=) (existing, not yet narrowed) | lane: least-privilege-20261222
+- gentoo/sys-cluster/ceph/ceph-21.2.0.ebuild | open | ebuild installs a sudo rule (existing, not yet narrowed) | lane: least-privilege-20261222
+- gentoo/sys-cluster/ceph/files/ceph-mds_at.service | open | systemd service runs as root (no User=) (existing, not yet narrowed) | lane: least-privilege-20261222
+- gentoo/sys-cluster/ceph/files/ceph-mds_at.service.conf | open | systemd service runs as root (no User=) (existing, not yet narrowed) | lane: least-privilege-20261222
+- gentoo/sys-cluster/ceph/files/ceph-osd_at.service | open | systemd service runs as root (no User=) (existing, not yet narrowed) | lane: least-privilege-20261222
+- gentoo/sys-cluster/ceph/files/ceph-osd_at.service.conf | open | systemd service runs as root (no User=) (existing, not yet narrowed) | lane: least-privilege-20261222
+- gentoo/sys-cluster/ceph/files/rbdmap.initd-r1 | open | OpenRC service runs as root (no command_user) (existing, not yet narrowed) | lane: least-privilege-20261222
+- gentoo/sys-cluster/ceph/files/rbdmap.initd-r2 | open | OpenRC service runs as root (no command_user) (existing, not yet narrowed) | lane: least-privilege-20261222
+- gentoo/sys-kernel/horcrux-t2-config/files/horcrux-touchbar.initd | open | OpenRC service runs as root (no command_user) (existing, not yet narrowed) | lane: least-privilege-20261222
+- gentoo/sys-kernel/horcrux-t2-config/files/horcrux-touchbar.service | open | systemd service runs as root (no User=) (existing, not yet narrowed) | lane: least-privilege-20261222
+- gentoo/t2/live/Dockerfile | open | container image runs as root (no USER in final stage) (existing, not yet narrowed) | lane: least-privilege-20261222
+- gentoo/t2/live/overlay/etc/init.d/hogshead-live | open | OpenRC service runs as root (no command_user) (existing, not yet narrowed) | lane: least-privilege-20261222
+- packaging/linux/horcrux-guest-agent.initd | open | OpenRC service runs as root (no command_user) (existing, not yet narrowed) | lane: least-privilege-20261222
+- packaging/linux/horcrux-guest-agent.service | open | systemd service runs as root (no User=) (existing, not yet narrowed) | lane: least-privilege-20261222
+- site/Dockerfile | open | container image runs as root (no USER in final stage) (existing, not yet narrowed) | lane: least-privilege-20261222
+- tools/lending-bench/Dockerfile | open | container image runs as root (no USER in final stage) (existing, not yet narrowed) | lane: least-privilege-20261222
+- tools/netinstall-stub/Dockerfile | open | container image runs as root (no USER in final stage) (existing, not yet narrowed) | lane: least-privilege-20261222
