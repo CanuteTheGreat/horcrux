@@ -27,6 +27,9 @@ pub fn VmList() -> impl IntoView {
     let (notice, set_notice) = create_signal(None::<String>);
     // A failed action shows as an error (red) until the next action, not as a blue notice.
     let (notice_failed, set_notice_failed) = create_signal(false);
+    // What the VM's running shutdown/reboot is doing ("waiting for the guest ...").
+    let (progress, set_progress) = create_signal(None::<horcrux_common::power_ops::PowerStatus>);
+    let (progress_vm, set_progress_vm) = create_signal((String::new(), String::new()));
     create_effect(move |prev: Option<Option<String>>| {
         let n = notice.get();
         if prev.is_some() && !n.as_deref().is_some_and(|t| t.starts_with("Failed: ")) {
@@ -83,6 +86,9 @@ pub fn VmList() -> impl IntoView {
     let report = move |what: String, r: Result<(), api::ApiError>| {
         match r {
             Ok(()) => set_notice.set(Some(what)),
+            // The user pressed Force off while this waited: that action's
+            // own answer says the VM is stopped.
+            Err(e) if api::is_cancelled_by_force_off(&e) => {}
             Err(e) => {
                 set_notice.set(Some(format!("Failed: {}", e.message)));
                 set_notice_failed.set(true);
@@ -127,9 +133,13 @@ pub fn VmList() -> impl IntoView {
             return;
         }
         set_notice.set(Some(format!("Shutting down VM {}...", vm_id)));
+        let active = std::rc::Rc::new(std::cell::Cell::new(true));
+        set_progress_vm.set((vm_id.clone(), vm_id.clone()));
+        vm_power::watch_power(vm_id.clone(), active.clone(), set_progress);
         spawn_local(async move {
             let r = api::shutdown_vm(&vm_id, 60, false).await.map(|_| ());
-            report(format!("VM {} shut down", vm_id), r);
+            active.set(false);
+            report(format!("VM {} has shut down", vm_id), r);
         });
     };
     let reboot_vm = move |vm_id: String| {
@@ -138,9 +148,13 @@ pub fn VmList() -> impl IntoView {
             return;
         }
         set_notice.set(Some(format!("Rebooting VM {}...", vm_id)));
+        let active = std::rc::Rc::new(std::cell::Cell::new(true));
+        set_progress_vm.set((vm_id.clone(), vm_id.clone()));
+        vm_power::watch_power(vm_id.clone(), active.clone(), set_progress);
         spawn_local(async move {
             let r = api::reboot_vm(&vm_id).await.map(|_| ());
-            report(format!("VM {} rebooted", vm_id), r);
+            active.set(false);
+            report(format!("VM {} rebooted and running again", vm_id), r);
         });
     };
 
@@ -175,7 +189,7 @@ pub fn VmList() -> impl IntoView {
         set_notice.set(Some(format!("Stopping VM {}...", vm_id)));
         spawn_local(async move {
             let r = api::stop_vm(&vm_id).await;
-            report(format!("VM {} stopped", vm_id), r);
+            report(format!("VM {} is stopped (its process is gone)", vm_id), r);
         });
     };
 
@@ -333,7 +347,12 @@ pub fn VmList() -> impl IntoView {
                 <A href="/vms?state=stopped" class="filter-link" attr:id="vm-filter-stopped">"Stopped"</A>
                 <A href="/vms?state=paused" class="filter-link" attr:id="vm-filter-paused">"Paused"</A>
             </nav>
-            {move || notice.get().map(|n| view! {
+            {move || {
+                let (id, name) = progress_vm.get();
+                view! { <vm_power::PowerProgress progress=progress id=id name=name
+                    on_forced=Callback::new(move |m: String| { set_notice.set(Some(m)); reload(); })/> }
+            }}
+            {move || notice.get().filter(|_| progress.get().is_none() || notice_failed.get()).map(|n| view! {
                 <div class=move || if notice_failed.get() { "alert alert-error" } else { "alert alert-info" } id="vm-notice"
                     role=move || if notice_failed.get() { "alert" } else { "status" }>{n}</div>
             })}

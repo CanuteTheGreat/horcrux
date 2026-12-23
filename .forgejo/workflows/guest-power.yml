@@ -38,6 +38,12 @@ on:
       - 'horcrux-api/src/api/ct_move.rs'
       - 'deploy/systemd/horcrux-guests.service'
       - 'horcrux-api/tests/guest_state_e2e.*'
+      - 'horcrux-api/tests/power_actions_e2e.*'
+      - 'horcrux-common/src/power_ops.rs'
+      - 'horcrux-api/src/api/vm_hw.rs'
+      - 'horcrux-api/src/api/sandbox.rs'
+      - 'crates/horcrux-vm/src/vm/hardware.rs'
+      - 'crates/horcrux-vm/src/vm/mod.rs'
       - 'horcrux-api/tests/drain_e2e.*'
       - 'horcrux-api/tests/hx_node.py'
       - 'horcrux-api/tests/hx_vm*.sh'
@@ -102,6 +108,9 @@ jobs:
 
       - name: Save state / resume of QEMU VMs end to end
         run: bash horcrux-api/tests/guest_state_e2e.sh target/debug/horcrux-api
+
+      - name: "Power actions: reacts to ACPI, ignores it, hung; overlapping actions; no false success"
+        run: bash horcrux-api/tests/power_actions_e2e.sh target/debug/horcrux-api
 
       - name: Two-node drain + rebalance end to end
         run: bash horcrux-api/tests/drain_e2e.sh target/debug/horcrux-api

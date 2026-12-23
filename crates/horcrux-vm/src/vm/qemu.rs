@@ -210,6 +210,85 @@ pub(crate) fn pid_alive_in(proc: &std::path::Path, pid: u32) -> bool {
     })
 }
 
+/// How long QEMU gets to exit after SIGTERM before it is killed.
+const STOP_TERM_GRACE: std::time::Duration = std::time::Duration::from_secs(10);
+/// How long to wait for a SIGKILLed QEMU to disappear.
+const STOP_KILL_GRACE: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Wait until none of `pids` is alive; false when some still is after `limit`.
+async fn wait_dead(pids: &[u32], limit: std::time::Duration) -> bool {
+    let deadline = tokio::time::Instant::now() + limit;
+    loop {
+        if !pids.iter().any(|p| pid_alive(*p)) {
+            return true;
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return false;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+}
+
+/// The process state letter of `pid` ("D" = uninterruptible sleep).
+fn proc_state(pid: u32) -> char {
+    std::fs::read_to_string(format!("/proc/{pid}/stat"))
+        .ok()
+        .and_then(|s| stat_state(&s))
+        .unwrap_or('?')
+}
+
+/// Live QEMU processes whose command line satisfies `pred` (the arguments).
+fn qemu_pids_where(pred: impl Fn(&[&[u8]]) -> bool) -> Vec<u32> {
+    let Ok(rd) = std::fs::read_dir("/proc") else {
+        return Vec::new();
+    };
+    let me = std::process::id();
+    let mut out = Vec::new();
+    for e in rd.flatten() {
+        let Some(pid) = e.file_name().to_str().and_then(|n| n.parse::<u32>().ok()) else {
+            continue;
+        };
+        if pid == me {
+            continue;
+        }
+        let Ok(cmd) = std::fs::read(format!("/proc/{pid}/cmdline")) else {
+            continue;
+        };
+        let args: Vec<&[u8]> = cmd.split(|b| *b == 0).collect();
+        let argv0 = String::from_utf8_lossy(args.first().copied().unwrap_or_default());
+        let base = argv0.rsplit('/').next().unwrap_or_default();
+        if !base.starts_with("qemu-system") || !pid_alive(pid) {
+            continue;
+        }
+        if pred(&args) {
+            out.push(pid);
+        }
+    }
+    out
+}
+
+/// QEMU processes started for VM `id` (its `-pidfile` argument), whether or
+/// not the pidfile is still there.
+pub fn qemu_pids_for(id: &str) -> Vec<u32> {
+    let want = pidfile(id);
+    qemu_pids_where(|args| args.contains(&want.as_bytes()))
+}
+
+/// QEMU processes that name `path` in their arguments (a disk, `file=...`):
+/// the ones that would be a second writer of that disk.
+pub fn qemu_pids_using(path: &str) -> Vec<u32> {
+    if path.is_empty() {
+        return Vec::new();
+    }
+    qemu_pids_where(|args| {
+        args.iter().any(|a| {
+            let a = String::from_utf8_lossy(a);
+            a.split(',')
+                .any(|part| part.strip_prefix("file=") == Some(path) || part == path)
+        })
+    })
+}
+
 /// Whether the pid in a VM's pidfile is a live QEMU process: not a zombie,
 /// and still QEMU (a stale pidfile's pid may have been reused by anything).
 fn qemu_running_from_pidfile(path: &std::path::Path) -> bool {
@@ -1795,6 +1874,27 @@ impl QemuManager {
             )));
         }
 
+        // Never a second QEMU on the same disk: the stored status can be
+        // wrong (the process outlived a failed stop or lost its pidfile),
+        // the processes are the truth.
+        if !incoming {
+            let mut other = qemu_pids_for(&vm.id);
+            for d in vm.all_disks() {
+                for p in qemu_pids_using(&d.path) {
+                    if !other.contains(&p) {
+                        other.push(p);
+                    }
+                }
+            }
+            if !other.is_empty() {
+                return Err(horcrux_common::Error::Conflict(format!(
+                    "VM {} is already running (QEMU process {}), or another QEMU still has its disk open; not starting a second one",
+                    vm.id,
+                    other.iter().map(|p| p.to_string()).collect::<Vec<_>>().join(", ")
+                )));
+            }
+        }
+
         // Consoles: serial Unix socket (+ <disk>.serial.log), QMP, and the
         // VM's display protocol / video / sound (see vm/display.rs).
         let runtime = super::display::DisplayRuntime::plan(&vm.disk_path, &vm.display)?;
@@ -2105,6 +2205,17 @@ impl QemuManager {
 
     /// Stop a QEMU virtual machine
     pub async fn stop_vm(&self, vm: &QemuVm) -> Result<()> {
+        self.stop_vm_within(vm, STOP_TERM_GRACE, STOP_KILL_GRACE)
+            .await
+    }
+
+    /// [`Self::stop_vm`] with explicit grace periods (SIGTERM, then SIGKILL).
+    pub(crate) async fn stop_vm_within(
+        &self,
+        vm: &QemuVm,
+        term_grace: std::time::Duration,
+        kill_grace: std::time::Duration,
+    ) -> Result<()> {
         info!("Stopping VM: {} (ID: {})", vm.name, vm.id);
 
         if vm.status == VmStatus::Stopped {
@@ -2115,32 +2226,54 @@ impl QemuManager {
         }
 
         super::advanced::run_hook_lenient(&vm.hardware.adv, &vm.id, "pre-stop").await;
-        // Read PID from pidfile
         let pidfile = pidfile(&vm.id);
-        let pid_str = tokio::fs::read_to_string(&pidfile)
-            .await
-            .map_err(|e| horcrux_common::Error::System(format!("Failed to read pidfile: {}", e)))?;
-
-        let pid: i32 = pid_str
-            .trim()
-            .parse()
-            .map_err(|e| horcrux_common::Error::System(format!("Invalid PID in pidfile: {}", e)))?;
-
-        // Send SIGTERM to gracefully shut down
-        debug!("Sending SIGTERM to PID {}", pid);
+        // Every QEMU process of this VM: the one in the pidfile and any
+        // that lost its pidfile (found by their -pidfile argument).
+        let mut pids = qemu_pids_for(&vm.id);
+        if let Some(p) = std::fs::read_to_string(&pidfile)
+            .ok()
+            .and_then(|s| s.trim().parse::<u32>().ok())
+        {
+            if qemu_running_from_pidfile(std::path::Path::new(&pidfile)) && !pids.contains(&p) {
+                pids.push(p);
+            }
+        }
 
         use nix::sys::signal::{kill, Signal};
         use nix::unistd::Pid;
 
-        kill(Pid::from_raw(pid), Signal::SIGTERM)
-            .map_err(|e| horcrux_common::Error::System(format!("Failed to stop VM: {}", e)))?;
-
-        // Wait (bounded) for QEMU to exit so its tap devices are free.
-        for _ in 0..50 {
-            if !pid_alive(pid as u32) {
-                break;
+        // SIGTERM first (QEMU quits at once, closing its devices); SIGKILL
+        // when it has not exited after a grace period (a guest-stuck
+        // device, a stopped process). Success is only reported once no such
+        // process is left: a false "stopped" lets the admin edit, move or
+        // start the same disk a second time.
+        for pid in &pids {
+            debug!("Sending SIGTERM to PID {pid}");
+            let _ = kill(Pid::from_raw(*pid as i32), Signal::SIGTERM);
+        }
+        if !wait_dead(&pids, term_grace).await {
+            for pid in pids.iter().filter(|p| pid_alive(**p)) {
+                tracing::warn!(
+                    "VM {}: QEMU pid {pid} ignored SIGTERM for {} s, sending SIGKILL",
+                    vm.id,
+                    term_grace.as_secs()
+                );
+                let _ = kill(Pid::from_raw(*pid as i32), Signal::SIGKILL);
             }
-            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            if !wait_dead(&pids, kill_grace).await {
+                let stuck: Vec<String> = pids
+                    .iter()
+                    .filter(|p| pid_alive(**p))
+                    .map(|p| format!("{p} (state {})", proc_state(*p)))
+                    .collect();
+                return Err(horcrux_common::Error::System(format!(
+                    "VM {} is NOT stopped: QEMU process {} did not exit even after SIGKILL \
+                     (blocked in the kernel, usually storage I/O). Its disks are still in use: \
+                     do not edit, move or start them. It is still shown as running.",
+                    vm.id,
+                    stuck.join(", ")
+                )));
+            }
         }
 
         // Remove pidfile
@@ -4305,17 +4438,110 @@ esac
     }
 
     #[tokio::test]
-    async fn stop_vm_without_a_pidfile_is_an_error() {
+    async fn stop_vm_with_nothing_running_cleans_up_and_succeeds() {
         let dir = tempfile::tempdir().unwrap();
         let mgr = QemuManager::new();
         let mut v = temp_vm(dir.path(), "stop");
         let err = mgr.stop_vm(&v).await.unwrap_err();
         assert!(err.to_string().contains("already stopped"), "{err}");
+        // The stored status says running but no QEMU exists: it IS stopped.
         v.status = VmStatus::Running;
         assert!(!std::path::Path::new(&pidfile(&v.id)).exists());
-        let err = mgr.stop_vm(&v).await.unwrap_err();
+        mgr.stop_vm(&v).await.unwrap();
+    }
+
+    /// A process named like QEMU running `script`, with its pidfile written.
+    /// None when /var/run is not writable (CI runs the tests as root).
+    fn fake_qemu(script: &str, vm: &QemuVm) -> Option<std::process::Child> {
+        use std::os::unix::process::CommandExt;
+        let child = std::process::Command::new("sh")
+            .arg0("qemu-system-fake")
+            .args(["-c", script])
+            .spawn()
+            .unwrap();
+        // Let sh install its trap before any signal arrives.
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        if std::fs::write(pidfile(&vm.id), child.id().to_string()).is_err() {
+            let mut c = child;
+            let _ = c.kill();
+            let _ = c.wait();
+            eprintln!("skipped: {} not writable", pidfile(&vm.id));
+            return None;
+        }
+        Some(child)
+    }
+
+    #[tokio::test]
+    async fn stop_vm_kills_a_qemu_that_ignores_sigterm_and_only_then_succeeds() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut v = temp_vm(dir.path(), "deafterm");
+        v.status = VmStatus::Running;
+        let Some(mut child) = fake_qemu("trap '' TERM; while true; do sleep 0.05; done", &v) else {
+            return;
+        };
+        let pid = child.id();
+        let r = QemuManager::new()
+            .stop_vm_within(
+                &v,
+                std::time::Duration::from_millis(300),
+                std::time::Duration::from_secs(5),
+            )
+            .await;
+        let _ = child.kill();
+        let _ = child.wait();
+        r.unwrap();
+        assert!(!pid_alive(pid), "success was reported while QEMU still ran");
+        assert!(!std::path::Path::new(&pidfile(&v.id)).exists());
+    }
+
+    #[tokio::test]
+    async fn stop_vm_kills_a_stopped_qemu() {
+        // A hung QEMU (SIGSTOP): SIGTERM stays pending, only SIGKILL works.
+        let dir = tempfile::tempdir().unwrap();
+        let mut v = temp_vm(dir.path(), "hungq");
+        v.status = VmStatus::Running;
+        let Some(mut child) = fake_qemu("while true; do sleep 0.05; done", &v) else {
+            return;
+        };
+        let pid = child.id();
+        use nix::sys::signal::{kill, Signal};
+        kill(nix::unistd::Pid::from_raw(pid as i32), Signal::SIGSTOP).unwrap();
+        let r = QemuManager::new()
+            .stop_vm_within(
+                &v,
+                std::time::Duration::from_millis(300),
+                std::time::Duration::from_secs(5),
+            )
+            .await;
+        let _ = child.kill();
+        let _ = child.wait();
+        r.unwrap();
         assert!(
-            matches!(&err, horcrux_common::Error::System(m) if m.contains("pidfile")),
+            !pid_alive(pid),
+            "a hung QEMU must be really gone before 'stopped'"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_second_qemu_on_a_disk_in_use_is_refused() {
+        use std::os::unix::process::CommandExt;
+        let dir = tempfile::tempdir().unwrap();
+        let v = temp_vm(dir.path(), "dupdisk");
+        let disk = v.disk_path.to_string_lossy().to_string();
+        let mut child = std::process::Command::new("sh")
+            .arg0("qemu-system-fake")
+            .args(["-c", "sleep 30", "-drive"])
+            .arg(format!("file={disk},if=virtio"))
+            .spawn()
+            .unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        let found = qemu_pids_using(&disk);
+        let err = QemuManager::new().start_vm(&v).await.unwrap_err();
+        let _ = child.kill();
+        let _ = child.wait();
+        assert!(found.contains(&child.id()), "{found:?}");
+        assert!(
+            err.to_string().contains("not starting a second one"),
             "{err}"
         );
     }
@@ -4338,7 +4564,9 @@ esac
     #[tokio::test]
     async fn stop_vm_waits_for_qemu_to_exit() {
         // A "QEMU" that takes a moment to shut down after SIGTERM.
+        use std::os::unix::process::CommandExt;
         let mut child = std::process::Command::new("sh")
+            .arg0("qemu-system-fake")
             .args([
                 "-c",
                 "trap 'sleep 0.4; exit 0' TERM; while true; do sleep 0.05; done",

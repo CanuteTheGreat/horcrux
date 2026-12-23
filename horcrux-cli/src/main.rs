@@ -412,8 +412,29 @@ enum VmCommands {
     },
     /// Stop a VM (cold: for a resumable alternative use `power save`)
     Stop { id: String },
-    /// Restart a VM
-    Restart { id: String },
+    /// Clean shutdown: press the VM's power button and wait until it has
+    /// really powered off (fails after the timeout, VM still running)
+    Shutdown {
+        id: String,
+        /// Seconds to wait for the guest to power off
+        #[arg(long, default_value_t = 60)]
+        timeout: u64,
+        /// Force it off if the guest ignores the power button
+        #[arg(long)]
+        force: bool,
+    },
+    /// Reboot a VM: clean shutdown, then start (a guest that ignores the
+    /// power button is left running and the command fails; --force kills it)
+    #[command(alias = "reboot")]
+    Restart {
+        id: String,
+        /// Seconds to wait for the guest to power off
+        #[arg(long, default_value_t = 60)]
+        timeout: u64,
+        /// Force it off if the guest ignores the power button
+        #[arg(long)]
+        force: bool,
+    },
     /// Hard reset a running VM (the virtual reset button: no guest
     /// shutdown, memory and devices are reinitialised)
     Reset { id: String },
@@ -840,7 +861,15 @@ enum ContainerCommands {
         force: bool,
     },
     /// Reboot an LXC container, applying pending settings (`pct reboot`)
-    Reboot { id: String },
+    Reboot {
+        id: String,
+        /// Seconds to wait for a clean power-off
+        #[arg(long, default_value_t = 60)]
+        timeout: u32,
+        /// Kill the container if it is still running after the timeout
+        #[arg(long)]
+        force: bool,
+    },
     /// Delete a container
     Delete { id: String },
     /// Execute command in container

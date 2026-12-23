@@ -1,8 +1,9 @@
 //! VM hardware edits and power actions beyond start/stop: Proxmox `qm set`
 //! (name, CPUs, memory, network cards, CD-ROM, boot order), live CD-ROM
 //! media changes, and `qm shutdown` / `qm reboot` / `qm reset`.
-use super::display::{qmp_command, DisplayRuntime};
+use super::display::{qmp_command, qmp_command_within, DisplayRuntime};
 use super::{qemu, QemuManager, VmManager};
+use horcrux_common::power_ops::{PowerGuard, PowerKind};
 use horcrux_common::{Error, Result, VmConfig, VmHardware, VmHypervisor, VmStatus};
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
@@ -250,24 +251,53 @@ impl VmManager {
     /// Clean shutdown (`qm shutdown`): ACPI power button, then wait up to
     /// `timeout` for the guest to power off. If it doesn't, `force` stops
     /// it like Stop does; otherwise the VM keeps running and Conflict says
-    /// so.
+    /// so. Success means the QEMU process is gone.
     pub async fn shutdown_vm(&self, id: &str, timeout: Duration, force: bool) -> Result<VmConfig> {
+        let guard = self.power_guard(id, PowerKind::Shutdown).await?;
+        self.shutdown_unguarded(id, timeout, force, &guard).await
+    }
+
+    async fn shutdown_unguarded(
+        &self,
+        id: &str,
+        timeout: Duration,
+        force: bool,
+        guard: &PowerGuard,
+    ) -> Result<VmConfig> {
         let vm = self.qemu_vm(id).await?;
         super::advanced::check_unlocked(id, &vm.hardware.adv, "shut it down")?;
         if !QemuManager::process_running(&vm.id) {
             return Err(Error::Conflict(format!("VM {id} is not running")));
         }
         super::advanced::run_hook_lenient(&vm.hardware.adv, &vm.id, "pre-stop").await;
-        qmp_command(
-            &DisplayRuntime::qmp_socket(&vm.disk_path),
+        guard.phase("sending the power button to the guest", None);
+        let qmp = DisplayRuntime::qmp_socket(&vm.disk_path);
+        let sent = qmp_command_within(
+            &qmp,
             serde_json::json!({"execute": "system_powerdown"}),
+            Duration::from_secs(8),
         )
-        .await?;
+        .await;
+        if let Err(e) = sent {
+            // QEMU does not answer: nothing was asked of the guest. With
+            // `force` it is killed like Force off; otherwise say so.
+            if !force {
+                return Err(Error::Conflict(format!(
+                    "VM {id}: QEMU does not answer ({e}); the VM is still running. Use Force off."
+                )));
+            }
+        }
+        guard.phase("waiting for the guest to power off", Some(timeout));
         let deadline = tokio::time::Instant::now() + timeout;
         while tokio::time::Instant::now() < deadline {
             if !QemuManager::process_running(&vm.id) {
                 qemu::cleanup_after_exit(&vm).await;
                 return self.record_status(id, VmStatus::Stopped).await;
+            }
+            if guard.cancelled() {
+                return Err(Error::Conflict(format!(
+                    "VM {id}: shut down cancelled, Force off was requested"
+                )));
             }
             tokio::time::sleep(Duration::from_millis(250)).await;
         }
@@ -280,32 +310,43 @@ impl VmManager {
                 "VM {id} did not power off within {}s, stopping it",
                 timeout.as_secs()
             );
-            return self.stop_vm(id).await;
+            guard.phase("the guest did not power off, forcing it off", None);
+            return self.stop_vm_unguarded(id).await;
         }
         Err(Error::Conflict(format!(
             "VM {id} did not shut down within {} s (the guest ignored the ACPI power button); \
-             it is still running",
+             it is still running. Use Force off to stop it now.",
             timeout.as_secs()
         )))
     }
 
-    /// Reboot (`qm reboot`): clean shutdown (stopped after `timeout` if the
-    /// guest ignores it), then start again, so pending hardware changes
-    /// take effect.
-    pub async fn reboot_vm(&self, id: &str, timeout: Duration) -> Result<VmConfig> {
-        self.shutdown_vm(id, timeout, true).await?;
-        self.start_vm(id).await
+    /// Reboot (`qm reboot`): clean shutdown, then start again, so pending
+    /// hardware changes take effect. A guest that ignores the power button
+    /// is NOT killed unless `force`: the reboot then fails after `timeout`
+    /// with the VM still running, and the user decides (Force off / Reset).
+    pub async fn reboot_vm(&self, id: &str, timeout: Duration, force: bool) -> Result<VmConfig> {
+        let guard = self.power_guard(id, PowerKind::Reboot).await?;
+        self.shutdown_unguarded(id, timeout, force, &guard).await?;
+        if guard.cancelled() {
+            return Err(Error::Conflict(format!(
+                "VM {id}: reboot cancelled, Force off was requested"
+            )));
+        }
+        guard.phase("starting the VM again", None);
+        self.start_vm_unguarded(id).await
     }
 
     /// Hard reset (`qm reset`): like pressing the reset button.
     pub async fn reset_vm(&self, id: &str) -> Result<VmConfig> {
+        let _guard = self.power_guard(id, PowerKind::Reset).await?;
         let vm = self.qemu_vm(id).await?;
         if !QemuManager::process_running(&vm.id) {
             return Err(Error::Conflict(format!("VM {id} is not running")));
         }
-        qmp_command(
+        qmp_command_within(
             &DisplayRuntime::qmp_socket(&vm.disk_path),
             serde_json::json!({"execute": "system_reset"}),
+            Duration::from_secs(8),
         )
         .await?;
         Ok(vm.to_config())
@@ -314,11 +355,13 @@ impl VmManager {
     /// Freeze a running QEMU VM's vCPUs (`qm suspend --skiplock`, QMP `stop`);
     /// memory and devices stay as they are. Undo with [`Self::resume_vm`].
     pub async fn pause_vm(&self, id: &str) -> Result<VmConfig> {
+        let _guard = self.power_guard(id, PowerKind::Pause).await?;
         self.set_run_state(id, "stop", VmStatus::Paused).await
     }
 
     /// Continue a paused QEMU VM (QMP `cont`).
     pub async fn resume_vm(&self, id: &str) -> Result<VmConfig> {
+        let _guard = self.power_guard(id, PowerKind::Resume).await?;
         self.set_run_state(id, "cont", VmStatus::Running).await
     }
 
@@ -336,9 +379,10 @@ impl VmManager {
         if !QemuManager::process_running(&vm.id) {
             return Err(Error::Conflict(format!("VM {id} is not running")));
         }
-        qmp_command(
+        qmp_command_within(
             &DisplayRuntime::qmp_socket(&vm.disk_path),
             serde_json::json!({ "execute": command }),
+            Duration::from_secs(8),
         )
         .await?;
         vm.status = to;

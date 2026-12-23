@@ -45,6 +45,7 @@ pub mod ws;
 pub mod ws_handlers;
 
 use crate::db::Database;
+use horcrux_common::power_ops::PowerKind;
 use horcrux_common::{
     ContainerConfig, ContainerOptions, ContainerRuntime, ContainerStatus, LxcOptions, Result,
 };
@@ -365,6 +366,8 @@ pub struct ContainerManager {
     #[cfg(feature = "podman")]
     podman_manager: podman::PodmanManager,
     _db: Option<Arc<Database>>, // Reserved for future persistent container storage
+    /// The power action running per container (one at a time).
+    power: horcrux_common::power_ops::PowerOps,
 }
 
 impl Default for ContainerManager {
@@ -390,6 +393,7 @@ impl ContainerManager {
             #[cfg(feature = "podman")]
             podman_manager: podman::PodmanManager::new(),
             _db: None,
+            power: Default::default(),
         }
     }
 
@@ -410,6 +414,7 @@ impl ContainerManager {
             #[cfg(feature = "podman")]
             podman_manager: podman::PodmanManager::new(),
             _db: Some(db),
+            power: Default::default(),
         }
     }
 
@@ -862,8 +867,32 @@ impl ContainerManager {
         Ok(out)
     }
 
-    /// Start a container
+    /// What the container's running power action is doing right now.
+    pub fn power_status(&self, id: &str) -> Option<horcrux_common::power_ops::PowerStatus> {
+        self.power.status(id)
+    }
+
+    async fn power_guard(
+        &self,
+        id: &str,
+        kind: PowerKind,
+    ) -> Result<horcrux_common::power_ops::PowerGuard> {
+        self.power.begin(id, kind, &format!("Container {id}")).await
+    }
+
+    /// The runtime's own answer, for the state we record after an action
+    /// (None when it cannot be asked).
+    async fn runtime_status(&self, id: &str) -> Option<ContainerStatus> {
+        self.get_container_status(id).await.ok()
+    }
+
+    /// Start a container (one power action at a time per container).
     pub async fn start_container(&self, id: &str) -> Result<ContainerConfig> {
+        let _power = self.power_guard(id, PowerKind::Start).await?;
+        self.start_container_unguarded(id).await
+    }
+
+    async fn start_container_unguarded(&self, id: &str) -> Result<ContainerConfig> {
         // Clone the container and drop the read lock before calling out to
         // the runtime (which can take a while), then take a short write
         // lock just to flip status. Previously this never updated the
@@ -912,9 +941,15 @@ impl ContainerManager {
             tracing::warn!("container {id}: host-side interfaces not renamed: {e}");
         }
 
+        // What the runtime says now, not what we assume: a container whose
+        // process exits at once is not "running".
+        let status = match self.runtime_status(id).await {
+            Some(s @ (ContainerStatus::Running | ContainerStatus::Stopped)) => s,
+            _ => ContainerStatus::Running,
+        };
         let mut containers = self.containers.write().await;
         if let Some(stored) = containers.get_mut(id) {
-            stored.status = ContainerStatus::Running;
+            stored.status = status.clone();
         }
         // A reconcile that listed the runtime before this state change must not
         // write its stale status over it (stop then delete answered "Cannot delete
@@ -922,7 +957,7 @@ impl ContainerManager {
         in_flight_touch(&self.creating, id);
         in_flight_touch(&self.creating, &container.name);
         Ok(ContainerConfig {
-            status: ContainerStatus::Running,
+            status,
             ..container.to_config()
         })
     }
@@ -941,8 +976,13 @@ impl ContainerManager {
         veth::name_docker_veths(&container.runtime, &container.name, id).await
     }
 
-    /// Stop a container
+    /// Stop a container (force off); returns once the runtime says it is stopped.
     pub async fn stop_container(&self, id: &str) -> Result<ContainerConfig> {
+        let _power = self.power_guard(id, PowerKind::Stop).await?;
+        self.stop_container_unguarded(id).await
+    }
+
+    async fn stop_container_unguarded(&self, id: &str) -> Result<ContainerConfig> {
         let container = {
             let containers = self.containers.read().await;
             containers
@@ -967,6 +1007,20 @@ impl ContainerManager {
             #[allow(unreachable_patterns)]
             _ => Err(crate::features::runtime_not_compiled(&container.runtime)),
         }?;
+
+        // Stopped only when the runtime agrees: a stop that returned while
+        // the container still runs must not be reported as done.
+        if let Some(live @ (ContainerStatus::Running | ContainerStatus::Paused)) =
+            self.runtime_status(id).await
+        {
+            if let Some(stored) = self.containers.write().await.get_mut(id) {
+                stored.status = live;
+            }
+            return Err(horcrux_common::Error::System(format!(
+                "Container {id} is NOT stopped: the runtime still reports it as running. \
+                 Its storage is still in use."
+            )));
+        }
 
         let mut containers = self.containers.write().await;
         if let Some(stored) = containers.get_mut(id) {
@@ -1032,8 +1086,13 @@ impl ContainerManager {
         Ok(())
     }
 
-    /// Pause a container
+    /// Pause a container (one power action at a time).
     pub async fn pause_container(&self, id: &str) -> Result<ContainerConfig> {
+        let _power = self.power_guard(id, PowerKind::Pause).await?;
+        self.pause_container_unguarded(id).await
+    }
+
+    async fn pause_container_unguarded(&self, id: &str) -> Result<ContainerConfig> {
         let container = {
             let containers = self.containers.read().await;
             containers
@@ -1074,8 +1133,13 @@ impl ContainerManager {
         })
     }
 
-    /// Resume a container
+    /// Resume a container (one power action at a time).
     pub async fn resume_container(&self, id: &str) -> Result<ContainerConfig> {
+        let _power = self.power_guard(id, PowerKind::Resume).await?;
+        self.resume_container_unguarded(id).await
+    }
+
+    async fn resume_container_unguarded(&self, id: &str) -> Result<ContainerConfig> {
         let container = {
             let containers = self.containers.read().await;
             containers
@@ -1434,16 +1498,22 @@ impl ContainerManager {
         }
     }
 
-    /// Clean shutdown (`pct shutdown`).
+    /// Clean shutdown (`pct shutdown`). Success means the runtime reports
+    /// the container stopped.
     pub async fn shutdown_container(
         &self,
         id: &str,
         timeout: u32,
         force: bool,
     ) -> Result<ContainerConfig> {
+        let guard = self.power_guard(id, PowerKind::Shutdown).await?;
         let c = self.lxc_container(id).await?;
+        guard.phase(
+            "waiting for the container to power off",
+            Some(std::time::Duration::from_secs(timeout as u64)),
+        );
         self.lxc_manager
-            .shutdown_container(&c.name, timeout, force)
+            .shutdown_container(&c.name, timeout, force, &|| guard.cancelled())
             .await?;
         Ok(self
             .set_status(id, ContainerStatus::Stopped)
@@ -1451,10 +1521,26 @@ impl ContainerManager {
             .unwrap_or_else(|| c.to_config()))
     }
 
-    /// Reboot (`pct reboot`), applying pending configuration.
-    pub async fn reboot_container(&self, id: &str, timeout: u32) -> Result<ContainerConfig> {
+    /// Reboot (`pct reboot`), applying pending configuration. Without
+    /// `force` a container whose init ignores the request is left running
+    /// and the call fails after `timeout`.
+    pub async fn reboot_container(
+        &self,
+        id: &str,
+        timeout: u32,
+        force: bool,
+    ) -> Result<ContainerConfig> {
+        let guard = self.power_guard(id, PowerKind::Reboot).await?;
         let c = self.lxc_container(id).await?;
-        self.lxc_manager.reboot_container(&c, timeout).await?;
+        guard.phase(
+            "waiting for the container to power off",
+            Some(std::time::Duration::from_secs(timeout as u64)),
+        );
+        self.lxc_manager
+            .reboot_container(&c, timeout, force, &|| guard.cancelled(), &|text| {
+                guard.phase(text, None)
+            })
+            .await?;
         Ok(self
             .set_status(id, ContainerStatus::Running)
             .await

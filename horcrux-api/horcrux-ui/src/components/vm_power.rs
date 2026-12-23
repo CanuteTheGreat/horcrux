@@ -133,6 +133,71 @@ pub fn confirm_delete(id: &str, running: bool) -> bool {
     delete_confirmed(id, typed.as_deref())
 }
 
+/// While `active` is true, publish what the VM's running power action is
+/// doing (once a second); clears `out` when it ends. The request itself
+/// (shut down, reboot) blocks until the VM really changed state, so this is
+/// where the user sees "waiting for the guest to power off, 25 s left".
+pub fn watch_power(
+    id: String,
+    active: std::rc::Rc<std::cell::Cell<bool>>,
+    out: WriteSignal<Option<horcrux_common::power_ops::PowerStatus>>,
+) {
+    spawn_local(async move {
+        gloo_timers::future::TimeoutFuture::new(600).await;
+        while active.get() {
+            if let Ok(v) = api::vm_power_status(&id).await {
+                if active.get() {
+                    out.set(v.action);
+                }
+            }
+            gloo_timers::future::TimeoutFuture::new(1000).await;
+        }
+        out.set(None);
+    });
+}
+
+/// The running action's progress line with a Force off button where the
+/// action waits for the guest. `name` is the VM's name in the text.
+#[component]
+pub fn PowerProgress(
+    #[prop(into)] progress: Signal<Option<horcrux_common::power_ops::PowerStatus>>,
+    id: String,
+    name: String,
+    /// Called with the result line once Force off has really stopped the VM.
+    #[prop(into)]
+    on_forced: Callback<String>,
+) -> impl IntoView {
+    let force_off = move |_| {
+        let (id, name) = (id.clone(), name.clone());
+        if !ask(&confirm_text(PowerAction::Stop, &name).unwrap_or_default()) {
+            return;
+        }
+        spawn_local(async move {
+            // The waiting request ends as "cancelled" (shown as nothing); the
+            // answer here comes only once the VM process is really gone.
+            match api::stop_vm(&id).await {
+                Ok(()) => on_forced.call(format!("{name} is stopped (its process is gone)")),
+                Err(e) => {
+                    if let Some(w) = web_sys::window() {
+                        let _ = w.alert_with_message(&format!("Force off failed: {}", e.message));
+                    }
+                }
+            }
+        });
+    };
+    view! {
+        {move || progress.get().map(|p| view! {
+            <div class="alert alert-info" id="vm-power-progress" role="status">
+                {format!("{} in progress: {}", p.label, p.phase)}
+                {p.can_force_off.then(|| view! {
+                    " "
+                    <button class="btn btn-sm btn-danger" id="vm-power-force-off" on:click=force_off.clone()>"Force off"</button>
+                })}
+            </div>
+        })}
+    }
+}
+
 /// Run `action` on VM `id` and wait (up to ~60 s) until its state shows the
 /// result. `Ok(true)` = reached, `Ok(false)` = still changing when we stopped waiting.
 pub async fn run_power_action(id: &str, action: PowerAction) -> Result<bool, api::ApiError> {
@@ -214,6 +279,7 @@ pub fn VmPowerBar(
     let (busy, set_busy) = create_signal(None::<PowerAction>);
     let (notice, set_notice) = create_signal(None::<String>);
     let (error, set_error) = create_signal(None::<String>);
+    let (progress, set_progress) = create_signal(None::<horcrux_common::power_ops::PowerStatus>);
 
     let act = move |action: PowerAction| {
         let Some(v) = vm.get_untracked() else { return };
@@ -225,14 +291,21 @@ pub fn VmPowerBar(
         set_error.set(None);
         set_busy.set(Some(action));
         set_notice.set(Some(action.progress(&v.name)));
+        let active = std::rc::Rc::new(std::cell::Cell::new(true));
+        watch_power(v.id.clone(), active.clone(), set_progress);
         spawn_local(async move {
-            match run_power_action(&v.id, action).await {
+            let result = run_power_action(&v.id, action).await;
+            active.set(false);
+            match result {
                 Ok(true) => set_notice.set(Some(action.done(&v.name))),
                 Ok(false) => set_notice.set(Some(format!(
                     "{} was asked to {}; it has not finished yet (the state refreshes on its own)",
                     v.name,
                     action.label().to_lowercase()
                 ))),
+                Err(e) if api::is_cancelled_by_force_off(&e) => {
+                    set_notice.set(Some(format!("{}: Force off was used instead", v.name)));
+                }
                 Err(e) => {
                     set_notice.set(None);
                     set_error.set(Some(format!(
@@ -289,7 +362,9 @@ pub fn VmPowerBar(
                     href=move || vm.get().map(|v| format!("/vms/{}/console", v.id)).unwrap_or_default()>"Console"</a>
             })}
         </div>
-        {move || notice.get().map(|n| view! { <div class="alert alert-info" id="vm-power-notice" role="status">{n}</div> })}
+        {move || vm.get().map(|v| view! { <PowerProgress progress=progress id=v.id.clone() name=v.name.clone()
+            on_forced=Callback::new(move |m: String| { set_notice.set(Some(m)); on_changed.call(()); })/> })}
+        {move || notice.get().filter(|_| progress.get().is_none()).map(|n| view! { <div class="alert alert-info" id="vm-power-notice" role="status">{n}</div> })}
         {move || error.get().map(|e| view! { <div class="alert alert-error" id="vm-power-error" role="alert">{e}</div> })}
     }
 }

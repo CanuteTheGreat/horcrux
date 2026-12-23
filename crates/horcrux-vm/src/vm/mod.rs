@@ -56,6 +56,8 @@ pub struct VmManager {
     #[cfg(feature = "incus")]
     incus: incus::IncusManager,
     db: Option<Arc<Database>>,
+    /// The power action running per VM (one at a time; see `power_ops`).
+    power: horcrux_common::power_ops::PowerOps,
 }
 
 impl Default for VmManager {
@@ -123,6 +125,7 @@ impl VmManager {
             #[cfg(feature = "incus")]
             incus: incus::IncusManager::new(),
             db: None,
+            power: Default::default(),
         }
     }
 
@@ -136,6 +139,7 @@ impl VmManager {
             #[cfg(feature = "incus")]
             incus: incus::IncusManager::new(),
             db: Some(db),
+            power: Default::default(),
         }
     }
 
@@ -152,6 +156,7 @@ impl VmManager {
             #[cfg(feature = "incus")]
             incus: incus::IncusManager::new(),
             db: Some(db),
+            power: Default::default(),
         }
     }
 
@@ -494,8 +499,28 @@ impl VmManager {
         Err(horcrux_common::Error::VmNotFound(id.to_string()))
     }
 
+    /// What the VM's running power action is doing right now, if any.
+    pub fn power_status(&self, id: &str) -> Option<horcrux_common::power_ops::PowerStatus> {
+        self.power.status(id)
+    }
+
+    pub(crate) async fn power_guard(
+        &self,
+        id: &str,
+        kind: horcrux_common::power_ops::PowerKind,
+    ) -> Result<horcrux_common::power_ops::PowerGuard> {
+        self.power.begin(id, kind, &format!("VM {id}")).await
+    }
+
     /// Start a virtual machine
     pub async fn start_vm(&self, id: &str) -> Result<VmConfig> {
+        let _power = self
+            .power_guard(id, horcrux_common::power_ops::PowerKind::Start)
+            .await?;
+        self.start_vm_unguarded(id).await
+    }
+
+    pub(crate) async fn start_vm_unguarded(&self, id: &str) -> Result<VmConfig> {
         self.ensure_writable_sandbox_base(id).await?;
         let mut vms = self.vms.write().await;
         self.hydrate(&mut vms, id).await?;
@@ -605,8 +630,16 @@ impl VmManager {
         Ok(config)
     }
 
-    /// Stop a virtual machine
+    /// Stop a virtual machine (force off): kills it and returns only once
+    /// the process is really gone. Cancels a waiting shutdown/reboot.
     pub async fn stop_vm(&self, id: &str) -> Result<VmConfig> {
+        let _power = self
+            .power_guard(id, horcrux_common::power_ops::PowerKind::Stop)
+            .await?;
+        self.stop_vm_unguarded(id).await
+    }
+
+    pub(crate) async fn stop_vm_unguarded(&self, id: &str) -> Result<VmConfig> {
         let mut vms = self.vms.write().await;
         self.hydrate(&mut vms, id).await?;
         let vm = vms
