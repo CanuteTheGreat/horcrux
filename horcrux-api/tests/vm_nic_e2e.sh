@@ -14,7 +14,7 @@
 #   - VM firewall: an outbound DROP udp/67 rule really stops the guest's DHCP
 #     from leaving the bridge (bridge-family nftables on the VM's taps), and
 #     deleting the rule lets it through
-#   - NIC changes refused while running; Shutdown (ignored ACPI -> 409, then
+#   - NIC and memory edits while running become pending changes; Shutdown (ignored ACPI -> 409, then
 #     force), Reboot, Reset; taps removed on stop
 #
 # The CI Test job container is unprivileged, so this can't run there.
