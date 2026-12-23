@@ -102,6 +102,10 @@ pub fn HardwareFields(
     /// Network cards and boot order are fixed while the VM runs.
     #[prop(into, default = Signal::derive(|| false))]
     running: Signal<bool>,
+    /// The VM is running (only the TPM "create new TPM" button needs it: every
+    /// other field is editable then, see docs/VM-API-PENDING.md).
+    #[prop(into, default = Signal::derive(|| false))]
+    vm_running: Signal<bool>,
     /// The VM being edited (shows its TPM state); None on Create VM.
     #[prop(into, default = Signal::derive(|| None))]
     vm_id: Signal<Option<String>>,
@@ -360,7 +364,7 @@ pub fn HardwareFields(
             </div>
         </fieldset>
 
-        <SystemFields hardware=hardware options=options running=running vm_id=vm_id/>
+        <SystemFields hardware=hardware options=options running=running vm_running=vm_running vm_id=vm_id/>
     }
 }
 
@@ -370,6 +374,7 @@ pub fn SystemFields(
     hardware: RwSignal<VmHardware>,
     #[prop(into)] options: Signal<Option<VmHostOptions>>,
     #[prop(into, default = Signal::derive(|| false))] running: Signal<bool>,
+    #[prop(into, default = Signal::derive(|| false))] vm_running: Signal<bool>,
     // The VM whose TPM state is shown (Hardware page); None on Create VM.
     #[prop(into, default = Signal::derive(|| None))] vm_id: Signal<Option<String>>,
 ) -> impl IntoView {
@@ -561,7 +566,7 @@ pub fn SystemFields(
                         };
                         view! {
                             <div id="vm-tpm-state" class=cls>{text}
-                                {(!running.get() && (t.state_present || t.blocked)).then(|| view! {
+                                {(!running.get() && !vm_running.get() && (t.state_present || t.blocked)).then(|| view! {
                                     <button type="button" class="btn btn-danger btn-sm" id="vm-tpm-reset" on:click=reset_tpm>"Create new TPM (destroys the old keys)…"</button>
                                 })}
                             </div>
@@ -722,6 +727,7 @@ fn VmDisks(
         ev.prevent_default();
         let d = new_disk.get();
         let id = vm_id.get_untracked();
+        let before = vm.get_untracked().map(|v| v.disks.len()).unwrap_or(0);
         spawn_local(async move {
             let spec = api::VmDiskSpec {
                 size_gb: d.size_gb,
@@ -732,10 +738,16 @@ fn VmDisks(
                 iothread: d.iothread,
                 storage: d.storage.clone(),
             };
-            done(
-                api::add_vm_disk(&id, &spec).await,
-                format!("Added a {} GB disk", d.size_gb),
-            );
+            let r = api::add_vm_disk(&id, &spec).await;
+            // A running VM attaches VirtIO/SCSI disks at once; the rest waits.
+            let msg = match &r {
+                Ok(v) if v.disks.len() <= before => format!(
+                    "The {} GB disk waits for the next start (this disk type cannot be attached while the VM runs)",
+                    d.size_gb
+                ),
+                _ => format!("Added a {} GB disk", d.size_gb),
+            };
+            done(r, msg);
         });
     };
     view! {
@@ -744,7 +756,7 @@ fn VmDisks(
             {move || notice.get().map(|n| view! { <div class="alert alert-info" id="vm-disk-notice">{n}</div> })}
             {move || error.get().map(|e| view! { <div class="alert alert-error" id="vm-disk-error">{e}</div> })}
             {move || running.get().then(|| view! {
-                <p class="form-help">"The VM is running: disks can be grown and their I/O limits changed now; bus, cache, options, adding and detaching need it stopped."</p>
+                <p class="form-help">"The VM is running: a VirtIO or SCSI disk can be added now, disks can be grown and their I/O limits changed now; bus, cache, options and detaching need it stopped."</p>
             })}
             {move || vm.get().map(|v| v.disks).unwrap_or_default().into_iter().enumerate().map(|(i, d)| {
                 let row = create_rw_signal(d.clone());
@@ -838,7 +850,7 @@ fn VmDisks(
                 " GB "
                 <DiskOptionFields disk=new_disk prefix="vm-disk-add"/>
                 <DiskStorageSelect disk=new_disk options=options id="vm-disk-add-storage"/>
-                <button type="submit" id="vm-disk-add" class="btn btn-secondary" disabled={move || running.get()}>"Add disk"</button>
+                <button type="submit" id="vm-disk-add" class="btn btn-secondary">"Add disk"</button>
             </form>
         </fieldset>
     }
@@ -899,10 +911,12 @@ pub fn VmHardwarePage() -> impl IntoView {
             .unwrap_or(!missing.get())
     };
 
-    let save = move |ev: ev::SubmitEvent| {
-        ev.prevent_default();
-        let id = vm_id();
-        let Some(cur) = vm.get() else { return };
+    // Fields stay editable while the VM runs (pending edits, hot-plug).
+    let no_lock = Signal::derive(|| false);
+
+    // What the form holds against what the VM is now.
+    let build_update = move || -> Option<VmConfigUpdate> {
+        let cur = vm.get()?;
         let mut upd = VmConfigUpdate {
             name: Some(name.get()),
             ..Default::default()
@@ -916,17 +930,112 @@ pub fn VmHardwarePage() -> impl IntoView {
         if is_qemu() && hardware.get() != cur.hardware {
             upd.hardware = Some(hardware.get());
         }
+        Some(upd)
+    };
+
+    // Edits of a running VM that wait for its next start, listed with Revert.
+    let pending = create_rw_signal(api::VmPendingView::default());
+    create_effect(move |_| {
+        vm.track();
+        let id = vm_id();
+        if id.is_empty() {
+            return;
+        }
+        spawn_local(async move {
+            if let Ok(p) = api::get_vm_pending(&id).await {
+                pending.set(p);
+            }
+        });
+    });
+    let revert = move |field: Option<String>| {
+        let id = vm_id();
+        spawn_local(async move {
+            match api::revert_vm_pending(&id, field.as_deref()).await {
+                Ok(p) => {
+                    pending.set(p);
+                    if let Ok(v) = api::get_vm(&id).await {
+                        hardware.set(v.hardware.clone());
+                        set_vm.set(Some(v));
+                    }
+                    set_error.set(None);
+                }
+                Err(e) => set_error.set(Some(e.message)),
+            }
+        });
+    };
+
+    // Before saving a running VM's edit: per field, now or after a restart.
+    let preview = create_rw_signal(None::<Result<api::VmApply, String>>);
+    let preview_seq = create_rw_signal(0u32);
+    create_effect(move |_| {
+        let upd = build_update();
+        let is_running = running.get();
+        let changed = vm.get().zip(upd.as_ref()).is_some_and(|(v, u)| {
+            u.cpus.is_some()
+                || u.memory.is_some()
+                || u.hardware.is_some()
+                || u.name.as_deref().is_some_and(|n| n != v.name)
+        });
+        let (true, true, Some(upd)) = (is_running, changed, upd) else {
+            preview.set(None);
+            return;
+        };
+        let seq = preview_seq.get_untracked() + 1;
+        preview_seq.set(seq);
+        let id = vm_id();
+        set_timeout(
+            move || {
+                spawn_local(async move {
+                    let r = api::preview_vm_config(&id, &upd)
+                        .await
+                        .map_err(|e| e.message);
+                    if preview_seq.get_untracked() == seq {
+                        preview.set(Some(r));
+                    }
+                });
+            },
+            std::time::Duration::from_millis(400),
+        );
+    });
+
+    let save = move |ev: ev::SubmitEvent| {
+        ev.prevent_default();
+        let id = vm_id();
+        let Some(upd) = build_update() else { return };
         set_busy.set(true);
         set_error.set(None);
         spawn_local(async move {
-            match api::update_vm_config(&id, &upd).await {
-                Ok(v) => {
+            match api::update_vm_config_answer(&id, &upd).await {
+                Ok(a) => {
+                    let v = a.config;
                     hardware.set(v.hardware.clone());
-                    set_notice.set(Some(if v.status == VmStatus::Running {
-                        "Saved (CD-ROM changed in the running VM)".to_string()
-                    } else {
-                        "Saved: applies at the next start".to_string()
+                    let names = |l: &[String]| {
+                        l.iter()
+                            .map(|f| api::pending_field_label(f))
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    };
+                    set_notice.set(Some(match a.apply {
+                        Some(ap) if v.status == VmStatus::Running => {
+                            let mut t = Vec::new();
+                            if !ap.applied.is_empty() {
+                                t.push(format!("Applied now: {}.", names(&ap.applied)));
+                            }
+                            if !ap.pending_restart.is_empty() {
+                                t.push(format!(
+                                    "Waiting for the next start: {}.",
+                                    names(&ap.pending_restart)
+                                ));
+                            }
+                            if t.is_empty() {
+                                "Nothing changed".to_string()
+                            } else {
+                                t.join(" ")
+                            }
+                        }
+                        _ => "Saved".to_string(),
                     }));
+                    preview.set(None);
                     set_vm.set(Some(v));
                 }
                 Err(e) => set_error.set(Some(e.message)),
@@ -977,35 +1086,92 @@ pub fn VmHardwarePage() -> impl IntoView {
                 <div class="form-row">
                     <div class="form-group">
                         <label for="vm-hw-cpus">"CPUs"</label>
-                        <input id="vm-hw-cpus" type="number" min="1" max="512" prop:value=cpus disabled={move || running.get()}
+                        <input id="vm-hw-cpus" type="number" min="1" max="512" prop:value=cpus
                             on:input=move |ev| cpus.set(event_target_value(&ev).parse().unwrap_or(1))/>
                     </div>
                     <div class="form-group">
                         <label for="vm-hw-memory">"Memory (MB)"</label>
-                        <input id="vm-hw-memory" type="number" min="16" prop:value=memory disabled={move || running.get()}
+                        <input id="vm-hw-memory" type="number" min="16" prop:value=memory
                             on:input=move |ev| memory.set(event_target_value(&ev).parse().unwrap_or(512))/>
                     </div>
                 </div>
                 {move || running.get().then(|| view! {
-                    <p class="form-help" id="vm-hw-running">"The VM is running: CPUs, memory, network cards and boot order can be changed after it is stopped. The name and the CD-ROM can change now."</p>
+                    <p class="form-help" id="vm-hw-running">"The VM is running: what QEMU can take now (memory and CPUs up, a new network card or disk, the name, the CD-ROM) applies when you save; everything else is kept beside the current value until the VM is started again. The list below Save says which is which."</p>
                 })}
                 <Show when=is_qemu fallback=|| view! {
                     <p class="form-help">"LXD/Incus VMs get their network and devices from their LXD/Incus profile."</p>
                 }>
-                    <HardwareFields hardware=hardware options=options running=running
+                    <HardwareFields hardware=hardware options=options vm_running=running
                         vm_id=Signal::derive(move || Some(vm_id()).filter(|i| !i.is_empty()))
                         reload_options=Callback::new(move |_: ()| spawn_local(async move {
                             if let Ok(o) = api::get_vm_host_options().await { set_options.set(Some(o)); }
                         }))/>
-                    <crate::pages::vm_devices::DeviceSwitches hardware=hardware running=running/>
-                    <crate::pages::vm_advanced::AdvancedHardware hardware=hardware running=running/>
-                    <crate::pages::vm_passthrough::HostPciPanel hardware=hardware running=running/>
+                    <crate::pages::vm_devices::DeviceSwitches hardware=hardware running=no_lock/>
+                    <crate::pages::vm_advanced::AdvancedHardware hardware=hardware running=no_lock/>
+                    <crate::pages::vm_passthrough::HostPciPanel hardware=hardware running=no_lock/>
                 </Show>
+                {move || preview.get().map(|r| match r {
+                    Ok(a) if !a.fields.is_empty() => view! {
+                        <div class="alert alert-info" id="vm-hw-preview">
+                            <strong>"Saving will:"</strong>
+                            <ul>
+                                {a.fields.into_iter().map(|f| {
+                                    let when = match (f.mode.as_str(), f.result.as_str()) {
+                                        (_, "unchanged") => "no change",
+                                        ("live", _) => "apply now",
+                                        ("restart", _) => "apply after the next start",
+                                        _ => "be refused",
+                                    };
+                                    view! {
+                                        <li data-mode=f.mode.clone()>
+                                            <strong>{api::pending_field_label(&f.field)}</strong>
+                                            ": " {api::pending_value_text(&f.current)} " \u{2192} " {api::pending_value_text(&f.new)}
+                                            " \u{2014} " <strong>{when}</strong> ". "
+                                            <small>{f.reason.clone()} " " {f.note.clone().unwrap_or_default()}</small>
+                                        </li>
+                                    }
+                                }).collect_view()}
+                            </ul>
+                        </div>
+                    }.into_view(),
+                    Err(e) => view! { <div class="alert alert-error" id="vm-hw-preview-error">{e}</div> }.into_view(),
+                    _ => ().into_view(),
+                })}
                 <div class="form-actions">
                     <button type="submit" id="vm-hw-save" class="btn btn-primary" disabled=busy>"Save"</button>
                 </div>
             </form>
             </Show>
+
+            {move || {
+                let p = pending.get();
+                (!p.pending.is_empty()).then(|| view! {
+                    <fieldset class="vm-hardware" id="vm-hw-pending">
+                        <legend>"Waiting for the next start"</legend>
+                        <p class="form-help">{if p.running {
+                            "These edits are saved. They apply when the VM is stopped and started again (a restart from inside the guest does not count)."
+                        } else {
+                            "These edits are saved. They apply when the VM is started."
+                        }}</p>
+                        <ul>
+                            {p.pending.into_iter().map(|e| {
+                                let f = e.field.clone();
+                                view! {
+                                    <li data-field=e.field.clone()>
+                                        <strong>{api::pending_field_label(&e.field)}</strong>
+                                        ": now " {api::pending_value_text(&e.current)} " \u{2192} after restart " <strong>{api::pending_value_text(&e.pending)}</strong>
+                                        " "
+                                        <button type="button" class="btn btn-sm btn-secondary vm-pending-revert"
+                                            on:click=move |_| revert(Some(f.clone()))>"Revert"</button>
+                                    </li>
+                                }
+                            }).collect_view()}
+                        </ul>
+                        <button type="button" class="btn btn-sm btn-secondary" id="vm-pending-revert-all"
+                            on:click=move |_| revert(None)>"Revert all"</button>
+                    </fieldset>
+                })
+            }}
 
             <Show when=is_qemu>
                 <VmDisks vm_id=Signal::derive(vm_id) vm=vm set_vm=set_vm running=running options=options/>

@@ -121,6 +121,8 @@ impl VmManager {
                 // that never heard of the field) cannot make the VM forget
                 // that its TPM holds state.
                 next.hardware.tpm_state_expected = vm.hardware.tpm_state_expected;
+                // Likewise the edits waiting for the next start.
+                next.hardware.adv.pending = vm.hardware.adv.pending.clone();
             }
             prepare_hardware(&mut next)?;
 
@@ -354,12 +356,59 @@ impl VmManager {
     /// the given bus at the next start.
     pub async fn add_disk(&self, id: &str, spec: DiskSpec) -> Result<VmConfig> {
         self.ensure_writable_sandbox_base(id).await?;
+        if QemuManager::process_running(id) {
+            // A running VM: attached now when QEMU can take it, else kept
+            // pending until its next start (see `pending.rs`).
+            if spec.dir.is_some() || spec.rbd_pool.is_some() {
+                return Err(Error::Conflict(
+                    "Stop the VM before adding a disk on a storage pool".into(),
+                ));
+            }
+            let next = self.qemu_vm(id).await?.all_disks().len();
+            let set = std::collections::BTreeMap::from([(
+                format!("disks.{next}"),
+                serde_json::to_value(&spec).map_err(|e| Error::Validation(e.to_string()))?,
+            )]);
+            let r = self.apply_changes(id, set, false, None).await?;
+            return r
+                .config
+                .ok_or_else(|| Error::System("no config in the result".into()));
+        }
+        self.add_disk_stopped(id, spec).await
+    }
+
+    /// `add_disk` for a stopped VM.
+    pub(super) async fn add_disk_stopped(&self, id: &str, spec: DiskSpec) -> Result<VmConfig> {
         let mut vms = self.vms.write().await;
         self.hydrate(&mut vms, id).await?;
         let vm = vms
             .get_mut(id)
             .ok_or_else(|| Error::VmNotFound(id.to_string()))?;
         require_stopped_qemu(vm, "adding a disk")?;
+        let disk = self.new_disk_image(vm, &spec).await?;
+        let path = disk.path.clone();
+        let mut disks = vm.all_disks();
+        disks.push(disk);
+        vm.disks = disks;
+        let config = vm.to_config();
+        if let Some(db) = &self.db {
+            if let Err(e) = db.update_vm(&config).await {
+                qemu::remove_disk_file(&path).await;
+                vm.disks.pop();
+                return Err(e);
+            }
+        }
+        Ok(config)
+    }
+
+    /// Validate a new disk against the VM, pick its file name and create
+    /// the (empty) image. The disk is NOT added to the VM.
+    pub(super) async fn new_disk_image(
+        &self,
+        vm: &qemu::QemuVm,
+        spec: &DiskSpec,
+    ) -> Result<horcrux_common::VmDisk> {
+        let id = vm.id.as_str();
         let mut disks = vm.all_disks();
         if disks.len() >= horcrux_common::MAX_VM_DISKS {
             return Err(Error::Validation(format!(
@@ -412,7 +461,7 @@ impl VmManager {
             pci_bus: None,
         };
         disk.validate(disks.len()).map_err(Error::Validation)?;
-        disks.push(disk);
+        disks.push(disk.clone());
         qemu::validate_disk_set(&disks).map_err(Error::Validation)?;
         horcrux_common::pci_layout::check(
             &vm.hardware,
@@ -425,16 +474,7 @@ impl VmManager {
         } else {
             QemuManager::create_disk_image(std::path::Path::new(&path), spec.size_gb).await?;
         }
-        vm.disks = disks;
-        let config = vm.to_config();
-        if let Some(db) = &self.db {
-            if let Err(e) = db.update_vm(&config).await {
-                qemu::remove_disk_file(&path).await;
-                vm.disks.pop();
-                return Err(e);
-            }
-        }
-        Ok(config)
+        Ok(disk)
     }
 
     /// Change a disk's bus/cache/options (stopped VM) and/or grow it
@@ -661,7 +701,7 @@ fn require_stopped_qemu(vm: &qemu::QemuVm, what: &str) -> Result<()> {
     Ok(())
 }
 
-async fn resize_image(path: &str, size_gb: u64) -> Result<()> {
+pub(super) async fn resize_image(path: &str, size_gb: u64) -> Result<()> {
     let out = tokio::process::Command::new("qemu-img")
         .args(["resize", path, &format!("{size_gb}G")])
         .output()
@@ -768,7 +808,7 @@ async fn set_live_throttle(
 }
 
 /// Insert (`Some`) or eject (`None`) the medium of a running VM's CD-ROM.
-async fn change_medium(disk: &std::path::Path, iso: Option<&str>) -> Result<()> {
+pub(super) async fn change_medium(disk: &std::path::Path, iso: Option<&str>) -> Result<()> {
     let sock = DisplayRuntime::qmp_socket(disk);
     let cmd = match iso {
         Some(path) => serde_json::json!({

@@ -602,6 +602,11 @@ fn pass_fds(cmd: &mut Command, fds: &[(std::fs::File, i32)]) {
     }
 }
 
+/// QEMU id of spare hot-plug root port `n`.
+pub fn hotplug_port_id(n: u32) -> String {
+    format!("hxhp{n}")
+}
+
 /// Ballooning, guest agent channel and USB (controller + passed-through
 /// host devices).
 pub fn device_args(
@@ -613,6 +618,20 @@ pub fn device_args(
         p.as_ref().map(|p| p.qemu()).unwrap_or_default()
     };
     let mut a: Vec<String> = Vec::new();
+    // Spare PCIe root ports: the only places a q35 machine can take a disk
+    // or network card while it runs (`hotplug_slots`; i440FX needs none).
+    if hw.machine == horcrux_common::MachineType::Q35 {
+        for n in 0..hw.adv.hotplug_slots.unwrap_or(0) {
+            a.extend([
+                "-device".into(),
+                format!(
+                    "pcie-root-port,id={},chassis={}",
+                    hotplug_port_id(n),
+                    101 + n
+                ),
+            ]);
+        }
+    }
     if hw.balloon {
         a.extend([
             "-device".into(),
@@ -1235,7 +1254,12 @@ impl HostNet {
         Ok(())
     }
 
-    async fn setup_tap(&self, vm: &QemuVm, i: usize, nic: &horcrux_common::VmNic) -> Result<()> {
+    pub async fn setup_tap(
+        &self,
+        vm: &QemuVm,
+        i: usize,
+        nic: &horcrux_common::VmNic,
+    ) -> Result<()> {
         if nic.attach == horcrux_common::NicAttach::Macvtap {
             return self.setup_macvtap(vm, i, nic).await;
         }

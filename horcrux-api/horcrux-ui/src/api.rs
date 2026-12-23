@@ -7138,6 +7138,176 @@ pub async fn update_vm_config(vm_id: &str, upd: &VmConfigUpdate) -> Result<VmCon
     put_json(&format!("/vms/{}/config", urlencoding::encode(vm_id)), upd).await
 }
 
+/// One edited field of a VM and what happens to it (`mode`: `live` = now,
+/// `restart` = after the VM is started again, `blocked`).
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct VmApplyField {
+    pub field: String,
+    #[serde(default)]
+    pub current: serde_json::Value,
+    #[serde(default)]
+    pub new: serde_json::Value,
+    #[serde(default)]
+    pub mode: String,
+    #[serde(default)]
+    pub reason: String,
+    #[serde(default)]
+    pub note: Option<String>,
+    #[serde(default)]
+    pub result: String,
+}
+
+/// `apply` of `PUT /vms/:id/config` (see docs/VM-API-PENDING.md).
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct VmApply {
+    #[serde(default)]
+    pub fields: Vec<VmApplyField>,
+    #[serde(default)]
+    pub applied: Vec<String>,
+    #[serde(default)]
+    pub pending_restart: Vec<String>,
+}
+
+/// The VM plus what happened to each edited field.
+#[derive(Debug, Clone, Deserialize)]
+pub struct VmConfigAnswer {
+    #[serde(flatten)]
+    pub config: VmConfig,
+    #[serde(default)]
+    pub apply: Option<VmApply>,
+}
+
+/// Save a VM's settings; for a running VM the answer says which fields
+/// applied now and which wait for the next start.
+pub async fn update_vm_config_answer(
+    vm_id: &str,
+    upd: &VmConfigUpdate,
+) -> Result<VmConfigAnswer, ApiError> {
+    put_json(&format!("/vms/{}/config", urlencoding::encode(vm_id)), upd).await
+}
+
+/// What saving `upd` would do, field by field; changes nothing.
+pub async fn preview_vm_config(vm_id: &str, upd: &VmConfigUpdate) -> Result<VmApply, ApiError> {
+    let a: VmConfigAnswer = put_json(
+        &format!("/vms/{}/config?dry_run=1", urlencoding::encode(vm_id)),
+        upd,
+    )
+    .await?;
+    Ok(a.apply.unwrap_or_default())
+}
+
+/// One edit waiting for the next start of a VM.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct VmPendingEntry {
+    pub field: String,
+    #[serde(default)]
+    pub current: serde_json::Value,
+    #[serde(default)]
+    pub pending: serde_json::Value,
+    #[serde(default)]
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct VmPendingView {
+    #[serde(default)]
+    pub running: bool,
+    #[serde(default)]
+    pub pending: Vec<VmPendingEntry>,
+    #[serde(default)]
+    pub restart_required: bool,
+}
+
+pub async fn get_vm_pending(vm_id: &str) -> Result<VmPendingView, ApiError> {
+    fetch_json(&format!("/vms/{}/pending", urlencoding::encode(vm_id))).await
+}
+
+/// Revert one waiting edit (`Some(field)`) or all of them.
+pub async fn revert_vm_pending(
+    vm_id: &str,
+    field: Option<&str>,
+) -> Result<VmPendingView, ApiError> {
+    let path = match field {
+        Some(f) => format!(
+            "/vms/{}/pending/{}",
+            urlencoding::encode(vm_id),
+            urlencoding::encode(f)
+        ),
+        None => format!("/vms/{}/pending", urlencoding::encode(vm_id)),
+    };
+    let url = resolve_api_url(&path);
+    let response = with_auth(reqwasm::http::Request::delete(&url))
+        .send()
+        .await
+        .map_err(|e| ApiError {
+            message: e.to_string(),
+        })?;
+    if response.ok() {
+        let text = response.text().await.map_err(|e| ApiError {
+            message: e.to_string(),
+        })?;
+        decode_body(&text)
+    } else {
+        Err(http_error(response).await)
+    }
+}
+
+/// A person's name for a field key of the pending-change API
+/// (`hardware.nets.1` -> "Network card 1").
+pub fn pending_field_label(key: &str) -> String {
+    match key {
+        "name" => "Name".into(),
+        "cpus" => "CPUs".into(),
+        "memory" => "Memory (MB)".into(),
+        "hardware.machine" => "Chipset".into(),
+        "hardware.firmware" => "Firmware".into(),
+        "hardware.tpm" => "TPM".into(),
+        "hardware.balloon" => "Memory ballooning".into(),
+        "hardware.cdrom" => "CD-ROM".into(),
+        "hardware.boot" => "Boot order".into(),
+        "hardware.cpu_type" => "CPU type".into(),
+        "hardware.adv.max_cpus" => "Max CPUs".into(),
+        "hardware.adv.max_memory_mb" => "Max memory (MB)".into(),
+        "hardware.adv.hotplug_slots" => "Hot-plug slots".into(),
+        k => {
+            if let Some(n) = k.strip_prefix("hardware.nets.") {
+                format!("Network card {n}")
+            } else if let Some(r) = k.strip_prefix("disks.") {
+                match r.split_once('.') {
+                    Some((n, "size_gb")) => format!("Disk {n} size (GB)"),
+                    _ => format!("New disk {r}"),
+                }
+            } else {
+                k.trim_start_matches("hardware.")
+                    .trim_start_matches("adv.")
+                    .replace(['_', '.'], " ")
+            }
+        }
+    }
+}
+
+/// A field value for people: `null` = off/none, a card or disk as a short summary.
+pub fn pending_value_text(v: &serde_json::Value) -> String {
+    match v {
+        serde_json::Value::Null => "off".into(),
+        serde_json::Value::Bool(true) => "on".into(),
+        serde_json::Value::Bool(false) => "off".into(),
+        serde_json::Value::String(s) => s.clone(),
+        serde_json::Value::Number(n) => n.to_string(),
+        serde_json::Value::Object(o) => {
+            let g = |k: &str| o.get(k).map(pending_value_text).unwrap_or_default();
+            if o.contains_key("bridge") {
+                format!("{} on {}", g("model"), g("bridge"))
+            } else if o.contains_key("size_gb") {
+                format!("{} GB {}", g("size_gb"), g("bus"))
+            } else {
+                v.to_string()
+            }
+        }
+        other => other.to_string(),
+    }
+}
+
 /// ACPI shutdown; `force_stop` stops the VM if the guest ignores it.
 pub async fn shutdown_vm(
     vm_id: &str,

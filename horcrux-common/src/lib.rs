@@ -612,6 +612,18 @@ pub struct VmHardware {
     pub adv: VmAdvanced,
 }
 
+/// One edit of a running VM that is applied at its next start.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PendingChange {
+    /// The wanted value (`null` = off/unset/removed).
+    pub value: serde_json::Value,
+    /// When it was made (unix seconds).
+    pub since: i64,
+    /// Who made it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by: Option<String>,
+}
+
 /// Advanced per-VM settings (see `VmHardware::adv`). Every field is off by
 /// default and absent from the stored config until used.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
@@ -640,6 +652,16 @@ pub struct VmAdvanced {
     /// Upper bound for memory hotplug in MB (`-m maxmem`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_memory_mb: Option<u64>,
+    /// Spare PCIe hot-plug ports of a q35 VM (`pcie-root-port`): each one
+    /// takes a disk or network card added while the VM runs. The i440FX
+    /// machine hot-plugs without them. Fixed when QEMU starts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hotplug_slots: Option<u32>,
+    /// Edits made while the VM ran that wait for its next start, by field
+    /// (`memory`, `hardware.machine`, `hardware.nets.1`, ...). Server-managed:
+    /// a client replacing the hardware never sets or clears these.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub pending: std::collections::BTreeMap<String, PendingChange>,
     /// Refuse deleting the VM or removing its disks.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub protection: bool,
@@ -1043,6 +1065,11 @@ impl VmAdvanced {
         }
         if self.max_memory_mb.is_some() && !x86 {
             return Err("memory hotplug is offered for x86_64 guests".into());
+        }
+        if let Some(n) = self.hotplug_slots {
+            if !x86 || n > 8 {
+                return Err("hot-plug slots are 0-8 and for x86_64 guests".into());
+            }
         }
         if let Some(l) = &self.lock {
             if l != "manual" {

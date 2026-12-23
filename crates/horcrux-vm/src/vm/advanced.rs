@@ -384,7 +384,7 @@ pub fn check_unlocked(vm_id: &str, adv: &VmAdvanced, action: &str) -> Result<()>
 }
 
 impl VmManager {
-    async fn running_qemu(&self, id: &str) -> Result<(QemuVm, PathBuf)> {
+    pub(super) async fn running_qemu(&self, id: &str) -> Result<(QemuVm, PathBuf)> {
         let vm = self.qemu_vm(id).await?;
         if vm.hypervisor != VmHypervisor::Qemu {
             return Err(Error::Validation("hotplug is for QEMU VMs".into()));
