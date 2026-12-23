@@ -168,7 +168,8 @@ case "$*" in
  "profile device add default eth0"*) touch "$S/eth0"; exit 0 ;;
  "admin init --minimal")
     touch "$S/pool"
-    [ -e "$FAKE/cut-after-pool" ] && pkill -9 -f horcrux-incus-init     # the power cut: the script dies with the pool made
+    # the power cut: the script dies with the pool made, and this fake dies with it (it must not go on to make the bridge while the test asserts)
+    [ -e "$FAKE/cut-after-pool" ] && { pkill -9 -f horcrux-incus-init; exit 137; }
     touch "$S/net" "$S/root" "$S/eth0"; exit 0 ;;
 esac
 exit 0
