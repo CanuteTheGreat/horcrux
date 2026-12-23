@@ -281,12 +281,27 @@ if cmdline:
 # --------------------------------------------- install until the agent answers
 deadline = T0 + INSTALL_MIN * 60
 unreachable_since = None
+next_shot = time.time() + 600
+
+
+def shot(name):
+    # What the guest screen shows, plus the QEMU process's CPU time: a stuck
+    # install (boot loop, setup dialog, crawl) is told apart from a slow one
+    # (gaming-wizard-e2e runs 15743 and 15869 ended with only "no guest agent").
+    try:
+        qmp(qmp_sock, {"execute": "screendump", "arguments": {"filename": f"{DATA}/{name}.ppm"}})
+    except Exception as e:
+        print(f"... screendump {name} failed: {e!r}", flush=True)
+    try:
+        st = open(f"/proc/{open(pidf).read().strip()}/stat").read().rsplit(")", 1)[1].split()
+        print(f"... {name}: qemu cpu {(int(st[11]) + int(st[12])) / os.sysconf('SC_CLK_TCK'):.0f}s, {mins():.0f} min", flush=True)
+    except Exception:
+        pass
+
+
 while os.path.exists(answer):
     if time.time() > deadline:
-        try:
-            qmp(qmp_sock, {"execute": "screendump", "arguments": {"filename": f"{DATA}/stuck.ppm"}})
-        except Exception:
-            pass
+        shot("stuck")
         raise SystemExit(f"FAIL Windows not installed (no guest agent) within {INSTALL_MIN} min; screendump {DATA}/stuck.ppm")
     # A dropped poll (connection reset, timeout) says nothing about the guest:
     # on a busy CI host the API can stall for a minute under memory pressure.
@@ -304,6 +319,9 @@ while os.path.exists(answer):
         time.sleep(15)
         continue
     unreachable_since = None
+    if time.time() > next_shot:
+        shot("progress")
+        next_shot = time.time() + 600
     if v["status"] not in ("Running", "running"):
         raise SystemExit(f"FAIL VM left running state: {v['status']}")
     time.sleep(30)

@@ -89,3 +89,26 @@ jobs:
       - name: Job stall guard report
         if: always()
         run: bash "$GITHUB_WORKSPACE/ci/job-stall-guard.sh" report
+
+      - name: Convert the guest screen shots to PNG
+        if: failure()
+        run: |
+          python3 - <<'PY'
+          import glob, zlib, struct
+          for f in glob.glob('/tmp/hx-gaming-wizard/*.ppm'):
+              d = open(f, 'rb').read()
+              parts = d.split(None, 4)
+              w, h = int(parts[1]), int(parts[2])
+              px = d[len(d) - w * h * 3:]
+              raw = b''.join(b'\0' + px[y * w * 3:(y + 1) * w * 3] for y in range(h))
+              def ch(t, b): return struct.pack('>I', len(b)) + t + b + struct.pack('>I', zlib.crc32(t + b) & 0xffffffff)
+              open(f[:-4] + '.png', 'wb').write(b'\x89PNG\r\n\x1a\n' + ch(b'IHDR', struct.pack('>IIBBBBB', w, h, 8, 2, 0, 0, 0)) + ch(b'IDAT', zlib.compress(raw)) + ch(b'IEND', b''))
+          PY
+
+      - name: Upload the guest screen shots
+        if: failure()
+        uses: actions/upload-artifact@v3
+        with:
+          name: gaming-wizard-screens
+          path: /tmp/hx-gaming-wizard/*.png
+          if-no-files-found: ignore
