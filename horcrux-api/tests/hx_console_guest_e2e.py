@@ -62,11 +62,19 @@ def call(method, path, body=None, token=None, ok=(200, 201, 202, 204), timeout=6
     req.add_header("Content-Type", "application/json")
     if token:
         req.add_header("Authorization", "Bearer " + token)
-    try:
-        with urllib.request.urlopen(req, context=CTX, timeout=timeout) as r:
-            status, text = r.status, r.read().decode()
-    except urllib.error.HTTPError as e:
-        status, text = e.code, e.read().decode()
+    for attempt in range(4):
+        try:
+            with urllib.request.urlopen(req, context=CTX, timeout=timeout) as r:
+                status, text = r.status, r.read().decode()
+        except urllib.error.HTTPError as e:
+            status, text = e.code, e.read().decode()
+        except OSError:
+            # a loaded CI host can stall the node for minutes (reset/timeout): only a read is safe to repeat
+            if method != "GET" or attempt == 3:
+                raise
+            time.sleep(15)
+            continue
+        break
     if ok is not None and status not in ok:
         raise SystemExit(f"FAIL {method} {path} -> {status}: {text[:500]}")
     try:
@@ -147,7 +155,10 @@ def wait_agent(vm_id, secs):
     end = time.time() + secs
     st = {}
     while time.time() < end:
-        st = tools_status(vm_id)
+        try:
+            st = tools_status(vm_id)
+        except OSError:  # the node stalls on a loaded host: poll again
+            st = {}
         if st.get("guest_agent"):
             return st
         time.sleep(10)
