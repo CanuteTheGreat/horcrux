@@ -191,6 +191,9 @@ pub fn VmList() -> impl IntoView {
     let (file_pools, set_file_pools) = create_signal(Vec::<api::StoragePoolInfo>::new());
     // Clone > Snapshot (Proxmox): "" = the current state.
     let (clone_from, set_clone_from) = create_signal(String::new());
+    // Optional ID for the clone; empty = the next free number (shown as the hint).
+    let (clone_id, set_clone_id) = create_signal(String::new());
+    let (clone_id_hint, set_clone_id_hint) = create_signal(String::new());
     let (clone_snaps, set_clone_snaps) = create_signal(Vec::<api::VmSnapshot>::new());
 
     let open_clone = move |vm: VmConfig| {
@@ -200,6 +203,13 @@ pub fn VmList() -> impl IntoView {
         set_clone_error.set(None);
         set_clone_storage.set(String::new());
         set_clone_from.set(String::new());
+        set_clone_id.set(String::new());
+        set_clone_id_hint.set(String::new());
+        spawn_local(async move {
+            if let Ok(id) = api::next_vm_id_hint().await {
+                set_clone_id_hint.set(id);
+            }
+        });
         set_clone_snaps.set(Vec::new());
         let snap_vm = vm.id.clone();
         spawn_local(async move {
@@ -230,6 +240,7 @@ pub fn VmList() -> impl IntoView {
         let (mode, start) = (clone_mode.get(), clone_start.get());
         let storage = clone_storage.get();
         let from = clone_from.get();
+        let new_id = clone_id.get();
         let from_name = clone_snaps
             .get()
             .into_iter()
@@ -242,8 +253,16 @@ pub fn VmList() -> impl IntoView {
         };
         set_cloning.set(true);
         spawn_local(async move {
-            let r =
-                api::clone_vm_to(&src.id, &name, &mode, start, Some(&storage), Some(&from)).await;
+            let r = api::clone_vm_to(
+                &src.id,
+                &name,
+                &mode,
+                start,
+                Some(&storage),
+                Some(&from),
+                Some(&new_id),
+            )
+            .await;
             set_cloning.set(false);
             match r {
                 Ok(vm) => {
@@ -463,6 +482,13 @@ pub fn VmList() -> impl IntoView {
                                 <label for="clone-name">"Name"</label>
                                 <input id="clone-name" type="text" required prop:value=clone_name
                                     on:input=move |ev| set_clone_name.set(event_target_value(&ev))/>
+                            </div>
+                            <div class="form-group">
+                                <label for="clone-id">"ID (optional)"</label>
+                                <input id="clone-id" type="text" prop:value=clone_id
+                                    placeholder=move || clone_id_hint.get()
+                                    on:input=move |ev| set_clone_id.set(event_target_value(&ev))/>
+                                <small>"Leave empty for the next free ID."</small>
                             </div>
                             <div class="form-group">
                                 <label for="clone-from">"Clone from"</label>

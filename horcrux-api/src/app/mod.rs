@@ -960,6 +960,7 @@ fn vm_routes() -> Router<Arc<AppState>> {
     Router::new()
         // VM CRUD endpoints
         .route("/api/vms", get(list_vms))
+        .route("/api/vms/next-id", get(get_next_vm_id))
         .route("/api/vms", post(create_vm))
         .route("/api/vms/:id", get(get_vm))
         .route("/api/vms/:id/start", post(start_vm))
@@ -2863,23 +2864,15 @@ async fn clone_vm(
         return Err(ApiError::BadRequest("The clone needs a name".to_string()));
     }
 
-    // Same id scheme as Create VM (`vm-<unix time>`) unless the caller
-    // picks one; an id that's taken is refused before any disk is written
-    // (the clone's disk is `<id>.qcow2`, so a reused id would overwrite
-    // that VM's disk).
+    // The next free number (`vm-104`) unless the caller picks one; an id
+    // that's taken is refused before any disk is written (the clone's disk
+    // is `<id>.qcow2`, so a reused id would overwrite that VM's disk).
     let new_id = match req
         .id
         .map(|i| i.trim().to_string())
         .filter(|i| !i.is_empty())
     {
-        Some(id) => {
-            if state.vm_manager.get_vm(&id).await.is_ok() {
-                return Err(ApiError::Conflict(format!(
-                    "VM with ID {id} already exists"
-                )));
-            }
-            id
-        }
+        Some(id) => chosen_vm_id(&state, &id).await?,
         None => next_vm_id(&state).await,
     };
 
@@ -3000,18 +2993,91 @@ async fn clone_vm(
     Ok(Json(cloned_vm))
 }
 
-/// A free VM id in Create VM's scheme, `vm-<unix time>` (the next second
-/// if that one is taken).
+/// Lowest number a generated VM id gets (like Proxmox's first VMID).
+const FIRST_VM_NUMBER: u64 = 100;
+/// Ids above this number are old `vm-<unix time>` ids: they never push the
+/// counter up (the next id would be a ten-digit number again).
+const MAX_COUNTED_VM_NUMBER: u64 = 99_999_999;
+
+/// The number inside a VM id: `vm-104` and a bare `104` are both 104.
+fn vm_id_number(id: &str) -> Option<u64> {
+    id.strip_prefix("vm-")
+        .unwrap_or(id)
+        .parse::<u64>()
+        .ok()
+        .filter(|n| *n <= MAX_COUNTED_VM_NUMBER)
+}
+
+/// The next free id for a new VM: `vm-<N>`, N one above the highest
+/// numbered VM (at least 100). Pure, so it is unit-tested.
+fn next_free_vm_id<'a>(existing: impl IntoIterator<Item = &'a str>) -> String {
+    let max = existing.into_iter().filter_map(vm_id_number).max();
+    format!(
+        "vm-{}",
+        max.map_or(FIRST_VM_NUMBER, |m| (m + 1).max(FIRST_VM_NUMBER))
+    )
+}
+
+/// A free VM id for a clone: the next number (`vm-104`). Skips a number
+/// whose disk file is left over from a deleted VM, so no image of another
+/// VM is ever overwritten.
 async fn next_vm_id(state: &AppState) -> String {
-    let mut ts = chrono::Utc::now().timestamp();
+    let ids: Vec<String> = state
+        .vm_manager
+        .list_vms()
+        .await
+        .into_iter()
+        .map(|v| v.id)
+        .collect();
+    let mut id = next_free_vm_id(ids.iter().map(String::as_str));
     loop {
-        let id = format!("vm-{ts}");
         let disk = state.config.paths.vm_storage.join(format!("{id}.qcow2"));
-        if state.vm_manager.get_vm(&id).await.is_err() && !disk.exists() {
+        if !disk.exists() && state.vm_manager.get_vm(&id).await.is_err() {
             return id;
         }
-        ts += 1;
+        let n = vm_id_number(&id).unwrap_or(FIRST_VM_NUMBER) + 1;
+        id = format!("vm-{n}");
     }
+}
+
+/// `GET /api/vms/next-id`: the id a clone (or Create VM) gets when none is
+/// chosen, so a dialog can show it before the user decides.
+async fn get_next_vm_id(State(state): State<Arc<AppState>>) -> Json<serde_json::Value> {
+    Json(serde_json::json!({"id": next_vm_id(&state).await}))
+}
+
+/// The id a caller chose for a clone: a bare number means `vm-<number>`.
+/// A taken id (either spelling) is refused before any disk is written.
+async fn chosen_vm_id(state: &AppState, raw: &str) -> Result<String, ApiError> {
+    let raw = raw.trim();
+    let id = if !raw.is_empty() && raw.chars().all(|c| c.is_ascii_digit()) {
+        format!("vm-{raw}")
+    } else {
+        raw.to_string()
+    };
+    horcrux_core::validation::validate_vm_id(&id)
+        .map_err(|e| ApiError::BadRequest(format!("VM ID {id}: {e}")))?;
+    let bare = id.strip_prefix("vm-").unwrap_or(&id).to_string();
+    for cand in [id.clone(), bare] {
+        if state.vm_manager.get_vm(&cand).await.is_ok() {
+            return Err(ApiError::Conflict(format!(
+                "VM with ID {cand} already exists; pick another or leave the ID empty for {}",
+                next_vm_id(state).await
+            )));
+        }
+    }
+    if state
+        .config
+        .paths
+        .vm_storage
+        .join(format!("{id}.qcow2"))
+        .exists()
+    {
+        return Err(ApiError::Conflict(format!(
+            "ID {id} still has a disk image from a deleted VM; pick another ID"
+        )));
+    }
+    Ok(id)
 }
 
 #[derive(Debug, Deserialize)]
@@ -3044,7 +3110,7 @@ async fn clone_vm_cross_node(
 
     // Create clone options
     let new_id = match req.id.clone().filter(|i| !i.trim().is_empty()) {
-        Some(id) => id,
+        Some(id) => chosen_vm_id(&state, &id).await?,
         None => next_vm_id(&state).await,
     };
     let clone_options = CloneOptions {
@@ -6785,6 +6851,30 @@ mod delete_purge_tests {
         };
         assert!(q("purge=1") && q("purge=true"));
         assert!(!q("purge=0") && !q(""));
+    }
+}
+
+#[cfg(test)]
+mod next_vm_id_tests {
+    use super::*;
+
+    #[test]
+    fn next_id_is_one_above_the_highest_number_and_at_least_100() {
+        assert_eq!(next_free_vm_id([]), "vm-100");
+        assert_eq!(next_free_vm_id(["vm-100", "vm-101"]), "vm-102");
+        assert_eq!(next_free_vm_id(["vm-7"]), "vm-100");
+        // bare numbers count, gaps are not refilled
+        assert_eq!(next_free_vm_id(["250", "vm-101"]), "vm-251");
+    }
+
+    #[test]
+    fn old_timestamp_ids_and_names_do_not_move_the_counter() {
+        assert_eq!(
+            next_free_vm_id(["vm-1797983571", "vm-101", "web", "vm-abc"]),
+            "vm-102"
+        );
+        assert_eq!(vm_id_number("vm-1797983571"), None);
+        assert_eq!(vm_id_number("104"), Some(104));
     }
 }
 

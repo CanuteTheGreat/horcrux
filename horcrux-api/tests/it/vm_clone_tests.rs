@@ -10,8 +10,10 @@
 //!   delete the disk and leave the clones unbootable);
 //! * every clone is recorded as a clone job (GET /api/clone-jobs used to
 //!   stay empty), and a refused clone is not;
-//! * a clone without an explicit id gets Create VM's `vm-<unix time>` id,
-//!   and an id that's taken is refused before any disk is written;
+//! * a clone without an explicit id gets the next free number (`vm-100`,
+//!   `vm-101`, ...; `GET /api/vms/next-id` says which), a chosen id (also a
+//!   bare number) is used, and an id that's taken is refused before any
+//!   disk is written;
 //! * a QEMU start that fails (missing backing file) and a delete leave no
 //!   `.qmp.sock` / `.serial.sock` behind.
 
@@ -578,4 +580,67 @@ async fn clone_from_a_snapshot_gets_the_snapshot_state() {
     io("read -P 0x22 0 64k", &disk);
     let _ = a.delete(&format!("/vms/{src}/snapshots/{snap_id}")).await;
     let _ = a.delete(&format!("/vms/{src}")).await;
+}
+
+#[tokio::test]
+async fn clones_get_the_next_free_number_and_the_id_can_be_chosen() {
+    let dir = scratch("vm-clone-ids");
+    let mut srv = Server::new(&dir);
+    srv.start();
+    srv.wait_healthy().await;
+    let a = srv.api().await;
+
+    // A source with an old-style timestamp id must not push the counter up.
+    let src = "vm-1797983571";
+    let (s, b) = a
+        .post(
+            "/vms",
+            json!({"id": src, "name": "id source", "hypervisor": "qemu",
+                   "architecture": "x86_64", "cpus": 1, "memory": 128, "disk_size": 1,
+                   "status": "stopped", "display": {"protocol": "none"}}),
+        )
+        .await;
+    assert!((200..300).contains(&s), "create source: {s} {b}");
+
+    let (s, n) = a.get("/vms/next-id").await;
+    assert_eq!(s, 200, "{n}");
+    assert_eq!(n["id"], "vm-100", "first number");
+
+    let (s, c1) = clone(&a, src, json!({"name": "first", "mode": "full"})).await;
+    assert_eq!(s, 200, "{c1}");
+    assert_eq!(c1["id"], "vm-100");
+    let (s, c2) = clone(&a, src, json!({"name": "second", "mode": "full"})).await;
+    assert_eq!(s, 200, "{c2}");
+    assert_eq!(c2["id"], "vm-101", "the next number, not a timestamp");
+    let (_, n) = a.get("/vms/next-id").await;
+    assert_eq!(n["id"], "vm-102");
+
+    // A chosen id: a bare number means vm-<number>.
+    let (s, c3) = clone(
+        &a,
+        src,
+        json!({"name": "chosen", "id": "250", "mode": "full"}),
+    )
+    .await;
+    assert_eq!(s, 200, "{c3}");
+    assert_eq!(c3["id"], "vm-250");
+    let (_, n) = a.get("/vms/next-id").await;
+    assert_eq!(n["id"], "vm-251", "counter follows the highest number");
+
+    // Taken in either spelling, or not a valid id: refused, nothing written.
+    for taken in ["vm-250", "250", "100"] {
+        let (s, e) = clone(&a, src, json!({"name": "dup", "id": taken, "mode": "full"})).await;
+        assert_eq!(s, 409, "{taken}: {e}");
+    }
+    let (s, e) = clone(
+        &a,
+        src,
+        json!({"name": "bad", "id": "no spaces!", "mode": "full"}),
+    )
+    .await;
+    assert_eq!(s, 400, "{e}");
+
+    for id in ["vm-100", "vm-101", "vm-250", src] {
+        let _ = a.delete(&format!("/vms/{id}")).await;
+    }
 }

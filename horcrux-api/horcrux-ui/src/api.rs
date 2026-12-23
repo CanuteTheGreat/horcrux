@@ -3790,9 +3790,14 @@ pub async fn clone_template(
     .await
 }
 
+/// The id the next clone gets when none is chosen (`GET /api/vms/next-id`).
+pub async fn next_vm_id_hint() -> Result<String, ApiError> {
+    let v: serde_json::Value = fetch_json("/vms/next-id").await?;
+    Ok(v["id"].as_str().unwrap_or_default().to_string())
+}
+
 /// Clone a VM (POST /api/vms/:id/clone); returns the new VM. `mode` is
-/// "full" or "linked"; the API picks the id (`vm-<unix time>`, like Create
-/// VM).
+/// "full" or "linked"; the API picks the next free id (`vm-104`).
 pub async fn clone_vm(
     vm_id: &str,
     name: &str,
@@ -3821,8 +3826,13 @@ pub async fn clone_vm_to(
     start: bool,
     storage: Option<&str>,
     snapshot: Option<&str>,
+    new_id: Option<&str>,
 ) -> Result<horcrux_common::VmConfig, ApiError> {
     let mut body = clone_vm_body(name, mode, start);
+    // Empty = the API picks the next free number.
+    if let Some(i) = new_id.map(str::trim).filter(|i| !i.is_empty()) {
+        body["id"] = serde_json::Value::String(i.to_string());
+    }
     if let Some(s) = storage.filter(|s| !s.is_empty()) {
         body["storage"] = serde_json::Value::String(s.to_string());
     }
