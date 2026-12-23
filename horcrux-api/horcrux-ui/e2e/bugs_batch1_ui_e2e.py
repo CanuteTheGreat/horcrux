@@ -62,10 +62,19 @@ def api(method, path, body=None):
             return e.code, raw[:300].decode(errors="replace")
 
 
-def make_vm(name):
+def make_vm(name, broken=False):
     st, _ = api("POST", "/vms", {"id": name, "name": name, "hypervisor": "qemu", "architecture": "x86_64",
                                  "cpus": 1, "memory": 128, "disk_size": 1, "status": "stopped"})
     assert st in (200, 201), (name, st)
+    if broken:
+        # remove the disk image: QEMU refuses to start the VM whether the host has QEMU (CI) or not
+        st, vm = api("GET", f"/vms/{name}")
+        assert st == 200, (name, st)
+        for d in vm.get("disks") or []:
+            try:
+                os.remove(d["path"])
+            except FileNotFoundError:
+                pass
 
 
 def cleanup():
@@ -243,7 +252,7 @@ def packages(browser):
 def failed_start(browser):
     names = [f"{PREFIX}-st{i}" for i in range(6)]
     for n in names:
-        make_vm(n)
+        make_vm(n, broken=True)
     ctx = browser.new_context(ignore_https_errors=True, viewport={"width": 1440, "height": 700})
     page = ctx.new_page()
     login(page)
