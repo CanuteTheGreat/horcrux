@@ -135,6 +135,14 @@ pub async fn run() -> anyhow::Result<()> {
 
     let monitoring_manager = Arc::new(MonitoringManager::new());
 
+    // Metrics history on disk (own SQLite file; survives restarts)
+    monitoring_manager
+        .attach_store(
+            &horcrux_config.paths.data_dir,
+            monitoring::history_store::HistoryConfig::from_env(),
+        )
+        .await;
+
     // Start background metrics collection
     monitoring_manager.start_collection().await;
     info!("Monitoring system started");
@@ -540,6 +548,7 @@ pub async fn run() -> anyhow::Result<()> {
     api::idle_power::spawn(state.clone());
     // Memory headroom guard: bounded ZFS ARC, zram swap, OOM protection of critical guests.
     api::node_memory::spawn(state.clone());
+    api::node_memory::spawn_history(state.clone());
     // Scheduled vulnerability scans and hardening baseline checks.
     api::security::spawn_scheduler(state.clone());
     api::security::activity::spawn_detector(state.clone());
@@ -792,6 +801,7 @@ pub async fn run() -> anyhow::Result<()> {
         .merge(features::routes())
         // Read-only infrastructure map for share-key holders (live view, stats widget, map component)
         .merge(api::infra_map::public_routes().with_state(state.clone()))
+        .merge(api::ui_kit::public_routes().with_state(state.clone()))
         // Host shutdown/boot hook: token-authenticated, loopback tooling.
         .merge(api::guest_state::agent::routes().with_state(state.clone()))
         // Horcrux Console resume after a failover/migration: the signed
@@ -939,6 +949,8 @@ pub async fn run() -> anyhow::Result<()> {
 
     // Stop monitoring
     monitoring_for_cleanup.stop_collection().await;
+    // Write the metrics history that is still queued (up to a minute of samples) so a restart loses none of it.
+    monitoring_for_cleanup.close_history().await;
 
     // Close WebSocket connections
     ws_for_cleanup.close_all().await;
@@ -1272,6 +1284,8 @@ fn monitoring_routes() -> Router<Arc<AppState>> {
         .route("/api/monitoring/storage", get(get_all_storage_stats))
         .route("/api/monitoring/storage/:name", get(get_storage_stats))
         .route("/api/monitoring/history/:metric", get(get_metric_history))
+        .route("/api/monitoring/history", get(get_history_index))
+        .route("/api/monitoring/history-multi", get(get_history_multi))
         // Alert system endpoints
         .route("/api/alerts/rules", get(list_alert_rules))
         .route("/api/alerts/rules", post(create_alert_rule))
@@ -4315,20 +4329,75 @@ async fn get_metric_history(
     Path(metric): Path<String>,
     axum::extract::Query(params): axum::extract::Query<HistoryParams>,
 ) -> Json<Vec<monitoring::TimeSeriesPoint>> {
+    // from/to are unix seconds, like the timestamps in the answer.
     let from = params.from.unwrap_or(0);
     let to = params.to.unwrap_or(chrono::Utc::now().timestamp());
 
     let history = state
         .monitoring_manager
-        .get_history(&metric, from, to)
+        .get_history_ex(&metric, from, to, params.step, history_agg(&params.agg))
         .await;
     Json(history)
+}
+
+fn history_agg(agg: &Option<String>) -> Option<monitoring::history_store::Agg> {
+    agg.as_deref()
+        .and_then(monitoring::history_store::Agg::parse)
+}
+
+/// `GET /api/monitoring/history`: known series with first/last timestamp and
+/// the retention in days.
+async fn get_history_index(
+    State(state): State<Arc<AppState>>,
+) -> Json<monitoring::history_api::HistoryIndex> {
+    Json(state.monitoring_manager.history_index().await)
+}
+
+/// `GET /api/monitoring/history-multi?keys=a,b&from&to&step&agg`:
+/// `{key: [[ts, value], ...]}`.
+async fn get_history_multi(
+    State(state): State<Arc<AppState>>,
+    axum::extract::Query(params): axum::extract::Query<HistoryParams>,
+) -> Json<std::collections::BTreeMap<String, Vec<(i64, f64)>>> {
+    let keys: Vec<String> = params
+        .keys
+        .as_deref()
+        .unwrap_or("")
+        .split(',')
+        .map(str::trim)
+        .filter(|k| !k.is_empty())
+        .take(64)
+        .map(str::to_string)
+        .collect();
+    let now = chrono::Utc::now().timestamp();
+    // Without a range: the last 24 hours.
+    let from = params.from.unwrap_or(now - 86_400);
+    let to = params.to.unwrap_or(now);
+    let step = params
+        .step
+        .or_else(|| Some(monitoring::history_store::auto_step(to - from, 720)));
+    let multi = state
+        .monitoring_manager
+        .get_history_multi(&keys, from, to, step, history_agg(&params.agg))
+        .await;
+    Json(
+        multi
+            .into_iter()
+            .map(|(k, v)| (k, v.into_iter().map(|p| (p.timestamp, p.value)).collect()))
+            .collect(),
+    )
 }
 
 #[derive(serde::Deserialize)]
 struct HistoryParams {
     from: Option<i64>,
     to: Option<i64>,
+    /// Bin size in seconds (default: automatic).
+    step: Option<i64>,
+    /// `avg` (default) or `max` per bin.
+    agg: Option<String>,
+    /// history-multi only: comma separated series keys.
+    keys: Option<String>,
 }
 
 // Console API handlers

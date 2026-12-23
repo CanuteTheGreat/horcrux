@@ -4,7 +4,8 @@
 Patronus vendors them under `crates/patronus-web/ui-kit/` with `kit.pin` (commit + sha256) and a CI check; edit here, copy, re-pin.
 `components.html` shows every component in every state (open it from a checkout, add `?theme=light`).
 Owners: `kit.css` = horcrux-ui2-foundation; `kit.js` and `components.html` = patronus-ui2-foundation. Append a line to `~/.ctg/state/ui-kit-log.md` when you change the other's file.
-Budget: kit.js <= 48 KB, kit.css <= 32 KB as served (`python3 ui-kit/check.py`).
+Budget: kit.js <= 48 KB, kit.css <= 48 KB as served (`python3 ui-kit/check.py`).
+`kit.css` v2 (horcrux-ui2-foundation) is unscoped and id/class based on the contract below; Horcrux serves it at `/ui-kit/kit.css`. It carries the tokens (dark, light, device-light), the shared components and the Horcrux overview layout. Rules that only the Patronus interim pages used (hero, sentcard, ov-grid, ...) moved to `patronus-interim.css`: load it after `kit.css` until Patronus folds them into its own stylesheet. Phone breakpoint 820 px; compact density = `html[data-density=compact]` or a screen shorter than 820 px.
 
 ## Stable interface (do not rename; add only)
 Global `PK`. Markup contract = the class names of kit.css (`#app > #top #rail #tree #main #dock #tabbar`, `.card .tw table .tabs .ph .chip .seg .toggle .st .banner .empty .errbox .modal .drawer .menu .toast .pal`).

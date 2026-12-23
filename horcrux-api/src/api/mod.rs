@@ -76,6 +76,7 @@ pub mod system_admin;
 pub mod system_role;
 pub mod tasks;
 pub mod tls;
+pub mod ui_kit;
 pub mod unavailable;
 pub mod vm_devices;
 pub mod vm_guest_exec;
