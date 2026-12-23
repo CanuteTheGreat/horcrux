@@ -1785,11 +1785,19 @@ class Runner:
         q = " ".join("'" + x.replace("'", "'\\''") + "'" for x in args)
         return self.gsh(vm, f"/usr/libexec/live-installer-atspi {q}", timeout)
 
-    def gfocus(self, vm, name, tries=45, rx=None):
+    def gfocus(self, vm, name, tries=45, rx=None, budget=300):
         """Tab until the widget whose accessible name starts with `name` (or any of a tuple of alternatives) has the keyboard focus (real keyboard navigation).
         `rx` adds a raw regex alternative (matched right after the `|` that starts the name)"""
         alts = [re.escape(n) for n in ((name,) if isinstance(name, str) else name)] + ([rx] if rx else [])
+        # Wall-clock budget: each AT-SPI probe may run up to 40 s (it walks the whole tree, thousands of rows on the USE flags page),
+        # so 45 tries could burn 30 min on one stalled host and the test died at the 2700 s hard deadline with no failing step
+        # (Horcrux nightly 15842 t5 uefi-usb-gui-ext4: last step gui-use-flags-default-has-no-errors, then silence). A stalled
+        # probe now fails THIS lookup after the budget; the callers' own retries (and a named failing step) take over.
+        deadline = time.time() + budget
         for i in range(tries):
+            if time.time() > deadline:
+                print(f"[gfocus] budget {budget}s spent looking for {name!r} after {i} tries", flush=True)
+                return False
             rc, out = self.atspi(vm, "focused")
             if out and re.search(r"\|(?:" + "|".join(alts) + ")", out):
                 return True
