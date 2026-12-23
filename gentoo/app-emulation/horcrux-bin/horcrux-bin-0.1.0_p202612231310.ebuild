@@ -28,7 +28,7 @@ HOMEPAGE="https://github.com/CanuteTheGreat/horcrux"
 # installed. The plain 0.1.0 stays as the fallback for a tree without a stamped ebuild (image builds from a local tarball).
 # The two HORCRUX_MANAGER_SHA256_* values are filled in by the bump script (empty here): a tarball FETCHED by URL must match the build
 # this version was cut for (a replaced daily asset fails loudly instead of installing under the wrong version).
-HORCRUX_MANAGER_SHA256_x86_64="8692edc875faceb950a73400fb0b1f4239113cc774d5b96b3bda565ad11e8225"
+HORCRUX_MANAGER_SHA256_x86_64="c86ac68822bd4dd179b0a0f67b5f80f6c8977b401bc3943360098959ddfbdb1d"
 HORCRUX_MANAGER_SHA256_aarch64="015eb36c3d56be5e16a3a246ba88e595b0063d403536cb1da6c69752f942d1ec"
 RESTRICT="network-sandbox mirror strip"    # tarball fetch at src_unpack; the binaries are already stripped/cross built
 LICENSE="GPL-2"
@@ -132,6 +132,12 @@ src_install() {
 	pamd_mimic_system horcrux auth account
 	insinto /etc/portage/package.use
 	newins "${FILESDIR}"/package.use horcrux-manager
+	# The shipped default of /etc/horcrux/config.toml. It is NOT installed into /etc (the daemon's built-in defaults apply when the file
+	# is absent, and a protected-config copy there would only produce ._cfg files): `horcrux-api config-merge` (pkg_postinst, the web
+	# update tasks, horcrux-autoupdate, `horcrux update`) merges it three-way into the admin's file and never replaces that file.
+	# Kept equal to horcrux-api/config.example.toml (ci/config-merge-proof.sh checks it).
+	insinto /usr/share/horcrux/defaults
+	doins "${FILESDIR}"/config.toml
 	# marker read by the lab (cluster-prereq) and the QEMU gates
 	insinto /usr/share/horcrux
 	newins - manager-release <<-EOF
@@ -141,6 +147,10 @@ src_install() {
 }
 
 pkg_preinst() {
+	# merge base: the default of the version being replaced, unless a previous merge already recorded one (see horcrux-api config-merge)
+	if [[ -z ${ROOT} && -f ${EROOT}/usr/share/horcrux/defaults/config.toml && ! -f ${EROOT}/var/lib/horcrux/config-base/config.toml ]]; then
+		mkdir -p "${EROOT}"/var/lib/horcrux/config-base && cp -p "${EROOT}"/usr/share/horcrux/defaults/config.toml "${EROOT}"/var/lib/horcrux/config-base/config.toml
+	fi
 	# /etc/conf.d/horcrux-api is the HOST's file (admin groups, rate limits, lab ADMIN_PASSWORD): the tarball carries the image's stock copy, which
 	# made every emerge leave a ._cfg0000_horcrux-api that, accepted, drops the host's active lines. Ship it only where none exists yet.
 	# The previous version OWNS the file: when it is not in this version's image, Portage unmerges it (an unmodified file is removed, which
@@ -152,6 +162,12 @@ pkg_preinst() {
 }
 
 pkg_postinst() {
+	# Merge the new shipped default into the live /etc/horcrux/config.toml (three-way; the admin's values stay, backup first, an invalid
+	# result changes nothing) and resolve any ._cfg file for it. Never fails the merge of the package: a tarball built before the
+	# subcommand existed simply has nothing to run. Both inits: no service is touched.
+	if [[ -z ${ROOT} ]] && "${EROOT}"/usr/bin/horcrux-api config-merge --help >/dev/null 2>&1; then
+		PVR=${PVR} "${EROOT}"/usr/bin/horcrux-api config-merge || ewarn "configuration merge did not complete: horcrux config merge --status, then docs/UPDATING.md"
+	fi
 	if [[ -e ${T}/horcrux-api.host && ! -e ${EROOT}/etc/conf.d/horcrux-api ]]; then
 		cp -p "${T}"/horcrux-api.host "${EROOT}"/etc/conf.d/horcrux-api && elog "kept this host's /etc/conf.d/horcrux-api"
 	fi
