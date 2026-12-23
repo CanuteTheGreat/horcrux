@@ -452,10 +452,10 @@ where
     };
 
     let format_timestamp = |timestamp: i64| {
-        let dt = chrono::DateTime::from_timestamp(timestamp, 0);
-        match dt {
-            Some(dt) => dt.format("%Y-%m-%d").to_string(),
-            None => "Unknown".to_string(),
+        if timestamp <= 0 {
+            "Unknown".to_string()
+        } else {
+            crate::utils::format_local(timestamp)
         }
     };
 

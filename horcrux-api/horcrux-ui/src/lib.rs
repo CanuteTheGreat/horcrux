@@ -72,6 +72,7 @@ pub fn App() -> impl IntoView {
     // Which USE-flag features the server was built with: menu entries and
     // pages of the others are hidden (see features.rs).
     let features = provide_features();
+    let _peers = features::provide_peers();
 
     // Per-page <title> ("VMs · Horcrux"); detail pages add the object's name via titles::set_subject.
     titles::provide_subject();

@@ -2,10 +2,7 @@ use crate::api::*;
 use leptos::*;
 
 fn when(t: i64) -> String {
-    let d = web_sys::js_sys::Date::new(&wasm_bindgen::JsValue::from_f64(t as f64 * 1000.0));
-    d.to_locale_string("default", &wasm_bindgen::JsValue::UNDEFINED)
-        .as_string()
-        .unwrap_or_default()
+    crate::utils::format_local(t)
 }
 
 fn ask(msg: &str) -> bool {

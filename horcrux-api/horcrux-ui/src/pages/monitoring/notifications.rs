@@ -888,7 +888,7 @@ pub fn NotificationsPage() -> impl IntoView {
                                                                 {last_used.map(|lu| view! {
                                                                     <div class="stat-item">
                                                                         <span class="stat-label">"Last Used:"</span>
-                                                                        <span class="stat-value">{lu.format("%Y-%m-%d %H:%M UTC").to_string()}</span>
+                                                                        <span class="stat-value">{crate::utils::format_local(lu.timestamp())}</span>
                                                                     </div>
                                                                 })}
                                                             </div>
@@ -993,7 +993,7 @@ pub fn NotificationsPage() -> impl IntoView {
                                                         <td>{if w.enabled { "yes" } else { "no" }}</td>
                                                         <td>{w.success_count}</td>
                                                         <td>{w.failure_count}</td>
-                                                        <td>{w.last_triggered.map(|t| t.format("%Y-%m-%d %H:%M UTC").to_string()).unwrap_or_else(|| "never".to_string())}</td>
+                                                        <td>{w.last_triggered.map(|t| crate::utils::format_local(t.timestamp())).unwrap_or_else(|| "never".to_string())}</td>
                                                     </tr>
                                                 }).collect::<Vec<_>>()}
                                             </tbody>

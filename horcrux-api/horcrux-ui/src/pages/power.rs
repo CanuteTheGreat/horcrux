@@ -49,13 +49,9 @@ pub fn blocker_summary_of(g: &api::PowerGuest) -> String {
 }
 
 pub fn saved_label(s: &api::SavedState) -> String {
-    let when = s
-        .saved_at
-        .get(..16)
-        .unwrap_or(&s.saved_at)
-        .replace('T', " ");
+    let when = crate::utils::format_rfc3339(&s.saved_at);
     match s.size_bytes {
-        Some(b) => format!("Saved {} · {} UTC", human_size(b), when),
+        Some(b) => format!("Saved {} · {}", human_size(b), when),
         None => format!("Saved · {} UTC", when),
     }
 }
@@ -218,7 +214,7 @@ pub fn GuestPowerPage() -> impl IntoView {
             })}
 
             {move || ov.get().and_then(|o| o.last_stop).map(|m| {
-                let when = m["written_at"].as_str().unwrap_or("").get(..16).unwrap_or("").replace('T', " ");
+                let when = crate::utils::format_rfc3339(m["written_at"].as_str().unwrap_or(""));
                 let rows = m["outcomes"].as_array().cloned().unwrap_or_default();
                 view! {
                     <h2>"Last host shutdown"</h2>
@@ -533,7 +529,8 @@ mod tests {
             state_dir: "/x".into(),
             note: None,
         };
-        assert_eq!(saved_label(&s), "Saved 2.0 MB · 2026-10-22 16:03 UTC");
+        // no browser in a unit test: the shared formatter falls back to UTC
+        assert_eq!(saved_label(&s), "Saved 2.0 MB · 2026-10-22 16:03:11 UTC");
         let t = api::SavedState {
             size_bytes: None,
             ..s

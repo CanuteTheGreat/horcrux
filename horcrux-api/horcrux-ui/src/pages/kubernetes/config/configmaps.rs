@@ -313,7 +313,7 @@ pub fn ConfigMapsPage() -> impl IntoView {
                                         } else {
                                             data_keys.join(", ")
                                         };
-                                        let created_at = configmap.created_at.map(|dt| dt.format("%Y-%m-%d %H:%M").to_string()).unwrap_or_else(|| "Unknown".to_string());
+                                        let created_at = configmap.created_at.map(|dt| crate::utils::format_local(dt.timestamp())).unwrap_or_else(|| "Unknown".to_string());
 
                                         view! {
                                             <tr>

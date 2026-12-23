@@ -48,23 +48,77 @@ pub fn format_headers(headers: &HashMap<String, String>) -> String {
         .join("\n")
 }
 
-/// Render an RFC 3339 timestamp as `YYYY-MM-DD HH:MM:SS UTC`; unparseable
-/// input is shown as-is rather than hidden.
-pub fn format_rfc3339(ts: &str) -> String {
-    chrono::DateTime::parse_from_rfc3339(ts)
-        .map(|t| {
-            t.with_timezone(&chrono::Utc)
-                .format("%Y-%m-%d %H:%M:%S UTC")
-                .to_string()
-        })
-        .unwrap_or_else(|_| ts.to_string())
-}
-
-/// Render Unix epoch seconds as `YYYY-MM-DD HH:MM:SS UTC`.
-pub fn format_unix_secs(secs: i64) -> String {
+/// Unix seconds as `YYYY-MM-DD HH:MM:SS UTC` (the tooltip of every shown time,
+/// and the fallback when there is no browser).
+pub fn format_utc(secs: i64) -> String {
     chrono::DateTime::from_timestamp(secs, 0)
         .map(|t| t.format("%Y-%m-%d %H:%M:%S UTC").to_string())
         .unwrap_or_else(|| secs.to_string())
+}
+
+/// The ONE formatter for a point in time shown to a person: the browser's
+/// time zone and clock style (12 or 24 hour, date order) with the zone named
+/// (`12/22/2026, 5:30:00 PM PST`). Outside a browser (unit tests) it is UTC.
+pub fn format_local(secs: i64) -> String {
+    #[cfg(target_arch = "wasm32")]
+    {
+        use js_sys::{Date, Object, Reflect};
+        use wasm_bindgen::JsValue;
+        let opts = Object::new();
+        for (k, v) in [
+            ("year", "numeric"),
+            ("month", "2-digit"),
+            ("day", "2-digit"),
+            ("hour", "numeric"),
+            ("minute", "2-digit"),
+            ("second", "2-digit"),
+            ("timeZoneName", "short"),
+        ] {
+            let _ = Reflect::set(&opts, &JsValue::from_str(k), &JsValue::from_str(v));
+        }
+        let d = Date::new(&JsValue::from_f64(secs as f64 * 1000.0));
+        if let Some(s) = d.to_locale_string("default", &opts).as_string() {
+            if !s.is_empty() && !s.contains("Invalid") {
+                return s;
+            }
+        }
+    }
+    format_utc(secs)
+}
+
+/// Unix seconds in the browser's zone (see `format_local`).
+pub fn format_unix_secs(secs: i64) -> String {
+    format_local(secs)
+}
+
+/// An RFC 3339 timestamp in the browser's zone; unparseable input is shown
+/// as-is rather than hidden.
+pub fn format_rfc3339(ts: &str) -> String {
+    rfc3339_secs(ts)
+        .map(format_local)
+        .unwrap_or_else(|| ts.to_string())
+}
+
+/// Epoch seconds of an RFC 3339 timestamp.
+pub fn rfc3339_secs(ts: &str) -> Option<i64> {
+    chrono::DateTime::parse_from_rfc3339(ts)
+        .ok()
+        .map(|t| t.timestamp())
+}
+
+/// A time on a page: `<time datetime=... title="... UTC">` with the browser's
+/// zone as text, so the UTC value is one hover away. `0` or less shows `-`.
+#[leptos::component]
+pub fn Time(secs: i64) -> impl leptos::IntoView {
+    use leptos::*;
+    if secs <= 0 {
+        return view! { <span>"-"</span> }.into_view();
+    }
+    let utc = format_utc(secs);
+    let iso = chrono::DateTime::from_timestamp(secs, 0)
+        .map(|t| t.to_rfc3339())
+        .unwrap_or_default();
+    view! { <time class="hx-time" datetime=iso title=utc>{format_local(secs)}</time> }.into_view()
 }
 
 /// Options for a `<select>`: the node's own list plus the current value, so a

@@ -3366,7 +3366,8 @@ pub struct VmSnapshot {
     pub name: String,
     pub description: Option<String>,
     pub parent_id: Option<String>,
-    pub created_at: String,
+    /// Unix seconds (shown in the browser's zone by `utils::Time`).
+    pub created_at: i64,
     pub memory_included: bool,
     /// What the snapshot holds on its own: its saved RAM/device state
     /// (qcow2 internal snapshots share their disk clusters with the image).
@@ -3424,7 +3425,7 @@ impl From<VmSnapshotWire> for VmSnapshot {
             name: w.name,
             description: w.description,
             parent_id: w.parent_snapshot,
-            created_at: crate::utils::format_unix_secs(w.created_at),
+            created_at: w.created_at,
             memory_included: memory,
             state_bytes: w.vm_state_bytes,
             children: Vec::new(),
@@ -4290,11 +4291,9 @@ pub struct ActiveAlert {
     pub acknowledged_by: Option<String>,
 }
 
-/// Format unix seconds as `YYYY-MM-DD HH:MM UTC`.
+/// Format unix seconds in the browser's zone and clock style.
 pub fn format_unix_time(ts: i64) -> String {
-    chrono::DateTime::<chrono::Utc>::from_timestamp(ts, 0)
-        .map(|t| t.format("%Y-%m-%d %H:%M UTC").to_string())
-        .unwrap_or_else(|| ts.to_string())
+    crate::utils::format_local(ts)
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -5068,6 +5067,9 @@ pub struct PackageInfo {
     pub installed_version: Option<String>,
     pub available_version: Option<String>,
     pub size: Option<u64>,
+    /// Why the package may not be removed here (base system / Horcrux).
+    #[serde(default)]
+    pub remove_blocker: Option<String>,
 }
 
 /// Get installed packages
@@ -6719,6 +6721,16 @@ pub async fn set_user_groups(user_id: &str, groups: Vec<String>) -> Result<(), A
     put_json::<serde_json::Value, _>(
         &format!("/users/{}/groups", user_id),
         &serde_json::json!({"groups": groups}),
+    )
+    .await
+    .map(|_| ())
+}
+
+/// Move a system account to the role's host group (`PUT /api/users/:id/system-role`).
+pub async fn set_system_role(user_id: &str, role: &str) -> Result<(), ApiError> {
+    put_json::<serde_json::Value, _>(
+        &format!("/users/{}/system-role", user_id),
+        &serde_json::json!({"role": role}),
     )
     .await
     .map(|_| ())

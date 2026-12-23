@@ -54,7 +54,7 @@ fn run_view(run: Option<MoveRun>, id: &'static str) -> View {
         None => view! { <p class="form-help">"No run yet."</p> }.into_view(),
         Some(r) => view! {
             <p class="form-help" id=format!("{id}-status")>
-                {format!("{} started {} - {}", r.kind, r.started_at.get(..19).unwrap_or(&r.started_at).replace('T', " "), r.status)}
+                {format!("{} started {} - {}", r.kind, crate::utils::format_rfc3339(&r.started_at), r.status)}
             </p>
             {results_table(r.results.clone(), id)}
             {(!r.plan.unplaced.is_empty()).then(|| plan_table(&api::MovePlan { moves: vec![], unplaced: r.plan.unplaced.clone() }, "drain-unplaced"))}
@@ -191,7 +191,7 @@ pub fn NodeMaintenancePanel(node: String) -> impl IntoView {
                     Some(m) if !m.clustered => "Not in a cluster: there is nowhere to move guests to.".to_string(),
                     Some(m) if m.enabled => format!(
                         "In maintenance since {} ({}); leaving will apply return policy \"{}\"",
-                        m.since.clone().unwrap_or_default().get(..19).unwrap_or("").replace('T', " "),
+                        crate::utils::format_rfc3339(&m.since.clone().unwrap_or_default()),
                         m.reason.clone().unwrap_or_default(),
                         m.effective_return_policy
                     ),
@@ -454,7 +454,7 @@ pub fn MaintenancePage() -> impl IntoView {
                         } else {
                             h.into_iter().map(|m| view! {
                                 <tr class="move-history">
-                                    <td>{m.at.get(..19).unwrap_or(&m.at).replace('T', " ")}</td>
+                                    <td>{crate::utils::format_rfc3339(&m.at)}</td>
                                     <td>{format!("{} ({})", m.name, m.guest_id)}</td>
                                     <td>{format!("{} → {}", m.from, m.to)}</td>
                                     <td>{m.reason.clone()}</td>

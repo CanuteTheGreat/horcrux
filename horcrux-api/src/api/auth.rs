@@ -104,6 +104,7 @@ pub fn protected_routes() -> Router<Arc<AppState>> {
         )
         .route("/api/users/:id/toggle", post(toggle_user))
         .route("/api/users/:id/password", post(set_user_password))
+        .route("/api/users/:id/system-role", put(set_system_role))
         .route("/api/users/:id/sessions", delete(delete_user_sessions))
         .route("/api/users/:id/groups", put(set_user_groups))
         .route(
@@ -186,6 +187,7 @@ fn group_map(cfg: &crate::config::HorcruxConfig) -> sysgroups::GroupMap {
         admin_groups: cfg.auth.admin_groups.clone(),
         operator_groups: cfg.auth.operator_groups.clone(),
         readonly_groups: cfg.auth.readonly_groups.clone(),
+        login_groups: cfg.auth.login_groups.clone(),
         allow_root: cfg.auth.allow_root,
     }
 }
@@ -701,7 +703,8 @@ async fn pam_login_checked(
     }
     let shadow = format!("{}@{}", name, PAM_REALM);
     let role = match map.decide(name, uid, &groups) {
-        sysgroups::Decision::Role(r) => r,
+        sysgroups::Decision::Role(r) => Some(r),
+        sysgroups::Decision::LoginOnly => None,
         d => {
             // lost its group since last time: revoke what a login granted
             if let Ok(Some(u)) = store::find_user(pool, &shadow).await {
@@ -720,16 +723,21 @@ async fn pam_login_checked(
     let user = external_user(state, &realm, name, None)
         .await
         .map_err(|_| "account creation failed")?;
-    for r in sysgroups::MANAGED_ROLES.iter().filter(|r| **r != role) {
+    for r in sysgroups::MANAGED_ROLES
+        .iter()
+        .filter(|r| Some(**r) != role)
+    {
         let _ = store::delete_acl(pool, "/", "user", &user.id, Some(r)).await;
     }
-    store::add_acl(pool, "/", "user", &user.id, role, true)
-        .await
-        .map_err(|_| "role sync failed")?;
-    if role == sysgroups::ROLE_ADMIN && !legacy_store_writable() {
+    if let Some(role) = role {
+        store::add_acl(pool, "/", "user", &user.id, role, true)
+            .await
+            .map_err(|_| "role sync failed")?;
+    }
+    if role == Some(sysgroups::ROLE_ADMIN) && !legacy_store_writable() {
         disable_legacy_admin(state).await;
     }
-    if role == sysgroups::ROLE_ADMIN {
+    if role == Some(sysgroups::ROLE_ADMIN) {
         // administrators run the Portage tools (equery, eix) on the host: a system admin added after the install gets the portage group here
         let (n, g) = (name.to_string(), groups.clone());
         let added =
@@ -1602,6 +1610,25 @@ async fn change_password_checked(
     old: Option<&str>,
     new: &str,
 ) -> ApiResult<()> {
+    if target.realm == PAM_REALM {
+        // a host account: its password lives in the system (chpasswd), checked by PAM
+        let name = target.username.trim_end_matches("@pam").to_string();
+        if let Some(old) = old {
+            let ok = realms::authenticate_password(&pam_realm_record(), &name, old)
+                .await
+                .map(|i| i.is_some())
+                .unwrap_or(false);
+            if !ok {
+                return Err(ApiError::AuthenticationFailed);
+            }
+        }
+        validate_password(new)?;
+        let new = new.to_string();
+        return tokio::task::spawn_blocking(move || sysgroups::set_system_password(&name, &new))
+            .await
+            .map_err(|e| ApiError::Internal(e.to_string()))?
+            .map_err(ApiError::ValidationError);
+    }
     if target.realm != "local" {
         return Err(ApiError::ValidationError(format!(
             "'{}' authenticates via realm '{}': change the password there",
@@ -2120,7 +2147,7 @@ async fn create_user(
         .filter(|r| !r.is_empty() && r != "pve")
         .unwrap_or_else(|| "local".into());
     if realm == "local" && !legacy_store_writable() {
-        return Err(ApiError::Forbidden(NO_LOCAL_ACCOUNTS.into()));
+        return create_system_account(&state, &caller, &p, req).await;
     }
     let (username, hash) = if realm == "local" {
         validate_username(&req.username)?;
@@ -2216,6 +2243,249 @@ async fn create_user(
         .await?
         .ok_or_else(|| ApiError::Internal("user vanished".into()))?;
     Ok((StatusCode::CREATED, Json(rec)))
+}
+
+/// The roles an account is given, split into the one a host group carries
+/// (Administrator, VMAdmin, Auditor: the highest wins) and the roles granted
+/// in Horcrux itself.
+fn split_roles(req_role: Option<&str>, roles: &[String]) -> (Option<&'static str>, Vec<String>) {
+    let mut all: Vec<String> = roles.to_vec();
+    if let Some(r) = req_role.filter(|r| !r.is_empty() && *r != "user") {
+        all.push(if r == "admin" {
+            "Administrator".into()
+        } else {
+            r.to_string()
+        });
+    }
+    all.sort();
+    all.dedup();
+    let managed = sysgroups::MANAGED_ROLES
+        .iter()
+        .copied()
+        .find(|m| all.iter().any(|r| r == m));
+    let own = all
+        .into_iter()
+        .filter(|r| !sysgroups::MANAGED_ROLES.contains(&r.as_str()))
+        .collect();
+    (managed, own)
+}
+
+/// Add User on an install whose accounts are the host's system users (no
+/// Horcrux-only store): creates the Linux account (no shell, no home), puts
+/// it in the group of its role, sets the password and records the Horcrux
+/// side (e-mail, comment, second-factor flag, roles that have no group).
+/// Signing in is then the ordinary PAM login of that account.
+async fn create_system_account(
+    state: &AppState,
+    caller: &AuthUser,
+    p: &Principal,
+    req: CreateUserBody,
+) -> ApiResult<(StatusCode, Json<store::UserRecord>)> {
+    let pool = state.database.pool();
+    if !p.is_admin() {
+        return Err(ApiError::Forbidden(
+            "creating a system account needs an administrator".into(),
+        ));
+    }
+    let name = req.username.trim().to_string();
+    if !sysgroups::valid_system_username(&name) {
+        return Err(ApiError::ValidationError(
+            "user names are 1-32 lower-case letters, digits, _ or -, starting with a letter (they are Linux account names)".into(),
+        ));
+    }
+    let pw = req.password.clone().unwrap_or_default();
+    validate_password(&pw)?;
+    let (managed, own_roles) = split_roles(req.role.as_deref(), &req.roles);
+    let map = group_map(&state.config);
+    let group = match managed {
+        Some(m) => sysgroups::group_for_role(&map, m)
+            .map(str::to_string)
+            .ok_or_else(|| {
+                ApiError::ValidationError(format!("no system group is set for role {m}"))
+            })?,
+        None => map
+            .login_groups
+            .iter()
+            .find(|g| !g.is_empty())
+            .cloned()
+            .ok_or_else(|| ApiError::ValidationError("[auth] login_groups is empty".into()))?,
+    };
+    let shadow = format!("{}@{}", name, PAM_REALM);
+    if store::find_user(pool, &shadow).await?.is_some() {
+        return Err(ApiError::Conflict(format!(
+            "user '{}' already exists",
+            shadow
+        )));
+    }
+    let (n, c, g, pw2) = (
+        name.clone(),
+        req.comment.clone().unwrap_or_else(|| req.email.clone()),
+        group.clone(),
+        pw,
+    );
+    tokio::task::spawn_blocking(move || sysgroups::create_system_user(&n, &c, &[&g], &pw2))
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?
+        .map_err(|e| {
+            if e.contains("already exists") {
+                ApiError::Conflict(e)
+            } else if e.contains("not available") {
+                ApiError::NotAvailable {
+                    reason: "no-useradd",
+                    message: format!("this node cannot create system accounts: {e}"),
+                    hint: "Add User needs the shadow-utils tools (useradd, chpasswd) and a server running as root; create the account in a shell instead and add it to a Horcrux group".into(),
+                }
+            } else {
+                ApiError::ValidationError(e)
+            }
+        })?;
+    let user = User {
+        id: uuid::Uuid::new_v4().to_string(),
+        username: shadow,
+        password_hash: realms::EXTERNAL_PASSWORD.to_string(),
+        email: req.email.clone(),
+        role: if managed == Some(sysgroups::ROLE_ADMIN) {
+            "admin".into()
+        } else {
+            "user".into()
+        },
+        realm: PAM_REALM.into(),
+        enabled: req.enabled,
+        roles: vec![],
+        comment: req.comment.clone(),
+    };
+    let undo = |name: String| {
+        let _ = std::process::Command::new("userdel").arg(&name).status();
+    };
+    if let Err(e) = store::insert_user(pool, &user).await {
+        undo(name);
+        return Err(e.into());
+    }
+    let mut grant = own_roles.clone();
+    if let Some(m) = managed {
+        grant.push(m.to_string());
+    }
+    for r in &own_roles {
+        store::add_acl(pool, "/", "user", &user.id, r, true).await?;
+    }
+    if let Some(m) = managed {
+        // the same row the next sign-in writes from the group
+        store::add_acl(pool, "/", "user", &user.id, m, true).await?;
+    }
+    if req.tfa_required {
+        store::update_user(
+            pool,
+            &user.id,
+            &UserUpdate {
+                tfa_required: Some(true),
+                ..Default::default()
+            },
+        )
+        .await?;
+    }
+    grant.sort();
+    audit(
+        state,
+        AuditEventType::ConfigChanged,
+        true,
+        Some(&caller.username),
+        None,
+        "user-create",
+        Some(format!(
+            "created system account {} in group {} roles={:?}",
+            user.username, group, grant
+        )),
+    )
+    .await;
+    let rec = store::get_user_record(pool, &user.id)
+        .await?
+        .ok_or_else(|| ApiError::Internal("user vanished".into()))?;
+    Ok((StatusCode::CREATED, Json(rec)))
+}
+
+#[derive(Deserialize)]
+struct SystemRoleBody {
+    /// Role name (`Administrator`, `VMAdmin`, `Auditor`, or any role granted in Horcrux).
+    role: String,
+}
+
+/// Change the role of a system account (`<name>@pam`): moves it to the host
+/// group of the role (Administrator, VMAdmin, Auditor) or to the login-only
+/// group and grants other roles in Horcrux. Takes effect at once and stays
+/// after the next sign-in, which re-reads the groups.
+async fn set_system_role(
+    State(state): St,
+    u: Option<Extension<AuthUser>>,
+    Path(id): Path<String>,
+    Json(req): Json<SystemRoleBody>,
+) -> ApiResult<Json<store::UserRecord>> {
+    let caller = me_user(u)?;
+    let p = principal_of(&state, &caller).await?;
+    if !p.is_admin() {
+        return Err(ApiError::Forbidden(
+            "changing the role of a system account needs an administrator".into(),
+        ));
+    }
+    let target = resolve_user(&state, &id).await?;
+    if target.realm != PAM_REALM {
+        return Err(ApiError::ValidationError(
+            "only system accounts have a host group role; use Permissions for other accounts"
+                .into(),
+        ));
+    }
+    if target.id == caller.user_id {
+        return Err(ApiError::ValidationError(
+            "you can't change your own role".into(),
+        ));
+    }
+    let (managed, own) = split_roles(Some(req.role.as_str()), &[]);
+    if managed != Some(sysgroups::ROLE_ADMIN) {
+        ensure_not_last_admin(&state, &target).await?;
+    }
+    let map = group_map(&state.config);
+    let want = match managed {
+        Some(m) => sysgroups::group_for_role(&map, m).map(str::to_string),
+        None => map.login_groups.iter().find(|g| !g.is_empty()).cloned(),
+    }
+    .ok_or_else(|| ApiError::ValidationError("no system group is set for that role".into()))?;
+    let mut all: Vec<String> = vec![];
+    for v in [
+        &map.admin_groups,
+        &map.operator_groups,
+        &map.readonly_groups,
+        &map.login_groups,
+    ] {
+        all.extend(v.iter().filter(|g| !g.is_empty() && **g != want).cloned());
+    }
+    let name = target.username.trim_end_matches("@pam").to_string();
+    let w = want.clone();
+    tokio::task::spawn_blocking(move || {
+        let rm: Vec<&str> = all.iter().map(|s| s.as_str()).collect();
+        sysgroups::move_between_groups(&name, &rm, &[w.as_str()])
+    })
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?
+    .map_err(ApiError::ValidationError)?;
+    let pool = state.database.pool();
+    store::delete_acl(pool, "/", "user", &target.id, None).await?;
+    for r in own.iter().map(|s| s.as_str()).chain(managed) {
+        store::add_acl(pool, "/", "user", &target.id, r, true).await?;
+    }
+    store::delete_user_sessions(pool, &target.id).await?;
+    audit(
+        &state,
+        AuditEventType::ConfigChanged,
+        true,
+        Some(&caller.username),
+        None,
+        "user-role",
+        Some(format!(
+            "{} -> {} (group {})",
+            target.username, req.role, want
+        )),
+    )
+    .await;
+    get_user(State(state), Path(target.id)).await
 }
 
 #[derive(Deserialize)]
@@ -2321,6 +2591,36 @@ async fn delete_user(
     }
     guard_admin_target(&state, &p, &target).await?;
     ensure_not_last_admin(&state, &target).await?;
+    if target.realm == PAM_REALM {
+        // a system account stays on the host, but may no longer sign in: out of every Horcrux group
+        let map = group_map(&state.config);
+        let all: Vec<String> = [
+            &map.admin_groups,
+            &map.operator_groups,
+            &map.readonly_groups,
+            &map.login_groups,
+        ]
+        .into_iter()
+        .flatten()
+        .filter(|g| !g.is_empty() && g.as_str() != "wheel")
+        .cloned()
+        .collect();
+        let name = target.username.trim_end_matches("@pam").to_string();
+        let r = tokio::task::spawn_blocking(move || {
+            let rm: Vec<&str> = all.iter().map(|s| s.as_str()).collect();
+            sysgroups::move_between_groups(&name, &rm, &[])
+        })
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+        if let Err(e) = r {
+            tracing::warn!(
+                "could not remove {} from the Horcrux groups: {}",
+                target.username,
+                e
+            );
+        }
+        store::delete_user_sessions(state.database.pool(), &target.id).await?;
+    }
     store::delete_user(state.database.pool(), &target.id).await?;
     audit(
         &state,

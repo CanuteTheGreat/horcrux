@@ -147,9 +147,9 @@ pub fn ContainerDetailPage() -> impl IntoView {
                             })}
                             <a class="btn btn-sm" href=format!("/containers/{}/logs?runtime={}", cid, rt)>"Logs"</a>
                             <a class="btn btn-sm" href=format!("/containers/{}/firewall", cid)>"Firewall"</a>
-                            <crate::features::IfFeature feature="cluster">
-                                <a class="btn btn-sm" id="ctd-migrate" href=format!("/ha/migration?guest={}&type=container", urlencoding::encode(&cid))>"Migrate"</a>
-                            </crate::features::IfFeature>
+                            <crate::features::IfMigrate>
+                                    <a class="btn btn-sm" id="ctd-migrate" href=format!("/ha/migration?guest={}&type=container", urlencoding::encode(&cid))>"Migrate"</a>
+                            </crate::features::IfMigrate>
                             <button id="ctd-delete" class="btn btn-sm btn-danger" disabled=move || busy.get() on:click=delete>"Delete"</button>
                         }
                     })}

@@ -266,11 +266,15 @@ pub struct AuthConfig {
     #[serde(default = "default_admin_groups")]
     pub admin_groups: Vec<String>,
     /// System groups mapped to the `VMAdmin` role (manage guests).
-    #[serde(default)]
+    #[serde(default = "default_operator_groups")]
     pub operator_groups: Vec<String>,
     /// System groups mapped to the read-only `Auditor` role.
-    #[serde(default)]
+    #[serde(default = "default_readonly_groups")]
     pub readonly_groups: Vec<String>,
+    /// System groups whose members may sign in with only the roles an
+    /// administrator granted them in Horcrux (accounts made with Add User).
+    #[serde(default = "default_login_groups")]
+    pub login_groups: Vec<String>,
     /// Let root (uid 0) sign in over the web. Off by default.
     /// Env: `HORCRUX_ALLOW_ROOT_LOGIN`.
     #[serde(default)]
@@ -287,6 +291,18 @@ fn default_admin_groups() -> Vec<String> {
     vec!["horcrux-admin".into(), "wheel".into()]
 }
 
+fn default_operator_groups() -> Vec<String> {
+    vec!["horcrux-operator".into()]
+}
+
+fn default_readonly_groups() -> Vec<String> {
+    vec!["horcrux-viewer".into()]
+}
+
+fn default_login_groups() -> Vec<String> {
+    vec!["horcrux-users".into()]
+}
+
 fn yes_true() -> bool {
     true
 }
@@ -296,8 +312,9 @@ impl Default for AuthConfig {
         Self {
             allow_registration: false,
             admin_groups: default_admin_groups(),
-            operator_groups: vec![],
-            readonly_groups: vec![],
+            operator_groups: default_operator_groups(),
+            readonly_groups: default_readonly_groups(),
+            login_groups: default_login_groups(),
             allow_root: false,
             legacy_local_login: true,
         }

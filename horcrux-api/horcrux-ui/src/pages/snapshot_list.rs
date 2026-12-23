@@ -350,7 +350,7 @@ pub fn SnapshotList() -> impl IntoView {
                                                 {snapshot.description.as_ref().map(|d| d.to_string()).unwrap_or_else(|| "-".to_string())}
                                             </td>
                                             <td class="snapshot-parent">{parent}</td>
-                                            <td>{&snapshot.created_at}</td>
+                                            <td><crate::utils::Time secs=snapshot.created_at/></td>
                                             <td class="snapshot-size">{snapshot.size_label()}</td>
                                             <td>
                                                 {if snapshot.memory_included {

@@ -91,11 +91,32 @@ pub fn VmList() -> impl IntoView {
         reload();
     };
 
+    // The reason a VM's last action failed, kept next to that VM's row (the page
+    // can be hundreds of rows long: a banner at the top is out of sight).
+    let (row_errors, set_row_errors) =
+        create_signal(std::collections::HashMap::<String, (String, String)>::new());
+    let report_vm = move |vm_id: &str, verb: &str, what: String, r: Result<(), api::ApiError>| {
+        match &r {
+            Err(e) => set_row_errors.update(|m| {
+                m.insert(vm_id.to_string(), (verb.to_string(), e.message.clone()));
+            }),
+            Ok(()) => set_row_errors.update(|m| {
+                m.remove(vm_id);
+            }),
+        }
+        report(what, r);
+    };
+
     let resume_vm = move |vm_id: String| {
         set_notice.set(Some(format!("Resuming VM {}...", vm_id)));
         spawn_local(async move {
             let r = api::resume_vm(&vm_id).await.map(|_| ());
-            report(format!("VM {} is running again", vm_id), r);
+            report_vm(
+                &vm_id,
+                "Resume",
+                format!("VM {} is running again", vm_id),
+                r,
+            );
         });
     };
 
@@ -115,7 +136,7 @@ pub fn VmList() -> impl IntoView {
                     r = api::start_vm_discard_state(&vm_id).await;
                 }
             }
-            report(format!("VM {} started", vm_id), r);
+            report_vm(&vm_id, "Start", format!("VM {} started", vm_id), r);
         });
     };
 
@@ -129,7 +150,7 @@ pub fn VmList() -> impl IntoView {
         set_notice.set(Some(format!("Shutting down VM {}...", vm_id)));
         spawn_local(async move {
             let r = api::shutdown_vm(&vm_id, 60, false).await.map(|_| ());
-            report(format!("VM {} shut down", vm_id), r);
+            report_vm(&vm_id, "Shutdown", format!("VM {} shut down", vm_id), r);
         });
     };
     let reboot_vm = move |vm_id: String| {
@@ -140,7 +161,7 @@ pub fn VmList() -> impl IntoView {
         set_notice.set(Some(format!("Rebooting VM {}...", vm_id)));
         spawn_local(async move {
             let r = api::reboot_vm(&vm_id).await.map(|_| ());
-            report(format!("VM {} rebooted", vm_id), r);
+            report_vm(&vm_id, "Reboot", format!("VM {} rebooted", vm_id), r);
         });
     };
 
@@ -148,7 +169,12 @@ pub fn VmList() -> impl IntoView {
         set_notice.set(Some(format!("Saving state of VM {}...", vm_id)));
         spawn_local(async move {
             let r = api::save_guest_state("vm", &vm_id).await.map(|_| ());
-            report(format!("VM {} saved to disk and stopped", vm_id), r);
+            report_vm(
+                &vm_id,
+                "Save state",
+                format!("VM {} saved to disk and stopped", vm_id),
+                r,
+            );
         });
     };
     let resume_state = move |vm_id: String| {
@@ -158,7 +184,7 @@ pub fn VmList() -> impl IntoView {
         )));
         spawn_local(async move {
             let r = api::resume_guest_state("vm", &vm_id).await.map(|_| ());
-            report(format!("VM {} resumed", vm_id), r);
+            report_vm(&vm_id, "Resume", format!("VM {} resumed", vm_id), r);
         });
     };
     let discard_state = move |vm_id: String| {
@@ -175,7 +201,7 @@ pub fn VmList() -> impl IntoView {
         set_notice.set(Some(format!("Stopping VM {}...", vm_id)));
         spawn_local(async move {
             let r = api::stop_vm(&vm_id).await;
-            report(format!("VM {} stopped", vm_id), r);
+            report_vm(&vm_id, "Stop", format!("VM {} stopped", vm_id), r);
         });
     };
 
@@ -402,6 +428,22 @@ pub fn VmList() -> impl IntoView {
                                                 <td>{&vm.id}</td>
                                                 <td><strong>{&vm.name}</strong></td>
                                                 <td><span class={status_class}>{vm.status.to_string()}</span>
+                                                    {
+                                                        let eid = vm.id.clone();
+                                                        let tid = vm.id.clone();
+                                                        move || row_errors.get().get(&eid).cloned().map(|(verb, msg)| {
+                                                            let eid = eid.clone();
+                                                            view! {
+                                                                <div class="alert alert-error vm-row-error" role="alert" data-vm-error=eid.clone()>
+                                                                    <strong>{format!("{verb} failed: ")}</strong>{msg}" "
+                                                                    <A href=format!("/tasks?target={}", urlencoding::encode(&tid))>"Task log"</A>
+                                                                    " "
+                                                                    <button class="btn btn-sm vm-row-error-dismiss" type="button"
+                                                                        on:click=move |_| set_row_errors.update(|m| { m.remove(&eid); })>"Dismiss"</button>
+                                                                </div>
+                                                            }
+                                                        })
+                                                    }
                                                     {saved_state.clone().map(|s| view! {
                                                         <span class="badge badge-info saved-badge" title=s.mechanism.clone()>{crate::pages::saved_label(&s)}</span>
                                                     })}
@@ -504,7 +546,7 @@ pub fn VmList() -> impl IntoView {
                                         let id = s.id.clone();
                                         view! {
                                             <option value=s.id.clone() selected=move || clone_from.get() == id>
-                                                {format!("Snapshot {} ({})", s.name, s.created_at)}
+                                                {format!("Snapshot {} ({})", s.name, crate::utils::format_local(s.created_at))}
                                             </option>
                                         }
                                     }).collect_view()}

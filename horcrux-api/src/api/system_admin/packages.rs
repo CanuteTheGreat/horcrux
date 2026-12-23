@@ -40,6 +40,80 @@ pub struct PackageInfo {
     pub installed_version: Option<String>,
     pub available_version: Option<String>,
     pub size: Option<u64>,
+    /// Why this package must not be removed from here (it is part of the
+    /// base system or Horcrux itself); `None` = removable. The list shows no
+    /// Remove control for it and the remove route refuses it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub remove_blocker: Option<String>,
+}
+
+/// Packages whose removal breaks the host or Horcrux: the C library, init,
+/// package manager, shell, kernel, ssh, and Horcrux with the VM stack it
+/// drives. Matched on the package name without a Portage category and
+/// version (`sys-libs/glibc` and `glibc`, `libc6`, `linux-image-6.1`).
+pub fn remove_blocker(name: &str) -> Option<String> {
+    let bare = name.rsplit('/').next().unwrap_or(name);
+    let exact = [
+        "glibc",
+        "libc6",
+        "libc-bin",
+        "musl",
+        "systemd",
+        "systemd-sysv",
+        "openrc",
+        "sysvinit-core",
+        "init",
+        "portage",
+        "apt",
+        "dpkg",
+        "bash",
+        "dash",
+        "coreutils",
+        "util-linux",
+        "busybox",
+        "sudo",
+        "openssh",
+        "openssh-server",
+        "libvirt",
+        "libvirt-daemon",
+        "libvirt-daemon-system",
+        "qemu",
+        "qemu-utils",
+        "qemu-system-x86",
+        "pambase",
+        "linux-pam",
+        "libpam0g",
+        "libpam-modules",
+        "openssl",
+        "libssl3",
+        "libssl3t64",
+        "gentoo-kernel",
+        "gentoo-kernel-bin",
+        "gentoo-sources",
+        "grub",
+        "grub-pc",
+        "grub-efi-amd64",
+        "shadow",
+        "login",
+        "netifrc",
+        "iproute2",
+        "nftables",
+    ];
+    let reason = if bare.starts_with("horcrux") {
+        "part of Horcrux itself"
+    } else if exact.contains(&bare)
+        || bare.starts_with("linux-image")
+        || bare.starts_with("linux-modules")
+        || bare.starts_with("linux-headers")
+        || bare.starts_with("gentoo-kernel")
+    {
+        "part of the base system (C library, init, kernel, boot, shell, SSH, VM stack)"
+    } else {
+        return None;
+    };
+    Some(format!(
+        "{name} is {reason}: removing it can leave the host unbootable or unmanageable. Remove it from a shell if you are sure."
+    ))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -345,6 +419,7 @@ async fn list() -> Res<Vec<PackageInfo>> {
                             installed_version: Some(p.version),
                             description: p.description,
                             size: p.size,
+                            remove_blocker: remove_blocker(&p.atom),
                             name: p.atom,
                         }
                     })
@@ -379,6 +454,7 @@ async fn list() -> Res<Vec<PackageInfo>> {
                             installed_version: Some(ver),
                             description: desc,
                             size,
+                            remove_blocker: remove_blocker(&name),
                             name,
                         }
                     })
@@ -448,6 +524,7 @@ async fn search(Query(q): Query<SearchQ>) -> Res<Vec<PackageInfo>> {
                     installed_version: iv,
                     available_version: None,
                     size: None,
+                    remove_blocker: remove_blocker(&name),
                     description,
                     name,
                 }
@@ -642,6 +719,9 @@ async fn bulk_install(u: AuthExt, Json(names): Json<Vec<String>>) -> Res<TaskRef
 async fn remove(u: AuthExt, Path(name): Path<String>) -> Res<TaskRef> {
     let pm = need_pm()?;
     let id = resolve(pm, &name)?;
+    if let Some(why) = remove_blocker(&id) {
+        return Err(ApiError::ValidationError(why));
+    }
     if !is_installed(pm, &id).await {
         return Err(ApiError::NotFound(format!("{id} is not installed")));
     }
@@ -739,6 +819,34 @@ async fn update_db(u: AuthExt) -> Res<TaskRef> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn base_system_and_horcrux_are_not_removable() {
+        use super::remove_blocker;
+        for n in [
+            "app-emulation/horcrux-bin",
+            "horcrux-api",
+            "sys-libs/glibc",
+            "libc6",
+            "systemd",
+            "sys-apps/openrc",
+            "linux-image-6.1.0-18-amd64",
+            "app-emulation/qemu",
+            "sys-kernel/gentoo-kernel-bin",
+        ] {
+            assert!(remove_blocker(n).is_some(), "{n} must be protected");
+        }
+        for n in [
+            "app-editors/nano",
+            "htop",
+            "dev-vcs/git",
+            "cowsay",
+            "net-misc/curl",
+        ] {
+            assert!(remove_blocker(n).is_none(), "{n} may be removed");
+        }
+        assert!(remove_blocker("libc6").unwrap().contains("base system"));
+    }
+
     #[test]
     fn upgrade_task_runs_emerge_then_the_config_merge_and_keeps_emerges_status() {
         let a = super::upgrade_shell(&["--update".into(), "app-editors/vim".into()]);

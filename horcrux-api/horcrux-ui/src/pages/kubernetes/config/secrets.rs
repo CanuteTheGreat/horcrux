@@ -377,7 +377,7 @@ pub fn SecretsPage() -> impl IntoView {
                                         };
                                         let type_color = get_secret_type_color(&secret.secret_type);
                                         let secret_type_display = secret.secret_type.clone().unwrap_or_else(|| "Opaque".to_string());
-                                        let created_at = secret.created_at.map(|dt| dt.format("%Y-%m-%d %H:%M").to_string()).unwrap_or_else(|| "Unknown".to_string());
+                                        let created_at = secret.created_at.map(|dt| crate::utils::format_local(dt.timestamp())).unwrap_or_else(|| "Unknown".to_string());
 
                                         view! {
                                             <tr>

@@ -591,7 +591,7 @@ pub fn MigrationCenterPage() -> impl IntoView {
                                                     <span class="value">{memory_gb}</span>
                                                 </div>
                                             </div>
-                                            <div class="resource-actions">
+                                            <div class="resource-actions" hidden=move || !has_peers()>
                                                 <button
                                                     class="btn btn-sm btn-primary"
                                                     disabled=!can_migrate
@@ -690,7 +690,7 @@ pub fn MigrationCenterPage() -> impl IntoView {
                                                 let cls = if m.status == "failed" { "ct-move-status alert alert-error" } else { "ct-move-status form-help" };
                                                 view! { <p class=cls>{text}</p> }
                                             })}
-                                            <div class="resource-actions">
+                                            <div class="resource-actions" hidden=move || !has_peers()>
                                                 <button
                                                     class="btn btn-sm btn-primary"
                                                     disabled=!can_migrate

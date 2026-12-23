@@ -152,10 +152,10 @@ pub fn VmDetailPage() -> impl IntoView {
         <div class="vm-detail">
             <div class="page-header"><h1>{move || vm.get().map(|v| format!("{} ({})", v.name, v.id)).unwrap_or_else(id)}</h1>
                 <div class="header-actions">
-                    <crate::features::IfFeature feature="cluster">
+                    <crate::features::IfMigrate>
                         <a class="btn btn-secondary" id="vmd-migrate" title="Move this VM to another node of the cluster"
                             href=move || format!("/ha/migration?guest={}&type=vm", urlencoding::encode(&id()))>"Migrate"</a>
-                    </crate::features::IfFeature>
+                    </crate::features::IfMigrate>
                 </div>
             </div>
             <crate::components::vm_power::VmPowerBar vm=Signal::derive(move || vm.get()) on_changed=Callback::new(move |_| load())/>
