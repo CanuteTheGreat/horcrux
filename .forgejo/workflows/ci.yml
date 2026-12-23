@@ -1554,14 +1554,20 @@ jobs:
         run: bash "$GITHUB_WORKSPACE/ci/mem-probe.sh" report
 
   ui-e2e:
-    name: UI E2E (browser)
+    name: UI E2E part ${{ matrix.part }}
     runs-on: linux-cross-x86_64
     container: catthehacker/ubuntu:act-26.04
-    needs: [check, plan]
+    # Not behind Check (2026-12-22): Check runs beside it and a red Check still fails the run; waiting for it put 3 min on
+    # the landing run's critical path.
+    needs: [plan]
     if: needs.plan.outputs.dup != 'true' && needs.plan.outputs.app != 'false' && needs.plan.outputs.tier != 'light'
-    timeout-minutes: 90  # green runs take 50-60 min; 60 clipped healthy runs on loaded runners
+    timeout-minutes: 60  # part a (data steps + crawl) ~30 min, part b ~20 min; was one 55-68 min job (clipped at 90 on loaded runners)
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [a, b]
     env:
-      HX_RUN_TAG: ${{ github.run_id }}-${{ github.job }}-${{ github.run_attempt }}   # run-scoped sibling container/network/volume names: exact cleanup, no collision with other jobs
+      HX_RUN_TAG: ${{ github.run_id }}-${{ github.job }}-${{ matrix.part }}-${{ github.run_attempt }}   # run-scoped sibling container/network/volume names: exact cleanup, no collision with other jobs
     steps:
       - uses: actions/checkout@v4
 
@@ -1620,25 +1626,36 @@ jobs:
           if [ -n '${{ vars.RW_CACHE_PIN }}' ] && [ -n '${{ vars.RW_CACHE_HUB_HTTPS }}' ] && curl -fsS -m 10 -k --pinnedpubkey '${{ vars.RW_CACHE_PIN }}' 'https://${{ vars.RW_CACHE_HUB_HTTPS }}/ci/env.sh' -o /tmp/rw-cache-env.sh; then
             RW_CACHE_PIN='${{ vars.RW_CACHE_PIN }}' RW_CACHE_HUB_HTTPS='${{ vars.RW_CACHE_HUB_HTTPS }}' RW_CACHE_WANT=rust RW_CACHE_EXPORT=1 . /tmp/rw-cache-env.sh || true
           else echo "rw-build-cache: env.sh not fetched (unverified), building uncached"; fi
-      - name: Build web UI and API
-        run: |
-          bash "$GITHUB_WORKSPACE/ci/mem-probe.sh" mark "Build web UI and API"
-          (cd horcrux-api/horcrux-ui && trunk build --offline)
-          cargo build --all-features -p horcrux-api --bin horcrux-api
-
-      - name: Install Playwright + Chromium
+      - name: Install Playwright + Chromium (background, finished before the first browser step)
         run: |
           bash "$GITHUB_WORKSPACE/ci/mem-probe.sh" mark "Install Playwright + Chromium"
+          # Started now, finished while cargo builds (network + apt only); the step below waits for it.
+          rm -f /tmp/pw-install.rc
+          nohup bash -c '( set -e
           python3 -m venv /tmp/pw
           /tmp/pw/bin/pip install -q playwright
-          # the runner's apt cache mirror intermittently 404s a .deb whose index went stale: refresh the index and retry the install (not the assertion)
+          # the runner'\''s apt cache mirror intermittently 404s a .deb whose index went stale: refresh the index and retry the install (not the assertion)
           deps() { for i in 1 2 3 4; do sudo /tmp/pw/bin/playwright install-deps "$1" && return 0; echo "install-deps $1 failed (try $i); apt-get update + retry"; sudo apt-get update -qq || true; sleep $((i * 10)); done; return 1; }
           deps chromium
           /tmp/pw/bin/playwright install chromium
           deps firefox
           /tmp/pw/bin/playwright install firefox
 
+          ) > /tmp/pw-install.log 2>&1; echo $? > /tmp/pw-install.rc' > /dev/null 2>&1 &
+      - name: Build web UI and API
+        run: |
+          bash "$GITHUB_WORKSPACE/ci/mem-probe.sh" mark "Build web UI and API"
+          (cd horcrux-api/horcrux-ui && trunk build --offline)
+          cargo build --all-features -p horcrux-api --bin horcrux-api
+
+      - name: Wait for Playwright + Chromium
+        run: |
+          bash "$GITHUB_WORKSPACE/ci/mem-probe.sh" mark "Wait for Playwright + Chromium"
+          for i in $(seq 1 900); do [ -f /tmp/pw-install.rc ] && break; sleep 1; done
+          cat /tmp/pw-install.log
+          [ "$(cat /tmp/pw-install.rc 2>/dev/null)" = 0 ] || { echo "Playwright install failed (rc=$(cat /tmp/pw-install.rc 2>/dev/null || echo timeout))"; exit 1; }
       - name: VM console overlay check (Firefox; nothing covers the VNC canvas)
+        if: ${{ matrix.part == 'b' }}
         # The noVNC page the API serves is dumped by a unit test and loaded in
         # Firefox with a stubbed noVNC library (no VM needed): the canvas fills
         # the window, no visible element intersects it, the guest's top 40 px
@@ -1681,6 +1698,7 @@ jobs:
           cat /tmp/horcrux-e2e.log; exit 1
 
       - name: Run browser E2E
+        if: ${{ matrix.part == 'a' }}
         env:
           BASE_URL: https://localhost:8006
           HORCRUX_CA_FILE: /tmp/horcrux-ca.pem
@@ -1689,6 +1707,7 @@ jobs:
           /tmp/pw/bin/python horcrux-api/horcrux-ui/e2e/ui_e2e.py
 
       - name: Container terminal (Docker, typed into the browser page)
+        if: ${{ matrix.part == 'a' }}
         # Opens /containers/<name>/exec, connects, types commands key by key and
         # checks the echo on the page and the effect inside the container. The
         # Incus variant (bash + readline) runs in the Incus browser E2E step
@@ -1701,6 +1720,7 @@ jobs:
           RUNTIME=docker /tmp/pw/bin/python horcrux-api/horcrux-ui/e2e/container_terminal_ui_e2e.py
 
       - name: Login page fits the first viewport (no scroll, no app chrome, one background, no layout shift; Firefox + Chromium, 1366x768 + 1920x1080 + 360x800, light + dark)
+        if: ${{ matrix.part == 'b' }}
         env:
           BASE_URL: https://localhost:8006
           SHOTS: /tmp/login-shots
@@ -1709,6 +1729,7 @@ jobs:
           /tmp/pw/bin/python horcrux-api/horcrux-ui/e2e/login_layout_e2e.py
 
       - name: Dashboard cards and rows are real links (Firefox, desktop + phone)
+        if: ${{ matrix.part == 'a' }}
         env:
           BASE_URL: https://localhost:8006
           HORCRUX_CA_FILE: /tmp/horcrux-ca.pem
@@ -1717,6 +1738,7 @@ jobs:
           /tmp/pw/bin/python horcrux-api/horcrux-ui/e2e/dashboard_links_e2e.py
 
       - name: Failed backup shows its error and keeps it (Firefox)
+        if: ${{ matrix.part == 'a' }}
         env:
           BASE_URL: https://localhost:8006
           HORCRUX_CA_FILE: /tmp/horcrux-ca.pem
@@ -1725,6 +1747,7 @@ jobs:
           /tmp/pw/bin/python horcrux-api/horcrux-ui/e2e/backup_error_e2e.py
 
       - name: UI offers every USE-flag feature of an all-features build
+        if: ${{ matrix.part == 'a' }}
         env:
           BASE_URL: https://localhost:8006
           HORCRUX_CA_FILE: /tmp/horcrux-ca.pem
@@ -1733,36 +1756,43 @@ jobs:
           MODE=full /tmp/pw/bin/python horcrux-api/horcrux-ui/e2e/ui_features_e2e.py
 
       - name: Create VM form (sliders, default NIC, sound with VNC, ISO pick/upload/download) and ISO Library
+        if: ${{ matrix.part == 'a' }}
         env:
           BASE_URL: https://localhost:8006
           HORCRUX_CA_FILE: /tmp/horcrux-ca.pem
         run: /tmp/pw/bin/python horcrux-api/horcrux-ui/e2e/vm_create_form_e2e.py
 
       - name: Dashboard banner lists only genuinely unmanaged libvirt domains
+        if: ${{ matrix.part == 'a' }}
         env:
           BASE_URL: https://localhost:8006
         run: /tmp/pw/bin/python horcrux-api/horcrux-ui/e2e/unmanaged_libvirt_banner_e2e.py
 
       - name: "Storage > SAN page and the Add SAN storage wizard (desktop + phone, light + dark)"
+        if: ${{ matrix.part == 'a' }}
         env:
           BASE_URL: https://localhost:8006
         run: /tmp/pw/bin/python horcrux-api/horcrux-ui/e2e/san_wizard_e2e.py
 
       - name: Ceph install wizard, kernel line and platform versions (release cards, live task log, desktop + phone)
+        if: ${{ matrix.part == 'a' }}
         env:
           BASE_URL: https://localhost:8006
           SHOTS: /tmp/ceph-kernel-shots
         run: /tmp/pw/bin/python horcrux-api/horcrux-ui/e2e/ceph_kernel_line_e2e.py
       - name: Cluster nodes list enters and leaves maintenance of another member (Firefox)
+        if: ${{ matrix.part == 'a' }}
         env:
           BASE_URL: https://localhost:8006
         run: /tmp/pw/bin/python horcrux-api/horcrux-ui/e2e/node_maintenance_ui_e2e.py
       - name: Management link page (empty state, live warnings, NIC picker, save)
+        if: ${{ matrix.part == 'a' }}
         env:
           BASE_URL: https://localhost:8006
         run: /tmp/pw/bin/python horcrux-api/horcrux-ui/e2e/mgmt_link_e2e.py
 
       - name: UX crawl (every nav page, desktop + phone, light + dark; no JS errors, overlays, dead stat cards, private text)
+        if: ${{ matrix.part == 'a' }}
         # ci/ux-qa/ux_crawl.py: the owner kept finding these by hand (docs/qa/owner-findings.md). Known, tracked
         # failures live in ci/ux-qa/ux-crawl-baseline.json; a NEW failure fails the job.
         env:
@@ -1788,9 +1818,21 @@ jobs:
           nohup ./target/debug/horcrux-api >> /tmp/horcrux-e2e.log 2>&1 &
           echo $! > /tmp/horcrux-e2e.pid
           for i in $(seq 1 60); do curl -sf --cacert /tmp/horcrux-ca.pem -o /dev/null https://localhost:8006/api/health && break; sleep 1; done
-          /tmp/pw/bin/python ci/ux-qa/ux_crawl.py --report /tmp/ux-crawl.json --shots /tmp/ux-shots
+          # The six passes (light/dark x desktop/wide/phone) only read the product, so the two colour schemes run as
+          # two processes at once (2026-12-22: the crawl was 26-36 of the 55-64 min of this job, mostly page waits). Same
+          # routes, widths, checks and baseline; every finding of either process is printed and a new failure in either fails.
+          for sch in light dark; do
+            /tmp/pw/bin/python ci/ux-qa/ux_crawl.py --schemes "$sch" --report "/tmp/ux-crawl-$sch.json" --shots /tmp/ux-shots > "/tmp/ux-crawl-$sch.log" 2>&1 &
+            eval "pid_$sch=$!"
+          done
+          rc=0
+          wait "$pid_light" || rc=1
+          wait "$pid_dark" || rc=1
+          for sch in light dark; do echo "::group::ux_crawl $sch"; cat "/tmp/ux-crawl-$sch.log"; echo "::endgroup::"; done
+          exit $rc
 
       - name: User journey (fresh install, first-time admin; VM from an ISO boots, console works, no JS errors)
+        if: ${{ matrix.part == 'b' }}
         # ci/ux-qa/user_journey.py: log in, fill the ISO Library, create a VM with ISO + NIC + sound + console, boot it to
         # the ISO (its GRUB prints a marker and powers the guest off), check QEMU got the ISO/NIC/sound and the console
         # shows the guest, then containers, storage, networks, backups, settings. Fresh data dir = a first install.
@@ -1824,7 +1866,7 @@ jobs:
         # kernel.apparmor_restrict_unprivileged_{userns,unconfined} are host-global; the
         # privileged incus/k3s/lxc siblings are hardened (ci/sysctl-guard.sh) and the
         # assert step below fails the job if the host values moved.
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && matrix.part == 'b' }}
         run: bash "$GITHUB_WORKSPACE/ci/sysctl-guard.sh" snapshot
 
       - name: LXC browser E2E (real nested LXC behind the UI)
@@ -1833,7 +1875,7 @@ jobs:
         # the browser then downloads a template, creates an LXC container
         # from the form, manages it (settings, snapshot, shutdown, delete)
         # and checks the results on the page.
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && matrix.part == 'b' }}
         run: |
           bash "$GITHUB_WORKSPACE/ci/mem-probe.sh" mark "LXC browser E2E (real nested LXC behind the UI)"
           rc=0
@@ -1850,7 +1892,7 @@ jobs:
         # (incus_e2e.sh serve); the browser creates an Incus container from
         # the form, opens Console from the list (logs in on /dev/console and
         # runs a command) and the Terminal (exec PTY).
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && matrix.part == 'b' }}
         run: |
           bash "$GITHUB_WORKSPACE/ci/mem-probe.sh" mark "Incus browser E2E (container console + terminal)"
           rc=0
@@ -1865,7 +1907,7 @@ jobs:
           exit $rc
 
       - name: Assert host AppArmor sysctls unchanged
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && matrix.part == 'b' }}
         run: bash "$GITHUB_WORKSPACE/ci/sysctl-guard.sh" assert
 
       - name: Dump horcrux-api log
@@ -1884,7 +1926,7 @@ jobs:
       - name: UI hides features a reduced USE set did not compile in
         # Independent of the steps above (own binary, own port), so it
         # still reports when an earlier E2E step failed.
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && matrix.part == 'b' }}
         # Same UI bundle, server built with only the lxc feature (what
         # USE="lxc -docker -podman -qemu -backup -cluster -nas -kubernetes"
         # compiles): menus, pages and form options of everything else must
@@ -1915,6 +1957,19 @@ jobs:
       - name: Memory probe report
         if: always()
         run: bash "$GITHUB_WORKSPACE/ci/mem-probe.sh" report
+
+  # Aggregator: keeps the job name "UI E2E (browser)" that ci-wait, the landing train and main-guard look at.
+  ui-e2e-gate:
+    name: UI E2E (browser)
+    runs-on: linux-any
+    needs: [ui-e2e, plan]
+    if: ${{ always() && needs.plan.outputs.dup != 'true' && needs.plan.outputs.app != 'false' && needs.plan.outputs.tier != 'light' }}
+    timeout-minutes: 5
+    steps:
+      - name: Both UI E2E parts passed
+        run: |
+          echo "ui-e2e parts: ${{ needs.ui-e2e.result }}"
+          [ "${{ needs.ui-e2e.result }}" = success ]
 
   gentoo-use-matrix:
     name: Gentoo USE-flag matrix (ebuild install)

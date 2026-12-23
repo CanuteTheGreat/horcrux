@@ -98,6 +98,11 @@ EOF
         echo "MEM-PROBE memory.events: $(tr '\n' ' ' < "$cg/memory.events")"
         echo "MEM-PROBE memory.stat: $(awk '$1=="anon"||$1=="file"||$1=="shmem"{printf "%s=%.2fGiB ", $1, $2/2^30}' "$cg/memory.stat")"
     fi
+    # CPU-minutes the job container's cgroup used (cgroup v2 cpu.stat). Sibling containers started through the
+    # host's docker socket are not in this cgroup, so this counts the job's own work (compilers, tests, browsers).
+    if [ -r "$cg/cpu.stat" ]; then
+        awk '$1=="usage_usec"{u=$2} $1=="user_usec"{us=$2} $1=="system_usec"{sy=$2} END{printf "MEM-PROBE CPU-MIN %.2f (user %.2f + system %.2f)\n", u/6e7, us/6e7, sy/6e7}' "$cg/cpu.stat"
+    fi
     ;;
 *)
     echo "usage: $0 start | mark <label> | report" >&2
