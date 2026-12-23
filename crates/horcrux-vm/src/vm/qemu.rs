@@ -2125,7 +2125,11 @@ impl QemuManager {
         drop(macvtaps);
 
         if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
+            let mut stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+            if stderr.trim().is_empty() {
+                // A process that dies on a signal or says nothing: the exit status is the only clue.
+                stderr = format!("QEMU exited with {} and printed nothing", output.status);
+            }
             error!("QEMU failed to start: {}", stderr);
             // QEMU creates the serial/QMP sockets before it opens the disks;
             // a start that fails afterwards (e.g. a missing backing file)

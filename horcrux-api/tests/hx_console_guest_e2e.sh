@@ -87,6 +87,6 @@ HXG_IMAGES="$DATA/images" HXG_TOOLS_ISO="$DATA/guest-tools/horcrux-guest-tools.i
   "$PY" -u "$HERE/hx_console_guest_e2e.py" || rc=$?
 cp "$DATA/api.log" "$OUT/api.log" 2>/dev/null || true
 if [ $rc -ne 0 ]; then
-  echo "---- api.log (console lines, tail)"; grep -iE 'console|guest tools|hxg' "$DATA/api.log" | tail -80
+  echo "---- api.log (console lines, tail)"; grep -iE 'console|guest tools|hxg| WARN | ERROR |QEMU' "$DATA/api.log" | tail -80
 fi
 exit $rc
