@@ -5,7 +5,7 @@ whose binary is simply not there yet (qemu, criu, icu: hours of compiling, night
 source build whose exact version IS published (Portage refused the binary: USE/keyword mismatch) is a REAL bug and is never retried.
 
 classify_source_builds() therefore splits the plan's source builds three ways:
-  expected  overlay packages (repo != gentoo) and the kernel-module family that is always built on the machine
+  expected  overlay packages (repo != gentoo), the kernel-module family that is always built on the machine, and the vendor -bin ebuilds
   lag       the binhosts do not carry that version (behind: older/none published; ahead: a NEWER version is published, so the guest tree is stale)
   real      the exact cat/pkg-version is published by a binhost the guest uses, yet Portage compiles it
 """
@@ -15,7 +15,7 @@ import time
 import urllib.request
 
 # Always compiled on the machine, never taken from a binhost (build/live-iso/common/portage/make.conf: kernel modules follow the running kernel)
-EXPECTED_SOURCE = re.compile(r"^(sys-fs/zfs(-kmod)?|x11-drivers/nvidia-drivers|sys-kernel/[^/]+|app-emulation/virtualbox-modules)-\d")
+EXPECTED_SOURCE = re.compile(r"^(sys-fs/zfs(-kmod)?|x11-drivers/nvidia-drivers|sys-kernel/[^/]+|app-emulation/virtualbox-modules|[^/]+/[^/]+-bin)-\d")   # + the -bin ebuilds (firefox-bin, rust-bin: they unpack the vendor build, no compile, never in a binhost)
 LANE_RE = re.compile(r"https://binhost\.(?:errant\.solutions|canutethegreat\.com)/(\w+/\w+)|ctg-binhost/(\w+/\w+)")
 
 

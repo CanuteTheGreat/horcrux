@@ -12,6 +12,7 @@ PLAN = """
 [ebuild     U  ] app-emulation/qemu-11.0.0-r1:0::gentoo [11.0.0] USE="pipewire" 0 KiB
 [ebuild     U  ] sys-process/criu-4.2:0::gentoo [4.1-r1] 0 KiB
 [ebuild     U  ] media-libs/harfbuzz-12.3.3::gentoo [12.3.2] 0 KiB
+[ebuild     U  ] www-client/firefox-bin-162.0.2:rapid::gentoo [162.0.1:rapid::gentoo] 0 KiB
 [binary     U  ] dev-libs/icu-78.2-1:0/78::gentoo [78.1] 0 KiB
 """
 INDEX = bh.parse_index("CPV: app-emulation/qemu-11.0.0\nCPV: sys-process/criu-4.2\nCPV: media-libs/harfbuzz-12.3.4\nCPV: dev-libs/icu-78.2-1\n")
@@ -25,7 +26,7 @@ def vercmp(a, b):
 class Classify(unittest.TestCase):
     def test_split(self):
         c = bh.classify_source_builds(PLAN, [INDEX], vercmp)
-        self.assertEqual(c["expected"], ["app-emulation/horcrux-guest-tools-iso-0.1.5_p2", "sys-fs/zfs-kmod-2.4.4"])
+        self.assertEqual(c["expected"], ["app-emulation/horcrux-guest-tools-iso-0.1.5_p2", "sys-fs/zfs-kmod-2.4.4", "www-client/firefox-bin-162.0.2"])
         self.assertEqual(c["real"], ["sys-process/criu-4.2"])            # published, yet compiled: a product/config bug
         self.assertEqual(c["lag"], [("app-emulation/qemu-11.0.0-r1", "behind"), ("media-libs/harfbuzz-12.3.3", "ahead")])
 
