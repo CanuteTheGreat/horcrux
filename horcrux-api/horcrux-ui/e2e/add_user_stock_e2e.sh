@@ -12,6 +12,8 @@ UI=${2:?usage: $0 <horcrux-api> <ui dist dir> [image]}
 IMAGE=${3:-catthehacker/ubuntu:act-26.04}
 PW_PY=${PW_PY:-/tmp/pw/bin/python}
 ID="hxus${HX_RUN_TAG:-$$}"
+NET="$ID-net"
+ME=$(hostname)   # this (job) container: it must reach the sibling, and a job runs on a network of its own
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
 cleanup() {
@@ -20,11 +22,15 @@ cleanup() {
     echo "::group::horcrux-api log"; docker exec "$ID" tail -80 /tmp/hx/api.log 2>/dev/null || true; echo "::endgroup::"
   fi
   docker rm -f "$ID" >/dev/null 2>&1 || true
+  docker network disconnect "$NET" "$ME" >/dev/null 2>&1 || true
+  docker network rm "$NET" >/dev/null 2>&1 || true
   exit $rc
 }
 trap cleanup EXIT
 
-docker run -d --name "$ID" --memory 2g "$IMAGE" sleep 3600 >/dev/null
+docker network create "$NET" >/dev/null
+docker run -d --name "$ID" --network "$NET" --memory 2g "$IMAGE" sleep 3600 >/dev/null
+docker network connect "$NET" "$ME"
 hx_sibling_apt_prep "$ID"
 docker cp "$API" "$ID":/usr/local/bin/horcrux-api
 docker cp "$UI" "$ID":/tmp/ui
@@ -46,6 +52,6 @@ RATE_LIMIT_MAX_REQUESTS=100000 AUTH_RATE_LIMIT_MAX_REQUESTS=100000 RUST_LOG=info
 for i in $(seq 1 60); do curl -skf https://localhost:8006/api/health >/dev/null && exit 0; sleep 1; done
 echo "horcrux-api did not come up"; exit 1
 '
-IP=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$ID")
+IP=$(docker inspect -f "{{(index .NetworkSettings.Networks \"$NET\").IPAddress}}" "$ID")
 BASE_URL="https://$IP:8006" SIBLING="$ID" ADMIN_USER=hxadmin ADMIN_PASS=stock-admin-pass-1 \
   "$PW_PY" "$HERE/add_user_stock_e2e.py"
