@@ -107,7 +107,7 @@ jobs:
           # The tunnel can answer 502 for a short while after a container swap: retry ~3 min.
           check() {
             fail=0
-            for p in "" roadmap/ stable-channel/ docs/ docs/iso-install/ assets/style.css robots.txt .well-known/security.txt signing-key.asc security/; do
+            for p in "" roadmap/ stable-channel/ compare/proxmox/ docs/ docs/iso-install/ assets/style.css robots.txt .well-known/security.txt signing-key.asc security/; do
               code=$(curl -s -o /dev/null -w '%{http_code}' -H 'Cache-Control: no-cache' "https://$SITE_HOST/$p")
               echo "$code https://$SITE_HOST/$p"; [ "$code" = 200 ] || fail=1
             done

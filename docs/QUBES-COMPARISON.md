@@ -18,8 +18,8 @@ Qubes OS is a security-focused desktop operating system that runs each part of y
 | Desktop | One integrated desktop with a colored window border per domain. | Optional GNOME, KDE or XFCE edition on the host. No per-domain windows; that is a goal. |
 | Boot integrity | Anti Evil Maid is documented for supported setups. | UEFI Secure Boot on x86_64 with our own key and a one-time enrollment; signed releases. |
 | Maturity and review | A public project with releases since 2012, public security bulletins and wide use by security-minded people. | Pre-1.0, a one-person project, no independent security review yet. |
-| Servers and clusters | Not a goal. Qubes OS is a single-user desktop system. | The main use today: web UI and API, clustering, live migration, HA, ZFS, Ceph, backups. |
-| GPU and gaming | Limited by design; GPU access for guests is restricted. | GPU passthrough and a gaming-VM wizard exist today. |
+| Servers and clusters | Not a goal. Qubes OS is a single-user desktop system. | The main use today: web UI and API, clustering, live migration, HA restart for guests on shared storage, ZFS and whole-guest backups. Ceph install, replication and backup features are incomplete (see the Proxmox VE comparison). |
+| GPU and gaming | Limited by design; GPU access for guests is restricted. | PCI GPU passthrough (partial, tested in VMs only, not on real GPU hardware) and a gaming-VM wizard exist today. |
 
 ## The trusted base
 
@@ -33,7 +33,7 @@ On the trusted base: Xen is a much smaller piece of code than the Linux kernel, 
 
 ## Where Horcrux differs
 
-- Horcrux is server-first: a web UI, API, clustering, live migration, HA, ZFS and Ceph. Qubes OS does not aim at that.
+- Horcrux is server-first: a web UI, API, clustering, live migration, HA restart on shared storage, ZFS and whole-guest backups (Ceph install is not working yet). Qubes OS does not aim at that.
 - Horcrux uses KVM, containers and Rust (the API server and UI), on Gentoo with OpenRC or systemd.
 - Horcrux adds signed releases with SBOMs and a hardening baseline with drift reporting to the same product that runs your VMs.
 

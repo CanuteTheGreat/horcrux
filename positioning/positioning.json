@@ -24,7 +24,7 @@
   },
   {
    "title": "Least privilege by default",
-   "today": "No default password and no built-in admin: login is by PAM, LDAP/AD or OpenID Connect, with TOTP, passkeys and recovery codes. Every API route is mapped to an RBAC privilege (a test fails if one is not). Failed logins, denials and policy changes go to an audit log.",
+   "today": "No default password and no built-in admin: login is by PAM or OpenID Connect (LDAP sign-in works without sync; Active Directory is untested against a real domain), with TOTP, passkeys and recovery codes. API keys carry the full rights of their owner. Every API route is mapped to an RBAC privilege (a test fails if one is not). Failed logins, denials and policy changes go to an audit log.",
    "goal": "A policy engine that decides which domain may talk to which, enforced outside the guests."
   },
   {
@@ -50,8 +50,8 @@
    ["Desktop", "One integrated desktop with a colored window border per domain.", "Optional GNOME, KDE or XFCE edition on the host. No per-domain windows; that is a goal."],
    ["Boot integrity", "Anti Evil Maid is documented for supported setups.", "UEFI Secure Boot on x86_64 with our own key and a one-time enrollment; signed releases."],
    ["Maturity and review", "A public project with releases since 2012, public security bulletins and wide use by security-minded people.", "Pre-1.0, a one-person project, no independent security review yet."],
-   ["Servers and clusters", "Not a goal. Qubes OS is a single-user desktop system.", "The main use today: web UI and API, clustering, live migration, HA, ZFS, Ceph, backups."],
-   ["GPU and gaming", "Limited by design; GPU access for guests is restricted.", "GPU passthrough and a gaming-VM wizard exist today."]
+   ["Servers and clusters", "Not a goal. Qubes OS is a single-user desktop system.", "The main use today: web UI and API, clustering, live migration, HA restart for guests on shared storage, ZFS and whole-guest backups. Ceph install, replication and backup features are incomplete (see the Proxmox VE comparison)."],
+   ["GPU and gaming", "Limited by design; GPU access for guests is restricted.", "PCI GPU passthrough (partial, tested in VMs only, not on real GPU hardware) and a gaming-VM wizard exist today."]
   ],
   "trusted_base_note": "On the trusted base: Xen is a much smaller piece of code than the Linux kernel, so on this one point the Xen design has the smaller attack surface. KVM turns the Linux kernel into the hypervisor, which is a larger surface but also very widely deployed and reviewed. Both designs still rely on a privileged Linux system (dom0 for Qubes OS, the host for Horcrux). Horcrux's goal is to shrink the host to a minimal role; the first, opt-in step of it (claiming the network, USB and audio devices at boot, no service VMs yet) is shipped, and until the whole role works, do not treat Horcrux as a replacement for Qubes OS. The design commits to publishing a measured line count for our hardened kernel config instead of quoting a Xen-vs-Linux figure, and to stating plainly what we still cannot claim once that host role ships: not \"as small a TCB as Xen\" (the host kernel stays the hypervisor), not \"VM escape is impossible\" (QEMU/KVM escapes happen, which is the reason for the confinement work), and not \"independently reviewed\" (none has happened).",
   "better_today": [
@@ -60,7 +60,7 @@
    "Qubes OS has a hardware compatibility list built from user reports. Horcrux has been run on the maintainer's machines and a few lab laptops."
   ],
   "differs": [
-   "Horcrux is server-first: a web UI, API, clustering, live migration, HA, ZFS and Ceph. Qubes OS does not aim at that.",
+   "Horcrux is server-first: a web UI, API, clustering, live migration, HA restart on shared storage, ZFS and whole-guest backups (Ceph install is not working yet). Qubes OS does not aim at that.",
    "Horcrux uses KVM, containers and Rust (the API server and UI), on Gentoo with OpenRC or systemd.",
    "Horcrux adds signed releases with SBOMs and a hardening baseline with drift reporting to the same product that runs your VMs."
   ],

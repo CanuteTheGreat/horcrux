@@ -27,6 +27,12 @@ API route.
   `/var/lib/horcrux/jwt.secret`. All nodes of a cluster need the same
   secret (set `JWT_SECRET` or copy that file).
 
+## Known limits (2026-12-22 audit)
+
+- TOTP, WebAuthn passkeys and OpenID Connect logins work. LDAP works for sign-in only: there is no realm sync. Active Directory is accepted as a realm type but has not been tested against a real domain.
+- API keys act with the full rights of the user that owns them: there is no separate privilege set per key, and ACLs cannot name a key (the request is refused with 422).
+- No SAML.
+
 ## Users, groups, roles, ACL
 
 - Users and groups: *Administration > Users*, *Permissions & Groups*

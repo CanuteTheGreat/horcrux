@@ -1,0 +1,100 @@
+{
+ "source": "Hands-on function audit of Horcrux against Proxmox VE 9.3.1, Proxmox Backup Server 4.2.16, Proxmox Datacenter Manager 1.2.2 and common add-ons",
+ "audited": "2026-12-22",
+ "horcrux_build": "daily ISO of 2026-12-22, built from main c85310db82",
+ "total": 986,
+ "status": {
+  "works": 226,
+  "partial": 369,
+  "missing": 354,
+  "not-applicable": 18,
+  "broken": 19
+ },
+ "weight5": {
+  "total": 166,
+  "works": 82
+ },
+ "weight4": {
+  "total": 179,
+  "works": 42
+ },
+ "groups": {
+  "Access control and certificates": {
+   "total": 43,
+   "partial": 18,
+   "missing": 9,
+   "works": 14,
+   "broken": 2
+  },
+  "Automation, API and add-ons": {
+   "total": 109,
+   "partial": 36,
+   "missing": 33,
+   "broken": 9,
+   "works": 27,
+   "not-applicable": 4
+  },
+  "Backup and replication (Proxmox VE)": {
+   "total": 39,
+   "works": 8,
+   "partial": 15,
+   "missing": 16
+  },
+  "Backup server (Proxmox Backup Server)": {
+   "total": 191,
+   "partial": 54,
+   "missing": 94,
+   "works": 37,
+   "not-applicable": 6
+  },
+  "Ceph": {
+   "total": 25,
+   "broken": 1,
+   "partial": 9,
+   "missing": 15
+  },
+  "Cluster, HA and migration": {
+   "total": 55,
+   "works": 11,
+   "partial": 31,
+   "missing": 11,
+   "not-applicable": 2
+  },
+  "Host administration, monitoring and other": {
+   "total": 107,
+   "works": 24,
+   "missing": 32,
+   "partial": 48,
+   "not-applicable": 2,
+   "broken": 1
+  },
+  "Multi-cluster manager (Datacenter Manager)": {
+   "total": 76,
+   "partial": 33,
+   "missing": 32,
+   "not-applicable": 3,
+   "works": 8
+  },
+  "Network, SDN and firewall": {
+   "total": 63,
+   "partial": 22,
+   "works": 16,
+   "missing": 25
+  },
+  "Storage and disks": {
+   "total": 66,
+   "works": 8,
+   "partial": 30,
+   "missing": 26,
+   "not-applicable": 1,
+   "broken": 1
+  },
+  "VMs and containers": {
+   "total": 212,
+   "works": 73,
+   "missing": 61,
+   "partial": 73,
+   "broken": 5
+  }
+ }
+}

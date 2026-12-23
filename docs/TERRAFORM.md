@@ -1,6 +1,8 @@
 # Terraform Provider for Horcrux
 
-Manage Horcrux virtualization resources using Terraform infrastructure as code.
+> **Status (2026-12-22): does not work yet.** Built from `main` and run under Terraform, `terraform plan` fails with "Unrecognized remote plugin message ... failed to negotiate the initial go-plugin protocol handshake", so no resource below can be created today. The provider is Horcrux-only (it is not compatible with the bpg or Telmate Proxmox providers), is not published in any registry (local build only, version 0.1.0), and no CI job runs `terraform plan` or `apply` against it yet. There are no Ansible modules either. The examples below show the intended design, not a tested workflow. Source: the function audit of 2026-12-22, [Horcrux compared with Proxmox VE](PROXMOX-COMPARISON.md).
+
+Intended use: manage Horcrux virtualization resources using Terraform infrastructure as code.
 
 ## Installation
 

@@ -16,7 +16,7 @@ The five pillars. **Today** is what exists and is tested; **Goal** is the roadma
 
 1. **Verified from the first byte.** Today: Every published ISO, checksum, SBOM and evidence file has a detached OpenPGP signature, and CI refuses to publish what it cannot sign and verify. Binhost packages are signed. UEFI Secure Boot works on x86_64 with our own signing key (shim, signed GRUB, kernel and modules; one-time key enrollment). Goal: Reproducible-build checks and measured boot with TPM-bound disk unlock.
 2. **A hardened host.** Today: A hardening baseline with a score, per-rule apply and revert, and drift reporting. Linux audit and AIDE file-integrity findings, host CVE exposure from Gentoo security advisories, vulnerability scanning of containers and images (Grype or Trivy). Encrypted installs: ZFS, or XFS in LUKS2 with a disk passphrase that is never the user password. Goal: A secure host role (working name Occlumency): a minimal hardened host that runs only the hypervisor and its policy engine.
-3. **Least privilege by default.** Today: No default password and no built-in admin: login is by PAM, LDAP/AD or OpenID Connect, with TOTP, passkeys and recovery codes. Every API route is mapped to an RBAC privilege (a test fails if one is not). Failed logins, denials and policy changes go to an audit log. Goal: A policy engine that decides which domain may talk to which, enforced outside the guests.
+3. **Least privilege by default.** Today: No default password and no built-in admin: login is by PAM or OpenID Connect (LDAP sign-in works without sync; Active Directory is untested against a real domain), with TOTP, passkeys and recovery codes. API keys carry the full rights of their owner. Every API route is mapped to an RBAC privilege (a test fails if one is not). Failed logins, denials and policy changes go to an audit log. Goal: A policy engine that decides which domain may talk to which, enforced outside the guests.
 4. **Isolation by domain.** Today: VMs and containers on KVM, Incus and LXC, per-VM nftables firewall chains, opt-in device passthrough, an emulated TPM 2.0 per VM. There is no default-deny between guests and no QEMU sandbox profile yet (see the threat model). Goal: Driver and service VMs (network, storage, USB) kept out of the host, one VM per domain, and QEMU sandboxing.
 5. **A secure desktop edition.** Today: Optional GNOME, KDE and XFCE editions on the same core, with encrypted installs. These are ordinary desktops on the host; they do not isolate your applications from each other. Goal: A secure desktop edition with per-domain windows, comparable in purpose to the Qubes OS desktop.
 
@@ -53,7 +53,7 @@ Image names are `<product>-<desktop environment or "server">-<init system>-<chan
 
 Horcrux is a web-managed virtualization platform that aims at Proxmox VE-style
 functionality (VMs, containers, storage, clustering, firewall, backups, RBAC) on
-Gentoo, with a Rust API server, a Rust/WASM web UI, a CLI and a Terraform provider.
+Gentoo, with a Rust API server, a Rust/WASM web UI, a CLI (a Terraform provider exists in the source but does not work yet).
 It differs from Proxmox in a few deliberate ways:
 
 - **More backends:** QEMU/KVM, Incus and LXD for VMs; Incus (preferred), LXD, LXC, Docker and Podman for containers. Incus is the preferred system-container/VM runtime; LXD stays supported as the secondary.
@@ -125,7 +125,7 @@ See [docs/ACCESS_CONTROL.md](docs/ACCESS_CONTROL.md).
 - **Backup and restore:** full/incremental/differential, vzdump-compatible format, scheduled jobs, gzip/zstd/lz4.
 - **Monitoring and alerting:** node and container metrics (/proc, cgroups v1/v2), live dashboard over WebSocket, thresholds, notification channels, alert history.
 - **Web UI:** Rust/WASM dashboard, VM management, alerts, consoles.
-- **CLI** (`horcrux`), **mobile UI** (`horcrux-mobile`) and a **Terraform provider** (`terraform-provider-horcrux`: `horcrux_vm`, `horcrux_container`, `horcrux_storage_pool`, `horcrux_firewall_rule`).
+- **CLI** (`horcrux`), **mobile UI** (`horcrux-mobile`) and a **Terraform provider** (does not load yet, see [docs/TERRAFORM.md](docs/TERRAFORM.md); `terraform-provider-horcrux`: `horcrux_vm`, `horcrux_container`, `horcrux_storage_pool`, `horcrux_firewall_rule`).
 
 ## Installation
 

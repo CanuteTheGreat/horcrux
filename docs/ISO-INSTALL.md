@@ -171,19 +171,16 @@ before you type `ERASE` on the summary screen.
 
 3. **Target disk(s)** - every internal disk with model, size, bus type and its existing partitions; the USB stick you booted from is hidden. A ZFS mirror needs exactly two disks.
 
-   ![target disks](images/installer/horcrux/03b-target-disk-selected.png)
 
 4. **Management network** - pick the NIC (link state, MAC, driver shown; Wi-Fi adapters are listed too and lead to a Wi-Fi screen with SSID scan and passphrase), the host name (FQDN), DHCP or a static address / gateway / DNS.
 
-   ![management network](images/installer/horcrux/04b-management-network-filled.png)
 
-5. **Administrator account** - REQUIRED user name (a system user in `wheel` + `horcrux-admin`: you sign in to the console and to the web UI with it) and password (min. 12 characters, mixed, no guessable words; confirm; strength meter), an optional SSH public key, the notification e-mail, and the opt-in for SSH password login (off by default, with a warning when ticked). The one password protects console login (`root`) and the web UI (`admin`).
+5. **Administrator account** - REQUIRED user name (a system user in `wheel` + `horcrux-admin`: you sign in to the console and to the web UI with it) and password (min. 12 characters, mixed, no guessable words; confirm; strength meter), an optional SSH public key, the notification e-mail, and the opt-in for SSH password login (off by default, with a warning when ticked). You sign in to the console and the web UI with this user name and password; `root` is not used for the web UI.
 
    ![administrator account](images/installer/horcrux/06b-administrator-account-filled.png)
 
 6. **Summary** - everything you chose; you must type `ERASE` to confirm the wipe.
 
-   ![summary](images/installer/horcrux/07b-summary-confirmed.png)
 
 7. **Installing** - progress bar and live log (full log: `/var/log/live-installer.log`).
 
@@ -191,13 +188,11 @@ before you type `ERASE` on the summary screen.
 
 8. **Finished** - the web UI URL, how to log in, and a *Reboot* button (remove the stick first).
 
-   ![finished](images/installer/horcrux/09-finished.png)
 
-The screenshots are real QEMU screen captures of the VGA console (`qemu-test.py --flow tui-vga`), taken by
-the nightly test.
+The installer screens are not pictured here: the older captures showed a web UI address and login that no longer match a fresh install (the web UI is on the standard HTTPS port 443; port 8006 is not listened on). The text of each step above is current.
 
 After the install: remove the stick and boot. The web UI is at `https://<ip>` (self-signed
-certificate; user `admin`, the password you set).
+certificate; the administrator user name and password you set).
 
 ## Graphical installer (default)
 
@@ -806,10 +801,9 @@ Option 2 also asks for IPv6: `a`uto (router advertisements / DHCPv6, dhcpcd's de
 number of OPT interfaces (OPT1, OPT2 ...; `n` when done) and writes `opt_interfaces = [...]` next to
 `wan_interface`/`lan_interface`; a profile `roles_sync_cmd` (argv) then hands the new roles to the product at once.
 
-Screens (real QEMU captures from the CI run, UEFI, VGA console): the login on a protected console, then the menu.
+Screen (real QEMU capture from the CI run, UEFI, VGA console): the login on a protected console.
 
 ![VGA login](images/console-menu/vga-login.png)
-![VGA console menu](images/console-menu/vga-menu.png)
 
 Tests (QEMU, UEFI + BIOS, serial and VGA): the serial runs drive options 9, 7 (including a rejected `x;reboot`), 2,
 3, 11, 4, 10 and 5, and log in to the web UI with the new password after each reset (the old one must fail); the VGA run

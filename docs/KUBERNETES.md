@@ -1,6 +1,8 @@
 # Kubernetes Integration Guide
 
-Horcrux provides comprehensive Kubernetes cluster management, enabling you to manage K8s workloads alongside VMs and containers from a unified platform.
+> **Status (2026-12-22).** Kubernetes support is an optional build feature (`--features kubernetes`, USE flag `kubernetes` in the ebuild, off by default); this page does not establish that a published ISO includes it, and the 2026-12-22 function audit has no Kubernetes item, so the areas below have not been checked one by one on the ISO. CI exercises k3s with Helm. A Proxmox-style CSI driver and cloud controller manager do not exist.
+
+Horcrux can connect to Kubernetes clusters to manage K8s workloads next to VMs and containers.
 
 ## Table of Contents
 

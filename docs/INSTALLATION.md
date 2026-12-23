@@ -1,5 +1,7 @@
 # Horcrux Installation Guide
 
+> **This page is the developer path (build from source).** The product ships as an ISO with OpenRC and systemd both supported; for a normal install use [ISO-INSTALL.md](ISO-INSTALL.md). Only QEMU/VM installs are tested; real hardware has not been tested. The requirements and the build time below were not re-measured for the current release.
+
 > **Live/installer ISO:** a bootable x86_64 ISO (UEFI + BIOS, USB-writable, installer included) is built daily - see [ISO-INSTALL.md](ISO-INSTALL.md) for the download URL, writing it to USB and Secure Boot status.
 
 
@@ -37,7 +39,7 @@
 - Rust 1.82.0+ (install from https://rustup.rs)
 - SQLite 3
 - OpenSSL
-- systemd
+- an init system: systemd or OpenRC (service files for both are in `deploy/`)
 
 **Optional (for full features):**
 - QEMU/KVM (for virtual machines)
@@ -68,7 +70,7 @@ This script will:
 6. Initialize the database
 7. Generate shell completions
 
-**Installation takes approximately 5-10 minutes** depending on your system.
+Installation time depends on your system (building from source takes the longest).
 
 ## Manual Installation
 

@@ -1,6 +1,8 @@
 # GPU Passthrough Guide
 
-Horcrux provides comprehensive GPU passthrough support including PCI passthrough, NVIDIA vGPU, AMD MxGPU, and Intel GVT-g.
+> **Status (2026-12-22).** PCI passthrough is partial and has been tested in VMs only, not on real GPU hardware: saving a VM needs the device to be bound to `vfio-pci` already, the IOMMU is off by default on the test ISO, and there are no cluster-wide PCI mappings. The vGPU / mediated-device routes exist (NVIDIA vGPU, Intel GVT-g, AMD MxGPU are named below as the intended targets) but returned an empty type list on the audit machine and are untested on a capable GPU; there is no NVIDIA vGPU driver helper. Source: the function audit of 2026-12-22.
+
+Horcrux has PCI passthrough for GPUs and routes for mediated-device (vGPU) types.
 
 ## Table of Contents
 
@@ -21,7 +23,7 @@ GPU passthrough allows VMs to have direct access to physical GPU hardware for:
 - Gaming and VDI
 - CAD/CAM applications
 
-Horcrux supports multiple GPU virtualization technologies:
+Targeted GPU virtualization technologies (only PCI passthrough is partly working, see the status above):
 
 | Technology | Vendor | VMs per GPU | Live Migration |
 |------------|--------|-------------|----------------|

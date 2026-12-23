@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Fail if the built site (site/dist) has a broken relative link/asset or a host-root absolute link
 (other than the 404 page). Keeps the site movable to another domain with one redirect."""
-import os, re, sys
+import html, os, re, sys
 # Personal hosts must never appear on the public site (owner rule): guard over EVERY built file and the nginx config.
 PERSONAL = re.compile(r"git\.canutethegreat\.com|(?:[a-z0-9-]+\.)*canutethegreat\.(?:com|one)|forgejo\.canutethegreat", re.I)
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -77,6 +77,30 @@ if _h.hexdigest() != _lock:
 _ix = open(os.path.join(D, "index.html"), encoding="utf-8").read() if os.path.exists(os.path.join(D, "index.html")) else ""
 if _ix.count('class="wrap givebar"') != 1 or _ix.count('<div class="card">') < 4 or 'id="support"' not in _ix or 'class="give-foot"' not in _ix:
     bad.append(("index.html", "", "donation strip, #support cards or footer line missing"))
+# --- stale text and claims the audit did not back (site/claims-vs-audit.json, docs/design/proxmox-audit-*.json) ---
+import json as _json
+_cv = _json.load(open(os.path.join(HERE, "claims-vs-audit.json"), encoding="utf-8"))
+for dp, _, fs in os.walk(D):
+    for f in fs:
+        if not f.endswith(".html"):
+            continue
+        p = os.path.join(dp, f); rp = os.path.relpath(p, D).replace(os.sep, "/")
+        raw = open(p, encoding="utf-8").read()
+        body = re.sub(r"(?s)<(script|style|nav|footer|header)\b.*?</\1>", " ", raw)
+        for pat in _cv["banned"]:
+            if re.search(pat, body):
+                bad.append((rp, pat, "stale or banned text"))
+        if rp in _cv["pages"]:
+            text = re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]+>", " ", body)))
+            for s in re.split(r"(?<=[.;:!?])\s+", text):
+                for r in _cv["rules"]:
+                    if re.search(r["mention"], s) and not re.search(r["qualifier"], s, re.I):
+                        bad.append((rp, s[:90], "claim without the audit qualifier (" + r["mention"] + ")"))
+# the comparison page must carry the audit file's numbers
+_pc = os.path.join(D, "compare/proxmox/index.html")
+_au = _json.load(open(os.path.join(os.path.dirname(HERE), "docs/design/proxmox-audit-2026-12-22.json"), encoding="utf-8"))
+if not os.path.exists(_pc) or f"{_au['status']['works']} work" not in open(_pc, encoding="utf-8").read():
+    bad.append(("compare/proxmox/", "", "comparison page missing or its numbers differ from the audit file"))
 for b in bad:
     print("BROKEN", *b, file=sys.stderr)
 print(f"checked {pages} pages, {len(bad)} problems")

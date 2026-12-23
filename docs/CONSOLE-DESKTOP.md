@@ -225,7 +225,7 @@ With `--headless` the client can run the same transfers without a window and
 put the result in the JSON report under `files`:
 
 ```
-horcrux-console --headless --node https://node:8006 --vm 101 \
+horcrux-console --headless --node https://node --vm 101 \
   --files-list "" --upload /tmp/a.bin:Downloads --download docs/r.txt:/tmp/dl \
   --wait-print 60 [--files-timeout-secs 120] [--download-dir D] [--print-dir D]
 ```

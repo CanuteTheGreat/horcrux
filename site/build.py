@@ -51,6 +51,7 @@ PAGES["ROADMAP.md"] = ("roadmap/", "Roadmap to 1.0")
 PAGES["stable-channel.md"] = ("stable-channel/", "Stable channel design")
 PAGES["POSITIONING.md"] = ("security-first/", "Security first")
 PAGES["QUBES-COMPARISON.md"] = ("compare/qubes-os/", "How Horcrux compares with Qubes OS")
+PAGES["PROXMOX-COMPARISON.md"] = ("compare/proxmox/", "Horcrux compared with Proxmox VE")
 for fn, title in CFG["docs"]:
     PAGES[fn] = ("docs/" + re.sub(r"[^a-z0-9]+", "-", fn[:-3].lower()).strip("-") + "/", title)
 
@@ -98,14 +99,20 @@ def page(page_dir, title, body, active="", desc=None):
     don = ' class="nav-donate"'
     nav = "".join(f'<a href="{h}"{cur if k == active else ""}{don if k == "donate" else ""}>{t}</a>' for k, h, t in items)
     d = html.escape(desc or CFG["tagline"])
+    # the start page gets a descriptive title; every other page is "<page> - <product>"
+    full_title = (f"{CFG['name']} - {positioning.P['ui_tagline']}" if title == CFG["name"] else f"{title} - {CFG['name']}")
+    og_img = f"https://{CFG['key']}.errant.solutions/assets/mark-512.png"
     return f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{html.escape(title)} - {CFG['name']}</title>
+<title>{html.escape(full_title)}</title>
 <meta name="description" content="{d}">
-<meta property="og:title" content="{html.escape(title)} - {CFG['name']}">
+<meta property="og:title" content="{html.escape(full_title)}">
 <meta property="og:description" content="{d}">
 <meta property="og:type" content="website">
+<meta property="og:image" content="{og_img}">
+<meta property="og:image:alt" content="{CFG['name']} logo">
+<meta name="twitter:card" content="summary">
 <meta name="color-scheme" content="light dark">
 <meta name="theme-color" content="#000000" media="(prefers-color-scheme: dark)">
 <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
@@ -135,8 +142,25 @@ def write(path, content):
     os.makedirs(os.path.dirname(full), exist_ok=True)
     open(full, "w", encoding="utf-8").write(content)
 
+AUDIT = json.load(open(os.path.join(ROOT, "docs", "design", "proxmox-audit-2026-12-22.json"), encoding="utf-8"))
+
+def audit_fill(text):
+    """Fill the Proxmox comparison page from the audit file (the only source of its numbers)."""
+    a, s = AUDIT, AUDIT["status"]
+    rows = "".join(f"| {g} | {v['total']} | {v.get('works', 0)} | {v.get('partial', 0)} | {v.get('broken', 0)} | {v.get('missing', 0)} |\n"
+                   for g, v in a["groups"].items())
+    table = ("## By area\n\n| Area | Functions | Works | Partial | Broken | Missing |\n|---|---|---|---|---|---|\n" + rows +
+             f"| **All** | **{a['total']}** | **{s['works']}** | **{s['partial']}** | **{s['broken']}** | **{s['missing']}** |\n\n"
+             "Not applicable rows are counted in the totals but not shown as a column.\n")
+    vals = dict(audit_source=a["source"] + ".", audit_build=a["horcrux_build"], audit_date=a["audited"], total=a["total"],
+                works=s["works"], partial=s["partial"], broken=s["broken"], missing=s["missing"], na=s["not-applicable"],
+                w5=a["weight5"]["total"], w5w=a["weight5"]["works"], w4=a["weight4"]["total"], w4w=a["weight4"]["works"])
+    return text.replace("<!-- AUDIT-TABLE -->", table).format(**vals)
+
 def doc_page(src_name, active):
     text = open(os.path.join(ROOT, "docs", src_name), encoding="utf-8").read()
+    if src_name == "PROXMOX-COMPARISON.md":
+        text = audit_fill(text)
     d, title = PAGES[src_name]
     body = fix_links(md_to_html(text), d)
     edit = f'<p class="edit"><a href="{BLOB}docs/{src_name}">View or edit this page in the repository</a></p>'
@@ -208,7 +232,7 @@ def main():
         sig = f' &middot; <a href="{DLD}{iso}.asc">signature</a>' if assets is not None and iso + ".asc" in assets else ""
         sb = iso[:-4] + ".cdx.json"
         sbom = f' &middot; <a href="{DLD}{sb}">SBOM</a>' if assets is not None and sb in assets else ""
-        built = f'<span class="aux">built {dates[iso]} UTC (nightly)</span>' if dates.get(iso) else ""
+        built = f'<span class="aux">last passing build: {dates[iso]} UTC</span>' if dates.get(iso) else ""
         return (f'<td class="v"><a class="btn sm" href="{DLD}{iso}" title="{iso}">{label} ISO</a> {built}'
                 f'<span class="aux"><a href="{DLD}{iso}.sha256">sha256</a>{sig}{sbom}{evl}</span>'
                 f'<span class="fn">{iso}</span></td>')
@@ -301,6 +325,7 @@ Check that the video decoder works with <code>horcrux-console --self-test</code>
     # a 404 can be served from any depth, so its asset links are host-root paths
     nf = re.sub(r'(href|src)="(assets/[^"]*)"', r'\1="/\2"', nf)
     write("404.html", nf)
+    write("security/index.html", page("security/", "Security", '<main class="wrap doc">' + md_to_html(open(os.path.join(ROOT, "SECURITY.md"), encoding="utf-8").read()) + '</main>', ""))
     host = f"{CFG['key']}.errant.solutions"
     urls = sorted({"/" + (pp[:-len("index.html")] if pp.endswith("index.html") else pp) for pp in WRITTEN_HTML})
     write("sitemap.xml", '<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n'
@@ -308,7 +333,6 @@ Check that the video decoder works with <code>horcrux-console --self-test</code>
     # release signing key + RFC 9116 security.txt (contact = the Errant Solutions security address, same as errant.solutions)
     shutil.copy(os.path.join(ROOT, "keys", "release-signing.asc"), os.path.join(DIST, "signing-key.asc"))
     write(".well-known/security.txt", security_txt(host))
-    write("security/index.html", page("security/", "Security", '<main class="wrap doc">' + md_to_html(open(os.path.join(ROOT, "SECURITY.md"), encoding="utf-8").read()) + '</main>', ""))
     write("robots.txt", f"User-agent: *\nAllow: /\n\nSitemap: https://{host}/sitemap.xml\n")
     # IndexNow (Bing, Yandex, Seznam, Naver) proof-of-ownership key file; .forgejo/scripts/indexnow.sh submits after each deploy
     write("5bd2340b776c5d0b43933a1f02f4281e.txt", "5bd2340b776c5d0b43933a1f02f4281e")

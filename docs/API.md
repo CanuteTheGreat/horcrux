@@ -6,7 +6,7 @@ The Horcrux API provides comprehensive virtualization management capabilities in
 
 **Base URL**: `https://localhost`
 
-**API Version**: 1.0
+**API version**: pre-1.0 (it follows the Horcrux version and can change between builds). The live, versioned reference is served by your own node at `/api/docs` (Swagger) and `/api/openapi.yaml`; it covers only a part of the routes, this page describes more. Dates in the examples below are samples.
 
 **Content-Type**: `application/json`
 
@@ -73,7 +73,7 @@ Content-Type: application/json
 
 ### Register User
 
-Creates a new user account.
+Creates a new user account. Public self-registration is **off** by default; it works only when the administrator turns it on (see [Access control](ACCESS_CONTROL.md)).
 
 ```http
 POST /api/auth/register
@@ -3298,9 +3298,6 @@ For code examples in different languages, see:
 Go, TypeScript and Rust clients can be generated from the OpenAPI document the API serves at `/api/openapi.json`.
 
 ---
-
-**Last Updated**: 2025-10-09
-**API Version**: 1.0
 
 
 ## Metric servers (InfluxDB / Graphite)

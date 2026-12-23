@@ -5,13 +5,13 @@
  "banner": "Daily builds for testing. Not for production.",
  "logo_w": 340,
  "logo_h": 340,
- "what_html": "<p>Horcrux manages QEMU/KVM virtual machines and Incus (preferred), LXD, LXC, Podman (preferred) and Docker containers from one web UI, CLI, API and Terraform provider. It adds clustering with live migration and HA, an nftables firewall and SDN, ZFS, Ceph, LVM, directory and iSCSI storage, backups, RBAC with PAM, LDAP, Active Directory and OpenID Connect logins plus TOTP and passkeys, and a gaming-VM wizard with GPU hand-off. It is built for Gentoo: the ebuild and USE flags choose which backends get compiled in, and every image comes in an OpenRC and a systemd variant.</p><p>The server image is the product: it installs and runs with no display (serial console or SSH, answer-file install, web UI on the standard HTTPS port 443). On ZFS every update is taken as a boot environment, so the previous system is one boot-menu entry away. Updates are automatic by default, in a nightly window, and running guests keep running. A GNOME desktop is an optional edition layered on the same core, for laptops and workstations; nothing personal or machine-specific is in a public image.</p><p>It is a one-person project in early development, measured against Proxmox VE: the <a href=\"https://github.com/CanuteTheGreat/horcrux/blob/main/docs/PROXMOX-PARITY.md\">Proxmox parity list</a> lists, item by item, what Horcrux has and what is still missing. It does not claim parity.</p>",
+ "what_html": "<p>Horcrux manages QEMU/KVM virtual machines and Incus (preferred), LXD, LXC, Podman (preferred) and Docker containers from one web UI, CLI and API. It adds clustering with live migration, HA restart (only for guests on shared storage), an nftables firewall and SDN, ZFS, LVM, directory and iSCSI storage, backups of whole guests, RBAC with PAM and OpenID Connect logins plus TOTP and passkeys, and a gaming-VM wizard with GPU hand-off. Some of these are only partly working today: the audit below lists which. The Terraform provider and Ceph install do not work yet, LDAP has no sync, and Active Directory is untested against a real domain. It is built for Gentoo: the ebuild and USE flags choose which backends get compiled in, and every image comes in an OpenRC and a systemd variant.</p><p>The server image is the product: it installs and runs with no display (serial console or SSH, answer-file install, web UI on the standard HTTPS port 443). On ZFS every update is taken as a boot environment, so the previous system is one boot-menu entry away. Updates are automatic by default, in a nightly window, and running guests keep running. A GNOME desktop is an optional edition layered on the same core, for laptops and workstations; nothing personal or machine-specific is in a public image.</p><p>It is a one-person project in early development, measured against Proxmox VE: the <a href=\"compare/proxmox/\">comparison with Proxmox VE</a> counts, function by function from a hands-on audit, what works, what works in part and what is missing, and the <a href=\"https://github.com/CanuteTheGreat/horcrux/blob/main/docs/PROXMOX-PARITY.md\">Proxmox VE 9.3 parity review</a> (written earlier, for the headline 9.3 changes; where it differs, the audit is newer) goes item by item. It does not claim parity.</p>",
  "status": "Horcrux is at version {version}, published as daily builds of the main branch. APIs, configuration and on-disk formats can still change between builds. Use test hardware or a VM.",
  "works": [
   "Daily ISOs for x86_64 and aarch64, OpenRC and systemd: QEMU tests install each one with the graphical installer, the text wizard and an answer file (ext4, XFS and ZFS; UEFI and BIOS), reboot from disk and log in to the web UI. Only images that pass are published, each signed and with an SBOM.",
   "ZFS boot environments: a snapshot before every update and a menu entry per environment; a QEMU test upgrades a package on an encrypted ZFS install, rolls it back with horcrux-be rollback and checks that VM and user files are untouched.",
-  "Nightly tests on real QEMU/KVM guests: snapshots, backup and restore, API restarts and crashes, live migration, HA failover on 3 nodes, save state on host shutdown. A weekly test installs Windows 11 unattended through the gaming-VM wizard.",
-  "Integration tests against real services, not mocks: LDAP, OIDC, PAM, nftables firewall and SDN, CNI, Docker, Incus and LXC, k3s with Helm, and a single-node Ceph cluster.",
+  "Nightly tests on real QEMU/KVM guests: snapshots, backup and restore, API restarts and crashes, live migration, HA restart of a guest on a 3-node cluster with its disk on shared storage at the same path on every node (with the default per-node storage the same test fails), save state on host shutdown. A weekly test installs Windows 11 unattended through the gaming-VM wizard.",
+  "Integration tests against real services, not mocks: LDAP sign-in, OIDC, PAM, nftables firewall and SDN, CNI, Docker, Incus and LXC, and k3s with Helm. A single-node Ceph test exists, but Ceph cannot be installed from the published ISO today.",
   "Portable binaries: built for x86-64-v2 and generic arm64 and booted on a conservative CPU model in every test.",
   "Infrastructure map: a node's VMs, containers, storage and networks with live state, with a Patronus router's network merged in (each VM NIC linked to the device the router sees) and a read-only Proxmox import. Export as PNG, SVG or Mermaid, read-only share links and a dashboard stats feed; tested against a live server and in Firefox."
  ],
@@ -21,7 +21,10 @@
   "Not at Proxmox VE 9.3 parity: SAN multipath (iSCSI, FC, NVMe-oF) and third-party storage plugins are missing; Ceph release selection at install is in progress (see the parity review).",
   "aarch64 is tested under QEMU emulation only; riscv64 binaries are cross-compiled but not tested on hardware.",
   "No independent security review has been done yet.",
-  "UEFI Secure Boot works on x86_64 with a one-time key enrollment; on aarch64 it is not proven, so keep it off there."
+  "UEFI Secure Boot works on x86_64 with a one-time key enrollment; on aarch64 it is not proven, so keep it off there.",
+  "Not working yet: the Terraform provider (it does not load), Ceph install from the published ISO, a separate backup server, file-level restore and encryption of backups. LDAP has no sync; Active Directory is untested against a real domain; API keys carry the full rights of their owner.",
+  "GPU passthrough is partial and has been tested in VMs only, not on real GPU hardware; vGPU routes exist but are untested on a capable GPU.",
+  "Real hardware (laptops, servers) has not been tested; the images are tested in QEMU only."
  ],
  "isos": [
   [
@@ -52,16 +55,12 @@
  "evidence": "horcrux-server-openrc-daily-x86_64-test-evidence.tgz",
  "shots": [
   [
-   "installer/horcrux/03b-target-disk-selected.png",
-   "Choosing the target disk"
-  ],
-  [
    "installer/horcrux/02b-filesystem-zfs-mirror.png",
    "File system: ext4, XFS or a ZFS mirror"
   ],
   [
-   "installer/horcrux/09-finished.png",
-   "Install finished: web UI address"
+   "installer/horcrux/08-installing.png",
+   "Installing: progress and log"
   ]
  ],
  "docs": [
@@ -168,6 +167,11 @@
    "QUBES-COMPARISON.md",
    "How Horcrux compares with Qubes OS",
    "Side by side, including where Qubes OS is ahead"
+  ],
+  [
+   "PROXMOX-COMPARISON.md",
+   "Horcrux compared with Proxmox VE",
+   "Measured function by function, with the gaps"
   ],
   [
    "THREAT-MODEL.md",

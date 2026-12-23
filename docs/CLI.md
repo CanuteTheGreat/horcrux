@@ -45,7 +45,7 @@ horcrux -s https://192.168.1.100 vm list
 Before using most commands, you need to authenticate:
 
 ```bash
-# Register a new user
+# Register a new user (only when the administrator has enabled self-registration; off by default)
 horcrux auth register
 
 # Login
