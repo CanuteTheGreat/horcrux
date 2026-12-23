@@ -91,6 +91,40 @@ pub fn PackageManagerPage() -> impl IntoView {
         }
     });
 
+    // Remove is never a row button: it sits in a "More" menu (one click to open,
+    // a confirm to run) and is not offered at all for the base system or Horcrux.
+    let remove_menu = move |name: String, protected: bool| -> View {
+        if protected {
+            return ().into_view();
+        }
+        view! {
+            <details class="row-menu">
+                <summary class="btn btn-xs" title="More actions">"More"</summary>
+                <button
+                    class="btn btn-xs btn-danger package-remove"
+                    disabled=loading
+                    on:click=move |_| {
+                        let ok = web_sys::window()
+                            .and_then(|w| {
+                                w.confirm_with_message(&format!(
+                                    "Remove package '{}' from this host? It runs as a task (see the Tasks page).",
+                                    name
+                                ))
+                                .ok()
+                            })
+                            .unwrap_or(false);
+                        if ok {
+                            remove_package_action.dispatch(name.clone());
+                        }
+                    }
+                >
+                    "Remove..."
+                </button>
+            </details>
+        }
+        .into_view()
+    };
+
     let upgrade_package_action = create_action(move |package_name: &String| {
         let package_name = package_name.clone();
         async move {
@@ -505,21 +539,7 @@ pub fn PackageManagerPage() -> impl IntoView {
                                                                 </button>
                                                             }.into_view(),
                                                             "installed" => view! {
-                                                                <button
-                                                                    class="btn btn-xs btn-danger"
-                                                                    disabled=loading
-                                                                    on:click=move |_| {
-                                                                        if web_sys::window()
-                                                                            .unwrap()
-                                                                            .confirm_with_message(&format!("Remove package '{}'?", package_clone2.name))
-                                                                            .unwrap_or(false)
-                                                                        {
-                                                                            remove_package_action.dispatch(package_clone2.name.clone());
-                                                                        }
-                                                                    }
-                                                                >
-                                                                    "Remove"
-                                                                </button>
+                                                                {remove_menu(package_clone2.name.clone(), package_clone2.remove_blocker.is_some())}
                                                             }.into_view(),
                                                             "upgradeable" => view! {
                                                                 <>
@@ -532,21 +552,7 @@ pub fn PackageManagerPage() -> impl IntoView {
                                                                     >
                                                                         "Upgrade"
                                                                     </button>
-                                                                    <button
-                                                                        class="btn btn-xs btn-danger"
-                                                                        disabled=loading
-                                                                        on:click=move |_| {
-                                                                            if web_sys::window()
-                                                                                .unwrap()
-                                                                                .confirm_with_message(&format!("Remove package '{}'?", package_clone1.name))
-                                                                                .unwrap_or(false)
-                                                                            {
-                                                                                remove_package_action.dispatch(package_clone1.name.clone());
-                                                                            }
-                                                                        }
-                                                                    >
-                                                                        "Remove"
-                                                                    </button>
+                                                                    {remove_menu(package_clone1.name.clone(), package_clone1.remove_blocker.is_some())}
                                                                 </>
                                                             }.into_view(),
                                                             _ => view! {

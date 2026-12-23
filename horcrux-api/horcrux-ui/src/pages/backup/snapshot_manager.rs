@@ -16,7 +16,7 @@ fn render_snapshot_tree_node(node: &SnapshotTreeNode, depth: usize) -> impl Into
 
     let snapshot_name = snapshot.name.clone();
     let snapshot_size = snapshot.size_label();
-    let snapshot_created = snapshot.created_at.clone();
+    let snapshot_created = crate::utils::format_local(snapshot.created_at);
 
     view! {
         <div class="font-mono text-sm">
@@ -599,7 +599,7 @@ pub fn SnapshotManagerPage() -> impl IntoView {
                                                                     let snapshot_desc = snapshot.description.clone();
                                                                     let snapshot_size = snapshot.size_label();
                                                                     let memory_included = snapshot.memory_included;
-                                                                    let created_at = snapshot.created_at.clone();
+                                                                    let created_at = crate::utils::format_local(snapshot.created_at);
                                                                     view! {
                                                                         <tr>
                                                                             <td class="px-6 py-4 whitespace-nowrap">

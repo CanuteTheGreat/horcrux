@@ -285,7 +285,7 @@ fn template_card(
         view! {
             <p class="help-text">
                 <span class="sev-badge sev-none">"image ready"</span>" "
-                {format!("{} · downloaded {}", r.verified, r.completed_at.chars().take(16).collect::<String>().replace('T', " "))}
+                {format!("{} · downloaded {}", r.verified, crate::utils::format_rfc3339(&r.completed_at))}
             </p>
         }
     });

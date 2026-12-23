@@ -2125,6 +2125,22 @@ jobs:
           bash "$GITHUB_WORKSPACE/ci/mem-probe.sh" mark "Run browser E2E"
           /tmp/pw/bin/python horcrux-api/horcrux-ui/e2e/ui_e2e.py
 
+      - name: Everyday bugs (times in the browser zone, no Migrate on one node, package Remove, failed start next to its VM)
+        # Four bugs found by using Horcrux next to Proxmox, each driven in Chromium against the server above.
+        env:
+          BASE_URL: https://localhost:8006
+          HORCRUX_CA_FILE: /tmp/horcrux-ca.pem
+        run: |
+          bash "$GITHUB_WORKSPACE/ci/mem-probe.sh" mark "Everyday bugs"
+          /tmp/pw/bin/python horcrux-api/horcrux-ui/e2e/bugs_batch1_ui_e2e.py
+
+      - name: Add User on a stock install (system accounts through PAM, roles, second factor, sign-in as the new user)
+        # horcrux-api runs as root in a sibling container WITHOUT ADMIN_PASSWORD, like a real install; the
+        # browser (this job's Chromium) adds users in the web UI and signs in as each of them.
+        run: |
+          bash "$GITHUB_WORKSPACE/ci/mem-probe.sh" mark "Add User on a stock install"
+          HX_RUN_TAG="${GITHUB_RUN_ID:-0}-$$" bash horcrux-api/horcrux-ui/e2e/add_user_stock_e2e.sh target/debug/horcrux-api horcrux-api/horcrux-ui/dist
+
       - name: Container terminal (Docker, typed into the browser page)
         if: ${{ matrix.part == 'a' }}
         # Opens /containers/<name>/exec, connects, types commands key by key and

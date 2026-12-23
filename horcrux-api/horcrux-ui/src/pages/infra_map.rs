@@ -62,8 +62,8 @@ fn mount_map(el: &web_sys::HtmlElement) {
 }
 
 fn ts(t: Option<i64>) -> String {
-    t.and_then(|t| chrono::DateTime::from_timestamp(t, 0))
-        .map(|d| d.format("%Y-%m-%d %H:%M").to_string())
+    t.filter(|t| *t > 0)
+        .map(crate::utils::format_local)
         .unwrap_or_else(|| "-".into())
 }
 

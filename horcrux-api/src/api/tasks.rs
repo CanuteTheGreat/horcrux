@@ -775,10 +775,23 @@ fn end_inline(mut rec: TaskRecord, ok: bool, target: Option<String>, line: &str)
 /// small JSON; anything without an exact size this small is left untouched.
 const DETAIL_MAX: u64 = 256 * 1024;
 
-/// The readable part of an API answer: `message`/`error` of a JSON error,
-/// else the text itself, shortened.
+/// The readable part of an API answer: `message`/`error` of a JSON error plus its
+/// `details` (the real cause), else the text itself, shortened.
 fn detail_text(body: &[u8]) -> String {
     if let Ok(v) = serde_json::from_slice::<serde_json::Value>(body) {
+        let text = |k: &str| {
+            v.get(k)
+                .and_then(|m| m.as_str())
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+        };
+        // the real cause travels in `details` (a 500's `message` is only "An internal server
+        // error occurred"): the task log keeps both, as the page shows them
+        if let (Some(m), Some(d)) = (text("message").or_else(|| text("error")), text("details")) {
+            if m != d {
+                return format!("{m}: {d}").chars().take(2000).collect();
+            }
+        }
         for k in ["message", "error", "detail", "reason"] {
             if let Some(m) = v.get(k).and_then(|m| m.as_str()) {
                 return m.chars().take(2000).collect();
@@ -1130,6 +1143,13 @@ mod tests {
             "VM is already running"
         );
         assert_eq!(detail_text(b"plain failure"), "plain failure");
+        // a 500 keeps its real cause next to the generic message
+        assert_eq!(
+            detail_text(
+                br#"{"error":"INTERNAL_ERROR","message":"An internal server error occurred","details":"Failed to start VM: disk missing"}"#
+            ),
+            "An internal server error occurred: Failed to start VM: disk missing"
+        );
         assert_eq!(
             created_target(br#"{"id":"104","name":"web"}"#),
             Some(("104".into(), Some("web".into())))

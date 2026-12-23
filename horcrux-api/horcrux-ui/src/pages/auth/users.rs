@@ -14,6 +14,7 @@ pub fn UsersPage() -> impl IntoView {
     let (roles, set_roles) = create_signal(Vec::<api::Role>::new());
     let (loading, set_loading) = create_signal(true);
     let (error_message, set_error_message) = create_signal(None::<String>);
+    let (success_message, set_success_message) = create_signal(None::<String>);
     let (show_create_form, set_show_create_form) = create_signal(false);
     let (selected_users, set_selected_users) = create_signal(HashSet::<String>::new());
     let (bulk_action_loading, set_bulk_action_loading) = create_signal(false);
@@ -314,6 +315,10 @@ pub fn UsersPage() -> impl IntoView {
                 />
             })}
 
+            {move || success_message.get().map(|msg| view! {
+                <div class="alert alert-success" id="user-created" role="status">{msg}</div>
+            })}
+
             {move || error_message.get().map(|msg| view! {
                 <div class="alert alert-error">
                     <span class="alert-icon">"!"</span>
@@ -332,7 +337,11 @@ pub fn UsersPage() -> impl IntoView {
                         on_success={
                             let set_show_create_form = set_show_create_form;
                             let set_users = set_users;
-                            move || {
+                            move |name: String| {
+                                set_error_message.set(None);
+                                set_success_message.set(Some(format!(
+                                    "User {name} created. They can sign in now with the password you set."
+                                )));
                                 set_show_create_form.set(false);
                                 // Refresh users list
                                 spawn_local(async move {
@@ -542,11 +551,10 @@ pub fn UsersPage() -> impl IntoView {
                                                         </span>
                                                     </td>
                                                     <td>
-                                                        {user
-                                                            .last_login
-                                                            .and_then(|t| chrono::DateTime::from_timestamp(t, 0))
-                                                            .map(|d| d.format("%Y-%m-%d %H:%M UTC").to_string())
-                                                            .unwrap_or_else(|| "Never".to_string())}
+                                                        {match user.last_login {
+                                                            Some(t) if t > 0 => view! { <crate::utils::Time secs=t/> }.into_view(),
+                                                            _ => "Never".into_view(),
+                                                        }}
                                                     </td>
                                                     <td class="actions-cell">
                                                         <div class="action-buttons">
@@ -618,7 +626,7 @@ pub fn UsersPage() -> impl IntoView {
 #[component]
 pub fn CreateUserForm<F, G>(roles: Vec<api::Role>, on_success: F, on_error: G) -> impl IntoView
 where
-    F: Fn() + 'static,
+    F: Fn(String) + 'static,
     G: Fn(String) + 'static,
 {
     let (username, set_username) = create_signal(String::new());
@@ -643,13 +651,28 @@ where
     let on_success_rc = std::rc::Rc::new(on_success);
     let on_error_rc = std::rc::Rc::new(on_error);
 
-    let is_valid = move || {
-        !username.get().trim().is_empty()
-            && !password.get().is_empty()
-            && password.get() == confirm_password.get()
-            && !email.get().trim().is_empty()
-            && !selected_role.get().is_empty()
+    // Why Create is not available yet (shown under the button; None = ready).
+    let why_not = move || -> Option<String> {
+        let name = username.get();
+        let name = name.trim();
+        if name.is_empty() {
+            return Some("Enter a user name.".into());
+        }
+        if !valid_account_name(name) {
+            return Some("The user name is a Linux account name: 1-32 lower-case letters, digits, _ or -, starting with a letter.".into());
+        }
+        if password.get().chars().count() < 8 {
+            return Some("The password needs at least 8 characters.".into());
+        }
+        if password.get() != confirm_password.get() {
+            return Some("The two passwords are not the same.".into());
+        }
+        if selected_role.get().is_empty() {
+            return Some("Choose a role.".into());
+        }
+        None
     };
+    let is_valid = move || why_not().is_none();
 
     let on_success_clone = on_success_rc.clone();
     let on_error_clone = on_error_rc.clone();
@@ -680,9 +703,10 @@ where
         let on_error_inner = on_error_clone.clone();
 
         spawn_local(async move {
+            let created = request.username.clone();
             match api::create_user(request).await {
                 Ok(_) => {
-                    on_success_inner();
+                    on_success_inner(created);
                 }
                 Err(e) => {
                     on_error_inner(format!("Failed to create user: {}", e));
@@ -705,20 +729,20 @@ where
                             id="username"
                             prop:value=move || username.get()
                             on:input=move |ev| set_username.set(event_target_value(&ev))
-                            placeholder="Enter username"
+                            placeholder="Enter username (lower case)"
+                            autocomplete="off"
                             required
                         />
                     </div>
 
                     <div class="form-group">
-                        <label for="email">"Email *"</label>
+                        <label for="email">"Email"</label>
                         <input
                             type="email"
                             id="email"
                             prop:value=move || email.get()
                             on:input=move |ev| set_email.set(event_target_value(&ev))
-                            placeholder="user@example.com"
-                            required
+                            placeholder="user@example.com (optional)"
                         />
                     </div>
                 </div>
@@ -778,14 +802,14 @@ where
                     </div>
 
                     <div class="form-group">
-                        <label for="realm">"Authentication Realm"</label>
+                        <label for="realm">"Account type"</label>
                         <select
                             id="realm"
                             prop:value=move || realm.get()
                             on:change=move |ev| set_realm.set(event_target_value(&ev))
                         >
                             {move || realm_names.get().into_iter().map(|r| {
-                                let label = if r == "local" { "local (Horcrux password)".to_string() } else { r.clone() };
+                                let label = if r == "local" { "System user on this node (Linux account)".to_string() } else { r.clone() };
                                 view! { <option value=r.clone()>{label}</option> }
                             }).collect_view()}
                         </select>
@@ -807,14 +831,25 @@ where
                     <button
                         type="submit"
                         class="btn btn-primary"
+                        id="create-user-submit"
                         disabled=move || creating.get() || !is_valid()
+                        title=move || why_not().unwrap_or_default()
                     >
                         {move || if creating.get() { "Creating..." } else { "Create User" }}
                     </button>
+                    {move || why_not().map(|why| view! { <small class="form-help" id="create-user-why">{why}</small> })}
                 </div>
             </form>
         </div>
     }
+}
+
+/// A Linux account name as Add User creates it.
+fn valid_account_name(name: &str) -> bool {
+    let mut c = name.chars();
+    matches!(c.next(), Some(f) if f.is_ascii_lowercase() || f == '_')
+        && name.len() <= 32
+        && c.all(|x| x.is_ascii_lowercase() || x.is_ascii_digit() || x == '_' || x == '-')
 }
 
 /// Edit an account: email, comment, required second factor, groups, and a
@@ -830,8 +865,21 @@ where
     let (tfa, set_tfa) = create_signal(user.tfa_required);
     let (groups, set_groups) = create_signal(user.groups.join(", "));
     let (new_pw, set_new_pw) = create_signal(String::new());
+    // system accounts: the role is the host group they are in
+    let system = user.realm == "pam";
+    let current_role = user.roles.first().cloned().unwrap_or_default();
+    let (role, set_role) = create_signal(current_role.clone());
+    let (role_names, set_role_names) = create_signal(Vec::<(String, String)>::new());
+    if system {
+        spawn_local(async move {
+            if let Ok(rs) = api::get_roles().await {
+                set_role_names.set(rs.into_iter().map(|r| (r.name, r.description)).collect());
+            }
+        });
+    }
     let id = user.id.clone();
-    let local = user.realm == "local";
+    // the password can be reset for Horcrux-only accounts and for system accounts
+    let local = user.realm == "local" || user.realm == "pam";
     let done_cancel = on_done.clone();
 
     let save = move |ev: web_sys::SubmitEvent| {
@@ -853,9 +901,14 @@ where
         };
         let tfa_required = tfa.get();
         let pw = new_pw.get();
+        let new_role = role.get();
+        let role_changed = system && !new_role.is_empty() && new_role != current_role;
         spawn_local(async move {
             let result = async {
                 api::update_user(&id, req).await?;
+                if role_changed {
+                    api::set_system_role(&id, &new_role).await?;
+                }
                 api::set_user_tfa_required(&id, tfa_required).await?;
                 api::set_user_groups(&id, groups).await?;
                 if !pw.is_empty() {
@@ -887,6 +940,25 @@ where
                     <label>"Groups (comma separated)"</label>
                     <input type="text" id="edit-groups" prop:value=groups on:input=move |ev| set_groups.set(event_target_value(&ev))/>
                 </div>
+                {system.then(|| view! {
+                    <div class="form-group">
+                        <label for="edit-role">"Role"</label>
+                        <select id="edit-role" prop:value=move || role.get()
+                            on:change=move |ev| set_role.set(event_target_value(&ev))>
+                            {move || {
+                                let cur = role.get();
+                                let mut names = role_names.get();
+                                if !cur.is_empty() && !names.iter().any(|(n, _)| *n == cur) {
+                                    names.insert(0, (cur.clone(), String::new()));
+                                }
+                                names.into_iter().map(|(n, d)| {
+                                    let sel = n == cur;
+                                    view! { <option value=n.clone() selected=sel>{if d.is_empty() { n.clone() } else { format!("{n} - {d}") }}</option> }
+                                }).collect_view()
+                            }}
+                        </select>
+                    </div>
+                })}
                 <label class="checkbox">
                     <input type="checkbox" id="edit-tfa-required" prop:checked=tfa on:change=move |_| set_tfa.update(|v| *v = !*v)/>
                     " Require a second factor"

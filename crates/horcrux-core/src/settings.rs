@@ -63,6 +63,11 @@ pub const KEYS: &[KeyDef] = &[
         help: "System groups mapped to the read-only Auditor role.",
     },
     KeyDef {
+        key: "auth.login_groups",
+        kind: Kind::Groups { non_empty: false },
+        help: "System groups whose members may sign in with no built-in role (their rights are the roles granted in Horcrux).",
+    },
+    KeyDef {
         key: "auth.allow_root",
         kind: Kind::Bool,
         help: "Let root (uid 0) sign in over the web.",
@@ -89,7 +94,9 @@ pub fn default_value(key: &str) -> Option<Value> {
         "auth.allow_registration" | "auth.allow_root" => json!(false),
         "auth.legacy_local_login" | "guest_exec.enabled" => json!(true),
         "auth.admin_groups" => json!(["horcrux-admin", "wheel"]),
-        "auth.operator_groups" | "auth.readonly_groups" => json!([]),
+        "auth.operator_groups" => json!(["horcrux-operator"]),
+        "auth.readonly_groups" => json!(["horcrux-viewer"]),
+        "auth.login_groups" => json!(["horcrux-users"]),
         _ => return None,
     })
 }
@@ -144,6 +151,7 @@ pub fn values_from_config(c: &HorcruxConfig) -> BTreeMap<String, Value> {
     m.insert("auth.admin_groups".into(), json!(c.auth.admin_groups));
     m.insert("auth.operator_groups".into(), json!(c.auth.operator_groups));
     m.insert("auth.readonly_groups".into(), json!(c.auth.readonly_groups));
+    m.insert("auth.login_groups".into(), json!(c.auth.login_groups));
     m.insert("auth.allow_root".into(), json!(c.auth.allow_root));
     m.insert(
         "auth.legacy_local_login".into(),
@@ -260,6 +268,7 @@ impl SettingsStore {
             admin_groups: self.groups("auth.admin_groups"),
             operator_groups: self.groups("auth.operator_groups"),
             readonly_groups: self.groups("auth.readonly_groups"),
+            login_groups: self.groups("auth.login_groups"),
             allow_root: self.bool("auth.allow_root"),
             legacy_local_login: self.bool("auth.legacy_local_login"),
         }
@@ -614,7 +623,8 @@ mod tests {
         s.revert(&p, "auth.operator_groups", h.last().unwrap().id, "dave")
             .await
             .unwrap();
-        assert!(s.auth().operator_groups.is_empty()); // back to the default
+        assert_eq!(s.auth().operator_groups, vec!["horcrux-operator"]); // back to the default
+        assert_eq!(s.auth().login_groups, vec!["horcrux-users"]);
         let l = s.list(&p).await;
         assert!(l.iter().all(|e| !e.key.is_empty()));
         assert!(s

@@ -24,10 +24,7 @@ pub(crate) fn ask(msg: &str) -> bool {
 pub(crate) fn when(ts: Option<i64>) -> String {
     match ts {
         None => "never".into(),
-        Some(t) => js_sys::Date::new(&wasm_bindgen::JsValue::from_f64(t as f64 * 1000.0))
-            .to_locale_string("default", &wasm_bindgen::JsValue::UNDEFINED)
-            .as_string()
-            .unwrap_or_default(),
+        Some(t) => crate::utils::format_local(t),
     }
 }
 

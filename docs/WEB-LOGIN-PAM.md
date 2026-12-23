@@ -13,8 +13,9 @@ Rights come from the user's **system groups** (resolved through NSS):
 | Group (default)           | Horcrux role                       | Setting (Settings page / API) |
 |---------------------------|------------------------------------|-----------------------------|
 | `horcrux-admin`, `wheel`  | `Administrator` (full rights)      | `auth.admin_groups`         |
-| (none)                    | `VMAdmin` (manage guests)          | `auth.operator_groups`      |
-| (none)                    | `Auditor` (read-only)              | `auth.readonly_groups`      |
+| `horcrux-operator`        | `VMAdmin` (manage guests)          | `auth.operator_groups`      |
+| `horcrux-viewer`          | `Auditor` (read-only)              | `auth.readonly_groups`      |
+| `horcrux-users`           | no built-in role: may sign in, rights are the roles granted in Horcrux (`VMUser`, ...) | `auth.login_groups` |
 
 Users in none of the mapped groups are **denied**. The highest matching role wins. The role is
 re-synced on every login (remove a user from the group and his next login is refused; his web
@@ -29,7 +30,14 @@ curl -sk -X PUT -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/
   -d '{"value":["hx-operators"]}' https://node/api/system/settings/auth.operator_groups
 ```
 
-Add a user: `useradd -m -G horcrux-admin alice && passwd alice` (or `gpasswd -a alice horcrux-admin`).
+Add a user in the web UI: **Administration > Users > Add User** (user name, password, role). It creates the
+Linux account on this node (no shell, no home directory), puts it in the group of its role (the groups above are
+created when missing), sets the password and records the role. The new user can sign in at once. Edit changes the
+password, the role (moves the account between the groups) and the second-factor requirement; Delete takes the
+account out of every Horcrux group (the Linux account itself stays on the host). Only an administrator can do this.
+On a cluster, create the account on each node (see Clusters).
+
+From a shell: `useradd -m -G horcrux-admin alice && passwd alice` (or `gpasswd -a alice horcrux-admin`).
 The installer creates the user you type in the "Administrator account" step in `wheel` and
 `horcrux-admin`: **log in with the user you created during install.**
 

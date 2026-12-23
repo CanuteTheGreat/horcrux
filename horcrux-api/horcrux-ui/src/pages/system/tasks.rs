@@ -5,11 +5,6 @@ use crate::api::*;
 use leptos::*;
 use leptos_router::use_query_map;
 
-/// The browser's own time zone and clock style (never UTC).
-fn fmt_time(t: i64) -> String {
-    crate::utils::format_unix_secs(t)
-}
-
 /// "1 h 02 min", "3 min 05 s", "12 s"
 fn fmt_duration(secs: i64) -> String {
     let (h, m, s) = (secs / 3600, secs % 3600 / 60, secs % 60);
@@ -54,17 +49,40 @@ pub fn TasksPage() -> impl IntoView {
         .filter(|s| matches!(s.as_str(), "running" | "ok" | "error" | "stopped"))
         .unwrap_or_default();
     let (filter, set_filter) = create_signal(init_status);
+    // `?target=<guest id>`: only that guest's tasks, with the log of its newest failed task
+    // (or newest task) open: the "Task log" link next to a failed start lands here.
+    let target = query
+        .get_untracked()
+        .get("target")
+        .cloned()
+        .filter(|t| !t.is_empty());
+    let target = store_value(target);
     let (selected, set_selected) = create_signal(query.get_untracked().get("upid").cloned());
     let (log, set_log) = create_signal(Vec::<String>::new());
 
     let reload = move || {
+        let target = target.get_value();
         spawn_local(async move {
             let Some(status) = filter.try_get_untracked() else {
                 return; // the page is already gone
             };
             match list_tasks(&status).await {
-                Ok(t) => {
+                Ok(mut t) => {
                     set_error.set(None);
+                    if let Some(tg) = &target {
+                        t.retain(|x| x.target.as_deref() == Some(tg.as_str()));
+                        if selected.try_get_untracked().is_some_and(|u| u.is_none()) {
+                            let newest = |failed: bool| {
+                                t.iter()
+                                    .filter(|x| !failed || x.status == "error")
+                                    .max_by_key(|x| x.start_time)
+                                    .map(|x| x.upid.clone())
+                            };
+                            if let Some(u) = newest(true).or_else(|| newest(false)) {
+                                set_selected.set(Some(u));
+                            }
+                        }
+                    }
                     set_tasks.set(t);
                 }
                 Err(e) => set_error.set(Some(format!("Failed to load tasks: {}", e))),
@@ -100,6 +118,8 @@ pub fn TasksPage() -> impl IntoView {
         <div class="tasks-page">
             <div class="page-header">
                 <h1>"Tasks"</h1>
+                {let t = query.get_untracked().get("target").cloned().filter(|t| !t.is_empty());
+                    t.map(|t| view! { <p class="form-help" id="tasks-target">"Tasks of " <strong>{t}</strong>" "<a href="/tasks">"Show all tasks"</a></p> })}
                 <div class="header-actions">
                     <select
                         aria-label="Filter by state"
@@ -159,7 +179,7 @@ pub fn TasksPage() -> impl IntoView {
                             let result = t.result.clone().unwrap_or_default();
                             view! {
                                 <tr class="task-row" id=upid.clone()>
-                                    <td>{fmt_time(t.start_time)}</td>
+                                    <td><crate::utils::Time secs=t.start_time/></td>
                                     <td>{t.task_type.clone()}</td>
                                     <td>{t.target.clone().unwrap_or_default()}</td>
                                     <td>{t.user.clone()}</td>

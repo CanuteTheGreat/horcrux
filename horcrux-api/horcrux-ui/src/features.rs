@@ -125,6 +125,61 @@ pub fn Gated(feature: &'static str, children: ChildrenFn) -> impl IntoView {
     }
 }
 
+/// Whether this node has another online cluster member a guest could move to.
+/// `None` until the first answer. A lone node has nobody to migrate to, so the
+/// UI offers no Migrate button there (the Migration page says why, once).
+#[derive(Clone, Copy)]
+pub struct Peers(pub RwSignal<Option<bool>>);
+
+impl Peers {
+    /// True once known and there is at least one other online node. An
+    /// unreadable answer keeps the buttons (never lose a control to a
+    /// transient error).
+    pub fn any(&self) -> bool {
+        self.0.with(|p| p.unwrap_or(false))
+    }
+}
+
+/// Another online member exists (other than this node).
+pub fn peers_in(nodes: &[crate::api::ClusterNode]) -> bool {
+    nodes.iter().any(|n| n.status == "online" && !n.is_local)
+}
+
+/// Call once at the app root; refreshes every minute so a node that joins
+/// shows its Migrate buttons without a reload.
+pub fn provide_peers() -> Peers {
+    let sig = create_rw_signal(None::<bool>);
+    let refresh = move || {
+        spawn_local(async move {
+            match crate::api::get_cluster_nodes().await {
+                Ok(nodes) => sig.set(Some(peers_in(&nodes))),
+                Err(_) if sig.get_untracked().is_none() => sig.set(Some(true)),
+                Err(_) => {}
+            }
+        })
+    };
+    refresh();
+    if let Ok(h) = set_interval_with_handle(refresh, std::time::Duration::from_secs(60)) {
+        on_cleanup(move || h.clear());
+    }
+    let p = Peers(sig);
+    provide_context(p);
+    p
+}
+
+pub fn use_peers() -> Peers {
+    use_context::<Peers>().unwrap_or_else(provide_peers)
+}
+
+/// Migrate controls: shown only when this build has clustering AND another
+/// online node exists to move the guest to.
+#[component]
+pub fn IfMigrate(children: ChildrenFn) -> impl IntoView {
+    let f = use_features();
+    let p = use_peers();
+    view! { <Show when=move || f.has("cluster") && p.any()>{children()}</Show> }
+}
+
 /// Menu entry (or any markup) shown only when `feature` is enabled.
 #[component]
 pub fn IfFeature(feature: &'static str, children: ChildrenFn) -> impl IntoView {
@@ -143,6 +198,31 @@ mod tests {
         assert!(f.has("docker|podman"));
         assert!(!f.has("docker"));
         assert!(!f.has("backup"));
+    }
+
+    #[test]
+    fn peers_need_another_online_node() {
+        let node = |name: &str, status: &str, local: bool| {
+            crate::api::ClusterNode {
+            name: name.into(),
+            status: status.into(),
+            is_local: local,
+            ..serde_json::from_str(
+                r#"{"name":"x","ip":"192.0.2.1","status":"online","architecture":"x86_64","cpu_cores":1,"memory_total":1,"cpu_usage":0.0,"memory_used":0}"#,
+            )
+            .unwrap()
+        }
+        };
+        assert!(!peers_in(&[]));
+        assert!(!peers_in(&[node("a", "online", true)]));
+        assert!(!peers_in(&[
+            node("a", "online", true),
+            node("b", "offline", false)
+        ]));
+        assert!(peers_in(&[
+            node("a", "online", true),
+            node("b", "online", false)
+        ]));
     }
 
     #[test]

@@ -109,9 +109,9 @@ pub fn priority_label(e: &LogEntry) -> String {
     }
 }
 
-/// `2026-11-25T10:00:01.123Z` -> `2026-11-25 10:00:01`
+/// `2026-11-25T10:00:01.123Z` in the browser's zone (UTC without a browser)
 pub fn short_time(ts: &str) -> String {
-    ts.chars().take(19).collect::<String>().replace('T', " ")
+    crate::utils::format_rfc3339(ts)
 }
 
 /// Rows of the table: entries with a separator wherever the boot changes
@@ -768,7 +768,7 @@ mod tests {
         assert_eq!(priority_class(&x), "prio-4");
         assert_eq!(
             short_time("2026-11-25T10:00:01.123Z"),
-            "2026-11-25 10:00:01"
+            "2026-11-25 10:00:01 UTC"
         );
     }
 }

@@ -328,10 +328,10 @@ pub fn ContainerList() -> impl IntoView {
                                                     } else {
                                                         view! { <button class="btn btn-sm ct-terminal" disabled=true title="Start the container to open a terminal in it">"Terminal"</button> }.into_view()
                                                     }}
-                                                    <IfFeature feature="cluster">
+                                                    <crate::features::IfMigrate>
                                                         <a class="btn btn-sm ct-migrate" title="Move this container to another node of the cluster"
                                                             href=mig_href.clone()>"Migrate"</a>
-                                                    </IfFeature>
+                                                    </crate::features::IfMigrate>
                                                     <a class="btn btn-sm container-firewall" href=format!("/containers/{}/firewall", container.id)>"Firewall"</a>
                                                     {matches!(container.runtime.as_str(), "lxc" | "lxd" | "incus").then(|| view! {
                                                         <a class="btn btn-sm container-console" href=format!("/containers/{}/console?runtime={}", container.id, container.runtime)>"Console"</a>

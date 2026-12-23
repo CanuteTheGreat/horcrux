@@ -596,7 +596,7 @@ pub fn MetricsExplorerPage() -> impl IntoView {
                                                     </thead>
                                                     <tbody>
                                                         {table_data.iter().flat_map(|result| &result.values).cloned().collect::<Vec<_>>().into_iter().map(|point| {
-                                                            let timestamp = point.timestamp.format("%Y-%m-%d %H:%M:%S").to_string();
+                                                            let timestamp = crate::utils::format_local(point.timestamp.timestamp());
                                                             let value_formatted = format!("{:.4}", point.value);
                                                             let labels = point.labels.clone();
                                                             view! {

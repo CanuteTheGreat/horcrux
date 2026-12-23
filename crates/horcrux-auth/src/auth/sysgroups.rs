@@ -24,16 +24,28 @@ pub struct GroupMap {
     pub operator_groups: Vec<String>,
     /// Members get the read-only `Auditor` role.
     pub readonly_groups: Vec<String>,
+    /// Members may sign in but get no built-in role from the group: their
+    /// rights are whatever roles an administrator granted them in Horcrux
+    /// (accounts made with Add User and a role such as `VMUser`).
+    #[serde(default)]
+    pub login_groups: Vec<String>,
     /// Allow root (uid 0) to log in over the web (off by default).
     pub allow_root: bool,
 }
+
+/// Default group of accounts that sign in with Horcrux-granted roles only.
+pub const DEFAULT_LOGIN_GROUP: &str = "horcrux-users";
+/// Default groups for the `VMAdmin` and `Auditor` roles (Add User puts the account in the one that matches).
+pub const DEFAULT_OPERATOR_GROUP: &str = "horcrux-operator";
+pub const DEFAULT_READONLY_GROUP: &str = "horcrux-viewer";
 
 impl Default for GroupMap {
     fn default() -> Self {
         Self {
             admin_groups: vec!["horcrux-admin".into(), "wheel".into()],
-            operator_groups: vec![],
-            readonly_groups: vec![],
+            operator_groups: vec![DEFAULT_OPERATOR_GROUP.into()],
+            readonly_groups: vec![DEFAULT_READONLY_GROUP.into()],
+            login_groups: vec![DEFAULT_LOGIN_GROUP.into()],
             allow_root: false,
         }
     }
@@ -43,6 +55,8 @@ impl Default for GroupMap {
 pub enum Decision {
     /// Grant this built-in role on `/`.
     Role(&'static str),
+    /// May sign in; rights come only from roles granted in Horcrux.
+    LoginOnly,
     DeniedRoot,
     DeniedNoGroup,
 }
@@ -66,10 +80,151 @@ impl GroupMap {
             Decision::Role(ROLE_OPERATOR)
         } else if has(&self.readonly_groups) {
             Decision::Role(ROLE_READONLY)
+        } else if has(&self.login_groups) {
+            Decision::LoginOnly
         } else {
             Decision::DeniedNoGroup
         }
     }
+}
+
+/// Host group of each built-in role in `map` (the first configured group, else
+/// the default name): where Add User puts an account so its next sign-in maps
+/// to that role. `None` for a role that has no group (granted in Horcrux).
+pub fn group_for_role<'a>(map: &'a GroupMap, role: &str) -> Option<&'a str> {
+    let pick = |v: &'a Vec<String>| v.iter().map(|s| s.as_str()).find(|s| !s.is_empty());
+    match role {
+        ROLE_ADMIN => pick(&map.admin_groups),
+        ROLE_OPERATOR => pick(&map.operator_groups),
+        ROLE_READONLY => pick(&map.readonly_groups),
+        _ => None,
+    }
+}
+
+/// A name `useradd` accepts everywhere (lower case, digits, `_`, `-`; max 32).
+pub fn valid_system_username(name: &str) -> bool {
+    let mut c = name.chars();
+    matches!(c.next(), Some(f) if f.is_ascii_lowercase() || f == '_')
+        && name.len() <= 32
+        && c.all(|x| x.is_ascii_lowercase() || x.is_ascii_digit() || x == '_' || x == '-')
+}
+
+fn host_tool(name: &str) -> std::path::PathBuf {
+    for d in ["/usr/sbin", "/sbin", "/usr/bin", "/bin"] {
+        let p = std::path::Path::new(d).join(name);
+        if p.is_file() {
+            return p;
+        }
+    }
+    std::path::PathBuf::from(name)
+}
+
+fn run_tool(name: &str, args: &[&str], stdin: Option<&str>) -> Result<(), String> {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    let mut cmd = Command::new(host_tool(name));
+    cmd.args(args)
+        .stdin(if stdin.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped());
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("{name} is not available on this host ({e})"))?;
+    if let (Some(text), Some(mut si)) = (stdin, child.stdin.take()) {
+        si.write_all(text.as_bytes()).map_err(|e| e.to_string())?;
+    }
+    let out = child.wait_with_output().map_err(|e| e.to_string())?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        let err = String::from_utf8_lossy(&out.stderr);
+        let err = err.trim();
+        Err(if err.is_empty() {
+            format!("{name} failed ({})", out.status)
+        } else {
+            format!("{name}: {err}")
+        })
+    }
+}
+
+/// Whether a group exists on this host (NSS).
+pub fn group_exists(name: &str) -> bool {
+    nix::unistd::Group::from_name(name).ok().flatten().is_some()
+}
+
+/// Create the system account behind Add User: a login-less (no shell, no home)
+/// Linux user in `groups` (created when missing) with `password`. The password
+/// goes to `chpasswd` on stdin, never in an argument or a log line. A failure
+/// after the account exists removes it again.
+pub fn create_system_user(
+    name: &str,
+    comment: &str,
+    groups: &[&str],
+    password: &str,
+) -> Result<(), String> {
+    if !valid_system_username(name) {
+        return Err("use 1-32 lower-case letters, digits, _ or -, starting with a letter".into());
+    }
+    if lookup(name).is_some() {
+        return Err(format!("a system account named '{name}' already exists"));
+    }
+    for g in groups {
+        if !group_exists(g) {
+            run_tool("groupadd", &["--system", g], None)?;
+        }
+    }
+    let shell = ["/usr/sbin/nologin", "/sbin/nologin", "/bin/false"]
+        .into_iter()
+        .find(|s| std::path::Path::new(s).exists())
+        .unwrap_or("/bin/false");
+    let comment: String = comment
+        .chars()
+        .filter(|c| !c.is_control() && *c != ':')
+        .collect();
+    let mut args: Vec<&str> = vec!["--no-create-home", "--shell", shell, "--comment", &comment];
+    let joined = groups.join(",");
+    if !groups.is_empty() {
+        args.extend(["--groups", &joined]);
+    }
+    args.push(name);
+    run_tool("useradd", &args, None)?;
+    if let Err(e) = set_system_password(name, password) {
+        let _ = run_tool("userdel", &[name], None);
+        return Err(e);
+    }
+    Ok(())
+}
+
+/// Set a system account's password (`chpasswd`, root).
+pub fn set_system_password(name: &str, password: &str) -> Result<(), String> {
+    if password.contains(['\n', '\r']) {
+        return Err("the password may not contain a line break".into());
+    }
+    run_tool("chpasswd", &[], Some(&format!("{name}:{password}\n")))
+}
+
+/// Replace the account's membership in `remove` groups by `add` groups
+/// (`gpasswd`), so a role change moves it between role groups.
+pub fn move_between_groups(name: &str, remove: &[&str], add: &[&str]) -> Result<(), String> {
+    for g in add {
+        if !group_exists(g) {
+            run_tool("groupadd", &["--system", g], None)?;
+        }
+    }
+    let have = lookup(name).map(|(_, g)| g).unwrap_or_default();
+    for g in remove.iter().filter(|g| have.iter().any(|h| h == *g)) {
+        if !add.contains(g) {
+            run_tool("gpasswd", &["-d", name, g], None)?;
+        }
+    }
+    for g in add {
+        run_tool("gpasswd", &["-a", name, g], None)?;
+    }
+    Ok(())
 }
 
 /// uid and group names of a system user through NSS (None if unknown).

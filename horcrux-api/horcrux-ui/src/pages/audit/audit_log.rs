@@ -175,7 +175,7 @@ pub fn AuditLogPage() -> impl IntoView {
                         }
                         rows.into_iter().map(|e| view! {
                             <tr class="audit-row" title=e.details.clone().unwrap_or_default()>
-                                <td>{e.timestamp.replace('T', " ").split('.').next().unwrap_or("").to_string()}</td>
+                                <td>{crate::utils::format_rfc3339(&e.timestamp)}</td>
                                 <td>{e.event_type.clone()}</td>
                                 <td>{e.severity.clone()}</td>
                                 <td>{e.user.clone().unwrap_or_default()}</td>
