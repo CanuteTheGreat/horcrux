@@ -127,6 +127,8 @@ def define(args):
 
         m.phase("binhost ready (status.json of the lanes this system uses; no builds)")
         want = upstream_tree_epoch()
+        if want is None:
+            m.note("upstream-tree-timestamp-unreadable", False, "rsync of metadata/timestamp.chk failed on the test host: waiting only for the lanes' complete flag")
         unreadable = 0
         while True:
             st = lanes_state()
