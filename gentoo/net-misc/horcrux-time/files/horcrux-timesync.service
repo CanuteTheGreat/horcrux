@@ -8,6 +8,27 @@ Type=simple
 ExecStart=/usr/libexec/horcrux-timesync
 Restart=on-failure
 RestartSec=5s
+# Sandbox: the watcher only reads the routing table (netlink) and talks to chronyd (its unix socket, or UDP on localhost). It writes nothing.
+# Still root so chronyc may use chronyd's privileged command socket; the capability set is what chronyc needs to open that socket.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+CapabilityBoundingSet=CAP_DAC_OVERRIDE CAP_CHOWN CAP_FOWNER
 
 [Install]
 WantedBy=multi-user.target
