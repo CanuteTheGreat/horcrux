@@ -2135,7 +2135,11 @@ impl QemuManager {
                 stderr = format!(
                     "QEMU exited with {} and printed nothing; its log: {}",
                     output.status,
-                    if tail.trim().is_empty() { "(empty)" } else { tail.as_str() }
+                    if tail.trim().is_empty() {
+                        "(empty)"
+                    } else {
+                        tail.as_str()
+                    }
                 );
             }
             error!("QEMU failed to start: {}", stderr);
