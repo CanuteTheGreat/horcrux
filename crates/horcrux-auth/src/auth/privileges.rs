@@ -1116,7 +1116,12 @@ mod tests {
     /// `requirement()` (which privilege on which ACL path), instead of letting
     /// it fall through to the administrators-only default.
     /// Routes outside /api that the router serves without a session (docs/design/infra-map.md).
-    const NON_API_PUBLIC: &[&str] = &["/map/live", "/ui-map/map.js", "/ui-map/map.css"];
+    const NON_API_PUBLIC: &[&str] = &[
+        "/map/live",
+        "/ui-map/map.js",
+        "/ui-map/map.css",
+        "/ui-kit/kit.css",
+    ];
 
     #[test]
     fn every_registered_route_is_mapped() {

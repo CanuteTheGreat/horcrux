@@ -518,9 +518,69 @@ pub fn spawn(state: Arc<AppState>) {
     });
 }
 
+/// Once a minute: the four parts of the memory card (`node.mem.guests|programs|cache|free`, MiB) go into the metrics history,
+/// so the overview can draw them over 1 h, 24 h and 7 d. Uses the same split as the card.
+pub fn spawn_history(state: Arc<AppState>) {
+    tokio::spawn(async move {
+        let mut tick = tokio::time::interval(Duration::from_secs(60));
+        loop {
+            tick.tick().await;
+            let (mb, n) = committed(&state).await;
+            let h = snapshot(mb, n);
+            let used = guests_used_mb(&state).await;
+            let s = history_split(&h, used);
+            state
+                .monitoring_manager
+                .record_node_values(
+                    chrono::Utc::now().timestamp(),
+                    &[
+                        ("mem.guests", s.guests_mb as f64),
+                        ("mem.programs", s.programs_mb as f64),
+                        ("mem.cache", s.cache_mb as f64),
+                        ("mem.free", s.free_mb as f64),
+                    ],
+                )
+                .await;
+        }
+    });
+}
+
+/// The card's split for a snapshot (guests = their resident memory when known, else their configured RAM).
+fn history_split(h: &Headroom, used: Option<u64>) -> horcrux_common::memory::MemSplit {
+    horcrux_common::memory::split(horcrux_common::memory::MemInput {
+        total_mb: h.ram_total_mb,
+        available_mb: h.ram_available_mb,
+        free_mb: h.ram_free_mb,
+        arc_size_mb: h.arc_size_mb,
+        arc_min_mb: h.arc_min_mb.unwrap_or(0),
+        page_cache_mb: h.page_cache_mb,
+        guests_mb: used.unwrap_or(h.guests_committed_mb),
+        refused: false,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn history_split_adds_up_to_the_total() {
+        let h = Headroom {
+            ram_total_mb: 31_466,
+            ram_available_mb: 22_080,
+            guests_committed_mb: 1_536,
+            ram_free_mb: Some(13_253),
+            page_cache_mb: Some(10_206),
+            ..Default::default()
+        };
+        let s = history_split(&h, Some(306));
+        assert_eq!(s.guests_mb + s.programs_mb + s.cache_mb + s.free_mb, 31_466);
+        assert_eq!(s.guests_mb, 306);
+        assert_eq!(s.free_mb, 13_253);
+        assert_eq!(s.cache_mb, 10_206);
+        // no resident figure known: the configured RAM stands in
+        assert_eq!(history_split(&h, None).guests_mb, 1_536);
+    }
 
     #[test]
     fn arc_is_bounded_by_guests_and_a_quarter_of_ram() {
