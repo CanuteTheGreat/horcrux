@@ -96,6 +96,9 @@ impl InstanceTarget {
     }
 }
 
+/// Most console tickets alive at once.
+const MAX_ACTIVE_TICKETS: usize = 4096;
+
 pub struct ConsoleManager {
     active_tickets: Arc<RwLock<HashMap<String, ConsoleTicket>>>,
 }
@@ -264,10 +267,26 @@ impl ConsoleManager {
             created_at: now,
             expires_at: now + 300,
         };
-        self.active_tickets
-            .write()
-            .await
-            .insert(ticket_id.clone(), ticket);
+        {
+            let mut t = self.active_tickets.write().await;
+            // Tickets are minted by authenticated calls but never used by
+            // many callers: bound the table so a loop of ticket requests
+            // cannot grow the root process without limit.
+            if t.len() >= MAX_ACTIVE_TICKETS {
+                t.retain(|_, k| k.expires_at > now);
+                while t.len() >= MAX_ACTIVE_TICKETS {
+                    let Some(oldest) = t
+                        .iter()
+                        .min_by_key(|(_, k)| k.created_at)
+                        .map(|(k, _)| k.clone())
+                    else {
+                        break;
+                    };
+                    t.remove(&oldest);
+                }
+            }
+            t.insert(ticket_id.clone(), ticket);
+        }
 
         let ws_path = match kind {
             ConsoleType::Serial => format!("/api/console/ws/serial/{ticket_id}"),
@@ -296,6 +315,24 @@ impl ConsoleManager {
             ));
         }
         Ok(ticket.clone())
+    }
+
+    /// Use a ticket to open its websocket: valid once. The ticket is a bearer
+    /// secret that travels in a URL, so a second use (a replay from a log or
+    /// a history entry) finds nothing.
+    pub async fn redeem_ticket(&self, ticket_id: &str) -> Result<ConsoleTicket> {
+        let ticket = self
+            .active_tickets
+            .write()
+            .await
+            .remove(ticket_id)
+            .ok_or_else(|| horcrux_common::Error::System("Invalid console ticket".to_string()))?;
+        if chrono::Utc::now().timestamp() > ticket.expires_at {
+            return Err(horcrux_common::Error::System(
+                "Console ticket expired".to_string(),
+            ));
+        }
+        Ok(ticket)
     }
 
     pub async fn cleanup_expired_tickets(&self) {
@@ -354,6 +391,12 @@ mod tests {
             m.verify_ticket(&info.ticket).await.unwrap().vnc_port,
             info.port
         );
+
+        // A ticket opens one websocket, once.
+        assert!(m.redeem_ticket(&info.ticket).await.is_ok());
+        assert!(m.redeem_ticket(&info.ticket).await.is_err());
+        assert!(m.verify_ticket(&info.ticket).await.is_err());
+        let _again = m.create_console(&qemu, ConsoleType::Vnc).await.unwrap();
 
         // SPICE isn't configured on a VNC VM.
         assert!(m.create_console(&qemu, ConsoleType::Spice).await.is_err());

@@ -39,6 +39,9 @@ pub struct ContainerWsTicket {
 
 /// Manages short-lived WebSocket auth tickets for container logs/exec/events,
 /// exactly like `ConsoleManager::active_tickets` does for VM consoles.
+/// Most tickets alive at once.
+const MAX_ACTIVE_TICKETS: usize = 4096;
+
 pub struct ContainerWsManager {
     active_tickets: Arc<RwLock<HashMap<String, ContainerWsTicket>>>,
 }
@@ -77,10 +80,23 @@ impl ContainerWsManager {
             // upgraded the ticket isn't re-checked, same as console.
             expires_at: now + 300,
         };
-        self.active_tickets
-            .write()
-            .await
-            .insert(ticket.ticket_id.clone(), ticket.clone());
+        {
+            let mut t = self.active_tickets.write().await;
+            if t.len() >= MAX_ACTIVE_TICKETS {
+                t.retain(|_, k| k.expires_at >= now);
+                while t.len() >= MAX_ACTIVE_TICKETS {
+                    let Some(oldest) = t
+                        .iter()
+                        .min_by_key(|(_, k)| k.created_at)
+                        .map(|(k, _)| k.clone())
+                    else {
+                        break;
+                    };
+                    t.remove(&oldest);
+                }
+            }
+            t.insert(ticket.ticket_id.clone(), ticket.clone());
+        }
         ticket
     }
 
@@ -96,6 +112,25 @@ impl ContainerWsManager {
             ));
         }
         Ok(ticket.clone())
+    }
+
+    /// Use a ticket to open its websocket: valid once (it is a bearer secret
+    /// carried in a URL).
+    pub async fn redeem_ticket(&self, ticket_id: &str) -> Result<ContainerWsTicket> {
+        let ticket = self
+            .active_tickets
+            .write()
+            .await
+            .remove(ticket_id)
+            .ok_or_else(|| {
+                horcrux_common::Error::System("Invalid container WebSocket ticket".to_string())
+            })?;
+        if chrono::Utc::now().timestamp() > ticket.expires_at {
+            return Err(horcrux_common::Error::System(
+                "Container WebSocket ticket expired".to_string(),
+            ));
+        }
+        Ok(ticket)
     }
 
     /// Periodic cleanup of expired tickets (same idea as console, invoked
@@ -128,6 +163,32 @@ mod tests {
         let verified = mgr.verify_ticket(&ticket.ticket_id).await.unwrap();
         assert_eq!(verified.container_id, "my-container");
         assert_eq!(verified.kind, ContainerWsKind::Logs);
+    }
+
+    #[tokio::test]
+    async fn a_redeemed_ticket_is_gone_and_the_table_is_bounded() {
+        let mgr = ContainerWsManager::new();
+        let t = mgr
+            .create_ticket(
+                "c",
+                ContainerRuntime::Docker,
+                ContainerWsKind::Exec,
+                Vec::new(),
+            )
+            .await;
+        assert!(mgr.redeem_ticket(&t.ticket_id).await.is_ok());
+        assert!(mgr.redeem_ticket(&t.ticket_id).await.is_err());
+        assert!(mgr.verify_ticket(&t.ticket_id).await.is_err());
+        for _ in 0..(MAX_ACTIVE_TICKETS + 50) {
+            mgr.create_ticket(
+                "c",
+                ContainerRuntime::Docker,
+                ContainerWsKind::Logs,
+                Vec::new(),
+            )
+            .await;
+        }
+        assert!(mgr.active_tickets.read().await.len() <= MAX_ACTIVE_TICKETS);
     }
 
     #[tokio::test]

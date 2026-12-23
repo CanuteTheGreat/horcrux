@@ -24,13 +24,13 @@ pub async fn handle_serial_websocket(
     Path(ticket_id): Path<String>,
     State(console_manager): State<Arc<ConsoleManager>>,
 ) -> Response {
-    info!("Serial WebSocket upgrade request for ticket: {}", ticket_id);
+    info!("Serial WebSocket upgrade request for a console ticket");
 
     // Verify the ticket
-    let ticket = match console_manager.verify_ticket(&ticket_id).await {
+    let ticket = match console_manager.redeem_ticket(&ticket_id).await {
         Ok(ticket) => ticket,
         Err(e) => {
-            error!("Invalid serial ticket {}: {}", ticket_id, e);
+            error!("Invalid serial ticket: {}", e);
             return axum::response::Response::builder()
                 .status(axum::http::StatusCode::UNAUTHORIZED)
                 .body(axum::body::Body::from("Invalid or expired ticket"))
@@ -41,7 +41,10 @@ pub async fn handle_serial_websocket(
     // LXD/Incus VM: the daemon's text console (with its log history).
     #[cfg(any(feature = "lxd", feature = "incus"))]
     if let Some(target) = ticket.instance.clone() {
-        return ws.on_upgrade(move |socket| handle_instance_console(socket, target));
+        return ws
+            .max_message_size(horcrux_common::wslimits::MAX_WS_MESSAGE)
+            .max_frame_size(horcrux_common::wslimits::MAX_WS_FRAME)
+            .on_upgrade(move |socket| handle_instance_console(socket, target));
     }
 
     // The ticket names the Unix socket QEMU was started with.
@@ -60,7 +63,9 @@ pub async fn handle_serial_websocket(
         ticket.vm_id, socket_path
     );
 
-    ws.on_upgrade(move |socket| handle_serial_connection(socket, socket_path))
+    ws.max_message_size(horcrux_common::wslimits::MAX_WS_MESSAGE)
+        .max_frame_size(horcrux_common::wslimits::MAX_WS_FRAME)
+        .on_upgrade(move |socket| handle_serial_connection(socket, socket_path))
 }
 
 /// Handle the WebSocket connection and proxy to the VM's serial Unix socket
@@ -82,7 +87,17 @@ async fn handle_serial_connection(ws_socket: WebSocket, socket_path: String) {
 
     // Task 1: Forward WebSocket -> serial socket
     let ws_to_serial = tokio::spawn(async move {
+        let mut limit = horcrux_common::wslimits::StreamLimit::terminal();
         while let Some(msg) = ws_receiver.next().await {
+            let len = match &msg {
+                Ok(Message::Binary(d)) => d.len(),
+                Ok(Message::Text(t)) => t.len(),
+                _ => 0,
+            };
+            if len > 0 && !limit.allow(len) {
+                debug!("Serial input over the rate limit: closing the session");
+                break;
+            }
             match msg {
                 Ok(Message::Binary(data)) => {
                     if let Err(e) = unix_writer.write_all(&data).await {
@@ -139,9 +154,11 @@ async fn handle_serial_connection(ws_socket: WebSocket, socket_path: String) {
         debug!("Serial -> WebSocket forwarding stopped");
     });
 
+    let serial_task = serial_to_ws.abort_handle();
     tokio::select! {
         _ = ws_to_serial => {
             debug!("WebSocket to serial task completed");
+            serial_task.abort();
         }
         _ = serial_to_ws => {
             debug!("Serial to WebSocket task completed");

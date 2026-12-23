@@ -14,6 +14,7 @@ pub mod sandbox;
 pub mod security;
 pub mod security_activity;
 pub mod system_logs;
+pub mod wslimits;
 
 pub use lxc::{
     LxcCatalogEntry, LxcFeatures, LxcMount, LxcNet, LxcOptions, LxcSnapshot, LxcTemplate,

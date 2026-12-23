@@ -42,10 +42,10 @@ async fn upgrade_for_kind(
     expected: ContainerWsKind,
     ws_manager: Arc<ContainerWsManager>,
 ) -> Response {
-    let ticket = match ws_manager.verify_ticket(&ticket_id).await {
+    let ticket = match ws_manager.redeem_ticket(&ticket_id).await {
         Ok(t) => t,
         Err(e) => {
-            error!("Invalid container ws ticket {}: {}", ticket_id, e);
+            error!("Invalid container ws ticket: {}", e);
             return unauthorized("Invalid or expired ticket");
         }
     };
@@ -53,6 +53,9 @@ async fn upgrade_for_kind(
         return unauthorized("Ticket not valid for this endpoint");
     }
 
+    let ws = ws
+        .max_message_size(horcrux_common::wslimits::MAX_WS_MESSAGE)
+        .max_frame_size(horcrux_common::wslimits::MAX_WS_FRAME);
     match ticket.kind {
         ContainerWsKind::Logs => {
             ws.on_upgrade(move |socket| handle_logs(socket, ticket.container_id, ticket.runtime))
@@ -529,6 +532,7 @@ async fn run_on_pty(
 
     let stdin_task = tokio::spawn(async move {
         let mut w = master_w;
+        let mut limit = horcrux_common::wslimits::StreamLimit::terminal();
         while let Some(msg) = ws_receiver.next().await {
             let data = match msg {
                 Ok(Message::Binary(d)) => d,
@@ -536,6 +540,9 @@ async fn run_on_pty(
                 Ok(Message::Close(_)) | Err(_) => break,
                 Ok(_) => continue,
             };
+            if !limit.allow(data.len()) {
+                break;
+            }
             if w.write_all(&data).await.is_err() || w.flush().await.is_err() {
                 break;
             }
@@ -661,6 +668,7 @@ async fn handle_exec_docker(ws_socket: WebSocket, container_id: String, cmd: Vec
     let (to_c, from_c) = (to_container.clone(), from_container.clone());
 
     let stdin_task = tokio::spawn(async move {
+        let mut limit = horcrux_common::wslimits::StreamLimit::terminal();
         while let Some(msg) = ws_receiver.next().await {
             let data: Vec<u8> = match msg {
                 Ok(Message::Binary(data)) => data,
@@ -669,6 +677,9 @@ async fn handle_exec_docker(ws_socket: WebSocket, container_id: String, cmd: Vec
                 Ok(_) => continue,
                 Err(_) => return "the browser connection broke",
             };
+            if !limit.allow(data.len()) {
+                return "input over the rate limit";
+            }
             if input.write_all(&data).await.is_err() || input.flush().await.is_err() {
                 return "the container no longer accepts input";
             }

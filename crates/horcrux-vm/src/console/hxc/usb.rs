@@ -76,6 +76,8 @@ async fn run(
         .map_err(|e| e.to_string())?;
     let path = dir.path().join("redir");
     let listener = UnixListener::bind(&path).map_err(|e| e.to_string())?;
+    // an isolated QEMU connects to it as its own account
+    crate::vm::isolation::grant_for_socket(&qmp_path, &path, crate::vm::isolation::Access::Rw)?;
     let id = format!("hxc-usb-{}", uuid::Uuid::new_v4().simple());
     let chr = json!({"execute":"chardev-add","arguments":{"id":id,"backend":{
         "type":"socket","data":{"addr":{"type":"unix","data":{"path":path}},

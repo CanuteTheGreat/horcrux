@@ -3953,6 +3953,7 @@ async fn exec_container_command(
     Path(id): Path<String>,
     Json(req): Json<ExecCommandRequest>,
 ) -> Result<Json<ExecCommandResponse>, ApiError> {
+    valid_guest_ref(&id)?;
     let output = state
         .container_manager
         .exec_command(&id, req.command)
@@ -5386,6 +5387,7 @@ async fn ws_target(
     // A runtime this build doesn't have would otherwise fall through to
     // the docker CLI path in the WebSocket handlers.
     features::require_container_runtime(runtime)?;
+    valid_guest_ref(id)?;
     if matches!(runtime, R::Lxd | R::Incus) {
         if let Ok(c) = state.container_manager.get_container(id).await {
             return Ok(c.name);
@@ -7009,5 +7011,52 @@ mod delete_unused_disk_tests {
         assert!(!owned_disk_name("vm-1", "vm-1-diskx.qcow2"));
         assert!(!owned_disk_name("vm-1", "vm-1-disk2.qcow2.bak"));
         assert!(!owned_disk_name("vm-1", "vm-1.serial.log"));
+    }
+}
+
+/// A guest reference that ends up as an argument of a runtime CLI (`podman
+/// exec -it <id> ...`, `lxc-attach -n <id>`): never an option, never a path.
+/// Console rights are granted per guest, but a grant on a whole class
+/// (`/containers`) covers whatever string the URL carries.
+pub(crate) fn valid_guest_ref(id: &str) -> Result<(), ApiError> {
+    let ok = !id.is_empty()
+        && id.len() <= 128
+        && id.starts_with(|c: char| c.is_ascii_alphanumeric())
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-'));
+    if ok {
+        Ok(())
+    } else {
+        Err(ApiError::ValidationError(
+            "invalid guest id: letters, digits, '_', '.', '-' and not starting with a symbol"
+                .into(),
+        ))
+    }
+}
+
+#[cfg(test)]
+mod guest_ref_tests {
+    use super::valid_guest_ref;
+
+    #[test]
+    fn options_paths_and_separators_are_refused() {
+        for bad in [
+            "",
+            "--privileged",
+            "-u",
+            "a b",
+            "a/b",
+            "../x",
+            "a;b",
+            "a\nb",
+            ".hidden",
+            &"x".repeat(129),
+        ] {
+            assert!(valid_guest_ref(bad).is_err(), "{bad:?}");
+        }
+        for good in ["web", "web-1", "ct_01", "a.b", "0123456789abcdef", "Web1"] {
+            assert!(valid_guest_ref(good).is_ok(), "{good:?}");
+        }
     }
 }

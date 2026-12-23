@@ -21,13 +21,13 @@ pub async fn handle_vnc_websocket(
     Path(ticket_id): Path<String>,
     State(console_manager): State<Arc<ConsoleManager>>,
 ) -> Response {
-    info!("WebSocket upgrade request for ticket: {}", ticket_id);
+    info!("WebSocket upgrade request for a console ticket");
 
     // Verify the ticket
-    let ticket = match console_manager.verify_ticket(&ticket_id).await {
+    let ticket = match console_manager.redeem_ticket(&ticket_id).await {
         Ok(ticket) => ticket,
         Err(e) => {
-            error!("Invalid ticket {}: {}", ticket_id, e);
+            error!("Invalid console ticket: {}", e);
             return axum::response::Response::builder()
                 .status(axum::http::StatusCode::UNAUTHORIZED)
                 .body(axum::body::Body::from("Invalid or expired ticket"))
@@ -50,7 +50,11 @@ pub async fn handle_vnc_websocket(
     );
 
     // Upgrade the WebSocket connection
-    ws.on_upgrade(move |socket| handle_vnc_connection(socket, ticket.target_host, ticket.vnc_port))
+    ws.max_message_size(horcrux_common::wslimits::MAX_WS_MESSAGE)
+        .max_frame_size(horcrux_common::wslimits::MAX_WS_FRAME)
+        .on_upgrade(move |socket| {
+            handle_vnc_connection(socket, ticket.target_host, ticket.vnc_port)
+        })
 }
 
 /// Handle the WebSocket connection and proxy to VNC
@@ -79,9 +83,14 @@ async fn handle_vnc_connection(ws_socket: WebSocket, host: String, vnc_port: u16
 
     // Task 1: Forward WebSocket -> VNC
     let ws_to_vnc = tokio::spawn(async move {
+        let mut limit = horcrux_common::wslimits::StreamLimit::client();
         while let Some(msg) = ws_receiver.next().await {
             match msg {
                 Ok(Message::Binary(data)) => {
+                    if !limit.allow(data.len()) {
+                        debug!("VNC input over the rate limit: closing the session");
+                        break;
+                    }
                     // noVNC sends binary data for VNC protocol
                     if let Err(e) = vnc_writer.write_all(&data).await {
                         debug!("Error writing to VNC: {}", e);
@@ -134,10 +143,14 @@ async fn handle_vnc_connection(ws_socket: WebSocket, host: String, vnc_port: u16
         debug!("VNC -> WebSocket forwarding stopped");
     });
 
-    // Wait for either direction to complete
+    // The guest side may end first (the VM exits); the socket then stays
+    // open so the viewer keeps its last picture. Only a browser that left
+    // stops the guest-side task.
+    let vnc_task = vnc_to_ws.abort_handle();
     tokio::select! {
         _ = ws_to_vnc => {
             debug!("WebSocket to VNC task completed");
+            vnc_task.abort();
         }
         _ = vnc_to_ws => {
             debug!("VNC to WebSocket task completed");
