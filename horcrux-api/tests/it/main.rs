@@ -36,6 +36,7 @@ mod inventory_tests;
 mod k8s_restart_tests;
 mod mdev_tests;
 mod metric_servers_tests;
+mod metrics_history_tests;
 mod migration_tests;
 mod nightly_stress_tests;
 #[cfg(feature = "cluster")]

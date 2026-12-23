@@ -1,6 +1,9 @@
 //! Monitoring and metrics collection
 //! Provides real-time and historical resource metrics for VMs, containers, and system
 pub mod advanced_metrics;
+pub mod history_api;
+pub mod history_store;
+pub mod host_series;
 
 use horcrux_common::Result;
 use serde::{Deserialize, Serialize};
@@ -109,6 +112,10 @@ pub struct MonitoringManager {
     // Simple in-memory time series storage (would use proper TSDB in production)
     history: Arc<RwLock<HashMap<String, Vec<TimeSeriesPoint>>>>,
     max_history_points: usize,
+    /// On-disk history (see `history_store`), attached at startup.
+    store: history_api::StoreHandle,
+    /// MiB of memory of the running VMs, set by the API's VM collector.
+    guests_mem_mib: Arc<std::sync::atomic::AtomicU64>,
 }
 
 impl Default for MonitoringManager {
@@ -126,6 +133,8 @@ impl MonitoringManager {
             node_metrics: Arc::new(RwLock::new(None)),
             history: Arc::new(RwLock::new(HashMap::new())),
             max_history_points: 1440, // 24 hours at 1-minute intervals
+            store: Arc::new(std::sync::OnceLock::new()),
+            guests_mem_mib: Arc::new(std::sync::atomic::AtomicU64::new(0)),
         }
     }
 
@@ -136,9 +145,12 @@ impl MonitoringManager {
         let node_metrics = self.node_metrics.clone();
         let history = self.history.clone();
         let max_points = self.max_history_points;
+        let store = self.store.clone();
 
         tokio::spawn(async move {
             let mut interval = tokio::time::interval(tokio::time::Duration::from_secs(60));
+            let mut host = host_series::HostSampler::default();
+            let mut cts = host_series::CtSampler::default();
 
             loop {
                 interval.tick().await;
@@ -150,14 +162,11 @@ impl MonitoringManager {
 
                     // Store in history
                     let mut hist = history.write().await;
-                    let key = "node.cpu.usage".to_string();
-                    let points = hist.entry(key).or_insert_with(Vec::new);
-                    points.push(TimeSeriesPoint {
-                        timestamp: metrics.timestamp,
-                        value: metrics.cpu.usage_percent,
-                    });
-                    if points.len() > max_points {
-                        points.remove(0);
+                    let ts = metrics.timestamp;
+                    let cpu = metrics.cpu.usage_percent;
+                    history_api::record(&mut hist, &store, "node.cpu.usage", ts, cpu, max_points);
+                    for (key, value) in host.sample() {
+                        history_api::record(&mut hist, &store, key, ts, value, max_points);
                     }
                 }
 
@@ -165,26 +174,19 @@ impl MonitoringManager {
                 // collector knows the real VM ids and configs and pushes
                 // them in through `record_vm_metrics`.
 
-                // Collect container metrics
+                // Collect container metrics (six history series each)
                 if let Ok(containers) = Self::discover_containers().await {
-                    for ct_id in containers {
-                        if let Ok(metrics) = Self::collect_container_metrics(&ct_id).await {
-                            let mut cts = container_metrics.write().await;
-                            cts.insert(ct_id.clone(), metrics.clone());
-
-                            // Store in history
-                            let mut hist = history.write().await;
-                            let key = format!("container.{}.cpu.usage", ct_id);
-                            let points = hist.entry(key).or_insert_with(Vec::new);
-                            points.push(TimeSeriesPoint {
-                                timestamp: metrics.timestamp,
-                                value: metrics.cpu.usage_percent,
-                            });
-                            if points.len() > max_points {
-                                points.remove(0);
-                            }
-                        }
-                    }
+                    let total = Self::read_memory_info().await.map_or(0, |m| m.total_bytes);
+                    history_api::collect_containers(
+                        &containers,
+                        &mut cts,
+                        total,
+                        &container_metrics,
+                        &history,
+                        &store,
+                        max_points,
+                    )
+                    .await;
                 }
 
                 // Collect storage metrics
@@ -220,21 +222,37 @@ impl MonitoringManager {
         {
             let mut hist = self.history.write().await;
             for (key, value) in vm_history_series(&metrics) {
-                let points = hist.entry(format!("vm.{}.{key}", metrics.id)).or_default();
-                points.push(TimeSeriesPoint {
-                    timestamp: metrics.timestamp,
+                let key = format!("vm.{}.{key}", metrics.id);
+                history_api::record(
+                    &mut hist,
+                    &self.store,
+                    &key,
+                    metrics.timestamp,
                     value,
-                });
-                if points.len() > self.max_history_points {
-                    let excess = points.len() - self.max_history_points;
-                    points.drain(..excess);
-                }
+                    self.max_history_points,
+                );
             }
         }
         self.vm_metrics
             .write()
             .await
             .insert(metrics.id.clone(), metrics);
+    }
+
+    /// Record host series values (keys below `node.`, e.g. `mem.guests`) at `ts`. Same one-point-per-minute rule as the others.
+    pub async fn record_node_values(&self, ts: i64, values: &[(&str, f64)]) {
+        let mut hist = self.history.write().await;
+        for (k, v) in values {
+            let key = format!("node.{k}");
+            history_api::record(
+                &mut hist,
+                &self.store,
+                &key,
+                ts,
+                *v,
+                self.max_history_points,
+            );
+        }
     }
 
     /// Drop the current metrics of every VM `keep` rejects (stopped or
@@ -698,6 +716,7 @@ impl MonitoringManager {
 
     /// Stop metrics collection (cleanup for graceful shutdown)
     pub async fn stop_collection(&self) {
+        self.flush_history().await;
         // Clear all cached metrics
         self.vm_metrics.write().await.clear();
         self.container_metrics.write().await.clear();
@@ -751,16 +770,33 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn node_values_are_stored_under_the_node_prefix() {
+        let manager = MonitoringManager::new();
+        manager
+            .record_node_values(120, &[("mem.guests", 512.0), ("mem.free", 4096.0)])
+            .await;
+        manager
+            .record_node_values(180, &[("mem.guests", 640.0)])
+            .await;
+        let g = manager.get_history("node.mem.guests", 0, 1000).await;
+        assert_eq!(
+            g.iter().map(|p| p.value).collect::<Vec<_>>(),
+            vec![512.0, 640.0]
+        );
+        assert_eq!(manager.get_history("node.mem.free", 0, 1000).await.len(), 1);
+    }
+
+    #[tokio::test]
     async fn recorded_vm_metrics_are_keyed_by_vm_id_with_capped_history() {
         let mut manager = MonitoringManager::new();
         manager.max_history_points = 3;
         for t in 1..=5 {
             manager
-                .record_vm_metrics(vm_sample("web-1", t, t as f64 * 10.0))
+                .record_vm_metrics(vm_sample("web-1", t * 60, t as f64 * 10.0))
                 .await;
         }
         let latest = manager.get_vm_metrics("web-1").await.unwrap();
-        assert_eq!(latest.timestamp, 5);
+        assert_eq!(latest.timestamp, 300);
         assert_eq!(latest.cpu.usage_percent, 50.0);
         assert_eq!(manager.list_vm_metrics().await.len(), 1);
         let hist = manager.get_history("vm.web-1.cpu.usage", 0, i64::MAX).await;

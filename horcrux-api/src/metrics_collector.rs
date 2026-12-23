@@ -164,6 +164,14 @@ async fn collect_and_broadcast_vm_metrics(
     // /api/monitoring/vms lists only VMs that are running now.
     monitoring_manager.retain_vm_metrics(running).await;
 
+    // Memory the running guests hold, for the node memory split series.
+    monitoring_manager.set_vm_guests_memory_mib(
+        vms.iter()
+            .filter(|vm| vm.status == horcrux_common::VmStatus::Running)
+            .map(|vm| vm.memory)
+            .sum(),
+    );
+
     // Collect metrics for each running VM
     for vm in vms {
         // Only collect metrics for running VMs
