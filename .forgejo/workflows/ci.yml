@@ -506,10 +506,6 @@ jobs:
           path: hxbins-api
           retention-days: 1
           if-no-files-found: error
-      - name: Doc tests (horcrux-api)
-        run: |
-          bash "$GITHUB_WORKSPACE/ci/mem-probe.sh" mark "Doc tests (horcrux-api)"
-          cargo test --all-features -p horcrux-api --doc
       - name: Memory probe report
         if: always()
         run: bash "$GITHUB_WORKSPACE/ci/mem-probe.sh" report
@@ -626,10 +622,6 @@ jobs:
           path: hxbins-ws
           retention-days: 1
           if-no-files-found: error
-      - name: Doc tests (the other crates)
-        run: |
-          bash "$GITHUB_WORKSPACE/ci/mem-probe.sh" mark "Doc tests (other crates)"
-          cargo test --all-features --workspace --exclude horcrux-api --doc
       - name: Memory probe report
         if: always()
         run: bash "$GITHUB_WORKSPACE/ci/mem-probe.sh" report
@@ -760,6 +752,14 @@ jobs:
           bash "$GITHUB_WORKSPACE/ci/mem-probe.sh" mark "Run tests (no default features)"
           cargo test --no-default-features -p horcrux-api --lib --bins
 
+      - name: Doc tests (horcrux-api)
+        run: |
+          bash "$GITHUB_WORKSPACE/ci/mem-probe.sh" mark "Doc tests (horcrux-api)"
+          cargo test --all-features -p horcrux-api --doc
+      - name: Doc tests (the other crates)
+        run: |
+          bash "$GITHUB_WORKSPACE/ci/mem-probe.sh" mark "Doc tests (other crates)"
+          cargo test --all-features --workspace --exclude horcrux-api --doc
       - name: Memory probe report
         if: always()
         run: bash "$GITHUB_WORKSPACE/ci/mem-probe.sh" report
