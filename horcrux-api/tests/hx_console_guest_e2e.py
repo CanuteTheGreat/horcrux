@@ -873,6 +873,23 @@ def tools_line_samples(ui, secs, every=2.0):
     return seen
 
 
+def diag_no_picture(vm, ui, boot):
+    """Say what the page and the guest agent were doing when no picture arrived."""
+    try:
+        for f in ui.frames:
+            if "/hxc" in f.url:
+                print(f"--- boot {boot}: viewer page ({f.url.split('?')[0]}): "
+                      f"{f.evaluate('document.body.innerText')[:400]!r}", flush=True)
+                print("--- screen element:", f.evaluate("(() => { const v = document.getElementById('screen');"
+                      " return v ? [v.tagName, v.videoWidth, v.readyState, v.paused, !!v.srcObject] : 'no #screen'; })()"),
+                      flush=True)
+        d = gexec(vm, "/bin/sh", ["-c", "journalctl -b --no-pager -o short-monotonic -u horcrux-guest-agent | cut -c1-220 | tail -40"], 40)
+        print(f"--- boot {boot}: guest agent journal\n{d.get('stdout')}\n---", flush=True)
+    except BaseException as e:  # noqa: BLE001
+        print(f"no-picture diagnostics unavailable: {e}", flush=True)
+
+
+
 def gnome(browser):
     vm = "hxg-gnome"
     make_vm(vm, GNOME, {"disk_size": 12, "nets": [], "boot": ["disk"], "guest_agent": True}, memory=3072, cpus=2,
@@ -928,15 +945,18 @@ def gnome(browser):
         fr = next((f for f in ui.frames if "/hxc" in f.url), None)
         pic = None
         end = time.time() + 120
-        while fr and time.time() < end:
+        while time.time() < end:
             try:
+                fr = [f for f in ui.frames if "/hxc" in f.url][-1]
                 pic = fr.evaluate(PICTURE_JS)
             except Exception:  # noqa: BLE001
                 pic = None
             if pic and pic["lit"] > 0.05 and pic["colors"] > 40:
                 break
-            time.sleep(3)
+            ui.wait_for_timeout(3000)
         r["picture"] = pic
+        if not (pic and pic["lit"] > 0.05):
+            diag_no_picture(vm, ui, boot)
         ui.screenshot(path=f"{OUT}/gnome-boot{boot}.png")
         check(bool(pic and pic["lit"] > 0.05 and pic["colors"] > 40),
               f"gnome boot {boot}: the console page shows the greeter, not a black screen ({pic})", fatal=False)
@@ -962,24 +982,31 @@ def gnome(browser):
             check(st2.get("gdm") == "active" and st2.get("shells", 0) > 0 and st2.get("bad") == 0,
                   f"gnome boot {boot}: the greeter restarts under the classic console ({st2})", fatal=False)
             ui.select_option("#console-type", "horcrux")
+            # (sync Playwright only learns about a new iframe while it is inside a call: never time.sleep here)
             fr = None
             end = time.time() + 90
             while time.time() < end and not fr:
                 fr = next((f for f in ui.frames if "/hxc" in f.url), None)
-                time.sleep(1)
+                ui.wait_for_timeout(1000)
             pic = None
+            last_err = None
             end = time.time() + 90
             while time.time() < end:
                 try:
                     # the iframe is a new document after the switch: look it up again on every poll
                     fr = [f for f in ui.frames if "/hxc" in f.url][-1]
                     pic = fr.evaluate(PICTURE_JS)
-                except Exception:  # noqa: BLE001
+                except Exception as e:  # noqa: BLE001
                     pic = None
+                    last_err = str(e)[:160]
                 if pic and pic["lit"] > 0.05 and pic["colors"] > 40:
                     break
-                time.sleep(3)
+                ui.wait_for_timeout(3000)
             ui.screenshot(path=f"{OUT}/gnome-boot{boot}-back.png")
+            if not (pic and pic["lit"] > 0.05):
+                print(f"--- boot {boot}: no picture after the switch back; last error: {last_err!r}; frames: "
+                      f"{[f.url[:80] for f in ui.frames]}", flush=True)
+                diag_no_picture(vm, ui, boot)
             check(bool(pic and pic["lit"] > 0.05), f"gnome boot {boot}: back from the classic console the picture is there ({pic})",
                   fatal=False)
             st3 = guest_login_state(vm)
