@@ -840,6 +840,8 @@ pub async fn run() -> anyhow::Result<()> {
         // Merge auth router with strict rate limiting (public routes)
         .merge(auth_router)
         // Add middleware layers (in reverse order of execution)
+        // Websocket upgrades must come from this host's own pages.
+        .layer(axum_middleware::from_fn(middleware::csrf::ws_origin_guard))
         .layer(axum_middleware::from_fn(move |req, next| {
             middleware::cors::cors_middleware(cors_config.clone(), req, next)
         }))

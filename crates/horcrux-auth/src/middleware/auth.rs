@@ -28,8 +28,12 @@ pub struct AuthError {
 
 impl IntoResponse for AuthError {
     fn into_response(self) -> Response {
-        let json = Json(self);
-        (StatusCode::UNAUTHORIZED, json).into_response()
+        let status = if self.error.starts_with("csrf_") || self.error.starts_with("origin_") {
+            StatusCode::FORBIDDEN
+        } else {
+            StatusCode::UNAUTHORIZED
+        };
+        (status, Json(self)).into_response()
     }
 }
 
@@ -183,6 +187,11 @@ pub fn write_private(path: &std::path::Path, data: &[u8]) -> std::io::Result<()>
     Ok(())
 }
 
+/// The CSRF token for a login session (returned at login as `csrf_token`).
+pub fn session_csrf_token(session_id: &str) -> String {
+    super::csrf::csrf_token(get_jwt_secret(), session_id)
+}
+
 fn get_jwt_secret() -> &'static str {
     JWT_SECRET.get_or_init(|| {
         // Not initialized (unit tests, library use): a random per-process
@@ -302,6 +311,22 @@ pub async fn auth_middleware<S: super::AuthState>(
         let session = crate::db::users::get_session(state.database().pool(), &session_id)
             .await
             .map_err(|_| unauthorized("invalid_session", "Invalid or expired session"))?;
+        // Cookies ride along on cross-site requests, so a state-changing call
+        // authenticated only by the cookie must prove it came from our page.
+        if !super::csrf::is_safe_method(request.method()) {
+            if !super::csrf::origin_allowed(&headers) {
+                return Err(unauthorized(
+                    "origin_not_allowed",
+                    "request origin does not match this host",
+                ));
+            }
+            if !super::csrf::csrf_ok(get_jwt_secret(), &session_id, &headers) {
+                return Err(unauthorized(
+                    "csrf_failed",
+                    "missing or invalid X-CSRF-Token for a cookie session",
+                ));
+            }
+        }
         let user = load_user(&state, &session.user_id).await?;
         let scope = crate::auth::store::session_scope(state.database().pool(), &session_id)
             .await

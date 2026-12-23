@@ -380,7 +380,7 @@ fn session_cookie(session_id: &str, max_age: usize) -> HeaderValue {
         ""
     };
     HeaderValue::from_str(&format!(
-        "session_id={}; Path=/; HttpOnly; SameSite=Lax; Max-Age={}{}",
+        "session_id={}; Path=/; HttpOnly; SameSite=Strict; Max-Age={}{}",
         session_id, max_age, secure
     ))
     .unwrap_or_else(|_| HeaderValue::from_static("session_id=; Path=/"))
@@ -471,7 +471,7 @@ async fn issue_login(
     .await;
     let mut body = json!({
         "ticket": token,
-        "csrf_token": sid,
+        "csrf_token": crate::middleware::auth::session_csrf_token(&sid),
         "username": user.username,
         "roles": roles,
     });

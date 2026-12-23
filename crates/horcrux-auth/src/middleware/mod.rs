@@ -2,6 +2,7 @@
 pub mod auth;
 pub mod console_grant;
 pub mod cors;
+pub mod csrf;
 pub mod rate_limit;
 pub mod rbac;
 

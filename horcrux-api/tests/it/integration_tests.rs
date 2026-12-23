@@ -1477,7 +1477,17 @@ async fn test_session_management() {
         .unwrap()
         .trim()
         .strip_prefix("session_id=")
-        .expect("Should have session_id cookie");
+        .expect("Should have session_id cookie")
+        .to_string();
+    let login_body: serde_json::Value = response.json().await.expect("login body");
+    let csrf = login_body["csrf_token"]
+        .as_str()
+        .expect("csrf_token in login response")
+        .to_string();
+    assert_ne!(
+        csrf, session_id,
+        "the csrf token must not be the session id"
+    );
 
     // 2. Use session cookie to access protected endpoint
     let response = client
@@ -1489,10 +1499,44 @@ async fn test_session_management() {
     let response = expect_2xx(response, "Failed to access with session cookie").await;
     assert_eq!(response.unwrap().status(), 200);
 
-    // 3. Logout (destroy session)
+    // 2b. A state-changing call authenticated by the cookie alone, or from a
+    // foreign origin, is refused and leaves the session alone.
+    for hdrs in [
+        vec![],
+        vec![("X-CSRF-Token", session_id.clone())],
+        vec![
+            ("X-CSRF-Token", csrf.clone()),
+            ("Origin", "https://evil.example".to_string()),
+        ],
+    ] {
+        let mut rb = client
+            .post(format!("{}/auth/logout", API_BASE))
+            .header("Cookie", format!("session_id={}", session_id));
+        for (k, v) in hdrs {
+            rb = rb.header(k, v);
+        }
+        let r = rb.send().await.expect("csrf probe");
+        if r.status() != reqwest::StatusCode::TOO_MANY_REQUESTS {
+            assert_eq!(r.status(), 403, "cookie POST without a valid csrf proof");
+        }
+    }
+    let r = client
+        .get(format!("{}/vms", API_BASE))
+        .header("Cookie", format!("session_id={}", session_id))
+        .send()
+        .await
+        .unwrap();
+    assert_ne!(
+        r.status(),
+        401,
+        "refused CSRF probes must not end the session"
+    );
+
+    // 3. Logout (destroy session) with the proper token
     let response = client
         .post(format!("{}/auth/logout", API_BASE))
         .header("Cookie", format!("session_id={}", session_id))
+        .header("X-CSRF-Token", csrf.clone())
         .send()
         .await;
 
