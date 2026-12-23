@@ -213,7 +213,7 @@ fi
 # Install configuration file
 if [ ! -f "/etc/horcrux/config.toml" ]; then
     log_info "Installing default configuration..."
-    sudo install -m 644 deploy/config.toml.example "/etc/horcrux/config.toml"
+    sudo install -m 644 horcrux-api/config.example.toml "/etc/horcrux/config.toml"
     log_success "Configuration installed to /etc/horcrux/config.toml"
 else
     log_warning "Configuration file already exists, skipping"

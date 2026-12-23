@@ -59,9 +59,8 @@ temp/
 *.db-shm
 *.db-wal
 
-# Deployment files (except config example)
+# Deployment files
 deploy/*
-!deploy/config.toml.example
 !deploy/prometheus.yml
 
 # (gentoo/ is intentionally NOT excluded — the Dockerfile emerges the app

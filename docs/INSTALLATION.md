@@ -160,12 +160,10 @@ sudo cp -r horcrux-api/horcrux-ui/dist /opt/horcrux/
 ### Step 5: Install Configuration
 
 ```bash
-# Copy configuration
-sudo cp deploy/config/horcrux.toml /etc/horcrux/
+# Copy the startup configuration (optional: the built-in defaults apply without it)
+sudo install -m 640 horcrux-api/config.example.toml /etc/horcrux/config.toml
 
-# Generate random JWT secret
-JWT_SECRET=$(openssl rand -base64 32)
-sudo sed -i "s/CHANGE_ME_TO_A_RANDOM_SECRET_KEY/$JWT_SECRET/" /etc/horcrux/horcrux.toml
+# No secret goes in this file: the API creates its signing secret in /var/lib/horcrux on first start
 ```
 
 ### Step 6: Initialize Database
@@ -325,36 +323,29 @@ horcrux vm list
 
 ### Main Configuration File
 
-Edit `/etc/horcrux/horcrux.toml`:
+Edit `/etc/horcrux/config.toml`. It holds startup settings only (listen port, data directories, database URL, TLS paths, log
+files); every key is optional and `horcrux-api/config.example.toml` lists them all with their built-in values:
 
 ```toml
 [server]
-bind_address = "0.0.0.0"
 port = 443
 http_redirect_port = 80
 # extra_https_ports = [8006]   # optional: a historical port for existing API clients / cluster peers
 
 [database]
-path = "/var/lib/horcrux/horcrux.db"
-
-[authentication]
-jwt_secret = "your-random-secret-here"
-session_timeout = 3600
-
-[vm]
-default_memory = 2048
-default_cpus = 2
+url = "sqlite:///var/lib/horcrux/horcrux.db"
 ```
 
-See `deploy/config/horcrux.toml` for all available options.
+Run-time settings (logins, limits, logging level and so on) are not in the file; change them in the web UI or through the API.
+A key in the file that the program does not read is ignored and named once in the log.
 
 ### Environment Variables
 
 You can override config with environment variables:
 
 ```bash
-export HORCRUX_CONFIG=/etc/horcrux/horcrux.toml
-export HORCRUX_DATABASE=/var/lib/horcrux/horcrux.db
+export HORCRUX_CONFIG=/etc/horcrux/config.toml
+export HORCRUX_DATABASE_URL=sqlite:///var/lib/horcrux/horcrux.db
 export RUST_LOG=debug
 ```
 
@@ -448,9 +439,9 @@ sudo netstat -tlnp | grep -E ':(443|80) '
 sudo lsof -i :443
 
 # Change port in config
-sudo vim /etc/horcrux/horcrux.toml
+sudo vim /etc/horcrux/config.toml
 # [server]
-# bind_port = 8007
+# port = 8007
 
 # Restart service
 sudo systemctl restart horcrux-api

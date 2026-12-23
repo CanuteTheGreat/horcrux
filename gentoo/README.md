@@ -114,12 +114,12 @@ install -m 755 target/release/horcrux-api /usr/local/bin/
 
 # Install configuration
 mkdir -p /etc/horcrux
-cp build/configs/*.toml /etc/horcrux/
+cp horcrux-api/config.example.toml /etc/horcrux/config.toml
 
 # Install service
-cp build/configs/horcrux.initd /etc/init.d/horcrux
-chmod +x /etc/init.d/horcrux
-rc-update add horcrux default
+cp gentoo/app-emulation/horcrux/files/horcrux-api.initd /etc/init.d/horcrux-api
+chmod +x /etc/init.d/horcrux-api
+rc-update add horcrux-api default
 ```
 
 ## Package Categories

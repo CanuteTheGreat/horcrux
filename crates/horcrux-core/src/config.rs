@@ -12,18 +12,25 @@ use std::path::PathBuf;
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct HorcruxConfig {
     /// Server configuration
+    #[serde(default)]
     pub server: ServerConfig,
     /// Storage paths configuration
+    #[serde(default)]
     pub paths: PathsConfig,
     /// Database configuration
+    #[serde(default)]
     pub database: DatabaseConfig,
     /// TLS/SSL configuration
+    #[serde(default)]
     pub tls: TlsConfig,
     /// QEMU configuration
+    #[serde(default)]
     pub qemu: QemuConfig,
     /// Logging configuration
+    #[serde(default)]
     pub logging: LoggingConfig,
     /// CNI (Container Networking Interface) configuration
+    #[serde(default)]
     pub cni: CniConfig,
     /// Backup scheduler and LXC settings (`[backup]`)
     #[serde(default)]
@@ -377,6 +384,7 @@ fn default_anonymous_rate_limit() -> u32 {
 
 /// Storage paths configuration
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub struct PathsConfig {
     /// Base directory for Horcrux data
     pub data_dir: PathBuf,
@@ -411,6 +419,7 @@ impl PathsConfig {
 
 /// Database configuration
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub struct DatabaseConfig {
     /// Database URL (e.g., "sqlite:///var/lib/horcrux/horcrux.db")
     pub url: String,
@@ -420,6 +429,7 @@ pub struct DatabaseConfig {
 
 /// TLS/SSL configuration
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub struct TlsConfig {
     /// Path to SSL certificate file
     pub cert_path: PathBuf,
@@ -431,6 +441,7 @@ pub struct TlsConfig {
 
 /// QEMU configuration
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub struct QemuConfig {
     /// Pattern for QMP socket path (use {vm_id} as placeholder)
     pub qmp_socket_pattern: String,
@@ -444,6 +455,7 @@ pub struct QemuConfig {
 
 /// Logging configuration
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub struct LoggingConfig {
     /// Log level (trace, debug, info, warn, error)
     pub level: String,
@@ -457,6 +469,7 @@ pub struct LoggingConfig {
 
 /// CNI (Container Networking Interface) configuration
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub struct CniConfig {
     /// Directory containing CNI binaries
     pub bin_dir: PathBuf,
@@ -550,6 +563,131 @@ impl Default for CniConfig {
     }
 }
 
+/// Keys `config.toml` still reads (startup settings plus run-time keys that
+/// are read from the file until they move to the settings store). Anything
+/// else in the file is ignored by the program.
+const KNOWN_FILE_KEYS: &[(&str, &[&str])] = &[
+    (
+        "server",
+        &[
+            "host",
+            "port",
+            "tls_enabled",
+            "http_redirect_port",
+            "extra_https_ports",
+            "ha_fence_port",
+            "incus_https_port",
+            "api_rate_limit_per_user",
+            "api_rate_limit_anonymous",
+        ],
+    ),
+    (
+        "paths",
+        &[
+            "data_dir",
+            "vm_storage",
+            "snapshots",
+            "templates",
+            "cloudinit",
+            "restore",
+            "backups",
+            "vm_sidecars",
+        ],
+    ),
+    ("database", &["url", "max_connections"]),
+    ("tls", &["cert_path", "key_path", "ssl_dir"]),
+    (
+        "qemu",
+        &[
+            "qmp_socket_pattern",
+            "monitor_socket_pattern",
+            "serial_socket_pattern",
+            "run_dir",
+        ],
+    ),
+    (
+        "logging",
+        &["level", "log_dir", "audit_log", "file_logging_enabled"],
+    ),
+    ("cni", &["bin_dir", "conf_dir", "enabled"]),
+    (
+        "backup",
+        &["scheduler_tick_secs", "lxc_path", "live_copy_limit_mib_s"],
+    ),
+    (
+        "auth",
+        &[
+            "allow_registration",
+            "admin_groups",
+            "operator_groups",
+            "readonly_groups",
+            "allow_root",
+            "legacy_local_login",
+        ],
+    ),
+    // Sections with their own sub-structs: only the section name is checked.
+    ("passthrough", &[]),
+    ("console", &[]),
+    ("access_log", &[]),
+    ("guest_exec", &[]),
+    ("management_network", &[]),
+];
+
+/// Dotted names of the keys in `text` that the program does not read.
+pub fn ignored_config_keys(text: &str) -> Vec<String> {
+    let Ok(toml::Value::Table(root)) = toml::from_str::<toml::Value>(text) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for (section, value) in &root {
+        match KNOWN_FILE_KEYS.iter().find(|(s, _)| s == section) {
+            None => out.push(section.clone()),
+            Some((_, keys)) if !keys.is_empty() => {
+                if let Some(t) = value.as_table() {
+                    out.extend(
+                        t.keys()
+                            .filter(|k| !keys.contains(&k.as_str()))
+                            .map(|k| format!("{section}.{k}")),
+                    );
+                }
+            }
+            Some(_) => {}
+        }
+    }
+    out
+}
+
+/// One warning per process (`load()` runs from many places) naming the keys
+/// in the file that nothing reads.
+fn warn_ignored_keys_once(path: &std::path::Path) {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let Ok(text) = std::fs::read_to_string(path) else {
+            return;
+        };
+        let ignored = ignored_config_keys(&text);
+        if !ignored.is_empty() {
+            tracing::warn!(
+                "{}: ignoring keys the program does not read: {}. They can be deleted from the file",
+                path.display(),
+                ignored.join(", ")
+            );
+        }
+    });
+}
+
+/// A file that cannot be parsed used to be dropped without a word and the
+/// node ran on defaults; say so once.
+fn warn_unreadable_once(path: &std::path::Path, err: &str) {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        tracing::error!(
+            "{} could not be read ({err}); running on built-in defaults and environment overrides",
+            path.display()
+        );
+    });
+}
+
 impl HorcruxConfig {
     /// Load configuration from environment variables and optional config file
     pub fn load() -> Self {
@@ -557,8 +695,12 @@ impl HorcruxConfig {
 
         // Try to load from config file first
         if let Some(config_path) = Self::find_config_file() {
-            if let Ok(file_config) = Self::load_from_file(&config_path) {
-                config = file_config;
+            match Self::load_from_file(&config_path) {
+                Ok(file_config) => {
+                    config = file_config;
+                    warn_ignored_keys_once(&config_path);
+                }
+                Err(e) => warn_unreadable_once(&config_path, &e.to_string()),
             }
         }
 
@@ -876,6 +1018,25 @@ impl std::error::Error for ConfigError {}
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn startup_only_file_parses_and_keeps_defaults() {
+        let c: HorcruxConfig = toml::from_str("[server]\nport = 8443\n").unwrap();
+        assert_eq!(c.server.port, 8443);
+        assert_eq!(c.paths.vm_storage, PathBuf::from("/var/lib/horcrux/vms"));
+        let empty: HorcruxConfig = toml::from_str("").unwrap();
+        assert_eq!(empty.database.max_connections, 10);
+        assert!(!empty.auth.admin_groups.is_empty());
+    }
+
+    #[test]
+    fn keys_nothing_reads_are_named() {
+        let text = "[server]\nport = 1\nbogus = 2\n[cluster]\nenabled = true\n[auth]\njwt_secret = \"x\"\nallow_root = false\n[guest_exec]\nenabled = true\n";
+        let mut got = ignored_config_keys(text);
+        got.sort();
+        assert_eq!(got, vec!["auth.jwt_secret", "cluster", "server.bogus"]);
+        assert!(ignored_config_keys("not toml [").is_empty());
+    }
+
     use super::*;
 
     #[test]

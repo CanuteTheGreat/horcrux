@@ -295,7 +295,7 @@ mod tests {
         let r = d.path();
         let user = OLD
             .replace("port = 443", "port = 8443")
-            .replace("level = \"info\"", "level = \"debug\"");
+            .replace("file_logging_enabled = true", "file_logging_enabled = false");
         let new = OLD.replace(
             "[logging]",
             "[logging]\n# new in this version\naccess_style = \"short\"",
@@ -323,7 +323,7 @@ mod tests {
         let live = fs::read_to_string(at(r, "/etc/horcrux/config.toml")).unwrap();
         assert!(
             live.contains("port = 8443")
-                && live.contains("level = \"debug\"")
+                && live.contains("file_logging_enabled = false")
                 && live.contains("access_style")
         );
         assert!(!at(r, "/etc/horcrux/._cfg0000_config.toml").exists());

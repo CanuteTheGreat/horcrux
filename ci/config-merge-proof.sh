@@ -29,7 +29,7 @@ mk() {  # mk ROOT: previous version installed, admin edited
   local r=$1
   mkdir -p "$r/etc/horcrux" "$r/usr/share/horcrux/defaults" "$r/var/lib/horcrux/config-base"
   # the admin: custom port, debug logging, an own comment, a key of their own, and a value the new default also changes (conflict)
-  sed -e 's/^port = 443/port = 8443  # moved off 443 by me/' -e 's/^level = "info"/level = "debug"/' \
+  sed -e 's/^port = 443/port = 8443  # moved off 443 by me/' -e 's/^file_logging_enabled = true/file_logging_enabled = false/' \
       -e 's/^max_connections = 10/max_connections = 25/' "$OLD" > "$r/etc/horcrux/config.toml"
   printf '\n# my own notes\n[my_extra]\nowner = "ops"\n' >> "$r/etc/horcrux/config.toml"
   cp "$OLD" "$r/var/lib/horcrux/config-base/config.toml"
@@ -53,7 +53,7 @@ HORCRUX_SYSROOT=$R "$API" config-merge > "$T/merge.out" || fail "merge failed: $
 L=$R/etc/horcrux/config.toml
 grep -q '^slow_request_ms = 500' "$L" || fail "new key not added"
 grep -q '^port = 8443  # moved off 443 by me' "$L" || fail "the admin's port/comment changed"
-grep -q '^level = "debug"' "$L" || fail "the admin's log level changed"
+grep -q '^file_logging_enabled = false' "$L" || fail "the admin's logging setting changed"
 grep -q '^max_connections = 25' "$L" || fail "conflicting value was not kept"
 grep -q '^# tls_enabled = true' "$L" || fail "removed-upstream key not commented out"
 grep -q '^# my own notes' "$L" && grep -q '^owner = "ops"' "$L" || fail "the admin's own section/comment lost"

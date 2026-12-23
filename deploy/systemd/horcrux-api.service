@@ -10,7 +10,7 @@ User=horcrux
 Group=horcrux
 WorkingDirectory=/opt/horcrux
 Environment="RUST_LOG=info"
-Environment="HORCRUX_CONFIG=/etc/horcrux/horcrux.toml"
+Environment="HORCRUX_CONFIG=/etc/horcrux/config.toml"
 Environment="HORCRUX_DATABASE=/var/lib/horcrux/horcrux.db"
 ExecStartPre=/usr/bin/mkdir -p /var/lib/horcrux/vms
 ExecStartPre=/usr/bin/mkdir -p /var/lib/horcrux/snapshots

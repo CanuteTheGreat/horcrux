@@ -199,18 +199,13 @@ install_config() {
 
     SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && cd .. && pwd)"
 
-    # Install main config
-    if [[ ! -f "$CONFIG_DIR/horcrux.toml" ]]; then
-        cp "$SCRIPT_DIR/deploy/config/horcrux.toml" "$CONFIG_DIR/"
-        chmod 644 "$CONFIG_DIR/horcrux.toml"
-        log_success "Installed: $CONFIG_DIR/horcrux.toml"
-
-        # Generate random JWT secret
-        JWT_SECRET=$(openssl rand -base64 32)
-        sed -i "s/CHANGE_ME_TO_A_RANDOM_SECRET_KEY/$JWT_SECRET/" "$CONFIG_DIR/horcrux.toml"
-        log_success "Generated JWT secret"
+    # Install the startup configuration (the program reads /etc/horcrux/config.toml; no secret lives in it)
+    if [[ ! -f "$CONFIG_DIR/config.toml" ]]; then
+        cp "$SCRIPT_DIR/horcrux-api/config.example.toml" "$CONFIG_DIR/config.toml"
+        chmod 640 "$CONFIG_DIR/config.toml"
+        log_success "Installed: $CONFIG_DIR/config.toml"
     else
-        log_info "Configuration already exists: $CONFIG_DIR/horcrux.toml"
+        log_info "Configuration already exists: $CONFIG_DIR/config.toml"
     fi
 }
 
@@ -306,12 +301,12 @@ print_info() {
     echo -e "${BLUE}API Docs:${NC}    https://localhost/api/docs"
     echo -e "${BLUE}Metrics:${NC}     http://localhost:9090/metrics"
     echo
-    echo -e "${BLUE}Configuration:${NC} $CONFIG_DIR/horcrux.toml"
+    echo -e "${BLUE}Configuration:${NC} $CONFIG_DIR/config.toml"
     echo -e "${BLUE}Data Dir:${NC}      $DATA_DIR"
     echo -e "${BLUE}Logs:${NC}          $LOG_DIR"
     echo
     echo -e "${YELLOW}Next Steps:${NC}"
-    echo "  1. Review configuration: $CONFIG_DIR/horcrux.toml"
+    echo "  1. Review configuration: $CONFIG_DIR/config.toml"
     echo "  2. Create admin user: horcrux auth register"
     echo "  3. Check service status: systemctl status horcrux-api"
     echo "  4. View logs: journalctl -u horcrux-api -f"

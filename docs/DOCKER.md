@@ -145,7 +145,7 @@ environment:
 
 ```bash
 # Copy and edit config
-cp deploy/config.toml.example my-config.toml
+cp horcrux-api/config.example.toml my-config.toml
 vi my-config.toml
 
 # Mount custom config

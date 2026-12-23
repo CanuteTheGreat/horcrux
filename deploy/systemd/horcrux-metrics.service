@@ -11,7 +11,7 @@ User=horcrux
 Group=horcrux
 WorkingDirectory=/opt/horcrux
 Environment="RUST_LOG=info"
-Environment="HORCRUX_CONFIG=/etc/horcrux/horcrux.toml"
+Environment="HORCRUX_CONFIG=/etc/horcrux/config.toml"
 ExecStart=/bin/true
 RemainAfterExit=yes
 StandardOutput=journal

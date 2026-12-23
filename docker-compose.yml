@@ -16,7 +16,7 @@ services:
     volumes:
       - horcrux-data:/var/lib/horcrux
       - horcrux-logs:/var/log/horcrux
-      - ./deploy/config.toml.example:/etc/horcrux/config.toml:ro
+      - ./horcrux-api/config.example.toml:/etc/horcrux/config.toml:ro
     environment:
       - RUST_LOG=info
       - DATABASE_URL=sqlite:///var/lib/horcrux/horcrux.db

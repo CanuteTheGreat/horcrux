@@ -1,6 +1,9 @@
-# Horcrux API Configuration File
-# Copy this file to /etc/horcrux/config.toml or ./config.toml and modify as needed.
-# Environment variables override these settings (see documentation for variable names).
+# Horcrux API startup configuration: things that must be known before the database is open.
+# Install location: /etc/horcrux/config.toml (or $HORCRUX_CONFIG). Every key may be left out; the built-in value is shown.
+# Run-time settings (login groups, rate limits, access log, guest exec, backup throttles, log level, ...) are not kept in this
+# file; change them on the Settings pages or through the API. A key in this file that the program does not read is ignored
+# and named once in the log.
+# Environment variables (HORCRUX_*) override this file; secrets live in the protected env file (/etc/conf.d/horcrux-api), not here.
 
 [server]
 # Host address to bind to
@@ -44,30 +47,10 @@ key_path = "/etc/horcrux/ssl/key.pem"
 # SSL directory for storing certificates
 ssl_dir = "/etc/horcrux/ssl"
 
-[qemu]
-# Pattern for QMP socket path (use {vm_id} as placeholder)
-qmp_socket_pattern = "/var/run/qemu/{vm_id}.qmp"
-# Pattern for monitor socket path (use {vm_id} as placeholder)
-monitor_socket_pattern = "/var/run/qemu-server/{vm_id}.mon"
-# Pattern for serial socket path (use {vm_id} as placeholder)
-serial_socket_pattern = "/var/run/qemu-server/{vm_id}.serial"
-# Directory for QEMU runtime files
-run_dir = "/var/run/qemu-server"
-
 [logging]
-# Log level (trace, debug, info, warn, error)
-level = "info"
 # Directory for log files
 log_dir = "/var/log/horcrux"
 # Path to audit log file
 audit_log = "/var/log/horcrux/audit.log"
 # Enable file logging
 file_logging_enabled = true
-
-[cni]
-# Directory containing CNI binaries
-bin_dir = "/opt/cni/bin"
-# Directory containing CNI configuration files
-conf_dir = "/etc/cni/net.d"
-# Enable CNI features
-enabled = true

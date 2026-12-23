@@ -197,23 +197,15 @@ A live `horcrux-9999.ebuild` is also in `deploy/gentoo/`.
 
 ## Configuration
 
-Edit `/etc/horcrux/config.toml` (example in `deploy/config.toml.example`):
+Edit `/etc/horcrux/config.toml` (startup settings only; example in `horcrux-api/config.example.toml`). Run-time settings are changed in the web UI or through the API, not in this file:
 
 ```toml
 [server]
 host = "0.0.0.0"
 port = 443
-workers = 4
 
-[storage]
-default_pool = "local"
-
-[clustering]
-node_name = "node1"
-cluster_name = "production"
-
-[auth]
-session_timeout = 7200  # 2 hours
+[database]
+url = "sqlite:///var/lib/horcrux/horcrux.db"
 ```
 
 ## Using it

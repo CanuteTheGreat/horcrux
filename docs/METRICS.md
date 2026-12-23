@@ -366,25 +366,8 @@ if let Ok(metrics) = container::get_docker_container_stats(vm_id).await {
 
 ## Configuration
 
-Configure metrics collection in `/etc/horcrux/horcrux.toml`:
-
-```toml
-[monitoring]
-# Node metrics collection interval (seconds)
-node_metrics_interval = 5
-
-# VM/Container metrics collection interval (seconds)
-vm_metrics_interval = 10
-
-# Enable historical metrics storage
-enable_history = false
-
-# Metrics retention period (seconds)
-history_retention = 86400  # 24 hours
-
-# Maximum number of WebSocket clients
-max_ws_clients = 100
-```
+Metrics collection has no keys in `/etc/horcrux/config.toml` (an older version of this page listed a `[monitoring]` section;
+the program never read it, and it is ignored with a log line if it is still in your file). The collection intervals are built in.
 
 ## API Endpoints
 
