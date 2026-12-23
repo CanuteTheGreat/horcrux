@@ -17,6 +17,7 @@ mod components;
 pub mod features;
 pub mod pages;
 pub mod titles;
+pub mod ui2;
 pub mod utils;
 mod webauthn;
 mod websocket;
@@ -64,6 +65,18 @@ fn SessionGate(children: ChildrenFn) -> impl IntoView {
         });
     });
     view! { <Show when=move || allowed.get() fallback=|| ()>{children()}</Show> }
+}
+
+/// The classic dashboard. For a browser that switched v2 on, a classic page that links to `/` loads the v2 overview instead.
+#[component]
+fn ClassicOrV2Home() -> impl IntoView {
+    if ui2::world::enabled() {
+        if let Some(w) = web_sys::window() {
+            let _ = w.location().reload();
+        }
+        return ().into_view();
+    }
+    view! { <Dashboard/> }.into_view()
 }
 
 #[component]
@@ -235,7 +248,7 @@ pub fn App() -> impl IntoView {
             <main class="container" class:login-main=move || use_location().pathname.get() == "/login">
                 <SessionGate>
                 <Routes>
-                    <Route path="/" view=Dashboard/>
+                    <Route path="/" view=ClassicOrV2Home/>
                     <Route path="/vms" view=VmList/>
                     <Route path="/vms/create" view=VmCreate/>
                     <Route path="/vms/gaming/new" view=GamingVmWizard/>
