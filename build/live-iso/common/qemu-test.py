@@ -1479,7 +1479,22 @@ class Runner:
                         time.sleep(2)
                         ok, why = grub_serial_keys(vm, ["s", key], want)
                 self.step("grub-entry-chosen", ok, why)
-                self.step("kernel-boot-started", vm.expect_raw(init_cmds.BOOT_RE, 90))
+                booted = vm.expect_raw(init_cmds.BOOT_RE, 90)
+                if not booted and ok:
+                    # GRUB took the entry but the kernel printed nothing for 90 s (x3 under TCG) (nightly 15579 t1 server-openrc-aarch64
+                    # uefi-usb-auto-ext4-dhcp-openconsole, the first VM of the shard on a cold runner: serial ends at GRUB, no 'Booting'/'Linux version';
+                    # server-headless-zfs-enc right after it booted the same ISO fine). Boot the ISO once more from the same disk state (warm page
+                    # cache); a second silent boot still fails kernel-boot-started exactly as before.
+                    print(f"[WARN] kernel-boot-retry no kernel output after {int(time.time()-t0)}s; restarting the VM once", flush=True)
+                    vm.p.kill()
+                    vm.p.wait()
+                    vm = VM("1-install", self.qemu_args(a.iso, False, nvars), a.out)
+                    kb = Kbd(vm, False)
+                    if vm.expect_raw(r"Serial console \(" + re.escape(ARCHS[a.arch]["serial"]), 120):
+                        time.sleep(2)
+                        ok, why = grub_serial_keys(vm, ["s", key], want)
+                        booted = ok and vm.expect_raw(init_cmds.BOOT_RE, 90)
+                self.step("kernel-boot-started", booted)
             if a.flow == "auto":
                 ok = vm.expect_raw(r"AUTOINSTALL-START", 420)
                 self.step("live-userland-up", ok, "live system booted, answer file found")
@@ -1487,7 +1502,7 @@ class Runner:
                 self.step("live-sshd-off", not b.startswith("SSH-"), f"banner on the live system: {b!r}")
                 bad = vm.expect_raw(r"(ANSWER-FILE-ERROR[^\n]*|No answer file found[^\n]*)", 3, consume=False)
                 self.step("answer-file-accepted", not bad, bad.group(0).decode() if bad else "validated")
-                ok = self.wait_installer(vm, 1700 * (2 if a.fs == "zfs" and SLOW > 1 else 1), stall_retry)   # ZFS under TCG: 2x the budget
+                ok = self.wait_installer(vm, 1700 * (3 if a.fs == "zfs" and SLOW > 1 else 1), stall_retry)   # ZFS under TCG: 3x the budget (nightly 15579 t1 server-openrc-aarch64 server-headless-zfs-enc: still progressing, at the post-copy initramfs host-id rebuild (dracut + lsinitrd), when 2x = 3400 s ran out; a silent guest is still cut by the stall guard)
                 good = bool(ok and b"AUTOINSTALL-OK" in ok.group(0))
                 # a FAILED install names only the command; the command's own output is the lines before it, so print them (run 7208 apple-t2 apply)
                 self.step("installer-finished", good, (ok.group(0).decode() + ("" if good else serial_tail(vm, 40))) if ok else "timeout" + serial_tail(vm))
