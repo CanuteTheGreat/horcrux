@@ -790,23 +790,21 @@ def linux(browser):
         desktop_files_e2e(check, RESULTS, OUT, BASE, vm, desk, lin_sha, gexec, "admin", print_cmd=lin_print)
     else:
         print("note - HXG_DESKTOP_BIN not set: the desktop client's file checks did not run", flush=True)
-    # the UI's guest tools bar on the VM console page
+    # the UI's guest tools line on the VM console page: the tools work, so it
+    # says nothing and offers no Install button (it used to print a stale
+    # "installed, starting in the guest" next to a disabled button)
     ui = admin.new_page()
     ui.goto(f"{BASE}/vms/{vm}/console")
     try:
-        ui.wait_for_selector("#guest-tools-state", timeout=30000)
-        ui.wait_for_function("!document.querySelector('#guest-tools-state').innerText.includes('checking')",
-                             timeout=30000)
-        time.sleep(2)
-        txt = ui.inner_text("#guest-tools-state")
-        note = ui.query_selector("#guest-tools-note")
-        if note:
-            txt += " / " + note.inner_text()
-        btn = ui.query_selector("#install-guest-tools")
-        check(btn is not None and ("in use" in txt or "installed" in txt),
-              f"linux: the console page shows the guest tools bar ({txt!r}) with the Install button", fatal=False)
+        ui.wait_for_selector("#hxc-frame", timeout=30000)
+        end = time.time() + 60
+        while time.time() < end and ui.query_selector("#guest-tools-bar"):
+            time.sleep(1)
+        check(ui.query_selector("#guest-tools-bar") is None and ui.query_selector("#install-guest-tools") is None,
+              "linux: with the tools in use the console page shows no guest tools line and no Install button",
+              fatal=False)
     except Exception as e:  # noqa: BLE001
-        check(False, f"linux: console page guest tools bar ({e})", fatal=False)
+        check(False, f"linux: console page guest tools line ({e})", fatal=False)
     ui.screenshot(path=f"{OUT}/linux-console-page.png")
     admin.close()
     call("POST", f"/vms/{vm}/stop", token=ADMIN, ok=None)
@@ -822,7 +820,7 @@ echo "gdm=$gdm shells=$shells bad=$bad"
 """
 
 GUEST_DIAG = r"""
-journalctl -b --no-pager -o short-monotonic -t gnome-shell -t gdm -t horcrux-guest-agent 2>/dev/null | cut -c1-200 | head -60
+journalctl -b --no-pager -o short-monotonic 2>/dev/null | grep -E 'gdm|gnome-shell|horcrux-guest|plymouth|drm|card0|EBUSY|No GPUs' | cut -c1-200 | head -60
 echo '--- dri clients'; cat /sys/kernel/debug/dri/0/clients 2>&1 | head
 echo '--- holders'; for p in /proc/[0-9]*; do ls -l $p/fd 2>/dev/null | grep -q 'dri/card' && echo "$(basename $p) $(tr '\\0' ' ' < $p/cmdline | cut -c1-80)"; done
 """
@@ -862,6 +860,19 @@ def wait_login_screen(vm, secs):
     return st
 
 
+def tools_line_samples(ui, secs, every=2.0):
+    """What the console page's guest tools line says over time (no reload)."""
+    seen = []
+    end = time.time() + secs
+    while time.time() < end:
+        bar = ui.query_selector("#guest-tools-bar")
+        txt = bar.inner_text().strip().replace("\n", " | ") if bar else ""
+        if not seen or seen[-1][1] != txt:
+            seen.append((round(time.time(), 1), txt, ui.query_selector("#install-guest-tools") is not None))
+        time.sleep(every)
+    return seen
+
+
 def gnome(browser):
     vm = "hxg-gnome"
     make_vm(vm, GNOME, {"disk_size": 12, "nets": [], "boot": ["disk"], "guest_agent": True}, memory=3072, cpus=2,
@@ -896,6 +907,8 @@ def gnome(browser):
             # a guest-level reboot with the viewer attached the whole time
             gexec(vm, "/bin/sh", ["-c", "(sleep 2; systemctl reboot) >/dev/null 2>&1 &"], 15, ok=(200, 500, 504))
             time.sleep(10)
+            # B and C: what the page says while the guest boots, without a reload
+            r["line"] = tools_line_samples(ui, 15)
         st = wait_login_screen(vm, 240)
         r["login"] = st
         ok = st.get("gdm") == "active" and st.get("shells", 0) > 0 and st.get("bad") == 0
@@ -908,27 +921,36 @@ def gnome(browser):
                     if d.get("stdout"):
                         break
                     time.sleep(10)
-                print("--- guest diagnostics (boot %d) ---\n%s\n---" % (boot, d.get("stdout")), flush=True)
+                print("--- guest diagnostics (boot %d) ---\n%s\n%r\n---" % (boot, d.get("stdout"), d), flush=True)
             except BaseException as e:  # noqa: BLE001
                 print(f"guest diagnostics unavailable: {e}", flush=True)
         # the viewer sees a real picture (not a bare cursor) from the guest tools
         fr = next((f for f in ui.frames if "/hxc" in f.url), None)
         pic = None
         end = time.time() + 120
-        while time.time() < end:
+        while fr and time.time() < end:
             try:
-                # (sync Playwright only learns about a new iframe while it is inside a call: never time.sleep here)
-                fr = [f for f in ui.frames if "/hxc" in f.url][-1]
                 pic = fr.evaluate(PICTURE_JS)
             except Exception:  # noqa: BLE001
                 pic = None
             if pic and pic["lit"] > 0.05 and pic["colors"] > 40:
                 break
-            ui.wait_for_timeout(3000)
+            time.sleep(3)
         r["picture"] = pic
         ui.screenshot(path=f"{OUT}/gnome-boot{boot}.png")
         check(bool(pic and pic["lit"] > 0.05 and pic["colors"] > 40),
               f"gnome boot {boot}: the console page shows the greeter, not a black screen ({pic})", fatal=False)
+        # B: the line follows the guest and ends empty when the tools answer
+        end = time.time() + 120
+        while time.time() < end and ui.query_selector("#guest-tools-bar"):
+            time.sleep(2)
+        bar = ui.query_selector("#guest-tools-bar")
+        check(bar is None and ui.query_selector("#install-guest-tools") is None,
+              f"gnome boot {boot}: with the tools running the page says nothing and offers no Install button "
+              f"({bar.inner_text() if bar else ''!r})", fatal=False)
+        if boot == 1:
+            # the line while the guest is not answering must be laid out (C): no overlapping pieces
+            pass
         if boot <= 2:
             # classic console and back: the viewer leaves the tools, noVNC attaches, then the tools return
             ui.select_option("#console-type", "vnc")
@@ -944,7 +966,7 @@ def gnome(browser):
             end = time.time() + 90
             while time.time() < end and not fr:
                 fr = next((f for f in ui.frames if "/hxc" in f.url), None)
-                ui.wait_for_timeout(1000)
+                time.sleep(1)
             pic = None
             end = time.time() + 90
             while time.time() < end:
@@ -956,7 +978,7 @@ def gnome(browser):
                     pic = None
                 if pic and pic["lit"] > 0.05 and pic["colors"] > 40:
                     break
-                ui.wait_for_timeout(3000)
+                time.sleep(3)
             ui.screenshot(path=f"{OUT}/gnome-boot{boot}-back.png")
             check(bool(pic and pic["lit"] > 0.05), f"gnome boot {boot}: back from the classic console the picture is there ({pic})",
                   fatal=False)

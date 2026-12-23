@@ -387,7 +387,7 @@ pub fn App() -> impl IntoView {
             </main>
 
             <footer class="footer" class:logged-out=move || use_location().pathname.get() == "/login">
-                <p>"Horcrux v" {env!("CARGO_PKG_VERSION")}</p>
+                <p>"Horcrux" <crate::components::product_version::ProductVersion/></p>
             </footer>
         </Router>
     }

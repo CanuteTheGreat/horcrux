@@ -83,6 +83,26 @@ fn read_trim(p: &Path) -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
+/// The version of Horcrux itself as the package manager knows it
+/// (`horcrux-bin-0.1.0_p202612220658` -> `0.1.0_p202612220658`; the
+/// source-built `horcrux`; `horcrux` / `horcrux-bin` under dpkg). A build
+/// that is not installed as a package (a development run, a container) has
+/// only the crate version, which is then the one true version.
+pub fn horcrux_version(root: &Path, portage: bool, apt: bool) -> String {
+    let pkg = if portage {
+        ["app-emulation/horcrux-bin", "app-emulation/horcrux"]
+            .iter()
+            .find_map(|a| pt::installed(root, a).into_iter().next())
+    } else if apt {
+        ["horcrux", "horcrux-bin"]
+            .iter()
+            .find_map(|p| dpkg_version(p))
+    } else {
+        None
+    };
+    pkg.unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string())
+}
+
 pub fn gather(root: &Path, portage: bool, apt: bool) -> Versions {
     let line = super::kernel_line::load().line;
     let components = COMPONENTS
@@ -133,7 +153,7 @@ pub fn gather(root: &Path, portage: bool, apt: bool) -> Versions {
         })
         .collect();
     Versions {
-        horcrux: env!("CARGO_PKG_VERSION").into(),
+        horcrux: horcrux_version(root, portage, apt),
         package_db: if portage {
             "portage"
         } else if apt {
@@ -146,6 +166,13 @@ pub fn gather(root: &Path, portage: bool, apt: bool) -> Versions {
     }
 }
 
+/// `GET /api/version` (no login: the footer and the sign-in page show it).
+pub async fn public_version() -> Json<serde_json::Value> {
+    let portage = rooted("var/db/pkg").is_dir();
+    let apt = !portage && which("dpkg-query").is_some();
+    Json(serde_json::json!({ "version": horcrux_version(&sysroot(), portage, apt) }))
+}
+
 async fn versions() -> Json<Versions> {
     let portage = rooted("var/db/pkg").is_dir();
     let apt = !portage && which("dpkg-query").is_some();
@@ -156,6 +183,26 @@ async fn versions() -> Json<Versions> {
 mod tests {
     use super::super::portage_tree::tests::vdb;
     use super::*;
+
+    #[test]
+    fn horcrux_version_is_the_installed_package() {
+        let t = tempfile::tempdir().unwrap();
+        // no package: the crate version
+        assert_eq!(
+            horcrux_version(t.path(), true, false),
+            env!("CARGO_PKG_VERSION")
+        );
+        vdb(
+            t.path(),
+            "app-emulation/horcrux-bin",
+            "0.1.0_p202612220658",
+            "",
+        );
+        assert_eq!(
+            horcrux_version(t.path(), true, false),
+            "0.1.0_p202612220658"
+        );
+    }
 
     #[test]
     fn versions_come_from_the_vdb_with_running_facts() {

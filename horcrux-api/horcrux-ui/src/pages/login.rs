@@ -428,7 +428,7 @@ pub fn Login() -> impl IntoView {
                             "Sign in with your system (Linux) user name and password."
                         </p>
                     </Show>
-                    <p class="version">"Version " {env!("CARGO_PKG_VERSION")}</p>
+                    <p class="version">"Version " <crate::components::product_version::ProductVersion bare=true/></p>
                 </div>
             </div>
         </div>

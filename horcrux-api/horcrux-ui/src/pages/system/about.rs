@@ -6,9 +6,6 @@
 use leptos::*;
 use leptos_router::A;
 
-/// Version of this UI build (the workspace version the UI crate inherits).
-pub const UI_VERSION: &str = env!("CARGO_PKG_VERSION");
-
 /// Where the UI serves the generated license inventory from (same origin, no auth needed).
 pub const LICENSES_PATH: &str = "/THIRD-PARTY-LICENSES.txt";
 
@@ -28,7 +25,7 @@ pub fn AboutPage() -> impl IntoView {
                 <h1>"About Horcrux"</h1>
             </div>
             <p class="help-text">
-                "Horcrux is free software (GPL-3.0). This is web UI version " <strong>{UI_VERSION}</strong> "."
+                "Horcrux is free software (GPL-3.0). This is version " <strong><crate::components::product_version::ProductVersion bare=true/></strong> "."
             </p>
             <VersionsCard/>
             <div class="card">
