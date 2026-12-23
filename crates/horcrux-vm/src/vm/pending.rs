@@ -1178,6 +1178,41 @@ impl VmManager {
         Ok((cfg, Some(r)))
     }
 
+    /// Put a snapshot's saved settings back (CPUs, memory, hardware): live where
+    /// QEMU takes it, otherwise pending for the next start. The name, the disk
+    /// list and the host-side switches (protection, lock, hook script, remote
+    /// play) stay as they are.
+    pub async fn restore_settings(
+        &self,
+        id: &str,
+        saved: &VmConfig,
+        by: Option<String>,
+    ) -> Result<ChangesResult> {
+        let (cur, running) = self.vm_running(id).await?;
+        let cur = if running || cur.hardware.adv.pending.is_empty() {
+            cur
+        } else {
+            self.fold_pending(id).await?
+        };
+        let mut want = saved.clone();
+        want.hardware.adv.pending.clear();
+        want.hardware.tpm_state_expected = cur.hardware.tpm_state_expected;
+        let keep_as_is = [
+            "hardware.adv.protection",
+            "hardware.adv.lock",
+            "hardware.adv.hookscript",
+            "hardware.adv.remote_play",
+        ];
+        let set: BTreeMap<String, Value> = diff(&flatten(&cur), &flatten(&want))
+            .into_iter()
+            .filter(|(k, _)| {
+                (k == "cpus" || k == "memory" || k.starts_with("hardware."))
+                    && !keep_as_is.contains(&k.as_str())
+            })
+            .collect();
+        self.apply_changes(id, set, false, by).await
+    }
+
     /// At the start of a VM's QEMU: merge what waited. Returns one line per
     /// applied change (for the start task's log). Values that no longer
     /// validate are dropped, never a failed start.

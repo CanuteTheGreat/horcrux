@@ -2720,28 +2720,70 @@ fn snapshot_of_vm(
 #[derive(serde::Deserialize)]
 struct RestoreSnapshotRequest {
     restore_memory: Option<bool>,
+    /// Put the VM's saved settings back too (default: yes when the snapshot
+    /// holds them).
+    restore_settings: Option<bool>,
+}
+
+/// What a rollback did, in words the UI shows as they are.
+#[derive(serde::Serialize)]
+struct RestoreOutcome {
+    disks: bool,
+    settings: bool,
+    memory: bool,
+    summary: String,
+    settings_note: Option<String>,
+    /// Settings that took effect at once / that wait for the next start.
+    settings_applied: Vec<String>,
+    settings_pending_restart: Vec<String>,
 }
 
 async fn restore_vm_snapshot(
     State(state): State<Arc<AppState>>,
     Path((vm_id, snapshot_id)): Path<(String, String)>,
+    user: Option<axum::Extension<middleware::auth::AuthUser>>,
     Json(req): Json<RestoreSnapshotRequest>,
-) -> Result<StatusCode, ApiError> {
+) -> Result<Json<RestoreOutcome>, ApiError> {
+    let by = user.map(|axum::Extension(u)| u.username);
     let snapshot_manager = state.snapshot_manager.read().await;
     snapshot_of_vm(&snapshot_manager, &vm_id, &snapshot_id)?;
+    let snap = snapshot_manager
+        .get_snapshot(&snapshot_id)
+        .cloned()
+        .ok_or_else(|| ApiError::NotFound(format!("Snapshot {snapshot_id} not found")))?;
+    let with_ram = snap.vm_state == vm::snapshot::VmSnapshotState::Running;
+    let running = vm::qemu::QemuManager::process_running(&vm_id);
+    let wants_settings = req.restore_settings.unwrap_or(true);
+    let settings = wants_settings && snap.settings_saved;
+    let restore_memory = req.restore_memory.unwrap_or(false);
+
+    // A STOPPED VM gets its settings first: a RAM snapshot is loaded into a
+    // QEMU started with them, and a refused setting leaves everything as it
+    // was instead of rolling the disks back alone.
+    let mut applied = Vec::new();
+    let mut waiting = Vec::new();
+    if settings && !running {
+        let r = state
+            .vm_manager
+            .restore_settings(&vm_id, &snap.config_backup, by.clone())
+            .await
+            .map_err(|e| {
+                ApiError::Conflict(format!(
+                    "Nothing was rolled back: the saved settings cannot be put back ({e}). \
+                     Roll back with restore_settings=false to restore the disks only."
+                ))
+            })?;
+        applied = r.applied;
+        waiting = r.pending_restart;
+    }
 
     // A snapshot with saved RAM of a STOPPED VM: like Proxmox, the rollback
     // brings the VM back exactly where the snapshot was taken (running).
     // `loadvm` needs a running QEMU, so the VM is started on its disks
     // first, then the RAM state is loaded. Without restore_memory (or for
     // a disk-only snapshot) a stopped VM gets its disks rolled back only.
-    let with_ram = snapshot_manager
-        .get_snapshot(&snapshot_id)
-        .is_some_and(|s| s.vm_state == vm::snapshot::VmSnapshotState::Running);
-    if req.restore_memory.unwrap_or(false)
-        && with_ram
-        && !vm::qemu::QemuManager::process_running(&vm_id)
-    {
+    let memory;
+    if restore_memory && with_ram && !running {
         drop(snapshot_manager);
         state.vm_manager.start_vm(&vm_id).await?;
         let snapshot_manager = state.snapshot_manager.read().await;
@@ -2749,15 +2791,67 @@ async fn restore_vm_snapshot(
             .restore_snapshot(&snapshot_id, true)
             .await
             .map_err(ApiError::from)?;
-        return Ok(StatusCode::OK);
+        memory = true;
+    } else {
+        snapshot_manager
+            .restore_snapshot(&snapshot_id, restore_memory)
+            .await
+            .map_err(ApiError::from)?;
+        memory = with_ram && running;
+        drop(snapshot_manager);
     }
 
-    snapshot_manager
-        .restore_snapshot(&snapshot_id, req.restore_memory.unwrap_or(false))
-        .await
-        .map_err(ApiError::from)?;
+    // A RUNNING VM: the RAM state is loaded first (it must match the
+    // hardware it was saved with), then the settings follow, live or pending.
+    if settings && running {
+        let r = state
+            .vm_manager
+            .restore_settings(&vm_id, &snap.config_backup, by)
+            .await?;
+        applied = r.applied;
+        waiting = r.pending_restart;
+    }
 
-    Ok(StatusCode::OK)
+    let mut parts = vec!["disks"];
+    if settings {
+        parts.push("settings");
+    }
+    if memory {
+        parts.push("memory");
+    }
+    let mut summary = match parts.as_slice() {
+        ["disks"] => "Rolled back disks only".to_string(),
+        [a, b] => format!("Rolled back {a} and {b}"),
+        [a, b, c] => format!("Rolled back {a}, {b} and {c}"),
+        _ => "Rolled back".to_string(),
+    };
+    if !waiting.is_empty() {
+        summary.push_str(&format!(
+            " ({} setting{} apply after the VM is started again)",
+            waiting.len(),
+            if waiting.len() == 1 { "" } else { "s" }
+        ));
+    }
+    let settings_note = if settings {
+        None
+    } else if !snap.settings_saved {
+        Some(
+            "This snapshot was taken before settings were saved with snapshots; \
+             CPUs, memory and hardware stay as they are now."
+                .to_string(),
+        )
+    } else {
+        Some("Settings were left as they are now, as asked.".to_string())
+    };
+    Ok(Json(RestoreOutcome {
+        disks: true,
+        settings,
+        memory,
+        summary,
+        settings_note,
+        settings_applied: applied,
+        settings_pending_restart: waiting,
+    }))
 }
 
 async fn get_vm_snapshot_tree(

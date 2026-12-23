@@ -1298,8 +1298,17 @@ pub async fn create_snapshot(
 }
 
 /// Restore a snapshot
-pub async fn restore_snapshot(vm_id: &str, snapshot_id: &str) -> Result<(), ApiError> {
+pub async fn restore_snapshot(vm_id: &str, snapshot_id: &str) -> Result<RestoreOutcome, ApiError> {
     restore_snapshot_with(vm_id, snapshot_id, false).await
+}
+
+/// What a rollback did (`summary` is shown as it is, never a fixed "rolled back").
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct RestoreOutcome {
+    #[serde(default)]
+    pub summary: String,
+    #[serde(default)]
+    pub settings_note: Option<String>,
 }
 
 /// Restore a snapshot; `restore_memory`: a RAM snapshot of a stopped VM
@@ -1308,8 +1317,8 @@ pub async fn restore_snapshot_with(
     vm_id: &str,
     snapshot_id: &str,
     restore_memory: bool,
-) -> Result<(), ApiError> {
-    post_json_no_response(
+) -> Result<RestoreOutcome, ApiError> {
+    post_json(
         &format!("/vms/{}/snapshots/{}/restore", vm_id, snapshot_id),
         &serde_json::json!({ "restore_memory": restore_memory }),
     )
@@ -3390,6 +3399,9 @@ pub struct VmSnapshot {
     /// (qcow2 internal snapshots share their disk clusters with the image).
     pub state_bytes: u64,
     pub children: Vec<String>,
+    /// A rollback also puts the VM's settings (CPUs, memory, hardware)
+    /// back; false = a snapshot from before that: disks only.
+    pub settings_saved: bool,
 }
 
 impl VmSnapshot {
@@ -3427,6 +3439,8 @@ struct VmSnapshotWire {
     vm_state: String,
     #[serde(default)]
     vm_state_bytes: u64,
+    #[serde(default)]
+    settings_saved: bool,
 }
 
 impl From<VmSnapshotWire> for VmSnapshot {
@@ -3446,6 +3460,7 @@ impl From<VmSnapshotWire> for VmSnapshot {
             memory_included: memory,
             state_bytes: w.vm_state_bytes,
             children: Vec::new(),
+            settings_saved: w.settings_saved,
         }
     }
 }
@@ -3460,6 +3475,9 @@ pub struct CreateSnapshotRequest {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RestoreSnapshotRequest {
     pub restore_memory: Option<bool>,
+    /// None = the server's default (restore the saved settings when there are some).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub restore_settings: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -3661,7 +3679,7 @@ pub async fn restore_vm_snapshot(
     vm_id: &str,
     snapshot_id: &str,
     request: RestoreSnapshotRequest,
-) -> Result<(), ApiError> {
+) -> Result<RestoreOutcome, ApiError> {
     post_json(
         &format!("/vms/{}/snapshots/{}/restore", vm_id, snapshot_id),
         &request,

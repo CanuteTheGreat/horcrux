@@ -33,6 +33,12 @@ pub struct VmSnapshot {
     /// Size of that saved VM state in bytes (`qemu-img info` vm-state-size).
     #[serde(default)]
     pub vm_state_bytes: u64,
+    /// `config_backup` is the VM's complete settings at snapshot time (CPUs,
+    /// memory, hardware) and a rollback restores them with the disks.
+    /// False for snapshots taken before that was true: those roll back
+    /// disks only, and the API says so.
+    #[serde(default)]
+    pub settings_saved: bool,
 }
 
 /// VM state at snapshot time
@@ -166,9 +172,15 @@ impl VmSnapshotManager {
             vm_state,
             disk_snapshots,
             memory_snapshot,
-            config_backup: vm_config.clone(),
+            config_backup: {
+                // Edits waiting for the next start are not part of the VM yet.
+                let mut c = vm_config.clone();
+                c.hardware.adv.pending.clear();
+                c
+            },
             memory_included,
             vm_state_bytes,
+            settings_saved: true,
         };
 
         // The TPM state is part of a disk-only snapshot (a RAM snapshot
@@ -1247,6 +1259,7 @@ mod tests {
             config_backup: vm_config,
             memory_included: false,
             vm_state_bytes: 0,
+            settings_saved: true,
         };
 
         let tree_node = SnapshotTreeNode {
@@ -1743,6 +1756,7 @@ mod tests {
                 config_backup: vm.clone(),
                 memory_included: false,
                 vm_state_bytes: 0,
+                settings_saved: true,
             },
         );
         (m, vm.disks[0].path.clone())

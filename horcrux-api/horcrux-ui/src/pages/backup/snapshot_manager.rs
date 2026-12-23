@@ -246,6 +246,7 @@ pub fn SnapshotManagerPage() -> impl IntoView {
             {
                 let request = RestoreSnapshotRequest {
                     restore_memory: Some(true),
+                    restore_settings: None,
                 };
 
                 spawn_local(async move {

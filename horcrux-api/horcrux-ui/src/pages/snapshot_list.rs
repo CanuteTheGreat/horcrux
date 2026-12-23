@@ -153,13 +153,23 @@ pub fn SnapshotList() -> impl IntoView {
     };
 
     // Messages name the snapshot and its VM (users never see snapshot ids).
-    let restore_snapshot = move |vm_id: String, snapshot_id: String, name: String, ram: bool| {
+    let restore_snapshot = move |vm_id: String,
+                                 snapshot_id: String,
+                                 name: String,
+                                 ram: bool,
+                                 settings_saved: bool| {
         let vm = vm_name(&vm_id);
         let running = vms.with(|v| {
             v.iter()
                 .any(|x| x.id == vm_id && x.status == horcrux_common::VmStatus::Running)
         });
         let mut q = restore_question(&vm, &name);
+        // Say up front what comes back: the settings only for snapshots that hold them.
+        q.push_str(if settings_saved {
+            " The VM's settings (CPUs, memory, hardware) go back as well."
+        } else {
+            " This snapshot was taken before settings were saved with snapshots: only the disks go back; CPUs, memory and hardware stay as they are now."
+        });
         if ram && !running {
             q.push_str(" The snapshot holds the VM's memory: the VM is started and resumes where the snapshot was taken.");
         } else if !ram && running {
@@ -170,7 +180,16 @@ pub fn SnapshotList() -> impl IntoView {
             set_error.set(None);
             spawn_local(async move {
                 match api::restore_snapshot_with(&vm_id, &snapshot_id, ram).await {
-                    Ok(_) => set_notice.set(Some(format!("{vm} rolled back to snapshot {name}"))),
+                    // The server says what was rolled back ("disks only", "disks and settings").
+                    Ok(o) => set_notice.set(Some(format!(
+                        "{vm}, snapshot {name}: {}.{}",
+                        if o.summary.is_empty() {
+                            "Rolled back"
+                        } else {
+                            &o.summary
+                        },
+                        o.settings_note.map(|n| format!(" {n}")).unwrap_or_default()
+                    ))),
                     Err(e) => set_error.set(Some(format!(
                         "Rolling {vm} back to {name} failed: {}",
                         e.message
@@ -334,9 +353,11 @@ pub fn SnapshotList() -> impl IntoView {
                                     let parent = parent_label(&list, &snapshot);
                                     let name_restore = snapshot.name.clone();
                                     let ram_restore = snapshot.memory_included;
+                                    let settings_restore = snapshot.settings_saved;
                                     let name_delete = snapshot.name.clone();
                                     let vm_id_restore = snapshot.vm_id.clone();
                                     let snapshot_id_restore = snapshot.id.clone();
+                                    let settings_restore = snapshot.settings_saved;
                                     let vm_id_delete = snapshot.vm_id.clone();
                                     let snapshot_id_delete = snapshot.id.clone();
                                     let vm_href = format!("/vms/{}", snapshot.vm_id);
@@ -363,7 +384,7 @@ pub fn SnapshotList() -> impl IntoView {
                                                 <button
                                                     class="btn btn-sm btn-primary"
                                                     title="Roll the VM back to this snapshot"
-                                                    on:click=move |_| restore_snapshot(vm_id_restore.clone(), snapshot_id_restore.clone(), name_restore.clone(), ram_restore)
+                                                    on:click=move |_| restore_snapshot(vm_id_restore.clone(), snapshot_id_restore.clone(), name_restore.clone(), ram_restore, settings_restore)
                                                 >"Restore"</button>
                                                 <button
                                                     class="btn btn-sm btn-danger"
