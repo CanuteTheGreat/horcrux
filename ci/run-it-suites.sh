@@ -12,7 +12,14 @@
 # Every suite runs even if an earlier one failed; the script fails if any did.
 set -uo pipefail
 
-list=$(cargo test "$@" -p horcrux-api --test it -- --list --format terse) || exit 1
+# HX_IT_BIN=<path of the prebuilt `it` test executable> runs that binary instead of `cargo test` (the Test shards
+# take the binary from the build job's artifact). cargo runs a test binary with the package directory as cwd, so the
+# binary does too (HX_IT_CWD, default horcrux-api).
+if [ -n "${HX_IT_BIN:-}" ]; then
+    list=$(cd "${HX_IT_CWD:-horcrux-api}" && "$HX_IT_BIN" --list --format terse) || exit 1
+else
+    list=$(cargo test "$@" -p horcrux-api --test it -- --list --format terse) || exit 1
+fi
 suites=$(echo "$list" | awk -F': ' '$2 == "test" { split($1, p, "::"); print p[1] }' | sort -u)
 [ -n "$suites" ] || { echo "no tests found in horcrux-api --test it" >&2; exit 1; }
 
@@ -24,8 +31,13 @@ for s in $suites; do
     # A suite that hangs (run 15251: two alert_silence tests ran for 2.5 h) must fail
     # alone instead of holding the job; timeout signals the whole process group, so
     # the servers the tests spawned die with it.
-    timeout -k 30 "${HX_SUITE_TIMEOUT:-20m}" \
-        cargo test "$@" -p horcrux-api --test it -- --exact $names || failed="$failed $s"
+    if [ -n "${HX_IT_BIN:-}" ]; then
+        timeout -k 30 "${HX_SUITE_TIMEOUT:-20m}" \
+            bash -c 'cd "${HX_IT_CWD:-horcrux-api}" && exec "$HX_IT_BIN" --exact "$@"' _ $names || failed="$failed $s"
+    else
+        timeout -k 30 "${HX_SUITE_TIMEOUT:-20m}" \
+            cargo test "$@" -p horcrux-api --test it -- --exact $names || failed="$failed $s"
+    fi
     echo "::endgroup::"
 done
 if [ -n "$failed" ]; then

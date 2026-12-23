@@ -392,25 +392,11 @@ jobs:
         if: always()
         run: bash "$GITHUB_WORKSPACE/ci/mem-probe.sh" report
 
-  test:
-    name: Test
+  build-api:
+    name: Build test binaries (API + integration suite, once)
     runs-on: linux-cross-x86_64
-    timeout-minutes: 150  # a hung job must fail, not hold the serialized main queue (run 15251: Test hung 2.5 h). Run 15387 (2026-12-21) was clipped at 120 min while every test still passed: cargo build 13m + test-profile build 36m, then the suites and e2e ran 65 min and were in VM networking e2e. The suite grew past 120; 150 gives headroom, a true hang still fails. Green Test now takes 72-83 min (runs 3908-3948 list); 90 clipped two healthy runs at 90 min
-    # Pin to a multi-arch tag (not a single-platform sha256 digest) so
-    # this job succeeds regardless of which x86_64-labeled runner picks
-    # it up. Confirmed 2026-10-04: a second runner registered under the
-    # x86_64 label (id 74716d47, version:dev) explicitly requests
-    # platform=linux/arm64 for its job containers, but the runner-default
-    # image is pinned by sha256 digest to a single-platform (amd64-only)
-    # manifest, so "docker create" fails with "image ... does not provide
-    # the specified platform (linux/arm64)" every time that runner wins
-    # the race against the working the emulated runner host runner (~every other run).
-    # act-26.04 is a real multi-arch manifest list, so either runner can
-    # pull the variant matching whatever platform it actually requests.
-    # Memory (2026-11-06): sampled anon peak 5.4-5.5 GiB (all-features test build + k3s/LDAP/QEMU tests), so
-    # this job needs the 7g runner cap. A job's own container.options --memory can only be <= the runner's
-    # (forgejo-runner rejects a larger one), so this line is a statement of need: never lower the
-    # linux-cross runner cap below 7g while this job is on that label.
+    # Compiles the API and the integration-test binaries once; the Test shards run them (2026-12-22: the one Test job
+    # compiled and ran everything in sequence, 77-91 min). Not behind Check (it runs beside it).
     container:
       image: catthehacker/ubuntu:act-26.04
       # apparmor=unconfined (2026-11-12): on rw-man-03 (Docker + AppArmor on the 7.0 kernel) the
@@ -421,29 +407,9 @@ jobs:
       # tests that signal their own children (tasks stop, HA fence); rw-man-02/06 pass. Job
       # containers already get the host docker socket, so the profile protects nothing here.
       options: --memory=7g --memory-swap=7g --cpus=3 --security-opt apparmor=unconfined
-    needs: [check, plan]
+    needs: [plan]
     if: needs.plan.outputs.dup != 'true' && needs.plan.outputs.rust != 'false' && needs.plan.outputs.tier != 'light'
-    # Memory (2026-10-17): linux-cross job containers are capped at 9g
-    # (rw-man-0x forgejo-runner-crosscompile, capacity 2 x 9g). Run 478's
-    # `cargo test --all-features --workspace` hit that cgroup limit: the
-    # kernel OOM-killed rustc building the horcrux-api test binary
-    # (3.7 GB RSS, debuginfo=2) while 7 other crates compiled beside it
-    # and the API server was already running in the same container.
-    # line-tables-only keeps file:line in panic backtraces but drops the
-    # full DWARF that dominates rustc/linker memory for this crate; 4
-    # parallel rustc processes leave headroom under the cap. Job-level so
-    # the server build, the test build and the --no-run lookups all share
-    # one profile and nothing is rebuilt between steps.
-    #
-    # 2026-10-26: the job's cgroup is now 6 GiB (mem-probe: "limit
-    # 6442450944") and the all-features test build peaked at 6.00 GiB / 5.7
-    # anon with 4 rustc in parallel (run 6711: the SDN step's `cargo test
-    # --no-run` was killed, exit 101, no compiler output because stderr is
-    # discarded there). 2 parallel rustc keep the peak ~1.5 GiB lower.
-    # 2026-10-29: run 1056's SDN step (`--workspace --no-run`) was SIGKILLed
-    # (OOM, 6.00 GiB cgroup peak) while rustc rebuilt the horcrux-api lib test
-    # under workspace feature unification beside another rustc. Those three
-    # --no-run lookups therefore use CARGO_BUILD_JOBS=1 (one rustc at a time).
+    timeout-minutes: 60
     env:
       CARGO_BUILD_JOBS: "2"
       HX_RUN_TAG: ${{ github.run_id }}-${{ github.job }}-${{ github.run_attempt }}   # run-scoped sibling container/network/volume names: exact cleanup, no collision with other jobs
@@ -523,10 +489,399 @@ jobs:
           bash "$GITHUB_WORKSPACE/ci/mem-probe.sh" mark "Build horcrux-api server (for integration tests)"
           cargo build --all-features -p horcrux-api --bin horcrux-api
 
+      - name: Build the integration-test binaries (it, nightly_realistic_tests)
+        run: |
+          bash "$GITHUB_WORKSPACE/ci/mem-probe.sh" mark "Build integration-test binaries"
+          CARGO_BUILD_JOBS=1 cargo test --all-features -p horcrux-api --test it --test nightly_realistic_tests --no-run --message-format=json > /tmp/api-tests.json 2> /tmp/api-tests.err \
+            || { echo "test build failed; cargo stderr tail:"; tail -60 /tmp/api-tests.err; false; }
+          tail -3 /tmp/api-tests.err
+          mkdir -p hxbins-api
+          cp target/debug/horcrux-api hxbins-api/horcrux-api
+          python3 ci/hx-bins.py collect hxbins-api api /tmp/api-tests.json
+          ls -l hxbins-api | head -20; du -sh hxbins-api
+      - name: Publish the binaries for the Test shards (hx-bins-api)
+        uses: actions/upload-artifact@v3
+        with:
+          name: hx-bins-api
+          path: hxbins-api
+          retention-days: 1
+          if-no-files-found: error
+      - name: Doc tests (horcrux-api)
+        run: |
+          bash "$GITHUB_WORKSPACE/ci/mem-probe.sh" mark "Doc tests (horcrux-api)"
+          cargo test --all-features -p horcrux-api --doc
+      - name: Memory probe report
+        if: always()
+        run: bash "$GITHUB_WORKSPACE/ci/mem-probe.sh" report
+
+  build-ws:
+    name: Build test binaries (workspace, once)
+    runs-on: linux-cross-x86_64
+    # Compiles the workspace test binaries (the UI contract test, horcrux-vm, horcrux-turn, every other crate) once for the Test shards.
+    container:
+      image: catthehacker/ubuntu:act-26.04
+      # apparmor=unconfined (2026-11-12): on rw-man-03 (Docker + AppArmor on the 7.0 kernel) the
+      # step processes (docker exec) run as `docker-default//&unconfined` while processes the
+      # tests spawn can carry plain `docker-default`, and the kernel then denies signals between
+      # them (audit: operation=signal DENIED, peer=docker-default//&unconfined; `kill` printed
+      # "Permission denied"). Runs 2106/2115 (runner rw-man-03-burst) failed exactly two unit
+      # tests that signal their own children (tasks stop, HA fence); rw-man-02/06 pass. Job
+      # containers already get the host docker socket, so the profile protects nothing here.
+      options: --memory=7g --memory-swap=7g --cpus=3 --security-opt apparmor=unconfined
+    needs: [plan]
+    if: needs.plan.outputs.dup != 'true' && needs.plan.outputs.rust != 'false' && needs.plan.outputs.tier != 'light'
+    timeout-minutes: 60
+    env:
+      CARGO_BUILD_JOBS: "2"
+      HX_RUN_TAG: ${{ github.run_id }}-${{ github.job }}-${{ github.run_attempt }}   # run-scoped sibling container/network/volume names: exact cleanup, no collision with other jobs
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Memory probe start
+        run: bash "$GITHUB_WORKSPACE/ci/mem-probe.sh" start
+
+      - name: Install Rust toolchain
+        uses: https://github.com/dtolnay/rust-toolchain@stable
+
+      - name: Install build tools
+        # qemu-system-x86 / qemu-utils give the integration suite real
+        # qemu-img and qemu-system-x86_64 binaries: without them, VM
+        # creation (qemu-img), storage-pool/snapshot validation, and
+        # VM start (needed for the console/VNC tests) all fail even
+        # though the server itself starts fine.
+        #
+        # console_tests.rs boots real VMs and speaks VNC, SPICE (with
+        # audio + usbredir channels) and serial to them: SPICE and the
+        # SPICE audio backend are separate module packages on Ubuntu 24.04+
+        # (built into qemu-system-x86 on older releases), and qxl needs
+        # its VGA BIOS from the qemu firmware packages.
+        run: |
+          bash "$GITHUB_WORKSPACE/ci/mem-probe.sh" mark "Install build tools"
+          bash "$GITHUB_WORKSPACE/ci/apt-install.sh" build-essential clang qemu-utils  # index refresh with mirror retry
+          spice_mods=""
+          if apt-cache show qemu-system-modules-spice >/dev/null 2>&1; then
+            spice_mods="qemu-system-modules-spice"
+          fi
+          sudo apt-get install -y -o Acquire::Retries=5 -o Acquire::http::Timeout=20 build-essential clang mold libvirt-dev libpam0g-dev qemu-system-x86 qemu-system-arm qemu-utils qemu-guest-agent zstd cmake libasound2-dev $spice_mods
+          # Fail here, not deep in a test, if this QEMU can't do SPICE.
+          qemu-system-x86_64 --version
+          qemu-system-x86_64 -audiodev help | grep -qx spice || { echo "qemu-system-x86_64 lacks SPICE (no spice audiodev)" >&2; exit 1; }
+          # NAS > S3 Gateway: a real MinIO-compatible server + MinIO client
+          # for the server started below (api_contract s3_gateway_* test).
+          bash ci/install-s3-gateway.sh
+
+      - name: Ensure Node.js is present (self-heal)
+        # catthehacker/ubuntu:act-26.04 job containers on the the emulated runner host
+        # runner are reused across runs rather than recreated per-job, and
+        # node has been observed vanishing mid-job (after an apt-get
+        # install of unrelated packages) between 2026-10-04 and
+        # 2026-10-05, breaking every JS action (actions/cache,
+        # actions/checkout's post step) for the rest of the job. Root
+        # cause is the runner's container lifecycle (outside this repo);
+        # self-heal cheaply here rather than fail the whole job.
+        run: |
+          bash "$GITHUB_WORKSPACE/ci/mem-probe.sh" mark "Ensure Node.js is present (self-heal)"
+          if ! command -v node >/dev/null 2>&1; then
+            echo "::warning::node missing from job container PATH - reinstalling"
+            sudo apt-get update -qq
+            sudo apt-get install -y nodejs
+          fi
+          node --version
+
+      - name: Cache cargo registry
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-${{ runner.arch }}-cargo-test-v2-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-${{ runner.arch }}-cargo-test-v2-
+
+      - name: Shared build cache (rw-build-cache)
+        continue-on-error: true
+        run: |
+          if [ -n '${{ vars.RW_CACHE_PIN }}' ] && [ -n '${{ vars.RW_CACHE_HUB_HTTPS }}' ] && curl -fsS -m 10 -k --pinnedpubkey '${{ vars.RW_CACHE_PIN }}' 'https://${{ vars.RW_CACHE_HUB_HTTPS }}/ci/env.sh' -o /tmp/rw-cache-env.sh; then
+            RW_CACHE_PIN='${{ vars.RW_CACHE_PIN }}' RW_CACHE_HUB_HTTPS='${{ vars.RW_CACHE_HUB_HTTPS }}' RW_CACHE_WANT=rust RW_CACHE_EXPORT=1 . /tmp/rw-cache-env.sh || true
+          else echo "rw-build-cache: env.sh not fetched (unverified), building uncached"; fi
+      - name: Build the workspace test binaries
+        run: |
+          bash "$GITHUB_WORKSPACE/ci/mem-probe.sh" mark "Build workspace test binaries"
+          # the same three commands the e2e steps used to run (and re-run) one by one: all-features workspace without the API crate,
+          # the horcrux-vm lib test (default features, macvtap e2e) and the pktinfo_netns test (console relay e2e)
+          for spec in "ws:--all-features --workspace --exclude horcrux-api" "vm:-p horcrux-vm --lib" "turn:-p horcrux-turn --test pktinfo_netns"; do
+            label=${spec%%:*}; args=${spec#*:}
+            # shellcheck disable=SC2086
+            cargo test $args --no-run --message-format=json > "/tmp/ws-$label.json" 2> "/tmp/ws-$label.err" \
+              || { echo "$label test build failed; cargo stderr tail:"; tail -60 "/tmp/ws-$label.err"; exit 1; }
+            tail -2 "/tmp/ws-$label.err"
+            python3 ci/hx-bins.py collect hxbins-ws "$label" "/tmp/ws-$label.json"
+          done
+          ls -l hxbins-ws | head -50; du -sh hxbins-ws
+      - name: Publish the binaries for the Test shards (hx-bins-ws)
+        uses: actions/upload-artifact@v3
+        with:
+          name: hx-bins-ws
+          path: hxbins-ws
+          retention-days: 1
+          if-no-files-found: error
+      - name: Doc tests (the other crates)
+        run: |
+          bash "$GITHUB_WORKSPACE/ci/mem-probe.sh" mark "Doc tests (other crates)"
+          cargo test --all-features --workspace --exclude horcrux-api --doc
+      - name: Memory probe report
+        if: always()
+        run: bash "$GITHUB_WORKSPACE/ci/mem-probe.sh" report
+
+  unit:
+    name: Unit tests (horcrux-api lib + bins, all features and no default features)
+    runs-on: linux-cross-x86_64
+    # Compiled and run natively: the lib/bins test build is the largest rustc of the old job (~4 GiB), so it runs alone here.
+    container:
+      image: catthehacker/ubuntu:act-26.04
+      # apparmor=unconfined (2026-11-12): on rw-man-03 (Docker + AppArmor on the 7.0 kernel) the
+      # step processes (docker exec) run as `docker-default//&unconfined` while processes the
+      # tests spawn can carry plain `docker-default`, and the kernel then denies signals between
+      # them (audit: operation=signal DENIED, peer=docker-default//&unconfined; `kill` printed
+      # "Permission denied"). Runs 2106/2115 (runner rw-man-03-burst) failed exactly two unit
+      # tests that signal their own children (tasks stop, HA fence); rw-man-02/06 pass. Job
+      # containers already get the host docker socket, so the profile protects nothing here.
+      options: --memory=7g --memory-swap=7g --cpus=3 --security-opt apparmor=unconfined
+    needs: [plan]
+    if: needs.plan.outputs.dup != 'true' && needs.plan.outputs.rust != 'false' && needs.plan.outputs.tier != 'light'
+    timeout-minutes: 60
+    env:
+      CARGO_BUILD_JOBS: "2"
+      HX_RUN_TAG: ${{ github.run_id }}-${{ github.job }}-${{ github.run_attempt }}   # run-scoped sibling container/network/volume names: exact cleanup, no collision with other jobs
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Memory probe start
+        run: bash "$GITHUB_WORKSPACE/ci/mem-probe.sh" start
+
+      - name: Install Rust toolchain
+        uses: https://github.com/dtolnay/rust-toolchain@stable
+
+      - name: Install build tools
+        # qemu-system-x86 / qemu-utils give the integration suite real
+        # qemu-img and qemu-system-x86_64 binaries: without them, VM
+        # creation (qemu-img), storage-pool/snapshot validation, and
+        # VM start (needed for the console/VNC tests) all fail even
+        # though the server itself starts fine.
+        #
+        # console_tests.rs boots real VMs and speaks VNC, SPICE (with
+        # audio + usbredir channels) and serial to them: SPICE and the
+        # SPICE audio backend are separate module packages on Ubuntu 24.04+
+        # (built into qemu-system-x86 on older releases), and qxl needs
+        # its VGA BIOS from the qemu firmware packages.
+        run: |
+          bash "$GITHUB_WORKSPACE/ci/mem-probe.sh" mark "Install build tools"
+          bash "$GITHUB_WORKSPACE/ci/apt-install.sh" build-essential clang qemu-utils  # index refresh with mirror retry
+          spice_mods=""
+          if apt-cache show qemu-system-modules-spice >/dev/null 2>&1; then
+            spice_mods="qemu-system-modules-spice"
+          fi
+          sudo apt-get install -y -o Acquire::Retries=5 -o Acquire::http::Timeout=20 build-essential clang mold libvirt-dev libpam0g-dev qemu-system-x86 qemu-system-arm qemu-utils qemu-guest-agent zstd cmake libasound2-dev $spice_mods
+          # Fail here, not deep in a test, if this QEMU can't do SPICE.
+          qemu-system-x86_64 --version
+          qemu-system-x86_64 -audiodev help | grep -qx spice || { echo "qemu-system-x86_64 lacks SPICE (no spice audiodev)" >&2; exit 1; }
+          # NAS > S3 Gateway: a real MinIO-compatible server + MinIO client
+          # for the server started below (api_contract s3_gateway_* test).
+          bash ci/install-s3-gateway.sh
+
+      - name: Ensure Node.js is present (self-heal)
+        # catthehacker/ubuntu:act-26.04 job containers on the the emulated runner host
+        # runner are reused across runs rather than recreated per-job, and
+        # node has been observed vanishing mid-job (after an apt-get
+        # install of unrelated packages) between 2026-10-04 and
+        # 2026-10-05, breaking every JS action (actions/cache,
+        # actions/checkout's post step) for the rest of the job. Root
+        # cause is the runner's container lifecycle (outside this repo);
+        # self-heal cheaply here rather than fail the whole job.
+        run: |
+          bash "$GITHUB_WORKSPACE/ci/mem-probe.sh" mark "Ensure Node.js is present (self-heal)"
+          if ! command -v node >/dev/null 2>&1; then
+            echo "::warning::node missing from job container PATH - reinstalling"
+            sudo apt-get update -qq
+            sudo apt-get install -y nodejs
+          fi
+          node --version
+
+      - name: Cache cargo registry
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-${{ runner.arch }}-cargo-test-v2-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-${{ runner.arch }}-cargo-test-v2-
+
+      - name: Shared build cache (rw-build-cache)
+        continue-on-error: true
+        run: |
+          if [ -n '${{ vars.RW_CACHE_PIN }}' ] && [ -n '${{ vars.RW_CACHE_HUB_HTTPS }}' ] && curl -fsS -m 10 -k --pinnedpubkey '${{ vars.RW_CACHE_PIN }}' 'https://${{ vars.RW_CACHE_HUB_HTTPS }}/ci/env.sh' -o /tmp/rw-cache-env.sh; then
+            RW_CACHE_PIN='${{ vars.RW_CACHE_PIN }}' RW_CACHE_HUB_HTTPS='${{ vars.RW_CACHE_HUB_HTTPS }}' RW_CACHE_WANT=rust RW_CACHE_EXPORT=1 . /tmp/rw-cache-env.sh || true
+          else echo "rw-build-cache: env.sh not fetched (unverified), building uncached"; fi
+      - name: Verify Docker access (container tests use the real daemon)
+        # Container create/list/reconcile, stack networking and the UI
+        # contract test drive the runner host's real Docker daemon; fail
+        # loudly here instead of letting them silently test nothing.
+        run: |
+          bash "$GITHUB_WORKSPACE/ci/mem-probe.sh" mark "Verify Docker access (container tests use the real daemon)"
+          docker info --format 'docker {{.ServerVersion}} on {{.OperatingSystem}}'
+          docker pull -q busybox:latest
+
+      - name: Create /var/lib/horcrux (some tests hardcode these paths)
+        run: |
+          sudo mkdir -p /var/lib/horcrux/backups /var/lib/horcrux/storage/snapshot-test
+          sudo chown -R "$(id -u):$(id -g)" /var/lib/horcrux
+      - name: Unit tests (horcrux-api lib + bins, all features)
+        env:
+          HORCRUX_TEST_REQUIRE_DOCKER: "1"
+          HORCRUX_TEST_REQUIRE_K8S: "1"
+          HORCRUX_TEST_REQUIRE_S3: "1"
+          # The server was started with the same URL; the contract test
+          # receives the PagerDuty Events v2 call there.
+          HORCRUX_PAGERDUTY_EVENTS_URL: http://127.0.0.1:18765/v2/enqueue
+        run: |
+          bash "$GITHUB_WORKSPACE/ci/mem-probe.sh" mark "Unit tests (all features)"
+          # The lib test build is the largest rustc of the job (~4 GiB anon); build it alone first, then run.
+          CARGO_BUILD_JOBS=1 cargo test --all-features -p horcrux-api --lib --bins --no-run
+          cargo test --all-features -p horcrux-api --lib --bins
+      - name: Run tests (no default features)
+        # Unit tests of the minimal build. The integration/contract tests
+        # need the server, which is the --all-features build started above;
+        # they already ran once in "Run tests" (running them a second time
+        # against the same server only collided with their own leftovers).
+        run: |
+          bash "$GITHUB_WORKSPACE/ci/mem-probe.sh" mark "Run tests (no default features)"
+          cargo test --no-default-features -p horcrux-api --lib --bins
+
+      - name: Memory probe report
+        if: always()
+        run: bash "$GITHUB_WORKSPACE/ci/mem-probe.sh" report
+
+  test-shards:
+    name: Test shard ${{ matrix.shard }}
+    runs-on: linux-cross-x86_64
+    # Test shards: `it` = the integration suites against the live server + k3s + the workspace tests; s1..s4 = the
+    # sibling-container e2e steps, split by measured time (2026-12-22 means: ~640 s each). Every step of the old Test job runs in exactly one shard.
+    container:
+      image: catthehacker/ubuntu:act-26.04
+      # apparmor=unconfined (2026-11-12): on rw-man-03 (Docker + AppArmor on the 7.0 kernel) the
+      # step processes (docker exec) run as `docker-default//&unconfined` while processes the
+      # tests spawn can carry plain `docker-default`, and the kernel then denies signals between
+      # them (audit: operation=signal DENIED, peer=docker-default//&unconfined; `kill` printed
+      # "Permission denied"). Runs 2106/2115 (runner rw-man-03-burst) failed exactly two unit
+      # tests that signal their own children (tasks stop, HA fence); rw-man-02/06 pass. Job
+      # containers already get the host docker socket, so the profile protects nothing here.
+      options: --memory=7g --memory-swap=7g --cpus=3 --security-opt apparmor=unconfined
+    needs: [plan, build-api, build-ws]
+    if: needs.plan.outputs.dup != 'true' && needs.plan.outputs.rust != 'false' && needs.plan.outputs.tier != 'light'
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [it, s1, s2, s3, s4]
+    env:
+      CARGO_BUILD_JOBS: "2"
+      HX_RUN_TAG: ${{ github.run_id }}-${{ github.job }}-${{ matrix.shard }}-${{ github.run_attempt }}   # run-scoped sibling container/network/volume names: exact cleanup, no collision with other jobs
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Memory probe start
+        run: bash "$GITHUB_WORKSPACE/ci/mem-probe.sh" start
+
+      - name: Install build tools
+        # qemu-system-x86 / qemu-utils give the integration suite real
+        # qemu-img and qemu-system-x86_64 binaries: without them, VM
+        # creation (qemu-img), storage-pool/snapshot validation, and
+        # VM start (needed for the console/VNC tests) all fail even
+        # though the server itself starts fine.
+        #
+        # console_tests.rs boots real VMs and speaks VNC, SPICE (with
+        # audio + usbredir channels) and serial to them: SPICE and the
+        # SPICE audio backend are separate module packages on Ubuntu 24.04+
+        # (built into qemu-system-x86 on older releases), and qxl needs
+        # its VGA BIOS from the qemu firmware packages.
+        run: |
+          bash "$GITHUB_WORKSPACE/ci/mem-probe.sh" mark "Install build tools"
+          bash "$GITHUB_WORKSPACE/ci/apt-install.sh" build-essential clang qemu-utils  # index refresh with mirror retry
+          spice_mods=""
+          if apt-cache show qemu-system-modules-spice >/dev/null 2>&1; then
+            spice_mods="qemu-system-modules-spice"
+          fi
+          sudo apt-get install -y -o Acquire::Retries=5 -o Acquire::http::Timeout=20 build-essential clang mold libvirt-dev libpam0g-dev qemu-system-x86 qemu-system-arm qemu-utils qemu-guest-agent zstd cmake libasound2-dev $spice_mods
+          # Fail here, not deep in a test, if this QEMU can't do SPICE.
+          qemu-system-x86_64 --version
+          qemu-system-x86_64 -audiodev help | grep -qx spice || { echo "qemu-system-x86_64 lacks SPICE (no spice audiodev)" >&2; exit 1; }
+          # NAS > S3 Gateway: a real MinIO-compatible server + MinIO client
+          # for the server started below (api_contract s3_gateway_* test).
+          bash ci/install-s3-gateway.sh
+
+      - name: Ensure Node.js is present (self-heal)
+        # catthehacker/ubuntu:act-26.04 job containers on the the emulated runner host
+        # runner are reused across runs rather than recreated per-job, and
+        # node has been observed vanishing mid-job (after an apt-get
+        # install of unrelated packages) between 2026-10-04 and
+        # 2026-10-05, breaking every JS action (actions/cache,
+        # actions/checkout's post step) for the rest of the job. Root
+        # cause is the runner's container lifecycle (outside this repo);
+        # self-heal cheaply here rather than fail the whole job.
+        run: |
+          bash "$GITHUB_WORKSPACE/ci/mem-probe.sh" mark "Ensure Node.js is present (self-heal)"
+          if ! command -v node >/dev/null 2>&1; then
+            echo "::warning::node missing from job container PATH - reinstalling"
+            sudo apt-get update -qq
+            sudo apt-get install -y nodejs
+          fi
+          node --version
+
+      - name: Download the prebuilt binaries
+        uses: actions/download-artifact@v3
+        with:
+          name: hx-bins-api
+          path: hxbins-api
+      - uses: actions/download-artifact@v3
+        with:
+          name: hx-bins-ws
+          path: hxbins-ws
+      - name: Unpack the prebuilt binaries
+        run: |
+          bash "$GITHUB_WORKSPACE/ci/mem-probe.sh" mark "Unpack prebuilt binaries"
+          # artifacts do not keep the executable bit
+          chmod +x hxbins-api/* hxbins-ws/*
+          # tests find built binaries through the absolute CARGO_BIN_EXE_* paths baked in at compile time
+          python3 ci/hx-bins.py restore hxbins-api
+          python3 ci/hx-bins.py restore hxbins-ws
+          mkdir -p target/debug
+          cp hxbins-api/horcrux-api target/debug/horcrux-api
+          test -x target/debug/horcrux-api && ls -l target/debug/horcrux-api
+      - name: Verify Docker access (container tests use the real daemon)
+        # Container create/list/reconcile, stack networking and the UI
+        # contract test drive the runner host's real Docker daemon; fail
+        # loudly here instead of letting them silently test nothing.
+        run: |
+          bash "$GITHUB_WORKSPACE/ci/mem-probe.sh" mark "Verify Docker access (container tests use the real daemon)"
+          docker info --format 'docker {{.ServerVersion}} on {{.OperatingSystem}}'
+          docker pull -q busybox:latest
+
+      - name: Record host AppArmor sysctls (privileged e2e containers must not change them)
+        # kernel.apparmor_restrict_unprivileged_{userns,unconfined} are host-global; the
+        # privileged incus/k3s/lxc siblings are hardened (ci/sysctl-guard.sh) and the
+        # assert step below fails the job if the host values moved.
+        if: ${{ !cancelled() }}
+        run: bash "$GITHUB_WORKSPACE/ci/sysctl-guard.sh" snapshot
+
       - name: Config merge proof (update merges the shipped default into /etc/horcrux, never replaces it)
+        if: ${{ matrix.shard == 'it' }}
         run: bash ci/config-merge-proof.sh "${CARGO_TARGET_DIR:-target}/debug/horcrux-api"
 
       - name: Start horcrux-api server
+        if: ${{ matrix.shard == 'it' }}
         # integration_tests.rs (horcrux-api/tests/) is a real end-to-end
         # suite: it talks to a live server over HTTP at localhost:8006
         # (see API_BASE in the test file), it doesn't spin one up itself.
@@ -591,23 +946,8 @@ jobs:
           cat /tmp/horcrux-api.log >&2
           exit 1
 
-      - name: Verify Docker access (container tests use the real daemon)
-        # Container create/list/reconcile, stack networking and the UI
-        # contract test drive the runner host's real Docker daemon; fail
-        # loudly here instead of letting them silently test nothing.
-        run: |
-          bash "$GITHUB_WORKSPACE/ci/mem-probe.sh" mark "Verify Docker access (container tests use the real daemon)"
-          docker info --format 'docker {{.ServerVersion}} on {{.OperatingSystem}}'
-          docker pull -q busybox:latest
-
-      - name: Record host AppArmor sysctls (privileged e2e containers must not change them)
-        # kernel.apparmor_restrict_unprivileged_{userns,unconfined} are host-global; the
-        # privileged incus/k3s/lxc siblings are hardened (ci/sysctl-guard.sh) and the
-        # assert step below fails the job if the host values moved.
-        if: ${{ !cancelled() }}
-        run: bash "$GITHUB_WORKSPACE/ci/sysctl-guard.sh" snapshot
-
       - name: Start k3s + local chart repo (Helm contract test)
+        if: ${{ matrix.shard == 'it' }}
         # The UI contract test drives the Kubernetes > Helm pages' routes
         # against a real cluster: a throwaway k3s sibling container plus a
         # local chart repository (see the script). Installs helm for the
@@ -617,6 +957,7 @@ jobs:
           bash horcrux-api/tests/k8s_helm_setup.sh
 
       - name: Run tests
+        if: ${{ matrix.shard == 'it' }}
         env:
           HORCRUX_TEST_REQUIRE_DOCKER: "1"
           HORCRUX_TEST_REQUIRE_K8S: "1"
@@ -626,38 +967,29 @@ jobs:
           HORCRUX_PAGERDUTY_EVENTS_URL: http://127.0.0.1:18765/v2/enqueue
         # horcrux-api's integration tests are one binary (tests/it); its
         # suites run one at a time like the separate binaries they were.
+        # horcrux-api's integration tests are one binary (tests/it); its suites run one at a time against the live server
+        # above (they must not run concurrently with each other). The binaries come from the build jobs; the lib/bins unit
+        # tests run in the `unit` job. Same order as before: it suites, nightly_realistic_tests, then every test
+        # executable of the workspace without horcrux-api (horcrux-ui's api_contract is one of them).
         run: |
           bash "$GITHUB_WORKSPACE/ci/mem-probe.sh" mark "Run tests"
-          # Same order as one `cargo test --workspace`: horcrux-api first,
-          # then the other packages (horcrux-ui's api_contract is last).
-          # The horcrux-api lib test build is the largest rustc of the job (~4 GiB
-          # anon); beside a second rustc, the running server and k3s it reached the
-          # 7 GiB cap and was SIGKILLed (oom_kill 1, runs 39822, 40040, 40099). Build
-          # it alone first (same as the --no-run lookups below), then run.
-          CARGO_BUILD_JOBS=1 cargo test --all-features -p horcrux-api --lib --bins --no-run
-          cargo test --all-features -p horcrux-api --lib --bins
-          bash ci/run-it-suites.sh --all-features
-          cargo test --all-features -p horcrux-api --test nightly_realistic_tests
-          cargo test --all-features --workspace --exclude horcrux-api
-          cargo test --all-features -p horcrux-api --doc
-
+          HX_IT_BIN=$(python3 ci/hx-bins.py path hxbins-api api it) bash ci/run-it-suites.sh --all-features
+          python3 ci/hx-bins.py run hxbins-api api --name nightly_realistic_tests
+          python3 ci/hx-bins.py run hxbins-ws ws
       - name: Auth realms + ACME (OpenLDAP, Dex, PAM, Pebble)
+        if: ${{ matrix.shard == 's3' }}
         # Real servers in sibling containers on a private network: LDAP
         # search-then-bind login, OpenID Connect login through Dex, a PAM
         # host account, and an ACME certificate from Pebble validated over
         # HTTP-01 and then served by the live listener.
         run: |
           bash "$GITHUB_WORKSPACE/ci/mem-probe.sh" mark "Auth realms + ACME (OpenLDAP, Dex, PAM, Pebble)"
-          cargo test --all-features -p horcrux-api --test it --no-run --message-format=json > /tmp/realms-build.json
-          TESTBIN=$(python3 -c 'import json,sys
-          for l in open("/tmp/realms-build.json"):
-              try: m=json.loads(l)
-              except Exception: continue
-              if m.get("reason")=="compiler-artifact" and m.get("executable") and m["target"]["name"]=="it": print(m["executable"])')
+          TESTBIN=$(python3 ci/hx-bins.py path hxbins-api api it)
           test -x "$TESTBIN"
           bash horcrux-api/tests/auth_realms_e2e.sh target/debug/horcrux-api "$TESTBIN"
 
       - name: Firewall apply (real nftables)
+        if: ${{ matrix.shard == 's4' }}
         # The Test container is unprivileged; this runs the built API in a
         # throwaway NET_ADMIN sibling container and checks an applied rule
         # really lands in the kernel's nftables ruleset.
@@ -666,6 +998,7 @@ jobs:
           bash horcrux-api/tests/firewall_nft_e2e.sh target/debug/horcrux-api
 
       - name: Security events (real nftables block of a brute-forcing client)
+        if: ${{ matrix.shard == 's1' }}
         # security_activity_e2e.sh runs the built API as root in a NET_ADMIN
         # sibling plus a client container on a throwaway network: failed logins
         # from the client trigger the brute-force detector, the client is
@@ -676,6 +1009,7 @@ jobs:
           bash horcrux-api/tests/security_activity_e2e.sh target/debug/horcrux-api
 
       - name: Podman e2e (container + stack suites against real Podman, no Docker)
+        if: ${{ matrix.shard == 's3' }}
         # Podman is the preferred OCI runtime. The Test job's own container tests use the runner's
         # Docker daemon (kept: Docker is the secondary runtime); this runs the same lifecycle and
         # stack suites (create/start/stop/pause, clone, networking + DNS, rollback, rolling update)
@@ -683,16 +1017,12 @@ jobs:
         # request naming no runtime lands on Podman (USE=docker and USE=podman both compiled in).
         run: |
           bash "$GITHUB_WORKSPACE/ci/mem-probe.sh" mark "Podman e2e"
-          cargo test --all-features -p horcrux-api --test it --no-run --message-format=json > /tmp/podman-build.json
-          TESTBIN=$(python3 -c 'import json,sys
-          for l in open("/tmp/podman-build.json"):
-              try: m=json.loads(l)
-              except Exception: continue
-              if m.get("reason")=="compiler-artifact" and m.get("executable") and m["target"]["name"]=="it": print(m["executable"])')
+          TESTBIN=$(python3 ci/hx-bins.py path hxbins-api api it)
           test -x "$TESTBIN"
           bash horcrux-api/tests/podman_e2e.sh target/debug/horcrux-api "$TESTBIN"
 
       - name: SDN networks + policies (real CNI plugins, real nftables)
+        if: ${{ matrix.shard == 's4' }}
         # sdn_cni_e2e.sh runs the built API in a privileged sibling
         # container with the real bridge/host-local CNI plugins: attaches
         # network namespaces through the API, checks a deny-ingress policy
@@ -703,35 +1033,25 @@ jobs:
         # real netns to attach.
         run: |
           bash "$GITHUB_WORKSPACE/ci/mem-probe.sh" mark "SDN networks + policies"
-          contract=$(CARGO_BUILD_JOBS=1 cargo test --all-features --workspace --exclude horcrux-api --no-run --message-format=json 2>/tmp/contract-build.err \
-            | python3 -c 'import json,sys
-          for l in sys.stdin:
-              m = json.loads(l)
-              if m.get("reason") == "compiler-artifact" and m.get("executable") and "/api_contract-" in m["executable"]:
-                  print(m["executable"])' | tail -1) \
-            || { echo "contract build failed; cargo stderr tail:"; tail -60 /tmp/contract-build.err; false; }
+          contract=$(python3 ci/hx-bins.py path hxbins-ws ws api_contract)
           echo "UI contract test binary: ${contract:-<none>}"
           test -n "$contract"
           bash horcrux-api/tests/sdn_cni_e2e.sh target/debug/horcrux-api "$contract"
 
       - name: Console relay reply address (network namespaces, privileged sibling)
+        if: ${{ matrix.shard == 's2' }}
         # tests/pktinfo_netns.rs needs root and `ip netns`; in this unprivileged
         # container it would only print SKIP, so its binary runs in a privileged
         # sibling with HX_TURN_REQUIRE_NETNS=1 (a skip fails there).
         run: |
           bash "$GITHUB_WORKSPACE/ci/mem-probe.sh" mark "Console relay reply address"
-          bin=$(CARGO_BUILD_JOBS=1 cargo test -p horcrux-turn --test pktinfo_netns --no-run --message-format=json 2>/tmp/pktinfo-build.err \
-            | python3 -c 'import json,sys
-          for l in sys.stdin:
-              m = json.loads(l)
-              if m.get("reason") == "compiler-artifact" and m.get("executable") and "/pktinfo_netns-" in m["executable"]:
-                  print(m["executable"])' | tail -1) \
-            || { echo "pktinfo_netns build failed; cargo stderr tail:"; tail -60 /tmp/pktinfo-build.err; false; }
+          bin=$(python3 ci/hx-bins.py path hxbins-ws turn pktinfo_netns)
           echo "pktinfo_netns test binary: ${bin:-<none>}"
           test -n "$bin"
           bash crates/horcrux-turn/tests/pktinfo_netns.sh "$bin"
 
       - name: System administration (real OpenRC, chrony, apt, dummy NIC, /etc files)
+        if: ${{ matrix.shard == 's2' }}
         # system_admin_e2e.sh runs the built API as root in a privileged
         # sibling container with a real OpenRC and drives host name / zone /
         # locale, interface address + MTU, resolv.conf, chrony, services
@@ -743,6 +1063,7 @@ jobs:
           bash horcrux-api/tests/system_admin_e2e.sh target/debug/horcrux-api debian:trixie
 
       - name: VM devices (balloon, guest agent channel, USB controller, real QEMU)
+        if: ${{ matrix.shard == 's4' }}
         # vm_devices_e2e.sh boots a VM with a virtio-balloon, the guest agent's
         # virtio-serial socket and an xHCI controller with a passed-through
         # device, and checks the API against QMP (peripherals, query-balloon,
@@ -753,6 +1074,7 @@ jobs:
           bash horcrux-api/tests/vm_devices_e2e.sh target/debug/horcrux-api
 
       - name: "Snapshot schedules (cron runs, retention, disable, delete; real qcow2)"
+        if: ${{ matrix.shard == 's2' }}
         # snapshot_schedule_e2e.sh lets a custom cron schedule snapshot a VM
         # three times on its own, checks retention keeps 2 and never prunes a
         # hand-made snapshot whose name starts with the schedule's, a disabled
@@ -762,6 +1084,7 @@ jobs:
           bash horcrux-api/tests/snapshot_schedule_e2e.sh target/debug/horcrux-api
 
       - name: "NFS storage pool (real NFSv4 server, kernel client, volume on the export)"
+        if: ${{ matrix.shard == 's3' }}
         # nfs_storage_e2e.sh adds a pool by server:/export against nfs-ganesha
         # in a sibling container, checks real capacity, creates/refuses/deletes
         # a volume and finds its file on the server's export, and that removing
@@ -771,6 +1094,7 @@ jobs:
           bash horcrux-api/tests/nfs_storage_e2e.sh target/debug/horcrux-api
 
       - name: "iSCSI storage pool (real tgt target, kernel initiator, LUNs as volumes)"
+        if: ${{ matrix.shard == 's3' }}
         # iscsi_storage_e2e.sh adds a pool by iscsi://portal/iqn against a tgt
         # target in a sibling container, checks the refused cases, the logged-in
         # session, the LUNs as volumes with their real size, a write through a
@@ -781,6 +1105,7 @@ jobs:
           timeout 900 bash horcrux-api/tests/iscsi_storage_e2e.sh target/debug/horcrux-api
 
       - name: "Ceph RBD storage pool (real single-node Ceph cluster: capacity, create/grow/delete images)"
+        if: ${{ matrix.shard == 's3' }}
         # ceph_storage_e2e.sh bootstraps a mon + mgr + bluestore OSD in a container,
         # adds a pool by RADOS pool name, checks the refused cases, the pool's real
         # capacity, and that creating, listing, growing and deleting volumes through
@@ -790,6 +1115,7 @@ jobs:
           timeout 1200 bash horcrux-api/tests/ceph_storage_e2e.sh target/debug/horcrux-api
 
       - name: "Open vSwitch (real ovsdb/ovs-vswitchd: bridges, VLAN + VXLAN ports, OpenFlow rules)"
+        if: ${{ matrix.shard == 's1' }}
         # ovs_e2e.sh runs the API next to a real Open vSwitch in a privileged
         # sibling container: bridge/port/flow lifecycle checked with ovs-vsctl,
         # ovs-ofctl and ip link, input refused, and the 424 without OVS.
@@ -798,24 +1124,20 @@ jobs:
           bash horcrux-api/tests/ovs_e2e.sh target/debug/horcrux-api
 
       - name: "macvtap NICs (MAC kept while udev's persistent-MAC policy is active)"
+        if: ${{ matrix.shard == 's4' }}
         # macvtap_e2e.sh makes real macvtap devices with the product's own
         # HostNet code in a privileged sibling's own network namespace, with
         # systemd's persistent-MAC udev policy active (real udev or a stand-in
         # that rewrites random MACs), and checks the NIC keeps its MAC.
         run: |
           bash "$GITHUB_WORKSPACE/ci/mem-probe.sh" mark "macvtap NICs"
-          vmtest=$(CARGO_BUILD_JOBS=1 cargo test -p horcrux-vm --lib --no-run --message-format=json 2>/tmp/vmtest-build.err \
-            | python3 -c 'import json,sys
-          for l in sys.stdin:
-              m = json.loads(l)
-              if m.get("reason") == "compiler-artifact" and m.get("executable") and m["target"]["name"] in ("horcrux-vm", "horcrux_vm") and m["profile"]["test"]:
-                  print(m["executable"])' | tail -1) \
-            || { echo "horcrux-vm test build failed; cargo stderr tail:"; tail -60 /tmp/vmtest-build.err; false; }
+          vmtest=$(python3 ci/hx-bins.py path hxbins-ws vm horcrux-vm)
           echo "horcrux-vm lib test binary: ${vmtest:-<none>}"
           test -n "$vmtest"
           bash horcrux-api/tests/macvtap_e2e.sh "$vmtest"
 
       - name: "VM advanced hardware (serial, virtiofs, ivshmem, SMBIOS, NUMA, hotplug, hookscript, real QEMU)"
+        if: ${{ matrix.shard == 's3' }}
         # vm_advanced_e2e.sh boots a VM with two extra serial ports (a socket
         # and a host tty), a real virtiofsd share, ivshmem, SMBIOS strings, a
         # VM Generation ID and NUMA nodes, hot-adds a CPU and a memory DIMM,
@@ -827,6 +1149,7 @@ jobs:
           bash horcrux-api/tests/vm_advanced_e2e.sh target/debug/horcrux-api
 
       - name: "VM TPM state (import, backup, snapshot, refusal of a missing state, real swtpm + tpm2-tools)"
+        if: ${{ matrix.shard == 's2' }}
         # tpm_state_e2e.sh seals a secret in a real swtpm, imports a libvirt
         # domain (fake virsh), restores a backup, rolls a snapshot back and
         # imports a Proxmox tpmstate0 volume; each time the secret must unseal
@@ -837,6 +1160,7 @@ jobs:
           bash horcrux-api/tests/tpm_state_e2e.sh target/debug/horcrux-api
 
       - name: "UEFI variable store layout (4 MiB Proxmox-style store boots with the matching OVMF, mismatches refused, real QEMU + OVMF)"
+        if: ${{ matrix.shard == 's4' }}
         # ovmf_layout_e2e.sh starts UEFI VMs whose EFI variable store is the first
         # 540672 bytes of a 1 MiB Proxmox efidisk (raw and qcow2): the 4 MiB
         # OVMF code must be chosen and OVMF must boot (no CPU exception on the
@@ -847,6 +1171,7 @@ jobs:
           bash horcrux-api/tests/ovmf_layout_e2e.sh target/debug/horcrux-api
 
       - name: VM networking + hardware (real taps, VLAN, PXE, live CD-ROM)
+        if: ${{ matrix.shard == 's4' }}
         # NET_ADMIN + /dev/net/tun sibling container with real QEMU: Host
         # Bridges API (create, re-create at start), ISO download, a VM NIC
         # on a VLAN-aware bridge (tap = bridge port with PVID 20, the
@@ -857,6 +1182,7 @@ jobs:
           bash horcrux-api/tests/vm_nic_e2e.sh target/debug/horcrux-api
 
       - name: "Guest PCI layout (Proxmox q35/i440FX bus tree and card slots equal qemu-server's, real QEMU query-pci)"
+        if: ${{ matrix.shard == 's2' }}
         # pci_layout_e2e.sh starts VMs with pci_layout proxmox-q35 and
         # proxmox-i440fx through the API (real taps, QEMU TCG) and compares
         # the PCI tree QEMU shows the guest (bridges, bus numbers after the
@@ -868,6 +1194,7 @@ jobs:
           bash horcrux-api/tests/pci_layout_e2e.sh target/debug/horcrux-api
 
       - name: "Remote Play ready (Wake-on-LAN start, Steam discovery relay, scoped port forwards)"
+        if: ${{ matrix.shard == 's1' }}
         # remote_play_e2e.sh: real QEMU + nftables in a privileged sibling
         # with "lan" (allowed) and "other" network namespaces: a magic packet
         # starts the VM only from the allowed network, a Steam discovery
@@ -879,6 +1206,7 @@ jobs:
           bash horcrux-api/tests/remote_play_e2e.sh target/debug/horcrux-api
 
       - name: "Guest save state (LXC containers - CRIU, fallback without it)"
+        if: ${{ matrix.shard == 's1' }}
         # guest_state_ct_e2e.sh: the fallback half (no CRIU: clean shutdown +
         # restart with the reason shown) always runs; with CRIU installed
         # and `criu check` passing, the real checkpoint/restore half runs
@@ -890,6 +1218,7 @@ jobs:
           CGROUP_SHAPE=openrc bash horcrux-api/tests/guest_state_ct_e2e.sh target/debug/horcrux-api
 
       - name: LXC containers (real nested LXC, Proxmox pct parity)
+        if: ${{ matrix.shard == 's4' }}
         # The Test container can't run LXC, so lxc_e2e.sh runs the built API
         # in a privileged sibling container with LXC installed, a VLAN-aware
         # bridge, a VLAN gateway and dnsmasq, and drives templates, create
@@ -901,18 +1230,13 @@ jobs:
         # contract test's LXC part against that server.
         run: |
           bash "$GITHUB_WORKSPACE/ci/mem-probe.sh" mark "LXC containers (real nested LXC, Proxmox pct parity)"
-          contract=$(CARGO_BUILD_JOBS=1 cargo test --all-features --workspace --exclude horcrux-api --no-run --message-format=json 2>/tmp/contract-build.err \
-            | python3 -c 'import json,sys
-          for l in sys.stdin:
-              m = json.loads(l)
-              if m.get("reason") == "compiler-artifact" and m.get("executable") and "/api_contract-" in m["executable"]:
-                  print(m["executable"])' | tail -1) \
-            || { echo "contract build failed; cargo stderr tail:"; tail -60 /tmp/contract-build.err; false; }
+          contract=$(python3 ci/hx-bins.py path hxbins-ws ws api_contract)
           echo "UI contract test binary: ${contract:-<none>}"
           test -n "$contract"
           bash horcrux-api/tests/lxc_e2e.sh test target/debug/horcrux-api "$contract"
 
       - name: "Proxmox VE import (UEFI VM boots, unprivileged container keeps owners)"
+        if: ${{ matrix.shard == 's2' }}
         # proxmox_import_e2e.py in the LXC sibling of lxc_e2e.sh: builds a
         # Proxmox-format source (qemu-server/lxc configs next to the volumes:
         # an OVMF VM with efidisk, cloud-init volume, 2 NICs, disk limits;
@@ -927,6 +1251,7 @@ jobs:
           LXC_E2E_PY=proxmox_import_e2e.py bash horcrux-api/tests/lxc_e2e.sh test target/debug/horcrux-api
 
       - name: "Proxmox adopt in place (real ZFS pool: cloned zvol boots, sources never written)"
+        if: ${{ matrix.shard == 's3' }}
         # proxmox_adopt_zfs_e2e.py in the LXC sibling: a file-backed ZFS pool
         # in the runner's kernel with a read-only Proxmox root (configs only
         # in config.db), zvols for a UEFI VM and subvols for an unprivileged
@@ -940,6 +1265,7 @@ jobs:
           LXC_E2E_PY=proxmox_adopt_zfs_e2e.py bash horcrux-api/tests/lxc_e2e.sh test target/debug/horcrux-api
 
       - name: Incus containers (real nested Incus, in-browser consoles)
+        if: ${{ matrix.shard == 's4' }}
         # incus_e2e.sh runs the built API next to a real Incus daemon in a
         # privileged sibling container: an Incus container is created from
         # the form's image field, then its Terminal (exec PTY), Console
@@ -949,13 +1275,7 @@ jobs:
         # test's console-ticket part runs against that server.
         run: |
           bash "$GITHUB_WORKSPACE/ci/mem-probe.sh" mark "Incus containers (real nested Incus, in-browser consoles)"
-          contract=$(CARGO_BUILD_JOBS=1 cargo test --all-features --workspace --exclude horcrux-api --no-run --message-format=json 2>/tmp/contract-build.err \
-            | python3 -c 'import json,sys
-          for l in sys.stdin:
-              m = json.loads(l)
-              if m.get("reason") == "compiler-artifact" and m.get("executable") and "/api_contract-" in m["executable"]:
-                  print(m["executable"])' | tail -1) \
-            || { echo "contract build failed; cargo stderr tail:"; tail -60 /tmp/contract-build.err; false; }
+          contract=$(python3 ci/hx-bins.py path hxbins-ws ws api_contract)
           echo "UI contract test binary: ${contract:-<none>}"
           test -n "$contract"
           bash horcrux-api/tests/incus_e2e.sh ct target/debug/horcrux-api "$contract"
@@ -964,29 +1284,20 @@ jobs:
         if: ${{ !cancelled() }}
         run: bash "$GITHUB_WORKSPACE/ci/sysctl-guard.sh" assert
 
-      - name: Run tests (no default features)
-        # Unit tests of the minimal build. The integration/contract tests
-        # need the server, which is the --all-features build started above;
-        # they already ran once in "Run tests" (running them a second time
-        # against the same server only collided with their own leftovers).
-        run: |
-          bash "$GITHUB_WORKSPACE/ci/mem-probe.sh" mark "Run tests (no default features)"
-          cargo test --no-default-features -p horcrux-api --lib --bins
-
       - name: Dump horcrux-api server log
-        if: always()
+        if: ${{ always() && matrix.shard == 'it' }}
         run: |
           bash "$GITHUB_WORKSPACE/ci/mem-probe.sh" mark "Dump horcrux-api server log"
           cat /tmp/horcrux-api.log || true
 
       - name: Remove k3s + chart repo
-        if: always()
+        if: ${{ always() && matrix.shard == 'it' }}
         run: |
           bash "$GITHUB_WORKSPACE/ci/mem-probe.sh" mark "Remove k3s + chart repo"
           bash horcrux-api/tests/k8s_helm_setup.sh --cleanup
 
       - name: Stop horcrux-api server
-        if: always()
+        if: ${{ always() && matrix.shard == 'it' }}
         run: |
           bash "$GITHUB_WORKSPACE/ci/mem-probe.sh" mark "Stop horcrux-api server"
           if [ -f /tmp/horcrux-api.pid ]; then
@@ -999,6 +1310,20 @@ jobs:
       - name: Memory probe report
         if: always()
         run: bash "$GITHUB_WORKSPACE/ci/mem-probe.sh" report
+
+  # Aggregator: keeps the job name "Test" (commit-status context "CI / Test (...)", ci-wait --job ^Test$, main-guard, the plan's dup check).
+  test:
+    name: Test
+    runs-on: linux-any
+    needs: [plan, build-api, build-ws, unit, test-shards]
+    if: ${{ always() && needs.plan.outputs.dup != 'true' && needs.plan.outputs.rust != 'false' && needs.plan.outputs.tier != 'light' }}
+    timeout-minutes: 5
+    steps:
+      - name: Every part of Test passed
+        run: |
+          echo "build-api: ${{ needs.build-api.result }}  build-ws: ${{ needs.build-ws.result }}  unit: ${{ needs.unit.result }}  shards: ${{ needs.test-shards.result }}"
+          [ "${{ needs.build-api.result }}" = success ] && [ "${{ needs.build-ws.result }}" = success ] && [ "${{ needs.unit.result }}" = success ] && [ "${{ needs.test-shards.result }}" = success ]
+
 
   build:
     name: Build
@@ -1019,7 +1344,9 @@ jobs:
     # act-26.04 is a real multi-arch manifest list, so either runner can
     # pull the variant matching whatever platform it actually requests.
     container: catthehacker/ubuntu:act-26.04
-    needs: [test, plan]
+    # Not behind Test (2026-12-22): the release builds are independent of the tests, and waiting put 11-13 min on a heavy
+    # landing's critical path. A red Test still fails the run.
+    needs: [plan]
     if: needs.plan.outputs.heavy == 'true' && needs.plan.outputs.dup != 'true' && needs.plan.outputs.tier != 'light'
     strategy:
       matrix:
