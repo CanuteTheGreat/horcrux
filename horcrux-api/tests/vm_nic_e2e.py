@@ -247,9 +247,12 @@ check(status == 409 and "still running" in json.dumps(body),
 _, vm = call("GET", f"/vms/{VM}")
 check(vm["status"] == "running", "VM still running after the ignored shutdown")
 pid1 = open(f"/var/run/horcrux-vm-{VM}.pid").read().strip()
-_, vm = call("POST", f"/vms/{VM}/reboot", {"timeout": 2})
+# The guest has no OS and ignores ACPI: a plain Reboot now refuses and leaves
+# it running (see power_actions_e2e.py); this test wants the restart, so it
+# asks for the forced one.
+_, vm = call("POST", f"/vms/{VM}/reboot", {"timeout": 2, "force_stop": True})
 pid2 = open(f"/var/run/horcrux-vm-{VM}.pid").read().strip()
-check(vm["status"] == "running" and pid1 != pid2, "Reboot = shutdown + start (new QEMU)")
+check(vm["status"] == "running" and pid1 != pid2, "Reboot with force = stop + start (new QEMU)")
 qsock = os.path.splitext(vm["disks"][0]["path"])[0] + ".qmp.sock"
 check(disk_limits(qsock) == (104857600, 41943040, 0, 0), "the stored disk limits apply to the restarted QEMU")
 check(len(bridge_ports(BR)) == 1, "after reboot the VM is plugged into the bridge again")
