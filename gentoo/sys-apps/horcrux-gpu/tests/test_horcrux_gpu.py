@@ -317,6 +317,15 @@ class Misc(Base):
         # root != "/" skips the live portageq comparison: the file check alone passes
         self.assertEqual(G.check(root, root)[0][0], "PASS")
 
+    def test_baseline_fallback_follows_the_architecture(self):
+        """portageq failing (TCG-slow installer chroot) must fall back to the stock profile of THIS arch: arm64 is dummy+fbdev, not the amd64 list"""
+        import unittest.mock as um
+        os.environ.pop("HORCRUX_GPU_BASELINE", None)
+        with um.patch.object(G.subprocess, "run", side_effect=G.subprocess.TimeoutExpired("portageq", 1)):
+            for machine, want in (("aarch64", ["dummy", "fbdev"]), ("x86_64", ["amdgpu", "intel", "nouveau", "radeon", "radeonsi"])):
+                with um.patch.object(G.os, "uname", return_value=um.Mock(machine=machine)):
+                    self.assertEqual(G.baseline_video_cards(self.t), want)
+
 
 if __name__ == "__main__":
     unittest.main()

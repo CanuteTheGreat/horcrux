@@ -43,6 +43,9 @@ STATE_VERSION = 1
 FALLBACK = ["dummy", "fbdev", "vesa"]
 # what the official binary host builds for the stock amd64 profile when `portageq` cannot tell (arm64 and others are always asked)
 BASELINE_FALLBACK = ["amdgpu", "intel", "nouveau", "radeon", "radeonsi"]
+# the stock arm64 profile says VIDEO_CARDS="dummy fbdev" (default/linux + arch/arm64): the amd64 list above is wrong there, and a portageq that failed in the installer's chroot
+# (TCG-slow) but worked on the booted system made `check` report the pins file out of date on every aarch64 image
+BASELINE_FALLBACK_ARM64 = ["dummy", "fbdev"]
 # packages whose binary packages come from a host that builds them for the stock profile's VIDEO_CARDS: a narrower VIDEO_CARDS would make
 # Portage compile them (--binpkg-respect-use=y). They stay on the stock set. media-libs/mesa is not here: every Horcrux edition states its
 # own mesa set in package.use (the set the Horcrux binary host builds).
@@ -275,13 +278,13 @@ def baseline_video_cards(root):
             # a clean environment: inside pkg_postinst Portage exports VIDEO_CARDS, USE and PORTAGE_* of the running emerge, and an environment value wins over any profile
             env = {"PATH": os.environ.get("PATH", "/usr/sbin:/usr/bin:/sbin:/bin"), "HOME": "/root", "LC_ALL": "C", "PORTAGE_CONFIGROOT": t,
                    "ROOT": "/" if root == "/" else root}
-            out = subprocess.run(["portageq", "envvar", "VIDEO_CARDS"], env=env, capture_output=True, text=True, timeout=60)
+            out = subprocess.run(["portageq", "envvar", "VIDEO_CARDS"], env=env, capture_output=True, text=True, timeout=300)
             vc = out.stdout.split()
             if out.returncode == 0 and vc:
                 return sorted(vc)
     except (OSError, subprocess.SubprocessError):
         pass
-    return list(BASELINE_FALLBACK)
+    return list(BASELINE_FALLBACK_ARM64 if os.uname().machine in ("aarch64", "arm64") else BASELINE_FALLBACK)
 
 
 def booted_host():
