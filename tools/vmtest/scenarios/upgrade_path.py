@@ -132,11 +132,13 @@ def define(args):
         unreadable = 0
         while True:
             st = lanes_state()
-            behind = [lane for lane, v in st.items() if not bh.lane_ready(v) or (want and v.get("tree_epoch", 0) < want)]
+            # a lane's tree_epoch only advances when a build was needed (an unrelated tree change builds nothing: observed 4 h behind with nothing missing), so it is
+            # evidence, not a gate; what the tree needs is judged by the plan's source builds after the sync
+            behind = [lane for lane, v in st.items() if not bh.lane_ready(v)]
             unreadable = unreadable + 1 if all(v is None for v in st.values()) else 0
             if not behind or time.time() > lag_deadline or unreadable >= 3:     # status.json unreachable 3x: no signal to wait on, the post-sync plan check still judges
                 break
-            m.note("waiting-for-binhost", True, f"lanes not ready for the tree of {want}: {behind}; " + json.dumps({k: (v or {}).get("tree_epoch") for k, v in st.items()}))
+            m.note("waiting-for-binhost", True, f"lanes not complete: {behind}; upstream tree {want}; " + json.dumps({k: (v or {}).get("tree_epoch") for k, v in st.items()}))
             time.sleep(300)
         m.note("binhost-ready-before-sync", not behind, json.dumps({k: {"complete": (v or {}).get("complete"), "tree_epoch": (v or {}).get("tree_epoch"), "published_utc": (v or {}).get("published_utc")} for k, v in st.items()}) + f" upstream tree {want}")
 
