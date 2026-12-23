@@ -62,7 +62,7 @@ It differs from Proxmox in a few deliberate ways:
 - **Gentoo-native:** ebuilds and USE flags select which features get built.
 - **Rust throughout**, including the web UI (Leptos/WASM).
 
-Yearly **support plans for businesses** (best-effort email support, no SLA) are available: [errant.solutions/support/horcrux/#plans](https://errant.solutions/support/horcrux/#plans). A paid stable update channel is **planned after a stable 1.0** (the free channel stays complete). Design: [docs/stable-channel.md](docs/stable-channel.md).
+**Paid support plans** for businesses come with the stable 1.0 release; none are on sale before that, and until then help is by the public ways on the [support page](https://errant.solutions/support/#plans) and the issue tracker. A paid stable update channel is **planned after a stable 1.0** (the free channel stays complete). Design: [docs/stable-channel.md](docs/stable-channel.md).
 
 ## Current status
 

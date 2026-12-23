@@ -56,7 +56,7 @@ verify-signature = true
 
 with `FEATURES="binpkg-signing"` verification against the key in the keyring. Portage's handling of credentials in `sync-uri` and of the `current` indirection must be confirmed in a prototype before this layout is final; it is the main unverified assumption in this document.
 
-Open question, decide before building: where the files live. Two candidates, both free to try and neither bought now: object storage the owner already uses (Backblaze B2) or Cloudflare R2, fronted by a small Cloudflare Worker that checks credentials. Cloudflare's terms limit serving large non-HTML files through the plain CDN unless it is via its storage products, so verify that against current terms before choosing a design that proxies bulk binaries.
+Open question, decide before building: where the files live. Two candidates, both free to try and neither bought now: object storage we operate or Cloudflare R2, fronted by a small Cloudflare Worker that checks credentials. Cloudflare's terms limit serving large non-HTML files through the plain CDN unless it is via its storage products, so verify that against current terms before choosing a design that proxies bulk binaries.
 
 ## 4. Authentication
 

@@ -291,10 +291,10 @@ Check that the video decoder works with <code>horcrux-console --self-test</code>
 <p>Every package has a <code>.sha256</code> and an OpenPGP signature (<code>.asc</code>) by the release key (see <a href="#verify">Verify your download</a>){sums}. Each build is installed and started on clean systems before it is published (Debian 12/13, Ubuntu 22.04/24.04, Fedora 42/43, Windows Server 2022 and a fresh Windows 11 VM connected to a real node, a fresh macOS VM).</p></section>
 <section class="wrap"><h2>The installer</h2><p>The default boot entry starts a graphical installer; a text wizard (VGA screen or serial console) and an unattended install from an answer file run the same steps. All three are tested in QEMU on every daily build. These are real captures of the text wizard from the CI test.</p><div class="shots">{sh}</div></section>
 {give.section(CFG["name"], CFG["key"], SRC)}
-<section class="wrap" id="plans"><h2>Support plans for businesses</h2>
-<p>Running {CFG['name']} at work? A yearly plan gives your team <strong>best-effort email support</strong> with a first-reply target: <strong>Plus $99</strong> (about 5 business days), <strong>Business $499</strong> (about 3) or <strong>Priority $1,499</strong> (about 1) per year. It is not an SLA: no guaranteed response or fix time, no phone line, no on-site visits. {CFG['name']} stays free and identical for everyone; a plan buys support, not features. Cancel any time yourself.</p>
-<p class="cta"><a class="btn" href="{SUPPORT}#plans">See the plans</a> <a class="btn ghost" href="https://errant.solutions/support/terms/">Plan terms</a></p>
-<p>Separately, a paid stable update channel is <strong>planned after 1.0</strong>, in the style of Proxmox; the free channel stays complete. Nothing of that is for sale yet. The <a href="{rel('', 'stable-channel/')}">design</a> is public.</p></section>
+<section class="wrap" id="plans"><h2>Paid support: with 1.0</h2>
+<p>Paid support plans for {CFG['name']} come with the stable 1.0 release, not before. There is nothing to buy for support today: {CFG['name']} is pre-1.0 (daily test builds), free and fully functional, the same for everyone.</p>
+<p>Until then, help is by the public ways that exist: the <a href="{SUPPORT}#plans">support page</a> (email, tickets, help articles) and the <a href="{SRC}/issues">issue tracker</a>. There is no waitlist and no form.</p>
+<p>A paid stable update channel, in the style of Proxmox, is also planned for 1.0; the free channel stays complete. The <a href="{rel('', 'stable-channel/')}">design</a> is public.</p></section>
 </main>"""
     write("index.html", page("", CFG["name"], land, "", CFG["tagline"]))
     nf = page("", "Not found", '<main class="wrap doc"><h1>Page not found</h1><p><a href="/">Back to the start page</a>.</p></main>')

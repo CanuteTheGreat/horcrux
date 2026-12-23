@@ -45,5 +45,4 @@ def footer_line(key):
     s = support_url(key)
     return (f'<p class="give-foot"><strong>Donate:</strong> <a href="{s}#tip">one-time tip</a> &middot; <a href="{s}#monthly">monthly</a>'
             f' &middot; <a href="{GH_SPONSORS}">GitHub Sponsors</a> &middot; <a href="{s}#crypto">Bitcoin / Monero</a>.'
-            f' Support plans for businesses: yearly, best-effort email support, no SLA (<a href="{s}#plans">plans</a>).'
-            ' A paid stable update channel is planned after 1.0.</p>')
+            ' Paid support plans and a paid stable update channel come with 1.0; nothing is for sale before that.</p>')
