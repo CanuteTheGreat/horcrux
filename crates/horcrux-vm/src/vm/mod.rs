@@ -23,6 +23,7 @@ pub mod lxd;
 pub mod mdev;
 pub mod migrate;
 pub mod pci;
+pub mod pending;
 /// Virtual machine management module
 /// Handles QEMU/KVM, LXD, and Incus virtual machine lifecycle
 pub mod qemu;
@@ -561,6 +562,15 @@ impl VmManager {
             vm.status = VmStatus::Stopped;
         }
         advanced::check_unlocked(id, &vm.hardware.adv, "start it")?;
+        // Edits made while the VM ran take effect now (a fresh QEMU).
+        if vm.hypervisor == VmHypervisor::Qemu && !vm.hardware.adv.pending.is_empty() {
+            let applied = self.apply_pending_at_start(vm).await;
+            if !applied.is_empty() {
+                if let Some(db) = &self.db {
+                    db.update_vm(&vm.to_config()).await?;
+                }
+            }
+        }
         let started: Result<()> = match vm.hypervisor {
             #[cfg(feature = "qemu")]
             VmHypervisor::Qemu => self.qemu.start_vm(vm).await,

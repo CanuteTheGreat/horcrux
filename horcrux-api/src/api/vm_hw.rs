@@ -47,6 +47,12 @@ pub fn routes() -> Router<Arc<AppState>> {
             get(get_vm_defaults).put(put_vm_defaults),
         )
         .route("/api/vms/:id/config", put(update_config))
+        .route(
+            "/api/vms/:id/pending",
+            get(get_pending).delete(revert_all_pending),
+        )
+        .route("/api/vms/:id/pending/:field", delete(revert_one_pending))
+        .route("/api/vms/:id/changes", post(post_changes))
         // Alias: a plain `PUT /api/vms/:id` with the same body also updates the
         // VM, so an operator (or a tool) that reaches for the obvious route to
         // edit a VM - e.g. to drop a bad passthrough device with an empty
@@ -834,11 +840,38 @@ async fn remove_disk(
     ))
 }
 
+/// `PUT /api/vms/:id/config` answer: the VM, plus (for a running VM or a
+/// preview) what happened to each edited field.
+#[derive(Debug, Serialize)]
+pub struct ConfigResponse {
+    #[serde(flatten)]
+    pub config: VmConfig,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub apply: Option<crate::vm::pending::ChangesResult>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct DryRunQuery {
+    #[serde(default, deserialize_with = "flag")]
+    pub dry_run: bool,
+}
+
+fn flag<'de, D: serde::Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
+    let s = String::deserialize(d)?;
+    Ok(matches!(s.as_str(), "1" | "true" | "yes"))
+}
+
+fn user_name(user: &Option<axum::Extension<crate::middleware::auth::AuthUser>>) -> Option<String> {
+    user.as_ref().map(|axum::Extension(u)| u.username.clone())
+}
+
 async fn update_config(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
+    user: Option<axum::Extension<crate::middleware::auth::AuthUser>>,
+    axum::extract::Query(q): axum::extract::Query<DryRunQuery>,
     Json(upd): Json<VmConfigUpdate>,
-) -> Result<Json<VmConfig>, ApiError> {
+) -> Result<Json<ConfigResponse>, ApiError> {
     // A locked VM takes no config change except one that clears the lock.
     let clears_lock = upd
         .hardware
@@ -851,7 +884,86 @@ async fn update_config(
     if let Some(hw) = &upd.hardware {
         check_host_hardware(&state, hw).await?;
     }
-    Ok(Json(state.vm_manager.update_config(&id, upd).await?))
+    let (config, mut apply) = state
+        .vm_manager
+        .update_config_pending(&id, upd, q.dry_run, user_name(&user))
+        .await?;
+    // The VM is already the body; do not send it twice.
+    if let Some(a) = apply.as_mut() {
+        a.config = None;
+    }
+    Ok(Json(ConfigResponse { config, apply }))
+}
+
+/// `GET /api/vms/:id/pending`: edits waiting for the next start.
+async fn get_pending(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> Result<Json<crate::vm::pending::PendingView>, ApiError> {
+    Ok(Json(state.vm_manager.pending_view(&id).await?))
+}
+
+/// `DELETE /api/vms/:id/pending`: revert every waiting edit.
+async fn revert_all_pending(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> Result<Json<crate::vm::pending::PendingView>, ApiError> {
+    crate::api::protection::ensure_vm_unlocked(&state, &id, "changing its configuration").await?;
+    Ok(Json(state.vm_manager.revert_pending(&id, None).await?))
+}
+
+/// `DELETE /api/vms/:id/pending/:field`: revert one waiting edit.
+async fn revert_one_pending(
+    State(state): State<Arc<AppState>>,
+    Path((id, field)): Path<(String, String)>,
+) -> Result<Json<crate::vm::pending::PendingView>, ApiError> {
+    crate::api::protection::ensure_vm_unlocked(&state, &id, "changing its configuration").await?;
+    Ok(Json(
+        state.vm_manager.revert_pending(&id, Some(&field)).await?,
+    ))
+}
+
+/// `POST /api/vms/:id/changes` body.
+#[derive(Debug, Deserialize)]
+pub struct ChangesRequest {
+    /// Flat field edits (`memory`, `hardware.balloon`, `hardware.nets.1`, ...).
+    pub set: std::collections::BTreeMap<String, serde_json::Value>,
+    /// Only say what would happen; change nothing.
+    #[serde(default)]
+    pub dry_run: bool,
+}
+
+/// `POST /api/vms/:id/changes`: edit a VM field by field. A running VM
+/// takes what QEMU can hot-plug at once and keeps the rest pending.
+async fn post_changes(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    user: Option<axum::Extension<crate::middleware::auth::AuthUser>>,
+    Json(req): Json<ChangesRequest>,
+) -> Result<Json<crate::vm::pending::ChangesResult>, ApiError> {
+    let clears_lock = req
+        .set
+        .get("hardware.adv.lock")
+        .is_some_and(|v| v.as_str() != Some("manual"));
+    if !clears_lock && !req.dry_run {
+        crate::api::protection::ensure_vm_unlocked(&state, &id, "changing its configuration")
+            .await?;
+    }
+    if req.set.keys().any(|k| k.starts_with("hardware.")) {
+        // The host-side checks (bridge exists, ISO in the library, ...) run
+        // on the VM as it will be.
+        let cur = state.vm_manager.get_vm(&id).await?;
+        let eff = crate::vm::VmManager::effective(&cur);
+        if let Ok(next) = crate::vm::pending::apply_set(&eff, &req.set) {
+            check_host_hardware(&state, &next.hardware).await?;
+        }
+    }
+    Ok(Json(
+        state
+            .vm_manager
+            .apply_changes(&id, req.set, req.dry_run, user_name(&user))
+            .await?,
+    ))
 }
 
 /// The VM's TPM: model and whether its state is there.
