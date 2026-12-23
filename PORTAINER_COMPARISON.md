@@ -3,7 +3,7 @@
 This document tracks Horcrux's Docker/Podman container management against
 [Portainer](https://www.portainer.io/)'s self-hosted ("Business"/"CE
 single-environment") feature set, mirroring the format of
-`COMPARISON.md`/`PROXMOX_COMPARISON.md`.
+`COMPARISON.md`/`docs/PROXMOX-PARITY.md`.
 
 Horcrux is a **single-host, self-hosted Gentoo virtualization platform**,
 not a multi-cloud/multi-environment SaaS control plane. The scope below

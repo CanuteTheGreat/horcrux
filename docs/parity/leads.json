@@ -1,0 +1,130 @@
+[
+ {
+  "function": "Per-guest power policy: save VM memory to disk at host shutdown and resume at boot, with start order/delay, depends_on, ...",
+  "why": "Proxmox only has startup order/delay/up and plain suspend; no policy-driven save/resume-at-host-reboot with dependency and health checks"
+ },
+ {
+  "function": "Cloud-init seed that is deleted after first boot (secret: references resolved only while building)",
+  "why": "Proxmox keeps the cloud-init drive (with password hash) on the VM permanently"
+ },
+ {
+  "function": "Vulnerability scan of stopped VM disks and running VM inventories built into the node",
+  "why": "Proxmox has no guest vulnerability scanning (side effect seen: a scan blocks starting that VM, blank 500 error)"
+ },
+ {
+  "function": "VM Ctrl-Alt-Del, paste-as-keystrokes and recorded console sessions in the browser console",
+  "why": "Proxmox noVNC lacks typed paste and session recording"
+ },
+ {
+  "function": "Offline LXC container cold migration between cluster nodes with automatic rollback to source on failure",
+  "why": "PVE needs shared storage or manual replication for CT moves; here a one-call copy with rollback"
+ },
+ {
+  "function": "Storage volume snapshots as a qcow2 chain on thick LVM (shared-VG friendly), with free-space precheck",
+  "why": "Gives snapshots on thick LVM that PVE only added recently (volume chain tech preview)"
+ },
+ {
+  "function": "ISO/vztmpl upload with streamed SHA-256 verification and atomic placement",
+  "why": "PVE upload verifies checksum only optionally after the fact"
+ },
+ {
+  "function": "One-call OVF import (preview then create VM with converted disk) from a storage pool",
+  "why": "PVE needs qm importovf on the CLI plus manual disk steps; here API/UI wizard"
+ },
+ {
+  "function": "Safe network apply with automatic revert timer on bridges",
+  "why": "PVE applies network config with no timed auto-rollback; a bad change over the same path locks the admin out"
+ },
+ {
+  "function": "Host memory headroom guard (ZFS ARC ceiling, zram swap, PSI pressure, overcommit warnings, OOM protection of critical gu...",
+  "why": "PVE shows RAM use but never warns about committed-vs-physical overcommit or bounds ARC for you"
+ },
+ {
+  "function": "Declarative host state: export, plan (diff, exit code 2 when changes pending) and apply",
+  "why": "PVE has no config-as-code diff/apply for datacenter state (needs external Terraform/Ansible)"
+ },
+ {
+  "function": "Built-in OTLP metrics export plus Prometheus /metrics endpoint (no separate exporter)",
+  "why": "PVE needs prometheus-pve-exporter or a metric-server plugin; no OTLP"
+ },
+ {
+  "function": "Native Slack, Teams, Discord and PagerDuty notification channels",
+  "why": "PVE offers only sendmail/SMTP/gotify/webhook targets; chat services need hand-written webhook templates"
+ },
+ {
+  "function": "Kernel line choice with OpenZFS compatibility cap",
+  "why": "PVE lets you install an opt-in kernel but does not stop a kernel newer than the ZFS module supports"
+ },
+ {
+  "function": "Management network self-check (horcrux doctor) with last-known-good record and PASS/FAIL per layer",
+  "why": "PVE has no built-in diagnostic that verifies management link, DNS and web UI reachability with fixes"
+ },
+ {
+  "function": "Host hardening score and vulnerability scanner overview",
+  "why": "PVE ships no CIS-style host baseline report or integrated CVE scan of guests"
+ },
+ {
+  "function": "Declarative export/plan/apply of the whole node (horcrux export -f spec.yaml)",
+  "why": "PVE has no built-in declarative desired-state export/apply for the node"
+ },
+ {
+  "function": "Per-realm mandatory 2FA with forced enrollment session",
+  "why": "Forced first-login 2FA enrollment per realm without admin intervention"
+ },
+ {
+  "function": "Session list and revoke per user",
+  "why": "PVE tickets cannot be listed or revoked centrally"
+ },
+ {
+  "function": "Firewall log viewer over API with parsed fields",
+  "why": "PVE offers raw log lines only"
+ },
+ {
+  "function": "Hardware-key and TOTP self-service with recovery codes in the same API, admin MFA overview",
+  "why": "Central MFA enforcement status view for admins"
+ },
+ {
+  "function": "Built-in deduplicating backups (compression=dedup) with no separate backup server",
+  "why": "PVE needs a separate PBS server for dedup; here it is one switch on the node itself (limits: fixed 4MiB chunks, per directory)"
+ },
+ {
+  "function": "Preinstalled encrypted restic host backup wrapper (ctg-restic) with cron schedule, prune and check",
+  "why": "PVE/PBS give no host-backup tooling on the hypervisor out of the box; PBS client needs separate install and setup"
+ },
+ {
+  "function": "One API/CLI/UI for VM and container backups with live QMP snapshot, suspend and stop modes and protected/notes flags",
+  "why": "same workflow for LXC and QEMU on one node, no vzdump/pct split"
+ },
+ {
+  "function": "Node maintenance with automatic return policy (guests come back to their origin node on exit)",
+  "why": "PVE maintenance mode has no origin-return policy or drain plan preview"
+ },
+ {
+  "function": "Manager-independent HA dead-man fence service with first-hand attestation (horcrux-ha-fence)",
+  "why": "PVE relies on watchdog + LRM; no separate attestation endpoint a leader can use to recover without waiting"
+ },
+ {
+  "function": "Import from Proxmox VE: directory of configs, SSH node, vzdump, or in-place adopt of a PVE ZFS install",
+  "why": "PVE has no importer for PVE guests with config mapping/ZFS adopt"
+ },
+ {
+  "function": "Live migration of a VM with node-local disks without any extra flag, including TPM state and firewall rules",
+  "why": "PVE needs --with-local-disks and explicit target storage choices"
+ },
+ {
+  "function": "Infrastructure map merging local guests with read-only graphs of other systems (Proxmox VE, Patronus) with share keys",
+  "why": "PVE has no multi-vendor map; PDM only manages Proxmox products"
+ },
+ {
+  "function": "Per-guest placement rules including required node labels, pin and no_migrate; per-node quorum vote weights up to 10 with...",
+  "why": "PVE votes are per corosync node; no label-based placement"
+ },
+ {
+  "function": "Cluster power management: Wake-on-LAN/BMC power-on and idle node power-down planning",
+  "why": "PVE has no built-in power-saving cluster scheduler"
+ },
+ {
+  "function": "DHCP+DNS definitions replicated to all nodes with exactly one serving node per network",
+  "why": "PVE SDN dnsmasq is per node config applied cluster-wide with manual serving choice"
+ }
+]

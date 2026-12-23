@@ -9,7 +9,7 @@ every path, with the kernel's native NVMe multipath. Fibre Channel LUNs
 (zoned to a node's HBA) join the same multipath maps and path view.
 Snapshots on a shared thick VG are kept as a qcow2 volume chain. The web UI
 has a SAN page (Storage > SAN, per node) and an "Add SAN storage" wizard.
-Parity notes: `docs/design/proxmox-9.3-parity.md`, item 4.
+Parity notes: `docs/PROXMOX-PARITY.md` (storage rows).
 
 Build: Cargo feature / USE flag `san` (on in the default build and the
 prebuilt `horcrux-bin`). On `horcrux-bin` the USE flag only pulls the host
