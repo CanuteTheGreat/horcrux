@@ -168,7 +168,9 @@ def main():
     # Only the OS type: no machine, firmware, TPM, disk bus or NIC model is given.
     st, vm = api("POST", "/vms", {
         "id": VMID, "name": "Windows 11 (os_type)", "hypervisor": "qemu", "architecture": "x86_64",
-        "cpus": 4, "memory": 5120, "disk_size": 64, "status": "stopped", "display": {"protocol": "vnc"},
+        "cpus": 4, "memory": 4096, "disk_size": 64, "status": "stopped", "display": {"protocol": "vnc"},
+        # direct I/O: the guest's 64 GB of writes stay out of the host page cache (a shared CI memory cgroup)
+        "disks": [{"path": "", "size_gb": 64, "disk_type": "sata", "cache": "none"}],
         "hardware": {"nets": [{"bridge": "hxbr0"}], "cdrom": f"{LIB}/win11-eval.iso",
                      "extra_cdroms": [f"{LIB}/answer.iso"]},
         "os_type": "windows11",
@@ -203,13 +205,17 @@ def main():
     while time.time() < deadline and "at" not in DONE:
         time.sleep(30)
         el = int(time.time() - t0)
-        if time.time() - last_shot > 300:
+        if time.time() - last_shot > 180:
             shot(sock, f"t{el:05d}")
             last_shot = time.time()
         if not seen_setup and os.path.exists("/tmp/dnsmasq.leases") and open("/tmp/dnsmasq.leases").read().strip():
             seen_setup = True
             log(f"  [{el}s] the guest got a DHCP lease: {open('/tmp/dnsmasq.leases').read().strip()}")
-        st, v = api("GET", f"/vms/{VMID}")
+        try:
+            st, v = api("GET", f"/vms/{VMID}")
+        except Exception as e:  # the node may be busy: ask again
+            log(f"  [{el}s] status poll failed ({e}); retrying")
+            continue
         if st == 200 and v.get("status") not in ("Running", "running"):
             shot(sock, "stopped")
             raise SystemExit(f"VM is {v.get('status')} during the install")
