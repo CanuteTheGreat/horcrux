@@ -1,0 +1,45 @@
+name: Fuzz the guest and console parsers
+
+# Every parser that reads bytes from a guest or a console user has a
+# libFuzzer target in fuzz/. A short run on each change to those parsers
+# catches a crash or an unbounded allocation before it lands.
+on:
+  push:
+    paths:
+      - 'crates/horcrux-guest-proto/**'
+      - 'horcrux-common/**'
+      - 'fuzz/**'
+      - '.forgejo/workflows/fuzz.yml'
+  workflow_dispatch:
+
+jobs:
+  fuzz:
+    runs-on: linux-any
+    timeout-minutes: 40
+    container: catthehacker/ubuntu:act-26.04
+    env:
+      FUZZ_SECONDS: "60"
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install a nightly toolchain and cargo-fuzz
+        run: |
+          rustup toolchain install nightly --profile minimal
+          cargo +nightly install cargo-fuzz --locked
+      - name: Run every target
+        working-directory: fuzz
+        run: |
+          set -e
+          targets=$(cargo +nightly fuzz list)
+          echo "targets: $targets"
+          for t in $targets; do
+            echo "== $t"
+            cargo +nightly fuzz run "$t" -- -max_total_time="$FUZZ_SECONDS" -rss_limit_mb=2048 -max_len=70000
+          done
+      - name: Show any crashing input
+        # No artifact upload: the Forgejo artifact backend fails its finalize
+        # step on this instance (see docs.yml), so print what crashed.
+        if: failure()
+        run: |
+          for f in fuzz/artifacts/*/*; do
+            [ -f "$f" ] && { echo "== $f"; xxd "$f" | head -20; }
+          done || true

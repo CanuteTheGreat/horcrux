@@ -1,0 +1,58 @@
+[package]
+name = "horcrux-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2021"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+horcrux-guest-proto = { path = "../crates/horcrux-guest-proto" }
+horcrux-common = { path = "../horcrux-common" }
+
+# not part of the main workspace: cargo-fuzz needs nightly
+[workspace]
+
+[[bin]]
+name = "guest_proto_decoder"
+path = "fuzz_targets/guest_proto_decoder.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "guest_proto_msg"
+path = "fuzz_targets/guest_proto_msg.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "guest_proto_read_msg"
+path = "fuzz_targets/guest_proto_read_msg.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "guest_proto_paths"
+path = "fuzz_targets/guest_proto_paths.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "guest_proto_media"
+path = "fuzz_targets/guest_proto_media.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "frame_ring_header"
+path = "fuzz_targets/frame_ring_header.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "ws_stream_limit"
+path = "fuzz_targets/ws_stream_limit.rs"
+test = false
+doc = false

@@ -28,6 +28,34 @@ pub const PORT_NAME: &str = "org.horcrux.console.0";
 /// Largest frame either side accepts (a 4K keyframe at high quality fits).
 pub const MAX_FRAME: usize = 16 * 1024 * 1024;
 
+/// Largest payload (bytes after the kind byte) a frame of kind `k` may
+/// carry. Everything a guest sends is untrusted: a frame over its kind's cap
+/// is dropped without being buffered. Media and file data are big, control
+/// messages are small.
+pub fn max_payload(k: u8) -> usize {
+    match k {
+        kind::VIDEO => MAX_FRAME - 1,
+        // a file chunk is at most 1 MiB (guests clamp it) plus its header
+        kind::FILE_DATA => 2 * 1024 * 1024,
+        kind::AUDIO => 256 * 1024,
+        kind::CLIPBOARD => 1024 * 1024,
+        // a directory listing: JSON of at most MAX_LISTING_ENTRIES entries
+        kind::FILE_LISTING => 4 * 1024 * 1024,
+        kind::STOP_VIDEO | kind::KEYFRAME | kind::STOP_AUDIO => 16,
+        kind::PING | kind::PONG | kind::FILE_CANCEL => 16,
+        kind::INPUT => 64,
+        // everything else is small JSON or text
+        _ => 256 * 1024,
+    }
+}
+
+/// Most entries a directory listing may carry.
+pub const MAX_LISTING_ENTRIES: usize = 20_000;
+/// Most monitors in a layout.
+pub const MAX_MONITORS: usize = 16;
+/// Longest path / name / mime string in a file message.
+pub const MAX_PATH_BYTES: usize = 4096;
+
 /// Message kinds.
 pub mod kind {
     pub const HELLO: u8 = 0x01;
@@ -474,6 +502,41 @@ impl Msg {
     }
 
     pub fn decode(k: u8, p: &[u8]) -> Result<Msg, String> {
+        if p.len() > max_payload(k) {
+            return Err(format!(
+                "payload of {} bytes too large for kind {k:#x}",
+                p.len()
+            ));
+        }
+        let m = Self::decode_inner(k, p)?;
+        m.check_counts()?;
+        Ok(m)
+    }
+
+    /// Counts and string lengths inside a parsed message.
+    fn check_counts(&self) -> Result<(), String> {
+        match self {
+            Msg::FileListing(l) if l.entries.len() > MAX_LISTING_ENTRIES => {
+                Err(format!("listing of {} entries", l.entries.len()))
+            }
+            Msg::Layout(l) | Msg::SetLayout(l) if l.monitors.len() > MAX_MONITORS => {
+                Err(format!("layout of {} monitors", l.monitors.len()))
+            }
+            Msg::FileOpen(o)
+                if o.path.len() > MAX_PATH_BYTES
+                    || o.name.len() > MAX_PATH_BYTES
+                    || o.mime.len() > MAX_PATH_BYTES
+                    || o.kind.len() > MAX_PATH_BYTES =>
+            {
+                Err("file message string too long".into())
+            }
+            Msg::FileList(f) if f.path.len() > MAX_PATH_BYTES => Err("path too long".into()),
+            Msg::FileGet(g) if g.path.len() > MAX_PATH_BYTES => Err("path too long".into()),
+            _ => Ok(()),
+        }
+    }
+
+    fn decode_inner(k: u8, p: &[u8]) -> Result<Msg, String> {
         fn j<T: for<'de> Deserialize<'de>>(p: &[u8]) -> Result<T, String> {
             serde_json::from_slice(p).map_err(|e| e.to_string())
         }
@@ -713,28 +776,60 @@ pub fn read_msg<R: Read>(r: &mut R) -> io::Result<Msg> {
             format!("bad frame length {len}"),
         ));
     }
-    let mut buf = vec![0u8; len];
+    let mut k = [0u8; 1];
+    r.read_exact(&mut k)?;
+    if len - 1 > max_payload(k[0]) {
+        // too big for its kind: read and drop it so the stream stays in step
+        let n = io::copy(&mut r.by_ref().take((len - 1) as u64), &mut io::sink())?;
+        if n != (len - 1) as u64 {
+            return Err(io::ErrorKind::UnexpectedEof.into());
+        }
+        return Ok(Msg::Unknown(k[0]));
+    }
+    let mut buf = vec![0u8; len - 1];
     r.read_exact(&mut buf)?;
-    Msg::decode(buf[0], &buf[1..]).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
+    Msg::decode(k[0], &buf).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
 }
 
 /// Incremental decoder for non-blocking/async readers.
 #[derive(Default)]
 pub struct Decoder {
     buf: Vec<u8>,
+    /// Bytes of an oversize frame still to be thrown away.
+    skip: usize,
 }
 
 impl Decoder {
     /// Feed bytes; returns every complete message. A malformed frame
-    /// length is an error (the stream cannot be resynchronised).
+    /// length is an error (the stream cannot be resynchronised). A frame
+    /// larger than its kind allows is skipped without being buffered and
+    /// shows up as [`Msg::Unknown`].
     pub fn push(&mut self, data: &[u8]) -> Result<Vec<Msg>, String> {
-        self.buf.extend_from_slice(data);
+        let mut data = data;
         let mut out = Vec::new();
+        if self.skip > 0 {
+            let n = self.skip.min(data.len());
+            self.skip -= n;
+            data = &data[n..];
+        }
+        self.buf.extend_from_slice(data);
         let mut off = 0;
-        while self.buf.len() - off >= 4 {
+        while self.skip == 0 && self.buf.len() - off >= 4 {
             let len = u32::from_le_bytes(self.buf[off..off + 4].try_into().unwrap()) as usize;
             if len == 0 || len > MAX_FRAME {
                 return Err(format!("bad frame length {len}"));
+            }
+            if self.buf.len() - off < 5 {
+                break;
+            }
+            let k = self.buf[off + 4];
+            if len - 1 > max_payload(k) {
+                out.push(Msg::Unknown(k));
+                let have = self.buf.len() - off - 4;
+                let n = have.min(len);
+                off += 4 + n;
+                self.skip = len - n;
+                continue;
             }
             if self.buf.len() - off - 4 < len {
                 break;
@@ -829,6 +924,11 @@ fn aud_positions(b: &[u8]) -> Vec<usize> {
 impl AudSplitter {
     pub fn push(&mut self, data: &[u8]) -> Vec<Vec<u8>> {
         self.buf.extend_from_slice(data);
+        if self.buf.len() > MAX_FRAME {
+            // no access unit delimiter in 16 MiB: not a video stream
+            self.buf.clear();
+            return Vec::new();
+        }
         let pos = aud_positions(&self.buf);
         let mut out = Vec::new();
         if pos.len() < 2 {
@@ -849,6 +949,9 @@ impl AudSplitter {
         }
     }
 }
+
+/// Longest Ogg packet kept while joining pages.
+const MAX_OGG_PACKET: usize = 64 * 1024;
 
 /// Pulls Opus packets out of an Ogg stream (FFmpeg's `-f ogg` output):
 /// the `OpusHead`/`OpusTags` header packets are skipped, packets that
@@ -890,6 +993,10 @@ impl OggReader {
             }
             let mut off = 27 + nseg;
             for l in lacing {
+                if self.partial.len() + l as usize > MAX_OGG_PACKET {
+                    // an Opus packet is a few hundred bytes: drop a runaway one
+                    self.partial.clear();
+                }
                 self.partial
                     .extend_from_slice(&self.buf[off..off + l as usize]);
                 off += l as usize;
@@ -1206,5 +1313,71 @@ mod tests {
         assert_eq!(out, vec![[&aud[..], &idr[..]].concat()]);
         assert_eq!(s.take_pending().unwrap(), [&aud[..], &p[..]].concat());
         assert!(s.take_pending().is_none());
+    }
+
+    #[test]
+    fn oversize_frames_are_skipped_not_buffered() {
+        // a 3 MiB clipboard frame (cap 1 MiB) followed by a ping, fed in pieces
+        let mut wire = Vec::new();
+        wire.extend_from_slice(&((3 * 1024 * 1024 + 1) as u32).to_le_bytes());
+        wire.push(kind::CLIPBOARD);
+        wire.extend(std::iter::repeat_n(b'a', 3 * 1024 * 1024));
+        wire.extend_from_slice(&frame(kind::PING, &7u64.to_le_bytes()));
+        let mut d = Decoder::default();
+        let mut got = Vec::new();
+        for c in wire.chunks(65536) {
+            got.extend(d.push(c).unwrap());
+            assert!(d.buf.len() < 128 * 1024, "buffered {}", d.buf.len());
+        }
+        assert_eq!(got, vec![Msg::Unknown(kind::CLIPBOARD), Msg::Ping(7)]);
+        // blocking reader: same
+        let mut r = &wire[..];
+        assert_eq!(read_msg(&mut r).unwrap(), Msg::Unknown(kind::CLIPBOARD));
+        assert_eq!(read_msg(&mut r).unwrap(), Msg::Ping(7));
+    }
+
+    #[test]
+    fn counts_are_bounded() {
+        let entries: Vec<FileEntry> = (0..MAX_LISTING_ENTRIES + 1)
+            .map(|i| FileEntry {
+                name: format!("f{i}"),
+                ..Default::default()
+            })
+            .collect();
+        let l = FileListing {
+            entries,
+            ..Default::default()
+        };
+        let p = serde_json::to_vec(&l).unwrap();
+        assert!(Msg::decode(kind::FILE_LISTING, &p).is_err());
+        let monitors = vec![Monitor::default(); MAX_MONITORS + 1];
+        let p = serde_json::to_vec(&Layout { monitors }).unwrap();
+        assert!(Msg::decode(kind::LAYOUT, &p).is_err());
+        let o = FileOpen {
+            path: "a".repeat(MAX_PATH_BYTES + 1),
+            ..Default::default()
+        };
+        let p = serde_json::to_vec(&o).unwrap();
+        assert!(Msg::decode(kind::FILE_OPEN, &p).is_err());
+    }
+
+    #[test]
+    fn runaway_ogg_and_annexb_streams_stay_bounded() {
+        let mut o = OggReader::default();
+        // pages whose only packet never ends (lacing 255 forever)
+        let mut page = b"OggS".to_vec();
+        page.extend_from_slice(&[0u8; 22]);
+        page.push(255);
+        page.extend(std::iter::repeat_n(255u8, 255));
+        page.extend(std::iter::repeat_n(1u8, 255 * 255));
+        for _ in 0..2000 {
+            o.push(&page);
+            assert!(o.partial.len() <= MAX_OGG_PACKET + 255 * 255);
+        }
+        let mut a = AudSplitter::default();
+        for _ in 0..40 {
+            a.push(&vec![1u8; 1024 * 1024]);
+            assert!(a.buf.len() <= MAX_FRAME + 1024 * 1024);
+        }
     }
 }
