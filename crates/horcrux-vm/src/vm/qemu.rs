@@ -2128,7 +2128,15 @@ impl QemuManager {
             let mut stderr = String::from_utf8_lossy(&output.stderr).into_owned();
             if stderr.trim().is_empty() {
                 // A process that dies on a signal or says nothing: the exit status is the only clue.
-                stderr = format!("QEMU exited with {} and printed nothing", output.status);
+                // QEMU's own log (-D) holds what the daemonized child said before it died.
+                let log = std::fs::read_to_string(qemu_log(&vm.id)).unwrap_or_default();
+                let tail: Vec<&str> = log.lines().rev().take(20).collect();
+                let tail = tail.into_iter().rev().collect::<Vec<_>>().join("\n");
+                stderr = format!(
+                    "QEMU exited with {} and printed nothing; its log: {}",
+                    output.status,
+                    if tail.trim().is_empty() { "(empty)" } else { tail.as_str() }
+                );
             }
             error!("QEMU failed to start: {}", stderr);
             // QEMU creates the serial/QMP sockets before it opens the disks;
