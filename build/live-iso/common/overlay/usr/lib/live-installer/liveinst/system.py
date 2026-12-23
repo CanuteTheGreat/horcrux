@@ -1448,6 +1448,24 @@ class Installer:
         else:
             raise InstallError("unknown filesystem " + c["fs"])
 
+    def mount_esp(self, dev, attempts=3):
+        """Mount the freshly made ESP on <target>/boot/efi. Right after mkfs.vfat the kernel can still be re-reading the partition
+        (udev change event after the zpool/mkfs writes) and mount fails once with 'wrong fs type' (nightly 14922 + 15842, zfs mirror,
+        uefi-usb). Settle udev, re-read the table and retry; the last retry re-makes the (empty, new) ESP. A device that stays
+        unmountable still fails the install, with blkid + dmesg in the log."""
+        mnt = self.target + "/boot/efi"
+        for n in range(1, attempts + 1):
+            if self.run(["mount", dev, mnt], check=False) == 0:
+                return
+            self.run("blkid " + dev + "; dmesg | tail -n 12", check=False)
+            if n == attempts:
+                break
+            self.run("udevadm settle --timeout=20 || true", check=False)
+            time.sleep(2 * n)
+            if n == attempts - 1:
+                self.run(["mkfs.vfat", "-F32", "-n", "ESP", dev], check=False)
+        self.run(["mount", dev, mnt])
+
     def mount(self):
         c = self.c
         if self.luks():
@@ -1463,7 +1481,7 @@ class Installer:
         self.run(["mount", L[2], self.target + "/boot"])
         if self.efi:
             os.makedirs(self.target + "/boot/efi", exist_ok=True)
-            self.run(["mount", L[1], self.target + "/boot/efi"])
+            self.mount_esp(L[1])
         if self.zfs():
             zfsroot.mount_rest(self)
         if self.swap_mb and not self.zfs():

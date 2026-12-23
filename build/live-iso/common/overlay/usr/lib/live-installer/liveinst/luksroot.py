@@ -194,7 +194,7 @@ def mount_stage(inst):
     inst.run(["mount", L[2], inst.target + "/boot"])
     if inst.efi:
         os.makedirs(inst.target + "/boot/efi", exist_ok=True)
-        inst.run(["mount", L[1], inst.target + "/boot/efi"])
+        inst.mount_esp(L[1])
 
 
 def blkid(dev, tag="UUID"):
