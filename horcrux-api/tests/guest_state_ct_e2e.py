@@ -133,6 +133,10 @@ def counter_start(ct):
     # outside of its pid namespace"). Real container services have their session inside; so does this one now.
     # The loop records its own PID: `pgrep -f 'while :'` also matches the exec wrapper shell (lower PID, gone
     # a second later), which made the "same PID restored" check depend on how PIDs happen to be numbered.
+    # A counter from an earlier step may still be running (the restored one): stop it first, by its recorded PID, or
+    # two loops write the same /tmp/count and which one wrote last decides a "count >= c0" check (6.8 colo runs,
+    # run 57428/57432: the old loop was at 17, the new one at 8, both alive and both restored correctly).
+    exec_ct(ct, "[ -f /tmp/counter.pid ] && kill $(cat /tmp/counter.pid) 2>/dev/null; rm -f /tmp/counter.pid /tmp/count; sleep 1; true")
     exec_ct(ct, "setsid nohup sh -c 'echo $$ > /tmp/counter.pid; i=0; while :; do i=$((i+1)); echo $i > /tmp/count; sleep 1; done' </dev/null >/dev/null 2>&1 &"
                 " sleep 1")
     time.sleep(4)
@@ -229,9 +233,8 @@ check(g["saved"] and g["saved"]["size_bytes"] > 0, "guest list shows Saved with 
 req("POST", "/containers/gsct/resume-state", {})
 check("RUNNING" in state("gsct"), "Resume: running again")
 check(exec_ct("gsct", "cat /tmp/counter.pid") == pid and exec_ct("gsct", f"test -d /proc/{pid} && echo y") == "y", "same process (same PID) restored")
-time.sleep(3)
-c1 = int(exec_ct("gsct", "cat /tmp/count"))
-check(c1 >= c0, f"the counter continued from its saved value ({c0} -> {c1}), it did not restart")
+c1 = wait_for(f"the restored counter to count past {c0}", lambda: (lambda n: n if n > c0 else 0)(int(exec_ct("gsct", "cat /tmp/count"))), timeout=60)
+check(c1 > c0, f"the counter continued from its saved value ({c0} -> {c1}), it did not restart")
 check(guest("gsct")[0]["saved"] is None, "saved state consumed")
 log("--- host shutdown / boot with CRIU")
 pid, c0 = counter_start("gsct")
@@ -241,7 +244,10 @@ check("saved container gsct" in out, "host shutdown saved the container")
 reboot_host()
 wait_for("container resumed by the boot path", lambda: "RUNNING" in state("gsct"))
 check(exec_ct("gsct", "cat /tmp/counter.pid") == pid, "boot path resumed the same process")
-check(int(exec_ct("gsct", "cat /tmp/count")) >= c0, "counter continued across the host shutdown/boot")
+# The PID file alone proves nothing (it lives in the rootfs): the process must be alive and still counting.
+check(exec_ct("gsct", f"test -d /proc/{pid} && echo y") == "y", "the restored process is alive")
+c1 = wait_for(f"the resumed counter to count past {c0}", lambda: (lambda n: n if n > c0 else 0)(int(exec_ct("gsct", "cat /tmp/count"))), timeout=60)
+check(c1 > c0, f"counter continued across the host shutdown/boot ({c0} -> {c1})")
 req("POST", "/containers/gsct/stop", {})
 req("DELETE", "/containers/gsct", None, expect=204)
 log("ALL GUEST-STATE CONTAINER CHECKS PASSED")
