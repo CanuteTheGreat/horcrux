@@ -293,9 +293,10 @@ mod tests {
     fn merge_adds_new_default_keeps_settings_and_resolves_cfg() {
         let d = tempfile::tempdir().unwrap();
         let r = d.path();
-        let user = OLD
-            .replace("port = 443", "port = 8443")
-            .replace("file_logging_enabled = true", "file_logging_enabled = false");
+        let user = OLD.replace("port = 443", "port = 8443").replace(
+            "file_logging_enabled = true",
+            "file_logging_enabled = false",
+        );
         let new = OLD.replace(
             "[logging]",
             "[logging]\n# new in this version\naccess_style = \"short\"",
