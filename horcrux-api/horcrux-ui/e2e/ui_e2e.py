@@ -1796,12 +1796,12 @@ def vm_hardware_checks(page, vid):
     expect(page.locator("#bridge-create-form")).to_be_visible()
 
     # ---- HA > Migration Center lists the VM with a Migrate button -----------
-    # A standalone node has no target: the page says so and Migrate is disabled.
+    # A standalone node has no target: the page says so and offers no Migrate button at all.
     page.goto(f"{BASE}/ha/migration")
     card = page.locator("#migration-vm-grid .resource-card", has_text=v["name"])
     expect(card).to_have_count(1, timeout=30000)
     expect(page.locator("#migration-no-peers")).to_contain_text("not part of a cluster", timeout=30000)
-    expect(card.get_by_role("button", name="Migrate")).to_be_disabled()
+    expect(card.get_by_role("button", name="Migrate")).to_have_count(0)
 
     # With an online peer in the node list (stubbed: CI has one node) Migrate opens the dialog.
     # (route.fetch would not trust the node's CA, so the real list comes from api_get)
