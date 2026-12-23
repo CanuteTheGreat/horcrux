@@ -138,6 +138,7 @@ pub const KNOWN_AREAS: &[&str] = &[
     "nas",
     "ws",
     "health",
+    "version",
     "docs",
     "openapi.json",
     "system",
@@ -167,7 +168,7 @@ pub fn requirement(method: &str, path: &str) -> Requirement {
     let arg = |i: usize| s.get(i).copied().unwrap_or("");
 
     match area {
-        "health" | "docs" | "openapi.json" => Requirement::Public,
+        "health" | "version" | "docs" | "openapi.json" => Requirement::Public,
 
         "auth" => match arg(1) {
             "login" | "register" | "tfa" | "oidc" | "realms" | "bootstrap" => Requirement::Public,
@@ -1044,6 +1045,8 @@ mod tests {
             );
         }
         assert_eq!(requirement("POST", "/api/auth/login"), Requirement::Public);
+        // the product version (shown in the footer and on the login page) is readable before signing in
+        assert_eq!(requirement("GET", "/api/version"), Requirement::Public);
         assert!(matches!(
             requirement("POST", "/api/users/bob/api-keys"),
             Requirement::SelfOr { .. }
