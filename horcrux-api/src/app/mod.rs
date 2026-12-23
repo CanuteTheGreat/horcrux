@@ -138,8 +138,12 @@ pub async fn run() -> anyhow::Result<()> {
     ));
     match settings.load(database.pool(), &horcrux_config).await {
         Ok(()) => {
-            for k in crate::settings::moved_keys_in_file(&config::HorcruxConfig::file_text()) {
-                tracing::warn!("config.toml key {k} is ignored: it is a run-time setting now, change it in Settings (/api/system/settings)");
+            let old = crate::settings::moved_keys_in_file(&config::HorcruxConfig::file_text());
+            if !old.is_empty() {
+                tracing::warn!(
+                    "config.toml keys {} are ignored: they are run-time settings now (database); change them in Settings or PUT /api/system/settings/<key>",
+                    old.join(", ")
+                );
             }
         }
         Err(e) => tracing::warn!(
