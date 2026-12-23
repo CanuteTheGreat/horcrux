@@ -15,6 +15,9 @@ The virtio-win driver disc (a file named `virtio-win*.iso` in the ISO library) i
 as an extra CD-ROM (`attach_drivers: false` leaves it out) to move to virtio later.
 Without the disc in the library the VM is still created; `GET /api/vms/os-types` says so.
 
+The preset replaces only the generic default (a virtio disk or card). A disk bus or NIC model
+that the request names (scsi, nvme, ide, rtl8139, ...) is kept as sent, for every OS type.
+
 For x86 QEMU VMs the types other than `other` also set hot-plug limits when unset
 (`hardware.adv`: `max_cpus` 16, `max_memory_mb` 4x memory (at least 16 GiB), `hotplug_slots` 8),
 so memory, CPUs, disks and cards can be added while the VM runs (see VM-API-PENDING.md).

@@ -115,16 +115,26 @@ pub fn apply_os_preset(
             ..Default::default()
         });
     }
-    for d in &mut cfg.disks {
-        d.disk_type = bus.into();
-    }
-    let nic = if kind.is_windows() {
-        NicModel::E1000e
+    // The preset replaces the generic default (virtio) only where the OS needs something
+    // else (Windows has no virtio driver at install time). A bus or card the user picked
+    // (scsi, nvme, ide, rtl8139, ...) is never overridden.
+    if kind.is_windows() {
+        for d in &mut cfg.disks {
+            if d.disk_type.is_empty() || d.disk_type == "virtio" {
+                d.disk_type = bus.into();
+            }
+        }
+        for n in &mut hw.nets {
+            if n.model == NicModel::Virtio {
+                n.model = NicModel::E1000e;
+            }
+        }
     } else {
-        NicModel::Virtio
-    };
-    for n in &mut hw.nets {
-        n.model = nic;
+        for d in &mut cfg.disks {
+            if d.disk_type.is_empty() {
+                d.disk_type = bus.into();
+            }
+        }
     }
     hw.guest_agent = true;
     match kind {
@@ -191,6 +201,18 @@ mod tests {
         assert_eq!(c.hardware.extra_cdroms, vec!["/i/virtio-win.iso"]);
         assert_eq!(c.hardware.cpu_type.as_deref(), Some("max"));
         assert_eq!(c.hardware.adv.hotplug_slots, Some(8));
+    }
+
+    #[test]
+    fn a_bus_or_card_the_user_picked_is_kept() {
+        for kind in [OsKind::Linux, OsKind::Windows11, OsKind::WindowsServer] {
+            let mut c = cfg(8192, 80);
+            c.disks[0].disk_type = "scsi".into();
+            c.hardware.nets[0].model = NicModel::Rtl8139;
+            apply_os_preset(&mut c, kind, None).unwrap();
+            assert_eq!(c.disks[0].disk_type, "scsi", "{kind:?}");
+            assert_eq!(c.hardware.nets[0].model, NicModel::Rtl8139, "{kind:?}");
+        }
     }
 
     #[test]
