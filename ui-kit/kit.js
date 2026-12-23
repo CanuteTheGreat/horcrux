@@ -233,7 +233,7 @@
     mount: function (api, o) { pend.api = api; pend.o = o || {}; PK.pending.refresh(); },
     unmount: function () { pend.api = null; pend.st = null; clearInterval(pend.timer); var d = $('#dock'); if (d) d.hidden = true; },
     available: function () { return !!pend.st; },
-    refresh: function () { if (!pend.api) return Promise.resolve(null); return Promise.resolve().then(function () { return pend.api.status(); }).then(function (s) { pend.st = s; PK.pending.paint(); return s; }).catch(function () { pend.st = null; PK.pending.paint(); return null; }); },
+    refresh: function () { if (!pend.api) return Promise.resolve(null); return Promise.resolve().then(function () { return pend.api.status({ detail: !!$('[data-pk-review]') }); }).then(function (s) { pend.st = s; PK.pending.paint(); return s; }).catch(function () { pend.st = null; PK.pending.paint(); return null; }); },
     paint: function () {
       var d = $('#dock'), s = pend.st; if (!d) return; if (!s) { d.hidden = true; document.body.classList.remove('has-dock'); return; } d.hidden = false;
       var n = s.staged.length, link = (pend.o && pend.o.reviewHref) || '/review';
@@ -242,14 +242,22 @@
       if (s.confirm) PK.review.keepDialog(s.confirm);
     }
   };
+  /** PK.stage(url,{method,body,label,group}) -> Promise<{ok,status,data,staged}>. Sends the page's normal save with X-Stage when the
+   * staged-apply API answers on this router (the change waits in the bar until Review & apply); otherwise it applies at once,
+   * as before. The toast says which of the two happened, so a page never claims a change is live when it is not. */
+  PK.stage = function (url, o) {
+    o = o || {}; var on = PK.pending.available(), h = { 'Content-Type': 'application/json' };
+    if (on) { h['X-Stage'] = '1'; if (o.label) h['X-Stage-Label'] = encodeURIComponent(o.label); if (o.group) h['X-Stage-Group'] = o.group; }
+    return fetch(url, { method: o.method || 'POST', credentials: 'same-origin', cache: 'no-store', headers: h, body: o.body === undefined ? undefined : JSON.stringify(o.body) }).then(function (r) { return r.text().then(function (t) { var d = null; try { d = t ? JSON.parse(t) : null; } catch (e) { d = { error: t.slice(0, 200) }; } var staged = r.status === 202 && d && d.staged === true; if (r.ok && staged) { var id = d.item && d.item.id; PK.toast('Staged: ' + (o.label || 'change') + ' \u00b7 not live yet', { undo: id != null && pend.api && pend.api.discard ? function () { pend.api.discard(id).then(PK.pending.refresh); } : null }); PK.pending.refresh(); } else if (r.ok && !o.quiet) PK.toast(o.done || 'Saved'); return { ok: r.ok, status: r.status, data: d, staged: staged }; }); }, function () { return { ok: false, status: 0, network: true, data: null, staged: false }; });
+  };
   PK.review = {
     /** render into [data-pk-review]; lists each staged change with its diff, risk and the safety checks */
     render: function () {
       var el = $('[data-pk-review]'), s = pend.st; if (!el) return; if (!s) { el.innerHTML = PK.empty('diff', 'Staged changes are not available', 'This router does not offer staged changes yet. Changes you make apply at once.'); return; }
       if (!s.staged.length) { el.innerHTML = PK.empty('check', 'Nothing is staged', 'Everything you see is live. Changes you stage will be listed here with the exact difference before anything happens.', '<a class="btn" href="/">Back to overview</a>'); return; }
-      var risky = s.staged.some(function (x) { return x.risky; });
+      var risky = s.staged.some(function (x) { return x.risky; }) || !!(s.risk && s.risk.level && s.risk.level !== 'no');
       el.innerHTML = '<div class="ph"><div><h1>Review &amp; apply</h1><div class="sub">' + s.staged.length + ' staged change' + (s.staged.length > 1 ? 's' : '') + '. Nothing is live until you apply.</div></div></div>' + s.staged.map(function (x) { return '<div class="review-item" data-testid="staged-item" data-id="' + esc(x.id) + '"><div class="rh"><b>' + esc(x.title) + '</b>' + (x.risky ? '<span class="st risk">' + ic('alert', 'sm') + 'could affect your connection</span>' : '') + '<span class="muted grow trunc">' + esc(x.detail || '') + '</span><button class="btn sm ghost" data-discard="' + esc(x.id) + '">Discard</button></div>' + (x.reason ? '<div class="hint" style="padding:0 14px 6px">' + esc(x.reason) + '</div>' : '') + (x.lines && x.lines.length ? '<div class="diffbox" style="margin:0 14px 12px">' + x.lines.map(function (l) { return '<div class="diffl ' + (l.op === '+' ? 'add' : l.op === '-' ? 'del' : '') + '">' + esc((l.op || ' ') + ' ' + l.text) + '</div>'; }).join('') + '</div>' : '') + '</div>'; }).join('') +
-        '<div class="banner ' + (risky ? 'flame' : 'info') + '">' + ic('clock', 'sm') + '<span>' + (risky ? 'One or more changes could cut your connection. ' : '') + 'After applying, you have ' + (s.safety_secs ? Math.round(s.safety_secs / 60 * 10) / 10 + ' min' : 'a short time') + ' to confirm. If you do nothing, the router puts the old configuration back by itself.</span></div><div class="row"><span class="sp"></span><button class="btn pri" data-pk-apply data-testid="apply">Apply with safety net</button></div>';
+        '<div class="banner ' + (risky ? 'flame' : 'info') + '">' + ic('clock', 'sm') + '<span>' + (risky ? 'This could cut your connection' + (s.risk && s.risk.reasons && s.risk.reasons.length ? ': ' + esc(s.risk.reasons.join('; ')) : '') + '. ' : '') + 'After applying, you have ' + (s.safety_secs ? Math.round(s.safety_secs / 60 * 10) / 10 + ' min' : 'a short time') + ' to confirm. If you do nothing, the router puts the old configuration back by itself.</span></div><div class="row"><span class="sp"></span><button class="btn pri" data-pk-apply data-testid="apply">Apply with safety net</button></div>';
       $$('[data-discard]', el).forEach(function (b) { b.onclick = function () { pend.api.discard(b.dataset.discard).then(function () { return PK.pending.refresh(); }).then(function () { PK.review.render(); }).catch(function (e) { PK.toast(String(e && e.message || e), { kind: 'bad' }); }); }; });
       $('[data-pk-apply]', el).onclick = function (e) { var b = e.currentTarget; b.classList.add('busy'); pend.api.apply({ safety: true }).then(function () { return PK.pending.refresh(); }).then(function () { PK.review.render(); }).catch(function (er) { b.classList.remove('busy'); PK.toast('Could not apply: ' + String(er && er.message || er), { kind: 'bad' }); }); };
     },
