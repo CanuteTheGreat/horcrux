@@ -784,6 +784,10 @@ pub async fn run() -> anyhow::Result<()> {
     // Build main app with public and protected routes
     let app = Router::new()
         .route("/api/health", get(health_check))
+        .route(
+            "/api/version",
+            get(api::system_admin::versions::public_version),
+        )
         .route("/api/health/detailed", get(health_detailed))
         .route("/api/health/live", get(liveness_probe))
         .route("/api/health/ready", get(readiness_probe))

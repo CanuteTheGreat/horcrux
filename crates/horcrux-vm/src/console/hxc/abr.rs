@@ -106,6 +106,19 @@ fn even(x: u32) -> u32 {
     (x & !1).max(2)
 }
 
+/// Is the sender idle compared with what it is allowed to send? Congestion
+/// control measures the link only by what crosses it: on a still picture
+/// the encoder sends a few hundred kbit/s, the estimate settles near that
+/// (or wherever it last was) and says nothing about capacity. Below half of
+/// the target the estimate must not be shown as the link nor named as its
+/// limit.
+pub fn is_app_limited(sent_kbps: u32, target_kbps: Option<u32>) -> bool {
+    match target_kbps {
+        Some(t) if t > 0 => (sent_kbps as u64) * 2 < t as u64,
+        _ => false,
+    }
+}
+
 /// Target for an available link rate (kbit/s), without hysteresis.
 pub fn plan(c: &AbrConfig, link_kbps: u32) -> Target {
     let (mut kbps, mut limit) = match c.manual {
@@ -306,6 +319,14 @@ impl Abr {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_still_picture_is_app_limited_not_link_limited() {
+        // 300 kbit/s sent of a 12 Mbit/s target: the estimate is not capacity
+        assert!(is_app_limited(300, Some(12_000)));
+        assert!(!is_app_limited(9_000, Some(12_000)));
+        assert!(!is_app_limited(0, None));
+    }
 
     #[test]
     fn manual_quality_ignores_link_estimates_and_respects_caps() {

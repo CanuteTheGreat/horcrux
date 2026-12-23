@@ -1720,3 +1720,9 @@ label:target { outline: 2px solid var(--warning-text, orange); outline-offset: 2
     main.container pre, main.container code.block { max-width: 100%; overflow-x: auto; }
     main.container .form-row.fields .form-group { flex-basis: 100%; }
 }
+
+/* The guest tools line above the console: one calm row, nothing when all is well. */
+.guest-tools-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 0.75rem; padding: 0.4rem 0.75rem; margin-bottom: 0.5rem; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); }
+.guest-tools-bar .guest-tools-text { flex: 1 1 18rem; min-width: 0; }
+.guest-tools-bar .guest-tools-link { white-space: nowrap; }
+.guest-tools-bar .btn { white-space: nowrap; }

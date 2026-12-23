@@ -38,7 +38,18 @@
   body.touch #keybar button { min-height: 44px; min-width: 48px; }
   #bar button[aria-pressed="true"], #keybar button[aria-pressed="true"] { background: var(--on); color: var(--onfg); border-color: var(--on); }
   #status { flex: 1; min-width: 8rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  #stats { color: var(--muted); font-variant-numeric: tabular-nums; }
+  #stats { color: var(--muted); font-variant-numeric: tabular-nums; flex-basis: 100%; order: 9; }
+  body:not(.show-stats) #stats { display: none; }
+  #hint { color: var(--muted); }
+  #qind { white-space: nowrap; }
+  #qind::before { content: ""; display: inline-block; width: .6em; height: .6em; border-radius: 50%; margin-right: .35em;
+                  background: #2da44e; vertical-align: baseline; }
+  #qind[data-q="reduced"]::before { background: #d29922; }
+  #qind[data-q="poor"]::before { background: #f85149; }
+  /* on/off toggles are ordinary buttons with a plain state mark; only the mark changes, never the whole button */
+  #bar button.toggle::before { content: ""; display: inline-block; width: .55em; height: .55em; margin-right: .4em;
+                               border-radius: 50%; border: 2px solid var(--muted); box-sizing: content-box; vertical-align: -.05em; }
+  #bar button.toggle[aria-checked="true"]::before { background: #2da44e; border-color: #2da44e; }
   #rec { color: #f85149; font-weight: 700; white-space: nowrap; }
   #quality, #quality-manual { display: inline-flex; flex-wrap: wrap; align-items: center; gap: .35rem; }
   #quality select { background: var(--btn); color: var(--fg); border: 1px solid var(--btnline);
@@ -119,7 +130,7 @@
     #files { inset: 0; width: auto; border-radius: 0; border: 0; padding-bottom: env(safe-area-inset-bottom); }
   }
   @media (max-width: 700px) {
-    #title, #stats { display: none; }
+    #title { display: none; }
     body.show-stats #stats { display: block; width: 100%; font-size: 11px; }
     .long { display: none; }
     .short { display: inline; }
@@ -130,8 +141,10 @@
 <div id="bar">
   <strong id="title">Horcrux Console</strong>
   <span id="rec" hidden title="This session is recorded (the VM's setting); recordings are audited and kept for a limited time">&#9679; REC</span>
-  <span id="status" data-state="starting" title="Tap for statistics">Connecting...</span>
-  <span id="stats"></span>
+  <span id="status" data-state="starting">Connecting...</span>
+  <span id="qind" hidden></span>
+  <span id="hint" hidden></span>
+  <span id="stats" hidden></span>
   <span id="tools">
     <button id="btn-kbd" class="touch-only" title="On-screen keyboard" aria-pressed="false">Keyboard</button>
     <button id="btn-mode" class="touch-only" title="Touch: tap where you point. Trackpad: move the pointer, tap to click.">Touch</button>
@@ -139,7 +152,8 @@
     <button id="btn-fit" class="touch-only" title="Undo the zoom" hidden>Fit</button>
     <button id="btn-saver" class="touch-only" title="Data saver: lower bitrate and frame rate (mobile data, battery)" aria-pressed="false">Data saver</button>
     <button id="btn-files" title="Files: browse the guest's folder, upload and download (drop files on the picture to upload)" aria-pressed="false" hidden>Files</button>
-    <button id="btn-audio" aria-pressed="false" hidden>Sound</button>
+    <button id="btn-audio" class="toggle" role="switch" aria-checked="false" hidden>Sound: off</button>
+    <button id="btn-stats" class="toggle" role="switch" aria-checked="false" title="Show technical numbers: resolution, delay, encoder, link">Stats</button>
     <button id="btn-cad" title="Send Ctrl+Alt+Del"><span class="long">Ctrl+Alt+Del</span><span class="short">C-A-Del</span></button>
     <span id="quality" hidden>
       <select id="quality-mode" aria-label="Stream quality" title="Stream quality">
@@ -190,12 +204,13 @@
   const btnAudio = document.getElementById("btn-audio");
   let audioMuted = false;
   function setSound(playing) {
-    btnAudio.textContent = playing ? "Mute sound" : "Play sound";
-    btnAudio.setAttribute("aria-pressed", String(playing));
+    btnAudio.textContent = playing ? "Sound: on" : "Sound: off";
+    btnAudio.setAttribute("aria-checked", String(playing));
+    btnAudio.title = playing ? "Sound is on. Click to mute." : "Sound is off. Click to play the guest's sound.";
   }
   async function playSound(audio) {
     try { await audio.play(); }
-    catch (_) { /* The Play sound button supplies a user gesture. */ }
+    catch (_) { /* The Sound button supplies a user gesture. */ }
     if (hxc.audioEl === audio) setSound(!audio.paused && !audio.muted);
   }
   btnAudio.onclick = () => {
@@ -583,7 +598,8 @@
       document.getElementById("btn-files").hidden = !m.files;
       if (!m.files) showFiles(false);
       if (m.width) hxc.guest = { width: m.width, height: m.height };
-      setState("connected", "Connected: " + (m.codec || "?") + " via " + (m.encoder || "?") + ", " + m.profile + (m.input ? "" : " (view only)") + (hxc.node ? " on " + hxc.node : ""));
+      hxc.detail = (m.codec || "?") + " via " + (m.encoder || "?") + ", " + m.profile + (hxc.node ? " on " + hxc.node : "");
+      setState("connected", "Connected" + (m.input ? "" : " (view only)"));
       if (hxc.onHello) hxc.onHello(m);
     } else if (m.t === "grant") {
       noteGrant(m.grant, m.expires_at);
@@ -594,7 +610,8 @@
     } else if (m.t === "stats") {
       hxc.server = m;
       const last = hxc.inputToFrameMs.length ? hxc.inputToFrameMs[hxc.inputToFrameMs.length - 1].toFixed(0) + " ms input-to-picture, " : "";
-      statsEl.textContent = (m.width ? m.width + "x" + m.height + ", " : "") + last + (hxc.rttMs !== null ? hxc.rttMs.toFixed(1) + " ms RTT, " : "") + "encode " + (m.encode_ms || 0).toFixed(1) + " ms" + linkText();
+      statsEl.textContent = (hxc.detail ? hxc.detail + " | " : "") + (m.width ? m.width + "x" + m.height + ", " : "") + last + (hxc.rttMs !== null ? hxc.rttMs.toFixed(1) + " ms RTT, " : "") + "encode " + (m.encode_ms || 0).toFixed(1) + " ms" + linkText();
+      updateIndicators();
     } else if (m.t === "timing") {
       // the node's stages of the picture answering the last input: attach
       // to that sample when it is already decoded, else keep for it
@@ -603,19 +620,23 @@
       else hxc.pendingTiming = { m, at: now };
     } else if (m.t === "link") {
       hxc.link = m;
+      updateIndicators();
     } else if (m.t === "source") {
       hxc.videoSource = m.video;
       if (m.width) hxc.guest = { width: m.width, height: m.height };
-      setState("connected", "Connected: " + (hxc.codec || "?") + " encoded in the guest, " + (hxc.hello ? hxc.hello.profile : ""));
+      hxc.detail = (hxc.codec || "?") + " encoded in the guest, " + (hxc.hello ? hxc.hello.profile : "");
+      setState("connected", "Connected" + (hxc.hello && hxc.hello.input === false ? " (view only)" : ""));
     } else if (m.t === "guest_tools") {
       // automatic install through the guest agent; the session switches
       // to the tools by itself when they answer
       hxc.guestTools = m;
-      statsEl.textContent = m.state === "installing" ? "installing the Horcrux guest tools..."
+      hxc.guestToolsMsg = m.state === "installing" ? "Installing the Horcrux guest tools..."
         : m.state === "installed" ? "Horcrux guest tools installed, waiting for them to start"
         : "Horcrux guest tools not installed: " + (m.detail || "");
+      hintEl.textContent = hxc.guestToolsMsg; hintEl.hidden = false;
     } else if (m.t === "guest_video") {
       hxc.guestVideo = m.status;
+      updateIndicators();
     } else if (m.t === "guest_layout") {
       hxc.guestLayout = m.monitors;
     } else if (m.t === "resize_unavailable") {
@@ -623,7 +644,7 @@
     } else if (m.t === "denied") {
       hxc.denied.push(m); statusEl.textContent += " - " + (m.what || "input") + " needs " + m.privilege;
     } else if (m.t === "disabled") {
-      statsEl.textContent = "display off";
+      hintEl.textContent = "The display of this VM is turned off."; hintEl.hidden = false;
     } else if (m.t === "error") {
       fail(m.message);
     }
@@ -635,6 +656,12 @@
     const l = hxc.link; if (!l) return "";
     const mbit = (k) => (k / 1000).toFixed(k >= 10000 ? 0 : 1) + " Mbit/s";
     let t = " | " + (l.path === "relay" ? "via relay (WAN)" : l.path === "direct" ? "direct" : "");
+    if (l.app_limited) {
+      // a still picture sends next to nothing: the estimate only reflects what was sent, not the link
+      t += ", link not measured while the picture is still";
+      if (l.target) t += ", ready to send " + l.target.width + "x" + l.target.height + " " + l.target.fps + " fps";
+      return t;
+    }
     if (l.estimate_kbps) t += ", link ~" + mbit(l.estimate_kbps);
     if (l.target) {
       const why = { link: "the link", uplink: "the node's upload", profile: "the profile", floor: "the minimum", client: "the data saver", manual: "manual quality" }[l.target.limit] || l.target.limit;
@@ -645,6 +672,47 @@
     return t;
   }
   hxc.linkText = linkText;
+  // The simple view: one quality word, and one honest line when there is
+  // nothing to see (a text console, a picture that does not change).
+  const qindEl = document.getElementById("qind"), hintEl = document.getElementById("hint");
+  function qualityWord() {
+    const l = hxc.link, t = l && l.target;
+    if (!t || l.app_limited || t.manual) return "good";
+    // limited by something other than the profile / user's own choice
+    if ((t.limit === "link" || t.limit === "uplink") && (l.loss_pct || 0) > 5) return "poor";
+    if (t.limit === "link" || t.limit === "uplink" || t.limit === "floor") return "reduced";
+    return "good";
+  }
+  function updateIndicators() {
+    const q = qualityWord();
+    if (hxc.state === "connected") {
+      qindEl.hidden = false; qindEl.dataset.q = q;
+      qindEl.textContent = q === "good" ? "Quality good" : q === "reduced" ? "Quality reduced by the connection" : "Quality poor: packets are being lost";
+    } else qindEl.hidden = true;
+    let hint = "";
+    const gv = hxc.guestVideo;
+    if (hxc.state === "connected" && gv && gv.capture === "fbdev") {
+      hint = "The guest is showing its text console; no desktop is running in it (yet).";
+    }
+    if (hxc.guestToolsMsg && hxc.hello && /guest/.test(hxc.videoSource || "")) hxc.guestToolsMsg = null;
+    if (!hxc.guestToolsMsg) { hintEl.textContent = hint; hintEl.hidden = !hint; }
+  }
+  setInterval(() => {
+    const gv = hxc.guestVideo;
+    if (hxc.state !== "connected" || !hxc.lastChangeAt || (gv && gv.capture === "fbdev") || hxc.guestToolsMsg) return;
+    const still = (performance.now() - hxc.lastChangeAt) / 1000;
+    hintEl.hidden = still <= 60;
+    if (still > 60) hintEl.textContent = "The picture has not changed for " + Math.round(still) + " s (the guest may be idle, locked or its display off).";
+  }, 5000);
+  const btnStats = document.getElementById("btn-stats");
+  function setStats(on) {
+    document.body.classList.toggle("show-stats", on);
+    statsEl.hidden = !on;
+    btnStats.setAttribute("aria-checked", String(on));
+    try { localStorage.setItem("hxc.stats", on ? "1" : "0"); } catch (_) {}
+  }
+  btnStats.onclick = () => setStats(!document.body.classList.contains("show-stats"));
+  try { if (localStorage.getItem("hxc.stats") === "1") setStats(true); } catch (_) {}
   // Display refresh rate (frames are paced to it): count animation frames.
   function measureRefresh() {
     let n = 0; const t0 = performance.now();
@@ -679,7 +747,7 @@
     M.gestures.push(Object.assign({ kind, at: performance.now() }, extra || {}));
     if (M.gestures.length > 100) M.gestures.shift();
   }
-  statusEl.addEventListener("click", () => document.body.classList.toggle("show-stats"));
+  statusEl.addEventListener("click", () => setStats(!document.body.classList.contains("show-stats")));
 
   // -- geometry: guest pixels <-> wrap-relative CSS pixels (zoom included)
   function guestScale() {

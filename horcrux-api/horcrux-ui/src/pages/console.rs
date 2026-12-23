@@ -605,73 +605,149 @@ pub fn VmConsole() -> impl IntoView {
 
 /// `GET /api/vms/:id/console/guest-tools` (the fields the bar shows).
 #[derive(Debug, Clone, Default, serde::Deserialize)]
-struct GuestToolsStatus {
+pub(crate) struct GuestToolsStatus {
     #[serde(default)]
-    running: bool,
+    pub running: bool,
     #[serde(default)]
-    tools_cd: bool,
+    pub tools_cd: bool,
     #[serde(default)]
-    guest_os: Option<String>,
+    pub in_use: Option<String>,
     #[serde(default)]
-    in_use: Option<String>,
+    pub blocked: Option<String>,
     #[serde(default)]
-    blocked: Option<String>,
-    #[serde(default)]
-    last_install: Option<GuestToolsInstall>,
+    pub last_install: Option<GuestToolsInstall>,
 }
 
 #[derive(Debug, Clone, Default, serde::Deserialize)]
-struct GuestToolsInstall {
+pub(crate) struct GuestToolsInstall {
     #[serde(default)]
-    state: String,
+    pub state: String,
     #[serde(default)]
-    by: String,
+    pub by: String,
     #[serde(default)]
-    error: Option<String>,
+    pub error: Option<String>,
+}
+
+/// What the guest tools bar says for a status, if anything. `None` = say
+/// nothing (the tools are in use, the VM is not running, or the state is not
+/// known yet). `slow` = the guest agent has been silent for several polls in a
+/// row (a guest still booting answers within a few polls, so the first ones
+/// stay quiet instead of claiming it is broken).
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ToolsLine {
+    pub text: String,
+    /// Offer the install button (label).
+    pub button: Option<&'static str>,
+    /// Link to the Console settings (no tools image on the node).
+    pub setup_link: bool,
+}
+
+pub(crate) fn tools_line(s: &GuestToolsStatus, silent_polls: u32) -> Option<ToolsLine> {
+    // Working: say nothing.
+    if s.in_use.is_some() || !s.running {
+        return None;
+    }
+    let line = |text: String, button| {
+        Some(ToolsLine {
+            text,
+            button,
+            setup_link: false,
+        })
+    };
+    if let Some(l) = &s.last_install {
+        match l.state.as_str() {
+            "installing" => {
+                return line(
+                    format!("Installing the Horcrux guest tools ({})...", l.by),
+                    None,
+                )
+            }
+            "installed" => {
+                return line(
+                    "The guest tools are installed; waiting for them to start in the guest.".into(),
+                    None,
+                )
+            }
+            _ => {
+                return line(
+                    format!(
+                        "The guest tools install failed: {}",
+                        l.error.clone().unwrap_or_default()
+                    ),
+                    Some("Try again"),
+                )
+            }
+        }
+    }
+    if !s.tools_cd {
+        return Some(ToolsLine {
+            text: "The guest tools (clipboard, resizing, sharper picture) need a guest tools image on this node.".into(),
+            button: None,
+            setup_link: true,
+        });
+    }
+    match &s.blocked {
+        None => line(
+            "The guest tools are not running in this guest. Install them for clipboard, resizing and a sharper picture.".into(),
+            Some("Install guest tools"),
+        ),
+        // the QEMU guest agent has not answered yet: a booting guest is
+        // not a problem, so wait a few polls before saying anything
+        Some(_) if silent_polls < 20 => None,
+        Some(r) => line(r.clone(), None),
+    }
 }
 
 /// Horcrux guest tools state of the VM and the "Install guest tools"
 /// action (VM.Config; the node installs them through the QEMU guest agent).
+/// The state follows the VM live (polled every few seconds, faster while an
+/// install runs) and the bar is empty when everything works.
 #[component]
 fn GuestToolsBar(vm_id: String) -> impl IntoView {
     let (st, set_st) = create_signal(None::<GuestToolsStatus>);
     let (note, set_note) = create_signal(None::<String>);
+    let (silent, set_silent) = create_signal(0u32);
     let path = format!("/vms/{}/console/guest-tools", urlencoding::encode(&vm_id));
+    // Answers can arrive out of order: only the newest request may land.
+    let seq = store_value(0u64);
     let load = {
         let path = path.clone();
         move || {
             let path = path.clone();
+            let mine = {
+                seq.update_value(|n| *n += 1);
+                seq.get_value()
+            };
             spawn_local(async move {
-                match api::fetch_json::<GuestToolsStatus>(&path).await {
+                let r = api::fetch_json::<GuestToolsStatus>(&path).await;
+                if seq.get_value() != mine {
+                    return;
+                }
+                match r {
                     Ok(s) => {
+                        set_silent.update(|n| {
+                            *n = if s.blocked.is_some() && s.running {
+                                *n + 1
+                            } else {
+                                0
+                            }
+                        });
                         set_st.set(Some(s));
                         set_note.set(None);
                     }
-                    Err(e) => set_note.set(Some(format!(
+                    // a failed poll keeps what was shown: no scary text for one lost request
+                    Err(e) if st.get_untracked().is_none() => set_note.set(Some(format!(
                         "Guest tools state unavailable: {}",
                         e.message
                     ))),
+                    Err(_) => {}
                 }
             });
         }
     };
     load();
-    // Follow a running install until it ends (and the session picks the
-    // tools up by itself).
     let poll = load.clone();
-    if let Ok(h) = set_interval_with_handle(
-        move || {
-            let busy = st
-                .get_untracked()
-                .and_then(|s| s.last_install)
-                .map(|l| l.state == "installing")
-                .unwrap_or(false);
-            if busy {
-                poll();
-            }
-        },
-        std::time::Duration::from_secs(3),
-    ) {
+    if let Ok(h) = set_interval_with_handle(poll, std::time::Duration::from_secs(3)) {
         on_cleanup(move || h.clear());
     }
     let install = {
@@ -690,61 +766,28 @@ fn GuestToolsBar(vm_id: String) -> impl IntoView {
             });
         }
     };
+    let line = create_memo(move |_| st.get().and_then(|s| tools_line(&s, silent.get())));
     view! {
-        <div class="guest-tools-bar" id="guest-tools-bar">
-            {move || {
-                let Some(s) = st.get() else {
-                    return view! { <span id="guest-tools-state">"Horcrux guest tools: checking..."</span> };
-                };
-                let text = match (&s.in_use, &s.last_install) {
-                    (Some(t), _) => format!("Horcrux guest tools: in use ({t})"),
-                    (None, Some(l)) if l.state == "installing" => {
-                        format!("Horcrux guest tools: installing ({})", l.by)
-                    }
-                    (None, Some(l)) if l.state == "installed" => {
-                        "Horcrux guest tools: installed, starting in the guest".to_string()
-                    }
-                    (None, Some(l)) => format!(
-                        "Horcrux guest tools: install failed: {}",
-                        l.error.clone().unwrap_or_default()
-                    ),
-                    (None, None) if !s.running => "Horcrux guest tools: VM not running".to_string(),
-                    (None, None) => "Horcrux guest tools: not in use".to_string(),
-                };
-                let os = s.guest_os.clone().map(|o| format!(" - guest: {o}")).unwrap_or_default();
-                view! { <span id="guest-tools-state">{text}{os}</span> }
-            }}
-            {move || {
-                let s = st.get().unwrap_or_default();
-                let blocked = s.blocked.clone();
-                let no_iso = s.running && !s.tools_cd;
-                let title = blocked.clone().unwrap_or_else(|| {
-                    "Install the Horcrux guest tools through the QEMU guest agent (Windows MSI, Linux package)".into()
-                });
-                view! {
-                    <button id="install-guest-tools" class="btn btn-sm btn-secondary"
-                        title=title disabled=blocked.is_some() on:click=install.clone()>
-                        "Install guest tools"
-                    </button>
-                    // A disabled button's title attribute is an unreliable way to explain why: Firefox never
-                    // shows a title tooltip on a disabled control at all, and Chrome only shows it after a
-                    // long hover. Say it visibly instead, next to the button, with a direct one-click fix
-                    // where there is one - never just a reason that leaves the admin to go figure out the
-                    // next step themselves.
-                    {no_iso.then(|| view! {
-                        <span class="muted" id="guest-tools-blocked-reason">
-                            "No guest tools image is set up on this node. "
-                            <A href="/system/console#guest-tools-iso-field">"Set it up in Console settings"</A>
-                            "."
-                        </span>
+        {move || {
+            let n = note.get();
+            let install = install.clone();
+            (line.get().is_some() || n.is_some()).then(move || view! {
+                <div class="guest-tools-bar" id="guest-tools-bar" role="status">
+                    {move || line.get().map(|l| view! {
+                        <span id="guest-tools-state" class="guest-tools-text">{l.text}</span>
+                        {l.setup_link.then(|| view! {
+                            <A href="/system/console#guest-tools-iso-field" class="guest-tools-link">"Set it up in Console settings"</A>
+                        })}
+                        {l.button.map(|label| view! {
+                            <button id="install-guest-tools" class="btn btn-sm btn-secondary" on:click=install.clone()>
+                                {label}
+                            </button>
+                        })}
                     })}
-                    {(!no_iso).then(|| blocked.clone()).flatten().map(|reason| view! {
-                        <span class="muted" id="guest-tools-blocked-reason-2">{reason}</span>
-                    })}
-                }
-            }}
-            {move || note.get().map(|n| view! { <span class="muted" id="guest-tools-note">{n}</span> })}
-        </div>
+                    {move || note.get().map(|n| view! { <span class="muted" id="guest-tools-note">{n}</span> })}
+                </div>
+            })
+        }}
     }
 }
 
@@ -1000,7 +1043,7 @@ fn SerialConsole(vm_id: String) -> impl IntoView {
 mod tests {
     use super::{
         android_link_for, console_connects, desktop_link_for, friendly_console_error, platform_for,
-        ClientPlatform,
+        tools_line, ClientPlatform, GuestToolsInstall, GuestToolsStatus,
     };
     use horcrux_common::VmStatus;
 
@@ -1066,6 +1109,55 @@ mod tests {
             desktop_link_for("node.example:8006", "web 1"),
             "horcrux-console://node.example:8006/web%201"
         );
+    }
+
+    fn status(running: bool, tools_cd: bool, blocked: Option<&str>) -> GuestToolsStatus {
+        GuestToolsStatus {
+            running,
+            tools_cd,
+            blocked: blocked.map(str::to_string),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn tools_bar_is_silent_when_everything_works() {
+        let mut s = status(true, true, None);
+        s.in_use = Some("linux 0.1.5".into());
+        // an old "installed" record and an agent that is not asked about
+        // do not matter once a session uses the tools
+        s.last_install = Some(GuestToolsInstall {
+            state: "installed".into(),
+            ..Default::default()
+        });
+        assert_eq!(tools_line(&s, 0), None);
+        assert_eq!(
+            tools_line(&status(false, true, Some("the VM is not running")), 0),
+            None
+        );
+    }
+
+    #[test]
+    fn tools_bar_waits_for_a_booting_guest_before_blaming_the_agent() {
+        let s = status(true, true, Some("the QEMU guest agent does not answer"));
+        assert_eq!(tools_line(&s, 3), None);
+        let l = tools_line(&s, 20).unwrap();
+        assert!(l.text.contains("does not answer") && l.button.is_none());
+    }
+
+    #[test]
+    fn tools_bar_offers_install_only_when_it_can_help() {
+        let l = tools_line(&status(true, true, None), 0).unwrap();
+        assert_eq!(l.button, Some("Install guest tools"));
+        let l = tools_line(&status(true, false, None), 0).unwrap();
+        assert!(l.button.is_none() && l.setup_link);
+        let mut s = status(true, true, None);
+        s.last_install = Some(GuestToolsInstall {
+            state: "installed".into(),
+            ..Default::default()
+        });
+        let l = tools_line(&s, 0).unwrap();
+        assert!(l.button.is_none() && l.text.contains("waiting for them to start"));
     }
 
     #[test]
