@@ -78,8 +78,12 @@ assert not changed, changed
 assert fb["logging.slow_request_ms"] == 500
 PY
 ok "every setting the admin had has the same value"
-HORCRUX_SYSROOT=$R "$API" config-merge --status | grep -q "keys added" || fail "--status has no report"
-HORCRUX_SYSROOT=$R "$API" config-merge | grep -q "already merged" || fail "second run is not a no-op"
+# Capture first: `prog | grep -q` closes the pipe at the first match while the binary is still
+# printing, and under pipefail that race ("failed printing to stdout: Broken pipe") fails the step.
+HORCRUX_SYSROOT=$R "$API" config-merge --status > "$T/status.out" 2>&1 || true
+grep -q "keys added" "$T/status.out" || fail "--status has no report"
+HORCRUX_SYSROOT=$R "$API" config-merge > "$T/again.out" 2>&1 || true
+grep -q "already merged" "$T/again.out" || fail "second run is not a no-op"
 ok "status report present; running again is a no-op"
 
 # --- revert -----------------------------------------------------------------------------------------------------------------------
