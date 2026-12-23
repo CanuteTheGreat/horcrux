@@ -1713,3 +1713,10 @@ a.sev-badge { text-decoration: none; }
    briefly so the admin sees where they landed, instead of a silent scroll to an unmarked label. */
 label:target { outline: 2px solid var(--warning-text, orange); outline-offset: 2px; animation: hx-target-fade 3s ease-out; }
 @keyframes hx-target-fade { from { background: var(--warning-bg, rgba(255,165,0,0.15)); } to { background: transparent; } }
+
+/* Phone width: a wide table scrolls inside its own box instead of widening the whole page. */
+@media (max-width: 900px) {
+    main.container table { display: block; max-width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; }
+    main.container pre, main.container code.block { max-width: 100%; overflow-x: auto; }
+    main.container .form-row.fields .form-group { flex-basis: 100%; }
+}
