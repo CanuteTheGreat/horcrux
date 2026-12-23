@@ -1,6 +1,6 @@
 # Terraform Provider for Horcrux
 
-> **Status (2026-12-22): does not work yet.** Built from `main` and run under Terraform, `terraform plan` fails with "Unrecognized remote plugin message ... failed to negotiate the initial go-plugin protocol handshake", so no resource below can be created today. The provider is Horcrux-only (it is not compatible with the bpg or Telmate Proxmox providers), is not published in any registry (local build only, version 0.1.0), and no CI job runs `terraform plan` or `apply` against it yet. There are no Ansible modules either. The examples below show the intended design, not a tested workflow. Source: the function audit of 2026-12-22, [Horcrux compared with Proxmox VE](PROXMOX-COMPARISON.md).
+> **Status (2026-12-22): does not work yet.** Built from `main` and run under Terraform, `terraform plan` fails with "Unrecognized remote plugin message ... failed to negotiate the initial go-plugin protocol handshake", so no resource below can be created today. The provider is Horcrux-only (it is not compatible with the bpg or Telmate Proxmox providers), is not published in any registry (local build only, version 0.1.4), and no CI job runs `terraform plan` or `apply` against it yet. There are no Ansible modules either. The examples below show the intended design, not a tested workflow. Source: the function audit of 2026-12-22, [Horcrux compared with Proxmox VE](PROXMOX-COMPARISON.md).
 
 Intended use: manage Horcrux virtualization resources using Terraform infrastructure as code.
 
@@ -13,8 +13,8 @@ Intended use: manage Horcrux virtualization resources using Terraform infrastruc
 cargo build -p terraform-provider-horcrux --release
 
 # Install to Terraform plugins directory
-mkdir -p ~/.terraform.d/plugins/horcrux.local/canutethegreat/horcrux/0.1.0/linux_amd64
-cp target/release/terraform-provider-horcrux ~/.terraform.d/plugins/horcrux.local/canutethegreat/horcrux/0.1.0/linux_amd64/
+mkdir -p ~/.terraform.d/plugins/horcrux.local/canutethegreat/horcrux/0.1.4/linux_amd64
+cp target/release/terraform-provider-horcrux ~/.terraform.d/plugins/horcrux.local/canutethegreat/horcrux/0.1.4/linux_amd64/
 ```
 
 ### Using the Provider
@@ -26,7 +26,7 @@ terraform {
   required_providers {
     horcrux = {
       source  = "horcrux.local/canutethegreat/horcrux"
-      version = "0.1.0"
+      version = "0.1.4"
     }
   }
 }
@@ -308,7 +308,7 @@ terraform {
   required_providers {
     horcrux = {
       source  = "horcrux.local/canutethegreat/horcrux"
-      version = "0.1.0"
+      version = "0.1.4"
     }
   }
 }
