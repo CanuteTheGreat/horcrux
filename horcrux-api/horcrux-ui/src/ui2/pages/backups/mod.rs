@@ -1,7 +1,34 @@
-//! Lane F. Owned by the lane that builds these pages (see lanes.md in the foundation run); the foundation only creates
-//! this empty table. Add your routes to ROUTES, your pages as files in this directory, and nothing else outside it
-//! except the single function in `ui2/links.rs` that points the shell at your first page.
+//! Lane F: backups and updates. Pages: the backup overview (`/backup`), jobs, retention, verify, snapshots (with their
+//! schedules and quotas), and Updates (`/system/packages`, which keeps its rail slot).
 
 use super::super::routes::Route;
+use leptos::*;
 
-pub static ROUTES: &[Route] = &[];
+pub mod common;
+pub mod jobs;
+pub mod overview;
+pub mod retention;
+pub mod snapshots;
+pub mod updates;
+pub mod verify;
+
+pub static ROUTES: &[Route] = &[
+    Route::new("/backup", "Backups", || {
+        view! { <overview::Overview/> }.into_view()
+    }),
+    Route::new("/backup/jobs", "Backup jobs", || {
+        view! { <jobs::JobsPage/> }.into_view()
+    }),
+    Route::new("/backup/retention", "Backup retention", || {
+        view! { <retention::Retention/> }.into_view()
+    }),
+    Route::new("/backup/verify", "Verify backups", || {
+        view! { <verify::Verify/> }.into_view()
+    }),
+    Route::new("/backup/snapshots", "Snapshots", || {
+        view! { <snapshots::Snapshots/> }.into_view()
+    }),
+    Route::new("/system/packages", "Updates", || {
+        view! { <updates::Updates/> }.into_view()
+    }),
+];
