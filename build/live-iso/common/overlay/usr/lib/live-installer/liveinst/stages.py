@@ -1001,10 +1001,10 @@ class GnomeStage(Stage):
                 Field("full", "Full name", "text", c["user_fullname"], width=30, optional=True),
                 Field("pw", "Password", "password", c["user_password"], width=40, hint="Min 12 chars, mixed. NOT the disk passphrase"),
                 Field("pw2", "Confirm password", "password", c["user_password"], width=40),
-                Field("auto", "Log in automatically", "check", c["user_autologin"], hint="OFF (default, recommended). ON = WARNING: whoever holds the laptop gets this session without a login password (the disk passphrase is the only lock)"),
                 Field("vms", desktop.VM_LABEL, "check", bool(c.get("run_vms"))),
                 Field("vmsinfo", desktop.VM_HINT, "label"),
-                *([Field("vmswarn", virt_text, "label", "", hint="warn")] if (virt_text := desktop.cpu_virt()[1]) else [])]
+                *([Field("vmswarn", virt_text, "label", "", hint="warn")] if (virt_text := desktop.cpu_virt()[1]) else []),
+                Field("auto", "Log in automatically", "check", c["user_autologin"], hint="OFF (default, recommended). ON = WARNING: whoever holds the laptop gets this session without a login password (the disk passphrase is the only lock)")]
 
     def validate(self, ctx, v):
         if v["pw"] != v["pw2"]:
