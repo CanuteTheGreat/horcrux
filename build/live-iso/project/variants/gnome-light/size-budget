@@ -1,0 +1,8 @@
+# Size budget of the gnome-light ISO (read by size-guard.py at the end of the variant layer; common/tests/test_iso_size_budget.py requires it).
+# ISO_BUDGET_MB: estimated ISO size the layer may reach. GitHub refuses release assets of 2 GiB (2147 MB): the margin below it is the estimate's error
+# (about +-1.5 % for this package mix; the xfce mix is 4 % off, so the numbers are not portable to other editions) plus a week of upstream package churn. Raising it needs a measurement, not a guess.
+ISO_BUDGET_MB=2100
+# estimate = RATIO * (bytes of regular files in the tree) + OVERHEAD_MB; measured on the published 2026-12-18 gnome-light image
+# (7066678395 B of files, ISO 2100111360 B, squashfs 1953458228 B, so ISO minus squashfs = 146.7 MB) and checked on the kde + xfce images of the same day.
+RATIO=0.2764
+OVERHEAD_MB=147

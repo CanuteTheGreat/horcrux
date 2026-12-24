@@ -76,6 +76,7 @@ RUN set -e; unset ARCH; export FEATURES="-ccache"; \
 COPY project/variants/gnome-light/overlay/ /
 
 COPY common/vdb-prune.py /tmp/vdb-prune.py
+COPY project/variants/gnome-light/prune-buildonly.py /tmp/prune-buildonly.py
 COPY project/public-forbidden.txt /tmp/public-forbidden.txt
 
 # the Desktop image marks itself (the installer offers the desktop profile only when this exists); slim down again
@@ -104,6 +105,17 @@ RUN set -e; chmod 644 /usr/share/horcrux/desktop/*; \
     # and an installed system's `emerge -uUND --with-bdeps=y @world` brings them back when a source build needs them. (A first attempt that depcleaned EVERY package the
     # desktop emerge added also removed media-fonts/noto: runtime-needed through a path depclean does not see; never do that.) Never fails the build.
     emerge --depclean --with-bdeps=n dev-util/mesa_clc dev-util/spirv-llvm-translator llvm-core/clang llvm-core/llvm media-libs/libclc > /tmp/depclean-llvm.log 2>&1 || true; tail -25 /tmp/depclean-llvm.log; rm -f /tmp/depclean-llvm.log; \
+    # The depclean above leaves llvm 21/23, clang, compiler-rt, openmp, libclc, mesa_clc, spirv-llvm-translator, cargo-c and cmake behind (2026-12-23: ~190 MB of ISO, the
+    # gnome-light ISO was 2232571904 B, over GitHub's 2 GiB asset limit, nightly 323124/323131). Portage counts the build-time dependencies of the source-built packages as
+    # needed. prune-buildonly.py decides from the installed database only (run-time dependencies of every other installed package, slot-aware) and unmerges what nothing
+    # runs: mesa links libLLVM.so.22 (llvm:22 stays) + libSPIRV-Tools (spirv-tools stays). An installed system's `emerge -uUND --with-bdeps=y @world` brings any of them back
+    # when a source build needs it. A failed unmerge only warns: the size guard at the end of this layer decides.\
+    if [ -z "$KEEP_DEV" ]; then \
+    python3 /tmp/prune-buildonly.py --cat llvm-core --cat llvm-runtimes --pkg dev-util/mesa_clc --pkg dev-util/spirv-llvm-translator --pkg dev-util/cargo-c --pkg dev-build/cmake \
+      --keep llvm-core/llvm:22 --keep llvm-core/llvm-common --ignore-deps-of llvm-core/llvm:22 --apply; \
+    # GATE: the GPU stack still resolves all its libraries (a wrongly removed LLVM/SPIR-V library shows up here, not in a QEMU test hours later)\
+    ls /usr/lib64/libgallium-*.so >/dev/null; for l in /usr/lib64/libgallium-*.so; do if ldd "$l" | grep 'not found'; then echo "GATE FAILED: $l lost a library to prune-buildonly"; exit 1; fi; done; ls /usr/lib/llvm/22/lib64/libLLVM.so.22* >/dev/null; \
+    fi; rm -f /tmp/prune-buildonly.py; \
     test -d /usr/share/fonts/noto && test -d /usr/share/fonts/noto-cjk; \
     cd /usr/lib/firmware && rm -rf qcom netronome mellanox mrvl qed dpaa2 liquidio cavium cxgb4 bnx2x bnx2; cd /; \
     # English-only message catalogs + emoji dictionaries (~530 MB uncompressed): the image has to fit below 2 GiB
@@ -136,6 +148,8 @@ RUN set -e; chmod 644 /usr/share/horcrux/desktop/*; \
     # (3) the Thin/Light/ExtraLight/DemiLight/SemiBold/Black weights of Noto CJK (Regular, Medium and Bold of Sans and Serif stay: CJK text renders)\
     if [ -z "$KEEP_DEV" ]; then \
     rm -rf /usr/lib/firmware/nvidia; \
+    # (5) GObject-Introspection source files (.gir XML, 124 MB; only g-ir-scanner/vala builds read them, the typelibs the GNOME apps load stay in /usr/lib*/girepository-1.0)\
+    rm -rf /usr/share/gir-1.0; \
     find /usr/share/fonts/noto -maxdepth 1 -type f \( -name 'Noto*Condensed*.tt[fc]' -o -name 'Noto*SemiBold*.tt[fc]' -o -name 'Noto*Extra*.tt[fc]' \) -delete; \
     rm -f /usr/share/fonts/noto-cjk/Noto*CJK-Thin.ttc /usr/share/fonts/noto-cjk/Noto*CJK-Light.ttc /usr/share/fonts/noto-cjk/Noto*CJK-ExtraLight.ttc /usr/share/fonts/noto-cjk/Noto*CJK-DemiLight.ttc /usr/share/fonts/noto-cjk/Noto*CJK-SemiBold.ttc /usr/share/fonts/noto-cjk/Noto*CJK-Black.ttc; \
     # (4) as on the KDE edition (vdb-prune group kde-size): Noto Serif CJK and Sans CJK Medium (~95 MB of fonts that barely compress); Sans Regular + Bold stay so CJK text still renders.\
@@ -148,3 +162,9 @@ RUN set -e; chmod 644 /usr/share/horcrux/desktop/*; \
     find / -xdev -name '*.pyc' -path '*/__pycache__/*' -delete 2>/dev/null || true; \
     # Portage's records match what was stripped on purpose (the reviewed list in common/vdb-prune.py); anything else missing fails the package-contents gate
     g=core,dev,desktop-size,kde-size; [ -z "$KEEP_DEV" ] || g=core; python3 /tmp/vdb-prune.py --groups $g && rm -f /tmp/vdb-prune.py
+
+# Size guard (project/variants/gnome-light/size-budget): the earliest point the image size is knowable is here, so a growth that would push the ISO over GitHub's
+# 2 GiB asset limit fails now with the biggest directories and packages, not after the kernel/zfs work, the assembly and the QEMU matrix. Private KEEP_DEV images have no limit.
+COPY project/variants/gnome-light/size-guard.py project/variants/gnome-light/size-budget /tmp/
+ARG KEEP_DEV=
+RUN set -e; if [ -z "$KEEP_DEV" ]; then python3 /tmp/size-guard.py /tmp/size-budget /; else echo 'KEEP_DEV: no size guard'; fi; rm -f /tmp/size-guard.py /tmp/size-budget

@@ -41,6 +41,7 @@ GROUPS = {
     r"^/(usr/)?lib/firmware/nvidia/",            # nouveau GSP firmware; the image's mesa has no nouveau driver
     r"^/usr/share/fonts/noto/Noto[^/]*(Condensed|SemiBold|Extra)[^/]*\.tt[fc]$",   # what media-fonts/noto[-extra] leaves out
     r"^/usr/share/fonts/noto-cjk/Noto(Sans|Serif)CJK-(Thin|Light|ExtraLight|DemiLight|SemiBold|Black)\.ttc$",
+    r"^/usr/share/gir-1\.0/",                   # GObject-Introspection source XML (124 MB); the typelibs stay
   ],
   # the KDE edition (the only desktop that needs it: it carries Firefox + a full Plasma stack and must still fit below 2 GiB on both inits):
   # of Noto CJK only Sans Regular and Sans Bold stay (CJK UI text renders; Serif and Sans Medium are ~90 MB of fonts that barely compress)
