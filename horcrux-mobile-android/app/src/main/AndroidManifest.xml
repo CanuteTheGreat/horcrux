@@ -21,6 +21,7 @@
 
         <activity
             android:name=".MainActivity"
+            android:theme="@style/Theme.Horcrux.SignIn"
             android:exported="true"
             android:launchMode="singleTask"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden"

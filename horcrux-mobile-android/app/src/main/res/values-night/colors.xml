@@ -7,4 +7,15 @@
     <color name="muted">#B0B0B0</color>
     <color name="divider">#33FFFFFF</color>
     <color name="error_text">#F2B8B5</color>
+    <!-- sign-in screen: the web UI kit's tokens, dark -->
+    <color name="hx_bg">#0E1217</color>
+    <color name="hx_panel">#151A21</color>
+    <color name="hx_line">#363F4D</color>
+    <color name="hx_text">#E7EAEF</color>
+    <color name="hx_muted">#A3AEBB</color>
+    <color name="hx_accent">#D9A52E</color>
+    <color name="hx_accent_ink">#1A1303</color>
+    <color name="hx_accent_text">#E8B94A</color>
+    <color name="hx_err_bg">#3A1D1E</color>
+    <color name="hx_err_text">#F4B6B4</color>
 </resources>

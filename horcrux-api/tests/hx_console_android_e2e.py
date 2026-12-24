@@ -621,14 +621,16 @@ if RELEASE:
         adb("shell", "input", "text", text)
     time.sleep(1)
     ui_tap(ui_find(by_id("connect")))
-    dlg = ui_find(lambda n: n.get("resource-id") == "android:id/message")
+    # the question is in plain words; the fingerprint is under "Details"
+    ui_tap(ui_find(lambda n: n.get("resource-id") == "android:id/button3"))
+    dlg = ui_find(lambda n: n.get("resource-id") == "android:id/message" and "SHA-256" in n.get("text", ""))
     fp = node_fingerprint()
     shown = (dlg or {}).get("text", "").replace(":", "").lower()
     check(dlg is not None and fp in shown,
           f"release: the app shows the node's certificate fingerprint for the user to trust ({fp[:16]}...)")
     shot("release-trust")
     ui_tap(ui_find(lambda n: n.get("resource-id") == "android:id/button1"))
-    vm_btn = ui_find(lambda n: n.get("content-desc") == f"vm-{VM}", timeout=60)
+    vm_btn = ui_find(lambda n: n.get("text") == VM, timeout=60)
     check(vm_btn is not None, "release: after trusting, the app logs in and lists the console VM")
     shot("release-vms")
     ui_tap(ui_find(by_id("view_only")))
@@ -655,7 +657,7 @@ if RELEASE:
     adb("shell", "input", "keyevent", "BACK")
     ui_tap(ui_find(lambda n: n.get("resource-id") == "android:id/button1"))
     ui_tap(ui_find(by_id("view_only")))
-    vm_btn = ui_find(lambda n: n.get("content-desc") == f"vm-{VM}", timeout=30)
+    vm_btn = ui_find(lambda n: n.get("text") == VM, timeout=30)
     if vm_btn is None:
         raise SystemExit("FAIL release: VM not listed")
     ui_tap(vm_btn)

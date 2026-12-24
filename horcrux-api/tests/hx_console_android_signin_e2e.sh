@@ -1,0 +1,38 @@
+#!/bin/bash
+# Boots an Android emulator (KVM), installs the app and runs hx_console_android_signin_e2e.py:
+# the sign-in screen in every size, with keyboard (debug build).
+# Usage: hx_console_android_signin_e2e.sh <app APK (release or debug)>
+# Env:   ANDROID_HOME (SDK with cmdline-tools), HXA_API (default 34), HXA_OUT (screenshots, log)
+set -euo pipefail
+APK=$(readlink -f "${1:?usage: $0 <apk>}")
+HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+OUT=${HXA_OUT:-/tmp/hxa-signin}
+API_LEVEL=${HXA_API:-34}
+SDK=${ANDROID_HOME:-$HOME/android-sdk}
+mkdir -p "$OUT"
+[ -w /dev/kvm ] || chmod 666 /dev/kvm 2>/dev/null || true
+[ -r /dev/kvm ] || { echo "FAIL /dev/kvm is needed for the Android emulator"; exit 1; }
+SM="$SDK/cmdline-tools/latest/bin/sdkmanager"
+IMG="system-images;android-$API_LEVEL;google_apis;x86_64"
+[ -x "$SDK/emulator/emulator" ] && [ -d "$SDK/system-images/android-$API_LEVEL/google_apis/x86_64" ] || \
+  "$SM" --sdk_root="$SDK" "emulator" "platform-tools" "$IMG" >/dev/null
+DATA=$(mktemp -d /tmp/hxa-signin-data.XXXXXX)
+export ANDROID_SDK_ROOT="$SDK" ANDROID_AVD_HOME="$DATA/avd"
+export HXA_ADB="$SDK/platform-tools/adb" HXA_OUT="$OUT"
+ADB="$HXA_ADB"
+echo no | "$SDK/cmdline-tools/latest/bin/avdmanager" create avd -n hxm -k "$IMG" -d pixel_6 --force >/dev/null
+"$SDK/emulator/emulator" -avd hxm -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect \
+  -memory 2048 -cores 2 -netdelay none -netspeed full > "$OUT/emulator.log" 2>&1 &
+EMU=$!
+trap '"$ADB" emu kill >/dev/null 2>&1 || true; sleep 2; kill $EMU 2>/dev/null || true; rm -rf "$DATA"' EXIT
+"$ADB" wait-for-device
+for i in $(seq 1 180); do
+  [ "$("$ADB" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = 1 ] && break
+  sleep 2
+done
+sleep 5
+"$ADB" shell settings put global window_animation_scale 0 || true
+"$ADB" shell settings put global transition_animation_scale 0 || true
+"$ADB" shell settings put global animator_duration_scale 0 || true
+"$ADB" install -r "$APK" | tail -1
+python3 "$HERE/hx_console_android_signin_e2e.py" 2>&1 | tee "$OUT/signin-e2e.log"

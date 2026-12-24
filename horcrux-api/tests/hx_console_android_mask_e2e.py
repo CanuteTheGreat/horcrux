@@ -83,6 +83,21 @@ def find(rid, timeout=30):
     return None
 
 
+def find_desc(desc, timeout=30):
+    """A node by its content description (the eye button has no id: it is the text field's end icon)."""
+    end = time.time() + timeout
+    while time.time() < end:
+        nodes = dump()
+        dlg = [n for n in nodes if n.get("text") == "Wait" and n.get("package") == "android"]
+        if dlg:
+            tap(dlg[0]); time.sleep(1); continue
+        for n in nodes:
+            if n.get("content-desc") == desc:
+                return n
+        time.sleep(1)
+    return None
+
+
 def tap(n):
     adb("shell", "input", "tap", str(n["cx"]), str(n["cy"]))
 
@@ -166,7 +181,7 @@ check(secure is True or (secure is None and screencap() == b""),
 IS_EMU = "emulator" in adb("get-serialno")
 check(p_masked is not None or not IS_EMU, "the emulator's own screenshot of the masked field was taken (a real phone has none: its adb screencap is blank by design)")
 
-btn = find("show_password")
+btn = find_desc("Show password")
 check(btn is not None, "there is a Show button next to the field")
 tap(btn)
 time.sleep(1)
@@ -175,7 +190,7 @@ p_shown = emu_shot("mask-2-shown")
 d_shown = crop_diff(p_masked, p_shown, pw) if p_masked and p_shown else None
 check(pw2.get("text") == SECRET and (d_shown is None or d_shown > 3),
       f"Show reveals the password on purpose (text equals what was typed; field pixels change by {d_shown})")
-tap(find("show_password"))
+tap(find_desc("Hide password"))
 time.sleep(1)
 pw3 = find("password")
 p_hidden = emu_shot("mask-3-hidden-again")
@@ -190,7 +205,7 @@ pl = find("password")
 check(pl is not None and masked_text(pl.get("text", "")), "after rotating to landscape the password is still there and still masked")
 emu_shot("mask-4-landscape")
 # shown on purpose, rotate back: Show state must not leak into the app switcher: leave the app, come back
-tap(find("show_password"))
+tap(find_desc("Show password"))
 time.sleep(1)
 rot = rotate(0)
 check(rot == 0, f"and back in portrait (rotation {rot})")

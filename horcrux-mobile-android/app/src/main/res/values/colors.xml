@@ -11,4 +11,15 @@
     <color name="on_bar">#FFFFFF</color>
     <color name="divider">#1F000000</color>
     <color name="error_text">#B3261E</color>
+    <!-- sign-in screen: the web UI kit's tokens (ui-kit/kit.css), light -->
+    <color name="hx_bg">#F3F3F0</color>
+    <color name="hx_panel">#FFFFFF</color>
+    <color name="hx_line">#C9C8BF</color>
+    <color name="hx_text">#1C2026</color>
+    <color name="hx_muted">#586370</color>
+    <color name="hx_accent">#C4901A</color>
+    <color name="hx_accent_ink">#1D1402</color>
+    <color name="hx_accent_text">#7A520A</color>
+    <color name="hx_err_bg">#FBE9E9</color>
+    <color name="hx_err_text">#8F1D1E</color>
 </resources>
