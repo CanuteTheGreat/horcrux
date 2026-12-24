@@ -139,13 +139,15 @@ CONFIGS = [
     ("tablet-portrait", "1600x2560", 320, 1.0, False),
     ("tablet-landscape", "2560x1600", 320, 1.0, True),
 ]
-for name, size, dens, font, night in CONFIGS:
+for name, size, dens, font, night in CONFIGS[: int(os.environ.get("HXA_MAXCFG", "99"))]:
     display(size, dens, night, font)
     launch()
     nodes = settle("connect")
     s = shot(f"si-{name}")
     d = density_of()
     cb = by_id(nodes, "connect")
+    if cb is None:
+        open(f"{OUT}/logcat-{name}.txt", "w").write(adb("logcat", "-d", timeout=120))
     check(cb is not None, f"{name}: the Sign in button is on screen")
     if cb:
         # not grey: the button is the accent colour (gold), distinct from the grey of a switched-off one
