@@ -202,13 +202,13 @@ final class HorcruxConsoleUITests: XCTestCase {
 
         app.navigationBars.buttons.element(boundBy: 0).tap()
         app.switches["connect-view-only"].tap()
-        app.buttons["vm-\(vm)"].tap()
+        app.buttons["vm-\(q.vm)"].tap()
         let view = wait(app, "view-only frames", timeout: 90) { int($0, "frames") >= 5 }
         XCTAssertTrue(app.staticTexts["console-status"].label.contains("view only"))
         XCTAssertFalse(app.buttons["btn-kbd"].isEnabled)
         let viewSID = try XCTUnwrap(view["session_id"] as? String)
-        let screen = app.descendants(matching: .any)["console-screen"]
-        screen.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        let viewScreen = app.descendants(matching: .any)["console-screen"]
+        viewScreen.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
         let viewStats = try probe.session(viewSID)
         XCTAssertGreaterThan(int(viewStats, "frames_sent"), 0)
         XCTAssertEqual(int(viewStats, "pointer_in"), 0)
