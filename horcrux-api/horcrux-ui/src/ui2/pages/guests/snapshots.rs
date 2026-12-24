@@ -102,8 +102,9 @@ pub fn Snapshots(id: String) -> impl IntoView {
         let has_mem = s.memory_included;
         let sid = s.id.clone();
         let body = format!(
-            "The disks of this VM go back to how they were in “{}”. Everything written since is lost (take a snapshot of the present first if you may want it). The VM's hardware settings (processors, memory, cards) are not changed.{}",
+            "The disks of this VM go back to how they were in “{}”. Everything written since is lost (take a snapshot of the present first if you may want it). {}{}",
             s.name,
+            if s.settings_saved { "Its settings (processors, memory, hardware) go back as well." } else { "This snapshot was taken before settings were saved with snapshots: only the disks go back; processors, memory and hardware stay as they are now." },
             if running { " The VM is running: it is stopped first." } else { "" }
         );
         ui.confirm(DialogSpec {
@@ -116,7 +117,16 @@ pub fn Snapshots(id: String) -> impl IntoView {
                 let id_now = gid.get_value();
                 spawn_local(async move {
                     match api::restore_snapshot_with(&id_now.clone(), &sid, has_mem).await {
-                        Ok(()) => ui.ok("Rolled back"),
+                        // the server says what was really rolled back (disks only, or disks and settings)
+                        Ok(o) => ui.ok(format!(
+                            "{}.{}",
+                            if o.summary.is_empty() {
+                                "Rolled back"
+                            } else {
+                                o.summary.as_str()
+                            },
+                            o.settings_note.map(|n| format!(" {n}")).unwrap_or_default()
+                        )),
                         Err(e) => ui.bad(format!("Not rolled back: {}", err_text(&e))),
                     }
                     live.refresh();
