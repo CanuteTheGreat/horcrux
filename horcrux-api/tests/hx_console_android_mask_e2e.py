@@ -177,7 +177,13 @@ time.sleep(1)
 adb("shell", "input", "text", SECRET.replace("!", r"\!"))
 time.sleep(1)
 
-pw = find("password")
+# a loaded emulator types slowly: wait until all characters are in the field and the window flag has settled
+end = time.time() + 60
+while time.time() < end:
+    pw = find("password")
+    if len(pw.get("text", "")) >= len(SECRET) and secure_flag() is not False:
+        break
+    time.sleep(2)
 shown = pw.get("text", "")
 check(masked_text(shown), f"the field's displayed text is only bullets ({len(shown)} characters shown for {len(SECRET)} typed)")
 p_masked = emu_shot("mask-1-masked")
