@@ -37,6 +37,7 @@ on:
       - 'ci/iso-*'
       - 'ci/gen-*'
       - 'ci/check-iso-triggers.py'
+      - 'ci/check-iso-independence.py'
       - '.forgejo/workflows/live-iso-*.yml'
       - '.forgejo/workflows/iso-guard.yml'
       - '.forgejo/workflows/release.yml'

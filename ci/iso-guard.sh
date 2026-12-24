@@ -22,6 +22,7 @@ step "workflow yaml" yaml_ok
 step "shared installer tree hash" bash "$LIVE/sync-common.sh" --check
 [ -f ci/gen-systemd-workflows.py ] && step "systemd twin workflows are generated" python3 ci/gen-systemd-workflows.py --check
 step "nightly ISO workflow is generated" python3 ci/gen-iso-nightly.py --check
+step "one variant never gates another (publish independence)" python3 ci/check-iso-independence.py
 step "ISO trigger policy (once a day)" python3 ci/check-iso-triggers.py
 step "stall guard self-test" bash ci/test-iso-stall-guard.sh
 step "installer unit tests" python3 -m unittest discover -s "$COMMON/tests"
