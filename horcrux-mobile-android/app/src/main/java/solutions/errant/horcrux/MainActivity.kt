@@ -379,6 +379,12 @@ class MainActivity : AppCompatActivity() {
         passIn.sendAccessibilityEvent(AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED)   // services re-read the node (bullets <-> text)
     }
 
+    /** Leaving the screen (home, app switcher, a dialog): the password is hidden again before the system takes its snapshot. */
+    override fun onPause() {
+        if (passVisible) setPasswordVisible(false)
+        super.onPause()
+    }
+
     override fun onStop() {
         setPasswordVisible(false)
         super.onStop()
