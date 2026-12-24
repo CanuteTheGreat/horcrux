@@ -194,11 +194,34 @@ tap(find("show_password"))
 time.sleep(1)
 rot = rotate(0)
 check(rot == 0, f"and back in portrait (rotation {rot})")
-adb("shell", "input", "keyevent", "KEYCODE_HOME")
+def go_home_and_wait_stopped():
+    """HOME, then wait until the app's activity is really stopped (a slow CI emulator takes many
+    seconds to deliver onStop; a fixed 2 s sleep raced it and the field was still shown)."""
+    for _ in range(3):
+        adb("shell", "input", "keyevent", "KEYCODE_HOME")
+        end = time.time() + 20
+        while time.time() < end:
+            out = adb("shell", "dumpsys", "activity", "activities")
+            resumed = [l for l in out.split("\n") if ("ResumedActivity" in l or "topResumedActivity" in l) and f"{PKG}/" in l]
+            if not resumed:
+                return True
+            time.sleep(1)
+    return False
+
+
+stopped = go_home_and_wait_stopped()
 time.sleep(2)
 adb("shell", "am", "start", "-W", "-n", f"{PKG}/.MainActivity")
-time.sleep(2)
 pb = find("password")
+for _ in range(10):  # the hide runs in onStop; the dump must not be of a stale frame
+    if pb is not None and masked_text(pb.get("text", "")):
+        break
+    time.sleep(1)
+    pb = find("password")
+if not (pb is not None and masked_text(pb.get("text", ""))):
+    shot("mask-FAIL-after-home")
+    open(f"{OUT}/ui-after-home.xml", "w").write(adb("exec-out", "cat", "/sdcard/hxa-mask.xml"))
+    print(f"diagnostic: app stopped after HOME={stopped}; field text={pb and pb.get('text')!r}", flush=True)
 check(pb is not None and masked_text(pb.get("text", "")), "after leaving the app while it was shown, it comes back masked")
 emu_shot("mask-5-back-masked")
 
