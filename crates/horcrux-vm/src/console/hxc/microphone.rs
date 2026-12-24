@@ -166,6 +166,7 @@ impl Listener {
             );
             return;
         }
+        tracing::debug!("QEMU microphone voice {id} init: {freq} Hz, {channels} channels");
         let capacity = freq as usize * 60 / 1000;
         super::qemu_dbus::lock(&self.0).voices.insert(
             id,
@@ -182,10 +183,12 @@ impl Listener {
     }
 
     fn fini(&self, id: u64) {
+        tracing::debug!("QEMU microphone voice {id} fini");
         super::qemu_dbus::lock(&self.0).voices.remove(&id);
     }
 
     fn set_enabled(&self, id: u64, enabled: bool) {
+        tracing::debug!("QEMU microphone voice {id} enabled={enabled}");
         if let Some(v) = super::qemu_dbus::lock(&self.0).voices.get_mut(&id) {
             v.enabled = enabled;
             v.clear();
@@ -208,6 +211,12 @@ impl Listener {
     fn read(&self, id: u64, size: u64) -> Vec<u8> {
         let mut s = super::qemu_dbus::lock(&self.0);
         s.expire(Instant::now());
+        static MISSED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        if !s.voices.get(&id).is_some_and(|v| v.enabled)
+            && MISSED.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 8
+        {
+            tracing::debug!("QEMU microphone read of voice {id} ({size} bytes): no such enabled voice");
+        }
         s.voices
             .get_mut(&id)
             .filter(|v| v.enabled)

@@ -159,7 +159,12 @@ def desktop_audio(check, results, out, base_url, vm_id, binary, sessions, type_t
                 type_text("sh /media/*/hxapk/play.sh record\n")
                 guest_recording(serial_log, recording, offset)
                 mic_hz = frequency(recording, 16000)
-                print(f"desktop microphone attempt {attempt + 1}: guest recorded {mic_hz} Hz", flush=True)
+                pcm = array.array("h")
+                pcm.frombytes(recording.read_bytes()[: len(recording.read_bytes()) // 2 * 2])
+                peak = max(map(abs, pcm), default=0)
+                print(f"desktop microphone attempt {attempt + 1}: guest recorded {mic_hz} Hz "
+                      f"({len(pcm)} samples, peak {peak}, node mic packets "
+                      f"{[x['stats']['microphone_packets'] for x in sessions()]})", flush=True)
                 if abs(mic_hz - 997) <= 15:
                     break
 
