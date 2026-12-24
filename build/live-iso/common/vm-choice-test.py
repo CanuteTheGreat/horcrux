@@ -141,7 +141,9 @@ class VRun(zet.ZRun):
         lines = o.splitlines()
         self.step(f"choice-recorded-{tag}", lines and lines[0].strip() == ("on" if on else "off"), (lines[0] if lines else "")[:20])
         groups = lines[1].split() if len(lines) > 1 else []
-        self.step(f"horcrux-admin-membership-{tag}", ("horcrux-admin" in groups) == on, f"{USER} groups: {' '.join(groups)}")
+        # `horcrux-vm-host off` never edits accounts: a user added by a later `on` stays in the group (nothing listens while the manager is off)
+        want = on or getattr(self, "group_kept", False)
+        self.step(f"horcrux-admin-membership-{tag}", ("horcrux-admin" in groups) == want, f"{USER} groups: {' '.join(groups)}")
         txt = "\n".join(lines[2:])
         if on:
             self.step(f"status-and-login-text-show-on-and-address-{tag}", re.search(r"ON\s+web page: https://", txt) and "Web UI" in txt and "hypervisor" in txt, txt.replace("\n", " | ")[:260])
@@ -186,6 +188,7 @@ class VRun(zet.ZRun):
         self.step("later-on-web-login-works", code == 200, f"login -> {code}")
         rc, o = self.sh("id -nG %s" % USER)
         self.step("later-on-user-in-horcrux-admin", "horcrux-admin" in o.split(), o.strip())
+        self.group_kept = True
         rc, o = self.sh("horcrux-vm-host off --yes 2>&1 | tail -3; sleep 5; horcrux-vm-host status", timeout=180)
         self.step("later-off-command-works", "off" in o.splitlines()[-1], o.strip().replace("\n", " | ")[-200:])
         ls = self.listening()

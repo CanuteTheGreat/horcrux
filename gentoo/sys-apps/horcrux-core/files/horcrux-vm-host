@@ -5,7 +5,7 @@
 #   sudo horcrux-vm-host on [--user U] turn on and start: libvirtd, horcrux-api (web page + VM service), horcrux-guests (guest shutdown), horcrux-ha-fence
 #                                      (what a server install enables), and put U (default: the user who ran sudo) in the web administrator group
 #   sudo horcrux-vm-host off [--yes]   turn off at boot. NEVER stops or deletes a running guest unasked: with guests running it only switches the services off
-#                                      for the next boot, and asks before stopping them now (--yes answers yes, --no answers no). Nothing is deleted.
+#                                      for the next boot, and asks before stopping them now (--yes answers yes, --no answers no). Nothing is deleted; accounts and groups are left as they are.
 #
 # Plain POSIX sh; OpenRC and systemd. Idempotent. Tests: HX_VMHOST_DRY=1 prints the commands instead of running them; PATH stubs stand in for the init system.
 set -u
