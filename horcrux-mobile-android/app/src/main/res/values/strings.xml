@@ -4,6 +4,10 @@
     <string name="node_hint">Node (https://host:8006)</string>
     <string name="user_hint">User</string>
     <string name="password_hint">Password</string>
+    <string name="show_password">Show</string>
+    <string name="hide_password">Hide</string>
+    <string name="show_password_desc">Show password</string>
+    <string name="hide_password_desc">Hide password</string>
     <string name="connect">Connect</string>
     <string name="profile">Profile</string>
     <string name="profile_desktop">Desktop</string>

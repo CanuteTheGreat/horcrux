@@ -5,7 +5,13 @@ import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
+import android.text.Editable
 import android.text.InputType
+import android.text.TextWatcher
+import android.text.method.HideReturnsTransformationMethod
+import android.text.method.PasswordTransformationMethod
+import android.view.WindowManager
+import android.view.inputmethod.EditorInfo
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -44,6 +50,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var status: TextView
     private lateinit var vmBox: LinearLayout
     private lateinit var viewOnly: CheckBox
+    private lateinit var showPass: Button
+    private var passVisible = false
     private var pendingVm: String? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -63,7 +71,21 @@ class MainActivity : AppCompatActivity() {
         nodeIn = edit(R.string.node_hint, InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI).also { it.id = R.id.node; it.setText(prefs.node) }
         userIn = edit(R.string.user_hint, InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS).also { it.id = R.id.user; it.setText(prefs.user) }
         passIn = edit(R.string.password_hint, InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD).also { it.id = R.id.password }
-        col.addView(nodeIn); col.addView(userIn); col.addView(passIn)
+        secureField(passIn)
+        col.addView(nodeIn); col.addView(userIn)
+        // password + a Show/Hide button (off by default, off again after sign-in)
+        col.addView(LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            addView(passIn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            showPass = Button(this@MainActivity, null, android.R.attr.borderlessButtonStyle).apply {
+                id = R.id.show_password
+                minimumHeight = (48 * resources.displayMetrics.density).toInt()
+                setOnClickListener { setPasswordVisible(!passVisible) }
+            }
+            addView(showPass)
+        })
+        setPasswordVisible(false)
         col.addView(TextView(this).apply { text = getString(R.string.profile); setPadding(0, pad / 2, 0, 0) })
         profiles = RadioGroup(this).apply { orientation = RadioGroup.HORIZONTAL }
         for ((name, label) in listOf("desktop" to R.string.profile_desktop, "gaming" to R.string.profile_gaming, "console" to R.string.profile_console)) {
@@ -106,8 +128,47 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun edit(hint: Int, type: Int) = EditText(this).apply {
-        this.hint = getString(hint); inputType = type; isSingleLine = true
+        // Single line FIRST, the input type after: setSingleLine() installs its own
+        // transformation method and would otherwise replace the password masking
+        // (0.1.3 showed the password in clear text because of this order).
+        this.hint = getString(hint); isSingleLine = true; inputType = type
         layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+    }
+
+    /**
+     * A secret field: never saved in the instance state, never offered to the
+     * keyboard's learning or suggestions, and the window is FLAG_SECURE (no
+     * screenshot, blank app-switcher thumbnail) only while something is typed in it.
+     */
+    private fun secureField(f: EditText) {
+        f.isSaveEnabled = false
+        f.imeOptions = f.imeOptions or EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
+        f.inputType = f.inputType or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+        f.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+            override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+            override fun afterTextChanged(s: Editable?) {
+                if (s.isNullOrEmpty()) window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                else window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+            }
+        })
+    }
+
+    /** The eye button: show the password on purpose; the default is masked. */
+    private fun setPasswordVisible(visible: Boolean) {
+        passVisible = visible
+        val a = passIn.selectionStart; val b = passIn.selectionEnd
+        val base = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+        passIn.inputType = base or if (visible) InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD else InputType.TYPE_TEXT_VARIATION_PASSWORD
+        passIn.transformationMethod = if (visible) HideReturnsTransformationMethod.getInstance() else PasswordTransformationMethod.getInstance()
+        if (a >= 0 && b >= 0) passIn.setSelection(a, b)
+        showPass.text = getString(if (visible) R.string.hide_password else R.string.show_password)
+        showPass.contentDescription = getString(if (visible) R.string.hide_password_desc else R.string.show_password_desc)
+    }
+
+    override fun onStop() {
+        setPasswordVisible(false)
+        super.onStop()
     }
 
     /** `horcrux-console://host:port/vm?profile=&user=` from the web UI. */
@@ -155,7 +216,7 @@ class MainActivity : AppCompatActivity() {
                     runOnUiThread { status.text = getString(R.string.login_retrying, node, i + 1, 4, why) }
                 }) { Node.login(cfg, password) }
                 Connection.node = n; Connection.config = cfg
-                runOnUiThread { connectBtn.isEnabled = true; passIn.setText(""); listVms(n) }
+                runOnUiThread { connectBtn.isEnabled = true; setPasswordVisible(false); passIn.setText(""); listVms(n) }
             } catch (e: ConsoleException.Untrusted) {
                 runOnUiThread {
                     connectBtn.isEnabled = true

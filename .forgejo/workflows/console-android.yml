@@ -19,6 +19,7 @@ on:
       - 'crates/horcrux-console-client/**'
       - 'crates/horcrux-console-ffi/**'
       - 'horcrux-api/tests/hx_console_android_e2e.*'
+      - 'horcrux-api/tests/hx_console_android_mask_e2e.*'
       - 'crates/horcrux-guest-tools/**'
       - 'ci/linux-test-image.py'
       - 'ci/build-guest-tools-*.sh'
@@ -130,6 +131,13 @@ jobs:
           # the R8-shrunk release build (debug-signed here; Play builds use the upload key)
           ./gradlew --no-daemon -PreleaseDebugSigned=true assembleRelease lintRelease
 
+      - name: The password field is masked on a real emulator screen (also after rotation)
+        run: |
+          set -o pipefail
+          export ANDROID_HOME=$HOME/android-sdk
+          HXA_OUT=/tmp/hxa-mask bash horcrux-api/tests/hx_console_android_mask_e2e.sh \
+            horcrux-mobile-android/app/build/outputs/apk/release/app-release.apk 2>&1 | tail -40
+
       - name: The app on an Android emulator against a real node
         run: |
           set -o pipefail
@@ -151,4 +159,5 @@ jobs:
             horcrux-mobile-android/app/build/outputs/mapping/release/
             horcrux-mobile-android/app/build/reports/
             /tmp/hxa-e2e/
+            /tmp/hxa-mask/
             /tmp/hxa-e2e.log
