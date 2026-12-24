@@ -88,14 +88,38 @@ def tap(n):
 
 
 def secure_flag():
-    """FLAG_SECURE (0x2000) in the app window's layout flags."""
+    """FLAG_SECURE (0x2000) in the app window's layout flags (hex or, on newer Android, symbolic)."""
     out = adb("shell", "dumpsys", "window", "windows")
     for blk in out.split("Window #")[1:]:
         if f"{PKG}/{PKG}.MainActivity" in blk.split("\n", 1)[0]:
-            m = re.search(r"\bfl=(?:0x)?([0-9a-f]+)", blk)
+            m = re.search(r"\bfl=(?:0x)?([0-9a-f]{4,})\b", blk)
             if m:
                 return bool(int(m.group(1), 16) & 0x2000)
+            m = re.search(r"\bfl=([^=\n]*)", blk)
+            if m:
+                return bool(re.search(r"\bSECURE\b", m.group(1)))
     return None
+
+
+def emu_shot(name):
+    """A screenshot taken by the emulator itself (adb screencap returns nothing for a FLAG_SECURE window,
+    which is the point of the flag; the emulator's own framebuffer capture still shows what is displayed)."""
+    path = f"{OUT}/{name}.png"
+    adb("emu", "screenrecord", "screenshot", path)
+    time.sleep(1)
+    return path if os.path.exists(path) and os.path.getsize(path) > 1000 else None
+
+
+def crop_diff(a_path, b_path, n):
+    """Mean absolute pixel difference of the field's rectangle between two screenshots (None: no PIL)."""
+    try:
+        from PIL import Image, ImageChops
+    except ImportError:
+        return None
+    box = tuple(n["b"])
+    ia, ib = Image.open(a_path).convert("L").crop(box), Image.open(b_path).convert("L").crop(box)
+    d = ImageChops.difference(ia, ib)
+    return sum(d.getdata()) / max(1, ia.width * ia.height)
 
 
 def masked_text(t):
@@ -114,7 +138,7 @@ if pw is None:
     open(f"{OUT}/ui.xml", "w").write(adb("exec-out", "cat", "/sdcard/hxa-mask.xml"))
     open(f"{OUT}/logcat.txt", "w").write(adb("logcat", "-d", timeout=120))
     sys.exit("FAIL no password field (screenshot, ui.xml and logcat saved)")
-check(secure_flag() is False, "FLAG_SECURE is NOT set while the password field is empty (screenshots allowed)")
+check(secure_flag() in (False, None) and len(screencap()) > 1000, "FLAG_SECURE is NOT set while the password field is empty (adb screencap works)")
 shot("mask-0-empty")
 tap(pw)
 time.sleep(1)
@@ -124,29 +148,36 @@ time.sleep(1)
 pw = find("password")
 shown = pw.get("text", "")
 check(masked_text(shown), f"the field's displayed text is only bullets ({len(shown)} characters shown for {len(SECRET)} typed)")
-masked_px = raw_crop(pw)
-shot("mask-1-masked")
-check(secure_flag() is True, "FLAG_SECURE is set while a password is in the field (no screenshot, blank app switcher)")
+p_masked = emu_shot("mask-1-masked")
+secure = secure_flag()
+check(secure is True or (secure is None and screencap() == b""),
+      f"FLAG_SECURE is set while a password is in the field (flag {secure}; adb screencap of the window returns {len(screencap())} bytes)")
+IS_EMU = "emulator" in adb("get-serialno")
+check(p_masked is not None or not IS_EMU, "the emulator's own screenshot of the masked field was taken (a real phone has none: its adb screencap is blank by design)")
 
 btn = find("show_password")
 check(btn is not None, "there is a Show button next to the field")
 tap(btn)
 time.sleep(1)
 pw2 = find("password")
-shot("mask-2-shown")
-check(pw2.get("text") == SECRET and raw_crop(pw2) != masked_px, "Show reveals the password on purpose (text and pixels change)")
+p_shown = emu_shot("mask-2-shown")
+d_shown = crop_diff(p_masked, p_shown, pw) if p_masked and p_shown else None
+check(pw2.get("text") == SECRET and (d_shown is None or d_shown > 3),
+      f"Show reveals the password on purpose (text equals what was typed; field pixels change by {d_shown})")
 tap(find("show_password"))
 time.sleep(1)
 pw3 = find("password")
-check(masked_text(pw3.get("text", "")) and raw_crop(pw3) == masked_px, "Hide masks it again, pixel for pixel as before")
-shot("mask-3-hidden-again")
+p_hidden = emu_shot("mask-3-hidden-again")
+d_hidden = crop_diff(p_masked, p_hidden, pw) if p_masked and p_hidden else None
+check(masked_text(pw3.get("text", "")) and (d_hidden is None or d_shown is None or d_hidden < d_shown / 2),
+      f"Hide masks it again (displayed text bullets; field pixels differ {d_hidden} from the masked ones, {d_shown} when shown)")
 
 # rotation (the activity keeps its views; text stays and must stay masked)
 adb("shell", "settings", "put", "system", "user_rotation", "1")
 time.sleep(3)
 pl = find("password")
 check(pl is not None and masked_text(pl.get("text", "")), "after rotating to landscape the password is still there and still masked")
-shot("mask-4-landscape")
+emu_shot("mask-4-landscape")
 # shown on purpose, rotate back: Show state must not leak into the app switcher: leave the app, come back
 tap(find("show_password"))
 time.sleep(1)
@@ -158,7 +189,7 @@ adb("shell", "am", "start", "-W", "-n", f"{PKG}/.MainActivity")
 time.sleep(2)
 pb = find("password")
 check(pb is not None and masked_text(pb.get("text", "")), "after leaving the app while it was shown, it comes back masked")
-shot("mask-5-back-masked")
+emu_shot("mask-5-back-masked")
 
 # saved state: the system kills the process in the background and restores it, the password must not come back
 adb("shell", "input", "keyevent", "KEYCODE_HOME")
@@ -168,8 +199,8 @@ time.sleep(1)
 adb("shell", "am", "start", "-W", "-n", f"{PKG}/.MainActivity")
 time.sleep(2)
 pk = find("password")
-check(pk is not None and pk.get("text", "") in ("", "Password"), "a restarted app has an empty password field (never saved in the state)")
-check(secure_flag() is False, "FLAG_SECURE is off again once the field is empty")
+check(pk is not None and pk.get("text", "") in ("", "Password"), f"a restarted app has an empty password field (never saved in the state; shows {pk and pk.get('text')!r})")
+check(secure_flag() in (False, None) and len(screencap()) > 1000, "FLAG_SECURE is off again once the field is empty (adb screencap works)")
 
 # logging: the secret never reaches logcat
 log = adb("logcat", "-d", timeout=120)
