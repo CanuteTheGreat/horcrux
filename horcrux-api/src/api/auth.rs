@@ -2300,7 +2300,7 @@ async fn create_system_account(
     let pw = req.password.clone().unwrap_or_default();
     validate_password(&pw)?;
     let (managed, own_roles) = split_roles(req.role.as_deref(), &req.roles);
-    let map = group_map(&state.config);
+    let map = group_map(&state.settings.auth());
     let group = match managed {
         Some(m) => sysgroups::group_for_role(&map, m)
             .map(str::to_string)
@@ -2312,7 +2312,7 @@ async fn create_system_account(
             .iter()
             .find(|g| !g.is_empty())
             .cloned()
-            .ok_or_else(|| ApiError::ValidationError("[auth] login_groups is empty".into()))?,
+            .ok_or_else(|| ApiError::ValidationError("auth.login_groups is empty".into()))?,
     };
     let shadow = format!("{}@{}", name, PAM_REALM);
     if store::find_user(pool, &shadow).await?.is_some() {
@@ -2446,7 +2446,7 @@ async fn set_system_role(
     if managed != Some(sysgroups::ROLE_ADMIN) {
         ensure_not_last_admin(&state, &target).await?;
     }
-    let map = group_map(&state.config);
+    let map = group_map(&state.settings.auth());
     let want = match managed {
         Some(m) => sysgroups::group_for_role(&map, m).map(str::to_string),
         None => map.login_groups.iter().find(|g| !g.is_empty()).cloned(),
@@ -2597,7 +2597,7 @@ async fn delete_user(
     ensure_not_last_admin(&state, &target).await?;
     if target.realm == PAM_REALM {
         // a system account stays on the host, but may no longer sign in: out of every Horcrux group
-        let map = group_map(&state.config);
+        let map = group_map(&state.settings.auth());
         let all: Vec<String> = [
             &map.admin_groups,
             &map.operator_groups,
