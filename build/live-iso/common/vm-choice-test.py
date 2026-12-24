@@ -86,6 +86,9 @@ class VRun(zet.ZRun):
         try:
             self.step("boot1-ssh", self.wait_ssh(600), "installed system is up (ext4, no passphrase)")
             self.session = None
+            rc, o = self.sh("cat /proc/1/comm; [ -d /run/systemd/system ] && echo SYSTEMD || echo NOT-SYSTEMD")
+            self.step(f"init-is-{self.a.init}", ("SYSTEMD" in o.split()) == (self.a.init == "systemd") and "NOT-SYSTEMD" not in o.split() if self.a.init == "systemd" else "NOT-SYSTEMD" in o.split(),
+                      "PID 1: " + o.strip().replace("\n", " "))
             self.state_checks("first-boot")
             if self.box == "on":
                 self.on_checks()
@@ -252,6 +255,7 @@ def main():
     ap.add_argument("--keep-disks", action="store_true")
     a = ap.parse_args()
     a.de = a.de or next((d for d in ("xfce", "kde") if f"-{d}-" in os.path.basename(a.iso)), "gnome")
+    a.init = a.init or ("systemd" if "systemd" in os.path.basename(a.iso) else "openrc")
     qt.ARCH = qt.HOST_ARCH
     qt.SLOW = float(os.environ.get("QEMU_SLOW", 0) or 0) or (1.0 if os.path.exists("/dev/kvm") else 3.0)
     a.mem, note = qt.fit_guest_mem(a.mem, qt.cgroup_mem_limit_mb())
