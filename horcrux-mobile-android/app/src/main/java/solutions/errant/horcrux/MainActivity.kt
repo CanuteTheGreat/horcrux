@@ -21,6 +21,7 @@ import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
+import android.view.accessibility.AccessibilityEvent
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.widget.Button
@@ -32,6 +33,8 @@ import android.widget.ScrollView
 import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
+import androidx.core.view.AccessibilityDelegateCompat
+import androidx.core.view.accessibility.AccessibilityNodeInfoCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import com.google.android.material.button.MaterialButton
@@ -329,8 +332,29 @@ class MainActivity : AppCompatActivity() {
      */
     private fun secureField(f: TextInputEditText) {
         f.isSaveEnabled = false
+        f.typeface = Typeface.DEFAULT   // a password input type brings a monospace font: label and dots look like the other fields
         f.imeOptions = f.imeOptions or EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
         f.inputType = f.inputType or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+        // The Material text box lends its EditText an accessibility delegate that hands the RAW text to every
+        // accessibility service (it showed the typed password to uiautomator while the screen showed dots).
+        // Wrap it: while the password is hidden, the node carries bullets, never the password.
+        val inner = ViewCompat.getAccessibilityDelegate(f)
+        ViewCompat.setAccessibilityDelegate(f, object : AccessibilityDelegateCompat() {
+            override fun onInitializeAccessibilityNodeInfo(host: View, info: AccessibilityNodeInfoCompat) {
+                if (inner != null) inner.onInitializeAccessibilityNodeInfo(host, info) else super.onInitializeAccessibilityNodeInfo(host, info)
+                val n = f.text?.length ?: 0
+                if (!passVisible && n > 0) info.text = "\u2022".repeat(n)
+                info.isPassword = !passVisible
+            }
+            override fun onInitializeAccessibilityEvent(host: View, event: AccessibilityEvent) {
+                if (inner != null) inner.onInitializeAccessibilityEvent(host, event) else super.onInitializeAccessibilityEvent(host, event)
+                if (!passVisible) { event.text.clear(); event.beforeText = null }
+            }
+            override fun onPopulateAccessibilityEvent(host: View, event: AccessibilityEvent) {
+                if (inner != null) inner.onPopulateAccessibilityEvent(host, event) else super.onPopulateAccessibilityEvent(host, event)
+                if (!passVisible) { event.text.clear(); event.beforeText = null }
+            }
+        })
         f.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
             override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}

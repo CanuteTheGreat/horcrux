@@ -137,15 +137,21 @@ def emu_shot(name):
 
 
 def crop_diff(a_path, b_path, n):
-    """Mean absolute pixel difference of the field's rectangle between two screenshots (None: no PIL)."""
+    """How different the TEXT of the field looks between two screenshots: the amount of dark 'ink' in the
+    typed-text row (eye button and outline cut off), as the relative change. Robust against a 1-2 px layout
+    shift. 0 = same amount of ink (dots again), large = letters instead of dots. None: no PIL."""
     try:
-        from PIL import Image, ImageChops
+        from PIL import Image
     except ImportError:
         return None
-    box = tuple(n["b"])
-    ia, ib = Image.open(a_path).convert("L").crop(box), Image.open(b_path).convert("L").crop(box)
-    d = ImageChops.difference(ia, ib)
-    return sum(d.getdata()) / max(1, ia.width * ia.height)
+    x0, y0, x1, y1 = n["b"]
+    box = (x0 + 24, y0 + (y1 - y0) // 3, x1 - 150, y1 - (y1 - y0) // 6)
+
+    def ink(path):
+        im = Image.open(path).convert("L").crop(box)
+        return sum(1 for v in im.getdata() if v < 110)
+    ia, ib = ink(a_path), ink(b_path)
+    return round(abs(ia - ib) / max(ia, ib, 1), 3)
 
 
 def masked_text(t):
@@ -188,15 +194,15 @@ time.sleep(1)
 pw2 = find("password")
 p_shown = emu_shot("mask-2-shown")
 d_shown = crop_diff(p_masked, p_shown, pw) if p_masked and p_shown else None
-check(pw2.get("text") == SECRET and (d_shown is None or d_shown > 3),
-      f"Show reveals the password on purpose (text equals what was typed; field pixels change by {d_shown})")
+check(pw2.get("text") == SECRET and (d_shown is None or d_shown > 0.25),
+      f"Show reveals the password on purpose (text equals what was typed; dark ink in the text row changes by {d_shown})")
 tap(find_desc("Hide password"))
 time.sleep(1)
 pw3 = find("password")
 p_hidden = emu_shot("mask-3-hidden-again")
 d_hidden = crop_diff(p_masked, p_hidden, pw) if p_masked and p_hidden else None
-check(masked_text(pw3.get("text", "")) and (d_hidden is None or d_shown is None or d_hidden < d_shown / 2),
-      f"Hide masks it again (displayed text bullets; field pixels differ {d_hidden} from the masked ones, {d_shown} when shown)")
+check(masked_text(pw3.get("text", "")) and (d_hidden is None or d_shown is None or d_hidden < 0.15),
+      f"Hide masks it again (displayed text bullets; ink differs {d_hidden} from the masked one, {d_shown} when shown)")
 
 # rotation (the activity keeps its views; text stays and must stay masked)
 rot = rotate(1)
