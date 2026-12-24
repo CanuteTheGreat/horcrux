@@ -2181,6 +2181,8 @@ class Runner:
                     vm.shot("login-timeout")
                     tail = re.sub(r"\s+", " ", vm.screen()[-400:]) if hasattr(vm, "screen") else ""
                     print(f"login-timeout console tail: {tail}", flush=True)
+                    # the whole boot, not just the last screen: which service the boot stood in and for how long decides host stall vs product hang
+                    print("login-timeout serial log (last 6000 bytes):\n" + open(vm.log.name, "rb").read()[-6000:].decode(errors="replace"), flush=True)
                 self.step("installed-boots-to-login", ok, f"{int(time.time()-t1)}s" + (f" (disk passphrase typed {vm.luks_n}x at the initramfs prompt)" if VM.LUKS_UNLOCK else ""))
                 if late:
                     self.late_link_up(vm, netnames, ok)
@@ -2768,6 +2770,10 @@ sync
                 if code == 200:
                     break
                 time.sleep(5)
+            if code != 200:     # ssh answers, the web UI does not: say what the guest was doing (service state, listeners, daemon logs)
+                rc, o = ssh(FWD_SSH, self.key, "rc-status -a 2>&1 | tail -40; systemctl --failed --no-pager 2>&1 | head -20; ss -ltnp 2>&1 | head -30; "
+                            "for f in /var/log/patronus/*.log; do echo \"== $f\"; tail -n 25 $f; done 2>&1 | tail -120; uptime", timeout=60)
+                print(f"netfault-{fault}: web UI not answering, guest state:\n{o[-6000:]}", flush=True)
             self.step(f"netfault-{fault}-web-ui-reachable-on-the-lan-forward", code == 200, f"{P['health'][0]} -> {code}")
             rc, o = ssh(FWD_SSH, self.key, "cat /etc/dhcpcd.conf; echo ==; ip -4 -o addr; echo ==; cat /etc/live-installer/ports.json 2>/dev/null; echo ==; "
                         "cat /etc/patronus/patronus.toml 2>/dev/null; echo ==; ss -lnu", timeout=30)
