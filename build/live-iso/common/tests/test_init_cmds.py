@@ -60,3 +60,10 @@ class PodmanSocketHealth(unittest.TestCase):
         self.assertIn("podman.socket", ic.service_status_cmd("systemd", "podman"))
         self.assertNotIn("podman.socket", "".join(ic.services_health_sh("openrc", ["podman"])))
         self.assertEqual(ic.service_status_cmd("openrc", "podman"), "rc-service podman status 2>&1")
+
+
+class WebDownDiag(unittest.TestCase):
+    def test_diag_is_init_specific(self):
+        self.assertIn("rc-status", ic.web_down_diag_cmd("openrc"))
+        self.assertNotIn("rc-status", ic.web_down_diag_cmd("systemd"))
+        self.assertIn("systemctl --failed", ic.web_down_diag_cmd("systemd"))

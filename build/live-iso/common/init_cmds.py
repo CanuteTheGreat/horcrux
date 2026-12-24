@@ -61,6 +61,14 @@ def boot_diag_cmd(init):
     return unit + "; " + first + "; dmesg 2>/dev/null | grep -i zram | tail -5; zramctl 2>&1; cat /proc/swaps"
 
 
+def web_down_diag_cmd(init):
+    """What the guest was doing when ssh answers but the web UI does not: service state, failed units, listeners, daemon logs."""
+    _check(init)
+    st = "rc-status -a 2>&1 | tail -40" if init == "openrc" else "systemctl --failed --no-pager 2>&1 | head -20; systemctl list-units --type=service --no-legend --no-pager 2>&1 | head -40"
+    return (st + "; ss -ltnp 2>&1 | head -30; "
+            "for f in /var/log/patronus/*.log; do echo \"== $f\"; tail -n 25 $f; done 2>&1 | tail -120; uptime")
+
+
 def boots_with(init, console_text):
     """True when the captured console text shows the boot of this init (used by the unit test fixtures)."""
     _check(init)
