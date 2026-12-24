@@ -114,6 +114,9 @@ class ZRun(qt.Runner):
             t.insert(5, f'root_password_hash = "{pwhash}"')        # the LUKS run is the shipped shape: root has NO password (locked), the key is the way in
         if self.z.desktop:
             t.append('install_type = "desktop"')
+            # this gate proves the manager-on desktop (web API, services): the installer's "Run virtual machines on this computer" box ticked
+            # (default OFF; vm-choice-test.py covers unticked and the old answer file)
+            t += ["", "[desktop]", "run_vms = true"]
         if self.luks:
             t += ["", "[disk]", 'filesystem = "xfs-luks"', 'disks = ["/dev/vda"]', f'luks_passphrase = "{PASSPHRASE}"']
         else:
