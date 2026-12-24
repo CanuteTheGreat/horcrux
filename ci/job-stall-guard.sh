@@ -5,9 +5,9 @@
 #   1. CPU time of the job's processes grew (utime+stime incl. reaped children, /proc)
 #   2. bytes written by any process changed (/proc/PID/io wchar: step output, logs, files)
 #   3. a file changed under the workspace, /tmp, $HOME/.cargo (and JOB_STALL_DIRS)
-#   4. a sibling container (this run's, name contains $HX_RUN_TAG; without a tag any container) used CPU or logged a line
+#   4. a sibling container of this run (name contains $HX_RUN_TAG, else the run id) used CPU or logged a line
 # No progress for JOB_STALL_MIN minutes (default 20): the watchdog writes a message naming the last step (the last
-# `mem-probe.sh mark`, else the running step script matched in the workflow), stops sibling containers of the run and
+# `mem-probe.sh mark`, else the running step script matched in the workflow), stops the run's tagged sibling containers and
 # TERM/KILLs the step processes, so the job fails with that message instead of waiting for a clock.
 # `report` (last step, if: always()) prints the stall message, if any. Self-test: ci/test-job-stall-guard.sh
 set -u
@@ -50,15 +50,18 @@ last_step() {
   done
   echo "unknown (job ${GITHUB_JOB:-?})"
 }
-sibling_activity() { # 0 when a sibling container used CPU or logged recently (this run's, by HX_RUN_TAG; without a tag, any: a busy host then only delays the stall verdict)
-  command -v docker >/dev/null 2>&1 || return 1
-  local ids id
-  if [ -n "${HX_RUN_TAG:-}" ]; then ids=$(docker ps -q --filter "name=${HX_RUN_TAG}" 2>/dev/null) || return 1
-  else ids=$(docker ps -q 2>/dev/null) || return 1; fi
+sibling_activity() { # 0 when a sibling container of this run used CPU or logged recently: named with HX_RUN_TAG, else with the run id
+  [ -z "${JOB_STALL_NO_DOCKER:-}" ] && command -v docker >/dev/null 2>&1 || return 1
+  local ids id rx
+  if [ -n "${HX_RUN_TAG:-}" ]; then rx=${HX_RUN_TAG}
+  elif [ -n "${GITHUB_RUN_ID:-}" ]; then rx="[-_.]${GITHUB_RUN_ID}([-_.]|\$)"
+  else return 1; fi
+  ids=$(docker ps -q --filter "name=${rx}" 2>/dev/null) || return 1
+  [ -n "$ids" ] || return 1
   for id in $ids; do
     [ -n "$(docker logs --since "$(( poll * 2 ))s" "$id" 2>&1 | head -c1)" ] && return 0
   done
-  [ -n "$ids" ] && docker stats --no-stream --format '{{.CPUPerc}}' $ids 2>/dev/null | awk -F% '$1+0>=3{f=1} END{exit !f}'
+  docker stats --no-stream --format '{{.CPUPerc}}' $ids 2>/dev/null | awk -F% '$1+0>=3{f=1} END{exit !f}'
 }
 files_changed() {
   local d; for d in ${JOB_STALL_DIRS:-${GITHUB_WORKSPACE:-.} /tmp $HOME/.cargo}; do
@@ -87,7 +90,7 @@ watch() {
       victims=$(for p in $(ps -eo pid=,ppid= | awk -v me="$WATCH_PID" '{pp[$1]=$2} END{for (p in pp) { q=p; o=0; while (q>1) { if (q==me) { o=1; break } q=pp[q] } if (!o && p>1) print p } }' | sort -n); do st=$(awk '{l=$0; sub(/^.*\) /,"",l); split(l,f," "); print f[20]}' /proc/$p/stat 2>/dev/null); [ "${st:-0}" -ge "$WATCH_START" ] && mine "$p" && echo "$p"; done | tr '\n' ' ')
       # show it in the step that is running right now (its stdout is the job log)
       for p in $victims; do case $(tr '\0' ' ' < /proc/$p/cmdline 2>/dev/null) in *pipefail*) echo "::error::$msg" > /proc/$p/fd/1 2>/dev/null;; esac; done
-      command -v docker >/dev/null 2>&1 && [ -n "${HX_RUN_TAG:-}" ] && docker ps -q --filter "name=${HX_RUN_TAG}" 2>/dev/null | xargs -r docker rm -f >/dev/null 2>&1
+      [ -z "${JOB_STALL_NO_DOCKER:-}" ] && command -v docker >/dev/null 2>&1 && [ -n "${HX_RUN_TAG:-}" ] && docker ps -q --filter "name=${HX_RUN_TAG}" 2>/dev/null | xargs -r docker rm -f >/dev/null 2>&1
       # end the step: every process started since the guard began, except this watchdog (the runner's docker exec then fails the step)
       kill -TERM $victims 2>/dev/null
       sleep "${JOB_STALL_KILL_GRACE:-20}"
