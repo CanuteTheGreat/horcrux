@@ -87,6 +87,17 @@ def tap(n):
     adb("shell", "input", "tap", str(n["cx"]), str(n["cy"]))
 
 
+def rotate(n):
+    """Lock the display rotation to n (0 portrait, 1 landscape) and return the rotation the UI reports."""
+    adb("shell", "settings", "put", "system", "accelerometer_rotation", "0")
+    adb("shell", "settings", "put", "system", "user_rotation", str(n))
+    adb("shell", "cmd", "window", "user-rotation", "lock", str(n))
+    time.sleep(3)
+    xml = adb("shell", "uiautomator", "dump", "--compressed", "/sdcard/hxa-rot.xml") and adb("exec-out", "cat", "/sdcard/hxa-rot.xml")
+    m = re.search(r'<hierarchy rotation="(\d)"', xml)
+    return int(m.group(1)) if m else None
+
+
 def secure_flag():
     """FLAG_SECURE (0x2000) in the app window's layout flags (hex or, on newer Android, symbolic)."""
     out = adb("shell", "dumpsys", "window", "windows")
@@ -173,16 +184,16 @@ check(masked_text(pw3.get("text", "")) and (d_hidden is None or d_shown is None 
       f"Hide masks it again (displayed text bullets; field pixels differ {d_hidden} from the masked ones, {d_shown} when shown)")
 
 # rotation (the activity keeps its views; text stays and must stay masked)
-adb("shell", "settings", "put", "system", "user_rotation", "1")
-time.sleep(3)
+rot = rotate(1)
+check(rot == 1, f"the device really is in landscape now (rotation {rot})")
 pl = find("password")
 check(pl is not None and masked_text(pl.get("text", "")), "after rotating to landscape the password is still there and still masked")
 emu_shot("mask-4-landscape")
 # shown on purpose, rotate back: Show state must not leak into the app switcher: leave the app, come back
 tap(find("show_password"))
 time.sleep(1)
-adb("shell", "settings", "put", "system", "user_rotation", "0")
-time.sleep(3)
+rot = rotate(0)
+check(rot == 0, f"and back in portrait (rotation {rot})")
 adb("shell", "input", "keyevent", "KEYCODE_HOME")
 time.sleep(2)
 adb("shell", "am", "start", "-W", "-n", f"{PKG}/.MainActivity")
