@@ -284,6 +284,12 @@ def _watch(pg):
     # "closure invoked recursively or after being dropped": keep the message, it names the file and line.
     pg.on("console", lambda m: m.type == "error" and console_errors.append(m.text))
     pg.on("console", lambda m: "panicked" in m.text and js_panics.append(f"{pg.url}: {m.text[:400]}"))
+    # a session check that does not answer 200 sends the app to /login: say so in the log (a page found on /login
+    # instead of the expected page is otherwise unexplained)
+    pg.on("response", lambda r: "/api/auth/me" in r.url and r.status != 200
+          and print(f"AUTH-ME-NOT-200 status={r.status} page={pg.url}", flush=True))
+    pg.on("requestfailed", lambda r: "/api/auth/me" in r.url
+          and print(f"AUTH-ME-FAILED {r.failure} page={pg.url}", flush=True))
 
 
 def make_session(browser):

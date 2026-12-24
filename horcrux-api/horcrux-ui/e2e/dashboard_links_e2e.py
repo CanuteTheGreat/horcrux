@@ -222,6 +222,10 @@ def run_width(browser, label, w, h):
         page.on("pageerror", _js)
         # console_error_panic_hook prints "panicked at file:line" before wasm aborts with "unreachable executed"
         page.on("console", lambda m: "panicked" in m.text and PANICS.append(f"{page.url}: {m.text[:400]}"))
+        page.on("response", lambda r: "/api/auth/me" in r.url and r.status != 200
+                and print(f"AUTH-ME-NOT-200 status={r.status} page={page.url}", flush=True))
+        page.on("requestfailed", lambda r: "/api/auth/me" in r.url
+                and print(f"AUTH-ME-FAILED {r.failure} page={page.url}", flush=True))
         page.on("response", lambda r: r.status == 404
                 and r.request.resource_type in ("document", "stylesheet", "script", "image", "font")
                 and r.url.startswith(BASE) and bad_responses.append(r.url))
