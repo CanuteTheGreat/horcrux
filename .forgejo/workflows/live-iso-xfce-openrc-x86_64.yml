@@ -49,7 +49,7 @@ jobs:
     name: Build + test + publish live ISO (xfce-openrc-x86_64)
     runs-on: kvm-x86_64
     container: catthehacker/ubuntu:act-26.04
-    timeout-minutes: 480   # the headless server gate (encrypted-ZFS install + serial reboot + checks) is an extra QEMU run per arch; aarch64 runs it under TCG (~2 h)
+    timeout-minutes: 1440   # no wall-clock cap of our own (the runner's platform limit still applies): a job with no progress is killed by ci/iso-stall-guard.sh, a QEMU test by common/stallguard.py
     steps:
       - name: Checkout
         uses: actions/checkout@v4

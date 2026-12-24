@@ -683,7 +683,7 @@ class Tests:
 
 
 def main():
-    qt.arm_deadline()
+    qt.arm_stall_guard()
     ap = argparse.ArgumentParser()
     ap.add_argument("--iso", required=True)
     ap.add_argument("--project", required=True, choices=list(qt.PROJECTS))

@@ -263,19 +263,20 @@ run_tests() {   # one pass over the whole test plan; PLANNING=1 only lists it (w
     if [ "$PROJECT" = horcrux ]; then sbfs="--fs zfs --zfs-raid mirror"; else sbfs="--fs zfs --zfs-raid single"; fi
     MATRIX+=("uefi-usb-auto-secureboot-mok|--mode uefi --media usb --flow auto $sbfs --secure-boot mok")
   fi
-  # Hard per-test deadlines (a stuck QEMU test must FAIL in minutes-to-an-hour, not hold the single KVM runner for hours): the harness arms a
-  # watchdog (QEMU_TEST_DEADLINE: kills its QEMUs, prints [FAIL] hard-deadline, exits 124) and `timeout` is the backstop (SIGTERM = same cleanup).
-  if [ "$ARCH" = "$HOST_ARCH" ] && [ -e /dev/kvm ]; then DL_QEMU=2700; DL_ZFS=3600; DL_MODES=3000; else DL_QEMU=5400; DL_ZFS=10800; DL_MODES=10800; fi   # DL_ZFS under TCG 7200 -> 10800: systemd aarch64 run 3281 passed every step of the headless gate and was cut by the 7200 s deadline in its last stage (install alone 1446 s)
-  # DL_MODES under TCG: boot-modes = 8 menu-mode boots + a ~1900 s base install + forensic + rescue boots; it hit the old 6000 s deadline on a loaded
-  # arm64 runner (patronus run 783: all asserts passed up to 'rescue', then hard-deadline). Only the deadline moved; the job cap is 420 min.
+  # NO total-time limit on a test (Ron's rule: no fixed time limits on work; stop only on evidence of no progress). Every harness script runs under
+  # common/stallguard.py: it stops the test only when the guest's serial log, the QEMU disk writes AND the QEMU CPU all show nothing new for a
+  # whole stall window (env QEMU_STALL_SECS; default 1200 s with KVM, 2700 s under TCG), dumps the serial tail + QEMU stderr, prints
+  # `[FAIL] stalled: ...` and exits 124. A slow aarch64 TCG install that keeps writing/printing/computing is never cut off.
+  STALL_TCG=""
+  if [ "$ARCH" = "$HOST_ARCH" ] && [ -e /dev/kvm ]; then :; else STALL_TCG="--tcg"; fi
   # TCG guests get 4 vCPUs (MTTCG spreads them over the host cores; the unsquashfs/ZFS/xz work of an install is parallel): 2 was the KVM-era default
-  if [ "$DL_QEMU" = 5400 ] && [ -z "${QEMU_SMP:-}" ]; then export QEMU_SMP=4; fi
-  with_deadline() { local s=$1; shift; QEMU_TEST_DEADLINE=$s timeout -k 30 $((s+180)) "$@"; }
-  # zfs-enc-test.py with its hard deadline. A run that dies by SIGKILL (rc 137: exit status of a process killed from OUTSIDE the harness, which prints
-  # [FAIL] hard-deadline and exits 124 on its own deadline/SIGTERM and prints a [FAIL]/FAILED STEPS line on every assertion) says nothing about the image:
+  if [ -n "$STALL_TCG" ] && [ -z "${QEMU_SMP:-}" ]; then export QEMU_SMP=4; fi
+  with_stall_guard() { python3 -u "$HERE/stallguard.py" $STALL_TCG --watch "$EVI" -- "$@"; }
+  # zfs-enc-test.py under the stall guard. A run that dies by SIGKILL (rc 137: exit status of a process killed from OUTSIDE the harness, which prints
+  # [FAIL] stalled / terminated and exits 124 on a stall or SIGTERM and prints a [FAIL]/FAILED STEPS line on every assertion) says nothing about the image:
   # gnome-light run 2726 (a CI build host, elastic kvm lane) lost the whole 60-min test ~27 min in, during the boot2 passphrase wait, with no [FAIL] at all, while
   # the identical hibernate/resume flow had passed 5 h earlier on the same image code. Such a kill is infrastructure (a runner/host action on the job's
-  # processes): print what the job container's cgroup saw, then run the test ONCE more on a fresh disk. Assertion failures and deadline hits are never retried.
+  # processes): print what the job container's cgroup saw, then run the test ONCE more on a fresh disk. Assertion failures and stall kills are never retried.
   # the opt-in remote (ssh) unlock gate (zfs-enc-test.py --ssh-unlock): OpenRC images only (the module is a dracut hook module for the scripted initramfs),
   # and on x86_64 only for the headless server run (aarch64 runs under TCG)
   SSHU=""; [ "$INIT" = openrc ] && SSHU=--ssh-unlock
@@ -284,7 +285,7 @@ run_tests() {   # one pass over the whole test plan; PLANNING=1 only lists it (w
     local n=$1; shift
     local attempt
     for attempt in 1 2; do
-      with_deadline $DL_ZFS python3 -u "$HERE/zfs-enc-test.py" --iso "$ISO" --out "$EVI/$n" "$@" 2>&1 | tee "$EVI/test-$n.log" | tail -60
+      with_stall_guard python3 -u "$HERE/zfs-enc-test.py" --iso "$ISO" --out "$EVI/$n" "$@" 2>&1 | tee "$EVI/test-$n.log" | tail -60
       rc=${PIPESTATUS[0]}
       # `| tail -60` above keeps only the end of the log, which on a hibernate/resume death is the post-mortem boot's kernel messages and
       # hides the [DIAG] lines saying HOW QEMU ended (exit status, stderr, `-d cpu_reset` dump, serial tail, guest clock after the resume;
@@ -305,11 +306,9 @@ run_tests() {   # one pass over the whole test plan; PLANNING=1 only lists it (w
     name=${entry%%|*}; args=${entry#*|}
     want "$name" || continue
     echo "::group::QEMU test $name"
-    # a ZFS install under TCG needs far more than the other runs (unsquashfs onto ZFS in an emulated aarch64 guest was at 41% after 85 min:
-    # patronus runs 726/747): longer hard deadline for those entries (qemu-test.py scales the installer wait to match)
-    dl=$DL_QEMU
-    if [ "$DL_QEMU" = 5400 ]; then case "$args" in *"--fs zfs"*|*"--mem 8192"*) dl=12600 ;; esac; fi
-    with_deadline $dl python3 -u "$HERE/qemu-test.py" --iso "$ISO" --project "$PROJECT" --arch "$ARCH" --init "$INIT" $args --out "$EVI/$name" 2>&1 | tee "$EVI/test-$name.log" | tail -40
+    # a ZFS install under TCG needs hours (unsquashfs onto ZFS in an emulated aarch64 guest was at 41% after 85 min: patronus runs 726/747): no budget
+    # to tune, the stall guard only ends a run that shows no serial/disk/CPU progress
+    with_stall_guard python3 -u "$HERE/qemu-test.py" --iso "$ISO" --project "$PROJECT" --arch "$ARCH" --init "$INIT" $args --out "$EVI/$name" 2>&1 | tee "$EVI/test-$name.log" | tail -40
     rc=${PIPESTATUS[0]}
     echo "::endgroup::"
     # ONE re-run when the ONLY failed assertion is the guest's final power-off ("still running N s after confirming"): patronus run 6213
@@ -321,7 +320,7 @@ run_tests() {   # one pass over the whole test plan; PLANNING=1 only lists it (w
       cp "$EVI/test-$name.log" "$EVI/test-$name.attempt1.log"
       rm -rf "$EVI/$name"
       echo "::group::QEMU test $name (second attempt)"
-      with_deadline $dl python3 -u "$HERE/qemu-test.py" --iso "$ISO" --project "$PROJECT" --arch "$ARCH" --init "$INIT" $args --out "$EVI/$name" 2>&1 | tee "$EVI/test-$name.log" | tail -40
+      with_stall_guard python3 -u "$HERE/qemu-test.py" --iso "$ISO" --project "$PROJECT" --arch "$ARCH" --init "$INIT" $args --out "$EVI/$name" 2>&1 | tee "$EVI/test-$name.log" | tail -40
       rc=${PIPESTATUS[0]}
       echo "::endgroup::"
     fi
@@ -331,7 +330,7 @@ run_tests() {   # one pass over the whole test plan; PLANNING=1 only lists it (w
   if [ "$SB_SIGNED" = 1 ] && want secureboot; then
     name=secureboot
     echo "::group::QEMU test $name (Secure Boot: no key refused, MokManager enrollment, SB off)"
-    with_deadline 2400 python3 -u "$HERE/secureboot-test.py" --iso "$ISO" --arch "$ARCH" --out "$EVI/$name" 2>&1 | tee "$EVI/test-$name.log" | tail -40
+    with_stall_guard python3 -u "$HERE/secureboot-test.py" --iso "$ISO" --arch "$ARCH" --out "$EVI/$name" 2>&1 | tee "$EVI/test-$name.log" | tail -40
     rc=${PIPESTATUS[0]}
     if [ "$rc" != 0 ]; then
       # every [PASS]/[FAIL] line of the stage and the end of each serial log: `tail -40` above shows only the end, and a killed stage showed nothing
@@ -348,7 +347,7 @@ run_tests() {   # one pass over the whole test plan; PLANNING=1 only lists it (w
     name=answer-stick-one-port
     asm=""; [ "$INIT" = systemd ] && asm="--no-unlock"
     echo "::group::QEMU test $name"
-    with_deadline 3000 python3 -u "$HERE/answer-stick-test.py" --iso "$ISO" --out "$EVI/$name" $asm 2>&1 | tee "$EVI/test-$name.log" | tail -40
+    with_stall_guard python3 -u "$HERE/answer-stick-test.py" --iso "$ISO" --out "$EVI/$name" $asm 2>&1 | tee "$EVI/test-$name.log" | tail -40
     rc=${PIPESTATUS[0]}
     echo "::endgroup::"
     if [ "$rc" != 0 ]; then grep -a -E '^\[(PASS|FAIL)\]' "$EVI/test-$name.log" | cut -c1-400 || true; failed_list="$failed_list $name"; [ -z "$failed_step" ] && fail "qemu-$name" "$(grep -E '^\[FAIL\]' "$EVI/test-$name.log" | head -1)"; fi
@@ -364,7 +363,7 @@ run_tests() {   # one pass over the whole test plan; PLANNING=1 only lists it (w
     # submenu menus, and a stock-scripts control that must hang. --mode all (default) runs both menus.
     name=grub-autoboot
     echo "::group::QEMU test $name"
-    with_deadline 4200 python3 -u "$HERE/grub-autoboot-test.py" --iso "$ISO" --arch "$ARCH" --mode all --out "$EVI/$name" 2>&1 | tee "$EVI/test-$name.log" | tail -40
+    with_stall_guard python3 -u "$HERE/grub-autoboot-test.py" --iso "$ISO" --arch "$ARCH" --mode all --out "$EVI/$name" 2>&1 | tee "$EVI/test-$name.log" | tail -40
     rc=${PIPESTATUS[0]}
     echo "::endgroup::"
     if [ "$rc" != 0 ]; then failed_list="$failed_list $name"; [ -z "$failed_step" ] && fail "qemu-$name" "$(grep -E '^\[FAIL\]' "$EVI/test-$name.log" | head -1)"; fi
@@ -398,7 +397,7 @@ run_tests() {   # one pass over the whole test plan; PLANNING=1 only lists it (w
     # X11 UI-scale checks of gnome-session-openrc >= 50.0-r4). Runs on every GNOME desktop ISO, OpenRC and systemd (INIT from the image name).
     name=gnome-vm-gate
     echo "::group::QEMU test $name"
-    with_deadline $DL_QEMU python3 -u "$HERE/gnome-vm-gate.py" --iso "$ISO" --project "$PROJECT" --init "$INIT" --tests "${GNOME_VM_TESTS:-session-lifecycle}" --out "$EVI/$name" 2>&1 | tee "$EVI/test-$name.log" | tail -200
+    with_stall_guard python3 -u "$HERE/gnome-vm-gate.py" --iso "$ISO" --project "$PROJECT" --init "$INIT" --tests "${GNOME_VM_TESTS:-session-lifecycle}" --out "$EVI/$name" 2>&1 | tee "$EVI/test-$name.log" | tail -200
     rc=${PIPESTATUS[0]}
     echo "::endgroup::"
     rm -f "$EVI/$name"/install/target*.qcow2 "$EVI/$name"/install/answers.img
@@ -435,7 +434,7 @@ run_tests() {   # one pass over the whole test plan; PLANNING=1 only lists it (w
     movl=""
     if [ "${GITHUB_REF_TYPE:-}" = branch ] && [ -n "${GITHUB_REF_NAME:-}" ] && [ "${GITHUB_REF_NAME}" != main ]; then movl="--dev-overlay $(cd "$HERE/../../.." && pwd)/gentoo"; fi
     echo "::group::QEMU test $name ($prof)"
-    with_deadline $DL_ZFS python3 -u "$HERE/machine-profile-test.py" --iso "$ISO" --out "$EVI/$name" --profile "$HERE/tests/fixtures/profiles/$prof" $margs $movl 2>&1 | tee "$EVI/test-$name.log" | tail -60
+    with_stall_guard python3 -u "$HERE/machine-profile-test.py" --iso "$ISO" --out "$EVI/$name" --profile "$HERE/tests/fixtures/profiles/$prof" $margs $movl 2>&1 | tee "$EVI/test-$name.log" | tail -60
     rc=${PIPESTATUS[0]}
     echo "::endgroup::"
     rm -f "$EVI/$name"/target*.qcow2 "$EVI/$name"/answers.img "$EVI/$name"/mac-esp.img
@@ -448,7 +447,7 @@ run_tests() {   # one pass over the whole test plan; PLANNING=1 only lists it (w
       name=boot-modes-$fw; media=usb; [ $fw = bios ] && media=cdrom
       want "$name" || continue
       echo "::group::QEMU test $name"
-      with_deadline $DL_MODES python3 -u "$HERE/boot-modes-test.py" --iso "$ISO" --project "$PROJECT" --arch "$ARCH" --init "$INIT" --mode $fw --media $media ${NO_MEMTEST:+--no-memtest} --out "$EVI/$name" 2>&1 | tee "$EVI/test-$name.log" | tail -40
+      with_stall_guard python3 -u "$HERE/boot-modes-test.py" --iso "$ISO" --project "$PROJECT" --arch "$ARCH" --init "$INIT" --mode $fw --media $media ${NO_MEMTEST:+--no-memtest} --out "$EVI/$name" 2>&1 | tee "$EVI/test-$name.log" | tail -40
       rc=${PIPESTATUS[0]}
       echo "::endgroup::"
       rm -f "$EVI/$name"/*.raw "$EVI/$name"/*.qcow2 "$EVI/$name"/install/target*.qcow2 "$EVI/$name"/install/answers.img
@@ -456,7 +455,7 @@ run_tests() {   # one pass over the whole test plan; PLANNING=1 only lists it (w
     done
   fi
   # Product gates beyond the shared QEMU matrix (e.g. a vmtest scenario driving the installed system): <project>/ci-gates.sh is SOURCED here with
-  # $ISO, $EVI, $HERE, $PROJECT, $ARCH, with_deadline, failed_list and fail() in scope; it appends a failing gate to failed_list and calls fail like
+  # $ISO, $EVI, $HERE, $PROJECT, $ARCH, with_stall_guard, failed_list and fail() in scope; it appends a failing gate to failed_list and calls fail like
   # the matrix loop above. Horcrux has none.
   if [ -f "$HERE/../project/ci-gates.sh" ] && [ -z "$VARIANT" ] && want ci-gates; then . "$HERE/../project/ci-gates.sh"; fi
   TEST_S=$(( $(date +%s)-t ))

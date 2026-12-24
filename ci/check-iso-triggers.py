@@ -27,6 +27,8 @@ for f in per:
     d, on = on_of(f); n = os.path.basename(f)
     if "schedule" in on: bad.append(f"{n}: has a schedule (only live-iso-nightly.yml may)")
     if "pull_request" in on: bad.append(f"{n}: builds on pull_request")
+    for m in re.finditer(r"timeout-minutes:\s*(\d+)", open(f).read()):
+        if int(m.group(1)) < 1440: bad.append(f"{n}: wall-clock cap timeout-minutes: {m.group(1)} (no fixed total limit: stalls are caught by iso-stall-guard.sh / common/stallguard.py)")
     p = on.get("push") or {}
     if "branches" in p or "paths" in p: bad.append(f"{n}: push builds branches/paths (only tags: ['v*'])")
     if p.get("tags") != ["v*"]: bad.append(f"{n}: push.tags must be ['v*'] (the release path), got {p.get('tags')}")

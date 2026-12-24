@@ -51,7 +51,7 @@ jobs:
     name: Build + test + publish live ISO (server-systemd-aarch64)
     runs-on: nightly-arm64   # heavy on-demand lane: 8 h runner timeout (the TCG matrix takes 4+ h; the per-push arm64 runners cancel at 3 h)
     container: catthehacker/ubuntu:act-26.04
-    timeout-minutes: 480   # the headless server gate (encrypted-ZFS install + serial reboot + checks) is an extra QEMU run per arch; aarch64 runs it under TCG (~2 h)
+    timeout-minutes: 1440   # no wall-clock cap of our own (the runner's platform limit still applies): a job with no progress is killed by ci/iso-stall-guard.sh, a QEMU test by common/stallguard.py
     steps:
       - name: Checkout
         uses: actions/checkout@v4

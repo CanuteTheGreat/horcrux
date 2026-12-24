@@ -22,10 +22,11 @@ def load_harness():
 
 
 class FakeVM:
-    def __init__(self, raw=b"", silent_for=0):
+    def __init__(self, raw=b"", silent_for=0, exits_after=None):
         self.raw = raw
         self.lock = threading.Lock()
-        self.p = types.SimpleNamespace(poll=lambda: None)
+        t0 = time.time()
+        self.p = types.SimpleNamespace(poll=lambda: (0 if exits_after is not None and time.time() - t0 > exits_after else None))
         self.last_rx = time.time() - silent_for
 
     def expect_raw(self, pat, timeout, consume=True):
@@ -43,14 +44,15 @@ class StallRetry(unittest.TestCase):
         with self.assertRaises(self.q.InstallStall):
             self.r.wait_installer(FakeVM(b"AUTOINSTALL-PROGRESS 40% x\n", silent_for=5), 60, True)
 
-    def test_silent_guest_without_retry_waits_out_the_budget(self):
+    def test_the_budget_argument_is_no_total_limit(self):
+        """a guest still running after `total` seconds is waited for (no fixed time limit); the wait ends when QEMU is gone"""
         t = time.time()
-        self.assertIsNone(self.r.wait_installer(FakeVM(silent_for=5), 1, False))
-        self.assertLess(time.time() - t, 10)
+        self.assertIsNone(self.r.wait_installer(FakeVM(silent_for=5, exits_after=2.5), 1, False))
+        self.assertGreater(time.time() - t, 2)
 
     def test_chatty_guest_is_not_a_stall(self):
         self.q.INSTALL_STALL_S = 100
-        self.assertIsNone(self.r.wait_installer(FakeVM(silent_for=0), 1, True))
+        self.assertIsNone(self.r.wait_installer(FakeVM(silent_for=0, exits_after=2), 1, True))
 
     def test_finished_and_failed_are_returned(self):
         self.assertIn(b"AUTOINSTALL-OK", self.r.wait_installer(FakeVM(b"x AUTOINSTALL-OK\n", silent_for=5), 60, True).group(0))

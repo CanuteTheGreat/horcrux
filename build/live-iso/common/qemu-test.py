@@ -111,10 +111,11 @@ def T(sec):
     return sec * SLOW
 
 
-# ----------------------------------------------------------------------------- hard deadline
-# A stuck test must FAIL in bounded time: the KVM runner is a single slot and one hung QEMU run (a missed passphrase prompt, a guest that
-# never answers) used to hold it for hours. arm_deadline() starts a watchdog that kills every QEMU this process started and exits 124;
-# SIGTERM (from ci-run.sh's `timeout`) does the same. Seconds come from --deadline / env QEMU_TEST_DEADLINE (0 = off).
+# ----------------------------------------------------------------------------- stall guard (no total-time limit)
+# Ron's rule: no fixed time limits on work. A stuck test must still FAIL instead of holding a runner forever, so it is stopped on EVIDENCE of no
+# progress only: no new serial bytes AND no QEMU disk write AND no QEMU CPU for a whole stall window (common/stallguard.py; env QEMU_STALL_SECS,
+# default 1200 s KVM / 2700 s TCG). ci-run.sh runs every harness script under `stallguard.py` (HX_STALLGUARD=1); arm_stall_guard() is the same
+# guard in-process for a harness started by hand. SIGTERM (job cancelled / the wrapper's stall kill) kills every QEMU this process started.
 LIVE_VMS = []
 
 
@@ -160,23 +161,39 @@ def fit_guest_mem(want_mb, limit_mb, headroom_mb=GUEST_HEADROOM_MB, floor_mb=GUE
     return fit, f"guest RAM {want_mb} -> {fit} MiB: the job container is capped at {limit_mb} MiB ({headroom_mb} MiB kept for QEMU + harness)"
 
 
-def arm_deadline(secs=None):
-    import signal
-    secs = float(os.environ.get("QEMU_TEST_DEADLINE", 0) or 0) if secs is None else float(secs)
+def _vm_serial_files():
+    return [v.log.name for v in list(LIVE_VMS) if getattr(v, "log", None) is not None]
 
-    def _die(why):
+
+def arm_stall_guard():
+    import signal
+    import stallguard
+
+    def _term(*_):
         kill_all_vms()
-        print(f"[FAIL] hard-deadline {why}: test stopped, QEMU killed", flush=True)
+        print("[FAIL] terminated by SIGTERM (job cancelled or stalled): test stopped, QEMU killed", flush=True)
         os._exit(124)
 
     try:
-        signal.signal(signal.SIGTERM, lambda *_: _die("SIGTERM from the job timeout"))
+        signal.signal(signal.SIGTERM, _term)
     except ValueError:
         pass
-    if secs > 0:
-        t = threading.Timer(secs, _die, args=(f"after {int(secs)}s",))
-        t.daemon = True
-        t.start()
+    if os.environ.get("HX_STALLGUARD"):
+        return None            # the stallguard.py wrapper around this process already watches it
+
+    def _stall(info):
+        errs = [v.log.name.replace("-serial.log", "-qemu.err") for v in list(LIVE_VMS) if getattr(v, "log", None) is not None]
+        print(stallguard.stall_report(info, _vm_serial_files(), errs), flush=True)
+        kill_all_vms()
+        os._exit(124)
+
+    g = stallguard.StallGuard(lambda: stallguard.default_window(SLOW > 1), root_pid=os.getpid(), files_fn=_vm_serial_files,
+                              poll=float(os.environ.get("QEMU_STALL_POLL", 30)), cpu_pct=float(os.environ.get("QEMU_STALL_CPU_PCT", 3)), on_stall=_stall)
+    g.start_thread()
+    return g
+
+
+arm_deadline = arm_stall_guard      # old name, kept for callers outside this tree
 
 
 # ----------------------------------------------------------------------------- png / screens
@@ -537,9 +554,12 @@ class VM:
             time.sleep(0.25)
         return None
 
-    def expect_screen(self, pat, timeout):
+    def expect_screen(self, pat, timeout, progress=False):
+        """wait for `pat` on the screen. `timeout` (scaled by T) is the per-step wait for ONE guest action (a prompt, a screen) and fails the named
+        step. progress=True is for a wait whose length is the whole job (the install): no time limit, it ends on the match, on QEMU exiting, or when
+        the stall guard (no serial/disk/CPU progress for its window) stops the test"""
         rx = re.compile(pat)
-        end = time.time() + T(timeout)
+        end = float("inf") if progress else time.time() + T(timeout)
         while time.time() < end:
             if rx.search(self.screen()):
                 return True
@@ -1425,9 +1445,10 @@ class Runner:
             return self._phase1_once(nvars, False)
 
     def wait_installer(self, vm, total, stall_retry):
-        """AUTOINSTALL-OK/FAILED within `total` s; with stall_retry, raise InstallStall when the guest has sent nothing for INSTALL_STALL_S"""
-        end = time.time() + total
-        while time.time() < end:
+        """AUTOINSTALL-OK/FAILED. `total` (a KVM-speed estimate) is no longer a limit: an install that keeps running (an aarch64 TCG ZFS install takes
+        hours) is waited for until it ends, QEMU exits, or the stall guard (no serial/disk/CPU progress for its window) stops the test. With
+        stall_retry, raise InstallStall when the guest has sent nothing for INSTALL_STALL_S."""
+        while True:
             m = vm.expect_raw(r"AUTOINSTALL-(OK|FAILED[^\n]*)", 20, consume=False)
             if m:
                 return m
@@ -1435,7 +1456,6 @@ class Runner:
                 return None
             if stall_retry and time.time() - vm.last_rx >= INSTALL_STALL_S:
                 raise InstallStall(f"no serial output for {int(time.time() - vm.last_rx)} s during the install{serial_tail(vm, 4) or ''}")
-        return None
 
     def _phase1_once(self, nvars, stall_retry=False):
         a = self.a
@@ -1680,7 +1700,7 @@ class Runner:
         ok = vm.expect_screen(r"Installing", 120)
         vm.snap("08-installing")
         self.step("tui-installing", ok)
-        ok = vm.expect_screen(r"Installation complete", 1700)
+        ok = vm.expect_screen(r"Installation complete", 0, progress=True)   # the install itself: a progress wait, no total limit
         vm.snap("09-finished")
         self.step("tui-finished", ok, "finish screen reached" if ok else vm.screen())
         url = re.search(r"https://\S+", vm.screen())
@@ -1800,7 +1820,7 @@ class Runner:
         `rx` adds a raw regex alternative (matched right after the `|` that starts the name)"""
         alts = [re.escape(n) for n in ((name,) if isinstance(name, str) else name)] + ([rx] if rx else [])
         # Wall-clock budget: each AT-SPI probe may run up to 40 s (it walks the whole tree, thousands of rows on the USE flags page),
-        # so 45 tries could burn 30 min on one stalled host and the test died at the 2700 s hard deadline with no failing step
+        # so 45 tries could burn 30 min on one stalled host and the test was cut by the old total-time deadline with no failing step
         # (Horcrux nightly 15842 t5 uefi-usb-gui-ext4: last step gui-use-flags-default-has-no-errors, then silence). A stalled
         # probe now fails THIS lookup after the budget; the callers' own retries (and a named failing step) take over.
         deadline = time.time() + budget
@@ -3156,7 +3176,7 @@ zpool list -H -o name | tr '\n' ' '; [ -n "${HX_BCE_DIR:-}" ] || { umount $d && 
 
 def main():
     global ARCH, SLOW, RUNNER, SECURE_BOOT, SB_ISO
-    arm_deadline()
+    arm_stall_guard()
     ap = argparse.ArgumentParser()
     ap.add_argument("--iso", required=True)
     ap.add_argument("--project", required=True, choices=PROJECTS)

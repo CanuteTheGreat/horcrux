@@ -310,11 +310,11 @@ class ZRun(qt.Runner):
         m = zfs_scrub_progress(o)
         return False, m
 
-    def scrub_wait(self, vm, boot_id, label="scrub-after-resume", idle=600, hard=3600, poll=15):
+    def scrub_wait(self, vm, boot_id, label="scrub-after-resume", idle=600, hard=None, poll=15):
         """Scrub the resumed pool and wait until it is finished. Replaces one blocking `zpool scrub -w` capped at 600 s (run 4083: the resumed guest was
         alive, pool ONLINE, and the single ssh command simply outlived its cap on the nested-KVM runner, so the harness saw only 'timeout'). The scrub is
         started (a scrub already running or paused is resumed), then `zpool status` is polled; the wait ends when the scrub finished, fails when it
-        made NO progress (scanned/issued bytes unchanged) for `idle` seconds, or when `hard` seconds passed. The assertion on the final
+        made NO progress (scanned/issued bytes unchanged) for `idle` seconds (`hard` = optional total cap, default none: no fixed time limit). The assertion on the final
         `zpool status` ('with 0 errors', 'No known data errors') is unchanged; a failure prints why the scrub is stuck (D-state tasks, load, zpool
         events, dmesg) instead of 'timeout'. Returns (rc, output) like sh()."""
         grep = "zpool status rpool | grep -E 'scan:|errors:|state:'"
@@ -334,7 +334,7 @@ class ZRun(qt.Runner):
             now = time.time()
             if rc != 0 and "timeout" not in o and not self.TRANSPORT_LOST.search(o) and polls > 2:
                 return rc, o
-            if now - last_change > qt.T(idle) or now - t0 > qt.T(hard):
+            if now - last_change > qt.T(idle) or (hard and now - t0 > qt.T(hard)):
                 _r, d = self.sh("cat /proc/loadavg; ps -eo pid,stat,wchan:24,comm | awk '$2 ~ /D/' | head -15; zpool events 2>&1 | tail -8; "
                                 "zpool status rpool | head -15; dmesg | tail -20", timeout=int(qt.T(60)))
                 msg = (f"{label}: scrub made no progress for {int(now - last_change)} s (total {int(now - t0)} s, progress token {tok!r}); guest: "
@@ -1554,7 +1554,7 @@ zpool export -f hxforeign 2>/dev/null; rm -rf $d; echo CLEANED
 
 
 def main():
-    qt.arm_deadline()
+    qt.arm_stall_guard()
     ap = argparse.ArgumentParser()
     ap.add_argument("--iso", required=True)
     ap.add_argument("--out", required=True)

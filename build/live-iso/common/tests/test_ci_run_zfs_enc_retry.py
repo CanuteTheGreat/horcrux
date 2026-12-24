@@ -1,5 +1,5 @@
 """ci-run.sh zfs_enc_run: an externally SIGKILLed zfs-enc-test run (rc 137, no [FAIL]) is run once more; assertion failures (rc 1) and
-deadline hits (rc 124) are never retried (gnome-light run 2726 lost a healthy hibernate test to a kill from outside the harness)."""
+stall kills (rc 124) are never retried (gnome-light run 2726 lost a healthy hibernate test to a kill from outside the harness)."""
 import os
 import re
 import subprocess
@@ -17,12 +17,12 @@ def helper():
 
 
 def run(rcs):
-    """run zfs_enc_run with a with_deadline stub that exits with each rc in turn; returns (final rc, attempts)"""
+    """run zfs_enc_run with a with_stall_guard stub that exits with each rc in turn; returns (final rc, attempts)"""
     with tempfile.TemporaryDirectory() as d:
         counter = os.path.join(d, "n")
         script = (
-            "set -u\nHERE=/x; ISO=/y; EVI=%s; DL_ZFS=1\n"
-            "with_deadline() { n=$(cat %s 2>/dev/null || echo 0); echo $((n+1)) > %s; rcs=(%s); echo out; return ${rcs[$n]:-0}; }\n"
+            "set -u\nHERE=/x; ISO=/y; EVI=%s\n"
+            "with_stall_guard() { n=$(cat %s 2>/dev/null || echo 0); echo $((n+1)) > %s; rcs=(%s); echo out; return ${rcs[$n]:-0}; }\n"
             "pkill() { :; }\nsleep() { :; }\n%s\nzfs_enc_run t1 --desktop; echo FINAL=$rc\n"
             % (d, counter, counter, " ".join(map(str, rcs)), helper())
         )
@@ -40,7 +40,7 @@ class ZfsEncRetry(unittest.TestCase):
     def test_assertion_failure_not_retried(self):
         self.assertEqual(run([1]), (1, 1))
 
-    def test_deadline_not_retried(self):
+    def test_stall_kill_not_retried(self):
         self.assertEqual(run([124]), (124, 1))
 
     def test_pass_runs_once(self):

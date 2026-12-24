@@ -74,5 +74,5 @@ class Test:
     nodes: list
     run: Callable
     networks: list = field(default_factory=list)
-    timeout: int = 3600                   # hard deadline for the whole test (seconds, unscaled)
+    timeout: int = 3600                   # estimate only (seconds, unscaled): NOT a limit any more; a test is stopped by the stall guard (no serial/disk/CPU progress), never by total time
     description: str = ""
