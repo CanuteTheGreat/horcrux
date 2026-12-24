@@ -93,7 +93,7 @@ jobs:
       - name: Install Playwright + Chromium
         run: |
           python3 -m venv /tmp/pw
-          /tmp/pw/bin/pip install -q playwright
+          /tmp/pw/bin/pip install -q playwright==1.65.2
           sudo /tmp/pw/bin/playwright install-deps chromium
           /tmp/pw/bin/playwright install chromium
 
