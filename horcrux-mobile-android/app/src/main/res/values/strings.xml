@@ -4,7 +4,7 @@
     <string name="app_tagline">See and use your virtual machines</string>
     <string name="signin_title">Sign in to Horcrux</string>
     <string name="address_label">Server address</string>
-    <string name="address_help">Just the name or number, like 192.168.1.20 or host:8006. We use https and try port 8006, then 443. Type http:// only if your server has no certificate.</string>
+    <string name="address_help">Like 192.168.1.20 or host:8006. We use https and try port 8006, then 443.</string>
     <string name="user_label">Username</string>
     <string name="password_label">Password</string>
     <string name="show_password_desc">Show password</string>

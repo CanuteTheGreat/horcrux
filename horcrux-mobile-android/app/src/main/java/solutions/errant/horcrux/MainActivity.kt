@@ -98,6 +98,10 @@ class MainActivity : AppCompatActivity() {
         servers = ServerStore(this)
         remember = Remember(this)
         setContentView(build())
+        androidx.core.view.WindowCompat.getInsetsController(window, window.decorView).let {
+            val dark = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+            it.isAppearanceLightStatusBars = !dark; it.isAppearanceLightNavigationBars = !dark
+        }
         arrange()
         refreshServers()
         setPasswordVisible(false)
@@ -229,7 +233,6 @@ class MainActivity : AppCompatActivity() {
             setPadding(dp(18), dp(8), dp(18), dp(10))
             setBackgroundColor(color(R.color.hx_bg))
             addView(connectBtn)
-            addView(findBtn)
         }
         root.addView(scroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
         root.addView(bar, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
@@ -256,8 +259,12 @@ class MainActivity : AppCompatActivity() {
             formCol.addView(serversSection, 1)
             outer.addView(formCol, LinearLayout.LayoutParams(formWidth, ViewGroup.LayoutParams.WRAP_CONTENT))
         }
+        // large text on a small screen: the sign-in button alone stays in the bar, finding servers scrolls
+        val big = resources.configuration.fontScale >= 1.3f || resources.configuration.screenHeightDp < 480
+        (findBtn.parent as? ViewGroup)?.removeView(findBtn)
+        if (big) formCol.addView(findBtn, formCol.indexOfChild(foundSection), matchWrap(top = dp(8), bottom = dp(8))) else bar.addView(findBtn)
         bar.getChildAt(0).layoutParams = LinearLayout.LayoutParams(formWidth, ViewGroup.LayoutParams.WRAP_CONTENT)
-        bar.getChildAt(1).layoutParams = LinearLayout.LayoutParams(formWidth, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8) }
+        if (!big) bar.getChildAt(1).layoutParams = LinearLayout.LayoutParams(formWidth, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8) }
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
@@ -323,6 +330,7 @@ class MainActivity : AppCompatActivity() {
         passIn.inputType = base or if (visible) InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD else InputType.TYPE_TEXT_VARIATION_PASSWORD
         passIn.transformationMethod = if (visible) HideReturnsTransformationMethod.getInstance() else PasswordTransformationMethod.getInstance()
         if (a >= 0 && b >= 0) passIn.setSelection(a, b)
+        passIn.typeface = Typeface.DEFAULT   // a password input type brings a monospace font, the label should look like the others
         passBox.endIconDrawable = ContextCompat.getDrawable(this, if (visible) R.drawable.ic_eye_off else R.drawable.ic_eye)
         passBox.setEndIconContentDescription(getString(if (visible) R.string.hide_password_desc else R.string.show_password_desc))
     }

@@ -77,7 +77,9 @@ def seed_servers():
     xml = ("<?xml version='1.0' encoding='utf-8' standalone='yes' ?><map>"
            "<string name=\"servers\">[{&quot;address&quot;:&quot;https://192.0.2.20:8006&quot;,&quot;user&quot;:&quot;admin&quot;,&quot;remember&quot;:false},"
            "{&quot;address&quot;:&quot;https://nas.example.net&quot;,&quot;user&quot;:&quot;ron&quot;,&quot;remember&quot;:false}]</string></map>")
-    p = subprocess.run([ADB, "shell", "run-as", PKG, "sh", "-c", "mkdir -p shared_prefs && cat > shared_prefs/horcrux.xml"], input=xml.encode(), capture_output=True)
+    p = subprocess.run([ADB, "shell", "run-as", PKG, "sh", "-c", "'mkdir -p shared_prefs && cat > shared_prefs/horcrux.xml'"], input=xml.encode(), capture_output=True)
+    back = adb("shell", "run-as", PKG, "cat", "shared_prefs/horcrux.xml")
+    print(f"note - seeded saved servers: rc={p.returncode} err={p.stderr.decode()[:120]!r} file={len(back)} bytes", flush=True)
     return p.returncode == 0
 
 
@@ -101,8 +103,8 @@ def display(size, density, night, font=1.0):
 
 
 def density_of():
-    m = re.search(r"(\d+)", adb("shell", "wm", "density"))
-    return int(m.group(1)) / 160 if m else 2.625
+    m = re.findall(r"(\d+)", adb("shell", "wm", "density"))
+    return int(m[-1]) / 160 if m else 2.625
 
 
 def pixel(path, x, y):
@@ -205,7 +207,7 @@ while time.time() < end:
     time.sleep(3)
 check("reach" in msg and "network" in msg and "http" not in msg.lower() and "error sending" not in msg,
       f"the failure is said in plain words ({msg!r})")
-shot("si-error")
+adb("emu", "screenrecord", "screenshot", f"{OUT}/si-error.png")   # the password is typed: FLAG_SECURE blocks adb screencap
 display(None, None, False)
 print("RESULT", "PASS" if not FAILS else f"FAIL {len(FAILS)}", flush=True)
 sys.exit(1 if FAILS else 0)
