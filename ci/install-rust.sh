@@ -20,7 +20,8 @@ for t in "$@" $(echo "${RUST_TARGETS:-}" | tr , " "); do args+=(-t "$t"); done
 rustup toolchain install "$channel" "${args[@]}"
 rustup default "$channel"
 if [ -n "${GITHUB_PATH:-}" ]; then echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"; fi
-if [ -n "${GITHUB_ENV:-}" ]; then   # same job env the dtolnay action set
-  { echo CARGO_INCREMENTAL=0; echo CARGO_PROFILE_DEV_DEBUG=0; echo CARGO_TERM_COLOR=always; } >> "$GITHUB_ENV"
+if [ -n "${GITHUB_ENV:-}" ]; then   # what the dtolnay action did: set only when the workflow has not chosen (never override its env:)
+  [ -z "${CARGO_INCREMENTAL+set}" ] && echo CARGO_INCREMENTAL=0 >> "$GITHUB_ENV"
+  [ -z "${CARGO_TERM_COLOR+set}" ] && echo CARGO_TERM_COLOR=always >> "$GITHUB_ENV"
 fi
 rustc --version; cargo --version
