@@ -201,7 +201,7 @@ fn avg_max(vals: impl Iterator<Item = f32>) -> Option<(f32, f32)> {
         n += 1;
         m = m.max(v);
     }
-    (n > 0).then(|| ((s / n as f64) as f32, m))
+    (n > 0).then_some(((s / n as f64) as f32, m))
 }
 
 /// Steps the automatic choice picks from.

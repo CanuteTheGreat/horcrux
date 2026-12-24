@@ -6127,6 +6127,7 @@ pub async fn get_container_console_ticket(
 }
 
 #[cfg(test)]
+#[allow(clippy::items_after_test_module)] // moving ~500 lines of tests would conflict with every open UI branch; clippy 1.101
 mod tests {
     //! Contract tests: the UI structs must deserialize the JSON horcrux-api
     //! actually sends. Each sample below is the real serialized shape of the
