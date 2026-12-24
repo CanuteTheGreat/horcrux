@@ -48,6 +48,25 @@ def run(env, *args, stdin=subprocess.DEVNULL):
 
 
 class VmHost(unittest.TestCase):
+    def test_on_returns_while_the_guest_service_is_still_starting(self):
+        """regression (QEMU run, OpenRC): the background start of horcrux-guests kept the caller's stdout pipe open (fd 3), so `horcrux-vm-host on | tail`
+        waited for `horcrux-api guests boot`, which has no time limit. Real (not dry) run with a root `id` and a 20 s `rc-service horcrux-guests start`."""
+        import time
+        env = box("openrc")
+        env.pop("HX_VMHOST_DRY")
+        bindir = env["PATH"].split(":")[0]
+        for n, body in {"id": '[ "$1" = -u ] && echo 0 || echo "wheel users"\n',
+                        "rc-service": '[ "$1" = horcrux-guests ] && sleep 20\nexit 0\n',
+                        "rc-update": "exit 0\n", "gpasswd": "exit 0\n", "groupadd": "exit 0\n", "curl": "exit 0\n"}.items():
+            with open(os.path.join(bindir, n), "w") as f:
+                f.write("#!/bin/sh\n" + body)
+            os.chmod(os.path.join(bindir, n), 0o755)
+        t0 = time.time()
+        r = subprocess.run(["sh", SCRIPT, "on", "--user", "alice"], env=env, capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertLess(time.time() - t0, 12, "on waited for the guest service")
+        self.assertIn("ON", r.stdout)
+
     def test_on_enables_exactly_the_server_vm_services_openrc(self):
         rc, o = run(box("openrc"), "on", "--user", "alice")
         self.assertEqual(rc, 0, o)
