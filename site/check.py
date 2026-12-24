@@ -107,7 +107,7 @@ print(f"checked {pages} pages, {len(bad)} problems")
 
 # --- gating unit checks (fake asset lists; no network) ---
 sys.path.insert(0, HERE)
-import gating
+import gating, json
 _o = "horcrux-server-openrc-daily-x86_64.iso"; _s = "horcrux-server-systemd-daily-x86_64.iso"
 _cases = [
     (set(), False), (None, False),
@@ -123,4 +123,24 @@ _fail += [(a, w) for a, w in _oc if gating.openrc_listed(_o, a) != w]
 if _fail:
     print("GATING CHECK FAILED", _fail, file=sys.stderr); sys.exit(1)
 print(f"gating: {len(_cases)} cases ok")
+
+# --- build date / commit / age (fake documents; no network) ---
+import datetime as _d
+_h = "ab" * 32
+_doc = lambda props, ts="2026-12-23T20:00:00Z", h=_h: json.dumps({"metadata": {"timestamp": ts, "properties": props, "component": {"version": "0123456789abcdef0123456789abcdef01234567", "hashes": [{"alg": "SHA-256", "content": h}]}}})
+_ok = gating.parse_image_doc(_doc([{"name": "image:built", "value": "2026-12-23T18:41:10Z"}]), _h + "  x.iso\n")
+assert _ok == ("2026-12-23T18:41:10Z", "0123456789abcdef0123456789abcdef01234567", "image"), _ok
+assert gating.parse_image_doc(_doc([]), _h)[2] == "sbom"                       # no own build date: the document time, labelled differently
+assert gating.parse_image_doc(_doc([]), "cd" * 32) is None                      # another ISO's document: not trusted
+assert gating.parse_image_doc(b"not json", _h) is None and gating.parse_image_doc(_doc([]), "") is None
+_now = _d.datetime(2026, 12, 24, 3, 0, tzinfo=_d.timezone.utc)
+assert gating.age_text("2026-12-23T18:41:10Z", _now) == "8 hours ago"
+assert gating.age_text("2026-12-18T14:36:20Z", _now) == "5 days 12 hours ago"
+assert not gating.is_stale("2026-12-22T03:00:01Z", _now) and gating.is_stale("2026-12-22T02:59:59Z", _now)
+_n = gating.build_note_html({"built": "2026-12-18T14:36:20Z", "commit": "0123456789abcdef", "how": "image"}, _now, "https://github.com/x/y", "2026-12-24 03:00 UTC")
+assert "This image is old" in _n and "5 days 12 hours old" in _n and "2026-12-18 14:36 UTC" in _n and "/commit/0123456789abcdef" in _n, _n
+_n = gating.build_note_html({"built": "2026-12-23T18:41:10Z", "commit": "", "how": "upload"}, _now, "https://github.com/x/y", "x")
+assert "old" not in _n.replace("hours ago", "") and "uploaded 2026-12-23 18:41 UTC" in _n, _n
+assert "build date unknown" in gating.build_note_html(None, _now, "u", "x")
+print("build info: ok")
 sys.exit(1 if bad else 0)

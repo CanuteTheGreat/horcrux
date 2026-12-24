@@ -221,7 +221,10 @@ def main():
     DLD = rel("", "download/")
     SIGNING_FPR_SPACED = signing_fpr()
     assets = gating.release_assets(CFG["repo"])
-    dates = gating.asset_dates(CFG["repo"])
+    infos = gating.image_info(CFG["repo"])
+    import datetime as _dt
+    NOW = _dt.datetime.now(_dt.timezone.utc)
+    ASOF = NOW.strftime("%Y-%m-%d %H:%M UTC")
     def cell(iso, label, listed):
         if not listed:
             msg = "no tested build published" if label == "OpenRC" else "systemd build: coming soon"
@@ -232,7 +235,7 @@ def main():
         sig = f' &middot; <a href="{DLD}{iso}.asc">signature</a>' if assets is not None and iso + ".asc" in assets else ""
         sb = iso[:-4] + ".cdx.json"
         sbom = f' &middot; <a href="{DLD}{sb}">SBOM</a>' if assets is not None and sb in assets else ""
-        built = f'<span class="aux">last passing build: {dates[iso]} UTC</span>' if dates.get(iso) else ""
+        built = gating.build_note_html(infos.get(iso), NOW, f"https://github.com/CanuteTheGreat/{CFG['repo']}", ASOF)
         return (f'<td class="v"><a class="btn sm" href="{DLD}{iso}" title="{iso}">{label} ISO</a> {built}'
                 f'<span class="aux"><a href="{DLD}{iso}.sha256">sha256</a>{sig}{sbom}{evl}</span>'
                 f'<span class="fn">{iso}</span></td>')
@@ -286,7 +289,7 @@ def main():
 <div class="two"><div><h3>What CI proves today</h3><ul>{feats}</ul></div><div><h3>What is not done</h3><ul>{gaps}</ul></div></div>
 <p>The measurable exit criteria for 1.0, and how far each one is, are on the <a href="{rel('', 'roadmap/')}">roadmap checklist</a>.</p></section>
 <section class="wrap" id="download"><h2>Download</h2>
-<p>Daily builds are test builds of the <code>main</code> branch, replaced in place. A build is published only after QEMU boot, install, reboot and web probe tests passed. They are not releases: use test hardware or a VM. There is no stable release yet. Secure Boot works on x86_64 with a one-time key enrollment (<a href="{rel('', 'docs/secure-boot/')}">how</a>).</p>
+<p>Daily builds are test builds of the <code>main</code> branch, replaced in place. A build is published only after QEMU boot, install, reboot and web probe tests passed. Under each image: the date it was built and the commit it was built from, both read from the published image's own SBOM file, and how old it is; an image older than 2 days is marked as old. They are not releases: use test hardware or a VM. There is no stable release yet. Secure Boot works on x86_64 with a one-time key enrollment (<a href="{rel('', 'docs/secure-boot/')}">how</a>).</p>
 <p><strong>OpenRC or systemd:</strong> the same edition built on either init system. The installed system uses the init of the image you download; the installer does not switch it. Pick systemd if you want upstream GNOME session and systemd tooling, OpenRC for the classic Gentoo init.</p>
 <div class="tw"><table class="dl"><thead><tr><th>Image: desktop &middot; architecture</th><th>OpenRC</th><th>systemd</th></tr></thead><tbody>{dl_rows}</tbody></table></div>
 <p>{CFG['dl_note']} Verify with <code>sha256sum -c</code>, write to a USB stick with <code>dd</code> (see the <a href="{rel('', 'docs/iso-install/')}">install guide</a>), or boot it in a VM. The test evidence (serial logs and screenshots) is attached to every build.</p>

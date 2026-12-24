@@ -55,3 +55,116 @@ def asset_dates(repo, tag="daily", timeout=15):
             return {a["name"]: (a.get("updated_at") or a.get("created_at") or "")[:16].replace("T", " ") for a in json.load(r)["assets"]}
     except Exception:
         return {}
+
+
+# --- build date + commit of each published image, read from the published files themselves -------------------------------------
+# The release carries <image>.cdx.json for every ISO: a CycloneDX document made FROM the ISO by the publish job (common/sbom.py): the ISO's
+# SHA-256, the commit it was built from (component version) and the image's own build date (`image:built` = the ISO 9660 volume creation
+# date). The page trusts it only when its hash equals the published <image>.sha256; otherwise it falls back to the upload time and says so.
+import datetime as _dt
+import re as _re
+
+STALE_DAYS = 2   # an image older than this is called out on the page
+
+
+def _fetch(url, timeout=30, limit=16 << 20):
+    req = urllib.request.Request(url, headers={"User-Agent": "site-build"})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        data = r.read(limit + 1)
+    if len(data) > limit:
+        raise ValueError("too big")
+    return data
+
+
+def parse_image_doc(sbom_bytes, sha_text):
+    """(built 'YYYY-MM-DDTHH:MM:SSZ', commit, how) from a published SBOM, or None when it is not this ISO's document
+    (hash differs from the published .sha256) or lacks a date. how: 'image' (the ISO's own creation date) or 'sbom' (document time)."""
+    try:
+        doc = json.loads(sbom_bytes)
+        comp = doc["metadata"]["component"]
+        want = (sha_text or "").split()[0].lower() if sha_text and sha_text.split() else ""
+        have = [h["content"].lower() for h in comp.get("hashes", []) if h.get("alg") == "SHA-256"]
+        if not want or want not in have:
+            return None
+        props = {p["name"]: p["value"] for p in doc["metadata"].get("properties", [])}
+        commit = props.get("image:commit") or comp.get("version") or ""
+        if not _re.fullmatch(r"[0-9a-f]{7,40}", commit):
+            commit = ""
+        if props.get("image:built"):
+            return props["image:built"], commit, "image"
+        if doc["metadata"].get("timestamp"):
+            return doc["metadata"]["timestamp"], commit, "sbom"
+    except (ValueError, KeyError, TypeError, IndexError):
+        pass
+    return None
+
+
+def image_info(repo, tag="daily", timeout=30):
+    """{iso asset name: {"built": 'YYYY-MM-DDTHH:MM:SSZ', "commit": str, "how": 'image'|'sbom'|'upload'}} for every daily ISO of the release,
+    {} if unknown. DL_INFO_JSON=<file> overrides the network. Never raises."""
+    fake = os.environ.get("DL_INFO_JSON")
+    if fake:
+        return json.load(open(fake))
+    out = {}
+    try:
+        req = urllib.request.Request(f"https://api.github.com/repos/CanuteTheGreat/{repo}/releases/tags/{tag}",
+                                     headers={"Accept": "application/vnd.github+json", "User-Agent": "site-build"})
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            assets = {a["name"]: a for a in json.load(r)["assets"]}
+    except Exception as e:
+        print(f"WARNING: cannot read GitHub release ({e}); no build dates", file=sys.stderr)
+        return {}
+    for name, a in sorted(assets.items()):
+        if not (name.endswith(".iso") and "-daily-" in name):
+            continue
+        up = (a.get("updated_at") or a.get("created_at") or "")[:19]
+        info = {"built": up + "Z" if up else "", "commit": "", "how": "upload"}
+        sb, sh = assets.get(name[:-4] + ".cdx.json"), assets.get(name + ".sha256")
+        if sb and sh:
+            try:
+                got = parse_image_doc(_fetch(sb["browser_download_url"], timeout), _fetch(sh["browser_download_url"], timeout, 4096).decode("ascii", "replace"))
+                if got:
+                    info = {"built": got[0], "commit": got[1], "how": got[2]}
+            except Exception as e:
+                print(f"WARNING: {name}: cannot read its SBOM ({e}); showing the upload time", file=sys.stderr)
+        out[name] = info
+    return out
+
+
+def _parse_utc(s):
+    return _dt.datetime.strptime(s[:19], "%Y-%m-%dT%H:%M:%S").replace(tzinfo=_dt.timezone.utc)
+
+
+def age_text(built, now):
+    """'3 hours ago' / '2 days 5 hours ago' (plain, from the build date to `now`)."""
+    secs = int((now - _parse_utc(built)).total_seconds())
+    if secs < 0:
+        secs = 0
+    d, h = secs // 86400, secs % 86400 // 3600
+    if d:
+        return f"{d} day{'s' if d != 1 else ''} {h} hour{'s' if h != 1 else ''} ago"
+    if h:
+        return f"{h} hour{'s' if h != 1 else ''} ago"
+    return "less than an hour ago"
+
+
+def is_stale(built, now, days=STALE_DAYS):
+    return (now - _parse_utc(built)) > _dt.timedelta(days=days)
+
+
+def build_note_html(info, now, repo_url, asof):
+    """The line under a download button: build date, commit and age; plain 'old' warning past STALE_DAYS. info = image_info()[iso] or None.
+    The site ships no scripts, so the age is the one at page build time (`asof`); the page is rebuilt every 6 hours."""
+    import html as _h
+    if not info or not info.get("built"):
+        return '<span class="aux built">build date unknown</span>'
+    b = info["built"]
+    when = b[:10] + " " + b[11:16] + " UTC"
+    how = "built" if info["how"] in ("image", "sbom") else "uploaded"
+    c = info.get("commit") or ""
+    com = f' &middot; commit <a href="{_h.escape(repo_url)}/commit/{c}"><code>{c[:10]}</code></a>' if c else ""
+    s = f'<span class="aux built">{how} {when}{com} &middot; {age_text(b, now)} (as of {asof})</span>'
+    if is_stale(b, now):
+        s += (f'<span class="aux stale"><strong>This image is old:</strong> it is {age_text(b, now).replace(" ago", "")} old, '
+              f'more than {STALE_DAYS} days. A newer build has not been published yet; the nightly build either has not finished or failed its tests.</span>')
+    return s

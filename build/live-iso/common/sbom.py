@@ -175,7 +175,29 @@ def sha256_file(path):
     return h.hexdigest()
 
 
-def build(root, lock_text, metadata, name, version, project, iso_sha256=None, now=None):
+def iso_build_time(path):
+    """The image's own build time: the volume creation date in the ISO 9660 primary volume descriptor (sector 16, offset 813,
+    'YYYYMMDDHHMMSScc' + a signed UTC offset in 15 min units) that xorriso wrote when it assembled the image. None when unreadable."""
+    try:
+        with open(path, "rb") as f:
+            f.seek(16 * 2048)
+            d = f.read(2048)
+    except OSError:
+        return None
+    if len(d) < 830 or d[0] != 1 or d[1:6] != b"CD001":
+        return None
+    raw = d[813:829].decode("ascii", "replace")
+    if not raw[:14].isdigit() or raw[:4] == "0000":
+        return None
+    off = int.from_bytes(d[829:830], "big", signed=True) * 15
+    try:
+        t = datetime.datetime.strptime(raw[:14], "%Y%m%d%H%M%S").replace(tzinfo=datetime.timezone(datetime.timedelta(minutes=off)))
+    except ValueError:
+        return None
+    return t.astimezone(datetime.timezone.utc)
+
+
+def build(root, lock_text, metadata, name, version, project, iso_sha256=None, now=None, built=None):
     os_comps = portage_components(root)
     rust = cargo_components(lock_text, metadata) if lock_text else []
     main = {"type": "operating-system", "bom-ref": f"image:{name}", "name": name, "version": version,
@@ -194,7 +216,11 @@ def build(root, lock_text, metadata, name, version, project, iso_sha256=None, no
             "tools": {"components": [{"type": "application", "name": TOOL}]},
             "component": main,
             "properties": [{"name": "portage:packages", "value": str(len(os_comps))},
-                           {"name": "cargo:packages", "value": str(len(rust))}],
+                           {"name": "cargo:packages", "value": str(len(rust))}]
+                          # the download pages read the image's build date and commit from here (build_info in site/gating.py); `built` is the
+                          # ISO's own creation date, `timestamp` above stays the time this document was written
+                          + ([{"name": "image:built", "value": built.strftime("%Y-%m-%dT%H:%M:%SZ")}] if built else [])
+                          + [{"name": "image:commit", "value": version}],
         },
         "components": os_comps + rust,
         "dependencies": [{"ref": main["bom-ref"], "dependsOn": [c["bom-ref"] for c in os_comps + rust]}],
@@ -219,7 +245,9 @@ def main(argv=None):
     try:
         root = a.root
         isosum = a.iso_sha256
+        built = None
         if a.from_iso:
+            built = iso_build_time(a.from_iso)
             work = tempfile.mkdtemp(prefix="sbom.", dir=os.path.dirname(os.path.abspath(a.output)))
             root = extract_vdb_from_iso(a.from_iso, work)
             isosum = isosum or sha256_file(a.from_iso)
@@ -230,7 +258,7 @@ def main(argv=None):
                 meta = json.load(open(a.cargo_metadata, encoding="utf-8"))
             except (OSError, ValueError) as e:
                 print(f"sbom.py: WARNING: cargo metadata unusable ({e}); Rust components without licenses", file=sys.stderr)
-        bom = build(root, lock, meta, a.name, a.version, a.project, isosum)
+        bom = build(root, lock, meta, a.name, a.version, a.project, isosum, built=built)
         n_os = int(bom["metadata"]["properties"][0]["value"])
         if n_os == 0:
             print(f"sbom.py: no Portage packages found under {root}/var/db/pkg: refusing to write an SBOM without the OS", file=sys.stderr)

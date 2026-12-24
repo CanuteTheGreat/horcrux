@@ -22,8 +22,7 @@ on:
   # Daily rebuild: picks up systemd ISOs that were published since the last deploy (the build lists a systemd
   # download only once its asset exists on the GitHub daily release). 18:30 UTC is after the nightly ISO slots.
   schedule:
-    - cron: '30 18 * * *'
-    - cron: '30 3 * * *'   # second rebuild: x86_64 ISOs finish uploading ~01:00 UTC, so a single 18:30 run left them "coming soon" for up to 17 h
+    - cron: '30 3,9,15,21 * * *'   # every 6 h: the download page states each image's age as of the page build, so it must not go stale itself; also picks up ISOs published since the last deploy
   workflow_dispatch: {}
 
 env:
