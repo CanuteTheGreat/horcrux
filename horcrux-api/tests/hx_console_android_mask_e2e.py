@@ -69,7 +69,14 @@ def dump():
 def find(rid, timeout=30):
     end = time.time() + timeout
     while time.time() < end:
-        for n in dump():
+        nodes = dump()
+        # a slow CI emulator may show "System UI isn't responding": wait on it, it is not the app
+        dlg = [n for n in nodes if n.get("text") == "Wait" and n.get("package") == "android"]
+        if dlg:
+            tap(dlg[0])
+            time.sleep(1)
+            continue
+        for n in nodes:
             if n.get("resource-id", "").endswith(":id/" + rid):
                 return n
         time.sleep(1)
@@ -103,7 +110,10 @@ adb("shell", "am", "start", "-W", "-n", f"{PKG}/.MainActivity")
 pw = find("password")
 check(pw is not None, "the sign-in screen has a password field")
 if pw is None:
-    sys.exit("FAIL no password field")
+    shot("mask-FAIL-no-field")
+    open(f"{OUT}/ui.xml", "w").write(adb("exec-out", "cat", "/sdcard/hxa-mask.xml"))
+    open(f"{OUT}/logcat.txt", "w").write(adb("logcat", "-d", timeout=120))
+    sys.exit("FAIL no password field (screenshot, ui.xml and logcat saved)")
 check(secure_flag() is False, "FLAG_SECURE is NOT set while the password field is empty (screenshots allowed)")
 shot("mask-0-empty")
 tap(pw)
