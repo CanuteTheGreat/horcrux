@@ -170,8 +170,8 @@ xcrun xcresulttool export attachments --path "$OUT/ui-tests.xcresult" --output-p
 [ -n "$NODE_DOWN" ] || /usr/bin/python3 "$HERE/ci/ios/qa-node.py" sessions > "$OUT/node-sessions.json" 2>&1 || true
 [ "$ui_rc" = 0 ] || { grep -E "error:|failed|XCTAssert|Fail" "$OUT/ui-tests.log" | tail -40; fail "UI tests"; }
 grep -E "Executed [0-9]+ tests|Test Case .* (passed|failed)" "$OUT/ui-tests.log" | tail -12
-grep -o 'HXC-IOS-REAL .*' "$OUT/ui-tests.log" | tee "$OUT/real-node-stats.txt"
-grep -o 'HXC-IOS-UITEST .*' "$OUT/ui-tests.log" | tee "$OUT/ui-stats.txt"
+grep -o 'HXC-IOS-REAL .*' "$OUT/ui-tests.log" | tee "$OUT/real-node-stats.txt" || true  # no match is fine here (node down); the counts are checked below
+grep -o 'HXC-IOS-UITEST .*' "$OUT/ui-tests.log" | tee "$OUT/ui-stats.txt" || true  # no match is fine here (node down); the counts are checked below
 [ "$NOCORE" = 1 ] || [ -n "$NODE_DOWN" ] || [ "$(grep -c . "$OUT/real-node-stats.txt")" -ge 2 ] || fail "the real-node journey did not report on both devices"
 if [ -f "$MOBILE_ENV" ]; then
   [ "$(grep -c 'HXC-IOS-MOBILE PASS' "$OUT/ui-tests.log")" -ge 2 ] || fail "mobile parity did not pass on both devices"
