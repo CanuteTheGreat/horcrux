@@ -79,9 +79,37 @@ grep -E "Executed [0-9]+ tests|HXC-IOS-DECODE" "$OUT/kit-tests.log" | tail -5
 grep -q "HXC-IOS-DECODE frames=60" "$OUT/kit-tests.log" || fail "decoder round trip did not report 60 frames"
 
 # 2. the real node
+# The real node is ONE machine that can be off, moved or retired (it was a VM on a lab host at a DHCP address). A lane
+# must not turn red because a lab machine is down: when the secrets are unset or the node does not answer on its port,
+# the real-node journey, the mobile parity test and the screenshots are SKIPPED with a plain line in the log
+# ("IOS-REAL-NODE: skipped, node down"); everything that needs no node (Kit tests, the gesture journey on the synthetic
+# node, the Release archive) still runs and still fails the lane when it breaks.
+NODE_DOWN=""
 for v in HXC_QA_NODE HXC_QA_USER HXC_QA_PASSWORD; do
-  [ -n "${!v:-}" ] || fail "$v is not set (repository secret; see ci/ios/qa-node-provision.sh)"
+  [ -n "${!v:-}" ] || NODE_DOWN="$v is not set (repository secret; see ci/ios/qa-node-provision.sh)"
 done
+if [ -z "$NODE_DOWN" ]; then
+  /usr/bin/python3 - <<'PY' || NODE_DOWN="the QA node does not answer on its port"
+import os, socket, sys, time, urllib.parse
+u = urllib.parse.urlsplit(os.environ["HXC_QA_NODE"].strip())
+for i in range(3):
+    try:
+        socket.create_connection((u.hostname, u.port or 443), timeout=10).close()
+        sys.exit(0)
+    except OSError as e:
+        print(f"probe {i + 1}/3: {e}", flush=True)
+        time.sleep(5)
+sys.exit(1)
+PY
+fi
+if [ -n "$NODE_DOWN" ]; then
+  echo "IOS-REAL-NODE: skipped, node down ($NODE_DOWN)"
+  echo "IOS-REAL-NODE: not run: real sign-in/console journey, mobile parity, App Store screenshots"
+  SKIP+=(-skip-testing:HorcruxConsoleUITests/HorcruxConsoleUITests/testRealNodeSignInTrustConsoleAndInput)
+  SKIP+=(-skip-testing:HorcruxConsoleUITests/HorcruxConsoleUITests/testRealMobileParity)
+  HXC_QA_NODE=""; HXC_QA_USER=""; HXC_QA_PASSWORD=""; HXC_QA_MOBILE_IMAGE=""
+  HXC_QA_FP=""; HXC_QA_VM=""
+fi
 # The node is usually reached by a LAN address. Screenshots, UI test logs and artifacts of this public repository show
 # the node's name, so the job reaches it under a neutral name (.test is reserved for testing) mapped in /etc/hosts of
 # this throwaway VM; the certificate is pinned by fingerprint, so the name does not need to match it.
@@ -96,16 +124,20 @@ except ValueError:
     print(f"QA_ADDR=; QA_PORT={u.port or 443}")
 PY
 )"
-if [ -n "$QA_ADDR" ]; then
+if [ -z "$NODE_DOWN" ] && [ -n "$QA_ADDR" ]; then
   sudo -n /usr/bin/sed -i '' "/ $ALIAS\$/d" /etc/hosts && printf '%s %s\n' "$QA_ADDR" "$ALIAS" | sudo -n /usr/bin/tee -a /etc/hosts >/dev/null \
     || fail "cannot map $ALIAS in /etc/hosts (needs sudo in the CI VM)"
   export HXC_QA_NODE="https://$ALIAS:$QA_PORT"
 fi
 unset QA_ADDR
-/usr/bin/python3 "$HERE/ci/ios/qa-node.py" ensure "$OUT/.qa.env" || fail "the QA node is not usable"
-set -a; . "$OUT/.qa.env"; set +a
-rm -f "$OUT/.qa.env"
-if [ "$NOCORE" = 0 ] && [ -n "${HXC_QA_MOBILE_IMAGE:-}" ]; then
+if [ -z "$NODE_DOWN" ]; then
+  /usr/bin/python3 "$HERE/ci/ios/qa-node.py" ensure "$OUT/.qa.env" || fail "the QA node is not usable"
+  set -a; . "$OUT/.qa.env"; set +a
+  rm -f "$OUT/.qa.env"
+fi
+if [ -n "$NODE_DOWN" ]; then
+  [ "${HXC_QA_REQUIRE_MOBILE:-false}" != true ] || fail "mobile parity was required but the QA node is down"
+elif [ "$NOCORE" = 0 ] && [ -n "${HXC_QA_MOBILE_IMAGE:-}" ]; then
   export HXC_QA_MOBILE_VM="ios-mobile-$(/usr/bin/uuidgen | tr -d '-' | tr '[:upper:]' '[:lower:]' | cut -c1-12)"
   cleanup_mobile() {
     if [ -f "$MOBILE_ENV" ]; then
@@ -125,8 +157,8 @@ HELLO=$(/usr/bin/python3 -c 'import json,sys; print(json.dumps(json.load(open(sy
 # 3. UI tests, Release build, iPhone + iPad
 boot "$UP"
 for d in "$U" "$UP"; do xcrun simctl ui "$d" appearance light; done
-TEST_RUNNER_HXC_QA_NODE=$HXC_QA_NODE TEST_RUNNER_HXC_QA_FP=$HXC_QA_FP TEST_RUNNER_HXC_QA_USER=$HXC_QA_USER \
-TEST_RUNNER_HXC_QA_PASSWORD=$HXC_QA_PASSWORD TEST_RUNNER_HXC_QA_VM=$HXC_QA_VM TEST_RUNNER_HXC_QA_HELLO=$HELLO \
+TEST_RUNNER_HXC_QA_NODE=${HXC_QA_NODE:-} TEST_RUNNER_HXC_QA_FP=${HXC_QA_FP:-} TEST_RUNNER_HXC_QA_USER=${HXC_QA_USER:-} \
+TEST_RUNNER_HXC_QA_PASSWORD=${HXC_QA_PASSWORD:-} TEST_RUNNER_HXC_QA_VM=${HXC_QA_VM:-} TEST_RUNNER_HXC_QA_HELLO=$HELLO \
 TEST_RUNNER_HXC_QA_MOBILE_VM=${HXC_QA_MOBILE_VM:-} \
   xcodebuild test -project "$IOS/HorcruxConsole.xcodeproj" -scheme HorcruxConsole -configuration "$CONFIG" \
   -destination "id=$U" -destination "id=$UP" -disable-concurrent-destination-testing ${SKIP[@]+"${SKIP[@]}"} \
@@ -135,18 +167,25 @@ TEST_RUNNER_HXC_QA_MOBILE_VM=${HXC_QA_MOBILE_VM:-} \
 # the tests' screenshots (XCTAttachment) come out of the result bundle either way
 mkdir -p "$OUT/ui-attachments"
 xcrun xcresulttool export attachments --path "$OUT/ui-tests.xcresult" --output-path "$OUT/ui-attachments" >/dev/null 2>&1 || true
-/usr/bin/python3 "$HERE/ci/ios/qa-node.py" sessions > "$OUT/node-sessions.json" 2>&1 || true
+[ -n "$NODE_DOWN" ] || /usr/bin/python3 "$HERE/ci/ios/qa-node.py" sessions > "$OUT/node-sessions.json" 2>&1 || true
 [ "$ui_rc" = 0 ] || { grep -E "error:|failed|XCTAssert|Fail" "$OUT/ui-tests.log" | tail -40; fail "UI tests"; }
 grep -E "Executed [0-9]+ tests|Test Case .* (passed|failed)" "$OUT/ui-tests.log" | tail -12
 grep -o 'HXC-IOS-REAL .*' "$OUT/ui-tests.log" | tee "$OUT/real-node-stats.txt"
 grep -o 'HXC-IOS-UITEST .*' "$OUT/ui-tests.log" | tee "$OUT/ui-stats.txt"
-[ "$NOCORE" = 1 ] || [ "$(grep -c . "$OUT/real-node-stats.txt")" -ge 2 ] || fail "the real-node journey did not report on both devices"
+[ "$NOCORE" = 1 ] || [ -n "$NODE_DOWN" ] || [ "$(grep -c . "$OUT/real-node-stats.txt")" -ge 2 ] || fail "the real-node journey did not report on both devices"
 if [ -f "$MOBILE_ENV" ]; then
   [ "$(grep -c 'HXC-IOS-MOBILE PASS' "$OUT/ui-tests.log")" -ge 2 ] || fail "mobile parity did not pass on both devices"
 fi
 [ "$(grep -c . "$OUT/ui-stats.txt")" -ge 2 ] || fail "the gesture journey did not report on both devices"
 
 # 4. App Store screenshots: the Release app, the real node, the real picture
+if [ -n "$NODE_DOWN" ]; then
+  mkdir -p "$OUT/screenshots"
+  echo "IOS-REAL-NODE: skipped, node down: no App Store screenshots in this run"
+  bounded 120 xcrun simctl shutdown "$U" || true
+  bounded 120 xcrun simctl shutdown "$UP" || true
+  exit 0
+fi
 APP=$(find "$DD/Build/Products" -name HorcruxConsole.app -path "*$CONFIG-iphonesimulator*" -type d | head -1)
 [ -n "$APP" ] || fail "HorcruxConsole.app ($CONFIG) not found"
 shots() { # udid prefix
