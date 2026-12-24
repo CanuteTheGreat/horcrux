@@ -32,6 +32,7 @@ import uniffi.horcrux_console_ffi.Node
 import uniffi.horcrux_console_ffi.NodeConfig
 import uniffi.horcrux_console_ffi.Vm
 import uniffi.horcrux_console_ffi.parseConsoleLink
+import uniffi.horcrux_console_ffi.resolveNode
 import java.util.concurrent.Executors
 
 /**
@@ -199,19 +200,23 @@ class MainActivity : AppCompatActivity() {
     )
 
     private fun connect() {
-        val node = nodeIn.text.toString().trim().trimEnd('/')
+        // as typed: "10.0.0.5", "host:8006", "https://host" ... the shared core makes the address
+        // (https unless http was typed; no port: 8006, then 443) and the field then shows it
+        val typed = nodeIn.text.toString().trim()
         val user = userIn.text.toString().trim()
         val password = passIn.text.toString()
-        prefs.node = node; prefs.user = user; prefs.profile = profile()
+        prefs.user = user; prefs.profile = profile()
         connectBtn.isEnabled = false
         // the VM list comes next: the keyboard would cover it
         (getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager).hideSoftInputFromWindow(passIn.windowToken, 0)
-        status.text = getString(R.string.logging_in, node)
+        status.text = getString(R.string.logging_in, typed)
         vmBox.removeAllViews()
         viewOnly.visibility = View.GONE
-        val cfg = config(node, user)
         io.execute {
             try {
+                val node = resolveNode(typed, prefs.connectTimeoutMs.toLong())
+                runOnUiThread { prefs.node = node; nodeIn.setText(node) }
+                val cfg = config(node, user)
                 val n = retrying(onRetry = { i, why ->
                     runOnUiThread { status.text = getString(R.string.login_retrying, node, i + 1, 4, why) }
                 }) { Node.login(cfg, password) }
@@ -220,6 +225,7 @@ class MainActivity : AppCompatActivity() {
             } catch (e: ConsoleException.Untrusted) {
                 runOnUiThread {
                     connectBtn.isEnabled = true
+                    val node = nodeIn.text.toString().trim()
                     AlertDialog.Builder(this)
                         .setTitle(R.string.trust_title)
                         .setMessage(getString(R.string.trust_body, e.reason, e.fingerprint.chunked(2).joinToString(":")))

@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Horcrux Console</string>
-    <string name="node_hint">Node (https://host:8006)</string>
+    <string name="node_hint">Address (e.g. 192.168.1.20 or host:8006)</string>
     <string name="user_hint">User</string>
     <string name="password_hint">Password</string>
     <string name="show_password">Show</string>
