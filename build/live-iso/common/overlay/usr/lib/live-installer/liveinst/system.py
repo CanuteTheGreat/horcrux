@@ -7,7 +7,7 @@ import shutil
 import subprocess
 import time
 
-from . import answermatch, arch, hwprofile, incomplete, initsys, luksroot, netdiag, netlayout, netvirt, portageperms, portableswap, secretcheck, sshunlock, testmachine, tpmunlock, updchan, zfsswap
+from . import answermatch, arch, hwprofile, incomplete, initsys, luksroot, netdiag, netlayout, netvirt, portageperms, portableswap, secretcheck, sshunlock, testmachine, tpmunlock, updchan, updpolicy, zfsswap
 
 LOG = "/var/log/live-installer.log"
 
@@ -728,6 +728,7 @@ def default_config(profile):
     c = _default_config(profile, fs, fs_why)
     from . import updchan
     c["update_channel"] = updchan.default(profile)
+    updpolicy.defaults(c, profile)
     netvirt.defaults(c)
     netlayout.ensure(c["mgmt"], profile)    # bond / VLAN keys of the management link (one untagged NIC by default)
     apply_encryption_policy(profile, c)
@@ -767,6 +768,8 @@ def _default_config(profile, fs, fs_why):
         "lan": {"iface": "", "mode": "static", "address": "192.168.1.1/24"},
         "opt": [],                    # wan-lan products: OPT1, OPT2 ... interfaces (role only; addresses are set after install)
         "update_channel": "",         # products with update_channels (updchan.py)
+        "update_track": "",           # products with update_policy_file (updpolicy.py): stable | testing | daily
+        "updates_policy": "",         # none | in-series | all
         "wifi": None,
         "root_password": "", "root_hash": "", "web_password": "",
         "ssh_keys": [], "ssh_password_auth": False, "email": "",
@@ -905,6 +908,7 @@ def config_from_answers(profile, path):
     netvirt.from_answers(c, n)
     from . import updchan
     updchan.from_answers(c, a, profile)
+    updpolicy.from_answers(c, a, profile)
     sb = a.get("secure_boot", {})
     if sb:
         c["secure_boot"] = str(sb.get("mode", "auto")).lower()
@@ -1032,6 +1036,7 @@ def validate_config(profile, c, unattended=False, nic_names=None, require_secret
     from . import updchan
     if updchan.problem(profile, c.get("update_channel", "")):
         errs.append(updchan.problem(profile, c.get("update_channel", "")))
+    errs += updpolicy.problems(profile, c)
     errs += netvirt.problems(profile, c, nic_names)
     return errs
 
@@ -1875,6 +1880,7 @@ class Installer:
         if p["network_mode"] == "wan-lan":
             self.write_roles()
         self.write_update_channel()
+        self.write_update_policy()
 
     def selftest_network(self):
         """Before the installer reports success: read back what it wrote for the network and prove it is what the installed system needs.
@@ -1914,6 +1920,17 @@ class Installer:
         if bad:
             raise InstallError("network self-test failed, the installed system would not come up on the network: " + "; ".join(bad))
         self.log("self-test: network configuration read back from the installed system and verified")
+
+    def write_update_policy(self):
+        """the update track and policy picked at install: a drop-in the installed system imports into its database on first use (updpolicy.py)"""
+        if not updpolicy.enabled(self.p):
+            return
+        rel = self.p["update_policy_file"]
+        path = self.target + rel
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        open(path, "w").write(updpolicy.render(self.c))
+        os.chmod(path, 0o644)
+        self.log(f"update setting: {updpolicy.summary(self.c)} ({rel})")
 
     def write_update_channel(self):
         """the update channel picked at install, into the product's config file ([update] channel; updchan.py)"""

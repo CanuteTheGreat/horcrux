@@ -55,6 +55,7 @@ class Base(unittest.TestCase):
         m.PROC, m.CGROUP, m.RC_CONF = os.path.join(d, "proc"), os.path.join(d, "cgroup"), os.path.join(d, "rc.conf")
         m.init_system = lambda: "openrc"
         m.PORTAGE_ETC, m.WORLD, m.VDB = os.path.join(d, "etc-portage"), os.path.join(d, "world"), os.path.join(d, "vdb")
+        m.POLICY_TOOL = os.path.join(d, "no-policy-tool")  # absent: the conf keys decide (tests of the policy tool itself: test_update_policy.py)
         m.sh = self.fake_sh  # logger etc. also go through it
         self.calls = []
         self.rc = {}
@@ -519,8 +520,11 @@ class Scheduling(Base):
         self.assertEqual(self.calls, [])
         with open(self.m.CONF, "w") as f:
             f.write("ENABLED=no\n")
-        self.assertEqual(self.m.cmd_run(None, False), 0)
+        # the old ENABLED=no key is the policy None: the scheduled run does nothing and says so; a run started by hand still works
+        self.m.write_status({"result": "ok", "started": 1})
+        self.assertEqual(self.m.cmd_run(None, True), 0)
         self.assertEqual(self.m.read_status()["result"], "disabled")
+        self.assertEqual(self.calls, [])
 
     def test_hold_file_defers_scheduled_run_only(self):
         self.m.write_status({"result": "ok", "started": 1})
@@ -1216,3 +1220,71 @@ class ConfigFirstTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PolicyIntegration(Base):
+    """Updates: None is silent (no sync, no snapshot, no emerge, nothing contacted); a manual run still works; the cluster gate and the mask come first"""
+
+    def tool(self, policy, gate=(0, "ok: nothing to install")):
+        calls = self.calls
+        d = self.t.name
+        path = os.path.join(d, "policy-tool")
+        open(path, "w").write("#!/bin/sh\n")
+        os.chmod(path, 0o755)
+        self.m.POLICY_TOOL = path
+        real = self.fake_sh
+
+        def sh(argv, log=None, **kw):
+            if argv[0] == path:
+                calls.append(list(argv))
+                if argv[1] == "policy":
+                    return 0, [json.dumps(policy)]
+                if argv[1] == "gate":
+                    return gate[0], [gate[1]]
+                return 0, ["mask rewritten: 3 atom(s)"]
+            return real(argv, log, **kw)
+        self.m.sh = sh
+
+    def test_none_is_silent_for_the_scheduled_run(self):
+        self.tool({"track": "daily", "updates": "none"})
+        self.m.write_status({"result": "ok", "started": 1})
+        self.m.other_emerge_running = lambda: False
+        self.m.on_battery = lambda: False
+        self.assertEqual(self.m.cmd_run(None, True), 0)
+        self.assertEqual(self.m.read_status()["result"], "disabled")
+        self.assertFalse([c for c in self.calls if c[0] != self.m.POLICY_TOOL], "nothing else ran")
+        self.assertEqual([c[1] for c in self.calls], ["policy", "apply"], "only the local mask is kept current: no sync, no snapshot, no emerge")
+
+    def test_manual_run_under_none_applies_the_manual_mask_and_goes_through_the_gate(self):
+        self.tool({"track": "daily", "updates": "none"})
+        self.m.other_emerge_running = lambda: False
+        self.m.on_battery = lambda: False
+        self.m.snapshot = lambda log, conf: (True, "skipped")
+        self.m.do_run = lambda conf, reason="manual", runner=None: {"result": "ok", "reason": reason}
+        self.assertEqual(self.m.cmd_run(None, False), 0)
+        tool = [c[1:] for c in self.calls if c[0] == self.m.POLICY_TOOL]
+        self.assertIn(["apply", "--manual"], tool)
+        self.assertIn(["gate", "--manual"], tool)
+
+    def test_gate_waits_without_failing_and_without_resetting_the_interval(self):
+        self.tool({"track": "stable", "updates": "all"}, gate=(3, "wait: node b is updating; one node at a time"))
+        self.m.write_status({"result": "ok", "started": 1})
+        self.m.other_emerge_running = lambda: False
+        self.m.on_battery = lambda: False
+        ran = []
+        self.m.do_run = lambda *a, **k: ran.append(1) or {"result": "ok"}
+        self.assertEqual(self.m.cmd_run(None, True), 0)
+        self.assertEqual(ran, [])
+        self.assertEqual(self.m.read_status()["started"], 1)
+        self.assertEqual(self.m.cmd_run(None, False), 1, "a hand-started update is told why it did not start")
+
+    def test_policy_that_cannot_be_applied_means_no_update(self):
+        self.tool({"track": "stable", "updates": "all"})
+        self.m.apply_policy = lambda runner, log, manual=False: (False, "rc=1: disk full")
+        self.m.other_emerge_running = lambda: False
+        self.m.on_battery = lambda: False
+        ran = []
+        self.m.do_run = lambda *a, **k: ran.append(1) or {"result": "ok"}
+        self.assertEqual(self.m.cmd_run(None, True), 1)
+        self.assertEqual(ran, [])
+        self.assertEqual(self.m.read_status()["failed_step"], "policy")

@@ -722,6 +722,11 @@ class ServicesStage(Stage):
         if S.updchan.enabled(p):
             f.append(Field("update_channel", "Update channel", "choice", c.get("update_channel") or S.updchan.default(p), S.updchan.options(p),
                            hint="Where updates come from; changeable later on the web UI (System) and the console menu"))
+        if S.updpolicy.enabled(p):
+            f.append(Field("update_track", "Update track", "choice", c.get("update_track") or S.updpolicy.DEFAULT_TRACK, S.updpolicy.TRACKS,
+                           hint="Which builds this machine follows. Stable has no release yet: until it has, the machine follows Daily"))
+            f.append(Field("updates_policy", "Updates", "choice", c.get("updates_policy") or S.updpolicy.DEFAULT_UPDATES, S.updpolicy.UPDATES,
+                           hint="What may be installed. Changeable later on the Updates page and with `horcrux updates set`"))
         return f
 
     def commit(self, ctx, v):
@@ -729,10 +734,18 @@ class ServicesStage(Stage):
             ctx.c["services_off"] = [s for s in self.optional(ctx.p) if s not in v["opt"]]
         if v.get("update_channel"):
             ctx.c["update_channel"] = v["update_channel"]
+        if v.get("update_track"):
+            ctx.c["update_track"] = v["update_track"]
+        if v.get("updates_policy"):
+            ctx.c["updates_policy"] = v["updates_policy"]
 
     def validate(self, ctx, v):
         if "update_channel" in v:
             return S.updchan.problem(ctx.p, v["update_channel"])
+        if "update_track" in v or "updates_policy" in v:
+            ps = S.updpolicy.problems(ctx.p, {"update_track": v.get("update_track", ctx.c.get("update_track")),
+                                              "updates_policy": v.get("updates_policy", ctx.c.get("updates_policy"))})
+            return ps[0] if ps else None
         return None
 
     def plan(self, ctx):
@@ -744,6 +757,8 @@ class ServicesStage(Stage):
             out.append("Left disabled: " + ", ".join(ctx.c["services_off"]))
         if S.updchan.enabled(ctx.p) and ctx.c.get("update_channel"):
             out.append(f"Update channel: {ctx.c['update_channel']}")
+        if S.updpolicy.enabled(ctx.p):
+            out.append(f"Update track: {S.updpolicy.summary(ctx.c)}")
         return out
 
 

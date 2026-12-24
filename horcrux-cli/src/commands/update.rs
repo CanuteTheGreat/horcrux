@@ -75,6 +75,66 @@ pub fn update_command(has_autoupdate: bool) -> (&'static str, Vec<&'static str>)
     }
 }
 
+/// The arguments of `horcrux-api update-policy set`.
+pub fn set_args(track: Option<&str>, updates: Option<&str>) -> Vec<String> {
+    let mut a = vec!["update-policy".to_string(), "set".to_string()];
+    if let Some(t) = track {
+        a.extend(["--track".into(), t.into()]);
+    }
+    if let Some(u) = updates {
+        a.extend(["--updates".into(), u.into()]);
+    }
+    a
+}
+
+fn policy_tool() -> Result<&'static str> {
+    if on_path("horcrux-update-policy")
+        || std::path::Path::new("/usr/sbin/horcrux-update-policy").is_file()
+    {
+        Ok("horcrux-update-policy")
+    } else {
+        bail!("the update policy tool is not installed (sys-apps/horcrux-autoupdate)")
+    }
+}
+
+fn run_ok(mut c: Command, what: &str) -> Result<()> {
+    let s = c.status().with_context(|| format!("cannot run {what}"))?;
+    if !s.success() {
+        std::process::exit(s.code().unwrap_or(1));
+    }
+    Ok(())
+}
+
+/// `horcrux updates [status]`: track, policy, versions, last check, next run (no web service needed).
+pub fn updates_status(json: bool) -> Result<()> {
+    let mut c = Command::new(
+        std::env::var("HX_UP_TOOL")
+            .unwrap_or_else(|_| policy_tool().unwrap_or("horcrux-update-policy").into()),
+    );
+    c.arg("status");
+    if json {
+        c.arg("--json");
+    }
+    run_ok(c, "horcrux-update-policy")
+}
+
+/// `horcrux updates set --track X --updates Y`
+pub fn updates_set(track: Option<&str>, updates: Option<&str>) -> Result<()> {
+    if track.is_none() && updates.is_none() {
+        bail!("nothing to set: give --track and/or --updates");
+    }
+    let mut c = Command::new(api_binary());
+    c.args(set_args(track, updates));
+    run_ok(c, "horcrux-api")
+}
+
+/// `horcrux updates check`: the manual Check, which works under None.
+pub fn updates_check() -> Result<()> {
+    let mut c = Command::new(policy_tool()?);
+    c.arg("check");
+    run_ok(c, "horcrux-update-policy")
+}
+
 pub fn update(skip_merge: bool) -> Result<()> {
     let (prog, args) = update_command(on_path("horcrux-autoupdate"));
     println!("running: {prog} {}", args.join(" "));
@@ -111,6 +171,18 @@ mod tests {
         assert_eq!(
             merge_args(false, true, false, false),
             ["config-merge", "--revert"]
+        );
+    }
+
+    #[test]
+    fn set_passes_only_the_chosen_settings() {
+        assert_eq!(
+            set_args(Some("stable"), None),
+            ["update-policy", "set", "--track", "stable"]
+        );
+        assert_eq!(
+            set_args(None, Some("in-series")),
+            ["update-policy", "set", "--updates", "in-series"]
         );
     }
 

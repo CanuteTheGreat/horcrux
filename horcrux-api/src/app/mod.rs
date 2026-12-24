@@ -570,6 +570,8 @@ pub async fn run() -> anyhow::Result<()> {
 
     // The kernel line's Portage pins follow the setting and the ZFS module's cap.
     api::system_admin::kernel_line::spawn_reconcile();
+    #[cfg(feature = "cluster")]
+    api::system_admin::update_policy::spawn_peer_poll(state.clone());
 
     // Running Docker/Podman containers with firewall rules: give their
     // host-side veths the stable names the rules match (the runtime gave

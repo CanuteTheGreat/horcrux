@@ -43,6 +43,12 @@ IUSE="systemd"
 #   output "No packages selected for removal" is not a failure, and virtual/dist-kernel joins DEPCLEAN_KEEP (it failed every run on a guest with a dist-kernel).
 # -r11: after the world update `horcrux-api config-merge` merges the shipped default of /etc/horcrux/config.toml into the live file (three-way: the admin's
 #   values stay, backup first, an invalid result changes nothing) BEFORE etc-update runs; ETC_UPDATE=all is documented as replacing edited files.
+# -r12: update TRACKS and POLICY (docs/UPDATE-POLICY.md): /usr/sbin/horcrux-update-policy reads the owner's setting (Track: Stable / Testing / Daily; Updates:
+#   None / In-series / All; kept in the Horcrux database, `horcrux updates`) and writes /etc/portage/package.mask/horcrux-update-policy from it, so a hand-run
+#   world update respects it too. None: the scheduled run installs nothing and contacts nothing (a hand-started update still works); In-series: no new
+#   series; one node at a time in a cluster and a new series only when the mixed state is declared supported. The old ENABLED=no key is migrated into the
+#   setting (and a hand edit of ENABLED / UPDATES / TRACK is imported once), nothing is lost. repo.postsync.d/60-horcrux-update-policy refreshes the mask
+#   after every Horcrux overlay sync. It replaces horcrux-channel.
 RDEPEND="
 	dev-lang/python
 	sys-apps/portage
@@ -51,16 +57,16 @@ RDEPEND="
 "
 
 src_install() {
-	dosbin "${FILESDIR}"/horcrux-autoupdate
+	dosbin "${FILESDIR}"/horcrux-autoupdate "${FILESDIR}"/horcrux-update-policy
 	insinto /etc/horcrux
 	doins "${FILESDIR}"/autoupdate.conf
 	keepdir /var/lib/horcrux-autoupdate /var/log/horcrux-autoupdate
 	# md5-cache for git overlays that ship none (eix-update and Portage read it instead of sourcing every ebuild); updated with the
 	# package, so it is not config-protected
 	exeinto /etc/portage/repo.postsync.d
-	doexe "${FILESDIR}"/50-horcrux-md5-cache
+	doexe "${FILESDIR}"/50-horcrux-md5-cache "${FILESDIR}"/60-horcrux-update-policy
 	newenvd - 50horcrux-autoupdate <<-EOF
-		CONFIG_PROTECT_MASK="/etc/portage/repo.postsync.d/50-horcrux-md5-cache"
+		CONFIG_PROTECT_MASK="/etc/portage/repo.postsync.d/50-horcrux-md5-cache /etc/portage/repo.postsync.d/60-horcrux-update-policy"
 	EOF
 	if use systemd; then
 		systemd_dounit "${FILESDIR}"/horcrux-autoupdate.service "${FILESDIR}"/horcrux-autoupdate.timer

@@ -529,6 +529,8 @@ def summary_lines(st):
     out.append(("Services", ", ".join(x for x in p["services"] if x not in c["services_off"] and x != "sshd") or "-"))
     if S.updchan.enabled(p):
         out.append(("Update channel", c.get("update_channel") or S.updchan.default(p)))
+    if S.updpolicy.enabled(p):
+        out.append(("Updates", S.updpolicy.summary(c)))
     out.append(("SSH", ("off" if not c["ssh_enabled"] else (("key" if c["ssh_keys"] else "no key") + (", PASSWORD login ON" if c["ssh_password_auth"] else ", password login off")))))
     out.append(("Hardening", "sysctl " + ("on" if c["sysctl_hardening"] else "off") + "; console menu " + ("OPEN (no login)" if c["console_open"] else "after root login")))
     if ST.BY_ID["role"].applies(st.ctx):

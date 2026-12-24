@@ -777,6 +777,42 @@ fn kernel_line_is_planned_and_exported() {
 }
 
 #[test]
+fn update_track_and_policy_are_planned_and_exported() {
+    use horcrux_core::update_policy::{Track, Updates};
+    let live = Live {
+        update_track: Some(Track::Stable),
+        update_policy: Some(Updates::InSeries),
+        ..Default::default()
+    };
+    assert!(plan(
+        &parse("system: {update_track: stable, update_policy: in-series}").unwrap(),
+        &live,
+        false
+    )
+    .in_sync());
+    let p = plan(
+        &parse("system: {update_track: daily, update_policy: none}").unwrap(),
+        &live,
+        false,
+    );
+    assert_eq!(actions(&p), ["Update system update_policy"]);
+    assert!(p.changes[0]
+        .details
+        .iter()
+        .any(|d| d.contains("stable -> daily")));
+    assert!(p.changes[0]
+        .details
+        .iter()
+        .any(|d| d.contains("in-series -> none")));
+    assert!(parse("system: {update_track: nightly}").is_err());
+    assert!(parse("system: {update_policy: sometimes}").is_err());
+    let back = parse(&serde_yaml::to_string(&export(&live)).unwrap()).unwrap();
+    let sys = back.system.unwrap();
+    assert_eq!(sys.update_track, Some(Track::Stable));
+    assert_eq!(sys.update_policy, Some(Updates::InSeries));
+}
+
+#[test]
 fn ceph_release_is_installed_upgraded_never_downgraded() {
     let live = Live {
         ceph_available: vec![21, 20],

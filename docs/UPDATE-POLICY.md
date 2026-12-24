@@ -18,12 +18,49 @@ and the CHANGELOG entry always match; CI refuses a release tag where they don't.
 Before 1.0 a minor release may break compatibility; the CHANGELOG says so under the release. The
 1.0 exit criteria are in [ROADMAP.md](ROADMAP.md).
 
+## Tracks and the update policy (owner's choice)
+
+Two independent settings, the same names and order in the web UI (System > Updates), the CLI (`horcrux updates`), the API
+(`/api/system/updates/policy`), the installer and the configuration export, and the same as Patronus:
+
+| Setting | Values | Meaning |
+|---|---|---|
+| **Track** | Stable, Testing, Daily | Stable = releases, Testing = release candidates, Daily = main. Only tracks that have a build for this machine are offered (read from the synced Horcrux overlay, never a fixed list, never an empty track); each shows its newest version and date. |
+| **Updates** | None, In-series, All | **None**: nothing is installed and nothing is checked automatically; the manual Check and Update still work; security fixes will not arrive. **In-series**: only updates inside the installed series. **All**: also moves to a new series. |
+
+Series: the major number from 1.0 on (1.2 to 1.5, never 2.0); before 1.0 it is `0.MINOR` (0.3.1 to 0.3.4, never 0.4.0), because
+the policy above allows breaking changes there. A newer series is shown, never installed; when the installed series gets no more
+fixes (a newer series is out; only one line is maintained) the page says so plainly.
+
+* **Defaults.** New installs: Stable, In-series. Existing systems keep what they do today: automatic updates on = All, `ENABLED=no` =
+  None, track Daily (every package version was a daily until the first release). Until the first release exists Stable is not offered
+  and a machine that asks for it follows Daily, with a note on the page.
+* **No downgrade.** Choosing a track whose newest build is older than the installed one keeps the installed build until the track passes it.
+* **Held in Portage itself.** `horcrux-update-policy` writes `/etc/portage/package.mask/horcrux-update-policy` from the setting (after every
+  change, every Horcrux overlay sync and before every update), so `emerge -uDN @world` by hand respects it too. It masks every version of
+  `app-emulation/horcrux-bin` and `sys-apps/horcrux-release` the setting excludes, except the installed one; with None it also holds every
+  other package of the Horcrux overlay at its installed version. Other Gentoo packages are updated by the scheduled run with In-series
+  and All and left alone with None.
+* **None is silent.** The scheduled run (cron or the systemd timer, hourly trigger) does no sync, no snapshot, no emerge and contacts nothing; it only
+  keeps the mask current from local data. Pressing Check (`horcrux updates check`) syncs the overlay once; pressing Update
+  (`horcrux update`) installs what In-series would.
+* **Where it is kept.** In the database (`config_objects`, kind `update_policy`); changing it needs admin rights (Sys.Modify) and is logged
+  (audit log, task list, syslog, the page's history). `/etc/horcrux/autoupdate.conf` keeps working: a system with no stored setting is
+  migrated from it, and a key edited by hand later (`ENABLED=`, `UPDATES=`, `TRACK=`) is imported once, so a hand-set value is never lost and
+  never fights the page. The installer writes its choice as `/etc/horcrux/autoupdate.conf.d/10-installer.conf`, imported the same way.
+* **No web service (laptop, desktop).** `horcrux updates` (status), `horcrux updates set --track stable --updates in-series`,
+  `horcrux updates check` work as root with nothing running; the same code and database as the web page.
+* **Clusters.** One node at a time: a node does not start while another is updating, failed its last update or finished one less than
+  10 minutes ago. A new series is installed only after the mixed state is checked: the series being installed must declare, in
+  `profiles/horcrux-cluster-compat.json` of the overlay (`{"0.4": {"mixed_with": ["0.3"]}}`), that it runs beside the series every other node has, and every
+  node must answer. A stale answer (the web service is down) blocks a series change and lets an update inside the series through.
+
 ## Release channels
 
 | Channel | What it is | How often |
 |---|---|---|
-| Tagged release `vX.Y.Z` | Release binaries and web UI on the Forgejo release page, release notes from the CHANGELOG, live ISOs built from the tag | When a green `main` is released with `ci/release.sh` |
-| Daily | `app-emulation/horcrux-bin-0.1.0_pYYYYMMDDHHMM` in the Horcrux overlay and the daily live ISOs | After each passing live-ISO build of `main` |
+| Tagged release `vX.Y.Z` (track Stable; `_rc` = Testing) | Release binaries and web UI on the Forgejo release page, release notes from the CHANGELOG, live ISOs built from the tag | When a green `main` is released with `ci/release.sh` |
+| Daily (track Daily) | `app-emulation/horcrux-bin-0.1.0_pYYYYMMDDHHMM` (the old scheme; the versioning scheme names later ones `X.Y.Z_pre<stamp>`) in the Horcrux overlay and the daily live ISOs | After each passing live-ISO build of `main` |
 | Live ebuild | `app-emulation/horcrux-9999`, built from `main` | Every commit |
 
 A tagged release is only cut from a `main` commit whose full CI run (`ci.yml`) is green.
@@ -47,8 +84,8 @@ restart the API service (`rc-service horcrux-api restart` on OpenRC, `systemctl 
 on systemd) to run the new version; guests are not affected by the restart.
 
 Status of the last run: `horcrux-autoupdate check` (exit 0 ok, 1 stale, 2 failed) and
-`/var/lib/horcrux-autoupdate/status.json`. Turn unattended updates off with `ENABLED=no` in
-`/etc/horcrux/autoupdate.conf` and update by hand with `emerge -uDN @world` or from the web UI
+`/var/lib/horcrux-autoupdate/status.json`. Turn unattended updates off with Updates = None (System > Updates, `horcrux updates set --updates none`; the old
+`ENABLED=no` in `/etc/horcrux/autoupdate.conf` is imported as None) and update by hand with `emerge -uDN @world` or from the web UI
 (System > Packages); the boot-environment snapshot is taken the same way (a Portage hook), whichever
 way the update is started.
 

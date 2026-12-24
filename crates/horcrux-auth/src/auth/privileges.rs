@@ -786,6 +786,21 @@ mod tests {
     }
 
     #[test]
+    fn update_policy_routes_need_admin_to_change_and_audit_to_read() {
+        assert_eq!(
+            priv_of(requirement("PUT", "/api/system/updates/policy")),
+            (P::SysModify, "/nodes".into())
+        );
+        for p in ["/api/system/updates/policy", "/api/system/updates/status"] {
+            assert_eq!(
+                priv_of(requirement("GET", p)),
+                (P::SysAudit, "/nodes".into()),
+                "{p}"
+            );
+        }
+    }
+
+    #[test]
     fn per_node_maintenance_routes_map_to_that_node() {
         for (m, p, want, path) in [
             ("GET", "/api/nodes/nb/maintenance", P::SysAudit, "/nodes/nb"),
