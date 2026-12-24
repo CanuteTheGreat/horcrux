@@ -125,6 +125,41 @@ def now():
     return int(time.time())
 
 
+# ------------------------------------------------------------------ track and update policy (horcrux-update-policy)
+POLICY_TOOL = os.environ.get("HX_AU_POLICY_TOOL", "/usr/sbin/horcrux-update-policy")
+
+
+def policy_now():
+    """{track, updates}: the owner's setting (database; the old ENABLED=no conf key is migrated into it). If the tool cannot answer, the conf
+    keys decide (ENABLED=no = none): never a looser answer than the last known one."""
+    if os.path.exists(POLICY_TOOL):
+        try:
+            rc, lines = sh([POLICY_TOOL, "policy"], None, timeout=120, full=True)
+            p = json.loads(lines[-1]) if rc == 0 and lines else {}
+            if p.get("updates") in ("none", "in-series", "all"):
+                return p
+        except (OSError, ValueError):
+            pass
+    c = read_conf()
+    return {"track": "daily", "updates": "all" if yes(c.get("ENABLED", "yes")) else "none", "source": "conf-fallback"}
+
+
+def apply_policy(runner, log, manual=False):
+    """write the Portage mask from the setting; (ok, detail)"""
+    if not os.path.exists(POLICY_TOOL):
+        return True, "no policy tool"
+    rc, tail = runner([POLICY_TOOL, "apply"] + (["--manual"] if manual else []), log)
+    return rc == 0, " | ".join(tail[-1:]) if rc == 0 else f"rc={rc}: " + " | ".join(tail[-2:])
+
+
+def cluster_gate(runner, log, manual=False):
+    """(ok, text): one node at a time, and a new series only when the mixed state is supported (standalone nodes always pass)"""
+    if not os.path.exists(POLICY_TOOL):
+        return True, "no policy tool"
+    rc, tail = runner([POLICY_TOOL, "gate"] + (["--manual"] if manual else []), log, timeout=300)
+    return rc == 0, " | ".join(tail[-1:])
+
+
 def iso(t):
     return time.strftime("%Y-%m-%dT%H:%M:%S%z", time.localtime(t))
 
@@ -1464,8 +1499,14 @@ def restart_only(conf, force=False, quiet=True):
 
 def cmd_run(a, only_if_due):
     conf = read_conf()
-    if not yes(conf["ENABLED"]):
-        st = {"version": VERSION, "host": socket.gethostname(), "result": "disabled", "finished": now(), "finished_iso": iso(now()),
+    pol = policy_now()
+    if only_if_due and not run_alive():
+        apply_policy(sh, None, False)  # hourly and local: the Portage mask follows the setting (a hand-run world update respects it), also under None
+    # Updates: None = nothing is installed and nothing is contacted automatically (no sync, no snapshot, no restart); a hand-started run
+    # (Update button, `horcrux update`) still works. The old ENABLED=no key is migrated into the setting by horcrux-update-policy.
+    if only_if_due and pol["updates"] == "none":
+        st = {"version": VERSION, "host": socket.gethostname(), "result": "disabled", "reason": "updates policy: none",
+              "track": pol.get("track"), "updates": "none", "finished": now(), "finished_iso": iso(now()),
               "last_success": read_status().get("last_success")}
         write_status(st)
         return 0
@@ -1491,10 +1532,24 @@ def cmd_run(a, only_if_due):
         if other_emerge_running():
             print("an emerge is already running; trying again later", file=sys.stderr)
             return 0  # not a failure, and it does not reset the interval
+        manual = not only_if_due
+        ok, detail = apply_policy(sh, None, manual)
+        if not ok:  # an unknown policy is no update
+            print("the update policy could not be applied: " + detail, file=sys.stderr)
+            write_status({"version": VERSION, "host": socket.gethostname(), "result": "failed", "failed_step": "policy", "error": detail,
+                          "finished": now(), "finished_iso": iso(now()), "last_success": read_status().get("last_success")})
+            return 1
+        ok, why = cluster_gate(sh, None, manual)
+        if not ok:  # another node is updating, or the mixed state of a new series is not supported: wait, not a failure
+            print("cluster: " + why + "; trying again later", file=sys.stderr)
+            if manual:
+                return 1
+            return 0
         if yes(conf["SKIP_ON_BATTERY"]) and on_battery():
             print("on battery power; trying again later", file=sys.stderr)
             return 0
         st = do_run(conf, "cron" if only_if_due else "manual")
+        apply_policy(sh, None, False)  # the installed build changed (and a manual run lifted None for its duration): the mask follows it again
     finally:
         os.close(fd)
     return 0 if st["result"] == "ok" else 1
@@ -1511,7 +1566,7 @@ def check_result(conf, st, rb=None, drift=None):
 
 def update_result(conf, st, rb=None):
     if not yes(conf["ENABLED"]):
-        return 0, "autoupdate disabled by configuration"
+        return 0, "autoupdate off: the update setting is None (nothing is installed or checked automatically; security fixes will not arrive)"
     if not st:
         return 1, "autoupdate has not run yet"
     day = 86400
@@ -1572,7 +1627,10 @@ def main(argv=None):
               "\n".join(f"{k}: {v}" for k, v in sorted(st.items())) or "no run yet")
         return 0
     if a.cmd == "check":
-        code, text = check_result(read_conf(), st, needed, drift_findings())
+        conf = read_conf()
+        if policy_now()["updates"] == "none":
+            conf["ENABLED"] = "no"  # the setting, not only the old conf key, turns the monitoring text to "disabled"
+        code, text = check_result(conf, st, needed, drift_findings())
         print(text)
         return code
     if a.cmd == "pending":

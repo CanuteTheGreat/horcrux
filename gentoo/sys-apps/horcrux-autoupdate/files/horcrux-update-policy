@@ -1,0 +1,541 @@
+#!/usr/bin/python3
+"""horcrux-update-policy: tracks and the update policy of a Horcrux install (docs/UPDATE-POLICY.md, design: update-policy SPEC).
+
+Two independent settings, kept in the Horcrux database (`horcrux updates`, System > Updates, /api/system/updates/policy):
+  track    stable | testing | daily      which builds are offered: releases, release candidates, main
+  updates  none | in-series | all        what may be installed: nothing / only inside the installed series / also a new series
+Series = the major number from 1.0 on (1.2 -> 1.5, not 2.0), 0.MINOR before 1.0 (0.3.1 -> 0.3.4, not 0.4.0).
+
+  horcrux-update-policy status [--json]   policy, tracks (newest version and date of each), installed build, series notes, last/next run
+  horcrux-update-policy tracks [--json]   the tracks this machine can really follow, read from the synced Horcrux overlay
+  horcrux-update-policy apply [--manual]  write the Portage mask from the setting (/etc/portage/package.mask/horcrux-update-policy)
+  horcrux-update-policy gate              cluster check before an update: one node at a time, a new series only when the mixed state is supported
+  horcrux-update-policy check             manual Check: sync the Horcrux overlay, rewrite the mask, show what an update would install
+
+The mask is what makes the policy hold in Portage itself: a hand-run `emerge -uDN @world` installs nothing the policy forbids. It names every
+overlay version the policy excludes, except the build that is installed (masking the installed build would make Portage "upgrade" away from it).
+It is regenerated after every overlay sync (repo.postsync.d/60-horcrux-update-policy), after every change of the setting and before every update.
+Nothing is ever downgraded: a build that is installed stays until the chosen track offers a newer one.
+
+Environment for tests: HX_UP_ROOT (prefix of /var/db/pkg and /etc/portage), HX_UP_REPO (the overlay), HX_UP_ARCH, HX_UP_POLICY_JSON (a policy
+instead of asking horcrux-api), HX_UP_PEERS_JSON (the other cluster nodes instead of asking horcrux-api), HX_AU_STATE (autoupdate state dir).
+"""
+import argparse
+import functools
+import glob
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+
+ROOT = os.environ.get("HX_UP_ROOT", "")
+STATE_DIR = os.environ.get("HX_AU_STATE", "/var/lib/horcrux-autoupdate")
+CONF = os.environ.get("HX_AU_CONF", "/etc/horcrux/autoupdate.conf")
+MASK = ROOT + "/etc/portage/package.mask/horcrux-update-policy"
+OLD_CHANNEL_MASK = ROOT + "/etc/portage/package.mask/horcrux-channel"
+VDB = ROOT + "/var/db/pkg"
+# Packages whose versions are the product's tracks: releases X.Y.Z, release candidates X.Y.Z_rcN, dailies X.Y.Z_pre<stamp>
+# (and the old scheme 0.1.0_p<stamp>, which was always a daily).
+TRACKED = ["app-emulation/horcrux-bin", "sys-apps/horcrux-release"]
+MAIN_PKG = TRACKED[0]
+TRACKS = ["stable", "testing", "daily"]
+UPDATES = ["none", "in-series", "all"]
+LABELS = {"stable": "Stable (releases)", "testing": "Testing (release candidates)", "daily": "Daily (main)"}
+SETTLE_MINUTES = int(os.environ.get("HX_UP_SETTLE_MINUTES", "10"))  # a peer that finished an update less than this long ago is not yet "healthy for a while"
+
+# --------------------------------------------------------------------------- versions
+
+_VER = re.compile(r"^(\d+(?:\.\d+)*)([a-z]?)((?:_(?:alpha|beta|pre|rc|p)\d*)*)(?:-r(\d+))?$")
+_RANK = {"alpha": 0, "beta": 1, "pre": 2, "rc": 3, "": 4, "p": 5}  # "" = no suffix: above _rc, below _p
+
+
+def parse_version(v):
+    m = _VER.match(v)
+    if not m:
+        raise ValueError(f"not a version: {v!r}")
+    nums = [int(x) for x in m.group(1).split(".")]
+    sufs = [(_RANK[s], int(n or 0)) for s, n in re.findall(r"_(alpha|beta|pre|rc|p)(\d*)", m.group(3))]
+    return nums, m.group(2), sufs, int(m.group(4) or 0)
+
+
+def vercmp(a, b):
+    """Portage's order for the forms we publish (numbers, letter, _alpha < _beta < _pre < _rc < release < _p, -rN)"""
+    (na, la, sa, ra), (nb, lb, sb, rb) = parse_version(a), parse_version(b)
+    for x, y in zip(na, nb):
+        if x != y:
+            return -1 if x < y else 1
+    if len(na) != len(nb):
+        return -1 if len(na) < len(nb) else 1
+    if la != lb:
+        return -1 if la < lb else 1
+    for i in range(max(len(sa), len(sb))):
+        x = sa[i] if i < len(sa) else (_RANK[""], 0)
+        y = sb[i] if i < len(sb) else (_RANK[""], 0)
+        if x != y:
+            return -1 if x < y else 1
+    if ra != rb:
+        return -1 if ra < rb else 1
+    return 0
+
+
+def newest(vs):
+    out = None
+    for v in vs:
+        if out is None or vercmp(v, out) > 0:
+            out = v
+    return out
+
+
+def series_of(v):
+    """('0', '3') before 1.0, ('2',) from 1.0 on; shown as 0.3 / 2"""
+    nums = parse_version(v)[0]
+    return (nums[0], nums[1] if len(nums) > 1 else 0) if nums[0] == 0 else (nums[0],)
+
+
+def series_text(s):
+    return ".".join(str(x) for x in s)
+
+
+def kind_of(v):
+    """stable (a release) | testing (a release candidate) | daily (main)"""
+    sufs = [s for s, _ in parse_version(v)[2]]
+    if _RANK["pre"] in sufs or _RANK["p"] in sufs:
+        return "daily"
+    if _RANK["alpha"] in sufs or _RANK["beta"] in sufs or _RANK["rc"] in sufs:
+        return "testing"
+    return "stable"
+
+
+def allowed_kinds(track):
+    return {"stable": {"stable"}, "testing": {"stable", "testing"}, "daily": {"stable", "testing", "daily"}}[track]
+
+
+def stamp_date(v):
+    """UTC build time of a daily (_pre / _p followed by YYYYMMDDHHMM) as ISO 8601 (the web UI shows it in the browser's zone), else None.
+    A release carries only a day: `# horcrux-release-date: YYYY-MM-DD` in its ebuild, shown as that plain day"""
+    m = re.search(r"_(?:pre|p)(\d{12})", v)
+    if not m:
+        return None
+    s = m.group(1)
+    return f"{s[0:4]}-{s[4:6]}-{s[6:8]}T{s[8:10]}:{s[10:12]}:00Z"
+
+
+# --------------------------------------------------------------------------- what is installed and what the overlay offers
+
+def sh(argv, timeout=60):
+    try:
+        r = subprocess.run(argv, capture_output=True, text=True, timeout=timeout)
+        return r.returncode, r.stdout.strip()
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return 127, str(e)
+
+
+def repo_path():
+    p = os.environ.get("HX_UP_REPO")
+    if p:
+        return p
+    rc, out = sh(["portageq", "get_repo_path", "/", "horcrux"])
+    return out if rc == 0 and out else ROOT + "/var/db/repos/horcrux"
+
+
+def machine_arch():
+    a = os.environ.get("HX_UP_ARCH")
+    if a:
+        return a
+    rc, out = sh(["portageq", "envvar", "ARCH"])
+    return out if rc == 0 and out else {"x86_64": "amd64", "aarch64": "arm64"}.get(os.uname().machine, os.uname().machine)
+
+
+def installed(pkg):
+    """versions of pkg in the vdb (usually one)"""
+    cat, pn = pkg.split("/")
+    out = []
+    for d in glob.glob(f"{VDB}/{cat}/{pn}-[0-9]*"):
+        v = os.path.basename(d)[len(pn) + 1:]
+        try:
+            parse_version(v)
+        except ValueError:
+            continue
+        out.append(v)
+    return sorted(out, key=lambda v: functools.cmp_to_key(vercmp)(v))
+
+
+def installed_best(pkg):
+    return newest(installed(pkg))
+
+
+def overlay_versions(pkg, arch=None, repo=None):
+    """[{version, kind, keyworded, date}] of every ebuild of pkg in the overlay"""
+    repo = repo or repo_path()
+    cat, pn = pkg.split("/")
+    arch = arch or machine_arch()
+    out = []
+    for f in glob.glob(f"{repo}/{cat}/{pn}/{pn}-[0-9]*.ebuild"):
+        v = os.path.basename(f)[len(pn) + 1:-len(".ebuild")]
+        try:
+            if parse_version(v)[0][0] >= 9999:
+                continue  # the live ebuild: never part of a track
+        except ValueError:
+            continue
+        try:
+            with open(f, errors="replace") as fh:
+                text = fh.read()
+        except OSError:
+            text = ""
+        kw = re.search(r'^KEYWORDS="([^"]*)"', text, re.M)
+        words = kw.group(1).split() if kw else []
+        keyworded = arch in words or "~" + arch in words
+        d = re.search(r"^#\s*horcrux-release-date:\s*(\d{4}-\d{2}-\d{2})", text, re.M)
+        out.append({"version": v, "kind": kind_of(v), "keyworded": keyworded, "date": stamp_date(v) or (d.group(1) if d else None)})
+    return sorted(out, key=lambda e: functools.cmp_to_key(vercmp)(e["version"]))
+
+
+def tracks_index(pkg=MAIN_PKG, arch=None, repo=None):
+    """[{track, available, version, date, label}]: a track is available only when it has a version this machine can install; never an empty one"""
+    vs = [e for e in overlay_versions(pkg, arch, repo) if e["keyworded"]]
+    out = []
+    for t in TRACKS:
+        cand = [e for e in vs if e["kind"] in allowed_kinds(t)]
+        top = None
+        for e in cand:
+            if top is None or vercmp(e["version"], top["version"]) > 0:
+                top = e
+        out.append({"track": t, "label": LABELS[t], "available": top is not None, "version": top["version"] if top else None,
+                    "date": top["date"] if top else None})
+    return out
+
+
+def effective_track(requested, tracks):
+    """the track followed now: the requested one, else the nearest available (Stable has no release yet: Daily keeps going)"""
+    avail = {t["track"] for t in tracks if t["available"]}
+    order = {"stable": ["stable", "testing", "daily"], "testing": ["testing", "stable", "daily"], "daily": ["daily", "testing", "stable"]}[requested]
+    for t in order:
+        if t in avail:
+            return t
+    return requested
+
+
+# --------------------------------------------------------------------------- the policy and the mask
+
+def policy_from_conf():
+    """fallback when horcrux-api cannot answer: the old conf keys (ENABLED=no = None, else All; track Daily, which is what every system follows today)"""
+    c = {}
+    try:
+        for ln in open(CONF):
+            ln = ln.strip()
+            if ln and not ln.startswith("#") and "=" in ln:
+                k, _, v = ln.partition("=")
+                c[k.strip()] = v.strip().strip("\"'")
+    except OSError:
+        pass
+    en = c.get("ENABLED", "yes").lower() in ("1", "yes", "true", "on")
+    upd = c.get("UPDATES", "")
+    trk = c.get("TRACK", "")
+    return {"track": trk if trk in TRACKS else "daily", "updates": upd if upd in UPDATES else ("all" if en else "none"), "source": "conf-fallback"}
+
+
+def read_policy():
+    raw = os.environ.get("HX_UP_POLICY_JSON")
+    if raw:
+        return json.loads(raw)
+    cache = os.path.join(STATE_DIR, "policy.json")
+    for exe in ("horcrux-api",):
+        rc, out = sh([exe, "update-policy", "show", "--json"], timeout=60)
+        if rc == 0:
+            try:
+                p = json.loads(out)
+                if p.get("track") in TRACKS and p.get("updates") in UPDATES:
+                    try:
+                        os.makedirs(STATE_DIR, exist_ok=True)
+                        with open(cache + ".new", "w") as f:
+                            json.dump(p, f)
+                        os.replace(cache + ".new", cache)
+                    except OSError:
+                        pass
+                    return p
+            except ValueError:
+                pass
+    try:  # the database could not be read (locked, the manager is being replaced): the last answer, never a looser one
+        p = json.load(open(cache))
+        p["source"] = "cache"
+        return p
+    except (OSError, ValueError):
+        return policy_from_conf()
+
+
+def desired_mask(policy, tracks=None, manual=False, arch=None, repo=None):
+    """(lines, notes): the atoms the policy masks. `manual`: a hand-started update under None installs what In-series would"""
+    updates = policy["updates"]
+    if manual and updates == "none":
+        updates = "in-series"
+    tracks = tracks or tracks_index(arch=arch, repo=repo)
+    eff = effective_track(policy["track"], tracks)
+    atoms, notes = [], []
+    for pkg in TRACKED:
+        inst = installed_best(pkg)
+        for e in overlay_versions(pkg, arch, repo):
+            v = e["version"]
+            if inst and v in installed(pkg):
+                continue  # never mask the installed build
+            why = None
+            if e["kind"] not in allowed_kinds(eff):
+                why = f"track {eff}"
+            elif inst and vercmp(v, inst) > 0:
+                if updates == "none":
+                    why = "updates none"
+                elif updates == "in-series" and series_of(v) != series_of(inst):
+                    why = "updates in-series"
+            if why:
+                atoms.append((f"={pkg}-{v}", why))
+    if updates == "none":
+        # every other package this overlay delivers stays as it is
+        for d in sorted(glob.glob(f"{VDB}/*/*/repository")):
+            try:
+                if open(d).read().strip() != "horcrux":
+                    continue
+            except OSError:
+                continue
+            pdir = os.path.dirname(d)
+            cat = os.path.basename(os.path.dirname(pdir))
+            m = re.match(r"^(.*?)-(\d[^/]*)$", os.path.basename(pdir))
+            if not m or f"{cat}/{m.group(1)}" in TRACKED:
+                continue
+            atoms.append((f">{cat}/{m.group(1)}-{m.group(2)}", "updates none"))
+    return atoms, notes
+
+
+def write_mask(policy, manual=False, arch=None, repo=None):
+    atoms, _ = desired_mask(policy, manual=manual, arch=arch, repo=repo)
+    head = (f"# Written by horcrux-update-policy from the update settings (track {policy['track']}, updates {policy['updates']}"
+            f"{', manual run' if manual else ''}). Change them with `horcrux updates set` or System > Updates, not here.\n")
+    text = head + "".join(f"{a}  # {w}\n" for a, w in atoms)
+    old = None
+    try:
+        old = open(MASK).read()
+    except OSError:
+        pass
+    changed = old != text
+    if changed:
+        os.makedirs(os.path.dirname(MASK), exist_ok=True)
+        tmp = MASK + ".new"
+        with open(tmp, "w") as f:
+            f.write(text)
+        os.replace(tmp, MASK)
+    # a mask written by the earlier channel tool would fight this one
+    try:
+        os.unlink(OLD_CHANNEL_MASK)
+    except OSError:
+        pass
+    return changed, len(atoms)
+
+
+# --------------------------------------------------------------------------- status
+
+def autoupdate_state():
+    try:
+        return json.load(open(os.path.join(STATE_DIR, "status.json")))
+    except (OSError, ValueError):
+        return {}
+
+
+def hhmm(t):
+    """our own text (CLI, reports) is Pacific; the web UI reads the epoch fields and formats them in the browser's zone"""
+    if not t:
+        return None
+    pt = time.strftime("%Y-%m-%d %H:%M %Z", time.localtime(t))
+    return pt
+
+
+def next_run(policy, st, conf_interval=24):
+    if policy["updates"] == "none":
+        return None
+    last = st.get("started") or 0
+    return (last + conf_interval * 3600) if last else int(time.time())
+
+
+def build_status(policy=None, tracks=None):
+    policy = policy or read_policy()
+    tracks = tracks if tracks is not None else tracks_index()
+    eff = effective_track(policy["track"], tracks)
+    inst = installed_best(MAIN_PKG)
+    st = autoupdate_state()
+    vs = [e for e in overlay_versions(MAIN_PKG) if e["keyworded"] and e["kind"] in allowed_kinds(eff)]
+    out = {"policy": {"track": policy["track"], "updates": policy["updates"]}, "effective_track": eff, "tracks": tracks,
+           "installed": inst, "installed_kind": kind_of(inst) if inst else None, "series": series_text(series_of(inst)) if inst else None}
+    notes = []
+    if policy["track"] != eff:
+        notes.append(f"{LABELS[policy['track']].split(' (')[0]} has no release yet; following {LABELS[eff].split(' (')[0]} until it has one.")
+    top = newest([e["version"] for e in vs])
+    newer_series = None
+    in_scope = None
+    if inst:
+        ahead = [e["version"] for e in vs if vercmp(e["version"], inst) > 0]
+        ns = [v for v in ahead if series_of(v) != series_of(inst)]
+        newer_series = {"series": series_text(series_of(newest(ns))), "version": newest(ns)} if ns else None
+        ok = [v for v in ahead if policy["updates"] == "all" or (policy["updates"] == "in-series" and series_of(v) == series_of(inst))]
+        in_scope = newest(ok)
+        if top and vercmp(top, inst) < 0 and not ahead:
+            notes.append(f"Staying on {inst} until {LABELS[eff].split(' (')[0]} passes it; nothing is downgraded.")
+        if newer_series and policy["updates"] == "in-series":
+            notes.append(f"A newer series is available ({newer_series['series']}); In-series never installs it.")
+            if not [v for v in ahead if series_of(v) == series_of(inst)]:
+                notes.append(f"Series {out['series']} gets no more fixes; {newer_series['series']} is available.")
+        if policy["updates"] == "none":
+            notes.append("Nothing is installed and nothing is checked automatically. Security fixes will not arrive. Check and Update still work when you press them.")
+    out.update({"newer_series": newer_series, "next_version": in_scope, "notes": notes,
+                "last_check": hhmm(st.get("started")), "last_check_epoch": st.get("started"), "last_result": st.get("result"), "last_error": st.get("error"),
+                "next_run": hhmm(next_run(policy, st)) if policy["updates"] != "none" else None,
+                "next_run_epoch": next_run(policy, st) if policy["updates"] != "none" else None,
+                "reboot_required": bool(st.get("reboot_required")), "reboot_reasons": st.get("reboot_reasons", [])})
+    return out
+
+
+# --------------------------------------------------------------------------- the cluster gate
+
+PEERS_FILE = os.environ.get("HX_UP_PEERS_FILE", "/var/lib/horcrux/update-peers.json")
+PEERS_MAX_AGE = 600  # seconds: the web service refreshes it every minute
+
+
+def peers():
+    """the OTHER cluster nodes as the web service last saw them. No file = a single node. A stale file (the service is down) marks every node
+    unreachable: that blocks a series change, which needs every node's version checked, and still lets a same-series update through."""
+    raw = os.environ.get("HX_UP_PEERS_JSON")
+    if raw is not None:
+        return json.loads(raw)
+    try:
+        with open(PEERS_FILE) as f:
+            d = json.load(f)
+    except (OSError, ValueError):
+        return []
+    nodes = d.get("nodes", [])
+    if time.time() - d.get("at", 0) > PEERS_MAX_AGE:
+        nodes = [{**n, "online": False, "updating": False} for n in nodes]
+    return nodes
+
+
+def compat_table(repo=None):
+    try:
+        return json.load(open((repo or repo_path()) + "/profiles/horcrux-cluster-compat.json"))
+    except (OSError, ValueError):
+        return {}
+
+
+def gate(local, target, nodes, compat, now=None):
+    """(ok, reason). local: installed version, target: what the update would install (None: nothing pending), nodes: the OTHER cluster nodes
+    [{name, online, version, updating, last_result, finished}]. One node at a time; a new series only when the target series declares that it
+    can run beside every other node's series (profiles/horcrux-cluster-compat.json: {"0.4": {"mixed_with": ["0.3"]}}); an unreachable node blocks it."""
+    now = now or time.time()
+    if not target or vercmp(target, local) <= 0:
+        return True, "nothing to install"
+    for n in nodes:
+        if n.get("updating"):
+            return False, f"node {n['name']} is updating; one node at a time"
+        fin = n.get("finished")
+        if fin and now - fin < SETTLE_MINUTES * 60:
+            return False, f"node {n['name']} finished an update {int((now - fin) / 60)} min ago; waiting until it has been healthy for {SETTLE_MINUTES} min"
+        if n.get("last_result") == "failed":
+            return False, f"node {n['name']}'s last update failed; not updating more nodes"
+    if series_of(target) == series_of(local):
+        return True, "same series"
+    ts = series_text(series_of(target))
+    allowed = set((compat.get(ts) or {}).get("mixed_with", [])) | {ts}
+    for n in nodes:
+        if not n.get("online", True) or not n.get("version"):
+            return False, f"node {n['name']} cannot be reached; a new series ({ts}) needs every node's version checked first"
+        s = series_text(series_of(n["version"]))
+        # after this node moves, the cluster holds local's series (old nodes) and ts: every node's series must be one the target supports
+        if s not in allowed:
+            return False, f"series {ts} is not declared to run beside node {n['name']}'s {s} ({n['version']}); update that node's series first or all nodes together by hand"
+    ls = series_text(series_of(local))
+    if ls not in allowed and nodes:
+        return False, f"series {ts} is not declared to run beside this node's current {ls}"
+    return True, f"mixed state {ls} + {ts} is supported"
+
+
+def cmd_gate(a):
+    policy = read_policy()
+    inst = installed_best(MAIN_PKG)
+    if not inst:
+        print("no manager package installed; nothing to gate")
+        return 0
+    tgt = build_status(policy)["next_version"]
+    if policy["updates"] == "none":
+        tgt = None if not a.manual else build_status({**policy, "updates": "in-series"})["next_version"]
+    ok, why = gate(inst, tgt, peers(), compat_table())
+    print(("ok: " if ok else "wait: ") + why)
+    return 0 if ok else 3
+
+
+# --------------------------------------------------------------------------- commands
+
+def print_status(s):
+    p = s["policy"]
+    print(f"Track:   {LABELS[p['track']]}" + ("" if s["effective_track"] == p["track"] else f"   (following {s['effective_track']})"))
+    print(f"Updates: {p['updates']}")
+    print(f"Installed: {s['installed'] or 'unknown'}" + (f"   series {s['series']}" if s["series"] else ""))
+    for t in s["tracks"]:
+        print(f"  {t['label']:<30}" + (f"{t['version']}   {t['date'] or 'date unknown'}" if t["available"] else "not available (no build yet)"))
+    for n in s["notes"]:
+        print(f"! {n}")
+    print(f"Last check: {s['last_check'] or 'never'}   last result: {s['last_result'] or '-'}   next run: {s['next_run'] or 'none (automatic updates are off)'}")
+    print("Reboot needed: " + ("yes: " + "; ".join(s["reboot_reasons"]) if s["reboot_required"] else "no"))
+
+
+def cmd_check(a):
+    p = read_policy()
+    rc, out = sh(["emaint", "sync", "-r", "horcrux"], timeout=900)  # a manual Check is the one thing that may contact the overlay under None
+    print("sync: " + ("ok" if rc == 0 else f"failed: {out[-200:]}"))
+    write_mask(p, manual=True)
+    print_status(build_status(p))
+    return 0 if rc == 0 else 1
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(prog="horcrux-update-policy", description=__doc__.split("\n")[0])
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    for n in ("status", "tracks"):
+        p = sub.add_parser(n)
+        p.add_argument("--json", action="store_true")
+    p = sub.add_parser("apply")
+    p.add_argument("--manual", action="store_true", help="a hand-started update: under None it installs what In-series would")
+    p = sub.add_parser("gate")
+    p.add_argument("--manual", action="store_true")
+    sub.add_parser("check")
+    sub.add_parser("policy", help="the setting in force, as JSON")
+    a = ap.parse_args(argv)
+    if a.cmd == "policy":
+        print(json.dumps(read_policy()))
+        return 0
+    if a.cmd == "status":
+        s = build_status()
+        if a.json:
+            print(json.dumps(s, indent=2))
+        else:
+            print_status(s)
+        return 0
+    if a.cmd == "tracks":
+        t = tracks_index()
+        if a.json:
+            print(json.dumps(t, indent=2))
+        else:
+            for x in t:
+                print(f"{x['label']:<30}" + (f"{x['version']}  {x['date'] or ''}" if x["available"] else "not available"))
+        return 0
+    if a.cmd == "apply":
+        if os.geteuid() != 0 and not ROOT:
+            print("horcrux-update-policy: apply must run as root", file=sys.stderr)
+            return 2
+        changed, n = write_mask(read_policy(), manual=a.manual)
+        print(f"mask {'rewritten' if changed else 'unchanged'}: {n} atom(s)")
+        return 0
+    if a.cmd == "gate":
+        return cmd_gate(a)
+    if a.cmd == "check":
+        return cmd_check(a)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

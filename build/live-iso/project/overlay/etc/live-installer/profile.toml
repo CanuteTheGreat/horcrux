@@ -38,6 +38,8 @@ occlumency_role = true
 kernel_line_choice = true
 kernel_line_state = "/var/lib/horcrux/kernel-line.json"
 kernel_line_pin = "horcrux-kernel-line"
+# update track + update policy (liveinst/updpolicy.py): a drop-in the installed system imports into its database on first use
+update_policy_file = "/etc/horcrux/autoupdate.conf.d/10-installer.conf"
 service_info = { podman = "Podman API socket (/run/podman/podman.sock; Podman itself is daemonless)", incus = "system-container and VM manager (Incus; initialised automatically on first boot)", libvirtd = "KVM/QEMU virtual machine manager (libvirt)" }
 # product-critical USE flags: the USE page refuses to change them (entries: "flag" or "category/package:flag")
 use_critical = ["app-emulation/libvirt:qemu", "app-emulation/qemu:kvm"]

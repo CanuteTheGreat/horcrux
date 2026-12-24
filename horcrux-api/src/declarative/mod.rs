@@ -172,6 +172,13 @@ pub struct SystemSpec {
     /// module). Absent = unmanaged.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kernel_line: Option<crate::api::system_admin::kernel_line::KernelLine>,
+    /// Which builds this machine follows: `stable`, `testing` or `daily`
+    /// (docs/UPDATE-POLICY.md). Absent = unmanaged. Changing the track never downgrades.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub update_track: Option<horcrux_core::update_policy::Track>,
+    /// What may be installed: `none`, `in-series` or `all`. Absent = unmanaged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub update_policy: Option<horcrux_core::update_policy::Updates>,
 }
 
 /// The Ceph release of this node.
@@ -593,6 +600,8 @@ pub struct Live {
     /// Scheduled backup jobs (empty without USE=backup).
     pub backup_jobs: Vec<BackupJobSpec>,
     pub kernel_line: crate::api::system_admin::kernel_line::KernelLine,
+    pub update_track: Option<horcrux_core::update_policy::Track>,
+    pub update_policy: Option<horcrux_core::update_policy::Updates>,
     /// installed Ceph major version (`None`: not installed)
     pub ceph_major: Option<u64>,
     /// the release the Ceph pin holds
@@ -1341,6 +1350,24 @@ pub fn plan(spec: &Spec, live: &Live, prune: bool) -> Plan {
         }
     }
 
+    // update track and policy (the settings page's two choices)
+    if let Some(sys) = spec.system.as_ref() {
+        let mut diffs = Vec::new();
+        if let (Some(w), Some(l)) = (sys.update_track, live.update_track) {
+            if w != l {
+                diffs.push(format!("update_track: {} -> {}", l.as_str(), w.as_str()));
+            }
+        }
+        if let (Some(w), Some(l)) = (sys.update_policy, live.update_policy) {
+            if w != l {
+                diffs.push(format!("update_policy: {} -> {}", l.as_str(), w.as_str()));
+            }
+        }
+        if !diffs.is_empty() {
+            creates.push(ch("system", "update_policy", Action::Update, diffs));
+        }
+    }
+
     // Ceph release: install / upgrade the packages, never a downgrade
     if let Some(c) = &spec.ceph {
         use crate::api::ceph_install::{parse_release, release_label, MAX_UPGRADE_SPAN};
@@ -1830,6 +1857,8 @@ pub fn export(live: &Live) -> Spec {
         }),
         system: Some(SystemSpec {
             kernel_line: Some(live.kernel_line),
+            update_track: live.update_track,
+            update_policy: live.update_policy,
         }),
         ceph: live.ceph_major.map(|m| CephSpec {
             release: crate::api::ceph_install::release_name(m)

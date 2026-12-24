@@ -12,5 +12,6 @@ pub mod features;
 pub mod logging;
 pub mod secrets;
 pub mod settings;
+pub mod update_policy;
 pub mod validation;
 pub mod web_settings;

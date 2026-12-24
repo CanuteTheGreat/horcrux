@@ -111,6 +111,10 @@ fn SettingsPage() -> impl IntoView {
                     </Card>
                 }.into_view(),
             }}
+            <Card title="Updates" icon="gear">
+                <p class="muted">"Which release track this machine follows and which updates it installs by itself (None, In-series, All) are kept in the database like the settings above."</p>
+                <a class="btn" href="/system/updates" data-testid="settings-updates-link">"Open the update settings"</a>
+            </Card>
         </div>
     }
 }

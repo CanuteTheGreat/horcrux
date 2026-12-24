@@ -57,6 +57,26 @@ struct Cli {
 }
 
 #[derive(Subcommand)]
+enum UpdatesCommands {
+    /// Track, policy, newest version of each track, installed build, last check and next run (the default)
+    Status {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Choose the track and/or what may be installed
+    Set {
+        /// stable (releases), testing (release candidates) or daily (main)
+        #[arg(long)]
+        track: Option<String>,
+        /// none (nothing is installed or checked automatically), in-series (only inside the installed series) or all
+        #[arg(long)]
+        updates: Option<String>,
+    },
+    /// Check now: sync the Horcrux overlay and show what an update would install (works under None)
+    Check,
+}
+
+#[derive(Subcommand)]
 enum Commands {
     /// Install Ceph, choose and upgrade its release
     Ceph {
@@ -226,6 +246,11 @@ enum Commands {
         /// Do not run the configuration merge afterwards
         #[arg(long)]
         no_config_merge: bool,
+    },
+    /// Update track and policy of this host: which builds it follows and what may be installed (works without the web service)
+    Updates {
+        #[command(subcommand)]
+        command: Option<UpdatesCommands>,
     },
     /// Generate shell completions
     Completions {
@@ -1473,6 +1498,16 @@ async fn main() -> Result<()> {
                 },
         } => return commands::update::config_merge(*dry_run, *revert, *status, *json),
         Commands::Update { no_config_merge } => return commands::update::update(*no_config_merge),
+        Commands::Updates { command } => {
+            return match command {
+                None => commands::update::updates_status(false),
+                Some(UpdatesCommands::Status { json }) => commands::update::updates_status(*json),
+                Some(UpdatesCommands::Set { track, updates }) => {
+                    commands::update::updates_set(track.as_deref(), updates.as_deref())
+                }
+                Some(UpdatesCommands::Check) => commands::update::updates_check(),
+            }
+        }
         _ => {}
     }
 
@@ -1605,7 +1640,9 @@ async fn main() -> Result<()> {
         Commands::Export { file } => {
             commands::declarative::export(&api_client, file.as_deref()).await?
         }
-        Commands::Config { .. } | Commands::Update { .. } => unreachable!("handled above"),
+        Commands::Config { .. } | Commands::Update { .. } | Commands::Updates { .. } => {
+            unreachable!("handled above")
+        }
         Commands::Completions { shell } => {
             generate_completions(shell);
         }

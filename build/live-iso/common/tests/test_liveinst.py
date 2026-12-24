@@ -241,6 +241,42 @@ class Answers(unittest.TestCase):
         self.assertEqual(S.default_config(FW)["update_channel"], "")     # no update_channels: nothing chosen, nothing written
         self.assertIsNotNone(S.updchan.problem(FW, "stable"))
 
+    def test_update_track_and_policy_from_answers_stage_and_dropin(self):
+        fw = dict(FW, update_policy_file="/etc/horcrux/autoupdate.conf.d/10-installer.conf", services=["x"], services_optional=[])
+        # new installs: Stable, In-series
+        d = S.default_config(fw)
+        self.assertEqual((d["update_track"], d["updates_policy"]), ("stable", "in-series"))
+        self.assertEqual((S.default_config(FW)["update_track"], S.default_config(FW)["updates_policy"]), ("", ""))
+        text = """
+            [global]
+            hostname = "fw.example.com"
+            root_password_hash = "$6$salt$%s"
+            [update]
+            track = "Daily"
+            updates = "None"
+        """ % ("a" * 86)
+        c = self.cfg(text, fw)
+        self.assertEqual((c["update_track"], c["updates_policy"]), ("daily", "none"))
+        self.assertEqual(S.updpolicy.problems(fw, c), [])
+        self.assertTrue(any("update track 'nightly'" in e for e in S.validate_config(fw, self.cfg(text.replace("Daily", "nightly"), fw))))
+        self.assertTrue(any("updates 'sometimes'" in e for e in S.validate_config(fw, self.cfg(text.replace("None", "sometimes"), fw))))
+        plain = self.cfg(text.replace('track = "Daily"', "").replace('updates = "None"', ""), fw)
+        self.assertEqual((plain["update_track"], plain["updates_policy"]), ("stable", "in-series"))
+        # a product without update_policy_file shows and writes nothing, and refuses a choice
+        self.assertTrue(S.updpolicy.problems(FW, {"update_track": "stable", "updates_policy": ""}))
+        # the drop-in the installed system imports
+        self.assertEqual(S.updpolicy.render(c).splitlines()[-2:], ["TRACK=daily", "UPDATES=none"])
+        # the services stage shows both fields in the documented order and commits them
+        ctx = ST.Ctx.__new__(ST.Ctx)
+        ctx.p, ctx.c = fw, dict(S._default_config(fw, "xfs", ""), services_off=[], update_track="stable", updates_policy="in-series")
+        st = ST.BY_ID["services"]
+        f = {x.key: x for x in st.fields(ctx)}
+        self.assertEqual([k for k, _ in f["update_track"].options], ["stable", "testing", "daily"])
+        self.assertEqual([k for k, _ in f["updates_policy"].options], ["in-series", "all", "none"])
+        self.assertIsNotNone(st.validate(ctx, {"update_track": "nightly"}))
+        st.commit(ctx, {"update_track": "testing", "updates_policy": "all"})
+        self.assertIn("Update track: testing, updates all", st.plan(ctx))
+
     def test_update_channel_toml(self):
         U = S.updchan
         shipped = '[system]\nhostname = "x"\n\n[update]\n# Where updates come from\n# channel = "stable"            # stable | testing\n# overlay_uri = "u"\n\n[dns]\nenabled = false\n'

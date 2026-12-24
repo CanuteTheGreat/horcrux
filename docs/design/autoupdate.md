@@ -72,7 +72,7 @@ run, `/var/lib/horcrux-autoupdate/failed` (removed by the next good run). Logs: 
 wire it into a health check or a Rustinion custom check. Nothing is mailed.
 
 ## Config
-`/etc/horcrux/autoupdate.conf` (all optional; see the file). `ENABLED=no` turns it off. Machine-specific values belong in a private overlay, not here.
+`/etc/horcrux/autoupdate.conf` (all optional; see the file). `ENABLED=no` is read as `UPDATES=none`. Which builds to follow (`TRACK`) and what may be installed (`UPDATES`) are two settings kept in the database and edited with `horcrux updates` or System > Updates; the engine `horcrux-update-policy` turns them into Portage masks, so a hand-run `emerge @world` follows them too (docs/UPDATE-POLICY.md, "Tracks and the update policy"). Machine-specific values belong in a private overlay, not here.
 
 ## Tests
 `gentoo/sys-apps/horcrux-autoupdate/tests` (unit, no Portage; fake /proc + cgroup trees for the restart step) and `tools/vmtest/scenarios/autoupdate_incus_openrc.py` (a fake incus upgraded under the real OpenRC restart semantics: exec breaks, restart keeps every instance PID, exec proven, lxcfs untouched) and `tools/vmtest/scenarios/autoupdate_openrc.py` (OpenRC guest, real KVM: run, lock, failed marker, reboot marker, crond trigger, with stand-in portage tools). The restart step is also exercised on a real installed host in `tools/vmtest/scenarios/host_shutdown_save.py` (a running VM keeps its QEMU process and memory across the restart, OpenRC and systemd). The systemd units are checked by `gentoo/ci/check-init-parity.py` and `systemd-analyze`.

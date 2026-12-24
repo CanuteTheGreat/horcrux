@@ -14,6 +14,7 @@
 //!   upgrade / upgrade-all / bulk-install / update (long ones run as tasks)
 //! * `GET /api/system/reboot-required`       newer kernel installed than running, or updater-recorded reasons
 //! * `GET|PUT /api/system/kernel-line`, `POST .../kernel-line/apply` (default | newest kernel line)
+//! * `GET|PUT /api/system/updates/policy`, `GET .../updates/status` (track + updates policy: None / In-series / All)
 //! * `GET /api/system/versions`               kernel, QEMU, Incus, LXC, OpenZFS, Ceph on this node
 //! * `GET /api/system/boot-environments`, snapshot / pin / rollback / activate / destroy (ZFS boot environments)
 //! * `GET /api/system/diagnostics`, `POST .../tests/:name`, `.../tests/run-all`,
@@ -36,6 +37,7 @@ pub mod packages;
 pub mod portage_tree;
 pub mod reboot_required;
 pub mod services;
+pub mod update_policy;
 pub mod versions;
 
 pub fn routes(state: &Arc<AppState>) -> Router<Arc<AppState>> {
@@ -45,6 +47,7 @@ pub fn routes(state: &Arc<AppState>) -> Router<Arc<AppState>> {
         .merge(logs::routes())
         .merge(packages::routes())
         .merge(kernel_line::routes())
+        .merge(update_policy::routes())
         .merge(versions::routes())
         .merge(boot_environments::routes())
         .merge(reboot_required::routes())

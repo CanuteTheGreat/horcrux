@@ -45,6 +45,14 @@ pub async fn gather(state: &Arc<AppState>) -> Live {
             .ok()
             .and_then(|t| serde_json::from_str(&t).ok()),
         kernel_line: crate::api::system_admin::kernel_line::load().line,
+        update_track: crate::api::system_admin::update_policy::load(&state.database)
+            .await
+            .ok()
+            .map(|p| p.track),
+        update_policy: crate::api::system_admin::update_policy::load(&state.database)
+            .await
+            .ok()
+            .map(|p| p.updates),
         ceph_major: ceph.installed_major,
         ceph_pinned: ceph.pinned,
         ceph_available: ceph.releases.iter().map(|r| r.major).collect(),
@@ -210,6 +218,26 @@ async fn run_change(
     match (c.kind.as_str(), c.action) {
         (_, Action::Blocked) => Err(c.details.join("; ")),
 
+        ("system", Action::Update) if c.name == "update_policy" => {
+            let sys = spec.system.as_ref().ok_or("not in spec")?;
+            let req = crate::api::system_admin::update_policy::SetReq {
+                track: sys.update_track.map(|t| t.as_str().to_string()),
+                updates: sys.update_policy.map(|u| u.as_str().to_string()),
+            };
+            let (p, mask) = crate::api::system_admin::update_policy::set(
+                &state.database,
+                &req,
+                "declarative",
+                "declarative",
+            )
+            .await
+            .map_err(api)?;
+            Ok(Some(format!(
+                "update setting saved: track {}, updates {} ({mask})",
+                p.track.as_str(),
+                p.updates.as_str()
+            )))
+        }
         ("system", Action::Update) => {
             use crate::api::system_admin::kernel_line as kl;
             let line = spec
