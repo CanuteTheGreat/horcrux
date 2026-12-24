@@ -155,7 +155,7 @@ mod tests {
             );
         }
         assert!(
-            resolve("/vms").is_none(),
+            resolve("/system/config").is_none(),
             "classic pages are not v2 pages until a lane ports them"
         );
     }

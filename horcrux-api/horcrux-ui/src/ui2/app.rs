@@ -84,13 +84,15 @@ pub fn App2() -> impl IntoView {
 fn Root() -> impl IntoView {
     links::install_nav();
     let loc = use_location();
-    let on_login = Signal::derive(move || loc.pathname.get() == "/login");
+    // a memo: a plain derived signal would re-run this view (and re-create the session, the live poll and the shell) on EVERY
+    // navigation, not only when the page enters or leaves /login
+    let on_login = create_memo(move |_| loc.pathname.get() == "/login");
     view! {
         <div class="appwrap" data-testid="ui2">
             {move || if on_login.get() {
                 view! { <Page/> }.into_view()
             } else {
-                view! { <Gate open=on_login><Authed/></Gate> }.into_view()
+                view! { <Gate open=Signal::from(on_login)><Authed/></Gate> }.into_view()
             }}
         </div>
     }

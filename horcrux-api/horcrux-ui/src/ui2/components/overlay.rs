@@ -7,11 +7,11 @@ use leptos::*;
 #[component]
 pub fn Overlays() -> impl IntoView {
     let ui = use_ui();
-    // close the menu on any click outside it
+    // close the menu on any click outside it (the click that opens a menu comes from a menu button and must not close it again)
     let _h = window_event_listener(ev::click, move |e| {
         if ui.menu.get_untracked().is_some() {
             let inside = event_target::<web_sys::Element>(&e)
-                .closest(".menu")
+                .closest(".menu, [aria-haspopup=menu]")
                 .ok()
                 .flatten()
                 .is_some();
