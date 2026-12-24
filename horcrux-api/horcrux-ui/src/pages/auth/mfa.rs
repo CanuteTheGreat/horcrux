@@ -208,7 +208,7 @@ pub fn MfaPage() -> impl IntoView {
                 {move || removing.get().map(|_| view! {
                     <form class="inline-form" on:submit=confirm_remove>
                         <label for="mfa-remove-proof">"Confirm with a current code or your password"</label>
-                        <input type="password" id="mfa-remove-proof" required
+                        <input type="password" autocomplete="current-password" id="mfa-remove-proof" required
                             on:input=move |ev| set_proof.set(event_target_value(&ev)) prop:value=proof/>
                         <button type="submit" class="btn btn-danger">"Remove"</button>
                         <button type="button" class="btn" on:click=move |_| set_removing.set(None)>"Cancel"</button>

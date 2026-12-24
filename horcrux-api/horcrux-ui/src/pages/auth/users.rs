@@ -727,7 +727,7 @@ where
                     <div class="form-group">
                         <label for="password">"Password *"</label>
                         <input
-                            type="password"
+                            type="password" autocomplete="new-password"
                             id="password"
                             prop:value=move || password.get()
                             on:input=move |ev| set_password.set(event_target_value(&ev))
@@ -739,7 +739,7 @@ where
                     <div class="form-group">
                         <label for="confirm-password">"Confirm Password *"</label>
                         <input
-                            type="password"
+                            type="password" autocomplete="new-password"
                             id="confirm-password"
                             prop:value=move || confirm_password.get()
                             on:input=move |ev| set_confirm_password.set(event_target_value(&ev))

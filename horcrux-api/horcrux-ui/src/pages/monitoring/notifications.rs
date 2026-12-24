@@ -541,7 +541,7 @@ pub fn NotificationsPage() -> impl IntoView {
                                                 <div class="form-group">
                                                     <label>"Password"</label>
                                                     <input
-                                                        type="password"
+                                                        type="password" autocomplete="new-password"
                                                         prop:value=form_smtp_password
                                                         on:input=move |ev| set_form_smtp_password.set(event_target_value(&ev))
                                                         placeholder="SMTP password"
@@ -650,7 +650,7 @@ pub fn NotificationsPage() -> impl IntoView {
                                             <div class="form-group">
                                                 <label>"Routing Key"</label>
                                                 <input
-                                                    type="text"
+                                                    type="password" autocomplete="new-password"
                                                     prop:value=form_pagerduty_routing_key
                                                     on:input=move |ev| set_form_pagerduty_routing_key.set(event_target_value(&ev))
                                                     placeholder="Integration routing key"

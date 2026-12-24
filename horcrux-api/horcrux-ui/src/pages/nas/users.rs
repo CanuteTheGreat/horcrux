@@ -213,7 +213,7 @@ pub fn UsersPage() -> impl IntoView {
                                     </div>
                                     <div class="form-group">
                                         <label for="nas-user-password">"Password"</label>
-                                        <input id="nas-user-password" type="password" name="password" required />
+                                        <input id="nas-user-password" type="password" autocomplete="new-password" name="password" required />
                                     </div>
                                     <div class="form-group">
                                         <label for="nas-user-primary-group">"Primary Group"</label>

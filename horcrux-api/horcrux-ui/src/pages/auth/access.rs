@@ -197,7 +197,6 @@ fn realm_template(t: &str) -> String {
   "base_dn": "ou=people,dc=example,dc=org",
   "user_attr": "uid",
   "bind_dn": null,
-  "bind_password": null,
   "autocreate": true
 }"#
         }
@@ -214,7 +213,6 @@ fn realm_template(t: &str) -> String {
             r#"{
   "issuer_url": "https://idp.example.org/realms/horcrux",
   "client_id": "horcrux",
-  "client_secret": "",
   "username_claim": "sub",
   "autocreate": true
 }"#
@@ -233,6 +231,8 @@ pub fn RealmsPage() -> impl IntoView {
     let (name, set_name) = create_signal(String::new());
     let (rtype, set_rtype) = create_signal("ldap".to_string());
     let (config, set_config) = create_signal(realm_template("ldap"));
+    // The bind password / client secret is typed in a masked field, never in the settings JSON.
+    let (realm_secret, set_realm_secret) = create_signal(String::new());
     let (comment, set_comment) = create_signal(String::new());
     let (default_group, set_default_group) = create_signal(String::new());
     let (tfa, set_tfa) = create_signal(false);
@@ -252,13 +252,24 @@ pub fn RealmsPage() -> impl IntoView {
     let create = move |ev: ev::SubmitEvent| {
         ev.prevent_default();
         set_error.set(None);
-        let cfg: serde_json::Value = match serde_json::from_str(&config.get()) {
+        let mut cfg: serde_json::Value = match serde_json::from_str(&config.get()) {
             Ok(v) => v,
             Err(e) => {
                 set_error.set(Some(format!("settings are not valid JSON: {}", e)));
                 return;
             }
         };
+        let secret = realm_secret.get();
+        if !secret.is_empty() {
+            let field = if rtype.get() == "openid" {
+                "client_secret"
+            } else {
+                "bind_password"
+            };
+            if let Some(o) = cfg.as_object_mut() {
+                o.insert(field.into(), serde_json::Value::String(secret));
+            }
+        }
         let r = Realm {
             name: name.get(),
             realm_type: rtype.get(),
@@ -350,7 +361,7 @@ pub fn RealmsPage() -> impl IntoView {
             <div class="inline-form">
                 <label for="realm-test-user">"Test login (optional): "</label>
                 <input type="text" aria-label="Test login user" placeholder="user" id="realm-test-user" on:input=move |ev| set_test_user.set(event_target_value(&ev))/>
-                <input type="password" aria-label="Test login password" placeholder="password" id="realm-test-password" on:input=move |ev| set_test_pw.set(event_target_value(&ev))/>
+                <input type="password" autocomplete="new-password" aria-label="Test login password" placeholder="password" id="realm-test-password" on:input=move |ev| set_test_pw.set(event_target_value(&ev))/>
             </div>
 
             <section class="card">
@@ -365,6 +376,7 @@ pub fn RealmsPage() -> impl IntoView {
                         <select id="realm-type" on:change=move |ev| {
                             let t = event_target_value(&ev);
                             set_config.set(realm_template(&t));
+                            set_realm_secret.set(String::new());
                             set_rtype.set(t);
                         }>
                             <option value="ldap">"LDAP"</option>
@@ -377,6 +389,20 @@ pub fn RealmsPage() -> impl IntoView {
                         <label for="realm-config">"Settings (JSON)"</label>
                         <textarea id="realm-config" rows="10" on:input=move |ev| set_config.set(event_target_value(&ev)) prop:value=config></textarea>
                     </div>
+                    {move || {
+                        let label = match rtype.get().as_str() {
+                            "openid" => "Client secret",
+                            "ldap" => "Bind password (optional)",
+                            _ => "",
+                        };
+                        (!label.is_empty()).then(|| view! {
+                            <div class="form-group">
+                                <label for="realm-secret">{label}</label>
+                                <input type="password" id="realm-secret" autocomplete="new-password"
+                                    on:input=move |ev| set_realm_secret.set(event_target_value(&ev)) prop:value=realm_secret/>
+                            </div>
+                        })
+                    }}
                     <div class="form-group">
                         <label for="realm-comment">"Comment (shown on the login page)"</label>
                         <input type="text" id="realm-comment" on:input=move |ev| set_comment.set(event_target_value(&ev)) prop:value=comment/>

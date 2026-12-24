@@ -153,7 +153,7 @@ pub fn HaFailoverPage() -> impl IntoView {
                                     prop:value=j_peer on:input=move |e| set_j_peer.set(event_target_value(&e))/></div>
                                 <div class="form-group"><label for="fo-join-user">"Administrator user"</label><input id="fo-join-user" class="border p-2 w-full" placeholder="admin"
                                     prop:value=j_user on:input=move |e| set_j_user.set(event_target_value(&e))/></div>
-                                <div class="form-group"><label for="fo-join-password">"Password"</label><input id="fo-join-password" class="border p-2 w-full" type="password"
+                                <div class="form-group"><label for="fo-join-password">"Password"</label><input id="fo-join-password" class="border p-2 w-full" type="password" autocomplete="new-password"
                                     data-testid="cluster-join-password"
                                     prop:value=j_pass on:input=move |e| set_j_pass.set(event_target_value(&e))/></div>
                                 <div class="form-group"><label for="fo-join-address">"This node's address"</label><input id="fo-join-address" class="border p-2 w-full" placeholder="10.0.0.12"
@@ -203,7 +203,7 @@ pub fn HaFailoverPage() -> impl IntoView {
                     </select></div>
                     <div class="form-group"><label for="fo-fence-address">"BMC / PDU address"</label><input id="fo-fence-address" class="border p-2" placeholder="10.0.1.5" data-testid="fence-address" prop:value=f_addr on:input=move |e| set_f_addr.set(event_target_value(&e))/></div>
                     <div class="form-group"><label for="fo-fence-user">"User"</label><input id="fo-fence-user" class="border p-2" placeholder="admin" prop:value=f_user on:input=move |e| set_f_user.set(event_target_value(&e))/></div>
-                    <div class="form-group"><label for="fo-fence-password">"Password"</label><input id="fo-fence-password" class="border p-2" type="password" prop:value=f_pass on:input=move |e| set_f_pass.set(event_target_value(&e))/></div>
+                    <div class="form-group"><label for="fo-fence-password">"Password"</label><input id="fo-fence-password" class="border p-2" type="password" autocomplete="new-password" prop:value=f_pass on:input=move |e| set_f_pass.set(event_target_value(&e))/></div>
                 </div>
                 <button class="mt-2 bg-blue-600 text-white px-4 py-2 rounded" data-testid="fence-add" on:click=do_add_device>"Add fencing device"</button>
             </section>

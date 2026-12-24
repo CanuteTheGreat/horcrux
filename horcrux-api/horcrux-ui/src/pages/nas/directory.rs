@@ -284,7 +284,7 @@ fn LdapPanel() -> impl IntoView {
                             <div class="form-group">
                                 <label>"Bind Password"</label>
                                 <input
-                                    type="password"
+                                    type="password" autocomplete="new-password"
                                     prop:value=move || bind_password.get()
                                     on:input=move |e| set_bind_password.set(event_target_value(&e))
                                 />
@@ -690,7 +690,7 @@ fn AdPanel() -> impl IntoView {
                             <div class="form-group">
                                 <label>"Password"</label>
                                 <input
-                                    type="password"
+                                    type="password" autocomplete="new-password"
                                     prop:value=move || password.get()
                                     on:input=move |e| set_password.set(event_target_value(&e))
                                 />

@@ -553,7 +553,7 @@ pub fn SecretsPage() -> impl IntoView {
                                                         "Password"
                                                     </label>
                                                     <input
-                                                        type="password"
+                                                        type="password" autocomplete="new-password"
                                                         placeholder="password"
                                                         prop:value=move || docker_password.get()
                                                         on:input=move |ev| set_docker_password.set(event_target_value(&ev))
@@ -604,7 +604,7 @@ pub fn SecretsPage() -> impl IntoView {
                                                             "Value"
                                                         </label>
                                                         <input
-                                                            type="password"
+                                                            type="password" autocomplete="new-password"
                                                             placeholder="password"
                                                             prop:value=move || data_value.get()
                                                             on:input=move |ev| set_data_value.set(event_target_value(&ev))
@@ -745,7 +745,7 @@ pub fn SecretsPage() -> impl IntoView {
                                                     "Value"
                                                 </label>
                                                 <input
-                                                    type="password"
+                                                    type="password" autocomplete="new-password"
                                                     placeholder="value"
                                                     prop:value=move || data_value.get()
                                                     on:input=move |ev| set_data_value.set(event_target_value(&ev))

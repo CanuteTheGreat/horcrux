@@ -205,14 +205,14 @@ pub fn MetricServersPage() -> impl IntoView {
                                 <label>"User"</label>
                                 <input id="ms-username" type="text" prop:value=move || get(|s| s.username.clone()) on:input=move |ev| set(|s, v| s.username = v, event_target_value(&ev))/>
                                 <label>"Password"</label>
-                                <input id="ms-password" type="password" prop:value=move || get(|s| s.password.clone()) on:input=move |ev| set(|s, v| s.password = v, event_target_value(&ev))/>
+                                <input id="ms-password" type="password" autocomplete="new-password" prop:value=move || get(|s| s.password.clone()) on:input=move |ev| set(|s, v| s.password = v, event_target_value(&ev))/>
                             }>
                                 <label>"Organization"</label>
                                 <input id="ms-org" type="text" prop:value=move || get(|s| s.organization.clone()) on:input=move |ev| set(|s, v| s.organization = v, event_target_value(&ev))/>
                                 <label>"Bucket"</label>
                                 <input id="ms-bucket" type="text" prop:value=move || get(|s| s.bucket.clone()) on:input=move |ev| set(|s, v| s.bucket = v, event_target_value(&ev))/>
                                 <label>"Token"</label>
-                                <input id="ms-token" type="password" prop:value=move || get(|s| s.token.clone()) on:input=move |ev| set(|s, v| s.token = v, event_target_value(&ev))/>
+                                <input id="ms-token" type="password" autocomplete="new-password" prop:value=move || get(|s| s.token.clone()) on:input=move |ev| set(|s, v| s.token = v, event_target_value(&ev))/>
                             </Show>
                         </div>
                     </Show>
