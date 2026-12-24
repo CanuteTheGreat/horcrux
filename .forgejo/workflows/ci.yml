@@ -297,7 +297,7 @@ jobs:
     # linux-any: arch-independent (fmt/clippy/cargo check/audit/wasm), served by the arm64 hosts and
     # the x86 linux-cross slots (ctg-infrastructure ci-runners). Cache keys carry runner.arch.
     runs-on: linux-any
-    timeout-minutes: 45  # a hung job must fail, not hold the serialized main queue (run 15251: Test hung 2.5 h; green Test ~40 min)
+    timeout-minutes: 170  # runner limit is 3 h; no fixed short cap (time limits inside tests scale with host load): ci/job-stall-guard.sh ends a job with no progress for 20 min
     # Pin to a multi-arch tag (not a single-platform sha256 digest) so
     # this job succeeds regardless of which x86_64-labeled runner picks
     # it up. Confirmed 2026-10-04: a second runner registered under the
@@ -312,6 +312,8 @@ jobs:
     container: catthehacker/ubuntu:act-26.04
     steps:
       - uses: actions/checkout@v4
+      - name: Job stall guard (no output, CPU or file change for 20 min ends the job, naming the last step)
+        run: bash "$GITHUB_WORKSPACE/ci/job-stall-guard.sh" start
 
       - name: Memory probe start
         run: bash "$GITHUB_WORKSPACE/ci/mem-probe.sh" start
@@ -391,6 +393,9 @@ jobs:
       - name: Memory probe report
         if: always()
         run: bash "$GITHUB_WORKSPACE/ci/mem-probe.sh" report
+      - name: Job stall guard report
+        if: always()
+        run: bash "$GITHUB_WORKSPACE/ci/job-stall-guard.sh" report
 
   build-api:
     name: Build test binaries (API + integration suite, once)
@@ -409,12 +414,14 @@ jobs:
       options: --memory=7g --memory-swap=7g --cpus=3 --security-opt apparmor=unconfined
     needs: [plan]
     if: needs.plan.outputs.dup != 'true' && needs.plan.outputs.rust != 'false' && needs.plan.outputs.tier != 'light'
-    timeout-minutes: 60
+    timeout-minutes: 170  # runner limit is 3 h; a stalled job is ended by ci/job-stall-guard.sh, not by a clock
     env:
       CARGO_BUILD_JOBS: "2"
       HX_RUN_TAG: ${{ github.run_id }}-${{ github.job }}-${{ github.run_attempt }}   # run-scoped sibling container/network/volume names: exact cleanup, no collision with other jobs
     steps:
       - uses: actions/checkout@v4
+      - name: Job stall guard (no output, CPU or file change for 20 min ends the job, naming the last step)
+        run: bash "$GITHUB_WORKSPACE/ci/job-stall-guard.sh" start
 
       - name: Memory probe start
         run: bash "$GITHUB_WORKSPACE/ci/mem-probe.sh" start
@@ -509,6 +516,9 @@ jobs:
       - name: Memory probe report
         if: always()
         run: bash "$GITHUB_WORKSPACE/ci/mem-probe.sh" report
+      - name: Job stall guard report
+        if: always()
+        run: bash "$GITHUB_WORKSPACE/ci/job-stall-guard.sh" report
 
   build-ws:
     name: Build test binaries (workspace, once)
@@ -526,12 +536,14 @@ jobs:
       options: --memory=7g --memory-swap=7g --cpus=3 --security-opt apparmor=unconfined
     needs: [plan]
     if: needs.plan.outputs.dup != 'true' && needs.plan.outputs.rust != 'false' && needs.plan.outputs.tier != 'light'
-    timeout-minutes: 60
+    timeout-minutes: 170  # runner limit is 3 h; a stalled job is ended by ci/job-stall-guard.sh, not by a clock
     env:
       CARGO_BUILD_JOBS: "2"
       HX_RUN_TAG: ${{ github.run_id }}-${{ github.job }}-${{ github.run_attempt }}   # run-scoped sibling container/network/volume names: exact cleanup, no collision with other jobs
     steps:
       - uses: actions/checkout@v4
+      - name: Job stall guard (no output, CPU or file change for 20 min ends the job, naming the last step)
+        run: bash "$GITHUB_WORKSPACE/ci/job-stall-guard.sh" start
 
       - name: Memory probe start
         run: bash "$GITHUB_WORKSPACE/ci/mem-probe.sh" start
@@ -625,6 +637,9 @@ jobs:
       - name: Memory probe report
         if: always()
         run: bash "$GITHUB_WORKSPACE/ci/mem-probe.sh" report
+      - name: Job stall guard report
+        if: always()
+        run: bash "$GITHUB_WORKSPACE/ci/job-stall-guard.sh" report
 
   unit:
     name: Unit tests (horcrux-api lib + bins, all features and no default features)
@@ -642,12 +657,14 @@ jobs:
       options: --memory=7g --memory-swap=7g --cpus=3 --security-opt apparmor=unconfined
     needs: [plan]
     if: needs.plan.outputs.dup != 'true' && needs.plan.outputs.rust != 'false' && needs.plan.outputs.tier != 'light'
-    timeout-minutes: 60
+    timeout-minutes: 170  # runner limit is 3 h; a stalled job is ended by ci/job-stall-guard.sh, not by a clock
     env:
       CARGO_BUILD_JOBS: "2"
       HX_RUN_TAG: ${{ github.run_id }}-${{ github.job }}-${{ github.run_attempt }}   # run-scoped sibling container/network/volume names: exact cleanup, no collision with other jobs
     steps:
       - uses: actions/checkout@v4
+      - name: Job stall guard (no output, CPU or file change for 20 min ends the job, naming the last step)
+        run: bash "$GITHUB_WORKSPACE/ci/job-stall-guard.sh" start
 
       - name: Memory probe start
         run: bash "$GITHUB_WORKSPACE/ci/mem-probe.sh" start
@@ -763,6 +780,9 @@ jobs:
       - name: Memory probe report
         if: always()
         run: bash "$GITHUB_WORKSPACE/ci/mem-probe.sh" report
+      - name: Job stall guard report
+        if: always()
+        run: bash "$GITHUB_WORKSPACE/ci/job-stall-guard.sh" report
 
   test-shards:
     name: Test shard ${{ matrix.shard }}
@@ -781,7 +801,7 @@ jobs:
       options: --memory=7g --memory-swap=7g --cpus=3 --security-opt apparmor=unconfined
     needs: [plan, build-api, build-ws]
     if: needs.plan.outputs.dup != 'true' && needs.plan.outputs.rust != 'false' && needs.plan.outputs.tier != 'light'
-    timeout-minutes: 60
+    timeout-minutes: 170  # runner limit is 3 h; a stalled job is ended by ci/job-stall-guard.sh, not by a clock
     strategy:
       fail-fast: false
       matrix:
@@ -791,6 +811,8 @@ jobs:
       HX_RUN_TAG: ${{ github.run_id }}-${{ github.job }}-${{ matrix.shard }}-${{ github.run_attempt }}   # run-scoped sibling container/network/volume names: exact cleanup, no collision with other jobs
     steps:
       - uses: actions/checkout@v4
+      - name: Job stall guard (no output, CPU or file change for 20 min ends the job, naming the last step)
+        run: bash "$GITHUB_WORKSPACE/ci/job-stall-guard.sh" start
 
       - name: Memory probe start
         run: bash "$GITHUB_WORKSPACE/ci/mem-probe.sh" start
@@ -1312,6 +1334,9 @@ jobs:
         run: bash "$GITHUB_WORKSPACE/ci/mem-probe.sh" report
 
   # Aggregator: keeps the job name "Test" (commit-status context "CI / Test (...)", ci-wait --job ^Test$, main-guard, the plan's dup check).
+      - name: Job stall guard report
+        if: always()
+        run: bash "$GITHUB_WORKSPACE/ci/job-stall-guard.sh" report
   test:
     name: Test
     runs-on: linux-any
@@ -1331,7 +1356,7 @@ jobs:
     # ~2x a green Build (17-23 min on main run 32161): a hung job must fail,
     # not hold the serialized main queue, but a busy cross runner took 29-30 min
     # for both matrix legs of one run and 30 cut a working build off mid-compile.
-    timeout-minutes: 45
+    timeout-minutes: 170  # runner limit is 3 h; a stalled job is ended by ci/job-stall-guard.sh, not by a clock
     # Pin to a multi-arch tag (not a single-platform sha256 digest) so
     # this job succeeds regardless of which x86_64-labeled runner picks
     # it up. Confirmed 2026-10-04: a second runner registered under the
@@ -1357,6 +1382,8 @@ jobs:
             features: "default"
     steps:
       - uses: actions/checkout@v4
+      - name: Job stall guard (no output, CPU or file change for 20 min ends the job, naming the last step)
+        run: bash "$GITHUB_WORKSPACE/ci/job-stall-guard.sh" start
 
       - name: Memory probe start
         run: bash "$GITHUB_WORKSPACE/ci/mem-probe.sh" start
@@ -1435,6 +1462,9 @@ jobs:
       - name: Memory probe report
         if: always()
         run: bash "$GITHUB_WORKSPACE/ci/mem-probe.sh" report
+      - name: Job stall guard report
+        if: always()
+        run: bash "$GITHUB_WORKSPACE/ci/job-stall-guard.sh" report
 
   build-ui:
     name: Build Web UI
@@ -1457,6 +1487,8 @@ jobs:
     needs: check
     steps:
       - uses: actions/checkout@v4
+      - name: Job stall guard (no output, CPU or file change for 20 min ends the job, naming the last step)
+        run: bash "$GITHUB_WORKSPACE/ci/job-stall-guard.sh" start
 
       - name: Memory probe start
         run: bash "$GITHUB_WORKSPACE/ci/mem-probe.sh" start
@@ -1526,6 +1558,9 @@ jobs:
       - name: Memory probe report
         if: always()
         run: bash "$GITHUB_WORKSPACE/ci/mem-probe.sh" report
+      - name: Job stall guard report
+        if: always()
+        run: bash "$GITHUB_WORKSPACE/ci/job-stall-guard.sh" report
 
   security-audit:
     name: Security Audit
@@ -1647,7 +1682,7 @@ jobs:
   gentoo-docker-build:
     name: Gentoo Docker Build
     runs-on: linux-cross-x86_64
-    timeout-minutes: 100  # a hung job must fail, not hold the serialized main queue (run 15251: Test hung 2.5 h; green Test ~40 min)
+    timeout-minutes: 170  # runner limit is 3 h; no fixed short cap (time limits inside tests scale with host load): ci/job-stall-guard.sh ends a job with no progress for 20 min
     # Pin to a multi-arch tag (not a single-platform sha256 digest) so
     # this job succeeds regardless of which x86_64-labeled runner picks
     # it up. Confirmed 2026-10-04: a second runner registered under the
@@ -1664,6 +1699,8 @@ jobs:
     if: needs.plan.outputs.heavy == 'true' && needs.plan.outputs.dup != 'true' && needs.plan.outputs.tier != 'light'
     steps:
       - uses: actions/checkout@v4
+      - name: Job stall guard (no output, CPU or file change for 20 min ends the job, naming the last step)
+        run: bash "$GITHUB_WORKSPACE/ci/job-stall-guard.sh" start
 
       - name: Build Gentoo/Portage image
         # The Dockerfile's default HORCRUX_USE ("qemu cli monitoring systemd
@@ -1777,18 +1814,23 @@ jobs:
         run: |
           docker rm -fv "horcrux-smoke-${{ github.run_id }}-${{ github.run_attempt }}" >/dev/null 2>&1 || true
           docker rmi horcrux/api:${{ github.sha }} >/dev/null 2>&1 || true   # layers stay in the (capped) BuildKit cache
+      - name: Job stall guard report
+        if: always()
+        run: bash "$GITHUB_WORKSPACE/ci/job-stall-guard.sh" report
 
   use-features:
     name: USE-flag feature builds
     # linux-any: arch-independent (fmt/clippy/cargo check/audit/wasm), served by the arm64 hosts and
     # the x86 linux-cross slots (ctg-infrastructure ci-runners). Cache keys carry runner.arch.
     runs-on: linux-any
-    timeout-minutes: 45  # a hung job must fail, not hold the serialized main queue (run 15251: Test hung 2.5 h; green Test ~40 min)
+    timeout-minutes: 170  # runner limit is 3 h; no fixed short cap (time limits inside tests scale with host load): ci/job-stall-guard.sh ends a job with no progress for 20 min
     container: catthehacker/ubuntu:act-26.04
     needs: [check, plan]
     if: needs.plan.outputs.heavy == 'true' && needs.plan.outputs.dup != 'true' && needs.plan.outputs.tier != 'light'
     steps:
       - uses: actions/checkout@v4
+      - name: Job stall guard (no output, CPU or file change for 20 min ends the job, naming the last step)
+        run: bash "$GITHUB_WORKSPACE/ci/job-stall-guard.sh" start
 
       - name: Memory probe start
         run: bash "$GITHUB_WORKSPACE/ci/mem-probe.sh" start
@@ -1879,6 +1921,9 @@ jobs:
       - name: Memory probe report
         if: always()
         run: bash "$GITHUB_WORKSPACE/ci/mem-probe.sh" report
+      - name: Job stall guard report
+        if: always()
+        run: bash "$GITHUB_WORKSPACE/ci/job-stall-guard.sh" report
 
   ui-e2e:
     name: UI E2E part ${{ matrix.part }}
@@ -1888,7 +1933,7 @@ jobs:
     # the landing run's critical path.
     needs: [plan]
     if: needs.plan.outputs.dup != 'true' && needs.plan.outputs.app != 'false' && needs.plan.outputs.tier != 'light'
-    timeout-minutes: 60  # part a (data steps + crawl) ~30 min, part b ~20 min; was one 55-68 min job (clipped at 90 on loaded runners)
+    timeout-minutes: 170  # runner limit is 3 h; no fixed short cap (time limits inside tests scale with host load): ci/job-stall-guard.sh ends a job with no progress for 20 min
     strategy:
       fail-fast: false
       matrix:
@@ -1898,6 +1943,8 @@ jobs:
       E2E_FLAKY_FILE: /tmp/e2e-flaky.txt   # e2e sections that needed their second try (ui_e2e.py, dashboard_links_e2e.py): listed below, never hidden
     steps:
       - uses: actions/checkout@v4
+      - name: Job stall guard (no output, CPU or file change for 20 min ends the job, naming the last step)
+        run: bash "$GITHUB_WORKSPACE/ci/job-stall-guard.sh" start
 
       - name: Memory probe start
         run: bash "$GITHUB_WORKSPACE/ci/mem-probe.sh" start
@@ -2303,6 +2350,9 @@ jobs:
         run: bash "$GITHUB_WORKSPACE/ci/mem-probe.sh" report
 
   # Aggregator: keeps the job name "UI E2E (browser)" that ci-wait, the landing train and main-guard look at.
+      - name: Job stall guard report
+        if: always()
+        run: bash "$GITHUB_WORKSPACE/ci/job-stall-guard.sh" report
   ui-e2e-gate:
     name: UI E2E (browser)
     runs-on: linux-any
@@ -2327,9 +2377,11 @@ jobs:
     # is short on its own.
     needs: [check, plan]
     if: needs.plan.outputs.heavy == 'true' && needs.plan.outputs.dup != 'true' && needs.plan.outputs.tier != 'light'
-    timeout-minutes: 120
+    timeout-minutes: 170  # runner limit is 3 h; a stalled job is ended by ci/job-stall-guard.sh, not by a clock
     steps:
       - uses: actions/checkout@v4
+      - name: Job stall guard (no output, CPU or file change for 20 min ends the job, naming the last step)
+        run: bash "$GITHUB_WORKSPACE/ci/job-stall-guard.sh" start
 
       - name: Ebuild phases for contrasting USE sets
         # See gentoo/ci/use-matrix.sh: runs `ebuild horcrux-9999.ebuild
@@ -2356,6 +2408,9 @@ jobs:
       - name: Remove this run's image
         if: always()
         run: docker rmi horcrux/use-matrix:${{ github.sha }} >/dev/null 2>&1 || true
+      - name: Job stall guard report
+        if: always()
+        run: bash "$GITHUB_WORKSPACE/ci/job-stall-guard.sh" report
 
   ui-theme:
     name: Web UI theme (light/dark)
@@ -2376,11 +2431,13 @@ jobs:
     container: catthehacker/ubuntu:act-26.04
     needs: plan
     if: needs.plan.outputs.client == 'true' && needs.plan.outputs.dup != 'true' && needs.plan.outputs.tier != 'light'
-    timeout-minutes: 60
+    timeout-minutes: 170  # runner limit is 3 h; a stalled job is ended by ci/job-stall-guard.sh, not by a clock
     env:
       CARGO_BUILD_JOBS: "3"
     steps:
       - uses: actions/checkout@v4
+      - name: Job stall guard (no output, CPU or file change for 20 min ends the job, naming the last step)
+        run: bash "$GITHUB_WORKSPACE/ci/job-stall-guard.sh" start
       - name: Install Rust toolchain
         uses: https://github.com/dtolnay/rust-toolchain@stable
       - name: Install tools
@@ -2404,6 +2461,9 @@ jobs:
             ${{ runner.os }}-cargo-hx-client-
       - name: Client unit tests
         run: HX_REQUIRE_DECODER=1 cargo test --locked -p horcrux-media -p horcrux-console-client -p horcrux-console-ffi -p horcrux-desktop
+      - name: Job stall guard report
+        if: always()
+        run: bash "$GITHUB_WORKSPACE/ci/job-stall-guard.sh" report
 
   light-tier:
     name: Light tier (x86 matrix deferred to landing)
