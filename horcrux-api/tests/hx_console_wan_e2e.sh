@@ -110,6 +110,14 @@ HXC_NS=$NS HXC_ALPINE_ISO="$DATA/images/alpine-virt.iso" HXC_OUT="$OUT" SUDO="$S
   "$PY" -u "$HERE/hx_console_wan_e2e.py" || rc=$?
 if [ $rc -ne 0 ]; then
   echo "---- api.log (tail)"; tail -150 "$DATA/api.log"
+  # a QEMU that exits mid-condition (run 16475: "QEMU process says Stopped",
+  # then every keystroke times out) leaves its reason only in its own -D log,
+  # the kernel log (OOM kill) and the host's memory state
+  for f in $(find "$DATA/vms" "$DATA/images" -name '*.qemu.log' -o -name '*.serial.log' 2>/dev/null); do
+    echo "---- $f (tail)"; tail -40 "$f" 2>/dev/null || true
+  done
+  echo "---- kernel log (OOM / qemu)"; { $SUDO dmesg 2>/dev/null || true; } | grep -i -E 'out of memory|oom|killed process|qemu' | tail -20 || true
+  echo "---- memory"; free -m 2>/dev/null || true
 fi
 cp "$DATA/api.log" "$OUT/api.log" 2>/dev/null || true
 exit $rc
