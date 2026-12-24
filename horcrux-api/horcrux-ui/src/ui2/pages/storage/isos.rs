@@ -319,6 +319,7 @@ mod tests {
             error: error.map(|e| e.to_string()),
             storage: String::new(),
             storage_name: String::new(),
+            task: None,
         }
     }
 
