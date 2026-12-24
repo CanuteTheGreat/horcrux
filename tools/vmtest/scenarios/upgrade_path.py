@@ -105,6 +105,7 @@ def define(args):
         # ---- binhost readiness: read what the binhosts publish; never build anything here ----
         lag_deadline = time.time() + int(args.get("lag_wait", 10800))     # total time the run may wait for the binhosts to catch up with the tree
         PLAN_CMD = "emerge -vpuUND --with-bdeps=y --color=n @world"
+        arriving_lanes = set()      # binhost lanes this update adds to the guest (a package of the plan ships their binrepos.conf)
 
         def guest_index_urls():
             """Packages URL of every binhost the guest consults now (the retired Backblaze URL of an old image maps to the same lane on the new host)"""
@@ -163,7 +164,17 @@ def define(args):
                 except Exception as e:  # noqa: BLE001
                     m.note(f"binhost-index-unreadable-{tag}", False, repr(e))
                     return rc, plan, None
-                cls = bh.classify_source_builds(plan, idx, vercmp)
+                arriving = []
+                for cp in sorted({bh.split_cpv(c)[0] for c, r in bh.plan_source_cpvs(plan) if r == "horcrux"}):
+                    uris = n.execute(f"cat /var/db/repos/horcrux/{cp}/files/*.conf 2>/dev/null", 30)[1]
+                    for lane in sorted({bh.lane_of(u) for u in bh.binrepo_uris(uris)} - {None}):
+                        if f"https://binhost.errant.solutions/{lane}/Packages" not in guest_index_urls():
+                            try:
+                                arriving.append(bh.parse_index_use(bh.http_get(f"https://binhost.errant.solutions/{lane}/Packages").decode("utf8", "replace")))
+                                arriving_lanes.add(lane)
+                            except Exception as e:  # noqa: BLE001
+                                m.note(f"binhost-index-unreadable-{lane}", False, repr(e))
+                cls = bh.classify_source_builds(plan, idx, vercmp, arriving=arriving)
                 if cls["real"] or not cls["lag"] or time.time() > lag_deadline:
                     return rc, plan, cls
                 m.note(f"binhost-lag-{tag}-{k}", False, "no binary published yet for: " + ", ".join(f"{c} ({w})" for c, w in cls["lag"][:12]))
@@ -296,6 +307,8 @@ def define(args):
             m.check("no-source-build-of-a-published-binary", not cls["real"], "CAUSE=real: " + ", ".join(cls["real"]) + "\n" + plan[-1500:])
             # LAG: still no binary after the bounded wait = the binhost pipeline did not keep up with the tree (the cause is labelled so it is not mistaken for a product bug)
             m.check("binhost-carries-the-tree", not cls["lag"], "CAUSE=binhost-lag (waited up to the lag_wait budget): " + ", ".join(f"{c} ({w})" for c, w in cls["lag"]))
+            if cls["transition"]:
+                m.note("one-time-source-builds-until-the-update-adds-its-binhost-lane", True, f"lanes {sorted(arriving_lanes)}: " + ", ".join(cls["transition"]))
             m.note("expected-source-builds", True, ", ".join(cls["expected"])[:1500])
         nb = len(re.findall(r"^\[binary", plan, re.M))
         ne = len(re.findall(r"^\[ebuild", plan, re.M))
@@ -340,6 +353,9 @@ def define(args):
         if rc != 0:
             capture_buildlogs("failed-build-logs", "upgrade-buildlogs.txt")
         m.check("update-rc0", rc == 0, log[-2500:])
+        if arriving_lanes and cls is not None and cls["transition"]:
+            have = n.execute("cat /etc/portage/binrepos.conf/* 2>/dev/null", 60)[1]
+            m.check("update-adds-the-binhost-lane-it-compiled-for", all(f"/{lane}" in have for lane in arriving_lanes), f"expected {sorted(arriving_lanes)} in binrepos.conf after the update:\n{have[-800:]}")
         after_cmd = ("uname -r; ls -1 /boot; ls -1 /usr/src /lib/modules; find /etc -name '._cfg*' -o -name '.#*' 2>/dev/null | head -20; "
                      "echo --PENDING-WORLD; emerge -pvuUND --with-bdeps=y --color=n @world 2>&1 | tail -25; echo --NEWS; eselect news count new 2>&1")
         after = n.succeed(after_cmd, timeout=600)

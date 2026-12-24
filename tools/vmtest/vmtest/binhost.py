@@ -54,6 +54,33 @@ def parse_index(text):
     return out
 
 
+def parse_index_use(text):
+    """{cat/pkg-version: [set(USE flags)]} of a `Packages` index (one set per published build of that version)"""
+    out = {}
+    for blk in re.split(r"\n\s*\n", text):
+        cpv = re.search(r"^CPV: (\S+)", blk, re.M)
+        use = re.search(r"^USE: (.*)$", blk, re.M)
+        if cpv:
+            out.setdefault(cpv.group(1), []).append(set(use.group(1).split()) if use else set())
+    return out
+
+
+def plan_use(plan, cpv):
+    """(enabled, disabled) USE flags Portage prints on the `[ebuild` line of cpv (the flags the guest needs; (flag) and flag* decorations dropped)"""
+    for ln in plan.splitlines():
+        if re.match(r"\[ebuild[^\]]*\]\s+" + re.escape(cpv) + r"[:\s]", ln):
+            m = re.search(r'\sUSE="([^"]*)"', ln)
+            toks = [re.sub(r"[()*%]", "", t) for t in (m.group(1).split() if m else [])]
+            return {t for t in toks if t and not t.startswith("-")}, {t[1:] for t in toks if t.startswith("-")}
+    return set(), set()
+
+
+def use_matches(plan, cpv, builds):
+    """True when one of the published `builds` (USE sets) has every flag the plan enables and none the plan disables"""
+    on, off = plan_use(plan, cpv)
+    return any(on <= b and not (off & b) for b in builds)
+
+
 def split_cpv(cpv):
     m = re.match(r"(.+?)-(\d[^/]*)$", cpv)
     return (m.group(1), m.group(2)) if m else (cpv, "")
@@ -69,10 +96,12 @@ def plan_source_cpvs(plan):
     return out
 
 
-def classify_source_builds(plan, indexes, vercmp):
+def classify_source_builds(plan, indexes, vercmp, arriving=None):
     """indexes: [{cat/pkg: set(versions)}] of the binhosts the guest uses; vercmp(a, b) -> -1/0/1 (Portage's own ordering).
-    Returns {"expected": [cpv], "lag": [(cpv, 'behind'|'ahead')], "real": [cpv]}"""
-    res = {"expected": [], "lag": [], "real": []}
+    arriving: USE-aware indexes ({cpv: [USE sets]}) of binhost lanes that the update itself adds to the guest (a package of the plan ships their binrepos.conf):
+    a build published ONLY there with exactly the USE the plan wants is a "transition" (compiled once, this update; the lane is consulted from the next plan on).
+    Returns {"expected": [cpv], "lag": [(cpv, 'behind'|'ahead')], "real": [cpv], "transition": [cpv]}"""
+    res = {"expected": [], "lag": [], "real": [], "transition": []}
     for cpv, repo in plan_source_cpvs(plan):
         cp, ver = split_cpv(cpv)
         if repo != "gentoo" or EXPECTED_SOURCE.match(cpv):
@@ -82,7 +111,10 @@ def classify_source_builds(plan, indexes, vercmp):
         for idx in indexes:
             published |= idx.get(cp, set())
         if ver in published:
-            res["real"].append(cpv)
+            if arriving and use_matches(plan, cpv, [b for idx in arriving for b in idx.get(cpv, [])]):
+                res["transition"].append(cpv)
+            else:
+                res["real"].append(cpv)
         elif any(vercmp(v, ver) > 0 for v in published):
             res["lag"].append((cpv, "ahead"))
         else:

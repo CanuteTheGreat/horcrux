@@ -30,6 +30,20 @@ class Classify(unittest.TestCase):
         self.assertEqual(c["real"], ["sys-process/criu-4.2"])            # published, yet compiled: a product/config bug
         self.assertEqual(c["lag"], [("app-emulation/qemu-11.0.0-r1", "behind"), ("media-libs/harfbuzz-12.3.3", "ahead")])
 
+    def test_transition_lane_arrives_with_the_update(self):
+        """libva-intel-media-driver, nightly 16681: the plan wants USE=X, the openrc lane carries it without X (a USE mismatch Portage rightly compiles), the gnome
+        lane carries it with X and horcrux-gnome-defaults in the same update adds that lane: one-time compile, not a binhost lag and not a standing bug"""
+        plan = '[ebuild  N     ] media-libs/libva-intel-media-driver-26.3.5-r2::gentoo  USE="X redistributable -test" ABI_X86="(64) -32 (-x32)" 29,156 KiB\n'
+        openrc = bh.parse_index("CPV: media-libs/libva-intel-media-driver-26.3.5-r2\nUSE: abi_x86_64 amd64 redistributable\n")
+        gnome = bh.parse_index_use("CPV: media-libs/libva-intel-media-driver-26.3.5-r2\nUSE: X abi_x86_64 amd64 redistributable\n")
+        c = bh.classify_source_builds(plan, [openrc], vercmp, arriving=[gnome])
+        self.assertEqual((c["real"], c["transition"]), ([], ["media-libs/libva-intel-media-driver-26.3.5-r2"]))
+        c = bh.classify_source_builds(plan, [openrc], vercmp)                      # no arriving lane: still a real mismatch
+        self.assertEqual(c["real"], ["media-libs/libva-intel-media-driver-26.3.5-r2"])
+        wrong = bh.parse_index_use("CPV: media-libs/libva-intel-media-driver-26.3.5-r2\nUSE: abi_x86_64 amd64 redistributable\n")
+        c = bh.classify_source_builds(plan, [openrc], vercmp, arriving=[wrong])    # the arriving lane has the same USE mismatch: real
+        self.assertEqual(c["real"], ["media-libs/libva-intel-media-driver-26.3.5-r2"])
+
     def test_lanes_and_uris(self):
         txt = "[a]\nsync-uri = https://binhost.errant.solutions/amd64/openrc\n[b]\nsync-uri = https://f002.backblazeb2.com/file/ctg-binhost/amd64/gnome\n[c]\nsync-uri = https://distfiles.gentoo.org/releases/amd64/binpackages/23.0/x86-64\n"
         self.assertEqual([bh.lane_of(u) for u in bh.binrepo_uris(txt)], ["amd64/openrc", "amd64/gnome", None])
