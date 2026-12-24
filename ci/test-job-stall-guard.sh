@@ -5,7 +5,7 @@ if [ -z "${JSG_NS:-}" ] && command -v unshare >/dev/null && unshare -Urpf --moun
   JSG_NS=1 exec unshare -Urpf --mount-proc bash "$0"
 fi
 G=$(cd "$(dirname "$0")" && pwd)/job-stall-guard.sh; fail=0
-export GITHUB_RUN_ID=11 GITHUB_JOB=selftest JOB_STALL_DIR=$(mktemp -d)/g JOB_STALL_POLL=1 JOB_STALL_SECS=4 JOB_STALL_KILL_GRACE=1 JOB_STALL_CPU_TICKS=20 GITHUB_WORKSPACE=$(mktemp -d)
+export JOB_STALL_NO_DOCKER=1 GITHUB_RUN_ID=11 GITHUB_JOB=selftest JOB_STALL_DIR=$(mktemp -d)/g JOB_STALL_POLL=1 JOB_STALL_SECS=4 JOB_STALL_KILL_GRACE=1 JOB_STALL_CPU_TICKS=20 GITHUB_WORKSPACE=$(mktemp -d)
 export JOB_STALL_DIRS=$GITHUB_WORKSPACE
 chk() { if [ "$2" = "$3" ]; then echo "ok   $1"; else echo "FAIL $1: got $2 want $3"; fail=1; fi; }
 run() { # run CMD as a "step" (same bash flags act uses) while the guard watches; print its exit code
