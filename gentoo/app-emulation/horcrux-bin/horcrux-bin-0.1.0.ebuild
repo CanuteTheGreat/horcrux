@@ -185,10 +185,30 @@ pkg_postinst() {
 	if [[ -L ${rl}/horcrux-api && ! -e ${rl}/horcrux-guests && -e ${EROOT}/etc/init.d/horcrux-guests ]]; then
 		ln -s /etc/init.d/horcrux-guests "${rl}/horcrux-guests" && elog "horcrux-guests enabled in the default runlevel (the manager is)"
 	fi
-	elog "Horcrux manager installed. It is NOT started by default on a desktop edition (the server profile enables it):"
-	elog "  rc-update add libvirtd default; rc-update add horcrux-api default; rc-service horcrux-api start    # web UI https://<host> (ports 443 and 80; Settings > Web listeners)"
-	elog "Web UI login: sign in with a SYSTEM user (PAM service /etc/pam.d/horcrux) who is in the horcrux-admin or wheel group; there is no 'admin' account."
-	elog "  gpasswd -a <user> horcrux-admin     # on every node: each node authenticates against its own users (or a shared SSSD/LDAP directory)"
-	elog "  root cannot log in to the web UI unless [auth] allow_root = true in /etc/horcrux/config.toml; see docs/WEB-LOGIN-PAM.md"
-	elog "MIGRATION: old Horcrux-only accounts keep working for this release (read-only); the legacy 'admin' is disabled by the first PAM administrator login."
+	# Messages. An update never enables or disables the manager and says nothing about starting it. Whether the manager is enabled is read from
+	# the init system's own state: OpenRC runlevel symlink, or the systemd multi-user.target.wants link.
+	local enabled=no first=no v
+	[[ -L ${rl}/horcrux-api || -L ${EROOT}/etc/systemd/system/multi-user.target.wants/horcrux-api.service ]] && enabled=yes
+	[[ -z ${REPLACING_VERSIONS} ]] && first=yes
+	# MIGRATION applies only to a host coming from a release that still had the Horcrux-only accounts (before PAM logins).
+	local migrate=no
+	for v in ${REPLACING_VERSIONS}; do
+		ver_test ${v} -lt 0.1.0_p202611122159 && migrate=yes
+	done
+	if [[ ${first} == yes && ${enabled} == no ]]; then
+		elog "The Horcrux manager is installed but turned off. A personal computer should not offer a web admin page to its network unless the owner wants that."
+		if [[ -d ${EROOT}/run/systemd/system ]] || ! [[ -x ${EROOT}/sbin/openrc ]]; then
+			elog "To turn it on: systemctl enable --now libvirtd horcrux-api    # then https://<host> (ports 443 and 80; Settings > Web listeners)"
+		else
+			elog "To turn it on: rc-update add libvirtd default; rc-update add horcrux-api default; rc-service horcrux-api start    # then https://<host> (ports 443 and 80; Settings > Web listeners)"
+		fi
+	fi
+	if [[ ${first} == yes || ${migrate} == yes ]]; then
+		elog "Web UI login: sign in with a SYSTEM user (PAM service /etc/pam.d/horcrux) who is in the horcrux-admin or wheel group; there is no 'admin' account."
+		elog "  gpasswd -a <user> horcrux-admin     # on every node: each node authenticates against its own users (or a shared SSSD/LDAP directory)"
+		elog "  root cannot log in to the web UI unless [auth] allow_root = true in /etc/horcrux/config.toml; see docs/WEB-LOGIN-PAM.md"
+	fi
+	if [[ ${migrate} == yes ]]; then
+		elog "MIGRATION: old Horcrux-only accounts keep working for this release (read-only); the legacy 'admin' is disabled by the first PAM administrator login."
+	fi
 }

@@ -227,6 +227,8 @@ jobs:
       - run: python3 gentoo/ci/check-guest-tools-iso.py
       # Every ebuild that ships an OpenRC script ships a systemd unit too (init parity; EXEMPT list inside the script).
       - run: python3 gentoo/ci/check-init-parity.py
+      # pkg_postinst texts: first-install how-to only on a first install, init-system aware, silent when enabled; an update changes nothing.
+      - run: bash gentoo/ci/check-postinst-messages.sh
       # kernel-module binpkg kernel-release gate + its test (a zfs binpkg for another kernel package must never reach an image/host)
       - run: python3 build/live-iso/common/tests/test_kmod_binpkg_kver.py
       # pkgcheck errors: every IUSE flag described in metadata.xml, no := inside || groups (QA 2026-11-30).

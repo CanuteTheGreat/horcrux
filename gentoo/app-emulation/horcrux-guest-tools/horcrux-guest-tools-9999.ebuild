@@ -52,10 +52,20 @@ src_install() {
 }
 
 pkg_postinst() {
-	elog "Enable the agent so Horcrux Console can use it:"
-	elog "  OpenRC:  rc-update add horcrux-guest-agent default && rc-service horcrux-guest-agent start"
-	elog "  systemd: systemctl enable --now horcrux-guest-agent"
-	if use cups; then
+	# The enable how-to: first install only, for the init system in use, and not when the agent is enabled already.
+	local l enabled=no
+	for l in "${EROOT}"/etc/runlevels/*/horcrux-guest-agent "${EROOT}"/etc/systemd/system/*.wants/horcrux-guest-agent.service; do
+		[[ -L ${l} ]] && enabled=yes
+	done
+	if [[ -z ${REPLACING_VERSIONS} && ${enabled} == no ]]; then
+		elog "Enable the agent so Horcrux Console can use it:"
+		if [[ -d ${EROOT}/run/systemd/system ]] || ! [[ -x ${EROOT}/sbin/openrc ]]; then
+			elog "  systemctl enable --now horcrux-guest-agent"
+		else
+			elog "  rc-update add horcrux-guest-agent default && rc-service horcrux-guest-agent start"
+		fi
+	fi
+	if [[ -z ${REPLACING_VERSIONS} ]] && use cups; then
 		elog "With CUPS running, the agent adds the 'Horcrux' printer: jobs printed"
 		elog "to it open in the Horcrux Console viewer as PDF."
 	fi

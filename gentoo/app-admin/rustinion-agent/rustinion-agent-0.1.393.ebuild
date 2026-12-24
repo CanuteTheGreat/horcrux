@@ -49,13 +49,22 @@ src_install() {
 }
 
 pkg_postinst() {
-	if [[ -f "${EROOT}/etc/rustinion/device.json" ]]; then
-		elog "This machine is already enrolled (/etc/rustinion/device.json is kept)."
-		elog "Enable the service: rc-update add rustinion default && rc-service rustinion start"
-	else
-		elog "Enrol this machine with your tenant token, then start the service:"
-		elog "  rustinion enroll --token <token>"
-		elog "  rc-update add rustinion default && rc-service rustinion start   (systemd: systemctl enable --now rustinion)"
+	# First install only; an update never enables, disables or starts the service.
+	if [[ -z ${REPLACING_VERSIONS} ]]; then
+		local enable
+		if [[ -d ${EROOT}/run/systemd/system ]] || ! [[ -x ${EROOT}/sbin/openrc ]]; then
+			enable="systemctl enable --now rustinion"
+		else
+			enable="rc-update add rustinion default && rc-service rustinion start"
+		fi
+		if [[ -f "${EROOT}/etc/rustinion/device.json" ]]; then
+			elog "This machine is already enrolled (/etc/rustinion/device.json is kept)."
+			elog "Enable the service: ${enable}"
+		else
+			elog "Enrol this machine with your tenant token, then start the service:"
+			elog "  rustinion enroll --token <token>"
+			elog "  ${enable}"
+		fi
+		elog "Portage owns /usr/bin/rustinion: update with emerge -u app-admin/rustinion-agent."
 	fi
-	elog "Portage owns /usr/bin/rustinion: update with emerge -u app-admin/rustinion-agent."
 }

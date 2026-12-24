@@ -43,8 +43,16 @@ src_install() {
 }
 
 pkg_postinst() {
+	# Setup steps: first install only (an update keeps the configuration and never enables or starts the guard).
+	[[ -n ${REPLACING_VERSIONS} ]] && return 0
+	local enable
+	if [[ -d ${EROOT}/run/systemd/system ]] || ! [[ -x ${EROOT}/sbin/openrc ]]; then
+		enable="systemctl enable --now horcrux-idle-guard"
+	else
+		enable="rc-update add horcrux-idle-guard default && rc-service horcrux-idle-guard start"
+	fi
 	elog "1. Set HOME_GW_IP, HOME_GW_MAC and HOME_NET_PREFIX in /etc/conf.d/horcrux-idle-guard (an unconfigured gate is never 'home')."
 	elog "2. horcrux-idle-account NAME - < agent-public-key   (key-only ssh account, sudo -n only for horcrux-idle-run / horcrux-idle-gate)"
-	elog "3. OpenRC: rc-update add horcrux-idle-guard default && rc-service horcrux-idle-guard start;  systemd: systemctl enable --now horcrux-idle-guard"
+	elog "3. ${enable}"
 	elog "Back-off by hand: sudo -n horcrux-idle-gate pause [HOURS] / resume. Check: sudo -n horcrux-idle-gate status"
 }

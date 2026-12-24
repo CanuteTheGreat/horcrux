@@ -417,25 +417,34 @@ pkg_postinst() {
 	fi
 	elog ""
 	elog "Horcrux ${PV} - Gentoo Virtualization Platform"
-	elog "Web UI login: a SYSTEM user (PAM service horcrux) in horcrux-admin or wheel; there is no admin account. gpasswd -a <user> horcrux-admin on every node."
+	[[ -z ${REPLACING_VERSIONS} ]] && elog "Web UI login: a SYSTEM user (PAM service horcrux) in horcrux-admin or wheel; there is no admin account. gpasswd -a <user> horcrux-admin on every node."
 	elog ""
 	elog "Configuration: /etc/horcrux/config.toml"
 	elog "Data directory: /var/lib/horcrux"
 	elog ""
 
-	if use systemd; then
-		elog "Start service:"
-		elog "  systemctl enable --now horcrux"
-		if use monitoring; then
-			elog "  systemctl enable --now horcrux-monitoring"
-		fi
-	else
-		elog "Start service (OpenRC):"
-		elog "  rc-update add horcrux default"
-		elog "  rc-service horcrux start"
-		if use monitoring; then
-			elog "  rc-update add horcrux-monitoring default"
-			elog "  rc-service horcrux-monitoring start"
+	# Start instructions: first install only, and only when the service is not enabled already (an update never enables or disables it).
+	# Enabled = OpenRC runlevel link or systemd *.wants link.
+	local enabled=no
+	local l
+	for l in "${EROOT}"/etc/runlevels/*/horcrux "${EROOT}"/etc/systemd/system/*.wants/horcrux.service; do
+		[[ -L ${l} ]] && enabled=yes
+	done
+	if [[ -z ${REPLACING_VERSIONS} && ${enabled} == no ]]; then
+		if use systemd; then
+			elog "Start service:"
+			elog "  systemctl enable --now horcrux"
+			if use monitoring; then
+				elog "  systemctl enable --now horcrux-monitoring"
+			fi
+		else
+			elog "Start service (OpenRC):"
+			elog "  rc-update add horcrux default"
+			elog "  rc-service horcrux start"
+			if use monitoring; then
+				elog "  rc-update add horcrux-monitoring default"
+				elog "  rc-service horcrux-monitoring start"
+			fi
 		fi
 	fi
 
