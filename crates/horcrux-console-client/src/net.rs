@@ -552,6 +552,32 @@ pub fn candidates(sdp: &str) -> Vec<std::net::SocketAddr> {
 mod tests {
     use super::*;
 
+    /// What users type, and what the client must make of it (host, port, tls).
+    #[test]
+    fn typed_addresses_reach_a_host_and_port() {
+        let cases: &[(&str, Option<(&str, u16, bool)>)] = &[
+            ("10.66.69.230:8006", Some(("10.66.69.230", 8006, true))),
+            ("host:8006", Some(("host", 8006, true))),
+            ("https://host:8006", Some(("host", 8006, true))),
+            ("http://host:8006", Some(("host", 8006, false))),
+            ("[fd00::1]:8006", Some(("[fd00::1]", 8006, true))),
+            ("HOST.Example:8006/", Some(("host.example", 8006, true))),
+            ("  host:8006/x/y  ", Some(("host", 8006, true))),
+            ("fd00::1", None), // no port: the probe decides, not host_port
+        ];
+        let mut bad = Vec::new();
+        for (input, want) in cases {
+            let got = host_port(input).ok();
+            let got = got.as_ref().map(|(h, p, t)| (h.as_str(), *p, *t));
+            eprintln!("host_port({input:?}) = {:?}", host_port(input));
+            if got != *want {
+                bad.push(*input);
+            }
+        }
+        assert!(bad.is_empty(), "wrong for {bad:?}");
+    }
+
+
     #[test]
     fn parses_ticket_relay_and_answer_candidates() {
         use horcrux_turn::client::Transport;
