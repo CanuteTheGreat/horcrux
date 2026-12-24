@@ -25,6 +25,15 @@ fn status_class(s: &str) -> &'static str {
     }
 }
 
+/// The selected task as the 3 s poll sees it, or `None` when the page is already gone.
+///
+/// A request can answer after the user left the page (or the app sent them to the login page): its signals are
+/// disposed by then, and reading one panics, which aborts the whole wasm module ("unreachable executed": every page
+/// is dead until a reload). Seen in CI under load as `Attempted to get a signal after it was disposed` at this read.
+fn selected_if_alive(selected: ReadSignal<Option<String>>) -> Option<Option<String>> {
+    selected.try_get_untracked()
+}
+
 #[component]
 pub fn TasksPage() -> impl IntoView {
     let (tasks, set_tasks) = create_signal(Vec::<TaskRecord>::new());
@@ -44,14 +53,17 @@ pub fn TasksPage() -> impl IntoView {
 
     let reload = move || {
         spawn_local(async move {
-            match list_tasks(&filter.get_untracked()).await {
+            let Some(status) = filter.try_get_untracked() else {
+                return; // the page is already gone
+            };
+            match list_tasks(&status).await {
                 Ok(t) => {
                     set_error.set(None);
                     set_tasks.set(t);
                 }
                 Err(e) => set_error.set(Some(format!("Failed to load tasks: {}", e))),
             }
-            if let Some(u) = selected.get_untracked() {
+            if let Some(Some(u)) = selected_if_alive(selected) {
                 if let Ok(l) = get_task_log(&u).await {
                     set_log.set(l.lines);
                 }
@@ -161,5 +173,25 @@ pub fn TasksPage() -> impl IntoView {
                 </div>
             })}
         </div>
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use leptos::SignalDispose;
+
+    #[test]
+    fn a_poll_that_answers_after_the_page_is_gone_does_not_read_a_dead_signal() {
+        let runtime = create_runtime();
+        let (selected, _set) = create_signal(Some("UPID:n:1".to_string()));
+        assert_eq!(
+            selected_if_alive(selected),
+            Some(Some("UPID:n:1".to_string()))
+        );
+        // what leaving the page does to the signals its component created
+        selected.dispose();
+        assert_eq!(selected_if_alive(selected), None);
+        runtime.dispose();
     }
 }

@@ -248,17 +248,28 @@ pub fn MaintenancePage() -> impl IntoView {
 
     let reload = move || {
         spawn_local(async move {
+            // This runs every few seconds: an answer that arrives after the user left the page finds its signals
+            // disposed, and reading one panics and kills the whole wasm module. `try_` reads say "page gone".
             if let Ok(c) = api::get_cluster_maintenance().await {
-                if picked.get_untracked().is_none() {
+                let (Some(picked_now), Some(policy_now)) = (
+                    picked.try_get_untracked(),
+                    default_policy.try_get_untracked(),
+                ) else {
+                    return;
+                };
+                if picked_now.is_none() {
                     picked.set(c.nodes.iter().find(|n| n.local).map(|n| n.node.clone()));
                 }
-                if default_policy.get_untracked().is_none() {
+                if policy_now.is_none() {
                     default_policy.set(Some(c.settings.return_policy.clone()));
                 }
                 set_members.set(Some(c));
             }
             if let Ok(r) = api::get_rebalance().await {
-                if settings.get_untracked().is_none() {
+                let Some(settings_now) = settings.try_get_untracked() else {
+                    return;
+                };
+                if settings_now.is_none() {
                     settings.set(Some(r.settings.clone()));
                 }
                 set_reb.set(Some(r));
