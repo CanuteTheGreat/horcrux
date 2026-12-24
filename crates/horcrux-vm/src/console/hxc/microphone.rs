@@ -215,7 +215,9 @@ impl Listener {
         if !s.voices.get(&id).is_some_and(|v| v.enabled)
             && MISSED.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 8
         {
-            tracing::debug!("QEMU microphone read of voice {id} ({size} bytes): no such enabled voice");
+            tracing::debug!(
+                "QEMU microphone read of voice {id} ({size} bytes): no such enabled voice"
+            );
         }
         s.voices
             .get_mut(&id)
