@@ -43,7 +43,9 @@ import time
 import urllib.error
 import urllib.request
 
-from playwright.sync_api import expect, sync_playwright
+from playwright.sync_api import sync_playwright
+
+from e2e_timing import expect  # scales every time limit by this host's measured speed (e2e_timing.py)
 
 BASE = os.environ.get("BASE_URL", "https://localhost:8006")
 # Trust the node's local CA when given (CI), never skip verification silently.

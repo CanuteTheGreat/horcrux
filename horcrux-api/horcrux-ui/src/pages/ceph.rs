@@ -17,6 +17,7 @@ pub fn CephPage() -> impl IntoView {
     let (rules, set_rules) = create_signal(Vec::<c::CrushRule>::new());
     let (flags, set_flags) = create_signal(Vec::<c::CephFlag>::new());
     let (placement, set_placement) = create_signal(None::<c::CephPlacement>);
+    let (placement_error, set_placement_error) = create_signal(None::<String>);
     let (error, set_error) = create_signal(None::<String>);
     let (notice, set_notice) = create_signal(None::<String>);
     let name = create_rw_signal(String::new());
@@ -30,8 +31,14 @@ pub fn CephPage() -> impl IntoView {
 
     let reload = move || {
         spawn_local(async move {
-            if let Ok(p) = c::ceph_placement().await {
-                set_placement.set(Some(p));
+            // A failed answer is shown (and retried by the 10 s poll), never swallowed: the panel used to stay
+            // empty with no word on why.
+            match c::ceph_placement().await {
+                Ok(p) => {
+                    set_placement_error.set(None);
+                    set_placement.set(Some(p));
+                }
+                Err(e) => set_placement_error.set(Some(e.message)),
             }
             if let Ok(s) = c::ceph_status().await {
                 let up = s.reachable;
@@ -206,6 +213,9 @@ pub fn CephPage() -> impl IntoView {
             })}
 
             <h2>"Placement"</h2>
+            {move || placement_error.get().map(|e| view! {
+                <div class="alert alert-error" id="ceph-placement-error">{format!("Could not load where Ceph may run: {e}")}</div>
+            })}
             <div id="ceph-placement">
                 {move || placement.get().map(|p| {
                     let list = |v: &[String]| if v.is_empty() { "none".to_string() } else { v.join(", ") };

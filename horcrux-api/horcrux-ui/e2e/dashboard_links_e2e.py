@@ -21,7 +21,9 @@ import sys
 import urllib.error
 import urllib.request
 
-from playwright.sync_api import expect, sync_playwright
+from playwright.sync_api import sync_playwright
+
+from e2e_timing import expect  # scales every time limit by this host's measured speed (e2e_timing.py)
 
 BASE = os.environ.get("BASE_URL", "https://localhost:8006")
 _CA = os.environ.get("HORCRUX_CA_FILE")
@@ -200,6 +202,9 @@ def run(tok, vms, counts, mine):
                                       is_mobile=False)
             page = ctx.new_page()
             page.on("pageerror", lambda e: js_errors.append(str(e)))
+            # console_error_panic_hook prints "panicked at file:line" before wasm aborts with "unreachable executed":
+            # keep that text, it names the product bug
+            page.on("console", lambda m: "panicked" in m.text and js_errors.append(f"wasm panic at {page.url}: {m.text[:400]}"))
             page.on("response", lambda r: r.status == 404
                     and r.request.resource_type in ("document", "stylesheet", "script", "image", "font")
                     and r.url.startswith(BASE) and bad_responses.append(r.url))
