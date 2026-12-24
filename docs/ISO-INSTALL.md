@@ -512,6 +512,19 @@ Hardware layers (for example `microsoft-surface`) are applied on top by the prof
 `zfs-enc-test.py --desktop --hibernate` (encrypted ZFS), `zfs-enc-test.py --desktop --fs xfs-luks --mem 3800` (passphrase on serial and on a USB keyboard, LightDM greeter with no
 session, encrypted swap, root locked, shadow-reuse and autologin gates, `emerge @world` resolves) and `machine-profile-test.py` with `tests/fixtures/profiles/generic-xfce`.
 
+## Desktop editions: "Run virtual machines on this computer"
+
+The *Desktop user* page of the graphical and the text installer (GNOME light, KDE, XFCE and every layer on them) has one box, **Run virtual machines on this computer**, unticked. Under it: *This turns on the Horcrux web page and the VM service. You can change it later.* If the CPU reports no virtualization support (or it is off in the firmware) the page says so next to the box; the box can still be ticked.
+Ticked turns on what a server install turns on for VMs (`libvirtd`, `horcrux-api` = web page + VM service, `horcrux-guests`, `horcrux-ha-fence`) on OpenRC and systemd, and puts the installing user in `horcrux-admin`. Unticked, none of them is enabled, nothing listens, and the user is not in `horcrux-admin`. The summary page and the login text of the installed system show the choice and, when it is on, the web address. Change it later with `sudo horcrux-vm-host on|off` (see [ROLES.md](ROLES.md)); turning it off never stops a running guest without asking.
+Answer file, desktop editions only (servers always run the manager and ignore it):
+
+```toml
+[desktop]
+run_vms = false     # true = the box ticked. Default false; a file without the key installs as before and the manager stays off
+```
+
+Every desktop edition also carries **Horcrux Console** (the native client) in the menu, independent of the box.
+
 ## KDE edition
 
 `horcrux-kde-openrc-daily-x86_64.iso` and `horcrux-kde-systemd-daily-x86_64.iso` are the server core plus KDE Plasma (Gentoo `desktop/plasma` profile, `plasma/systemd` on the systemd image),

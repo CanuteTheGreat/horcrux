@@ -36,7 +36,8 @@ RUN --mount=type=cache,id=${BINPKG_ID},target=/var/cache/binpkgs,sharing=locked 
 COPY --from=hxfull / /var/db/repos/horcrux/
 RUN set -e; unset ARCH; export FEATURES="-ccache"; \
     install -D -m644 /var/db/repos/horcrux/sys-apps/horcrux-repo-config/files/horcrux.conf /etc/portage/repos.conf/horcrux.conf; \
-    emerge --update --newuse --usepkg=n --getbinpkg=n --select app-misc/horcrux-kde-defaults; \
+    emerge --update --newuse --usepkg=n --getbinpkg=n --select app-misc/horcrux-kde-defaults app-emulation/horcrux-console-bin; \
+    test -x /usr/bin/horcrux-console && test -s /usr/share/applications/horcrux-console.desktop && ls /usr/share/icons/hicolor/*/apps/horcrux-console.* >/dev/null || { echo "GATE FAILED: Horcrux Console client (binary, menu entry or icon) missing"; exit 1; }; \
     # GATE: the os-release names this edition (sys-apps/horcrux-release[kde]; the core layer built the Server one)
     grep -qx "VARIANT_ID=kde" /usr/lib/os-release || { echo "GATE: os-release is not the KDE edition:"; cat /usr/lib/os-release; qlist -Iv sys-apps/horcrux-release; exit 1; }; if grep -iE "^PRETTY_NAME=.*(live|installer)" /usr/lib/os-release; then exit 1; fi; \
     # GATE: SDDM + the Plasma sessions: Wayland (the default) and X11 (the fallback), the greeter's compositor, the wallet PAM module

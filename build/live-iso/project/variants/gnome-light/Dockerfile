@@ -47,7 +47,8 @@ COPY --from=hxfull / /var/db/repos/horcrux/
 # auto-sync yes); it is placed once from the package's own file so this emerge can see the overlay, and the package then owns it
 RUN set -e; unset ARCH; export FEATURES="-ccache"; \
     install -D -m644 /var/db/repos/horcrux/sys-apps/horcrux-repo-config/files/horcrux.conf /etc/portage/repos.conf/horcrux.conf; \
-    emerge --update --newuse --usepkg=n --getbinpkg=n --select gnome-extra/horcrux-gnome-defaults; \
+    emerge --update --newuse --usepkg=n --getbinpkg=n --select gnome-extra/horcrux-gnome-defaults app-emulation/horcrux-console-bin; \
+    test -x /usr/bin/horcrux-console && test -s /usr/share/applications/horcrux-console.desktop && ls /usr/share/icons/hicolor/*/apps/horcrux-console.* >/dev/null || { echo "GATE FAILED: Horcrux Console client (binary, menu entry or icon) missing"; exit 1; }; \
     # GNOME under OpenRC = gnome-base/gnome-session-openrc-50.0::horcrux (pulled by horcrux-gnome-defaults; its patches used to be /etc/portage/patches in this image):\
     # gsd meta services without a supervisor, gsd audio after PipeWire, gnome-shell on the user bus, and session-scoped user services (a GNOME logout stops the\
     # session's services even while an ssh login of the user keeps the OpenRC user runlevel alive; no gnome-shell respawn into a closed session)\

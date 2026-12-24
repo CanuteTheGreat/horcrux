@@ -141,6 +141,45 @@ class Console(unittest.TestCase):
             self.assertIn(["chown", "-R", "alice:alice", "/home/alice/.config/horcrux"], i.runs)
 
 
+REPO = os.path.abspath(os.path.join(HERE, "..", "..", "..", ".."))
+VARIANTS = os.path.join(REPO, "build", "live-iso", "project", "variants")
+
+
+@unittest.skipUnless(os.path.isdir(VARIANTS), "needs the Horcrux repo tree")
+class NativeClient(unittest.TestCase):
+    ATOM = "app-emulation/horcrux-console-bin"
+
+    def test_every_desktop_edition_installs_it_with_a_gate(self):
+        for v in ("gnome-light", "kde", "xfce"):
+            t = open(os.path.join(VARIANTS, v, "Dockerfile")).read()
+            line = next(l for l in t.splitlines() if "--select" in l and "-defaults" in l)
+            self.assertIn(self.ATOM, line, v)
+            self.assertIn("/usr/share/applications/horcrux-console.desktop", t, v)        # menu entry
+            self.assertIn("icons/hicolor", t, v)                                         # icon
+
+    def test_servers_and_the_core_never_get_it(self):
+        for v in ("core",):
+            self.assertNotIn("horcrux-console", open(os.path.join(VARIANTS, v, "Dockerfile")).read())
+        for v in os.listdir(VARIANTS):
+            if v in ("gnome-light", "desktop", "kde", "xfce", "gnome", "surface", "surface-kernel", "t2"):
+                continue
+            for dp, _d, fs in os.walk(os.path.join(VARIANTS, v)):
+                for f in fs:
+                    if f in ("Dockerfile", "packages.txt"):
+                        self.assertNotIn("horcrux-console-bin", open(os.path.join(dp, f)).read(), os.path.join(dp, f))
+
+    def test_existing_installs_are_not_changed_by_the_edition_packages(self):
+        # the edition defaults packages must not depend on it: an installed desktop only gets the client when its owner installs it
+        for d in ("gnome-extra/horcrux-gnome-defaults", "app-misc/horcrux-xfce-defaults", "app-misc/horcrux-kde-defaults"):
+            p = os.path.join(REPO, "gentoo", d)
+            for e in os.listdir(p):
+                if e.endswith(".ebuild"):
+                    self.assertNotIn("horcrux-console", open(os.path.join(p, e)).read(), os.path.join(p, e))
+
+    def test_installer_keeps_it_in_world_for_new_desktop_installs(self):
+        self.assertIn('("app-emulation", "horcrux-console-bin")', open(D.__file__).read())
+
+
 class Page(unittest.TestCase):
     def setUp(self):
         self._v = D.available

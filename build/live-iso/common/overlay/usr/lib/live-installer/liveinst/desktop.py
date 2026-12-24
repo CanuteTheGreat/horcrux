@@ -204,7 +204,8 @@ def apply(inst):
     # (also net-misc/horcrux-chrony-nm, the NetworkManager hook that gives chrony its sources when Wi-Fi comes up: a dependency of the defaults
     # package, listed explicitly so a depclean or a world edit can never drop it)
     w = f"{T}/var/lib/portage/world"
-    for cat, pkg in (("gnome-extra", "horcrux-gnome-defaults"), ("app-misc", "horcrux-xfce-defaults"), ("app-misc", "horcrux-kde-defaults"), ("net-misc", "horcrux-chrony-nm")):
+    for cat, pkg in (("gnome-extra", "horcrux-gnome-defaults"), ("app-misc", "horcrux-xfce-defaults"), ("app-misc", "horcrux-kde-defaults"), ("net-misc", "horcrux-chrony-nm"),
+                     ("app-emulation", "horcrux-console-bin")):         # Horcrux Console, the native client: in every desktop image, so @world keeps it updated
         pk = f"{T}/var/db/pkg/{cat}"
         if os.path.isdir(pk) and any(d.startswith(pkg + "-") for d in os.listdir(pk)):
             if f"{cat}/{pkg}" not in (open(w).read().split() if os.path.exists(w) else []):
