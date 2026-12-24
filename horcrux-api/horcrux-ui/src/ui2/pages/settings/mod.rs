@@ -1,7 +1,9 @@
-//! Lane G. Owned by the lane that builds these pages (see lanes.md in the foundation run); the foundation only creates
-//! this empty table. Add your routes to ROUTES, your pages as files in this directory, and nothing else outside it
-//! except the single function in `ui2/links.rs` that points the shell at your first page.
+//! Lane G. Run-time settings: the few values a person really changes (sign-in groups, root login, guest exec), kept in
+//! the database with a default, a check, who changed them and when, and a way back. API: `/api/system/settings`.
+//! Add further lane G pages as files here and routes to ROUTES; nothing outside this directory changes.
 
 use super::super::routes::Route;
 
-pub static ROUTES: &[Route] = &[];
+mod page;
+
+pub static ROUTES: &[Route] = &[Route::new("/system/settings", "Settings", page::view)];
