@@ -109,9 +109,12 @@ RUN set -e; chmod 644 /usr/share/horcrux/desktop/*; \
     # gnome-light ISO was 2232571904 B, over GitHub's 2 GiB asset limit, nightly 323124/323131). Portage counts the build-time dependencies of the source-built packages as
     # needed. prune-buildonly.py decides from the installed database only (run-time dependencies of every other installed package, slot-aware) and unmerges what nothing
     # runs: mesa links libLLVM.so.22 (llvm:22 stays) + libSPIRV-Tools (spirv-tools stays). An installed system's `emerge -uUND --with-bdeps=y @world` brings any of them back
-    # when a source build needs it. A failed unmerge only warns: the size guard at the end of this layer decides.\
+    # when a source build needs it. The DocBook/SGML documentation toolchain (/usr/share/sgml alone is ~74 MB; 2026-12-24 the systemd image missed the 2100 MB budget by a hair, run 16545)
+    # is the same kind of build-only leftover; it is listed too, and stays wherever an installed package needs it at run time. A failed unmerge only warns: the size guard at the end of this layer decides.\
     if [ -z "$KEEP_DEV" ]; then \
     python3 /tmp/prune-buildonly.py --cat llvm-core --cat llvm-runtimes --pkg dev-util/mesa_clc --pkg dev-util/spirv-llvm-translator --pkg dev-util/cargo-c --pkg dev-build/cmake \
+      --pkg app-text/docbook-xml-dtd --pkg app-text/docbook-xsl-stylesheets --pkg app-text/docbook-xsl-ns-stylesheets --pkg app-text/docbook-sgml-dtd \
+      --pkg app-text/docbook-dsssl-stylesheets --pkg app-text/sgml-common --pkg app-text/build-docbook-catalog --pkg dev-perl/SGMLSpm --pkg dev-build/gtk-doc-am --pkg app-text/scdoc \
       --keep llvm-core/llvm:22 --keep llvm-core/llvm-common --ignore-deps-of llvm-core/llvm:22 --apply; \
     # GATE: the GPU stack still resolves all its libraries (a wrongly removed LLVM/SPIR-V library shows up here, not in a QEMU test hours later)\
     ls /usr/lib64/libgallium-*.so >/dev/null; for l in /usr/lib64/libgallium-*.so; do if ldd "$l" | grep 'not found'; then echo "GATE FAILED: $l lost a library to prune-buildonly"; exit 1; fi; done; ls /usr/lib/llvm/22/lib64/libLLVM.so.22* >/dev/null; \
