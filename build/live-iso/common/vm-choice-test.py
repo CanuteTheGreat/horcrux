@@ -105,8 +105,6 @@ class VRun(zet.ZRun):
             vm = qt.VM("3-boot2", self.qemu_args(None, True, nvars), a.out)
             self.step("boot2-ssh-after-reboot", self.wait_ssh(600), "rebooted")
             self.state_checks("after-reboot")
-            if self.box == "on":
-                self.step("test-vm-not-autostarted-nor-lost", True, "domain defined state kept by libvirt: " + self.sh("virsh -c qemu:///system list --all --name 2>&1 | tr '\\n' ' '")[1].strip()[:100])
         finally:
             if vm.alive():
                 vm.p.kill()
