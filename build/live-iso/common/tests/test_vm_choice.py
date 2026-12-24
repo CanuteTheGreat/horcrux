@@ -270,3 +270,22 @@ class Groups(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class FinishPage(unittest.TestCase):
+    def test_desktop_off_shows_the_choice_and_no_web_address(self):
+        from liveinst import app as A
+        rows = dict(A.done_head_rows({"install_type": "desktop", "run_vms": False}, "https://x/", {"Login": "l"}))
+        self.assertIn("off", rows["Virtual machines"])
+        self.assertIn("horcrux-vm-host on", rows["Virtual machines"])
+        self.assertNotIn("Web UI", rows)
+
+    def test_desktop_on_shows_the_address(self):
+        from liveinst import app as A
+        rows = dict(A.done_head_rows({"install_type": "desktop", "run_vms": True, "user_name": "alice"}, "https://x/", {"Login": "l"}))
+        self.assertEqual(rows["Web UI"], "https://x/")
+        self.assertEqual(rows["Virtual machines"], "ON")
+
+    def test_server_page_is_unchanged(self):
+        from liveinst import app as A
+        self.assertEqual(A.done_head_rows({"install_type": "server"}, "https://x/", {"Login": "l"}), [("Web UI", "https://x/"), ("Login", "l")])

@@ -52,7 +52,7 @@ def extra_groups(root, name):
 # running guests when the host goes down; horcrux-ha-fence is the fence agent service (rule as on a server).
 VM_SERVICES = ("libvirtd", "horcrux-api", "horcrux-guests", "horcrux-ha-fence")
 VM_LABEL = "Run virtual machines on this computer"
-VM_HINT = "This turns on the Horcrux web page and the VM service. You can change it later: sudo horcrux-vm-host on|off"
+VM_HINT = "This turns on the Horcrux web page and the VM service. You can change it later."
 
 
 def vm_services_held_back(c):
