@@ -88,7 +88,12 @@ def launch(clear=True):
     if clear:
         adb("shell", "pm", "clear", PKG)
         seed_servers()
-    adb("shell", "am", "start", "-W", "-n", f"{PKG}/.MainActivity")
+    for attempt in (1, 2, 3):      # a big software-rendered display can make the first start slow
+        try:
+            adb("shell", "am", "start", "-W", "-n", f"{PKG}/.MainActivity", timeout=150)
+            break
+        except subprocess.TimeoutExpired:
+            print(f"note - am start timed out (attempt {attempt})", flush=True)
     time.sleep(2)
 
 
@@ -117,6 +122,9 @@ def pixel(path, x, y):
 
 def a11y_checks(label, nodes, dens):
     bad, small = [], []
+    # a field scrolled partly under the bottom bar reports its clipped bounds: not a small target
+    bar = [x for x in nodes if x.get("resource-id", "").endswith(":id/connect")]
+    bar_top = bar[0]["b"][1] - 20 * dens if bar else None
     for n in nodes:
         if n.get("package") != PKG:
             continue
@@ -125,7 +133,8 @@ def a11y_checks(label, nodes, dens):
             if not name:
                 bad.append(n.get("class"))
             w, h = n["b"][2] - n["b"][0], n["b"][3] - n["b"][1]
-            if n.get("clickable") == "true" and (h < 47 * dens or w < 47 * dens):
+            clipped = bar_top is not None and n["b"][1] < bar_top <= n["b"][3] + 4
+            if n.get("clickable") == "true" and not clipped and (h < 47 * dens or w < 47 * dens):
                 small.append((n.get("text") or n.get("content-desc"), round(w / dens), round(h / dens)))
     check(not bad, f"{label}: every tappable thing has a name for TalkBack ({bad})")
     check(not small, f"{label}: every tappable thing is at least 48 dp ({small})")
@@ -171,9 +180,14 @@ display(None, None, True)
 launch()
 nodes = settle("connect")
 n = by_id(nodes, "node")
+def dbg(tag):
+    print("debug", tag, [(x.get("resource-id", "").split("/")[-1], x.get("text")) for x in dump() if x.get("focused") == "true" and x.get("package") == PKG], "node box", n["b"], flush=True)
+dbg("before tap")
 adb("shell", "input", "tap", str(n["cx"]), str(n["cy"]))
 time.sleep(1)
+dbg("after tap")
 adb("shell", "input", "text", "192.0.2.1")
+dbg("after text")
 adb("shell", "input", "keyevent", "66")      # Next -> username
 time.sleep(1)
 nodes = dump()

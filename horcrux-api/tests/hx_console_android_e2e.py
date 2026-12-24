@@ -633,6 +633,22 @@ if RELEASE:
     vm_btn = ui_find(lambda n: n.get("text") == VM, timeout=60)
     check(vm_btn is not None, "release: after trusting, the app logs in and lists the console VM")
     shot("release-vms")
+    check(ui_find(lambda n: (n.get("text") or "").startswith("Opens as"), timeout=10) is not None,
+          "release: each VM says how it opens (the profile is chosen per VM, not on the sign-in screen)")
+    # sign out: the server is now a saved server; its card fills in the sign-in
+    ui_tap(ui_find(lambda n: n.get("text") == "Sign out"))
+    card = ui_find(lambda n: "Tap to fill in" in n.get("content-desc", ""), timeout=15)
+    check(card is not None, "release: after signing out the server is in the list of saved servers")
+    ui_tap(card)
+    time.sleep(1)
+    nf = ui_find(by_id("node"))
+    check(nf is not None and nf.get("text", "") not in ("", "Server address"), "release: a saved server fills in the address")
+    ui_tap(ui_find(by_id("password")))
+    time.sleep(0.5)
+    adb("shell", "input", "text", PASSWORD)
+    ui_tap(ui_find(by_id("connect")))
+    vm_btn = ui_find(lambda n: n.get("text") == VM, timeout=60)
+    check(vm_btn is not None, "release: signing in again from the saved server lists the VM")
     ui_tap(ui_find(by_id("view_only")))
     ui_tap(vm_btn)
     check(ui_find(lambda n: n.get("text") == "View only", timeout=90) is not None,

@@ -15,7 +15,9 @@ import android.text.InputType
 import android.text.TextWatcher
 import android.text.method.HideReturnsTransformationMethod
 import android.text.method.PasswordTransformationMethod
+import android.os.SystemClock
 import android.view.Gravity
+import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
@@ -23,6 +25,7 @@ import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.widget.Button
 import android.widget.CheckBox
+import android.widget.EditText
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -150,7 +153,22 @@ class MainActivity : AppCompatActivity() {
         // the eye: show the password on purpose (off by default, off again after sign-in)
         passBox.endIconMode = TextInputLayout.END_ICON_CUSTOM
         passBox.setEndIconOnClickListener { setPasswordVisible(!passVisible) }
-        passIn.setOnEditorActionListener { _, action, _ -> if (action == EditorInfo.IME_ACTION_DONE) { connect(); true } else false }
+        // Next is explicit, so it never depends on the focus search order (saved-server cards, the eye)
+        // Next / Done: a soft keyboard sends the IME action, a hardware Enter (and adb) arrives as a key event
+        // with IME_NULL. Both do the same thing once (a keyboard may send both).
+        var lastAct = 0L
+        fun onEnter(f: EditText, imeAction: Int, go: () -> Unit) = f.setOnEditorActionListener { _, action, ev ->
+            val isEnter = action == imeAction || (action == EditorInfo.IME_NULL && ev?.keyCode == KeyEvent.KEYCODE_ENTER)
+            if (!isEnter) false
+            else {
+                val now = SystemClock.uptimeMillis()
+                if ((ev == null || ev.action == KeyEvent.ACTION_UP) && now - lastAct > 400) { lastAct = now; go() }
+                true
+            }
+        }
+        onEnter(nodeIn, EditorInfo.IME_ACTION_NEXT) { userIn.requestFocus() }
+        onEnter(userIn, EditorInfo.IME_ACTION_NEXT) { passIn.requestFocus() }
+        onEnter(passIn, EditorInfo.IME_ACTION_DONE) { connect() }
 
         rememberBox = CheckBox(this).apply {
             id = R.id.remember
@@ -295,7 +313,8 @@ class MainActivity : AppCompatActivity() {
         }
         val et = TextInputEditText(box.context).apply {
             isSingleLine = true; inputType = type; imeOptions = ime
-            minHeight = dp(52)
+            minHeight = dp(56)
+            setPadding(paddingLeft, dp(18), paddingRight, dp(14))   // a 56 dp box: the eye button inside it is a 48 dp target too
             importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_YES
             if (autofill != null) setAutofillHints(autofill)
         }
