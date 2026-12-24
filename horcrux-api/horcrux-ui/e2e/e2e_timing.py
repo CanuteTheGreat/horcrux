@@ -60,7 +60,11 @@ def factor():
             _factor = max(float(env), 0.1)
         else:
             _factor = min(max(measure(), 1.0), MAX_SCALE)
-        print(f"E2E-TIME-SCALE factor={_factor:.2f} (reference {REFERENCE_SECONDS}s, max {MAX_SCALE})", flush=True)
+        try:
+            load = f"{os.getloadavg()[0]:.1f} on {os.cpu_count()} CPUs"
+        except OSError:
+            load = "unknown"
+        print(f"E2E-TIME-SCALE factor={_factor:.2f} (reference {REFERENCE_SECONDS}s, max {MAX_SCALE}; load {load})", flush=True)
     return _factor
 
 
