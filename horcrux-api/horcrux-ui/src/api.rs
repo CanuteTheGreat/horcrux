@@ -6126,502 +6126,6 @@ pub async fn get_container_console_ticket(
     .await
 }
 
-#[cfg(test)]
-mod tests {
-    //! Contract tests: the UI structs must deserialize the JSON horcrux-api
-    //! actually sends. Each sample below is the real serialized shape of the
-    //! named server type.
-    use super::*;
-
-    #[test]
-    fn zfs_host_with_cache_is_not_short() {
-        // 62 GiB host: the old formula said 57 used; 12.2 GiB of it is ARC.
-        let m = MemoryHeadroom {
-            ram_total_mb: 62 * 1024,
-            ram_available_mb: 5 * 1024,
-            ram_free_mb: Some(5 * 1024),
-            page_cache_mb: Some(0),
-            arc_size_mb: Some(12_493),
-            guests_committed_mb: 30 * 1024,
-            ..Default::default()
-        };
-        let text = m.summary();
-        assert!(text.contains("12.2 GiB cache"), "{text}");
-        assert!(text.ends_with("Nothing is short"), "{text}");
-        assert!(text.contains("of 62.0 GiB in use"), "{text}");
-    }
-
-    #[test]
-    fn storage_totals_count_a_shared_zpool_once() {
-        let pool = |name: &str, total: u64, avail: u64, backing: Option<&str>| -> StoragePoolInfo {
-            serde_json::from_value(serde_json::json!({
-                "id": name, "name": name, "storage_type": "directory",
-                "total": total, "available": avail, "backing": backing,
-            }))
-            .unwrap()
-        };
-        const G: u64 = 1024 * 1024 * 1024;
-        let pools = vec![
-            pool("local", 12283, 11946, Some("zfs:rpool")),
-            pool("vmdata", 12005, 11946, Some("zfs:rpool")),
-            pool("kali", 160, 151, Some("zfs:rpool")),
-            pool("usb", 100, 40, Some("ext4:/dev/sdb1")),
-            pool("lvm", 50, 50, None),
-        ];
-        let (t, u, a) = storage_totals(&pools);
-        assert_eq!(t, (12283 + 100 + 50) * G);
-        assert_eq!(a, (11946 + 40 + 50) * G);
-        assert_eq!(u, t - a);
-    }
-
-    #[test]
-    fn ha_status_carries_the_failover_count_from_the_server() {
-        let st: HaStatus = serde_json::from_str(
-            r#"{"total_resources":1,"running":1,"stopped":0,"migrating":0,
-                "total_failovers":2,"last_failover":"2026-11-19T12:25:35+00:00",
-                "resources":[{"vm_id":"ha-vm","state":"Started","current_node":"node3"}]}"#,
-        )
-        .unwrap();
-        assert_eq!(st.total_failovers, 2);
-        assert_eq!(
-            st.last_failover.as_deref(),
-            Some("2026-11-19T12:25:35+00:00")
-        );
-        assert_eq!(st.resources.len(), 1);
-    }
-
-    #[test]
-    fn migration_target_note_explains_offline_only_nodes() {
-        let t: Vec<MigrationTarget> = serde_json::from_str(
-            r#"[{"node":"r6525","group":"amd-v3","live_migration_allowed":true,"reason":null},
-                {"node":"r430","group":"intel-v3","live_migration_allowed":false,"reason":"CPU vendor differs"}]"#,
-        )
-        .unwrap();
-        assert_eq!(migration_target_note(&t, "r6525"), " - amd-v3");
-        assert_eq!(
-            migration_target_note(&t, "r430"),
-            " - offline only: CPU vendor differs"
-        );
-        assert_eq!(migration_target_note(&t, "nope"), "");
-    }
-
-    #[test]
-    fn transport_errors_are_told_apart_from_server_errors() {
-        assert!(is_transport_error("TypeError: Failed to fetch"));
-        assert!(is_transport_error(
-            "NetworkError when attempting to fetch resource."
-        ));
-        assert!(is_transport_error("Load failed"));
-        assert!(!is_transport_error("stack e2e already exists"));
-        assert!(!is_transport_error("HTTP 500: INTERNAL_ERROR"));
-    }
-
-    #[test]
-    fn a_424_not_available_answer_becomes_an_unavailable_state() {
-        let body = r#"{"status":424,"error":"NOT_AVAILABLE","message":"Docker isn't installed on this node.","details":"Install app-containers/docker.","reason":"docker-missing"}"#;
-        let text = error_text(424, body);
-        let u = ApiError { message: text }.unavailable().expect("parsed");
-        assert_eq!(u.reason, "docker-missing");
-        assert_eq!(u.what, "Docker isn't installed on this node.");
-        assert_eq!(u.todo, "Install app-containers/docker.");
-        // a plain 500 is still an error, not an empty state
-        let e = ApiError {
-            message: error_text(500, r#"{"message":"boom"}"#),
-        };
-        assert!(e.unavailable().is_none());
-    }
-
-    #[test]
-    fn error_text_includes_the_api_details() {
-        let body = r#"{"status":500,"error":"INTERNAL_ERROR","message":"An internal server error occurred","details":"nftables: permission denied"}"#;
-        assert_eq!(
-            error_text(500, body),
-            "An internal server error occurred: nftables: permission denied (500)"
-        );
-        assert_eq!(
-            error_text(404, ""),
-            "Not found (it may have been removed) (404)"
-        );
-        assert_eq!(error_text(502, "bad gateway"), "bad gateway (502)");
-    }
-
-    #[test]
-    fn error_text_never_shows_raw_bodies_or_http_prefixes() {
-        // the console's 422 for a stopped VM: the reason, not the JSON object
-        let body = r#"{"status":422,"error":"VALIDATION_ERROR","message":"VM is not running (no console state); start it first","timestamp":"2026-11-27T12:00:00Z"}"#;
-        assert_eq!(
-            error_text(422, body),
-            "VM is not running (no console state); start it first (422)"
-        );
-        // JSON without a message, an HTML proxy page, a JSON array: the status phrase only
-        for raw in [
-            r#"{"status":500}"#,
-            "<html><body>502 Bad Gateway</body></html>",
-            "[1,2]",
-        ] {
-            let t = error_text(502, raw);
-            assert_eq!(
-                t, "The server is not reachable right now; try again (502)",
-                "{raw}"
-            );
-        }
-        for code in [400u16, 401, 403, 404, 409, 422, 500, 503] {
-            let t = error_text(code, "");
-            assert!(!t.contains("HTTP"), "{t}");
-            assert!(!t.contains('{'), "{t}");
-            assert_eq!(status_of(&t), Some(code), "{t}");
-        }
-        assert_eq!(status_of("Disk (vda) failed"), None);
-    }
-
-    #[test]
-    fn rbac_refusals_are_recognised_as_no_permission() {
-        // the body rbac_middleware sends for a missing privilege
-        let body = r#"{"error":"forbidden","message":"Permission check failed: Sys.Audit on /","required_privilege":"Sys.Audit","path":"/"}"#;
-        let e = ApiError {
-            message: error_text(403, body),
-        };
-        assert!(e.is_forbidden(), "{}", e.message);
-        assert!(ApiError {
-            message: error_text(403, "")
-        }
-        .is_forbidden());
-        for other in [
-            error_text(401, ""),
-            error_text(500, body),
-            "Quota (4030)".into(),
-        ] {
-            assert!(!ApiError { message: other }.is_forbidden());
-        }
-    }
-
-    fn me_with(is_admin: bool, perms: &[(&str, &[&str])]) -> Me {
-        serde_json::from_value(serde_json::json!({
-            "user": {"id": "u1", "username": "u1", "email": "", "role": "VMUser", "roles": [],
-                     "groups": [], "enabled": true, "realm": "local", "tfa_required": false},
-            "is_admin": is_admin,
-            "permissions": perms.iter().map(|(k, v)| (k.to_string(), serde_json::json!(v)))
-                .collect::<serde_json::Map<_, _>>(),
-        }))
-        .expect("Me json")
-    }
-
-    #[test]
-    fn me_can_at_follows_acl_paths() {
-        // a VMUser: VM privileges on /vms only, nothing on /
-        let vm_user = me_with(
-            false,
-            &[("/", &[]), ("/vms", &["VM.Audit", "VM.PowerMgmt"])],
-        );
-        assert!(!vm_user.can_at("Sys.Audit", "/"));
-        assert!(!vm_user.can_at("Sys.Audit", "/cluster"));
-        assert!(!vm_user.can_at("User.Modify", "/access/users"));
-        assert!(vm_user.can_at("VM.Audit", "/vms/100"));
-        assert!(!vm_user.can_at("VM.Audit", "/containers"));
-        // a grant on / covers every path below it
-        let auditor = me_with(false, &[("/", &["Sys.Audit"])]);
-        assert!(auditor.can_at("Sys.Audit", "/cluster"));
-        assert!(!auditor.can_at("User.Modify", "/access/users"));
-        // administrators hold everything
-        assert!(me_with(true, &[]).can_at("User.Modify", "/access/users"));
-    }
-
-    #[test]
-    fn empty_success_body_decodes_as_unit() {
-        let r: Result<(), ApiError> = decode_body("");
-        assert!(r.is_ok());
-        let v: serde_json::Value = decode_body("{\"id\":\"x\"}").unwrap();
-        assert_eq!(v["id"], "x");
-    }
-
-    #[test]
-    fn template_and_storage_pool_read_the_api_shapes() {
-        // /snapshots: a live savevm snapshot shows Memory = Yes and its RAM
-        // state as the size; a disk-only one "disk only"; a snapshot from
-        // before memory_included existed is judged by vm_state.
-        let live: VmSnapshot = serde_json::from_value(serde_json::json!({
-            "id": "s1", "vm_id": "vm1", "name": "qa-snap1", "created_at": 0,
-            "vm_state": "Running", "memory_snapshot": null, "memory_included": true,
-            "vm_state_bytes": 141557760u64,
-            "disk_snapshots": [{"size_bytes": 141557760u64}]
-        }))
-        .unwrap();
-        assert!(live.memory_included);
-        assert_eq!(live.size_label(), "135.0 MB RAM state");
-        let old: VmSnapshot = serde_json::from_value(serde_json::json!({
-            "id": "s0", "vm_id": "vm1", "name": "old", "created_at": 0,
-            "vm_state": "Running", "memory_snapshot": null,
-            "disk_snapshots": [{"size_bytes": 685000000u64}]
-        }))
-        .unwrap();
-        assert!(old.memory_included, "legacy live snapshot had RAM");
-        assert_eq!(old.size_label(), "disk only", "never the whole image size");
-        let disk: VmSnapshot = serde_json::from_value(serde_json::json!({
-            "id": "s2", "vm_id": "vm1", "name": "d", "created_at": 0,
-            "vm_state": "Stopped", "memory_included": false, "vm_state_bytes": 0
-        }))
-        .unwrap();
-        assert!(!disk.memory_included);
-        assert_eq!(disk.size_label(), "disk only");
-        let t: VmTemplate = serde_json::from_str(r#"{"id":"template-1","name":"t","description":null,"source_vm_id":"vm1","created":1792200000,"disk_path":"/var/lib/horcrux/vms/templates/template-1.qcow2","storage_type":"directory","memory":512,"cpus":2,"os_type":"linux","cloudinit_template":null,"disk_size_bytes":58933248,"virtual_size_bytes":10737418240}"#).unwrap();
-        assert_eq!(t.source_vm_id, "vm1");
-        assert_eq!(
-            (t.size_bytes, t.virtual_size_bytes),
-            (58933248, 10737418240)
-        );
-        assert!(t.storage_location.ends_with("template-1.qcow2"));
-        let p: StoragePoolInfo = serde_json::from_str(r#"{"id":"p1","name":"dir","storage_type":"directory","path":"/srv","available":10,"total":20,"enabled":true}"#).unwrap();
-        assert_eq!(p.pool_type, "directory");
-        assert_eq!(p.used_bytes, 10 * 1024 * 1024 * 1024);
-        let req = serde_json::to_value(CreateTemplateRequest {
-            name: "n".into(),
-            description: None,
-            source_vm_id: "vm1".into(),
-        })
-        .unwrap();
-        assert_eq!(req["vm_id"], "vm1");
-        assert_eq!(clone_template_body("w", "linked")["clone_type"], "linked");
-        assert_eq!(clone_template_body("w", "full")["clone_type"], "full");
-        assert_eq!(clone_template_body("w", "bogus")["clone_type"], "full");
-        let id = clone_template_body("Web Server 2", "full")["new_vm_id"]
-            .as_str()
-            .unwrap()
-            .to_string();
-        assert!(
-            id.strip_prefix("vm-")
-                .is_some_and(|t| !t.is_empty() && t.chars().all(|c| c.is_ascii_digit())),
-            "{id}"
-        );
-        assert_eq!(
-            clone_vm_body(" Web 2 ", "linked", false),
-            serde_json::json!({"name": "Web 2", "mode": "linked", "start": false})
-        );
-    }
-
-    /// horcrux-api `cluster::node::Node` (GET /api/cluster/nodes).
-    const NODES_JSON: &str = r#"[
-        {"id":1,"name":"node-primary","ip":"10.0.0.1","status":"online","priority":300,
-         "is_local":true,"architecture":"x86_64","cpu_cores":8,"memory_total":17179869184},
-        {"id":2,"name":"node-arm","ip":"10.0.0.2","status":"offline","priority":50,
-         "is_local":false,"architecture":"aarch64","cpu_cores":4,"memory_total":4294967296}
-    ]"#;
-
-    #[test]
-    fn cluster_nodes_deserialize_from_real_api_shape() {
-        let nodes: Vec<ClusterNode> = serde_json::from_str(NODES_JSON).expect("must deserialize");
-        assert_eq!(nodes.len(), 2);
-        let n = &nodes[0];
-        assert_eq!(n.name, "node-primary");
-        assert_eq!(n.ip, "10.0.0.1");
-        assert_eq!(n.status, "online");
-        assert_eq!(n.architecture, "x86_64");
-        // Top-level fields, not a nested `resources` object the API never sends.
-        assert_eq!(n.cpu_cores, 8);
-        assert_eq!(n.memory_total, 17_179_869_184);
-        assert_eq!(n.priority, 300);
-        assert!(n.is_local);
-        assert_eq!(nodes[1].priority, 50);
-        assert_eq!(nodes[1].cpu_cores, 4);
-    }
-
-    #[test]
-    fn cluster_node_usage_is_unknown_when_api_omits_or_nulls_it() {
-        let nodes: Vec<ClusterNode> = serde_json::from_str(NODES_JSON).unwrap();
-        assert_eq!(nodes[0].cpu_usage, None);
-        assert_eq!(nodes[0].memory_used, None);
-        assert_eq!(nodes[0].usage_label(), "CPU unknown, RAM unknown");
-        let n: ClusterNode = serde_json::from_str(
-            r#"{"name":"n","ip":"10.0.0.9","status":"online","architecture":"x86_64",
-                "cpu_cores":2,"memory_total":1073741824,
-                "cpu_usage":null,"memory_used":null,"last_seen":null}"#,
-        )
-        .unwrap();
-        assert_eq!(n.cpu_usage, None);
-        assert_eq!(n.load_score(), None);
-    }
-
-    #[test]
-    fn cluster_node_live_usage_deserializes() {
-        // horcrux-api `cluster::node::Node` with live usage filled in by the
-        // node heartbeat.
-        let n: ClusterNode = serde_json::from_str(
-            r#"{"id":3,"name":"n","ip":"10.0.0.9","status":"online","priority":100,
-                "is_local":false,"architecture":"x86_64","cpu_cores":8,
-                "memory_total":17179869184,"cpu_usage":12.5,
-                "memory_used":4294967296,"last_seen":1760000000}"#,
-        )
-        .unwrap();
-        assert_eq!(n.cpu_usage, Some(12.5));
-        assert_eq!(n.memory_used, Some(4_294_967_296));
-        assert_eq!(n.last_seen, Some(1_760_000_000));
-        assert_eq!(n.memory_used_fraction(), Some(0.25));
-        assert_eq!(n.usage_label(), "12.5% CPU, 4.0 / 16.0 GB RAM");
-    }
-
-    fn usage_node(name: &str, status: &str, cpu: Option<f64>, used_gb: Option<u64>) -> ClusterNode {
-        ClusterNode {
-            id: 0,
-            name: name.into(),
-            ip: "10.0.0.1".into(),
-            status: status.into(),
-            priority: 100,
-            is_local: false,
-            architecture: "x86_64".into(),
-            cpu_cores: 8,
-            memory_total: 16 << 30,
-            cpu_usage: cpu,
-            memory_used: used_gb.map(|g| g << 30),
-            last_seen: None,
-            status_reason: None,
-            caps: None,
-            cpu_vendor: String::new(),
-            cpu_level: 0,
-            uplink_mbps: 0,
-            nvme_disks: 0,
-        }
-    }
-
-    #[test]
-    fn hardware_label_lists_only_what_the_node_reported() {
-        let mut n = usage_node("a", "online", None, None);
-        assert_eq!(n.hardware_label(), "");
-        n.cpu_vendor = "amd".into();
-        n.cpu_level = 4;
-        n.uplink_mbps = 25_000;
-        n.nvme_disks = 4;
-        assert_eq!(n.hardware_label(), "amd-v4 | 25 GbE | 4 NVMe");
-        n.cpu_vendor = "intel".into();
-        n.cpu_level = 0;
-        n.uplink_mbps = 1_000;
-        n.nvme_disks = 0;
-        assert_eq!(n.hardware_label(), "intel | 1 GbE");
-    }
-
-    #[test]
-    fn migration_target_is_least_loaded_reporting_node() {
-        let nodes = vec![
-            usage_node("busy", "online", Some(90.0), Some(14)),
-            usage_node("idle", "online", Some(5.0), Some(2)),
-            usage_node("mid", "online", Some(40.0), Some(8)),
-        ];
-        assert_eq!(pick_migration_target(&nodes, None).as_deref(), Some("idle"));
-        // Never the node the resource already lives on.
-        assert_eq!(
-            pick_migration_target(&nodes, Some("idle")).as_deref(),
-            Some("mid")
-        );
-    }
-
-    #[test]
-    fn migration_target_never_picks_unknown_or_offline_nodes() {
-        // The old picker treated missing usage as 0 and so always chose
-        // whichever node it knew nothing about.
-        let nodes = vec![
-            usage_node("unknown", "online", None, None),
-            usage_node("half-known", "online", Some(1.0), None),
-            usage_node("down", "offline", Some(0.0), Some(0)),
-            usage_node("loaded", "online", Some(70.0), Some(12)),
-        ];
-        assert_eq!(
-            pick_migration_target(&nodes, None).as_deref(),
-            Some("loaded")
-        );
-        let none_known = vec![usage_node("unknown", "online", None, None)];
-        assert_eq!(pick_migration_target(&none_known, None), None);
-    }
-
-    #[test]
-    fn migration_target_tie_breaks_on_placement_weight() {
-        let mut a = usage_node("a", "online", Some(10.0), Some(4));
-        let mut b = usage_node("b", "online", Some(10.0), Some(4));
-        a.priority = 100;
-        b.priority = 500;
-        assert_eq!(pick_migration_target(&[a, b], None).as_deref(), Some("b"));
-    }
-
-    #[test]
-    fn cluster_node_priority_defaults_for_older_servers() {
-        let n: ClusterNode = serde_json::from_str(
-            r#"{"name":"n","ip":"10.0.0.9","status":"unknown","architecture":"x86_64",
-                "cpu_cores":2,"memory_total":1073741824}"#,
-        )
-        .unwrap();
-        assert_eq!(n.priority, 100);
-    }
-
-    #[test]
-    fn cluster_architecture_deserializes_from_real_api_shape() {
-        // horcrux-api `cluster::ArchitectureSummary` (GET /api/cluster/architecture).
-        let json = r#"{"x86_64_nodes":2,"aarch64_nodes":1,"other_nodes":1,"is_mixed":true}"#;
-        let arch: ClusterArchitecture = serde_json::from_str(json).expect("must deserialize");
-        assert_eq!(arch.x86_64_nodes, 2);
-        assert_eq!(arch.aarch64_nodes, 1);
-        assert_eq!(arch.other_nodes, 1);
-        assert!(arch.is_mixed);
-        assert_eq!(arch.total_nodes(), 4);
-    }
-
-    #[test]
-    fn add_node_request_serializes_what_the_api_accepts() {
-        let body = serde_json::to_value(AddNodeRequest {
-            address: "192.168.1.100".into(),
-            architecture: Some("aarch64".into()),
-            priority: Some(200),
-        })
-        .unwrap();
-        assert_eq!(
-            body,
-            serde_json::json!({"address":"192.168.1.100","architecture":"aarch64","priority":200})
-        );
-        let body = serde_json::to_value(AddNodeRequest {
-            address: "10.0.0.5".into(),
-            architecture: None,
-            priority: None,
-        })
-        .unwrap();
-        assert_eq!(body, serde_json::json!({"address":"10.0.0.5"}));
-    }
-
-    #[test]
-    fn find_node_request_serializes_what_the_api_accepts() {
-        // horcrux-api main.rs `FindNodeRequest {architecture, memory_mb, cpu_cores, min_priority}`.
-        let body = serde_json::to_value(FindNodeRequest {
-            architecture: "x86_64".into(),
-            memory_mb: 2048,
-            cpu_cores: 2,
-            min_priority: Some(150),
-        })
-        .unwrap();
-        assert_eq!(
-            body,
-            serde_json::json!({"architecture":"x86_64","memory_mb":2048,"cpu_cores":2,"min_priority":150})
-        );
-        // The response is the node name as a bare JSON string.
-        let node: String = serde_json::from_str(r#""node-primary""#).unwrap();
-        assert_eq!(node, "node-primary");
-    }
-
-    #[test]
-    fn console_info_deserializes_from_real_api_shape() {
-        // horcrux-api `console::ConsoleInfo` (POST /api/console/:vm_id/serial).
-        let json = r#"{"vm_id":"vm-100","console_type":"serial","host":"127.0.0.1",
-                       "port":0,"ticket":"abc123","ws_port":0}"#;
-        let info: ConsoleInfo = serde_json::from_str(json).expect("must deserialize");
-        assert_eq!(info.ticket, "abc123");
-        assert_eq!(info.console_type, "serial");
-    }
-
-    #[test]
-    fn console_urls_point_at_real_server_routes() {
-        // Routes registered in horcrux-api main.rs:
-        //   GET /api/console/:vm_id/novnc and GET /api/console/ws/serial/:ticket_id
-        assert_eq!(novnc_page_url("vm-100"), "/api/console/vm-100/novnc");
-        assert_eq!(novnc_page_url("a b"), "/api/console/a%20b/novnc");
-        assert_eq!(serial_console_ws_path("t1"), "/api/console/ws/serial/t1");
-        // No hardcoded host/port: the noVNC page derives them from its origin.
-        assert!(!novnc_page_url("vm-100").contains("localhost"));
-    }
-}
 
 // =============================================================================
 // Access control: login realms, second factors, groups, ACL, realms, TLS
@@ -9091,4 +8595,501 @@ pub async fn unblock_client(ip: &str) -> Result<(), ApiError> {
         js_sys::encode_uri_component(ip)
     ))
     .await
+}
+
+#[cfg(test)]
+mod tests {
+    //! Contract tests: the UI structs must deserialize the JSON horcrux-api
+    //! actually sends. Each sample below is the real serialized shape of the
+    //! named server type.
+    use super::*;
+
+    #[test]
+    fn zfs_host_with_cache_is_not_short() {
+        // 62 GiB host: the old formula said 57 used; 12.2 GiB of it is ARC.
+        let m = MemoryHeadroom {
+            ram_total_mb: 62 * 1024,
+            ram_available_mb: 5 * 1024,
+            ram_free_mb: Some(5 * 1024),
+            page_cache_mb: Some(0),
+            arc_size_mb: Some(12_493),
+            guests_committed_mb: 30 * 1024,
+            ..Default::default()
+        };
+        let text = m.summary();
+        assert!(text.contains("12.2 GiB cache"), "{text}");
+        assert!(text.ends_with("Nothing is short"), "{text}");
+        assert!(text.contains("of 62.0 GiB in use"), "{text}");
+    }
+
+    #[test]
+    fn storage_totals_count_a_shared_zpool_once() {
+        let pool = |name: &str, total: u64, avail: u64, backing: Option<&str>| -> StoragePoolInfo {
+            serde_json::from_value(serde_json::json!({
+                "id": name, "name": name, "storage_type": "directory",
+                "total": total, "available": avail, "backing": backing,
+            }))
+            .unwrap()
+        };
+        const G: u64 = 1024 * 1024 * 1024;
+        let pools = vec![
+            pool("local", 12283, 11946, Some("zfs:rpool")),
+            pool("vmdata", 12005, 11946, Some("zfs:rpool")),
+            pool("kali", 160, 151, Some("zfs:rpool")),
+            pool("usb", 100, 40, Some("ext4:/dev/sdb1")),
+            pool("lvm", 50, 50, None),
+        ];
+        let (t, u, a) = storage_totals(&pools);
+        assert_eq!(t, (12283 + 100 + 50) * G);
+        assert_eq!(a, (11946 + 40 + 50) * G);
+        assert_eq!(u, t - a);
+    }
+
+    #[test]
+    fn ha_status_carries_the_failover_count_from_the_server() {
+        let st: HaStatus = serde_json::from_str(
+            r#"{"total_resources":1,"running":1,"stopped":0,"migrating":0,
+                "total_failovers":2,"last_failover":"2026-11-19T12:25:35+00:00",
+                "resources":[{"vm_id":"ha-vm","state":"Started","current_node":"node3"}]}"#,
+        )
+        .unwrap();
+        assert_eq!(st.total_failovers, 2);
+        assert_eq!(
+            st.last_failover.as_deref(),
+            Some("2026-11-19T12:25:35+00:00")
+        );
+        assert_eq!(st.resources.len(), 1);
+    }
+
+    #[test]
+    fn migration_target_note_explains_offline_only_nodes() {
+        let t: Vec<MigrationTarget> = serde_json::from_str(
+            r#"[{"node":"r6525","group":"amd-v3","live_migration_allowed":true,"reason":null},
+                {"node":"r430","group":"intel-v3","live_migration_allowed":false,"reason":"CPU vendor differs"}]"#,
+        )
+        .unwrap();
+        assert_eq!(migration_target_note(&t, "r6525"), " - amd-v3");
+        assert_eq!(
+            migration_target_note(&t, "r430"),
+            " - offline only: CPU vendor differs"
+        );
+        assert_eq!(migration_target_note(&t, "nope"), "");
+    }
+
+    #[test]
+    fn transport_errors_are_told_apart_from_server_errors() {
+        assert!(is_transport_error("TypeError: Failed to fetch"));
+        assert!(is_transport_error(
+            "NetworkError when attempting to fetch resource."
+        ));
+        assert!(is_transport_error("Load failed"));
+        assert!(!is_transport_error("stack e2e already exists"));
+        assert!(!is_transport_error("HTTP 500: INTERNAL_ERROR"));
+    }
+
+    #[test]
+    fn a_424_not_available_answer_becomes_an_unavailable_state() {
+        let body = r#"{"status":424,"error":"NOT_AVAILABLE","message":"Docker isn't installed on this node.","details":"Install app-containers/docker.","reason":"docker-missing"}"#;
+        let text = error_text(424, body);
+        let u = ApiError { message: text }.unavailable().expect("parsed");
+        assert_eq!(u.reason, "docker-missing");
+        assert_eq!(u.what, "Docker isn't installed on this node.");
+        assert_eq!(u.todo, "Install app-containers/docker.");
+        // a plain 500 is still an error, not an empty state
+        let e = ApiError {
+            message: error_text(500, r#"{"message":"boom"}"#),
+        };
+        assert!(e.unavailable().is_none());
+    }
+
+    #[test]
+    fn error_text_includes_the_api_details() {
+        let body = r#"{"status":500,"error":"INTERNAL_ERROR","message":"An internal server error occurred","details":"nftables: permission denied"}"#;
+        assert_eq!(
+            error_text(500, body),
+            "An internal server error occurred: nftables: permission denied (500)"
+        );
+        assert_eq!(
+            error_text(404, ""),
+            "Not found (it may have been removed) (404)"
+        );
+        assert_eq!(error_text(502, "bad gateway"), "bad gateway (502)");
+    }
+
+    #[test]
+    fn error_text_never_shows_raw_bodies_or_http_prefixes() {
+        // the console's 422 for a stopped VM: the reason, not the JSON object
+        let body = r#"{"status":422,"error":"VALIDATION_ERROR","message":"VM is not running (no console state); start it first","timestamp":"2026-11-27T12:00:00Z"}"#;
+        assert_eq!(
+            error_text(422, body),
+            "VM is not running (no console state); start it first (422)"
+        );
+        // JSON without a message, an HTML proxy page, a JSON array: the status phrase only
+        for raw in [
+            r#"{"status":500}"#,
+            "<html><body>502 Bad Gateway</body></html>",
+            "[1,2]",
+        ] {
+            let t = error_text(502, raw);
+            assert_eq!(
+                t, "The server is not reachable right now; try again (502)",
+                "{raw}"
+            );
+        }
+        for code in [400u16, 401, 403, 404, 409, 422, 500, 503] {
+            let t = error_text(code, "");
+            assert!(!t.contains("HTTP"), "{t}");
+            assert!(!t.contains('{'), "{t}");
+            assert_eq!(status_of(&t), Some(code), "{t}");
+        }
+        assert_eq!(status_of("Disk (vda) failed"), None);
+    }
+
+    #[test]
+    fn rbac_refusals_are_recognised_as_no_permission() {
+        // the body rbac_middleware sends for a missing privilege
+        let body = r#"{"error":"forbidden","message":"Permission check failed: Sys.Audit on /","required_privilege":"Sys.Audit","path":"/"}"#;
+        let e = ApiError {
+            message: error_text(403, body),
+        };
+        assert!(e.is_forbidden(), "{}", e.message);
+        assert!(ApiError {
+            message: error_text(403, "")
+        }
+        .is_forbidden());
+        for other in [
+            error_text(401, ""),
+            error_text(500, body),
+            "Quota (4030)".into(),
+        ] {
+            assert!(!ApiError { message: other }.is_forbidden());
+        }
+    }
+
+    fn me_with(is_admin: bool, perms: &[(&str, &[&str])]) -> Me {
+        serde_json::from_value(serde_json::json!({
+            "user": {"id": "u1", "username": "u1", "email": "", "role": "VMUser", "roles": [],
+                     "groups": [], "enabled": true, "realm": "local", "tfa_required": false},
+            "is_admin": is_admin,
+            "permissions": perms.iter().map(|(k, v)| (k.to_string(), serde_json::json!(v)))
+                .collect::<serde_json::Map<_, _>>(),
+        }))
+        .expect("Me json")
+    }
+
+    #[test]
+    fn me_can_at_follows_acl_paths() {
+        // a VMUser: VM privileges on /vms only, nothing on /
+        let vm_user = me_with(
+            false,
+            &[("/", &[]), ("/vms", &["VM.Audit", "VM.PowerMgmt"])],
+        );
+        assert!(!vm_user.can_at("Sys.Audit", "/"));
+        assert!(!vm_user.can_at("Sys.Audit", "/cluster"));
+        assert!(!vm_user.can_at("User.Modify", "/access/users"));
+        assert!(vm_user.can_at("VM.Audit", "/vms/100"));
+        assert!(!vm_user.can_at("VM.Audit", "/containers"));
+        // a grant on / covers every path below it
+        let auditor = me_with(false, &[("/", &["Sys.Audit"])]);
+        assert!(auditor.can_at("Sys.Audit", "/cluster"));
+        assert!(!auditor.can_at("User.Modify", "/access/users"));
+        // administrators hold everything
+        assert!(me_with(true, &[]).can_at("User.Modify", "/access/users"));
+    }
+
+    #[test]
+    fn empty_success_body_decodes_as_unit() {
+        let r: Result<(), ApiError> = decode_body("");
+        assert!(r.is_ok());
+        let v: serde_json::Value = decode_body("{\"id\":\"x\"}").unwrap();
+        assert_eq!(v["id"], "x");
+    }
+
+    #[test]
+    fn template_and_storage_pool_read_the_api_shapes() {
+        // /snapshots: a live savevm snapshot shows Memory = Yes and its RAM
+        // state as the size; a disk-only one "disk only"; a snapshot from
+        // before memory_included existed is judged by vm_state.
+        let live: VmSnapshot = serde_json::from_value(serde_json::json!({
+            "id": "s1", "vm_id": "vm1", "name": "qa-snap1", "created_at": 0,
+            "vm_state": "Running", "memory_snapshot": null, "memory_included": true,
+            "vm_state_bytes": 141557760u64,
+            "disk_snapshots": [{"size_bytes": 141557760u64}]
+        }))
+        .unwrap();
+        assert!(live.memory_included);
+        assert_eq!(live.size_label(), "135.0 MB RAM state");
+        let old: VmSnapshot = serde_json::from_value(serde_json::json!({
+            "id": "s0", "vm_id": "vm1", "name": "old", "created_at": 0,
+            "vm_state": "Running", "memory_snapshot": null,
+            "disk_snapshots": [{"size_bytes": 685000000u64}]
+        }))
+        .unwrap();
+        assert!(old.memory_included, "legacy live snapshot had RAM");
+        assert_eq!(old.size_label(), "disk only", "never the whole image size");
+        let disk: VmSnapshot = serde_json::from_value(serde_json::json!({
+            "id": "s2", "vm_id": "vm1", "name": "d", "created_at": 0,
+            "vm_state": "Stopped", "memory_included": false, "vm_state_bytes": 0
+        }))
+        .unwrap();
+        assert!(!disk.memory_included);
+        assert_eq!(disk.size_label(), "disk only");
+        let t: VmTemplate = serde_json::from_str(r#"{"id":"template-1","name":"t","description":null,"source_vm_id":"vm1","created":1792200000,"disk_path":"/var/lib/horcrux/vms/templates/template-1.qcow2","storage_type":"directory","memory":512,"cpus":2,"os_type":"linux","cloudinit_template":null,"disk_size_bytes":58933248,"virtual_size_bytes":10737418240}"#).unwrap();
+        assert_eq!(t.source_vm_id, "vm1");
+        assert_eq!(
+            (t.size_bytes, t.virtual_size_bytes),
+            (58933248, 10737418240)
+        );
+        assert!(t.storage_location.ends_with("template-1.qcow2"));
+        let p: StoragePoolInfo = serde_json::from_str(r#"{"id":"p1","name":"dir","storage_type":"directory","path":"/srv","available":10,"total":20,"enabled":true}"#).unwrap();
+        assert_eq!(p.pool_type, "directory");
+        assert_eq!(p.used_bytes, 10 * 1024 * 1024 * 1024);
+        let req = serde_json::to_value(CreateTemplateRequest {
+            name: "n".into(),
+            description: None,
+            source_vm_id: "vm1".into(),
+        })
+        .unwrap();
+        assert_eq!(req["vm_id"], "vm1");
+        assert_eq!(clone_template_body("w", "linked")["clone_type"], "linked");
+        assert_eq!(clone_template_body("w", "full")["clone_type"], "full");
+        assert_eq!(clone_template_body("w", "bogus")["clone_type"], "full");
+        let id = clone_template_body("Web Server 2", "full")["new_vm_id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert!(
+            id.strip_prefix("vm-")
+                .is_some_and(|t| !t.is_empty() && t.chars().all(|c| c.is_ascii_digit())),
+            "{id}"
+        );
+        assert_eq!(
+            clone_vm_body(" Web 2 ", "linked", false),
+            serde_json::json!({"name": "Web 2", "mode": "linked", "start": false})
+        );
+    }
+
+    /// horcrux-api `cluster::node::Node` (GET /api/cluster/nodes).
+    const NODES_JSON: &str = r#"[
+        {"id":1,"name":"node-primary","ip":"10.0.0.1","status":"online","priority":300,
+         "is_local":true,"architecture":"x86_64","cpu_cores":8,"memory_total":17179869184},
+        {"id":2,"name":"node-arm","ip":"10.0.0.2","status":"offline","priority":50,
+         "is_local":false,"architecture":"aarch64","cpu_cores":4,"memory_total":4294967296}
+    ]"#;
+
+    #[test]
+    fn cluster_nodes_deserialize_from_real_api_shape() {
+        let nodes: Vec<ClusterNode> = serde_json::from_str(NODES_JSON).expect("must deserialize");
+        assert_eq!(nodes.len(), 2);
+        let n = &nodes[0];
+        assert_eq!(n.name, "node-primary");
+        assert_eq!(n.ip, "10.0.0.1");
+        assert_eq!(n.status, "online");
+        assert_eq!(n.architecture, "x86_64");
+        // Top-level fields, not a nested `resources` object the API never sends.
+        assert_eq!(n.cpu_cores, 8);
+        assert_eq!(n.memory_total, 17_179_869_184);
+        assert_eq!(n.priority, 300);
+        assert!(n.is_local);
+        assert_eq!(nodes[1].priority, 50);
+        assert_eq!(nodes[1].cpu_cores, 4);
+    }
+
+    #[test]
+    fn cluster_node_usage_is_unknown_when_api_omits_or_nulls_it() {
+        let nodes: Vec<ClusterNode> = serde_json::from_str(NODES_JSON).unwrap();
+        assert_eq!(nodes[0].cpu_usage, None);
+        assert_eq!(nodes[0].memory_used, None);
+        assert_eq!(nodes[0].usage_label(), "CPU unknown, RAM unknown");
+        let n: ClusterNode = serde_json::from_str(
+            r#"{"name":"n","ip":"10.0.0.9","status":"online","architecture":"x86_64",
+                "cpu_cores":2,"memory_total":1073741824,
+                "cpu_usage":null,"memory_used":null,"last_seen":null}"#,
+        )
+        .unwrap();
+        assert_eq!(n.cpu_usage, None);
+        assert_eq!(n.load_score(), None);
+    }
+
+    #[test]
+    fn cluster_node_live_usage_deserializes() {
+        // horcrux-api `cluster::node::Node` with live usage filled in by the
+        // node heartbeat.
+        let n: ClusterNode = serde_json::from_str(
+            r#"{"id":3,"name":"n","ip":"10.0.0.9","status":"online","priority":100,
+                "is_local":false,"architecture":"x86_64","cpu_cores":8,
+                "memory_total":17179869184,"cpu_usage":12.5,
+                "memory_used":4294967296,"last_seen":1760000000}"#,
+        )
+        .unwrap();
+        assert_eq!(n.cpu_usage, Some(12.5));
+        assert_eq!(n.memory_used, Some(4_294_967_296));
+        assert_eq!(n.last_seen, Some(1_760_000_000));
+        assert_eq!(n.memory_used_fraction(), Some(0.25));
+        assert_eq!(n.usage_label(), "12.5% CPU, 4.0 / 16.0 GB RAM");
+    }
+
+    fn usage_node(name: &str, status: &str, cpu: Option<f64>, used_gb: Option<u64>) -> ClusterNode {
+        ClusterNode {
+            id: 0,
+            name: name.into(),
+            ip: "10.0.0.1".into(),
+            status: status.into(),
+            priority: 100,
+            is_local: false,
+            architecture: "x86_64".into(),
+            cpu_cores: 8,
+            memory_total: 16 << 30,
+            cpu_usage: cpu,
+            memory_used: used_gb.map(|g| g << 30),
+            last_seen: None,
+            status_reason: None,
+            caps: None,
+            cpu_vendor: String::new(),
+            cpu_level: 0,
+            uplink_mbps: 0,
+            nvme_disks: 0,
+        }
+    }
+
+    #[test]
+    fn hardware_label_lists_only_what_the_node_reported() {
+        let mut n = usage_node("a", "online", None, None);
+        assert_eq!(n.hardware_label(), "");
+        n.cpu_vendor = "amd".into();
+        n.cpu_level = 4;
+        n.uplink_mbps = 25_000;
+        n.nvme_disks = 4;
+        assert_eq!(n.hardware_label(), "amd-v4 | 25 GbE | 4 NVMe");
+        n.cpu_vendor = "intel".into();
+        n.cpu_level = 0;
+        n.uplink_mbps = 1_000;
+        n.nvme_disks = 0;
+        assert_eq!(n.hardware_label(), "intel | 1 GbE");
+    }
+
+    #[test]
+    fn migration_target_is_least_loaded_reporting_node() {
+        let nodes = vec![
+            usage_node("busy", "online", Some(90.0), Some(14)),
+            usage_node("idle", "online", Some(5.0), Some(2)),
+            usage_node("mid", "online", Some(40.0), Some(8)),
+        ];
+        assert_eq!(pick_migration_target(&nodes, None).as_deref(), Some("idle"));
+        // Never the node the resource already lives on.
+        assert_eq!(
+            pick_migration_target(&nodes, Some("idle")).as_deref(),
+            Some("mid")
+        );
+    }
+
+    #[test]
+    fn migration_target_never_picks_unknown_or_offline_nodes() {
+        // The old picker treated missing usage as 0 and so always chose
+        // whichever node it knew nothing about.
+        let nodes = vec![
+            usage_node("unknown", "online", None, None),
+            usage_node("half-known", "online", Some(1.0), None),
+            usage_node("down", "offline", Some(0.0), Some(0)),
+            usage_node("loaded", "online", Some(70.0), Some(12)),
+        ];
+        assert_eq!(
+            pick_migration_target(&nodes, None).as_deref(),
+            Some("loaded")
+        );
+        let none_known = vec![usage_node("unknown", "online", None, None)];
+        assert_eq!(pick_migration_target(&none_known, None), None);
+    }
+
+    #[test]
+    fn migration_target_tie_breaks_on_placement_weight() {
+        let mut a = usage_node("a", "online", Some(10.0), Some(4));
+        let mut b = usage_node("b", "online", Some(10.0), Some(4));
+        a.priority = 100;
+        b.priority = 500;
+        assert_eq!(pick_migration_target(&[a, b], None).as_deref(), Some("b"));
+    }
+
+    #[test]
+    fn cluster_node_priority_defaults_for_older_servers() {
+        let n: ClusterNode = serde_json::from_str(
+            r#"{"name":"n","ip":"10.0.0.9","status":"unknown","architecture":"x86_64",
+                "cpu_cores":2,"memory_total":1073741824}"#,
+        )
+        .unwrap();
+        assert_eq!(n.priority, 100);
+    }
+
+    #[test]
+    fn cluster_architecture_deserializes_from_real_api_shape() {
+        // horcrux-api `cluster::ArchitectureSummary` (GET /api/cluster/architecture).
+        let json = r#"{"x86_64_nodes":2,"aarch64_nodes":1,"other_nodes":1,"is_mixed":true}"#;
+        let arch: ClusterArchitecture = serde_json::from_str(json).expect("must deserialize");
+        assert_eq!(arch.x86_64_nodes, 2);
+        assert_eq!(arch.aarch64_nodes, 1);
+        assert_eq!(arch.other_nodes, 1);
+        assert!(arch.is_mixed);
+        assert_eq!(arch.total_nodes(), 4);
+    }
+
+    #[test]
+    fn add_node_request_serializes_what_the_api_accepts() {
+        let body = serde_json::to_value(AddNodeRequest {
+            address: "192.168.1.100".into(),
+            architecture: Some("aarch64".into()),
+            priority: Some(200),
+        })
+        .unwrap();
+        assert_eq!(
+            body,
+            serde_json::json!({"address":"192.168.1.100","architecture":"aarch64","priority":200})
+        );
+        let body = serde_json::to_value(AddNodeRequest {
+            address: "10.0.0.5".into(),
+            architecture: None,
+            priority: None,
+        })
+        .unwrap();
+        assert_eq!(body, serde_json::json!({"address":"10.0.0.5"}));
+    }
+
+    #[test]
+    fn find_node_request_serializes_what_the_api_accepts() {
+        // horcrux-api main.rs `FindNodeRequest {architecture, memory_mb, cpu_cores, min_priority}`.
+        let body = serde_json::to_value(FindNodeRequest {
+            architecture: "x86_64".into(),
+            memory_mb: 2048,
+            cpu_cores: 2,
+            min_priority: Some(150),
+        })
+        .unwrap();
+        assert_eq!(
+            body,
+            serde_json::json!({"architecture":"x86_64","memory_mb":2048,"cpu_cores":2,"min_priority":150})
+        );
+        // The response is the node name as a bare JSON string.
+        let node: String = serde_json::from_str(r#""node-primary""#).unwrap();
+        assert_eq!(node, "node-primary");
+    }
+
+    #[test]
+    fn console_info_deserializes_from_real_api_shape() {
+        // horcrux-api `console::ConsoleInfo` (POST /api/console/:vm_id/serial).
+        let json = r#"{"vm_id":"vm-100","console_type":"serial","host":"127.0.0.1",
+                       "port":0,"ticket":"abc123","ws_port":0}"#;
+        let info: ConsoleInfo = serde_json::from_str(json).expect("must deserialize");
+        assert_eq!(info.ticket, "abc123");
+        assert_eq!(info.console_type, "serial");
+    }
+
+    #[test]
+    fn console_urls_point_at_real_server_routes() {
+        // Routes registered in horcrux-api main.rs:
+        //   GET /api/console/:vm_id/novnc and GET /api/console/ws/serial/:ticket_id
+        assert_eq!(novnc_page_url("vm-100"), "/api/console/vm-100/novnc");
+        assert_eq!(novnc_page_url("a b"), "/api/console/a%20b/novnc");
+        assert_eq!(serial_console_ws_path("t1"), "/api/console/ws/serial/t1");
+        // No hardcoded host/port: the noVNC page derives them from its origin.
+        assert!(!novnc_page_url("vm-100").contains("localhost"));
+    }
 }
