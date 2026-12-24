@@ -53,6 +53,19 @@ def fig(name, shown, expected, ok):
 
 status, v = api("POST", "/auth/login", {"username": "admin", "password": PW})
 TOK = v["ticket"]
+
+
+def _session_cookie():
+    """the session_id cookie a real sign-in sets: the noVNC iframe is a plain page load and needs it (a token in localStorage is not sent)"""
+    r = urllib.request.Request(BASE + "/api/auth/login", method="POST", headers={"Content-Type": "application/json"}, data=json.dumps({"username": "admin", "password": PW}).encode())
+    with urllib.request.urlopen(r, context=CTX, timeout=60) as x:
+        for h in x.headers.get_all("Set-Cookie") or []:
+            if h.startswith("session_id="):
+                return h.split(";")[0].split("=", 1)[1]
+    return None
+
+
+SESSION = _session_cookie()
 vms = api("GET", "/vms", tok=TOK)[1]
 by_state = {}
 for g in vms:
@@ -72,6 +85,8 @@ def newctx(b, size="desktop", theme="dark", token=True):
     if token:
         init += f"localStorage.setItem('horcrux_auth_token', {json.dumps(TOK)});"
     ctx.add_init_script(init)
+    if token and SESSION:
+        ctx.add_cookies([{"name": "session_id", "value": SESSION, "url": BASE}])
     return ctx
 
 
@@ -273,7 +288,7 @@ with sync_playwright() as p:
         step("summary memory line is readable", False, flat[:200])
     if ss:
         sb, sa = map(int, ss.groups())
-        st = os.statvfs(os.environ.get("HX_DATA_DIR") or os.path.dirname(PWF) + "/../data-c")
+        st = os.statvfs(os.path.dirname(PWF) + "/../data-c")
         sys_gb = st.f_bavail * st.f_frsize / 2**30
         fig("create page: VM storage free (GiB) vs the API", sb, hostopt["host"]["default_disk_available_gb"], abs(sb - hostopt["host"]["default_disk_available_gb"]) <= 1)
         fig("create page: VM storage free (GiB) vs statvfs of the node's data dir", sb, f"{sys_gb:.1f}", abs(sb - sys_gb) <= 1.5)

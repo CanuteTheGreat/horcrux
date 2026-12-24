@@ -27,6 +27,19 @@ def api(method, path, body=None, tok=None, raw=None, ctype="application/json"):
 
 
 TOK = api("POST", "/auth/login", {"username": "admin", "password": PW})[1]["ticket"]
+
+
+def _session_cookie():
+    """the session_id cookie a real sign-in sets: the noVNC iframe is a plain page load and needs it (a token in localStorage is not sent)"""
+    r = urllib.request.Request(BASE + "/api/auth/login", method="POST", headers={"Content-Type": "application/json"}, data=json.dumps({"username": "admin", "password": PW}).encode())
+    with urllib.request.urlopen(r, context=CTX, timeout=60) as x:
+        for h in x.headers.get_all("Set-Cookie") or []:
+            if h.startswith("session_id="):
+                return h.split(";")[0].split("=", 1)[1]
+    return None
+
+
+SESSION = _session_cookie()
 # an ISO in the library, as the comparison had (Alpine): a small file with the .iso name
 if not any(i["name"] == "alpine-virt-3.22.iso" for i in api("GET", "/storage/isos", tok=TOK)[1]):
     print("iso upload:", api("POST", "/storage/isos/upload?filename=alpine-virt-3.22.iso", tok=TOK, raw=b"\0" * (1 << 20), ctype="application/octet-stream")[0])
@@ -36,6 +49,7 @@ class M:
     def __init__(s, b, task, mock=None):
         s.task = task
         s.ctx = b.new_context(viewport={"width": 1440, "height": 900}, ignore_https_errors=True, locale="en-US", timezone_id="America/Los_Angeles")
+        SESSION and s.ctx.add_cookies([{"name": "session_id", "value": SESSION, "url": BASE}])
         s.ctx.add_init_script(f"localStorage.setItem('horcrux_auth_token', {json.dumps(TOK)});localStorage.setItem('hx-theme','dark');localStorage.setItem('hx-ui2','1');")
         # sign in the way the login page does, so the context also holds the session cookie the console frames are served with
         s.ctx.request.post(BASE + "/api/auth/login", data={"username": "admin", "password": PW})
