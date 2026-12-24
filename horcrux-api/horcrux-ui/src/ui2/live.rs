@@ -267,7 +267,7 @@ pub fn provide() -> Live {
         let mut n: u64 = 0;
         let mut seen_kick = 0u32;
         let mut last_run = 0.0f64;
-        while alive.get_value() {
+        while alive.try_get_value().unwrap_or(false) {
             let kick = live.kick.get_untracked();
             let due = now_ms() - last_run >= 5000.0 || kick != seen_kick;
             if due && (visible() || kick != seen_kick) {
