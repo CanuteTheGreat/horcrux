@@ -1895,6 +1895,7 @@ jobs:
         part: [a, b]
     env:
       HX_RUN_TAG: ${{ github.run_id }}-${{ github.job }}-${{ matrix.part }}-${{ github.run_attempt }}   # run-scoped sibling container/network/volume names: exact cleanup, no collision with other jobs
+      E2E_FLAKY_FILE: /tmp/e2e-flaky.txt   # e2e sections that needed their second try (ui_e2e.py, dashboard_links_e2e.py): listed below, never hidden
     steps:
       - uses: actions/checkout@v4
 
@@ -2023,6 +2024,10 @@ jobs:
             sleep 1
           done
           cat /tmp/horcrux-e2e.log; exit 1
+
+      - name: e2e runner self-test (flaky listing, one retry, product errors never retried, time scale)
+        if: ${{ matrix.part == 'a' }}
+        run: /tmp/pw/bin/python horcrux-api/horcrux-ui/e2e/test_e2e_runner.py
 
       - name: Run browser E2E
         if: ${{ matrix.part == 'a' }}
@@ -2157,6 +2162,18 @@ jobs:
           wait "$pid_dark" || rc=1
           for sch in light dark; do echo "::group::ux_crawl $sch"; cat "/tmp/ux-crawl-$sch.log"; echo "::endgroup::"; done
           exit $rc
+
+      - name: Flaky e2e sections (sections that passed only on their second try)
+        if: ${{ !cancelled() && matrix.part == 'a' }}
+        # ui_e2e.py and dashboard_links_e2e.py run independent sections; one that fails is run once more alone. A pass on that
+        # second try is a flake and is counted here: the job stays green, this step prints the list and a warning.
+        run: |
+          if [ -s /tmp/e2e-flaky.txt ]; then
+            echo "::warning::UI E2E part a: $(wc -l < /tmp/e2e-flaky.txt) flaky section(s) needed a second try"
+            cat /tmp/e2e-flaky.txt
+          else
+            echo "no flaky e2e sections"
+          fi
 
       - name: User journey (fresh install, first-time admin; VM from an ISO boots, console works, no JS errors)
         if: ${{ matrix.part == 'b' }}

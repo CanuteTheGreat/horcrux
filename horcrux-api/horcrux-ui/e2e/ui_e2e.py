@@ -37,7 +37,6 @@ import struct
 import re
 import socket
 import subprocess
-import sys
 import threading
 import time
 import urllib.error
@@ -45,7 +44,8 @@ import urllib.request
 
 from playwright.sync_api import sync_playwright
 
-from e2e_timing import expect  # scales every time limit by this host's measured speed (e2e_timing.py)
+import e2e_runner as runner
+from e2e_timing import expect, scale_page, scaled_secs
 
 BASE = os.environ.get("BASE_URL", "https://localhost:8006")
 # Trust the node's local CA when given (CI), never skip verification silently.
@@ -134,7 +134,7 @@ def docker_state(name):
 
 
 def wait_for(fn, what, timeout=60):
-    deadline = time.time() + timeout
+    deadline = time.time() + scaled_secs(timeout)
     last = None
     while time.time() < deadline:
         last = fn()
@@ -192,7 +192,7 @@ def cleanup():
         print(f"cleanup: {e}")
 
 
-def main():
+def static_checks():
     cleanup()
     docker("pull", "-q", "busybox:latest", check=True)
 
@@ -214,745 +214,931 @@ def main():
         assert e.code == 404, e.code
     # Every page load must fetch only resources that exist (the UI used to
     # request /pkg/horcrux-ui.css, a cargo-leptos path trunk never builds).
-    missing_resources = []
 
-    console_errors = []
+
+# ---------------------------------------------------------------------------------------------------------------
+# Sections. The script used to be one 800-line function in one browser session: a slip at minute 25 cost the whole
+# job and every later check went unrun. Now each section below has its own browser session, its own login and its
+# own test data (make_rep_vm / make_display_vm / its own cleanup()), so it can run alone (E2E_ONLY=name[,name]).
+# A section that fails is run ONCE more, alone, in a fresh session; the log says so (SECTION-RETRY) and, when the
+# second try passes, the section is listed as FLAKY and counted (E2E-SUMMARY, E2E_FLAKY_FILE, a CI warning). It is
+# never hidden: the owner reads that list. A product error (uncaught JS exception, wasm panic, 404 resource) is
+# never retried: it fails the section at once, with the panic text.
+# ---------------------------------------------------------------------------------------------------------------
+console_errors = []
+js_exceptions = []
+js_panics = []
+missing_resources = []
+SECTIONS = []   # (name, needs_login, fn)
+
+
+def section(name, login=True):
+    def deco(fn):
+        SECTIONS.append((name, login, fn))
+        return fn
+    return deco
+
+
+def make_rep_vm():
+    """The stopped VM several sections work on (own copy per section; cleanup() removes it and its clones/backups)."""
+    api_post("/api/vms", token(), {"id": REP_VM, "name": REP_VM, "hypervisor": "qemu",
+                                   "architecture": "x86_64", "cpus": 1, "memory": 128,
+                                   "disk_size": 1, "status": "stopped"})
+
+
+def make_display_vm():
+    """A stopped VM for the power / hardware / passthrough / volume sections; returns its id."""
+    created = api_post("/api/vms", token(), {"id": DISP_VM, "name": DISP_VM, "hypervisor": "qemu",
+                                             "architecture": "x86_64", "cpus": 1, "memory": 512,
+                                             "disk_size": 10, "status": "stopped",
+                                             "display": {"protocol": "spice", "video": "qxl",
+                                                         "sound": "intel-hda"}})
+    return (created or {}).get("id") or next(v["id"] for v in api_get("/api/vms", token()) if v["name"] == DISP_VM)
+
+
+# Playwright's injected hit-target check calls root.elementsFromPoint on the click target's root node; when a list
+# re-renders (reload after Send test) between its resolve and its check the row is detached, its root is a plain
+# element, and the injected script itself throws. Not app code (no such call in the repo); real page errors still
+# fail the run.
+def _pageerror(e, url):
+    if "root.elementsFromPoint is not a function" in str(e):
+        return
+    js_exceptions.append(f"{url}: {e}")
+
+
+# A delete prompt asks for the VM ID (like Proxmox): answer it the way a user does. The ONE dialog handler of a page
+# (accepts confirm/prompt). Never add page.once("dialog", ...) next to it: both would accept the same dialog and
+# Playwright raises "Dialog.accept: Cannot accept dialog which is already handled".
+def answer_dialog(d):
+    if d.type == "prompt":
+        m = re.search(r"Type the VM ID \((.+?)\) to confirm", d.message)
+        d.accept(m.group(1) if m else d.default_value)
+    else:
+        d.accept()
+
+
+def _watch(pg):
+    scale_page(pg)
+    pg.on("pageerror", lambda e: _pageerror(e, pg.url))
+    # Rust panics (console_error_panic_hook) are the root cause behind "unreachable executed" and wasm-bindgen's
+    # "closure invoked recursively or after being dropped": keep the message, it names the file and line.
+    pg.on("console", lambda m: m.type == "error" and console_errors.append(m.text))
+    pg.on("console", lambda m: "panicked" in m.text and js_panics.append(f"{pg.url}: {m.text[:400]}"))
+
+
+def make_session(browser):
+    context = browser.new_context()
+    context.on("page", _watch)
+    page = context.new_page()
+    page.on("dialog", answer_dialog)
+    page.on(
+        "response",
+        lambda r: r.status == 404
+        and r.request.resource_type in ("document", "stylesheet", "script", "image", "font")
+        and r.url.startswith(BASE)
+        and missing_resources.append(r.url),
+    )
+    return context, page
+
+
+def _assert_clean(mark):
+    """Errors of the product (not of the test) seen since `mark`: these are never retried."""
+    exc = js_exceptions[mark[0]:]
+    pan = js_panics[mark[1]:]
+    bad = [e for e in console_errors[mark[2]:] if "favicon" in e or "missing field" in e]
+    miss = sorted(set(missing_resources[mark[3]:]))
+    assert not exc, f"uncaught JS exceptions (blank UI?): {exc}; wasm panics: {pan}"
+    assert not pan, f"wasm panics: {pan}"
+    assert not bad, f"console errors: {bad}"
+    assert not miss, f"page loads fetched missing resources (404): {miss}"
+
+
+def _product_errors(mark):
+    try:
+        _assert_clean(mark)
+    except AssertionError as e:
+        return str(e)
+    return ""
+
+
+def run_section(browser, name, login, fn):
+    def body():
+        context, page = make_session(browser)
+        try:
+            if login:
+                ui_login(page, "admin", "admin")
+                page.wait_for_url(f"{BASE}/", timeout=60000)
+            fn(page, context)
+        finally:
+            try:
+                context.close()
+            except Exception:  # noqa: BLE001
+                pass
+
+    runner.run_section(
+        "ui_e2e.py", name, body, before=cleanup, product_errors=_product_errors,
+        snapshot=lambda: (len(js_exceptions), len(js_panics), len(console_errors), len(missing_resources)))
+
+
+def main():
+    static_checks()
+    only = {x for x in os.environ.get("E2E_ONLY", "").split(",") if x}
+    unknown = only - {n for n, _, _ in SECTIONS}
+    assert not unknown, f"E2E_ONLY names no section: {sorted(unknown)} (sections: {[n for n, _, _ in SECTIONS]})"
     with sync_playwright() as p:
         browser = p.chromium.launch()
-        context = browser.new_context()
-        page = context.new_page()
-        page.on("console", lambda m: m.type == "error" and console_errors.append(m.text))
-        # Rust panics (console_error_panic_hook) are the root cause behind wasm-bindgen's
-        # "closure invoked recursively or after being dropped"; keep them for the report.
-        page.on("console", lambda m: "panicked" in m.text and js_panics.append(f"{page.url}: {m.text[:300]}"))
-        # An uncaught JS/wasm exception (e.g. WebAssembly.Table.grow RangeError from a
-        # mismatched wasm-bindgen build) leaves a BLANK page; fail on any of them.
-        js_exceptions = []
-        js_panics = []
-        # Playwright's injected hit-target check calls root.elementsFromPoint on the
-        # click target's root node; when a list re-renders (reload after Send test)
-        # between its resolve and its check the row is detached, its root is a plain
-        # element, and the injected script itself throws. Not app code (no such call
-        # in the repo); real page errors still fail the run.
-        def _pageerror(e, url):
-            if "root.elementsFromPoint is not a function" in str(e):
-                return
-            js_exceptions.append(f"{url}: {e}")
-        page.on("pageerror", lambda e: _pageerror(e, page.url))
-        context.on("page", lambda pg: pg.on("pageerror", lambda e: _pageerror(e, pg.url)))
-        page.on(
-            "response",
-            lambda r: r.status == 404
-            and r.request.resource_type in ("document", "stylesheet", "script", "image", "font")
-            and r.url.startswith(BASE)
-            and missing_resources.append(r.url),
-        )
-        # The ONE dialog handler of this page (accepts confirm/prompt). Never add page.once("dialog", ...)
-        # next to it: both would accept the same dialog and Playwright raises "Dialog.accept: Cannot
-        # accept dialog which is already handled".
-        # A delete prompt asks for the VM ID (like Proxmox): answer it the way a user does.
-        def answer_dialog(d):
-            if d.type == "prompt":
-                m = re.search(r"Type the VM ID \((.+?)\) to confirm", d.message)
-                d.accept(m.group(1) if m else d.default_value)
-            else:
-                d.accept()
-
-        page.on("dialog", answer_dialog)
-
-        # ---- login ---------------------------------------------------------
-        page.goto(f"{BASE}/login")
-        # Logged out: no app chrome (no menu of pages that need a session; the crest on the card is the brand),
-        # card version = build version. Layout of the page itself: login_layout_e2e.py.
-        expect(page.locator("nav.navbar.logged-out")).to_have_count(1, timeout=30000)
-        expect(page.locator("nav.navbar .navbar-menu")).to_be_hidden()
-        expect(page.locator("p.version")).not_to_have_text("Version 0.1.0")
-        page.locator("input[type=text], input:not([type])").first.fill("admin")
-        page.locator("input[type=password]").fill("admin")
-        page.locator("button[type=submit]").click()
-        page.wait_for_url(f"{BASE}/")
-
-        # ---- dashboard reads node metrics (was: missing field cpu_usage) ---
-        page.goto(f"{BASE}/")
-        cpu = page.locator(".stat-card", has_text="CPU Usage").locator(".stat-value")
-        expect(cpu).to_have_text(re.compile(r"^\d+(\.\d)?%$"), timeout=45000)
-        expect(page.get_by_text("Could not reach the backend")).to_have_count(0)
-        theme_checks(page)
-
-        # ---- Monitoring > Notifications: create a webhook channel, Test it --
-        # A local receiver stands in for the webhook target; the test message
-        # must really arrive and the card's counter must go up.
-        received = []
-
-        class Hook(http.server.BaseHTTPRequestHandler):
-            def do_POST(self):
-                n = int(self.headers.get("Content-Length") or 0)
-                received.append(json.loads(self.rfile.read(n) or b"null"))
-                self.send_response(204)
-                self.end_headers()
-
-            def log_message(self, *a):
-                pass
-
-        hook = http.server.HTTPServer(("127.0.0.1", 0), Hook)
-        threading.Thread(target=hook.serve_forever, daemon=True).start()
-        page.goto(f"{BASE}/monitoring/notifications")
-        page.get_by_role("button", name="Create Channel").first.click()
-        page.get_by_placeholder("Enter channel name").fill(NOTIFY)
-        page.locator(".modal-content select").first.select_option("webhook")
-        page.get_by_placeholder("https://api.example.com/webhooks/alerts").fill(
-            f"http://127.0.0.1:{hook.server_port}/e2e")
-        page.locator(".modal-content .modal-footer").get_by_role("button", name="Create Channel").click()
-        card = page.locator(f".channel-card[data-channel-name='{NOTIFY}']")
-        expect(card).to_be_visible(timeout=30000)
-        card.get_by_role("button", name="Test").click()
-        page.get_by_role("button", name="Send Test Notification").click()
-        expect(page.locator("#notifications-notice")).to_contain_text(NOTIFY, timeout=30000)
-        assert wait_for(lambda: received, "webhook test delivery"), received
-        assert received[0]["event"] == "test", received
-        expect(card.locator(".stat-value.success")).to_have_text("1", timeout=30000)
-
-        # ---- Monitoring > Notifications: Edit a webhook channel that has
-        # bearer auth + a header secret. The Edit button used to do nothing;
-        # a renamed channel must keep its secrets and still deliver them. ---
-        hits = []
-
-        class AuthHook(http.server.BaseHTTPRequestHandler):
-            def do_POST(self):
-                n = int(self.headers.get("Content-Length") or 0)
-                self.rfile.read(n)
-                hits.append((self.path, {k.lower(): v for k, v in self.headers.items()}))
-                self.send_response(204)
-                self.end_headers()
-
-            def log_message(self, *a):
-                pass
-
-        auth_hook = http.server.HTTPServer(("127.0.0.1", 0), AuthHook)
-        threading.Thread(target=auth_hook.serve_forever, daemon=True).start()
-        hook_url = f"http://127.0.0.1:{auth_hook.server_port}/e2e-edit?k=urlsecret"
-        tok = token()
-        chan = {
-            "name": NOTIFY_EDIT, "description": None, "channel_type": "webhook",
-            "enabled": True,
-            "config": {"type": "Webhook", "url": hook_url, "method": "POST",
-                       "headers": {"X-Api-Key": "hdr-secret"},
-                       "auth": {"type": "BearerToken", "token": "tok-e2e"}},
-        }
-        created = _req("POST", "/api/notifications/channels", token(), chan)
-        assert "urlsecret" not in json.dumps(created), created
-        # A masked secret on create is refused, not stored literally.
-        for bad_cfg in (
-            {"headers": {"X-Api-Key": "********"}, "auth": None},
-            {"headers": {}, "auth": {"type": "BearerToken", "token": "********"}},
-        ):
-            bad = json.loads(json.dumps(chan))
-            bad["name"] = NOTIFY_EDIT + "-bad"
-            bad["config"].update(bad_cfg)
-            r = urllib.request.Request(
-                f"{BASE}/api/notifications/channels", data=json.dumps(bad).encode(), method="POST",
-                headers={"Authorization": f"Bearer {token()}", "Content-Type": "application/json"})
-            try:
-                urlopen(r)
-                raise AssertionError(f"masked secret accepted on create: {bad_cfg}")
-            except urllib.error.HTTPError as e:
-                assert e.code == 400, e.code
-        page.goto(f"{BASE}/monitoring/notifications")
-        card = page.locator(f".channel-card[data-channel-name='{NOTIFY_EDIT}']")
-        expect(card).to_be_visible(timeout=30000)
-        # The tab counter is reactive (it used to stay at its first value).
-        n_channels = len(api_get("/api/notifications/channels", token()))
-        expect(page.locator(".tab-button").first).to_have_text(f"Notification Channels ({n_channels})")
-        card.get_by_role("button", name="Edit").click()
-        modal = page.locator("#edit-channel-modal")
-        expect(modal).to_be_visible(timeout=10000)
-        expect(modal.locator("h2")).to_have_text("Edit Notification Channel")
-        # The form is pre-filled, with the URL and header value masked.
-        url_in = modal.get_by_placeholder("https://api.example.com/webhooks/alerts")
-        expect(url_in).to_have_value(re.compile(r"^http://127\.0\.0\.1:\d+/\*{8}$"))
-        assert "urlsecret" not in modal.inner_text()
-        modal.get_by_placeholder("Enter channel name").fill(NOTIFY_EDITED)
-        modal.get_by_role("button", name="Save Changes").click()
-        card = page.locator(f".channel-card[data-channel-name='{NOTIFY_EDITED}']")
-        expect(card).to_be_visible(timeout=30000)
-        expect(page.locator(f".channel-card[data-channel-name='{NOTIFY_EDIT}']")).to_have_count(0)
-        expect(page.locator("#edit-channel-modal")).to_have_count(0)
-        card.get_by_role("button", name="Test").click()
-        page.get_by_role("button", name="Send Test Notification").click()
-        expect(page.locator("#notifications-notice")).to_contain_text(NOTIFY_EDITED, timeout=30000)
-        got = wait_for(lambda: hits, "edited webhook channel delivery")
-        path, hdrs = got[-1]
-        assert path == "/e2e-edit?k=urlsecret", path
-        assert hdrs.get("authorization") == "Bearer tok-e2e", hdrs
-        assert hdrs.get("x-api-key") == "hdr-secret", hdrs
-        auth_hook.shutdown()
-
-        # ---- Monitoring > Alert Center: a rule made in the form really fires
-        # (the page used to fail with "invalid type: map, expected a string"
-        # for any rule, and rules were never evaluated at all).
-        def events(kind):
-            return [m for m in received if isinstance(m, dict) and m.get("event") == kind]
-
-        page.goto(f"{BASE}/monitoring/alerts")
-        page.get_by_role("button", name="Create Alert Rule").first.click()
-        page.fill("#rule-name", ALERT_RULE)
-        page.locator("#rule-metric").select_option("node_load")
-        page.locator("#rule-operator").select_option("greaterthan")
-        page.fill("#rule-threshold", "-1")
-        page.fill("#rule-duration", "0")
-        page.locator("#rule-severity").select_option("critical")
-        # Preview: the unsaved condition is evaluated against this node's live load
-        page.locator("#rule-preview").click()
-        expect(page.locator("#rule-preview-result")).to_contain_text("1 of 1 matching target(s) would fire", timeout=30000)
-        assert not [r for r in api_get("/api/alerts/rules", token()) if r["name"] == ALERT_RULE], "preview must not save"
-        page.locator("#rule-submit").click()
-        rcard = page.locator(f".alert-rule-card[data-rule-name='{ALERT_RULE}']")
-        expect(rcard).to_be_visible(timeout=30000)
-        expect(rcard).to_contain_text("Node load average (1 min) > -1")
-        expect(page.locator("#alert-center-error")).to_have_count(0)
-        rule = next(r for r in api_get("/api/alerts/rules", token()) if r["name"] == ALERT_RULE)
-        assert rule["severity"] == "critical" and rule["enabled"], rule
-        assert rule["condition"] == {"metric_type": "node_load", "operator": "greaterthan",
-                                     "threshold": -1.0, "target_pattern": "*",
-                                     "duration_seconds": 0}, rule
-
-        rcard.get_by_role("button", name="Test").click()
-        page.get_by_role("button", name="Send Test Alert").click()
-        expect(page.locator("#alert-center-notice")).to_contain_text(
-            re.compile(r"[1-9]\d* delivered"), timeout=30000)
-        assert wait_for(lambda: events("alert_test"), "test alert delivery"), received
-
-        # The server's evaluator (every 15 s) fires it from the node's load.
-        page.get_by_role("button", name=re.compile(r"^Active Alerts")).click()
-        active = page.locator(f".active-alert-card[data-rule-name='{ALERT_RULE}']")
-
-        def fired():
-            page.get_by_role("button", name="Refresh").click()
-            page.wait_for_timeout(500)
-            return active.count() > 0
-
-        wait_for(fired, "rule to fire", timeout=90)
-        expect(active).to_contain_text("firing")
-        assert wait_for(lambda: events("alert"), "fired alert delivery"), received
-        # Silence: stays listed, marked silenced, the API holds the silence; then lifted
-        active.get_by_role("button", name="Silence").click()
-        expect(active).to_contain_text("silenced until", timeout=30000)
-        sil = api_get("/api/alerts/silences", token())
-        assert len(sil) == 1 and sil[0]["target"] and sil[0]["created_by"] == "admin", sil
-        active.get_by_role("button", name="Unsilence").click()
-        expect(active).not_to_contain_text("silenced until", timeout=30000)
-        assert api_get("/api/alerts/silences", token()) == []
-        active.get_by_role("button", name="Acknowledge").click()
-        expect(active).to_contain_text("acknowledged", timeout=30000)
-        expect(active).to_contain_text("admin")
-
-        # Edit: an unreachable threshold resolves the alert into the history.
-        page.get_by_role("button", name=re.compile(r"^Alert Rules")).click()
-        rcard.get_by_role("button", name="Edit").click()
-        expect(page.locator("#rule-name")).to_have_value(ALERT_RULE)
-        page.fill("#rule-threshold", "1000000")
-        page.locator("#rule-submit").click()
-        expect(page.locator("#alert-center-notice")).to_contain_text("updated", timeout=30000)
-        expect(rcard).to_contain_text("> 1000000")
-        rule = next(r for r in api_get("/api/alerts/rules", token()) if r["name"] == ALERT_RULE)
-        assert rule["condition"]["threshold"] == 1000000, rule
-        assert not [a for a in api_get("/api/alerts/active", token()) if a["rule_id"] == rule["id"]]
-        page.get_by_role("button", name="Alert History").click()
-        hist = page.locator(".alert-history-table tbody tr", has_text=ALERT_RULE)
-        expect(hist.filter(has_text="resolved").first).to_be_visible(timeout=30000)
-
-        # Disable, then Delete.
-        page.get_by_role("button", name=re.compile(r"^Alert Rules")).click()
-        rcard.get_by_role("button", name="Disable").click()
-        expect(rcard.locator(".status-disabled")).to_be_visible(timeout=30000)
-        assert not next(r for r in api_get("/api/alerts/rules", token())
-                        if r["name"] == ALERT_RULE)["enabled"]
-        rcard.get_by_role("button", name="Delete").click()
-        expect(rcard).to_have_count(0, timeout=30000)
-        assert not [r for r in api_get("/api/alerts/rules", token()) if r["name"] == ALERT_RULE]
-        hook.shutdown()
-
-        # ---- Monitoring > Metrics Explorer: real samples, real chart --------
-        page.goto(f"{BASE}/monitoring/metrics")
-        metric = page.locator(".metric-selector select")
-        expect(metric.locator("option[value='horcrux_node_load1']")).to_have_count(1, timeout=30000)
-        metric.select_option("horcrux_node_load1")
-        page.get_by_role("button", name="Execute Query").click()
-        # avg(...) of the node series = one plotted series with real points
-        expect(page.locator("#metrics-chart svg .series")).to_have_count(1, timeout=30000)
-        assert int(page.locator("#metrics-chart svg .series").get_attribute("data-points")) >= 1
-        expect(page.get_by_text(re.compile(r"Data Points: [1-9]"))).to_be_visible()
-        expect(page.get_by_text("Query failed")).to_have_count(0)
-
-        # ---- Create Container button -> form -> real container -------------
-        page.goto(f"{BASE}/containers")
-        page.locator("#create-container-btn").click()
-        page.wait_for_url(f"{BASE}/containers/create")
-        page.fill("#ct-name", CT)
-        # This suite verifies effects with the docker CLI; Podman is the form's
-        # default runtime, so pick Docker explicitly (Podman: ci.yml "Podman e2e").
-        page.locator("#ct-runtime").select_option("docker")
-        page.fill("#ct-image", "busybox:latest")
-        # Memory is a slider like the Create VM form; 64 MB is below its first
-        # stop, so use the Custom override (and check it reaches Docker)
-        expect(page.locator("#ct-memory-slider")).to_be_visible()
-        expect(page.locator("#ct-cpus-slider")).to_be_visible()
-        page.locator("#ct-memory-custom").check()
-        page.fill("#ct-memory-input", "64")
-        page.fill("#ct-env", "E2E=1")
-        page.fill("#ct-ports", "8080")
-        page.fill("#ct-command", "httpd -f -p 8080")
-        page.locator("#ct-submit").click()
-        page.wait_for_url(f"{BASE}/containers", timeout=120000)
-
-        row = page.locator(f"tr[data-container-id='{CT}']")
-        expect(row).to_be_visible(timeout=30000)
-        expect(row).to_contain_text("busybox:latest")
-        expect(row).to_contain_text("running", timeout=30000)
-        created_cell = row.locator("td").nth(5)
-        expect(created_cell).not_to_have_text("N/A")
-
-        assert wait_for(lambda: docker_state(CT) == "running", "container running"), "not running"
-        info = json.loads(docker("inspect", CT, check=True).stdout)[0]
-        assert "E2E=1" in info["Config"]["Env"], info["Config"]["Env"]
-        assert info["Config"]["Cmd"] == ["httpd", "-f", "-p", "8080"], info["Config"]["Cmd"]
-        assert info["Config"]["Labels"].get("horcrux.id") == CT, info["Config"]["Labels"]
-        assert info["HostConfig"]["Memory"] == 64 * 1024 * 1024, info["HostConfig"]["Memory"]
-        bindings = info["HostConfig"]["PortBindings"]
-        assert "8080/tcp" in bindings, bindings
-
-        # form validation error is shown, not swallowed
-        page.goto(f"{BASE}/containers/create")
-        page.fill("#ct-name", "bad name")
-        page.fill("#ct-image", "busybox:latest")
-        page.locator("#ct-submit").click()
-        expect(page.locator("#create-container-error")).to_contain_text("name", timeout=30000)
-        assert page.url == f"{BASE}/containers/create"
-
-        # Finding 13: only runtimes that work on this node are offered (live
-        # probe), the rest are named with how to enable them; the textareas are
-        # as wide as the inputs.
-        probe = api_get("/api/containers/runtimes", tok)
-        works = [r["runtime"] for r in probe["runtimes"] if r["available"]]
-        assert "docker" in works, probe   # this job runs next to a real Docker daemon
-        page.goto(f"{BASE}/containers/create")
-        page.locator("#ct-image").wait_for()
-        offered = page.locator("#ct-runtime option").evaluate_all("els => els.map(e => e.value)")
-        assert offered == works, (offered, works)
-        if any(r["compiled"] and not r["available"] for r in probe["runtimes"]):
-            expect(page.locator("#ct-runtime-unavailable")).to_be_attached()
-        widths = {
-            sel: page.locator(sel).bounding_box()["width"]
-            for sel in ("#ct-image", "#ct-memory", "#ct-cpus", "#ct-ports", "#ct-env", "#ct-volumes")
-        }
-        # Memory and CPUs share a row; ports/env/volumes span the full width.
-        assert abs(widths["#ct-ports"] - widths["#ct-image"]) < 2, widths
-        assert abs(widths["#ct-env"] - widths["#ct-image"]) < 2, widths
-        assert abs(widths["#ct-volumes"] - widths["#ct-image"]) < 2, widths
-        assert widths["#ct-memory"] > 100 and widths["#ct-cpus"] > 100, widths
-
-        # Finding 16: Timezone/Locale list what the node has and include its own value.
-        cfg = api_get("/api/system/config", tok)
-        opts = api_get("/api/system/config/options", tok)
-        assert len(opts["timezones"]) > 8 and cfg["timezone"] in opts["timezones"], opts["timezones"][:5]
-        assert cfg["locale"] in opts["locales"], (cfg["locale"], opts["locales"][:5])
-        page.goto(f"{BASE}/system/config")
-        tz = page.locator("select:has(option[value='%s'])" % cfg["timezone"]).first
-        expect(tz).to_have_value(cfg["timezone"], timeout=30000)
-        expect(tz.locator("option")).to_have_count(len(opts["timezones"]), timeout=30000)  # the node's zones (list loads after the value)
-
-        # ---- Stop / Delete from the list reflect real state ----------------
-        page.goto(f"{BASE}/containers")
-        row = page.locator(f"tr[data-container-id='{CT}']")
-        row.get_by_role("button", name="Stop").click()
-        try:
-            expect(row).to_contain_text("stopped", timeout=60000)
-        except AssertionError:
-            # Lab run vmc-1117-0403: the row stayed "running" for 60 s. Say why
-            # (page error banner, what the API and Docker report) so the next
-            # failure names its cause instead of only the stale row.
-            try:
-                api_state = [c.get("status") for c in api_get("/api/containers", tok) if c.get("id") == CT]
-            except Exception as e:  # noqa: BLE001
-                api_state = f"api error: {e}"
-            print(f"STOP-DIAG page text: {page.locator('body').inner_text()[:600]!r}", flush=True)
-            print(f"STOP-DIAG api status: {api_state}; docker state: {docker_state(CT)}", flush=True)
-            raise
-        assert wait_for(lambda: docker_state(CT) == "exited", "container exited")
-        row.get_by_role("button", name="Delete").click()
-        # The runner host's `docker rm` of a stopped container is occasionally very slow (train run 38443: the
-        # API logged Deleting 19:37:46 -> deleted 19:40:54, 3 min, then the row went); the row only leaves after
-        # the API answers, so give the removal a budget that covers a slow daemon, not 60 s.
-        expect(page.locator(f"tr[data-container-id='{CT}']")).to_have_count(0, timeout=300000)
-        assert wait_for(lambda: docker_state(CT) is None, "container removed")
-
-        # ---- container created outside Horcrux shows up --------------------
-        docker("run", "-d", "--name", EV_CT, "busybox:latest", "sleep", "600", check=True)
-        page.goto(f"{BASE}/containers")
-        expect(page.locator(f"tr[data-container-id='{EV_CT}']")).to_contain_text("running", timeout=30000)
-
-        # ---- events feed is a readable table -------------------------------
-        page.goto(f"{BASE}/containers/events")
-        page.locator("select:has(option[value=docker])").first.select_option("docker")
-        page.get_by_role("button", name="Connect").click()
-        expect(page.get_by_text("● live")).to_be_visible(timeout=30000)
-        docker("stop", "-t", "1", EV_CT, check=True)
-        ev = page.locator("#events-table tbody tr", has_text=EV_CT).filter(has_text="die")
-        expect(ev.first).to_be_visible(timeout=30000)
-        expect(ev.first.locator("td").first).to_have_text(re.compile(r"^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d UTC$"))
-        docker("rm", "-f", EV_CT)
-
-        # ---- stacks: shared network + DNS + ports; remove updates list -----
-        page.goto(f"{BASE}/containers/stacks")
-        page.locator("#stack-name").fill(STACK)
-        page.locator("select:has(option[value=docker])").first.select_option("docker")
-        page.locator("textarea").fill(
-            "services:\n"
-            "  cache:\n"
-            "    image: busybox:latest\n"
-            "    command: [\"sleep\", \"600\"]\n"
-            "  web:\n"
-            "    image: busybox:latest\n"
-            "    command: [\"httpd\", \"-f\", \"-p\", \"80\"]\n"
-            "    ports:\n"
-            "      - \"80\"\n"
-            "    environment:\n"
-            "      ROLE: web\n"
-            "    depends_on: [cache]\n"
-        )
-        page.get_by_role("button", name="Deploy Stack").click()
-        stack_row = page.locator("tr", has_text=STACK)
-        expect(stack_row).to_be_visible(timeout=120000)
-        web, cache = f"{STACK}_web", f"{STACK}_cache"
-        assert wait_for(lambda: docker_state(web) == "running", "stack web running")
-        nets = json.loads(docker("inspect", web, check=True).stdout)[0]["NetworkSettings"]["Networks"]
-        assert f"{STACK}_default" in nets, nets
-        winfo = json.loads(docker("inspect", web, check=True).stdout)[0]
-        assert "ROLE=web" in winfo["Config"]["Env"], winfo["Config"]["Env"]
-        assert "80/tcp" in winfo["HostConfig"]["PortBindings"], winfo["HostConfig"]["PortBindings"]
-        r = docker("exec", web, "ping", "-c", "1", "-W", "3", "cache")
-        assert r.returncode == 0, f"no DNS for service 'cache': {r.stdout} {r.stderr}"
-        stack_row.get_by_role("button", name="Remove").click()
-        expect(page.locator("tr", has_text=STACK)).to_have_count(0, timeout=60000)
-        assert wait_for(lambda: docker_state(web) is None and docker_state(cache) is None, "stack removed")
-        assert docker("network", "inspect", f"{STACK}_default").returncode != 0, "stack network left behind"
-
-        # ---- SDN: default Networking tab creates a real CNI network --------
-        page.goto(f"{BASE}/network")
-        page.get_by_role("button", name="+ Create CNI Network").click()
-        page.get_by_placeholder("cni0").fill(SDN_NET)
-        page.get_by_placeholder("10.244.0.0/24").fill("10.251.0.0/24")
-        page.get_by_placeholder("10.244.0.1").fill("10.251.0.1")
-        page.locator(".modal-footer").get_by_role("button", name="Create").click()
-        expect(page.get_by_text(SDN_NET).first).to_be_visible(timeout=30000)
-        assert any(n["name"] == SDN_NET for n in api_get("/api/cni/networks", token())), "CNI network not in API"
-        # Attach dialog: a picker of running containers (the real attach with
-        # CNI plugins is tests/sdn_cni_e2e.sh), and no attachments yet.
-        page.locator("tr", has_text=SDN_NET).get_by_role("button", name="Attach container").click()
-        expect(page.locator("#cni-attach-modal")).to_be_visible(timeout=10000)
-        running = [c["id"] for c in api_get("/api/containers", token()) or [] if c.get("status") == "running"]
-        if running:
-            expect(page.locator(f"#cni-attach-container option[value='{running[0]}']")).to_have_count(1, timeout=10000)
-        else:
-            expect(page.get_by_text("No running container")).to_be_visible(timeout=10000)
-        page.locator("#cni-attach-modal").get_by_role("button", name="Cancel").click()
-        expect(page.get_by_text("No container is attached to an SDN network")).to_be_visible(timeout=10000)
-        # Policies tab says whether the rules reached nftables.
-        page.get_by_role("button", name="SDN Policies").click()
-        expect(page.locator("#policy-enforcement")).to_be_visible(timeout=30000)
-
-        # ---- firewall Apply really reaches the API -------------------------
-        page.get_by_role("button", name="Firewall").click()
-        page.get_by_role("button", name="Apply Rules").click()
-        # CI's job container has no CAP_NET_ADMIN: the page must then show the
-        # real nftables error (the real apply is the "Firewall apply (real
-        # nftables)" CI step); with privileges it shows the success notice.
-        outcome = page.locator("#network-notice, .alert-error")
-        expect(outcome.first).to_be_visible(timeout=30000)
-        text = outcome.first.inner_text()
-        assert "applied" in text or "nftables" in text, f"firewall apply outcome: {text!r}"
-
-        # ---- replication: Create button opens a working form ---------------
-        api_post("/api/vms", token(), {"id": REP_VM, "name": REP_VM, "hypervisor": "qemu",
-                                       "architecture": "x86_64", "cpus": 1, "memory": 128,
-                                       "disk_size": 1, "status": "stopped"})
-        # ---- VM snapshot: the Create Snapshot dialog really creates one ----
-        page.goto(f"{BASE}/snapshots")
-        page.locator(".vm-selector select").select_option(REP_VM)
-        page.get_by_role("button", name="Create Snapshot").click()
-        page.fill("#snap-name", "e2e-snap")
-        page.locator("#snap-submit").click()
-        expect(page.locator("#snapshot-notice")).to_contain_text("e2e-snap", timeout=60000)
-        expect(page.get_by_text("e2e-snap").first).to_be_visible(timeout=30000)
-        snaps = api_get(f"/api/vms/{REP_VM}/snapshots", token())
-        assert any(s["name"] == "e2e-snap" for s in snaps), snaps
-        # ... rollback and delete name the snapshot (never its id) and report back.
-        srow = page.locator("tr[data-snapshot-name='e2e-snap']")
-        expect(srow.locator(".snapshot-parent")).to_have_text("-")
-        srow.get_by_role("button", name="Restore").click()  # confirm accepted by the dialog handler
-        expect(page.locator("#snapshot-notice")).to_contain_text("rolled back to snapshot e2e-snap",
-                                                                 timeout=60000)
-        page.get_by_role("button", name="Create Snapshot").click()
-        page.fill("#snap-name", "e2e-snap2")
-        page.locator("#snap-submit").click()
-        srow2 = page.locator("tr[data-snapshot-name='e2e-snap2']")
-        expect(srow2.locator(".snapshot-parent")).to_have_text("e2e-snap", timeout=60000)
-        srow2.get_by_role("button", name="Delete").click()
-        expect(page.locator("#snapshot-notice")).to_contain_text("Snapshot e2e-snap2", timeout=60000)
-        expect(page.locator("#snapshot-notice")).to_contain_text("deleted")
-        expect(srow2).to_have_count(0, timeout=30000)
-        assert not any(s["name"] == "e2e-snap2" for s in api_get(f"/api/vms/{REP_VM}/snapshots", token()))
-
-        # ---- VM clone from the VM list: dialog, linked mode, base protected
-        page.goto(f"{BASE}/vms")
-        page.locator(f"tr[data-vm-id='{REP_VM}']").get_by_role("button", name="Clone").click()
-        page.fill("#clone-name", REP_CLONE)
-        page.select_option("#clone-mode", "linked")
-        expect(page.locator("#clone-linked-help")).to_be_visible()
-        page.locator("#clone-submit").click()
-        expect(page.locator("#vm-notice")).to_contain_text(REP_CLONE, timeout=120000)
-        cvm = next(v for v in api_get("/api/vms", token()) if v["name"] == REP_CLONE)
-        cid = cvm["id"]
-        assert re.fullmatch(r"vm-\d+", cid), f"clone id not in Create VM's scheme: {cid}"
-        expect(page.locator(f"tr[data-vm-id='{cid}']")).to_be_visible(timeout=30000)
-        info = json.loads(subprocess.run(
-            ["qemu-img", "info", "--output=json", "-U", cvm["disks"][0]["path"]],
-            capture_output=True, text=True, check=True).stdout)
-        base = info.get("full-backing-filename") or info.get("backing-filename")
-        rep_disk = api_get(f"/api/vms/{REP_VM}", token())["disks"][0]["path"]
-        assert base and os.path.realpath(base) == os.path.realpath(rep_disk), info
-        # ... it's a clone job on the Clones page ...
-        page.goto(f"{BASE}/clones")
-        expect(page.locator(f"tr.clone-job-row[data-target-name='{REP_CLONE}']")).to_contain_text(
-            "completed", timeout=30000)
-        # ... and Delete on its base is refused with the reason shown.
-        page.goto(f"{BASE}/vms")
-        page.locator(f"tr[data-vm-id='{REP_VM}']").get_by_role("button", name="Delete").click()
-        expect(page.locator("#vm-notice")).to_contain_text("linked clone", timeout=30000)
-        expect(page.locator("#vm-notice")).to_contain_text(cid)
-        assert api_get(f"/api/vms/{REP_VM}", token())["id"] == REP_VM
-        assert os.path.isfile(rep_disk), "base disk deleted under a linked clone"
-
-        page.goto(f"{BASE}/replication")
-        page.locator("#create-replication-btn").click()
-        page.locator("#rep-vm").select_option(REP_VM)
-        page.fill("#rep-node", "node-b")
-        page.fill("#rep-pool", "tank")
-        page.locator("#rep-submit").click()
-        expect(page.locator("tr", has_text=REP_VM).first).to_be_visible(timeout=30000)
-        assert any(j["source_vm_id"] == REP_VM for j in api_get("/api/replication/jobs", token()))
-
-        # ---- backups: back up from /backup, verify, restore to a new VM --
-        page.goto(f"{BASE}/backup")
-        expect(page.locator(f"#backup-target option[value='{REP_VM}']")).to_have_count(1, timeout=30000)
-        page.locator("#backup-target").select_option(REP_VM)
-        page.locator("#backup-now-btn").click()
-        expect(page.locator("#backup-notice")).to_contain_text("written", timeout=180000)
-        row = page.locator(f"tr.backup-row[data-target-id='{REP_VM}']").first
-        expect(row).to_be_visible(timeout=30000)
-        bid = row.get_attribute("data-backup-id")
-        archive = api_get(f"/api/backups/{bid}", token())["path"]
-        assert os.path.getsize(archive) > 0, archive
-        page.locator(f"tr.backup-row[data-backup-id='{bid}'] .verify-btn").click()
-        expect(page.locator(f"tr.backup-row[data-backup-id='{bid}'] .verify-state")).to_contain_text("OK", timeout=120000)
-        assert api_get(f"/api/backups/{bid}", token())["verify_state"] == "ok"
-        page.locator(f"tr.backup-row[data-backup-id='{bid}'] .restore-btn").click()
-        page.fill("#restore-target", BK_VM)
-        page.locator("#restore-submit").click()
-        expect(page.locator("#backup-notice")).to_contain_text(BK_VM, timeout=180000)
-        restored = api_get(f"/api/vms/{BK_VM}", token())
-        assert restored["id"] == BK_VM and os.path.isfile(restored["disks"][0]["path"]), restored
-
-        # ---- backup jobs: create from the form, Run now, result shown -----
-        page.goto(f"{BASE}/backup/jobs")
-        page.locator("#new-job-btn").click()
-        page.fill("#job-id", BK_JOB)
-        page.locator(f"#job-targets input[value='{REP_VM}']").check()
-        page.locator("#job-submit").click()
-        job_row = page.locator(f"tr.job-row[data-job-id='{BK_JOB}']")
-        expect(job_row).to_be_visible(timeout=30000)
-        job_row.locator(".run-btn").click()
-        expect(page.locator(f"tr.job-row[data-job-id='{BK_JOB}'] .job-last-run")).to_contain_text("OK", timeout=180000)
-        assert any(b.get("job_id") == BK_JOB for b in api_get(f"/api/backups?target_id={REP_VM}", token()))
-        # ... an "all guests" job needs no list; the checked guests become exclusions.
-        page.locator("#new-job-btn").click()
-        page.fill("#job-id", BK_JOB + "-all")
-        page.select_option("#job-selection", "all")
-        page.locator(f"#job-targets input[value='{REP_VM}']").check()
-        page.locator("#job-enabled").uncheck()
-        page.locator("#job-submit").click()
-        all_row = page.locator(f"tr.job-row[data-job-id='{BK_JOB}-all']")
-        expect(all_row.locator(".job-targets")).to_contain_text(f"All VMs and containers except {REP_VM}",
-                                                                timeout=30000)
-        j = api_get(f"/api/backup-jobs/{BK_JOB}-all", token())
-        assert j["all_guests"] is True and j["exclude"] == [REP_VM] and j["targets"] == [], j
-        _req("DELETE", f"/api/backup-jobs/{BK_JOB}-all", token())
-        # ... the VM page's Backups tab lands on that guest's backups.
-        page.goto(f"{BASE}/vms/{REP_VM}")
-        page.locator("#vm-tab-backups").click()
-        expect(page.locator("#backup-filter")).to_have_value(REP_VM, timeout=30000)
-        expect(page.locator("#backup-target")).to_have_value(REP_VM, timeout=30000)
-
-        # ---- retention preview + verify-all pages render real data --------
-        page.goto(f"{BASE}/backup/retention")
-        page.locator("#prune-target").select_option(REP_VM)
-        page.fill("#prune-keep-0", "1")
-        page.locator("#prune-preview").click()
-        expect(page.locator("#prune-notice")).to_contain_text("would be removed", timeout=30000)
-        page.goto(f"{BASE}/backup/verify")
-        page.locator("#verify-all-btn").click()
-        expect(page.locator("#verify-summary")).to_contain_text("0 failed", timeout=180000)
-        access_control_checks(context, page)
-
-        # ---- VM display: Create VM form -> console page -> live consoles ----
-        page.goto(f"{BASE}/vms/create")
-        page.locator(".form-group", has_text="VM Name").locator("input").fill(DISP_VM)
-        for rid, val in (("vm-memory", "512"), ("vm-disk", "10")):
-            page.check(f"#{rid}-custom")
-            page.fill(f"#{rid}-input", val)
-        page.select_option("#disp-protocol", "spice")
-        page.select_option("#disp-video", "qxl")
-        page.select_option("#disp-sound", "ich9-intel-hda")
-        vm_posts = []
-        page.on("request", lambda r: r.method == "POST" and "/api/vms" in r.url
-                and vm_posts.append(f"{r.method} {r.url}"))
-        page.on("response", lambda r: r.request.method == "POST" and "/api/vms" in r.url
-                and vm_posts.append(f"-> {r.status} {r.url}"))
-        page.locator("button[type=submit]").click()
-        try:
-            page.wait_for_url(re.compile(rf"{re.escape(BASE)}/vms/(?!create$)[^/]+$"), timeout=120000)
-        except Exception:
-            # Say WHY the form did not navigate (error banner, disabled button, requests seen).
-            err = page.locator("p.error")
-            banner = err.first.inner_text() if err.count() else "(no error banner)"
-            btn = page.locator("button[type=submit]").first
-            # A form the browser refuses to submit (HTML5 validation) shows no banner and
-            # sends no request: list the fields it rejected and the name the page holds.
-            invalid = page.evaluate(
-                "() => [...document.querySelectorAll('form :invalid')].map(e => "
-                "`${e.id || e.name || e.tagName}=${JSON.stringify(e.value)}: ${e.validationMessage}`)")
-            name_now = page.locator("#vm-name").input_value() if page.locator("#vm-name").count() else "(no #vm-name)"
-            raise AssertionError(
-                f"Create VM did not open the new VM's page from {page.url}: banner={banner!r}; "
-                f"submit disabled={btn.is_disabled()}; text={btn.inner_text()!r}; "
-                f"invalid fields={invalid or 'none'}; #vm-name={name_now!r}; "
-                f"POST /api/vms seen: {vm_posts or 'none'}") from None
-        dvm = next(v for v in api_get("/api/vms", token()) if v["name"] == DISP_VM)
-        vid = dvm["id"]
-        assert dvm["display"] == {"protocol": "spice", "video": "qxl", "sound": "ich9-intel-hda"}, dvm
-
-        # stopped VM: the console page's Display settings switch it to VNC
-        page.goto(f"{BASE}/vms/{vid}/console")
-        page.select_option("#disp-protocol", "vnc")
-        # the sound card stays (VNC carries no audio: a warning says so)
-        expect(page.locator("#disp-sound-warning")).to_be_visible(timeout=10000)
-        page.locator("#save-display").click()
-        expect(page.locator("#display-notice")).to_contain_text("Saved", timeout=30000)
-        d = api_get(f"/api/vms/{vid}", token())["display"]
-        assert d["protocol"] == "vnc" and d["sound"] == "ich9-intel-hda", d
-
-        # A stopped VNC guest must never navigate to a console or open a
-        # websocket; the stopped message and display settings stay usable.
-        stopped_console_requests = []
-        stopped_websockets = []
-        def record_stopped_request(request):
-            if f"/api/console/{vid}/" in request.url and any(
-                part in request.url for part in ("/novnc", "/vnc", "/ticket")
-            ):
-                stopped_console_requests.append(request.url)
-        def record_stopped_websocket(ws):
-            stopped_websockets.append(ws.url)
-        page.on("request", record_stopped_request)
-        page.on("websocket", record_stopped_websocket)
-        page.goto(f"{BASE}/vms/{vid}/console")
-        expect(page.locator("#console-stopped")).to_contain_text("start it to get a live console", timeout=30000)
-        expect(page.locator("#console-start")).to_be_visible()
-        expect(page.locator("#disp-protocol")).to_be_visible()
-        expect(page.locator("#console-placeholder")).to_have_count(1)
-        expect(page.locator("iframe.console-iframe")).to_have_count(0)
-        expect(page.locator("#console-status")).to_have_count(0)
-        assert "Connecting..." not in page.locator("body").inner_text()
-        assert '"VALIDATION_ERROR"' not in page.locator("body").inner_text()
-        assert not stopped_console_requests, stopped_console_requests
-        assert not stopped_websockets, stopped_websockets
-        page.remove_listener("request", record_stopped_request)
-        page.remove_listener("websocket", record_stopped_websocket)
-
-        # Start from the VM list; noVNC in the console page really connects
-        # to QEMU's VNC server (password-protected, through the ticketed
-        # WebSocket proxy).
-        page.goto(f"{BASE}/vms")
-        page.locator(f"tr[data-vm-id='{vid}']").get_by_role("button", name="Start").click()
-        expect(page.locator(f"tr[data-vm-id='{vid}']")).to_contain_text(
-            re.compile("running", re.IGNORECASE), timeout=60000)  # list shows "Running"
-        page.goto(f"{BASE}/vms/{vid}/console")
-        expect(page.frame_locator("iframe.console-iframe").locator("#status")).to_have_text(
-            "Connected", timeout=90000)
-        # The console controls sit in the page toolbar above the screen: the
-        # indicator shows the state and nothing covers the guest's top rows.
-        expect(page.locator("#console-status")).to_contain_text("Connected", timeout=30000)
-        for bid in ("#console-cad", "#console-paste", "#console-fullscreen", "#console-popout"):
-            expect(page.locator(bid)).to_be_visible()
-        vnc_frame = next(f for f in page.frames if f != page.main_frame and "/novnc" in f.url)
-        vnc_hits = vnc_frame.evaluate("""() => {
-            const c = document.querySelector('canvas').getBoundingClientRect();
-            return [[5, 5], [5, 39], [c.width - 5, 5], [c.width / 2, 20]].map(
-                ([x, y]) => (document.elementFromPoint(c.left + x, c.top + y) || {}).tagName);
-        }""")
-        assert vnc_hits == ["CANVAS"] * 4, f"something covers the guest's top rows: {vnc_hits}"
-
-        # Back to SPICE: stop, switch in the console page, start; the SPICE
-        # panel shows the endpoint and the .vv download works with the
-        # browser's own session.
-        page.goto(f"{BASE}/vms")
-        page.locator(f"tr[data-vm-id='{vid}']").get_by_role("button", name="Stop").click()
-        expect(page.locator(f"tr[data-vm-id='{vid}']")).to_contain_text("stopped", timeout=60000)
-        page.goto(f"{BASE}/vms/{vid}/console")
-        page.select_option("#disp-protocol", "spice")
-        page.select_option("#disp-sound", "intel-hda")
-        page.locator("#save-display").click()
-        expect(page.locator("#display-notice")).to_contain_text("Saved", timeout=30000)
-        page.goto(f"{BASE}/vms")
-        page.locator(f"tr[data-vm-id='{vid}']").get_by_role("button", name="Start").click()
-        expect(page.locator(f"tr[data-vm-id='{vid}']")).to_contain_text(
-            re.compile("running", re.IGNORECASE), timeout=60000)  # list shows "Running"
-        page.goto(f"{BASE}/vms/{vid}/console")
-        expect(page.locator("#spice-endpoint")).to_contain_text("127.0.0.1:", timeout=30000)
-        href = page.locator("#spice-vv").get_attribute("href")
-        # urllib with the node CA (Playwright's request context is Node's TLS
-        # stack, which doesn't trust the CA the browser was given).
-        vv_req = urllib.request.Request(href if href.startswith("http") else f"{BASE}{href}",
-                                        headers={"Authorization": f"Bearer {token()}"})
-        with urlopen(vv_req) as vv:
-            assert vv.status == 200, vv.status
-            body = vv.read().decode()
-        assert "type=spice" in body and "enable-usbredir=1" in body, body
-        page.goto(f"{BASE}/vms")
-        page.locator(f"tr[data-vm-id='{vid}']").get_by_role("button", name="Stop").click()
-        expect(page.locator(f"tr[data-vm-id='{vid}']")).to_contain_text("stopped", timeout=60000)
-
-        vm_power_checks(page, vid)
-        s3_gateway_checks(page)
-        monitoring_dashboard_checks(page)
-        users_edit_checks(page)
-        nas_share_checks(page)
-        template_checks(page)
-        vm_hardware_checks(page, vid)
-        passthrough_checks(page, vid)
-        metric_server_checks(page)
-        ovf_import_checks(page)
-        esxi_import_checks(page)
-        storage_volume_checks(page, vid)
-        cluster_nodes_checks(context)
-        ceph_placement_checks(page)
-
+        for name, login, fn in SECTIONS:
+            if only and name not in only:
+                continue
+            run_section(browser, name, login, fn)
         browser.close()
+    flaky = runner.finish("ui_e2e.py")
+    print("UI E2E: all checks passed" + (f" ({len(flaky)} flaky section(s): {[f[1] for f in flaky]})" if flaky else ""))
 
-    assert not js_exceptions, f"uncaught JS exceptions (blank UI?): {js_exceptions}; wasm panics: {js_panics}"
-    bad = [e for e in console_errors if "favicon" in e or "missing field" in e]
-    assert not bad, f"console errors: {bad}"
-    assert not missing_resources, f"page loads fetched missing resources (404): {sorted(set(missing_resources))}"
-    print("UI E2E: all checks passed")
+
+@section("login-dashboard", login=False)
+def sec_login_dashboard(page, context):
+    # ---- login ---------------------------------------------------------
+    page.goto(f"{BASE}/login")
+    # Logged out: no app chrome (no menu of pages that need a session; the crest on the card is the brand),
+    # card version = build version. Layout of the page itself: login_layout_e2e.py.
+    expect(page.locator("nav.navbar.logged-out")).to_have_count(1, timeout=30000)
+    expect(page.locator("nav.navbar .navbar-menu")).to_be_hidden()
+    expect(page.locator("p.version")).not_to_have_text("Version 0.1.0")
+    page.locator("input[type=text], input:not([type])").first.fill("admin")
+    page.locator("input[type=password]").fill("admin")
+    page.locator("button[type=submit]").click()
+    page.wait_for_url(f"{BASE}/")
+
+    # ---- dashboard reads node metrics (was: missing field cpu_usage) ---
+    page.goto(f"{BASE}/")
+    cpu = page.locator(".stat-card", has_text="CPU Usage").locator(".stat-value")
+    expect(cpu).to_have_text(re.compile(r"^\d+(\.\d)?%$"), timeout=45000)
+    expect(page.get_by_text("Could not reach the backend")).to_have_count(0)
+    theme_checks(page)
+
+
+@section("notifications-alerts", login=True)
+def sec_notifications_alerts(page, context):
+    # ---- Monitoring > Notifications: create a webhook channel, Test it --
+    # A local receiver stands in for the webhook target; the test message
+    # must really arrive and the card's counter must go up.
+    received = []
+
+    class Hook(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):
+            n = int(self.headers.get("Content-Length") or 0)
+            received.append(json.loads(self.rfile.read(n) or b"null"))
+            self.send_response(204)
+            self.end_headers()
+
+        def log_message(self, *a):
+            pass
+
+    hook = http.server.HTTPServer(("127.0.0.1", 0), Hook)
+    threading.Thread(target=hook.serve_forever, daemon=True).start()
+    page.goto(f"{BASE}/monitoring/notifications")
+    page.get_by_role("button", name="Create Channel").first.click()
+    page.get_by_placeholder("Enter channel name").fill(NOTIFY)
+    page.locator(".modal-content select").first.select_option("webhook")
+    page.get_by_placeholder("https://api.example.com/webhooks/alerts").fill(
+        f"http://127.0.0.1:{hook.server_port}/e2e")
+    page.locator(".modal-content .modal-footer").get_by_role("button", name="Create Channel").click()
+    card = page.locator(f".channel-card[data-channel-name='{NOTIFY}']")
+    expect(card).to_be_visible(timeout=30000)
+    card.get_by_role("button", name="Test").click()
+    page.get_by_role("button", name="Send Test Notification").click()
+    expect(page.locator("#notifications-notice")).to_contain_text(NOTIFY, timeout=30000)
+    assert wait_for(lambda: received, "webhook test delivery"), received
+    assert received[0]["event"] == "test", received
+    expect(card.locator(".stat-value.success")).to_have_text("1", timeout=30000)
+
+    # ---- Monitoring > Notifications: Edit a webhook channel that has
+    # bearer auth + a header secret. The Edit button used to do nothing;
+    # a renamed channel must keep its secrets and still deliver them. ---
+    hits = []
+
+    class AuthHook(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):
+            n = int(self.headers.get("Content-Length") or 0)
+            self.rfile.read(n)
+            hits.append((self.path, {k.lower(): v for k, v in self.headers.items()}))
+            self.send_response(204)
+            self.end_headers()
+
+        def log_message(self, *a):
+            pass
+
+    auth_hook = http.server.HTTPServer(("127.0.0.1", 0), AuthHook)
+    threading.Thread(target=auth_hook.serve_forever, daemon=True).start()
+    hook_url = f"http://127.0.0.1:{auth_hook.server_port}/e2e-edit?k=urlsecret"
+    chan = {
+        "name": NOTIFY_EDIT, "description": None, "channel_type": "webhook",
+        "enabled": True,
+        "config": {"type": "Webhook", "url": hook_url, "method": "POST",
+                   "headers": {"X-Api-Key": "hdr-secret"},
+                   "auth": {"type": "BearerToken", "token": "tok-e2e"}},
+    }
+    created = _req("POST", "/api/notifications/channels", token(), chan)
+    assert "urlsecret" not in json.dumps(created), created
+    # A masked secret on create is refused, not stored literally.
+    for bad_cfg in (
+        {"headers": {"X-Api-Key": "********"}, "auth": None},
+        {"headers": {}, "auth": {"type": "BearerToken", "token": "********"}},
+    ):
+        bad = json.loads(json.dumps(chan))
+        bad["name"] = NOTIFY_EDIT + "-bad"
+        bad["config"].update(bad_cfg)
+        r = urllib.request.Request(
+            f"{BASE}/api/notifications/channels", data=json.dumps(bad).encode(), method="POST",
+            headers={"Authorization": f"Bearer {token()}", "Content-Type": "application/json"})
+        try:
+            urlopen(r)
+            raise AssertionError(f"masked secret accepted on create: {bad_cfg}")
+        except urllib.error.HTTPError as e:
+            assert e.code == 400, e.code
+    page.goto(f"{BASE}/monitoring/notifications")
+    card = page.locator(f".channel-card[data-channel-name='{NOTIFY_EDIT}']")
+    expect(card).to_be_visible(timeout=30000)
+    # The tab counter is reactive (it used to stay at its first value).
+    n_channels = len(api_get("/api/notifications/channels", token()))
+    expect(page.locator(".tab-button").first).to_have_text(f"Notification Channels ({n_channels})")
+    card.get_by_role("button", name="Edit").click()
+    modal = page.locator("#edit-channel-modal")
+    expect(modal).to_be_visible(timeout=10000)
+    expect(modal.locator("h2")).to_have_text("Edit Notification Channel")
+    # The form is pre-filled, with the URL and header value masked.
+    url_in = modal.get_by_placeholder("https://api.example.com/webhooks/alerts")
+    expect(url_in).to_have_value(re.compile(r"^http://127\.0\.0\.1:\d+/\*{8}$"))
+    assert "urlsecret" not in modal.inner_text()
+    modal.get_by_placeholder("Enter channel name").fill(NOTIFY_EDITED)
+    modal.get_by_role("button", name="Save Changes").click()
+    card = page.locator(f".channel-card[data-channel-name='{NOTIFY_EDITED}']")
+    expect(card).to_be_visible(timeout=30000)
+    expect(page.locator(f".channel-card[data-channel-name='{NOTIFY_EDIT}']")).to_have_count(0)
+    expect(page.locator("#edit-channel-modal")).to_have_count(0)
+    card.get_by_role("button", name="Test").click()
+    page.get_by_role("button", name="Send Test Notification").click()
+    expect(page.locator("#notifications-notice")).to_contain_text(NOTIFY_EDITED, timeout=30000)
+    got = wait_for(lambda: hits, "edited webhook channel delivery")
+    path, hdrs = got[-1]
+    assert path == "/e2e-edit?k=urlsecret", path
+    assert hdrs.get("authorization") == "Bearer tok-e2e", hdrs
+    assert hdrs.get("x-api-key") == "hdr-secret", hdrs
+    auth_hook.shutdown()
+
+    # ---- Monitoring > Alert Center: a rule made in the form really fires
+    # (the page used to fail with "invalid type: map, expected a string"
+    # for any rule, and rules were never evaluated at all).
+    def events(kind):
+        return [m for m in received if isinstance(m, dict) and m.get("event") == kind]
+
+    page.goto(f"{BASE}/monitoring/alerts")
+    page.get_by_role("button", name="Create Alert Rule").first.click()
+    page.fill("#rule-name", ALERT_RULE)
+    page.locator("#rule-metric").select_option("node_load")
+    page.locator("#rule-operator").select_option("greaterthan")
+    page.fill("#rule-threshold", "-1")
+    page.fill("#rule-duration", "0")
+    page.locator("#rule-severity").select_option("critical")
+    # Preview: the unsaved condition is evaluated against this node's live load
+    page.locator("#rule-preview").click()
+    expect(page.locator("#rule-preview-result")).to_contain_text("1 of 1 matching target(s) would fire", timeout=30000)
+    assert not [r for r in api_get("/api/alerts/rules", token()) if r["name"] == ALERT_RULE], "preview must not save"
+    page.locator("#rule-submit").click()
+    rcard = page.locator(f".alert-rule-card[data-rule-name='{ALERT_RULE}']")
+    expect(rcard).to_be_visible(timeout=30000)
+    expect(rcard).to_contain_text("Node load average (1 min) > -1")
+    expect(page.locator("#alert-center-error")).to_have_count(0)
+    rule = next(r for r in api_get("/api/alerts/rules", token()) if r["name"] == ALERT_RULE)
+    assert rule["severity"] == "critical" and rule["enabled"], rule
+    assert rule["condition"] == {"metric_type": "node_load", "operator": "greaterthan",
+                                 "threshold": -1.0, "target_pattern": "*",
+                                 "duration_seconds": 0}, rule
+
+    rcard.get_by_role("button", name="Test").click()
+    page.get_by_role("button", name="Send Test Alert").click()
+    expect(page.locator("#alert-center-notice")).to_contain_text(
+        re.compile(r"[1-9]\d* delivered"), timeout=30000)
+    assert wait_for(lambda: events("alert_test"), "test alert delivery"), received
+
+    # The server's evaluator (every 15 s) fires it from the node's load.
+    page.get_by_role("button", name=re.compile(r"^Active Alerts")).click()
+    active = page.locator(f".active-alert-card[data-rule-name='{ALERT_RULE}']")
+
+    def fired():
+        page.get_by_role("button", name="Refresh").click()
+        page.wait_for_timeout(500)
+        return active.count() > 0
+
+    wait_for(fired, "rule to fire", timeout=90)
+    expect(active).to_contain_text("firing")
+    assert wait_for(lambda: events("alert"), "fired alert delivery"), received
+    # Silence: stays listed, marked silenced, the API holds the silence; then lifted
+    active.get_by_role("button", name="Silence").click()
+    expect(active).to_contain_text("silenced until", timeout=30000)
+    sil = api_get("/api/alerts/silences", token())
+    assert len(sil) == 1 and sil[0]["target"] and sil[0]["created_by"] == "admin", sil
+    active.get_by_role("button", name="Unsilence").click()
+    expect(active).not_to_contain_text("silenced until", timeout=30000)
+    assert api_get("/api/alerts/silences", token()) == []
+    active.get_by_role("button", name="Acknowledge").click()
+    expect(active).to_contain_text("acknowledged", timeout=30000)
+    expect(active).to_contain_text("admin")
+
+    # Edit: an unreachable threshold resolves the alert into the history.
+    page.get_by_role("button", name=re.compile(r"^Alert Rules")).click()
+    rcard.get_by_role("button", name="Edit").click()
+    expect(page.locator("#rule-name")).to_have_value(ALERT_RULE)
+    page.fill("#rule-threshold", "1000000")
+    page.locator("#rule-submit").click()
+    expect(page.locator("#alert-center-notice")).to_contain_text("updated", timeout=30000)
+    expect(rcard).to_contain_text("> 1000000")
+    rule = next(r for r in api_get("/api/alerts/rules", token()) if r["name"] == ALERT_RULE)
+    assert rule["condition"]["threshold"] == 1000000, rule
+    assert not [a for a in api_get("/api/alerts/active", token()) if a["rule_id"] == rule["id"]]
+    page.get_by_role("button", name="Alert History").click()
+    hist = page.locator(".alert-history-table tbody tr", has_text=ALERT_RULE)
+    expect(hist.filter(has_text="resolved").first).to_be_visible(timeout=30000)
+
+    # Disable, then Delete.
+    page.get_by_role("button", name=re.compile(r"^Alert Rules")).click()
+    rcard.get_by_role("button", name="Disable").click()
+    expect(rcard.locator(".status-disabled")).to_be_visible(timeout=30000)
+    assert not next(r for r in api_get("/api/alerts/rules", token())
+                    if r["name"] == ALERT_RULE)["enabled"]
+    rcard.get_by_role("button", name="Delete").click()
+    expect(rcard).to_have_count(0, timeout=30000)
+    assert not [r for r in api_get("/api/alerts/rules", token()) if r["name"] == ALERT_RULE]
+    hook.shutdown()
+
+
+@section("metrics-explorer", login=True)
+def sec_metrics_explorer(page, context):
+    # ---- Monitoring > Metrics Explorer: real samples, real chart --------
+    page.goto(f"{BASE}/monitoring/metrics")
+    metric = page.locator(".metric-selector select")
+    expect(metric.locator("option[value='horcrux_node_load1']")).to_have_count(1, timeout=30000)
+    metric.select_option("horcrux_node_load1")
+    page.get_by_role("button", name="Execute Query").click()
+    # avg(...) of the node series = one plotted series with real points
+    expect(page.locator("#metrics-chart svg .series")).to_have_count(1, timeout=30000)
+    assert int(page.locator("#metrics-chart svg .series").get_attribute("data-points")) >= 1
+    expect(page.get_by_text(re.compile(r"Data Points: [1-9]"))).to_be_visible()
+    expect(page.get_by_text("Query failed")).to_have_count(0)
+
+
+@section("container-create-stop", login=True)
+def sec_container_create_stop(page, context):
+    tok = token()
+    # ---- Create Container button -> form -> real container -------------
+    page.goto(f"{BASE}/containers")
+    page.locator("#create-container-btn").click()
+    page.wait_for_url(f"{BASE}/containers/create")
+    page.fill("#ct-name", CT)
+    # This suite verifies effects with the docker CLI; Podman is the form's
+    # default runtime, so pick Docker explicitly (Podman: ci.yml "Podman e2e").
+    page.locator("#ct-runtime").select_option("docker")
+    page.fill("#ct-image", "busybox:latest")
+    # Memory is a slider like the Create VM form; 64 MB is below its first
+    # stop, so use the Custom override (and check it reaches Docker)
+    expect(page.locator("#ct-memory-slider")).to_be_visible()
+    expect(page.locator("#ct-cpus-slider")).to_be_visible()
+    page.locator("#ct-memory-custom").check()
+    page.fill("#ct-memory-input", "64")
+    page.fill("#ct-env", "E2E=1")
+    page.fill("#ct-ports", "8080")
+    page.fill("#ct-command", "httpd -f -p 8080")
+    page.locator("#ct-submit").click()
+    page.wait_for_url(f"{BASE}/containers", timeout=120000)
+
+    row = page.locator(f"tr[data-container-id='{CT}']")
+    expect(row).to_be_visible(timeout=30000)
+    expect(row).to_contain_text("busybox:latest")
+    expect(row).to_contain_text("running", timeout=30000)
+    created_cell = row.locator("td").nth(5)
+    expect(created_cell).not_to_have_text("N/A")
+
+    assert wait_for(lambda: docker_state(CT) == "running", "container running"), "not running"
+    info = json.loads(docker("inspect", CT, check=True).stdout)[0]
+    assert "E2E=1" in info["Config"]["Env"], info["Config"]["Env"]
+    assert info["Config"]["Cmd"] == ["httpd", "-f", "-p", "8080"], info["Config"]["Cmd"]
+    assert info["Config"]["Labels"].get("horcrux.id") == CT, info["Config"]["Labels"]
+    assert info["HostConfig"]["Memory"] == 64 * 1024 * 1024, info["HostConfig"]["Memory"]
+    bindings = info["HostConfig"]["PortBindings"]
+    assert "8080/tcp" in bindings, bindings
+
+    # form validation error is shown, not swallowed
+    page.goto(f"{BASE}/containers/create")
+    page.fill("#ct-name", "bad name")
+    page.fill("#ct-image", "busybox:latest")
+    page.locator("#ct-submit").click()
+    expect(page.locator("#create-container-error")).to_contain_text("name", timeout=30000)
+    assert page.url == f"{BASE}/containers/create"
+
+    # Finding 13: only runtimes that work on this node are offered (live
+    # probe), the rest are named with how to enable them; the textareas are
+    # as wide as the inputs.
+    probe = api_get("/api/containers/runtimes", tok)
+    works = [r["runtime"] for r in probe["runtimes"] if r["available"]]
+    assert "docker" in works, probe   # this job runs next to a real Docker daemon
+    page.goto(f"{BASE}/containers/create")
+    page.locator("#ct-image").wait_for()
+    offered = page.locator("#ct-runtime option").evaluate_all("els => els.map(e => e.value)")
+    assert offered == works, (offered, works)
+    if any(r["compiled"] and not r["available"] for r in probe["runtimes"]):
+        expect(page.locator("#ct-runtime-unavailable")).to_be_attached()
+    widths = {
+        sel: page.locator(sel).bounding_box()["width"]
+        for sel in ("#ct-image", "#ct-memory", "#ct-cpus", "#ct-ports", "#ct-env", "#ct-volumes")
+    }
+    # Memory and CPUs share a row; ports/env/volumes span the full width.
+    assert abs(widths["#ct-ports"] - widths["#ct-image"]) < 2, widths
+    assert abs(widths["#ct-env"] - widths["#ct-image"]) < 2, widths
+    assert abs(widths["#ct-volumes"] - widths["#ct-image"]) < 2, widths
+    assert widths["#ct-memory"] > 100 and widths["#ct-cpus"] > 100, widths
+
+    # Finding 16: Timezone/Locale list what the node has and include its own value.
+    cfg = api_get("/api/system/config", tok)
+    opts = api_get("/api/system/config/options", tok)
+    assert len(opts["timezones"]) > 8 and cfg["timezone"] in opts["timezones"], opts["timezones"][:5]
+    assert cfg["locale"] in opts["locales"], (cfg["locale"], opts["locales"][:5])
+    page.goto(f"{BASE}/system/config")
+    tz = page.locator("select:has(option[value='%s'])" % cfg["timezone"]).first
+    expect(tz).to_have_value(cfg["timezone"], timeout=30000)
+    expect(tz.locator("option")).to_have_count(len(opts["timezones"]), timeout=30000)  # the node's zones (list loads after the value)
+
+    # ---- Stop / Delete from the list reflect real state ----------------
+    page.goto(f"{BASE}/containers")
+    row = page.locator(f"tr[data-container-id='{CT}']")
+    row.get_by_role("button", name="Stop").click()
+    try:
+        expect(row).to_contain_text("stopped", timeout=60000)
+    except AssertionError:
+        # Lab run vmc-1117-0403: the row stayed "running" for 60 s. Say why
+        # (page error banner, what the API and Docker report) so the next
+        # failure names its cause instead of only the stale row.
+        try:
+            api_state = [c.get("status") for c in api_get("/api/containers", tok) if c.get("id") == CT]
+        except Exception as e:  # noqa: BLE001
+            api_state = f"api error: {e}"
+        print(f"STOP-DIAG page text: {page.locator('body').inner_text()[:600]!r}", flush=True)
+        print(f"STOP-DIAG api status: {api_state}; docker state: {docker_state(CT)}", flush=True)
+        raise
+    assert wait_for(lambda: docker_state(CT) == "exited", "container exited")
+    row.get_by_role("button", name="Delete").click()
+    # The runner host's `docker rm` of a stopped container is occasionally very slow (train run 38443: the
+    # API logged Deleting 19:37:46 -> deleted 19:40:54, 3 min, then the row went); the row only leaves after
+    # the API answers, so give the removal a budget that covers a slow daemon, not 60 s.
+    expect(page.locator(f"tr[data-container-id='{CT}']")).to_have_count(0, timeout=300000)
+    assert wait_for(lambda: docker_state(CT) is None, "container removed")
+
+
+@section("container-events", login=True)
+def sec_container_events(page, context):
+    # ---- container created outside Horcrux shows up --------------------
+    docker("run", "-d", "--name", EV_CT, "busybox:latest", "sleep", "600", check=True)
+    page.goto(f"{BASE}/containers")
+    expect(page.locator(f"tr[data-container-id='{EV_CT}']")).to_contain_text("running", timeout=30000)
+
+    # ---- events feed is a readable table -------------------------------
+    page.goto(f"{BASE}/containers/events")
+    page.locator("select:has(option[value=docker])").first.select_option("docker")
+    page.get_by_role("button", name="Connect").click()
+    expect(page.get_by_text("● live")).to_be_visible(timeout=30000)
+    docker("stop", "-t", "1", EV_CT, check=True)
+    ev = page.locator("#events-table tbody tr", has_text=EV_CT).filter(has_text="die")
+    expect(ev.first).to_be_visible(timeout=30000)
+    expect(ev.first.locator("td").first).to_have_text(re.compile(r"^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d UTC$"))
+    docker("rm", "-f", EV_CT)
+
+
+@section("stacks", login=True)
+def sec_stacks(page, context):
+    # ---- stacks: shared network + DNS + ports; remove updates list -----
+    page.goto(f"{BASE}/containers/stacks")
+    page.locator("#stack-name").fill(STACK)
+    page.locator("select:has(option[value=docker])").first.select_option("docker")
+    page.locator("textarea").fill(
+        "services:\n"
+        "  cache:\n"
+        "    image: busybox:latest\n"
+        "    command: [\"sleep\", \"600\"]\n"
+        "  web:\n"
+        "    image: busybox:latest\n"
+        "    command: [\"httpd\", \"-f\", \"-p\", \"80\"]\n"
+        "    ports:\n"
+        "      - \"80\"\n"
+        "    environment:\n"
+        "      ROLE: web\n"
+        "    depends_on: [cache]\n"
+    )
+    page.get_by_role("button", name="Deploy Stack").click()
+    stack_row = page.locator("tr", has_text=STACK)
+    expect(stack_row).to_be_visible(timeout=120000)
+    web, cache = f"{STACK}_web", f"{STACK}_cache"
+    assert wait_for(lambda: docker_state(web) == "running", "stack web running")
+    nets = json.loads(docker("inspect", web, check=True).stdout)[0]["NetworkSettings"]["Networks"]
+    assert f"{STACK}_default" in nets, nets
+    winfo = json.loads(docker("inspect", web, check=True).stdout)[0]
+    assert "ROLE=web" in winfo["Config"]["Env"], winfo["Config"]["Env"]
+    assert "80/tcp" in winfo["HostConfig"]["PortBindings"], winfo["HostConfig"]["PortBindings"]
+    r = docker("exec", web, "ping", "-c", "1", "-W", "3", "cache")
+    assert r.returncode == 0, f"no DNS for service 'cache': {r.stdout} {r.stderr}"
+    stack_row.get_by_role("button", name="Remove").click()
+    expect(page.locator("tr", has_text=STACK)).to_have_count(0, timeout=60000)
+    assert wait_for(lambda: docker_state(web) is None and docker_state(cache) is None, "stack removed")
+    assert docker("network", "inspect", f"{STACK}_default").returncode != 0, "stack network left behind"
+
+
+@section("sdn-firewall", login=True)
+def sec_sdn_firewall(page, context):
+    # ---- SDN: default Networking tab creates a real CNI network --------
+    page.goto(f"{BASE}/network")
+    page.get_by_role("button", name="+ Create CNI Network").click()
+    page.get_by_placeholder("cni0").fill(SDN_NET)
+    page.get_by_placeholder("10.244.0.0/24").fill("10.251.0.0/24")
+    page.get_by_placeholder("10.244.0.1").fill("10.251.0.1")
+    page.locator(".modal-footer").get_by_role("button", name="Create").click()
+    expect(page.get_by_text(SDN_NET).first).to_be_visible(timeout=30000)
+    assert any(n["name"] == SDN_NET for n in api_get("/api/cni/networks", token())), "CNI network not in API"
+    # Attach dialog: a picker of running containers (the real attach with
+    # CNI plugins is tests/sdn_cni_e2e.sh), and no attachments yet.
+    page.locator("tr", has_text=SDN_NET).get_by_role("button", name="Attach container").click()
+    expect(page.locator("#cni-attach-modal")).to_be_visible(timeout=10000)
+    running = [c["id"] for c in api_get("/api/containers", token()) or [] if c.get("status") == "running"]
+    if running:
+        expect(page.locator(f"#cni-attach-container option[value='{running[0]}']")).to_have_count(1, timeout=10000)
+    else:
+        expect(page.get_by_text("No running container")).to_be_visible(timeout=10000)
+    page.locator("#cni-attach-modal").get_by_role("button", name="Cancel").click()
+    expect(page.get_by_text("No container is attached to an SDN network")).to_be_visible(timeout=10000)
+    # Policies tab says whether the rules reached nftables.
+    page.get_by_role("button", name="SDN Policies").click()
+    expect(page.locator("#policy-enforcement")).to_be_visible(timeout=30000)
+
+    # ---- firewall Apply really reaches the API -------------------------
+    page.get_by_role("button", name="Firewall").click()
+    page.get_by_role("button", name="Apply Rules").click()
+    # CI's job container has no CAP_NET_ADMIN: the page must then show the
+    # real nftables error (the real apply is the "Firewall apply (real
+    # nftables)" CI step); with privileges it shows the success notice.
+    outcome = page.locator("#network-notice, .alert-error")
+    expect(outcome.first).to_be_visible(timeout=30000)
+    text = outcome.first.inner_text()
+    assert "applied" in text or "nftables" in text, f"firewall apply outcome: {text!r}"
+
+
+@section("vm-snapshot", login=True)
+def sec_vm_snapshot(page, context):
+    make_rep_vm()
+    # ---- VM snapshot: the Create Snapshot dialog really creates one ----
+    page.goto(f"{BASE}/snapshots")
+    page.locator(".vm-selector select").select_option(REP_VM)
+    page.get_by_role("button", name="Create Snapshot").click()
+    page.fill("#snap-name", "e2e-snap")
+    page.locator("#snap-submit").click()
+    expect(page.locator("#snapshot-notice")).to_contain_text("e2e-snap", timeout=60000)
+    expect(page.get_by_text("e2e-snap").first).to_be_visible(timeout=30000)
+    snaps = api_get(f"/api/vms/{REP_VM}/snapshots", token())
+    assert any(s["name"] == "e2e-snap" for s in snaps), snaps
+    # ... rollback and delete name the snapshot (never its id) and report back.
+    srow = page.locator("tr[data-snapshot-name='e2e-snap']")
+    expect(srow.locator(".snapshot-parent")).to_have_text("-")
+    srow.get_by_role("button", name="Restore").click()  # confirm accepted by the dialog handler
+    expect(page.locator("#snapshot-notice")).to_contain_text("rolled back to snapshot e2e-snap",
+                                                             timeout=60000)
+    page.get_by_role("button", name="Create Snapshot").click()
+    page.fill("#snap-name", "e2e-snap2")
+    page.locator("#snap-submit").click()
+    srow2 = page.locator("tr[data-snapshot-name='e2e-snap2']")
+    expect(srow2.locator(".snapshot-parent")).to_have_text("e2e-snap", timeout=60000)
+    srow2.get_by_role("button", name="Delete").click()
+    expect(page.locator("#snapshot-notice")).to_contain_text("Snapshot e2e-snap2", timeout=60000)
+    expect(page.locator("#snapshot-notice")).to_contain_text("deleted")
+    expect(srow2).to_have_count(0, timeout=30000)
+    assert not any(s["name"] == "e2e-snap2" for s in api_get(f"/api/vms/{REP_VM}/snapshots", token()))
+
+
+@section("vm-clone-replication", login=True)
+def sec_vm_clone_replication(page, context):
+    make_rep_vm()
+    # ---- VM clone from the VM list: dialog, linked mode, base protected
+    page.goto(f"{BASE}/vms")
+    page.locator(f"tr[data-vm-id='{REP_VM}']").get_by_role("button", name="Clone").click()
+    page.fill("#clone-name", REP_CLONE)
+    page.select_option("#clone-mode", "linked")
+    expect(page.locator("#clone-linked-help")).to_be_visible()
+    page.locator("#clone-submit").click()
+    expect(page.locator("#vm-notice")).to_contain_text(REP_CLONE, timeout=120000)
+    cvm = next(v for v in api_get("/api/vms", token()) if v["name"] == REP_CLONE)
+    cid = cvm["id"]
+    assert re.fullmatch(r"vm-\d+", cid), f"clone id not in Create VM's scheme: {cid}"
+    expect(page.locator(f"tr[data-vm-id='{cid}']")).to_be_visible(timeout=30000)
+    info = json.loads(subprocess.run(
+        ["qemu-img", "info", "--output=json", "-U", cvm["disks"][0]["path"]],
+        capture_output=True, text=True, check=True).stdout)
+    base = info.get("full-backing-filename") or info.get("backing-filename")
+    rep_disk = api_get(f"/api/vms/{REP_VM}", token())["disks"][0]["path"]
+    assert base and os.path.realpath(base) == os.path.realpath(rep_disk), info
+    # ... it's a clone job on the Clones page ...
+    page.goto(f"{BASE}/clones")
+    expect(page.locator(f"tr.clone-job-row[data-target-name='{REP_CLONE}']")).to_contain_text(
+        "completed", timeout=30000)
+    # ... and Delete on its base is refused with the reason shown.
+    page.goto(f"{BASE}/vms")
+    page.locator(f"tr[data-vm-id='{REP_VM}']").get_by_role("button", name="Delete").click()
+    expect(page.locator("#vm-notice")).to_contain_text("linked clone", timeout=30000)
+    expect(page.locator("#vm-notice")).to_contain_text(cid)
+    assert api_get(f"/api/vms/{REP_VM}", token())["id"] == REP_VM
+    assert os.path.isfile(rep_disk), "base disk deleted under a linked clone"
+
+    page.goto(f"{BASE}/replication")
+    page.locator("#create-replication-btn").click()
+    page.locator("#rep-vm").select_option(REP_VM)
+    page.fill("#rep-node", "node-b")
+    page.fill("#rep-pool", "tank")
+    page.locator("#rep-submit").click()
+    expect(page.locator("tr", has_text=REP_VM).first).to_be_visible(timeout=30000)
+    assert any(j["source_vm_id"] == REP_VM for j in api_get("/api/replication/jobs", token()))
+
+
+@section("backups", login=True)
+def sec_backups(page, context):
+    make_rep_vm()
+    # ---- backups: back up from /backup, verify, restore to a new VM --
+    page.goto(f"{BASE}/backup")
+    expect(page.locator(f"#backup-target option[value='{REP_VM}']")).to_have_count(1, timeout=30000)
+    page.locator("#backup-target").select_option(REP_VM)
+    page.locator("#backup-now-btn").click()
+    expect(page.locator("#backup-notice")).to_contain_text("written", timeout=180000)
+    row = page.locator(f"tr.backup-row[data-target-id='{REP_VM}']").first
+    expect(row).to_be_visible(timeout=30000)
+    bid = row.get_attribute("data-backup-id")
+    archive = api_get(f"/api/backups/{bid}", token())["path"]
+    assert os.path.getsize(archive) > 0, archive
+    page.locator(f"tr.backup-row[data-backup-id='{bid}'] .verify-btn").click()
+    expect(page.locator(f"tr.backup-row[data-backup-id='{bid}'] .verify-state")).to_contain_text("OK", timeout=120000)
+    assert api_get(f"/api/backups/{bid}", token())["verify_state"] == "ok"
+    page.locator(f"tr.backup-row[data-backup-id='{bid}'] .restore-btn").click()
+    page.fill("#restore-target", BK_VM)
+    page.locator("#restore-submit").click()
+    expect(page.locator("#backup-notice")).to_contain_text(BK_VM, timeout=180000)
+    restored = api_get(f"/api/vms/{BK_VM}", token())
+    assert restored["id"] == BK_VM and os.path.isfile(restored["disks"][0]["path"]), restored
+
+
+@section("backup-jobs-retention", login=True)
+def sec_backup_jobs_retention(page, context):
+    make_rep_vm()
+    # ---- backup jobs: create from the form, Run now, result shown -----
+    page.goto(f"{BASE}/backup/jobs")
+    page.locator("#new-job-btn").click()
+    page.fill("#job-id", BK_JOB)
+    page.locator(f"#job-targets input[value='{REP_VM}']").check()
+    page.locator("#job-submit").click()
+    job_row = page.locator(f"tr.job-row[data-job-id='{BK_JOB}']")
+    expect(job_row).to_be_visible(timeout=30000)
+    job_row.locator(".run-btn").click()
+    expect(page.locator(f"tr.job-row[data-job-id='{BK_JOB}'] .job-last-run")).to_contain_text("OK", timeout=180000)
+    assert any(b.get("job_id") == BK_JOB for b in api_get(f"/api/backups?target_id={REP_VM}", token()))
+    # ... an "all guests" job needs no list; the checked guests become exclusions.
+    page.locator("#new-job-btn").click()
+    page.fill("#job-id", BK_JOB + "-all")
+    page.select_option("#job-selection", "all")
+    page.locator(f"#job-targets input[value='{REP_VM}']").check()
+    page.locator("#job-enabled").uncheck()
+    page.locator("#job-submit").click()
+    all_row = page.locator(f"tr.job-row[data-job-id='{BK_JOB}-all']")
+    expect(all_row.locator(".job-targets")).to_contain_text(f"All VMs and containers except {REP_VM}",
+                                                            timeout=30000)
+    j = api_get(f"/api/backup-jobs/{BK_JOB}-all", token())
+    assert j["all_guests"] is True and j["exclude"] == [REP_VM] and j["targets"] == [], j
+    _req("DELETE", f"/api/backup-jobs/{BK_JOB}-all", token())
+    # ... the VM page's Backups tab lands on that guest's backups.
+    page.goto(f"{BASE}/vms/{REP_VM}")
+    page.locator("#vm-tab-backups").click()
+    expect(page.locator("#backup-filter")).to_have_value(REP_VM, timeout=30000)
+    expect(page.locator("#backup-target")).to_have_value(REP_VM, timeout=30000)
+
+    # ---- retention preview + verify-all pages render real data --------
+    page.goto(f"{BASE}/backup/retention")
+    page.locator("#prune-target").select_option(REP_VM)
+    page.fill("#prune-keep-0", "1")
+    page.locator("#prune-preview").click()
+    expect(page.locator("#prune-notice")).to_contain_text("would be removed", timeout=30000)
+    page.goto(f"{BASE}/backup/verify")
+    page.locator("#verify-all-btn").click()
+    expect(page.locator("#verify-summary")).to_contain_text("0 failed", timeout=180000)
+
+
+@section("access-control", login=True)
+def sec_access_control(page, context):
+    access_control_checks(context, page)
+
+
+@section("vm-display", login=True)
+def sec_vm_display(page, context):
+    # ---- VM display: Create VM form -> console page -> live consoles ----
+    page.goto(f"{BASE}/vms/create")
+    page.locator(".form-group", has_text="VM Name").locator("input").fill(DISP_VM)
+    for rid, val in (("vm-memory", "512"), ("vm-disk", "10")):
+        page.check(f"#{rid}-custom")
+        page.fill(f"#{rid}-input", val)
+    page.select_option("#disp-protocol", "spice")
+    page.select_option("#disp-video", "qxl")
+    page.select_option("#disp-sound", "ich9-intel-hda")
+    vm_posts = []
+    page.on("request", lambda r: r.method == "POST" and "/api/vms" in r.url
+            and vm_posts.append(f"{r.method} {r.url}"))
+    page.on("response", lambda r: r.request.method == "POST" and "/api/vms" in r.url
+            and vm_posts.append(f"-> {r.status} {r.url}"))
+    page.locator("button[type=submit]").click()
+    try:
+        page.wait_for_url(re.compile(rf"{re.escape(BASE)}/vms/(?!create$)[^/]+$"), timeout=120000)
+    except Exception:
+        # Say WHY the form did not navigate (error banner, disabled button, requests seen).
+        err = page.locator("p.error")
+        banner = err.first.inner_text() if err.count() else "(no error banner)"
+        btn = page.locator("button[type=submit]").first
+        # A form the browser refuses to submit (HTML5 validation) shows no banner and
+        # sends no request: list the fields it rejected and the name the page holds.
+        invalid = page.evaluate(
+            "() => [...document.querySelectorAll('form :invalid')].map(e => "
+            "`${e.id || e.name || e.tagName}=${JSON.stringify(e.value)}: ${e.validationMessage}`)")
+        name_now = page.locator("#vm-name").input_value() if page.locator("#vm-name").count() else "(no #vm-name)"
+        raise AssertionError(
+            f"Create VM did not open the new VM's page from {page.url}: banner={banner!r}; "
+            f"submit disabled={btn.is_disabled()}; text={btn.inner_text()!r}; "
+            f"invalid fields={invalid or 'none'}; #vm-name={name_now!r}; "
+            f"POST /api/vms seen: {vm_posts or 'none'}") from None
+    dvm = next(v for v in api_get("/api/vms", token()) if v["name"] == DISP_VM)
+    vid = dvm["id"]
+    assert dvm["display"] == {"protocol": "spice", "video": "qxl", "sound": "ich9-intel-hda"}, dvm
+
+    # stopped VM: the console page's Display settings switch it to VNC
+    page.goto(f"{BASE}/vms/{vid}/console")
+    page.select_option("#disp-protocol", "vnc")
+    # the sound card stays (VNC carries no audio: a warning says so)
+    expect(page.locator("#disp-sound-warning")).to_be_visible(timeout=10000)
+    page.locator("#save-display").click()
+    expect(page.locator("#display-notice")).to_contain_text("Saved", timeout=30000)
+    d = api_get(f"/api/vms/{vid}", token())["display"]
+    assert d["protocol"] == "vnc" and d["sound"] == "ich9-intel-hda", d
+
+    # A stopped VNC guest must never navigate to a console or open a
+    # websocket; the stopped message and display settings stay usable.
+    stopped_console_requests = []
+    stopped_websockets = []
+    def record_stopped_request(request):
+        if f"/api/console/{vid}/" in request.url and any(
+            part in request.url for part in ("/novnc", "/vnc", "/ticket")
+        ):
+            stopped_console_requests.append(request.url)
+    def record_stopped_websocket(ws):
+        stopped_websockets.append(ws.url)
+    page.on("request", record_stopped_request)
+    page.on("websocket", record_stopped_websocket)
+    page.goto(f"{BASE}/vms/{vid}/console")
+    expect(page.locator("#console-stopped")).to_contain_text("start it to get a live console", timeout=30000)
+    expect(page.locator("#console-start")).to_be_visible()
+    expect(page.locator("#disp-protocol")).to_be_visible()
+    expect(page.locator("#console-placeholder")).to_have_count(1)
+    expect(page.locator("iframe.console-iframe")).to_have_count(0)
+    expect(page.locator("#console-status")).to_have_count(0)
+    assert "Connecting..." not in page.locator("body").inner_text()
+    assert '"VALIDATION_ERROR"' not in page.locator("body").inner_text()
+    assert not stopped_console_requests, stopped_console_requests
+    assert not stopped_websockets, stopped_websockets
+    page.remove_listener("request", record_stopped_request)
+    page.remove_listener("websocket", record_stopped_websocket)
+
+    # Start from the VM list; noVNC in the console page really connects
+    # to QEMU's VNC server (password-protected, through the ticketed
+    # WebSocket proxy).
+    page.goto(f"{BASE}/vms")
+    page.locator(f"tr[data-vm-id='{vid}']").get_by_role("button", name="Start").click()
+    expect(page.locator(f"tr[data-vm-id='{vid}']")).to_contain_text(
+        re.compile("running", re.IGNORECASE), timeout=60000)  # list shows "Running"
+    page.goto(f"{BASE}/vms/{vid}/console")
+    expect(page.frame_locator("iframe.console-iframe").locator("#status")).to_have_text(
+        "Connected", timeout=90000)
+    # The console controls sit in the page toolbar above the screen: the
+    # indicator shows the state and nothing covers the guest's top rows.
+    expect(page.locator("#console-status")).to_contain_text("Connected", timeout=30000)
+    for bid in ("#console-cad", "#console-paste", "#console-fullscreen", "#console-popout"):
+        expect(page.locator(bid)).to_be_visible()
+    vnc_frame = next(f for f in page.frames if f != page.main_frame and "/novnc" in f.url)
+    vnc_hits = vnc_frame.evaluate("""() => {
+        const c = document.querySelector('canvas').getBoundingClientRect();
+        return [[5, 5], [5, 39], [c.width - 5, 5], [c.width / 2, 20]].map(
+            ([x, y]) => (document.elementFromPoint(c.left + x, c.top + y) || {}).tagName);
+    }""")
+    assert vnc_hits == ["CANVAS"] * 4, f"something covers the guest's top rows: {vnc_hits}"
+
+    # Back to SPICE: stop, switch in the console page, start; the SPICE
+    # panel shows the endpoint and the .vv download works with the
+    # browser's own session.
+    page.goto(f"{BASE}/vms")
+    page.locator(f"tr[data-vm-id='{vid}']").get_by_role("button", name="Stop").click()
+    expect(page.locator(f"tr[data-vm-id='{vid}']")).to_contain_text("stopped", timeout=60000)
+    page.goto(f"{BASE}/vms/{vid}/console")
+    page.select_option("#disp-protocol", "spice")
+    page.select_option("#disp-sound", "intel-hda")
+    page.locator("#save-display").click()
+    expect(page.locator("#display-notice")).to_contain_text("Saved", timeout=30000)
+    page.goto(f"{BASE}/vms")
+    page.locator(f"tr[data-vm-id='{vid}']").get_by_role("button", name="Start").click()
+    expect(page.locator(f"tr[data-vm-id='{vid}']")).to_contain_text(
+        re.compile("running", re.IGNORECASE), timeout=60000)  # list shows "Running"
+    page.goto(f"{BASE}/vms/{vid}/console")
+    expect(page.locator("#spice-endpoint")).to_contain_text("127.0.0.1:", timeout=30000)
+    href = page.locator("#spice-vv").get_attribute("href")
+    # urllib with the node CA (Playwright's request context is Node's TLS
+    # stack, which doesn't trust the CA the browser was given).
+    vv_req = urllib.request.Request(href if href.startswith("http") else f"{BASE}{href}",
+                                    headers={"Authorization": f"Bearer {token()}"})
+    with urlopen(vv_req) as vv:
+        assert vv.status == 200, vv.status
+        body = vv.read().decode()
+    assert "type=spice" in body and "enable-usbredir=1" in body, body
+    page.goto(f"{BASE}/vms")
+    page.locator(f"tr[data-vm-id='{vid}']").get_by_role("button", name="Stop").click()
+    expect(page.locator(f"tr[data-vm-id='{vid}']")).to_contain_text("stopped", timeout=60000)
+
+
+@section("vm-power", login=True)
+def sec_vm_power(page, context):
+    vid = make_display_vm()
+    vm_power_checks(page, vid)
+
+
+@section("s3-gateway", login=True)
+def sec_s3_gateway(page, context):
+    s3_gateway_checks(page)
+
+
+@section("monitoring-dashboard", login=True)
+def sec_monitoring_dashboard(page, context):
+    monitoring_dashboard_checks(page)
+
+
+@section("users-edit", login=True)
+def sec_users_edit(page, context):
+    users_edit_checks(page)
+
+
+@section("nas-share", login=True)
+def sec_nas_share(page, context):
+    nas_share_checks(page)
+
+
+@section("template", login=True)
+def sec_template(page, context):
+    template_checks(page)
+
+
+@section("vm-hardware", login=True)
+def sec_vm_hardware(page, context):
+    vid = make_display_vm()
+    vm_hardware_checks(page, vid)
+
+
+@section("passthrough", login=True)
+def sec_passthrough(page, context):
+    vid = make_display_vm()
+    passthrough_checks(page, vid)
+
+
+@section("metric-server", login=True)
+def sec_metric_server(page, context):
+    metric_server_checks(page)
+
+
+@section("ovf-import", login=True)
+def sec_ovf_import(page, context):
+    ovf_import_checks(page)
+
+
+@section("esxi-import", login=True)
+def sec_esxi_import(page, context):
+    esxi_import_checks(page)
+
+
+@section("storage-volume", login=True)
+def sec_storage_volume(page, context):
+    vid = make_display_vm()
+    storage_volume_checks(page, vid)
+
+
+@section("cluster-nodes", login=True)
+def sec_cluster_nodes(page, context):
+    cluster_nodes_checks(context)
+
+
+@section("ceph-placement", login=True)
+def sec_ceph_placement(page, context):
+    ceph_placement_checks(page)
 
 
 THEME_CONTRAST_JS = r"""

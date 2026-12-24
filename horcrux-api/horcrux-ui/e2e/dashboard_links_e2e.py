@@ -23,7 +23,8 @@ import urllib.request
 
 from playwright.sync_api import sync_playwright
 
-from e2e_timing import expect  # scales every time limit by this host's measured speed (e2e_timing.py)
+import e2e_runner as runner
+from e2e_timing import expect, scale_page
 
 BASE = os.environ.get("BASE_URL", "https://localhost:8006")
 _CA = os.environ.get("HORCRUX_CA_FILE")
@@ -173,7 +174,29 @@ def check_target(page, label, href, js_errors, bad_responses):
     assert not bad_responses, f"[{label}] {href} 404 resources: {bad_responses}"
 
 
+ALL_JS_ERRORS = []   # never cleared (js_errors is cleared per target): what the product threw, for the section verdict
+PANICS = []
+
+
 def main():
+    with sync_playwright() as p:
+        browser = p.firefox.launch()
+        for label, (w, h) in WIDTHS.items():
+            runner.run_section(
+                "dashboard_links_e2e.py", label, lambda label=label, w=w, h=h: run_width(browser, label, w, h),
+                before=lambda: cleanup(token()),
+                snapshot=lambda: (len(ALL_JS_ERRORS), len(PANICS)),
+                product_errors=lambda snap: (
+                    f"JS errors {ALL_JS_ERRORS[snap[0]:]}; wasm panics {PANICS[snap[1]:]}"
+                    if len(ALL_JS_ERRORS) > snap[0] or len(PANICS) > snap[1] else ""))
+        browser.close()
+    cleanup(token())
+    runner.finish("dashboard_links_e2e.py")
+    print("ok - dashboard links e2e")
+
+
+def run_width(browser, label, w, h):
+    """One browser width = one section: own seed data, own browser context, own login."""
     tok = token()
     cleanup(tok)
     seed(tok)
@@ -186,92 +209,86 @@ def main():
         "stopped": sum(1 for v in vms if v["status"] == "stopped"),
     }
     print("api VM counts:", counts, "seeded:", mine)
-    try:
-        run(tok, vms, counts, mine)
-    finally:
-        cleanup(tok)
-    print("ok - dashboard links e2e")
-
-
-def run(tok, vms, counts, mine):
     js_errors, bad_responses = [], []
-    with sync_playwright() as p:
-        browser = p.firefox.launch()
-        for label, (w, h) in WIDTHS.items():
-            ctx = browser.new_context(viewport={"width": w, "height": h}, ignore_https_errors=True,
-                                      is_mobile=False)
-            page = ctx.new_page()
-            page.on("pageerror", lambda e: js_errors.append(str(e)))
-            # console_error_panic_hook prints "panicked at file:line" before wasm aborts with "unreachable executed":
-            # keep that text, it names the product bug
-            page.on("console", lambda m: "panicked" in m.text and js_errors.append(f"wasm panic at {page.url}: {m.text[:400]}"))
-            page.on("response", lambda r: r.status == 404
-                    and r.request.resource_type in ("document", "stylesheet", "script", "image", "font")
-                    and r.url.startswith(BASE) and bad_responses.append(r.url))
-            page.goto(f"{BASE}/login")
-            page.fill("#login-username", "admin")
-            page.fill("#login-password", "admin")
-            page.locator("#login-submit").click()
-            page.wait_for_url(f"{BASE}/")
-            settle(page)
-            assert not js_errors, f"[{label}] dashboard JS errors: {js_errors}"
+    ctx = browser.new_context(viewport={"width": w, "height": h}, ignore_https_errors=True, is_mobile=False)
+    try:
+        page = ctx.new_page()
+        scale_page(page)
 
-            hrefs = check_dashboard_anchors(page, label, counts)
-            print(f"[{label}] dashboard links: {hrefs}")
+        def _js(e):
+            js_errors.append(str(e))
+            ALL_JS_ERRORS.append(f"{page.url}: {e}")
 
-            # ---- sanity: the page check can tell a missing route from a real one
-            page.goto(f"{BASE}/no-such-page-xyz")
-            expect(page.locator("nav.navbar[data-features-loaded='true']")).to_have_count(1, timeout=30000)
-            page.wait_for_timeout(1000)
-            # an unknown address shows the "no such page" page (with a way on), which
-            # check_target tells apart from a real route by its #page-not-found id
-            expect(page.locator("#page-not-found")).to_have_count(1, timeout=10000)
+        page.on("pageerror", _js)
+        # console_error_panic_hook prints "panicked at file:line" before wasm aborts with "unreachable executed"
+        page.on("console", lambda m: "panicked" in m.text and PANICS.append(f"{page.url}: {m.text[:400]}"))
+        page.on("response", lambda r: r.status == 404
+                and r.request.resource_type in ("document", "stylesheet", "script", "image", "font")
+                and r.url.startswith(BASE) and bad_responses.append(r.url))
+        page.goto(f"{BASE}/login")
+        page.fill("#login-username", "admin")
+        page.fill("#login-password", "admin")
+        page.locator("#login-submit").click()
+        page.wait_for_url(f"{BASE}/")
+        settle(page)
+        assert not js_errors, f"[{label}] dashboard JS errors: {js_errors}"
 
-            # ---- every distinct target resolves and renders without JS errors
-            for href in hrefs:
-                check_target(page, label, href, js_errors, bad_responses)
-            print(f"[{label}] ok: {len(hrefs)} targets render")
+        hrefs = check_dashboard_anchors(page, label, counts)
+        print(f"[{label}] dashboard links: {hrefs}")
 
-            # ---- filtered VM lists show the right subset (and the card count)
-            for state in ("running", "stopped"):
-                page.goto(f"{BASE}/vms?state={state}")
-                page.wait_for_selector("table.vm-table", timeout=30000)
-                shown = page.locator("table.vm-table tr[data-vm-id]").evaluate_all(
-                    "rows => rows.map(r => r.getAttribute('data-vm-id'))")
-                want = sorted(v["id"] for v in vms if v["status"] == state)
-                assert sorted(shown) == want, f"[{label}] /vms?state={state}: {sorted(shown)} != {want}"
-                assert len(shown) == counts[state]
-            page.goto(f"{BASE}/vms")
-            page.wait_for_selector("table.vm-table")
-            assert page.locator("table.vm-table tr[data-vm-id]").count() == counts["all"]
-            page.goto(f"{BASE}/vms?state=paused")
-            page.wait_for_selector("#vm-filter-empty, table.vm-table", timeout=30000)
-            assert page.locator("table.vm-table tr[data-vm-id]").count() == 0 or any(
-                v["status"] == "paused" for v in vms)
+        # ---- sanity: the page check can tell a missing route from a real one
+        page.goto(f"{BASE}/no-such-page-xyz")
+        expect(page.locator("nav.navbar[data-features-loaded='true']")).to_have_count(1, timeout=30000)
+        page.wait_for_timeout(1000)
+        # an unknown address shows the "no such page" page (with a way on), which
+        # check_target tells apart from a real route by its #page-not-found id
+        expect(page.locator("#page-not-found")).to_have_count(1, timeout=10000)
 
-            # ---- clicking a card really navigates (client-side) to the filtered list
-            page.goto(f"{BASE}/")
-            settle(page)
-            page.locator("#stat-vms-running").click()
-            page.wait_for_url(f"{BASE}/vms?state=running")
-            page.wait_for_selector("table.vm-table")
-            assert page.locator("table.vm-table tr[data-vm-id]").count() == counts["running"]
-            # ... and a recent-VM row opens that VM's page
-            page.goto(f"{BASE}/")
-            settle(page)
-            page.locator(f"#dash-vms a[href='/vms/{next(iter(VMS))}']").click()
-            page.wait_for_url(f"{BASE}/vms/{next(iter(VMS))}")
+        # ---- every distinct target resolves and renders without JS errors
+        for href in hrefs:
+            check_target(page, label, href, js_errors, bad_responses)
+        print(f"[{label}] ok: {len(hrefs)} targets render")
 
-            # ---- tasks / storage deep links
-            page.goto(f"{BASE}/tasks?status=running")
-            expect(page.locator(".tasks-page select")).to_have_value("running", timeout=30000)
-            pid = next(x["id"] for x in req("GET", "/api/storage/pools", tok) if x["name"] == POOL_NAME)
-            page.goto(f"{BASE}/storage?pool={pid}")
-            expect(page.locator(f"#pool-{pid}.pool-focus")).to_have_count(1, timeout=30000)
-            assert page.locator(".storage-card.pool-focus").count() == 1
-            assert not js_errors, f"[{label}] JS errors: {js_errors}"
-            ctx.close()
-        browser.close()
+        # ---- filtered VM lists show the right subset (and the card count)
+        for state in ("running", "stopped"):
+            page.goto(f"{BASE}/vms?state={state}")
+            page.wait_for_selector("table.vm-table", timeout=30000)
+            shown = page.locator("table.vm-table tr[data-vm-id]").evaluate_all(
+                "rows => rows.map(r => r.getAttribute('data-vm-id'))")
+            want = sorted(v["id"] for v in vms if v["status"] == state)
+            assert sorted(shown) == want, f"[{label}] /vms?state={state}: {sorted(shown)} != {want}"
+            assert len(shown) == counts[state]
+        page.goto(f"{BASE}/vms")
+        page.wait_for_selector("table.vm-table")
+        assert page.locator("table.vm-table tr[data-vm-id]").count() == counts["all"]
+        page.goto(f"{BASE}/vms?state=paused")
+        page.wait_for_selector("#vm-filter-empty, table.vm-table", timeout=30000)
+        assert page.locator("table.vm-table tr[data-vm-id]").count() == 0 or any(
+            v["status"] == "paused" for v in vms)
+
+        # ---- clicking a card really navigates (client-side) to the filtered list
+        page.goto(f"{BASE}/")
+        settle(page)
+        page.locator("#stat-vms-running").click()
+        page.wait_for_url(f"{BASE}/vms?state=running")
+        page.wait_for_selector("table.vm-table")
+        assert page.locator("table.vm-table tr[data-vm-id]").count() == counts["running"]
+        # ... and a recent-VM row opens that VM's page
+        page.goto(f"{BASE}/")
+        settle(page)
+        page.locator(f"#dash-vms a[href='/vms/{next(iter(VMS))}']").click()
+        page.wait_for_url(f"{BASE}/vms/{next(iter(VMS))}")
+
+        # ---- tasks / storage deep links
+        page.goto(f"{BASE}/tasks?status=running")
+        expect(page.locator(".tasks-page select")).to_have_value("running", timeout=30000)
+        pid = next(x["id"] for x in req("GET", "/api/storage/pools", tok) if x["name"] == POOL_NAME)
+        page.goto(f"{BASE}/storage?pool={pid}")
+        expect(page.locator(f"#pool-{pid}.pool-focus")).to_have_count(1, timeout=30000)
+        assert page.locator(".storage-card.pool-focus").count() == 1
+        assert not js_errors, f"[{label}] JS errors: {js_errors}"
+    finally:
+        ctx.close()
 
 
 if __name__ == "__main__":
