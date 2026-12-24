@@ -628,6 +628,25 @@ fn criu_log_errors(dir: &Path, names: &[&str]) -> String {
     String::new()
 }
 
+/// Whether `dir` holds a finished CRIU dump (inventory + a clean dump.log).
+fn docker_dump_complete(dir: &Path) -> bool {
+    dir.join("inventory.img").is_file()
+        && std::fs::read_to_string(dir.join("dump.log"))
+            .map(|t| t.contains("Dumping finished successfully") && !t.contains("Error ("))
+            .unwrap_or(false)
+}
+
+async fn docker_running(name: &str) -> bool {
+    run(
+        Command::new("docker").args(["inspect", "-f", "{{.State.Running}}", name]),
+        "docker inspect",
+        Duration::from_secs(30),
+    )
+    .await
+    .map(|s| s.trim() == "true")
+    .unwrap_or(true)
+}
+
 impl ContainerManager {
     pub(super) async fn stored(&self, id: &str) -> Result<super::Container> {
         self.containers
@@ -742,8 +761,24 @@ impl ContainerManager {
                 )
                 .await;
                 if let Err(e) = r {
-                    let extra = criu_log_errors(&dir.join(DOCKER_CHECKPOINT), &["dump.log"]);
-                    return Err(Error::System(format!("{e}{extra}")));
+                    // containerd refuses to import a checkpoint whose
+                    // byte-identical blob it still holds ("content sha256:...:
+                    // already exists", intermittent in the guest-power CI run).
+                    // That happens after CRIU finished: the images are in the
+                    // checkpoint directory and the container is stopped, which
+                    // is all the resume path needs (it copies the directory).
+                    if e.to_string().contains("already exists")
+                        && docker_dump_complete(&dir.join(DOCKER_CHECKPOINT))
+                        && !docker_running(&c.name).await
+                    {
+                        tracing::warn!(
+                            "docker checkpoint create of {} reported a duplicate containerd blob ({e}); the CRIU dump is complete, keeping it",
+                            c.name
+                        );
+                    } else {
+                        let extra = criu_log_errors(&dir.join(DOCKER_CHECKPOINT), &["dump.log"]);
+                        return Err(Error::System(format!("{e}{extra}")));
+                    }
                 }
                 Some(dir_size(dir))
             }
