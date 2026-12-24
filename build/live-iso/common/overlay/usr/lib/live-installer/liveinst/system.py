@@ -780,6 +780,8 @@ def _default_config(profile, fs, fs_why):
         # install profile: server | desktop (desktop needs the desktop image variant)
         "install_type": "server",
         "user_name": "", "user_fullname": "", "user_hash": "", "user_password": "", "user_autologin": False,
+        # desktop editions: "Run virtual machines on this computer" (desktop.VM_SERVICES); OFF unless asked for. Servers always run the manager.
+        "run_vms": False,
         "services_off": [], "ssh_enabled": True,
         # host security role (stages.RoleStage, profile occlumency_role): server | occlumency; applied by `horcrux role apply` on the first boot
         "role": "server", "role_accept_network_loss": False, "role_host_owned": [],
@@ -847,6 +849,8 @@ def config_from_answers(profile, path):
     de = a.get("desktop", {})
     if de:
         c["desktop"].update({k: de[k] for k in ("enable", "user", "password", "password_hash", "autologin") if k in de})
+    # answer file: [desktop] run_vms = true|false (default false; an old file without the key keeps working: the manager stays off on a desktop edition)
+    c["run_vms"] = de.get("run_vms", False) is True
     c["hw"] = a.get("hardware", {}).get("profile", "auto")
     c["zfs_raid"] = d.get("zfs_raid", "single")
     c["zfs_force_import"] = str(d.get("zfs_force_import", "auto")).strip().lower()    # auto | yes | no (be.conf ZFS_FORCE_IMPORT)
@@ -1619,8 +1623,10 @@ class Installer:
             # a fresh machine id for the installed system (generated at its first boot)
             with open(os.path.join(self.target, "etc/machine-id"), "w"):
                 pass
+        from . import desktop as _desktop
+        vm_off = _desktop.vm_services_held_back(c)
         for s_ in p["services"]:
-            if s_ == "sshd" or s_ in c["services_off"]:
+            if s_ == "sshd" or s_ in c["services_off"] or s_ in vm_off:
                 continue
             initsys.enable(self, s_, "default")
         # second line of defence for the network: before dhcpcd, every boot (dhcpcd.conf layout, ports found again by MAC)

@@ -1,0 +1,121 @@
+#!/bin/sh
+# horcrux-vm-host: "Run virtual machines on this computer", after the install. The same switch as the installer's checkbox on a desktop edition.
+#
+#   horcrux-vm-host status             on | off, and the web address when it is on
+#   sudo horcrux-vm-host on [--user U] turn on and start: libvirtd, horcrux-api (web page + VM service), horcrux-guests (guest shutdown), horcrux-ha-fence
+#                                      (what a server install enables), and put U (default: the user who ran sudo) in the web administrator group
+#   sudo horcrux-vm-host off [--yes]   turn off at boot. NEVER stops or deletes a running guest unasked: with guests running it only switches the services off
+#                                      for the next boot, and asks before stopping them now (--yes answers yes, --no answers no). Nothing is deleted.
+#
+# Plain POSIX sh; OpenRC and systemd. Idempotent. Tests: HX_VMHOST_DRY=1 prints the commands instead of running them; PATH stubs stand in for the init system.
+set -u
+SERVICES="libvirtd horcrux-api horcrux-guests horcrux-ha-fence"
+GROUP=${HX_ADMIN_GROUP:-horcrux-admin}
+STATE=${HX_VMHOST_STATE:-/etc/horcrux/vm-host}
+WEBJSON=${HORCRUX_WEB_JSON:-/var/lib/horcrux/web.json}
+DRY=${HX_VMHOST_DRY:-}
+
+say() { printf '%s\n' "$*"; }
+die() { printf 'horcrux-vm-host: %s\n' "$*" >&2; exit 1; }
+exec 3>&1        # fd 3: the dry-run listing survives the callers' >/dev/null
+run() { if [ -n "$DRY" ]; then printf '+ %s\n' "$*" >&3; else "$@"; fi; }
+
+if [ -n "${HX_VMHOST_INIT:-}" ]; then INIT=$HX_VMHOST_INIT
+elif [ -d /run/systemd/system ]; then INIT=systemd
+else INIT=openrc; fi
+
+have_svc() {      # is the service installed in this image?
+	if [ "$INIT" = openrc ]; then [ -e "${HX_VMHOST_INITD:-/etc/init.d}/$1" ]
+	else systemctl list-unit-files "$1.service" 2>/dev/null | grep -q "^$1.service"; fi
+}
+is_enabled() {    # enabled at boot (the manager is the marker)
+	if [ "$INIT" = openrc ]; then [ -e "${HX_VMHOST_RUNLEVEL:-/etc/runlevels/default}/$1" ]
+	else systemctl is-enabled "$1.service" >/dev/null 2>&1; fi
+}
+enable_svc()  { if [ "$INIT" = openrc ]; then run rc-update add "$1" default >/dev/null 2>&1 || true; else run systemctl enable "$1.service" >/dev/null 2>&1 || true; fi; }
+disable_svc() { if [ "$INIT" = openrc ]; then run rc-update del "$1" default >/dev/null 2>&1 || true; else run systemctl disable "$1.service" >/dev/null 2>&1 || true; fi; }
+start_svc()   { if [ "$INIT" = openrc ]; then run rc-service "$1" start >/dev/null 2>&1 || say "  (could not start $1 now; see: rc-service $1 start)"; else run systemctl start "$1.service" >/dev/null 2>&1 || say "  (could not start $1 now; see: systemctl status $1)"; fi; }
+stop_svc()    { if [ "$INIT" = openrc ]; then run rc-service "$1" stop >/dev/null 2>&1 || true; else run systemctl stop "$1.service" >/dev/null 2>&1 || true; fi; }
+
+web_address() {
+	port=$(sed -n 's/.*"port"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p' "$WEBJSON" 2>/dev/null | head -1)
+	port=${port:-443}
+	host=$(hostname -f 2>/dev/null); case "$host" in ''|*' '*|localhost*) host= ;; esac
+	case "$host" in *.*) ;; *) host=$(ip -4 -o addr show scope global 2>/dev/null | sed -n 's/.* inet \([0-9.]*\)\/.*/\1/p' | head -1) ;; esac
+	host=${host:-localhost}
+	if [ "$port" = 443 ]; then say "https://$host/"; else say "https://$host:$port/"; fi
+}
+
+running_guests() {   # number of running virtual machines (libvirt, else QEMU processes)
+	n=
+	if command -v virsh >/dev/null 2>&1; then n=$(virsh -c qemu:///system list --name --state-running 2>/dev/null | grep -c .); fi
+	if [ -z "$n" ] || [ "$n" = 0 ]; then n=$(pgrep -c -f 'qemu-system' 2>/dev/null || echo 0); fi
+	say "${n:-0}"
+}
+
+cmd_status() {
+	if is_enabled horcrux-api; then
+		say "Virtual machines on this computer: ON   web page: $(web_address)"
+	else
+		say "Virtual machines on this computer: off   (turn on: sudo horcrux-vm-host on)"
+	fi
+}
+
+target_user() {
+	u=$1
+	[ -n "$u" ] || u=${SUDO_USER:-}
+	if [ -z "$u" ] && [ -n "${PKEXEC_UID:-}" ]; then u=$(getent passwd "$PKEXEC_UID" | cut -d: -f1); fi
+	case "$u" in ''|root) return 1 ;; esac
+	say "$u"
+}
+
+cmd_on() {
+	user=
+	while [ $# -gt 0 ]; do case "$1" in --user) user=${2:-}; shift 2 ;; --user=*) user=${1#--user=}; shift ;; *) die "unknown option $1" ;; esac; done
+	[ -n "$DRY" ] || [ "$(id -u)" = 0 ] || die "run it as root: sudo horcrux-vm-host on"
+	have_svc horcrux-api || die "the Horcrux manager (app-emulation/horcrux-bin) is not installed"
+	for s in $SERVICES; do have_svc "$s" || continue; enable_svc "$s"; done
+	if u=$(target_user "$user"); then
+		getent group "$GROUP" >/dev/null 2>&1 || run groupadd -r "$GROUP"
+		id -nG "$u" 2>/dev/null | tr ' ' '\n' | grep -qx "$GROUP" || run gpasswd -a "$u" "$GROUP" >/dev/null
+		say "  $u is a web administrator ($GROUP)"
+	else
+		say "  no user named: run it with sudo, or: horcrux-vm-host on --user NAME (the web page signs in system users of the group $GROUP or wheel)"
+	fi
+	run mkdir -p "$(dirname "$STATE")"
+	[ -n "$DRY" ] || echo on > "$STATE"
+	for s in $SERVICES; do have_svc "$s" || continue; start_svc "$s"; done
+	say "Virtual machines on this computer: ON   web page: $(web_address)"
+}
+
+cmd_off() {
+	answer=ask
+	while [ $# -gt 0 ]; do case "$1" in --yes|-y) answer=yes; shift ;; --no) answer=no; shift ;; *) die "unknown option $1" ;; esac; done
+	[ -n "$DRY" ] || [ "$(id -u)" = 0 ] || die "run it as root: sudo horcrux-vm-host off"
+	for s in $SERVICES; do have_svc "$s" || continue; disable_svc "$s"; done
+	run mkdir -p "$(dirname "$STATE")"
+	[ -n "$DRY" ] || echo off > "$STATE"
+	g=$(running_guests)
+	if [ "${g:-0}" -gt 0 ]; then
+		say "$g virtual machine(s) are running. They are left running; the services stay up until you stop them (or reboot) and will not start at the next boot."
+		if [ "$answer" = ask ]; then
+			if [ -t 0 ]; then printf 'Stop the services now? The guests are saved or shut down cleanly first. [y/N] '; read -r a; case "$a" in y|Y|yes|YES) answer=yes ;; *) answer=no ;; esac
+			else answer=no; fi
+		fi
+		if [ "$answer" != yes ]; then
+			say "Virtual machines on this computer: off at boot (running guests untouched; run 'sudo horcrux-vm-host off --yes' to stop the services now)"
+			return 0
+		fi
+	fi
+	# no guest, or the owner said yes: manager first (nothing listens), then the guest service (saves/shuts down), then libvirtd
+	for s in horcrux-ha-fence horcrux-api horcrux-guests libvirtd; do have_svc "$s" || continue; stop_svc "$s"; done
+	say "Virtual machines on this computer: off"
+}
+
+case "${1:-status}" in
+	status) cmd_status ;;
+	on) shift; cmd_on "$@" ;;
+	off) shift; cmd_off "$@" ;;
+	-h|--help|help) sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//' ;;
+	*) die "usage: horcrux-vm-host status | on [--user NAME] | off [--yes|--no]" ;;
+esac

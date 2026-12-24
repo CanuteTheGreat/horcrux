@@ -47,6 +47,48 @@ def extra_groups(root, name):
     return [l for l in lines[1:] if re.fullmatch(r"[a-z_][a-z0-9_-]*", l)]
 
 
+# "Run virtual machines on this computer" (desktop editions): the services a SERVER install enables for running VMs. Ticked = all of them (those
+# the image has); unticked = none of them, and the web page / VM service is not enabled, so nothing listens. horcrux-guests saves or shuts down
+# running guests when the host goes down; horcrux-ha-fence is the fence agent service (rule as on a server).
+VM_SERVICES = ("libvirtd", "horcrux-api", "horcrux-guests", "horcrux-ha-fence")
+VM_LABEL = "Run virtual machines on this computer"
+VM_HINT = "This turns on the Horcrux web page and the VM service. You can change it later: sudo horcrux-vm-host on|off"
+
+
+def vm_services_held_back(c):
+    """profile services the installer must NOT enable now: on a desktop edition the VM ones, unless the box is ticked (servers: never)"""
+    if c.get("install_type", "server") != "desktop" or c.get("run_vms"):
+        return ()
+    return VM_SERVICES
+
+
+def cpu_virt():
+    """(ok, text): does this CPU offer hardware virtualization, and is it switched on? Read from /proc/cpuinfo flags (vmx / svm) and /dev/kvm.
+    ok is None when unknown (non-x86 images use their own KVM check), False with a sentence for the box when it is missing or off in the firmware."""
+    try:
+        txt = open("/proc/cpuinfo").read()
+    except OSError:
+        return None, ""
+    import platform
+    if platform.machine() not in ("x86_64", "AMD64", "i686"):
+        return (True, "") if os.path.exists("/dev/kvm") else (None, "")
+    flags = set()
+    for line in txt.splitlines():
+        if line.startswith("flags"):
+            flags = set(line.split(":", 1)[1].split())
+            break
+    if not flags & {"vmx", "svm"}:
+        if os.path.exists("/dev/kvm"):          # a nested guest that hides the flag but offers KVM
+            return True, ""
+        return False, ("This computer's CPU reports no virtualization support, or it is switched off in the firmware (BIOS/UEFI: Intel VT-x / AMD-V, "
+                       "SVM mode). Virtual machines will be very slow or will not start. You can still turn this on.")
+    return True, ""
+
+
+def vm_url(host="<this-computer>", port=443):
+    return "https://" + host + ("" if port == 443 else f":{port}") + "/"
+
+
 # services of the server image that a desktop replaces (NetworkManager owns the network, see services.list)
 REPLACED = ["dhcpcd", "iwd"]
 
@@ -96,10 +138,12 @@ def create_user(inst):
     pam = prof.get("web_auth") == "pam"
     ag = admin_group(prof)
     ensure_admin_groups(inst)
-    if pam:
+    if pam:        # the group exists either way (horcrux-vm-host on adds the user later)
         inst.run(["groupadd", "-f", "-r", ag], chroot=True, check=False)
     have = set(l.split(":")[0] for l in open(f"{T}/etc/group")) | set(ADMIN_GROUPS)    # ensure_admin_groups created them
     wanted = [ag if g == "horcrux-admin" else g for g in GROUPS + extra_groups(T, name)]
+    if c.get("install_type", "server") == "desktop" and not c.get("run_vms"):
+        wanted = [g for g in wanted if g != ag]        # the web page is off: no web administrator rights until "horcrux-vm-host on"
     groups = ",".join(g for g in dict.fromkeys(wanted) if g in have)
     # the home dataset is mounted above the root BE by zfsroot.mount()/mount_rest() (they fail the install
     # otherwise): a home created in the BE's own /home would be hidden by the empty home dataset at boot
@@ -131,6 +175,7 @@ def apply(inst):
                 initsys.enable(inst, svc, lvl)
             else:
                 inst.log(f"desktop: service {svc} not in the image, skipped")
+    apply_vm_choice(inst)
     # OpenRC's display-manager service reads this (xdm is only a compat alias); gdm is the GNOME display manager, lightdm the XFCE one, sddm the KDE one
     dm = display_manager(T)
     inst.write("/etc/conf.d/display-manager", f'DISPLAYMANAGER="{dm}"\n')
@@ -165,3 +210,34 @@ def apply(inst):
             if f"{cat}/{pkg}" not in (open(w).read().split() if os.path.exists(w) else []):
                 inst.write("/var/lib/portage/world", f"{cat}/{pkg}\n", append=True)
     inst.log(f"desktop profile: user {name}, display manager {dm}" + (" (GNOME on Wayland)" if dm == "gdm" else " (KDE Plasma on Wayland, X11 session as fallback)" if dm == "sddm" else ""))
+
+
+def apply_vm_choice(inst):
+    """the checkbox: ticked = enable what a server enables for VMs; unticked = make sure none of it is enabled (the image's own runlevel may carry
+    the manager already) and nothing is opened. Either way the choice is recorded in /etc/horcrux/vm-host (read by horcrux-vm-host and the login text)."""
+    from . import initsys
+    c = inst.c
+    on = bool(c.get("run_vms"))
+    for svc in VM_SERVICES:
+        if not initsys.installed(inst, svc):
+            if on:
+                inst.log(f"vm-host: service {svc} not in the image, skipped")
+            continue
+        (initsys.enable if on else initsys.disable)(inst, svc, "default")
+    inst.write("/etc/horcrux/vm-host", ("on" if on else "off") + "\n")
+    if on:
+        write_console_server(inst)
+    inst.log("vm-host: virtual machines on this computer: " + ("ON (libvirtd, horcrux-api, horcrux-guests, horcrux-ha-fence; the user is in the web administrator group)" if on else "off"))
+
+
+def write_console_server(inst):
+    """Horcrux Console (installed on every desktop edition): when the box is ticked its connection window starts with THIS machine as the server, no address to type.
+    Only the last-connection memory (recent.toml) is pre-filled; the certificate is NOT pre-trusted, so the client still asks to pin it (or uses a CA file)."""
+    name = inst.c.get("user_name", "")
+    if not name or user_problem(name):
+        return
+    home = f"/home/{name}"
+    text = f'node = "{vm_url("localhost")}"\nuser = "{name}"\nvm = ""\nprofile = ""\n\n[trusted]\n'
+    inst.run(["install", "-d", "-o", name, "-g", name, "-m", "0700", f"{home}/.config", f"{home}/.config/horcrux"], chroot=True, check=False)
+    inst.write(f"{home}/.config/horcrux/recent.toml", text, 0o600)
+    inst.run(["chown", "-R", f"{name}:{name}", f"{home}/.config/horcrux"], chroot=True, check=False)

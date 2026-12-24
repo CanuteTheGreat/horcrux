@@ -51,6 +51,9 @@ KEYWORDS="amd64 arm64"
 # sys-apps/horcrux-be (-r8): the boot-environment tool is its own updatable package: every boot environment keeps its previous kernel in the menu, new kernels boot once as a trial.
 # /etc/kernel/postinst.d + postrm.d/91-horcrux-boot-entry (-r7): installs without boot environments (XFS/ext4/LVM) had no hook that refreshes grub.cfg
 #   (installkernel is built -grub because of the BE installs), so a kernel update was installed and never booted. BE installs keep 90-horcrux-be.
+# /usr/sbin/horcrux-vm-host (-r19): `horcrux-vm-host on|off|status` is the "Run virtual machines on this computer" switch of the desktop installer, usable any time
+#   afterwards: on = enable + start libvirtd, horcrux-api, horcrux-guests, horcrux-ha-fence (what a server install enables) and put the sudo user in horcrux-admin;
+#   off = disable at boot, and with guests running it asks before stopping anything (never stops or deletes a guest unasked). OpenRC and systemd.
 # /usr/sbin/horcrux-doctor + /etc/portage/postsync.d/60-horcrux-doctor (-r8): `horcrux-doctor portage-config` warns when a file or directory under
 #   /etc/portage cannot be read by members of the portage group (a hand-placed package.use written under umask 077 made `emerge -p` fail for an
 #   administrator with "Permission denied"). It judges access the way the kernel does (every directory searchable, the file's own group class decides,
@@ -145,7 +148,7 @@ src_install() {
 	newexe "${FILESDIR}"/grub-unattended 11_horcrux_unattended
 	insinto /usr/lib/udev/rules.d
 	doins "${FILESDIR}"/80-horcrux-udisks-hide.rules
-	dosbin "${FILESDIR}"/horcrux-admin-groups
+	dosbin "${FILESDIR}"/horcrux-admin-groups "${FILESDIR}"/horcrux-vm-host
 	dosbin "${FILESDIR}"/horcrux-doctor "${FILESDIR}"/horcrux-restore-dev
 	exeinto /etc/portage/postsync.d
 	newexe "${FILESDIR}"/postsync-admin-groups 60-horcrux-admin-groups

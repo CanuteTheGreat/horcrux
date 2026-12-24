@@ -11,13 +11,24 @@ case "$fqdn" in *.*) addr=$fqdn ;; esac
 [ -n "$addr" ] || addr=$(ip -4 -o addr show scope global 2>/dev/null | sed -n 's/.* inet \([0-9.]*\)\/.*/\1/p' | head -1)
 [ -n "$addr" ] || addr="<this-host>"
 port=$(sed -n 's/.*"port"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p' "${HORCRUX_WEB_JSON:-/var/lib/horcrux/web.json}" 2>/dev/null | head -1)
-port=${port:-8006}
+port=${port:-443}        # a fresh install listens on 443 (an upgraded node has web.json with its own port)
 ver=$(val VERSION_ID); build=$(val BUILD_ID); ed=$(val VARIANT)
 v=${ver:-unknown}; [ -z "$build" ] || v="$v (build $build)"
-# role: a host that runs the manager (horcrux-api) is a hypervisor; one without it is a plain node
-if [ -x "${HORCRUX_API_BIN:-/usr/bin/horcrux-api}" ]; then role=hypervisor; else role=node; fi
+# role: a host whose manager (horcrux-api) is installed AND switched on is a hypervisor; installed but off (a desktop edition) says so and how to turn it on;
+# without the manager it is a plain node. "On" = enabled at boot: OpenRC runlevel link or systemd wants link (HORCRUX_ROOT moves both for tests).
+R=${HORCRUX_ROOT:-}
+on=
+for f in "$R"/etc/runlevels/*/horcrux-api "$R"/etc/systemd/system/*.wants/horcrux-api.service; do [ -e "$f" ] && on=1; done
+if [ ! -x "${HORCRUX_API_BIN:-/usr/bin/horcrux-api}" ]; then role=node
+elif [ -n "$on" ]; then role=hypervisor
+else role=off; fi
 printf '\n  %s  -  Horcrux %s%s\n' "$host" "$v" "${ed:+, $ed edition}"
-printf '  Role    : %s\n' "$role"
-[ "$role" != hypervisor ] || printf '  Web UI  : https://%s:%s\n' "$addr" "$port"
+[ "$role" = off ] && shown=desktop || shown=$role
+printf '  Role    : %s\n' "$shown"
+if [ "$role" = hypervisor ]; then
+	if [ "$port" = 443 ]; then printf '  Web UI  : https://%s/\n' "$addr"; else printf '  Web UI  : https://%s:%s\n' "$addr" "$port"; fi
+elif [ "$role" = off ]; then
+	printf '  VMs     : off   (turn on: sudo horcrux-vm-host on)\n'
+fi
 docs=$(val DOCUMENTATION_URL)
 printf '  Help    : horcrux --help%s\n\n' "${docs:+   |   docs: $docs}"

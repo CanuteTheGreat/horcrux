@@ -526,7 +526,11 @@ def summary_lines(st):
     for line in ST.BY_ID["netconfig"].plan(st.ctx):
         out.append(("Network", line))
     out.append(("E-mail", c["email"] or "-"))
-    out.append(("Services", ", ".join(x for x in p["services"] if x not in c["services_off"] and x != "sshd") or "-"))
+    from . import desktop as _desk
+    held = _desk.vm_services_held_back(c)
+    out.append(("Services", ", ".join(x for x in p["services"] if x not in c["services_off"] and x != "sshd" and x not in held) or "-"))
+    if c.get("install_type") == "desktop":
+        out.append(("Virtual machines", "ON - web page " + web_url(st) + " (login with your user)" if c.get("run_vms") else "off (sudo horcrux-vm-host on, later)"))
     if S.updchan.enabled(p):
         out.append(("Update channel", c.get("update_channel") or S.updchan.default(p)))
     out.append(("SSH", ("off" if not c["ssh_enabled"] else (("key" if c["ssh_keys"] else "no key") + (", PASSWORD login ON" if c["ssh_password_auth"] else ", password login off")))))
