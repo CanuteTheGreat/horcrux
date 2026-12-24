@@ -137,7 +137,7 @@ jobs:
 
       - name: Install Rust toolchain
         if: env.MUT_MODE != 'skip'
-        uses: https://github.com/dtolnay/rust-toolchain@stable
+        run: bash ci/install-rust.sh
 
       - name: Install build tools
         if: env.MUT_MODE != 'skip'

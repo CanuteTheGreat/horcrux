@@ -31,8 +31,7 @@ if ! command -v rustup >/dev/null 2>&1; then
 fi
 command -v rustup >/dev/null 2>&1 || { brew install rustup >/dev/null; export PATH="$(brew --prefix rustup)/bin:$PATH"; }
 export PATH="$HOME/.cargo/bin:$PATH"
-rustup toolchain list | grep -q stable || rustup toolchain install stable --profile minimal
-rustup default stable >/dev/null
+bash "$(dirname "$0")/../install-rust.sh" >/dev/null   # pinned in rust-toolchain.toml
 rustup target add aarch64-apple-ios aarch64-apple-ios-sim >/dev/null
 rustc --version
 

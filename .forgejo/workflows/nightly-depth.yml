@@ -62,7 +62,7 @@ jobs:
           node --version
 
       - name: Install Rust toolchain
-        uses: https://github.com/dtolnay/rust-toolchain@stable
+        run: bash ci/install-rust.sh
 
       - name: Install QEMU and tools
         run: |

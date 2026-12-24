@@ -51,7 +51,7 @@ jobs:
       - name: Native tests (aarch64-apple-darwin)
         working-directory: src
         run: |
-          rustup default stable >/dev/null
+          bash ci/install-rust.sh >/dev/null
           rustc -vV | grep -E '^(release|host)'
           cargo test --locked -p horcrux-media -p horcrux-console-client -p horcrux-desktop > ../test.log 2>&1 || { tail -80 ../test.log; exit 1; }
           grep -E '^test result' ../test.log

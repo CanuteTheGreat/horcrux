@@ -74,7 +74,7 @@ jobs:
           node --version
 
       - name: Install Rust toolchain
-        uses: https://github.com/dtolnay/rust-toolchain@stable
+        run: bash ci/install-rust.sh
 
       - name: Install build deps, CNI plugins, and net tools
         # Ubuntu mirrors (esp. security.ubuntu.com) occasionally serve a

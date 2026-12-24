@@ -75,7 +75,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Install Rust toolchain
-        uses: https://github.com/dtolnay/rust-toolchain@stable
+        run: bash ci/install-rust.sh
       - name: Tools
         run: |
           for i in 1 2 3; do sudo apt-get update -qq || true; apt-cache policy binutils | grep -q 'Candidate: [0-9]' && break; sleep 15; done
@@ -164,9 +164,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Install Rust toolchain
-        uses: https://github.com/dtolnay/rust-toolchain@stable
-        with:
-          targets: x86_64-pc-windows-gnu
+        run: bash ci/install-rust.sh x86_64-pc-windows-gnu
       - name: Tools
         run: |
           for i in 1 2 3; do sudo apt-get update -qq || true; apt-cache policy wixl | grep -q 'Candidate: [0-9]' && break; sleep 15; done
@@ -249,7 +247,7 @@ jobs:
       - name: Build pkg + dmg
         working-directory: src
         run: |
-          rustup default stable >/dev/null
+          bash ci/install-rust.sh >/dev/null
           stamp=$(TZ=UTC git log -1 --format=%cd --date=format-local:%Y%m%d%H%M)
           HX_BUILD=$stamp OUT_DIR=dist bash ci/build-console-pkg.sh > ../pkg.log 2>&1 || { tail -60 ../pkg.log; exit 1; }
           tail -3 ../pkg.log

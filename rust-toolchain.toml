@@ -1,0 +1,9 @@
+# THE one place the Rust version lives. CI (ci/install-rust.sh), Dockerfiles and local cargo all read this file.
+# Never use `stable` in a workflow: a new release (1.101.0, 2026-12-24) turned every branch red at once.
+# Bump: the daily rust-bump job (.forgejo/workflows/rust-bump.yml) tries the newest stable, fixes lints, lands it.
+# Jobs install only the targets they need (ci/install-rust.sh <target>...); this list is what a dev checkout gets.
+[toolchain]
+channel = "1.100.0"
+profile = "minimal"
+components = ["rustfmt", "clippy"]
+targets = ["wasm32-unknown-unknown", "x86_64-unknown-linux-musl", "aarch64-unknown-linux-musl", "x86_64-pc-windows-gnu", "aarch64-apple-darwin", "x86_64-apple-darwin"]

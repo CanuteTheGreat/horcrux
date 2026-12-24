@@ -44,9 +44,7 @@ jobs:
           fetch-depth: 0
 
       - name: Install Rust toolchain
-        uses: https://github.com/dtolnay/rust-toolchain@stable
-        with:
-          targets: x86_64-unknown-linux-gnu
+        run: bash ci/install-rust.sh x86_64-unknown-linux-gnu
 
       - name: Install ISO build dependencies
         # linux-image-generic: build-iso.sh boots the ISO with the build

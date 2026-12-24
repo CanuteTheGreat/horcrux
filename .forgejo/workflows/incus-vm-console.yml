@@ -62,9 +62,7 @@ jobs:
           node --version
 
       - name: Install Rust toolchain
-        uses: https://github.com/dtolnay/rust-toolchain@stable
-        with:
-          targets: wasm32-unknown-unknown
+        run: bash ci/install-rust.sh wasm32-unknown-unknown
 
       - name: Install build tools + trunk
         run: |

@@ -80,9 +80,7 @@ jobs:
           fetch-depth: 0
 
       - name: Install Rust toolchain
-        uses: https://github.com/dtolnay/rust-toolchain@stable
-        with:
-          targets: ${{ matrix.target }}
+        run: bash ci/install-rust.sh ${{ matrix.target }}
 
       - name: Cache cargo registry
         uses: actions/cache@v4
@@ -130,9 +128,7 @@ jobs:
           fetch-depth: 0
 
       - name: Install Rust toolchain
-        uses: https://github.com/dtolnay/rust-toolchain@stable
-        with:
-          targets: wasm32-unknown-unknown
+        run: bash ci/install-rust.sh wasm32-unknown-unknown
 
       - name: Install trunk
         # Prebuilt binary: `cargo install trunk` fails to compile
@@ -173,7 +169,7 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Install Rust toolchain
-        uses: https://github.com/dtolnay/rust-toolchain@stable
+        run: bash ci/install-rust.sh
 
       - name: Generate THIRD-PARTY-LICENSES.txt
         run: python3 ci/third-party-licenses.py --out "horcrux-${{ github.ref_name }}-THIRD-PARTY-LICENSES.txt"
