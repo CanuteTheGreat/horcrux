@@ -369,6 +369,25 @@ impl Api {
     }
 }
 
+/// The console profile that fits a VM, from its `/vms` JSON: a passed-through
+/// PCI device (a GPU) means `gaming`, no video card means `console` (a
+/// headless or pass-through-display VM), anything else `desktop`.
+pub fn suggest_profile(vm: &Value) -> &'static str {
+    let passthrough = vm["hardware"]["hostpci"]
+        .as_array()
+        .is_some_and(|a| !a.is_empty());
+    if passthrough {
+        "gaming"
+    } else if vm["display"]["video"]
+        .as_str()
+        .is_some_and(|v| v.eq_ignore_ascii_case("none"))
+    {
+        "console"
+    } else {
+        "desktop"
+    }
+}
+
 impl Api {
     /// The node's VMs the Horcrux Console can show now (running QEMU VMs
     /// whose console status says available), sorted by name, and how many
@@ -391,6 +410,7 @@ impl Api {
                     .unwrap_or(false);
             ok.then(|| crate::VmEntry {
                 name: v["name"].as_str().unwrap_or(&id).to_string(),
+                suggested: suggest_profile(v).to_string(),
                 id,
             })
         }))
@@ -550,6 +570,41 @@ pub fn candidates(sdp: &str) -> Vec<std::net::SocketAddr> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn profile_suggestion_follows_the_hardware() {
+        use serde_json::json;
+        // a passed-through device wins, even without a video card
+        let gpu = json!({"hardware": {"hostpci": [{"host": "0000:01:00.0"}]}});
+        assert_eq!(suggest_profile(&gpu), "gaming");
+        let both = json!({"hardware": {"hostpci": [{}]}, "display": {"video": "none"}});
+        assert_eq!(suggest_profile(&both), "gaming");
+        // no video card
+        assert_eq!(
+            suggest_profile(&json!({"display": {"video": "none"}})),
+            "console"
+        );
+        assert_eq!(
+            suggest_profile(&json!({"display": {"video": "None"}})),
+            "console"
+        );
+        // ordinary VMs
+        assert_eq!(
+            suggest_profile(&json!({"display": {"video": "std"}})),
+            "desktop"
+        );
+        assert_eq!(
+            suggest_profile(&json!({"hardware": {"hostpci": []}})),
+            "desktop"
+        );
+        // missing or odd fields
+        assert_eq!(suggest_profile(&json!({})), "desktop");
+        assert_eq!(suggest_profile(&json!(null)), "desktop");
+        assert_eq!(
+            suggest_profile(&json!({"hardware": {"hostpci": "x"}, "display": 3})),
+            "desktop"
+        );
+    }
 
     /// What users type, and what the client must make of it (host, port, tls).
     #[test]

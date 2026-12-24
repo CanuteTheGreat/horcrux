@@ -660,6 +660,7 @@ mod tests {
             .map(|i| VmEntry {
                 id: format!("vm-{i}"),
                 name: format!("Machine {i}"),
+                suggested: "desktop".into(),
             })
             .collect()
     }

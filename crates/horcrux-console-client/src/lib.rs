@@ -23,6 +23,7 @@ pub mod keys;
 pub mod link;
 pub mod net;
 pub mod pad;
+pub mod probe;
 pub mod session;
 pub mod sessions;
 pub mod touch;
@@ -85,4 +86,7 @@ impl Default for Options {
 pub struct VmEntry {
     pub id: String,
     pub name: String,
+    /// The profile that fits the VM (`gaming`, `desktop` or `console`),
+    /// see [`net::suggest_profile`].
+    pub suggested: String,
 }

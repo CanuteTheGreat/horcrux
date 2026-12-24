@@ -161,7 +161,7 @@ pub fn normalize(input: &str) -> Result<String, String> {
 /// TLS on the port. A wrong or unknown certificate still counts as an
 /// answer, so the trust prompt can show it later.
 #[derive(Debug)]
-struct AnyCert(Arc<rustls::crypto::CryptoProvider>);
+pub(crate) struct AnyCert(Arc<rustls::crypto::CryptoProvider>);
 
 impl rustls::client::danger::ServerCertVerifier for AnyCert {
     fn verify_server_cert(
@@ -195,6 +195,28 @@ impl rustls::client::danger::ServerCertVerifier for AnyCert {
     }
 }
 
+/// A TLS handshake over `tcp` that accepts any certificate.
+pub(crate) async fn connect_any_cert(
+    host: &str,
+    tcp: tokio::net::TcpStream,
+) -> Option<tokio_rustls::client::TlsStream<tokio::net::TcpStream>> {
+    let p = Arc::new(rustls::crypto::ring::default_provider());
+    let cfg = rustls::ClientConfig::builder_with_provider(p.clone())
+        .with_safe_default_protocol_versions()
+        .ok()?
+        .dangerous()
+        .with_custom_certificate_verifier(Arc::new(AnyCert(p)))
+        .with_no_client_auth();
+    let name = match host.parse::<IpAddr>() {
+        Ok(ip) => rustls::pki_types::ServerName::IpAddress(ip.into()),
+        Err(_) => rustls::pki_types::ServerName::try_from(host.to_string()).ok()?,
+    };
+    tokio_rustls::TlsConnector::from(Arc::new(cfg))
+        .connect(name, tcp)
+        .await
+        .ok()
+}
+
 /// Does something answer on `host:port`: a TCP connection, and for https a
 /// completed TLS handshake (any certificate).
 async fn answers(host: &str, port: u16, tls: bool, within: Duration) -> bool {
@@ -203,22 +225,7 @@ async fn answers(host: &str, port: u16, tls: bool, within: Duration) -> bool {
         if !tls {
             return Some(());
         }
-        let p = Arc::new(rustls::crypto::ring::default_provider());
-        let cfg = rustls::ClientConfig::builder_with_provider(p.clone())
-            .with_safe_default_protocol_versions()
-            .ok()?
-            .dangerous()
-            .with_custom_certificate_verifier(Arc::new(AnyCert(p)))
-            .with_no_client_auth();
-        let name = match host.parse::<IpAddr>() {
-            Ok(ip) => rustls::pki_types::ServerName::IpAddress(ip.into()),
-            Err(_) => rustls::pki_types::ServerName::try_from(host.to_string()).ok()?,
-        };
-        tokio_rustls::TlsConnector::from(Arc::new(cfg))
-            .connect(name, tcp)
-            .await
-            .ok()
-            .map(|_| ())
+        connect_any_cert(host, tcp).await.map(|_| ())
     };
     matches!(tokio::time::timeout(within, attempt).await, Ok(Some(())))
 }

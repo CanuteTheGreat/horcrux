@@ -80,6 +80,9 @@ impl NodeConfig {
 pub struct Vm {
     pub id: String,
     pub name: String,
+    /// The console profile that fits the VM: "gaming" (a passed-through
+    /// device), "console" (no video card) or "desktop".
+    pub suggested_profile: String,
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
@@ -142,6 +145,37 @@ pub fn resolve_node(input: String, connect_timeout_ms: i64) -> Result<String, Co
     let rt = runtime()?;
     rt.block_on(addr::resolve(&input, connect_timeout_ms.max(0) as u64))
         .map_err(failed)
+}
+
+/// A Horcrux node found by `probe_node`.
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct FoundNode {
+    /// The address to store (`https://host:port`).
+    pub address: String,
+    /// The node's Horcrux version.
+    pub version: String,
+}
+
+/// Asks `address` (a bare host or host:port, typed as for `normalize_node`)
+/// whether a Horcrux node answers there: a TLS connection that accepts any
+/// certificate and a read-only GET of the public `/api/version` (no
+/// credentials are sent). Without a port, 8006 and then 443 are tried.
+/// Returns None unless the answer looks like a Horcrux node, and on any
+/// failure. Bounded by `connect_timeout_ms` (clamped to 100..3000); call it
+/// off the UI thread.
+#[uniffi::export]
+pub fn probe_node(address: String, connect_timeout_ms: i64) -> Option<FoundNode> {
+    std::panic::catch_unwind(|| {
+        let rt = runtime().ok()?;
+        let ms = connect_timeout_ms.clamp(100, 3000) as u64;
+        let f = rt.block_on(horcrux_console_client::probe::probe(&address, ms))?;
+        Some(FoundNode {
+            address: f.address,
+            version: f.version,
+        })
+    })
+    .ok()
+    .flatten()
 }
 
 /// The `pad` channel state (W3C standard mapping: buttons bit i = button i,
@@ -276,6 +310,7 @@ impl Node {
                 .map(|v| Vm {
                     id: v.id,
                     name: v.name,
+                    suggested_profile: v.suggested,
                 })
                 .collect(),
             hidden: hidden as i32,
