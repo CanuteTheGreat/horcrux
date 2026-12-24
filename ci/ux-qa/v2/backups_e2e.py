@@ -218,19 +218,19 @@ def main():
         pg.wait_for_timeout(3000)
         snaps = A(f"/vms/{gid}/snapshots")
         rec("snapshot exists after Take snapshot (API)", any(s["name"] == "e2e-snap" for s in snaps), True)
-        # go back, and check what the page promised: the disk returns, the settings stay as they are
+        # go back, and check what the page promised: the disk returns, and so do the settings the snapshot saved
         g0 = A(f"/vms/{gid}")
         pg.wait_for_selector("[data-testid=snap-restore]")
         pg.click("[data-testid=snap-restore]")
         dlg = norm(pg.locator("body").inner_text())
-        rec("go back dialog says settings are not rolled back", "settings (memory, CPUs, disks added since) are not rolled back" in dlg, True)
+        rec("go back dialog says the settings go back too", "settings (CPUs, memory, hardware) go back as well" in dlg, True)
         was_running = g0.get("status") == "running"
         rec("go back on a running VM says it is powered off first", ("powered off first" in dlg) == was_running, True)
         shot("11b-go-back-dialog")
         pg.click("[data-testid=dialog-confirm]")
         pg.wait_for_timeout(3000)
         g1 = A(f"/vms/{gid}")
-        rec("after go back the VM's settings are untouched (as the page said)", g1["memory"], g0["memory"])
+        rec("after go back the VM's settings are those of the snapshot (nothing changed in between)", g1["memory"], g0["memory"])
         rec("after go back on a running VM: it is off (as the page said)", g1.get("status"), "stopped" if was_running else g0.get("status"))
         rec("snapshot row shown", pg.locator("[data-testid=snap-row]", has_text="e2e-snap").count(), 1)
         shot("11-snapshots")

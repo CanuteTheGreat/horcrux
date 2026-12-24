@@ -332,14 +332,16 @@ pub fn Snapshots() -> impl IntoView {
     let restore = move |s: VmSnapshot| {
         let id = vm.get_untracked();
         let mem = s.memory_included;
+        let settings_saved = s.settings_saved;
         let sid = s.id.clone();
         // the server refuses to roll a running VM back to a disk-only snapshot
         let stop_first = vm_running() && !mem;
         ui.confirm(DialogSpec {
             title: format!("Go back to \"{}\"?", s.name),
             body: format!(
-                "The VM returns to how it was on {}. Everything written to its disks since then is lost. Its settings (memory, CPUs, disks added since) are not rolled back; they stay as they are now.{} Snapshots taken later are kept.",
+                "The VM returns to how it was on {}. Everything written to its disks since then is lost. {}{} Snapshots taken later are kept.",
                 when(&s.created_at),
+                if settings_saved { "Its settings (CPUs, memory, hardware) go back as well." } else { "This snapshot was taken before settings were saved with snapshots: only the disks go back; CPUs, memory and hardware stay as they are now." },
                 if mem { " It resumes where the snapshot was taken (memory is restored)." } else if stop_first { " This VM is running and the snapshot holds no memory, so the VM is powered off first (like pulling the plug) and stays off; start it when you are ready." } else { " It starts from a clean boot (the snapshot holds no memory)." }
             ),
             confirm: if stop_first { "Power off and go back".into() } else { "Go back".into() },
@@ -353,8 +355,13 @@ pub fn Snapshots() -> impl IntoView {
                             return;
                         }
                     }
-                    match api::restore_vm_snapshot(&id, &sid, RestoreSnapshotRequest { restore_memory: Some(mem) }).await {
-                        Ok(()) => ui.ok("Restored from the snapshot."),
+                    match api::restore_vm_snapshot(&id, &sid, RestoreSnapshotRequest { restore_memory: Some(mem), restore_settings: None }).await {
+                        // the server says what was really rolled back (disks only, or disks and settings)
+                        Ok(o) => ui.ok(format!(
+                            "{}.{}",
+                            if o.summary.is_empty() { "Rolled back" } else { o.summary.as_str() },
+                            o.settings_note.map(|n| format!(" {n}")).unwrap_or_default()
+                        )),
                         Err(e) => ui.bad(format!("Not restored: {} The VM was not changed.", e.message)),
                     }
                     load_snaps.call(());
