@@ -26,7 +26,7 @@ def box(init, installed=SVCS, enabled=(), guests=0, extra_env=None):
         "systemctl": 'case "$1" in list-unit-files) for s in %s; do [ "$2" = "$s.service" ] && echo "$s.service enabled"; done;; '
                      'is-enabled) n=${2%%.service}; [ -e "%s/$n" ];; esac\n' % (" ".join(installed), rl),
         "virsh": "i=0; while [ $i -lt %d ]; do echo vm$i; i=$((i+1)); done\n" % guests,
-        "pgrep": "echo 0\n",
+        "pgrep": "exit 1\n",       # like the real one when nothing matches: no output, failing exit
         "getent": "exit 2\n",
         "id": 'echo "wheel users"\n',
         "hostname": 'echo test.example.invalid\n',
@@ -110,6 +110,12 @@ class VmHost(unittest.TestCase):
         self.assertEqual(rc, 0, o)
         self.assertIn("+ rc-service horcrux-guests stop", o)
         self.assertLess(o.index("rc-service horcrux-guests stop"), o.index("rc-service libvirtd stop"))
+
+    def test_no_guests_at_all_is_not_a_number_error(self):
+        rc, o = run(box("openrc", enabled=SVCS, guests=0), "off")
+        self.assertEqual(rc, 0, o)
+        self.assertNotIn("integer expression", o)
+        self.assertNotIn("integer expected", o)
 
     def test_status_both_ways_and_idempotent(self):
         rc, o = run(box("openrc", enabled=("horcrux-api",)), "status")

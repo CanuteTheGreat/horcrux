@@ -86,6 +86,7 @@ class VRun(zet.ZRun):
         try:
             self.step("boot1-ssh", self.wait_ssh(600), "installed system is up (ext4, no passphrase)")
             self.session = None
+            self.inject_scripts()
             rc, o = self.sh("cat /proc/1/comm; [ -d /run/systemd/system ] && echo SYSTEMD || echo NOT-SYSTEMD")
             self.step(f"init-is-{self.a.init}", ("SYSTEMD" in o.split()) == (self.a.init == "systemd") and "NOT-SYSTEMD" not in o.split() if self.a.init == "systemd" else "NOT-SYSTEMD" in o.split(),
                       "PID 1: " + o.strip().replace("\n", " "))
@@ -111,6 +112,18 @@ class VRun(zet.ZRun):
         finally:
             if vm.alive():
                 vm.p.kill()
+
+    def inject_scripts(self):
+        """the two packaged scripts of THIS branch (horcrux-core's horcrux-vm-host, horcrux-motd's login text) replace the copies in the tested image, so a
+        run on a remastered nightly judges the branch's current files (the real image gets them from the packages it is built with)"""
+        repo = os.path.abspath(os.path.join(HERE, "..", "..", ".."))
+        ok = []
+        for rel, dest in (("gentoo/sys-apps/horcrux-core/files/horcrux-vm-host", "/usr/sbin/horcrux-vm-host"), ("gentoo/sys-apps/horcrux-motd/files/horcrux-motd", "/usr/libexec/horcrux-motd")):
+            local = os.path.join(repo, rel)
+            if os.path.exists(local):
+                ok.append(qt.ssh_put(qt.FWD_SSH, self.key, local, dest)[0] == 0)
+                self.sh(f"chmod 755 {dest}")
+        self.step("branch-scripts-in-place", bool(ok) and all(ok), "horcrux-vm-host + horcrux-motd of this branch copied over the image's copies")
 
     def listening(self):
         rc, o = self.sh("ss -ltnpH 2>&1")
