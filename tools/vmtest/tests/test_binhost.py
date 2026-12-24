@@ -44,6 +44,23 @@ class Classify(unittest.TestCase):
         c = bh.classify_source_builds(plan, [openrc], vercmp, arriving=[wrong])    # the arriving lane has the same USE mismatch: real
         self.assertEqual(c["real"], ["media-libs/libva-intel-media-driver-26.3.5-r2"])
 
+    def test_nightly_16681_followup_gtk_and_shell(self):
+        """hand run 2026-12-24: gtk-4 published by the openrc lane without X and not yet by the arriving gnome lane (lane lag); gnome-shell's binary is published but
+        ignored because evolution-data-server, which has no binary yet, is rebuilt (dependency lag). Neither is CAUSE=real; without another lag item the same
+        'changed dependencies' build is real."""
+        plan = ('[ebuild  N     ] gui-libs/gtk-4.22.5-r2:4::gentoo  USE="X colord -broadway" 0 KiB\n'
+                '[ebuild  r  U  ] gnome-extra/evolution-data-server-3.62.1:0/68::gentoo [3.60.2] USE="gtk" 0 KiB\n'
+                '[ebuild  rR    ] gnome-base/gnome-shell-50.6::gentoo  USE="elogind" 0 KiB\n'
+                '\n!!! The following binary packages have been ignored due to changed dependencies:\n\n     gnome-base/gnome-shell-50.6::gentoo\n\nNOTE: x\n')
+        txt = "CPV: gui-libs/gtk-4.22.5-r2\nUSE: abi_x86_64 amd64 colord\n\nCPV: gnome-base/gnome-shell-50.6\nUSE: elogind\n"
+        gnome_old = bh.parse_index_use("CPV: gui-libs/gtk-4.22.4\nUSE: X colord\n")
+        c = bh.classify_source_builds(plan, [bh.parse_index(txt)], vercmp, arriving=[gnome_old], use_indexes=[bh.parse_index_use(txt)])
+        self.assertEqual(c["real"], [])
+        self.assertEqual(sorted(c["lag"]), [("gnome-base/gnome-shell-50.6", "dep"), ("gnome-extra/evolution-data-server-3.62.1", "behind"), ("gui-libs/gtk-4.22.5-r2", "lane")])
+        plan2 = plan.replace("[ebuild  r  U  ] gnome-extra/evolution-data-server-3.62.1:0/68::gentoo [3.60.2] USE=\"gtk\" 0 KiB\n", "")
+        c = bh.classify_source_builds(plan2, [bh.parse_index(txt)], vercmp, use_indexes=[bh.parse_index_use(txt)])
+        self.assertIn("gnome-base/gnome-shell-50.6", c["real"])
+
     def test_lanes_and_uris(self):
         txt = "[a]\nsync-uri = https://binhost.errant.solutions/amd64/openrc\n[b]\nsync-uri = https://f002.backblazeb2.com/file/ctg-binhost/amd64/gnome\n[c]\nsync-uri = https://distfiles.gentoo.org/releases/amd64/binpackages/23.0/x86-64\n"
         self.assertEqual([bh.lane_of(u) for u in bh.binrepo_uris(txt)], ["amd64/openrc", "amd64/gnome", None])

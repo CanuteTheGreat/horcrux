@@ -160,21 +160,24 @@ def define(args):
                 if rc != 0:
                     return rc, plan, None
                 try:
-                    idx = [bh.parse_index(bh.http_get(u).decode("utf8", "replace")) for u in guest_index_urls()]
+                    texts = [bh.http_get(u).decode("utf8", "replace") for u in guest_index_urls()]
+                    idx = [bh.parse_index(t) for t in texts]
+                    idxu = [bh.parse_index_use(t) for t in texts]
                 except Exception as e:  # noqa: BLE001
                     m.note(f"binhost-index-unreadable-{tag}", False, repr(e))
                     return rc, plan, None
-                arriving = []
+                arriving, arriving_raw = [], {}
                 for cp in sorted({bh.split_cpv(c)[0] for c, r in bh.plan_source_cpvs(plan) if r == "horcrux"}):
                     uris = n.execute(f"cat /var/db/repos/horcrux/{cp}/files/*.conf 2>/dev/null", 30)[1]
                     for lane in sorted({bh.lane_of(u) for u in bh.binrepo_uris(uris)} - {None}):
                         if f"https://binhost.errant.solutions/{lane}/Packages" not in guest_index_urls():
                             try:
                                 arriving.append(bh.parse_index_use(bh.http_get(f"https://binhost.errant.solutions/{lane}/Packages").decode("utf8", "replace")))
+                                arriving_raw[lane] = arriving[-1]
                                 arriving_lanes.add(lane)
                             except Exception as e:  # noqa: BLE001
                                 m.note(f"binhost-index-unreadable-{lane}", False, repr(e))
-                cls = bh.classify_source_builds(plan, idx, vercmp, arriving=arriving)
+                cls = bh.classify_source_builds(plan, idx, vercmp, arriving=arriving, use_indexes=idxu)
                 if cls["real"] or not cls["lag"] or time.time() > lag_deadline:
                     return rc, plan, cls
                 m.note(f"binhost-lag-{tag}-{k}", False, "no binary published yet for: " + ", ".join(f"{c} ({w})" for c, w in cls["lag"][:12]))
@@ -186,9 +189,18 @@ def define(args):
                         time.sleep(120)
                         try:
                             now = [bh.parse_index(bh.http_get(u).decode("utf8", "replace")) for u in guest_index_urls()]
+                            now_lanes = [bh.parse_index_use(bh.http_get(f"https://binhost.errant.solutions/{lane}/Packages").decode("utf8", "replace")) for lane in sorted(arriving_lanes)]
                         except Exception:  # noqa: BLE001
                             continue
-                        if all(any(v in i.get(bh.split_cpv(c)[0], ()) for i in now for v in [bh.split_cpv(c)[1]]) for c, _ in cls["lag"]):
+
+                        def present(c, why):
+                            cp_, v_ = bh.split_cpv(c)
+                            if why == "dep":
+                                return True
+                            if why == "lane":
+                                return any(c in lane_idx for lane_idx in now_lanes)
+                            return any(v_ in i.get(cp_, ()) for i in now)
+                        if all(present(c, w) for c, w in cls["lag"]):
                             break
                 n.execute("rm -f /var/cache/binhost/*/Packages", 30)       # make Portage read the binhost index again, not its cached copy
 

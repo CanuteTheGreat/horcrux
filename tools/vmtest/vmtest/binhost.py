@@ -96,12 +96,24 @@ def plan_source_cpvs(plan):
     return out
 
 
-def classify_source_builds(plan, indexes, vercmp, arriving=None):
+def ignored_for_changed_deps(plan):
+    """cat/pkg-version of the binaries Portage names in 'ignored due to changed dependencies' (compiled because a dependency is rebuilt)"""
+    m = re.search(r"binary packages have been ignored due to changed dependencies:\s*\n(.*?)\n\s*\n", plan + "\n\n", re.S)
+    return {re.sub(r"::\S+", "", ln.strip()) for ln in (m.group(1).splitlines() if m else []) if ln.strip()}
+
+
+def classify_source_builds(plan, indexes, vercmp, arriving=None, use_indexes=None):
     """indexes: [{cat/pkg: set(versions)}] of the binhosts the guest uses; vercmp(a, b) -> -1/0/1 (Portage's own ordering).
+    use_indexes: USE-aware indexes ({cpv: [USE sets]}) of the same binhosts (to tell a USE mismatch from a missing build).
     arriving: USE-aware indexes ({cpv: [USE sets]}) of binhost lanes that the update itself adds to the guest (a package of the plan ships their binrepos.conf):
     a build published ONLY there with exactly the USE the plan wants is a "transition" (compiled once, this update; the lane is consulted from the next plan on).
-    Returns {"expected": [cpv], "lag": [(cpv, 'behind'|'ahead')], "real": [cpv], "transition": [cpv]}"""
+    Lag reasons: 'behind'/'ahead' (see above); 'lane' = published for the wrong USE, and the lane the update adds does not carry that version yet;
+    'dep' = the binary is published but Portage ignored it because a dependency of it is itself being compiled for lack of a binary (only while another lag item exists).
+    Returns {"expected": [cpv], "lag": [(cpv, reason)], "real": [cpv], "transition": [cpv]}"""
     res = {"expected": [], "lag": [], "real": [], "transition": []}
+    changed_deps = ignored_for_changed_deps(plan)
+    deferred = []
+    indexes_use = use_indexes or []
     for cpv, repo in plan_source_cpvs(plan):
         cp, ver = split_cpv(cpv)
         if repo != "gentoo" or EXPECTED_SOURCE.match(cpv):
@@ -111,14 +123,23 @@ def classify_source_builds(plan, indexes, vercmp, arriving=None):
         for idx in indexes:
             published |= idx.get(cp, set())
         if ver in published:
-            if arriving and use_matches(plan, cpv, [b for idx in arriving for b in idx.get(cpv, [])]):
+            if cpv in changed_deps:
+                deferred.append(cpv)
+            elif arriving and use_matches(plan, cpv, [b for idx in arriving for b in idx.get(cpv, [])]):
                 res["transition"].append(cpv)
+            elif arriving and not any(cpv in idx for idx in arriving) and not use_matches(plan, cpv, [b for idx in indexes_use for b in idx.get(cpv, [])]):
+                res["lag"].append((cpv, "lane"))
             else:
                 res["real"].append(cpv)
         elif any(vercmp(v, ver) > 0 for v in published):
             res["lag"].append((cpv, "ahead"))
         else:
             res["lag"].append((cpv, "behind"))
+    for cpv in deferred:
+        if res["lag"]:
+            res["lag"].append((cpv, "dep"))
+        else:
+            res["real"].append(cpv)
     return res
 
 
