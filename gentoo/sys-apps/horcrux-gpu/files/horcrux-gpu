@@ -41,6 +41,14 @@ STATE_VERSION = 1
 
 # VIDEO_CARDS every machine keeps: the generic fallbacks the stock server profile lists (X11 without KMS, headless X)
 FALLBACK = ["dummy", "fbdev", "vesa"]
+# `vesa` is an x86 BIOS/VBE driver: Gentoo's arm64 profile does not list it in USE_EXPAND_VALUES_VIDEO_CARDS, so Portage silently drops it from VIDEO_CARDS there
+# (aarch64 nightly 2026-12-23: wrote "dummy fbdev virgl vesa", Portage resolved "dummy fbdev virgl", `check` flagged it on every aarch64 image). On such
+# architectures the generic fallbacks are the ones the stock profile lists: dummy fbdev.
+NO_VESA_ARCHES = ("aarch64", "arm64", "riscv64")
+
+
+def fallback():
+    return [c for c in FALLBACK if c != "vesa" or os.uname().machine not in NO_VESA_ARCHES]
 # what the official binary host builds for the stock amd64 profile when `portageq` cannot tell (arm64 and others are always asked)
 BASELINE_FALLBACK = ["amdgpu", "intel", "nouveau", "radeon", "radeonsi"]
 # the stock arm64 profile says VIDEO_CARDS="dummy fbdev" (default/linux + arch/arm64): the amd64 list above is wrong there, and a portageq that failed in the installer's chroot
@@ -156,7 +164,7 @@ def detect(sysroot="/", root="/"):
         for c in g["video_cards"]:
             if c not in vc:
                 vc.append(c)
-    for c in FALLBACK:
+    for c in fallback():
         if c not in vc:
             vc.append(c)
     host = [g for g in gpus if not g["passthrough"]]

@@ -19,7 +19,7 @@ NVIDIA GPU built hashcat, steam-launcher, gdm, mutter and davinci-resolve withou
 | Bochs, Cirrus, Hyper-V video, no GPU | only the fallbacks |
 | GPU bound to `vfio-pci` / `pci-stub` (passed through to a VM) | left out, listed in the state file |
 
-Every list ends with the generic fallbacks `dummy fbdev vesa`. `horcrux-gpu detect` shows the result without writing anything.
+Every list ends with the generic fallbacks `dummy fbdev vesa` (on arm64 and riscv64 `dummy fbdev`: `vesa` is an x86 driver that Gentoo's profile does not offer there, Portage would drop it). `horcrux-gpu detect` shows the result without writing anything.
 
 ## What it writes (all generated, owned by the package)
 * `/etc/portage/profile/make.defaults`: `VIDEO_CARDS="-* ..."`. This is a profile layer, so a `VIDEO_CARDS` in `make.conf`, `make.conf.d` or the environment always wins.

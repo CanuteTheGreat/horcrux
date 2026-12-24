@@ -1106,6 +1106,16 @@ def grub_serial_keys(vm, keys, want, tries=4, settle=1.6, quiet=30):
     return False, f"GRUB silent after {tries} x {k!r}"
 
 
+def qemu_gone_note(vm, default):
+    """`timeout` also came back when QEMU itself had died mid-install (nightly 323143: guest soft lockup at 1190 s, then the VM was gone; the runner host was
+    out of memory): name that, with the exit status, so a host fault is not read as an installer hang"""
+    rc = vm.p.poll()
+    if rc is None:
+        return default
+    why = f"killed by signal {-rc}" + (" (SIGKILL: host out-of-memory killer?)" if rc == -9 else "") if rc < 0 else f"exit status {rc}"
+    return f"QEMU exited during the install ({why}); host fault, not an installer result"
+
+
 def serial_tail(vm, n=12):
     """last lines of the guest's serial output, one line: a bare `timeout` told nothing about WHERE an install hung (aarch64 ZFS, run 8771)"""
     try:
@@ -1490,7 +1500,7 @@ class Runner:
                 ok = self.wait_installer(vm, 1700 * (2 if a.fs == "zfs" and SLOW > 1 else 1), stall_retry)   # ZFS under TCG: 2x the budget
                 good = bool(ok and b"AUTOINSTALL-OK" in ok.group(0))
                 # a FAILED install names only the command; the command's own output is the lines before it, so print them (run 7208 apple-t2 apply)
-                self.step("installer-finished", good, (ok.group(0).decode() + ("" if good else serial_tail(vm, 40))) if ok else "timeout" + serial_tail(vm))
+                self.step("installer-finished", good, (ok.group(0).decode() + ("" if good else serial_tail(vm, 40))) if ok else qemu_gone_note(vm, "timeout") + serial_tail(vm))
                 vm.shot("auto-finished")
                 if a.headless_gates:
                     # the live clock started MONTHS off: the installer must have corrected it and written the hardware clock (liveinst/rtc.py `rtc:` line)

@@ -58,6 +58,13 @@ class Base(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.t, True)
         os.environ["HORCRUX_GPU_BASELINE"] = BASELINE
         self.addCleanup(os.environ.pop, "HORCRUX_GPU_BASELINE", None)
+        self.set_arch("x86_64")   # the expectations are the amd64 ones whatever host runs the tests
+
+    def set_arch(self, machine):
+        import unittest.mock as um
+        p = um.patch.object(G.os, "uname", return_value=um.Mock(machine=machine))
+        p.start()
+        self.addCleanup(p.stop)
 
     def machine(self, devices, pkgs=(), init="openrc", files=None):
         build_sys(self.t, devices)
@@ -99,6 +106,15 @@ class Fixtures(Base):
                 self.assertEqual("sys-apps/horcrux-video-accel intel-legacy" in pins, e["legacy"], name)
                 state = json.loads(rd(root, G.STATE_REL))
                 self.assertEqual(state["video_cards"], e["vc"])
+
+    def test_arm64_never_asks_for_vesa(self):
+        """Portage drops vesa from VIDEO_CARDS on arm64, so the generated setting must not list it (else `check` reports a mismatch forever)"""
+        for machine in ("aarch64", "riscv64"):
+            self.set_arch(machine)
+            shutil.rmtree(self.t, True)
+            root = self.machine([{"addr": "0000:00:01.0", "vendor": "1af4", "device": "1050", "class": "030000", "driver": "virtio-pci"}])
+            G.apply(root, root)
+            self.assertIn('VIDEO_CARDS="-* dummy fbdev virgl"', rd(root, G.MAKE_DEFAULTS_REL), machine)
 
     def test_hybrid_laptop_intel_igpu_and_nvidia_dgpu(self):
         """Arrow Lake iGPU on i915 + RTX 5090 Mobile on the proprietary driver: at least intel and nvidia"""
