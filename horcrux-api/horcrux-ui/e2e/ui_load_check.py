@@ -12,6 +12,7 @@ import os
 import sys
 
 from playwright.sync_api import sync_playwright
+import e2e_timing  # noqa: F401  scales every default time limit by this host's measured speed (e2e_timing.py)
 
 base = (sys.argv[1] if len(sys.argv) > 1 else "https://127.0.0.1:8006").rstrip("/")
 errors = []

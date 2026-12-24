@@ -22,6 +22,7 @@ import os
 import sys
 import time
 from playwright.sync_api import sync_playwright
+import e2e_timing  # noqa: F401  scales every default time limit by this host's measured speed (e2e_timing.py)
 
 mode, html_path, wsport, serial, shots = sys.argv[1:6]
 HTML = open(html_path, encoding="utf-8").read()

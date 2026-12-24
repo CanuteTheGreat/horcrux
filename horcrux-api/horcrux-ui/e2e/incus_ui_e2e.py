@@ -22,7 +22,8 @@ import time
 import urllib.error
 import urllib.request
 
-from playwright.sync_api import expect, sync_playwright
+from playwright.sync_api import sync_playwright
+from e2e_timing import expect  # scales every time limit by this host's measured speed (e2e_timing.py)
 
 BASE = os.environ.get("BASE_URL", "https://127.0.0.1:8008")
 # The API serves HTTPS from the node-local CA: trust that CA when given
@@ -145,14 +146,14 @@ def run_ct(page):
     row = page.locator(f"tr[data-container-id='{CT}']")
     row.locator("a.container-console").click()
     page.wait_for_url(re.compile(rf".*/containers/{CT}/console\?runtime=incus"))
-    expect(page.locator("#console-runtime")).to_have_value("incus")
+    expect(page.locator("#console-runtime")).to_have_value("incus", timeout=30000)  # the wasm app may still say "Loading..." on a loaded host (run 59058)
     expect(page.get_by_text("● connected")).to_be_visible(timeout=30000)
     getty_login(page, page.locator("#console-input"), page.locator("#console-output"), "container console")
     no_cli_hint(page, "container console page")
 
     # Terminal (exec PTY)
     page.goto(f"{BASE}/containers/{CT}/exec?runtime=incus")
-    expect(page.locator("#console-runtime")).to_have_value("incus")
+    expect(page.locator("#console-runtime")).to_have_value("incus", timeout=30000)  # the wasm app may still say "Loading..." on a loaded host (run 59058)
     page.locator("#console-connect").click()
     expect(page.get_by_text("● connected")).to_be_visible(timeout=30000)
     cmd = page.locator("#console-input")
@@ -177,7 +178,7 @@ def run_ct(page):
     assert st == 200, (st, body)
     wait_for(lambda: sibling(f"incus exec {bash_ct} -- sh -c 'command -v bash'")[0] == 0, "bash container running", 240)
     page.goto(f"{BASE}/containers/{bash_ct}/exec?runtime=incus")
-    expect(page.locator("#console-runtime")).to_have_value("incus")
+    expect(page.locator("#console-runtime")).to_have_value("incus", timeout=30000)  # the wasm app may still say "Loading..." on a loaded host (run 59058)
     page.get_by_label("Command to run (default /bin/sh)").fill("/bin/bash")
     box = page.locator("#console-input")
     # Send before Connect keeps the line and says so (it used to swallow it).

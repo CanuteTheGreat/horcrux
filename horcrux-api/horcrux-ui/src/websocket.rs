@@ -7,7 +7,7 @@ use leptos::*;
 use serde::{Deserialize, Serialize};
 use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsCast;
-use web_sys::{CloseEvent, ErrorEvent, MessageEvent, WebSocket};
+use web_sys::{CloseEvent, MessageEvent, WebSocket};
 
 /// WebSocket event types (matching server-side definitions)
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -205,11 +205,14 @@ pub fn use_websocket(topics: Vec<String>) -> (ReadSignal<Option<WsEvent>>, ReadS
         ws.set_onmessage(Some(onmessage_callback.as_ref().unchecked_ref()));
         onmessage_callback.forget();
 
-        // Handle errors
-        let onerror_callback = Closure::wrap(Box::new(move |e: ErrorEvent| {
-            logging::log!("WebSocket error: {:?}", e.message());
+        // Handle errors. A WebSocket "error" is a plain `Event`, never an `ErrorEvent`: it has no `message`, so
+        // typing the handler `ErrorEvent` and calling `e.message()` made wasm-bindgen read `undefined.length`
+        // ("Cannot read properties of undefined (reading 'length')") every time a socket failed or was closed
+        // while still connecting, e.g. when the user leaves /monitoring at once (UI E2E run 59058).
+        let onerror_callback = Closure::wrap(Box::new(move |_: JsValue| {
+            logging::log!("WebSocket error");
             set_connected.set(false);
-        }) as Box<dyn FnMut(ErrorEvent)>);
+        }) as Box<dyn FnMut(JsValue)>);
         ws.set_onerror(Some(onerror_callback.as_ref().unchecked_ref()));
         onerror_callback.forget();
 
@@ -223,6 +226,10 @@ pub fn use_websocket(topics: Vec<String>) -> (ReadSignal<Option<WsEvent>>, ReadS
 
         // Cleanup on unmount
         on_cleanup(move || {
+            // the page is gone: a late error/close of this socket must not touch its signals
+            ws.set_onerror(None);
+            ws.set_onclose(None);
+            ws.set_onmessage(None);
             let _ = ws.close();
         });
     });
@@ -233,6 +240,25 @@ pub fn use_websocket(topics: Vec<String>) -> (ReadSignal<Option<WsEvent>>, ReadS
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A web_sys getter that returns a String reads `undefined.length` when the object does not have that property.
+    /// A WebSocket "error" event is a plain Event (no `message`), so no handler may be typed `ErrorEvent`.
+    #[test]
+    fn websocket_error_handler_does_not_read_error_event_message() {
+        let src = include_str!("websocket.rs");
+        let code: String = src
+            .split("#[cfg(test)]")
+            .next()
+            .unwrap()
+            .lines()
+            .filter(|l| !l.trim_start().starts_with("//"))
+            .collect();
+        assert!(
+            !code.contains("ErrorEvent"),
+            "type a WebSocket error handler as JsValue, never ErrorEvent"
+        );
+        assert!(!code.contains(".message()"));
+    }
 
     #[test]
     fn test_ws_subscription_serialization() {

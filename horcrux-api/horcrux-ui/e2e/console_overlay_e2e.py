@@ -22,6 +22,7 @@ usage: console_overlay_e2e.py <novnc.html>   (exit 1 on any failure)
 """
 import sys
 from playwright.sync_api import sync_playwright
+import e2e_timing  # noqa: F401  scales every default time limit by this host's measured speed (e2e_timing.py)
 
 HTML = open(sys.argv[1], encoding="utf-8").read()
 ORIGIN = "https://horcrux.test"
