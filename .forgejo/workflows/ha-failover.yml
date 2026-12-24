@@ -38,12 +38,16 @@ jobs:
     name: Three-node HA failover (create/join, recovery, fencing, self-fence)
     runs-on: kvm-x86_64
     container: catthehacker/ubuntu:act-26.04
-    timeout-minutes: 90
+    timeout-minutes: 170  # was 90: no fixed clock short of the runner's limit; a stalled job is ended by the stall guard
     env:
       CARGO_BUILD_JOBS: "4"
       HX_RUN_TAG: ${{ github.run_id }}-${{ github.job }}-${{ github.run_attempt }}   # run-scoped sibling container/network/volume names: exact cleanup, no collision with other jobs
     steps:
       - uses: actions/checkout@v4
+      - name: Job stall guard (no output, CPU or file change for 45 min ends the job, naming the last step)
+        run: bash "$GITHUB_WORKSPACE/ci/job-stall-guard.sh" start
+        env:
+          JOB_STALL_MIN: "45"
 
       - name: Install Rust toolchain
         run: bash ci/install-rust.sh
@@ -81,3 +85,6 @@ jobs:
           docker ps -a --filter "name=hxha-$HX_RUN_TAG-" --format '{{.Names}}' | xargs -r docker rm -fv
           docker network ls --filter "name=hxha-$HX_RUN_TAG-" --format '{{.Name}}' | xargs -r docker network rm || true
           docker volume ls --filter "name=hxha-$HX_RUN_TAG-" --format '{{.Name}}' | xargs -r docker volume rm || true
+      - name: Job stall guard report
+        if: always()
+        run: bash "$GITHUB_WORKSPACE/ci/job-stall-guard.sh" report

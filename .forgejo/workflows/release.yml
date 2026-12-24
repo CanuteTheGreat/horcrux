@@ -23,11 +23,15 @@ jobs:
     # all three together). Policy: docs/UPDATE-POLICY.md.
     name: Verify release tag
     runs-on: linux-any
-    timeout-minutes: 10
+    timeout-minutes: 170  # was 10: no usual duration recorded (rare run); no fixed clock, the stall guard ends a stuck job
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+      - name: Job stall guard (no output, CPU or file change for 45 min ends the job, naming the last step)
+        run: bash "$GITHUB_WORKSPACE/ci/job-stall-guard.sh" start
+        env:
+          JOB_STALL_MIN: "45"
       - name: Tag, Cargo version and changelog agree
         run: |
           set -eu
@@ -53,6 +57,9 @@ jobs:
           # Override for a release that must not wait for the ISO fix: put [allow-red-iso] in the tagged commit message.
           case "$(git log -1 --format=%B)" in *'[allow-red-iso]'*) export ISO_RELEASE_OVERRIDE=1 ;; esac
           bash ci/iso-nightly-gate.sh release --all
+      - name: Job stall guard report
+        if: always()
+        run: bash "$GITHUB_WORKSPACE/ci/job-stall-guard.sh" report
 
   build-release:
     needs: [verify-release]
@@ -163,10 +170,14 @@ jobs:
     name: Third-party licenses
     needs: [verify-release]
     runs-on: linux-any
-    timeout-minutes: 20
+    timeout-minutes: 170  # was 20: no usual duration recorded (rare run); no fixed clock, the stall guard ends a stuck job
     container: catthehacker/ubuntu:act-26.04
     steps:
       - uses: actions/checkout@v4
+      - name: Job stall guard (no output, CPU or file change for 45 min ends the job, naming the last step)
+        run: bash "$GITHUB_WORKSPACE/ci/job-stall-guard.sh" start
+        env:
+          JOB_STALL_MIN: "45"
 
       - name: Install Rust toolchain
         run: bash ci/install-rust.sh
@@ -179,3 +190,6 @@ jobs:
         env:
           FORGEJO_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: bash .forgejo/scripts/publish-release-assets.sh "horcrux-${{ github.ref_name }}-THIRD-PARTY-LICENSES.txt"
+      - name: Job stall guard report
+        if: always()
+        run: bash "$GITHUB_WORKSPACE/ci/job-stall-guard.sh" report

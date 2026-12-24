@@ -22,12 +22,14 @@ jobs:
     name: vmtest selftest + install smoke (KVM)
     runs-on: kvm-x86_64
     container: catthehacker/ubuntu:act-26.04
-    timeout-minutes: 90
+    timeout-minutes: 170  # was 90: no fixed clock short of the runner's limit; a stalled job is ended by the stall guard
     env:
       VMTEST_CACHE: /tmp/vmtest-cache
       OUT: /tmp/vmtest-out
     steps:
       - uses: actions/checkout@v4
+      - name: Job stall guard (no output, CPU or file change for 20 min ends the job, naming the last step)
+        run: bash "$GITHUB_WORKSPACE/ci/job-stall-guard.sh" start
 
       - name: Ubuntu mirror failover (build-cache hub)
         run: |
@@ -73,3 +75,6 @@ jobs:
         run: |
           for d in $OUT/*/; do echo "== $d"; cat $d/result.json 2>/dev/null | head -c 3000; done
           for f in $OUT/*/*/*-serial.log; do [ -f "$f" ] && { echo "== tail $f"; tail -c 1500 "$f" | tr -d '\r'; }; done 2>/dev/null | head -150 || true
+      - name: Job stall guard report
+        if: always()
+        run: bash "$GITHUB_WORKSPACE/ci/job-stall-guard.sh" report

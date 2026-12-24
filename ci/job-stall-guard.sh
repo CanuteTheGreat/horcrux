@@ -2,10 +2,10 @@
 # job-stall-guard.sh start | report   (Ron 2026-12-24: no fixed time limits; kill on evidence of no progress)
 # `start` (first step of a job, after checkout) launches a detached watchdog inside the job container. It polls every
 # JOB_STALL_POLL s (default 60) and counts as progress ANY of:
-#   1. CPU time of the job's processes grew (utime+stime incl. reaped children, /proc), or the cgroup's cpu.stat usage grew
+#   1. CPU time of the job's processes grew (utime+stime incl. reaped children, /proc)
 #   2. bytes written by any process changed (/proc/PID/io wchar: step output, logs, files)
-#   3. a file changed under the workspace, /tmp, $HOME/.cargo (and JOB_STALL_WATCH dirs)
-#   4. a sibling container of this run (name contains $HX_RUN_TAG) used CPU or logged a line
+#   3. a file changed under the workspace, /tmp, $HOME/.cargo (and JOB_STALL_DIRS)
+#   4. a sibling container (this run's, name contains $HX_RUN_TAG; without a tag any container) used CPU or logged a line
 # No progress for JOB_STALL_MIN minutes (default 20): the watchdog writes a message naming the last step (the last
 # `mem-probe.sh mark`, else the running step script matched in the workflow), stops sibling containers of the run and
 # TERM/KILLs the step processes, so the job fails with that message instead of waiting for a clock.
@@ -15,6 +15,14 @@ dir=${JOB_STALL_DIR:-/tmp/job-stall-guard}
 poll=${JOB_STALL_POLL:-60}
 stall=${JOB_STALL_SECS:-$(( ${JOB_STALL_MIN:-20} * 60 ))}
 
+# a process belongs to THIS job when its environment carries this job's run id, job id and workspace (on a runner that
+# is not containerised the host also holds other jobs' processes: those are never touched). Unset variables are not checked.
+mine() {
+  local v e; e=$(tr '\0' '\n' < /proc/$1/environ 2>/dev/null) || return 1
+  for v in GITHUB_RUN_ID GITHUB_JOB GITHUB_WORKSPACE; do
+    [ -n "${!v:-}" ] && { grep -qxF "$v=${!v}" <<<"$e" || return 1; }
+  done; return 0
+}
 own_pids() { ps -eo pid=,ppid= | awk -v me="$WATCH_PID" '{pp[$1]=$2} END{for (p in pp) { q=p; while (q>1) { if (q==me) { print p; break } q=pp[q] } } }' | tr '\n' ' '; }
 cpu_ticks() { # utime+stime+cutime+cstime (reaped children included) of every process except the watchdog and its helpers
   local own; own=$(own_pids)
@@ -37,15 +45,16 @@ last_step() {
     f=$(tr '\0' '\n' < /proc/$pid/cmdline 2>/dev/null | tail -n1); [ -f "$f" ] || continue
     first=$(grep -v '^[[:space:]]*\(#\|$\)' "$f" | head -n1 | sed 's/^[[:space:]]*//')
     [ -n "$first" ] || continue
-    n=$(awk -v job="${GITHUB_JOB:-}" -v pat="$first" '$0 ~ /^  [a-z0-9_-]+:$/ {cur=$1; sub(":","",cur)} (job==""||cur==job) && /- name:/ {nm=$0; sub(/^.*- name: */,"",nm)} (job==""||cur==job) && index($0,pat) && $0 !~ /- name:/ {print nm; exit}' "${GITHUB_WORKSPACE:-.}/.forgejo/workflows/ci.yml" 2>/dev/null)
+    n=$(awk -v job="${GITHUB_JOB:-}" -v pat="$first" 'FNR==1{cur=""} $0 ~ /^  [a-z0-9_-]+:$/ {cur=$1; sub(":","",cur)} (job==""||cur==job) && /- name:/ {nm=$0; sub(/^.*- name: */,"",nm)} (job==""||cur==job) && index($0,pat) && $0 !~ /- name:/ {print nm; exit}' "${GITHUB_WORKSPACE:-.}"/.forgejo/workflows/*.yml 2>/dev/null)
     [ -n "$n" ] && { echo "$n"; return; }
   done
   echo "unknown (job ${GITHUB_JOB:-?})"
 }
-sibling_activity() { # 0 when a sibling container of this run used CPU or logged recently
-  command -v docker >/dev/null 2>&1 && [ -n "${HX_RUN_TAG:-}" ] || return 1
+sibling_activity() { # 0 when a sibling container used CPU or logged recently (this run's, by HX_RUN_TAG; without a tag, any: a busy host then only delays the stall verdict)
+  command -v docker >/dev/null 2>&1 || return 1
   local ids id
-  ids=$(docker ps -q --filter "name=${HX_RUN_TAG}" 2>/dev/null) || return 1
+  if [ -n "${HX_RUN_TAG:-}" ]; then ids=$(docker ps -q --filter "name=${HX_RUN_TAG}" 2>/dev/null) || return 1
+  else ids=$(docker ps -q 2>/dev/null) || return 1; fi
   for id in $ids; do
     [ -n "$(docker logs --since "$(( poll * 2 ))s" "$id" 2>&1 | head -c1)" ] && return 0
   done
@@ -75,7 +84,7 @@ watch() {
       msg="STALL: job ${GITHUB_JOB:-?} made no progress (no output, no CPU, no file change, no sibling-container activity) for $(( (t - hb) / 60 )) min. Last step: $(last_step). Last progress signal: $sig. Ending the job."
       echo "$msg" > "$dir/stalled"
       ps -eo pid,ppid,etimes,time,args --forest 2>/dev/null | head -60 >> "$dir/stalled"
-      victims=$(for p in $(ps -eo pid=,ppid= | awk -v me="$WATCH_PID" '{pp[$1]=$2} END{for (p in pp) { q=p; o=0; while (q>1) { if (q==me) { o=1; break } q=pp[q] } if (!o && p>1) print p } }' | sort -n); do st=$(awk '{l=$0; sub(/^.*\) /,"",l); split(l,f," "); print f[20]}' /proc/$p/stat 2>/dev/null); [ "${st:-0}" -ge "$WATCH_START" ] && echo "$p"; done | tr '\n' ' ')
+      victims=$(for p in $(ps -eo pid=,ppid= | awk -v me="$WATCH_PID" '{pp[$1]=$2} END{for (p in pp) { q=p; o=0; while (q>1) { if (q==me) { o=1; break } q=pp[q] } if (!o && p>1) print p } }' | sort -n); do st=$(awk '{l=$0; sub(/^.*\) /,"",l); split(l,f," "); print f[20]}' /proc/$p/stat 2>/dev/null); [ "${st:-0}" -ge "$WATCH_START" ] && mine "$p" && echo "$p"; done | tr '\n' ' ')
       # show it in the step that is running right now (its stdout is the job log)
       for p in $victims; do case $(tr '\0' ' ' < /proc/$p/cmdline 2>/dev/null) in *pipefail*) echo "::error::$msg" > /proc/$p/fd/1 2>/dev/null;; esac; done
       command -v docker >/dev/null 2>&1 && [ -n "${HX_RUN_TAG:-}" ] && docker ps -q --filter "name=${HX_RUN_TAG}" 2>/dev/null | xargs -r docker rm -f >/dev/null 2>&1
@@ -89,6 +98,7 @@ watch() {
 }
 case ${1:-} in
   start)
+    [ -d /proc/self ] && [ -r /proc/stat ] || { echo "job-stall-guard: no /proc on this runner, not watching (the job cap still applies)"; exit 0; }
     rm -rf "$dir"; mkdir -p "$dir"; touch "$dir/mark"
     ( watch ) </dev/null >/dev/null 2>&1 &
     echo "$!" > "$dir/pid"; disown 2>/dev/null

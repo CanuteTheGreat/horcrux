@@ -22,11 +22,15 @@ jobs:
     name: Build + reproduce + sign + QEMU smoke (boot stub)
     runs-on: kvm-x86_64
     container: catthehacker/ubuntu:act-26.04
-    timeout-minutes: 120
+    timeout-minutes: 170  # was 120: no fixed clock short of the runner's limit; a stalled job is ended by the stall guard
     env:
       OUT: /tmp/hx-stub
     steps:
       - uses: actions/checkout@v4
+      - name: Job stall guard (no output, CPU or file change for 45 min ends the job, naming the last step)
+        run: bash "$GITHUB_WORKSPACE/ci/job-stall-guard.sh" start
+        env:
+          JOB_STALL_MIN: "45"
 
       - name: Keep the host's AppArmor sysctls alone (policy-rc.d + dpkg path-exclude)
         run: bash ci/sysctl-guard.sh harden-self
@@ -71,3 +75,6 @@ jobs:
           [ ! -f "$OUT/TEST-SIGNED" ] && grep -q '^signed=yes' "$OUT/dist/BUILDINFO" || { echo "::notice::not signed with the project key: nothing published"; exit 0; }
           [ -n "${RELEASE_SIGNING_KEY:-}" ] || { echo "::notice::no release key: nothing published"; exit 0; }
           bash tools/netinstall-stub/publish.sh "$OUT/dist"
+      - name: Job stall guard report
+        if: always()
+        run: bash "$GITHUB_WORKSPACE/ci/job-stall-guard.sh" report
