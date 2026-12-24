@@ -32,10 +32,8 @@ fn flatten(nodes: &[SnapshotTreeNode], depth: usize, out: &mut Vec<SnapRow>) {
     }
 }
 
-fn when(iso: &str) -> String {
-    clock::parse_iso(iso)
-        .map(clock::date_time)
-        .unwrap_or_else(|| iso.to_string())
+fn when(secs: i64) -> String {
+    clock::date_time(secs)
 }
 
 // The server's own shapes. The classic client structs for schedules and quotas do not match what
@@ -153,7 +151,7 @@ fn snap_cols_fn() -> Vec<Col<SnapRow>> {
             view! { <span class="row" style=pad data-testid="snap-row">{(r.depth > 0).then_some("↳")}<b>{r.snap.name.clone()}</b><span class="muted small">{r.snap.description.clone().unwrap_or_default()}</span></span> }.into_view()
         }),
         Col::new("at", "Taken", |r: &SnapRow| {
-            view! { <span>{when(&r.snap.created_at)}</span> }.into_view()
+            view! { <span>{when(r.snap.created_at)}</span> }.into_view()
         })
         .sort(|a, b| a.snap.created_at.cmp(&b.snap.created_at)),
         Col::new("size", "Holds", |r: &SnapRow| {
@@ -340,7 +338,7 @@ pub fn Snapshots() -> impl IntoView {
             title: format!("Go back to \"{}\"?", s.name),
             body: format!(
                 "The VM returns to how it was on {}. Everything written to its disks since then is lost. {}{} Snapshots taken later are kept.",
-                when(&s.created_at),
+                when(s.created_at),
                 if settings_saved { "Its settings (CPUs, memory, hardware) go back as well." } else { "This snapshot was taken before settings were saved with snapshots: only the disks go back; CPUs, memory and hardware stay as they are now." },
                 if mem { " It resumes where the snapshot was taken (memory is restored)." } else if stop_first { " This VM is running and the snapshot holds no memory, so the VM is powered off first (like pulling the plug) and stays off; start it when you are ready." } else { " It starts from a clean boot (the snapshot holds no memory)." }
             ),
