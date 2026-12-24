@@ -29,7 +29,9 @@ class Remember(private val ctx: Context) {
     private val p = ctx.getSharedPreferences("horcrux-remember", Context.MODE_PRIVATE)
 
     /** A fingerprint is set up and strong enough to guard a key. */
-    fun available(): Boolean {
+    fun available(): Boolean = try { check() } catch (_: Exception) { false }
+
+    private fun check(): Boolean {
         if (Build.VERSION.SDK_INT < 28) return false
         if (!ctx.packageManager.hasSystemFeature(PackageManager.FEATURE_FINGERPRINT)) return false
         return if (Build.VERSION.SDK_INT >= 29) {
