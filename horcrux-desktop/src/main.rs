@@ -1428,7 +1428,7 @@ impl App {
     /// The settings for a connection from the window's fields.
     fn window_settings(&mut self) -> Result<Settings, String> {
         let mut s = self.s.clone();
-        s.node = self.form.node.trim().trim_end_matches('/').to_string();
+        s.node = norm_node(&self.form.node);
         s.user = self.form.user.trim().to_string();
         s.vm = self
             .form
@@ -1524,7 +1524,7 @@ impl App {
             ui::Action::Open => self.open(),
             ui::Action::Trust => {
                 if let Some(fp) = self.form.untrusted.take() {
-                    let node = self.form.node.trim().trim_end_matches('/').to_string();
+                    let node = norm_node(&self.form.node);
                     self.recent.trusted.insert(node, fp);
                     self.save_recent();
                     self.form.detail.clear();
@@ -1650,7 +1650,7 @@ impl ApplicationHandler<UserEvent> for App {
                             self.form.user.trim(),
                             if n == 1 { "" } else { "s" }
                         );
-                        self.recent.node = self.form.node.trim().trim_end_matches('/').into();
+                        self.recent.node = norm_node(&self.form.node);
                         self.recent.user = self.form.user.trim().into();
                         self.save_recent();
                         let wanted = self.form.want_vm.clone();
@@ -2507,6 +2507,12 @@ fn real_main(args: Args) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     macos_link::install(el.create_proxy());
     el.run_app(&mut app).map_err(|e| e.to_string())
+}
+
+/// What the user typed for the node, made into `https://host[:port]`
+/// (as typed when it cannot be: the connection then says why).
+fn norm_node(typed: &str) -> String {
+    horcrux_console_client::addr::normalize(typed).unwrap_or_else(|_| typed.trim().to_string())
 }
 
 #[cfg(test)]

@@ -179,12 +179,9 @@ pub struct Api {
     tls: Arc<rustls::ClientConfig>,
 }
 
-fn host_port(base: &str) -> Result<(String, u16, bool), String> {
-    let u = reqwest::Url::parse(base).map_err(|e| format!("node URL: {e}"))?;
-    let tls = u.scheme() == "https";
-    let host = u.host_str().ok_or("node URL has no host")?.to_string();
-    let port = u.port_or_known_default().ok_or("node URL has no port")?;
-    Ok((host, port, tls))
+pub(crate) fn host_port(base: &str) -> Result<(String, u16, bool), String> {
+    let a = crate::addr::parse(base)?;
+    Ok((a.url_host(), a.port_or_default(), a.tls))
 }
 
 impl Api {
@@ -203,7 +200,7 @@ impl Api {
             .build()
             .map_err(|e| e.to_string())?;
         Ok(Api {
-            base: s.node.trim_end_matches('/').to_string(),
+            base: crate::addr::normalize(&s.node)?,
             http,
             token: token.to_string(),
             tls: t.config.clone(),
@@ -222,7 +219,9 @@ impl Api {
             .timeout(HTTP_TIMEOUT)
             .build()
             .map_err(|e| e.to_string())?;
-        let base = s.node.trim_end_matches('/').to_string();
+        // the address as typed (no scheme, no port ...) made into the node's
+        // https://host:port, finding the port when none was typed
+        let base = crate::addr::resolve(&s.node, s.connect_timeout_ms).await?;
         let r = http
             .post(format!("{base}/api/auth/login"))
             .json(&json!({"username": s.user, "password": password}))
@@ -555,15 +554,16 @@ mod tests {
     /// What users type, and what the client must make of it (host, port, tls).
     #[test]
     fn typed_addresses_reach_a_host_and_port() {
-        let cases: &[(&str, Option<(&str, u16, bool)>)] = &[
-            ("10.66.69.230:8006", Some(("10.66.69.230", 8006, true))),
+        type Want = Option<(&'static str, u16, bool)>;
+        let cases: &[(&str, Want)] = &[
+            ("192.0.2.230:8006", Some(("192.0.2.230", 8006, true))),
             ("host:8006", Some(("host", 8006, true))),
             ("https://host:8006", Some(("host", 8006, true))),
             ("http://host:8006", Some(("host", 8006, false))),
             ("[fd00::1]:8006", Some(("[fd00::1]", 8006, true))),
             ("HOST.Example:8006/", Some(("host.example", 8006, true))),
             ("  host:8006/x/y  ", Some(("host", 8006, true))),
-            ("fd00::1", None), // no port: the probe decides, not host_port
+            ("fd00::1", Some(("[fd00::1]", 443, true))), // no port: 443 until the probe says
         ];
         let mut bad = Vec::new();
         for (input, want) in cases {
@@ -576,7 +576,6 @@ mod tests {
         }
         assert!(bad.is_empty(), "wrong for {bad:?}");
     }
-
 
     #[test]
     fn parses_ticket_relay_and_answer_candidates() {

@@ -16,6 +16,7 @@
 //!   clipboard sync state machines for clients with a window and a clipboard.
 //! * [`keys`], [`pad`], [`link`]: text to key codes, the 16-byte gamepad
 //!   state, `horcrux-console://` links.
+pub mod addr;
 pub mod files;
 pub mod follow;
 pub mod keys;

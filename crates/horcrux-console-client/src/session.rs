@@ -293,10 +293,7 @@ where
     Fut: std::future::Future<Output = Result<(Value, K), String>>,
 {
     let relay_only = t["ice_transport_policy"] == "relay";
-    let node_host = reqwest::Url::parse(&s.node)
-        .ok()
-        .and_then(|u| u.host_str().map(String::from))
-        .ok_or("node URL has no host")?;
+    let node_host = crate::addr::parse(&s.node)?.host;
     let node_ip: IpAddr = tokio::net::lookup_host((node_host.as_str(), 0))
         .await
         .map_err(|e| format!("{node_host}: {e}"))?

@@ -9,7 +9,7 @@
 use horcrux_console_client::files::FileCmd;
 use horcrux_console_client::session::{FromSession, ToSession};
 use horcrux_console_client::touch::{Action, Mode, TouchModel, TouchSettings};
-use horcrux_console_client::{keys, link, net, pad, session, Options};
+use horcrux_console_client::{addr, keys, link, net, pad, session, Options};
 use serde_json::{json, Value};
 use std::sync::{Arc, Mutex};
 
@@ -50,7 +50,9 @@ fn failed(reason: impl Into<String>) -> ConsoleError {
 /// How to reach a node. Values come from the app's own settings.
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct NodeConfig {
-    /// `https://host:port`
+    /// The node's address, as typed or as returned by `normalize_node` /
+    /// `resolve_node` (`https://host:port`). `Node.login` accepts what a
+    /// person types ("10.0.0.5", "host:8006", "[fd00::1]") too.
     pub node: String,
     pub user: String,
     /// SHA-256 of the node's certificate the user trusted (empty: none yet).
@@ -64,7 +66,7 @@ pub struct NodeConfig {
 impl NodeConfig {
     fn options(&self) -> Options {
         Options {
-            node: self.node.trim().trim_end_matches('/').to_string(),
+            node: addr::normalize(&self.node).unwrap_or_else(|_| self.node.trim().to_string()),
             user: self.user.trim().to_string(),
             cert_sha256: self.cert_sha256.clone(),
             ca_pem: self.ca_pem.clone(),
@@ -118,6 +120,28 @@ pub fn parse_console_link(url: String) -> Result<ConsoleLink, ConsoleError> {
         profile: l.profile,
         user: l.user,
     })
+}
+
+/// What the user typed for the node ("10.0.0.5", "host:8006", "[fd00::1]",
+/// "HTTP://Host/") as the one stored form `https://host[:port]`: https unless
+/// `http://` was typed, lower-case host, IPv6 in brackets, path dropped. No
+/// network access; a missing port stays missing (see `resolve_node`). Fails
+/// with a sentence for the user.
+#[uniffi::export]
+pub fn normalize_node(input: String) -> Result<String, ConsoleError> {
+    addr::normalize(&input).map_err(failed)
+}
+
+/// Like `normalize_node`, and when no port was typed finds it: 8006 first,
+/// then 443 (80 for `http://`), whichever answers a connection (an
+/// untrusted certificate counts as an answer). Blocks for at most one
+/// `connect_timeout_ms` (1 to 5 s); call it off the UI thread. An explicit
+/// port is used as typed, without any network access.
+#[uniffi::export]
+pub fn resolve_node(input: String, connect_timeout_ms: i64) -> Result<String, ConsoleError> {
+    let rt = runtime()?;
+    rt.block_on(addr::resolve(&input, connect_timeout_ms.max(0) as u64))
+        .map_err(failed)
 }
 
 /// The `pad` channel state (W3C standard mapping: buttons bit i = button i,
@@ -202,6 +226,11 @@ impl Node {
                 },
                 None => failed(message),
             })?;
+        // later calls use the address login settled on (port found)
+        let opts = Options {
+            node: api.base.clone(),
+            ..opts
+        };
         Ok(Arc::new(Node {
             rt,
             api: Arc::new(api),
@@ -216,11 +245,21 @@ impl Node {
         let rt = runtime()?;
         let t = net::tls(&opts).map_err(failed)?;
         let api = net::Api::with_token(&opts, &t, &token).map_err(failed)?;
+        let opts = Options {
+            node: api.base.clone(),
+            ..opts
+        };
         Ok(Arc::new(Node {
             rt,
             api: Arc::new(api),
             opts,
         }))
+    }
+
+    /// The address this node is reached at (`https://host:port`), the form
+    /// to store and to key the trusted certificate by.
+    pub fn node(&self) -> String {
+        self.api.base.clone()
     }
 
     /// The login ticket (to resume without the password while it is valid).
@@ -748,6 +787,26 @@ mod tests {
         .bytes();
         assert_eq!(b[0], 1);
         assert_eq!(b[13], 255);
+    }
+
+    #[test]
+    fn node_addresses_cross_the_boundary() {
+        assert_eq!(
+            normalize_node("Host:8006/".into()).unwrap(),
+            "https://host:8006"
+        );
+        assert_eq!(
+            normalize_node("fd00::1".into()).unwrap(),
+            "https://[fd00::1]"
+        );
+        assert_eq!(
+            resolve_node("[fd00::1]:8006".into(), 1000).unwrap(),
+            "https://[fd00::1]:8006"
+        );
+        assert!(matches!(
+            normalize_node("".into()),
+            Err(ConsoleError::Failed { .. })
+        ));
     }
 
     #[test]

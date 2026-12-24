@@ -497,14 +497,7 @@ impl Settings {
     }
 
     pub fn validate_target(&self) -> Result<(), String> {
-        if !(self.node.starts_with("https://") || self.node.starts_with("http://"))
-            || reqwest::Url::parse(&self.node)
-                .ok()
-                .and_then(|u| u.host_str().map(|h| !h.is_empty()))
-                != Some(true)
-        {
-            return Err("node must be a URL such as https://host:8006".into());
-        }
+        horcrux_console_client::addr::parse(&self.node)?;
         if !vm_id_ok(&self.vm) {
             return Err("vm must be a VM id".into());
         }
