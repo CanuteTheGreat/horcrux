@@ -268,7 +268,7 @@ class ZRun(qt.Runner):
         return msg
 
     def sh_resilient(self, cmd, timeout=60, label="cmd", boot_id=None, attempts=3, vm=None):
-        """`sh` for a LONG idempotent command right after a hibernate resume: when sshd drops the transport mid-command (rc 255, 'closed by remote
+        """`sh` for a LONG idempotent command right after a hibernate resume (or any idempotent command that rebuilds initramfs images, ssh-enable/-disable): when sshd drops the transport mid-command (rc 255, 'closed by remote
         host') the guest is still the same resumed system and the command's effect (a scrub) is intact, so re-attach over a fresh session and run it
         again. The caller's assertion on the output is unchanged. Every drop is explained (boot id, uptime, sshd state, log tail, dmesg) in
         res['ssh_transport_loss'] and printed, so a product cause (sshd restarted by a resume hook, guest reset) is visible, never silently retried."""
@@ -1007,7 +1007,9 @@ zpool export -f hxforeign 2>/dev/null; rm -rf $d; echo CLEANED
         self.ssh_unlock_state_checks()
         self.checks()
         # ---- ssh-disable: the next boot has no sshd in the initramfs and still takes the passphrase at the console
-        rc, o = self.sh("horcrux-unlock ssh-disable 2>&1 | tail -3; echo RC=${PIPESTATUS[0]}", timeout=1200)
+        # idempotent and long (it rebuilds every initramfs with dracut): a transport drop mid-command (nightly 16545 gnome-light-openrc: 'closed by remote host',
+        # the initramfs still held dropbear) is re-attached and the command run again, with the guest's state explained, exactly like the scrub after a resume
+        rc, o = self.sh_resilient("horcrux-unlock ssh-disable 2>&1 | tail -3; echo RC=${PIPESTATUS[0]}", timeout=1200, label="sshunlock-cli-disable", vm=vm)
         self.step("sshunlock-cli-disable", "RC=0" in o and "ssh unlock is off" in o, re.sub(r"\s+", " ", o)[-200:])
         self.reboot_and_wait_exit(vm)
         qt.pflash_vars(nvars)
@@ -1020,7 +1022,7 @@ zpool export -f hxforeign 2>/dev/null; rm -rf $d; echo CLEANED
             self.step("sshunlock-off-nothing-listens-in-the-initramfs", not banner.startswith("SSH-"), f"banner after 60 s: {banner!r}")
             self.step("sshunlock-off-console-unlock-works", self.console_unlock(vm, usb, "sshunlock-off-typed"), "the passphrase typed at the console boots the system")
             pub = open(self.key + ".pub").read().strip()
-            rc, o = self.sh(f"horcrux-unlock ssh-enable --key '{pub}' --net-wait 25 2>&1 | tail -3; echo RC=${{PIPESTATUS[0]}}", timeout=1200)
+            rc, o = self.sh_resilient(f"horcrux-unlock ssh-enable --key '{pub}' --net-wait 25 2>&1 | tail -3; echo RC=${{PIPESTATUS[0]}}", timeout=1200, label="sshunlock-cli-enable", vm=vm)
             self.step("sshunlock-cli-enable", "RC=0" in o and "ssh unlock is ON" in o, re.sub(r"\s+", " ", o)[-200:])
             self.reboot_and_wait_exit(vm)
         finally:

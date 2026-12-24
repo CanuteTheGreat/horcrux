@@ -311,6 +311,22 @@ class Layers(unittest.TestCase):
         own = dict(g, binrepos=[{"name": "ctg-binhost-gnome", "uri": "file:///mirror", "priority": 1}])
         self.assertEqual(E.portage_files(own, init="openrc")[conf].count("[ctg-binhost-gnome]"), 1)
 
+    def test_kernel_layer_module_package_is_not_excluded_from_its_lane(self):
+        """the image's make.conf keeps sys-fs/zfs out of every binhost; the kernel layer's own zfs (built against exactly its kernel) must still be installable
+        with --usepkgonly (live-iso machine-profile 2026-12-24: 'All binary packages that could satisfy sys-fs/zfs have been masked', empty reason)"""
+        opts = ("--getbinpkg --usepkg --usepkg-exclude=x11-wm/mutter --usepkg-exclude=sys-fs/zfs --usepkg-exclude=sys-fs/zfs-kmod "
+                "--usepkg-exclude=x11-drivers/nvidia-drivers --binpkg-respect-use=y --jobs=2")
+        got = E.opts_without_usepkg_exclude(opts, ["sys-fs/zfs"])
+        self.assertNotIn("--usepkg-exclude=sys-fs/zfs ", got + " ")
+        for keep in ("--usepkg-exclude=x11-wm/mutter", "--usepkg-exclude=sys-fs/zfs-kmod", "--usepkg-exclude=x11-drivers/nvidia-drivers", "--binpkg-respect-use=y", "--jobs=2"):
+            self.assertIn(keep, got)
+        self.assertEqual(E.opts_without_usepkg_exclude(opts, []), opts)
+        # one option holding a list, and a versioned/slotted atom in the layer's list
+        got = E.opts_without_usepkg_exclude("--usepkg-exclude='sys-fs/zfs x11-wm/mutter' --usepkg", ["=sys-fs/zfs-2.4.4", "sys-fs/zfs:0"])
+        self.assertEqual(got.split()[0], "'--usepkg-exclude=x11-wm/mutter'" if "'" in got else "--usepkg-exclude=x11-wm/mutter")
+        self.assertNotIn("sys-fs/zfs", got)
+        self.assertEqual(E.opts_without_usepkg_exclude("--usepkg-exclude=sys-fs/zfs --usepkg", ["sys-fs/zfs"]), "--usepkg")
+
     def test_package_copies_identical(self):
         """the installer's engine and layers are byte-identical to what sys-apps/horcrux-profile installs (Horcrux tree only)"""
         if not os.path.isdir(PKG):

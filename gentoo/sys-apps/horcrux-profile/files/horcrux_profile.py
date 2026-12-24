@@ -42,6 +42,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -525,6 +526,15 @@ class Sys:
             raise RuntimeError(f"command failed ({r.returncode}): {' '.join(cmd)}" + (("\n" + (r.stdout or "")[-3000:] + (r.stderr or "")[-2000:]) if capture else ""))
         return (r.stdout or "") + (r.stderr or "") if capture else r.returncode
 
+    def emerge_default_opts(self):
+        """this system's EMERGE_DEFAULT_OPTS (one line, stdout only; "" when portageq is not there)"""
+        try:
+            r = subprocess.run(["portageq", "envvar", "EMERGE_DEFAULT_OPTS"], text=True, capture_output=True)
+        except OSError:
+            return ""
+        out = (r.stdout or "").strip()
+        return out.splitlines()[0] if out else ""
+
     def write(self, path, text, mode=0o644):
         if self.dry:
             self.log(f"write {path}")
@@ -749,6 +759,25 @@ def module_missing(mods, kernels, name="zfs.ko"):
     return out
 
 
+def opts_without_usepkg_exclude(opts, atoms):
+    """EMERGE_DEFAULT_OPTS `opts` without the --usepkg-exclude entries for `atoms` (a kernel layer's module packages).
+
+    The image's make.conf keeps kernel-module packages (sys-fs/zfs, zfs-kmod, nvidia-drivers) OUT of every binhost: a binary made against another kernel package
+    puts its modules under a kernel that is not installed. A kernel layer's lane is the one exception: its sys-fs/zfs is built against exactly the layer's kernel
+    (see kernel_transaction), and with the exclusion still active `emerge --usepkgonly sys-fs/zfs` finds no candidate at all ("All binary packages ... have been
+    masked", empty reason; the Apple T2 layer of the live-iso machine-profile test, 2026-12-24). Both spellings are handled: one atom per option or a list."""
+    want = {a.split(":")[0].lstrip("<>=~!") for a in atoms}
+    out = []
+    for tok in shlex.split(opts or ""):
+        if tok.startswith("--usepkg-exclude="):
+            keep = [a for a in tok.split("=", 1)[1].split() if a.split(":")[0].lstrip("<>=~!") not in want]
+            if not keep:
+                continue
+            tok = "--usepkg-exclude=" + " ".join(keep)
+        out.append(tok)
+    return " ".join(shlex.quote(t) for t in out)
+
+
 def kernel_transaction(sy, cmd, reinstall=(), mods="/lib/modules", pkg_args=("--usepkgonly", "--getbinpkg"), env=None, binrepos=()):
     """emerge a transaction that brings a new dist-kernel (a hardware layer's kernel binhost) together with its ZFS module.
 
@@ -764,6 +793,12 @@ def kernel_transaction(sy, cmd, reinstall=(), mods="/lib/modules", pkg_args=("--
     trigger Portage's slot-operator rebuild, so the old zfs.ko stays under the old kernel and the new kernel has none. Binary-only: the lane
     publishes the module built against exactly that kernel, a source build here would be a bug."""
     before = set(os.listdir(mods)) if os.path.isdir(mods) else set()
+    # the layer's module packages come from the layer's own lane even where the image excludes them from binhosts (see opts_without_usepkg_exclude)
+    if reinstall:
+        cur = "" if sy.dry else sy.emerge_default_opts()
+        lane_opts = opts_without_usepkg_exclude(cur, reinstall)
+        if lane_opts != cur:
+            env = {**(env or {}), "EMERGE_DEFAULT_OPTS": lane_opts}
     if not sy.dry:
         sy.write(DRACUT_KERNEL_TXN, "# horcrux-profile: only while a kernel layer's packages are merged (removed afterwards, the initramfs is rebuilt)\n"
                                     'omit_dracutmodules+=" zfs "\n')

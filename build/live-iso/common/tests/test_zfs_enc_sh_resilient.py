@@ -143,5 +143,21 @@ class DeadVm(unittest.TestCase):
         self.assertIn("guest-reset", v.events[0])
 
 
+class SshUnlockCommandsAreResilient(unittest.TestCase):
+    def test_enable_and_disable_survive_a_transport_drop(self):
+        """horcrux-unlock ssh-enable/-disable rebuild every initramfs with dracut (minutes); the nightly that lost the transport mid ssh-disable (16545,
+        'closed by remote host', initramfs still holding dropbear) used a plain sh. Both go through sh_resilient, and a drop is re-attached and re-run."""
+        src = open(os.path.join(HERE, "..", "zfs-enc-test.py")).read()
+        for verb in ("ssh-enable", "ssh-disable"):
+            line = [l for l in src.splitlines() if f'"horcrux-unlock {verb}' in l or f"'horcrux-unlock {verb}" in l or f'horcrux-unlock {verb} --key' in l]
+            self.assertTrue(line, verb)
+            self.assertTrue(all("sh_resilient(" in l for l in line), (verb, line))
+        h = harness([(255, "Connection to 127.0.0.1 closed by remote host."), (0, "BOOT=b1 up"), (0, "ssh unlock is off RC=0")])
+        h.vm = None
+        rc, o = h.sh_resilient("horcrux-unlock ssh-disable", timeout=1200, label="sshunlock-cli-disable", vm=None)
+        self.assertEqual((rc, o), (0, "ssh unlock is off RC=0"))
+        self.assertEqual(sum(1 for c in h.calls if "ssh-disable" in c), 2, "re-run once after the re-attach")
+
+
 if __name__ == "__main__":
     unittest.main()
