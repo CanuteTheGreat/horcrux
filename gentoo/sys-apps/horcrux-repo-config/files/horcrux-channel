@@ -1,0 +1,81 @@
+#!/bin/sh
+# horcrux-channel: which Horcrux builds this machine follows (docs/VERSIONING.md).
+#   horcrux-channel [status]   show the channel, the installed manager and the newest build each channel offers
+#   horcrux-channel release    follow releases only (the default for a new machine)
+#   horcrux-channel daily      follow the daily builds as well
+#   horcrux-channel apply      regenerate the Portage mask from the channel (run by the repo sync hook; harmless by hand)
+#
+# The choice is the single word in /etc/horcrux/channel. In the release channel the daily builds (versions X.Y.Z_pre<stamp> of
+# app-emulation/horcrux-bin and sys-apps/horcrux-release in the Horcrux overlay, except one that is installed) are masked in /etc/portage/package.mask/horcrux-channel,
+# which this tool owns. Nothing is ever downgraded: a build that is already installed stays until a newer version is visible.
+# Environment for tests: HORCRUX_ROOT (prefix of every path), HORCRUX_REPO (the overlay checkout).
+set -eu
+root=${HORCRUX_ROOT:-}
+conf=$root/etc/horcrux/channel
+mask=$root/etc/portage/package.mask/horcrux-channel
+repo=${HORCRUX_REPO:-$root/var/db/repos/horcrux}
+pkgs="app-emulation/horcrux-bin sys-apps/horcrux-release"
+
+channel() {
+	c=
+	[ -r "$conf" ] && c=$(grep -v '^[[:space:]]*#' "$conf" | tr -d ' \t\r' | sed -n '/./{p;q}')
+	case "$c" in daily) echo daily ;; *) echo release ;; esac
+}
+
+apply() {
+	if [ "$(channel)" = daily ]; then
+		rm -f "$mask"
+		return 0
+	fi
+	[ -d "$repo" ] || return 0
+	tmp=$mask.new.$$
+	mkdir -p "$(dirname "$mask")"
+	{
+		echo "# Written by horcrux-channel (channel: release). Daily builds are masked; \`horcrux-channel daily\` removes this file. Do not edit."
+		for p in $pkgs; do
+			n=${p#*/}
+			# one atom per daily ebuild, EXCEPT the one that is installed: Portage would otherwise treat the installed (masked) build as gone and
+			# "upgrade" a machine that took a daily from the image to the older release (found by proof, docs/VERSIONING.md)
+			ls "$repo/$p" 2>/dev/null | sed -n "s/^$n-\\(.*_pre[0-9]*\\(-r[0-9]*\\)\\{0,1\\}\\)\\.ebuild\$/\\1/p" | sort -u | while read -r v; do
+				[ -n "$v" ] || continue
+				[ -d "$root/var/db/pkg/$p-$v" ] && continue
+				echo "=$p-$v"
+			done
+		done
+	} > "$tmp"
+	mv -f "$tmp" "$mask"
+}
+
+status() {
+	echo "channel: $(channel)"
+	if [ -f "$conf" ]; then echo "set in:  /etc/horcrux/channel"; else echo "set in:  (default; no /etc/horcrux/channel)"; fi
+	if command -v qlist >/dev/null 2>&1; then
+		echo "installed: $(qlist -Iv app-emulation/horcrux-bin 2>/dev/null | tr '\n' ' ')"
+	fi
+	if command -v portageq >/dev/null 2>&1; then
+		echo "newest visible now: $(portageq best_visible / app-emulation/horcrux-bin 2>/dev/null || echo unknown)"
+	fi
+	[ -f "$root/etc/horcrux-release" ] && sed -n 's/^HORCRUX_\(VERSION\|CHANNEL\|COMMIT\|BUILD_TIME\)=/  installed build \1: /p' "$root/etc/horcrux-release"
+	return 0
+}
+
+set_channel() {
+	[ "$(id -u)" = 0 ] || [ -n "${HORCRUX_ROOT:-}" ] || { echo "horcrux-channel: run as root" >&2; exit 1; }
+	mkdir -p "$(dirname "$conf")"
+	printf '# Which Horcrux builds this machine follows: release (default) or daily. Change it with: horcrux-channel release|daily\n%s\n' "$1" > "$conf"
+	apply
+	echo "channel is now $1"
+	if [ "$1" = release ]; then
+		echo "A build that is already installed stays until a newer release is out; nothing is downgraded."
+	else
+		echo "The next update (horcrux-autoupdate, or: emerge -uDN @world) takes the newest daily build."
+	fi
+}
+
+case "${1:-status}" in
+	status) status ;;
+	release|daily) set_channel "$1" ;;
+	apply) apply ;;
+	-h|--help|help) sed -n '2,8p' "$0" | sed 's/^# \{0,1\}//' ;;
+	*) echo "usage: horcrux-channel [status|release|daily|apply]" >&2; exit 2 ;;
+esac

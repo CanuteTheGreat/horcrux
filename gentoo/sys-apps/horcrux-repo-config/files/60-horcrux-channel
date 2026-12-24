@@ -1,0 +1,6 @@
+#!/bin/sh
+# Installed by sys-apps/horcrux-repo-config as /etc/portage/repo.postsync.d/60-horcrux-channel. Portage runs it after each repository sync
+# ($1 = repository name, $3 = its path): after the Horcrux overlay synced, rewrite the channel mask (see horcrux-channel). Always exits 0.
+[ "$1" = horcrux ] || exit 0
+[ -x /usr/sbin/horcrux-channel ] && HORCRUX_REPO="$3" /usr/sbin/horcrux-channel apply >/dev/null 2>&1
+exit 0
