@@ -63,7 +63,7 @@ class VmHost(unittest.TestCase):
         self.assertEqual(rc, 0, o)
         for s in SVCS:
             self.assertIn(f"+ systemctl enable {s}.service", o)
-            self.assertIn(f"+ systemctl start {s}.service", o)
+            self.assertIn(f"+ systemctl start {'--no-block ' if s == 'horcrux-guests' else ''}{s}.service", o)       # the guest service never blocks `on`
         self.assertIn("+ gpasswd -a alice horcrux-admin", o)
 
     def test_on_skips_services_the_image_lacks_and_needs_the_manager(self):

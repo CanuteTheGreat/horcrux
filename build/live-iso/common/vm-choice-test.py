@@ -191,7 +191,7 @@ class VRun(zet.ZRun):
 
     def turn_on_then_off(self):
         rc, o = self.sh("horcrux-vm-host on --user %s 2>&1 | tail -4" % USER, timeout=180)
-        self.step("later-on-command-works", "ON" in o, o.strip().replace("\n", " | ")[-200:])
+        self.step("later-on-command-works", "ON" in o and "could not start" not in o, o.strip().replace("\n", " | ")[-200:])
         end, code = time.time() + qt.T(240), 0
         while time.time() < end:
             code = self.login_code(USER_PW)

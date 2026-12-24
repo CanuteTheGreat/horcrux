@@ -34,7 +34,17 @@ is_enabled() {    # enabled at boot (the manager is the marker)
 }
 enable_svc()  { if [ "$INIT" = openrc ]; then run rc-update add "$1" default >/dev/null 2>&1 || true; else run systemctl enable "$1.service" >/dev/null 2>&1 || true; fi; }
 disable_svc() { if [ "$INIT" = openrc ]; then run rc-update del "$1" default >/dev/null 2>&1 || true; else run systemctl disable "$1.service" >/dev/null 2>&1 || true; fi; }
-start_svc()   { if [ "$INIT" = openrc ]; then run rc-service "$1" start >/dev/null 2>&1 || say "  (could not start $1 now; see: rc-service $1 start)"; else run systemctl start "$1.service" >/dev/null 2>&1 || say "  (could not start $1 now; see: systemctl status $1)"; fi; }
+start_svc() {
+	# horcrux-guests (resume saved guests on boot, save them at shutdown) runs `horcrux-api guests boot`, which waits for the manager with no time limit:
+	# start it in the background so `on` returns, it is "started" (and so saves guests at shutdown) as soon as it has finished
+	if [ "$1" = horcrux-guests ]; then
+		if [ "$INIT" = openrc ]; then
+			if [ -n "$DRY" ]; then printf '+ rc-service %s start\n' "$1" >&3; else (rc-service "$1" start >/dev/null 2>&1 </dev/null &); fi
+		else run systemctl start --no-block "$1.service" >/dev/null 2>&1 || true; fi
+		return 0
+	fi
+	if [ "$INIT" = openrc ]; then run rc-service "$1" start >/dev/null 2>&1 || say "  (could not start $1 now; see: rc-service $1 start)"; else run systemctl start "$1.service" >/dev/null 2>&1 || say "  (could not start $1 now; see: systemctl status $1)"; fi
+}
 stop_svc()    { if [ "$INIT" = openrc ]; then run rc-service "$1" stop >/dev/null 2>&1 || true; else run systemctl stop "$1.service" >/dev/null 2>&1 || true; fi; }
 
 web_address() {
