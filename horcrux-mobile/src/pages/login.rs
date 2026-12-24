@@ -83,6 +83,7 @@ pub fn login() -> Html {
                     <div class="form-group">
                         <input
                             type="text"
+                            autocomplete="username"
                             placeholder="Username"
                             value={(*username).clone()}
                             onchange={on_username_change}
@@ -94,6 +95,7 @@ pub fn login() -> Html {
                     <div class="form-group">
                         <input
                             type="password"
+                            autocomplete="current-password"
                             placeholder="Password"
                             value={(*password).clone()}
                             onchange={on_password_change}

@@ -393,6 +393,7 @@ impl UserManagementPage {
                     <label>{ "Password" }</label>
                     <input
                         type="password"
+                        autocomplete="new-password"
                         value={self.new_password.clone()}
                         oninput={ctx.link().callback(|e: InputEvent| {
                             let input: HtmlInputElement = e.target_unchecked_into();
