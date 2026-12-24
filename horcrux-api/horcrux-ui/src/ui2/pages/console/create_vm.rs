@@ -191,7 +191,7 @@ fn step_index(steps: &[u64], v: u64) -> usize {
 
 // ---- small pieces -------------------------------------------------------------------------------------------------
 
-/// A slider over sensible stops plus a box to type the exact number. `scale`: 1024 shows a MB value in GB.
+/// A slider over sensible stops plus a box to type the exact number. `scale`: 1024 shows a MB value in GiB.
 #[component]
 fn Size(
     label: &'static str,
@@ -203,6 +203,7 @@ fn Size(
     #[prop(default = 1.0)] scale: f64,
     #[prop(into)] shown: Signal<String>,
 ) -> impl IntoView {
+    let _ = shown; // the number box carries the value; the prop stays for callers
     view! {
         <label for=id>{label}</label>
         <div class="row nw" data-testid=format!("{id}-wrap")>
@@ -223,10 +224,9 @@ fn Size(
                     }
                 }/>
             <span class="muted" style="min-width:34px">{unit}</span>
-            <b class="num" data-testid=format!("{id}-shown")>{move || shown.get()}</b>
         </div>
         {move || (limit.get() > 0 && value.get() > limit.get()).then(|| view! {
-            <div class="hintt" data-testid=format!("{id}-over")>{format!("More than this node can give: at most {} fits.", limit.get() as f64 / scale)}</div>
+            <div class="hintt" style="margin-top:4px" data-testid=format!("{id}-over")>{format!("More than this node can give: at most {} fits.", limit.get() as f64 / scale)}</div>
         })}
     }
 }
@@ -240,9 +240,9 @@ fn Tile(
     on_pick: Callback<()>,
 ) -> impl IntoView {
     view! {
-        <button type="button" class="opt" class:on=move || on.get() role="radio" aria-checked=move || on.get().to_string() data-testid=testid
+        <button type="button" class="opt" style="text-align:left" class:on=move || on.get() role="radio" aria-checked=move || on.get().to_string() data-testid=testid
             on:click=move |_| on_pick.call(())>
-            <span><b>{title}</b>{detail}</span>
+            <div><b style="font-weight:650;color:var(--text)">{title}</b><span>{detail}</span></div>
         </button>
     }
 }
@@ -314,7 +314,7 @@ fn DiskOptions(
         <select class="in" aria-label="Storage" on:change=move |e| { let v = event_target_value(&e); disk.update(|d| d.storage = (!v.is_empty()).then_some(v)) }>
             <option value="" selected=move || disk.get().storage.is_none()>"VM storage directory"</option>
             {move || pools.get().into_iter().map(|p| { let id = p.id.clone(); let id2 = id.clone();
-                view! { <option value=id selected=move || disk.get().storage.as_deref() == Some(id2.as_str())>{format!("{} ({} GB free)", p.name, p.available)}</option> } }).collect_view()}
+                view! { <option value=id selected=move || disk.get().storage.as_deref() == Some(id2.as_str())>{format!("{} ({} GiB free)", p.name, p.available)}</option> } }).collect_view()}
         </select>
     }
 }
@@ -756,7 +756,7 @@ pub fn CreateVmPage() -> impl IntoView {
                             <div>
                                 <input class="in" style="width:100%" id="cv-name" data-testid="cv-name" placeholder="e.g. wiki-01" autofocus
                                     prop:value=move || name.get() on:input=move |e| name.set(event_target_value(&e)) on:blur=move |_| name_touched.set(true)/>
-                                {move || name_touched.get().then(name_problem).flatten().map(|p| view! { <div class="hintt" style="color:var(--crit-text)" data-testid="cv-name-problem">{p}</div> })}
+                                {move || name_touched.get().then(name_problem).flatten().map(|p| view! { <div class="hintt" style="margin-top:4px;color:var(--crit-text)" data-testid="cv-name-problem">{p}</div> })}
                             </div>
                             {move || (!instance.get()).then(|| view! {
                                 <label>"Type"</label>
@@ -827,14 +827,14 @@ pub fn CreateVmPage() -> impl IntoView {
                     // ---- 2 ----
                     <section class="card"><div class="card-h"><span class="step act">"2"</span>"Size"</div><div class="card-b"><div class="frm">
                         <Size label="Processor" id="cv-cpus" value=cpus steps=cpu_steps limit=cpu_limit unit="cores" shown=Signal::derive(move || fmt::plural(cpus.get() as usize, "core"))/>
-                        <Size label="Memory" id="cv-memory" value=memory steps=mem_steps limit=mem_limit unit="GB" scale=1024.0 shown=Signal::derive(move || fmt::mib(memory.get()))/>
-                        <Size label="Disk" id="cv-disk" value=disk_gb steps=dsk_steps limit=Signal::derive(move || disk_free.get()) unit="GB" shown=Signal::derive(move || format!("{} GB", disk_gb.get()))/>
+                        <Size label="Memory" id="cv-memory" value=memory steps=mem_steps limit=mem_limit unit="GiB" scale=1024.0 shown=Signal::derive(move || fmt::mib(memory.get()))/>
+                        <Size label="Disk" id="cv-disk" value=disk_gb steps=dsk_steps limit=Signal::derive(move || disk_free.get()) unit="GiB" shown=Signal::derive(move || format!("{} GiB", disk_gb.get()))/>
                         {move || (!instance.get()).then(|| view! {
                             <label for="cv-pool">"Store on"</label>
                             <select class="in" id="cv-pool" data-testid="cv-pool" on:change=move |e| { let v = event_target_value(&e); disk0.update(|d| d.storage = (!v.is_empty()).then_some(v)) }>
-                                <option value="" selected=move || disk0.get().storage.is_none()>{move || format!("VM storage directory: {} GB free", opts.get().map(|o| o.host.default_disk_available_gb).unwrap_or(0))}</option>
+                                <option value="" selected=move || disk0.get().storage.is_none()>{move || format!("VM storage directory: {} GiB free", opts.get().map(|o| o.host.default_disk_available_gb).unwrap_or(0))}</option>
                                 {move || pools.get().into_iter().map(|p| { let id = p.id.clone(); let id2 = id.clone();
-                                    view! { <option value=id selected=move || disk0.get().storage.as_deref() == Some(id2.as_str())>{format!("{}: {} GB free", p.name, p.available)}</option> } }).collect_view()}
+                                    view! { <option value=id selected=move || disk0.get().storage.as_deref() == Some(id2.as_str())>{format!("{}: {} GiB free", p.name, p.available)}</option> } }).collect_view()}
                             </select>
                         })}
                         <label for="cv-network">"Network"</label>
@@ -857,14 +857,14 @@ pub fn CreateVmPage() -> impl IntoView {
                                 <label for="cv-id">"VM ID"</label>
                                 <div>
                                     <input class="in" id="cv-id" data-testid="cv-id" prop:value=move || vm_id.get() on:input=move |e| { id_touched.set(true); vm_id.set(event_target_value(&e)) }/>
-                                    {move || match id_problem() { Some(p) if id_touched.get() => view! { <div class="hintt" style="color:var(--crit-text)" data-testid="cv-id-problem">{p}</div> }.into_view(), _ => view! { <div class="hintt">"Names the VM's disk files. The next free ID is filled in."</div> }.into_view() }}
+                                    {move || match id_problem() { Some(p) if id_touched.get() => view! { <div class="hintt" style="margin-top:4px;color:var(--crit-text)" data-testid="cv-id-problem">{p}</div> }.into_view(), _ => view! { <div class="hintt" style="margin-top:4px">"Names the VM's disk files. The next free ID is filled in."</div> }.into_view() }}
                                 </div>
                                 <label for="cv-hypervisor">"Hypervisor"</label>
                                 <select class="in" id="cv-hypervisor" data-testid="cv-hypervisor" on:change=move |e| hypervisor.set(match event_target_value(&e).as_str() { "lxd" => VmHypervisor::Lxd, "incus" => VmHypervisor::Incus, _ => VmHypervisor::Qemu })>
                                     {[("qemu", "QEMU/KVM", VmHypervisor::Qemu), ("incus", "Incus", VmHypervisor::Incus), ("lxd", "LXD", VmHypervisor::Lxd)].into_iter()
                                         .filter(|(v, _, _)| features.has(v)).map(|(v, l, h)| view! { <option value=v selected=move || hypervisor.get() == h>{l}</option> }).collect_view()}
                                 </select>
-                                {move || (features.loaded() && !["qemu", "incus", "lxd"].iter().any(|v| features.has(v))).then(|| view! { <div class="hintt" style="color:var(--crit-text)">"No VM hypervisor is built into this node (qemu, lxd or incus)."</div> })}
+                                {move || (features.loaded() && !["qemu", "incus", "lxd"].iter().any(|v| features.has(v))).then(|| view! { <div class="hintt" style="margin-top:4px;color:var(--crit-text)">"No VM hypervisor is built into this node (qemu, lxd or incus)."</div> })}
                                 {move || (!instance.get()).then(|| view! {
                                     <label for="cv-arch">"Architecture"</label>
                                     <select class="in" id="cv-arch" on:change=move |e| arch.set(match event_target_value(&e).as_str() { "aarch64" => VmArchitecture::Aarch64, "riscv64" => VmArchitecture::Riscv64, "ppc64le" => VmArchitecture::Ppc64le, _ => VmArchitecture::X86_64 })>
@@ -878,11 +878,11 @@ pub fn CreateVmPage() -> impl IntoView {
                             {move || (!instance.get()).then(|| view! {
                                 <div data-testid="cv-adv-hw" style="display:grid;gap:14px">
                                     <div><h4 style="margin-bottom:6px">"Disks"</h4>
-                                        <div class="row" style="flex-wrap:wrap;margin-bottom:6px"><b>"disk0"</b><span class="muted">{move || format!("{} GB", disk_gb.get())}</span><DiskOptions disk=disk0 pools=pools prefix="cv-disk0".to_string()/></div>
+                                        <div class="row" style="flex-wrap:wrap;margin-bottom:6px"><b>"disk0"</b><span class="muted">{move || format!("{} GiB", disk_gb.get())}</span><DiskOptions disk=disk0 pools=pools prefix="cv-disk0".to_string()/></div>
                                         {move || extra_disks.get().into_iter().enumerate().map(|(i, row)| view! {
                                             <div class="row" style="flex-wrap:wrap;margin-bottom:6px" data-testid="cv-extra-disk"><b>{format!("disk{}", i + 1)}</b>
-                                                <input type="number" min="1" class="in" style="width:80px" aria-label="Disk size in GB" prop:value=move || row.get().size_gb
-                                                    on:change=move |e| { let s = event_target_value(&e).parse().unwrap_or(1); row.update(|d| d.size_gb = s) }/>"GB"
+                                                <input type="number" min="1" class="in" style="width:80px" aria-label="Disk size in GiB" prop:value=move || row.get().size_gb
+                                                    on:change=move |e| { let s = event_target_value(&e).parse().unwrap_or(1); row.update(|d| d.size_gb = s) }/>"GiB"
                                                 <DiskOptions disk=row pools=pools prefix=format!("cv-disk{}", i + 1)/>
                                                 <Btn sm=true kind="danger" on_click=Callback::new(move |_| extra_disks.update(|ds| { if i < ds.len() { ds.remove(i); } }))>"Remove"</Btn></div>
                                         }).collect_view()}
@@ -964,7 +964,7 @@ pub fn CreateVmPage() -> impl IntoView {
                                                 <option value="seabios" selected=move || hardware.get().firmware == Firmware::Seabios>"SeaBIOS (legacy BIOS)"</option>
                                                 <option value="ovmf" disabled=move || !has_ovmf() selected=move || hardware.get().firmware == Firmware::Ovmf>"OVMF (UEFI)"</option>
                                             </select>
-                                            {move || (!has_ovmf()).then(|| view! { <div class="hintt">"UEFI needs OVMF on this node (sys-firmware/edk2-bin)."</div> })}
+                                            {move || (!has_ovmf()).then(|| view! { <div class="hintt" style="margin-top:4px">"UEFI needs OVMF on this node (sys-firmware/edk2-bin)."</div> })}
                                         </div>
                                         <label>"Secure Boot"</label>
                                         <label class="row"><input type="checkbox" class="cb" data-testid="cv-secure-boot" disabled=move || hardware.get().firmware != Firmware::Ovmf prop:checked=move || hardware.get().secure_boot
@@ -979,7 +979,7 @@ pub fn CreateVmPage() -> impl IntoView {
                                                     <option value="tis" selected=move || hardware.get().tpm_model() == TpmModel::Tis>"TIS (older guests)"</option>
                                                 </select>
                                             })}
-                                            {move || (!has_swtpm()).then(|| view! { <div class="hintt">"A TPM needs swtpm on this node (app-crypt/swtpm)."</div> })}
+                                            {move || (!has_swtpm()).then(|| view! { <div class="hintt" style="margin-top:4px">"A TPM needs swtpm on this node (app-crypt/swtpm)."</div> })}
                                         </div>
                                     </div>
                                     <div><h4 style="margin-bottom:6px">"Display"</h4><DisplayForm display=display/></div>
@@ -1004,7 +1004,7 @@ pub fn CreateVmPage() -> impl IntoView {
                         <div class="k">"Create"</div><div data-testid="cv-sum-create">{move || format!("{} · {} · VM {}", if name.get().trim().is_empty() { "(no name yet)".to_string() } else { name.get().trim().to_string() },
                             if instance.get() { "Instance".to_string() } else { match os.get() { OsKind::Linux => "Linux", OsKind::Windows => "Windows 11", OsKind::Other => "Other" }.to_string() },
                             vm_id.get().trim().trim_start_matches("vm-"))}</div>
-                        <div class="k">"Use"</div><div data-testid="cv-sum-use">{move || format!("{} · {} RAM · {} GB on {}", fmt::plural(cpus.get() as usize, "core"), fmt::mib(memory.get()), disk_gb.get(), pool_name.get())}</div>
+                        <div class="k">"Use"</div><div data-testid="cv-sum-use">{move || format!("{} · {} RAM · {} GiB on {}", fmt::plural(cpus.get() as usize, "core"), fmt::mib(memory.get()), disk_gb.get(), pool_name.get())}</div>
                         <div class="k">"Install"</div><div data-testid="cv-sum-install">{move || if instance.get() { if image.get().trim().is_empty() { "Ubuntu 22.04 (default image)".to_string() } else { image.get().trim().to_string() } } else { match source.get() {
                             Source::Iso => iso_label.get().unwrap_or_else(|| "no ISO chosen yet".into()),
                             Source::Cloud => if image.get().trim().is_empty() { "cloud image (no link yet)".into() } else { image.get().trim().to_string() },
@@ -1019,7 +1019,7 @@ pub fn CreateVmPage() -> impl IntoView {
                         })}
                         {move || (!instance.get() && disk_free.get() > 0).then(|| view! {
                             <div class="k">{move || format!("{} free", pool_name.get())}</div>
-                            <div data-testid="cv-sum-disk">{move || format!("{} GB → {} GB if the disk fills", disk_free.get(), disk_free.get().saturating_sub(disk_gb.get()))}</div>
+                            <div data-testid="cv-sum-disk">{move || format!("{} GiB → {} GiB if the disk fills", disk_free.get(), disk_free.get().saturating_sub(disk_gb.get()))}</div>
                         })}
                         <div class="k">"Running guests"</div>
                         <div data-testid="cv-sum-running">{move || if start_after.get() { format!("{} → {}", running_guests.get(), running_guests.get() + 1) } else { running_guests.get().to_string() }}</div>

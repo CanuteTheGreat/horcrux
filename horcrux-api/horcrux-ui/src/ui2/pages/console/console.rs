@@ -6,7 +6,7 @@
 
 use super::shared::{console_error, plain_error, strip_ansi};
 use crate::api;
-use crate::ui2::components::{Banner, Btn, MenuButton, StatusChip, Tag};
+use crate::ui2::components::{Banner, Btn, MenuButton, Overlays, StatusChip, Tag};
 use crate::ui2::icons::Icon;
 use crate::ui2::live::{container_state, vm_state, GState};
 use crate::ui2::routes::use_param;
@@ -908,20 +908,23 @@ pub fn VmConsolePage() -> impl IntoView {
 
     view! {
         <div id="conwrap" data-testid="console">
+            <Overlays/>
             <div class="contop" data-testid="console-toolbar">
                 <a class="btn icon ghost" href=back aria-label="Back to the VM" title="Back to the VM" data-testid="console-back">
                     <Icon name="back" class="sm"/>
                 </a>
                 <h2 data-testid="console-name">{move || name.get()}</h2>
-                <span data-testid="console-state">
-                    {move || view! { <StatusChip state=state.get().class() label=state.get().label()/> }}
-                </span>
+                {move || missing.get().is_none().then(|| view! {
+                    <span data-testid="console-state">
+                        {move || view! { <StatusChip state=state.get().class() label=state.get().label()/> }}
+                    </span>
+                })}
                 <span class="grow"></span>
                 {move || (kind.get() == ConsoleKind::Vnc && !is_instance.get() && connects.get()).then(|| {
                     let c = conn.get();
                     view! { <span class="faint" data-testid="console-conn" title=c.1.clone()>{c.1.clone()}</span> }
                 })}
-                <MenuButton items=power_items icon="power" label="Power" right=true testid="console-power"/>
+                {move || missing.get().is_none().then(|| view! { <MenuButton items=power_items icon="power" label="Power" right=true testid="console-power"/> })}
                 {move || vnc_active().then(|| view! {
                     <Btn icon="clip" testid="console-paste" title="Types the clipboard into the guest as key presses: works in BIOS, boot loader, installer and unlock prompts"
                         on_click=Callback::new(move |_| paste_text())>
@@ -966,13 +969,13 @@ pub fn VmConsolePage() -> impl IntoView {
                                 }.into_view();
                             }
                             view! {
-                                <iframe id="hxc-frame" class="conframe" data-testid="console-frame" title="Guest screen"
+                                <iframe id="hxc-frame" class="conframe" style="border:0;width:100%;height:100%;flex:1" data-testid="console-frame" title="Guest screen"
                                     src=format!("/api/console/{}/hxc", urlencoding::encode(&vm_id))
                                     allow="fullscreen; autoplay" allowfullscreen=true/>
                             }.into_view()
                         }
                         ConsoleKind::Vnc if !is_instance.get() => view! {
-                            <iframe id="console-frame" class="conframe" data-testid="console-frame" title="Guest screen"
+                            <iframe id="console-frame" class="conframe" style="border:0;width:100%;height:100%;flex:1" data-testid="console-frame" title="Guest screen"
                                 src=format!("{}?embed=1", api::novnc_page_url(&vm_id)) allowfullscreen=true/>
                         }.into_view(),
                         ConsoleKind::Vnc | ConsoleKind::Spice => view! { <SpicePanel vm_id=vm_id instance=is_instance.get()/> }.into_view(),
@@ -1391,6 +1394,7 @@ pub fn CtConsolePage() -> impl IntoView {
         move || !runtime.get().is_empty() && !super::shared::has_system_console(&runtime.get());
     view! {
         <div id="conwrap" data-testid="console">
+            <Overlays/>
             <div class="contop" data-testid="console-toolbar">
                 <a class="btn icon ghost" href=back aria-label="Back to the container" data-testid="console-back"><Icon name="back" class="sm"/></a>
                 <h2 data-testid="console-name">{move || name.get()}</h2>

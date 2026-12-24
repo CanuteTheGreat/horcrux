@@ -158,6 +158,13 @@ pub fn ContainersPage() -> impl IntoView {
     let sort = create_rw_signal::<SortState>(("name", true));
     let selected = create_rw_signal(HashSet::<String>::new());
     let acts = Acts { ui, live, reload };
+    // an empty list on a node where no runtime works is not "no containers yet": say what is missing
+    let no_runtime = create_rw_signal(false);
+    spawn_local(async move {
+        if let Ok(r) = api::get_container_runtimes(false).await {
+            let _ = no_runtime.try_set(!r.runtimes.iter().any(|p| p.available));
+        }
+    });
     let seq = store_value(0u32);
 
     let load = move || {
@@ -375,10 +382,20 @@ pub fn ContainersPage() -> impl IntoView {
                         next="Check that a container runtime (Docker, Podman, LXC, LXD or Incus) is installed and running on this node."
                         detail=e/>
                 })}
-                {move || (loaded.get() && error.get().is_none() && total.get() == 0).then(|| view! {
-                    <EmptyState icon="ct" title="No containers yet" text="Create one from an image or a template; it starts in seconds.">
-                        <LinkBtn href="/containers/create".to_string() kind="pri" icon="plus">"Create container"</LinkBtn>
-                    </EmptyState>
+                {move || (loaded.get() && error.get().is_none() && total.get() == 0).then(|| {
+                    if no_runtime.get() {
+                        view! {
+                            <EmptyState icon="ct" title="No container runtime is working on this node" text="Install and start Docker, Podman, LXC, LXD or Incus on the node. The create page lists what each one is missing.">
+                                <LinkBtn href="/containers/create".to_string() kind="pri">"See what is missing"</LinkBtn>
+                            </EmptyState>
+                        }.into_view()
+                    } else {
+                        view! {
+                            <EmptyState icon="ct" title="No containers yet" text="Create one from an image or a template; it starts in seconds.">
+                                <LinkBtn href="/containers/create".to_string() kind="pri" icon="plus">"Create container"</LinkBtn>
+                            </EmptyState>
+                        }.into_view()
+                    }
                 })}
                 <div style:display={move || if total.get() > 0 { "" } else { "none" }}>
                     <DataTable rows=shown cols=cols key=|c: &Container| c.id.clone() sort=sort selected=selected actions=actions.clone()
@@ -524,9 +541,9 @@ pub fn ContainerPage(tab: &'static str) -> impl IntoView {
 
     view! {
         <div class="page" data-testid="container-page">
-            <PageHead title=name.get_untracked() sub="">
-                {move || view! { <span class="grow"></span> }}
-            </PageHead>
+            <div class="faint" style="margin-bottom:6px">
+                <a href="/containers" rel=links::rel("/containers")>"Containers"</a>{move || format!(" › {}", name.get())}
+            </div>
             {move || missing.get().then(|| view! {
                 <EmptyState icon="ct" title="There is no such container on this node" text=format!("\"{}\" may have been deleted or moved to another node.", id.get())>
                     <LinkBtn href="/containers".to_string() kind="pri">"Show all containers"</LinkBtn>

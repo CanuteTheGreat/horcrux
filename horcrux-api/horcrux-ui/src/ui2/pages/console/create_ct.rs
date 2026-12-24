@@ -45,6 +45,7 @@ fn Num(
     #[prop(default = 1.0)] scale: f64,
     #[prop(into)] shown: Signal<String>,
 ) -> impl IntoView {
+    let _ = shown; // the number box carries the value; the prop stays for callers
     view! {
         <label for=id>{label}</label>
         <div class="row nw">
@@ -55,7 +56,6 @@ fn Num(
                 prop:value=move || { let v = value.get() as f64 / scale; if v.fract().abs() < 0.001 { format!("{}", v as u64) } else { format!("{v:.1}") } }
                 on:change=move |e| { if let Ok(x) = event_target_value(&e).trim().parse::<f64>() { value.set((x * scale).round().max(1.0) as u64) } }/>
             <span class="muted" style="min-width:34px">{unit}</span>
-            <b class="num" data-testid=format!("{id}-shown")>{move || shown.get()}</b>
         </div>
     }
 }
@@ -311,13 +311,13 @@ pub fn CreateContainerPage() -> impl IntoView {
                         <div>
                             <input class="in" style="width:100%" id="ct-name" data-testid="ct-name" placeholder="e.g. web-01" autofocus prop:value=move || name.get()
                                 on:input=move |e| name.set(event_target_value(&e)) on:blur=move |_| name_touched.set(true)/>
-                            {move || name_touched.get().then(name_problem).flatten().map(|p| view! { <div class="hintt" style="color:var(--crit-text)">{p}</div> })}
+                            {move || name_touched.get().then(name_problem).flatten().map(|p| view! { <div class="hintt" style="margin-top:4px;color:var(--crit-text)">{p}</div> })}
                         </div>
                         <label>"Runs on"</label>
                         <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:8px" role="radiogroup" aria-label="Runtime">
                             {move || available.get().into_iter().map(|p| { let r = p.runtime.clone(); let r2 = r.clone(); let r3 = r.clone();
-                                view! { <button type="button" class="opt" class:on=move || runtime.get() == r2 role="radio" aria-checked=move || (runtime.get() == r3).to_string() data-testid=format!("ct-rt-{r}") on:click=move |_| runtime.set(r.clone())>
-                                    <span><b>{p.label.clone()}</b>{p.version.clone().unwrap_or_default()}</span></button> } }).collect_view()}
+                                view! { <button type="button" class="opt" style="text-align:left" class:on=move || runtime.get() == r2 role="radio" aria-checked=move || (runtime.get() == r3).to_string() data-testid=format!("ct-rt-{r}") on:click=move |_| runtime.set(r.clone())>
+                                    <div><b style="font-weight:650;color:var(--text)">{p.label.clone()}</b><span>{p.version.clone().map(|v| format!("version {v}")).unwrap_or_default()}</span></div></button> } }).collect_view()}
                         </div>
                         <label for="ct-image">{move || if oci.get() { "Image" } else { "Template" }}</label>
                         <div>
@@ -345,11 +345,11 @@ pub fn CreateContainerPage() -> impl IntoView {
                     </div></section>
                     <section class="card"><div class="card-h"><span class="step act">"2"</span>"Size"</div><div class="card-b"><div class="frm">
                         <Num label="Processor" id="ct-cpus" value=cpus steps=cpu_steps unit="cores" shown=Signal::derive(move || fmt::plural(cpus.get() as usize, "core"))/>
-                        <Num label="Memory" id="ct-memory" value=memory steps=mem_steps unit="GB" scale=1024.0 shown=Signal::derive(move || fmt::mib(memory.get()))/>
+                        <Num label="Memory" id="ct-memory" value=memory steps=mem_steps unit="GiB" scale=1024.0 shown=Signal::derive(move || fmt::mib(memory.get()))/>
                         {move || (runtime.get() == "lxc").then(|| view! {
                             <label>"Root disk"</label>
                             <div><label class="row"><input type="checkbox" class="cb" data-testid="ct-disk-limit" prop:checked=move || disk_limit.get() on:change=move |e| disk_limit.set(event_target_checked(&e))/>" Limit its size (otherwise a plain directory with no limit)"</label></div>
-                            {move || disk_limit.get().then(|| view! { <Num label="Disk" id="ct-disk" value=disk_gb steps=disk_steps unit="GB" shown=Signal::derive(move || format!("{} GB", disk_gb.get()))/> })}
+                            {move || disk_limit.get().then(|| view! { <Num label="Disk" id="ct-disk" value=disk_gb steps=disk_steps unit="GiB" shown=Signal::derive(move || format!("{} GiB", disk_gb.get()))/> })}
                         })}
                     </div>
                     {move || (runtime.get() != "lxc").then(|| view! { <p class="faint" style="margin-top:6px">{if oci.get() { "The container's files live in the runtime's image storage; there is no per-container size limit." } else { "The root filesystem lives in the runtime's default storage pool." }}</p> })}

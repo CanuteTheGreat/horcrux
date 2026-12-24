@@ -356,15 +356,15 @@ pub fn GamingVmPage() -> impl IntoView {
                 <div class="frm">
                     <label for="gaming-name">"Name"</label><input id="gaming-name" class="in" prop:value=move || name.get() on:input=move |e| name.set(event_target_value(&e))/>
                     <label for="gaming-vcpus">"vCPUs (pinned)"</label>
-                    <div><input id="gaming-vcpus" class="in" type="number" min="2" prop:value=move || vcpus.get() on:input=move |e| vcpus.set(event_target_value(&e))/>
-                        <div class="hintt">{move || report.get().map(|g| format!("Suggested: {} on host CPUs {} (performance cores / one CCD).", g.suggested_vcpus, g.suggested_pinning))}</div></div>
-                    <label for="gaming-memory">"Memory (GB)"</label>
-                    <div><input id="gaming-memory" class="in" type="number" min="4" placeholder="auto" prop:value=move || memory.get() on:input=move |e| memory.set(event_target_value(&e))/><div class="hintt">"Empty = automatic: half the host's memory, capped."</div></div>
-                    <label for="gaming-disk">"System disk (GB)"</label><input id="gaming-disk" class="in" type="number" min="64" prop:value=move || disk.get() on:input=move |e| disk.set(event_target_value(&e))/>
+                    <div><input id="gaming-vcpus" class="in" style="width:100%" type="number" min="2" prop:value=move || vcpus.get() on:input=move |e| vcpus.set(event_target_value(&e))/>
+                        <div class="hintt" style="margin-top:4px">{move || report.get().map(|g| format!("Suggested: {} on host CPUs {} (performance cores / one CCD).", g.suggested_vcpus, g.suggested_pinning))}</div></div>
+                    <label for="gaming-memory">"Memory (GiB)"</label>
+                    <div><input id="gaming-memory" class="in" style="width:100%" type="number" min="4" placeholder="auto" prop:value=move || memory.get() on:input=move |e| memory.set(event_target_value(&e))/><div class="hintt" style="margin-top:4px">"Empty = automatic: half the host's memory, capped."</div></div>
+                    <label for="gaming-disk">"System disk (GiB)"</label><input id="gaming-disk" class="in" type="number" min="64" prop:value=move || disk.get() on:input=move |e| disk.set(event_target_value(&e))/>
                     <label for="gaming-storage">"Disk storage"</label>
                     <select id="gaming-storage" class="in" on:change=move |e| storage.set(event_target_value(&e))>
                         <option value="">"VM storage directory"</option>
-                        {move || opts.get().map(|o| o.storage_pools.into_iter().map(|p| view! { <option value=p.id.clone()>{format!("{} ({}, {} GB free)", p.name, p.storage_type, p.available)}</option> }).collect_view())}
+                        {move || opts.get().map(|o| o.storage_pools.into_iter().map(|p| view! { <option value=p.id.clone()>{format!("{} ({}, {} GiB free)", p.name, p.storage_type, p.available)}</option> }).collect_view())}
                     </select>
                     <label>"Options"</label>
                     <div style="display:grid;gap:6px">
@@ -377,11 +377,11 @@ pub fn GamingVmPage() -> impl IntoView {
                 <div class="frm">
                     <label for="gaming-windows-iso">"Windows 11 ISO"</label>
                     <div>
-                        <select id="gaming-windows-iso" class="in" on:change=move |e| windows_iso.set(event_target_value(&e))>
+                        <select id="gaming-windows-iso" class="in" style="width:100%" on:change=move |e| windows_iso.set(event_target_value(&e))>
                             <option value="">"pick from the ISO library…"</option>
                             {move || iso_options(windows_iso)}
                         </select>
-                        <div class="hintt">"Get it from Microsoft: open "
+                        <div class="hintt" style="margin-top:4px">"Get it from Microsoft: open "
                             {move || settings.get().map(|s| view! { <a id="gaming-ms-page" href=s.windows_download_page.clone() target="_blank" rel="noopener">"the Windows 11 download page"</a> })}
                             " (or the "
                             {move || settings.get().map(|s| view! { <a id="gaming-eval-page" href=s.windows_eval_page.clone() target="_blank" rel="noopener">"90-day evaluation"</a> })}
@@ -409,9 +409,9 @@ pub fn GamingVmPage() -> impl IntoView {
                 <div class="frm">
                     <label for="gaming-user">"Account name"</label><input id="gaming-user" class="in" autocomplete="off" prop:value=move || username.get() on:input=move |e| username.set(event_target_value(&e))/>
                     <label for="gaming-password">"Password"</label>
-                    <div><input id="gaming-password" class="in" type="password" autocomplete="new-password" prop:value=move || password.get() on:input=move |e| password.set(event_target_value(&e))/><div class="hintt">"Only written to the one-time answer disc, which is deleted once Windows is installed."</div></div>
+                    <div><input id="gaming-password" class="in" style="width:100%" type="password" autocomplete="new-password" prop:value=move || password.get() on:input=move |e| password.set(event_target_value(&e))/><div class="hintt" style="margin-top:4px">"Only written to the one-time answer disc, which is deleted once Windows is installed."</div></div>
                     <label for="gaming-key">"Product key (optional)"</label>
-                    <div><input id="gaming-key" class="in" prop:value=move || product_key.get() on:input=move |e| product_key.set(event_target_value(&e))/><div class="hintt">"25 characters. Empty = no key now; activate later in Windows."</div></div>
+                    <div><input id="gaming-key" class="in" style="width:100%" prop:value=move || product_key.get() on:input=move |e| product_key.set(event_target_value(&e))/><div class="hintt" style="margin-top:4px">"25 characters. Empty = no key now; activate later in Windows."</div></div>
                     <label for="gaming-edition">"Edition (optional)"</label><input id="gaming-edition" class="in" placeholder="Windows 11 Pro" prop:value=move || edition.get() on:input=move |e| edition.set(event_target_value(&e))/>
                     <label for="gaming-tz">"Time zone"</label><input id="gaming-tz" class="in" placeholder="Pacific Standard Time" prop:value=move || timezone.get() on:input=move |e| timezone.set(event_target_value(&e))/>
                 </div>
@@ -419,7 +419,7 @@ pub fn GamingVmPage() -> impl IntoView {
             <Step n="5" title="Games and remote play">
                 <div class="frm">
                     <label for="gaming-games">"Games you plan to play"</label>
-                    <div><textarea id="gaming-games" class="in" rows="2" style="width:100%" placeholder="Counter-Strike 2, Valorant" prop:value=move || games.get() on:input=move |e| games.set(event_target_value(&e))></textarea><div class="hintt">"Comma separated; checked against the anti-cheat table below before anything is created."</div></div>
+                    <div><textarea id="gaming-games" class="in" rows="2" style="width:100%" placeholder="Counter-Strike 2, Valorant" prop:value=move || games.get() on:input=move |e| games.set(event_target_value(&e))></textarea><div class="hintt" style="margin-top:4px">"Comma separated; checked against the anti-cheat table below before anything is created."</div></div>
                     <label>"Remote play"</label>
                     <div style="display:grid;gap:6px">
                         <label class="row"><input type="checkbox" class="cb" id="gaming-remote-steam" prop:checked=move || remote_steam.get() on:change=move |e| remote_steam.set(event_target_checked(&e))/>"Steam Remote Play ready (network card on the LAN, Wake-on-LAN, guest set up for it)"</label>
@@ -437,7 +437,7 @@ pub fn GamingVmPage() -> impl IntoView {
             {move || plan.get().map(|p| view! {
                 <section class="card" id="gaming-plan" data-testid="gaming-plan"><div class="card-h">"Plan"</div><div class="card-b">
                     <div class="kv" id="gaming-plan-summary">
-                        <div class="k">"Size"</div><div>{format!("{} vCPUs, {} GB memory, {} GB disk", p.config.cpus, p.config.memory / 1024, p.config.disk_size)}</div>
+                        <div class="k">"Size"</div><div>{format!("{} vCPUs, {} GiB memory, {} GiB disk", p.config.cpus, p.config.memory / 1024, p.config.disk_size)}</div>
                         <div class="k">"Windows"</div><div>{format!("computer name {}, account {}", p.unattend.computer_name, p.unattend.username)}</div>
                         <div class="k">"GPU"</div><div>{p.config.hardware.hostpci.first().map(|h| h.device.clone()).unwrap_or_else(|| "none".into())}</div>
                         <div class="k">"Security"</div><div>{format!("Secure Boot {}, TPM 2.0 {}, VBS {}", p.config.hardware.secure_boot, p.config.hardware.tpm, p.config.hardware.adv.nested_virt)}</div>
@@ -475,8 +475,8 @@ pub fn GamingVmPage() -> impl IntoView {
                     {text_setting("gs-virtio-url", "virtio-win ISO URL", |s| s.virtio_win_url.clone(), |s, v| s.virtio_win_url = v)}
                     {num_setting("gs-mem-cap", "Default memory cap (MB)", |s| s.default_memory_cap_mb, |s, v| s.default_memory_cap_mb = v)}
                     {num_setting("gs-mem-min", "Minimum memory (MB)", |s| s.min_memory_mb, |s, v| s.min_memory_mb = v)}
-                    {num_setting("gs-disk", "Default disk (GB)", |s| s.default_disk_gb, |s, v| s.default_disk_gb = v)}
-                    {num_setting("gs-disk-min", "Minimum disk (GB)", |s| s.min_disk_gb, |s, v| s.min_disk_gb = v)}
+                    {num_setting("gs-disk", "Default disk (GiB)", |s| s.default_disk_gb, |s, v| s.default_disk_gb = v)}
+                    {num_setting("gs-disk-min", "Minimum disk (GiB)", |s| s.min_disk_gb, |s, v| s.min_disk_gb = v)}
                     {num_setting("gs-huge", "Huge page size (KiB, 0 = off)", |s| s.hugepages_kb, |s, v| s.hugepages_kb = v)}
                     {text_setting("gs-smbios-mfr", "SMBIOS manufacturer", |s| s.smbios_manufacturer.clone(), |s, v| s.smbios_manufacturer = v)}
                     {text_setting("gs-smbios-product", "SMBIOS product", |s| s.smbios_product.clone(), |s, v| s.smbios_product = v)}
