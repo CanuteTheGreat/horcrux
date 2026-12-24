@@ -376,6 +376,7 @@ class MainActivity : AppCompatActivity() {
         passIn.typeface = Typeface.DEFAULT   // a password input type brings a monospace font, the label should look like the others
         passBox.endIconDrawable = ContextCompat.getDrawable(this, if (visible) R.drawable.ic_eye_off else R.drawable.ic_eye)
         passBox.setEndIconContentDescription(getString(if (visible) R.string.hide_password_desc else R.string.show_password_desc))
+        passIn.sendAccessibilityEvent(AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED)   // services re-read the node (bullets <-> text)
     }
 
     override fun onStop() {
