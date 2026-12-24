@@ -3457,6 +3457,7 @@ dependencies = [
  "hex",
  "horcrux-turn",
  "http 1.5.0",
+ "rcgen",
  "reqwest",
  "rustls",
  "rustls-pemfile",
