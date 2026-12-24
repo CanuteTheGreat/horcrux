@@ -29,7 +29,7 @@ import time
 
 from playwright.sync_api import sync_playwright
 
-from e2e_timing import expect  # scales every time limit by this host's measured speed (e2e_timing.py)
+from e2e_timing import expect, scaled_secs  # scales every time limit by this host's measured speed (e2e_timing.py)
 
 BASE = os.environ.get("BASE_URL", "https://localhost:8006")
 RUNTIME = os.environ.get("RUNTIME", "docker")
@@ -50,6 +50,22 @@ def sh(cmd, check=True):
     if check and p.returncode != 0:
         raise AssertionError(f"`{cmd}` failed: {p.stderr.strip()} {p.stdout.strip()}")
     return p.stdout.strip()
+
+
+def file_says(path, want, secs=30):
+    """The command line is `echo ui-wN-42 && echo ran > /tmp/hx-wN`: the terminal shows the first echo BEFORE the shell
+    writes the file, so on a busy host a read right after the output appeared found no file yet (docker exec cat:
+    No such file or directory). Wait for what the test asserts, the file saying `want`, instead of reading it once."""
+    deadline = time.time() + scaled_secs(secs)
+    while True:
+        p = subprocess.run(f"{RUNTIME} exec {NAME} cat {path}", shell=True, capture_output=True, text=True,
+                           stdin=subprocess.DEVNULL)
+        got = p.stdout.strip()
+        if p.returncode == 0 and got == want:
+            return got
+        if time.time() > deadline:
+            raise AssertionError(f"{path}: wanted {want!r}, got {got!r} {p.stderr.strip()}")
+        time.sleep(0.25)
 
 
 def login(page):
@@ -129,7 +145,7 @@ def main():
                     word = f"w{i}"
                     type_line(page, f"echo ui-{word}-$((6*7)) && echo ran > /tmp/hx-{word}", enter)
                     expect(out).to_contain_text(f"ui-{word}-42", timeout=30000)
-                    assert sh(f"{RUNTIME} exec {NAME} cat /tmp/hx-{word}") == "ran", f"{word}: the command did not run in the container"
+                    assert file_says(f"/tmp/hx-{word}", "ran") == "ran", f"{word}: the command did not run in the container"
                     log(f"ok: command {i} ({'typed + Enter' if enter else 'typed + Send button'}) echoed in the terminal and ran in the container")
             sent = [d for _, k, d in FRAMES if k == "sent"]
             assert len(sent) >= 2 * n, f"page sent only {len(sent)} frames for {2 * n} commands"
