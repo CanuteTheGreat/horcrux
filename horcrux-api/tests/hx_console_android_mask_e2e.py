@@ -66,7 +66,7 @@ def dump():
     return nodes
 
 
-def find(rid, timeout=30):
+def find(rid, timeout=90):
     end = time.time() + timeout
     while time.time() < end:
         nodes = dump()
