@@ -24,6 +24,8 @@ final class HorcruxConsoleUITests: XCTestCase {
         guard let url = env["HXC_QA_NODE"], let fp = env["HXC_QA_FP"], let user = env["HXC_QA_USER"],
               let pw = env["HXC_QA_PASSWORD"], let vm = env["HXC_QA_VM"]
         else { throw XCTSkip("HXC_QA_NODE/_FP/_USER/_PASSWORD/_VM not set (ci/ios/run-ui-tests.sh sets them)") }
+        // run-ui-tests.sh passes empty values when the QA node is down: skipped, not failed
+        if url.isEmpty || vm.isEmpty { throw XCTSkip("the QA node is down (IOS-REAL-NODE: skipped)") }
         return QANode(url: url, fp: fp, user: user, password: pw, vm: vm)
     }
 

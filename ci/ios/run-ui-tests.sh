@@ -176,7 +176,7 @@ grep -o 'HXC-IOS-UITEST .*' "$OUT/ui-tests.log" | tee "$OUT/ui-stats.txt"
 if [ -f "$MOBILE_ENV" ]; then
   [ "$(grep -c 'HXC-IOS-MOBILE PASS' "$OUT/ui-tests.log")" -ge 2 ] || fail "mobile parity did not pass on both devices"
 fi
-[ "$(grep -c . "$OUT/ui-stats.txt")" -ge 2 ] || fail "the gesture journey did not report on both devices"
+[ -n "$NODE_DOWN" ] || [ "$(grep -c . "$OUT/ui-stats.txt")" -ge 2 ] || fail "the gesture journey did not report on both devices"
 
 # 4. App Store screenshots: the Release app, the real node, the real picture
 if [ -n "$NODE_DOWN" ]; then
