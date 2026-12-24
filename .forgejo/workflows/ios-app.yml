@@ -74,7 +74,7 @@ jobs:
     # no `needs`: the macOS lane is only open while the Mac is locked, at home and on AC, so it starts as soon as it
     # can instead of waiting behind the Linux queue
     runs-on: macos-xcode-arm64
-    timeout-minutes: 150
+    timeout-minutes: 170  # was 150: no fixed clock short of the runner's limit; a stalled job is ended by the stall guard
     steps:
       - name: Checkout (host-mode runner inside the macOS VM)
         env:

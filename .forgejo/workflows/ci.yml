@@ -187,6 +187,10 @@ jobs:
         run: python3 ci/check-public-leaks.py
       - name: Web listener units bind the standard ports (443/80) and pin no port
         run: sh ci/check-web-listen-units.sh
+      - name: No fixed CI time cap that can cut a healthy job (ci/check-job-caps.py) and the job stall guard self-test
+        run: |
+          python3 ci/check-job-caps.py
+          bash ci/test-job-stall-guard.sh
       - name: CHANGELOG.md matches the release tags (ci/changelog.py; releases are cut with ci/release.sh)
         run: python3 ci/changelog.py --check
       - name: Leak guard (PR commit messages)

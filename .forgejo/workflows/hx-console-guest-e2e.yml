@@ -64,6 +64,10 @@ jobs:
     timeout-minutes: 330  # a runner that has no cached image yet also installs the cumulative update (ci/windows-test/updates.json, about 50 min in a nested KVM guest) on top of the Windows install; the runner's own job limit is 6 h
     steps:
       - uses: actions/checkout@v4
+      - name: Job stall guard (no output, CPU or file change for 45 min ends the job, naming the last step)
+        run: bash "$GITHUB_WORKSPACE/ci/job-stall-guard.sh" start
+        env:
+          JOB_STALL_MIN: "45"
 
       - name: Install Rust toolchain
         run: bash ci/install-rust.sh wasm32-unknown-unknown x86_64-pc-windows-gnu x86_64-unknown-linux-musl
@@ -161,3 +165,6 @@ jobs:
         run: |
           cat /tmp/hxg-e2e/guest-e2e.json 2>/dev/null || true
           rm -rf /tmp/hxw
+      - name: Job stall guard report
+        if: always()
+        run: bash "$GITHUB_WORKSPACE/ci/job-stall-guard.sh" report

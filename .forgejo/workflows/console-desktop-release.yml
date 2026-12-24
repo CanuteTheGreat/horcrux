@@ -71,9 +71,13 @@ jobs:
     runs-on: ${{ matrix.runner }}
     # Ubuntu 22.04 = the glibc baseline (2.35) the binary is built against
     container: catthehacker/ubuntu:act-22.04
-    timeout-minutes: 120
+    timeout-minutes: 170  # was 120: no fixed clock short of the runner's limit; a stalled job is ended by the stall guard
     steps:
       - uses: actions/checkout@v4
+      - name: Job stall guard (no output, CPU or file change for 45 min ends the job, naming the last step)
+        run: bash "$GITHUB_WORKSPACE/ci/job-stall-guard.sh" start
+        env:
+          JOB_STALL_MIN: "45"
       - name: Install Rust toolchain
         run: bash ci/install-rust.sh
       - name: Tools
@@ -116,6 +120,9 @@ jobs:
           RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
           FORGEJO_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: bash ci/publish-console.sh ${{ steps.ch.outputs.mode }} ${{ steps.ch.outputs.stamp }} dist/horcrux-console*.tar.gz dist/*.deb dist/*.rpm
+      - name: Job stall guard report
+        if: always()
+        run: bash "$GITHUB_WORKSPACE/ci/job-stall-guard.sh" report
 
   gentoo:
     name: Gentoo package horcrux-console-bin for the new daily tarballs
@@ -160,9 +167,13 @@ jobs:
     name: Windows MSI (cross build)
     runs-on: linux-cross-x86_64
     container: catthehacker/ubuntu:act-26.04
-    timeout-minutes: 90
+    timeout-minutes: 170  # was 90: no fixed clock short of the runner's limit; a stalled job is ended by the stall guard
     steps:
       - uses: actions/checkout@v4
+      - name: Job stall guard (no output, CPU or file change for 45 min ends the job, naming the last step)
+        run: bash "$GITHUB_WORKSPACE/ci/job-stall-guard.sh" start
+        env:
+          JOB_STALL_MIN: "45"
       - name: Install Rust toolchain
         run: bash ci/install-rust.sh x86_64-pc-windows-gnu
       - name: Tools
@@ -190,6 +201,9 @@ jobs:
         with:
           name: console-release-msi
           path: dist/horcrux-console-*-x64.msi
+      - name: Job stall guard report
+        if: always()
+        run: bash "$GITHUB_WORKSPACE/ci/job-stall-guard.sh" report
 
   windows:
     name: Windows (MSI install, self-test, removal)
@@ -231,7 +245,7 @@ jobs:
     name: macOS (universal pkg + dmg, install in a clean VM)
     # no `needs`: the macOS lane is open only at times, so it starts as soon as it can
     runs-on: macos-arm64
-    timeout-minutes: 120
+    timeout-minutes: 170  # was 120: no fixed clock short of the runner's limit; a stalled job is ended by the stall guard
     steps:
       - name: Checkout (host-mode runner inside the macOS VM)
         env:

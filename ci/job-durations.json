@@ -1,0 +1,521 @@
+{
+ "bump-horcrux-bin.yml": {
+  "bump": {
+   "best_min": 0.1,
+   "samples": 6,
+   "usual_min": 0.1
+  }
+ },
+ "ci.yml": {
+  "build-api": {
+   "best_min": 23.1,
+   "samples": 1,
+   "usual_min": 23.1
+  },
+  "build-ui": {
+   "best_min": 3.2,
+   "samples": 6,
+   "usual_min": 5.0
+  },
+  "build-ws": {
+   "best_min": 11.8,
+   "samples": 1,
+   "usual_min": 11.8
+  },
+  "check": {
+   "best_min": 2.7,
+   "samples": 6,
+   "usual_min": 2.9
+  },
+  "cloudinit-nic-match": {
+   "best_min": 0.4,
+   "samples": 6,
+   "usual_min": 0.6
+  },
+  "installer-ui": {
+   "best_min": 0.8,
+   "samples": 6,
+   "usual_min": 1.1
+  },
+  "license-inventory": {
+   "best_min": 0.3,
+   "samples": 6,
+   "usual_min": 0.6
+  },
+  "light-tier": {
+   "best_min": 0.0,
+   "samples": 4,
+   "usual_min": 0.0
+  },
+  "mobile-theme": {
+   "best_min": 0.1,
+   "samples": 6,
+   "usual_min": 0.1
+  },
+  "overlay-manifests": {
+   "best_min": 0.7,
+   "samples": 6,
+   "usual_min": 0.8
+  },
+  "plan": {
+   "best_min": 0.2,
+   "samples": 6,
+   "usual_min": 0.2
+  },
+  "public-leak-guard": {
+   "best_min": 0.2,
+   "samples": 6,
+   "usual_min": 0.3
+  },
+  "security-audit": {
+   "best_min": 0.6,
+   "samples": 6,
+   "usual_min": 0.9
+  },
+  "test": {
+   "best_min": 0.0,
+   "samples": 1,
+   "usual_min": 0.0
+  },
+  "test-shards": {
+   "best_min": 10.4,
+   "samples": 5,
+   "usual_min": 11.2
+  },
+  "ui-e2e": {
+   "best_min": 29.2,
+   "samples": 2,
+   "usual_min": 33.2
+  },
+  "ui-e2e-gate": {
+   "best_min": 0.1,
+   "samples": 1,
+   "usual_min": 0.1
+  },
+  "ui-theme": {
+   "best_min": 0.1,
+   "samples": 6,
+   "usual_min": 0.1
+  },
+  "unit": {
+   "best_min": 27.1,
+   "samples": 1,
+   "usual_min": 27.1
+  },
+  "ux-qa-static": {
+   "best_min": 0.1,
+   "samples": 6,
+   "usual_min": 0.1
+  }
+ },
+ "console-android.yml": {
+  "android": {
+   "best_min": 54.5,
+   "samples": 6,
+   "usual_min": 64.6
+  }
+ },
+ "console-desktop-macos.yml": {
+  "macos": {
+   "no_guard": "macOS/Windows runner: no /proc, the stall guard cannot run there; the cap is the runner limit"
+  }
+ },
+ "console-desktop-release.yml": {
+  "gentoo": {
+   "best_min": 0.1,
+   "samples": 6,
+   "usual_min": 0.2
+  },
+  "linux": {
+   "best_min": 7.8,
+   "samples": 12,
+   "usual_min": 10.6
+  },
+  "macos": {
+   "best_min": 4.0,
+   "no_guard": "macOS/Windows runner: no /proc, the stall guard cannot run there; the cap is the runner limit",
+   "samples": 6,
+   "usual_min": 4.3
+  },
+  "publish-macos": {
+   "best_min": 0.6,
+   "samples": 6,
+   "usual_min": 0.6
+  },
+  "publish-windows": {
+   "best_min": 0.3,
+   "samples": 6,
+   "usual_min": 0.4
+  },
+  "windows": {
+   "best_min": 0.1,
+   "samples": 6,
+   "usual_min": 0.2
+  },
+  "windows-msi": {
+   "best_min": 3.8,
+   "samples": 6,
+   "usual_min": 4.5
+  }
+ },
+ "console-desktop-win-e2e.yml": {
+  "desktop-win": {
+   "best_min": 20.2,
+   "samples": 6,
+   "usual_min": 39.3
+  }
+ },
+ "console-desktop.yml": {
+  "cross": {
+   "best_min": 5.6,
+   "samples": 6,
+   "usual_min": 13.4
+  },
+  "windows": {
+   "best_min": 0.7,
+   "no_guard": "macOS/Windows runner: no /proc, the stall guard cannot run there; the cap is the runner limit",
+   "samples": 6,
+   "usual_min": 0.8
+  }
+ },
+ "coverage-check.yml": {
+  "coverage": {
+   "best_min": 0.1,
+   "samples": 6,
+   "usual_min": 0.2
+  }
+ },
+ "deploy-site.yml": {
+  "deploy-site": {
+   "best_min": 0.8,
+   "samples": 6,
+   "usual_min": 0.9
+  },
+  "indexnow": {
+   "best_min": 0.1,
+   "samples": 6,
+   "usual_min": 0.1
+  },
+  "purge-cloudflare": {
+   "best_min": 0.1,
+   "samples": 6,
+   "usual_min": 0.1
+  },
+  "standby-amd64": {
+   "best_min": 0.4,
+   "samples": 6,
+   "usual_min": 0.7
+  }
+ },
+ "docs.yml": {
+  "build-docs": {
+   "best_min": 2.7,
+   "samples": 6,
+   "usual_min": 4.9
+  }
+ },
+ "gaming-handoff-e2e.yml": {
+  "gaming-handoff-e2e": {
+   "best_min": 7.7,
+   "samples": 6,
+   "usual_min": 9.1
+  }
+ },
+ "gaming-wizard-e2e.yml": {
+  "gaming-wizard-e2e": {
+   "best_min": 27.3,
+   "samples": 6,
+   "usual_min": 38.7
+  }
+ },
+ "guest-power.yml": {
+  "guest-power": {
+   "best_min": 51.6,
+   "samples": 6,
+   "usual_min": 72.0
+  }
+ },
+ "guest-tools.yml": {
+  "guest-tools": {
+   "best_min": 10.8,
+   "samples": 6,
+   "usual_min": 13.9
+  },
+  "viewer-window": {
+   "best_min": 10.7,
+   "samples": 6,
+   "usual_min": 16.9
+  }
+ },
+ "ha-failover.yml": {
+  "ha-failover": {
+   "best_min": 9.2,
+   "samples": 6,
+   "usual_min": 11.8
+  }
+ },
+ "host-watchdog.yml": {
+  "watchdog": {
+   "best_min": 1.7,
+   "samples": 6,
+   "usual_min": 2.1
+  }
+ },
+ "hx-console-cluster.yml": {
+  "hx-console-cluster": {
+   "best_min": 12.8,
+   "samples": 6,
+   "usual_min": 14.8
+  }
+ },
+ "hx-console-e2e.yml": {
+  "hx-console-e2e": {
+   "best_min": 34.0,
+   "samples": 6,
+   "usual_min": 45.9
+  },
+  "hx-console-mobile-e2e": {
+   "best_min": 21.2,
+   "samples": 5,
+   "usual_min": 23.8
+  },
+  "hx-console-wan-e2e": {
+   "best_min": 23.0,
+   "samples": 6,
+   "usual_min": 27.8
+  }
+ },
+ "hx-console-guest-e2e.yml": {
+  "guest-e2e": {
+   "best_min": 69.1,
+   "samples": 3,
+   "usual_min": 89.1,
+   "why_not_split": "the installed Windows 11 test image is cached per runner in a Docker volume (hxc-win-img); the first run on a runner also installs Windows and the cumulative update (~100 min more). Splitting the Windows and Debian halves onto two runners would install and cache Windows twice and queue each half on the kvm lane; the stages are separate steps and the job is guarded by ci/job-stall-guard.sh (45 min without progress)"
+  }
+ },
+ "incus-vm-console.yml": {
+  "incus-vm-console": {
+   "best_min": 17.8,
+   "samples": 6,
+   "usual_min": 21.0
+  }
+ },
+ "ios-app.yml": {
+  "check": {
+   "best_min": 0.1,
+   "samples": 6,
+   "usual_min": 0.1
+  },
+  "ios": {
+   "best_min": 16.3,
+   "no_guard": "macOS/Windows runner: no /proc, the stall guard cannot run there; the cap is the runner limit",
+   "samples": 6,
+   "usual_min": 17.1
+  },
+  "kit": {
+   "best_min": 0.2,
+   "samples": 6,
+   "usual_min": 0.3
+  }
+ },
+ "iso-guard.yml": {
+  "guard": {
+   "best_min": 1.4,
+   "samples": 6,
+   "usual_min": 1.5
+  }
+ },
+ "live-iso-gnome-light-openrc-x86_64.yml": {
+  "live-iso": {
+   "best_min": 129.1,
+   "samples": 6,
+   "usual_min": 169.2,
+   "why_not_split": "build and the QEMU install/boot gates share one build rootfs and the ISO on one kvm runner; the ISO is several GB and each half would queue separately on the kvm-x86_64 lane (an x86 daily already starved a day behind pushes). The stages are separate steps with their own duration, and the job runs under ci/iso-stall-guard.sh (killed on no progress, never on a clock)"
+  }
+ },
+ "live-iso-gnome-light-systemd-x86_64.yml": {
+  "live-iso": {
+   "best_min": 0.1,
+   "samples": 6,
+   "usual_min": 159.9
+  }
+ },
+ "live-iso-nightly.yml": {
+  "finish": {
+   "best_min": 0.1,
+   "samples": 1,
+   "usual_min": 0.1
+  },
+  "gate": {
+   "best_min": 0.1,
+   "samples": 6,
+   "usual_min": 0.1
+  },
+  "iso_kde_openrc_x86_64_build": {
+   "best_min": 239.2,
+   "samples": 1,
+   "usual_min": 239.2,
+   "why_not_split": "this IS the split-off build half (the install/boot gates are the separate _t2 job); a KDE desktop ISO is one sequential Portage + image pipeline whose stages feed each other, run under ci/iso-stall-guard.sh (kill on no progress, never on a clock)"
+  },
+  "iso_kde_openrc_x86_64_publish": {
+   "best_min": 5.2,
+   "samples": 1,
+   "usual_min": 5.2
+  },
+  "iso_kde_openrc_x86_64_t1": {
+   "best_min": 36.2,
+   "samples": 1,
+   "usual_min": 36.2
+  },
+  "iso_kde_openrc_x86_64_t2": {
+   "best_min": 42.5,
+   "samples": 1,
+   "usual_min": 42.5
+  },
+  "iso_kde_openrc_x86_64_t3": {
+   "best_min": 18.5,
+   "samples": 1,
+   "usual_min": 18.5
+  },
+  "iso_kde_openrc_x86_64_t4": {
+   "best_min": 29.4,
+   "samples": 1,
+   "usual_min": 29.4
+  },
+  "iso_kde_openrc_x86_64_t5": {
+   "best_min": 31.1,
+   "samples": 1,
+   "usual_min": 31.1
+  }
+ },
+ "live-iso-server-openrc-x86_64.yml": {
+  "live-iso": {
+   "best_min": 176.7,
+   "samples": 6,
+   "usual_min": 217.4,
+   "why_not_split": "build and the QEMU install/boot gates share one build rootfs and the ISO on one kvm runner; the ISO is several GB and each half would queue separately on the kvm-x86_64 lane (an x86 daily already starved a day behind pushes). The stages are separate steps with their own duration, and the job runs under ci/iso-stall-guard.sh (killed on no progress, never on a clock)"
+  }
+ },
+ "live-iso-server-systemd-x86_64.yml": {
+  "live-iso": {
+   "best_min": 0.1,
+   "samples": 6,
+   "usual_min": 217.5
+  }
+ },
+ "live-iso-xfce-openrc-x86_64.yml": {
+  "live-iso": {
+   "best_min": 0.1,
+   "samples": 6,
+   "usual_min": 211.0
+  }
+ },
+ "mutation.yml": {
+  "mutants": {
+   "best_min": 0.1,
+   "samples": 48,
+   "usual_min": 0.2
+  },
+  "mutation-score": {
+   "best_min": 0.2,
+   "samples": 4,
+   "usual_min": 0.3
+  }
+ },
+ "netinstall-stub.yml": {
+  "stub": {
+   "best_min": 9.9,
+   "samples": 6,
+   "usual_min": 16.2
+  }
+ },
+ "nightly-depth.yml": {
+  "depth": {
+   "best_min": 19.5,
+   "samples": 6,
+   "usual_min": 33.1
+  }
+ },
+ "nightly-realistic-test.yml": {
+  "realistic-test": {
+   "best_min": 9.0,
+   "samples": 6,
+   "usual_min": 16.8
+  }
+ },
+ "nightly-stress-test.yml": {
+  "stress-test": {
+   "best_min": 12.9,
+   "samples": 6,
+   "usual_min": 16.4
+  }
+ },
+ "occlumency-nested.yml": {
+  "occlumency-nested": {
+   "best_min": 2.8,
+   "samples": 3,
+   "usual_min": 2.9
+  }
+ },
+ "overlay-sync.yml": {
+  "split-and-push": {
+   "best_min": 0.8,
+   "samples": 6,
+   "usual_min": 1.0
+  }
+ },
+ "privgate.yml": {
+  "gate": {
+   "best_min": 0.1,
+   "samples": 6,
+   "usual_min": 0.1
+  }
+ },
+ "release.yml": {
+  "build-release": {
+   "best_min": 7.9,
+   "samples": 1,
+   "usual_min": 7.9
+  },
+  "build-ui-release": {
+   "best_min": 2.0,
+   "samples": 1,
+   "usual_min": 2.0
+  }
+ },
+ "san-multipath.yml": {
+  "san-multipath": {
+   "best_min": 10.8,
+   "samples": 5,
+   "usual_min": 13.4
+  }
+ },
+ "update-check.yml": {
+  "check": {
+   "best_min": 0.2,
+   "samples": 6,
+   "usual_min": 0.4
+  }
+ },
+ "upgrade-path-nightly.yml": {
+  "upgrade": {
+   "best_min": 0.1,
+   "samples": 12,
+   "usual_min": 69.0
+  }
+ },
+ "vm-migration.yml": {
+  "vm-migration": {
+   "best_min": 16.3,
+   "samples": 6,
+   "usual_min": 21.9
+  }
+ },
+ "vmtest.yml": {
+  "vmtest": {
+   "best_min": 10.7,
+   "samples": 6,
+   "usual_min": 11.9
+  }
+ }
+}

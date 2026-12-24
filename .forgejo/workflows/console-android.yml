@@ -43,9 +43,13 @@ jobs:
     name: Android app (NDK core, Gradle, emulator against a real node)
     runs-on: kvm-x86_64
     container: catthehacker/ubuntu:act-26.04
-    timeout-minutes: 150
+    timeout-minutes: 170  # was 150: no fixed clock short of the runner's limit; a stalled job is ended by the stall guard
     steps:
       - uses: actions/checkout@v4
+      - name: Job stall guard (no output, CPU or file change for 45 min ends the job, naming the last step)
+        run: bash "$GITHUB_WORKSPACE/ci/job-stall-guard.sh" start
+        env:
+          JOB_STALL_MIN: "45"
 
       - name: Install Rust toolchain
         run: bash ci/install-rust.sh x86_64-unknown-linux-musl
@@ -159,3 +163,6 @@ jobs:
             /tmp/hxa-e2e/
             /tmp/hxa-mask/
             /tmp/hxa-e2e.log
+      - name: Job stall guard report
+        if: always()
+        run: bash "$GITHUB_WORKSPACE/ci/job-stall-guard.sh" report

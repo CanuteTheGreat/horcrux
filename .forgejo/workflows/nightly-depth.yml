@@ -44,11 +44,15 @@ jobs:
     # disk-full test). ctg-infrastructure ci-runners/rw-man-kvm.
     runs-on: kvm-x86_64
     container: catthehacker/ubuntu:act-26.04
-    timeout-minutes: 120
+    timeout-minutes: 170  # was 120: no fixed clock short of the runner's limit; a stalled job is ended by the stall guard
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+      - name: Job stall guard (no output, CPU or file change for 45 min ends the job, naming the last step)
+        run: bash "$GITHUB_WORKSPACE/ci/job-stall-guard.sh" start
+        env:
+          JOB_STALL_MIN: "45"
 
       - name: Ubuntu mirror failover (build-cache hub)
         run: |
@@ -141,3 +145,6 @@ jobs:
           git worktree remove --force /tmp/hcx-old 2>/dev/null || true
           rm -rf /tmp/hcx-depth
           rm -f /var/run/horcrux-vm-jv* /var/run/horcrux-vm-rs* /var/run/horcrux-vm-cr* /var/run/horcrux-vm-df* /var/run/horcrux-vm-up*
+      - name: Job stall guard report
+        if: always()
+        run: bash "$GITHUB_WORKSPACE/ci/job-stall-guard.sh" report

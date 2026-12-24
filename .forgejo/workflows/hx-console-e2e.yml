@@ -55,9 +55,13 @@ jobs:
     name: Horcrux Console (Linux + Windows guests, headless WebRTC client)
     runs-on: kvm-x86_64
     container: catthehacker/ubuntu:act-26.04
-    timeout-minutes: 120
+    timeout-minutes: 170  # was 120: no fixed clock short of the runner's limit; a stalled job is ended by the stall guard
     steps:
       - uses: actions/checkout@v4
+      - name: Job stall guard (no output, CPU or file change for 45 min ends the job, naming the last step)
+        run: bash "$GITHUB_WORKSPACE/ci/job-stall-guard.sh" start
+        env:
+          JOB_STALL_MIN: "45"
 
       - name: Install Rust toolchain
         run: bash ci/install-rust.sh wasm32-unknown-unknown
@@ -136,6 +140,9 @@ jobs:
           # the e2e step above downloaded and checksummed the Alpine ISO
           HXC_TEST_ISO="$HOME/.cache/hxc/alpine-virt.iso" \
             cargo test -p horcrux-vm --features qemu --test hxc_dbus_e2e -- --ignored --nocapture
+      - name: Job stall guard report
+        if: always()
+        run: bash "$GITHUB_WORKSPACE/ci/job-stall-guard.sh" report
 
   hx-console-mobile-e2e:
     # Phase C7 step 1: phones and tablets in the web client. The same real
@@ -147,9 +154,13 @@ jobs:
     name: Horcrux Console on phones and tablets (Chromium Android + WebKit iOS emulation)
     runs-on: kvm-x86_64
     container: catthehacker/ubuntu:act-26.04
-    timeout-minutes: 90
+    timeout-minutes: 170  # was 90: no fixed clock short of the runner's limit; a stalled job is ended by the stall guard
     steps:
       - uses: actions/checkout@v4
+      - name: Job stall guard (no output, CPU or file change for 45 min ends the job, naming the last step)
+        run: bash "$GITHUB_WORKSPACE/ci/job-stall-guard.sh" start
+        env:
+          JOB_STALL_MIN: "45"
 
       - name: Install Rust toolchain
         run: bash ci/install-rust.sh wasm32-unknown-unknown
@@ -201,6 +212,9 @@ jobs:
           name: hx-console-mobile-screenshots
           path: /tmp/hxc-mobile/*.png
           if-no-files-found: ignore
+      - name: Job stall guard report
+        if: always()
+        run: bash "$GITHUB_WORKSPACE/ci/job-stall-guard.sh" report
 
   hx-console-wan-e2e:
     # Phase C3: the same real guest viewed from a Chromium in its own network
@@ -212,9 +226,13 @@ jobs:
     name: Horcrux Console WAN (relay, netem, link adaptation)
     runs-on: kvm-x86_64
     container: catthehacker/ubuntu:act-26.04
-    timeout-minutes: 90
+    timeout-minutes: 170  # was 90: no fixed clock short of the runner's limit; a stalled job is ended by the stall guard
     steps:
       - uses: actions/checkout@v4
+      - name: Job stall guard (no output, CPU or file change for 45 min ends the job, naming the last step)
+        run: bash "$GITHUB_WORKSPACE/ci/job-stall-guard.sh" start
+        env:
+          JOB_STALL_MIN: "45"
 
       - name: Install Rust toolchain
         run: bash ci/install-rust.sh
@@ -260,3 +278,6 @@ jobs:
           export HXC_DESKTOP_BIN=$PWD/target/debug/horcrux-console
           HXC_OUT=/tmp/hxc-wan bash horcrux-api/tests/hx_console_wan_e2e.sh target/debug/horcrux-api 2>&1 | tee /tmp/hxc-wan.log
           grep -E '^(LATENCY|RESULTS)' /tmp/hxc-wan.log || true
+      - name: Job stall guard report
+        if: always()
+        run: bash "$GITHUB_WORKSPACE/ci/job-stall-guard.sh" report
