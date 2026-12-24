@@ -16,7 +16,7 @@ if ! command -v rustup >/dev/null 2>&1; then
 fi
 args=(--profile minimal --no-self-update)
 for c in ${components//,/ }; do args+=(-c "$c"); done
-for t in "$@" ${RUST_TARGETS//,/ }; do args+=(-t "$t"); done
+for t in "$@" $(echo "${RUST_TARGETS:-}" | tr , " "); do args+=(-t "$t"); done
 rustup toolchain install "$channel" "${args[@]}"
 rustup default "$channel"
 if [ -n "${GITHUB_PATH:-}" ]; then echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"; fi
