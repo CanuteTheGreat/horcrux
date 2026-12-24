@@ -60,9 +60,13 @@ jobs:
     name: Build MSI + Linux agent, Linux guest e2e (KVM)
     runs-on: kvm-x86_64
     container: catthehacker/ubuntu:act-26.04
-    timeout-minutes: 75  # was 60: + the Gentoo install test (~5 min) and the publish
+    timeout-minutes: 170  # was 75: no fixed clock short of the runner's limit; a stalled job is ended by the stall guard
     steps:
       - uses: actions/checkout@v4
+      - name: Job stall guard (no output, CPU or file change for 45 min ends the job, naming the last step)
+        run: bash "$GITHUB_WORKSPACE/ci/job-stall-guard.sh" start
+        env:
+          JOB_STALL_MIN: "45"
 
       - name: Install Rust toolchain
         uses: https://github.com/dtolnay/rust-toolchain@stable
@@ -217,14 +221,21 @@ jobs:
         # step of upload-artifact on this instance (see docs.yml). Shipping the
         # tools to nodes is the publish step above (app-emulation/horcrux-guest-tools-iso).
         run: sha256sum dist/horcrux-guest-tools-*-x64.msi dist/horcrux-guest-tools.iso dist/linux/x86_64/horcrux-guest-tools.* target/x86_64-unknown-linux-musl/release/horcrux-guest-agent 2>/dev/null || true
+      - name: Job stall guard report
+        if: always()
+        run: bash "$GITHUB_WORKSPACE/ci/job-stall-guard.sh" report
 
   viewer-window:
     name: Viewer window on headless sway (KVM)
     runs-on: kvm-x86_64
     container: catthehacker/ubuntu:act-26.04
-    timeout-minutes: 45
+    timeout-minutes: 170  # was 45: no fixed clock short of the runner's limit; a stalled job is ended by the stall guard
     steps:
       - uses: actions/checkout@v4
+      - name: Job stall guard (no output, CPU or file change for 45 min ends the job, naming the last step)
+        run: bash "$GITHUB_WORKSPACE/ci/job-stall-guard.sh" start
+        env:
+          JOB_STALL_MIN: "45"
 
       - name: Install Rust toolchain
         uses: https://github.com/dtolnay/rust-toolchain@stable
@@ -287,3 +298,6 @@ jobs:
             /tmp/hxw-out/*.log
             /tmp/hxw-e2e.log
           if-no-files-found: warn
+      - name: Job stall guard report
+        if: always()
+        run: bash "$GITHUB_WORKSPACE/ci/job-stall-guard.sh" report

@@ -56,13 +56,18 @@ jobs:
     name: ISO guard (cheap checks)
     runs-on: linux-any
     container: catthehacker/ubuntu:act-latest
-    timeout-minutes: 45
+    timeout-minutes: 170  # was 45: no fixed clock short of the runner's limit; a stalled job is ended by the stall guard
     steps:
       - name: Checkout
         uses: actions/checkout@v4
         with:
           fetch-depth: 1
+      - name: Job stall guard (no output, CPU or file change for 20 min ends the job, naming the last step)
+        run: bash "$GITHUB_WORKSPACE/ci/job-stall-guard.sh" start
       - name: Tools
         run: python3 -c 'import yaml' 2>/dev/null || { apt-get update -qq && apt-get install -y -qq --no-install-recommends python3-yaml; }
       - name: Guard
         run: bash ci/iso-guard.sh
+      - name: Job stall guard report
+        if: always()
+        run: bash "$GITHUB_WORKSPACE/ci/job-stall-guard.sh" report

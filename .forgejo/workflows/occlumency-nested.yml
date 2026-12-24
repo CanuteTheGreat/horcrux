@@ -30,13 +30,17 @@ jobs:
     name: vfio claim under a vIOMMU + role preflight on real sysfs (KVM)
     runs-on: kvm-x86_64
     container: catthehacker/ubuntu:act-26.04
-    timeout-minutes: 60
+    timeout-minutes: 170  # was 60: no fixed clock short of the runner's limit; a stalled job is ended by the stall guard
     env:
       VMTEST_CACHE: /tmp/vmtest-cache
       OUT: /tmp/vmtest-out
       CARGO_BUILD_JOBS: "4"
     steps:
       - uses: actions/checkout@v4
+      - name: Job stall guard (no output, CPU or file change for 45 min ends the job, naming the last step)
+        run: bash "$GITHUB_WORKSPACE/ci/job-stall-guard.sh" start
+        env:
+          JOB_STALL_MIN: "45"
 
       - name: Install Rust toolchain
         uses: https://github.com/dtolnay/rust-toolchain@stable
@@ -78,3 +82,6 @@ jobs:
         run: |
           for d in $OUT/*/; do echo "== $d"; head -c 4000 $d/result.json 2>/dev/null; done
           for f in $OUT/*/*/*-serial.log; do [ -f "$f" ] && { echo "== tail $f"; tail -c 2500 "$f" | tr -d '\r'; }; done 2>/dev/null | head -120 || true
+      - name: Job stall guard report
+        if: always()
+        run: bash "$GITHUB_WORKSPACE/ci/job-stall-guard.sh" report
