@@ -38,6 +38,7 @@ pub mod snapshot;
 pub mod snapshot_quota;
 pub mod snapshot_scheduler;
 pub mod tuning;
+pub mod vhost_guard;
 
 pub use qemu::{QemuManager, QemuVm};
 

@@ -367,6 +367,19 @@ pub fn plan_from_domain(xml: &str, swtpm_roots: &[PathBuf]) -> Result<LibvirtPla
                 "virtio"
             }
         };
+        // libvirt backs a virtio card with vhost-net unless <driver name='qemu'/> says otherwise. Horcrux never
+        // switches vhost-net on (CVE-2026-137688 in QEMU, no fixed release yet): the card runs on QEMU's
+        // userspace path, which is safe and somewhat slower. Say so instead of doing it silently.
+        if model == "virtio"
+            && i.child("driver")
+                .and_then(|d| d.attr("name"))
+                .is_none_or(|n| n == "vhost")
+        {
+            w.push(format!(
+                "network card {}: libvirt ran it on vhost-net; Horcrux keeps vhost-net off (CVE-2026-137688, no fixed QEMU yet), so it uses QEMU's userspace virtio-net",
+                i.child("mac").and_then(|m| m.attr("address")).unwrap_or("?")
+            ));
+        }
         let src = i.child("source");
         let bridge = (i.attr("type") == Some("bridge"))
             .then(|| src.and_then(|s| s.attr("bridge")).map(String::from))
@@ -1606,6 +1619,39 @@ mod tests {
 <channel type='unix'><target type='virtio' name='org.qemu.guest_agent.0'/></channel>
 <tpm model='tpm-crb'><backend type='emulator' version='2.0'/></tpm>
 <memballoon model='virtio'/><controller type='usb' index='0' model='qemu-xhci'/></devices></domain>"#;
+
+    #[test]
+    fn libvirt_vhost_is_never_carried_and_is_warned_about() {
+        let xml = WIN.replace(
+            "<model type='e1000e'/>",
+            "<model type='virtio'/><driver name='vhost' queues='4'/>",
+        );
+        let p = plan_from_domain(&xml, &[PathBuf::from("/nonexistent")]).unwrap();
+        assert!(
+            p.warnings
+                .iter()
+                .any(|w| w.contains("CVE-2026-137688") && w.contains("52:54:00:1E:2F:09")),
+            "{:?}",
+            p.warnings
+        );
+        let dump = format!("{:?}", p.nics);
+        assert!(!dump.to_lowercase().contains("vhost"), "{dump}");
+        // an explicit userspace driver or an emulated card is silent
+        for xml in [
+            WIN.replace(
+                "<model type='e1000e'/>",
+                "<model type='virtio'/><driver name='qemu'/>",
+            ),
+            WIN.to_string(),
+        ] {
+            let p = plan_from_domain(&xml, &[PathBuf::from("/nonexistent")]).unwrap();
+            assert!(
+                !p.warnings.iter().any(|w| w.contains("CVE-2026-137688")),
+                "{:?}",
+                p.warnings
+            );
+        }
+    }
 
     #[test]
     fn windows_domain_maps_hardware_firmware_tpm_and_mac() {

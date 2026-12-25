@@ -724,7 +724,11 @@ pub fn plan_vm(vmid: u32, conf: &PveConf, resolve: Resolver, host: &HostCtx) -> 
             }
             "localtime" => p.row(k, v, Carry::NotCarried, "", "Horcrux keeps the guest clock in UTC: a Windows guest needs RealTimeIsUniversal=1 (see the warning)"),
             "hookscript" => p.row(k, v, Carry::NotCarried, "", "a Proxmox snippet path: set hardware.adv.hookscript to a script on this host if still needed"),
-            "args" => p.row(k, v, Carry::NotCarried, "", "raw QEMU arguments are never copied: add the equivalent setting by hand"),
+            "args" => p.row(k, v, Carry::NotCarried, "", if v.to_ascii_lowercase().contains("vhost") {
+                "raw QEMU arguments are never copied (this line names vhost: Horcrux keeps vhost-net off, CVE-2026-137688): add the equivalent setting by hand"
+            } else {
+                "raw QEMU arguments are never copied: add the equivalent setting by hand"
+            }),
             "hotplug" => p.row(k, v, Carry::Ignored, "", "Horcrux decides hot-plug per device"),
             "kvm" if !on(v) => p.row(k, v, Carry::NotCarried, "", "Horcrux always uses KVM when the host has it"),
             "lock" => {
@@ -1105,6 +1109,10 @@ pub fn plan_vm(vmid: u32, conf: &PveConf, resolve: Resolver, host: &HostCtx) -> 
         }
         if model.starts_with("e1000-") {
             lost.push(format!("{model} sub-model (plain e1000)"));
+        }
+        if model == "virtio" {
+            // Proxmox starts virtio cards on vhost-net by default and has no key for it.
+            lost.push("vhost-net (Proxmox's default; Horcrux keeps it off because of CVE-2026-137688 until QEMU has the fix, so expect lower network throughput than on Proxmox)".to_string());
         }
         let nic = VmNic {
             model: nm,

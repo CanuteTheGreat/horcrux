@@ -2112,6 +2112,9 @@ impl QemuManager {
         // cannot, or whose isolated start fails for any reason, is started
         // exactly as before and the reason is recorded: this never makes a
         // start fail.
+        // vhost-net (CVE-2026-137688): nothing Horcrux generates names it; if
+        // the final command line does anyway, say so loudly (never blocks).
+        let _ = super::vhost_guard::check_and_note(&vm.id, binary, &args);
         let mut started = false;
         if sandbox.namespace.is_some() {
             super::isolation::note(
@@ -4861,6 +4864,64 @@ esac
         assert_eq!(
             QemuManager::backing_files(&d.join("top.qcow2")).await,
             chain
+        );
+    }
+
+    /// CVE-2026-137688: no NIC model, attachment, machine type or architecture
+    /// may put vhost on the generated command line (it is not a default and
+    /// not a side effect of anything).
+    #[test]
+    fn generated_command_line_never_enables_vhost() {
+        use horcrux_common::{MachineType, NicAttach, NicModel, VmArchitecture, VmDisplay, VmNic};
+        let models = [
+            NicModel::Virtio,
+            NicModel::E1000,
+            NicModel::E1000e,
+            NicModel::Rtl8139,
+            NicModel::Vmxnet3,
+        ];
+        for arch in [VmArchitecture::X86_64, VmArchitecture::Aarch64] {
+            for machine in [MachineType::I440fx, MachineType::Q35] {
+                for attach in [NicAttach::Bridge, NicAttach::Macvtap] {
+                    let nets: Vec<VmNic> = models
+                        .iter()
+                        .map(|m| VmNic {
+                            model: *m,
+                            bridge: "br0".into(),
+                            attach,
+                            mac: Some("02:00:00:00:00:01".into()),
+                            vlan: Some(5),
+                            rate_mbps: Some(100),
+                            macvtap_multicast: Default::default(),
+                            pci_slot: None,
+                            pci_bus: None,
+                        })
+                        .collect();
+                    let mut v = vm(arch.clone(), VmDisplay::default());
+                    v.hardware.machine = machine;
+                    v.hardware.nets = nets;
+                    let rt = super::super::display::DisplayRuntime::plan(&v.disk_path, &v.display)
+                        .unwrap();
+                    let (_, args) = qemu_command(&v, &rt, true, None);
+                    assert!(
+                        super::super::vhost_guard::vhost_options(&args).is_empty(),
+                        "vhost on the generated command line: {args:?}"
+                    );
+                    assert!(
+                        !args.join(" ").contains("vhost-net")
+                            && !args.join(" ").contains("vhostfd"),
+                        "{args:?}"
+                    );
+                }
+            }
+        }
+        // and with no NIC at all
+        let mut v = vm(VmArchitecture::X86_64, VmDisplay::default());
+        v.hardware.nets = vec![];
+        let rt = super::super::display::DisplayRuntime::plan(&v.disk_path, &v.display).unwrap();
+        assert!(
+            super::super::vhost_guard::vhost_options(&qemu_command(&v, &rt, true, None).1)
+                .is_empty()
         );
     }
 }

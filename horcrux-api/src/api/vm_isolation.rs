@@ -31,9 +31,21 @@ fn report(id: &str) -> Value {
     use horcrux_vm::vm::isolation;
     match isolation::status(id) {
         Some(s) => json!({"isolated": s.isolated, "reason": s.reason, "uid": s.uid,
-                          "sandbox": s.isolated.then_some(isolation::SANDBOX)}),
+                          "sandbox": s.isolated.then_some(isolation::SANDBOX),
+                          "vhost_net": vhost(id)}),
         None => json!({"isolated": false,
-                       "reason": "not started since the node was upgraded: it keeps running as before until its next full start"}),
+                       "reason": "not started since the node was upgraded: it keeps running as before until its next full start",
+                       "vhost_net": vhost(id)}),
+    }
+}
+
+/// CVE-2026-137688: null = the last start used no vhost-net; otherwise the
+/// warning (the VM's network uses vhost-net on a QEMU without the fix).
+#[cfg(feature = "qemu")]
+fn vhost(id: &str) -> Value {
+    match horcrux_vm::vm::vhost_guard::status(id) {
+        Some(w) => json!({"warning": w.message, "options": w.options, "qemu": w.qemu_version}),
+        None => Value::Null,
     }
 }
 

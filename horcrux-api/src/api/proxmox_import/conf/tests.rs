@@ -238,6 +238,30 @@ fn legacy_vm_keeps_bios_balloon_pointer_and_boot_order() {
     assert_eq!(row(&p, "ide2").carry, Carry::Carried);
 }
 
+/// CVE-2026-137688: Proxmox runs virtio cards on vhost-net by default and its
+/// `args:` line can name it explicitly. Neither may switch it on in Horcrux:
+/// the card is imported as a plain virtio NIC, the raw line is never copied,
+/// and the plan says so.
+#[test]
+fn proxmox_vhost_is_never_carried_and_is_explained() {
+    // the current section comes first in a Proxmox conf: keep the line out of the snapshot sections below it
+    let conf = format!("args: -netdev tap,id=x,vhost=on\n{VM_LEGACY}");
+    let c = parse_conf(&conf);
+    let p = plan_vm(201, &c, &resolve_all, &host());
+    let vm = p.vm.as_ref().unwrap();
+    assert!(!format!("{:?}", vm.hardware)
+        .to_lowercase()
+        .contains("vhost"));
+    let args = row(&p, "args");
+    assert_eq!(args.carry, Carry::NotCarried);
+    assert!(args.note.contains("CVE-2026-137688"), "{}", args.note);
+    assert!(
+        row(&p, "net0").note.contains("vhost-net"),
+        "{}",
+        row(&p, "net0").note
+    );
+}
+
 #[test]
 fn boot_disk_becomes_disk_zero() {
     let c = parse_conf(
