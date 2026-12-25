@@ -884,11 +884,31 @@ jobs:
           node --version
 
       - name: Download the prebuilt binaries
+        id: dl1
+        continue-on-error: true
         uses: actions/download-artifact@v3
         with:
           name: hx-bins-api
           path: hxbins-api
+      - id: dl2
+        continue-on-error: true
+        uses: actions/download-artifact@v3
+        with:
+          name: hx-bins-ws
+          path: hxbins-ws
+      # A re-run of ONE failed shard re-reads the artifacts of the same run: they are kept while any shard is red (hx-bins-cleanup) and
+      # Forgejo removes a run's artifacts only in its next cleanup pass (every 4 h) after a job is re-run. One retry for an artifact-API 500;
+      # then the step fails (a missing set means: re-run the whole run, the build jobs rebuild them).
+      - name: Download the prebuilt binaries (second attempt)
+        if: steps.dl1.outcome == 'failure' || steps.dl2.outcome == 'failure'
+        run: sleep 30
       - uses: actions/download-artifact@v3
+        if: steps.dl1.outcome == 'failure'
+        with:
+          name: hx-bins-api
+          path: hxbins-api
+      - uses: actions/download-artifact@v3
+        if: steps.dl2.outcome == 'failure'
         with:
           name: hx-bins-ws
           path: hxbins-ws
