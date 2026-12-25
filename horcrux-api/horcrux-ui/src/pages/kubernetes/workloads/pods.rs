@@ -60,15 +60,11 @@ pub fn PodsPage() -> impl IntoView {
     create_effect(move |_| {
         if auto_refresh.get() {
             load_pods();
-            set_interval_with_handle(
-                move || {
-                    if auto_refresh.get() {
-                        load_pods();
-                    }
-                },
-                std::time::Duration::from_secs(10),
-            )
-            .ok();
+            crate::poll::poll_every(std::time::Duration::from_secs(10), move || {
+                if auto_refresh.get() {
+                    load_pods();
+                }
+            });
         }
     });
 

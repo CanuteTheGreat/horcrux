@@ -16,6 +16,7 @@ pub mod api;
 mod components;
 pub mod features;
 pub mod pages;
+pub(crate) mod poll;
 pub mod titles;
 pub mod ui2;
 pub mod utils;

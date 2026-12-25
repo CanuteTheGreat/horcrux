@@ -62,8 +62,7 @@ pub fn SecretsPage() -> impl IntoView {
     });
 
     // Auto-refresh every 30 seconds
-    use leptos::set_interval;
-    set_interval(load_secrets, std::time::Duration::from_secs(30));
+    crate::poll::poll_every(std::time::Duration::from_secs(30), load_secrets);
 
     let filtered_secrets = move || {
         let query = search_query.get().to_lowercase();

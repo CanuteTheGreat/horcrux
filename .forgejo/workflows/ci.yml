@@ -363,6 +363,8 @@ jobs:
           if [ -n '${{ vars.RW_CACHE_PIN }}' ] && [ -n '${{ vars.RW_CACHE_HUB_HTTPS }}' ] && curl -fsS -m 10 -k --pinnedpubkey '${{ vars.RW_CACHE_PIN }}' 'https://${{ vars.RW_CACHE_HUB_HTTPS }}/ci/env.sh' -o /tmp/rw-cache-env.sh; then
             RW_CACHE_PIN='${{ vars.RW_CACHE_PIN }}' RW_CACHE_HUB_HTTPS='${{ vars.RW_CACHE_HUB_HTTPS }}' RW_CACHE_WANT=rust RW_CACHE_EXPORT=1 . /tmp/rw-cache-env.sh || true
           else echo "rw-build-cache: env.sh not fetched (unverified), building uncached"; fi
+          # the cache step above may have put its own RUSTC_WRAPPER in front of the big-crate lock: put the lock first again
+          bash "$GITHUB_WORKSPACE/ci/rustc-big-lock.sh" --install
       - name: Default build serves /ha/* (cluster is a default feature)
         # A default `cargo build` / the shipped image must include `cluster`,
         # else every /ha/* page says "Not available in this build".
@@ -379,6 +381,11 @@ jobs:
               exit 1
             }
           done
+
+      - name: Memory guards self-test (big-crate lock chain, "job memory limit" line)
+        run: |
+          bash ci/test-rustc-big-lock.sh
+          bash ci/test-mem-probe.sh
 
       - name: Check formatting
         run: |
@@ -491,6 +498,8 @@ jobs:
           if [ -n '${{ vars.RW_CACHE_PIN }}' ] && [ -n '${{ vars.RW_CACHE_HUB_HTTPS }}' ] && curl -fsS -m 10 -k --pinnedpubkey '${{ vars.RW_CACHE_PIN }}' 'https://${{ vars.RW_CACHE_HUB_HTTPS }}/ci/env.sh' -o /tmp/rw-cache-env.sh; then
             RW_CACHE_PIN='${{ vars.RW_CACHE_PIN }}' RW_CACHE_HUB_HTTPS='${{ vars.RW_CACHE_HUB_HTTPS }}' RW_CACHE_WANT=rust RW_CACHE_EXPORT=1 . /tmp/rw-cache-env.sh || true
           else echo "rw-build-cache: env.sh not fetched (unverified), building uncached"; fi
+          # the cache step above may have put its own RUSTC_WRAPPER in front of the big-crate lock: put the lock first again
+          bash "$GITHUB_WORKSPACE/ci/rustc-big-lock.sh" --install
       - name: Build horcrux-api server (for integration tests)
         run: |
           bash "$GITHUB_WORKSPACE/ci/mem-probe.sh" mark "Build horcrux-api server (for integration tests)"
@@ -613,6 +622,8 @@ jobs:
           if [ -n '${{ vars.RW_CACHE_PIN }}' ] && [ -n '${{ vars.RW_CACHE_HUB_HTTPS }}' ] && curl -fsS -m 10 -k --pinnedpubkey '${{ vars.RW_CACHE_PIN }}' 'https://${{ vars.RW_CACHE_HUB_HTTPS }}/ci/env.sh' -o /tmp/rw-cache-env.sh; then
             RW_CACHE_PIN='${{ vars.RW_CACHE_PIN }}' RW_CACHE_HUB_HTTPS='${{ vars.RW_CACHE_HUB_HTTPS }}' RW_CACHE_WANT=rust RW_CACHE_EXPORT=1 . /tmp/rw-cache-env.sh || true
           else echo "rw-build-cache: env.sh not fetched (unverified), building uncached"; fi
+          # the cache step above may have put its own RUSTC_WRAPPER in front of the big-crate lock: put the lock first again
+          bash "$GITHUB_WORKSPACE/ci/rustc-big-lock.sh" --install
       - name: Build the workspace test binaries
         run: |
           bash "$GITHUB_WORKSPACE/ci/mem-probe.sh" mark "Build workspace test binaries"
@@ -734,6 +745,8 @@ jobs:
           if [ -n '${{ vars.RW_CACHE_PIN }}' ] && [ -n '${{ vars.RW_CACHE_HUB_HTTPS }}' ] && curl -fsS -m 10 -k --pinnedpubkey '${{ vars.RW_CACHE_PIN }}' 'https://${{ vars.RW_CACHE_HUB_HTTPS }}/ci/env.sh' -o /tmp/rw-cache-env.sh; then
             RW_CACHE_PIN='${{ vars.RW_CACHE_PIN }}' RW_CACHE_HUB_HTTPS='${{ vars.RW_CACHE_HUB_HTTPS }}' RW_CACHE_WANT=rust RW_CACHE_EXPORT=1 . /tmp/rw-cache-env.sh || true
           else echo "rw-build-cache: env.sh not fetched (unverified), building uncached"; fi
+          # the cache step above may have put its own RUSTC_WRAPPER in front of the big-crate lock: put the lock first again
+          bash "$GITHUB_WORKSPACE/ci/rustc-big-lock.sh" --install
       - name: Verify Docker access (container tests use the real daemon)
         # Container create/list/reconcile, stack networking and the UI
         # contract test drive the runner host's real Docker daemon; fail
@@ -1442,6 +1455,8 @@ jobs:
           if [ -n '${{ vars.RW_CACHE_PIN }}' ] && [ -n '${{ vars.RW_CACHE_HUB_HTTPS }}' ] && curl -fsS -m 10 -k --pinnedpubkey '${{ vars.RW_CACHE_PIN }}' 'https://${{ vars.RW_CACHE_HUB_HTTPS }}/ci/env.sh' -o /tmp/rw-cache-env.sh; then
             RW_CACHE_PIN='${{ vars.RW_CACHE_PIN }}' RW_CACHE_HUB_HTTPS='${{ vars.RW_CACHE_HUB_HTTPS }}' RW_CACHE_WANT=rust RW_CACHE_EXPORT=1 . /tmp/rw-cache-env.sh || true
           else echo "rw-build-cache: env.sh not fetched (unverified), building uncached"; fi
+          # the cache step above may have put its own RUSTC_WRAPPER in front of the big-crate lock: put the lock first again
+          bash "$GITHUB_WORKSPACE/ci/rustc-big-lock.sh" --install
       - name: Build (features=${{ matrix.features }})
         # Deliberately NOT passing --target here even though the matrix
         # names a target triple (kept for cache-key/toolchain-install
@@ -1521,6 +1536,8 @@ jobs:
           if [ -n '${{ vars.RW_CACHE_PIN }}' ] && [ -n '${{ vars.RW_CACHE_HUB_HTTPS }}' ] && curl -fsS -m 10 -k --pinnedpubkey '${{ vars.RW_CACHE_PIN }}' 'https://${{ vars.RW_CACHE_HUB_HTTPS }}/ci/env.sh' -o /tmp/rw-cache-env.sh; then
             RW_CACHE_PIN='${{ vars.RW_CACHE_PIN }}' RW_CACHE_HUB_HTTPS='${{ vars.RW_CACHE_HUB_HTTPS }}' RW_CACHE_WANT=rust RW_CACHE_EXPORT=1 . /tmp/rw-cache-env.sh || true
           else echo "rw-build-cache: env.sh not fetched (unverified), building uncached"; fi
+          # the cache step above may have put its own RUSTC_WRAPPER in front of the big-crate lock: put the lock first again
+          bash "$GITHUB_WORKSPACE/ci/rustc-big-lock.sh" --install
       - name: Install trunk + wasm tools
         # Prebuilt binaries (`cargo install trunk` hits a lightningcss/cssparser conflict), matching
         # the container's real arch (arm64 runners also take this job). ci/install-wasm-tools.sh also
@@ -1612,6 +1629,8 @@ jobs:
           if [ -n '${{ vars.RW_CACHE_PIN }}' ] && [ -n '${{ vars.RW_CACHE_HUB_HTTPS }}' ] && curl -fsS -m 10 -k --pinnedpubkey '${{ vars.RW_CACHE_PIN }}' 'https://${{ vars.RW_CACHE_HUB_HTTPS }}/ci/env.sh' -o /tmp/rw-cache-env.sh; then
             RW_CACHE_PIN='${{ vars.RW_CACHE_PIN }}' RW_CACHE_HUB_HTTPS='${{ vars.RW_CACHE_HUB_HTTPS }}' RW_CACHE_WANT=rust RW_CACHE_EXPORT=1 . /tmp/rw-cache-env.sh || true
           else echo "rw-build-cache: env.sh not fetched (unverified), building uncached"; fi
+          # the cache step above may have put its own RUSTC_WRAPPER in front of the big-crate lock: put the lock first again
+          bash "$GITHUB_WORKSPACE/ci/rustc-big-lock.sh" --install
       - name: Install cargo-audit
         run: |
           bash "$GITHUB_WORKSPACE/ci/mem-probe.sh" mark "Install cargo-audit"
@@ -1908,6 +1927,8 @@ jobs:
           if [ -n '${{ vars.RW_CACHE_PIN }}' ] && [ -n '${{ vars.RW_CACHE_HUB_HTTPS }}' ] && curl -fsS -m 10 -k --pinnedpubkey '${{ vars.RW_CACHE_PIN }}' 'https://${{ vars.RW_CACHE_HUB_HTTPS }}/ci/env.sh' -o /tmp/rw-cache-env.sh; then
             RW_CACHE_PIN='${{ vars.RW_CACHE_PIN }}' RW_CACHE_HUB_HTTPS='${{ vars.RW_CACHE_HUB_HTTPS }}' RW_CACHE_WANT=rust RW_CACHE_EXPORT=1 . /tmp/rw-cache-env.sh || true
           else echo "rw-build-cache: env.sh not fetched (unverified), building uncached"; fi
+          # the cache step above may have put its own RUSTC_WRAPPER in front of the big-crate lock: put the lock first again
+          bash "$GITHUB_WORKSPACE/ci/rustc-big-lock.sh" --install
       - name: Build each USE-flag feature on its own
         # The Test job builds --all-features, which hides code that only
         # compiles when some *other* feature is also on. A Gentoo user can
@@ -2011,6 +2032,8 @@ jobs:
           if [ -n '${{ vars.RW_CACHE_PIN }}' ] && [ -n '${{ vars.RW_CACHE_HUB_HTTPS }}' ] && curl -fsS -m 10 -k --pinnedpubkey '${{ vars.RW_CACHE_PIN }}' 'https://${{ vars.RW_CACHE_HUB_HTTPS }}/ci/env.sh' -o /tmp/rw-cache-env.sh; then
             RW_CACHE_PIN='${{ vars.RW_CACHE_PIN }}' RW_CACHE_HUB_HTTPS='${{ vars.RW_CACHE_HUB_HTTPS }}' RW_CACHE_WANT=rust RW_CACHE_EXPORT=1 . /tmp/rw-cache-env.sh || true
           else echo "rw-build-cache: env.sh not fetched (unverified), building uncached"; fi
+          # the cache step above may have put its own RUSTC_WRAPPER in front of the big-crate lock: put the lock first again
+          bash "$GITHUB_WORKSPACE/ci/rustc-big-lock.sh" --install
       - name: Install Playwright + Chromium (background, finished before the first browser step)
         run: |
           bash "$GITHUB_WORKSPACE/ci/mem-probe.sh" mark "Install Playwright + Chromium"
@@ -2030,7 +2053,10 @@ jobs:
       - name: Build web UI and API
         run: |
           bash "$GITHUB_WORKSPACE/ci/mem-probe.sh" mark "Build web UI and API"
-          (cd horcrux-api/horcrux-ui && trunk build --offline)
+          # The browsers load the RELEASE wasm (the one that ships, ~10 MB). The dev build is 140 MB: Firefox's Web Content process
+          # reached 4.7 GiB on it while loading the dashboard pages and the UX crawl's two Firefoxes took the 7 GiB job container
+          # (kernel kills of "Web Content" 2.7 GiB and chrome-headless, 2026-12-23/24); the same pages on the release wasm: 1.1 GiB.
+          (cd horcrux-api/horcrux-ui && trunk build --release --offline)
           cargo build --all-features -p horcrux-api --bin horcrux-api
 
       - name: Wait for Playwright + Chromium

@@ -47,7 +47,7 @@ pub fn HaFailoverPage() -> impl IntoView {
         });
     };
     create_effect(move |_| load());
-    set_interval(load, std::time::Duration::from_secs(10));
+    crate::poll::poll_every(std::time::Duration::from_secs(10), load);
 
     let do_create = move |_| {
         let req = CreateClusterRequest {

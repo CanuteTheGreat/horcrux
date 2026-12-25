@@ -22,29 +22,10 @@ pub fn SystemHealthPage() -> impl IntoView {
         set_loading.set(false);
     });
 
-    // Auto-refresh every 30 seconds
-    let refresh_interval = 30000; // 30 seconds
-    create_effect(move |_| {
-        use wasm_bindgen::prelude::*;
-        use wasm_bindgen::JsCast;
-
-        let closure = Closure::wrap(Box::new(move || {
-            load_health.dispatch(());
-        }) as Box<dyn Fn()>);
-
-        // Initial load
+    // Auto-refresh every 30 seconds, ended with the page (crate::poll)
+    create_effect(move |_| load_health.dispatch(()));
+    crate::poll::poll_every(std::time::Duration::from_secs(30), move || {
         load_health.dispatch(());
-
-        // Set up interval
-        web_sys::window()
-            .unwrap()
-            .set_interval_with_callback_and_timeout_and_arguments_0(
-                closure.as_ref().unchecked_ref(),
-                refresh_interval,
-            )
-            .unwrap();
-
-        closure.forget();
     });
 
     // Helper functions

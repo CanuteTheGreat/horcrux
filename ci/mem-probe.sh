@@ -12,8 +12,8 @@
 # the linker) with its RSS. Works with cgroup v2 (private cgroupns, the
 # Docker default) and falls back to cgroup v1 counters.
 set -u
-dir=/tmp/mem-probe
-cg=/sys/fs/cgroup
+dir=${MEM_PROBE_DIR:-/tmp/mem-probe}
+cg=${MEM_PROBE_CGROUP:-/sys/fs/cgroup}   # the override is for ci/test-mem-probe.sh
 
 read_mem() {
     if [ -r "$cg/memory.current" ]; then
@@ -67,6 +67,16 @@ _loop)
             END { print top > "/dev/stdout" }' > "$dir/top"
         top=$(cat "$dir/top")
         echo "$(date +%s) ${cur:-0} ${anon:-0} ${top:-0 ?}" >> "$dir/samples"
+        # The kernel killed something in this container (its own memory limit): the victim is the biggest process, so name the
+        # largest one of the sample before the kill. `report` prints it as "job memory limit: PROGRAM, SIZE" (ci/host-oom.py reads it).
+        if [ -r "$cg/memory.events" ]; then
+            kills=$(awk '$1=="oom_kill"{print $2}' "$cg/memory.events")
+            if [ "${kills:-0}" -gt "${lastkills:-0}" ]; then
+                echo "$(date +%s) ${prevtop:-0 ?} kills=$kills" >> "$dir/oomkills"
+            fi
+            lastkills=${kills:-0}
+        fi
+        prevtop="${top:-0 ?}"
         sleep 1
     done
     ;;
@@ -130,6 +140,25 @@ EOF
     # host's docker socket are not in this cgroup, so this counts the job's own work (compilers, tests, browsers).
     if [ -r "$cg/cpu.stat" ]; then
         awk '$1=="usage_usec"{u=$2} $1=="user_usec"{us=$2} $1=="system_usec"{sy=$2} END{printf "MEM-PROBE CPU-MIN %.2f (user %.2f + system %.2f)\n", u/6e7, us/6e7, sy/6e7}' "$cg/cpu.stat"
+    fi
+    # A job the kernel cut down at its own memory limit says so in its own last lines, so nobody reads it as a flaky test
+    # (the landing train looks for this exact text: "job memory limit: PROGRAM, SIZE").
+    kills=""
+    [ -r "$cg/memory.events" ] && kills=$(awk '$1=="oom_kill"{print $2}' "$cg/memory.events")
+    if [ "${kills:-0}" -gt 0 ] 2>/dev/null; then
+        n=0
+        lim=""
+        case "$limit" in ''|*[!0-9]*) ;; *) lim="$((limit / 1073741824)) GiB" ;; esac
+        if [ -s "$dir/oomkills" ]; then
+            while read -r _ rss prog _; do
+                n=$((n + 1))
+                echo "job memory limit: ${prog#rustc:}, $(awk -v k="$rss" 'BEGIN{printf "%.1f GiB", k/1048576}')  (killed by the kernel at the job container's ${lim:+$lim }limit; not a test failure)"
+            done < "$dir/oomkills"
+        fi
+        if [ "$n" -eq 0 ]; then
+            echo "job memory limit: unknown program, size unknown  (oom_kill $kills in the job container's memory.events; not a test failure)"
+        fi
+        echo "::error::job memory limit: the kernel killed $kills process(es) of this job at its memory limit; this is not a test failure"
     fi
     ;;
 *)

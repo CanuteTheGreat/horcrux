@@ -86,15 +86,11 @@ pub fn ServicesPage() -> impl IntoView {
     create_effect(move |_| {
         if auto_refresh.get() {
             load_services();
-            set_interval_with_handle(
-                move || {
-                    if auto_refresh.get() {
-                        load_services();
-                    }
-                },
-                std::time::Duration::from_secs(15),
-            )
-            .ok();
+            crate::poll::poll_every(std::time::Duration::from_secs(15), move || {
+                if auto_refresh.get() {
+                    load_services();
+                }
+            });
         }
     });
 

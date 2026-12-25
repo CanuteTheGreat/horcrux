@@ -10,6 +10,26 @@
 # cargo runs `$RUSTC_WRAPPER [$RUSTC_WORKSPACE_WRAPPER] rustc <args>`; this script takes the lock when <args> compile one of
 # RW_BIG_CRATES (default: horcrux_api horcrux_ui; lib, bin and test targets all carry --crate-name) and then just execs.
 # Installed for every job by ci/install-rust.sh (GITHUB_ENV). Set RW_BIG_LOCK=0 to turn it off.
+#
+# The shared build cache step (rw-build-cache) exports its own RUSTC_WRAPPER (sccache) through GITHUB_ENV AFTER install-rust.sh
+# set this one, so on a job with a working cache the lock was never in the chain (Check: two clippy-drivers at once, "signal: 9",
+# 2026-12-24 run 59960). `rustc-big-lock.sh --install` (last line of every cache step) puts the lock first again and keeps the
+# cache's wrapper as RW_INNER_WRAPPER, which the lock execs in front of rustc.
+if [ "${1:-}" = "--install" ]; then
+    self="${GITHUB_WORKSPACE:-$PWD}/ci/rustc-big-lock.sh"
+    if [ -n "${GITHUB_ENV:-}" ]; then
+        # what the NEXT steps will see: the last RUSTC_WRAPPER line of $GITHUB_ENV (the cache step may have written one just now,
+        # this step's own environment does not show it), else this step's environment
+        cur="$(grep -E '^RUSTC_WRAPPER=' "$GITHUB_ENV" 2>/dev/null | tail -n1 | cut -d= -f2-)"
+        [ -z "$cur" ] && cur="${RUSTC_WRAPPER:-}"
+        if [ "$cur" != "$self" ]; then
+            [ -n "$cur" ] && echo "RW_INNER_WRAPPER=$cur" >> "$GITHUB_ENV"
+            echo "RUSTC_WRAPPER=$self" >> "$GITHUB_ENV"
+            echo "big-crate lock first in the rustc wrapper chain (inner: ${cur:-none})"
+        fi
+    fi
+    exit 0
+fi
 big="${RW_BIG_CRATES:-horcrux_api horcrux_ui}"
 if [ "${RW_BIG_LOCK:-1}" != 0 ] && command -v flock >/dev/null 2>&1; then
     prev=""
@@ -17,7 +37,7 @@ if [ "${RW_BIG_LOCK:-1}" != 0 ] && command -v flock >/dev/null 2>&1; then
         if [ "$prev" = "--crate-name" ]; then
             for c in $big; do
                 if [ "$a" = "$c" ]; then
-                    exec flock -x "${TMPDIR:-/tmp}/rw-big-crates.lock" "$@"
+                    exec flock -x "${TMPDIR:-/tmp}/rw-big-crates.lock" ${RW_INNER_WRAPPER:+"$RW_INNER_WRAPPER"} "$@"
                 fi
             done
             break
@@ -25,4 +45,4 @@ if [ "${RW_BIG_LOCK:-1}" != 0 ] && command -v flock >/dev/null 2>&1; then
         prev="$a"
     done
 fi
-exec "$@"
+exec ${RW_INNER_WRAPPER:+"$RW_INNER_WRAPPER"} "$@"

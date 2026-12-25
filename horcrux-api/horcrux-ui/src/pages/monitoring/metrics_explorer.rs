@@ -172,24 +172,14 @@ pub fn MetricsExplorerPage() -> impl IntoView {
     // Auto-refresh setup
     create_effect(move |_| {
         if auto_refresh.get() && refresh_interval.get() > 0 {
-            use wasm_bindgen::prelude::*;
-            use wasm_bindgen::JsCast;
-
-            let closure = Closure::wrap(Box::new(move || {
-                if auto_refresh.get() {
-                    execute_query.dispatch(());
-                }
-            }) as Box<dyn Fn()>);
-
-            web_sys::window()
-                .unwrap()
-                .set_interval_with_callback_and_timeout_and_arguments_0(
-                    closure.as_ref().unchecked_ref(),
-                    (refresh_interval.get() * 1000) as i32,
-                )
-                .unwrap();
-
-            closure.forget();
+            crate::poll::poll_every(
+                std::time::Duration::from_secs(refresh_interval.get().max(1) as u64),
+                move || {
+                    if auto_refresh.get() {
+                        execute_query.dispatch(());
+                    }
+                },
+            );
         }
     });
 

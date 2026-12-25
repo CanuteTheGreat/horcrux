@@ -133,28 +133,10 @@ pub fn ServicesPage() -> impl IntoView {
         );
     };
 
-    // Auto-refresh every 30 seconds
-    create_effect(move |_| {
-        use wasm_bindgen::prelude::*;
-        use wasm_bindgen::JsCast;
-
-        // Initial load
+    // Auto-refresh every 30 seconds, ended with the page (crate::poll)
+    create_effect(move |_| load_services.dispatch(()));
+    crate::poll::poll_every(std::time::Duration::from_secs(30), move || {
         load_services.dispatch(());
-
-        // Set up auto-refresh
-        let closure = Closure::wrap(Box::new(move || {
-            load_services.dispatch(());
-        }) as Box<dyn Fn()>);
-
-        web_sys::window()
-            .unwrap()
-            .set_interval_with_callback_and_timeout_and_arguments_0(
-                closure.as_ref().unchecked_ref(),
-                30000, // 30 seconds
-            )
-            .unwrap();
-
-        closure.forget();
     });
 
     view! {

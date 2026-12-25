@@ -57,15 +57,11 @@ pub fn HelmRepositoriesPage() -> impl IntoView {
     create_effect(move |_| {
         if auto_refresh.get() {
             load_repositories();
-            set_interval_with_handle(
-                move || {
-                    if auto_refresh.get() {
-                        load_repositories();
-                    }
-                },
-                std::time::Duration::from_secs(30),
-            )
-            .ok();
+            crate::poll::poll_every(std::time::Duration::from_secs(30), move || {
+                if auto_refresh.get() {
+                    load_repositories();
+                }
+            });
         }
     });
 

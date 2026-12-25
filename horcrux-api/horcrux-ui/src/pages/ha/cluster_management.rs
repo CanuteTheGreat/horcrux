@@ -279,10 +279,10 @@ pub fn ClusterManagementPage() -> impl IntoView {
         load_maint();
     });
     // Badges follow a running drain / return.
-    set_interval(load_maint, std::time::Duration::from_secs(5));
+    crate::poll::poll_every(std::time::Duration::from_secs(5), load_maint);
 
     // Auto-refresh every 60 seconds
-    set_interval(load_cluster_data, std::time::Duration::from_secs(60));
+    crate::poll::poll_every(std::time::Duration::from_secs(60), load_cluster_data);
 
     let filtered_nodes = move || {
         let query = search_query.get().to_lowercase();
