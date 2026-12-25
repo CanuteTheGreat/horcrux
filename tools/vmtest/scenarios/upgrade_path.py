@@ -399,8 +399,10 @@ def define(args):
         changed = sorted(f for f in mb if ma.get(f) != mb[f])
         m.note("user-config-created-by-update", True, ", ".join(sorted(set(ma) - set(mb))) or "none")
         m.check("no-silent-overwrite-of-user-config", not changed, "before:\n" + md_before + "after:\n" + md_after + "changed: " + ", ".join(changed))
+        # timeout: the VM default is 60 s; a dependency resolution after a big update on the TCG/loaded VM took longer (baseline run 17264, exit 124) -
+        # a harness limit, not a pending package; the assertion below is unchanged
         pend_cmd = "emerge -pvuUND --with-bdeps=y --color=n @world 2>&1 | grep '^\\[ebuild'; true"
-        pend_lines = [ln for ln in n.succeed(pend_cmd).splitlines() if ln.strip()]
+        pend_lines = [ln for ln in n.succeed(pend_cmd, timeout=900).splitlines() if ln.strip()]
         # One-time transition: an image that predates sys-apps/horcrux-gpu gets it in this very update, and its postinst then sets VIDEO_CARDS from the
         # hardware (a VM: no intel). Packages merged earlier in the same run (horcrux-video-accel) were resolved with the profile's VIDEO_CARDS, so Portage
         # lists them as a flag-change reinstall ("R", VIDEO_CARDS flags starred) that the next update performs. That is by design and is not a stuck
@@ -410,7 +412,7 @@ def define(args):
             m.note("second-pass-gpu-transition", True, "horcrux-gpu arrived with this update and changed VIDEO_CARDS; converging once:\n" + "\n".join(pend_lines)[:1500])
             rc2, log2 = bg("update3", "emerge -vuUND --with-bdeps=y --color=n @world", 3600)
             m.check("gpu-transition-converge-rc0", rc2 == 0, log2[-1500:])
-            pend_lines = [ln for ln in n.succeed(pend_cmd).splitlines() if ln.strip()]
+            pend_lines = [ln for ln in n.succeed(pend_cmd, timeout=900).splitlines() if ln.strip()]
         pend = str(len(pend_lines))
         m.check("second-pass-is-empty", pend in ("0", ""), f"{pend} packages still pending after the update")
 
