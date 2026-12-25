@@ -780,9 +780,12 @@ with sync_playwright() as pw:
                 ui.locator("input[name=mobile-data_saver_max_kbps]").dispatch_event("change")
                 ui.click("#hxc-settings-save")
                 ui.wait_for_selector("#hxc-settings-notice", timeout=10000)
+                notice = ui.inner_text("#hxc-settings-notice")
                 _, after = call("GET", "/console/settings", token=ADMIN)
-                check(after["mobile"]["touch_mode"] == "trackpad" and after["mobile"]["data_saver_max_kbps"] == 1800,
-                      "UI System > Horcrux Console > Phones and tablets saves through the API")
+                got = (after["mobile"]["touch_mode"], after["mobile"]["data_saver_max_kbps"])
+                check(got == ("trackpad", 1800),
+                      f"UI System > Horcrux Console > Phones and tablets saves through the API "
+                      f"(wanted ('trackpad', 1800), the node has {got}; the page said: {notice!r})")
                 ui.locator("#hxc-mobile").screenshot(path=f"{OUT}/ui-settings-mobile.png")
                 call("PUT", "/console/settings", dict(after, mobile=m), token=ADMIN)
             ctx.close()
