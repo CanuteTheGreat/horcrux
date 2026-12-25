@@ -12,6 +12,9 @@ on:
       - '.forgejo/workflows/fuzz.yml'
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   fuzz:
     runs-on: linux-any
