@@ -1463,10 +1463,14 @@ class Installer:
         uefi-usb). Settle udev, re-read the table and retry; the last retry re-makes the (empty, new) ESP. A device that stays
         unmountable still fails the install, with blkid + dmesg in the log."""
         mnt = self.target + "/boot/efi"
+        # Load vfat explicitly and show why if that fails: mount(8) only autoloads it through the kernel's request_module, and a
+        # silent failure there looks like "wrong fs type" with no FAT line in dmesg (kde-systemd nightly 61205).
+        self.run("grep -qw vfat /proc/filesystems || modprobe -v vfat", check=False)
         for n in range(1, attempts + 1):
             if self.run(["mount", dev, mnt], check=False) == 0:
                 return
-            self.run("blkid " + dev + "; dmesg | tail -n 12", check=False)
+            self.run("blkid " + dev + "; grep -w vfat /proc/filesystems || echo 'vfat NOT registered'; lsmod | grep -i fat; "
+                     "uname -r; ls /lib/modules; modprobe -v vfat; dmesg | tail -n 12", check=False)
             if n == attempts:
                 break
             self.run("udevadm settle --timeout=20 || true", check=False)
