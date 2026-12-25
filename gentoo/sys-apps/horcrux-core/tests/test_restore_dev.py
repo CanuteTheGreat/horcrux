@@ -158,6 +158,84 @@ class T(unittest.TestCase):
             self.assertIn("--usepkgonly", cmds[0])
             self.assertEqual(cmds[0][-1], "=net-libs/nghttp3-1.18.1")        # the newest build that still provides the soname the consumer needs
 
+    def test_ctg_published_and_binary_plan_lines(self):
+        m = load()
+        with tempfile.TemporaryDirectory() as r:
+            for host, lane, body in (("binhost.errant.solutions", "amd64/openrc", "CPV: dev-libs/cowsql-1.15.9\nBUILD_TIME: 1\n\nCPV: sys-apps/foo-2-r1\n"),
+                                     ("distfiles.gentoo.org", "releases/amd64/binpackages/23.0/x86-64", "CPV: dev-libs/official-1.0\n")):
+                d = os.path.join(r, "var/cache/edb/binhost", host, lane)
+                os.makedirs(d)
+                open(os.path.join(d, "Packages"), "w").write(body)
+            self.assertEqual(m.ctg_published(r), {"dev-libs/cowsql", "sys-apps/foo"})            # the official binhost's index does not count
+        plan = ("[binary    gU ~] dev-libs/cowsql-1.15.10-1::gentoo [1.15.9::gentoo] USE=\"-test\" 130 KiB\n"
+                "[binary  N g   ] dev-ruby/pp-0.6.3-r1-1::gentoo  USE=\"-doc\" 40 KiB\n[ebuild  N     ] app-misc/x-1::gentoo\n")
+        self.assertEqual(m.plan_binary_cpvs(plan), ["dev-libs/cowsql-1.15.10", "dev-ruby/pp-0.6.3-r1"])      # build numbers dropped, -rN kept
+
+    def _main_run(self, m, r, plan, deps, commands, with_binary=True):
+        def run(cmd, **kwargs):
+            commands.append(cmd)
+            if "@world" in cmd:
+                return subprocess.CompletedProcess(cmd, 0, plan)
+            if "--pretend" in cmd:      # what the binhost has a binary for
+                return subprocess.CompletedProcess(cmd, 0, "".join(f"[binary  N     ] {a.split(':')[0]}-1.0-1::gentoo\n" for a in cmd if "/" in a and not a.startswith("-") and a != "@world") if with_binary else "")
+            return subprocess.CompletedProcess(cmd, 0, "")
+        with patch.object(m, "portage_deps", return_value=lambda x: deps.get(x, set())), patch.object(m.subprocess, "run", run):
+            return m.main(["--root", r, "--quiet", "--strict"])
+
+    def test_package_our_binhost_publishes_counts_as_a_source_build(self):
+        """nightly 60222: the binhost front end answered 530, so cowsql (published there) was compiled on the slimmed image and failed on raft.h:
+        the headers of what it needs are restored while the binary is still planned"""
+        m = load()
+        with tempfile.TemporaryDirectory() as r:
+            pkg(r, "dev-libs", "raft-0.22.1", ["obj /usr/lib64/pkgconfig/raft.pc abc 1\n", "sym /usr/lib64/libraft.so -> libraft.so.2 1\n"])        # slimmed: no /usr/include
+            idx = os.path.join(r, "var/cache/edb/binhost/binhost.errant.solutions/amd64/openrc")
+            os.makedirs(idx)
+            open(os.path.join(idx, "Packages"), "w").write("CPV: dev-libs/cowsql-1.15.9\n")
+            plan = "[binary    gU ~] dev-libs/cowsql-1.15.10-1::gentoo [1.15.9::gentoo] USE=\"-test\" 130 KiB\n"
+            cmds = []
+            self._main_run(m, r, plan, {"dev-libs/cowsql-1.15.10": {"dev-libs/raft"}}, cmds)
+            restore = [c for c in cmds if "@world" not in c and "--pretend" not in c]
+            self.assertEqual(len(restore), 1)
+            self.assertIn("dev-libs/raft", restore[0])
+            # a binary our binhost does not publish (the official one) is not counted
+            os.remove(os.path.join(idx, "Packages")); open(os.path.join(idx, "Packages"), "w").write("CPV: dev-libs/other-1\n")
+            cmds = []
+            self._main_run(m, r, plan, {"dev-libs/cowsql-1.15.10": {"dev-libs/raft"}}, cmds)
+            self.assertEqual([c for c in cmds if "@world" not in c and "--pretend" not in c], [])
+
+    def test_the_tools_own_source_build_has_its_dependencies(self):
+        """nightly 60222: evolution-data-server was compiled with --nodeps (no cmake), mutter likewise (no graphene): the gnome-shell build after them found no
+        clutter/clutter.h. The fallback build resolves dependencies and build dependencies and is never --nodeps"""
+        m = load()
+        with tempfile.TemporaryDirectory() as r:
+            pkg(r, "gnome-extra", "evolution-data-server-3.60.2", ["obj /usr/lib64/pkgconfig/camel-1.2.pc abc 1\n"])
+            plan = ("[ebuild  r  U  ] gnome-extra/evolution-data-server-3.62.1:0/68::gentoo [3.60.2:0/67::gentoo]\n"
+                    "[ebuild  rR    ] gnome-base/gnome-shell-50.6::gentoo\n")
+            cmds = []
+            self._main_run(m, r, plan, {"gnome-base/gnome-shell-50.6": {"gnome-extra/evolution-data-server"}}, cmds, with_binary=False)
+            builds = [c for c in cmds if "@world" not in c and "--pretend" not in c and "gnome-extra/evolution-data-server" in c]
+            self.assertEqual(len(builds), 1, cmds)
+            self.assertNotIn("--nodeps", builds[0])
+            self.assertIn("--with-bdeps=y", builds[0])
+            self.assertNotIn("--usepkgonly", builds[0])
+
+    def test_consumer_reinstall_never_compiles(self):
+        """repair step 2 reinstalls the consumers with --nodeps: binaries only (vte, thermald and gnome-console were compiled without dependencies)"""
+        m = load()
+        with tempfile.TemporaryDirectory() as r:
+            os.makedirs(os.path.join(r, "usr/lib64"))
+            pkg(r, "gui-libs", "vte-0.84.1", ["obj /usr/lib64/libvte-2.91-gtk4.so.0 abc 1\n"])
+            open(os.path.join(r, "var/db/pkg/gui-libs/vte-0.84.1/NEEDED.ELF.2"), "w").write("X86_64;/usr/lib64/libvte-2.91-gtk4.so.0;libvte-2.91-gtk4.so.0;;libcairo.so.2\n")
+            cmds = []
+            def run(cmd, **kwargs):
+                cmds.append(cmd)
+                return subprocess.CompletedProcess(cmd, 0, "")
+            with patch.object(m.subprocess, "run", run):
+                m.main(["--root", r, "--quiet"])
+            consumer = [c for c in cmds if "gui-libs/vte" in c and "--nodeps" in c]
+            self.assertTrue(consumer, cmds)
+            self.assertIn("--usepkgonly", consumer[0])
+
 
 if __name__ == "__main__":
     unittest.main()

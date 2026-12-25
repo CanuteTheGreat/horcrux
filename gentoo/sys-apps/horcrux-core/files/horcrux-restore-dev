@@ -13,6 +13,12 @@ This tool puts the missing headers back, and only where the coming update needs 
   3. who    candidates = installed packages that ship a development interface (.pc file, unversioned lib*.so link) but no /usr/include
             entry in their package database record, plus the names in /usr/share/horcrux/pruned-dev.list when the image carries one;
   4. restore `emerge --oneshot --nodeps --usepkg --getbinpkg --keep-going` of the needed candidates (the binhost binary has the files).
+A source build this tool has to do itself (no binary anywhere) runs WITH its dependencies and build dependencies and never with --nodeps: a
+--nodeps compile of evolution-data-server had no cmake, mutter no graphene, vte no cairo (upgrade-path nightly 60222), failed, and left the
+headers the plan's later builds (gnome-shell: clutter/clutter.h) needed unrestored.
+The plan only shows what Portage would compile NOW. A package our own binhost (binhost.errant.solutions) publishes is compiled the moment that
+host answers 5xx for its index (nightly 60222: HTTP 530 for minutes, cowsql compiled on the slimmed image and died on raft.h), so the headers of
+what those packages need are restored as well.
 A package re-merged this way keeps its headers from then on, so a second run finds nothing to do. Nothing else is touched, nothing is
 rebooted, and the tool never fails the caller (exit 0) unless --strict.
 
@@ -146,6 +152,33 @@ def binary_atoms(text):
     return res
 
 
+CTG_BINHOST_DIRS = ("binhost.errant.solutions", "binhost.canutethegreat.com", "backblazeb2.com")      # the cache directories (var/cache/edb/binhost/<host>/...) of our own binhost, current and retired names
+
+
+def ctg_published(root):
+    """{cat/pkg} our own binhost's cached indexes list (any version): packages that Portage compiles instead the moment the binhost cannot be read"""
+    out = set()
+    for dp, _dirs, files in os.walk(os.path.join(root, "var/cache/edb/binhost")):
+        if "Packages" not in files or not any(h in dp for h in CTG_BINHOST_DIRS):
+            continue
+        with open(os.path.join(dp, "Packages"), errors="replace") as f:
+            for ln in f:
+                if ln.startswith("CPV: "):
+                    out.add(re.sub(r"-\d[^/]*$", "", ln[5:].strip()))
+    return out
+
+
+def plan_binary_cpvs(text):
+    """cat/pkg-ver of every `[binary` line of an `emerge -pq` listing"""
+    res = []
+    for ln in text.splitlines():
+        m = re.match(r"\[binary[^\]]*\]\s+(\S+?)(?::\S+)?(?:\s|$)", ln)
+        if m:
+            # a binary package is listed with its build number (dev-libs/cowsql-1.15.10-1): the tree knows only the version
+            res.append(re.sub(r"(?<=\d)-\d+$", "", re.sub(r"::.*$", "", m.group(1))))
+    return res
+
+
 def needed(cands, builds, deps_of):
     """candidates among the dependencies of `builds`, found by walking the whole dependency graph (virtuals such as virtual/libudev and
     ordinary libraries are walked through, since a header of a candidate is reached through them). deps_of(cpv_or_cp) -> set of cp"""
@@ -267,7 +300,8 @@ def repair_consumers(fix, say, root, a_root):
         say("missing " + ", ".join(sorted(miss)) + ": installing " + " ".join(sorted(set(prov.values()))))
         subprocess.run(base + ["--nodeps", "--usepkgonly"] + sorted(set(prov.values())))
     if left():
-        subprocess.run(base + ["--nodeps"] + [a2 for cp in fix for a2 in slot_atoms(a_root, cp)])
+        # binaries only: a consumer with no binary would be COMPILED here without a single dependency (vte: no cairo, thermald: no libevdev) and fail
+        subprocess.run(base + ["--nodeps", "--usepkgonly"] + [a2 for cp in fix for a2 in slot_atoms(a_root, cp)])
     if left():
         say("still broken after the provider and consumer reinstall, trying the consumers with their dependencies: " + " ".join(sorted(left())))
         subprocess.run(base + ["--usepkgonly"] + [a2 for cp in sorted(left()) for a2 in slot_atoms(a_root, cp)])
@@ -357,9 +391,11 @@ def main(argv=None):
                 say("the update does not resolve yet (nothing to base the restore on): skipped")
                 return 0
             builds = plan_source_builds(p.stdout)
-            want = needed(cands, builds, portage_deps()) if builds else set()
-            order = [re.sub(r"-\d[^/]*$", "", b) for b in builds]       # the plan's merge order
-            say(f"{len(builds)} source build(s) planned, {len(want)} of {len(cands)} slimmed package(s) needed")
+            ours = ctg_published(a.root)
+            at_risk = [b for b in plan_binary_cpvs(p.stdout) if re.sub(r"-\d[^/]*$", "", b) in ours and re.sub(r"-\d[^/]*$", "", b) not in {re.sub(r"-\d[^/]*$", "", x) for x in builds}]
+            want = needed(cands, builds + at_risk, portage_deps()) if (builds or at_risk) else set()
+            order = [re.sub(r"-\d[^/]*$", "", b) for b in builds]       # the plan's merge order (only the real source builds are built here)
+            say(f"{len(builds)} source build(s) planned (+ {len(at_risk)} from our binhost that Portage compiles when it cannot read its index), {len(want)} of {len(cands)} slimmed package(s) needed")
         if not want:
             return 0
         # only what the binhost has a binary for: a missing binary would be a source build of its own, without its dependencies' headers
@@ -388,9 +424,11 @@ def main(argv=None):
             if p.returncode != 0:
                 say(f"emerge returned {p.returncode}")
                 rc = p.returncode
+        # with its dependencies (binaries where the binhosts have them) and its build dependencies: never --nodeps (see the top of this file)
+        full = ["emerge", "--oneshot", "--usepkg", "--getbinpkg", "--with-bdeps=y", "--keep-going", "--color=n", "--nospinner", "--quiet-build=y"]
         for cp in src:
-            say(f"no binary for {cp}: building it now (its headers are needed by a package built earlier)")
-            p = subprocess.run(base + ["--quiet-build=y"] + slot_atoms(a_root, cp))
+            say(f"no binary for {cp}: building it now with its dependencies (its headers are needed by a package built earlier)")
+            p = subprocess.run(full + slot_atoms(a_root, cp))
             if p.returncode != 0:
                 say(f"{cp}: emerge returned {p.returncode}")
                 rc = p.returncode
