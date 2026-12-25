@@ -93,6 +93,36 @@ def unpack(api, art, dest):
         os.unlink(tmp)
 
 
+def check_parts(api, a, imgs):
+    """reuse_shards: the shards NOT re-run must already be green in an earlier run of the SAME handoff (the source run itself or a reuse run of it)"""
+    nmap = dict(x.split("=") for x in a.nshards_map.split(",") if "=" in x)
+    if not (a.parts_run and a.shards and imgs and imgs[0] in nmap):
+        die("reuse_shards needs reuse_parts_run and a known image")
+    a.nshards = int(nmap[imgs[0]])
+    if len(imgs) != 1:
+        die("reuse_shards works on one image at a time")
+    img = imgs[0]
+    pr = run_info(api, a.parts_run)
+    if a.parts_run != a.run and not (pr.get("title") or "").startswith(f"Live ISO reuse of run {a.run} ({img})"):
+        die(f"parts run {a.parts_run} is not a reuse run of run {a.run} for {img} (title '{pr.get('title')}')")
+    rerun = {int(x) for x in re.split(r"[,\s]+", a.shards) if x}
+    if not rerun or any(k < 1 or k > a.nshards for k in rerun):
+        die(f"shards '{a.shards}' out of range 1..{a.nshards}")
+    arts = artifacts(api, a.parts_run)
+    for k in range(1, a.nshards + 1):
+        if k in rerun:
+            continue
+        nm = f"{img}-p-t{k}"
+        if nm not in arts:
+            die(f"parts run {a.parts_run} has no unexpired artifact '{nm}' (shard {k} not green there or expired)")
+        with tempfile.TemporaryDirectory() as t:
+            unpack(api, arts[nm], t)
+            js = [os.path.join(dp, f) for dp, _, fs in os.walk(t) for f in fs if f == f"phase-t{k}.json"]
+            if not js or json.load(open(js[0])).get("result") != "pass":
+                die(f"{nm} of run {a.parts_run} did not pass")
+    print(f"ok: shards {sorted(set(range(1, a.nshards + 1)) - rerun)} of {img} are green in run {a.parts_run}")
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("cmd", choices=["check", "fetch"])
@@ -101,6 +131,9 @@ def main():
     p.add_argument("--name")
     p.add_argument("--dest")
     p.add_argument("--api")
+    p.add_argument("--parts-run", default="", help="check: run whose green test shards stand in for the shards that are not re-run")
+    p.add_argument("--shards", default="", help="check: comma list of the shard numbers that ARE re-run (the others come from --parts-run)")
+    p.add_argument("--nshards-map", default="", help="check: img=count,... (from the generator)")
     a = p.parse_args()
     api = base(a)
     r = run_info(api, a.run)
@@ -127,6 +160,8 @@ def main():
             ph = json.load(open(js[0]))
             if ph.get("result") != "pass":
                 die(f"{img}: the build phase of run {a.run} did not pass ({ph.get('failed_step')})")
+    if a.parts_run or a.shards:
+        check_parts(api, a, imgs)
     print(f"ok: run {a.run} (main nightly, build commit {r['commit_sha']}) has green handoffs for: {' '.join(imgs)}")
     if os.environ.get("GITHUB_OUTPUT"):
         with open(os.environ["GITHUB_OUTPUT"], "a") as f:

@@ -50,14 +50,18 @@ class T(unittest.TestCase):
     def setUpClass(cls):
         good = {"workflow_id": "live-iso-nightly.yml", "prettyref": "main", "trigger_event": "schedule", "commit_sha": SHA}
         H.runs = {"1": good, "2": dict(good, workflow_id="live-iso.yml"), "3": dict(good, prettyref="fix/x"),
-                  "4": dict(good, trigger_event="push"), "5": dict(good, commit_sha="abc"), "6": good}
+                  "4": dict(good, trigger_event="push"), "5": dict(good, commit_sha="abc"), "6": good,
+                  "7": dict(good, title="Live ISO reuse of run 1 (server-openrc-x86_64)"), "8": dict(good, title="Live ISO reuse of run 9 (server-openrc-x86_64)")}
         ok = zip_bytes({"phase-build.json": json.dumps({"result": "pass"})})
         bad = zip_bytes({"phase-build.json": json.dumps({"result": "fail", "failed_step": "size"})})
         H.arts = {"1": [art(10, "server-openrc-x86_64-handoff"), art(11, "server-openrc-x86_64-p-build"),
                         art(12, "xfce-openrc-x86_64-handoff", True), art(13, "xfce-openrc-x86_64-p-build"),
                         art(14, "kde-openrc-x86_64-handoff"), art(15, "kde-openrc-x86_64-p-build")],
-                  "6": []}
-        H.blobs = {11: ok, 13: ok, 15: bad, 10: zip_bytes({"handoff.tar": "x"})}
+                  "6": [],
+                  "7": [art(20, "server-openrc-x86_64-p-t1"), art(21, "server-openrc-x86_64-p-t3"), art(22, "server-openrc-x86_64-p-t4"), art(23, "server-openrc-x86_64-p-t5")],
+                  "8": [art(20, "server-openrc-x86_64-p-t1")]}
+        pt = lambda k, r: zip_bytes({f"phase-t{k}.json": json.dumps({"result": r})})
+        H.blobs = {20: pt(1, "pass"), 21: pt(3, "pass"), 22: pt(4, "fail"), 23: pt(5, "pass"), 11: ok, 13: ok, 15: bad, 10: zip_bytes({"handoff.tar": "x"})}
         cls.srv = http.server.HTTPServer(("127.0.0.1", 0), H)
         threading.Thread(target=cls.srv.serve_forever, daemon=True).start()
         cls.api = f"http://127.0.0.1:{cls.srv.server_port}"
@@ -99,6 +103,20 @@ class T(unittest.TestCase):
         d = tempfile.mkdtemp()
         r, _ = self.run_("fetch", "--run", "1", "--name", "kde-openrc-x86_64-p-build", "--dest", d)
         self.assertEqual(r.returncode, 0, r.stderr); self.assertTrue(os.path.exists(d + "/phase-build.json"))
+
+    NM = "server-openrc-x86_64=5"
+
+    def test_shards_from_a_reuse_run(self):
+        # shard 2 re-run; 1,3,4,5 must be green in run 7 (4 is red there: refused), then shard 4 re-run too: accepted
+        self.refused("did not pass", "check", "--run", "1", "--only", "server-openrc-x86_64", "--shards", "2", "--parts-run", "7", "--nshards-map", self.NM)
+        r, o = self.run_("check", "--run", "1", "--only", "server-openrc-x86_64", "--shards", "2,4", "--parts-run", "7", "--nshards-map", self.NM)
+        self.assertEqual(r.returncode, 0, r.stderr); self.assertIn("reuse_sha=", o)
+
+    def test_parts_of_a_foreign_run_refused(self):
+        self.refused("is not a reuse run of run 1", "check", "--run", "1", "--only", "server-openrc-x86_64", "--shards", "2", "--parts-run", "8", "--nshards-map", self.NM)
+
+    def test_missing_part_refused(self):
+        self.refused("no unexpired artifact", "check", "--run", "1", "--only", "server-openrc-x86_64", "--shards", "2", "--parts-run", "1", "--nshards-map", self.NM)
 
     def test_fetch_unpacks(self):
         d = tempfile.mkdtemp()
