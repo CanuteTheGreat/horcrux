@@ -17,6 +17,10 @@ command_args="daemon ${RUSTINION_DAEMON_ARGS}"
 command_user="root"
 respawn_delay=30
 respawn_max=0
+# A stop must END the agent. A hung agent ignores SIGTERM (2026-12-25, wx-commerce: the agent froze on its own
+# log pipe, `rc-service rustinion restart` left it alive and started a second one next to it): ask nicely, then
+# SIGKILL, and `stop_post` below makes sure nothing of this service survives before a start can run.
+retry="SIGTERM/30/SIGKILL/10"
 export RUST_LOG="${RUST_LOG:-info}"
 
 depend() {
@@ -29,3 +33,14 @@ depend() {
 # (lab 2026-11-06: crash.log hourly, last full report 38 h old on a Portage-owned agent).
 output_log="/var/log/rustinion.log"
 error_log="/var/log/rustinion.log"
+
+# Whatever survived the stop (the supervisor gave up, or a hung agent ignored the signals) is killed here: a restart
+# must never leave the old agent running next to the new one.
+stop_post() {
+	local pids
+	pids=$(pgrep -f "^${command} daemon" 2>/dev/null) || return 0
+	[ -n "${pids}" ] || return 0
+	ewarn "rustinion: killing agent process(es) that survived the stop: ${pids}"
+	kill -KILL ${pids} 2>/dev/null
+	return 0
+}
