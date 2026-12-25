@@ -28,7 +28,7 @@ HOMEPAGE="https://github.com/CanuteTheGreat/horcrux"
 # installed. The plain 0.1.0 stays as the fallback for a tree without a stamped ebuild (image builds from a local tarball).
 # The two HORCRUX_MANAGER_SHA256_* values are filled in by the bump script (empty here): a tarball FETCHED by URL must match the build
 # this version was cut for (a replaced daily asset fails loudly instead of installing under the wrong version).
-HORCRUX_MANAGER_SHA256_x86_64="f45fd0b8cdb38c1676b1b5a5c9f635925b70dad21baa462b631d79a2777c018d"
+HORCRUX_MANAGER_SHA256_x86_64="fedeb9ccc0ec45de619ff6242a4f29e37fdebf914eb42d57c67b24505e3cf4d4"
 HORCRUX_MANAGER_SHA256_aarch64="1b91c7bb60fa48219d4d5c0a8d65a0de0fb119c8a2ab7efdd2d3fef9eaf7d748"
 RESTRICT="network-sandbox mirror strip"    # tarball fetch at src_unpack; the binaries are already stripped/cross built
 LICENSE="GPL-2"
@@ -185,10 +185,30 @@ pkg_postinst() {
 	if [[ -L ${rl}/horcrux-api && ! -e ${rl}/horcrux-guests && -e ${EROOT}/etc/init.d/horcrux-guests ]]; then
 		ln -s /etc/init.d/horcrux-guests "${rl}/horcrux-guests" && elog "horcrux-guests enabled in the default runlevel (the manager is)"
 	fi
-	elog "Horcrux manager installed. It is NOT started by default on a desktop edition (the server profile enables it):"
-	elog "  rc-update add libvirtd default; rc-update add horcrux-api default; rc-service horcrux-api start    # web UI https://<host> (ports 443 and 80; Settings > Web listeners)"
-	elog "Web UI login: sign in with a SYSTEM user (PAM service /etc/pam.d/horcrux) who is in the horcrux-admin or wheel group; there is no 'admin' account."
-	elog "  gpasswd -a <user> horcrux-admin     # on every node: each node authenticates against its own users (or a shared SSSD/LDAP directory)"
-	elog "  root cannot log in to the web UI unless [auth] allow_root = true in /etc/horcrux/config.toml; see docs/WEB-LOGIN-PAM.md"
-	elog "MIGRATION: old Horcrux-only accounts keep working for this release (read-only); the legacy 'admin' is disabled by the first PAM administrator login."
+	# Messages. An update never enables or disables the manager and says nothing about starting it. Whether the manager is enabled is read from
+	# the init system's own state: OpenRC runlevel symlink, or the systemd multi-user.target.wants link.
+	local enabled=no first=no v
+	[[ -L ${rl}/horcrux-api || -L ${EROOT}/etc/systemd/system/multi-user.target.wants/horcrux-api.service ]] && enabled=yes
+	[[ -z ${REPLACING_VERSIONS} ]] && first=yes
+	# MIGRATION applies only to a host coming from a release that still had the Horcrux-only accounts (before PAM logins).
+	local migrate=no
+	for v in ${REPLACING_VERSIONS}; do
+		ver_test ${v} -lt 0.1.0_p202611122159 && migrate=yes
+	done
+	if [[ ${first} == yes && ${enabled} == no ]]; then
+		elog "The Horcrux manager is installed but turned off. A personal computer should not offer a web admin page to its network unless the owner wants that."
+		if [[ -d ${EROOT}/run/systemd/system ]] || ! [[ -x ${EROOT}/sbin/openrc ]]; then
+			elog "To turn it on: systemctl enable --now libvirtd horcrux-api    # then https://<host> (ports 443 and 80; Settings > Web listeners)"
+		else
+			elog "To turn it on: rc-update add libvirtd default; rc-update add horcrux-api default; rc-service horcrux-api start    # then https://<host> (ports 443 and 80; Settings > Web listeners)"
+		fi
+	fi
+	if [[ ${first} == yes || ${migrate} == yes ]]; then
+		elog "Web UI login: sign in with a SYSTEM user (PAM service /etc/pam.d/horcrux) who is in the horcrux-admin or wheel group; there is no 'admin' account."
+		elog "  gpasswd -a <user> horcrux-admin     # on every node: each node authenticates against its own users (or a shared SSSD/LDAP directory)"
+		elog "  root cannot log in to the web UI unless [auth] allow_root = true in /etc/horcrux/config.toml; see docs/WEB-LOGIN-PAM.md"
+	fi
+	if [[ ${migrate} == yes ]]; then
+		elog "MIGRATION: old Horcrux-only accounts keep working for this release (read-only); the legacy 'admin' is disabled by the first PAM administrator login."
+	fi
 }
