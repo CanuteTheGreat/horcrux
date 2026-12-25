@@ -43,6 +43,8 @@ def check_text(text, name="<text>"):
             at = i + uses[0] + 1
             if not ret:
                 bad.append(f"{name}:{at}: upload-artifact step without retention-days")
+            elif len(ret) > 1:  # two fixes added the key at once on 2026-12-25: a duplicate key makes the whole workflow invalid, it never runs
+                bad.append(f"{name}:{at}: retention-days is set {len(ret)} times in one step (duplicate key: the workflow cannot be parsed)")
             else:
                 val = ret[0].split(":", 1)[1].split("#")[0].strip().strip("'\"")
                 if re.fullmatch(r"\d+", val) and not 1 <= int(val) <= MAX_DAYS:
@@ -60,6 +62,7 @@ def selftest():
     named = "      - name: Up\n        if: always()\n        uses: actions/upload-artifact@v3\n        with:\n          name: x\n          path: |\n            a\n            b\n"
     assert len(check_text(named)) == 1 and ":3:" in check_text(named)[0]
     assert not check_text(named + "          retention-days: 7\n")
+    assert len(check_text(ok + "          retention-days: 3   # again\n")) == 1
     # a retention-days of the NEXT step must not satisfy this one
     two = named + "      - uses: actions/upload-artifact@v3\n        with:\n          retention-days: 1\n"
     assert len(check_text(two)) == 1
