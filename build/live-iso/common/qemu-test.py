@@ -2299,9 +2299,10 @@ class Runner:
                             "sshd -T 2>/dev/null | grep -i '^banner '; qfile -q /etc/issue.net /usr/libexec/horcrux-motd", timeout=60)
                 o = o if isinstance(o, str) else str(o)
                 motd = o.split("MOTD-BEGIN", 1)[-1].split("MOTD-END", 1)[0]
+                # the web address line: a fresh install listens on 443 and the motd then prints no port (86d72bf8); any other port is printed (an upgraded node's 8006)
                 banner_ok = "Authorized use only. Activity on this system is logged and monitored." in o.split("ISSUE-BEGIN", 1)[-1].split("ISSUE-END", 1)[0]
                 good = banner_ok and re.search(r"(?im)^\s*banner\s+/etc/issue\.net\s*$", o) is not None and "sys-apps/horcrux-motd" in o \
-                    and re.search(r"Horcrux \S+", motd) and re.search(r"Role\s*:\s*(hypervisor|node)", motd) and "https://" in motd and re.search(r"https://\S+:\d+", motd) \
+                    and re.search(r"Horcrux \S+", motd) and re.search(r"Role\s*:\s*(hypervisor|node)", motd) and re.search(r"Web UI\s*:\s*https://[A-Za-z0-9][A-Za-z0-9.-]*(:\d+)?/?(\s|$)", motd) \
                     and not re.search(r"live-installer|passwordless|sshd is OFF|Install to disk|<this-ip>", o)
                 self.step("installed-motd-and-ssh-banner-are-product-owned", bool(good), re.sub(r"\s+", " ", o)[:200])
             if a.flow == "gui":
