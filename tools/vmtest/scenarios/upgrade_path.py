@@ -143,6 +143,8 @@ def define(args):
             time.sleep(300)
         m.note("binhost-ready-before-sync", not behind, json.dumps({k: {"complete": (v or {}).get("complete"), "tree_epoch": (v or {}).get("tree_epoch"), "published_utc": (v or {}).get("published_utc")} for k, v in st.items()}) + f" upstream tree {want}")
 
+        index_down = []     # set when the binhost index stayed unreadable after retries
+
         def settle(tag):
             """plan the update and judge its source builds. LAG (the binhosts do not carry the version yet): wait for them, bounded, re-syncing the tree when a binhost
             is already AHEAD of it. REAL (the exact version is published but Portage compiles it): never waited out. Returns (rc, plan, classification|None)"""
@@ -159,12 +161,20 @@ def define(args):
                 rc, plan = bg(f"{tag}" if k == 1 else f"{tag}-r{k}", PLAN_CMD, 1500)
                 if rc != 0:
                     return rc, plan, None
-                try:
-                    texts = [bh.http_get(u).decode("utf8", "replace") for u in guest_index_urls()]
-                    idx = [bh.parse_index(t) for t in texts]
-                    idxu = [bh.parse_index_use(t) for t in texts]
-                except Exception as e:  # noqa: BLE001
-                    m.note(f"binhost-index-unreadable-{tag}", False, repr(e))
+                err = None
+                for attempt in range(6):    # the binhost front end answers 5xx (e.g. 530) for minutes at times (nightly 60222): that is not a verdict on the update
+                    try:
+                        texts = [bh.http_get(u).decode("utf8", "replace") for u in guest_index_urls()]
+                        idx = [bh.parse_index(t) for t in texts]
+                        idxu = [bh.parse_index_use(t) for t in texts]
+                        err = None
+                        break
+                    except Exception as e:  # noqa: BLE001
+                        err = e
+                        m.note(f"binhost-index-unreadable-{tag}-{attempt + 1}", False, repr(e))
+                        time.sleep(120)
+                if err is not None:
+                    index_down.append(repr(err))
                     return rc, plan, None
                 arriving, arriving_raw = [], {}
                 for cp in sorted({bh.split_cpv(c)[0] for c, r in bh.plan_source_cpvs(plan) if r == "horcrux"}):
@@ -314,6 +324,8 @@ def define(args):
             problems = judge(plan) if rc == 0 else ["plan rc=%d" % rc]
         m.check("plan-resolves-rc0", rc == 0, plan[-1800:])
         m.check("plan-no-blocker-keyword-or-use-step", not problems, ", ".join(problems) + "\n" + plan[-1800:])
+        # the test cannot judge the plan's source builds without the index: an unreadable binhost is the binhost's fault, never a silent pass
+        m.check("binhost-index-readable", not index_down, "CAUSE=binhost-lag: the binhost index stayed unreadable after retries: " + "; ".join(index_down) + "\n" + plan[-800:])
         if cls is not None:
             # REAL: the exact version is published by a binhost this system uses, yet Portage compiles it (USE or keyword mismatch). Never waited out.
             m.check("no-source-build-of-a-published-binary", not cls["real"], "CAUSE=real: " + ", ".join(cls["real"]) + "\n" + plan[-1500:])
