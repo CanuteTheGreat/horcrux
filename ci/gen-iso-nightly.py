@@ -244,6 +244,8 @@ def render():
 # Red nightly: the run goes red, ci-red-tracker (scheduled runs on main) opens/refreshes its entry; releases are blocked by ci/iso-nightly-gate.sh release.
 # Shape per image (2026-12-07, iso-speed): build job -> N parallel QEMU test shards (ci-run.sh PHASE=test SHARD=i/N, balanced by estimated cost) -> publish job (merges the shards, fails when any planned test did not run, then SBOM/sign/publish).\n# The ISO travels as a 1-day artifact. Slots: a variant holds one runner for its build, then up to N for its shards.
 name: Live ISO nightly (all variants)
+# reuse runs carry a distinct title so the no-stacking gate (ci/iso-nightly-gate.sh) does not count them as a build in flight
+run-name: ${{{{ github.event.inputs.reuse_run != '' && format('Live ISO reuse of run {{0}} ({{1}})', github.event.inputs.reuse_run, github.event.inputs.only) || 'Live ISO nightly (all variants)' }}}}
 
 on:
   schedule:
