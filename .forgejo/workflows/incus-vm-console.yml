@@ -93,6 +93,9 @@ jobs:
           # SIGKILLed it (exit 137, run 17192 after 6.5 min) although the same code built fine in run 17161. Retry the
           # build once (the cargo cache is warm then), never anything else: any other failure is a real one.
           set -o pipefail
+          # The dev wasm of horcrux-ui carries DWARF (140 MB wasm, see 7382736e); rustc needed more than the 7 GiB job limit for it
+          # and was SIGKILLed on both tries (exit 137, run 17533). No debuginfo: nothing in this job reads it.
+          export CARGO_PROFILE_DEV_DEBUG=0
           cd horcrux-api/horcrux-ui
           # trunk itself exits 1 when its cargo child dies; the kill shows only in its output ("exit status: 137")
           if ! trunk build --offline 2>&1 | tee /tmp/trunk-build.log; then
