@@ -15,11 +15,11 @@ bash "$here/mem-probe.sh" mark "kill step"
 printf 'low 0\nhigh 0\nmax 5\noom 2\noom_kill 1\n' > "$t/cg/memory.events"
 sleep 2.5
 out="$(bash "$here/mem-probe.sh" report)"
-echo "$out" | tail -4
+# (never echo the fake report: a real job log must not contain a "job memory limit:" line of a self-test)
 echo "$out" | tail -3 | grep -q '^job memory limit: .*, [0-9.]* GiB' || { echo "FAIL: no 'job memory limit: PROGRAM, SIZE' line in the last lines"; exit 1; }
 echo "$out" | tail -3 | grep -q '7 GiB limit' || { echo "FAIL: limit missing"; exit 1; }
 # no kill: no such line
 printf 'oom_kill 0\n' > "$t/cg/memory.events"; rm -f "$t/probe/oomkills"
 bash "$here/mem-probe.sh" start; sleep 1.5
-if bash "$here/mem-probe.sh" report | grep -q 'job memory limit'; then echo "FAIL: line printed without a kill"; exit 1; fi
+if bash "$here/mem-probe.sh" report 2>&1 | grep -q 'job memory limit'; then echo "FAIL: line printed without a kill"; exit 1; fi
 echo "mem-probe self-test ok"
