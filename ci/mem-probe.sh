@@ -32,6 +32,7 @@ case "${1:-}" in
 start)
     mkdir -p "$dir"
     : > "$dir/samples"
+    : > "$dir/crates"
     echo "$(date +%s) setup" > "$dir/marks"
     if [ -f "$dir/pid" ] && kill -0 "$(cat "$dir/pid")" 2>/dev/null; then
         exit 0
@@ -42,7 +43,29 @@ start)
 _loop)
     while :; do
         read_mem
-        top=$(ps -eo rss=,comm= --sort=-rss 2>/dev/null | head -1)
+        # One ps per second. Line 1 of the output is the largest process (a rustc is named after its crate: rustc:horcrux_api);
+        # the rest are the big rustc processes as "<crate>:<kind> <rss kB>" for the per-crate memory budget (ci/mem-budget.py).
+        # kind = release|dev + -test (--test), -bin (a binary: the final link and any LTO) or -check (metadata only: cargo check / clippy)
+        ps -eo rss=,comm=,args= --sort=-rss 2>/dev/null | head -12 | awk -v now="$(date +%s)" -v out="$dir/crates" '
+            { c = $2; k = ""
+              if (c == "rustc") {
+                  n = ""; kind = "dev"; link = 0; bin = 0
+                  for (i = 3; i <= NF; i++) {
+                      if ($i == "--crate-name") n = $(i + 1)
+                      if ($i ~ /^opt-level=/ || $i == "-Copt-level") kind = "release"
+                      if ($i ~ /^--emit=.*link/) link = 1
+                      if ($i == "--test") kind = kind "-test"
+                      if ($i == "--crate-type" && $(i + 1) == "bin") bin = 1
+                  }
+                  if (bin && kind !~ /test/) kind = kind "-bin"
+                  if (!link && kind !~ /test/) kind = kind "-check"
+                  c = "rustc:" n; k = n ":" kind
+              }
+              if (NR == 1) top = $1 " " c
+              if (k != "" && $1 > 262144) print now, k, $1 >> out
+            }
+            END { print top > "/dev/stdout" }' > "$dir/top"
+        top=$(cat "$dir/top")
         echo "$(date +%s) ${cur:-0} ${anon:-0} ${top:-0 ?}" >> "$dir/samples"
         sleep 1
     done
@@ -92,6 +115,11 @@ print(f"MEM-PROBE {'JOB TOTAL':28} | {end - marks[0][0]:5d}s | {gib(tot[0])} | {
 if peak:
     print(f"MEM-PROBE cgroup memory.peak = {gib(int(peak))} (limit {limit or '?'})")
 EOF
+    # Per-crate peak RSS of every rustc over 1 GiB, then the budget check (a warning, never a red job)
+    if [ -s "$dir/crates" ]; then
+        sort -k2,2 -k3,3nr "$dir/crates" | awk '!seen[$2]++ && $3 >= 1048576 {printf "MEM-PROBE crate %-34s peak %.2f GiB\n", $2, $3/1048576}'
+        python3 "$(dirname "$0")/mem-budget.py" "$dir/crates" || true
+    fi
     # Did the kernel ever have to kill anything in this cgroup? memory.peak at the limit is
     # normal (page cache fills the cap and is reclaimed); only oom_kill > 0 means the cap hurt.
     if [ -r "$cg/memory.events" ]; then

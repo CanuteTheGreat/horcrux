@@ -23,5 +23,7 @@ if [ -n "${GITHUB_PATH:-}" ]; then echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"; fi
 if [ -n "${GITHUB_ENV:-}" ]; then   # what the dtolnay action did: set only when the workflow has not chosen (never override its env:)
   [ -z "${CARGO_INCREMENTAL+set}" ] && echo CARGO_INCREMENTAL=0 >> "$GITHUB_ENV"
   [ -z "${CARGO_TERM_COLOR+set}" ] && echo CARGO_TERM_COLOR=always >> "$GITHUB_ENV"
+  # horcrux-api and horcrux-ui never compile at the same time (7 GiB job container; see ci/rustc-big-lock.sh)
+  [ -z "${RUSTC_WRAPPER+set}" ] && echo "RUSTC_WRAPPER=$PWD/ci/rustc-big-lock.sh" >> "$GITHUB_ENV"
 fi
 rustc --version; cargo --version

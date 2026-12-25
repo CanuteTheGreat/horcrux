@@ -1457,10 +1457,15 @@ jobs:
         # fighting cc-rs's cross-compile flag selection.
         run: |
           bash "$GITHUB_WORKSPACE/ci/mem-probe.sh" mark "Build (features= matrix.features )"
+          # horcrux-ui is left out: this job only ships target/release/horcrux-api, the web UI is the wasm build of
+          # the Build Web UI job, and a host release build of it (opt-level z, thin LTO) next to horcrux-api needed
+          # 3.8 + 2.8 GB of rustc in this 7 GiB container: "could not compile horcrux-api / horcrux-ui ... signal: 9"
+          # (run 59706, 2026-12-24). RUSTC_WRAPPER (ci/rustc-big-lock.sh, set by install-rust.sh) keeps the two from
+          # ever compiling together in any other job.
           if [ "${{ matrix.features }}" = "full" ]; then
-            cargo build --release --all-features
+            cargo build --release --all-features --workspace --exclude horcrux-ui
           else
-            cargo build --release
+            cargo build --release --workspace --exclude horcrux-ui
           fi
 
       - name: Verify release binary supports Incus discovery
