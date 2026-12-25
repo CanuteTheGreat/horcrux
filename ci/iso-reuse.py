@@ -65,9 +65,14 @@ def run_info(api, rid):
 
 def artifacts(api, rid):
     out = {}
-    d = getj(f"{api}/actions/runs/{rid}/artifacts")
-    d = d.get("artifacts", []) if isinstance(d, dict) else (d or [])
-    for a in d:
+    rows = []
+    for page in range(1, 40):   # the API pages at 30 (newest first): a busy nightly has more, and the oldest handoff is on the LAST page
+        d = getj(f"{api}/actions/runs/{rid}/artifacts?page={page}")
+        d = d.get("artifacts", []) if isinstance(d, dict) else (d or [])
+        if not d:
+            break
+        rows += d
+    for a in rows:
         if a.get("expired"):
             continue
         if a["name"] not in out or a["id"] > out[a["name"]]["id"]:

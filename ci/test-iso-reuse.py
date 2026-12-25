@@ -25,9 +25,12 @@ class H(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         p = self.path
         body = None
+        pg = 1
+        if "?page=" in p:
+            p, pg = p.split("?page=")[0], int(p.split("?page=")[1])
         if p.startswith("/actions/runs/") and p.endswith("/artifacts"):
             rid = p.split("/")[3]
-            body = json.dumps(self.arts.get(rid, [])).encode()
+            body = json.dumps(self.arts.get(rid, [])[(pg - 1) * 3:pg * 3]).encode()   # like Forgejo, a page is only a slice (30 there)
         elif p.startswith("/actions/runs/"):
             r = self.runs.get(p.split("/")[3])
             body = json.dumps(r).encode() if r else None
@@ -88,6 +91,14 @@ class T(unittest.TestCase):
     def test_failed_build_phase(self): self.refused("did not pass", "check", "--run", "1", "--only", "kde-openrc-x86_64")
     def test_needs_only(self): self.refused("give the image", "check", "--run", "1")
     def test_bad_image(self): self.refused("not an image id", "check", "--run", "1", "--only", "../etc")
+
+    def test_handoff_on_a_later_page_is_found(self):
+        # run 1 lists 6 artifacts, 3 per page: the kde pair is on page 2 (the real bug: server-openrc-aarch64 was artifact 31 of 31)
+        r, o = self.run_("check", "--run", "1", "--only", "xfce-openrc-x86_64,server-openrc-x86_64")
+        self.assertEqual(r.returncode, 1); self.assertIn("xfce-openrc-x86_64-handoff", r.stderr)   # expired one still refused
+        d = tempfile.mkdtemp()
+        r, _ = self.run_("fetch", "--run", "1", "--name", "kde-openrc-x86_64-p-build", "--dest", d)
+        self.assertEqual(r.returncode, 0, r.stderr); self.assertTrue(os.path.exists(d + "/phase-build.json"))
 
     def test_fetch_unpacks(self):
         d = tempfile.mkdtemp()
