@@ -231,6 +231,13 @@ def exercise(bin_path, image, root):
             check(response.ok, "browser authenticated for Keep")
             page = console.new_page()
             if os.environ.get("HORCRUX_UI_DIR"):
+                # The UI's own login keeps the session ticket in localStorage and sends it as a
+                # Bearer token, which needs no CSRF token (34c275cd: cookie-only POSTs now do).
+                # A login made through the request API leaves only the cookie, so every UI POST
+                # was refused 403 'missing or invalid X-CSRF-Token'. Seed what the UI login stores.
+                ticket = response.json()["ticket"]
+                console.add_init_script(
+                    f"localStorage.setItem('horcrux_auth_token', {json.dumps(ticket)})")
                 page.goto(BASE + "/vms")
                 net = []
                 page.on("requestfailed", lambda r: net.append(f"FAILED {r.method} {r.url} {r.failure}"))
