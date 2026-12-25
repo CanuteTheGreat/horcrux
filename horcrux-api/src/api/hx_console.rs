@@ -38,6 +38,15 @@ use crate::console::hxc_settings;
 use crate::error::ApiError;
 use crate::AppState;
 use axum::{extract::State, routing::get, Extension, Json, Router};
+
+/// The CSRF token of the caller's cookie session, for pages the node renders
+/// (empty when the caller is not a cookie session: bearer tokens and API keys need none).
+pub fn session_csrf(user: &Option<Extension<crate::middleware::auth::AuthUser>>) -> String {
+    user.as_ref()
+        .and_then(|Extension(u)| u.session_id.as_deref())
+        .map(crate::middleware::auth::session_csrf_token)
+        .unwrap_or_default()
+}
 use horcrux_common::console::ConsoleSettings;
 use std::sync::Arc;
 
@@ -346,13 +355,17 @@ pub(super) mod qemu {
     pub async fn page(
         State(state): State<Arc<AppState>>,
         Path(vm_id): Path<String>,
+        user: Option<Extension<AuthUser>>,
     ) -> Result<axum::response::Html<String>, ApiError> {
         // 404 for unknown VMs, like the other console pages; a VM on
         // another member of the cluster is served through this node
         if hx_cluster::locate(&state, &vm_id).await == Located::Unknown {
             state.vm_manager.get_vm(&vm_id).await?;
         }
-        Ok(axum::response::Html(hxc::page::html(&vm_id)))
+        Ok(axum::response::Html(hxc::page::html(
+            &vm_id,
+            &crate::api::hx_console::session_csrf(&user),
+        )))
     }
 
     pub async fn status(

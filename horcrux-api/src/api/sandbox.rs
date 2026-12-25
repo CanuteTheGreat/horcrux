@@ -575,8 +575,11 @@ async fn keep(
     Ok(Json(vm))
 }
 
-async fn page(Path(id): Path<String>) -> Html<String> {
-    Html(crate::console::hxc::page::sandbox_html(&id))
+async fn page(Path(id): Path<String>, user: Option<Extension<AuthUser>>) -> Html<String> {
+    Html(crate::console::hxc::page::sandbox_html(
+        &id,
+        &crate::api::hx_console::session_csrf(&user),
+    ))
 }
 
 /// Existing VM management never mutates the base or manages a disposable

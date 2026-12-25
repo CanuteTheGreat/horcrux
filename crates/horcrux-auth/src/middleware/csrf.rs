@@ -57,8 +57,10 @@ fn extra_origins() -> Vec<String> {
 }
 
 /// `Origin` absent (not a browser cross-site request) or the same host the
-/// request was sent to, or an operator-listed origin.
-pub fn origin_allowed(headers: &HeaderMap) -> bool {
+/// request was sent to, or an operator-listed origin. Over HTTP/2 (every browser
+/// on TLS) there is no `Host` header: the request's authority (`:authority`,
+/// `uri_authority`) names the host then.
+pub fn origin_allowed(headers: &HeaderMap, uri_authority: Option<&str>) -> bool {
     let Some(origin) = headers.get(header::ORIGIN) else {
         return true;
     };
@@ -75,6 +77,7 @@ pub fn origin_allowed(headers: &HeaderMap) -> bool {
     let host = headers
         .get(header::HOST)
         .and_then(|v| v.to_str().ok())
+        .or(uri_authority)
         .map(str::to_ascii_lowercase);
     host.as_deref() == Some(oh)
 }
@@ -96,7 +99,9 @@ fn is_ws_upgrade(headers: &HeaderMap) -> bool {
 
 /// Layer for the whole app: websocket upgrades from another origin are refused.
 pub async fn ws_origin_guard(req: Request, next: Next) -> Response {
-    if is_ws_upgrade(req.headers()) && !origin_allowed(req.headers()) {
+    if is_ws_upgrade(req.headers())
+        && !origin_allowed(req.headers(), req.uri().authority().map(|a| a.as_str()))
+    {
         return forbidden("origin_not_allowed", "cross-origin websocket refused");
     }
     next.run(req).await
@@ -136,20 +141,33 @@ mod tests {
 
     #[test]
     fn origin_rules() {
-        assert!(origin_allowed(&h(&[("host", "a:8006")])));
-        assert!(origin_allowed(&h(&[
-            ("host", "a:8006"),
-            ("origin", "https://a:8006")
-        ])));
-        assert!(!origin_allowed(&h(&[
-            ("host", "a:8006"),
-            ("origin", "https://evil.example")
-        ])));
-        assert!(!origin_allowed(&h(&[
-            ("host", "a:8006"),
-            ("origin", "null")
-        ])));
-        assert!(!origin_allowed(&h(&[("origin", "https://a")])));
+        assert!(origin_allowed(&h(&[("host", "a:8006")]), None));
+        assert!(origin_allowed(
+            &h(&[("host", "a:8006"), ("origin", "https://a:8006")]),
+            None
+        ));
+        assert!(!origin_allowed(
+            &h(&[("host", "a:8006"), ("origin", "https://evil.example")]),
+            None
+        ));
+        assert!(!origin_allowed(
+            &h(&[("host", "a:8006"), ("origin", "null")]),
+            None
+        ));
+        assert!(!origin_allowed(&h(&[("origin", "https://a")]), None));
+        // HTTP/2: no Host header, the authority of the request stands in for it
+        assert!(origin_allowed(
+            &h(&[("origin", "https://a:8006")]),
+            Some("a:8006")
+        ));
+        assert!(!origin_allowed(
+            &h(&[("origin", "https://evil.example")]),
+            Some("a:8006")
+        ));
+        assert!(!origin_allowed(
+            &h(&[("origin", "https://a")]),
+            Some("a:8006")
+        ));
     }
 
     #[test]

@@ -314,7 +314,8 @@ pub async fn auth_middleware<S: super::AuthState>(
         // Cookies ride along on cross-site requests, so a state-changing call
         // authenticated only by the cookie must prove it came from our page.
         if !super::csrf::is_safe_method(request.method()) {
-            if !super::csrf::origin_allowed(&headers) {
+            if !super::csrf::origin_allowed(&headers, request.uri().authority().map(|a| a.as_str()))
+            {
                 return Err(unauthorized(
                     "origin_not_allowed",
                     "request origin does not match this host",
