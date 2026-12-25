@@ -5,7 +5,7 @@ import re
 import unittest
 
 COMMON = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-SRC = open(os.path.join(COMMON, "qemu-test.py"), encoding="utf-8").read()
+SRC = open(os.path.join(COMMON, "login_text.py"), encoding="utf-8").read()   # the gate predicate lives here; test_login_text_from_product.py feeds it the real motd
 
 
 class MotdWebLine(unittest.TestCase):
