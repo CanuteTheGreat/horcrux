@@ -808,9 +808,20 @@ def linux(browser):
     ui.goto(f"{BASE}/vms/{vm}/console")
     try:
         ui.wait_for_selector("#hxc-frame", timeout=30000)
+        # the bar is absent until the first state poll answers and again once
+        # the page's own session reports the tools in use: wait for it to stay
+        # absent past two 3 s polls, not for its first absence (the page was
+        # read before the poll had put the bar up: run 17191)
         end = time.time() + 60
-        while time.time() < end and ui.query_selector("#guest-tools-bar"):
-            time.sleep(1)
+        gone_since = None
+        while time.time() < end:
+            if ui.query_selector("#guest-tools-bar"):
+                gone_since = None
+            elif gone_since is None:
+                gone_since = time.time()
+            elif time.time() - gone_since >= 7:
+                break
+            time.sleep(0.5)
         check(ui.query_selector("#guest-tools-bar") is None and ui.query_selector("#install-guest-tools") is None,
               "linux: with the tools in use the console page shows no guest tools line and no Install button",
               fatal=False)

@@ -460,6 +460,13 @@ fn headless_sync(
     while c.hello.is_none() && Instant::now() < end {
         pump(c, dec, 20)?;
     }
+    // the guest tools link up a moment after a session starts (right after
+    // the previous session ended it can take seconds); the node then sends
+    // a newer hello with the tools' channels, so report the newest one
+    let tools_end = Instant::now() + Duration::from_secs(12);
+    while c.hello.as_ref().is_some_and(|h| h["clipboard"] != true) && Instant::now() < tools_end {
+        pump(c, dec, 20)?;
+    }
     let hello = c.hello.clone().unwrap_or(Value::Null);
     let mut report = json!({
         "clipboard_allowed": hello["clipboard"].as_bool().unwrap_or(false),
