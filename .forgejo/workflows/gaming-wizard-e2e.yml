@@ -113,3 +113,4 @@ jobs:
           path: /tmp/hx-gaming-wizard/*.png
           if-no-files-found: ignore
           retention-days: 3
+          retention-days: 3   # screenshots: 3 days (ci/check-artifact-retention.py)
