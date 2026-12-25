@@ -116,6 +116,9 @@ class Gate(unittest.TestCase):
         self.assertFalse(self.ok("RULES 0\nNO-TOOLS sgdisk\nUDISKS-DONE\n"))
         self.assertTrue(self.ok("NO-HORCRUX-CORE\nUDISKS-DONE\n"))   # Patronus
         self.assertFalse(self.ok(""))
+        # udev never probed the partitions within the wait: a failure that says so (never a silent pass, never a bare "p2 0")
+        self.assertFalse(self.ok("RULES 1\nNOT-PROBED after 150s\nIGN p1 0\nIGN p2 1\nIGN p3 1\nUDISKS-DONE\n"))
+        self.assertTrue(self.ok("RULES 1\nPROBED after ~6s\nIGN p1 0\nIGN p2 1\nIGN p3 1\nUDISKS-DONE\n"))
 
     def test_script_is_valid_shell_and_wired(self):
         subprocess.run(["sh", "-n"], input=UG.CHECK, text=True, check=True)
