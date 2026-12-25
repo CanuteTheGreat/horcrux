@@ -123,10 +123,12 @@ def classify_source_builds(plan, indexes, vercmp, arriving=None, use_indexes=Non
         for idx in indexes:
             published |= idx.get(cp, set())
         if ver in published:
-            if cpv in changed_deps:
-                deferred.append(cpv)
-            elif arriving and use_matches(plan, cpv, [b for idx in arriving for b in idx.get(cpv, [])]):
+            if arriving and use_matches(plan, cpv, [b for idx in arriving for b in idx.get(cpv, [])]):
+                # the lane this update adds carries exactly this build: compiled once now. Checked BEFORE 'dep': the guest does not
+                # consult that lane until the update has run, so waiting for the official binary to be rebuilt can never end it
                 res["transition"].append(cpv)
+            elif cpv in changed_deps:
+                deferred.append(cpv)
             elif arriving and not any(cpv in idx for idx in arriving) and not use_matches(plan, cpv, [b for idx in indexes_use for b in idx.get(cpv, [])]):
                 res["lag"].append((cpv, "lane"))
             else:

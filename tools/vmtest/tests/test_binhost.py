@@ -62,6 +62,19 @@ class Classify(unittest.TestCase):
         self.assertEqual(c["real"], [])
         self.assertEqual(c["lag"], [("gnome-base/gnome-shell-50.6", "dep")])
 
+    def test_changed_deps_build_the_arriving_lane_carries_is_a_transition(self):
+        """run 60222 current: gnome-shell's official binary is ignored for changed dependencies, and the gnome lane the update adds carries exactly this build
+        (same USE). The guest consults that lane only after the update: a 3h wait for the official binary can never end it. One-time source build, not lag."""
+        plan = ('[ebuild  rR    ] gnome-base/gnome-shell-50.6::gentoo  USE="elogind ibus" 0 KiB\n'
+                '\n!!! The following binary packages have been ignored due to changed dependencies:\n\n     gnome-base/gnome-shell-50.6::gentoo\n\nNOTE: x\n')
+        off = "CPV: gnome-base/gnome-shell-50.6\nUSE: elogind ibus\n"
+        lane = bh.parse_index_use("CPV: gnome-base/gnome-shell-50.6\nUSE: elogind ibus amd64\n")
+        c = bh.classify_source_builds(plan, [bh.parse_index(off)], vercmp, arriving=[lane], use_indexes=[bh.parse_index_use(off)])
+        self.assertEqual((c["lag"], c["real"], c["transition"]), ([], [], ["gnome-base/gnome-shell-50.6"]))
+        other = bh.parse_index_use("CPV: gnome-base/gnome-shell-50.6\nUSE: elogind\n")      # the lane's build has other USE: still dep lag
+        c = bh.classify_source_builds(plan, [bh.parse_index(off)], vercmp, arriving=[other], use_indexes=[bh.parse_index_use(off)])
+        self.assertEqual(c["lag"], [("gnome-base/gnome-shell-50.6", "dep")])
+
     def test_lanes_and_uris(self):
         txt = "[a]\nsync-uri = https://binhost.errant.solutions/amd64/openrc\n[b]\nsync-uri = https://f002.backblazeb2.com/file/ctg-binhost/amd64/gnome\n[c]\nsync-uri = https://distfiles.gentoo.org/releases/amd64/binpackages/23.0/x86-64\n"
         self.assertEqual([bh.lane_of(u) for u in bh.binrepo_uris(txt)], ["amd64/openrc", "amd64/gnome", None])
