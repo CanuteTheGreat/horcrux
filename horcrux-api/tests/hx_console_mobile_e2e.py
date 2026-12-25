@@ -755,6 +755,11 @@ with sync_playwright() as pw:
             ctx = browser.new_context(ignore_https_errors=True, **dev)
             r = ctx.request.post(BASE + "/api/auth/login", data={"username": "admin", "password": "admin"})
             assert r.ok
+            # The UI's own login keeps the session ticket in localStorage and sends it as a Bearer
+            # token, which needs no CSRF token; cookie-only writes are refused 403 'missing or
+            # invalid X-CSRF-Token' since 34c275cd. A login through the request API leaves only the
+            # cookie, so the Settings page's PUT was refused. Seed what the UI login stores.
+            ctx.add_init_script(f"localStorage.setItem('horcrux_auth_token', {json.dumps(r.json()['ticket'])})")
             ui = ctx.new_page()
             ui.goto(f"{BASE}/vms/{VM}/console")
             ui.wait_for_selector("#console-fullpage", timeout=30000)
@@ -781,6 +786,7 @@ with sync_playwright() as pw:
                 ui.click("#hxc-settings-save")
                 ui.wait_for_selector("#hxc-settings-notice", timeout=10000)
                 notice = ui.inner_text("#hxc-settings-notice")
+                check(notice.startswith("Saved"), f"UI Settings page: the save is accepted (the page said: {notice!r})")
                 _, after = call("GET", "/console/settings", token=ADMIN)
                 got = (after["mobile"]["touch_mode"], after["mobile"]["data_saver_max_kbps"])
                 check(got == ("trackpad", 1800),
