@@ -24,6 +24,7 @@ step "shared installer tree hash" bash "$LIVE/sync-common.sh" --check
 step "nightly ISO workflow is generated" python3 ci/gen-iso-nightly.py --check
 step "one variant never gates another (publish independence)" python3 ci/check-iso-independence.py
 step "ISO trigger policy (once a day)" python3 ci/check-iso-triggers.py
+step "reuse_run handoff checks (fake API)" python3 -I ci/test-iso-reuse.py
 step "stall guard self-test" bash ci/test-iso-stall-guard.sh
 step "installer unit tests" python3 -m unittest discover -s "$COMMON/tests"
 exit $rc

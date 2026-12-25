@@ -24,10 +24,14 @@ on:
         description: 'optional comma list of variant ids to build (empty = all)'
         required: false
         default: ''
+      reuse_run:
+        description: 'run id of an EARLIER main nightly of this repo: do not build, test its handoff artifacts with THIS commit harness and publish them under the build commit (needs only=<image>)'
+        required: false
+        default: ''
 
 # one nightly at a time; a newer dispatch never cancels a running build (the gate job skips it instead)
 concurrency:
-  group: "live-iso-nightly-${{ github.ref }}"
+  group: "${{ github.event.inputs.reuse_run != '' && format('live-iso-nightly-reuse-{0}-{1}', github.event.inputs.reuse_run, github.event.inputs.only) || format('live-iso-nightly-{0}', github.ref) }}"
   cancel-in-progress: false
 
 jobs:
@@ -37,7 +41,8 @@ jobs:
     container: catthehacker/ubuntu:act-latest
     timeout-minutes: 10
     outputs:
-      go: ${{ steps.g.outputs.go }}
+      go: ${{ steps.g.outputs.go || steps.r.outputs.go }}
+      reuse_sha: ${{ steps.r.outputs.reuse_sha }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -45,14 +50,23 @@ jobs:
           fetch-depth: 1
       - name: Skip when an earlier ISO run is still going
         id: g
+        if: ${{ github.event.inputs.reuse_run == '' }}
         env:
           FORGEJO_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: bash ci/iso-nightly-gate.sh gate
+      - name: Reuse the handoffs of an earlier nightly (no build; refused unless it is a main nightly of this repo with green builds)
+        id: r
+        if: ${{ github.event.inputs.reuse_run != '' }}
+        env:
+          FORGEJO_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          python3 -I ci/iso-reuse.py check --run "${{ github.event.inputs.reuse_run }}" --only "${{ github.event.inputs.only }}"
+          echo "go=yes" >> "$GITHUB_OUTPUT"
 
   iso_server_openrc_aarch64_build:
     name: Nightly ISO build (server-openrc-aarch64)
     needs: [gate]
-    if: ${{ !cancelled() && needs.gate.outputs.go == 'yes' && (github.event.inputs.only == '' || contains(github.event.inputs.only, 'server-openrc-aarch64')) }}
+    if: ${{ !cancelled() && needs.gate.outputs.go == 'yes' && (github.event.inputs.only == '' || contains(github.event.inputs.only, 'server-openrc-aarch64')) && github.event.inputs.reuse_run == '' }}
     runs-on: nightly-arm64   # heavy on-demand lane: 8 h runner timeout (the TCG matrix takes 4+ h; the per-push arm64 runners cancel at 3 h)
     container: catthehacker/ubuntu:act-26.04
     timeout-minutes: 1440   # no wall-clock cap of our own (the runner's platform limit still applies): a stalled job is killed by ci/iso-stall-guard.sh on lack of progress
@@ -145,8 +159,8 @@ jobs:
 
   iso_server_openrc_aarch64_t1:
     name: Nightly ISO tests 1/3 (server-openrc-aarch64)
-    needs: [iso_server_openrc_aarch64_build]
-    if: ${{ !cancelled() && needs.iso_server_openrc_aarch64_build.result == 'success' && needs.iso_server_openrc_aarch64_build.outputs.skip != 'yes' }}
+    needs: [gate, iso_server_openrc_aarch64_build]
+    if: ${{ !cancelled() && needs.gate.outputs.go == 'yes' && (github.event.inputs.only == '' || contains(github.event.inputs.only, 'server-openrc-aarch64')) && ((github.event.inputs.reuse_run != '' && needs.iso_server_openrc_aarch64_build.result == 'skipped') || (needs.iso_server_openrc_aarch64_build.result == 'success' && needs.iso_server_openrc_aarch64_build.outputs.skip != 'yes')) }}
     runs-on: nightly-arm64   # heavy on-demand lane: 8 h runner timeout (the TCG matrix takes 4+ h; the per-push arm64 runners cancel at 3 h)
     container: catthehacker/ubuntu:act-26.04
     timeout-minutes: 1440   # no wall-clock cap of our own (the runner's platform limit still applies): a stalled job is killed by ci/iso-stall-guard.sh on lack of progress
@@ -168,10 +182,16 @@ jobs:
           bash ci/iso-nightly-gate.sh release --all
 
       - name: Download server-openrc-aarch64-handoff
+        if: ${{ github.event.inputs.reuse_run == '' }}
         uses: actions/download-artifact@v3
         with:
           name: server-openrc-aarch64-handoff
           path: handoff/
+      - name: Fetch server-openrc-aarch64-handoff of run ${{ github.event.inputs.reuse_run }}
+        if: ${{ github.event.inputs.reuse_run != '' }}
+        env:
+          FORGEJO_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 -I ci/iso-reuse.py fetch --run "${{ github.event.inputs.reuse_run }}" --name server-openrc-aarch64-handoff --dest handoff
 
       - name: QEMU test shard 1/3
         env:
@@ -179,6 +199,7 @@ jobs:
           JOBS: '4'
           PHASE: test
           SHARD: 1/3
+          REUSE_SHA: ${{ needs.gate.outputs.reuse_sha }}
         run: |
           set -u
           case "${GITHUB_REF_TYPE:-}" in
@@ -187,9 +208,9 @@ jobs:
           esac
           if [ "${GITHUB_EVENT_NAME}" = workflow_dispatch ] && [ "${{ github.event.inputs.mode }}" != daily ]; then
             # dry run: no token => nothing is published
-            FORGEJO_TOKEN= bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
+            FORGEJO_TOKEN= GITHUB_SHA="${REUSE_SHA:-$GITHUB_SHA}" bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
           else
-            bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
+            GITHUB_SHA="${REUSE_SHA:-$GITHUB_SHA}" bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
           fi
       - name: Upload server-openrc-aarch64-p-t1
         if: ${{ always() }}
@@ -202,8 +223,8 @@ jobs:
 
   iso_server_openrc_aarch64_t2:
     name: Nightly ISO tests 2/3 (server-openrc-aarch64)
-    needs: [iso_server_openrc_aarch64_build]
-    if: ${{ !cancelled() && needs.iso_server_openrc_aarch64_build.result == 'success' && needs.iso_server_openrc_aarch64_build.outputs.skip != 'yes' }}
+    needs: [gate, iso_server_openrc_aarch64_build]
+    if: ${{ !cancelled() && needs.gate.outputs.go == 'yes' && (github.event.inputs.only == '' || contains(github.event.inputs.only, 'server-openrc-aarch64')) && ((github.event.inputs.reuse_run != '' && needs.iso_server_openrc_aarch64_build.result == 'skipped') || (needs.iso_server_openrc_aarch64_build.result == 'success' && needs.iso_server_openrc_aarch64_build.outputs.skip != 'yes')) }}
     runs-on: nightly-arm64   # heavy on-demand lane: 8 h runner timeout (the TCG matrix takes 4+ h; the per-push arm64 runners cancel at 3 h)
     container: catthehacker/ubuntu:act-26.04
     timeout-minutes: 1440   # no wall-clock cap of our own (the runner's platform limit still applies): a stalled job is killed by ci/iso-stall-guard.sh on lack of progress
@@ -225,10 +246,16 @@ jobs:
           bash ci/iso-nightly-gate.sh release --all
 
       - name: Download server-openrc-aarch64-handoff
+        if: ${{ github.event.inputs.reuse_run == '' }}
         uses: actions/download-artifact@v3
         with:
           name: server-openrc-aarch64-handoff
           path: handoff/
+      - name: Fetch server-openrc-aarch64-handoff of run ${{ github.event.inputs.reuse_run }}
+        if: ${{ github.event.inputs.reuse_run != '' }}
+        env:
+          FORGEJO_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 -I ci/iso-reuse.py fetch --run "${{ github.event.inputs.reuse_run }}" --name server-openrc-aarch64-handoff --dest handoff
 
       - name: QEMU test shard 2/3
         env:
@@ -236,6 +263,7 @@ jobs:
           JOBS: '4'
           PHASE: test
           SHARD: 2/3
+          REUSE_SHA: ${{ needs.gate.outputs.reuse_sha }}
         run: |
           set -u
           case "${GITHUB_REF_TYPE:-}" in
@@ -244,9 +272,9 @@ jobs:
           esac
           if [ "${GITHUB_EVENT_NAME}" = workflow_dispatch ] && [ "${{ github.event.inputs.mode }}" != daily ]; then
             # dry run: no token => nothing is published
-            FORGEJO_TOKEN= bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
+            FORGEJO_TOKEN= GITHUB_SHA="${REUSE_SHA:-$GITHUB_SHA}" bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
           else
-            bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
+            GITHUB_SHA="${REUSE_SHA:-$GITHUB_SHA}" bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
           fi
       - name: Upload server-openrc-aarch64-p-t2
         if: ${{ always() }}
@@ -259,8 +287,8 @@ jobs:
 
   iso_server_openrc_aarch64_t3:
     name: Nightly ISO tests 3/3 (server-openrc-aarch64)
-    needs: [iso_server_openrc_aarch64_build]
-    if: ${{ !cancelled() && needs.iso_server_openrc_aarch64_build.result == 'success' && needs.iso_server_openrc_aarch64_build.outputs.skip != 'yes' }}
+    needs: [gate, iso_server_openrc_aarch64_build]
+    if: ${{ !cancelled() && needs.gate.outputs.go == 'yes' && (github.event.inputs.only == '' || contains(github.event.inputs.only, 'server-openrc-aarch64')) && ((github.event.inputs.reuse_run != '' && needs.iso_server_openrc_aarch64_build.result == 'skipped') || (needs.iso_server_openrc_aarch64_build.result == 'success' && needs.iso_server_openrc_aarch64_build.outputs.skip != 'yes')) }}
     runs-on: nightly-arm64   # heavy on-demand lane: 8 h runner timeout (the TCG matrix takes 4+ h; the per-push arm64 runners cancel at 3 h)
     container: catthehacker/ubuntu:act-26.04
     timeout-minutes: 1440   # no wall-clock cap of our own (the runner's platform limit still applies): a stalled job is killed by ci/iso-stall-guard.sh on lack of progress
@@ -282,10 +310,16 @@ jobs:
           bash ci/iso-nightly-gate.sh release --all
 
       - name: Download server-openrc-aarch64-handoff
+        if: ${{ github.event.inputs.reuse_run == '' }}
         uses: actions/download-artifact@v3
         with:
           name: server-openrc-aarch64-handoff
           path: handoff/
+      - name: Fetch server-openrc-aarch64-handoff of run ${{ github.event.inputs.reuse_run }}
+        if: ${{ github.event.inputs.reuse_run != '' }}
+        env:
+          FORGEJO_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 -I ci/iso-reuse.py fetch --run "${{ github.event.inputs.reuse_run }}" --name server-openrc-aarch64-handoff --dest handoff
 
       - name: QEMU test shard 3/3
         env:
@@ -293,6 +327,7 @@ jobs:
           JOBS: '4'
           PHASE: test
           SHARD: 3/3
+          REUSE_SHA: ${{ needs.gate.outputs.reuse_sha }}
         run: |
           set -u
           case "${GITHUB_REF_TYPE:-}" in
@@ -301,9 +336,9 @@ jobs:
           esac
           if [ "${GITHUB_EVENT_NAME}" = workflow_dispatch ] && [ "${{ github.event.inputs.mode }}" != daily ]; then
             # dry run: no token => nothing is published
-            FORGEJO_TOKEN= bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
+            FORGEJO_TOKEN= GITHUB_SHA="${REUSE_SHA:-$GITHUB_SHA}" bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
           else
-            bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
+            GITHUB_SHA="${REUSE_SHA:-$GITHUB_SHA}" bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
           fi
       - name: Upload server-openrc-aarch64-p-t3
         if: ${{ always() }}
@@ -317,7 +352,7 @@ jobs:
   iso_server_openrc_aarch64_publish:
     name: Nightly ISO publish (server-openrc-aarch64)
     needs: [gate, iso_server_openrc_aarch64_build, iso_server_openrc_aarch64_t1, iso_server_openrc_aarch64_t2, iso_server_openrc_aarch64_t3]
-    if: ${{ !cancelled() && needs.gate.outputs.go == 'yes' && (github.event.inputs.only == '' || contains(github.event.inputs.only, 'server-openrc-aarch64')) && needs.iso_server_openrc_aarch64_build.outputs.skip != 'yes' }}
+    if: ${{ !cancelled() && needs.gate.outputs.go == 'yes' && (github.event.inputs.only == '' || contains(github.event.inputs.only, 'server-openrc-aarch64')) && (needs.iso_server_openrc_aarch64_build.outputs.skip != 'yes' || github.event.inputs.reuse_run != '') }}
     runs-on: nightly-arm64   # heavy on-demand lane: 8 h runner timeout (the TCG matrix takes 4+ h; the per-push arm64 runners cancel at 3 h)
     container: catthehacker/ubuntu:act-26.04
     timeout-minutes: 1440   # no wall-clock cap of our own (the runner's platform limit still applies): a stalled job is killed by ci/iso-stall-guard.sh on lack of progress
@@ -339,13 +374,36 @@ jobs:
           bash ci/iso-nightly-gate.sh release --all
 
       - name: Download server-openrc-aarch64-handoff
-        if: ${{ needs.iso_server_openrc_aarch64_build.result == 'success' }}
+        if: ${{ github.event.inputs.reuse_run == '' && needs.iso_server_openrc_aarch64_build.result == 'success' }}
         continue-on-error: true
         uses: actions/download-artifact@v3
         with:
           name: server-openrc-aarch64-handoff
           path: handoff/
+      - name: Fetch server-openrc-aarch64-handoff of run ${{ github.event.inputs.reuse_run }}
+        if: ${{ github.event.inputs.reuse_run != '' }}
+        env:
+          FORGEJO_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 -I ci/iso-reuse.py fetch --run "${{ github.event.inputs.reuse_run }}" --name server-openrc-aarch64-handoff --dest handoff
+      - name: Fetch server-openrc-aarch64-p-build of run ${{ github.event.inputs.reuse_run }}
+        if: ${{ github.event.inputs.reuse_run != '' }}
+        env:
+          FORGEJO_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 -I ci/iso-reuse.py fetch --run "${{ github.event.inputs.reuse_run }}" --name server-openrc-aarch64-p-build --dest parts/server-openrc-aarch64-p-build
+      - name: Cargo manifests of the build commit (SBOM)
+        if: ${{ github.event.inputs.reuse_run != '' }}
+        run: |
+          set -e
+          git fetch --depth 1 origin "$REUSE_SHA"
+          files=$(git ls-tree -r --name-only "$REUSE_SHA" | grep -E '(^|/)Cargo\.(toml|lock)$')
+          # shellcheck disable=SC2086
+          git checkout "$REUSE_SHA" -- $files
+          git -c user.name=ci -c user.email=ci@localhost commit -q -am "build commit manifests ($REUSE_SHA)" || true
+          echo "SBOM manifests from $REUSE_SHA"
+        env:
+          REUSE_SHA: ${{ needs.gate.outputs.reuse_sha }}
       - name: Download server-openrc-aarch64-p-build
+        if: ${{ github.event.inputs.reuse_run == '' }}
         continue-on-error: true
         uses: actions/download-artifact@v3
         with:
@@ -380,6 +438,7 @@ jobs:
           JOBS: '4'
           PHASE: publish
           EXPECT_SHARDS: 3
+          REUSE_SHA: ${{ needs.gate.outputs.reuse_sha }}
         run: |
           set -u
           case "${GITHUB_REF_TYPE:-}" in
@@ -388,15 +447,15 @@ jobs:
           esac
           if [ "${GITHUB_EVENT_NAME}" = workflow_dispatch ] && [ "${{ github.event.inputs.mode }}" != daily ]; then
             # dry run: no token => nothing is published
-            FORGEJO_TOKEN= bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
+            FORGEJO_TOKEN= GITHUB_SHA="${REUSE_SHA:-$GITHUB_SHA}" bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
           else
-            bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
+            GITHUB_SHA="${REUSE_SHA:-$GITHUB_SHA}" bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
           fi
 
   iso_server_openrc_x86_64_build:
     name: Nightly ISO build (server-openrc-x86_64)
     needs: [gate]
-    if: ${{ !cancelled() && needs.gate.outputs.go == 'yes' && (github.event.inputs.only == '' || contains(github.event.inputs.only, 'server-openrc-x86_64')) }}
+    if: ${{ !cancelled() && needs.gate.outputs.go == 'yes' && (github.event.inputs.only == '' || contains(github.event.inputs.only, 'server-openrc-x86_64')) && github.event.inputs.reuse_run == '' }}
     runs-on: kvm-x86_64
     container: catthehacker/ubuntu:act-26.04
     timeout-minutes: 1440   # no wall-clock cap of our own (the runner's platform limit still applies): a stalled job is killed by ci/iso-stall-guard.sh on lack of progress
@@ -489,8 +548,8 @@ jobs:
 
   iso_server_openrc_x86_64_t1:
     name: Nightly ISO tests 1/5 (server-openrc-x86_64)
-    needs: [iso_server_openrc_x86_64_build]
-    if: ${{ !cancelled() && needs.iso_server_openrc_x86_64_build.result == 'success' && needs.iso_server_openrc_x86_64_build.outputs.skip != 'yes' }}
+    needs: [gate, iso_server_openrc_x86_64_build]
+    if: ${{ !cancelled() && needs.gate.outputs.go == 'yes' && (github.event.inputs.only == '' || contains(github.event.inputs.only, 'server-openrc-x86_64')) && ((github.event.inputs.reuse_run != '' && needs.iso_server_openrc_x86_64_build.result == 'skipped') || (needs.iso_server_openrc_x86_64_build.result == 'success' && needs.iso_server_openrc_x86_64_build.outputs.skip != 'yes')) }}
     runs-on: kvm-x86_64
     container: catthehacker/ubuntu:act-26.04
     timeout-minutes: 1440   # no wall-clock cap of our own (the runner's platform limit still applies): a stalled job is killed by ci/iso-stall-guard.sh on lack of progress
@@ -512,10 +571,16 @@ jobs:
           bash ci/iso-nightly-gate.sh release --all
 
       - name: Download server-openrc-x86_64-handoff
+        if: ${{ github.event.inputs.reuse_run == '' }}
         uses: actions/download-artifact@v3
         with:
           name: server-openrc-x86_64-handoff
           path: handoff/
+      - name: Fetch server-openrc-x86_64-handoff of run ${{ github.event.inputs.reuse_run }}
+        if: ${{ github.event.inputs.reuse_run != '' }}
+        env:
+          FORGEJO_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 -I ci/iso-reuse.py fetch --run "${{ github.event.inputs.reuse_run }}" --name server-openrc-x86_64-handoff --dest handoff
 
       - name: QEMU test shard 1/5
         env:
@@ -523,6 +588,7 @@ jobs:
           JOBS: '4'
           PHASE: test
           SHARD: 1/5
+          REUSE_SHA: ${{ needs.gate.outputs.reuse_sha }}
         run: |
           set -u
           case "${GITHUB_REF_TYPE:-}" in
@@ -531,9 +597,9 @@ jobs:
           esac
           if [ "${GITHUB_EVENT_NAME}" = workflow_dispatch ] && [ "${{ github.event.inputs.mode }}" != daily ]; then
             # dry run: no token => nothing is published
-            FORGEJO_TOKEN= bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
+            FORGEJO_TOKEN= GITHUB_SHA="${REUSE_SHA:-$GITHUB_SHA}" bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
           else
-            bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
+            GITHUB_SHA="${REUSE_SHA:-$GITHUB_SHA}" bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
           fi
       - name: Upload server-openrc-x86_64-p-t1
         if: ${{ always() }}
@@ -546,8 +612,8 @@ jobs:
 
   iso_server_openrc_x86_64_t2:
     name: Nightly ISO tests 2/5 (server-openrc-x86_64)
-    needs: [iso_server_openrc_x86_64_build]
-    if: ${{ !cancelled() && needs.iso_server_openrc_x86_64_build.result == 'success' && needs.iso_server_openrc_x86_64_build.outputs.skip != 'yes' }}
+    needs: [gate, iso_server_openrc_x86_64_build]
+    if: ${{ !cancelled() && needs.gate.outputs.go == 'yes' && (github.event.inputs.only == '' || contains(github.event.inputs.only, 'server-openrc-x86_64')) && ((github.event.inputs.reuse_run != '' && needs.iso_server_openrc_x86_64_build.result == 'skipped') || (needs.iso_server_openrc_x86_64_build.result == 'success' && needs.iso_server_openrc_x86_64_build.outputs.skip != 'yes')) }}
     runs-on: kvm-x86_64
     container: catthehacker/ubuntu:act-26.04
     timeout-minutes: 1440   # no wall-clock cap of our own (the runner's platform limit still applies): a stalled job is killed by ci/iso-stall-guard.sh on lack of progress
@@ -569,10 +635,16 @@ jobs:
           bash ci/iso-nightly-gate.sh release --all
 
       - name: Download server-openrc-x86_64-handoff
+        if: ${{ github.event.inputs.reuse_run == '' }}
         uses: actions/download-artifact@v3
         with:
           name: server-openrc-x86_64-handoff
           path: handoff/
+      - name: Fetch server-openrc-x86_64-handoff of run ${{ github.event.inputs.reuse_run }}
+        if: ${{ github.event.inputs.reuse_run != '' }}
+        env:
+          FORGEJO_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 -I ci/iso-reuse.py fetch --run "${{ github.event.inputs.reuse_run }}" --name server-openrc-x86_64-handoff --dest handoff
 
       - name: QEMU test shard 2/5
         env:
@@ -580,6 +652,7 @@ jobs:
           JOBS: '4'
           PHASE: test
           SHARD: 2/5
+          REUSE_SHA: ${{ needs.gate.outputs.reuse_sha }}
         run: |
           set -u
           case "${GITHUB_REF_TYPE:-}" in
@@ -588,9 +661,9 @@ jobs:
           esac
           if [ "${GITHUB_EVENT_NAME}" = workflow_dispatch ] && [ "${{ github.event.inputs.mode }}" != daily ]; then
             # dry run: no token => nothing is published
-            FORGEJO_TOKEN= bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
+            FORGEJO_TOKEN= GITHUB_SHA="${REUSE_SHA:-$GITHUB_SHA}" bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
           else
-            bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
+            GITHUB_SHA="${REUSE_SHA:-$GITHUB_SHA}" bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
           fi
       - name: Upload server-openrc-x86_64-p-t2
         if: ${{ always() }}
@@ -603,8 +676,8 @@ jobs:
 
   iso_server_openrc_x86_64_t3:
     name: Nightly ISO tests 3/5 (server-openrc-x86_64)
-    needs: [iso_server_openrc_x86_64_build]
-    if: ${{ !cancelled() && needs.iso_server_openrc_x86_64_build.result == 'success' && needs.iso_server_openrc_x86_64_build.outputs.skip != 'yes' }}
+    needs: [gate, iso_server_openrc_x86_64_build]
+    if: ${{ !cancelled() && needs.gate.outputs.go == 'yes' && (github.event.inputs.only == '' || contains(github.event.inputs.only, 'server-openrc-x86_64')) && ((github.event.inputs.reuse_run != '' && needs.iso_server_openrc_x86_64_build.result == 'skipped') || (needs.iso_server_openrc_x86_64_build.result == 'success' && needs.iso_server_openrc_x86_64_build.outputs.skip != 'yes')) }}
     runs-on: kvm-x86_64
     container: catthehacker/ubuntu:act-26.04
     timeout-minutes: 1440   # no wall-clock cap of our own (the runner's platform limit still applies): a stalled job is killed by ci/iso-stall-guard.sh on lack of progress
@@ -626,10 +699,16 @@ jobs:
           bash ci/iso-nightly-gate.sh release --all
 
       - name: Download server-openrc-x86_64-handoff
+        if: ${{ github.event.inputs.reuse_run == '' }}
         uses: actions/download-artifact@v3
         with:
           name: server-openrc-x86_64-handoff
           path: handoff/
+      - name: Fetch server-openrc-x86_64-handoff of run ${{ github.event.inputs.reuse_run }}
+        if: ${{ github.event.inputs.reuse_run != '' }}
+        env:
+          FORGEJO_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 -I ci/iso-reuse.py fetch --run "${{ github.event.inputs.reuse_run }}" --name server-openrc-x86_64-handoff --dest handoff
 
       - name: QEMU test shard 3/5
         env:
@@ -637,6 +716,7 @@ jobs:
           JOBS: '4'
           PHASE: test
           SHARD: 3/5
+          REUSE_SHA: ${{ needs.gate.outputs.reuse_sha }}
         run: |
           set -u
           case "${GITHUB_REF_TYPE:-}" in
@@ -645,9 +725,9 @@ jobs:
           esac
           if [ "${GITHUB_EVENT_NAME}" = workflow_dispatch ] && [ "${{ github.event.inputs.mode }}" != daily ]; then
             # dry run: no token => nothing is published
-            FORGEJO_TOKEN= bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
+            FORGEJO_TOKEN= GITHUB_SHA="${REUSE_SHA:-$GITHUB_SHA}" bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
           else
-            bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
+            GITHUB_SHA="${REUSE_SHA:-$GITHUB_SHA}" bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
           fi
       - name: Upload server-openrc-x86_64-p-t3
         if: ${{ always() }}
@@ -660,8 +740,8 @@ jobs:
 
   iso_server_openrc_x86_64_t4:
     name: Nightly ISO tests 4/5 (server-openrc-x86_64)
-    needs: [iso_server_openrc_x86_64_build]
-    if: ${{ !cancelled() && needs.iso_server_openrc_x86_64_build.result == 'success' && needs.iso_server_openrc_x86_64_build.outputs.skip != 'yes' }}
+    needs: [gate, iso_server_openrc_x86_64_build]
+    if: ${{ !cancelled() && needs.gate.outputs.go == 'yes' && (github.event.inputs.only == '' || contains(github.event.inputs.only, 'server-openrc-x86_64')) && ((github.event.inputs.reuse_run != '' && needs.iso_server_openrc_x86_64_build.result == 'skipped') || (needs.iso_server_openrc_x86_64_build.result == 'success' && needs.iso_server_openrc_x86_64_build.outputs.skip != 'yes')) }}
     runs-on: kvm-x86_64
     container: catthehacker/ubuntu:act-26.04
     timeout-minutes: 1440   # no wall-clock cap of our own (the runner's platform limit still applies): a stalled job is killed by ci/iso-stall-guard.sh on lack of progress
@@ -683,10 +763,16 @@ jobs:
           bash ci/iso-nightly-gate.sh release --all
 
       - name: Download server-openrc-x86_64-handoff
+        if: ${{ github.event.inputs.reuse_run == '' }}
         uses: actions/download-artifact@v3
         with:
           name: server-openrc-x86_64-handoff
           path: handoff/
+      - name: Fetch server-openrc-x86_64-handoff of run ${{ github.event.inputs.reuse_run }}
+        if: ${{ github.event.inputs.reuse_run != '' }}
+        env:
+          FORGEJO_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 -I ci/iso-reuse.py fetch --run "${{ github.event.inputs.reuse_run }}" --name server-openrc-x86_64-handoff --dest handoff
 
       - name: QEMU test shard 4/5
         env:
@@ -694,6 +780,7 @@ jobs:
           JOBS: '4'
           PHASE: test
           SHARD: 4/5
+          REUSE_SHA: ${{ needs.gate.outputs.reuse_sha }}
         run: |
           set -u
           case "${GITHUB_REF_TYPE:-}" in
@@ -702,9 +789,9 @@ jobs:
           esac
           if [ "${GITHUB_EVENT_NAME}" = workflow_dispatch ] && [ "${{ github.event.inputs.mode }}" != daily ]; then
             # dry run: no token => nothing is published
-            FORGEJO_TOKEN= bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
+            FORGEJO_TOKEN= GITHUB_SHA="${REUSE_SHA:-$GITHUB_SHA}" bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
           else
-            bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
+            GITHUB_SHA="${REUSE_SHA:-$GITHUB_SHA}" bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
           fi
       - name: Upload server-openrc-x86_64-p-t4
         if: ${{ always() }}
@@ -717,8 +804,8 @@ jobs:
 
   iso_server_openrc_x86_64_t5:
     name: Nightly ISO tests 5/5 (server-openrc-x86_64)
-    needs: [iso_server_openrc_x86_64_build]
-    if: ${{ !cancelled() && needs.iso_server_openrc_x86_64_build.result == 'success' && needs.iso_server_openrc_x86_64_build.outputs.skip != 'yes' }}
+    needs: [gate, iso_server_openrc_x86_64_build]
+    if: ${{ !cancelled() && needs.gate.outputs.go == 'yes' && (github.event.inputs.only == '' || contains(github.event.inputs.only, 'server-openrc-x86_64')) && ((github.event.inputs.reuse_run != '' && needs.iso_server_openrc_x86_64_build.result == 'skipped') || (needs.iso_server_openrc_x86_64_build.result == 'success' && needs.iso_server_openrc_x86_64_build.outputs.skip != 'yes')) }}
     runs-on: kvm-x86_64
     container: catthehacker/ubuntu:act-26.04
     timeout-minutes: 1440   # no wall-clock cap of our own (the runner's platform limit still applies): a stalled job is killed by ci/iso-stall-guard.sh on lack of progress
@@ -740,10 +827,16 @@ jobs:
           bash ci/iso-nightly-gate.sh release --all
 
       - name: Download server-openrc-x86_64-handoff
+        if: ${{ github.event.inputs.reuse_run == '' }}
         uses: actions/download-artifact@v3
         with:
           name: server-openrc-x86_64-handoff
           path: handoff/
+      - name: Fetch server-openrc-x86_64-handoff of run ${{ github.event.inputs.reuse_run }}
+        if: ${{ github.event.inputs.reuse_run != '' }}
+        env:
+          FORGEJO_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 -I ci/iso-reuse.py fetch --run "${{ github.event.inputs.reuse_run }}" --name server-openrc-x86_64-handoff --dest handoff
 
       - name: QEMU test shard 5/5
         env:
@@ -751,6 +844,7 @@ jobs:
           JOBS: '4'
           PHASE: test
           SHARD: 5/5
+          REUSE_SHA: ${{ needs.gate.outputs.reuse_sha }}
         run: |
           set -u
           case "${GITHUB_REF_TYPE:-}" in
@@ -759,9 +853,9 @@ jobs:
           esac
           if [ "${GITHUB_EVENT_NAME}" = workflow_dispatch ] && [ "${{ github.event.inputs.mode }}" != daily ]; then
             # dry run: no token => nothing is published
-            FORGEJO_TOKEN= bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
+            FORGEJO_TOKEN= GITHUB_SHA="${REUSE_SHA:-$GITHUB_SHA}" bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
           else
-            bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
+            GITHUB_SHA="${REUSE_SHA:-$GITHUB_SHA}" bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
           fi
       - name: Upload server-openrc-x86_64-p-t5
         if: ${{ always() }}
@@ -775,7 +869,7 @@ jobs:
   iso_server_openrc_x86_64_publish:
     name: Nightly ISO publish (server-openrc-x86_64)
     needs: [gate, iso_server_openrc_x86_64_build, iso_server_openrc_x86_64_t1, iso_server_openrc_x86_64_t2, iso_server_openrc_x86_64_t3, iso_server_openrc_x86_64_t4, iso_server_openrc_x86_64_t5]
-    if: ${{ !cancelled() && needs.gate.outputs.go == 'yes' && (github.event.inputs.only == '' || contains(github.event.inputs.only, 'server-openrc-x86_64')) && needs.iso_server_openrc_x86_64_build.outputs.skip != 'yes' }}
+    if: ${{ !cancelled() && needs.gate.outputs.go == 'yes' && (github.event.inputs.only == '' || contains(github.event.inputs.only, 'server-openrc-x86_64')) && (needs.iso_server_openrc_x86_64_build.outputs.skip != 'yes' || github.event.inputs.reuse_run != '') }}
     runs-on: kvm-x86_64
     container: catthehacker/ubuntu:act-26.04
     timeout-minutes: 1440   # no wall-clock cap of our own (the runner's platform limit still applies): a stalled job is killed by ci/iso-stall-guard.sh on lack of progress
@@ -797,13 +891,36 @@ jobs:
           bash ci/iso-nightly-gate.sh release --all
 
       - name: Download server-openrc-x86_64-handoff
-        if: ${{ needs.iso_server_openrc_x86_64_build.result == 'success' }}
+        if: ${{ github.event.inputs.reuse_run == '' && needs.iso_server_openrc_x86_64_build.result == 'success' }}
         continue-on-error: true
         uses: actions/download-artifact@v3
         with:
           name: server-openrc-x86_64-handoff
           path: handoff/
+      - name: Fetch server-openrc-x86_64-handoff of run ${{ github.event.inputs.reuse_run }}
+        if: ${{ github.event.inputs.reuse_run != '' }}
+        env:
+          FORGEJO_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 -I ci/iso-reuse.py fetch --run "${{ github.event.inputs.reuse_run }}" --name server-openrc-x86_64-handoff --dest handoff
+      - name: Fetch server-openrc-x86_64-p-build of run ${{ github.event.inputs.reuse_run }}
+        if: ${{ github.event.inputs.reuse_run != '' }}
+        env:
+          FORGEJO_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 -I ci/iso-reuse.py fetch --run "${{ github.event.inputs.reuse_run }}" --name server-openrc-x86_64-p-build --dest parts/server-openrc-x86_64-p-build
+      - name: Cargo manifests of the build commit (SBOM)
+        if: ${{ github.event.inputs.reuse_run != '' }}
+        run: |
+          set -e
+          git fetch --depth 1 origin "$REUSE_SHA"
+          files=$(git ls-tree -r --name-only "$REUSE_SHA" | grep -E '(^|/)Cargo\.(toml|lock)$')
+          # shellcheck disable=SC2086
+          git checkout "$REUSE_SHA" -- $files
+          git -c user.name=ci -c user.email=ci@localhost commit -q -am "build commit manifests ($REUSE_SHA)" || true
+          echo "SBOM manifests from $REUSE_SHA"
+        env:
+          REUSE_SHA: ${{ needs.gate.outputs.reuse_sha }}
       - name: Download server-openrc-x86_64-p-build
+        if: ${{ github.event.inputs.reuse_run == '' }}
         continue-on-error: true
         uses: actions/download-artifact@v3
         with:
@@ -850,6 +967,7 @@ jobs:
           JOBS: '4'
           PHASE: publish
           EXPECT_SHARDS: 5
+          REUSE_SHA: ${{ needs.gate.outputs.reuse_sha }}
         run: |
           set -u
           case "${GITHUB_REF_TYPE:-}" in
@@ -858,15 +976,15 @@ jobs:
           esac
           if [ "${GITHUB_EVENT_NAME}" = workflow_dispatch ] && [ "${{ github.event.inputs.mode }}" != daily ]; then
             # dry run: no token => nothing is published
-            FORGEJO_TOKEN= bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
+            FORGEJO_TOKEN= GITHUB_SHA="${REUSE_SHA:-$GITHUB_SHA}" bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
           else
-            bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
+            GITHUB_SHA="${REUSE_SHA:-$GITHUB_SHA}" bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
           fi
 
   iso_server_systemd_aarch64_build:
     name: Nightly ISO build (server-systemd-aarch64)
     needs: [gate]
-    if: ${{ !cancelled() && needs.gate.outputs.go == 'yes' && (github.event.inputs.only == '' || contains(github.event.inputs.only, 'server-systemd-aarch64')) }}
+    if: ${{ !cancelled() && needs.gate.outputs.go == 'yes' && (github.event.inputs.only == '' || contains(github.event.inputs.only, 'server-systemd-aarch64')) && github.event.inputs.reuse_run == '' }}
     runs-on: nightly-arm64   # heavy on-demand lane: 8 h runner timeout (the TCG matrix takes 4+ h; the per-push arm64 runners cancel at 3 h)
     container: catthehacker/ubuntu:act-26.04
     timeout-minutes: 1440   # no wall-clock cap of our own (the runner's platform limit still applies): a stalled job is killed by ci/iso-stall-guard.sh on lack of progress
@@ -960,8 +1078,8 @@ jobs:
 
   iso_server_systemd_aarch64_t1:
     name: Nightly ISO tests 1/3 (server-systemd-aarch64)
-    needs: [iso_server_systemd_aarch64_build]
-    if: ${{ !cancelled() && needs.iso_server_systemd_aarch64_build.result == 'success' && needs.iso_server_systemd_aarch64_build.outputs.skip != 'yes' }}
+    needs: [gate, iso_server_systemd_aarch64_build]
+    if: ${{ !cancelled() && needs.gate.outputs.go == 'yes' && (github.event.inputs.only == '' || contains(github.event.inputs.only, 'server-systemd-aarch64')) && ((github.event.inputs.reuse_run != '' && needs.iso_server_systemd_aarch64_build.result == 'skipped') || (needs.iso_server_systemd_aarch64_build.result == 'success' && needs.iso_server_systemd_aarch64_build.outputs.skip != 'yes')) }}
     runs-on: nightly-arm64   # heavy on-demand lane: 8 h runner timeout (the TCG matrix takes 4+ h; the per-push arm64 runners cancel at 3 h)
     container: catthehacker/ubuntu:act-26.04
     timeout-minutes: 1440   # no wall-clock cap of our own (the runner's platform limit still applies): a stalled job is killed by ci/iso-stall-guard.sh on lack of progress
@@ -983,10 +1101,16 @@ jobs:
           bash ci/iso-nightly-gate.sh release --all
 
       - name: Download server-systemd-aarch64-handoff
+        if: ${{ github.event.inputs.reuse_run == '' }}
         uses: actions/download-artifact@v3
         with:
           name: server-systemd-aarch64-handoff
           path: handoff/
+      - name: Fetch server-systemd-aarch64-handoff of run ${{ github.event.inputs.reuse_run }}
+        if: ${{ github.event.inputs.reuse_run != '' }}
+        env:
+          FORGEJO_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 -I ci/iso-reuse.py fetch --run "${{ github.event.inputs.reuse_run }}" --name server-systemd-aarch64-handoff --dest handoff
 
       - name: QEMU test shard 1/3
         env:
@@ -995,6 +1119,7 @@ jobs:
           JOBS: '4'
           PHASE: test
           SHARD: 1/3
+          REUSE_SHA: ${{ needs.gate.outputs.reuse_sha }}
         run: |
           set -u
           case "${GITHUB_REF_TYPE:-}" in
@@ -1003,9 +1128,9 @@ jobs:
           esac
           if [ "${GITHUB_EVENT_NAME}" = workflow_dispatch ] && [ "${{ github.event.inputs.mode }}" != daily ]; then
             # dry run: no token => nothing is published
-            FORGEJO_TOKEN= bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
+            FORGEJO_TOKEN= GITHUB_SHA="${REUSE_SHA:-$GITHUB_SHA}" bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
           else
-            bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
+            GITHUB_SHA="${REUSE_SHA:-$GITHUB_SHA}" bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
           fi
       - name: Upload server-systemd-aarch64-p-t1
         if: ${{ always() }}
@@ -1018,8 +1143,8 @@ jobs:
 
   iso_server_systemd_aarch64_t2:
     name: Nightly ISO tests 2/3 (server-systemd-aarch64)
-    needs: [iso_server_systemd_aarch64_build]
-    if: ${{ !cancelled() && needs.iso_server_systemd_aarch64_build.result == 'success' && needs.iso_server_systemd_aarch64_build.outputs.skip != 'yes' }}
+    needs: [gate, iso_server_systemd_aarch64_build]
+    if: ${{ !cancelled() && needs.gate.outputs.go == 'yes' && (github.event.inputs.only == '' || contains(github.event.inputs.only, 'server-systemd-aarch64')) && ((github.event.inputs.reuse_run != '' && needs.iso_server_systemd_aarch64_build.result == 'skipped') || (needs.iso_server_systemd_aarch64_build.result == 'success' && needs.iso_server_systemd_aarch64_build.outputs.skip != 'yes')) }}
     runs-on: nightly-arm64   # heavy on-demand lane: 8 h runner timeout (the TCG matrix takes 4+ h; the per-push arm64 runners cancel at 3 h)
     container: catthehacker/ubuntu:act-26.04
     timeout-minutes: 1440   # no wall-clock cap of our own (the runner's platform limit still applies): a stalled job is killed by ci/iso-stall-guard.sh on lack of progress
@@ -1041,10 +1166,16 @@ jobs:
           bash ci/iso-nightly-gate.sh release --all
 
       - name: Download server-systemd-aarch64-handoff
+        if: ${{ github.event.inputs.reuse_run == '' }}
         uses: actions/download-artifact@v3
         with:
           name: server-systemd-aarch64-handoff
           path: handoff/
+      - name: Fetch server-systemd-aarch64-handoff of run ${{ github.event.inputs.reuse_run }}
+        if: ${{ github.event.inputs.reuse_run != '' }}
+        env:
+          FORGEJO_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 -I ci/iso-reuse.py fetch --run "${{ github.event.inputs.reuse_run }}" --name server-systemd-aarch64-handoff --dest handoff
 
       - name: QEMU test shard 2/3
         env:
@@ -1053,6 +1184,7 @@ jobs:
           JOBS: '4'
           PHASE: test
           SHARD: 2/3
+          REUSE_SHA: ${{ needs.gate.outputs.reuse_sha }}
         run: |
           set -u
           case "${GITHUB_REF_TYPE:-}" in
@@ -1061,9 +1193,9 @@ jobs:
           esac
           if [ "${GITHUB_EVENT_NAME}" = workflow_dispatch ] && [ "${{ github.event.inputs.mode }}" != daily ]; then
             # dry run: no token => nothing is published
-            FORGEJO_TOKEN= bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
+            FORGEJO_TOKEN= GITHUB_SHA="${REUSE_SHA:-$GITHUB_SHA}" bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
           else
-            bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
+            GITHUB_SHA="${REUSE_SHA:-$GITHUB_SHA}" bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
           fi
       - name: Upload server-systemd-aarch64-p-t2
         if: ${{ always() }}
@@ -1076,8 +1208,8 @@ jobs:
 
   iso_server_systemd_aarch64_t3:
     name: Nightly ISO tests 3/3 (server-systemd-aarch64)
-    needs: [iso_server_systemd_aarch64_build]
-    if: ${{ !cancelled() && needs.iso_server_systemd_aarch64_build.result == 'success' && needs.iso_server_systemd_aarch64_build.outputs.skip != 'yes' }}
+    needs: [gate, iso_server_systemd_aarch64_build]
+    if: ${{ !cancelled() && needs.gate.outputs.go == 'yes' && (github.event.inputs.only == '' || contains(github.event.inputs.only, 'server-systemd-aarch64')) && ((github.event.inputs.reuse_run != '' && needs.iso_server_systemd_aarch64_build.result == 'skipped') || (needs.iso_server_systemd_aarch64_build.result == 'success' && needs.iso_server_systemd_aarch64_build.outputs.skip != 'yes')) }}
     runs-on: nightly-arm64   # heavy on-demand lane: 8 h runner timeout (the TCG matrix takes 4+ h; the per-push arm64 runners cancel at 3 h)
     container: catthehacker/ubuntu:act-26.04
     timeout-minutes: 1440   # no wall-clock cap of our own (the runner's platform limit still applies): a stalled job is killed by ci/iso-stall-guard.sh on lack of progress
@@ -1099,10 +1231,16 @@ jobs:
           bash ci/iso-nightly-gate.sh release --all
 
       - name: Download server-systemd-aarch64-handoff
+        if: ${{ github.event.inputs.reuse_run == '' }}
         uses: actions/download-artifact@v3
         with:
           name: server-systemd-aarch64-handoff
           path: handoff/
+      - name: Fetch server-systemd-aarch64-handoff of run ${{ github.event.inputs.reuse_run }}
+        if: ${{ github.event.inputs.reuse_run != '' }}
+        env:
+          FORGEJO_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 -I ci/iso-reuse.py fetch --run "${{ github.event.inputs.reuse_run }}" --name server-systemd-aarch64-handoff --dest handoff
 
       - name: QEMU test shard 3/3
         env:
@@ -1111,6 +1249,7 @@ jobs:
           JOBS: '4'
           PHASE: test
           SHARD: 3/3
+          REUSE_SHA: ${{ needs.gate.outputs.reuse_sha }}
         run: |
           set -u
           case "${GITHUB_REF_TYPE:-}" in
@@ -1119,9 +1258,9 @@ jobs:
           esac
           if [ "${GITHUB_EVENT_NAME}" = workflow_dispatch ] && [ "${{ github.event.inputs.mode }}" != daily ]; then
             # dry run: no token => nothing is published
-            FORGEJO_TOKEN= bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
+            FORGEJO_TOKEN= GITHUB_SHA="${REUSE_SHA:-$GITHUB_SHA}" bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
           else
-            bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
+            GITHUB_SHA="${REUSE_SHA:-$GITHUB_SHA}" bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
           fi
       - name: Upload server-systemd-aarch64-p-t3
         if: ${{ always() }}
@@ -1135,7 +1274,7 @@ jobs:
   iso_server_systemd_aarch64_publish:
     name: Nightly ISO publish (server-systemd-aarch64)
     needs: [gate, iso_server_systemd_aarch64_build, iso_server_systemd_aarch64_t1, iso_server_systemd_aarch64_t2, iso_server_systemd_aarch64_t3]
-    if: ${{ !cancelled() && needs.gate.outputs.go == 'yes' && (github.event.inputs.only == '' || contains(github.event.inputs.only, 'server-systemd-aarch64')) && needs.iso_server_systemd_aarch64_build.outputs.skip != 'yes' }}
+    if: ${{ !cancelled() && needs.gate.outputs.go == 'yes' && (github.event.inputs.only == '' || contains(github.event.inputs.only, 'server-systemd-aarch64')) && (needs.iso_server_systemd_aarch64_build.outputs.skip != 'yes' || github.event.inputs.reuse_run != '') }}
     runs-on: nightly-arm64   # heavy on-demand lane: 8 h runner timeout (the TCG matrix takes 4+ h; the per-push arm64 runners cancel at 3 h)
     container: catthehacker/ubuntu:act-26.04
     timeout-minutes: 1440   # no wall-clock cap of our own (the runner's platform limit still applies): a stalled job is killed by ci/iso-stall-guard.sh on lack of progress
@@ -1157,13 +1296,36 @@ jobs:
           bash ci/iso-nightly-gate.sh release --all
 
       - name: Download server-systemd-aarch64-handoff
-        if: ${{ needs.iso_server_systemd_aarch64_build.result == 'success' }}
+        if: ${{ github.event.inputs.reuse_run == '' && needs.iso_server_systemd_aarch64_build.result == 'success' }}
         continue-on-error: true
         uses: actions/download-artifact@v3
         with:
           name: server-systemd-aarch64-handoff
           path: handoff/
+      - name: Fetch server-systemd-aarch64-handoff of run ${{ github.event.inputs.reuse_run }}
+        if: ${{ github.event.inputs.reuse_run != '' }}
+        env:
+          FORGEJO_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 -I ci/iso-reuse.py fetch --run "${{ github.event.inputs.reuse_run }}" --name server-systemd-aarch64-handoff --dest handoff
+      - name: Fetch server-systemd-aarch64-p-build of run ${{ github.event.inputs.reuse_run }}
+        if: ${{ github.event.inputs.reuse_run != '' }}
+        env:
+          FORGEJO_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 -I ci/iso-reuse.py fetch --run "${{ github.event.inputs.reuse_run }}" --name server-systemd-aarch64-p-build --dest parts/server-systemd-aarch64-p-build
+      - name: Cargo manifests of the build commit (SBOM)
+        if: ${{ github.event.inputs.reuse_run != '' }}
+        run: |
+          set -e
+          git fetch --depth 1 origin "$REUSE_SHA"
+          files=$(git ls-tree -r --name-only "$REUSE_SHA" | grep -E '(^|/)Cargo\.(toml|lock)$')
+          # shellcheck disable=SC2086
+          git checkout "$REUSE_SHA" -- $files
+          git -c user.name=ci -c user.email=ci@localhost commit -q -am "build commit manifests ($REUSE_SHA)" || true
+          echo "SBOM manifests from $REUSE_SHA"
+        env:
+          REUSE_SHA: ${{ needs.gate.outputs.reuse_sha }}
       - name: Download server-systemd-aarch64-p-build
+        if: ${{ github.event.inputs.reuse_run == '' }}
         continue-on-error: true
         uses: actions/download-artifact@v3
         with:
@@ -1199,6 +1361,7 @@ jobs:
           JOBS: '4'
           PHASE: publish
           EXPECT_SHARDS: 3
+          REUSE_SHA: ${{ needs.gate.outputs.reuse_sha }}
         run: |
           set -u
           case "${GITHUB_REF_TYPE:-}" in
@@ -1207,15 +1370,15 @@ jobs:
           esac
           if [ "${GITHUB_EVENT_NAME}" = workflow_dispatch ] && [ "${{ github.event.inputs.mode }}" != daily ]; then
             # dry run: no token => nothing is published
-            FORGEJO_TOKEN= bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
+            FORGEJO_TOKEN= GITHUB_SHA="${REUSE_SHA:-$GITHUB_SHA}" bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
           else
-            bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
+            GITHUB_SHA="${REUSE_SHA:-$GITHUB_SHA}" bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
           fi
 
   iso_server_systemd_x86_64_build:
     name: Nightly ISO build (server-systemd-x86_64)
     needs: [gate]
-    if: ${{ !cancelled() && needs.gate.outputs.go == 'yes' && (github.event.inputs.only == '' || contains(github.event.inputs.only, 'server-systemd-x86_64')) }}
+    if: ${{ !cancelled() && needs.gate.outputs.go == 'yes' && (github.event.inputs.only == '' || contains(github.event.inputs.only, 'server-systemd-x86_64')) && github.event.inputs.reuse_run == '' }}
     runs-on: kvm-x86_64
     container: catthehacker/ubuntu:act-26.04
     timeout-minutes: 1440   # no wall-clock cap of our own (the runner's platform limit still applies): a stalled job is killed by ci/iso-stall-guard.sh on lack of progress
@@ -1309,8 +1472,8 @@ jobs:
 
   iso_server_systemd_x86_64_t1:
     name: Nightly ISO tests 1/5 (server-systemd-x86_64)
-    needs: [iso_server_systemd_x86_64_build]
-    if: ${{ !cancelled() && needs.iso_server_systemd_x86_64_build.result == 'success' && needs.iso_server_systemd_x86_64_build.outputs.skip != 'yes' }}
+    needs: [gate, iso_server_systemd_x86_64_build]
+    if: ${{ !cancelled() && needs.gate.outputs.go == 'yes' && (github.event.inputs.only == '' || contains(github.event.inputs.only, 'server-systemd-x86_64')) && ((github.event.inputs.reuse_run != '' && needs.iso_server_systemd_x86_64_build.result == 'skipped') || (needs.iso_server_systemd_x86_64_build.result == 'success' && needs.iso_server_systemd_x86_64_build.outputs.skip != 'yes')) }}
     runs-on: kvm-x86_64
     container: catthehacker/ubuntu:act-26.04
     timeout-minutes: 1440   # no wall-clock cap of our own (the runner's platform limit still applies): a stalled job is killed by ci/iso-stall-guard.sh on lack of progress
@@ -1332,10 +1495,16 @@ jobs:
           bash ci/iso-nightly-gate.sh release --all
 
       - name: Download server-systemd-x86_64-handoff
+        if: ${{ github.event.inputs.reuse_run == '' }}
         uses: actions/download-artifact@v3
         with:
           name: server-systemd-x86_64-handoff
           path: handoff/
+      - name: Fetch server-systemd-x86_64-handoff of run ${{ github.event.inputs.reuse_run }}
+        if: ${{ github.event.inputs.reuse_run != '' }}
+        env:
+          FORGEJO_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 -I ci/iso-reuse.py fetch --run "${{ github.event.inputs.reuse_run }}" --name server-systemd-x86_64-handoff --dest handoff
 
       - name: QEMU test shard 1/5
         env:
@@ -1344,6 +1513,7 @@ jobs:
           JOBS: '4'
           PHASE: test
           SHARD: 1/5
+          REUSE_SHA: ${{ needs.gate.outputs.reuse_sha }}
         run: |
           set -u
           case "${GITHUB_REF_TYPE:-}" in
@@ -1352,9 +1522,9 @@ jobs:
           esac
           if [ "${GITHUB_EVENT_NAME}" = workflow_dispatch ] && [ "${{ github.event.inputs.mode }}" != daily ]; then
             # dry run: no token => nothing is published
-            FORGEJO_TOKEN= bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
+            FORGEJO_TOKEN= GITHUB_SHA="${REUSE_SHA:-$GITHUB_SHA}" bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
           else
-            bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
+            GITHUB_SHA="${REUSE_SHA:-$GITHUB_SHA}" bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
           fi
       - name: Upload server-systemd-x86_64-p-t1
         if: ${{ always() }}
@@ -1367,8 +1537,8 @@ jobs:
 
   iso_server_systemd_x86_64_t2:
     name: Nightly ISO tests 2/5 (server-systemd-x86_64)
-    needs: [iso_server_systemd_x86_64_build]
-    if: ${{ !cancelled() && needs.iso_server_systemd_x86_64_build.result == 'success' && needs.iso_server_systemd_x86_64_build.outputs.skip != 'yes' }}
+    needs: [gate, iso_server_systemd_x86_64_build]
+    if: ${{ !cancelled() && needs.gate.outputs.go == 'yes' && (github.event.inputs.only == '' || contains(github.event.inputs.only, 'server-systemd-x86_64')) && ((github.event.inputs.reuse_run != '' && needs.iso_server_systemd_x86_64_build.result == 'skipped') || (needs.iso_server_systemd_x86_64_build.result == 'success' && needs.iso_server_systemd_x86_64_build.outputs.skip != 'yes')) }}
     runs-on: kvm-x86_64
     container: catthehacker/ubuntu:act-26.04
     timeout-minutes: 1440   # no wall-clock cap of our own (the runner's platform limit still applies): a stalled job is killed by ci/iso-stall-guard.sh on lack of progress
@@ -1390,10 +1560,16 @@ jobs:
           bash ci/iso-nightly-gate.sh release --all
 
       - name: Download server-systemd-x86_64-handoff
+        if: ${{ github.event.inputs.reuse_run == '' }}
         uses: actions/download-artifact@v3
         with:
           name: server-systemd-x86_64-handoff
           path: handoff/
+      - name: Fetch server-systemd-x86_64-handoff of run ${{ github.event.inputs.reuse_run }}
+        if: ${{ github.event.inputs.reuse_run != '' }}
+        env:
+          FORGEJO_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 -I ci/iso-reuse.py fetch --run "${{ github.event.inputs.reuse_run }}" --name server-systemd-x86_64-handoff --dest handoff
 
       - name: QEMU test shard 2/5
         env:
@@ -1402,6 +1578,7 @@ jobs:
           JOBS: '4'
           PHASE: test
           SHARD: 2/5
+          REUSE_SHA: ${{ needs.gate.outputs.reuse_sha }}
         run: |
           set -u
           case "${GITHUB_REF_TYPE:-}" in
@@ -1410,9 +1587,9 @@ jobs:
           esac
           if [ "${GITHUB_EVENT_NAME}" = workflow_dispatch ] && [ "${{ github.event.inputs.mode }}" != daily ]; then
             # dry run: no token => nothing is published
-            FORGEJO_TOKEN= bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
+            FORGEJO_TOKEN= GITHUB_SHA="${REUSE_SHA:-$GITHUB_SHA}" bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
           else
-            bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
+            GITHUB_SHA="${REUSE_SHA:-$GITHUB_SHA}" bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
           fi
       - name: Upload server-systemd-x86_64-p-t2
         if: ${{ always() }}
@@ -1425,8 +1602,8 @@ jobs:
 
   iso_server_systemd_x86_64_t3:
     name: Nightly ISO tests 3/5 (server-systemd-x86_64)
-    needs: [iso_server_systemd_x86_64_build]
-    if: ${{ !cancelled() && needs.iso_server_systemd_x86_64_build.result == 'success' && needs.iso_server_systemd_x86_64_build.outputs.skip != 'yes' }}
+    needs: [gate, iso_server_systemd_x86_64_build]
+    if: ${{ !cancelled() && needs.gate.outputs.go == 'yes' && (github.event.inputs.only == '' || contains(github.event.inputs.only, 'server-systemd-x86_64')) && ((github.event.inputs.reuse_run != '' && needs.iso_server_systemd_x86_64_build.result == 'skipped') || (needs.iso_server_systemd_x86_64_build.result == 'success' && needs.iso_server_systemd_x86_64_build.outputs.skip != 'yes')) }}
     runs-on: kvm-x86_64
     container: catthehacker/ubuntu:act-26.04
     timeout-minutes: 1440   # no wall-clock cap of our own (the runner's platform limit still applies): a stalled job is killed by ci/iso-stall-guard.sh on lack of progress
@@ -1448,10 +1625,16 @@ jobs:
           bash ci/iso-nightly-gate.sh release --all
 
       - name: Download server-systemd-x86_64-handoff
+        if: ${{ github.event.inputs.reuse_run == '' }}
         uses: actions/download-artifact@v3
         with:
           name: server-systemd-x86_64-handoff
           path: handoff/
+      - name: Fetch server-systemd-x86_64-handoff of run ${{ github.event.inputs.reuse_run }}
+        if: ${{ github.event.inputs.reuse_run != '' }}
+        env:
+          FORGEJO_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 -I ci/iso-reuse.py fetch --run "${{ github.event.inputs.reuse_run }}" --name server-systemd-x86_64-handoff --dest handoff
 
       - name: QEMU test shard 3/5
         env:
@@ -1460,6 +1643,7 @@ jobs:
           JOBS: '4'
           PHASE: test
           SHARD: 3/5
+          REUSE_SHA: ${{ needs.gate.outputs.reuse_sha }}
         run: |
           set -u
           case "${GITHUB_REF_TYPE:-}" in
@@ -1468,9 +1652,9 @@ jobs:
           esac
           if [ "${GITHUB_EVENT_NAME}" = workflow_dispatch ] && [ "${{ github.event.inputs.mode }}" != daily ]; then
             # dry run: no token => nothing is published
-            FORGEJO_TOKEN= bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
+            FORGEJO_TOKEN= GITHUB_SHA="${REUSE_SHA:-$GITHUB_SHA}" bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
           else
-            bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
+            GITHUB_SHA="${REUSE_SHA:-$GITHUB_SHA}" bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
           fi
       - name: Upload server-systemd-x86_64-p-t3
         if: ${{ always() }}
@@ -1483,8 +1667,8 @@ jobs:
 
   iso_server_systemd_x86_64_t4:
     name: Nightly ISO tests 4/5 (server-systemd-x86_64)
-    needs: [iso_server_systemd_x86_64_build]
-    if: ${{ !cancelled() && needs.iso_server_systemd_x86_64_build.result == 'success' && needs.iso_server_systemd_x86_64_build.outputs.skip != 'yes' }}
+    needs: [gate, iso_server_systemd_x86_64_build]
+    if: ${{ !cancelled() && needs.gate.outputs.go == 'yes' && (github.event.inputs.only == '' || contains(github.event.inputs.only, 'server-systemd-x86_64')) && ((github.event.inputs.reuse_run != '' && needs.iso_server_systemd_x86_64_build.result == 'skipped') || (needs.iso_server_systemd_x86_64_build.result == 'success' && needs.iso_server_systemd_x86_64_build.outputs.skip != 'yes')) }}
     runs-on: kvm-x86_64
     container: catthehacker/ubuntu:act-26.04
     timeout-minutes: 1440   # no wall-clock cap of our own (the runner's platform limit still applies): a stalled job is killed by ci/iso-stall-guard.sh on lack of progress
@@ -1506,10 +1690,16 @@ jobs:
           bash ci/iso-nightly-gate.sh release --all
 
       - name: Download server-systemd-x86_64-handoff
+        if: ${{ github.event.inputs.reuse_run == '' }}
         uses: actions/download-artifact@v3
         with:
           name: server-systemd-x86_64-handoff
           path: handoff/
+      - name: Fetch server-systemd-x86_64-handoff of run ${{ github.event.inputs.reuse_run }}
+        if: ${{ github.event.inputs.reuse_run != '' }}
+        env:
+          FORGEJO_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 -I ci/iso-reuse.py fetch --run "${{ github.event.inputs.reuse_run }}" --name server-systemd-x86_64-handoff --dest handoff
 
       - name: QEMU test shard 4/5
         env:
@@ -1518,6 +1708,7 @@ jobs:
           JOBS: '4'
           PHASE: test
           SHARD: 4/5
+          REUSE_SHA: ${{ needs.gate.outputs.reuse_sha }}
         run: |
           set -u
           case "${GITHUB_REF_TYPE:-}" in
@@ -1526,9 +1717,9 @@ jobs:
           esac
           if [ "${GITHUB_EVENT_NAME}" = workflow_dispatch ] && [ "${{ github.event.inputs.mode }}" != daily ]; then
             # dry run: no token => nothing is published
-            FORGEJO_TOKEN= bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
+            FORGEJO_TOKEN= GITHUB_SHA="${REUSE_SHA:-$GITHUB_SHA}" bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
           else
-            bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
+            GITHUB_SHA="${REUSE_SHA:-$GITHUB_SHA}" bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
           fi
       - name: Upload server-systemd-x86_64-p-t4
         if: ${{ always() }}
@@ -1541,8 +1732,8 @@ jobs:
 
   iso_server_systemd_x86_64_t5:
     name: Nightly ISO tests 5/5 (server-systemd-x86_64)
-    needs: [iso_server_systemd_x86_64_build]
-    if: ${{ !cancelled() && needs.iso_server_systemd_x86_64_build.result == 'success' && needs.iso_server_systemd_x86_64_build.outputs.skip != 'yes' }}
+    needs: [gate, iso_server_systemd_x86_64_build]
+    if: ${{ !cancelled() && needs.gate.outputs.go == 'yes' && (github.event.inputs.only == '' || contains(github.event.inputs.only, 'server-systemd-x86_64')) && ((github.event.inputs.reuse_run != '' && needs.iso_server_systemd_x86_64_build.result == 'skipped') || (needs.iso_server_systemd_x86_64_build.result == 'success' && needs.iso_server_systemd_x86_64_build.outputs.skip != 'yes')) }}
     runs-on: kvm-x86_64
     container: catthehacker/ubuntu:act-26.04
     timeout-minutes: 1440   # no wall-clock cap of our own (the runner's platform limit still applies): a stalled job is killed by ci/iso-stall-guard.sh on lack of progress
@@ -1564,10 +1755,16 @@ jobs:
           bash ci/iso-nightly-gate.sh release --all
 
       - name: Download server-systemd-x86_64-handoff
+        if: ${{ github.event.inputs.reuse_run == '' }}
         uses: actions/download-artifact@v3
         with:
           name: server-systemd-x86_64-handoff
           path: handoff/
+      - name: Fetch server-systemd-x86_64-handoff of run ${{ github.event.inputs.reuse_run }}
+        if: ${{ github.event.inputs.reuse_run != '' }}
+        env:
+          FORGEJO_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 -I ci/iso-reuse.py fetch --run "${{ github.event.inputs.reuse_run }}" --name server-systemd-x86_64-handoff --dest handoff
 
       - name: QEMU test shard 5/5
         env:
@@ -1576,6 +1773,7 @@ jobs:
           JOBS: '4'
           PHASE: test
           SHARD: 5/5
+          REUSE_SHA: ${{ needs.gate.outputs.reuse_sha }}
         run: |
           set -u
           case "${GITHUB_REF_TYPE:-}" in
@@ -1584,9 +1782,9 @@ jobs:
           esac
           if [ "${GITHUB_EVENT_NAME}" = workflow_dispatch ] && [ "${{ github.event.inputs.mode }}" != daily ]; then
             # dry run: no token => nothing is published
-            FORGEJO_TOKEN= bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
+            FORGEJO_TOKEN= GITHUB_SHA="${REUSE_SHA:-$GITHUB_SHA}" bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
           else
-            bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
+            GITHUB_SHA="${REUSE_SHA:-$GITHUB_SHA}" bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
           fi
       - name: Upload server-systemd-x86_64-p-t5
         if: ${{ always() }}
@@ -1600,7 +1798,7 @@ jobs:
   iso_server_systemd_x86_64_publish:
     name: Nightly ISO publish (server-systemd-x86_64)
     needs: [gate, iso_server_systemd_x86_64_build, iso_server_systemd_x86_64_t1, iso_server_systemd_x86_64_t2, iso_server_systemd_x86_64_t3, iso_server_systemd_x86_64_t4, iso_server_systemd_x86_64_t5]
-    if: ${{ !cancelled() && needs.gate.outputs.go == 'yes' && (github.event.inputs.only == '' || contains(github.event.inputs.only, 'server-systemd-x86_64')) && needs.iso_server_systemd_x86_64_build.outputs.skip != 'yes' }}
+    if: ${{ !cancelled() && needs.gate.outputs.go == 'yes' && (github.event.inputs.only == '' || contains(github.event.inputs.only, 'server-systemd-x86_64')) && (needs.iso_server_systemd_x86_64_build.outputs.skip != 'yes' || github.event.inputs.reuse_run != '') }}
     runs-on: kvm-x86_64
     container: catthehacker/ubuntu:act-26.04
     timeout-minutes: 1440   # no wall-clock cap of our own (the runner's platform limit still applies): a stalled job is killed by ci/iso-stall-guard.sh on lack of progress
@@ -1622,13 +1820,36 @@ jobs:
           bash ci/iso-nightly-gate.sh release --all
 
       - name: Download server-systemd-x86_64-handoff
-        if: ${{ needs.iso_server_systemd_x86_64_build.result == 'success' }}
+        if: ${{ github.event.inputs.reuse_run == '' && needs.iso_server_systemd_x86_64_build.result == 'success' }}
         continue-on-error: true
         uses: actions/download-artifact@v3
         with:
           name: server-systemd-x86_64-handoff
           path: handoff/
+      - name: Fetch server-systemd-x86_64-handoff of run ${{ github.event.inputs.reuse_run }}
+        if: ${{ github.event.inputs.reuse_run != '' }}
+        env:
+          FORGEJO_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 -I ci/iso-reuse.py fetch --run "${{ github.event.inputs.reuse_run }}" --name server-systemd-x86_64-handoff --dest handoff
+      - name: Fetch server-systemd-x86_64-p-build of run ${{ github.event.inputs.reuse_run }}
+        if: ${{ github.event.inputs.reuse_run != '' }}
+        env:
+          FORGEJO_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 -I ci/iso-reuse.py fetch --run "${{ github.event.inputs.reuse_run }}" --name server-systemd-x86_64-p-build --dest parts/server-systemd-x86_64-p-build
+      - name: Cargo manifests of the build commit (SBOM)
+        if: ${{ github.event.inputs.reuse_run != '' }}
+        run: |
+          set -e
+          git fetch --depth 1 origin "$REUSE_SHA"
+          files=$(git ls-tree -r --name-only "$REUSE_SHA" | grep -E '(^|/)Cargo\.(toml|lock)$')
+          # shellcheck disable=SC2086
+          git checkout "$REUSE_SHA" -- $files
+          git -c user.name=ci -c user.email=ci@localhost commit -q -am "build commit manifests ($REUSE_SHA)" || true
+          echo "SBOM manifests from $REUSE_SHA"
+        env:
+          REUSE_SHA: ${{ needs.gate.outputs.reuse_sha }}
       - name: Download server-systemd-x86_64-p-build
+        if: ${{ github.event.inputs.reuse_run == '' }}
         continue-on-error: true
         uses: actions/download-artifact@v3
         with:
@@ -1676,6 +1897,7 @@ jobs:
           JOBS: '4'
           PHASE: publish
           EXPECT_SHARDS: 5
+          REUSE_SHA: ${{ needs.gate.outputs.reuse_sha }}
         run: |
           set -u
           case "${GITHUB_REF_TYPE:-}" in
@@ -1684,15 +1906,15 @@ jobs:
           esac
           if [ "${GITHUB_EVENT_NAME}" = workflow_dispatch ] && [ "${{ github.event.inputs.mode }}" != daily ]; then
             # dry run: no token => nothing is published
-            FORGEJO_TOKEN= bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
+            FORGEJO_TOKEN= GITHUB_SHA="${REUSE_SHA:-$GITHUB_SHA}" bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
           else
-            bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
+            GITHUB_SHA="${REUSE_SHA:-$GITHUB_SHA}" bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
           fi
 
   iso_gnome_light_openrc_x86_64_build:
     name: Nightly ISO build (gnome-light-openrc-x86_64)
     needs: [gate]
-    if: ${{ !cancelled() && needs.gate.outputs.go == 'yes' && (github.event.inputs.only == '' || contains(github.event.inputs.only, 'gnome-light-openrc-x86_64')) }}
+    if: ${{ !cancelled() && needs.gate.outputs.go == 'yes' && (github.event.inputs.only == '' || contains(github.event.inputs.only, 'gnome-light-openrc-x86_64')) && github.event.inputs.reuse_run == '' }}
     runs-on: kvm-x86_64
     container: catthehacker/ubuntu:act-26.04
     timeout-minutes: 1440   # no wall-clock cap of our own (the runner's platform limit still applies): a stalled job is killed by ci/iso-stall-guard.sh on lack of progress
@@ -1786,8 +2008,8 @@ jobs:
 
   iso_gnome_light_openrc_x86_64_t1:
     name: Nightly ISO tests 1/5 (gnome-light-openrc-x86_64)
-    needs: [iso_gnome_light_openrc_x86_64_build]
-    if: ${{ !cancelled() && needs.iso_gnome_light_openrc_x86_64_build.result == 'success' && needs.iso_gnome_light_openrc_x86_64_build.outputs.skip != 'yes' }}
+    needs: [gate, iso_gnome_light_openrc_x86_64_build]
+    if: ${{ !cancelled() && needs.gate.outputs.go == 'yes' && (github.event.inputs.only == '' || contains(github.event.inputs.only, 'gnome-light-openrc-x86_64')) && ((github.event.inputs.reuse_run != '' && needs.iso_gnome_light_openrc_x86_64_build.result == 'skipped') || (needs.iso_gnome_light_openrc_x86_64_build.result == 'success' && needs.iso_gnome_light_openrc_x86_64_build.outputs.skip != 'yes')) }}
     runs-on: kvm-x86_64
     container: catthehacker/ubuntu:act-26.04
     timeout-minutes: 1440   # no wall-clock cap of our own (the runner's platform limit still applies): a stalled job is killed by ci/iso-stall-guard.sh on lack of progress
@@ -1809,10 +2031,16 @@ jobs:
           bash ci/iso-nightly-gate.sh release --all
 
       - name: Download gnome-light-openrc-x86_64-handoff
+        if: ${{ github.event.inputs.reuse_run == '' }}
         uses: actions/download-artifact@v3
         with:
           name: gnome-light-openrc-x86_64-handoff
           path: handoff/
+      - name: Fetch gnome-light-openrc-x86_64-handoff of run ${{ github.event.inputs.reuse_run }}
+        if: ${{ github.event.inputs.reuse_run != '' }}
+        env:
+          FORGEJO_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 -I ci/iso-reuse.py fetch --run "${{ github.event.inputs.reuse_run }}" --name gnome-light-openrc-x86_64-handoff --dest handoff
 
       - name: QEMU test shard 1/5
         env:
@@ -1821,6 +2049,7 @@ jobs:
           JOBS: '4'
           PHASE: test
           SHARD: 1/5
+          REUSE_SHA: ${{ needs.gate.outputs.reuse_sha }}
         run: |
           set -u
           case "${GITHUB_REF_TYPE:-}" in
@@ -1829,9 +2058,9 @@ jobs:
           esac
           if [ "${GITHUB_EVENT_NAME}" = workflow_dispatch ] && [ "${{ github.event.inputs.mode }}" != daily ]; then
             # dry run: no token => nothing is published
-            FORGEJO_TOKEN= bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
+            FORGEJO_TOKEN= GITHUB_SHA="${REUSE_SHA:-$GITHUB_SHA}" bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
           else
-            bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
+            GITHUB_SHA="${REUSE_SHA:-$GITHUB_SHA}" bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
           fi
       - name: Upload gnome-light-openrc-x86_64-p-t1
         if: ${{ always() }}
@@ -1844,8 +2073,8 @@ jobs:
 
   iso_gnome_light_openrc_x86_64_t2:
     name: Nightly ISO tests 2/5 (gnome-light-openrc-x86_64)
-    needs: [iso_gnome_light_openrc_x86_64_build]
-    if: ${{ !cancelled() && needs.iso_gnome_light_openrc_x86_64_build.result == 'success' && needs.iso_gnome_light_openrc_x86_64_build.outputs.skip != 'yes' }}
+    needs: [gate, iso_gnome_light_openrc_x86_64_build]
+    if: ${{ !cancelled() && needs.gate.outputs.go == 'yes' && (github.event.inputs.only == '' || contains(github.event.inputs.only, 'gnome-light-openrc-x86_64')) && ((github.event.inputs.reuse_run != '' && needs.iso_gnome_light_openrc_x86_64_build.result == 'skipped') || (needs.iso_gnome_light_openrc_x86_64_build.result == 'success' && needs.iso_gnome_light_openrc_x86_64_build.outputs.skip != 'yes')) }}
     runs-on: kvm-x86_64
     container: catthehacker/ubuntu:act-26.04
     timeout-minutes: 1440   # no wall-clock cap of our own (the runner's platform limit still applies): a stalled job is killed by ci/iso-stall-guard.sh on lack of progress
@@ -1867,10 +2096,16 @@ jobs:
           bash ci/iso-nightly-gate.sh release --all
 
       - name: Download gnome-light-openrc-x86_64-handoff
+        if: ${{ github.event.inputs.reuse_run == '' }}
         uses: actions/download-artifact@v3
         with:
           name: gnome-light-openrc-x86_64-handoff
           path: handoff/
+      - name: Fetch gnome-light-openrc-x86_64-handoff of run ${{ github.event.inputs.reuse_run }}
+        if: ${{ github.event.inputs.reuse_run != '' }}
+        env:
+          FORGEJO_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 -I ci/iso-reuse.py fetch --run "${{ github.event.inputs.reuse_run }}" --name gnome-light-openrc-x86_64-handoff --dest handoff
 
       - name: QEMU test shard 2/5
         env:
@@ -1879,6 +2114,7 @@ jobs:
           JOBS: '4'
           PHASE: test
           SHARD: 2/5
+          REUSE_SHA: ${{ needs.gate.outputs.reuse_sha }}
         run: |
           set -u
           case "${GITHUB_REF_TYPE:-}" in
@@ -1887,9 +2123,9 @@ jobs:
           esac
           if [ "${GITHUB_EVENT_NAME}" = workflow_dispatch ] && [ "${{ github.event.inputs.mode }}" != daily ]; then
             # dry run: no token => nothing is published
-            FORGEJO_TOKEN= bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
+            FORGEJO_TOKEN= GITHUB_SHA="${REUSE_SHA:-$GITHUB_SHA}" bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
           else
-            bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
+            GITHUB_SHA="${REUSE_SHA:-$GITHUB_SHA}" bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
           fi
       - name: Upload gnome-light-openrc-x86_64-p-t2
         if: ${{ always() }}
@@ -1902,8 +2138,8 @@ jobs:
 
   iso_gnome_light_openrc_x86_64_t3:
     name: Nightly ISO tests 3/5 (gnome-light-openrc-x86_64)
-    needs: [iso_gnome_light_openrc_x86_64_build]
-    if: ${{ !cancelled() && needs.iso_gnome_light_openrc_x86_64_build.result == 'success' && needs.iso_gnome_light_openrc_x86_64_build.outputs.skip != 'yes' }}
+    needs: [gate, iso_gnome_light_openrc_x86_64_build]
+    if: ${{ !cancelled() && needs.gate.outputs.go == 'yes' && (github.event.inputs.only == '' || contains(github.event.inputs.only, 'gnome-light-openrc-x86_64')) && ((github.event.inputs.reuse_run != '' && needs.iso_gnome_light_openrc_x86_64_build.result == 'skipped') || (needs.iso_gnome_light_openrc_x86_64_build.result == 'success' && needs.iso_gnome_light_openrc_x86_64_build.outputs.skip != 'yes')) }}
     runs-on: kvm-x86_64
     container: catthehacker/ubuntu:act-26.04
     timeout-minutes: 1440   # no wall-clock cap of our own (the runner's platform limit still applies): a stalled job is killed by ci/iso-stall-guard.sh on lack of progress
@@ -1925,10 +2161,16 @@ jobs:
           bash ci/iso-nightly-gate.sh release --all
 
       - name: Download gnome-light-openrc-x86_64-handoff
+        if: ${{ github.event.inputs.reuse_run == '' }}
         uses: actions/download-artifact@v3
         with:
           name: gnome-light-openrc-x86_64-handoff
           path: handoff/
+      - name: Fetch gnome-light-openrc-x86_64-handoff of run ${{ github.event.inputs.reuse_run }}
+        if: ${{ github.event.inputs.reuse_run != '' }}
+        env:
+          FORGEJO_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 -I ci/iso-reuse.py fetch --run "${{ github.event.inputs.reuse_run }}" --name gnome-light-openrc-x86_64-handoff --dest handoff
 
       - name: QEMU test shard 3/5
         env:
@@ -1937,6 +2179,7 @@ jobs:
           JOBS: '4'
           PHASE: test
           SHARD: 3/5
+          REUSE_SHA: ${{ needs.gate.outputs.reuse_sha }}
         run: |
           set -u
           case "${GITHUB_REF_TYPE:-}" in
@@ -1945,9 +2188,9 @@ jobs:
           esac
           if [ "${GITHUB_EVENT_NAME}" = workflow_dispatch ] && [ "${{ github.event.inputs.mode }}" != daily ]; then
             # dry run: no token => nothing is published
-            FORGEJO_TOKEN= bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
+            FORGEJO_TOKEN= GITHUB_SHA="${REUSE_SHA:-$GITHUB_SHA}" bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
           else
-            bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
+            GITHUB_SHA="${REUSE_SHA:-$GITHUB_SHA}" bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
           fi
       - name: Upload gnome-light-openrc-x86_64-p-t3
         if: ${{ always() }}
@@ -1960,8 +2203,8 @@ jobs:
 
   iso_gnome_light_openrc_x86_64_t4:
     name: Nightly ISO tests 4/5 (gnome-light-openrc-x86_64)
-    needs: [iso_gnome_light_openrc_x86_64_build]
-    if: ${{ !cancelled() && needs.iso_gnome_light_openrc_x86_64_build.result == 'success' && needs.iso_gnome_light_openrc_x86_64_build.outputs.skip != 'yes' }}
+    needs: [gate, iso_gnome_light_openrc_x86_64_build]
+    if: ${{ !cancelled() && needs.gate.outputs.go == 'yes' && (github.event.inputs.only == '' || contains(github.event.inputs.only, 'gnome-light-openrc-x86_64')) && ((github.event.inputs.reuse_run != '' && needs.iso_gnome_light_openrc_x86_64_build.result == 'skipped') || (needs.iso_gnome_light_openrc_x86_64_build.result == 'success' && needs.iso_gnome_light_openrc_x86_64_build.outputs.skip != 'yes')) }}
     runs-on: kvm-x86_64
     container: catthehacker/ubuntu:act-26.04
     timeout-minutes: 1440   # no wall-clock cap of our own (the runner's platform limit still applies): a stalled job is killed by ci/iso-stall-guard.sh on lack of progress
@@ -1983,10 +2226,16 @@ jobs:
           bash ci/iso-nightly-gate.sh release --all
 
       - name: Download gnome-light-openrc-x86_64-handoff
+        if: ${{ github.event.inputs.reuse_run == '' }}
         uses: actions/download-artifact@v3
         with:
           name: gnome-light-openrc-x86_64-handoff
           path: handoff/
+      - name: Fetch gnome-light-openrc-x86_64-handoff of run ${{ github.event.inputs.reuse_run }}
+        if: ${{ github.event.inputs.reuse_run != '' }}
+        env:
+          FORGEJO_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 -I ci/iso-reuse.py fetch --run "${{ github.event.inputs.reuse_run }}" --name gnome-light-openrc-x86_64-handoff --dest handoff
 
       - name: QEMU test shard 4/5
         env:
@@ -1995,6 +2244,7 @@ jobs:
           JOBS: '4'
           PHASE: test
           SHARD: 4/5
+          REUSE_SHA: ${{ needs.gate.outputs.reuse_sha }}
         run: |
           set -u
           case "${GITHUB_REF_TYPE:-}" in
@@ -2003,9 +2253,9 @@ jobs:
           esac
           if [ "${GITHUB_EVENT_NAME}" = workflow_dispatch ] && [ "${{ github.event.inputs.mode }}" != daily ]; then
             # dry run: no token => nothing is published
-            FORGEJO_TOKEN= bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
+            FORGEJO_TOKEN= GITHUB_SHA="${REUSE_SHA:-$GITHUB_SHA}" bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
           else
-            bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
+            GITHUB_SHA="${REUSE_SHA:-$GITHUB_SHA}" bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
           fi
       - name: Upload gnome-light-openrc-x86_64-p-t4
         if: ${{ always() }}
@@ -2018,8 +2268,8 @@ jobs:
 
   iso_gnome_light_openrc_x86_64_t5:
     name: Nightly ISO tests 5/5 (gnome-light-openrc-x86_64)
-    needs: [iso_gnome_light_openrc_x86_64_build]
-    if: ${{ !cancelled() && needs.iso_gnome_light_openrc_x86_64_build.result == 'success' && needs.iso_gnome_light_openrc_x86_64_build.outputs.skip != 'yes' }}
+    needs: [gate, iso_gnome_light_openrc_x86_64_build]
+    if: ${{ !cancelled() && needs.gate.outputs.go == 'yes' && (github.event.inputs.only == '' || contains(github.event.inputs.only, 'gnome-light-openrc-x86_64')) && ((github.event.inputs.reuse_run != '' && needs.iso_gnome_light_openrc_x86_64_build.result == 'skipped') || (needs.iso_gnome_light_openrc_x86_64_build.result == 'success' && needs.iso_gnome_light_openrc_x86_64_build.outputs.skip != 'yes')) }}
     runs-on: kvm-x86_64
     container: catthehacker/ubuntu:act-26.04
     timeout-minutes: 1440   # no wall-clock cap of our own (the runner's platform limit still applies): a stalled job is killed by ci/iso-stall-guard.sh on lack of progress
@@ -2041,10 +2291,16 @@ jobs:
           bash ci/iso-nightly-gate.sh release --all
 
       - name: Download gnome-light-openrc-x86_64-handoff
+        if: ${{ github.event.inputs.reuse_run == '' }}
         uses: actions/download-artifact@v3
         with:
           name: gnome-light-openrc-x86_64-handoff
           path: handoff/
+      - name: Fetch gnome-light-openrc-x86_64-handoff of run ${{ github.event.inputs.reuse_run }}
+        if: ${{ github.event.inputs.reuse_run != '' }}
+        env:
+          FORGEJO_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 -I ci/iso-reuse.py fetch --run "${{ github.event.inputs.reuse_run }}" --name gnome-light-openrc-x86_64-handoff --dest handoff
 
       - name: QEMU test shard 5/5
         env:
@@ -2053,6 +2309,7 @@ jobs:
           JOBS: '4'
           PHASE: test
           SHARD: 5/5
+          REUSE_SHA: ${{ needs.gate.outputs.reuse_sha }}
         run: |
           set -u
           case "${GITHUB_REF_TYPE:-}" in
@@ -2061,9 +2318,9 @@ jobs:
           esac
           if [ "${GITHUB_EVENT_NAME}" = workflow_dispatch ] && [ "${{ github.event.inputs.mode }}" != daily ]; then
             # dry run: no token => nothing is published
-            FORGEJO_TOKEN= bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
+            FORGEJO_TOKEN= GITHUB_SHA="${REUSE_SHA:-$GITHUB_SHA}" bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
           else
-            bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
+            GITHUB_SHA="${REUSE_SHA:-$GITHUB_SHA}" bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
           fi
       - name: Upload gnome-light-openrc-x86_64-p-t5
         if: ${{ always() }}
@@ -2077,7 +2334,7 @@ jobs:
   iso_gnome_light_openrc_x86_64_publish:
     name: Nightly ISO publish (gnome-light-openrc-x86_64)
     needs: [gate, iso_gnome_light_openrc_x86_64_build, iso_gnome_light_openrc_x86_64_t1, iso_gnome_light_openrc_x86_64_t2, iso_gnome_light_openrc_x86_64_t3, iso_gnome_light_openrc_x86_64_t4, iso_gnome_light_openrc_x86_64_t5]
-    if: ${{ !cancelled() && needs.gate.outputs.go == 'yes' && (github.event.inputs.only == '' || contains(github.event.inputs.only, 'gnome-light-openrc-x86_64')) && needs.iso_gnome_light_openrc_x86_64_build.outputs.skip != 'yes' }}
+    if: ${{ !cancelled() && needs.gate.outputs.go == 'yes' && (github.event.inputs.only == '' || contains(github.event.inputs.only, 'gnome-light-openrc-x86_64')) && (needs.iso_gnome_light_openrc_x86_64_build.outputs.skip != 'yes' || github.event.inputs.reuse_run != '') }}
     runs-on: kvm-x86_64
     container: catthehacker/ubuntu:act-26.04
     timeout-minutes: 1440   # no wall-clock cap of our own (the runner's platform limit still applies): a stalled job is killed by ci/iso-stall-guard.sh on lack of progress
@@ -2099,13 +2356,36 @@ jobs:
           bash ci/iso-nightly-gate.sh release --all
 
       - name: Download gnome-light-openrc-x86_64-handoff
-        if: ${{ needs.iso_gnome_light_openrc_x86_64_build.result == 'success' }}
+        if: ${{ github.event.inputs.reuse_run == '' && needs.iso_gnome_light_openrc_x86_64_build.result == 'success' }}
         continue-on-error: true
         uses: actions/download-artifact@v3
         with:
           name: gnome-light-openrc-x86_64-handoff
           path: handoff/
+      - name: Fetch gnome-light-openrc-x86_64-handoff of run ${{ github.event.inputs.reuse_run }}
+        if: ${{ github.event.inputs.reuse_run != '' }}
+        env:
+          FORGEJO_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 -I ci/iso-reuse.py fetch --run "${{ github.event.inputs.reuse_run }}" --name gnome-light-openrc-x86_64-handoff --dest handoff
+      - name: Fetch gnome-light-openrc-x86_64-p-build of run ${{ github.event.inputs.reuse_run }}
+        if: ${{ github.event.inputs.reuse_run != '' }}
+        env:
+          FORGEJO_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 -I ci/iso-reuse.py fetch --run "${{ github.event.inputs.reuse_run }}" --name gnome-light-openrc-x86_64-p-build --dest parts/gnome-light-openrc-x86_64-p-build
+      - name: Cargo manifests of the build commit (SBOM)
+        if: ${{ github.event.inputs.reuse_run != '' }}
+        run: |
+          set -e
+          git fetch --depth 1 origin "$REUSE_SHA"
+          files=$(git ls-tree -r --name-only "$REUSE_SHA" | grep -E '(^|/)Cargo\.(toml|lock)$')
+          # shellcheck disable=SC2086
+          git checkout "$REUSE_SHA" -- $files
+          git -c user.name=ci -c user.email=ci@localhost commit -q -am "build commit manifests ($REUSE_SHA)" || true
+          echo "SBOM manifests from $REUSE_SHA"
+        env:
+          REUSE_SHA: ${{ needs.gate.outputs.reuse_sha }}
       - name: Download gnome-light-openrc-x86_64-p-build
+        if: ${{ github.event.inputs.reuse_run == '' }}
         continue-on-error: true
         uses: actions/download-artifact@v3
         with:
@@ -2153,6 +2433,7 @@ jobs:
           JOBS: '4'
           PHASE: publish
           EXPECT_SHARDS: 5
+          REUSE_SHA: ${{ needs.gate.outputs.reuse_sha }}
         run: |
           set -u
           case "${GITHUB_REF_TYPE:-}" in
@@ -2161,15 +2442,15 @@ jobs:
           esac
           if [ "${GITHUB_EVENT_NAME}" = workflow_dispatch ] && [ "${{ github.event.inputs.mode }}" != daily ]; then
             # dry run: no token => nothing is published
-            FORGEJO_TOKEN= bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
+            FORGEJO_TOKEN= GITHUB_SHA="${REUSE_SHA:-$GITHUB_SHA}" bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
           else
-            bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
+            GITHUB_SHA="${REUSE_SHA:-$GITHUB_SHA}" bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
           fi
 
   iso_gnome_light_systemd_x86_64_build:
     name: Nightly ISO build (gnome-light-systemd-x86_64)
     needs: [gate, iso_server_openrc_x86_64_build]
-    if: ${{ !cancelled() && needs.gate.outputs.go == 'yes' && (github.event.inputs.only == '' || contains(github.event.inputs.only, 'gnome-light-systemd-x86_64')) }}
+    if: ${{ !cancelled() && needs.gate.outputs.go == 'yes' && (github.event.inputs.only == '' || contains(github.event.inputs.only, 'gnome-light-systemd-x86_64')) && github.event.inputs.reuse_run == '' }}
     runs-on: kvm-x86_64
     container: catthehacker/ubuntu:act-26.04
     timeout-minutes: 1440   # no wall-clock cap of our own (the runner's platform limit still applies): a stalled job is killed by ci/iso-stall-guard.sh on lack of progress
@@ -2264,8 +2545,8 @@ jobs:
 
   iso_gnome_light_systemd_x86_64_t1:
     name: Nightly ISO tests 1/5 (gnome-light-systemd-x86_64)
-    needs: [iso_gnome_light_systemd_x86_64_build]
-    if: ${{ !cancelled() && needs.iso_gnome_light_systemd_x86_64_build.result == 'success' && needs.iso_gnome_light_systemd_x86_64_build.outputs.skip != 'yes' }}
+    needs: [gate, iso_gnome_light_systemd_x86_64_build]
+    if: ${{ !cancelled() && needs.gate.outputs.go == 'yes' && (github.event.inputs.only == '' || contains(github.event.inputs.only, 'gnome-light-systemd-x86_64')) && ((github.event.inputs.reuse_run != '' && needs.iso_gnome_light_systemd_x86_64_build.result == 'skipped') || (needs.iso_gnome_light_systemd_x86_64_build.result == 'success' && needs.iso_gnome_light_systemd_x86_64_build.outputs.skip != 'yes')) }}
     runs-on: kvm-x86_64
     container: catthehacker/ubuntu:act-26.04
     timeout-minutes: 1440   # no wall-clock cap of our own (the runner's platform limit still applies): a stalled job is killed by ci/iso-stall-guard.sh on lack of progress
@@ -2287,10 +2568,16 @@ jobs:
           bash ci/iso-nightly-gate.sh release --all
 
       - name: Download gnome-light-systemd-x86_64-handoff
+        if: ${{ github.event.inputs.reuse_run == '' }}
         uses: actions/download-artifact@v3
         with:
           name: gnome-light-systemd-x86_64-handoff
           path: handoff/
+      - name: Fetch gnome-light-systemd-x86_64-handoff of run ${{ github.event.inputs.reuse_run }}
+        if: ${{ github.event.inputs.reuse_run != '' }}
+        env:
+          FORGEJO_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 -I ci/iso-reuse.py fetch --run "${{ github.event.inputs.reuse_run }}" --name gnome-light-systemd-x86_64-handoff --dest handoff
 
       - name: QEMU test shard 1/5
         env:
@@ -2300,6 +2587,7 @@ jobs:
           JOBS: '4'
           PHASE: test
           SHARD: 1/5
+          REUSE_SHA: ${{ needs.gate.outputs.reuse_sha }}
         run: |
           set -u
           case "${GITHUB_REF_TYPE:-}" in
@@ -2308,9 +2596,9 @@ jobs:
           esac
           if [ "${GITHUB_EVENT_NAME}" = workflow_dispatch ] && [ "${{ github.event.inputs.mode }}" != daily ]; then
             # dry run: no token => nothing is published
-            FORGEJO_TOKEN= bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
+            FORGEJO_TOKEN= GITHUB_SHA="${REUSE_SHA:-$GITHUB_SHA}" bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
           else
-            bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
+            GITHUB_SHA="${REUSE_SHA:-$GITHUB_SHA}" bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
           fi
       - name: Upload gnome-light-systemd-x86_64-p-t1
         if: ${{ always() }}
@@ -2323,8 +2611,8 @@ jobs:
 
   iso_gnome_light_systemd_x86_64_t2:
     name: Nightly ISO tests 2/5 (gnome-light-systemd-x86_64)
-    needs: [iso_gnome_light_systemd_x86_64_build]
-    if: ${{ !cancelled() && needs.iso_gnome_light_systemd_x86_64_build.result == 'success' && needs.iso_gnome_light_systemd_x86_64_build.outputs.skip != 'yes' }}
+    needs: [gate, iso_gnome_light_systemd_x86_64_build]
+    if: ${{ !cancelled() && needs.gate.outputs.go == 'yes' && (github.event.inputs.only == '' || contains(github.event.inputs.only, 'gnome-light-systemd-x86_64')) && ((github.event.inputs.reuse_run != '' && needs.iso_gnome_light_systemd_x86_64_build.result == 'skipped') || (needs.iso_gnome_light_systemd_x86_64_build.result == 'success' && needs.iso_gnome_light_systemd_x86_64_build.outputs.skip != 'yes')) }}
     runs-on: kvm-x86_64
     container: catthehacker/ubuntu:act-26.04
     timeout-minutes: 1440   # no wall-clock cap of our own (the runner's platform limit still applies): a stalled job is killed by ci/iso-stall-guard.sh on lack of progress
@@ -2346,10 +2634,16 @@ jobs:
           bash ci/iso-nightly-gate.sh release --all
 
       - name: Download gnome-light-systemd-x86_64-handoff
+        if: ${{ github.event.inputs.reuse_run == '' }}
         uses: actions/download-artifact@v3
         with:
           name: gnome-light-systemd-x86_64-handoff
           path: handoff/
+      - name: Fetch gnome-light-systemd-x86_64-handoff of run ${{ github.event.inputs.reuse_run }}
+        if: ${{ github.event.inputs.reuse_run != '' }}
+        env:
+          FORGEJO_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 -I ci/iso-reuse.py fetch --run "${{ github.event.inputs.reuse_run }}" --name gnome-light-systemd-x86_64-handoff --dest handoff
 
       - name: QEMU test shard 2/5
         env:
@@ -2359,6 +2653,7 @@ jobs:
           JOBS: '4'
           PHASE: test
           SHARD: 2/5
+          REUSE_SHA: ${{ needs.gate.outputs.reuse_sha }}
         run: |
           set -u
           case "${GITHUB_REF_TYPE:-}" in
@@ -2367,9 +2662,9 @@ jobs:
           esac
           if [ "${GITHUB_EVENT_NAME}" = workflow_dispatch ] && [ "${{ github.event.inputs.mode }}" != daily ]; then
             # dry run: no token => nothing is published
-            FORGEJO_TOKEN= bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
+            FORGEJO_TOKEN= GITHUB_SHA="${REUSE_SHA:-$GITHUB_SHA}" bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
           else
-            bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
+            GITHUB_SHA="${REUSE_SHA:-$GITHUB_SHA}" bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
           fi
       - name: Upload gnome-light-systemd-x86_64-p-t2
         if: ${{ always() }}
@@ -2382,8 +2677,8 @@ jobs:
 
   iso_gnome_light_systemd_x86_64_t3:
     name: Nightly ISO tests 3/5 (gnome-light-systemd-x86_64)
-    needs: [iso_gnome_light_systemd_x86_64_build]
-    if: ${{ !cancelled() && needs.iso_gnome_light_systemd_x86_64_build.result == 'success' && needs.iso_gnome_light_systemd_x86_64_build.outputs.skip != 'yes' }}
+    needs: [gate, iso_gnome_light_systemd_x86_64_build]
+    if: ${{ !cancelled() && needs.gate.outputs.go == 'yes' && (github.event.inputs.only == '' || contains(github.event.inputs.only, 'gnome-light-systemd-x86_64')) && ((github.event.inputs.reuse_run != '' && needs.iso_gnome_light_systemd_x86_64_build.result == 'skipped') || (needs.iso_gnome_light_systemd_x86_64_build.result == 'success' && needs.iso_gnome_light_systemd_x86_64_build.outputs.skip != 'yes')) }}
     runs-on: kvm-x86_64
     container: catthehacker/ubuntu:act-26.04
     timeout-minutes: 1440   # no wall-clock cap of our own (the runner's platform limit still applies): a stalled job is killed by ci/iso-stall-guard.sh on lack of progress
@@ -2405,10 +2700,16 @@ jobs:
           bash ci/iso-nightly-gate.sh release --all
 
       - name: Download gnome-light-systemd-x86_64-handoff
+        if: ${{ github.event.inputs.reuse_run == '' }}
         uses: actions/download-artifact@v3
         with:
           name: gnome-light-systemd-x86_64-handoff
           path: handoff/
+      - name: Fetch gnome-light-systemd-x86_64-handoff of run ${{ github.event.inputs.reuse_run }}
+        if: ${{ github.event.inputs.reuse_run != '' }}
+        env:
+          FORGEJO_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 -I ci/iso-reuse.py fetch --run "${{ github.event.inputs.reuse_run }}" --name gnome-light-systemd-x86_64-handoff --dest handoff
 
       - name: QEMU test shard 3/5
         env:
@@ -2418,6 +2719,7 @@ jobs:
           JOBS: '4'
           PHASE: test
           SHARD: 3/5
+          REUSE_SHA: ${{ needs.gate.outputs.reuse_sha }}
         run: |
           set -u
           case "${GITHUB_REF_TYPE:-}" in
@@ -2426,9 +2728,9 @@ jobs:
           esac
           if [ "${GITHUB_EVENT_NAME}" = workflow_dispatch ] && [ "${{ github.event.inputs.mode }}" != daily ]; then
             # dry run: no token => nothing is published
-            FORGEJO_TOKEN= bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
+            FORGEJO_TOKEN= GITHUB_SHA="${REUSE_SHA:-$GITHUB_SHA}" bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
           else
-            bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
+            GITHUB_SHA="${REUSE_SHA:-$GITHUB_SHA}" bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
           fi
       - name: Upload gnome-light-systemd-x86_64-p-t3
         if: ${{ always() }}
@@ -2441,8 +2743,8 @@ jobs:
 
   iso_gnome_light_systemd_x86_64_t4:
     name: Nightly ISO tests 4/5 (gnome-light-systemd-x86_64)
-    needs: [iso_gnome_light_systemd_x86_64_build]
-    if: ${{ !cancelled() && needs.iso_gnome_light_systemd_x86_64_build.result == 'success' && needs.iso_gnome_light_systemd_x86_64_build.outputs.skip != 'yes' }}
+    needs: [gate, iso_gnome_light_systemd_x86_64_build]
+    if: ${{ !cancelled() && needs.gate.outputs.go == 'yes' && (github.event.inputs.only == '' || contains(github.event.inputs.only, 'gnome-light-systemd-x86_64')) && ((github.event.inputs.reuse_run != '' && needs.iso_gnome_light_systemd_x86_64_build.result == 'skipped') || (needs.iso_gnome_light_systemd_x86_64_build.result == 'success' && needs.iso_gnome_light_systemd_x86_64_build.outputs.skip != 'yes')) }}
     runs-on: kvm-x86_64
     container: catthehacker/ubuntu:act-26.04
     timeout-minutes: 1440   # no wall-clock cap of our own (the runner's platform limit still applies): a stalled job is killed by ci/iso-stall-guard.sh on lack of progress
@@ -2464,10 +2766,16 @@ jobs:
           bash ci/iso-nightly-gate.sh release --all
 
       - name: Download gnome-light-systemd-x86_64-handoff
+        if: ${{ github.event.inputs.reuse_run == '' }}
         uses: actions/download-artifact@v3
         with:
           name: gnome-light-systemd-x86_64-handoff
           path: handoff/
+      - name: Fetch gnome-light-systemd-x86_64-handoff of run ${{ github.event.inputs.reuse_run }}
+        if: ${{ github.event.inputs.reuse_run != '' }}
+        env:
+          FORGEJO_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 -I ci/iso-reuse.py fetch --run "${{ github.event.inputs.reuse_run }}" --name gnome-light-systemd-x86_64-handoff --dest handoff
 
       - name: QEMU test shard 4/5
         env:
@@ -2477,6 +2785,7 @@ jobs:
           JOBS: '4'
           PHASE: test
           SHARD: 4/5
+          REUSE_SHA: ${{ needs.gate.outputs.reuse_sha }}
         run: |
           set -u
           case "${GITHUB_REF_TYPE:-}" in
@@ -2485,9 +2794,9 @@ jobs:
           esac
           if [ "${GITHUB_EVENT_NAME}" = workflow_dispatch ] && [ "${{ github.event.inputs.mode }}" != daily ]; then
             # dry run: no token => nothing is published
-            FORGEJO_TOKEN= bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
+            FORGEJO_TOKEN= GITHUB_SHA="${REUSE_SHA:-$GITHUB_SHA}" bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
           else
-            bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
+            GITHUB_SHA="${REUSE_SHA:-$GITHUB_SHA}" bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
           fi
       - name: Upload gnome-light-systemd-x86_64-p-t4
         if: ${{ always() }}
@@ -2500,8 +2809,8 @@ jobs:
 
   iso_gnome_light_systemd_x86_64_t5:
     name: Nightly ISO tests 5/5 (gnome-light-systemd-x86_64)
-    needs: [iso_gnome_light_systemd_x86_64_build]
-    if: ${{ !cancelled() && needs.iso_gnome_light_systemd_x86_64_build.result == 'success' && needs.iso_gnome_light_systemd_x86_64_build.outputs.skip != 'yes' }}
+    needs: [gate, iso_gnome_light_systemd_x86_64_build]
+    if: ${{ !cancelled() && needs.gate.outputs.go == 'yes' && (github.event.inputs.only == '' || contains(github.event.inputs.only, 'gnome-light-systemd-x86_64')) && ((github.event.inputs.reuse_run != '' && needs.iso_gnome_light_systemd_x86_64_build.result == 'skipped') || (needs.iso_gnome_light_systemd_x86_64_build.result == 'success' && needs.iso_gnome_light_systemd_x86_64_build.outputs.skip != 'yes')) }}
     runs-on: kvm-x86_64
     container: catthehacker/ubuntu:act-26.04
     timeout-minutes: 1440   # no wall-clock cap of our own (the runner's platform limit still applies): a stalled job is killed by ci/iso-stall-guard.sh on lack of progress
@@ -2523,10 +2832,16 @@ jobs:
           bash ci/iso-nightly-gate.sh release --all
 
       - name: Download gnome-light-systemd-x86_64-handoff
+        if: ${{ github.event.inputs.reuse_run == '' }}
         uses: actions/download-artifact@v3
         with:
           name: gnome-light-systemd-x86_64-handoff
           path: handoff/
+      - name: Fetch gnome-light-systemd-x86_64-handoff of run ${{ github.event.inputs.reuse_run }}
+        if: ${{ github.event.inputs.reuse_run != '' }}
+        env:
+          FORGEJO_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 -I ci/iso-reuse.py fetch --run "${{ github.event.inputs.reuse_run }}" --name gnome-light-systemd-x86_64-handoff --dest handoff
 
       - name: QEMU test shard 5/5
         env:
@@ -2536,6 +2851,7 @@ jobs:
           JOBS: '4'
           PHASE: test
           SHARD: 5/5
+          REUSE_SHA: ${{ needs.gate.outputs.reuse_sha }}
         run: |
           set -u
           case "${GITHUB_REF_TYPE:-}" in
@@ -2544,9 +2860,9 @@ jobs:
           esac
           if [ "${GITHUB_EVENT_NAME}" = workflow_dispatch ] && [ "${{ github.event.inputs.mode }}" != daily ]; then
             # dry run: no token => nothing is published
-            FORGEJO_TOKEN= bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
+            FORGEJO_TOKEN= GITHUB_SHA="${REUSE_SHA:-$GITHUB_SHA}" bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
           else
-            bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
+            GITHUB_SHA="${REUSE_SHA:-$GITHUB_SHA}" bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
           fi
       - name: Upload gnome-light-systemd-x86_64-p-t5
         if: ${{ always() }}
@@ -2560,7 +2876,7 @@ jobs:
   iso_gnome_light_systemd_x86_64_publish:
     name: Nightly ISO publish (gnome-light-systemd-x86_64)
     needs: [gate, iso_gnome_light_systemd_x86_64_build, iso_gnome_light_systemd_x86_64_t1, iso_gnome_light_systemd_x86_64_t2, iso_gnome_light_systemd_x86_64_t3, iso_gnome_light_systemd_x86_64_t4, iso_gnome_light_systemd_x86_64_t5]
-    if: ${{ !cancelled() && needs.gate.outputs.go == 'yes' && (github.event.inputs.only == '' || contains(github.event.inputs.only, 'gnome-light-systemd-x86_64')) && needs.iso_gnome_light_systemd_x86_64_build.outputs.skip != 'yes' }}
+    if: ${{ !cancelled() && needs.gate.outputs.go == 'yes' && (github.event.inputs.only == '' || contains(github.event.inputs.only, 'gnome-light-systemd-x86_64')) && (needs.iso_gnome_light_systemd_x86_64_build.outputs.skip != 'yes' || github.event.inputs.reuse_run != '') }}
     runs-on: kvm-x86_64
     container: catthehacker/ubuntu:act-26.04
     timeout-minutes: 1440   # no wall-clock cap of our own (the runner's platform limit still applies): a stalled job is killed by ci/iso-stall-guard.sh on lack of progress
@@ -2582,13 +2898,36 @@ jobs:
           bash ci/iso-nightly-gate.sh release --all
 
       - name: Download gnome-light-systemd-x86_64-handoff
-        if: ${{ needs.iso_gnome_light_systemd_x86_64_build.result == 'success' }}
+        if: ${{ github.event.inputs.reuse_run == '' && needs.iso_gnome_light_systemd_x86_64_build.result == 'success' }}
         continue-on-error: true
         uses: actions/download-artifact@v3
         with:
           name: gnome-light-systemd-x86_64-handoff
           path: handoff/
+      - name: Fetch gnome-light-systemd-x86_64-handoff of run ${{ github.event.inputs.reuse_run }}
+        if: ${{ github.event.inputs.reuse_run != '' }}
+        env:
+          FORGEJO_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 -I ci/iso-reuse.py fetch --run "${{ github.event.inputs.reuse_run }}" --name gnome-light-systemd-x86_64-handoff --dest handoff
+      - name: Fetch gnome-light-systemd-x86_64-p-build of run ${{ github.event.inputs.reuse_run }}
+        if: ${{ github.event.inputs.reuse_run != '' }}
+        env:
+          FORGEJO_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 -I ci/iso-reuse.py fetch --run "${{ github.event.inputs.reuse_run }}" --name gnome-light-systemd-x86_64-p-build --dest parts/gnome-light-systemd-x86_64-p-build
+      - name: Cargo manifests of the build commit (SBOM)
+        if: ${{ github.event.inputs.reuse_run != '' }}
+        run: |
+          set -e
+          git fetch --depth 1 origin "$REUSE_SHA"
+          files=$(git ls-tree -r --name-only "$REUSE_SHA" | grep -E '(^|/)Cargo\.(toml|lock)$')
+          # shellcheck disable=SC2086
+          git checkout "$REUSE_SHA" -- $files
+          git -c user.name=ci -c user.email=ci@localhost commit -q -am "build commit manifests ($REUSE_SHA)" || true
+          echo "SBOM manifests from $REUSE_SHA"
+        env:
+          REUSE_SHA: ${{ needs.gate.outputs.reuse_sha }}
       - name: Download gnome-light-systemd-x86_64-p-build
+        if: ${{ github.event.inputs.reuse_run == '' }}
         continue-on-error: true
         uses: actions/download-artifact@v3
         with:
@@ -2637,6 +2976,7 @@ jobs:
           JOBS: '4'
           PHASE: publish
           EXPECT_SHARDS: 5
+          REUSE_SHA: ${{ needs.gate.outputs.reuse_sha }}
         run: |
           set -u
           case "${GITHUB_REF_TYPE:-}" in
@@ -2645,15 +2985,15 @@ jobs:
           esac
           if [ "${GITHUB_EVENT_NAME}" = workflow_dispatch ] && [ "${{ github.event.inputs.mode }}" != daily ]; then
             # dry run: no token => nothing is published
-            FORGEJO_TOKEN= bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
+            FORGEJO_TOKEN= GITHUB_SHA="${REUSE_SHA:-$GITHUB_SHA}" bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
           else
-            bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
+            GITHUB_SHA="${REUSE_SHA:-$GITHUB_SHA}" bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
           fi
 
   iso_xfce_openrc_x86_64_build:
     name: Nightly ISO build (xfce-openrc-x86_64)
     needs: [gate, iso_server_systemd_x86_64_build]
-    if: ${{ !cancelled() && needs.gate.outputs.go == 'yes' && (github.event.inputs.only == '' || contains(github.event.inputs.only, 'xfce-openrc-x86_64')) }}
+    if: ${{ !cancelled() && needs.gate.outputs.go == 'yes' && (github.event.inputs.only == '' || contains(github.event.inputs.only, 'xfce-openrc-x86_64')) && github.event.inputs.reuse_run == '' }}
     runs-on: kvm-x86_64
     container: catthehacker/ubuntu:act-26.04
     timeout-minutes: 1440   # no wall-clock cap of our own (the runner's platform limit still applies): a stalled job is killed by ci/iso-stall-guard.sh on lack of progress
@@ -2747,8 +3087,8 @@ jobs:
 
   iso_xfce_openrc_x86_64_t1:
     name: Nightly ISO tests 1/5 (xfce-openrc-x86_64)
-    needs: [iso_xfce_openrc_x86_64_build]
-    if: ${{ !cancelled() && needs.iso_xfce_openrc_x86_64_build.result == 'success' && needs.iso_xfce_openrc_x86_64_build.outputs.skip != 'yes' }}
+    needs: [gate, iso_xfce_openrc_x86_64_build]
+    if: ${{ !cancelled() && needs.gate.outputs.go == 'yes' && (github.event.inputs.only == '' || contains(github.event.inputs.only, 'xfce-openrc-x86_64')) && ((github.event.inputs.reuse_run != '' && needs.iso_xfce_openrc_x86_64_build.result == 'skipped') || (needs.iso_xfce_openrc_x86_64_build.result == 'success' && needs.iso_xfce_openrc_x86_64_build.outputs.skip != 'yes')) }}
     runs-on: kvm-x86_64
     container: catthehacker/ubuntu:act-26.04
     timeout-minutes: 1440   # no wall-clock cap of our own (the runner's platform limit still applies): a stalled job is killed by ci/iso-stall-guard.sh on lack of progress
@@ -2770,10 +3110,16 @@ jobs:
           bash ci/iso-nightly-gate.sh release --all
 
       - name: Download xfce-openrc-x86_64-handoff
+        if: ${{ github.event.inputs.reuse_run == '' }}
         uses: actions/download-artifact@v3
         with:
           name: xfce-openrc-x86_64-handoff
           path: handoff/
+      - name: Fetch xfce-openrc-x86_64-handoff of run ${{ github.event.inputs.reuse_run }}
+        if: ${{ github.event.inputs.reuse_run != '' }}
+        env:
+          FORGEJO_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 -I ci/iso-reuse.py fetch --run "${{ github.event.inputs.reuse_run }}" --name xfce-openrc-x86_64-handoff --dest handoff
 
       - name: QEMU test shard 1/5
         env:
@@ -2782,6 +3128,7 @@ jobs:
           JOBS: '4'
           PHASE: test
           SHARD: 1/5
+          REUSE_SHA: ${{ needs.gate.outputs.reuse_sha }}
         run: |
           set -u
           case "${GITHUB_REF_TYPE:-}" in
@@ -2790,9 +3137,9 @@ jobs:
           esac
           if [ "${GITHUB_EVENT_NAME}" = workflow_dispatch ] && [ "${{ github.event.inputs.mode }}" != daily ]; then
             # dry run: no token => nothing is published
-            FORGEJO_TOKEN= bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
+            FORGEJO_TOKEN= GITHUB_SHA="${REUSE_SHA:-$GITHUB_SHA}" bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
           else
-            bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
+            GITHUB_SHA="${REUSE_SHA:-$GITHUB_SHA}" bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
           fi
       - name: Upload xfce-openrc-x86_64-p-t1
         if: ${{ always() }}
@@ -2805,8 +3152,8 @@ jobs:
 
   iso_xfce_openrc_x86_64_t2:
     name: Nightly ISO tests 2/5 (xfce-openrc-x86_64)
-    needs: [iso_xfce_openrc_x86_64_build]
-    if: ${{ !cancelled() && needs.iso_xfce_openrc_x86_64_build.result == 'success' && needs.iso_xfce_openrc_x86_64_build.outputs.skip != 'yes' }}
+    needs: [gate, iso_xfce_openrc_x86_64_build]
+    if: ${{ !cancelled() && needs.gate.outputs.go == 'yes' && (github.event.inputs.only == '' || contains(github.event.inputs.only, 'xfce-openrc-x86_64')) && ((github.event.inputs.reuse_run != '' && needs.iso_xfce_openrc_x86_64_build.result == 'skipped') || (needs.iso_xfce_openrc_x86_64_build.result == 'success' && needs.iso_xfce_openrc_x86_64_build.outputs.skip != 'yes')) }}
     runs-on: kvm-x86_64
     container: catthehacker/ubuntu:act-26.04
     timeout-minutes: 1440   # no wall-clock cap of our own (the runner's platform limit still applies): a stalled job is killed by ci/iso-stall-guard.sh on lack of progress
@@ -2828,10 +3175,16 @@ jobs:
           bash ci/iso-nightly-gate.sh release --all
 
       - name: Download xfce-openrc-x86_64-handoff
+        if: ${{ github.event.inputs.reuse_run == '' }}
         uses: actions/download-artifact@v3
         with:
           name: xfce-openrc-x86_64-handoff
           path: handoff/
+      - name: Fetch xfce-openrc-x86_64-handoff of run ${{ github.event.inputs.reuse_run }}
+        if: ${{ github.event.inputs.reuse_run != '' }}
+        env:
+          FORGEJO_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 -I ci/iso-reuse.py fetch --run "${{ github.event.inputs.reuse_run }}" --name xfce-openrc-x86_64-handoff --dest handoff
 
       - name: QEMU test shard 2/5
         env:
@@ -2840,6 +3193,7 @@ jobs:
           JOBS: '4'
           PHASE: test
           SHARD: 2/5
+          REUSE_SHA: ${{ needs.gate.outputs.reuse_sha }}
         run: |
           set -u
           case "${GITHUB_REF_TYPE:-}" in
@@ -2848,9 +3202,9 @@ jobs:
           esac
           if [ "${GITHUB_EVENT_NAME}" = workflow_dispatch ] && [ "${{ github.event.inputs.mode }}" != daily ]; then
             # dry run: no token => nothing is published
-            FORGEJO_TOKEN= bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
+            FORGEJO_TOKEN= GITHUB_SHA="${REUSE_SHA:-$GITHUB_SHA}" bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
           else
-            bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
+            GITHUB_SHA="${REUSE_SHA:-$GITHUB_SHA}" bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
           fi
       - name: Upload xfce-openrc-x86_64-p-t2
         if: ${{ always() }}
@@ -2863,8 +3217,8 @@ jobs:
 
   iso_xfce_openrc_x86_64_t3:
     name: Nightly ISO tests 3/5 (xfce-openrc-x86_64)
-    needs: [iso_xfce_openrc_x86_64_build]
-    if: ${{ !cancelled() && needs.iso_xfce_openrc_x86_64_build.result == 'success' && needs.iso_xfce_openrc_x86_64_build.outputs.skip != 'yes' }}
+    needs: [gate, iso_xfce_openrc_x86_64_build]
+    if: ${{ !cancelled() && needs.gate.outputs.go == 'yes' && (github.event.inputs.only == '' || contains(github.event.inputs.only, 'xfce-openrc-x86_64')) && ((github.event.inputs.reuse_run != '' && needs.iso_xfce_openrc_x86_64_build.result == 'skipped') || (needs.iso_xfce_openrc_x86_64_build.result == 'success' && needs.iso_xfce_openrc_x86_64_build.outputs.skip != 'yes')) }}
     runs-on: kvm-x86_64
     container: catthehacker/ubuntu:act-26.04
     timeout-minutes: 1440   # no wall-clock cap of our own (the runner's platform limit still applies): a stalled job is killed by ci/iso-stall-guard.sh on lack of progress
@@ -2886,10 +3240,16 @@ jobs:
           bash ci/iso-nightly-gate.sh release --all
 
       - name: Download xfce-openrc-x86_64-handoff
+        if: ${{ github.event.inputs.reuse_run == '' }}
         uses: actions/download-artifact@v3
         with:
           name: xfce-openrc-x86_64-handoff
           path: handoff/
+      - name: Fetch xfce-openrc-x86_64-handoff of run ${{ github.event.inputs.reuse_run }}
+        if: ${{ github.event.inputs.reuse_run != '' }}
+        env:
+          FORGEJO_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 -I ci/iso-reuse.py fetch --run "${{ github.event.inputs.reuse_run }}" --name xfce-openrc-x86_64-handoff --dest handoff
 
       - name: QEMU test shard 3/5
         env:
@@ -2898,6 +3258,7 @@ jobs:
           JOBS: '4'
           PHASE: test
           SHARD: 3/5
+          REUSE_SHA: ${{ needs.gate.outputs.reuse_sha }}
         run: |
           set -u
           case "${GITHUB_REF_TYPE:-}" in
@@ -2906,9 +3267,9 @@ jobs:
           esac
           if [ "${GITHUB_EVENT_NAME}" = workflow_dispatch ] && [ "${{ github.event.inputs.mode }}" != daily ]; then
             # dry run: no token => nothing is published
-            FORGEJO_TOKEN= bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
+            FORGEJO_TOKEN= GITHUB_SHA="${REUSE_SHA:-$GITHUB_SHA}" bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
           else
-            bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
+            GITHUB_SHA="${REUSE_SHA:-$GITHUB_SHA}" bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
           fi
       - name: Upload xfce-openrc-x86_64-p-t3
         if: ${{ always() }}
@@ -2921,8 +3282,8 @@ jobs:
 
   iso_xfce_openrc_x86_64_t4:
     name: Nightly ISO tests 4/5 (xfce-openrc-x86_64)
-    needs: [iso_xfce_openrc_x86_64_build]
-    if: ${{ !cancelled() && needs.iso_xfce_openrc_x86_64_build.result == 'success' && needs.iso_xfce_openrc_x86_64_build.outputs.skip != 'yes' }}
+    needs: [gate, iso_xfce_openrc_x86_64_build]
+    if: ${{ !cancelled() && needs.gate.outputs.go == 'yes' && (github.event.inputs.only == '' || contains(github.event.inputs.only, 'xfce-openrc-x86_64')) && ((github.event.inputs.reuse_run != '' && needs.iso_xfce_openrc_x86_64_build.result == 'skipped') || (needs.iso_xfce_openrc_x86_64_build.result == 'success' && needs.iso_xfce_openrc_x86_64_build.outputs.skip != 'yes')) }}
     runs-on: kvm-x86_64
     container: catthehacker/ubuntu:act-26.04
     timeout-minutes: 1440   # no wall-clock cap of our own (the runner's platform limit still applies): a stalled job is killed by ci/iso-stall-guard.sh on lack of progress
@@ -2944,10 +3305,16 @@ jobs:
           bash ci/iso-nightly-gate.sh release --all
 
       - name: Download xfce-openrc-x86_64-handoff
+        if: ${{ github.event.inputs.reuse_run == '' }}
         uses: actions/download-artifact@v3
         with:
           name: xfce-openrc-x86_64-handoff
           path: handoff/
+      - name: Fetch xfce-openrc-x86_64-handoff of run ${{ github.event.inputs.reuse_run }}
+        if: ${{ github.event.inputs.reuse_run != '' }}
+        env:
+          FORGEJO_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 -I ci/iso-reuse.py fetch --run "${{ github.event.inputs.reuse_run }}" --name xfce-openrc-x86_64-handoff --dest handoff
 
       - name: QEMU test shard 4/5
         env:
@@ -2956,6 +3323,7 @@ jobs:
           JOBS: '4'
           PHASE: test
           SHARD: 4/5
+          REUSE_SHA: ${{ needs.gate.outputs.reuse_sha }}
         run: |
           set -u
           case "${GITHUB_REF_TYPE:-}" in
@@ -2964,9 +3332,9 @@ jobs:
           esac
           if [ "${GITHUB_EVENT_NAME}" = workflow_dispatch ] && [ "${{ github.event.inputs.mode }}" != daily ]; then
             # dry run: no token => nothing is published
-            FORGEJO_TOKEN= bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
+            FORGEJO_TOKEN= GITHUB_SHA="${REUSE_SHA:-$GITHUB_SHA}" bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
           else
-            bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
+            GITHUB_SHA="${REUSE_SHA:-$GITHUB_SHA}" bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
           fi
       - name: Upload xfce-openrc-x86_64-p-t4
         if: ${{ always() }}
@@ -2979,8 +3347,8 @@ jobs:
 
   iso_xfce_openrc_x86_64_t5:
     name: Nightly ISO tests 5/5 (xfce-openrc-x86_64)
-    needs: [iso_xfce_openrc_x86_64_build]
-    if: ${{ !cancelled() && needs.iso_xfce_openrc_x86_64_build.result == 'success' && needs.iso_xfce_openrc_x86_64_build.outputs.skip != 'yes' }}
+    needs: [gate, iso_xfce_openrc_x86_64_build]
+    if: ${{ !cancelled() && needs.gate.outputs.go == 'yes' && (github.event.inputs.only == '' || contains(github.event.inputs.only, 'xfce-openrc-x86_64')) && ((github.event.inputs.reuse_run != '' && needs.iso_xfce_openrc_x86_64_build.result == 'skipped') || (needs.iso_xfce_openrc_x86_64_build.result == 'success' && needs.iso_xfce_openrc_x86_64_build.outputs.skip != 'yes')) }}
     runs-on: kvm-x86_64
     container: catthehacker/ubuntu:act-26.04
     timeout-minutes: 1440   # no wall-clock cap of our own (the runner's platform limit still applies): a stalled job is killed by ci/iso-stall-guard.sh on lack of progress
@@ -3002,10 +3370,16 @@ jobs:
           bash ci/iso-nightly-gate.sh release --all
 
       - name: Download xfce-openrc-x86_64-handoff
+        if: ${{ github.event.inputs.reuse_run == '' }}
         uses: actions/download-artifact@v3
         with:
           name: xfce-openrc-x86_64-handoff
           path: handoff/
+      - name: Fetch xfce-openrc-x86_64-handoff of run ${{ github.event.inputs.reuse_run }}
+        if: ${{ github.event.inputs.reuse_run != '' }}
+        env:
+          FORGEJO_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 -I ci/iso-reuse.py fetch --run "${{ github.event.inputs.reuse_run }}" --name xfce-openrc-x86_64-handoff --dest handoff
 
       - name: QEMU test shard 5/5
         env:
@@ -3014,6 +3388,7 @@ jobs:
           JOBS: '4'
           PHASE: test
           SHARD: 5/5
+          REUSE_SHA: ${{ needs.gate.outputs.reuse_sha }}
         run: |
           set -u
           case "${GITHUB_REF_TYPE:-}" in
@@ -3022,9 +3397,9 @@ jobs:
           esac
           if [ "${GITHUB_EVENT_NAME}" = workflow_dispatch ] && [ "${{ github.event.inputs.mode }}" != daily ]; then
             # dry run: no token => nothing is published
-            FORGEJO_TOKEN= bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
+            FORGEJO_TOKEN= GITHUB_SHA="${REUSE_SHA:-$GITHUB_SHA}" bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
           else
-            bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
+            GITHUB_SHA="${REUSE_SHA:-$GITHUB_SHA}" bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
           fi
       - name: Upload xfce-openrc-x86_64-p-t5
         if: ${{ always() }}
@@ -3038,7 +3413,7 @@ jobs:
   iso_xfce_openrc_x86_64_publish:
     name: Nightly ISO publish (xfce-openrc-x86_64)
     needs: [gate, iso_xfce_openrc_x86_64_build, iso_xfce_openrc_x86_64_t1, iso_xfce_openrc_x86_64_t2, iso_xfce_openrc_x86_64_t3, iso_xfce_openrc_x86_64_t4, iso_xfce_openrc_x86_64_t5]
-    if: ${{ !cancelled() && needs.gate.outputs.go == 'yes' && (github.event.inputs.only == '' || contains(github.event.inputs.only, 'xfce-openrc-x86_64')) && needs.iso_xfce_openrc_x86_64_build.outputs.skip != 'yes' }}
+    if: ${{ !cancelled() && needs.gate.outputs.go == 'yes' && (github.event.inputs.only == '' || contains(github.event.inputs.only, 'xfce-openrc-x86_64')) && (needs.iso_xfce_openrc_x86_64_build.outputs.skip != 'yes' || github.event.inputs.reuse_run != '') }}
     runs-on: kvm-x86_64
     container: catthehacker/ubuntu:act-26.04
     timeout-minutes: 1440   # no wall-clock cap of our own (the runner's platform limit still applies): a stalled job is killed by ci/iso-stall-guard.sh on lack of progress
@@ -3060,13 +3435,36 @@ jobs:
           bash ci/iso-nightly-gate.sh release --all
 
       - name: Download xfce-openrc-x86_64-handoff
-        if: ${{ needs.iso_xfce_openrc_x86_64_build.result == 'success' }}
+        if: ${{ github.event.inputs.reuse_run == '' && needs.iso_xfce_openrc_x86_64_build.result == 'success' }}
         continue-on-error: true
         uses: actions/download-artifact@v3
         with:
           name: xfce-openrc-x86_64-handoff
           path: handoff/
+      - name: Fetch xfce-openrc-x86_64-handoff of run ${{ github.event.inputs.reuse_run }}
+        if: ${{ github.event.inputs.reuse_run != '' }}
+        env:
+          FORGEJO_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 -I ci/iso-reuse.py fetch --run "${{ github.event.inputs.reuse_run }}" --name xfce-openrc-x86_64-handoff --dest handoff
+      - name: Fetch xfce-openrc-x86_64-p-build of run ${{ github.event.inputs.reuse_run }}
+        if: ${{ github.event.inputs.reuse_run != '' }}
+        env:
+          FORGEJO_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 -I ci/iso-reuse.py fetch --run "${{ github.event.inputs.reuse_run }}" --name xfce-openrc-x86_64-p-build --dest parts/xfce-openrc-x86_64-p-build
+      - name: Cargo manifests of the build commit (SBOM)
+        if: ${{ github.event.inputs.reuse_run != '' }}
+        run: |
+          set -e
+          git fetch --depth 1 origin "$REUSE_SHA"
+          files=$(git ls-tree -r --name-only "$REUSE_SHA" | grep -E '(^|/)Cargo\.(toml|lock)$')
+          # shellcheck disable=SC2086
+          git checkout "$REUSE_SHA" -- $files
+          git -c user.name=ci -c user.email=ci@localhost commit -q -am "build commit manifests ($REUSE_SHA)" || true
+          echo "SBOM manifests from $REUSE_SHA"
+        env:
+          REUSE_SHA: ${{ needs.gate.outputs.reuse_sha }}
       - name: Download xfce-openrc-x86_64-p-build
+        if: ${{ github.event.inputs.reuse_run == '' }}
         continue-on-error: true
         uses: actions/download-artifact@v3
         with:
@@ -3114,6 +3512,7 @@ jobs:
           JOBS: '4'
           PHASE: publish
           EXPECT_SHARDS: 5
+          REUSE_SHA: ${{ needs.gate.outputs.reuse_sha }}
         run: |
           set -u
           case "${GITHUB_REF_TYPE:-}" in
@@ -3122,15 +3521,15 @@ jobs:
           esac
           if [ "${GITHUB_EVENT_NAME}" = workflow_dispatch ] && [ "${{ github.event.inputs.mode }}" != daily ]; then
             # dry run: no token => nothing is published
-            FORGEJO_TOKEN= bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
+            FORGEJO_TOKEN= GITHUB_SHA="${REUSE_SHA:-$GITHUB_SHA}" bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
           else
-            bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
+            GITHUB_SHA="${REUSE_SHA:-$GITHUB_SHA}" bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
           fi
 
   iso_kde_openrc_x86_64_build:
     name: Nightly ISO build (kde-openrc-x86_64)
     needs: [gate, iso_gnome_light_openrc_x86_64_build]
-    if: ${{ !cancelled() && needs.gate.outputs.go == 'yes' && (github.event.inputs.only == '' || contains(github.event.inputs.only, 'kde-openrc-x86_64')) }}
+    if: ${{ !cancelled() && needs.gate.outputs.go == 'yes' && (github.event.inputs.only == '' || contains(github.event.inputs.only, 'kde-openrc-x86_64')) && github.event.inputs.reuse_run == '' }}
     runs-on: kvm-x86_64
     container: catthehacker/ubuntu:act-26.04
     timeout-minutes: 1440   # no wall-clock cap of our own (the runner's platform limit still applies): a stalled job is killed by ci/iso-stall-guard.sh on lack of progress
@@ -3224,8 +3623,8 @@ jobs:
 
   iso_kde_openrc_x86_64_t1:
     name: Nightly ISO tests 1/5 (kde-openrc-x86_64)
-    needs: [iso_kde_openrc_x86_64_build]
-    if: ${{ !cancelled() && needs.iso_kde_openrc_x86_64_build.result == 'success' && needs.iso_kde_openrc_x86_64_build.outputs.skip != 'yes' }}
+    needs: [gate, iso_kde_openrc_x86_64_build]
+    if: ${{ !cancelled() && needs.gate.outputs.go == 'yes' && (github.event.inputs.only == '' || contains(github.event.inputs.only, 'kde-openrc-x86_64')) && ((github.event.inputs.reuse_run != '' && needs.iso_kde_openrc_x86_64_build.result == 'skipped') || (needs.iso_kde_openrc_x86_64_build.result == 'success' && needs.iso_kde_openrc_x86_64_build.outputs.skip != 'yes')) }}
     runs-on: kvm-x86_64
     container: catthehacker/ubuntu:act-26.04
     timeout-minutes: 1440   # no wall-clock cap of our own (the runner's platform limit still applies): a stalled job is killed by ci/iso-stall-guard.sh on lack of progress
@@ -3247,10 +3646,16 @@ jobs:
           bash ci/iso-nightly-gate.sh release --all
 
       - name: Download kde-openrc-x86_64-handoff
+        if: ${{ github.event.inputs.reuse_run == '' }}
         uses: actions/download-artifact@v3
         with:
           name: kde-openrc-x86_64-handoff
           path: handoff/
+      - name: Fetch kde-openrc-x86_64-handoff of run ${{ github.event.inputs.reuse_run }}
+        if: ${{ github.event.inputs.reuse_run != '' }}
+        env:
+          FORGEJO_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 -I ci/iso-reuse.py fetch --run "${{ github.event.inputs.reuse_run }}" --name kde-openrc-x86_64-handoff --dest handoff
 
       - name: QEMU test shard 1/5
         env:
@@ -3259,6 +3664,7 @@ jobs:
           JOBS: '4'
           PHASE: test
           SHARD: 1/5
+          REUSE_SHA: ${{ needs.gate.outputs.reuse_sha }}
         run: |
           set -u
           case "${GITHUB_REF_TYPE:-}" in
@@ -3267,9 +3673,9 @@ jobs:
           esac
           if [ "${GITHUB_EVENT_NAME}" = workflow_dispatch ] && [ "${{ github.event.inputs.mode }}" != daily ]; then
             # dry run: no token => nothing is published
-            FORGEJO_TOKEN= bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
+            FORGEJO_TOKEN= GITHUB_SHA="${REUSE_SHA:-$GITHUB_SHA}" bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
           else
-            bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
+            GITHUB_SHA="${REUSE_SHA:-$GITHUB_SHA}" bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
           fi
       - name: Upload kde-openrc-x86_64-p-t1
         if: ${{ always() }}
@@ -3282,8 +3688,8 @@ jobs:
 
   iso_kde_openrc_x86_64_t2:
     name: Nightly ISO tests 2/5 (kde-openrc-x86_64)
-    needs: [iso_kde_openrc_x86_64_build]
-    if: ${{ !cancelled() && needs.iso_kde_openrc_x86_64_build.result == 'success' && needs.iso_kde_openrc_x86_64_build.outputs.skip != 'yes' }}
+    needs: [gate, iso_kde_openrc_x86_64_build]
+    if: ${{ !cancelled() && needs.gate.outputs.go == 'yes' && (github.event.inputs.only == '' || contains(github.event.inputs.only, 'kde-openrc-x86_64')) && ((github.event.inputs.reuse_run != '' && needs.iso_kde_openrc_x86_64_build.result == 'skipped') || (needs.iso_kde_openrc_x86_64_build.result == 'success' && needs.iso_kde_openrc_x86_64_build.outputs.skip != 'yes')) }}
     runs-on: kvm-x86_64
     container: catthehacker/ubuntu:act-26.04
     timeout-minutes: 1440   # no wall-clock cap of our own (the runner's platform limit still applies): a stalled job is killed by ci/iso-stall-guard.sh on lack of progress
@@ -3305,10 +3711,16 @@ jobs:
           bash ci/iso-nightly-gate.sh release --all
 
       - name: Download kde-openrc-x86_64-handoff
+        if: ${{ github.event.inputs.reuse_run == '' }}
         uses: actions/download-artifact@v3
         with:
           name: kde-openrc-x86_64-handoff
           path: handoff/
+      - name: Fetch kde-openrc-x86_64-handoff of run ${{ github.event.inputs.reuse_run }}
+        if: ${{ github.event.inputs.reuse_run != '' }}
+        env:
+          FORGEJO_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 -I ci/iso-reuse.py fetch --run "${{ github.event.inputs.reuse_run }}" --name kde-openrc-x86_64-handoff --dest handoff
 
       - name: QEMU test shard 2/5
         env:
@@ -3317,6 +3729,7 @@ jobs:
           JOBS: '4'
           PHASE: test
           SHARD: 2/5
+          REUSE_SHA: ${{ needs.gate.outputs.reuse_sha }}
         run: |
           set -u
           case "${GITHUB_REF_TYPE:-}" in
@@ -3325,9 +3738,9 @@ jobs:
           esac
           if [ "${GITHUB_EVENT_NAME}" = workflow_dispatch ] && [ "${{ github.event.inputs.mode }}" != daily ]; then
             # dry run: no token => nothing is published
-            FORGEJO_TOKEN= bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
+            FORGEJO_TOKEN= GITHUB_SHA="${REUSE_SHA:-$GITHUB_SHA}" bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
           else
-            bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
+            GITHUB_SHA="${REUSE_SHA:-$GITHUB_SHA}" bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
           fi
       - name: Upload kde-openrc-x86_64-p-t2
         if: ${{ always() }}
@@ -3340,8 +3753,8 @@ jobs:
 
   iso_kde_openrc_x86_64_t3:
     name: Nightly ISO tests 3/5 (kde-openrc-x86_64)
-    needs: [iso_kde_openrc_x86_64_build]
-    if: ${{ !cancelled() && needs.iso_kde_openrc_x86_64_build.result == 'success' && needs.iso_kde_openrc_x86_64_build.outputs.skip != 'yes' }}
+    needs: [gate, iso_kde_openrc_x86_64_build]
+    if: ${{ !cancelled() && needs.gate.outputs.go == 'yes' && (github.event.inputs.only == '' || contains(github.event.inputs.only, 'kde-openrc-x86_64')) && ((github.event.inputs.reuse_run != '' && needs.iso_kde_openrc_x86_64_build.result == 'skipped') || (needs.iso_kde_openrc_x86_64_build.result == 'success' && needs.iso_kde_openrc_x86_64_build.outputs.skip != 'yes')) }}
     runs-on: kvm-x86_64
     container: catthehacker/ubuntu:act-26.04
     timeout-minutes: 1440   # no wall-clock cap of our own (the runner's platform limit still applies): a stalled job is killed by ci/iso-stall-guard.sh on lack of progress
@@ -3363,10 +3776,16 @@ jobs:
           bash ci/iso-nightly-gate.sh release --all
 
       - name: Download kde-openrc-x86_64-handoff
+        if: ${{ github.event.inputs.reuse_run == '' }}
         uses: actions/download-artifact@v3
         with:
           name: kde-openrc-x86_64-handoff
           path: handoff/
+      - name: Fetch kde-openrc-x86_64-handoff of run ${{ github.event.inputs.reuse_run }}
+        if: ${{ github.event.inputs.reuse_run != '' }}
+        env:
+          FORGEJO_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 -I ci/iso-reuse.py fetch --run "${{ github.event.inputs.reuse_run }}" --name kde-openrc-x86_64-handoff --dest handoff
 
       - name: QEMU test shard 3/5
         env:
@@ -3375,6 +3794,7 @@ jobs:
           JOBS: '4'
           PHASE: test
           SHARD: 3/5
+          REUSE_SHA: ${{ needs.gate.outputs.reuse_sha }}
         run: |
           set -u
           case "${GITHUB_REF_TYPE:-}" in
@@ -3383,9 +3803,9 @@ jobs:
           esac
           if [ "${GITHUB_EVENT_NAME}" = workflow_dispatch ] && [ "${{ github.event.inputs.mode }}" != daily ]; then
             # dry run: no token => nothing is published
-            FORGEJO_TOKEN= bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
+            FORGEJO_TOKEN= GITHUB_SHA="${REUSE_SHA:-$GITHUB_SHA}" bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
           else
-            bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
+            GITHUB_SHA="${REUSE_SHA:-$GITHUB_SHA}" bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
           fi
       - name: Upload kde-openrc-x86_64-p-t3
         if: ${{ always() }}
@@ -3398,8 +3818,8 @@ jobs:
 
   iso_kde_openrc_x86_64_t4:
     name: Nightly ISO tests 4/5 (kde-openrc-x86_64)
-    needs: [iso_kde_openrc_x86_64_build]
-    if: ${{ !cancelled() && needs.iso_kde_openrc_x86_64_build.result == 'success' && needs.iso_kde_openrc_x86_64_build.outputs.skip != 'yes' }}
+    needs: [gate, iso_kde_openrc_x86_64_build]
+    if: ${{ !cancelled() && needs.gate.outputs.go == 'yes' && (github.event.inputs.only == '' || contains(github.event.inputs.only, 'kde-openrc-x86_64')) && ((github.event.inputs.reuse_run != '' && needs.iso_kde_openrc_x86_64_build.result == 'skipped') || (needs.iso_kde_openrc_x86_64_build.result == 'success' && needs.iso_kde_openrc_x86_64_build.outputs.skip != 'yes')) }}
     runs-on: kvm-x86_64
     container: catthehacker/ubuntu:act-26.04
     timeout-minutes: 1440   # no wall-clock cap of our own (the runner's platform limit still applies): a stalled job is killed by ci/iso-stall-guard.sh on lack of progress
@@ -3421,10 +3841,16 @@ jobs:
           bash ci/iso-nightly-gate.sh release --all
 
       - name: Download kde-openrc-x86_64-handoff
+        if: ${{ github.event.inputs.reuse_run == '' }}
         uses: actions/download-artifact@v3
         with:
           name: kde-openrc-x86_64-handoff
           path: handoff/
+      - name: Fetch kde-openrc-x86_64-handoff of run ${{ github.event.inputs.reuse_run }}
+        if: ${{ github.event.inputs.reuse_run != '' }}
+        env:
+          FORGEJO_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 -I ci/iso-reuse.py fetch --run "${{ github.event.inputs.reuse_run }}" --name kde-openrc-x86_64-handoff --dest handoff
 
       - name: QEMU test shard 4/5
         env:
@@ -3433,6 +3859,7 @@ jobs:
           JOBS: '4'
           PHASE: test
           SHARD: 4/5
+          REUSE_SHA: ${{ needs.gate.outputs.reuse_sha }}
         run: |
           set -u
           case "${GITHUB_REF_TYPE:-}" in
@@ -3441,9 +3868,9 @@ jobs:
           esac
           if [ "${GITHUB_EVENT_NAME}" = workflow_dispatch ] && [ "${{ github.event.inputs.mode }}" != daily ]; then
             # dry run: no token => nothing is published
-            FORGEJO_TOKEN= bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
+            FORGEJO_TOKEN= GITHUB_SHA="${REUSE_SHA:-$GITHUB_SHA}" bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
           else
-            bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
+            GITHUB_SHA="${REUSE_SHA:-$GITHUB_SHA}" bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
           fi
       - name: Upload kde-openrc-x86_64-p-t4
         if: ${{ always() }}
@@ -3456,8 +3883,8 @@ jobs:
 
   iso_kde_openrc_x86_64_t5:
     name: Nightly ISO tests 5/5 (kde-openrc-x86_64)
-    needs: [iso_kde_openrc_x86_64_build]
-    if: ${{ !cancelled() && needs.iso_kde_openrc_x86_64_build.result == 'success' && needs.iso_kde_openrc_x86_64_build.outputs.skip != 'yes' }}
+    needs: [gate, iso_kde_openrc_x86_64_build]
+    if: ${{ !cancelled() && needs.gate.outputs.go == 'yes' && (github.event.inputs.only == '' || contains(github.event.inputs.only, 'kde-openrc-x86_64')) && ((github.event.inputs.reuse_run != '' && needs.iso_kde_openrc_x86_64_build.result == 'skipped') || (needs.iso_kde_openrc_x86_64_build.result == 'success' && needs.iso_kde_openrc_x86_64_build.outputs.skip != 'yes')) }}
     runs-on: kvm-x86_64
     container: catthehacker/ubuntu:act-26.04
     timeout-minutes: 1440   # no wall-clock cap of our own (the runner's platform limit still applies): a stalled job is killed by ci/iso-stall-guard.sh on lack of progress
@@ -3479,10 +3906,16 @@ jobs:
           bash ci/iso-nightly-gate.sh release --all
 
       - name: Download kde-openrc-x86_64-handoff
+        if: ${{ github.event.inputs.reuse_run == '' }}
         uses: actions/download-artifact@v3
         with:
           name: kde-openrc-x86_64-handoff
           path: handoff/
+      - name: Fetch kde-openrc-x86_64-handoff of run ${{ github.event.inputs.reuse_run }}
+        if: ${{ github.event.inputs.reuse_run != '' }}
+        env:
+          FORGEJO_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 -I ci/iso-reuse.py fetch --run "${{ github.event.inputs.reuse_run }}" --name kde-openrc-x86_64-handoff --dest handoff
 
       - name: QEMU test shard 5/5
         env:
@@ -3491,6 +3924,7 @@ jobs:
           JOBS: '4'
           PHASE: test
           SHARD: 5/5
+          REUSE_SHA: ${{ needs.gate.outputs.reuse_sha }}
         run: |
           set -u
           case "${GITHUB_REF_TYPE:-}" in
@@ -3499,9 +3933,9 @@ jobs:
           esac
           if [ "${GITHUB_EVENT_NAME}" = workflow_dispatch ] && [ "${{ github.event.inputs.mode }}" != daily ]; then
             # dry run: no token => nothing is published
-            FORGEJO_TOKEN= bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
+            FORGEJO_TOKEN= GITHUB_SHA="${REUSE_SHA:-$GITHUB_SHA}" bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
           else
-            bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
+            GITHUB_SHA="${REUSE_SHA:-$GITHUB_SHA}" bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
           fi
       - name: Upload kde-openrc-x86_64-p-t5
         if: ${{ always() }}
@@ -3515,7 +3949,7 @@ jobs:
   iso_kde_openrc_x86_64_publish:
     name: Nightly ISO publish (kde-openrc-x86_64)
     needs: [gate, iso_kde_openrc_x86_64_build, iso_kde_openrc_x86_64_t1, iso_kde_openrc_x86_64_t2, iso_kde_openrc_x86_64_t3, iso_kde_openrc_x86_64_t4, iso_kde_openrc_x86_64_t5]
-    if: ${{ !cancelled() && needs.gate.outputs.go == 'yes' && (github.event.inputs.only == '' || contains(github.event.inputs.only, 'kde-openrc-x86_64')) && needs.iso_kde_openrc_x86_64_build.outputs.skip != 'yes' }}
+    if: ${{ !cancelled() && needs.gate.outputs.go == 'yes' && (github.event.inputs.only == '' || contains(github.event.inputs.only, 'kde-openrc-x86_64')) && (needs.iso_kde_openrc_x86_64_build.outputs.skip != 'yes' || github.event.inputs.reuse_run != '') }}
     runs-on: kvm-x86_64
     container: catthehacker/ubuntu:act-26.04
     timeout-minutes: 1440   # no wall-clock cap of our own (the runner's platform limit still applies): a stalled job is killed by ci/iso-stall-guard.sh on lack of progress
@@ -3537,13 +3971,36 @@ jobs:
           bash ci/iso-nightly-gate.sh release --all
 
       - name: Download kde-openrc-x86_64-handoff
-        if: ${{ needs.iso_kde_openrc_x86_64_build.result == 'success' }}
+        if: ${{ github.event.inputs.reuse_run == '' && needs.iso_kde_openrc_x86_64_build.result == 'success' }}
         continue-on-error: true
         uses: actions/download-artifact@v3
         with:
           name: kde-openrc-x86_64-handoff
           path: handoff/
+      - name: Fetch kde-openrc-x86_64-handoff of run ${{ github.event.inputs.reuse_run }}
+        if: ${{ github.event.inputs.reuse_run != '' }}
+        env:
+          FORGEJO_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 -I ci/iso-reuse.py fetch --run "${{ github.event.inputs.reuse_run }}" --name kde-openrc-x86_64-handoff --dest handoff
+      - name: Fetch kde-openrc-x86_64-p-build of run ${{ github.event.inputs.reuse_run }}
+        if: ${{ github.event.inputs.reuse_run != '' }}
+        env:
+          FORGEJO_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 -I ci/iso-reuse.py fetch --run "${{ github.event.inputs.reuse_run }}" --name kde-openrc-x86_64-p-build --dest parts/kde-openrc-x86_64-p-build
+      - name: Cargo manifests of the build commit (SBOM)
+        if: ${{ github.event.inputs.reuse_run != '' }}
+        run: |
+          set -e
+          git fetch --depth 1 origin "$REUSE_SHA"
+          files=$(git ls-tree -r --name-only "$REUSE_SHA" | grep -E '(^|/)Cargo\.(toml|lock)$')
+          # shellcheck disable=SC2086
+          git checkout "$REUSE_SHA" -- $files
+          git -c user.name=ci -c user.email=ci@localhost commit -q -am "build commit manifests ($REUSE_SHA)" || true
+          echo "SBOM manifests from $REUSE_SHA"
+        env:
+          REUSE_SHA: ${{ needs.gate.outputs.reuse_sha }}
       - name: Download kde-openrc-x86_64-p-build
+        if: ${{ github.event.inputs.reuse_run == '' }}
         continue-on-error: true
         uses: actions/download-artifact@v3
         with:
@@ -3591,6 +4048,7 @@ jobs:
           JOBS: '4'
           PHASE: publish
           EXPECT_SHARDS: 5
+          REUSE_SHA: ${{ needs.gate.outputs.reuse_sha }}
         run: |
           set -u
           case "${GITHUB_REF_TYPE:-}" in
@@ -3599,15 +4057,15 @@ jobs:
           esac
           if [ "${GITHUB_EVENT_NAME}" = workflow_dispatch ] && [ "${{ github.event.inputs.mode }}" != daily ]; then
             # dry run: no token => nothing is published
-            FORGEJO_TOKEN= bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
+            FORGEJO_TOKEN= GITHUB_SHA="${REUSE_SHA:-$GITHUB_SHA}" bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
           else
-            bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
+            GITHUB_SHA="${REUSE_SHA:-$GITHUB_SHA}" bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
           fi
 
   iso_kde_systemd_x86_64_build:
     name: Nightly ISO build (kde-systemd-x86_64)
     needs: [gate, iso_gnome_light_systemd_x86_64_build]
-    if: ${{ !cancelled() && needs.gate.outputs.go == 'yes' && (github.event.inputs.only == '' || contains(github.event.inputs.only, 'kde-systemd-x86_64')) }}
+    if: ${{ !cancelled() && needs.gate.outputs.go == 'yes' && (github.event.inputs.only == '' || contains(github.event.inputs.only, 'kde-systemd-x86_64')) && github.event.inputs.reuse_run == '' }}
     runs-on: kvm-x86_64
     container: catthehacker/ubuntu:act-26.04
     timeout-minutes: 1440   # no wall-clock cap of our own (the runner's platform limit still applies): a stalled job is killed by ci/iso-stall-guard.sh on lack of progress
@@ -3702,8 +4160,8 @@ jobs:
 
   iso_kde_systemd_x86_64_t1:
     name: Nightly ISO tests 1/5 (kde-systemd-x86_64)
-    needs: [iso_kde_systemd_x86_64_build]
-    if: ${{ !cancelled() && needs.iso_kde_systemd_x86_64_build.result == 'success' && needs.iso_kde_systemd_x86_64_build.outputs.skip != 'yes' }}
+    needs: [gate, iso_kde_systemd_x86_64_build]
+    if: ${{ !cancelled() && needs.gate.outputs.go == 'yes' && (github.event.inputs.only == '' || contains(github.event.inputs.only, 'kde-systemd-x86_64')) && ((github.event.inputs.reuse_run != '' && needs.iso_kde_systemd_x86_64_build.result == 'skipped') || (needs.iso_kde_systemd_x86_64_build.result == 'success' && needs.iso_kde_systemd_x86_64_build.outputs.skip != 'yes')) }}
     runs-on: kvm-x86_64
     container: catthehacker/ubuntu:act-26.04
     timeout-minutes: 1440   # no wall-clock cap of our own (the runner's platform limit still applies): a stalled job is killed by ci/iso-stall-guard.sh on lack of progress
@@ -3725,10 +4183,16 @@ jobs:
           bash ci/iso-nightly-gate.sh release --all
 
       - name: Download kde-systemd-x86_64-handoff
+        if: ${{ github.event.inputs.reuse_run == '' }}
         uses: actions/download-artifact@v3
         with:
           name: kde-systemd-x86_64-handoff
           path: handoff/
+      - name: Fetch kde-systemd-x86_64-handoff of run ${{ github.event.inputs.reuse_run }}
+        if: ${{ github.event.inputs.reuse_run != '' }}
+        env:
+          FORGEJO_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 -I ci/iso-reuse.py fetch --run "${{ github.event.inputs.reuse_run }}" --name kde-systemd-x86_64-handoff --dest handoff
 
       - name: QEMU test shard 1/5
         env:
@@ -3738,6 +4202,7 @@ jobs:
           JOBS: '4'
           PHASE: test
           SHARD: 1/5
+          REUSE_SHA: ${{ needs.gate.outputs.reuse_sha }}
         run: |
           set -u
           case "${GITHUB_REF_TYPE:-}" in
@@ -3746,9 +4211,9 @@ jobs:
           esac
           if [ "${GITHUB_EVENT_NAME}" = workflow_dispatch ] && [ "${{ github.event.inputs.mode }}" != daily ]; then
             # dry run: no token => nothing is published
-            FORGEJO_TOKEN= bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
+            FORGEJO_TOKEN= GITHUB_SHA="${REUSE_SHA:-$GITHUB_SHA}" bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
           else
-            bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
+            GITHUB_SHA="${REUSE_SHA:-$GITHUB_SHA}" bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
           fi
       - name: Upload kde-systemd-x86_64-p-t1
         if: ${{ always() }}
@@ -3761,8 +4226,8 @@ jobs:
 
   iso_kde_systemd_x86_64_t2:
     name: Nightly ISO tests 2/5 (kde-systemd-x86_64)
-    needs: [iso_kde_systemd_x86_64_build]
-    if: ${{ !cancelled() && needs.iso_kde_systemd_x86_64_build.result == 'success' && needs.iso_kde_systemd_x86_64_build.outputs.skip != 'yes' }}
+    needs: [gate, iso_kde_systemd_x86_64_build]
+    if: ${{ !cancelled() && needs.gate.outputs.go == 'yes' && (github.event.inputs.only == '' || contains(github.event.inputs.only, 'kde-systemd-x86_64')) && ((github.event.inputs.reuse_run != '' && needs.iso_kde_systemd_x86_64_build.result == 'skipped') || (needs.iso_kde_systemd_x86_64_build.result == 'success' && needs.iso_kde_systemd_x86_64_build.outputs.skip != 'yes')) }}
     runs-on: kvm-x86_64
     container: catthehacker/ubuntu:act-26.04
     timeout-minutes: 1440   # no wall-clock cap of our own (the runner's platform limit still applies): a stalled job is killed by ci/iso-stall-guard.sh on lack of progress
@@ -3784,10 +4249,16 @@ jobs:
           bash ci/iso-nightly-gate.sh release --all
 
       - name: Download kde-systemd-x86_64-handoff
+        if: ${{ github.event.inputs.reuse_run == '' }}
         uses: actions/download-artifact@v3
         with:
           name: kde-systemd-x86_64-handoff
           path: handoff/
+      - name: Fetch kde-systemd-x86_64-handoff of run ${{ github.event.inputs.reuse_run }}
+        if: ${{ github.event.inputs.reuse_run != '' }}
+        env:
+          FORGEJO_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 -I ci/iso-reuse.py fetch --run "${{ github.event.inputs.reuse_run }}" --name kde-systemd-x86_64-handoff --dest handoff
 
       - name: QEMU test shard 2/5
         env:
@@ -3797,6 +4268,7 @@ jobs:
           JOBS: '4'
           PHASE: test
           SHARD: 2/5
+          REUSE_SHA: ${{ needs.gate.outputs.reuse_sha }}
         run: |
           set -u
           case "${GITHUB_REF_TYPE:-}" in
@@ -3805,9 +4277,9 @@ jobs:
           esac
           if [ "${GITHUB_EVENT_NAME}" = workflow_dispatch ] && [ "${{ github.event.inputs.mode }}" != daily ]; then
             # dry run: no token => nothing is published
-            FORGEJO_TOKEN= bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
+            FORGEJO_TOKEN= GITHUB_SHA="${REUSE_SHA:-$GITHUB_SHA}" bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
           else
-            bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
+            GITHUB_SHA="${REUSE_SHA:-$GITHUB_SHA}" bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
           fi
       - name: Upload kde-systemd-x86_64-p-t2
         if: ${{ always() }}
@@ -3820,8 +4292,8 @@ jobs:
 
   iso_kde_systemd_x86_64_t3:
     name: Nightly ISO tests 3/5 (kde-systemd-x86_64)
-    needs: [iso_kde_systemd_x86_64_build]
-    if: ${{ !cancelled() && needs.iso_kde_systemd_x86_64_build.result == 'success' && needs.iso_kde_systemd_x86_64_build.outputs.skip != 'yes' }}
+    needs: [gate, iso_kde_systemd_x86_64_build]
+    if: ${{ !cancelled() && needs.gate.outputs.go == 'yes' && (github.event.inputs.only == '' || contains(github.event.inputs.only, 'kde-systemd-x86_64')) && ((github.event.inputs.reuse_run != '' && needs.iso_kde_systemd_x86_64_build.result == 'skipped') || (needs.iso_kde_systemd_x86_64_build.result == 'success' && needs.iso_kde_systemd_x86_64_build.outputs.skip != 'yes')) }}
     runs-on: kvm-x86_64
     container: catthehacker/ubuntu:act-26.04
     timeout-minutes: 1440   # no wall-clock cap of our own (the runner's platform limit still applies): a stalled job is killed by ci/iso-stall-guard.sh on lack of progress
@@ -3843,10 +4315,16 @@ jobs:
           bash ci/iso-nightly-gate.sh release --all
 
       - name: Download kde-systemd-x86_64-handoff
+        if: ${{ github.event.inputs.reuse_run == '' }}
         uses: actions/download-artifact@v3
         with:
           name: kde-systemd-x86_64-handoff
           path: handoff/
+      - name: Fetch kde-systemd-x86_64-handoff of run ${{ github.event.inputs.reuse_run }}
+        if: ${{ github.event.inputs.reuse_run != '' }}
+        env:
+          FORGEJO_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 -I ci/iso-reuse.py fetch --run "${{ github.event.inputs.reuse_run }}" --name kde-systemd-x86_64-handoff --dest handoff
 
       - name: QEMU test shard 3/5
         env:
@@ -3856,6 +4334,7 @@ jobs:
           JOBS: '4'
           PHASE: test
           SHARD: 3/5
+          REUSE_SHA: ${{ needs.gate.outputs.reuse_sha }}
         run: |
           set -u
           case "${GITHUB_REF_TYPE:-}" in
@@ -3864,9 +4343,9 @@ jobs:
           esac
           if [ "${GITHUB_EVENT_NAME}" = workflow_dispatch ] && [ "${{ github.event.inputs.mode }}" != daily ]; then
             # dry run: no token => nothing is published
-            FORGEJO_TOKEN= bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
+            FORGEJO_TOKEN= GITHUB_SHA="${REUSE_SHA:-$GITHUB_SHA}" bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
           else
-            bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
+            GITHUB_SHA="${REUSE_SHA:-$GITHUB_SHA}" bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
           fi
       - name: Upload kde-systemd-x86_64-p-t3
         if: ${{ always() }}
@@ -3879,8 +4358,8 @@ jobs:
 
   iso_kde_systemd_x86_64_t4:
     name: Nightly ISO tests 4/5 (kde-systemd-x86_64)
-    needs: [iso_kde_systemd_x86_64_build]
-    if: ${{ !cancelled() && needs.iso_kde_systemd_x86_64_build.result == 'success' && needs.iso_kde_systemd_x86_64_build.outputs.skip != 'yes' }}
+    needs: [gate, iso_kde_systemd_x86_64_build]
+    if: ${{ !cancelled() && needs.gate.outputs.go == 'yes' && (github.event.inputs.only == '' || contains(github.event.inputs.only, 'kde-systemd-x86_64')) && ((github.event.inputs.reuse_run != '' && needs.iso_kde_systemd_x86_64_build.result == 'skipped') || (needs.iso_kde_systemd_x86_64_build.result == 'success' && needs.iso_kde_systemd_x86_64_build.outputs.skip != 'yes')) }}
     runs-on: kvm-x86_64
     container: catthehacker/ubuntu:act-26.04
     timeout-minutes: 1440   # no wall-clock cap of our own (the runner's platform limit still applies): a stalled job is killed by ci/iso-stall-guard.sh on lack of progress
@@ -3902,10 +4381,16 @@ jobs:
           bash ci/iso-nightly-gate.sh release --all
 
       - name: Download kde-systemd-x86_64-handoff
+        if: ${{ github.event.inputs.reuse_run == '' }}
         uses: actions/download-artifact@v3
         with:
           name: kde-systemd-x86_64-handoff
           path: handoff/
+      - name: Fetch kde-systemd-x86_64-handoff of run ${{ github.event.inputs.reuse_run }}
+        if: ${{ github.event.inputs.reuse_run != '' }}
+        env:
+          FORGEJO_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 -I ci/iso-reuse.py fetch --run "${{ github.event.inputs.reuse_run }}" --name kde-systemd-x86_64-handoff --dest handoff
 
       - name: QEMU test shard 4/5
         env:
@@ -3915,6 +4400,7 @@ jobs:
           JOBS: '4'
           PHASE: test
           SHARD: 4/5
+          REUSE_SHA: ${{ needs.gate.outputs.reuse_sha }}
         run: |
           set -u
           case "${GITHUB_REF_TYPE:-}" in
@@ -3923,9 +4409,9 @@ jobs:
           esac
           if [ "${GITHUB_EVENT_NAME}" = workflow_dispatch ] && [ "${{ github.event.inputs.mode }}" != daily ]; then
             # dry run: no token => nothing is published
-            FORGEJO_TOKEN= bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
+            FORGEJO_TOKEN= GITHUB_SHA="${REUSE_SHA:-$GITHUB_SHA}" bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
           else
-            bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
+            GITHUB_SHA="${REUSE_SHA:-$GITHUB_SHA}" bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
           fi
       - name: Upload kde-systemd-x86_64-p-t4
         if: ${{ always() }}
@@ -3938,8 +4424,8 @@ jobs:
 
   iso_kde_systemd_x86_64_t5:
     name: Nightly ISO tests 5/5 (kde-systemd-x86_64)
-    needs: [iso_kde_systemd_x86_64_build]
-    if: ${{ !cancelled() && needs.iso_kde_systemd_x86_64_build.result == 'success' && needs.iso_kde_systemd_x86_64_build.outputs.skip != 'yes' }}
+    needs: [gate, iso_kde_systemd_x86_64_build]
+    if: ${{ !cancelled() && needs.gate.outputs.go == 'yes' && (github.event.inputs.only == '' || contains(github.event.inputs.only, 'kde-systemd-x86_64')) && ((github.event.inputs.reuse_run != '' && needs.iso_kde_systemd_x86_64_build.result == 'skipped') || (needs.iso_kde_systemd_x86_64_build.result == 'success' && needs.iso_kde_systemd_x86_64_build.outputs.skip != 'yes')) }}
     runs-on: kvm-x86_64
     container: catthehacker/ubuntu:act-26.04
     timeout-minutes: 1440   # no wall-clock cap of our own (the runner's platform limit still applies): a stalled job is killed by ci/iso-stall-guard.sh on lack of progress
@@ -3961,10 +4447,16 @@ jobs:
           bash ci/iso-nightly-gate.sh release --all
 
       - name: Download kde-systemd-x86_64-handoff
+        if: ${{ github.event.inputs.reuse_run == '' }}
         uses: actions/download-artifact@v3
         with:
           name: kde-systemd-x86_64-handoff
           path: handoff/
+      - name: Fetch kde-systemd-x86_64-handoff of run ${{ github.event.inputs.reuse_run }}
+        if: ${{ github.event.inputs.reuse_run != '' }}
+        env:
+          FORGEJO_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 -I ci/iso-reuse.py fetch --run "${{ github.event.inputs.reuse_run }}" --name kde-systemd-x86_64-handoff --dest handoff
 
       - name: QEMU test shard 5/5
         env:
@@ -3974,6 +4466,7 @@ jobs:
           JOBS: '4'
           PHASE: test
           SHARD: 5/5
+          REUSE_SHA: ${{ needs.gate.outputs.reuse_sha }}
         run: |
           set -u
           case "${GITHUB_REF_TYPE:-}" in
@@ -3982,9 +4475,9 @@ jobs:
           esac
           if [ "${GITHUB_EVENT_NAME}" = workflow_dispatch ] && [ "${{ github.event.inputs.mode }}" != daily ]; then
             # dry run: no token => nothing is published
-            FORGEJO_TOKEN= bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
+            FORGEJO_TOKEN= GITHUB_SHA="${REUSE_SHA:-$GITHUB_SHA}" bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
           else
-            bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
+            GITHUB_SHA="${REUSE_SHA:-$GITHUB_SHA}" bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
           fi
       - name: Upload kde-systemd-x86_64-p-t5
         if: ${{ always() }}
@@ -3998,7 +4491,7 @@ jobs:
   iso_kde_systemd_x86_64_publish:
     name: Nightly ISO publish (kde-systemd-x86_64)
     needs: [gate, iso_kde_systemd_x86_64_build, iso_kde_systemd_x86_64_t1, iso_kde_systemd_x86_64_t2, iso_kde_systemd_x86_64_t3, iso_kde_systemd_x86_64_t4, iso_kde_systemd_x86_64_t5]
-    if: ${{ !cancelled() && needs.gate.outputs.go == 'yes' && (github.event.inputs.only == '' || contains(github.event.inputs.only, 'kde-systemd-x86_64')) && needs.iso_kde_systemd_x86_64_build.outputs.skip != 'yes' }}
+    if: ${{ !cancelled() && needs.gate.outputs.go == 'yes' && (github.event.inputs.only == '' || contains(github.event.inputs.only, 'kde-systemd-x86_64')) && (needs.iso_kde_systemd_x86_64_build.outputs.skip != 'yes' || github.event.inputs.reuse_run != '') }}
     runs-on: kvm-x86_64
     container: catthehacker/ubuntu:act-26.04
     timeout-minutes: 1440   # no wall-clock cap of our own (the runner's platform limit still applies): a stalled job is killed by ci/iso-stall-guard.sh on lack of progress
@@ -4020,13 +4513,36 @@ jobs:
           bash ci/iso-nightly-gate.sh release --all
 
       - name: Download kde-systemd-x86_64-handoff
-        if: ${{ needs.iso_kde_systemd_x86_64_build.result == 'success' }}
+        if: ${{ github.event.inputs.reuse_run == '' && needs.iso_kde_systemd_x86_64_build.result == 'success' }}
         continue-on-error: true
         uses: actions/download-artifact@v3
         with:
           name: kde-systemd-x86_64-handoff
           path: handoff/
+      - name: Fetch kde-systemd-x86_64-handoff of run ${{ github.event.inputs.reuse_run }}
+        if: ${{ github.event.inputs.reuse_run != '' }}
+        env:
+          FORGEJO_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 -I ci/iso-reuse.py fetch --run "${{ github.event.inputs.reuse_run }}" --name kde-systemd-x86_64-handoff --dest handoff
+      - name: Fetch kde-systemd-x86_64-p-build of run ${{ github.event.inputs.reuse_run }}
+        if: ${{ github.event.inputs.reuse_run != '' }}
+        env:
+          FORGEJO_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 -I ci/iso-reuse.py fetch --run "${{ github.event.inputs.reuse_run }}" --name kde-systemd-x86_64-p-build --dest parts/kde-systemd-x86_64-p-build
+      - name: Cargo manifests of the build commit (SBOM)
+        if: ${{ github.event.inputs.reuse_run != '' }}
+        run: |
+          set -e
+          git fetch --depth 1 origin "$REUSE_SHA"
+          files=$(git ls-tree -r --name-only "$REUSE_SHA" | grep -E '(^|/)Cargo\.(toml|lock)$')
+          # shellcheck disable=SC2086
+          git checkout "$REUSE_SHA" -- $files
+          git -c user.name=ci -c user.email=ci@localhost commit -q -am "build commit manifests ($REUSE_SHA)" || true
+          echo "SBOM manifests from $REUSE_SHA"
+        env:
+          REUSE_SHA: ${{ needs.gate.outputs.reuse_sha }}
       - name: Download kde-systemd-x86_64-p-build
+        if: ${{ github.event.inputs.reuse_run == '' }}
         continue-on-error: true
         uses: actions/download-artifact@v3
         with:
@@ -4075,6 +4591,7 @@ jobs:
           JOBS: '4'
           PHASE: publish
           EXPECT_SHARDS: 5
+          REUSE_SHA: ${{ needs.gate.outputs.reuse_sha }}
         run: |
           set -u
           case "${GITHUB_REF_TYPE:-}" in
@@ -4083,9 +4600,9 @@ jobs:
           esac
           if [ "${GITHUB_EVENT_NAME}" = workflow_dispatch ] && [ "${{ github.event.inputs.mode }}" != daily ]; then
             # dry run: no token => nothing is published
-            FORGEJO_TOKEN= bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
+            FORGEJO_TOKEN= GITHUB_SHA="${REUSE_SHA:-$GITHUB_SHA}" bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
           else
-            bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
+            GITHUB_SHA="${REUSE_SHA:-$GITHUB_SHA}" bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash build/live-iso/common/ci-run.sh "$mode"
           fi
   finish:
     name: Status table + site refresh

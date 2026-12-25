@@ -49,6 +49,8 @@ def label(head):
 
 SHARDS = {"kvm": 5, "arm64": 3, "nightly-arm64": 3}   # parallel QEMU test shards per image, by runner label prefix (ci-run.sh PHASE=test SHARD=i/N)
 BUILD_LANES = {"kvm": 3, "arm64": 2, "nightly-arm64": 2}   # concurrent ISO BUILDS per label: two builds on one host OOM-kill each other (run 43873: rc=137 on server-systemd + gnome-light-openrc)
+REUSE_SHA_ENV = 'GITHUB_SHA="${REUSE_SHA:-$GITHUB_SHA}" '   # reuse_run: test/publish see the commit the images were BUILT from (SBOM version, release text, status marker)
+REUSE = "github.event.inputs.reuse_run"
 RETENTION = 1   # days the build->test hand-off artifact (the ISO) is kept
 
 
@@ -75,6 +77,8 @@ def runbody(run, build):
             continue
         l = re.sub(r'(?m)^(\s*)(FORGEJO_TOKEN= )?bash (\S+/ci-run\.sh) "\$mode"',
                    lambda m: f'{m.group(1)}{m.group(2) or ""}bash ci/iso-stall-guard.sh --watch "$PWD/iso-out-*" -- bash {m.group(3)} "$mode"', l)
+        if not build:   # reuse_run: ci-run.sh must see the commit the images were BUILT from (a no-op string when not reusing)
+            l = re.sub(r'(?m)^(\s*)(FORGEJO_TOKEN= )?(bash ci/iso-stall-guard\.sh )', lambda m: f"{m.group(1)}{m.group(2) or ''}{REUSE_SHA_ENV}{m.group(3)}", l)
         out.append(l)
     return out
 
@@ -124,6 +128,33 @@ def art_down(name, path, cond="", soft=False):
 """
 
 
+def reuse_fetch(name, path):
+    """reuse_run: take the artifact from the earlier nightly run (download-artifact@v3 only sees its own run)"""
+    return f"""      - name: Fetch {name} of run ${{{{ github.event.inputs.reuse_run }}}}
+        if: ${{{{ {REUSE} != '' }}}}
+        env:
+          FORGEJO_TOKEN: ${{{{ secrets.GITHUB_TOKEN }}}}
+        run: python3 -I ci/iso-reuse.py fetch --run "${{{{ github.event.inputs.reuse_run }}}}" --name {name} --dest {path}
+"""
+
+
+def reuse_manifests():
+    """reuse_run, publish job: the SBOM's Rust part is read from `git archive HEAD`; make HEAD carry the BUILD commit's Cargo manifests"""
+    return f"""      - name: Cargo manifests of the build commit (SBOM)
+        if: ${{{{ {REUSE} != '' }}}}
+        run: |
+          set -e
+          git fetch --depth 1 origin "$REUSE_SHA"
+          files=$(git ls-tree -r --name-only "$REUSE_SHA" | grep -E '(^|/)Cargo\\.(toml|lock)$')
+          # shellcheck disable=SC2086
+          git checkout "$REUSE_SHA" -- $files
+          git -c user.name=ci -c user.email=ci@localhost commit -q -am "build commit manifests ($REUSE_SHA)" || true
+          echo "SBOM manifests from $REUSE_SHA"
+        env:
+          REUSE_SHA: ${{{{ needs.gate.outputs.reuse_sha }}}}
+"""
+
+
 def render():
     vs = variants()
     out, publish_ids = [], []
@@ -150,6 +181,7 @@ def render():
 {steps_txt.rstrip()}
 """
         go = "needs.gate.outputs.go == 'yes' && " + only % img
+        nore = f"{REUSE} == ''"
         lanes = next((v for k, v in BUILD_LANES.items() if lab.startswith(k)), 1)
         cnt = counts.get(lab, 0); counts[lab] = cnt + 1
         lane = (lab, cnt % lanes)
@@ -167,13 +199,13 @@ def render():
 {body_b}
 """.replace("exit 0; fi", 'echo "skip=yes" >> "$GITHUB_OUTPUT"; exit 0; fi') + art_up_retry(f"{img}-handoff", "handoff/", "steps.b.outputs.skip != 'yes'") \
           + art_up(f"{img}-p-build", "phase-out/", "always() && steps.b.outputs.skip != 'yes'", keep=False)
-        out.append(job(f"{base}_build", f"Nightly ISO build ({img})", bneeds, f"!cancelled() && {go}", b,
+        out.append(job(f"{base}_build", f"Nightly ISO build ({img})", bneeds, f"!cancelled() && {go} && {nore}", b,
                        "    outputs:\n      skip: ${{ steps.b.outputs.skip }}\n"))
         # --- test shards ---
         tids = []
         for k in range(1, n + 1):
-            envt = "\n".join(sec_free + [f"          PHASE: test", f"          SHARD: {k}/{n}"])
-            t = pre.rstrip() + "\n\n" + art_down(f"{img}-handoff", "handoff/") + f"""
+            envt = "\n".join(sec_free + [f"          PHASE: test", f"          SHARD: {k}/{n}", "          REUSE_SHA: ${{ needs.gate.outputs.reuse_sha }}"])
+            t = pre.rstrip() + "\n\n" + art_down(f"{img}-handoff", "handoff/", nore) + reuse_fetch(f"{img}-handoff", "handoff") + f"""
       - name: QEMU test shard {k}/{n}
         env:
 {envt}
@@ -181,13 +213,14 @@ def render():
 {body_tail}
 """ + art_up(f"{img}-p-t{k}", "phase-out/", "always()", keep=False)
             jid = f"{base}_t{k}"; tids.append(jid)
-            out.append(job(jid, f"Nightly ISO tests {k}/{n} ({img})", [f"{base}_build"],
-                           f"!cancelled() && needs.{base}_build.result == 'success' && needs.{base}_build.outputs.skip != 'yes'", t))
+            out.append(job(jid, f"Nightly ISO tests {k}/{n} ({img})", ["gate", f"{base}_build"],
+                           f"!cancelled() && {go} && (({REUSE} != '' && needs.{base}_build.result == 'skipped') || (needs.{base}_build.result == 'success' && needs.{base}_build.outputs.skip != 'yes'))", t))
         # --- publish ---
-        envp = "\n".join(env + ["          PHASE: publish", f"          EXPECT_SHARDS: {n}"])
-        pp = pre.rstrip() + "\n\n" + art_down(f"{img}-handoff", "handoff/", f"needs.{base}_build.result == 'success'", soft=True)
+        envp = "\n".join(env + ["          PHASE: publish", f"          EXPECT_SHARDS: {n}", "          REUSE_SHA: ${{ needs.gate.outputs.reuse_sha }}"])
+        pp = pre.rstrip() + "\n\n" + art_down(f"{img}-handoff", "handoff/", f"{nore} && needs.{base}_build.result == 'success'", soft=True) \
+            + reuse_fetch(f"{img}-handoff", "handoff") + reuse_fetch(f"{img}-p-build", f"parts/{img}-p-build") + reuse_manifests()
         for nm in [f"{img}-p-build"] + [f"{img}-p-t{k}" for k in range(1, n + 1)]:
-            pp += art_down(nm, f"parts/{nm}", "", soft=True)
+            pp += art_down(nm, f"parts/{nm}", nore if nm.endswith("-p-build") else "", soft=True)
         pp += f"""
       - name: Merge results, SBOM, sign, publish
         env:
@@ -196,7 +229,7 @@ def render():
 {body_tail}
 """
         out.append(job(f"{base}_publish", f"Nightly ISO publish ({img})", ["gate", f"{base}_build"] + tids,
-                       f"!cancelled() && {go} && needs.{base}_build.outputs.skip != 'yes'", pp))
+                       f"!cancelled() && {go} && (needs.{base}_build.outputs.skip != 'yes' || {REUSE} != '')", pp))
         publish_ids.append(f"{base}_publish")
     order = publish_ids
     ids = " ".join(v[0] for v in vs)
@@ -225,10 +258,14 @@ on:
         description: 'optional comma list of variant ids to build (empty = all)'
         required: false
         default: ''
+      reuse_run:
+        description: 'run id of an EARLIER main nightly of this repo: do not build, test its handoff artifacts with THIS commit harness and publish them under the build commit (needs only=<image>)'
+        required: false
+        default: ''
 
 # one nightly at a time; a newer dispatch never cancels a running build (the gate job skips it instead)
 concurrency:
-  group: "live-iso-nightly-${{{{ github.ref }}}}"
+  group: "${{{{ github.event.inputs.reuse_run != '' && format('live-iso-nightly-reuse-{{0}}-{{1}}', github.event.inputs.reuse_run, github.event.inputs.only) || format('live-iso-nightly-{{0}}', github.ref) }}}}"
   cancel-in-progress: false
 
 jobs:
@@ -238,7 +275,8 @@ jobs:
     container: catthehacker/ubuntu:act-latest
     timeout-minutes: 10
     outputs:
-      go: ${{{{ steps.g.outputs.go }}}}
+      go: ${{{{ steps.g.outputs.go || steps.r.outputs.go }}}}
+      reuse_sha: ${{{{ steps.r.outputs.reuse_sha }}}}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -246,9 +284,18 @@ jobs:
           fetch-depth: 1
       - name: Skip when an earlier ISO run is still going
         id: g
+        if: ${{{{ github.event.inputs.reuse_run == '' }}}}
         env:
           FORGEJO_TOKEN: ${{{{ secrets.GITHUB_TOKEN }}}}
         run: bash ci/iso-nightly-gate.sh gate
+      - name: Reuse the handoffs of an earlier nightly (no build; refused unless it is a main nightly of this repo with green builds)
+        id: r
+        if: ${{{{ github.event.inputs.reuse_run != '' }}}}
+        env:
+          FORGEJO_TOKEN: ${{{{ secrets.GITHUB_TOKEN }}}}
+        run: |
+          python3 -I ci/iso-reuse.py check --run "${{{{ github.event.inputs.reuse_run }}}}" --only "${{{{ github.event.inputs.only }}}}"
+          echo "go=yes" >> "$GITHUB_OUTPUT"
 
 """
     tail = f"""  finish:
