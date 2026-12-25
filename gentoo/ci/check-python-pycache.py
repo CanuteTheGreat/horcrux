@@ -14,7 +14,7 @@ with a stray one. A package that installs .py with plain doins ships no bytecode
 rewritten by Python on the next import), and a script run directly writes none.
   * `python_moduleinto /abs/path` (a relative argument is below site-packages: fine): python_domodule then installs and compiles there
   * `python_optimize <dir>` of a directory that is not site-packages
-What counts as handled: a call `horcrux_drop_unowned_pyc <dir>` (any `*drop_unowned_pyc` call, not its definition), or a line
+What counts as handled: the inline qfile/rm loop over /__pycache__/*.pyc in pkg_setup (horcrux-be-1-r7), a call `horcrux_drop_unowned_pyc <dir>` (any `*drop_unowned_pyc` call, not its definition), or a line
 `# pyc-lint: allow <reason>` anywhere in the ebuild (the reason is required: say why no stray bytecode can exist, e.g. the package is never updated).
 
 Usage: check-python-pycache.py [dir ...]   (default: the overlay this script lives in; run it against every overlay of ours:
@@ -28,6 +28,8 @@ SKIP_DIRS = {".git", "target", "node_modules", "__pycache__", "tests", "orig"}
 SITE = re.compile(r"site-packages|python_get_sitedir|python-exec|python_get_scriptdir|PYTHON_SITEDIR")
 ALLOW = re.compile(r"#[ \t]*pyc-lint:[ \t]*allow[ \t]+\S+")
 CALL = re.compile(r"^\s*[\w]*drop_unowned_pyc\s+(?!\(\))\S", re.M)
+# the inline form (sys-apps/horcrux-be-1-r7): a pkg_setup loop over <dir>/__pycache__/*.pyc that asks qfile and rm's the unowned ones
+INLINE = re.compile(r"/__pycache__/\*\.pyc.*?qfile.*?\brm\b|/__pycache__/\*\.pyc.*?\brm\b.*?qfile", re.S)
 
 
 def strip(text):
@@ -52,7 +54,8 @@ def violations(text):
 
 
 def handled(text):
-    return bool(ALLOW.search(text)) or bool(CALL.search("\n".join(strip(text))))
+    code = "\n".join(strip(text))
+    return bool(ALLOW.search(text)) or bool(CALL.search(code)) or bool(INLINE.search(code))
 
 
 def check_text(name, text):

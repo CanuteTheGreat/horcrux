@@ -42,6 +42,10 @@ class Lint(unittest.TestCase):
     def test_handled_by_the_call(self):
         self.assertFalse(self.bad("\tpython_moduleinto /usr/lib/x\n\tpython_domodule x.py", FUNC + SETUP))
 
+    def test_handled_by_the_inline_qfile_loop(self):
+        t = 'src_install() {\n\tpython_moduleinto /usr/lib/x\n}\npkg_setup() {\n\tfor f in /usr/lib/x/__pycache__/*.pyc; do\n\t\t[[ -z $(qfile -qC "${f}") ]] && rm -f "${f}"\n\tdone\n}\n'
+        self.assertEqual(chk.check_text("x.ebuild", t), [])
+
     def test_the_definition_alone_is_not_handling(self):
         self.assertTrue(self.bad("\tpython_moduleinto /usr/lib/x\n\tpython_domodule x.py", FUNC))
 
