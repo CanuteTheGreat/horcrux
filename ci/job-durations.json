@@ -214,6 +214,13 @@
    "usual_min": 4.9
   }
  },
+ "fuzz.yml": {
+  "fuzz": {
+   "best_min": 8.0,
+   "samples": 1,
+   "usual_min": 8.2
+  }
+ },
  "gaming-handoff-e2e.yml": {
   "gaming-handoff-e2e": {
    "best_min": 7.7,
