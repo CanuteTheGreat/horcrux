@@ -89,7 +89,19 @@ jobs:
       - name: Build API (all features) and web UI
         run: |
           cargo build --all-features -p horcrux-api --bin horcrux-api
-          (cd horcrux-api/horcrux-ui && trunk build --offline)
+          # The wasm rustc of horcrux-ui is the biggest single process of the job; on a busy runner host the kernel
+          # SIGKILLed it (exit 137, run 17192 after 6.5 min) although the same code built fine in run 17161. Retry the
+          # build once (the cargo cache is warm then), never anything else: any other failure is a real one.
+          cd horcrux-api/horcrux-ui
+          rc=0
+          trunk build --offline || rc=$?
+          if [ "$rc" -eq 137 ]; then
+            echo "trunk build was SIGKILLed (exit 137, out of memory on the runner host); retrying once"
+            free -m || true
+            trunk build --offline
+          elif [ "$rc" -ne 0 ]; then
+            exit "$rc"
+          fi
 
       - name: Incus VM consoles through the API (serial, SPICE relay, .vv)
         run: bash horcrux-api/tests/incus_e2e.sh vm target/debug/horcrux-api
