@@ -1645,7 +1645,12 @@ async fn fetch(
             .await
             .map_err(|e| error_chain(&e))?;
         if !resp.status().is_success() {
-            return Err(format!("HTTP {}", resp.status()));
+            let st = resp.status();
+            return Err(format!(
+                "the download server refused the request ({}; code {})",
+                st.canonical_reason().unwrap_or("no reason given"),
+                st.as_u16()
+            ));
         }
         let mut f = tokio::fs::File::create(&part)
             .await

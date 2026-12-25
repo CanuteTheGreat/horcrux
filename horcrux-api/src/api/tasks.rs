@@ -718,6 +718,25 @@ impl InlineTask {
             end_inline(rec, ok, target, line);
         }
     }
+
+    /// An extra line in the task's log (the technical detail the one-line result leaves out).
+    fn note(&self, line: &str) {
+        if let Some(rec) = &self.rec {
+            append_log(&rec.upid, line);
+        }
+    }
+}
+
+/// What the Tasks page shows as the result of a request that ended with `status`: words, not a
+/// status code (the code goes to the task's log).
+fn plain_result(ok: bool, detail: Option<&str>) -> String {
+    match (ok, detail.map(str::trim).filter(|d| !d.is_empty())) {
+        (true, _) => "done".into(),
+        (false, Some(d)) => format!("failed: {d}"),
+        (false, None) => {
+            "failed: the server refused or could not do this; the log has the details".into()
+        }
+    }
 }
 
 impl Drop for InlineTask {
@@ -875,28 +894,25 @@ pub async fn record_guest_actions(
         .exact()
         .is_some_and(|n| n <= DETAIL_MAX);
     if !(wants_body && small) {
-        let line = if ok {
-            format!("HTTP {}", status.as_u16())
-        } else {
-            format!("failed: HTTP {}", status.as_u16())
-        };
-        task.finish(ok, None, &line);
+        task.note(&format!("HTTP {}", status.as_u16()));
+        task.finish(ok, None, &plain_result(ok, None));
         return resp;
     }
     let (parts, body) = resp.into_parts();
     let bytes = match axum::body::to_bytes(body, DETAIL_MAX as usize).await {
         Ok(b) => b,
         Err(e) => {
-            task.finish(
-                ok,
-                None,
-                &format!("HTTP {} (answer unreadable: {e})", status.as_u16()),
-            );
+            task.note(&format!(
+                "HTTP {} (answer unreadable: {e})",
+                status.as_u16()
+            ));
+            task.finish(ok, None, &plain_result(ok, None));
             return axum::response::Response::from_parts(parts, Body::empty());
         }
     };
     if ok && kind == "vm-config" {
-        let line = config_summary(&bytes).unwrap_or_else(|| format!("HTTP {}", status.as_u16()));
+        task.note(&format!("HTTP {}", status.as_u16()));
+        let line = config_summary(&bytes).unwrap_or_else(|| plain_result(true, None));
         task.finish(true, None, &line);
     } else if ok {
         match created_target(&bytes) {
@@ -907,13 +923,17 @@ pub async fn record_guest_actions(
                 };
                 task.finish(true, Some(id), &line);
             }
-            None => task.finish(true, None, &format!("HTTP {}", status.as_u16())),
+            None => {
+                task.note(&format!("HTTP {}", status.as_u16()));
+                task.finish(true, None, &plain_result(true, None));
+            }
         }
     } else {
+        task.note(&format!("HTTP {}", status.as_u16()));
         task.finish(
             false,
             None,
-            &format!("failed: HTTP {}: {}", status.as_u16(), detail_text(&bytes)),
+            &plain_result(false, Some(&detail_text(&bytes))),
         );
     }
     axum::response::Response::from_parts(parts, Body::from(bytes))

@@ -116,11 +116,12 @@ pub fn TasksPage() -> impl IntoView {
                 </div>
             </div>
             {move || error.get().map(|m| view! { <div class="alert alert-error">{m}</div> })}
+            <div class="table-container">
             <table class="table">
                 <thead>
                     <tr>
                         <th>"Started"</th><th>"Type"</th><th>"Target"</th>
-                        <th>"User"</th><th>"Status"</th><th>"Duration"</th><th>"Result"</th><th></th>
+                        <th>"User"</th><th>"Status and result"</th><th>"Duration"</th><th></th>
                     </tr>
                 </thead>
                 <tbody>
@@ -130,12 +131,12 @@ pub fn TasksPage() -> impl IntoView {
                             // Empty state with the way forward: tasks are created by guest and storage
                             // operations; a filtered empty list offers to show every task instead.
                             return if filter.get().is_empty() {
-                                view! { <tr class="empty-tasks"><td colspan="8">
+                                view! { <tr class="empty-tasks"><td colspan="7">
                                     "No tasks yet. Starting, stopping, migrating or backing up a guest records a task here. "
                                     <a href="/vms">"Go to Virtual Machines"</a>
                                 </td></tr> }.into_view()
                             } else {
-                                view! { <tr class="empty-tasks"><td colspan="8">
+                                view! { <tr class="empty-tasks"><td colspan="7">
                                     "No tasks with this status. "
                                     <a href="/tasks" on:click=move |_| { set_filter.set(String::new()); reload(); }>"Show all tasks"</a>
                                 </td></tr> }.into_view()
@@ -162,9 +163,13 @@ pub fn TasksPage() -> impl IntoView {
                                     <td>{t.task_type.clone()}</td>
                                     <td>{t.target.clone().unwrap_or_default()}</td>
                                     <td>{t.user.clone()}</td>
-                                    <td class=status_class(&t.status)>{status}</td>
+                                    <td>
+                                        <span class=status_class(&t.status)>{status}</span>
+                                        {(!result.is_empty()).then(|| view! {
+                                            <div class="task-result" style="max-width: 32em; overflow-wrap: anywhere; white-space: normal; opacity: .8">{result.clone()}</div>
+                                        })}
+                                    </td>
                                     <td>{dur}</td>
-                                    <td>{result}</td>
                                     <td>
                                         <button class="btn btn-small" on:click=move |_| {
                                             set_selected.set(Some(upid2.clone()));
@@ -181,6 +186,7 @@ pub fn TasksPage() -> impl IntoView {
                     }}
                 </tbody>
             </table>
+            </div>
             {move || selected.get().map(|u| view! {
                 <div class="task-log">
                     <h3>"Log of " {u.clone()}</h3>
