@@ -46,8 +46,8 @@ class Classify(unittest.TestCase):
 
     def test_nightly_16681_followup_gtk_and_shell(self):
         """hand run 2026-12-24: gtk-4 published by the openrc lane without X and not yet by the arriving gnome lane (lane lag); gnome-shell's binary is published but
-        ignored because evolution-data-server, which has no binary yet, is rebuilt (dependency lag). Neither is CAUSE=real; without another lag item the same
-        'changed dependencies' build is real."""
+        ignored because evolution-data-server, which has no binary yet, is rebuilt (dependency lag). Neither is CAUSE=real. A 'changed dependencies' build alone
+        (hand run7: binary built against older deps, nothing else compiled) is dep lag too: the binhost rebuilds it; it fails as binhost-lag after the budget."""
         plan = ('[ebuild  N     ] gui-libs/gtk-4.22.5-r2:4::gentoo  USE="X colord -broadway" 0 KiB\n'
                 '[ebuild  r  U  ] gnome-extra/evolution-data-server-3.62.1:0/68::gentoo [3.60.2] USE="gtk" 0 KiB\n'
                 '[ebuild  rR    ] gnome-base/gnome-shell-50.6::gentoo  USE="elogind" 0 KiB\n'
@@ -57,9 +57,10 @@ class Classify(unittest.TestCase):
         c = bh.classify_source_builds(plan, [bh.parse_index(txt)], vercmp, arriving=[gnome_old], use_indexes=[bh.parse_index_use(txt)])
         self.assertEqual(c["real"], [])
         self.assertEqual(sorted(c["lag"]), [("gnome-base/gnome-shell-50.6", "dep"), ("gnome-extra/evolution-data-server-3.62.1", "behind"), ("gui-libs/gtk-4.22.5-r2", "lane")])
-        plan2 = plan.replace("[ebuild  r  U  ] gnome-extra/evolution-data-server-3.62.1:0/68::gentoo [3.60.2] USE=\"gtk\" 0 KiB\n", "")
+        plan2 = plan.replace("[ebuild  N     ] gui-libs/gtk-4.22.5-r2:4::gentoo  USE=\"X colord -broadway\" 0 KiB\n", "").replace("[ebuild  r  U  ] gnome-extra/evolution-data-server-3.62.1:0/68::gentoo [3.60.2] USE=\"gtk\" 0 KiB\n", "")
         c = bh.classify_source_builds(plan2, [bh.parse_index(txt)], vercmp, use_indexes=[bh.parse_index_use(txt)])
-        self.assertIn("gnome-base/gnome-shell-50.6", c["real"])
+        self.assertEqual(c["real"], [])
+        self.assertEqual(c["lag"], [("gnome-base/gnome-shell-50.6", "dep")])
 
     def test_lanes_and_uris(self):
         txt = "[a]\nsync-uri = https://binhost.errant.solutions/amd64/openrc\n[b]\nsync-uri = https://f002.backblazeb2.com/file/ctg-binhost/amd64/gnome\n[c]\nsync-uri = https://distfiles.gentoo.org/releases/amd64/binpackages/23.0/x86-64\n"

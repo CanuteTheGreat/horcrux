@@ -108,7 +108,7 @@ def classify_source_builds(plan, indexes, vercmp, arriving=None, use_indexes=Non
     arriving: USE-aware indexes ({cpv: [USE sets]}) of binhost lanes that the update itself adds to the guest (a package of the plan ships their binrepos.conf):
     a build published ONLY there with exactly the USE the plan wants is a "transition" (compiled once, this update; the lane is consulted from the next plan on).
     Lag reasons: 'behind'/'ahead' (see above); 'lane' = published for the wrong USE, and the lane the update adds does not carry that version yet;
-    'dep' = the binary is published but Portage ignored it because a dependency of it is itself being compiled for lack of a binary (only while another lag item exists).
+    'dep' = the binary is published but Portage ignored it because a dependency of it is itself being compiled for lack of a binary (a binary built against older dependencies: the binhost rebuilds it later).
     Returns {"expected": [cpv], "lag": [(cpv, reason)], "real": [cpv], "transition": [cpv]}"""
     res = {"expected": [], "lag": [], "real": [], "transition": []}
     changed_deps = ignored_for_changed_deps(plan)
@@ -136,10 +136,7 @@ def classify_source_builds(plan, indexes, vercmp, arriving=None, use_indexes=Non
         else:
             res["lag"].append((cpv, "behind"))
     for cpv in deferred:
-        if res["lag"]:
-            res["lag"].append((cpv, "dep"))
-        else:
-            res["real"].append(cpv)
+        res["lag"].append((cpv, "dep"))  # the binhost has not rebuilt it against the current tree yet; bounded by lag_wait, then fails as binhost-lag
     return res
 
 
