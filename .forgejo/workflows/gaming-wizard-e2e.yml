@@ -112,3 +112,4 @@ jobs:
           name: gaming-wizard-screens
           path: /tmp/hx-gaming-wizard/*.png
           if-no-files-found: ignore
+          retention-days: 3
