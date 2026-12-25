@@ -67,7 +67,7 @@ pub fn AllSnapshots() -> impl IntoView {
     let cols = vec![
         Col::new("vm", "VM", |r: &SnapRow| view! { <a class="nm" href=format!("/vms/{}/snapshots", r.vm_id)>{r.vm_name.clone()}</a> }.into_view()).sort(|a, b| a.vm_name.cmp(&b.vm_name)),
         Col::new("name", "Snapshot", |r: &SnapRow| view! { <b>{r.s.name.clone()}</b> }.into_view()).sort(|a, b| a.s.name.cmp(&b.s.name)),
-        Col::new("taken", "Taken", |r: &SnapRow| view! { <span>{clock::parse_iso(&r.s.created_at).map(clock::date_time).unwrap_or_else(|| r.s.created_at.clone())}</span> }.into_view()).sort(|a, b| a.s.created_at.cmp(&b.s.created_at)),
+        Col::new("taken", "Taken", |r: &SnapRow| view! { <span>{clock::date_time(r.s.created_at)}</span> }.into_view()).sort(|a, b| a.s.created_at.cmp(&b.s.created_at)),
         Col::new("holds", "Holds", |r: &SnapRow| view! { <span class="muted">{r.s.size_label()}</span> }.into_view()).sort(|a, b| a.s.state_bytes.cmp(&b.s.state_bytes)).hide_phone(),
     ];
     let _ = live;

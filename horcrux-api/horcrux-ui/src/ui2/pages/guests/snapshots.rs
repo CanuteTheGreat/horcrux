@@ -22,7 +22,7 @@ pub fn tree_order(list: &[VmSnapshot]) -> Vec<(usize, VmSnapshot)> {
             .iter()
             .filter(|s| s.parent_id.as_deref() == parent)
             .collect();
-        kids.sort_by(|a, b| a.created_at.cmp(&b.created_at));
+        kids.sort_by_key(|k| k.created_at);
         for k in kids {
             out.push((depth, k.clone()));
             walk(list, Some(&k.id), depth + 1, out);
@@ -184,7 +184,7 @@ pub fn Snapshots(id: String) -> impl IntoView {
                         <div class="tw"><table class="tbl cards" data-testid="snap-table"><thead><tr><th>"Name"</th><th>"Taken"</th><th>"Holds"</th><th></th></tr></thead><tbody>
                             {rows.into_iter().map(|(depth, s)| {
                                 let (s1, s2, s3) = (s.clone(), s.clone(), s.clone());
-                                let taken = clock::parse_iso(&s.created_at).map(clock::date_time).unwrap_or_else(|| s.created_at.clone());
+                                let taken = clock::date_time(s.created_at);
                                 view! {
                                     <tr data-testid="snap-row">
                                         <td><span style=format!("padding-left:{}px", depth * 18)><b data-testid="snap-row-name">{s.name.clone()}</b>
