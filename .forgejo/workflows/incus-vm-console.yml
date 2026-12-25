@@ -92,15 +92,17 @@ jobs:
           # The wasm rustc of horcrux-ui is the biggest single process of the job; on a busy runner host the kernel
           # SIGKILLed it (exit 137, run 17192 after 6.5 min) although the same code built fine in run 17161. Retry the
           # build once (the cargo cache is warm then), never anything else: any other failure is a real one.
+          set -o pipefail
           cd horcrux-api/horcrux-ui
-          rc=0
-          trunk build --offline || rc=$?
-          if [ "$rc" -eq 137 ]; then
-            echo "trunk build was SIGKILLed (exit 137, out of memory on the runner host); retrying once"
-            free -m || true
-            trunk build --offline
-          elif [ "$rc" -ne 0 ]; then
-            exit "$rc"
+          # trunk itself exits 1 when its cargo child dies; the kill shows only in its output ("exit status: 137")
+          if ! trunk build --offline 2>&1 | tee /tmp/trunk-build.log; then
+            if grep -qE "exit status: 137|signal: 9" /tmp/trunk-build.log; then
+              echo "trunk build: rustc was SIGKILLed (out of memory on the runner host); retrying once"
+              free -m || true
+              trunk build --offline
+            else
+              exit 1
+            fi
           fi
 
       - name: Incus VM consoles through the API (serial, SPICE relay, .vv)
