@@ -2224,6 +2224,16 @@ class Runner:
                 time.sleep(5)
             self.step("web-api-health", got, f"{self.guest_ip(True)}:{P['port']} {got[0]} {P['health'][0]} -> 200" if got else "no 200 within 300s")
             sc, code, body = http(FWD_WEB, "/")
+            # /api/health answered 200 a moment ago, so a transport failure here (code 0: connection reset/refused) is the service being restarted by a boot-time
+            # hook (nightly 16545+: gnome-light-openrc, `/ -> 0 (28 bytes)` right after the health 200), not an answer. Re-ask while the TRANSPORT fails; any HTTP
+            # status (an error page, a 404, an empty body) is judged at once, and a service that never comes back says what the guest was doing.
+            wdl = time.time() + T(120)
+            while code == 0 and time.time() < wdl:
+                time.sleep(5)
+                sc, code, body = http(FWD_WEB, "/")
+            if code == 0:
+                rc, o = ssh(FWD_SSH, self.key, init_cmds.web_down_diag_cmd(self.a.init), timeout=60)
+                print(f"web-ui-root: no HTTP answer from / (the health URL answered 200 earlier), guest state:\n{o[-6000:]}", flush=True)
             self.step("web-ui-root", code == 200 and b"<" in body, f"{sc} / -> {code} ({len(body)} bytes)")
             if a.project == "horcrux":
                 # owner: standard ports only. HTTPS on 443, HTTP on 80 that only redirects, nothing on the historical 8006 of a fresh install
