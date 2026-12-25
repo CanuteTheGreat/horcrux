@@ -422,12 +422,12 @@ class Tests:
         self.step("disk-hash-unchanged", after == before, f"{before[:16]} == {after[:16]}" if after == before else f"CHANGED {before[:16]} -> {after[:16]}")
         os.unlink(disk)
 
-    def web_code(self, pw, wait=None, port=None, user=None):
+    def web_code(self, pw, wait=None, port=None, user=None, req_timeout=None):
         # the default wait is scaled for emulation (aarch64 TCG is ~3x slower; an unscaled 240 s gave `login -> 0` in the live session, run 2598/2874)
         end = time.time() + (T(240) if wait is None else wait)
         port = port or qt.FWD_WEB
         while True:
-            sc, code, resp = http(port, "/api/auth/login", "POST", {"username": user or self.P.get("web_user", "admin"), "password": pw}, timeout=T(10))
+            sc, code, resp = http(port, "/api/auth/login", "POST", {"username": user or self.P.get("web_user", "admin"), "password": pw}, timeout=req_timeout or T(10))
             if code in (200, 401, 403) or time.time() >= end:
                 return code
             time.sleep(5)
@@ -519,7 +519,10 @@ class Tests:
         try:
             self.step("installed-system-boots-after-rescue", vm.expect_raw(r"login:", T(420)), "bootloader works (menu)" if True else "")
             self.step("web-login-with-the-new-password", self.web_code(PW2) == 200, "POST /api/auth/login -> 200")
-            self.step("web-login-with-a-wrong-password-refused", self.web_code("not-the-password", T(60)) in (401, 403), "refused")
+            # a refused login answers only after PAM (yescrypt, pam_faildelay) plus the web fail floor (4 s): on a loaded guest that outran the
+            # 10 s per-request default, every attempt read as code 0 (server-openrc-aarch64, nightly 60510 reuse). Scale the wait, keep the assertion, say the code.
+            wp = self.web_code("not-the-password", T(120), req_timeout=T(40))
+            self.step("web-login-with-a-wrong-password-refused", wp in (401, 403), f"POST /api/auth/login with a wrong password -> {wp or 'no answer'}")
             vm.send("root\r")
             if vm.expect_raw("Password", 20):
                 vm.send(PW2 + "\r")
