@@ -26,7 +26,13 @@ jobs:
       - uses: actions/checkout@v4
       - name: Install a nightly toolchain and cargo-fuzz
         run: |
+          # The catthehacker image ships no Rust toolchain.
+          if ! command -v rustup >/dev/null; then
+            curl --retry 5 --retry-all-errors -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
+            . "$HOME/.cargo/env"
+          fi
           rustup toolchain install nightly --profile minimal
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
           cargo +nightly install cargo-fuzz --locked
       - name: Run every target
         working-directory: fuzz
