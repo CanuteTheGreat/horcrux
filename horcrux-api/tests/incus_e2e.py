@@ -625,7 +625,10 @@ def run_vm():
     check(state == "RUNNING", f"VM still running after {rounds} SPICE sessions (state {state})")
     check(incusd_pid() == pid_before,
           f"incusd still the same process after {rounds} SPICE sessions ({pid_before} -> {incusd_pid()})")
-    ws = WS(sp["ws_path"])
+    # Console tickets are single-use (the first WebSocket above redeemed
+    # sp's): ask for a fresh one.
+    _, sp2 = req("POST", f"/console/{VM}/spice")
+    ws = WS(sp2["ws_path"])
     check(spice_link(ws.read_exact, lambda b: ws.send(b, binary=True), pw) == 0,
           "SPICE link over the WebSocket after the session churn")
     ws.close()
