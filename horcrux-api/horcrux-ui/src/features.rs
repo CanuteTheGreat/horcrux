@@ -129,14 +129,51 @@ pub fn Gated(feature: &'static str, children: ChildrenFn) -> impl IntoView {
 /// `None` until the first answer. A lone node has nobody to migrate to, so the
 /// UI offers no Migrate button there (the Migration page says why, once).
 #[derive(Clone, Copy)]
-pub struct Peers(pub RwSignal<Option<bool>>);
+pub struct Peers {
+    sig: RwSignal<Option<bool>>,
+    polling: StoredValue<bool>,
+}
 
 impl Peers {
     /// True once known and there is at least one other online node. An
     /// unreadable answer keeps the buttons (never lose a control to a
     /// transient error).
+    ///
+    /// The first call starts the lookup, so nothing asks the node before a
+    /// Migrate control is on screen (the login page makes no cluster call).
+    /// It then refreshes every minute, so a node that joins shows its Migrate
+    /// buttons without a reload, and stops at the first error (for example a
+    /// session that ended); the next page that shows a control starts it again.
     pub fn any(&self) -> bool {
-        self.0.with(|p| p.unwrap_or(false))
+        self.start();
+        self.sig.with(|p| p.unwrap_or(false))
+    }
+
+    fn start(&self) {
+        if self.polling.try_get_value().unwrap_or(true) {
+            return;
+        }
+        self.polling.set_value(true);
+        let (sig, polling) = (self.sig, self.polling);
+        spawn_local(async move {
+            loop {
+                match crate::api::get_cluster_nodes().await {
+                    Ok(nodes) => {
+                        if sig.try_set(Some(peers_in(&nodes))).is_some() {
+                            return; // the page is already gone
+                        }
+                    }
+                    Err(_) => {
+                        if sig.try_get_untracked() == Some(None) {
+                            sig.try_set(Some(true));
+                        }
+                        polling.try_set_value(false);
+                        return;
+                    }
+                }
+                gloo_timers::future::TimeoutFuture::new(60_000).await;
+            }
+        });
     }
 }
 
@@ -145,24 +182,12 @@ pub fn peers_in(nodes: &[crate::api::ClusterNode]) -> bool {
     nodes.iter().any(|n| n.status == "online" && !n.is_local)
 }
 
-/// Call once at the app root; refreshes every minute so a node that joins
-/// shows its Migrate buttons without a reload.
+/// Call once at the app root. Makes no request by itself (see `Peers::any`).
 pub fn provide_peers() -> Peers {
-    let sig = create_rw_signal(None::<bool>);
-    let refresh = move || {
-        spawn_local(async move {
-            match crate::api::get_cluster_nodes().await {
-                Ok(nodes) => sig.set(Some(peers_in(&nodes))),
-                Err(_) if sig.get_untracked().is_none() => sig.set(Some(true)),
-                Err(_) => {}
-            }
-        })
+    let p = Peers {
+        sig: create_rw_signal(None::<bool>),
+        polling: store_value(false),
     };
-    refresh();
-    if let Ok(h) = set_interval_with_handle(refresh, std::time::Duration::from_secs(60)) {
-        on_cleanup(move || h.clear());
-    }
-    let p = Peers(sig);
     provide_context(p);
     p
 }

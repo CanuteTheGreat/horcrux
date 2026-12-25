@@ -305,11 +305,27 @@ def failed_start(browser):
         api("DELETE", f"/vms/{n}")
 
 
+def signed_out_quiet(browser):
+    """The Migrate lookup is lazy: the login page asks the node for nothing and logs no console error
+    (a 401 on /api/cluster/nodes there failed the user journey's first-login check)."""
+    ctx = new_ctx(browser, ignore_https_errors=True)
+    page = ctx.new_page()
+    asked, errors = [], []
+    page.on("request", lambda r: asked.append(r.url) if "/api/cluster/nodes" in r.url else None)
+    page.on("console", lambda m: errors.append(m.text) if m.type == "error" else None)
+    page.goto(f"{BASE}/login")
+    expect(page.locator("#login-username")).to_be_visible()
+    page.wait_for_timeout(3000)
+    check("the login page does not ask for the cluster nodes", not asked, str(asked))
+    check("the login page logs no console error", not errors, str(errors[:2]))
+    ctx.close()
+
+
 def main():
     cleanup()
     with sync_playwright() as p:
         browser = p.chromium.launch()
-        for fn in (times, migrate, packages, failed_start):
+        for fn in (times, migrate, packages, failed_start, signed_out_quiet):
             try:
                 fn(browser)
             except Exception as e:  # keep going: report every bug, not only the first
@@ -319,7 +335,7 @@ def main():
     if fails:
         print("FAILED:", "; ".join(fails))
         sys.exit(1)
-    print("everyday bugs: times, migrate, packages, failed start passed")
+    print("everyday bugs: times, migrate, packages, failed start, quiet login page passed")
 
 
 if __name__ == "__main__":
