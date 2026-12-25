@@ -155,6 +155,7 @@ jobs:
         uses: actions/upload-artifact@v3
         with:
           name: console-android
+          retention-days: 3
           path: |
             horcrux-mobile-android/app/build/outputs/apk/debug/
             horcrux-mobile-android/app/build/outputs/apk/release/

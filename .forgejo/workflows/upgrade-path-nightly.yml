@@ -85,6 +85,7 @@ jobs:
         if: always()
         with:
           name: upgrade-path-${{ matrix.image }}
+          retention-days: 7
           path: |
             /tmp/upgrade-out/*/result.json
             /tmp/upgrade-out/*/upgrade-*

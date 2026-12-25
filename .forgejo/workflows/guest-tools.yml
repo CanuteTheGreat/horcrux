@@ -288,6 +288,7 @@ jobs:
         uses: actions/upload-artifact@v3
         with:
           name: viewer-window-screenshots
+          retention-days: 7
           path: |
             /tmp/hxw-out/*.png
             /tmp/hxw-out/*.json

@@ -126,6 +126,7 @@ jobs:
         if: always()
         with:
           name: console-desktop-win-e2e
+          retention-days: 7
           path: |
             /tmp/hxd-win-e2e/*.png
             /tmp/hxd-win-e2e/*.log

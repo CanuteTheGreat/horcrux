@@ -134,6 +134,7 @@ jobs:
         uses: actions/upload-artifact@v3
         with:
           name: ios-app
+          retention-days: 7
           path: |
             src/out/ios/*.log
             src/out/ios/*.txt

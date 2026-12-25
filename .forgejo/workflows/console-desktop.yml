@@ -149,12 +149,14 @@ jobs:
       - uses: actions/upload-artifact@v3
         with:
           name: horcrux-console-msi
+          retention-days: 7
           path: dist/horcrux-console-*-x64.msi
 
       # picked up by the UX screenshot review of the desktop client
       - uses: actions/upload-artifact@v3
         with:
           name: console-desktop-connection-window
+          retention-days: 3
           path: dist/connection-window/*.png
       - name: Job stall guard report
         if: always()

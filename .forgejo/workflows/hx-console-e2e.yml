@@ -210,6 +210,7 @@ jobs:
         uses: actions/upload-artifact@v3
         with:
           name: hx-console-mobile-screenshots
+          retention-days: 3
           path: /tmp/hxc-mobile/*.png
           if-no-files-found: ignore
       - name: Job stall guard report

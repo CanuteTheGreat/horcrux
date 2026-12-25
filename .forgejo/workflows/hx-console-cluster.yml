@@ -96,6 +96,7 @@ jobs:
         uses: actions/upload-artifact@v3
         with:
           name: hx-console-cluster
+          retention-days: 7
           path: /tmp/hxcc-e2e
           if-no-files-found: ignore
 

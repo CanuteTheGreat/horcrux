@@ -200,6 +200,7 @@ jobs:
       - uses: actions/upload-artifact@v3
         with:
           name: console-release-msi
+          retention-days: 7
           path: dist/horcrux-console-*-x64.msi
       - name: Job stall guard report
         if: always()
@@ -300,6 +301,7 @@ jobs:
       - uses: actions/upload-artifact@v3
         with:
           name: console-release-macos
+          retention-days: 7
           path: |
             src/dist/horcrux-console-*-macos.pkg
             src/dist/horcrux-console-*-macos.dmg

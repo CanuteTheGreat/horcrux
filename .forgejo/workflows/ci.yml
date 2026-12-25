@@ -191,6 +191,10 @@ jobs:
         run: |
           python3 ci/check-job-caps.py
           bash ci/test-job-stall-guard.sh
+      - name: Every upload-artifact step sets retention-days (ci/check-artifact-retention.py; Ron 2026-12-23)
+        run: |
+          python3 ci/check-artifact-retention.py --selftest
+          python3 ci/check-artifact-retention.py
       - name: CHANGELOG.md matches the release tags (ci/changelog.py; releases are cut with ci/release.sh)
         run: python3 ci/changelog.py --check
       - name: Leak guard (PR commit messages)
@@ -1377,6 +1381,23 @@ jobs:
           echo "build-api: ${{ needs.build-api.result }}  build-ws: ${{ needs.build-ws.result }}  unit: ${{ needs.unit.result }}  shards: ${{ needs.test-shards.result }}"
           [ "${{ needs.build-api.result }}" = success ] && [ "${{ needs.build-ws.result }}" = success ] && [ "${{ needs.unit.result }}" = success ] && [ "${{ needs.test-shards.result }}" = success ]
 
+
+  # Last job of the run (2026-12-25, CI artifacts were kept far too long): the hx-bins-api / hx-bins-ws artifacts (~4 GB per run) are only read by
+  # the Test shards of THIS run, so they are deleted as soon as every consumer finished green, by Forgejo's own artifact API.
+  # Anything else (a failed or cancelled shard, a failed build) KEEPS them: a re-run of that one shard re-downloads them (no rebuild), and the
+  # re-run runs this job again after the shard, which then deletes them. Kept ones still expire after 1 day (retention-days: 1 on the uploads).
+  # Never fails the run. See ci/hx-bins-cleanup.py.
+  hx-bins-cleanup:
+    name: Delete the hx-bins artifacts of this run
+    runs-on: linux-any
+    needs: [plan, build-api, build-ws, test-shards]
+    if: ${{ always() && needs.plan.outputs.dup != 'true' && needs.plan.outputs.rust != 'false' && needs.plan.outputs.tier != 'light' }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Delete hx-bins-api and hx-bins-ws once every consumer is green
+        env:
+          TOKEN: ${{ github.token }}
+        run: python3 ci/hx-bins-cleanup.py --api "${{ github.server_url }}/api/v1/repos/${{ github.repository }}" --run "${{ github.run_id }}" --builds "${{ needs.build-api.result }},${{ needs.build-ws.result }}" --shards "${{ needs.test-shards.result }}"
 
   build:
     name: Build

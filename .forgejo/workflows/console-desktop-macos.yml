@@ -76,6 +76,7 @@ jobs:
       - uses: actions/upload-artifact@v3
         with:
           name: console-macos-native
+          retention-days: 7
           path: |
             src/dist/horcrux-console-*-macos.pkg
             src/dist/horcrux-console-*-macos.dmg
