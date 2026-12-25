@@ -28,8 +28,8 @@ HOMEPAGE="https://github.com/CanuteTheGreat/horcrux"
 # installed. The plain 0.1.0 stays as the fallback for a tree without a stamped ebuild (image builds from a local tarball).
 # The two HORCRUX_MANAGER_SHA256_* values are filled in by the bump script (empty here): a tarball FETCHED by URL must match the build
 # this version was cut for (a replaced daily asset fails loudly instead of installing under the wrong version).
-HORCRUX_MANAGER_SHA256_x86_64="94d51c79552b5433637ad2df75cc4322607e9884b44e814661789ba679842d03"
-HORCRUX_MANAGER_SHA256_aarch64="015eb36c3d56be5e16a3a246ba88e595b0063d403536cb1da6c69752f942d1ec"
+HORCRUX_MANAGER_SHA256_x86_64="f45fd0b8cdb38c1676b1b5a5c9f635925b70dad21baa462b631d79a2777c018d"
+HORCRUX_MANAGER_SHA256_aarch64="1b91c7bb60fa48219d4d5c0a8d65a0de0fb119c8a2ab7efdd2d3fef9eaf7d748"
 RESTRICT="network-sandbox mirror strip"    # tarball fetch at src_unpack; the binaries are already stripped/cross built
 LICENSE="GPL-2"
 SLOT="0"
@@ -55,6 +55,8 @@ RDEPEND="
 	app-arch/zstd
 	app-emulation/libvirt[qemu]
 	app-emulation/qemu[spice,usbredir,virtfs,vnc,zstd]
+	sys-apps/acl
+	sys-apps/util-linux
 	media-video/ffmpeg[vpx,x264]
 	net-dns/dnsmasq
 	net-fs/nfs-utils
