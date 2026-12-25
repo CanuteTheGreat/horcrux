@@ -136,8 +136,9 @@ def counter_start(ct):
     # A counter from an earlier step may still be running (the restored one): stop it first, by its recorded PID, or
     # two loops write the same /tmp/count and which one wrote last decides a "count >= c0" check (6.8 colo runs,
     # run 57428/57432: the old loop was at 17, the new one at 8, both alive and both restored correctly).
+    # `echo > file` empties the file first: a read in that instant got "" (run 60533); write beside it and rename.
     exec_ct(ct, "[ -f /tmp/counter.pid ] && kill $(cat /tmp/counter.pid) 2>/dev/null; rm -f /tmp/counter.pid /tmp/count; sleep 1; true")
-    exec_ct(ct, "setsid nohup sh -c 'echo $$ > /tmp/counter.pid; i=0; while :; do i=$((i+1)); echo $i > /tmp/count; sleep 1; done' </dev/null >/dev/null 2>&1 &"
+    exec_ct(ct, "setsid nohup sh -c 'echo $$ > /tmp/counter.pid; i=0; while :; do i=$((i+1)); echo $i > /tmp/count.new; mv /tmp/count.new /tmp/count; sleep 1; done' </dev/null >/dev/null 2>&1 &"
                 " sleep 1")
     time.sleep(4)
     return exec_ct(ct, "cat /tmp/counter.pid"), int(exec_ct(ct, "cat /tmp/count"))
