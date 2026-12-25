@@ -427,7 +427,7 @@ class Tests:
         end = time.time() + (T(240) if wait is None else wait)
         port = port or qt.FWD_WEB
         while True:
-            sc, code, resp = http(port, "/api/auth/login", "POST", {"username": user or self.P.get("web_user", "admin"), "password": pw})
+            sc, code, resp = http(port, "/api/auth/login", "POST", {"username": user or self.P.get("web_user", "admin"), "password": pw}, timeout=T(10))
             if code in (200, 401, 403) or time.time() >= end:
                 return code
             time.sleep(5)
@@ -519,7 +519,7 @@ class Tests:
         try:
             self.step("installed-system-boots-after-rescue", vm.expect_raw(r"login:", T(420)), "bootloader works (menu)" if True else "")
             self.step("web-login-with-the-new-password", self.web_code(PW2) == 200, "POST /api/auth/login -> 200")
-            self.step("web-login-with-a-wrong-password-refused", self.web_code("not-the-password", 5) in (401, 403), "refused")
+            self.step("web-login-with-a-wrong-password-refused", self.web_code("not-the-password", T(60)) in (401, 403), "refused")
             vm.send("root\r")
             if vm.expect_raw("Password", 20):
                 vm.send(PW2 + "\r")
@@ -565,7 +565,7 @@ class Tests:
             if code not in (200, 401, 403):
                 self.live_web_diag(vm)          # nothing answered: say why in the CI log (four unexplained `login -> 0` flakes before this)
             self.step("web-ui-up-in-live-session", code == 200, f"full product served from RAM: login {user} -> {code}")
-            self.step("default-passwords-refused", self.web_code(self.P["old_pw"], 5, port=lp, user=user) in (401, 403), f"the product's old default is not accepted for {user}")
+            self.step("default-passwords-refused", self.web_code(self.P["old_pw"], T(60), port=lp, user=user) in (401, 403), f"the product's old default is not accepted for {user}")
             self.step("live-sshd-off", not qt.ssh_banner(qt.FWD_SSH).startswith("SSH-"), "no sshd in the live session")
             self.step("live-shell", self.shell(vm))
             rc, o = self.run(vm, "echo \"V=$(grep -c vda /proc/mounts) W=$(tail -n +2 /proc/swaps | grep -vc \"^/dev/zram\")\"")

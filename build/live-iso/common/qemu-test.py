@@ -1509,7 +1509,7 @@ class Runner:
                         time.sleep(2)
                         ok, why = grub_serial_keys(vm, ["s", key], want)
                 self.step("grub-entry-chosen", ok, why)
-                self.step("kernel-boot-started", vm.expect_raw(init_cmds.BOOT_RE, 90))
+                self.step("kernel-boot-started", vm.expect_raw(init_cmds.BOOT_RE, T(90)))   # scaled: unscaled 90 s failed it under aarch64 TCG while the install then ran fine (nightly 16855 t1)
             if a.flow == "auto":
                 ok = vm.expect_raw(r"AUTOINSTALL-START", 420)
                 self.step("live-userland-up", ok, "live system booted, answer file found")
