@@ -256,6 +256,9 @@ jobs:
       - run: python3 gentoo/ci/check-no-forgejo.py
       # /etc/portage config must stay readable for ordinary users whatever umask a packager or writer runs with.
       - run: python3 gentoo/ci/check-portage-perms.py gentoo build
+      # An ebuild that ships Python outside site-packages must clear the unowned bytecode an installed system already has there (nightly 60222: collision on horcrux-be's be.cpython-314.pyc).
+      - run: python3 gentoo/ci/check-python-pycache.py gentoo
+      - run: python3 gentoo/ci/test_check_python_pycache.py
 
   installer-ui:
     name: Installer UI (headless GTK screenshots + edition/time zone logic)

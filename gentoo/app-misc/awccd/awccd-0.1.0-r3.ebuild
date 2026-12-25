@@ -24,6 +24,31 @@ RDEPEND="
 	gnome? ( gnome-base/gnome-shell )
 "
 
+# Bytecode that no installed package owns (2026-12-25, upgrade-path nightly 60222): the ISO build deletes every *.pyc and drops them from Portage's records
+# (build/live-iso/common/vdb-prune.py), then the first run of this program as root writes them back, owned by nobody; the merge of the next revision
+# over them printed "Detected file collision(s) ... merged despite file collisions" and, with FEATURES=collision-protect, refuses the whole merge.
+# Called from pkg_setup, before the merge, with the directories this package ships Python into outside site-packages. A copy some installed package
+# owns is left to Portage; this package's own byte-compiled copy replaces the removed one and is owned from then on. (Lint: gentoo/ci/check-python-pycache.py)
+horcrux_drop_unowned_pyc() {
+	[[ -z ${ROOT} || ${ROOT} == / ]] || return 0    # the live system only; an image build into ROOT=... has no stray
+	local d f n=0
+	for d; do
+		d=${EPREFIX}${d}
+		[[ -d ${d} ]] || continue
+		while IFS= read -r -d '' f; do
+			grep -rqF --include=CONTENTS -- "obj ${f#"${EPREFIX}"} " "${EPREFIX}"/var/db/pkg && continue
+			rm -f -- "${f}" && (( n++ ))
+		done < <(find "${d}" -type f -path '*/__pycache__/*' -name '*.py[co]' -print0)
+	done
+	(( n )) && elog "removed ${n} compiled Python file(s) that no package owned; the package installs and owns its own"
+	return 0
+}
+
+pkg_setup() {
+	python-single-r1_pkg_setup
+	horcrux_drop_unowned_pyc /usr/lib/awccd
+}
+
 src_test() {
 	cp -r "${FILESDIR}"/awcc "${FILESDIR}"/tests "${T}/" || die
 	cd "${T}" && ${EPYTHON} -m unittest discover -s tests || die

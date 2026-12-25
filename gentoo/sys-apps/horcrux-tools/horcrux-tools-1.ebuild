@@ -58,5 +58,6 @@ src_install() {
 	# an etc/ tree get it (the Surface image); the hogshead tarball has none. cp -a keeps the init scripts executable.
 	if [[ -d etc ]]; then cp -a etc "${ED}/" || die; fi
 	# byte-compile here so the .pyc files are owned by this package instead of appearing at first run
+	# pyc-lint: allow fetch-restricted image-time tarball, installed once by the image build and never merged over on a running machine, so no stray bytecode can meet a merge
 	python_optimize "${ED}/usr/lib/live-installer"
 }
