@@ -103,12 +103,16 @@ def check_parts(api, a, imgs):
         die("reuse_shards works on one image at a time")
     img = imgs[0]
     pr = run_info(api, a.parts_run)
-    if a.parts_run != a.run and not (pr.get("title") or "").startswith(f"Live ISO reuse of run {a.run} ({img})"):
+    arts = artifacts(api, a.parts_run)
+    # Reuse runs dispatched before run-name existed carry the plain nightly title. They are accepted only if they were dispatched
+    # after the source run and built nothing themselves (no own handoff of this image): they can only have tested a reused handoff.
+    legacy = ((pr.get("title") or "") == "Live ISO nightly (all variants)" and pr.get("trigger_event") == "workflow_dispatch"
+              and int(a.parts_run) > int(a.run) and f"{img}-handoff" not in arts)
+    if a.parts_run != a.run and not legacy and not (pr.get("title") or "").startswith(f"Live ISO reuse of run {a.run} ({img})"):
         die(f"parts run {a.parts_run} is not a reuse run of run {a.run} for {img} (title '{pr.get('title')}')")
     rerun = {int(x) for x in re.split(r"[,\s]+", a.shards) if x}
     if not rerun or any(k < 1 or k > a.nshards for k in rerun):
         die(f"shards '{a.shards}' out of range 1..{a.nshards}")
-    arts = artifacts(api, a.parts_run)
     for k in range(1, a.nshards + 1):
         if k in rerun:
             continue
