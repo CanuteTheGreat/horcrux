@@ -758,7 +758,7 @@ with sync_playwright() as pw:
       });
       const a = await open(), b = await open();
       const t = await (await fetch('/api/console/' + vm + '/hxc/ticket', {method: 'POST',
-        headers: {'Content-Type': 'application/json'}, body: JSON.stringify({conn_id: a.id})})).json();
+        headers: {'Content-Type': 'application/json', 'X-CSRF-Token': CSRF}, body: JSON.stringify({conn_id: a.id})})).json();
       const pc = new RTCPeerConnection(); pc.addTransceiver('video', {direction: 'recvonly'}); pc.createDataChannel('ctl');
       await pc.setLocalDescription(await pc.createOffer());
       const wrong = await ask(b, {type: 'console.offer', ticket: t.ticket, sdp: pc.localDescription.sdp});
