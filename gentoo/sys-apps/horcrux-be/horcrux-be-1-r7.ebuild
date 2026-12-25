@@ -33,6 +33,10 @@ REQUIRED_USE="${PYTHON_REQUIRED_USE}"
 # regenerates grub.cfg, which is how an existing install picks the new rule up. `horcrux-be import-policy` shows the decision per entry.
 # -r6: boot entries append the words of /etc/horcrux/cmdline.d/*.cmdline (sys-apps/horcrux-occlumency drops the strict IOMMU line there; without such a file
 # nothing changes). files/be.py and the installer copy stay identical (tests/test_be_cmdline_d.py).
+# -r7: pkg_setup removes an UNOWNED /usr/lib/horcrux-be/__pycache__/*.pyc before the merge. The first run of horcrux-be (the boot-time horcrux-be-good, or
+# an administrator) imports be.py and Python writes that .pyc at runtime; the image build strips every .pyc and its CONTENTS entry, so nobody owns it and
+# the next update (which installs its own freshly compiled .pyc) died on "Detected file collision(s): .../__pycache__/be.cpython-314.pyc"
+# (upgrade-path-nightly baseline, run 17128). Only files no package owns are removed; Python regenerates them on the next run.
 RDEPEND="
 	${PYTHON_DEPS}
 	net-misc/rsync
@@ -67,6 +71,13 @@ pkg_setup() {
 			fi
 		fi
 	done
+	# runtime-written, unowned byte-code would collide with the one this package installs (see -r7 above)
+	if [[ -z ${ROOT} && -d /usr/lib/horcrux-be/__pycache__ ]] && command -v qfile >/dev/null 2>&1; then
+		for f in /usr/lib/horcrux-be/__pycache__/*.pyc; do
+			[[ -e ${f} ]] || continue
+			[[ -z $(qfile -qC "${f}" 2>/dev/null) ]] && rm -f "${f}" && einfo "removed unowned ${f}"
+		done
+	fi
 }
 
 pkg_postinst() {
