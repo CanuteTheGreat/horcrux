@@ -1127,6 +1127,7 @@ mod tests {
             error: None,
             storage: String::new(),
             storage_name: String::new(),
+            task: None,
         };
         let l = vec![f("ubuntu.iso"), f("virtio-win-0.1.240.iso")];
         assert_eq!(find_virtio_iso(&l).unwrap().name, "virtio-win-0.1.240.iso");
