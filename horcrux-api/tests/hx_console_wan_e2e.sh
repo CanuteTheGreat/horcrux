@@ -113,7 +113,7 @@ if [ $rc -ne 0 ]; then
   # a QEMU that exits mid-condition (run 16475: "QEMU process says Stopped",
   # then every keystroke times out) leaves its reason only in its own -D log,
   # the kernel log (OOM kill) and the host's memory state
-  for f in $(find "$DATA/vms" "$DATA/images" -name '*.qemu.log' -o -name '*.serial.log' 2>/dev/null); do
+  for f in $(find "$DATA/vms" "$DATA/images" /var/run -maxdepth 3 \( -name '*.qemu.log' -o -name '*.serial.log' \) 2>/dev/null); do
     echo "---- $f (tail)"; tail -40 "$f" 2>/dev/null || true
   done
   echo "---- kernel log (OOM / qemu)"; { $SUDO dmesg 2>/dev/null || true; } | grep -i -E 'out of memory|oom|killed process|qemu' | tail -20 || true
