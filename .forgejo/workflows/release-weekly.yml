@@ -19,6 +19,10 @@ on:
         required: false
         default: 'true'
 
+# Least privilege: the token only reads (the push uses the bump deploy key).
+permissions:
+  contents: read
+
 concurrency:
   group: "replace:release-weekly@${{ github.ref }}"
   cancel-in-progress: false
