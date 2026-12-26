@@ -757,6 +757,8 @@ with sync_playwright() as pw:
         c.ws.send(JSON.stringify(msg));
       });
       const a = await open(), b = await open();
+      // the page keeps its CSRF token in a closure; the server writes it into the page source
+      const CSRF = (/const CSRF = "([^"]*)";/.exec(await (await fetch(location.href)).text()) || [])[1] || '';
       const t = await (await fetch('/api/console/' + vm + '/hxc/ticket', {method: 'POST',
         headers: {'Content-Type': 'application/json', 'X-CSRF-Token': CSRF}, body: JSON.stringify({conn_id: a.id})})).json();
       const pc = new RTCPeerConnection(); pc.addTransceiver('video', {direction: 'recvonly'}); pc.createDataChannel('ctl');
