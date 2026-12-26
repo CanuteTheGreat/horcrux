@@ -127,7 +127,18 @@ def define(args):
         m.note("management-nic", True, nic)
         ip = node_ip()
         m.check("dhcp-address", bool(ip), ip)
-        n.wait_for_unit("horcrux-netguard", 180)
+        try:
+            n.wait_for_unit("horcrux-netguard", 180)
+        except Exception:
+            # the unit's own state, so a red names the cause (not enabled / not installed / condition / crashed) instead of "not active after 180s"
+            diag = n.execute(
+                "(ls -l /etc/systemd/system/multi-user.target.wants /usr/lib/systemd/system/multi-user.target.wants /etc/runlevels/default 2>/dev/null | grep -i horcrux; "
+                "ls -l /usr/sbin/horcrux-netguard /usr/lib/systemd/system/horcrux-netguard.service /etc/systemd/system/horcrux-netguard.service /etc/init.d/horcrux-netguard; "
+                "tail -20 /var/log/horcrux-netguard.log; cat /proc/cmdline; ls /var/db/pkg/sys-apps | grep -i -E 'netguard|firstboot'; "
+                + n.init.status_all() + " | grep -i -E 'netguard|firstboot'; " + n.init.log("horcrux-netguard", 30) + ") 2>&1", 90)[1]
+            print("== horcrux-netguard diagnostics\n" + diag, flush=True)
+            m.note("netguard-diagnostics", False, diag[-1500:])
+            raise
         n.wait_until(lambda: n.execute("test -e /var/lib/horcrux/netguard/identity.json && test -e /var/lib/horcrux/netguard/lkg/manifest.json", 20)[0] == 0,
                      240, 5, "MAC pinned and last known good saved")
         rc, doc = n.execute("horcrux doctor", 60)
