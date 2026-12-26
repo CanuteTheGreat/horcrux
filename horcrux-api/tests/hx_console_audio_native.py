@@ -129,7 +129,13 @@ def desktop_audio(check, results, out, base_url, vm_id, binary, sessions, type_t
             f.writeframes(one_sec.tobytes() * 900)
         argv = [binary, "--headless", "--node", base_url, "--user", "admin", "--vm", vm_id,
                 "--cert-sha256", _fingerprint(base_url), "--warmup-secs", "30",
-                "--play-audio", "--microphone", "--volume", "60"]
+                "--play-audio", "--microphone", "--volume", "60",
+                # Without a hold the headless client says bye right after the
+                # warm-up (~30 s) and the guest then records with no mic source
+                # (the node ended the desktop session 31 s after it started in
+                # run 17818; guest recorded 842 Hz, earlier runs 444 Hz). The
+                # context manager terminates it when the step is done.
+                "--hold-secs", "900"]
         record_argv = ["parecord", "--raw", "--format=s16le", "--channels=1", "--rate=44100",
                        "--device=hxplay.monitor"]
         with open(out / "desktop-audio.log", "wb") as log, open(playback, "wb") as pcm, \
