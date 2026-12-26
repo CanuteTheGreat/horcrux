@@ -28,6 +28,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import headless_gates as HG
 import udisks_gate as UG
 import login_text as LT
+import tui_walk as TW
 
 PROJECTS = {
     "horcrux": dict(svc="horcrux-api", port=443, web_user="hxadmin", pam="horcrux", admin_group="horcrux-admin",   # the web UI signs in SYSTEM users (PAM): the installer-created user
@@ -1655,9 +1656,8 @@ class Runner:
                     kb.key("SPACE", 1); shot("07d-bonds-vlans-management-on"); kb.key("SPACE", 1)
                 kb.key("TAB"); kb.key("TAB"); kb.key("ENTER", 1)   # 'Show advanced options' -> buttons -> Next
         wait(r"\] Services", "08-services")
-        kb.key("TAB")                                      # optional services list -> buttons
-        if installer_profile().get("update_channels") and installer_profile().get("update_channel_file"):
-            kb.key("TAB")                                  # the update channel choice (liveinst updchan.enabled): default kept
+        for _ in range(TW.TABS["services"]):               # optional services list, Update track, Updates -> buttons (defaults kept); the count is
+            kb.key("TAB")                                  # checked against the installer's source by tests/test_tui_walk_matches_installer.py
         kb.key("ENTER", 1)
         wait(r"\] Security hardening", "09-hardening")
         if a.ssh_password_opt_in or a.console_open:
@@ -1670,13 +1670,19 @@ class Runner:
             shot("09b-hardening-advanced")
             kb.key("TAB"); kb.key("TAB"); kb.key("ENTER", 1)
         else:
-            kb.key("TAB"); kb.key("TAB"); kb.key("TAB"); kb.key("ENTER", 1)
+            for _ in range(TW.TABS["hardening"]):
+                kb.key("TAB")
+            kb.key("ENTER", 1)
         if installer_profile().get("occlumency_role"):      # host security role page (liveinst RoleStage, since 5863edd6): keep the Server default
             wait(r"\] Security role", "09a-security-role")
-            kb.key("TAB"); kb.key("TAB"); kb.key("ENTER", 1)   # role choice -> 'Show advanced options' -> buttons (Next) -> Next
+            for _ in range(TW.TABS["role"]):
+                kb.key("TAB")                                  # role choice -> 'Show advanced options' -> buttons (Next)
+            kb.key("ENTER", 1)
         if a.project == "horcrux":                          # kernel line page (profile kernel_line_choice): one choice field, keep Default
             wait(r"\] Kernel", "09c-kernel-line")
-            kb.key("TAB"); kb.key("ENTER", 1)               # field -> buttons (Next) -> Next
+            for _ in range(TW.TABS["kernel"]):
+                kb.key("TAB")                               # field -> buttons (Next)
+            kb.key("ENTER", 1)
         wait(r"Software \(USE flags\)", "10-software-use-flags")
         shot("10b-software-use-flags")
         kb.key("TAB"); kb.key("ENTER", 1)                  # list -> buttons -> Next

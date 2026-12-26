@@ -1,0 +1,17 @@
+"""The text-installer screens the qemu walk-through (qemu-test.py screens()) drives, as data.
+
+tests/test_tui_walk_matches_installer.py (cheap ISO guard) compares this with the installer's own source (liveinst/stages.py) for the
+Horcrux profile, so a new screen or a new field on a screen is caught when it lands, not by a 4 hour nightly
+("tui-screen-09-hardening NOT reached" after Track/Updates were added to Services, nightly 61898).
+"""
+# stage ids of the screens the walk goes through, in order (the others of stages.STAGES are not part of the server text flow)
+WALKED = ["keymap", "hostname", "disk", "rootpass", "netconfig", "services", "hardening", "role", "kernel", "use_flags"]
+# TABs from the first field to the buttons on the forms the walk only tabs through with the defaults kept:
+# one per field that can take focus (not info/label lines, not the 'Advanced options' rows) + one for the 'Show advanced options' toggle
+TABS = {"services": 3, "hardening": 3, "role": 2, "kernel": 1}
+
+
+def focus_stops(fields):
+    """what the installer will actually offer on a form, from its Field list (same rule as TABS above)"""
+    plain = [f for f in fields if not f.advanced and f.kind not in ("info", "label")]
+    return len(plain) + (1 if any(f.advanced and f.kind not in ("info", "label") for f in fields) else 0)
