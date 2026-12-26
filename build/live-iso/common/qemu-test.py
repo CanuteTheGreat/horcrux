@@ -1656,7 +1656,7 @@ class Runner:
                     kb.key("SPACE", 1); shot("07d-bonds-vlans-management-on"); kb.key("SPACE", 1)
                 kb.key("TAB"); kb.key("TAB"); kb.key("ENTER", 1)   # 'Show advanced options' -> buttons -> Next
         wait(r"\] Services", "08-services")
-        for _ in range(TW.TABS["services"]):               # optional services list, Update track, Updates -> buttons (defaults kept); the count is
+        for _ in range(TW.tabs("services", installer_profile())):               # optional services list, Update track, Updates -> buttons (defaults kept); the count is
             kb.key("TAB")                                  # checked against the installer's source by tests/test_tui_walk_matches_installer.py
         kb.key("ENTER", 1)
         wait(r"\] Security hardening", "09-hardening")

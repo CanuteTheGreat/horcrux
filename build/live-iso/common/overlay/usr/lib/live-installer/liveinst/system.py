@@ -1463,11 +1463,13 @@ class Installer:
         uefi-usb). Settle udev, re-read the table and retry; the last retry re-makes the (empty, new) ESP. A device that stays
         unmountable still fails the install, with blkid + dmesg in the log."""
         mnt = self.target + "/boot/efi"
-        # Load vfat explicitly and show why if that fails: mount(8) only autoloads it through the kernel's request_module, and a
-        # silent failure there looks like "wrong fs type" with no FAT line in dmesg (kde-systemd nightly 61205).
+        # Load vfat explicitly and name the type. Evidence (Horcrux kde-systemd 61205, Patronus server-systemd 61972, both uefi-usb boots):
+        # mount(8) found no type for the new partition (blkid a moment later says vfat), so it tried only the registered types (ext4, xfs,
+        # iso9660: vfat's module had never been loaded in the live system, nothing else there uses FAT) and "wrong fs type" repeated for 40 s.
+        # With -t vfat the kernel loads the module itself; the explicit modprobe also registers it and prints why if that ever fails.
         self.run("grep -qw vfat /proc/filesystems || modprobe -v vfat", check=False)
         for n in range(1, attempts + 1):
-            if self.run(["mount", dev, mnt], check=False) == 0:
+            if self.run(["mount", "-t", "vfat", dev, mnt], check=False) == 0:
                 return
             self.run("blkid " + dev + "; grep -w vfat /proc/filesystems || echo 'vfat NOT registered'; lsmod | grep -i fat; "
                      "uname -r; ls /lib/modules; modprobe -v vfat; dmesg | tail -n 12", check=False)
@@ -1477,7 +1479,7 @@ class Installer:
             time.sleep(2 * n)
             if n == attempts - 1:
                 self.run(["mkfs.vfat", "-F32", "-n", "ESP", dev], check=False)
-        self.run(["mount", dev, mnt])
+        self.run(["mount", "-t", "vfat", dev, mnt])
 
     def mount(self):
         c = self.c

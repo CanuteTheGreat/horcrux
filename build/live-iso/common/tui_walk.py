@@ -11,6 +11,14 @@ WALKED = ["keymap", "hostname", "disk", "rootpass", "netconfig", "services", "ha
 TABS = {"services": 3, "hardening": 3, "role": 2, "kernel": 1}
 
 
+def tabs(sid, profile):
+    """TABs the walk presses on form `sid` for this product profile: the optional-services list, plus the update channel / Track / Updates
+    choices only where the profile turns them on (Patronus has none of them, Horcrux has Track + Updates)"""
+    if sid == "services":
+        return 1 + (1 if profile.get("update_channels") and profile.get("update_channel_file") else 0) + (2 if profile.get("update_policy_file") else 0)
+    return TABS[sid]
+
+
 def focus_stops(fields):
     """what the installer will actually offer on a form, from its Field list (same rule as TABS above)"""
     plain = [f for f in fields if not f.advanced and f.kind not in ("info", "label")]

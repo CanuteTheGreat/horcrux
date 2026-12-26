@@ -37,9 +37,11 @@ class WalkMatchesInstaller(unittest.TestCase):
         self.assertEqual(list(self.W.WALKED), real, "the installer's text screens changed: teach qemu-test.py screens() and tui_walk.WALKED")
 
     def test_tab_counts_match_the_fields(self):
-        if self.p.get("name") != "horcrux":
-            self.skipTest("Horcrux flow only")
-        for sid, n in self.W.TABS.items():
+        # any product: the count the walk presses for this profile must equal the focus stops the installer's source offers
+        for sid in self.W.TABS:
+            if not self.ST.BY_ID[sid].applies(self.ctx):
+                continue
+            n = self.W.tabs(sid, self.p) if hasattr(self.W, "tabs") else self.W.TABS[sid]
             got = self.TW.focus_stops(self.ST.BY_ID[sid].fields(self.ctx))
             self.assertEqual(n, got, f"screen '{sid}' now has {got} focus stops, the walk presses TAB {n} times")
 
