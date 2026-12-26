@@ -195,6 +195,13 @@ while True:
 win_iso = by[list(wanted)[0]]["path"]
 virtio_iso = by["virtio-win.iso"]["path"]
 check(True, f"ISO library has {win_iso} and {virtio_iso}")
+# A web page saved as an ISO (a mirror's bot check) fails here, not 100 minutes later as "no guest agent"
+for _p, _min in ((win_iso, 3_000_000_000), (virtio_iso, 100_000_000)):
+    _sz = os.path.getsize(_p)
+    with open(_p, "rb") as _f:
+        _f.seek(0x8001)
+        _magic = _f.read(5)
+    check(_sz >= _min and _magic == b"CD001", f"{os.path.basename(_p)} is a real disc image ({_sz} bytes, ISO 9660 marker {_magic!r})")
 
 # ------------------------------------------------------------- the wizard
 req = {

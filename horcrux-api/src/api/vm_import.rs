@@ -282,6 +282,10 @@ pub(crate) fn download_client() -> reqwest::Result<reqwest::Client> {
 /// ESXi host); the address guards stay.
 pub(crate) fn download_client_with(accept_invalid_certs: bool) -> reqwest::Result<reqwest::Client> {
     reqwest::Client::builder()
+        // An honest client name: download hosts that put an anti-bot check (Anubis on
+        // fedorapeople.org) in front of their files answer a request with NO User-Agent
+        // with an HTML challenge page and status 200 instead of the file.
+        .user_agent(concat!("horcrux-api/", env!("CARGO_PKG_VERSION")))
         .danger_accept_invalid_certs(accept_invalid_certs)
         .no_proxy()
         .dns_resolver(Arc::new(GuardedResolver))

@@ -1623,6 +1623,20 @@ fn human_bytes(n: u64) -> String {
     }
 }
 
+/// A host's bot check or login page comes back as 200 text/html; saved as `x.iso` it
+/// looks like a finished download (the Gaming VM wizard installed from a 2 KB
+/// "virtio-win.iso" that was an Anubis challenge page: Windows Setup saw no disk).
+fn web_page_instead_of_image(target: &FsPath, content_type: &str) -> Option<String> {
+    let name = target.file_name()?.to_string_lossy().to_ascii_lowercase();
+    let image = name.ends_with(".iso") || name.ends_with(".img");
+    let ct = content_type.trim().to_ascii_lowercase();
+    (image && (ct.starts_with("text/html") || ct.starts_with("application/xhtml"))).then(|| {
+        format!(
+            "the download server sent a web page ({content_type}), not a disk image: a bot check or login page in front of the file? Nothing was saved"
+        )
+    })
+}
+
 async fn fetch(
     url: &str,
     target: &FsPath,
@@ -1651,6 +1665,15 @@ async fn fetch(
                 st.canonical_reason().unwrap_or("no reason given"),
                 st.as_u16()
             ));
+        }
+        let content_type = resp
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or_default()
+            .to_string();
+        if let Some(why) = web_page_instead_of_image(target, &content_type) {
+            return Err(why);
         }
         let mut f = tokio::fs::File::create(&part)
             .await
@@ -1857,6 +1880,19 @@ mod tests {
         assert!(!to.exists() && !partial_path(&to).exists());
         std::fs::remove_dir_all(&d).unwrap();
         srv.abort();
+    }
+
+    #[test]
+    fn a_web_page_is_never_saved_as_an_iso() {
+        let iso = FsPath::new("/x/virtio-win.iso");
+        assert!(web_page_instead_of_image(iso, "text/html; charset=utf-8").is_some());
+        assert!(web_page_instead_of_image(iso, " Text/HTML").is_some());
+        assert!(
+            web_page_instead_of_image(FsPath::new("/x/a.img"), "application/xhtml+xml").is_some()
+        );
+        assert!(web_page_instead_of_image(iso, "application/octet-stream").is_none());
+        assert!(web_page_instead_of_image(iso, "application/x-iso9660-image").is_none());
+        assert!(web_page_instead_of_image(iso, "").is_none());
     }
 
     #[test]
