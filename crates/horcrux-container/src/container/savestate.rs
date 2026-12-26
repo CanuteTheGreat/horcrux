@@ -636,6 +636,48 @@ fn docker_dump_complete(dir: &Path) -> bool {
             .unwrap_or(false)
 }
 
+/// Small, unlabelled blobs in Docker's containerd content store (`ctr -n moby
+/// content ls`): the kind a checkpoint leaves behind (its container spec).
+/// Empty when `ctr` or the socket is missing.
+async fn docker_small_blobs() -> std::collections::HashSet<String> {
+    let out = run(
+        Command::new("ctr").args(["-n", "moby", "content", "ls"]),
+        "ctr content ls",
+        Duration::from_secs(30),
+    )
+    .await
+    .unwrap_or_default();
+    // columns: DIGEST SIZE AGE LABELS ("-" when none)
+    out.lines()
+        .skip(1)
+        .filter_map(|l| {
+            let f: Vec<&str> = l.split_whitespace().collect();
+            let (d, size, labels) = (f.first()?, f.get(1)?, f.last()?);
+            let small = size.strip_suffix("KiB").map_or(!size.ends_with("iB"), |v| {
+                v.parse::<f64>().is_ok_and(|v| v < 64.0)
+            });
+            (d.starts_with("sha256:") && small && *labels == "-").then(|| d.to_string())
+        })
+        .collect()
+}
+
+/// containerd keeps the blobs of a finished checkpoint until its garbage
+/// collector runs, and the next checkpoint of the same container (same spec,
+/// so the same digest) then fails with "content sha256:...: already exists"
+/// after CRIU already dumped and stopped it - the state is lost. Remove the
+/// blobs this checkpoint created (Docker deletes its own reference to them
+/// right after create) so the next save starts clean. Best effort.
+async fn docker_drop_new_blobs(before: &std::collections::HashSet<String>) {
+    for d in docker_small_blobs().await.difference(before) {
+        let _ = run(
+            Command::new("ctr").args(["-n", "moby", "content", "rm", d]),
+            "ctr content rm",
+            Duration::from_secs(30),
+        )
+        .await;
+    }
+}
+
 async fn docker_running(name: &str) -> bool {
     run(
         Command::new("docker").args(["inspect", "-f", "{{.State.Running}}", name]),
@@ -750,6 +792,7 @@ impl ContainerManager {
             }
             ContainerRuntime::Docker => {
                 prepare_dir(dir).await?;
+                let blobs_before = docker_small_blobs().await;
                 let r = run(
                     Command::new("docker")
                         .args(["checkpoint", "create", "--checkpoint-dir"])
@@ -780,6 +823,7 @@ impl ContainerManager {
                         return Err(Error::System(format!("{e}{extra}")));
                     }
                 }
+                docker_drop_new_blobs(&blobs_before).await;
                 Some(dir_size(dir))
             }
             ContainerRuntime::Incus | ContainerRuntime::Lxd => {
