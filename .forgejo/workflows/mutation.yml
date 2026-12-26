@@ -211,10 +211,35 @@ jobs:
             cargo mutants -p "$pkg" --test-workspace=true --all-features $files $diff $shard --jobs "$mj" --no-shuffle \
               --cargo-arg=--lib --timeout-multiplier 3 --minimum-test-timeout 300 --output /tmp/mutants
             rc=$?
-            [ "$rc" = 137 ] || break
-            echo "cargo-mutants was SIGKILLed (137) on attempt $attempt; rerunning the shard" >&2
+            # 2026-12-26 (run 62384): rustc was killed by the job memory limit several times in vm-runtime shard 0 (up to 4.4 GiB). cargo-mutants
+            # scores a killed build as "unviable" (dropped from the score) and a killed test binary as "caught": neither is a verdict. A shard
+            # whose outcomes contain such a kill is rerun like a 137 (the last attempt at --jobs 1) and never scored while any remain.
+            kills=0
+            if [ "$rc" != 137 ] && [ -f /tmp/mutants/mutants.out/outcomes.json ]; then
+              python3 ci/mutants-infra-kills.py /tmp/mutants/mutants.out || kills=$?
+            fi
+            # 2026-12-26 (run 62384, storage shard 0): `Error: No such file or directory (os error 2)` 39 s after "Found 41 mutants", exit 1, no
+            # outcomes.json, and nothing else in the log: cargo-mutants itself broke (its scratch copy of the tree or baseline), no mutant was judged,
+            # while shard 1 of the same run passed on the same sha. Show what cargo-mutants recorded (the log used to be discarded), then rerun the
+            # shard from scratch like a 137: same mutants, same timeouts, same floor, nothing skipped; a shard that stays broken still fails.
+            broken=0
+            if [ "$rc" = 1 ] && [ ! -f /tmp/mutants/mutants.out/outcomes.json ]; then
+              broken=1
+              echo "::group::cargo-mutants broke without judging a mutant (attempt $attempt)"
+              tail -n 40 /tmp/mutants/mutants.out/debug.log 2>&1 | cut -c1-400 || true
+              tail -n 40 /tmp/mutants/mutants.out/log/baseline.log 2>&1 | cut -c1-400 || true
+              ls -la /tmp | head -40 || true
+              echo "::endgroup::"
+              rm -rf /tmp/cargo-mutants-*
+            fi
+            [ "$rc" = 137 ] || [ "$kills" = 3 ] || [ "$broken" = 1 ] || break
+            echo "cargo-mutants was SIGKILLed or broke (rc $rc, host kills in outcomes: $kills) on attempt $attempt; rerunning the shard" >&2
           done
           set -e
+          if [ "${kills:-0}" = 3 ]; then
+            echo "::error::mutants were killed by the host on every attempt (listed above): not scored, fix the job's memory (CARGO_BUILD_JOBS / runner cap)"
+            exit 1
+          fi
           echo "cargo-mutants exit $rc (2 = missed mutants, 3 = timeouts: scored below)"
           if [ -f /tmp/mutants/mutants.out/outcomes.json ]; then
             case $rc in 0|2|3) ;; *) exit 1 ;; esac

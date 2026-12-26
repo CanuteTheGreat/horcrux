@@ -1,0 +1,68 @@
+#!/usr/bin/env python3
+"""List mutants whose build or test process was killed by the host, not judged by a test.
+
+Usage: mutants-infra-kills.py <mutants.out dir>      exit 0 = none, 3 = killed ones listed
+
+cargo-mutants scores a failed build as "unviable" (left out of the score) and a failed test run as
+"caught". A rustc or test binary that the job's memory limit SIGKILLed fails exactly like that, so
+the host's kill looked like a verdict (horcrux vm-runtime shard 0, 2026-12-26: rustc killed at up
+to 4.4 GiB several times; a killed test binary would have been a false catch, a killed rustc a
+mutant silently dropped from the score). The caller reruns the shard when this exits 3, and fails
+the job if the kills persist: such a mutant is never scored either way.
+"""
+import json
+import os
+import re
+import sys
+
+# cargo's own wording for a child killed by a signal, plus the allocator/disk variants of the same fault
+KILL_RE = re.compile(
+    r"signal: 9\b|SIGKILL|memory allocation of \d+ bytes failed|Cannot allocate memory"
+    r"|LLVM ERROR: out of memory|No space left on device|^Killed$",
+    re.M,
+)
+CHECKED = ("CaughtMutant", "Unviable", "Timeout")
+
+
+def killed_status(status):
+    """process_status as cargo-mutants writes it: 'Success', {'Failure': n}, {'Signal': n}, 'Timeout'."""
+    return isinstance(status, dict) and status.get("Signal") in (6, 9)
+
+
+def killed_mutants(out_dir):
+    f = os.path.join(out_dir, "outcomes.json")
+    if not os.path.exists(f) and os.path.exists(os.path.join(out_dir, "mutants.out", "outcomes.json")):
+        out_dir = os.path.join(out_dir, "mutants.out")
+        f = os.path.join(out_dir, "outcomes.json")
+    found = []
+    for o in json.load(open(f)).get("outcomes", []):
+        sc = o.get("scenario")
+        if not (isinstance(sc, dict) and "Mutant" in sc) or o.get("summary") not in CHECKED:
+            continue
+        why = None
+        for ph in o.get("phase_results") or []:
+            if killed_status(ph.get("process_status")):
+                why = f"{ph.get('phase')} phase ended by signal {ph['process_status']['Signal']}"
+        if why is None and o.get("log_path"):
+            try:
+                text = open(os.path.join(out_dir, o["log_path"]), errors="replace").read()
+            except OSError:
+                text = ""
+            m = KILL_RE.search(text)
+            if m:
+                why = f"log says {m.group(0)!r}"
+        if why:
+            m = sc["Mutant"]
+            found.append(f"{m.get('name') or m.get('file')} [{o['summary']}]: {why}")
+    return found
+
+
+def main():
+    kills = killed_mutants(sys.argv[1])
+    for k in kills:
+        print(f"HOST KILL, not a verdict: {k}")
+    return 3 if kills else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

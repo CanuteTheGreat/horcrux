@@ -705,6 +705,11 @@ fn exited_during_start(pid_seen: bool, up: bool) -> bool {
     pid_seen && !up
 }
 
+/// The first `n` bytes read from the monitor socket are QEMU's QMP greeting.
+fn is_qmp_greeting(buf: &[u8], n: usize) -> bool {
+    n > 0 && buf.starts_with(b"{\"QMP\"")
+}
+
 /// Why `wait_monitor` stops waiting after `elapsed`, if it must.
 fn monitor_timeout(elapsed: std::time::Duration, pid_seen: bool) -> Option<&'static str> {
     if elapsed > std::time::Duration::from_secs(MONITOR_READY_SECS) {
@@ -2414,7 +2419,7 @@ impl QemuManager {
                     tokio::time::timeout(std::time::Duration::from_millis(700), s.read(&mut b))
                         .await
                 {
-                    if n > 0 && b.starts_with(b"{\"QMP\"") {
+                    if is_qmp_greeting(&b, n) {
                         return Ok(());
                     }
                 }
@@ -5083,6 +5088,21 @@ mod launch_tests {
         assert!(!exited_during_start(true, true));
         assert!(!exited_during_start(false, false));
         assert!(!exited_during_start(false, true));
+    }
+
+    #[test]
+    fn qmp_greeting_needs_bytes_read_and_the_qmp_prefix() {
+        let mut b = [0u8; 16];
+        b[..6].copy_from_slice(b"{\"QMP\"");
+        assert!(is_qmp_greeting(&b, 6));
+        assert!(is_qmp_greeting(&b, 16));
+        // nothing read (EOF): a stale buffer must not count
+        assert!(!is_qmp_greeting(&b, 0));
+        // something else answered on the socket
+        let mut other = [0u8; 16];
+        other[..5].copy_from_slice(b"HTTP/");
+        assert!(!is_qmp_greeting(&other, 5));
+        assert!(!is_qmp_greeting(&[0u8; 16], 3));
     }
 
     #[test]

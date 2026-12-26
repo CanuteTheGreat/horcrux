@@ -191,6 +191,7 @@ jobs:
         run: |
           python3 ci/check-job-caps.py
           bash ci/test-job-stall-guard.sh
+          python3 ci/test-mutants-infra-kills.py
       - name: Every upload-artifact step sets retention-days (ci/check-artifact-retention.py; Ron 2026-12-23)
         run: |
           python3 ci/check-artifact-retention.py --selftest
