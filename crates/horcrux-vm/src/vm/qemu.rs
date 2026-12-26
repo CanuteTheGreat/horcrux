@@ -81,9 +81,24 @@ pub fn qemu_binary_and_machine(
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Unit tests (each on its own thread) point the per-VM runtime files at a temporary directory.
+    static TEST_RUN_DIR: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Directory of the per-VM runtime files (pidfile, QEMU log).
+fn run_dir() -> String {
+    #[cfg(test)]
+    if let Some(d) = TEST_RUN_DIR.with(|c| c.borrow().clone()) {
+        return d;
+    }
+    "/var/run".to_string()
+}
+
 /// Pidfile QEMU writes for a VM (`-pidfile`).
 pub fn pidfile(vm_id: &str) -> String {
-    format!("/var/run/horcrux-vm-{vm_id}.pid")
+    format!("{}/horcrux-vm-{vm_id}.pid", run_dir())
 }
 
 /// Where QEMU's own log goes (`-D`). A daemonized QEMU closes stdout/stderr,
@@ -91,7 +106,7 @@ pub fn pidfile(vm_id: &str) -> String {
 /// error, a guest error) is lost; with it those lines land in a file the
 /// start path can read back to tell the operator what happened.
 pub fn qemu_log(vm_id: &str) -> String {
-    format!("/var/run/horcrux-vm-{vm_id}.qemu.log")
+    format!("{}/horcrux-vm-{vm_id}.qemu.log", run_dir())
 }
 
 /// How long a passthrough VM's QEMU is watched after it daemonizes: a VFIO
@@ -679,6 +694,74 @@ fn pass_fds(cmd: &mut Command, fds: &[(std::fs::File, i32)]) {
             Ok(())
         });
     }
+}
+
+/// How long `wait_monitor` waits for QMP, and after how long without any QEMU process it gives up early.
+const MONITOR_READY_SECS: u64 = 120;
+const MONITOR_NO_PROCESS_SECS: u64 = 20;
+
+/// QEMU was seen running and is gone again before its monitor answered.
+fn exited_during_start(pid_seen: bool, up: bool) -> bool {
+    pid_seen && !up
+}
+
+/// Why `wait_monitor` stops waiting after `elapsed`, if it must.
+fn monitor_timeout(elapsed: std::time::Duration, pid_seen: bool) -> Option<&'static str> {
+    if elapsed > std::time::Duration::from_secs(MONITOR_READY_SECS) {
+        return Some("QEMU did not become ready in 120 s");
+    }
+    if !pid_seen && elapsed > std::time::Duration::from_secs(MONITOR_NO_PROCESS_SECS) {
+        // no QEMU process at all: the launcher failed quietly
+        return Some("QEMU did not start");
+    }
+    None
+}
+
+/// `what`, plus the last non-empty line of QEMU's own log.
+fn log_tail_text(log: &str, what: &str) -> String {
+    match log.lines().rev().find(|l| !l.trim().is_empty()) {
+        Some(l) => format!("{what}: {}", l.trim()),
+        None => what.to_string(),
+    }
+}
+
+/// The isolated launcher (`setsid -f ...`) must exit 0.
+fn launcher_failure(st: std::process::ExitStatus) -> Option<String> {
+    if st.success() {
+        None
+    } else {
+        Some(format!("the launcher exited with {st}"))
+    }
+}
+
+/// The old (privileged) start path runs unless the isolated one started QEMU.
+fn needs_privileged_start(isolated_started: bool) -> bool {
+    !isolated_started
+}
+
+/// The error text of a QEMU start that did not succeed (`None` = it succeeded). `log` is the path of QEMU's own log.
+fn start_failure_text(output: &std::process::Output, log: &str) -> Option<String> {
+    if output.status.success() {
+        return None;
+    }
+    let mut stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    if stderr.trim().is_empty() {
+        // A process that dies on a signal or says nothing: the exit status is the only clue.
+        // QEMU's own log (-D) holds what the daemonized child said before it died.
+        let log = std::fs::read_to_string(log).unwrap_or_default();
+        let tail: Vec<&str> = log.lines().rev().take(20).collect();
+        let tail = tail.into_iter().rev().collect::<Vec<_>>().join("\n");
+        stderr = format!(
+            "QEMU exited with {} and printed nothing; its log: {}",
+            output.status,
+            if tail.trim().is_empty() {
+                "(empty)"
+            } else {
+                tail.as_str()
+            }
+        );
+    }
+    Some(stderr)
 }
 
 /// QEMU id of spare hot-plug root port `n`.
@@ -2174,7 +2257,7 @@ impl QemuManager {
                 }
             }
         }
-        if !started {
+        if needs_privileged_start(started) {
             // QEMU runs in a cgroup/scope of its own: a manager restart or upgrade never ends a running guest (vm::scope)
             let mut cmd = if let Some(namespace) = sandbox.namespace {
                 let mut cmd = super::scope::command(&vm.id, "qemu", "ip");
@@ -2195,24 +2278,7 @@ impl QemuManager {
             // QEMU has daemonized with its own copies; the API keeps none open.
             drop(macvtaps);
 
-            if !output.status.success() {
-                let mut stderr = String::from_utf8_lossy(&output.stderr).into_owned();
-                if stderr.trim().is_empty() {
-                    // A process that dies on a signal or says nothing: the exit status is the only clue.
-                    // QEMU's own log (-D) holds what the daemonized child said before it died.
-                    let log = std::fs::read_to_string(qemu_log(&vm.id)).unwrap_or_default();
-                    let tail: Vec<&str> = log.lines().rev().take(20).collect();
-                    let tail = tail.into_iter().rev().collect::<Vec<_>>().join("\n");
-                    stderr = format!(
-                        "QEMU exited with {} and printed nothing; its log: {}",
-                        output.status,
-                        if tail.trim().is_empty() {
-                            "(empty)"
-                        } else {
-                            tail.as_str()
-                        }
-                    );
-                }
+            if let Some(stderr) = start_failure_text(&output, &qemu_log(&vm.id)) {
                 error!("QEMU failed to start: {}", stderr);
                 // QEMU creates the serial/QMP sockets before it opens the disks;
                 // a start that fails afterwards (e.g. a missing backing file)
@@ -2317,8 +2383,8 @@ impl QemuManager {
             .status()
             .await
             .map_err(|e| format!("cannot run the launcher: {e}"))?;
-        if !st.success() {
-            return Err(format!("the launcher exited with {st}"));
+        if let Some(why) = launcher_failure(st) {
+            return Err(why);
         }
         Self::wait_monitor(&vm.id, &runtime.qmp_socket).await
     }
@@ -2327,14 +2393,14 @@ impl QemuManager {
     /// disks open): the point `-daemonize` used to wait for.
     async fn wait_monitor(vm_id: &str, qmp: &std::path::Path) -> std::result::Result<(), String> {
         use tokio::io::AsyncReadExt;
-        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(120);
+        let started = tokio::time::Instant::now();
         let mut pid_seen = false;
         loop {
             let up = Self::process_running(vm_id);
             if up {
                 pid_seen = true;
             }
-            if pid_seen && !up {
+            if exited_during_start(pid_seen, up) {
                 return Err(Self::log_tail(vm_id, "QEMU exited during start"));
             }
             if let Ok(Ok(mut s)) = tokio::time::timeout(
@@ -2353,14 +2419,8 @@ impl QemuManager {
                     }
                 }
             }
-            if tokio::time::Instant::now() > deadline {
-                return Err(Self::log_tail(vm_id, "QEMU did not become ready in 120 s"));
-            }
-            if !pid_seen
-                && tokio::time::Instant::now() > deadline - std::time::Duration::from_secs(100)
-            {
-                // 20 s and no QEMU process at all: the launcher failed quietly
-                return Err(Self::log_tail(vm_id, "QEMU did not start"));
+            if let Some(what) = monitor_timeout(started.elapsed(), pid_seen) {
+                return Err(Self::log_tail(vm_id, what));
             }
             tokio::time::sleep(std::time::Duration::from_millis(100)).await;
         }
@@ -2368,10 +2428,7 @@ impl QemuManager {
 
     fn log_tail(vm_id: &str, what: &str) -> String {
         let log = std::fs::read_to_string(qemu_log(vm_id)).unwrap_or_default();
-        match log.lines().rev().find(|l| !l.trim().is_empty()) {
-            Some(l) => format!("{what}: {}", l.trim()),
-            None => what.to_string(),
-        }
+        log_tail_text(&log, what)
     }
 
     /// An isolated attempt failed: nothing of it may linger before the VM is
@@ -4947,5 +5004,304 @@ esac
             super::super::vhost_guard::vhost_options(&qemu_command(&v, &rt, true, None).1)
                 .is_empty()
         );
+    }
+}
+
+/// The unprivileged-start path (`launch_isolated`, `wait_monitor`, the start
+/// failure text) and the hot-plug root ports: each assertion pins one decision
+/// a mutant would flip.
+#[cfg(test)]
+mod launch_tests {
+    use super::*;
+    use std::os::unix::process::ExitStatusExt;
+    use std::time::Duration;
+
+    /// Point this test thread's per-VM runtime files (pidfile, QEMU log) at a temporary directory.
+    fn run_dir_for_tests() -> std::path::PathBuf {
+        let d = std::env::temp_dir().join(format!("hx-launch-run-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        TEST_RUN_DIR.with(|c| *c.borrow_mut() = Some(d.to_string_lossy().into_owned()));
+        d
+    }
+
+    /// A process whose argv[0] says qemu (what `process_running` looks for), recorded in the VM's pidfile.
+    #[allow(clippy::zombie_processes)] // every caller kills and waits for it
+    fn fake_qemu(vm_id: &str) -> std::process::Child {
+        run_dir_for_tests();
+        let child = std::process::Command::new("bash")
+            .args(["-c", "exec -a qemu-fake sleep 60"])
+            .spawn()
+            .unwrap();
+        std::fs::write(pidfile(vm_id), child.id().to_string()).unwrap();
+        for _ in 0..100 {
+            if QemuManager::process_running(vm_id) {
+                return child;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        panic!("fake qemu did not appear");
+    }
+
+    #[test]
+    fn hotplug_port_ids_are_per_slot() {
+        assert_eq!(hotplug_port_id(0), "hxhp0");
+        assert_eq!(hotplug_port_id(12), "hxhp12");
+    }
+
+    #[test]
+    fn hotplug_root_ports_only_on_q35() {
+        use horcrux_common::MachineType;
+        let mut hw = horcrux_common::VmHardware::default();
+        hw.adv.hotplug_slots = Some(2);
+        hw.machine = MachineType::Q35;
+        let a = device_args(
+            &hw,
+            std::path::Path::new("/vms/a.qcow2"),
+            &Default::default(),
+        );
+        assert!(
+            a.contains(&"pcie-root-port,id=hxhp0,chassis=101".to_string()),
+            "{a:?}"
+        );
+        assert!(
+            a.contains(&"pcie-root-port,id=hxhp1,chassis=102".to_string()),
+            "{a:?}"
+        );
+        assert!(!a.iter().any(|x| x.contains("hxhp2")), "{a:?}");
+        hw.machine = MachineType::I440fx;
+        let a = device_args(
+            &hw,
+            std::path::Path::new("/vms/a.qcow2"),
+            &Default::default(),
+        );
+        assert!(!a.iter().any(|x| x.contains("pcie-root-port")), "{a:?}");
+    }
+
+    #[test]
+    fn exit_during_start_needs_a_process_that_was_seen() {
+        assert!(exited_during_start(true, false));
+        assert!(!exited_during_start(true, true));
+        assert!(!exited_during_start(false, false));
+        assert!(!exited_during_start(false, true));
+    }
+
+    #[test]
+    fn monitor_timeouts_fire_just_after_their_limits() {
+        let s = Duration::from_secs;
+        assert_eq!(monitor_timeout(Duration::ZERO, false), None);
+        assert_eq!(monitor_timeout(s(20), false), None);
+        assert_eq!(
+            monitor_timeout(s(20) + Duration::from_millis(1), false),
+            Some("QEMU did not start")
+        );
+        // a running QEMU is given the full 120 s
+        assert_eq!(monitor_timeout(s(21), true), None);
+        assert_eq!(monitor_timeout(s(120), true), None);
+        assert_eq!(monitor_timeout(s(120), false), Some("QEMU did not start"));
+        assert_eq!(
+            monitor_timeout(s(120) + Duration::from_millis(1), true),
+            Some("QEMU did not become ready in 120 s")
+        );
+        assert_eq!(
+            monitor_timeout(s(121), false),
+            Some("QEMU did not become ready in 120 s")
+        );
+    }
+
+    #[test]
+    fn log_tail_is_the_last_non_empty_line() {
+        assert_eq!(log_tail_text("a\nb \n\n  \n", "died"), "died: b");
+        assert_eq!(log_tail_text("", "died"), "died");
+        assert_eq!(log_tail_text("\n \n", "died"), "died");
+    }
+
+    #[test]
+    fn launcher_failure_names_the_exit_status() {
+        assert_eq!(
+            launcher_failure(std::process::ExitStatus::from_raw(0)),
+            None
+        );
+        let e = launcher_failure(std::process::ExitStatus::from_raw(3 << 8)).unwrap();
+        assert!(e.starts_with("the launcher exited with "), "{e}");
+        assert!(e.contains('3'), "{e}");
+    }
+
+    #[test]
+    fn privileged_start_runs_unless_the_isolated_one_did() {
+        assert!(needs_privileged_start(false));
+        assert!(!needs_privileged_start(true));
+    }
+
+    #[test]
+    fn start_failure_text_cases() {
+        let out = |code: i32, err: &str| std::process::Output {
+            status: std::process::ExitStatus::from_raw(code << 8),
+            stdout: vec![],
+            stderr: err.as_bytes().to_vec(),
+        };
+        let d = tempfile::tempdir().unwrap();
+        let log = d.path().join("q.log");
+        let log = log.to_str().unwrap();
+        assert_eq!(start_failure_text(&out(0, "noise"), log), None);
+        assert_eq!(
+            start_failure_text(&out(1, "boom"), log).as_deref(),
+            Some("boom")
+        );
+        let none = start_failure_text(&out(1, "  "), log).unwrap();
+        assert!(
+            none.contains("printed nothing") && none.ends_with("(empty)"),
+            "{none}"
+        );
+        let lines: Vec<String> = (1..=25).map(|i| format!("l{i}")).collect();
+        std::fs::write(log, lines.join("\n")).unwrap();
+        let t = start_failure_text(&out(1, ""), log).unwrap();
+        assert!(t.ends_with("l6\nl7\nl8\nl9\nl10\nl11\nl12\nl13\nl14\nl15\nl16\nl17\nl18\nl19\nl20\nl21\nl22\nl23\nl24\nl25"), "{t}");
+        assert!(!t.contains("l5\n"), "{t}");
+    }
+
+    #[tokio::test]
+    async fn monitor_ready_when_qmp_answers_while_qemu_runs() {
+        let d = run_dir_for_tests();
+        let mut child = fake_qemu("lt-ready");
+        let sock = d.join("lt-ready.qmp");
+        let _ = std::fs::remove_file(&sock);
+        let l = tokio::net::UnixListener::bind(&sock).unwrap();
+        tokio::spawn(async move {
+            use tokio::io::AsyncWriteExt;
+            if let Ok((mut s, _)) = l.accept().await {
+                let _ = s.write_all(b"{\"QMP\": {}}\n").await;
+                tokio::time::sleep(Duration::from_secs(2)).await;
+            }
+        });
+        let r = QemuManager::wait_monitor("lt-ready", &sock).await;
+        let _ = child.kill();
+        let _ = child.wait();
+        assert_eq!(r, Ok(()));
+    }
+
+    #[tokio::test]
+    async fn monitor_reports_a_qemu_that_exits_before_it_answers() {
+        let d = run_dir_for_tests();
+        let mut child = fake_qemu("lt-exit");
+        std::fs::write(qemu_log("lt-exit"), "first\nqemu: vfio DMA error\n\n").unwrap();
+        let killer = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(400)).await;
+            let _ = child.kill();
+            let _ = child.wait();
+        });
+        let r = QemuManager::wait_monitor("lt-exit", &d.join("none.qmp")).await;
+        killer.await.unwrap();
+        assert_eq!(
+            r,
+            Err("QEMU exited during start: qemu: vfio DMA error".to_string())
+        );
+    }
+
+    fn lt_vm(id: &str, disk: &std::path::Path) -> QemuVm {
+        QemuVm {
+            id: id.into(),
+            name: id.into(),
+            memory: 256,
+            cpus: 1,
+            disk_path: disk.to_path_buf(),
+            disk_size: 1,
+            status: VmStatus::Stopped,
+            _pid: None,
+            hypervisor: VmHypervisor::Qemu,
+            architecture: horcrux_common::VmArchitecture::X86_64,
+            display: Default::default(),
+            hardware: Default::default(),
+            disks: Vec::new(),
+        }
+    }
+
+    #[tokio::test]
+    async fn failed_isolated_attempt_is_undone() {
+        let d = run_dir_for_tests().join("undo");
+        std::fs::create_dir_all(&d).unwrap();
+        let disk = d.join("u.qcow2");
+        let mut child = fake_qemu("lt-undo");
+        let vm = lt_vm("lt-undo", &disk);
+        let rt = super::super::display::DisplayRuntime {
+            protocol: horcrux_common::DisplayProtocol::Vnc,
+            vnc_port: None,
+            spice_port: None,
+            spice_listen: None,
+            password: None,
+            serial_socket: d.join("u.serial"),
+            serial_log: d.join("u.serial.log"),
+            qmp_socket: d.join("u.qmp"),
+            dbus_display: false,
+            guest_tools_port: None,
+            guest_tools_socket: None,
+            guest_tools_iso: None,
+            frame_ring: None,
+            frame_ring_mib: 0,
+            dbus_audio: false,
+            guest_phys_bits: None,
+        };
+        let leftovers = [
+            rt.serial_socket.clone(),
+            rt.qmp_socket.clone(),
+            super::super::display::DisplayRuntime::qga_socket(&disk),
+            super::super::display::DisplayRuntime::guest_tools_socket_path(&disk),
+        ];
+        for f in &leftovers {
+            std::fs::write(f, b"x").unwrap();
+        }
+        QemuManager::undo_isolated_attempt(&vm, &rt).await;
+        assert!(!std::path::Path::new(&pidfile("lt-undo")).exists());
+        for f in &leftovers {
+            assert!(!f.exists(), "{f:?} left behind");
+        }
+        let mut gone = false;
+        for _ in 0..100 {
+            if let Ok(Some(st)) = child.try_wait() {
+                assert_eq!(st.signal(), Some(9), "QEMU is killed, not asked");
+                gone = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        if !gone {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        assert!(gone, "the half-started QEMU was left running");
+    }
+
+    #[tokio::test]
+    async fn isolated_launch_reports_an_unwritable_qemu_log() {
+        run_dir_for_tests();
+        // the VM id puts the log in a directory that does not exist
+        let vm = lt_vm("no-such-dir/x", std::path::Path::new("/vms/x.qcow2"));
+        let prep = super::super::isolation::Prepared {
+            account: super::super::isolation::Account { uid: 1, gid: 1 },
+            args: vec![],
+            fds: vec![],
+            memlock_bytes: None,
+            grants: vec![],
+        };
+        let rt = super::super::display::DisplayRuntime {
+            protocol: horcrux_common::DisplayProtocol::Vnc,
+            vnc_port: None,
+            spice_port: None,
+            spice_listen: None,
+            password: None,
+            serial_socket: "/vms/x.serial".into(),
+            serial_log: "/vms/x.serial.log".into(),
+            qmp_socket: "/vms/x.qmp".into(),
+            dbus_display: false,
+            guest_tools_port: None,
+            guest_tools_socket: None,
+            guest_tools_iso: None,
+            frame_ring: None,
+            frame_ring_mib: 0,
+            dbus_audio: false,
+            guest_phys_bits: None,
+        };
+        let r = QemuManager::launch_isolated(&vm, "qemu-system-x86_64", &prep, &rt, &[]).await;
+        let e = r.expect_err("a VM whose log cannot be opened must not start");
+        assert!(e.starts_with("cannot open the QEMU log"), "{e}");
     }
 }
