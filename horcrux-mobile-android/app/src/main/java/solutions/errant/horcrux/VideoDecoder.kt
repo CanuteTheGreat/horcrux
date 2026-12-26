@@ -28,7 +28,15 @@ class VideoDecoder(
     private val queue = LinkedBlockingDeque<Au>()
     @Volatile private var running = true
     private var codec: MediaCodec? = null
-    private val thread = Thread(::run, "horcrux-video").apply { start() }
+    // The worker thread. A MediaCodec call can block for good inside the codec service (run 17333: the
+    // emulator's codec after the guest picture size changed; no log line, `restarts` stayed 0, the picture
+    // froze), and the stall check below runs on that same thread. So the worker beats a heartbeat and
+    // `feed` abandons a worker that has not beaten for WEDGE_MS: a new worker, a new codec.
+    @Volatile private var gen = 0
+    @Volatile private var beat = System.nanoTime()
+    private var thread = newWorker()
+    /** Workers abandoned because they sat in a codec call for good. */
+    val wedges = AtomicLong()
     val received = AtomicLong()
     val decoded = AtomicLong()
     val dropped = AtomicLong()
@@ -46,8 +54,39 @@ class VideoDecoder(
     var codecName: String = ""
         private set
 
+    private fun newWorker(): Thread {
+        val g = gen
+        beat = System.nanoTime()
+        return Thread({ run(g) }, "horcrux-video").apply { start() }
+    }
+
+    @Synchronized private fun abandonWedgedWorker() {
+        if (!running || System.nanoTime() - beat < WEDGE_MS * 1_000_000) return
+        Log.w(TAG, "decoder thread blocked in the codec for ${(System.nanoTime() - beat) / 1_000_000} ms (codec=$codecName " +
+            "cfg=${cfgW}x$cfgH queued=${queue.size} received=${received.get()} decoded=${decoded.get()} dropped=${dropped.get()}): new worker, new codec")
+        val old = codec
+        val oldThread = thread
+        gen++                      // the old worker ends the moment its call returns, touching nothing
+        codec = null
+        pendingSince = 0L
+        inputsSinceOutput = 0
+        wedges.incrementAndGet()
+        restarts.incrementAndGet()
+        dropped.addAndGet(queue.size.toLong())
+        queue.clear()
+        // stop/release can block as well: never on the caller's thread
+        Thread({
+            try { old?.stop() } catch (_: Exception) {}
+            try { old?.release() } catch (_: Exception) {}
+        }, "horcrux-video-release").apply { isDaemon = true; start() }
+        oldThread.interrupt()
+        thread = newWorker()
+        wantKeyframe()
+    }
+
     fun feed(au: ByteArray) {
         received.incrementAndGet()
+        if (System.nanoTime() - beat > WEDGE_MS * 1_000_000) abandonWedgedWorker()
         val key = H264.hasIdr(au)
         // more than a few frames behind: drop to the newest keyframe, or ask for one
         if (queue.size > MAX_BACKLOG) {
@@ -63,8 +102,9 @@ class VideoDecoder(
         queue.offer(Au(au, System.nanoTime() / 1000, key))
     }
 
-    fun close() {
+    @Synchronized fun close() {
         running = false
+        gen++
         thread.interrupt()
         thread.join(1000)
     }
@@ -95,11 +135,12 @@ class VideoDecoder(
         return c
     }
 
-    private fun run() {
+    private fun run(g: Int) {
         val info = MediaCodec.BufferInfo()
         try {
-            while (running) {
+            while (running && gen == g) {
               try {
+                beat = System.nanoTime()
                 val au = queue.poll(20, TimeUnit.MILLISECONDS)
                 var c = codec
                 if (au != null) {
@@ -112,13 +153,18 @@ class VideoDecoder(
                     if (c == null) {
                         if (!au.key) { wantKeyframe(); continue }
                         c = configure(au) ?: continue
+                        if (gen != g) { try { c.release() } catch (_: Exception) {}; return }
                         codec = c
                     }
                     var idx = c.dequeueInputBuffer(20_000)
+                    if (gen != g) return
+                    beat = System.nanoTime()
                     lastIn = idx
-                    while (idx < 0 && running && !stalled()) {
+                    while (idx < 0 && running && gen == g && !stalled()) {
                         drain(c, info)
                         idx = c.dequeueInputBuffer(5_000)
+                        if (gen != g) return
+                        beat = System.nanoTime()
                         lastIn = idx
                     }
                     if (stalled()) { restart(); continue }
@@ -131,16 +177,19 @@ class VideoDecoder(
                         } else {
                             buf.put(au.data)
                             c.queueInputBuffer(idx, 0, au.data.size, au.atUs, 0)
+                            if (gen != g) return
                             if (pendingSince == 0L) pendingSince = System.nanoTime()
                             inputsSinceOutput++
                         }
                     }
                 }
                 if (c != null) drain(c, info)
+                if (gen != g) return
                 if (stalled()) restart()
               } catch (e: InterruptedException) {
                 throw e
               } catch (e: Exception) {
+                if (gen != g) return
                 // a codec error (IllegalState, CodecException) must not end the decoder for good: start over from the next keyframe
                 Log.e(TAG, "decoder error, starting a new codec", e)
                 restarts.incrementAndGet()
@@ -155,9 +204,12 @@ class VideoDecoder(
         } catch (e: Exception) {
             Log.e(TAG, "decoder failed", e)
         } finally {
-            try { codec?.stop() } catch (_: Exception) {}
-            try { codec?.release() } catch (_: Exception) {}
-            codec = null
+            // an abandoned worker's codec was handed to the release thread; only the current worker owns it
+            if (gen == g) {
+                try { codec?.stop() } catch (_: Exception) {}
+                try { codec?.release() } catch (_: Exception) {}
+                codec = null
+            }
         }
     }
 
@@ -226,6 +278,7 @@ class VideoDecoder(
         private const val TAG = "HorcruxVideo"
         private const val MAX_BACKLOG = 6
         private const val STALL_MS = 4000L
+        private const val WEDGE_MS = 3000L
         private val START = byteArrayOf(0, 0, 0, 1)
     }
 }
