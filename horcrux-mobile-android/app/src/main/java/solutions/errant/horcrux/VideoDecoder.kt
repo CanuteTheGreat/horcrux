@@ -40,6 +40,9 @@ class VideoDecoder(
     private var lastOut = Int.MIN_VALUE
     private var lastIn = Int.MIN_VALUE
     private var inputsSinceOutput = 0
+    // picture size the codec was configured for: a keyframe with another SPS size (the console area was resized) gets a fresh codec
+    private var cfgW = 0
+    private var cfgH = 0
     var codecName: String = ""
         private set
 
@@ -85,6 +88,8 @@ class VideoDecoder(
         c.configure(f, surface, null, 0)
         c.start()
         codecName = name
+        cfgW = w
+        cfgH = h
         Log.i(TAG, "decoder $name ${w}x$h")
         onSize(w, h)
         return c
@@ -94,9 +99,16 @@ class VideoDecoder(
         val info = MediaCodec.BufferInfo()
         try {
             while (running) {
+              try {
                 val au = queue.poll(20, TimeUnit.MILLISECONDS)
                 var c = codec
                 if (au != null) {
+                    if (c != null && au.key && sizeChanged(au)) {
+                        // a mid-stream resolution change: do not lean on the codec's own format-change path (the emulator's codec can hang in it for good)
+                        Log.i(TAG, "picture size changed from ${cfgW}x$cfgH: new codec")
+                        dropCodec()
+                        c = null
+                    }
                     if (c == null) {
                         if (!au.key) { wantKeyframe(); continue }
                         c = configure(au) ?: continue
@@ -126,6 +138,18 @@ class VideoDecoder(
                 }
                 if (c != null) drain(c, info)
                 if (stalled()) restart()
+              } catch (e: InterruptedException) {
+                throw e
+              } catch (e: Exception) {
+                // a codec error (IllegalState, CodecException) must not end the decoder for good: start over from the next keyframe
+                Log.e(TAG, "decoder error, starting a new codec", e)
+                restarts.incrementAndGet()
+                dropCodec()
+                dropped.addAndGet(queue.size.toLong())
+                queue.clear()
+                wantKeyframe()
+                Thread.sleep(100)
+              }
             }
         } catch (_: InterruptedException) {
         } catch (e: Exception) {
@@ -144,6 +168,20 @@ class VideoDecoder(
      * the codec away, drop the queue and ask for a fresh keyframe.
      */
     private fun stalled() = pendingSince != 0L && System.nanoTime() - pendingSince > STALL_MS * 1_000_000
+
+    private fun sizeChanged(au: Au): Boolean {
+        val sps = H264.nal(au.data, 7) ?: return false
+        val (w, h) = H264.spsSize(sps) ?: return false
+        return w != cfgW || h != cfgH
+    }
+
+    private fun dropCodec() {
+        try { codec?.stop() } catch (_: Exception) {}
+        try { codec?.release() } catch (_: Exception) {}
+        codec = null
+        pendingSince = 0L
+        inputsSinceOutput = 0
+    }
 
     private fun restart() {
         val waited = if (pendingSince == 0L) 0 else (System.nanoTime() - pendingSince) / 1_000_000
