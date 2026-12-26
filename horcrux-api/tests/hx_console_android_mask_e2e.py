@@ -186,16 +186,25 @@ check(secure_flag() in (False, None) and len(screencap()) > 1000, "FLAG_SECURE i
 shot("mask-0-empty")
 tap(pw)
 time.sleep(1)
-adb("shell", "input", "text", SECRET.replace("!", r"\!"))
-time.sleep(1)
-
-# a loaded emulator types slowly: wait until all characters are in the field and the window flag has settled
-end = time.time() + 60
-while time.time() < end:
+# a loaded emulator types slowly and can drop keystrokes (run 17910: 8 of 15 characters arrived and
+# no more came in 60 s): wait for all characters, and if some were lost clear the field and type again
+for attempt in range(3):
+    adb("shell", "input", "text", SECRET.replace("!", r"\!"))
+    time.sleep(1)
+    end = time.time() + 30
+    while time.time() < end:
+        pw = find("password")
+        if len(pw.get("text", "")) >= len(SECRET) and secure_flag() is not False:
+            break
+        time.sleep(2)
     pw = find("password")
-    if len(pw.get("text", "")) >= len(SECRET) and secure_flag() is not False:
+    if len(pw.get("text", "")) >= len(SECRET):
         break
-    time.sleep(2)
+    print(f"DEBUG typing attempt {attempt + 1}: {len(pw.get('text', ''))} of {len(SECRET)} characters arrived; clearing and typing again", flush=True)
+    adb("shell", "input", "keyevent", "KEYCODE_MOVE_END")
+    for _ in range(len(SECRET) + 5):
+        adb("shell", "input", "keyevent", "KEYCODE_DEL")
+    time.sleep(1)
 shown = pw.get("text", "")
 check(masked_text(shown), f"the field's displayed text is only bullets ({len(shown)} characters shown for {len(SECRET)} typed)")
 p_masked = emu_shot("mask-1-masked")
