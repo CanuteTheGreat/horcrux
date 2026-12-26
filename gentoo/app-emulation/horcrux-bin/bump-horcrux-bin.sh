@@ -1,44 +1,83 @@
 #!/bin/bash
 # Cut a new, strictly newer horcrux-bin version for a new manager tarball (see the STALE BINPKGS note in horcrux-bin-0.1.0.ebuild).
-#   bump-horcrux-bin.sh [--dir DIR] [--stamp YYYYMMDDHHMM] [--sha256-x86_64 H] [--sha256-aarch64 H] [--keep N]
-# Copies horcrux-bin-0.1.0.ebuild to horcrux-bin-0.1.0_p<stamp>.ebuild (stamp = UTC build time of the tarball, default now), fills in the
-# tarball checksums, prunes all but the newest N (default 3) stamped ebuilds. Idempotent: when the newest stamped ebuild already carries
-# these checksums nothing changes (exit 0, prints "unchanged <file>"). A stamp not newer than the newest existing one is refused (exit 2):
-# Portage versions only go up, and an older stamp would be invisible to `emerge -u`.
+#   bump-horcrux-bin.sh [--dir DIR] [--stamp YYYYMMDDHHMM] [--base X.Y.Z] [--sha256-x86_64 H] [--sha256-aarch64 H] [--keep N]
+#   bump-horcrux-bin.sh --release X.Y.Z [--dir DIR] [--sha256-x86_64 H] [--sha256-aarch64 H]
+# Version scheme (docs/VERSIONING.md): a DAILY is horcrux-bin-<base>_pre<stamp>.ebuild, base = the X.Y.Z of the workspace version in Cargo.toml
+# (main carries X.Y.Z-dev between releases, so a daily sorts above the last release and below the release it leads up to), stamp = UTC build
+# time of the tarball (default now). KEYWORDS are the template's; channels are decided on the machine (sys-apps/horcrux-repo-config: horcrux-channel).
+# A RELEASE is horcrux-bin-X.Y.Z.ebuild whose tarball is the one the vX.Y.Z release publishes (horcrux-manager-vX.Y.Z-<arch>.tar.zst).
+# Both copy horcrux-bin-0.1.0.ebuild (the template, also the lowest-version fallback of image builds from a local tarball), fill in the
+# tarball checksums and prune: all but the newest N (default 3) dailies, all but the newest 2 releases. Idempotent: when the newest daily
+# already carries these checksums nothing changes (exit 0, prints "unchanged <file>"). A version not newer than the newest existing one is
+# refused (exit 2): Portage versions only go up, an older one would be invisible to `emerge -u`.
+# Also cuts sys-apps/horcrux-release (os-release VERSION/BUILD_ID) with the same version.
 set -eu
-dir="$(cd "$(dirname "$0")" && pwd)"; stamp=""; sx=""; sa=""; keep=3
+dir="$(cd "$(dirname "$0")" && pwd)"; stamp=""; sx=""; sa=""; keep=3; base=""; rel=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --dir) dir=$2; shift 2;;
     --stamp) stamp=$2; shift 2;;
+    --base) base=$2; shift 2;;
+    --release) rel=$2; shift 2;;
     --sha256-x86_64) sx=$2; shift 2;;
     --sha256-aarch64) sa=$2; shift 2;;
     --keep) keep=$2; shift 2;;
     *) echo "bad argument: $1" >&2; exit 64;;
   esac
 done
-[ -n "$stamp" ] || stamp=$(date -u +%Y%m%d%H%M)
-case "$stamp" in [0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]) ;; *) echo "stamp must be YYYYMMDDHHMM: $stamp" >&2; exit 64;; esac
+relkit=""; for c in "$dir/relkit.py" "$dir/../../../ci/relkit.py" "$(dirname "$0")/../../../ci/relkit.py"; do [ -f "$c" ] && { relkit=$c; break; }; done
+[ -n "$relkit" ] || { echo "ci/relkit.py not found" >&2; exit 66; }
+vcmp() { python3 -I "$relkit" vercmp "$1" "$2"; }
 for h in "$sx" "$sa"; do [ -z "$h" ] || [ "${#h}" = 64 ] || { echo "sha256 must be 64 hex digits" >&2; exit 64; }; done
-base="$dir/horcrux-bin-0.1.0.ebuild"
-[ -s "$base" ] || { echo "no $base" >&2; exit 66; }
-newest=$(cd "$dir" && ls horcrux-bin-0.1.0_p[0-9]*.ebuild 2>/dev/null | sed -E 's/.*_p([0-9]+)(-r[0-9]+)?\.ebuild/\1/' | sort -n | tail -1 || true)
-if [ -n "$newest" ]; then
-  cur=$(cd "$dir" && ls horcrux-bin-0.1.0_p"$newest"*.ebuild | sort -V | tail -1); cur="$dir/$cur"
-  if grep -q "^HORCRUX_MANAGER_SHA256_x86_64=\"$sx\"" "$cur" && grep -q "^HORCRUX_MANAGER_SHA256_aarch64=\"$sa\"" "$cur" && [ -n "$sx$sa" ]; then
-    echo "unchanged $cur"; exit 0
+tmpl="$dir/horcrux-bin-0.1.0.ebuild"
+[ -s "$tmpl" ] || { echo "no $tmpl" >&2; exit 66; }
+fill() { sed -e "s/^HORCRUX_MANAGER_SHA256_x86_64=\"\"/HORCRUX_MANAGER_SHA256_x86_64=\"$sx\"/" -e "s/^HORCRUX_MANAGER_SHA256_aarch64=\"\"/HORCRUX_MANAGER_SHA256_aarch64=\"$sa\"/" "$1"; }
+# versions of every real ebuild of a package dir (the template 0.1.0 is not one), highest first
+versions() { (cd "$1" && ls "$2"-[0-9]*.ebuild 2>/dev/null | sed -e "s/^$2-//" -e 's/\.ebuild$//' | grep -vx '0\.1\.0' || true) | python3 -I "$relkit" order $(cat) 2>/dev/null | tac; }
+
+if [ -n "$rel" ]; then
+  case "$rel" in [0-9]*.[0-9]*.[0-9]*) ;; *) echo "release must be X.Y.Z: $rel" >&2; exit 64;; esac
+  [ -n "$sx" ] || { echo "a release needs --sha256-x86_64" >&2; exit 64; }
+  pv=$rel
+else
+  [ -n "$stamp" ] || stamp=$(date -u +%Y%m%d%H%M)
+  case "$stamp" in [0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]) ;; *) echo "stamp must be YYYYMMDDHHMM: $stamp" >&2; exit 64;; esac
+  if [ -z "$base" ]; then
+    cargo="$dir/../../../Cargo.toml"; [ -f "$cargo" ] || { echo "no --base and no Cargo.toml at $cargo" >&2; exit 64; }
+    base=$(cd "$(dirname "$cargo")" && python3 -I "$relkit" base)
   fi
-  [ "$stamp" -gt "$newest" ] || { echo "stamp $stamp is not newer than the existing $newest" >&2; exit 2; }
+  case "$base" in [0-9]*.[0-9]*.[0-9]*) ;; *) echo "base must be X.Y.Z: $base" >&2; exit 64;; esac
+  pv=${base}_pre$stamp
 fi
-out="$dir/horcrux-bin-0.1.0_p$stamp.ebuild"
-sed -e "s/^HORCRUX_MANAGER_SHA256_x86_64=\"\"/HORCRUX_MANAGER_SHA256_x86_64=\"$sx\"/" \
-    -e "s/^HORCRUX_MANAGER_SHA256_aarch64=\"\"/HORCRUX_MANAGER_SHA256_aarch64=\"$sa\"/" "$base" > "$out"
+
+newest=$(versions "$dir" horcrux-bin | head -1)
+if [ -z "$rel" ] && [ -n "$newest" ]; then
+  cur="$dir/horcrux-bin-$newest.ebuild"
+  case "$newest" in *_pre[0-9]*|*_p[0-9]*)
+    if [ -n "$sx$sa" ] && grep -q "^HORCRUX_MANAGER_SHA256_x86_64=\"$sx\"" "$cur" && grep -q "^HORCRUX_MANAGER_SHA256_aarch64=\"$sa\"" "$cur"; then
+      echo "unchanged $cur"; exit 0
+    fi;;
+  esac
+fi
+[ ! -e "$dir/horcrux-bin-$pv.ebuild" ] || [ -n "$rel" ] || { echo "version $pv already exists" >&2; exit 2; }
+if [ -n "$newest" ] && [ "$(vcmp "$pv" "$newest")" != 1 ]; then echo "version $pv is not newer than the existing $newest" >&2; exit 2; fi
+out="$dir/horcrux-bin-$pv.ebuild"
+fill "$tmpl" > "$out"
 echo "created $out"
-(cd "$dir" && ls horcrux-bin-0.1.0_p[0-9]*.ebuild | sort | head -n -"$keep" | xargs -r rm -v)
+prune() { # dir pkg: keep N dailies, 2 releases
+  local d=$1 p=$2 n_d=0 n_r=0 v
+  for v in $(versions "$d" "$p"); do
+    case "$v" in
+      *_pre[0-9]*|*_p[0-9]*) n_d=$((n_d+1)); [ "$n_d" -le "$keep" ] || rm -v "$d/$p-$v.ebuild";;
+      *) n_r=$((n_r+1)); [ "$n_r" -le 2 ] || rm -v "$d/$p-$v.ebuild";;
+    esac
+  done
+}
+prune "$dir" horcrux-bin
 # the os-release moves with every manager build: VERSION/BUILD_ID come from the horcrux-release ebuild's PV (sys-apps/horcrux-release)
-rel="$dir/../../sys-apps/horcrux-release"
-if [ -f "$rel/horcrux-release-0.1.0.ebuild" ]; then
-  cp "$rel/horcrux-release-0.1.0.ebuild" "$rel/horcrux-release-0.1.0_p$stamp.ebuild"
-  echo "created $rel/horcrux-release-0.1.0_p$stamp.ebuild"
-  (cd "$rel" && ls horcrux-release-0.1.0_p[0-9]*.ebuild | sort | head -n -"$keep" | xargs -r rm -v)
+relpkg="$dir/../../sys-apps/horcrux-release"
+if [ -f "$relpkg/horcrux-release-0.1.0.ebuild" ]; then
+  cp "$relpkg/horcrux-release-0.1.0.ebuild" "$relpkg/horcrux-release-$pv.ebuild"
+  echo "created $relpkg/horcrux-release-$pv.ebuild"
+  prune "$relpkg" horcrux-release
 fi

@@ -2,6 +2,7 @@
 //! kernel, QEMU, libvirt, Incus, LXC, LXD, Podman, Docker, OpenZFS, Ceph.
 //!
 //! * `GET /api/system/versions`
+//! * `GET /api/system/version`                the build of this manager: version, commit, build time (UTC epoch), channel
 //!
 //! Package versions come from the installed-package database (Portage's
 //! `/var/db/pkg`, or `dpkg-query` on Debian-family hosts); what is actually
@@ -17,7 +18,9 @@ use std::path::Path;
 use std::sync::Arc;
 
 pub fn routes() -> Router<Arc<AppState>> {
-    Router::new().route("/api/system/versions", get(versions))
+    Router::new()
+        .route("/api/system/versions", get(versions))
+        .route("/api/system/version", get(build_version))
 }
 
 /// (id, display name, Portage atom, Debian package)
@@ -61,6 +64,8 @@ pub struct Component {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Versions {
     pub horcrux: String,
+    /// The build of this manager (same as `GET /api/system/version`).
+    pub build: horcrux_common::buildinfo::BuildInfo,
     /// `portage` | `apt` | `unknown`
     pub package_db: String,
     pub components: Vec<Component>,
@@ -154,6 +159,7 @@ pub fn gather(root: &Path, portage: bool, apt: bool) -> Versions {
         .collect();
     Versions {
         horcrux: horcrux_version(root, portage, apt),
+        build: horcrux_common::buildinfo::current(),
         package_db: if portage {
             "portage"
         } else if apt {
@@ -173,6 +179,26 @@ pub async fn public_version() -> Json<serde_json::Value> {
     Json(serde_json::json!({ "version": horcrux_version(&sysroot(), portage, apt) }))
 }
 
+/// The build of this manager: version, commit, build time (UTC epoch), channel, plus what the installed
+/// package says (`/etc/horcrux-release`, written by the package) so a mismatch between the running
+/// binary and the installed package (API not restarted after an update) is visible.
+async fn build_version() -> Json<serde_json::Value> {
+    let running = horcrux_common::buildinfo::current();
+    let installed = std::fs::read_to_string(rooted("etc/horcrux-release"))
+        .ok()
+        .map(|t| parse_release_file(&t));
+    Json(serde_json::json!({ "running": running, "installed": installed }))
+}
+
+/// `KEY=value` / `KEY="value"` lines of `/etc/horcrux-release`.
+fn parse_release_file(text: &str) -> std::collections::BTreeMap<String, String> {
+    text.lines()
+        .filter(|l| !l.trim_start().starts_with('#'))
+        .filter_map(|l| l.split_once('='))
+        .map(|(k, v)| (k.trim().to_string(), v.trim().trim_matches('"').to_string()))
+        .collect()
+}
+
 async fn versions() -> Json<Versions> {
     let portage = rooted("var/db/pkg").is_dir();
     let apt = !portage && which("dpkg-query").is_some();
@@ -181,6 +207,14 @@ async fn versions() -> Json<Versions> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn release_file_is_parsed() {
+        let m = super::parse_release_file("# c\nHORCRUX_VERSION=\"0.2.1-dev\"\nHORCRUX_CHANNEL=daily\nHORCRUX_BUILD_EPOCH=1798031400\n");
+        assert_eq!(m["HORCRUX_CHANNEL"], "daily");
+        assert_eq!(m["HORCRUX_VERSION"], "0.2.1-dev");
+        assert_eq!(m["HORCRUX_BUILD_EPOCH"], "1798031400");
+    }
+
     use super::super::portage_tree::tests::vdb;
     use super::*;
 

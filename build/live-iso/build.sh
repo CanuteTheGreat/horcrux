@@ -54,7 +54,16 @@ cd "$HERE"; [ -x project/prepare.sh ] && (cd "$HERE" && sh project/prepare.sh) |
 
 if [ -z "${REUSE_ROOTFS:-}" ]; then
 lap "stage 1: application (cargo/trunk)"
-docker build $PLAT -f project/Dockerfile.app --build-arg JOBS=$JOBS -t $TAG-app "$REPO" > "$OUT/app-build.log" 2>&1 \
+# Build identity of the manager (docs/VERSIONING.md): the commit being built and ITS commit time (never the clock, so a rebuild of the same
+# commit is identical); channel release for a v* tag build, else daily. Callers (the release/daily jobs) may set HORCRUX_BUILD_* themselves.
+_g() { git -c safe.directory='*' -C "$REPO" "$@" 2>/dev/null || true; }
+HX_COMMIT=${HORCRUX_BUILD_COMMIT:-$(_g rev-parse HEAD)}
+HX_EPOCH=${HORCRUX_BUILD_EPOCH:-$(_g log -1 --format=%ct HEAD)}
+if [ -z "${HORCRUX_BUILD_CHANNEL:-}" ]; then
+  if [ "${GITHUB_REF_TYPE:-}" = tag ] || [ -n "$(_g tag --points-at HEAD 'v*')" ]; then HORCRUX_BUILD_CHANNEL=release; else HORCRUX_BUILD_CHANNEL=daily; fi
+fi
+HXARGS="--build-arg HORCRUX_BUILD_COMMIT=${HX_COMMIT:-unknown} --build-arg HORCRUX_BUILD_EPOCH=${HX_EPOCH:-unknown} --build-arg HORCRUX_BUILD_CHANNEL=$HORCRUX_BUILD_CHANNEL"
+docker build $PLAT -f project/Dockerfile.app --build-arg JOBS=$JOBS $HXARGS -t $TAG-app "$REPO" > "$OUT/app-build.log" 2>&1 \
     || { echo "application build failed (full log: $OUT/app-build.log)"; tail -40 "$OUT/app-build.log"; exit 1; }
 # the manager tarball (what app-emulation/horcrux-bin installs) is kept next to the ISO so the daily release can publish it: horcrux-bin fetches
 # .../releases/download/daily/horcrux-manager-daily-<arch>.tar.zst on an installed machine, and that asset never existed (404; the 3 test laptops could not

@@ -6,6 +6,45 @@
 use leptos::*;
 use leptos_router::A;
 
+/// Version of this UI build (the workspace version the UI crate inherits).
+pub const UI_VERSION: &str = horcrux_common::buildinfo::VERSION;
+
+/// A UTC epoch shown in the browser's own time zone (the UI is the one place that knows it).
+pub fn local_time(epoch: i64) -> String {
+    let d = js_sys::Date::new(&wasm_bindgen::JsValue::from_f64(epoch as f64 * 1000.0));
+    d.to_locale_string("default", &wasm_bindgen::JsValue::UNDEFINED)
+        .as_string()
+        .unwrap_or_else(|| horcrux_common::buildinfo::format_utc_minutes(epoch))
+}
+
+/// The "Build" lines of one component: version, channel, commit, build time in the browser's zone (UTC beside it).
+fn build_rows(
+    id: &'static str,
+    title: &'static str,
+    b: &horcrux_common::buildinfo::BuildInfo,
+) -> impl IntoView {
+    let when = match b.build_epoch {
+        Some(e) => format!(
+            "{} ({})",
+            local_time(e),
+            horcrux_common::buildinfo::format_utc_minutes(e)
+        ),
+        None => "unknown".to_string(),
+    };
+    let commit = b.commit.clone();
+    let channel = b.channel.clone();
+    let version = b.version.clone();
+    view! {
+        <tr id=id data-testid=id>
+            <td>{title}</td>
+            <td>{version}</td>
+            <td>{channel}</td>
+            <td><code>{commit}</code></td>
+            <td>{when}</td>
+        </tr>
+    }
+}
+
 /// Where the UI serves the generated license inventory from (same origin, no auth needed).
 pub const LICENSES_PATH: &str = "/THIRD-PARTY-LICENSES.txt";
 
@@ -79,6 +118,13 @@ fn VersionsCard() -> impl IntoView {
             {move || err.get().map(|e| view! { <div class="alert alert-error">{format!("Could not read the versions: {e}")}</div> })}
             {move || v.get().map(|v| view! {
                 <p class="help-text">{format!("Horcrux {} - versions from the {} package database.", v.horcrux, v.package_db)}</p>
+                <table class="data-table" id="about-build-table" data-testid="about-build">
+                    <thead><tr><th>"Build"</th><th>"Version"</th><th>"Channel"</th><th>"Commit"</th><th>"Built (your time zone)"</th></tr></thead>
+                    <tbody>
+                        {v.build.as_ref().map(|b| build_rows("about-build-manager", "Manager (API)", b))}
+                        {build_rows("about-build-ui", "Web UI", &horcrux_common::buildinfo::current())}
+                    </tbody>
+                </table>
                 <table class="data-table" id="about-versions-table">
                     <thead><tr><th>"Component"</th><th>"Version"</th><th>"Running"</th><th>"Notes"</th></tr></thead>
                     <tbody>

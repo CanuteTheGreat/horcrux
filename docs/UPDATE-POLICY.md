@@ -63,7 +63,7 @@ fixes (a newer series is out; only one line is maintained) the page says so plai
 | Daily (track Daily) | `app-emulation/horcrux-bin-0.1.0_pYYYYMMDDHHMM` (the old scheme; the versioning scheme names later ones `X.Y.Z_pre<stamp>`) in the Horcrux overlay and the daily live ISOs | After each passing live-ISO build of `main` |
 | Live ebuild | `app-emulation/horcrux-9999`, built from `main` | Every commit |
 
-A tagged release is only cut from a `main` commit whose full CI run (`ci.yml`) is green.
+A tagged release is only cut from a `main` commit whose full CI run (`ci.yml`) is green. Installed machines follow releases by default; the version numbering, the order of all builds and the channel switch are in [VERSIONING.md](VERSIONING.md).
 
 ## How a node is updated
 

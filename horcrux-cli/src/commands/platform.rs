@@ -187,12 +187,50 @@ pub async fn handle_kernel(cmd: KernelCommands, api: &ApiClient, fmt: &str) -> R
     Ok(())
 }
 
+/// `horcrux --version`: one line.
+pub fn version_line() -> &'static str {
+    static S: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    S.get_or_init(|| horcrux_common::buildinfo::current().one_line())
+}
+
+/// `horcrux --version` long form (`-V` short, `--version` long): the report with Pacific time.
+pub fn version_report() -> &'static str {
+    static S: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    S.get_or_init(|| horcrux_common::buildinfo::current().report())
+}
+
+/// `horcrux version`: what build this CLI is, plus the package record of the node (`/etc/horcrux-release`) when present.
+pub fn print_version(fmt: &str) -> Result<()> {
+    let b = horcrux_common::buildinfo::current();
+    let installed = std::fs::read_to_string("/etc/horcrux-release").ok();
+    if fmt == "json" || fmt == "yaml" {
+        let v = json!({ "build": b, "release_file": installed });
+        return emit(&v, fmt);
+    }
+    print!("{}", b.report());
+    if let Some(t) = installed {
+        println!("package record (/etc/horcrux-release):");
+        for l in t
+            .lines()
+            .filter(|l| !l.starts_with('#') && !l.trim().is_empty())
+        {
+            println!("  {l}");
+        }
+    }
+    Ok(())
+}
+
 pub async fn handle_versions(api: &ApiClient, fmt: &str) -> Result<()> {
     let r: Value = api.get("/api/system/versions").await?;
     if fmt != "table" {
         return emit(&r, fmt);
     }
     println!("Horcrux {}", s(&r["horcrux"]));
+    if let Ok(b) =
+        serde_json::from_value::<horcrux_common::buildinfo::BuildInfo>(r["build"].clone())
+    {
+        print!("{}", b.report().split_once('\n').map(|x| x.1).unwrap_or(""));
+    }
     for c in r["components"].as_array().into_iter().flatten() {
         println!(
             "{:<14} {:<14} {}{}",

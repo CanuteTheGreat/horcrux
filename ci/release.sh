@@ -7,7 +7,7 @@
 #      CHANGELOG.md with ci/changelog.py --release, commits "release: vX.Y.Z"
 #   3. creates the annotated tag vX.Y.Z (signed with -s when RELEASE_SIGN=1)
 #
-# Nothing is pushed: review, then `git push origin main vX.Y.Z`. The tag push
+# Nothing is pushed: review, then `git push origin main vX.Y.Z`. (The weekly job ci/release-weekly.py calls this, then moves main to the next -dev version.) The tag push
 # runs release.yml (binaries + UI + release notes from CHANGELOG.md) and the
 # live-ISO workflows. What each kind of version means and the update/rollback
 # policy: docs/UPDATE-POLICY.md.
@@ -46,36 +46,9 @@ if [ "${SKIP_CI_CHECK:-0}" != 1 ] && [ "${SKIP_ISO_CHECK:-0}" != 1 ]; then
         { echo "the last nightly ISO build is red for an image: fix it (ci-red tracker) or SKIP_ISO_CHECK=1" >&2; exit 3; }
 fi
 
-# workspace version (the [workspace.package] block of the root Cargo.toml)
-python3 - "$ver" <<'PY'
-import re, sys
-p = "Cargo.toml"
-s = open(p).read()
-m = re.search(r"(\[workspace\.package\][^\[]*?\nversion\s*=\s*\")([^\"]+)(\")", s)
-if not m:
-    sys.exit("no [workspace.package] version in Cargo.toml")
-open(p, "w").write(s[:m.start(2)] + sys.argv[1] + s[m.end(2):])
-print(f"Cargo.toml: {m.group(2)} -> {sys.argv[1]}")
-PY
-# Cargo.lock: the workspace members that inherit the workspace version (no `source` line) get the new
-# version; dependencies are left alone (no cargo needed, so this also runs where nothing may compile).
-python3 - "$ver" <<'PY'
-import re, subprocess, sys
-ws = set()
-for f in subprocess.check_output(["git", "ls-files", "*Cargo.toml"], text=True).split():
-    m = re.search(r'\[package\]\s*\nname\s*=\s*"([^"]+)"(?:[^\[]*?)\nversion\.workspace\s*=\s*true', open(f).read())
-    if m:
-        ws.add(m.group(1))
-blocks = open("Cargo.lock").read().split("\n[[package]]\n")
-n = 0
-for i, b in enumerate(blocks):
-    m = re.match(r'name = "([^"]+)"\nversion = "[^"]+"', b)
-    if m and m.group(1) in ws and "\nsource = " not in b:
-        blocks[i] = re.sub(r'^(name = "[^"]+"\nversion = ")[^"]+"', r"\g<1>" + sys.argv[1] + '"', b, count=1)
-        n += 1
-open("Cargo.lock", "w").write("\n[[package]]\n".join(blocks))
-print(f"Cargo.lock: {n} workspace crate(s) -> {sys.argv[1]}")
-PY
+# workspace version (the [workspace.package] block of the root Cargo.toml) and the Cargo.lock entries of the workspace crates (no cargo needed,
+# so this also runs where nothing may compile); ci/relkit.py is shared with ci/release-weekly.py
+python3 ci/relkit.py set-version "$ver"
 
 python3 ci/changelog.py --release "$ver"
 git add Cargo.toml Cargo.lock CHANGELOG.md

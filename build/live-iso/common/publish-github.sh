@@ -165,6 +165,14 @@ stable)
   [ -n "$id" ] || { echo "no GitHub release for $tag"; exit 1; }
   n=$project-$IMG-$tag-$ARCH.iso      # <product>-<DE|server>-<init>-<tag>-<arch>.iso
   upload_signed "$id" "$n" "$project-$IMG-$tag-$ARCH-iso-test-evidence.tgz"
+  # the manager tarball of THIS release (docs/VERSIONING.md): app-emulation/horcrux-bin-X.Y.Z fetches it by its fixed, versioned name and pins its sha256,
+  # so machines on the release channel get exactly the build the tag was cut from (same asset name from every variant of one arch)
+  mgr=$(ls "$(dirname "$iso")"/mgr/horcrux-manager-*.tar.zst 2>/dev/null | head -1 || true)
+  if [ -n "$mgr" ] && [ "$project" = horcrux ]; then
+    if bash "$SIGN" "$mgr"; then
+      put_asset "$id" "$mgr" "horcrux-manager-$tag-$ARCH.tar.zst" && put_asset "$id" "$mgr.asc" "horcrux-manager-$tag-$ARCH.tar.zst.asc" || echo "::warning::manager tarball not uploaded"
+    else echo "::warning::manager tarball could not be signed: not uploaded"; fi
+  fi
   echo "GITHUB DOWNLOAD https://github.com/$repo/releases/download/$tag/$n" ;;
 *) echo "bad mode"; exit 2 ;;
 esac

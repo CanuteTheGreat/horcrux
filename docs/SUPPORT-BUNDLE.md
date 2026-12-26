@@ -22,7 +22,8 @@ The console menu offers the same ("save a support bundle"). Patronus has the sam
 | `MANIFEST.txt` | size and path of every file in the bundle |
 | `REDACTED.txt` | what was left out or blanked, and which files were edited |
 | `doctor.txt` | the `doctor` output: PASS / FAIL / WARN per check, with the exact fix |
-| `summary.json` | `{product, host, created_utc, ok, results:[{id, status, what, fix[], repairable}]}` |
+| `version.txt` | the build: `/etc/horcrux-release` (HORCRUX_VERSION, _CHANNEL, _COMMIT, _BUILD_EPOCH, _BUILD_TIME, _PACKAGE) and the output of `horcrux version` |
+| `summary.json` | `{product, host, created_utc, ok, build:{...the release file keys...}, results:[{id, status, what, fix[], repairable}]}` |
 | `config/<absolute path>` | the relevant configuration, same path as on the node (management record, dhcpcd.conf, conf.d/net, networkd and NetworkManager files, resolv.conf, web listener settings, first-boot state) |
 | `net/ip-link.txt`, `ip-addr.txt`, `ip-route.txt`, `ip-neigh.txt`, `listening.txt` | `ip -d link`, `ip addr`, `ip route show table all`, `ip neigh`, `ss -ltnp` |
 | `net/ethtool-<nic>.txt` | `ethtool <nic>` for every NIC (link, speed, duplex) |

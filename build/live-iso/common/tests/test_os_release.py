@@ -54,6 +54,14 @@ class OsRelease(unittest.TestCase):
                 for k in ("HOME_URL", "DOCUMENTATION_URL", "SUPPORT_URL", "BUG_REPORT_URL"):
                     self.assertRegex(kv[k], r"^https://(horcrux\.errant\.solutions/|github\.com/CanuteTheGreat/horcrux/issues$)")
 
+    def test_new_scheme_daily_is_marked_daily_and_dev(self):
+        kv = parse(render("0.2.1_pre202701150100", "server"))
+        self.assertEqual((kv["VERSION_ID"], kv["BUILD_ID"], kv["HORCRUX_CHANNEL"]), ("0.2.1-dev", "202701150100", "daily"))
+        self.assertEqual(kv["PRETTY_NAME"], "Horcrux 0.2 (Server)")
+        kv = parse(render("0.2.0", "server"))
+        self.assertEqual((kv["VERSION_ID"], kv["HORCRUX_CHANNEL"]), ("0.2.0", "release"))
+        self.assertNotIn("BUILD_ID", kv)
+
     def test_release_without_stamp_has_no_build_id(self):
         self.assertNotIn("BUILD_ID", render("0.1.0", "server"))
 
@@ -80,7 +88,11 @@ class OsRelease(unittest.TestCase):
         self.assertIn("sys-apps/baselayout horcrux-baselayout.conf", open(os.path.join(PKG, "files", "package.env")).read())
 
     def test_newest_horcrux_bin_has_its_release(self):
-        st = lambda d, pre: sorted(re.sub(r"-r\d+$", "", f[len(pre):-len(".ebuild")]) for f in os.listdir(d) if f.startswith(pre) and "_p" in f)
+        import importlib.util
+        sp = importlib.util.spec_from_file_location("relkit", os.path.join(REPO, "ci", "relkit.py"))
+        rk = importlib.util.module_from_spec(sp)
+        sp.loader.exec_module(rk)
+        st = lambda d, pre: rk.sort_versions(re.sub(r"-r\d+$", "", f[len(pre):-len(".ebuild")]) for f in os.listdir(d) if f.startswith(pre) and "_p" in f)
         bn = os.path.join(REPO, "gentoo", "app-emulation", "horcrux-bin")
         self.assertIn(st(bn, "horcrux-bin-")[-1], st(PKG, "horcrux-release-"))
 

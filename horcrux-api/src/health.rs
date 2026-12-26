@@ -35,7 +35,11 @@ pub struct ComponentHealth {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HealthResponse {
     pub status: HealthStatus,
+    /// Compact build string (`0.2.1-dev+3f2a9c1d4.daily`): the one field monitoring tools read as "the version".
     pub version: String,
+    /// The same build, structured (version, commit, UTC epoch, channel).
+    #[serde(default)]
+    pub build: Option<horcrux_common::buildinfo::BuildInfo>,
     pub uptime_seconds: u64,
     pub timestamp: i64,
     pub components: Vec<ComponentHealth>,
@@ -230,6 +234,7 @@ impl HealthChecker {
         HealthResponse {
             status,
             version: self.version.clone(),
+            build: Some(horcrux_common::buildinfo::current()),
             uptime_seconds: self.uptime_seconds(),
             timestamp: chrono::Utc::now().timestamp(),
             components,

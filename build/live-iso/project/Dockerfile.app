@@ -30,6 +30,12 @@ WORKDIR /src
 COPY . .
 ENV CARGO_TARGET_DIR=/cache/target CARGO_PROFILE_RELEASE_DEBUG=0
 ARG JOBS=4
+# Build identity (horcrux-common/build.rs reads these, nothing else: it never runs git or reads the clock). build.sh fills them from the commit
+# being built (commit time, not the build time); a build without them says "unknown". After COPY so a new commit changes only this layer on.
+ARG HORCRUX_BUILD_COMMIT=unknown
+ARG HORCRUX_BUILD_EPOCH=unknown
+ARG HORCRUX_BUILD_CHANNEL=unknown
+ENV HORCRUX_BUILD_COMMIT=${HORCRUX_BUILD_COMMIT} HORCRUX_BUILD_EPOCH=${HORCRUX_BUILD_EPOCH} HORCRUX_BUILD_CHANNEL=${HORCRUX_BUILD_CHANNEL}
 RUN --mount=type=cache,target=/cache/target,sharing=locked --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked --mount=type=cache,target=/usr/local/cargo/git,sharing=locked \
     set -e; export CARGO_BUILD_JOBS=${JOBS}; \
     for i in 1 2 3; do cargo fetch --locked && break || { echo "cargo fetch failed (try $i), clearing unpacked registry sources (stale half-unpacked crate from an interrupted build)"; rm -rf /usr/local/cargo/registry/src; [ $i = 3 ] && exit 1; }; done; \
@@ -42,7 +48,9 @@ RUN --mount=type=cache,target=/cache/target,sharing=locked --mount=type=cache,ta
     /out/usr/bin/horcrux-api incus list >/dev/null; \
     python3 build/live-iso/common/check-cpu-baseline.py /out/usr/bin/horcrux /out/usr/bin/horcrux-api; \
     cp -r horcrux-api/horcrux-ui/dist/. /out/usr/share/horcrux/ui/; \
-    mkdir -p /out/etc/init.d /out/etc/conf.d
+    mkdir -p /out/etc/init.d /out/etc/conf.d; \
+    printf 'COMMIT=%s\nBUILD_EPOCH=%s\nCHANNEL=%s\nVERSION=%s\n' "$HORCRUX_BUILD_COMMIT" "$HORCRUX_BUILD_EPOCH" "$HORCRUX_BUILD_CHANNEL" \
+        "$(sed -n '/^\[workspace.package\]/,/^\[/{s/^version *= *"\(.*\)"/\1/p}' Cargo.toml)" > /out/usr/share/horcrux/build-info
 COPY gentoo/app-emulation/horcrux/files/horcrux-guests.initd /out/etc/init.d/horcrux-guests
 # the HA fence agent is its own boot service (answers the leader's GET /attest without the manager); same script the package installs (deploy/openrc)
 COPY deploy/openrc/horcrux-ha-fence /out/etc/init.d/horcrux-ha-fence
@@ -58,7 +66,7 @@ COPY crates/horcrux-vm/data/gaming-compat.toml /out/usr/share/horcrux/gaming-com
 RUN set -e; apt-get update && apt-get install -y --no-install-recommends zstd && rm -rf /var/lib/apt/lists/*; \
     mkdir -p /out/usr/share/horcrux/prebuilt; cd /out; chmod 0755 etc/init.d/horcrux-api etc/init.d/horcrux-guests etc/init.d/horcrux-ha-fence; \
     tar --zstd -cf /out/usr/share/horcrux/prebuilt/horcrux-manager-$(uname -m).tar.zst --owner=0 --group=0 \
-        usr/bin/horcrux usr/bin/horcrux-api usr/share/horcrux/ui usr/share/horcrux/gpu-quirks.toml usr/share/horcrux/gaming-compat.toml etc/init.d/horcrux-api etc/init.d/horcrux-guests etc/init.d/horcrux-ha-fence etc/conf.d/horcrux-api; \
+        usr/bin/horcrux usr/bin/horcrux-api usr/share/horcrux/ui usr/share/horcrux/build-info usr/share/horcrux/gpu-quirks.toml usr/share/horcrux/gaming-compat.toml etc/init.d/horcrux-api etc/init.d/horcrux-guests etc/init.d/horcrux-ha-fence etc/conf.d/horcrux-api; \
     tar --zstd -tf /out/usr/share/horcrux/prebuilt/horcrux-manager-$(uname -m).tar.zst | grep -c . ; ls -l /out/usr/share/horcrux/prebuilt/
 FROM scratch
 COPY --from=app /out/ /out/

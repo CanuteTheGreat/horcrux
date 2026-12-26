@@ -659,7 +659,7 @@ class Packaging(unittest.TestCase):
     D = os.path.join(HERE, "..")
 
     def test_units_for_both_inits_and_postinst_enables_them(self):
-        e = open(os.path.join(self.D, "horcrux-netguard-1-r1.ebuild")).read()
+        e = open(os.path.join(self.D, "horcrux-netguard-1-r2.ebuild")).read()
         for needle in ("newinitd", "systemd_dounit", "systemd_enable_service multi-user.target horcrux-netguard.service",
                        "etc/runlevels/default", "horcrux-netguard boot --once"):
             self.assertIn(needle, e)

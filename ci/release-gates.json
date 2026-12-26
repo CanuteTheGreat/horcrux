@@ -1,0 +1,11 @@
+{
+  "_doc": "Gates of ci/release-weekly.py. first_release: checked only while no release newer than the baseline tag exists (the first release of the versioning scheme). Each gate reads a file of origin/main and requires/forbids text in it. A gate that fails is reported by name; the job skips the release until all pass.",
+  "baseline_tag": "v0.1.0",
+  "first_release": [
+    {"name": "web UI v2 lane B (guests) is on main",  "path": "horcrux-api/horcrux-ui/src/ui2/pages/guests/mod.rs",  "forbid": "ROUTES: &[Route] = &[];"},
+    {"name": "web UI v2 lane C (console) is on main", "path": "horcrux-api/horcrux-ui/src/ui2/pages/console/mod.rs", "forbid": "ROUTES: &[Route] = &[];"},
+    {"name": "web UI v2 lane D (storage) is on main", "path": "horcrux-api/horcrux-ui/src/ui2/pages/storage/mod.rs", "forbid": "ROUTES: &[Route] = &[];"},
+    {"name": "web UI v2 lane E (network) is on main", "path": "horcrux-api/horcrux-ui/src/ui2/pages/network/mod.rs", "forbid": "ROUTES: &[Route] = &[];"},
+    {"name": "web UI v2 lane F (backups) is on main", "path": "horcrux-api/horcrux-ui/src/ui2/pages/backups/mod.rs", "forbid": "ROUTES: &[Route] = &[];"}
+  ]
+}

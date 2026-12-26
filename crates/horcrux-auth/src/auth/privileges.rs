@@ -776,7 +776,11 @@ mod tests {
             priv_of(requirement("POST", "/api/ceph/pools")),
             (P::DatastoreAllocate, "/storage".into())
         );
-        for p in ["/api/system/kernel-line", "/api/system/versions"] {
+        for p in [
+            "/api/system/kernel-line",
+            "/api/system/versions",
+            "/api/system/version",
+        ] {
             assert_eq!(
                 priv_of(requirement("GET", p)),
                 (P::SysAudit, "/nodes".into()),

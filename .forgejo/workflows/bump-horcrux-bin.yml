@@ -3,7 +3,7 @@ name: Bump horcrux-bin
 # app-emulation/horcrux-bin installs the prebuilt manager tarball (the daily-image asset). It used to be ONE Portage version for every
 # tarball, so a host with FEATURES=buildpkg + --usepkg/--getbinpkg reinstalled a stale binary package on `emerge -1 horcrux-bin`
 # (lab 2026-11-10). Portage matches binary packages by version, so every new tarball needs a NEW version: this job cuts
-# gentoo/app-emulation/horcrux-bin/horcrux-bin-0.1.0_p<YYYYMMDDHHMM>.ebuild (gentoo/app-emulation/horcrux-bin/bump-horcrux-bin.sh) when the
+# gentoo/app-emulation/horcrux-bin/horcrux-bin-<X.Y.Z>_pre<YYYYMMDDHHMM>.ebuild (X.Y.Z = Cargo version without -dev; docs/VERSIONING.md; gentoo/app-emulation/horcrux-bin/bump-horcrux-bin.sh) when the
 # published daily tarball changed; overlay-sync then publishes it to horcrux-overlay. The daily publish has no change signal for this repo
 # (the image workflows upload to the GitHub mirror), so it polls, like overlay-sync. Idempotent: an unchanged tarball changes nothing.
 
@@ -69,13 +69,71 @@ jobs:
           case "${rc:-0}" in 0) ;; 2) echo "stamp not newer than the existing ebuild: nothing to do"; exit 0;; *) exit "${rc}";; esac
           case "$out" in unchanged*) exit 0;; esac
           git config user.name "Horcrux CI"; git config user.email "ci@horcrux.invalid"
-          # the script also cuts sys-apps/horcrux-release-0.1.0_p<stamp> (os-release VERSION/BUILD_ID): commit it with the bin,
+          # the script also cuts sys-apps/horcrux-release-<X.Y.Z>_pre<stamp> (os-release VERSION/BUILD_ID): commit it with the bin,
           # or test_newest_horcrux_bin_has_its_release fails and installs keep the previous build id
           git add -A $d gentoo/sys-apps/horcrux-release
-          git commit -q -m "gentoo: horcrux-bin 0.1.0_p${{ steps.asset.outputs.stamp }} for the current daily manager tarball (stale binpkgs never satisfy it) [skip ci]; no version bump"
+          pv=$(printf '%s\n' "$out" | sed -n 's#^created .*/horcrux-bin-\(.*\)\.ebuild$#\1#p' | head -1)
+          git commit -q -m "gentoo: horcrux-bin ${pv:-0.1.0_p${{ steps.asset.outputs.stamp }}} for the current daily manager tarball (stale binpkgs never satisfy it) [skip ci]; no version bump"
           if [ "${DRY:-false}" = true ]; then git show --stat HEAD; exit 0; fi
           # The job token (bot) cannot push to main (pre-receive hook answers 500, first real run 2026-11-10): push with a write deploy key
           # of this repo (secret HORCRUX_BUMP_DEPLOY_KEY). The commit message also needs `no version bump` for the repo's version hook.
+          w=$(mktemp -d); umask 077; printf '%s\n' "${BUMP_KEY:?secret HORCRUX_BUMP_DEPLOY_KEY is empty}" > $w/key; umask 022
+          export GIT_SSH_COMMAND="ssh -i $w/key -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile=$w/kh"
+          url=ssh://git@git.canutethegreat.com/CanuteTheGreat/horcrux.git
+          rc=0; git fetch -q "$url" main && git rebase -q FETCH_HEAD && git push -q "$url" HEAD:main || rc=$?
+          shred -u $w/key; exit $rc
+
+  release-ebuild:
+    # The release channel (docs/VERSIONING.md): when a vX.Y.Z release has published its manager tarball, cut horcrux-bin-X.Y.Z (and horcrux-release-X.Y.Z)
+    # pinned to that tarball's sha256. Nothing happens until the asset exists (the tag's ISO workflows upload it); idempotent.
+    name: Cut the release ebuild for the newest release tag
+    runs-on: arm64-light
+    container: catthehacker/ubuntu:act-26.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 1
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Find the newest release with a manager tarball
+        id: rel
+        run: |
+          set -eu
+          curl -fsS --retry 6 --retry-delay 15 --retry-all-errors --max-time 60 -H 'Accept: application/vnd.github+json' \
+            "https://api.github.com/repos/CanuteTheGreat/horcrux/releases/latest" -o /tmp/rel.json || { echo "no stable release yet"; echo "ver=" >> "$GITHUB_OUTPUT"; exit 0; }
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import json, re
+          r = json.load(open("/tmp/rel.json"))
+          tag = r.get("tag_name", "")
+          m = re.fullmatch(r"v(\d+\.\d+\.\d+)", tag)
+          by = {a["name"]: a for a in r.get("assets", [])}
+          def sha(n):
+              d = (by.get(n) or {}).get("digest") or ""
+              return d.split(":", 1)[1] if d.startswith("sha256:") else ""
+          if m and sha("horcrux-manager-%s-x86_64.tar.zst" % tag):
+              print("ver=" + m.group(1))
+              print("sx=" + sha("horcrux-manager-%s-x86_64.tar.zst" % tag))
+              print("sa=" + sha("horcrux-manager-%s-aarch64.tar.zst" % tag))
+          else:
+              print("ver=")
+          PY
+
+      - name: Cut horcrux-bin-X.Y.Z
+        if: ${{ steps.rel.outputs.ver != '' }}
+        env:
+          BUMP_KEY: ${{ secrets.HORCRUX_BUMP_DEPLOY_KEY }}
+          DRY: ${{ github.event.inputs.dry }}
+        run: |
+          set -eu
+          v="${{ steps.rel.outputs.ver }}"; d=gentoo/app-emulation/horcrux-bin
+          [ ! -e $d/horcrux-bin-$v.ebuild ] || { echo "horcrux-bin-$v already cut"; exit 0; }
+          rc=0; bash $d/bump-horcrux-bin.sh --release "$v" --sha256-x86_64 "${{ steps.rel.outputs.sx }}" --sha256-aarch64 "${{ steps.rel.outputs.sa }}" || rc=$?
+          case "$rc" in 0) ;; 2) echo "not newer than what the overlay has: nothing to do"; exit 0;; *) exit "$rc";; esac
+          git config user.name "Horcrux CI"; git config user.email "ci@horcrux.invalid"
+          git add -A $d gentoo/sys-apps/horcrux-release
+          git commit -q -m "gentoo: horcrux-bin $v for the published release tarball [skip ci]; no version bump"
+          if [ "${DRY:-false}" = true ]; then git show --stat HEAD; exit 0; fi
           w=$(mktemp -d); umask 077; printf '%s\n' "${BUMP_KEY:?secret HORCRUX_BUMP_DEPLOY_KEY is empty}" > $w/key; umask 022
           export GIT_SSH_COMMAND="ssh -i $w/key -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile=$w/kh"
           url=ssh://git@git.canutethegreat.com/CanuteTheGreat/horcrux.git

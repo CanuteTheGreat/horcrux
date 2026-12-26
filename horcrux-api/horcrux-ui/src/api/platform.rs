@@ -130,6 +130,9 @@ pub struct Component {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Versions {
     pub horcrux: String,
+    /// Build of the manager (commit, UTC build epoch, channel); absent from an older manager.
+    #[serde(default)]
+    pub build: Option<horcrux_common::buildinfo::BuildInfo>,
     pub package_db: String,
     pub components: Vec<Component>,
 }

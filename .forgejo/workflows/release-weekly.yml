@@ -1,0 +1,65 @@
+name: Release (weekly)
+
+# Weekly release job, docs/VERSIONING.md. Tuesday 08:17 Pacific, not on the hour. Forgejo cron is UTC, so it fires at 15:17 and 16:17 UTC and
+# ci/release-weekly.py lets only the run that falls in 08:xx America/Los_Angeles act (PDT or PST). It cuts a patch release when something
+# user-visible changed since the last tag and main is green (a minor one when a commit label or docs/release-notes/next.md asks), and SKIPS
+# with a printed reason otherwise (a skip is a green run). Until the first release of the scheme exists it also waits for the web UI v2 lanes
+# (ci/release-gates.json) and says which are missing. Agents may dispatch it (dry = plan only); nobody is asked.
+# The tag push then runs release.yml and the per-variant live-iso workflows; the weekly horcrux-bin job (bump-horcrux-bin.yml) cuts the release ebuild
+# from the tag's published manager tarball.
+
+on:
+  schedule:
+    - cron: '17 15 * * 2'
+    - cron: '17 16 * * 2'
+  workflow_dispatch:
+    inputs:
+      dry:
+        description: 'true (default) = print the decision only; false = cut and push the release now (ignores the Tuesday window)'
+        required: false
+        default: 'true'
+
+concurrency:
+  group: "replace:release-weekly@${{ github.ref }}"
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Decide and cut the weekly release
+    runs-on: arm64-light  # git/python only
+    container: catthehacker/ubuntu:act-26.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Plan (the decision and the short list of changes)
+        id: plan
+        env:
+          FORGEJO_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          DISPATCH: ${{ github.event_name == 'workflow_dispatch' }}
+        run: |
+          set -u
+          git config --global --add safe.directory "$PWD"
+          extra=""; [ "$DISPATCH" = true ] && extra="--ignore-time"
+          rc=0; python3 ci/release-weekly.py plan $extra | tee /tmp/plan.txt || rc=$?
+          echo "go=$([ $rc = 0 ] && echo yes || echo no)" >> "$GITHUB_OUTPUT"
+          [ "$rc" = 0 ] || [ "$rc" = 10 ] || exit "$rc"
+
+      - name: Cut the release, move main to the next -dev version, push main and the tag
+        if: ${{ steps.plan.outputs.go == 'yes' && (github.event_name == 'schedule' || github.event.inputs.dry == 'false') }}
+        env:
+          FORGEJO_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          BUMP_KEY: ${{ secrets.HORCRUX_BUMP_DEPLOY_KEY }}
+          DISPATCH: ${{ github.event_name == 'workflow_dispatch' }}
+        run: |
+          set -eu
+          git config user.name "Horcrux CI"; git config user.email "ci@horcrux.invalid"
+          w=$(mktemp -d); umask 077; printf '%s\n' "${BUMP_KEY:?secret HORCRUX_BUMP_DEPLOY_KEY is empty}" > $w/key; umask 022
+          export GIT_SSH_COMMAND="ssh -i $w/key -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile=$w/kh"
+          git remote set-url origin ssh://git@git.canutethegreat.com/CanuteTheGreat/horcrux.git
+          extra=""; [ "$DISPATCH" = true ] && extra="--ignore-time"
+          rc=0; python3 ci/release-weekly.py cut --push $extra || rc=$?
+          shred -u $w/key; exit $rc

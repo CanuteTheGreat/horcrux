@@ -15,7 +15,7 @@ H = lambda c: c * 64
 
 
 def _bump(tmp, stamp, sx="", sa=""):
-    args = ["bash", os.path.join(tmp, "bump-horcrux-bin.sh"), "--dir", tmp, "--stamp", stamp]
+    args = ["bash", os.path.join(tmp, "bump-horcrux-bin.sh"), "--dir", tmp, "--stamp", stamp, "--base", "0.2.0"]
     if sx:
         args += ["--sha256-x86_64", sx]
     if sa:
@@ -30,14 +30,15 @@ class BumpHorcruxBin(unittest.TestCase):
         for f in ("bump-horcrux-bin.sh", "horcrux-bin-0.1.0.ebuild"):
             with open(os.path.join(D, f)) as s, open(os.path.join(self.tmp, f), "w") as o:
                 o.write(s.read())
+        shutil.copy(os.path.join(REPO, "ci", "relkit.py"), self.tmp)
 
     def stamped(self):
-        return sorted(f for f in os.listdir(self.tmp) if re.match(r"horcrux-bin-0\.1\.0_p\d{12}\.ebuild$", f))
+        return sorted(f for f in os.listdir(self.tmp) if re.match(r"horcrux-bin-0\.2\.0_pre\d{12}\.ebuild$", f))
 
     def test_each_tarball_gets_a_strictly_newer_version(self):
         self.assertEqual(_bump(self.tmp, "202611100100", H("a")).returncode, 0)
         self.assertEqual(_bump(self.tmp, "202611100200", H("b")).returncode, 0)
-        self.assertEqual(self.stamped(), ["horcrux-bin-0.1.0_p202611100100.ebuild", "horcrux-bin-0.1.0_p202611100200.ebuild"])
+        self.assertEqual(self.stamped(), ["horcrux-bin-0.2.0_pre202611100100.ebuild", "horcrux-bin-0.2.0_pre202611100200.ebuild"])
 
     def test_an_older_or_equal_stamp_for_a_different_tarball_is_refused(self):
         _bump(self.tmp, "202611100200", H("a"))
@@ -60,6 +61,19 @@ class BumpHorcruxBin(unittest.TestCase):
         body = open(os.path.join(self.tmp, self.stamped()[-1])).read()
         self.assertIn('HORCRUX_MANAGER_SHA256_x86_64="%s"' % H("4"), body)
         self.assertIn('HORCRUX_MANAGER_SHA256_aarch64=""', body)
+
+    def test_dailies_sort_above_the_old_scheme_and_below_the_release(self):
+        # an installed 0.1.0_p<stamp> machine upgrades to the first _pre daily; the release is above every daily
+        open(os.path.join(self.tmp, "horcrux-bin-0.1.0_p202612232020.ebuild"), "w").write("x")
+        self.assertEqual(_bump(self.tmp, "202612240100", H("a")).returncode, 0)
+        r = subprocess.run(["bash", os.path.join(self.tmp, "bump-horcrux-bin.sh"), "--dir", self.tmp, "--release", "0.2.0", "--sha256-x86_64", H("b")], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertTrue(os.path.exists(os.path.join(self.tmp, "horcrux-bin-0.2.0.ebuild")))
+        # a daily of 0.2.0 cut AFTER the release exists is refused: it would sort below the release
+        self.assertEqual(_bump(self.tmp, "202612250100", H("c")).returncode, 2)
+        # and the next dev line (0.2.1) is accepted
+        r = subprocess.run(["bash", os.path.join(self.tmp, "bump-horcrux-bin.sh"), "--dir", self.tmp, "--stamp", "202612250100", "--base", "0.2.1", "--sha256-x86_64", H("c")], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
 
     def test_a_bad_stamp_or_checksum_is_rejected(self):
         self.assertEqual(_bump(self.tmp, "2026-11-10", H("a")).returncode, 64)
@@ -112,6 +126,7 @@ die() {{ echo "die: $*"; exit 1; }}
 curl() {{ while [ $# -gt 1 ]; do [ "$1" = -o ] && out=$2; shift; done; cp {tb} "$out"; }}
 uname() {{ echo x86_64; }}
 PVR=0.1.0_p1
+PV=0.1.0_p1
 EPREFIX={w}/none
 T={w}; WORKDIR={w}/work; S=$WORKDIR/root
 HORCRUX_MANAGER_SHA256_x86_64={want}

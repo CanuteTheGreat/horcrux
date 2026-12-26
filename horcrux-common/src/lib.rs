@@ -1,6 +1,7 @@
 //! Common types and utilities shared between horcrux-api and horcrux-ui
 
 pub mod auth;
+pub mod buildinfo;
 pub mod cloudinit;
 pub mod console;
 pub mod guest_secrets;

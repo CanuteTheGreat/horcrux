@@ -41,7 +41,13 @@ class HaFencePackaging(unittest.TestCase):
         stamped = [n for n in bin_ebuilds() if re.search(r"_p\d{12}", n)]
         self.assertTrue(any(re.search(r"_p\d{12}(-r\d+)?\.ebuild$", n) for n in stamped), stamped)
         sh = rd(*BIN, "bump-horcrux-bin.sh")
-        self.assertIn("(-r[0-9]+)?", sh)
+        # the script orders versions through ci/relkit.py, which knows Portage's -rN revision suffix
+        self.assertIn("relkit", sh)
+        import subprocess
+        out = subprocess.run(["python3", "-I", os.path.join(ROOT, "ci", "relkit.py"), "order",
+                              "0.1.0_p202612250328-r1", "0.1.0_p202612250328", "0.1.0_p202612250400"],
+                             capture_output=True, text=True, check=True).stdout.split()
+        self.assertEqual(out, ["0.1.0_p202612250328", "0.1.0_p202612250328-r1", "0.1.0_p202612250400"])
 
     def test_source_ebuilds_install_it(self):
         for v in ("0.1.0", "9999"):

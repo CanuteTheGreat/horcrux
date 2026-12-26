@@ -10,7 +10,8 @@ use anyhow::Result;
 use clap::{Parser, Subcommand};
 
 #[derive(Parser)]
-#[command(author, version, about, long_about = None)]
+#[command(author, about, long_about = None)]
+#[command(version = commands::platform::version_line(), long_version = commands::platform::version_report())]
 #[command(propagate_version = true)]
 struct Cli {
     /// API server address (HTTPS; plain http:// is redirected)
@@ -90,6 +91,8 @@ enum Commands {
     },
     /// Kernel, QEMU, Incus/LXC, OpenZFS and Ceph versions on this node
     Versions,
+    /// This CLI's build: version, channel (release or daily), commit, build time (Pacific and UTC); -o json for tools
+    Version,
     /// Check this node's management network and web UI (PASS/FAIL with the exact fix); --repair fixes it, --bundle writes a support bundle
     Doctor {
         /// Flags for the check: --repair, --bundle [DIR], --json
@@ -1476,6 +1479,11 @@ use commands::auth::AuthCommands;
 async fn main() -> Result<()> {
     let cli = Cli::parse();
 
+    // `horcrux version` is local: no login, no manager needed
+    if let Commands::Version = &cli.command {
+        return commands::platform::print_version(&cli.output);
+    }
+
     // `horcrux doctor` runs on the node itself and must work with the API down: no login, no client
     if let Commands::Doctor { args } = &cli.command {
         std::process::exit(commands::doctor::run(args));
@@ -1556,6 +1564,7 @@ async fn main() -> Result<()> {
             commands::platform::handle_kernel(command, &api_client, &cli.output).await?
         }
         Commands::Doctor { .. } => unreachable!("handled before the API client is built"),
+        Commands::Version => unreachable!("handled before the API client is built"),
         Commands::Versions => commands::platform::handle_versions(&api_client, &cli.output).await?,
         Commands::Role { .. } => unreachable!("handled before the API client is built"),
         Commands::Power { command } => {

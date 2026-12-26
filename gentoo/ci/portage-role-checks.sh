@@ -30,12 +30,14 @@ emerge -pvq --usepkg app-emulation/horcrux-bin 2>&1 | grep -E "horcrux-bin|spice
 # fake manager tarball in the exact layout Dockerfile.app produces
 W=/tmp/fake; rm -rf $W; mkdir -p $W/usr/bin $W/usr/share/horcrux/ui $W/etc/init.d $W/etc/conf.d
 printf '#!/bin/sh\necho api\n' > $W/usr/bin/horcrux-api; printf '#!/bin/sh\necho cli\n' > $W/usr/bin/horcrux; chmod +x $W/usr/bin/*
-echo ui > $W/usr/share/horcrux/ui/index.html; printf '#!/sbin/openrc-run\n' > $W/etc/init.d/horcrux-api; cp $W/etc/init.d/horcrux-api $W/etc/init.d/horcrux-guests; echo x > $W/etc/conf.d/horcrux-api
-(cd $W && tar --zstd -cf /tmp/horcrux-manager-test.tar.zst --owner=0 --group=0 usr/bin/horcrux usr/bin/horcrux-api usr/share/horcrux/ui etc/init.d/horcrux-api etc/init.d/horcrux-guests etc/conf.d/horcrux-api)
+echo ui > $W/usr/share/horcrux/ui/index.html; printf 'COMMIT=3f2a9c1d4e5b6a7988c0d1e2f3a4b5c6d7e8f901\nBUILD_EPOCH=1798031400\nCHANNEL=daily\nVERSION=0.2.1-dev\n' > $W/usr/share/horcrux/build-info; printf '#!/sbin/openrc-run\n' > $W/etc/init.d/horcrux-api; cp $W/etc/init.d/horcrux-api $W/etc/init.d/horcrux-guests; echo x > $W/etc/conf.d/horcrux-api
+(cd $W && tar --zstd -cf /tmp/horcrux-manager-test.tar.zst --owner=0 --group=0 usr/bin/horcrux usr/bin/horcrux-api usr/share/horcrux/ui usr/share/horcrux/build-info etc/init.d/horcrux-api etc/init.d/horcrux-guests etc/conf.d/horcrux-api)
 cd /var/db/repos/horcrux/app-emulation/horcrux-bin
 export HORCRUX_MANAGER_TARBALL=/tmp/horcrux-manager-test.tar.zst
 ebuild horcrux-bin-0.1.0.ebuild clean unpack install 2>&1 | tail -15
 echo "=== image tree"; find /var/tmp/portage/app-emulation/horcrux-bin-0.1.0/image -type f -o -type l | sed 's#.*/image##' | sort
 echo "=== fence service (package-owned, also when the tarball has no copy)"; f=/var/tmp/portage/app-emulation/horcrux-bin-0.1.0/image/etc/init.d/horcrux-ha-fence; [ -x $f ] && grep -q ha-fence-agent $f && echo "ok fence init" || { echo "FAIL: horcrux-ha-fence init script missing from the horcrux-bin image"; FAIL=1; }
+echo "=== build record (/etc/horcrux-release -> /usr/lib/horcrux-release)"; I=/var/tmp/portage/app-emulation/horcrux-bin-0.1.0/image
+[ "$(readlink $I/etc/horcrux-release)" = ../usr/lib/horcrux-release ] && grep -qx 'HORCRUX_COMMIT=3f2a9c1d4e5b6a7988c0d1e2f3a4b5c6d7e8f901' $I/usr/lib/horcrux-release && grep -qx 'HORCRUX_BUILD_TIME="2026-12-23 05:10 PST"' $I/usr/lib/horcrux-release && grep -qx 'HORCRUX_VERSION=0.2.1-dev' $I/usr/lib/horcrux-release && grep -qx 'HORCRUX_CHANNEL=daily' $I/usr/lib/horcrux-release && echo "ok release file" || { echo "FAIL: /etc/horcrux-release"; cat $I/usr/lib/horcrux-release; FAIL=1; }
 echo "=== negative: no tarball"; unset HORCRUX_MANAGER_TARBALL; HORCRUX_MANAGER_URL=http://127.0.0.1:1/x ebuild horcrux-bin-0.1.0.ebuild clean unpack 2>&1 | tail -4
 [ -z "${FAIL:-}" ] && echo "ALL OK" || { echo "FAILED"; exit 1; }

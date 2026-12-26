@@ -2014,7 +2014,7 @@ async fn health_check() -> &'static str {
 
 /// Detailed health check with component status
 async fn health_detailed(State(state): State<Arc<AppState>>) -> Json<health::HealthResponse> {
-    let checker = health::HealthChecker::new(env!("CARGO_PKG_VERSION"));
+    let checker = health::HealthChecker::new(&horcrux_common::buildinfo::current().compact());
 
     let mut components = Vec::new();
 

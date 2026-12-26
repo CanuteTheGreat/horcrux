@@ -1131,7 +1131,19 @@ def make_bundle(h, results, dest_dir="/root"):
         rc, o = h.sh(["journalctl", "-b", "--no-pager", "-n", "2000"], timeout=30)
         put("logs/journal.txt", redact(o))
     put("doctor.txt", "\n".join(render(results)) + "\n")
-    put("summary.json", json.dumps({"product": PRODUCT, "host": host, "created_utc": stamp, "ok": not failed(results),
+    # which build is this: the package-written release file (/etc/<product>-release: version, channel, commit, build time as UTC epoch) and the
+    # binary's own answer; either may be missing on an older install, which is itself worth knowing
+    rel_path = "/etc/%s-release" % PRODUCT.lower()
+    build = {}
+    if h.exists(rel_path):
+        for ln in h.read(rel_path).splitlines():
+            if "=" in ln and not ln.startswith("#"):
+                k, v = ln.split("=", 1)
+                build[k.strip()] = v.strip().strip('"')
+    rc, vo = h.sh([PRODUCT.lower(), "version"], timeout=10)
+    put("version.txt", "release file %s:\n%s\n%s version (exit %s):\n%s\n" % (
+        rel_path, h.read(rel_path) if h.exists(rel_path) else "(missing)", PRODUCT.lower(), rc, vo))
+    put("summary.json", json.dumps({"product": PRODUCT, "host": host, "created_utc": stamp, "ok": not failed(results), "build": build,
                                     "results": [r.as_dict() for r in results]}, indent=1))
     put("REDACTED.txt", "Values of lines that look like secrets (password, token, key, psk, auth) are replaced by <removed>.\n"
                         "Never included: private keys, the user database, TLS key files, the Horcrux database.\nEdited files:\n" +

@@ -233,7 +233,17 @@ src_configure() {
 	cargo_src_configure --no-default-features
 }
 
+# Build identity for horcrux-common/build.rs (docs/VERSIONING.md): the commit that git-r3 checked out and ITS commit time, never the
+# build clock, so the same commit gives the same binaries. Anything git-r3 cannot tell stays "unknown" (the build never fails over it).
+_horcrux_build_identity() {
+	local store=${EGIT3_STORE_DIR:-${DISTDIR}/git3-src}/${EGIT_REPO_URI//[\/:]/_}
+	export HORCRUX_BUILD_COMMIT=${EGIT_VERSION:-unknown}
+	export HORCRUX_BUILD_EPOCH=$(git --git-dir="${store}" log -1 --format=%ct "${EGIT_VERSION:-HEAD}" 2>/dev/null || echo unknown)
+	export HORCRUX_BUILD_CHANNEL=release
+}
+
 src_compile() {
+	_horcrux_build_identity
 	# Build API backend
 	cargo_src_compile -p horcrux-api
 
@@ -325,6 +335,19 @@ src_compile() {
 }
 
 src_install() {
+	# /etc/horcrux-release: the build record every Horcrux package writes (horcrux version, GET /api/system/version and support bundles read it)
+	local ver=$(sed -n '/^\[workspace.package\]/,/^\[/{s/^version *= *"\(.*\)"/\1/p}' Cargo.toml)
+	insinto /usr/lib
+	newins - horcrux-release <<-EOF
+		# Horcrux build record (docs/VERSIONING.md), written by the package
+		HORCRUX_VERSION=${ver:-${PV}}
+		HORCRUX_CHANNEL=${HORCRUX_BUILD_CHANNEL:-release}
+		HORCRUX_COMMIT=${HORCRUX_BUILD_COMMIT:-unknown}
+		HORCRUX_BUILD_EPOCH=${HORCRUX_BUILD_EPOCH:-unknown}
+		HORCRUX_BUILD_TIME="$([[ ${HORCRUX_BUILD_EPOCH} =~ ^[0-9]+$ ]] && TZ=America/Los_Angeles date -d "@${HORCRUX_BUILD_EPOCH}" '+%Y-%m-%d %H:%M %Z' || echo unknown)"
+		HORCRUX_PACKAGE=${PF}
+	EOF
+	dosym ../usr/lib/horcrux-release /etc/horcrux-release
 	# Install API binary
 	# cargo_target_dir (cargo.eclass) honours USE=debug and cross targets;
 	# a hardcoded target/release broke `USE=debug` installs.
