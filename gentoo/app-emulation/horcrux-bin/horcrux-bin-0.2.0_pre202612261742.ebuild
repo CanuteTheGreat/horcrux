@@ -22,14 +22,17 @@ HOMEPAGE="https://github.com/CanuteTheGreat/horcrux"
 # STALE BINPKGS (lab 2026-11-10): this ebuild used to be ONE version (0.1.0) for every tarball. On a host with FEATURES=buildpkg and
 # --usepkg/--getbinpkg (the lab laptops, any binhost user) the first install left a binary package 0.1.0 behind and every later
 # `emerge -1 horcrux-bin` silently reinstalled THAT package, never reading the new tarball (the rolling upgrade 'installed' the old sha).
-# Portage matches binary packages by CPV, so the version must change with the tarball: bump-horcrux-bin.sh (this directory; run by the
-# bump-horcrux-bin workflow whenever the published daily manager tarball changes) copies this file to horcrux-bin-0.1.0_p<YYYYMMDDHHMM>.ebuild,
-# a NEWER version for Portage: `emerge -u horcrux-bin` sees an upgrade, no binary package of it exists, so the tarball is fetched and
-# installed. The plain 0.1.0 stays as the fallback for a tree without a stamped ebuild (image builds from a local tarball).
+# Portage matches binary packages by CPV, so the version must change with the tarball. THIS FILE IS THE TEMPLATE (and the lowest-version
+# fallback for a tree without a cut ebuild: image builds from a local tarball). bump-horcrux-bin.sh (this directory) cuts the real ones:
+#   daily    horcrux-bin-<X.Y.Z>_pre<YYYYMMDDHHMM>   whenever the published daily manager tarball changes (bump-horcrux-bin workflow);
+#            X.Y.Z = the Cargo version without -dev, i.e. the release the dailies lead up to: above the last release, below that release
+#   release  horcrux-bin-<X.Y.Z>                      cut by the weekly release job from the tarball published with the vX.Y.Z release
+# Which of them a machine installs is the update policy (horcrux-update-policy-20261223), not this ebuild.
+# Order table and proof: docs/VERSIONING.md, ci/relkit.py check-order.
 # The two HORCRUX_MANAGER_SHA256_* values are filled in by the bump script (empty here): a tarball FETCHED by URL must match the build
 # this version was cut for (a replaced daily asset fails loudly instead of installing under the wrong version).
-HORCRUX_MANAGER_SHA256_x86_64="7da5d3aba0ed96c06c64da1ab1d93f824cedb7f4256200f63e2c040adc2d64ab"
-HORCRUX_MANAGER_SHA256_aarch64="9d841bf7acb9436d0524096be13a903c8a15b7dd29b474e85197bcd06215eee1"
+HORCRUX_MANAGER_SHA256_x86_64="aa4af5a536b6b37a7676a89be68b0db35e2e68b66a3ac6a63f837d5557b4ba3f"
+HORCRUX_MANAGER_SHA256_aarch64="5864c9effaa125bb60090f3f1b84bfc078d2f53414f9f14e5fe6e628dd778f0b"
 RESTRICT="network-sandbox mirror strip"    # tarball fetch at src_unpack; the binaries are already stripped/cross built
 LICENSE="GPL-2"
 SLOT="0"
@@ -84,11 +87,21 @@ S="${WORKDIR}/root"
 
 _tarball_name() { echo "horcrux-manager-$(uname -m).tar.zst"; }
 
+# daily builds (and the 0.1.0 template) fetch the rolling daily asset; a release fetches the asset of ITS tag, which never changes
+_is_release() { [[ ${PV} != 0.1.0 && ${PV} != *_pre* && ${PV} != *_p[0-9]* ]]; }
+_default_url() {
+	if _is_release; then
+		echo "https://github.com/CanuteTheGreat/horcrux/releases/download/v${PV}/horcrux-manager-v${PV}-$(uname -m).tar.zst"
+	else
+		echo "https://github.com/CanuteTheGreat/horcrux/releases/download/daily/horcrux-manager-daily-$(uname -m).tar.zst"
+	fi
+}
+
 src_unpack() {
 	local t="${HORCRUX_MANAGER_TARBALL:-${EPREFIX}/usr/share/horcrux/prebuilt/$(_tarball_name)}"
 	mkdir -p "${S}" || die
 	if [[ ! -s ${t} ]]; then
-		local url="${HORCRUX_MANAGER_URL:-https://github.com/CanuteTheGreat/horcrux/releases/download/daily/horcrux-manager-daily-$(uname -m).tar.zst}"
+		local url="${HORCRUX_MANAGER_URL:-$(_default_url)}"
 		einfo "no local manager tarball (${t}): fetching ${url}"
 		t="${T}/$(_tarball_name)"
 		curl -fsSL --retry 3 -o "${t}" "${url}" || die "no manager tarball: put $(_tarball_name) in ${EPREFIX}/usr/share/horcrux/prebuilt/ or set HORCRUX_MANAGER_TARBALL"
@@ -96,7 +109,9 @@ src_unpack() {
 		want=${!want_var}
 		if [[ -n ${want} && -z ${HORCRUX_MANAGER_URL} ]]; then
 			got=$(sha256sum "${t}" | cut -d' ' -f1)
-			if [[ ${got} != "${want}" ]]; then
+			if [[ ${got} != "${want}" ]] && _is_release; then
+				die "the release tarball ${url} does not match the checksum this ebuild was cut for (expected ${want}, got ${got}): a release asset must never change"
+			elif [[ ${got} != "${want}" ]]; then
 				# The daily asset is republished on every main build, several times a day, and the overlay only learns of it at the next
 				# bump + sync (up to ~2 h): a dying unpack made every `emerge -u @world` in that window fail (lab madammalkins j02219/j02103).
 				# The republished tarball is always the newer build, so install it and say so; the real sha goes into the release marker,
@@ -140,6 +155,35 @@ src_install() {
 	# Kept equal to horcrux-api/config.example.toml (ci/config-merge-proof.sh checks it).
 	insinto /usr/share/horcrux/defaults
 	doins "${FILESDIR}"/config.toml
+	# /etc/horcrux-release (symlink to /usr/lib/horcrux-release, so CONFIG_PROTECT never freezes it): the build record (docs/VERSIONING.md). Commit and commit time come from the build-info file the image build put into the
+	# tarball (usr/share/horcrux/build-info, written from the commit that was built); the channel is the BINARY's truth (build-info; an image built between a release ebuild and the next daily cut holds a daily tarball under the release version), the package version (_pre/_p = daily) only when the tarball does not say. A tarball
+	# without the file (built before it existed) records "unknown", never a guess.
+	local k v b_commit=unknown b_epoch=unknown b_version=${PV%%_*} b_chan=unset
+	if [[ -f ${S}/usr/share/horcrux/build-info ]]; then
+		while IFS='=' read -r k v; do
+			case ${k} in
+				COMMIT) b_commit=${v} ;;
+				BUILD_EPOCH) b_epoch=${v} ;;
+				VERSION) b_version=${v} ;;
+				CHANNEL) [[ ${v} == release || ${v} == daily ]] && b_chan=${v} ;;
+			esac
+		done < "${S}"/usr/share/horcrux/build-info
+	fi
+	[[ ${b_chan} == unset && ( ${PV} == *_pre* || ${PV} == *_p[0-9]* ) ]] && b_chan=daily
+	[[ ${b_chan} == unset ]] && { [[ ${PV} == 0.1.0 ]] && b_chan=unknown || b_chan=release; }
+	[[ ${b_commit} =~ ^[0-9a-f]{7,40}$ ]] || b_commit=unknown
+	[[ ${b_epoch} =~ ^[0-9]{1,12}$ ]] || b_epoch=unknown
+	insinto /usr/lib
+	newins - horcrux-release <<-EOF
+		# Horcrux build record (docs/VERSIONING.md), written by the package
+		HORCRUX_VERSION=${b_version}
+		HORCRUX_CHANNEL=${b_chan}
+		HORCRUX_COMMIT=${b_commit}
+		HORCRUX_BUILD_EPOCH=${b_epoch}
+		HORCRUX_BUILD_TIME="$([[ ${b_epoch} == unknown ]] && echo unknown || TZ=America/Los_Angeles date -d "@${b_epoch}" '+%Y-%m-%d %H:%M %Z')"
+		HORCRUX_PACKAGE=${PF}
+	EOF
+	dosym ../usr/lib/horcrux-release /etc/horcrux-release
 	# marker read by the lab (cluster-prereq) and the QEMU gates
 	insinto /usr/share/horcrux
 	newins - manager-release <<-EOF
