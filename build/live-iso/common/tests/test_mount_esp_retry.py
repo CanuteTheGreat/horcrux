@@ -39,7 +39,16 @@ class MountEsp(unittest.TestCase):
         return inst
 
     def test_first_try_ok_touches_nothing_else(self):
-        self.assertEqual(self.go(0).ran, [["mount", "/dev/vda1", "/mnt/target/boot/efi"]])
+        # vfat is loaded explicitly first (only if /proc/filesystems lacks it); a mount that works needs nothing else
+        ran = self.go(0).ran
+        self.assertEqual(ran[1:], [["mount", "/dev/vda1", "/mnt/target/boot/efi"]])
+        self.assertIn("modprobe -v vfat", ran[0])
+
+    def test_failure_log_says_why_vfat_is_missing(self):
+        inst = self.go(1)
+        diag = [c for c in inst.ran if isinstance(c, str) and "blkid" in c][0]
+        for needle in ("/proc/filesystems", "lsmod", "modprobe -v vfat", "dmesg"):
+            self.assertIn(needle, diag)
 
     def test_transient_failure_is_retried(self):
         inst = self.go(1)
