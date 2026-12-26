@@ -73,7 +73,8 @@ chk() { # <ebuild> <flags> ; first-install shows the how-to for the init in use,
 	done
 	CASE="$1 first install, already enabled"; run_case "$eb" openrc yes "" "$flags"
 }
-chk gentoo/app-admin/rustinion-agent/rustinion-agent-0.1.393.ebuild
+# the release bot bumps this ebuild's version on every agent release: take the one that is there
+for eb in "$root"/gentoo/app-admin/rustinion-agent/rustinion-agent-*.ebuild; do chk "${eb#"$root"/}"; done
 chk gentoo/sys-apps/horcrux-idle-gate/horcrux-idle-gate-1.ebuild
 chk gentoo/app-emulation/horcrux-guest-tools/horcrux-guest-tools-9999.ebuild
 CASE="guest-tools enabled"; run_case "$root/gentoo/app-emulation/horcrux-guest-tools/horcrux-guest-tools-9999.ebuild" openrc yes ""; expect x 'rc-update|systemctl' no
