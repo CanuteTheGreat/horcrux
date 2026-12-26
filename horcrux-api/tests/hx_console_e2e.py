@@ -838,6 +838,10 @@ with sync_playwright() as pw:
 
     # UI: the VM console page opens the Horcrux Console first; Settings page.
     if os.environ.get("HXC_UI") == "1":
+        # The UI's own login keeps the session ticket in localStorage and sends it as a Bearer
+        # token (no CSRF token needed); cookie-only writes are refused 403 since 34c275cd, and the
+        # request-API login above leaves only the cookie. Seed what the UI login stores.
+        admin.add_init_script(f"localStorage.setItem('horcrux_auth_token', {json.dumps(ADMIN)})")
         ui = admin.new_page()
         ui.goto(f"{BASE}/vms/{VM}/console")
         ui.wait_for_selector("#hxc-frame", timeout=30000)
