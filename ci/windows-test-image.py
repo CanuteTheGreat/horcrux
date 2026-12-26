@@ -254,15 +254,27 @@ def apply_updates(qga_sock, q, t0):
     wait_agent(qga_sock, q, "the reboot after the updates", 120)
     time.sleep(60)
     guest_ps_retry(qga_sock, "Remove-Item -Force C:\\hxci-updates.* -ErrorAction SilentlyContinue", 120)
-    out = guest_ps_retry(qga_sock,
-                         "$ErrorActionPreference='Stop'; (Get-CimInstance Win32_OperatingSystem).Version + ' ' + "
-                         "(Get-ItemProperty 'HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion').UBR; "
-                         # the feature stays Enabled and keeps pointing at the old broken component until it is
-                         # toggled once: that projects the fixed component from the update
-                         "$f = 'Printing-PrintToPDFServices-Features'; dism.exe /online /disable-feature /featurename:$f /norestart | Out-Null; "
-                         "dism.exe /online /enable-feature /featurename:$f /all /norestart | Out-Null; "
-                         "if (-not (Get-PrinterDriver -Name 'Microsoft Print To PDF' -ErrorAction SilentlyContinue)) { try { Add-PrinterDriver -Name 'Microsoft Print To PDF' } catch { 'Add-PrinterDriver: ' + $_.Exception.Message } }; "
-                         "'print driver: ' + [bool](Get-PrinterDriver -Name 'Microsoft Print To PDF' -ErrorAction SilentlyContinue)", 600)
+    # The servicing stack is still finishing the update right after the reboot, so the
+    # feature toggle can silently do nothing (run 17577: dism output was discarded and
+    # Add-PrinterDriver said "driver does not exist in the driver store" while run 16894
+    # passed on the same pinned update). Retry the toggle + add with a pause, and keep the
+    # dism output so a real failure shows its reason.
+    ps = (
+        "$ErrorActionPreference='Continue'; (Get-CimInstance Win32_OperatingSystem).Version + ' ' + "
+        "(Get-ItemProperty 'HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion').UBR; "
+        # the feature stays Enabled and keeps pointing at the old broken component until it is
+        # toggled once: that projects the fixed component from the update
+        "$f = 'Printing-PrintToPDFServices-Features'; $ok = $false; "
+        "for ($i = 1; $i -le 4 -and -not $ok; $i++) { "
+        "  $d1 = (dism.exe /online /disable-feature /featurename:$f /norestart 2>&1 | Out-String); "
+        "  $d2 = (dism.exe /online /enable-feature /featurename:$f /all /norestart 2>&1 | Out-String); "
+        "  try { if (-not (Get-PrinterDriver -Name 'Microsoft Print To PDF' -ErrorAction SilentlyContinue)) { Add-PrinterDriver -Name 'Microsoft Print To PDF' -ErrorAction Stop } } "
+        "  catch { 'try ' + $i + ' Add-PrinterDriver: ' + $_.Exception.Message + ' | disable: ' + ($d1.Trim() -split [Environment]::NewLine | Select-Object -Last 3 | Out-String).Trim() + ' | enable: ' + ($d2.Trim() -split [Environment]::NewLine | Select-Object -Last 3 | Out-String).Trim() }; "
+        "  $ok = [bool](Get-PrinterDriver -Name 'Microsoft Print To PDF' -ErrorAction SilentlyContinue); "
+        "  if (-not $ok) { Start-Sleep -Seconds 90 } }; "
+        "'print driver: ' + $ok"
+    )
+    out = guest_ps_retry(qga_sock, ps, 1500)
     print(f"ok - after the updates: {out}", flush=True)
     if "print driver: True" not in out:
         raise SystemExit("FAIL Microsoft Print To PDF is still not installable after the cumulative updates")
