@@ -181,7 +181,7 @@ def define(args):
         r = hx(ns[0], "POST", "/ceph/install", {"release": str(major), "bootstrap": {
             "mode": "new", "public_network": f"{NET}.0/{PREFIX}", "mon_ip": ip["hx1"]}})
         t, log = task(ns[0], r["body"]["upid"], 5400)
-        m.check("hx1-install-task-ok", t.get("exitstatus") == "OK", str(t) + "\n" + json.dumps(log)[-1500:])
+        m.check("hx1-install-task-ok", (t.get("status") == "ok" and t.get("exit_code") == 0), str(t) + "\n" + json.dumps(log)[-1500:])
         st = hx(ns[0], "GET", "/ceph/releases")["body"]
         m.check("hx1-installed-release", st.get("installed_major") == major and st.get("pinned") == major, json.dumps(st)[:300])
 
@@ -192,7 +192,7 @@ def define(args):
             r = hx(n, "POST", "/ceph/install", {"release": str(major), "bootstrap": {
                 "mode": "join", "peer": f"{ip['hx1']}:{port['hx1']}", "username": "hxadmin", "password": PW, "mon_ip": ip[n.name]}})
             t, log = task(n, r["body"]["upid"], 5400)
-            m.check(f"{n.name}-join-task-ok", t.get("exitstatus") == "OK", str(t) + "\n" + json.dumps(log)[-1500:])
+            m.check(f"{n.name}-join-task-ok", (t.get("status") == "ok" and t.get("exit_code") == 0), str(t) + "\n" + json.dumps(log)[-1500:])
 
         m.phase("one OSD per node, HEALTH_OK")
         for n in ns:
