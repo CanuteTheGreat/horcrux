@@ -132,6 +132,16 @@ def result_text(r):
             + (f" The hardware packages for this machine ({r['machine_skipped']}) were not installed either; the first update adds them." if r.get("machine_skipped") else ""))
 
 
+def repair(inst):
+    """a file a package owns that the update took away (found by the install test: baselayout's upgrade removed /usr/lib/os-release, which sys-apps/horcrux-release
+    owns) is put back by reinstalling its owner from the binary package. Profile key update_repair = [["usr/lib/os-release", "sys-apps/horcrux-release"], ...]."""
+    for rel, atom in (inst.p.get("update_repair") or []):
+        if os.path.lexists(os.path.join(inst.target, rel)) and os.path.exists(os.path.join(inst.target, rel)):
+            continue
+        inst.log(f"package update: /{rel} is missing after the update: reinstalling {atom} from its binary package")
+        _chroot(inst, ["emerge", "--oneshot", "--usepkgonly", "--getbinpkg", "--binpkg-respect-use=y", "--quiet-build=y", "--ask=n", "--color=n", "--nospinner", atom])
+
+
 def done_rows(c):
     r = c.get("_pkg_update")
     return [("Packages", result_text(r))] if r else []
@@ -254,5 +264,6 @@ def run(inst, probe=None, root="/"):
             return finish("failed", f"{name}: the install of the binary packages stopped; the packages before it are installed")
         total_pk += n
     r["packages"] = total_pk
+    repair(inst)
     inst.prog(89, "Package update: done")
     return finish("updated" if total_pk else "current")

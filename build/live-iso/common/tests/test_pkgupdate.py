@@ -81,6 +81,20 @@ class T(unittest.TestCase):
         self.assertEqual(PU.done_warning(i.c), "")
         self.assertTrue(any("(2 of 2)" in n for _, n in i.progs))
 
+    def test_file_taken_away_by_the_update_is_put_back(self):
+        """baselayout's upgrade removed /usr/lib/os-release (owned by horcrux-release): the owner is reinstalled from its binary package"""
+        p = {"update_version_atoms": ["sys-apps/foo"], "update_repair": [["usr/lib/os-release", "sys-apps/horcrux-release"]]}
+        i = FakeInst({"emerge -p": (0, PLAN_OK), "emerge --update": (0, ">>> Installing (1 of 2) sys-apps/foo-2::ctg\n")}, p=p)
+        PU.run(i, probe=lambda: (True, "HTTP 200"))
+        fix = [c for c in i.cmds if c[:2] == ["emerge", "--oneshot"] and "sys-apps/horcrux-release" in c]
+        self.assertEqual(len(fix), 1)
+        self.assertIn("--usepkgonly", fix[0])
+        self.assertNotIn("--update", fix[0])
+        j = FakeInst({"emerge -p": (0, PLAN_OK), "emerge --update": (0, ">>> Installing (1 of 2) sys-apps/foo-2::ctg\n")}, p=p)
+        os.makedirs(f"{j.target}/usr/lib"); open(f"{j.target}/usr/lib/os-release", "w").write("ID=x\n")
+        PU.run(j, probe=lambda: (True, "HTTP 200"))
+        self.assertFalse([c for c in j.cmds if "sys-apps/horcrux-release" in c])
+
     def test_source_build_refused(self):
         i = FakeInst({"emerge -p": (0, "[ebuild  N    ] dev-lang/rust-1::gentoo\n")})
         r = PU.run(i, probe=lambda: (True, ""))

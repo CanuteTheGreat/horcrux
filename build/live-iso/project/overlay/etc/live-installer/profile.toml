@@ -49,3 +49,4 @@ service_info = { podman = "Podman API socket (/run/podman/podman.sock; Podman it
 # product-critical USE flags: the USE page refuses to change them (entries: "flag" or "category/package:flag")
 use_critical = ["app-emulation/libvirt:qemu", "app-emulation/qemu:kvm"]
 use_critical_why = { "app-emulation/libvirt:qemu" = "Horcrux manages virtual machines through libvirt's QEMU driver", "app-emulation/qemu:kvm" = "KVM acceleration is what makes Horcrux VMs usable" }
+update_repair = [["usr/lib/os-release", "sys-apps/horcrux-release"]]   # baselayout upgrades take the file away (sys-apps/horcrux-release owns it)
