@@ -9,7 +9,10 @@ Prints `ok - ...` per check and `FAIL - ...`; exit 1 on any failure.
 """
 import base64, os, socket, struct, subprocess, sys, tempfile, threading, time, hashlib
 
-BIN = sys.argv[1]
+# `relay_e2e.py BIN` starts the relay itself; `relay_e2e.py --external SOCKET PID` tests one the init
+# system started (the shipped unit / script), checking its sandbox from outside.
+EXTERNAL = sys.argv[1] == "--external"
+BIN = None if EXTERNAL else sys.argv[1]
 UID = 65534
 fails = 0
 
@@ -21,14 +24,37 @@ def check(name, cond):
         fails += 1
 
 
-tmp = tempfile.mkdtemp(prefix="hxrelay")
-os.chown(tmp, UID, UID)
-sock = os.path.join(tmp, "relay.sock")
-log = open(os.path.join(tmp, "relay.log"), "w")
-proc = subprocess.Popen(
-    ["setpriv", "--reuid", str(UID), "--regid", str(UID), "--clear-groups",
-     "--no-new-privs", "--inh-caps=-all", "--bounding-set=-all", BIN, "--socket", sock],
-    stdout=log, stderr=log, env={"RUST_LOG": "info", "PATH": os.environ["PATH"]})
+class _Ext:
+    def __init__(self, pid):
+        self.pid = pid
+
+    def poll(self):
+        try:
+            os.kill(self.pid, 0)
+            return None
+        except OSError:
+            return 1
+
+    def terminate(self):
+        pass
+
+    def wait(self, t=None):
+        pass
+
+
+if EXTERNAL:
+    sock = sys.argv[2]
+    proc = _Ext(int(sys.argv[3]))
+    UID = int([l for l in open(f"/proc/{proc.pid}/status") if l.startswith("Uid:")][0].split()[1])
+else:
+    tmp = tempfile.mkdtemp(prefix="hxrelay")
+    os.chown(tmp, UID, UID)
+    sock = os.path.join(tmp, "relay.sock")
+    log = open(os.path.join(tmp, "relay.log"), "w")
+    proc = subprocess.Popen(
+        ["setpriv", "--reuid", str(UID), "--regid", str(UID), "--clear-groups",
+         "--no-new-privs", "--inh-caps=-all", "--bounding-set=-all", BIN, "--socket", sock],
+        stdout=log, stderr=log, env={"RUST_LOG": "info", "PATH": os.environ["PATH"]})
 for _ in range(100):
     if os.path.exists(sock):
         break
@@ -39,10 +65,12 @@ check("relay socket appears", os.path.exists(sock))
 status = open(f"/proc/{proc.pid}/status").read()
 uids = [l for l in status.splitlines() if l.startswith("Uid:")][0].split()[1:]
 caps = [l for l in status.splitlines() if l.startswith("CapEff:")][0].split()[1]
-check("relay runs as the unprivileged uid", set(uids) == {str(UID)})
+check("relay runs as an unprivileged uid", set(uids) == {str(UID)} and UID != 0)
 check("relay has no effective capabilities", int(caps, 16) == 0)
 check("relay has no_new_privs", "NoNewPrivs:\t1" in status)
-check("relay has no supplementary groups", [l for l in status.splitlines() if l.startswith("Groups:")][0].split()[1:] == [])
+gids = [l for l in status.splitlines() if l.startswith("Gid:")][0].split()[1:]
+groups = [l for l in status.splitlines() if l.startswith("Groups:")][0].split()[1:]
+check("relay has no groups but its own", set(groups) <= set(gids) and "0" not in groups)
 
 GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 
