@@ -26,6 +26,7 @@ import argparse, json, os, re, shutil, socket, ssl, struct, subprocess, uuid, sy
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import headless_gates as HG
+import bootwait
 import udisks_gate as UG
 import login_text as LT
 import tui_walk as TW
@@ -111,6 +112,13 @@ INSTALL_STALL_S = 480      # a healthy install prints a progress line at least e
 def T(sec):
     """a timeout in seconds, scaled for emulation speed"""
     return sec * SLOW
+
+
+def boot_window():
+    """how long a BOOTING guest may show no sign of life (no serial byte, QEMU disk write or CPU) before a boot wait gives up (bootwait.py). It is not a
+    boot-time limit: a slow host that keeps working is waited for as long as it takes (the stall guard's own window ends a hung job)."""
+    v = os.environ.get("QEMU_BOOT_STALL_SECS", "").strip()
+    return float(v) if v else T(200)
 
 
 # ----------------------------------------------------------------------------- stall guard (no total-time limit)
@@ -2197,6 +2205,7 @@ class Runner:
         late = bool(a.headless_gates and serial)
         netnames = ["n0"] if a.project == "horcrux" else ["n0", "n1"]
         vm = VM("2-installed", self.qemu_args(None, True, nvars) + (["-S"] if late else []), a.out)
+        self.cur_vm = vm
         if late:
             # LATE NETWORK: the NIC links stay down until the login prompt is on the console (a boot must never wait for the network);
             # the RTC is months off, so chrony / DHCP / the web UI have to catch up once the links come up
@@ -2205,21 +2214,21 @@ class Runner:
             self.step("installed-boots-with-the-network-links-down", all('"error"' not in x for x in r), " ".join(r)[:120])
         try:
             if serial and a.console_open:
-                ok = vm.expect_raw(r"Enter an option", 420)
+                ok, binfo = bootwait.expect_boot(vm, r"Enter an option", boot_window(), label="2-installed boot")
                 if not ok:
                     vm.shot("login-timeout")
-                self.step("installed-boots-to-open-console-menu", ok, f"{int(time.time()-t1)}s, no login prompt (console menu opened by the installer)")
+                self.step("installed-boots-to-open-console-menu", ok, f"{int(time.time()-t1)}s, no login prompt (console menu opened by the installer)" if ok else bootwait.failure_text("no console menu", binfo))
                 if late:
                     self.late_link_up(vm, netnames, ok)
             elif serial:
-                ok = vm.expect_raw(r"login:", 420)
+                ok, binfo = bootwait.expect_boot(vm, r"login:", boot_window(), label="2-installed boot")
                 if not ok:
                     vm.shot("login-timeout")
                     tail = re.sub(r"\s+", " ", vm.screen()[-400:]) if hasattr(vm, "screen") else ""
                     print(f"login-timeout console tail: {tail}", flush=True)
                     # the whole boot, not just the last screen: which service the boot stood in and for how long decides host stall vs product hang
                     print("login-timeout serial log (last 6000 bytes):\n" + open(vm.log.name, "rb").read()[-6000:].decode(errors="replace"), flush=True)
-                self.step("installed-boots-to-login", ok, f"{int(time.time()-t1)}s" + (f" (disk passphrase typed {vm.luks_n}x at the initramfs prompt)" if VM.LUKS_UNLOCK else ""))
+                self.step("installed-boots-to-login", ok, (f"{int(time.time()-t1)}s" + (f" (disk passphrase typed {vm.luks_n}x at the initramfs prompt)" if VM.LUKS_UNLOCK else "")) if ok else bootwait.failure_text("no login prompt", binfo))
                 if late:
                     self.late_link_up(vm, netnames, ok)
                 vm.shot("login-prompt")
@@ -2230,26 +2239,24 @@ class Runner:
                 # that administrator on an answer-file install lands in a plain shell, so console-menu-shown failed on uefi-usb-auto-zfs-mirror-sshpw (runs 2494/2548).
                 root_unlocked = a.flow == "auto" and not getattr(a, "answer_file", "")
                 self.step("serial-login-with-chosen-password", self.serial_login(vm, PW, expect_ok=True, user="root" if root_unlocked else P.get("web_user", "root")), "lands in the console menu")
-            # a flow with no serial login wait (tui-vga) reaches this loop at power-on, so the guest's whole boot is inside the wait: give it the
-            # boot allowance the serial flows get for their login prompt (420 s). Under aarch64 TCG on a loaded runner that boot alone took ~900 s
-            # (nightly 11203: systemd stood at kernel time 583 s when the 300 s x3 window closed). The 200 assertion is unchanged.
-            deadline = time.time() + T(300) + (0 if serial else T(420))
-            got = None
-            while time.time() < deadline:
-                sc, code, body = http(FWD_WEB, P["health"][0])
-                if code == 200:
-                    got = (sc, code, body[:200])
-                    break
-                time.sleep(5)
-            self.step("web-api-health", got, f"{self.guest_ip(True)}:{P['port']} {got[0]} {P['health'][0]} -> 200" if got else "no 200 within 300s")
+            # the boot may still be running (tui-vga flow: no serial login before this point; a loaded TCG host needed 520 s for the initramfs alone, run 63536):
+            # wait on PROGRESS, not on a number of seconds, and say where the boot stands. The factor reaches this wait through boot_window() only.
+            def _health():
+                r = http(FWD_WEB, P["health"][0])
+                return (r[0], r[1], r[2][:200]) if r[1] == 200 else None
+            got, hinfo = bootwait.wait_until(_health, bootwait.boot_guard(vm, boot_window()), vm.log.name, label="2-installed web", alive=lambda: vm.p.poll() is None, grace=boot_window())
+            self.step("web-api-health", got, f"{self.guest_ip(True)}:{P['port']} {got[0]} {P['health'][0]} -> 200 (after {hinfo['waited']} s)" if got else bootwait.failure_text("no 200 from " + P["health"][0], hinfo))
             sc, code, body = http(FWD_WEB, "/")
             # /api/health answered 200 a moment ago, so a transport failure here (code 0: connection reset/refused) is the service being restarted by a boot-time
             # hook (nightly 16545+: gnome-light-openrc, `/ -> 0 (28 bytes)` right after the health 200), not an answer. Re-ask while the TRANSPORT fails; any HTTP
             # status (an error page, a 404, an empty body) is judged at once, and a service that never comes back says what the guest was doing.
-            wdl = time.time() + T(120)
-            while code == 0 and time.time() < wdl:
-                time.sleep(5)
-                sc, code, body = http(FWD_WEB, "/")
+            if code == 0:
+                def _root():
+                    r = http(FWD_WEB, "/")
+                    return r if r[1] != 0 else None
+                r, _ = bootwait.wait_until(_root, bootwait.boot_guard(vm, boot_window()), vm.log.name, label="2-installed web /", alive=lambda: vm.p.poll() is None, grace=boot_window())
+                if r:
+                    sc, code, body = r
             if code == 0:
                 rc, o = ssh(FWD_SSH, self.key, init_cmds.web_down_diag_cmd(self.a.init), timeout=60)
                 print(f"web-ui-root: no HTTP answer from / (the health URL answered 200 earlier), guest state:\n{o[-6000:]}", flush=True)
@@ -2685,6 +2692,9 @@ class Runner:
     def health(self, label, wait=240, check_logs=True):
         """poll until every check passes (services settle after boot); a failure prints what was wrong"""
         end, last = time.time() + wait, ""
+        vm = getattr(self, "cur_vm", None)
+        g = bootwait.boot_guard(vm, boot_window()) if vm is not None else None     # services settle after boot: wait on the guest's progress, not on `wait` s
+        fin_at = None
         while True:
             rc, out = ssh(FWD_SSH, self.key, self.health_script(check_logs), timeout=60)
             bad = [l for l in out.splitlines() if l.startswith("BAD")]
@@ -2693,7 +2703,12 @@ class Runner:
                 return
             last = " | ".join(bad) or out.strip()[-200:]
             # log/db errors do not heal by waiting
-            if time.time() > end or any(l.startswith(("BAD db error", "BAD cpu fault")) for l in bad):
+            if g is None:
+                expired = time.time() > end
+            else:       # no time limit while the guest shows life; a finished boot gets one boot window to settle; no life at all ends it too
+                fin_at = fin_at or (time.time() if bootwait.boot_finished(vm.log.name) else None)
+                expired = (fin_at is not None and time.time() - fin_at > boot_window()) or g.step() is not None or vm.p.poll() is not None
+            if expired or any(l.startswith(("BAD db error", "BAD cpu fault")) for l in bad):
                 self.step(f"health-{label}", False, last[:400])
                 return
             time.sleep(6)
@@ -2702,16 +2717,13 @@ class Runner:
         """boot the installed disk again and restart it from inside the guest a.restarts times; health after every boot"""
         a = self.a
         vm = VM("3-boot0", self.qemu_args(None, True, nvars), a.out)      # NVRAM kept: real firmware remembers its boot entries
+        self.cur_vm = vm
         try:
             for n in range(a.restarts + 1):
                 t = time.time()
-                ok = False
-                while time.time() - t < 420 and vm.alive():
-                    if ssh(FWD_SSH, self.key, "true", timeout=15)[0] == 0:
-                        ok = True
-                        break
-                    time.sleep(5)
-                self.step(f"boot{n}-ssh-up", ok, f"{int(time.time()-t)}s")
+                ok, binfo = bootwait.wait_until(lambda: ssh(FWD_SSH, self.key, "true", timeout=15)[0] == 0, bootwait.boot_guard(vm, boot_window()), vm.log.name,
+                                                label=f"3-boot{n} ssh", alive=vm.alive, grace=boot_window())
+                self.step(f"boot{n}-ssh-up", ok, f"{int(time.time()-t)}s" if ok else bootwait.failure_text("ssh not up", binfo))
                 # boot0 follows the console-menu run (factory reset / restore swap the DB while the root daemons run: a
                 # transient DB warning in their logs is expected there), so its log check is skipped and the logs are
                 # cleared; boot1+ then prove a plain guest restart leaves no DB errors.
@@ -2727,6 +2739,7 @@ class Runner:
                     time.sleep(1)
                 self.step(f"boot{n}-guest-reset", not vm.alive(), "the guest's own restart command reset the VM")
                 vm = VM(f"3-boot{n+1}", self.qemu_args(None, True, nvars), a.out)
+                self.cur_vm = vm
             ssh(FWD_SSH, self.key, "poweroff", timeout=10)
             time.sleep(8)
         finally:
@@ -2780,24 +2793,19 @@ sync
         vm = VM(f"4-netfault-{fault}", self.qemu_args(None, True, nvars), a.out)
         try:
             if fault == "swap":
-                ok = vm.expect_raw(r"(login:|Enter an option)", 420)
+                ok, binfo = bootwait.expect_boot(vm, r"(login:|Enter an option)", boot_window(), label="4-netfault swap boot")
                 if ok and not vm.expect_raw(r"Enter an option", 1):
                     root_unlocked = a.flow == "auto" and not getattr(a, "answer_file", "")
                     ok = self.serial_login(vm, PW, True, user="root" if root_unlocked else P.get("web_user", "root"))
-                self.step("netfault-swap-console-up", bool(ok), "installed system booted with WAN and LAN cables exchanged")
+                self.step("netfault-swap-console-up", bool(ok), "installed system booted with WAN and LAN cables exchanged" if ok else bootwait.failure_text("no console", binfo))
                 t = self.opt(vm, "16", [("r = repair now", "")], done=r"Enter = back|PROBLEM|No problem found", timeout=120)
                 vm.expect_raw("Press Enter to return", 20)
                 vm.send("\r")
                 self.step("netfault-swap-console-names-the-fix", "swapped" in t and "option 1" in t.lower() and "169.254" not in t,
                           re.sub(r"\s+", " ", t)[-240:])
                 return
-            deadline = time.time() + T(420)
-            up = False
-            while time.time() < deadline and vm.alive():
-                if ssh(FWD_SSH, self.key, "true", timeout=15)[0] == 0:
-                    up = True
-                    break
-                time.sleep(5)
+            up, _ = bootwait.wait_until(lambda: ssh(FWD_SSH, self.key, "true", timeout=15)[0] == 0, bootwait.boot_guard(vm, boot_window()), vm.log.name,
+                                        label=f"4-netfault {fault} ssh", alive=vm.alive, grace=boot_window())
             if not up:
                 # not reachable: then the console MUST say what is wrong and the fix (never a silent dead box)
                 root_unlocked = a.flow == "auto" and not getattr(a, "answer_file", "")
@@ -2808,13 +2816,9 @@ sync
                 self.step(f"netfault-{fault}-console-names-the-fix", bool(re.search(r"ATTENTION: .*(option|Option) ", scr)), re.sub(r"\s+", " ", scr)[-240:])
                 return
             # sshd answers before the web service has bound its port (run 8888: /login -> 0 right after ssh came up); wait for it like web-api-health does
-            code = 0
-            wdl = time.time() + T(180)
-            while time.time() < wdl:
-                code = http(FWD_WEB, P["health"][0])[1]
-                if code == 200:
-                    break
-                time.sleep(5)
+            ok200, _ = bootwait.wait_until(lambda: http(FWD_WEB, P["health"][0])[1] == 200, bootwait.boot_guard(vm, boot_window()), vm.log.name,
+                                           label=f"4-netfault {fault} web", alive=vm.alive, grace=boot_window())
+            code = 200 if ok200 else http(FWD_WEB, P["health"][0])[1]
             if code != 200:     # ssh answers, the web UI does not: say what the guest was doing (service state, listeners, daemon logs)
                 rc, o = ssh(FWD_SSH, self.key, init_cmds.web_down_diag_cmd(self.a.init), timeout=60)
                 print(f"netfault-{fault}: web UI not answering, guest state:\n{o[-6000:]}", flush=True)

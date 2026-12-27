@@ -17,8 +17,10 @@ class WebRootRace(unittest.TestCase):
 
     def test_retries_only_on_transport_failure(self):
         b = self.block()
-        self.assertRegex(b, r"while code == 0 and time\.time\(\) < \w+:")
-        self.assertIn('http(FWD_WEB, "/")', b.split("while code == 0", 1)[1])
+        # the re-ask runs on boot PROGRESS (bootwait), never on a fixed number of seconds; only a transport failure (code 0) is re-asked
+        self.assertIn("bootwait.wait_until(_root", b)
+        self.assertIn("return r if r[1] != 0 else None", b)
+        self.assertNotRegex(b, r"time\.time\(\) < \w+")
 
     def test_diagnostics_when_it_never_answers(self):
         self.assertIn("web_down_diag_cmd", self.block())

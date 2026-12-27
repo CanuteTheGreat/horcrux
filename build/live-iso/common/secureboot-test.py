@@ -24,6 +24,18 @@ import subprocess
 import sys
 import time
 
+import bootwait
+
+# Timeout factor for emulation (same rule as qemu-test.py: 1 with KVM, 3 for aarch64 TCG on an aarch64 host, 10 cross TCG). Every fixed wait below is a
+# per-screen wait scaled by it; the waits whose length is the BOOT (kernel start, installer up) wait on progress instead (VM.expect_boot).
+SLOW = 1.0
+
+
+def boot_window():
+    v = os.environ.get("QEMU_BOOT_STALL_SECS", "").strip()
+    return float(v) if v else 200 * SLOW
+
+
 FW = {
     "x86_64": dict(qemu="qemu-system-x86_64", sb=[("/usr/share/OVMF/OVMF_CODE_4M.secboot.fd", "/usr/share/OVMF/OVMF_VARS_4M.ms.fd"),
                                                   ("/usr/share/OVMF/OVMF_CODE_4M.ms.fd", "/usr/share/OVMF/OVMF_VARS_4M.ms.fd")],
@@ -143,8 +155,20 @@ class VM:
     def text(self, frm=None):
         return ANSI.sub(b" ", self.buf[self.mark if frm is None else frm:]).decode("latin1")
 
+    def expect_boot(self, rx, label):
+        """wait for `rx` while the guest BOOTS: no time limit, ends on the match, on QEMU exiting, or when the guest shows no sign of life (no serial byte,
+        QEMU disk write or CPU) for boot_window() s. Returns (match or None, info); info says where the boot stood (bootwait.failure_text)."""
+        def probe():
+            self.pump(1.0)
+            m = re.search(rx, self.text())
+            if m:
+                self.mark = len(self.buf)
+            return m
+        return bootwait.wait_until(probe, bootwait.boot_guard(self, boot_window()), self.log.name, label=label, poll=0, alive=lambda: self.p.poll() is None,
+                                   sleep=lambda s: None)
+
     def expect(self, rx, timeout):
-        end = time.time() + timeout
+        end = time.time() + timeout * SLOW
         while time.time() < end:
             m = re.search(rx, self.text())
             if m:
@@ -178,13 +202,6 @@ def fresh_vars(a, sb, name):
     return dst
 
 
-def installer_wait(vm):
-    """seconds to wait for the live installer's first screen: 300 s with KVM; under TCG (aarch64 on the arm64 CI hosts, loaded
-    ~11 on 8 cores) the signed-kernel boot + unsquashfs of the live image needs ~3x that (nightly 7402 and 11203: the SB-off
-    installer came up inside 300 s, the enroll boot on the same runner did not). The assertion itself is unchanged."""
-    return 300 if vm.kvm else 900
-
-
 def menu_to_kernel(vm, a, prefix):
     """GRUB menu reached -> serial-console submenu (s) -> text install (2) -> the kernel starts (the menu entries boot `quiet`,
     so the kernel's own Secure Boot line is not on the console; Secure Boot state is asserted where it is observable: the
@@ -196,8 +213,8 @@ def menu_to_kernel(vm, a, prefix):
     time.sleep(1)
     vm.key("s", 2)
     vm.key("2", 2)
-    ok = vm.expect(r"Linux version|OpenRC|systemd\[1\]|Welcome to|dracut|Choose the install type", 180)
-    step(f"{prefix}-kernel-started", ok, "GRUB loaded the kernel (shim verified its signature)")
+    ok, info = vm.expect_boot(r"Linux version|OpenRC|systemd\[1\]|Welcome to|dracut|Choose the install type", f"{prefix} kernel")
+    step(f"{prefix}-kernel-started", ok, "GRUB loaded the kernel (shim verified its signature)" if ok else bootwait.failure_text("the kernel did not start", info))
     bad = re.search(r"bad shim signature|you need to load the kernel first", vm.text(0))
     step(f"{prefix}-kernel-signature-accepted", not bad, bad.group(0) if bad else "no 'bad shim signature'")
     return bool(ok) and not bad
@@ -287,8 +304,8 @@ def scen_enroll(a):
         if not mok_walk(vm, "enroll", refused=bool(seen)):
             return
         menu_to_kernel(vm, a, "enroll-after-reboot")
-        ok = vm.expect(r"Choose the install type|install type|Enter an option|\[1/\d+\] Language, keyboard", installer_wait(vm))   # the first screen since the install type follows the ISO edition
-        step("enroll-installer-up-under-secure-boot", ok, "the live installer runs (signed kernel, signed modules)")
+        ok, info = vm.expect_boot(r"Choose the install type|install type|Enter an option|\[1/\d+\] Language, keyboard", "enroll installer")   # the first screen since the install type follows the ISO edition
+        step("enroll-installer-up-under-secure-boot", ok, "the live installer runs (signed kernel, signed modules)" if ok else bootwait.failure_text("the live installer did not come up", info))
         bad = re.search(r"Loading of unsigned module is rejected|bad shim signature", vm.text(0))
         step("enroll-no-signature-rejections", not bad, bad.group(0) if bad else "no unsigned module rejected, no bad kernel signature")
     finally:
@@ -306,8 +323,8 @@ def scen_off(a):
     vm = VM(a, "sb-off", False, fresh_vars(a, False, "sb-off"))
     try:
         menu_to_kernel(vm, a, "off")
-        ok = vm.expect(r"Choose the install type|install type|Enter an option|\[1/\d+\] Language, keyboard", installer_wait(vm))   # the first screen since the install type follows the ISO edition
-        step("off-installer-up", ok)
+        ok, info = vm.expect_boot(r"Choose the install type|install type|Enter an option|\[1/\d+\] Language, keyboard", "off installer")   # the first screen since the install type follows the ISO edition
+        step("off-installer-up", ok, "" if ok else bootwait.failure_text("the live installer did not come up", info))
     finally:
         vm.stop()
 
@@ -318,7 +335,13 @@ def main():
     ap.add_argument("--out", required=True)
     ap.add_argument("--arch", default="x86_64", choices=list(FW))
     ap.add_argument("--scenarios", default="nokey,enroll,off")
+    ap.add_argument("--slow", type=float, default=0, help="timeout multiplier for emulation (default: env QEMU_SLOW, else 1 with KVM / 3 aarch64 TCG / 10 cross TCG)")
     a = ap.parse_args()
+    global SLOW
+    host = "x86_64" if os.uname().machine == "x86_64" else "aarch64"
+    kvm = os.path.exists("/dev/kvm") and a.arch == host
+    SLOW = a.slow or float(os.environ.get("QEMU_SLOW", 0) or 0) or (1.0 if kvm else 3.0 if a.arch == host else 10.0)
+    print(f"arch={a.arch} accel={'kvm' if kvm else 'tcg'} timeout-factor={SLOW}", flush=True)
     os.makedirs(a.out, exist_ok=True)
     r = subprocess.run(["xorriso", "-osirrox", "on", "-indev", a.iso, "-ls", "/"], capture_output=True, text=True)
     if "ENROLL_THIS_KEY_IN_MOKMANAGER.cer" not in r.stdout:
