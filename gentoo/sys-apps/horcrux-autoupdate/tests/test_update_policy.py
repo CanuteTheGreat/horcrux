@@ -278,5 +278,38 @@ class Fallback(Fixture):
         self.assertEqual((p["updates"], p["source"]), ("none", "cache"))
 
 
+
+class Aliases(Fixture):
+    """alias ebuilds (ci/overlay-aliases.py): the identity of a build that was published once and pruned. They keep an installed build visible to Portage
+    (no downgrade to the 0.1.0 template, no "masked or don't exist", 2026-12-27) and are never offered as an update."""
+
+    def alias(self, *versions, pkg="app-emulation/horcrux-bin"):
+        self.overlay(*versions, pkg=pkg, extra="# horcrux-alias: test")
+
+    def test_an_alias_is_never_a_track_or_a_target(self):
+        self.overlay("0.1.0", "0.2.0_pre202612270100")
+        self.alias("0.2.0_pre202612250100", "0.9.0_pre202612280100")  # even one that sorts above everything
+        tr = {t["track"]: t for t in self.m.tracks_index()}
+        self.assertEqual(tr["daily"]["version"], "0.2.0_pre202612270100")
+        self.assertEqual(tr["stable"]["version"], "0.1.0")
+        self.assertNotIn("0.9.0_pre202612280100", [e["version"] for e in self.m.overlay_versions("app-emulation/horcrux-bin")])
+
+    def test_the_installed_alias_is_never_masked_every_other_alias_always_is(self):
+        self.overlay("0.1.0", "0.2.0_pre202612270100")
+        self.alias("0.1.0_p202612260008", "0.1.0_p202612250100")
+        self.install("0.1.0_p202612260008")
+        for track in ("stable", "testing", "daily"):
+            for upd in ("none", "in-series", "all"):
+                m = self.mask(track, upd)
+                self.assertNotIn("=app-emulation/horcrux-bin-0.1.0_p202612260008", m, (track, upd))
+                self.assertIn("=app-emulation/horcrux-bin-0.1.0_p202612250100", m, (track, upd))
+
+    def test_without_an_alias_the_pruned_build_is_not_there_to_keep_visible(self):
+        # the state this change repairs: installed build pruned, nothing in the overlay carries its version
+        self.overlay("0.1.0", "0.2.0_pre202612270100")
+        self.install("0.1.0_p202612260008")
+        self.assertNotIn("=app-emulation/horcrux-bin-0.1.0_p202612260008", self.mask("stable", "in-series"))
+        self.assertEqual(self.m.installed_best("app-emulation/horcrux-bin"), "0.1.0_p202612260008")
+
 if __name__ == "__main__":
     unittest.main()

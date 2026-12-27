@@ -49,6 +49,10 @@ jobs:
           printf '%s\n' "$OVERLAY_DEPLOY_KEY" > ~/.ssh/overlay_key && chmod 600 ~/.ssh/overlay_key
           export GIT_SSH_COMMAND='ssh -i ~/.ssh/overlay_key -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new'
           git config user.name "Horcrux CI"; git config user.email "ci@horcrux.invalid"
+          # Publication gate: every build ever published must still have an ebuild (a pruned one is an alias, ci/overlay-aliases.py), or an installed
+          # machine whose build was pruned plans a DOWNGRADE (stable/testing) or stops with "masked or don't exist" on its plain `emerge -uUND @world`
+          # (2026-12-27). The full history is here (fetch-depth 0); a tree that lost a build is never published.
+          python3 -I ci/overlay-aliases.py check gentoo --repo . || { rm -f ~/.ssh/overlay_key; exit 1; }
           tip=$(git subtree split --prefix=gentoo)
           echo "overlay tip $tip"
           OV=git@git.canutethegreat.com:CanuteTheGreat/horcrux-overlay.git

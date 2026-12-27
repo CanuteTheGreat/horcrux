@@ -26,7 +26,10 @@ for d, _, files in sorted(os.walk(root)):
         path = os.path.join(d, f)
         if os.path.relpath(d, root) in EXEMPT:
             continue
-        text = "\n".join(l for l in open(path).read().splitlines() if not l.lstrip().startswith("#"))
+        raw = open(path).read()
+        if raw.lstrip().startswith("# horcrux-alias"):
+            continue  # an alias of a pruned build (ci/overlay-aliases.py): the identity of what was installed then, flags long gone included
+        text = "\n".join(l for l in raw.splitlines() if not l.lstrip().startswith("#"))
         meta = os.path.join(d, "metadata.xml")
         doc = set(re.findall(r'<flag\s+name="([^"]+)"', open(meta).read())) if os.path.exists(meta) else set()
         flags = set()

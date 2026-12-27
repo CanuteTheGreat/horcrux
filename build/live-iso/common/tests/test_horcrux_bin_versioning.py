@@ -31,8 +31,12 @@ class BumpHorcruxBin(unittest.TestCase):
             with open(os.path.join(D, f)) as s, open(os.path.join(self.tmp, f), "w") as o:
                 o.write(s.read())
         shutil.copy(os.path.join(REPO, "ci", "relkit.py"), self.tmp)
+        shutil.copy(os.path.join(REPO, "ci", "overlay-aliases.py"), self.tmp)
 
     def stamped(self):
+        return sorted(f for f in self.all_pre() if not open(os.path.join(self.tmp, f)).read().lstrip().startswith("# horcrux-alias"))
+
+    def all_pre(self):
         return sorted(f for f in os.listdir(self.tmp) if re.match(r"horcrux-bin-0\.2\.0_pre\d{12}\.ebuild$", f))
 
     def test_each_tarball_gets_a_strictly_newer_version(self):
@@ -58,6 +62,14 @@ class BumpHorcruxBin(unittest.TestCase):
         for i in range(5):
             _bump(self.tmp, "20261110%04d" % (100 + i), H("0123456789abcdef"[i]))
         self.assertEqual(len(self.stamped()), 3)
+        # a pruned build is never deleted: it is an alias (2026-12-27: an installed build whose ebuild is gone made `emerge -uUND @world`
+        # plan a downgrade to the 0.1.0 template)
+        self.assertEqual(len(self.all_pre()), 5)
+        old = open(os.path.join(self.tmp, self.all_pre()[0])).read()
+        self.assertTrue(old.startswith("# horcrux-alias"))
+        self.assertIn("pkg_pretend", old)
+        self.assertNotIn("src_install", old)
+        self.assertIn('IUSE="+lxc san +security"', old)
         body = open(os.path.join(self.tmp, self.stamped()[-1])).read()
         self.assertIn('HORCRUX_MANAGER_SHA256_x86_64="%s"' % H("4"), body)
         self.assertIn('HORCRUX_MANAGER_SHA256_aarch64=""', body)

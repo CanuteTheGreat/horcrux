@@ -41,6 +41,14 @@ fixes (a newer series is out; only one line is maintained) the page says so plai
   `app-emulation/horcrux-bin` and `sys-apps/horcrux-release` the setting excludes, except the installed one; with None it also holds every
   other package of the Horcrux overlay at its installed version. Other Gentoo packages are updated by the scheduled run with In-series
   and All and left alone with None.
+* **A pruned build stays resolvable (2026-12-27).** The overlay keeps only the newest 3 daily builds (2 releases) as real ebuilds; an older build is
+  turned into an **alias ebuild** (`# horcrux-alias`, `ci/overlay-aliases.py`): the same IUSE and dependencies, no source, no phases, an install refused.
+  A machine installed from an image or updated to a build that was pruned later keeps a visible ebuild of its own version, so a plain
+  `emerge -uUND @world` plans no downgrade to the 0.1.0 template and never stops with "masked or don't exist" (before this, every Stable and Testing
+  system installed from a published image planned `UD` for the manager and os-release, and so did Daily with Updates = None). The policy never offers an
+  alias (it is on no track) and masks every alias except the installed build. `bump-horcrux-bin.sh` makes the alias instead of deleting; `overlay-sync.yml`
+  refuses to publish an overlay that lost a version it ever published (`overlay-aliases.py check`, full history); `overlay-resolves-daily.yml` plans the
+  update from every published build, on every track and setting and across track changes, against the published overlay and against main.
 * **None is silent.** The scheduled run (cron or the systemd timer, hourly trigger) does no sync, no snapshot, no emerge and contacts nothing; it only
   keeps the mask current from local data. Pressing Check (`horcrux updates check`) syncs the overlay once; pressing Update
   (`horcrux update`) installs what In-series would.

@@ -1,0 +1,271 @@
+#!/usr/bin/python3
+"""Plan-only proof that a plain `emerge -pvuUND @world` resolves on a machine installed from ANY build the overlay ever published,
+on every track and update setting (2026-12-27: a system installed from the published image had its build pruned from the overlay and the plain
+update planned a DOWNGRADE of the manager and os-release to the 0.1.0 template, `UD`; with every other version hidden Portage reports "masked or
+don't exist" and stops: the Patronus failure of run 63170).
+
+Real Portage in a Gentoo container that has a tree (the Patronus CI base image has one; any stage3 + the portage volume does too). Nothing is
+built or downloaded: the installed build is a stub merged from a throw-away repository that is deleted afterwards (what an image does), the
+real overlay is the one under test, the real `horcrux-update-policy apply` writes the mask, and only `emerge -p` runs.
+
+  overlay_resolves.py FILES OVERLAY [--repo GIT] [--quick]
+    FILES    gentoo/sys-apps/horcrux-autoupdate/files (the policy tool)
+    OVERLAY  the overlay under test: gentoo/ of a checkout, or a checkout of the PUBLISHED horcrux-overlay (what machines really sync)
+    --repo   a git checkout with the history of gentoo/: the versions ever published (pruned ones are installed states too)
+    --quick  fewer states and settings (the CI lint), the daily job runs the full matrix
+
+The expected result is written here from the policy in docs/UPDATE-POLICY.md, not computed by the tool: a build is a target when its kind
+is on the track, it is newer than the installed one and inside the series the setting allows; the newest target is installed, otherwise nothing
+is planned for the product. Never a downgrade, never a report about the world file, whatever the installed build and whatever was published.
+Exit 1 when any case differs; prints one line per case.
+"""
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+
+FILES, OVERLAY = sys.argv[1], sys.argv[2]
+REPO = sys.argv[sys.argv.index("--repo") + 1] if "--repo" in sys.argv else None
+QUICK = "--quick" in sys.argv
+POLICY = os.path.join(FILES, "horcrux-update-policy")
+HX = "/var/db/repos/horcrux"
+IMG = "/var/db/repos/hx-image"
+PKGS = ["app-emulation/horcrux-bin", "sys-apps/horcrux-release"]
+SPEC_PROBLEM = re.compile(r"Problems have been detected|masked or don.t exist|either all|REQUIRED_USE|Problem resolving|unmet requirements|"
+                          r"Multiple package instances|manual package resolution")
+ALIASES = None
+
+
+def run(argv, env=None, timeout=900):
+    return subprocess.run(argv, capture_output=True, text=True, env=dict(os.environ, **(env or {})), timeout=timeout)
+
+
+def load_aliases():
+    global ALIASES
+    import importlib.util
+    here = os.path.dirname(os.path.abspath(__file__))
+    for p in (os.path.join(here, "..", "..", "ci", "overlay-aliases.py"), "/src/ci/overlay-aliases.py"):
+        if os.path.exists(p):
+            spec = importlib.util.spec_from_file_location("overlay_aliases", p)
+            ALIASES = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(ALIASES)
+            return
+    raise SystemExit("ci/overlay-aliases.py not found")
+
+
+# --------------------------------------------------------------------------- the model (independent of horcrux-update-policy)
+
+def vcmp(a, b):
+    r = run(["python3", "-c", "import sys;from portage.versions import vercmp;print(vercmp(sys.argv[1],sys.argv[2]))", a, b])
+    return int(r.stdout.strip())
+
+
+def kind(v):
+    if re.search(r"_(pre|p)\d", v):
+        return "daily"
+    if re.search(r"_(alpha|beta|rc)\d*", v):
+        return "testing"
+    return "stable"
+
+
+def series(v):
+    n = re.match(r"^(\d+)\.(\d+)", v)
+    return (0, int(n.group(2))) if n.group(1) == "0" else (int(n.group(1)),)
+
+
+ON_TRACK = {"stable": {"stable"}, "testing": {"stable", "testing"}, "daily": {"stable", "testing", "daily"}}
+
+
+def expect_target(inst, real, track, updates):
+    if updates == "none":
+        return None
+    cand = [v for v in real if kind(v) in ON_TRACK[track] and vcmp(v, inst) > 0
+            and (updates == "all" or series(v) == series(inst))]
+    best = None
+    for v in cand:
+        if best is None or vcmp(v, best) > 0:
+            best = v
+    return best
+
+
+# --------------------------------------------------------------------------- the machine
+
+def setup():
+    for d in (HX, IMG):
+        shutil.rmtree(d, ignore_errors=True)
+    shutil.rmtree("/var/db/repos/patronus", ignore_errors=True)
+    shutil.copytree(OVERLAY, HX, ignore=shutil.ignore_patterns(".git"))
+    os.makedirs("/etc/portage/repos.conf", exist_ok=True)
+    for f in os.listdir("/etc/portage/repos.conf"):
+        if f.startswith(("horcrux", "patronus")):
+            os.unlink("/etc/portage/repos.conf/" + f)
+    open("/etc/portage/repos.conf/horcrux.conf", "w").write(f"[horcrux]\nlocation = {HX}\nauto-sync = no\npriority = 50\n")
+    with open("/etc/portage/make.conf", "a") as f:
+        f.write('\nFEATURES="-sandbox -usersandbox -ipc-sandbox -network-sandbox -pid-sandbox -news"\nACCEPT_KEYWORDS="amd64"\nPORTAGE_ELOG_CLASSES=""\n')
+    for d in ("/etc/portage/package.mask", "/etc/portage/package.accept_keywords", "/var/lib/portage"):
+        os.makedirs(d, exist_ok=True)
+    for f in os.listdir("/etc/portage/package.mask"):
+        if f.startswith(("horcrux", "patronus")):
+            os.unlink("/etc/portage/package.mask/" + f)
+    chmod = run(["chmod", "-R", "a+rX", HX])
+    assert chmod.returncode == 0
+
+
+def pkgdir(pkg):
+    return os.path.join(HX, pkg)
+
+
+def overlay_files(pkg):
+    cat, pn = pkg.split("/")
+    out = {}
+    d = pkgdir(pkg)
+    for f in os.listdir(d) if os.path.isdir(d) else []:
+        m = re.match(rf"^{re.escape(pn)}-([0-9].*)\.ebuild$", f)
+        if m:
+            out[m.group(1)] = os.path.join(d, f)
+    return out
+
+
+def stub_text(pkg, v):
+    """what an image merged for version v: IUSE/REQUIRED_USE/KEYWORDS of the build, no dependencies, an empty install"""
+    files = overlay_files(pkg)
+    src = open(files[v]).read() if v in files else None
+    if src is None and REPO:
+        src = ALIASES.last_text(REPO, pkg, v)
+    if src is None:  # a build with no trace left: the newest real ebuild stands in for it
+        real = [p for p in files.values() if not ALIASES.is_alias(open(p).read())]
+        src = open(sorted(real)[-1]).read()
+    a = ALIASES._assignments(src)
+    keep = "".join(a[k] for k in ("IUSE", "REQUIRED_USE", "KEYWORDS", "SLOT") if k in a)
+    return 'EAPI=8\nDESCRIPTION="stub of an image build"\n' + keep + 'S="${WORKDIR}"\nsrc_unpack() { :; }\nsrc_install() { dodir /usr/share/hxstub; }\n'
+
+
+def ever_published(pkg, v):
+    if v in overlay_files(pkg):
+        return True
+    return bool(REPO and ALIASES.has_history(REPO) and v in ALIASES.history_versions(REPO, pkg))
+
+
+def install_state(v):
+    """merge version v of the packages that had it from a repository that is gone afterwards (an image's own repository)"""
+    global STATE_PKGS
+    STATE_PKGS = [p for p in PKGS if ever_published(p, v) or v == "0.1.0"]
+    run(["bash", "-c", "emerge -C app-emulation/horcrux-bin sys-apps/horcrux-release >/dev/null 2>&1; : > /var/lib/portage/world; "
+                       "rm -f /etc/portage/package.mask/horcrux-update-policy"])
+    shutil.rmtree(IMG, ignore_errors=True)
+    for pkg in STATE_PKGS:
+        cat, pn = pkg.split("/")
+        d = f"{IMG}/{pkg}"
+        os.makedirs(d, exist_ok=True)
+        open(f"{d}/{pn}-{v}.ebuild", "w").write(stub_text(pkg, v))
+    os.makedirs(IMG + "/profiles", exist_ok=True)
+    os.makedirs(IMG + "/metadata", exist_ok=True)
+    open(IMG + "/profiles/repo_name", "w").write("hx-image\n")
+    open(IMG + "/profiles/categories", "w").write("app-emulation\nsys-apps\n")
+    open(IMG + "/metadata/layout.conf", "w").write("masters = gentoo\nthin-manifests = true\n")
+    run(["chmod", "-R", "a+rX", IMG])
+    open("/etc/portage/repos.conf/hx-image.conf", "w").write(f"[hx-image]\nlocation = {IMG}\nauto-sync = no\npriority = 10\n")
+    for pkg in STATE_PKGS:
+        r = run(["emerge", "-1", "--nodeps", "--usepkg=n", "--getbinpkg=n", f"={pkg}-{v}::hx-image"])
+        if r.returncode:
+            raise SystemExit(f"cannot merge the stub {pkg}-{v}: {r.stdout[-400:]}{r.stderr[-400:]}")
+    os.unlink("/etc/portage/repos.conf/hx-image.conf")
+    shutil.rmtree(IMG, ignore_errors=True)
+    open("/var/lib/portage/world", "w").write("\n".join(STATE_PKGS) + "\n")
+
+
+def plan():
+    r = run(["emerge", "-pv", "--color=n", "--usepkg=n", "--getbinpkg=n", "--update", "--newuse", "--changed-use", "--deep", "--with-bdeps=y",
+             "--nodeps", "@world"])
+    return r.returncode, r.stdout + r.stderr
+
+
+FAILS = []
+CASES = []
+STATE_PKGS = list(PKGS)   # the packages the current installed state has (an old build may exist for the manager only)
+
+
+def check(label, v, track, updates, real):
+    env = {"HX_UP_POLICY_JSON": json.dumps({"track": track, "updates": updates}), "HX_UP_REPO": HX}
+    r = run([POLICY, "apply"], env=env)
+    if r.returncode:
+        FAILS.append(label)
+        print(f"FAIL {label}: horcrux-update-policy apply failed: {r.stdout[-300:]}{r.stderr[-300:]}")
+        return
+    rc, out = plan()
+    want = expect_target(v, real, track, updates)
+    bad = []
+    if rc != 0:
+        bad.append(f"emerge exited {rc}")
+    m = SPEC_PROBLEM.search(out)
+    if m:
+        bad.append(f"Portage reports a problem ({m.group(0)})")
+    for pkg in STATE_PKGS:
+        pn = pkg.split("/")[1]
+        lines = [ln for ln in out.splitlines() if re.match(rf"^\[(ebuild|binary)[^\]]*\]\s+{re.escape(pkg)}-[0-9]", ln)]
+        if want is None:
+            if lines:
+                bad.append(f"nothing is allowed but Portage plans {lines[0][:110]}")
+        else:
+            if not lines or f"{pn}-{want}" not in lines[0].split("::")[0] or not re.match(r"^\[(ebuild|binary)\s+[^\]]*U", lines[0]):
+                bad.append(f"expected an update of {pn} to {want}, plan: {lines[0][:110] if lines else 'nothing'}")
+            if any(re.match(r"^\[(ebuild|binary)[^\]]*D", ln) for ln in lines):
+                bad.append("Portage plans a DOWNGRADE")
+        if any(re.match(r"^\[(ebuild|binary)[^\]]*D", ln) for ln in lines):
+            bad.append(f"Portage plans a DOWNGRADE of {pn}: {lines[0][:110]}")
+    CASES.append({"case": label, "ok": not bad, "want": want, "problems": bad})
+    if bad:
+        FAILS.append(label)
+        print(f"FAIL {label}: " + "; ".join(sorted(set(bad))))
+    else:
+        print(f"ok   {label} -> {('update to ' + want) if want else 'no change'}", flush=True)
+
+
+def main():
+    load_aliases()
+    setup()
+    files = overlay_files(PKGS[0])
+    real = sorted((v for v, p in files.items() if not ALIASES.is_alias(open(p).read()) and not v.startswith("9999")), key=lambda x: __import__("functools").cmp_to_key(vcmp)(x))
+    real_dailies = [v for v in real if kind(v) == "daily"]
+    ever = set(files)
+    if REPO and ALIASES.has_history(REPO):
+        ever |= ALIASES.history_versions(REPO, PKGS[0])
+    pruned = sorted((v for v in ever if v not in real and v != "0.1.0"), key=lambda x: __import__("functools").cmp_to_key(vcmp)(x))
+    if not real:
+        raise SystemExit("the overlay has no real horcrux-bin ebuild")
+    states = []
+    if pruned:
+        states += [("pruned newest", pruned[-1]), ("pruned oldest", pruned[0])]
+        if not QUICK and len(pruned) > 2:
+            states.append(("pruned middle", pruned[len(pruned) // 2]))
+    # the shipped state of a published image: a build that exists only as the version string of the image (the newest pruned one if any)
+    states.append(("template 0.1.0", "0.1.0"))
+    if real_dailies:
+        states.append(("newest daily", real_dailies[-1]))
+        if not QUICK and len(real_dailies) > 1:
+            states.append(("oldest kept daily", real_dailies[0]))
+    settings = [("stable", "in-series"), ("testing", "in-series"), ("daily", "all")] if QUICK else \
+        [(t, u) for t in ("stable", "testing", "daily") for u in ("in-series", "all", "none")]
+    for name, v in states:
+        install_state(v)
+        for track, updates in settings:
+            check(f"[{name} {v}] {track}/{updates}", v, track, updates, real)
+    # a change of track: the system follows daily, its build is pruned later, then it moves to stable or testing and back
+    if pruned:
+        v = pruned[-1]
+        install_state(v)
+        for a, b in (("daily", "stable"), ("daily", "testing"), ("stable", "daily"), ("testing", "stable")):
+            check(f"[pruned newest {v}] track change {a} -> {b}: before", v, a, "in-series", real)
+            check(f"[pruned newest {v}] track change {a} -> {b}: after", v, b, "in-series", real)
+    print(json.dumps({"cases": len(CASES), "failed": len(FAILS), "pruned_states": len(pruned), "real": real[-4:]}))
+    if FAILS:
+        print(f"FAIL overlay-resolves: {len(FAILS)} of {len(CASES)} cases")
+        return 1
+    print(f"PASS overlay-resolves: {len(CASES)} cases, a plain world update resolves from every build ever published")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

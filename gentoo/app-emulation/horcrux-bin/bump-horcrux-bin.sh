@@ -7,7 +7,7 @@
 # time of the tarball (default now). KEYWORDS are the template's; channels are decided on the machine (sys-apps/horcrux-repo-config: horcrux-channel).
 # A RELEASE is horcrux-bin-X.Y.Z.ebuild whose tarball is the one the vX.Y.Z release publishes (horcrux-manager-vX.Y.Z-<arch>.tar.zst).
 # Both copy horcrux-bin-0.1.0.ebuild (the template, also the lowest-version fallback of image builds from a local tarball), fill in the
-# tarball checksums and prune: all but the newest N (default 3) dailies, all but the newest 2 releases. Idempotent: when the newest daily
+# tarball checksums and prune: all but the newest N (default 3) dailies, all but the newest 2 releases become ALIAS ebuilds (never deleted). Idempotent: when the newest daily
 # already carries these checksums nothing changes (exit 0, prints "unchanged <file>"). A version not newer than the newest existing one is
 # refused (exit 2): Portage versions only go up, an older one would be invisible to `emerge -u`.
 # Also cuts sys-apps/horcrux-release (os-release VERSION/BUILD_ID) with the same version.
@@ -27,6 +27,8 @@ while [ $# -gt 0 ]; do
 done
 relkit=""; for c in "$dir/relkit.py" "$dir/../../../ci/relkit.py" "$(dirname "$0")/../../../ci/relkit.py"; do [ -f "$c" ] && { relkit=$c; break; }; done
 [ -n "$relkit" ] || { echo "ci/relkit.py not found" >&2; exit 66; }
+aliaser=""; for c in "$dir/overlay-aliases.py" "$(dirname "$relkit")/overlay-aliases.py" "$dir/../../../ci/overlay-aliases.py" "$(dirname "$0")/../../../ci/overlay-aliases.py"; do [ -f "$c" ] && { aliaser=$c; break; }; done
+[ -n "$aliaser" ] || { echo "ci/overlay-aliases.py not found" >&2; exit 66; }
 vcmp() { python3 -I "$relkit" vercmp "$1" "$2"; }
 for h in "$sx" "$sa"; do [ -z "$h" ] || [ "${#h}" = 64 ] || { echo "sha256 must be 64 hex digits" >&2; exit 64; }; done
 tmpl="$dir/horcrux-bin-0.1.0.ebuild"
@@ -64,12 +66,16 @@ if [ -n "$newest" ] && [ "$(vcmp "$pv" "$newest")" != 1 ]; then echo "version $p
 out="$dir/horcrux-bin-$pv.ebuild"
 fill "$tmpl" > "$out"
 echo "created $out"
-prune() { # dir pkg: keep N dailies, 2 releases
+# A pruned build is NEVER deleted: it becomes an alias (ci/overlay-aliases.py), the identity of the build with no source and no phases. A machine
+# that was installed or updated to it keeps a visible ebuild, so a plain `emerge -uUND @world` does not plan a downgrade to the 0.1.0 template or stop
+# with "masked or don't exist" (2026-12-27). Aliases do not count as dailies/releases here.
+prune() { # dir pkg: keep N dailies, 2 releases, the rest become aliases
   local d=$1 p=$2 n_d=0 n_r=0 v
   for v in $(versions "$d" "$p"); do
+    grep -q '^# horcrux-alias' "$d/$p-$v.ebuild" && continue
     case "$v" in
-      *_pre[0-9]*|*_p[0-9]*) n_d=$((n_d+1)); [ "$n_d" -le "$keep" ] || rm -v "$d/$p-$v.ebuild";;
-      *) n_r=$((n_r+1)); [ "$n_r" -le 2 ] || rm -v "$d/$p-$v.ebuild";;
+      *_pre[0-9]*|*_p[0-9]*) n_d=$((n_d+1)); [ "$n_d" -le "$keep" ] || python3 -I "$aliaser" convert "$d/$p-$v.ebuild";;
+      *) n_r=$((n_r+1)); [ "$n_r" -le 2 ] || python3 -I "$aliaser" convert "$d/$p-$v.ebuild";;
     esac
   done
 }

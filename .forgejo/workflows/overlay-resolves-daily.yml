@@ -1,0 +1,58 @@
+name: Overlay resolves (plan only, daily)
+
+# A plain `emerge -pvuUND @world` must resolve on a machine installed from ANY build the overlay ever published, on every track and update
+# setting, and after a change of track: never a downgrade, never "masked or don't exist" (2026-12-27: the installed build of the published
+# server image had been pruned from the overlay and the plain update planned a DOWNGRADE of the manager and os-release to the 0.1.0 template).
+# Real Portage in a throw-away container, nothing is built or downloaded: the installed build is a stub merged from a repository that is deleted
+# afterwards, the real horcrux-update-policy writes the mask, only `emerge -p` runs (tools/update-policy-proof/overlay_resolves.py).
+# Two overlays are tested: the one that is PUBLISHED (a fresh clone of github.com/CanuteTheGreat/horcrux-overlay, what machines really sync)
+# and gentoo/ of main. Schedule + manual only; every push runs the unit tests and the alias gate of ci.yml (ci/test_overlay_aliases.py, overlay-aliases.py check).
+on:
+  schedule:
+    - cron: '47 6 * * *'
+  workflow_dispatch:
+
+concurrency:
+  group: overlay-resolves-daily
+  cancel-in-progress: false
+
+jobs:
+  resolves:
+    name: Plain world update resolves from every published build (${{ matrix.which }})
+    runs-on: linux-cross-x86_64
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        which: [published-overlay, main-tree]
+    env:
+      BASE_IMAGE: git.canutethegreat.com/canutethegreat/patronus-ci-base:latest   # any image with a Portage tree and python3 + portage
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+      - name: The overlay under test
+        run: |
+          set -eu
+          rm -rf /tmp/ovl
+          if [ '${{ matrix.which }}' = published-overlay ]; then
+            git clone -q https://github.com/CanuteTheGreat/horcrux-overlay.git /tmp/ovl
+            echo "published overlay tip: $(git -C /tmp/ovl rev-parse --short HEAD) ($(git -C /tmp/ovl log -1 --format=%cd --date=iso))"
+            echo "HIST=/tmp/ovl" >> "$GITHUB_ENV"
+          else
+            mkdir -p /tmp/ovl && cp -a gentoo/. /tmp/ovl/
+            echo "HIST=$PWD" >> "$GITHUB_ENV"
+          fi
+      - name: Every installed build x every track and setting, and the changes of track (plan only)
+        run: |
+          set -eu
+          docker pull -q "$BASE_IMAGE" >/dev/null
+          cid=$(docker create --memory 4g --cpus 2 "$BASE_IMAGE" sleep infinity)
+          trap 'docker rm -fv "$cid" >/dev/null 2>&1 || true' EXIT
+          docker start "$cid" >/dev/null
+          docker exec "$cid" mkdir -p /src /ov /hist
+          tar cf - tools/update-policy-proof ci/overlay-aliases.py gentoo/sys-apps/horcrux-autoupdate/files | docker cp - "$cid":/src
+          docker cp /tmp/ovl/. "$cid":/ov
+          docker cp "$HIST/." "$cid":/hist
+          docker exec "$cid" bash -c 'git config --global --add safe.directory /hist; chmod -R a+rX /ov /src; python3 /src/tools/update-policy-proof/overlay_resolves.py /src/gentoo/sys-apps/horcrux-autoupdate/files /ov --repo /hist'
