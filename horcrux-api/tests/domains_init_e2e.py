@@ -28,8 +28,23 @@ def call(method, path, body=None, ok=(200, 201, 202, 204)):
         return status, text
 
 
+def diagnose():
+    """Why does the service not run? Printed on every failure: the binary's own start-up output, its libraries, the init's view."""
+    out = ["---- diagnosis (INIT=%s)" % INIT]
+    for c in ("uname -r; . /etc/os-release; echo $PRETTY_NAME; ldd --version | head -1",
+              "ldd /usr/bin/horcrux-api 2>&1 | grep -i 'not found'; echo ldd-missing-done",
+              "timeout 5 /usr/bin/horcrux-api 2>&1 | head -15",
+              "systemctl status horcrux-api --no-pager -l 2>&1 | head -30; journalctl -u horcrux-api --no-pager -n 40 2>&1" if INIT == "systemd"
+              else "rc-service horcrux-api status 2>&1; rc-status 2>&1 | head -20; ls -la /run/horcrux-api.pid 2>&1; tail -n 40 /var/log/horcrux/*.log 2>&1",
+              "ps -eo pid,args | grep [h]orcrux | head"):
+        r = sh(c)
+        out.append("$ " + c + "\n" + r.stdout + r.stderr)
+    print("\n".join(out), flush=True)
+
+
 def check(cond, what):
     if not cond:
+        diagnose()
         raise SystemExit("FAIL " + what)
     print("ok -", what, flush=True)
 

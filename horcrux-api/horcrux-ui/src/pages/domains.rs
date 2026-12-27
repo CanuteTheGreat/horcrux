@@ -285,8 +285,8 @@ pub fn DomainsPage() -> impl IntoView {
                     <div class="form-group"><label for="dom-text">"Label text"</label>
                         <input id="dom-text" type="text" maxlength="24" placeholder="class default" prop:value=text on:input=move |ev| set_text.set(event_target_value(&ev))/></div>
                     <div class="form-group"><label for="dom-zone">"Network zone"</label>
-                        <input id="dom-zone" type="text" maxlength="8" pattern="[a-z0-9]{1,8}" placeholder="class default (none = no network)" prop:value=zone prop:disabled=move || class.get() == "vault" on:input=move |ev| set_zone.set(event_target_value(&ev))/>
-                        <small class="form-help">{move || if class.get() == "vault" { "A vault has no network device.".to_string() } else { "Zone: none, or 1 to 8 lower-case letters and digits. The bridge hxz-<zone> must exist when the domain starts.".to_string() }}</small></div>
+                        <input id="dom-zone" type="text" maxlength="8" pattern="[a-z0-9]{1,8}" placeholder="class default" prop:value=zone prop:disabled=move || class.get() == "vault" on:input=move |ev| set_zone.set(event_target_value(&ev))/>
+                        <small class="form-help">{move || if class.get() == "vault" { "A vault has no network device.".to_string() } else { "Empty = the class default. none = no network device; otherwise 1 to 8 lower-case letters and digits. The bridge hxz-<zone> must exist when the domain starts.".to_string() }}</small></div>
                     <div class="form-group"><label for="dom-mem">"Memory (MB)"</label>
                         <input id="dom-mem" type="number" min="128" prop:value=mem on:input=move |ev| set_mem.set(event_target_value(&ev))/></div>
                     <div class="form-group"><label for="dom-cpus">"CPUs"</label>
@@ -318,7 +318,7 @@ pub fn DomainsPage() -> impl IntoView {
                                 act(format!("Template {n} updated"), Box::pin(async move { api::post_json::<Template, _>(&format!("/domains/templates/{n}/update"), &req).await.map(|_| ()) }))
                             }>
                                 <div class="form-group"><label>"New version from image path"
-                                    <input class="tpl-update-src" type="text" required placeholder="/var/lib/images/debian-v2.qcow2" prop:value=src on:input=move |ev| set_src.set(event_target_value(&ev))/></label></div>
+                                    <input class="tpl-update-src" type="text" required placeholder="/path/image.qcow2" prop:value=src on:input=move |ev| set_src.set(event_target_value(&ev))/></label></div>
                                 <button type="submit" disabled=move || busy.get()>"Update"</button>
                             </form>
                         </li>
@@ -329,7 +329,7 @@ pub fn DomainsPage() -> impl IntoView {
                     <div class="form-group"><label for="tpl-name">"Name"</label>
                         <input id="tpl-name" type="text" required maxlength="31" pattern="[a-z0-9][a-z0-9\\-]*" prop:value=t_name on:input=move |ev| set_t_name.set(event_target_value(&ev))/></div>
                     <div class="form-group"><label for="tpl-src">"Image path on this node (qcow2 or raw)"</label>
-                        <input id="tpl-src" type="text" required placeholder="/var/lib/images/debian.qcow2" prop:value=t_src on:input=move |ev| set_t_src.set(event_target_value(&ev))/></div>
+                        <input id="tpl-src" type="text" required placeholder="/path/image.qcow2" prop:value=t_src on:input=move |ev| set_t_src.set(event_target_value(&ev))/></div>
                     <button type="submit" id="tpl-add-btn" disabled=move || busy.get()>"Add template"</button>
                 </form>
             </section>

@@ -102,6 +102,15 @@ def run(browser, scheme, width, state):
             .filter(e => e.getBoundingClientRect().width < 44 || e.getBoundingClientRect().height < 44).length""")
         assert small == 0, f"{small} action targets under 44 px"
 
+    # no placeholder is cut off by its field (the UX crawl fails the page otherwise); the rule itself is in the hint below the field
+    cut = page.evaluate("""() => [...document.querySelectorAll('input[placeholder]')].filter(i => i.offsetParent !== null).map(i => {
+        const cs = getComputedStyle(i), c = document.createElement('canvas').getContext('2d');
+        c.font = cs.fontStyle + ' ' + cs.fontWeight + ' ' + cs.fontSize + ' ' + cs.fontFamily;
+        const room = i.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
+        return [i.id || i.className, i.placeholder, c.measureText(i.placeholder).width, room];
+    }).filter(x => x[2] > x[3])""")
+    assert not cut, f"placeholders cut off by their field: {cut}"
+
     # create form: a vault cannot be given a zone; the request carries exactly what was chosen
     page.fill("#dom-name", "bank")
     page.select_option("#dom-class", "vault")
@@ -144,7 +153,7 @@ def main():
     with sync_playwright() as p:
         browser = p.chromium.launch()
         for scheme in ("light", "dark"):
-            for width in (1280, 375):
+            for width in (1280, 375, 320):
                 run(browser, scheme, width, state)
         browser.close()
     print("ok - domains page: labels with text, vault without network, unverified, create, relabel; phone width; light and dark")
