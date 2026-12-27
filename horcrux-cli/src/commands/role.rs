@@ -376,12 +376,24 @@ fn migrate(cmd: &MigrateCommands) -> Result<()> {
             finish(eng.apply(&r.id), &r.id)
         }
         MigrateCommands::Resume { id } => {
-            let (mut eng, id) = migrate_engine(id)?;
+            let p = Probe::real();
+            let id = pick(&p, id)?;
+            if goes_back(&p, &id) {
+                let mut eng = back_engine();
+                return finish(eng.resume(&id), &id);
+            }
+            let mut eng = migrate_engine(&id)?;
             finish(eng.resume(&id), &id)
         }
         MigrateCommands::Rollback { id } => {
-            let (mut eng, id) = migrate_engine(id)?;
-            let st = eng.rollback(&id).context("rollback")?;
+            let p = Probe::real();
+            let id = pick(&p, id)?;
+            let st = if goes_back(&p, &id) {
+                back_engine().rollback(&id)
+            } else {
+                migrate_engine(&id)?.rollback(&id)
+            }
+            .context("rollback")?;
             println!("{}: {:?}", st.id, st.phase);
             Ok(())
         }
@@ -435,17 +447,30 @@ fn migrate(cmd: &MigrateCommands) -> Result<()> {
 }
 
 type MigrateEngine = Engine<Migrate<Sh, gather::SqliteDb, ManifestOnly>>;
+type BackEngine = Engine<Unmigrate<Sh, gather::SqliteDb, ManifestOnly>>;
 
-fn migrate_engine(id: &Option<String>) -> Result<(MigrateEngine, String)> {
+fn goes_back(p: &Probe, id: &str) -> bool {
+    state::load(&state_dir(p), id).is_ok_and(|s| s.to == "server")
+}
+
+fn back_engine() -> BackEngine {
     let p = Probe::real();
-    let id = pick(&p, id)?;
+    let db = gather::SqliteDb {
+        path: gather::DB_PATH.into(),
+        probe: Probe::real(),
+    };
+    Engine::new(state_dir(&p), Unmigrate::new("/", Sh, db, ManifestOnly), p)
+}
+
+fn migrate_engine(id: &str) -> Result<MigrateEngine> {
+    let p = Probe::real();
     let db = gather::SqliteDb {
         path: gather::DB_PATH.into(),
         probe: Probe::real(),
     };
     let inv = db.inventory().map_err(|e| anyhow::anyhow!(e))?;
-    // the choices were saved in the manifest by the first run; resume and rollback do not re-read them
-    let saved = state::dir_for(&state_dir(&p), &id).join("choices.json");
+    // the choices were saved with the run by `start`: a resume after a power cut must not turn them into the defaults
+    let saved = state::dir_for(&state_dir(&p), id).join("choices.json");
     let ch: Vec<manifest::Choice> =
         serde_json::from_str(&std::fs::read_to_string(&saved).with_context(|| {
             format!(
@@ -461,12 +486,9 @@ fn migrate_engine(id: &Option<String>) -> Result<(MigrateEngine, String)> {
         },
         &p,
     )?;
-    Ok((
-        Engine::new(
-            state_dir(&p),
-            Migrate::new("/", Sh, db, ManifestOnly, inv, ch, cfg),
-            p,
-        ),
-        id,
+    Ok(Engine::new(
+        state_dir(&p),
+        Migrate::new("/", Sh, db, ManifestOnly, inv, ch, cfg),
+        p,
     ))
 }

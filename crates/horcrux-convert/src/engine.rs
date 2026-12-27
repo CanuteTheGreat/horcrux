@@ -213,6 +213,21 @@ impl<A: Adapter> Engine<A> {
         Ok(())
     }
 
+    /// Test hook for power-cut tests in a real (nested) machine: with `HX_CONVERT_PAUSE=before:<stage>` or `after:<stage>` the
+    /// engine writes `paused-<when>-<stage>` into the run's state directory and then waits, so a test can kill the machine at that
+    /// exact point. Inert when the variable is not set.
+    fn pause_hook(&self, st: &State, when: &str, stage: &str) {
+        if std::env::var("HX_CONVERT_PAUSE").ok().as_deref() == Some(&format!("{when}:{stage}")) {
+            let _ = std::fs::write(
+                state::dir_for(&self.base, &st.id).join(format!("paused-{when}-{stage}")),
+                "",
+            );
+            loop {
+                std::thread::sleep(std::time::Duration::from_secs(3600));
+            }
+        }
+    }
+
     fn run(&mut self, mut st: State) -> Result<State, EngineError> {
         let reboot_after = self.adapter.reboot_after();
         let was_awaiting = st.phase == Phase::AwaitingReboot;
@@ -236,6 +251,7 @@ impl<A: Adapter> Engine<A> {
                 _ => Phase::Apply,
             };
             self.set_stage(&mut st, &name, StageStatus::Running)?;
+            self.pause_hook(&st, "before", &name);
             let r = {
                 let mut ctx = StageCtx { state: &mut st };
                 match name.as_str() {
@@ -253,6 +269,7 @@ impl<A: Adapter> Engine<A> {
                 return Err(EngineError::Stage { stage: name, msg });
             }
             self.set_stage(&mut st, &name, StageStatus::Done)?;
+            self.pause_hook(&st, "after", &name);
             if reboot_after.as_deref() == Some(name.as_str()) && !was_awaiting {
                 st.phase = Phase::AwaitingReboot;
                 st.reboot_needed = true;
