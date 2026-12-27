@@ -79,6 +79,11 @@ enum UpdatesCommands {
 
 #[derive(Subcommand)]
 enum Commands {
+    /// Manage named backup directories on this host
+    Datastore {
+        #[command(subcommand)]
+        command: commands::datastore::Action,
+    },
     /// Install Ceph, choose and upgrade its release
     Ceph {
         #[command(subcommand)]
@@ -1557,6 +1562,9 @@ async fn main() -> Result<()> {
 
     // Execute command
     match cli.command {
+        Commands::Datastore { command } => {
+            commands::datastore::run(command, &api_client, &cli.output).await?
+        }
         Commands::Ceph { command } => {
             commands::platform::handle_ceph(command, &api_client, &cli.output).await?
         }
