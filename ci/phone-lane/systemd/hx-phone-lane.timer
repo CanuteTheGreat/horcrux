@@ -1,0 +1,10 @@
+[Unit]
+Description=Horcrux Console real-phone lane, every 10 minutes (one run at a time; a busy phone just waits)
+
+[Timer]
+OnBootSec=5min
+OnUnitInactiveSec=10min
+RandomizedDelaySec=60
+
+[Install]
+WantedBy=timers.target

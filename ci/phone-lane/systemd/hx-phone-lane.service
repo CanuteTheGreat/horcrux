@@ -1,0 +1,8 @@
+[Unit]
+Description=Horcrux Console real-phone lane (builds on rw-man, drives the test phone; waits when it is busy or missing)
+
+[Service]
+Type=oneshot
+ExecStart=%h/.ctg/scripts/hx-phone-lane tick
+TimeoutStartSec=6h
+Nice=10
