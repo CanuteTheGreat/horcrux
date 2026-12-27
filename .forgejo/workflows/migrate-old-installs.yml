@@ -46,6 +46,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         if: ${{ github.event.inputs.only == '' || github.event.inputs.only == matrix.name }}
+      - name: Job stall guard
+        if: ${{ github.event.inputs.only == '' || github.event.inputs.only == matrix.name }}
+        run: bash "$GITHUB_WORKSPACE/ci/job-stall-guard.sh" start
       - name: Host deps
         if: ${{ github.event.inputs.only == '' || github.event.inputs.only == matrix.name }}
         run: |
@@ -73,6 +76,9 @@ jobs:
               print("RESULT: pass" if r.get("ok") else "RESULT: FAIL first fatal: " + str(bad[0]["step"] if bad else r.get("error")))
           PY
           exit 0
+      - name: Job stall guard report
+        if: always()
+        run: bash "$GITHUB_WORKSPACE/ci/job-stall-guard.sh" report
       - uses: actions/upload-artifact@v3
         if: always()
         with:
