@@ -14,7 +14,7 @@
  "pillars": [
   {
    "title": "Verified from the first byte",
-   "today": "Every published ISO, checksum, SBOM and evidence file has a detached OpenPGP signature, and CI refuses to publish what it cannot sign and verify. Binhost packages are signed. UEFI Secure Boot works on x86_64 with our own signing key (shim, signed GRUB, kernel and modules; one-time key enrollment).",
+   "today": "Every published ISO, checksum, SBOM and evidence file has a detached OpenPGP signature, and CI refuses to publish what it cannot sign and verify. Binhost packages are signed. UEFI Secure Boot works on x86_64 and aarch64 with our own signing key (shim, signed GRUB, kernel and modules; one-time key enrollment; tested in virtual machines only).",
    "goal": "Reproducible-build checks and measured boot with TPM-bound disk unlock."
   },
   {
