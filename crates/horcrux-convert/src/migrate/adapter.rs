@@ -94,15 +94,6 @@ impl<R: Runner, D: Db, B: DomainBackend> Migrate<R, D, B> {
     fn p(&self) -> Probe {
         Probe::new(&self.root)
     }
-    fn api(&mut self, verb: &str) {
-        // the API keeps guests in memory: it is stopped while the database is edited and started again after. Guests keep running.
-        let systemd = self.p().exists("/run/systemd/system");
-        let _ = if systemd {
-            self.runner.run(&["systemctl", verb, "horcrux-api"])
-        } else {
-            self.runner.run(&["rc-service", "horcrux-api", verb])
-        };
-    }
     fn manifest(&self) -> Result<Manifest, String> {
         manifest::load(&self.p()).ok_or("no migration manifest")?
     }
@@ -216,10 +207,7 @@ impl<R: Runner, D: Db, B: DomainBackend> Adapter for Migrate<R, D, B> {
                         dir.join(format!("manifest.{}.json", m.id)),
                     );
                 }
-                self.api("stop");
-                let inv = self.db.inventory();
-                self.api("start");
-                let inv = inv?;
+                let inv = self.db.inventory()?; // read only: the API keeps running
                 let digest = self.db.guest_digest()?;
                 let mut guests = vec![];
                 for g in &inv.guests {
@@ -375,6 +363,15 @@ impl<R: Runner, D: Db, B: DomainBackend> Unmigrate<R, D, B> {
     fn manifest(&self) -> Result<Manifest, String> {
         manifest::load(&self.p()).ok_or("this machine was not migrated (no manifest)")?
     }
+    fn api(&mut self, verb: &str) {
+        // the API keeps guests in memory: it is stopped while the database is edited and started again after. Guests keep running.
+        let systemd = self.p().exists("/run/systemd/system");
+        let _ = if systemd {
+            self.runner.run(&["systemctl", verb, "horcrux-api"])
+        } else {
+            self.runner.run(&["rc-service", "horcrux-api", verb])
+        };
+    }
 }
 
 impl<R: Runner, D: Db, B: DomainBackend> Adapter for Unmigrate<R, D, B> {
@@ -445,14 +442,30 @@ impl<R: Runner, D: Db, B: DomainBackend> Adapter for Unmigrate<R, D, B> {
         let mut m = self.manifest()?;
         match stage {
             "restore-nets" => {
+                // the API keeps guests in memory: it is stopped while their network cards are written back (running guests are not touched)
+                let any = m.guests.iter().any(|g| g.nics_moved);
+                if any {
+                    self.api("stop");
+                }
+                let mut r = Ok(());
                 for i in 0..m.guests.len() {
                     if m.guests[i].nics_moved {
-                        self.db.set_nets(&m.guests[i].id, &m.guests[i].orig_nets)?;
-                        m.guests[i].nics_moved = false;
-                        manifest::save(&self.p(), &m)?;
+                        r = self
+                            .db
+                            .set_nets(&m.guests[i].id, &m.guests[i].orig_nets)
+                            .and_then(|_| {
+                                m.guests[i].nics_moved = false;
+                                manifest::save(&self.p(), &m)
+                            });
+                        if r.is_err() {
+                            break;
+                        }
                     }
                 }
-                Ok(())
+                if any {
+                    self.api("start");
+                }
+                r
             }
             "unadopt" => {
                 for i in 0..m.guests.len() {

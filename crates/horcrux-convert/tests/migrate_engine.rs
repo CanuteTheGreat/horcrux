@@ -119,7 +119,7 @@ fn make_db(path: &Path) {
             "CREATE TABLE config_objects (kind TEXT, id TEXT, data TEXT, PRIMARY KEY(kind,id))",
             "CREATE TABLE users (id TEXT PRIMARY KEY, username TEXT)",
             "INSERT INTO users VALUES ('u1','admin'),('u2','bob')",
-            "INSERT INTO config_objects VALUES ('backup_job','j1','{}'),('firewall_rule','r1','{}'),('firewall_rule','r2','{}')",
+            "INSERT INTO config_objects VALUES ('storage_pool','p1','{\"id\":\"local\",\"pool_type\":\"Directory\",\"path\":\"/var/lib/horcrux/vms\"}'),('storage_pool','p2','{\"id\":\"nas\",\"pool_type\":\"Nfs\",\"path\":\"10.0.0.5:/x\"}'),('storage_pool','p3','{\"id\":\"old\",\"path\":\"/srv/old\"}'),('backup_job','j1','{}'),('firewall_rule','r1','{}'),('firewall_rule','r2','{}')",
             "INSERT INTO vms VALUES ('100','web','qemu',2048,2,20,'running','x86_64','[{\"path\":\"/var/lib/horcrux/vms/100.qcow2\",\"size_gb\":20}]','{}','{\"nets\":[{\"bridge\":\"vmbr0\",\"mac\":\"52:54:00:aa:00:01\"}]}')",
             "INSERT INTO vms VALUES ('101','db','qemu',4096,4,40,'running','x86_64','[{\"path\":\"/var/lib/horcrux/vms/101.qcow2\",\"size_gb\":40}]','{}','{\"nets\":[{\"bridge\":\"vmbr0\",\"mac\":\"52:54:00:aa:00:02\",\"vlan\":20}]}')",
             "INSERT INTO vms VALUES ('102','tv','qemu',1024,1,8,'stopped','x86_64','[]','{}','{\"nets\":[]}')",
@@ -481,7 +481,14 @@ fn database_calls_work_inside_a_running_tokio_runtime() {
     let h = host();
     rt().block_on(async {
         let d = db_of(&h);
-        assert_eq!(d.inventory().unwrap().guests.len(), 3);
+        let inv = d.inventory().unwrap();
+        assert_eq!(inv.guests.len(), 3);
+        let kinds: Vec<(&str, &str)> = inv
+            .pools
+            .iter()
+            .map(|p| (p.id.as_str(), p.kind.as_str()))
+            .collect();
+        assert_eq!(kinds, [("local", "dir"), ("nas", "nfs"), ("old", "dir")]);
         assert!(d.guest_digest().is_ok());
         d.snapshot(&h.root.join("snap.db")).unwrap();
         assert!(d.set_nets("100", &serde_json::json!([])).is_ok());

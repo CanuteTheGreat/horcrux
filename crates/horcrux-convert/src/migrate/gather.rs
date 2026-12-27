@@ -161,9 +161,26 @@ pub fn from_db(p: &Probe, db: &Path) -> Result<Inventory, String> {
             .unwrap_or_default()
         {
             let v: Value = serde_json::from_str(&r.get::<String, _>(0)).unwrap_or(Value::Null);
-            let kind = match v.get("pool_type") {
-                Some(Value::String(t)) => t.to_lowercase(),
-                _ => "other".into(),
+            // the type is a plain string ("Zfs"), a one-key object, or under another key in older records; a pool that lives in a
+            // local directory and says nothing network-like is a directory pool
+            let raw = ["pool_type", "type", "storage_type"]
+                .iter()
+                .find_map(|k| match v.get(*k) {
+                    Some(Value::String(t)) => Some(t.to_lowercase()),
+                    Some(Value::Object(o)) => o.keys().next().map(|k| k.to_lowercase()),
+                    _ => None,
+                })
+                .unwrap_or_default();
+            let path = s(&v, "path");
+            let kind = match raw.as_str() {
+                "directory" | "dir" | "local" | ""
+                    if path.starts_with('/') && !path.contains(':') =>
+                {
+                    "dir".to_string()
+                }
+                "directory" | "dir" | "local" => "dir".to_string(),
+                "" => "other".to_string(),
+                o => o.to_string(),
             };
             inv.pools.push(Pool {
                 id: s(&v, "id"),

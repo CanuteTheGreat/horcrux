@@ -456,7 +456,7 @@ pub fn run(p: &Probe, inv: &Inventory, cfg: &RoleConfig) -> MigrateReport {
         downtime.push(if HARDENING_AVAILABLE {
             "no guest is running now; only the host reboots".into()
         } else {
-            "none: no guest is stopped or restarted and the host does not reboot; the API restarts for a moment".into()
+            "none: no guest is stopped or restarted, the host does not reboot and the web page keeps running".into()
         });
     }
     let mut stays = vec![
@@ -464,11 +464,11 @@ pub fn run(p: &Probe, inv: &Inventory, cfg: &RoleConfig) -> MigrateReport {
         "networks, firewall rules, users, rights, backup jobs and schedules".to_string(),
     ];
     stays.push(format!(
-        "{} guest(s), {} snapshot(s), {} backup job(s), {} firewall rule(s) are counted and compared after the switch",
+        "{} guest(s), {} backup job(s), {} firewall rule(s), {} user(s) are counted before and compared after",
         inv.guests.len(),
-        inv.guests.iter().map(|g| g.snapshots).sum::<u32>(),
         inv.backup_jobs,
-        inv.firewall_rules
+        inv.firewall_rules,
+        inv.users
     ));
     MigrateReport {
         schema_version: REPORT_SCHEMA,
