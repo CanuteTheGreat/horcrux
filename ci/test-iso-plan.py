@@ -4,7 +4,14 @@ import json, os, subprocess, sys, tempfile, unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PLAN = os.path.join(HERE, "iso-plan.py")
-CFG = os.path.join(HERE, "iso-inputs.json")
+REAL = json.load(open(os.path.join(HERE, "iso-inputs.json")))
+# the test runs against a fixture config with the Horcrux layout so it is the same file in both repos; the real config is checked for shape below
+FIXTURE = {"product": "x", "image_ids_from": ".forgejo/workflows/live-iso-*.yml", "include": ["build/live-iso/**"],
+           "exclude": ["build/live-iso/common/tests/**", "build/live-iso/common/qemu-test.py", "**/*.md"],
+           "variants_root": "build/live-iso/project/variants", "edition_dirs": ["gnome-light", "gnome", "kde", "xfce"],
+           "edition_keeps": {"gnome-light": ["gnome"]}, "not_in_dailies": ["surface", "t2"]}
+CFG = os.path.join(tempfile.mkdtemp(), "iso-inputs.json")
+json.dump(FIXTURE, open(CFG, "w"))
 IDS = "server-openrc-x86_64,kde-openrc-x86_64"
 
 
@@ -87,6 +94,11 @@ class T(unittest.TestCase):
     def test_6_no_passing_image_is_built(self):
         _, kv = self.run_plan("--event", "schedule", base=self.g("rev-parse", "HEAD").strip(), result="fail")
         self.assertEqual(set(kv["build_ids"].split(",")), set(IDS.split(",")))
+
+    def test_8_real_config_shape(self):
+        self.assertTrue(REAL["include"] and all(p.endswith("/**") or "." in p for p in REAL["include"]))
+        self.assertIn("urgent_markers", REAL)
+        self.assertTrue(any(x.endswith("/tests/**") for x in REAL["exclude"]), "a test change never makes an image")
 
     def test_7_change_list_text(self):
         mk = os.path.join(self.d, "markers.json")

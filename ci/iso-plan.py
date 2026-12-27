@@ -103,14 +103,18 @@ def urgent_in(changes):
 def plan_for(vid, head="HEAD"):
     mk = marker(vid)
     ok = mk.get("result") == "pass" and bool(mk.get("sha"))
-    base = mk.get("sha", "") if ok else ""
+    base = mk.get("sha", "")
     if base and sh("git", "cat-file", "-e", base + "^{commit}").returncode != 0:
         base = ""      # the old image's commit is not in this clone (rewritten history): everything counts
         ok = False
-    ch = changes_since(base, head, vid) if (ok or not mk) else changes_since("", head, vid)[:200]
-    return {"id": vid, "last_pass_sha": base, "last_pass_time": mk.get("time", ""), "last_result": mk.get("result", "none"),
-            "changes": ch, "needs": (not ok) or bool(ch), "why": "no passing image yet (last result: %s)" % mk.get("result", "none") if not ok else
-            ("%d image change(s) waiting" % len(ch) if ch else "no image change since the last image")}
+    # a FAILED last build still tells where it started from: its commit is the baseline of the list, and the image is built again (nothing passed since)
+    ch = changes_since(base, head, vid)[:200]
+    if ok:
+        why = ("%d image change(s) waiting" % len(ch)) if ch else "no image change since the last image"
+    else:
+        why = "no passing image yet (last result: %s)" % mk.get("result", "none")
+    return {"id": vid, "last_pass_sha": base if ok else "", "last_attempt_sha": base, "last_pass_time": mk.get("time", "") if ok else "",
+            "last_result": mk.get("result", "none"), "changes": ch, "needs": (not ok) or bool(ch), "why": why}
 
 
 def render(plans, reason):
