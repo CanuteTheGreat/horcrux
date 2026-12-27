@@ -1,0 +1,22 @@
+#!/sbin/openrc-run
+# Horcrux console relay: VNC and serial consoles for the web UI, in a process that owns nothing.
+# horcrux-api (root) checks the console ticket and opens the VM's socket; this account only ever receives
+# that one connected descriptor and speaks WebSocket to the browser (crates/horcrux-relay).
+description="Horcrux console relay (unprivileged)"
+command=/usr/bin/horcrux-relay
+command_args="--socket /run/horcrux-relay/relay.sock"
+command_user="horcrux-relay:horcrux-relay"
+no_new_privs="yes"
+supervisor=supervise-daemon
+respawn_delay=1
+respawn_max=0
+pidfile=/run/horcrux-relay.pid
+output_log=/var/log/horcrux/horcrux-relay.log
+error_log=/var/log/horcrux/horcrux-relay.log
+rc_ulimit="-n 4096"
+depend() { need localmount; use logger; before horcrux-api; }
+start_pre() {
+	checkpath -d -m 0700 -o horcrux-relay:horcrux-relay /run/horcrux-relay
+	checkpath -d -m 0755 /var/log/horcrux
+	checkpath -f -m 0640 -o horcrux-relay:horcrux-relay /var/log/horcrux/horcrux-relay.log
+}

@@ -17,11 +17,18 @@ use super::ConsoleManager;
 
 /// Handle WebSocket upgrade for VNC proxy
 pub async fn handle_vnc_websocket(
-    ws: WebSocketUpgrade,
+    req: axum::extract::Request,
     Path(ticket_id): Path<String>,
     State(console_manager): State<Arc<ConsoleManager>>,
 ) -> Response {
     info!("WebSocket upgrade request for a console ticket");
+    // A request that is no WebSocket upgrade must not burn the ticket.
+    if super::relay_handoff::upgrade_key(req.method(), req.headers()).is_none() {
+        return axum::response::Response::builder()
+            .status(axum::http::StatusCode::BAD_REQUEST)
+            .body(axum::body::Body::from("Not a WebSocket upgrade request"))
+            .unwrap();
+    }
 
     // Verify the ticket
     let ticket = match console_manager.redeem_ticket(&ticket_id).await {
@@ -49,7 +56,25 @@ pub async fn handle_vnc_websocket(
         ticket.vm_id, ticket.vnc_port
     );
 
-    // Upgrade the WebSocket connection
+    // The unprivileged relay process takes the session when there is one
+    // (loopback targets: VNC, SPICE bound to all interfaces or loopback).
+    if ticket.target_host == "127.0.0.1" {
+        if let Some(sock) = super::relay_handoff::socket_path() {
+            return super::relay_handoff::serve(
+                req,
+                &sock,
+                super::relay_handoff::Target::Loopback(ticket.vnc_port),
+            )
+            .await;
+        }
+    }
+
+    // No relay on this host: relay in this process, as before.
+    use axum::extract::FromRequest;
+    let ws = match WebSocketUpgrade::from_request(req, &()).await {
+        Ok(ws) => ws,
+        Err(rej) => return axum::response::IntoResponse::into_response(rej),
+    };
     ws.max_message_size(horcrux_common::wslimits::MAX_WS_MESSAGE)
         .max_frame_size(horcrux_common::wslimits::MAX_WS_FRAME)
         .on_upgrade(move |socket| {

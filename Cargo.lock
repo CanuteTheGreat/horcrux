@@ -3696,6 +3696,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "horcrux-relay"
+version = "0.2.0-dev"
+dependencies = [
+ "futures",
+ "horcrux-common",
+ "nix 0.29.0",
+ "tempfile",
+ "tokio",
+ "tokio-tungstenite 0.24.0",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "horcrux-sdn"
 version = "0.2.0-dev"
 dependencies = [
@@ -3803,7 +3817,10 @@ dependencies = [
  "horcrux-core",
  "horcrux-guest-proto",
  "horcrux-media",
+ "horcrux-relay",
  "horcrux-turn",
+ "hyper",
+ "hyper-util",
  "nix 0.29.0",
  "rand 0.8.8",
  "rsa",

@@ -516,7 +516,7 @@ jobs:
       - name: Build horcrux-api server (for integration tests)
         run: |
           bash "$GITHUB_WORKSPACE/ci/mem-probe.sh" mark "Build horcrux-api server (for integration tests)"
-          cargo build --all-features -p horcrux-api --bin horcrux-api
+          cargo build --all-features -p horcrux-api --bin horcrux-api -p horcrux-relay --bin horcrux-relay
 
       - name: Build the integration-test binaries (it, nightly_realistic_tests)
         run: |
@@ -1151,6 +1151,17 @@ jobs:
         run: |
           bash "$GITHUB_WORKSPACE/ci/mem-probe.sh" mark "VM isolation"
           bash horcrux-api/tests/vm_isolation_e2e.sh target/debug/horcrux-api
+
+      - name: "Console relay (own unprivileged process, real binary, hostile input)"
+        # relay_e2e.py runs target/debug/horcrux-relay as uid 65534 with no
+        # capabilities, hands it VNC/serial sockets the way horcrux-api does
+        # and checks what it carries and refuses (bad headers, wrong kinds of
+        # descriptor, non-loopback VNC peers, oversized/unmasked/garbage
+        # WebSocket input, other accounts). vm_isolation_e2e.sh above also
+        # drives real VNC/serial consoles through it.
+        run: |
+          bash "$GITHUB_WORKSPACE/ci/mem-probe.sh" mark "Console relay"
+          python3 -I crates/horcrux-relay/tests/relay_e2e.py target/debug/horcrux-relay
 
       - name: "Snapshot schedules (cron runs, retention, disable, delete; real qcow2)"
         if: ${{ matrix.shard == 's2' }}

@@ -15,6 +15,7 @@ members = [
     "crates/horcrux-convert",
     "crates/horcrux-nas",
     "crates/horcrux-guest-proto",
+    "crates/horcrux-relay",
     "crates/horcrux-turn",
     "crates/horcrux-console-client",
     "crates/horcrux-console-ffi",

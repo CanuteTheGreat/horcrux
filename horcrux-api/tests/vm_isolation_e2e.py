@@ -163,7 +163,7 @@ check(st == 200, f"save-state of an isolated VM ({st} {saved})")
 time.sleep(2)
 check(not os.path.exists("/var/run/horcrux-vm-iso-a.pid") or sh("kill -0 $(cat /var/run/horcrux-vm-iso-a.pid)").returncode != 0, "QEMU is gone after the save")
 st, res = call("POST", "/vms/iso-a/resume-state", ok=None)
-check(st == 200 and res["status"] == "running", f"resume-state restores it ({st})")
+check(st == 200 and res["status"] == "running", f"resume-state restores it ({st} {res})")
 assert_isolated("iso-a", "after resume from the saved state")
 r = qmp(qsock, "device_add", {"driver": "virtio-rng-pci", "id": "hotrng"})
 check("error" not in r, f"device_add of a virtio device at runtime in the sandbox ({r})")
@@ -211,6 +211,54 @@ feature("tap-bridge-nic")
 call("POST", "/vms/iso-nic/stop")
 sh("ip link del isobr0")
 
+def ws_open(path):
+    """Minimal WebSocket client over TLS: (socket, status line). Same-origin header like a browser."""
+    import base64
+    raw = socket.create_connection(("127.0.0.1", 8006), timeout=20)
+    c = CTX.wrap_socket(raw, server_hostname="127.0.0.1")
+    key = base64.b64encode(os.urandom(16)).decode()
+    req = (f"GET {path} HTTP/1.1\r\nHost: 127.0.0.1:8006\r\nOrigin: https://127.0.0.1:8006\r\n"
+           f"Connection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: {key}\r\n")
+    if TOKEN:
+        req += f"Authorization: Bearer {TOKEN}\r\n"
+    c.sendall((req + "\r\n").encode())
+    buf = b""
+    while b"\r\n\r\n" not in buf:
+        d = c.recv(4096)
+        if not d:
+            break
+        buf += d
+    head, _, rest = buf.partition(b"\r\n\r\n")
+    return c, head.decode(errors="replace"), rest
+
+
+def ws_read_frame(c, rest=b""):
+    def need(n):
+        nonlocal rest
+        while len(rest) < n:
+            d = c.recv(65536)
+            if not d:
+                raise EOFError
+            rest += d
+        out, rest = rest[:n], rest[n:]
+        return out
+    h = need(2)
+    n = h[1] & 0x7F
+    if n == 126:
+        n = int.from_bytes(need(2), "big")
+    elif n == 127:
+        n = int.from_bytes(need(8), "big")
+    return h[0] & 0x0F, need(n)
+
+
+def relay_pid():
+    return int(sh("pgrep -x horcrux-relay").stdout.split()[0])
+
+
+def relay_sessions():
+    return open("/tmp/iso/relay.log").read().count("console session:")
+
+
 # 11. VNC console over TCP
 new_vm("iso-vnc", {"nets": []}, display={"protocol": "vnc", "video": "std", "sound": "none"})
 call("POST", "/vms/iso-vnc/start")
@@ -221,6 +269,39 @@ s = socket.create_connection(("127.0.0.1", tk["port"]), timeout=20)
 check(s.recv(12).startswith(b"RFB 003"), "the VNC server answers with an RFB banner")
 s.close()
 feature("vnc-console")
+
+# 11b. the same VNC console through the browser WebSocket path: horcrux-api (root) only hands the connection to the
+# unprivileged relay, which does the WebSocket framing and talks to QEMU
+rp = relay_pid()
+rst = open(f"/proc/{rp}/status").read()
+check(all(f != "0" for f in [l for l in rst.splitlines() if l.startswith("Uid:")][0].split()[1:]), "the relay process runs as a non-root uid")
+check(int([l for l in rst.splitlines() if l.startswith("CapEff:")][0].split()[1], 16) == 0, "the relay has no capabilities")
+st, tk = call("POST", "/console/iso-vnc/vnc", {}, ok=None)
+before = relay_sessions()
+c, head, rest = ws_open(tk["ws_path"])
+check(" 101 " in head.split("\r\n")[0], f"console WebSocket upgrade answered 101 ({head.splitlines()[0] if head else head})")
+op, data = ws_read_frame(c, rest)
+check(op == 2 and data.startswith(b"RFB 003"), "the VNC banner arrives through the relay as a binary frame")
+check(relay_sessions() == before + 1, "the session was served by the relay process, not in the API")
+c.close()
+st, tk = call("POST", "/console/iso-vnc/vnc", {}, ok=None)
+for _ in range(2):
+    c, head, rest = ws_open(tk["ws_path"])  # a ticket is single use
+    if _ == 1:
+        check(" 101 " not in head.split("\r\n")[0], "a used console ticket is refused")
+    else:
+        c.close()
+feature("console-through-relay-vnc")
+# the serial console of the same VM: root opens the socket, the relay speaks WebSocket
+st, tk = call("POST", "/console/iso-vnc/serial", {}, ok=None)
+check(st in (200, 201) and tk.get("ws_path"), f"serial console ticket ({st})")
+before = relay_sessions()
+c, head, rest = ws_open(tk["ws_path"])
+check(" 101 " in head.split("\r\n")[0], f"serial WebSocket upgrade answered 101 ({head.splitlines()[0] if head else head})")
+time.sleep(1.0)
+check(relay_sessions() == before + 1, "the serial session was served by the relay process")
+c.close()
+feature("console-through-relay-serial")
 call("POST", "/vms/iso-vnc/stop")
 
 # 12. extra serial socket

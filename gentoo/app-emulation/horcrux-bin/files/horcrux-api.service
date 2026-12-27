@@ -1,8 +1,10 @@
 [Unit]
 Description=Horcrux API server and web UI (https://:443, http :80 redirect)
 Documentation=https://horcrux.errant.solutions/docs/
-After=network-online.target local-fs.target libvirtd.service podman.socket incus.service docker.service
+After=network-online.target local-fs.target libvirtd.service podman.socket incus.service docker.service horcrux-relay.service
 Wants=network-online.target
+# the unprivileged console relay; without it the API relays consoles itself (as root)
+Wants=horcrux-relay.service
 
 [Service]
 Type=simple

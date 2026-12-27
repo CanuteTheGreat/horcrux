@@ -1,0 +1,51 @@
+[Unit]
+Description=Horcrux console relay (VNC and serial consoles, unprivileged)
+Documentation=https://github.com/CanuteTheGreat/horcrux
+# horcrux-api (root) checks the console ticket and opens the VM's VNC/serial socket; this process only ever
+# gets that one connected descriptor and speaks WebSocket to the browser. Without it the API relays consoles
+# itself, as root, so the API wants this unit but does not need it.
+Before=horcrux-api.service
+
+[Service]
+Type=simple
+User=horcrux-relay
+Group=horcrux-relay
+RuntimeDirectory=horcrux-relay
+RuntimeDirectoryMode=0700
+ExecStart=/usr/bin/horcrux-relay --socket /run/horcrux-relay/relay.sock
+Restart=always
+RestartSec=1s
+UMask=0077
+# It needs no files, no devices, no network (descriptors arrive already connected), no capabilities.
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+PrivateNetwork=yes
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateUsers=no
+ProtectSystem=strict
+ProtectHome=yes
+ProtectProc=invisible
+ProcSubset=pid
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictAddressFamilies=AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources @mount @swap @reboot @raw-io @debug @cpu-emulation @obsolete
+TasksMax=1024
+MemoryMax=1G
+LimitNOFILE=4096
+
+[Install]
+WantedBy=multi-user.target

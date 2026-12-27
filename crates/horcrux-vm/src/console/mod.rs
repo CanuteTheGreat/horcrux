@@ -17,6 +17,7 @@ pub mod hxc_settings;
 #[cfg(any(feature = "lxd", feature = "incus"))]
 pub mod lxd;
 pub mod novnc;
+pub mod relay_handoff;
 pub mod serial_ws;
 #[cfg(any(feature = "lxd", feature = "incus"))]
 pub mod spice_relay;

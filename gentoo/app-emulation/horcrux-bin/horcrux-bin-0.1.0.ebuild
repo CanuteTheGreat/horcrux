@@ -54,6 +54,7 @@ IUSE="+lxc san +security"
 RDEPEND="
 	app-emulation/horcrux-guest-tools-iso
 	acct-group/horcrux-admin
+	acct-user/horcrux-relay
 	acct-group/kvm
 	app-arch/zstd
 	app-emulation/libvirt[qemu]
@@ -135,6 +136,15 @@ src_install() {
 	# HA guests of a node whose manager hung, WITHOUT the manager (j01743/j02106: a node rebooted with its manager down was held 322 s). The package
 	# always installs it from files/ (a tarball built before it existed has no copy), and the unit/script are the ones the manager itself
 	# rewrites at start (ha_fence_agent.rs ensure_service), so the two never disagree (test_ha_fence_packaging).
+	# The console relay (VNC/serial WebSocket) runs as the unprivileged account acct-user/horcrux-relay; units and script come from files/.
+	# A tarball built before the split has no relay binary: then no unit is installed (the API relays consoles itself, as root, as before).
+	if [[ -x ${S}/usr/bin/horcrux-relay ]]; then
+		rm -f "${ED}"/etc/init.d/horcrux-relay
+		newinitd "${FILESDIR}"/horcrux-relay.initd horcrux-relay
+		systemd_dounit "${FILESDIR}"/horcrux-relay.service
+	else
+		ewarn "this manager tarball has no horcrux-relay: consoles are relayed by horcrux-api itself (as root) until a newer tarball is installed"
+	fi
 	rm -f "${ED}"/etc/init.d/horcrux-ha-fence
 	newinitd "${FILESDIR}"/horcrux-ha-fence.initd horcrux-ha-fence
 	systemd_dounit "${FILESDIR}"/horcrux-ha-fence.service
@@ -223,6 +233,10 @@ pkg_postinst() {
 	local rl=${EROOT}/etc/runlevels/default
 	if [[ -L ${rl}/horcrux-api && ! -e ${rl}/horcrux-ha-fence ]]; then
 		ln -s /etc/init.d/horcrux-ha-fence "${rl}/horcrux-ha-fence" && elog "horcrux-ha-fence enabled in the default runlevel (the manager is)"
+	fi
+	# The console relay goes with the manager.
+	if [[ -L ${rl}/horcrux-api && ! -e ${rl}/horcrux-relay && -e ${EROOT}/etc/init.d/horcrux-relay ]]; then
+		ln -s /etc/init.d/horcrux-relay "${rl}/horcrux-relay" && elog "horcrux-relay (unprivileged console relay) enabled in the default runlevel (the manager is)"
 	fi
 	# Guest power: running VMs/containers are saved or shut down cleanly when the host goes down only while horcrux-guests is
 	# started (OpenRC stops only started services); without it QEMU is simply killed at power-off. Enabled wherever the manager is.
