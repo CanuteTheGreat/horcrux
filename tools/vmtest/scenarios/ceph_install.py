@@ -14,6 +14,7 @@ afterwards), and the OSD on hx2 is removed through `DELETE /api/ceph/osds/:id`, 
 `--arg pkgdir=DIR` serves a local binary package directory (PKGDIR of a build of sys-cluster/ceph + app-emulation/qemu[rbd] on the
 ISO's own rootfs) to the nodes as an extra binhost, so the install takes minutes instead of hours.
 
+The install itself refuses to compile Ceph unasked (exit 3 before anything starts); this scenario never passes allow_source.
 Needs a binary package of sys-cluster/ceph (and app-emulation/qemu[rbd]) on the configured binhost: a source build of Ceph
 inside three 2-vCPU guests takes many hours, so the scenario refuses to start an install the catalog reports as source-only
 (`--arg allow_source=1` overrides). Memory: 3 x `mem` (default 4096) + the runner; run it on a host with a 16 GiB+ slice.
@@ -125,11 +126,6 @@ def define(args):
         m.check("chosen-release-available", major in majors, f"release {major} of {majors}")
         unknown = hx(ns[0], "POST", "/ceph/install", {"release": "99"}, ok=False)
         m.check("unavailable-release-is-424", unknown["status"] == 424, str(unknown)[:300])
-        binpkg = ns[0].execute("emerge -pq --usepkgonly sys-cluster/ceph >/dev/null 2>&1", timeout=600)[0] == 0
-        if not binpkg and args.get("allow_source", "0") in ("", "0"):
-            raise AssertionError("no binary package of sys-cluster/ceph on this node's binhost: a source build in the guests "
-                                 "takes hours (pass --arg allow_source=1 to try anyway)")
-
         m.phase(f"install Ceph {major}: new cluster on hx1")
         r = hx(ns[0], "POST", "/ceph/install", {"release": str(major), "bootstrap": {
             "mode": "new", "public_network": f"{NET}.0/{PREFIX}", "mon_ip": ip["hx1"]}})
