@@ -28,10 +28,11 @@ class VideoDecoder(
     private val queue = LinkedBlockingDeque<Au>()
     @Volatile private var running = true
     private var codec: MediaCodec? = null
-    // The worker thread. A MediaCodec call can block for good inside the codec service (run 17333: the
-    // emulator's codec after the guest picture size changed; no log line, `restarts` stayed 0, the picture
-    // froze), and the stall check below runs on that same thread. So the worker beats a heartbeat and
-    // `feed` abandons a worker that has not beaten for WEDGE_MS: a new worker, a new codec.
+    // The worker thread. After the guest picture size changed the decoder froze for good with no log
+    // line and `restarts` 0 (runs 17333, 17946: decoded stuck, every later frame dropped), so neither the
+    // stall check below (it runs on the worker and needs input in flight) nor a try/catch saw it. The
+    // worker therefore stamps PROGRESS (an access unit taken in, a frame out, nothing to do) and `feed`
+    // abandons a worker that made none for WEDGE_MS while access units wait: new worker, new codec.
     @Volatile private var gen = 0
     @Volatile private var beat = System.nanoTime()
     private var thread = newWorker()
@@ -62,8 +63,10 @@ class VideoDecoder(
 
     @Synchronized private fun abandonWedgedWorker() {
         if (!running || System.nanoTime() - beat < WEDGE_MS * 1_000_000) return
-        Log.w(TAG, "decoder thread blocked in the codec for ${(System.nanoTime() - beat) / 1_000_000} ms (codec=$codecName " +
-            "cfg=${cfgW}x$cfgH queued=${queue.size} received=${received.get()} decoded=${decoded.get()} dropped=${dropped.get()}): new worker, new codec")
+        Log.w(TAG, "decoder made no progress for ${(System.nanoTime() - beat) / 1_000_000} ms (codec=$codecName " +
+            "cfg=${cfgW}x$cfgH queued=${queue.size} last_input_buffer=$lastIn last_output_dequeue=$lastOut " +
+            "inputs_unanswered=$inputsSinceOutput pending=${pendingSince != 0L} thread_state=${thread.state} " +
+            "received=${received.get()} decoded=${decoded.get()} dropped=${dropped.get()}): new worker, new codec")
         val old = codec
         val oldThread = thread
         gen++                      // the old worker ends the moment its call returns, touching nothing
@@ -86,7 +89,7 @@ class VideoDecoder(
 
     fun feed(au: ByteArray) {
         received.incrementAndGet()
-        if (System.nanoTime() - beat > WEDGE_MS * 1_000_000) abandonWedgedWorker()
+        if (queue.isNotEmpty() && System.nanoTime() - beat > WEDGE_MS * 1_000_000) abandonWedgedWorker()
         val key = H264.hasIdr(au)
         // more than a few frames behind: drop to the newest keyframe, or ask for one
         if (queue.size > MAX_BACKLOG) {
@@ -140,8 +143,8 @@ class VideoDecoder(
         try {
             while (running && gen == g) {
               try {
-                beat = System.nanoTime()
                 val au = queue.poll(20, TimeUnit.MILLISECONDS)
+                if (au == null) beat = System.nanoTime()   // idle is not wedged
                 var c = codec
                 if (au != null) {
                     if (c != null && au.key && sizeChanged(au)) {
@@ -151,20 +154,18 @@ class VideoDecoder(
                         c = null
                     }
                     if (c == null) {
-                        if (!au.key) { wantKeyframe(); continue }
+                        if (!au.key) { beat = System.nanoTime(); wantKeyframe(); continue }
                         c = configure(au) ?: continue
                         if (gen != g) { try { c.release() } catch (_: Exception) {}; return }
                         codec = c
                     }
                     var idx = c.dequeueInputBuffer(20_000)
                     if (gen != g) return
-                    beat = System.nanoTime()
                     lastIn = idx
                     while (idx < 0 && running && gen == g && !stalled()) {
                         drain(c, info)
                         idx = c.dequeueInputBuffer(5_000)
                         if (gen != g) return
-                        beat = System.nanoTime()
                         lastIn = idx
                     }
                     if (stalled()) { restart(); continue }
@@ -178,6 +179,7 @@ class VideoDecoder(
                             buf.put(au.data)
                             c.queueInputBuffer(idx, 0, au.data.size, au.atUs, 0)
                             if (gen != g) return
+                            beat = System.nanoTime()
                             if (pendingSince == 0L) pendingSince = System.nanoTime()
                             inputsSinceOutput++
                         }
@@ -261,6 +263,7 @@ class VideoDecoder(
                     pendingSince = 0L
                     inputsSinceOutput = 0
                     decoded.incrementAndGet()
+                    beat = System.nanoTime()
                     onFrame(System.nanoTime() / 1000 - info.presentationTimeUs)
                 }
                 o == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
