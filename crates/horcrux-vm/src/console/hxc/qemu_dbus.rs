@@ -25,7 +25,7 @@ use std::os::unix::net::UnixStream as StdUnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use tokio::sync::mpsc;
-use zbus::zvariant;
+use zbus::wire;
 
 /// A D-Bus `ay` (byte array) argument read in ONE copy.
 ///
@@ -40,10 +40,10 @@ use zbus::zvariant;
 /// the array as one slice and copies it once.
 pub(crate) struct Bytes(pub(crate) Vec<u8>);
 
-impl zvariant::Type for Bytes {
-    const SIGNATURE: &'static zvariant::Signature =
-        &zvariant::Signature::Array(zvariant::signature::Child::Static {
-            child: &zvariant::Signature::U8,
+impl wire::Type for Bytes {
+    const SIGNATURE: &'static wire::Signature =
+        &wire::Signature::Array(wire::signature::Child::Static {
+            child: &wire::Signature::U8,
         });
 }
 
@@ -183,7 +183,7 @@ pub fn qmp_add_dbus_client(qmp_socket: &Path, fd: &OwnedFd, name: &str) -> std::
     default_path = "/org/qemu/Display1/Console_0"
 )]
 pub trait Console {
-    fn register_listener(&self, listener: zvariant::Fd<'_>) -> zbus::Result<()>;
+    fn register_listener(&self, listener: zbus::Fd<'_>) -> zbus::Result<()>;
     #[zbus(property)]
     fn width(&self) -> zbus::Result<u32>;
     #[zbus(property)]
@@ -222,8 +222,8 @@ pub trait Mouse {
     default_path = "/org/qemu/Display1/Audio"
 )]
 pub trait Audio {
-    fn register_out_listener(&self, listener: zvariant::Fd<'_>) -> zbus::Result<()>;
-    fn register_in_listener(&self, listener: zvariant::Fd<'_>) -> zbus::Result<()>;
+    fn register_out_listener(&self, listener: zbus::Fd<'_>) -> zbus::Result<()>;
+    fn register_in_listener(&self, listener: zbus::Fd<'_>) -> zbus::Result<()>;
 }
 
 /// The listener QEMU pushes the framebuffer to.
@@ -634,7 +634,7 @@ async fn audio_out(conn: &zbus::Connection, session: &str) -> Option<AudioFan> {
     let wait = std::time::Duration::from_secs(5);
     let reg = tokio::time::timeout(
         wait,
-        proxy.register_out_listener(zvariant::Fd::from(&theirs)),
+        proxy.register_out_listener(zbus::Fd::from(&theirs)),
     )
     .await;
     drop(theirs);
@@ -699,7 +699,7 @@ pub(super) async fn microphone(
             "/org/qemu/Display1/AudioInListener",
             Listener(state.clone()),
         );
-        let register = proxy.register_in_listener(zvariant::Fd::from(&theirs));
+        let register = proxy.register_in_listener(zbus::Fd::from(&theirs));
         let wait = tokio::time::timeout(std::time::Duration::from_secs(5), async {
             tokio::try_join!(register, serve)
         })
@@ -766,7 +766,7 @@ impl DbusDisplay {
         );
         let register = control
             .console
-            .register_listener(zvariant::Fd::from(&theirs));
+            .register_listener(zbus::Fd::from(&theirs));
         let (listener, reg) = tokio::join!(serve, register);
         reg.map_err(|e| format!("RegisterListener: {e}"))?;
         tracing::debug!("hxc {session}: display listener registered");
@@ -847,10 +847,10 @@ mod tests {
 
     #[test]
     fn pixel_arrays_are_read_in_one_copy() {
-        use zvariant::serialized::Context;
-        let ctxt = Context::new_dbus(zvariant::LE, 0);
+        use wire::serialized::Context;
+        let ctxt = Context::new(wire::LE, 0);
         let pixels: Vec<u8> = (0..2_000_000u32).map(|i| (i % 251) as u8).collect();
-        let wire = zvariant::to_bytes(ctxt, &(7i32, &pixels)).expect("encode");
+        let wire = wire::to_bytes(ctxt, &(7i32, &pixels)).expect("encode");
         let slow = std::time::Instant::now();
         let (a, _): ((i32, Vec<u8>), _) = wire.deserialize().expect("Vec<u8>");
         let slow = slow.elapsed();
@@ -860,7 +860,7 @@ mod tests {
         assert_eq!(a.1, pixels);
         assert_eq!(b.1 .0, pixels);
         // the same signature on the wire, so QEMU's calls still match
-        assert_eq!(<Bytes as zvariant::Type>::SIGNATURE.to_string(), "ay");
+        assert_eq!(<Bytes as wire::Type>::SIGNATURE.to_string(), "ay");
         // byte-by-byte against one copy: a ratio, so a busy host does not matter
         assert!(
             fast * 5 < slow,
