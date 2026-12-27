@@ -35,6 +35,10 @@ class VideoDecoder(
     // abandons a worker that made none for WEDGE_MS while access units wait: new worker, new codec.
     @Volatile private var gen = 0
     @Volatile private var beat = System.nanoTime()
+    // Patience: a software decoder on a starved machine takes seconds per frame (run 18435: a 3 s limit restarted the
+    // codec 22 times, 2 of them recovered a picture, and every restart made it slower). So 10 s, and the limit
+    // doubles (to 40 s) after each restart that did not bring a picture back, and returns on the next picture.
+    @Volatile private var wedgeMs = WEDGE_MS
     private var thread = newWorker()
     /** Workers abandoned because they sat in a codec call for good. */
     val wedges = AtomicLong()
@@ -62,7 +66,7 @@ class VideoDecoder(
     }
 
     @Synchronized private fun abandonWedgedWorker() {
-        if (!running || System.nanoTime() - beat < WEDGE_MS * 1_000_000) return
+        if (!running || System.nanoTime() - beat < wedgeMs * 1_000_000) return
         Log.w(TAG, "decoder made no progress for ${(System.nanoTime() - beat) / 1_000_000} ms (codec=$codecName " +
             "cfg=${cfgW}x$cfgH queued=${queue.size} last_input_buffer=$lastIn last_output_dequeue=$lastOut " +
             "inputs_unanswered=$inputsSinceOutput pending=${pendingSince != 0L} thread_state=${thread.state} " +
@@ -75,6 +79,7 @@ class VideoDecoder(
         inputsSinceOutput = 0
         wedges.incrementAndGet()
         restarts.incrementAndGet()
+        wedgeMs = minOf(wedgeMs * 2, WEDGE_MAX_MS)
         dropped.addAndGet(queue.size.toLong())
         queue.clear()
         // stop/release can block as well: never on the caller's thread
@@ -89,7 +94,7 @@ class VideoDecoder(
 
     fun feed(au: ByteArray) {
         received.incrementAndGet()
-        if (queue.isNotEmpty() && System.nanoTime() - beat > WEDGE_MS * 1_000_000) abandonWedgedWorker()
+        if (queue.isNotEmpty() && System.nanoTime() - beat > wedgeMs * 1_000_000) abandonWedgedWorker()
         val key = H264.hasIdr(au)
         // more than a few frames behind: drop to the newest keyframe, or ask for one
         if (queue.size > MAX_BACKLOG) {
@@ -264,6 +269,7 @@ class VideoDecoder(
                     inputsSinceOutput = 0
                     decoded.incrementAndGet()
                     beat = System.nanoTime()
+                    wedgeMs = WEDGE_MS
                     onFrame(System.nanoTime() / 1000 - info.presentationTimeUs)
                 }
                 o == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
@@ -281,7 +287,8 @@ class VideoDecoder(
         private const val TAG = "HorcruxVideo"
         private const val MAX_BACKLOG = 6
         private const val STALL_MS = 4000L
-        private const val WEDGE_MS = 3000L
+        private const val WEDGE_MS = 10_000L
+        private const val WEDGE_MAX_MS = 40_000L
         private val START = byteArrayOf(0, 0, 0, 1)
     }
 }
