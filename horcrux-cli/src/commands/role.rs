@@ -369,9 +369,10 @@ fn migrate(cmd: &MigrateCommands) -> Result<()> {
             }
             // the owner's choices are kept with the run: a resume after a power cut must not turn them into the defaults
             let dir = state::dir_for(&state_dir(&Probe::real()), &r.id);
-            std::fs::write(
-                dir.join("choices.json"),
-                serde_json::to_vec_pretty(&inv_choices)?,
+            // atomic + fsync: a power cut right here (found by the old-install bench) must not leave an empty file
+            state::write_atomic(
+                &dir.join("choices.json"),
+                &serde_json::to_vec_pretty(&inv_choices)?,
             )?;
             finish(eng.apply(&r.id), &r.id)
         }
@@ -382,7 +383,7 @@ fn migrate(cmd: &MigrateCommands) -> Result<()> {
                 let mut eng = back_engine();
                 return finish(eng.resume(&id), &id);
             }
-            let mut eng = migrate_engine(&id)?;
+            let mut eng = migrate_engine(&id, true)?;
             finish(eng.resume(&id), &id)
         }
         MigrateCommands::Rollback { id } => {
@@ -391,7 +392,7 @@ fn migrate(cmd: &MigrateCommands) -> Result<()> {
             let st = if goes_back(&p, &id) {
                 back_engine().rollback(&id)
             } else {
-                migrate_engine(&id)?.rollback(&id)
+                migrate_engine(&id, false)?.rollback(&id)
             }
             .context("rollback")?;
             println!("{}: {:?}", st.id, st.phase);
@@ -462,7 +463,7 @@ fn back_engine() -> BackEngine {
     Engine::new(state_dir(&p), Unmigrate::new("/", Sh, db, ManifestOnly), p)
 }
 
-fn migrate_engine(id: &str) -> Result<MigrateEngine> {
+fn migrate_engine(id: &str, need_choices: bool) -> Result<MigrateEngine> {
     let p = Probe::real();
     let db = gather::SqliteDb {
         path: gather::DB_PATH.into(),
@@ -471,13 +472,18 @@ fn migrate_engine(id: &str) -> Result<MigrateEngine> {
     let inv = db.inventory().map_err(|e| anyhow::anyhow!(e))?;
     // the choices were saved with the run by `start`: a resume after a power cut must not turn them into the defaults
     let saved = state::dir_for(&state_dir(&p), id).join("choices.json");
-    let ch: Vec<manifest::Choice> =
-        serde_json::from_str(&std::fs::read_to_string(&saved).with_context(|| {
-            format!(
-                "{}: this run did not start with `role migrate start`",
-                saved.display()
-            )
-        })?)?;
+    let ch: Vec<manifest::Choice> = match std::fs::read_to_string(&saved)
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+    {
+        Some(c) => c,
+        // a rollback does not need them; a resume cannot go on without the owner's labels (never silently the defaults)
+        None if !need_choices => vec![],
+        None => bail!(
+            "the labels you chose for run {id} were lost ({}): run `horcrux role migrate rollback {id}` and start again",
+            saved.display()
+        ),
+    };
     let cfg = config_from(
         &RoleOpts {
             claim: vec!["net".into(), "usb".into(), "audio".into()],
