@@ -56,6 +56,30 @@ pub enum RoleCommands {
     Resume { id: Option<String> },
     /// Undo an applied or failed role change (available until it is done)
     Rollback { id: Option<String> },
+    /// Move an EXISTING installation (with guests) to the Occlumency role, and back
+    Migrate {
+        #[command(subcommand)]
+        command: MigrateCommands,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum MigrateCommands {
+    /// Changes nothing. Says in plain words whether this machine can do it, what will be different and what will not work afterwards
+    Check {
+        #[arg(long)]
+        json: bool,
+        #[command(flatten)]
+        opts: RoleOpts,
+        /// Use this inventory file (JSON) instead of reading the node database (tests, CI evidence)
+        #[arg(long, hide = true)]
+        inventory: Option<PathBuf>,
+        /// Node database to read (read-only)
+        #[arg(long, hide = true, default_value = horcrux_convert::migrate::gather::DB_PATH)]
+        db: PathBuf,
+        #[arg(long, hide = true, default_value = "/")]
+        root: PathBuf,
+    },
 }
 
 #[derive(clap::Args, Clone)]
@@ -199,6 +223,7 @@ pub fn run(cmd: &RoleCommands) -> Result<()> {
             }
             finish(e.apply(&r.id), &r.id)
         }
+        RoleCommands::Migrate { command } => migrate(command),
         RoleCommands::Resume { id } => {
             let p = Probe::real();
             let id = pick(&p, id)?;
@@ -254,6 +279,39 @@ fn finish(r: Result<state::State, EngineError>, id: &str) -> Result<()> {
         Err(e) => {
             eprintln!("{e}\nroll back with: horcrux role rollback {id}");
             std::process::exit(1);
+        }
+    }
+}
+
+fn migrate(cmd: &MigrateCommands) -> Result<()> {
+    use horcrux_convert::migrate::{check, gather, inventory::Inventory};
+    match cmd {
+        MigrateCommands::Check {
+            json,
+            opts,
+            inventory,
+            db,
+            root,
+        } => {
+            let p = Probe::new(root);
+            let cfg = config_from(opts, &p)?;
+            let inv: Inventory = match inventory {
+                Some(f) => serde_json::from_str(
+                    &std::fs::read_to_string(f).with_context(|| f.display().to_string())?,
+                )
+                .context("inventory file")?,
+                None => gather::from_db(&p, db).map_err(|e| anyhow::anyhow!(e))?,
+            };
+            let r = check::run(&p, &inv, &cfg);
+            if *json {
+                print_json(&r)?;
+            } else {
+                print!("{}", check::render_text(&r));
+            }
+            if r.verdict == Verdict::NoGo {
+                std::process::exit(2);
+            }
+            Ok(())
         }
     }
 }

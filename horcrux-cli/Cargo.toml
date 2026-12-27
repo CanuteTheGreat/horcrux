@@ -23,7 +23,7 @@ horcrux-common = { path = "../horcrux-common" }
 rpassword = "7.3"
 urlencoding = "2.1"
 base64 = "0.22"
-horcrux-convert = { path = "../crates/horcrux-convert" }
+horcrux-convert = { path = "../crates/horcrux-convert", features = ["live"] }
 
 [[bin]]
 name = "horcrux"

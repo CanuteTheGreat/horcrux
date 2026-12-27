@@ -15,6 +15,13 @@ hex = { workspace = true }
 thiserror = { workspace = true }
 libc = "0.2"
 flate2 = { workspace = true }
+sqlx = { workspace = true, optional = true }
+tokio = { workspace = true, optional = true }
+
+[features]
+default = []
+# reads the node database (read-only) for `role migrate`; the CLI turns it on
+live = ["dep:sqlx", "dep:tokio"]
 
 [dev-dependencies]
 tempfile = { workspace = true }

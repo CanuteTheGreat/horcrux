@@ -1,0 +1,257 @@
+//! Reads the inventory of THIS host: the node database (read-only), sysfs for bridges, and the container runtimes' own
+//! listings. Needs the `live` feature (sqlx). Never writes: the database is opened with `mode=ro`.
+
+use super::inventory::*;
+use crate::probe::Probe;
+use serde_json::Value;
+use sqlx::sqlite::SqliteConnectOptions;
+use sqlx::{ConnectOptions, Row};
+use std::path::Path;
+
+pub const DB_PATH: &str = "/var/lib/horcrux/horcrux.db";
+
+fn rt() -> Result<tokio::runtime::Runtime, String> {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| e.to_string())
+}
+
+fn s(v: &Value, k: &str) -> String {
+    v.get(k).and_then(Value::as_str).unwrap_or("").to_string()
+}
+
+/// Build the inventory from the node database file plus sysfs under `p`.
+pub fn from_db(p: &Probe, db: &Path) -> Result<Inventory, String> {
+    let meta = std::fs::metadata(db).map_err(|e| format!("{}: {e}", db.display()))?;
+    let rt = rt()?;
+    rt.block_on(async {
+        let mut c = SqliteConnectOptions::new()
+            .filename(db)
+            .read_only(true)
+            .create_if_missing(false)
+            .disable_statement_logging()
+            .connect()
+            .await
+            .map_err(|e| format!("open {}: {e}", db.display()))?;
+        let mut inv = Inventory {
+            db_bytes: meta.len(),
+            ..Inventory::default()
+        };
+        let rows =
+            sqlx::query("SELECT id, name, hypervisor, status, memory, disks, hardware FROM vms")
+                .fetch_all(&mut c)
+                .await
+                .map_err(|e| format!("vms: {e}"))?;
+        for r in rows {
+            let hv: String = r.get("hypervisor");
+            let disks: Value =
+                serde_json::from_str(&r.get::<String, _>("disks")).unwrap_or(Value::Null);
+            let hw: Value = r
+                .try_get::<String, _>("hardware")
+                .ok()
+                .and_then(|t| serde_json::from_str(&t).ok())
+                .unwrap_or(Value::Null);
+            let nics = hw["nets"]
+                .as_array()
+                .map(|a| {
+                    a.iter()
+                        .map(|n| GuestNic {
+                            bridge: s(n, "bridge"),
+                            macvtap: s(n, "attach") == "macvtap",
+                            mac: n.get("mac").and_then(Value::as_str).map(String::from),
+                            vlan: n.get("vlan").and_then(Value::as_u64).map(|x| x as u16),
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            inv.guests.push(Guest {
+                id: r.get("id"),
+                name: r.get("name"),
+                kind: if hv == "qemu" {
+                    GuestKind::Vm
+                } else {
+                    GuestKind::Container
+                },
+                runtime: hv.clone(),
+                running: r.get::<String, _>("status") == "running",
+                nics,
+                hostpci: hw["hostpci"]
+                    .as_array()
+                    .map(|a| a.iter().map(|d| s(d, "device")).collect())
+                    .unwrap_or_default(),
+                usb: hw["usb"]
+                    .as_array()
+                    .map(|a| {
+                        a.iter()
+                            .map(|d| format!("{}:{}", s(d, "vendor_id"), s(d, "product_id")))
+                            .collect()
+                    })
+                    .unwrap_or_default(),
+                disks: disks
+                    .as_array()
+                    .map(|a| {
+                        a.iter()
+                            .map(|d| GuestDisk {
+                                path: s(d, "path"),
+                                size_bytes: d.get("size_gb").and_then(Value::as_u64).unwrap_or(0)
+                                    << 30,
+                                pool: d.get("storage").and_then(Value::as_str).map(String::from),
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default(),
+                snapshots: 0,
+                host_ports: vec![],
+                ha: false,
+                memory_mb: r.get::<i64, _>("memory") as u64,
+            });
+        }
+        for (kind, slot) in [
+            ("backup_job", 0usize),
+            ("snapshot_schedule", 1),
+            ("firewall_rule", 2),
+            ("ha_resource", 3),
+        ] {
+            let n: i64 = sqlx::query("SELECT COUNT(*) FROM config_objects WHERE kind = ?")
+                .bind(kind)
+                .fetch_one(&mut c)
+                .await
+                .map(|r| r.get(0))
+                .unwrap_or(0);
+            match slot {
+                0 => inv.backup_jobs = n as u32,
+                1 => inv.snapshot_schedules = n as u32,
+                2 => inv.firewall_rules = n as u32,
+                _ => {
+                    // HA resources are keyed by guest id
+                    let ids =
+                        sqlx::query("SELECT id FROM config_objects WHERE kind = 'ha_resource'")
+                            .fetch_all(&mut c)
+                            .await
+                            .unwrap_or_default();
+                    for r in ids {
+                        let id: String = r.get(0);
+                        for g in inv.guests.iter_mut().filter(|g| id.contains(&g.id)) {
+                            g.ha = true;
+                        }
+                    }
+                }
+            }
+        }
+        inv.users = sqlx::query("SELECT COUNT(*) FROM users")
+            .fetch_one(&mut c)
+            .await
+            .map(|r| r.get::<i64, _>(0) as u32)
+            .unwrap_or(0);
+        for r in sqlx::query("SELECT data FROM config_objects WHERE kind = 'storage_pool'")
+            .fetch_all(&mut c)
+            .await
+            .unwrap_or_default()
+        {
+            let v: Value = serde_json::from_str(&r.get::<String, _>(0)).unwrap_or(Value::Null);
+            let kind = match v.get("pool_type") {
+                Some(Value::String(t)) => t.to_lowercase(),
+                _ => "other".into(),
+            };
+            inv.pools.push(Pool {
+                id: s(&v, "id"),
+                kind: if kind == "directory" {
+                    "dir".into()
+                } else {
+                    kind
+                },
+                path: s(&v, "path"),
+            });
+        }
+        let nodes: i64 =
+            sqlx::query("SELECT COUNT(*) FROM config_objects WHERE kind = 'cluster_node'")
+                .fetch_one(&mut c)
+                .await
+                .map(|r| r.get(0))
+                .unwrap_or(0);
+        if nodes > 0 {
+            inv.cluster = Some(Cluster {
+                nodes: nodes as u32 + 1,
+                ..Cluster::default()
+            });
+        }
+        inv.bridges = bridges(p);
+        inv.guests.extend(containers());
+        Ok(inv)
+    })
+}
+
+/// Linux bridges from sysfs with their physical ports and whether the host has an address on them.
+pub fn bridges(p: &Probe) -> Vec<Bridge> {
+    let routes = p.read("/proc/net/route").unwrap_or_default();
+    let mut v = vec![];
+    for n in p.list("/sys/class/net") {
+        if !p.exists(&format!("/sys/class/net/{n}/bridge")) {
+            continue;
+        }
+        let ports = p
+            .list(&format!("/sys/class/net/{n}/brif"))
+            .into_iter()
+            .filter(|x| p.exists(&format!("/sys/class/net/{x}/device")))
+            .collect();
+        let host_ip = routes
+            .lines()
+            .skip(1)
+            .any(|l| l.split_whitespace().next() == Some(n.as_str()));
+        v.push(Bridge {
+            name: n,
+            ports,
+            host_ip,
+        });
+    }
+    v
+}
+
+/// Docker and Podman containers, as the runtimes list them (absent runtime = none).
+pub fn containers() -> Vec<Guest> {
+    let mut v = vec![];
+    for rt in ["docker", "podman"] {
+        let Ok(o) = std::process::Command::new(rt)
+            .args([
+                "ps",
+                "-a",
+                "--format",
+                "{{.ID}}\t{{.Names}}\t{{.State}}\t{{.Ports}}",
+            ])
+            .output()
+        else {
+            continue;
+        };
+        if !o.status.success() {
+            continue;
+        }
+        for l in String::from_utf8_lossy(&o.stdout).lines() {
+            let f: Vec<&str> = l.split('\t').collect();
+            if f.len() < 3 {
+                continue;
+            }
+            let ports = f.get(3).copied().unwrap_or("");
+            let host_ports = ports
+                .split(',')
+                .filter_map(|x| x.split("->").next()?.rsplit(':').next()?.parse().ok())
+                .collect();
+            v.push(Guest {
+                id: f[0].into(),
+                name: f[1].into(),
+                kind: GuestKind::Container,
+                runtime: rt.into(),
+                running: f[2] == "running",
+                nics: vec![],
+                hostpci: vec![],
+                usb: vec![],
+                disks: vec![],
+                snapshots: 0,
+                host_ports,
+                ha: false,
+                memory_mb: 0,
+            });
+        }
+    }
+    v
+}
