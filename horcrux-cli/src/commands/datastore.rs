@@ -36,6 +36,20 @@ struct Store {
 
 #[derive(Subcommand)]
 pub enum Action {
+    /// List registered datastores and their availability
+    List,
+    /// Show one datastore, including its archive path
+    Show { name: String },
+    /// Change defaults for future backups
+    Edit {
+        name: String,
+        #[arg(long, value_enum)]
+        compression: Option<Compression>,
+        #[arg(long)]
+        comment: Option<String>,
+    },
+    /// Unregister a datastore without deleting its directory or backups
+    Remove { name: String },
     /// Create a private directory under an existing trusted parent
     Create {
         name: String,
@@ -148,6 +162,68 @@ fn online(store: &Store) -> Result<()> {
     Ok(())
 }
 
+fn details(store: &Store) -> Result<Value> {
+    let mut v = serde_json::to_value(store)?;
+    v["online"] = json!(online(store).is_ok());
+    Ok(v)
+}
+
+fn list(root: &Path) -> Result<Vec<Value>> {
+    let mut rows = Vec::new();
+    if root.try_exists()? {
+        for entry in fs::read_dir(root)? {
+            let path = entry?.path();
+            if path.extension().is_some_and(|e| e == "json") {
+                let name = path
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .context("invalid store filename")?;
+                rows.push(details(&load(root, name)?)?);
+            }
+        }
+    }
+    rows.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
+    Ok(rows)
+}
+
+fn change(
+    root: &Path,
+    name: &str,
+    edit: Option<(Option<Compression>, Option<String>)>,
+) -> Result<Value> {
+    let path = config(root, name)?;
+    // Serialize edits and removals even when the datastore itself is offline.
+    let lock = fs::File::open(root)?;
+    lock.lock()?;
+    let mut store = load(root, name)?;
+    let Some((compression, comment)) = edit else {
+        fs::remove_file(path)?;
+        return Ok(json!({"removed": name, "retained_path": store.path}));
+    };
+    ensure!(
+        compression.is_some() || comment.is_some(),
+        "supply --compression or --comment"
+    );
+    if let Some(c) = compression {
+        store.compression = c;
+    }
+    if let Some(c) = comment {
+        store.comment = c;
+    }
+    let tmp = root.join(format!(".edit-{}", std::process::id()));
+    let mut file = fs::File::create_new(&tmp)?;
+    let bytes = serde_json::to_vec_pretty(&store)?;
+    let result = file
+        .write_all(&bytes)
+        .and_then(|_| file.sync_all())
+        .and_then(|_| fs::rename(&tmp, path));
+    if result.is_err() {
+        let _ = fs::remove_file(tmp);
+    }
+    result?;
+    details(&store)
+}
+
 pub async fn run(action: Action, api: &ApiClient, output: &str) -> Result<()> {
     ensure!(
         api.base_url() == "https://localhost",
@@ -157,6 +233,14 @@ pub async fn run(action: Action, api: &ApiClient, output: &str) -> Result<()> {
     let root = Path::new(REGISTRY);
     let format = OutputFormat::from_str(output);
     match action {
+        Action::List => print_single(&list(root)?, format),
+        Action::Show { name } => print_single(&details(&load(root, &name)?)?, format),
+        Action::Edit {
+            name,
+            compression,
+            comment,
+        } => print_single(&change(root, &name, Some((compression, comment)))?, format),
+        Action::Remove { name } => print_single(&change(root, &name, None)?, format),
         Action::Create {
             name,
             path,
@@ -202,5 +286,18 @@ mod tests {
         online(&store).unwrap();
         fs::write(path.join(MARKER), "other").unwrap();
         assert!(online(&store).is_err());
+        assert_eq!(list(&root).unwrap()[0]["online"], false);
+        change(
+            &root,
+            "store",
+            Some((Some(Compression::Zstd), Some("new".into()))),
+        )
+        .unwrap();
+        assert_eq!(load(&root, "store").unwrap().comment, "new");
+        assert_eq!(list(&root).unwrap()[0]["compression"], "zstd");
+        fs::write(path.join("backup"), "data").unwrap();
+        change(&root, "store", None).unwrap();
+        assert!(list(&root).unwrap().is_empty());
+        assert_eq!(fs::read(path.join("backup")).unwrap(), b"data");
     }
 }
