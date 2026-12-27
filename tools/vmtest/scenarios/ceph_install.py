@@ -16,8 +16,8 @@ ISO's own rootfs) to the nodes as an extra binhost, so the install takes minutes
 
 The install itself refuses to compile Ceph unasked (exit 3 before anything starts); this scenario never passes allow_source.
 Needs a binary package of sys-cluster/ceph (and app-emulation/qemu[rbd]) on the configured binhost: a source build of Ceph
-inside three 2-vCPU guests takes many hours, so the scenario refuses to start an install the catalog reports as source-only
-(`--arg allow_source=1` overrides). Memory: 3 x `mem` (default 4096) + the runner; run it on a host with a 16 GiB+ slice.
+inside three 2-vCPU guests takes many hours, so the install itself refuses to compile unasked.
+Memory: 3 x `mem` (default 4096) + the runner; run it on a host with a 16 GiB+ slice.
 """
 import json
 import os
@@ -109,9 +109,24 @@ def define(args):
             return r
 
         def task(n, upid, secs):
+            """Wait for a task. The node's ssh and API may blink while packages are replaced: retry, and keep what the node says."""
             end = time.time() + n.T(secs)
+            blips = 0
             while time.time() < end:
-                t = hx(n, "GET", f"/tasks/{upid}")["body"]
+                try:
+                    t = hx(n, "GET", f"/tasks/{upid}")["body"]
+                except Exception as e:  # noqa: BLE001
+                    blips += 1
+                    m.note(f"{n.name}-task-poll-blip-{blips}", True, str(e)[:300])
+                    if blips > 12:
+                        diag = n.execute("tail -n 60 /var/log/horcrux/horcrux-api.log; echo ==; dmesg | tail -n 30; echo ==; rc-status -a | head -40", 60)
+                        raise AssertionError(f"{n.name}: task {upid}: node unreachable {blips} times: {e}\n{diag}")
+                    try:
+                        n.wait_for_ssh(300)
+                    except Exception:  # noqa: BLE001
+                        pass
+                    time.sleep(15)
+                    continue
                 if t.get("status") not in (None, "running"):
                     log = hx(n, "GET", f"/tasks/{upid}/log?start=0", ok=False)["body"]
                     return t, log
