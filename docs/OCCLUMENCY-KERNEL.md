@@ -11,12 +11,14 @@ Measured on the reference build (kernel.org 6.18.71, pinned by hash in `tools/ke
 
 | | files | lines of code |
 |---|---|---|
-| built in (runs at the host's privilege) | 1,732 | **1,051,507** |
+| built in (runs at the host's privilege) | 1,725 | **1,049,974** |
 | loadable modules | 32 | 30,619 |
 
 Counting rules (`tools/kernel/loc.py`): the `.c`/`.S` file of every object that went into `vmlinux.a`, and of every
-other compiled `.ko` object; code lines = not blank, not comment (`cloc`). **Headers are not counted** and generated
-files outside the source tree are not counted, so the true figure is somewhat higher. The config has 994 options set,
+other compiled `.ko` object; code lines = not blank, not comment (own counter, no `cloc`). Only files that are in the pristine kernel.org tarball are counted:
+the 7 sources the build generates (vdso image, cpu capflags, ASN.1 tables) depend on the compiler and are left out, so the same number comes out on every build host
+(checked with gcc 13.3 and gcc 15.2, two builds each). **Headers are not counted** either, so the true figure is somewhat higher. The config has about 995 options set
+(990 to 996 depending on the compiler's feature tests; not published as a checked number),
 of which the fragment (71 lines with comments) fixes the security-relevant ones; every option line of the fragment, the base
 and the netless overlay (172 in all) is checked against the built `.config` (`tools/kernel/check-fragment.py`, "m" is satisfied by "y", "is not set" by absent).
 The published file `docs/occlumency-kernel-count.json` is compared with the number each CI run measures, and the

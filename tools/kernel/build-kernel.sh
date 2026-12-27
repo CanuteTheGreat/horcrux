@@ -43,5 +43,5 @@ python3 "$HERE/check-fragment.py" .config $FR | tee "$OUT/fragment-check.txt" ||
 make -s -j"$J" bzImage modules 2>&1 | tail -n 40
 make -s INSTALL_MOD_PATH="$OUT/modules" modules_install >/dev/null
 cp arch/x86/boot/bzImage "$OUT/bzImage"; cp .config "$OUT/config"
-python3 "$HERE/loc.py" . "$OUT/loc.json" >/dev/null
+python3 "$HERE/loc.py" . "$OUT/loc.json" "$W/linux-$VER.tar.xz" >/dev/null
 echo "kernel $VER built: $(du -h "$OUT/bzImage" | cut -f1) bzImage, config options set: $(grep -c '^CONFIG_.*=[ym]' .config)"

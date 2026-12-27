@@ -2,18 +2,25 @@
 """loc.py KERNEL_SRC_DIR OUT.json: lines of source the BUILT kernel was compiled from.
 vmlinux = every object that went into vmlinux.a (the built-in part: runs at the host's privilege). modules = every other compiled .ko object.
 Counts the .c/.S file of each object (code lines = not blank, not comment (own counter in this file, no cloc); raw physical lines are reported too).
-Headers are NOT counted (they have no object of their own), nor generated files outside the source tree. Both numbers are published, with this caveat."""
+Headers are NOT counted (they have no object of their own). Only files that are in the pristine source tarball are counted (argument 3 = the tarball):
+sources the build GENERATES (consolemap, logo, certificate lists, ...) depend on the compiler and tools of the build host, so they would make the number differ between hosts.
+They are listed under "generated_not_counted". "per_file" lists every counted file with its code lines, to diff two builds. Both numbers are published, with this caveat."""
 import json, os, re, subprocess, sys
 
 src = os.path.abspath(sys.argv[1])
+pristine = None
+if len(sys.argv) > 3:
+    tl = subprocess.run(["tar", "tf", sys.argv[3]], capture_output=True, text=True, check=True).stdout.split("\n")
+    pristine = {t.split("/", 1)[1] for t in tl if "/" in t and not t.endswith("/")}
 def objs_of_archive(path):
     out = subprocess.run(["ar", "t", path], capture_output=True, text=True, cwd=src, check=True).stdout.split()
     return [o for o in out if o.endswith(".o")]
 def source_for(obj):
     base = obj[:-2]
     for ext in (".c", ".S", ".s"):
-        if os.path.exists(os.path.join(src, base + ext)):
-            return base + ext
+        full = os.path.join(src, base + ext)   # thin archive members can be absolute paths, depending on how make was invoked
+        if os.path.exists(full):
+            return os.path.relpath(full, src)
     return None
 builtin = set()
 for o in objs_of_archive(os.path.join(src, "vmlinux.a")):
@@ -30,6 +37,10 @@ for root, _d, files in os.walk(src):
                     s = source_for(o)
                     if s: mods.add(s)
 mods -= builtin
+generated = []
+if pristine is not None:
+    generated = sorted(f for f in builtin | mods if f not in pristine)
+    builtin = {f for f in builtin if f in pristine}; mods = {f for f in mods if f in pristine}
 def code_lines(path):
     """Lines holding something other than whitespace and comments (C and kernel assembly: /* */ and // comments, string and char literals respected).
     Our own counter on purpose: the number is published and checked in CI, and cloc's classification differed between versions (a 3 line difference
@@ -56,16 +67,17 @@ def code_lines(path):
             n += code
     return n
 def count(files, label):
-    raw = 0; code = 0; by = {}
+    raw = 0; code = 0; by = {}; per = {}
     for f in sorted(files):
         p = os.path.join(src, f)
         with open(p, errors="replace") as fh:
             raw += sum(1 for _ in fh)
-        c = code_lines(p); code += c
+        c = code_lines(p); code += c; per[f] = c
         lang = "Assembly" if f.endswith((".S", ".s")) else "C"
         by[lang] = by.get(lang, 0) + c
-    return {"files": len(files), "physical_lines": raw, "code_lines": code, "code_lines_by_language": by}
+    return {"files": len(files), "physical_lines": raw, "code_lines": code, "code_lines_by_language": by, "per_file": per}
 res = {"counted": "sources of compiled objects (headers not counted)", "builtin": count(builtin, "builtin"), "modules": count(mods, "modules")}
+res["generated_not_counted"] = generated
 res["builtin_code_lines"] = res["builtin"]["code_lines"]
 res["total_code_lines"] = (res["builtin"]["code_lines"] or 0) + (res["modules"]["code_lines"] or 0)
 json.dump(res, open(sys.argv[2], "w"), indent=1)
