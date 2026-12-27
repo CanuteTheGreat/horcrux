@@ -1,0 +1,119 @@
+# Domains (Occlumency M2, lane "domains")
+
+A **domain** is a VM that is cloned from a read-only **template**, carries a **trust label** (a colour and a text) that its guest cannot change,
+and has one network zone or none. It is opt-in: a host that creates no template and no domain has no domain directory, no key file, no task and
+no change in how its VMs start (the VM start path reads one atomic flag before it looks at domains at all).
+Design: [design/occlumency-and-patronus-vm.md](design/occlumency-and-patronus-vm.md) section 4. Comparison: [QUBES-COMPARISON.md](QUBES-COMPARISON.md).
+
+## What it does
+
+| | |
+|---|---|
+| Template | A disk image on this node (qcow2 or raw), copied into the store as version 1, 2, 3 ... Each version is read-only (qcow2 file mode 0444; on ZFS a zvol with `readonly=on` and one snapshot `@v<n>`) and is never changed after it exists. |
+| Root | At **every start** the domain's root disk is thrown away and made again from the template's **current** version (qcow2: an overlay whose backing file is the version; ZFS: `zfs clone` of the snapshot). Whatever the guest wrote to its root is gone. |
+| Home | A second disk, created once and kept across restarts. The template's OS has to mount the second disk where it wants its data (for example `/home`); Horcrux does not do that inside the guest. The home volume is **not** separately encrypted by Horcrux. |
+| Template update | `update` adds a version and makes it current. A running domain keeps running on its old root and is shown as "update pending"; every domain uses the new version at its next start. |
+| Disposable | Class `disposable`: no home volume. Stopping it, or the next start of the API after a crash, deletes the VM record, its disks, its sidecar files, its QEMU log and its signed record. |
+| Vault | Class `vault`: no network device at all (see below). |
+| Label | `trust` is one of red, orange, yellow, green, blue, black (a fixed palette, a label never carries a free-form colour) plus a text of 1 to 24 letters, digits, space, `_`, `-`. Colour is never the only signal: every view shows the text and the colour name. |
+| Zone | A string, or `none`. A domain's single NIC is a tap on the host bridge `hxz-<zone>`. The bridges and the rules between them belong to the network and policy lanes of M2; **if the bridge does not exist the start is refused (409), never moved to another network.** |
+
+Standard classes and their defaults: `work` blue/WORK zone work, `personal` green/PERSONAL, `vault` black/VAULT zone none, `untrusted` red/UNTRUSTED,
+`disposable` orange/DISPOSABLE zone untrusted, `custom` yellow/CUSTOM. Name, label and zone can be given at creation; the class cannot change later.
+
+## The label cannot be forged by the guest
+
+* The record (id, name, class, trust, text, zone, disposable, vsock CID) is stored in the node database and signed with HMAC-SHA256 under
+  `<vm storage>/domains/label.key` (32 random bytes, mode 0600, created on first use; a file with another mode or size is refused, never replaced).
+* A viewer gets the label only from `GET /api/domains/<id>/label`, which is built from the verified record. A record that fails verification is
+  answered as a red `UNVERIFIED LABEL`, never with the stored colour or name; such a domain is not started and cannot be re-signed through the API.
+* Guests reach the host only through their QEMU process, which runs as its own unprivileged account under seccomp ([VM-ISOLATION.md](VM-ISOLATION.md)), and the
+  guest-tools channel. Neither can read or write the database or the key (tested as that account), and no code the guest talks to refers to the domain store
+  (a source-scan test). A signature does not protect against root on the host: root can read the key.
+* What the tests prove and do not prove: see "Verification".
+
+## No network for a vault
+
+A vault, and any domain whose zone is `none`, is held to this at four levels, each tested: creation refuses a zone for a vault; the stored VM config must
+have no network card, no PCI or USB passthrough (the VM start path refuses otherwise, even when the stored config was edited behind the API); QEMU is started
+with `-nic none`; and after QEMU is up the running command line is read from `/proc` (no `-netdev`, NIC device, `vfio-pci`, `usb-host` or TCP/UDP character device)
+and QEMU is asked for its network cards (`query-rx-filter` must be empty), and the VM is killed if either finds anything.
+
+## Start path
+
+Domain VMs can only be started through `POST /api/domains/<id>/start` (the VM start path refuses a domain VM that holds no start ticket from the domain service),
+because that call is what rebuilds the root. The VM routes `/api/vms/<id>` refuse start, delete and configuration changes of a domain's VM; stop, reboot and the
+console keep working.
+
+## API (RBAC area `/api/domains`)
+
+| Route | Privilege |
+|---|---|
+| `GET /api/domains`, `GET /api/domains/<id>`, `GET /api/domains/<id>/label` | `VM.Audit` |
+| `POST /api/domains` `{name, class, template, label?:{trust,text}, zone?, memory_mb?, cpus?, home_gb?}` | `VM.Allocate` on `/vms` |
+| `POST /api/domains/<id>/start`, `/stop` | `VM.PowerMgmt` on `/vms/<id>` |
+| `PUT /api/domains/<id>/label` `{trust, text}` | `VM.Config` on `/vms/<id>` |
+| `DELETE /api/domains/<id>` | `VM.Allocate` on `/vms/<id>` |
+| `GET/POST /api/domains/templates`, `POST /api/domains/templates/<name>/update` `{source_path}`, `GET/PUT /api/domains/settings` | `Sys.Modify` on `/` (reads: `VM.Audit`) |
+
+`settings` chooses the store for NEW templates: `{"backend":"qcow2"}` (default) or `{"backend":"zfs","dataset":"rpool/horcrux"}` (templates under
+`<dataset>/templates/<name>`, domains under `<dataset>/domains/<id>`). The source of a template must be an absolute path of a regular qcow2 or raw file without a
+backing file or external data file.
+
+CLI: `horcrux domain list | new NAME --class work --template T [--trust blue --text WORK --zone work] | start ID | stop ID | rm ID | label ID --trust T --text X | show-label ID`,
+`horcrux domain template list | add NAME PATH | update NAME PATH`.
+
+Other lanes read domains through `horcrux_vm::domain` (`list`, `events`, `label_for_viewer`).
+
+## Verification
+
+`horcrux-api/tests/domains_e2e.sh` (CI step in `ci.yml`) starts real QEMU (TCG) with real `qemu-img` in a privileged sibling container and checks, with the file system,
+the database, `ip link`, `ps` and `getfacl` as evidence: root rebuilt at every start and home kept; template version files byte-identical after domains ran on them;
+update applied at the next start; a disposable domain leaves no file, row, tap, process or ACL entry, also after a crash of the API and QEMU; the vault has no
+`-netdev`/NIC on its command line and QEMU reports no network card, and a vault whose stored config was given a NIC is not started; a tampered record is shown
+as unverified and not started; the VM's own account cannot read or write the key or the database; RBAC. Where the container can use ZFS (host kernel module) the same
+checks run on a file-backed zpool; otherwise the run prints `NOTICE zfs ... NOT proven`.
+
+Limits of that evidence, stated plainly: there is **no guest operating system** in the test, so a guest's writes to root and home are made with `qemu-io` on the
+stopped images, and a "hostile guest" is its QEMU account, not code running inside a guest. QEMU runs under TCG inside a container, not on real hardware and not
+on real KVM; the real-hardware behaviour of zvol permissions for the unprivileged QEMU account is not tested.
+
+## Privileges this feature uses, and why
+
+No new service, unit, capability, sudo rule or setuid file is added (`ci/privgate.py` finds nothing new). The domain code runs inside the existing root `horcrux-api`
+and uses only what the per-guest QEMU isolation already uses:
+
+| Privilege | Why | Limit |
+|---|---|---|
+| root file access to `<vm_storage>/domains` | create, chmod and delete template versions, roots and homes | directories are 0700, versions 0444; the key file is 0600 in a 0700 directory; the guest's QEMU account (uid >= 300000) cannot list or read them (tested) |
+| `qemu-img`, and `zfs` when the ZFS store is chosen | overlay root, home volume, template snapshots, clones | argv only (no shell), dataset names validated, `-` and `@` refused first; the ZFS store is off unless chosen in settings |
+| a tap on `hxz-<zone>` | the domain's NIC | only through the existing tap code owned by the VM's unprivileged account; no bridge is created here, and a missing bridge refuses the start |
+| ACL grants on the images to the VM's account | QEMU runs unprivileged | the existing `isolation` grants, released by `isolation::forget` when the domain is removed |
+
+## Init systems and restarts
+
+`horcrux-api/tests/domains_init_e2e.sh` runs the repo's own service files (`horcrux-api.service`, `horcrux-api.initd`) in a Debian bookworm container whose PID 1 is
+systemd, then openrc-init (CI runs both). With a disposable domain running, the service is restarted and then horcrux-api is killed with SIGKILL: nothing of the
+disposable domain is left afterwards, persistent domains are still known, a running persistent domain is not touched by a service restart, and the vault still starts
+with `-nic none`. A restart of the API therefore discards a running disposable domain (its QEMU is stopped and everything removed at start-up); that is by design.
+This is Debian with each init, not a Gentoo stage3.
+
+A host that has no domain records pays one atomic load and creates no key; `domain::init` does nothing until the first domain is created.
+
+## Web page, viewer bar and what is not proven
+
+* `/domains` in the web UI (Administration menu): create, start, stop, delete, change the label, add and update templates. The label is always a swatch plus its text
+  plus the colour name, never colour alone; vault shows "no network device". `horcrux-api/horcrux-ui/e2e/domains_ui_e2e.py` (CI) checks light and dark at 1280 and 375 px
+  width: contrast, no sideways scrolling, 44 px targets, request bodies.
+* The Console viewer page draws a trust bar and frame from the signed record, server-side, outside the picture the guest sends; a record whose signature fails is
+  shown as a red "UNVERIFIED LABEL". The test proves the host page content and that the guest has no file access to the key; no real guest drew on that picture.
+* The `vsock_cid` of a domain is reserved and stored; no vsock device is attached to QEMU yet (that comes with the policy lane).
+* The domain's request lines remain in the API access and audit logs (who created or started it, when); the disposable check covers data, records, links, processes and ACLs.
+
+## Not done yet
+
+* Home volume encryption with its own key, template replication between cluster nodes, adopting existing guests as domains (M3).
+* The ZFS backend is covered by a run that needs the host's ZFS kernel module and `zfsutils-linux` in the container; where either is missing the run prints
+  `NOTICE zfs ... NOT proven`. The last run on this lane printed that notice, so ZFS is not proven yet. The qcow2 backend is the one that is.
+* Bridges per zone, rules between zones and the vsock allow-list belong to the network and policy lanes; start is refused (409) while the zone's bridge is missing.
+* Nothing here has run on real hardware or with a guest operating system.

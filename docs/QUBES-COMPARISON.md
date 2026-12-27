@@ -11,10 +11,10 @@ Qubes OS is a security-focused desktop operating system that runs each part of y
 | Area | Qubes OS | Horcrux |
 |---|---|---|
 | Hypervisor | Xen. A small hypervisor with the management domain (dom0) as the privileged guest. | Linux KVM with QEMU, plus Incus and LXC containers. The host is a full Gentoo Linux system. |
-| Unit of isolation | The qube: an application or service VM, built from a template, with disposable VMs for one-off tasks. | A VM or container as a workload. No per-domain desktop and no disposable VMs. Administrators can see every guest. |
+| Unit of isolation | The qube: an application or service VM, built from a template, with disposable VMs for one-off tasks. | A VM or container as a workload. Opt-in domains (a VM cloned from a read-only template, root rebuilt at every start, a signed trust label) and disposable desktops exist, tested in nested KVM and TCG with no guest OS, not on real hardware. There is no per-domain desktop window yet, and administrators can still see every guest. |
 | Trusted base | Xen, dom0 and the hardware. Networking and USB run in separate service qubes; dom0 has no network access by default. | The host Linux kernel, QEMU, and the Horcrux API, which runs with host privileges. Administrators and cluster nodes are fully trusted (see the threat model). |
 | Device drivers | Isolated in service VMs (sys-net, sys-usb) behind the IOMMU. | Drivers run in the host kernel by default. An opt-in headless host role (Occlumency, fresh installs only) claims NICs, USB controllers and audio devices with vfio-pci at boot; this is proven in nested KVM with an emulated IOMMU, not yet on real hardware, and there are no service VMs to hand them to yet. Device passthrough to a guest is opt-in. Driver and service VMs are a goal. |
-| Policy between domains | qrexec policy for inter-qube services; controlled clipboard and file copy. | Per-VM nftables rules and RBAC for who may manage what. No inter-domain policy engine yet; that is a goal. |
+| Policy between domains | qrexec policy for inter-qube services; controlled clipboard and file copy. | Per-VM nftables rules, one bridge per network zone for domains, and RBAC for who may manage what. No inter-domain policy engine yet; that is a goal. |
 | Desktop | One integrated desktop with a colored window border per domain. | Optional GNOME, KDE or XFCE edition on the host. No per-domain windows; that is a goal. |
 | Boot integrity | Anti Evil Maid is documented for supported setups. | UEFI Secure Boot on x86_64 with our own key and a one-time enrollment; signed releases. |
 | Maturity and review | A public project with releases since 2012, public security bulletins and wide use by security-minded people. | Pre-1.0, a one-person project, no independent security review yet. |
@@ -27,7 +27,7 @@ On the trusted base: Xen is a much smaller piece of code than the Linux kernel, 
 
 ## Where Qubes OS is better today
 
-- Qubes OS has the working isolation model: per-domain VMs, service qubes, disposable VMs, inter-VM policy and a secure GUI.
+- Qubes OS has the working isolation model: per-domain VMs, service qubes, inter-VM policy and a secure GUI. Horcrux now has domains and disposable VMs, but they are new and tested only in nested KVM and TCG.
 - Qubes OS has more than a decade of use, public security bulletins and community review. Horcrux has had no independent review.
 - Qubes OS has a hardware compatibility list built from user reports. Horcrux has been run on the maintainer's machines and a few lab laptops.
 
@@ -40,12 +40,12 @@ On the trusted base: Xen is a much smaller piece of code than the Linux kernel, 
 ## What Horcrux has to build to compete
 
 - Finish the secure host role ("Occlumency"). Shipped so far (opt-in, fresh installs only): the host side, which is a hardened kernel config fragment (not yet built into a kernel and booted in CI), every NIC, USB controller and audio device claimed by vfio-pci at boot before any host driver loads, an installer option, `horcrux role` and a read-only page in the web UI. Still to build: the net, USB and audio service VMs behind the IOMMU that use the claimed devices (today a claimed NIC leaves the host with no network at all), and a host with no login and no apps.
-- Domains cloned from read-only ZFS templates, each carrying a signed trust label (work, personal, vault, disposable, untrusted) that the GUI cannot forge, replacing today's model where administrators can see and manage every guest.
+- Make domains the default model. Shipped so far (opt-in): domains cloned from a read-only template (qcow2 or ZFS), root rebuilt at every start, a home volume kept, disposable domains that are deleted on stop, and a trust label (work, personal, vault, disposable, untrusted) signed on the host and drawn by the host outside the guest picture in the Console viewer; the vault label has no network device. Still to build: home encryption, a per-domain window in a kiosk GUI, and the end of administrators seeing every guest. ZFS templates are proven only on a file-backed pool in a container; none of this is proven on real hardware or with a guest OS.
 - A declarative policy file compiled to nftables rules (default-deny between domain bridges) and a vsock allow-list, so a domain can reach only what policy names instead of relying on per-VM firewall rules an administrator wrote by hand.
 - A kiosk-compositor GUI that draws the trust-colored window frame itself, so a compromised guest cannot fake its own color; it reuses the existing Horcrux Console remote-viewer stack before any GPU-passthrough GUI VM work.
-- QEMU sandboxing (seccomp, a per-guest unprivileged user), measured boot with TPM-sealed disk unlock, and an independent security review.
+- Measured boot with TPM-sealed disk unlock, and an independent security review. QEMU sandboxing (a per-guest unprivileged user with seccomp) is shipped; it has had no independent review.
 
-Milestones M0 (the shared conversion framework, see [CONVERT-FRAMEWORK.md](CONVERT-FRAMEWORK.md)) and M1 (the headless host role, see [OCCLUMENCY.md](OCCLUMENCY.md)) are shipped; everything else in this list is not built yet.
+Milestones M0 (the shared conversion framework, see [CONVERT-FRAMEWORK.md](CONVERT-FRAMEWORK.md)) and M1 (the headless host role, see [OCCLUMENCY.md](OCCLUMENCY.md)) are shipped, and the domains part of M2 is in (see [DOMAINS.md](DOMAINS.md)); everything else in this list is not built yet.
 
 ## Not affiliated
 
