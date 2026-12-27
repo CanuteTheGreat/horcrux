@@ -114,6 +114,11 @@ enum Commands {
         #[command(subcommand)]
         command: commands::role::RoleCommands,
     },
+    /// Inter-domain policy of an Occlumency host: check, preview, apply, undo, explain, audit
+    Policy {
+        #[command(subcommand)]
+        command: commands::policy::PolicyCommands,
+    },
     /// Save state on host shutdown / resume on boot (Hyper-V style)
     Power {
         #[command(subcommand)]
@@ -1504,6 +1509,10 @@ async fn main() -> Result<()> {
         return commands::role::run(command);
     }
 
+    if let Commands::Policy { command } = &cli.command {
+        return commands::policy::run(command);
+    }
+
     // Host-local commands: root on the node, no API and no login.
     match &cli.command {
         Commands::Config {
@@ -1583,6 +1592,7 @@ async fn main() -> Result<()> {
         Commands::Version => unreachable!("handled before the API client is built"),
         Commands::Versions => commands::platform::handle_versions(&api_client, &cli.output).await?,
         Commands::Role { .. } => unreachable!("handled before the API client is built"),
+        Commands::Policy { .. } => unreachable!("handled before the API client is built"),
         Commands::Power { command } => {
             commands::power::handle_power_command(command, &api_client, &cli.output).await?
         }

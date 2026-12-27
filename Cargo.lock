@@ -3220,9 +3220,11 @@ dependencies = [
  "horcrux-container",
  "horcrux-convert",
  "horcrux-core",
+ "horcrux-guest-proto",
  "horcrux-k8s",
  "horcrux-monitoring",
  "horcrux-nas",
+ "horcrux-policy",
  "horcrux-sdn",
  "horcrux-storage",
  "horcrux-vm",
@@ -3236,6 +3238,7 @@ dependencies = [
  "kube",
  "ldap3",
  "lettre",
+ "libc",
  "nix 0.29.0",
  "num_cpus",
  "p256 0.13.2",
@@ -3358,6 +3361,7 @@ dependencies = [
  "dialoguer",
  "horcrux-common",
  "horcrux-convert",
+ "horcrux-policy",
  "indicatif",
  "reqwest",
  "rpassword",
@@ -3660,6 +3664,20 @@ dependencies = [
  "tempfile",
  "tokio",
  "tracing",
+ "uuid",
+]
+
+[[package]]
+name = "horcrux-policy"
+version = "0.2.0-dev"
+dependencies = [
+ "hex",
+ "libc",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "toml 0.8.23",
  "uuid",
 ]
 

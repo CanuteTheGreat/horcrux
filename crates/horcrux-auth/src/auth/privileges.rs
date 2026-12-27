@@ -95,6 +95,7 @@ pub const KNOWN_AREAS: &[&str] = &[
     "stacks",
     "snapshot-schedules",
     "sandbox",
+    "occlumency",
     "snapshot-quotas",
     "clone-jobs",
     "replication",
@@ -337,6 +338,8 @@ pub fn requirement(method: &str, path: &str) -> Requirement {
 
         "snapshot-schedules" => read_write(m, P::VmAudit, P::VmSnapshot, "/vms"),
         "snapshot-quotas" => read_write(m, P::DatastoreAudit, P::DatastoreAllocate, "/storage"),
+        // host role features (policy between domains, net VM): read = Sys.Audit, change = Sys.Modify, on "/"
+        "occlumency" => read_write(m, P::SysAudit, P::SysModify, "/"),
         "sandbox" if arg(1) == "settings" => need(P::SysModify, "/"),
         "sandbox" => need(P::VmSandbox, "/vms"),
         "clone-jobs" => read_write(m, P::VmAudit, P::VmClone, "/vms"),

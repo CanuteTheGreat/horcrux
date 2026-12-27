@@ -15,6 +15,7 @@ pub mod monitor;
 pub mod nas;
 pub mod node;
 pub mod platform;
+pub mod policy;
 pub mod power;
 pub mod replication;
 pub mod role;

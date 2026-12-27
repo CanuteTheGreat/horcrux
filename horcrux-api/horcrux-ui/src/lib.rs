@@ -237,6 +237,7 @@ pub fn App() -> impl IntoView {
                             <A href="/system/certificates" class="dropdown-item">"Certificates"</A>
                             <A href="/system/web" class="dropdown-item">"Web listeners"</A>
                             <A href="/system/role" class="dropdown-item">"Security role"</A>
+                            <A href="/system/domain-policy" class="dropdown-item">"Domain policy"</A>
                             <A href="/auth/sessions" class="dropdown-item">"Active Sessions"</A>
                             <A href="/auth/api-keys" class="dropdown-item">"API Keys"</A>
                         </div>
@@ -354,6 +355,7 @@ pub fn App() -> impl IntoView {
                     <Route path="/system/web" view=crate::pages::system::web_listeners::WebListenersPage/>
                     <Route path="/system/role" view=crate::pages::system::role::RolePage/>
                     <Route path="/system/role/migrate" view=crate::pages::system::role_migrate::RoleMigratePage/>
+                    <Route path="/system/domain-policy" view=crate::pages::system::occ_policy::DomainPolicyPage/>
                     <Route path="/backup" view=|| view! { <Gated feature="backup"><BackupDashboard/></Gated> }/>
                     <Route path="/backup/jobs" view=|| view! { <Gated feature="backup"><BackupJobsPage/></Gated> }/>
                     <Route path="/backup/retention" view=|| view! { <Gated feature="backup"><RetentionPoliciesPage/></Gated> }/>

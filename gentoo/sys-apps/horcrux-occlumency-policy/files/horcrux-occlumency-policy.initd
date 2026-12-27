@@ -1,0 +1,21 @@
+#!/sbin/openrc-run
+# Horcrux Occlumency policy between domains: put the active policy (or the empty, default-deny one) on the domain
+# bridges at boot. Does nothing on a host whose role is not occlumency (the command checks).
+description="Horcrux Occlumency: apply the inter-domain policy (default deny)"
+
+depend() {
+	need localmount
+	after horcrux-occlumency
+	before horcrux-api
+}
+
+start() {
+	ebegin "Occlumency policy: applying"
+	/usr/bin/horcrux policy reapply
+	eend $?
+}
+
+stop() {
+	# the rules stay until the host goes down or `horcrux policy remove`: stopping this service must not open the bridges
+	return 0
+}

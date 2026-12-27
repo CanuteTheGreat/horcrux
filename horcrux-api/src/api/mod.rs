@@ -55,6 +55,7 @@ pub mod node_memory;
 pub mod node_shell;
 pub mod node_summary;
 pub mod notifications;
+pub mod occlumency_policy;
 pub mod ovf;
 pub mod passthrough;
 pub mod prometheus_export;

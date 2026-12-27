@@ -1,0 +1,19 @@
+[package]
+name = "horcrux-policy"
+description = "Occlumency inter-domain policy (design section 6): one declarative file, default deny, compiled to nftables and a vsock/service allow-list; preview, atomic apply, undo, audit"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+toml = { workspace = true }
+hex = { workspace = true }
+uuid = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+libc = "0.2"

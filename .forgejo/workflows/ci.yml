@@ -1123,6 +1123,32 @@ jobs:
           test -n "$bin"
           bash crates/horcrux-turn/tests/pktinfo_netns.sh "$bin"
 
+      - name: Occlumency policy, hostile guests (real bridge + nftables, network namespaces, privileged sibling)
+        if: ${{ matrix.shard == 's2' }}
+        # tests/occ_hostile.rs needs root, `ip` and `nft`; in this unprivileged container it would only print
+        # SKIP, so its binary runs in a privileged sibling with HX_POLICY_REQUIRE_NETNS=1 (a skip fails there).
+        # It installs the policy with the product's own Store and checks spoofed MAC/IP/ARP/ND, VLAN tags,
+        # IPv6 link-local, multicast, a flood, default deny and a refused file against the kernel ruleset.
+        run: |
+          bash "$GITHUB_WORKSPACE/ci/mem-probe.sh" mark "Occlumency policy hostile guests"
+          bin=$(python3 ci/hx-bins.py path hxbins-ws ws occ_hostile)
+          echo "occ_hostile test binary: ${bin:-<none>}"
+          test -n "$bin"
+          bash crates/horcrux-policy/tests/occ_hostile.sh "$bin"
+
+      - name: Occlumency policy boot units (real OpenRC and real systemd, privileged siblings)
+        if: ${{ matrix.shard == 's2' }}
+        # units_e2e.sh runs the shipped OpenRC script and systemd unit with the product's own `horcrux policy reapply`:
+        # a host without the role gets no nftables table; an occlumency host gets table bridge hx_policy; stopping the
+        # unit keeps the rules. Containers on this runner, not a booted Horcrux host.
+        run: |
+          bash "$GITHUB_WORKSPACE/ci/mem-probe.sh" mark "Occlumency policy boot units"
+          # the CLI binary was built by the build job (horcrux-cli/tests/role.rs needs it) and restored by hx-bins.py
+          bin=$PWD/target/debug/horcrux
+          echo "horcrux CLI binary: $bin"
+          test -x "$bin"
+          bash crates/horcrux-policy/tests/units_e2e.sh "$bin"
+
       - name: System administration (real OpenRC, chrony, apt, dummy NIC, /etc files)
         if: ${{ matrix.shard == 's2' }}
         # system_admin_e2e.sh runs the built API as root in a privileged

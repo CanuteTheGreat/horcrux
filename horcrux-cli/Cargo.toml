@@ -24,6 +24,7 @@ rpassword = "7.3"
 urlencoding = "2.1"
 base64 = "0.22"
 horcrux-convert = { path = "../crates/horcrux-convert", features = ["live"] }
+horcrux-policy = { path = "../crates/horcrux-policy" }
 
 [[bin]]
 name = "horcrux"

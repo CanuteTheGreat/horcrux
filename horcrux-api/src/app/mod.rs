@@ -477,6 +477,9 @@ pub async fn run() -> anyhow::Result<()> {
         });
     }
 
+    // Occlumency policy between domains: starts nothing unless the host role is occlumency
+    api::occlumency_policy::spawn(state.clone());
+
     // Gaming VMs: the managed GPU hand-off stops/starts helper services
     // through the host's init system (OpenRC or systemd), and VMs that were
     // running across an API restart get their exit watchers back.
@@ -661,6 +664,7 @@ pub async fn run() -> anyhow::Result<()> {
         .merge(api::settings::routes())
         .merge(api::system_role::routes())
         .merge(api::system_role_migrate::routes())
+        .merge(api::occlumency_policy::routes())
         .merge(api::vm_import::routes(&state))
         .merge(container_routes())
         .merge(api::container_runtimes::routes())

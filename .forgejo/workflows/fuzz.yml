@@ -8,6 +8,7 @@ on:
     paths:
       - 'crates/horcrux-guest-proto/**'
       - 'horcrux-common/**'
+      - 'crates/horcrux-policy/**'
       - 'fuzz/**'
       - '.forgejo/workflows/fuzz.yml'
   workflow_dispatch:
