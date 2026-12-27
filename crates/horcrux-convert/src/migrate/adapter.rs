@@ -180,10 +180,31 @@ impl<R: Runner, D: Db, B: DomainBackend> Adapter for Migrate<R, D, B> {
             "shared-state" => {
                 let dir = self.p().path(manifest::SHARED_DIR);
                 if !dir.join("manifest.json").exists() {
-                    // own dataset so a boot-environment rollback never hides it (best effort: a plain directory when the pool is not reachable)
-                    let _ = self
+                    // its own dataset: the node database sits in the boot environment, so a boot-environment rollback would take this
+                    // record with it; a dataset of its own is mounted whichever boot environment runs
+                    let pool = self
+                        .p()
+                        .read("/proc/cmdline")
+                        .and_then(|c| {
+                            c.split_whitespace()
+                                .find_map(|w| w.strip_prefix("root=ZFS=").map(String::from))
+                        })
+                        .and_then(|r| r.split('/').next().map(String::from))
+                        .ok_or("the root is not on ZFS: no safe place for the migration record")?;
+                    let ds = format!("{pool}/horcrux-migrate");
+                    if self
                         .runner
-                        .run(&["horcrux-migrate-dataset", manifest::SHARED_DIR]);
+                        .run(&["zfs", "list", "-H", "-o", "name", &ds])
+                        .is_err()
+                    {
+                        self.runner.run(&[
+                            "zfs",
+                            "create",
+                            "-o",
+                            &format!("mountpoint={}", manifest::SHARED_DIR),
+                            &ds,
+                        ])?;
+                    }
                 }
                 std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
                 if let Ok(m) = self.manifest() {
