@@ -526,6 +526,7 @@ jobs:
           tail -3 /tmp/api-tests.err
           mkdir -p hxbins-api
           cp target/debug/horcrux-api hxbins-api/horcrux-api
+          cp target/debug/horcrux-relay hxbins-api/horcrux-relay
           python3 ci/hx-bins.py collect hxbins-api api /tmp/api-tests.json
           ls -l hxbins-api | head -20; du -sh hxbins-api
       - name: Publish the binaries for the Test shards (hx-bins-api)
@@ -927,7 +928,9 @@ jobs:
           python3 ci/hx-bins.py restore hxbins-ws
           mkdir -p target/debug
           cp hxbins-api/horcrux-api target/debug/horcrux-api
+          cp hxbins-api/horcrux-relay target/debug/horcrux-relay
           test -x target/debug/horcrux-api && ls -l target/debug/horcrux-api
+          test -x target/debug/horcrux-relay && ls -l target/debug/horcrux-relay
       - name: Verify Docker access (container tests use the real daemon)
         # Container create/list/reconcile, stack networking and the UI
         # contract test drive the runner host's real Docker daemon; fail
