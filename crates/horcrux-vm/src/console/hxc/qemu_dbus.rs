@@ -25,7 +25,6 @@ use std::os::unix::net::UnixStream as StdUnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use tokio::sync::mpsc;
-use zbus::zvariant;
 
 /// A D-Bus `ay` (byte array) argument read in ONE copy.
 ///
@@ -40,10 +39,10 @@ use zbus::zvariant;
 /// the array as one slice and copies it once.
 pub(crate) struct Bytes(pub(crate) Vec<u8>);
 
-impl zvariant::Type for Bytes {
-    const SIGNATURE: &'static zvariant::Signature =
-        &zvariant::Signature::Array(zvariant::signature::Child::Static {
-            child: &zvariant::Signature::U8,
+impl zbus::Type for Bytes {
+    const SIGNATURE: &'static zbus::Signature =
+        &zbus::Signature::Array(zbus::wire::signature::Child::Static {
+            child: &zbus::Signature::U8,
         });
 }
 
@@ -183,7 +182,7 @@ pub fn qmp_add_dbus_client(qmp_socket: &Path, fd: &OwnedFd, name: &str) -> std::
     default_path = "/org/qemu/Display1/Console_0"
 )]
 pub trait Console {
-    fn register_listener(&self, listener: zvariant::Fd<'_>) -> zbus::Result<()>;
+    fn register_listener(&self, listener: zbus::Fd<'_>) -> zbus::Result<()>;
     #[zbus(property)]
     fn width(&self) -> zbus::Result<u32>;
     #[zbus(property)]
@@ -222,8 +221,8 @@ pub trait Mouse {
     default_path = "/org/qemu/Display1/Audio"
 )]
 pub trait Audio {
-    fn register_out_listener(&self, listener: zvariant::Fd<'_>) -> zbus::Result<()>;
-    fn register_in_listener(&self, listener: zvariant::Fd<'_>) -> zbus::Result<()>;
+    fn register_out_listener(&self, listener: zbus::Fd<'_>) -> zbus::Result<()>;
+    fn register_in_listener(&self, listener: zbus::Fd<'_>) -> zbus::Result<()>;
 }
 
 /// The listener QEMU pushes the framebuffer to.
@@ -591,14 +590,15 @@ pub struct DbusDisplay {
     pub absolute: bool,
 }
 
-fn pair() -> std::io::Result<(tokio::net::UnixStream, OwnedFd)> {
+fn pair() -> std::io::Result<(StdUnixStream, OwnedFd)> {
     let (a, b) = StdUnixStream::pair()?;
+    // zbus 6 takes the std stream and registers it with tokio itself
     a.set_nonblocking(true)?;
-    Ok((tokio::net::UnixStream::from_std(a)?, OwnedFd::from(b)))
+    Ok((a, OwnedFd::from(b)))
 }
 
 async fn serve_listener<I: zbus::object_server::Interface>(
-    ours: tokio::net::UnixStream,
+    ours: StdUnixStream,
     path: &str,
     iface: I,
 ) -> zbus::Result<zbus::Connection> {
@@ -607,7 +607,7 @@ async fn serve_listener<I: zbus::object_server::Interface>(
     // RegisterListener only after that handshake: we are the client.
     zbus::connection::Builder::unix_stream(ours)
         .p2p()
-        .serve_at(path, iface)?
+        .serve_at(path, iface)
         .build()
         .await
 }
@@ -628,11 +628,8 @@ async fn audio_out(conn: &zbus::Connection, session: &str) -> Option<AudioFan> {
         },
     ));
     let wait = std::time::Duration::from_secs(5);
-    let reg = tokio::time::timeout(
-        wait,
-        proxy.register_out_listener(zvariant::Fd::from(&theirs)),
-    )
-    .await;
+    let reg =
+        tokio::time::timeout(wait, proxy.register_out_listener(zbus::Fd::from(&theirs))).await;
     drop(theirs);
     match reg {
         Ok(Ok(())) => match tokio::time::timeout(wait, serve).await {
@@ -695,7 +692,7 @@ pub(super) async fn microphone(
             "/org/qemu/Display1/AudioInListener",
             Listener(state.clone()),
         );
-        let register = proxy.register_in_listener(zvariant::Fd::from(&theirs));
+        let register = proxy.register_in_listener(zbus::Fd::from(&theirs));
         let wait = tokio::time::timeout(std::time::Duration::from_secs(5), async {
             tokio::try_join!(register, serve)
         })
@@ -760,9 +757,7 @@ impl DbusDisplay {
                 refresh_mhz,
             },
         );
-        let register = control
-            .console
-            .register_listener(zvariant::Fd::from(&theirs));
+        let register = control.console.register_listener(zbus::Fd::from(&theirs));
         let (listener, reg) = tokio::join!(serve, register);
         reg.map_err(|e| format!("RegisterListener: {e}"))?;
         tracing::debug!("hxc {session}: display listener registered");
@@ -843,10 +838,10 @@ mod tests {
 
     #[test]
     fn pixel_arrays_are_read_in_one_copy() {
-        use zvariant::serialized::Context;
-        let ctxt = Context::new_dbus(zvariant::LE, 0);
+        use zbus::wire::serialized::Context;
+        let ctxt = Context::new(zbus::wire::LE, 0);
         let pixels: Vec<u8> = (0..2_000_000u32).map(|i| (i % 251) as u8).collect();
-        let wire = zvariant::to_bytes(ctxt, &(7i32, &pixels)).expect("encode");
+        let wire = zbus::wire::to_bytes(ctxt, &(7i32, &pixels)).expect("encode");
         let slow = std::time::Instant::now();
         let (a, _): ((i32, Vec<u8>), _) = wire.deserialize().expect("Vec<u8>");
         let slow = slow.elapsed();
@@ -856,7 +851,7 @@ mod tests {
         assert_eq!(a.1, pixels);
         assert_eq!(b.1 .0, pixels);
         // the same signature on the wire, so QEMU's calls still match
-        assert_eq!(<Bytes as zvariant::Type>::SIGNATURE.to_string(), "ay");
+        assert_eq!(<Bytes as zbus::Type>::SIGNATURE.to_string(), "ay");
         // byte-by-byte against one copy: a ratio, so a busy host does not matter
         assert!(
             fast * 5 < slow,
@@ -864,6 +859,114 @@ mod tests {
         );
     }
     use super::*;
+
+    /// One D-Bus method call (no reply wanted) to the listener, written by
+    /// hand; `unknown_field` adds a header field with a code no spec defines.
+    fn mouse_set_call(serial: u32, x: i32, unknown_field: bool) -> Vec<u8> {
+        fn pad(v: &mut Vec<u8>, n: usize) {
+            while !v.len().is_multiple_of(n) {
+                v.push(0);
+            }
+        }
+        fn string_field(f: &mut Vec<u8>, code: u8, sig: u8, val: &str) {
+            pad(f, 8);
+            f.extend([code, 1, sig, 0]);
+            f.extend((val.len() as u32).to_le_bytes());
+            f.extend(val.as_bytes());
+            f.push(0);
+        }
+        let mut f = Vec::new();
+        string_field(&mut f, 1, b'o', "/org/qemu/Display1/Listener");
+        string_field(&mut f, 2, b's', "org.qemu.Display1.Listener");
+        string_field(&mut f, 3, b's', "MouseSet");
+        pad(&mut f, 8);
+        f.extend([8, 1, b'g', 0, 3, b'i', b'i', b'i', 0]);
+        if unknown_field {
+            pad(&mut f, 8);
+            // code 200, signature `u`, value 7
+            f.extend([200, 1, b'u', 0, 7, 0, 0, 0]);
+        }
+        let mut body = Vec::new();
+        for v in [x, 0, 1] {
+            body.extend(v.to_le_bytes());
+        }
+        let mut m = vec![b'l', 1, 1, 1];
+        m.extend((body.len() as u32).to_le_bytes());
+        m.extend(serial.to_le_bytes());
+        m.extend((f.len() as u32).to_le_bytes());
+        m.extend(f);
+        pad(&mut m, 8);
+        m.extend(body);
+        m
+    }
+
+    /// QEMU's side of a listener connection by hand: the server half of the
+    /// D-Bus handshake, then the given raw messages.
+    fn fake_qemu(mut sock: StdUnixStream, messages: Vec<Vec<u8>>) -> std::thread::JoinHandle<()> {
+        use std::io::{Read, Write};
+        std::thread::spawn(move || {
+            let mut seen = Vec::new();
+            let mut one = [0u8; 1];
+            let mut start = 0;
+            loop {
+                if sock.read_exact(&mut one).is_err() {
+                    return;
+                }
+                seen.push(one[0]);
+                if one[0] != b'\n' {
+                    continue;
+                }
+                let line = String::from_utf8_lossy(&seen[start..]).to_string();
+                start = seen.len();
+                if line.contains("AUTH") {
+                    let _ = sock.write_all(b"OK 0123456789abcdef0123456789abcdef\r\n");
+                } else if line.contains("NEGOTIATE_UNIX_FD") {
+                    let _ = sock.write_all(b"AGREE_UNIX_FD\r\n");
+                } else if line.contains("BEGIN") {
+                    break;
+                }
+            }
+            for m in messages {
+                if sock.write_all(&m).is_err() {
+                    return;
+                }
+            }
+            // keep the socket open until the test is done with it
+            let mut sink = [0u8; 256];
+            while sock.read(&mut sink).map(|n| n > 0).unwrap_or(false) {}
+        })
+    }
+
+    /// RUSTSEC-2026-0724: zbus before 6.9 stopped reading from a connection
+    /// after one message whose header had a field code it does not know (the
+    /// D-Bus spec says to ignore those). The display listener must keep
+    /// receiving what QEMU sends after such a message.
+    #[tokio::test]
+    async fn a_message_with_an_unknown_header_field_does_not_end_the_connection() {
+        let (ours, theirs) = StdUnixStream::pair().unwrap();
+        ours.set_nonblocking(true).unwrap();
+        let with_unknown = mouse_set_call(1, 11, true);
+        let after = mouse_set_call(2, 22, false);
+        let qemu = fake_qemu(theirs, vec![with_unknown, after]);
+        let (tx, mut rx) = mpsc::channel(8);
+        let conn = serve_listener(
+            ours,
+            "/org/qemu/Display1/Listener",
+            Listener { tx, refresh_mhz: 0 },
+        )
+        .await
+        .expect("handshake with the fake QEMU");
+        let mut xs = Vec::new();
+        while xs.len() < 2 {
+            match tokio::time::timeout(std::time::Duration::from_secs(10), rx.recv()).await {
+                Ok(Some(DisplayEvent::MouseSet { x, .. })) => xs.push(x),
+                other => panic!("the connection stopped reading after {xs:?} ({other:?})"),
+            }
+        }
+        assert_eq!(xs, vec![11, 22], "both messages reach the listener");
+        drop(conn);
+        let _ = qemu;
+    }
 
     #[tokio::test]
     async fn a_late_viewer_gets_the_voices_already_announced() {
