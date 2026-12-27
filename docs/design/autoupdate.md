@@ -60,6 +60,22 @@ replaced is only reported by `check` (warning), until it is restarted by hand wh
 `check` evaluates this live, also with `ENABLED=no`: stale incusd = warning until the hourly restart ran, critical after 2 h or a failed
 restart. Rustinion already runs `horcrux-autoupdate check` on Horcrux hosts, so the alert reaches the agents without a separate detector.
 
+## No moment without a library
+A running node must never have a moment in which a program it needs (qemu-system-*, qemu-img, libvirt, the ZFS tools, sshd, the manager) cannot load a shared library.
+Found 2026-12-27: `horcrux-restore-dev` (post-sync hook and the configuration step) merged binhost binaries with `--nodeps`; the binhost's curl needs
+libnghttp2/libnghttp3/libngtcp2, which the installed image never had, so every program linked to libcurl failed for minutes ("qemu-img: error while loading
+shared libraries: libnghttp3.so.9"). Now:
+* the restore merges binaries WITH their declared dependencies (a library before its users) and first checks the plan against the binaries' own `REQUIRES`
+  (binhost index) and the libraries installed or planned: a binary that would leave a program without a library is not merged and is named in the log;
+* `/usr/sbin/horcrux-libcheck` (reads the ELF headers; also `--json`) is run by `horcrux-autoupdate` after the configuration step and after the world update; a gap
+  is repaired at once (`horcrux-restore-dev --repair`) and recorded in the status step `libcheck`;
+* `/run/horcrux-package-update` exists while packages are being replaced; horcrux-api retries a backup helper or a VM start that meets a loader failure for up to
+  10 minutes (`HORCRUX_LIBRARY_GAP_WAIT_SECS`) and then answers 409 with a plain message (never INTERNAL_ERROR);
+* test: `tools/vmtest/scenarios/update_no_gap.py` installs the published image (OpenRC or systemd), runs the update and samples every program every few seconds:
+  any gap fails it (`--arg fix=0` = the image's own tools, red on images that carry horcrux-core <= r20; `--arg fix=1` = this checkout's tools, green).
+A node that still carries horcrux-core <= r20 runs the old tool in the one update that brings r21 (its post-sync hook runs before any package is merged);
+that update heals itself within the run (the old tool's repair step), and horcrux-api of that node has no retry yet.
+
 ## Reboots
 Never executed. A new kernel, microcode, ZFS module, NVIDIA driver or systemd update is written to
 `/var/lib/horcrux-autoupdate/reboot-required` (one reason per line) and `/run/reboot-required`. A later boot clears the marker.
