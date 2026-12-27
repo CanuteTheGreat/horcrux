@@ -46,7 +46,7 @@ horcrux role rollback [ID]            until done: files removed, initramfs rebui
 
 `apply` takes a pinned boot environment snapshot (`pre-role-<ts>`), writes the claim list, rebuilds the initramfs, disables sshd at
 boot and **stops at awaiting-reboot: it never reboots**. It refuses a machine that already has guests (`role.fresh_install`): converting an
-installed host (adoption of guests, cut-over, timed rollback, cluster rolling) is milestone M3 and is **not implemented**.
+installed host with guests is `horcrux role migrate` ([MIGRATE-TO-OCCLUMENCY.md](MIGRATE-TO-OCCLUMENCY.md)): **check** (read-only, plain words), **start** (guests adopted in place as labelled domains, default UNTRUSTED), **back**, resumable after a power cut. The host hardening and the hand-over of the host's network card to the network VM (with the tested, self-reverting cut-over) wait for the network VM lane and are **not implemented**; a rolling plan for clusters exists as code (`migrate::cluster`) but no multi-node run has been tested.
 
 At install time the installer's "Security role" page (or `[role] name = "occlumency"` in the answer file) writes only the request;
 the first boot runs `horcrux role apply --fresh-install --emerge` (network is up then). A NO-GO leaves a normal server and `role status`
@@ -59,3 +59,4 @@ says `blocked` with the reasons.
   Intel IOMMU runs the shipped claim script; asserts the extra NIC is on `vfio-pci`, the management NIC keeps its driver, the preflight run on the
   guest's real sysfs gives the expected verdicts. Real VFIO on real hardware and TPM behaviour are **not** covered by nested CI (design 11.7).
 * Nothing has enabled the role on any existing host.
+* `tools/vmtest/scenarios/migrate_old_install.py` (workflow `migrate-old-installs.yml`): REAL old published images in a nested VM, guests with data, normal update, `role migrate check|start|back`, QEMU killed at every engine step. Which legs have run is in the run's `result.md` of the lane; the workflow matrix lists what it covers each night.
