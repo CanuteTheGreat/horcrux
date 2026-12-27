@@ -632,11 +632,8 @@ async fn audio_out(conn: &zbus::Connection, session: &str) -> Option<AudioFan> {
         },
     ));
     let wait = std::time::Duration::from_secs(5);
-    let reg = tokio::time::timeout(
-        wait,
-        proxy.register_out_listener(zbus::Fd::from(&theirs)),
-    )
-    .await;
+    let reg =
+        tokio::time::timeout(wait, proxy.register_out_listener(zbus::Fd::from(&theirs))).await;
     drop(theirs);
     match reg {
         Ok(Ok(())) => match tokio::time::timeout(wait, serve).await {
@@ -764,9 +761,7 @@ impl DbusDisplay {
                 refresh_mhz,
             },
         );
-        let register = control
-            .console
-            .register_listener(zbus::Fd::from(&theirs));
+        let register = control.console.register_listener(zbus::Fd::from(&theirs));
         let (listener, reg) = tokio::join!(serve, register);
         reg.map_err(|e| format!("RegisterListener: {e}"))?;
         tracing::debug!("hxc {session}: display listener registered");
