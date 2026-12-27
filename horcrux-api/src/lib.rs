@@ -81,6 +81,7 @@ pub use horcrux_auth::middleware;
 
 // Virtualization
 pub use horcrux_container::container;
+pub use horcrux_vm::domain;
 pub use horcrux_vm::vm;
 
 // Storage

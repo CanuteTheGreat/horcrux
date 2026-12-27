@@ -9,6 +9,7 @@ pub mod lxc;
 pub mod memory;
 pub mod os_type;
 pub use os_type::OsKind;
+pub mod domain;
 pub mod package_update;
 pub mod pci_layout;
 pub mod pentest;

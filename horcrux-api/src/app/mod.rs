@@ -468,6 +468,7 @@ pub async fn run() -> anyhow::Result<()> {
     #[cfg(feature = "qemu")]
     {
         api::sandbox::sweep(&state, true).await;
+        api::domains::startup(&state).await;
         let state = state.clone();
         tokio::spawn(async move {
             loop {
@@ -681,6 +682,7 @@ pub async fn run() -> anyhow::Result<()> {
         .merge(api::node_memory::routes())
         .merge(api::guest_state::routes())
         .merge(sandbox_routes())
+        .merge(domain_routes())
         .merge(api::node_disks::routes())
         .merge(api::system_admin::routes(&state))
         .merge(api::config_merge::routes())
@@ -773,6 +775,10 @@ pub async fn run() -> anyhow::Result<()> {
         .layer(axum_middleware::from_fn_with_state(
             state.clone(),
             sandbox_protection,
+        ))
+        .layer(axum_middleware::from_fn_with_state(
+            state.clone(),
+            domain_protection,
         ))
         // Every protected route: permission check (inner) after
         // authentication (outer layer, runs first).
@@ -2066,6 +2072,28 @@ async fn readiness_probe(
         Ok(Json(response))
     } else {
         Err(StatusCode::SERVICE_UNAVAILABLE)
+    }
+}
+
+fn domain_routes() -> Router<Arc<AppState>> {
+    #[cfg(feature = "qemu")]
+    return api::domains::routes();
+    #[cfg(not(feature = "qemu"))]
+    Router::new()
+}
+
+async fn domain_protection(
+    State(state): State<Arc<AppState>>,
+    params: Option<Path<std::collections::HashMap<String, String>>>,
+    request: axum::extract::Request,
+    next: axum_middleware::Next,
+) -> axum::response::Response {
+    #[cfg(feature = "qemu")]
+    return api::domains::protect(State(state), params, request, next).await;
+    #[cfg(not(feature = "qemu"))]
+    {
+        let _ = (state, params);
+        next.run(request).await
     }
 }
 

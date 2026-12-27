@@ -124,6 +124,11 @@ enum Commands {
         #[command(subcommand)]
         command: PowerCommands,
     },
+    /// Occlumency domains: VMs from read-only templates with a signed trust label
+    Domain {
+        #[command(subcommand)]
+        command: commands::domain::DomainCommands,
+    },
     /// Launch and manage disposable desktops
     Sandbox {
         #[command(subcommand)]
@@ -1598,6 +1603,9 @@ async fn main() -> Result<()> {
         }
         Commands::Import { command } => {
             commands::import::handle_import_command(command, &api_client, &cli.output).await?
+        }
+        Commands::Domain { command } => {
+            commands::domain::run(command, &api_client, &cli.output).await?
         }
         Commands::Sandbox { command } => {
             commands::sandbox::run(command, &api_client, &cli.output).await?

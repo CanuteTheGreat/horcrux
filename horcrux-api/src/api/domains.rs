@@ -1,0 +1,237 @@
+//! Occlumency domains: VMs cloned from read-only templates with a host-signed trust label.
+//! Design: docs/design/occlumency-and-patronus-vm.md section 4; user docs: docs/DOMAINS.md.
+use crate::db::config_store::ConfigStore;
+use crate::domain::{self, guard, Key, Service};
+use crate::error::ApiError;
+use crate::AppState;
+use axum::{
+    extract::{Path, Request, State},
+    http::Method,
+    middleware::Next,
+    response::{IntoResponse, Response},
+    routing::{get, post},
+    Json, Router,
+};
+use horcrux_common::domain::*;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+fn dir(state: &AppState) -> PathBuf {
+    state.config.paths.vm_storage.join("domains")
+}
+
+fn store(state: &AppState) -> ConfigStore {
+    ConfigStore::new(&state.database)
+}
+
+/// A service for a changing call. Creates the label key on first use.
+fn writer<'a>(state: &'a AppState) -> Result<Service<'a>, ApiError> {
+    let d = dir(state);
+    let key = Key::load_or_create(&d.join("label.key"))?;
+    Ok(Service::new(&state.vm_manager, store(state), d, key))
+}
+
+/// A service for reading; `None` on a host with no domain (nothing is created for a read).
+async fn reader<'a>(state: &'a AppState) -> Result<Option<Service<'a>>, ApiError> {
+    if domain::list(&store(state)).await?.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(writer(state)?))
+}
+
+pub fn routes() -> Router<Arc<AppState>> {
+    Router::new()
+        .route("/api/domains", get(list).post(create))
+        .route("/api/domains/settings", get(get_settings).put(put_settings))
+        .route(
+            "/api/domains/templates",
+            get(list_templates).post(add_template),
+        )
+        .route("/api/domains/templates/:name/update", post(update_template))
+        .route("/api/domains/:id", get(show).delete(remove))
+        .route("/api/domains/:id/start", post(start))
+        .route("/api/domains/:id/stop", post(stop))
+        .route("/api/domains/:id/label", get(get_label).put(put_label))
+}
+
+async fn list(State(state): State<Arc<AppState>>) -> Result<Json<Vec<DomainView>>, ApiError> {
+    Ok(Json(match reader(&state).await? {
+        Some(s) => s.views().await?,
+        None => vec![],
+    }))
+}
+
+async fn show(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> Result<Json<DomainView>, ApiError> {
+    let s = reader(&state)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("domain {id}")))?;
+    s.views()
+        .await?
+        .into_iter()
+        .find(|v| v.domain.id == id)
+        .map(Json)
+        .ok_or_else(|| ApiError::NotFound(format!("domain {id}")))
+}
+
+async fn create(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<CreateDomain>,
+) -> Result<Json<Domain>, ApiError> {
+    Ok(Json(writer(&state)?.create(req).await?))
+}
+
+async fn remove(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    writer(&state)?.delete(&id).await?;
+    Ok(Json(serde_json::json!({ "deleted": id })))
+}
+
+async fn start(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> Result<Json<Domain>, ApiError> {
+    // Finish even when the browser gives up while QEMU starts.
+    tokio::spawn(async move { writer(&state)?.start(&id).await.map_err(ApiError::from) })
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?
+        .map(Json)
+}
+
+async fn stop(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    tokio::spawn(async move {
+        writer(&state)?.stop(&id).await?;
+        Ok::<_, ApiError>(Json(serde_json::json!({ "stopped": id })))
+    })
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?
+}
+
+async fn get_label(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> Result<Json<SignedLabel>, ApiError> {
+    domain::label_for_viewer(&store(&state), &id)
+        .await?
+        .map(Json)
+        .ok_or_else(|| ApiError::NotFound(format!("domain {id}")))
+}
+
+async fn put_label(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    Json(req): Json<SetLabel>,
+) -> Result<Json<Domain>, ApiError> {
+    Ok(Json(writer(&state)?.set_label(&id, req).await?))
+}
+
+async fn get_settings(State(state): State<Arc<AppState>>) -> Result<Json<Settings>, ApiError> {
+    Ok(Json(domain::settings(&store(&state)).await?))
+}
+
+async fn put_settings(
+    State(state): State<Arc<AppState>>,
+    Json(cfg): Json<Settings>,
+) -> Result<Json<Settings>, ApiError> {
+    if cfg.backend == Backend::Zfs {
+        match cfg.dataset.as_deref() {
+            Some(d) if domain::backend::valid_dataset(d) => {}
+            _ => {
+                return Err(ApiError::ValidationError(
+                    "the ZFS backend needs a valid parent `dataset`, e.g. rpool/horcrux".into(),
+                ))
+            }
+        }
+    } else if cfg.dataset.is_some() {
+        return Err(ApiError::ValidationError(
+            "`dataset` only applies to the zfs backend".into(),
+        ));
+    }
+    store(&state).put(SETTINGS_KIND, "node", &cfg).await?;
+    Ok(Json(cfg))
+}
+
+async fn list_templates(
+    State(state): State<Arc<AppState>>,
+) -> Result<Json<Vec<Template>>, ApiError> {
+    Ok(Json(domain::templates(&store(&state)).await?))
+}
+
+async fn add_template(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<TemplateSource>,
+) -> Result<Json<Template>, ApiError> {
+    Ok(Json(writer(&state)?.add_template(req).await?))
+}
+
+async fn update_template(
+    State(state): State<Arc<AppState>>,
+    Path(name): Path<String>,
+    Json(req): Json<TemplateUpdate>,
+) -> Result<Json<Template>, ApiError> {
+    Ok(Json(writer(&state)?.update_template(&name, req).await?))
+}
+
+/// Startup: nothing happens on a host without domains.
+pub async fn startup(state: &AppState) {
+    match domain::init(&state.vm_manager, store(state), dir(state)).await {
+        Ok(gone) if !gone.is_empty() => {
+            tracing::info!(
+                "domains: removed {} leftover item(s) at startup: {}",
+                gone.len(),
+                gone.join(", ")
+            )
+        }
+        Ok(_) => {}
+        Err(e) => tracing::warn!("domains startup: {e}"),
+    }
+}
+
+/// VM routes must not bypass the domain lifecycle: no start (the root would
+/// not be rebuilt), no delete, no hardware or disk edit of a domain's VM.
+/// Stop, reboot and the console stay.
+pub async fn protect(
+    State(state): State<Arc<AppState>>,
+    params: Option<Path<std::collections::HashMap<String, String>>>,
+    request: Request,
+    next: Next,
+) -> Response {
+    if !guard::any() {
+        return next.run(request).await;
+    }
+    let uri = request.uri().path().to_owned();
+    let method = request.method().clone();
+    let Some(Path(params)) = params else {
+        return next.run(request).await;
+    };
+    let Some(id) = params.get("id").or_else(|| params.get("vm_id")) else {
+        return next.run(request).await;
+    };
+    if !id.starts_with("dom") || method == Method::GET || method == Method::HEAD {
+        return next.run(request).await;
+    }
+    let action = uri
+        .strip_prefix("/api/vms/")
+        .and_then(|r| r.split('/').nth(1))
+        .unwrap_or("");
+    let allowed = uri.starts_with("/api/console/")
+        || uri.starts_with("/api/domains/")
+        || ["stop", "shutdown", "reboot", "reset", "pause", "resume"].contains(&action);
+    if allowed {
+        return next.run(request).await;
+    }
+    match domain::load(&store(&state), id).await {
+        Ok(Some(_)) => ApiError::Conflict(format!(
+            "VM {id} belongs to a domain: change it through /api/domains/{id}"
+        ))
+        .into_response(),
+        _ => next.run(request).await,
+    }
+}

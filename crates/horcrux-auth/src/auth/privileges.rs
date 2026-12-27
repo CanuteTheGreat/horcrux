@@ -96,6 +96,7 @@ pub const KNOWN_AREAS: &[&str] = &[
     "snapshot-schedules",
     "sandbox",
     "occlumency",
+    "domains",
     "snapshot-quotas",
     "clone-jobs",
     "replication",
@@ -340,6 +341,21 @@ pub fn requirement(method: &str, path: &str) -> Requirement {
         "snapshot-quotas" => read_write(m, P::DatastoreAudit, P::DatastoreAllocate, "/storage"),
         // host role features (policy between domains, net VM): read = Sys.Audit, change = Sys.Modify, on "/"
         "occlumency" => read_write(m, P::SysAudit, P::SysModify, "/"),
+        // Occlumency domains: the list and create are VM-wide, templates and the
+        // store settings are node administration, one domain is a VM (`/vms/<id>`).
+        "domains" => match arg(1) {
+            "" if is_read(m) => Requirement::AnyBelow {
+                privilege: P::VmAudit,
+                prefix: "/vms".into(),
+            },
+            "" => need(P::VmAllocate, "/vms"),
+            "templates" | "settings" if is_read(m) => Requirement::AnyBelow {
+                privilege: P::VmAudit,
+                prefix: "/vms".into(),
+            },
+            "templates" | "settings" => need(P::SysModify, "/"),
+            id => guest_action(m, &format!("/vms/{id}"), arg(2)),
+        },
         "sandbox" if arg(1) == "settings" => need(P::SysModify, "/"),
         "sandbox" => need(P::VmSandbox, "/vms"),
         "clone-jobs" => read_write(m, P::VmAudit, P::VmClone, "/vms"),

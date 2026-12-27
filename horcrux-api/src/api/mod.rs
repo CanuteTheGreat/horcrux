@@ -100,4 +100,6 @@ pub fn access_routes() -> Router<Arc<AppState>> {
 }
 
 #[cfg(feature = "qemu")]
+pub mod domains;
+#[cfg(feature = "qemu")]
 pub mod sandbox;

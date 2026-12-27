@@ -19,6 +19,16 @@
     :root:root { --bg: #f6f8fa; --fg: #1f2328; --bar: #f6f8fa; --line: #d0d7de; --btn: #fff; --btnh: #eaeef2;
                  --btnline: #818b98; --muted: #59636e; --on: #0969da; --onfg: #fff; }
   }
+  /*TRUST_VARS*/
+  /* Domain label: drawn by the node from the signed record, outside the guest's picture; the frame is a DOM element above
+     the video, so nothing the guest draws can hide, move or recolour it. */
+  #trust { display: flex; flex-wrap: wrap; align-items: center; gap: .15rem .8rem; background: var(--trust-bg); color: var(--trust-fg);
+           padding: calc(.3rem + env(safe-area-inset-top)) calc(.6rem + env(safe-area-inset-right)) .3rem calc(.6rem + env(safe-area-inset-left));
+           font-weight: 700; letter-spacing: .04em; border-bottom: 1px solid var(--trust-fg); }
+  #trust .t-text { font-size: 15px; overflow-wrap: anywhere; }
+  #trust .t-colour, #trust .t-name { font-weight: 400; letter-spacing: 0; overflow-wrap: anywhere; }
+  #trust-frame { position: fixed; inset: 0; box-sizing: border-box; border: 5px solid var(--trust-bg); outline: 1px solid var(--trust-fg);
+                 outline-offset: -6px; pointer-events: none; z-index: 2147483647; }
   html { height: 100%; }
   body { margin: 0; height: 100%; display: flex; flex-direction: column; background: var(--bg); color: var(--fg);
          font: 13px system-ui, sans-serif; overflow: hidden; overscroll-behavior: none; }
@@ -138,7 +148,7 @@
 </style>
 </head>
 <body>
-<div id="bar">
+<!--TRUST_BAR--><div id="bar">
   <strong id="title">Horcrux Console</strong>
   <span id="rec" hidden title="This session is recorded (the VM's setting); recordings are audited and kept for a limited time">&#9679; REC</span>
   <span id="status" data-state="starting">Connecting...</span>
