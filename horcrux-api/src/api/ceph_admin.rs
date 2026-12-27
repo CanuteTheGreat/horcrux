@@ -6,6 +6,8 @@
 //! * `GET  /api/ceph/monitors`, `/api/ceph/osds`, `/api/ceph/pools`, `/api/ceph/crush-rules`
 //! * `POST /api/ceph/osds/:id/:action`      `in` | `out`
 //! * `POST /api/ceph/osds`                  `{device, confirm}` create an OSD on a blank whole disk of THIS node
+//! * `DELETE /api/ceph/osds/:id?confirm=osd.:id[&allow_degraded=true]`  take the OSD out, stop it, purge it from the
+//!   cluster and wipe its disk (the disk-replacement path); the node that holds the OSD must be asked
 //! * `POST /api/ceph/pools`                 `{name, pg_num, size, application}`
 //! * `DELETE /api/ceph/pools/:name?confirm=:name`
 //! * `GET  /api/ceph/flags`, `POST /api/ceph/flags/:flag` `{set: bool}` (noout, norebalance, ...)
@@ -13,8 +15,8 @@
 //! Where `ceph` is not installed or no cluster answers, the read routes say
 //! so (`available` / `error`) instead of failing. Creating an OSD only takes
 //! a blank whole disk (no partitions, signature, LVM or mount: nothing is
-//! ever wiped) on a node whose role allows OSDs; destroying OSDs and
-//! deploying monitors is not done here.
+//! ever wiped) on a node whose role allows OSDs; an OSD is destroyed only on the
+//! node that holds it, only when the cluster says it is safe, and deploying monitors is not done here.
 use crate::api::system_admin::{run_secs, which};
 use crate::api::tasks;
 use crate::error::ApiError;
@@ -35,6 +37,7 @@ pub fn routes() -> Router<Arc<AppState>> {
         .route("/api/ceph/monitors", get(monitors))
         .route("/api/ceph/osds", get(osds).post(create_osd))
         .route("/api/ceph/osds/:id/:action", post(osd_action))
+        .route("/api/ceph/osds/:id", axum::routing::delete(remove_osd))
         .route("/api/ceph/pools", get(pools).post(create_pool))
         .route("/api/ceph/pools/:name", axum::routing::delete(delete_pool))
         .route(
@@ -492,6 +495,88 @@ async fn osd_action(
     );
     r?;
     Ok(Json(serde_json::json!({"osd": osd, "action": action})))
+}
+
+// ------------------------------------------------------------ OSD remove
+
+#[derive(Debug, Deserialize)]
+struct RemoveOsdQuery {
+    /// Must be `osd.<id>`.
+    confirm: Option<String>,
+    /// Remove although other copies are still being rebuilt (the pool keeps its remaining copies).
+    #[serde(default)]
+    allow_degraded: bool,
+}
+
+/// The shell line that stops the daemon of an OSD on either init system.
+pub fn osd_stop_command(id: u64) -> String {
+    format!(
+        "if [ -d /run/systemd/system ]; then systemctl stop ceph-osd@{id}.service; else rc-service ceph-osd.{id} stop; fi"
+    )
+}
+
+/// Replacing a disk: out, (safe to destroy?), stop, purge, wipe. Each step is checked before the next one runs.
+async fn remove_osd(
+    u: AuthExt,
+    Path(id): Path<String>,
+    Query(q): Query<RemoveOsdQuery>,
+) -> Res<serde_json::Value> {
+    let osd: u64 = id
+        .parse()
+        .map_err(|_| ApiError::BadRequest(format!("'{id}' is not an OSD id")))?;
+    let name = format!("osd.{osd}");
+    if q.confirm.as_deref() != Some(name.as_str()) {
+        return Err(ApiError::BadRequest(format!(
+            "this destroys {name} and wipes its disk: repeat \"{name}\" as confirm"
+        )));
+    }
+    if !parse_osd_tree(&ceph(&["osd", "tree"]).await?)
+        .iter()
+        .any(|o| o.id == osd)
+    {
+        return Err(ApiError::NotFound(format!("{name} is not in this cluster")));
+    }
+    if !std::path::Path::new(&format!("/var/lib/ceph/osd/ceph-{osd}")).is_dir() {
+        return Err(ApiError::Conflict(format!(
+            "{name} is not on this node: ask the node whose disk it is"
+        )));
+    }
+    let who = super::system_admin::user_of(&u);
+    let r = async {
+        ceph_do(&["osd", "ok-to-stop", &osd.to_string()]).await?;
+        ceph_do(&["osd", "out", &osd.to_string()]).await?;
+        if !q.allow_degraded {
+            ceph_do(&["osd", "safe-to-destroy", &osd.to_string()])
+                .await
+                .map_err(|e| {
+                    ApiError::Conflict(format!(
+                        "{name} is out, but its data is not on other disks yet ({e:?}): wait for the rebalance, or repeat with allow_degraded=true"
+                    ))
+                })?;
+        }
+        run_secs("sh", &["-c", &osd_stop_command(osd)], 120)
+            .await
+            .map_err(ApiError::Conflict)?;
+        ceph_do(&["osd", "purge", &osd.to_string(), "--yes-i-really-mean-it"]).await?;
+        run_secs(
+            "ceph-volume",
+            &["lvm", "zap", "--osd-id", &osd.to_string(), "--destroy"],
+            300,
+        )
+        .await
+        .map_err(ApiError::Conflict)
+    }
+    .await;
+    tasks::record_done(
+        "ceph-osd",
+        &format!("remove:{name}"),
+        &who,
+        &r.as_ref()
+            .map(|_| "OSD removed, disk wiped".to_string())
+            .map_err(|e| format!("{e:?}")),
+    );
+    r?;
+    Ok(Json(serde_json::json!({"removed": name})))
 }
 
 // ------------------------------------------------------------ OSD create
@@ -1072,6 +1157,13 @@ async fn set_flag(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn osd_stop_covers_both_inits() {
+        let c = osd_stop_command(7);
+        assert!(c.contains("systemctl stop ceph-osd@7.service"), "{c}");
+        assert!(c.contains("rc-service ceph-osd.7 stop"), "{c}");
+    }
 
     #[test]
     fn osd_device_path_rules() {

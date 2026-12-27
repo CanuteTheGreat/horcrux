@@ -47,6 +47,9 @@ type AuthExt = Option<Extension<crate::middleware::auth::AuthUser>>;
 type Res<T> = Result<Json<T>, ApiError>;
 
 pub const CEPH_ATOM: &str = "sys-cluster/ceph";
+/// QEMU opens `rbd:pool/image` disks only when built with USE=rbd (stock images build it without), so the install
+/// brings it along: without it a VM whose disk is on the Ceph pool never starts.
+pub const QEMU_ATOM: &str = "app-emulation/qemu";
 /// File name of both Ceph release pins.
 pub const PIN_NAME: &str = "horcrux-ceph-release";
 /// Ceph supports upgrading from at most this many major releases back.
@@ -192,10 +195,27 @@ pub fn pins(rel: &CephRelease, arch: &str) -> (Option<String>, String) {
     (kw, mask)
 }
 
+/// The USE file Ceph needs on a Horcrux image. The image's profile builds Python packages for 3.14 only, and
+/// `sys-cluster/ceph` requires 3.12 or 3.13 (REQUIRED_USE any-of), so a plain `emerge sys-cluster/ceph` stopped with
+/// "The ebuild selected to satisfy sys-cluster/ceph has unmet requirements" before this file existed. Its Python
+/// dependencies carry 3.13 as well (`dev-python/*` is set image-wide in /etc/portage/package.use/10-criu; repeated here
+/// so an image without that file works too), and Boost needs its Python bindings (`ceph` links `boost_python`).
+pub fn use_pin() -> String {
+    format!(
+        "# Written by Horcrux: what {CEPH_ATOM} needs on this image (Storage > Ceph). Edit the choice there, not this file.\n\
+         {CEPH_ATOM} PYTHON_TARGETS: python3_13\n\
+         dev-python/* PYTHON_TARGETS: python3_13\n\
+         dev-util/maturin PYTHON_TARGETS: python3_13\n\
+         dev-libs/boost python PYTHON_TARGETS: python3_13\n\
+         {QEMU_ATOM} rbd\n"
+    )
+}
+
 fn write_pins(root: &Path, rel: &CephRelease, arch: &str) -> Result<(), ApiError> {
     let (kw, mask) = pins(rel, arch);
     pt::write_pin(root, "package.accept_keywords", PIN_NAME, kw.as_deref())
         .and_then(|_| pt::write_pin(root, "package.mask", PIN_NAME, Some(&mask)))
+        .and_then(|_| pt::write_pin(root, "package.use", PIN_NAME, Some(&use_pin())))
         .map_err(ApiError::Internal)
 }
 
@@ -642,8 +662,8 @@ fn need_portage() -> Result<(), ApiError> {
 
 fn ceph_emerge_args() -> Vec<String> {
     crate::api::system_admin::packages::emerge_args(
-        &["--update", "--noreplace"],
-        &[CEPH_ATOM.into()],
+        &["--update", "--noreplace", "--changed-use"],
+        &[CEPH_ATOM.into(), QEMU_ATOM.into()],
     )
 }
 
@@ -1319,6 +1339,20 @@ mod tests {
         );
         write_pins(t.path(), &c.releases[0], "amd64").unwrap();
         assert_eq!(catalog(t.path(), "amd64").pinned, Some(21));
+        let u = std::fs::read_to_string(
+            t.path()
+                .join("etc/portage/package.use/horcrux-ceph-release"),
+        )
+        .unwrap();
+        assert!(
+            u.contains("\nsys-cluster/ceph PYTHON_TARGETS: python3_13\n"),
+            "{u}"
+        );
+        assert!(
+            u.contains("\ndev-libs/boost python PYTHON_TARGETS: python3_13\n"),
+            "{u}"
+        );
+        assert!(u.contains("\napp-emulation/qemu rbd\n"), "{u}");
         let stable = CephRelease {
             keyword: Keyword::Stable,
             ..c.releases[1].clone()

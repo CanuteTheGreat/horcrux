@@ -8,12 +8,19 @@ package repositories through `POST /api/ceph/install` (a task), exactly as an ad
     python3 -m vmtest run scenarios/ceph_install.py --arg iso=/iso/horcrux-server-openrc-daily-x86_64.iso \\
         --arg bin=/w/horcrux-api --arg cirros=/w/cirros.img --arg repo=/repo [--arg release=21] --out DIR
 
+Then, on the same cluster: the three nodes form a Horcrux cluster, the VM (booting cirros from its RBD disk) live-migrates
+hx1 -> hx2 and stays up, hx3 loses power and comes back (cluster keeps serving I/O with two monitors/OSDs, HEALTH_OK again
+afterwards), and the OSD on hx2 is removed through `DELETE /api/ceph/osds/:id`, its disk wiped and re-added (disk replacement).
+`--arg pkgdir=DIR` serves a local binary package directory (PKGDIR of a build of sys-cluster/ceph + app-emulation/qemu[rbd] on the
+ISO's own rootfs) to the nodes as an extra binhost, so the install takes minutes instead of hours.
+
 Needs a binary package of sys-cluster/ceph (and app-emulation/qemu[rbd]) on the configured binhost: a source build of Ceph
 inside three 2-vCPU guests takes many hours, so the scenario refuses to start an install the catalog reports as source-only
 (`--arg allow_source=1` overrides). Memory: 3 x `mem` (default 4096) + the runner; run it on a host with a 16 GiB+ slice.
 """
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -31,6 +38,7 @@ HTTP_PORT = 18098
 
 def define(args):
     iso, binary, cirros, repo = args["iso"], args["bin"], args["cirros"], args["repo"]
+    pkgdir = args.get("pkgdir", "")
     want = args.get("release", "")
     mem = int(args.get("mem", 4096))
     keys, nodes = {}, []
@@ -60,6 +68,8 @@ def define(args):
         d = tempfile.mkdtemp(prefix="hxceph-")
         for src, nm in ((binary, "horcrux-api"), (cirros, "cirros.img"), (os.path.join(repo, "horcrux-api/tests/hx_node.py"), "hx_node.py")):
             shutil.copy(src, os.path.join(d, nm))
+        if pkgdir:
+            os.symlink(pkgdir, os.path.join(d, "pk"))
         srv = subprocess.Popen([sys.executable, "-m", "http.server", str(HTTP_PORT), "--directory", d, "--bind", "0.0.0.0"],
                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         try:
@@ -72,6 +82,9 @@ def define(args):
                 n.succeed(f"curl -sf --retry 3 {base}/horcrux-api -o /tmp/horcrux-api.new && chmod 755 /tmp/horcrux-api.new; "
                           f"curl -sf --retry 3 {base}/hx_node.py -o /root/hx_node.py; mkdir -p /var/lib/horcrux/images; "
                           f"curl -sf --retry 3 {base}/cirros.img -o /var/lib/horcrux/images/cirros.img", timeout=900)
+                if pkgdir:
+                    n.succeed("mkdir -p /etc/portage/binrepos.conf; printf '[hx-ceph]\\npriority = 50\\nsync-uri = %s/pk\\n"
+                              "location = /var/cache/binhost/hx-ceph\\nverify-signature = false\\n' " + f"{base}" + " > /etc/portage/binrepos.conf/hx-ceph.conf")
                 n.stop_unit("horcrux-api")
                 n.succeed("install -m755 /tmp/horcrux-api.new /usr/bin/horcrux-api")
                 n.start_unit("horcrux-api")
@@ -154,15 +167,80 @@ def define(args):
                                    "disk_size": 1, "status": "stopped", "display": {"protocol": "none"}, "hardware": {}})
         r = hx(ns[0], "POST", f"/vms/{vm}/disks", {"size_gb": 1, "storage": "hxrbd"}, ok=False)
         m.check("vm-disk-on-rbd-pool", r["status"] < 300 and "rbd:" in json.dumps(r["body"]), str(r)[:400])
+        # cirros boots from the pool: copy the image into the RBD image the disk created
+        spec = re.search(r"rbd:([\w./-]+)", json.dumps(r["body"]))
+        if spec:
+            ns[0].succeed(f"qemu-img convert -f qcow2 -O raw /var/lib/horcrux/images/cirros.img rbd:{spec.group(1)}", timeout=300)
         hx(ns[0], "POST", f"/vms/{vm}/start")
         ns[0].wait_until(lambda: hx(ns[0], "GET", f"/vms/{vm}")["body"]["status"] == "running", 300, 3, "VM running")
-        blk = ns[0].succeed(f"{env}python3 /root/hx_node.py qmp /var/lib/horcrux/vms/{vm}.qmp.sock query-block")
+        qmp = lambda n, c: n.succeed(f"{env}python3 /root/hx_node.py qmp /var/lib/horcrux/vms/{vm}.qmp.sock {c}")
+        blk = qmp(ns[0], "query-block")
         m.check("vm-runs-from-rbd", "rbd" in blk, blk[-400:])
-        hx(ns[0], "POST", f"/vms/{vm}/stop", ok=False)
+
+        m.phase("one Horcrux cluster over the Ceph network")
+        names = {n.name: hx(n, "GET", "/nodes/maintenance")["body"]["node"] for n in ns}
+        r = hx(ns[0], "POST", "/cluster/create", {"name": "hxceph", "address": ip["hx1"]}, ok=False)
+        m.check("cluster-created", r["status"] in (200, 201), json.dumps(r)[:300])
+        for n in ns[1:]:
+            r = hx(n, "POST", "/cluster/join", {"peer": ip["hx1"], "username": "hxadmin", "password": PW, "address": ip[n.name]}, ok=False)
+            m.check(f"{n.name}-joined", r["status"] == 200, json.dumps(r)[:300])
+        ns[0].wait_until(lambda: sum(1 for x in hx(ns[0], "GET", "/cluster/nodes")["body"] if x["status"].lower() == "online") == 3,
+                         240, 5, "three nodes online")
+        m.check("cluster-three-online", True, json.dumps(names))
+
+        m.phase("live migration hx1 -> hx2 with the disk on RBD")
+        r = hx(ns[0], "POST", f"/migrate/{vm}", {"target_node": names["hx2"], "migration_type": "live"}, ok=False, timeout=600)
+        m.check("migrate-accepted", r["status"] < 300, json.dumps(r)[:400])
+        ns[1].wait_until(lambda: hx(ns[1], "GET", f"/vms/{vm}", ok=False)["body"].get("status") == "running"
+                         and "running" in qmp(ns[1], "query-status"), 600, 5, "VM running on hx2")
+        gone = ns[0].execute(f"test -S /var/lib/horcrux/vms/{vm}.qmp.sock && {env}python3 /root/hx_node.py qmp /var/lib/horcrux/vms/{vm}.qmp.sock query-status")
+        m.check("migrated-vm-runs-on-hx2-only", "running" not in gone[1], gone[1][-200:])
+        m.check("migrated-vm-still-on-rbd", "rbd" in qmp(ns[1], "query-block"), "")
+
+        m.phase("hx3 loses power, the cluster keeps working, hx3 comes back")
+        ns[2].crash()
+        ns[0].wait_until(lambda: len(json.loads(ns[0].succeed("ceph quorum_status -f json --connect-timeout 5"))["quorum"]) == 2, 120, 5,
+                         "two monitors in quorum")
+        ns[0].wait_until(lambda: len([o for o in hx(ns[0], "GET", "/ceph/osds")["body"] if o.get("up")]) == 2, 300, 10, "2 OSDs up")
+        m.check("cluster-degraded-but-up", True, ns[0].succeed("ceph -s --connect-timeout 5")[-400:])
+        # I/O still works with a node missing (size 3, min_size 2): write through the pool and read it back
+        ns[0].succeed("rados -p hxrbd put hx-loss-probe /etc/hostname && rados -p hxrbd get hx-loss-probe /tmp/probe.out && cmp /tmp/probe.out /etc/hostname",
+                      timeout=120)
+        m.check("io-with-node-lost", True, "rados put/get on the 2 remaining nodes")
+        m.check("vm-survives-node-loss", "running" in qmp(ns[1], "query-status"), "")
+        ns[2].start()
+        ns[2].wait_for_ssh(600)
+        ns[2].wait_for_unit("horcrux-api", 300)
+        ns[2].succeed(f"dev=$(ip -o link | awk -F': ' '/52:54:00:0c:00:03/{{print $2}}' | cut -d@ -f1); ip link set $dev up; "
+                      f"ip addr add {ip['hx3']}/{PREFIX} dev $dev")
+        ns[0].wait_until(lambda: len([o for o in hx(ns[0], "GET", "/ceph/osds")["body"] if o.get("up")]) == 3, 600, 10, "3 OSDs up again")
+        ns[0].wait_until(lambda: hx(ns[0], "GET", "/ceph/status")["body"].get("health", {}).get("status") == "HEALTH_OK", 900, 10,
+                         "HEALTH_OK after hx3 is back")
+        m.check("node-back-health-ok", True, "3 mon, 3 osd")
+
+        m.phase("replace the disk of hx2: remove its OSD, wipe, add the disk again")
+        osds = hx(ns[1], "GET", "/ceph/osds")["body"]
+        oid = ns[1].succeed("ls /var/lib/ceph/osd | sed 's/ceph-//' | head -1").strip()
+        dev = ns[1].succeed("lsblk -dnpo NAME,SIZE | awk '$2==\"12G\"{print $1}' | head -1").strip()
+        bad = hx(ns[1], "DELETE", f"/ceph/osds/{oid}", ok=False)
+        m.check("osd-remove-needs-confirm", bad["status"] == 400, json.dumps(bad)[:200])
+        other = hx(ns[0], "DELETE", f"/ceph/osds/{oid}?confirm=osd.{oid}&allow_degraded=true", ok=False)
+        m.check("osd-remove-refused-on-wrong-node", other["status"] == 409, json.dumps(other)[:200])
+        r = hx(ns[1], "DELETE", f"/ceph/osds/{oid}?confirm=osd.{oid}&allow_degraded=true", ok=False, timeout=900)
+        m.check("osd-removed", r["status"] == 200, json.dumps(r)[:300])
+        ns[1].succeed(f"! ls /var/lib/ceph/osd/ceph-{oid} >/dev/null 2>&1")
+        m.check("old-osd-gone-from-cluster", all(str(o.get("id")) != oid for o in hx(ns[0], "GET", "/ceph/osds")["body"]), "")
+        hx(ns[1], "POST", "/ceph/osds", {"device": dev, "confirm": dev}, timeout=900)
+        ns[0].wait_until(lambda: len([o for o in hx(ns[0], "GET", "/ceph/osds")["body"] if o.get("up")]) == 3, 600, 10, "3 OSDs up again")
+        ns[0].wait_until(lambda: hx(ns[0], "GET", "/ceph/status")["body"].get("health", {}).get("status") == "HEALTH_OK", 1200, 10,
+                         "HEALTH_OK after the disk replacement")
+        m.check("disk-replaced-health-ok", True, "new OSD on the wiped disk, data rebalanced")
+        m.check("vm-still-runs", "running" in qmp(ns[1], "query-status"), "")
+        hx(ns[1], "POST", f"/vms/{vm}/stop", ok=False)
         for n in ns:
             n.power_off()
         for k in keys.values():
             shutil.rmtree(os.path.dirname(k), ignore_errors=True)
 
     return Test("ceph-install-3-nodes", nodes=nodes, networks=[Network("ceph")], run=run, timeout=6 * 3600,
-                description="pick a Ceph release, install + bootstrap from the API, join 2 nodes, OSDs, HEALTH_OK, VM disk on RBD")
+                description="Ceph from the API on 3 nodes: install, join, OSDs, pool, VM on RBD, live migration, node loss and return, disk replaced")
