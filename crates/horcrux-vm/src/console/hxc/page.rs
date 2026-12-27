@@ -10,19 +10,75 @@ const CLIENT: &str = include_str!("client.html");
 /// session (empty for a bearer/API-key caller): the page sends it as
 /// `X-CSRF-Token` on its own state-changing requests, which authenticate by cookie.
 pub fn html(vm_id: &str, csrf: &str) -> String {
-    render(vm_id, false, csrf)
+    render(vm_id, false, csrf, None)
+}
+
+/// The page of a domain's VM: with the host-drawn trust bar and frame. `label` must come from
+/// `domain::label_for_viewer` (the signed record), never from anything the guest reported.
+pub fn html_with_label(
+    vm_id: &str,
+    csrf: &str,
+    label: Option<&horcrux_common::domain::SignedLabel>,
+) -> String {
+    render(vm_id, false, csrf, label)
 }
 
 pub fn sandbox_html(vm_id: &str, csrf: &str) -> String {
-    render(vm_id, true, csrf)
+    render(vm_id, true, csrf, None)
 }
 
-fn render(vm_id: &str, sandbox: bool, csrf: &str) -> String {
+fn esc(s: &str) -> String {
+    s.chars()
+        .map(|c| match c {
+            '&' => "&amp;".to_string(),
+            '<' => "&lt;".to_string(),
+            '>' => "&gt;".to_string(),
+            '"' => "&quot;".to_string(),
+            '\'' => "&#39;".to_string(),
+            c => c.to_string(),
+        })
+        .collect()
+}
+
+/// Colour of a label as it is named to people (never colour alone).
+fn colour_name(l: &horcrux_common::domain::SignedLabel) -> &'static str {
+    l.trust.as_str()
+}
+
+fn trust_parts(l: &horcrux_common::domain::SignedLabel) -> (String, String) {
+    // Only the fixed palette can reach the stylesheet: the colours are looked up from `Trust`, not copied from the record.
+    let vars = format!(
+        ":root {{ --trust-bg: {}; --trust-fg: {}; }}",
+        l.trust.colour(),
+        l.trust.on_colour()
+    );
+    let name = colour_name(l);
+    let aria = format!("Domain {}, label {}, trust colour {}", l.name, l.text, name);
+    let bar = format!(
+        "<div id=\"trust\" role=\"status\" aria-label=\"{}\" data-verified=\"{}\"><span class=\"t-text\">{}</span><span class=\"t-colour\">{}</span><span class=\"t-name\">{}</span></div><div id=\"trust-frame\" aria-hidden=\"true\"></div>",
+        esc(&aria),
+        l.verified,
+        esc(&l.text),
+        esc(name),
+        esc(&l.name)
+    );
+    (vars, bar)
+}
+
+fn render(
+    vm_id: &str,
+    sandbox: bool,
+    csrf: &str,
+    label: Option<&horcrux_common::domain::SignedLabel>,
+) -> String {
     // JSON string literal: safe inside the <script> (no "</" sequences).
     let id = serde_json::to_string(vm_id)
         .unwrap_or_else(|_| "\"\"".into())
         .replace("</", "<\\/");
+    let (vars, bar) = label.map(trust_parts).unwrap_or_default();
     CLIENT
+        .replace("/*TRUST_VARS*/", &vars)
+        .replace("<!--TRUST_BAR-->", &bar)
         .replace("__SANDBOX__", if sandbox { "true" } else { "false" })
         .replace("__CSRF__", &js_string(csrf))
         .replace("__VM_ID__", &id)
@@ -45,6 +101,63 @@ mod tests {
         let evil = html("</script><script>alert(1)</script>", "");
         assert!(!evil.contains("</script><script>alert(1)"));
         assert!(evil.contains("<\\/script>"));
+    }
+
+    fn label(
+        trust: horcrux_common::domain::Trust,
+        name: &str,
+        text: &str,
+        verified: bool,
+    ) -> horcrux_common::domain::SignedLabel {
+        horcrux_common::domain::SignedLabel {
+            domain_id: "dom1".into(),
+            name: name.into(),
+            class: horcrux_common::domain::Class::Work,
+            trust,
+            colour: "#000000".into(),
+            on_colour: "#000000".into(),
+            text: text.into(),
+            sig: String::new(),
+            verified,
+        }
+    }
+
+    #[test]
+    fn a_page_without_label_has_no_trust_bar() {
+        let h = html("vm-1", "");
+        assert!(!h.contains("id=\"trust\"") && !h.contains("trust-frame\" aria"));
+        assert!(!h.contains("TRUST_BAR") && !h.contains("TRUST_VARS"));
+    }
+
+    #[test]
+    fn trust_bar_shows_text_and_colour_name_and_takes_the_colour_from_the_palette_only() {
+        use horcrux_common::domain::Trust;
+        // even a record carrying some other colour string draws the palette colour of its trust level
+        let h = html_with_label("dom1", "", Some(&label(Trust::Blue, "work", "WORK", true)));
+        assert!(
+            h.contains("--trust-bg: #1565c0; --trust-fg: #ffffff;"),
+            "palette colour"
+        );
+        assert!(
+            !h.contains("#000000"),
+            "the record's colour string is not used"
+        );
+        assert!(h.contains("<span class=\"t-text\">WORK</span><span class=\"t-colour\">blue</span><span class=\"t-name\">work</span>"));
+        assert!(h.contains("data-verified=\"true\""));
+        let y = html_with_label("dom1", "", Some(&label(Trust::Yellow, "x", "Y", true)));
+        assert!(y.contains("--trust-fg: #000000;"), "dark text on yellow");
+    }
+
+    #[test]
+    fn hostile_text_cannot_inject_markup_or_script() {
+        use horcrux_common::domain::Trust;
+        let evil = "</div><script>alert(1)</script><img src=x onerror=alert(2)>\"'";
+        let h = html_with_label("dom1", "", Some(&label(Trust::Red, evil, evil, false)));
+        assert!(!h.contains("<script>alert(1)"), "no injected script");
+        assert!(!h.contains("<img src=x"), "no injected element");
+        assert!(h.contains("&lt;script&gt;alert(1)&lt;/script&gt;"));
+        assert!(h.contains("data-verified=\"false\""));
+        assert_eq!(h.matches("id=\"trust\"").count(), 1);
     }
 
     #[test]

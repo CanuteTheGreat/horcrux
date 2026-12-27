@@ -8,6 +8,7 @@ pub mod container;
 pub mod datastore;
 pub mod declarative;
 pub mod doctor;
+pub mod domain;
 pub mod ha;
 pub mod import;
 pub mod migrate;

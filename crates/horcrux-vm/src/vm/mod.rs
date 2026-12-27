@@ -4,6 +4,7 @@ pub mod clone_progress;
 pub mod cross_node_clone;
 pub mod devices;
 pub mod display;
+pub mod domain_gate;
 pub mod exitlog;
 pub mod firmware;
 pub mod gaming;
@@ -525,6 +526,7 @@ impl VmManager {
 
     pub(crate) async fn start_vm_unguarded(&self, id: &str) -> Result<VmConfig> {
         self.ensure_writable_sandbox_base(id).await?;
+        self.domain_gate_before(id).await?;
         let mut vms = self.vms.write().await;
         self.hydrate(&mut vms, id).await?;
         let vm = vms
@@ -582,6 +584,12 @@ impl VmManager {
             _ => Err(crate::features::hypervisor_not_compiled(&vm.hypervisor)),
         };
         started?;
+        if vm.hypervisor == VmHypervisor::Qemu {
+            if let Err(e) = self.domain_gate_after(&vm.id, &vm.disk_path).await {
+                vm.status = VmStatus::Stopped;
+                return Err(e);
+            }
+        }
         vm.status = VmStatus::Running;
         note_tpm_state(vm).await;
         let config = vm.to_config();

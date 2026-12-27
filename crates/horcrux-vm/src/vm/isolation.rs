@@ -688,6 +688,29 @@ fn write_ledger(
     )
 }
 
+/// A VM that is gone for good (a disposable domain): release its grants, forget its start status and
+/// give its account back, so nothing on disk names it any more. The account is only freed when its
+/// claim still says it belongs to this VM. Idempotent.
+pub fn forget(vm_id: &str) {
+    forget_in(&state_dir(), vm_id)
+}
+
+fn forget_in(dir: &Path, vm_id: &str) {
+    release(vm_id);
+    let _ = std::fs::remove_file(status_path(vm_id));
+    let me = dir.join("by-vm").join(safe_name(vm_id));
+    if let Some(uid) = std::fs::read_to_string(&me)
+        .ok()
+        .and_then(|s| s.trim().parse::<u32>().ok())
+    {
+        let claim = dir.join("by-uid").join(uid.to_string());
+        if std::fs::read_to_string(&claim).ok().as_deref() == Some(vm_id) {
+            let _ = std::fs::remove_file(claim);
+        }
+    }
+    let _ = std::fs::remove_file(me);
+}
+
 /// Remove every ACL entry a VM's account was given. Idempotent.
 pub fn release(vm_id: &str) {
     let p = ledger_path(vm_id);

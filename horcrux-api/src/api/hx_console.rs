@@ -362,9 +362,20 @@ pub(super) mod qemu {
         if hx_cluster::locate(&state, &vm_id).await == Located::Unknown {
             state.vm_manager.get_vm(&vm_id).await?;
         }
-        Ok(axum::response::Html(hxc::page::html(
+        // A domain's VM gets the trust bar and frame the node draws from the signed record.
+        let label = if crate::domain::guard::any() {
+            crate::domain::label_for_viewer(
+                &crate::db::config_store::ConfigStore::new(&state.database),
+                &vm_id,
+            )
+            .await?
+        } else {
+            None
+        };
+        Ok(axum::response::Html(hxc::page::html_with_label(
             &vm_id,
             &crate::api::hx_console::session_csrf(&user),
+            label.as_ref(),
         )))
     }
 
