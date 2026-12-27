@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""check-iso-triggers.py: the 'ISO builds at most once a day' policy as a test (Ron 2026-12-07).
- - exactly ONE workflow has a cron among the ISO workflows: live-iso-nightly.yml, once a day, building main HEAD;
- - every per-variant live-iso-<img>.yml triggers only on v* tags + workflow_dispatch (no branch push, no PR, no schedule, no paths);
+"""check-iso-triggers.py: the 'image builds are collected, one build of the set per week' policy as a test (Ron 2026-12-07, tightened 2026-12-26).
+ - exactly ONE workflow has a cron among the ISO workflows: live-iso-nightly.yml, ONCE A WEEK (a weekday, not `*`), building main HEAD, and only the images
+   whose inputs changed (its gate job runs ci/iso-plan.py; every build job is conditioned on the plan's build_ids);
+ - every per-variant live-iso-<img>.yml triggers ONLY on workflow_dispatch (no push of any kind, no tag, no PR, no schedule, no paths) and guards its build with iso-plan.py;
  - the nightly covers every per-variant file (a new variant must be added to the nightly, else it would never be built daily);
  - the nightly has the no-stacking gate, the stall guard and no hard wall-clock cap below 1440 min;
  - no other workflow outside the ISO set builds an ISO per push: any file mentioning ci-run.sh/build-iso.sh with push.branches/pull_request.
@@ -31,10 +32,9 @@ for f in per:
         if int(m.group(1)) < 1440: bad.append(f"{n}: wall-clock cap timeout-minutes: {m.group(1)} (no fixed total limit: stalls are caught by iso-stall-guard.sh / common/stallguard.py)")
     p = on.get("push") or {}
     if "branches" in p or "paths" in p: bad.append(f"{n}: push builds branches/paths (only tags: ['v*'])")
-    if p.get("tags") != ["v*"]: bad.append(f"{n}: push.tags must be ['v*'] (the release path), got {p.get('tags')}")
+    if "push" in on: bad.append(f"{n}: a push/tag trigger starts an image build per change (images are collected: weekly build only)")
+    if "iso-plan.py gate" not in open(f).read(): bad.append(f"{n}: the build step has no ci/iso-plan.py guard (a manual run is a dry test of one variant or an urgent fix only)")
     if "workflow_dispatch" not in on: bad.append(f"{n}: no workflow_dispatch (manual build)")
-    if "name: Release gate" not in open(f).read() or "iso-nightly-gate.sh release" not in open(f).read().split("name: Release gate",1)[-1]:
-        bad.append(f"{n}: tag builds have no release gate step (a red nightly must block the release)")
     if re.search(r"\|\s*grep -q", open(f).read()): bad.append(f"{n}: '| grep -q' is forbidden by the CI lint (SIGPIPE under pipefail)")
 if not os.path.exists(nightly):
     bad.append("live-iso-nightly.yml missing")
@@ -42,12 +42,15 @@ else:
     d, on = on_of(nightly); t = open(nightly).read()
     sch = on.get("schedule") or []
     if len(sch) != 1: bad.append(f"nightly: needs exactly one cron, has {len(sch)}")
-    elif not re.fullmatch(r"\d+ \d+ \* \* \*", sch[0]["cron"].strip()): bad.append(f"nightly: cron must be once a day (m h * * *), got {sch[0]['cron']}")
+    elif not re.fullmatch(r"\d+ \d+ \* \* [0-6]", sch[0]["cron"].strip()): bad.append(f"nightly: cron must be once a WEEK (m h * * <weekday>), got {sch[0]['cron']}")
     if set(on) - {"schedule", "workflow_dispatch"}: bad.append(f"nightly: only schedule + workflow_dispatch allowed, has {sorted(on)}")
     for f in per:
         img = os.path.basename(f)[len("live-iso-"):-4]
         if f"Nightly ISO build ({img})" not in t or f"Nightly ISO publish ({img})" not in t: bad.append(f"nightly does not build {img}")
     if "iso-nightly-gate.sh gate" not in t: bad.append("nightly: no no-stacking gate job")
+    if "ci/iso-plan.py gate" not in t: bad.append("nightly: the gate job does not run ci/iso-plan.py (a build without a change would run)")
+    nb = len(re.findall(r"name: Nightly ISO build \(", t))
+    if nb == 0 or t.count("needs.gate.outputs.build_ids") < nb: bad.append("nightly: a build job is not conditioned on the plan's build_ids")
     if "iso-stall-guard.sh" not in t: bad.append("nightly: ci-run not wrapped by the stall guard")
     for m in re.finditer(r"timeout-minutes:\s*(\d+)", t):
         if int(m.group(1)) not in (10, 15) and int(m.group(1)) < 1440: bad.append(f"nightly: wall-clock cap timeout-minutes: {m.group(1)}")

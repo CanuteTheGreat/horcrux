@@ -1,0 +1,54 @@
+{
+  "_doc": "What LIVES IN a live image. A change to one of these paths is collected and goes into the next weekly image build (ci/iso-plan.py). Everything else (the product's own program, every package, the overlay ebuilds, docs, tests) reaches people as a package from the signed binhost, because the installer updates the new system to the newest packages during the install (liveinst/pkgupdate.py). A path that is only part of the test harness is excluded: a test change never makes an image.",
+  "product": "horcrux",
+  "image_ids_from": ".forgejo/workflows/live-iso-*.yml",
+  "include": [
+    "build/live-iso/**",
+    "ci/iso-inputs.json"
+  ],
+  "exclude": [
+    "build/live-iso/common/tests/**",
+    "build/live-iso/common/fixtures/**",
+    "build/live-iso/common/TREE.sha256",
+    "build/live-iso/common/ci-run.sh",
+    "build/live-iso/common/ci-already-published.sh",
+    "build/live-iso/common/publish.sh",
+    "build/live-iso/common/publish-github.sh",
+    "build/live-iso/common/sign-artifacts.sh",
+    "build/live-iso/common/verify-artifacts.sh",
+    "build/live-iso/common/sbom.py",
+    "build/live-iso/common/qemu-test.py",
+    "build/live-iso/common/boot-modes-test.py",
+    "build/live-iso/common/*-test.py",
+    "build/live-iso/common/*_gate.py",
+    "build/live-iso/common/gnome-vm-gate.py",
+    "build/live-iso/common/headless_gates.py",
+    "build/live-iso/common/tui_walk.py",
+    "build/live-iso/common/stallguard.py",
+    "build/live-iso/common/sni_chromium_fake.py",
+    "build/live-iso/common/image-name.sh",
+    "build/live-iso/sync-common.sh",
+    "**/*.md"
+  ],
+  "urgent_markers": [
+    "security",
+    "cannot-install"
+  ],
+  "variants_root": "build/live-iso/project/variants",
+  "edition_dirs": [
+    "gnome-light",
+    "gnome",
+    "kde",
+    "xfce"
+  ],
+  "edition_keeps": {
+    "gnome-light": [
+      "gnome"
+    ]
+  },
+  "not_in_dailies": [
+    "surface",
+    "surface-kernel",
+    "t2"
+  ]
+}

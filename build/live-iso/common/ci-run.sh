@@ -37,7 +37,7 @@ cost() {  # measured minutes per test on KVM (run 42276, loaded host), x6 under 
   local base f=1; { [ "$ARCH" = "$HOST_ARCH" ] && [ -e /dev/kvm ]; } || f=6
   case $1 in
     server-headless-zfs-enc) base=37 ;; zfs-enc-*|luks-*) base=31 ;; boot-modes-uefi) base=27 ;; boot-modes-bios) base=20 ;; grub-autoboot) base=18 ;;
-    answer-stick-one-port) base=22 ;; machine-profile) base=11 ;; secureboot) base=3 ;; gnome-vm-gate) base=15 ;; *zfs*|*secureboot*) base=13 ;; *gui*) base=14 ;; *fallback*) base=2 ;; *) base=7 ;;
+    answer-stick-one-port) base=22 ;; machine-profile) base=11 ;; secureboot) base=3 ;; gnome-vm-gate) base=15 ;; *zfs*|*secureboot*) base=13 ;; *gui*) base=14 ;; *packages-online*) base=15 ;; *fallback*) base=2 ;; *) base=7 ;;
   esac
   echo $(( base * f ))
 }
@@ -143,6 +143,11 @@ if [ "$result" = pass ] && in_phase build; then
   # Secure Boot: with the repo secret present the build MUST sign (SECUREBOOT=on fails the build otherwise); riscv64 has no signed shim
   # (x86_64: required. aarch64: signed when its kernel is an EFI image, else built unsigned with a warning, until proven in CI there)
   if [ -n "${SECUREBOOT_SIGNING_KEY:-}" ] && [ "$ARCH" = x86_64 ]; then export SECUREBOOT=on; fi
+  # the changes this image contains (image inputs changed since the last passing image of this variant): shipped IN the image (/usr/share/live-installer/
+  # IMAGE-CHANGES.txt) and read by the status table) and in the status marker (ci/iso-plan.py, ci/iso-inputs.json)
+  CHG="$HERE/overlay/usr/share/live-installer/IMAGE-CHANGES.txt"; mkdir -p "$(dirname "$CHG")"
+  git fetch -q --unshallow 2>/dev/null || true
+  python3 "$HERE/../../../ci/iso-plan.py" changes --id "$IMG_ID" --out "$CHG" ${ISO_URGENT:+--urgent "$ISO_URGENT"} 2>/dev/null || echo "(the change list could not be computed for this build)" > "$CHG"
   ARCH=$ARCH VARIANT=$VARIANT JOBS=${JOBS:-4} bash ../build.sh -o "$OUT" -n "$suffix" 2>&1 | tee "$EVI/build.log" | tail -60
   build_rc=${PIPESTATUS[0]}
   BUILD_S=$(( $(date +%s)-t ))
@@ -203,6 +208,7 @@ run_tests() {   # one pass over the whole test plan; PLANNING=1 only lists it (w
       "uefi-usb-auto-zfs-mirror-sshpw-kernel-newest|--mode uefi --media usb --flow auto --fs zfs --zfs-raid mirror --static-ip 10.0.2.99 --ssh-password-opt-in --kernel-line newest"
       "uefi-usb-gui-ext4|--mode uefi --media usb --flow gui --fs ext4"
       "bios-cdrom-gui-xfs-static|--mode bios --media cdrom --flow gui --fs xfs --static-ip 10.0.2.66"
+      "bios-cdrom-auto-ext4-packages-online|--mode bios --media cdrom --flow auto --fs ext4 --packages online --require-installer-update --restarts 1"
     )
   else
     MATRIX=(
@@ -213,6 +219,7 @@ run_tests() {   # one pass over the whole test plan; PLANNING=1 only lists it (w
       "bios-cdrom-fallback-no-answer-file|--mode bios --media cdrom --flow fallback"
       "uefi-usb-gui|--mode uefi --media usb --flow gui"
       "bios-cdrom-gui|--mode bios --media cdrom --flow gui"
+      "bios-cdrom-auto-packages-online|--mode bios --media cdrom --flow auto --packages online --require-installer-update --restarts 1"
     )
   fi
   else
@@ -546,8 +553,15 @@ ACCEL=KVM; [ -e /dev/kvm ] && [ "$ARCH" = "$HOST_ARCH" ] || ACCEL="TCG emulation
 
 # evidence bundle (serial logs, screenshots, result.json - small)
 ( cd "$EVI" && tar czf "$OUT/$PROJECT-$VPFX$suffix-$ARCH-test-evidence.tgz" --exclude='target*.qcow2' --exclude='*.fd' --exclude='*.qmp' --exclude=test_key . )
+CHG_F="$HERE/overlay/usr/share/live-installer/IMAGE-CHANGES.txt"
+if [ ! -s "$CHG_F" ]; then      # test / publish jobs are other checkouts than the build job: compute the same list again
+  git fetch -q --unshallow 2>/dev/null || true
+  CHG_F="$OUT/IMAGE-CHANGES.txt"; python3 "$HERE/../../../ci/iso-plan.py" changes --id "$IMG_ID" --out "$CHG_F" ${ISO_URGENT:+--urgent "$ISO_URGENT"} 2>/dev/null || : > "$CHG_F"
+fi
 cat > "$OUT/status.json" <<JSON
-{"project":"$PROJECT","arch":"$ARCH","mode":"$mode","variant":"$VARIANT","image":"$IMG","image_id":"$IMG_ID","result":"$result","failed_step":"$failed_step","summary":$(python3 -c 'import json,sys;print(json.dumps(sys.argv[1]))' "$summary"),"sha":"$sha","run_id":"${GITHUB_RUN_ID:-manual}","run_url":"${GITHUB_SERVER_URL:-}/${GITHUB_REPOSITORY:-}/actions/runs/${GITHUB_RUN_ID:-0}","time":"$(date -u +%FT%TZ)","build_seconds":$BUILD_S,"test_seconds":$TEST_S}
+{"project":"$PROJECT","arch":"$ARCH","mode":"$mode","variant":"$VARIANT","image":"$IMG","image_id":"$IMG_ID","result":"$result","failed_step":"$failed_step","summary":$(python3 -c 'import json,sys;print(json.dumps(sys.argv[1]))' "$summary"),"sha":"$sha","run_id":"${GITHUB_RUN_ID:-manual}","run_url":"${GITHUB_SERVER_URL:-}/${GITHUB_REPOSITORY:-}/actions/runs/${GITHUB_RUN_ID:-0}","time":"$(date -u +%FT%TZ)","build_seconds":$BUILD_S,"test_seconds":$TEST_S,"changes":$(python3 -c 'import json,sys
+try: print(json.dumps(open(sys.argv[1]).read()[:6000]))
+except OSError: print(json.dumps(""))' "$CHG_F")}
 JSON
 cat "$OUT/status.json"
 

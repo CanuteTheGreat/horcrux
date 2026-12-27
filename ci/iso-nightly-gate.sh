@@ -32,8 +32,8 @@ for st in ("running", "waiting", "blocked"):
         print("api-error", file=sys.stderr); print(f"API-ERROR {e}", file=sys.stderr); continue
     for r in rs:
         wf = r.get("workflow_id", "")
-        if not wf.startswith("live-iso"):
-            continue
+        if not wf.startswith("live-iso") or wf == "live-iso-fresh-install.yml":
+            continue   # the daily fresh-install test builds nothing (it only installs the existing image)
         if r.get("html_url", "").rstrip("/").endswith(f"/runs/{me}"):
             continue   # this run
         if (r.get("title") or "").startswith("Live ISO reuse of run"):
@@ -60,14 +60,16 @@ release|status)
   for id in "$@"; do
     body=$(curl -fsS --max-time 30 "${H[@]}" "$api/releases/tags/daily-status-$id" 2>/dev/null) || body=""
     line=$(printf '%s' "$body" | python3 -I -c '
-import json, sys
+import json, re, sys
 try:
     d = json.load(sys.stdin); b = json.loads(d.get("body") or "{}")
-    print("%s|%s|%s" % (b.get("result", "?"), (b.get("sha") or "")[:10], (b.get("failed_step") or "")[:60]))
+    ch = [l for l in (b.get("changes") or "").splitlines() if re.match(r"^[0-9a-f]{10} ", l)]
+    print("%s|%s|%s|%s|%d" % (b.get("result", "?"), (b.get("sha") or "")[:10], (b.get("failed_step") or "")[:60], (b.get("time") or "")[:10], len(ch)))
 except Exception:
-    print("missing||")' 2>/dev/null)
-    IFS='|' read -r res sha step <<<"${line:-missing||}"
-    printf '%-34s %-8s sha=%s %s\n' "$id" "$res" "${sha:--}" "${step:+failed_step=$step}"
+    print("missing||||0")' 2>/dev/null)
+    IFS='|' read -r res sha step day nch <<<"${line:-missing||||0}"
+    # image date + what the image holds (Ron 2026-12-26): the image is only the installer and base system; the installation fetches the newest packages
+    printf '%-34s %-8s image=%s sha=%s changes=%s installs=newest-packages %s\n' "$id" "$res" "${day:--}" "${sha:--}" "${nch:-0}" "${step:+failed_step=$step}"
     [ "$res" = pass ] || { rc=1; bad="$bad $id"; }
   done
   [ "$mode" = status ] && exit 0

@@ -639,7 +639,8 @@ def s_done(t, st, step):
     c, p = st.c, st.p
     url = web_url(st)
     lg = dict(S.login_rows(c, p))
-    lines = done_head_rows(c, url, lg) + [
+    from . import pkgupdate
+    lines = done_head_rows(c, url, lg) + pkgupdate.done_rows(c) + [
              ("SSH", "root with " + ("your key" if c["ssh_keys"] else "NO key (console only)") + (" or password" if c["ssh_password_auth"] else "")),
              ("Console", lg["Console"])]
     if c.get("recovery_key"):
@@ -651,6 +652,8 @@ def s_done(t, st, step):
         f.append(Field("msb", secureboot.DONE_NOTE, "label", "", hint="warn"))
     if c.get("recovery_key"):
         f.append(Field("mrk", "Write the recovery key down. The TPM unlocks the disk by itself; the key is only needed if the TPM ever refuses (it is not stored anywhere).", "label", "", hint="warn"))
+    if pkgupdate.done_warning(c):
+        f.append(Field("mpk", pkgupdate.done_warning(c), "label", "", hint="warn"))
     f.append(Field("m", "Installation successful. Remove the installation medium, then reboot.", "label", "", hint="warn"))
     if "<" in url and (c.get("install_type") != "desktop" or c.get("run_vms")):
         f.append(Field("m2", "The address comes from DHCP: it is shown on the console after boot and in your DHCP server's lease list.", "label"))
@@ -837,6 +840,9 @@ def unattended(profile, answers_path, halt=True):
     st = AM.selected()          # set only when the answer came from a (multi-machine or [match]) answers volume; its own [media] decides
     if st:
         AM.consume(S.sh, c.get("hostname", ""), log=say, state=st, esp_uuid=AM.esp_uuid(c["disks"], S.sh) if os.path.isdir("/sys/firmware/efi") else None)
+    from . import pkgupdate
+    for ln in pkgupdate.done_rows(c):
+        say("AUTOINSTALL-PACKAGES " + ln[1])
     say("AUTOINSTALL-OK")
     return 0
 

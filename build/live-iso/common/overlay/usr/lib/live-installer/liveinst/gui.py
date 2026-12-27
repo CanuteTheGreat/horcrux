@@ -1250,7 +1250,8 @@ class DonePage(Page):
         card.add_css_class("card")
         ssh = "off" if not c["ssh_enabled"] else "root with " + ("your key" if c["ssh_keys"] else "NO key (console only)") + (" or password" if c["ssh_password_auth"] else "")
         lg = dict(S.login_rows(c, p))
-        rows = APP.done_head_rows(c, url, lg) + [("SSH", ssh), ("Console", lg["Console"])]
+        from . import pkgupdate as PU
+        rows = APP.done_head_rows(c, url, lg) + PU.done_rows(c) + [("SSH", ssh), ("Console", lg["Console"])]
         if c.get("recovery_key"):
             rows.append(("Recovery key", c["recovery_key"]))
         from . import secureboot as SB
@@ -1270,6 +1271,8 @@ class DonePage(Page):
             self.box.append(lbl("Write the recovery key down. The TPM unlocks the disk by itself; the key is only needed if the TPM ever refuses (it is not stored anywhere).", "hint"))
         if c.get("secure_boot_mok_password"):
             self.box.append(lbl(SB.DONE_NOTE, "hint"))
+        if PU.done_warning(c):
+            self.box.append(lbl(PU.done_warning(c), "hint"))
         self.box.append(lbl(f"{p['title']} has been installed. Remove the installation medium, then reboot.", "ok"))
         if "<" in url and (c.get("install_type") != "desktop" or c.get("run_vms")):
             self.box.append(lbl("The address comes from DHCP: it is shown on the console after boot and in your DHCP server's lease list.", "hint"))

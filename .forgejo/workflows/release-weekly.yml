@@ -5,7 +5,8 @@ name: Release (weekly)
 # user-visible changed since the last tag and main is green (a minor one when a commit label or docs/release-notes/next.md asks), and SKIPS
 # with a printed reason otherwise (a skip is a green run). Until the first release of the scheme exists it also waits for the web UI v2 lanes
 # (ci/release-gates.json) and says which are missing. Agents may dispatch it (dry = plan only); nobody is asked.
-# The tag push then runs release.yml and the per-variant live-iso workflows; the weekly horcrux-bin job (bump-horcrux-bin.yml) cuts the release ebuild
+# The tag push runs release.yml only (no image build per tag since 2026-12-26: the weekly image build, live-iso-nightly.yml, follows at 18:47 UTC and builds the
+# image changes collected during the week); the weekly horcrux-bin job (bump-horcrux-bin.yml) cuts the release ebuild
 # from the tag's published manager tarball.
 
 on:

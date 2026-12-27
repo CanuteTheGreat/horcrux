@@ -913,6 +913,8 @@ def config_from_answers(profile, path):
     from . import updchan
     updchan.from_answers(c, a, profile)
     updpolicy.from_answers(c, a, profile)
+    from . import pkgupdate
+    pkgupdate.from_answers(c, a)
     sb = a.get("secure_boot", {})
     if sb:
         c["secure_boot"] = str(sb.get("mode", "auto")).lower()
@@ -1041,6 +1043,9 @@ def validate_config(profile, c, unattended=False, nic_names=None, require_secret
     if updchan.problem(profile, c.get("update_channel", "")):
         errs.append(updchan.problem(profile, c.get("update_channel", "")))
     errs += updpolicy.problems(profile, c)
+    from . import pkgupdate
+    if pkgupdate.problem(c):
+        errs.append(pkgupdate.problem(c))
     errs += netvirt.problems(profile, c, nic_names)
     return errs
 
@@ -1387,6 +1392,10 @@ class Installer:
         from . import machineprofile
         machineprofile.stage(self)
         self.eix_update()                     # the profile step fetched the Gentoo tree: now the index can be built (skipped when it did not)
+
+    def stage_pkgupdate(self):
+        from . import pkgupdate
+        pkgupdate.run(self)
 
     def stage_finish(self):
         self.cfg_finish_config()

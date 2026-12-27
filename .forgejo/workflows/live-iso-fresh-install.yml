@@ -1,0 +1,37 @@
+# The cheap DAILY test of what a user gets (Ron 2026-12-26). Images are built once a week from collected image changes (live-iso-nightly.yml); packages
+# change all day. So every day: take the EXISTING published image, install it in QEMU with a network, let the installation fetch today's packages (binary
+# only, signatures checked), reboot, log in, and prove nothing is pending and nothing was compiled. No build, no publish, no status marker. A red run means
+# "a user who downloads the current image today ends up with something broken" and goes red on main like any scheduled run.
+# Not a trigger of any image build: the build/publish workflows are not touched by this file.
+name: Live ISO fresh install (existing image + today's packages)
+
+on:
+  schedule:
+    - cron: '23 7 * * *'     # daily, after the binhost's overnight rebuilds; the clock is the point here: the packages move, not the image
+  workflow_dispatch:
+
+concurrency:
+  group: "latest:live-iso-fresh-install@${{ github.ref }}"
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  fresh:
+    name: Install the existing image, fetch today's packages, boot + login (server-openrc-x86_64)
+    runs-on: kvm-x86_64
+    container: catthehacker/ubuntu:act-26.04
+    timeout-minutes: 1440   # no wall-clock cap of our own: a test with no progress is ended by common/stallguard.py
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+      - name: Test host tools
+        run: |
+          set -u
+          export DEBIAN_FRONTEND=noninteractive
+          apt-get update -qq && apt-get install -y -qq --no-install-recommends qemu-system-x86 qemu-utils ovmf e2fsprogs openssh-client sshpass gnupg curl xorriso python3 >/dev/null
+      - name: Fresh install of the existing image
+        run: bash ci/iso-stall-guard.sh --watch "$PWD/fresh-out" -- bash build/live-iso/common/fresh-install-test.sh horcrux server-openrc-x86_64 "$PWD/fresh-out"

@@ -64,7 +64,7 @@ def asset_dates(repo, tag="daily", timeout=15):
 import datetime as _dt
 import re as _re
 
-STALE_DAYS = 2   # an image older than this is called out on the page
+STALE_DAYS = 21  # a new image is built once a WEEK and only when something in the image changed (2026-12-26): an image is old only when 3 weekly builds were missed
 
 
 def _fetch(url, timeout=30, limit=16 << 20):
@@ -163,8 +163,9 @@ def build_note_html(info, now, repo_url, asof):
     how = "built" if info["how"] in ("image", "sbom") else "uploaded"
     c = info.get("commit") or ""
     com = f' &middot; commit <a href="{_h.escape(repo_url)}/commit/{c}"><code>{c[:10]}</code></a>' if c else ""
-    s = f'<span class="aux built">{how} {when}{com} &middot; {age_text(b, now)} (as of {asof})</span>'
+    s = (f'<span class="aux built">image {how} {when}{com} &middot; {age_text(b, now)} (as of {asof})</span>'
+         f'<span class="aux pkgs">The installation fetches the newest packages (needs a network); the image date above is only the installer and base system.</span>')
     if is_stale(b, now):
         s += (f'<span class="aux stale"><strong>This image is old:</strong> it is {age_text(b, now).replace(" ago", "")} old, '
-              f'more than {STALE_DAYS} days. A newer build has not been published yet; the nightly build either has not finished or failed its tests.</span>')
+              f'more than {STALE_DAYS} days: the weekly build has not been published for 3 weeks (it failed its tests or did not run). The installer still fetches the newest packages.</span>')
     return s

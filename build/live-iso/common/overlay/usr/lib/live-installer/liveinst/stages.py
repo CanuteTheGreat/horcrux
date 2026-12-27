@@ -930,6 +930,16 @@ class MachineStage(Stage):
         return out
 
 
+class PkgUpdateStage(Stage):
+    """newest binary packages of the update track, during the install (pkgupdate.py); no form: the answer file's [update] packages = "no" turns it off"""
+    id, title, short = "pkgupdate", "Update to the newest packages", "Packages"
+    ui = "none"
+
+    def plan(self, ctx):
+        from . import pkgupdate
+        return pkgupdate.plan(ctx.c, ctx.p)
+
+
 class DesktopStage(Stage):
     id, title, short = "desktop", "Desktop user", "Desktop"
     intro = "A touch-friendly desktop (sway, on-screen keyboard, pen) is installed for this machine."
@@ -1045,11 +1055,11 @@ class GnomeStage(Stage):
 
 
 STAGES = [KeymapStage(), HostnameStage(), DiskStage(), ExtractStage(), RootpassStage(), DesktopStage(), T2Stage(), GnomeStage(), NetconfigStage(), NetAdvStage(),
-          ServicesStage(), HardeningStage(), RoleStage(), KernelStage(), UseFlagsStage(), MachineStage(), FinishStage()]
+          ServicesStage(), HardeningStage(), RoleStage(), KernelStage(), UseFlagsStage(), MachineStage(), PkgUpdateStage(), FinishStage()]
 BY_ID = {s.id: s for s in STAGES}
 UI_ORDER = [s.id for s in STAGES]
 # disks must exist and be extracted before anything is written into the new system
-APPLY_ORDER = ["disk", "extract", "keymap", "hostname", "rootpass", "desktop", "t2", "gnome", "netconfig", "netadv", "services", "hardening", "role", "kernel", "use_flags", "machine", "finish"]
+APPLY_ORDER = ["disk", "extract", "keymap", "hostname", "rootpass", "desktop", "t2", "gnome", "netconfig", "netadv", "services", "hardening", "role", "kernel", "use_flags", "machine", "pkgupdate", "finish"]
 
 
 def stage_list(ctx, ui_only=False):

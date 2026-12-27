@@ -136,9 +136,12 @@ assert gating.parse_image_doc(b"not json", _h) is None and gating.parse_image_do
 _now = _d.datetime(2026, 12, 24, 3, 0, tzinfo=_d.timezone.utc)
 assert gating.age_text("2026-12-23T18:41:10Z", _now) == "8 hours ago"
 assert gating.age_text("2026-12-18T14:36:20Z", _now) == "5 days 12 hours ago"
-assert not gating.is_stale("2026-12-22T03:00:01Z", _now) and gating.is_stale("2026-12-22T02:59:59Z", _now)
+assert not gating.is_stale("2026-12-03T03:00:01Z", _now) and gating.is_stale("2026-12-03T02:59:59Z", _now)
 _n = gating.build_note_html({"built": "2026-12-18T14:36:20Z", "commit": "0123456789abcdef", "how": "image"}, _now, "https://github.com/x/y", "2026-12-24 03:00 UTC")
-assert "This image is old" in _n and "5 days 12 hours old" in _n and "2026-12-18 14:36 UTC" in _n and "/commit/0123456789abcdef" in _n, _n
+assert "This image is old" not in _n and "5 days 12 hours ago" in _n and "2026-12-18 14:36 UTC" in _n and "/commit/0123456789abcdef" in _n, _n
+assert "installation fetches the newest packages" in _n, _n          # every download shows the image date AND that the install updates the packages
+_n = gating.build_note_html({"built": "2026-11-20T14:36:20Z", "commit": "", "how": "image"}, _now, "https://github.com/x/y", "x")
+assert "This image is old" in _n and "newest packages" in _n, _n
 _n = gating.build_note_html({"built": "2026-12-23T18:41:10Z", "commit": "", "how": "upload"}, _now, "https://github.com/x/y", "x")
 assert "old" not in _n.replace("hours ago", "") and "uploaded 2026-12-23 18:41 UTC" in _n, _n
 assert "build date unknown" in gating.build_note_html(None, _now, "u", "x")

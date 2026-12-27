@@ -49,3 +49,6 @@ target
 fuzz/target
 fuzz/corpus
 fuzz/artifacts
+
+# generated per image build (ci-run.sh): the list of changes the image contains
+build/live-iso/common/overlay/usr/share/live-installer/IMAGE-CHANGES.txt

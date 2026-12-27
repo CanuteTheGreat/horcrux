@@ -1,0 +1,257 @@
+"""Bring the new system up to the newest packages of its update track DURING the installation (binary packages only).
+
+Why: a new image is built only for a collection of image changes, about once a week (docs/ISO-BUILDS.md). Everything else (every package, the product's
+own program) reaches people as a package from the signed binhost, so a freshly installed system must not stay on the image's package set: nobody who
+downloads may end up with old software.
+
+What it does (stage `pkgupdate`, after the machine profile, before the boot loader so a newer kernel is the one that gets booted):
+  1. probe the binhost (network or not). No network = the install keeps the image's package set and says so at the end (offline install works).
+  2. fetch the Gentoo tree snapshot (signature checked by emerge-webrsync) and apply the chosen track (`horcrux-update-policy apply` when the product has it)
+  3. `emerge --usepkgonly --getbinpkg --binpkg-respect-use=y` of the packages that carry the Portage configuration (when the profile names them), then @world.
+     --usepkgonly = never compiles anything; the binhost's binrepos.conf has verify-signature = true, so an unsigned or altered package is refused.
+  4. write the outcome to <target>/var/lib/live-installer/package-update.json and show it on the last screen / in AUTOINSTALL-PACKAGES
+
+A failure never fails the install: the system stays what the image holds, and the last screen says what happened and which version is installed.
+Profile keys (all optional):  update_packages = true|false (default true)   update_config_first = ["cat/pkg", ...]   update_version_atoms = ["cat/pkg", ...]
+Answer file:  [update] packages = "yes" | "no"   (no = keep the image's packages; the installed system's own updater does it later)
+"""
+import json
+import os
+import re
+import shutil
+import subprocess
+import time
+import urllib.request
+
+BINHOST = os.environ.get("LIVEINST_BINHOST", "https://binhost.errant.solutions")
+RESULT_REL = "var/lib/live-installer/package-update.json"
+PROBE_TIMEOUT = 20
+FRESH_TREE_S = 6 * 3600          # a Gentoo tree snapshot younger than this is not fetched again
+
+STATUS_TEXT = {"updated": "updated", "current": "already current", "offline": "NOT updated (no network)", "failed": "NOT updated (error)",
+               "skipped": "NOT updated (turned off)"}
+# emerge lines: ">>> Installing (3 of 17) cat/pkg-1.2::repo", ">>> Emerging binary (3 of 17) ..."
+PROGRESS_RE = re.compile(r">>> (?:Installing|Emerging(?: binary)?) \((\d+) of (\d+)\) (\S+)")
+BINARY_LINE_RE = re.compile(r"^\[binary\s+[A-Za-z ]*\]\s+(\S+)")
+SOURCE_LINE_RE = re.compile(r"^\[ebuild\s+[A-Za-z ]*\]\s+(\S+)")
+
+
+def wanted(c, profile=None):
+    """True unless the answer file / profile turned the update off"""
+    v = str(c.get("update_packages", "") or "").strip().lower()
+    if v in ("no", "false", "0", "off"):
+        return False
+    if v in ("yes", "true", "1", "on"):
+        return True
+    return bool((profile or {}).get("update_packages", True))
+
+
+def from_answers(c, a):
+    u = a.get("update", {}) or {}
+    v = u.get("packages", "")
+    c["update_packages"] = ("yes" if v is True else "no" if v is False else str(v)).strip().lower() if v != "" else ""
+
+
+def problem(c):
+    v = str(c.get("update_packages", "") or "").lower()
+    return None if v in ("", "yes", "no") else f"update packages {v!r}: yes or no"
+
+
+def binhost_reachable(url=None, timeout=PROBE_TIMEOUT):
+    """(ok, detail): the binhost answers (its public signing key is the smallest file that must exist)"""
+    url = (url or BINHOST).rstrip("/") + "/ctg-binhost.asc"
+    try:
+        req = urllib.request.Request(url, method="HEAD", headers={"User-Agent": "live-installer"})
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return (200 <= r.status < 300), f"HTTP {r.status}"
+    except Exception as e:   # noqa: DNS, timeout, TLS, HTTP error: all mean "not usable now"
+        return False, f"{type(e).__name__}: {e}"
+
+
+def emerge_args(extra=()):
+    """the one place that decides how packages are installed: binary only (no compiling), signature-checked index, USE-matching, no questions"""
+    return ["--update", "--newuse", "--changed-use", "--deep", "--with-bdeps=n", "--usepkgonly", "--getbinpkg", "--binpkg-respect-use=y",
+            "--quiet-build=y", "--ask=n", "--color=n", "--nospinner", "--keep-going=n", *extra]
+
+
+def parse_plan(text):
+    """emerge -p output -> (binary cpvs, source cpvs). Any source line means the plan is not binary-only (cannot happen with --usepkgonly; checked anyway)."""
+    binary, source = [], []
+    for ln in text.splitlines():
+        m = BINARY_LINE_RE.match(ln)
+        if m:
+            binary.append(m.group(1))
+            continue
+        m = SOURCE_LINE_RE.match(ln)
+        if m:
+            source.append(m.group(1))
+    return binary, source
+
+
+def progress_of(line):
+    """(done, total, cpv) from an emerge progress line, else None"""
+    m = PROGRESS_RE.search(line)
+    return (int(m.group(1)), int(m.group(2)), m.group(3)) if m else None
+
+
+def reason_of(text, limit=300):
+    """the plain reason out of a failed emerge: the lines that say why, not the merge list"""
+    keep = [l.strip() for l in text.splitlines() if re.search(r"!!!|ERROR|error:|masked|no binary|cannot|could not|conflict|signature|GPG|BAD", l, re.I)
+            and not l.startswith(("[binary", "[ebuild"))]
+    msg = " | ".join(dict.fromkeys(keep))[:limit] or (text.strip().splitlines() or ["no output"])[-1][:limit]
+    return msg
+
+
+def image_info(root="/"):
+    """(version, build date) of the image the installer runs from (os-release VERSION_ID / BUILD_ID)"""
+    for p in ("etc/os-release", "usr/lib/os-release"):
+        try:
+            with open(os.path.join(root, p)) as f:
+                kv = dict(l.rstrip("\n").split("=", 1) for l in f if "=" in l)
+        except OSError:
+            continue
+        g = lambda k: kv.get(k, "").strip().strip('"')
+        return g("VERSION_ID") or g("VERSION"), g("BUILD_ID")
+    return "", ""
+
+
+def result_text(r):
+    """one honest sentence for the last screen"""
+    st = r.get("status", "skipped")
+    ver = r.get("installed_version") or "unknown"
+    img = r.get("image_build") or "unknown date"
+    if st == "updated":
+        return (f"Updated to the newest {r.get('track') or 'stable'} packages during the install ({r.get('packages', 0)} binary packages, signatures checked). "
+                f"Installed: {ver}.")
+    if st == "current":
+        return f"The packages were already the newest {r.get('track') or 'stable'} ones. Installed: {ver}."
+    why = {"offline": "there was no network", "failed": "the update did not work", "skipped": "the update was turned off for this install"}.get(st, st)
+    tail = f" Reason: {r['reason']}." if r.get("reason") and st == "failed" else ""
+    return (f"NOT updated: {why}. This system has the packages of the installation image ({img}), installed: {ver}.{tail} "
+            f"It updates itself from the binhost as soon as it is online (or run the updater by hand once).")
+
+
+def done_rows(c):
+    r = c.get("_pkg_update")
+    return [("Packages", result_text(r))] if r else []
+
+
+def done_warning(c):
+    """a line for the warning style on the last screen when the system did NOT get the newest packages"""
+    r = c.get("_pkg_update")
+    return result_text(r) if r and r.get("status") in ("offline", "failed") else ""
+
+
+def plan(c, profile=None):
+    if not wanted(c, profile):
+        return ["Keep the packages of the installation image (package update during install turned off)"]
+    return ["With a network: update the new system to the newest packages of its track (binary packages only, signatures checked, nothing is compiled); "
+            "without: keep the image's packages and say so at the end"]
+
+
+def _chroot(inst, cmd, line_cb=None, env=None):
+    return inst.run(cmd, chroot=True, check=False, line_cb=line_cb, env=env)
+
+
+def _version(inst, atoms):
+    out = []
+    for a in atoms:
+        buf = []
+        _chroot(inst, ["portageq", "best_version", "/", a], line_cb=buf.append)
+        v = "".join(buf).strip().splitlines()
+        v = v[-1].strip() if v else ""
+        if v and "/" in v and not v.startswith(("!", "Traceback")):
+            out.append(v.split("/", 1)[1])
+    return ", ".join(out)
+
+
+def _write_result(inst, r):
+    T = inst.target
+    try:
+        os.makedirs(os.path.dirname(os.path.join(T, RESULT_REL)), exist_ok=True)
+        with open(os.path.join(T, RESULT_REL), "w") as f:
+            json.dump(r, f, indent=1, sort_keys=True)
+            f.write("\n")
+    except OSError as e:
+        inst.log(f"warning: could not write {RESULT_REL}: {e}")
+
+
+def run(inst, probe=None, root="/"):
+    """the stage. Never raises for an update problem; returns (and stores in inst.c['_pkg_update'] and in the target) the result dict."""
+    c, p = inst.c, inst.p
+    track = c.get("update_track") or c.get("update_channel") or "stable"
+    img_ver, img_build = image_info(root)
+    r = {"status": "skipped", "track": track, "image_version": img_ver, "image_build": img_build, "started": int(time.time()), "packages": 0,
+         "installed_version": "", "reason": "", "binhost": BINHOST}
+    atoms = list(p.get("update_version_atoms") or [])
+
+    def finish(status, reason=""):
+        r.update(status=status, reason=reason, finished=int(time.time()))
+        r["installed_version"] = _version(inst, atoms) if atoms and os.path.isdir(inst.target) else ""
+        c["_pkg_update"] = r
+        _write_result(inst, r)
+        inst.log("package update: " + result_text(r))
+        return r
+
+    if not wanted(c, p):
+        inst.prog(89, "Package update: turned off")
+        return finish("skipped", "turned off")
+    inst.prog(88, "Package update: looking for the binhost")
+    ok, detail = (probe or binhost_reachable)()
+    if not ok:
+        inst.log(f"package update: binhost not reachable ({detail})")
+        return finish("offline", detail)
+    T = inst.target
+    if os.path.exists("/etc/resolv.conf"):
+        try:
+            shutil.copy("/etc/resolv.conf", f"{T}/etc/resolv.conf")
+        except OSError:
+            pass
+    # 1. tree snapshot (needed to resolve), signature checked by emerge-webrsync (FEATURES=webrsync-gpg, keys from getuto in the image)
+    ts = f"{T}/var/db/repos/gentoo/metadata/timestamp.chk"
+    if not (os.path.exists(ts) and time.time() - os.path.getmtime(ts) < FRESH_TREE_S):
+        inst.prog(88, "Package update: fetching the package tree")
+        rc = _chroot(inst, ["emerge-webrsync", "-q"], env={"FEATURES": "webrsync-gpg"})
+        if rc != 0 and not os.path.exists(f"{T}/var/db/repos/gentoo/profiles/categories"):
+            return finish("failed", "the signed package tree could not be fetched")
+    # 2. the chosen track (Horcrux: a Portage mask written from the track; Patronus has none)
+    if os.path.exists(f"{T}/usr/sbin/horcrux-update-policy"):
+        rc = _chroot(inst, ["/usr/sbin/horcrux-update-policy", "apply"])
+        if rc != 0:
+            inst.log("package update: warning: the update track could not be applied; the default track is used")
+    # 3. plan first: with --usepkgonly a missing binary is a resolution error, so nothing is half done
+    first = [a for a in (p.get("update_config_first") or [])]
+    steps = []
+    if first:
+        installed = [a for a in first if _chroot(inst, ["portageq", "has_version", "/", a]) == 0]
+        if installed:
+            steps.append(("configuration packages", ["--oneshot", *installed]))
+    steps.append(("all packages", ["@world"]))
+    total_pk = 0
+    for name, args in steps:
+        buf = []
+        rc = _chroot(inst, ["emerge", "-p", *emerge_args(), *args], line_cb=buf.append)
+        text = "".join(buf)
+        binary, source = parse_plan(text)
+        if rc != 0:
+            return finish("failed", f"{name}: " + reason_of(text))
+        if source:
+            return finish("failed", f"{name}: would compile {', '.join(source[:3])}; nothing was installed")
+        if not binary:
+            inst.log(f"package update: {name}: nothing to update")
+            continue
+        n = len(binary)
+        inst.prog(89, f"Package update: {n} packages")
+
+        def line(l, _n=n):
+            inst.log(l)
+            pg = progress_of(l)
+            if pg:
+                inst.prog(89, f"Package update ({pg[0]} of {pg[1]}): {pg[2].split('::')[0]}")
+        rc = _chroot(inst, ["emerge", *emerge_args(), *args], line_cb=line)
+        if rc != 0:
+            return finish("failed", f"{name}: the install of the binary packages stopped; the packages before it are installed")
+        total_pk += n
+    r["packages"] = total_pk
+    inst.prog(89, "Package update: done")
+    return finish("updated" if total_pk else "current")
