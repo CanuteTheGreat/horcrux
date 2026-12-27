@@ -17,7 +17,7 @@ The audit counted {total} functions: **{works} work, {partial} work in part, {br
 The December 22 counts are a snapshot. In a follow-up test against an installed server, the new `horcrux api` shell listed documented paths, showed usage and created, read, updated and deleted a test group. Discovery covers the paths in the server’s OpenAPI document. The shell uses Horcrux paths and credentials.
 
 - A single Horcrux host does a good part of what a Proxmox host does for VMs and containers.
-- **Backups** are whole-guest, deduplicated archives. There is no file-level restore, no encryption, no scheduled verification or cleanup, no copy to a second site, and no separate backup server.
+- **Backups** are whole-guest, deduplicated archives. Since December 2026 the CLI can also restore selected container files by glob, recover a VM disk offline to a new qcow2 file, and register, list, edit and unregister named backup directories (`horcrux datastore`). There is still no encryption, no scheduled verification or cleanup, no copy to a second site, and no separate backup server. A generic API shell exists as `horcrux api`.
 - **Clustering**: joining nodes and live migration work. HA restart of a guest worked (38 s after a hard node kill) only when its disk sat at the same path on every node (shared storage); with the default per-node storage ids it failed in 3 of 3 tries. ZFS replication copies the dataset only, not the guest configuration.
 - **Ceph** cannot be installed from the published ISO today (the package build fails on a USE flag conflict).
 - **Automation**: the Terraform provider does not load yet and there are no Ansible modules; the API layout differs from Proxmox, so existing Proxmox tooling cannot talk to Horcrux.
