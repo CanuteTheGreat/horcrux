@@ -37,6 +37,17 @@ class ArchiveTest(unittest.TestCase):
             tool["disk"](self.archive, self.target, 0)
         self.assertEqual(self.target.read_bytes(), b"keep")
 
+    def test_filter_and_no_merge(self):
+        self.write()
+        restore = tool["restore"]
+        with self.assertRaises(ValueError):
+            restore(self.archive, self.target, ["*.json"], False)
+        self.assertFalse(self.target.exists())
+        restore(self.archive, self.target, ["missing", "disk-*"], False)
+        self.assertEqual((self.target / "disk-0.qcow2").read_bytes(), b"ok")
+        with self.assertRaises(FileExistsError):
+            restore(self.archive, self.target, None, False)
+
     def test_fail_closed(self):
         for data, name in [(b"no", "disk-0.qcow2"), (b"ok", "../disk"), (b"ok", "disk-1.qcow2")]:
             self.write(data, name)

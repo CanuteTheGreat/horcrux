@@ -1,12 +1,14 @@
 #!/usr/bin/python3 -I
 """Offline recovery of native Horcrux backup payloads."""
 import argparse
+import fnmatch
 import gzip
 import hashlib
 import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import tarfile
@@ -109,6 +111,43 @@ def disk(archive, target, number):
         os.link(directory / name, target)
 
 
+def restore(archive, target, patterns, rootfs):
+    """Restore archive payloads or regular files from the verified container tar."""
+    def matches(name):
+        return not patterns or any(fnmatch.fnmatchcase(name, pattern) for pattern in patterns)
+
+    with tempfile.TemporaryDirectory(dir=target.parent) as tmp:
+        staging = Path(tmp)
+        output = staging / "output"
+        output.mkdir()
+        if rootfs:
+            recover(archive, staging, lambda i: i["name"] == "rootfs.tar" and i["kind"] == "rootfs")
+            count = 0
+            with tarfile.open(staging / "rootfs.tar", "r|") as tar:
+                for item in tar:
+                    if not item.isfile():
+                        continue
+                    path = Path(item.name)
+                    require(not path.is_absolute() and ".." not in path.parts and path.parts,
+                            "unsafe rootfs member")
+                    if matches(str(path)):
+                        dest = output / path
+                        dest.parent.mkdir(parents=True, exist_ok=True)
+                        with tar.extractfile(item) as src, dest.open("xb") as out:
+                            shutil.copyfileobj(src, out)
+                        count += 1
+            require(count, "no matching regular file")
+        else:
+            recover(archive, output, lambda i: matches(i["name"]))
+        # A new destination is required. Do not merge into existing directory trees.
+        target.mkdir(mode=0o700)
+        try:
+            os.replace(output, target)
+        except OSError:
+            target.rmdir()
+            raise
+
+
 def main():
     os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__)
@@ -117,8 +156,16 @@ def main():
     image.add_argument("archive", type=Path)
     image.add_argument("target", type=Path)
     image.add_argument("--disk", type=int, default=0, help="zero-based disk number")
+    extract = commands.add_parser("restore", help="restore verified payloads to a new directory")
+    extract.add_argument("archive", type=Path)
+    extract.add_argument("target", type=Path)
+    extract.add_argument("--pattern", action="append", help="repeatable shell glob over relative names")
+    extract.add_argument("--rootfs", action="store_true", help="select regular files inside rootfs.tar")
     args = parser.parse_args()
-    disk(args.archive, args.target, args.disk)
+    if args.command == "disk":
+        disk(args.archive, args.target, args.disk)
+    else:
+        restore(args.archive, args.target, args.pattern, args.rootfs)
 
 
 if __name__ == "__main__":
