@@ -131,6 +131,7 @@ def define(args):
             """Wait for a task. The node's ssh and API may blink while packages are replaced: retry, and keep what the node says."""
             end = time.time() + n.T(secs)
             blips = 0
+            tick = 0
             while time.time() < end:
                 try:
                     t = hx(n, "GET", f"/tasks/{upid}")["body"]
@@ -154,8 +155,19 @@ def define(args):
                 if t.get("status") not in (None, "running"):
                     log = hx(n, "GET", f"/tasks/{upid}/log?start=0", ok=False)["body"]
                     return t, log
+                tick += 1
+                if tick % 20 == 1:      # every ~5 minutes: where is it? (the run log is the only record when it hangs)
+                    try:
+                        lg = hx(n, "GET", f"/tasks/{upid}/log?start=0", ok=False)["body"]
+                        print(f"[{n.name}] task running, {lg.get('total')} log lines; last: "
+                              f"{json.dumps((lg.get('lines') or [''])[-2:])[:300]}", flush=True)
+                    except Exception:  # noqa: BLE001
+                        pass
                 time.sleep(15)
-            raise AssertionError(f"{n.name}: task {upid} still running after {secs}s")
+            lg = hx(n, "GET", f"/tasks/{upid}/log?start=0", ok=False)["body"]
+            ps = n.execute("ps -eo pid,etimes,pcpu,args --sort=-pcpu | head -15; free -m", 60)
+            raise AssertionError(f"{n.name}: task {upid} still running after {secs}s\nlast log lines: "
+                                 f"{json.dumps((lg.get('lines') or [])[-25:])}\n{ps}")
 
         m.phase("release catalog")
         cat = hx(ns[0], "GET", "/ceph/releases")["body"]
@@ -168,7 +180,7 @@ def define(args):
         m.phase(f"install Ceph {major}: new cluster on hx1")
         r = hx(ns[0], "POST", "/ceph/install", {"release": str(major), "bootstrap": {
             "mode": "new", "public_network": f"{NET}.0/{PREFIX}", "mon_ip": ip["hx1"]}})
-        t, log = task(ns[0], r["body"]["upid"], 14400)
+        t, log = task(ns[0], r["body"]["upid"], 5400)
         m.check("hx1-install-task-ok", t.get("exitstatus") == "OK", str(t) + "\n" + json.dumps(log)[-1500:])
         st = hx(ns[0], "GET", "/ceph/releases")["body"]
         m.check("hx1-installed-release", st.get("installed_major") == major and st.get("pinned") == major, json.dumps(st)[:300])
@@ -179,7 +191,7 @@ def define(args):
         for n in ns[1:]:
             r = hx(n, "POST", "/ceph/install", {"release": str(major), "bootstrap": {
                 "mode": "join", "peer": f"{ip['hx1']}:{port['hx1']}", "username": "hxadmin", "password": PW, "mon_ip": ip[n.name]}})
-            t, log = task(n, r["body"]["upid"], 14400)
+            t, log = task(n, r["body"]["upid"], 5400)
             m.check(f"{n.name}-join-task-ok", t.get("exitstatus") == "OK", str(t) + "\n" + json.dumps(log)[-1500:])
 
         m.phase("one OSD per node, HEALTH_OK")
