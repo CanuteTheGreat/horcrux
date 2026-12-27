@@ -9,7 +9,27 @@ use crate::probe::Probe;
 use crate::role::RoleConfig;
 use serde::{Deserialize, Serialize};
 
-pub const REPORT_SCHEMA: u32 = 1;
+pub const REPORT_SCHEMA: u32 = 2;
+
+/// The host hardening step (strict kernel, the host's network card to the network VM) comes with the network VM lane. Until it
+/// is in, `migrate start` adopts and labels the guests and leaves the host exactly as it is: the report says so, and keeps what
+/// only the hardening step would break apart (`Item::later`) so that nothing is promised that this version does not do.
+pub const HARDENING_AVAILABLE: bool = false;
+
+pub fn hardening_only(id: &str) -> bool {
+    id.starts_with("iommu")
+        || id.starts_with("device")
+        || id.starts_with("tpm")
+        || matches!(
+            id,
+            "boot.secureboot"
+                | "boot.uefi"
+                | "kernel.config"
+                | "net.self_cut"
+                | "conflicts.host_ports"
+                | "disk.encryption"
+        )
+}
 
 /// Time constants behind the downtime estimate. They are estimates, not measurements of the machine; the report says so.
 pub const STOP_SECS: u64 = 30;
@@ -29,6 +49,17 @@ pub struct Item {
     pub fix: String,
     /// true: the migration cannot go ahead on this machine until it is fixed.
     pub blocks: bool,
+    /// Only the host hardening step (network card to the network VM, strict kernel) would break this; it does not happen in this version.
+    #[serde(default)]
+    pub later: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Hardening {
+    pub available: bool,
+    /// What the machine would say to the hardening step (GO / GO-WITH-WARNINGS / NO-GO).
+    pub verdict: Verdict,
+    pub text: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -52,7 +83,9 @@ pub struct Space {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MigrateReport {
     pub schema_version: u32,
+    /// For what `migrate start` does in this version (adopt the guests).
     pub verdict: Verdict,
+    pub hardening: Hardening,
     /// One sentence for the owner.
     pub headline: String,
     pub can_do: Vec<String>,
@@ -138,6 +171,7 @@ pub fn run(p: &Probe, inv: &Inventory, cfg: &RoleConfig) -> MigrateReport {
                     "this machine is your only node, so there is nowhere for it to stay: remove or merge it, or keep this machine as a server".into()
                 },
                 blocks: !in_cluster,
+                later: false,
             });
         }
         for nic in &g.nics {
@@ -148,8 +182,9 @@ pub fn run(p: &Probe, inv: &Inventory, cfg: &RoleConfig) -> MigrateReport {
                     why: "a macvtap device sits on a physical network card of the host; that card goes to the network VM".into(),
                     fix: "the guest card moves to its zone bridge behind the network VM (same MAC); it is no longer directly on your LAN".into(),
                     blocks: false,
+                    later: false,
                 });
-            } else if moving_bridges.contains(&nic.bridge.as_str()) {
+            } else if HARDENING_AVAILABLE && moving_bridges.contains(&nic.bridge.as_str()) {
                 notes.push(format!(
                     "its network card on {} moves behind the network VM: it keeps its MAC but is no longer directly on the LAN",
                     nic.bridge
@@ -162,6 +197,7 @@ pub fn run(p: &Probe, inv: &Inventory, cfg: &RoleConfig) -> MigrateReport {
                     why: "zone bridges carry no VLAN tags: the guest ends up in its zone, not in that VLAN".into(),
                     fix: "give the VLAN its own zone, or keep the guest on a server node".into(),
                     blocks: false,
+                    later: false,
                 });
             }
         }
@@ -183,6 +219,7 @@ pub fn run(p: &Probe, inv: &Inventory, cfg: &RoleConfig) -> MigrateReport {
                 },
                 fix: "check the device section of the preflight; leave it assigned only if it says isolatable".into(),
                 blocks: class.is_none(),
+                later: false,
             });
         }
         for u in &g.usb {
@@ -192,6 +229,7 @@ pub fn run(p: &Probe, inv: &Inventory, cfg: &RoleConfig) -> MigrateReport {
                 why: "when the USB controller is claimed for the USB service VM, a device on it is no longer visible to the host".into(),
                 fix: "pass the device through the USB service VM (per-device prompt), or put the controller in host_owned".into(),
                 blocks: false,
+                later: false,
             });
         }
         for port in &g.host_ports {
@@ -199,7 +237,7 @@ pub fn run(p: &Probe, inv: &Inventory, cfg: &RoleConfig) -> MigrateReport {
                 "publishes host port {port}: stops with the host's network"
             ));
         }
-        let down = if g.running {
+        let down = if g.running && HARDENING_AVAILABLE {
             STOP_SECS + HOST_REBOOT_SECS + BOOT_SECS
         } else {
             0
@@ -228,6 +266,7 @@ pub fn run(p: &Probe, inv: &Inventory, cfg: &RoleConfig) -> MigrateReport {
                 why: "its network card goes to the network VM, so the host address moves to the management domain: the cut-over is tested first and goes back by itself if you do not confirm".into(),
                 fix: "keep a second way in (local console) until you have confirmed".into(),
                 blocks: false,
+                later: false,
             });
         }
     }
@@ -240,6 +279,7 @@ pub fn run(p: &Probe, inv: &Inventory, cfg: &RoleConfig) -> MigrateReport {
                 why: "its traffic uses the host's network card, which the network VM takes over".into(),
                 fix: "list a dedicated storage card in host_owned (it stays with the host; stated in the plan), or accept that storage goes through the network VM".into(),
                 blocks: pool.kind == "ceph" || pool.kind == "rbd",
+                later: false,
             }),
             other => items.push(Item {
                 area: "storage".into(),
@@ -247,6 +287,7 @@ pub fn run(p: &Probe, inv: &Inventory, cfg: &RoleConfig) -> MigrateReport {
                 why: "this check does not know the type".into(),
                 fix: "its path is not touched by the migration; check it by hand".into(),
                 blocks: false,
+                later: false,
             }),
         }
     }
@@ -281,16 +322,18 @@ pub fn run(p: &Probe, inv: &Inventory, cfg: &RoleConfig) -> MigrateReport {
                 why: "one node is migrated after the other; a mixed cluster (some nodes server, some occlumency) works meanwhile, but a guest with a passed-through device cannot move to or from a migrated node".into(),
                 fix: "move this node's guests to the other nodes first, migrate it, rejoin, then do the next node".into(),
                 blocks,
+                later: false,
             });
         }
     }
-    if !(p.exists("/dev/zfs") || super::root_is_zfs(p)) {
+    if !super::root_is_zfs(p) {
         items.push(Item {
             area: "host".into(),
             what: "this machine does not run on ZFS".into(),
             why: "there is no boot environment, so there is no safe way back".into(),
             fix: "not possible on this machine: move it to a ZFS install first".into(),
             blocks: true,
+            later: false,
         });
     }
 
@@ -325,24 +368,60 @@ pub fn run(p: &Probe, inv: &Inventory, cfg: &RoleConfig) -> MigrateReport {
                 why: "the new boot environment and the way-back copies live there".into(),
                 fix: "free the difference, or enlarge the root dataset quota".into(),
                 blocks: true,
+                later: false,
             });
         }
     }
 
-    // does the preflight itself block? the old "no guests" guard is replaced by this migration
+    // what only the host hardening step would break: kept, shown under its own heading, and it never blocks the adoption
+    if !HARDENING_AVAILABLE {
+        for i in items.iter_mut() {
+            if matches!(i.area.as_str(), "pci" | "gpu" | "usb" | "bridge") {
+                i.later = true;
+            }
+        }
+    }
+    // the old "no guests" guard is replaced by this migration
     pre.retain(|c| c.id != "conflicts.guest_hostdev");
-    let pre_block = pre.iter().any(|c| c.status == Status::Block);
-    let item_block = items.iter().any(|i| i.blocks);
-    let mut verdict = verdict_of(&pre);
-    if item_block {
+    let hard_verdict = {
+        let mut v = verdict_of(&pre);
+        if items.iter().any(|i| i.blocks) {
+            v = Verdict::NoGo;
+        }
+        v
+    };
+    let now_pre: Vec<Check> = pre
+        .iter()
+        .filter(|c| HARDENING_AVAILABLE || !hardening_only(&c.id))
+        .cloned()
+        .collect();
+    let now_items = || items.iter().filter(|i| !i.later);
+    let mut verdict = verdict_of(&now_pre);
+    if now_items().any(|i| i.blocks) {
         verdict = Verdict::NoGo;
-    } else if verdict == Verdict::Go && !items.is_empty() {
+    } else if verdict == Verdict::Go && now_items().next().is_some() {
         verdict = Verdict::GoWithWarnings;
     }
+    let hardening = Hardening {
+        available: HARDENING_AVAILABLE,
+        verdict: hard_verdict,
+        text: if HARDENING_AVAILABLE {
+            "the host hardening step is part of this migration".into()
+        } else {
+            format!(
+                "The strict host (hardened kernel, your network card handed to the network VM) is not part of this version: it comes with the network VM. This machine would say {} to it today. Nothing of it happens now.",
+                hard_verdict.as_str()
+            )
+        },
+    };
 
-    will_change.insert(0, "Your host gets the strict role: sshd and host services off, network cards claimed by the network VM, a hardened kernel in a new boot environment.".into());
-    will_change.push("One reboot of the host. The tool never reboots by itself.".into());
-    if !claimed_nics.is_empty() {
+    if HARDENING_AVAILABLE {
+        will_change.insert(0, "Your host gets the strict role: sshd and host services off, network cards claimed by the network VM, a hardened kernel in a new boot environment.".into());
+        will_change.push("One reboot of the host. The tool never reboots by itself.".into());
+    } else {
+        will_change.insert(0, "Your host itself is not changed: same kernel, same network, same sshd, no reboot. Only the guests get a label and a place in the domain list.".into());
+    }
+    if HARDENING_AVAILABLE && !claimed_nics.is_empty() {
         will_change.push(format!(
             "Network card(s) {} go to the network VM. The cut-over is tested before the switch and goes back by itself if you do not confirm in time.",
             claimed_nics.join(", ")
@@ -351,18 +430,17 @@ pub fn run(p: &Probe, inv: &Inventory, cfg: &RoleConfig) -> MigrateReport {
     let n_dom = guests.iter().filter(|g| g.becomes == "domain").count();
     let headline = match verdict {
         Verdict::NoGo => {
-            let mut why: Vec<String> = pre
+            let mut why: Vec<String> = now_pre
                 .iter()
                 .filter(|c| c.status == Status::Block)
                 .map(|c| c.evidence.clone())
                 .collect();
-            why.extend(items.iter().filter(|i| i.blocks).map(|i| i.what.clone()));
+            why.extend(now_items().filter(|i| i.blocks).map(|i| i.what.clone()));
             format!("This machine cannot do it yet: {}.", why.join("; "))
         }
         Verdict::GoWithWarnings => format!("This machine can do it. {n_dom} guest(s) become domains; read what will not work the same afterwards."),
         Verdict::Go => format!("This machine can do it. {n_dom} guest(s) become domains and nothing needs your attention."),
     };
-    let _ = pre_block;
     let mut downtime: Vec<String> = guests
         .iter()
         .filter(|g| g.down_secs_est > 0)
@@ -375,7 +453,11 @@ pub fn run(p: &Probe, inv: &Inventory, cfg: &RoleConfig) -> MigrateReport {
         })
         .collect();
     if downtime.is_empty() {
-        downtime.push("no guest is running now; only the host reboots".into());
+        downtime.push(if HARDENING_AVAILABLE {
+            "no guest is running now; only the host reboots".into()
+        } else {
+            "none: no guest is stopped or restarted and the host does not reboot; the API restarts for a moment".into()
+        });
     }
     let mut stays = vec![
         "all virtual machines and containers, their disks and snapshots".to_string(),
@@ -391,6 +473,7 @@ pub fn run(p: &Probe, inv: &Inventory, cfg: &RoleConfig) -> MigrateReport {
     MigrateReport {
         schema_version: REPORT_SCHEMA,
         verdict,
+        hardening,
         headline,
         can_do: pre
             .iter()
@@ -465,10 +548,10 @@ pub fn render_text(r: &MigrateReport) -> String {
         o.push_str(&format!("  - {l}\n"));
     }
     o.push_str("\nWhat will not work the same afterwards:\n");
-    if r.will_not_work.is_empty() {
+    if r.will_not_work.iter().all(|i| i.later) {
         o.push_str("  - nothing found\n");
     }
-    for i in &r.will_not_work {
+    for i in r.will_not_work.iter().filter(|i| !i.later) {
         o.push_str(&format!(
             "  - [{}]{} {}\n      because: {}\n      what to do: {}\n",
             i.area,
@@ -478,6 +561,16 @@ pub fn render_text(r: &MigrateReport) -> String {
             i.fix
         ));
     }
+    if r.will_not_work.iter().any(|i| i.later) {
+        o.push_str("\nWhat will not work once the host hardening step arrives (nothing of this happens in this version):\n");
+        for i in r.will_not_work.iter().filter(|i| i.later) {
+            o.push_str(&format!(
+                "  - [{}] {}\n      because: {}\n      what to do: {}\n",
+                i.area, i.what, i.why, i.fix
+            ));
+        }
+    }
+    o.push_str(&format!("\nHost hardening: {}\n", r.hardening.text));
     o.push_str("\nGuests:\n");
     for g in &r.guests {
         o.push_str(&format!(

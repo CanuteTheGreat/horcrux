@@ -175,8 +175,11 @@ fn plain_installed_host_can_do_it_and_says_what_changes() {
     );
     assert!(text.contains("Nothing has been changed."));
     // running guests are down from stop until the host is back: stated as an estimate
-    assert!(r.guests.iter().all(|g| g.down_secs_est == 330));
-    assert!(r.downtime_basis.starts_with("estimate"));
+    assert!(
+        r.guests.iter().all(|g| g.down_secs_est == 0),
+        "adopting stops no guest"
+    );
+    assert!(r.downtime.iter().any(|d| d.starts_with("none")));
     assert!(r.space.need_bytes > 4 << 30);
 }
 
@@ -300,5 +303,5 @@ fn report_json_is_versioned_and_roundtrips() {
     let j = serde_json::to_string(&r).unwrap();
     let back: check::MigrateReport = serde_json::from_str(&j).unwrap();
     assert_eq!(back, r);
-    assert_eq!(back.schema_version, 1);
+    assert_eq!(back.schema_version, 2);
 }

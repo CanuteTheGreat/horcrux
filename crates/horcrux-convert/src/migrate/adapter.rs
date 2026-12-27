@@ -37,8 +37,14 @@ fn copy_dir(src: &std::path::Path, dst: &std::path::Path) -> std::io::Result<()>
 }
 
 fn report_checks(r: &MigrateReport) -> Vec<Check> {
-    let mut v = r.preflight.clone();
-    for (n, i) in r.will_not_work.iter().enumerate() {
+    // what only the host hardening step needs (IOMMU, devices, TPM, kernel fragment, ...) is not judged here: this version does not do it
+    let mut v: Vec<Check> = r
+        .preflight
+        .iter()
+        .filter(|c| check::HARDENING_AVAILABLE || !check::hardening_only(&c.id))
+        .cloned()
+        .collect();
+    for (n, i) in r.will_not_work.iter().enumerate().filter(|(_, i)| !i.later) {
         v.push(Check::new(
             format!("migrate.{}.{n}", i.area),
             if i.blocks {
@@ -117,20 +123,6 @@ impl<R: Runner, D: Db, B: DomainBackend> Adapter for Migrate<R, D, B> {
     }
     fn preflight(&self, probe: &Probe) -> Vec<Check> {
         let mut v = report_checks(&check::run(probe, &self.inv, &self.cfg));
-        // adoption alone does not move the host's NIC or need IOMMU: those checks only matter for the hardening step of a later version
-        for c in v.iter_mut() {
-            if c.status == Status::Block
-                && (c.id.starts_with("iommu")
-                    || c.id.starts_with("device")
-                    || c.id.starts_with("tpm"))
-            {
-                c.status = Status::Warn;
-                c.fix_hint = format!(
-                    "{} (not needed for adopting guests; needed for the host hardening step)",
-                    c.fix_hint
-                );
-            }
-        }
         v.sort_by(|a, b| a.id.cmp(&b.id));
         v
     }
