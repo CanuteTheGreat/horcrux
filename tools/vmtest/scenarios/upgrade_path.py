@@ -77,7 +77,7 @@ def define(args):
             return rc, open(os.path.join(out, f"upgrade-{name}.log"), errors="replace").read()
 
         m.phase("install from the OLD image")
-        unattended_install(m, n, install_timeout=int(args.get("install_timeout", 5400)))
+        unattended_install(m, n, install_timeout=int(args.get("install_timeout", 5400)), update=False)   # the OLD image on purpose: the scenario itself runs the update path
         n.start()
         m.check("old-image-boots", n.q.expect(r"login:", n.T(420)), "")
         n.wait_for_ssh(120)

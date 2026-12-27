@@ -403,6 +403,11 @@ class Node:
         end = time.time() + self.T(timeout)
         while True:
             if self.execute(self.init.is_active(u), 30)[0] == 0:
+                m = getattr(self, "update_after_boot", None)
+                if m is not None and name == "horcrux-api":       # first API start after a fresh install: the newest packages of today (vmtest/packages.py)
+                    self.update_after_boot = None
+                    from . import packages
+                    packages.bring_up_to_date(m, self)
                 return self
             if self.execute(self.init.is_failed(u), 30)[0] == 0:
                 raise UnitFailed(f"{self.name}: unit {u} ({self.init.name}) is failed/crashed\n{self.execute(self.init.log(u, 60), 30)[1][-1200:]}")

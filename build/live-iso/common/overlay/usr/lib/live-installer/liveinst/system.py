@@ -1395,7 +1395,9 @@ class Installer:
 
     def stage_pkgupdate(self):
         from . import pkgupdate
-        pkgupdate.run(self)
+        r = pkgupdate.run(self)
+        if r and r.get("status") in ("updated", "current"):
+            self.eix_update()        # the update fetched the Gentoo tree (Patronus has no machine stage that does): the search index is built from it now
 
     def stage_finish(self):
         self.cfg_finish_config()

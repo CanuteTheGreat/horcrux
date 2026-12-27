@@ -44,7 +44,7 @@ def make_answers(project, work=None, **kw):
     return img, key
 
 
-def unattended_install(m, n, install_timeout=1700):
+def unattended_install(m, n, install_timeout=1700, update=True):
     """Drive GRUB (serial submenu, automated entry), wait for AUTOINSTALL-OK and for the VM to power itself off.
     Then swap to the installed disk (eject media, fresh NVRAM) so the next n.start() is the first boot."""
     q = n.start().q
@@ -62,3 +62,4 @@ def unattended_install(m, n, install_timeout=1700):
     m.check(f"{n.name}:vm-stopped-after-install", q.wait_exit(n.T(180)), "installer powers the VM off")
     n.eject_media()
     n.reset_nvram()
+    n.update_after_boot = m if update else None      # packages.bring_up_to_date runs at the first horcrux-api wait_for_unit (vmtest/packages.py)
