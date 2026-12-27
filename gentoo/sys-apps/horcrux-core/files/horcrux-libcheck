@@ -1,0 +1,169 @@
+#!/usr/bin/python3
+"""horcrux-libcheck: can every program a Horcrux node needs load its shared libraries right now?
+
+  horcrux-libcheck [--root DIR] [--json] [--quiet] [--extra PATH ...]     exit 0 = all load, 1 = a gap (one `GAP program: library ...` line each)
+
+Checked (the ones that exist): qemu-system-*, qemu-img/-io/-nbd, libvirt (libvirtd, virtqemud ...), the ZFS tools, sshd, ssh, the manager
+(horcrux-api, horcrux-cli), tar and the backup compressors, the firewall/network tools the node itself uses (nft, ip, dnsmasq ...), and
+git/curl (every `emaint sync` runs them). It reads the ELF dynamic section itself (DT_NEEDED, RPATH/RUNPATH, the loader's search path, like ldd, transitively), so it works the same on OpenRC and systemd and never executes the program.
+
+Used by: horcrux-autoupdate (after every step of an update, in the status file), horcrux-restore-dev (after every merge) and the update
+tests (sampled every few seconds during a whole update: any gap fails the test).
+"""
+import argparse
+import glob
+import json
+import os
+import sys
+
+PROGRAMS = [
+    "usr/bin/qemu-system-*", "usr/bin/qemu-img", "usr/bin/qemu-io", "usr/bin/qemu-nbd",
+    "usr/sbin/libvirtd", "usr/sbin/virtqemud", "usr/sbin/virtlogd", "usr/sbin/virtnetworkd", "usr/bin/virsh",
+    "sbin/zfs", "sbin/zpool", "usr/sbin/zfs", "usr/sbin/zpool", "usr/sbin/zed",
+    "usr/sbin/sshd", "usr/bin/ssh", "usr/bin/scp",
+    "usr/bin/horcrux-api", "usr/bin/horcrux", "usr/bin/horcrux-cli", "usr/bin/hx-cli",
+    "usr/bin/tar", "bin/tar", "usr/bin/zstd", "usr/bin/gzip", "usr/bin/lzop", "usr/bin/rsync",
+    "usr/sbin/nft", "sbin/nft", "usr/bin/ip", "sbin/ip", "usr/sbin/dnsmasq", "usr/sbin/chronyd",
+    "usr/bin/git", "usr/libexec/git-core/git-remote-https", "usr/bin/curl", "usr/bin/emerge", "usr/bin/python3",
+    "usr/bin/swtpm", "usr/lib/qemu/virtiofsd", "usr/libexec/virtiofsd",
+]
+LD_DIRS = ["lib64", "usr/lib64", "lib", "usr/lib", "usr/lib/x86_64-linux-gnu", "lib/x86_64-linux-gnu", "usr/local/lib64", "usr/local/lib"]
+
+
+def needed_by_elf(path):
+    """(DT_NEEDED, DT_RPATH/RUNPATH entries) of an ELF64 little-endian file, read from the file itself (no readelf, nothing is executed);
+    None when it is not a dynamic ELF file"""
+    import struct
+    try:
+        with open(path, "rb") as f:
+            h = f.read(64)
+            if len(h) < 64 or h[:4] != b"\x7fELF" or h[4] != 2 or h[5] != 1:
+                return None
+            phoff, = struct.unpack_from("<Q", h, 32)
+            phentsize, phnum = struct.unpack_from("<HH", h, 54)
+            f.seek(phoff)
+            ph = f.read(phentsize * phnum)
+            loads, dyn = [], None
+            for i in range(phnum):
+                t, _fl, off, va, _pa, fsz, _msz, _al = struct.unpack_from("<IIQQQQQQ", ph, i * phentsize)
+                if t == 1:
+                    loads.append((va, off, fsz))
+                elif t == 2:
+                    dyn = (off, fsz)
+            if dyn is None:
+                return None
+            f.seek(dyn[0])
+            d = f.read(dyn[1])
+            ents, strtab = [], None
+            for i in range(0, len(d) - 15, 16):
+                tag, val = struct.unpack_from("<qQ", d, i)
+                if tag == 0:
+                    break
+                if tag == 5:
+                    strtab = val
+                elif tag in (1, 15, 29):
+                    ents.append((tag, val))
+            if strtab is None:
+                return ([], [])
+            off = next((o + strtab - va for va, o, fsz in loads if va <= strtab < va + fsz), None)
+            if off is None:
+                return None
+
+            def string(v):
+                f.seek(off + v)
+                buf = b""
+                while True:
+                    c = f.read(64)
+                    buf += c
+                    if b"\0" in c or not c:
+                        return buf.split(b"\0")[0].decode("utf-8", "replace")
+            need = [string(v) for t, v in ents if t == 1]
+            rpath = [x for t, v in ents if t in (15, 29) for x in string(v).split(":") if x]
+            return need, rpath
+    except (OSError, struct.error):
+        return None
+
+
+def ld_dirs(root):
+    dirs = [os.path.join(root, d) for d in LD_DIRS]
+    for conf in ["etc/ld.so.conf"] + sorted(os.path.relpath(g, root) for g in glob.glob(os.path.join(root, "etc/ld.so.conf.d/*.conf"))):
+        try:
+            for ln in open(os.path.join(root, conf)):
+                ln = ln.split("#")[0].strip()
+                if ln.startswith("/"):
+                    dirs.append(os.path.join(root, ln.lstrip("/")))
+        except OSError:
+            pass
+    return dirs
+
+
+def missing_for(path, root, dirs, cache):
+    """sonames that `path` and everything it loads cannot find (a transitive walk, like ldd)"""
+    todo, seen, miss = [path], set(), set()
+    first = True
+    while todo:
+        f = todo.pop()
+        if f in seen:
+            continue
+        seen.add(f)
+        info = needed_by_elf(f)
+        if info is None:
+            continue
+        need, rpath = info
+        extra = [r.replace("$ORIGIN", os.path.dirname(f)) for r in rpath]
+        for so in need:
+            key = (so, tuple(extra))
+            if key not in cache:
+                hit = None
+                for d in extra + dirs:
+                    c = os.path.join(d, so)
+                    if os.path.exists(c):
+                        hit = os.path.realpath(c)
+                        break
+                cache[key] = hit
+            if cache[key] is None:
+                miss.add(so)
+            else:
+                todo.append(cache[key])
+        first = False
+    return sorted(miss)
+
+
+def check(root="/", extra=()):
+    dirs = ld_dirs(root)
+    cache, gaps, checked = {}, {}, 0
+    paths = []
+    for pat in PROGRAMS:
+        paths += glob.glob(os.path.join(root, pat))
+    for e in extra:
+        paths.append(e)
+    for p in sorted(set(paths)):
+        if not os.path.isfile(p) or os.path.islink(p) and not os.path.exists(p):
+            continue
+        checked += 1
+        m = missing_for(os.path.realpath(p), root, dirs, cache)
+        if m:
+            gaps["/" + os.path.relpath(p, root)] = m
+    return checked, gaps
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--root", default="/")
+    ap.add_argument("--json", action="store_true")
+    ap.add_argument("--quiet", action="store_true")
+    ap.add_argument("--extra", nargs="*", default=[])
+    a = ap.parse_args(argv)
+    checked, gaps = check(a.root, a.extra)
+    if a.json:
+        print(json.dumps({"checked": checked, "gaps": gaps}, sort_keys=True))
+    elif not a.quiet:
+        for p, m in sorted(gaps.items()):
+            print(f"GAP {p}: {' '.join(m)}")
+        if not gaps:
+            print(f"ok: {checked} programs load their libraries")
+    return 1 if gaps else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

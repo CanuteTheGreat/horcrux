@@ -49,6 +49,8 @@ IUSE="systemd"
 #   series; one node at a time in a cluster and a new series only when the mixed state is declared supported. The old ENABLED=no key is migrated into the
 #   setting (and a hand edit of ENABLED / UPDATES / TRACK is imported once), nothing is lost. repo.postsync.d/60-horcrux-update-policy refreshes the mask
 #   after every Horcrux overlay sync. It replaces horcrux-channel.
+# -r13: the run keeps /run/horcrux-package-update while it works (horcrux-api waits and retries a job that meets a library gap, with a plain message) and
+#   checks with horcrux-libcheck (horcrux-core -r21) after the configuration step and after the world update; a gap is repaired at once and shown in the status step `libcheck`.
 RDEPEND="
 	dev-lang/python
 	sys-apps/portage

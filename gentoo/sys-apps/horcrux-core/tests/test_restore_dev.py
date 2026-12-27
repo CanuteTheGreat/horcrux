@@ -237,5 +237,65 @@ class T(unittest.TestCase):
             self.assertIn("--usepkgonly", consumer[0])
 
 
+    def _index(self, r, text):
+        d = os.path.join(r, "var/cache/edb/binhost/binhost.errant.solutions/amd64/openrc")
+        os.makedirs(d, exist_ok=True)
+        open(os.path.join(d, "Packages"), "w").write(text)
+
+    def test_would_break_judges_requires_against_installed_and_planned_libraries(self):
+        """2026-12-27: a binhost curl needs libnghttp3.so.9, which nothing installed provides: it must not be merged without its provider"""
+        m = load()
+        with tempfile.TemporaryDirectory() as r:
+            pkg(r, "sys-libs", "glibc-2.42", ["obj /usr/lib64/libc.so.6 abc 1\n"])
+            os.makedirs(os.path.join(r, "usr/lib64"))
+            open(os.path.join(r, "usr/lib64/libc.so.6"), "w").write("x")
+            self._index(r, "CPV: net-misc/curl-8.23.0-r1\nREQUIRES: x86_64: libc.so.6 libnghttp3.so.9\n\n"
+                           "CPV: net-libs/nghttp3-1.18.1\nPROVIDES: x86_64: libnghttp3.so.9\nREQUIRES: x86_64: libc.so.6\n\n"
+                           "CPV: app-misc/old-1\nREQUIRES: x86_64: libc.so.6\n")
+            idx, prov = m.binhost_index(r), m.provided_sonames(r)
+            self.assertEqual(prov, {"libc.so.6"})
+            self.assertEqual(m.would_break(["net-misc/curl-8.23.0-r1"], idx, prov), {"net-misc/curl-8.23.0-r1": ["libnghttp3.so.9"]})
+            # the provider planned in the same merge satisfies it; an unknown binary is not judged
+            self.assertEqual(m.would_break(["net-libs/nghttp3-1.18.1", "net-misc/curl-8.23.0-r1"], idx, prov), {})
+            self.assertEqual(m.would_break(["dev-libs/unknown-1"], idx, prov), {})
+            self.assertEqual(m.would_break(["app-misc/old-1"], idx, prov), {})
+
+    def test_safe_binary_merge_leaves_out_a_binary_that_would_break_a_program(self):
+        m = load()
+        with tempfile.TemporaryDirectory() as r:
+            idx = {"net-misc/curl-8.23.0-r1": ({"libnghttp3.so.9"}, set()), "dev-libs/icu-78.1": ({"libc.so.6"}, set())}
+            cmds, said = [], []
+
+            def run(cmd, **kw):
+                cmds.append(cmd)
+                out = ""
+                if "--pretend" in cmd:      # a plan WITHOUT the provider: portage thinks curl's dependency is already satisfied
+                    out = "".join(f"[binary  R    ] {a.split(':')[0]}-{'8.23.0-r1' if 'curl' in a else '78.1'}-1::gentoo\n" for a in cmd if "/" in a and not a.startswith("-"))
+                return subprocess.CompletedProcess(cmd, 0, out, "")
+            merged, skipped = m.safe_binary_merge(["net-misc/curl:0", "dev-libs/icu:0"], said.append, r, runner=run, index=idx, provided={"libc.so.6"})
+            self.assertEqual((merged, skipped), (["dev-libs/icu:0"], ["net-misc/curl:0"]))
+            real = [c for c in cmds if "--pretend" not in c]
+            self.assertEqual(len(real), 1)
+            self.assertIn("dev-libs/icu:0", real[0])
+            self.assertNotIn("net-misc/curl:0", real[0])
+            self.assertNotIn("--nodeps", real[0])                 # dependencies come with the binary: a library is merged before its users
+            self.assertTrue(any("libnghttp3.so.9" in x for x in said), said)
+            # when the whole plan is safe it is ONE emerge
+            cmds.clear()
+            merged, skipped = m.safe_binary_merge(["dev-libs/icu:0"], said.append, r, runner=run, index=idx, provided={"libc.so.6"})
+            self.assertEqual((merged, skipped, len([c for c in cmds if "--pretend" not in c])), (["dev-libs/icu:0"], [], 1))
+
+    def test_marker_is_written_while_working_and_removed_after(self):
+        m = load()
+        with tempfile.TemporaryDirectory() as r:
+            with m.Marker("working", r) as mk:
+                path = os.path.join(r, "run/horcrux-package-update")
+                self.assertEqual(open(path).read().strip(), "working")
+                with m.Marker("inner", r):                  # nested: the outer text stays, the inner one does not remove it
+                    pass
+                self.assertTrue(os.path.exists(path))
+            self.assertFalse(os.path.exists(path))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -2082,6 +2082,28 @@ impl QemuManager {
         incoming: bool,
         sandbox: &super::sandbox::Runtime<'_>,
     ) -> Result<()> {
+        // A package update on this node may be replacing a library QEMU needs: wait for it (a few minutes at most) and refuse with a plain
+        // message, before swtpm, taps and the other helpers are started for a launch that cannot happen.
+        {
+            let bin = qemu_binary_and_machine(&vm.architecture).0;
+            let out = tokio::task::spawn_blocking(move || {
+                horcrux_common::package_update::retry_on_loader_gap(bin, || {
+                    std::process::Command::new(bin)
+                        .arg("--version")
+                        .stdin(Stdio::null())
+                        .output()
+                })
+            })
+            .await;
+            if let Ok(Ok(o)) = out {
+                let stderr = String::from_utf8_lossy(&o.stderr).to_string();
+                if horcrux_common::package_update::loader_failure(o.status.code(), &stderr) {
+                    return Err(horcrux_common::Error::Conflict(
+                        horcrux_common::package_update::gap_message(bin, &stderr),
+                    ));
+                }
+            }
+        }
         // Passed-through PCI / mediated devices must be ready (vfio-pci,
         // IOMMU group): QEMU's own failure is far less readable.
         for d in &vm.hardware.hostpci {

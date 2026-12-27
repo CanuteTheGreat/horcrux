@@ -180,6 +180,45 @@ class Runs(Base):
         self.m.root_zfs = conf.pop("zfs", lambda: None)
         return self.m.do_run(self.conf(**conf), "test", runner=self.fake_sh)
 
+    def test_marker_is_up_during_the_run_and_a_library_gap_is_repaired_and_recorded(self):
+        """2026-12-27: qemu-img lost libnghttp3.so.9 for minutes during the background update: the run tells horcrux-api (marker file) and checks
+        every program's libraries after the configuration step and after the world update; a gap is repaired at once"""
+        d = self.t.name
+        self.m.PKG_MARKER = os.path.join(d, "pkg-marker")
+        self.m.LIBCHECK, self.m.RESTORE_DEV = os.path.join(d, "libcheck"), os.path.join(d, "restore-dev")
+        open(self.m.LIBCHECK, "w").close()
+        open(self.m.RESTORE_DEV, "w").close()
+        seen = []
+        state = {"gap": True}
+        inner = self.fake_sh
+
+        def sh(argv, log=None, timeout=None, env=None, full=False, stall=None):
+            if "emerge" in argv:
+                seen.append(os.path.exists(self.m.PKG_MARKER))        # while emerge runs the marker is there
+            if argv[:1] == [self.m.LIBCHECK]:
+                if state["gap"]:
+                    return 1, ["GAP /usr/bin/qemu-img: libnghttp3.so.9"]
+                return 0, ["ok: 30 programs load their libraries"]
+            if self.m.RESTORE_DEV in argv:
+                state["gap"] = False
+                self.calls.append(argv)
+                return 0, []
+            return inner(argv, log, timeout, env, full, stall)
+        self.out = {"@world --pretend": WORLD_PRETEND, "--pretend --update": WORLD_PRETEND, "--depclean --pretend": DEPCLEAN_PRETEND}
+        self.m.sh = sh
+        st = self.m.do_run(self.conf(SYNC="no"), "test", runner=sh)
+        self.assertTrue(seen and all(seen), seen)
+        self.assertFalse(os.path.exists(self.m.PKG_MARKER), "removed when the run ends")
+        self.assertEqual(st["result"], "ok")
+        self.assertIn("repaired", st["steps"]["libcheck"])
+        self.assertTrue(any("--repair" in " ".join(c) for c in self.calls))
+        # a gap that cannot be repaired is shown, the run itself is not failed by the check
+        state["gap"] = True
+        self.m.sh = lambda *a, **k: sh(*a, **k)
+        ok, text = self.m.libcheck(open(os.devnull, "w"), lambda argv, log=None, **k: (1, ["GAP /usr/bin/qemu-img: libx.so"]), "x")
+        self.assertFalse(ok)
+        self.assertIn("libx.so", text)
+
     def test_config_merge_runs_before_etc_update_and_does_not_fail_the_run(self):
         self.out = {"@world --pretend": WORLD_PRETEND, "--pretend --update": WORLD_PRETEND, "--depclean --pretend": DEPCLEAN_PRETEND}
         self.rc = {"config-merge": 1}

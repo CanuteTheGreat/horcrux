@@ -110,11 +110,21 @@ pub fn ensure_free_space(dir: &Path, label: &str) -> Result<()> {
     Ok(())
 }
 
+fn loader_gap_error(prog: &str, out: &std::process::Output) -> Option<Error> {
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    horcrux_common::package_update::loader_failure(out.status.code(), &stderr)
+        .then(|| Error::Conflict(horcrux_common::package_update::gap_message(prog, &stderr)))
+}
+
 fn check_status(prog: &str, out: std::process::Output) -> Result<std::process::Output> {
     if out.status.success() {
         Ok(out)
     } else {
         let stderr = String::from_utf8_lossy(&out.stderr);
+        if let Some(e) = loader_gap_error(prog, &out) {
+            // a package update on this node has not (yet) put a library back: a plain, retryable message, never an internal error
+            return Err(e);
+        }
         if is_out_of_space(&stderr) {
             return Err(Error::Conflict(
                 "the backup storage ran out of space while writing the backup; free up space \
@@ -159,11 +169,10 @@ fn command(prog: &str) -> Command {
 }
 
 pub fn run(prog: &str, args: &[&str]) -> Result<std::process::Output> {
-    let out = command(prog)
-        .args(args)
-        .stdin(Stdio::null())
-        .output()
-        .map_err(|e| spawn_err(prog, e))?;
+    let out = horcrux_common::package_update::retry_on_loader_gap(prog, || {
+        command(prog).args(args).stdin(Stdio::null()).output()
+    })
+    .map_err(|e| spawn_err(prog, e))?;
     check_status(prog, out)
 }
 
@@ -414,12 +423,17 @@ pub fn export_disk(src: &Path, dst: &Path, force_share: bool) -> Result<()> {
 /// `qemu-img check` a qcow2 image. Leaked clusters (exit 3) are harmless
 /// and accepted; corruption (exit 2) or an unreadable image is an error.
 pub fn check_disk(path: &Path) -> Result<()> {
-    let out = command("qemu-img")
-        .args(["check", "-f", "qcow2"])
-        .arg(path)
-        .stdin(Stdio::null())
-        .output()
-        .map_err(|e| spawn_err("qemu-img", e))?;
+    let out = horcrux_common::package_update::retry_on_loader_gap("qemu-img", || {
+        command("qemu-img")
+            .args(["check", "-f", "qcow2"])
+            .arg(path)
+            .stdin(Stdio::null())
+            .output()
+    })
+    .map_err(|e| spawn_err("qemu-img", e))?;
+    if let Some(e) = loader_gap_error("qemu-img", &out) {
+        return Err(e);
+    }
     match out.status.code() {
         Some(0) | Some(3) => Ok(()),
         _ => Err(Error::System(format!(
@@ -480,6 +494,20 @@ mod tests {
             "qemu-img: error while writing at byte 1048576: No space left on device"
         ));
         assert!(!super::is_out_of_space("permission denied"));
+    }
+
+    #[test]
+    fn check_status_maps_a_missing_library_to_a_plain_conflict() {
+        use std::os::unix::process::ExitStatusExt;
+        let out = std::process::Output {
+            status: std::process::ExitStatus::from_raw(127 << 8),
+            stdout: vec![],
+            stderr: b"qemu-img: error while loading shared libraries: libnghttp3.so.9: cannot open shared object file".to_vec(),
+        };
+        let e = super::check_status("qemu-img", out).unwrap_err();
+        assert!(
+            matches!(e, horcrux_common::Error::Conflict(m) if m.contains("libnghttp3.so.9") && m.contains("Try again"))
+        );
     }
 
     #[test]

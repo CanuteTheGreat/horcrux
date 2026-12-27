@@ -1269,8 +1269,61 @@ def zfs24_migration(log=None, runner=None, etc=None, world=None, vdb=None, moved
     return done
 
 
+PKG_MARKER = os.environ.get("HX_AU_MARKER", "/run/horcrux-package-update")
+LIBCHECK = os.environ.get("HX_AU_LIBCHECK", "/usr/sbin/horcrux-libcheck")
+RESTORE_DEV = os.environ.get("HX_AU_RESTORE_DEV", "/usr/sbin/horcrux-restore-dev")
+
+
+def set_marker(text):
+    """tell horcrux-api (a backup or VM start that meets a library gap waits and says why) that packages are being replaced; True when this call wrote it"""
+    try:
+        if os.path.exists(PKG_MARKER):
+            return False
+        write_atomic(PKG_MARKER, text + "\n")
+        return True
+    except OSError:
+        return False
+
+
+def clear_marker(mine):
+    if mine:
+        try:
+            os.unlink(PKG_MARKER)
+        except OSError:
+            pass
+
+
+def libcheck(log, runner, where):
+    """(ok, text): every program a node needs still loads its libraries. A gap is repaired at once (horcrux-restore-dev --repair) and checked again;
+    what stays broken is recorded in the status (step `libcheck`) so `check` / the web UI show it. Never raises."""
+    if not os.path.exists(LIBCHECK):
+        return True, "no libcheck tool"
+    try:
+        rc, lines = runner([LIBCHECK], log, timeout=300, full=True)
+        if rc == 0:
+            return True, "ok"
+        log.write(f"libcheck after {where}: a program cannot load its libraries: {' | '.join(lines[:6])}\n")
+        if os.path.exists(RESTORE_DEV):
+            runner(prio([RESTORE_DEV, "--repair"]), log, stall=900)
+            rc, lines = runner([LIBCHECK], log, timeout=300, full=True)
+            if rc == 0:
+                return True, f"gap after {where} repaired"
+        return False, f"after {where}: " + " | ".join(lines[:4])
+    except Exception as e:  # a check must never break the update
+        return True, f"libcheck error: {e}"
+
+
 def do_run(conf, reason="manual", runner=None):
-    """returns the status dict; the caller has the lock"""
+    """returns the status dict; the caller has the lock. While it runs, /run/horcrux-package-update says so (horcrux-api reads it)."""
+    mine = set_marker(f"horcrux-autoupdate since {time.strftime('%H:%M:%S')}, trigger {reason}")
+    try:
+        return _do_run(conf, reason, runner)
+    finally:
+        clear_marker(mine)
+
+
+def _do_run(conf, reason="manual", runner=None):
+    """the update itself (see do_run)"""
     runner = runner or sh  # looked up at call time: a test (or a caller) that replaces sh is honored
     os.makedirs(LOG_DIR, exist_ok=True)
     started = now()
@@ -1312,9 +1365,15 @@ def do_run(conf, reason="manual", runner=None):
                 st["steps"]["config_first"] = config_first(conf, log, runner)
             except Exception as e:  # never block the update on it
                 st["steps"]["config_first"] = f"error: {e}"
+            lc_ok, lc = libcheck(log, runner, "the sync and the configuration packages")
+            if not lc_ok or "repaired" in lc:
+                st["steps"]["libcheck"] = lc
             off = size_of(EMERGE_LOG)
             rc, tail = runner(prio(["emerge"] + world_args(conf)), log, stall=int(float(conf["STALL_MINUTES"]) * 60))
             st["steps"]["update"] = rc
+            lc_ok, lc = libcheck(log, runner, "the world update")
+            if not lc_ok or "repaired" in lc:
+                st["steps"]["libcheck"] = lc
             merged = merged_since(off)
             st["merged"] = len(merged)
             if rc != 0:

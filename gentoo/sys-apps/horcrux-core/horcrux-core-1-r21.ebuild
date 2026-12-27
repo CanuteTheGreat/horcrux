@@ -87,6 +87,12 @@ KEYWORDS="amd64 arm64"
 #   dependencies, never --nodeps (evolution-data-server had no cmake, mutter no graphene: the gnome-shell build after them lacked clutter/clutter.h); the consumer
 #   reinstall of the repair step uses binaries only (vte, gnome-console, thermald were compiled without dependencies); and the headers needed by packages our binhost
 #   publishes are restored too, because Portage compiles them when that host's index cannot be read (HTTP 530 for minutes: cowsql died on raft.h).
+# horcrux-restore-dev (-r21, update test of 2026-12-27): it merged binhost binaries with `--nodeps`, so a binary built with more dependencies than the
+#   installed system (net-misc/curl with nghttp2/nghttp3/ngtcp2) was merged without them and qemu-img, qemu-system, libvirtd and horcrux-api could not
+#   load libnghttp3.so.9 for minutes (the repair step failed on a masked consumer). Now: dependencies come with the binary (library before its users),
+#   the plan is checked against the binaries' REQUIRES before anything is merged (a binary that would break a program stays out), the consumer repair is
+#   per package, /run/horcrux-package-update tells horcrux-api a package update is running, `horcrux-restore-dev --repair`. New: horcrux-libcheck
+#   (does every program a node needs load its libraries; used by horcrux-autoupdate and the update tests).
 # sys-apps/horcrux-motd (-r12): installed hosts get a dynamic login message and a pre-login authorized-use banner instead of the live medium's motd.
 RDEPEND="
 	acct-group/portage
@@ -153,7 +159,7 @@ src_install() {
 	insinto /usr/lib/udev/rules.d
 	doins "${FILESDIR}"/80-horcrux-udisks-hide.rules
 	dosbin "${FILESDIR}"/horcrux-admin-groups "${FILESDIR}"/horcrux-vm-host
-	dosbin "${FILESDIR}"/horcrux-doctor "${FILESDIR}"/horcrux-restore-dev
+	dosbin "${FILESDIR}"/horcrux-doctor "${FILESDIR}"/horcrux-restore-dev "${FILESDIR}"/horcrux-libcheck
 	exeinto /etc/portage/postsync.d
 	newexe "${FILESDIR}"/postsync-admin-groups 60-horcrux-admin-groups
 	newexe "${FILESDIR}"/postsync-doctor 60-horcrux-doctor

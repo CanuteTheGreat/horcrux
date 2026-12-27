@@ -12,7 +12,13 @@ This tool puts the missing headers back, and only where the coming update needs 
             through the candidates' own dependencies, since a library's .pc file pulls in the headers of its own libraries;
   3. who    candidates = installed packages that ship a development interface (.pc file, unversioned lib*.so link) but no /usr/include
             entry in their package database record, plus the names in /usr/share/horcrux/pruned-dev.list when the image carries one;
-  4. restore `emerge --oneshot --nodeps --usepkg --getbinpkg --keep-going` of the needed candidates (the binhost binary has the files).
+  4. restore `emerge --oneshot --usepkgonly --getbinpkg` of the needed candidates (the binhost binary has the files), WITH the dependencies the
+            binary declares so a library is merged before its users; and before anything is merged the plan is checked against the binaries' own
+            REQUIRES: a binary whose shared libraries nothing installed or planned provides is NOT merged (it stays slimmed and is built from
+            source later, or not at all). The node never gets a moment in which a program cannot load a library (nightlies 13186 and 15251
+            lost libnghttp3.so.9; the update test of 2026-12-27 lost it for minutes: `--nodeps` merged a libcurl that needs nghttp3).
+While it works the tool keeps /run/horcrux-package-update (read by horcrux-api: a backup or VM start that meets a library gap waits and
+retries, or says so in plain words), and `horcrux-libcheck` proves after every step that the programs Horcrux needs still load.
 A source build this tool has to do itself (no binary anywhere) runs WITH its dependencies and build dependencies and never with --nodeps: a
 --nodeps compile of evolution-data-server had no cmake, mutter no graphene, vte no cairo (upgrade-path nightly 60222), failed, and left the
 headers the plan's later builds (gnome-shell: clutter/clutter.h) needed unrestored.
@@ -22,7 +28,8 @@ what those packages need are restored as well.
 A package re-merged this way keeps its headers from then on, so a second run finds nothing to do. Nothing else is touched, nothing is
 rebooted, and the tool never fails the caller (exit 0) unless --strict.
 
-  horcrux-restore-dev [--dry-run] [--all] [--strict] [--quiet] [--root DIR]
+  horcrux-restore-dev [--dry-run] [--all] [--strict] [--quiet] [--repair] [--root DIR]
+     --repair   only put back what installed packages miss (a shared library), then stop
      --dry-run  print what would be restored          --all  every candidate, not only those the update needs
 """
 import argparse
@@ -242,6 +249,150 @@ def missing_libs(root):
     return {so: pvs for so, pvs in need.items() if so not in provided}
 
 
+MARKER = "/run/horcrux-package-update"
+
+
+class Marker:
+    """/run/horcrux-package-update says (to horcrux-api, to `horcrux doctor`) that this node is changing packages and why a job may have to wait.
+    Nested users (the update calls the hook that calls this tool) keep the outer text; only the one that wrote it removes it."""
+    def __init__(self, text, root="/"):
+        self.path = os.path.join(root, MARKER.lstrip("/"))
+        self.text = text
+        self.mine = False
+
+    def __enter__(self):
+        try:
+            if not os.path.exists(self.path):
+                os.makedirs(os.path.dirname(self.path), exist_ok=True)
+                with open(self.path, "w") as f:
+                    f.write(self.text + "\n")
+                self.mine = True
+        except OSError:
+            pass
+        return self
+
+    def __exit__(self, *a):
+        if self.mine:
+            try:
+                os.unlink(self.path)
+            except OSError:
+                pass
+
+
+SO_RE = re.compile(r"\.so(\.|$)")
+
+
+def provided_sonames(root):
+    """basenames of the shared libraries that installed packages own and that exist on disk"""
+    base = os.path.join(root, "var/db/pkg")
+    out = set()
+    if not os.path.isdir(base):
+        return out
+    for cat in os.listdir(base):
+        for pv in os.listdir(os.path.join(base, cat)):
+            cf = os.path.join(base, cat, pv, "CONTENTS")
+            if not os.path.isfile(cf):
+                continue
+            with open(cf, errors="surrogateescape") as f:
+                for ln in f:
+                    p = entry_path(ln)
+                    if p and SO_RE.search(os.path.basename(p)) and os.path.basename(p) not in out and os.path.lexists(os.path.join(root, p.lstrip("/"))):
+                        out.add(os.path.basename(p))
+    return out
+
+
+def binhost_index(root):
+    """{cat/pkg-ver: (requires, provides)} of the newest binary the cached binhost indexes list for each version"""
+    best = {}
+    for dp, _dirs, files in os.walk(os.path.join(root, "var/cache/edb/binhost")):
+        if "Packages" not in files:
+            continue
+        cpv, req, prov, bt = None, set(), set(), 0
+
+        def flush():
+            if cpv and (cpv not in best or bt >= best[cpv][0]):
+                best[cpv] = (bt, req, prov)
+        with open(os.path.join(dp, "Packages"), errors="replace") as f:
+            for ln in f:
+                if not ln.strip():
+                    flush()
+                    cpv, req, prov, bt = None, set(), set(), 0
+                elif ln.startswith("CPV: "):
+                    cpv = ln[5:].strip()
+                elif ln.startswith("REQUIRES:"):
+                    req = {t for t in ln.split(":", 1)[1].split() if not t.endswith(":")}
+                elif ln.startswith("PROVIDES:"):
+                    prov = {t for t in ln.split(":", 1)[1].split() if not t.endswith(":")}
+                elif ln.startswith("BUILD_TIME:"):
+                    try:
+                        bt = int(ln.split(":", 1)[1])
+                    except ValueError:
+                        pass
+            flush()
+    return {k: (v[1], v[2]) for k, v in best.items()}
+
+
+def would_break(cpvs, index, provided):
+    """{cat/pkg-ver: [soname]}: planned binaries whose shared libraries neither an installed package nor another planned binary provides.
+    A binary the index does not know is not judged (nothing is known against it)."""
+    planned = set()
+    for c in cpvs:
+        if c in index:
+            planned |= index[c][1]
+    bad = {}
+    for c in cpvs:
+        if c not in index:
+            continue
+        miss = sorted(so for so in index[c][0] if so not in provided and so not in planned)
+        if miss:
+            bad[c] = miss
+    return bad
+
+
+def plan_of(args, root="/", runner=None):
+    """(ok, cat/pkg-ver of every binary a pretend merge of args would install, in merge order)"""
+    p = (runner or subprocess.run)(args + ["--pretend", "--quiet"], capture_output=True, text=True)
+    return p.returncode == 0, plan_binary_cpvs(p.stdout or ""), (p.stdout or "") + (p.stderr or "")
+
+
+def safe_binary_merge(atoms, say, root="/", runner=None, index=None, provided=None):
+    """Merge binaries of `atoms` (from the binhost, with their declared dependencies: a library comes before its users) after proving that
+    every binary the merge would install finds its shared libraries. Atoms whose plan is not safe are left out and named. Returns (merged, skipped)."""
+    runner = runner or subprocess.run       # looked up at call time (tests patch it)
+    base = ["emerge", "--oneshot", "--usepkgonly", "--getbinpkg", "--color=n", "--nospinner", "--quiet-build=y"]
+    index = index if index is not None else binhost_index(root)
+    provided = provided if provided is not None else provided_sonames(root)
+
+    def judge(group):
+        ok, cpvs, text = plan_of(base + group, root, runner)
+        if not ok:
+            return False, f"does not resolve from binaries: {' | '.join(text.strip().splitlines()[-2:])[:200]}"
+        bad = would_break(cpvs, index, provided)
+        if bad:
+            return False, "would leave " + "; ".join(f"{c} without {', '.join(m)}" for c, m in sorted(bad.items()))[:300]
+        return True, ""
+    ok, why = judge(atoms)
+    merged, skipped = [], []
+    if ok:
+        groups = [atoms]
+    else:
+        # one atom at a time: a single bad binary does not hold back the others
+        groups = []
+        for a in atoms:
+            good, why1 = judge([a])
+            if good:
+                groups.append([a])
+            else:
+                skipped.append(a)
+                say(f"not restored (a binary here would break a program): {a}: {why1}")
+    for g in groups:
+        rc = runner(base + ["--keep-going"] + g).returncode
+        if rc != 0:
+            say(f"emerge returned {rc} for {' '.join(g)[:200]}")
+        merged += g
+    return merged, skipped
+
+
 def broken_consumers(root):
     """{cat/pkg: cat/pkg-ver} of installed packages that need a shared library no installed package provides (see missing_libs)"""
     out = {}
@@ -304,7 +455,9 @@ def repair_consumers(fix, say, root, a_root):
         subprocess.run(base + ["--nodeps", "--usepkgonly"] + [a2 for cp in fix for a2 in slot_atoms(a_root, cp)])
     if left():
         say("still broken after the provider and consumer reinstall, trying the consumers with their dependencies: " + " ".join(sorted(left())))
-        subprocess.run(base + ["--usepkgonly"] + [a2 for cp in sorted(left()) for a2 in slot_atoms(a_root, cp)])
+        # one consumer at a time: a binary that is masked (USE mismatch) must not hold back the others
+        for cp in sorted(left()):
+            subprocess.run(base + ["--usepkgonly"] + slot_atoms(a_root, cp))
     return not left()
 
 
@@ -347,12 +500,19 @@ def main(argv=None):
     ap.add_argument("--all", action="store_true")
     ap.add_argument("--strict", action="store_true")
     ap.add_argument("--quiet", action="store_true")
+    ap.add_argument("--repair", action="store_true", help="only put back what installed packages miss (a shared library), then stop")
     ap.add_argument("--root", default="/")
     a = ap.parse_args(argv)
     say = (lambda *x: None) if a.quiet else (lambda *x: print("horcrux-restore-dev:", *x, flush=True))
     if os.geteuid() != 0 and not a.dry_run and a.root == "/":
         print("horcrux-restore-dev: must run as root", file=sys.stderr)
         return 2
+    rc = 0
+    with Marker("horcrux-restore-dev is putting packages back (development files, libraries)", a.root if not a.dry_run else "/nonexistent"):
+        return _main(a, say)
+
+
+def _main(a, say):
     rc = 0
     try:
         broken_before = set(broken_consumers(a.root)) if not a.dry_run else set()
@@ -363,6 +523,8 @@ def main(argv=None):
             if not repair_consumers(sorted(broken_before), say, a.root, a.root):
                 say("repair incomplete: " + " ".join(sorted(broken_consumers(a.root))))
             broken_before = set(broken_consumers(a.root))
+        if a.repair:
+            return 0 if not broken_before else 1
         cands = candidates(a.root)
         a_root = a.root
         base_db = os.path.join(a.root, "var/db/pkg")
@@ -420,10 +582,15 @@ def main(argv=None):
         if a.dry_run:
             return 0
         if atoms:
-            p = subprocess.run(base + ["--usepkgonly", "--keep-going", "--quiet-build=y"] + atoms)
-            if p.returncode != 0:
-                say(f"emerge returned {p.returncode}")
-                rc = p.returncode
+            # dependencies and order come from the binaries themselves, and nothing is merged that would leave a program without a library
+            merged, skipped = safe_binary_merge(atoms, say, a.root)
+            if skipped:
+                say(f"{len(skipped)} left slimmed because their binary would break a program: " + " ".join(skipped))
+                rc = rc or 1
+            late = sorted(set(broken_consumers(a.root)) - broken_before)
+            if late:     # not expected any more; a gap is closed right here, before any long source build below
+                say("a library is missing after the merge, repairing at once: " + " ".join(late))
+                repair_consumers(late, say, a.root, a_root)
         # with its dependencies (binaries where the binhosts have them) and its build dependencies: never --nodeps (see the top of this file)
         full = ["emerge", "--oneshot", "--usepkg", "--getbinpkg", "--with-bdeps=y", "--keep-going", "--color=n", "--nospinner", "--quiet-build=y"]
         for cp in src:
