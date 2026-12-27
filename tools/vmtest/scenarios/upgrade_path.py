@@ -416,6 +416,22 @@ def define(args):
         pend = str(len(pend_lines))
         m.check("second-pass-is-empty", pend in ("0", ""), f"{pend} packages still pending after the update")
 
+        # Preserved libraries (2026-12-26, sci-misc/comfyui): a package that bundles binaries (-bin, venv) and links a SYSTEM library it does not depend
+        # on is offered for rebuild by @preserved-rebuild for ever once that library's package drops it, because the rebuild bundles the same file. The
+        # update above never ran @preserved-rebuild, depclean or any check of that kind, and no test image carries such a package with an old library.
+        # So: ONE `emerge @preserved-rebuild` must leave nothing preserved and nothing to rebuild, and no package of ours may need a library from outside
+        # its own dependency tree.
+        m.phase("@preserved-rebuild once, then empty; bundled binaries need only their dependencies")
+        prc, plog = bg("preserved", "emerge -v --color=n @preserved-rebuild", 3600)
+        m.check("preserved-rebuild-rc0", prc == 0, plog[-1500:])
+        left = n.execute("emerge -pq --color=n @preserved-rebuild 2>&1 | grep '^\\['; true", 300)[1].strip()
+        reg = n.execute("python3 -c \"import json;print(len(json.load(open('/var/lib/portage/preserved_libs_registry'))))\" 2>/dev/null || echo 0", 60)[1].strip()
+        m.check("preserved-rebuild-empty-after-one-run", not re.search(r"^\[", left, re.M) and reg in ("0", ""), f"still pending after ONE run (registry entries: {reg}):\n{left}")
+        n.put_file(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "preserved-libs-check", "bundled_needed_check.py"), "/tmp/bundled_needed_check.py", "755")
+        brc, bout = n.execute("python3 /tmp/bundled_needed_check.py 2>&1", 600)
+        m.check("bundled-packages-need-only-their-dependencies", brc == 0, bout[-2500:])
+        m.note("depclean-after-update", True, n.execute("emerge -pc --color=n 2>&1 | tail -4", 600)[1][-600:])
+
         m.phase("kernel, initramfs and boot entries")
         kv = n.succeed("ls -1 /lib/modules | sort -V | tail -1").strip()
         k = n.succeed(f"ls -1 /boot | tr '\\n' ' '; echo; "
