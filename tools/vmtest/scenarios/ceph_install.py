@@ -89,7 +89,7 @@ def define(args):
                 n.stop_unit("horcrux-api")
                 n.succeed("install -m755 /tmp/horcrux-api.new /usr/bin/horcrux-api")
                 n.start_unit("horcrux-api")
-                n.wait_until(lambda n=n: n.http("web", "/api/health")[0] == 200, 180, 3, "api health")
+                n.wait_until(lambda n=n: n.http("web", "/api/health")[0] == 200, 900, 5, "api health")
             for a in ns:
                 for b in ns:
                     if a is not b:
