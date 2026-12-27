@@ -54,6 +54,11 @@ IUSE="systemd"
 # -r14: the policy knows the ALIAS ebuilds of the overlay (ci/overlay-aliases.py: a pruned build is kept as a stub, so an installed build never loses its
 #   ebuild and a plain `emerge -uUND @world` does not plan a downgrade or stop with "masked or don't exist"): an alias is never a track's target and is
 #   masked unless it is the installed build.
+# -r14: an update that would be COMPILED only because its binary for this machine's USE is not published yet waits (/usr/sbin/horcrux-wait-binary, run after each
+#   sync by repo.postsync.d/65-horcrux-wait-binary, hourly and before each scheduled update): the exact new version goes into
+#   /etc/portage/package.mask/horcrux-wait-binary, the installed version stays, at most WAIT_BINARY_DAYS (default 3, 0 = never); a security fix (GLSA) is never held;
+#   the update page and `horcrux-autoupdate status` say "1 update waits for its ready-made package". A hand-started update ignores the hold. Cause: media-video/ffmpeg-8.1.4
+#   existed only for the server USE for hours and every desktop planned a compile (upgrade-path nightly 64108).
 RDEPEND="
 	dev-lang/python
 	sys-apps/portage
@@ -62,16 +67,16 @@ RDEPEND="
 "
 
 src_install() {
-	dosbin "${FILESDIR}"/horcrux-autoupdate "${FILESDIR}"/horcrux-update-policy
+	dosbin "${FILESDIR}"/horcrux-autoupdate "${FILESDIR}"/horcrux-update-policy "${FILESDIR}"/horcrux-wait-binary
 	insinto /etc/horcrux
 	doins "${FILESDIR}"/autoupdate.conf
 	keepdir /var/lib/horcrux-autoupdate /var/log/horcrux-autoupdate
 	# md5-cache for git overlays that ship none (eix-update and Portage read it instead of sourcing every ebuild); updated with the
 	# package, so it is not config-protected
 	exeinto /etc/portage/repo.postsync.d
-	doexe "${FILESDIR}"/50-horcrux-md5-cache "${FILESDIR}"/60-horcrux-update-policy
+	doexe "${FILESDIR}"/50-horcrux-md5-cache "${FILESDIR}"/60-horcrux-update-policy "${FILESDIR}"/65-horcrux-wait-binary
 	newenvd - 50horcrux-autoupdate <<-EOF
-		CONFIG_PROTECT_MASK="/etc/portage/repo.postsync.d/50-horcrux-md5-cache /etc/portage/repo.postsync.d/60-horcrux-update-policy"
+		CONFIG_PROTECT_MASK="/etc/portage/repo.postsync.d/50-horcrux-md5-cache /etc/portage/repo.postsync.d/60-horcrux-update-policy /etc/portage/repo.postsync.d/65-horcrux-wait-binary"
 	EOF
 	if use systemd; then
 		systemd_dounit "${FILESDIR}"/horcrux-autoupdate.service "${FILESDIR}"/horcrux-autoupdate.timer

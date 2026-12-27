@@ -44,6 +44,24 @@ class Classify(unittest.TestCase):
         c = bh.classify_source_builds(plan, [openrc], vercmp, arriving=[wrong])    # the arriving lane has the same USE mismatch: real
         self.assertEqual(c["real"], ["media-libs/libva-intel-media-driver-26.3.5-r2"])
 
+    def test_second_use_variant_not_published_yet_is_lag_not_real(self):
+        """upgrade-path nightly 64108: ffmpeg-8.1.4 is published only with the server USE, the desktop USE the guest plans exists for 8.1.3-r1 only. The version IS in the
+        index, so a version-only test said CAUSE=real; comparing USE says: the second variant is on its way (lag). A USE that no version of the package ever had stays real."""
+        plan = '[ebuild     U  ] media-video/ffmpeg-8.1.4:0/60.62.62::gentoo [8.1.3-r1] USE="X alsa cairo opengl -test" 0 KiB\n'
+        txt = ("CPV: media-video/ffmpeg-8.1.4\nUSE: alsa abi_x86_64 amd64\n\n"                  # server variant of the new version
+               "CPV: media-video/ffmpeg-8.1.3-r1\nUSE: X alsa cairo opengl abi_x86_64 amd64\n\n"   # desktop variant of the old one
+               "CPV: media-video/ffmpeg-8.1.3-r1\nUSE: alsa abi_x86_64 amd64\n")
+        c = bh.classify_source_builds(plan, [bh.parse_index(txt)], vercmp, use_indexes=[bh.parse_index_use(txt)])
+        self.assertEqual((c["real"], c["lag"]), ([], [("media-video/ffmpeg-8.1.4", "variant")]))
+        # the desktop variant of the new version is published: Portage would take it, so a compile now is a real bug
+        both = txt + "\nCPV: media-video/ffmpeg-8.1.4\nUSE: X alsa cairo opengl abi_x86_64 amd64\n"
+        c = bh.classify_source_builds(plan, [bh.parse_index(both)], vercmp, use_indexes=[bh.parse_index_use(both)])
+        self.assertEqual((c["real"], c["lag"]), (["media-video/ffmpeg-8.1.4"], []))
+        # no version of the package ever had this USE: the mismatch is ours, real
+        never = "CPV: media-video/ffmpeg-8.1.4\nUSE: alsa abi_x86_64 amd64\n\nCPV: media-video/ffmpeg-8.1.3-r1\nUSE: alsa abi_x86_64 amd64\n"
+        c = bh.classify_source_builds(plan, [bh.parse_index(never)], vercmp, use_indexes=[bh.parse_index_use(never)])
+        self.assertEqual((c["real"], c["lag"]), (["media-video/ffmpeg-8.1.4"], []))
+
     def test_nightly_16681_followup_gtk_and_shell(self):
         """hand run 2026-12-24: gtk-4 published by the openrc lane without X and not yet by the arriving gnome lane (lane lag); gnome-shell's binary is published but
         ignored because evolution-data-server, which has no binary yet, is rebuilt (dependency lag). Neither is CAUSE=real. A 'changed dependencies' build alone

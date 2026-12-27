@@ -378,6 +378,15 @@ def build_status(policy=None, tracks=None):
     out = {"policy": {"track": policy["track"], "updates": policy["updates"]}, "effective_track": eff, "tracks": tracks,
            "installed": inst, "installed_kind": kind_of(inst) if inst else None, "series": series_text(series_of(inst)) if inst else None}
     notes = []
+    try:
+        with open(os.path.join(STATE_DIR, "wait-binary.json")) as f:
+            wb = json.load(f).get("waiting", [])
+    except (OSError, ValueError):
+        wb = []
+    if wb:       # horcrux-wait-binary: a compile-only update waits for its binary (the installed version stays)
+        notes.append(f"{len(wb)} update{'s' if len(wb) != 1 else ''} wait{'s' if len(wb) == 1 else ''} for {'its' if len(wb) == 1 else 'their'} ready-made package ("
+                     + ", ".join(f"{x['cp']} {x['installed']} -> {x['new']}" for x in wb[:3]) + (", ..." if len(wb) > 3 else "")
+                     + "): the installed version stays and the update is taken as soon as the package is published, at the latest after a few days.")
     if policy["track"] != eff:
         notes.append(f"{LABELS[policy['track']].split(' (')[0]} has no release yet; following {LABELS[eff].split(' (')[0]} until it has one.")
     top = newest([e["version"] for e in vs])

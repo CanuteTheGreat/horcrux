@@ -195,6 +195,21 @@ class Status(Fixture):
         self.assertTrue(any("security fixes will not arrive" in n.lower() for n in s["notes"]))
         self.assertIsNone(s["next_run"])
 
+    def test_an_update_that_waits_for_its_binary_is_said_on_the_page(self):
+        """the owner sees "1 update waits for its ready-made package" (horcrux-wait-binary keeps the state)"""
+        self.overlay("0.3.4")
+        self.install("0.3.4")
+        s = self.m.build_status({"track": "daily", "updates": "all"})
+        self.assertFalse(any("ready-made package" in n for n in s["notes"]))
+        os.makedirs(self.m.STATE_DIR, exist_ok=True)
+        with open(self.m.STATE_DIR + "/wait-binary.json", "w") as f:
+            json.dump({"waiting": [{"cp": "media-video/ffmpeg", "installed": "8.1.3-r1", "new": "8.1.4"}]}, f)
+        s = self.m.build_status({"track": "daily", "updates": "all"})
+        n = [n for n in s["notes"] if "ready-made package" in n]
+        self.assertEqual(len(n), 1)
+        self.assertIn("1 update waits for its ready-made package", n[0])
+        self.assertIn("media-video/ffmpeg 8.1.3-r1 -> 8.1.4", n[0])
+
     def test_staying_until_the_track_passes_the_installed_build(self):
         self.overlay("0.2.0", "0.3.0_pre202701010000")
         self.install("0.3.0_pre202701010000")

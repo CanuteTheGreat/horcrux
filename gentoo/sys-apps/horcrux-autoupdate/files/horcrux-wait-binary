@@ -1,0 +1,262 @@
+#!/usr/bin/python3
+"""horcrux-wait-binary: an update that would be COMPILED here only because its ready-made package (binary) for this USE is not published yet waits.
+
+Why: the binhost builds one version in several USE variants, one after the other. In the hours between a Gentoo bump and the second variant, every
+machine with the other USE planned a compile of the new version (media-video/ffmpeg-8.1.4, upgrade-path nightly 64108: only the server variant existed).
+On the stripped desktop images such a compile can also fail (no /usr/include), and it takes an hour that nobody asked for.
+
+What it does (`apply`, run after every tree sync by repo.postsync.d/65-horcrux-wait-binary, hourly and before each update by horcrux-autoupdate):
+  1. plan   `emerge -pq -uUND --with-bdeps=y @world` without any hold of its own; every `[ebuild ... U ...]` of ::gentoo that replaces an installed
+            version is a package Portage cannot take as a binary (a binary for the version AND this USE is missing). New packages, rebuilds for changed USE
+            of the same version and our own ::horcrux ebuilds are not touched; `-bin` ebuilds only unpack a vendor tarball.
+  2. keep   the exact new version goes into /etc/portage/package.mask/horcrux-wait-binary; the installed version stays and nothing else changes. The
+            plan is made again (the hold can change what else is planned); a hold that makes the plan fail is dropped again and reported as not holdable.
+  3. limit  at most WAIT_BINARY_DAYS (default 3, /etc/horcrux/autoupdate.conf; 0 = never hold): the first day this version was seen as waiting is kept in
+            /var/lib/horcrux-autoupdate/wait-binary.json; after that it is compiled like before.
+  4. never  for a security fix: a version that a GLSA lists as unaffected while the installed one is vulnerable is not held (it compiles, and the status
+            says so). When the GLSA data is missing the hold still applies but the status says that security could not be checked.
+A hand-run `emerge -avuUND @world` after a sync respects the hold (the mask is a file); `horcrux-autoupdate run` by the owner (manual) lifts it.
+The next run starts from scratch: a binary that arrived is no longer planned as a compile, so its hold disappears.
+
+  horcrux-wait-binary apply [--manual]   plan, write the mask and the state, print what waits
+  horcrux-wait-binary status [--json]    what waits now (from the state of the last apply)
+  horcrux-wait-binary release            remove every hold
+"""
+import glob
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+
+ROOT = os.environ.get("HX_WB_ROOT", "")
+MASK = ROOT + "/etc/portage/package.mask/horcrux-wait-binary"
+STATE_DIR = ROOT + "/var/lib/horcrux-autoupdate"
+STATE = STATE_DIR + "/wait-binary.json"
+CONF = ROOT + "/etc/horcrux/autoupdate.conf"
+GLSA_DIR = ROOT + "/var/db/repos/gentoo/metadata/glsa"
+DEFAULT_DAYS = 3
+REPOS = os.environ.get("HX_WB_REPOS", "gentoo").split()      # the repositories whose ebuilds the binhost publishes binaries of (an overlay's own packages never have one)
+MAX_ROUNDS = 4
+PLAN = ["emerge", "--pretend", "--verbose", "--color=n", "--nospinner", "--update", "--changed-use", "--newuse", "--deep", "--with-bdeps=y", "@world"]
+HEADER = ("# owned by sys-apps/horcrux-autoupdate (horcrux-wait-binary): versions whose ready-made package for this machine's USE is not published yet.\n"
+          "# Rewritten after every sync; a version leaves this file when its binary arrives or after WAIT_BINARY_DAYS. Do not edit.\n")
+
+LINE = re.compile(r"^\[ebuild\s+([A-Za-z~*%# ]*?)\s*\]\s+(\S+?)(?::\S+?)?::(\S+)(?:\s+\[(\S+?)(?::[^\s:\]]+)?(?:::\S+)?\])?")
+
+
+def now():
+    return int(time.time())
+
+
+def sh(argv, timeout=1800):
+    try:
+        p = subprocess.run(argv, capture_output=True, text=True, timeout=timeout)
+        return p.returncode, p.stdout + p.stderr
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return 127, str(e)
+
+
+def split_cpv(cpv):
+    m = re.match(r"^(.+?)-(\d[^/]*)$", cpv)
+    return (m.group(1), m.group(2)) if m else (cpv, "")
+
+
+def conf_days():
+    try:
+        for ln in open(CONF):
+            m = re.match(r"\s*WAIT_BINARY_DAYS\s*=\s*\"?(\d+)\"?", ln)
+            if m:
+                return int(m.group(1))
+    except OSError:
+        pass
+    return DEFAULT_DAYS
+
+
+def vercmp(a, b):
+    try:
+        from portage.versions import vercmp as vc
+        return vc(a, b)
+    except ImportError:     # tests without Portage: a dotted-number comparison is enough
+        def key(v):
+            return [int(x) if x.isdigit() else x for x in re.split(r"[.\-_]|(?<=\d)(?=[a-z])", v) if x]
+        ka, kb = key(a), key(b)
+        return (ka > kb) - (ka < kb)
+
+
+def plan_candidates(text):
+    """[(cat/pkg-ver, installed ver or None)] of the `[ebuild` lines that REPLACE an installed version with a ::gentoo ebuild (a compile of an update)"""
+    out = []
+    for ln in text.splitlines():
+        m = LINE.match(ln)
+        if not m:
+            continue
+        flags, cpv, repo, old = m.group(1), m.group(2), m.group(3), m.group(4)
+        cp, ver = split_cpv(cpv)
+        if repo not in REPOS or not old or "U" not in flags or "N" in flags or "D" in flags:
+            continue
+        if re.search(r"-bin$", cp):
+            continue
+        out.append((cpv, old))      # Portage prints only the version in the brackets, e.g. [8.1.3-r1:0/60::gentoo]
+    return out
+
+
+# ---------------------------------------------------------------- security (GLSA)
+
+def _match(v, rng, ref):
+    c = vercmp(v, ref)
+    return {"lt": c < 0, "le": c <= 0, "eq": c == 0, "gt": c > 0, "ge": c >= 0,
+            "rlt": c < 0, "rle": c <= 0, "rgt": c > 0, "rge": c >= 0}.get(rng, False)
+
+
+def glsa_data(cp):
+    """[(vulnerable[(range, ver)], unaffected[(range, ver)])] of every GLSA that names cp; None when there is no GLSA data on this machine"""
+    files = glob.glob(GLSA_DIR + "/glsa-*.xml")
+    if not files:
+        return None
+    import xml.etree.ElementTree as ET
+    res = []
+    for f in files:
+        try:
+            raw = open(f, errors="replace").read()
+            if cp not in raw:
+                continue
+            root = ET.fromstring(raw)
+        except (OSError, ET.ParseError):
+            continue
+        for pk in root.iter("package"):
+            if pk.get("name") != cp:
+                continue
+            vul = [(e.get("range"), (e.text or "").strip()) for e in pk.iter("vulnerable")]
+            una = [(e.get("range"), (e.text or "").strip()) for e in pk.iter("unaffected")]
+            res.append((vul, una))
+    return res
+
+
+def security_fix(cp, old, new):
+    """True when `new` is a version a GLSA lists as unaffected while `old` (the installed one) is vulnerable; None when it cannot be told"""
+    data = glsa_data(cp)
+    if data is None:
+        return None
+    for vul, una in data:
+        if any(_match(new, r, v) for r, v in una) and not any(_match(old, r, v) for r, v in una) and any(_match(old, r, v) for r, v in vul):
+            return True
+    return False
+
+
+# ---------------------------------------------------------------- state
+
+def load_state():
+    try:
+        return json.load(open(STATE))
+    except (OSError, ValueError):
+        return {}
+
+
+def write_atomic(path, text):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path + ".tmp", "w") as f:
+        f.write(text)
+    os.replace(path + ".tmp", path)
+
+
+def write_mask(held):
+    if not held:
+        try:
+            os.remove(MASK)
+        except OSError:
+            pass
+        return
+    write_atomic(MASK, HEADER + "".join(f"={cpv}\n" for cpv in sorted(held)))
+
+
+def say(waiting, ts=None):
+    n = len(waiting)
+    if not n:
+        return "no update waits for its ready-made package"
+    names = ", ".join(f"{w['cp']} {w['installed']} -> {w['new']}" for w in waiting[:4]) + (", ..." if n > 4 else "")
+    return f"{n} update{'s' if n != 1 else ''} wait{'s' if n == 1 else ''} for {'its' if n == 1 else 'their'} ready-made package ({names}); the installed version stays and it is taken when the binary is published, at the latest after {conf_days()} days"
+
+
+# ---------------------------------------------------------------- apply
+
+def apply(manual=False, plan=sh):
+    days = conf_days()
+    t = now()
+    seen_prev = load_state().get("seen", {})
+    seen = {}
+    st = {"checked": t, "waiting": [], "not_held": [], "days": days}
+    if manual or days <= 0:
+        write_mask(set())
+        write_atomic(STATE, json.dumps(dict(st, seen=seen_prev), indent=2) + "\n")
+        return st
+    write_mask(set())                       # a plan with no hold of its own
+    held, info, skipped = set(), {}, set()
+    for _ in range(MAX_ROUNDS):
+        rc, text = plan(PLAN)
+        if rc != 0:
+            if held:                        # the last hold broke the plan: take the newest one back
+                bad = sorted(held)[-1]
+                held.discard(bad)
+                skipped.add(bad)
+                info.pop(bad, None)
+                st["not_held"].append({"cpv": bad, "why": "holding it breaks the update plan"})
+                write_mask(held)
+                continue
+            st["error"] = "the update does not resolve; nothing is held"
+            break
+        new = [(cpv, old) for cpv, old in plan_candidates(text) if cpv not in held and cpv not in skipped]
+        if not new:
+            break
+        for cpv, old in new:
+            cp, ver = split_cpv(cpv)
+            fs = seen[cpv] = seen_prev.get(cpv, t)          # the first day this version was planned as a compile (kept while it stays one)
+            if t - fs > days * 86400:
+                skipped.add(cpv)
+                st["not_held"].append({"cpv": cpv, "why": f"waited {days} days: compiled now"})
+                continue
+            sec = security_fix(cp, old, ver)
+            if sec:
+                skipped.add(cpv)
+                st["not_held"].append({"cpv": cpv, "why": "security fix: not held"})
+                continue
+            held.add(cpv)
+            info[cpv] = {"cp": cp, "new": ver, "new_cpv": cpv, "installed": old, "first_seen": fs, "until": fs + days * 86400,
+                         "security_checked": sec is not None}
+        write_mask(held)
+        if not held.intersection(c for c, _ in new):
+            break
+    st["waiting"] = [info[c] for c in sorted(held) if c in info]
+    write_atomic(STATE, json.dumps(dict(st, seen=seen), indent=2) + "\n")
+    return st
+
+
+def main(argv=None):
+    a = list(sys.argv[1:] if argv is None else argv)
+    cmd = a[0] if a else "status"
+    js = "--json" in a
+    if cmd == "apply":
+        if os.geteuid() != 0 and not ROOT:
+            print("horcrux-wait-binary: must run as root", file=sys.stderr)
+            return 2
+        st = apply(manual="--manual" in a)
+        print(say(st["waiting"]) + ("; " + st["error"] if st.get("error") else ""))
+        for n in st["not_held"]:
+            print(f"  not held: {n['cpv']}: {n['why']}")
+        return 0
+    if cmd == "release":
+        write_mask(set())
+        write_atomic(STATE, json.dumps({"checked": now(), "waiting": [], "not_held": [], "days": conf_days()}, indent=2) + "\n")
+        print("released")
+        return 0
+    st = load_state()
+    if js:
+        print(json.dumps({"waiting": st.get("waiting", []), "not_held": st.get("not_held", []), "text": say(st.get("waiting", []))}))
+    else:
+        print(say(st.get("waiting", [])))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

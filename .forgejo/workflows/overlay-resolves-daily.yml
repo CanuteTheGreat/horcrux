@@ -61,3 +61,30 @@ jobs:
       - name: Job stall guard report
         if: always()
         run: bash "$GITHUB_WORKSPACE/ci/job-stall-guard.sh" report
+
+  wait-binary:
+    name: An update that would be compiled waits for its binary (real Portage)
+    runs-on: linux-cross-x86_64
+    timeout-minutes: 170
+    env:
+      BASE_IMAGE: git.canutethegreat.com/canutethegreat/patronus-ci-base:latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - name: Job stall guard (no progress for 20 min ends the job, never a clock)
+        run: bash "$GITHUB_WORKSPACE/ci/job-stall-guard.sh" start
+      - name: Hold, limit, security fix and manual update with real Portage (tools/update-policy-proof/wait_binary_real.sh)
+        run: |
+          set -eu
+          docker pull -q "$BASE_IMAGE" >/dev/null
+          cid=$(docker create --memory 3g "$BASE_IMAGE" sleep infinity)
+          trap 'docker rm -fv "$cid" >/dev/null 2>&1 || true' EXIT
+          docker start "$cid" >/dev/null
+          docker exec "$cid" mkdir -p /t
+          docker cp tools/update-policy-proof/wait_binary_real.sh "$cid":/t/
+          docker cp gentoo/sys-apps/horcrux-autoupdate/files/horcrux-wait-binary "$cid":/t/
+          docker exec "$cid" bash /t/wait_binary_real.sh /t/horcrux-wait-binary
+      - name: Job stall guard report
+        if: always()
+        run: bash "$GITHUB_WORKSPACE/ci/job-stall-guard.sh" report

@@ -49,6 +49,14 @@ fixes (a newer series is out; only one line is maintained) the page says so plai
   alias (it is on no track) and masks every alias except the installed build. `bump-horcrux-bin.sh` makes the alias instead of deleting; `overlay-sync.yml`
   refuses to publish an overlay that lost a version it ever published (`overlay-aliases.py check`, full history); `overlay-resolves-daily.yml` plans the
   update from every published build, on every track and setting and across track changes, against the published overlay and against main.
+* **An update waits for its ready-made package (2026-12-27).** The binhost builds a version in several USE variants one after the other; in the hours between a Gentoo
+  bump and the variant for this machine, a plain world update would compile the new version here (ffmpeg-8.1.4: only the server variant existed, every desktop planned
+  an hour-long compile, on the stripped desktop images one that can also fail). After every sync `horcrux-wait-binary` plans the update; a package that would be
+  compiled only because its binary for this machine's USE is missing is held: its exact new version goes into `/etc/portage/package.mask/horcrux-wait-binary`, the
+  installed version stays, and the update page and `horcrux-autoupdate status` say "1 update waits for its ready-made package". A hand-run `emerge -avuUND @world` after the
+  sync respects it. It waits at most `WAIT_BINARY_DAYS` (3; `0` = never) and then compiles like before. A security fix (a GLSA that lists the new version as unaffected
+  and the installed one as vulnerable) is never held. The Update-now button / `horcrux-autoupdate run` lifts every hold. New packages, rebuilds for changed USE and our own
+  ebuilds are not held.
 * **None is silent.** The scheduled run (cron or the systemd timer, hourly trigger) does no sync, no snapshot, no emerge and contacts nothing; it only
   keeps the mask current from local data. Pressing Check (`horcrux updates check`) syncs the overlay once; pressing Update
   (`horcrux update`) installs what In-series would.

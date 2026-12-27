@@ -152,6 +152,26 @@ def apply_policy(runner, log, manual=False):
     return rc == 0, " | ".join(tail[-1:]) if rc == 0 else f"rc={rc}: " + " | ".join(tail[-2:])
 
 
+WAIT_TOOL = os.environ.get("HX_AU_WAIT_TOOL", "/usr/sbin/horcrux-wait-binary")
+
+
+def apply_wait(runner, log, manual=False):
+    """hold back an update whose ready-made package for this USE is not published yet (docs/UPDATE-POLICY.md); never a failure of the run. A hand-started update lifts the holds."""
+    if not os.path.exists(WAIT_TOOL):
+        return ""
+    rc, tail = runner([WAIT_TOOL, "apply"] + (["--manual"] if manual else []), log, timeout=1800)
+    return " | ".join(tail[:1]) if rc == 0 and tail else ""
+
+
+def waiting_now():
+    """[{cp, installed, new}] of the updates that wait for their ready-made package (state of the last apply)"""
+    try:
+        with open(state_path("wait-binary.json")) as f:
+            return json.load(f).get("waiting", [])
+    except (OSError, ValueError):
+        return []
+
+
 def cluster_gate(runner, log, manual=False):
     """(ok, text): one node at a time, and a new series only when the mixed state is supported (standalone nodes always pass)"""
     if not os.path.exists(POLICY_TOOL):
@@ -1561,6 +1581,7 @@ def cmd_run(a, only_if_due):
     pol = policy_now()
     if only_if_due and not run_alive():
         apply_policy(sh, None, False)  # hourly and local: the Portage mask follows the setting (a hand-run world update respects it), also under None
+        apply_wait(sh, None, False)    # and a binary that arrived releases its hold, a new compile-only update is held
     # Updates: None = nothing is installed and nothing is contacted automatically (no sync, no snapshot, no restart); a hand-started run
     # (Update button, `horcrux update`) still works. The old ENABLED=no key is migrated into the setting by horcrux-update-policy.
     if only_if_due and pol["updates"] == "none":
@@ -1607,6 +1628,7 @@ def cmd_run(a, only_if_due):
         if yes(conf["SKIP_ON_BATTERY"]) and on_battery():
             print("on battery power; trying again later", file=sys.stderr)
             return 0
+        apply_wait(sh, None, manual)   # after the policy (its mask changes the plan); a hand-started update lifts every hold
         st = do_run(conf, "cron" if only_if_due else "manual")
         apply_policy(sh, None, False)  # the installed build changed (and a manual run lifted None for its duration): the mask follows it again
     finally:
@@ -1682,6 +1704,10 @@ def main(argv=None):
     needed, why = reboot_state()
     if a.cmd == "status":
         st.update({"reboot_required": needed, "reboot_reasons": why})
+        w = waiting_now()
+        st["waiting_for_binary"] = w                       # the updates that wait for their ready-made package (docs/UPDATE-POLICY.md)
+        if w:
+            st["waiting_for_binary_text"] = f"{len(w)} update{'s' if len(w) != 1 else ''} wait{'s' if len(w) == 1 else ''} for {'its' if len(w) == 1 else 'their'} ready-made package: " + ", ".join(f"{x['cp']} {x['installed']} -> {x['new']}" for x in w)
         print(json.dumps(st, indent=2, sort_keys=True) if a.json else
               "\n".join(f"{k}: {v}" for k, v in sorted(st.items())) or "no run yet")
         return 0

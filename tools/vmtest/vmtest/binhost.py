@@ -108,6 +108,7 @@ def classify_source_builds(plan, indexes, vercmp, arriving=None, use_indexes=Non
     arriving: USE-aware indexes ({cpv: [USE sets]}) of binhost lanes that the update itself adds to the guest (a package of the plan ships their binrepos.conf):
     a build published ONLY there with exactly the USE the plan wants is a "transition" (compiled once, this update; the lane is consulted from the next plan on).
     Lag reasons: 'behind'/'ahead' (see above); 'lane' = published for the wrong USE, and the lane the update adds does not carry that version yet;
+    'variant' = this version is published only for another USE set, the guest's USE set exists for another version of the package (the second variant is on its way);
     'dep' = the binary is published but Portage ignored it because a dependency of it is itself being compiled for lack of a binary (a binary built against older dependencies: the binhost rebuilds it later).
     Returns {"expected": [cpv], "lag": [(cpv, reason)], "real": [cpv], "transition": [cpv]}"""
     res = {"expected": [], "lag": [], "real": [], "transition": []}
@@ -131,6 +132,12 @@ def classify_source_builds(plan, indexes, vercmp, arriving=None, use_indexes=Non
                 deferred.append(cpv)
             elif arriving and not any(cpv in idx for idx in arriving) and not use_matches(plan, cpv, [b for idx in indexes_use for b in idx.get(cpv, [])]):
                 res["lag"].append((cpv, "lane"))
+            elif indexes_use and not use_matches(plan, cpv, [b for idx in indexes_use for b in idx.get(cpv, [])]) \
+                    and use_matches(plan, cpv, [b for idx in indexes_use for k, bs in idx.items() if split_cpv(k)[0] == cp and k != cpv for b in bs]):
+                # the binhost carries this version only for ANOTHER USE set, while it carries the USE set the guest wants for another version of the same package:
+                # the second variant of this version is not published yet (ffmpeg-8.1.4, nightly 64108: only the server variant; the desktop one existed for 8.1.3-r1).
+                # Compare USE, not only the version: this is lag, not a product bug (the updater holds such an update back, horcrux-wait-binary)
+                res["lag"].append((cpv, "variant"))
             else:
                 res["real"].append(cpv)
         elif any(vercmp(v, ver) > 0 for v in published):
