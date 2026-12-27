@@ -209,7 +209,8 @@ class Wiring(unittest.TestCase):
 
     def test_every_live_iso_workflow_passes_the_key(self):
         wf = os.path.join(REPO, ".forgejo", "workflows")
-        names = [f for f in os.listdir(wf) if f.startswith("live-iso-") and f.endswith(".yml")]
+        names = [f for f in os.listdir(wf) if f.startswith("live-iso-") and f.endswith(".yml")
+                 and f != "live-iso-fresh-install.yml"]       # that one builds and signs nothing: it VERIFIES the published image with the committed public key
         self.assertTrue(names)
         for f in names:
             self.assertIn("RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}", open(os.path.join(wf, f)).read(), f)

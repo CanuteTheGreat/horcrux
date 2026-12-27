@@ -240,7 +240,11 @@ def run(inst, probe=None, root="/"):
     ts = f"{T}/var/db/repos/gentoo/metadata/timestamp.chk"
     if not (os.path.exists(ts) and time.time() - os.path.getmtime(ts) < FRESH_TREE_S):
         inst.prog(88, "Package update: fetching the package tree")
-        rc = _chroot(inst, ["emerge-webrsync", "-q"], env={"FEATURES": "webrsync-gpg"})
+        gdir = "/etc/portage/gnupg"          # the keyring getuto made at image build time: emerge-webrsync verifies the snapshot with it (Patronus: PORTAGE_GPG_DIR is not set by default)
+        genv = {"FEATURES": "webrsync-gpg"}
+        if os.path.isdir(f"{T}{gdir}"):
+            genv["PORTAGE_GPG_DIR"] = gdir
+        rc = _chroot(inst, ["emerge-webrsync", "-q"], env=genv)
         if rc != 0 and not os.path.exists(f"{T}/var/db/repos/gentoo/profiles/categories"):
             return finish("failed", "the signed package tree could not be fetched")
     # 2. the chosen track (Horcrux: a Portage mask written from the track; Patronus has none)
