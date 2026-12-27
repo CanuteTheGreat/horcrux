@@ -198,13 +198,15 @@ pub fn pins(rel: &CephRelease, arch: &str) -> (Option<String>, String) {
 }
 
 /// The USE file Ceph needs on a Horcrux image: QEMU with RBD, so a VM disk can sit on a Ceph pool (stock images build QEMU
-/// without it). Nothing else is pinned on purpose: the packages the CTG binhost publishes (`sys-cluster/ceph` and
+/// without it), and Boost with its Python bindings (the Ceph binary links them; no binhost carries that Boost, so it is the one
+/// small compile of the install). Nothing else is pinned on purpose: the packages the CTG binhost publishes (`sys-cluster/ceph` and
 /// `app-emulation/qemu[rbd]`, Python 3.14 like the image's profile) must fit the node as they are, because any other USE or
 /// Python target turns the install into a Ceph compile of several hours. `ci/check-ceph-binhost.py` fails when this file and
 /// the published packages disagree, and the install script refuses to start a source build unless asked (`allow_source`).
 pub fn use_pin() -> String {
     format!(
         "# Written by Horcrux: what {CEPH_ATOM} needs on this image (Storage > Ceph). Edit the choice there, not this file.\n\
+         dev-libs/boost python\n\
          {QEMU_ATOM} rbd\n"
     )
 }
@@ -502,12 +504,19 @@ ALLOW_SOURCE=0
 say() { printf '== %s\n' "$*"; }
 # Ceph and QEMU come as binary packages; a node they do not fit would compile Ceph for hours. Say so BEFORE anything starts.
 need_binary() {
-    if emerge --pretend --usepkgonly "$@" >"$TMP/binary-check.log" 2>&1; then return 0; fi
-    if [ "$ALLOW_SOURCE" = 1 ]; then say 'no binary package fits this node: building from source (this takes hours)'; return 0; fi
-    say 'no binary package of Ceph / QEMU fits this node, so installing would compile them (several hours). Nothing was started.'
-    sed -n '1,40p' "$TMP/binary-check.log"
-    say 'Repeat the request with allow_source=true to compile anyway.'
-    exit 3
+    # 1. Ceph and QEMU themselves must exist as binary packages (that is what takes hours to compile)
+    if ! emerge --pretend --usepkgonly --nodeps "$@" >"$TMP/binary-check.log" 2>&1; then
+        if [ "$ALLOW_SOURCE" = 1 ]; then say 'no binary package of Ceph / QEMU fits this node: building from source (this takes hours)'; return 0; fi
+        say 'no binary package of Ceph / QEMU fits this node, so installing would compile them (several hours). Nothing was started.'
+        sed -n '1,40p' "$TMP/binary-check.log"
+        say 'Repeat the request with allow_source=true to compile anyway.'
+        exit 3
+    fi
+    # 2. what they need and the binhost lacks (a Boost with Python bindings, say) is small: say what it is before it starts
+    if ! emerge --pretend --usepkgonly "$@" >"$TMP/binary-deps.log" 2>&1; then
+        say 'these dependencies have no binary package for this node and are compiled here (minutes, not hours):'
+        emerge --pretend --quiet "$@" 2>&1 | grep -E '^\[ebuild' | sed 's/ USE=.*//' || true
+    fi
 }
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
@@ -1376,6 +1385,7 @@ mod tests {
         // nothing may force a USE or Python target the published binary packages lack
         assert!(!u.contains("PYTHON_TARGETS"), "{u}");
         assert!(u.contains("\napp-emulation/qemu rbd\n"), "{u}");
+        assert!(u.contains("\ndev-libs/boost python\n"), "{u}");
         let stable = CephRelease {
             keyword: Keyword::Stable,
             ..c.releases[1].clone()
