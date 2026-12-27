@@ -370,9 +370,9 @@ for i in range(1, PRINTS + 1):
     rotate(landscape)
     time.sleep(3)
     before = app_stats()
+    n_before = len(log_lines("files print name="))      # counted BEFORE the guest prints: a fast job is logged at once
     pr = gexec("/bin/sh", ["-c", f"printf 'Horcrux Console print trip {i}\\n' > /tmp/p{i}.txt && lp -d Horcrux /tmp/p{i}.txt"], 60)
     check(pr.get("exit_code") == 0, f"print {i}: lp in the guest printed ({(pr.get('stderr') or '')[-100:]!r})")
-    n_before = len(log_lines("files print name="))
     got = wait_for(lambda: len(log_lines("files print name=")) > n_before, 120, 2)
     bar = ui_find(lambda n: n.get("resource-id", "").endswith(":id/print_bar"), 30)
     check(bool(got) and bar is not None, f"print {i}: the print job reaches the app and shows its notice")

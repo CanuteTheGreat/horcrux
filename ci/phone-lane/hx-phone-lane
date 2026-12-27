@@ -12,7 +12,7 @@ git --git-dir "$REPO" fetch -q origin +refs/heads/main:refs/heads/main
 sha=$(git --git-dir "$REPO" rev-parse main)
 if [ "$(cat "$STATE/lane-code.sha" 2>/dev/null)" != "$sha" ]; then
   rm -rf "$STATE/lane-code.new"; mkdir -p "$STATE/lane-code.new"
-  git --git-dir "$REPO" archive main ci/phone-lane | tar -x -C "$STATE/lane-code.new"
+  git --git-dir "$REPO" archive main ci/phone-lane ci/mobile-console-guest.sh | tar -x -C "$STATE/lane-code.new"
   rm -rf "$STATE/lane-code"; mv "$STATE/lane-code.new" "$STATE/lane-code"; echo "$sha" > "$STATE/lane-code.sha"
 fi
 exec python3 "$STATE/lane-code/ci/phone-lane/lane.py" "$@"
