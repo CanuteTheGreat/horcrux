@@ -1,10 +1,13 @@
 //! Migration of an EXISTING Horcrux installation to the Occlumency role, and the way back (milestone M3).
 //! The check is read-only. Guests are never recreated, renamed or copied: they are adopted in place.
 
+pub mod adapter;
 pub mod check;
+pub mod db;
 #[cfg(feature = "live")]
 pub mod gather;
 pub mod inventory;
+pub mod manifest;
 
 use crate::probe::Probe;
 

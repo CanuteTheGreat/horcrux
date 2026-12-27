@@ -255,3 +255,102 @@ pub fn containers() -> Vec<Guest> {
     }
     v
 }
+
+/// The node database file, opened per call (the API keeps its own connections; sqlite serialises writers).
+pub struct SqliteDb {
+    pub path: std::path::PathBuf,
+    pub probe: Probe,
+}
+
+impl SqliteDb {
+    async fn conn(&self, ro: bool) -> Result<sqlx::SqliteConnection, String> {
+        let mut o = SqliteConnectOptions::new()
+            .filename(&self.path)
+            .read_only(ro)
+            .create_if_missing(false)
+            .busy_timeout(std::time::Duration::from_secs(30))
+            .disable_statement_logging();
+        if !ro {
+            o = o.journal_mode(sqlx::sqlite::SqliteJournalMode::Wal);
+        }
+        o.connect()
+            .await
+            .map_err(|e| format!("open {}: {e}", self.path.display()))
+    }
+}
+
+impl super::db::Db for SqliteDb {
+    fn snapshot(&self, dst: &Path) -> Result<(), String> {
+        let _ = std::fs::remove_file(dst);
+        if let Some(d) = dst.parent() {
+            std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
+        }
+        let q = format!(
+            "VACUUM INTO '{}'",
+            dst.display().to_string().replace('\'', "''")
+        );
+        rt()?.block_on(async {
+            let mut c = self.conn(true).await?;
+            sqlx::query(&q)
+                .execute(&mut c)
+                .await
+                .map_err(|e| format!("snapshot: {e}"))?;
+            Ok(())
+        })
+    }
+    fn nets(&self, vm: &str) -> Result<Value, String> {
+        rt()?.block_on(async {
+            let mut c = self.conn(true).await?;
+            let r = sqlx::query("SELECT hardware FROM vms WHERE id = ?")
+                .bind(vm)
+                .fetch_optional(&mut c)
+                .await
+                .map_err(|e| e.to_string())?
+                .ok_or_else(|| format!("guest {vm} is gone"))?;
+            let hw: Value = serde_json::from_str(&r.get::<String, _>(0)).unwrap_or(Value::Null);
+            Ok(hw.get("nets").cloned().unwrap_or(Value::Array(vec![])))
+        })
+    }
+    fn set_nets(&self, vm: &str, nets: &Value) -> Result<(), String> {
+        rt()?.block_on(async {
+            let mut c = self.conn(false).await?;
+            let r = sqlx::query(
+                "UPDATE vms SET hardware = json_set(hardware, '$.nets', json(?)) WHERE id = ?",
+            )
+            .bind(nets.to_string())
+            .bind(vm)
+            .execute(&mut c)
+            .await
+            .map_err(|e| e.to_string())?;
+            if r.rows_affected() == 0 {
+                return Err(format!("guest {vm} is gone"));
+            }
+            Ok(())
+        })
+    }
+    fn guest_digest(&self) -> Result<String, String> {
+        use sha2::{Digest, Sha256};
+        rt()?.block_on(async {
+            let mut c = self.conn(true).await?;
+            let rows = sqlx::query("SELECT id, name, memory, cpus, disks FROM vms ORDER BY id")
+                .fetch_all(&mut c)
+                .await
+                .map_err(|e| e.to_string())?;
+            let mut h = Sha256::new();
+            for r in rows {
+                h.update(format!(
+                    "{}|{}|{}|{}|{}\n",
+                    r.get::<String, _>(0),
+                    r.get::<String, _>(1),
+                    r.get::<i64, _>(2),
+                    r.get::<i64, _>(3),
+                    r.get::<String, _>(4)
+                ));
+            }
+            Ok(hex::encode(h.finalize()))
+        })
+    }
+    fn inventory(&self) -> Result<Inventory, String> {
+        from_db(&self.probe, &self.path)
+    }
+}
