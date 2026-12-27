@@ -84,6 +84,11 @@ enum Commands {
         #[command(subcommand)]
         command: commands::datastore::Action,
     },
+    /// Explore the server schema and call JSON API endpoints
+    Api {
+        #[command(subcommand)]
+        command: commands::shell::Shell,
+    },
     /// Install Ceph, choose and upgrade its release
     Ceph {
         #[command(subcommand)]
@@ -1564,6 +1569,9 @@ async fn main() -> Result<()> {
     match cli.command {
         Commands::Datastore { command } => {
             commands::datastore::run(command, &api_client, &cli.output).await?
+        }
+        Commands::Api { command } => {
+            commands::shell::run(command, &api_client, &cli.output).await?
         }
         Commands::Ceph { command } => {
             commands::platform::handle_ceph(command, &api_client, &cli.output).await?

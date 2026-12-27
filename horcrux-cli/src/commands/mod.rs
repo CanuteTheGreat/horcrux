@@ -19,6 +19,7 @@ pub mod power;
 pub mod replication;
 pub mod role;
 pub mod sandbox;
+pub mod shell;
 pub mod snapshot;
 pub mod storage;
 pub mod update;

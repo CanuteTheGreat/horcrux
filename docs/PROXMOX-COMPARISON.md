@@ -14,6 +14,8 @@ The audit counted {total} functions: **{works} work, {partial} work in part, {br
 
 ## What this means today
 
+The December 22 counts are a snapshot. In a follow-up test against an installed server, the new `horcrux api` shell listed documented paths, showed usage and created, read, updated and deleted a test group. Discovery covers the paths in the server’s OpenAPI document. The shell uses Horcrux paths and credentials.
+
 - A single Horcrux host does a good part of what a Proxmox host does for VMs and containers.
 - **Backups** are whole-guest, deduplicated archives. There is no file-level restore, no encryption, no scheduled verification or cleanup, no copy to a second site, and no separate backup server.
 - **Clustering**: joining nodes and live migration work. HA restart of a guest worked (38 s after a hard node kill) only when its disk sat at the same path on every node (shared storage); with the default per-node storage ids it failed in 3 of 3 tries. ZFS replication copies the dataset only, not the guest configuration.

@@ -11,6 +11,10 @@ pub struct ApiClient {
 }
 
 impl ApiClient {
+    pub(crate) async fn execute(&self, req: reqwest::Request) -> Result<reqwest::Response> {
+        Ok(self.client.execute(req).await?)
+    }
+
     /// The server speaks HTTPS with a certificate from its own local CA by
     /// default. `ca_cert` (a PEM file, e.g. the node's
     /// `/etc/horcrux/ssl/ca.pem` or the download from `/api/tls/ca.pem`)
@@ -76,7 +80,11 @@ impl ApiClient {
     }
 
     /// Build request with authentication header
-    async fn build_request(&self, method: reqwest::Method, path: &str) -> reqwest::RequestBuilder {
+    pub(crate) async fn build_request(
+        &self,
+        method: reqwest::Method,
+        path: &str,
+    ) -> reqwest::RequestBuilder {
         let url = format!("{}{}", self.base_url, path);
         let mut request = self.client.request(method, &url);
 

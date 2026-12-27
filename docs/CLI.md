@@ -71,6 +71,25 @@ horcrux vm list
 See [SERVICE-ACCOUNTS.md](SERVICE-ACCOUNTS.md). A key given this way wins over a stored login token.
 
 ## Command Reference
+### API shell
+
+Use the same server, CA and login or service key as other CLI commands.
+Discovery reads the selected server's OpenAPI YAML. It lists documented
+paths only. You can still call other JSON endpoints by their full API path.
+
+```bash
+horcrux api ls /api/vms
+horcrux api usage /api/vms/101
+horcrux api get '/api/vms'
+horcrux api create /api/groups --data '{"name":"example","comment":"Initial"}'
+printf '%s' '{"comment":"Updated"}' | horcrux api set /api/groups/example --data -
+horcrux api delete /api/groups/example
+```
+
+Create sends POST and set sends PUT. Both default to an empty JSON object.
+Use `--data -` for sensitive input so the payload stays out of the command
+line. A successful empty response prints nothing. HTTP errors exit nonzero.
+
 
 ### Virtual Machines (`vm`)
 
