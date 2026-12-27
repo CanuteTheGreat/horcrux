@@ -173,6 +173,8 @@ def define(args):
         st = hx(ns[0], "GET", "/ceph/releases")["body"]
         m.check("hx1-installed-release", st.get("installed_major") == major and st.get("pinned") == major, json.dumps(st)[:300])
 
+        # small test guests: an OSD aims at 4 GiB of cache by default and would starve the node
+        ns[0].succeed("ceph config set osd osd_memory_target 1073741824", timeout=60)
         m.phase("hx2 and hx3 join")
         for n in ns[1:]:
             r = hx(n, "POST", "/ceph/install", {"release": str(major), "bootstrap": {
