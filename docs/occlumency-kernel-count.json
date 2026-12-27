@@ -1,7 +1,7 @@
 {
  "kernel": "6.18.71",
- "builtin_code_lines": 1049974,
- "builtin_files": 1725,
+ "builtin_code_lines": 1050187,
+ "builtin_files": 1726,
  "module_code_lines": 30619,
  "config_options": 995,
  "fragment_lines": 73
