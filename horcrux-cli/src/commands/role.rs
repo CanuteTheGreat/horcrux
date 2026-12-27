@@ -5,6 +5,9 @@
 use anyhow::{bail, Context, Result};
 use clap::Subcommand;
 use horcrux_convert::engine::{Engine, EngineError};
+use horcrux_convert::migrate::adapter::{Migrate, Unmigrate};
+use horcrux_convert::migrate::db::{Db, ManifestOnly};
+use horcrux_convert::migrate::{gather, manifest};
 use horcrux_convert::occlumency::{FreshInstall, Recorder, Sh};
 use horcrux_convert::plan::{self, Verdict};
 use horcrux_convert::preflight::DeviceClass;
@@ -79,6 +82,28 @@ pub enum MigrateCommands {
         db: PathBuf,
         #[arg(long, hide = true, default_value = "/")]
         root: PathBuf,
+    },
+    /// Adopt the guests of this installed machine as domains (labels: --label guest=class; default untrusted). Needs a GO from `check`. Never reboots, never stops a guest.
+    Start {
+        /// guest=class, class is work, personal, vault or untrusted. A guest without one becomes untrusted (red).
+        #[arg(long = "label")]
+        label: Vec<String>,
+        /// Keep this guest an ordinary server workload (not adopted)
+        #[arg(long = "keep-server")]
+        keep_server: Vec<String>,
+        #[command(flatten)]
+        opts: RoleOpts,
+    },
+    /// Continue after a power cut or a stopped run
+    Resume { id: Option<String> },
+    /// Stop and undo a run that is not finished yet
+    Rollback { id: Option<String> },
+    /// The way back: guests become ordinary guests again, changes made since are kept
+    Back,
+    /// Where the migration stands
+    Status {
+        #[arg(long)]
+        json: bool,
     },
 }
 
@@ -284,7 +309,7 @@ fn finish(r: Result<state::State, EngineError>, id: &str) -> Result<()> {
 }
 
 fn migrate(cmd: &MigrateCommands) -> Result<()> {
-    use horcrux_convert::migrate::{check, gather, inventory::Inventory};
+    use horcrux_convert::migrate::{check, inventory::Inventory};
     match cmd {
         MigrateCommands::Check {
             json,
@@ -313,5 +338,135 @@ fn migrate(cmd: &MigrateCommands) -> Result<()> {
             }
             Ok(())
         }
+        MigrateCommands::Start {
+            label,
+            keep_server,
+            opts,
+        } => {
+            let p = Probe::real();
+            let cfg = config_from(opts, &p)?;
+            let (e, inv_choices) = {
+                let db = gather::SqliteDb {
+                    path: gather::DB_PATH.into(),
+                    probe: Probe::real(),
+                };
+                let inv = db.inventory().map_err(|e| anyhow::anyhow!(e))?;
+                let ch =
+                    manifest::choices(&inv, label, keep_server).map_err(|e| anyhow::anyhow!(e))?;
+                (
+                    Migrate::new("/", Sh, db, ManifestOnly, inv, ch.clone(), cfg),
+                    ch,
+                )
+            };
+            let mut eng = Engine::new(state_dir(&p), e, p);
+            let r = eng.plan()?;
+            for c in &r.changes {
+                println!("  {} {}: {}", c.kind, c.target, c.detail);
+            }
+            if r.verdict == Verdict::NoGo {
+                eprintln!("NO-GO: nothing was changed. Run `horcrux role migrate check` for the reasons in plain words.");
+                std::process::exit(2);
+            }
+            // the owner's choices are kept with the run: a resume after a power cut must not turn them into the defaults
+            let dir = state::dir_for(&state_dir(&Probe::real()), &r.id);
+            std::fs::write(
+                dir.join("choices.json"),
+                serde_json::to_vec_pretty(&inv_choices)?,
+            )?;
+            finish(eng.apply(&r.id), &r.id)
+        }
+        MigrateCommands::Resume { id } => {
+            let (mut eng, id) = migrate_engine(id)?;
+            finish(eng.resume(&id), &id)
+        }
+        MigrateCommands::Rollback { id } => {
+            let (mut eng, id) = migrate_engine(id)?;
+            let st = eng.rollback(&id).context("rollback")?;
+            println!("{}: {:?}", st.id, st.phase);
+            Ok(())
+        }
+        MigrateCommands::Back => {
+            let p = Probe::real();
+            let db = gather::SqliteDb {
+                path: gather::DB_PATH.into(),
+                probe: Probe::real(),
+            };
+            let mut eng = Engine::new(state_dir(&p), Unmigrate::new("/", Sh, db, ManifestOnly), p);
+            let r = eng.plan()?;
+            for c in &r.changes {
+                println!("  {} {}: {}", c.kind, c.target, c.detail);
+            }
+            if r.verdict == Verdict::NoGo {
+                eprintln!("NO-GO: {}", r.blockers.join("; "));
+                std::process::exit(2);
+            }
+            finish(eng.apply(&r.id), &r.id)
+        }
+        MigrateCommands::Status { json } => {
+            let p = Probe::real();
+            match manifest::load(&p) {
+                None => {
+                    if *json {
+                        return print_json(&serde_json::json!({"phase": "none"}));
+                    }
+                    println!("This machine has not been migrated.");
+                }
+                Some(Err(e)) => bail!(e),
+                Some(Ok(m)) => {
+                    if *json {
+                        return print_json(&m);
+                    }
+                    println!("migration {}: {}", m.id, m.phase);
+                    for g in &m.guests {
+                        println!(
+                            "  {} ({}): {} {}{}",
+                            g.name,
+                            g.id,
+                            g.becomes,
+                            g.text,
+                            if g.adopted { " [adopted]" } else { "" }
+                        );
+                    }
+                }
+            }
+            Ok(())
+        }
     }
+}
+
+type MigrateEngine = Engine<Migrate<Sh, gather::SqliteDb, ManifestOnly>>;
+
+fn migrate_engine(id: &Option<String>) -> Result<(MigrateEngine, String)> {
+    let p = Probe::real();
+    let id = pick(&p, id)?;
+    let db = gather::SqliteDb {
+        path: gather::DB_PATH.into(),
+        probe: Probe::real(),
+    };
+    let inv = db.inventory().map_err(|e| anyhow::anyhow!(e))?;
+    // the choices were saved in the manifest by the first run; resume and rollback do not re-read them
+    let saved = state::dir_for(&state_dir(&p), &id).join("choices.json");
+    let ch: Vec<manifest::Choice> =
+        serde_json::from_str(&std::fs::read_to_string(&saved).with_context(|| {
+            format!(
+                "{}: this run did not start with `role migrate start`",
+                saved.display()
+            )
+        })?)?;
+    let cfg = config_from(
+        &RoleOpts {
+            claim: vec!["net".into(), "usb".into(), "audio".into()],
+            host_owned: vec![],
+            accept_network_loss: false,
+        },
+        &p,
+    )?;
+    Ok((
+        Engine::new(
+            state_dir(&p),
+            Migrate::new("/", Sh, db, ManifestOnly, inv, ch, cfg),
+            p,
+        ),
+        id,
+    ))
 }
