@@ -1,0 +1,32 @@
+[package]
+name = "horcrux-netvm"
+description = "Occlumency net service VM (docs/NETVM.md): zone bridges, supervisor with restart policy, QEMU arguments, nft tables, and the update proxy whose signatures are checked on the host"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+toml = { workspace = true }
+thiserror = { workspace = true }
+ring = { workspace = true }
+base64 = { workspace = true }
+hex = { workspace = true }
+libc = "0.2"
+tokio = { workspace = true, optional = true }
+horcrux-vm = { path = "../horcrux-vm", optional = true }
+
+[features]
+default = []
+# the supervisor daemon (starts the net VM through horcrux-vm's unprivileged launcher); the CLI and the API do not need it
+supervisor = ["dep:horcrux-vm", "dep:tokio"]
+
+[[bin]]
+name = "horcrux-netvmd"
+path = "src/bin/horcrux-netvmd.rs"
+required-features = ["supervisor"]
+
+[dev-dependencies]
+tempfile = { workspace = true }

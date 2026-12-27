@@ -1,0 +1,17 @@
+#!/sbin/openrc-run
+# Horcrux Occlumency net service VM supervisor (docs/NETVM.md). Does nothing on a host with no /etc/horcrux/occlumency/netvm.toml.
+description="Horcrux net service VM supervisor (restarts the net VM, keeps its failure away from the host and the domains)"
+command="/usr/bin/horcrux"
+command_args="netvm run"
+command_background=true
+pidfile="/run/horcrux-netvm.pid"
+# a package upgrade or a restart of this service must NOT stop the net VM (domains would lose their network): the VM runs in its own cgroup
+# (vm::scope) and is adopted by the next supervisor. Stop it explicitly with `horcrux netvm stop`.
+depend() {
+	need localmount
+	after horcrux-occlumency
+	before horcrux-api
+}
+start_pre() {
+	[ -f /etc/horcrux/occlumency/netvm.toml ] || { einfo "no /etc/horcrux/occlumency/netvm.toml: nothing to supervise"; return 0; }
+}

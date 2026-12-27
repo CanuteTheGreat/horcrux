@@ -461,6 +461,13 @@ fn device(n: &mut Needs, v: &str) {
                 )),
             }
         }
+        // vsock to the host (the net VM's update channel): QEMU opens /dev/vhost-vsock itself, so the VM's account needs it
+        "vhost-vsock-pci" | "vhost-vsock-device" | "vhost-vsock-ccw"
+            if opt(&o, "vhostfd").is_none() =>
+        {
+            n.devices
+                .push((PathBuf::from("/dev/vhost-vsock"), Access::Rw));
+        }
         "vfio-ap" | "vfio-ccw" | "vfio-platform" => n
             .blockers
             .push(format!("{ty} devices are not supported unprivileged")),
@@ -1309,6 +1316,16 @@ mod tests {
         assert!(n
             .chains
             .contains(&PathBuf::from("/var/lib/horcrux/vms/a.qcow2")));
+    }
+
+    #[test]
+    fn a_vhost_vsock_device_needs_the_vhost_vsock_node() {
+        let n = scan(&a(&["-device", "vhost-vsock-pci,guest-cid=10"]));
+        assert!(n.blockers.is_empty());
+        assert_eq!(
+            n.devices,
+            vec![(PathBuf::from("/dev/vhost-vsock"), Access::Rw)]
+        );
     }
 
     #[test]

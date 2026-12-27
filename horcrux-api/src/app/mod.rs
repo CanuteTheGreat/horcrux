@@ -698,6 +698,7 @@ pub async fn run() -> anyhow::Result<()> {
         .merge(api::vm_hw::routes())
         .merge(api::vm_guest_exec::routes())
         .merge(api::vm_isolation::routes())
+        .merge(api::netvm::routes())
         .merge(api::gaming::routes())
         .merge(api::remote_play::routes(&state))
         .merge(api::vm_devices::routes())

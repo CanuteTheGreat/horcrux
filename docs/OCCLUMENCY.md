@@ -6,8 +6,10 @@ choose it pays nothing and nothing of it is loaded.
 
 **What M1 is, and is not.** M1 is the host side only: a hardened kernel fragment, devices claimed by `vfio-pci` before any host driver
 loads, a role option in the installer, `horcrux role`, a read-only card in the web UI, boot-environment integration and a nested-KVM
-CI gate. There are **no service VMs yet** (the net/USB/audio VMs, domains and the policy engine are M2 and later). So a claimed NIC
-leaves the host with no network at all; that is why NICs are claimed only when the owner says so (`accept_network_loss`). The statement
+CI gate. The role itself starts **no service VMs** (the domains and the policy engine are other M2 lanes). So a claimed NIC
+leaves the host with no network at all unless the owner also sets up the net VM (below); that is why NICs are claimed only when the owner says so
+(`accept_network_loss`). The net service VM is a separate opt-in, written in M2 and tested only in nested KVM: [NETVM.md](NETVM.md). The USB and audio
+service VMs do not exist yet. The statement
 the UI shows next to the role is the honest one: **isolation: KVM, host kernel in TCB**. No independent review has happened.
 
 ## Packages (Portage, from the overlay; nothing is hand-copied)

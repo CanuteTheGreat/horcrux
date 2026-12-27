@@ -9,6 +9,9 @@ on:
   push:
     branches: [main, 'occlumency-*']
     paths:
+      - 'tools/netvm/**'
+      - 'crates/horcrux-netvm/**'
+      - 'gentoo/sys-apps/horcrux-netvm/**'
       - 'tools/kernel/**'
       - 'gentoo/sys-kernel/horcrux-occlumency-kconfig/**'
       - 'gentoo/sys-apps/horcrux-occlumency/files/vfio-claim'
@@ -73,6 +76,13 @@ jobs:
           cat "$OUT/fragment-check.txt" 2>/dev/null || true
           for f in "$OUT"/boot-*.log.json; do [ -f "$f" ] && { echo "== $f"; head -c 3000 "$f"; }; done
           for f in "$OUT"/boot-*.log; do [ -f "$f" ] && { echo "== tail $f"; tail -c 2000 "$f" | tr -d '\r'; }; done
+      - name: Hand the host kernel to the net VM job
+        run: mkdir -p /tmp/hk && cp "$OUT/bzImage" /tmp/hk/bzImage
+      - uses: actions/upload-artifact@v3
+        with:
+          name: host-kernel
+          retention-days: 1
+          path: /tmp/hk/bzImage
       - uses: actions/upload-artifact@v3
         if: always()
         with:
@@ -84,6 +94,60 @@ jobs:
             /tmp/occ-kernel/config
             /tmp/occ-kernel/boot-*.log
             /tmp/occ-kernel/boot-*.log.json
+      - name: Job stall guard report
+        if: always()
+        run: bash "$GITHUB_WORKSPACE/ci/job-stall-guard.sh" report
+
+  netvm:
+    name: net VM in nested KVM (domains online through it, hostile net VM contained, signed updates only)
+    needs: kernel
+    runs-on: kvm-x86_64
+    container: catthehacker/ubuntu:act-26.04
+    timeout-minutes: 240  # no fixed clock short of the runner's limit; the stall guard ends a job with no progress
+    env:
+      W: /tmp/occ-netvm
+      CARGO_BUILD_JOBS: "4"
+      JOBS: "4"
+    steps:
+      - uses: actions/checkout@v4
+      - name: Job stall guard (no output, CPU or file change for 45 min ends the job, naming the last step)
+        run: bash "$GITHUB_WORKSPACE/ci/job-stall-guard.sh" start
+        env:
+          JOB_STALL_MIN: "45"
+      - name: Install Rust toolchain
+        run: bash ci/install-rust.sh
+      - name: Ubuntu mirror failover (build-cache hub)
+        run: |
+          f=$(mktemp); if [ -n '${{ vars.RW_CACHE_PIN }}' ] && [ -n '${{ vars.RW_CACHE_HUB_HTTPS }}' ] && curl -fsS -m 10 -k --pinnedpubkey '${{ vars.RW_CACHE_PIN }}' -o "$f" 'https://${{ vars.RW_CACHE_HUB_HTTPS }}/ci/apt-mirror.sh'; then sh "$f" || true; else echo "rw-apt-mirror: hub script not fetched (unverified), skipped"; fi; rm -f "$f"
+      - name: Host deps
+        run: |
+          export DEBIAN_FRONTEND=noninteractive
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends build-essential flex bison bc libssl-dev libelf-dev xz-utils curl ca-certificates cloc python3 busybox-static nftables file cpio gzip gnupg debootstrap e2fsprogs qemu-system-x86 qemu-utils clang libvirt-dev libpam0g-dev >/dev/null
+          ls -l /dev/kvm || { echo "::error::no /dev/kvm: the nested net VM test needs KVM"; exit 1; }
+      - uses: actions/download-artifact@v3
+        with:
+          name: host-kernel
+          path: /tmp/hk
+      - name: Unit tests of the net VM crate (parsers, state machine, update proxy, real nft syntax check when allowed)
+        run: cargo test -p horcrux-netvm --features supervisor
+      - name: Build the horcrux CLI
+        run: cargo build -p horcrux-cli
+      - name: Nested test (L0 -> L1 = the hardened host kernel -> L2 net VM, hostile net VMs and domains)
+        run: bash tools/netvm/ci-run.sh "$W" /tmp/hk/bzImage "$GITHUB_WORKSPACE/target/debug/horcrux"
+      - name: Evidence (always)
+        if: always()
+        run: |
+          [ -f "$W/result/result.json" ] && python3 -c "import json;d=json.load(open('$W/result/result.json'));print('ok' if d['ok'] else 'FAILED', d['secs'],'s');[print(('PASS ' if c['ok'] else 'FAIL ')+c['name'], c['detail'] if not c['ok'] else '') for c in d['checks']]" || true
+          tail -c 6000 "$W/result/l1-serial.log" 2>/dev/null | tr -d '\r' || true
+      - uses: actions/upload-artifact@v3
+        if: always()
+        with:
+          name: netvm-report
+          retention-days: 7
+          path: |
+            /tmp/occ-netvm/result/result.json
+            /tmp/occ-netvm/result/l1-serial.log
       - name: Job stall guard report
         if: always()
         run: bash "$GITHUB_WORKSPACE/ci/job-stall-guard.sh" report

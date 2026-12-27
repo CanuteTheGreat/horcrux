@@ -119,6 +119,11 @@ enum Commands {
         #[command(subcommand)]
         command: commands::policy::PolicyCommands,
     },
+    /// The Occlumency net service VM on this host: status, restart, update proxy (opt-in; docs/NETVM.md)
+    Netvm {
+        #[command(subcommand)]
+        command: commands::netvm::NetvmCommands,
+    },
     /// Save state on host shutdown / resume on boot (Hyper-V style)
     Power {
         #[command(subcommand)]
@@ -1517,6 +1522,10 @@ async fn main() -> Result<()> {
     if let Commands::Policy { command } = &cli.command {
         return commands::policy::run(command);
     }
+    // `netvm` works on this machine only, like `role`
+    if let Commands::Netvm { command } = &cli.command {
+        return commands::netvm::run(command);
+    }
 
     // Host-local commands: root on the node, no API and no login.
     match &cli.command {
@@ -1598,6 +1607,7 @@ async fn main() -> Result<()> {
         Commands::Versions => commands::platform::handle_versions(&api_client, &cli.output).await?,
         Commands::Role { .. } => unreachable!("handled before the API client is built"),
         Commands::Policy { .. } => unreachable!("handled before the API client is built"),
+        Commands::Netvm { .. } => unreachable!("handled before the API client is built"),
         Commands::Power { command } => {
             commands::power::handle_power_command(command, &api_client, &cli.output).await?
         }

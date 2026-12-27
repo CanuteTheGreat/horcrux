@@ -11,6 +11,7 @@ tokio = { version = "1.41", features = ["full"] }
 reqwest = { version = "0.12", features = ["json", "rustls-tls"], default-features = false }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
+libc = "0.2"
 serde_yaml = "0.9"
 toml = "0.8"
 anyhow = "1.0"
@@ -25,6 +26,7 @@ urlencoding = "2.1"
 base64 = "0.22"
 horcrux-convert = { path = "../crates/horcrux-convert", features = ["live"] }
 horcrux-policy = { path = "../crates/horcrux-policy" }
+horcrux-netvm = { path = "../crates/horcrux-netvm", features = ["supervisor"] }
 
 [[bin]]
 name = "horcrux"

@@ -3224,6 +3224,7 @@ dependencies = [
  "horcrux-k8s",
  "horcrux-monitoring",
  "horcrux-nas",
+ "horcrux-netvm",
  "horcrux-policy",
  "horcrux-sdn",
  "horcrux-storage",
@@ -3361,8 +3362,10 @@ dependencies = [
  "dialoguer",
  "horcrux-common",
  "horcrux-convert",
+ "horcrux-netvm",
  "horcrux-policy",
  "indicatif",
+ "libc",
  "reqwest",
  "rpassword",
  "serde",
@@ -3665,6 +3668,23 @@ dependencies = [
  "tokio",
  "tracing",
  "uuid",
+]
+
+[[package]]
+name = "horcrux-netvm"
+version = "0.2.0-dev"
+dependencies = [
+ "base64 0.22.1",
+ "hex",
+ "horcrux-vm",
+ "libc",
+ "ring",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 1.0.69",
+ "tokio",
+ "toml 0.8.23",
 ]
 
 [[package]]

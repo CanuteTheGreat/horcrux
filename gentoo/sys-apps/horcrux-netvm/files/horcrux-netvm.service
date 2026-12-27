@@ -1,0 +1,30 @@
+[Unit]
+Description=Horcrux net service VM supervisor
+Documentation=https://github.com/CanuteTheGreat/horcrux/blob/main/docs/NETVM.md
+ConditionPathExists=/etc/horcrux/occlumency/netvm.toml
+After=local-fs.target horcrux-occlumency.service
+Before=horcrux-api.service
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/horcrux netvm run
+Restart=on-failure
+RestartSec=2
+# the net VM itself is a separate cgroup scope (vm::scope): stopping or upgrading this unit leaves it running; it is adopted at the next start
+KillMode=process
+# Why each privilege (docs/NETVM.md "Privileges"): it creates bridges and taps (CAP_NET_ADMIN), loads two nftables tables (CAP_NET_ADMIN), binds the vsock
+# update listener (no capability), and starts QEMU through the unprivileged launcher, which needs to switch to the VM's own account (CAP_SETUID, CAP_SETGID),
+# set ACLs on the files that account may use (CAP_FOWNER, CAP_DAC_OVERRIDE: the files belong to root and other accounts), and chown a tap to that account
+# (CAP_NET_ADMIN). It never loads modules, never mounts, never ptraces, and cannot reach the network (the host has none).
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_SETUID CAP_SETGID CAP_SETPCAP CAP_FOWNER CAP_DAC_OVERRIDE CAP_SYS_RESOURCE CAP_KILL
+NoNewPrivileges=no
+ProtectHome=yes
+PrivateTmp=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectClock=yes
+RestrictAddressFamilies=AF_UNIX AF_NETLINK AF_VSOCK
+LockPersonality=yes
+
+[Install]
+WantedBy=multi-user.target
