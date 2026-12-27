@@ -219,30 +219,82 @@ def failure_evidence(tag):
     shot(f"mask-diag-{tag}")
 
 
+def anr_dialog_up():
+    """A "... isn't responding" dialog (run 18285: com.android.systemui, again and again on a starved emulator) takes
+    the window focus: keys typed meanwhile go to the dialog, not to the field. A user taps Wait; so does the test."""
+    win = adb("shell", "dumpsys", "window")
+    if not any("Application Not Responding" in l for l in win.splitlines() if "mCurrentFocus" in l):
+        return False
+    for n in dump():
+        if n.get("text") == "Wait" and n.get("package") == "android":
+            tap(n)
+    time.sleep(2)
+    return True
+
+
+def field_has_focus(limit):
+    """True once no error dialog holds the focus and the keyboard is connected to the password field."""
+    end = time.time() + limit
+    last_tap = time.time()
+    while time.time() < end:
+        if anr_dialog_up():
+            last_tap = 0
+            continue
+        if ime_ready():
+            return True
+        if time.time() - last_tap > 10:
+            n = find("password")
+            if n is not None:
+                tap(n)
+            last_tap = time.time()
+        time.sleep(1)
+    return False
+
+
 def type_secret():
+    """Type the secret into a field that has the focus; a partly filled field is waited for, never retyped.
+    Returns (node, disturbed): disturbed when an error dialog took the focus while typing."""
     adb("shell", "input", "text", SECRET.replace("!", r"\!"))
     end = time.time() + 30
     node = pw
     while time.time() < end:
+        if anr_dialog_up():
+            return find("password"), True
         node = find("password")
         if len(node.get("text", "")) >= len(SECRET) and secure_flag() is not False:
             break
         time.sleep(2)
-    return node
+    return node, False
 
 
-ime_up = wait_ime(60)
-if not ime_up:
-    print("DEBUG the keyboard did not connect to the password field in 60 s: tapping the field again", flush=True)
-    tap(pw)
-    ime_up = wait_ime(30)
-pw = type_secret()
-if pw.get("text", "") in ("", "Password"):
-    print("DEBUG nothing arrived in the field (text is its hint): tapping it again and typing once more", flush=True)
-    failure_evidence("nothing-arrived")
-    tap(find("password"))
-    wait_ime(60)
-    pw = type_secret()
+def clear_field():
+    adb("shell", "input", "keyevent", "KEYCODE_MOVE_END")
+    for _ in range(len(SECRET) + 5):
+        adb("shell", "input", "keyevent", "KEYCODE_DEL")
+
+
+# Time-boxed, not attempt-counted: keys are only typed while the field really holds the focus; when a dialog stole
+# the focus while typing, the half-typed text is cleared and the secret typed again once the focus is back.
+deadline = time.time() + 300
+while True:
+    ok_focus = field_has_focus(60)
+    if not ok_focus:
+        print("DEBUG the keyboard is not connected to the password field after 60 s", flush=True)
+        failure_evidence("no-focus")
+    pw, disturbed = type_secret()
+    if not disturbed and (len(pw.get("text", "")) >= len(SECRET) or time.time() > deadline):
+        break
+    if disturbed:
+        print("DEBUG an error dialog took the focus while typing: back on the field, clearing it, typing again", flush=True)
+        field_has_focus(60)
+        clear_field()
+    elif pw.get("text", "") in ("", "Password"):
+        print("DEBUG nothing arrived in the field (text is its hint)", flush=True)
+        failure_evidence("nothing-arrived")
+    else:
+        break  # partly filled without a dialog: reported below, never papered over
+    if time.time() > deadline:
+        break
 if len(pw.get("text", "")) < len(SECRET):
     failure_evidence("short")
 shown = pw.get("text", "")
