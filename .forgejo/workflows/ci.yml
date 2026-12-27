@@ -518,7 +518,7 @@ jobs:
       - name: Build horcrux-api server (for integration tests)
         run: |
           bash "$GITHUB_WORKSPACE/ci/mem-probe.sh" mark "Build horcrux-api server (for integration tests)"
-          cargo build --all-features -p horcrux-api --bin horcrux-api -p horcrux-relay --bin horcrux-relay
+          cargo build --all-features -p horcrux-api --bin horcrux-api -p horcrux-relay --bin horcrux-relay -p horcrux-cli --bin horcrux
 
       - name: Build the integration-test binaries (it, nightly_realistic_tests)
         run: |
@@ -529,6 +529,7 @@ jobs:
           mkdir -p hxbins-api
           cp target/debug/horcrux-api hxbins-api/horcrux-api
           cp target/debug/horcrux-relay hxbins-api/horcrux-relay
+          cp target/debug/horcrux hxbins-api/horcrux
           python3 ci/hx-bins.py collect hxbins-api api /tmp/api-tests.json
           ls -l hxbins-api | head -20; du -sh hxbins-api
       - name: Publish the binaries for the Test shards (hx-bins-api)
@@ -931,6 +932,7 @@ jobs:
           mkdir -p target/debug
           cp hxbins-api/horcrux-api target/debug/horcrux-api
           cp hxbins-api/horcrux-relay target/debug/horcrux-relay
+          cp hxbins-api/horcrux target/debug/horcrux
           test -x target/debug/horcrux-api && ls -l target/debug/horcrux-api
           test -x target/debug/horcrux-relay && ls -l target/debug/horcrux-relay
       - name: Verify Docker access (container tests use the real daemon)
