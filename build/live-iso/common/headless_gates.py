@@ -168,7 +168,7 @@ def portage_group_script(user):
             "[ ! -e /var/lib/horcrux/firstboot-done ] && pgrep -f '[h]orcrux-firstboot' >/dev/null && echo FIRSTBOOT-RUNNING; echo PG-DONE")
 
 
-def portage_group_verdict(o):
+def portage_group_verdict(o, offline=False):
     """(ok, info): the user is in portage, equery lists portage, eix answers from a readable cache (and finds portage once the tree is synced)"""
     o = (o or "").replace("\r", "")
     m = re.search(r"(?m)^GROUPS (.*)$", o)
@@ -178,6 +178,8 @@ def portage_group_verdict(o):
     denied = re.search(r"(?i)permission denied|cannot open database|did you forget to create it", o)
     eq_ok = bool(eq_rc and eq_rc.group(1) == "0" and re.search(r"(?m)^EQ sys-apps/portage-\d", o))
     synced = "TREE-SYNCED" in o and "FIRSTBOOT-RUNNING" not in o      # a sync still in progress is not judged on eix's results yet
+    if offline:
+        synced = False     # an install without a network (--packages offline, the guest cannot reach the internet) never gets a tree: eix must answer from a valid cache, nothing more
     eix_found = bool(re.search(r"(?m)^EIX .*\bsys-apps/portage\b", o))
     # with the image's empty tree eix answers "No matches found" (exit 1) from a valid cache; once the tree is synced it must find portage
     eix_ok = bool(eix_rc) and not denied and (eix_found if synced else eix_rc.group(1) in ("0", "1"))
@@ -191,7 +193,7 @@ def portage_group_verdict(o):
     return ok, (info + " | " + re.sub(r"\s+", " ", o.strip())[-240:])[:420]
 
 
-def portage_group_gate(sh, step, user, wait=0):
+def portage_group_gate(sh, step, user, wait=0, offline=False):
     """the installer-created administrator is in the portage group and runs equery and eix itself without permission errors
     (owner 2026-11-17). `wait`: at most this many seconds for a RUNNING first-boot tree sync + eix index (horcrux-firstboot), so eix is
     checked against the real tree where the guest gets one; no first-boot sync running = check at once."""
@@ -199,7 +201,7 @@ def portage_group_gate(sh, step, user, wait=0):
     lost = 0
     while True:
         rc, o = sh(portage_group_script(user))
-        ok, info = portage_group_verdict(o)
+        ok, info = portage_group_verdict(o, offline)
         # sshd of a 2-vCPU guest that is busy with the first-boot sync can miss the banner timeout (nightly 14701 xfce 3/5 + 4/5: "Connection timed out
         # during banner exchange" right after the previous ssh step passed): that is no verdict on the portage group, ask again (up to 8 times, 20 s apart)
         if "PG-DONE" not in (o or "") and re.search(r"banner exchange|Connection (timed out|refused|reset|closed)|ssh_exchange_identification", o or "") and lost < 8:

@@ -122,6 +122,13 @@ class Gate(unittest.TestCase):
     def test_good(self):
         self.assertTrue(HG.portage_group_verdict(self.GOOD)[0])
 
+    def test_offline_install_needs_no_tree(self):
+        """a guest without internet never syncs a tree: eix answering 'No matches' from a valid cache is the expected state there, and only there"""
+        o = self.GOOD.replace("EIX-RC=0", "EIX-RC=1").replace("EIX [I] sys-apps/portage (3.0.83-r1@11/17/2026): The package management system", "EIX No matches found")
+        self.assertFalse(HG.portage_group_verdict(o)[0])
+        self.assertTrue(HG.portage_group_verdict(o, offline=True)[0])
+        self.assertFalse(HG.portage_group_verdict(o.replace("PG-DONE", ""), offline=True)[0])
+
     def test_unreadable_portage_config_fails(self):
         # an administrator that cannot read a file under /etc/portage (0600 root, 0700 directory) is the failure this catches
         bad = self.GOOD.replace("CFG-BAD 0", "CFG-BAD 1\nCFG-UNREADABLE /etc/portage/package.use/horcrux-gnome")
