@@ -48,12 +48,13 @@ def define(args):
         keys[name] = key
         nodes.append(NodeSpec(name=name, mem=mem + (1024 if i == 1 else 0), cpus=2, iso=iso, iso_media="usb", firmware="uefi",
                               disks=[Disk("24G"), Disk("12G")], extra_drives=[(answers, "usb")],
-                              nics=[Nic("user", forwards={"ssh": 22, "web": 8006}), Nic("ceph", mac=f"52:54:00:0c:00:0{i}")],
+                              nics=[Nic("user", forwards={"ssh": 22, "web": 8006, "web443": 443}), Nic("ceph", mac=f"52:54:00:0c:00:0{i}")],
                               ssh_key=key, console="none", boot_timeout=600, cpu="host"))
 
     def run(m):
         ns = [getattr(m, x) for x in NAMES]
         ip = {n.name: f"{NET}.1{i}" for i, n in enumerate(ns, 1)}
+        port = {}
 
         m.phase("install three nodes")
         for n in ns:
@@ -91,7 +92,17 @@ def define(args):
                 n.stop_unit("horcrux-api")
                 n.succeed("install -m755 /tmp/horcrux-api.new /usr/bin/horcrux-api")
                 n.start_unit("horcrux-api")
-                n.wait_until(lambda n=n: n.http("web", "/api/health")[0] == 200, 900, 5, "api health")
+                # a fresh install answers on 443, an upgraded one keeps 8006: use whichever the manager really serves
+                def up(n=n):
+                    for lbl, prt in (("web443", 443), ("web", 8006)):
+                        try:
+                            if n.http(lbl, "/api/health")[0] == 200:
+                                port[n.name] = prt
+                                return True
+                        except Exception:  # noqa: BLE001
+                            pass
+                    return False
+                n.wait_until(up, 900, 5, "api health")
             for a in ns:
                 for b in ns:
                     if a is not b:
@@ -107,9 +118,10 @@ def define(args):
             shutil.rmtree(d, ignore_errors=True)
 
         env = f"HX_USER=hxadmin HX_PASS='{PW}' "
+        m.note("manager-ports", True, json.dumps(port))
 
         def hx(n, method, path, body=None, ok=True, timeout=300):
-            c = f"{env}python3 /root/hx_node.py api {method} {path}" + (f" '{json.dumps(body)}'" if body is not None else "")
+            c = f"{env}HX_API=https://127.0.0.1:{port[n.name]} python3 /root/hx_node.py api {method} {path}" + (f" '{json.dumps(body)}'" if body is not None else "")
             r = json.loads(n.succeed(c, timeout=timeout).strip().splitlines()[-1])
             if ok and r["status"] >= 300:
                 raise AssertionError(f"{n.name} {method} {path}: {r}")
@@ -164,7 +176,7 @@ def define(args):
         m.phase("hx2 and hx3 join")
         for n in ns[1:]:
             r = hx(n, "POST", "/ceph/install", {"release": str(major), "bootstrap": {
-                "mode": "join", "peer": f"{ip['hx1']}:8006", "username": "hxadmin", "password": PW, "mon_ip": ip[n.name]}})
+                "mode": "join", "peer": f"{ip['hx1']}:{port['hx1']}", "username": "hxadmin", "password": PW, "mon_ip": ip[n.name]}})
             t, log = task(n, r["body"]["upid"], 14400)
             m.check(f"{n.name}-join-task-ok", t.get("exitstatus") == "OK", str(t) + "\n" + json.dumps(log)[-1500:])
 
@@ -205,7 +217,7 @@ def define(args):
         r = hx(ns[0], "POST", "/cluster/create", {"name": "hxceph", "address": ip["hx1"]}, ok=False)
         m.check("cluster-created", r["status"] in (200, 201), json.dumps(r)[:300])
         for n in ns[1:]:
-            r = hx(n, "POST", "/cluster/join", {"peer": ip["hx1"], "username": "hxadmin", "password": PW, "address": ip[n.name]}, ok=False)
+            r = hx(n, "POST", "/cluster/join", {"peer": f"{ip['hx1']}:{port['hx1']}", "username": "hxadmin", "password": PW, "address": ip[n.name]}, ok=False)
             m.check(f"{n.name}-joined", r["status"] == 200, json.dumps(r)[:300])
         ns[0].wait_until(lambda: sum(1 for x in hx(ns[0], "GET", "/cluster/nodes")["body"] if x["status"].lower() == "online") == 3,
                          240, 5, "three nodes online")
