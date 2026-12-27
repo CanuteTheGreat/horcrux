@@ -551,6 +551,23 @@ class Scheduling(Base):
         self.assertEqual(self.m.cmd_run(None, True), 0)
         self.assertEqual(self.calls, [])  # waiting for the other emerge is not a failure, and the interval is not reset
 
+    def test_scheduled_run_waits_while_the_first_boot_syncs_the_trees(self):
+        # the first-boot tree sync (webrsync into the live tree) and a second writer made the update fail with "make.profile is not a symlink"
+        # (migrate-old-installs 64276): one writer at a time, the other waits with a plain message and is not counted as a failure
+        self.m.write_status({"result": "ok", "started": int(time.time()) - 90000})
+        self.m.other_emerge_running = lambda: False
+        self.m.on_battery = lambda: False
+        held = self.m.take_lock(self.m.TREE_LOCK)
+        try:
+            self.assertEqual(self.m.cmd_run(None, True), 0)
+            self.assertEqual(self.calls, [])
+            self.assertEqual(self.m.read_status().get("started"), int(self.m.read_status()["started"]))
+            self.assertLess(int(time.time()) - self.m.read_status()["started"], 100000)
+        finally:
+            os.close(held)
+        # and it holds the same lock itself while it runs
+        os.close(self.m.take_lock(self.m.TREE_LOCK))
+
     def test_battery_skip_and_disabled(self):
         self.m.write_status({"result": "ok", "started": 1})
         self.m.other_emerge_running = lambda: False
@@ -682,6 +699,7 @@ class Check(Base):
         self.assertEqual(self.m.check_result(self.conf(ENABLED="no"), {})[0], 0)
         old = {"result": "running", "started": t - 30 * 3600, "started_iso": "x", "last_success": t}
         self.m.LOCK = os.path.join(self.t.name, "au.lock")
+        self.m.TREE_LOCK = os.path.join(self.t.name, "tree.lock")
         self.assertEqual(self.m.check_result(c, old)[0], 2)  # a run that died (power loss, nothing holds the lock) is critical, not "running" forever
         fd = self.m.take_lock()
         try:

@@ -27,6 +27,7 @@ import time
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 from vmtest import Disk, Nic, NodeSpec, Test  # noqa: E402
+from vmtest.node import Timeout  # noqa: E402
 from vmtest.recipes import PROJECTS, PW, make_answers, unattended_install  # noqa: E402
 
 LOGDIR = "/var/log/migrate-test"
@@ -164,7 +165,35 @@ umount /mnt/sig; rm -f /tmp/sig.raw
 
         if args.get("update", "1") not in ("", "0"):
             m.phase("the NORMAL update (emerge @world) and a reboot")
-            rc, log = bg("emerge-sync", "emaint sync -a", 3600)
+            # A careful owner waits for the first boot to finish: it syncs the Portage tree in the background (emerge-webrsync into the LIVE tree) and a second
+            # `emaint sync` at the same time left the tree without its profiles ("make.profile is not a symlink", run 64276: gnome + server legs) or hung
+            # for the whole hour (baseline ext4 leg). The packages of this image only take the lock from r11 on (horcrux-firstboot), so the old image is waited for.
+            def firstboot_over():
+                return n.execute("! pgrep -f '[h]orcrux-firstboot' >/dev/null && ! pgrep -x emerge-webrsync >/dev/null", 30)[0] == 0
+            try:
+                n.wait_until(firstboot_over, int(args.get("firstboot_timeout", 2700)), 15, "the first boot (tree sync) to finish")
+            except Timeout:
+                m.note("first-boot-still-running", False, n.execute("tail -c 1500 /var/log/horcrux-firstboot.log", 30)[1])
+            try:
+                n.get_file("/var/log/horcrux-firstboot.log", os.path.join(out, "migrate-firstboot.log"))
+            except Exception:
+                pass
+            m.note("first-boot-finished", firstboot_over(), n.execute("tail -c 600 /var/log/horcrux-firstboot.log", 30)[1])
+            # a failed or hung sync is tried again like upgrade_path does (a mirror caught mid-update, a stalled rsync): the log of every try is kept
+            rc, log = 1, ""
+            for i in range(3):
+                name = "emerge-sync" if i == 0 else f"emerge-sync-retry{i}"
+                try:
+                    rc, log = bg(name, "emaint sync -a", int(args.get("sync_timeout", 1500)))
+                except Timeout:
+                    rc, log = 124, n.execute(f"tail -c 600 {LOGDIR}/{name}.log", 30)[1]
+                    n.execute("pkill -x emaint; pkill -x rsync; sleep 2; pkill -9 -x emaint; pkill -9 -x rsync; true", 60)
+                if rc == 0:
+                    break
+                m.note(f"emaint-sync-try-{i + 1}-failed", False, log[-500:])
+                n.execute("rm -rf /var/db/repos/gentoo/.tmp-unverified-download-quarantine", 30)
+                time.sleep(120)
+            m.check("emaint-sync-ok", rc == 0, log[-600:])
             rc, log = bg("emerge-world", "emerge -vuUND --with-bdeps=y @world", int(args.get("update_timeout", 14400)))
             m.check("normal-update-applied", rc == 0, log[-600:])
             rc, log = bg("etc-update", "etc-update --automode -5 || dispatch-conf || true", 600)

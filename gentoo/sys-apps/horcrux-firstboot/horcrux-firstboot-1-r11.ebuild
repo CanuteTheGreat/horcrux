@@ -9,6 +9,10 @@ DESCRIPTION="Horcrux first boot: waits for a network without a time limit (headl
 HOMEPAGE="https://github.com/CanuteTheGreat/horcrux"
 S="${WORKDIR}"
 
+# -r11 (2026-12-27): ONE writer of the Portage trees at a time. The first-boot tree sync (emerge-webrsync rewrites the live tree) took no lock and did not look for an
+#   owner's `emaint sync` / `emerge`: both together left the tree without its profiles ("/etc/portage/make.profile is not a symlink", sync "Manifest verification failed",
+#   migrate-old-installs run 64276, 3 legs). It now holds /run/lock/horcrux-tree-sync.lock (horcrux-autoupdate-1-r15 holds it too), starts only when no emerge, emaint or
+#   emerge-webrsync of somebody else runs, and says why it waits (at most 30 min, so a stuck process cannot hold the first boot).
 # -r7: /etc/init.d/horcrux-podman-restart, a one-shot OpenRC script that starts the containers with a restart policy at boot. ::gentoo's podman-restart
 #   registers `podman start` as a daemon that ends at once, so OpenRC listed it as crashed forever (live-iso health gate: `BAD crashed services: podman-restart`).
 #   systemd keeps podman's own podman-restart.service (the profile service name horcrux-podman-restart maps to it).
@@ -27,6 +31,8 @@ KEYWORDS="amd64 arm64"
 #   horcrux-netguard doctor --repair once. Reaches installed hosts through a normal emerge; a host that finished its first boot is not touched.
 RDEPEND="
 	sys-apps/iproute2
+	sys-apps/util-linux
+	sys-process/procps
 	|| ( sys-apps/openrc sys-apps/systemd )
 	sys-apps/portage
 "

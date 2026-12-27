@@ -51,6 +51,9 @@ IUSE="systemd"
 #   after every Horcrux overlay sync. It replaces horcrux-channel.
 # -r13: the run keeps /run/horcrux-package-update while it works (horcrux-api waits and retries a job that meets a library gap, with a plain message) and
 #   checks with horcrux-libcheck (horcrux-core -r21) after the configuration step and after the world update; a gap is repaired at once and shown in the status step `libcheck`.
+# -r15 (2026-12-27): ONE writer of the Portage trees at a time. A scheduled run takes /run/lock/horcrux-tree-sync.lock for its whole run (the first-boot tree sync of
+#   horcrux-firstboot-1-r11 holds it while it syncs) and also waits for an `emaint sync` / `emerge-webrsync` of somebody else, not only for an `emerge`: two syncs of one
+#   tree left it without its profiles (migrate-old-installs run 64276). It says "the Portage trees are being synced ...; trying again later" and the interval is not reset.
 # -r14: the policy knows the ALIAS ebuilds of the overlay (ci/overlay-aliases.py: a pruned build is kept as a stub, so an installed build never loses its
 #   ebuild and a plain `emerge -uUND @world` does not plan a downgrade or stop with "masked or don't exist"): an alias is never a track's target and is
 #   masked unless it is the installed build.

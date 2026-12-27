@@ -37,7 +37,8 @@ class FirstbootResume(unittest.TestCase):
         self.env = {"PATH": "/usr/bin:/bin", "HX_EXTRA_PATH": os.path.join(d, "bin"), "FAKE": os.path.join(d, "f"), "FIRSTBOOT_STATE_DIR": os.path.join(d, "state"),
                     "FIRSTBOOT_HOOK_DIR": os.path.join(d, "hooks"), "FIRSTBOOT_SETTLE": "0", "FIRSTBOOT_POLL": "1", "FIRSTBOOT_RETRY": "1",
                     "FIRSTBOOT_INCUS_LOG": os.path.join(d, "incus.log"), "FIRSTBOOT_INCUS_INIT": "/nonexistent",
-                    "FIRSTBOOT_NETGUARD": os.path.join(d, "bin", "ng")}
+                    "FIRSTBOOT_NETGUARD": os.path.join(d, "bin", "ng"),
+                    "FIRSTBOOT_TREE_LOCK": os.path.join(d, "run", "tree.lock"), "FIRSTBOOT_YIELD_STEP": "1", "FIRSTBOOT_YIELD_MAX": "4"}
         self.marker = os.path.join(d, "state", "firstboot-done")
 
     def tearDown(self):
@@ -115,6 +116,32 @@ class FirstbootResume(unittest.TestCase):
         self.assertEqual((self.count("hook-a"), self.count("hook-b")), (1, 1), "finished hooks are not run again")
         self.assertIn("resuming an interrupted first boot", out)
         self.assertEqual(self.count("eix"), 1)
+
+    def test_the_tree_sync_waits_for_an_emaint_or_emerge_of_somebody_else(self):
+        # migrate-old-installs 64276: an owner's `emaint sync` and this script's emerge-webrsync rewrote one tree together and left it without its profiles
+        self.script(os.path.join(self.t.name, "bin", "pgrep"), '[ -e "$FAKE/busy" ] && [ "$2" = emaint ] && exit 0; exit 1')
+        open(self.f("busy"), "w").close()
+        p = self.start()
+        time.sleep(2.5)
+        self.assertEqual(self.count("webrsync"), 0, "the tree sync started while an emaint ran")
+        os.remove(self.f("busy"))
+        out, _ = p.communicate(timeout=60)
+        self.assertEqual(p.returncode, 0, out)
+        self.assertIn("first-boot tree sync waits for it", out)
+        self.assertEqual(self.count("webrsync"), 1)
+        self.assertTrue(os.path.exists(self.marker))
+
+    def test_the_tree_sync_waits_for_the_tree_lock_and_gives_up_waiting_after_the_limit(self):
+        import fcntl
+        fd = os.open(self.env["FIRSTBOOT_TREE_LOCK"], os.O_CREAT | os.O_RDWR)
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        try:
+            out = self.finish()
+        finally:
+            os.close(fd)
+        self.assertIn("another update holds the tree lock", out)
+        self.assertIn("syncing anyway", out)       # a stuck holder cannot keep the first boot from finishing
+        self.assertTrue(os.path.exists(self.marker))
 
     def test_power_cut_inside_a_hook_reruns_only_that_hook(self):
         open(self.f("block-hook-b"), "w").close()

@@ -71,6 +71,14 @@ fixes (a newer series is out; only one line is maintained) the page says so plai
   `profiles/horcrux-cluster-compat.json` of the overlay (`{"0.4": {"mixed_with": ["0.3"]}}`), that it runs beside the series every other node has, and every
   node must answer. A stale answer (the web service is down) blocks a series change and lets an update inside the series through.
 
+* **One writer of the Portage trees at a time (2026-12-27).** A fresh install syncs the Portage tree in the background on its first boot (`horcrux-firstboot`, a
+  snapshot written into the live tree). A second sync of the same tree at the same time (an owner's `emaint sync -a` right after the first login) left it without its
+  profiles: `make.profile is not a symlink`, `Manifest verification failed`, or a sync that hung (migrate-old-installs run 64276, five legs). The first-boot sync and
+  `horcrux-autoupdate` now take `/run/lock/horcrux-tree-sync.lock`, do not start while an `emerge`, `emaint` or `emerge-webrsync` of somebody else runs, and say why they
+  wait (`/var/log/horcrux-firstboot.log`, the autoupdate log: "the Portage trees are being synced ...; trying again later"). A hand-run command cannot be stopped by a
+  lock (Portage has none), so on an install made BEFORE this change: wait until `pgrep -f horcrux-firstboot` shows nothing (about 5 to 10 minutes after the first boot, `horcrux doctor`
+  shows "first boot running" until then) and then run `emaint sync -a`. If a sync was cut: `rm -rf /var/db/repos/gentoo/.tmp-unverified-download-quarantine; emaint sync -a`.
+
 ## Release channels
 
 | Channel | What it is | How often |
