@@ -6,6 +6,8 @@ the ZFS tools, sshd, the manager, git/curl ...): their DT_NEEDED closure must re
 fails the test (the whole update is covered, also the post-sync hook and the repair steps).
 
     python3 -m vmtest run scenarios/update_no_gap.py --arg iso=/path/horcrux-server-openrc-daily-x86_64.iso [--arg fix=0|1] [--arg maxmin=90]
+    ... --arg project=patronus --arg iso=/path/patronus-server-openrc-daily-x86_64.iso --arg cmd='emaint sync -a; emerge ... @world'
+        (Patronus has its own updater and no horcrux-restore-dev: the same samples around the update's own emerge call)
 
   fix=0 (default): the image's own tools run the update. Red on images that carry the old horcrux-restore-dev (2026-12-27: libnghttp3.so.9 gone for
         minutes: horcrux-restore-dev merged a binhost curl with --nodeps).
@@ -19,7 +21,7 @@ import time
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 from scenarios.install_smoke import define as smoke  # noqa: E402
-from vmtest.recipes import unattended_install  # noqa: E402
+from vmtest.recipes import PROJECTS, unattended_install  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SYS = os.path.join(HERE, "..", "..", "..", "gentoo", "sys-apps")
@@ -34,13 +36,16 @@ SAMPLER = r"""#!/bin/sh
 gaps=""
 for b in /usr/bin/qemu-system-* /usr/bin/qemu-img /usr/bin/qemu-io /usr/sbin/libvirtd /usr/sbin/virtqemud /usr/sbin/virtlogd /usr/bin/virsh \
          /sbin/zfs /sbin/zpool /usr/sbin/zfs /usr/sbin/zpool /usr/sbin/sshd /usr/bin/ssh /usr/bin/horcrux-api /usr/bin/horcrux /usr/bin/tar \
-         /usr/bin/zstd /usr/sbin/nft /usr/bin/git /usr/bin/curl /usr/bin/swtpm; do
+         /usr/bin/zstd /usr/sbin/nft /usr/bin/git /usr/bin/curl /usr/bin/swtpm \
+         /usr/sbin/unbound /usr/sbin/dnsmasq /usr/sbin/kea-dhcp4 /usr/sbin/dhcpcd /sbin/dhcpcd /usr/sbin/radvd /usr/sbin/hostapd /usr/sbin/wpa_supplicant \
+         /usr/sbin/chronyd /usr/bin/wg /usr/bin/patronus* /usr/sbin/patronus* /usr/bin/suricata; do
   [ -e "$b" ] || continue
   m=$(ldd "$b" 2>&1 | grep 'not found' | tr -d '\t' | tr '\n' ' ')
   [ -n "$m" ] && gaps="$gaps GAP $b: $m;"
 done
 /usr/bin/qemu-img --version >/dev/null 2>/tmp/qi.err || gaps="$gaps GAP qemu-img-start: $(head -c 150 /tmp/qi.err);"
 st=$(python3 -c "import json;print(json.load(open('/var/lib/horcrux-autoupdate/status.json')).get('result',''))" 2>/dev/null)
+[ -z "$st" ] && [ -e /root/update.done ] && st=ok
 echo "STATE:${st:-none} EMERGE:$(ps -eo args | grep -c '[e]merge ')"
 echo "GAPS:${gaps:-none}"
 """
@@ -60,12 +65,13 @@ def define(args):
     maxmin = int(args.get("maxmin", 120))
 
     def run(m):
-        n = m["horcrux"]
+        project = args.get("project", "horcrux")
+        n = m[project]
         m.phase("install the published image")
         unattended_install(m, n)
         n.start()
         n.wait_for_ssh(420)
-        n.wait_for_unit("horcrux-api", 300)
+        n.wait_for_unit(PROJECTS[project]["svc"], 300)
         m.check("init", n.init.name in ("openrc", "systemd"), n.init.name)
         # the first-boot jobs (sync hook, restore-dev of the first boot) are part of the update window too: sample from here on
         put(n, "/root/sampler.sh", SAMPLER.encode())
@@ -75,7 +81,11 @@ def define(args):
                 put(n, dest, open(src, "rb").read())
             n.succeed("horcrux-libcheck >/dev/null; echo libcheck-ok")
         m.phase("update with sampling")
-        n.succeed("rm -f /var/lib/horcrux-autoupdate/status.json; (nohup horcrux-autoupdate run >/root/au.out 2>&1 &); sleep 2")
+        cmd = args.get("cmd")
+        if cmd:   # another product's own update call: the end is a marker file instead of the status file
+            n.succeed(f"rm -f /root/update.done /var/lib/horcrux-autoupdate/status.json; (nohup sh -c '{cmd}; echo $? > /root/update.done' >/root/au.out 2>&1 &); sleep 2")
+        else:
+            n.succeed("rm -f /var/lib/horcrux-autoupdate/status.json; (nohup horcrux-autoupdate run >/root/au.out 2>&1 &); sleep 2")
         t0, gaps, samples, last = time.time(), [], 0, ""
         done_at = None
         while time.time() - t0 < maxmin * 60:
