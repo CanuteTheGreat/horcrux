@@ -207,13 +207,33 @@ class Wiring(unittest.TestCase):
         self.assertIn("cargo generate-lockfile", s)
         self.assertIn('--cargo-lock "$lock"', s)
 
+    BUILDS = ("ci-run.sh", "publish.sh", "publish-github.sh", "build.sh", "sign-release.sh")
+
+    def builds_or_publishes(self, text):
+        """a workflow that builds or publishes an image runs one of the build/publish scripts; one that only installs a published image does not"""
+        return any(b in text for b in self.BUILDS)
+
     def test_every_live_iso_workflow_passes_the_key(self):
         wf = os.path.join(REPO, ".forgejo", "workflows")
-        names = [f for f in os.listdir(wf) if f.startswith("live-iso-") and f.endswith(".yml")
-                 and f != "live-iso-fresh-install.yml"]       # that one builds and signs nothing: it VERIFIES the published image with the committed public key
+        names = [f for f in os.listdir(wf) if f.startswith("live-iso-") and f.endswith(".yml")]
         self.assertTrue(names)
+        builders = 0
         for f in names:
-            self.assertIn("RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}", open(os.path.join(wf, f)).read(), f)
+            text = open(os.path.join(wf, f)).read()
+            if self.builds_or_publishes(text):
+                builders += 1
+                self.assertIn("RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}", text, f)
+            else:
+                self.assertNotIn("RELEASE_SIGNING_KEY", text, f + ": a test-only workflow must not get the signing secret")
+        self.assertTrue(builders)
+
+    def test_builder_vs_test_only_distinction(self):
+        self.assertTrue(self.builds_or_publishes("run: bash build/live-iso/common/ci-run.sh server-openrc-x86_64"))
+        self.assertTrue(self.builds_or_publishes("bash x/publish.sh status"))
+        self.assertFalse(self.builds_or_publishes("run: bash build/live-iso/common/fresh-install-test.sh horcrux server-openrc-x86_64 out"))
+        wf = os.path.join(REPO, ".forgejo", "workflows", "live-iso-fresh-install.yml")
+        if os.path.exists(wf):
+            self.assertFalse(self.builds_or_publishes(open(wf).read()))
 
     def test_publish_drops_old_sidecars_before_replacing_the_iso(self):
         """An interrupted publish must never leave the new ISO next to the old .sha256/.asc (openrc x86_64 daily, 2026-12-18)."""
