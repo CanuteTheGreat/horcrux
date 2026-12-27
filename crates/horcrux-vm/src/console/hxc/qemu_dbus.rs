@@ -27,6 +27,52 @@ use std::sync::{Arc, Mutex};
 use tokio::sync::mpsc;
 use zbus::zvariant;
 
+/// A D-Bus `ay` (byte array) argument read in ONE copy.
+///
+/// zbus reads a plain `Vec<u8>` through serde's sequence interface: one
+/// call per byte. QEMU pushes every damaged rectangle of the guest screen
+/// this way (`Update`, up to a whole 1280x800x4 frame), and in the debug
+/// build the WAN e2e runs that is ~100 ns per byte: a screen that scrolls
+/// (a guest printing text, a build, an installer) kept the node's tokio
+/// workers busy for most of a CPU second per frame, so on a loaded host
+/// pictures reached the viewer seconds late (echo of a keystroke 8 s late,
+/// 1 frame/s while a flood filled the screen). `deserialize_byte_buf` takes
+/// the array as one slice and copies it once.
+pub(crate) struct Bytes(pub(crate) Vec<u8>);
+
+impl zvariant::Type for Bytes {
+    const SIGNATURE: &'static zvariant::Signature =
+        &zvariant::Signature::Array(zvariant::signature::Child::Static {
+            child: &zvariant::Signature::U8,
+        });
+}
+
+impl<'de> serde::Deserialize<'de> for Bytes {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> serde::de::Visitor<'de> for V {
+            type Value = Bytes;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("a byte array")
+            }
+            fn visit_byte_buf<E>(self, v: Vec<u8>) -> Result<Bytes, E> {
+                Ok(Bytes(v))
+            }
+            fn visit_bytes<E>(self, v: &[u8]) -> Result<Bytes, E> {
+                Ok(Bytes(v.to_vec()))
+            }
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<Bytes, A::Error> {
+                let mut v = Vec::with_capacity(seq.size_hint().unwrap_or(0).min(1 << 24));
+                while let Some(b) = seq.next_element::<u8>()? {
+                    v.push(b);
+                }
+                Ok(Bytes(v))
+            }
+        }
+        d.deserialize_byte_buf(V)
+    }
+}
+
 /// Something the guest's display did.
 #[derive(Debug)]
 pub enum DisplayEvent {
@@ -195,8 +241,9 @@ impl Listener {
         height: u32,
         stride: u32,
         pixman_format: u32,
-        data: Vec<u8>,
+        data: Bytes,
     ) {
+        let data = data.0;
         let _ = self
             .tx
             .send(DisplayEvent::Scanout {
@@ -218,8 +265,9 @@ impl Listener {
         height: i32,
         stride: u32,
         pixman_format: u32,
-        data: Vec<u8>,
+        data: Bytes,
     ) {
+        let data = data.0;
         let _ = self
             .tx
             .send(DisplayEvent::Update {
@@ -242,7 +290,8 @@ impl Listener {
         let _ = self.tx.send(DisplayEvent::MouseSet { x, y, on }).await;
     }
 
-    async fn cursor_define(&self, width: i32, height: i32, hot_x: i32, hot_y: i32, data: Vec<u8>) {
+    async fn cursor_define(&self, width: i32, height: i32, hot_x: i32, hot_y: i32, data: Bytes) {
+        let data = data.0;
         let _ = self
             .tx
             .send(DisplayEvent::CursorDefine {
@@ -358,8 +407,9 @@ impl AudioOutListener {
             let _ = tx.send(DisplayEvent::AudioEnabled { id, enabled }).await;
         }
     }
-    async fn set_volume(&self, _id: u64, _mute: bool, _volume: Vec<u8>) {}
-    async fn write(&self, id: u64, data: Vec<u8>) {
+    async fn set_volume(&self, _id: u64, _mute: bool, _volume: Bytes) {}
+    async fn write(&self, id: u64, data: Bytes) {
+        let data = data.0;
         // Audio is best effort: never block QEMU's audio thread on a slow
         // viewer.
         for tx in self.subs() {
@@ -794,6 +844,29 @@ pub async fn qemu_has_dbus_display(binary: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn pixel_arrays_are_read_in_one_copy() {
+        use zvariant::serialized::Context;
+        let ctxt = Context::new_dbus(zvariant::LE, 0);
+        let pixels: Vec<u8> = (0..2_000_000u32).map(|i| (i % 251) as u8).collect();
+        let wire = zvariant::to_bytes(ctxt, &(7i32, &pixels)).expect("encode");
+        let slow = std::time::Instant::now();
+        let (a, _): ((i32, Vec<u8>), _) = wire.deserialize().expect("Vec<u8>");
+        let slow = slow.elapsed();
+        let fast = std::time::Instant::now();
+        let (b, _): ((i32, Bytes), _) = wire.deserialize().expect("Bytes");
+        let fast = fast.elapsed();
+        assert_eq!(a.1, pixels);
+        assert_eq!(b.1 .0, pixels);
+        // the same signature on the wire, so QEMU's calls still match
+        assert_eq!(<Bytes as zvariant::Type>::SIGNATURE.to_string(), "ay");
+        // byte-by-byte against one copy: a ratio, so a busy host does not matter
+        assert!(
+            fast * 5 < slow,
+            "one-copy read took {fast:?}, byte-by-byte {slow:?}"
+        );
+    }
     use super::*;
 
     #[tokio::test]
@@ -806,7 +879,7 @@ mod tests {
         subscribe(&state, tx1);
         l.init(7, 16, true, false, 48000, 2, 4, 192000, false).await;
         l.set_enabled(7, true).await;
-        l.write(7, vec![1, 2]).await;
+        l.write(7, Bytes(vec![1, 2])).await;
         assert!(matches!(
             rx1.recv().await,
             Some(DisplayEvent::AudioInit {
@@ -845,7 +918,7 @@ mod tests {
                 enabled: true
             })
         ));
-        l.write(7, vec![3]).await;
+        l.write(7, Bytes(vec![3])).await;
         assert!(matches!(
             rx1.recv().await,
             Some(DisplayEvent::AudioData { id: 7, .. })

@@ -21,6 +21,7 @@ lines and `RESULTS {...}`.
 """
 import json
 import os
+import threading
 import ssl
 import statistics
 import subprocess
@@ -140,8 +141,8 @@ call("POST", "/vms", {
     "hardware": {"nets": [], "cdrom": ALPINE_ISO, "boot": ["cdrom", "disk"]},
 }, token=ADMIN)
 call("POST", f"/vms/{VM}/start", token=ADMIN, ok=(200, 202))
-boot_started = time.time()
 
+from hxc_guest_ready import guest_picture_hash, wait_guest_login  # noqa: E402
 from playwright.sync_api import sync_playwright  # noqa: E402
 
 
@@ -180,18 +181,109 @@ def wait_static(page, quiet_ms=1500, timeout=60):
 
 TRIAL_DETAIL = []
 
+# Per-keystroke accounting (HXC_KEYTRACE=1): the guest's own framebuffer
+# (QMP screendump, not the console stream) is polled while the keys are sent,
+# so a picture change there proves the key reached the guest, with the time it
+# did; the node's keys_in counter proves it took them; the console client's
+# picture change proves they were shown back.
+KEYTRACE = os.environ.get("HXC_KEYTRACE") == "1"
+KEYLOG = []      # one dict per keystroke trial
+GUEST_CHANGES = []  # (time, hash) at every change of the guest framebuffer
+
+
+def cgroup_snapshot():
+    """The job cgroup's own CPU throttling, memory use and pressure (stall) numbers."""
+    out = {}
+    for name in ("cpu.stat", "memory.events", "cpu.pressure", "memory.pressure", "io.pressure"):
+        try:
+            txt = open("/sys/fs/cgroup/" + name).read()
+        except OSError:
+            continue
+        if name == "cpu.stat":
+            out[name] = {k: int(v) for k, v in (l.split() for l in txt.splitlines()) if k in ("nr_throttled", "throttled_usec", "usage_usec")}
+        elif name == "memory.events":
+            out[name] = {k: int(v) for k, v in (l.split() for l in txt.splitlines())}
+        else:
+            out[name] = txt.splitlines()[0]  # "some avg10=.. avg60=.. avg300=.. total=.."
+    for name in ("memory.current", "memory.peak"):
+        try:
+            out[name] = int(open("/sys/fs/cgroup/" + name).read())
+        except (OSError, ValueError):
+            pass
+    out["loadavg"] = open("/proc/loadavg").read().split()[:3]
+    return out
+
+
+def cpu_sample():
+    """CPU seconds (user+system) per process group and, for the node, per thread name."""
+    tck = os.sysconf("SC_CLK_TCK")
+    groups, node_threads = {}, {}
+    for pid in os.listdir("/proc"):
+        if not pid.isdigit():
+            continue
+        try:
+            comm = open(f"/proc/{pid}/comm").read().strip()
+            f = open(f"/proc/{pid}/stat").read().rsplit(")", 1)[1].split()
+            cpu = (int(f[11]) + int(f[12])) / tck
+            exe = os.path.basename(os.readlink(f"/proc/{pid}/exe"))
+        except (OSError, IndexError, ValueError):
+            continue
+        g = "node" if exe == "horcrux-api" else "qemu" if comm.startswith("qemu") else "chrome" if "chrom" in exe or comm == "chrome" else comm
+        groups[g] = groups.get(g, 0) + cpu
+        if g == "node":
+            try:
+                for t in os.listdir(f"/proc/{pid}/task"):
+                    tn = open(f"/proc/{pid}/task/{t}/comm").read().strip()
+                    tf = open(f"/proc/{pid}/task/{t}/stat").read().rsplit(")", 1)[1].split()
+                    node_threads[tn] = node_threads.get(tn, 0) + (int(tf[11]) + int(tf[12])) / tck
+            except OSError:
+                pass
+    return groups, node_threads
+
+
+def cpu_delta(a, b):
+    return ({k: round(b[0].get(k, 0) - a[0].get(k, 0), 2) for k in b[0] if b[0].get(k, 0) - a[0].get(k, 0) >= 0.2},
+            {k: round(b[1].get(k, 0) - a[1].get(k, 0), 2) for k in b[1] if b[1].get(k, 0) - a[1].get(k, 0) >= 0.2})
+
+
+def guest_watch(stop):
+    last = None
+    while not stop.is_set():
+        h = guest_picture_hash(VM, OUT)
+        if h is not None and h != last:
+            GUEST_CHANGES.append((time.time(), h))
+            last = h
+
+
 
 def trial(page, action, timeout=8):
     n = page.evaluate("window.hxc.inputToFrameCount")
+    fd0 = page.evaluate("window.hxc.framesDecoded") if KEYTRACE else 0
+    t_send = time.time()
     page.evaluate(action)
-    end = time.time() + timeout
+    end = t_send + timeout
     while time.time() < end:
         if page.evaluate("window.hxc.inputToFrameCount") > n:
             ms, rx, nf = page.evaluate("[window.hxc.inputToFrameMs.at(-1), window.hxc.inputToReceiveMs.at(-1), "
                                        "window.hxc.framesSinceInput.at(-1)]")
             TRIAL_DETAIL.append((ms, rx, nf))
+            if KEYTRACE:
+                KEYLOG.append({"t_send": t_send, "shown_ms": ms, "first_rx_ms": rx and round(rx),
+                               "frames_decoded": page.evaluate("window.hxc.framesDecoded") - fd0})
             return ms
         time.sleep(0.03)
+    if KEYTRACE:
+        # a key the guest got but the client never showed in time: what the
+        # client received meanwhile and what the node says it sent
+        snap = page.evaluate("""async () => {
+          const st = await window.hxc.pc.getStats(); let inb = null;
+          st.forEach(r => { if (r.type === 'inbound-rtp' && r.kind === 'video') inb = r; });
+          return JSON.stringify({framesDecoded: window.hxc.framesDecoded, framesReceived: inb && inb.framesReceived,
+            packetsLost: inb && inb.packetsLost, nack: inb && inb.nackCount, pli: inb && inb.pliCount,
+            keyFramesDecoded: inb && inb.keyFramesDecoded, freezeCount: inb && inb.freezeCount,
+            link: window.hxc.link, server: window.hxc.server}); }""")
+        KEYLOG.append({"t_send": t_send, "shown_ms": None, "frames_decoded": page.evaluate("window.hxc.framesDecoded") - fd0,
+                       "snapshot": snap})
     return None
 
 
@@ -352,9 +444,7 @@ with sync_playwright() as pw:
     block(None)
     settings(enabled=False)
     page = open_console("setup")
-    left = int(os.environ.get("HXC_ALPINE_BOOT_SECS", "40")) - (time.time() - boot_started)
-    if left > 0:
-        time.sleep(left)
+    wait_guest_login(VM)
     type_text(page, "root\n")
     time.sleep(3)
     type_text(page, "echo 0 >/sys/class/graphics/fbcon/cursor_blink\n")
@@ -385,9 +475,47 @@ with sync_playwright() as pw:
         wait_static(page, quiet_ms=800, timeout=20)
         lat = []
         trials = want.get("trials", 14)
+        stop_watch = threading.Event()
+        if KEYTRACE:
+            def node_keys():
+                _, sess = call("GET", f"/console/{VM}/hxc/sessions", token=ADMIN, ok=None)
+                live = [x for x in (sess or []) if x["stats"].get("connected")]
+                return (live[-1]["stats"] if live else {})
+            threading.Thread(target=guest_watch, args=(stop_watch,), daemon=True).start()
+            time.sleep(1.0)
+            cg0 = cgroup_snapshot()
+            nk0 = node_keys().get("keys_in", 0)
         for i in range(trials):
             wait_static(page, quiet_ms=500, timeout=10)
             lat.append(trial(page, key("KeyA" if i % 2 == 0 else "Backspace")))
+            if KEYTRACE:
+                KEYLOG[-1]["node_keys_in"] = node_keys().get("keys_in", 0) - nk0
+                KEYLOG[-1]["i"] = i
+        if KEYTRACE:
+            time.sleep(1.5)
+            stop_watch.set()
+            nst = node_keys()
+            for k in KEYLOG:
+                # first change of the guest's framebuffer after the send = the guest got the key
+                g = [t for (t, h) in GUEST_CHANGES if t >= k["t_send"]]
+                k["guest_ms"] = round((g[0] - k["t_send"]) * 1000) if g else None
+            sent = len(KEYLOG)
+            at_guest = len([k for k in KEYLOG if k["guest_ms"] is not None])
+            shown = len([k for k in KEYLOG if k["shown_ms"] is not None])
+            print("KEYTRACE-CGROUP " + json.dumps({"before": cg0, "after": cgroup_snapshot()}), flush=True)
+            print("KEYTRACE " + json.dumps({"condition": name, "keystrokes_sent": sent, "events_sent": sent * 2,
+                  "node_keys_in": (nst.get("keys_in", 0) - nk0), "node_keys_via_tools": nst.get("keys_via_tools"),
+                  "node_input_denied": nst.get("input_denied"),
+                  "received_by_guest": at_guest, "shown_back": shown,
+                  "rows": [{"i": k["i"], "guest_ms": k["guest_ms"], "shown_ms": k["shown_ms"] and round(k["shown_ms"]),
+                            "first_rx_ms": k.get("first_rx_ms"), "frames_decoded": k.get("frames_decoded"),
+                            "node_keys_in": k["node_keys_in"]} for k in KEYLOG]}), flush=True)
+            for k in KEYLOG:
+                if k.get("snapshot"):
+                    print("KEYTRACE-MISS " + json.dumps({"i": k["i"], "frames_decoded_during_wait": k["frames_decoded"],
+                                                         "guest_ms": k["guest_ms"], "client_and_node": json.loads(k["snapshot"])}), flush=True)
+            KEYLOG.clear()
+            GUEST_CHANGES.clear()
         got = len([x for x in lat if x is not None])
         check(got >= trials * 5 // 7, f"{name}: keystrokes reach the guest and the echo comes back ({got}/{trials})")
         time.sleep(2.5)
@@ -437,6 +565,7 @@ with sync_playwright() as pw:
             # let congestion control settle, then sample for 15 s
             time.sleep(15)
             series = []
+            cpu0 = cpu_sample()
             frames0 = page.evaluate("window.hxc.framesDecoded")
             for _ in range(15):
                 time.sleep(1)
@@ -445,6 +574,7 @@ with sync_playwright() as pw:
                 series.append({"estimate_kbps": link.get("estimate_kbps"), "usable_kbps": link.get("usable_kbps"),
                                "target": link.get("target"), "encoded": srv.get("encoded")})
             frames1 = page.evaluate("window.hxc.framesDecoded")
+            cpu_used = cpu_delta(cpu0, cpu_sample())
             cs2 = page.evaluate(CLIENT_STATS)
             target = series[-1]["target"]
             # the cap holds; the named limit must be the reason whenever the
@@ -461,6 +591,9 @@ with sync_playwright() as pw:
                               "estimate_kbps_range": est and [min(est), max(est)],
                               "encoded": series[-1]["encoded"],
                               "fps_while_flooding": round((frames1 - frames0) / 15.0, 1), "client": cs2}
+            print("FLOOD " + json.dumps({"name": name, "frames_in_15s": frames1 - frames0, "target": target, "series_last": series[-3:],
+                                         "client": cs2, "node": page.evaluate("window.hxc.server"),
+                                         "cgroup": cgroup_snapshot(), "cpu_seconds_in_15s": cpu_used}, default=str)[:14000], flush=True)
             # The encoder follows the node's target. Compare both from ONE
             # node stats message (window.hxc.link is pushed at once on a
             # target change, the stats message only every few seconds, so

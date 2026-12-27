@@ -15,6 +15,7 @@
 //! the profile's interval.
 use horcrux_common::console::{ConsoleSettings, EncoderPreference, ProfileSettings};
 use std::process::Stdio;
+use std::time::Instant;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -522,6 +523,67 @@ fn x264_library(names: &[String]) -> Result<Arc<horcrux_media::x264::Library>, S
     }
 }
 
+/// Where the in-process encoder's time goes, logged every 5 s at info level
+/// (`hxc_encode`): wall time per frame against the CPU time the encoder
+/// thread really got. A frame that takes 200 ms of wall time on 5 ms of CPU
+/// time means the host (or x264's worker threads) kept the thread waiting:
+/// no picture reaches the viewer, however much bandwidth there is.
+#[derive(Default)]
+struct EncodeTiming {
+    started: Option<Instant>,
+    sched0: (u64, u64),
+    window: Option<Instant>,
+    frames: u32,
+    wall_ms: f64,
+    convert_ms: f64,
+    ran_ns: u64,
+    waited_ns: u64,
+    max_wall_ms: f64,
+}
+
+/// (ns on a CPU, ns runnable but waiting for one) of this thread.
+fn thread_sched() -> (u64, u64) {
+    let Ok(t) = std::fs::read_to_string("/proc/thread-self/schedstat") else {
+        return (0, 0);
+    };
+    let mut f = t.split_whitespace().filter_map(|x| x.parse::<u64>().ok());
+    (f.next().unwrap_or(0), f.next().unwrap_or(0))
+}
+
+impl EncodeTiming {
+    fn begin(&mut self) {
+        self.started = Some(Instant::now());
+        self.window.get_or_insert_with(Instant::now);
+        self.sched0 = thread_sched();
+    }
+
+    fn end(&mut self, convert: std::time::Duration) {
+        let Some(t0) = self.started.take() else { return };
+        let wall = t0.elapsed().as_secs_f64() * 1000.0;
+        let (ran, waited) = thread_sched();
+        self.frames += 1;
+        self.wall_ms += wall;
+        self.max_wall_ms = self.max_wall_ms.max(wall);
+        self.convert_ms += convert.as_secs_f64() * 1000.0;
+        self.ran_ns += ran.saturating_sub(self.sched0.0);
+        self.waited_ns += waited.saturating_sub(self.sched0.1);
+        if self.window.is_some_and(|w| w.elapsed() >= std::time::Duration::from_secs(5)) {
+            let n = self.frames.max(1) as f64;
+            tracing::info!(
+                target: "hxc_encode",
+                "x264: {} frames in 5 s, per frame {:.1} ms wall (max {:.0}; convert {:.1}); the thread ran {:.1} ms and waited {:.1} ms for a CPU",
+                self.frames,
+                self.wall_ms / n,
+                self.max_wall_ms,
+                self.convert_ms / n,
+                self.ran_ns as f64 / 1e6 / n,
+                self.waited_ns as f64 / 1e6 / n,
+            );
+            *self = Self::default();
+        }
+    }
+}
+
 impl LibraryEncoder {
     pub fn spawn(
         settings: &ConsoleSettings,
@@ -561,7 +623,9 @@ impl LibraryEncoder {
                 let (w, h) = (p.width as usize, p.height as usize);
                 let stride = w * p.format.bytes_per_pixel();
                 let (ow, oh) = (p.out_width as usize, p.out_height as usize);
+                let mut timing = EncodeTiming::default();
                 while let Some((seq, frame)) = raw_rx.blocking_recv() {
+                    timing.begin();
                     let want = c.rate.lock().ok().and_then(|mut r| r.take());
                     if let Some((kbps, fps)) = want {
                         if let Err(e) = enc.set_rate(x264_rate(kbps, kbps, fps, enc_fps)) {
@@ -576,9 +640,11 @@ impl LibraryEncoder {
                         stride,
                         format,
                     };
+                    let mut convert_took = std::time::Duration::ZERO;
                     let res = enc.encode(
                         |y, ys, u, us, v, vs| {
-                            horcrux_media::yuv::convert(
+                            let t = Instant::now();
+                            let done = horcrux_media::yuv::convert(
                                 &src,
                                 &mut horcrux_media::yuv::I420 {
                                     y,
@@ -590,10 +656,13 @@ impl LibraryEncoder {
                                     width: ow,
                                     height: oh,
                                 },
-                            )
+                            );
+                            convert_took = t.elapsed();
+                            done
                         },
                         key,
                     );
+                    timing.end(convert_took);
                     match res {
                         Ok(data) if data.is_empty() => {}
                         Ok(data) => {

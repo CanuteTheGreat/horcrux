@@ -120,4 +120,6 @@ if [ $rc -ne 0 ]; then
   echo "---- memory"; free -m 2>/dev/null || true
 fi
 cp "$DATA/api.log" "$OUT/api.log" 2>/dev/null || true
+cp "$DATA"/vms/*.serial.log "$OUT/" 2>/dev/null || true
+cp "$DATA"/vms/*.qemu.log "$OUT/" 2>/dev/null || true
 exit $rc

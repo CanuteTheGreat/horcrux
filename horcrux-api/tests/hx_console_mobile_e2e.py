@@ -163,8 +163,8 @@ def session_stats(vm, user="admin"):
 
 VM = "hxc-mobile"
 make_vm(VM, ALPINE_ISO, 512)
-boot_until = time.time() + int(os.environ.get("HXC_ALPINE_BOOT_SECS", "40"))
 
+from hxc_guest_ready import wait_guest_login  # noqa: E402
 from playwright.sync_api import sync_playwright  # noqa: E402
 
 # Synthetic multi-touch for engines without a touch driver protocol
@@ -460,7 +460,7 @@ with sync_playwright() as pw:
         check(page.evaluate("!document.getElementById('keybar').hidden"),
               f"{tag}: the Keyboard button opens the on-screen keyboard and the key bar")
         if not logged_in:
-            time.sleep(max(0, boot_until - time.time()))
+            wait_guest_login(VM)
             type_kbd(page, "root\n")
             time.sleep(3)
             type_kbd(page, "echo 0 >/sys/class/graphics/fbcon/cursor_blink\n")
