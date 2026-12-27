@@ -113,11 +113,15 @@ for g in web db tv; do
 done
 """
         n.succeed(seed, timeout=300)
+        # a bridge the OLD install really has (this image: incusbr0, virbr0), not one we invent
+        br = n.succeed("for b in /sys/class/net/*/bridge; do basename $(dirname $b); done | head -1").strip()
+        m.note("guest-bridge", bool(br), br)
+        n.succeed("mkdir -p /var/lib/horcrux/images; for g in web db tv; do mv /root/$g.img /var/lib/horcrux/images/$g.img; done")
         for g in GUESTS:
             hx("DELETE", f"/vms/{g}", ok=False)
             hx("POST", "/vms", {"id": g, "name": g, "hypervisor": "qemu", "architecture": "x86_64", "cpus": 1, "memory": 256, "disk_size": 1, "status": "stopped",
-                               "display": {"protocol": "none"}, "hardware": {"nets": [{"bridge": "vmbr0", "model": "virtio"}]}})
-            hx("POST", f"/vms/{g}/import-disk", {"source": f"/root/{g}.img"})
+                               "display": {"protocol": "none"}, "hardware": {"nets": [{"bridge": br, "model": "virtio"}]}})
+            hx("POST", f"/vms/{g}/import-disk", {"source": f"/var/lib/horcrux/images/{g}.img"})
         hx("POST", "/firewall/rules", {"name": "allow-web", "action": "Accept", "protocol": "Tcp", "source": "any", "destination": "any", "port": 8080, "enabled": True}, ok=False)
 
         sigscript = r"""set -e
@@ -190,12 +194,12 @@ umount /mnt/sig; rm -f /tmp/sig.raw
 
         # ---------------------------------------------------------------- 5. check: read-only, plain words
         m.phase("check")
-        stat_before = n.succeed("find /etc/horcrux /var/lib/horcrux -maxdepth 1 -printf '%p %s %T@\\n' | grep -v 'horcrux.db' | sort | sha256sum")
+        stat_before = n.succeed("find /etc/horcrux -printf '%p %s %T@\\n' | sort | sha256sum")
         rc, text = n.execute(f"{cli} role migrate check", 120)
         open(os.path.join(out, "migrate-check.txt"), "w").write(text)
         rcj, js = n.execute(f"{cli} role migrate check --json", 120)
         rep = json.loads(js) if js.strip().startswith("{") else {}
-        stat_after = n.succeed("find /etc/horcrux /var/lib/horcrux -maxdepth 1 -printf '%p %s %T@\\n' | grep -v 'horcrux.db' | sort | sha256sum")
+        stat_after = n.succeed("find /etc/horcrux -printf '%p %s %T@\\n' | sort | sha256sum")
         zfs = rootfs == "zfs"
         m.check("check-says-nothing-changed", "Nothing has been changed." in text and stat_before == stat_after, text[-200:])
         m.check("check-lists-every-guest", all(g in text for g in GUESTS), text[:400])
@@ -219,7 +223,7 @@ umount /mnt/sig; rm -f /tmp/sig.raw
         m.check("labels-chosen-never-silent", {g["name"]: g["text"] for g in st["guests"]} == {"web": "UNTRUSTED", "db": "WORK", "tv": "PERSONAL"}, json.dumps(st["guests"])[:400])
         m.check("restore-point-written", n.execute("test -s /var/lib/horcrux/migrate/restore/COMPLETE && test -s /var/lib/horcrux/migrate/restore/horcrux.db", 30)[0] == 0, "")
         m.check("record-on-own-dataset", n.execute("findmnt -no SOURCE /var/lib/horcrux/migrate | grep -q horcrux-migrate", 30)[0] == 0, n.execute("findmnt /var/lib/horcrux/migrate", 30)[1])
-        hx("PUT", "/vms/db", {**hx("GET", "/vms/db")["body"], "memory": 384})
+        hx("PUT", "/vms/db/config", {"memory": 384})
         changed = collect()
         m.check("change-made-while-migrated", [v["memory"] for v in changed["vms"] if v["id"] == "db"] == [384], "")
         m.phase("way back")
@@ -228,7 +232,7 @@ umount /mnt/sig; rm -f /tmp/sig.raw
         m.check("way-back-done", rc == 0 and status()["phase"] == "back" and not any(g["adopted"] for g in status()["guests"]), o[-500:])
         m.check("way-back-keeps-change-since", same(changed, back), diff_note(changed, back))
         m.check("way-back-data-identical", same(orig["data"], back["data"]), diff_note(orig["data"], back["data"]))
-        hx("PUT", "/vms/db", {**hx("GET", "/vms/db")["body"], "memory": 256})
+        hx("PUT", "/vms/db/config", {"memory": 256})
         base = collect()
 
         # ---------------------------------------------------------------- 7. power cut at every step

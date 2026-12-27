@@ -3,6 +3,7 @@
 
 pub mod adapter;
 pub mod check;
+pub mod cluster;
 pub mod db;
 #[cfg(feature = "live")]
 pub mod gather;
