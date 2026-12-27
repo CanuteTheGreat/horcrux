@@ -21,7 +21,7 @@
   "Not at Proxmox VE 9.3 parity: SAN multipath (iSCSI, FC, NVMe-oF) and third-party storage plugins are missing; Ceph release selection at install is in progress (see the parity review).",
   "aarch64 is tested under QEMU emulation only; riscv64 binaries are cross-compiled but not tested on hardware.",
   "No independent security review has been done yet.",
-  "UEFI Secure Boot works on x86_64 with a one-time key enrollment; on aarch64 it is not proven, so keep it off there.",
+  "UEFI Secure Boot works on x86_64 and aarch64 after a one-time key enrollment, but it has only been tested in virtual machines, not on real hardware.",
   "Not working yet: the Terraform provider (it does not load), Ceph install from the published ISO, a separate backup server, file-level restore and encryption of backups. LDAP has no sync; Active Directory is untested against a real domain; API keys carry the full rights of their owner.",
   "GPU passthrough is partial and has been tested in VMs only, not on real GPU hardware; vGPU routes exist but are untested on a capable GPU.",
   "Real hardware (laptops, servers) has not been tested; the images are tested in QEMU only."
