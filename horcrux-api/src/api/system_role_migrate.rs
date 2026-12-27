@@ -42,12 +42,15 @@ pub struct MigrateView {
 }
 
 fn build(p: &Probe) -> Result<MigrateView, ApiError> {
-    let inv = gather::from_db(p, std::path::Path::new(gather::DB_PATH)).map_err(|e| {
-        ApiError::NotAvailable {
-            reason: "node-database-unreadable",
-            message: e,
-            hint: "the check reads the node database read-only".into(),
-        }
+    let inv = gather::from_db(
+        p,
+        std::path::Path::new(gather::DB_PATH),
+        &gather::Runtimes::Host,
+    )
+    .map_err(|e| ApiError::NotAvailable {
+        reason: "node-database-unreadable",
+        message: e,
+        hint: "the check reads the node database read-only".into(),
     })?;
     let cfg = RoleConfig::occlumency("api");
     let report = check::run(p, &inv, &cfg);
@@ -160,8 +163,12 @@ async fn start(
                 v.report.headline
             )));
         }
-        let inv = gather::from_db(&p, std::path::Path::new(gather::DB_PATH))
-            .map_err(ApiError::Internal)?;
+        let inv = gather::from_db(
+            &p,
+            std::path::Path::new(gather::DB_PATH),
+            &gather::Runtimes::Host,
+        )
+        .map_err(ApiError::Internal)?;
         let a = start_args(&inv, &b).map_err(ApiError::ValidationError)?;
         spawn_cli(&a)?;
         Ok(a)

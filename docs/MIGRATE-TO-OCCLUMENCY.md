@@ -30,7 +30,7 @@ Things it says "not possible" for, and why:
 | Situation | Why |
 |---|---|
 | the root is not on ZFS | there is no boot environment, so there would be no safe way back. Move to a ZFS install first |
-| containers on the host, and this is your only machine | a domain is a virtual machine; the container would have nowhere to stay. In a cluster it stays on a server node |
+| containers on the host (Docker, Podman) | never a reason to refuse. The check lists each one by name; it stays exactly as it is and keeps running, the migration does not touch it, and the way back leaves it alone. A container is not a virtual machine and cannot become a domain. Before a later strict mode with no workloads on the host, move it into a VM or keep the server role |
 | a guest with two or more network cards | a domain has exactly one |
 | taking this node away would break the cluster's quorum | move guests and votes first |
 | not enough free space | the restore point and the new boot environment need room |

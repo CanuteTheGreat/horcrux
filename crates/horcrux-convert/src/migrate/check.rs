@@ -161,16 +161,24 @@ pub fn run(p: &Probe, inv: &Inventory, cfg: &RoleConfig) -> MigrateReport {
         if let Some(why) = workload_reason {
             becomes = "server-workload".into();
             let what = format!("{} \"{}\"", kind_word(g.kind), g.name);
+            let is_ct = g.kind == GuestKind::Container;
             items.push(Item {
-                area: if g.kind == GuestKind::Container { "container" } else { "guest" }.into(),
-                what: format!("{what} cannot become a domain"),
+                area: if is_ct { "container" } else { "guest" }.into(),
+                what: if is_ct {
+                    format!("{what} stays exactly as it is")
+                } else {
+                    format!("{what} cannot become a domain")
+                },
                 why,
-                fix: if in_cluster {
+                fix: if is_ct {
+                    "nothing to do now: the migration does not touch it and it keeps running on the host. Whoever started it (you, another tool) keeps control. If you later want the strict mode with no workloads on the host, move it into a virtual machine first or keep the server role".into()
+                } else if in_cluster {
                     "it stays a normal workload: move it to a node that keeps the server role before this node is migrated (guests move away first)".into()
                 } else {
                     "this machine is your only node, so there is nowhere for it to stay: remove or merge it, or keep this machine as a server".into()
                 },
-                blocks: !in_cluster,
+                // a container is never a reason to refuse: the owner's own containers are left alone
+                blocks: !is_ct && !in_cluster,
                 later: false,
             });
         }

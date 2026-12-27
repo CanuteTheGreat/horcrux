@@ -325,7 +325,8 @@ fn migrate(cmd: &MigrateCommands) -> Result<()> {
                     &std::fs::read_to_string(f).with_context(|| f.display().to_string())?,
                 )
                 .context("inventory file")?,
-                None => gather::from_db(&p, db).map_err(|e| anyhow::anyhow!(e))?,
+                None => gather::from_db(&p, db, &gather::Runtimes::Host)
+                    .map_err(|e| anyhow::anyhow!(e))?,
             };
             let r = check::run(&p, &inv, &cfg);
             if *json {
@@ -349,6 +350,7 @@ fn migrate(cmd: &MigrateCommands) -> Result<()> {
                 let db = gather::SqliteDb {
                     path: gather::DB_PATH.into(),
                     probe: Probe::real(),
+                    runtimes: gather::Runtimes::Host,
                 };
                 let inv = db.inventory().map_err(|e| anyhow::anyhow!(e))?;
                 let ch =
@@ -403,6 +405,7 @@ fn migrate(cmd: &MigrateCommands) -> Result<()> {
             let db = gather::SqliteDb {
                 path: gather::DB_PATH.into(),
                 probe: Probe::real(),
+                runtimes: gather::Runtimes::Host,
             };
             let mut eng = Engine::new(state_dir(&p), Unmigrate::new("/", Sh, db, ManifestOnly), p);
             let r = eng.plan()?;
@@ -459,6 +462,7 @@ fn back_engine() -> BackEngine {
     let db = gather::SqliteDb {
         path: gather::DB_PATH.into(),
         probe: Probe::real(),
+        runtimes: gather::Runtimes::Host,
     };
     Engine::new(state_dir(&p), Unmigrate::new("/", Sh, db, ManifestOnly), p)
 }
@@ -468,6 +472,7 @@ fn migrate_engine(id: &str, need_choices: bool) -> Result<MigrateEngine> {
     let db = gather::SqliteDb {
         path: gather::DB_PATH.into(),
         probe: Probe::real(),
+        runtimes: gather::Runtimes::Host,
     };
     let inv = db.inventory().map_err(|e| anyhow::anyhow!(e))?;
     // the choices were saved with the run by `start`: a resume after a power cut must not turn them into the defaults

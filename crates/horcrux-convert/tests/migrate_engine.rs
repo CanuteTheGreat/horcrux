@@ -6,7 +6,7 @@
 use horcrux_convert::engine::Engine;
 use horcrux_convert::migrate::adapter::{Migrate, Unmigrate};
 use horcrux_convert::migrate::db::{Db, DomainBackend};
-use horcrux_convert::migrate::gather::SqliteDb;
+use horcrux_convert::migrate::gather::{Runtimes, SqliteDb};
 use horcrux_convert::migrate::inventory::Inventory;
 use horcrux_convert::migrate::manifest::{self, MGuest};
 use horcrux_convert::occlumency::Runner;
@@ -174,9 +174,15 @@ fn host() -> Host {
 }
 
 fn db_of(h: &Host) -> SqliteDb {
+    db_with(h, vec![])
+}
+
+fn db_with(h: &Host, containers: Vec<horcrux_convert::migrate::inventory::Guest>) -> SqliteDb {
     SqliteDb {
         path: h.db.clone(),
         probe: Probe::new(&h.root),
+        // never the Docker/Podman/Incus of the machine the tests run on (CI job containers!)
+        runtimes: Runtimes::Fixed(containers),
     }
 }
 
@@ -493,4 +499,71 @@ fn database_calls_work_inside_a_running_tokio_runtime() {
         d.snapshot(&h.root.join("snap.db")).unwrap();
         assert!(d.set_nets("100", &serde_json::json!([])).is_ok());
     });
+}
+
+/// Containers the owner started themselves (not Horcrux's): the migration lists them, leaves them
+/// alone and goes on; the way back leaves them alone too. Never a dead end.
+#[test]
+fn foreign_containers_on_a_single_node_are_left_alone_and_do_not_stop_the_migration() {
+    use horcrux_convert::migrate::inventory::{Guest, GuestKind};
+    let h = host();
+    let ct = |id: &str, name: &str| Guest {
+        id: id.into(),
+        name: name.into(),
+        kind: GuestKind::Container,
+        runtime: "docker".into(),
+        running: true,
+        nics: vec![],
+        hostpci: vec![],
+        usb: vec![],
+        disks: vec![],
+        snapshots: 0,
+        host_ports: vec![3000],
+        ha: false,
+        memory_mb: 0,
+    };
+    let cts = vec![ct("c1", "grafana"), ct("c2", "pihole")];
+    let ch = Chaos::default();
+    let be = B(ch.clone(), Default::default());
+    let sdb = db_with(&h, cts);
+    let inv = sdb.inventory().unwrap();
+    assert_eq!(
+        inv.guests
+            .iter()
+            .filter(|g| g.kind == GuestKind::Container)
+            .count(),
+        2
+    );
+    let choices = manifest::choices(&inv, &[], &[]).unwrap();
+    let a = Migrate::new(
+        &h.root,
+        R(ch.clone()),
+        D(ch.clone(), sdb),
+        be.clone(),
+        inv,
+        choices,
+        cfg(),
+    );
+    let mut e = Engine::new(&h.state, a, Probe::new(&h.root));
+    let r = e.plan().unwrap();
+    assert_ne!(
+        r.verdict,
+        horcrux_convert::plan::Verdict::NoGo,
+        "{:?}",
+        r.blockers
+    );
+    let before = rows(&h);
+    assert_eq!(e.apply(&r.id).unwrap().phase, Phase::Done);
+    let m = m_of(&h);
+    for id in ["c1", "c2"] {
+        let g = m.guests.iter().find(|g| g.id == id).unwrap();
+        assert_eq!(g.becomes, "server-workload");
+        assert!(!g.adopted);
+    }
+    // the three virtual machines are adopted; the two containers are not
+    assert_eq!(be.1.lock().unwrap().len(), 3);
+    assert_eq!(rows(&h), before);
+    let mut b = back_engine(&h, &ch, &be);
+    let r = b.plan().unwrap();
+    assert_eq!(b.apply(&r.id).unwrap().phase, Phase::Done);
 }

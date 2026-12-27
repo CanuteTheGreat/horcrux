@@ -33,8 +33,28 @@ fn s(v: &Value, k: &str) -> String {
     v.get(k).and_then(Value::as_str).unwrap_or("").to_string()
 }
 
+/// Where the containers come from. There is deliberately no `Default`: a caller (and every test) says
+/// whether the real Docker/Podman of this host is asked or a fixed list stands in for it.
+#[derive(Clone, Debug)]
+pub enum Runtimes {
+    /// Ask `docker ps` / `podman ps` of this machine (production only).
+    Host,
+    /// Exactly these containers; no runtime is contacted (tests, previews).
+    Fixed(Vec<Guest>),
+}
+
+impl Runtimes {
+    pub fn list(&self) -> Vec<Guest> {
+        match self {
+            Runtimes::Host => host_containers(),
+            Runtimes::Fixed(v) => v.clone(),
+        }
+    }
+}
+
 /// Build the inventory from the node database file plus sysfs under `p`.
-pub fn from_db(p: &Probe, db: &Path) -> Result<Inventory, String> {
+pub fn from_db(p: &Probe, db: &Path, rt: &Runtimes) -> Result<Inventory, String> {
+    let rt = rt.clone();
     let meta = std::fs::metadata(db).map_err(|e| format!("{}: {e}", db.display()))?;
     blocking(move || async move {
         let mut c = SqliteConnectOptions::new()
@@ -205,7 +225,7 @@ pub fn from_db(p: &Probe, db: &Path) -> Result<Inventory, String> {
             });
         }
         inv.bridges = bridges(p);
-        inv.guests.extend(containers());
+        inv.guests.extend(rt.list());
         Ok(inv)
     })
 }
@@ -237,7 +257,7 @@ pub fn bridges(p: &Probe) -> Vec<Bridge> {
 }
 
 /// Docker and Podman containers, as the runtimes list them (absent runtime = none).
-pub fn containers() -> Vec<Guest> {
+fn host_containers() -> Vec<Guest> {
     let mut v = vec![];
     for rt in ["docker", "podman"] {
         let Ok(o) = std::process::Command::new(rt)
@@ -288,6 +308,7 @@ pub fn containers() -> Vec<Guest> {
 pub struct SqliteDb {
     pub path: std::path::PathBuf,
     pub probe: Probe,
+    pub runtimes: Runtimes,
 }
 
 impl SqliteDb {
@@ -379,6 +400,6 @@ impl super::db::Db for SqliteDb {
         })
     }
     fn inventory(&self) -> Result<Inventory, String> {
-        from_db(&self.probe, &self.path)
+        from_db(&self.probe, &self.path, &self.runtimes)
     }
 }

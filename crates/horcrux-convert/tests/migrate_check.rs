@@ -255,7 +255,7 @@ fn passthrough_macvtap_container_storage_and_cluster_are_each_named() {
 }
 
 #[test]
-fn single_node_with_a_container_or_lost_quorum_or_no_zfs_is_not_possible_and_says_why() {
+fn lost_quorum_or_no_zfs_is_not_possible_and_says_why_but_foreign_containers_are_not_a_dead_end() {
     let d = tempfile::tempdir().unwrap();
     host_with_bridge(d.path());
     let mut inv = base_inv();
@@ -268,13 +268,18 @@ fn single_node_with_a_container_or_lost_quorum_or_no_zfs_is_not_possible_and_say
         ..vm("c1", "x")
     });
     let r = check::run(&Probe::new(d.path()), &inv, &cfg());
-    assert_eq!(r.verdict, Verdict::NoGo);
-    assert!(
-        r.headline
-            .contains("container \"x\" cannot become a domain"),
-        "{}",
-        r.headline
-    );
+    // a lone node with a container the owner started: listed with a clear sentence, NOT a refusal
+    assert_ne!(r.verdict, Verdict::NoGo, "{}", render_text(&r));
+    let it = r
+        .will_not_work
+        .iter()
+        .find(|i| i.area == "container")
+        .expect("the container is listed");
+    assert!(!it.blocks);
+    assert!(it.what.contains("stays exactly as it is"), "{}", it.what);
+    assert!(it.fix.contains("keeps running"), "{}", it.fix);
+    let c = r.guests.iter().find(|g| g.id == "c1").unwrap();
+    assert_eq!(c.becomes, "server-workload");
 
     let mut inv = base_inv();
     inv.cluster = Some(Cluster {
