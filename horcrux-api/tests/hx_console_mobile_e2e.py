@@ -273,15 +273,34 @@ def open_console(pw, device, name, init=None):
     page = ctx.new_page()
     page.on("console", lambda msg: print(f"[{name} console] {msg.type}: {msg.text}", flush=True))
     page.on("pageerror", lambda e: print(f"[{name} pageerror] {e}", flush=True))
-    page.goto(f"{BASE}/api/console/{VM}/hxc")
-    try:
-        page.wait_for_function("window.hxc && (window.hxc.state === 'connected' || window.hxc.state === 'failed')", timeout=60000)
-        page.wait_for_function("window.hxc.framesDecoded > 3 && window.hxc.mobile.settings", timeout=60000)
-    except Exception:
+    # Wait on progress, not on a clock (a loaded runner decoded one frame in 60 s, zbus 5 and 6 alike, 2/40 runs): the page
+    # may take as long as it keeps decoding frames; a page whose decoded-frame count stands still for 45 s is loaded again
+    # (at most 3 times), a connection that is 'failed' ends at once.
+    snap = ("JSON.stringify({s: window.hxc && window.hxc.state, e: window.hxc && window.hxc.lastError,"
+            " f: window.hxc ? window.hxc.framesDecoded : -1, m: !!(window.hxc && window.hxc.mobile && window.hxc.mobile.settings)})")
+    ready = False
+    for attempt in range(3):
+        page.goto(f"{BASE}/api/console/{VM}/hxc")
+        last_f, last_move, t0 = -1, time.time(), time.time()
+        while time.time() - t0 < 240:
+            st = json.loads(page.evaluate(snap))
+            if st["s"] == "failed":
+                break
+            if st["s"] == "connected" and st["f"] > 3 and st["m"]:
+                ready = True
+                break
+            if st["f"] != last_f:
+                last_f, last_move = st["f"], time.time()
+            elif time.time() - last_move > 45:
+                print(f"[{name}] no progress for 45 s (attempt {attempt + 1}): {st}", flush=True)
+                break
+            time.sleep(0.5)
+        if ready or st["s"] == "failed":
+            break
+    if not ready:
         page.screenshot(path=f"{OUT}/{name}-timeout.png")
-        print("DEBUG", page.evaluate("JSON.stringify({s: window.hxc && window.hxc.state, e: window.hxc && window.hxc.lastError,"
-                                     " f: window.hxc && window.hxc.framesDecoded})"), flush=True)
-        raise
+        print("DEBUG", page.evaluate(snap), flush=True)
+        raise AssertionError(f"{name}: the console did not come up")
     check(page.evaluate("window.hxc.state") == "connected", f"{name}: the console connects ({engine}, {device})")
     # record what the page sends on the input channels (and still send it)
     page.evaluate("""() => { window.hxc.sent = [];
