@@ -1,6 +1,8 @@
 [Unit]
 Description=Horcrux API Server
-After=network.target podman.socket docker.service
+After=network.target podman.socket docker.service horcrux-relay.service
+# the unprivileged console relay; without it the API relays consoles itself (as root)
+Wants=horcrux-relay.service
 
 [Service]
 Type=simple

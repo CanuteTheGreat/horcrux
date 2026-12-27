@@ -20,11 +20,18 @@ use super::ConsoleManager;
 
 /// Handle WebSocket upgrade for a serial console proxy
 pub async fn handle_serial_websocket(
-    ws: WebSocketUpgrade,
+    req: axum::extract::Request,
     Path(ticket_id): Path<String>,
     State(console_manager): State<Arc<ConsoleManager>>,
 ) -> Response {
     info!("Serial WebSocket upgrade request for a console ticket");
+    // A request that is no WebSocket upgrade must not burn the ticket.
+    if super::relay_handoff::upgrade_key(req.method(), req.headers()).is_none() {
+        return axum::response::Response::builder()
+            .status(axum::http::StatusCode::BAD_REQUEST)
+            .body(axum::body::Body::from("Not a WebSocket upgrade request"))
+            .unwrap();
+    }
 
     // Verify the ticket
     let ticket = match console_manager.redeem_ticket(&ticket_id).await {
@@ -36,6 +43,28 @@ pub async fn handle_serial_websocket(
                 .body(axum::body::Body::from("Invalid or expired ticket"))
                 .unwrap();
         }
+    };
+
+    // QEMU VM with an unprivileged relay on this host: the API only opens
+    // the socket; the relay parses the WebSocket and the guest's bytes.
+    if ticket.instance.is_none() {
+        if let (Some(sock), Some(path)) = (
+            super::relay_handoff::socket_path(),
+            ticket.serial_socket.clone(),
+        ) {
+            return super::relay_handoff::serve(
+                req,
+                &sock,
+                super::relay_handoff::Target::Unix(path),
+            )
+            .await;
+        }
+    }
+
+    use axum::extract::FromRequest;
+    let ws = match WebSocketUpgrade::from_request(req, &()).await {
+        Ok(ws) => ws,
+        Err(rej) => return axum::response::IntoResponse::into_response(rej),
     };
 
     // LXD/Incus VM: the daemon's text console (with its log history).

@@ -4681,11 +4681,11 @@ async fn console_paste_audit(
 }
 
 async fn vnc_websocket_handler(
-    ws: axum::extract::ws::WebSocketUpgrade,
     Path(ticket_id): Path<String>,
     State(state): State<Arc<AppState>>,
+    req: axum::extract::Request,
 ) -> axum::response::Response {
-    console::novnc::handle_vnc_websocket(ws, Path(ticket_id), State(state.console_manager.clone()))
+    console::novnc::handle_vnc_websocket(req, Path(ticket_id), State(state.console_manager.clone()))
         .await
 }
 
@@ -4699,12 +4699,12 @@ async fn create_serial_console(
 }
 
 async fn serial_websocket_handler(
-    ws: axum::extract::ws::WebSocketUpgrade,
     Path(ticket_id): Path<String>,
     State(state): State<Arc<AppState>>,
+    req: axum::extract::Request,
 ) -> axum::response::Response {
     console::serial_ws::handle_serial_websocket(
-        ws,
+        req,
         Path(ticket_id),
         State(state.console_manager.clone()),
     )

@@ -282,6 +282,23 @@ async fn run(
     }
 }
 
+/// Largest SPICE link message or link reply this relay takes in (a real one
+/// is a few hundred bytes: key + capability words). The size field comes off
+/// the wire: from the guest-reachable display daemon it must never decide how
+/// much memory a root process allocates.
+const MAX_LINK_BYTES: usize = 4096;
+
+/// The size a SPICE link header announces, refused when it is over the cap.
+fn link_size(hdr: &[u8]) -> Result<usize> {
+    let size = u32_at(hdr, 12) as usize;
+    if size > MAX_LINK_BYTES {
+        return Err(Error::System(format!(
+            "SPICE link message of {size} bytes refused (limit {MAX_LINK_BYTES})"
+        )));
+    }
+    Ok(size)
+}
+
 async fn read_n(s: &mut TcpStream, n: usize) -> std::io::Result<Vec<u8>> {
     let mut buf = vec![0u8; n];
     s.read_exact(&mut buf).await?;
@@ -383,10 +400,7 @@ async fn handle_inner(
     if &hdr[0..4] != b"REDQ" {
         return Err(Error::System("not a SPICE client".into()));
     }
-    let size = u32_at(&hdr, 12) as usize;
-    if size > 4096 {
-        return Err(Error::System("SPICE link message too large".into()));
-    }
+    let size = link_size(&hdr)?;
     let mess = read_n(&mut client, size).await.map_err(io)?;
     // SpiceLinkMess: connection_id u32, channel_type u8, channel_id u8,
     // num_common_caps u32 @6, num_channel_caps u32 @10, caps_offset u32 @14
@@ -419,7 +433,7 @@ async fn handle_inner(
                 up.write(&[hdr.as_slice(), mess.as_slice()].concat())
                     .await?;
                 let rhdr = up.read_n(16).await?;
-                let rsize = u32_at(&rhdr, 12) as usize;
+                let rsize = link_size(&rhdr)?;
                 let reply = up.read_n(rsize).await?;
                 Ok((up, rhdr, reply))
             })
@@ -666,6 +680,21 @@ pub fn virt_viewer_file(title: &str, host: &str, info: &RelayInfo) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn link_size_is_capped() {
+        let mut h = [0u8; 16];
+        h[12..16].copy_from_slice(&178u32.to_le_bytes());
+        assert_eq!(link_size(&h).unwrap(), 178);
+        h[12..16].copy_from_slice(&(MAX_LINK_BYTES as u32).to_le_bytes());
+        assert!(link_size(&h).is_ok());
+        for big in [MAX_LINK_BYTES as u32 + 1, 1 << 24, u32::MAX] {
+            h[12..16].copy_from_slice(&big.to_le_bytes());
+            assert!(link_size(&h).is_err(), "{big}");
+        }
+        // a short header reads as size 0, never panics
+        assert_eq!(link_size(&[0u8; 4]).unwrap(), 0);
+    }
 
     #[test]
     fn link_caps_are_read_from_their_offset() {

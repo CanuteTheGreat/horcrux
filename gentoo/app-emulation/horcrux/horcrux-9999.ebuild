@@ -111,6 +111,7 @@ RDEPEND="
 	kubernetes? ( app-admin/helm )
 	dev-libs/openssl:0=
 	pam? ( sys-libs/pam acct-group/horcrux-admin )
+	acct-user/horcrux-relay
 	net-misc/bridge-utils
 	sys-apps/iproute2
 
@@ -249,6 +250,11 @@ src_compile() {
 	# Build API backend
 	cargo_src_compile -p horcrux-api
 
+	# The console relay (VNC/serial WebSocket) runs as its own unprivileged account; it has no USE-gated Cargo features
+	set -- "${CARGO}" build $(usex debug "" --release) -p horcrux-relay
+	einfo "${@}"
+	cargo_env "${@}" || die "cargo build failed (horcrux-relay)"
+
 	# Build CLI if enabled
 	if use cli; then
 		einfo "Building CLI tool..."
@@ -363,7 +369,7 @@ src_install() {
 	# Install API binary
 	# cargo_target_dir (cargo.eclass) honours USE=debug and cross targets;
 	# a hardcoded target/release broke `USE=debug` installs.
-	dobin "$(cargo_target_dir)"/horcrux-api
+	dobin "$(cargo_target_dir)"/horcrux-api "$(cargo_target_dir)"/horcrux-relay
 
 	# Install CLI if built
 	if use cli; then
@@ -386,6 +392,7 @@ src_install() {
 		systemd_dounit "${S}/deploy/systemd/horcrux.service"
 		systemd_dounit "${S}/deploy/systemd/horcrux-guests.service"
 		systemd_dounit "${S}/deploy/systemd/horcrux-ha-fence.service"
+		systemd_dounit "${S}/deploy/systemd/horcrux-relay.service"
 		if use monitoring; then
 			systemd_dounit "${S}/deploy/systemd/horcrux-monitoring.service"
 		fi
@@ -396,6 +403,7 @@ src_install() {
 		newinitd "${S}/deploy/openrc/horcrux" horcrux
 		newinitd "${S}/deploy/openrc/horcrux-guests" horcrux-guests
 		newinitd "${S}/deploy/openrc/horcrux-ha-fence" horcrux-ha-fence
+		newinitd "${S}/deploy/openrc/horcrux-relay" horcrux-relay
 		if use monitoring; then
 			newinitd "${S}/deploy/openrc/horcrux-monitoring" horcrux-monitoring
 		fi

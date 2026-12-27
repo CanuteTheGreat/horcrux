@@ -1,0 +1,26 @@
+[package]
+name = "horcrux-relay"
+description = "Unprivileged console relay: browser WebSocket <-> an already-connected VNC/serial socket handed over by horcrux-api"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+
+[lib]
+name = "horcrux_relay"
+
+[[bin]]
+name = "horcrux-relay"
+path = "src/main.rs"
+
+[dependencies]
+horcrux-common = { path = "../../horcrux-common" }
+futures = { workspace = true }
+nix = { workspace = true }
+tokio = { workspace = true }
+tokio-tungstenite = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }

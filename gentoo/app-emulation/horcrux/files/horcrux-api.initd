@@ -13,5 +13,5 @@ pidfile="/run/${RC_SVCNAME}.pid"
 
 depend() {
 	need net
-	use logger podman docker
+	use logger podman docker horcrux-relay
 }
