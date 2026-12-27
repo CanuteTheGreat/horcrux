@@ -27,6 +27,7 @@ RDEPEND="
 src_install() {
 	dosbin "${FILESDIR}"/ctg-restic "${FILESDIR}"/ctg-restic-cron
 	dosbin "${FILESDIR}"/horcrux-io-guard
+	dobin "${FILESDIR}"/horcrux-archive
 	newconfd "${FILESDIR}"/horcrux-io-guard.confd horcrux-io-guard
 	insinto /etc/ctg-backup
 	doins "${FILESDIR}"/paths "${FILESDIR}"/excludes

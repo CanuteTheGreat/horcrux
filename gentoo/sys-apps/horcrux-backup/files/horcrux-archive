@@ -1,0 +1,128 @@
+#!/usr/bin/python3 -I
+"""Offline recovery of native Horcrux backup payloads."""
+import argparse
+import gzip
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tarfile
+import tempfile
+
+MANIFEST = "horcrux-backup.json"
+CHUNK = 4 * 1024 * 1024
+
+
+def require(ok, message):
+    if not ok:
+        raise ValueError(message)
+
+
+def chunks(archive, item):
+    for key in item["chunks"]:
+        require(re.fullmatch("[0-9a-f]{64}", key), "invalid chunk name")
+        path = archive.parent / ".hxchunks" / key[:2] / key[2:4] / key
+        with gzip.open(path, "rb") as f:
+            data = f.read(CHUNK + 1)
+        require(len(data) <= CHUNK and hashlib.sha256(data).hexdigest() == key,
+                f"corrupt chunk {key}")
+        yield data
+
+
+def members(archive):
+    """Yield flat archive members. Consume each stream before advancing."""
+    if archive.suffix == ".hxidx":
+        index = json.loads(archive.read_bytes())
+        require(index["version"] == 1 and index["chunk_size"] == CHUNK, "unsupported index")
+        for item in index["files"]:
+            yield item["name"], item["size"], chunks(archive, item)
+        return
+    program = {".zst": "zstd", ".lzo": "lzop"}.get(archive.suffix)
+    with archive.open("rb") as source:
+        proc = None
+        if program:
+            proc = subprocess.Popen([program, "-dc"], stdin=source, stdout=subprocess.PIPE)
+        stream = proc.stdout if proc else source
+        try:
+            with tarfile.open(fileobj=stream, mode="r|*") as tar:
+                for entry in tar:
+                    require(entry.isfile(), "expected regular archive files")
+                    with tar.extractfile(entry) as f:
+                        yield entry.name, entry.size, iter(lambda: f.read(CHUNK), b"")
+            if proc:
+                while stream.read(CHUNK):
+                    pass
+                require(proc.wait() == 0, f"{program} decompression failed")
+        finally:
+            if proc:
+                stream.close()
+                proc.wait()
+
+
+def recover(archive, directory, select):
+    """Write only verified members into a private staging directory."""
+    manifest = None
+    seen = set()
+    restored = []
+    for name, size, blocks in members(archive):
+        require(re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]*", name) and name not in seen,
+                "unsafe or duplicate member")
+        seen.add(name)
+        if name == MANIFEST:
+            raw = bytearray()
+            for block in blocks:
+                raw.extend(block)
+                require(len(raw) <= 16 * 1024 * 1024, "oversize manifest")
+            require(len(raw) == size, "invalid manifest size")
+            manifest = json.loads(raw)
+            require(manifest["format_version"] == 1, "unsupported backup format")
+            continue
+        require(manifest is not None, "expected manifest first")
+        matches = [item for item in manifest["files"] if item["name"] == name]
+        require(len(matches) == 1, "unexpected archive member")
+        meta = matches[0]
+        if not select(meta):
+            continue
+        digest = hashlib.sha256()
+        with (directory / name).open("xb") as out:
+            for block in blocks:
+                digest.update(block)
+                out.write(block)
+            require(out.tell() == size == meta["size"] and digest.hexdigest() == meta["sha256"],
+                    f"size or checksum mismatch for {name}")
+        restored.append(name)
+    require(restored, "no matching payload")
+    require(all(i["name"] in restored for i in manifest["files"] if select(i)),
+            "missing payload")
+    return restored
+
+
+def disk(archive, target, number):
+    name = f"disk-{number}.qcow2"
+    with tempfile.TemporaryDirectory(dir=target.parent) as tmp:
+        directory = Path(tmp)
+        recover(archive, directory, lambda i: i["kind"] == "disk" and i["name"] == name)
+        # Publish on the same filesystem without overwriting an existing file or symlink.
+        os.link(directory / name, target)
+
+
+def main():
+    os.umask(0o077)
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="command", required=True)
+    image = commands.add_parser("disk", help="recover a standalone qcow2 image to a new file")
+    image.add_argument("archive", type=Path)
+    image.add_argument("target", type=Path)
+    image.add_argument("--disk", type=int, default=0, help="zero-based disk number")
+    args = parser.parse_args()
+    disk(args.archive, args.target, args.disk)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, EOFError, ValueError, TypeError, KeyError, tarfile.TarError) as exc:
+        sys.exit(f"horcrux-archive: {exc}")
