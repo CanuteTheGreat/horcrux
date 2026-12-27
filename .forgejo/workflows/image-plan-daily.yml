@@ -20,6 +20,10 @@ concurrency:
   group: image-plan-daily
   cancel-in-progress: false
 
+# read-only token: these jobs only read the repository and write nothing
+permissions:
+  contents: read
+
 jobs:
   plan:
     name: Plan only, 0 source builds (${{ matrix.edition }})
