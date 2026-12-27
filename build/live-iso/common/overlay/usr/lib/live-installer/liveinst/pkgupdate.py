@@ -267,7 +267,10 @@ def run(inst, probe=None, root="/"):
         if installed:
             steps.append(("configuration packages", ["--oneshot", *installed]))
     steps.append(("all packages", ["@world"]))
-    total_pk = 0
+    # a new SLOT (python 3.13 -> 3.14 on Patronus) only becomes installable once the first pass changed PYTHON_TARGETS & co: look again, binary only, at most 3 passes
+    steps.append(("all packages (second pass)", ["@world"]))
+    steps.append(("all packages (third pass)", ["@world"]))
+    total_pk, seen = 0, set()
     for name, args in steps:
         buf = []
         rc = _chroot(inst, ["emerge", "-p", *emerge_args(), *args], line_cb=buf.append)
@@ -291,7 +294,8 @@ def run(inst, probe=None, root="/"):
         rc = _chroot(inst, ["emerge", *emerge_args(), *args], line_cb=line)
         if rc != 0:
             return finish("failed", f"{name}: the install of the binary packages stopped; the packages before it are installed")
-        total_pk += n
+        seen.update(binary)
+        total_pk = len(seen)
     r["packages"] = total_pk
     inst.prog(89, "Package update: done")
     return finish("updated" if total_pk else "current")
