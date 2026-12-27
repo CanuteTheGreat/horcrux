@@ -75,6 +75,7 @@ rc=0
 for p in apk node img; do [ "$(cat "$OUT/$p.rc")" = 0 ] || { echo "build step $p failed (rc $(cat "$OUT/$p.rc")), see $OUT/$p.log" >&2; rc=1; }; done
 [ $rc = 0 ] || exit $rc
 ln -sfn "$IM" "$OUT/images"
-rm -rf "$SRC"            # the unpacked source is not needed once built
+# the unpacked source is not needed once built; gradle/kotlin leave root-owned files in it, so remove it from a container
+docker run --rm -v "$RW/src:/t" busybox sh -c "rm -rf /t/$S" || true
 date -Is > "$OUT/DONE"
 echo "bundle $S ready"
