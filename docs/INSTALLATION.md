@@ -211,6 +211,8 @@ sudo horcrux completions fish > /usr/share/fish/completions/horcrux.fish
 
 ## Gentoo Ebuild Installation
 
+> **Prebuilt packages:** set up the signed binhost first so nothing prebuilt is compiled: see [BINHOST.md](BINHOST.md) (https://binhost.errant.solutions/).
+
 ### Add to Local Overlay
 
 ```bash
