@@ -13,11 +13,14 @@ KEYWORDS="amd64 arm64"
 
 RDEPEND="dev-vcs/git"
 
+# -r18: GitHub fallback for every binhost repo on the main address (ctg-binhost-fallback, run from pkg_postinst; the setup script and horcrux-profile write it for new machines).
 # -r17: media-libs/nvidia-vaapi-driver ~amd64 (horcrux-roles keywords), for sys-apps/horcrux-video-accel on machines with the proprietary NVIDIA driver.
 src_install() {
 	# Keep the remote kernel-module policy out of the administrator's make.conf.
 	insinto /etc/portage/binrepos.conf
 	doins "${FILESDIR}/00-horcrux-kernel.conf"
+	exeinto /usr/libexec/horcrux
+	doexe "${FILESDIR}/ctg-binhost-fallback"
 	insinto /etc/portage/repos.conf
 	doins "${FILESDIR}/horcrux.conf"
 	# keywords the Horcrux role packages need (testing on ::gentoo). They live HERE, not in the role package: Portage reads package.accept_keywords while it
@@ -49,6 +52,8 @@ pkg_postinst() {
 		done
 	done
 	(( n )) && elog "binhost: ${n} binrepos.conf update(s): they now point at ${new}"
+	# second home: a GitHub release-file copy of every lane, used by Portage only when the main address cannot deliver (no hand edit needed)
+	"${EROOT}"/usr/libexec/horcrux/ctg-binhost-fallback "${EROOT}"/etc/portage/binrepos.conf || true
 	# The live ISO's dracut config (dmsquash-live, hostonly=no) must not stay on an installed system (older installers copied it): the initramfs of
 	# every kernel update would be a live-ISO one. Keep the zfs module it added, in its own file. Never touch a running live system.
 	local dc=${EROOT}/etc/dracut.conf.d

@@ -299,6 +299,21 @@ class Layers(unittest.TestCase):
         self.assertTrue(HL.binrepo_has("https://x", "sys-kernel/gentoo-kernel", fetch=lambda u: idx))
         self.assertFalse(HL.binrepo_has("https://x", "sys-kernel/gentoo-kernel-bin", fetch=lambda u: idx))
 
+    def test_binhost_github_fallback(self):
+        """every binrepo on the main binhost address gets a GitHub fallback (priority one lower, tag <arch>-<init>); other uris and an opt-out get none"""
+        conf = "/etc/portage/binrepos.conf/horcrux-profile.conf"
+        g = {"machine": {"edition": "gnome"}}
+        txt = E.portage_files(g, init="openrc")[conf]
+        self.assertIn("[ctg-binhost-gnome-github]", txt)
+        self.assertIn("sync-uri = https://github.com/CanuteTheGreat/ctg-binhost-mirror/releases/download/amd64-gnome", txt)
+        self.assertIn("priority = 7999", txt)
+        t2 = E.mirror_binrepo({"name": "ctg-binhost-t2", "uri": "https://binhost.errant.solutions/amd64/t2", "priority": 9000})
+        self.assertEqual((t2["name"], t2["priority"], t2["uri"].rsplit("/", 1)[1]), ("ctg-binhost-t2-github", 8999, "amd64-t2"))
+        self.assertIsNone(E.mirror_binrepo({"name": "x", "uri": "file:///mirror", "priority": 1}))
+        self.assertIsNone(E.mirror_binrepo({"name": "x", "uri": "https://binhost.errant.solutions/../evil", "priority": 1}))
+        off = dict(g, software={"binhost_fallback": False})
+        self.assertNotIn("-github", E.portage_files(off, init="openrc")[conf])
+
     def test_edition_binrepo_gnome_openrc_only(self):
         """a GNOME edition on OpenRC gets the desktop-apps binhost lane; server and systemd do not; a profile can opt out"""
         conf = "/etc/portage/binrepos.conf/horcrux-profile.conf"

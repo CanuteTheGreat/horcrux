@@ -1,0 +1,37 @@
+#!/bin/sh
+# Give every binhost repo that points at https://binhost.errant.solutions/<arch>/<init> a GitHub fallback next to it
+# (<name>-github.conf, priority one lower, same lane as the release files of github.com/CanuteTheGreat/ctg-binhost-mirror).
+# Portage asks the main address first and uses the fallback only for what the main address cannot deliver. Idempotent; an existing
+# fallback file is never touched (a hand edit stays); never fails. GitHub has no IPv6, so the fallback needs IPv4 or NAT64.
+# usage: ctg-binhost-fallback [binrepos.conf dir]
+D=${1:-/etc/portage/binrepos.conf}
+for f in "$D"/*.conf; do
+	[ -f "$f" ] || continue
+	case $f in *-github.conf) continue;; esac
+	out=${f%.conf}-github.conf
+	[ -e "$out" ] && continue
+	awk '
+	function flush() {
+		if (sec != "" && uri ~ /^https:\/\/binhost\.errant\.solutions\/[a-z0-9]+\/[a-z0-9]+\/?$/) {
+			n = split(uri, p, "/"); lane = p[4] "-" p[5]
+			if (!(prio ~ /^[0-9]+$/)) prio = 10
+			printf "[%s-github]\nsync-uri = https://github.com/CanuteTheGreat/ctg-binhost-mirror/releases/download/%s\npriority = %d\n", sec, lane, prio - 1
+			if (loc != "") printf "location = %s-github\n", loc
+			print "verify-signature = true\n"
+			found = 1
+		}
+		sec = ""; uri = ""; prio = ""; loc = ""
+	}
+	/^[ \t]*\[/ { flush(); s = $0; gsub(/[ \t\[\]]/, "", s); sec = s; next }
+	/^[ \t]*sync-uri[ \t]*=/ { u = $0; sub(/^[^=]*=[ \t]*/, "", u); gsub(/[ \t\r]+$/, "", u); uri = u }
+	/^[ \t]*priority[ \t]*=/ { u = $0; sub(/^[^=]*=[ \t]*/, "", u); gsub(/[ \t\r]+$/, "", u); prio = u }
+	/^[ \t]*location[ \t]*=/ { u = $0; sub(/^[^=]*=[ \t]*/, "", u); gsub(/[ \t\r]+$/, "", u); loc = u }
+	END { flush() }
+	' "$f" > "$out.tmp" 2>/dev/null
+	if [ -s "$out.tmp" ]; then
+		{ echo "# Fallback for $(basename "$f"): the same signed packages as GitHub release files, used only when the main binhost cannot deliver."; cat "$out.tmp"; } > "$out" && chmod 644 "$out"
+		echo "binhost: wrote $out"
+	fi
+	rm -f "$out.tmp"
+done
+exit 0

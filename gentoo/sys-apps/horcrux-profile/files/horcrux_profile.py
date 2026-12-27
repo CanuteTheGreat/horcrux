@@ -59,6 +59,22 @@ EDITION_PACKAGES = {"gnome": ["gnome-base/gnome", "gnome-extra/horcrux-gnome-ext
 # install (ctg-binhost lane amd64/gnome, OpenRC). Keyed by (edition, init system, arch); listed after the profile's own [[binrepos]].
 # `[software] edition_binrepos = false` in a profile leaves them out.
 _GNOME_OPENRC = [{"name": "ctg-binhost-gnome", "uri": "https://binhost.errant.solutions/amd64/gnome", "priority": 8000}]
+MAIN_BINHOST = "https://binhost.errant.solutions/"
+MIRROR_BINHOST = "https://github.com/CanuteTheGreat/ctg-binhost-mirror/releases/download/"   # same lanes as GitHub release files, tag <arch>-<init>
+
+
+def mirror_binrepo(b):
+    """the GitHub fallback of a binhost lane (priority one lower, own cache), or None for any other uri. GitHub has no IPv6: on an IPv6-only machine
+    this repo is simply unreachable (Portage warns and goes on with the main address)."""
+    uri = str(b.get("uri", ""))
+    if not uri.startswith(MAIN_BINHOST):
+        return None
+    lane = uri[len(MAIN_BINHOST):].strip("/").replace("/", "-")
+    if not re.fullmatch(r"[a-z0-9]+-[a-z0-9]+", lane):
+        return None
+    return {"name": b["name"] + "-github", "uri": MIRROR_BINHOST + lane, "priority": int(b.get("priority", 10)) - 1}
+
+
 EDITION_BINREPOS = {("gnome", "openrc", "amd64"): _GNOME_OPENRC, ("gnome-light", "openrc", "amd64"): _GNOME_OPENRC}
 ATOM_RE = re.compile(r"^(@[A-Za-z0-9_.+-]+|[<>=~]{0,2}[A-Za-z0-9+_.-]+/[A-Za-z0-9+_-]+(-[0-9][A-Za-z0-9._*-]*)?(:[A-Za-z0-9._/*-]+)?(::[A-Za-z0-9_-]+)?)$")
 # package.* files also take wildcards: */*, */*::repo, cat/*, */pkg (never in software.packages)
@@ -428,6 +444,12 @@ def portage_files(mp, layers=(), arch_kw="amd64", init=None):
         b = lay.get("kernel", {}).get("binrepo")
         if b:
             bins.append(b)
+    if mp.get("software", {}).get("binhost_fallback", True):
+        taken = {x.get("name") for x in bins}
+        for b in list(bins):
+            m = mirror_binrepo(b)
+            if m and m["name"] not in taken:
+                bins.append(m)
     if bins:
         txt = ["# written by horcrux-profile from the machine profile / hardware layers"]
         for b in bins:
