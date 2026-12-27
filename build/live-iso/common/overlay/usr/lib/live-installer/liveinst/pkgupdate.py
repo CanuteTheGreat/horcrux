@@ -231,6 +231,14 @@ def run(inst, probe=None, root="/"):
         inst.log(f"package update: binhost not reachable ({detail})")
         return finish("offline", detail)
     T = inst.target
+    if probe is None:
+        # the live clock can be days/months off (no RTC battery, never synced): the tree snapshot is named by DATE and TLS checks need a true clock.
+        # rtc.sync steps the live clock from a verified source and writes the hardware clock (it runs again at the end of the install; harmless twice)
+        try:
+            from . import rtc
+            rtc.sync(inst.log)
+        except Exception as e:   # noqa: never fail the install over the clock
+            inst.log(f"package update: clock check skipped ({e})")
     if os.path.exists("/etc/resolv.conf"):
         try:
             shutil.copy("/etc/resolv.conf", f"{T}/etc/resolv.conf")
