@@ -244,15 +244,13 @@ def run(inst, probe=None, root="/"):
             shutil.copy("/etc/resolv.conf", f"{T}/etc/resolv.conf")
         except OSError:
             pass
-    # 1. tree snapshot (needed to resolve), signature checked by emerge-webrsync (FEATURES=webrsync-gpg, keys from getuto in the image)
+    # 1. tree snapshot (needed to resolve), signature checked by emerge-webrsync (gemato + the Gentoo release key shipped in the image)
     ts = f"{T}/var/db/repos/gentoo/metadata/timestamp.chk"
     if not (os.path.exists(ts) and time.time() - os.path.getmtime(ts) < FRESH_TREE_S):
         inst.prog(88, "Package update: fetching the package tree")
-        gdir = "/etc/portage/gnupg"          # the keyring getuto made at image build time: emerge-webrsync verifies the snapshot with it (Patronus: PORTAGE_GPG_DIR is not set by default)
-        genv = {"FEATURES": "webrsync-gpg"}
-        if os.path.isdir(f"{T}{gdir}"):
-            genv["PORTAGE_GPG_DIR"] = gdir
-        rc = _chroot(inst, ["emerge-webrsync", "-q"], env=genv)
+        # plain emerge-webrsync: Portage's own default is sync-webrsync-verify-signature = yes, verified by gemato against /usr/share/openpgp-keys/gentoo-release.asc
+        # (the deprecated FEATURES=webrsync-gpg needs a hand-made PORTAGE_GPG_DIR keyring and failed on Patronus)
+        rc = _chroot(inst, ["emerge-webrsync", "-q"])
         if rc != 0 and not os.path.exists(f"{T}/var/db/repos/gentoo/profiles/categories"):
             return finish("failed", "the signed package tree could not be fetched")
     # 2. the chosen track (Horcrux: a Portage mask written from the track; Patronus has none)
