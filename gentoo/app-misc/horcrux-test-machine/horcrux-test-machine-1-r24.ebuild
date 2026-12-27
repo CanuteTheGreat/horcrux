@@ -18,6 +18,8 @@ KEYWORDS="~amd64"
 # +gnome / xfce (per-login xfconf power settings: the XFCE defaults file is owned by horcrux-surface-desktop).
 IUSE="+gnome +plain smallram xfce"
 
+# -r24: pkg_postinst removes the frozen ClamAV signature database once the blocker has unmerged the scanner (Rustinion read the stale database and
+#   raised av_signatures_outdated for a scanner that no longer exists; with no scanner installed the agent reports "not installed", which never alerts).
 # -r23: netwatch no longer mistakes a resume from suspend for a boot with no network (links are down for seconds after every wake; it restarted
 #   NetworkManager each time): the no-link state must last NOLINK_DEBOUNCE s of consecutive polls, a polling gap resets it, `unknown` operstate with carrier + a
 #   global address counts as up. Its NetworkManager restart adopts a daemon OpenRC lost track of across a package upgrade (zap + stop + start) instead of
@@ -169,6 +171,12 @@ pkg_postinst() {
 			install -d -m0755 "${r}/metadata" && printf 'masters = gentoo\nthin-manifests = true\n' > "${r}/metadata/layout.conf" && chmod 0644 "${r}/metadata/layout.conf"
 		fi
 	done
+	# ClamAV is a blocked personal app here (see the blockers in RDEPEND). Portage leaves its signature database in /var/lib/clamav after the
+	# blocker unmerges it; with no scanner left, Rustinion read that frozen database and raised `av_signatures_outdated` for a scanner that no
+	# longer exists. With no clamav installed the database is dead weight: remove it, so the agent reports "not installed" (which never alerts).
+	if [[ -z ${ROOT} || ${ROOT} == / ]] && ! has_version app-antivirus/clamav; then
+		rm -f "${EROOT}"/var/lib/clamav/{main,daily,bytecode}.{cvd,cld,cud} "${EROOT}"/var/lib/clamav/*.cvd.sign "${EROOT}"/var/lib/clamav/freshclam.dat
+	fi
 	use gnome && has_version gnome-base/dconf && dconf update
 	if [[ -z ${ROOT} || ${ROOT} == / ]]; then
 		local s
