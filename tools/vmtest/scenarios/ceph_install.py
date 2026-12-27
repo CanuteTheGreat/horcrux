@@ -77,6 +77,8 @@ def define(args):
             time.sleep(1)
             for i, n in enumerate(ns, 1):
                 mac = f"52:54:00:0c:00:0{i}"
+                # first boot writes the manager's settings (ports); replacing the binary before it ends races it
+                n.wait_until(lambda n=n: n.execute("pgrep -f '[h]orcrux-firstboot'", timeout=30)[0] != 0, 1500, 5, "first-boot job finished")
                 n.succeed(f"dev=$(ip -o link | awk -F': ' '/{mac}/{{print $2}}' | cut -d@ -f1); ip link set $dev up; "
                           f"ip addr add {ip[n.name]}/{PREFIX} dev $dev")
                 base = f"http://10.0.2.2:{HTTP_PORT}"
