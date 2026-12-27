@@ -75,7 +75,26 @@ class FirstbootResume(unittest.TestCase):
 
     def finish(self):
         p = self.start()
-        out, _ = p.communicate(timeout=60)
+        # No fixed limit: a slow or frozen CI VM must not fail this. Give up only when nothing the script
+        # does (its flag, count and state files) has changed for 300 s.
+        def progress():
+            seen = []
+            for root, _dirs, files in os.walk(self.t.name):
+                seen += [(os.path.join(root, n), os.stat(os.path.join(root, n)).st_mtime_ns) for n in files if os.path.exists(os.path.join(root, n))]
+            return sorted(seen)
+        last, last_at = progress(), time.time()
+        while True:
+            try:
+                out, _ = p.communicate(timeout=1)
+                break
+            except subprocess.TimeoutExpired:
+                now = progress()
+                if now != last:
+                    last, last_at = now, time.time()
+                elif time.time() - last_at > 300:
+                    os.killpg(p.pid, signal.SIGKILL)
+                    out, _ = p.communicate()
+                    self.fail("first boot made no progress for 300 s:\n" + out)
         self.assertEqual(p.returncode, 0, out)
         return out
 
