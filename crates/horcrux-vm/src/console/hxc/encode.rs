@@ -15,9 +15,9 @@
 //! the profile's interval.
 use horcrux_common::console::{ConsoleSettings, EncoderPreference, ProfileSettings};
 use std::process::Stdio;
-use std::time::Instant;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
+use std::time::Instant;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::{Child, ChildStdin, Command};
 use tokio::sync::mpsc;
@@ -558,7 +558,9 @@ impl EncodeTiming {
     }
 
     fn end(&mut self, convert: std::time::Duration) {
-        let Some(t0) = self.started.take() else { return };
+        let Some(t0) = self.started.take() else {
+            return;
+        };
         let wall = t0.elapsed().as_secs_f64() * 1000.0;
         let (ran, waited) = thread_sched();
         self.frames += 1;
@@ -567,7 +569,10 @@ impl EncodeTiming {
         self.convert_ms += convert.as_secs_f64() * 1000.0;
         self.ran_ns += ran.saturating_sub(self.sched0.0);
         self.waited_ns += waited.saturating_sub(self.sched0.1);
-        if self.window.is_some_and(|w| w.elapsed() >= std::time::Duration::from_secs(5)) {
+        if self
+            .window
+            .is_some_and(|w| w.elapsed() >= std::time::Duration::from_secs(5))
+        {
             let n = self.frames.max(1) as f64;
             tracing::info!(
                 target: "hxc_encode",

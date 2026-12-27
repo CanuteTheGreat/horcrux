@@ -61,7 +61,10 @@ impl<'de> serde::Deserialize<'de> for Bytes {
             fn visit_bytes<E>(self, v: &[u8]) -> Result<Bytes, E> {
                 Ok(Bytes(v.to_vec()))
             }
-            fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<Bytes, A::Error> {
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                self,
+                mut seq: A,
+            ) -> Result<Bytes, A::Error> {
                 let mut v = Vec::with_capacity(seq.size_hint().unwrap_or(0).min(1 << 24));
                 while let Some(b) = seq.next_element::<u8>()? {
                     v.push(b);
@@ -235,14 +238,7 @@ struct Listener {
 // rectangle after a newer one (stale stripes). In order, in the dispatch task.
 #[zbus::interface(name = "org.qemu.Display1.Listener", spawn = false)]
 impl Listener {
-    async fn scanout(
-        &self,
-        width: u32,
-        height: u32,
-        stride: u32,
-        pixman_format: u32,
-        data: Bytes,
-    ) {
+    async fn scanout(&self, width: u32, height: u32, stride: u32, pixman_format: u32, data: Bytes) {
         let data = data.0;
         let _ = self
             .tx
