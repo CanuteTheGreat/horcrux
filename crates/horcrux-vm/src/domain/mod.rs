@@ -282,8 +282,10 @@ impl<'a> Service<'a> {
                     home_gb,
                 ));
             }
-            let mut hardware = horcrux_common::VmHardware::default();
-            hardware.guest_agent = true;
+            let mut hardware = horcrux_common::VmHardware {
+                guest_agent: true,
+                ..Default::default()
+            };
             if let Some(bridge) = d.bridge() {
                 hardware.nets.push(
                     serde_json::from_value(serde_json::json!({
@@ -293,8 +295,10 @@ impl<'a> Service<'a> {
                     .map_err(|e| Error::System(e.to_string()))?,
                 );
             }
-            let mut display = horcrux_common::VmDisplay::default();
-            display.protocol = horcrux_common::DisplayProtocol::None;
+            let display = horcrux_common::VmDisplay {
+                protocol: horcrux_common::DisplayProtocol::None,
+                ..Default::default()
+            };
             Ok(VmConfig {
                 id: id.clone(),
                 name: format!("domain {}", d.name),
