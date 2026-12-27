@@ -4,7 +4,16 @@ name: mgmt-redundancy (management network self-check, repair, rollback; both ini
 # DHCP server, a NIC renamed after install, a missing address, a network change that leaves the node unreachable (rollback timer). Every check fails on a
 # node without sys-apps/horcrux-netguard. Not on push: the daily ISO carries a change only after the next daily build, so run it by hand after one.
 on:
-  workflow_dispatch: {}
+  workflow_dispatch:
+    inputs:
+      iso_run:
+        description: 'run id of a live-iso-nightly run (dry or daily) whose server-<init>-x86_64 handoff holds the ISO to test, instead of the published daily ISO (needs init)'
+        required: false
+        default: ''
+      init:
+        description: 'with iso_run: the one init system to test (openrc or systemd); empty = both'
+        required: false
+        default: ''
   schedule:
     - cron: '40 4 * * *'
 
@@ -22,7 +31,8 @@ jobs:
       fail-fast: false
       max-parallel: 1
       matrix:
-        init: [openrc, systemd]
+        # both inits, or the one named by the dispatch input init (matrix is not available in a job-level if)
+        init: ${{ fromJSON(github.event.inputs.init != '' && format('["{0}"]', github.event.inputs.init) || '["openrc","systemd"]') }}
     env:
       VMTEST_CACHE: /tmp/vmtest-cache
       OUT: /tmp/vmtest-out
@@ -43,9 +53,21 @@ jobs:
           python3 -m unittest discover -s tools/vmtest/tests
           python3 -m unittest discover -s gentoo/sys-apps/horcrux-netguard/tests
           python3 -m unittest discover -s gentoo/sys-apps/horcrux-firstboot/tests
-      - name: Scenario on the daily ISO
+      - name: Scenario on the daily ISO (or the ISO of the run named by iso_run)
+        env:
+          FORGEJO_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ISO_RUN: ${{ github.event.inputs.iso_run }}
         run: |
-          curl -fsSL --retry 3 -o /tmp/horcrux.iso https://github.com/CanuteTheGreat/horcrux/releases/download/daily/horcrux-server-${{ matrix.init }}-daily-x86_64.iso
+          if [ -n "$ISO_RUN" ]; then
+            [ -n "${{ github.event.inputs.init }}" ] || { echo "::error::iso_run needs init"; exit 1; }
+            mkdir -p /tmp/handoff
+            python3 -I ci/iso-reuse.py fetch --run "$ISO_RUN" --name server-${{ matrix.init }}-x86_64-handoff --dest /tmp/handoff
+            tar -xf /tmp/handoff/handoff.tar -C /tmp/handoff ./horcrux-server-${{ matrix.init }}-daily-x86_64.iso
+            mv /tmp/handoff/horcrux-server-${{ matrix.init }}-daily-x86_64.iso /tmp/horcrux.iso
+            rm -rf /tmp/handoff
+          else
+            curl -fsSL --retry 3 -o /tmp/horcrux.iso https://github.com/CanuteTheGreat/horcrux/releases/download/daily/horcrux-server-${{ matrix.init }}-daily-x86_64.iso
+          fi
           cd tools/vmtest && python3 -u -m vmtest run scenarios/mgmt_redundancy.py --arg iso=/tmp/horcrux.iso --out $OUT/mgmt-redundancy
       - name: Evidence (always)
         if: always()
