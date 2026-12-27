@@ -3,7 +3,7 @@
 A **domain** is a VM that is cloned from a read-only **template**, carries a **trust label** (a colour and a text) that its guest cannot change,
 and has one network zone or none. It is opt-in: a host that creates no template and no domain has no domain directory, no key file, no task and
 no change in how its VMs start (the VM start path reads one atomic flag before it looks at domains at all).
-Design: [design/occlumency-and-patronus-vm.md](design/occlumency-and-patronus-vm.md) section 4. Comparison: [QUBES-COMPARISON.md](QUBES-COMPARISON.md).
+Design: section 4 of the Occlumency design (no longer published in this repository). Comparison: [QUBES-COMPARISON.md](QUBES-COMPARISON.md).
 
 ## What it does
 
