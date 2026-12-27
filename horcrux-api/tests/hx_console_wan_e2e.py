@@ -19,6 +19,7 @@ receiver stats (fps, loss, NACKs, jitter buffer, decode time) and the
 node's link estimate/target. Printed as `LATENCY {...}` and `PATH {...}`
 lines and `RESULTS {...}`.
 """
+import signal
 import json
 import os
 import threading
@@ -637,6 +638,61 @@ with sync_playwright() as pw:
             check(rs["auth_failures"] == 0 and rs["forbidden_peers"] == 0,
                   f"{name}: relay counters clean (auth failures {rs['auth_failures']}, forbidden peers {rs['forbidden_peers']}, "
                   f"late requests of ended sessions {rs.get('revoked_rejects')})")
+
+    # A slow or starved machine: the client must keep trying and come back by
+    # itself. Part 1: the node does not answer the first requests of a new
+    # page (503, then a dropped connection) and the page keeps retrying with
+    # a visible message. Part 2: the node is frozen (no CPU at all, like a
+    # starved host: nothing answers, no consent replies) for HXC_STARVE_S
+    # seconds (20 by default) in a connected session; the picture comes back.
+    settings(enabled=True, force_relay=True)
+    shape(20, 0)
+    block(None)
+    sp = ctx.new_page()
+    seen = {"status": 0, "ticket": 0}
+    def flaky(route):
+        kind = "ticket" if route.request.url.endswith("/ticket") else "status"
+        seen[kind] += 1
+        if seen[kind] == 1:
+            route.fulfill(status=503, body="busy")
+        elif seen[kind] == 2:
+            route.abort()
+        else:
+            route.continue_()
+    sp.route("**/hxc/status", flaky)
+    sp.route("**/hxc/ticket", flaky)
+    sp.goto(f"{CLIENT_BASE}/api/console/{VM}/hxc")
+    sp.wait_for_function("window.hxc && window.hxc.state === 'connected'", timeout=120000)
+    sp.wait_for_function("window.hxc.framesDecoded > 3", timeout=60000)
+    check(seen["status"] >= 3 and seen["ticket"] >= 3 and sp.evaluate("window.hxc.startAttempts") >= 2,
+          f"starved start: the first requests failed ({seen}), the page retried ({sp.evaluate('window.hxc.startAttempts')} attempts, last: "
+          f"{sp.evaluate('window.hxc.lastRetry')}) and connected")
+    starve = float(os.environ.get("HXC_STARVE_S", "20"))
+    frames0 = sp.evaluate("window.hxc.framesDecoded")
+    apid = int(open(os.path.join(os.environ["HXC_DATA"], "api.pid")).read())
+    seen_states = set()
+    os.kill(apid, signal.SIGSTOP)
+    t0 = time.time()
+    try:
+        while time.time() - t0 < starve:
+            seen_states.add(sp.evaluate("window.hxc.state + ': ' + document.getElementById('status').textContent"))
+            time.sleep(1)
+    finally:
+        os.kill(apid, signal.SIGCONT)
+    t1 = time.time()
+    msgs = sorted(seen_states)
+    try:
+        sp.wait_for_function("window.hxc.state === 'connected'", timeout=120000)
+        sp.wait_for_function(f"window.hxc.framesDecoded > {frames0 + 5}", timeout=60000)
+        back = time.time() - t1
+    except Exception:
+        back = None
+    check(back is not None and sp.evaluate("window.hxc.state") == "connected",
+          f"starved {starve:.0f} s then freed: the console came back by itself "
+          f"({'%.1f s after the node ran again' % back if back is not None else 'it did not'}; states shown while starved: {msgs}; "
+          f"resumes {sp.evaluate('window.hxc.resumes')}, last error {sp.evaluate('window.hxc.lastError')})")
+    sp.close()
+    wait_allocations(0)
 
     # A relay credential stops working once its session has ended (revoked).
     settings(enabled=True, force_relay=True)

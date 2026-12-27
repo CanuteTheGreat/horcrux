@@ -261,7 +261,7 @@
 
   async function status() {
     const r = await fetch(API + "/status", { credentials: "same-origin" });
-    if (!r.ok) throw new Error("status " + r.status + ": " + (await r.text()));
+    if (!r.ok) { const e = new Error("status " + r.status + ": " + (await r.text())); e.status = r.status; throw e; }
     return r.json();
   }
 
@@ -288,7 +288,7 @@
       headers: { "Content-Type": "application/json", "X-CSRF-Token": CSRF },
       body: JSON.stringify({ conn_id: connId }),
     });
-    if (!r.ok) throw new Error("ticket: " + r.status + " " + (await r.text()));
+    if (!r.ok) { const e = new Error("ticket: " + r.status + " " + (await r.text())); e.status = r.status; throw e; }
     return r.json();
   }
 
@@ -1307,7 +1307,11 @@
   }
   function lost(why) {
     if (resuming || hxc.state === "failed" || hxc.state === "ended") return;
-    if (!grant) { fail(why); return; }
+    if (!grant) {
+      // never got a picture yet (a slow or busy machine): keep trying to connect
+      if (!hxc.hello) { startLoop(why); return; }
+      fail(why); return;
+    }
     resuming = true; lostAt = Date.now();
     hxc.lostReason = why;
     setState("reconnecting", "Reconnecting: " + why);
@@ -1608,7 +1612,7 @@
   async function run() {
     const st = await status();
     hxc.status = st;
-    if (!st.available) { fail(st.reason || "The Horcrux Console is not available for this VM"); return; }
+    if (!st.available) { const e = new Error(st.reason || "The Horcrux Console is not available for this VM"); e.permanent = true; throw e; }
     const sig = await openSignalling();
     hxc.connId = sig.connId;
     const t = await ticket(sig.connId);
@@ -1617,7 +1621,34 @@
       sig.ws.send(JSON.stringify({ type: "console.offer", ticket: t.ticket, sdp }));
     }));
   }
-  run().catch((e) => fail(String(e && e.message || e)));
+  // The first connection keeps trying while the node or this machine is too
+  // busy to answer in time (a slow machine, a node under load): the status
+  // line says what is being retried. Only a refusal (not signed in, no such
+  // guest, console unavailable) or ten minutes without success gives up.
+  let starting = false;
+  async function startLoop(why) {
+    if (starting) return;
+    starting = true;
+    const t0 = Date.now();
+    let wait = 1000, n = 0, last = why;
+    for (;;) {
+      n++;
+      if (n > 1 || why) setState("connecting", "Connecting (attempt " + n + (last ? ", retrying: " + last : "") + ")...");
+      try { await run(); starting = false; return; }
+      catch (e) {
+        const code = e && e.status;
+        const refused = (e && e.permanent) || code === 401 || code === 403 || code === 404 || code === 409;
+        if (refused || Date.now() - t0 > 600000) { starting = false; fail(String(e && e.message || e)); return; }
+        last = String(e && e.message || e);
+        hxc.lastRetry = last; hxc.startAttempts = n;
+        if (hxc.pc) { const old = hxc.pc; hxc.pc = null; try { old.close(); } catch (_) {} }
+        setState("connecting", "Connecting (attempt " + n + ", retrying: " + last + ")...");
+      }
+      await new Promise((r) => setTimeout(r, wait));
+      wait = Math.min(wait * 1.5, 5000);
+    }
+  }
+  startLoop("").catch((e) => fail(String(e && e.message || e)));
 })();
 </script>
 </body>

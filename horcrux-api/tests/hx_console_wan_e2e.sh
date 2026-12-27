@@ -106,7 +106,7 @@ $SUDO ip netns exec $NS curl -skf https://10.77.0.1:8006/api/health >/dev/null |
 echo "ok - client network namespace $NS reaches the node over a netem-shaped veth link"
 
 rc=0
-HXC_NS=$NS HXC_ALPINE_ISO="$DATA/images/alpine-virt.iso" HXC_OUT="$OUT" SUDO="$SUDO" \
+HXC_DATA="$DATA" HXC_NS=$NS HXC_ALPINE_ISO="$DATA/images/alpine-virt.iso" HXC_OUT="$OUT" SUDO="$SUDO" \
   "$PY" -u "$HERE/hx_console_wan_e2e.py" || rc=$?
 if [ $rc -ne 0 ]; then
   echo "---- api.log (tail)"; tail -150 "$DATA/api.log"
