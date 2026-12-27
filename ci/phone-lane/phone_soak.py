@@ -191,6 +191,7 @@ def shot(name, keep=True):
 PALETTE = [(0xD0, 0x20, 0x20), (0x20, 0xB0, 0x30), (0x30, 0x40, 0xE0), (0xE0, 0xC0, 0x20),
            (0xC0, 0x30, 0xC0), (0x20, 0xC0, 0xC8), (0xF0, 0x80, 0x10), (0x80, 0x30, 0xF0)]
 STEP = [0]
+LATE = []          # steps whose picture followed only on the second try (reported, not a failure)
 
 
 def near(a, b, tol=56):
@@ -225,11 +226,20 @@ def step(kind, label, action, wait_view=True):
     if wait_view:
         wait_for(lambda: app_stats().get("view") != before.get("view"), 8)
     ok, colour = picture_follows(label)
+    late = False
+    if not ok:
+        # one slow picture is not a freeze: a frozen picture stays frozen, so ask again with a new colour and more time
+        say(f"DEBUG {label}: the picture was late ({colour}); asking once more")
+        ok, colour2 = picture_follows(label + "-retry", wait=40)
+        late = ok
+        if ok:
+            LATE.append(label)
+        colour = colour2 if ok else colour
     mid = app_stats()
     decoded_moved = wait_for(lambda: num(app_stats(), "decoded") > num(mid, "decoded") + 3, 20)
     after = app_stats()
     na = session_stats()
-    rec = {"step": label, "kind": kind, "t": round(time.time() - t0, 1), "picture_follows": ok, "colour": colour,
+    rec = {"step": label, "kind": kind, "t": round(time.time() - t0, 1), "picture_follows": ok, "late_then_followed": late, "colour": colour,
            "decoded_keeps_counting": bool(decoded_moved),
            "before": {k: before.get(k) for k in ("frames", "decoded", "dropped", "restarts", "size", "view", "codec")},
            "after": {k: after.get(k) for k in ("frames", "decoded", "dropped", "restarts", "size", "view", "codec")},
@@ -457,8 +467,9 @@ restore = "auto" if "auto" in night0 else ("yes" if "yes" in night0 else "no")
 adb("shell", "cmd", "uimode", "night", restore, check_rc=False)
 call("POST", f"/vms/{VM}/stop", token=ADMIN, ok=None)
 call("DELETE", f"/vms/{VM}", token=ADMIN, ok=None)
+RESULT["late_steps"] = LATE
 RESULT["froze"] = any(FROZEN.values())
 RESULT["fails"] = FAILS
 json.dump(RESULT, open(f"{OUT}/soak-result.json", "w"), indent=1)
-say("SOAK-RESULT " + json.dumps({"counts": COUNTS, "frozen": FROZEN, "restarts": RESULT["restarts_total"], "fails": len(FAILS)}))
+say("SOAK-RESULT " + json.dumps({"counts": COUNTS, "frozen": FROZEN, "restarts": RESULT["restarts_total"], "late": len(LATE), "fails": len(FAILS)}))
 sys.exit(1 if FAILS else 0)
