@@ -13,19 +13,14 @@ name: Mutation testing (nightly incremental, weekly full per group)
 # One job per group (a single job over all ~520 mutants needs ~10 h:
 # every mutant used to rebuild the whole horcrux-api crate).
 on:
-  # Event-driven (2026-11-06): every push to main that touches mutated code runs mutation-incremental.py plan (incremental on changed
-  # lines, skip when nothing mutated changed; full on a group's own weekday). Coalesced by the replace: group below. No cron.
-  push:
-    branches: [main]
-    paths:
-      - 'crates/**'
-      - 'horcrux-api/src/**'
-      - 'horcrux-common/**'
-      - 'Cargo.toml'
-      - 'Cargo.lock'
-      - 'ci/mutation-incremental.py'
-      - 'ci/mutants-floors.json'
-      - '.forgejo/workflows/mutation.yml'
+  # 2026-12-27 (PM): no push trigger any more. A push to main used to start a run at any hour, and six storage shards sat on the arm64 slots that
+  # landings use while 138 linux-any jobs waited. Now a SCHEDULED run starts hourly in the quiet hours (03:17-09:17 PT = 11:17-17:17 UTC, the hours with the
+  # lowest linux-any wait in ~/.ctg/state/ci-queue-health.jsonl: p90 8 min at 03-05 PT, 55 jobs/h at 08-09 PT; no hour is really empty) and ci-supersede-sweeper
+  # cancels an unstarted scheduled run while more than 20 linux-any jobs wait (nothing waits inside a job: a gate step would hold the slot). mutation-incremental.py
+  # plan still mutates only the lines changed since the group's last green run (a skipped night loses nothing: the diff starts at the last green run) and runs a group
+  # in full on its own weekday. workflow_dispatch (somebody asked) is never gated.
+  schedule:
+    - cron: '17 11-17 * * *'
   workflow_dispatch:
     inputs:
       mode:
@@ -57,6 +52,11 @@ env:
   # runner (load ~26, a mutant's rebuild alone 160-1000 s) every one of storage's 69 mutants hit the 90 s
   # test limit ("69 of 69 TIMED OUT": timeouts count as caught, so the score meant nothing). A real hang
   # still times out at 300 s; the gate still fails when all of a job's mutants do.
+  # 2026-12-27 (why a storage shard needs 2.5 h+ for ~41 mutants): measured on rw-man-05 (arm64, 8 cores) with `--shard 0/40` (7 mutants, --jobs 1) under the
+  # landings' load (loadavg 20-28): every mutant costs 130-610 s (median ~200 s) in the BUILD phase, also the unviable ones that fail to compile, because
+  # each one rebuilds horcrux-storage's dependents (horcrux-backup, horcrux-api) and all test binaries behind ci/rustc-big-lock.sh. 41 x ~220 s = 2.5 h.
+  # CARGO_INCREMENTAL=1 does not help (1983 s vs 1709 s for the same 7 mutants, load noise included): do not retry it. The lever is the host's load,
+  # which is why mutation now runs in the quiet hours on its own cap-1 slots (see `on:` and ci-supersede-sweeper's mutation gate).
   CARGO_BUILD_JOBS: 2
 
 # read-only checkout token: this workflow pushes and publishes nothing with it
