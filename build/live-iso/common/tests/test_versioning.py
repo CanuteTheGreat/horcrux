@@ -1,10 +1,14 @@
 """One version everywhere (docs/VERSIONING.md): the order proof of the channel scheme, the weekly release job's gates."""
 import importlib.util
 import os
+import sys
 import re
 import subprocess
 import tempfile
 import unittest
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from overlay_ebuilds import real_ebuilds  # noqa: E402
 
 REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "..", ".."))
 CI = os.path.join(REPO, "ci")
@@ -45,7 +49,7 @@ class Order(unittest.TestCase):
         self.assertEqual(self.rk.next_dev("0.2.0"), "0.2.1-dev")
         # newest daily/release ebuilds in the overlay are not above what Cargo says is coming
         d = os.path.join(REPO, "gentoo", "app-emulation", "horcrux-bin")
-        vs = [f[len("horcrux-bin-"):-len(".ebuild")] for f in os.listdir(d) if re.match(r"horcrux-bin-[0-9].*\.ebuild$", f)]
+        vs = [f[len("horcrux-bin-"):-len(".ebuild")] for f in real_ebuilds(d) if re.match(r"horcrux-bin-[0-9].*\.ebuild$", f)]
         vs = [x for x in vs if x != "0.1.0"]
         top = self.rk.sort_versions(vs)[-1]
         self.assertLessEqual(self.rk.vercmp(top, base), 0, "overlay has %s but Cargo.toml says %s" % (top, cargo)) if "_pre" in top else None

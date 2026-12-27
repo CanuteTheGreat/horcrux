@@ -3,7 +3,11 @@
 image variant that clears the loose horcrux files before Portage owns them."""
 import os
 import re
+import sys
 import unittest
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from overlay_ebuilds import real_ebuilds  # noqa: E402
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "..", ".."))
 HAVE = os.path.isdir(os.path.join(ROOT, "horcrux-api"))
@@ -13,7 +17,7 @@ BIN = ("gentoo", "app-emulation", "horcrux-bin")
 
 def bin_ebuilds():
     d = os.path.join(ROOT, *BIN)
-    return sorted(f for f in os.listdir(d) if f.endswith(".ebuild"))
+    return real_ebuilds(d)
 
 
 @unittest.skipUnless(HAVE, "Horcrux repo tree only")

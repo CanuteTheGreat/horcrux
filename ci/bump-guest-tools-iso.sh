@@ -38,7 +38,8 @@ line="DIST $p.iso $size BLAKE2B $b2 SHA512 $s512"
 wire_deps() {
   [ "$wire" = 1 ] || return 0
   local f
-  for f in "$dir"/../horcrux-bin/horcrux-bin-*.ebuild "$dir"/../horcrux/horcrux-*.ebuild; do
+  # real ebuilds only: an alias (a pruned build, no source) is never wired (ci/real-ebuilds.sh)
+  for f in $("$(dirname "${BASH_SOURCE[0]}")/real-ebuilds.sh" "$dir"/../horcrux-bin/horcrux-bin-*.ebuild "$dir"/../horcrux/horcrux-*.ebuild); do
     [ -f "$f" ] || continue
     grep -q '^[[:space:]]*app-emulation/horcrux-guest-tools-iso$' "$f" && continue
     grep -q '^RDEPEND="$' "$f" || { echo "cannot wire $f: no RDEPEND=\" line" >&2; exit 70; }

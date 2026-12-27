@@ -1,9 +1,13 @@
 """Horcrux os-release: package-owned (sys-apps/horcrux-release), versioned, no live/installer text, no personal Forgejo URL."""
 import os
+import sys
 import re
 import subprocess
 import tempfile
 import unittest
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from overlay_ebuilds import real_ebuilds  # noqa: E402
 
 REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "..", ".."))
 PKG = os.path.join(REPO, "gentoo", "sys-apps", "horcrux-release")
@@ -71,7 +75,7 @@ class OsRelease(unittest.TestCase):
         self.assertNotEqual(subprocess.run(["bash", GEN, PV, "owner-ws"], capture_output=True).returncode, 0)
 
     def test_no_machine_use_flags(self):
-        for f in ("horcrux-release-0.1.0.ebuild", sorted(x for x in os.listdir(PKG) if "_p" in x)[-1]):
+        for f in ("horcrux-release-0.1.0.ebuild", [x for x in real_ebuilds(PKG) if "_p" in x][-1]):
             e = open(os.path.join(PKG, f)).read()
             self.assertRegex(e, r'(?m)^IUSE="gnome-light kde xfce"$')
             self.assertRegex(e, r"(?m)^REQUIRED_USE=\"\?\? \( gnome-light kde xfce \)\"$")
@@ -92,7 +96,7 @@ class OsRelease(unittest.TestCase):
         sp = importlib.util.spec_from_file_location("relkit", os.path.join(REPO, "ci", "relkit.py"))
         rk = importlib.util.module_from_spec(sp)
         sp.loader.exec_module(rk)
-        st = lambda d, pre: rk.sort_versions(re.sub(r"-r\d+$", "", f[len(pre):-len(".ebuild")]) for f in os.listdir(d) if f.startswith(pre) and "_p" in f)
+        st = lambda d, pre: rk.sort_versions(re.sub(r"-r\d+$", "", f[len(pre):-len(".ebuild")]) for f in real_ebuilds(d) if f.startswith(pre) and "_p" in f)
         bn = os.path.join(REPO, "gentoo", "app-emulation", "horcrux-bin")
         self.assertIn(st(bn, "horcrux-bin-")[-1], st(PKG, "horcrux-release-"))
 

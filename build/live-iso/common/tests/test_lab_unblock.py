@@ -3,11 +3,15 @@
 Run the real shell scripts of the Horcrux tree with stub binaries on PATH. Read the repo tree (gentoo/), so they skip in Patronus' vendored copy of common/.
 """
 import os
+import sys
 import re
 import stat
 import subprocess
 import tempfile
 import unittest
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from overlay_ebuilds import real_ebuilds  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.abspath(os.path.join(HERE, "..", "..", "..", ".."))
@@ -167,7 +171,7 @@ class ProductBlockers(unittest.TestCase):
                 self.assertIn(flag, line[1:], path[-1])
         use = _rd("gentoo", "sys-apps", "horcrux-repo-config", "files", "horcrux-roles.use")
         self.assertRegex(use, r"(?m)^app-emulation/qemu .*\bzstd\b")
-        for eb in os.listdir(os.path.join(GENTOO, "app-emulation", "horcrux-bin")):
+        for eb in real_ebuilds(os.path.join(GENTOO, "app-emulation", "horcrux-bin")):
             if eb.endswith(".ebuild"):
                 self.assertIn("app-emulation/qemu[spice,usbredir,virtfs,vnc,zstd]", _rd("gentoo", "app-emulation", "horcrux-bin", eb), eb)
         for path in (("gentoo", "sys-apps", "horcrux-repo-config", "files", "horcrux-roles.use"), ("gentoo", "app-emulation", "horcrux-bin", "files", "package.use")):
@@ -190,7 +194,7 @@ class ProductBlockers(unittest.TestCase):
     def test_manager_pulls_lxc_tools_by_default(self):
         # stock server ISO had no lxc (server-image rehearsal): GET /api/lxc/host available=false, Proxmox CT imports refused
         d = os.path.join(GENTOO, "app-emulation", "horcrux-bin")
-        for eb in sorted(os.listdir(d)):
+        for eb in real_ebuilds(d):
             if eb.endswith(".ebuild"):
                 t = _rd("gentoo", "app-emulation", "horcrux-bin", eb)
                 self.assertRegex(t, r'(?m)^IUSE="[^"]*\+lxc\b', eb)
