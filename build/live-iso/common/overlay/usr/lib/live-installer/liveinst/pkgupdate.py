@@ -16,6 +16,7 @@ Profile keys (all optional):  update_packages = true|false (default true)   upda
 Answer file:  [update] packages = "yes" | "no"   (no = keep the image's packages; the installed system's own updater does it later)
 """
 import json
+import glob
 import os
 import re
 import shutil
@@ -132,14 +133,31 @@ def result_text(r):
             + (f" The hardware packages for this machine ({r['machine_skipped']}) were not installed either; the first update adds them." if r.get("machine_skipped") else ""))
 
 
-def repair(inst):
-    """a file a package owns that the update took away (found by the install test: baselayout's upgrade removed /usr/lib/os-release, which sys-apps/horcrux-release
-    owns) is put back by reinstalling its owner from the binary package. Profile key update_repair = [["usr/lib/os-release", "sys-apps/horcrux-release"], ...]."""
-    for rel, atom in (inst.p.get("update_repair") or []):
-        if os.path.lexists(os.path.join(inst.target, rel)) and os.path.exists(os.path.join(inst.target, rel)):
+def unclaim(inst):
+    """a file two packages list in their CONTENTS belongs to the one that owns it now: baselayout's upgrade UNMERGED the old baselayout's entry for
+    /usr/lib/os-release and took the file away from sys-apps/horcrux-release (found by the install test, which reports a missing owned file).
+    Before the update the old owner's entry is dropped from its database. Profile key update_unclaim = [["usr/lib/os-release", "sys-apps/baselayout", "sys-apps/horcrux-release"]]."""
+    db = os.path.join(inst.target, "var/db/pkg")
+    for rel, old, new in (inst.p.get("update_unclaim") or []):
+        want = re.compile(r"^(obj|sym) /" + re.escape(rel) + r"( |$)")
+        new_has = any(want.match(l) for f in glob.glob(os.path.join(db, new.split("/")[0], new.split("/")[1] + "-[0-9]*", "CONTENTS")) for l in _lines(f))
+        if not new_has:
             continue
-        inst.log(f"package update: /{rel} is missing after the update: reinstalling {atom} from its binary package")
-        _chroot(inst, ["emerge", "--oneshot", "--usepkgonly", "--getbinpkg", "--binpkg-respect-use=y", "--quiet-build=y", "--ask=n", "--color=n", "--nospinner", atom])
+        for f in glob.glob(os.path.join(db, old.split("/")[0], old.split("/")[1] + "-[0-9]*", "CONTENTS")):
+            ls = _lines(f)
+            keep = [l for l in ls if not want.match(l)]
+            if len(keep) != len(ls):
+                with open(f, "w") as fh:
+                    fh.writelines(keep)
+                inst.log(f"package update: /{rel} belongs to {new}: removed from the database entry of {old} (its upgrade would delete the file)")
+
+
+def _lines(path):
+    try:
+        with open(path, errors="replace") as fh:
+            return fh.readlines()
+    except OSError:
+        return []
 
 
 def done_rows(c):
@@ -230,6 +248,7 @@ def run(inst, probe=None, root="/"):
         rc = _chroot(inst, ["/usr/sbin/horcrux-update-policy", "apply"])
         if rc != 0:
             inst.log("package update: warning: the update track could not be applied; the default track is used")
+    unclaim(inst)
     # 3. plan first: with --usepkgonly a missing binary is a resolution error, so nothing is half done
     first = [a for a in (p.get("update_config_first") or [])]
     steps = []
@@ -264,6 +283,5 @@ def run(inst, probe=None, root="/"):
             return finish("failed", f"{name}: the install of the binary packages stopped; the packages before it are installed")
         total_pk += n
     r["packages"] = total_pk
-    repair(inst)
     inst.prog(89, "Package update: done")
     return finish("updated" if total_pk else "current")

@@ -81,19 +81,23 @@ class T(unittest.TestCase):
         self.assertEqual(PU.done_warning(i.c), "")
         self.assertTrue(any("(2 of 2)" in n for _, n in i.progs))
 
-    def test_file_taken_away_by_the_update_is_put_back(self):
-        """baselayout's upgrade removed /usr/lib/os-release (owned by horcrux-release): the owner is reinstalled from its binary package"""
-        p = {"update_version_atoms": ["sys-apps/foo"], "update_repair": [["usr/lib/os-release", "sys-apps/horcrux-release"]]}
+    def test_file_two_packages_list_stays_with_its_owner(self):
+        """baselayout's upgrade deleted /usr/lib/os-release (owned by horcrux-release): the old owner's entry is dropped before the update"""
+        p = {"update_version_atoms": ["sys-apps/foo"], "update_unclaim": [["usr/lib/os-release", "sys-apps/baselayout", "sys-apps/horcrux-release"]]}
         i = FakeInst({"emerge -p": (0, PLAN_OK), "emerge --update": (0, ">>> Installing (1 of 2) sys-apps/foo-2::ctg\n")}, p=p)
+        db = f"{i.target}/var/db/pkg/sys-apps"
+        for d, body in (("baselayout-2.14", "obj /usr/lib/os-release abc 1\nobj /etc/fstab abc 1\n"), ("horcrux-release-0.1.0", "obj /usr/lib/os-release abc 1\n")):
+            os.makedirs(f"{db}/{d}")
+            open(f"{db}/{d}/CONTENTS", "w").write(body)
         PU.run(i, probe=lambda: (True, "HTTP 200"))
-        fix = [c for c in i.cmds if c[:2] == ["emerge", "--oneshot"] and "sys-apps/horcrux-release" in c]
-        self.assertEqual(len(fix), 1)
-        self.assertIn("--usepkgonly", fix[0])
-        self.assertNotIn("--update", fix[0])
-        j = FakeInst({"emerge -p": (0, PLAN_OK), "emerge --update": (0, ">>> Installing (1 of 2) sys-apps/foo-2::ctg\n")}, p=p)
-        os.makedirs(f"{j.target}/usr/lib"); open(f"{j.target}/usr/lib/os-release", "w").write("ID=x\n")
+        self.assertEqual(open(f"{db}/baselayout-2.14/CONTENTS").read(), "obj /etc/fstab abc 1\n")
+        self.assertIn("/usr/lib/os-release", open(f"{db}/horcrux-release-0.1.0/CONTENTS").read())
+        # without the new owner installed nothing is touched
+        j = FakeInst({"emerge -p": (0, PLAN_OK)}, p=p)
+        os.makedirs(f"{j.target}/var/db/pkg/sys-apps/baselayout-2.14")
+        open(f"{j.target}/var/db/pkg/sys-apps/baselayout-2.14/CONTENTS", "w").write("obj /usr/lib/os-release abc 1\n")
         PU.run(j, probe=lambda: (True, "HTTP 200"))
-        self.assertFalse([c for c in j.cmds if "sys-apps/horcrux-release" in c])
+        self.assertIn("os-release", open(f"{j.target}/var/db/pkg/sys-apps/baselayout-2.14/CONTENTS").read())
 
     def test_source_build_refused(self):
         i = FakeInst({"emerge -p": (0, "[ebuild  N    ] dev-lang/rust-1::gentoo\n")})
