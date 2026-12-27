@@ -94,6 +94,11 @@ def define(args):
                 for b in ns:
                     if a is not b:
                         a.wait_until_succeeds(f"ping -c1 -W2 {ip[b.name]}", 60, 2)
+            # the KVM host is shared and heavily loaded: a starved vCPU looks like a soft lockup, and the guest's default
+            # (panic and reboot) killed the install task in the middle of the package merge. Warn, do not reboot.
+            for n in ns:
+                n.succeed("sysctl -w kernel.softlockup_panic=0 kernel.hung_task_panic=0 kernel.panic_on_oops=0 kernel.watchdog_thresh=60; "
+                          "sysctl kernel.softlockup_panic kernel.panic")
             m.check("ceph-network", True, ", ".join(f"{k}={v}" for k, v in ip.items()))
         finally:
             srv.terminate()
