@@ -100,6 +100,8 @@ COPY gentoo/app-emulation/horcrux-guest-tools-iso /var/db/repos/horcrux-overlay/
 COPY gentoo/app-misc /var/db/repos/horcrux-overlay/app-misc
 # acct-group/horcrux-admin (horcrux's PAM login group, 25a90eb8): the ebuild's RDEPEND must resolve in this image build
 COPY gentoo/acct-group /var/db/repos/horcrux-overlay/acct-group
+# acct-user/horcrux-relay: the unprivileged account of the console relay (crates/horcrux-relay), also an RDEPEND of the ebuild
+COPY gentoo/acct-user /var/db/repos/horcrux-overlay/acct-user
 RUN printf '[horcrux-overlay]\nlocation = /var/db/repos/horcrux-overlay\npriority = 50\n' \
     > /etc/portage/repos.conf/horcrux-overlay.conf
 
