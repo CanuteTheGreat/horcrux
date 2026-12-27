@@ -57,7 +57,7 @@ def define(args):
 
         m.phase("install three nodes")
         for n in ns:
-            unattended_install(m, n)
+            unattended_install(m, n, install_timeout=4000)
         for n in ns:
             n.start()
         for n in ns:
