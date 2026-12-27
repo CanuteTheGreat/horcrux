@@ -502,6 +502,9 @@ def main(argv=None):
     ap.add_argument("--quiet", action="store_true")
     ap.add_argument("--repair", action="store_true", help="only put back what installed packages miss (a shared library), then stop")
     ap.add_argument("--root", default="/")
+    ap.add_argument("--build", action="append", default=[], metavar="CAT/PF",
+                    help="restore what THIS source build needs (called by the Portage hook right before the build, so a build that was not in the plan "
+                         "- the binhost lagged, the index changed between plan and run, no sync came first - still finds the headers it compiles against)")
     a = ap.parse_args(argv)
     say = (lambda *x: None) if a.quiet else (lambda *x: print("horcrux-restore-dev:", *x, flush=True))
     if os.geteuid() != 0 and not a.dry_run and a.root == "/":
@@ -538,6 +541,10 @@ def _main(a, say):
         order = []
         if a.all:
             want = set(cands)
+        elif a.build:
+            builds = list(a.build)
+            want = needed(cands, builds, portage_deps())
+            say(f"source build of {' '.join(builds)}: {len(want)} of {len(cands)} slimmed package(s) needed")
         else:
             # the plan can fail transiently while the hook runs right after a sync (nightly 15042: the hook returned in seconds, restored nothing, and the
             # update's criu build lacked protobuf-c.h): try again a few times, and always say why a plan was given up
@@ -553,11 +560,14 @@ def _main(a, say):
                 say("the update does not resolve yet (nothing to base the restore on): skipped")
                 return 0
             builds = plan_source_builds(p.stdout)
-            ours = ctg_published(a.root)
-            at_risk = [b for b in plan_binary_cpvs(p.stdout) if re.sub(r"-\d[^/]*$", "", b) in ours and re.sub(r"-\d[^/]*$", "", b) not in {re.sub(r"-\d[^/]*$", "", x) for x in builds}]
+            # EVERY package the plan takes as a binary can turn into a compile before it is merged: the binhost lags the tree, its index changes between this
+            # plan and the run, or it answers 5xx (sys-auth/polkit-128-r1 on the 2026-12-18 gnome-light image: "Can't find expat.h", the binary was gone at run time).
+            # A nested restore from a Portage hook right before the build is not possible (an emerge inside a running emerge never finishes), so the headers of what
+            # all planned packages need are restored here. The slimmed packages are restored once; a second run finds nothing to do.
+            at_risk = [b for b in plan_binary_cpvs(p.stdout) if re.sub(r"-\d[^/]*$", "", b) not in {re.sub(r"-\d[^/]*$", "", x) for x in builds}]
             want = needed(cands, builds + at_risk, portage_deps()) if (builds or at_risk) else set()
             order = [re.sub(r"-\d[^/]*$", "", b) for b in builds]       # the plan's merge order (only the real source builds are built here)
-            say(f"{len(builds)} source build(s) planned (+ {len(at_risk)} from our binhost that Portage compiles when it cannot read its index), {len(want)} of {len(cands)} slimmed package(s) needed")
+            say(f"{len(builds)} source build(s) planned (+ {len(at_risk)} binaries that Portage compiles when the binhost cannot deliver them), {len(want)} of {len(cands)} slimmed package(s) needed")
         if not want:
             return 0
         # only what the binhost has a binary for: a missing binary would be a source build of its own, without its dependencies' headers

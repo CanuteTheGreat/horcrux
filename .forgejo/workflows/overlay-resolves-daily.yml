@@ -20,7 +20,7 @@ jobs:
   resolves:
     name: Plain world update resolves from every published build (${{ matrix.which }})
     runs-on: linux-cross-x86_64
-    timeout-minutes: 120
+    timeout-minutes: 170
     strategy:
       fail-fast: false
       matrix:
@@ -32,6 +32,8 @@ jobs:
         with:
           ref: main
           fetch-depth: 0
+      - name: Job stall guard (no progress for 20 min ends the job, never a clock)
+        run: bash "$GITHUB_WORKSPACE/ci/job-stall-guard.sh" start
       - name: The overlay under test
         run: |
           set -eu
@@ -56,3 +58,6 @@ jobs:
           docker cp /tmp/ovl/. "$cid":/ov
           docker cp "$HIST/." "$cid":/hist
           docker exec "$cid" bash -c 'git config --global --add safe.directory /hist; chmod -R a+rX /ov /src; python3 /src/tools/update-policy-proof/overlay_resolves.py /src/gentoo/sys-apps/horcrux-autoupdate/files /ov --repo /hist'
+      - name: Job stall guard report
+        if: always()
+        run: bash "$GITHUB_WORKSPACE/ci/job-stall-guard.sh" report

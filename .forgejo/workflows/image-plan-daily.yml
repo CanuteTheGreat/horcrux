@@ -1,0 +1,57 @@
+name: Image plan only (daily, a plain update compiles nothing)
+
+# A plain `emaint sync -a; emerge -pvuUND @world` on a system installed from a PUBLISHED desktop image must plan 0 source builds from ::gentoo.
+# The gnome-light and XFCE images strip /usr/include to fit 2 GiB, so a package that is compiled on the owner's machine because the binhost has no
+# binary (new version in the tree, USE the binhost does not carry) dies in configure: 2026-12-27 sys-auth/polkit-128-r1 "Can't find expat.h" on the
+# 2026-12-18 gnome-light image. This job needs no VM: it unpacks the image's root file system (ci/image-plan-only.sh) and only plans.
+# Server images: the binhost-multilib worker (note files in the agent-runs directory) plans their source builds; this job is the gnome-light and KDE editions.
+# Schedule + manual only; runs after the 09:00 UTC ISO nightly and the binhost publication.
+on:
+  schedule:
+    - cron: '20 18 * * *'
+  workflow_dispatch:
+    inputs:
+      only:
+        description: 'one edition, e.g. gnome-light-openrc (empty = all)'
+        required: false
+        default: ''
+
+concurrency:
+  group: image-plan-daily
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    name: Plan only, 0 source builds (${{ matrix.edition }})
+    runs-on: linux-cross-x86_64
+    timeout-minutes: 170
+    strategy:
+      fail-fast: false
+      matrix:
+        edition: [gnome-light-openrc, gnome-light-systemd, kde-openrc, kde-systemd]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - name: Job stall guard (no progress for 20 min ends the job, never a clock)
+        run: bash "$GITHUB_WORKSPACE/ci/job-stall-guard.sh" start
+      - name: Fetch the published image
+        if: ${{ github.event.inputs.only == '' || github.event.inputs.only == matrix.edition }}
+        run: |
+          set -eu
+          curl -fsSL --retry 3 -o /tmp/image.iso "https://github.com/CanuteTheGreat/horcrux/releases/download/daily/horcrux-${{ matrix.edition }}-daily-x86_64.iso"
+          ls -l /tmp/image.iso
+      - name: Sync, then plan (nothing is built)
+        if: ${{ github.event.inputs.only == '' || github.event.inputs.only == matrix.edition }}
+        run: |
+          set -eu
+          OUT=/tmp/plan-out bash ci/image-plan-only.sh /tmp/image.iso '${{ matrix.edition }}' 0
+      - uses: actions/upload-artifact@v3
+        if: always()
+        with:
+          name: plan-${{ matrix.edition }}
+          retention-days: 7
+          path: /tmp/plan-out/*
+      - name: Job stall guard report
+        if: always()
+        run: bash "$GITHUB_WORKSPACE/ci/job-stall-guard.sh" report

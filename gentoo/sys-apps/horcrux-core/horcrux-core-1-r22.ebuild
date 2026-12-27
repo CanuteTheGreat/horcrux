@@ -93,6 +93,10 @@ KEYWORDS="amd64 arm64"
 #   the plan is checked against the binaries' REQUIRES before anything is merged (a binary that would break a program stays out), the consumer repair is
 #   per package, /run/horcrux-package-update tells horcrux-api a package update is running, `horcrux-restore-dev --repair`. New: horcrux-libcheck
 #   (does every program a node needs load its libraries; used by horcrux-autoupdate and the update tests).
+# horcrux-restore-dev (-r22): the sync hook restores the development files for EVERY package the plan takes as a binary too, not only for the planned compiles
+#   and the ones our own binhost publishes: a binary the binhost cannot deliver at run time (it lags the tree, its index changed, a 5xx) is compiled, and on the
+#   slimmed gnome-light/XFCE images that died in configure: sys-auth/polkit-128-r1 "Can't find expat.h" (2026-12-18 baseline image). `--build CAT/PF` restores what
+#   one package needs. (A hook right before the build cannot do it: an emerge inside a running emerge never finishes.)
 # sys-apps/horcrux-motd (-r12): installed hosts get a dynamic login message and a pre-login authorized-use banner instead of the live medium's motd.
 RDEPEND="
 	acct-group/portage

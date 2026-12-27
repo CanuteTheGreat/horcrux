@@ -1,0 +1,59 @@
+#!/usr/bin/env bash
+# Plan only, no VM, no build: what does a plain update of an installed system of this PUBLISHED image compile on the machine?
+#
+#   ci/image-plan-only.sh IMAGE.iso LABEL [MAX_SOURCE_BUILDS=0]
+#
+# Unpacks the image's root file system (LiveOS/squashfs.img: the very tree the installer copies to the disk, with the Portage database, the stripped
+# /usr/include and the image's make.conf), enters it in a container and runs what the owner runs: `emaint sync -a` (with the sync hooks of that image),
+# then `emerge -pvuUND --with-bdeps=y @world`. Every `[ebuild` line of ::gentoo (not our own ::horcrux ebuilds) is a package that is COMPILED on the
+# owner's machine, because the binhost does not carry that version or USE set. On the gnome-light/XFCE images that is where an update dies
+# (2026-12-27: sys-auth/polkit-128-r1 "Can't find expat.h": the image strips /usr/include; the binary was missing, the compile had no header).
+# Exit 1 when more than MAX_SOURCE_BUILDS packages would be compiled, or the plan does not resolve. The raw plan goes to $OUT (default ./plan-out).
+set -euo pipefail
+iso=${1:?usage: image-plan-only.sh IMAGE.iso LABEL [MAX_SOURCE_BUILDS]}
+label=${2:?label}
+max=${3:-0}
+out=${OUT:-$PWD/plan-out}
+mkdir -p "$out"
+cname="image-plan-$label-$$"
+trap 'docker rm -fv "$cname" >/dev/null 2>&1 || true' EXIT
+# one container, files go in and out with docker cp (a CI job container cannot bind-mount its own paths into a sibling container)
+docker create --name "$cname" --cap-add SYS_ADMIN --security-opt apparmor=unconfined debian:stable-slim sleep 7200 >/dev/null
+docker start "$cname" >/dev/null
+
+echo "== unpack the root file system of $iso"
+docker cp "$iso" "$cname":/image.iso
+docker exec "$cname" bash -c '
+	set -e
+	apt-get update -qq >/dev/null; apt-get install -y -qq xorriso squashfs-tools >/dev/null 2>&1
+	xorriso -osirrox on -indev /image.iso -extract /LiveOS/squashfs.img /squashfs.img >/dev/null 2>&1
+	rm -f /image.iso
+	unsquashfs -no-progress -d /r /squashfs.img >/dev/null
+	rm -f /squashfs.img
+	test -d /r/var/db/pkg'
+
+echo "== sync and plan inside it"
+cat > "$out/plan.sh" <<'EOS'
+set -u
+# the image's sync hooks (horcrux-restore-dev: an hour of binary merges) are left out here: this job measures what the BINHOST lacks, not what the hooks repair
+for d in /etc/portage/postsync.d /etc/portage/repo.postsync.d; do [ -d "$d" ] && mv "$d" "$d.off"; done
+echo "== emaint sync -a"; emaint sync -a > /tmp/sync.log 2>&1; echo "sync rc=$?"; tail -5 /tmp/sync.log
+echo "== plan"; emerge -pvuUND --with-bdeps=y --color=n @world > /tmp/plan.txt 2>&1; echo "plan rc=$?"
+EOS
+docker cp "$out/plan.sh" "$cname":/r/plan.sh
+docker exec "$cname" bash -c 'cp /etc/resolv.conf /r/etc/resolv.conf; mount -t proc proc /r/proc; mount --rbind /dev /r/dev; mount -t tmpfs tmpfs /r/run; chroot /r /bin/bash /plan.sh' | tee "$out/$label.log"
+docker cp "$cname":/r/tmp/plan.txt "$out/$label.plan.txt"
+docker cp "$cname":/r/tmp/sync.log "$out/$label.sync.log" || true
+
+plan="$out/$label.plan.txt"
+if grep -q "^\[ebuild\|^\[binary" "$plan"; then :; else echo "FAIL $label: the plan did not resolve"; tail -20 "$plan"; exit 1; fi
+if grep -q "Problems have been detected\|masked or don't exist\|^!!! " "$plan"; then echo "FAIL $label: the plan reports a problem"; grep -n "^!!! \|Problems" "$plan" | head; exit 1; fi
+nb=$(grep -c "^\[binary" "$plan" || true)
+# `-bin` packages are an ebuild that unpacks a vendor tarball (rust-bin, firefox-bin): downloaded, not compiled
+src=$(grep "^\[ebuild" "$plan" | grep -v "::horcrux" | grep -Ev '^\[ebuild[^]]*\] +[a-z0-9-]+/[A-Za-z0-9_+.-]*-bin-[0-9]' || true)
+ours=$(grep "^\[ebuild" "$plan" | grep "::horcrux" | wc -l)
+ns=0; [ -n "$src" ] && ns=$(printf '%s\n' "$src" | wc -l)
+echo "RESULT $label: $nb binary, $ns compiled from ::gentoo (limit $max), $ours of our own ::horcrux ebuilds"
+[ "$ns" -gt 0 ] && printf '%s\n' "$src" | cut -c1-150
+if [ "$ns" -gt "$max" ]; then echo "FAIL $label: $ns packages would be compiled on the owner's machine"; exit 1; fi
+echo "PASS $label"

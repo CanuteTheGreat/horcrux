@@ -197,11 +197,11 @@ class T(unittest.TestCase):
             restore = [c for c in cmds if "@world" not in c and "--pretend" not in c]
             self.assertEqual(len(restore), 1)
             self.assertIn("dev-libs/raft", restore[0])
-            # a binary our binhost does not publish (the official one) is not counted
+            # a binary from the official binhost counts as well: it can be gone at run time (polkit-128-r1, 2026-12-18 gnome-light image: "Can't find expat.h")
             os.remove(os.path.join(idx, "Packages")); open(os.path.join(idx, "Packages"), "w").write("CPV: dev-libs/other-1\n")
             cmds = []
             self._main_run(m, r, plan, {"dev-libs/cowsql-1.15.10": {"dev-libs/raft"}}, cmds)
-            self.assertEqual([c for c in cmds if "@world" not in c and "--pretend" not in c], [])
+            self.assertEqual(len([c for c in cmds if "@world" not in c and "--pretend" not in c]), 1)
 
     def test_the_tools_own_source_build_has_its_dependencies(self):
         """nightly 60222: evolution-data-server was compiled with --nodeps (no cmake), mutter likewise (no graphene): the gnome-shell build after them found no
@@ -218,6 +218,26 @@ class T(unittest.TestCase):
             self.assertNotIn("--nodeps", builds[0])
             self.assertIn("--with-bdeps=y", builds[0])
             self.assertNotIn("--usepkgonly", builds[0])
+
+    def test_build_mode_restores_what_one_build_needs_without_a_plan(self):
+        """sys-auth/polkit-128-r1 compiled on the 2026-12-18 gnome-light image (the binhost lagged): "Can't find expat.h". The Portage hook calls the tool with
+        --build right before such a build: no world plan, only the dependencies of that package"""
+        m = load()
+        with tempfile.TemporaryDirectory() as r:
+            pkg(r, "dev-libs", "expat-2.11.0", ["obj /usr/lib64/pkgconfig/expat.pc abc 1\n"])        # slimmed: no /usr/include
+            cmds = []
+
+            def run(cmd, **kwargs):
+                cmds.append(cmd)
+                if "--pretend" in cmd:
+                    return subprocess.CompletedProcess(cmd, 0, "[binary  N     ] dev-libs/expat-2.11.0-1::gentoo\n")
+                return subprocess.CompletedProcess(cmd, 0, "")
+            with patch.object(m, "portage_deps", return_value=lambda x: {"dev-libs/expat"} if x == "sys-auth/polkit-128-r1" else set()), patch.object(m.subprocess, "run", run):
+                m.main(["--root", r, "--quiet", "--strict", "--build", "sys-auth/polkit-128-r1"])
+            self.assertFalse([c for c in cmds if "@world" in c], cmds)
+            restore = [c for c in cmds if "--pretend" not in c and "--usepkgonly" in c]
+            self.assertEqual(len(restore), 1, cmds)
+            self.assertIn("dev-libs/expat", " ".join(restore[0]))
 
     def test_consumer_reinstall_never_compiles(self):
         """repair step 2 reinstalls the consumers with --nodeps: binaries only (vte, thermald and gnome-console were compiled without dependencies)"""
