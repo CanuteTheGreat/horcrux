@@ -636,7 +636,8 @@ if RELEASE:
     check(ui_find(lambda n: (n.get("text") or "").startswith("Opens as"), timeout=10) is not None,
           "release: each VM says how it opens (the profile is chosen per VM, not on the sign-in screen)")
     # sign out: the server is now a saved server; its card fills in the sign-in
-    ui_tap(ui_find(lambda n: n.get("text") == "Sign out"))
+    # a Material button shows (and reports to uiautomator) its text in capitals: run 17963 saw "SIGN OUT"
+    ui_tap(ui_find(lambda n: (n.get("text") or "").lower() == "sign out"))
     card = ui_find(lambda n: "Tap to fill in" in n.get("content-desc", ""), timeout=15)
     check(card is not None, "release: after signing out the server is in the list of saved servers")
     ui_tap(card)
