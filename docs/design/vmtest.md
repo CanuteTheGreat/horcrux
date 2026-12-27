@@ -19,7 +19,7 @@ vmtest is the one place those live, in the style of NixOS `nixosTest`: declare m
    string may appear in a scenario (CI grep gate `tools/vmtest/tests/test_no_init_calls.py`). Different unit names per
    init: `NodeSpec.aliases={"sshd": {"systemd": "ssh"}}`.
 2. **No root needed.** Networks are a user-space switch (`netsim.Hub`) joined by QEMU `-netdev socket`; no bridges, taps,
-   netns or sudo. That is what makes it run inside an unprivileged Forgejo job container and on a lab laptop alike.
+   netns or sudo. That is what makes it run inside an unprivileged Forgejo job container and on a lab machine alike.
 3. **Failure = evidence.** On any failure the runner collects, per node: serial log, QEMU stderr, VGA screenshot,
    guest `init-diag`/`status`/`net`/`proc`/`df`/`dmesg` text, per-network pcap + fault event log, `result.json`.
    Disks are deleted at the end (20-40 GB, regenerable) unless `--keep-disks`.
@@ -93,9 +93,9 @@ KVM present and arch == host: x1. TCG: x4 on every wait and deadline (`VMTEST_SL
 
 ## Running
 
-* **Local / lab laptop**: `python3 -m vmtest run scenarios/selftest_alpine.py --out /tmp/o`. Needs qemu-system-x86_64,
-  qemu-img, OVMF (uefi), openssh-client, mke2fs/openssl (install_smoke). Lab laptops: take the lab-laptop-scheduler lease first.
-* **rw-man-01 / agent runs**: inside `agent-workdir`, in the `isoqa-qemu:1` image with `--device /dev/kvm`.
+* **Local / lab machine**: `python3 -m vmtest run scenarios/selftest_alpine.py --out /tmp/o`. Needs qemu-system-x86_64,
+  qemu-img, OVMF (uefi), openssh-client, mke2fs/openssl (install_smoke). 
+* **CI build host runs**: in the `isoqa-qemu:1` image with `--device /dev/kvm`.
 * **Forgejo CI**: `.forgejo/workflows/vmtest.yml` on label `kvm-x86_64`, container `isoqa-qemu`, same invocation; artifacts =
   the `--out` dir minus disks (uploaded on failure).
 

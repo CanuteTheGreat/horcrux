@@ -48,7 +48,6 @@ def rel(frm, to):
 # ---- documents rendered from the repo -------------------------------------------------------
 PAGES = {}   # source path under docs/ -> (site dir, title)
 PAGES["ROADMAP.md"] = ("roadmap/", "Roadmap to 1.0")
-PAGES["stable-channel.md"] = ("stable-channel/", "Stable channel design")
 PAGES["POSITIONING.md"] = ("security-first/", "Security first")
 PAGES["QUBES-COMPARISON.md"] = ("compare/qubes-os/", "How Horcrux compares with Qubes OS")
 PAGES["PROXMOX-COMPARISON.md"] = ("compare/proxmox/", "Horcrux compared with Proxmox VE")
@@ -202,7 +201,7 @@ def main():
 
     for name in PAGES:
         if os.path.exists(os.path.join(ROOT, "docs", name)):
-            doc_page(name, "roadmap" if name == "ROADMAP.md" else "security-first" if name in ("POSITIONING.md", "QUBES-COMPARISON.md") else "updates" if name == "UPDATE-POLICY.md" else ("docs" if name != "stable-channel.md" else ""))
+            doc_page(name, "roadmap" if name == "ROADMAP.md" else "security-first" if name in ("POSITIONING.md", "QUBES-COMPARISON.md") else "updates" if name == "UPDATE-POLICY.md" else "docs")
         else:
             print("missing doc", name, file=sys.stderr); sys.exit(1)
 
@@ -321,7 +320,7 @@ Check that the video decoder works with <code>horcrux-console --self-test</code>
 <section class="wrap" id="plans"><h2>Paid support: with 1.0</h2>
 <p>Paid support plans for {CFG['name']} come with the stable 1.0 release, not before. There is nothing to buy for support today: {CFG['name']} is pre-1.0 (daily test builds), free and fully functional, the same for everyone.</p>
 <p>Until then, help is by the public ways that exist: the <a href="{SUPPORT}#plans">support page</a> (email, tickets, help articles) and the <a href="{SRC}/issues">issue tracker</a>. There is no waitlist and no form.</p>
-<p>A paid stable update channel, in the style of Proxmox, is also planned for 1.0; the free channel stays complete. The <a href="{rel('', 'stable-channel/')}">design</a> is public.</p></section>
+<p>A paid stable update channel is planned after 1.0. Nothing is for sale today, and the free channel stays complete.</p></section>
 </main>"""
     write("index.html", page("", CFG["name"], land, "", CFG["tagline"]))
     nf = page("", "Not found", '<main class="wrap doc"><h1>Page not found</h1><p><a href="/">Back to the start page</a>.</p></main>')

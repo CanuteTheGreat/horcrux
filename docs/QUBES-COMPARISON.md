@@ -45,7 +45,7 @@ On the trusted base: Xen is a much smaller piece of code than the Linux kernel, 
 - A kiosk-compositor GUI that draws the trust-colored window frame itself, so a compromised guest cannot fake its own color; it reuses the existing Horcrux Console remote-viewer stack before any GPU-passthrough GUI VM work.
 - QEMU sandboxing (seccomp, a per-guest unprivileged user), measured boot with TPM-sealed disk unlock, and an independent security review.
 
-The design for these items is written: [docs/design/occlumency-and-patronus-vm.md](design/occlumency-and-patronus-vm.md) (reviewed 2026-12-08), sequenced across roughly ten milestones (estimated 135-160 engineer-days) with the hardened host role and the policy engine landing before any GUI work. Milestones M0 (the shared conversion framework) and M1 (the headless host role, see [OCCLUMENCY.md](OCCLUMENCY.md)) are shipped; everything else in this list is not. The design document itself states which claims we will still not be able to make once it is.
+Milestones M0 (the shared conversion framework, see [CONVERT-FRAMEWORK.md](CONVERT-FRAMEWORK.md)) and M1 (the headless host role, see [OCCLUMENCY.md](OCCLUMENCY.md)) are shipped; everything else in this list is not built yet.
 
 ## Not affiliated
 

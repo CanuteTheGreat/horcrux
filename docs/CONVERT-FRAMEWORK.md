@@ -1,6 +1,6 @@
 # Conversion framework (`horcrux-convert`)
 
-Milestone M0 of [docs/design/occlumency-and-patronus-vm.md](design/occlumency-and-patronus-vm.md) (section 12). One engine for every
+Milestone M0 of the Occlumency work. One engine for every
 `<product> convert <target>` command, with per-target adapters. **M0 ships no adapter that changes a host**: the framework is a
 library plus test doubles, and the first real use is the read-only preflight of the Occlumency role (M1).
 

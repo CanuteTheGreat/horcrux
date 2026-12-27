@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""docs/qa/owner-findings.md is the learning loop: every issue the owner found by hand, and the check that now covers its CLASS.
+"""owner-findings.md (private repo ctg-infrastructure, docs/products/horcrux/qa/) is the learning loop: every issue the owner found by hand, and the check that now covers its CLASS.
 
 This gate keeps the loop honest: every table row must name a check (a path in backticks) that exists in the repo, or a
 `cron:<job>` / `manual:<why>` marker.  A row with '(none yet)' fails: the owner rule is that a bug found by hand always
@@ -46,6 +46,11 @@ def check(path, root):
 if __name__ == "__main__":
     root = sys.argv[2] if len(sys.argv) > 2 else "."
     f = sys.argv[1] if len(sys.argv) > 1 else os.path.join(root, "docs/qa/owner-findings.md")
+    if not os.path.exists(f):
+        # The findings table is internal and lives in the private ctg-infrastructure repo (docs/products/horcrux/qa/);
+        # run this script there with the file path and a checkout of this repo as REPO_ROOT.
+        print(f"check_owner_findings: {f} is not in this repository (kept private); skipped")
+        sys.exit(0)
     p = check(f, root)
     for x in p:
         print("FAIL", x)

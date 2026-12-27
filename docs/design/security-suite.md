@@ -133,7 +133,7 @@ the versions that fix it, the update command and a link to System > Packages.
   `<unaffected>` range; `slot` narrows both, the `r*` ranges compare only the revision of one
   version, `arch` limits an entry. It is done in-process (version order per PMS), so it needs
   no Python and no privileges; tests use a fake root (`HORCRUX_SYSROOT`).
-- ctg-vulnwatch (the owner's fleet tool) reads the same GLSA feed and uses the same matching
+- A separate fleet tool reads the same GLSA feed and uses the same matching
   idea; its code is not shipped in the product (it is private tooling), the two stay
   consistent because both follow `glsa.py`. The `own-vulnwatch-*` jobs own the fleet side.
 - Schedule `host_cve.schedule_hours` (24); a new advisory affecting the node sends a `security`
@@ -157,7 +157,7 @@ falcoctl and the driver sources are not), pulled by the `runtime-detection` USE 
 `app-emulation/horcrux`. Horcrux runs it as a child process with a generated `falco.yaml` and
 its own curated rule file; nothing is linked into Horcrux and the node's /etc/falco is not read.
 
-**Spike (2026-11-27, rw-man-06: 8 vCPU AWS, kernel 7.0.0-1018-aws, Docker 29, shared with CI).**
+**Spike (2026-11-27, an 8 vCPU cloud host, kernel 7.0.0-1018-aws, Docker 29, shared with CI).**
 Workload: 4 workers in a container running `true`, `echo > file`, `cat`, `rm` in a loop (a
 fork/exec/open-heavy worst case, 25k-175k kernel events/s; a normal node is a few hundred).
 Falco in a container with `--privileged --cpus=1 --memory=1g`.

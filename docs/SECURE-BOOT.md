@@ -95,7 +95,7 @@ riscv64 has no Microsoft-signed shim and stays unsigned.
 
 ## Key custody
 
-The private key is never in a repository or an image. It exists as the Forgejo Actions secret `SECUREBOOT_SIGNING_KEY` of the
+The private key is never in a repository or an image. It exists only as a CI secret of the
 two product repositories, plus an offline escrow copy held by the maintainer. Rotation: generate a new key + certificate,
 ship the new certificate on the media and as a MokManager enrollment, sign with both during an overlap, then retire the old
 one (`mokutil --delete`). A leaked key is revoked through the MOK deny list (`mokutil --mokx`) or, once we are in shim's

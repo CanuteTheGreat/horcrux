@@ -6,7 +6,7 @@ Last reviewed: 2026-12-22 (all nine rows re-checked against the repository on th
 
 ## What stays free
 
-The community channel is, and stays, fully functional: every feature, the daily ISOs, the community binhost, the source (GPL-3.0). Nothing is held back or crippled to sell a subscription. A paid channel, if it ever exists, sells a tested, delayed stable stream of the same software plus best-effort email support. See [stable-channel.md](stable-channel.md).
+The community channel is, and stays, fully functional: every feature, the daily ISOs, the community binhost, the source (GPL-3.0). Nothing is held back or crippled to sell a subscription. A paid channel, if it ever exists, sells a tested, delayed stable stream of the same software plus best-effort email support.
 
 ## Order of work
 
@@ -36,23 +36,9 @@ Summary at last review (2026-12-22): 0 of 9 met, 7 partial, 2 not met. Known ope
 
 Starts after 1.0. Exit before phase 3: the issue tracker is being used by people other than the maintainers, there is a documented way to ask for help, and the release cadence has held through at least two stable point releases. No user counts are claimed on this page; none exist yet.
 
-## Phase 3: stable channel subscription (planned, after 1.0)
+## Phase 3: paid stable channel (planned, after 1.0)
 
-Model, agreed 2026-10-28, in the style of Proxmox:
-
-- A paid, tested **stable update channel** (a subscription binhost/repo), plus **email support during business hours, best effort**. There is **no 24/7 SLA** and no response-time guarantee.
-- The free community channel stays fully functional. No feature is removed or locked.
-- Billing through Errant Solutions' Stripe account (test mode only until this phase starts).
-
-What it requires technically (design in [stable-channel.md](stable-channel.md)):
-
-- [ ] A separate binhost/repo with a **delayed, extra-tested promotion pipeline** from the community channel.
-- [ ] **Per-subscription repo credentials** (revocable, rotatable).
-- [ ] A **Stripe subscription wired to key issuance** (webhooks create, suspend and revoke keys).
-- [ ] A **support inbox** through the Errant Solutions mail flow.
-- [ ] A **published support policy**: business hours, best effort, scope, exclusions.
-- [ ] **Terms of service with a limitation of liability.** A lawyer must review these before anything is sold. Nothing in this repository is legal advice or a final text.
-- [ ] A signed release process (criterion 8) and the EOL policy (criterion 9), which phase 3 depends on.
+A paid stable update channel is planned after 1.0. Nothing is for sale today, and the free community channel stays complete: no feature is removed or locked.
 
 ## Not planned
 

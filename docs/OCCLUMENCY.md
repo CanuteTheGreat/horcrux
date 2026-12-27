@@ -1,7 +1,7 @@
 # Occlumency role (headless host), milestone M1
 
 Occlumency is **a role of Horcrux, not a product**: the same image, installer and `emerge` updates, opt-in per host
-([design](design/occlumency-and-patronus-vm.md), honest status in [QUBES-COMPARISON.md](QUBES-COMPARISON.md)). A host that does not
+(honest status in [QUBES-COMPARISON.md](QUBES-COMPARISON.md)). A host that does not
 choose it pays nothing and nothing of it is loaded.
 
 **What M1 is, and is not.** M1 is the host side only: a hardened kernel fragment, devices claimed by `vfio-pci` before any host driver

@@ -375,7 +375,7 @@ whose pixels changed. No GPU anywhere: the guests encode in software.
 
 | Measurement | Result | Conditions |
 |---|---|---|
-| Keystroke to picture, Debian 13 console, guest tools (FFmpeg kmsgrab + x264 in the guest) | median 76-101 ms, p90 151-178 ms (16/16 per run, 2 runs) | 2 vCPUs, 1280x800, shared rw-man host with other CI jobs |
+| Keystroke to picture, Debian 13 console, guest tools (FFmpeg kmsgrab + x264 in the guest) | median 76-101 ms, p90 151-178 ms (16/16 per run, 2 runs) | 2 vCPUs, 1280x800, shared CI host with other jobs |
 | Keystroke to picture, Windows 11 text field (Notepad / Run box), guest tools (DXGI duplication + Media Foundation software H.264) | median 189-195 ms, p90 231-614 ms, fastest 3.5-29 ms (every keystroke seen, 3 runs) | 4 vCPUs, 1280x800, a minute after the tools were installed (Windows still busy: search indexing, first-logon tasks), same shared host |
 | In-guest encode time per frame, Windows (agent-reported) | 24-64 ms |
 | Absolute pointer + button to picture (QEMU tablet, desktop selection rectangle) | 497-617 ms | same Windows guest |
@@ -1354,11 +1354,10 @@ Open:
   uplink instead of netem.
   Checked 2026-12-04 for a GPU to run the VA-API/NVENC paths on: no CI
   runner has a GPU (the kvm, cross and arm64 runners are cloud or nested
-  VMs without /dev/dri); the Intel-GPU lab laptops are offline for their
-  reinstall (no lab samples since 2026-12-01) and afterwards only usable
-  under the home/AC/idle gate; the one NVIDIA GPU is in the owner's desktop,
-  whose agent guest has no GPU passthrough. So VA-API and NVENC encode are
-  still unexecuted on real hardware; the next run belongs on a lab laptop
+  VMs without /dev/dri); the lab machines with an Intel GPU are not available
+  for this run and the one NVIDIA GPU is in a desktop without GPU
+  passthrough to a guest. So VA-API and NVENC encode are
+  still unexecuted on real hardware; the next run belongs on a lab machine
   (VA-API) once it is back, and NVENC once a guest with a passed-through
   GPU exists.
 
@@ -1780,16 +1779,15 @@ can be sideloaded for tests. Managed publishing is off.
 - App access ("Sign in details"): reviewers log in to a public demo node,
   https://hx-demo.errant.solutions, as a console-only user (role with
   VM.Audit, VM.Console, VM.Console.Input, VM.Console.Clipboard on one VM).
-  Since 2026-12-18 the node lives at home, not on the public host: an
-  isolated azkaban VM behind one router port forward (443), see
-  [console-review-demo-node.md](../console-review-demo-node.md); the VM is a
+  The node runs as an
+  isolated VM behind one router port forward (443); the VM is a
   Tiny Core live ISO (no NIC, no disk state), kept running by a timer.
   Media goes over TURN over TLS on the node's HTTPS port (C3 status), so the
   reviewer needs nothing but HTTPS. Target audience 18+, data safety "no
   data collected or shared".
 - Release proof: Play's generated universal APK (Play-signed) for vc4 on the
   real phone (SM-N986U, Android 13) with `hx_console_android_e2e.py`
-  HXA_RELEASE=1 against a LAN node (an azkaban QA VM, own throwaway
+  HXA_RELEASE=1 against a LAN node (a QA VM, own throwaway
   account via HXA_USER/HXA_PASSWORD): login through the app's screens,
   certificate dialog, VM list, direct-path stream, keys, tap, gamepad, no
   crash.
@@ -2059,60 +2057,11 @@ lives as long as that container: a lasting QA node (a capped Horcrux guest
 on an always-on host the lane can reach) is still to be set up.
 
 App Store: everything up to the upload is done and green in CI; the upload
-itself needs the Apple Developer Program enrollment (owner payment, steps
-below), then only the secrets and the `IOS_UPLOAD` switch.
+itself needs an Apple Developer Program account, which does not exist yet.
 
 What can be distributed today, without the paid program: nothing through
 the App Store or TestFlight. A developer can build it with a free Apple ID
 ("Personal Team", own bundle id) onto their own device, where it runs for
 7 days per install. Everyone else uses the mobile web client.
 
-### Apple enrollment checklist
-
-The day the Apple Developer Program account is wanted (planned at the first
-customer payment). Owner-only steps (an Apple ID, payment, legal
-agreements):
-1. Enroll at developer.apple.com/programs/enroll with the owner's Apple ID
-   (two-factor on). Individual enrollment needs no D-U-N-S number; an
-   organization enrollment (Errant Solutions as a legal entity) does. The
-   seller name on the store is the enrolled name.
-2. App Store Connect > Business (Agreements, Tax, and Banking): accept the
-   Free Apps agreement (the app is free; the Paid Apps agreement, tax and
-   bank forms only if it is ever sold).
-3. App Store Connect > Apps > New App: platform iOS, name "Horcrux Console"
-   (`fastlane/metadata/en-US/name.txt`), primary language English (U.S.),
-   bundle id `solutions.errant.horcrux.console` (register it first under
-   Certificates, Identifiers & Profiles > Identifiers > App IDs, explicit,
-   no extra capabilities, if the form does not offer it), SKU
-   `horcrux-console-ios`, full access.
-4. App Store Connect > Users and Access > Integrations > App Store Connect
-   API > Team Keys: generate a key with the Admin role (automatic signing
-   in CI creates the distribution certificate and profile with it), download
-   the .p8 once. Put the team id (Membership details), the key id, the issuer
-   id and the .p8 contents into the drop folder for the agents.
-
-Then (agents): store them as the repository secrets APPLE_TEAM_ID,
-ASC_KEY_ID, ASC_ISSUER_ID, ASC_KEY_P8; set the repository variable
-IOS_UPLOAD=testflight (or testflight+metadata to also send the listing and
-screenshots; the lane never submits for review); dispatch ios-app.yml and
-check the build in TestFlight (internal testers need no review). Before
-the first App Store submission: answer App Privacy per
-`fastlane/app-privacy.md` ("Data Not Collected"), the export compliance
-question for the first build (the app's only encryption is TLS/DTLS to the
-user's own node, but the shared Rust core carries its own rustls/aws-lc, so the
-answer is the owner's attestation: see "Export compliance" in
-`fastlane/app-privacy.md`; the `ITSAppUsesNonExemptEncryption` key stays unset
-until he decides), and give App Review a demo node:
-a Horcrux node reachable from the internet with a VM and a review account,
-entered in the review information fields (the review notes in
-`fastlane/metadata/review_information/notes.txt` refer to them), and the
-App Transport Security answer if asked: ATS is off
-(`NSAllowsArbitraryLoads`) because the app connects only to the user's own
-nodes, which mostly use their self-signed certificate under a DNS name; the
-app refuses plain HTTP and accepts a certificate only when iOS trusts it or
-its SHA-256 is the one the user confirmed. Submitting for review is the
-owner's call.
-
-Without the program none of this can happen: no App Store, no TestFlight,
-no provisioning profile longer than 7 days, no distribution to other
-people's devices.
+The upload to the App Store needs an Apple Developer Program account. None exists yet, so the app is not on the App Store or TestFlight.

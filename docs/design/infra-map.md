@@ -94,7 +94,7 @@ segmentation devices and groups. New:
   internet node; LLDP neighbours on their port. Page `/map` (Network > Map), API `GET /api/map/graph`,
   `GET /api/map/devices`, `PUT /api/map/devices/<mac>` (label/class), `/api/map/rules`, `/api/map/keys`,
   `GET /api/map/stats`, public `/map/live` + `/api/map/shared/graph`.
-- Segmentation advisor (security; ties to the owner pentest finding "flat home LAN"): per segment, if
+- Segmentation advisor (security; ties to the "flat home LAN" finding): per segment, if
   untrusted classes (`iot camera printer media`, configurable `map.advisor.untrusted`) share a segment with
   trusted/sensitive ones (`computer phone infra`) and nothing isolates them (segmentation off, or everyone
   in one group), raise `flat-network` (high when cameras/IoT sit next to infra consoles). The fix reuses

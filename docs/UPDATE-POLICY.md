@@ -59,7 +59,7 @@ fixes (a newer series is out; only one line is maintained) the page says so plai
 
 | Channel | What it is | How often |
 |---|---|---|
-| Tagged release `vX.Y.Z` (track Stable; `_rc` = Testing) | Release binaries and web UI on the Forgejo release page, release notes from the CHANGELOG, live ISOs built from the tag | When a green `main` is released with `ci/release.sh` |
+| Tagged release `vX.Y.Z` (track Stable; `_rc` = Testing) | Release binaries and web UI on the release page, release notes from the CHANGELOG, live ISOs built from the tag | When a green `main` is released with `ci/release.sh` |
 | Daily (track Daily) | `app-emulation/horcrux-bin-0.1.0_pYYYYMMDDHHMM` (the old scheme; the versioning scheme names later ones `X.Y.Z_pre<stamp>`) in the Horcrux overlay and the daily live ISOs | After each passing live-ISO build of `main` |
 | Live ebuild | `app-emulation/horcrux-9999`, built from `main` | Every commit |
 

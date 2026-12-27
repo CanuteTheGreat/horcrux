@@ -92,7 +92,7 @@ Documented:
 ---
 
 ### 5. Production Testing Plan ✅
-**File**: `docs/PRODUCTION_TESTING_PLAN.md` (850+ lines)
+**File**: a production testing plan (no longer in this repository)
 
 Created detailed 6-phase testing plan:
 
@@ -217,7 +217,7 @@ Protocol compliance:    100%
    - Confidence levels
    - Production checklist
 
-5. **docs/PRODUCTION_TESTING_PLAN.md** (850+ lines)
+5. a production testing plan (no longer in this repository)
    - 6-phase testing plan
    - Detailed test cases
    - Success criteria
@@ -350,7 +350,7 @@ python3 test_vnc_protocol.py
 ### View Detailed Results
 ```bash
 cat docs/NOVNC_TESTING_RESULTS.md
-cat docs/PRODUCTION_TESTING_PLAN.md
+# (the plan is no longer in this repository)
 ```
 
 ---

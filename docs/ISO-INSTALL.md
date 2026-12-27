@@ -630,8 +630,8 @@ Wi-Fi/Bluetooth firmware is never on the ISO: the installer offers to import it 
 (`/lib/firmware/brcm/*apple*`) or from a `firmware.tar`; later with `horcrux-t2-firmware PATH`.
 
 **GNOME (light) edition** (`VARIANT=gnome-light build.sh`, formerly `desktop`; daily asset `horcrux-gnome-light-openrc-daily-x86_64.iso`, built and tested by the daily workflow as its own job: BIOS+CD ext4, UEFI+USB ZFS mirror, and the encrypted-ZFS desktop flow with the GDM greeter asserted on the VGA console): the server core plus GNOME on Wayland (OpenRC + elogind,
-GDM), NetworkManager (wpa_supplicant backend; iwd stays installed as an opt-in), PipeWire, Firefox, terminator, vim, virt-manager/virt-install, CUPS, Bluetooth, fwupd, thermald, power-profiles-daemon. The
-owner's own picks (Nextcloud client, Tailscale, ClamAV, rustup, keepalived, sshpass) are **not** in this public image any more: they live in the machine layers. The installer
+GDM), NetworkManager (wpa_supplicant backend; iwd stays installed as an opt-in), PipeWire, Firefox, terminator, vim, virt-manager/virt-install, CUPS, Bluetooth, fwupd, thermald, power-profiles-daemon. Personal add-on
+software is **not** in this public image: it belongs in a separate machine layer. The installer
 shows the *Desktop user* screen on this image only (answer file: `install_type = "desktop"` + `[user]`).
 **Hibernate on encrypted ZFS** (`swap = auto|none|hibernate`, answer file `[disk] swap`; `auto` = on for the Desktop install type or a
 machine with a battery/portable chassis, off on servers). Partition 3 is a **LUKS2 swap partition** (RAM rounded up to GiB x 1.125,
@@ -646,7 +646,7 @@ passphrase once, same boot id, marker and process back, `zpool status` clean, sc
 
 ## Remote (ssh) unlock of an encrypted install (opt-in)
 
-An encrypted install asks for its passphrase at every boot. On a machine nobody sits at (a lab laptop on a shelf, a headless box) the passphrase can instead be
+An encrypted install asks for its passphrase at every boot. On a machine nobody sits at (a laptop on a shelf, a headless box) the passphrase can instead be
 typed **over the network**: a small `dropbear` in the initramfs, started on the wired network, accepts an **authorized key** and runs one forced command that
 asks for the disk passphrase and hands it to the prompt that is waiting at the console. **Default OFF.**
 
@@ -725,13 +725,13 @@ The Type Cover keyboard works if it presents as USB-HID (use a USB keyboard thro
 
 **Surface variant ISO** (`HW_PROFILE=surface build/live-iso/build.sh`, asset `horcrux-surface-<date>-x86_64.iso`): the same installer, plus the hardware profile
 `gentoo/surface/` - the installer detects Microsoft Surface by DMI (`Microsoft Corporation` + `Surface with Windows 8 Pro` / `Surface Pro` / `Surface Pro 2`; any other `Surface*` gets the generic profile),
-defaults to **XFS + LUKS**, adds the `button.lid_init_state=open` kernel option (buggy SP1/SP2 ACPI lid), and installs a lightweight touch desktop (sway, on-screen keyboard, pen/touch mapping, NetworkManager, zram) instead of a GNOME-class one that does not fit in 4 GB. Stock Gentoo kernel, **no linux-surface patches** for the SP1 (reasoning and sources in [SURFACE.md](SURFACE.md)). Emulated end to end (QEMU IvyBridge, 4 GiB, UEFI, USB-only keyboard at the LUKS prompt); the real tablet is still untested (touch, pen, Wi-Fi, Type Cover at the prompt, suspend).
+defaults to **XFS + LUKS**, adds the `button.lid_init_state=open` kernel option (buggy SP1/SP2 ACPI lid), and installs a lightweight touch desktop (sway, on-screen keyboard, pen/touch mapping, NetworkManager, zram) instead of a GNOME-class one that does not fit in 4 GB. Stock Gentoo kernel, **no linux-surface patches** for the SP1. Emulated end to end (QEMU IvyBridge, 4 GiB, UEFI, USB-only keyboard at the LUKS prompt); the real tablet is still untested (touch, pen, Wi-Fi, Type Cover at the prompt, suspend).
 
 Horcrux specifics: XFS+LUKS / ext4 / XFS / ZFS (single or mirror) from the wizard; the root partition fills the disk after ESP/BIOS-boot (512 MB / 1 MB), `/boot` (1 GB) and swap (up to 4 GB; XFS+LUKS: 1 GiB ESP, 1 GiB `/boot`, no swap partition on servers; portables get an LVM swap volume inside the LUKS container, see above). VM guests need VT-x (present on both laptops; on the Surface Pro 1 nested guests will be slow). ZFS wants more than 4 GB RAM (its ARC competes with guests): machines with less than 8 GB get **XFS+LUKS** by default, never ZFS.
 
 ## What is tested automatically
 
-`.forgejo/workflows/live-iso-<variant>.yml (one workflow per image since 2026-11-06)` (daily, and on every `v*` tag) builds the ISO on a CI build host and runs
+`.forgejo/workflows/live-iso-<variant>.yml (one workflow per image since 2026-11-06)` (daily, and on every `v*` tag) builds the ISO on a build host and runs
 `build/live-iso/common/qemu-test.py` under QEMU/KVM. Five QEMU runs per build (four full installs plus the no-answer-file check; the headless server gate below is an additional run):
 
 | run | firmware / media | installer | file system | network | SSH |
@@ -762,7 +762,7 @@ showing `crashed`, no account password equals the disk passphrase, no display-ma
 
 Publishing happens only when all of that passed. The run's serial logs, per-screen text captures and PNG
 screenshots are attached to the release as `horcrux-server-openrc-daily-x86_64-test-evidence.tgz`. The workflow never turns the job
-red on a failure (that would e-mail the owner); the result is recorded in the `daily-status-<desktop env>-<init>-<arch>` release marker instead.
+red on a failure (that would send a failure mail); the result is recorded in the `daily-status-<desktop env>-<init>-<arch>` release marker instead.
 Unit tests of the installer's validation rules (`common/tests`) run first.
 
 Build it yourself on any x86_64 Docker host: `build/live-iso/build.sh -o ./iso` (BuildKit required; a
