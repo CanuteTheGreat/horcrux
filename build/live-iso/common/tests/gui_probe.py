@@ -70,6 +70,43 @@ def bounds(w, root):
     return (b.get_x(), b.get_y(), b.get_width(), b.get_height()) if ok else None
 
 
+SETTLE_FRAMES = 8      # consecutive frames with identical geometry = GTK has finished its layout
+PROGRESS = {"n": 0}
+
+
+def geometry(win):
+    """window size + the box of every mapped control: what inspect() measures"""
+    sig = [win.get_width(), win.get_height()]
+
+    def v(w):
+        if w.get_mapped() and isinstance(w, (Gtk.Label, Gtk.Button, Gtk.CheckButton, Gtk.Entry, Gtk.PasswordEntry, Gtk.SearchEntry,
+                                             Gtk.Expander, Gtk.ListBoxRow, Gtk.ScrolledWindow)):
+            bb = bounds(w, win)
+            sig.append((type(w).__name__, tuple(round(x, 1) for x in bb) if bb else None))
+    walk(win, v)
+    return sig
+
+
+def settle(win, cb):
+    """call cb once the geometry has not changed for SETTLE_FRAMES frames of the window's own frame clock.
+
+    The old probe measured after a fixed 350/600/900 ms. On a loaded runner GTK had not finished the CSS + size allocation by then, so
+    Shell/Reboot (min-height 52 px in the CSS) were measured as 50x14 px (horcrux ci.yml run 62614). Frames are counted, not seconds, so
+    the wait scales with the load and needs no time limit; a layout that never settles is stopped by the no-progress watchdog below."""
+    st = {"sig": None, "same": 0}
+
+    def tick(widget, clock):
+        sig = geometry(win)
+        st["same"] = st["same"] + 1 if sig == st["sig"] else 0
+        st["sig"] = sig
+        if st["same"] < SETTLE_FRAMES:
+            return GLib.SOURCE_CONTINUE
+        PROGRESS["n"] += 1
+        GLib.idle_add(cb)
+        return GLib.SOURCE_REMOVE
+    win.add_tick_callback(tick)
+
+
 def pixel(tex, x, y):
     d = Gdk.TextureDownloader.new(tex)
     d.set_format(Gdk.MemoryFormat.R8G8B8A8)
@@ -197,7 +234,7 @@ def run_all(app):
         try:
             if st[0] == "show":
                 win.show_page(st[1])
-                GLib.timeout_add(350, lambda i=st[1]: (report["pages"].append(inspect(win, i)), GLib.timeout_add(150, step), False)[2])
+                settle(win, lambda i=st[1]: (report["pages"].append(inspect(win, i)), GLib.idle_add(step), False)[2])
                 return False
             if st[0] == "osk":
                 win.show_page(0)
@@ -227,14 +264,25 @@ def run_all(app):
             traceback.print_exc()
             report.setdefault("errors", []).append(repr(e))
             return True
-        GLib.timeout_add(600, lambda nm=nm: (scenario(win, nm), GLib.timeout_add(150, step), False)[2])
+        settle(win, lambda nm=nm: (scenario(win, nm), GLib.idle_add(step), False)[2])
         return False
 
-    GLib.timeout_add(900, lambda: (GLib.timeout_add(700, step), False)[1])
+    settle(win, lambda: (GLib.idle_add(step), False)[1])
 
 
 app = gui.App(profile, True)
 app.set_flags(app.get_flags() | Gio.ApplicationFlags.NON_UNIQUE)      # several probes at once must not hand over to one another
 app.connect_after("activate", lambda a: run_all(a))
-GLib.timeout_add_seconds(90, lambda: (print("probe timeout", file=sys.stderr), os._exit(3)))
+
+
+def _stall_guard(last=[-1]):
+    # no fixed run time: only "nothing settled for a whole minute" (a layout that never stops changing, a hung GTK) ends the probe
+    if PROGRESS["n"] == last[0]:
+        print("probe stalled: no page settled for 60 s", file=sys.stderr)
+        os._exit(3)
+    last[0] = PROGRESS["n"]
+    return True
+
+
+GLib.timeout_add_seconds(60, _stall_guard)
 app.run([])

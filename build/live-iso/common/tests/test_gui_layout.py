@@ -54,7 +54,8 @@ def run_case(case):
     out = os.path.join(keep or tempfile.mkdtemp(prefix="gui-probe-"), f"{size}-{scale}-{edition}")
     shutil.rmtree(out, ignore_errors=True)
     cmd = ["xvfb-run", "-a", "-s", f"-screen 0 {size}x24 -dpi 160", sys.executable, "-I", PROBE, out, size, scale, edition, tz]
-    r = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
+    # no fixed time limit (a loaded runner is slow, not broken): gui_probe.py ends itself when no page settles for 60 s, the job has its own timeout
+    r = subprocess.run(cmd, capture_output=True, text=True)
     try:
         with open(os.path.join(out, "probe.json")) as fh:
             rep = json.load(fh)
