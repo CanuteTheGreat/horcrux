@@ -34,7 +34,7 @@ D
     -e RATE_LIMIT_MAX_REQUESTS=100000 -e AUTH_RATE_LIMIT_MAX_REQUESTS=1000 \
     -e RUST_LOG="${HXPL_RUST_LOG:-info,horcrux_vm::console=debug}" \
     "$IMG" bash -c 'mkdir -p /data/images /data/guest-tools && cp /imgs/alpine-virt.iso /data/images/ && \
-      cp /imgs/horcrux-guest-tools.iso /data/guest-tools/ && qemu-img create -q -f qcow2 -b /imgs/debian-test.qcow2 -F qcow2 /data/images/debian-test.qcow2 && \
+      cp /imgs/horcrux-guest-tools.iso /data/guest-tools/ && cp --sparse=always /imgs/debian-test.qcow2 /data/images/ && \
       exec horcrux-api >> /data/api.log 2>&1' >/dev/null
   for i in $(seq 1 120); do
     curl -skf "https://127.0.0.1:$PORT/api/health" >/dev/null && { echo "node up"; exit 0; }
