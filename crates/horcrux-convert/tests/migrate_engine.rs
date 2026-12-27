@@ -473,3 +473,17 @@ fn power_cut_at_every_effect_of_the_way_back() {
         }
     }
 }
+
+/// The CLI's main and the API's handlers run inside a tokio runtime: the database calls must not start a runtime on that thread
+/// (found by the old-install bench: "Cannot start a runtime from within a runtime").
+#[test]
+fn database_calls_work_inside_a_running_tokio_runtime() {
+    let h = host();
+    rt().block_on(async {
+        let d = db_of(&h);
+        assert_eq!(d.inventory().unwrap().guests.len(), 3);
+        assert!(d.guest_digest().is_ok());
+        d.snapshot(&h.root.join("snap.db")).unwrap();
+        assert!(d.set_nets("100", &serde_json::json!([])).is_ok());
+    });
+}

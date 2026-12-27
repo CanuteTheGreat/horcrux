@@ -10,6 +10,18 @@ use std::path::Path;
 
 pub const DB_PATH: &str = "/var/lib/horcrux/horcrux.db";
 
+/// Runs a database future to the end on a thread of its own with its own runtime. The CLI's `main` and the API's handlers are
+/// already inside a tokio runtime, where `Runtime::block_on` panics ("Cannot start a runtime from within a runtime").
+fn blocking<T: Send, F: std::future::Future<Output = Result<T, String>>>(
+    mk: impl FnOnce() -> F + Send,
+) -> Result<T, String> {
+    std::thread::scope(|s| {
+        s.spawn(move || rt()?.block_on(mk()))
+            .join()
+            .map_err(|_| "database thread panicked".to_string())?
+    })
+}
+
 fn rt() -> Result<tokio::runtime::Runtime, String> {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -24,8 +36,7 @@ fn s(v: &Value, k: &str) -> String {
 /// Build the inventory from the node database file plus sysfs under `p`.
 pub fn from_db(p: &Probe, db: &Path) -> Result<Inventory, String> {
     let meta = std::fs::metadata(db).map_err(|e| format!("{}: {e}", db.display()))?;
-    let rt = rt()?;
-    rt.block_on(async {
+    blocking(move || async move {
         let mut c = SqliteConnectOptions::new()
             .filename(db)
             .read_only(true)
@@ -289,7 +300,7 @@ impl super::db::Db for SqliteDb {
             "VACUUM INTO '{}'",
             dst.display().to_string().replace('\'', "''")
         );
-        rt()?.block_on(async {
+        blocking(move || async move {
             let mut c = self.conn(true).await?;
             sqlx::query(&q)
                 .execute(&mut c)
@@ -299,7 +310,7 @@ impl super::db::Db for SqliteDb {
         })
     }
     fn nets(&self, vm: &str) -> Result<Value, String> {
-        rt()?.block_on(async {
+        blocking(move || async move {
             let mut c = self.conn(true).await?;
             let r = sqlx::query("SELECT hardware FROM vms WHERE id = ?")
                 .bind(vm)
@@ -312,7 +323,7 @@ impl super::db::Db for SqliteDb {
         })
     }
     fn set_nets(&self, vm: &str, nets: &Value) -> Result<(), String> {
-        rt()?.block_on(async {
+        blocking(move || async move {
             let mut c = self.conn(false).await?;
             let r = sqlx::query(
                 "UPDATE vms SET hardware = json_set(hardware, '$.nets', json(?)) WHERE id = ?",
@@ -330,7 +341,7 @@ impl super::db::Db for SqliteDb {
     }
     fn guest_digest(&self) -> Result<String, String> {
         use sha2::{Digest, Sha256};
-        rt()?.block_on(async {
+        blocking(move || async move {
             let mut c = self.conn(true).await?;
             let rows = sqlx::query("SELECT id, name, memory, cpus, disks FROM vms ORDER BY id")
                 .fetch_all(&mut c)
