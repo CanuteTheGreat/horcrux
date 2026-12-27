@@ -46,7 +46,7 @@ jobs:
         run: |
           export DEBIAN_FRONTEND=noninteractive
           sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends build-essential flex bison bc libssl-dev libelf-dev xz-utils curl ca-certificates cloc python3 qemu-system-x86 qemu-utils e2fsprogs >/dev/null
+          sudo apt-get install -y -qq --no-install-recommends build-essential flex bison bc libssl-dev libelf-dev xz-utils curl ca-certificates python3 qemu-system-x86 qemu-utils e2fsprogs >/dev/null
           ls -l /dev/kvm || { echo "::error::no /dev/kvm: booting the kernel with an emulated IOMMU needs KVM"; exit 1; }
 
       - name: Tooling self-test (fragment checker rules, stale published number refused)

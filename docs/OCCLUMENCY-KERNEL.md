@@ -11,8 +11,8 @@ Measured on the reference build (kernel.org 6.18.71, pinned by hash in `tools/ke
 
 | | files | lines of code |
 |---|---|---|
-| built in (runs at the host's privilege) | 1,732 | **1,050,364** |
-| loadable modules | 32 | 30,620 |
+| built in (runs at the host's privilege) | 1,732 | **1,051,507** |
+| loadable modules | 32 | 30,619 |
 
 Counting rules (`tools/kernel/loc.py`): the `.c`/`.S` file of every object that went into `vmlinux.a`, and of every
 other compiled `.ko` object; code lines = not blank, not comment (`cloc`). **Headers are not counted** and generated

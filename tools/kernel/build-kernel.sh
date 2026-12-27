@@ -1,7 +1,7 @@
 #!/bin/bash
 # build-kernel.sh OUTDIR [VERSION]: build the Occlumency reference host kernel = allnoconfig + base.config + the hardened fragment (+ netless overlay),
 # check every fragment line took effect, count the compiled source lines. Produces OUTDIR/{bzImage,config,fragment-check.txt,loc.json,modules/}.
-# Needs: gcc make flex bison bc libssl-dev libelf-dev xz-utils curl cloc python3.
+# Needs: gcc make flex bison bc libssl-dev libelf-dev xz-utils curl python3.
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 REPO=$(cd "$HERE/../.." && pwd)

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """loc.py KERNEL_SRC_DIR OUT.json: lines of source the BUILT kernel was compiled from.
 vmlinux = every object that went into vmlinux.a (the built-in part: runs at the host's privilege). modules = every other compiled .ko object.
-Counts the .c/.S file of each object (code lines = not blank, not comment, via cloc when present; raw physical lines are reported too).
+Counts the .c/.S file of each object (code lines = not blank, not comment (own counter in this file, no cloc); raw physical lines are reported too).
 Headers are NOT counted (they have no object of their own), nor generated files outside the source tree. Both numbers are published, with this caveat."""
 import json, os, re, subprocess, sys
 
@@ -30,21 +30,40 @@ for root, _d, files in os.walk(src):
                     s = source_for(o)
                     if s: mods.add(s)
 mods -= builtin
+def code_lines(path):
+    """Lines holding something other than whitespace and comments (C and kernel assembly: /* */ and // comments, string and char literals respected).
+    Our own counter on purpose: the number is published and checked in CI, and cloc's classification differed between versions (a 3 line difference
+    between two CI images made the check fail with identical sources)."""
+    n = 0; in_c = False
+    with open(path, errors="replace") as fh:
+        for line in fh:
+            i, L, code = 0, len(line), False
+            while i < L:
+                if in_c:
+                    j = line.find("*/", i)
+                    if j < 0: i = L
+                    else: in_c = False; i = j + 2
+                    continue
+                ch = line[i]
+                if ch in " \t\r\n": i += 1
+                elif line.startswith("/*", i): in_c = True; i += 2
+                elif line.startswith("//", i): break
+                elif ch in "\"'":
+                    code = True; q = ch; i += 1
+                    while i < L and line[i] != q: i += 2 if line[i] == "\\" else 1
+                    i += 1
+                else: code = True; i += 1
+            n += code
+    return n
 def count(files, label):
-    lst = os.path.join("/tmp", f"loc-{label}.lst")
-    open(lst, "w").write("\n".join(os.path.join(src, f) for f in sorted(files)) + "\n")
-    raw = 0
-    for f in files:
-        with open(os.path.join(src, f), errors="replace") as fh:
+    raw = 0; code = 0; by = {}
+    for f in sorted(files):
+        p = os.path.join(src, f)
+        with open(p, errors="replace") as fh:
             raw += sum(1 for _ in fh)
-    code = None
-    try:
-        r = subprocess.run(["cloc", "--quiet", "--json", "--list-file=" + lst], capture_output=True, text=True, check=True)
-        j = json.loads(r.stdout)
-        code = j["SUM"]["code"]
-        by = {k: v["code"] for k, v in j.items() if k not in ("header", "SUM")}
-    except Exception as e:
-        by = {"cloc-error": str(e)[:80]}
+        c = code_lines(p); code += c
+        lang = "Assembly" if f.endswith((".S", ".s")) else "C"
+        by[lang] = by.get(lang, 0) + c
     return {"files": len(files), "physical_lines": raw, "code_lines": code, "code_lines_by_language": by}
 res = {"counted": "sources of compiled objects (headers not counted)", "builtin": count(builtin, "builtin"), "modules": count(mods, "modules")}
 res["builtin_code_lines"] = res["builtin"]["code_lines"]
