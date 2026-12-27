@@ -22,6 +22,8 @@ class VideoDecoder(
     private val onSize: (Int, Int) -> Unit,
     private val onFrame: (decodeUs: Long) -> Unit,
     private val wantKeyframe: () -> Unit,
+    /** true once the picture has stood still for STALL_NOTICE_MS while frames wait (the user is told); false at the next picture. */
+    private val onStall: (Boolean) -> Unit = {},
 ) {
     private class Au(val data: ByteArray, val atUs: Long, val key: Boolean)
 
@@ -39,6 +41,7 @@ class VideoDecoder(
     // codec 22 times, 2 of them recovered a picture, and every restart made it slower). So 10 s, and the limit
     // doubles (to 40 s) after each restart that did not bring a picture back, and returns on the next picture.
     @Volatile private var wedgeMs = WEDGE_MS
+    @Volatile private var stallShown = false
     private var thread = newWorker()
     /** Workers abandoned because they sat in a codec call for good. */
     val wedges = AtomicLong()
@@ -94,6 +97,10 @@ class VideoDecoder(
 
     fun feed(au: ByteArray) {
         received.incrementAndGet()
+        if (queue.isNotEmpty() && System.nanoTime() - beat > STALL_NOTICE_MS * 1_000_000 && !stallShown) {
+            stallShown = true
+            onStall(true)
+        }
         if (queue.isNotEmpty() && System.nanoTime() - beat > wedgeMs * 1_000_000) abandonWedgedWorker()
         val key = H264.hasIdr(au)
         // more than a few frames behind: drop to the newest keyframe, or ask for one
@@ -270,6 +277,7 @@ class VideoDecoder(
                     decoded.incrementAndGet()
                     beat = System.nanoTime()
                     wedgeMs = WEDGE_MS
+                    if (stallShown) { stallShown = false; onStall(false) }
                     onFrame(System.nanoTime() / 1000 - info.presentationTimeUs)
                 }
                 o == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
@@ -289,6 +297,8 @@ class VideoDecoder(
         private const val STALL_MS = 4000L
         private const val WEDGE_MS = 10_000L
         private const val WEDGE_MAX_MS = 40_000L
+        /** a user never stares at a frozen picture without a word on the screen */
+        private const val STALL_NOTICE_MS = 3_000L
         private val START = byteArrayOf(0, 0, 0, 1)
     }
 }

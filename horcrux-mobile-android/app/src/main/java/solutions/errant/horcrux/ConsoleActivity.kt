@@ -361,7 +361,8 @@ class ConsoleActivity : AppCompatActivity(), SurfaceHolder.Callback {
     }
 
     private fun newDecoder(surface: android.view.Surface) =
-        VideoDecoder(surface, { w, h -> ui.post { onGuestSize(w, h) } }, { us -> onFrame(us) }, { session?.keyframe() })
+        VideoDecoder(surface, { w, h -> ui.post { onGuestSize(w, h) } }, { us -> onFrame(us) }, { session?.keyframe() },
+            { stalled -> ui.post { if (stalled && !isFinishing) Toast.makeText(this, R.string.picture_stalled, Toast.LENGTH_LONG).show() } })
 
     /** CI emulator e2e only (-PautotestHooks=true): log in from the intent. */
     private fun autotestLogin(): Node? {

@@ -87,6 +87,7 @@
     <string name="exit_title">Leave the console?</string>
     <string name="leave">Leave</string>
     <string name="stay">Stay</string>
+    <string name="picture_stalled">The picture has stopped; restarting the video decoder if it does not come back in a few seconds.</string>
     <string name="no_touch_settings">This node sends no touch settings; update the node for touch input. Keyboard and gamepads work.</string>
     <string name="saver_on">Data saver on (%1$s): %2$d kbit/s, %3$d fps at most</string>
     <string name="saver_off">Data saver off (%1$s)</string>
