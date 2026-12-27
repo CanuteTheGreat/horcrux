@@ -16,7 +16,7 @@ What it does: writes `/etc/portage/binrepos.conf/ctg-binhost.conf` (main address
 
 ## Signing key
 
-`CTG Gentoo Binhost <binhost@canutethegreat.com>`, fingerprint `F41778D81FA05031383586B7F177C8887D2509D9`, key at https://binhost.errant.solutions/ctg-binhost.asc. Portage verifies every package (`verify-signature = true`).
+`CTG Gentoo Binhost`, fingerprint `F41778D81FA05031383586B7F177C8887D2509D9`, key at https://binhost.errant.solutions/ctg-binhost.asc. Portage verifies every package (`verify-signature = true`).
 
 ## Lists
 
