@@ -91,7 +91,7 @@ want = {"systemd": "systemd", "openrc": "openrc-init"}[INIT]
 check(sh("ps -p 1 -o comm=").stdout.strip() == want, f"PID 1 is {want}")
 check(main_pid() > 1 and alive(main_pid()), "horcrux-api runs as the init's service")
 login()
-sh("ip link add hxz-work type bridge && ip link set hxz-work up; ip link add hxz-untrusted type bridge && ip link set hxz-untrusted up")
+sh("ip link add hxz-work type bridge && ip link set hxz-work up; ip link add hxz-untrust type bridge && ip link set hxz-untrust up")
 sh("qemu-img create -q -f qcow2 /tmp/t1.qcow2 64M")
 call("POST", "/domains/templates", {"name": "deb", "source_path": "/tmp/t1.qcow2"})
 _, w = call("POST", "/domains", {"name": "work", "class": "work", "template": "deb", "memory_mb": 128})

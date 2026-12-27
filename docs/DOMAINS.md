@@ -19,7 +19,7 @@ Design: [design/occlumency-and-patronus-vm.md](design/occlumency-and-patronus-vm
 | Zone | A string, or `none`. A domain's single NIC is a tap on the host bridge `hxz-<zone>`. The bridges and the rules between them belong to the network and policy lanes of M2; **if the bridge does not exist the start is refused (409), never moved to another network.** |
 
 Standard classes and their defaults: `work` blue/WORK zone work, `personal` green/PERSONAL, `vault` black/VAULT zone none, `untrusted` red/UNTRUSTED,
-`disposable` orange/DISPOSABLE zone untrusted, `custom` yellow/CUSTOM. Name, label and zone can be given at creation; the class cannot change later.
+`disposable` orange/DISPOSABLE zone untrust, `custom` yellow/CUSTOM. Name, label and zone can be given at creation; the class cannot change later.
 
 ## The label cannot be forged by the guest
 
