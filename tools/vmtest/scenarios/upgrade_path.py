@@ -478,6 +478,15 @@ def define(args):
             m.note("previous-kernel-entry-kept-for-rollback", True, f"not applicable: the update did not change the kernel ({kv})")
         else:
             m.check("previous-kernel-entry-kept-for-rollback", n.execute("grep -c 'previous kernel' /boot/grub/grub.cfg", 30)[1].strip() not in ("", "0"), "")
+        m.phase("the owner's choice: the update did not switch the machine, and `horcrux role migrate check` works and changes nothing (docs/MIGRATE-TO-OCCLUMENCY.md)")
+        sw = n.execute("ls /var/lib/horcrux/migrate/manifest.json 2>&1; grep -s 'role = ' /etc/horcrux/role.toml; true", 30)[1]
+        m.check("update-alone-never-switches", "No such file" in sw and "occlumency" not in sw, sw)
+        rc_mc, o_mc = n.execute("horcrux role migrate check", 120)
+        if "unrecognized subcommand" in o_mc or "unexpected argument" in o_mc:
+            m.note("migrate-check-not-in-this-package-yet", True, "the binhost's horcrux package has no `role migrate` yet; becomes a hard check once it is published")
+        else:
+            m.check("migrate-check-runs-after-update", "Nothing has been changed." in o_mc and rc_mc in (0, 2), o_mc[-400:])
+            m.check("migrate-check-says-why-in-plain-words-or-go", ("Verdict: GO" in o_mc) or ("cannot do it yet" in o_mc and "because" in o_mc.lower()) or ("Verdict: NO-GO" in o_mc), o_mc[:400])
         n.power_off()
         shutil.rmtree(os.path.dirname(key), ignore_errors=True)
 

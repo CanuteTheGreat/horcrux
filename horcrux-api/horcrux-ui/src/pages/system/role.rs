@@ -95,7 +95,8 @@ pub fn RolePage() -> impl IntoView {
             <p class="help">
                 "The host role decides what runs on the host itself. Server is the default. The Occlumency role gives the host no network, "
                 "no login and no apps: network, USB and audio devices are claimed by vfio-pci at boot and handed to service VMs behind the IOMMU. "
-                "It is chosen at install time or with "<code>"horcrux role"</code>" on the console; it is never switched on from this page."
+                "It is chosen at install time or with "<code>"horcrux role"</code>" on the console. A machine that already runs guests can move them to domains, and back, "
+                <a href="/system/role/migrate">"on this page"</a>"; a normal update never does it."
             </p>
             {move || err.get().map(|m| view! { <div class="alert alert-error" id="role-error">{m}</div> })}
             {move || unavail.get().map(|u| view! {

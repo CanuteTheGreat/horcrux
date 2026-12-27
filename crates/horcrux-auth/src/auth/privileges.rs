@@ -871,6 +871,30 @@ mod tests {
     }
 
     #[test]
+    fn role_migrate_reads_are_audit_and_starting_or_going_back_is_modify() {
+        for p in [
+            "/api/system/role/migrate",
+            "/api/system/role/migrate/progress",
+        ] {
+            assert_eq!(
+                priv_of(requirement("GET", p)),
+                (P::SysAudit, "/nodes".into()),
+                "{p}"
+            );
+        }
+        for p in [
+            "/api/system/role/migrate/start",
+            "/api/system/role/migrate/back",
+        ] {
+            assert_eq!(
+                priv_of(requirement("POST", p)),
+                (P::SysModify, "/nodes".into()),
+                "{p}"
+            );
+        }
+    }
+
+    #[test]
     fn system_log_routes_map_to_privileges() {
         for (m, p, want) in [
             ("GET", "/api/system/logs", P::SysAudit),

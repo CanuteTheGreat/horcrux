@@ -660,6 +660,7 @@ pub async fn run() -> anyhow::Result<()> {
         .merge(api::web_listeners::routes())
         .merge(api::settings::routes())
         .merge(api::system_role::routes())
+        .merge(api::system_role_migrate::routes())
         .merge(api::vm_import::routes(&state))
         .merge(container_routes())
         .merge(api::container_runtimes::routes())

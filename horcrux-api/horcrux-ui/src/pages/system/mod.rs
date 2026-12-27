@@ -9,6 +9,7 @@ pub mod kernel_line;
 pub mod logs;
 pub mod package_manager;
 pub mod role;
+pub mod role_migrate;
 pub mod services;
 pub mod shell;
 pub mod tasks;

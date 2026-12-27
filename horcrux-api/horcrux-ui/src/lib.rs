@@ -353,6 +353,7 @@ pub fn App() -> impl IntoView {
                     <Route path="/system/certificates" view=CertificatesPage/>
                     <Route path="/system/web" view=crate::pages::system::web_listeners::WebListenersPage/>
                     <Route path="/system/role" view=crate::pages::system::role::RolePage/>
+                    <Route path="/system/role/migrate" view=crate::pages::system::role_migrate::RoleMigratePage/>
                     <Route path="/backup" view=|| view! { <Gated feature="backup"><BackupDashboard/></Gated> }/>
                     <Route path="/backup/jobs" view=|| view! { <Gated feature="backup"><BackupJobsPage/></Gated> }/>
                     <Route path="/backup/retention" view=|| view! { <Gated feature="backup"><RetentionPoliciesPage/></Gated> }/>

@@ -1,0 +1,83 @@
+# Nightly (ONCE a day, never per push): REAL OLD installations are moved to domains and back (Ron 2026-12-26: "existing horcrux installs need a
+# migration to the qubes inspired version"). Each leg installs a PUBLISHED image in a nested VM, creates guests with data through its own API,
+# runs the NORMAL update (emerge -vuUND --with-bdeps=y @world) + a reboot, proves the update alone did not switch anything, then
+# `horcrux role migrate check | start | back`, with the power cut (QEMU SIGKILL) at every engine step; the data of every guest is compared by hash.
+# tools/vmtest/scenarios/migrate_old_install.py, docs/MIGRATE-TO-OCCLUMENCY.md. The packaged `horcrux` is used: the legs go red until the binhost carries
+# `role migrate` (the update is the delivery path under test).
+#   baseline : oldest published image still in use (same sha-pinned asset as upgrade-path-nightly)
+#   current  : the rolling `daily` images (GNOME light, KDE and server editions, OpenRC and systemd)
+#   ext4     : a non-ZFS install must be REFUSED in plain words ("no safe way back") and changed in no way
+name: Migrate old installs (old image -> update -> check/start/back -> power cuts)
+
+on:
+  schedule:
+    - cron: '30 19 * * *'
+  workflow_dispatch:
+    inputs:
+      only:
+        description: 'one matrix name (e.g. baseline-openrc-zfs), empty = all'
+        required: false
+        default: ''
+
+concurrency:
+  group: "migrate-old-installs"
+  cancel-in-progress: false
+
+jobs:
+  migrate:
+    name: Migrate (${{ matrix.name }})
+    runs-on: kvm-x86_64
+    container: catthehacker/ubuntu:act-26.04
+    timeout-minutes: 900
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {name: baseline-openrc-zfs,        fs: zfs,  url: "https://git.canutethegreat.com/CanuteTheGreat/horcrux/releases/download/upgrade-baseline-20261218/horcrux-gnome-light-openrc-20261218.iso", sha: a949111f8618407a01673f10514cb87f5241dbf7977528baa436c3c80ae162e1}
+          - {name: baseline-openrc-ext4,       fs: ext4, url: "https://git.canutethegreat.com/CanuteTheGreat/horcrux/releases/download/upgrade-baseline-20261218/horcrux-gnome-light-openrc-20261218.iso", sha: a949111f8618407a01673f10514cb87f5241dbf7977528baa436c3c80ae162e1}
+          - {name: current-gnome-openrc-zfs,   fs: zfs,  url: "https://github.com/CanuteTheGreat/horcrux/releases/download/daily/horcrux-gnome-light-openrc-daily-x86_64.iso", sha: ""}
+          - {name: current-gnome-systemd-zfs,  fs: zfs,  url: "https://github.com/CanuteTheGreat/horcrux/releases/download/daily/horcrux-gnome-light-systemd-daily-x86_64.iso", sha: ""}
+          - {name: current-kde-openrc-zfs,     fs: zfs,  url: "https://github.com/CanuteTheGreat/horcrux/releases/download/daily/horcrux-kde-openrc-daily-x86_64.iso", sha: ""}
+          - {name: current-kde-systemd-zfs,    fs: zfs,  url: "https://github.com/CanuteTheGreat/horcrux/releases/download/daily/horcrux-kde-systemd-daily-x86_64.iso", sha: ""}
+          - {name: current-server-openrc-zfs,  fs: zfs,  url: "https://github.com/CanuteTheGreat/horcrux/releases/download/daily/horcrux-server-openrc-daily-x86_64.iso", sha: ""}
+          - {name: current-server-systemd-zfs, fs: zfs,  url: "https://github.com/CanuteTheGreat/horcrux/releases/download/daily/horcrux-server-systemd-daily-x86_64.iso", sha: ""}
+    env:
+      OUT: /tmp/migrate-out
+    steps:
+      - uses: actions/checkout@v4
+        if: ${{ github.event.inputs.only == '' || github.event.inputs.only == matrix.name }}
+      - name: Host deps
+        if: ${{ github.event.inputs.only == '' || github.event.inputs.only == matrix.name }}
+        run: |
+          export DEBIAN_FRONTEND=noninteractive
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends qemu-system-x86 qemu-utils ovmf python3 curl ca-certificates openssh-client e2fsprogs openssl rsync >/dev/null
+          ls -l /dev/kvm
+      - name: Fetch the image
+        if: ${{ github.event.inputs.only == '' || github.event.inputs.only == matrix.name }}
+        run: |
+          curl -fsSL --retry 3 -o /tmp/image.iso '${{ matrix.url }}'; ls -l /tmp/image.iso
+          if [ -n '${{ matrix.sha }}' ]; then echo '${{ matrix.sha }}  /tmp/image.iso' | sha256sum -c - || { echo "::error::image sha256 mismatch"; exit 1; }; fi
+      - name: Install, update, migrate, go back, power cuts
+        if: ${{ github.event.inputs.only == '' || github.event.inputs.only == matrix.name }}
+        run: cd tools/vmtest && python3 -u -m vmtest run scenarios/migrate_old_install.py --arg iso=/tmp/image.iso --arg fs=${{ matrix.fs }} --arg cpus=4 --arg mem=5120 --arg disk=80G --out $OUT/${{ matrix.name }}
+      - name: Evidence (always)
+        if: always()
+        run: |
+          cat $OUT/*/result.json 2>/dev/null | head -c 8000 || true
+          python3 - $OUT/*/result.json <<'PY' || true
+          import json, sys
+          for f in sys.argv[1:]:
+              r = json.load(open(f))
+              bad = [x for x in r.get("steps", []) if not x.get("ok") and not x.get("advisory")]
+              print("RESULT: pass" if r.get("ok") else "RESULT: FAIL first fatal: " + str(bad[0]["step"] if bad else r.get("error")))
+          PY
+          exit 0
+      - uses: actions/upload-artifact@v3
+        if: always()
+        with:
+          name: migrate-${{ matrix.name }}
+          retention-days: 7
+          path: |
+            /tmp/migrate-out/*/result.json
+            /tmp/migrate-out/*/migrate-*
