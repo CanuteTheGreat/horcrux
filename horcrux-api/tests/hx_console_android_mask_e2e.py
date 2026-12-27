@@ -186,25 +186,65 @@ check(secure_flag() in (False, None) and len(screencap()) > 1000, "FLAG_SECURE i
 shot("mask-0-empty")
 tap(pw)
 time.sleep(1)
-# a loaded emulator types slowly and can drop keystrokes (run 17910: 8 of 15 characters arrived and
-# no more came in 60 s): wait for all characters, and if some were lost clear the field and type again
-for attempt in range(3):
-    adb("shell", "input", "text", SECRET.replace("!", r"\!"))
-    time.sleep(1)
-    end = time.time() + 30
+# Typing needs the keyboard connected to the password field. Run 18127 (starved CI emulator): the field,
+# focused and empty, still showed its hint "Password" (8 characters, the "8 of 15" the old retry loop
+# printed) after three rounds of `input text`; a healthy emulator fills it in 3 s. So: wait until the
+# keyboard is shown and serves the password field, type, give slow delivery time (a partly filled field
+# is waited for, never retyped), and only when NOTHING arrived tap the field again and type once more.
+# A red run now prints who had input focus, the keyboard state, the app log and a screenshot.
+# The assertions below are unchanged.
+def ime_ready():
+    d = adb("shell", "dumpsys", "input_method")
+    return "mInputShown=true" in d and bool(re.search(r"mServedView=\S+\{[^\n]*app:id/password", d))
+
+
+def wait_ime(limit):
+    end = time.time() + limit
     while time.time() < end:
-        pw = find("password")
-        if len(pw.get("text", "")) >= len(SECRET) and secure_flag() is not False:
+        if ime_ready():
+            return True
+        time.sleep(1)
+    return False
+
+
+def failure_evidence(tag):
+    """What a red run needs to name its cause: who has input focus, the keyboard state, the app's log, a screenshot."""
+    win = adb("shell", "dumpsys", "window")
+    foc = [l.strip() for l in win.splitlines() if "mCurrentFocus" in l or "mFocusedApp" in l][:3]
+    ims = [l.strip()[:160] for l in adb("shell", "dumpsys", "input_method").splitlines()
+           if re.search(r"mInputShown|mServedView=|mCurFocusedWindow=|mIsInputViewShown", l)][:6]
+    lc = [l[:200] for l in adb("logcat", "-d", "-t", "600").splitlines()
+          if re.search(r"ANR|not responding|am_anr|Input dispatching|FATAL|HorcruxConsole", l)][-8:]
+    print(f"DIAG {tag}: focus={foc}\nDIAG {tag}: input_method={ims}\nDIAG {tag}: log={lc}", flush=True)
+    shot(f"mask-diag-{tag}")
+
+
+def type_secret():
+    adb("shell", "input", "text", SECRET.replace("!", r"\!"))
+    end = time.time() + 30
+    node = pw
+    while time.time() < end:
+        node = find("password")
+        if len(node.get("text", "")) >= len(SECRET) and secure_flag() is not False:
             break
         time.sleep(2)
-    pw = find("password")
-    if len(pw.get("text", "")) >= len(SECRET):
-        break
-    print(f"DEBUG typing attempt {attempt + 1}: {len(pw.get('text', ''))} of {len(SECRET)} characters arrived; clearing and typing again", flush=True)
-    adb("shell", "input", "keyevent", "KEYCODE_MOVE_END")
-    for _ in range(len(SECRET) + 5):
-        adb("shell", "input", "keyevent", "KEYCODE_DEL")
-    time.sleep(1)
+    return node
+
+
+ime_up = wait_ime(60)
+if not ime_up:
+    print("DEBUG the keyboard did not connect to the password field in 60 s: tapping the field again", flush=True)
+    tap(pw)
+    ime_up = wait_ime(30)
+pw = type_secret()
+if pw.get("text", "") in ("", "Password"):
+    print("DEBUG nothing arrived in the field (text is its hint): tapping it again and typing once more", flush=True)
+    failure_evidence("nothing-arrived")
+    tap(find("password"))
+    wait_ime(60)
+    pw = type_secret()
+if len(pw.get("text", "")) < len(SECRET):
+    failure_evidence("short")
 shown = pw.get("text", "")
 check(masked_text(shown), f"the field's displayed text is only bullets ({len(shown)} characters shown for {len(SECRET)} typed)")
 p_masked = emu_shot("mask-1-masked")
@@ -253,8 +293,16 @@ emu_shot("mask-5-back-masked")
 # saved state: the system kills the process in the background and restores it, the password must not come back
 adb("shell", "input", "keyevent", "KEYCODE_HOME")
 time.sleep(2)
-adb("shell", "am", "kill", PKG)
-time.sleep(1)
+# `am kill` only kills a process that is already in the background: right after HOME on a loaded emulator
+# it can be a no-op and the "restart" would return to the live process. Kill until the process is really gone.
+died = False
+for _ in range(30):
+    adb("shell", "am", "kill", PKG)
+    time.sleep(1)
+    if not adb("shell", "pidof", PKG).strip():
+        died = True
+        break
+check(died, "the system killed the app process in the background (so the next start restores saved state)")
 adb("shell", "am", "start", "-W", "-n", f"{PKG}/.MainActivity")
 time.sleep(2)
 pk = find("password")
