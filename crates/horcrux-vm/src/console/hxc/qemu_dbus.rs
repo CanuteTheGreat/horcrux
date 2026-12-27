@@ -484,6 +484,8 @@ impl Control {
             .map_err(|e| e.to_string())?
             .map_err(|e| format!("QEMU refused the D-Bus display client: {e}"))?;
         tracing::debug!("hxc {session}: QEMU accepted the D-Bus client");
+        // zbus 6 takes a std stream and switches it to non-blocking itself.
+        let ours = ours.into_std().map_err(|e| e.to_string())?;
         let conn = zbus::connection::Builder::unix_stream(ours)
             .p2p()
             .build()
@@ -605,9 +607,11 @@ async fn serve_listener<I: zbus::object_server::Interface>(
     // QEMU is the D-Bus *server* of a listener connection (it generates the
     // GUID and authenticates us, ui/dbus-console.c), and it answers
     // RegisterListener only after that handshake: we are the client.
+    // zbus 6 takes a std stream and switches it to non-blocking itself.
+    let ours = ours.into_std()?;
     zbus::connection::Builder::unix_stream(ours)
         .p2p()
-        .serve_at(path, iface)?
+        .serve_at(path, iface)
         .build()
         .await
 }

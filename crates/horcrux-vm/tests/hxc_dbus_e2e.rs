@@ -317,13 +317,11 @@ async fn dbus_display_frames_keyboard_and_pointer() {
         .expect("QEMU accepts another D-Bus client");
     ours.set_nonblocking(true).expect("nonblocking");
     // the outsider completes the D-Bus handshake, so QEMU moves its objects
-    let _outsider = zbus::connection::Builder::unix_stream(
-        tokio::net::UnixStream::from_std(ours).expect("tokio stream"),
-    )
-    .p2p()
-    .build()
-    .await
-    .expect("outsider handshake");
+    let _outsider = zbus::connection::Builder::unix_stream(ours)
+        .p2p()
+        .build()
+        .await
+        .expect("outsider handshake");
     tokio::time::sleep(Duration::from_millis(500)).await;
     quiet(
         &updates,
