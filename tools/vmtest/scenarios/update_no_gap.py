@@ -85,7 +85,8 @@ def define(args):
         if cmd:   # another product's own update call: the end is a marker file instead of the status file
             n.succeed(f"rm -f /root/update.done /var/lib/horcrux-autoupdate/status.json; (nohup sh -c '{cmd}; echo $? > /root/update.done' >/root/au.out 2>&1 &); sleep 2")
         else:
-            n.succeed("rm -f /var/lib/horcrux-autoupdate/status.json; (nohup horcrux-autoupdate run >/root/au.out 2>&1 &); sleep 2")
+            # the first-boot emerge may still be running: `run` then says "an emerge is already running" and leaves (the hourly cron would retry): retry until a run started
+            n.succeed("rm -f /var/lib/horcrux-autoupdate/status.json; (nohup sh -c 'until [ -s /var/lib/horcrux-autoupdate/status.json ]; do horcrux-autoupdate run; [ -s /var/lib/horcrux-autoupdate/status.json ] || sleep 20; done' >/root/au.out 2>&1 &); sleep 2")
         t0, gaps, samples, last = time.time(), [], 0, ""
         done_at = None
         while time.time() - t0 < maxmin * 60:
