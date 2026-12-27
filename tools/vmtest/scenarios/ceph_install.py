@@ -48,7 +48,7 @@ def define(args):
         keys[name] = key
         nodes.append(NodeSpec(name=name, mem=mem + (1024 if i == 1 else 0), cpus=2, iso=iso, iso_media="usb", firmware="uefi",
                               disks=[Disk("24G"), Disk("12G")], extra_drives=[(answers, "usb")],
-                              nics=[Nic("user", forwards={"ssh": 22, "web": 8006, "web443": 443}), Nic("ceph", mac=f"52:54:00:0c:00:0{i}")],
+                              nics=[Nic("user", forwards={"ssh": 22, "web": 8006, "web443": 443}), Nic("ceph", mac=f"52:54:00:0c:00:0{i}", speed=10000, duplex="full")],
                               ssh_key=key, console="none", boot_timeout=600, cpu="host"))
 
     def run(m):
@@ -194,6 +194,21 @@ def define(args):
             t, log = task(n, r["body"]["upid"], 5400)
             m.check(f"{n.name}-join-task-ok", (t.get("status") == "ok" and t.get("exit_code") == 0), str(t) + "\n" + json.dumps(log)[-1500:])
 
+        m.phase("one Horcrux cluster over the Ceph network")
+        names = {n.name: hx(n, "GET", "/nodes/maintenance")["body"]["node"] for n in ns}
+        r = hx(ns[0], "POST", "/cluster/create", {"name": "hxceph", "address": ip["hx1"]}, ok=False)
+        m.check("cluster-created", r["status"] in (200, 201), json.dumps(r)[:300])
+        for n in ns[1:]:
+            r = hx(n, "POST", "/cluster/join", {"peer": f"{ip['hx1']}:{port['hx1']}", "username": "hxadmin", "password": PW, "address": ip[n.name]}, ok=False)
+            m.check(f"{n.name}-joined", r["status"] == 200, json.dumps(r)[:300])
+        ns[0].wait_until(lambda: sum(1 for x in hx(ns[0], "GET", "/cluster/nodes")["body"] if x["status"].lower() == "online") == 3,
+                         240, 5, "three nodes online")
+        m.check("cluster-three-online", True, json.dumps(names))
+
+        # OSDs are only allowed on storage nodes with a 10 Gbit link (the NIC above reports 10000)
+        for n in ns:
+            hx(n, "PUT", f"/cluster/nodes/{names[n.name]}/caps", {"role": "storage", "labels": [], "max_guest_vcpus": None, "max_guest_memory": None, "quorum_votes": None})
+
         m.phase("one OSD per node, HEALTH_OK")
         for n in ns:
             dev = n.succeed("lsblk -dnpo NAME,SIZE | awk '$2==\"12G\"{print $1}' | head -1").strip()
@@ -225,17 +240,6 @@ def define(args):
         qmp = lambda n, c: n.succeed(f"{env}python3 /root/hx_node.py qmp /var/lib/horcrux/vms/{vm}.qmp.sock {c}")
         blk = qmp(ns[0], "query-block")
         m.check("vm-runs-from-rbd", "rbd" in blk, blk[-400:])
-
-        m.phase("one Horcrux cluster over the Ceph network")
-        names = {n.name: hx(n, "GET", "/nodes/maintenance")["body"]["node"] for n in ns}
-        r = hx(ns[0], "POST", "/cluster/create", {"name": "hxceph", "address": ip["hx1"]}, ok=False)
-        m.check("cluster-created", r["status"] in (200, 201), json.dumps(r)[:300])
-        for n in ns[1:]:
-            r = hx(n, "POST", "/cluster/join", {"peer": f"{ip['hx1']}:{port['hx1']}", "username": "hxadmin", "password": PW, "address": ip[n.name]}, ok=False)
-            m.check(f"{n.name}-joined", r["status"] == 200, json.dumps(r)[:300])
-        ns[0].wait_until(lambda: sum(1 for x in hx(ns[0], "GET", "/cluster/nodes")["body"] if x["status"].lower() == "online") == 3,
-                         240, 5, "three nodes online")
-        m.check("cluster-three-online", True, json.dumps(names))
 
         m.phase("live migration hx1 -> hx2 with the disk on RBD")
         r = hx(ns[0], "POST", f"/migrate/{vm}", {"target_node": names["hx2"], "migration_type": "live"}, ok=False, timeout=600)
