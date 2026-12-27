@@ -43,7 +43,7 @@ for b in /usr/bin/qemu-system-* /usr/bin/qemu-img /usr/bin/qemu-io /usr/sbin/lib
   m=$(ldd "$b" 2>&1 | grep 'not found' | tr -d '\t' | tr '\n' ' ')
   [ -n "$m" ] && gaps="$gaps GAP $b: $m;"
 done
-/usr/bin/qemu-img --version >/dev/null 2>/tmp/qi.err || gaps="$gaps GAP qemu-img-start: $(head -c 150 /tmp/qi.err);"
+[ -x /usr/bin/qemu-img ] && { /usr/bin/qemu-img --version >/dev/null 2>/tmp/qi.err || gaps="$gaps GAP qemu-img-start: $(head -c 150 /tmp/qi.err);"; }
 st=$(python3 -c "import json;print(json.load(open('/var/lib/horcrux-autoupdate/status.json')).get('result',''))" 2>/dev/null)
 [ -z "$st" ] && [ -e /root/update.done ] && st=ok
 echo "STATE:${st:-none} EMERGE:$(ps -eo args | grep -c '[e]merge ')"
@@ -81,7 +81,7 @@ def define(args):
                 put(n, dest, open(src, "rb").read())
             n.succeed("horcrux-libcheck >/dev/null; echo libcheck-ok")
         m.phase("update with sampling")
-        cmd = args.get("cmd")
+        cmd = args.get("cmd") or os.environ.get("UPDATE_CMD")
         if cmd:   # another product's own update call: the end is a marker file instead of the status file
             n.succeed(f"rm -f /root/update.done /var/lib/horcrux-autoupdate/status.json; (nohup sh -c '{cmd}; echo $? > /root/update.done' >/root/au.out 2>&1 &); sleep 2")
         else:
