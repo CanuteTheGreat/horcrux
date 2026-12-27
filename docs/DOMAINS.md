@@ -71,8 +71,8 @@ Other lanes read domains through `horcrux_vm::domain` (`list`, `events`, `label_
 the database, `ip link`, `ps` and `getfacl` as evidence: root rebuilt at every start and home kept; template version files byte-identical after domains ran on them;
 update applied at the next start; a disposable domain leaves no file, row, tap, process or ACL entry, also after a crash of the API and QEMU; the vault has no
 `-netdev`/NIC on its command line and QEMU reports no network card, and a vault whose stored config was given a NIC is not started; a tampered record is shown
-as unverified and not started; the VM's own account cannot read or write the key or the database; RBAC. Where the container can use ZFS (host kernel module) the same
-checks run on a file-backed zpool; otherwise the run prints `NOTICE zfs ... NOT proven`.
+as unverified and not started; the VM's own account cannot read or write the key or the database; RBAC. The same
+checks run on a real, file-backed ZFS pool (see "Not done yet" for what that proves); without ZFS the run prints `NOTICE zfs ... NOT proven` and CI fails instead.
 
 Limits of that evidence, stated plainly: there is **no guest operating system** in the test, so a guest's writes to root and home are made with `qemu-io` on the
 stopped images, and a "hostile guest" is its QEMU account, not code running inside a guest. QEMU runs under TCG inside a container, not on real hardware and not
@@ -108,12 +108,25 @@ A host that has no domain records pays one atomic load and creates no key; `doma
 * The Console viewer page draws a trust bar and frame from the signed record, server-side, outside the picture the guest sends; a record whose signature fails is
   shown as a red "UNVERIFIED LABEL". The test proves the host page content and that the guest has no file access to the key; no real guest drew on that picture.
 * The `vsock_cid` of a domain is reserved and stored; no vsock device is attached to QEMU yet (that comes with the policy lane).
-* The domain's request lines remain in the API access and audit logs (who created or started it, when); the disposable check covers data, records, links, processes and ACLs.
+* **Logs and names.** A disposable domain is not named by the user: whatever name is sent is replaced by a random `disposable-xxxxxx`, so nothing the user typed is
+  stored or logged (the test greps files, logs and the database for a chosen name afterwards). The audit log records who created, started, stopped, relabelled and
+  deleted a domain, by its random id and class (`GET /api/audit/events`), because a log of who started what is wanted. What remains after a disposable domain is
+  gone, on purpose: those audit events and the access-log request lines (`/api/domains/<id>/start`), which hold the random id, the user, the time and the class,
+  never the name; and possibly free pages inside the SQLite database file (not tested: the check reads rows, not unused pages), which would hold the same random id, never the name. The "leaves nothing" check therefore excludes the access and
+  audit logs, and says so. Persistent domains keep the name the user chose, in their record and in the domain list.
 
 ## Not done yet
 
 * Home volume encryption with its own key, template replication between cluster nodes, adopting existing guests as domains (M3).
-* The ZFS backend is covered by a run that needs the host's ZFS kernel module and `zfsutils-linux` in the container; where either is missing the run prints
-  `NOTICE zfs ... NOT proven`. The last run on this lane printed that notice, so ZFS is not proven yet. The qcow2 backend is the one that is.
+* The ZFS backend is proven by `domains_e2e.sh` on a real pool: the host's ZFS kernel module, a pool that is a file on the host with a name unique to the run
+  (bind-mounted at the same path, because the kernel opens the file in the host's namespace), real `zfs clone`, `zfs snapshot` and `zfs destroy`. It covers the same
+  claims as qcow2 (root thrown away, home kept, template update at the next start, disposable leaves no dataset, snapshot, device node, sidecar directory or other
+  trace) and a crash in the middle of start (after the root clone), in the middle of stop (before and after the destroy) and in the start of a persistent domain.
+  The crash is made by a `zfs` wrapper that stops before or after one subcommand while the test kills the API with SIGKILL. Limits: the container has no udev,
+  so the test makes the `/dev/zvol/...` links itself; the userland (2.4.1) matches the kernel module only on rw-man-02, 03 and 06 (the other build hosts run 2.2.2:
+  not tried); it is the host kernel's ZFS in a container, not a VM with its own kernel. Where a runner cannot do this, CI fails (`HX_REQUIRE_ZFS=1`); a run
+  without that variable prints `NOTICE zfs ... NOT proven` and claims nothing.
+  Real ZFS found three bugs the qcow2 run could not: a start could use the old device node of a destroyed root, `zfs destroy` could fail with "dataset is busy"
+  right after QEMU exited (now retried), and the VM's sidecar directory under the sidecar root was left behind.
 * Bridges per zone, rules between zones and the vsock allow-list belong to the network and policy lanes; start is refused (409) while the zone's bridge is missing.
 * Nothing here has run on real hardware or with a guest operating system.

@@ -28,7 +28,7 @@ def dom(i, name, cls, trust, colour, on, text, zone, state="stopped", verified=T
 DOMAINS = [
     dom(1, "work", "work", "blue", "#1565c0", "#ffffff", "WORK", "work", state="running", pending=True),
     dom(2, "vault", "vault", "black", "#212121", "#ffffff", "VAULT", "none"),
-    dom(3, "scratch", "disposable", "orange", "#e65100", "#ffffff", "DISPOSABLE", "untrusted", disposable=True),
+    dom(3, "scratch", "disposable", "orange", "#e65100", "#ffffff", "DISPOSABLE", "untrust", disposable=True),
     dom(4, "tampered", "personal", "red", "#c62828", "#ffffff", "UNVERIFIED LABEL", "personal", verified=False),
 ]
 TEMPLATES = [{"name": "deb", "backend": "qcow2", "current": 1, "versions": [{"n": 1, "created_at": 0, "size_bytes": 1}]}]
@@ -114,6 +114,19 @@ def run(browser, scheme, width, state):
     post = state["posts"][-1]
     assert post["name"] == "bank" and post["class"] == "vault" and post["template"] == "deb", post
     assert post["label"] == {"trust": "green", "text": "BANK 2"} and post.get("zone") is None, post
+
+    # a disposable domain is not named by the user: the field is off, the form says why, and no name is sent
+    page.select_option("#dom-class", "disposable")
+    assert page.locator("#dom-name").is_disabled()
+    expect(page.locator("#dom-name + .form-help")).to_contain_text("random name")
+    page.select_option("#dom-template", "deb")
+    page.click("#dom-create-btn")
+    expect(page.locator("#dom-notice")).to_contain_text("created", timeout=30000)
+    post = state["posts"][-1]
+    assert post["class"] == "disposable" and not post.get("name"), post
+    # the zone field states its rule before the user submits
+    assert page.locator("#dom-zone").get_attribute("maxlength") == "8" and page.locator("#dom-zone").get_attribute("pattern") == "[a-z0-9]{1,8}"
+    expect(page.locator("#dom-zone + .form-help")).to_contain_text("1 to 8 lower-case letters and digits")
 
     # label change sends colour and text
     work.locator("summary", has_text="Change label").click()

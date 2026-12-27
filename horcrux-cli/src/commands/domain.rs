@@ -58,6 +58,8 @@ pub enum DomainCommands {
     List,
     /// Create a domain from a template.
     New {
+        /// Name of the domain. A disposable domain ignores it and gets a random name, so that nothing it was called is
+        /// kept or logged.
         name: String,
         #[arg(long, value_enum)]
         class: ClassArg,

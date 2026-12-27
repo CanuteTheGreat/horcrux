@@ -269,7 +269,10 @@ impl Store {
                     .await
                     .is_ok()
                 {
-                    run("zfs", &["destroy", "-r", &root]).await?;
+                    destroy_retry(&root).await?;
+                    // The old device node goes away asynchronously (udev). Wait for that before cloning, or a start can
+                    // see the OLD node, report success, and then lose it to the late removal.
+                    wait_gone(&Self::zvol_path(&root)).await;
                 }
                 let snap = format!("{}@v{version}", s.tpl_dataset(&tpl.name)?);
                 run("zfs", &["clone", "-p", &snap, &root]).await?;
@@ -324,7 +327,18 @@ impl Store {
             Backend::Zfs => {
                 let ds = self.dom_dataset(id)?;
                 if run("zfs", &["list", "-H", "-o", "name", &ds]).await.is_ok() {
-                    run("zfs", &["destroy", "-r", &ds]).await?;
+                    destroy_retry(&ds).await?;
+                }
+                // The VM's own files (UEFI vars, TPM state, sockets) were named after the zvol path below the sidecar
+                // directory; the VM record's deletion removes the files but leaves this directory. `ds` is a validated
+                // dataset name ending in the domain's random id, so this is that domain's directory and nothing else.
+                if valid_dataset(&ds) {
+                    let dir = crate::vm::sidecar::root().join("zvol").join(&ds);
+                    match std::fs::remove_dir_all(&dir) {
+                        Ok(()) => {}
+                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                        Err(e) => return Err(io(e)),
+                    }
                 }
                 Ok(())
             }
@@ -377,6 +391,33 @@ fn remove_if_exists(p: &Path) -> Result<()> {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(e) => Err(io(e)),
+    }
+}
+
+/// `zfs destroy -r`, retried while the dataset is busy: QEMU that was just killed, or udev probing the volume, may still hold it
+/// open for a moment. Any other error is returned at once.
+async fn destroy_retry(ds: &str) -> Result<()> {
+    let mut last = None;
+    for _ in 0..50 {
+        match run("zfs", &["destroy", "-r", ds]).await {
+            Ok(_) => return Ok(()),
+            Err(e) if e.to_string().contains("busy") => {
+                last = Some(e);
+                tokio::time::sleep(Duration::from_millis(200)).await;
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    Err(last.unwrap_or_else(|| Error::System(format!("zfs destroy {ds}: still busy"))))
+}
+
+/// Wait (bounded) until `dev` is gone; a host without udev never had the node, so this returns at once there.
+async fn wait_gone(dev: &str) {
+    for _ in 0..100 {
+        if !Path::new(dev).exists() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
     }
 }
 

@@ -197,6 +197,12 @@ impl<'a> Service<'a> {
 
     pub async fn create(&self, req: CreateDomain) -> Result<Domain> {
         let _g = OPS.lock().await;
+        // A disposable domain leaves nothing behind, so the name the user typed (it may say what they are doing) is never
+        // stored or logged: the domain gets a random one. Audit entries name it by its random id.
+        let mut req = req;
+        if req.class == Some(Class::Disposable) {
+            req.name = format!("disposable-{}", hex::encode(rand::random::<[u8; 3]>()));
+        }
         if !valid_name(&req.name) {
             return Err(Error::Validation(
                 "domain name: lower-case letters, digits, '-', up to 31".into(),

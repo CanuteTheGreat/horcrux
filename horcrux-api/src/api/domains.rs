@@ -10,7 +10,7 @@ use axum::{
     middleware::Next,
     response::{IntoResponse, Response},
     routing::{get, post},
-    Json, Router,
+    Extension, Json, Router,
 };
 use horcrux_common::domain::*;
 use std::path::PathBuf;
@@ -76,38 +76,133 @@ async fn show(
         .ok_or_else(|| ApiError::NotFound(format!("domain {id}")))
 }
 
+type Who = Option<Extension<crate::middleware::auth::AuthUser>>;
+
+/// The audit trail of domains: WHO did WHAT to WHICH domain, by its random id and class. The name the user chose is never
+/// written here (for a disposable domain it is not even stored; docs/DOMAINS.md says what else remains in the logs).
+async fn audit(
+    state: &AppState,
+    who: &Who,
+    kind: crate::audit::AuditEventType,
+    id: &str,
+    action: &str,
+    class: Option<Class>,
+    ok: bool,
+) {
+    state
+        .audit_logger
+        .log(crate::audit::AuditEvent {
+            timestamp: chrono::Utc::now(),
+            event_type: kind,
+            severity: crate::audit::AuditSeverity::Info,
+            user: who.as_ref().map(|Extension(u)| u.username.clone()),
+            source_ip: None,
+            resource: Some(id.to_string()),
+            action: action.to_string(),
+            result: if ok {
+                crate::audit::AuditResult::Success
+            } else {
+                crate::audit::AuditResult::Failure
+            },
+            details: class.map(|c| format!("class {}", c.as_str())),
+            session_id: None,
+        })
+        .await;
+}
+
+async fn class_of(state: &AppState, id: &str) -> Option<Class> {
+    domain::load(&store(state), id)
+        .await
+        .ok()
+        .flatten()
+        .map(|d| d.class)
+}
+
 async fn create(
     State(state): State<Arc<AppState>>,
+    who: Who,
     Json(req): Json<CreateDomain>,
 ) -> Result<Json<Domain>, ApiError> {
-    Ok(Json(writer(&state)?.create(req).await?))
+    let d = writer(&state)?.create(req).await?;
+    audit(
+        &state,
+        &who,
+        crate::audit::AuditEventType::VmCreated,
+        &d.id,
+        "domain created",
+        Some(d.class),
+        true,
+    )
+    .await;
+    Ok(Json(d))
 }
 
 async fn remove(
     State(state): State<Arc<AppState>>,
+    who: Who,
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    writer(&state)?.delete(&id).await?;
+    let class = class_of(&state, &id).await;
+    let r = writer(&state)?.delete(&id).await;
+    audit(
+        &state,
+        &who,
+        crate::audit::AuditEventType::VmDeleted,
+        &id,
+        "domain deleted",
+        class,
+        r.is_ok(),
+    )
+    .await;
+    r?;
     Ok(Json(serde_json::json!({ "deleted": id })))
 }
 
 async fn start(
     State(state): State<Arc<AppState>>,
+    who: Who,
     Path(id): Path<String>,
 ) -> Result<Json<Domain>, ApiError> {
     // Finish even when the browser gives up while QEMU starts.
-    tokio::spawn(async move { writer(&state)?.start(&id).await.map_err(ApiError::from) })
-        .await
-        .map_err(|e| ApiError::Internal(e.to_string()))?
-        .map(Json)
+    tokio::spawn(async move {
+        let r = writer(&state)?.start(&id).await.map_err(ApiError::from);
+        let class = r.as_ref().ok().map(|d| d.class);
+        audit(
+            &state,
+            &who,
+            crate::audit::AuditEventType::VmStarted,
+            &id,
+            "domain started",
+            class,
+            r.is_ok(),
+        )
+        .await;
+        r
+    })
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?
+    .map(Json)
 }
 
 async fn stop(
     State(state): State<Arc<AppState>>,
+    who: Who,
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     tokio::spawn(async move {
-        writer(&state)?.stop(&id).await?;
+        let class = class_of(&state, &id).await;
+        let r = writer(&state)?.stop(&id).await;
+        audit(
+            &state,
+            &who,
+            crate::audit::AuditEventType::VmStopped,
+            &id,
+            "domain stopped",
+            class,
+            r.is_ok(),
+        )
+        .await;
+        r?;
         Ok::<_, ApiError>(Json(serde_json::json!({ "stopped": id })))
     })
     .await
@@ -126,10 +221,22 @@ async fn get_label(
 
 async fn put_label(
     State(state): State<Arc<AppState>>,
+    who: Who,
     Path(id): Path<String>,
     Json(req): Json<SetLabel>,
 ) -> Result<Json<Domain>, ApiError> {
-    Ok(Json(writer(&state)?.set_label(&id, req).await?))
+    let d = writer(&state)?.set_label(&id, req).await?;
+    audit(
+        &state,
+        &who,
+        crate::audit::AuditEventType::VmConfigChanged,
+        &id,
+        "domain label changed",
+        Some(d.class),
+        true,
+    )
+    .await;
+    Ok(Json(d))
 }
 
 async fn get_settings(State(state): State<Arc<AppState>>) -> Result<Json<Settings>, ApiError> {

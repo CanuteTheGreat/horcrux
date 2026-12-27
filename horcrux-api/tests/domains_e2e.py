@@ -341,6 +341,22 @@ st, _ = call("GET", f"/domains/{did}", ok=None)
 check(st == 404, "the API does not know it any more")
 st, _ = call("GET", f"/vms/{did}", ok=None)
 check(st == 404, "and neither does the VM API")
+# the audit trail: it records WHO started WHICH domain, by its random id; the name the user chose stays out of every log
+# (a name like "payroll" says what the user was doing; a random id does not)
+secret = "payroll-" + hashlib.sha256(os.urandom(8)).hexdigest()[:8]
+_, dn = call("POST", "/domains", {"name": secret, "class": "disposable", "template": "deb", "memory_mb": 128})
+check(re.fullmatch(r"disposable-[0-9a-f]{6}", dn["name"]) is not None, f"a disposable domain gets a random name, not the one asked for ({dn['name']})")
+call("POST", f"/domains/{dn['id']}/start")
+call("POST", f"/domains/{dn['id']}/stop")
+wait_stopped(dn["id"])
+time.sleep(1)
+hits = sh(f"grep -rlF -e {secret} /tmp/iso /var/log /var/run /run /var/lib/horcrux 2>/dev/null").stdout.split()
+_, ev = call("GET", "/audit/events?limit=500", ok=(200,))
+evs = json.dumps(ev)
+check(secret not in evs, "the audit events never contain the name the user chose for a disposable domain")
+check(hits == [], f"no file, log or database names the disposable domain's chosen name after it is gone: {hits}")
+mine = [e for e in (ev if isinstance(ev, list) else ev.get("events", [])) if dn["id"] in json.dumps(e)]
+check(any(e.get("user") == "admin" for e in mine) and len(mine) >= 2, f"the audit log still says who created/started it, by id ({len(mine)} events)")
 # crash: the API and QEMU die while a disposable domain runs; the next API start removes it
 _, d3 = call("POST", "/domains", {"name": "scratch2", "class": "disposable", "template": "deb", "memory_mb": 128})
 call("POST", f"/domains/{d3['id']}/start")
@@ -361,20 +377,28 @@ call("DELETE", f"/domains/{vid}")
 check(leftovers(wid) == [] and leftovers(vid) == [], "deleting persistent domains removes root, home and records")
 check(sha(v1) == v1_hash, "templates untouched by all of it")
 
-# ---- the same on ZFS, when this container can ----------------------------------------------------------------------------
-zfs_ok = sh("zpool list >/dev/null 2>&1 && truncate -s 1G /tmp/zp.img && zpool create -f -m none hxe2e /tmp/zp.img && zfs create hxe2e/horcrux").returncode == 0
+# ---- the same on ZFS (real pool, real `zfs clone`) -----------------------------------------------------------------------
+# The pool is a file on the HOST (the kernel opens the vdev path in the host's namespace, so the sibling container gets that
+# directory bind-mounted at the same path) with a name that is unique to this run. HX_REQUIRE_ZFS=1 (CI) turns "cannot use
+# ZFS here" from a NOTICE into a failure.
+POOL = os.environ.get("HX_ZPOOL", "hxe2e")
+ZIMG = os.environ.get("HX_ZIMG", "/tmp/zp.img")
+zfs_ok = sh(f"zpool list >/dev/null 2>&1 && truncate -s 1G {ZIMG} && zpool create -f -m none {POOL} {ZIMG} && zfs create {POOL}/horcrux").returncode == 0
 if not zfs_ok:
+    if os.environ.get("HX_REQUIRE_ZFS") == "1":
+        raise SystemExit("FAIL zfs is required (HX_REQUIRE_ZFS=1) but this container cannot create a pool: " + sh("zpool create -f -m none x /tmp/none 2>&1; ls -l /dev/zfs 2>&1").stdout)
     print("NOTICE zfs not usable in this container (no kernel module or no zfsutils): the ZFS backend is NOT proven by this run", flush=True)
 else:
-    call("PUT", "/domains/settings", {"backend": "zfs", "dataset": "hxe2e/horcrux"})
+    PD = f"{POOL}/horcrux"
+    call("PUT", "/domains/settings", {"backend": "zfs", "dataset": PD})
     _, t = call("POST", "/domains/templates", {"name": "zdeb", "source_path": "/tmp/t1.qcow2"})
-    check(t["backend"] == "zfs" and sh("zfs list -H -t snapshot -o name hxe2e/horcrux/templates/zdeb@v1").returncode == 0, "ZFS template: zvol with snapshot @v1")
-    check(sh("zfs get -Hpo value readonly hxe2e/horcrux/templates/zdeb").stdout.strip() == "on", "the template zvol is readonly=on")
+    check(t["backend"] == "zfs" and sh(f"zfs list -H -t snapshot -o name {PD}/templates/zdeb@v1").returncode == 0, "ZFS template: zvol with snapshot @v1")
+    check(sh(f"zfs get -Hpo value readonly {PD}/templates/zdeb").stdout.strip() == "on", "the template zvol is readonly=on")
     _, zd = call("POST", "/domains", {"name": "zwork", "class": "work", "template": "zdeb", "memory_mb": 128})
     zid = zd["id"]
     zroot, zhome = disks(zid)
-    ds = f"hxe2e/horcrux/domains/{zid}"
-    check(zroot == f"/dev/zvol/{ds}/root" and sh(f"zfs get -Hpo value origin {ds}/root").stdout.strip() == "hxe2e/horcrux/templates/zdeb@v1", "root is a zfs clone of the template snapshot")
+    ds = f"{PD}/domains/{zid}"
+    check(zroot == f"/dev/zvol/{ds}/root" and sh(f"zfs get -Hpo value origin {ds}/root").stdout.strip() == f"{PD}/templates/zdeb@v1", "root is a zfs clone of the template snapshot")
     call("POST", f"/domains/{zid}/start"); call("POST", f"/domains/{zid}/stop"); wait_stopped(zid)
     sh(f"dd if=/dev/zero bs=4k count=1 2>/dev/null | tr '\\0' '\\252' | dd of={zroot} bs=4k conv=notrunc 2>/dev/null")
     sh(f"dd if=/dev/zero bs=4k count=1 2>/dev/null | tr '\\0' '\\273' | dd of={zhome} bs=4k conv=notrunc 2>/dev/null")
@@ -387,11 +411,67 @@ else:
     _, t = call("POST", "/domains/templates/zdeb/update", {"source_path": "/tmp/t2.qcow2"})
     call("POST", f"/domains/{zid}/start"); call("POST", f"/domains/{zid}/stop"); wait_stopped(zid)
     check(sh(f"zfs get -Hpo value origin {ds}/root").stdout.strip().endswith("@v2"), "zfs: after a template update the clone's origin is @v2 at the next start")
+
+    def zfs_names(ident):
+        """Every dataset, volume and snapshot of the pool whose name contains `ident`."""
+        return [l for l in sh(f"zfs list -H -t all -o name -r {POOL}").stdout.splitlines() if ident in l]
+
+    # disposable: no dataset, no snapshot, no /dev node left
     _, zdd = call("POST", "/domains", {"name": "zscratch", "class": "disposable", "template": "zdeb", "memory_mb": 128})
-    call("POST", f"/domains/{zdd['id']}/start"); call("POST", f"/domains/{zdd['id']}/stop"); wait_stopped(zdd["id"])
-    check(sh(f"zfs list -H -o name -r hxe2e | grep -c {zdd['id']}").stdout.strip() == "0", "zfs: a disposable domain leaves no dataset")
+    call("POST", f"/domains/{zdd['id']}/start")
+    check(len(zfs_names(zdd["id"])) >= 1, "zfs: while it runs its root is a dataset")
+    call("POST", f"/domains/{zdd['id']}/stop"); wait_stopped(zdd["id"])
+    check(zfs_names(zdd["id"]) == [] and leftovers(zdd["id"]) == [], f"zfs: a disposable domain leaves no dataset, snapshot or trace ({zfs_names(zdd['id'])} {leftovers(zdd['id'])})")
+    # no leaked clone holds an old template snapshot (that would keep it from ever being destroyed)
+    clones = lambda v: sh(f"zfs get -Hpo value clones {PD}/templates/zdeb@{v}").stdout.strip()
+    check(clones("v1") in ("", "-") and zid in clones("v2") and zdd["id"] not in clones("v2"), f"zfs: only the persistent domain's clone is left on the template snapshots (v1={clones('v1')!r} v2={clones('v2')!r})")
+
+    # ---- a crash in the middle of start and of stop -------------------------------------------------------------------
+    # /usr/local/bin/zfs is a wrapper that stops (sleeps) before or after the subcommand named in /tmp/iso/hang; the API is
+    # killed while it waits, which is a crash at exactly that step.
+    def crash_at(when, sub, action):
+        open("/tmp/iso/hang", "w").write(f"{when} {sub}")
+        if os.path.exists("/tmp/iso/hung"):
+            os.remove("/tmp/iso/hung")
+        import threading
+        th = threading.Thread(target=action, daemon=True)
+        th.start()
+        for _ in range(300):
+            if os.path.exists("/tmp/iso/hung"):
+                break
+            time.sleep(0.1)
+        else:
+            raise SystemExit(f"FAIL the API never reached `zfs {sub}` ({when})")
+        sh("kill -9 $(cat /tmp/iso/api.pid) $(cat /tmp/iso/hung); pkill -9 -x qemu-system-x86; true")
+        os.remove("/tmp/iso/hang")
+        time.sleep(1)
+        sh("bash /tmp/iso/start-api.sh")
+        global TOKEN
+        _, r = call("POST", "/auth/login", {"username": "admin", "password": "admin"}, ok=(200,))
+        TOKEN = r.get("ticket") or r.get("token")
+
+    # 1. crash in start of a DISPOSABLE domain, after its root clone exists
+    _, c1 = call("POST", "/domains", {"name": "c1", "class": "disposable", "template": "zdeb", "memory_mb": 128})
+    crash_at("after", "clone", lambda: call("POST", f"/domains/{c1['id']}/start", ok=None))
+    check(zfs_names(c1["id"]) == [] and leftovers(c1["id"]) == [], f"zfs: crash in start (after the root clone): the next API start removes the disposable domain's dataset ({zfs_names(c1['id'])} {leftovers(c1['id'])})")
+    # 2. crash in stop of a DISPOSABLE domain, before and after the destroy
+    for when in ("before", "after"):
+        _, c2 = call("POST", "/domains", {"name": "c2", "class": "disposable", "template": "zdeb", "memory_mb": 128})
+        call("POST", f"/domains/{c2['id']}/start")
+        crash_at(when, "destroy", lambda: call("POST", f"/domains/{c2['id']}/stop", ok=None))
+        check(zfs_names(c2["id"]) == [] and leftovers(c2["id"]) == [], f"zfs: crash in stop ({when} the destroy): nothing of the disposable domain is left after the next API start ({zfs_names(c2['id'])} {leftovers(c2['id'])})")
+    # 3. crash in start of a PERSISTENT domain, after the clone: its home is intact and the next start rebuilds the root
+    sh(f"dd if=/dev/zero bs=4k count=1 2>/dev/null | tr '\\0' '\\273' | dd of={zhome} bs=4k conv=notrunc 2>/dev/null")
+    sh(f"dd if=/dev/zero bs=4k count=1 2>/dev/null | tr '\\0' '\\252' | dd of={zroot} bs=4k conv=notrunc 2>/dev/null")
+    crash_at("after", "clone", lambda: call("POST", f"/domains/{zid}/start", ok=None))
+    check(pat(zhome, 0xbb) and sh(f"zfs list -H -o name {ds}/home").returncode == 0, "zfs: crash in the start of a persistent domain keeps its home")
+    call("POST", f"/domains/{zid}/start"); call("POST", f"/domains/{zid}/stop"); wait_stopped(zid)
+    first = sh(f"head -c 4096 {zroot} | od -An -tx1 | head -1").stdout.split()[:4]
+    check(first == ["22"] * 4 and not pat(zroot, 0xaa) and sh(f"zfs get -Hpo value origin {ds}/root").stdout.strip().endswith("@v2"), f"zfs: after that crash the next start rebuilds the root from the template's current version ({first})")
+
     call("DELETE", f"/domains/{zid}")
-    check(sh(f"zfs list -H -o name -r hxe2e | grep -c {zid}").stdout.strip() == "0", "zfs: delete destroys root and home")
+    check(zfs_names(zid) == [], f"zfs: delete destroys root and home ({zfs_names(zid)})")
+    check([n for n in sh(f"zfs list -H -t all -o name -r {PD}/domains").stdout.split() if n != f"{PD}/domains"] == [], "zfs: no domain dataset or snapshot is left under the pool")
     PROOF["zfs"] = True
     print("PROOF zfs true", flush=True)
 

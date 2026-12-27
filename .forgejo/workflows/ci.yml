@@ -1202,10 +1202,11 @@ jobs:
         # rebuilt from the template at every start and its home kept, a template update applies at the next
         # start, a disposable domain leaves nothing on disk (also after a crash), the vault has no network
         # device on its QEMU command line, a tampered label record is shown unverified and not started.
-        # ZFS is exercised only where the container can use it (else it prints a NOTICE).
+        # ZFS runs on a real pool (a file on the runner host, a name unique to the run, the host's ZFS kernel module) with a
+        # crash in the middle of start and of stop; HX_REQUIRE_ZFS=1 makes "this runner cannot do ZFS" a FAILURE, not a notice.
         run: |
           bash "$GITHUB_WORKSPACE/ci/mem-probe.sh" mark "Domains"
-          bash horcrux-api/tests/domains_e2e.sh target/debug/horcrux-api
+          HX_REQUIRE_ZFS=1 bash horcrux-api/tests/domains_e2e.sh target/debug/horcrux-api
 
       - name: "Domains under systemd and OpenRC (service restart and crash leave no disposable domain)"
         if: ${{ matrix.shard == 's4' }}

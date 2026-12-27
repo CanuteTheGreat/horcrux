@@ -137,7 +137,11 @@ pub fn DomainsPage() -> impl IntoView {
             l
         });
         let req = CreateDomain {
-            name: name.get().trim().to_string(),
+            name: if c == Class::Disposable {
+                String::new()
+            } else {
+                name.get().trim().to_string()
+            },
             class: Some(c),
             template: template.get(),
             label,
@@ -262,7 +266,8 @@ pub fn DomainsPage() -> impl IntoView {
                 <h2>"Create a domain"</h2>
                 <form class="form-row fields dom-form" on:submit=create>
                     <div class="form-group"><label for="dom-name">"Name"</label>
-                        <input id="dom-name" type="text" required maxlength="31" pattern="[a-z0-9][a-z0-9\\-]*" placeholder="work" prop:value=name on:input=move |ev| set_name.set(event_target_value(&ev))/></div>
+                        <input id="dom-name" type="text" required=move || class.get() != "disposable" prop:disabled=move || class.get() == "disposable" maxlength="31" pattern="[a-z0-9][a-z0-9\\-]*" placeholder="work" prop:value=name on:input=move |ev| set_name.set(event_target_value(&ev))/>
+                        <small class="form-help">{move || if class.get() == "disposable" { "A disposable domain gets a random name: nothing it was called is kept or logged.".to_string() } else { "Lower-case letters, digits and '-', up to 31.".to_string() }}</small></div>
                     <div class="form-group"><label for="dom-class">"Class"</label>
                         <select id="dom-class" on:change=move |ev| set_class.set(event_target_value(&ev)) prop:value=class>
                             {CLASSES.iter().map(|(n, _)| view! { <option value=*n>{*n}</option> }).collect_view()}
