@@ -271,21 +271,47 @@ sh(src_args, check_rc=True)
 call("POST", "/vms/iso-b/stop")
 dst_args = "setpriv --reuid=311111 --regid=311111 --clear-groups --no-new-privs -- qemu-system-x86_64 -machine q35 -m 128 -display none -nodefaults -qmp unix:/tmp/iso/mig-dst.sock,server=on,wait=off -S -incoming tcp:127.0.0.1:44444 -sandbox on,obsolete=deny,elevateprivileges=deny,spawn=deny,resourcecontrol=deny"
 sh("mkdir -p /tmp/iso && chmod 755 /tmp/iso && touch /tmp/iso/mig-dst.sock; rm -f /tmp/iso/mig-dst.sock; chmod 777 /tmp/iso")
-subprocess.Popen(["bash", "-c", dst_args], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
-for _ in range(100):
-    if os.path.exists("/tmp/iso/mig-dst.sock"):
-        break
+dst = subprocess.Popen(["bash", "-c", dst_args], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+# No fixed clock here: the QEMUs run under TCG and the runner is shared, so how long they need depends on the load, not on the
+# product. The destination is ready when it LISTENS on the incoming port: its QMP socket exists earlier, and a `migrate` sent at that
+# moment gets "Connection refused" (status failed) on a loaded host. The listener is read from /proc/net/tcp, never connected to (the
+# incoming port accepts one connection, the migration's). The migration wait ends on QEMU's own verdict, and only a migration whose
+# counters have not moved for STALL seconds is called stuck (a loaded host moves slowly, a stuck one not at all).
+STALL = 60
+
+
+def listening(port):
+    for f in ("/proc/net/tcp", "/proc/net/tcp6"):
+        try:
+            rows = open(f).read().splitlines()[1:]
+        except OSError:
+            continue
+        for row in rows:
+            c = row.split()
+            if len(c) > 3 and c[3] == "0A" and c[1].endswith(":%04X" % port):
+                return True
+    return False
+
+
+while not (os.path.exists("/tmp/iso/mig-dst.sock") and listening(44444)):
+    check(dst.poll() is None, "the sandboxed destination QEMU stays up until it listens for the migration")
     time.sleep(0.2)
 r = qmp("/tmp/iso/mig-src.sock", "migrate", {"uri": "tcp:127.0.0.1:44444"})
 check("error" not in r, f"migrate old -> new ({r})")
-ok = False
-for _ in range(100):
+status, seen, last_move = None, None, time.monotonic()
+while True:
     q = qmp("/tmp/iso/mig-src.sock", "query-migrate")["return"]
-    if q.get("status") == "completed":
-        ok = True
+    status = q.get("status")
+    if status in ("completed", "failed", "cancelled"):
+        break
+    ram = q.get("ram", {})
+    sig = (status, ram.get("transferred"), ram.get("remaining"), ram.get("dirty-sync-count"))
+    if sig != seen:
+        seen, last_move = sig, time.monotonic()
+    elif time.monotonic() - last_move > STALL:
         break
     time.sleep(0.5)
-check(ok, "the live migration from an unsandboxed root QEMU to a sandboxed unprivileged one completes")
+check(status == "completed", f"the live migration from an unsandboxed root QEMU to a sandboxed unprivileged one completes (status {status}, last {seen}, {q.get('error-desc', '')})")
 feature("live-migration-old-to-new")
 sh("kill $(cat /tmp/iso/mig-src.pid) 2>/dev/null; pkill -x qemu-system-x86 || true")
 

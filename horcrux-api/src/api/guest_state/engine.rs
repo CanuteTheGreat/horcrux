@@ -1449,6 +1449,25 @@ async fn critical_gate(state: Arc<AppState>, started: Vec<(GuestInfo, Effective,
     }
 }
 
+/// When this API process started: the boot pass of this start (8 s later, see `spawn`) only
+/// resumes states that are older than that. A state saved since was saved by a user (or the
+/// host-stop path) in THIS run, and the pass must not undo it: the e2e `vm_isolation_e2e.py`
+/// saved a VM 8 s into a fresh API and the pass resumed it a moment later ("QEMU is gone after
+/// the save" failed, horcrux ci.yml Test shard s1 run 62626).
+static API_STARTED: std::sync::OnceLock<chrono::DateTime<chrono::Utc>> = std::sync::OnceLock::new();
+
+fn api_started() -> chrono::DateTime<chrono::Utc> {
+    *API_STARTED.get_or_init(chrono::Utc::now)
+}
+
+/// Was a state saved at `saved_at` (RFC 3339) written at or after `since`? An unreadable
+/// stamp counts as old: the pass then does what it always did.
+pub fn saved_since(saved_at: &str, since: chrono::DateTime<chrono::Utc>) -> bool {
+    chrono::DateTime::parse_from_rfc3339(saved_at)
+        .map(|t| t.with_timezone(&chrono::Utc) >= since)
+        .unwrap_or(false)
+}
+
 /// What to do with a guest at boot (pure; unit-tested).
 pub fn boot_decision(start: StartAction, has_saved: bool, was_running: bool) -> BootAction {
     match start {
@@ -1515,7 +1534,26 @@ pub async fn boot_all(state: &Arc<AppState>, force: bool) -> Report {
         if eff.critical && act != BootAction::LeaveToHa {
             act = BootAction::Start;
         }
-        plan.push((eff.start_order, eff.start_delay_secs, g, act, saved, eff));
+        // A state saved since this API started is somebody's decision of this run, not a
+        // leftover of the last boot: neither resumed nor cold-started over (a forced pass,
+        // `guests boot`, still handles everything).
+        let fresh = !force
+            && saved
+            && act != BootAction::LeaveToHa
+            && load_saved(state, g.kind, &g.id)
+                .is_some_and(|sv| saved_since(&sv.saved_at, api_started()));
+        if fresh {
+            act = BootAction::Skip;
+        }
+        plan.push((
+            eff.start_order,
+            eff.start_delay_secs,
+            g,
+            act,
+            saved,
+            eff,
+            fresh,
+        ));
     }
     plan.sort_by(|a, b| {
         (!a.5.critical, a.0, a.1, &a.2.name).cmp(&(!b.5.critical, b.0, b.1, &b.2.name))
@@ -1545,7 +1583,7 @@ pub async fn boot_all(state: &Arc<AppState>, force: bool) -> Report {
     let stagger = Duration::from_secs(policy::load_node(state).await.resume_stagger_secs as u64);
     let mut started_any = false;
     let mut outcomes = Vec::new();
-    for (_, delay, g, act, saved, eff) in plan {
+    for (_, delay, g, act, saved, eff, fresh) in plan {
         let mk = |action: &str, ok: bool, message: Option<String>| GuestOutcome {
             kind: g.kind,
             id: g.id.clone(),
@@ -1570,7 +1608,11 @@ pub async fn boot_all(state: &Arc<AppState>, force: bool) -> Report {
                     mk(
                         "kept",
                         true,
-                        Some("start action is Nothing: the saved state was kept".into()),
+                        Some(if fresh {
+                            "saved since this start: the saved state was kept for its owner".into()
+                        } else {
+                            "start action is Nothing: the saved state was kept".into()
+                        }),
                     )
                 } else {
                     continue;
@@ -1751,6 +1793,7 @@ fn ensure_guests_service(data_dir: &Path) {
 /// `HORCRUX_GUEST_AUTOSTART=0`, when the unit's `guests boot` does it) and the
 /// periodic snapshot of what is running (the crash fallback).
 pub fn spawn(state: Arc<AppState>) {
+    api_started();
     if let Err(e) = super::agent::ensure_token(&state.config.paths.data_dir) {
         warn!("host-agent token: {e}");
     }
@@ -2129,6 +2172,23 @@ mod tests {
         assert_eq!(boot_decision(Always, false, false), Start);
         assert_eq!(boot_decision(Always, true, false), Resume);
         assert_eq!(boot_decision(Nothing, true, true), Skip);
+    }
+
+    #[test]
+    fn a_state_saved_since_the_api_started_is_not_a_boot_leftover() {
+        let t0 = chrono::DateTime::parse_from_rfc3339("2026-12-26T23:27:47Z")
+            .unwrap()
+            .with_timezone(&chrono::Utc);
+        // saved 8 s later (the e2e): newer than the start, the boot pass keeps its hands off
+        assert!(saved_since("2026-12-26T23:27:55.296448215+00:00", t0));
+        assert!(saved_since("2026-12-26T23:27:47+00:00", t0));
+        // saved before the API started (last host shutdown): the boot pass resumes it
+        assert!(!saved_since("2026-12-26T21:00:00+00:00", t0));
+        // another offset, same instant order
+        assert!(saved_since("2026-12-26T15:27:55-08:00", t0));
+        // unreadable: as before (old)
+        assert!(!saved_since("", t0));
+        assert!(!saved_since("yesterday", t0));
     }
 
     #[test]
