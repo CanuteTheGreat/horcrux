@@ -1,0 +1,88 @@
+name: Occlumency kernel (build and boot)
+
+# The hardened host kernel fragment of the Occlumency role (gentoo/sys-kernel/horcrux-occlumency-kconfig/files/occlumency.config) used to be compared only as
+# text. This workflow BUILDS it into a kernel (allnoconfig + tools/kernel/base.config + the fragment + the netless overlay), checks that every line took effect,
+# BOOTS that kernel with a Gentoo stage3 userland of each init (OpenRC and systemd) in QEMU/KVM under an emulated Intel IOMMU, and counts the source lines the kernel
+# was compiled from (the number docs/OCCLUMENCY-KERNEL.md publishes; the job fails when the published number and the measured one differ).
+# It does NOT prove: real hardware, real VFIO DMA, the Gentoo dist-kernel config (this is a reference build of the fragment on a minimal base), or the TPM.
+on:
+  push:
+    branches: [main, 'occlumency-*']
+    paths:
+      - 'tools/kernel/**'
+      - 'gentoo/sys-kernel/horcrux-occlumency-kconfig/**'
+      - 'gentoo/sys-apps/horcrux-occlumency/files/vfio-claim'
+      - 'docs/OCCLUMENCY-KERNEL.md'
+      - 'docs/occlumency-kernel-count.json'
+      - '.forgejo/workflows/occlumency-kernel.yml'
+  workflow_dispatch: {}
+
+concurrency:
+  group: "replace:${{ github.workflow }}@${{ github.ref }}"
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  kernel:
+    name: build the hardened kernel, boot it with OpenRC and with systemd (KVM)
+    runs-on: kvm-x86_64
+    container: catthehacker/ubuntu:act-26.04
+    timeout-minutes: 240  # no fixed clock short of the runner's limit; the stall guard ends a job with no progress
+    env:
+      OUT: /tmp/occ-kernel
+      JOBS: "4"
+    steps:
+      - uses: actions/checkout@v4
+      - name: Job stall guard (no output, CPU or file change for 45 min ends the job, naming the last step)
+        run: bash "$GITHUB_WORKSPACE/ci/job-stall-guard.sh" start
+        env:
+          JOB_STALL_MIN: "45"
+      - name: Ubuntu mirror failover (build-cache hub)
+        run: |
+          f=$(mktemp); if [ -n '${{ vars.RW_CACHE_PIN }}' ] && [ -n '${{ vars.RW_CACHE_HUB_HTTPS }}' ] && curl -fsS -m 10 -k --pinnedpubkey '${{ vars.RW_CACHE_PIN }}' -o "$f" 'https://${{ vars.RW_CACHE_HUB_HTTPS }}/ci/apt-mirror.sh'; then sh "$f" || true; else echo "rw-apt-mirror: hub script not fetched (unverified), skipped"; fi; rm -f "$f"
+      - name: Host deps
+        run: |
+          export DEBIAN_FRONTEND=noninteractive
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends build-essential flex bison bc libssl-dev libelf-dev xz-utils curl ca-certificates cloc python3 qemu-system-x86 qemu-utils e2fsprogs >/dev/null
+          ls -l /dev/kvm || { echo "::error::no /dev/kvm: booting the kernel with an emulated IOMMU needs KVM"; exit 1; }
+
+      - name: Tooling self-test (fragment checker rules, stale published number refused)
+        run: python3 tools/kernel/test_tools.py && python3 -m py_compile tools/kernel/loc.py tools/kernel/boot-test.py
+
+      - name: Build the kernel (every fragment line must take effect)
+        run: bash tools/kernel/build-kernel.sh "$OUT"
+      - name: Source line count, and the number docs/OCCLUMENCY-KERNEL.md publishes
+        run: |
+          cat "$OUT/loc.json" | python3 -c "import json,sys; d=json.load(sys.stdin); print('built-in: %d files, %d code lines (%d physical); modules: %d files, %d code lines' % (d['builtin']['files'], d['builtin']['code_lines'], d['builtin']['physical_lines'], d['modules']['files'], d['modules']['code_lines']))"
+          python3 tools/kernel/check-published-count.py "$OUT/loc.json" docs/occlumency-kernel-count.json
+
+      - name: Gentoo stage3 root filesystems (OpenRC, systemd)
+        run: |
+          for f in openrc systemd; do bash tools/kernel/make-rootfs.sh $f "$OUT/root-$f.img" "$OUT/stage3"; done
+      - name: Boot with OpenRC
+        run: python3 tools/kernel/boot-test.py "$OUT/bzImage" "$OUT/root-openrc.img" openrc "$OUT/boot-openrc.log"
+      - name: Boot with systemd
+        run: python3 tools/kernel/boot-test.py "$OUT/bzImage" "$OUT/root-systemd.img" systemd "$OUT/boot-systemd.log"
+
+      - name: Evidence (always)
+        if: always()
+        run: |
+          cat "$OUT/fragment-check.txt" 2>/dev/null || true
+          for f in "$OUT"/boot-*.log.json; do [ -f "$f" ] && { echo "== $f"; head -c 3000 "$f"; }; done
+          for f in "$OUT"/boot-*.log; do [ -f "$f" ] && { echo "== tail $f"; tail -c 2000 "$f" | tr -d '\r'; }; done
+      - uses: actions/upload-artifact@v3
+        if: always()
+        with:
+          name: kernel-report
+          path: |
+            /tmp/occ-kernel/loc.json
+            /tmp/occ-kernel/fragment-check.txt
+            /tmp/occ-kernel/config
+            /tmp/occ-kernel/boot-*.log
+            /tmp/occ-kernel/boot-*.log.json
+      - name: Job stall guard report
+        if: always()
+        run: bash "$GITHUB_WORKSPACE/ci/job-stall-guard.sh" report

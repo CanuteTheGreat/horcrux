@@ -19,7 +19,9 @@ the UI shows next to the role is the honest one: **isolation: KVM, host kernel i
 | `@horcrux-occlumency` (set) | the two above plus `sys-apps/horcrux-be` |
 
 The kernel fragment is one file (`gentoo/sys-kernel/horcrux-occlumency-kconfig/files/occlumency.config`); `horcrux role preflight`
-compares the running kernel against the same text.
+compares the running kernel against the same text. Since M2 CI also builds a kernel with the fragment and boots it with OpenRC and
+with systemd; the measured size of that reference kernel is published in [OCCLUMENCY-KERNEL.md](OCCLUMENCY-KERNEL.md) (about 1.05 million
+lines of built-in code: the host kernel is in the TCB, not a small one).
 
 ## Files and defaults
 

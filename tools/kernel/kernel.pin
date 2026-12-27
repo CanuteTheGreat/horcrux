@@ -1,0 +1,4 @@
+# Pinned kernel.org source for the reference build (longterm line). sha256 from https://cdn.kernel.org/pub/linux/kernel/v6.x/sha256sums.asc (fetched 2026-12-26).
+# Bump both lines together; build-kernel.sh refuses a tarball whose hash differs.
+version 6.18.71
+sha256 6.18.71 d11c81147c62c5e79497a5b21c53e157cc76ffca768b677f52d8433664896536
