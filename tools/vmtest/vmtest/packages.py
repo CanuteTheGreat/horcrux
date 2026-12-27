@@ -17,6 +17,10 @@ import time
 CONFIG_FIRST = ("sys-apps/horcrux-repo-config", "sys-apps/horcrux-core", "sys-apps/horcrux-autoupdate")
 EMERGE = ("emerge --update --newuse --changed-use --deep --with-bdeps=n --usepkgonly --getbinpkg --binpkg-respect-use=y "
           "--quiet-build=y --ask=n --color=n --nospinner")
+# baselayout's upgrade unmerges its OLD entry for /usr/lib/os-release and takes the file away from sys-apps/horcrux-release, which owns it (found by the
+# installer proof, 2026-12-27; the installer's pkgupdate.unclaim does the same before its update): drop the old owner's entry first
+UNCLAIM = ("if grep -qs '^obj /usr/lib/os-release ' /var/db/pkg/sys-apps/horcrux-release-*/CONTENTS; then "
+           "sed -i '\\#^obj /usr/lib/os-release #d' /var/db/pkg/sys-apps/baselayout-*/CONTENTS; fi; ")
 DONE = "/var/tmp/vmtest-update.done"
 LOG = "/var/tmp/vmtest-update.log"
 
@@ -24,14 +28,16 @@ LOG = "/var/tmp/vmtest-update.log"
 def script():
     """one detached shell script: tree, config packages, three binary passes (a new slot appears only after the first)"""
     cfg = " ".join(CONFIG_FIRST)
-    return ("(emerge-webrsync -q || true); "
+    return (UNCLAIM + "(emerge-webrsync -q || true); "
             f"for p in {cfg}; do portageq has_version / $p && {EMERGE} --oneshot $p; done; "
             f"{EMERGE} @world; {EMERGE} @world; {EMERGE} @world")
 
 
 def bring_up_to_date(m, n, timeout=3600):
     """run it detached (an updated openssh may restart sshd under a plain session) and poll with fresh sessions"""
-    n.execute(f"rm -f {DONE}; nohup sh -c '{script()} > {LOG} 2>&1; echo $? > {DONE}' >/dev/null 2>&1 &", 60)
+    import base64
+    b64 = base64.b64encode(script().encode()).decode()          # no quoting trouble: the script goes over as a file
+    n.execute(f"rm -f {DONE}; echo {b64} | base64 -d > /var/tmp/vmtest-update.sh; nohup sh -c 'sh /var/tmp/vmtest-update.sh > {LOG} 2>&1; echo $? > {DONE}' >/dev/null 2>&1 &", 60)
     end = time.time() + n.T(timeout)
     rc = out = None
     while time.time() < end:

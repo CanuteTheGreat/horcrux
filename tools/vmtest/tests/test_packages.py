@@ -47,6 +47,11 @@ class T(unittest.TestCase):
         self.assertEqual(s.count("@world"), 3)
         self.assertNotIn("--usepkg ", s)
 
+    def test_os_release_stays_with_its_owner(self):
+        s = packages.script()
+        self.assertLess(s.index("baselayout-*/CONTENTS"), s.index("emerge-webrsync"))
+        self.assertIn("horcrux-release", s)
+
     def test_package_older_than_the_commit_is_red(self):
         m = M()
         with self.assertRaises(AssertionError) as e:
