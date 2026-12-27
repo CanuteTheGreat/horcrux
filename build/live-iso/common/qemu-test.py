@@ -2230,7 +2230,10 @@ class Runner:
                 # that administrator on an answer-file install lands in a plain shell, so console-menu-shown failed on uefi-usb-auto-zfs-mirror-sshpw (runs 2494/2548).
                 root_unlocked = a.flow == "auto" and not getattr(a, "answer_file", "")
                 self.step("serial-login-with-chosen-password", self.serial_login(vm, PW, expect_ok=True, user="root" if root_unlocked else P.get("web_user", "root")), "lands in the console menu")
-            deadline = time.time() + T(300)
+            # a flow with no serial login wait (tui-vga) reaches this loop at power-on, so the guest's whole boot is inside the wait: give it the
+            # boot allowance the serial flows get for their login prompt (420 s). Under aarch64 TCG on a loaded runner that boot alone took ~900 s
+            # (nightly 11203: systemd stood at kernel time 583 s when the 300 s x3 window closed). The 200 assertion is unchanged.
+            deadline = time.time() + T(300) + (0 if serial else T(420))
             got = None
             while time.time() < deadline:
                 sc, code, body = http(FWD_WEB, P["health"][0])
