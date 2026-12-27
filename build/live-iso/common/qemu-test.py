@@ -2999,8 +2999,16 @@ sync
                     rc = int(o.split()[0]) if o.split()[0].isdigit() else 1; out = o; break
             self.step("update-binary-only-ok", rc == 0 and "!!!" not in out, out.strip()[-160:].replace("\n", " | "))
         rc, out = G("emerge -p --update --newuse --changed-use --deep --with-bdeps=n --usepkgonly --getbinpkg --binpkg-respect-use=y --color=n @world 2>&1 | grep -E '^\\[(binary|ebuild)' | head -5; echo END", 900)
-        pend = [l for l in out.splitlines() if l.startswith("[")]
-        self.step("no-package-pending-today", not pend, ("pending: " + " ; ".join(pend[:3])) if pend else "newest binary packages of the track are installed")
+        pend_all = [l for l in out.splitlines() if l.startswith("[")]
+        # a NEW SLOT of a package whose newer slot is installed (python 3.13 beside 3.14, pulled only by a binary built for both targets) is no old software:
+        # every installed package is at its newest version. It is reported, and the next ordinary update adds it; it is not "pending" in the sense of this check.
+        slot_only = [l for l in pend_all if re.match(r"\[binary\s+N\w*S", l)]
+        pend = [l for l in pend_all if l not in slot_only]
+        if pend:        # say WHY it is pending (the reverse dependency), so a red run can be read from the log alone
+            rc, why = G("emerge -pvt --update --newuse --changed-use --deep --with-bdeps=n --usepkgonly --getbinpkg --binpkg-respect-use=y --color=n @world 2>&1 | head -40; "
+                        "echo ---; emerge -p --depclean --color=n 2>&1 | tail -3; echo ---; portageq envvar PYTHON_TARGETS PYTHON_SINGLE_TARGET", 900)
+            print("PENDING-WHY\n" + why, flush=True)
+        self.step("no-package-pending-today", not pend, ("pending: " + " ; ".join(pend[:3])) if pend else "newest binary packages of the track are installed" + (f" (only new slots beside installed ones: {len(slot_only)}: {slot_only[0][:90]})" if slot_only else ""))
         self.step("no-source-build", not any(l.startswith("[ebuild") for l in pend), "binary packages only")
 
     def ssh_checks(self):
