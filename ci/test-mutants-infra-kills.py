@@ -54,8 +54,27 @@ class Kills(unittest.TestCase):
     def test_killed_test_binary_is_not_a_catch(self):
         o = [outcome("m2", "CaughtMutant", "x", [("Build", "Success"), ("Test", {"Failure": 101})])]
         o[0]["log_path"] = "log/m2.log"
-        r = self.run_script(o, {"log/m2.log": "error: test failed, process didn't exit successfully (signal: 9, SIGKILL: kill)"})
+        r = self.run_script(o, {"log/m2.log": "error: test failed, process didn't exit successfully: `/target/debug/deps/horcrux_vm-1a2b` (signal: 9, SIGKILL: kill)"})
         self.assertEqual(r.returncode, 3)
+
+    def test_wrapped_rustc_exit_137_is_found(self):
+        o = [outcome("m6", "Unviable", "x", [("Build", {"Failure": 101})])]
+        o[0]["log_path"] = "log/m6.log"
+        r = self.run_script(o, {"log/m6.log": "error: could not compile `horcrux-api` (lib test)\n  process didn't exit successfully: `/src/ci/rustc-big-lock.sh rustc --crate-name horcrux_api` (exit status: 137)"})
+        self.assertEqual(r.returncode, 3, r.stdout)
+
+    def test_a_real_compile_error_is_unviable_not_a_kill(self):
+        o = [outcome("m7", "Unviable", "x", [("Build", {"Failure": 101})])]
+        o[0]["log_path"] = "log/m7.log"
+        r = self.run_script(o, {"log/m7.log": "error[E0308]: mismatched types\nerror: could not compile `horcrux-backup` (lib) due to 1 previous error"})
+        self.assertEqual(r.returncode, 0, r.stdout)
+
+    def test_own_sigkill_text_is_not_a_host_kill(self):
+        # horcrux logs "sending SIGKILL" itself; the mutant was judged by a test
+        o = [outcome("m5", "CaughtMutant", "x", [("Build", "Success"), ("Test", {"Failure": 101})])]
+        o[0]["log_path"] = "log/m5.log"
+        r = self.run_script(o, {"log/m5.log": "VM 1: QEMU pid 7 ignored SIGTERM for 5 s, sending SIGKILL\ntest result: FAILED"})
+        self.assertEqual(r.returncode, 0, r.stdout)
 
     def test_signal_status_without_log_is_found(self):
         o = [outcome("m3", "CaughtMutant", None, [("Test", {"Signal": 9})])]

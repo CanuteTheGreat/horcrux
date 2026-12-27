@@ -16,9 +16,13 @@ import re
 import sys
 
 # cargo's own wording for a child killed by a signal, plus the allocator/disk variants of the same fault
+# Through RUSTC_WRAPPER=ci/rustc-big-lock.sh (set by install-rust.sh in CI) a killed rustc is "(exit status: 137)", not "(signal: 9)"
+# (arm64 proof, backup shard 3/63: horcrux-api lib test OOM-killed at the 6 GiB cap, scored Unviable).
+# Only wording that cargo or the kernel/allocator prints for a child that was killed. A bare "SIGKILL" is NOT evidence: horcrux's own code and tests
+# log "sending SIGKILL" (qemu.rs stop_vm_within), which made every CaughtMutant of that function look host-killed (run 62983, vm-runtime shard 0).
 KILL_RE = re.compile(
-    r"signal: 9\b|SIGKILL|memory allocation of \d+ bytes failed|Cannot allocate memory"
-    r"|LLVM ERROR: out of memory|No space left on device|^Killed$",
+    r"process didn't exit successfully[^\n]*\((?:signal: (?:9|6)\b|exit status: (?:137|134)\))"
+    r"|memory allocation of \d+ bytes failed|LLVM ERROR: out of memory|^Killed$",
     re.M,
 )
 CHECKED = ("CaughtMutant", "Unviable", "Timeout")
@@ -50,7 +54,8 @@ def killed_mutants(out_dir):
                 text = ""
             m = KILL_RE.search(text)
             if m:
-                why = f"log says {m.group(0)!r}"
+                tail = text[m.end() - 60:m.end()].replace("\n", " ")
+                why = f"log says {m.group(0)[:50]!r} ... {tail!r}"
         if why:
             m = sc["Mutant"]
             found.append(f"{m.get('name') or m.get('file')} [{o['summary']}]: {why}")
