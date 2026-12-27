@@ -221,7 +221,8 @@ impl<'a> Service<'a> {
         let zone = req.zone.unwrap_or_else(|| class.default_zone().to_string());
         if !valid_zone(&zone) {
             return Err(Error::Validation(
-                "zone: 'none' or up to 10 lower-case letters, digits, '-'".into(),
+                "zone: 'none' or 1 to 8 lower-case letters and digits (the bridge is hxz-<zone>)"
+                    .into(),
             ));
         }
         // A vault never gets a network, whatever the request says.

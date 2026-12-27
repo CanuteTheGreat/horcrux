@@ -280,8 +280,8 @@ pub fn DomainsPage() -> impl IntoView {
                     <div class="form-group"><label for="dom-text">"Label text"</label>
                         <input id="dom-text" type="text" maxlength="24" placeholder="class default" prop:value=text on:input=move |ev| set_text.set(event_target_value(&ev))/></div>
                     <div class="form-group"><label for="dom-zone">"Network zone"</label>
-                        <input id="dom-zone" type="text" maxlength="10" placeholder="class default (none = no network)" prop:value=zone prop:disabled=move || class.get() == "vault" on:input=move |ev| set_zone.set(event_target_value(&ev))/>
-                        <small class="form-help">{move || if class.get() == "vault" { "A vault has no network device.".to_string() } else { "The zone's bridge hxz-<zone> must exist when the domain starts.".to_string() }}</small></div>
+                        <input id="dom-zone" type="text" maxlength="8" pattern="[a-z0-9]{1,8}" placeholder="class default (none = no network)" prop:value=zone prop:disabled=move || class.get() == "vault" on:input=move |ev| set_zone.set(event_target_value(&ev))/>
+                        <small class="form-help">{move || if class.get() == "vault" { "A vault has no network device.".to_string() } else { "Zone: none, or 1 to 8 lower-case letters and digits. The bridge hxz-<zone> must exist when the domain starts.".to_string() }}</small></div>
                     <div class="form-group"><label for="dom-mem">"Memory (MB)"</label>
                         <input id="dom-mem" type="number" min="128" prop:value=mem on:input=move |ev| set_mem.set(event_target_value(&ev))/></div>
                     <div class="form-group"><label for="dom-cpus">"CPUs"</label>

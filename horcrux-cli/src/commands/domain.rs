@@ -69,7 +69,7 @@ pub enum DomainCommands {
         /// Label text (default: the class's text).
         #[arg(long)]
         text: Option<String>,
-        /// Network zone (`none` = no network device). A vault is always `none`.
+        /// Network zone: `none` (no network device) or 1 to 8 lower-case letters and digits; the bridge is hxz-<zone>. A vault is always `none`.
         #[arg(long)]
         zone: Option<String>,
         #[arg(long)]

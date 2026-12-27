@@ -123,7 +123,7 @@ _, lst = call("GET", "/domains")
 check(lst == [], "no domain, empty list")
 check(not os.path.exists(STORE + "/domains"), "a host that never created a domain has no domain directory or key")
 
-for z in ("work", "untrusted"):
+for z in ("work", "untrust"):
     sh(f"ip link add hxz-{z} type bridge && ip link set hxz-{z} up")
 
 # ---- templates -----------------------------------------------------------------------------------------

@@ -55,10 +55,10 @@ impl Class {
     pub fn default_zone(self) -> &'static str {
         match self {
             Class::Vault => ZONE_NONE,
-            Class::Untrusted | Class::Disposable => "untrusted",
+            Class::Untrusted | Class::Disposable => "untrust",
             Class::Work => "work",
             Class::Personal => "personal",
-            Class::Custom => "untrusted",
+            Class::Custom => "untrust",
         }
     }
 }
@@ -271,6 +271,9 @@ pub fn valid_template_name(s: &str) -> bool {
     valid_name(s)
 }
 
+/// A zone is `none` or 1..=8 lower-case letters and digits. Why 8: the bridge is `hxz-<zone>` and the net VM's port
+/// `hxn-<zone>`, and a Linux interface name holds 15 bytes; 8 leaves room and is the netvm lane's contract. Every
+/// class default must satisfy this (a unit test checks it).
 pub fn valid_zone(s: &str) -> bool {
     let b = s.as_bytes();
     s == ZONE_NONE
@@ -291,6 +294,20 @@ pub fn valid_label_text(s: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn every_class_default_zone_is_valid() {
+        for c in [
+            Class::Work,
+            Class::Personal,
+            Class::Vault,
+            Class::Untrusted,
+            Class::Disposable,
+            Class::Custom,
+        ] {
+            assert!(valid_zone(c.default_zone()), "{c:?}");
+        }
+    }
+
     use super::*;
 
     #[test]
