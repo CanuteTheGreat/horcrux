@@ -1774,10 +1774,7 @@ jobs:
             || { echo "webpki-roots 1.x in Cargo.lock is older than 1.0.10 (RUSTSEC-2026-0381)"; exit 1; }
           # RUSTSEC-2026-0372: yoke-derive 0.8.3 yanked, no fixed upgrade exists (transitive);
           # warning only. Drop this --ignore once a non-yanked yoke-derive is released.
-          # RUSTSEC-2026-0724 (zbus < 6.9.0, local denial of service; published 2026-12-26): Horcrux uses zbus only on private
-          # peer-to-peer sockets to its own QEMU processes, never on the system bus, so a hostile guest can at most stop its own
-          # console picture. The fix needs a major upgrade (5 -> 6), done by branch fix/zbus-6; REMOVE this ignore with it.
-          cargo audit --ignore RUSTSEC-2023-0071 --ignore RUSTSEC-2024-0449 --ignore RUSTSEC-2026-0381 --ignore RUSTSEC-2026-0387 --ignore RUSTSEC-2026-0459 --ignore RUSTSEC-2026-0372 --ignore RUSTSEC-2026-0724
+          cargo audit --ignore RUSTSEC-2023-0071 --ignore RUSTSEC-2024-0449 --ignore RUSTSEC-2026-0381 --ignore RUSTSEC-2026-0387 --ignore RUSTSEC-2026-0459 --ignore RUSTSEC-2026-0372
 
       - name: Memory probe report
         if: always()
