@@ -23,6 +23,9 @@ concurrency:
   group: "migrate-old-installs"
   cancel-in-progress: false
 
+permissions:
+  contents: read
+
 jobs:
   migrate:
     name: Migrate (${{ matrix.name }})
