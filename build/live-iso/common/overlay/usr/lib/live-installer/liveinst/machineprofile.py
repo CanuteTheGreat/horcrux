@@ -362,6 +362,13 @@ def stage(inst):
     if ids:
         cmd += ["--layers", ids]
     cmd += ["apply", "--install"]
+    if not (mp or {}).get("offline") and not network_up(inst):
+        # OFFLINE install without an offline payload: the hardware packages (microcode, firmware ...) can only come from the binhost. The install must
+        # still succeed (an offline machine is a supported case): the bundle and layers stay stored, the first `horcrux-profile apply` once online adds them.
+        shutil.rmtree(f"{T}/var/tmp/horcrux-profile", ignore_errors=True)
+        inst.machine_skipped = ids or "none"
+        inst.log(f"machine profile NOT applied (no network, no offline payload; layers: {ids or 'none'}): stored for the first update once online")
+        return 0.0
     try:
         inst.run(cmd, chroot=True)
     finally:
@@ -369,6 +376,15 @@ def stage(inst):
         drop_offline_payload(mp, st)
     inst.log(f"machine profile applied in {time.time() - t0:.0f} s (layers: {ids or 'none'})")
     return time.time() - t0
+
+
+def network_up(inst):
+    """the binhost answers (the probe of the package update stage); tests and answer files can force it with inst.network_probe"""
+    probe = getattr(inst, "network_probe", None)
+    if probe is not None:
+        return bool(probe())
+    from . import pkgupdate
+    return pkgupdate.binhost_reachable()[0]
 
 
 def drop_offline_payload(mp, st):

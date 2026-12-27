@@ -417,6 +417,7 @@ class InstallerSide(unittest.TestCase):
                 p = {"name": "horcrux", "hwlayer_dir": PROJECT_LAYERS}
                 c = {"machine_profile": MP.load(b), "machine_profile_dir": b, "hostname": "h", "t2_kernel": "skip"}
                 apple_fw_tar = None
+                network_probe = staticmethod(lambda: True)      # online: the engine runs (the offline skip has its own test below)
                 hw_layers = [l for l in HL.load_all(PROJECT_LAYERS) if l["id"] == "apple-t2"]     # pinned: autodetection reads the runner's own CPU (intel-cpu)
 
                 def log(self, line):
@@ -439,6 +440,36 @@ class InstallerSide(unittest.TestCase):
             self.assertTrue(runs[0][1] and runs[1][1])
             self.assertEqual(runs[1][0][-2:], ["apply", "--accounts-only"])
             self.assertFalse(os.path.exists(os.path.join(I.target, "var/tmp/horcrux-profile")))     # engine copy removed again
+
+    @needs_layers
+    def test_offline_without_payload_skips_the_engine_but_keeps_the_install(self):
+        """no network and no [offline] payload: the engine is not run (it would fail the whole install), bundle + layers stay stored for the first online apply"""
+        with tempfile.TemporaryDirectory() as d:
+            b = os.path.join(d, "b")
+            tree(b, {"profile.toml": "schema = 1\n[machine]\nhostname = \"h\"\n"})
+            runs, logs = [], []
+
+            class I:
+                target = os.path.join(d, "t")
+                p = {"name": "horcrux", "hwlayer_dir": PROJECT_LAYERS}
+                c = {"machine_profile": MP.load(b), "machine_profile_dir": b, "hostname": "h"}
+                apple_fw_tar = None
+                network_probe = staticmethod(lambda: False)
+                hw_layers = [l for l in HL.load_all(PROJECT_LAYERS) if l["id"] == "apple-t2"]
+
+                def log(self, line):
+                    logs.append(line)
+
+                def run(self, cmd, check=True, chroot=False, **k):
+                    runs.append(cmd)
+                    return 0
+            os.makedirs(os.path.join(I.target, "etc"))
+            inst = I()
+            self.assertEqual(MP.stage(inst), 0.0)
+            self.assertEqual(runs, [])
+            self.assertEqual(inst.machine_skipped, "apple-t2")
+            self.assertTrue(os.path.exists(os.path.join(I.target, "var/lib/horcrux/profile/layers/apple-t2.toml")))
+            self.assertTrue(any("NOT applied" in l for l in logs))
 
     def test_edition_families(self):
         self.assertIsNone(MP.edition_problem("gnome", "gnome"))

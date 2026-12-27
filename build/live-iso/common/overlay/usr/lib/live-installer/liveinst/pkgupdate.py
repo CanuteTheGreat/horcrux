@@ -128,7 +128,8 @@ def result_text(r):
     why = {"offline": "there was no network", "failed": "the update did not work", "skipped": "the update was turned off for this install"}.get(st, st)
     tail = f" Reason: {r['reason']}." if r.get("reason") and st == "failed" else ""
     return (f"NOT updated: {why}. This system has the packages of the installation image ({img}), installed: {ver}.{tail} "
-            f"It updates itself from the binhost as soon as it is online (or run the updater by hand once).")
+            f"It updates itself from the binhost as soon as it is online (or run the updater by hand once)."
+            + (f" The hardware packages for this machine ({r['machine_skipped']}) were not installed either; the first update adds them." if r.get("machine_skipped") else ""))
 
 
 def done_rows(c):
@@ -186,7 +187,7 @@ def run(inst, probe=None, root="/"):
     atoms = list(p.get("update_version_atoms") or [])
 
     def finish(status, reason=""):
-        r.update(status=status, reason=reason, finished=int(time.time()))
+        r.update(status=status, reason=reason, finished=int(time.time()), machine_skipped=getattr(inst, "machine_skipped", ""))
         r["installed_version"] = _version(inst, atoms) if atoms and os.path.isdir(inst.target) else ""
         c["_pkg_update"] = r
         _write_result(inst, r)

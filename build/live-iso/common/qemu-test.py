@@ -2990,7 +2990,13 @@ sync
         if st not in ("updated", "current"):
             # the first online boot of an image without the installer stage: configuration packages first, then @world, binary only
             cfg = "for p in sys-apps/horcrux-repo-config sys-apps/horcrux-core sys-apps/horcrux-autoupdate; do portageq has_version / $p && emerge --oneshot --update --usepkgonly --getbinpkg --quiet-build=y --ask=n --color=n $p; done; "
-            rc, out = G("(emerge-webrsync -q || true); " + cfg + " ".join(upd) + " 2>&1 | tail -15", 3600)
+            G("rm -f /var/tmp/pf-fallback.done; nohup sh -c '(emerge-webrsync -q || true); " + cfg + " ".join(upd) + " > /var/tmp/pf-fallback.log 2>&1; echo $? > /var/tmp/pf-fallback.done' >/dev/null 2>&1 &", 60)
+            out = ""; rc = 255
+            for _ in range(int(T(3600)) // 20):         # an updated openssh restarts sshd: poll with fresh sessions, tolerate a dropped one
+                time.sleep(20)
+                r, o = G("cat /var/tmp/pf-fallback.done 2>/dev/null && tail -15 /var/tmp/pf-fallback.log", 60)
+                if r == 0 and o.strip():
+                    rc = int(o.split()[0]) if o.split()[0].isdigit() else 1; out = o; break
             self.step("update-binary-only-ok", rc == 0 and "!!!" not in out, out.strip()[-160:].replace("\n", " | "))
         rc, out = G("emerge -p --update --newuse --changed-use --deep --with-bdeps=n --usepkgonly --getbinpkg --binpkg-respect-use=y --color=n @world 2>&1 | grep -E '^\\[(binary|ebuild)' | head -5; echo END", 900)
         pend = [l for l in out.splitlines() if l.startswith("[")]
@@ -3024,7 +3030,7 @@ sync
                 self.step("ssh-root-password-login-refused", not ok and "Permission denied" in r.stderr, (r.stdout + r.stderr).strip()[-100:])
         else:
             print("[SKIP] sshpass not installed: the password attempt itself was not made (offered auth methods were checked)")
-        rc, out = ssh(FWD_SSH, self.key, "echo KEYLOGIN-OK; sshd -T 2>/dev/null | grep -Ei '^(permitrootlogin|passwordauthentication) '; hostname; cat /etc/timezone; findmnt -no FSTYPE /; id -u")
+        rc, out = ssh(FWD_SSH, self.key, "echo KEYLOGIN-OK; sshd -T 2>/dev/null | grep -Ei '^(permitrootlogin|passwordauthentication) '; hostname; (cat /etc/timezone 2>/dev/null; readlink -f /etc/localtime); findmnt -no FSTYPE /; id -u")
         flat = out.strip().replace("\n", " | ")[:220]
         self.step("ssh-key-login-accepted", rc == 0 and "KEYLOGIN-OK" in out, flat)
         ssh(FWD_SSH, self.key, HOLD_UPDATER)   # no cron-started update under the remaining (slow, TCG) gates
