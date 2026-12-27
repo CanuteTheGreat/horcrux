@@ -238,6 +238,7 @@ pub fn App() -> impl IntoView {
                             <A href="/system/web" class="dropdown-item">"Web listeners"</A>
                             <A href="/system/role" class="dropdown-item">"Security role"</A>
                             <A href="/system/domain-policy" class="dropdown-item">"Domain policy"</A>
+                            <A href="/domains" class="dropdown-item">"Domains"</A>
                             <A href="/auth/sessions" class="dropdown-item">"Active Sessions"</A>
                             <A href="/auth/api-keys" class="dropdown-item">"API Keys"</A>
                         </div>
@@ -270,6 +271,7 @@ pub fn App() -> impl IntoView {
                     <Route path="/storage/isos" view=crate::pages::IsoLibraryPage/>
                     <Route path="/storage/content" view=crate::pages::StorageContentPage/>
                     <Route path="/pools" view=crate::pages::ResourcePoolsPage/>
+                    <Route path="/domains" view=crate::pages::DomainsPage/>
                     <Route path="/network/firewall-objects" view=crate::pages::FirewallObjectsPage/>
                     <Route path="/network/bridges" view=crate::pages::HostBridgesPage/>
                     <Route path="/network/management" view=crate::pages::MgmtLinkPage/>

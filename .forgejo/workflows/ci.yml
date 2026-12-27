@@ -1196,6 +1196,26 @@ jobs:
         run: |
           bash "$GITHUB_WORKSPACE/ci/mem-probe.sh" mark "Console relay"
           python3 -I crates/horcrux-relay/tests/relay_e2e.py target/debug/horcrux-relay
+      - name: "Domains (templates, root rebuilt at start, disposable leaves nothing, vault has no NIC, signed label)"
+        if: ${{ matrix.shard == 's4' }}
+        # domains_e2e.sh: real QEMU (TCG) and qemu-img in a throwaway privileged sibling; a domain's root is
+        # rebuilt from the template at every start and its home kept, a template update applies at the next
+        # start, a disposable domain leaves nothing on disk (also after a crash), the vault has no network
+        # device on its QEMU command line, a tampered label record is shown unverified and not started.
+        # ZFS is exercised only where the container can use it (else it prints a NOTICE).
+        run: |
+          bash "$GITHUB_WORKSPACE/ci/mem-probe.sh" mark "Domains"
+          bash horcrux-api/tests/domains_e2e.sh target/debug/horcrux-api
+
+      - name: "Domains under systemd and OpenRC (service restart and crash leave no disposable domain)"
+        if: ${{ matrix.shard == 's4' }}
+        # domains_init_e2e.sh: a Debian container whose PID 1 is systemd (then openrc-init) runs the repo's own
+        # horcrux-api unit; a disposable domain is running when the service is restarted and when horcrux-api is
+        # killed, and nothing of it may be left. Not a Gentoo stage3: it proves the unit files and domain code.
+        run: |
+          bash "$GITHUB_WORKSPACE/ci/mem-probe.sh" mark "Domains init"
+          bash horcrux-api/tests/domains_init_e2e.sh target/debug/horcrux-api systemd
+          bash horcrux-api/tests/domains_init_e2e.sh target/debug/horcrux-api openrc
 
       - name: "Snapshot schedules (cron runs, retention, disable, delete; real qcow2)"
         if: ${{ matrix.shard == 's2' }}
@@ -2316,6 +2336,11 @@ jobs:
           BASE_URL: https://localhost:8006
         run: /tmp/pw/bin/python horcrux-api/horcrux-ui/e2e/mgmt_link_e2e.py
 
+      - name: Domains page (labels with text and colour, vault without network, create, relabel; phone width; light and dark)
+        if: ${{ matrix.part == 'a' }}
+        env:
+          BASE_URL: https://localhost:8006
+        run: /tmp/pw/bin/python horcrux-api/horcrux-ui/e2e/domains_ui_e2e.py
       - name: UX crawl (every nav page, desktop + phone, light + dark; no JS errors, overlays, dead stat cards, private text)
         if: ${{ matrix.part == 'a' }}
         # ci/ux-qa/ux_crawl.py: the owner kept finding these by hand (docs/qa/owner-findings.md). Known, tracked

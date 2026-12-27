@@ -1726,3 +1726,19 @@ label:target { outline: 2px solid var(--warning-text, orange); outline-offset: 2
 .guest-tools-bar .guest-tools-text { flex: 1 1 18rem; min-width: 0; }
 .guest-tools-bar .guest-tools-link { white-space: nowrap; }
 .guest-tools-bar .btn { white-space: nowrap; }
+
+/* Domains page: label chip (colour from the node's palette, text and colour name always written), cards that wrap on a phone */
+.dom-cards { list-style: none; margin: 0; padding: 0; display: grid; gap: .75rem; }
+.dom-card { border: 1px solid var(--border); border-radius: 8px; padding: .75rem; background: var(--surface); min-width: 0; }
+.dom-head { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem .6rem; }
+.dom-name { overflow-wrap: anywhere; }
+.dom-meta { margin: .4rem 0; color: var(--secondary); overflow-wrap: anywhere; }
+.dom-actions { display: flex; flex-wrap: wrap; gap: .5rem; margin: .5rem 0; }
+.dom-actions button, .dom-actions a.button { min-height: 44px; min-width: 44px; }
+.dom-chip { display: inline-flex; align-items: baseline; gap: .5rem; padding: .15rem .6rem; border-radius: 6px;
+            background: var(--dom-c); color: var(--dom-f); border: 2px solid var(--dom-f); }
+.dom-chip-text { overflow-wrap: anywhere; }
+.dom-chip-colour { font-size: .8rem; }
+.dom-chip[data-verified="false"] { border-style: dashed; }
+.dom-form { display: grid; grid-template-columns: repeat(auto-fit, minmax(13rem, 1fr)); gap: .75rem; }
+@media (max-width: 600px) { .dom-form { grid-template-columns: 1fr; } }
