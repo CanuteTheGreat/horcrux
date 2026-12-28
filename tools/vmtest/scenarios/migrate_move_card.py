@@ -265,6 +265,7 @@ def define(args):
             m.check("cut-in-the-middle", True, "QEMU SIGKILL with the card on vfio-pci and state moving")
             time.sleep(2)
             H.start()
+            H.wait_for_ssh(900)    # after a crash the harness falls back to the serial login, which an installed machine does not offer
             t0 = tcut
         # ------------------------------------------------------------------ the verdict: only the probe log counts
         L.wait_until_succeeds("tail -4 /tmp/probe.log | grep -c ' 1$' | grep -q 4", 1500, 5)
