@@ -214,7 +214,11 @@ fn every_builtin_role_console_access_is_separate_from_other_guest_rights() {
 #[test]
 fn only_the_domains_owner_may_answer_its_questions() {
     let granted = |role: &str, on: &str, vm: &str| -> bool {
-        let privs = builtin_roles().into_iter().find(|(n, _, _)| *n == role).unwrap().2;
+        let privs = builtin_roles()
+            .into_iter()
+            .find(|(n, _, _)| *n == role)
+            .unwrap()
+            .2;
         match requirement("POST", &format!("/api/console/{vm}/hxc/asks/abc123")) {
             Requirement::Privilege { privilege, path } => {
                 privs.contains(&privilege) && (path == on || path.starts_with(&format!("{on}/")))
@@ -225,14 +229,22 @@ fn only_the_domains_owner_may_answer_its_questions() {
     // a console-only grant (every console sub-right at once) on this guest
     for p in CONSOLE_RIGHTS {
         match requirement("POST", "/api/console/a/hxc/asks/abc123") {
-            Requirement::Privilege { privilege, .. } => assert_ne!(privilege, p, "{p:?} answers a question"),
+            Requirement::Privilege { privilege, .. } => {
+                assert_ne!(privilege, p, "{p:?} answers a question")
+            }
             other => panic!("{other:?}"),
         }
     }
     // an operator who may use the screen (console, input, clipboard, files, power) of this domain but does not own it
-    assert!(!granted("VMUser", "/vms/a", "a"), "a user of the screen answered");
+    assert!(
+        !granted("VMUser", "/vms/a", "a"),
+        "a user of the screen answered"
+    );
     // an owner of ANOTHER domain only
-    assert!(!granted("VMAdmin", "/vms/b", "a"), "the owner of another domain answered");
+    assert!(
+        !granted("VMAdmin", "/vms/b", "a"),
+        "the owner of another domain answered"
+    );
     // the owner of this domain
     assert!(granted("VMAdmin", "/vms/a", "a"));
     // read-only roles never
@@ -252,26 +264,47 @@ async fn the_ask_route_refuses_everybody_but_the_owner_of_the_domain() {
     let api = srv.api().await;
     let mut keys = vec![];
     for (name, role, privs, path) in [
-        ("conly", "role-conly", json!(["VM.Console", "VM.Console.Input", "VM.Console.Clipboard", "VM.Console.Files"]), "/vms/doma"),
+        (
+            "conly",
+            "role-conly",
+            json!([
+                "VM.Console",
+                "VM.Console.Input",
+                "VM.Console.Clipboard",
+                "VM.Console.Files"
+            ]),
+            "/vms/doma",
+        ),
         ("screen", "VMUser", json!(null), "/vms/doma"),
         ("other", "VMAdmin", json!(null), "/vms/domb"),
         ("owner", "VMAdmin", json!(null), "/vms/doma"),
     ] {
         if !privs.is_null() {
-            let (s, v) = api.post("/roles", json!({"name": role, "privileges": privs})).await;
+            let (s, v) = api
+                .post("/roles", json!({"name": role, "privileges": privs}))
+                .await;
             assert_eq!(s, 201, "{v}");
         }
-        let (s, v) = api.post("/users", json!({"username": name, "realm": "pam"})).await;
+        let (s, v) = api
+            .post("/users", json!({"username": name, "realm": "pam"}))
+            .await;
         assert_eq!(s, 201, "{v}");
         let (s, v) = api
             .post("/acl", json!({"path": path, "subject_type": "user", "subject": format!("{name}@pam"), "role": role}))
             .await;
         assert_eq!(s, 201, "{v}");
-        let (s, v) = api.post(&format!("/users/{name}@pam/api-keys"), json!({"name": "k"})).await;
+        let (s, v) = api
+            .post(&format!("/users/{name}@pam/api-keys"), json!({"name": "k"}))
+            .await;
         assert_eq!(s, 200, "{v}");
         keys.push((name, v["key"].as_str().unwrap().to_string()));
     }
-    let (bs, bv) = api.post("/console/doma/hxc/asks/0123abcd", json!({"answer": "allow"})).await;
+    let (bs, bv) = api
+        .post(
+            "/console/doma/hxc/asks/0123abcd",
+            json!({"answer": "allow"}),
+        )
+        .await;
     println!("admin baseline: {bs} {bv}");
     let c = srv.client();
     let mut got = vec![];
