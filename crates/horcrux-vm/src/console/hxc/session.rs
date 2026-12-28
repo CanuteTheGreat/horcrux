@@ -250,6 +250,8 @@ enum ToRtc {
     Clip(String),
     /// A file message of the guest tools (C5).
     Files(gproto::Msg),
+    /// The owner answered a held file request (policy "ask"): (kind, id, allowed).
+    FileAnswer((u8, u32), bool),
     /// What the guest tools can do changed: send `hello` again.
     Rehello,
     Console(Vec<u8>),
@@ -974,6 +976,8 @@ async fn guest_task(
 ) {
     let mut enc: VecDeque<f64> = VecDeque::new();
     let linked_at = Instant::now();
+    // a guest that copies in a loop: 5 a second, bursts of 10
+    let mut clip_bucket = super::frame_guard::Bucket::new(5.0, 10.0);
     while let Some(m) = rx.recv().await {
         match m {
             gproto::Msg::Video(p) => {
@@ -1025,12 +1029,50 @@ async fn guest_task(
             gproto::Msg::Clipboard(c) => {
                 if ctx.req.allow_clipboard
                     && c.text.len() <= ctx.req.settings.clipboard_max_bytes as usize
+                    && clip_bucket.allow()
                 {
-                    if let Ok(mut s) = ctx.stats.lock() {
-                        s.clipboard_out += 1;
-                    }
+                    let n = c.text.chars().count();
+                    let preview = super::frame_guard::clean_preview(&c.text);
+                    let g = super::frame_guard::check(
+                        &ctx.req.vm_id,
+                        super::frame_guard::Dir::Out,
+                        super::frame_guard::Kind::Clipboard,
+                        format!("text, {n} characters"),
+                        &c.text,
+                        c.text.len(),
+                    );
                     let msg = serde_json::json!({"t": "text", "text": c.text}).to_string();
-                    let _ = to_rtc.send(ToRtc::Clip(msg)).await;
+                    match g {
+                        super::frame_guard::Gated::Open => {
+                            if let Ok(mut s) = ctx.stats.lock() {
+                                s.clipboard_out += 1;
+                            }
+                            let _ = to_rtc.send(ToRtc::Clip(msg)).await;
+                        }
+                        super::frame_guard::Gated::Blocked => {
+                            let _ = to_rtc
+                                .send(ToRtc::Ctl(
+                                    r#"{"t":"denied","what":"clipboard","why":"policy"}"#.into(),
+                                ))
+                                .await;
+                        }
+                        super::frame_guard::Gated::Wait(id, rx) => {
+                            let ask = serde_json::json!({"t":"ask","id":id,"dir":"out","kind":"clipboard","summary":format!("text, {n} characters"),"preview":preview}).to_string();
+                            let _ = to_rtc.send(ToRtc::Ctl(ask)).await;
+                            let (ctx2, to2) = (ctx.clone(), to_rtc.clone());
+                            tokio::spawn(async move {
+                                // the answer, or nobody (timeout / dropped): never delivered
+                                if let Ok(Ok(true)) =
+                                    tokio::time::timeout(Duration::from_secs(125), rx).await
+                                {
+                                    if let Ok(mut s) = ctx2.stats.lock() {
+                                        s.clipboard_out += 1;
+                                    }
+                                    let _ = to2.send(ToRtc::Clip(msg)).await;
+                                }
+                            });
+                        }
+                    }
                 }
             }
             m @ (gproto::Msg::FileListing(_)
@@ -1338,6 +1380,8 @@ async fn compositor(
     let mut voices: HashMap<u64, (super::audio::PcmFormat, Option<super::audio::Encoder>)> =
         HashMap::new();
     let mut last_keyframe_restart = Instant::now() - Duration::from_secs(60);
+    let mut size_refused = false;
+    let mut cursor_bucket = super::frame_guard::Bucket::new(30.0, 60.0);
     // Input probe: the first display change after an input (`answer`) and
     // the submitted frame that carries it (`timed`).
     let mut answer: Option<super::probe::LatencyProbe> = None;
@@ -1350,6 +1394,20 @@ async fn compositor(
                 let Some(ev) = ev else { break };
                 match ev {
                     DisplayEvent::Scanout { width, height, stride, format, data } => {
+                        if !super::frame_guard::scanout_ok(width, height) {
+                            // a size nobody can use (or one that would eat the node's memory): keep the last good picture
+                            if !size_refused {
+                                size_refused = true;
+                                tracing::warn!("console: guest picture size {width}x{height} refused");
+                                let msg = serde_json::json!({"t": "guest-size", "ok": false, "width": width, "height": height}).to_string();
+                                let _ = to_rtc.send(ToRtc::Ctl(msg)).await;
+                            }
+                            continue;
+                        }
+                        if size_refused {
+                            size_refused = false;
+                            let _ = to_rtc.send(ToRtc::Ctl(r#"{"t":"guest-size","ok":true}"#.into())).await;
+                        }
                         let Some(pf) = PixelFormat::from_pixman(format) else {
                             tracing::warn!("console: unsupported pixel format {format:#x}");
                             continue;
@@ -1383,7 +1441,13 @@ async fn compositor(
                         let _ = to_rtc.send(ToRtc::Ctl(r#"{"t":"disabled"}"#.into())).await;
                     }
                     DisplayEvent::CursorDefine { width, height, hot_x, hot_y, data } => {
-                        if width > 0 && height > 0 && width <= 256 && height <= 256 {
+                        let in_domain = super::frame_guard::is_domain(&ctx.req.vm_id);
+                        if !cursor_bucket.allow() {
+                            // a flood of cursor images: the newest one is not worth more than the host's time
+                        } else if !super::frame_guard::cursor_ok(width, height, hot_x, hot_y, data.len(), in_domain) {
+                            // an image that is too big (it could paint over the host's frame) or malformed: the plain arrow
+                            let _ = to_rtc.send(ToRtc::CursorShape(r#"{"t":"reset"}"#.into())).await;
+                        } else {
                             let msg = CursorShape {
                                 t: "shape", w: width, h: height, hx: hot_x, hy: hot_y,
                                 bgra: base64::engine::general_purpose::STANDARD.encode(&data),
@@ -1819,10 +1883,12 @@ async fn transport(
     let mut usb: Option<(ChannelId, super::usb::Bridge)> = None;
     let mut serial_tx: Option<mpsc::Sender<Vec<u8>>> = None;
     let allow_clipboard = ctx.req.allow_clipboard;
+    let mut clip_in_bucket = super::frame_guard::Bucket::new(5.0, 10.0);
     let mut files = super::files::Relay::new(
         ctx.req.allow_files && settings.files.enabled,
         settings.files.max_file_mib,
     );
+    files.gate_for(&ctx.req.vm_id);
     let mut channels: HashMap<String, ChannelId> = HashMap::new();
     let mut labels: HashMap<ChannelId, String> = HashMap::new();
     let mut pending_ctl: Vec<String> = Vec::new();
@@ -2097,7 +2163,7 @@ async fn transport(
                         let label = labels.get(&d.id).map(String::as_str).unwrap_or("");
                         if label == "files" {
                             let acts = files.from_client(&d.data, d.binary);
-                            file_actions(&ctx, &files, acts, &mut pending_out);
+                            file_actions(&ctx, &files, acts, &mut pending_out, &to_rtc_self);
                             continue;
                         }
                         let ev = match label {
@@ -2114,12 +2180,52 @@ async fn transport(
                                         if allow_clipboard
                                             && t.len() <= settings.clipboard_max_bytes as usize =>
                                     {
-                                        if ctx.to_guest(gproto::Msg::Clipboard(gproto::Clipboard {
+                                        let n = t.chars().count();
+                                        let preview = super::frame_guard::clean_preview(&t);
+                                        let g = if clip_in_bucket.allow() {
+                                            super::frame_guard::check(
+                                                &ctx.req.vm_id,
+                                                super::frame_guard::Dir::In,
+                                                super::frame_guard::Kind::Clipboard,
+                                                format!("text, {n} characters"),
+                                                &t,
+                                                t.len(),
+                                            )
+                                        } else {
+                                            super::frame_guard::Gated::Blocked
+                                        };
+                                        let msg = gproto::Msg::Clipboard(gproto::Clipboard {
                                             mime: "text/plain".into(),
                                             text: t,
-                                        })) {
-                                            if let Ok(mut s) = ctx.stats.lock() {
-                                                s.clipboard_in += 1;
+                                        });
+                                        match g {
+                                            super::frame_guard::Gated::Open => {
+                                                if ctx.to_guest(msg) {
+                                                    if let Ok(mut s) = ctx.stats.lock() {
+                                                        s.clipboard_in += 1;
+                                                    }
+                                                }
+                                            }
+                                            super::frame_guard::Gated::Blocked => {
+                                                pending_ctl.push(r#"{"t":"denied","what":"clipboard","why":"policy"}"#.into());
+                                            }
+                                            super::frame_guard::Gated::Wait(id, rx) => {
+                                                pending_ctl.push(serde_json::json!({"t":"ask","id":id,"dir":"in","kind":"clipboard","summary":format!("text, {n} characters"),"preview":preview}).to_string());
+                                                let ctx2 = ctx.clone();
+                                                tokio::spawn(async move {
+                                                    if let Ok(Ok(true)) = tokio::time::timeout(
+                                                        Duration::from_secs(125),
+                                                        rx,
+                                                    )
+                                                    .await
+                                                    {
+                                                        if ctx2.to_guest(msg) {
+                                                            if let Ok(mut s) = ctx2.stats.lock() {
+                                                                s.clipboard_in += 1;
+                                                            }
+                                                        }
+                                                    }
+                                                });
                                             }
                                         }
                                     }
@@ -2581,7 +2687,11 @@ async fn transport(
                     Some(ToRtc::Rehello) => pending_ctl.push(hello_msg(&ctx, audio.is_some(), absolute, microphone.is_some())),
                     Some(ToRtc::Files(m)) => {
                         let acts = files.from_guest(m);
-                        file_actions(&ctx, &files, acts, &mut pending_out);
+                        file_actions(&ctx, &files, acts, &mut pending_out, &to_rtc_self);
+                    }
+                    Some(ToRtc::FileAnswer(key, allow)) => {
+                        let acts = files.release(key, allow);
+                        file_actions(&ctx, &files, acts, &mut pending_out, &to_rtc_self);
                     }
                     Some(ToRtc::Console(b)) => {
                         if pending_out.len() < 256 {
@@ -2657,7 +2767,7 @@ async fn transport(
         r.abort();
     }
     let acts = files.close();
-    file_actions(&ctx, &files, acts, &mut pending_out);
+    file_actions(&ctx, &files, acts, &mut pending_out, &to_rtc_self);
     if let Some(r) = rec.take() {
         let info = tokio::task::spawn_blocking(move || r.finish()).await.ok();
         if let (Some(info), Ok(mut s)) = (info, ctx.stats.lock()) {
@@ -2673,6 +2783,7 @@ fn file_actions(
     relay: &super::files::Relay,
     acts: Vec<super::files::Action>,
     out: &mut VecDeque<(&'static str, Vec<u8>, bool)>,
+    to_rtc: &mpsc::Sender<ToRtc>,
 ) {
     use super::files::Action;
     for a in acts {
@@ -2695,6 +2806,26 @@ fn file_actions(
             }
             Action::ClientText(t) => out.push_back(("files", t.into_bytes(), false)),
             Action::ClientData(b) => out.push_back(("files", b, true)),
+            Action::Wait(w) => {
+                let super::files::Waiting {
+                    key,
+                    ask,
+                    summary,
+                    preview,
+                    out: is_out,
+                    rx,
+                } = *w;
+                let note = serde_json::json!({"t":"ask","id":ask,"dir":if is_out {"out"} else {"in"},"kind":"file","summary":summary,"preview":preview}).to_string();
+                let tx = to_rtc.clone();
+                tokio::spawn(async move {
+                    let _ = tx.send(ToRtc::Ctl(note)).await;
+                    let yes = matches!(
+                        tokio::time::timeout(Duration::from_secs(125), rx).await,
+                        Ok(Ok(true))
+                    );
+                    let _ = tx.send(ToRtc::FileAnswer(key, yes)).await;
+                });
+            }
             Action::Event(e) => {
                 if let Ok(mut s) = ctx.stats.lock() {
                     if e.ok {

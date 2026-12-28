@@ -4,6 +4,9 @@ use std::fmt;
 
 /// Reserved id of the network service VM (netvm lane).
 pub const NET: &str = "net";
+/// Reserved party: the owner's own screen (the console viewer window). `from = "work", to = "desktop"` is copy/file/link OUT of a domain
+/// onto the owner's desktop, `from = "desktop", to = "work"` is paste/upload INTO it. Never matched by `*` or `label:`.
+pub const DESKTOP: &str = "desktop";
 /// The six trust labels (design section 4), lowest trust first.
 pub const LABELS: [&str; 6] = ["red", "orange", "yellow", "green", "blue", "black"];
 

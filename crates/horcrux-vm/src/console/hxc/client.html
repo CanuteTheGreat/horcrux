@@ -29,6 +29,16 @@
   #trust .t-colour, #trust .t-name { font-weight: 400; letter-spacing: 0; overflow-wrap: anywhere; }
   #trust-frame { position: fixed; inset: 0; box-sizing: border-box; border: 5px solid var(--trust-bg); outline: 1px solid var(--trust-fg);
                  outline-offset: -6px; pointer-events: none; z-index: 2147483647; }
+  /* The question of the host (policy "ask"): drawn here, above and outside the guest's picture, in the domain's colour. */
+  #ask { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem .8rem; background: var(--bar); color: var(--fg);
+         border-left: 10px solid var(--trust-bg, #888); border-bottom: 1px solid var(--line); padding: .5rem .8rem; }
+  #ask .q { flex: 1 1 18rem; font-weight: 600; overflow-wrap: anywhere; }
+  #ask pre { flex-basis: 100%; margin: 0; padding: .3rem .5rem; max-height: 5.5em; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere;
+             border: 1px dashed var(--btnline); background: var(--bg); font: 12px ui-monospace, monospace; }
+  #ask button { background: var(--btn); color: var(--fg); border: 1px solid var(--btnline); border-radius: 4px; padding: .3rem .9rem; font: inherit; cursor: pointer; }
+  #ask button.deny { border-color: var(--trust-bg, var(--btnline)); font-weight: 700; }
+  body.touch #ask button { min-height: 44px; min-width: 64px; }
+  #trust.nodomain { background: #5f6b7a; color: #fff; border-bottom-color: #fff; }
   html { height: 100%; }
   body { margin: 0; height: 100%; display: flex; flex-direction: column; background: var(--bg); color: var(--fg);
          font: 13px system-ui, sans-serif; overflow: hidden; overscroll-behavior: none; }
@@ -189,6 +199,7 @@
     <a id="classic" href="#" title="VNC, SPICE or serial console"><span class="long">Classic console</span><span class="short">Classic</span></a>
   </span>
 </div>
+<section id="ask" role="alertdialog" aria-live="assertive" aria-label="A question from the host" hidden></section>
 <div id="wrap"><video id="screen" autoplay muted playsinline tabindex="0"></video><div id="vcursor"></div><div id="vpad" hidden></div><div id="msg"><div id="msgtext"></div></div>
 <section id="files" hidden aria-label="Files in the guest">
   <header><strong>Files in the guest</strong><button id="files-up" title="Upload files into this folder">Upload</button><button id="files-close" title="Close">Close</button></header>
@@ -501,10 +512,13 @@
     const t = e.clipboardData && e.clipboardData.getData("text/plain");
     if (t && hxc.hello && hxc.hello.clipboard) { e.preventDefault(); hxc.sendClipboard(t); }
   });
+  // A copy from a domain's guest only reaches this message after the host's policy said allow, or the owner said yes to the
+  // host's question (ask box above the picture). When the browser needs a click to fill the clipboard the page offers one.
   function clipMsg(m) {
-    if (m.t !== "text") return;
+    if (m.t !== "text" || typeof m.text !== "string") return;
     hxc.guestClipboard = m.text;
-    if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(m.text).catch(() => {});
+    const w = navigator.clipboard && navigator.clipboard.writeText ? navigator.clipboard.writeText(m.text) : Promise.reject(new Error("no clipboard"));
+    w.catch(() => { if (DOMAIN) askNotice("Copied text is ready (" + m.text.length + " characters)", "Put it in my clipboard", () => navigator.clipboard.writeText(m.text).catch(() => {})); });
   }
 
   // ---- resize the guest to the window (guest tools) ----
@@ -558,9 +572,29 @@
     if (hxc.consoleText.length > 200000) hxc.consoleText = hxc.consoleText.slice(-100000);
   }
 
+  // The guest chooses the cursor image. It is untrusted pixels shown OVER the page, so it is bounded: at most 64x64 (a domain's
+  // frame cannot be painted over by a bigger one), the data must match the size, at most 30 images a second, and near the edge of
+  // the picture the plain arrow is used (a cursor drawn from a hot spot at the edge could reach over the bar).
+  const DOMAIN = !!document.getElementById("trust") && !document.getElementById("trust").classList.contains("nodomain");
+  const CUR_MAX = 64, CUR_EDGE = 64;
+  let curTokens = 60, curAt = performance.now();
+  function curAllow() {
+    const n = performance.now(); curTokens = Math.min(60, curTokens + (n - curAt) * 0.03); curAt = n;
+    if (curTokens < 1) { hxc.cursorDropped = (hxc.cursorDropped || 0) + 1; return false; }
+    curTokens -= 1; return true;
+  }
+  function plainCursor() { hxc.cursorImg = null; hxc.cursor = null; video.style.cursor = "default"; if (hxc.onCursorShape) hxc.onCursorShape(); }
   function cursorMsg(m) {
+    if (m.t === "reset") { plainCursor(); return; }
     if (m.t === "shape") {
-      const bytes = Uint8Array.from(atob(m.bgra), (c) => c.charCodeAt(0));
+      if (!curAllow()) return;
+      const ok = Number.isInteger(m.w) && Number.isInteger(m.h) && Number.isInteger(m.hx) && Number.isInteger(m.hy)
+        && m.w > 0 && m.h > 0 && m.w <= CUR_MAX && m.h <= CUR_MAX && m.hx >= 0 && m.hx < m.w && m.hy >= 0 && m.hy < m.h
+        && typeof m.bgra === "string" && m.bgra.length <= Math.ceil(CUR_MAX * CUR_MAX * 4 / 3) * 4 + 4;
+      if (!ok) { hxc.cursorRefused = (hxc.cursorRefused || 0) + 1; plainCursor(); return; }
+      let bytes;
+      try { bytes = Uint8Array.from(atob(m.bgra), (c) => c.charCodeAt(0)); } catch (_) { plainCursor(); return; }
+      if (bytes.length !== m.w * m.h * 4) { hxc.cursorRefused = (hxc.cursorRefused || 0) + 1; plainCursor(); return; }
       const c = document.createElement("canvas"); c.width = m.w; c.height = m.h;
       const x = c.getContext("2d"), img = x.createImageData(m.w, m.h);
       for (let i = 0; i + 3 < bytes.length && i < img.data.length; i += 4) {
@@ -569,13 +603,20 @@
       x.putImageData(img, 0, 0);
       hxc.cursorImg = { url: c.toDataURL(), w: m.w, h: m.h, hx: m.hx, hy: m.hy };
       hxc.cursor = "url(" + hxc.cursorImg.url + ") " + m.hx + " " + m.hy + ", default";
-      video.style.cursor = hxc.cursor;
+      video.style.cursor = hxc.cursorNearEdge ? "default" : hxc.cursor;
       if (hxc.onCursorShape) hxc.onCursorShape();
     } else if (m.t === "pos") {
       hxc.cursorPos = { x: m.x, y: m.y, on: m.on };
-      video.style.cursor = m.on ? (hxc.cursor || "default") : "none";
+      video.style.cursor = m.on ? ((hxc.cursorNearEdge ? null : hxc.cursor) || "default") : "none";
     }
   }
+  // near the edge of the picture the guest's cursor image is not drawn
+  video.addEventListener("pointermove", (e) => {
+    const r = video.getBoundingClientRect();
+    const near = e.clientX - r.left < CUR_EDGE || e.clientY - r.top < CUR_EDGE || r.right - e.clientX < CUR_EDGE || r.bottom - e.clientY < CUR_EDGE;
+    if (near !== !!hxc.cursorNearEdge) { hxc.cursorNearEdge = near; video.style.cursor = near ? "default" : (hxc.cursor || "default"); }
+  });
+  video.addEventListener("pointerleave", () => { hxc.cursorNearEdge = false; });
 
   const quality = document.getElementById("quality");
   const qualityManual = document.getElementById("quality-manual");
@@ -599,7 +640,82 @@
     el.addEventListener("change", sendQuality);
   }
 
+  // ---- the host's questions (policy "ask") ----
+  // The sentence is built here from the host's own fields (direction, kind, summary) and the page's trust label; the preview is
+  // guest or user text, drawn as plain text in its own dashed box.
+  const askBox = document.getElementById("ask");
+  const asks = hxc.asks = [];
+  function askNotice(text, label, fn) {
+    const d = document.createElement("div"); d.className = "q"; d.textContent = text;
+    const b = document.createElement("button"); b.textContent = label;
+    b.onclick = () => { fn(); renderAsk(); };
+    askBox.replaceChildren(d, b); askBox.hidden = false;
+  }
+  function renderAsk() {
+    const a = asks[0];
+    if (!a) { askBox.hidden = true; askBox.replaceChildren(); return; }
+    const trust = document.getElementById("trust");
+    const who = trust ? ((trust.querySelector(".t-text") || {}).textContent + " (" + ((trust.querySelector(".t-name") || {}).textContent || "") + ")") : "this VM";
+    const q = document.createElement("div"); q.className = "q";
+    const verb = a.kind === "file" ? (a.dir === "out" ? "send a file to your screen" : "receive a file from your screen")
+      : (a.dir === "out" ? "copy text to your clipboard" : "paste text from your clipboard");
+    q.textContent = who + " would like to " + verb + "? " + (a.summary || "");
+    const nodes = [q];
+    if (a.preview) { const pre = document.createElement("pre"); pre.textContent = a.preview; pre.setAttribute("aria-label", "Preview, text from the guest or from you"); nodes.push(pre); }
+    const allow = document.createElement("button"); allow.textContent = "Allow this once"; allow.className = "allow";
+    const deny = document.createElement("button"); deny.textContent = "Deny"; deny.className = "deny";
+    allow.onclick = () => answerAsk(a, "allow"); deny.onclick = () => answerAsk(a, "deny");
+    nodes.push(deny, allow);
+    askBox.replaceChildren(...nodes); askBox.hidden = false;
+    askBox.onkeydown = (e) => { if (e.key === "Escape") { e.preventDefault(); answerAsk(a, "deny"); } };
+    deny.focus();
+  }
+  async function answerAsk(a, answer) {
+    const i = asks.indexOf(a); if (i >= 0) asks.splice(i, 1);
+    renderAsk();
+    try {
+      await fetch("/api/console/" + encodeURIComponent(VM) + "/hxc/asks/" + encodeURIComponent(a.id), {
+        method: "POST", credentials: "same-origin",
+        headers: Object.assign({ "Content-Type": "application/json" }, CSRF ? { "X-CSRF-Token": CSRF } : {}), body: JSON.stringify({ answer }) });
+    } catch (_) {}
+  }
+  function askMsg(m) {
+    if (typeof m.id !== "string" || !/^[0-9a-f]{8,64}$/.test(m.id) || asks.length >= 4) return;
+    asks.push({ id: m.id, dir: m.dir === "in" ? "in" : "out", kind: m.kind === "file" ? "file" : "clipboard",
+                summary: String(m.summary || "").slice(0, 200), preview: String(m.preview || "").slice(0, 200) });
+    if (asks.length === 1) renderAsk();
+    setTimeout(() => { const i = asks.findIndex((x) => x.id === m.id); if (i >= 0) { asks.splice(i, 1); renderAsk(); } }, 125000);
+  }
+  hxc.askMsg = askMsg;
+
+  // A domain's page checks every second that the host's frame is still drawn over the whole window in the colour of the label.
+  // If it is not (a style was changed, the element was removed), the picture is hidden and says so.
+  if (DOMAIN) {
+    const want = getComputedStyle(document.documentElement).getPropertyValue("--trust-bg").trim().toLowerCase();
+    const rgb = (h) => { const n = parseInt(h.replace("#", ""), 16); return "rgb(" + (n >> 16) + ", " + ((n >> 8) & 255) + ", " + (n & 255) + ")"; };
+    const watch = () => {
+      const f = document.getElementById("trust-frame"), t = document.getElementById("trust");
+      let ok = !!f && !!t && t.offsetHeight > 0;
+      if (ok) {
+        const r = f.getBoundingClientRect(), cs = getComputedStyle(f);
+        ok = r.left <= 0 && r.top <= 0 && r.right >= innerWidth && r.bottom >= innerHeight && cs.display !== "none" && cs.visibility === "visible"
+          && cs.opacity === "1" && cs.borderTopColor === rgb(want) && parseFloat(cs.borderTopWidth) >= 4;
+      }
+      video.style.visibility = ok ? "" : "hidden";
+      hxc.frameOk = ok;
+      if (!ok) { document.getElementById("msgtext").textContent = "The frame of this domain is missing: the picture is hidden."; document.getElementById("msg").classList.add("show"); }
+    };
+    setInterval(watch, 1000); hxc.frameWatch = watch;
+  }
+
   function ctlMsg(m) {
+    if (m.t === "ask") { askMsg(m); return; }
+    if (m.t === "guest-size") {
+      hxc.guestSizeRefused = m.ok === false;
+      if (m.ok === false) { hintEl.textContent = "The guest switched to a picture size the host will not show (" + m.width + "x" + m.height + "). The last picture is kept."; hintEl.hidden = false; }
+      else if (hintEl.textContent.startsWith("The guest switched")) hintEl.hidden = true;
+      return;
+    }
     if (m.t === "hello") {
       hxc.hello = m; hxc.codec = m.codec;
       const restoreQuality = quality.hidden && m.quality && qualityMode.value === "manual";
@@ -654,7 +770,7 @@
     } else if (m.t === "resize_unavailable") {
       hxc.resizeUnavailable = m.reason;
     } else if (m.t === "denied") {
-      hxc.denied.push(m); statusEl.textContent += " - " + (m.what || "input") + " needs " + m.privilege;
+      hxc.denied.push(m); statusEl.textContent += " - " + (m.what || "input") + (m.why === "policy" ? " blocked by the policy of this domain" : " needs " + m.privilege);
     } else if (m.t === "disabled") {
       hintEl.textContent = "The display of this VM is turned off."; hintEl.hidden = false;
     } else if (m.t === "error") {
@@ -1438,6 +1554,7 @@
     F.transfers[id] = t; xferRow(t);
     return new Promise((resolve, reject) => {
       t.resolve = resolve; t.reject = reject;
+      t.waiting = false;
       if (!fsend({ t: "put", id, path: dir === undefined ? F.path : dir, name: t.name, size: t.size })) finish(t, "not connected");
       else pumpUploads();
     });
@@ -1446,7 +1563,7 @@
     const c = ch.files;
     if (!c || c.readyState !== "open") return;
     for (const t of Object.values(F.transfers)) {
-      if (!t.up || t.reading) continue;
+      if (!t.up || t.reading || t.waiting) continue;
       while (t.sent < t.size && t.sent - t.acked < FWIN && c.bufferedAmount < 4 * FCHUNK && F.transfers[t.id]) {
         t.reading = true;
         const end = Math.min(t.size, t.sent + FCHUNK);
@@ -1511,6 +1628,11 @@
       if (!t) { fsend({ t: "cancel", id: m.id }); return; }
       t.size = m.size; t.name = m.name || t.name; t.mime = m.mime; xferRow(t);
       if (m.size === 0) { fsend({ t: "status", id: m.id, bytes: 0, done: true }); completeIn(t); }
+    } else if (m.t === "status" && t && m.ask) {
+      // held by the host: nothing is sent until the owner has answered
+      t.waiting = true; if (t.row) { xferRow(t); t.pct.textContent = "waiting for your answer"; }
+    } else if (m.t === "status" && t && m.go) {
+      t.waiting = false; pumpUploads();
     } else if (m.t === "status" && t) {
       if (m.error) { finish(t, m.error); return; }
       if (t.up) { t.acked = Math.max(t.acked, m.bytes || 0); if (m.done) { t.path = m.path; t.acked = t.size; finish(t); if (!fileEls.panel.hidden) listDir(F.path); } else { xferRow(t); pumpUploads(); } }
