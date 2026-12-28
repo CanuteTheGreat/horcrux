@@ -1,0 +1,30 @@
+#!/bin/sh
+# horcrux-handover-test NIC [VLAN]: the rehearsal BEFORE the card is moved. Changes nothing on the host's own address, route or NIC.
+# It puts a second, throw-away interface (a macvlan with its OWN MAC, on the same VLAN the network VM's uplink will use) next to the host's
+# live NIC and asks the questions the network VM will have to answer: link, DHCP (or the same static gateway), the gateway, (not a name, see the end).
+# Exit 0 only when every answer was yes. Otherwise ONE plain reason on stdout and exit 1; nothing was moved.
+#   reasons: no-such-nic | no-link | no-dhcp | gateway-unreachable  | cannot-rehearse
+# Env: HT_GW + HT_ADDR (static test instead of DHCP), HT_WAIT (seconds, default 20).
+nic=$1; vlan=$2; wait=${HT_WAIT:-20}; probe=hxprobe0
+[ -d "/sys/class/net/$nic" ] || { echo no-such-nic; exit 1; }
+[ "$(cat /sys/class/net/$nic/carrier 2>/dev/null)" = 1 ] || { echo no-link; exit 1; }
+cleanup() { ip link del "$probe" 2>/dev/null; [ -n "$vlan" ] && ip link del "$nic.$vlan.hxp" 2>/dev/null; rm -f /run/hxprobe.lease; }
+trap cleanup EXIT INT TERM
+cleanup
+parent=$nic
+if [ -n "$vlan" ]; then ip link add link "$nic" name "$nic.$vlan.hxp" type vlan id "$vlan" || { echo cannot-rehearse; exit 1; }; ip link set "$nic.$vlan.hxp" up; parent=$nic.$vlan.hxp; fi
+ip link add link "$parent" name "$probe" type macvlan mode private 2>/dev/null || ip link add link "$parent" name "$probe" type macvlan || { echo cannot-rehearse; exit 1; }
+ip link set "$probe" up
+if [ -n "$HT_GW" ]; then
+	gw=$HT_GW; ip addr add "${HT_ADDR:?static test needs HT_ADDR}" dev "$probe"
+else
+	if command -v udhcpc >/dev/null; then udhcpc -i "$probe" -n -q -t 4 -T 3 -s /usr/share/udhcpc/hxprobe.script >/dev/null 2>&1 || true
+	else timeout "$wait" dhclient -1 -lf /run/hxprobe.lease "$probe" >/dev/null 2>&1 || true; fi
+	ip -4 -o addr show dev "$probe" | grep -q inet || { echo no-dhcp; exit 1; }
+	gw=$(ip -4 route show default dev "$probe" | awk '{print $3; exit}')
+	[ -n "$gw" ] || gw=$(ip -4 route show dev "$probe" | awk '/via/ {print $3; exit}')
+	[ -n "$gw" ] || gw=$(sed -n 's/.*option routers \([0-9.]*\).*/\1/p' /run/hxprobe.lease 2>/dev/null | tail -1)
+fi
+[ -n "$gw" ] && ping -I "$probe" -c 2 -W 3 "$gw" >/dev/null 2>&1 || { echo gateway-unreachable; exit 1; }
+# DNS is NOT rehearsed: a lookup from here would use the host's own resolver over the host's own NIC and prove nothing about the new path
+echo ok

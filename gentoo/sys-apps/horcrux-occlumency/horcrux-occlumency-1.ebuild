@@ -32,7 +32,7 @@ src_install() {
 	exeinto /usr/libexec/horcrux-occlumency
 	doexe "${FILESDIR}"/vfio-claim
 	newexe "${FILESDIR}"/horcrux-occlumency-boot boot
-	doexe "${FILESDIR}"/horcrux-handover
+	doexe "${FILESDIR}"/horcrux-handover "${FILESDIR}"/horcrux-handover-test
 	dosym ../libexec/horcrux-occlumency/horcrux-handover /usr/sbin/horcrux-handover
 
 	exeinto /usr/lib/dracut/modules.d/90horcrux-vfio
