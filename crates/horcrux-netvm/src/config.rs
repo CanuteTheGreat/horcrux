@@ -46,6 +46,11 @@ pub struct Netvm {
     pub nics: Vec<String>,
     #[serde(default = "d_zones")]
     pub zones: Vec<String>,
+    /// A zone (one of `zones`) that is the way INTO the host: the host's own address lives on its bridge (10.99.<n>.2, n = the zone's position),
+    /// the net VM forwards the uplink's tcp 22 and 8006 to it, and the host answers only those two ports and ping there. Set by the
+    /// migration when it moves the network card (the owner's new path to the machine); empty on a host that keeps its own network.
+    #[serde(default)]
+    pub admin_zone: Option<String>,
     #[serde(default = "d_mem")]
     pub mem_mb: u32,
     #[serde(default = "d_cpus")]
@@ -235,6 +240,11 @@ impl Config {
                 return Err(format!("zone {z:?} listed twice"));
             }
         }
+        if let Some(a) = &n.admin_zone {
+            if !n.zones.contains(a) {
+                return Err(format!("netvm.admin_zone {a:?} must be one of netvm.zones"));
+            }
+        }
         // the netvm has one virtio NIC per zone plus the uplinks: PCI slots are limited
         if n.nics.len() > 4 {
             return Err("netvm.nics: at most 4 uplink cards".into());
@@ -292,6 +302,15 @@ pub fn is_pci_addr(a: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_admin_zone_must_be_one_of_the_zones() {
+        assert!(
+            Config::parse("[netvm]\nzones=[\"admin\",\"work\"]\nadmin_zone=\"admin\"\n").is_ok()
+        );
+        assert!(Config::parse("[netvm]\nzones=[\"work\"]\nadmin_zone=\"admin\"\n").is_err());
+        assert_eq!(Config::parse("").unwrap().netvm.admin_zone, None);
+    }
 
     #[test]
     fn defaults_are_a_disabled_netvm() {

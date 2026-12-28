@@ -122,6 +122,15 @@ pub struct Counts {
     pub guest_digest: String,
 }
 
+/// The network card this migration handed to the network VM and the owner confirmed from the new path (absent: the card is still the host's).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CardMove {
+    pub nic: String,
+    #[serde(default)]
+    pub vlan: Option<u16>,
+    pub kept_at: u64,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Manifest {
     pub schema_version: u32,
@@ -138,6 +147,8 @@ pub struct Manifest {
     pub guests: Vec<MGuest>,
     #[serde(default)]
     pub notes: Vec<String>,
+    #[serde(default)]
+    pub card: Option<CardMove>,
 }
 
 impl Counts {

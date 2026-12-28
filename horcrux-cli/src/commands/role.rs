@@ -91,6 +91,16 @@ pub enum MigrateCommands {
         /// Keep this guest an ordinary server workload (not adopted)
         #[arg(long = "keep-server")]
         keep_server: Vec<String>,
+        /// Also hand this network card (PCI address, e.g. 0000:00:19.0) to the network VM. Rehearsed first; you must confirm from the new path
+        /// (`horcrux-handover confirm`) or the card goes back by itself, also after a power cut. Needs the network VM image installed.
+        #[arg(long = "move-card")]
+        move_card: Option<String>,
+        /// The card's network is a tagged VLAN
+        #[arg(long)]
+        vlan: Option<u16>,
+        /// Seconds you have to confirm from the new path (at least 60)
+        #[arg(long = "confirm-within", default_value_t = 300)]
+        confirm_within: u64,
         #[command(flatten)]
         opts: RoleOpts,
     },
@@ -342,9 +352,25 @@ fn migrate(cmd: &MigrateCommands) -> Result<()> {
         MigrateCommands::Start {
             label,
             keep_server,
+            move_card,
+            vlan,
+            confirm_within,
             opts,
         } => {
             let p = Probe::real();
+            let card = match move_card {
+                Some(nic) => {
+                    if *confirm_within < 60 {
+                        bail!("--confirm-within under 60 s leaves no time to log in");
+                    }
+                    Some(horcrux_convert::migrate::adapter::CardRequest {
+                        nic: nic.clone(),
+                        vlan: *vlan,
+                        confirm_secs: *confirm_within,
+                    })
+                }
+                None => None,
+            };
             let cfg = config_from(opts, &p)?;
             let (e, inv_choices) = {
                 let db = gather::SqliteDb {
@@ -356,7 +382,8 @@ fn migrate(cmd: &MigrateCommands) -> Result<()> {
                 let ch =
                     manifest::choices(&inv, label, keep_server).map_err(|e| anyhow::anyhow!(e))?;
                 (
-                    Migrate::new("/", Sh, db, ManifestOnly, inv, ch.clone(), cfg),
+                    Migrate::new("/", Sh, db, ManifestOnly, inv, ch.clone(), cfg)
+                        .with_card(card.clone()),
                     ch,
                 )
             };
@@ -376,6 +403,9 @@ fn migrate(cmd: &MigrateCommands) -> Result<()> {
                 &dir.join("choices.json"),
                 &serde_json::to_vec_pretty(&inv_choices)?,
             )?;
+            if let Some(c) = &card {
+                state::write_atomic(&dir.join("card.json"), &serde_json::to_vec_pretty(c)?)?;
+            }
             finish(eng.apply(&r.id), &r.id)
         }
         MigrateCommands::Resume { id } => {
@@ -497,9 +527,13 @@ fn migrate_engine(id: &str, need_choices: bool) -> Result<MigrateEngine> {
         },
         &p,
     )?;
+    // the card request was saved with the run too: without it the resumed run would not know it has a stage left
+    let card = std::fs::read_to_string(state::dir_for(&state_dir(&p), id).join("card.json"))
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok());
     Ok(Engine::new(
         state_dir(&p),
-        Migrate::new("/", Sh, db, ManifestOnly, inv, ch, cfg),
+        Migrate::new("/", Sh, db, ManifestOnly, inv, ch, cfg).with_card(card),
         p,
     ))
 }

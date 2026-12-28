@@ -1,30 +1,73 @@
 #!/bin/sh
 # horcrux-handover-test NIC [VLAN]: the rehearsal BEFORE the card is moved. Changes nothing on the host's own address, route or NIC.
-# It puts a second, throw-away interface (a macvlan with its OWN MAC, on the same VLAN the network VM's uplink will use) next to the host's
-# live NIC and asks the questions the network VM will have to answer: link, DHCP (or the same static gateway), the gateway, (not a name, see the end).
+# It puts a second, throw-away interface (a macvlan with its OWN MAC, or a VLAN device with a made-up MAC, on the same VLAN the network VM's
+# uplink will use) next to the host's live NIC and asks the questions the network VM will have to answer: link, DHCP (or the same static gateway),
+# the gateway, and a DNS name (asked of the resolver the DHCP answer named, FROM the probe's own address, so it travels the new path and not the host's NIC).
+# The probe lives in a network namespace of its own: the host's own DHCP daemon (dhcpcd) and resolver never see it, so nothing is configured on the host.
 # Exit 0 only when every answer was yes. Otherwise ONE plain reason on stdout and exit 1; nothing was moved.
-#   reasons: no-such-nic | no-link | no-dhcp | gateway-unreachable  | cannot-rehearse
-# Env: HT_GW + HT_ADDR (static test instead of DHCP), HT_WAIT (seconds, default 20).
-nic=$1; vlan=$2; wait=${HT_WAIT:-20}; probe=hxprobe0
+#   reasons: no-such-nic | no-link | no-dhcp | gateway-unreachable | no-dns | cannot-rehearse
+# Env: HT_GW + HT_ADDR (static test instead of DHCP; HT_DNS names the resolver), HT_WAIT (seconds, default 20), HT_DNS_NAME (default gentoo.org: ANY
+# well-formed answer, even NXDOMAIN, proves the resolver answers; the test needs no internet beyond that resolver), HT_NO_DNS=1 (skip, for a LAN that has no resolver).
+nic=$1; vlan=$2; wait=${HT_WAIT:-20}; ns=hxprobe; dev=hxp0
 [ -d "/sys/class/net/$nic" ] || { echo no-such-nic; exit 1; }
 [ "$(cat /sys/class/net/$nic/carrier 2>/dev/null)" = 1 ] || { echo no-link; exit 1; }
-cleanup() { ip link del "$probe" 2>/dev/null; [ -n "$vlan" ] && ip link del "$nic.$vlan.hxp" 2>/dev/null; rm -f /run/hxprobe.lease; }
+cleanup() { ip netns del "$ns" 2>/dev/null; rm -f /run/hxprobe.info; }
 trap cleanup EXIT INT TERM
 cleanup
-parent=$nic
-if [ -n "$vlan" ]; then ip link add link "$nic" name "$nic.$vlan.hxp" type vlan id "$vlan" || { echo cannot-rehearse; exit 1; }; ip link set "$nic.$vlan.hxp" up; parent=$nic.$vlan.hxp; fi
-ip link add link "$parent" name "$probe" type macvlan mode private 2>/dev/null || ip link add link "$parent" name "$probe" type macvlan || { echo cannot-rehearse; exit 1; }
-ip link set "$probe" up
-if [ -n "$HT_GW" ]; then
-	gw=$HT_GW; ip addr add "${HT_ADDR:?static test needs HT_ADDR}" dev "$probe"
+ip netns add "$ns" || { echo cannot-rehearse; exit 1; }
+if [ -n "$vlan" ]; then
+	ip link add link "$nic" name "$dev" netns "$ns" type vlan id "$vlan" || { echo cannot-rehearse; exit 1; }
+	# a VLAN device inherits the card's MAC: the probe must not look like the host (made-up, locally administered)
+	ip -n "$ns" link set "$dev" address "02:48:58:$(od -An -N3 -tx1 /dev/urandom | tr -s ' ' ':' | sed 's/^://')" || { echo cannot-rehearse; exit 1; }
 else
-	if command -v udhcpc >/dev/null; then udhcpc -i "$probe" -n -q -t 4 -T 3 -s /usr/share/udhcpc/hxprobe.script >/dev/null 2>&1 || true
-	else timeout "$wait" dhclient -1 -lf /run/hxprobe.lease "$probe" >/dev/null 2>&1 || true; fi
-	ip -4 -o addr show dev "$probe" | grep -q inet || { echo no-dhcp; exit 1; }
-	gw=$(ip -4 route show default dev "$probe" | awk '{print $3; exit}')
-	[ -n "$gw" ] || gw=$(ip -4 route show dev "$probe" | awk '/via/ {print $3; exit}')
-	[ -n "$gw" ] || gw=$(sed -n 's/.*option routers \([0-9.]*\).*/\1/p' /run/hxprobe.lease 2>/dev/null | tail -1)
+	ip link add link "$nic" name "$dev" netns "$ns" type macvlan mode private 2>/dev/null || ip link add link "$nic" name "$dev" netns "$ns" type macvlan || { echo cannot-rehearse; exit 1; }
 fi
-[ -n "$gw" ] && ping -I "$probe" -c 2 -W 3 "$gw" >/dev/null 2>&1 || { echo gateway-unreachable; exit 1; }
-# DNS is NOT rehearsed: a lookup from here would use the host's own resolver over the host's own NIC and prove nothing about the new path
+ip -n "$ns" link set lo up; ip -n "$ns" link set "$dev" up
+inns() { ip netns exec "$ns" "$@"; }
+if [ -n "$HT_GW" ]; then
+	gw=$HT_GW; dns=$HT_DNS; ip -n "$ns" addr add "${HT_ADDR:?static test needs HT_ADDR}" dev "$dev"
+else
+	if command -v dhcpcd >/dev/null; then
+		# -T: ask, print what was offered, configure nothing
+		inns timeout "$wait" dhcpcd -4 -T -t "$((wait - 2))" "$dev" > /run/hxprobe.info 2>/dev/null
+		ip=$(sed -n "s/^new_ip_address=['\"]\{0,1\}\([0-9.]*\).*/\1/p" /run/hxprobe.info | tail -1)
+		cidr=$(sed -n "s/^new_subnet_cidr=['\"]\{0,1\}\([0-9]*\).*/\1/p" /run/hxprobe.info | tail -1)
+		gw=$(sed -n "s/^new_routers=['\"]\{0,1\}\([0-9.]*\).*/\1/p" /run/hxprobe.info | tail -1)
+		dns=$(sed -n "s/^new_domain_name_servers=['\"]\{0,1\}\([0-9.]*\).*/\1/p" /run/hxprobe.info | tail -1)
+		[ -n "$ip" ] || { echo no-dhcp; exit 1; }
+		ip -n "$ns" addr add "$ip/${cidr:-24}" dev "$dev"
+	else
+		cat > /run/hxprobe.script <<'EOS'
+#!/bin/sh
+case "$1" in bound|renew)
+	ip addr flush dev "$interface"; ip addr add "$ip/${mask:-24}" dev "$interface"
+	printf 'gw=%s\ndns=%s\n' "${router%% *}" "${dns%% *}" > /run/hxprobe.info ;;
+esac
+exit 0
+EOS
+		chmod 755 /run/hxprobe.script
+		inns udhcpc -i "$dev" -n -q -t 4 -T 3 -s /run/hxprobe.script >/dev/null 2>&1 || true
+		ip -n "$ns" -4 -o addr show dev "$dev" | grep -q inet || { rm -f /run/hxprobe.script; echo no-dhcp; exit 1; }
+		gw=$(sed -n 's/^gw=//p' /run/hxprobe.info); dns=$(sed -n 's/^dns=//p' /run/hxprobe.info); rm -f /run/hxprobe.script
+	fi
+fi
+[ -n "$gw" ] && inns ping -c 2 -W 3 "$gw" >/dev/null 2>&1 || { echo gateway-unreachable; exit 1; }
+if [ -z "$HT_NO_DNS" ]; then
+	[ -n "$dns" ] || { echo no-dns; exit 1; }
+	src=$(ip -n "$ns" -4 -o addr show dev "$dev" | awk '{sub("/.*","",$4); print $4; exit}')
+	inns python3 - "$src" "$dns" "${HT_DNS_NAME:-gentoo.org}" <<'EOP' || { echo no-dns; exit 1; }
+import socket, struct, sys
+src, dns, name = sys.argv[1:4]
+q = struct.pack(">HHHHHH", 0x4858, 0x0100, 1, 0, 0, 0) + b"".join(bytes([len(x)]) + x.encode() for x in name.split(".")) + b"\0" + struct.pack(">HH", 1, 1)
+s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.settimeout(3); s.bind((src, 0))
+for _ in range(3):
+    try:
+        s.sendto(q, (dns, 53)); a, _ = s.recvfrom(2048)
+        if len(a) >= 12 and a[:2] == q[:2] and a[2] & 0x80: sys.exit(0)
+    except OSError: pass
+sys.exit(1)
+EOP
+fi
+# what the network VM will meet, for the move to check the new path against (the gateway)
+printf 'gw=%s\ndns=%s\n' "$gw" "$dns" > /run/hxprobe.last
 echo ok

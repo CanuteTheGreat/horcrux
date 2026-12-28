@@ -8,6 +8,10 @@ mkdir -p /run/horcrux
 rm -f /run/horcrux/occlumency-degraded
 # the way back first: a pending hand-over whose deadline passed, or the boot menu entry "no network VM", gives the card back before anything else
 [ -x /usr/libexec/horcrux-occlumency/horcrux-handover ] && /usr/libexec/horcrux-occlumency/horcrux-handover check
+# a hand-over the owner confirmed stays after a reboot: the card is claimed again before anything can use it
+if [ -r "$LIST" ] && [ -x /usr/libexec/horcrux-occlumency/horcrux-handover ] && [ "$(/usr/libexec/horcrux-occlumency/horcrux-handover status)" = confirmed ]; then
+	/usr/libexec/horcrux-occlumency/vfio-claim "$LIST" || echo "horcrux-occlumency: the confirmed card could not be claimed again" >&2
+fi
 [ -r "$ROLE" ] && grep -Eq '^role[[:space:]]*=[[:space:]]*"occlumency"' "$ROLE" || exit 0   # role is not occlumency: nothing to do
 [ -r "$LIST" ] || { echo "role is occlumency but $LIST is missing: run 'horcrux role apply'" >&2; exit 0; }
 # host hardening sysctl (role on only; a role-off host never reads this file)
