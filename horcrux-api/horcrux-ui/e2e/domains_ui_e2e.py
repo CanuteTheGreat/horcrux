@@ -141,6 +141,16 @@ def run(browser, scheme, width, state):
     work.locator("summary", has_text="Change label").click()
     work.locator(".dom-lab-trust").select_option("yellow")
     work.locator(".dom-lab-text").fill("WORK 2")
+    # a refresh (also the reload that follows every action) must not close the open form, drop the typed text or the focus.
+    # Click through script so the keyboard focus stays in the field; wait for the answer of the list request, not for a clock.
+    work.locator(".dom-lab-text").focus()
+    with page.expect_response(lambda r: r.url.endswith("/api/domains/templates")):
+        page.evaluate("document.getElementById('dom-refresh').click()")
+    page.evaluate("new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))")  # the redraw has run
+    assert work.locator("details.dom-label-edit").evaluate("e => e.open"), "refresh closed the open label form"
+    assert work.locator(".dom-lab-text").input_value() == "WORK 2", "refresh dropped the typed text"
+    assert work.locator(".dom-lab-trust").input_value() == "yellow", "refresh reset the chosen colour"
+    assert work.locator(".dom-lab-text").evaluate("e => e === document.activeElement"), "refresh took the focus out of the field"
     work.locator("button", has_text="Save label").click()
     expect(page.locator("#dom-notice")).to_contain_text("Label saved", timeout=30000)
     assert state["labels"][-1] == {"trust": "yellow", "text": "WORK 2"}, state["labels"]
