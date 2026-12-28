@@ -271,6 +271,8 @@ async fn the_ask_route_refuses_everybody_but_the_owner_of_the_domain() {
         assert_eq!(s, 200, "{v}");
         keys.push((name, v["key"].as_str().unwrap().to_string()));
     }
+    let (bs, bv) = api.post("/console/doma/hxc/asks/0123abcd", json!({"answer": "allow"})).await;
+    println!("admin baseline: {bs} {bv}");
     let c = srv.client();
     let mut got = vec![];
     for (name, key) in &keys {
@@ -281,7 +283,10 @@ async fn the_ask_route_refuses_everybody_but_the_owner_of_the_domain() {
             .send()
             .await
             .unwrap();
-        got.push((*name, r.status().as_u16()));
+        let st = r.status().as_u16();
+        let body = r.text().await.unwrap_or_default();
+        println!("ask answer by {name}: {st} {body}");
+        got.push((*name, st));
     }
     for (name, st) in &got {
         if *name == "owner" {
