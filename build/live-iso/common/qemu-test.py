@@ -3053,7 +3053,10 @@ sync
         upd = ["emerge", "--update", "--newuse", "--changed-use", "--deep", "--with-bdeps=n", "--usepkgonly", "--rebuilt-binaries=n", "--getbinpkg", "--binpkg-respect-use=y", "--quiet-build=y", "--ask=n", "--color=n", "@world"]
         if st not in ("updated", "current"):
             # the first online boot of an image without the installer stage: configuration packages first, then @world, binary only
-            cfg = "for p in sys-apps/horcrux-repo-config sys-apps/horcrux-core sys-apps/horcrux-autoupdate; do portageq has_version / $p && emerge --oneshot --update --usepkgonly --getbinpkg --quiet-build=y --ask=n --color=n $p; done; "
+            # an image older than the horcrux-release fix (ebuild pkg_postinst drops baselayout's claim on /usr/lib/os-release) still carries that claim, and the
+            # baselayout merge of the update then deletes the file horcrux-release owns (run 65285): do what the fixed package does, before the update
+            un = "for c in /var/db/pkg/sys-apps/baselayout-*/CONTENTS; do [ -f $c ] && grep -q '^obj /usr/lib/os-release ' /var/db/pkg/sys-apps/horcrux-release-*/CONTENTS 2>/dev/null && sed -i '\\#^obj /usr/lib/os-release #d' $c; done; "
+            cfg = un + "for p in sys-apps/horcrux-repo-config sys-apps/horcrux-core sys-apps/horcrux-autoupdate; do portageq has_version / $p && emerge --oneshot --update --usepkgonly --getbinpkg --quiet-build=y --ask=n --color=n $p; done; "
             G("rm -f /var/tmp/pf-fallback.done; nohup sh -c '(emerge-webrsync -q || true); " + cfg + " ".join(upd) + " > /var/tmp/pf-fallback.log 2>&1; echo $? > /var/tmp/pf-fallback.done' >/dev/null 2>&1 &", 60)
             out = ""; rc = 255
             for _ in range(int(T(3600)) // 20):         # an updated openssh restarts sshd: poll with fresh sessions, tolerate a dropped one

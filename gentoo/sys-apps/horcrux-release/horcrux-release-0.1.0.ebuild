@@ -62,6 +62,13 @@ src_install() {
 
 pkg_postinst() {
 	rm -f "${EROOT}"/usr/lib/os-release.baselayout
+	# An image or system whose baselayout was merged BEFORE this package still lists /usr/lib/os-release in baselayout's database entry; the next
+	# baselayout merge then deletes the file this package installs (fresh-install run 65285: "CONTENTS-MISSING /usr/lib/os-release" after the
+	# first update). The package.env mask only stops a NEW baselayout from installing its copy, it does not remove the old claim. Drop the claim.
+	local c
+	for c in "${EROOT}"/var/db/pkg/sys-apps/baselayout-*/CONTENTS; do
+		[[ -f ${c} ]] && sed -i '\#^obj /usr/lib/os-release #d' "${c}"
+	done
 }
 
 pkg_postrm() {

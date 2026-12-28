@@ -91,6 +91,24 @@ class OsRelease(unittest.TestCase):
         self.assertIn("INSTALL_MASK=\"/usr/lib/os-release\"", open(os.path.join(PKG, "files", "horcrux-baselayout.conf")).read())
         self.assertIn("sys-apps/baselayout horcrux-baselayout.conf", open(os.path.join(PKG, "files", "package.env")).read())
 
+    def test_postinst_drops_baselayouts_claim_on_the_file(self):
+        """run 65285: a baselayout merged before horcrux-release still lists /usr/lib/os-release; its next merge deleted the file"""
+        import re
+        import subprocess
+        import tempfile
+        e = open(os.path.join(PKG, "horcrux-release-0.1.0.ebuild")).read()
+        post = re.search(r"(?ms)^pkg_postinst\(\) \{.*?^\}", e).group(0)
+        with tempfile.TemporaryDirectory() as d:
+            db = os.path.join(d, "var/db/pkg/sys-apps/baselayout-2.18-r1")
+            os.makedirs(db)
+            open(os.path.join(db, "CONTENTS"), "w").write("dir /usr\nobj /usr/lib/os-release 1a2b 1 \nobj /usr/lib/other 1a2b 1\nsym /etc/os-release -> ../usr/lib/os-release 1\n")
+            r = subprocess.run(["bash", "-c", post + "\npkg_postinst"], env=dict(os.environ, EROOT=d), capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            c = open(os.path.join(db, "CONTENTS")).read()
+            self.assertNotIn("obj /usr/lib/os-release ", c)
+            self.assertIn("obj /usr/lib/other", c)
+            self.assertIn("sym /etc/os-release", c)
+
     def test_newest_horcrux_bin_has_its_release(self):
         import importlib.util
         sp = importlib.util.spec_from_file_location("relkit", os.path.join(REPO, "ci", "relkit.py"))
