@@ -42,14 +42,18 @@ PROJECTS = {
                      dbfiles=["/var/lib/patronus/config.db"], dbuser="patronus", logdirs=["/var/log/patronus"]),
 }
 def installer_profile():
-    """The project's installer profile (project/overlay/etc/live-installer/profile.toml of this tree): the screens the text flow meets."""
+    """The project's installer profile (project/overlay/etc/live-installer/profile.toml of this tree): the screens the text flow meets.
+    A profile that cannot be read is an ERROR, never `{}`: the key walk then silently leaves out the optional screens (Patronus' bonds/VLANs page) and
+    types every following key into the wrong screen, so the guided install is never confirmed and nothing is written (found 2026-12-27: a harness started
+    from a copy of common/ without project/ looked like "the arm64 guided install never writes the disk")."""
     f = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "project", "overlay", "etc", "live-installer", "profile.toml")
     try:
         import tomllib
         with open(f, "rb") as fh:
             return tomllib.load(fh)
-    except (OSError, ImportError, ValueError):
-        return {}
+    except (OSError, ImportError, ValueError) as e:
+        raise SystemExit(f"[FAIL] installer-profile cannot read {os.path.normpath(f)} ({e}): run qemu-test.py from a full checkout "
+                         "(common/ next to project/) with python >= 3.11; the walk of the guided installer depends on it")
 
 
 PW = "Kx9!mQv2-tle-77Zp"          # >= 12 chars, mixed: passes the installer's strength rules
@@ -1392,6 +1396,8 @@ class Runner:
         if a.mode == "uefi":
             pflash_vars(nvars)
         self.tpm_proc = self.tpm_proc2 = None
+        if a.flow in ("tui", "tui-vga", "gui"):
+            installer_profile()                                 # fail at once, not hours later, when the walk of the guided installer cannot know its screens
         self.tpm_ctrl = None
         if a.tpm == "swtpm":
             self.tpm_ctrl = self.start_swtpm("tpm")
@@ -1768,9 +1774,23 @@ class Runner:
         self.screens(vm, kb, wait)
         time.sleep(20)
         vm.shot("08-installing")
-        t = time.time()
-        while vm.alive() and time.time() - t < T(1700):
-            time.sleep(20)
+        # The install itself is a PROGRESS wait: no total time (a loaded TCG host needs 15..25 min, run 63536: 1475 s). It ends when the target is written
+        # and idle (the finish screen), when QEMU exits, or when nothing moves for a whole window: the screen did not change AND the target disk was not
+        # written. That is what a walk that never reached the confirmation looks like (the installer waits at some screen, the CPU of a TCG guest
+        # still spins, so the CPU is no sign of life here); it then fails naming the last screen instead of waiting an hour for nothing.
+        t, win = time.time(), boot_window()
+        last_move, last_hash, last_disk, shown = time.time(), None, None, 0
+        while vm.alive():
+            time.sleep(10)
+            try:
+                st_ = os.stat(self.disk)
+                disk = (st_.st_blocks, st_.st_mtime)
+            except OSError:
+                disk = None
+            g = vm.grab()
+            h = hash(g) if g else None
+            if h != last_hash or disk != last_disk:
+                last_move, last_hash, last_disk = time.time(), h, disk
             if time.time() - t > 120 and self.disk_idle():
                 vm.shot("09-finished")
                 self.finished_vga = True
@@ -1782,6 +1802,16 @@ class Runner:
                     rebooted_itself = not vm.alive()
                     self.step("vga-reboot-key", rebooted_itself, f"VM already exited before the Reboot key ({e})" if rebooted_itself else f"QMP refused but QEMU is alive: {e}")
                 break
+            if time.time() - last_move > win:
+                vm.shot("09-no-progress")
+                written = (last_disk[0] * 512) // 1_000_000 if last_disk else 0
+                self.step("vga-installer-progress", False,
+                          f"nothing moved for {int(time.time() - last_move)} s (same screen, target disk untouched since then, {written} MB written): "
+                          f"the installer is waiting at a screen, i.e. the key walk did not reach the install confirmation; see 09-no-progress.png")
+                return
+            if time.time() - t > 600 * (shown + 1):
+                shown += 1
+                print(f"[vga-install] {int(time.time() - t)} s, {int(((last_disk or (0, 0))[0] * 512) / 1e6)} MB written, last change {int(time.time() - last_move)} s ago", flush=True)
         self.step("vga-installer-finished", self.finished_vga, "finish screen reached (target disk written and idle), Reboot pressed")
 
     # ---- graphical installer (virtio-gpu): keyboard through QMP, assertions through AT-SPI + the status file
