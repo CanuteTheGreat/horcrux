@@ -1,0 +1,18 @@
+#!/sbin/openrc-run
+# Horcrux privileged helper: typed, checked operations (VM start/stop, ACLs, taps, bridges, nftables) for the unprivileged API.
+# Root, by design: it is the one place that does what the account horcrux may not. Policy: /etc/horcrux/helper/policy.toml.
+description="Horcrux privileged helper"
+command=/usr/bin/horcrux-helperd
+command_args="--policy /etc/horcrux/helper/policy.toml"
+supervisor=supervise-daemon
+respawn_delay=1
+respawn_max=0
+pidfile=/run/horcrux-helper.pid
+output_log=/var/log/horcrux/horcrux-helper.log
+error_log=/var/log/horcrux/horcrux-helper.log
+rc_ulimit="-n 4096"
+depend() { need localmount; use logger; before horcrux; }
+start_pre() {
+	checkpath -d -m 0755 /var/log/horcrux
+	checkpath -d -m 0750 /run/horcrux-helper
+}
