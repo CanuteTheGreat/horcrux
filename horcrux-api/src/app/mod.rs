@@ -480,6 +480,8 @@ pub async fn run() -> anyhow::Result<()> {
 
     // Occlumency policy between domains: starts nothing unless the host role is occlumency
     api::occlumency_policy::spawn(state.clone());
+    #[cfg(feature = "qemu")]
+    api::hx_console_ask::spawn(state.clone());
 
     // NAS snapshot policies and replication tasks run on their cron schedule
     #[cfg(feature = "nas")]

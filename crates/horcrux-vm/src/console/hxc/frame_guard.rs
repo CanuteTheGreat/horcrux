@@ -5,7 +5,7 @@
 //! that frame: the cursor image, the picture size, and the rate of messages. And it holds the gate for clipboard and files
 //! between the owner's screen ("desktop") and a domain: the decision comes from the policy engine (`desktop` party), never
 //! from the viewer page.
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, RwLock};
 use std::time::Instant;
 
 /// Largest cursor image a domain's guest may show (pixels per side). Real cursors are 32 px, 64 px on high-DPI. A larger image
@@ -133,14 +133,16 @@ pub trait DesktopGate: Send + Sync {
     fn note(&self, vm_id: &str, dir: Dir, kind: Kind, verdict: Verdict, bytes: usize);
 }
 
-static GATE: OnceLock<Arc<dyn DesktopGate>> = OnceLock::new();
+static GATE: RwLock<Option<Arc<dyn DesktopGate>>> = RwLock::new(None);
 
-/// Installed once by the API at start. Without one nothing is gated (a host that never chose the role).
-pub fn set_gate(g: Arc<dyn DesktopGate>) {
-    let _ = GATE.set(g);
+/// Installed by the API at start (tests swap it). Without one nothing is gated (a host that never chose the role).
+pub fn set_gate(g: Option<Arc<dyn DesktopGate>>) {
+    if let Ok(mut w) = GATE.write() {
+        *w = g;
+    }
 }
-pub fn gate() -> Option<&'static Arc<dyn DesktopGate>> {
-    GATE.get()
+pub fn gate() -> Option<Arc<dyn DesktopGate>> {
+    GATE.read().ok().and_then(|g| g.clone())
 }
 
 /// Is this VM a domain (does the owner's policy govern what its viewer may copy)? False when no gate is installed.
@@ -205,6 +207,57 @@ pub fn clean_preview(s: &str) -> String {
             }
         })
         .collect()
+}
+
+/// A gate for tests of the callers: fixed verdicts for the VM `dom1`, questions answered by the test.
+#[cfg(test)]
+pub(crate) mod fake {
+    use super::*;
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+
+    /// One test at a time may hold the process-wide gate.
+    pub static LOCK: Mutex<()> = Mutex::new(());
+
+    #[derive(Default)]
+    pub struct FakeGate {
+        pub verdicts: Mutex<HashMap<(bool, &'static str), Verdict>>,
+        pub asks: Mutex<Vec<(String, AskRequest, Option<oneshot_tx::Tx>)>>,
+        pub notes: Mutex<Vec<String>>,
+    }
+    pub mod oneshot_tx {
+        pub type Tx = tokio::sync::oneshot::Sender<bool>;
+    }
+    impl FakeGate {
+        pub fn set(&self, dir: Dir, kind: Kind, v: Verdict) {
+            self.verdicts.lock().unwrap().insert((dir == Dir::Out, kind.as_str()), v);
+        }
+        /// Answer the oldest open question.
+        pub fn answer(&self, yes: bool) {
+            let mut a = self.asks.lock().unwrap();
+            if let Some(t) = a.iter_mut().find_map(|x| x.2.take()) {
+                let _ = t.send(yes);
+            }
+        }
+    }
+    impl DesktopGate for FakeGate {
+        fn verdict(&self, vm_id: &str, dir: Dir, kind: Kind) -> Option<Verdict> {
+            if vm_id != "dom1" {
+                return None;
+            }
+            Some(*self.verdicts.lock().unwrap().get(&(dir == Dir::Out, kind.as_str())).unwrap_or(&Verdict::Deny))
+        }
+        fn ask(&self, a: AskRequest) -> Result<(String, tokio::sync::oneshot::Receiver<bool>), String> {
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            let mut g = self.asks.lock().unwrap();
+            let id = format!("{:08x}", g.len() + 1);
+            g.push((id.clone(), a, Some(tx)));
+            Ok((id, rx))
+        }
+        fn note(&self, vm_id: &str, dir: Dir, kind: Kind, verdict: Verdict, bytes: usize) {
+            self.notes.lock().unwrap().push(format!("{vm_id} {dir:?} {} {verdict:?} {bytes}", kind.as_str()));
+        }
+    }
 }
 
 #[cfg(test)]

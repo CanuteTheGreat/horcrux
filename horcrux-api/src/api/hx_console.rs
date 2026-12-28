@@ -74,6 +74,10 @@ pub fn routes() -> Router<Arc<AppState>> {
             "/api/console/:vm_id/hxc/local-ticket",
             axum::routing::post(qemu::local_ticket),
         )
+        .route(
+            "/api/console/:vm_id/hxc/asks/:id",
+            axum::routing::post(crate::api::hx_console_ask::answer),
+        )
         .route("/api/console/:vm_id/hxc/sessions", get(qemu::sessions))
         .route(
             "/api/console/:vm_id/hxc/sessions/:session_id",

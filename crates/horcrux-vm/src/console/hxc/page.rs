@@ -28,9 +28,7 @@ pub fn html_with_label(
 pub fn html_unlabelled(vm_id: &str, csrf: &str) -> String {
     let bar = "<div id=\"trust\" class=\"nodomain\" role=\"status\" aria-label=\"This VM is not a domain: no trust label\" data-verified=\"false\"><span class=\"t-text\">NO DOMAIN LABEL</span><span class=\"t-colour\">grey</span><span class=\"t-name\">this VM is not a domain</span></div><div id=\"trust-frame\" aria-hidden=\"true\"></div>";
     let vars = ":root { --trust-bg: #5f6b7a; --trust-fg: #ffffff; }";
-    render(vm_id, false, csrf, None)
-        .replace("/*TRUST_VARS*/", vars)
-        .replace("<!--TRUST_BAR-->", bar)
+    render_parts(vm_id, false, csrf, (vars.to_string(), bar.to_string()))
 }
 
 pub fn sandbox_html(vm_id: &str, csrf: &str) -> String {
@@ -81,11 +79,14 @@ fn render(
     csrf: &str,
     label: Option<&horcrux_common::domain::SignedLabel>,
 ) -> String {
+    render_parts(vm_id, sandbox, csrf, label.map(trust_parts).unwrap_or_default())
+}
+
+fn render_parts(vm_id: &str, sandbox: bool, csrf: &str, (vars, bar): (String, String)) -> String {
     // JSON string literal: safe inside the <script> (no "</" sequences).
     let id = serde_json::to_string(vm_id)
         .unwrap_or_else(|_| "\"\"".into())
         .replace("</", "<\\/");
-    let (vars, bar) = label.map(trust_parts).unwrap_or_default();
     CLIENT
         .replace("/*TRUST_VARS*/", &vars)
         .replace("<!--TRUST_BAR-->", &bar)
