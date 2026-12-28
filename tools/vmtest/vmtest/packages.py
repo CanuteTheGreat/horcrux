@@ -46,11 +46,115 @@ def bring_up_to_date(m, n, timeout=3600):
         if r == 0 and o.strip():
             rc, out = o.split()[0], o
             break
-    m.check(f"{n.name}:newest-packages", rc == "0", "binary packages only: " + ((out or "no result in time")[-200:].replace("\n", " | ")))
+    full = save_log(m, n)
+    if rc == "0":
+        detail = "binary packages only, nothing compiled"
+    elif rc is None:
+        detail = f"no result in {timeout} s: the update did not finish (log: {n.name}-newest-packages.log)"
+    else:
+        # the cause first (package + why), then the last lines for the rest: the red line is read by people and by the daily summary
+        why = explain(full) or "no recognised cause"
+        detail = f"{why} [rc={rc}; full log: {n.name}-newest-packages.log] " + (out or "")[-120:].replace("\n", " | ")
+    m.check(f"{n.name}:newest-packages", rc == "0", detail)
     for unit in ("horcrux-api",):          # the daemon that was started from the image's package must run the new one
         if n.unit_active(unit):
             n.restart_unit(unit)
             n.wait_for_unit(unit, 300)
+
+
+def _last_resolution(log):
+    """the text of the LAST dependency calculation: three passes run one after the other and only the last one decides the result"""
+    i = log.rfind("Calculating dependencies")
+    return log[i:] if i >= 0 else log
+
+
+def explain(log, limit=330):
+    """Why a binary-only update stopped, in one line: the package that has no matching binary, the cause, and what pulled it in.
+
+    Causes (Portage's own words, read from the log):
+      USE      the binary of that version exists but was built with other USE ("Change USE: +X", "use flag configuration mismatch"):
+               the binhost lane builds the wrong USE for this edition
+      NO-BINARY  no binary of that package at all for this version yet ("there are no binary packages to satisfy"): the tree is ahead of the binhost
+      BLOCKED / CIRCLE / SLOT  the plan itself is impossible (a blocker, a dependency circle, two versions of one slot)
+    Returns None when the log has no recognisable reason (the caller then says so and keeps the log)."""
+    t = _last_resolution(log)
+    chain = re.findall(r'\(dependency required by "([^"]+)"', t)
+    chain = [re.sub(r"::\S+", "", c).strip() for c in chain]
+    who = ""
+    if chain:
+        top = [c for c in chain if c not in ("@world", "@selected")]
+        who = " <- ".join(top[:3]) + (" <- ..." if len(top) > 3 else "")
+        who = f"; pulled in by {who}" if who else ""
+    m = re.search(r'there are no ebuilds built with USE flags to satisfy "([^"]+)"', t)
+    if m:
+        pk = re.search(r"^- (\S+?)::\S+ \(Change USE: ([^)]*)\)", t, re.M)
+        if pk:
+            return _cut(f"USE: {pk.group(1)} has no binary with this machine's USE (the stores' build needs {pk.group(2)}); wanted as {m.group(1)}{who}", limit)
+        return _cut(f"USE: no binary with this machine's USE for {m.group(1)}{who}", limit)
+    m = re.search(r'All binary packages that could satisfy "([^"]+)" have been masked\.(.*?)(?:\n\n|\Z)', t, re.S)
+    if m:
+        why = re.search(r"^- (\S+?)::\S+ \(masked by: ([^)]*)\)", m.group(2), re.M)
+        if why:
+            c = "USE" if "use flag" in why.group(2) else "MASKED"
+            return _cut(f"{c}: {why.group(1)} binary is masked by {why.group(2)}{who}", limit)
+        return _cut(f"MASKED: every binary of {m.group(1)} is masked{who}", limit)
+    m = re.search(r'there are no binary packages to satisfy "([^"]+)"', t)
+    if m:
+        return _cut(f"NO-BINARY: the binhost has no binary for {m.group(1)} yet (the tree is ahead of it){who}", limit)
+    m = re.search(r"^!!! The ebuild selected to satisfy \"([^\"]+)\" has unmet requirements", t, re.M)
+    if m:
+        return _cut(f"USE: {m.group(1)} needs other USE than this machine has{who}", limit)
+    if re.search(r"circular dependenc", t, re.I):
+        return _cut("CIRCLE: a dependency circle in the plan: " + (re.search(r"\(([^()\n]*)\)[^\n]*circular", t, re.I) or re.search(r"(\S+/\S+)", t)).group(1), limit)
+    if "Multiple package instances within a single package slot" in t:
+        return _cut("SLOT: two versions of one package slot were pulled into the plan" + who, limit)
+    m = re.search(r"^\[blocks \w+\s*\] (\S+) \(\"([^\"]+)\" is (?:soft |hard )?blocking ([^)]+)\)", t, re.M)
+    if m:
+        return _cut(f"BLOCKED: {m.group(2)} blocks {m.group(3)}", limit)
+    return None
+
+
+def explain_update(log, limit=330):
+    """Why the NORMAL update (`emerge -uUND @world`, packages allowed) failed, and what it built from source on the way.
+
+    A person with an old install sees this as a long compile followed by an error: name the package that failed (phase) and the
+    packages that were compiled because no binary matched.  Falls back to explain() for a refused plan."""
+    built = []
+    for pk in re.findall(r"^>>> Emerging \(\d+ of \d+\) (\S+?)(?:::\S+)?\s*$", log, re.M):
+        if pk not in built:
+            built.append(pk)
+    compiled = built  # a binary merge prints '>>> Emerging binary (n of m)', which does not match above
+    failed = re.findall(r"\* ERROR: (\S+?)(?:::\S+)? failed \((\w+) phase\)", log)
+    msg = None
+    if failed:
+        pk, phase = failed[-1]
+        extra = ""
+        cf = re.search(r"^.*(?:configure|meson).*?(?:ERROR|Dependency[^\n]*not found)[^\n]*$", log, re.M)
+        if cf:
+            extra = ": " + cf.group(0).strip()[:110]
+        msg = f"COMPILE-FAILED: {pk} failed in {phase} (built from source, no matching binary){extra}"
+    else:
+        msg = explain(log)
+    if msg is None:
+        return None
+    if compiled:
+        msg += f"; compiled from source: {', '.join(compiled[:6])}" + (" ..." if len(compiled) > 6 else "")
+    return _cut(msg, limit)
+
+
+def _cut(text, limit):
+    return text if len(text) <= limit else text[: limit - 3] + "..."
+
+
+def save_log(m, n):
+    """the whole update log next to result.json (the run's artifact): the red line only has room for the last few lines"""
+    import os
+    try:
+        dst = os.path.join(m.out, f"{n.name}-newest-packages.log")
+        n.get_file(LOG, dst)
+        return open(dst, errors="replace").read()
+    except Exception as e:           # evidence only, never the reason for a red
+        return f"(log not saved: {e})"
 
 
 def stamp(version):

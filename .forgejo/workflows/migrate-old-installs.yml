@@ -76,7 +76,13 @@ jobs:
           for f in sys.argv[1:]:
               r = json.load(open(f))
               bad = [x for x in r.get("steps", []) if not x.get("ok") and not x.get("advisory")]
-              print("RESULT: pass" if r.get("ok") else "RESULT: FAIL first fatal: " + str(bad[0]["step"] if bad else r.get("error")))
+              if r.get("ok"):
+                  print("RESULT: pass")
+              elif bad:
+                  # the step AND its detail (package + cause for newest-packages): this is the last line the daily summary shows
+                  print("RESULT: FAIL " + str(bad[0]["step"]) + ": " + str(bad[0].get("detail", ""))[:400])
+              else:
+                  print("RESULT: FAIL " + str(r.get("error")))
           PY
           exit 0
       - name: Job stall guard report
@@ -90,3 +96,4 @@ jobs:
           path: |
             /tmp/migrate-out/*/result.json
             /tmp/migrate-out/*/migrate-*
+            /tmp/migrate-out/*/*-newest-packages.log

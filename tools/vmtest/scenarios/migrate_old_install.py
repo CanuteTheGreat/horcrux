@@ -206,7 +206,12 @@ umount /mnt/sig; rm -f /tmp/sig.raw
                 time.sleep(120)
             m.check("emaint-sync-ok", rc == 0, log[-600:])
             rc, log = bg("emerge-world", "emerge -vuUND --with-bdeps=y @world", int(args.get("update_timeout", 14400)))
-            m.check("normal-update-applied", rc == 0, log[-600:])
+            if rc == 0:
+                m.check("normal-update-applied", True, log[-300:])
+            else:
+                from vmtest.packages import explain_update
+                # the package and why first: the last 600 chars of an emerge log hide it (run 65590: fwupd failed in configure, 15 min earlier)
+                m.check("normal-update-applied", False, (explain_update(log) or "no recognised cause") + " | " + log[-150:].replace("\n", " | "))
             rc, log = bg("etc-update", "etc-update --automode -5 || dispatch-conf || true", 600)
             n.execute("reboot", 10)
             time.sleep(20)

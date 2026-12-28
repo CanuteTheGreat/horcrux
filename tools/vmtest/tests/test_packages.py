@@ -71,5 +71,40 @@ class T(unittest.TestCase):
         self.assertTrue(m.notes)
 
 
+FIX = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures")
+
+
+class Explain(unittest.TestCase):
+    def test_use_mismatch_names_package_and_cause(self):
+        log = open(os.path.join(FIX, "newest-packages-kde-openrc-mesa-use.log")).read()
+        why = packages.explain(log)
+        self.assertTrue(why.startswith("USE: media-libs/mesa-26.2.7"), why)
+        self.assertIn("gtk-4.22.5-r2", why)
+        self.assertLessEqual(len(why), 330)
+
+    def test_masked_binary(self):
+        log = ('Calculating dependencies... done!\n'
+               'emerge: All binary packages that could satisfy "app-editors/neovim" have been masked.\n'
+               '!!! One of the following masked packages is required to complete your request:\n'
+               '- app-editors/neovim-0.11.5::gentoo (masked by: use flag configuration mismatch)\n\n')
+        self.assertTrue(packages.explain(log).startswith("USE: app-editors/neovim-0.11.5"))
+
+    def test_only_last_resolution_counts(self):
+        log = ('Calculating dependencies\nemerge: there are no binary packages to satisfy "x/old"\n'
+               'Calculating dependencies\nemerge: there are no binary packages to satisfy "x/new"\n')
+        self.assertIn("x/new", packages.explain(log))
+        self.assertTrue(packages.explain(log).startswith("NO-BINARY"))
+
+    def test_update_compile_failure_names_package_and_phase(self):
+        log = (">>> Emerging (1 of 2) sys-apps/fwupd-2.1.10::gentoo\n * ERROR: sys-apps/fwupd-2.1.10::gentoo failed (configure phase):\n"
+               'meson.build:5:12: ERROR: Dependency "libusb_init_context" not found\n>>> Emerging (2 of 2) media-libs/harfbuzz-12.3.2::gentoo\n')
+        why = packages.explain_update(log)
+        self.assertTrue(why.startswith("COMPILE-FAILED: sys-apps/fwupd-2.1.10 failed in configure"), why)
+        self.assertIn("harfbuzz", why)
+
+    def test_unknown_returns_none(self):
+        self.assertIsNone(packages.explain("Calculating dependencies... done!\nsome other failure\n"))
+
+
 if __name__ == "__main__":
     unittest.main()
