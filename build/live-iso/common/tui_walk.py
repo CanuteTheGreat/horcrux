@@ -8,6 +8,22 @@ Horcrux profile, so a new screen or a new field on a screen is caught when it la
 WALKED = ["keymap", "hostname", "disk", "rootpass", "netconfig", "services", "hardening", "role", "kernel", "use_flags"]
 # TABs from the first field to the buttons on the forms the walk only tabs through with the defaults kept:
 # one per field that can take focus (not info/label lines, not the 'Advanced options' rows) + one for the 'Show advanced options' toggle
+def walked_for(profile):
+    """the stage ids the walk goes through for this product profile, in order. The optional screens are the ones qemu-test.py screens() asks the SAME
+    profile keys for (net_bonds_vlans, occlumency_role) or the product name (Horcrux' kernel line page): keep the two in step, the unit test
+    compares this list with the installer's own stage list for BOTH products (2026-12-27: only Horcrux was compared; Patronus' bonds page was
+    left out by a harness that could not read the profile and the guided arm64 install never got confirmed)."""
+    ids = ["keymap", "hostname", "disk", "rootpass", "netconfig"]
+    if profile.get("net_bonds_vlans"):
+        ids.append("netadv")
+    ids += ["services", "hardening"]
+    if profile.get("occlumency_role"):
+        ids.append("role")
+    if profile.get("name") == "horcrux":
+        ids.append("kernel")
+    return ids + ["use_flags"]
+
+
 TABS = {"services": 3, "hardening": 3, "role": 2, "kernel": 1}
 
 

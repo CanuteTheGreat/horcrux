@@ -36,6 +36,12 @@ class WalkMatchesInstaller(unittest.TestCase):
         real = [s.id for s in self.ST.stage_list(self.ctx, ui_only=True)]
         self.assertEqual(list(self.W.WALKED), real, "the installer's text screens changed: teach qemu-test.py screens() and tui_walk.WALKED")
 
+    def test_every_screen_of_this_product_is_walked(self):
+        # any product (Horcrux AND Patronus): the screens the walk expects for this profile are exactly the installer's text screens
+        real = [s.id for s in self.ST.stage_list(self.ctx, ui_only=True)]
+        self.assertEqual(self.TW.walked_for(self.p), real,
+                         f"the {self.p.get('name')} installer's text screens changed: teach qemu-test.py screens() and tui_walk.walked_for()")
+
     def test_tab_counts_match_the_fields(self):
         # any product: the count the walk presses for this profile must equal the focus stops the installer's source offers
         for sid in self.W.TABS:
