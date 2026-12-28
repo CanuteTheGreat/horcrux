@@ -31,35 +31,6 @@ permissions:
   contents: read
 
 jobs:
-  nested: a PUBLISHED old image is installed in a nested VM with a software TPM (swtpm) and UEFI; the package files are put on it as an update
-#           puts them there; scenarios/occlumency_measured.py proves the unlock survives a real `emerge @world` update + reboot, a changed boot
-#           loader, a `role migrate` install, and that changed Secure Boot keys keep the vault locked.
-name: Occlumency measured boot (swtpm + nested old install)
-
-on:
-  push:
-    branches: [main, 'occlumency-*']
-    paths:
-      - 'crates/horcrux-measured/**'
-      - 'gentoo/sys-apps/horcrux-measured/**'
-      - 'tools/measured/**'
-      - 'tools/vmtest/**'
-      - '.forgejo/workflows/occlumency-measured.yml'
-  workflow_dispatch:
-    inputs:
-      only:
-        description: 'one nested matrix name (e.g. baseline-openrc-zfs), empty = all'
-        required: false
-        default: ''
-
-concurrency:
-  group: "occlumency-measured-${{ github.ref }}"
-  cancel-in-progress: false
-
-permissions:
-  contents: read
-
-jobs:
   swtpm:
     name: Real TPM (swtpm) end to end
     runs-on: linux-any
@@ -73,15 +44,14 @@ jobs:
         run: |
           export DEBIAN_FRONTEND=noninteractive
           sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends musl-tools >/dev/null
-          bash ci/install-rust.sh x86_64-unknown-linux-musl
+          bash ci/install-rust.sh
           export PATH="$HOME/.cargo/bin:$PATH"
-          cargo build --locked -p horcrux-measured --release --target x86_64-unknown-linux-musl
-          ls -l target/x86_64-unknown-linux-musl/release/horcrux-measured
+          cargo build --locked -p horcrux-measured --release   # native: the test runs on the same host (linux-any may be arm64)
+          ls -l target/release/horcrux-measured
       - name: Real TPM test
         run: |
           # the test installs swtpm and tpm2-tools itself and fakes only zfs (tools/measured/fake-zfs.sh)
-          sudo mkdir -p /hm-in && sudo cp target/x86_64-unknown-linux-musl/release/horcrux-measured /hm-in/horcrux-measured
+          sudo mkdir -p /hm-in && sudo cp target/release/horcrux-measured /hm-in/horcrux-measured
           sudo mkdir -p /t && sudo cp tools/measured/*.sh /t/
           sed 's#^HM=/hm;#HM=/hm-in/horcrux-measured;#' tools/measured/test-swtpm.sh | sudo tee /t/test-swtpm.sh >/dev/null
           sudo bash /t/test-swtpm.sh 2>&1 | tee /tmp/swtpm.log
