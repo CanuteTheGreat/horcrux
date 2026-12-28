@@ -35,7 +35,12 @@ get() { sed -n "s/.*\"$1\": *\"\{0,1\}\([^\",}]*\)\"\{0,1\}.*/\1/p" "$ST" 2>/dev
 put() { # state deadline why
 	mkdir -p "$DIR" || return 1
 	printf '{"schema_version": 1, "state": "%s", "deadline": %s, "why": "%s", "at": %s, "boot": "%s", "mono_deadline": %s}\n' "$1" "${2:-0}" "$3" "$(now)" "$(bootid)" "${4:-0}" > "$ST.tmp" &&
-		sync "$ST.tmp" 2>/dev/null; mv "$ST.tmp" "$ST"
+		sync "$ST.tmp" 2>/dev/null; mv "$ST.tmp" "$ST" || return 1
+	(sync "$DIR" || sync) >/dev/null 2>&1   # the rename must be on disk too: a power cut right after a state change must find that state (the lab lost a fresh `moving` on ZFS without it)
+}
+boot_hooks() { # a power cut or a reboot in the middle must meet the check at the next boot: it only exists when these two are enabled, so they are, BEFORE anything moves
+	if [ -x /sbin/rc-update ]; then run rc-update add horcrux-occlumency boot; run rc-update add horcrux-handover default
+	else run systemctl enable horcrux-occlumency horcrux-handover; fi
 }
 st=$(get state)
 due_why() {
@@ -86,6 +91,7 @@ move)
 	# 2. armed BEFORE anything is touched: a power cut from here on finds the state and puts everything back
 	# the net VM's own boot may take minutes: that time is not the owner's window
 	put moving $(( $(now) + ${HO_MOVE_MAX:-300} )) "moving $nic" $(( $(mono) + ${HO_MOVE_MAX:-300} )) || refuse "cannot write the state file"
+	boot_hooks
 	if [ -x /sbin/rc-service ]; then run rc-service horcrux-handover start; else run systemctl start horcrux-handover; fi
 	log "moving $nic to the network VM (deadline ${n}s, vlan ${vlan:-none})"
 	# 3. the claim list and the net VM's config (admin zone = the owner's way into the host), then the card leaves the host
@@ -127,6 +133,7 @@ arm)
 	[ "$st" = pending ] && { echo "already pending" >&2; exit 1; }
 	put pending $(( $(now) + n )) "armed" $(( $(mono) + n )) || exit 1
 	# the watcher only runs while something is pending (its unit has a condition on the state file)
+	boot_hooks
 	if [ -x /sbin/rc-service ]; then run rc-service horcrux-handover start; else run systemctl start horcrux-handover; fi
 	;;
 confirm)
