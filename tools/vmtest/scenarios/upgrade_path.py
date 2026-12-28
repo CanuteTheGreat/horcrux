@@ -337,6 +337,16 @@ def define(args):
         nb = len(re.findall(r"^\[binary", plan, re.M))
         ne = len(re.findall(r"^\[ebuild", plan, re.M))
         m.note("plan-binary-vs-source", True, f"{nb} binary, {ne} ebuild (source builds). Source builds listed:\n" + "\n".join(re.findall(r"^\[ebuild[^\n]*", plan, re.M))[:1500])
+        if strict:
+            # the shared plain-update check (ci/plain-update-check.py, vendored from the binhost repo): an image that carries the fixes plans 0 source builds of ::gentoo
+            # except the ones ci/plain-update-allow.txt names with a reason and a date. A surprise compile is red here, whatever the binhost-lag classification said.
+            _ci = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", "ci")
+            _pf = os.path.join(out, "plain-update-plan.txt")
+            with open(_pf, "w") as _f:
+                _f.write(plan)
+            _r = subprocess.run([sys.executable, os.path.join(_ci, "plain-update-check.py"), _pf, "--allow", os.path.join(_ci, "plain-update-allow.txt"),
+                                 "--ignore-repo", "horcrux", "--ignore-bin"], capture_output=True, text=True)
+            m.check("plain-update-check", _r.returncode == 0, "CAUSE=surprise-source-build: " + _r.stdout[-1500:])
         if args.get("max_source") is not None:
             m.check("plan-mostly-binary", ne <= int(args["max_source"]), f"{ne} source builds > {args['max_source']}")
 

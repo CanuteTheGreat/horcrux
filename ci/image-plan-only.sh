@@ -55,5 +55,9 @@ ours=$(grep "^\[ebuild" "$plan" | grep "::horcrux" | wc -l)
 ns=0; [ -n "$src" ] && ns=$(printf '%s\n' "$src" | wc -l)
 echo "RESULT $label: $nb binary, $ns compiled from ::gentoo (limit $max), $ours of our own ::horcrux ebuilds"
 [ "$ns" -gt 0 ] && printf '%s\n' "$src" | cut -c1-150
+# the shared plain-update check (vendored from the binhost repo, scripts/plain-update-check.py): every compile of ::gentoo must be named in ci/plain-update-allow.txt with a reason and a date
+if [ "$max" -eq 0 ]; then
+	python3 "$(dirname "$0")/plain-update-check.py" "$plan" --ignore-repo horcrux --ignore-bin || { echo "FAIL $label: a source build the allow list does not name"; exit 1; }
+fi
 if [ "$ns" -gt "$max" ]; then echo "FAIL $label: $ns packages would be compiled on the owner's machine"; exit 1; fi
 echo "PASS $label"
