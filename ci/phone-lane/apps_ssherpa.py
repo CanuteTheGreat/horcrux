@@ -18,7 +18,7 @@ CFG = app(
     "ssherpa", forgejo_repo="CanuteTheGreat/SSHerpa", branch="master",
     pkgs=[STORE, DBG, DBG + ".test", "app.ssherpa.sessionstest"],
     play_pkg=STORE, tracks=("production", "internal"),
-    driver="drv_ssherpa",
+    driver="drv_ssherpa", ship=["ssherpa/build.sh"],
     relevant=[r"^android/", r"^shared/", r"^plugin-sdk/", r"^sshj-patched/", r"^terminal-emulator-patched/", r"^terminal-view-patched/",
               r"^dev-scripts/qa-device-evidence\.py$", r"^build\.gradle\.kts$", r"^settings\.gradle\.kts$", r"^gradle/", r"^gradle\.properties$",
               r"^ci/phone-lane/(?:apps_ssherpa\.py|drv_ssherpa\.py|ssherpa/)"],
