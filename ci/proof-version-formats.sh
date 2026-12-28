@@ -94,7 +94,7 @@ stage_drivers() {
       KIT_DIR=/kit OUT_DIR=/out/$v bash ci/build-guest-drivers.sh 2>&1 | tail -3
     done
     chmod -R a+rX /out' || { say "FAIL - drivers: build"; return; }
-  python3 -I ci/proof-driver-inf.py "$OUT/drv" 0.1.5 0.2.0-dev 0.2.0 && say "ok - drivers: real INFs carry DriverVer a.b.c.d (four 16-bit numbers) in increasing order, and the DLLs carry the same text" || say "FAIL - drivers"
+  python3 -I ci/proof-driver-inf.py "$OUT/drv" 0.1.5 0.2.0-dev 0.2.0 && say "ok - drivers: real INFs carry DriverVer a.b.c.d (four 16-bit numbers) in increasing order (real clang+WDK build of the DLLs)" || say "FAIL - drivers"
   docker volume rm vfall-wdk >/dev/null 2>&1
 }
 
