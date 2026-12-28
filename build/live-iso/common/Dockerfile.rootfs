@@ -89,6 +89,18 @@ RUN --mount=type=cache,id=${BINPKG_ID},target=/var/cache/binpkgs,sharing=locked 
     set -e; pk=$(live-pkglist /tmp/packages-late.txt); \
     if [ -n "$(echo $pk)" ]; then emerge --noreplace $pk; fi
 
+# One kernel only. With the tree and the base brought to today (TREE_DATE above) a cached module/kernel binary of an earlier day can pull the previous
+# gentoo-kernel-bin in beside the new one (run 66217, patronus server-openrc-aarch64: modules of 6.18.68 next to 6.18.71_p1: check-kmod-binpkg-kver red).
+# Every gentoo-kernel-bin version has its own slot, so depclean keeps them all: the older ones are unmerged by name (the newest one stays; the module
+# gate in setup-rootfs.sh still fails the build if a second kernel is left).
+RUN --mount=type=cache,id=${BINPKG_ID},target=/var/cache/binpkgs,sharing=locked \
+    set -e; all=$(cd /var/db/pkg && ls -d sys-kernel/gentoo-kernel-bin-* | sort -V); n=$(echo "$all" | wc -l); \
+    if [ "$n" -gt 1 ]; then old=$(echo "$all" | head -n $((n-1)) | sed 's/^/=/'); echo "kernels installed: $n; unmerging the older: $old"; emerge --unmerge $old; \
+      keep=$(ls /lib/modules | sort -V | tail -n 1); for d in /lib/modules/*; do [ "${d##*/}" = "$keep" ] || { echo "leftover $d"; rm -rf "$d"; }; done; \
+      for d in /usr/src/linux-*; do case "${d##*/}" in linux-$keep) ;; *) rm -rf "$d";; esac; done; ln -sfn "linux-$keep" /usr/src/linux; \
+    fi; \
+    ls -d /var/db/pkg/sys-kernel/gentoo-kernel-bin-* /lib/modules/*
+
 # Small extras (console menu: argon2 CLI + sqlite3) in their own layer: editing the list does not redo the big emerge
 COPY common/packages-extra.txt /tmp/packages-extra.txt
 RUN --mount=type=cache,id=${BINPKG_ID},target=/var/cache/binpkgs,sharing=locked \
