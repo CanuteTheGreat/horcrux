@@ -55,6 +55,7 @@ RDEPEND="
 	app-emulation/horcrux-guest-tools-iso
 	acct-group/horcrux-admin
 	acct-user/horcrux-relay
+	acct-user/horcrux
 	acct-group/kvm
 	app-arch/zstd
 	app-emulation/libvirt[qemu]
@@ -144,6 +145,19 @@ src_install() {
 		systemd_dounit "${FILESDIR}"/horcrux-relay.service
 	else
 		ewarn "this manager tarball has no horcrux-relay: consoles are relayed by horcrux-api itself (as root) until a newer tarball is installed"
+	fi
+	# The privileged helper for the unprivileged switch (docs/HORCRUX-PRIVILEGES.md): installed idle. The manager still runs as root until the
+	# owner turns the switch on; a tarball built before the helper existed has no binary, then nothing is installed.
+	if [[ -x ${S}/usr/bin/horcrux-helperd ]]; then
+		rm -f "${ED}"/etc/init.d/horcrux-helper
+		newinitd "${FILESDIR}"/horcrux-helper.initd horcrux-helper
+		systemd_dounit "${FILESDIR}"/horcrux-helper.service
+		insopts -m 0644
+		insinto /usr/share/horcrux/unprivileged
+		doins "${FILESDIR}"/horcrux-api-unprivileged.conf
+		# the helper's policy: root's, closed to every other account (the daemon refuses to start otherwise)
+		insinto /etc/horcrux/helper
+		newins "${FILESDIR}"/horcrux-helper-policy.toml policy.toml
 	fi
 	rm -f "${ED}"/etc/init.d/horcrux-ha-fence
 	newinitd "${FILESDIR}"/horcrux-ha-fence.initd horcrux-ha-fence
