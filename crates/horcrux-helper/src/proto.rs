@@ -368,11 +368,12 @@ pub enum NftCmd {
         chain: NftChain,
         handle: u64,
     },
-    /// `nft -a list chain`: the answer's `data.text` is the listing.
+    /// `nft [-a] list chain`: the answer's `data.text` is the listing (`handles`: with rule handles).
     ListChain {
         family: NftFamily,
         table: NftTable,
         chain: NftChain,
+        handles: bool,
     },
 }
 
@@ -499,14 +500,21 @@ impl NftCmd {
                 family,
                 table,
                 chain,
-            } => s(&[
-                "-a",
-                "list",
-                "chain",
-                family.as_str(),
-                table.as_str(),
-                chain.as_str(),
-            ]),
+                handles,
+            } => {
+                let mut v = Vec::new();
+                if *handles {
+                    v.push("-a".to_string());
+                }
+                v.extend(s(&[
+                    "list",
+                    "chain",
+                    family.as_str(),
+                    table.as_str(),
+                    chain.as_str(),
+                ]));
+                v
+            }
         }
     }
 
@@ -572,6 +580,13 @@ impl NftCmd {
                 family: fam(f)?,
                 table: tab(t)?,
                 chain: cha(c)?,
+                handles: true,
+            },
+            ["list", "chain", f, t, c] => NftCmd::ListChain {
+                family: fam(f)?,
+                table: tab(t)?,
+                chain: cha(c)?,
+                handles: false,
             },
             _ => return Err(bad()),
         })
