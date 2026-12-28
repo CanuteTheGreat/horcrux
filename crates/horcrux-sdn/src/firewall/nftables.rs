@@ -3,9 +3,48 @@ use super::{FirewallAction, FirewallRule};
 use horcrux_common::Result;
 use std::collections::HashMap;
 use std::sync::Arc;
-use tokio::process::Command;
 use tokio::sync::RwLock;
 use tracing::{error, info, warn};
+
+/// What `nft` answered, in the shape `Command::output()` has: the change itself is made by the privileged helper
+/// (`horcrux-helper`, family 2: a typed `NftCmd` in the tables Horcrux owns), never by this process.
+struct NftOut {
+    status: NftStatus,
+    stdout: Vec<u8>,
+    stderr: Vec<u8>,
+}
+
+struct NftStatus(bool);
+
+impl NftStatus {
+    fn success(&self) -> bool {
+        self.0
+    }
+}
+
+/// Run one nft command (`["add", "rule", "inet", T, C, expr]` ...) through the helper.
+async fn run_nft(args: &[&str]) -> std::io::Result<NftOut> {
+    use horcrux_helper::proto::{NftCmd, Op};
+    let cmd = NftCmd::from_args(args).map_err(|e| std::io::Error::other(e.to_string()))?;
+    let r = tokio::task::spawn_blocking(move || {
+        horcrux_helper::client::backend().call(Op::Nft { cmd })
+    })
+    .await
+    .map_err(std::io::Error::other)?;
+    Ok(match r {
+        Ok(data) => NftOut {
+            status: NftStatus(true),
+            stdout: data["text"].as_str().unwrap_or("").as_bytes().to_vec(),
+            stderr: Vec::new(),
+        },
+        Err(e) if e.unreachable => return Err(std::io::Error::other(e.message)),
+        Err(e) => NftOut {
+            status: NftStatus(false),
+            stdout: Vec::new(),
+            stderr: e.message.into_bytes(),
+        },
+    })
+}
 
 /// Rule handle tracking
 #[derive(Debug, Clone)]
@@ -39,12 +78,7 @@ impl NftablesManager {
         info!("Initializing nftables table: {}", self.table_name);
 
         // Create table
-        let output = Command::new("nft")
-            .arg("add")
-            .arg("table")
-            .arg("inet")
-            .arg(&self.table_name)
-            .output()
+        let output = run_nft(&["add", "table", "inet", &self.table_name])
             .await
             .map_err(|e| {
                 horcrux_common::Error::System(format!("Failed to create nftables table: {}", e))
@@ -72,18 +106,18 @@ impl NftablesManager {
         let Some(nft_rule) = self.build_nft_rules(rule).into_iter().next() else {
             return Ok(());
         };
-        let output = Command::new("nft")
-            .arg("add")
-            .arg("rule")
-            .arg("inet")
-            .arg(&self.table_name)
-            .arg(&chain_name)
-            .arg(&nft_rule)
-            .output()
-            .await
-            .map_err(|e| {
-                horcrux_common::Error::System(format!("Failed to add nftables rule: {}", e))
-            })?;
+        let output = run_nft(&[
+            "add",
+            "rule",
+            "inet",
+            &self.table_name,
+            &chain_name,
+            &nft_rule,
+        ])
+        .await
+        .map_err(|e| {
+            horcrux_common::Error::System(format!("Failed to add nftables rule: {}", e))
+        })?;
 
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr);
@@ -120,19 +154,19 @@ impl NftablesManager {
 
         if let Some(rule_handle) = handles.remove(&key) {
             // Delete rule by handle
-            let output = Command::new("nft")
-                .arg("delete")
-                .arg("rule")
-                .arg("inet")
-                .arg(&self.table_name)
-                .arg(&rule_handle.chain_name)
-                .arg("handle")
-                .arg(rule_handle.handle.to_string())
-                .output()
-                .await
-                .map_err(|e| {
-                    horcrux_common::Error::System(format!("Failed to delete nftables rule: {}", e))
-                })?;
+            let output = run_nft(&[
+                "delete",
+                "rule",
+                "inet",
+                &self.table_name,
+                &rule_handle.chain_name,
+                "handle",
+                &rule_handle.handle.to_string(),
+            ])
+            .await
+            .map_err(|e| {
+                horcrux_common::Error::System(format!("Failed to delete nftables rule: {}", e))
+            })?;
 
             if !output.status.success() {
                 let stderr = String::from_utf8_lossy(&output.stderr);
@@ -153,27 +187,16 @@ impl NftablesManager {
 
     /// Ensure chain exists
     async fn ensure_chain(&self, chain_name: &str) -> Result<()> {
-        let _output = Command::new("nft")
-            .arg("add")
-            .arg("chain")
-            .arg("inet")
-            .arg(&self.table_name)
-            .arg(chain_name)
-            .arg("{")
-            .arg("type")
-            .arg("filter")
-            .arg("hook")
-            .arg("forward")
-            .arg("priority")
-            .arg("0")
-            .arg(";")
-            .arg("policy")
-            .arg("accept")
-            .arg(";")
-            .arg("}")
-            .output()
-            .await
-            .ok();
+        let _output = run_nft(&[
+            "add",
+            "chain",
+            "inet",
+            &self.table_name,
+            chain_name,
+            "{ type filter hook forward priority 0 ; policy accept ; }",
+        ])
+        .await
+        .ok();
 
         // Ignore errors if chain already exists
         Ok(())
@@ -276,7 +299,7 @@ impl NftablesManager {
 
     /// Run one `nft` command; error with its stderr on failure.
     async fn nft(&self, args: &[&str]) -> Result<()> {
-        let output = Command::new("nft").args(args).output().await.map_err(|e| {
+        let output = run_nft(args).await.map_err(|e| {
             horcrux_common::Error::System(format!("Failed to run nft (nftables): {}", e))
         })?;
         if !output.status.success() {
@@ -487,9 +510,7 @@ impl NftablesManager {
     }
 
     async fn chain_listing(&self, chain: &str) -> String {
-        Command::new("nft")
-            .args(["-a", "list", "chain", "bridge", &self.table_name, chain])
-            .output()
+        run_nft(&["-a", "list", "chain", "bridge", &self.table_name, chain])
             .await
             .ok()
             .filter(|o| o.status.success())
@@ -577,12 +598,7 @@ impl NftablesManager {
         info!("Reloading all nftables rules");
 
         // Flush the entire table (removes all chains and rules)
-        let output = Command::new("nft")
-            .arg("flush")
-            .arg("table")
-            .arg("inet")
-            .arg(&self.table_name)
-            .output()
+        let output = run_nft(&["flush", "table", "inet", &self.table_name])
             .await
             .map_err(|e| {
                 horcrux_common::Error::System(format!("Failed to flush nftables table: {}", e))
@@ -614,13 +630,7 @@ impl NftablesManager {
         let chain_name = format!("ct-{}", ct_id);
 
         // Flush the chain
-        let output = Command::new("nft")
-            .arg("flush")
-            .arg("chain")
-            .arg("inet")
-            .arg(&self.table_name)
-            .arg(&chain_name)
-            .output()
+        let output = run_nft(&["flush", "chain", "inet", &self.table_name, &chain_name])
             .await
             .map_err(|e| {
                 horcrux_common::Error::System(format!("Failed to flush nftables chain: {}", e))
@@ -642,13 +652,7 @@ impl NftablesManager {
 
     /// List all rules in a chain
     pub async fn list_chain_rules(&self, chain_name: &str) -> Result<Vec<String>> {
-        let output = Command::new("nft")
-            .arg("list")
-            .arg("chain")
-            .arg("inet")
-            .arg(&self.table_name)
-            .arg(chain_name)
-            .output()
+        let output = run_nft(&["list", "chain", "inet", &self.table_name, chain_name])
             .await
             .map_err(|e| {
                 horcrux_common::Error::System(format!("Failed to list nftables chain: {}", e))
@@ -678,10 +682,9 @@ impl NftablesManager {
 
     /// Check if nftables is available
     pub fn check_nftables_available() -> bool {
-        std::process::Command::new("nft")
-            .arg("--version")
-            .output()
-            .is_ok()
+        std::env::var_os("PATH")
+            .map(|p| std::env::split_paths(&p).any(|d| d.join("nft").is_file()))
+            .unwrap_or(false)
     }
 }
 
@@ -721,6 +724,31 @@ impl GuestKind {
 mod tests {
     use super::*;
     use crate::firewall::{Direction, Protocol};
+
+    /// Every command the ruleset builders emit must be one the helper's typed
+    /// `NftCmd` accepts, else the unprivileged API could not install a VM's
+    /// firewall (and would fail only on a node that runs the switch).
+    #[test]
+    fn generated_ruleset_commands_parse_as_typed_helper_commands() {
+        let m = NftablesManager::new();
+        let mut a = rule(Some(Protocol::Udp), Some("67"), None);
+        a.direction = Direction::Out;
+        a.action = FirewallAction::Drop;
+        a.log = true;
+        a.comment = Some("dhcp \"x\"; flush ruleset".into());
+        let mut b = rule(Some(Protocol::Tcp), Some("22"), Some("10.0.0.0/8"));
+        b.direction = Direction::In;
+        let rules = [a, b];
+        for present in [false, true] {
+            let mut all = m.vm_ruleset_commands("vm-1", &rules, present);
+            all.extend(m.ct_ruleset_commands("ct-1", &rules, present));
+            for c in all {
+                let v: Vec<&str> = c.iter().map(String::as_str).collect();
+                horcrux_helper::proto::NftCmd::from_args(&v)
+                    .unwrap_or_else(|e| panic!("{v:?} refused: {e}"));
+            }
+        }
+    }
 
     /// VM rules live in the bridge family (bridged guest traffic never
     /// reaches the inet forward hook) and only apply to that VM's taps.
