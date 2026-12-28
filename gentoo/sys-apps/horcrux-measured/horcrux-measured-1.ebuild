@@ -19,7 +19,6 @@ KEYWORDS="amd64"
 RDEPEND="
 	|| ( app-emulation/horcrux-bin app-emulation/horcrux )
 	app-crypt/tpm2-tools
-	sys-apps/util-linux
 	sys-fs/zfs
 "
 
