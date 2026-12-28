@@ -6,7 +6,7 @@
 //! so a handler whose SQL does not match the migrated schema stayed green.
 //!
 //! Two sources are checked:
-//!  1. the response: every 500 must be in `ALLOWED_500`/`PARENT_FIXES_NAS_POLICIES`
+//!  1. the response: every 500 must be in `ALLOWED_500`
 //!     (a stale entry fails too, see `needs`);
 //!  2. the server log, when HORCRUX_TEST_API_LOG names it (CI: /tmp/horcrux-api.log;
 //!     default /tmp/horcrux-api.log if it exists): handlers that swallow a database
@@ -95,20 +95,6 @@ const ALLOWED_500: &[(&str, &str, &str, &str)] = &[
     ("PUT", "/api/snapshot-quotas/:id", "", "probe id does not exist; handler maps not-found to 500 (should be 404, no database error)"),
 ];
 
-/// Known database faults another branch fixes (nas_snapshot_policies,
-/// nas_replication_tasks, nas_replication_history: nas_handlers.rs, migrations
-/// 032/033). The parent deletes this whole section when it merges that fix.
-// BEGIN PARENT_FIXES_NAS_POLICIES
-const PARENT_FIXES_NAS_POLICIES: &[(&str, &str)] = &[
-    ("GET", "/api/nas/replication/tasks/:task_id"),
-    ("POST", "/api/nas/replication/tasks/:task_id/run"),
-    ("GET", "/api/nas/snapshot-policies/:policy_id"),
-];
-/// The same faults as they appear in the server log (substrings).
-const PARENT_FIXES_NAS_POLICIES_LOG: &[&str] =
-    &["no such column: target_host", "no such column: dataset"];
-// END PARENT_FIXES_NAS_POLICIES
-
 /// Log lines with a database error signature that are accepted (substring, reason).
 const ALLOWED_LOG: &[(&str, &str)] = &[];
 
@@ -131,9 +117,7 @@ fn concrete(pattern: &str) -> String {
     pattern
         .split('/')
         .map(|s| {
-            if s.starts_with(':') {
-                "rbac-probe"
-            } else if s.starts_with('*') {
+            if s.starts_with(':') || s.starts_with('*') {
                 "rbac-probe"
             } else {
                 s
@@ -221,16 +205,14 @@ fn judge(
     seen: &[(String, String, String)],
     log_hits: &[String],
     allowed: &[(&str, &str, &str, &str)],
-    parent: &[(&str, &str)],
     allowed_log: &[(&str, &str)],
 ) -> Vec<String> {
     let sig = db_signature();
     let mut problems = vec![];
     let mut used: BTreeSet<(String, String)> = BTreeSet::new();
     for (m, p, body) in seen {
-        let in_parent = parent.iter().any(|(pm, pp)| pm == m && pp == p);
         let ok = allowed.iter().any(|(am, ap, _, _)| am == m && ap == p);
-        if in_parent || ok {
+        if ok {
             used.insert((m.clone(), p.clone()));
             if ok && sig.is_match(body) {
                 problems.push(format!(
@@ -253,15 +235,8 @@ fn judge(
             ));
         }
     }
-    for (m, p) in parent {
-        if !used.contains(&(m.to_string(), p.to_string())) {
-            problems.push(format!("stale PARENT_FIXES_NAS_POLICIES entry {m} {p}"));
-        }
-    }
     for l in log_hits {
-        if !allowed_log.iter().any(|(s, _)| l.contains(s))
-            && !PARENT_FIXES_NAS_POLICIES_LOG.iter().any(|s| l.contains(s))
-        {
+        if !allowed_log.iter().any(|(s, _)| l.contains(s)) {
             problems.push(format!("server log database error: {l}"));
         }
     }
@@ -328,8 +303,7 @@ async fn no_route_answers_an_internal_database_error() {
         }
         None => vec![],
     };
-    let parent: Vec<(&str, &str)> = PARENT_FIXES_NAS_POLICIES.to_vec();
-    let problems = judge(&seen, &hits, ALLOWED_500, &parent, ALLOWED_LOG);
+    let problems = judge(&seen, &hits, ALLOWED_500, ALLOWED_LOG);
     eprintln!(
         "probed {probed} routes, {} answered 500, log checked: {}",
         seen.len(),
@@ -353,13 +327,12 @@ fn the_probe_fails_on_a_database_error() {
         "An internal server error occurred error returned from database: (code: 1) no such column: dataset"
             .to_string(),
     )];
-    let p = judge(&fake, &[], &[], &[], &[]);
+    let p = judge(&fake, &[], &[], &[]);
     assert!(p.len() == 1 && p[0].starts_with("DATABASE ERROR"), "{p:?}");
     // a log line of a swallowed error
     let p = judge(
         &[],
         &log_hits("WARN x: no such table: foo\nINFO fine"),
-        &[],
         &[],
         &[],
     );
@@ -370,12 +343,11 @@ fn the_probe_fails_on_a_database_error() {
         "/api/z".to_string(),
         "zfs: command not found".to_string(),
     )];
-    assert!(judge(&tool, &[], &[("POST", "/api/z", "zfs", "no zfs")], &[], &[]).is_empty());
-    assert!(!judge(&fake, &[], &[("GET", "/api/x/:id", "", "x")], &[], &[]).is_empty());
+    assert!(judge(&tool, &[], &[("POST", "/api/z", "zfs", "no zfs")], &[]).is_empty());
+    assert!(!judge(&fake, &[], &[("GET", "/api/x/:id", "", "x")], &[]).is_empty());
     // a stale entry fails (tool missing, still no 500)
     assert_eq!(
-        judge(&[], &[], &[("POST", "/api/z", "", "no zfs")], &[], &[]).len(),
+        judge(&[], &[], &[("POST", "/api/z", "", "no zfs")], &[]).len(),
         1
     );
-    assert_eq!(judge(&[], &[], &[], &[("GET", "/api/p")], &[]).len(), 1);
 }
