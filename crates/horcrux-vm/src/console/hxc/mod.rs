@@ -17,6 +17,7 @@ pub mod deliver;
 pub mod encode;
 pub mod fec;
 pub mod files;
+pub mod frame_guard;
 pub mod guest;
 pub mod input_route;
 pub mod keymap;

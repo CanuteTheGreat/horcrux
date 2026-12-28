@@ -71,6 +71,18 @@ fn is_vault(d: &DomainView) -> bool {
     d.label == "black" && !d.is_netvm
 }
 
+/// The owner's screen as a party of a rule (no ports, no CID, never in the domain list).
+fn desktop_view() -> DomainView {
+    DomainView {
+        id: DESKTOP.into(),
+        label: DESKTOP.into(),
+        taps: vec![],
+        vsock_cid: None,
+        is_netvm: false,
+        vm_id: None,
+    }
+}
+
 fn sel_matches(s: &Selector, d: &DomainView) -> bool {
     match s {
         Selector::Any => !d.is_netvm,
@@ -127,6 +139,9 @@ fn check_domains(domains: &[DomainView], errs: &mut Vec<Diagnostic>) {
     let mut macs = BTreeSet::new();
     let mut cids = BTreeSet::new();
     for dv in domains {
+        if dv.id == DESKTOP {
+            errs.push(d(0, "the id `desktop` is reserved for the owner's screen"));
+        }
         if !(valid_id(&dv.id) || dv.id == NET) {
             errs.push(d(0, format!("domain id {:?} is not valid", dv.id)));
         }
@@ -217,7 +232,7 @@ pub fn compile(policy: &Policy, domains: &[DomainView]) -> Result<Compiled, Vec<
         let mut bad = false;
         for (name, s) in [("from", &r.from), ("to", &r.to)] {
             if let Selector::Domain(i) = s {
-                if !by_id.contains_key(i.as_str()) {
+                if !by_id.contains_key(i.as_str()) && i != DESKTOP {
                     errs.push(d(r.line, format!("{name} names unknown domain {i:?}")));
                     bad = true;
                 }
@@ -226,9 +241,9 @@ pub fn compile(policy: &Policy, domains: &[DomainView]) -> Result<Compiled, Vec<
         if bad {
             continue;
         }
-        let explicit_to_vault = matches!(&r.to, Selector::Domain(i) if is_vault(by_id[i.as_str()]))
+        let explicit_to_vault = matches!(&r.to, Selector::Domain(i) if i != DESKTOP && is_vault(by_id[i.as_str()]))
             || matches!(&r.to, Selector::Label(l) if l == "black");
-        let explicit_from_vault = matches!(&r.from, Selector::Domain(i) if is_vault(by_id[i.as_str()]))
+        let explicit_from_vault = matches!(&r.from, Selector::Domain(i) if i != DESKTOP && is_vault(by_id[i.as_str()]))
             || matches!(&r.from, Selector::Label(l) if l == "black");
         let grants_net = !r.allow.is_empty();
         let grant = |k: ServiceKind| matches!(r.service(k), Some(Decision::Allow | Decision::Ask));
@@ -251,11 +266,31 @@ pub fn compile(policy: &Policy, domains: &[DomainView]) -> Result<Compiled, Vec<
         {
             errs.push(d(r.line, "a vault (black) has no network and never sends files or links; only `clipboard` may leave it"));
         }
+        let from_desk = matches!(&r.from, Selector::Domain(i) if i == DESKTOP);
+        let to_desk = matches!(&r.to, Selector::Domain(i) if i == DESKTOP);
+        if (from_desk || to_desk) && grants_net {
+            errs.push(d(r.line, "`desktop` (the owner's screen) takes part in clipboard, file and url rules only, not network services"));
+        }
+        if from_desk && to_desk {
+            errs.push(d(r.line, "from and to are both `desktop`"));
+        }
         let explicit_from =
             !matches!(r.from, Selector::Any) && !matches!(r.from, Selector::Label(_));
         let explicit_to = !matches!(r.to, Selector::Any) && !matches!(r.to, Selector::Label(_));
-        for a in domains.iter().filter(|x| sel_matches(&r.from, x)) {
-            for b in domains.iter().filter(|x| sel_matches(&r.to, x)) {
+        let desk = desktop_view();
+        let pick = |s: &Selector| -> Vec<DomainView> {
+            match s {
+                Selector::Domain(i) if i == DESKTOP => vec![desk.clone()],
+                _ => domains
+                    .iter()
+                    .filter(|x| sel_matches(s, x))
+                    .cloned()
+                    .collect(),
+            }
+        };
+        let (froms, tos) = (pick(&r.from), pick(&r.to));
+        for a in froms.iter() {
+            for b in tos.iter() {
                 if a.id == b.id {
                     if explicit_from && explicit_to && (grants_net || grants_any_svc) {
                         errs.push(d(r.line, format!("from and to are both {}", a.id)));
@@ -263,7 +298,7 @@ pub fn compile(policy: &Policy, domains: &[DomainView]) -> Result<Compiled, Vec<
                     continue;
                 }
                 let pair = (a.id.clone(), b.id.clone());
-                if grants_net {
+                if grants_net && !from_desk && !to_desk {
                     if a.taps.is_empty() || b.taps.is_empty() {
                         if explicit_from
                             && explicit_to
@@ -346,7 +381,7 @@ pub fn compile(policy: &Policy, domains: &[DomainView]) -> Result<Compiled, Vec<
         let mut ports = BTreeSet::new();
         for key in services.keys() {
             if let Some((from, rest)) = key.split_once('>') {
-                if from == dv.id {
+                if from == dv.id && !rest.starts_with(&format!("{DESKTOP}:")) {
                     if let Some((_, kind)) = rest.rsplit_once(':') {
                         let k = match kind {
                             "clipboard" => ServiceKind::Clipboard,

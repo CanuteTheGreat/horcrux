@@ -99,7 +99,12 @@ pub async fn settings(store: &ConfigStore) -> Result<Settings> {
 
 /// The ONLY source the console viewer draws a frame from.
 pub async fn label_for_viewer(store: &ConfigStore, vm_id: &str) -> Result<Option<SignedLabel>> {
-    let Some(d) = load(store, vm_id).await? else {
+    // by domain id (a created domain: the VM id is the id) or by the VM it backs (an adopted guest keeps its own id)
+    let d = match load(store, vm_id).await? {
+        Some(d) => Some(d),
+        None => list(store).await?.into_iter().find(|d| d.vm_id == vm_id),
+    };
+    let Some(d) = d else {
         return Ok(None);
     };
     Ok(Some(match key() {

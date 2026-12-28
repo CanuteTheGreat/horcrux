@@ -23,6 +23,16 @@ pub fn html_with_label(
     render(vm_id, false, csrf, label)
 }
 
+/// The page of a VM that is NOT a domain, on a host that has domains: a grey bar that says so. Next to coloured domain windows a
+/// window with no frame at all would be the one place where a guest-drawn fake bar looks real.
+pub fn html_unlabelled(vm_id: &str, csrf: &str) -> String {
+    let bar = "<div id=\"trust\" class=\"nodomain\" role=\"status\" aria-label=\"This VM is not a domain: no trust label\" data-verified=\"false\"><span class=\"t-text\">NO DOMAIN LABEL</span><span class=\"t-colour\">grey</span><span class=\"t-name\">this VM is not a domain</span></div><div id=\"trust-frame\" aria-hidden=\"true\"></div>";
+    let vars = ":root { --trust-bg: #5f6b7a; --trust-fg: #ffffff; }";
+    render(vm_id, false, csrf, None)
+        .replace("/*TRUST_VARS*/", vars)
+        .replace("<!--TRUST_BAR-->", bar)
+}
+
 pub fn sandbox_html(vm_id: &str, csrf: &str) -> String {
     render(vm_id, true, csrf, None)
 }
@@ -120,6 +130,14 @@ mod tests {
             sig: String::new(),
             verified,
         }
+    }
+
+    #[test]
+    fn a_vm_that_is_not_a_domain_gets_a_grey_bar_that_says_so() {
+        let h = html_unlabelled("vm-1", "");
+        assert!(h.contains("class=\"nodomain\"") && h.contains("NO DOMAIN LABEL") && h.contains("--trust-bg: #5f6b7a"));
+        assert!(!h.contains("TRUST_BAR") && !h.contains("TRUST_VARS"));
+        assert!(h.contains("const VM = \"vm-1\";"));
     }
 
     #[test]
