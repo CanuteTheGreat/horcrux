@@ -237,6 +237,87 @@ fn judge(
     problems
 }
 
+/// Kernel settings a handler could write (read from /proc/sys; a missing one is skipped).
+const WATCHED_SYSCTLS: &[&str] = &[
+    "net/ipv4/ip_forward",
+    "net/ipv6/conf/all/forwarding",
+    "net/ipv4/conf/all/rp_filter",
+    "net/ipv4/conf/all/accept_redirects",
+    "vm/swappiness",
+    "vm/overcommit_memory",
+    "kernel/randomize_va_space",
+    "kernel/dmesg_restrict",
+];
+
+/// Directories whose files the probe must leave exactly as they were: all of /etc (so a handler
+/// that persists a setting next to the system's own files shows up), root's ssh and cron files.
+const WATCHED_DIRS: &[&str] = &["/etc", "/root/.ssh", "/var/spool/cron", "/usr/local/etc"];
+
+/// path -> fingerprint (size + content hash, link target, or a marker) of everything the probe
+/// could have changed on the machine outside the server's own data dir: files under
+/// `WATCHED_DIRS` and `WATCHED_SYSCTLS`. Service state is not watched: the test container has no
+/// service manager, so the service handlers answer with their missing-tool 500 (see ALLOWED_500).
+fn machine_state() -> std::collections::BTreeMap<String, String> {
+    use std::hash::{Hash, Hasher};
+    let mut out = std::collections::BTreeMap::new();
+    let mut stack: Vec<std::path::PathBuf> = WATCHED_DIRS.iter().map(Into::into).collect();
+    while let Some(dir) = stack.pop() {
+        let Ok(rd) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for e in rd.flatten() {
+            let path = e.path();
+            let Ok(md) = std::fs::symlink_metadata(&path) else {
+                continue;
+            };
+            let key = path.display().to_string();
+            if md.file_type().is_symlink() {
+                let t = std::fs::read_link(&path)
+                    .map(|t| t.display().to_string())
+                    .unwrap_or_default();
+                out.insert(key, format!("link {t}"));
+            } else if md.is_dir() {
+                out.insert(key, "dir".into());
+                stack.push(path);
+            } else if md.is_file() && md.len() <= 4 << 20 {
+                let mut h = std::collections::hash_map::DefaultHasher::new();
+                match std::fs::read(&path) {
+                    Ok(b) => b.hash(&mut h),
+                    Err(_) => 0u8.hash(&mut h),
+                }
+                out.insert(key, format!("file {} {:x}", md.len(), h.finish()));
+            } else {
+                out.insert(key, format!("other {}", md.len()));
+            }
+        }
+    }
+    for k in WATCHED_SYSCTLS {
+        if let Ok(v) = std::fs::read_to_string(format!("/proc/sys/{k}")) {
+            out.insert(format!("sysctl {k}"), v.trim().to_string());
+        }
+    }
+    out
+}
+
+/// What differs between two `machine_state` snapshots, one line per path.
+fn state_diff(
+    before: &std::collections::BTreeMap<String, String>,
+    after: &std::collections::BTreeMap<String, String>,
+) -> Vec<String> {
+    let mut d = vec![];
+    for (k, v) in after {
+        match before.get(k) {
+            None => d.push(format!("created: {k}")),
+            Some(b) if b != v => d.push(format!("changed: {k}")),
+            _ => {}
+        }
+    }
+    for k in before.keys().filter(|k| !after.contains_key(*k)) {
+        d.push(format!("removed: {k}"));
+    }
+    d
+}
+
 fn log_hits(text: &str) -> Vec<String> {
     let sig = Regex::new(
         r"(?i)no such (column|table)|has no column|SQLITE_|datatype mismatch|Internal API error: .*(database|sqlx|sqlite)",
@@ -262,6 +343,7 @@ async fn no_route_answers_an_internal_database_error() {
         .map(|p| std::fs::metadata(p).map(|m| m.len()).unwrap_or(0))
         .unwrap_or(0);
 
+    let machine_before = machine_state();
     let routes = registered_routes();
     assert!(routes.len() > 300, "only {} routes parsed", routes.len());
     let mut seen = vec![];
@@ -297,7 +379,15 @@ async fn no_route_answers_an_internal_database_error() {
         }
         None => vec![],
     };
-    let problems = judge(&seen, &hits, ALLOWED_500, ALLOWED_LOG);
+    let mut problems = judge(&seen, &hits, ALLOWED_500, ALLOWED_LOG);
+    // The probe talks to a server on this machine: whatever a handler wrote outside the server's data dir
+    // (CI starts it with its own HORCRUX_QDEVICE_FILE etc.) stays behind for the next suite and the
+    // crates' tests of the same job (run 66073: /etc/horcrux/qdevice.conf broke horcrux-cluster's tests).
+    for d in state_diff(&machine_before, &machine_state()) {
+        problems.push(format!(
+            "the probe left the machine changed ({d}); point the server at its own path"
+        ));
+    }
     eprintln!(
         "probed {probed} routes, {} answered 500, log checked: {}",
         seen.len(),
@@ -309,6 +399,26 @@ async fn no_route_answers_an_internal_database_error() {
         problems.len(),
         problems.join("\n")
     );
+}
+
+/// The machine-state check sees created, changed and removed paths.
+#[test]
+fn the_state_check_sees_a_change() {
+    let a: std::collections::BTreeMap<String, String> = [
+        ("/etc/x".to_string(), "file 1 a".to_string()),
+        ("/etc/y".to_string(), "dir".to_string()),
+    ]
+    .into();
+    let mut b = a.clone();
+    assert!(state_diff(&a, &b).is_empty());
+    b.insert("/etc/horcrux/qdevice.conf".into(), "file 20 b".into());
+    b.insert("/etc/x".into(), "file 2 c".into());
+    b.remove("/etc/y");
+    assert_eq!(state_diff(&a, &b).len(), 3);
+    // the real thing reads /etc without failing
+    assert!(machine_state()
+        .keys()
+        .any(|k| k.starts_with("/etc/") || k.starts_with("sysctl ")));
 }
 
 /// The probe's own proof: a fake 500 with a database error, and a swallowed one in the

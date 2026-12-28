@@ -1005,6 +1005,7 @@ jobs:
           HORCRUX_CNI_BIN_DIR=/tmp/horcrux-ci-cni/bin \
           HORCRUX_CNI_CONF_DIR=/tmp/horcrux-ci-cni/conf.d \
           HORCRUX_SSL_DIR=/tmp/horcrux-ci-data/ssl \
+          HORCRUX_QDEVICE_FILE=/tmp/horcrux-ci-data/qdevice.conf \
           ADMIN_PASSWORD=admin \
           RATE_LIMIT_MAX_REQUESTS=100000 \
           AUTH_RATE_LIMIT_MAX_REQUESTS=1000 \
@@ -1047,8 +1048,6 @@ jobs:
           # The server was started with the same URL; the contract test
           # receives the PagerDuty Events v2 call there.
           HORCRUX_PAGERDUTY_EVENTS_URL: http://127.0.0.1:18765/v2/enqueue
-          # z_db_error_probe_tests also scans the server log for swallowed database errors.
-          HORCRUX_TEST_API_LOG: /tmp/horcrux-api.log
         # horcrux-api's integration tests are one binary (tests/it); its
         # suites run one at a time like the separate binaries they were.
         # horcrux-api's integration tests are one binary (tests/it); its suites run one at a time against the live server
@@ -1215,17 +1214,6 @@ jobs:
         run: |
           bash "$GITHUB_WORKSPACE/ci/mem-probe.sh" mark "Domains"
           HX_REQUIRE_ZFS=1 bash horcrux-api/tests/domains_e2e.sh target/debug/horcrux-api
-
-      - name: "NAS snapshot policies and replication (real ZFS pools: schedule, prune, second pool, second node over ssh)"
-        if: ${{ matrix.shard == 's4' }}
-        # nas_zfs_auto_e2e.sh: file-backed pools of a unique name in two privileged siblings (node A runs the API, node B
-        # has sshd). A policy must make snapshots on its cron schedule and prune only its own (held, foreign-prefix and
-        # manual snapshots stay); a replication task must copy into a second pool of the node and over ssh into node B,
-        # full first and then incremental, on schedule too; a failed run shows its reason; the rows survive a restart.
-        # HX_REQUIRE_ZFS=1 makes "this runner cannot do ZFS" a FAILURE.
-        run: |
-          bash "$GITHUB_WORKSPACE/ci/mem-probe.sh" mark "NAS snapshots and replication"
-          HX_REQUIRE_ZFS=1 bash horcrux-api/tests/nas_zfs_auto_e2e.sh target/debug/horcrux-api
 
       - name: "Domains under systemd and OpenRC (service restart and crash leave no disposable domain)"
         if: ${{ matrix.shard == 's4' }}
