@@ -84,8 +84,31 @@ pub fn command(vm_id: &str, role: &str, program: impl AsRef<OsStr>) -> Command {
     command_in(&detect(), vm_id, role, program)
 }
 
+/// The name a VM's scope or cgroup directory is given. A DISPOSABLE domain must not leave its id in the system log (the journal records
+/// every unit start and stop), so its unit gets a name that only this process can map back to it: a hash of the id with a salt that
+/// is made once per process. (Everything else, and every other VM, keeps `<id>`.)
+fn unit_id(vm_id: &str) -> (String, bool) {
+    use sha2::{Digest, Sha256};
+    use std::sync::OnceLock;
+    if !horcrux_common::redact::contains(vm_id) {
+        return (safe(vm_id), false);
+    }
+    static SALT: OnceLock<[u8; 16]> = OnceLock::new();
+    let salt = SALT.get_or_init(|| {
+        let mut b = [0u8; 16];
+        if let Ok(mut f) = std::fs::File::open("/dev/urandom") {
+            let _ = std::io::Read::read_exact(&mut f, &mut b);
+        }
+        b
+    });
+    let mut h = Sha256::new();
+    h.update(salt);
+    h.update(vm_id.as_bytes());
+    (format!("x{}", &hex::encode(h.finalize())[..12]), true)
+}
+
 pub fn command_in(mode: &Mode, vm_id: &str, role: &str, program: impl AsRef<OsStr>) -> Command {
-    let id = safe(vm_id);
+    let (id, opaque) = unit_id(vm_id);
     match mode {
         Mode::Systemd => {
             let mut c = Command::new("systemd-run");
@@ -95,7 +118,11 @@ pub fn command_in(mode: &Mode, vm_id: &str, role: &str, program: impl AsRef<OsSt
                 "--collect",
                 &format!("--slice={SLICE}"),
                 &format!("--unit=horcrux-vm-{id}-{role}"),
-                &format!("--description=Horcrux VM {id} ({role})"),
+                &if opaque {
+                    format!("--description=Horcrux VM (disposable, {role})")
+                } else {
+                    format!("--description=Horcrux VM {id} ({role})")
+                },
                 "--",
             ])
             .arg(program);
@@ -176,6 +203,42 @@ mod tests {
         assert!(a.contains(&"--unit=horcrux-vm-vm-7-qemu".to_string()));
         assert!(a.contains(&format!("--slice={SLICE}")));
         assert_eq!(a.last().map(String::as_str), Some("qemu-system-x86_64"));
+    }
+
+    #[test]
+    fn a_disposable_domain_gets_an_opaque_unit_name() {
+        horcrux_common::redact::register(["dom0123456789"]);
+        let c = command_in(
+            &Mode::Systemd,
+            "dom0123456789",
+            "qemu",
+            "qemu-system-x86_64",
+        );
+        let a: Vec<String> = c
+            .as_std()
+            .get_args()
+            .map(|x| x.to_string_lossy().to_string())
+            .collect();
+        assert!(
+            a.iter().all(|x| !x.contains("dom0123456789")),
+            "the id is in the scope's arguments: {a:?}"
+        );
+        let unit = a.iter().find(|x| x.starts_with("--unit=")).unwrap();
+        assert!(
+            unit.starts_with("--unit=horcrux-vm-x") && unit.ends_with("-qemu"),
+            "{unit}"
+        );
+        // the same id gives the same name within the process (a restart of the VM's helper finds its scope)
+        let b = command_in(
+            &Mode::Systemd,
+            "dom0123456789",
+            "qemu",
+            "qemu-system-x86_64",
+        );
+        assert!(b
+            .as_std()
+            .get_args()
+            .any(|x| x.to_string_lossy() == unit.as_str()));
     }
 
     #[tokio::test]
