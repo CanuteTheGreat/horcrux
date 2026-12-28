@@ -1249,6 +1249,40 @@ fn boot_args(vm: &QemuVm, boot: &BootIndex) -> Vec<String> {
     vec!["-boot".into(), format!("order={order}")]
 }
 
+/// `qemu-system-x86_64` -> `/usr/bin/qemu-system-x86_64` (the first match on PATH); an absolute path stays as it is.
+fn absolute_program(name: &str) -> Option<String> {
+    if name.starts_with('/') {
+        return Some(name.to_string());
+    }
+    std::env::var_os("PATH").and_then(|p| {
+        std::env::split_paths(&p)
+            .map(|d| d.join(name))
+            .find(|c| c.is_file())
+            .map(|c| c.to_string_lossy().to_string())
+    })
+}
+
+/// A VM id as the helper's protocol wants it.
+fn helper_vm(id: &str) -> Result<horcrux_helper::proto::VmId> {
+    horcrux_helper::proto::VmId::new(id)
+        .map_err(|e| horcrux_common::Error::Validation(e.to_string()))
+}
+
+/// One privileged operation through the node's helper backend, off the async threads (the call blocks on a socket).
+async fn helper_call(op: horcrux_helper::proto::Op) -> Result<serde_json::Value> {
+    helper_call_within(op, std::time::Duration::from_secs(900)).await
+}
+
+async fn helper_call_within(
+    op: horcrux_helper::proto::Op,
+    limit: std::time::Duration,
+) -> Result<serde_json::Value> {
+    tokio::task::spawn_blocking(move || horcrux_helper::client::backend().call_within(op, limit))
+        .await
+        .map_err(|e| horcrux_common::Error::System(e.to_string()))?
+        .map_err(|e| horcrux_common::Error::System(e.message))
+}
+
 async fn run_ip(program: &str, args: &[&str]) -> Result<()> {
     let out = Command::new(program)
         .args(args)
@@ -1294,6 +1328,17 @@ impl HostNet {
             bridge: vec!["bridge".into()],
             tc: vec!["tc".into()],
             mac_settle_checks: 8,
+        }
+    }
+
+    /// This host's view for the tap operations (the same code the root helper runs).
+    fn tap_env(&self) -> horcrux_helper::ops::tap::TapEnv {
+        horcrux_helper::ops::tap::TapEnv {
+            sys_class_net: self.sys_class_net.clone(),
+            ip: self.ip.clone(),
+            bridge: self.bridge.clone(),
+            tc: self.tc.clone(),
+            nft: vec!["nft".into()],
         }
     }
 
@@ -1452,28 +1497,28 @@ impl HostNet {
             )));
         }
         let tap = tap_name(&vm.id, i);
-        // A tap left by a QEMU that died on its own: start from a clean one.
-        if self.exists(&tap) {
-            let _ = Self::run(&self.ip, &["link", "del", &tap]).await;
+        if horcrux_helper::client::is_remote() {
+            // The API does not run as root: the helper makes the tap (named, owned and plugged in by it).
+            let (vm_id, bridge, vlan, rate) =
+                (vm.id.clone(), nic.bridge.clone(), nic.vlan, nic.rate_mbps);
+            return helper_call(horcrux_helper::proto::Op::TapCreate {
+                vm_id: helper_vm(&vm_id)?,
+                index: i as u8,
+                bridge: horcrux_helper::proto::IfName::new(&bridge)
+                    .map_err(|e| horcrux_common::Error::Validation(e.to_string()))?,
+                vlan,
+                rate_mbps: rate,
+            })
+            .await
+            .map(|_| ());
         }
-        let owner = super::isolation::tap_owner_args(&vm.id);
-        let mut add: Vec<&str> = vec!["tuntap", "add", "dev", &tap, "mode", "tap"];
-        add.extend(owner.iter().map(String::as_str));
-        Self::run(&self.ip, &add).await?;
-        Self::run(&self.ip, &["link", "set", &tap, "master", &nic.bridge]).await?;
-        if let Some(vid) = nic.vlan {
-            let vid = vid.to_string();
-            let _ = Self::run(&self.bridge, &["vlan", "del", "dev", &tap, "vid", "1"]).await;
-            Self::run(
-                &self.bridge,
-                &["vlan", "add", "dev", &tap, "vid", &vid, "pvid", "untagged"],
-            )
-            .await?;
-        }
-        Self::run(&self.ip, &["link", "set", &tap, "up"]).await?;
-        if let Some(mbps) = nic.rate_mbps {
-            self.limit_rate(&tap, mbps).await?;
-        }
+        let env = self.tap_env();
+        let owner = super::isolation::tap_owner(&vm.id);
+        let (t2, b2, vlan, rate) = (tap.clone(), nic.bridge.clone(), nic.vlan, nic.rate_mbps);
+        tokio::task::spawn_blocking(move || env.create_tap(&t2, &b2, vlan, rate, owner))
+            .await
+            .map_err(|e| horcrux_common::Error::System(e.to_string()))?
+            .map_err(horcrux_common::Error::System)?;
         debug!("VM {}: net{i} = {tap} on {}", vm.id, nic.bridge);
         Ok(())
     }
@@ -1637,14 +1682,27 @@ impl HostNet {
     /// of NICs removed from the config since the last start are covered by
     /// scanning up to the maximum NIC count.
     pub async fn remove_taps(&self, vm_id: &str) {
-        for i in 0..horcrux_common::MAX_VM_NICS {
-            let tap = tap_name(vm_id, i);
-            if self.exists(&tap) {
-                if let Err(e) = Self::run(&self.ip, &["link", "del", &tap]).await {
-                    tracing::warn!("VM {vm_id}: could not remove {tap}: {e}");
+        if horcrux_helper::client::is_remote() {
+            if let Ok(v) = helper_vm(vm_id) {
+                if let Err(e) =
+                    helper_call(horcrux_helper::proto::Op::TapRemoveAll { vm_id: v }).await
+                {
+                    tracing::warn!("VM {vm_id}: could not remove its taps: {e}");
                 }
             }
+            return;
         }
+        let env = self.tap_env();
+        let id = vm_id.to_string();
+        let _ = tokio::task::spawn_blocking(move || {
+            for i in 0..horcrux_common::MAX_VM_NICS {
+                let tap = tap_name(&id, i);
+                if let Err(e) = env.remove_tap(&tap) {
+                    tracing::warn!("VM {id}: could not remove {tap}: {e}");
+                }
+            }
+        })
+        .await;
     }
 }
 
@@ -2265,6 +2323,38 @@ impl QemuManager {
                 false,
                 "sandbox VMs run in their own network namespace",
             );
+        } else if horcrux_helper::client::is_remote() {
+            // The API does not run as root: only the helper can start QEMU, and there is no start as root to fall back to. A VM
+            // that cannot run unprivileged is refused with the reason.
+            if !macvtaps.is_empty() {
+                super::firmware::stop_swtpm(&vm.disk_path).await;
+                super::advanced::stop_virtiofsd(vm).await;
+                HostNet::system().remove_taps(&vm.id).await;
+                return Err(horcrux_common::Error::System(
+                    "macvtap NICs are not supported while the API runs without root (the network helper family is not complete)".into(),
+                ));
+            }
+            match Self::launch_via_helper(vm, binary, &args, &runtime).await {
+                Ok(()) => {
+                    super::isolation::note(&vm.id, true, "");
+                    info!(
+                        "VM {} runs as its own account under seccomp (started by the helper)",
+                        vm.id
+                    );
+                    started = true;
+                }
+                Err(reason) => {
+                    Self::undo_via_helper(vm).await;
+                    super::firmware::stop_swtpm(&vm.disk_path).await;
+                    super::advanced::stop_virtiofsd(vm).await;
+                    HostNet::system().remove_taps(&vm.id).await;
+                    super::isolation::note(&vm.id, false, &reason);
+                    return Err(horcrux_common::Error::System(format!(
+                        "VM {} cannot start: {reason}",
+                        vm.id
+                    )));
+                }
+            }
         } else {
             match super::isolation::prepare(&vm.id, &args) {
                 Ok(prep) => {
@@ -2425,6 +2515,42 @@ impl QemuManager {
         Self::wait_monitor(&vm.id, &runtime.qmp_socket).await
     }
 
+    /// Start QEMU through the root helper (the API has no root): the helper checks the command line against its policy, grants,
+    /// binds the sockets, opens the log and starts QEMU as the VM's account; ready when its QMP monitor answers.
+    async fn launch_via_helper(
+        vm: &QemuVm,
+        binary: &str,
+        args: &[String],
+        runtime: &super::display::DisplayRuntime,
+    ) -> std::result::Result<(), String> {
+        let bin = absolute_program(binary).ok_or_else(|| format!("{binary} is not installed"))?;
+        let op = horcrux_helper::proto::Op::VmLaunch {
+            vm_id: horcrux_helper::proto::VmId::new(&vm.id).map_err(|e| e.to_string())?,
+            binary: horcrux_helper::proto::AbsPath::new(&bin).map_err(|e| e.to_string())?,
+            args: args.to_vec(),
+        };
+        helper_call_within(op, std::time::Duration::from_secs(300))
+            .await
+            .map_err(|e| e.to_string())?;
+        Self::wait_monitor(&vm.id, &runtime.qmp_socket).await
+    }
+
+    /// A start through the helper failed half way: stop whatever it left (its processes, grants, sockets).
+    async fn undo_via_helper(vm: &QemuVm) {
+        let Ok(id) = horcrux_helper::proto::VmId::new(&vm.id) else {
+            return;
+        };
+        let _ = helper_call_within(
+            horcrux_helper::proto::Op::VmStop {
+                vm_id: id,
+                term_grace_ms: 500,
+                kill_grace_ms: 5_000,
+            },
+            std::time::Duration::from_secs(30),
+        )
+        .await;
+    }
+
     /// QEMU answers on QMP only after its initialisation (devices realised,
     /// disks open): the point `-daemonize` used to wait for.
     async fn wait_monitor(vm_id: &str, qmp: &std::path::Path) -> std::result::Result<(), String> {
@@ -2516,52 +2642,70 @@ impl QemuManager {
 
         super::advanced::run_hook_lenient(&vm.hardware.adv, &vm.id, "pre-stop").await;
         let pidfile = pidfile(&vm.id);
-        // Every QEMU process of this VM: the one in the pidfile and any
-        // that lost its pidfile (found by their -pidfile argument).
-        let mut pids = qemu_pids_for(&vm.id);
-        if let Some(p) = std::fs::read_to_string(&pidfile)
-            .ok()
-            .and_then(|s| s.trim().parse::<u32>().ok())
-        {
-            if qemu_running_from_pidfile(std::path::Path::new(&pidfile)) && !pids.contains(&p) {
-                pids.push(p);
+        if horcrux_helper::client::is_remote() {
+            // The API does not run as root and QEMU is another account's process: the helper stops it (SIGTERM, then SIGKILL after
+            // the grace periods) and answers only when none of its processes is left.
+            let budget = term_grace + kill_grace + std::time::Duration::from_secs(30);
+            helper_call_within(
+                horcrux_helper::proto::Op::VmStop {
+                    vm_id: helper_vm(&vm.id)?,
+                    term_grace_ms: term_grace.as_millis().min(600_000) as u32,
+                    kill_grace_ms: kill_grace.as_millis().min(600_000) as u32,
+                },
+                budget,
+            )
+            .await
+            .map_err(|e| {
+                horcrux_common::Error::System(format!("VM {} is NOT stopped: {e}", vm.id))
+            })?;
+        } else {
+            // Every QEMU process of this VM: the one in the pidfile and any
+            // that lost its pidfile (found by their -pidfile argument).
+            let mut pids = qemu_pids_for(&vm.id);
+            if let Some(p) = std::fs::read_to_string(&pidfile)
+                .ok()
+                .and_then(|s| s.trim().parse::<u32>().ok())
+            {
+                if qemu_running_from_pidfile(std::path::Path::new(&pidfile)) && !pids.contains(&p) {
+                    pids.push(p);
+                }
             }
-        }
 
-        use nix::sys::signal::{kill, Signal};
-        use nix::unistd::Pid;
+            use nix::sys::signal::{kill, Signal};
+            use nix::unistd::Pid;
 
-        // SIGTERM first (QEMU quits at once, closing its devices); SIGKILL
-        // when it has not exited after a grace period (a guest-stuck
-        // device, a stopped process). Success is only reported once no such
-        // process is left: a false "stopped" lets the admin edit, move or
-        // start the same disk a second time.
-        for pid in &pids {
-            debug!("Sending SIGTERM to PID {pid}");
-            let _ = kill(Pid::from_raw(*pid as i32), Signal::SIGTERM);
-        }
-        if !wait_dead(&pids, term_grace).await {
-            for pid in pids.iter().filter(|p| pid_alive(**p)) {
-                tracing::warn!(
-                    "VM {}: QEMU pid {pid} ignored SIGTERM for {} s, sending SIGKILL",
-                    vm.id,
-                    term_grace.as_secs()
-                );
-                let _ = kill(Pid::from_raw(*pid as i32), Signal::SIGKILL);
+            // SIGTERM first (QEMU quits at once, closing its devices); SIGKILL
+            // when it has not exited after a grace period (a guest-stuck
+            // device, a stopped process). Success is only reported once no such
+            // process is left: a false "stopped" lets the admin edit, move or
+            // start the same disk a second time.
+            for pid in &pids {
+                debug!("Sending SIGTERM to PID {pid}");
+                let _ = kill(Pid::from_raw(*pid as i32), Signal::SIGTERM);
             }
-            if !wait_dead(&pids, kill_grace).await {
-                let stuck: Vec<String> = pids
-                    .iter()
-                    .filter(|p| pid_alive(**p))
-                    .map(|p| format!("{p} (state {})", proc_state(*p)))
-                    .collect();
-                return Err(horcrux_common::Error::System(format!(
-                    "VM {} is NOT stopped: QEMU process {} did not exit even after SIGKILL \
-                     (blocked in the kernel, usually storage I/O). Its disks are still in use: \
-                     do not edit, move or start them. It is still shown as running.",
-                    vm.id,
-                    stuck.join(", ")
-                )));
+            if !wait_dead(&pids, term_grace).await {
+                for pid in pids.iter().filter(|p| pid_alive(**p)) {
+                    tracing::warn!(
+                        "VM {}: QEMU pid {pid} ignored SIGTERM for {} s, sending SIGKILL",
+                        vm.id,
+                        term_grace.as_secs()
+                    );
+                    let _ = kill(Pid::from_raw(*pid as i32), Signal::SIGKILL);
+                }
+                if !wait_dead(&pids, kill_grace).await {
+                    let stuck: Vec<String> = pids
+                        .iter()
+                        .filter(|p| pid_alive(**p))
+                        .map(|p| format!("{p} (state {})", proc_state(*p)))
+                        .collect();
+                    return Err(horcrux_common::Error::System(format!(
+                        "VM {} is NOT stopped: QEMU process {} did not exit even after SIGKILL \
+                         (blocked in the kernel, usually storage I/O). Its disks are still in use: \
+                         do not edit, move or start them. It is still shown as running.",
+                        vm.id,
+                        stuck.join(", ")
+                    )));
+                }
             }
         }
 
