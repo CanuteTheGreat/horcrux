@@ -52,7 +52,8 @@ SKIP_KERNEL="${SKIP_KERNEL:-false}"
 KEEP_WORK="${KEEP_WORK:-false}"
 
 # Get version from workspace Cargo.toml
-VERSION=$(grep '^version = "' "$PROJECT_ROOT/Cargo.toml" | head -1 | sed 's/.*"\(.*\)".*/\1/')
+VERSION=$(python3 -I "$PROJECT_ROOT/ci/relkit.py" cargo-version)
+VOLID=$(python3 -I "$PROJECT_ROOT/ci/relkit.py" format volid "$VERSION")   # ISO 9660 volume id: A-Z 0-9 _ only
 
 # Colors
 RED='\033[0;31m'
@@ -1549,7 +1550,7 @@ ADVGRUB
     xorriso -as mkisofs \
         -iso-level 3 \
         -full-iso9660-filenames \
-        -volid "HORCRUX_$VERSION" \
+        -volid "$VOLID" \
         -appid "Horcrux Virtualization Platform" \
         -publisher "Horcrux Project" \
         -eltorito-boot boot/grub/i386-pc/eltorito.img \
@@ -1569,7 +1570,7 @@ ADVGRUB
         # Fallback to simpler ISO creation
         log_warn "Advanced ISO creation failed, using grub-mkrescue..."
         grub-mkrescue -o "$OUTPUT_DIR/$ISO_NAME" "$ISO_DIR" -- \
-            -volid "HORCRUX_$VERSION" \
+            -volid "$VOLID" \
             -appid "Horcrux Virtualization Platform"
     }
 

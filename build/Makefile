@@ -28,7 +28,7 @@ WORK_DIR := $(BUILD_DIR)/work
 
 # Build settings
 BUILD_TYPE ?= standard
-VERSION ?= $(shell grep '^version = "' $(PROJECT_ROOT)/Cargo.toml | head -1 | sed 's/.*"\(.*\)".*/\1/')
+VERSION ?= $(shell python3 -I $(PROJECT_ROOT)/ci/relkit.py cargo-version)
 JOBS ?= $(shell nproc)
 PROFILE ?= openrc
 

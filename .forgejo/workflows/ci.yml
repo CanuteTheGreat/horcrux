@@ -235,6 +235,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: python3 gentoo/ci/check-manifests.py
+      # every ebuild name is one Portage accepts (2026-12-28: horcrux-guest-tools-iso-0.2.0-dev_p...ebuild = "Invalid ebuild name" on every machine)
+      - run: python3 -I gentoo/ci/check-ebuild-names.py gentoo
       # the node's default guest tools CD path == where app-emulation/horcrux-guest-tools-iso installs it; no dependency on it before an ebuild exists
       - run: python3 gentoo/ci/check-guest-tools-iso.py
       # Every ebuild that ships an OpenRC script ships a systemd unit too (init parity; EXEMPT list inside the script).
@@ -248,6 +250,7 @@ jobs:
       # the Ceph install's pins must fit the binary packages the binhost publishes (else a node compiles Ceph for hours)
       - run: python3 gentoo/ci/check-ceph-binhost.py
       - run: python3 -m unittest discover -s gentoo/sys-apps/horcrux-autoupdate/tests   # horcrux-autoupdate (no Portage needed)
+      - run: python3 -m unittest ci/test_relkit_formats.py   # every package format of the workspace version (dev < release, newer than the last release) and no script cuts the version itself
       - run: python3 -m unittest ci/test_overlay_aliases.py ci/test_plain_update_check.py && python3 -I ci/overlay-aliases.py check gentoo   # a pruned build stays an alias ebuild: the plain world update never plans a downgrade of an installed build (2026-12-27)
       - run: python3 -m unittest discover -s gentoo/sys-apps/horcrux-core/tests   # host boot guards: rc_sys, kernel boot entry, lab netwatch (no Portage needed)
       - run: python3 -m unittest discover -s tools/preserved-libs-check   # bundled binaries (-bin, venv) may need only their own dependencies: the check that would have caught the comfyui @preserved-rebuild loop (no Portage needed)

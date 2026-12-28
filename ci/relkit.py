@@ -9,6 +9,10 @@
   relkit.py daily-pv STAMP [BASE]    Portage version of a daily build: BASE_pre<STAMP> (BASE defaults to the Cargo.toml base)
   relkit.py next-dev VERSION         the Cargo version main carries right after release VERSION: X.Y.(Z+1)-dev
   relkit.py check-order              prove the channel scheme (see docs/VERSIONING.md): every transition is an upgrade; exit 1 on a violation
+  relkit.py format FMT [VERSION] [STAMP]
+                                     the version in the rules of a target (VERSION default: Cargo.toml). FMT:
+                                     deb rpm apk pacman msi driver apple android-name android-code semver portage image-pv volid
+                                     (ONE function per target; no script may cut the Cargo version itself, ci/test_relkit_formats.py)
 
 Scheme (docs/VERSIONING.md): release X.Y.Z -> Portage X.Y.Z, Cargo X.Y.Z. Between releases main carries Cargo X.Y.Z-dev (the NEXT
 patch number) and its daily builds are Portage X.Y.Z_pre<UTC stamp>: above the last release, below the release they lead up to.
@@ -69,10 +73,14 @@ def sort_versions(vs):
     return sorted(vs, key=functools.cmp_to_key(vercmp))
 
 
+XCCONFIG = "horcrux-ios/Config/Version.xcconfig"
 WS_RE = re.compile(r"(\[workspace\.package\][^\[]*?\nversion\s*=\s*\")([^\"]+)(\")")
 
 
-def cargo_version(path="Cargo.toml"):
+def cargo_version(path=None):
+    """Workspace version of ./Cargo.toml, else of the repository this script is in (callers need not cd)."""
+    import os
+    path = path or ("Cargo.toml" if os.path.exists("Cargo.toml") else os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "Cargo.toml"))
     m = WS_RE.search(open(path).read())
     if not m:
         sys.exit("no [workspace.package] version in " + path)
@@ -121,6 +129,113 @@ def set_version(version, cargo="Cargo.toml", lock="Cargo.lock"):
             n += 1
     open(lock, "w").write("\n[[package]]\n".join(blocks))
     print("%s: %d workspace crate(s) -> %s" % (lock, n, version))
+    import os
+    xc = os.path.join(os.path.dirname(os.path.abspath(cargo)), XCCONFIG)
+    if os.path.exists(xc):  # the iOS app's MARKETING_VERSION is the Apple form of the workspace version (X.Y.Z)
+        t = open(xc).read()
+        open(xc, "w").write(re.sub(r"(?m)^(MARKETING_VERSION\s*=\s*).*$", lambda m: m.group(1) + fmt_apple(version), t))
+        print("%s: MARKETING_VERSION %s" % (xc, fmt_apple(version)))
+
+
+# --------------------------------------------------------------------------- one function per target format
+# A Cargo version is X.Y.Z (release) or X.Y.Z-dev (daily line, the NEXT release). In EVERY format a dev build must be newer than the
+# last release (X.Y.(Z-1) or any lower one) and older than the release it leads up to (X.Y.Z). The formats differ in what they allow:
+#   deb/rpm   `~` sorts before the end:   0.2.0~dev < 0.2.0         (dpkg --compare-versions, rpm labelCompare)
+#   apk       `_pre` suffix:              0.2.0_pre < 0.2.0         (apk version -t); "-" is the release separator of an apk name
+#   pacman    pkgver has no "-" or ":":   0.2.0dev < 0.2.0 (a letter run glued to the number is older; 0.2.0.dev and 0.2.0~dev are NEWER: tested)
+#   msi       three numeric fields (<256.<256.<65536), only these are compared; 4th ignored: patch = 100*Z (dev) or 100*Z+50 (release)
+#   driver    INF DriverVer a.b.c.d (each < 65536): X.Y.Z.0 (dev), X.Y.Z.1 (release)
+#   apple     CFBundleShortVersionString / MARKETING_VERSION: only X.Y.Z; dev and release of one X.Y.Z differ by the build number (stamp)
+#   android   versionName any text; versionCode an integer that grows: X*1e6 + Y*1e4 + Z*100 (+50 for the release)
+#   Portage   X.Y.Z (release) / X.Y.Z_pre<stamp> (dev); images: X.Y.Z_p<stamp> (release) / X.Y.Z_pre<stamp> (dev)
+_CARGO = re.compile(r"^(\d+)\.(\d+)\.(\d+)(-dev)?$")
+
+
+def split_cargo(v):
+    """(major, minor, patch, is_dev) of a Cargo workspace version; anything else is refused (never guessed)."""
+    m = _CARGO.match(v)
+    if not m:
+        raise ValueError("not a Horcrux workspace version (X.Y.Z or X.Y.Z-dev): %r" % v)
+    return int(m.group(1)), int(m.group(2)), int(m.group(3)), bool(m.group(4))
+
+
+def fmt_deb(v):
+    a, b, c, dev = split_cargo(v)
+    return "%d.%d.%d%s" % (a, b, c, "~dev" if dev else "")
+
+
+fmt_rpm = fmt_deb
+
+
+def fmt_apk(v):
+    a, b, c, dev = split_cargo(v)
+    return "%d.%d.%d%s" % (a, b, c, "_pre" if dev else "")
+
+
+def fmt_pacman(v):
+    a, b, c, dev = split_cargo(v)
+    return "%d.%d.%d%s" % (a, b, c, "dev" if dev else "")
+
+
+def fmt_msi(v):
+    a, b, c, dev = split_cargo(v)
+    patch = 100 * c + (0 if dev else 50)
+    if a > 255 or b > 255 or patch > 65535:
+        raise ValueError("%s does not fit an MSI ProductVersion (<256.<256.<65536)" % v)
+    return "%d.%d.%d" % (a, b, patch)
+
+
+def fmt_driver(v):
+    a, b, c, dev = split_cargo(v)
+    if max(a, b, c) > 65535:
+        raise ValueError("%s does not fit a DriverVer" % v)
+    return "%d.%d.%d.%d" % (a, b, c, 0 if dev else 1)
+
+
+def fmt_apple(v):
+    a, b, c, _ = split_cargo(v)
+    return "%d.%d.%d" % (a, b, c)
+
+
+def fmt_android_name(v):
+    split_cargo(v)
+    return v
+
+
+def fmt_android_code(v):
+    a, b, c, dev = split_cargo(v)
+    if b > 99 or c > 99:
+        raise ValueError("%s does not fit an Android versionCode scheme" % v)
+    return str(a * 1000000 + b * 10000 + c * 100 + (0 if dev else 50))
+
+
+def fmt_semver(v):
+    split_cargo(v)
+    return v
+
+
+def to_portage(v):
+    """A Cargo version as a Portage version: X.Y.Z-dev is the unstamped dev line X.Y.Z_pre (below every X.Y.Z_pre<stamp>, below X.Y.Z)."""
+    a, b, c, dev = split_cargo(v)
+    return "%d.%d.%d%s" % (a, b, c, "_pre" if dev else "")
+
+
+def fmt_image_pv(v, stamp):
+    """Portage version of a published image/asset cut: X.Y.Z_pre<stamp> for a dev line, X.Y.Z_p<stamp> for a release."""
+    a, b, c, dev = split_cargo(v)
+    if not re.fullmatch(r"\d{12}", stamp or ""):
+        raise ValueError("stamp must be YYYYMMDDHHMM (UTC): %r" % stamp)
+    return "%d.%d.%d_%s%s" % (a, b, c, "pre" if dev else "p", stamp)
+
+
+def fmt_volid(v):
+    """ISO 9660 volume id: A-Z 0-9 _ , at most 32 characters (any version text is accepted: a user may name a build)."""
+    return ("HORCRUX_" + re.sub(r"[^A-Z0-9]", "_", v.upper()))[:32]
+
+
+FORMATS = {"deb": fmt_deb, "rpm": fmt_rpm, "apk": fmt_apk, "pacman": fmt_pacman, "msi": fmt_msi, "driver": fmt_driver,
+           "apple": fmt_apple, "android-name": fmt_android_name, "android-code": fmt_android_code, "semver": fmt_semver, "portage": to_portage,
+           "volid": fmt_volid}
 
 
 def check_order(out=print):
@@ -188,6 +303,14 @@ def main(argv):
         print(daily_pv(a[0], a[1] if len(a) > 1 else base_of(cargo_version())))
     elif c == "next-dev":
         print(next_dev(a[0]))
+    elif c == "format":
+        fmt = a[0]
+        v = a[1] if len(a) > 1 and a[1] else cargo_version()
+        try:
+            print(fmt_image_pv(v, a[2] if len(a) > 2 else "") if fmt == "image-pv" else FORMATS[fmt](v))
+        except (KeyError, ValueError) as e:
+            print("relkit: %s" % (("unknown format %s" % e) if isinstance(e, KeyError) else e), file=sys.stderr)
+            return 64
     elif c == "check-order":
         return 0 if check_order() else 1
     else:

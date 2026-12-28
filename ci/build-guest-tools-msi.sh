@@ -13,8 +13,10 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 TARGET="${TARGET:-x86_64-pc-windows-gnu}"
 OUT_DIR="${OUT_DIR:-dist}"
-VERSION="$(awk '/^\[workspace.package\]/{f=1;next} /^\[/{f=0} f&&/^version *=/{gsub(/[" ]/,"",$3);print $3;exit}' Cargo.toml)"
-[ -n "$VERSION" ] || { echo "cannot read the workspace version from Cargo.toml" >&2; exit 1; }
+# MSI ProductVersion: three numeric fields only (an "-dev" is refused by the installer); dev < release, see ci/relkit.py
+VERSION="$(python3 -I ci/relkit.py format msi)"
+FILEVER="$(python3 -I ci/relkit.py format semver)"   # the file name keeps the product version, the installer gets the numeric one
+[ -n "$VERSION" ] || { echo "cannot derive the MSI version from Cargo.toml (ci/relkit.py format msi)" >&2; exit 1; }
 TARGET_DIR="${CARGO_TARGET_DIR:-target}"
 if [ -z "${SKIP_BUILD:-}" ]; then
   command -v cmake >/dev/null || { echo "cmake is needed to build the bundled libopus" >&2; exit 1; }
@@ -64,9 +66,9 @@ cat > "$WORK/guest-tools.conf" <<'CONF'
 #driver_cert_subject = Horcrux Guest Drivers
 #driver_device_timeout_ms = 30000
 CONF
-MSI="$OUT_DIR/horcrux-guest-tools-$VERSION-x64.msi"
+MSI="$OUT_DIR/horcrux-guest-tools-$FILEVER-x64.msi"
 ROOT="$PWD"
-mkdir -p "$OUT_DIR"; MSI="$(cd "$OUT_DIR" && pwd)/horcrux-guest-tools-$VERSION-x64.msi"
+mkdir -p "$OUT_DIR"; MSI="$(cd "$OUT_DIR" && pwd)/horcrux-guest-tools-$FILEVER-x64.msi"
 # wixl resolves File Source paths relative to the working directory: run it in $WORK.
 (cd "$WORK" && wixl -v -a x64 -D "Version=$VERSION" -D "AgentExe=horcrux-guest-agent.exe" \
      -D "DefaultConf=guest-tools.conf" -D "Drivers=drivers" -o "$MSI" "$ROOT/packaging/windows/horcrux-guest-tools.wxs")

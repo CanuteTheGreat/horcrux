@@ -6,7 +6,9 @@ name: Overlay resolves (plan only, daily)
 # Real Portage in a throw-away container, nothing is built or downloaded: the installed build is a stub merged from a repository that is deleted
 # afterwards, the real horcrux-update-policy writes the mask, only `emerge -p` runs (tools/update-policy-proof/overlay_resolves.py).
 # Two overlays are tested: the one that is PUBLISHED (a fresh clone of github.com/CanuteTheGreat/horcrux-overlay, what machines really sync)
-# and gentoo/ of main. Schedule + manual only; every push runs the unit tests and the alias gate of ci.yml (ci/test_overlay_aliases.py, overlay-aliases.py check).
+# and gentoo/ of main. Every package of the overlay is looked at, and any "Invalid ebuild name" line FAILS the run (2026-12-28: Portage only prints it,
+# exit status 0, and only for a package it touches; the selftest step proves the check fails on such a name). The same name rule runs on a light runner
+# right after each overlay-sync (overlay-sync.yml, job verify-published). Schedule + manual only; every push runs the unit tests and the alias gate of ci.yml (ci/test_overlay_aliases.py, overlay-aliases.py check).
 on:
   schedule:
     - cron: '47 6 * * *'
@@ -61,7 +63,7 @@ jobs:
           tar cf - tools/update-policy-proof ci/overlay-aliases.py gentoo/sys-apps/horcrux-autoupdate/files | docker cp - "$cid":/src
           docker cp /tmp/ovl/. "$cid":/ov
           docker cp "$HIST/." "$cid":/hist
-          docker exec "$cid" bash -c 'git config --global --add safe.directory /hist; chmod -R a+rX /ov /src; python3 /src/tools/update-policy-proof/overlay_resolves.py /src/gentoo/sys-apps/horcrux-autoupdate/files /ov --repo /hist'
+          docker exec "$cid" bash -c 'git config --global --add safe.directory /hist; chmod -R a+rX /ov /src; python3 /src/tools/update-policy-proof/overlay_resolves.py /src/gentoo/sys-apps/horcrux-autoupdate/files /ov --selftest && python3 /src/tools/update-policy-proof/overlay_resolves.py /src/gentoo/sys-apps/horcrux-autoupdate/files /ov --repo /hist'
       - name: Job stall guard report
         if: always()
         run: bash "$GITHUB_WORKSPACE/ci/job-stall-guard.sh" report

@@ -52,10 +52,14 @@ else:
     print(f"ok: {len(codes)} key codes, all mapped by the node")
 
 # 2. version
-ws = re.search(r'^\[workspace\.package\][^\[]*?^version\s*=\s*"([^"]+)"', read("Cargo.toml"), re.M | re.S)
+ws = subprocess.run([sys.executable, "-I", os.path.join(ROOT, "ci/relkit.py"), "cargo-version"], capture_output=True, text=True, cwd=ROOT).stdout.strip()
+ws = re.match(r"(.+)", ws)   # keep the match-object shape below
 app = re.search(r"^MARKETING_VERSION\s*=\s*(\S+)", read("horcrux-ios/Config/Version.xcconfig"), re.M)
-if not ws or not app or ws.group(1) != app.group(1):
-    err(f"app version {app and app.group(1)} != workspace version {ws and ws.group(1)} (horcrux-ios/Config/Version.xcconfig)")
+# MARKETING_VERSION must be X.Y.Z (App Store Connect refuses "0.2.0-dev"): the workspace version in the rules of Apple (ci/relkit.py)
+import subprocess
+want = subprocess.run([sys.executable, "-I", os.path.join(ROOT, "ci/relkit.py"), "format", "apple", ws.group(1)], capture_output=True, text=True).stdout.strip() if ws else None
+if not ws or not app or not want or want != app.group(1):
+    err(f"app version {app and app.group(1)} != {want} = Apple form of the workspace version {ws and ws.group(1)} (horcrux-ios/Config/Version.xcconfig)")
 else:
     print(f"ok: app version {app.group(1)}")
 

@@ -31,6 +31,30 @@ Order table (lowest first; proved with `ci/relkit.py check-order`, the unit test
 | `1.0.0` | ... |
 | `9999` | live ebuild |
 
+## The version in the rules of each target (ci/relkit.py format)
+
+Every target has its own grammar, and "0.2.0-dev" is valid in almost none of them. `ci/relkit.py format FMT [VERSION] [STAMP]` is the ONE place
+that translates the Cargo version (`X.Y.Z` or `X.Y.Z-dev`); every script calls it, and `ci/check-version-sources.py` (run by
+`ci/test_relkit_formats.py`) fails when a script reads or cuts the workspace version itself. In every format a dev build is newer than the last
+release and older than the release it leads up to; the real tool of each target proves it (`ci/proof-version-formats.sh`).
+
+| Target | Rule | `0.2.0` | `0.2.0-dev` | Judged by |
+|---|---|---|---|---|
+| Portage ebuild (horcrux-bin) | `_pre<stamp>` is below the release | `0.2.0` | `0.2.0_pre<stamp>` (`format portage` = `0.2.0_pre`) | Portage `vercmp` |
+| Portage image/asset cuts (guest tools image) | `_p` above, `_pre` below | `0.2.0_p<stamp>` | `0.2.0_pre<stamp>` (`format image-pv`) | Portage, `gentoo/ci/check-ebuild-names.py` |
+| deb, rpm | `~` sorts before the end | `0.2.0` | `0.2.0~dev` | `dpkg --compare-versions`, `rpm -U` |
+| apk | `_pre` suffix; `-` ends the version | `0.2.0` | `0.2.0_pre` | `apk version -t` |
+| pacman | no `-` or `:`; letters glued to the number are older (`0.2.0.dev` and `0.2.0~dev` are NEWER) | `0.2.0` | `0.2.0dev` | `vercmp` |
+| MSI ProductVersion | three numbers (<256.<256.<65536), only these are compared | `0.2.50` | `0.2.0` (patch = 100 x Z, +50 for a release) | `msiinfo`, the Upgrade table |
+| INF DriverVer | four numbers < 65536 | `0.2.0.1` | `0.2.0.0` | INF line, DLL text |
+| Apple (plist, MARKETING_VERSION) | up to three integers | `0.2.0` | `0.2.0` (the build number orders them) | plist, `ci/ios/check-ios.py` |
+| Android | versionName any text, versionCode integer that grows | `0.2.0` / 20050 | `0.2.0-dev` / 20000 | Gradle reads `relkit.py` |
+| ISO volume id | `A-Z 0-9 _`, 32 characters | `HORCRUX_0_2_0` | `HORCRUX_0_2_0_DEV` | |
+| Cargo, Docker tag (the commit is the tag), SBOM purl, Terraform | semver as it is | `0.2.0` | `0.2.0-dev` | CycloneDX schema, purl parser |
+
+The update checks (policy tool, API, CLI, web UI) compare Portage versions of installed packages and agree with Portage. The Cargo string itself,
+if one is ever handed to them, is the dev line `0.2.0_pre`: newer than any `0.1.x`, older than every `0.2.0_pre<stamp>` and than `0.2.0`.
+
 ## Where the build identity comes from
 
 ONE source: the `horcrux_common::buildinfo` module (`horcrux-common/build.rs`). `build.rs` reads three environment variables and nothing else (it

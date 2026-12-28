@@ -51,7 +51,7 @@ fi
 python3 ci/relkit.py set-version "$ver"
 
 python3 ci/changelog.py --release "$ver"
-git add Cargo.toml Cargo.lock CHANGELOG.md
+git add Cargo.toml Cargo.lock CHANGELOG.md horcrux-ios/Config/Version.xcconfig
 git commit -q -m "release: $tag"
 if [ "${RELEASE_SIGN:-0}" = 1 ]; then
     git tag -s -m "Horcrux $tag" "$tag"

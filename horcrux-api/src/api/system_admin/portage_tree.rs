@@ -177,12 +177,23 @@ fn suffix_rank(s: &str) -> (i32, u64) {
     (r, num.parse().unwrap_or(0))
 }
 
+/// A Cargo workspace version `X.Y.Z-dev` (what `horcrux version` and `/api/health/detailed` say between releases) is the dev line `X.Y.Z_pre`:
+/// above every earlier release, below `X.Y.Z` itself and below its stamped dailies `X.Y.Z_pre<stamp>`. Without this the trailing letters of
+/// "-dev" made the string sort ABOVE the release it leads up to (2026-12-28).
+fn cargo_dev_as_pre(v: &str) -> std::borrow::Cow<'_, str> {
+    match v.strip_suffix("-dev") {
+        Some(base) => std::borrow::Cow::Owned(format!("{base}_pre")),
+        None => std::borrow::Cow::Borrowed(v),
+    }
+}
+
 /// Gentoo version comparison (PMS algorithm 3.3, the parts real ebuild
 /// versions use): numeric components, a trailing letter, `_alpha` / `_beta` /
 /// `_pre` / `_rc` / `_p` suffixes, `-rN` revisions.
 pub fn vercmp(a: &str, b: &str) -> Ordering {
-    let (a, ra) = split_rev(a);
-    let (b, rb) = split_rev(b);
+    let (a, b) = (cargo_dev_as_pre(a), cargo_dev_as_pre(b));
+    let (a, ra) = split_rev(&a);
+    let (b, rb) = split_rev(&b);
     let mut sa = a.split('_');
     let mut sb = b.split('_');
     let (na, nb) = (sa.next().unwrap_or(""), sb.next().unwrap_or(""));
@@ -301,6 +312,11 @@ pub(crate) mod tests {
         assert_eq!(vercmp("1.2", "1.2.0"), Less);
         assert_eq!(vercmp("1.2a", "1.2"), Greater);
         assert_eq!(vercmp("2.4.4", "2.4.4"), Equal);
+        // the Cargo version between releases (0.2.0-dev) is the dev line: above the last release, below its dailies and below the release
+        assert_eq!(vercmp("0.2.0-dev", "0.2.0"), Less);
+        assert_eq!(vercmp("0.2.0-dev", "0.2.0_pre202612281330"), Less);
+        assert_eq!(vercmp("0.2.0-dev", "0.1.5"), Greater);
+        assert_eq!(vercmp("0.2.0_pre202612281330", "0.2.0"), Less);
         assert_eq!(major_minor("6.18.64_p1"), (6, 18));
         assert_eq!(major_minor("7.2"), (7, 2));
     }

@@ -113,6 +113,10 @@ jobs:
             msiinfo export "$msi" "$t" > "/tmp/msi-$t.idt"
           done
           grep -q HorcruxGuestTools /tmp/msi-ServiceInstall.idt
+          # the installer's own table says the numeric version of ci/relkit.py (an "-dev" is no MSI version)
+          msiinfo export "$msi" Property > /tmp/msi-Property.idt
+          grep -q -P "^ProductVersion\t$(python3 -I ci/relkit.py format msi)\r?$" /tmp/msi-Property.idt || { echo "FAIL ProductVersion"; cat /tmp/msi-Property.idt; exit 1; }
+          grep -q -P "^DriverVer *= *[0-9/]+,$(python3 -I ci/relkit.py format driver)\r?$" dist/drivers/hxidd/hxidd.inf || { echo "FAIL DriverVer"; exit 1; }
           for f in horcrux-guest-agent.exe hxidd.dll hxidd.inf hxpad.dll hxpad.inf; do
             grep -q "$f" /tmp/msi-File.idt || { echo "FAIL $f not in the MSI"; exit 1; }
           done
