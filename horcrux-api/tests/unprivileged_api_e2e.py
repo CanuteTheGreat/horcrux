@@ -133,13 +133,15 @@ def prepare():
 
 def run():
     login()
-    api_pid = int(open("/tmp/api.pid").read())
+    api_pid = int(open("/tmp/api.pid").read()) if os.path.exists("/tmp/api.pid") else int(sh("pgrep -x horcrux-api | head -1").stdout)
     st = status_of(api_pid)
     uid = int(st["Uid"].split()[0])
     horcrux = pwd.getpwnam("horcrux")
     check(uid == horcrux.pw_uid and uid != 0, f"the API runs as account horcrux (uid {uid}), not root")
     check(st["Uid"].split() == [str(uid)] * 4, "real, effective, saved uid of the API are all the account's")
-    check(int(st["CapEff"], 16) == 0 and int(st["CapPrm"], 16) == 0, "the API process has no capabilities")
+    # the units give it CAP_NET_BIND_SERVICE (bit 10) for ports 443/80 and nothing else
+    check(int(st["CapEff"], 16) & ~0x400 == 0 and int(st["CapPrm"], 16) & ~0x400 == 0 and int(st["CapBnd"], 16) & ~0x400 == 0,
+          f"the API process has no capability but (at most) bind-to-low-ports (eff {st['CapEff']}, bnd {st['CapBnd']})")
     check(st.get("NoNewPrivs") == "1", "the API process has no_new_privs")
 
     # --- family 1: VM start / stop ---
@@ -216,7 +218,7 @@ def run():
     check(sh("pgrep -x horcrux-helperd").returncode == 0, "the helper process is still up")
 
     # --- no silent fallback to root: without the helper a start fails and nothing runs ---
-    sh("kill $(cat /tmp/helper.pid)"); time.sleep(1)
+    sh(os.environ.get("HX_STOP_HELPER", "kill $(cat /tmp/helper.pid)")); time.sleep(1)
     s, body = call("POST", "/vms/up-a/start", ok=None)
     time.sleep(1)
     check(s >= 400, f"helper gone: the start is refused, not done as root (status {s})")
