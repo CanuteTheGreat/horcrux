@@ -17,8 +17,7 @@ pub mod incus;
 #[cfg(any(feature = "lxd", feature = "incus"))]
 pub mod instances;
 pub mod iova;
-/// Run QEMU as an account of its own (the code lives in `horcrux-isolate`, shared with the root helper).
-pub use horcrux_isolate as isolation;
+pub mod isolation;
 pub mod live_copy;
 #[cfg(feature = "lxd")]
 pub mod lxd;

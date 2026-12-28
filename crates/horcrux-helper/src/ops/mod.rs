@@ -1,6 +1,7 @@
 //! The operations. `execute` is the only entry point: it takes a parsed [`Request`] and answers with a [`Reply`]; every refusal is a
 //! reply, never a panic. The same code runs in the daemon (checks on, caller by socket credentials) and in-process in a root API
 //! (`Ctx::direct`, checks off: today's behaviour, same code path).
+pub mod net;
 pub mod tap;
 pub mod vm;
 
@@ -96,6 +97,7 @@ pub fn execute(ctx: &Ctx, req: Request) -> Reply {
             path,
             access,
         } => vm::grant(ctx, vm_id, path, *access),
+        Op::VmGrantViaSocket { qmp, path, access } => vm::grant_via_socket(ctx, qmp, path, *access),
         Op::VmGrantUsb {
             vm_id,
             vendor,
@@ -109,6 +111,18 @@ pub fn execute(ctx: &Ctx, req: Request) -> Reply {
             rate_mbps,
         } => tap::create(ctx, vm_id, *index, bridge, *vlan, *rate_mbps),
         Op::TapRemoveAll { vm_id } => tap::remove_all(ctx, vm_id),
+        Op::BridgeCreate {
+            name,
+            vlan_filtering,
+        } => net::bridge_create(ctx, name, *vlan_filtering),
+        Op::LinkDelete { name } => net::link_delete(ctx, name),
+        Op::LinkSetState { name, up } => net::link_set_state(ctx, name, *up),
+        Op::BridgePortAdd { bridge, port } => net::bridge_port_add(ctx, bridge, port),
+        Op::BridgePortRemove { port } => net::bridge_port_remove(ctx, port),
+        Op::BridgeVlanFiltering { bridge, on } => net::bridge_vlan_filtering(ctx, bridge, *on),
+        Op::VlanCreate { parent, id, name } => net::vlan_create(ctx, parent, *id, name),
+        Op::RouteDefaultSet { via, dev } => net::route_default_set(ctx, via, dev),
+        Op::Nft { cmd } => net::nft(ctx, cmd),
     };
     match r {
         Ok(data) => {
