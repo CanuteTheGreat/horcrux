@@ -190,6 +190,8 @@ jobs:
         run: sh ci/check-web-listen-units.sh
       - name: Every binary the Test shards run travels in the hx-bins-api artifact
         run: python3 -I ci/check-shard-binaries.py
+      - name: Privilege ratchet (command call sites per privilege family can only go down; ci/privilege-ratchet.json)
+        run: python3 -I ci/privilege-ratchet.py
       - name: No fixed CI time cap that can cut a healthy job (ci/check-job-caps.py) and the job stall guard self-test
         run: |
           python3 ci/check-job-caps.py
@@ -543,7 +545,7 @@ jobs:
       - name: Build horcrux-api server (for integration tests)
         run: |
           bash "$GITHUB_WORKSPACE/ci/mem-probe.sh" mark "Build horcrux-api server (for integration tests)"
-          cargo build --all-features -p horcrux-api --bin horcrux-api -p horcrux-relay --bin horcrux-relay -p horcrux-cli --bin horcrux
+          cargo build --all-features -p horcrux-api --bin horcrux-api -p horcrux-relay --bin horcrux-relay -p horcrux-helper --bin horcrux-helperd -p horcrux-cli --bin horcrux
 
       - name: Build the integration-test binaries (it, nightly_realistic_tests)
         run: |
@@ -554,6 +556,7 @@ jobs:
           mkdir -p hxbins-api
           cp target/debug/horcrux-api hxbins-api/horcrux-api
           cp target/debug/horcrux-relay hxbins-api/horcrux-relay
+          cp target/debug/horcrux-helperd hxbins-api/horcrux-helperd
           cp target/debug/horcrux hxbins-api/horcrux
           python3 ci/hx-bins.py collect hxbins-api api /tmp/api-tests.json
           ls -l hxbins-api | head -20; du -sh hxbins-api
@@ -960,6 +963,7 @@ jobs:
           mkdir -p target/debug
           cp hxbins-api/horcrux-api target/debug/horcrux-api
           cp hxbins-api/horcrux-relay target/debug/horcrux-relay
+          cp hxbins-api/horcrux-helperd target/debug/horcrux-helperd
           cp hxbins-api/horcrux target/debug/horcrux
           test -x target/debug/horcrux-api && ls -l target/debug/horcrux-api
           test -x target/debug/horcrux-relay && ls -l target/debug/horcrux-relay
@@ -1213,6 +1217,21 @@ jobs:
         run: |
           bash "$GITHUB_WORKSPACE/ci/mem-probe.sh" mark "VM isolation"
           bash horcrux-api/tests/vm_isolation_e2e.sh target/debug/horcrux-api
+
+      - name: "Unprivileged API (API as the plain account horcrux, root helper; RED when a finished family needs root again)"
+        # unprivileged_api_e2e.sh runs horcrux-api as account `horcrux` (no
+        # capabilities, no_new_privs) next to the root helper horcrux-helperd
+        # in a throwaway privileged sibling. VM start/stop, the tap on a
+        # bridge and firewall rules (nftables) must work through the helper;
+        # then hostile requests (paths outside the allow list, .., symlinks,
+        # foreign VM ids, huge/cut-off/garbage frames, another account) must
+        # be refused, and without the helper a start must fail, never run as
+        # root. ci/privilege-ratchet.py fails when the count of command call
+        # sites per family grows.
+        run: |
+          bash "$GITHUB_WORKSPACE/ci/mem-probe.sh" mark "Unprivileged API"
+          python3 -I ci/privilege-ratchet.py
+          bash horcrux-api/tests/unprivileged_api_e2e.sh target/debug/horcrux-api
 
       - name: "Console relay (own unprivileged process, real binary, hostile input)"
         # relay_e2e.py runs target/debug/horcrux-relay as uid 65534 with no

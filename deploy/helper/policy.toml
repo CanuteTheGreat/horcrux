@@ -1,0 +1,15 @@
+# horcrux-helperd policy (installed by the package; belongs to root and must stay closed to every other account:
+# the daemon refuses to start when this file or /etc/horcrux/helper is owned by anyone else or writable by group or others).
+# Only `api_user` is needed; every other key has the default shown in docs/HORCRUX-PRIVILEGES.md.
+#
+# The account horcrux-api runs as when the unprivileged switch is on. Only this account (and root) may talk to the helper.
+api_user = "horcrux"
+#
+# Defaults, listed so a node owner can see what the helper allows (uncomment and edit to change):
+# socket       = "/run/horcrux-helper/helper.sock"
+# sidecar_dir  = "/var/lib/horcrux/vms/sidecars"
+# run_dir      = "/var/run"
+# rw_roots     = ["/var/lib/horcrux/vms", "/var/lib/horcrux/storage"]
+# ro_roots     = ["/var/lib/horcrux/iso", "/var/lib/horcrux/images", "/usr/share/qemu", "/usr/share/OVMF", "/usr/share/edk2", "/usr/share/AAVMF", "/usr/share/seabios", "/usr/share/horcrux"]
+# socket_roots = ["/var/lib/horcrux/vms", "/run/horcrux", "/var/run/horcrux"]
+# nft_tables   = ["horcrux", "horcrux_*"]
