@@ -248,13 +248,13 @@ pub fn run(cmd: &NetvmCommands) -> Result<()> {
         NetvmCommands::Image {
             command: ImageCommands::Verify { dir, key, newest },
         } => {
-            let kb = std::fs::read(&key).with_context(|| format!("key {}", key.display()))?;
+            let kb = std::fs::read(key).with_context(|| format!("key {}", key.display()))?;
             let keys = horcrux_netvm::pgp::parse_keys(&kb).map_err(|e| anyhow::anyhow!("{e}"))?;
             let now = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map(|d| d.as_secs())
                 .unwrap_or(0);
-            match horcrux_netvm::image::verify_dir(&dir, &keys, *newest, None, now) {
+            match horcrux_netvm::image::verify_dir(dir, &keys, *newest, None, now) {
                 Ok(v) => {
                     println!("ok {} {}", v.created, v.fingerprint);
                     Ok(())
