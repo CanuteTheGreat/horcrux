@@ -231,6 +231,11 @@ fn verify(ctx: &Ctx, vm: &VmId, binary: &AbsPath, args: &[String]) -> Result<iso
     Ok(needs)
 }
 
+/// The command-line check on its own (fuzz entry point): `true` = the helper would go on to grant and start.
+pub fn command_line_accepted(ctx: &Ctx, vm: &VmId, binary: &AbsPath, args: &[String]) -> bool {
+    verify(ctx, vm, binary, args).is_ok()
+}
+
 fn api_owner(ctx: &Ctx) -> Option<(u32, u32)> {
     if ctx.enforce {
         ctx.policy.api
