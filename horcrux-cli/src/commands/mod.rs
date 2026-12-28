@@ -15,6 +15,7 @@ pub mod migrate;
 pub mod monitor;
 pub mod nas;
 pub mod netvm;
+pub mod svcvm;
 pub mod node;
 pub mod platform;
 pub mod policy;

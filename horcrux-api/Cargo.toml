@@ -21,6 +21,7 @@ horcrux-convert = { path = "../crates/horcrux-convert", features = ["live"] }
 horcrux-policy = { path = "../crates/horcrux-policy" }
 horcrux-guest-proto = { path = "../crates/horcrux-guest-proto" }
 horcrux-netvm = { path = "../crates/horcrux-netvm" }
+horcrux-svcvm = { path = "../crates/horcrux-svcvm" }
 libc = "0.2"
 horcrux-vm = { path = "../crates/horcrux-vm" }
 horcrux-cluster = { path = "../crates/horcrux-cluster" }

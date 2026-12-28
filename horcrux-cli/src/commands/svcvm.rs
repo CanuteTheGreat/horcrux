@@ -1,0 +1,243 @@
+//! `horcrux svcvm`: the Occlumency USB and audio service VMs on THIS machine (docs/OCCLUMENCY-USB-AUDIO.md). Local only, like `netvm` and `role`:
+//! it reads what the daemon published under /run, writes the owner's decisions into the state store and signals the daemon. Nothing here starts a
+//! thing on a host without /etc/horcrux/occlumency/svcvm.toml.
+
+use anyhow::{bail, Context, Result};
+use clap::Subcommand;
+use horcrux_svcvm::config::{Config, CONFIG_PATH};
+use horcrux_svcvm::ops;
+use horcrux_svcvm::store::Store;
+use std::path::{Path, PathBuf};
+
+#[derive(Subcommand)]
+pub enum SvcvmCommands {
+    /// What is plugged in, what is waiting for you, what the VMs are doing, the audio rule of every domain
+    Status {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Check a svcvm.toml (default /etc/horcrux/occlumency/svcvm.toml) without touching anything
+    CheckConfig { file: Option<PathBuf> },
+    /// Write svcvm.toml for controllers the role has already claimed (devices.list). Starts nothing.
+    Setup {
+        /// PCI address of the USB (xHCI) controller to give to the USB VM
+        #[arg(long = "usb")]
+        usb: Vec<String>,
+        /// PCI address of the HDA (sound) function to give to the audio VM
+        #[arg(long = "audio")]
+        audio: Vec<String>,
+        #[arg(long, hide = true, default_value = CONFIG_PATH)]
+        config: PathBuf,
+        #[arg(long, hide = true, default_value = "/etc/horcrux/occlumency/devices.list")]
+        devices: PathBuf,
+    },
+    /// The supervisor itself (what the init scripts run). Exits 0 at once on a host with no svcvm.toml.
+    Run {
+        #[arg(long, default_value = CONFIG_PATH)]
+        config: PathBuf,
+    },
+    /// Kill both VMs and start fresh ones; gives the restart budget back (domains are not touched)
+    Restart,
+    /// Stop both VMs and keep them down (no USB device and no sound for any domain)
+    Stop,
+    /// Prompts waiting for you (a new keyboard, storage that needs a domain, a device that changed)
+    Pending,
+    /// Say yes. A keyboard or pointer: no domain (it types into the console). Storage: --domain NAME, the ONE domain that gets it.
+    Allow {
+        id: String,
+        #[arg(long)]
+        domain: Option<String>,
+        #[arg(long)]
+        read_only: bool,
+    },
+    /// Say no (remembered for this device until you `forget` it)
+    Deny { id: String },
+    /// Forget everything about a device (approval, denial, storage grant): it asks again next time
+    Forget { key: String },
+    /// Take a storage device away from its domain (it asks again which domain)
+    Revoke { key: String },
+    /// Sound: who may play
+    Audio {
+        #[command(subcommand)]
+        command: AudioCommands,
+    },
+    /// The last decisions (audit log)
+    Audit {
+        #[arg(short, default_value_t = 20)]
+        n: usize,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum AudioCommands {
+    /// every domain with its effective rule
+    List,
+    /// Allow or mute playback of a domain. Capture (microphone) cannot be switched on in this version.
+    Set {
+        domain: String,
+        #[arg(long)]
+        play: Option<bool>,
+        #[arg(long)]
+        capture: Option<bool>,
+    },
+}
+
+fn run_dir() -> PathBuf {
+    PathBuf::from(horcrux_netvm::status::RUN_DIR)
+}
+
+fn signal_supervisor(sig: i32) -> Result<()> {
+    let p = run_dir().join(horcrux_svcvm::config::SUPERVISOR_PID);
+    let pid: i32 = std::fs::read_to_string(&p)
+        .with_context(|| format!("{}: is horcrux-svcvm running?", p.display()))?
+        .trim()
+        .parse()?;
+    // SAFETY: plain kill(2) on the supervisor's pid from its own pidfile
+    if unsafe { libc::kill(pid, sig) } != 0 {
+        bail!("cannot signal the supervisor (pid {pid}): {}", std::io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+fn who() -> String {
+    format!("cli:uid{}", unsafe { libc::geteuid() })
+}
+
+pub fn run(cmd: &SvcvmCommands) -> Result<()> {
+    let store = Store::system();
+    let rd = run_dir();
+    let err = |e: String| anyhow::anyhow!(e);
+    match cmd {
+        SvcvmCommands::Status { json } => {
+            let cfg = Config::load(CONFIG_PATH).map_err(err)?;
+            let v = ops::overview(&store, &rd, cfg.as_ref()).map_err(err)?;
+            if *json {
+                println!("{v}");
+                return Ok(());
+            }
+            let Some(c) = cfg else {
+                println!("USB and audio VMs: not configured on this host (no {CONFIG_PATH}); the host keeps its own USB and sound, nothing is changed");
+                return Ok(());
+            };
+            for (name, on, st) in [("USB VM", c.usb.enabled, &v["usb"]["status"]), ("audio VM", c.audio.enabled, &v["audio"]["status"])] {
+                println!("{name}: {} {}", if on { "enabled" } else { "disabled" }, if st.is_null() { String::new() } else { format!("state={}", st["state"].as_str().unwrap_or("?")) });
+            }
+            let p = v["pending"].as_array().cloned().unwrap_or_default();
+            println!("waiting for you: {}", if p.is_empty() { "nothing".to_string() } else { format!("{} (horcrux svcvm pending)", p.len()) });
+            if let Some(devs) = v["usb"]["devices"]["devices"].as_array() {
+                for d in devs {
+                    println!("  usb {} {} [{}] -> {} {}", d["path"].as_str().unwrap_or("?"), d["product"].as_str().unwrap_or(""), d["classes"], d["decision"].as_str().unwrap_or("?"), d["reason"].as_str().unwrap_or(""));
+                }
+            }
+            for a in v["audio"]["domains"].as_array().cloned().unwrap_or_default() {
+                println!("  audio {}: {}", a["domain"].as_str().unwrap_or("?"), if a["play"] == true { "may play" } else { "muted" });
+            }
+            Ok(())
+        }
+        SvcvmCommands::CheckConfig { file } => {
+            let p = file.clone().unwrap_or_else(|| PathBuf::from(CONFIG_PATH));
+            match Config::load(&p.to_string_lossy()).map_err(err)? {
+                None => println!("{}: absent (no USB or audio VM configured): fine", p.display()),
+                Some(c) => println!("{}: ok (usb {}, audio {})", p.display(), if c.usb.enabled { "enabled" } else { "off" }, if c.audio.enabled { "enabled" } else { "off" }),
+            }
+            Ok(())
+        }
+        SvcvmCommands::Setup { usb, audio, config, devices } => {
+            if usb.is_empty() && audio.is_empty() {
+                bail!("give --usb PCI and/or --audio PCI");
+            }
+            let list = std::fs::read_to_string(devices).with_context(|| format!("{}: run `horcrux role apply` first (the role claims the devices)", devices.display()))?;
+            let claimed: Vec<&str> = list.lines().map(|l| l.split_whitespace().next().unwrap_or("")).filter(|l| !l.is_empty() && !l.starts_with('#')).collect();
+            for d in usb.iter().chain(audio.iter()) {
+                if !claimed.contains(&d.as_str()) {
+                    bail!("{d} is not in {}: it must be claimed by vfio-pci first (the host would keep using it otherwise)", devices.display());
+                }
+            }
+            let q = |v: &[String]| v.iter().map(|d| format!("\"{d}\"")).collect::<Vec<_>>().join(", ");
+            let mut t = String::from("# written by `horcrux svcvm setup`; the daemon does nothing until horcrux-svcvm is enabled\n");
+            if !usb.is_empty() {
+                t += &format!("[usb]\nenabled = true\ndevices = [{}]\n", q(usb));
+            }
+            if !audio.is_empty() {
+                t += &format!("[audio]\nenabled = true\ndevices = [{}]\n", q(audio));
+            }
+            Config::parse(&t).map_err(err)?;
+            if config.exists() {
+                bail!("{} exists already: edit it, or remove it first", config.display());
+            }
+            if let Some(p) = config.parent() {
+                std::fs::create_dir_all(p)?;
+            }
+            std::fs::write(config, t)?;
+            println!("wrote {}. Enable the service: OpenRC `rc-update add horcrux-svcvm default`, systemd `systemctl enable --now horcrux-svcvm`", config.display());
+            Ok(())
+        }
+        SvcvmCommands::Run { config } => horcrux_svcvm::real::run(&config.to_string_lossy()).map_err(|e| {
+            if e.contains("does not exist") || e.contains("nothing to do") {
+                eprintln!("horcrux-svcvm: {e}");
+                std::process::exit(0);
+            }
+            anyhow::anyhow!(e)
+        }),
+        SvcvmCommands::Restart => {
+            signal_supervisor(libc::SIGUSR1)?;
+            println!("restart requested (the domains are not touched)");
+            Ok(())
+        }
+        SvcvmCommands::Stop => {
+            signal_supervisor(libc::SIGUSR2)?;
+            println!("stop requested: no USB device and no sound for any domain until `horcrux svcvm restart`");
+            Ok(())
+        }
+        SvcvmCommands::Pending => {
+            let v = ops::overview(&store, &rd, None).map_err(err)?;
+            let p = v["pending"].as_array().cloned().unwrap_or_default();
+            if p.is_empty() {
+                println!("nothing is waiting for you");
+            }
+            for x in p {
+                println!("{}  {}  {} {}  flags={}  (expires {})", x["id"].as_str().unwrap_or(""), x["kind"].as_str().unwrap_or(""), x["product"].as_str().unwrap_or(""), x["classes"], x["flags"], x["expires"]);
+            }
+            Ok(())
+        }
+        SvcvmCommands::Allow { id, domain, read_only } => {
+            let k = ops::approve(&store, &rd, &who(), id, domain.as_deref(), *read_only).map_err(err)?;
+            println!("allowed {k}");
+            Ok(())
+        }
+        SvcvmCommands::Deny { id } => {
+            let k = ops::deny(&store, &who(), id).map_err(err)?;
+            println!("denied {k}");
+            Ok(())
+        }
+        SvcvmCommands::Forget { key } => ops::forget(&store, &who(), key).map_err(err),
+        SvcvmCommands::Revoke { key } => ops::revoke(&store, &who(), key).map_err(err),
+        SvcvmCommands::Audio { command } => match command {
+            AudioCommands::List => {
+                let v = ops::overview(&store, &rd, None).map_err(err)?;
+                for a in v["audio"]["domains"].as_array().cloned().unwrap_or_default() {
+                    println!("{}  label={}  play={}  capture=never{}", a["domain"].as_str().unwrap_or(""), a["label"].as_str().unwrap_or(""), a["play"], if a["explicit"] == true { "  (your choice)" } else { "  (default)" });
+                }
+                Ok(())
+            }
+            AudioCommands::Set { domain, play, capture } => {
+                let cur = ops::overview(&store, &rd, None).map_err(err)?;
+                let was = cur["audio"]["domains"].as_array().and_then(|a| a.iter().find(|r| r["domain"] == domain.as_str())).map(|r| r["play"] == true).unwrap_or(false);
+                ops::set_audio(&store, &rd, &who(), domain, play.unwrap_or(was), capture.unwrap_or(false)).map_err(err)?;
+                println!("ok");
+                Ok(())
+            }
+        },
+        SvcvmCommands::Audit { n } => {
+            let t = std::fs::read_to_string(store.audit_path()).unwrap_or_default();
+            let lines: Vec<&str> = t.lines().collect();
+            for l in &lines[lines.len().saturating_sub(*n)..] {
+                println!("{l}");
+            }
+            Ok(())
+        }
+    }
+}
+
+#[allow(dead_code)]
+fn _unused(_: &Path) {}

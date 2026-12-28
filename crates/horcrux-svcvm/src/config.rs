@@ -4,6 +4,8 @@ use horcrux_netvm::config::{is_pci_addr, Restart};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
+/// pidfile (in /run/horcrux/occlumency) of the supervisor daemon
+pub const SUPERVISOR_PID: &str = "svcvmd.pid";
 pub const CONFIG_PATH: &str = "/etc/horcrux/occlumency/svcvm.toml";
 /// Fixed vsock CIDs of the service VMs (net VM 10, domains 1000 and up).
 pub const USBVM_CID: u32 = 11;

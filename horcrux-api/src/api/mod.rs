@@ -51,6 +51,7 @@ pub mod migration_jobs;
 pub mod migration_peer;
 pub mod net_dhcp;
 pub mod netvm;
+pub mod svcvm;
 pub mod node_disks;
 pub mod node_memory;
 pub mod node_shell;

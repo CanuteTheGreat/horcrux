@@ -27,6 +27,7 @@ base64 = "0.22"
 horcrux-convert = { path = "../crates/horcrux-convert", features = ["live"] }
 horcrux-policy = { path = "../crates/horcrux-policy" }
 horcrux-netvm = { path = "../crates/horcrux-netvm", features = ["supervisor"] }
+horcrux-svcvm = { path = "../crates/horcrux-svcvm", features = ["supervisor"] }
 
 [[bin]]
 name = "horcrux"

@@ -24,7 +24,6 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-pub const SUPERVISOR_PID: &str = "svcvmd.pid";
 static CMD: [AtomicU32; 2] = [AtomicU32::new(0), AtomicU32::new(0)];
 static EXIT: AtomicBool = AtomicBool::new(false);
 extern "C" fn on_sig(sig: libc::c_int) {
@@ -291,6 +290,8 @@ struct UsbRun {
     authorized: BTreeMap<String, (String, Option<Vec<u8>>)>,
     last: BTreeMap<String, String>,
     bad_reports: u32,
+    /// the last good report as published, so a bad one can still publish its counter without inventing devices
+    last_doc: serde_json::Value,
 }
 
 fn device_json(d: &usb::Device, dec: &usb::Decision) -> serde_json::Value {
@@ -400,6 +401,7 @@ fn usb_poll(
         &Path::new(status::RUN_DIR).join("usb-devices.json"),
         doc.to_string().as_bytes(),
     );
+    run.last_doc = doc;
     let _ = PendingKind::Storage;
     Ok(devices.len())
 }
@@ -444,6 +446,18 @@ fn usb_thread(cfg: Usb2, store: Store) {
                     );
                 }
                 // a report that does not parse changes nothing: what was authorized stays as decided, nothing new is authorized
+                let mut d = if run.last_doc.is_object() {
+                    run.last_doc.clone()
+                } else {
+                    serde_json::json!({"vm_up": true, "devices": [], "pending": []})
+                };
+                d["bad_reports"] = run.bad_reports.into();
+                d["last_error"] = e.chars().take(160).collect::<String>().into();
+                d["at"] = now().into();
+                let _ = status::write_atomic(
+                    &Path::new(status::RUN_DIR).join("usb-devices.json"),
+                    d.to_string().as_bytes(),
+                );
             }
         }
     }

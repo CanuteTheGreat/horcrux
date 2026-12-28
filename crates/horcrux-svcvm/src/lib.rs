@@ -15,6 +15,7 @@
 
 pub mod audio;
 pub mod config;
+pub mod ops;
 pub mod proto;
 pub mod qemu;
 #[cfg(feature = "supervisor")]
