@@ -3,6 +3,17 @@
 use leptos::*;
 use std::time::Duration;
 
+fn focus_field(id: &str) {
+    use wasm_bindgen::JsCast;
+    if let Some(el) = web_sys::window()
+        .and_then(|w| w.document())
+        .and_then(|d| d.get_element_by_id(id))
+        .and_then(|e| e.dyn_into::<web_sys::HtmlElement>().ok())
+    {
+        let _ = el.focus();
+    }
+}
+
 #[derive(Clone, Debug, serde::Deserialize, PartialEq)]
 pub struct Retention {
     pub count: Option<i64>,
@@ -308,7 +319,8 @@ pub fn ProtectionPage() -> impl IntoView {
                     {move || {
                         let rows = policies.get();
                         if rows.is_empty() && loaded.get() {
-                            view! { <tr><td colspan="8">"No snapshot policies yet."</td></tr> }.into_view()
+                            view! { <tr><td colspan="8">"No snapshot policies yet. "
+                                <button class="btn btn-sm btn-primary" on:click=move |_| focus_field("pol-name")>"Add a snapshot policy"</button></td></tr> }.into_view()
                         } else {
                             rows.into_iter().map(|p| {
                                 let id_run = p.id.clone();
@@ -349,23 +361,20 @@ pub fn ProtectionPage() -> impl IntoView {
                 </tbody>
             </table>
 
-            <h3>"New snapshot policy"</h3>
-            <div class="form-row">
-                <input id="pol-name" placeholder="Name" prop:value=p_name on:input=move |e| set_p_name.set(event_target_value(&e))/>
-                <input id="pol-dataset" placeholder="Dataset or pattern (tank/data, tank/*)" prop:value=p_dataset on:input=move |e| set_p_dataset.set(event_target_value(&e))/>
-                <input id="pol-schedule" placeholder="Cron (0 * * * *)" prop:value=p_schedule on:input=move |e| set_p_schedule.set(event_target_value(&e))/>
-                <label><input id="pol-recursive" type="checkbox" prop:checked=p_recursive on:change=move |e| set_p_recursive.set(event_target_checked(&e))/>" recursive"</label>
+            <h3 style="margin-top: 1.5rem">"New snapshot policy"</h3>
+            <div class="form-row fields">
+                <div class="form-group"><label for="pol-name">"Name"</label><input id="pol-name" placeholder="nightly" prop:value=p_name on:input=move |e| set_p_name.set(event_target_value(&e))/></div>
+                <div class="form-group"><label for="pol-dataset">"Dataset or pattern"</label><input id="pol-dataset" placeholder="tank/data" prop:value=p_dataset on:input=move |e| set_p_dataset.set(event_target_value(&e))/></div>
+                <div class="form-group"><label for="pol-schedule">"Schedule (cron)"</label><input id="pol-schedule" placeholder="0 * * * *" prop:value=p_schedule on:input=move |e| set_p_schedule.set(event_target_value(&e))/></div>
+                <div class="form-group"><label for="pol-recursive">"Include child datasets"</label><input id="pol-recursive" type="checkbox" prop:checked=p_recursive on:change=move |e| set_p_recursive.set(event_target_checked(&e))/></div>
             </div>
-            <div class="form-row">
-                "Keep: last "<input id="pol-count" size="3" prop:value=p_count on:input=move |e| set_p_count.set(event_target_value(&e))/>
-                " hourly "<input id="pol-hourly" size="3" prop:value=p_hourly on:input=move |e| set_p_hourly.set(event_target_value(&e))/>
-                " daily "<input id="pol-daily" size="3" prop:value=p_daily on:input=move |e| set_p_daily.set(event_target_value(&e))/>
-                " weekly "<input id="pol-weekly" size="3" prop:value=p_weekly on:input=move |e| set_p_weekly.set(event_target_value(&e))/>
-                " monthly "<input id="pol-monthly" size="3" prop:value=p_monthly on:input=move |e| set_p_monthly.set(event_target_value(&e))/>
+            <p class="help-text" style="margin: 0.75rem 0 1rem">"A dataset name, or a pattern such as tank/* to cover several. Cron has five fields: minute hour day month weekday."</p>
+            <div class="form-row fields" style="margin-top: 0.5rem">
+                <div class="form-group"><label for="pol-count">"Keep last"</label><input id="pol-count" size="3" prop:value=p_count on:input=move |e| set_p_count.set(event_target_value(&e))/></div><div class="form-group"><label for="pol-hourly">"Hourly"</label><input id="pol-hourly" size="3" prop:value=p_hourly on:input=move |e| set_p_hourly.set(event_target_value(&e))/></div><div class="form-group"><label for="pol-daily">"Daily"</label><input id="pol-daily" size="3" prop:value=p_daily on:input=move |e| set_p_daily.set(event_target_value(&e))/></div><div class="form-group"><label for="pol-weekly">"Weekly"</label><input id="pol-weekly" size="3" prop:value=p_weekly on:input=move |e| set_p_weekly.set(event_target_value(&e))/></div><div class="form-group"><label for="pol-monthly">"Monthly"</label><input id="pol-monthly" size="3" prop:value=p_monthly on:input=move |e| set_p_monthly.set(event_target_value(&e))/></div>
                 <button id="pol-add" class="btn btn-primary" on:click=add_policy>"Add policy"</button>
             </div>
 
-            <h2>"Replication tasks"</h2>
+            <h2 style="margin-top: 2rem">"Replication tasks"</h2>
             <table class="table" id="task-table">
                 <thead><tr>
                     <th>"Name"</th><th>"Source"</th><th>"Destination"</th><th>"Schedule"</th>
@@ -375,7 +384,8 @@ pub fn ProtectionPage() -> impl IntoView {
                     {move || {
                         let rows = tasks.get();
                         if rows.is_empty() && loaded.get() {
-                            view! { <tr><td colspan="8">"No replication tasks yet."</td></tr> }.into_view()
+                            view! { <tr><td colspan="8">"No replication tasks yet. "
+                                <button class="btn btn-sm btn-primary" on:click=move |_| focus_field("task-name")>"Add a replication task"</button></td></tr> }.into_view()
                         } else {
                             rows.into_iter().map(|t| {
                                 let id_run = t.id.clone();
@@ -420,15 +430,16 @@ pub fn ProtectionPage() -> impl IntoView {
                 </tbody>
             </table>
 
-            <h3>"New replication task"</h3>
-            <div class="form-row">
-                <input id="task-name" placeholder="Name" prop:value=t_name on:input=move |e| set_t_name.set(event_target_value(&e))/>
-                <input id="task-source" placeholder="Source dataset (tank/data)" prop:value=t_source on:input=move |e| set_t_source.set(event_target_value(&e))/>
-                <input id="task-host" placeholder="Target node (empty: this node)" prop:value=t_host on:input=move |e| set_t_host.set(event_target_value(&e))/>
-                <input id="task-target" placeholder="Target dataset (backup/data)" prop:value=t_target on:input=move |e| set_t_target.set(event_target_value(&e))/>
-                <input id="task-schedule" placeholder="Cron (empty: manual)" prop:value=t_schedule on:input=move |e| set_t_schedule.set(event_target_value(&e))/>
+            <h3 style="margin-top: 1.5rem">"New replication task"</h3>
+            <div class="form-row fields">
+                <div class="form-group"><label for="task-name">"Name"</label><input id="task-name" placeholder="to-backup" prop:value=t_name on:input=move |e| set_t_name.set(event_target_value(&e))/></div>
+                <div class="form-group"><label for="task-source">"Source dataset"</label><input id="task-source" placeholder="tank/data" prop:value=t_source on:input=move |e| set_t_source.set(event_target_value(&e))/></div>
+                <div class="form-group"><label for="task-host">"Target node"</label><input id="task-host" placeholder="this node" prop:value=t_host on:input=move |e| set_t_host.set(event_target_value(&e))/></div>
+                <div class="form-group"><label for="task-target">"Target dataset"</label><input id="task-target" placeholder="backup/data" prop:value=t_target on:input=move |e| set_t_target.set(event_target_value(&e))/></div>
+                <div class="form-group"><label for="task-schedule">"Schedule (cron)"</label><input id="task-schedule" placeholder="manual" prop:value=t_schedule on:input=move |e| set_t_schedule.set(event_target_value(&e))/></div>
                 <button id="task-add" class="btn btn-primary" on:click=add_task>"Add task"</button>
             </div>
+            <p class="help-text" style="margin: 0.75rem 0 1rem">"Leave the target node empty to replicate to another pool on this node; a host name replicates over ssh. Leave the schedule empty to run it by hand."</p>
         </div>
     }
 }
