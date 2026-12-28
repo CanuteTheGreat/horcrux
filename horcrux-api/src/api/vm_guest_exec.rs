@@ -242,6 +242,22 @@ pub fn map_agent_error(e: horcrux_common::Error) -> ApiError {
                 .into(),
         };
     }
+    // The agent is on in the VM's config but nothing answers (not installed,
+    // not running, guest still booting or hung). Without this the caller got
+    // a bare 500 and no hint that the agent is the problem.
+    if m.contains("guest agent did not answer")
+        || m.contains("guest agent channel closed")
+        || m.contains("guest agent socket")
+    {
+        return ApiError::NotAvailable {
+            reason: "guest-agent-not-answering",
+            message: m,
+            hint: "install and start qemu-guest-agent (or the Horcrux guest tools) in the guest, \
+                   or wait until it has booted. The VM itself is fine: shutdown, restart and stop \
+                   use the power button and do not need the agent"
+                .into(),
+        };
+    }
     ApiError::from(e)
 }
 
@@ -514,6 +530,26 @@ mod tests {
             Instant::now(),
         );
         assert!(r.timed_out && !r.exited && r.exit_code.is_none());
+    }
+
+    #[test]
+    fn silent_agent_is_a_424_that_says_so_not_a_bare_500() {
+        let e = horcrux_common::Error::System(
+            "the guest agent did not answer within 15 s: is qemu-guest-agent installed and running in the guest?"
+                .into(),
+        );
+        match map_agent_error(e) {
+            ApiError::NotAvailable {
+                reason,
+                message,
+                hint,
+            } => {
+                assert_eq!(reason, "guest-agent-not-answering");
+                assert!(message.contains("did not answer"));
+                assert!(hint.contains("power button"));
+            }
+            other => panic!("{other:?}"),
+        }
     }
 
     #[test]

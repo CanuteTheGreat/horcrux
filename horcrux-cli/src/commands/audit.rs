@@ -82,11 +82,6 @@ impl From<AuditEvent> for SecurityEventRow {
     }
 }
 
-#[derive(Serialize)]
-struct ExportRequest {
-    path: String,
-}
-
 pub async fn handle_audit_command(
     command: AuditCommands,
     api: &ApiClient,
@@ -141,8 +136,16 @@ pub async fn handle_audit_command(
             output::print_output(rows, format)?;
         }
         AuditCommands::Export { output: path } => {
-            let request = ExportRequest { path: path.clone() };
-            api.post_empty("/api/audit/export", &request).await?;
+            // The server answers with the log; the file is written here.
+            let format = if path.ends_with(".csv") {
+                "csv"
+            } else {
+                "json"
+            };
+            let data = api
+                .get_bytes(&format!("/api/audit/export?format={format}"))
+                .await?;
+            std::fs::write(&path, data).map_err(|e| anyhow::anyhow!("writing {path}: {e}"))?;
             output::print_success(&format!("Audit logs exported to {}", path));
         }
     }

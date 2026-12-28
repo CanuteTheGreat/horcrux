@@ -1352,8 +1352,14 @@ pub enum NasCommands {
         #[arg(short, long)]
         filter: String,
     },
-    /// Test LDAP connection
-    LdapTest,
+    /// Test the connection to an LDAP server (host name, `ldap://host:port` or an address)
+    LdapTest {
+        /// LDAP server to test
+        host: String,
+        /// Port (default 389)
+        #[arg(long)]
+        port: Option<u16>,
+    },
 
     // Directory Services - Kerberos
     /// Show Kerberos status
@@ -1572,8 +1578,10 @@ async fn main() -> Result<()> {
     });
     let api_key = resolve_api_key(cli.api_key.as_deref(), cli.api_key_file.as_deref())?;
     // Root on the manager's host: the local admin socket, no login (so recovery
-    // never depends on a cached token that has expired). `power` and `vm` only.
-    let served = matches!(cli.command, Commands::Power { .. } | Commands::Vm { .. });
+    // never depends on a cached token that has expired). The socket serves the
+    // whole API (one route table with HTTPS); only `auth` is about the login
+    // itself and so stays on HTTPS.
+    let served = !matches!(cli.command, Commands::Auth { .. });
     let sock = std::path::Path::new(api::LOCAL_ADMIN_SOCKET);
     let use_socket = api::prefer_local_socket(
         std::env::var_os("HORCRUX_SERVER").is_some() || cli.server != "https://localhost",

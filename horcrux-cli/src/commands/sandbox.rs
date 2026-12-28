@@ -89,7 +89,7 @@ pub async fn run(command: SandboxCommands, api: &ApiClient, format: &str) -> Res
                         "cold boot"
                     }
                 );
-                println!("{}{}", api.base_url(), session.console_url);
+                println!("{}{}", api.public_url(), session.console_url);
             } else {
                 output::print_single(&session, format)?;
             }
@@ -98,7 +98,12 @@ pub async fn run(command: SandboxCommands, api: &ApiClient, format: &str) -> Res
             let sessions: Vec<Session> = api.get("/api/sandbox").await?;
             if matches!(format, output::OutputFormat::Table) {
                 for session in sessions {
-                    println!("{}  {}{}", session.id, api.base_url(), session.console_url);
+                    println!(
+                        "{}  {}{}",
+                        session.id,
+                        api.public_url(),
+                        session.console_url
+                    );
                 }
             } else {
                 output::print_single(&sessions, format)?;

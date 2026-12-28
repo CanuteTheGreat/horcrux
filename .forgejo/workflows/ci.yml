@@ -1308,6 +1308,19 @@ jobs:
           bash "$GITHUB_WORKSPACE/ci/mem-probe.sh" mark "VM advanced hardware"
           bash horcrux-api/tests/vm_advanced_e2e.sh target/debug/horcrux-api
 
+      - name: "Local admin socket (the CLI as root over the socket: VM list, start, exec, shutdown with a dead guest agent, restart, stop, every command group; real QEMU)"
+        if: ${{ matrix.shard == 's2' }}
+        # local_socket_e2e.sh runs the real `horcrux` CLI as root next to a real
+        # horcrux-api (so it uses /run/horcrux-incus-admin.sock: no login, no
+        # token) and a real CirrOS VM: list, show, start, exec with a guest
+        # agent that does not answer, shutdown through the power button while
+        # the agent is dead, start, exec on an answering agent, restart, stop,
+        # then one command of every other command group. A command that
+        # hits a route the socket does not serve fails it.
+        run: |
+          bash "$GITHUB_WORKSPACE/ci/mem-probe.sh" mark "Local admin socket"
+          bash horcrux-api/tests/local_socket_e2e.sh target/debug/horcrux-api target/debug/horcrux
+
       - name: "VM TPM state (import, backup, snapshot, refusal of a missing state, real swtpm + tpm2-tools)"
         if: ${{ matrix.shard == 's2' }}
         # tpm_state_e2e.sh seals a secret in a real swtpm, imports a libvirt

@@ -35,6 +35,7 @@ mod infra_map_tests;
 mod integration_tests;
 mod inventory_tests;
 mod k8s_restart_tests;
+mod local_socket_parity_tests;
 mod mdev_tests;
 mod metric_servers_tests;
 mod metrics_history_tests;
