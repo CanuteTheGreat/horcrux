@@ -3055,7 +3055,7 @@ sync
             # the first online boot of an image without the installer stage: configuration packages first, then @world, binary only
             # an image older than the horcrux-release fix (ebuild pkg_postinst drops baselayout's claim on /usr/lib/os-release) still carries that claim, and the
             # baselayout merge of the update then deletes the file horcrux-release owns (run 65285): do what the fixed package does, before the update
-            un = "for c in /var/db/pkg/sys-apps/baselayout-*/CONTENTS; do [ -f $c ] && grep -q '^obj /usr/lib/os-release ' /var/db/pkg/sys-apps/horcrux-release-*/CONTENTS 2>/dev/null && sed -i '\\#^obj /usr/lib/os-release #d' $c; done; "
+            un = "for c in /var/db/pkg/sys-apps/baselayout-*/CONTENTS; do [ -f $c ] && grep -q \"^obj /usr/lib/os-release \" /var/db/pkg/sys-apps/horcrux-release-*/CONTENTS 2>/dev/null && sed -i \"\\\\#^obj /usr/lib/os-release #d\" $c; done; "   # no single quote: it is sent inside sh -c '...'
             cfg = un + "for p in sys-apps/horcrux-repo-config sys-apps/horcrux-core sys-apps/horcrux-autoupdate; do portageq has_version / $p && emerge --oneshot --update --usepkgonly --getbinpkg --quiet-build=y --ask=n --color=n $p; done; "
             G("rm -f /var/tmp/pf-fallback.done; nohup sh -c '(emerge-webrsync -q || true); " + cfg + " ".join(upd) + " > /var/tmp/pf-fallback.log 2>&1; echo $? > /var/tmp/pf-fallback.done' >/dev/null 2>&1 &", 60)
             out = ""; rc = 255
