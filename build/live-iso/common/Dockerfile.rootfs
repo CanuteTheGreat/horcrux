@@ -21,6 +21,10 @@ ARG PROJECT=horcrux
 ARG ISO_LABEL=HORCRUX_LIVE
 ARG PROJECT_TITLE=Horcrux
 
+# TREE_DATE (build.sh: today, UTC) ends the layer cache here: without it the Portage tree, the stage3 base and every package layer below came from
+# a cached build of days ago (run 64429: glibc built Dec 21 in an image of Dec 26), and every install then merged the difference.
+ARG TREE_DATE=unset
+RUN echo "package tree of ${TREE_DATE}"
 RUN --mount=type=cache,id=distfiles-${ARCH},target=/var/cache/distfiles,sharing=locked \
     emerge-webrsync -q && getuto >/dev/null 2>&1; true
 
@@ -46,6 +50,17 @@ RUN case "${ARCH}" in x86_64) A=amd64;; aarch64) A=arm64;; *) A=;; esac; \
     || echo "ctg binhost not configured (official binhost only)"
 
 COPY project/portage/ /etc/portage/
+
+# The base is brought to the current tree FIRST (stage3 is up to weeks old; `emerge --noreplace` below never touches what is already there): the image
+# is current on the day of the build, so an install fetches only what changed since (installer: liveinst/pkgupdate.py).
+RUN --mount=type=cache,id=${BINPKG_ID},target=/var/cache/binpkgs,sharing=locked \
+    --mount=type=cache,id=distfiles-${ARCH},target=/var/cache/distfiles,sharing=locked \
+    --mount=type=cache,id=ccache-${ARCH},target=/var/cache/ccache,sharing=locked \
+    set -e; \
+    for t in 1 2 3; do \
+      emerge --update --newuse --changed-use --deep --with-bdeps=n --rebuilt-binaries=n @world && break; rc=$?; \
+      [ "$t" = 3 ] && exit "$rc"; sleep 30; \
+    done
 COPY common/packages.txt /tmp/packages.common.txt
 COPY project/packages.txt /tmp/packages.txt
 COPY project/packages-late.txt /tmp/packages-late.txt
@@ -101,6 +116,12 @@ RUN --mount=type=cache,id=${BINPKG_ID},target=/var/cache/binpkgs,sharing=locked 
     elif [ "${ARCH}" = riscv64 ] || [ "${ARCH}" = aarch64 ]; then \
       echo "NOTE: the graphical installer stack could not be built for ${ARCH}: this image has the text installer only"; : > /etc/live-installer/live-only-packages; \
     else exit 1; fi
+
+# Gate: the finished package set is current. The count is what the installer's update would merge right now (common/check-image-current.sh).
+COPY common/check-image-current.sh /usr/local/sbin/check-image-current
+ARG PENDING_MAX=10
+RUN --mount=type=cache,id=${BINPKG_ID},target=/var/cache/binpkgs,sharing=locked \
+    PENDING_MAX=${PENDING_MAX} /usr/local/sbin/check-image-current && rm -f /usr/local/sbin/check-image-current
 
 # Project application (binaries, UI, installer, init scripts ...)
 COPY --from=app /out/ /

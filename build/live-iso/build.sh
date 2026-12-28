@@ -27,7 +27,7 @@ INIT=${INIT:-openrc}
 case "$INIT" in openrc|systemd) ;; *) echo "unknown INIT=$INIT (openrc|systemd)"; exit 2;; esac
 STAGE3_TAG=${STAGE3_TAG%-openrc}-$INIT
 BINPKG_ID=binpkgs-$ARCH; [ "$INIT" = openrc ] || BINPKG_ID=binpkgs-$ARCH-$INIT
-ARCHARGS="--build-arg ARCH=$ARCH --build-arg STAGE3_TAG=$STAGE3_TAG --build-arg INIT=$INIT --build-arg BINPKG_ID=$BINPKG_ID"
+ARCHARGS="--build-arg ARCH=$ARCH --build-arg STAGE3_TAG=$STAGE3_TAG --build-arg INIT=$INIT --build-arg BINPKG_ID=$BINPKG_ID --build-arg TREE_DATE=${TREE_DATE:-$(date -u +%Y%m%d)}"
 export INIT
 mkdir -p "$OUT"; OUT=$(cd "$OUT" && pwd)
 export DOCKER_BUILDKIT=1

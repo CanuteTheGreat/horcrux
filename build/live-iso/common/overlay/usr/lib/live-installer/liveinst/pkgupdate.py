@@ -70,8 +70,11 @@ def binhost_reachable(url=None, timeout=PROBE_TIMEOUT):
 
 
 def emerge_args(extra=()):
-    """the one place that decides how packages are installed: binary only (no compiling), signature-checked index, USE-matching, no questions"""
-    return ["--update", "--newuse", "--changed-use", "--deep", "--with-bdeps=n", "--usepkgonly", "--getbinpkg", "--binpkg-respect-use=y",
+    """the one place that decides how packages are installed: binary only (no compiling), signature-checked index, USE-matching, no questions.
+    --rebuilt-binaries=n: --usepkgonly turns on "replace an installed package by a binary of the SAME version that was only rebuilt" (BUILD_TIME
+    newer). The official binhost rebuilds packages all the time, so on a fresh image that meant 204 to 214 reinstalls of glibc, perl, bash,
+    openssl ... (run 64429: 5 hours on a small ARM guest) for no change a user could see. Version, slot and USE changes are still merged."""
+    return ["--update", "--newuse", "--changed-use", "--deep", "--with-bdeps=n", "--usepkgonly", "--rebuilt-binaries=n", "--getbinpkg", "--binpkg-respect-use=y",
             "--quiet-build=y", "--ask=n", "--color=n", "--nospinner", "--keep-going=n", *extra]
 
 

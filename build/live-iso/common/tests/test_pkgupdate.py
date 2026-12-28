@@ -52,6 +52,8 @@ class T(unittest.TestCase):
         self.assertIn("--usepkgonly", a)
         self.assertIn("--getbinpkg", a)
         self.assertNotIn("--usepkg", a)       # --usepkg alone would fall back to a source build
+        # --usepkgonly alone reinstalls every package the binhost merely REBUILT (same version): 204 merges on a fresh image (run 64429)
+        self.assertIn("--rebuilt-binaries=n", a)
         self.assertIn("--ask=n", a)
 
     def test_plan_parse(self):

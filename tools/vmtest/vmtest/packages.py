@@ -15,7 +15,7 @@ import subprocess
 import time
 
 CONFIG_FIRST = ("sys-apps/horcrux-repo-config", "sys-apps/horcrux-core", "sys-apps/horcrux-autoupdate")
-EMERGE = ("emerge --update --newuse --changed-use --deep --with-bdeps=n --usepkgonly --getbinpkg --binpkg-respect-use=y "
+EMERGE = ("emerge --update --newuse --changed-use --deep --with-bdeps=n --usepkgonly --rebuilt-binaries=n --getbinpkg --binpkg-respect-use=y "
           "--quiet-build=y --ask=n --color=n --nospinner")
 # baselayout's upgrade unmerges its OLD entry for /usr/lib/os-release and takes the file away from sys-apps/horcrux-release, which owns it (found by the
 # installer proof, 2026-12-27; the installer's pkgupdate.unclaim does the same before its update): drop the old owner's entry first
