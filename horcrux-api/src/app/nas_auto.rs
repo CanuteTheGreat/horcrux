@@ -979,13 +979,21 @@ pub async fn nas_get_replication_history(
 pub fn spawn(state: Arc<AppState>) {
     tokio::spawn(async move {
         let pool = state.database.pool();
-        for sql in [
+        if let Err(e) = sqlx::query(
             "UPDATE nas_snapshot_policies SET last_status = 'interrupted', last_message = 'the node restarted during the run' WHERE last_status = 'running'",
+        )
+        .execute(pool)
+        .await
+        {
+            tracing::error!("snapshot policies: cannot clear stale runs: {}", e);
+        }
+        if let Err(e) = sqlx::query(
             "UPDATE nas_replication_tasks SET last_status = 'interrupted', last_message = 'the node restarted during the run' WHERE last_status = 'running'",
-        ] {
-            if let Err(e) = sqlx::query(sql).execute(pool).await {
-                tracing::error!("cannot clear stale runs: {}", e);
-            }
+        )
+        .execute(pool)
+        .await
+        {
+            tracing::error!("replication tasks: cannot clear stale runs: {}", e);
         }
         if let Err(e) = sqlx::query(
             "UPDATE nas_replication_history SET status = 'failed', completed_at = ?, error_message = 'the node restarted during the run' WHERE status = 'running'",
