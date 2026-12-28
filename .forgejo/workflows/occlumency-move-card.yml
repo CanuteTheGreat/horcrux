@@ -1,0 +1,134 @@
+name: Occlumency move of the network card (installed Horcrux, nested KVM)
+
+# `horcrux role migrate start --move-card` on a REAL INSTALLED Horcrux in a nested VM with an emulated e1000e card under an emulated Intel IOMMU:
+# rehearsal, the move to the network VM, the owner's confirmation THROUGH the network VM, and the way back. One case per run of
+# tools/vmtest/scenarios/migrate_move_card.py, for OpenRC and systemd. The owner is a probe on a second VM that logs in over the LAN every
+# half second; "seconds without access" is read from that log, not from the tool's own report (docs/MIGRATE-TO-OCCLUMENCY.md).
+#   good          rehearsal ok, card moves, owner confirms from the new path, the move stays
+#   netvm_down    the network VM cannot start: everything comes back by itself
+#   wrong_vlan    the rehearsal refuses, nothing moves
+#   no_dhcp       DHCP dies in the middle of the move: everything comes back
+#   powercut      QEMU is killed (SIGKILL) while the card sits on vfio-pci: after the boot the card is back, nobody touches the machine
+#   unconfirmed   the owner does not confirm: the card goes back at the deadline
+#   reboot_kept   confirmed, then a reboot: the move is still there
+#   bootoff       confirmed, then the boot menu entry "handover off": the card is back on the host
+# Not covered: real hardware DMA isolation, a real card's reset behaviour, real switches (lab-hardware lane).
+# Not on every push: dispatch, plus the paths that change the move itself.
+on:
+  push:
+    branches: [main, 'occlumency-*']
+    paths:
+      - 'gentoo/sys-apps/horcrux-occlumency/files/horcrux-handover*'
+      - 'gentoo/sys-apps/horcrux-be/files/be.py'
+      - 'tools/netvm/init-netvm.sh'
+      - 'tools/vmtest/scenarios/migrate_move_card.py'
+      - 'crates/horcrux-netvm/**'
+      - 'crates/horcrux-convert/src/migrate/**'
+      - '.forgejo/workflows/occlumency-move-card.yml'
+  workflow_dispatch:
+    inputs:
+      only:
+        description: 'one case name (e.g. powercut), empty = all'
+        required: false
+        default: ''
+
+concurrency:
+  group: "replace:${{ github.workflow }}@${{ github.ref }}"
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  move-card:
+    name: Move the card (${{ matrix.init }})
+    runs-on: kvm-x86_64
+    container: catthehacker/ubuntu:act-26.04
+    timeout-minutes: 600
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {init: openrc,  url: "https://git.canutethegreat.com/CanuteTheGreat/horcrux/releases/download/upgrade-baseline-20261218/horcrux-gnome-light-openrc-20261218.iso", sha: a949111f8618407a01673f10514cb87f5241dbf7977528baa436c3c80ae162e1}
+          - {init: systemd, url: "https://github.com/CanuteTheGreat/horcrux/releases/download/daily/horcrux-gnome-light-systemd-daily-x86_64.iso", sha: ""}
+    env:
+      W: /tmp/mc
+      CARGO_BUILD_JOBS: "4"
+    steps:
+      - uses: actions/checkout@v4
+      - name: Job stall guard (no output, CPU or file change for 60 min ends the job, naming the last step)
+        run: bash "$GITHUB_WORKSPACE/ci/job-stall-guard.sh" start
+        env:
+          JOB_STALL_MIN: "60"
+      - name: Install Rust toolchain
+        run: bash ci/install-rust.sh
+      - name: Host deps
+        run: |
+          export DEBIAN_FRONTEND=noninteractive
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends qemu-system-x86 qemu-utils ovmf python3 curl ca-certificates openssh-client e2fsprogs openssl rsync \
+            build-essential flex bison bc libssl-dev libelf-dev xz-utils busybox-static nftables file cpio gzip libcap-ng-dev pkg-config autopoint gettext >/dev/null
+          ls -l /dev/kvm || { echo "::error::no /dev/kvm: the nested lab needs KVM"; exit 1; }
+          mkdir -p $W/art
+
+      - name: Build the horcrux CLI
+        run: cargo build -p horcrux-cli && cp target/debug/horcrux $W/art/horcrux
+      - name: Network VM guest kernel and initramfs
+        run: |
+          PROFILE=guest JOBS=4 TARBALL_DIR=$W/tb bash tools/kernel/build-kernel.sh $W/gout
+          cp $W/gout/bzImage $W/art/guest.bzImage
+          bash tools/netvm/build-initramfs.sh netvm $W/art/initrd-netvm.gz
+      - name: setpriv for the installed image (its util-linux has no caps yet; the ebuild change brings it, this is the static stand-in)
+        run: |
+          cd /tmp
+          curl -fsSL --retry 3 -o ul.tar.xz https://www.kernel.org/pub/linux/utils/util-linux/v2.40/util-linux-2.40.4.tar.xz
+          echo '5c1daf733b04e9859afdc3bd87cc481180ee0f88b5c0946b16fdec931975fb79  ul.tar.xz' | sha256sum -c -
+          tar xf ul.tar.xz; cd util-linux-2.40.4
+          ./configure --disable-all-programs --enable-setpriv --without-python --disable-nls --disable-shared >/dev/null
+          make -j4 setpriv LDFLAGS=-all-static >/dev/null
+          cp setpriv $W/art/setpriv; $W/art/setpriv --version
+      - name: The files under test, as the package ships them
+        run: |
+          F=gentoo/sys-apps/horcrux-occlumency/files
+          cp $F/horcrux-handover $F/horcrux-handover-test $F/vfio-claim $F/horcrux-occlumency-boot $F/horcrux-handover.initd $F/horcrux-handover.service \
+             $F/horcrux-handover-revert.service $F/horcrux-occlumency.initd $F/horcrux-occlumency.service $W/art/
+          cp gentoo/sys-apps/horcrux-netvm/files/horcrux-netvm.initd gentoo/sys-apps/horcrux-netvm/files/horcrux-netvm.service $W/art/
+          cp gentoo/sys-apps/horcrux-be/files/be.py $W/art/be.py
+      - name: Fetch the image and install the base machine
+        run: |
+          curl -fsSL --retry 3 -o /tmp/image.iso '${{ matrix.url }}'; ls -l /tmp/image.iso
+          if [ -n '${{ matrix.sha }}' ]; then echo '${{ matrix.sha }}  /tmp/image.iso' | sha256sum -c - || { echo "::error::image sha256 mismatch"; exit 1; }; fi
+          cd tools/vmtest && python3 -B -u -m vmtest run scenarios/migrate_move_card.py --arg mode=base --arg iso=/tmp/image.iso \
+            --arg out_base=$W/base.qcow2 --arg out_key=$W/base.key --out $W/out-base
+          rm -f /tmp/image.iso
+
+      - name: The cases (one fresh copy of the base each)
+        run: |
+          cd tools/vmtest
+          rc=0
+          for c in good netvm_down wrong_vlan no_dhcp powercut unconfirmed reboot_kept bootoff; do
+            if [ -n '${{ github.event.inputs.only }}' ] && [ '${{ github.event.inputs.only }}' != "$c" ]; then continue; fi
+            echo "::group::case $c"
+            python3 -B -u -m vmtest run scenarios/migrate_move_card.py --arg case=$c --arg init=${{ matrix.init }} \
+              --arg base=$W/base.qcow2 --arg key=$W/base.key --arg art=$W/art --out $W/out-$c || rc=1
+            echo "::endgroup::"
+            cat $W/out-$c/case.json 2>/dev/null; echo
+          done
+          exit $rc
+      - name: Evidence (always)
+        if: always()
+        run: |
+          for d in $W/out-*/; do echo "== $d"; cat $d/case.json 2>/dev/null; echo; head -c 1500 $d/hx-diag.txt 2>/dev/null; done | head -300
+      - name: Job stall guard report
+        if: always()
+        run: bash "$GITHUB_WORKSPACE/ci/job-stall-guard.sh" report
+      - uses: actions/upload-artifact@v3
+        if: always()
+        with:
+          name: move-card-${{ matrix.init }}
+          retention-days: 7
+          path: |
+            /tmp/mc/out-*/case.json
+            /tmp/mc/out-*/probe.log
+            /tmp/mc/out-*/hx-diag.txt
+            /tmp/mc/out-*/lan-probe.log
