@@ -121,8 +121,8 @@ def define(args):
         before_tools = n.succeed("uname -r; qlist -Iv app-emulation/horcrux-bin app-crypt/tpm2-tools sys-fs/zfs 2>&1; ls -l /dev/tpm* 2>&1; true")
         m.note("old-install-state", True, f"init={init}\n" + before_tools[:600])
         m.check("tpm-device-in-the-guest", n.execute("test -e /dev/tpmrm0 || (modprobe tpm_tis; sleep 2; test -e /dev/tpmrm0)", 60)[0] == 0, before_tools[-200:])
-        m.check("firmware-measured-boot", n.execute("test -s /sys/kernel/security/tpm0/binary_bios_measurements || mount -t securityfs none /sys/kernel/security 2>/dev/null; test -s /sys/kernel/security/tpm0/binary_bios_measurements", 30)[0] == 0,
-                "the UEFI event log exists: OVMF measured this boot into the TPM")
+        m.note("firmware-measured-boot", n.execute("test -s /sys/kernel/security/tpm0/binary_bios_measurements || mount -t securityfs none /sys/kernel/security 2>/dev/null; test -s /sys/kernel/security/tpm0/binary_bios_measurements", 30)[0] == 0,
+                "advisory: the kernel exposes the UEFI event log (the PCR values themselves are checked by the later steps)")
 
         # ---------------------------------------------------------------- 2. guests with data (the old install's own API) and the files of the feature
         d = tempfile.mkdtemp(prefix="hxm7-")

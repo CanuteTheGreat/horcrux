@@ -25,7 +25,36 @@ on:
 
 concurrency:
   group: "occlumency-measured-${{ github.ref }}"
-  cancel-in-progress: true
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  nested: a PUBLISHED old image is installed in a nested VM with a software TPM (swtpm) and UEFI; the package files are put on it as an update
+#           puts them there; scenarios/occlumency_measured.py proves the unlock survives a real `emerge @world` update + reboot, a changed boot
+#           loader, a `role migrate` install, and that changed Secure Boot keys keep the vault locked.
+name: Occlumency measured boot (swtpm + nested old install)
+
+on:
+  push:
+    branches: [main, 'occlumency-*']
+    paths:
+      - 'crates/horcrux-measured/**'
+      - 'gentoo/sys-apps/horcrux-measured/**'
+      - 'tools/measured/**'
+      - 'tools/vmtest/**'
+      - '.forgejo/workflows/occlumency-measured.yml'
+  workflow_dispatch:
+    inputs:
+      only:
+        description: 'one nested matrix name (e.g. baseline-openrc-zfs), empty = all'
+        required: false
+        default: ''
+
+concurrency:
+  group: "occlumency-measured-${{ github.ref }}"
+  cancel-in-progress: false
 
 permissions:
   contents: read
