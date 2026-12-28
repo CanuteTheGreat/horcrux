@@ -14,6 +14,9 @@ import sys
 ci = open(".forgejo/workflows/ci.yml").read()
 start = ci.index("Unpack the prebuilt binaries")
 shard_part = ci[start:]
+# lanes are one file each (ci/run-lanes.py): what they run counts like a shard step
+for f in glob.glob("ci/lanes/shard-*/*.sh"):
+    shard_part += open(f).read()
 names = set(re.findall(r"target/debug/(horcrux[\w-]*)", shard_part))
 for f in glob.glob("horcrux-api/tests/*.sh") + glob.glob("horcrux-api/tests/*.py"):
     names |= set(re.findall(r'dirname "\$BIN"\)/(horcrux[\w-]*)', open(f).read()))

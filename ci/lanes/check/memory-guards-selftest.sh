@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+# lane: memory-guards-selftest
+# why: big-crate lock chain and the "job memory limit" line (moved here from ci.yml as the first lane)
+bash ci/test-rustc-big-lock.sh
+bash ci/test-mem-probe.sh

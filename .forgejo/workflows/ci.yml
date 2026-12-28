@@ -400,15 +400,18 @@ jobs:
             }
           done
 
-      - name: Memory guards self-test (big-crate lock chain, "job memory limit" line)
-        run: |
-          bash ci/test-rustc-big-lock.sh
-          bash ci/test-mem-probe.sh
-
       - name: Check formatting
         run: |
           bash "$GITHUB_WORKSPACE/ci/mem-probe.sh" mark "Check formatting"
           cargo fmt --all -- --check
+
+      - name: "CI lanes: every file in ci/lanes is picked up (RED for an unknown group, a shard outside the matrix, a bad name or header)"
+        run: |
+          python3 -I ci/test-run-lanes.py
+          python3 -I ci/run-lanes.py verify
+
+      - name: "CI lanes: check (one file per lane in ci/lanes/check, see ci/lanes/README.md)"
+        run: python3 -I ci/run-lanes.py run check
 
       - name: Run clippy
         run: |
@@ -1442,6 +1445,11 @@ jobs:
           echo "UI contract test binary: ${contract:-<none>}"
           test -n "$contract"
           bash horcrux-api/tests/incus_e2e.sh ct target/debug/horcrux-api "$contract"
+
+      # One file per lane in ci/lanes/shard-<shard>/ (see ci/lanes/README.md): adding a lane does not edit this file, and
+      # `ci/run-lanes.py verify` (Check job) is red for a lane directory that no shard runs.
+      - name: CI lanes (ci/lanes/shard-${{ matrix.shard }}/*.sh)
+        run: python3 -I ci/run-lanes.py run shard-${{ matrix.shard }}
 
       - name: Assert host AppArmor sysctls unchanged
         if: ${{ !cancelled() }}
