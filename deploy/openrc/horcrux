@@ -6,6 +6,18 @@ description="Horcrux Virtualization Platform"
 
 command="/usr/bin/horcrux-api"
 command_user="root:root"   # root: ports below 1024 (the default 443 + 80) need no capability
+# Unprivileged switch (docs/HORCRUX-PRIVILEGES.md): HORCRUX_UNPRIVILEGED="yes" in /etc/conf.d/horcrux runs the manager as the account
+# horcrux, with VM start/stop, ACLs, taps, bridges and nftables done by the root helper (/etc/init.d/horcrux-helper). Remove the line to go back.
+case "${HORCRUX_UNPRIVILEGED}" in
+	[Yy][Ee][Ss]|[Oo][Nn]|1|[Tt][Rr][Uu][Ee])
+		# setpriv (util-linux) drops to the account with only bind-to-low-ports (443, 80) and no_new_privs: it works on every OpenRC
+		# build (command_user + capabilities needs an OpenRC built with libcap)
+		command_args="--reuid=horcrux --regid=horcrux --clear-groups --inh-caps=-all,+net_bind_service --ambient-caps=-all,+net_bind_service --bounding-set=-all,+net_bind_service --no-new-privs /usr/bin/horcrux-api"
+		command="/usr/bin/setpriv"
+		export HORCRUX_HELPER=on
+		export HORCRUX_HELPER_SOCKET=/run/horcrux-helper/helper.sock
+		;;
+esac
 command_background=true
 pidfile="/run/${RC_SVCNAME}.pid"
 output_log="/var/log/horcrux/horcrux.log"
@@ -25,6 +37,8 @@ depend() {
 	need net
 	use podman docker
 	use dns logger
+	# use, not need: stopping the helper must not stop the API (its operations then fail with "the privileged helper does not answer")
+	case "${HORCRUX_UNPRIVILEGED}" in [Yy][Ee][Ss]|[Oo][Nn]|1|[Tt][Rr][Uu][Ee]) use horcrux-helper ;; esac
 	after firewall
 }
 
