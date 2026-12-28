@@ -596,7 +596,11 @@ async fn status(State(state): State<Arc<AppState>>) -> Result<Json<serde_json::V
         let refreshed = o.refresh(&doms);
         let meta = o.store.meta();
         let compiled = o.store.compile_active(&doms).ok();
-        let table = std::process::Command::new("nft").args(["list", "table", "bridge", "hx_policy"]).output().map(|x| x.status.success()).unwrap_or(false);
+        let table = horcrux_helper::proto::NftTable::new("hx_policy").ok().is_some_and(|table| {
+            horcrux_helper::client::backend()
+                .call(horcrux_helper::proto::Op::Nft { cmd: horcrux_helper::proto::NftCmd::ListTable { family: horcrux_helper::proto::NftFamily::Bridge, table } })
+                .is_ok()
+        });
         serde_json::json!({
             "enabled": true,
             "text": o.store.active_text(),
@@ -918,9 +922,11 @@ impl horcrux_vm::domain::gate::RulesGate for PolicyGate {
 fn vsock_device_ready() -> Result<(), String> {
     let dev = std::path::Path::new("/dev/vhost-vsock");
     if !dev.exists() {
-        let _ = std::process::Command::new("modprobe")
-            .arg("vhost_vsock")
-            .status();
+        // the privileged helper loads it (a module of its policy's list)
+        if let Ok(name) = horcrux_helper::proto::ModuleName::new("vhost_vsock") {
+            let _ = horcrux_helper::client::backend()
+                .call(horcrux_helper::proto::Op::ModuleLoad { name });
+        }
         for _ in 0..20 {
             if dev.exists() {
                 break;

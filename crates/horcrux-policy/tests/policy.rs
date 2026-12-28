@@ -1073,3 +1073,19 @@ fn the_audit_log_appends_without_rereading_it_and_the_chain_still_verifies() {
     let ev = a.read(1, 0).unwrap();
     assert_eq!(ev.last().unwrap().seq, 300);
 }
+
+/// The kernel is changed by the privileged helper, which takes only a ruleset of a strict shape: what this crate generates must be one.
+#[test]
+fn compiled_rulesets_are_accepted_by_the_helpers_script_check() {
+    let c = compiled();
+    let t = horcrux_helper::proto::nft_script_tables(&c.nft)
+        .unwrap_or_else(|e| panic!("the helper would refuse our ruleset: {e}"));
+    assert!(t.iter().all(|(_, n)| n == "hx_policy"), "{t:?}");
+    let none = horcrux_policy::compile(&Policy::default(), &[]).unwrap();
+    assert!(horcrux_helper::proto::nft_script_tables(&none.nft).is_ok());
+    assert!(horcrux_helper::proto::NftScript::new(&format!(
+        "table bridge {t}\ndelete table bridge {t}\n",
+        t = horcrux_policy::compile::TABLE
+    ))
+    .is_ok());
+}

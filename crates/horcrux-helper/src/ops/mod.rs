@@ -123,6 +123,8 @@ pub fn execute(ctx: &Ctx, req: Request) -> Reply {
         Op::VlanCreate { parent, id, name } => net::vlan_create(ctx, parent, *id, name),
         Op::RouteDefaultSet { via, dev } => net::route_default_set(ctx, via, dev),
         Op::Nft { cmd } => net::nft(ctx, cmd),
+        Op::NftRuleset { script, check_only } => net::nft_ruleset(ctx, script, *check_only),
+        Op::ModuleLoad { name } => net::module_load(ctx, name),
     };
     match r {
         Ok(data) => {
