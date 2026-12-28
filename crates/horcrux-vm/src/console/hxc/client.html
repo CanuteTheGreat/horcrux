@@ -675,9 +675,10 @@
     const i = asks.indexOf(a); if (i >= 0) asks.splice(i, 1);
     renderAsk();
     try {
-      await fetch("/api/console/" + encodeURIComponent(VM) + "/hxc/asks/" + encodeURIComponent(a.id), {
+      const r = await fetch("/api/console/" + encodeURIComponent(VM) + "/hxc/asks/" + encodeURIComponent(a.id), {
         method: "POST", credentials: "same-origin",
         headers: Object.assign({ "Content-Type": "application/json" }, CSRF ? { "X-CSRF-Token": CSRF } : {}), body: JSON.stringify({ answer }) });
+      if (r.status === 403) askNotice("Only the owner of this domain may answer this question. It stays unanswered (no).", "OK", () => {});
     } catch (_) {}
   }
   function askMsg(m) {
