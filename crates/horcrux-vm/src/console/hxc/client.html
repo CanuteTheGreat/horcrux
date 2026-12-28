@@ -646,6 +646,7 @@
   const askBox = document.getElementById("ask");
   const asks = hxc.asks = [];
   function askNotice(text, label, fn) {
+    if (asks.length) return; // never push a real question off the screen
     const d = document.createElement("div"); d.className = "q"; d.textContent = text;
     const b = document.createElement("button"); b.textContent = label;
     b.onclick = () => { fn(); renderAsk(); };
@@ -686,7 +687,7 @@
     if (asks.length === 1) renderAsk();
     setTimeout(() => { const i = asks.findIndex((x) => x.id === m.id); if (i >= 0) { asks.splice(i, 1); renderAsk(); } }, 125000);
   }
-  hxc.askMsg = askMsg;
+  hxc.askMsg = askMsg; hxc.cursorMsg = cursorMsg; hxc.clipMsg = clipMsg; hxc.ctlMsg = ctlMsg;
 
   // A domain's page checks every second that the host's frame is still drawn over the whole window in the colour of the label.
   // If it is not (a style was changed, the element was removed), the picture is hidden and says so.
@@ -770,7 +771,9 @@
     } else if (m.t === "resize_unavailable") {
       hxc.resizeUnavailable = m.reason;
     } else if (m.t === "denied") {
-      hxc.denied.push(m); statusEl.textContent += " - " + (m.what || "input") + (m.why === "policy" ? " blocked by the policy of this domain" : " needs " + m.privilege);
+      if (hxc.denied.length < 100) hxc.denied.push(m);
+      const note = " - " + String(m.what || "input").slice(0, 40) + (m.why === "policy" ? " blocked by the policy of this domain" : " needs " + String(m.privilege || "").slice(0, 60));
+      if (statusEl.textContent.length < 400 && !statusEl.textContent.includes(note)) statusEl.textContent += note;
     } else if (m.t === "disabled") {
       hintEl.textContent = "The display of this VM is turned off."; hintEl.hidden = false;
     } else if (m.t === "error") {

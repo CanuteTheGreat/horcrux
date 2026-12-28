@@ -32,6 +32,8 @@ pub mod helm;
 pub mod host_net;
 pub mod hx_cluster;
 pub mod hx_console;
+#[cfg(feature = "qemu")]
+pub mod hx_console_ask;
 #[cfg(feature = "cluster")]
 pub mod idle_power;
 pub mod import_cleanup;
