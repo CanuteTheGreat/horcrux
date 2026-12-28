@@ -212,15 +212,21 @@ pub fn from_db(p: &Probe, db: &Path, rt: &Runtimes) -> Result<Inventory, String>
                 path: s(&v, "path"),
             });
         }
-        let nodes: i64 =
-            sqlx::query("SELECT COUNT(*) FROM config_objects WHERE kind = 'cluster_node'")
-                .fetch_one(&mut c)
-                .await
-                .map(|r| r.get(0))
-                .unwrap_or(0);
-        if nodes > 0 {
+        let members = sqlx::query_scalar::<_, String>(
+            "SELECT id FROM config_objects WHERE kind = 'cluster_node'",
+        )
+        .fetch_all(&mut c)
+        .await
+        .map_err(|e| e.to_string())?;
+        if !members.is_empty() {
+            // A joined cluster persists this host too. A peer-only registry also needs the local vote.
+            let live = live_nodes(p);
+            let margin = live
+                .as_deref()
+                .and_then(|nodes| quorum_margin(&members, nodes));
             inv.cluster = Some(Cluster {
-                nodes: nodes as u32 + 1,
+                nodes: margin.map_or(members.len() as u32 + 1, |(count, _)| count),
+                quorum_margin: margin.map(|(_, votes)| votes),
                 ..Cluster::default()
             });
         }
@@ -228,6 +234,83 @@ pub fn from_db(p: &Probe, db: &Path, rt: &Runtimes) -> Result<Inventory, String>
         inv.guests.extend(rt.list());
         Ok(inv)
     })
+}
+
+// The registry persists identity, not heartbeat transitions. Ask the running manager.
+fn live_nodes(p: &Probe) -> Option<Vec<Value>> {
+    if p.root() != Path::new("/") {
+        return None;
+    }
+    let output = std::process::Command::new("curl")
+        .args([
+            "-q",
+            "-fsS",
+            "--max-time",
+            "5",
+            "--noproxy",
+            "*",
+            "--unix-socket",
+            "/run/horcrux-incus-admin.sock",
+            "http://localhost/api/cluster/nodes",
+        ])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    serde_json::from_slice(&output.stdout).ok()
+}
+
+fn quorum_margin(members: &[String], nodes: &[Value]) -> Option<(u32, i32)> {
+    let mut remaining: std::collections::HashSet<_> = members.iter().map(String::as_str).collect();
+    let mut total = 0;
+    let mut peers = 0;
+    let mut local = None;
+    for n in nodes {
+        let name = n["name"].as_str()?;
+        let votes = match &n["caps"]["quorum_votes"] {
+            Value::Null => 1,
+            v => i32::try_from(v.as_u64()?).ok().filter(|v| *v <= 10)?,
+        };
+        total += votes;
+        if n["is_local"].as_bool()? {
+            if local.replace(name).is_some() {
+                return None;
+            }
+            remaining.remove(name);
+        } else {
+            if !remaining.remove(name) {
+                return None;
+            }
+            if n["status"] == "online" {
+                peers += votes;
+            }
+        }
+    }
+    // check() requires >= 1: the first vote above half preserves a strict majority.
+    (remaining.is_empty() && local.is_some()).then_some((nodes.len() as u32, peers - total / 2))
+}
+
+#[cfg(test)]
+mod quorum_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn live_membership_and_local_vote() {
+        let members = ["a", "b", "c"].map(String::from);
+        let mut nodes = members
+            .each_ref()
+            .map(|name| json!({"name": name, "is_local": name == "a", "status":"online"}));
+        assert_eq!(quorum_margin(&members, &nodes), Some((3, 1)));
+        assert_eq!(quorum_margin(&members[1..], &nodes), Some((3, 1)));
+        assert_eq!(quorum_margin(&members, &nodes[..2]), None);
+        nodes[0]["caps"] = json!({"quorum_votes":2});
+        assert_eq!(quorum_margin(&members, &nodes), Some((3, 0)));
+        nodes[0]["caps"] = Value::Null;
+        nodes[2]["status"] = json!("offline");
+        assert_eq!(quorum_margin(&members, &nodes), Some((3, 0)));
+    }
 }
 
 /// Linux bridges from sysfs with their physical ports and whether the host has an address on them.
