@@ -252,6 +252,11 @@ pub struct Args {
     /// text and report what arrived (`clipboard.received`).
     #[arg(long, default_value_t = 0)]
     pub clip_wait: u64,
+    /// Headless: how to answer the node's questions (policy `ask`) about the clipboard and files: `allow`, `deny`, `none` (no answer, as
+    /// a closed viewer), or a list such as `deny,allow` (first one no, then yes; the last one repeats). The report has `asks` and
+    /// `ask_results`.
+    #[arg(long, default_value = "none")]
+    pub ask_answer: String,
     /// Headless: ask the guest for a display of WIDTHxHEIGHT and report the
     /// layout the guest answered with (`resize`).
     #[arg(long)]

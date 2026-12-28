@@ -3430,8 +3430,10 @@ dependencies = [
 name = "horcrux-console-client"
 version = "0.1.8"
 dependencies = [
+ "font8x8",
  "futures",
  "hex",
+ "horcrux-common",
  "horcrux-turn",
  "http 1.5.0",
  "rcgen",

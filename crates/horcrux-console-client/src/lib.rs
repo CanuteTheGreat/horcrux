@@ -14,11 +14,15 @@
 //! * [`files`]: file/drive transfer and the guest printer (C5).
 //! * [`follow`]: dynamic resolution (the guest follows the window) and
 //!   clipboard sync state machines for clients with a window and a clipboard.
+//! * [`frame`], [`ask`]: the frame and label of a domain drawn by the client from the node's record, and the node's
+//!   questions (clipboard and file copy only through the policy and an answer from the owner).
 //! * [`keys`], [`pad`], [`link`]: text to key codes, the 16-byte gamepad
 //!   state, `horcrux-console://` links.
 pub mod addr;
+pub mod ask;
 pub mod files;
 pub mod follow;
+pub mod frame;
 pub mod keys;
 pub mod link;
 pub mod net;
