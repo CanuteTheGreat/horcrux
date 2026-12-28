@@ -291,28 +291,6 @@ fn quorum_margin(members: &[String], nodes: &[Value]) -> Option<(u32, i32)> {
     (remaining.is_empty() && local.is_some()).then_some((nodes.len() as u32, peers - total / 2))
 }
 
-#[cfg(test)]
-mod quorum_tests {
-    use super::*;
-    use serde_json::json;
-
-    #[test]
-    fn live_membership_and_local_vote() {
-        let members = ["a", "b", "c"].map(String::from);
-        let mut nodes = members
-            .each_ref()
-            .map(|name| json!({"name": name, "is_local": name == "a", "status":"online"}));
-        assert_eq!(quorum_margin(&members, &nodes), Some((3, 1)));
-        assert_eq!(quorum_margin(&members[1..], &nodes), Some((3, 1)));
-        assert_eq!(quorum_margin(&members, &nodes[..2]), None);
-        nodes[0]["caps"] = json!({"quorum_votes":2});
-        assert_eq!(quorum_margin(&members, &nodes), Some((3, 0)));
-        nodes[0]["caps"] = Value::Null;
-        nodes[2]["status"] = json!("offline");
-        assert_eq!(quorum_margin(&members, &nodes), Some((3, 0)));
-    }
-}
-
 /// Linux bridges from sysfs with their physical ports and whether the host has an address on them.
 pub fn bridges(p: &Probe) -> Vec<Bridge> {
     let routes = p.read("/proc/net/route").unwrap_or_default();
@@ -484,5 +462,27 @@ impl super::db::Db for SqliteDb {
     }
     fn inventory(&self) -> Result<Inventory, String> {
         from_db(&self.probe, &self.path, &self.runtimes)
+    }
+}
+
+#[cfg(test)]
+mod quorum_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn live_membership_and_local_vote() {
+        let members = ["a", "b", "c"].map(String::from);
+        let mut nodes = members
+            .each_ref()
+            .map(|name| json!({"name": name, "is_local": name == "a", "status":"online"}));
+        assert_eq!(quorum_margin(&members, &nodes), Some((3, 1)));
+        assert_eq!(quorum_margin(&members[1..], &nodes), Some((3, 1)));
+        assert_eq!(quorum_margin(&members, &nodes[..2]), None);
+        nodes[0]["caps"] = json!({"quorum_votes":2});
+        assert_eq!(quorum_margin(&members, &nodes), Some((3, 0)));
+        nodes[0]["caps"] = Value::Null;
+        nodes[2]["status"] = json!("offline");
+        assert_eq!(quorum_margin(&members, &nodes), Some((3, 0)));
     }
 }
