@@ -89,6 +89,7 @@ fn exact(path: &str) -> Option<&'static str> {
         "/system/role/migrate" => "Move guests to domains",
         "/system/domain-policy" => "Domain policy",
         "/system/domain-rules" => "Domain rules",
+        "/system/measured-boot" => "Measured boot",
         "/domains" => "Domains",
         "/system/console" => "Horcrux Console",
         "/audit" => "Audit Log",

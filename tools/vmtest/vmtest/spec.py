@@ -65,6 +65,7 @@ class NodeSpec:
     rtc_base: Optional[str] = None
     boot_timeout: int = 300
     extra_args: list = field(default_factory=list)
+    tpm: bool = False                     # a software TPM 2.0 (swtpm) whose state persists across every boot of this node
     vnc: bool = False                     # also listen on a localhost VNC port (node.vnc_port) for a human to watch
 
 

@@ -1,0 +1,25 @@
+[Unit]
+Description=Open the TPM-sealed Horcrux vault dataset
+Documentation=https://github.com/CanuteTheGreat/horcrux/blob/main/docs/OCCLUMENCY-MEASURED.md
+ConditionPathExists=/var/lib/horcrux/m7/measured/state.json
+After=zfs-mount.service zfs-import.target local-fs.target horcrux-occlumency.service
+Before=horcrux-api.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/libexec/horcrux-measured/run unlock
+# exit 2 = the TPM refused and the vault stays locked (recovery key): reported in the journal, but the boot continues; the unit is not "failed"
+SuccessExitStatus=2
+# Why each privilege: it mounts the dataset (CAP_SYS_ADMIN), reads the sealed blob and the TPM device (root-owned, CAP_DAC_OVERRIDE for /dev/tpmrm0 when the
+# group is not tss), and starts zfs and tpm2-tools. No mount namespace options on purpose (ProtectSystem/PrivateTmp would hide the mount from the rest of the system).
+CapabilityBoundingSet=CAP_SYS_ADMIN CAP_DAC_OVERRIDE CAP_FOWNER CAP_CHOWN
+NoNewPrivileges=yes
+RestrictAddressFamilies=AF_UNIX
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectClock=yes
+LockPersonality=yes
+
+[Install]
+WantedBy=multi-user.target

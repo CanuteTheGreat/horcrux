@@ -7,6 +7,7 @@ pub mod diagnostics;
 pub mod health;
 pub mod kernel_line;
 pub mod logs;
+pub mod occ_attestation;
 pub mod occ_policy;
 pub mod occ_rules;
 pub mod package_manager;

@@ -124,6 +124,12 @@ enum Commands {
         #[command(subcommand)]
         command: commands::netvm::NetvmCommands,
     },
+    /// Occlumency measured boot: TPM-sealed unlock of an encrypted vault dataset, attestation of the boot (opt-in; docs/OCCLUMENCY-MEASURED.md)
+    #[command(disable_help_flag = true)]
+    Measured {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true, num_args = 0..)]
+        args: Vec<String>,
+    },
     /// Save state on host shutdown / resume on boot (Hyper-V style)
     Power {
         #[command(subcommand)]
@@ -1522,6 +1528,10 @@ async fn main() -> Result<()> {
     if let Commands::Policy { command } = &cli.command {
         return commands::policy::run(command);
     }
+    // `measured` works on this machine only (TPM and ZFS are local), like `role`
+    if let Commands::Measured { args } = &cli.command {
+        std::process::exit(horcrux_measured::cli::main_with(args.clone()));
+    }
     // `netvm` works on this machine only, like `role`
     if let Commands::Netvm { command } = &cli.command {
         return commands::netvm::run(command);
@@ -1608,6 +1618,7 @@ async fn main() -> Result<()> {
         Commands::Role { .. } => unreachable!("handled before the API client is built"),
         Commands::Policy { .. } => unreachable!("handled before the API client is built"),
         Commands::Netvm { .. } => unreachable!("handled before the API client is built"),
+        Commands::Measured { .. } => unreachable!("handled before the API client is built"),
         Commands::Power { command } => {
             commands::power::handle_power_command(command, &api_client, &cli.output).await?
         }

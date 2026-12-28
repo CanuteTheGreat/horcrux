@@ -1,0 +1,7 @@
+#!/bin/sh
+# /usr/libexec/horcrux-measured/run: what the init scripts and the kernel hook call. `horcrux measured` is part of the horcrux CLI (delivered by the normal
+# update of the horcrux package). /etc/conf.d/horcrux-measured-unlock may set HORCRUX_BIN (another build of the horcrux CLI) or HORCRUX_MEASURED_BIN (the
+# standalone horcrux-measured program): used by tests and by an administrator who pins a version.
+[ -r /etc/conf.d/horcrux-measured-unlock ] && . /etc/conf.d/horcrux-measured-unlock
+if [ -n "${HORCRUX_MEASURED_BIN:-}" ]; then exec "$HORCRUX_MEASURED_BIN" "$@"; fi
+exec "${HORCRUX_BIN:-/usr/bin/horcrux}" measured "$@"

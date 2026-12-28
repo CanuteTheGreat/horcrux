@@ -1,0 +1,360 @@
+//! Command line (`horcrux-measured`, also `horcrux measured ...`). Hand-parsed on purpose: the boot service must stay tiny.
+use crate::attest;
+use crate::runner::{Real, Runner};
+use crate::seal::{self, EnableOpts, Reseal, Unlock};
+use crate::state;
+use crate::{err, Error, Result};
+use std::io::Read;
+use std::path::PathBuf;
+
+pub const USAGE: &str = "horcrux measured: TPM-sealed unlock of an encrypted vault dataset, and attestation of the boot
+
+  status [--json]                          what is enabled, whether the key still unseals, whether the vault is open
+  preflight [--json]                       read-only: TPM, tools, ZFS, Secure Boot
+  seal enable --dataset POOL/NAME [--mountpoint DIR] [--pcrs 7] [--accept-no-secureboot] [--no-service]
+                                           create the encrypted vault dataset, seal its key to the TPM, print the recovery key ONCE
+  seal disable                             remove the sealed copies and the boot service (the dataset stays; only the recovery key opens it after a reboot)
+  unlock [--recovery-key-file FILE|-]      what the boot service runs; with a recovery key it opens the vault when the TPM refuses
+  reseal [--pcrs 7,11] [--recovery-key-file FILE|-] [--force]
+                                           seal again (new policy, or after Secure Boot keys changed on purpose)
+  recovery-key                             print the recovery key again (needs the TPM to unseal it)
+  hook post-update                         run after package updates: checks the unlock still works and says so when it will not; never fails
+  attest quote [--nonce HEX] [--event-log] a signed quote of the boot PCRs as JSON (hand it to a verifier)
+  attest verify FILE --nonce HEX [--pinned-ak HEX]
+  attest status [--json]                   quote now, verify it here, compare with the baseline
+  attest accept                            take the current boot as the new baseline
+exit codes: 0 fine, 1 error, 2 needs your attention (vault locked, key will not unseal, boot chain differs, quote not verified)";
+
+struct Args(Vec<String>);
+
+impl Args {
+    fn flag(&mut self, n: &str) -> bool {
+        match self.0.iter().position(|a| a == n) {
+            Some(i) => {
+                self.0.remove(i);
+                true
+            }
+            None => false,
+        }
+    }
+    fn opt(&mut self, n: &str) -> Result<Option<String>> {
+        match self.0.iter().position(|a| a == n) {
+            Some(i) => {
+                if i + 1 >= self.0.len() {
+                    return err(format!("{n} needs a value"));
+                }
+                let v = self.0.remove(i + 1);
+                self.0.remove(i);
+                Ok(Some(v))
+            }
+            None => Ok(None),
+        }
+    }
+    fn done(&self) -> Result<()> {
+        if self.0.is_empty() {
+            Ok(())
+        } else {
+            err(format!("unexpected: {}", self.0.join(" ")))
+        }
+    }
+}
+
+fn read_key_file(p: &str) -> Result<String> {
+    let mut s = String::new();
+    if p == "-" {
+        std::io::stdin().take(4096).read_to_string(&mut s)?;
+    } else {
+        s = std::fs::read_to_string(p).map_err(|e| Error::Msg(format!("{p}: {e}")))?;
+    }
+    Ok(s.trim().to_string())
+}
+
+fn dir() -> PathBuf {
+    state::dir()
+}
+
+pub fn main_with(args: Vec<String>) -> i32 {
+    match run(&Real, args) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("horcrux measured: {e}");
+            1
+        }
+    }
+}
+
+pub fn run(r: &dyn Runner, args: Vec<String>) -> Result<i32> {
+    let mut a = Args(args);
+    if a.0.is_empty() || a.flag("--help") || a.flag("-h") || a.0[0] == "help" {
+        println!("{USAGE}");
+        return Ok(if a.0.is_empty() { 1 } else { 0 });
+    }
+    let cmd = a.0.remove(0);
+    let d = dir();
+    match cmd.as_str() {
+        "status" => {
+            let json = a.flag("--json");
+            let no_tpm = a.flag("--no-tpm");
+            a.done()?;
+            let s = seal::status(r, &d, !no_tpm)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&s)?);
+            } else if !s.enabled {
+                println!(
+                    "measured unlock: not enabled (nothing was changed by installing the package)"
+                );
+            } else {
+                println!(
+                    "measured unlock: enabled for {} (policy {}), vault {}, key {}",
+                    s.dataset,
+                    s.pcr,
+                    if s.mounted { "open" } else { "locked" },
+                    match s.unseals_now {
+                        Some(true) => "unseals now",
+                        Some(false) => "does NOT unseal now",
+                        None => "not checked",
+                    }
+                );
+                if !s.secureboot_bound {
+                    println!("  disk-theft protection only: {}", s.weak_reason);
+                }
+            }
+            Ok(if s.enabled && s.unseals_now == Some(false) {
+                2
+            } else {
+                0
+            })
+        }
+        "preflight" => {
+            let json = a.flag("--json");
+            a.done()?;
+            let p = seal::preflight(r);
+            if json {
+                println!("{}", serde_json::to_string_pretty(&p)?);
+            } else {
+                println!(
+                    "TPM 2.0: {}\ntools missing: {}\nzfs: {}\nself-test: {}\nSecure Boot: {}",
+                    p.tpm,
+                    if p.tools_missing.is_empty() {
+                        "none".into()
+                    } else {
+                        p.tools_missing.join(", ")
+                    },
+                    p.zfs,
+                    p.selftest,
+                    if p.secureboot.ok {
+                        "active and measured".to_string()
+                    } else {
+                        p.secureboot.why.clone()
+                    }
+                );
+                for i in &p.issues {
+                    println!("PROBLEM: {i}");
+                }
+                for w in &p.warnings {
+                    println!("note: {w}");
+                }
+            }
+            Ok(if p.ok() { 0 } else { 2 })
+        }
+        "seal" => {
+            let sub = if a.0.is_empty() {
+                String::new()
+            } else {
+                a.0.remove(0)
+            };
+            match sub.as_str() {
+                "enable" => {
+                    let dataset = a
+                        .opt("--dataset")?
+                        .ok_or_else(|| Error::Msg("--dataset POOL/NAME is required".into()))?;
+                    let mountpoint = a
+                        .opt("--mountpoint")?
+                        .unwrap_or_else(|| seal::DEFAULT_MOUNTPOINT.into());
+                    let pcrs = a.opt("--pcrs")?.unwrap_or_else(|| "7".into());
+                    let weak = a.flag("--accept-no-secureboot");
+                    let nosvc = a.flag("--no-service");
+                    let json = a.flag("--json");
+                    a.done()?;
+                    let e = seal::enable(
+                        r,
+                        &EnableOpts {
+                            dir: &d,
+                            dataset,
+                            mountpoint,
+                            pcrs,
+                            accept_no_secureboot: weak,
+                            enable_service: !nosvc,
+                        },
+                    )?;
+                    if json {
+                        println!("{}", serde_json::to_string_pretty(&e)?);
+                    } else {
+                        println!("RECOVERY KEY (shown once, write it down and keep it away from this machine):\n\n  {}\n", e.recovery_key);
+                        for n in &e.notes {
+                            println!("{n}");
+                        }
+                    }
+                    Ok(0)
+                }
+                "disable" => {
+                    a.done()?;
+                    seal::disable(r, &d)?;
+                    println!("sealed copies and boot service removed; the dataset stays and now opens only with the recovery key");
+                    Ok(0)
+                }
+                _ => err("seal enable|disable"),
+            }
+        }
+        "unlock" => {
+            let rk = a.opt("--recovery-key-file")?;
+            a.done()?;
+            let o = match rk {
+                Some(f) => seal::unlock_with_recovery(r, &d, &read_key_file(&f)?)?,
+                None => seal::unlock(r, &d)?,
+            };
+            match &o {
+                Unlock::NotEnabled => println!("measured unlock is not enabled"),
+                Unlock::AlreadyUnlocked => println!("vault already open"),
+                Unlock::Unlocked => println!("vault unlocked"),
+                Unlock::Locked(why) => eprintln!("VAULT LOCKED: {why}"),
+            }
+            Ok(if matches!(o, Unlock::Locked(_)) { 2 } else { 0 })
+        }
+        "reseal" => {
+            let pcrs = a.opt("--pcrs")?;
+            let rk = a.opt("--recovery-key-file")?;
+            let force = a.flag("--force");
+            a.done()?;
+            let k = match rk {
+                Some(f) => Some(read_key_file(&f)?),
+                None => None,
+            };
+            match seal::reseal(r, &d, pcrs.as_deref(), k.as_deref(), force)? {
+                Reseal::NotNeeded => {
+                    println!("nothing to do: the key still unseals under the current policy")
+                }
+                Reseal::Resealed { generation, pcr } => {
+                    println!("sealed again (generation {generation}, policy {pcr})")
+                }
+            }
+            Ok(0)
+        }
+        "recovery-key" => {
+            a.done()?;
+            println!("{}", seal::recovery_key(r, &d)?);
+            Ok(0)
+        }
+        "hook" => {
+            if a.0.first().map(|s| s.as_str()) != Some("post-update") {
+                return err("hook post-update");
+            }
+            // never fails an update
+            for l in seal::post_update(r, &d) {
+                println!("horcrux-measured: {l}");
+            }
+            Ok(0)
+        }
+        "attest" => {
+            let sub = if a.0.is_empty() {
+                String::new()
+            } else {
+                a.0.remove(0)
+            };
+            let st = state::load(&d)?;
+            match sub.as_str() {
+                "quote" => {
+                    let nonce = match a.opt("--nonce")? {
+                        Some(n) => {
+                            hex::decode(&n).map_err(|_| Error::Msg("--nonce is hex".into()))?
+                        }
+                        None => attest::new_nonce()?,
+                    };
+                    let log = a.flag("--event-log");
+                    a.done()?;
+                    let tpm = crate::tpm::Tpm::new(r)?;
+                    println!(
+                        "{}",
+                        serde_json::to_string(&attest::collect(&tpm, &nonce, log)?)?
+                    );
+                    Ok(0)
+                }
+                "verify" => {
+                    let nonce = a.opt("--nonce")?.ok_or_else(|| {
+                        Error::Msg("--nonce HEX is required (the one you asked for)".into())
+                    })?;
+                    let pin = a.opt("--pinned-ak")?;
+                    if a.0.len() != 1 {
+                        return err("attest verify FILE --nonce HEX");
+                    }
+                    let b: attest::Bundle = serde_json::from_slice(&std::fs::read(&a.0[0])?)?;
+                    let mut st2 = st.clone();
+                    if let (Some(p), Some(s)) = (pin, st2.as_mut()) {
+                        s.golden.get_or_insert_with(Default::default).ak_pub = p;
+                    }
+                    let rep = attest::report(&b, &nonce, st2.as_ref());
+                    println!("{}", serde_json::to_string_pretty(&rep)?);
+                    Ok(if rep.verified { 0 } else { 2 })
+                }
+                "status" => {
+                    let json = a.flag("--json");
+                    a.done()?;
+                    let (_, rep) = attest::quote_now(r, st.as_ref(), false)?;
+                    if json {
+                        println!("{}", serde_json::to_string_pretty(&rep)?);
+                    } else {
+                        println!("{}", rep.headline);
+                        for p in &rep.pcrs {
+                            println!(
+                                "  PCR {:>2} {} {}{}{}",
+                                p.pcr,
+                                &p.value[..16.min(p.value.len())],
+                                p.meaning,
+                                if p.changed { "  CHANGED" } else { "" },
+                                if p.in_policy {
+                                    "  [unlock depends on this]"
+                                } else {
+                                    ""
+                                }
+                            );
+                        }
+                        for n in &rep.notes {
+                            println!("note: {n}");
+                        }
+                    }
+                    Ok(if rep.verdict == "ok" || rep.verdict == "no-baseline" {
+                        0
+                    } else {
+                        2
+                    })
+                }
+                "accept" => {
+                    a.done()?;
+                    let mut s = st.ok_or_else(|| {
+                        Error::Msg(
+                            "measured unlock is not enabled: there is no baseline to replace"
+                                .into(),
+                        )
+                    })?;
+                    let tpm = crate::tpm::Tpm::new(r)?;
+                    let b = attest::collect(&tpm, &attest::new_nonce()?, false)?;
+                    let old_ak = s.golden.as_ref().map(|g| g.ak_pub.clone());
+                    if let Some(o) = old_ak {
+                        if !o.is_empty() && o != b.ak_pub {
+                            return err("the attestation key changed (another TPM, or it was cleared): refusing to pin a new key silently; run `seal disable` and enable again");
+                        }
+                    }
+                    s.golden = Some(attest::golden_from(&b));
+                    state::save(&d, &s)?;
+                    println!("baseline updated to the current boot");
+                    Ok(0)
+                }
+                _ => err("attest quote|verify|status|accept"),
+            }
+        }
+        _ => {
+            eprintln!("{USAGE}");
+            Ok(1)
+        }
+    }
+}

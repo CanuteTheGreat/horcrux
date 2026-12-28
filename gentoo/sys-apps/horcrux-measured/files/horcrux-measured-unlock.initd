@@ -1,0 +1,23 @@
+#!/sbin/openrc-run
+# Horcrux Occlumency measured boot (docs/OCCLUMENCY-MEASURED.md): opens the TPM-sealed vault dataset at boot, BEFORE the guests start. Does nothing on a host
+# that never ran `horcrux measured seal enable`. Never prompts, never fails the boot: a TPM that refuses leaves the vault LOCKED and says so on the console;
+# the recovery key opens it (`horcrux measured unlock --recovery-key-file FILE`).
+description="Open the TPM-sealed vault dataset"
+depend() {
+	need localmount
+	after zfs-mount zfs-import horcrux-occlumency
+	before horcrux-api
+}
+start() {
+	[ -s /var/lib/horcrux/m7/measured/state.json ] || { einfo "measured unlock is not enabled: nothing to do"; return 0; }
+	ebegin "Opening the sealed vault"
+	/usr/libexec/horcrux-measured/run unlock
+	rc=$?
+	if [ $rc -eq 2 ]; then
+		ewarn "The vault is LOCKED. Open it with the recovery key: horcrux measured unlock --recovery-key-file FILE"
+		eend 0
+		return 0
+	fi
+	eend $rc
+	return 0
+}

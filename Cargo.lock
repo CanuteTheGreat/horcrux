@@ -3222,6 +3222,7 @@ dependencies = [
  "horcrux-core",
  "horcrux-guest-proto",
  "horcrux-k8s",
+ "horcrux-measured",
  "horcrux-monitoring",
  "horcrux-nas",
  "horcrux-netvm",
@@ -3363,6 +3364,7 @@ dependencies = [
  "dialoguer",
  "horcrux-common",
  "horcrux-convert",
+ "horcrux-measured",
  "horcrux-netvm",
  "horcrux-policy",
  "indicatif",
@@ -3597,6 +3599,20 @@ dependencies = [
  "tokio",
  "tracing",
  "uuid",
+]
+
+[[package]]
+name = "horcrux-measured"
+version = "0.2.0-dev"
+dependencies = [
+ "base64 0.22.1",
+ "hex",
+ "libc",
+ "ring",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 1.0.69",
 ]
 
 [[package]]

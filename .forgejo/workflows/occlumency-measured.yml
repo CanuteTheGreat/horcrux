@@ -1,0 +1,128 @@
+# Occlumency M7 "measured boot": TPM-sealed disk unlock + attestation (crates/horcrux-measured, gentoo/sys-apps/horcrux-measured).
+# Its OWN workflow file (ci.yml is being changed by another lane). The crate's unit tests, clippy and fmt already run in ci.yml (workspace member).
+#   swtpm : REAL tpm2-tools against a software TPM + the real binary (tools/measured/test-swtpm.sh): seal, normal update still unseals,
+#           changed Secure Boot keys refuse, recovery key, reseal, quote verification and every tamper of it.
+#   nested: a PUBLISHED old image is installed in a nested VM with a software TPM (swtpm) and UEFI; the package files are put on it as an update
+#           puts them there; scenarios/occlumency_measured.py proves the unlock survives a real `emerge @world` update + reboot, a changed boot
+#           loader, a `role migrate` install, and that changed Secure Boot keys keep the vault locked.
+name: Occlumency measured boot (swtpm + nested old install)
+
+on:
+  push:
+    branches: [main, 'occlumency-*']
+    paths:
+      - 'crates/horcrux-measured/**'
+      - 'gentoo/sys-apps/horcrux-measured/**'
+      - 'tools/measured/**'
+      - 'tools/vmtest/**'
+      - '.forgejo/workflows/occlumency-measured.yml'
+  workflow_dispatch:
+    inputs:
+      only:
+        description: 'one nested matrix name (e.g. baseline-openrc-zfs), empty = all'
+        required: false
+        default: ''
+
+concurrency:
+  group: "occlumency-measured-${{ github.ref }}"
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  swtpm:
+    name: Real TPM (swtpm) end to end
+    runs-on: linux-any
+    container: catthehacker/ubuntu:act-26.04
+    timeout-minutes: 170
+    steps:
+      - uses: actions/checkout@v4
+      - name: Job stall guard
+        run: bash "$GITHUB_WORKSPACE/ci/job-stall-guard.sh" start
+      - name: Build the static program
+        run: |
+          export DEBIAN_FRONTEND=noninteractive
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends musl-tools >/dev/null
+          bash ci/install-rust.sh x86_64-unknown-linux-musl
+          cargo build --locked -p horcrux-measured --release --target x86_64-unknown-linux-musl
+          ls -l target/x86_64-unknown-linux-musl/release/horcrux-measured
+      - name: Real TPM test
+        run: |
+          # the test installs swtpm and tpm2-tools itself and fakes only zfs (tools/measured/fake-zfs.sh)
+          sudo mkdir -p /hm-in && sudo cp target/x86_64-unknown-linux-musl/release/horcrux-measured /hm-in/horcrux-measured
+          sudo mkdir -p /t && sudo cp tools/measured/*.sh /t/
+          sed 's#^HM=/hm;#HM=/hm-in/horcrux-measured;#' tools/measured/test-swtpm.sh | sudo tee /t/test-swtpm.sh >/dev/null
+          sudo bash /t/test-swtpm.sh 2>&1 | tee /tmp/swtpm.log
+          grep -q '^failures: 0' /tmp/swtpm.log
+      - name: Job stall guard report
+        if: always()
+        run: bash "$GITHUB_WORKSPACE/ci/job-stall-guard.sh" report
+      - uses: actions/upload-artifact@v3
+        if: always()
+        with:
+          name: measured-swtpm-log
+          retention-days: 7
+          path: /tmp/swtpm.log
+
+  nested:
+    name: Nested old install (${{ matrix.name }})
+    runs-on: kvm-x86_64
+    container: catthehacker/ubuntu:act-26.04
+    timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {name: baseline-openrc-zfs, url: "https://git.canutethegreat.com/CanuteTheGreat/horcrux/releases/download/upgrade-baseline-20261218/horcrux-gnome-light-openrc-20261218.iso", sha: a949111f8618407a01673f10514cb87f5241dbf7977528baa436c3c80ae162e1}
+          - {name: current-gnome-openrc-zfs, url: "https://github.com/CanuteTheGreat/horcrux/releases/download/daily/horcrux-gnome-light-openrc-daily-x86_64.iso", sha: ""}
+    env:
+      OUT: /tmp/measured-out
+    steps:
+      - uses: actions/checkout@v4
+        if: ${{ github.event.inputs.only == '' || github.event.inputs.only == matrix.name }}
+      - name: Job stall guard
+        if: ${{ github.event.inputs.only == '' || github.event.inputs.only == matrix.name }}
+        run: bash "$GITHUB_WORKSPACE/ci/job-stall-guard.sh" start
+      - name: Host deps and programs
+        if: ${{ github.event.inputs.only == '' || github.event.inputs.only == matrix.name }}
+        run: |
+          export DEBIAN_FRONTEND=noninteractive
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends qemu-system-x86 qemu-utils ovmf swtpm swtpm-tools python3 python3-virt-firmware curl ca-certificates openssh-client openssl rsync musl-tools >/dev/null
+          ls -l /dev/kvm
+          bash ci/install-rust.sh x86_64-unknown-linux-musl
+          cargo build --locked -p horcrux-measured --release --target x86_64-unknown-linux-musl
+          mkdir -p /tmp/mbin && cp target/x86_64-unknown-linux-musl/release/horcrux-measured /tmp/mbin/
+      - name: Fetch the image
+        if: ${{ github.event.inputs.only == '' || github.event.inputs.only == matrix.name }}
+        run: |
+          curl -fsSL --retry 3 -o /tmp/image.iso '${{ matrix.url }}'; ls -l /tmp/image.iso
+          if [ -n '${{ matrix.sha }}' ]; then echo '${{ matrix.sha }}  /tmp/image.iso' | sha256sum -c - || { echo "::error::image sha256 mismatch"; exit 1; }; fi
+      - name: Install, seal, update, reboot, migrate, change keys
+        if: ${{ github.event.inputs.only == '' || github.event.inputs.only == matrix.name }}
+        run: cd tools/vmtest && python3 -u -m vmtest run scenarios/occlumency_measured.py --arg iso=/tmp/image.iso --arg mbin=/tmp/mbin/horcrux-measured --arg pkgfiles="$GITHUB_WORKSPACE/gentoo/sys-apps/horcrux-measured/files" --arg migrate=1 --arg update=1 --arg cpus=4 --arg mem=5120 --arg disk=80G --out $OUT/${{ matrix.name }}
+      - name: Evidence (always)
+        if: always()
+        run: |
+          python3 - $OUT/*/result.json <<'PY' || true
+          import json, sys
+          for f in sys.argv[1:]:
+              r = json.load(open(f))
+              bad = [x for x in r.get("steps", []) if not x.get("ok") and not x.get("advisory")]
+              print("RESULT: pass" if r.get("ok") else "RESULT: FAIL first fatal: " + str(bad[0]["step"] if bad else r.get("error")))
+          PY
+          cat $OUT/*/measured-proof.json 2>/dev/null || true
+          exit 0
+      - name: Job stall guard report
+        if: always()
+        run: bash "$GITHUB_WORKSPACE/ci/job-stall-guard.sh" report
+      - uses: actions/upload-artifact@v3
+        if: always()
+        with:
+          name: measured-${{ matrix.name }}
+          retention-days: 7
+          path: |
+            /tmp/measured-out/*/result.json
+            /tmp/measured-out/*/measured-proof.json

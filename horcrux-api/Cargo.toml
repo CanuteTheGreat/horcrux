@@ -21,6 +21,7 @@ horcrux-convert = { path = "../crates/horcrux-convert", features = ["live"] }
 horcrux-policy = { path = "../crates/horcrux-policy" }
 horcrux-guest-proto = { path = "../crates/horcrux-guest-proto" }
 horcrux-netvm = { path = "../crates/horcrux-netvm" }
+horcrux-measured = { path = "../crates/horcrux-measured" }
 libc = "0.2"
 horcrux-vm = { path = "../crates/horcrux-vm" }
 horcrux-cluster = { path = "../crates/horcrux-cluster" }
@@ -205,6 +206,7 @@ nas-apple = ["smb", "afp", "timemachine"]
 nas-enterprise = ["smb", "nfs-server", "nas-auth", "ldap", "ad", "iscsi-target"]
 
 [dev-dependencies]
+horcrux-measured = { path = "../crates/horcrux-measured", features = ["test-util"] }
 # tests/console_tests.rs speaks VNC (RFB + DES auth), SPICE (link + RSA-OAEP
 # ticket) and the console WebSockets to real QEMU VMs.
 des = "0.8"
