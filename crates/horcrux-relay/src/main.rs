@@ -14,6 +14,15 @@ async fn main() {
             tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()),
         )
         .init();
+    // least privilege without a helper program: no_new_privs for this process and everything it starts (the OpenRC script used setpriv, which not every install has)
+    // SAFETY: prctl(2) with integer arguments only
+    if unsafe { libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) } != 0 {
+        eprintln!(
+            "cannot set no_new_privs: {}",
+            std::io::Error::last_os_error()
+        );
+        std::process::exit(1);
+    }
     let mut socket = PathBuf::from("/run/horcrux-relay/relay.sock");
     // Only root (the API) may hand over a descriptor; tests add their own uid.
     let mut allowed: Vec<u32> = vec![0];

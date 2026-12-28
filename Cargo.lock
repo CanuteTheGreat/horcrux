@@ -3727,6 +3727,7 @@ version = "0.2.0-dev"
 dependencies = [
  "futures",
  "horcrux-common",
+ "libc",
  "nix 0.29.0",
  "tempfile",
  "tokio",

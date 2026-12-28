@@ -3,9 +3,10 @@
 # horcrux-api (root) checks the console ticket and opens the VM's socket; this account only ever receives
 # that one connected descriptor and speaks WebSocket to the browser (crates/horcrux-relay).
 description="Horcrux console relay (unprivileged)"
-# setpriv (util-linux, a dependency of the package) sets no_new_privs and then becomes the relay: supervise-daemon of OpenRC 0.45 has no option for it
-command=/usr/bin/setpriv
-command_args="--no-new-privs /usr/bin/horcrux-relay --socket /run/horcrux-relay/relay.sock"
+# the relay sets no_new_privs itself at start (crates/horcrux-relay/src/main.rs): supervise-daemon of OpenRC 0.45 has no option for it, and a setpriv helper is not
+# there on installs whose util-linux is built without USE=caps (found 2026-12-28 on the published images), which would leave the console without a relay
+command=/usr/bin/horcrux-relay
+command_args="--socket /run/horcrux-relay/relay.sock"
 command_user="horcrux-relay:horcrux-relay"
 supervisor=supervise-daemon
 respawn_delay=1
