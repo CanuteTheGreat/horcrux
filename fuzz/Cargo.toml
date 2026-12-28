@@ -14,6 +14,9 @@ horcrux-common = { path = "../horcrux-common" }
 horcrux-relay = { path = "../crates/horcrux-relay" }
 tokio = { version = "1", features = ["rt", "time", "io-util", "macros"] }
 horcrux-policy = { path = "../crates/horcrux-policy" }
+horcrux-helper = { path = "../crates/horcrux-helper" }
+horcrux-isolate = { path = "../crates/horcrux-isolate" }
+serde_json = "1"
 
 # not part of the main workspace: cargo-fuzz needs nightly
 [workspace]
@@ -87,5 +90,17 @@ doc = false
 [[bin]]
 name = "policy_audit_diff"
 path = "fuzz_targets/policy_audit_diff.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "helper_request"
+path = "fuzz_targets/helper_request.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "helper_command_line"
+path = "fuzz_targets/helper_command_line.rs"
 test = false
 doc = false
