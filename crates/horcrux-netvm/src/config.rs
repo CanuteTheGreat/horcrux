@@ -58,6 +58,15 @@ pub struct Netvm {
     /// extra kernel command line of the guest (no `init=`, `root=` or `console=` allowed: refused by `validate`)
     #[serde(default)]
     pub append: String,
+    /// where the net VM image comes from: `files` = the `kernel`/`initrd` paths above as they are (lab, hand-made); `package` = the image the
+    /// `sys-apps/horcrux-netvm-image` package installs in `image_dir`, which the HOST verifies (signature, hashes, age) before it boots
+    #[serde(default)]
+    pub image_source: ImageSource,
+    #[serde(default = "d_image_dir")]
+    pub image_dir: PathBuf,
+    /// the host's own copy of the verified images (active + previous)
+    #[serde(default = "d_image_store")]
+    pub image_store: PathBuf,
     /// `true` lets the net VM start as root without the seccomp sandbox when the unprivileged launch is impossible. Default false: fail closed.
     #[serde(default)]
     pub allow_unisolated: bool,
@@ -69,6 +78,19 @@ pub struct Netvm {
     /// seconds a freshly started guest has to answer for the FIRST time (kernel, DHCP on the uplink, firewall); only after that `hang_secs` applies
     #[serde(default = "d_boot")]
     pub boot_secs: u64,
+}
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum ImageSource {
+    #[default]
+    Files,
+    Package,
+}
+fn d_image_dir() -> PathBuf {
+    "/usr/share/horcrux/netvm".into()
+}
+fn d_image_store() -> PathBuf {
+    "/var/lib/horcrux/occlumency/netvm/images".into()
 }
 fn d_id() -> String {
     "hx-netvm".into()

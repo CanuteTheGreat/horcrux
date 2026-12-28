@@ -45,11 +45,37 @@ pub enum NetvmCommands {
     Restart,
     /// Stop the net VM and keep it down (the domains then have no network at all)
     Stop,
+    /// The net VM image (package `sys-apps/horcrux-netvm-image`): what is active, adopt a newly installed one, go back to the previous one
+    Image {
+        #[command(subcommand)]
+        command: ImageCommands,
+    },
     /// Update proxy: verified bundles, ask the net VM to fetch one
     Update {
         #[command(subcommand)]
         command: UpdateCommands,
     },
+}
+
+#[derive(Subcommand)]
+pub enum ImageCommands {
+    /// The active and the previous image of this host's own store, verified now
+    Status,
+    /// Verify the installed package's image (signature with the pinned key, hashes, age) and make it active when it is newer. Takes effect at the next net VM start.
+    Adopt,
+    /// Check an image directory against a key file without touching any state (what the build workflow runs on the image it just signed).
+    /// Prints the refusal's real reason and exits 1, or `ok <created> <fingerprint>`.
+    Verify {
+        dir: PathBuf,
+        /// the OpenPGP public key file(s) to trust
+        #[arg(long)]
+        key: PathBuf,
+        /// refuse an image created before this unix time (the host's `newest accepted`)
+        #[arg(long, default_value_t = 0)]
+        newest: u64,
+    },
+    /// Go back to the previous image (an operator's decision; the image rolled back from is not adopted again until a newer one is installed)
+    Rollback,
 }
 
 #[derive(Subcommand)]
@@ -219,6 +245,59 @@ pub fn run(cmd: &NetvmCommands) -> Result<()> {
                 "stop requested; the domains now have no network until `horcrux netvm restart`"
             )
         }),
+        NetvmCommands::Image { command: ImageCommands::Verify { dir, key, newest } } => {
+            let kb = std::fs::read(&key).with_context(|| format!("key {}", key.display()))?;
+            let keys = horcrux_netvm::pgp::parse_keys(&kb).map_err(|e| anyhow::anyhow!("{e}"))?;
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            match horcrux_netvm::image::verify_dir(&dir, &keys, *newest, None, now) {
+                Ok(v) => {
+                    println!("ok {} {}", v.created, v.fingerprint);
+                    Ok(())
+                }
+                Err(e) => bail!("{e}"),
+            }
+        }
+        NetvmCommands::Image { command } => {
+            let c = load(Path::new(CONFIG_PATH))?;
+            let key = std::fs::read(&c.update_proxy.trust_key)
+                .with_context(|| format!("trust key {}", c.update_proxy.trust_key.display()))?;
+            let keys = horcrux_netvm::pgp::parse_keys(&key).map_err(|e| anyhow::anyhow!("{e}"))?;
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            let store = horcrux_netvm::image::Store::new(&c.netvm.image_store);
+            match command {
+                ImageCommands::Status => {
+                    let st = store.state();
+                    println!("source:   {:?} (image_dir {})", c.netvm.image_source, c.netvm.image_dir.display());
+                    println!("active:   {:?}\nprevious: {:?}\nnewest accepted: {}", st.active, st.previous, st.newest);
+                    match store.active(&keys, now) {
+                        Ok((d, v)) => println!("verified now: {} (key {}) packages: {}", d.display(), v.fingerprint, v.packages.join(" ")),
+                        Err(e) => println!("active image: NOT usable: {e}"),
+                    }
+                    Ok(())
+                }
+                ImageCommands::Adopt => match store.adopt(&c.netvm.image_dir, &keys, now) {
+                    Ok(v) => {
+                        println!("image {} is active (signed by {}); it boots at the next net VM start", v.created, v.fingerprint);
+                        Ok(())
+                    }
+                    Err(e) => bail!("the packaged image was refused: {e}"),
+                },
+                ImageCommands::Verify { .. } => unreachable!("handled above"),
+                ImageCommands::Rollback => match store.rollback(&keys, now) {
+                    Ok(v) => {
+                        println!("rolled back: image {} is active; it boots at the next net VM start", v.created);
+                        Ok(())
+                    }
+                    Err(e) => bail!("cannot roll back: {e}"),
+                },
+            }
+        }
         NetvmCommands::Update { command } => {
             let c = load(Path::new(CONFIG_PATH))?;
             if !c.update_proxy.enabled {

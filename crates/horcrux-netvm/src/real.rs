@@ -7,7 +7,7 @@ use crate::supervisor::{Backend, Cmd};
 use crate::vsock::{serve_update, vsock_request};
 use crate::zones::{self, System};
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
@@ -40,6 +40,41 @@ pub struct Real {
     isolated: Option<bool>,
     logged_state: String,
     logged_isolate_error: bool,
+}
+
+impl Real {
+    /// Adopt the packaged image when it is newer and valid, then return the kernel and initrd of the ACTIVE verified image (verified again now).
+    /// A packaged image that fails verification is logged with the real reason and the active one keeps being used.
+    fn package_image(&self) -> Result<(PathBuf, PathBuf), String> {
+        let key = std::fs::read(&self.cfg.update_proxy.trust_key).map_err(|e| {
+            format!(
+                "trust key {}: {e}",
+                self.cfg.update_proxy.trust_key.display()
+            )
+        })?;
+        let keys = crate::pgp::parse_keys(&key).map_err(|e| e.to_string())?;
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let store = crate::image::Store::new(&self.cfg.netvm.image_store);
+        match store.adopt(&self.cfg.netvm.image_dir, &keys, now) {
+            Ok(v) => eprintln!(
+                "horcrux-netvm: image {} verified ({})",
+                v.created, v.fingerprint
+            ),
+            Err(e) => eprintln!("horcrux-netvm: packaged image refused: {e}"),
+        }
+        let (dir, v) = store
+            .active(&keys, now)
+            .map_err(|e| format!("no verified net VM image: {e}"))?;
+        let kernel = if v.files.iter().any(|f| f.name == "vmlinuz") {
+            dir.join("vmlinuz")
+        } else {
+            self.cfg.netvm.kernel.clone()
+        };
+        Ok((kernel, dir.join(crate::image::INITRD)))
+    }
 }
 
 impl Real {
@@ -111,7 +146,13 @@ impl Backend for Real {
     }
     fn start(&mut self) -> Result<u32, String> {
         use horcrux_vm::vm::{isolation, scope};
-        let n = self.cfg.netvm.clone();
+        let mut n = self.cfg.netvm.clone();
+        if n.image_source == crate::config::ImageSource::Package {
+            // the package's image is only a candidate: the host verifies it (signature with the pinned key, hashes, age) and boots ITS OWN copy
+            let (kernel, initrd) = self.package_image()?;
+            n.kernel = kernel;
+            n.initrd = initrd;
+        }
         for f in [&n.kernel, &n.initrd] {
             if !f.is_file() {
                 return Err(format!(
