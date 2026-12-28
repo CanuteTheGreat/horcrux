@@ -23,8 +23,9 @@ import time
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 from vmtest import Disk, Network, Nic, NodeSpec, Test  # noqa: E402
-from vmtest.recipes import PW, make_answers, unattended_install  # noqa: E402
+from vmtest.recipes import PROJECTS, PW, make_answers, unattended_install  # noqa: E402
 
+API_PORT = PROJECTS["horcrux"]["port"]
 NAMES = ("hxa", "hxb", "hxc")
 LAN = {"hxa": "10.88.0.11", "hxb": "10.88.0.12", "hxc": "10.88.0.13"}
 MAC = {"hxa": "52:54:00:88:00:11", "hxb": "52:54:00:88:00:12", "hxc": "52:54:00:88:00:13"}
@@ -41,7 +42,7 @@ def define(args):
     if args.get("mode") == "base":
         answers, key = make_answers("horcrux", fs="zfs", disks=["/dev/vda"], hostname="hxa.test.lan")
         node = NodeSpec(name="hxa", mem=mem, cpus=3, iso=iso, iso_media="usb", firmware="uefi", disks=[Disk("40G")], extra_drives=[(answers, "usb")],
-                        nics=[Nic("user", forwards={"ssh": 22, "web": 8006})], ssh_key=key, console="none", boot_timeout=600, cpu="host")
+                        nics=[Nic("user", forwards={"ssh": 22, "web": API_PORT})], ssh_key=key, console="none", boot_timeout=600, cpu="host")
 
         def run_base(m):
             n = m["hxa"]
@@ -62,7 +63,7 @@ def define(args):
         nodes.append(NodeSpec(name=name, mem=mem, cpus=3, iso=None if base else iso, iso_media="usb", firmware="uefi",
                               disks=[Disk(path=base) if base else Disk("40G")],
                               extra_drives=[] if base else [(answers, "usb")],
-                              nics=[Nic("user", forwards={"ssh": 22, "web": 8006}), Nic("lan", mac=MAC[name])],
+                              nics=[Nic("user", forwards={"ssh": 22, "web": API_PORT}), Nic("lan", mac=MAC[name])],
                               ssh_key=key, console="none", boot_timeout=600, cpu="host"))
 
     def run(m):
@@ -139,7 +140,7 @@ PY""")
         rootfs = {x: N[x].succeed("findmnt -no FSTYPE /").strip() for x in NAMES}
         m.check("all-nodes-on-zfs", all(v == "zfs" for v in rootfs.values()), json.dumps(rootfs))
 
-        env = f"HX_USER=hxadmin HX_PASS='{PW}' "
+        env = f"HX_API=https://127.0.0.1:{API_PORT} HX_USER=hxadmin HX_PASS='{PW}' "
 
         def hx(n, method, path, body=None, ok=True, timeout=300):
             c = f"{env}python3 /root/hx_node.py api {method} '{path}'" + (f" '{json.dumps(body)}'" if body is not None else "")
