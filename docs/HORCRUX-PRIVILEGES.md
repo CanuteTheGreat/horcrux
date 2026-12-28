@@ -132,10 +132,12 @@ Everything arrives with a normal package update; nothing changes until the owner
 
 ## Proving it
 
-* `ci/privilege-ratchet.py` counts the places where the API process still starts an external command (`Command::new` outside
-  test code, per family; code inside `horcrux-helper` and `horcrux-isolate` is the helper side and does not count). The numbers in
-  `ci/privilege-ratchet.json` can only go down: more is red, fewer is red until the file is lowered, and a file edited upwards
-  relative to `main` is red.
+* `ci/privilege-ratchet.py` (own CI job `privilege-ratchet`) counts the places where the API process still starts an external command
+  (`Command::new` outside test code, per family; code inside `horcrux-helper` and `horcrux-isolate` is the helper side and does not
+  count). It compares the tree with its **merge base on origin/main**: "this change adds N root-needing calls in family X" is red unless
+  the branch says why on its own line in `ci/privilege-ratchet.txt` (`add <family> <N> <why>`; `merge=union`, so two branches never
+  conflict; a line counts only while it is new relative to the merge base). A number somebody else lands first never breaks a branch.
+  `ci/privilege-ratchet.json` is the count for people (what is left), refreshed by `write`, never compared.
 * The CI lane `unprivileged-api` starts `horcrux-helperd` as root and `horcrux-api` as the plain account with `HORCRUX_HELPER=on`
   and runs the finished families end to end (a real VM start with disk, tap on a bridge, QMP, stop; bridge and nft operations; hostile
   requests). It is red when one of them needs root again.
