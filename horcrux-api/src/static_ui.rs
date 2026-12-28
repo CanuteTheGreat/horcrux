@@ -41,6 +41,27 @@ pub fn serves_spa_shell(path: &str) -> bool {
     }
 }
 
+/// Machine-readable code of the 404 for a route this version does not have
+/// (the CLI tells it apart from "no such VM", which carries `NOT_FOUND`).
+pub const ROUTE_NOT_FOUND: &str = "ROUTE_NOT_FOUND";
+
+/// The 404 for an `/api` request that matches no route: says so, in JSON.
+pub fn route_not_found(method: &Method, path: &str) -> Response<Body> {
+    let body = serde_json::json!({
+        "status": 404,
+        "error": ROUTE_NOT_FOUND,
+        "message": format!(
+            "this Horcrux version ({}) does not offer {} {}",
+            env!("CARGO_PKG_VERSION"), method, path
+        ),
+    });
+    Response::builder()
+        .status(StatusCode::NOT_FOUND)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(body.to_string()))
+        .unwrap()
+}
+
 /// Fallback behind the UI's `ServeDir`.
 pub type SpaFallback = tower::util::BoxCloneService<Request<Body>, Response<Body>, Infallible>;
 
@@ -52,6 +73,9 @@ fn spa_shell(index: PathBuf) -> SpaFallback {
     tower::util::BoxCloneService::new(tower::service_fn(move |req: Request<Body>| {
         let index = index.clone();
         async move {
+            if req.uri().path().starts_with("/api/") || req.uri().path() == "/api" {
+                return Ok(route_not_found(req.method(), req.uri().path()));
+            }
             let not_found = || {
                 Response::builder()
                     .status(StatusCode::NOT_FOUND)
@@ -116,6 +140,11 @@ pub fn ui_service(ui_dir: &Path) -> SpaFallback {
         let path = req.uri().path().to_string();
         let inner = inner.clone();
         async move {
+            // Never let the file server answer for an API path (it would say
+            // 405 to a POST): an unknown API route is a JSON 404.
+            if path == "/api" || path.starts_with("/api/") {
+                return Ok(route_not_found(req.method(), &path));
+            }
             let mut res = match inner.oneshot(req).await {
                 Ok(r) => r.map(Body::new),
                 Err(e) => match e {},

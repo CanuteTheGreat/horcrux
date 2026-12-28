@@ -753,6 +753,25 @@ async fn with_pool_grants(pool: &SqlitePool, mut acl: Vec<AclEntry>) -> Result<V
 }
 
 impl Principal {
+    /// Root on this host through the local admin socket: Administrator on
+    /// `/`, without a database row (the socket only accepts peer uid 0).
+    pub fn local_root() -> Self {
+        let id = crate::middleware::auth::LOCAL_ROOT_USER_ID;
+        Self {
+            user_id: id.to_string(),
+            groups: Vec::new(),
+            acl: vec![AclEntry {
+                id: 0,
+                path: "/".into(),
+                subject_type: "user".into(),
+                subject: id.into(),
+                role: "Administrator".into(),
+                propagate: true,
+            }],
+            roles: HashMap::from([("Administrator".to_string(), Privilege::ALL.to_vec())]),
+        }
+    }
+
     pub async fn load(pool: &SqlitePool, user_id: &str) -> Result<Self> {
         let groups = user_groups(pool, user_id).await?;
         let mut acl = Vec::new();

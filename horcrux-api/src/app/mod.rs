@@ -773,7 +773,12 @@ pub async fn run() -> anyhow::Result<()> {
     let protected_routes = protected_routes
         // WebSocket endpoint for real-time updates
         .route("/api/ws", get(websocket::ws_handler::<AppState>))
-        .with_state(state.clone())
+        .with_state(state.clone());
+    // The same routes for the root-only local admin socket (no login there;
+    // see local_socket.rs): one route table for both doors.
+    #[cfg(any(feature = "lxd", feature = "incus"))]
+    let local_socket_routes = protected_routes.clone();
+    let protected_routes = protected_routes
         // Guest operations (start, shutdown, clone, backup, ...) go to the
         // task log; innermost, so only authorized calls are recorded.
         .layer(axum_middleware::from_fn(api::tasks::record_guest_actions))
@@ -812,6 +817,8 @@ pub async fn run() -> anyhow::Result<()> {
         ));
 
     let access_log = api::access_log::init(&horcrux_config);
+    #[cfg(any(feature = "lxd", feature = "incus"))]
+    let local_socket_log = access_log.clone();
     let fallback_log = access_log.clone();
 
     // The access-log layer below wraps the routed handlers, but a request for
@@ -967,7 +974,12 @@ pub async fn run() -> anyhow::Result<()> {
     }
 
     #[cfg(any(feature = "lxd", feature = "incus"))]
-    let incus_admin = api::incus_instances::local::start(&state).await;
+    let incus_admin = api::incus_instances::local::start(local_socket::router(
+        local_socket_routes,
+        &state,
+        local_socket_log,
+    ))
+    .await;
 
     let shutdown_signal = graceful.signal();
     tls::server::serve(
@@ -2010,6 +2022,8 @@ fn nas_routes() -> Router<Arc<AppState>> {
 // NAS Handler Functions (stubs - to be implemented)
 // =============================================================================
 
+#[cfg(any(feature = "lxd", feature = "incus"))]
+mod local_socket;
 #[cfg(feature = "nas")]
 mod nas_handlers;
 
@@ -2262,15 +2276,6 @@ async fn emit_vm_state(state: &Arc<AppState>, vm: &VmConfig, old: &str) {
     if let Some(ev) = specific {
         let _ = state.webhook_manager.trigger_event(ev, data).await;
     }
-}
-
-/// VM list/show/start/stop for the root-only local admin socket (no login).
-pub(crate) fn admin_vm_routes() -> Router<Arc<AppState>> {
-    Router::new()
-        .route("/api/vms", get(list_vms))
-        .route("/api/vms/:id", get(get_vm))
-        .route("/api/vms/:id/start", post(start_vm))
-        .route("/api/vms/:id/stop", post(stop_vm))
 }
 
 #[derive(Deserialize, Default)]

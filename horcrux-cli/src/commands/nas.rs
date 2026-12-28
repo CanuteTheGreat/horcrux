@@ -546,13 +546,6 @@ struct KerberosStatusInfo {
 }
 
 #[derive(Debug, Serialize, Deserialize)]
-struct KerberosTicket {
-    principal: String,
-    expires: String,
-    flags: Vec<String>,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
 struct AdStatusInfo {
     joined: bool,
     domain: Option<String>,
@@ -577,31 +570,6 @@ struct AdGroup {
     name: String,
     gid: u32,
     members: Vec<String>,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-struct TrustStatus {
-    secret_valid: bool,
-    dc_reachable: bool,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-struct DcPingResult {
-    success: bool,
-    latency_ms: u64,
-    dc_name: Option<String>,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-struct JoinPrerequisites {
-    dns_resolves: bool,
-    dc_reachable: bool,
-    ports_open: Vec<u16>,
-    time_synced: bool,
-    samba_installed: bool,
-    winbind_installed: bool,
-    krb5_installed: bool,
-    errors: Vec<String>,
 }
 
 #[derive(Serialize)]
@@ -770,8 +738,13 @@ pub async fn handle_directory_command(
             Ok(true)
         }
 
-        LdapTest => {
-            let result: serde_json::Value = api.get("/api/nas/directory/ldap/test").await?;
+        LdapTest { host, port } => {
+            let result: serde_json::Value = api
+                .post(
+                    "/api/nas/directory/ldap/test",
+                    &serde_json::json!({ "server": host, "port": port }),
+                )
+                .await?;
             let success = result
                 .get("success")
                 .and_then(|v| v.as_bool())
@@ -858,25 +831,16 @@ pub async fn handle_directory_command(
         }
 
         KerberosKlist => {
-            let tickets: Vec<KerberosTicket> =
-                api.get("/api/nas/directory/kerberos/tickets").await?;
+            // The server answers `{has_tickets, output}` (the text of `klist`).
+            let r: serde_json::Value = api.get("/api/nas/directory/kerberos/klist").await?;
             if output_format == "json" {
-                println!("{}", serde_json::to_string_pretty(&tickets)?);
+                println!("{}", serde_json::to_string_pretty(&r)?);
             } else if output_format == "yaml" {
-                println!("{}", serde_yaml::to_string(&tickets)?);
-            } else if tickets.is_empty() {
-                println!("No active Kerberos tickets");
+                println!("{}", serde_yaml::to_string(&r)?);
+            } else if r["has_tickets"].as_bool() == Some(true) {
+                println!("{}", r["output"].as_str().unwrap_or_default().trim_end());
             } else {
-                println!("{:<50} {:<25} {:<20}", "PRINCIPAL", "EXPIRES", "FLAGS");
-                println!("{}", "-".repeat(100));
-                for ticket in tickets {
-                    println!(
-                        "{:<50} {:<25} {:<20}",
-                        ticket.principal,
-                        ticket.expires,
-                        ticket.flags.join(",")
-                    );
-                }
+                println!("No active Kerberos tickets");
             }
             Ok(true)
         }
@@ -1046,9 +1010,9 @@ pub async fn handle_directory_command(
         }
 
         AdUserGroups { username } => {
-            let groups: Vec<String> = api
+            let groups: Vec<serde_json::Value> = api
                 .get(&format!(
-                    "/api/nas/directory/ad/users/{}/groups",
+                    "/api/nas/directory/ad/user/{}/groups",
                     urlencoding::encode(username)
                 ))
                 .await?;
@@ -1059,48 +1023,40 @@ pub async fn handle_directory_command(
             } else {
                 println!("Groups for {}:", username);
                 for group in groups {
-                    println!("  {}", group);
+                    println!("  {}", group["groups_info"].as_str().unwrap_or("?").trim());
                 }
             }
             Ok(true)
         }
 
         AdTestTrust => {
-            let status: TrustStatus = api.get("/api/nas/directory/ad/trust/test").await?;
+            let status: serde_json::Value = api
+                .post("/api/nas/directory/ad/test-trust", &serde_json::json!({}))
+                .await?;
             if output_format == "json" {
                 println!("{}", serde_json::to_string_pretty(&status)?);
             } else if output_format == "yaml" {
                 println!("{}", serde_yaml::to_string(&status)?);
+            } else if status["trust_valid"].as_bool() == Some(true) {
+                output::print_success("Trust relationship is healthy");
             } else {
-                println!("Trust Relationship Status");
-                println!(
-                    "  Machine Secret Valid: {}",
-                    if status.secret_valid { "yes" } else { "no" }
-                );
-                println!(
-                    "  DC Reachable:         {}",
-                    if status.dc_reachable { "yes" } else { "no" }
-                );
-                if status.secret_valid && status.dc_reachable {
-                    output::print_success("Trust relationship is healthy");
-                } else {
-                    println!("Warning: Trust relationship may have issues");
-                }
+                println!("Warning: Trust relationship may have issues");
             }
             Ok(true)
         }
 
         AdPingDc => {
-            let result: DcPingResult = api.get("/api/nas/directory/ad/dc/ping").await?;
+            let result: serde_json::Value = api
+                .post("/api/nas/directory/ad/ping-dc", &serde_json::json!({}))
+                .await?;
             if output_format == "json" {
                 println!("{}", serde_json::to_string_pretty(&result)?);
             } else if output_format == "yaml" {
                 println!("{}", serde_yaml::to_string(&result)?);
-            } else if result.success {
+            } else if result["dc_reachable"].as_bool() == Some(true) {
                 output::print_success(&format!(
-                    "DC {} responded in {} ms",
-                    result.dc_name.unwrap_or_else(|| "unknown".to_string()),
-                    result.latency_ms
+                    "Domain controller answered: {}",
+                    result["response"].as_str().unwrap_or("").trim()
                 ));
             } else {
                 println!("Failed to ping domain controller");
@@ -1109,11 +1065,11 @@ pub async fn handle_directory_command(
         }
 
         AdVerifyPrereqs { domain } => {
-            let prereqs: JoinPrerequisites = api
-                .get(&format!(
-                    "/api/nas/directory/ad/prerequisites?domain={}",
-                    urlencoding::encode(domain)
-                ))
+            let prereqs: serde_json::Value = api
+                .post(
+                    "/api/nas/directory/ad/verify-prereqs",
+                    &serde_json::json!({ "domain": domain }),
+                )
                 .await?;
             if output_format == "json" {
                 println!("{}", serde_json::to_string_pretty(&prereqs)?);
@@ -1122,33 +1078,19 @@ pub async fn handle_directory_command(
             } else {
                 println!("AD Join Prerequisites for {}", domain);
                 println!();
-                print_prereq_status("DNS Resolution", prereqs.dns_resolves);
-                print_prereq_status("DC Reachable", prereqs.dc_reachable);
-                print_prereq_status("Time Synced", prereqs.time_synced);
-                print_prereq_status("Samba Installed", prereqs.samba_installed);
-                print_prereq_status("Winbind Installed", prereqs.winbind_installed);
-                print_prereq_status("Kerberos Installed", prereqs.krb5_installed);
-
-                if !prereqs.ports_open.is_empty() {
-                    println!("  Ports Open:           {:?}", prereqs.ports_open);
-                }
-
-                if !prereqs.errors.is_empty() {
-                    println!();
-                    println!("Issues:");
-                    for error in &prereqs.errors {
-                        println!("  - {}", error);
-                    }
-                }
-
+                print_prereq_status(
+                    "DNS Resolution",
+                    prereqs["dns_resolution"].as_bool() == Some(true),
+                );
+                print_prereq_status(
+                    "Samba Installed",
+                    prereqs["samba_installed"].as_bool() == Some(true),
+                );
                 println!();
-                if prereqs.errors.is_empty() {
+                if prereqs["ready"].as_bool() == Some(true) {
                     output::print_success("All prerequisites met - ready to join domain");
                 } else {
-                    println!(
-                        "Warning: {} issue(s) found - review before joining",
-                        prereqs.errors.len()
-                    );
+                    println!("Warning: prerequisites missing - review before joining");
                 }
             }
             Ok(true)

@@ -93,6 +93,7 @@ pub async fn run(command: Shell, api: &ApiClient, output: &str) -> Result<()> {
         Shell::Create(w) => (Method::POST, w.path, Some(body(&w.data)?)),
         Shell::Set(w) => (Method::PUT, w.path, Some(body(&w.data)?)),
     };
+    let method_name = method.to_string();
     let mut req = api.build_request(method, &path).await;
     if let Some(v) = data {
         req = req.json(&v);
@@ -109,8 +110,14 @@ pub async fn run(command: Shell, api: &ApiClient, output: &str) -> Result<()> {
     let bytes = response.bytes().await?;
     ensure!(
         status.is_success(),
-        "API request failed: {status} - {}",
-        String::from_utf8_lossy(&bytes)
+        "{}",
+        crate::api::describe_failure(
+            status.as_u16(),
+            &String::from_utf8_lossy(&bytes),
+            &method_name,
+            &path,
+            api.via_socket(),
+        )
     );
     if !bytes.is_empty() {
         let value = serde_json::from_slice::<Value>(&bytes)

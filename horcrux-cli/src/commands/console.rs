@@ -53,7 +53,7 @@ pub async fn handle_console_command(vm_id: &str, serial: bool, api: &ApiClient) 
     } else {
         output::print_info(&format!(
             "Open the noVNC page: {}/api/console/{}/novnc",
-            api.base_url(),
+            api.public_url(),
             vm_id
         ));
     }
