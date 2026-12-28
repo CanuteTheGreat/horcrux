@@ -1,0 +1,463 @@
+//! Family 2, network: bridges, ports, links, routes, nftables.
+//!
+//! Every operation is one verb on named things, never an argument list from the caller:
+//! * interface names are validated types; what is changed by name must be the right kind of link, read from sysfs
+//!   (a bridge, a VLAN or VXLAN link, a tap: never a physical NIC, a loopback or a veth that belongs to a container runtime);
+//! * a port is only added to a bridge that is a bridge, and only a port that is not itself a bridge;
+//! * nftables: only tables the policy lists, only the typed commands of `proto::NftCmd`, whose rule text has no statement separator.
+use super::{Ctx, OpError, OpResult};
+use crate::policy::glob_match;
+use crate::proto::{IfName, NftCmd};
+use std::net::IpAddr;
+use std::process::{Command, Stdio};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LinkKind {
+    Bridge,
+    Vlan,
+    Vxlan,
+    Tap,
+    /// anything else: physical NIC, loopback, veth, bond, ...
+    Other,
+}
+
+fn kind(ctx: &Ctx, name: &str) -> Option<LinkKind> {
+    let dir = ctx.net.sys_class_net.join(name);
+    if !dir.exists() {
+        return None;
+    }
+    if dir.join("bridge").is_dir() {
+        return Some(LinkKind::Bridge);
+    }
+    if dir.join("tun_flags").exists() {
+        return Some(LinkKind::Tap);
+    }
+    let uevent = std::fs::read_to_string(dir.join("uevent")).unwrap_or_default();
+    Some(
+        match uevent.lines().find_map(|l| l.strip_prefix("DEVTYPE=")) {
+            Some("vlan") => LinkKind::Vlan,
+            Some("vxlan") => LinkKind::Vxlan,
+            _ => LinkKind::Other,
+        },
+    )
+}
+
+fn exact(ctx: &Ctx, what: &str, name: &IfName, ok: &[LinkKind]) -> Result<LinkKind, OpError> {
+    match kind(ctx, name.as_str()) {
+        None => Err(OpError::failed(format!("{what}: {} does not exist", name.as_str()))),
+        Some(k) if ok.contains(&k) => Ok(k),
+        Some(_) => Err(OpError::refused(format!(
+            "{what}: {} is not a link Horcrux manages here (only bridges, VLAN and VXLAN links and taps are changed by name)",
+            name.as_str()
+        ))),
+    }
+}
+
+fn ip(ctx: &Ctx, args: &[&str]) -> Result<(), OpError> {
+    super::tap::TapEnv::run(&ctx.net.ip, args).map_err(OpError::failed)
+}
+
+/// `Err` text contains one of these = the state is already what was asked for.
+fn tolerate(r: Result<(), OpError>, ok_texts: &[&str]) -> Result<(), OpError> {
+    match r {
+        Err(e) if ok_texts.iter().any(|t| e.msg.contains(t)) => Ok(()),
+        other => other,
+    }
+}
+
+pub fn bridge_create(ctx: &Ctx, name: &IfName, vlan_filtering: bool) -> OpResult {
+    if let Some(k) = kind(ctx, name.as_str()) {
+        if k != LinkKind::Bridge {
+            return Err(OpError::refused(format!(
+                "{} exists and is not a bridge",
+                name.as_str()
+            )));
+        }
+    }
+    tolerate(
+        ip(
+            ctx,
+            &["link", "add", "name", name.as_str(), "type", "bridge"],
+        ),
+        &["File exists"],
+    )?;
+    if vlan_filtering {
+        ip(
+            ctx,
+            &[
+                "link",
+                "set",
+                "dev",
+                name.as_str(),
+                "type",
+                "bridge",
+                "vlan_filtering",
+                "1",
+            ],
+        )?;
+    }
+    ip(ctx, &["link", "set", "dev", name.as_str(), "up"])?;
+    Ok(serde_json::Value::Null)
+}
+
+pub fn link_delete(ctx: &Ctx, name: &IfName) -> OpResult {
+    if kind(ctx, name.as_str()).is_none() {
+        return Ok(serde_json::Value::Null); // gone already
+    }
+    exact(
+        ctx,
+        "delete",
+        name,
+        &[
+            LinkKind::Bridge,
+            LinkKind::Vlan,
+            LinkKind::Vxlan,
+            LinkKind::Tap,
+        ],
+    )?;
+    tolerate(
+        ip(ctx, &["link", "delete", name.as_str()]),
+        &["Cannot find device"],
+    )?;
+    Ok(serde_json::Value::Null)
+}
+
+pub fn link_set_state(ctx: &Ctx, name: &IfName, up: bool) -> OpResult {
+    exact(
+        ctx,
+        "set state",
+        name,
+        &[
+            LinkKind::Bridge,
+            LinkKind::Vlan,
+            LinkKind::Vxlan,
+            LinkKind::Tap,
+        ],
+    )?;
+    ip(
+        ctx,
+        &[
+            "link",
+            "set",
+            "dev",
+            name.as_str(),
+            if up { "up" } else { "down" },
+        ],
+    )?;
+    Ok(serde_json::Value::Null)
+}
+
+pub fn bridge_port_add(ctx: &Ctx, bridge: &IfName, port: &IfName) -> OpResult {
+    exact(ctx, "add port", bridge, &[LinkKind::Bridge])?;
+    match kind(ctx, port.as_str()) {
+        None => {
+            return Err(OpError::failed(format!(
+                "add port: {} does not exist",
+                port.as_str()
+            )))
+        }
+        Some(LinkKind::Bridge) => return Err(OpError::refused("a bridge cannot be a port")),
+        Some(_) => {}
+    }
+    if bridge == port {
+        return Err(OpError::refused("a bridge cannot be its own port"));
+    }
+    ip(
+        ctx,
+        &[
+            "link",
+            "set",
+            "dev",
+            port.as_str(),
+            "master",
+            bridge.as_str(),
+        ],
+    )?;
+    Ok(serde_json::Value::Null)
+}
+
+pub fn bridge_port_remove(ctx: &Ctx, port: &IfName) -> OpResult {
+    if kind(ctx, port.as_str()).is_none() {
+        return Err(OpError::failed(format!(
+            "remove port: {} does not exist",
+            port.as_str()
+        )));
+    }
+    if !ctx
+        .net
+        .sys_class_net
+        .join(port.as_str())
+        .join("master")
+        .exists()
+    {
+        return Err(OpError::refused(format!(
+            "{} is not a bridge port",
+            port.as_str()
+        )));
+    }
+    ip(ctx, &["link", "set", "dev", port.as_str(), "nomaster"])?;
+    Ok(serde_json::Value::Null)
+}
+
+pub fn bridge_vlan_filtering(ctx: &Ctx, bridge: &IfName, on: bool) -> OpResult {
+    exact(ctx, "vlan filtering", bridge, &[LinkKind::Bridge])?;
+    ip(
+        ctx,
+        &[
+            "link",
+            "set",
+            "dev",
+            bridge.as_str(),
+            "type",
+            "bridge",
+            "vlan_filtering",
+            if on { "1" } else { "0" },
+        ],
+    )?;
+    Ok(serde_json::Value::Null)
+}
+
+pub fn vlan_create(ctx: &Ctx, parent: &IfName, id: u16, name: &IfName) -> OpResult {
+    if kind(ctx, parent.as_str()).is_none() {
+        return Err(OpError::failed(format!(
+            "vlan: parent {} does not exist",
+            parent.as_str()
+        )));
+    }
+    if let Some(k) = kind(ctx, name.as_str()) {
+        if k != LinkKind::Vlan {
+            return Err(OpError::refused(format!(
+                "{} exists and is not a VLAN link",
+                name.as_str()
+            )));
+        }
+    }
+    let id = id.to_string();
+    tolerate(
+        ip(
+            ctx,
+            &[
+                "link",
+                "add",
+                "link",
+                parent.as_str(),
+                "name",
+                name.as_str(),
+                "type",
+                "vlan",
+                "id",
+                &id,
+            ],
+        ),
+        &["File exists"],
+    )?;
+    ip(ctx, &["link", "set", "dev", name.as_str(), "up"])?;
+    Ok(serde_json::Value::Null)
+}
+
+pub fn route_default_set(ctx: &Ctx, via: &IpAddr, dev: &IfName) -> OpResult {
+    if kind(ctx, dev.as_str()).is_none() {
+        return Err(OpError::failed(format!(
+            "route: {} does not exist",
+            dev.as_str()
+        )));
+    }
+    let v = via.to_string();
+    let fam = if via.is_ipv6() { "-6" } else { "-4" };
+    ip(
+        ctx,
+        &[
+            fam,
+            "route",
+            "replace",
+            "default",
+            "via",
+            &v,
+            "dev",
+            dev.as_str(),
+        ],
+    )?;
+    Ok(serde_json::Value::Null)
+}
+
+fn table_allowed(ctx: &Ctx, t: &str) -> bool {
+    !ctx.enforce || ctx.policy.nft_tables.iter().any(|g| glob_match(g, t))
+}
+
+pub fn nft(ctx: &Ctx, cmd: &NftCmd) -> OpResult {
+    let t = cmd.table().as_str();
+    if !table_allowed(ctx, t) {
+        return Err(OpError::refused(format!(
+            "nftables table {t} is not one the policy lets Horcrux change"
+        )));
+    }
+    let argv = cmd.argv();
+    let out = Command::new(&ctx.net.nft[0])
+        .args(&ctx.net.nft[1..])
+        .args(&argv)
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| OpError::failed(format!("{}: {e}", ctx.net.nft[0])))?;
+    let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+    if !out.status.success() {
+        // the caller sees nft's own words, as it did when it ran nft itself ("exists" is how it tolerates a repeated add)
+        return Err(OpError::failed(format!("nft {}: {stderr}", argv.join(" "))));
+    }
+    if matches!(cmd, NftCmd::ListChain { .. }) {
+        return Ok(serde_json::json!({"text": String::from_utf8_lossy(&out.stdout)}));
+    }
+    Ok(serde_json::Value::Null)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ops::tap::TapEnv;
+    use crate::policy::Policy;
+    use crate::proto::{NftCmd, NftFamily};
+
+    /// A fake sysfs and stand-in `ip`/`nft` that log their argv.
+    fn lab() -> (tempfile::TempDir, Ctx) {
+        let d = tempfile::tempdir().unwrap();
+        let r = d.path();
+        std::fs::create_dir(r.join("net")).unwrap();
+        let script = "#!/bin/sh\necho \"$(basename \"$0\") $*\" >> \"$(dirname \"$0\")/calls\"\n";
+        for n in ["ip", "nft", "bridge", "tc"] {
+            std::fs::write(r.join(n), script).unwrap();
+            std::fs::set_permissions(
+                r.join(n),
+                std::os::unix::fs::PermissionsExt::from_mode(0o755),
+            )
+            .unwrap();
+        }
+        let mut ctx = Ctx::new(Policy::builtin());
+        // run through `sh`: executing a script file written a moment ago races with other test threads' forks (ETXTBSY)
+        let tool = |n: &str| vec!["sh".to_string(), r.join(n).to_string_lossy().to_string()];
+        ctx.net = TapEnv {
+            sys_class_net: r.join("net"),
+            ip: tool("ip"),
+            bridge: tool("bridge"),
+            tc: tool("tc"),
+            nft: tool("nft"),
+        };
+        (d, ctx)
+    }
+
+    fn dev(d: &tempfile::TempDir, name: &str, how: &str) {
+        let p = d.path().join("net").join(name);
+        std::fs::create_dir_all(&p).unwrap();
+        match how {
+            "bridge" => std::fs::create_dir_all(p.join("bridge")).unwrap(),
+            "tap" => std::fs::write(p.join("tun_flags"), "0x1002").unwrap(),
+            "vlan" => std::fs::write(p.join("uevent"), "DEVTYPE=vlan\n").unwrap(),
+            _ => std::fs::write(p.join("uevent"), "INTERFACE=x\n").unwrap(),
+        }
+    }
+
+    fn calls(d: &tempfile::TempDir) -> String {
+        std::fs::read_to_string(d.path().join("calls")).unwrap_or_default()
+    }
+
+    fn n(s: &str) -> IfName {
+        IfName::new(s).unwrap()
+    }
+
+    #[test]
+    fn only_managed_links_are_changed_by_name() {
+        let (d, ctx) = lab();
+        dev(&d, "vmbr0", "bridge");
+        dev(&d, "tap1", "tap");
+        dev(&d, "vlan5", "vlan");
+        dev(&d, "eth0", "nic");
+        for good in ["vmbr0", "tap1", "vlan5"] {
+            assert!(link_set_state(&ctx, &n(good), false).is_ok(), "{good}");
+            assert!(link_delete(&ctx, &n(good)).is_ok(), "{good}");
+        }
+        assert_eq!(
+            link_set_state(&ctx, &n("eth0"), false).err().unwrap().code,
+            crate::proto::Code::Refused
+        );
+        assert_eq!(
+            link_delete(&ctx, &n("eth0")).err().unwrap().code,
+            crate::proto::Code::Refused
+        );
+        assert!(!calls(&d).contains("eth0"), "{}", calls(&d));
+        // a link that is not there is "gone already" for delete
+        assert!(link_delete(&ctx, &n("nothere")).is_ok());
+    }
+
+    #[test]
+    fn ports_go_to_bridges_only() {
+        let (d, ctx) = lab();
+        dev(&d, "vmbr0", "bridge");
+        dev(&d, "vmbr1", "bridge");
+        dev(&d, "eth0", "nic");
+        bridge_port_add(&ctx, &n("vmbr0"), &n("eth0")).map_err(|e| e.msg).unwrap();
+        assert!(
+            bridge_port_add(&ctx, &n("eth0"), &n("vmbr0")).is_err(),
+            "eth0 is no bridge"
+        );
+        assert!(
+            bridge_port_add(&ctx, &n("vmbr0"), &n("vmbr1")).is_err(),
+            "a bridge is no port"
+        );
+        assert!(bridge_port_add(&ctx, &n("vmbr0"), &n("vmbr0")).is_err());
+        assert!(bridge_port_add(&ctx, &n("vmbr0"), &n("nothere")).is_err());
+        assert!(bridge_port_remove(&ctx, &n("eth0")).is_err(), "no master");
+        std::fs::create_dir(d.path().join("net/eth0/master")).unwrap();
+        assert!(bridge_port_remove(&ctx, &n("eth0")).is_ok());
+        assert!(calls(&d).contains("ip link set dev eth0 nomaster"));
+    }
+
+    #[test]
+    fn creating_over_a_physical_nic_is_refused() {
+        let (d, ctx) = lab();
+        dev(&d, "eth0", "nic");
+        assert!(bridge_create(&ctx, &n("eth0"), false).is_err());
+        assert!(vlan_create(&ctx, &n("eth0"), 5, &n("eth0")).is_err());
+        assert!(bridge_create(&ctx, &n("vmbr9"), true).is_ok());
+        let c = calls(&d);
+        assert!(
+            c.contains("ip link add name vmbr9 type bridge")
+                && c.contains("vlan_filtering 1")
+                && c.contains("link set dev vmbr9 up"),
+            "{c}"
+        );
+    }
+
+    #[test]
+    fn nft_only_in_the_policys_tables() {
+        let (d, ctx) = lab();
+        let t = |name: &str| NftCmd::AddTable {
+            family: NftFamily::Inet,
+            table: crate::proto::NftTable::new(name).unwrap(),
+        };
+        assert!(nft(&ctx, &t("horcrux")).is_ok());
+        assert!(nft(&ctx, &t("horcrux_sdn")).is_ok());
+        for other in [
+            "filter",
+            "hx_policy",
+            "hx_netvm",
+            "kube-proxy",
+            "docker",
+            "inet",
+        ] {
+            assert_eq!(
+                nft(&ctx, &t(other)).err().unwrap().code,
+                crate::proto::Code::Refused,
+                "{other}"
+            );
+        }
+        assert_eq!(calls(&d).lines().count(), 2, "{}", calls(&d));
+    }
+
+    #[test]
+    fn routes_need_an_existing_device() {
+        let (d, ctx) = lab();
+        dev(&d, "vmbr0", "bridge");
+        let via: IpAddr = "192.0.2.1".parse().unwrap();
+        assert!(route_default_set(&ctx, &via, &n("vmbr0")).is_ok());
+        assert!(route_default_set(&ctx, &via, &n("nothere")).is_err());
+        assert!(calls(&d).contains("-4 route replace default via 192.0.2.1 dev vmbr0"));
+    }
+}
