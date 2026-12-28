@@ -1,10 +1,35 @@
 [Unit]
 Description=Horcrux Occlumency: take the network card back when a hand-over is not confirmed
 After=horcrux-occlumency.service
+# nothing to watch (and nothing started) unless a hand-over was armed
+ConditionPathExists=/var/lib/horcrux/migrate/handover.json
 
 [Service]
 ExecStart=/usr/libexec/horcrux-occlumency/horcrux-handover watch
 Restart=on-failure
+# Least privilege (PRIVILEGES.md): root only for the write permission of three kinds of file (the PCI driver files in /sys, the claim list,
+# the state file); no network access, no other capability, nothing else writable.
+User=root
+CapabilityBoundingSet=CAP_DAC_OVERRIDE CAP_KILL
+AmbientCapabilities=
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/sys/bus/pci /etc/horcrux/occlumency /var/lib/horcrux/migrate
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+UMask=0077
 
 [Install]
 WantedBy=multi-user.target

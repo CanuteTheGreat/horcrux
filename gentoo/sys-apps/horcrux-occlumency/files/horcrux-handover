@@ -31,7 +31,9 @@ arm)
 	n=${2:-}; case "$n" in ''|*[!0-9]*) echo "arm needs a number of seconds" >&2; exit 2 ;; esac
 	[ "$n" -ge 60 ] || { echo "a deadline under 60 s leaves no time to log in: refused" >&2; exit 2; }
 	[ "$st" = pending ] && { echo "already pending" >&2; exit 1; }
-	put pending $(( $(now) + n )) "armed"
+	put pending $(( $(now) + n )) "armed" || exit 1
+	# the watcher only runs while something is pending (its unit has a condition on the state file)
+	if [ -x /sbin/rc-service ]; then run rc-service horcrux-handover start; else run systemctl start horcrux-handover; fi
 	;;
 confirm)
 	[ "$st" = pending ] || { echo "nothing to confirm (state: ${st:-none})" >&2; exit 1; }

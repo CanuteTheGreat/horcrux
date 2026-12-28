@@ -31,6 +31,8 @@ new; HO_NOW=1000 sh $H arm 300; HO_NOW=1010 sh $H confirm; echo "horcrux.handove
 # 10 deadline under 60 s and double arm are refused
 new; HO_NOW=1 sh $H arm 30 2>/dev/null && bad "short deadline" || ok "deadline under 60 s refused"
 HO_NOW=1 sh $H arm 100; HO_NOW=1 sh $H arm 100 2>/dev/null && bad "double arm" || ok "double arm refused"
+# 10b arming starts the watcher (its unit only runs while something is pending)
+new; out=$(HO_NOW=1 sh $H arm 100 2>&1); echo "$out" | grep -Eq "RUN (systemctl start|rc-service horcrux-handover start)" && ok "arm starts the watcher" || bad "arm does not start the watcher: $out"
 # 11 REAL sysfs semantics: a fake device dir; revert clears driver_override, unbinds vfio-pci and asks for a re-probe
 T=$(mktemp -d); export HO_ROOT=$T; unset HO_DRY; HO_CMDLINE=$T/cmdline; export HO_CMDLINE; echo quiet > $T/cmdline
 D=$T/sys/bus/pci/devices/0000:00:19.0; mkdir -p $D $T/sys/bus/pci/drivers/vfio-pci $T/etc/horcrux/occlumency; echo vfio-pci > $D/driver_override; ln -s ../../drivers/vfio-pci $D/driver; touch $T/sys/bus/pci/drivers/vfio-pci/unbind $T/sys/bus/pci/drivers_probe

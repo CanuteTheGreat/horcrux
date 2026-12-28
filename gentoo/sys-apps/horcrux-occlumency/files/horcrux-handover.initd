@@ -1,8 +1,16 @@
 #!/sbin/openrc-run
 # Watches a pending network card hand-over: gives the card back when nobody confirmed before the deadline. Does nothing without a pending state.
+# OpenRC cannot cut the capabilities of a root daemon (its `capabilities` option only ADDS ambient ones for a non-root user), so this one runs
+# as root with no_new_privs; PRIVILEGES.md says why and what limits it. The systemd unit has the real sandbox.
 description="Horcrux Occlumency: take the network card back when a hand-over is not confirmed"
 command=/usr/libexec/horcrux-occlumency/horcrux-handover
 command_args=watch
 command_background=yes
+no_new_privs=yes
+umask=077
 pidfile=/run/horcrux-handover.pid
 depend() { need localmount; }
+start_pre() {
+	# nothing armed: nothing to watch (the boot service checks a pending state at every boot anyway)
+	[ -f /var/lib/horcrux/migrate/handover.json ] || return 1
+}
