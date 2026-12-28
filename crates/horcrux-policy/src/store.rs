@@ -8,7 +8,6 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 
 /// The kernel side. A trait so tests (and the preview on a machine without nft) can run without root.
 pub trait Nft {
@@ -72,61 +71,45 @@ pub fn stamp_in(text: &str) -> Option<String> {
         .map(str::to_string)
 }
 
-fn run_nft(args: &[&str], input: &str) -> Result<(), String> {
-    let mut c = Command::new("nft")
-        .args(args)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("cannot run nft: {e}"))?;
-    c.stdin
-        .take()
-        .unwrap()
-        .write_all(input.as_bytes())
-        .map_err(|e| e.to_string())?;
-    let out = c.wait_with_output().map_err(|e| e.to_string())?;
-    if out.status.success() {
-        Ok(())
-    } else {
-        Err(String::from_utf8_lossy(&out.stderr)
-            .trim()
-            .chars()
-            .take(2000)
-            .collect())
-    }
+/// The kernel is changed by the privileged helper (family 2: a typed ruleset for tables on its policy list), never by this process.
+fn helper(op: horcrux_helper::proto::Op) -> Result<serde_json::Value, String> {
+    horcrux_helper::client::backend()
+        .call(op)
+        .map_err(|e| e.message.chars().take(2000).collect())
+}
+
+fn run_script(script: &str, check_only: bool) -> Result<(), String> {
+    use horcrux_helper::proto::{NftScript, Op};
+    let script = NftScript::new(script).map_err(|e| e.to_string())?;
+    helper(Op::NftRuleset { script, check_only }).map(|_| ())
 }
 
 impl Nft for RealNft {
     fn check(&self, r: &str) -> Result<(), String> {
-        run_nft(&["-c", "-f", "-"], r)
+        run_script(r, true)
     }
     fn apply(&self, r: &str) -> Result<(), String> {
-        run_nft(&["-f", "-"], r)
+        run_script(r, false)
     }
     fn stamp(&self) -> Result<Option<String>, String> {
-        let t = crate::compile::TABLE;
-        let out = Command::new("nft")
-            .args(["list", "table", "bridge", t])
-            .stdin(Stdio::null())
-            .output()
-            .map_err(|e| format!("cannot run nft: {e}"))?;
-        if !out.status.success() {
-            let err = String::from_utf8_lossy(&out.stderr);
+        use horcrux_helper::proto::{NftCmd, NftFamily, NftTable, Op};
+        let cmd = NftCmd::ListTable {
+            family: NftFamily::Bridge,
+            table: NftTable::new(crate::compile::TABLE).map_err(|e| e.to_string())?,
+        };
+        let data = match helper(Op::Nft { cmd }) {
+            Ok(d) => d,
             // "No such file or directory" = no such table
-            return if err.contains("No such file") {
-                Ok(None)
-            } else {
-                Err(err.trim().chars().take(500).collect())
-            };
-        }
-        let text = String::from_utf8_lossy(&out.stdout);
+            Err(e) if e.contains("No such file") => return Ok(None),
+            Err(e) => return Err(e.chars().take(500).collect()),
+        };
+        let text = data["text"].as_str().unwrap_or("");
         // `nft flush table` empties every chain but leaves the stamp chain (and the base chains' accept policy): a table
         // without a single drop rule is not ours, whatever its stamp says
         if !text.contains(" drop") {
             return Ok(None);
         }
-        Ok(stamp_in(&text))
+        Ok(stamp_in(text))
     }
     fn listing(&self) -> Result<Option<String>, String> {
         let t = crate::compile::TABLE;
@@ -150,9 +133,9 @@ impl Nft for RealNft {
     fn remove(&self) -> Result<(), String> {
         let t = crate::compile::TABLE;
         // "table X" first so a missing table does not fail the delete
-        run_nft(
-            &["-f", "-"],
+        run_script(
             &format!("table bridge {t}\ndelete table bridge {t}\n"),
+            false,
         )
     }
 }
