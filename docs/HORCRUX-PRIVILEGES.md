@@ -1,6 +1,6 @@
 # Horcrux: taking root away from the manager service
 
-Status: family 1 (VM start) and family 2 (bridges and links, nftables) are built; the service switch is **off by default** until every
+Status: family 1 (VM start) is built; family 2 (network) is built for Linux bridges, VLAN links, taps, default route and the Horcrux nftables tables, and not yet for VXLAN, Open vSwitch, CNI, host routes and nft scripts fed through `-f -` (see below); the service switch is **off by default** until every
 family is done. Families 3 to 5 are not started. The live count of what is left is `ci/privilege-ratchet.json`.
 
 ## The target
@@ -60,7 +60,7 @@ resources, or make the helper run a program of its choosing.
 | # | family | operations (typed) | status |
 |---|---|---|---|
 | 1 | **VM start** | `vm_launch`, `vm_stop`, `vm_release`, `vm_forget`, `vm_grant`, `vm_grant_via_socket`, `vm_grant_usb`, `tap_create`, `tap_remove_all` | built |
-| 2 | **Network** | `link_*`/`bridge_*` (bridges, ports, VLAN filtering, state, VLAN and VXLAN links), `route_*`, `nft_*` in tables Horcrux owns | built |
+| 2 | **Network** | `link_*`/`bridge_*` (bridges, ports, VLAN filtering, state, VLAN links), `route_default_set`, `nft` in tables Horcrux owns | built, with the gaps listed in "Family 2 in detail" |
 | 3 | **Storage** | image create/resize/convert/snapshot/delete below the storage roots, ZFS/LVM/Btrfs verbs on dataset names that match a pool allow list, mounts below `/mnt/horcrux`, NFS/iSCSI/Ceph client attach | not started |
 | 4 | **Services** | start/stop/restart of a fixed list of units, host time and hostname, package-update trigger, kernel module load from a list, firewall of the host itself | not started |
 | 5 | **Containers and NAS** | container runtime calls with the runtime's socket kept root-only (a docker group membership is root), Samba/NFS/targetcli exports on dataset paths | not started |
@@ -93,6 +93,8 @@ the policy's name patterns, a port can only be added to a bridge that exists. nf
 match the policy (`horcrux*`), statements are typed (`add table`, `add chain`, `add rule` with a rule text restricted to a
 character class that has no statement separator, `delete rule handle`, `flush table`), never a free `nft` argument list; the host's
 own tables and other products' tables (names not on the list) are refused.
+
+**Not converted yet (still counted by the ratchet as network calls):** VXLAN links, Open vSwitch, CNI, host route handling in `host.rs` other than the default route, `policy_nft` and the zone code that load whole rulesets with `nft -f -`, macvtap and the rx-filter calls of the VM start path. A whole-ruleset `-f` load is a free-form script; it needs a typed ruleset operation before it can go through the helper, so it stays root-side until then.
 
 ## What stays root at the end, and why
 

@@ -392,7 +392,9 @@ mod tests {
         dev(&d, "vmbr0", "bridge");
         dev(&d, "vmbr1", "bridge");
         dev(&d, "eth0", "nic");
-        bridge_port_add(&ctx, &n("vmbr0"), &n("eth0")).map_err(|e| e.msg).unwrap();
+        bridge_port_add(&ctx, &n("vmbr0"), &n("eth0"))
+            .map_err(|e| e.msg)
+            .unwrap();
         assert!(
             bridge_port_add(&ctx, &n("eth0"), &n("vmbr0")).is_err(),
             "eth0 is no bridge"
