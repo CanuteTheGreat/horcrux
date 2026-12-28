@@ -59,18 +59,14 @@ jobs:
       - name: Policy crate (audit anchor, rotation, rate limit, caps, header decision, store, broker following the file)
         run: cargo test -p horcrux-policy --test review_findings --test policy
       - name: Guest tools Incoming folder (openat, swapped parents)
-        run: cargo test -p horcrux-guest-tools --bin horcrux-guest-agent -- files::
+        run: "cargo test -p horcrux-guest-tools --bin horcrux-guest-agent -- files::"
       - name: Manager wire path (decision before payload, waiting allow holds no thread)
         run: cargo test -p horcrux-api --features qemu --lib occlumency_policy
       - name: One edited kernel rule, real nftables (privileged sibling)
         run: |
           set -o pipefail
           cargo test -p horcrux-policy --test occ_review_nft --no-run --message-format=json 2>/dev/null > /tmp/occ-nft-build.json
-          bin=$(python3 -I -c 'import json,sys
-for l in open("/tmp/occ-nft-build.json"):
-    try: m=json.loads(l)
-    except ValueError: continue
-    if m.get("reason")=="compiler-artifact" and m.get("executable") and m["target"]["name"]=="occ_review_nft": print(m["executable"])')
+          bin=$(grep '"occ_review_nft"' /tmp/occ-nft-build.json | grep '"executable":"' | sed -n 's/.*"executable":"\([^"]*\)".*/\1/p' | tail -1)
           echo "test binary: $bin"; test -n "$bin"
           bash crates/horcrux-policy/tests/occ_review_nft.sh "$bin"
       - name: Job stall guard report
