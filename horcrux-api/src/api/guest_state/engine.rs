@@ -212,9 +212,17 @@ pub fn read_manifest(state: &AppState) -> Option<Manifest> {
 }
 
 fn write_manifest(state: &AppState, m: &Manifest) {
+    // A disposable domain leaves nothing behind (docs/DOMAINS.md): it is never saved or resumed (the domain API starts and
+    // removes it), so the file that outlives the process does not name it.
+    let mut m = m.clone();
+    let hidden = |id: &str, name: &str| {
+        horcrux_common::redact::contains(id) || horcrux_common::redact::contains(name)
+    };
+    m.guests.retain(|g| !hidden(&g.id, &g.name));
+    m.outcomes.retain(|o| !hidden(&o.id, &o.name));
     if let Err(e) = write_atomic(
         &running_path(state),
-        serde_json::to_string_pretty(m).unwrap().as_bytes(),
+        serde_json::to_string_pretty(&m).unwrap().as_bytes(),
     ) {
         warn!("cannot write {}: {e}", running_path(state).display());
     }

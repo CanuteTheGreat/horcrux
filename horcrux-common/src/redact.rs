@@ -63,6 +63,11 @@ pub fn apply(bytes: &[u8]) -> Cow<'_, [u8]> {
     }
 }
 
+/// True when `s` names a registered word (a store that keeps per-VM rows skips such a key: a disposable domain has no history).
+pub fn contains(s: &str) -> bool {
+    matches!(apply_str(s), Cow::Owned(_))
+}
+
 /// `apply` for text.
 pub fn apply_str(s: &str) -> Cow<'_, str> {
     match apply(s.as_bytes()) {

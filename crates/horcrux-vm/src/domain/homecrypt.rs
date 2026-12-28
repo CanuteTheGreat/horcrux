@@ -296,6 +296,41 @@ impl Store {
         Ok(())
     }
 
+    /// An encrypted volume cannot stay sparse (zeros encrypt to random-looking bytes that are written and cannot be compressed),
+    /// so the copy needs the volume's whole size next to the old one. Said before anything is written: a pool or disk that
+    /// fills up in the middle of a copy is a failure that must never be possible (and ZFS reports a block device write that
+    /// did not fit late, at write-back).
+    async fn ensure_space(&self, id: &str, backend: Backend, gb: u64) -> Result<()> {
+        let need = (gb << 30) + LUKS_OVERHEAD_BYTES + (128 << 20);
+        let (have, where_) = match backend {
+            Backend::Zfs => {
+                let ds = self.dom_dataset(id)?;
+                let v = run("zfs", &["get", "-Hp", "-o", "value", "available", &ds]).await?;
+                (v.trim().parse::<u64>().unwrap_or(0), ds)
+            }
+            Backend::Qcow2 => {
+                let dir = self.domain_dir(id);
+                let v = run("df", &["-B1", "--output=avail", &dir.to_string_lossy()]).await?;
+                (
+                    v.lines()
+                        .nth(1)
+                        .and_then(|l| l.trim().parse::<u64>().ok())
+                        .unwrap_or(0),
+                    dir.to_string_lossy().into_owned(),
+                )
+            }
+        };
+        if have < need {
+            return Err(Error::Conflict(format!(
+                "not enough free space in {where_} to convert the home volume ({} MiB free, {} MiB needed: an encrypted volume is \
+                 always fully allocated, and the copy sits next to the old volume until it is verified). Nothing was changed",
+                have >> 20,
+                need >> 20
+            )));
+        }
+        Ok(())
+    }
+
     /// Copy the home volume `from` -> the other format NEXT to it (never over it), and prove the copy is identical.
     /// `key_file` is the LUKS side's key (the new key when encrypting, the current key when decrypting). Returns nothing;
     /// [`Store::commit_home`] puts the copy in place.
@@ -312,6 +347,7 @@ impl Store {
         } else {
             Fmt::Plain
         };
+        self.ensure_space(id, backend, gb).await?;
         // clear a half copy of an earlier try
         self.drop_candidates(id, backend, &[Candidate::New]).await?;
         let (src, dst, qcow2_src) = match backend {
@@ -502,20 +538,17 @@ impl Store {
         Ok(())
     }
 
-    /// True when `qemu-img` can open the LUKS volume at `path` with the key in `key_file`.
+    /// True when the key in `key_file` really unlocks the LUKS volume at `path`: a read of the first sector. (`qemu-img info`
+    /// opens a LUKS volume without I/O and does not need the key at all, so it cannot answer this.)
     pub async fn luks_opens(path: &str, key_file: &Path) -> bool {
         let s = spec(path, Fmt::Luks, false, Some(key_file), "hxk");
-        let mut args = vec![
-            "info".to_string(),
-            "--image-opts".into(),
-            "--output=json".into(),
-        ];
+        let mut args = vec!["-r".to_string(), "--image-opts".into()];
         if let Some(sec) = &s.secret {
             args.extend(["--object".into(), sec.clone()]);
         }
-        args.push(s.opts);
+        args.extend(["-c".into(), "read 0 512".into(), s.opts]);
         let a: Vec<&str> = args.iter().map(String::as_str).collect();
-        run("qemu-img", &a).await.is_ok()
+        run("qemu-io", &a).await.is_ok()
     }
 }
 
