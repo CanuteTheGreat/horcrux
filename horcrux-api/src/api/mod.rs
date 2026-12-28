@@ -3,6 +3,7 @@
 
 pub mod access_log;
 pub mod alert_rules;
+pub mod attestation;
 pub mod audit_view;
 pub mod auth;
 #[cfg(feature = "backup")]
@@ -52,7 +53,6 @@ pub mod mgmt_net;
 pub mod migration_jobs;
 pub mod migration_peer;
 pub mod net_dhcp;
-pub mod attestation;
 pub mod netvm;
 pub mod node_disks;
 pub mod node_memory;

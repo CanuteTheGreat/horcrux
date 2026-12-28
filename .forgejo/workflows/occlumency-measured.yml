@@ -94,8 +94,9 @@ jobs:
           ls -l /dev/kvm
           bash ci/install-rust.sh x86_64-unknown-linux-musl
           export PATH="$HOME/.cargo/bin:$PATH"
-          cargo build --locked -p horcrux-measured --release --target x86_64-unknown-linux-musl
-          mkdir -p /tmp/mbin && cp target/x86_64-unknown-linux-musl/release/horcrux-measured /tmp/mbin/
+          # static builds run on any guest: horcrux-measured (the program under test) and the branch's horcrux CLI (stands in for `role migrate` until the binhost carries it)
+          cargo build --locked -p horcrux-measured -p horcrux-cli --release --target x86_64-unknown-linux-musl
+          mkdir -p /tmp/mbin && cp target/x86_64-unknown-linux-musl/release/horcrux-measured target/x86_64-unknown-linux-musl/release/horcrux /tmp/mbin/
       - name: Fetch the image
         if: ${{ github.event.inputs.only == '' || github.event.inputs.only == matrix.name }}
         run: |
@@ -103,7 +104,7 @@ jobs:
           if [ -n '${{ matrix.sha }}' ]; then echo '${{ matrix.sha }}  /tmp/image.iso' | sha256sum -c - || { echo "::error::image sha256 mismatch"; exit 1; }; fi
       - name: Install, seal, update, reboot, migrate, change keys
         if: ${{ github.event.inputs.only == '' || github.event.inputs.only == matrix.name }}
-        run: cd tools/vmtest && python3 -u -m vmtest run scenarios/occlumency_measured.py --arg iso=/tmp/image.iso --arg mbin=/tmp/mbin/horcrux-measured --arg pkgfiles="$GITHUB_WORKSPACE/gentoo/sys-apps/horcrux-measured/files" --arg migrate=1 --arg update=1 --arg cpus=4 --arg mem=5120 --arg disk=80G --out $OUT/${{ matrix.name }}
+        run: cd tools/vmtest && python3 -u -m vmtest run scenarios/occlumency_measured.py --arg iso=/tmp/image.iso --arg mbin=/tmp/mbin/horcrux-measured --arg bin=/tmp/mbin/horcrux --arg pkgfiles="$GITHUB_WORKSPACE/gentoo/sys-apps/horcrux-measured/files" --arg migrate=1 --arg update=1 --arg cpus=4 --arg mem=5120 --arg disk=80G --out $OUT/${{ matrix.name }}
       - name: Evidence (always)
         if: always()
         run: |
