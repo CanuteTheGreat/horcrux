@@ -1046,6 +1046,8 @@ jobs:
           # The server was started with the same URL; the contract test
           # receives the PagerDuty Events v2 call there.
           HORCRUX_PAGERDUTY_EVENTS_URL: http://127.0.0.1:18765/v2/enqueue
+          # z_db_error_probe_tests also scans the server log for swallowed database errors.
+          HORCRUX_TEST_API_LOG: /tmp/horcrux-api.log
         # horcrux-api's integration tests are one binary (tests/it); its
         # suites run one at a time like the separate binaries they were.
         # horcrux-api's integration tests are one binary (tests/it); its suites run one at a time against the live server
