@@ -113,12 +113,16 @@ hostile_round() { # hostile_round MODE
 
 if want update; then
 say phase update
+say update-netvm-pid-before "$(cat /run/horcrux/occlumency/netvm.pid 2>/dev/null)"
 for b in good wrongkey tampered replay; do
 	if [ -f /opt/bundles/$b.hxub ]; then
 		# the L0 harness serves /opt/bundles content; the net VM fetches it through its uplink and pushes it to the host
 		wait_for 60 up
 		horcrux netvm update fetch --name $b.hxub > /tmp/fetch-$b.txt 2>&1; say "update-$b-rc" "$?"
 		say "update-$b-out" "$(tr '\n' ';' < /tmp/fetch-$b.txt | cut -c1-300)"
+		# the host's own verdict on this bundle (the net VM's word is worth nothing) and the net VM it came through
+		say "update-$b-hostlog" "$(grep 'update bundle from the net VM' /var/log/horcrux/netvmd.log | tail -1 | cut -c1-240)"
+		say "update-$b-pid" "$(cat /run/horcrux/occlumency/netvm.pid 2>/dev/null)"
 	fi
 done
 say update-host-log "$(grep 'update bundle' /var/log/horcrux/netvmd.log | cut -c1-160 | tr '\n' ';')"

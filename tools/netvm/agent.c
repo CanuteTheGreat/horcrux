@@ -3,6 +3,7 @@
  *   hx-netvm-agent push FILE        connect to the host (CID 2) port 4040 and stream FILE (a signed update bundle); print the host's one-line verdict.
  * It has no secret, takes no file name from the network and executes nothing it is sent. Static build: gcc -O2 -static -o hx-netvm-agent agent.c */
 #include <errno.h>
+#include <signal.h>
 #include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -42,6 +43,13 @@ static int serve(unsigned port) {
 	for (;;) {
 		int c = accept(s, NULL, NULL);
 		if (c < 0) continue;
+		/* One child per connection: a fetch takes seconds (wget, then the push) and must not keep the host's ping (supervisor, every second) waiting,
+		   or a healthy net VM is "hung". The parent only accepts. */
+		pid_t k = fork();
+		if (k < 0) { close(c); continue; }
+		if (k > 0) { close(c); continue; }
+		signal(SIGCHLD, SIG_DFL);
+		close(s);
 		struct timeval tv = { 2, 0 };
 		setsockopt(c, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
 		char buf[256];
@@ -62,8 +70,11 @@ static int serve(unsigned port) {
 			}
 		}
 		close(c);
+		_exit(0);
 	}
 }
+
+static void reap(int sig) { (void)sig; while (waitpid(-1, NULL, WNOHANG) > 0) {} }
 
 static int push(const char *path) {
 	int f = open(path, O_RDONLY);
@@ -102,6 +113,11 @@ static int probe(unsigned port) {
 }
 
 int main(int argc, char **argv) {
+	/* The host closes the connection as soon as it refuses a bundle (bad signature, replay), while we may still be writing it: that is EPIPE, and the
+	   default SIGPIPE would kill this agent, reset the host's request and look like a dead net VM (found in CI run 65657: three "refused" checks
+	   passed on "Connection reset by peer"). A refusal is an answer, not a crash. */
+	signal(SIGPIPE, SIG_IGN);
+	signal(SIGCHLD, reap);
 	if (argc >= 3 && !strcmp(argv[1], "probe")) return probe(atoi(argv[2]));
 	if (argc >= 2 && !strcmp(argv[1], "serve")) return serve(argc > 2 ? atoi(argv[2]) : 4041);
 	if (argc >= 3 && !strcmp(argv[1], "push")) return push(argv[2]);

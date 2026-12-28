@@ -99,14 +99,22 @@ chk("netvm-port-not-isolated", g("netvm-port-isolated") == "0", g("netvm-port-is
 if phase("update"):
     chk("update_proxy_signature_checked.good-bundle-accepted", g("update-good-rc") == "0", g("update-good-out"))
     for b in ("wrongkey", "tampered", "replay"):
-        chk(f"update_proxy_signature_checked.{b}-refused", g(f"update-{b}-rc") not in (None, "0"), g(f"update-{b}-out"))
+        # A refusal only counts when (1) the SAME live net VM accepted the good bundle before (no restart in between), (2) the fetch did not fail for a
+        # transport reason, and (3) the host's own log names the real reason. "Connection reset by peer" / "did not answer" is a dead agent, not a refusal.
+        out, hl = g(f"update-{b}-out") or "", g(f"update-{b}-hostlog") or ""
+        why = {"wrongkey": r"ERR signature", "tampered": r"ERR file .*sha256", "replay": r"ERR manifest: .*replay or downgrade"}[b]
+        same_vm = bool(g("update-netvm-pid-before")) and g(f"update-{b}-pid") == g("update-netvm-pid-before")
+        transport = re.search(r"did not answer|Connection reset|Broken pipe|timed out|No such file", out, re.I)
+        chk(f"update_proxy_signature_checked.{b}-refused",
+            g("update-good-rc") == "0" and same_vm and g(f"update-{b}-rc") not in (None, "0") and not transport and re.search(why, hl) is not None,
+            f"rc={g(f'update-{b}-rc')} samevm={same_vm} hostlog={hl} out={out}")
     chk("update-spool-only-the-good-bundle", g("spool-verified") == "1" and g("spool-incoming") == "0", f"verified={g('spool-verified')} incoming={g('spool-incoming')}")
     chk("update-spool-content", "pkgs/a.gpkg.tar" in (g("spool-files") or "") and "Packages" in (g("spool-files") or ""), g("spool-files"))
     want = open(os.path.join(bundles, "a.sha256")).read().strip() if os.path.exists(os.path.join(bundles, "a.sha256")) else None
     chk("update-spool-hash-matches-the-signed-manifest", want is not None and g("spool-hash") == want, f"{g('spool-hash')} vs {want}")
 # --- hostile net VM
 if phase("crash"):
-    chk("netvm_crash_contained.crash-restarted", num("crash-restarts", 0) >= 1 and "QEMU exited" in (g("crash-last") or ""), f"{g('crash-restarts')} {g('crash-last')}")
+    chk("netvm_crash_contained.crash-restarted", num("crash-restarts", 0) >= 1 and re.search(r"QEMU exited|guest kernel panic", g("crash-last") or "") is not None and "hung" not in (g("crash-last") or ""), f"{g('crash-restarts')} {g('crash-last')}")
     chk("netvm_crash_contained.crash-domain-untouched", g("crash-domain-untouched") == "yes", g("crash-domain-untouched"))
 if phase("hang"):
     chk("netvm_crash_contained.hang-killed-and-restarted", num("hang-restarted", 0) >= 1 and "hung" in (g("hang-last") or ""), f"{g('hang-restarted')} {g('hang-last')}")
@@ -125,8 +133,13 @@ if phase("frames"):
     chk("netvm_crash_contained.frames-domain-untouched", g("frames-domain-untouched") == "yes", g("frames-domain-untouched"))
 if phase("hostvsock"):
     probes = rep.get("netvm-probe", [])
-    chk("netvm_crash_contained.vsock-probes-ran", len(probes) >= 8, len(probes))
-    chk("netvm_crash_contained.host-offers-no-other-vsock-port", probes and not any("CONNECTED" in p for p in probes), "; ".join(probes))
+    chk("netvm_crash_contained.vsock-probes-ran", len(probes) >= 9, len(probes))
+    # positive control: the one port the host DOES offer to the net VM (4040) connects, so a "refused" on the others is the host's answer and not a
+    # dead vsock path; every other port must answer with a refusal, never CONNECTED
+    ctl = [p for p in probes if "vsock-probe|4040 " in p]
+    others = [p for p in probes if "vsock-probe|4040 " not in p]
+    chk("netvm_crash_contained.vsock-control-4040-connects", len(ctl) == 1 and "CONNECTED" in ctl[0], "; ".join(ctl))
+    chk("netvm_crash_contained.host-offers-no-other-vsock-port", len(others) >= 8 and not any("CONNECTED" in p for p in others), "; ".join(others))
     chk("netvm_crash_contained.garbage-and-unsigned-pushes-refused", len([v for v in rep.get("netvm-push-verdict", []) if "ERR" in v]) >= 2 and g("hostvsock-spool-changed") == "no", f"{rep.get('netvm-push-verdict')} changed={g('hostvsock-spool-changed')}")
     chk("netvm_crash_contained.hostvsock-domain-untouched", g("hostvsock-domain-untouched") == "yes", g("hostvsock-domain-untouched"))
 if phase("flood"):
