@@ -354,6 +354,12 @@ pub fn requirement(method: &str, path: &str) -> Requirement {
                 prefix: "/vms".into(),
             },
             "templates" | "settings" => need(P::SysModify, "/"),
+            // home volume encryption: reading its state is a VM audit; switching it on or off and showing the key
+            // are node administration
+            id if arg(2) == "home-encryption" && arg(3).is_empty() && is_read(m) => {
+                need(P::VmAudit, format!("/vms/{id}"))
+            }
+            _ if arg(2) == "home-encryption" => need(P::SysModify, "/"),
             id => guest_action(m, &format!("/vms/{id}"), arg(2)),
         },
         "sandbox" if arg(1) == "settings" => need(P::SysModify, "/"),
@@ -891,6 +897,28 @@ mod tests {
             priv_of(requirement("PUT", "/api/system/role")),
             (P::SysModify, "/nodes".into())
         );
+    }
+
+    #[test]
+    fn domain_home_encryption_state_is_audit_and_everything_else_is_node_administration() {
+        assert_eq!(
+            priv_of(requirement(
+                "GET",
+                "/api/domains/dom0123456789/home-encryption"
+            )),
+            (P::VmAudit, "/vms/dom0123456789".into())
+        );
+        for (m, p) in [
+            ("POST", "/api/domains/dom0123456789/home-encryption"),
+            ("POST", "/api/domains/dom0123456789/home-encryption/disable"),
+            ("GET", "/api/domains/dom0123456789/home-encryption/key"),
+        ] {
+            assert_eq!(
+                priv_of(requirement(m, p)),
+                (P::SysModify, "/".into()),
+                "{m} {p}"
+            );
+        }
     }
 
     #[test]

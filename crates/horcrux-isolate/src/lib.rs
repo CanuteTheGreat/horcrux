@@ -301,7 +301,9 @@ pub fn scan(args: &[String]) -> Needs {
                 let ro = on(&o, "readonly") || opt(&o, "media") == Some("cdrom");
                 if let Some(f) = opt(&o, "file") {
                     let acc = if ro { Access::Ro } else { Access::Rw };
-                    block_source(&mut n, f, acc, opt(&o, "format") != Some("raw"));
+                    // a LUKS volume has no backing chain and `qemu-img info` cannot open it without its secret
+                    let chain = !matches!(opt(&o, "format"), Some("raw") | Some("luks"));
+                    block_source(&mut n, f, acc, chain);
                 }
             }
             ("-blockdev", Some(v)) => {

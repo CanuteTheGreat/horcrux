@@ -301,6 +301,15 @@ impl AuditLogger {
         if !*self.enabled.read().await {
             return;
         }
+        // the id and name of a disposable domain are never kept, in memory or in the file
+        let mut event = event;
+        if let Some(r) = &event.resource {
+            event.resource = Some(horcrux_common::redact::apply_str(r).into_owned());
+        }
+        event.action = horcrux_common::redact::apply_str(&event.action).into_owned();
+        if let Some(d) = &event.details {
+            event.details = Some(horcrux_common::redact::apply_str(d).into_owned());
+        }
 
         // Log to tracing
         match event.severity {
@@ -366,6 +375,8 @@ impl AuditLogger {
             .await?;
 
         let json = serde_json::to_string(event).unwrap_or_default();
+        // the id of a disposable domain is not written (docs/DOMAINS.md, "Logs and names")
+        let json = horcrux_common::redact::apply_str(&json);
         file.write_all(format!("{}\n", json).as_bytes()).await?;
         // tokio's File hands the write to a blocking thread: without a flush a
         // dropped handle can lose the last line (events missing after a restart).

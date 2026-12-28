@@ -503,6 +503,7 @@ impl VmManager {
             throttle: spec.throttle,
             pci_slot: None,
             pci_bus: None,
+            luks_key_file: None,
         };
         disk.validate(disks.len()).map_err(Error::Validation)?;
         disks.push(disk.clone());

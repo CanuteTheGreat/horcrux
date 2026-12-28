@@ -50,7 +50,7 @@ impl LoggingConfig {
             .with_level(true)
             .with_thread_ids(false)
             .with_ansi(true)
-            .with_writer(io::stdout);
+            .with_writer(|| horcrux_common::redact::Redacting(io::stdout()));
 
         // File layer if configured
         if let Some(ref path) = self.file_path {
@@ -129,7 +129,8 @@ pub fn init_console() {
     let filter = env_filter_from(std::env::var("RUST_LOG").ok().as_deref());
     let _ = tracing_subscriber::registry()
         .with(filter)
-        .with(fmt::layer())
+        // stdout goes to the service manager's log: a disposable domain's id and name never reach it
+        .with(fmt::layer().with_writer(|| horcrux_common::redact::Redacting(io::stdout())))
         .try_init();
 }
 

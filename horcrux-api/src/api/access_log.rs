@@ -171,6 +171,9 @@ impl AccessLog {
         if !self.enabled {
             return;
         }
+        // the id of a disposable domain is not kept (docs/DOMAINS.md, "Logs and names")
+        let mut e = e;
+        e.path = horcrux_common::redact::apply_str(&e.path).into_owned();
         let line = serde_json::to_string(&e).ok();
         let mut g = self.inner.lock().unwrap();
         g.entries.push_back(e);

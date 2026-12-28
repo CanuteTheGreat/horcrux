@@ -51,6 +51,15 @@ pub fn routes() -> Router<Arc<AppState>> {
         .route("/api/domains/:id", get(show).delete(remove))
         .route("/api/domains/:id/start", post(start))
         .route("/api/domains/:id/stop", post(stop))
+        .route(
+            "/api/domains/:id/home-encryption",
+            get(home_info).post(home_enable),
+        )
+        .route(
+            "/api/domains/:id/home-encryption/disable",
+            post(home_disable),
+        )
+        .route("/api/domains/:id/home-encryption/key", get(home_key))
         .route("/api/domains/:id/label", get(get_label).put(put_label))
 }
 
@@ -162,10 +171,15 @@ async fn start(
     State(state): State<Arc<AppState>>,
     who: Who,
     Path(id): Path<String>,
+    body: Option<Json<StartDomain>>,
 ) -> Result<Json<Domain>, ApiError> {
+    let passphrase = body.and_then(|Json(b)| b.passphrase);
     // Finish even when the browser gives up while QEMU starts.
     tokio::spawn(async move {
-        let r = writer(&state)?.start(&id).await.map_err(ApiError::from);
+        let r = writer(&state)?
+            .start_with(&id, passphrase.as_deref())
+            .await
+            .map_err(ApiError::from);
         let class = r.as_ref().ok().map(|d| d.class);
         audit(
             &state,
@@ -341,4 +355,86 @@ pub async fn protect(
         .into_response(),
         _ => next.run(request).await,
     }
+}
+
+async fn home_info(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> Result<Json<HomeEncryptionInfo>, ApiError> {
+    Ok(Json(writer(&state)?.home_encryption_info(&id).await?))
+}
+
+async fn home_enable(
+    State(state): State<Arc<AppState>>,
+    who: Who,
+    Path(id): Path<String>,
+    Json(req): Json<EnableHomeEncryption>,
+) -> Result<Json<Domain>, ApiError> {
+    // a conversion copies the whole volume: it finishes even when the browser gives up
+    tokio::spawn(async move {
+        let r = writer(&state)?.enable_home_encryption(&id, req).await;
+        let class = r.as_ref().ok().map(|d| d.class);
+        audit(
+            &state,
+            &who,
+            crate::audit::AuditEventType::VmConfigChanged,
+            &id,
+            "domain home volume encrypted",
+            class,
+            r.is_ok(),
+        )
+        .await;
+        r.map(Json).map_err(ApiError::from)
+    })
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?
+}
+
+async fn home_disable(
+    State(state): State<Arc<AppState>>,
+    who: Who,
+    Path(id): Path<String>,
+    body: Option<Json<StartDomain>>,
+) -> Result<Json<Domain>, ApiError> {
+    let passphrase = body.and_then(|Json(b)| b.passphrase);
+    tokio::spawn(async move {
+        let r = writer(&state)?
+            .disable_home_encryption(&id, passphrase.as_deref())
+            .await;
+        let class = r.as_ref().ok().map(|d| d.class);
+        audit(
+            &state,
+            &who,
+            crate::audit::AuditEventType::VmConfigChanged,
+            &id,
+            "domain home volume decrypted",
+            class,
+            r.is_ok(),
+        )
+        .await;
+        r.map(Json).map_err(ApiError::from)
+    })
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?
+}
+
+/// The host key of a `host-key` volume, for the owner's own copy. Audited; a `passphrase` volume has none to show.
+async fn home_key(
+    State(state): State<Arc<AppState>>,
+    who: Who,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let key = writer(&state)?.home_key(&id).await;
+    let class = class_of(&state, &id).await;
+    audit(
+        &state,
+        &who,
+        crate::audit::AuditEventType::VmConfigChanged,
+        &id,
+        "domain home key shown",
+        class,
+        key.is_ok(),
+    )
+    .await;
+    Ok(Json(serde_json::json!({ "key": key? })))
 }

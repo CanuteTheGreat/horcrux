@@ -1146,18 +1146,31 @@ fn disk_args(
     let mut sata_port = 0usize;
     for (i, d) in vm.all_disks().iter().enumerate() {
         let id = disk_drive_id(i);
-        let fmt = disk_format(&d.path);
+        let mut fmt = disk_format(&d.path).to_string();
+        let mut secret = String::new();
+        if let Some(key) = d.luks_key_file.as_deref() {
+            // LUKS volume: QEMU opens it with the key from a secret object (never on the command line).
+            args.extend([
+                "-object".into(),
+                format!("secret,id=hxk{i},file={}", escape(key)),
+            ]);
+            fmt = "luks".into();
+            secret = format!(",key-secret=hxk{i}");
+        }
         if d.disk_type == "default" {
             // Exactly the drive every VM got before buses existed (QEMU's
             // default interface), plus a stable id.
             args.extend([
                 "-drive".into(),
-                format!("file={},format={fmt},id={id}", escape(&drive_file(&d.path))),
+                format!(
+                    "file={},format={fmt}{secret},id={id}",
+                    escape(&drive_file(&d.path))
+                ),
             ]);
             continue;
         }
         let mut drive = format!(
-            "if=none,id={id},file={},format={fmt}",
+            "if=none,id={id},file={},format={fmt}{secret}",
             escape(&drive_file(&d.path))
         );
         if !d.cache.is_empty() {
