@@ -1,0 +1,78 @@
+name: Occlumency review findings (audit log, kernel rules, wire order, guest-tools folder)
+
+# Hostile tests for the findings of docs/OCCLUMENCY-REVIEW.md that this lane closed: the audit log (rate limit before writing, size
+# limit and rotation, signed anchor, unreadable lines), one edited kernel rule (real nftables in a privileged sibling), a change from
+# the command line in the broker at once, a connection cap per domain, the decision before the payload is read, a waiting `allow`
+# that holds no thread, and the Incoming folder opened with openat. These run beside ci.yml (which also runs them as part of the
+# workspace tests); this file only adds the real-kernel step.
+on:
+  push:
+    branches: [main, 'occlumency-*']
+    paths:
+      - 'crates/horcrux-policy/**'
+      - 'crates/horcrux-guest-tools/src/files.rs'
+      - 'horcrux-api/src/api/occlumency_*.rs'
+      - 'horcrux-cli/src/commands/policy.rs'
+      - '.forgejo/workflows/occlumency-review-findings.yml'
+  workflow_dispatch: {}
+
+concurrency:
+  group: "replace:${{ github.workflow }}@${{ github.ref }}"
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  review-findings:
+    name: Hostile tests of the closed findings (units + real nftables)
+    runs-on: linux-cross-x86_64
+    container:
+      image: catthehacker/ubuntu:act-26.04
+      options: --memory=7g --memory-swap=7g --cpus=3 --security-opt apparmor=unconfined
+    timeout-minutes: 170
+    env:
+      CARGO_BUILD_JOBS: "2"
+      HX_RUN_TAG: ${{ github.run_id }}-${{ github.job }}-${{ github.run_attempt }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Job stall guard (no output, CPU or file change for 30 min ends the job, naming the last step)
+        run: bash "$GITHUB_WORKSPACE/ci/job-stall-guard.sh" start
+        env:
+          JOB_STALL_MIN: "30"
+      - name: Install Rust toolchain
+        run: bash ci/install-rust.sh
+      - name: Install build tools
+        run: |
+          bash "$GITHUB_WORKSPACE/ci/apt-install.sh" build-essential clang
+          sudo apt-get install -y -o Acquire::Retries=5 -o Acquire::http::Timeout=20 build-essential clang mold libvirt-dev libpam0g-dev qemu-utils cmake libasound2-dev
+      - name: Cache cargo registry
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-${{ runner.arch }}-cargo-occ-review-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-${{ runner.arch }}-cargo-occ-review-
+      - name: Policy crate (audit anchor, rotation, rate limit, caps, header decision, store, broker following the file)
+        run: cargo test -p horcrux-policy --test review_findings --test policy
+      - name: Guest tools Incoming folder (openat, swapped parents)
+        run: cargo test -p horcrux-guest-tools --bin horcrux-guest-agent -- files::
+      - name: Manager wire path (decision before payload, waiting allow holds no thread)
+        run: cargo test -p horcrux-api --features qemu --lib occlumency_policy
+      - name: One edited kernel rule, real nftables (privileged sibling)
+        run: |
+          set -o pipefail
+          cargo test -p horcrux-policy --test occ_review_nft --no-run --message-format=json 2>/dev/null > /tmp/occ-nft-build.json
+          bin=$(python3 -I -c 'import json,sys
+for l in open("/tmp/occ-nft-build.json"):
+    try: m=json.loads(l)
+    except ValueError: continue
+    if m.get("reason")=="compiler-artifact" and m.get("executable") and m["target"]["name"]=="occ_review_nft": print(m["executable"])')
+          echo "test binary: $bin"; test -n "$bin"
+          bash crates/horcrux-policy/tests/occ_review_nft.sh "$bin"
+      - name: Job stall guard report
+        if: always()
+        run: bash "$GITHUB_WORKSPACE/ci/job-stall-guard.sh" report

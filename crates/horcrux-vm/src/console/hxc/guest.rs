@@ -55,6 +55,15 @@ pub async fn connect(
         Ok(s) => s,
         Err(e) => return Err(format!("{}: {e}", socket.display())),
     };
+    connect_stream(stream, wait, hh).await
+}
+
+/// The handshake on a stream the caller connected itself (it may want to look at the peer first, see `peer_cred`).
+pub async fn connect_stream(
+    stream: UnixStream,
+    wait: Duration,
+    hh: HostHello,
+) -> Result<Option<GuestLink>, String> {
     let (mut rd, mut wr) = stream.into_split();
     let (to_guest, mut from_node) = mpsc::channel::<Msg>(256);
     let (to_node, mut from_guest) = mpsc::channel::<Msg>(256);

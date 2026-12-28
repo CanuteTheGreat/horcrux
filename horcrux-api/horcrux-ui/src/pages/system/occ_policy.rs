@@ -88,6 +88,14 @@ struct Audit {
     events: Vec<Event>,
     #[serde(default)]
     chain_ok: bool,
+    /// what is wrong with the log right now (cut-off end, missing file, edited anchor, lines that cannot be read)
+    #[serde(default)]
+    problems: Vec<String>,
+    #[serde(default)]
+    unreadable_lines: u64,
+    /// earlier times the log itself recorded that it had been cut or replaced
+    #[serde(default)]
+    integrity_events: u64,
 }
 
 #[derive(Serialize)]
@@ -299,7 +307,10 @@ pub fn DomainPolicyPage() -> impl IntoView {
             </section>
             <section class="card" id="policy-audit">
                 <h2>"Decisions"</h2>
-                <p class="help">{move || if audit.get().chain_ok { "The log's hash chain is intact (this detects edits; it cannot stop root from rewriting it)." } else { "The log's hash chain is BROKEN or empty." }}</p>
+                <p class="help">{move || if audit.get().chain_ok { "The log is complete: its hash chain is intact and its end matches the signed anchor (this detects edits, cut-off lines and a deleted file; it cannot stop root from rewriting everything, key included)." } else { "The log is NOT intact:" }}</p>
+                {move || audit.get().problems.into_iter().map(|p| view! { <p class="notice">{p}</p> }).collect_view()}
+                {move || { let a = audit.get(); (a.unreadable_lines > 0).then(|| view! { <p class="notice">{format!("{} line(s) of the log cannot be read.", a.unreadable_lines)}</p> }) }}
+                {move || { let a = audit.get(); (a.integrity_events > 0).then(|| view! { <p class="notice">{format!("The log recorded {} time(s) that lines were cut off or it was replaced: look for the kind audit-integrity below.", a.integrity_events)}</p> }) }}
                 <table class="table"><thead><tr><th>"#"</th><th>"Kind"</th><th>"From"</th><th>"To"</th><th>"Service"</th><th>"Decision"</th><th>"By"</th><th>"Detail"</th></tr></thead><tbody>
                 {move || audit.get().events.into_iter().rev().map(|e| view! { <tr><td>{e.seq}</td><td>{e.kind.clone()}</td><td>{e.from.clone()}</td><td>{e.to.clone()}</td><td>{e.service.clone()}</td><td>{e.decision.clone()}</td><td>{e.via.clone()}</td><td>{e.detail.clone()}</td></tr> }).collect_view()}
                 </tbody></table>

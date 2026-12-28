@@ -86,15 +86,13 @@ struct Deliverer {
     with_vsock: Mutex<std::collections::BTreeSet<String>>,
 }
 
-impl Deliver for Deliverer {
-    #[cfg(not(feature = "qemu"))]
-    fn deliver(&self, _from: &str, _to: &str, _req: &Request) -> Result<String, String> {
-        // the guest tools port belongs to the QEMU console code
-        Err("this build has no QEMU support: nothing can be delivered into a domain".into())
-    }
-
+impl Deliverer {
+    /// The guest tools port of the domain's VM, for a delivery. The path is DERIVED from what the host itself keeps (the VM's
+    /// config, its disk path and the fixed sidecar name), never read from `display.json`, a file next to the disk that the
+    /// QEMU of that VM can write: a compromised QEMU could otherwise point the delivery at any socket the manager can reach
+    /// (another domain's port, the admin socket). The VM must be running, and the path must be a real socket, not a link.
     #[cfg(feature = "qemu")]
-    fn deliver(&self, from: &str, to: &str, req: &Request) -> Result<String, String> {
+    async fn tools_socket(&self, to: &str) -> Result<(std::path::PathBuf, String), String> {
         let vm = self
             .vms
             .lock()
@@ -102,21 +100,71 @@ impl Deliver for Deliverer {
             .get(to)
             .cloned()
             .ok_or("the target domain has no VM id")?;
-        self.handle.block_on(async {
-            let cfg = self
-                .state
-                .vm_manager
-                .get_vm(&vm)
+        let cfg = self
+            .state
+            .vm_manager
+            .get_vm(&vm)
+            .await
+            .map_err(|e| e.to_string())?;
+        let disk = crate::console::runtime_disk(&cfg).map_err(|e| e.to_string())?;
+        if !running_vm(&vm) {
+            return Err("the domain is not running".into());
+        }
+        Ok((delivery_socket(&disk)?, vm))
+    }
+}
+
+/// The guest tools port of the VM whose first disk is `disk`: derived, and vetted. Reads no file next to the disk.
+#[cfg(feature = "qemu")]
+fn delivery_socket(disk: &std::path::Path) -> Result<std::path::PathBuf, String> {
+    let sock = crate::vm::display::DisplayRuntime::guest_tools_socket_path(disk);
+    vetted_socket(&sock)?;
+    Ok(sock)
+}
+
+/// Is `p` a Unix socket that is not a symbolic link? (checked without following one)
+#[cfg(feature = "qemu")]
+fn vetted_socket(p: &std::path::Path) -> Result<(), String> {
+    use std::os::unix::fs::FileTypeExt;
+    match std::fs::symlink_metadata(p) {
+        Ok(m) if m.file_type().is_socket() => Ok(()),
+        Ok(_) => Err("the guest tools port of this domain is not a socket".into()),
+        Err(_) => Err("the domain has no guest tools port".into()),
+    }
+}
+
+impl Deliver for Deliverer {
+    /// Delivery never blocks a thread here: the server calls `deliver_async`.
+    fn deliver(&self, _from: &str, _to: &str, _req: &Request) -> Result<String, String> {
+        Err("delivery is asynchronous in the manager".into())
+    }
+
+    #[cfg(not(feature = "qemu"))]
+    fn deliver_async<'a>(
+        &'a self,
+        _from: &'a str,
+        _to: &'a str,
+        _req: &'a Request,
+    ) -> broker::DeliverFuture<'a> {
+        // the guest tools port belongs to the QEMU console code
+        Box::pin(async {
+            Err("this build has no QEMU support: nothing can be delivered into a domain".into())
+        })
+    }
+
+    #[cfg(feature = "qemu")]
+    fn deliver_async<'a>(
+        &'a self,
+        from: &'a str,
+        to: &'a str,
+        req: &'a Request,
+    ) -> broker::DeliverFuture<'a> {
+        Box::pin(async move {
+            let (sock, vm) = self.tools_socket(to).await?;
+            let pids = move || horcrux_vm::vm::qemu::qemu_pids_for(&vm);
+            tokio::time::timeout(DELIVERY_DEADLINE, push(&sock, &pids, from, req))
                 .await
-                .map_err(|e| e.to_string())?;
-            let disk = crate::console::runtime_disk(&cfg).map_err(|e| e.to_string())?;
-            let rt = crate::vm::display::DisplayRuntime::load(&disk)
-                .await
-                .map_err(|e| format!("the domain is not running ({e})"))?;
-            let sock = rt
-                .guest_tools_socket
-                .ok_or("the domain has no guest tools port")?;
-            push(&sock, from, req).await
+                .unwrap_or_else(|_| Err("the delivery took too long and was stopped".into()))
         })
     }
 }
@@ -127,8 +175,72 @@ impl Deliver for Deliverer {
 #[cfg(feature = "qemu")]
 const PORT_WAIT: Duration = Duration::from_secs(30);
 
+/// Does one of `pids` hold the Unix socket bound at `path` open? (/proc/net/unix gives the inode of the path, the fd table
+/// of the process the inodes it holds)
 #[cfg(feature = "qemu")]
-async fn push(sock: &std::path::Path, from: &str, req: &Request) -> Result<String, String> {
+fn socket_held_by(path: &std::path::Path, pids: &[u32]) -> bool {
+    let want = path.to_string_lossy();
+    let Ok(t) = std::fs::read_to_string("/proc/net/unix") else {
+        return false;
+    };
+    let inodes: Vec<String> = t
+        .lines()
+        .skip(1)
+        .filter_map(|l| {
+            let f: Vec<&str> = l.split_whitespace().collect();
+            (f.len() >= 8 && f[7] == want).then(|| f[6].to_string())
+        })
+        .collect();
+    if inodes.is_empty() {
+        return false;
+    }
+    pids.iter().any(|pid| {
+        std::fs::read_dir(format!("/proc/{pid}/fd"))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|e| std::fs::read_link(e.path()).ok())
+            .any(|t| {
+                t.to_str()
+                    .and_then(|s| s.strip_prefix("socket:["))
+                    .and_then(|s| s.strip_suffix(']'))
+                    .is_some_and(|i| inodes.iter().any(|x| x == i))
+            })
+    })
+}
+
+/// One connection attempt, vetted again every time (a retry two seconds later is a new decision): the path is still a real
+/// socket and not a link, and the process that listens on it is a QEMU of THIS domain's VM (kernel credentials of the peer,
+/// not anything a file says). A socket that was swapped in between, by anything but that QEMU, is not spoken to.
+#[cfg(feature = "qemu")]
+async fn connect_vetted(
+    sock: &std::path::Path,
+    qemu_pids: &(dyn Fn() -> Vec<u32> + Send + Sync),
+    wait: Duration,
+    hh: horcrux_guest_proto::HostHello,
+) -> Result<Option<horcrux_vm::console::hxc::guest::GuestLink>, String> {
+    vetted_socket(sock)?;
+    let s = tokio::net::UnixStream::connect(sock)
+        .await
+        .map_err(|e| format!("{}: {e}", sock.display()))?;
+    let pid = s.peer_cred().ok().and_then(|c| c.pid()).map(|p| p as u32);
+    let pids = qemu_pids();
+    // the kernel records the process that called listen(); a QEMU that forked after that (daemonize) leaves its parent's pid
+    // there, so the socket also counts when one of the VM's QEMU processes holds that very socket open
+    let ok = pid.is_some_and(|p| pids.contains(&p)) || socket_held_by(sock, &pids);
+    if !ok {
+        return Err("the guest tools port is not served by the QEMU of this domain".into());
+    }
+    horcrux_vm::console::hxc::guest::connect_stream(s, wait, hh).await
+}
+
+#[cfg(feature = "qemu")]
+async fn push(
+    sock: &std::path::Path,
+    qemu_pids: &(dyn Fn() -> Vec<u32> + Send + Sync),
+    from: &str,
+    req: &Request,
+) -> Result<String, String> {
     use horcrux_guest_proto::{Clipboard, FileData, FileOpen, HostHello, Msg};
     let hh = HostHello {
         clipboard_max_bytes: broker::MAX_TEXT as u32,
@@ -140,9 +252,7 @@ async fn push(sock: &std::path::Path, from: &str, req: &Request) -> Result<Strin
     };
     let deadline = tokio::time::Instant::now() + PORT_WAIT;
     let mut link = loop {
-        match horcrux_vm::console::hxc::guest::connect(sock, Duration::from_secs(4), hh.clone())
-            .await?
-        {
+        match connect_vetted(sock, qemu_pids, Duration::from_secs(4), hh.clone()).await? {
             Some(l) => break l,
             None if tokio::time::Instant::now() < deadline => {
                 tokio::time::sleep(Duration::from_secs(2)).await
@@ -271,10 +381,43 @@ async fn push(sock: &std::path::Path, from: &str, req: &Request) -> Result<Strin
     }
 }
 
+/// The whole delivery (waiting for the port, the transfer, the confirmation) may not take longer than this.
+const DELIVERY_DEADLINE: Duration = Duration::from_secs(300);
+
+/// Delivers a job and writes what happened, on a task of its own: when the connection that asked goes away (its 90 s
+/// are up, the guest hung up, the user's browser closed) the delivery still ends with its audit line.
+async fn run_job<D: Deliver + Send + Sync + 'static>(
+    b: Arc<Broker<D>>,
+    job: broker::Job,
+) -> Outcome {
+    // The task outlives the connection that asked, so what it holds (the payload, a link to the target) is counted here:
+    // at most 16 deliveries at once, 4 per sending domain; one more is answered as failed (and written down) at once.
+    let Some(slot) = b.delivery_slot(&job.from) else {
+        let b2 = b.clone();
+        return tokio::task::spawn_blocking(move || {
+            b2.finish(
+                job,
+                Err("too many deliveries are waiting for guests; try again later".into()),
+            )
+        })
+        .await
+        .unwrap_or(Outcome::Denied("internal error"));
+    };
+    tokio::spawn(async move {
+        let _slot = slot;
+        let r = b.deliver_async(&job).await;
+        tokio::task::spawn_blocking(move || b.finish(job, r))
+            .await
+            .unwrap_or(Outcome::Denied("internal error"))
+    })
+    .await
+    .unwrap_or(Outcome::Denied("internal error"))
+}
+
 pub struct Occ {
     paths: Paths,
     store: Store<RealNft>,
-    broker: Broker<DelRef>,
+    broker: Arc<Broker<DelRef>>,
     deliver_vms: Arc<Deliverer>,
     /// Serialises everything that changes the kernel rules or the broker's table.
     apply_lock: Mutex<()>,
@@ -299,12 +442,18 @@ impl Occ {
                 vms: Mutex::new(Default::default()),
                 with_vsock: Mutex::new(Default::default()),
             });
-            let broker = Broker::new(
+            let broker = Arc::new(Broker::new(
                 compiled,
                 &doms,
                 AuditLog::new(&paths.audit),
                 DelRef(del.clone()),
-            );
+            ));
+            // a policy applied by another process (the CLI on the console) is in the broker's next decision
+            broker.follow_store(Store::new(
+                &paths.state,
+                RealNft,
+                AuditLog::new(&paths.audit),
+            ));
             Arc::new(Occ {
                 paths,
                 store,
@@ -321,6 +470,8 @@ impl Occ {
     /// One caller at a time, so a gate, the watchdog and an apply never interleave.
     fn refresh(&self, doms: &[DomainView]) -> Result<Ensured, String> {
         let _one = self.apply_lock.lock().unwrap_or_else(|e| e.into_inner());
+        // read BEFORE the rules are compiled: a file that changes meanwhile is seen as newer at the next decision
+        let generation = self.store.generation();
         *self.deliver_vms.vms.lock().unwrap() = doms
             .iter()
             .filter_map(|d| d.vm_id.clone().map(|v| (d.id.clone(), v)))
@@ -346,13 +497,13 @@ impl Occ {
             Err(e) => {
                 // the kernel rules could not be put on these domains: the broker must not keep deciding with older, looser ones
                 if let Ok(c) = compile(&Policy::default(), doms) {
-                    self.broker.update(c, doms);
+                    self.broker.update_with(c, doms, generation);
                 }
                 return Err(e);
             }
         };
         let out = out?;
-        self.broker.update(compiled, doms);
+        self.broker.update_with(compiled, doms, generation);
         Ok(out)
     }
 }
@@ -373,6 +524,14 @@ struct DelRef(Arc<Deliverer>);
 impl Deliver for DelRef {
     fn deliver(&self, from: &str, to: &str, req: &Request) -> Result<String, String> {
         self.0.deliver(from, to, req)
+    }
+    fn deliver_async<'a>(
+        &'a self,
+        from: &'a str,
+        to: &'a str,
+        req: &'a Request,
+    ) -> broker::DeliverFuture<'a> {
+        self.0.deliver_async(from, to, req)
     }
     fn running(&self, domain: &str) -> bool {
         let vm = self.0.vms.lock().unwrap().get(domain).cloned();
@@ -595,12 +754,18 @@ async fn audit(
     let o = occ(&state)?;
     blocking(move || {
         let a = AuditLog::new(&o.paths.audit);
-        let ev = a
-            .read(q.limit.unwrap_or(100).clamp(1, 1000), q.since.unwrap_or(0))
+        let (ev, unreadable) = a
+            .read_report(q.limit.unwrap_or(100).clamp(1, 1000), q.since.unwrap_or(0))
             .map_err(|e| ApiError::Internal(e.to_string()))?;
-        Ok(Json(
-            serde_json::json!({"events": ev, "chain_ok": a.verify().is_ok()}),
-        ))
+        let report = a.verify_report();
+        Ok(Json(serde_json::json!({
+            "events": ev,
+            "chain_ok": report.problems.is_empty(),
+            "problems": report.problems,
+            "unreadable_lines": unreadable.max(report.unreadable.len()),
+            "integrity_events": report.integrity_events,
+            "failed_appends": o.broker.audit_log().failed_appends(),
+        })))
     })
     .await?
 }
@@ -637,24 +802,35 @@ async fn answer(
         return Err(ApiError::BadRequest("bad prompt id".into()));
     }
     let w = who(&user);
-    blocking(move || match o.broker.answer(&id, allow, &w) {
-        Ok(Outcome::Delivered) => Json(serde_json::json!({"result": "delivered"})).into_response(),
-        Ok(Outcome::Denied(why)) => {
+    let o2 = o.clone();
+    let id2 = id.clone();
+    let step = blocking(move || o2.broker.begin_answer(&id2, allow, &w)).await?;
+    let out = match step {
+        Err(e) => {
+            return Ok((
+                StatusCode::NOT_FOUND,
+                Json(serde_json::json!({"error": "no-such-prompt", "message": e})),
+            )
+                .into_response())
+        }
+        Ok(broker::Step::Done(o)) => o,
+        Ok(broker::Step::Deliver(job)) => {
+            // waits for the guest without holding a thread; ends with its audit line even when this request goes away
+            run_job(o.broker.clone(), job).await
+        }
+    };
+    Ok(match out {
+        Outcome::Delivered => Json(serde_json::json!({"result": "delivered"})).into_response(),
+        Outcome::Denied(why) => {
             Json(serde_json::json!({"result": "denied", "reason": why})).into_response()
         }
-        Ok(Outcome::Pending(_)) => Json(serde_json::json!({"result": "pending"})).into_response(),
-        Ok(Outcome::Failed(why)) => (
+        Outcome::Pending(_) => Json(serde_json::json!({"result": "pending"})).into_response(),
+        Outcome::Failed(why) => (
             StatusCode::BAD_GATEWAY,
             Json(serde_json::json!({"result": "delivery-failed", "reason": why})),
         )
             .into_response(),
-        Err(e) => (
-            StatusCode::NOT_FOUND,
-            Json(serde_json::json!({"error": "no-such-prompt", "message": e})),
-        )
-            .into_response(),
     })
-    .await
 }
 
 // ------------------------------------------------------------------------------------------------------------------
@@ -944,20 +1120,27 @@ mod vsock {
             loop {
                 match accept(afd.get_ref()) {
                     Ok((fd, cid)) => {
-                        // the allow-list is checked before a single byte is read
-                        let o2 = o.clone();
-                        let ok =
-                            tokio::task::spawn_blocking(move || o2.broker.allow_connect(cid, port))
-                                .await
-                                .unwrap_or(false);
-                        let permit = sem.clone().try_acquire_owned();
-                        if !ok || permit.is_err() {
+                        // a place on this port, or the connection is closed at once; everything else (the allow-list, the
+                        // domain's own share, the audit line of a refusal) happens on the connection's own task, so one slow
+                        // check cannot hold up the next accept
+                        let Ok(permit) = sem.clone().try_acquire_owned() else {
                             drop(fd);
                             continue;
-                        }
+                        };
                         let o = o.clone();
                         tokio::spawn(async move {
                             let _permit = permit;
+                            let o2 = o.clone();
+                            let ok = tokio::task::spawn_blocking(move || {
+                                o2.broker.allow_connect(cid, port)
+                            })
+                            .await
+                            .unwrap_or(false);
+                            // one domain cannot hold more than its share of the places (the cap per port is for all of them)
+                            let place = if ok { o.broker.admit(cid) } else { None };
+                            if place.is_none() {
+                                return;
+                            }
                             let _ = tokio::time::timeout(
                                 Duration::from_secs(90),
                                 conn(o, fd, cid, port),
@@ -969,7 +1152,11 @@ mod vsock {
                         g.clear_ready();
                         break;
                     }
-                    Err(_) => break,
+                    Err(_) => {
+                        // EMFILE and the like: do not spin; try again after a short pause (the queue is still there, and
+                        // readiness is edge-triggered, so we must not wait for a new edge)
+                        tokio::time::sleep(Duration::from_millis(200)).await;
+                    }
                 }
             }
         }
@@ -979,64 +1166,104 @@ mod vsock {
         // read/write/shutdown work on any stream socket, so tokio's UnixStream does the polling for the vsock fd
         let std_s = std::os::unix::net::UnixStream::from(fd);
         let s = tokio::net::UnixStream::from_std(std_s)?;
-        conn_io(s, move |line, payload| {
-            o.broker.handle(cid, port, &line, &payload)
-        })
-        .await
+        conn_io(s, o.broker.clone(), cid, port).await
     }
 
     /// The wire protocol on any stream: one JSON header line, `size` raw bytes, one JSON answer line.
-    pub(super) async fn conn_io<S, F>(mut s: S, handle: F) -> std::io::Result<()>
+    ///
+    /// Order: the header line is read, and the decision on sender, target and kind is taken from it (`precheck`) BEFORE the
+    /// payload is read: a request that is refused costs nothing, no buffer and no wait for bytes. Then the payload, the
+    /// decision again on the full request, and the delivery, which is awaited without holding a thread.
+    pub(super) async fn conn_io<S, D>(
+        mut s: S,
+        b: Arc<Broker<D>>,
+        cid: u32,
+        port: u32,
+    ) -> std::io::Result<()>
     where
         S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
-        F: FnOnce(Vec<u8>, Vec<u8>) -> Outcome + Send + 'static,
+        D: Deliver + Send + Sync + 'static,
     {
         let mut line = Vec::new();
-        let mut b = [0u8; 1];
+        let mut byte = [0u8; 1];
         loop {
-            if tokio::time::timeout(Duration::from_secs(10), s.read_exact(&mut b))
+            if tokio::time::timeout(Duration::from_secs(10), s.read_exact(&mut byte))
                 .await
-                .is_err()
+                .map_or(true, |r| r.is_err())
             {
                 return Ok(());
             }
-            line.push(b[0]);
-            if b[0] == b'\n' || line.len() > broker::MAX_HEADER {
+            line.push(byte[0]);
+            if byte[0] == b'\n' || line.len() > broker::MAX_HEADER {
                 break;
             }
         }
+        let out = answer_wire(&mut s, &b, cid, port, line).await;
+        let reply = match out {
+            Some(Outcome::Delivered) => r#"{"ok":true}"#.to_string(),
+            Some(Outcome::Denied(r)) => format!("{{\"denied\":\"{r}\"}}"),
+            // the sender is not told what the user chose
+            Some(Outcome::Pending(_)) => r#"{"pending":true}"#.to_string(),
+            // details are in the host's audit log; the sender learns only that it did not arrive
+            Some(Outcome::Failed(_)) => r#"{"failed":"not delivered"}"#.to_string(),
+            None => return Ok(()),
+        };
+        let _ = s.write_all(reply.as_bytes()).await;
+        let _ = s.write_all(b"\n").await;
+        let _ = s.shutdown().await;
+        Ok(())
+    }
+
+    /// `None` = the sender went away or was too slow: nothing to answer.
+    async fn answer_wire<S, D>(
+        s: &mut S,
+        b: &Arc<Broker<D>>,
+        cid: u32,
+        port: u32,
+        line: Vec<u8>,
+    ) -> Option<Outcome>
+    where
+        S: tokio::io::AsyncRead + Unpin,
+        D: Deliver + Send + Sync + 'static,
+    {
+        // the audit log is a file with a lock and an fsync: never on an async worker
+        let (b1, l1) = (b.clone(), line.clone());
+        let _reserve = match tokio::task::spawn_blocking(move || b1.precheck(cid, port, &l1))
+            .await
+            .unwrap_or(Err(Outcome::Denied("internal error")))
+        {
+            Ok(r) => r,
+            Err(o) => return Some(o),
+        };
         let size = match broker::parse_header(&line) {
             Ok((_, n)) => n as usize,
-            Err(_) => 0,
+            Err(_) => return Some(Outcome::Denied("malformed request")),
         };
         // grown as the bytes arrive: a header that claims 64 MiB costs nothing until the bytes really come
         let mut payload = Vec::new();
         if size > 0 {
             match tokio::time::timeout(
                 Duration::from_secs(60),
-                (&mut s).take(size as u64).read_to_end(&mut payload),
+                s.take(size as u64).read_to_end(&mut payload),
             )
             .await
             {
                 Ok(Ok(n)) if n == size => {}
-                _ => return Ok(()),
+                _ => return None,
             }
         }
-        let out = tokio::task::spawn_blocking(move || handle(line, payload))
-            .await
-            .unwrap_or(Outcome::Denied("internal error"));
-        let reply = match out {
-            Outcome::Delivered => r#"{"ok":true}"#.to_string(),
-            Outcome::Denied(r) => format!("{{\"denied\":\"{r}\"}}"),
-            // the sender is not told what the user chose
-            Outcome::Pending(_) => r#"{"pending":true}"#.to_string(),
-            // details are in the host's audit log; the sender learns only that it did not arrive
-            Outcome::Failed(_) => r#"{"failed":"not delivered"}"#.to_string(),
-        };
-        let _ = s.write_all(reply.as_bytes()).await;
-        let _ = s.write_all(b"\n").await;
-        let _ = s.shutdown().await;
-        Ok(())
+        let b2 = b.clone();
+        let step =
+            tokio::task::spawn_blocking(move || b2.begin_prechecked(cid, port, &line, &payload))
+                .await
+                .unwrap_or(broker::Step::Done(Outcome::Denied("internal error")));
+        match step {
+            broker::Step::Done(o) => Some(o),
+            broker::Step::Deliver(job) => {
+                // waits for the guest here, on a task of its own, without a thread
+                Some(super::run_job(b.clone(), job).await)
+            }
+        }
     }
 }
 
@@ -1079,9 +1306,7 @@ mod tests {
     async fn call(b: Arc<Broker<SinkRef>>, cid: u32, port: u32, wire: Vec<u8>) -> String {
         let (mut g, h) = tokio::io::duplex(1 << 16);
         let bb = b.clone();
-        let t = tokio::spawn(async move {
-            vsock::conn_io(h, move |l, p| bb.handle(cid, port, &l, &p)).await
-        });
+        let t = tokio::spawn(async move { vsock::conn_io(h, bb, cid, port).await });
         g.write_all(&wire).await.unwrap();
         let mut out = String::new();
         g.read_to_string(&mut out).await.unwrap();
@@ -1164,5 +1389,262 @@ mod tests {
             "nothing else was delivered"
         );
         assert!(b.audit_log().verify().is_ok());
+    }
+
+    fn policy_broker<D: Deliver>(d: &std::path::Path, deliver: D) -> Arc<Broker<D>> {
+        let doms = vec![dom("work", "blue", 10), dom("personal", "green", 11)];
+        let pol =
+            parse("version = 1\n[[rule]]\nfrom = \"work\"\nto = \"personal\"\nurl = \"allow\"\n")
+                .unwrap();
+        Arc::new(Broker::new(
+            compile(&pol, &doms).unwrap(),
+            &doms,
+            AuditLog::new(d.join("a.jsonl")),
+            deliver,
+        ))
+    }
+
+    /// Finding 8: what the policy refuses is refused from the header. A sender that announces 60 MiB and never sends a byte
+    /// gets its answer at once; before, the host waited 60 s for the bytes and only then said no.
+    #[tokio::test]
+    async fn a_refused_request_is_answered_before_its_payload_is_read() {
+        let d = tempfile::tempdir().unwrap();
+        let b = policy_broker(d.path(), SinkRef(Arc::new(Sink::default())));
+        let (mut g, h) = tokio::io::duplex(1 << 16);
+        let bb = b.clone();
+        // personal -> work: no rule; the header announces a 60 MiB file
+        let t = tokio::spawn(async move { vsock::conn_io(h, bb, 11, 4101).await });
+        let hdr = format!(
+            "{{\"op\":\"file\",\"to\":\"work\",\"size\":{},\"name\":\"a.bin\",\"sha256\":\"{}\"}}\n",
+            60 << 20,
+            "0".repeat(64)
+        );
+        g.write_all(hdr.as_bytes()).await.unwrap();
+        let mut out = String::new();
+        tokio::time::timeout(Duration::from_secs(2), g.read_to_string(&mut out))
+            .await
+            .expect("answered without any payload")
+            .unwrap();
+        assert!(out.contains("denied"), "{out}");
+        t.await.unwrap().unwrap();
+        // the same for a flood of such requests: nothing is held
+        for _ in 0..5 {
+            let (mut g, h) = tokio::io::duplex(1 << 16);
+            let bb = b.clone();
+            let t = tokio::spawn(async move { vsock::conn_io(h, bb, 11, 4101).await });
+            g.write_all(hdr.as_bytes()).await.unwrap();
+            let mut out = String::new();
+            tokio::time::timeout(Duration::from_secs(2), g.read_to_string(&mut out))
+                .await
+                .unwrap()
+                .unwrap();
+            t.await.unwrap().unwrap();
+        }
+    }
+
+    struct Slow {
+        started: Arc<std::sync::atomic::AtomicUsize>,
+        gate: Arc<tokio::sync::Notify>,
+    }
+    impl Deliver for Slow {
+        // what the old code did: a thread waits for the guest
+        fn deliver(&self, _f: &str, _t: &str, _r: &Request) -> Result<String, String> {
+            std::thread::sleep(Duration::from_secs(20));
+            Ok(String::new())
+        }
+        fn deliver_async<'a>(
+            &'a self,
+            _f: &'a str,
+            _t: &'a str,
+            _r: &'a Request,
+        ) -> broker::DeliverFuture<'a> {
+            Box::pin(async move {
+                self.started
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                self.gate.notified().await;
+                Ok(String::new())
+            })
+        }
+    }
+
+    /// Finding 10f: a waiting `allow` holds no worker thread. The runtime has only TWO blocking threads; four deliveries wait
+    /// for a slow guest at the same time and a seventh request, which is refused, is still answered at once.
+    #[test]
+    fn a_waiting_allow_holds_no_worker_thread() {
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .max_blocking_threads(2)
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let d = tempfile::tempdir().unwrap();
+            let started = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let gate = Arc::new(tokio::sync::Notify::new());
+            let b = policy_broker(
+                d.path(),
+                Slow {
+                    started: started.clone(),
+                    gate: gate.clone(),
+                },
+            );
+            let url = b"{\"op\":\"url\",\"to\":\"personal\",\"size\":0,\"url\":\"https://example.org/\"}\n";
+            let mut waiting = vec![];
+            for _ in 0..4 {
+                let (mut g, h) = tokio::io::duplex(1 << 16);
+                let bb = b.clone();
+                tokio::spawn(async move { vsock::conn_io(h, bb, 10, 4102).await });
+                g.write_all(url).await.unwrap();
+                waiting.push(g);
+            }
+            let t0 = std::time::Instant::now();
+            while started.load(std::sync::atomic::Ordering::SeqCst) < 4 {
+                assert!(
+                    t0.elapsed() < Duration::from_secs(5),
+                    "only {} deliveries are waiting at once",
+                    started.load(std::sync::atomic::Ordering::SeqCst)
+                );
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            // a refused request (personal -> work) is answered while the four wait
+            let (mut g, h) = tokio::io::duplex(1 << 16);
+            let bb = b.clone();
+            tokio::spawn(async move { vsock::conn_io(h, bb, 11, 4102).await });
+            g.write_all(b"{\"op\":\"url\",\"to\":\"work\",\"size\":0,\"url\":\"https://example.org/\"}\n")
+                .await
+                .unwrap();
+            let mut out = String::new();
+            tokio::time::timeout(Duration::from_secs(2), g.read_to_string(&mut out))
+                .await
+                .expect("the host is still answering while deliveries wait")
+                .unwrap();
+            assert!(out.contains("denied"), "{out}");
+            // the guest answers at last: all four get their ok
+            gate.notify_waiters();
+            for mut g in waiting {
+                let mut out = String::new();
+                tokio::time::timeout(Duration::from_secs(5), g.read_to_string(&mut out))
+                    .await
+                    .expect("delivered")
+                    .unwrap();
+                assert_eq!(out.trim(), r#"{"ok":true}"#);
+            }
+        });
+    }
+
+    /// Finding 10e: `display.json` sits next to the VM's disk and the VM's QEMU can write there. A delivery must not take its
+    /// target from it. Here the file names ANOTHER socket (an attacker's, or another domain's port); the delivery uses the
+    /// derived one, and refuses a link or a plain file at the derived place.
+    #[cfg(feature = "qemu")]
+    #[tokio::test]
+    async fn the_delivery_socket_is_derived_never_read_from_display_json() {
+        use std::os::unix::net::UnixListener;
+        let d = tempfile::tempdir().unwrap();
+        let disk = d.path().join("vm.qcow2");
+        let derived = crate::vm::display::DisplayRuntime::guest_tools_socket_path(&disk);
+        let evil = d.path().join("evil.sock");
+        let _evil_l = UnixListener::bind(&evil).unwrap();
+        let _real_l = UnixListener::bind(&derived).unwrap();
+        // what a compromised QEMU writes into its own state file
+        let mut rt = crate::vm::display::DisplayRuntime::plan(&disk, &Default::default()).unwrap();
+        rt.guest_tools_socket = Some(evil.clone());
+        rt.save(&disk).await.unwrap();
+        assert_eq!(
+            crate::vm::display::DisplayRuntime::load(&disk)
+                .await
+                .unwrap()
+                .guest_tools_socket,
+            Some(evil.clone()),
+            "the file does say that"
+        );
+        assert_eq!(
+            delivery_socket(&disk).unwrap(),
+            derived,
+            "and it is not believed"
+        );
+        // a link in place of the socket, and a plain file, are refused
+        std::fs::remove_file(&derived).unwrap();
+        std::os::unix::fs::symlink(&evil, &derived).unwrap();
+        assert!(delivery_socket(&disk).is_err());
+        std::fs::remove_file(&derived).unwrap();
+        std::fs::write(&derived, b"x").unwrap();
+        assert!(delivery_socket(&disk).is_err());
+        std::fs::remove_file(&derived).unwrap();
+        assert!(delivery_socket(&disk).is_err(), "no port at all");
+    }
+
+    /// The connection that asked goes away (its time is up, the guest hung up): the delivery is on a task of its own and
+    /// still ends with its audit line.
+    #[tokio::test]
+    async fn a_delivery_ends_with_its_audit_line_when_the_connection_that_asked_goes_away() {
+        let d = tempfile::tempdir().unwrap();
+        let started = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let gate = Arc::new(tokio::sync::Notify::new());
+        let b = policy_broker(
+            d.path(),
+            Slow {
+                started: started.clone(),
+                gate: gate.clone(),
+            },
+        );
+        let (mut g, h) = tokio::io::duplex(1 << 16);
+        let bb = b.clone();
+        let conn = tokio::spawn(async move { vsock::conn_io(h, bb, 10, 4102).await });
+        g.write_all(
+            b"{\"op\":\"url\",\"to\":\"personal\",\"size\":0,\"url\":\"https://example.org/\"}\n",
+        )
+        .await
+        .unwrap();
+        let t0 = std::time::Instant::now();
+        while started.load(std::sync::atomic::Ordering::SeqCst) < 1 {
+            assert!(t0.elapsed() < Duration::from_secs(5));
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        conn.abort();
+        let _ = conn.await;
+        gate.notify_waiters();
+        let t0 = std::time::Instant::now();
+        loop {
+            let ev = b.audit_log().read(100, 0).unwrap();
+            if ev.iter().any(|e| e.kind == "delivery") {
+                break;
+            }
+            assert!(
+                t0.elapsed() < Duration::from_secs(5),
+                "no delivery line: {ev:?}"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    /// The port is vetted at every attempt, by who listens on it: a socket that something else serves (a planted one, a
+    /// swapped one) is not spoken to, whatever the path says.
+    #[cfg(feature = "qemu")]
+    #[tokio::test]
+    async fn a_socket_served_by_another_process_is_not_spoken_to() {
+        use std::os::unix::net::UnixListener;
+        let d = tempfile::tempdir().unwrap();
+        let sock = d.path().join("x.sock");
+        let _l = UnixListener::bind(&sock).unwrap();
+        let hh = horcrux_guest_proto::HostHello::default();
+        let none = || Vec::<u32>::new();
+        let e = connect_vetted(&sock, &none, Duration::from_millis(200), hh.clone())
+            .await
+            .err()
+            .expect("refused");
+        assert!(e.contains("not served by the QEMU"), "{e}");
+        // the right process (here: this one) is spoken to (nobody answers the hello: no guest tools, not an error)
+        let me = || vec![std::process::id()];
+        assert!(
+            connect_vetted(&sock, &me, Duration::from_millis(200), hh.clone())
+                .await
+                .is_ok()
+        );
+        // and a link in the place of the socket is refused at every attempt
+        let link = d.path().join("l.sock");
+        std::os::unix::fs::symlink(&sock, &link).unwrap();
+        assert!(connect_vetted(&link, &me, Duration::from_millis(200), hh)
+            .await
+            .is_err());
     }
 }

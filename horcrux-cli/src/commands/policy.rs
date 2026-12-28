@@ -315,12 +315,30 @@ pub fn run(cmd: &PolicyCommands) -> Result<()> {
         PolicyCommands::Audit { count, verify } => {
             let a = AuditLog::new(&paths.audit);
             if *verify {
-                match a.verify() {
-                    Ok(n) => println!("audit chain intact ({n} entries)"),
-                    Err(l) => bail!("audit chain broken at line {l}"),
+                let r = a.verify_report();
+                if r.problems.is_empty() {
+                    println!(
+                        "audit log intact: {} entries, head #{}, anchor matches{}",
+                        r.lines,
+                        r.head_seq,
+                        if r.integrity_events > 0 {
+                            format!(" ({} integrity event(s) were recorded earlier: see `horcrux policy audit`)", r.integrity_events)
+                        } else {
+                            String::new()
+                        }
+                    );
+                } else {
+                    for p in &r.problems {
+                        eprintln!("audit problem: {p}");
+                    }
+                    bail!("audit log is not intact ({} problem(s))", r.problems.len());
                 }
             } else {
-                for e in a.read(*count, 0)? {
+                let (events, unreadable) = a.read_report(*count, 0)?;
+                if unreadable > 0 {
+                    eprintln!("warning: {unreadable} line(s) of the log cannot be read (run with --verify)");
+                }
+                for e in events {
                     println!(
                         "{} #{} {} {}->{} {} {} via {} {}",
                         e.ts, e.seq, e.kind, e.from, e.to, e.service, e.decision, e.via, e.detail

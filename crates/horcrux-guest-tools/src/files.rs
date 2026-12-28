@@ -42,10 +42,36 @@ struct Sending {
 struct Upload {
     file: File,
     part: PathBuf,
+    /// For files into the fixed Incoming folder: the folder as an open directory. Everything that follows (the part file,
+    /// the final name, the owner) is done relative to THIS handle, never by walking the path again.
+    dirfd: Option<dirfd::DirFd>,
     dir: PathBuf,
     name: String,
     size: u64,
     got: u64,
+}
+
+/// Remove a part file: relative to the open folder when there is one.
+fn remove_part(dirfd: &Option<dirfd::DirFd>, part: &Path) {
+    #[cfg(unix)]
+    if let Some(d) = dirfd {
+        if let Some(n) = part.file_name().and_then(|n| n.to_str()) {
+            d.unlink(n);
+        }
+        return;
+    }
+    let _ = dirfd;
+    let _ = std::fs::remove_file(part);
+}
+
+/// The free name in the folder: `name`, else `name (1).ext` ...
+fn free_in(dirfd: &Option<dirfd::DirFd>, dir: &Path, name: &str) -> String {
+    #[cfg(unix)]
+    if let Some(d) = dirfd {
+        return free_name_by(|n| d.exists(n), name);
+    }
+    let _ = dirfd;
+    free_name(dir, name)
 }
 
 pub struct Files {
@@ -82,50 +108,220 @@ fn domain_slug(s: &str) -> bool {
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'-')
 }
 
+/// Directory handles for the Incoming folder (Unix). The agent runs as root and the folder belongs to the user, who can
+/// rename and replace anything inside their home at any moment. A path that is checked and then used again can be swapped
+/// in between (a parent folder replaced by a link to `/etc`): so each folder is opened with `openat(O_NOFOLLOW)` from the
+/// one before, its owner and mode are read from the OPEN handle, and the part file, the final name and the owner are
+/// set relative to that handle. A swap after the open changes nothing about where the bytes go.
+#[cfg(unix)]
+mod dirfd {
+    use std::ffi::CString;
+    use std::fs::File;
+    use std::io;
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    use std::path::Path;
+
+    pub struct DirFd(OwnedFd);
+
+    fn c(name: &str) -> io::Result<CString> {
+        CString::new(name).map_err(|_| io::Error::other("name with a NUL"))
+    }
+    fn cvt(r: libc::c_int) -> io::Result<libc::c_int> {
+        if r < 0 {
+            Err(io::Error::last_os_error())
+        } else {
+            Ok(r)
+        }
+    }
+
+    impl DirFd {
+        /// The file root itself (a canonical path the agent chose, not something the user names).
+        pub fn open_root(p: &Path) -> io::Result<DirFd> {
+            use std::os::unix::ffi::OsStrExt;
+            let p = CString::new(p.as_os_str().as_bytes())
+                .map_err(|_| io::Error::other("path with a NUL"))?;
+            let fd = cvt(unsafe {
+                libc::open(
+                    p.as_ptr(),
+                    libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+                )
+            })?;
+            Ok(DirFd(unsafe { OwnedFd::from_raw_fd(fd) }))
+        }
+
+        fn open_child(&self, name: &CString) -> io::Result<OwnedFd> {
+            let fd = cvt(unsafe {
+                libc::openat(
+                    self.0.as_raw_fd(),
+                    name.as_ptr(),
+                    libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+                )
+            })?;
+            Ok(unsafe { OwnedFd::from_raw_fd(fd) })
+        }
+
+        /// The sub folder `name`, made (mode 0700, given to `owner`) when it does not exist. Never through a link. An
+        /// existing or new folder must belong to `owner` and be closed to group and others, judged on the open handle.
+        pub fn child(&self, name: &str, owner: Option<(u32, u32)>) -> Result<DirFd, String> {
+            let cn = c(name).map_err(|e| e.to_string())?;
+            let fd = match self.open_child(&cn) {
+                Ok(fd) => fd,
+                Err(e) if e.raw_os_error() == Some(libc::ENOENT) => {
+                    cvt(unsafe { libc::mkdirat(self.0.as_raw_fd(), cn.as_ptr(), 0o700) })
+                        .map_err(|e| e.to_string())?;
+                    let fd = self
+                        .open_child(&cn)
+                        .map_err(|_| format!("{name} was replaced while it was made"))?;
+                    if let Some((u, g)) = owner {
+                        cvt(unsafe { libc::fchown(fd.as_raw_fd(), u, g) })
+                            .map_err(|e| e.to_string())?;
+                    }
+                    fd
+                }
+                // O_NOFOLLOW on a link, or O_DIRECTORY on a file
+                Err(e) if matches!(e.raw_os_error(), Some(libc::ELOOP) | Some(libc::ENOTDIR)) => {
+                    return Err(format!("{name} exists and is not a folder"))
+                }
+                Err(e) => return Err(e.to_string()),
+            };
+            let mut st: libc::stat = unsafe { std::mem::zeroed() };
+            cvt(unsafe { libc::fstat(fd.as_raw_fd(), &mut st) }).map_err(|e| e.to_string())?;
+            if let Some((u, _)) = owner {
+                if st.st_uid != u || st.st_mode & 0o022 != 0 {
+                    return Err(format!("{name} exists but is not private to the user"));
+                }
+            }
+            Ok(DirFd(fd))
+        }
+
+        /// A new file, mode 0600, that must not exist yet and is not opened through a link.
+        pub fn create_new(&self, name: &str) -> io::Result<File> {
+            let cn = c(name)?;
+            let fd = cvt(unsafe {
+                libc::openat(
+                    self.0.as_raw_fd(),
+                    cn.as_ptr(),
+                    libc::O_WRONLY
+                        | libc::O_CREAT
+                        | libc::O_EXCL
+                        | libc::O_NOFOLLOW
+                        | libc::O_CLOEXEC,
+                    0o600 as libc::c_uint,
+                )
+            })?;
+            Ok(unsafe { File::from_raw_fd(fd) })
+        }
+
+        /// Is there an entry of this name (a link counts, not what it points to)?
+        pub fn exists(&self, name: &str) -> bool {
+            let Ok(cn) = c(name) else { return true };
+            let mut st: libc::stat = unsafe { std::mem::zeroed() };
+            unsafe {
+                libc::fstatat(
+                    self.0.as_raw_fd(),
+                    cn.as_ptr(),
+                    &mut st,
+                    libc::AT_SYMLINK_NOFOLLOW,
+                ) == 0
+            }
+        }
+
+        /// A second name for `from`; fails when `to` exists. A link `from` is linked as it is, not followed.
+        pub fn link(&self, from: &str, to: &str) -> io::Result<()> {
+            let (f, t) = (c(from)?, c(to)?);
+            cvt(unsafe {
+                libc::linkat(
+                    self.0.as_raw_fd(),
+                    f.as_ptr(),
+                    self.0.as_raw_fd(),
+                    t.as_ptr(),
+                    0,
+                )
+            })
+            .map(|_| ())
+        }
+
+        /// Rename without replacing: fails when `to` exists (RENAME_NOREPLACE is not everywhere, so check, then rename; the
+        /// folder is private to the user and the agent, and `link` is the way that really never replaces).
+        pub fn rename(&self, from: &str, to: &str) -> io::Result<()> {
+            if self.exists(to) {
+                return Err(io::Error::from(io::ErrorKind::AlreadyExists));
+            }
+            let (f, t) = (c(from)?, c(to)?);
+            cvt(unsafe {
+                libc::renameat(
+                    self.0.as_raw_fd(),
+                    f.as_ptr(),
+                    self.0.as_raw_fd(),
+                    t.as_ptr(),
+                )
+            })
+            .map(|_| ())
+        }
+
+        pub fn unlink(&self, name: &str) {
+            if let Ok(n) = c(name) {
+                unsafe { libc::unlinkat(self.0.as_raw_fd(), n.as_ptr(), 0) };
+            }
+        }
+
+        /// Hand an OPEN file to the user (by its handle: no name that could be swapped for a link is involved).
+        pub fn chown_file(f: &File, owner: Option<(u32, u32)>) -> io::Result<()> {
+            match owner {
+                Some((u, g)) => cvt(unsafe { libc::fchown(f.as_raw_fd(), u, g) }).map(|_| ()),
+                None => Ok(()),
+            }
+        }
+    }
+}
+
+#[cfg(not(unix))]
+mod dirfd {
+    /// Windows has no equivalent used here: the path-based code below stays.
+    pub struct DirFd;
+}
+
 /// The fixed folder for files that another domain was allowed to send: `<file root>/Incoming/<source domain>/`. Made on first use
-/// (mode 0700, owned like the file root); an existing entry of that name must be a real directory, never a link.
-fn incoming_dir(root: &Root, source: &str) -> Result<PathBuf, String> {
+/// (mode 0700, owned like the file root); an existing entry of that name must be a real directory, never a link, owned by the
+/// user and closed to others. Returns the folder as an OPEN handle (Unix) and its path (for the answer only).
+fn open_incoming(root: &Root, source: &str) -> Result<(Option<dirfd::DirFd>, PathBuf), String> {
     if !domain_slug(source) {
         return Err("the sending domain's name is not valid".into());
     }
-    let mut p = root.dir.canonicalize().map_err(|e| e.to_string())?;
-    for part in ["Incoming", source] {
-        p.push(part);
-        match std::fs::symlink_metadata(&p) {
-            Ok(m) if m.file_type().is_dir() => {
-                // an existing folder must belong to the file root's owner and be closed to others (nobody else may have
-                // put something there to swap against)
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::MetadataExt;
-                    if let Some((u, _)) = root.owner {
-                        if m.uid() != u || m.mode() & 0o022 != 0 {
-                            return Err(format!("{part} exists but is not private to the user"));
-                        }
-                    }
-                }
-            }
-            Ok(_) => return Err(format!("{part} exists and is not a folder")),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::DirBuilderExt;
-                    std::fs::DirBuilder::new()
-                        .mode(0o700)
-                        .create(&p)
-                        .map_err(|e| e.to_string())?;
-                }
-                #[cfg(not(unix))]
-                std::fs::create_dir(&p).map_err(|e| e.to_string())?;
-                give(&p, root.owner);
-            }
-            Err(e) => return Err(e.to_string()),
-        }
+    let base = root.dir.canonicalize().map_err(|e| e.to_string())?;
+    let path = base.join("Incoming").join(source);
+    #[cfg(unix)]
+    {
+        let r = dirfd::DirFd::open_root(&base).map_err(|e| e.to_string())?;
+        let d = r.child("Incoming", root.owner)?.child(source, root.owner)?;
+        Ok((Some(d), path))
     }
-    Ok(p)
+    #[cfg(not(unix))]
+    {
+        let mut p = base;
+        for part in ["Incoming", source] {
+            p.push(part);
+            match std::fs::symlink_metadata(&p) {
+                Ok(m) if m.file_type().is_dir() => {}
+                Ok(_) => return Err(format!("{part} exists and is not a folder")),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    std::fs::create_dir(&p).map_err(|e| e.to_string())?;
+                }
+                Err(e) => return Err(e.to_string()),
+            }
+        }
+        Ok((None, path))
+    }
 }
 
-/// A new file only the owner can read or write, never executable.
+/// The path of the folder, made as above (tests and callers that only need the path).
+#[cfg(test)]
+fn incoming_dir(root: &Root, source: &str) -> Result<PathBuf, String> {
+    open_incoming(root, source).map(|(_, p)| p)
+}
+
+/// A new file only the owner can read or write, never executable (the Unix agent uses `DirFd::create_new` for the same).
+#[cfg(not(unix))]
 fn create_private(p: &Path) -> std::io::Result<File> {
     let mut o = std::fs::OpenOptions::new();
     o.write(true).create_new(true);
@@ -140,7 +336,12 @@ fn create_private(p: &Path) -> std::io::Result<File> {
 /// `name`, else `name (1).ext`, `name (2).ext`, ... whichever does not
 /// exist in `dir`.
 pub fn free_name(dir: &Path, name: &str) -> String {
-    if !dir.join(name).exists() {
+    free_name_by(|n| dir.join(n).exists(), name)
+}
+
+/// `free_name` for any way of asking whether a name is taken.
+fn free_name_by(taken: impl Fn(&str) -> bool, name: &str) -> String {
+    if !taken(name) {
         return name.to_string();
     }
     let (stem, ext) = match name.rfind('.') {
@@ -149,7 +350,7 @@ pub fn free_name(dir: &Path, name: &str) -> String {
     };
     (1..)
         .map(|n| format!("{stem} ({n}){ext}"))
-        .find(|c| !dir.join(c).exists())
+        .find(|c| !taken(c))
         .unwrap_or_else(|| name.to_string())
 }
 
@@ -284,7 +485,7 @@ impl Files {
         self.print_allowed.store(false, Ordering::Relaxed);
         for (_, u) in self.uploads.drain() {
             drop(u.file);
-            let _ = std::fs::remove_file(&u.part);
+            remove_part(&u.dirfd, &u.part);
         }
         if let Ok(mut m) = self.sending.lock() {
             for (_, s) in m.drain() {
@@ -352,7 +553,7 @@ impl Files {
                 if let Some(e) = err {
                     let u = self.uploads.remove(&d.id).unwrap();
                     drop(u.file);
-                    let _ = std::fs::remove_file(&u.part);
+                    remove_part(&u.dirfd, &u.part);
                     Self::refuse(out, d.id, e);
                     return true;
                 }
@@ -389,7 +590,7 @@ impl Files {
             Msg::FileCancel(id) => {
                 if let Some(u) = self.uploads.remove(&id) {
                     drop(u.file);
-                    let _ = std::fs::remove_file(&u.part);
+                    remove_part(&u.dirfd, &u.part);
                 }
                 let s = self.sending.lock().ok().and_then(|mut m| m.remove(&id));
                 if let Some(s) = s {
@@ -419,18 +620,44 @@ impl Files {
             return Self::refuse(out, o.id, "the file is larger than the node allows");
         }
         let incoming = o.kind == "incoming";
-        let dir = if incoming {
-            match incoming_dir(&root, &o.path) {
+        let (dirfd, dir) = if incoming {
+            match open_incoming(&root, &o.path) {
                 Ok(d) => d,
                 Err(e) => return Self::refuse(out, o.id, e),
             }
         } else {
             match resolve(&root.dir, &o.path).filter(|d| d.is_dir()) {
-                Some(d) => d,
+                Some(d) => (None, d),
                 None => return Self::refuse(out, o.id, "no such folder"),
             }
         };
-        let part = dir.join(part_name(&format!("{}-{}", o.id, o.name)));
+        // a short name of ours (a long file name plus the suffix would not fit in a file name, and a name made of the sender's
+        // text has no business on disk before the file is complete)
+        let part_leaf = if incoming {
+            // unique per attempt: a part file left behind by a crash must not block the next upload from this domain
+            let n = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0);
+            part_name(&format!("{}-{:x}-{}", o.id, n, std::process::id()))
+        } else {
+            part_name(&format!("{}-{}", o.id, o.name))
+        };
+        let part = dir.join(&part_leaf);
+        #[cfg(unix)]
+        let created = match (&dirfd, incoming) {
+            // given to the user through the open handle right away: the final link needs no chown by name
+            (Some(d), _) => d.create_new(&part_leaf).and_then(|f| {
+                if let Err(e) = dirfd::DirFd::chown_file(&f, root.owner) {
+                    d.unlink(&part_leaf);
+                    return Err(e);
+                }
+                Ok(f)
+            }),
+            (None, true) => Err(std::io::Error::other("no folder handle")),
+            (None, false) => File::create(&part),
+        };
+        #[cfg(not(unix))]
         let created = if incoming {
             create_private(&part)
         } else {
@@ -443,6 +670,7 @@ impl Files {
         let u = Upload {
             file,
             part,
+            dirfd,
             dir,
             name: o.name,
             size: o.size,
@@ -462,26 +690,49 @@ impl Files {
     fn finish_upload(&mut self, id: u32, mut u: Upload, out: &Out) {
         let r = u.file.flush().and_then(|_| u.file.sync_all());
         drop(u.file);
-        let mut name = free_name(&u.dir, &u.name);
+        let mut name = free_in(&u.dirfd, &u.dir, &u.name);
         let mut dst = u.dir.join(&name);
-        // never over a file that showed up since free_name looked: link (fails when the name exists), then drop the part
+        let part_leaf = u
+            .part
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("")
+            .to_string();
+        // never over a file that showed up since the name was looked at: link (fails when the name exists), then drop the part
         let mut r = r;
         let mut placed = false;
         if r.is_ok() {
             for _ in 0..32 {
-                match std::fs::hard_link(&u.part, &dst) {
+                #[cfg(unix)]
+                let linked = match &u.dirfd {
+                    Some(d) => d.link(&part_leaf, &name),
+                    None => std::fs::hard_link(&u.part, &dst),
+                };
+                #[cfg(not(unix))]
+                let linked = std::fs::hard_link(&u.part, &dst);
+                match linked {
                     Ok(()) => {
-                        let _ = std::fs::remove_file(&u.part);
+                        remove_part(&u.dirfd, &u.part);
                         placed = true;
                         break;
                     }
                     Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                        name = free_name(&u.dir, &u.name);
+                        name = free_in(&u.dirfd, &u.dir, &u.name);
                         dst = u.dir.join(&name);
                     }
                     // a file system without hard links: the plain rename
                     Err(_) => {
-                        r = std::fs::rename(&u.part, &dst);
+                        #[cfg(unix)]
+                        {
+                            r = match &u.dirfd {
+                                Some(d) => d.rename(&part_leaf, &name),
+                                None => std::fs::rename(&u.part, &dst),
+                            };
+                        }
+                        #[cfg(not(unix))]
+                        {
+                            r = std::fs::rename(&u.part, &dst);
+                        }
                         placed = true;
                         break;
                     }
@@ -492,11 +743,14 @@ impl Files {
             }
         }
         if let Err(e) = r {
-            let _ = std::fs::remove_file(&u.part);
+            remove_part(&u.dirfd, &u.part);
             return Self::refuse(out, id, e.to_string());
         }
         let owner = self.root.as_ref().and_then(|r| r.owner);
-        give(&dst, owner);
+        // an Incoming file was given to the user while it was a part file (by handle); the other kind is given by name, as before
+        if u.dirfd.is_none() {
+            give(&dst, owner);
+        }
         let rel = self
             .root
             .as_ref()
@@ -1108,11 +1362,176 @@ mod tests {
         assert!(incoming_dir(&root, "open").is_err());
         // files are created private and never over an existing one
         let f = d.join("a.bin");
-        drop(create_private(&f).unwrap());
+        let (fd, _) = open_incoming(&root, "work").unwrap();
+        let fd = fd.unwrap();
+        drop(fd.create_new("a.bin").unwrap());
         assert_eq!(
             std::fs::metadata(&f).unwrap().permissions().mode() & 0o777,
             0o600
         );
-        assert!(create_private(&f).is_err());
+        assert!(fd.create_new("a.bin").is_err());
+    }
+
+    /// The folder is open: whatever the user does to its parents afterwards (the agent runs as root, the user owns the home)
+    /// changes nothing about where the part file is made.
+    #[cfg(unix)]
+    #[test]
+    fn a_parent_swapped_for_a_link_after_the_open_changes_nothing() {
+        use std::os::unix::fs::MetadataExt;
+        let home = tmp("race-after-open");
+        let outside = tmp("race-after-open-out");
+        let me = std::fs::metadata(&home).unwrap();
+        let root = Root {
+            dir: home.clone(),
+            owner: Some((me.uid(), me.gid())),
+        };
+        let (fd, _) = open_incoming(&root, "work").unwrap();
+        let fd = fd.unwrap();
+        std::fs::rename(home.join("Incoming"), home.join("Incoming.moved")).unwrap();
+        std::os::unix::fs::symlink(&outside, home.join("Incoming")).unwrap();
+        drop(fd.create_new(".x.hxpart").unwrap());
+        assert!(home.join("Incoming.moved/work/.x.hxpart").exists());
+        assert_eq!(
+            std::fs::read_dir(&outside).unwrap().count(),
+            0,
+            "nothing was made behind the link"
+        );
+        // and the link in place of the folder is refused when it is opened later
+        assert!(open_incoming(&root, "work").is_err());
+        let _ = std::fs::remove_dir_all(home);
+        let _ = std::fs::remove_dir_all(outside);
+    }
+
+    /// A guest user who swaps `Incoming` for a link to somewhere else as fast as they can, while files arrive: nothing may
+    /// ever be written outside the folder.
+    #[cfg(unix)]
+    #[test]
+    fn uploads_never_land_behind_a_parent_that_is_swapped_for_a_link() {
+        use std::os::unix::fs::MetadataExt;
+        use std::sync::atomic::AtomicBool;
+        let home = tmp("race-stress");
+        let outside = tmp("race-stress-out");
+        std::fs::create_dir_all(outside.join("work")).unwrap();
+        let me = std::fs::metadata(&home).unwrap();
+        let root = Root {
+            dir: home.clone(),
+            owner: Some((me.uid(), me.gid())),
+        };
+        incoming_dir(&root, "work").unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let swapper = {
+            let (stop, home, outside) = (stop.clone(), home.clone(), outside.clone());
+            std::thread::spawn(move || {
+                while !stop.load(Ordering::Relaxed) {
+                    if std::fs::rename(home.join("Incoming"), home.join("I2")).is_ok() {
+                        let _ = std::os::unix::fs::symlink(&outside, home.join("Incoming"));
+                        std::thread::yield_now();
+                        let _ = std::fs::remove_file(home.join("Incoming"));
+                        let _ = std::fs::rename(home.join("I2"), home.join("Incoming"));
+                    }
+                }
+            })
+        };
+        let (tx, rx) = mpsc::sync_channel::<Msg>(1024);
+        let mut f = Files::new(Some(root), None, 2000, 100);
+        f.host_hello(&hh(true), &tx);
+        let mut stored = 0u32;
+        for i in 0..1500u32 {
+            f.handle(
+                Msg::FileOpen(FileOpen {
+                    id: i + 1,
+                    kind: "incoming".into(),
+                    path: "work".into(),
+                    name: format!("f{i}.bin"),
+                    size: 4,
+                    ..Default::default()
+                }),
+                &tx,
+            );
+            while rx.try_recv().is_ok() {}
+            f.handle(
+                Msg::FileData(proto::FileData {
+                    id: i + 1,
+                    offset: 0,
+                    data: b"data".to_vec(),
+                }),
+                &tx,
+            );
+            while let Ok(m) = rx.try_recv() {
+                if matches!(m, Msg::FileStatus(ref s) if s.done && s.error.is_none()) {
+                    stored += 1;
+                }
+            }
+        }
+        // the test means something only when uploads did go through while the folder was being swapped
+        assert!(
+            stored > 0,
+            "no upload was ever stored: the race was not exercised"
+        );
+        stop.store(true, Ordering::Relaxed);
+        swapper.join().unwrap();
+        let leaked: Vec<_> = std::fs::read_dir(outside.join("work"))
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name())
+            .collect();
+        assert!(
+            leaked.is_empty(),
+            "files written behind the link: {leaked:?}"
+        );
+        let _ = std::fs::remove_dir_all(home);
+        let _ = std::fs::remove_dir_all(outside);
+    }
+
+    /// A 250-character name (the part file of the old scheme, `.<id>-<name>.hxpart`, did not fit in a file name) and the
+    /// folder's owner: the file arrives, belongs to the user, is private, and no part file is left.
+    #[cfg(unix)]
+    #[test]
+    fn a_long_name_arrives_owned_by_the_user_and_leaves_no_part_file() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let home = tmp("long-name");
+        let me = std::fs::metadata(&home).unwrap();
+        let root = Root {
+            dir: home.clone(),
+            owner: Some((me.uid(), me.gid())),
+        };
+        let (tx, rx) = mpsc::sync_channel::<Msg>(64);
+        let mut f = Files::new(Some(root), None, 2000, 100);
+        f.host_hello(&hh(true), &tx);
+        let name = format!("{}.txt", "n".repeat(250));
+        f.handle(
+            Msg::FileOpen(FileOpen {
+                id: 1,
+                kind: "incoming".into(),
+                path: "work".into(),
+                name: name.clone(),
+                size: 4,
+                ..Default::default()
+            }),
+            &tx,
+        );
+        f.handle(
+            Msg::FileData(proto::FileData {
+                id: 1,
+                offset: 0,
+                data: b"data".to_vec(),
+            }),
+            &tx,
+        );
+        let mut done = false;
+        while let Ok(m) = rx.try_recv() {
+            if let Msg::FileStatus(s) = m {
+                assert!(s.error.is_none(), "{:?}", s.error);
+                done |= s.done;
+            }
+        }
+        assert!(done);
+        let dir = home.join("Incoming/work");
+        let entries: Vec<_> = std::fs::read_dir(&dir).unwrap().flatten().collect();
+        assert_eq!(entries.len(), 1, "only the file, no part file");
+        let m = entries[0].metadata().unwrap();
+        assert_eq!(m.uid(), me.uid());
+        assert_eq!(m.permissions().mode() & 0o777, 0o600);
+        let _ = std::fs::remove_dir_all(home);
     }
 }

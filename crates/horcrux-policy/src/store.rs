@@ -23,6 +23,42 @@ pub trait Nft {
     fn stamp(&self) -> Result<Option<String>, String> {
         Err("this kernel interface cannot be read back".into())
     }
+    /// The whole table as the kernel has it now, written the same way every time (counters removed): to tell a table that
+    /// still carries our stamp but had a rule edited, deleted or added in place from the one we loaded. `None` = no such
+    /// table. The default is the stamp (an implementation that cannot list cannot see a single edited rule).
+    fn listing(&self) -> Result<Option<String>, String> {
+        self.stamp()
+    }
+}
+
+/// `nft list table` output without what changes on its own (packet and byte counters), comments of nft and blank lines.
+pub fn normalise_listing(text: &str) -> String {
+    let mut out = String::new();
+    for l in text.lines() {
+        let l = l.trim();
+        if l.is_empty() || l.starts_with('#') {
+            continue;
+        }
+        let mut w: Vec<&str> = vec![];
+        let mut it = l.split_whitespace().peekable();
+        while let Some(t) = it.next() {
+            // `counter packets 12 bytes 345`
+            if t == "counter" && it.peek() == Some(&"packets") {
+                it.next();
+                it.next();
+                if it.peek() == Some(&"bytes") {
+                    it.next();
+                    it.next();
+                }
+                w.push("counter");
+                continue;
+            }
+            w.push(t);
+        }
+        out.push_str(&w.join(" "));
+        out.push('\n');
+    }
+    out
 }
 
 pub struct RealNft;
@@ -91,6 +127,25 @@ impl Nft for RealNft {
             return Ok(None);
         }
         Ok(stamp_in(&text))
+    }
+    fn listing(&self) -> Result<Option<String>, String> {
+        let t = crate::compile::TABLE;
+        let out = Command::new("nft")
+            .args(["list", "table", "bridge", t])
+            .stdin(Stdio::null())
+            .output()
+            .map_err(|e| format!("cannot run nft: {e}"))?;
+        if !out.status.success() {
+            let err = String::from_utf8_lossy(&out.stderr);
+            return if err.contains("No such file") {
+                Ok(None)
+            } else {
+                Err(err.trim().chars().take(500).collect())
+            };
+        }
+        Ok(Some(normalise_listing(&String::from_utf8_lossy(
+            &out.stdout,
+        ))))
     }
     fn remove(&self) -> Result<(), String> {
         let t = crate::compile::TABLE;
@@ -194,6 +249,38 @@ impl<N: Nft> Store<N> {
     fn hist(&self) -> PathBuf {
         self.dir.join("history")
     }
+    fn kernel_path(&self) -> PathBuf {
+        self.dir.join("kernel.listing")
+    }
+
+    /// Which version of the active policy file is in force: changes whenever any process applies, undoes or re-applies one.
+    /// One small file is read; a broker that holds rules from another version compiles the active file again.
+    pub fn generation(&self) -> String {
+        match std::fs::read(self.meta_path()) {
+            Ok(b) => hex::encode(Sha256::digest(&b)),
+            Err(_) => "none".into(),
+        }
+    }
+
+    /// After a successful load: remember what the kernel shows for the table, so a later look can tell an edited rule from
+    /// the one we loaded. (A file in the state dir: the CLI loads rules too, and the manager must know what it loaded.)
+    fn remember_kernel(&self, stamp: &str) {
+        if let Ok(Some(l)) = self.nft.listing() {
+            let _ = write_atomic(&self.kernel_path(), &format!("{stamp} {}\n", sha(&l)));
+        }
+    }
+
+    /// Does the kernel's table still read exactly as it did right after we loaded `stamp`?
+    fn kernel_unedited(&self, stamp: &str) -> bool {
+        let Ok(t) = std::fs::read_to_string(self.kernel_path()) else {
+            return false; // never recorded: load once more (same content) and record
+        };
+        let mut w = t.split_whitespace();
+        let (Some(s), Some(h)) = (w.next(), w.next()) else {
+            return false;
+        };
+        s == stamp && matches!(self.nft.listing(), Ok(Some(l)) if sha(&l) == h)
+    }
 
     /// The active policy text (empty policy when none was ever applied: default deny).
     pub fn active_text(&self) -> String {
@@ -253,9 +340,13 @@ impl<N: Nft> Store<N> {
         expect_sha: Option<&str>,
         who: &str,
     ) -> Result<Preview, ApplyError> {
+        let _lock = self
+            .lock()
+            .map_err(|e| ApplyError::Failed(format!("cannot take the policy lock: {e}")))?;
         self.install("apply", text, domains, confirmed, expect_sha, who)
     }
 
+    /// The caller holds the `apply.lock` (one lock for the whole read-decide-write, `undo` included).
     fn install(
         &self,
         kind: &str,
@@ -265,9 +356,6 @@ impl<N: Nft> Store<N> {
         expect_sha: Option<&str>,
         who: &str,
     ) -> Result<Preview, ApplyError> {
-        let _lock = self
-            .lock()
-            .map_err(|e| ApplyError::Failed(format!("cannot take the policy lock: {e}")))?;
         let refuse = |why: &str, detail: String| {
             let _ = self.audit.append(
                 "refused",
@@ -322,14 +410,32 @@ impl<N: Nft> Store<N> {
             refuse("nft check", e.clone());
             return Err(ApplyError::Failed(format!("nft refused the ruleset: {e}")));
         }
+        // written down BEFORE the kernel changes: a policy change that cannot be recorded is not made
+        if let Err(e) = self.audit.append(
+            "applying",
+            who,
+            "",
+            "policy",
+            "pending",
+            "user",
+            &format!("{kind} sha256={}", &sha(text)[..16]),
+        ) {
+            return Err(ApplyError::Failed(format!(
+                "the audit log cannot be written ({e}); the policy was not changed"
+            )));
+        }
         if let Err(e) = self.nft.apply(&new.nft) {
             refuse("nft apply", e.clone());
             return Err(ApplyError::Failed(format!(
                 "nft apply failed (old rules stay): {e}"
             )));
         }
+        if let Some(st) = stamp_in(&new.nft) {
+            self.remember_kernel(&st);
+        }
         // persist; on failure put the old ruleset back so disk and kernel agree
         let version = self.meta().map(|m| m.version + 1).unwrap_or(1);
+        let old_text = std::fs::read_to_string(self.active_path()).ok();
         let persist = || -> std::io::Result<()> {
             std::fs::create_dir_all(self.hist())?;
             write_atomic(&self.hist().join(format!("{version:06}.toml")), text)?;
@@ -342,7 +448,21 @@ impl<N: Nft> Store<N> {
             write_atomic(&self.meta_path(), &serde_json::to_string(&m).unwrap())
         };
         if let Err(e) = persist() {
+            // disk must say what the kernel will say: the old active file comes back and the half-written history file goes
+            // (else the watchdog, which enforces the file, would load the policy we just refused)
+            let _ = std::fs::remove_file(self.hist().join(format!("{version:06}.toml")));
+            match &old_text {
+                Some(t) => {
+                    let _ = write_atomic(&self.active_path(), t);
+                }
+                None => {
+                    let _ = std::fs::remove_file(self.active_path());
+                }
+            }
             let _ = self.nft.apply(&old.nft);
+            if let Some(st) = stamp_in(&old.nft) {
+                self.remember_kernel(&st);
+            }
             refuse("persist", e.to_string());
             return Err(ApplyError::Failed(format!(
                 "could not save the policy ({e}); the old rules were put back"
@@ -382,6 +502,9 @@ impl<N: Nft> Store<N> {
             .map_err(ApplyError::Refused)?;
         self.nft.check(&c.nft).map_err(ApplyError::Failed)?;
         self.nft.apply(&c.nft).map_err(ApplyError::Failed)?;
+        if let Some(st) = stamp_in(&c.nft) {
+            self.remember_kernel(&st);
+        }
         let _ = self.audit.append(
             "reapply",
             "host",
@@ -426,12 +549,18 @@ impl<N: Nft> Store<N> {
         let (c, stale) = self.effective(domains);
         let want =
             stamp_in(&c.nft).ok_or_else(|| ApplyError::Failed("no stamp in ruleset".into()))?;
+        let mut edited = false;
         match self.nft.stamp() {
             Ok(Some(have)) if have == want => {
-                return Ok(match stale {
-                    Some(w) => Ensured::DefaultDeny(w),
-                    None => Ensured::Unchanged,
-                })
+                if self.kernel_unedited(&want) {
+                    return Ok(match stale {
+                        Some(w) => Ensured::DefaultDeny(w),
+                        None => Ensured::Unchanged,
+                    });
+                }
+                // the stamp chain is ours but the table does not read as we loaded it (or we never recorded how it reads):
+                // a rule was edited, deleted or added in place. Load our rules again, over whatever is there.
+                edited = self.kernel_path().exists();
             }
             Ok(_) => {}
             Err(e) => {
@@ -442,6 +571,18 @@ impl<N: Nft> Store<N> {
         }
         self.nft.check(&c.nft).map_err(ApplyError::Failed)?;
         self.nft.apply(&c.nft).map_err(ApplyError::Failed)?;
+        self.remember_kernel(&want);
+        if edited {
+            let _ = self.audit.append(
+                "kernel-edited",
+                "host",
+                "",
+                "policy",
+                "repaired",
+                "policy",
+                "a rule of the policy table was changed in the kernel (not by the policy engine); our rules were loaded again",
+            );
+        }
         let _ = self.audit.append(
             "reapply",
             "host",
@@ -469,7 +610,7 @@ impl<N: Nft> Store<N> {
     pub fn enforced(&self, domains: &[DomainView]) -> Result<bool, String> {
         let (c, _) = self.effective(domains);
         let want = stamp_in(&c.nft).ok_or("no stamp in ruleset")?;
-        Ok(self.nft.stamp()?.as_deref() == Some(want.as_str()))
+        Ok(self.nft.stamp()?.as_deref() == Some(want.as_str()) && self.kernel_unedited(&want))
     }
 
     /// Go back to the previous version (the one before the active). The undo itself is a new version, so it can be undone.
@@ -479,6 +620,9 @@ impl<N: Nft> Store<N> {
         confirmed: bool,
         who: &str,
     ) -> Result<Preview, ApplyError> {
+        let _lock = self
+            .lock()
+            .map_err(|e| ApplyError::Failed(format!("cannot take the policy lock: {e}")))?;
         let Some(m) = self.meta() else {
             return Err(ApplyError::NothingToUndo);
         };

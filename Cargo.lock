@@ -3712,6 +3712,7 @@ name = "horcrux-policy"
 version = "0.2.0-dev"
 dependencies = [
  "hex",
+ "hmac 0.12.1",
  "libc",
  "serde",
  "serde_json",
