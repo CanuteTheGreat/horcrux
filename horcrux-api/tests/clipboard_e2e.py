@@ -398,7 +398,29 @@ def native(vm, user, answers, extra, actions=(), timeout=300):
 # a realistic user logs in with their own name: the headless client asks for the realm through the user's login (pam users are the same name)
 T = tag()
 n_no = f"nat-no-{T}"
-rep = native(WID, "owner", "deny", ["--clip-wait", "25", "--hold-secs", "8"], [(14, lambda: set_clip("work", n_no))])
+SNAP = f"{OUT}/native-window-{T}.ppm"
+rep = native(WID, "owner", "deny", ["--clip-wait", "25", "--hold-secs", "8", "--window-snapshot", SNAP, "--window-size", "1280x800"], [(14, lambda: set_clip("work", n_no))])
+
+
+def ppm(path):
+    d = open(path, "rb").read()
+    m = re.match(rb"P6\n(\d+) (\d+)\n255\n", d)
+    w, h = int(m.group(1)), int(m.group(2))
+    body = d[m.end():]
+    return w, h, (lambda x, y: tuple(body[3 * (y * w + x):3 * (y * w + x) + 3]))
+
+
+# the WINDOW as the real native client draws it for this session: label bar and frame strips in the domain's colour (blue), the guest's picture inside
+w_, h_, px = ppm(SNAP)
+BLUE = (0x15, 0x65, 0xC0)
+edge = [(0, 0), (w_ // 2, 0), (w_ - 1, 0), (0, h_ // 2), (w_ - 1, h_ // 2), (0, h_ - 1), (w_ // 2, h_ - 1), (w_ - 1, h_ - 1), (4, h_ // 2), (w_ - 5, h_ // 2), (w_ // 2, h_ - 5)]
+bad = [(e, px(*e)) for e in edge if px(*e) != BLUE]
+check(not bad, f"native: the window's bar and all four frame strips are the signed blue ({bad})")
+bar_white = sum(1 for x in range(0, w_, 2) for y in range(0, 22) if px(x, y) == (255, 255, 255))
+check(bar_white > 40, f"native: the bar carries text in the foreground colour ({bar_white} text pixels)")
+inside = {px(x, y) for x in range(40, w_ - 40, 37) for y in range(60, h_ - 40, 29)}
+check(len(inside) > 1 or inside != {BLUE}, "native: the picture area shows the guest, not the frame colour")
+print("PROOF native_frame_linux_real_session true", flush=True)
 check((rep.get("frame") or {}).get("line") == "WORK | blue | work", f"native: the client's frame record for the domain VM is {(rep.get('frame') or {}).get('line')!r}")
 check(len(rep.get("asks", [])) == 1 and rep["asks"][0]["dir"] == "out" and rep["asks"][0]["kind"] == "clipboard", f"native: the viewer is asked once ({rep.get('asks')})")
 check((rep.get("sync") or {}).get("clip_received") in ([], None) and not rep.get("clips"), f"native: ANSWER NO -> nothing arrived ({rep.get('clips')})")
