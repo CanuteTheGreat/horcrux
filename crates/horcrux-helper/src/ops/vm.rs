@@ -105,14 +105,21 @@ fn path_values(arg: &str) -> Vec<String> {
     out
 }
 
+/// The real file behind `binary` when it is one of the policy's QEMU binaries: both sides are resolved first (`/bin/qemu-...` and
+/// `/usr/bin/qemu-...` are one file on a merged-/usr system), and the caller executes the resolved path that was checked.
+fn listed_binary(ctx: &Ctx, binary: &Path) -> Option<PathBuf> {
+    let real = std::fs::canonicalize(binary).ok();
+    let listed =
+        ctx.policy.qemu_binaries.iter().any(|b| {
+            b.as_path() == binary || real.is_some() && std::fs::canonicalize(b).ok() == real
+        });
+    // the resolved path when there is one (a symlink swapped after the check then changes nothing), else the listed name itself
+    listed.then(|| real.unwrap_or_else(|| binary.to_path_buf()))
+}
+
 /// The whole command-line check (see the module comment). `Ok(needs)` is what `scan` found, for the grants.
 fn verify(ctx: &Ctx, vm: &VmId, binary: &AbsPath, args: &[String]) -> Result<iso::Needs, OpError> {
-    if !ctx
-        .policy
-        .qemu_binaries
-        .iter()
-        .any(|b| b.as_path() == binary.as_path())
-    {
+    if listed_binary(ctx, binary.as_path()).is_none() {
         return Err(OpError::refused(format!(
             "{} is not a QEMU binary the policy lists",
             binary.as_str()
@@ -265,7 +272,15 @@ pub fn launch(ctx: &Ctx, vm: &VmId, binary: &AbsPath, args: &[String]) -> OpResu
             .arg(pidfile(ctx, vm))
             .status();
     }
-    match spawn(ctx, vm, binary.as_str(), &prep) {
+    // what was checked is what runs: the resolved path (a symlink swapped after the check cannot change it)
+    let exe = if ctx.enforce {
+        listed_binary(ctx, binary.as_path())
+            .map(|p| p.to_string_lossy().to_string())
+            .unwrap_or_else(|| binary.as_str().to_string())
+    } else {
+        binary.as_str().to_string()
+    };
+    match spawn(ctx, vm, &exe, &prep) {
         Ok(()) => Ok(serde_json::json!({"uid": prep.account.uid, "gid": prep.account.gid})),
         Err(e) => {
             undo(ctx, vm);
@@ -289,6 +304,9 @@ fn spawn(ctx: &Ctx, vm: &VmId, binary: &str, prep: &iso::Prepared) -> Result<(),
         std::os::unix::fs::chown(&log_path, Some(u), Some(g)).map_err(|e| format!("log: {e}"))?;
     }
     let argv = iso::launch_argv(binary, prep);
+    // On a systemd host QEMU gets a scope of its own, outside this daemon's cgroup: restarting or updating the helper must never
+    // end a running guest (the same rule as for the API, see horcrux-vm's scope.rs). Elsewhere the argv is run as it is.
+    let argv = scoped(vm, argv);
     let mut cmd = Command::new(&argv[0]);
     cmd.args(&argv[1..])
         .stdin(Stdio::null())
@@ -302,6 +320,27 @@ fn spawn(ctx: &Ctx, vm: &VmId, binary: &str, prep: &iso::Prepared) -> Result<(),
         return Err(format!("the launcher failed ({st})"));
     }
     Ok(())
+}
+
+/// `systemd-run --scope` in front of `argv` when systemd is the init system and `systemd-run` is installed.
+fn scoped(vm: &VmId, argv: Vec<String>) -> Vec<String> {
+    let has_run = std::env::var_os("PATH")
+        .map(|p| std::env::split_paths(&p).any(|d| d.join("systemd-run").is_file()))
+        .unwrap_or(false);
+    if !(Path::new("/run/systemd/system").is_dir() && has_run) {
+        return argv;
+    }
+    let mut v: Vec<String> = vec![
+        "systemd-run".into(),
+        "--scope".into(),
+        "--quiet".into(),
+        "--collect".into(),
+        "--slice=horcrux-vms.slice".into(),
+        format!("--unit=horcrux-vm-{}-qemu", vm.as_str()),
+        "--".into(),
+    ];
+    v.extend(argv);
+    v
 }
 
 /// A failed launch leaves nothing: processes, pidfile, grants, sockets.
