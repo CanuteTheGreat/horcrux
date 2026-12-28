@@ -1,0 +1,140 @@
+# Horcrux: taking root away from the manager service
+
+Status: family 1 (VM start) and family 2 (bridges and links, nftables) are built; the service switch is **off by default** until every
+family is done. Families 3 to 5 are not started. The live count of what is left is `ci/privilege-ratchet.json`.
+
+## The target
+
+```
+ browser / CLI / API clients
+          |  HTTPS (443, CAP_NET_BIND_SERVICE only)
+ +--------v---------+        /run/horcrux-helper/helper.sock         +------------------------+
+ | horcrux-api      |  typed request, one frame, SO_PEERCRED checked | horcrux-helperd (root) |
+ | account horcrux  | ---------------------------------------------> | named operations only  |
+ | no capabilities  | <--------------------------------------------- | root-owned policy file |
+ +------------------+            typed answer                        +-----------+------------+
+                                                                                 | setfacl, tap, setsid+setpriv, ip, nft ...
+                                                                       QEMU as one account per VM, seccomp
+```
+
+* `horcrux-api` runs as its own account (`horcrux`), owns its database, certificates and state, holds no capability except
+  binding ports 80/443, and starts no privileged command itself.
+* `horcrux-helperd` is a small root daemon (crate `horcrux-helper`, no async runtime, no HTTP, no database, no shell). It
+  knows **named operations**, nothing else. A request is one frame: 4-byte length, then one JSON object that deserialises
+  straight into a Rust enum (`proto::Op`). There is no "run this command", no argument vector the caller composes, no
+  environment, no working directory.
+* The helper decides what is allowed from `/etc/horcrux/helper/policy.toml`, a file that must belong to root and not be
+  writable by group or others (as must its directory), otherwise the daemon refuses to start. The API's own configuration is
+  never consulted, so a taken-over API cannot widen what it may ask for.
+* The helper checks who is asking with `SO_PEERCRED`: the API account and root only. The socket is `0660 root:horcrux` in a
+  `0750` directory, created closed (umask 0177) and opened to the group afterwards.
+
+A pass-through "run this as root" proxy would be root with extra steps and is not what this is. Each operation below states what it
+checks; adding one means adding a variant, its checks, a hostile test and a line here.
+
+## What the helper checks, for every request
+
+1. **Shape** (`proto`): frame at most 64 KiB (the length is checked before the body is read), unknown fields and unknown
+   operations refused, version checked, argument counts and lengths bounded, `u32`/`u16` ranges checked. Names are validating
+   types: a VM id is `[A-Za-z0-9-]{1,64}` not starting with `-`; an interface name is a Linux interface name; a path is absolute and
+   normalised (no `.`, `..`, `//`, trailing `/`, control characters). The parser is fuzzed (`fuzz/fuzz_targets/helper_request.rs`).
+2. **Time and load**: a started frame must be complete within 10 s (cut-off and trickling peers are dropped), idle connections
+   are closed after 60 s, at most 32 connections, at most one operation at a time per VM.
+3. **Paths** (`paths`): below a root of the policy for what it is wanted for; no symbolic link in any component below the root; every
+   directory from the root down closed to the API (not owned by it, not group or world writable), so the API cannot swap a component
+   between check and use; a regular file or block device at the end (a file with several hard links is not given read-write); device
+   nodes only from the policy's list (`/dev/kvm`, `/dev/vfio/*`, `/dev/zvol/**`, ...), resolved to a real node under `/dev`.
+4. **Ownership by name**: the helper derives names itself (tap names from the VM id and NIC index, pidfile and log from the VM id)
+   and refuses the runtime files of another VM, a file or socket another running VM holds read-write (its ledger), and a
+   socket path that exists as anything but a socket.
+5. **No root fallback**: what cannot run unprivileged (a Ceph keyring, a 9p share of a host directory, a bridge helper, vhost-net)
+   is answered `needs_root` with the reason. The unprivileged API shows the reason; it never retries as root.
+
+Honest limits. The helper does not know which disk belongs to which VM (the database does): a taken-over API can start any VM, with
+any disk below the policy roots, and can create taps on existing bridges. What it cannot do: read or write a host file outside the
+roots, get a root process, start anything but a policy-listed QEMU, change a running VM's files, touch another running VM's
+resources, or make the helper run a program of its choosing.
+
+## The operation families, in order
+
+| # | family | operations (typed) | status |
+|---|---|---|---|
+| 1 | **VM start** | `vm_launch`, `vm_stop`, `vm_release`, `vm_forget`, `vm_grant`, `vm_grant_via_socket`, `vm_grant_usb`, `tap_create`, `tap_remove_all` | built |
+| 2 | **Network** | `link_*`/`bridge_*` (bridges, ports, VLAN filtering, state, VLAN and VXLAN links), `route_*`, `nft_*` in tables Horcrux owns | built |
+| 3 | **Storage** | image create/resize/convert/snapshot/delete below the storage roots, ZFS/LVM/Btrfs verbs on dataset names that match a pool allow list, mounts below `/mnt/horcrux`, NFS/iSCSI/Ceph client attach | not started |
+| 4 | **Services** | start/stop/restart of a fixed list of units, host time and hostname, package-update trigger, kernel module load from a list, firewall of the host itself | not started |
+| 5 | **Containers and NAS** | container runtime calls with the runtime's socket kept root-only (a docker group membership is root), Samba/NFS/targetcli exports on dataset paths | not started |
+
+Order reasoning: VM start first because it is already separated (`horcrux-isolate` gives every VM its own account; the helper
+adds only the part that needs root). Network second because every VM start needs a tap and a bridge. Storage third because
+disk creation is what the unprivileged API cannot do next. Services and containers last: they are the largest surface (the
+container and NAS code alone has about 560 command call sites) and need the most operation design.
+
+### Family 1 in detail (VM start)
+
+`vm_launch { vm_id, binary, args }`: `binary` must be one of the policy's QEMU binaries; `args` is the final QEMU command line, and
+the helper reads it with the same analysis the in-process code always used (`horcrux-isolate::scan`) and checks every path it names
+against rule 3, refuses options that reach outside what is understood (`-readconfig`, `-plugin`, `-fw_cfg`, `-incoming exec:`,
+`-runas`, ...) and any host path in an option the analysis does not know. Then it grants the VM's own account (uid reserved per VM, never from
+the request) exactly the files and devices named, binds the Unix sockets QEMU listens on (QMP, serial, guest agent) and hands
+them to QEMU as descriptors and to the API as owner, opens the QEMU log and gives it to QEMU as stderr, and starts QEMU under
+`setsid -f setpriv` with seccomp (`-sandbox on,...,spawn=deny,elevateprivileges=deny`), `no_new_privs`, no capabilities, no groups. The API waits for
+QEMU's monitor, as it always did.
+
+`vm_stop` signals only processes whose executable is a policy-listed QEMU and whose command line carries exactly that VM's pidfile
+argument (SIGTERM, then SIGKILL after the grace periods) and answers when none is left; it then removes the pidfile and sockets and
+the ACL entries. `vm_grant*` give a running VM's account one more path (hot-plug, a live-copy target, a USB node); the
+same path rules apply.
+
+### Family 2 in detail (network)
+
+Bridges, ports, links, VLAN filtering, routes: one operation per verb, interface names validated, the bridge or link must follow
+the policy's name patterns, a port can only be added to a bridge that exists. nftables: the helper only touches tables whose names
+match the policy (`horcrux*`), statements are typed (`add table`, `add chain`, `add rule` with a rule text restricted to a
+character class that has no statement separator, `delete rule handle`, `flush table`), never a free `nft` argument list; the host's
+own tables and other products' tables (names not on the list) are refused.
+
+## What stays root at the end, and why
+
+Only `horcrux-helperd` and the things it starts for the moment they need it:
+
+* **the helper itself** (small, no network, no shell, systemd: `NoNewPrivileges`, empty bounding set except what the operations
+  need: `CAP_NET_ADMIN`, `CAP_SYS_ADMIN` (mount, ACL on others' files, namespaces), `CAP_CHOWN`, `CAP_DAC_OVERRIDE`, `CAP_FOWNER`, `CAP_KILL`, `CAP_SETUID`/`CAP_SETGID` for
+  `setpriv`, `CAP_SYS_RESOURCE` for the memlock limit);
+* **the container runtimes' daemons** (dockerd, podman's root socket, incus, lxd): they are root by design; the API never joins their
+  group and never gets their socket, the helper does the named calls;
+* **kernel storage and network state** (ZFS, LVM, bridges, nftables, VFIO binding): only the kernel can change them, and only with
+  capabilities, so a helper operation does.
+
+Not root any more: the HTTP server, the database, authentication, the web UI, the scheduler, backups' catalogue, metrics, clustering
+protocol, the console relay (already its own account), and every guest.
+
+## How an installed node moves over, and back
+
+Everything arrives with a normal package update; nothing changes until the owner chooses.
+
+1. **Update**: installs `horcrux-helperd` (units for systemd and OpenRC), `/etc/horcrux/helper/policy.toml` (defaults), the
+   account `horcrux`, and the new API. The API still runs as root with `HORCRUX_HELPER` unset: it calls the same operations
+   **in-process** (`Backend::Direct`, no policy check, today's behaviour), so a node that stays as it is behaves as before.
+2. **Switch on** (after all families are built; the switch is off by default until then): start `horcrux-helperd`, give the account `horcrux`
+   the API's own state (`/var/lib/horcrux`, `/etc/horcrux` except the helper's policy), set `User=horcrux` and `HORCRUX_HELPER=on` in a
+   drop-in of the service (systemd: `horcrux-api.service.d/unprivileged.conf`; OpenRC: `command_user` in conf.d), restart the API. Guests keep running: QEMU
+   processes are not children of the API (`KillMode=process`, own sessions). Guests started earlier as root can still be stopped by
+   the helper (it finds them by executable and pidfile argument).
+3. **Switch back**: remove the drop-in and the variable, hand the state back to root, restart. The helper may stay installed and
+   idle. Nothing is converted on disk: the database format, VM definitions and the per-VM accounts and grants are the same in both modes.
+4. A helper that does not answer makes the operation fail with "the privileged helper does not answer"; the API never does the
+   operation itself.
+
+## Proving it
+
+* `ci/privilege-ratchet.py` counts the places where the API process still starts an external command (`Command::new` outside
+  test code, per family; code inside `horcrux-helper` and `horcrux-isolate` is the helper side and does not count). The numbers in
+  `ci/privilege-ratchet.json` can only go down: more is red, fewer is red until the file is lowered, and a file edited upwards
+  relative to `main` is red.
+* The CI lane `unprivileged-api` starts `horcrux-helperd` as root and `horcrux-api` as the plain account with `HORCRUX_HELPER=on`
+  and runs the finished families end to end (a real VM start with disk, tap on a bridge, QMP, stop; bridge and nft operations; hostile
+  requests). It is red when one of them needs root again.
+* `crates/horcrux-helper/tests/hostile.rs` sends the helper, over the real socket, everything it must refuse: unknown operations,
+  `..`, symlinks, other VMs' ids and files, oversized and cut-off frames, floods, and a path swapped while requests go in.
+* Fuzz targets `helper_request` (the parser) and `helper_command_line` (the command-line check) run in `fuzz.yml`.

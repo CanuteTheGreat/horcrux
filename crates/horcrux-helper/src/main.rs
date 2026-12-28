@@ -29,6 +29,14 @@ fn main() {
             std::process::exit(1);
         }
     };
+    horcrux_isolate::set_sidecar_root(policy.sidecar_dir.clone());
+    // the API records how each start went (`isolation::note`): that one directory belongs to it, the ledgers beside it stay root's
+    if let Some((uid, gid)) = policy.api {
+        let status = policy.sidecar_dir.join(".isolation/status");
+        if std::fs::create_dir_all(&status).is_ok() {
+            let _ = std::os::unix::fs::chown(&status, Some(uid), Some(gid));
+        }
+    }
     let ctx = Arc::new(Ctx::new(policy));
     let l = match horcrux_helper::server::bind(&ctx) {
         Ok(l) => l,

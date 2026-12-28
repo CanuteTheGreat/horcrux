@@ -860,6 +860,11 @@ pub struct Status {
     pub uid: Option<u32>,
 }
 
+/// Where the start status of a VM is kept (the API's own file; the unprivileged API writes it too).
+pub fn status_file(vm_id: &str) -> PathBuf {
+    status_path(vm_id)
+}
+
 fn status_path(vm_id: &str) -> PathBuf {
     state_dir()
         .join("status")

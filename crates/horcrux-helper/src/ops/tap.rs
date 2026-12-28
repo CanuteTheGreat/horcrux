@@ -13,6 +13,8 @@ pub struct TapEnv {
     pub ip: Vec<String>,
     pub bridge: Vec<String>,
     pub tc: Vec<String>,
+    /// argv prefix that runs `nft`
+    pub nft: Vec<String>,
 }
 
 impl TapEnv {
@@ -22,10 +24,11 @@ impl TapEnv {
             ip: vec!["ip".into()],
             bridge: vec!["bridge".into()],
             tc: vec!["tc".into()],
+            nft: vec!["nft".into()],
         }
     }
 
-    fn run(tool: &[String], args: &[&str]) -> Result<(), String> {
+    pub(super) fn run(tool: &[String], args: &[&str]) -> Result<(), String> {
         let out = Command::new(&tool[0])
             .args(&tool[1..])
             .args(args)
@@ -35,10 +38,12 @@ impl TapEnv {
         if out.status.success() {
             Ok(())
         } else {
+            let mut argv: Vec<&str> = tool[1..].iter().map(String::as_str).collect();
+            argv.extend_from_slice(args);
             Err(format!(
                 "{} {}: {}",
                 tool[0],
-                args.join(" "),
+                argv.join(" "),
                 String::from_utf8_lossy(&out.stderr).trim()
             ))
         }
