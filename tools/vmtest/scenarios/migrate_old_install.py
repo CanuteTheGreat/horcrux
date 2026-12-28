@@ -258,7 +258,7 @@ umount /mnt/sig; rm -f /tmp/sig.raw
             m.check("changed-api-links-on-the-old-install", rc != 0, o[:300])
             n.succeed("cp -p /usr/bin/horcrux-api /root/horcrux-api.packaged")
             svc = P["svc"]
-            stop, start = (f"rc-service {svc} stop", f"rc-service {svc} start") if init == "openrc" else (f"systemctl stop {svc}", f"systemctl start {svc}")
+            stop, start = n.init.stop(svc), n.init.start(svc)
             n.succeed(f"{stop}; install -m 755 /root/horcrux-api.new /usr/bin/horcrux-api; {start}", timeout=300)
             n.wait_until(lambda: n.http("web", "/api/health")[0] == 200, 300, 3, "api health with the changed package")
             st0, html0 = console_page("web")
