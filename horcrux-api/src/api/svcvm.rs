@@ -26,7 +26,10 @@ pub fn routes() -> Router<Arc<AppState>> {
         .route("/api/occlumency/svcvm/usb/pending/:id/allow", post(allow))
         .route("/api/occlumency/svcvm/usb/pending/:id/deny", post(deny))
         .route("/api/occlumency/svcvm/usb/devices/:key", delete(forget))
-        .route("/api/occlumency/svcvm/usb/devices/:key/revoke", post(revoke))
+        .route(
+            "/api/occlumency/svcvm/usb/devices/:key/revoke",
+            post(revoke),
+        )
         .route("/api/occlumency/svcvm/audio/:domain", put(set_audio))
 }
 
@@ -35,8 +38,11 @@ fn config() -> Result<Config, ApiError> {
         Ok(Some(c)) if c.any_enabled() => Ok(c),
         Ok(_) => Err(ApiError::NotAvailable {
             reason: "svcvm_not_configured",
-            message: "this host has no USB or audio VM configured (the Occlumency device VMs are opt-in)".into(),
-            hint: "horcrux svcvm setup --usb <claimed controller> --audio <claimed sound function>".into(),
+            message:
+                "this host has no USB or audio VM configured (the Occlumency device VMs are opt-in)"
+                    .into(),
+            hint: "horcrux svcvm setup --usb <claimed controller> --audio <claimed sound function>"
+                .into(),
         }),
         Err(e) => Err(ApiError::Internal(format!("svcvm.toml: {e}"))),
     }
@@ -50,7 +56,8 @@ fn who() -> &'static str {
 
 async fn show() -> Result<Json<Value>, ApiError> {
     let c = config()?;
-    let v = ops::overview(&Store::system(), Path::new(RUN_DIR), Some(&c)).map_err(ApiError::Internal)?;
+    let v = ops::overview(&Store::system(), Path::new(RUN_DIR), Some(&c))
+        .map_err(ApiError::Internal)?;
     Ok(Json(v))
 }
 
@@ -61,10 +68,21 @@ struct AllowBody {
     #[serde(default)]
     read_only: bool,
 }
-async fn allow(UrlPath(id): UrlPath<String>, body: Option<Json<AllowBody>>) -> Result<Json<Value>, ApiError> {
+async fn allow(
+    UrlPath(id): UrlPath<String>,
+    body: Option<Json<AllowBody>>,
+) -> Result<Json<Value>, ApiError> {
     config()?;
     let b = body.map(|j| j.0).unwrap_or_default();
-    let key = ops::approve(&Store::system(), Path::new(RUN_DIR), who(), &id, b.domain.as_deref(), b.read_only).map_err(bad)?;
+    let key = ops::approve(
+        &Store::system(),
+        Path::new(RUN_DIR),
+        who(),
+        &id,
+        b.domain.as_deref(),
+        b.read_only,
+    )
+    .map_err(bad)?;
     Ok(Json(json!({"allowed": key})))
 }
 async fn deny(UrlPath(id): UrlPath<String>) -> Result<Json<Value>, ApiError> {
@@ -90,7 +108,10 @@ struct AudioBody {
     #[serde(default)]
     capture: bool,
 }
-async fn set_audio(UrlPath(domain): UrlPath<String>, Json(b): Json<AudioBody>) -> Result<Json<Value>, ApiError> {
+async fn set_audio(
+    UrlPath(domain): UrlPath<String>,
+    Json(b): Json<AudioBody>,
+) -> Result<Json<Value>, ApiError> {
     config()?;
     let store = Store::system();
     let cur = ops::overview(&store, Path::new(RUN_DIR), None).map_err(ApiError::Internal)?;
@@ -99,25 +120,41 @@ async fn set_audio(UrlPath(domain): UrlPath<String>, Json(b): Json<AudioBody>) -
         .and_then(|a| a.iter().find(|r| r["domain"] == domain.as_str()))
         .map(|r| r["play"] == true)
         .unwrap_or(false);
-    ops::set_audio(&store, Path::new(RUN_DIR), who(), &domain, b.play.unwrap_or(was), b.capture).map_err(bad)?;
-    Ok(Json(json!({"domain": domain, "play": b.play.unwrap_or(was), "capture": false})))
+    ops::set_audio(
+        &store,
+        Path::new(RUN_DIR),
+        who(),
+        &domain,
+        b.play.unwrap_or(was),
+        b.capture,
+    )
+    .map_err(bad)?;
+    Ok(Json(
+        json!({"domain": domain, "play": b.play.unwrap_or(was), "capture": false}),
+    ))
 }
 
 async fn restart() -> Result<Json<Value>, ApiError> {
     config()?;
-    let pid: i32 = std::fs::read_to_string(Path::new(RUN_DIR).join(horcrux_svcvm::config::SUPERVISOR_PID))
-        .ok()
-        .and_then(|s| s.trim().parse().ok())
-        .ok_or_else(|| ApiError::NotAvailable {
-            reason: "svcvm_supervisor_down",
-            message: "the USB/audio VM supervisor (horcrux-svcvm) is not running".into(),
-            hint: "start the horcrux-svcvm service".into(),
-        })?;
+    let pid: i32 =
+        std::fs::read_to_string(Path::new(RUN_DIR).join(horcrux_svcvm::config::SUPERVISOR_PID))
+            .ok()
+            .and_then(|s| s.trim().parse().ok())
+            .ok_or_else(|| ApiError::NotAvailable {
+                reason: "svcvm_supervisor_down",
+                message: "the USB/audio VM supervisor (horcrux-svcvm) is not running".into(),
+                hint: "start the horcrux-svcvm service".into(),
+            })?;
     // SAFETY: kill(2) on the supervisor's pid from its own pidfile
     if unsafe { libc::kill(pid, libc::SIGUSR1) } != 0 {
-        return Err(ApiError::Internal(format!("cannot signal the supervisor: {}", std::io::Error::last_os_error())));
+        return Err(ApiError::Internal(format!(
+            "cannot signal the supervisor: {}",
+            std::io::Error::last_os_error()
+        )));
     }
-    Ok(Json(json!({"restart": "requested", "domains": "untouched"})))
+    Ok(Json(
+        json!({"restart": "requested", "domains": "untouched"}),
+    ))
 }
 
 #[cfg(test)]
@@ -130,14 +167,39 @@ mod tests {
         if std::path::Path::new(CONFIG_PATH).exists() {
             return;
         }
-        assert!(matches!(show().await, Err(ApiError::NotAvailable { reason: "svcvm_not_configured", .. })));
-        assert!(matches!(deny(UrlPath("p1".into())).await, Err(ApiError::NotAvailable { .. })));
-        assert!(matches!(allow(UrlPath("p1".into()), None).await, Err(ApiError::NotAvailable { .. })));
         assert!(matches!(
-            set_audio(UrlPath("d".into()), Json(AudioBody { play: Some(true), capture: false })).await,
+            show().await,
+            Err(ApiError::NotAvailable {
+                reason: "svcvm_not_configured",
+                ..
+            })
+        ));
+        assert!(matches!(
+            deny(UrlPath("p1".into())).await,
             Err(ApiError::NotAvailable { .. })
         ));
-        assert!(matches!(restart().await, Err(ApiError::NotAvailable { .. })));
-        assert!(!std::path::Path::new(horcrux_svcvm::store::DIR).exists(), "nothing was written");
+        assert!(matches!(
+            allow(UrlPath("p1".into()), None).await,
+            Err(ApiError::NotAvailable { .. })
+        ));
+        assert!(matches!(
+            set_audio(
+                UrlPath("d".into()),
+                Json(AudioBody {
+                    play: Some(true),
+                    capture: false
+                })
+            )
+            .await,
+            Err(ApiError::NotAvailable { .. })
+        ));
+        assert!(matches!(
+            restart().await,
+            Err(ApiError::NotAvailable { .. })
+        ));
+        assert!(
+            !std::path::Path::new(horcrux_svcvm::store::DIR).exists(),
+            "nothing was written"
+        );
     }
 }

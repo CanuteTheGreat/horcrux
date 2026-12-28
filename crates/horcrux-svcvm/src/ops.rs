@@ -20,10 +20,21 @@ pub fn domains(run: &Path) -> Vec<DomainRef> {
     audio::load_domains(&run.join("domains.json")).unwrap_or_default()
 }
 
-pub fn approve(store: &Store, run: &Path, who: &str, id: &str, domain: Option<&str>, read_only: bool) -> Result<String, String> {
+pub fn approve(
+    store: &Store,
+    run: &Path,
+    who: &str,
+    id: &str,
+    domain: Option<&str>,
+    read_only: bool,
+) -> Result<String, String> {
     let names: Vec<String> = domains(run).into_iter().map(|d| d.id).collect();
     let key = store.update(|st| usb::approve(st, id, domain, read_only, &names, now()))?;
-    store.audit(who, "approve", json!({"key": key, "domain": domain, "read_only": read_only}));
+    store.audit(
+        who,
+        "approve",
+        json!({"key": key, "domain": domain, "read_only": read_only}),
+    );
     Ok(key)
 }
 pub fn deny(store: &Store, who: &str, id: &str) -> Result<String, String> {
@@ -45,15 +56,29 @@ pub fn revoke(store: &Store, who: &str, key: &str) -> Result<(), String> {
     store.audit(who, "revoke-storage", json!({"key": key}));
     Ok(())
 }
-pub fn set_audio(store: &Store, run: &Path, who: &str, domain: &str, play: bool, capture: bool) -> Result<(), String> {
+pub fn set_audio(
+    store: &Store,
+    run: &Path,
+    who: &str,
+    domain: &str,
+    play: bool,
+    capture: bool,
+) -> Result<(), String> {
     let d = domains(run);
     store.update(|st| audio::set_rule(st, domain, play, capture, &d))?;
-    store.audit(who, "audio-rule", json!({"domain": domain, "play": play, "capture": capture}));
+    store.audit(
+        who,
+        "audio-rule",
+        json!({"domain": domain, "play": play, "capture": capture}),
+    );
     Ok(())
 }
 
 fn read_json(p: &Path) -> Value {
-    std::fs::read(p).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or(Value::Null)
+    std::fs::read(p)
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or(Value::Null)
 }
 
 /// Everything the UI, the API and `status --json` show.
@@ -108,7 +133,18 @@ mod tests {
         (d, s, run)
     }
     fn kbd() -> Device {
-        Device { path: "1-1".into(), vid: "0627".into(), pid: "0001".into(), serial: "A".into(), product: "kbd".into(), ifaces: vec![Iface { class: 3, sub: 1, proto: 1 }] }
+        Device {
+            path: "1-1".into(),
+            vid: "0627".into(),
+            pid: "0001".into(),
+            serial: "A".into(),
+            product: "kbd".into(),
+            ifaces: vec![Iface {
+                class: 3,
+                sub: 1,
+                proto: 1,
+            }],
+        }
     }
 
     #[test]
@@ -123,7 +159,9 @@ mod tests {
         let key = approve(&s, &run, "test", "p1", None, false).unwrap();
         assert_eq!(key, kbd().key());
         assert_eq!(s.load().unwrap().known.len(), 1);
-        assert!(std::fs::read_to_string(s.audit_path()).unwrap().contains("\"approve\""));
+        assert!(std::fs::read_to_string(s.audit_path())
+            .unwrap()
+            .contains("\"approve\""));
         forget(&s, "test", &key).unwrap();
         assert!(forget(&s, "test", &key).is_err());
     }
@@ -137,7 +175,10 @@ mod tests {
         assert_eq!(by("bad1")["play"], false);
         assert_eq!(by("bad1")["default_muted"], true);
         set_audio(&s, &run, "test", "bad1", true, false).unwrap();
-        assert_eq!(overview(&s, &run, None).unwrap()["audio"]["domains"][1]["play"], true);
+        assert_eq!(
+            overview(&s, &run, None).unwrap()["audio"]["domains"][1]["play"],
+            true
+        );
         assert!(set_audio(&s, &run, "test", "bad1", true, true).is_err());
         assert!(set_audio(&s, &run, "test", "nobody", true, false).is_err());
         assert_eq!(v["schema_version"], 1);

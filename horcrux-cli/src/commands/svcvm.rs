@@ -28,7 +28,11 @@ pub enum SvcvmCommands {
         audio: Vec<String>,
         #[arg(long, hide = true, default_value = CONFIG_PATH)]
         config: PathBuf,
-        #[arg(long, hide = true, default_value = "/etc/horcrux/occlumency/devices.list")]
+        #[arg(
+            long,
+            hide = true,
+            default_value = "/etc/horcrux/occlumency/devices.list"
+        )]
         devices: PathBuf,
     },
     /// The supervisor itself (what the init scripts run). Exits 0 at once on a host with no svcvm.toml.
@@ -94,7 +98,10 @@ fn signal_supervisor(sig: i32) -> Result<()> {
         .parse()?;
     // SAFETY: plain kill(2) on the supervisor's pid from its own pidfile
     if unsafe { libc::kill(pid, sig) } != 0 {
-        bail!("cannot signal the supervisor (pid {pid}): {}", std::io::Error::last_os_error());
+        bail!(
+            "cannot signal the supervisor (pid {pid}): {}",
+            std::io::Error::last_os_error()
+        );
     }
     Ok(())
 }
@@ -104,6 +111,17 @@ fn who() -> String {
 }
 
 pub fn run(cmd: &SvcvmCommands) -> Result<()> {
+    // a host that did not choose the role has no svcvm.toml: the commands that read or change the owner's decisions refuse before they open (and so create) any state
+    if !matches!(
+        cmd,
+        SvcvmCommands::Status { .. }
+            | SvcvmCommands::CheckConfig { .. }
+            | SvcvmCommands::Setup { .. }
+            | SvcvmCommands::Run { .. }
+    ) && !Path::new(CONFIG_PATH).exists()
+    {
+        bail!("USB and audio VMs are not configured on this host (no {CONFIG_PATH}); nothing to do, nothing was changed");
+    }
     let store = Store::system();
     let rd = run_dir();
     let err = |e: String| anyhow::anyhow!(e);
@@ -119,41 +137,105 @@ pub fn run(cmd: &SvcvmCommands) -> Result<()> {
                 println!("USB and audio VMs: not configured on this host (no {CONFIG_PATH}); the host keeps its own USB and sound, nothing is changed");
                 return Ok(());
             };
-            for (name, on, st) in [("USB VM", c.usb.enabled, &v["usb"]["status"]), ("audio VM", c.audio.enabled, &v["audio"]["status"])] {
-                println!("{name}: {} {}", if on { "enabled" } else { "disabled" }, if st.is_null() { String::new() } else { format!("state={}", st["state"].as_str().unwrap_or("?")) });
+            for (name, on, st) in [
+                ("USB VM", c.usb.enabled, &v["usb"]["status"]),
+                ("audio VM", c.audio.enabled, &v["audio"]["status"]),
+            ] {
+                println!(
+                    "{name}: {} {}",
+                    if on { "enabled" } else { "disabled" },
+                    if st.is_null() {
+                        String::new()
+                    } else {
+                        format!("state={}", st["state"].as_str().unwrap_or("?"))
+                    }
+                );
             }
             let p = v["pending"].as_array().cloned().unwrap_or_default();
-            println!("waiting for you: {}", if p.is_empty() { "nothing".to_string() } else { format!("{} (horcrux svcvm pending)", p.len()) });
+            println!(
+                "waiting for you: {}",
+                if p.is_empty() {
+                    "nothing".to_string()
+                } else {
+                    format!("{} (horcrux svcvm pending)", p.len())
+                }
+            );
             if let Some(devs) = v["usb"]["devices"]["devices"].as_array() {
                 for d in devs {
-                    println!("  usb {} {} [{}] -> {} {}", d["path"].as_str().unwrap_or("?"), d["product"].as_str().unwrap_or(""), d["classes"], d["decision"].as_str().unwrap_or("?"), d["reason"].as_str().unwrap_or(""));
+                    println!(
+                        "  usb {} {} [{}] -> {} {}",
+                        d["path"].as_str().unwrap_or("?"),
+                        d["product"].as_str().unwrap_or(""),
+                        d["classes"],
+                        d["decision"].as_str().unwrap_or("?"),
+                        d["reason"].as_str().unwrap_or("")
+                    );
                 }
             }
-            for a in v["audio"]["domains"].as_array().cloned().unwrap_or_default() {
-                println!("  audio {}: {}", a["domain"].as_str().unwrap_or("?"), if a["play"] == true { "may play" } else { "muted" });
+            for a in v["audio"]["domains"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default()
+            {
+                println!(
+                    "  audio {}: {}",
+                    a["domain"].as_str().unwrap_or("?"),
+                    if a["play"] == true {
+                        "may play"
+                    } else {
+                        "muted"
+                    }
+                );
             }
             Ok(())
         }
         SvcvmCommands::CheckConfig { file } => {
             let p = file.clone().unwrap_or_else(|| PathBuf::from(CONFIG_PATH));
             match Config::load(&p.to_string_lossy()).map_err(err)? {
-                None => println!("{}: absent (no USB or audio VM configured): fine", p.display()),
-                Some(c) => println!("{}: ok (usb {}, audio {})", p.display(), if c.usb.enabled { "enabled" } else { "off" }, if c.audio.enabled { "enabled" } else { "off" }),
+                None => println!(
+                    "{}: absent (no USB or audio VM configured): fine",
+                    p.display()
+                ),
+                Some(c) => println!(
+                    "{}: ok (usb {}, audio {})",
+                    p.display(),
+                    if c.usb.enabled { "enabled" } else { "off" },
+                    if c.audio.enabled { "enabled" } else { "off" }
+                ),
             }
             Ok(())
         }
-        SvcvmCommands::Setup { usb, audio, config, devices } => {
+        SvcvmCommands::Setup {
+            usb,
+            audio,
+            config,
+            devices,
+        } => {
             if usb.is_empty() && audio.is_empty() {
                 bail!("give --usb PCI and/or --audio PCI");
             }
-            let list = std::fs::read_to_string(devices).with_context(|| format!("{}: run `horcrux role apply` first (the role claims the devices)", devices.display()))?;
-            let claimed: Vec<&str> = list.lines().map(|l| l.split_whitespace().next().unwrap_or("")).filter(|l| !l.is_empty() && !l.starts_with('#')).collect();
+            let list = std::fs::read_to_string(devices).with_context(|| {
+                format!(
+                    "{}: run `horcrux role apply` first (the role claims the devices)",
+                    devices.display()
+                )
+            })?;
+            let claimed: Vec<&str> = list
+                .lines()
+                .map(|l| l.split_whitespace().next().unwrap_or(""))
+                .filter(|l| !l.is_empty() && !l.starts_with('#'))
+                .collect();
             for d in usb.iter().chain(audio.iter()) {
                 if !claimed.contains(&d.as_str()) {
                     bail!("{d} is not in {}: it must be claimed by vfio-pci first (the host would keep using it otherwise)", devices.display());
                 }
             }
-            let q = |v: &[String]| v.iter().map(|d| format!("\"{d}\"")).collect::<Vec<_>>().join(", ");
+            let q = |v: &[String]| {
+                v.iter()
+                    .map(|d| format!("\"{d}\""))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            };
             let mut t = String::from("# written by `horcrux svcvm setup`; the daemon does nothing until horcrux-svcvm is enabled\n");
             if !usb.is_empty() {
                 t += &format!("[usb]\nenabled = true\ndevices = [{}]\n", q(usb));
@@ -163,7 +245,10 @@ pub fn run(cmd: &SvcvmCommands) -> Result<()> {
             }
             Config::parse(&t).map_err(err)?;
             if config.exists() {
-                bail!("{} exists already: edit it, or remove it first", config.display());
+                bail!(
+                    "{} exists already: edit it, or remove it first",
+                    config.display()
+                );
             }
             if let Some(p) = config.parent() {
                 std::fs::create_dir_all(p)?;
@@ -172,13 +257,14 @@ pub fn run(cmd: &SvcvmCommands) -> Result<()> {
             println!("wrote {}. Enable the service: OpenRC `rc-update add horcrux-svcvm default`, systemd `systemctl enable --now horcrux-svcvm`", config.display());
             Ok(())
         }
-        SvcvmCommands::Run { config } => horcrux_svcvm::real::run(&config.to_string_lossy()).map_err(|e| {
-            if e.contains("does not exist") || e.contains("nothing to do") {
-                eprintln!("horcrux-svcvm: {e}");
-                std::process::exit(0);
-            }
-            anyhow::anyhow!(e)
-        }),
+        SvcvmCommands::Run { config } => horcrux_svcvm::real::run(&config.to_string_lossy())
+            .map_err(|e| {
+                if e.contains("does not exist") || e.contains("nothing to do") {
+                    eprintln!("horcrux-svcvm: {e}");
+                    std::process::exit(0);
+                }
+                anyhow::anyhow!(e)
+            }),
         SvcvmCommands::Restart => {
             signal_supervisor(libc::SIGUSR1)?;
             println!("restart requested (the domains are not touched)");
@@ -196,12 +282,25 @@ pub fn run(cmd: &SvcvmCommands) -> Result<()> {
                 println!("nothing is waiting for you");
             }
             for x in p {
-                println!("{}  {}  {} {}  flags={}  (expires {})", x["id"].as_str().unwrap_or(""), x["kind"].as_str().unwrap_or(""), x["product"].as_str().unwrap_or(""), x["classes"], x["flags"], x["expires"]);
+                println!(
+                    "{}  {}  {} {}  flags={}  (expires {})",
+                    x["id"].as_str().unwrap_or(""),
+                    x["kind"].as_str().unwrap_or(""),
+                    x["product"].as_str().unwrap_or(""),
+                    x["classes"],
+                    x["flags"],
+                    x["expires"]
+                );
             }
             Ok(())
         }
-        SvcvmCommands::Allow { id, domain, read_only } => {
-            let k = ops::approve(&store, &rd, &who(), id, domain.as_deref(), *read_only).map_err(err)?;
+        SvcvmCommands::Allow {
+            id,
+            domain,
+            read_only,
+        } => {
+            let k = ops::approve(&store, &rd, &who(), id, domain.as_deref(), *read_only)
+                .map_err(err)?;
             println!("allowed {k}");
             Ok(())
         }
@@ -215,15 +314,45 @@ pub fn run(cmd: &SvcvmCommands) -> Result<()> {
         SvcvmCommands::Audio { command } => match command {
             AudioCommands::List => {
                 let v = ops::overview(&store, &rd, None).map_err(err)?;
-                for a in v["audio"]["domains"].as_array().cloned().unwrap_or_default() {
-                    println!("{}  label={}  play={}  capture=never{}", a["domain"].as_str().unwrap_or(""), a["label"].as_str().unwrap_or(""), a["play"], if a["explicit"] == true { "  (your choice)" } else { "  (default)" });
+                for a in v["audio"]["domains"]
+                    .as_array()
+                    .cloned()
+                    .unwrap_or_default()
+                {
+                    println!(
+                        "{}  label={}  play={}  capture=never{}",
+                        a["domain"].as_str().unwrap_or(""),
+                        a["label"].as_str().unwrap_or(""),
+                        a["play"],
+                        if a["explicit"] == true {
+                            "  (your choice)"
+                        } else {
+                            "  (default)"
+                        }
+                    );
                 }
                 Ok(())
             }
-            AudioCommands::Set { domain, play, capture } => {
+            AudioCommands::Set {
+                domain,
+                play,
+                capture,
+            } => {
                 let cur = ops::overview(&store, &rd, None).map_err(err)?;
-                let was = cur["audio"]["domains"].as_array().and_then(|a| a.iter().find(|r| r["domain"] == domain.as_str())).map(|r| r["play"] == true).unwrap_or(false);
-                ops::set_audio(&store, &rd, &who(), domain, play.unwrap_or(was), capture.unwrap_or(false)).map_err(err)?;
+                let was = cur["audio"]["domains"]
+                    .as_array()
+                    .and_then(|a| a.iter().find(|r| r["domain"] == domain.as_str()))
+                    .map(|r| r["play"] == true)
+                    .unwrap_or(false);
+                ops::set_audio(
+                    &store,
+                    &rd,
+                    &who(),
+                    domain,
+                    play.unwrap_or(was),
+                    capture.unwrap_or(false),
+                )
+                .map_err(err)?;
                 println!("ok");
                 Ok(())
             }

@@ -1,0 +1,145 @@
+#!/usr/bin/env python3
+"""l1-run.py HOST_KERNEL L1.img ART_DIR OUT_DIR [steps] [v]: boot the nested USB VM / audio VM test and judge it.
+
+L0 (this machine, KVM) runs L1 = the hardened reference host kernel (no USB, no sound) + the Debian rootfs of make-l1.sh, under an emulated Intel IOMMU, with an
+emulated xHCI controller (a hub, three keyboards, a disk behind it) and an emulated Intel HDA codec whose output L0's QEMU writes to a WAV file. Inside L1, /l1-init
+claims both PCI functions with vfio-pci, runs the REAL supervisor (`horcrux svcvm run`) which starts the USB VM and the audio VM (L2), and plays the owner with the real
+CLI. This script reads the `OCC1|key|value` report from the serial console and listens to the WAV L0's codec wrote (Goertzel filters).
+Nested KVM with an emulated IOMMU and emulated devices: NOT real hardware, NOT real DMA isolation, NOT a real keyboard or sound card (docs/OCCLUMENCY-USB-AUDIO.md)."""
+import array, json, math, os, re, subprocess, sys, time
+
+kernel, l1img, art, out = sys.argv[1:5]
+steps = sys.argv[5] if len(sys.argv) > 5 else "all"
+os.makedirs(out, exist_ok=True)
+log = os.path.join(out, "l1-serial.log"); wav = os.path.join(out, "hda.wav"); disk = os.path.join(out, "usbdisk.img")
+with open(disk, "wb") as f: f.truncate(16 * 1024 * 1024)
+cmd = ["qemu-system-x86_64", "-machine", "q35,accel=kvm,kernel-irqchip=split", "-cpu", "host", "-smp", "4", "-m", "3072", "-nographic", "-no-reboot",
+       "-device", "intel-iommu,intremap=on,caching-mode=on",
+       "-kernel", kernel, "-append", f"console=ttyS0 root=/dev/vda rw init=/l1-init intel_iommu=on iommu.strict=1 iommu.passthrough=0 panic=-1 hx_steps={steps}",
+       "-drive", f"file={l1img},if=none,id=d0,format=raw,snapshot=on", "-device", "virtio-blk-pci,drive=d0",
+       "-device", "qemu-xhci,id=xhci",
+       "-device", "usb-hub,bus=xhci.0,port=3",
+       "-device", "usb-kbd,bus=xhci.0,port=1,serial=KBDA", "-device", "usb-kbd,bus=xhci.0,port=2,serial=KBDB", "-device", "usb-kbd,bus=xhci.0,port=3.1,serial=KBDC",
+       "-drive", f"file={disk},if=none,id=ud0,format=raw", "-device", "usb-storage,bus=xhci.0,port=4,drive=ud0,serial=DISK1",
+       "-audiodev", f"wav,id=a0,path={wav},out.frequency=48000,out.channels=2,out.format=s16",
+       "-device", "intel-hda", "-device", "hda-output,audiodev=a0"]
+idle = float(os.environ.get("L1_IDLE_SECS", "600"))
+t0 = time.time()
+with open(log, "wb") as lf:
+    p = subprocess.Popen(cmd, stdout=lf, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
+    last, size = time.time(), 0
+    while p.poll() is None:
+        time.sleep(2)
+        s = os.path.getsize(log)
+        if s != size: size, last = s, time.time()
+        elif time.time() - last > idle:
+            p.kill(); print(f"STALL: no console output for {idle}s"); break
+txt = open(log, errors="replace").read().replace("\r", "")
+rep = {}
+for m in re.finditer(r"^OCC1\|([\w.-]+)\|(.*)$", txt, re.M):
+    rep.setdefault(m.group(1), []).append(m.group(2).strip())
+def g(k, i=0, d=None):
+    v = rep.get(k); return v[i] if v and len(v) > i else d
+def num(k, d=-1):
+    try: return int(re.sub(r"\D", "", (g(k, 0, "") or "").split()[0] if g(k) else "") or d)
+    except (ValueError, IndexError): return d
+def rc(k):  # "<rc> text" -> rc
+    try: return int((g(k) or "x").split()[0])
+    except ValueError: return -1
+checks = []
+def chk(name, ok, detail=""): checks.append({"name": name, "ok": bool(ok), "detail": str(detail)[:300]})
+def phase(n): return steps == "all" or n in steps.split(",")
+def states(): return [l.split("OCCU|state|", 1)[1] for l in txt.splitlines() if "OCCU|state|" in l]  # only for diagnostics
+
+# ---- what L0's codec wrote: tone amplitude per 0.1 s block, Goertzel
+def tones(path, freqs):
+    try: raw = open(path, "rb").read()
+    except OSError: return {f: 0.0 for f in freqs}, 0, 0.0
+    pcm = raw[44:]; pcm = pcm[: len(pcm) // 4 * 4]
+    a = array.array("h"); a.frombytes(pcm)
+    if sys.byteorder == "big": a.byteswap()
+    mono = a[0::2]; N = 4800
+    peak = {f: 0.0 for f in freqs}; blocks = {f: 0 for f in freqs}
+    for b in range(len(mono) // N):
+        seg = mono[b * N:(b + 1) * N]
+        if max(seg) - min(seg) < 20: continue
+        for f in freqs:
+            w = 2 * math.pi * f / 48000; c = 2 * math.cos(w); s1 = s2 = 0.0
+            for x in seg:
+                s0 = x + c * s1 - s2; s2, s1 = s1, s0
+            amp = 2 * math.sqrt(max(s1 * s1 + s2 * s2 - c * s1 * s2, 0.0)) / N
+            peak[f] = max(peak[f], amp)
+            if amp > 500: blocks[f] += 1
+    return peak, blocks, len(mono) / 48000
+FREQ = {"work1": 440, "bad1_muted": 880, "unknown": 2200, "bad1_unmuted": 1320}
+peak, blocks, secs = tones(wav, list(FREQ.values())) if phase("audio") else ({}, {}, 0)
+
+chk("l1-finished", g("done") == "all", g("done"))
+# ---- the host has no USB and no sound
+chk("host_has_no_usb_or_sound.kernel-has-no-usb-or-sound-built-in", g("host-usb-sound-config") == "0", g("host-usb-sound-config"))
+chk("host_has_no_usb_or_sound.no-usb-or-sound-module-loaded", g("host-modules") is not None and not re.search(r"usb|xhci|hid|snd|sound|uvc", " ".join(rep.get("host-modules", []))), g("host-modules"))
+chk("host_has_no_usb_or_sound.no-usb-device-no-sound-card-no-snd-node-no-input", [g("host-usb-bus-devices"), g("host-sound-cards"), g("host-dev-snd"), g("host-input-devices")] == ["0", "0", "0", "0"],
+    [g("host-usb-bus-devices"), g("host-sound-cards"), g("host-dev-snd"), g("host-input-devices")])
+chk("lockdown-integrity", "[integrity]" in (g("lockdown") or "") or "[confidentiality]" in (g("lockdown") or ""), g("lockdown"))
+chk("controllers-found", re.match(r"\d{4}:", g("xhci") or "") and re.match(r"\d{4}:", g("hda") or ""), f"xhci={g('xhci')} hda={g('hda')}")
+chk("controllers-had-no-driver-on-the-host", g("xhci-driver-before") == "none" and g("hda-driver-before") == "none", f"{g('xhci-driver-before')} {g('hda-driver-before')}")
+chk("claim-by-vfio-pci", g("xhci-driver-after") == "vfio-pci" and g("hda-driver-after") == "vfio-pci", f"{g('xhci-driver-after')} {g('hda-driver-after')}")
+chk("vIOMMU-groups", num("iommu-groups") > 0, g("iommu-groups"))
+chk("config-check-ok", "ok" in (g("config-check") or "").lower() or "valid" in (g("config-check") or "").lower(), g("config-check"))
+# ---- the two VMs
+chk("usbvm-up", g("usbvm-up") == "yes", g("usbvm-up"))
+chk("audiovm-up", g("audiovm-up") == "yes", g("audiovm-up"))
+chk("svcvm_unprivileged.usbvm-uid", num("usbvm-uid") >= 300000, g("usbvm-uid"))
+chk("svcvm_unprivileged.audiovm-uid", num("audiovm-uid") >= 300000, g("audiovm-uid"))
+chk("svcvm_unprivileged.seccomp-filter", g("usbvm-seccomp") == "2" and g("audiovm-seccomp") == "2", f"{g('usbvm-seccomp')} {g('audiovm-seccomp')}")
+chk("svcvm_unprivileged.no-new-privs-empty-caps", g("usbvm-nonewprivs") == "1" and (g("usbvm-capeff") or "x").strip("0") == "", f"{g('usbvm-nonewprivs')} {g('usbvm-capeff')}")
+chk("svcvm_unprivileged.owns-the-vfio-group", num("usbvm-vfio-fd") >= 1 and num("audiovm-vfio-fd") >= 1, f"{g('usbvm-vfio-fd')} {g('audiovm-vfio-fd')}")
+chk("svcvm_unprivileged.no-disk-no-net-on-the-usb-vm", g("usbvm-cmdline-has-disk-or-net") == "0", g("usbvm-cmdline-has-disk-or-net"))
+chk("supervisor-reports-isolated", (g("supervisor-isolated") or "").lower() == "true", g("supervisor-isolated"))
+chk("audio-vm-sees-the-codec", "pcm=yes" in (g("audiovm-console-sound") or ""), g("audiovm-console-sound"))
+
+if phase("usb"):
+    seen = g("usb-seen") or ""
+    chk("new_keyboard_asks.all-new-devices-seen-and-held", all(k in seen for k in ("KBDA", "KBDB", "DISK1")) and "hold" in seen, seen)
+    before = g("usb-before-answer") or ""
+    chk("new_keyboard_asks.nothing-bound-before-the-owner-answers", before != "" and "auth=1" not in before and "bound=0" in before and re.search(r"input=0 sd=0", before), before)
+    chk("new_keyboard_asks.prompts-for-keyboards-disk-and-hub-keyboard", all(re.search(rf"{k}=\S+", g("usb-prompts") or "") for k in ("kbda", "kbdb", "disk")), g("usb-prompts"))
+    chk("keyboards_never_go_to_a_domain", rc("refuse-keyboard-to-domain") != 0, g("refuse-keyboard-to-domain"))
+    chk("storage_goes_to_one_chosen_domain.not-to-the-host-not-to-nobody", rc("refuse-storage-to-host") != 0 and rc("refuse-storage-without-domain") != 0, f"{g('refuse-storage-to-host')} / {g('refuse-storage-without-domain')}")
+    chk("owner-answers-accepted", g("allow-kbda") == "0" and g("deny-kbdb") == "0" and g("allow-disk-to-work1") == "0", f"{g('allow-kbda')} {g('deny-kbdb')} {g('allow-disk-to-work1')}")
+    after = g("usb-after-answer") or ""
+    chk("approved_device_binds_in_the_usb_vm", "serial=KBDA auth=1" in after and re.search(r"serial=KBDA auth=1 bound=[1-9]", after) and "serial=DISK1 auth=1" in after, after)
+    chk("denied_keyboard_stays_dead", re.search(r"serial=KBDB auth=0 bound=0", after) is not None, after)
+    chk("unanswered_keyboard_behind_the_hub_stays_dead", re.search(r"serial=KBDC auth=0 bound=0", after) is not None, after)
+    chk("storage_grant_recorded_for_work1_read_only", "DISK1" in (g("usb-devices-doc") or "") and "work1" in (g("usb-devices-doc") or ""), g("usb-devices-doc"))
+    chk("timeout_is_deny", num("usb-timeout-pending") == 0 and num("usb-timeout-audit") >= 1 and re.search(r"serial=KBDC auth=0", g("usb-after-timeout") or ""), f"pending={g('usb-timeout-pending')} audit={g('usb-timeout-audit')} {g('usb-after-timeout')}")
+    chk("revoke_deauthorizes", g("revoke-disk") == "0" and re.search(r"serial=DISK1 auth=0", g("usb-after-revoke") or "") is not None, f"{g('revoke-disk')} {g('usb-after-revoke')}")
+if phase("contain"):
+    chk("usb_vm_crash_contained.restarted-with-memory", g("crash-restarted") == "yes" and num("crash-kbda-remembered") >= 1 and num("crash-kbdb-still-denied") >= 1, f"{g('crash-restarted')} {g('crash-state')}")
+    chk("usb_vm_crash_contained.unanswered-asks-again", num("crash-kbdc-asks-again") >= 1, g("crash-kbdc-asks-again"))
+    chk("usb_vm_crash_contained.audio-vm-and-domains-untouched", g("crash-audiovm-untouched") == "yes" and g("crash-domain-untouched") == "yes", f"{g('crash-audiovm-untouched')} {g('crash-domain-untouched')}")
+    chk("lying_usb_vm_cannot_get_a_device_enabled.nothing-authorized", num("lie-authorized") == 0 and num("lie-fake-keyboards-held") >= 1, f"auth={g('lie-authorized')} fake_held={g('lie-fake-keyboards-held')} {g('lie-pending')}")
+    chk("lying_usb_vm_cannot_get_a_device_enabled.untouched", g("lie-domain-untouched") == "yes" and g("lie-audiovm-untouched") == "yes", f"{g('lie-domain-untouched')} {g('lie-audiovm-untouched')}")
+    chk("flooding_usb_vm_is_dropped.reports-refused-nothing-authorized", num("flood-bad-reports", 0) >= 1 and num("flood-authorized") == 0, f"bad={g('flood-bad-reports')} err={g('flood-last-error')} auth={g('flood-authorized')}")
+    chk("flooding_usb_vm_is_dropped.host-stays-responsive-domains-untouched", num("flood-host-cli-ms") < 10000 and g("flood-domain-untouched") == "yes", f"{g('flood-host-cli-ms')}ms {g('flood-domain-untouched')}")
+    chk("hung_usb_vm_is_killed_and_restarted", g("hang-restarted") == "yes" and "hung" in (g("hang-last") or "") and g("hang-domain-untouched") == "yes", f"{g('hang-restarted')} {g('hang-last')} {g('hang-domain-untouched')}")
+    chk("boot_looping_usb_vm_ends_failed_and_fails_closed", g("loop-state") == "failed" and g("loop-up-marker") == "absent" and num("loop-authorized") == 0, f"{g('loop-state')} {g('loop-up-marker')} auth={g('loop-authorized')}")
+    chk("boot_looping_usb_vm_leaves_audio_and_domains_alone", g("loop-domain-untouched") == "yes" and g("loop-audiovm-up") == "yes", f"{g('loop-domain-untouched')} {g('loop-audiovm-up')}")
+    chk("usb_vm_recovers_and_asks_again", g("recovery-usbvm-up") == "yes" and num("recovery-pending") >= 1 and g("recovery-domain-untouched") == "yes", f"{g('recovery-usbvm-up')} {g('recovery-pending')} {g('recovery-domain-untouched')}")
+if phase("audio"):
+    chk("audio_rules_default_muted_for_untrusted", "bad1" in (g("audio-rules") or "") and "work1" in (g("audio-rules") or ""), g("audio-rules"))
+    chk("domain_audio.domain-sent-its-stream", "done" in (g("dom-a1") or "") and "done" in (g("dom-b1") or ""), f"{g('dom-a1')} / {g('dom-b1')}")
+    chk("domain_audio.unmuted-domain-tone-reaches-the-emulated-codec-output", blocks.get(440, 0) >= 5 and peak.get(440, 0) > 1000, f"440Hz peak={peak.get(440)} blocks={blocks.get(440)} wav={secs:.1f}s")
+    chk("domain_audio.muted-domain-tone-does-not-reach-it", peak.get(880, 1) < 100 and blocks.get(880, 1) == 0, f"880Hz peak={peak.get(880)} wav={secs:.1f}s")
+    chk("domain_audio.unknown-domain-refused", peak.get(2200, 1) < 100 and blocks.get(2200, 1) == 0, f"2200Hz peak={peak.get(2200)}")
+    chk("domain_audio.muted-stream-never-reached-the-audio-vm", "bad1" in (g("audio-audit") or "") and "muted=" in (g("audio-audit") or "") and "fwd=0" in (g("audio-audit") or ""), g("audio-audit"))
+    chk("domain_audio.unmute-takes-effect", g("unmute-bad1") == "0" and blocks.get(1320, 0) >= 5 and peak.get(1320, 0) > 1000, f"1320Hz peak={peak.get(1320)} blocks={blocks.get(1320)}")
+    chk("no_capture.port-4312-closed-by-host", "closed-by-host" in (g("dom-a1") or "") or "reset-by-host" in (g("dom-a1") or ""), g("dom-a1"))
+    chk("no_capture.owner-cannot-allow-capture", rc("refuse-capture-via-cli") != 0 or "capture" in (g("refuse-capture-via-cli") or "").lower(), g("refuse-capture-via-cli"))
+    chk("audio_vm_crash_contained", g("audio-crash-restarted") == "yes" and g("audio-crash-usbvm-untouched") == "yes" and g("audio-crash-domain-untouched") == "yes",
+        f"{g('audio-crash-restarted')} {g('audio-crash-usbvm-untouched')} {g('audio-crash-domain-untouched')}")
+ok = all(c["ok"] for c in checks)
+json.dump({"ok": ok, "steps": steps, "secs": round(time.time() - t0), "checks": checks, "report": rep, "tones": {str(k): v for k, v in peak.items()}, "wav_secs": secs}, open(os.path.join(out, "result.json"), "w"), indent=1)
+for c in checks: print(("PASS " if c["ok"] else "FAIL ") + c["name"] + (f"  [{c['detail']}]" if not c["ok"] or len(sys.argv) > 6 else ""))
+print("RESULT", "PASS" if ok else "FAIL", f"({sum(c['ok'] for c in checks)}/{len(checks)})")
+sys.exit(0 if ok else 1)

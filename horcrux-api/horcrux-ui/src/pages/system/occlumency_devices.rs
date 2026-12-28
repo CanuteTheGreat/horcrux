@@ -60,14 +60,19 @@ struct Overview {
 fn enc(s: &str) -> String {
     s.bytes()
         .map(|b| match b {
-            b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => (b as char).to_string(),
+            b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
+                (b as char).to_string()
+            }
             _ => format!("%{b:02X}"),
         })
         .collect()
 }
 
 fn state_of(v: &Value) -> String {
-    v.get("state").and_then(|s| s.as_str()).unwrap_or("no status (supervisor not running)").to_string()
+    v.get("state")
+        .and_then(|s| s.as_str())
+        .unwrap_or("no status (supervisor not running)")
+        .to_string()
 }
 
 #[component]
@@ -108,7 +113,9 @@ pub fn DevicesPage() -> impl IntoView {
     };
     let forget = move |key: String| {
         spawn_local(async move {
-            if let Err(e) = api::delete_json(&format!("/occlumency/svcvm/usb/devices/{}", enc(&key))).await {
+            if let Err(e) =
+                api::delete_json(&format!("/occlumency/svcvm/usb/devices/{}", enc(&key))).await
+            {
                 set_err.set(Some(e.message));
             }
             load();
@@ -141,7 +148,7 @@ pub fn DevicesPage() -> impl IntoView {
                     <section class="card" id="devices-pending">
                         <h2>"Waiting for you"</h2>
                         {if o.pending.is_empty() { view! { <p class="empty">"Nothing."</p> }.into_view() } else {
-                            o.pending.iter().cloned().map(|p| {
+                            o.pending.iter().map(|p| {
                                 let storage = p.kind == "storage" || p.kind == "composite";
                                 let (i1, i2) = (p.id.clone(), p.id.clone());
                                 let (choice, set_choice) = create_signal(doms.first().cloned().unwrap_or_default());

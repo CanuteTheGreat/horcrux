@@ -9,7 +9,7 @@ loads, a role option in the installer, `horcrux role`, a read-only card in the w
 CI gate. The role itself starts **no service VMs** (the domains and the policy engine are other M2 lanes). So a claimed NIC
 leaves the host with no network at all unless the owner also sets up the net VM (below); that is why NICs are claimed only when the owner says so
 (`accept_network_loss`). The net service VM is a separate opt-in, written in M2 and tested only in nested KVM: [NETVM.md](NETVM.md). The USB and audio
-service VMs do not exist yet. The statement
+service VMs (M7, an opt-in, nested-KVM-tested, no data path from the USB VM to a domain yet): [OCCLUMENCY-USB-AUDIO.md](OCCLUMENCY-USB-AUDIO.md). The statement
 the UI shows next to the role is the honest one: **isolation: KVM, host kernel in TCB**. No independent review has happened.
 
 ## Packages (Portage, from the overlay; nothing is hand-copied)
