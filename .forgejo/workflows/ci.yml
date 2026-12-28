@@ -1241,6 +1241,14 @@ jobs:
           bash "$GITHUB_WORKSPACE/ci/mem-probe.sh" mark "Frames"
           bash horcrux-api/tests/frames_e2e.sh target/debug/horcrux-api
 
+      - name: "Occlumency frames with a REAL guest (Alpine in a real domain: fake banner, framebuffer write, flood, full screen)"
+        if: ${{ matrix.shard == 's4' }}
+        # frames_guest_e2e.sh: an Alpine guest in a real domain, viewed through the node's WebRTC console in Chromium; the host's
+        # signed frame and label must stay (pixels read from screenshots), with a positive control that the guest really painted.
+        run: |
+          bash "$GITHUB_WORKSPACE/ci/mem-probe.sh" mark "Frames guest"
+          bash horcrux-api/tests/frames_guest_e2e.sh target/debug/horcrux-api
+
       - name: "Snapshot schedules (cron runs, retention, disable, delete; real qcow2)"
         if: ${{ matrix.shard == 's2' }}
         # snapshot_schedule_e2e.sh lets a custom cron schedule snapshot a VM
