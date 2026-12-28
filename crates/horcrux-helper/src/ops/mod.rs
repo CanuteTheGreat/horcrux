@@ -41,6 +41,8 @@ pub struct Ctx {
     /// Check requests against the policy (daemon). Off in the in-process mode of a root API.
     pub enforce: bool,
     pub net: tap::TapEnv,
+    /// A frame must arrive in full within this time (tests shorten it).
+    pub frame_timeout: std::time::Duration,
     /// Operations on one VM never run at the same time (a launch racing a stop or a release).
     locks: Mutex<std::collections::HashMap<String, std::sync::Arc<Mutex<()>>>>,
 }
@@ -51,6 +53,7 @@ impl Ctx {
             policy,
             enforce: true,
             net: tap::TapEnv::system(),
+            frame_timeout: crate::server::FRAME_TIMEOUT,
             locks: Mutex::new(Default::default()),
         }
     }

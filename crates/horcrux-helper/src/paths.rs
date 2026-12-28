@@ -48,8 +48,29 @@ impl Policy {
     }
 }
 
+/// Absolute, and every component a plain name: `Path::components` silently drops `.` and empty components, so a path with them
+/// would pass a `starts_with` test for something it is not. Checked on the raw string, first, everywhere.
+pub fn plain(path: &Path) -> Result<(), String> {
+    let s = path.to_str().ok_or("path is not valid UTF-8")?;
+    if !s.starts_with('/') || s.len() > crate::proto::MAX_PATH || s.chars().any(|c| c.is_control())
+    {
+        return Err(format!("{s:?} is not an absolute path"));
+    }
+    if s != "/"
+        && s[1..]
+            .split('/')
+            .any(|c| c.is_empty() || c == "." || c == "..")
+    {
+        return Err(format!(
+            "{s:?} is not a normalised path (., .. or // in it)"
+        ));
+    }
+    Ok(())
+}
+
 /// `Ok(real path)` or the reason.
 pub fn check(p: &Policy, path: &Path, kind: Kind, want: Want) -> Result<PathBuf, String> {
+    plain(path)?;
     if path.to_string_lossy().starts_with("/dev/") {
         return check_device(p, path, want);
     }
@@ -125,6 +146,7 @@ pub fn check(p: &Policy, path: &Path, kind: Kind, want: Want) -> Result<PathBuf,
 /// A path the helper is going to create or replace (a socket to bind, a file QEMU writes): the file itself may be
 /// missing, its parent must pass every directory rule.
 pub fn check_new(p: &Policy, path: &Path, kind: Kind) -> Result<PathBuf, String> {
+    plain(path)?;
     if path.exists() || std::fs::symlink_metadata(path).is_ok() {
         // an existing entry must be of the right kind (a stale socket, our own empty file); for sockets nothing else is removed
         return match kind {
@@ -230,6 +252,30 @@ mod tests {
         // a sibling directory whose name merely starts like the root
         let sib = PathBuf::from(format!("{}-x", root.display()));
         assert!(check(&p, &sib.join("f"), Kind::File, Want::Ro).is_err());
+    }
+
+    #[test]
+    fn dot_dotdot_and_double_slash_are_refused_before_anything_else() {
+        let d = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(d.path()).unwrap();
+        closed(&root);
+        std::fs::write(root.join("a"), b"x").unwrap();
+        let p = policy(&root);
+        let r = root.display();
+        for bad in [
+            format!("{r}/./a"),
+            format!("{r}//a"),
+            format!("{r}/../{}/a", root.file_name().unwrap().to_str().unwrap()),
+            format!("{r}/a/"),
+            "relative/a".to_string(),
+        ] {
+            assert!(
+                check(&p, Path::new(&bad), Kind::File, Want::Ro).is_err(),
+                "{bad}"
+            );
+            assert!(check_new(&p, Path::new(&bad), Kind::File).is_err(), "{bad}");
+        }
+        assert!(check(&p, &root.join("a"), Kind::File, Want::Ro).is_ok());
     }
 
     #[test]
