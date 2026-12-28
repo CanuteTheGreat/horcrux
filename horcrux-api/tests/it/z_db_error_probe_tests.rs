@@ -341,7 +341,13 @@ fn the_probe_fails_on_a_database_error() {
     assert!(!judge(&fake, &[], &[("GET", "/api/x/:id", "", "x")], &[]).is_empty());
     // a stale entry without a tool fails; one that names a tool may be unused (that machine has the tool)
     assert_eq!(
-        judge(&[], &[], &[("POST", "/api/z", "", "not found maps to 500")], &[]).len(),
+        judge(
+            &[],
+            &[],
+            &[("POST", "/api/z", "", "not found maps to 500")],
+            &[]
+        )
+        .len(),
         1
     );
     assert!(judge(&[], &[], &[("POST", "/api/z", "podman", "no podman")], &[]).is_empty());
