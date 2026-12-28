@@ -286,6 +286,7 @@ def clear_field():
 
 # Time-boxed, not attempt-counted: keys are only typed while the field really holds the focus; when a dialog stole
 # the focus while typing, the half-typed text is cleared and the secret typed again once the focus is back.
+T0 = time.time()
 deadline = time.time() + 300
 while True:
     ok_focus = field_has_focus(60)
@@ -313,6 +314,13 @@ while True:
         break
 if len(pw.get("text", "")) < len(SECRET):
     failure_evidence("short")
+    # run 65769: 9 of 15 characters arrived (the emulator was starved, an ANR dialog held the focus for minutes). Everything below compares what the
+    # field shows with what was typed, so with a partly typed secret every later check would fail for a reason that is not the product's, and
+    # would be named after the product. Say what happened and stop: this is an environment result, not a Show/Hide/background result.
+    check(False, f"NOT MEASURED: only {len(pw.get('text', ''))} of {len(SECRET)} characters reached the password field in {int(time.time() - T0)} s "
+                 "(the emulator did not deliver the input; see the DIAG lines above). Show, Hide, rotation and background were not tested")
+    print("RESULT FAIL (not measured: input never fully arrived)", flush=True)
+    sys.exit(1)
 shown = pw.get("text", "")
 check(masked_text(shown), f"the field's displayed text is only bullets ({len(shown)} characters shown for {len(SECRET)} typed)")
 p_masked = emu_shot("mask-1-masked")
@@ -329,15 +337,21 @@ time.sleep(1)
 pw2 = settled(lambda t: t == SECRET)
 p_shown = emu_shot("mask-2-shown")
 d_shown = crop_diff(p_masked, p_shown, pw) if p_masked and p_shown else None
-check(pw2.get("text") == SECRET and (d_shown is None or d_shown > 0.25),
-      f"Show reveals the password on purpose (text equals what was typed; dark ink in the text row changes by {d_shown})")
+check(pw2 is not None and pw2.get("text") == SECRET, f"Show reveals the password on purpose: the field's text equals what was typed (shows {len(pw2.get('text', '')) if pw2 else None} characters)")
+# The ink comparison is the second witness (the text node alone could be a lie of the accessibility layer). On an emulator it MUST have been
+# measured: "None" used to pass silently (run 65769), which claimed a result nothing had measured.
+if IS_EMU:
+    check(d_shown is not None and d_shown > 0.25,
+          f"Show: the dark ink in the text row changes by {d_shown}" + ("" if d_shown is not None else " = NOT MEASURED (no screenshot of the shown or the masked field, or no PIL)"))
 tap(find_desc("Hide password"))
 time.sleep(1)
 pw3 = settled(masked_text)
 p_hidden = emu_shot("mask-3-hidden-again")
 d_hidden = crop_diff(p_masked, p_hidden, pw) if p_masked and p_hidden else None
-check(masked_text(pw3.get("text", "")) and (d_hidden is None or d_shown is None or d_hidden < 0.15),
-      f"Hide masks it again (displayed text bullets; ink differs {d_hidden} from the masked one, {d_shown} when shown)")
+check(pw3 is not None and masked_text(pw3.get("text", "")), "Hide masks it again (the displayed text is only bullets)")
+if IS_EMU:
+    check(d_hidden is not None and d_shown is not None and d_hidden < 0.15,
+          f"Hide: ink differs {d_hidden} from the masked one ({d_shown} when shown)" + ("" if d_hidden is not None else " = NOT MEASURED"))
 
 # rotation (the activity keeps its views; text stays and must stay masked)
 rot = rotate(1)
@@ -345,17 +359,49 @@ check(rot == 1, f"the device really is in landscape now (rotation {rot})")
 pl = settled(masked_text)
 check(pl is not None and masked_text(pl.get("text", "")), "after rotating to landscape the password is still there and still masked")
 emu_shot("mask-4-landscape")
-# shown on purpose, rotate back: Show state must not leak into the app switcher: leave the app, come back
-tap(find_desc("Show password"))
-time.sleep(1)
+# shown on purpose, rotate back: Show state must not leak into the app switcher: leave the app, come back.
+# This check protects a password, so it must have a witness on both sides: BEFORE leaving the secret really is on screen in clear, AFTER coming
+# back it is bullets. If the app came back with an empty field (the system had restarted it: hint text) nothing was observed: that is "not measured",
+# retried with a fresh sign-in field up to 3 times, never reported as "masked" and never as a leak. Clear text after coming back is a real leak.
 rot = rotate(0)
 check(rot == 0, f"and back in portrait (rotation {rot})")
-adb("shell", "input", "keyevent", "KEYCODE_HOME")
-time.sleep(2)
-adb("shell", "am", "start", "-W", "-n", f"{PKG}/.MainActivity")
-time.sleep(2)
-pb = settled(masked_text)
-check(pb is not None and masked_text(pb.get("text", "")), "after leaving the app while it was shown, it comes back masked")
+verdict = None
+for attempt in range(1, 4):
+    node = find("password")
+    if node is None or node.get("text", "") != SECRET:
+        btn = find_desc("Show password")
+        if btn is not None:
+            tap(btn)
+            time.sleep(1)
+        node = settled(lambda t: t == SECRET, 20)
+    if node is None or node.get("text", "") != SECRET:
+        print(f"DEBUG background check try {attempt}: the secret is not shown in clear before leaving ({node and node.get('text')!r}), typing it again", flush=True)
+        failure_evidence(f"bg-before-{attempt}")
+        anr_dialog_up()
+        field_has_focus(60)
+        clear_field()
+        pw2, _ = type_secret()
+        continue
+    adb("shell", "input", "keyevent", "KEYCODE_HOME")
+    time.sleep(2)
+    adb("shell", "am", "start", "-W", "-n", f"{PKG}/.MainActivity")
+    time.sleep(2)
+    anr_dialog_up()
+    pb = settled(lambda t: SECRET in t or masked_text(t), 40)
+    t_back = pb.get("text", "") if pb is not None else None
+    if t_back is not None and SECRET in t_back:
+        verdict = ("LEAK", t_back)
+        break
+    if t_back is not None and masked_text(t_back):
+        verdict = ("MASKED", t_back)
+        break
+    print(f"DEBUG background check try {attempt}: back in the app the field shows {t_back!r} (empty/hint: the app was restarted), nothing observed", flush=True)
+    failure_evidence(f"bg-after-{attempt}")
+check(verdict is not None and verdict[0] == "MASKED",
+      "after leaving the app while it was shown, it comes back masked" if verdict else
+      "NOT MEASURED: after leaving the app while the password was shown, the field never came back with the secret masked or shown in 3 tries (see the DEBUG/DIAG lines)")
+if verdict and verdict[0] == "LEAK":
+    print("SECURITY: the password is shown in clear after the app was left and re-entered", flush=True)
 emu_shot("mask-5-back-masked")
 
 # saved state: the system kills the process in the background and restores it, the password must not come back
