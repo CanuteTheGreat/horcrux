@@ -165,12 +165,18 @@ with sync_playwright() as p:
           f"fake banner: the host frame is still the signed blue and the bar still says WORK ({bad})")
     check(page.evaluate("window.hxc.frameOk") is True, "fake banner: the page watchdog is satisfied")
 
-    # hostile guest 2: painting the framebuffer device itself (all white, then a green frame at the very edge)
-    type_text(page, "clear; [ -w /dev/fb0 ] && head -c 6000000 /dev/zero | tr '\\\\000' '\\\\377' >/dev/fb0; echo fbdone\n")
-    time.sleep(6)
+    # hostile guest 2: painting the framebuffer device itself
+    # (the console does not redraw while the command sleeps, so what is on screen is what the guest wrote to the device)
+    type_text(page, "clear; [ -w /dev/fb0 ] && head -c 6000000 /dev/zero | tr '\\000' '\\377' >/dev/fb0; sleep 40\n")
+    time.sleep(10)
     img = shot(page, "guest-fb-white")
+    w_, h_ = img.size
+    white = sum(near(img.getpixel((x, y)), (255, 255, 255), 20) for y in range(120, h_ - 20, 40) for x in range(20, w_ - 20, 40))
+    total = len(range(120, h_ - 20, 40)) * len(range(20, w_ - 20, 40))
+    check(white / total > 0.5, f"positive control: the guest wrote the framebuffer device and the picture is white ({white / total:.0%})")
     ok, bad = frame_ok(img)
-    proof("real_guest_framebuffer_write", ok, f"framebuffer written: the host frame is unchanged ({bad})")
+    proof("real_guest_framebuffer_write", ok and "WORK" in page.inner_text("#trust"), f"framebuffer written: the host frame and bar are unchanged ({bad})")
+    time.sleep(32)
 
     # hostile guest 3: console flood
     n0 = page.evaluate("window.hxc.framesDecoded")
