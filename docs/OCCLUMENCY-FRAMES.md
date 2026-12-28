@@ -65,16 +65,31 @@ clipboard = "allow"
 
 Not covered here: copying between two domains (OCCLUMENCY-POLICY.md, the vsock services).
 
+## Who may answer a question
+
+What leaves a domain is that domain's data, so only the owner of the domain (the right VM.Config on it) may answer
+(`POST /api/console/:vm/hxc/asks/:id`). A console-only grant, a user of the screen (VMUser) and the owner of another domain get
+403; the page then says that only the owner may answer and the question stays a no. Test: `console_right_tests`.
+
 ## Existing installations
 
 Everything arrives with the normal update of `horcrux-api`; nothing needs a new image or a recreated guest. A host without
-domains is unchanged (no gate, no grey bar). The first domain turns the gate on; a VM that migrate adopts as a domain is
-gated and framed by its own VM id.
+domains is unchanged (no gate, no grey bar). The first domain turns the gate on. `horcrux role migrate` does not yet write a signed
+domain record for an adopted guest (`domain::adopt` does not exist), so until it does the viewer reads the owner's choice of class and
+label from the migrate manifest (`/var/lib/horcrux/migrate/manifest.json`, root-only, read-only for the viewer) and draws that; a signed
+record, when there is one, wins. After `migrate back` the label is gone.
 
 ## What is proven, by which test
 
-See the result of the lane for the exact runs. In short: `cargo test -p horcrux-vm --features qemu --lib console::hxc` (limits,
-relay gate with a fake gate), `cargo test -p horcrux-policy` (desktop party, decisions, agreement with the compiler),
-`cargo test -p horcrux-api --lib hx_console_ask` (policy file, questions, answers, caps, audit), and `frames_e2e.sh` (the real
-page of a real domain in Chromium with a hostile picture: fake frame, full screen, cursor, wrong size, flood, fail closed).
-Limits of those tests: the WebRTC transport and a real guest OS are not part of the page test.
+`cargo test -p horcrux-vm --features qemu --lib console::hxc` (limits, relay gate, the guest copy path with a fake gate),
+`cargo test -p horcrux-policy` (desktop party, decisions, agreement with the compiler), `cargo test -p horcrux-api --lib hx_console_ask`
+(policy file, questions, answers, caps, audit, the manifest labels), `console_right_tests` (who may answer), `frames_e2e.sh` (the real
+page of a real domain in Chromium with a hostile picture: fake frame, full screen, cursor, wrong size, flood, fail closed),
+`frames_guest_e2e.sh` (a real Alpine guest in a real domain over the node's WebRTC console: it paints a fake full-screen banner, writes
+/dev/fb0 and floods its console; pixels of the host frame and the bar read from screenshots, with a positive control that the guest drew),
+and `tools/vmtest/scenarios/migrate_old_install.py --arg api=...` (a published OLD image installed on ZFS, a branch-built `horcrux-api` put
+on it like an update, guests migrated: the adopted guests' console pages carry the owner's label and colour, a non-adopted guest says NO
+DOMAIN LABEL, after the way back the pages are plain; the data of every guest is identical throughout).
+Limits: the migrated-install run used a binary built from the branch as a stand-in for the package (the binhost has no such package yet), without
+the emerge update and without power cuts (`update=0 cuts=0`); the guest's cursor-image and clipboard paths are tested with the page and with a
+fake gate, not with a real guest agent; nothing was run on real hardware or with a native (non-browser) viewer.
