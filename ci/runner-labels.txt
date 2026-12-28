@@ -8,6 +8,7 @@ colo-light-x86_64
 colo-x86_64
 embedded-mips-arm64
 hwsim-x86_64
+image-build-x86_64
 kvm-x86_64
 linux-any
 linux-cross-x86_64
