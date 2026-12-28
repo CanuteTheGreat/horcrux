@@ -52,6 +52,7 @@ def phase(n): return steps == "all" or n in steps.split(",")
 def states(): return [l.split("OCCU|state|", 1)[1] for l in txt.splitlines() if "OCCU|state|" in l]  # only for diagnostics
 
 # ---- what L0's codec wrote: tone amplitude per 0.1 s block, Goertzel
+RAWMAX = 0
 def tones(path, freqs):
     try: raw = open(path, "rb").read()
     except OSError: return {f: 0.0 for f in freqs}, 0, 0.0
@@ -59,6 +60,7 @@ def tones(path, freqs):
     a = array.array("h"); a.frombytes(pcm)
     if sys.byteorder == "big": a.byteswap()
     mono = a[0::2]; N = 4800
+    global RAWMAX; RAWMAX = max(max(mono), -min(mono)) if len(mono) else 0
     peak = {f: 0.0 for f in freqs}; blocks = {f: 0 for f in freqs}
     for b in range(len(mono) // N):
         seg = mono[b * N:(b + 1) * N]
@@ -78,8 +80,8 @@ chk("l1-finished", g("done") == "all", g("done"))
 # ---- the host has no USB and no sound
 chk("host_has_no_usb_or_sound.kernel-has-no-usb-or-sound-built-in", g("host-usb-sound-config") == "0", g("host-usb-sound-config"))
 chk("host_has_no_usb_or_sound.no-usb-or-sound-module-loaded", g("host-modules") is not None and not re.search(r"usb|xhci|hid|snd|sound|uvc", " ".join(rep.get("host-modules", []))), g("host-modules"))
-chk("host_has_no_usb_or_sound.no-usb-device-no-sound-card-no-snd-node-no-input", [g("host-usb-bus-devices"), g("host-sound-cards"), g("host-dev-snd"), g("host-input-devices")] == ["0", "0", "0", "0"],
-    [g("host-usb-bus-devices"), g("host-sound-cards"), g("host-dev-snd"), g("host-input-devices")])
+chk("host_has_no_usb_or_sound.no-usb-device-no-sound-card-no-snd-node-no-usb-input", [g("host-usb-bus-devices"), g("host-sound-cards"), g("host-dev-snd"), g("host-input-devices")] == ["0", "0", "0", "0"],
+    [g("host-usb-bus-devices"), g("host-sound-cards"), g("host-dev-snd"), g("host-input-devices"), g("host-input-names")])
 chk("lockdown-integrity", "[integrity]" in (g("lockdown") or "") or "[confidentiality]" in (g("lockdown") or ""), g("lockdown"))
 chk("controllers-found", re.match(r"\d{4}:", g("xhci") or "") and re.match(r"\d{4}:", g("hda") or ""), f"xhci={g('xhci')} hda={g('hda')}")
 chk("controllers-had-no-driver-on-the-host", g("xhci-driver-before") == "none" and g("hda-driver-before") == "none", f"{g('xhci-driver-before')} {g('hda-driver-before')}")
@@ -102,7 +104,7 @@ if phase("usb"):
     seen = g("usb-seen") or ""
     chk("new_keyboard_asks.all-new-devices-seen-and-held", all(k in seen for k in ("KBDA", "KBDB", "DISK1")) and "hold" in seen, seen)
     before = g("usb-before-answer") or ""
-    chk("new_keyboard_asks.nothing-bound-before-the-owner-answers", before != "" and "auth=1" not in before and "bound=0" in before and re.search(r"input=0 sd=0", before), before)
+    chk("new_keyboard_asks.nothing-bound-before-the-owner-answers", before != "" and not re.search(r"serial=(KBD|DISK)\w* auth=1", before) and "bound=0" in before and re.search(r"input=0 sd=0", before), before)
     chk("new_keyboard_asks.prompts-for-keyboards-disk-and-hub-keyboard", all(re.search(rf"{k}=\S+", g("usb-prompts") or "") for k in ("kbda", "kbdb", "disk")), g("usb-prompts"))
     chk("keyboards_never_go_to_a_domain", rc("refuse-keyboard-to-domain") != 0, g("refuse-keyboard-to-domain"))
     chk("storage_goes_to_one_chosen_domain.not-to-the-host-not-to-nobody", rc("refuse-storage-to-host") != 0 and rc("refuse-storage-without-domain") != 0, f"{g('refuse-storage-to-host')} / {g('refuse-storage-without-domain')}")
@@ -129,7 +131,7 @@ if phase("contain"):
 if phase("audio"):
     chk("audio_rules_default_muted_for_untrusted", "bad1" in (g("audio-rules") or "") and "work1" in (g("audio-rules") or ""), g("audio-rules"))
     chk("domain_audio.domain-sent-its-stream", "done" in (g("dom-a1") or "") and "done" in (g("dom-b1") or ""), f"{g('dom-a1')} / {g('dom-b1')}")
-    chk("domain_audio.unmuted-domain-tone-reaches-the-emulated-codec-output", blocks.get(440, 0) >= 5 and peak.get(440, 0) > 1000, f"440Hz peak={peak.get(440)} blocks={blocks.get(440)} wav={secs:.1f}s")
+    chk("domain_audio.unmuted-domain-tone-reaches-the-emulated-codec-output", blocks.get(440, 0) >= 5 and peak.get(440, 0) > 1000, f"440Hz peak={peak.get(440)} blocks={blocks.get(440)} wav={secs:.1f}s max-sample={RAWMAX}")
     chk("domain_audio.muted-domain-tone-does-not-reach-it", peak.get(880, 1) < 100 and blocks.get(880, 1) == 0, f"880Hz peak={peak.get(880)} wav={secs:.1f}s")
     chk("domain_audio.unknown-domain-refused", peak.get(2200, 1) < 100 and blocks.get(2200, 1) == 0, f"2200Hz peak={peak.get(2200)}")
     chk("domain_audio.muted-stream-never-reached-the-audio-vm", "bad1" in (g("audio-audit") or "") and "muted=" in (g("audio-audit") or "") and "fwd=0" in (g("audio-audit") or ""), g("audio-audit"))

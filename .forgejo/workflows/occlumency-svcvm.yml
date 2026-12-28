@@ -111,7 +111,7 @@ jobs:
         if: always()
         run: |
           [ -f "$W/result/result.json" ] && python3 -c "import json;d=json.load(open('$W/result/result.json'));print('ok' if d['ok'] else 'FAILED', d['secs'],'s');[print(('PASS ' if c['ok'] else 'FAIL ')+c['name'], c['detail'] if not c['ok'] else '') for c in d['checks']]" || true
-          tail -c 8000 "$W/result/l1-serial.log" 2>/dev/null | tr -d '\r' || true
+          tail -c 24000 "$W/result/l1-serial.log" 2>/dev/null | tr -d '\r' || true
       - uses: actions/upload-artifact@v3
         if: always()
         with:

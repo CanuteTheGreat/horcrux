@@ -147,6 +147,9 @@ static void authorize(const char *path, int have_if, const int *want, int nwant)
 		if (!ok) continue;
 		snprintf(f, sizeof f, SYS "/%s:1.%d/authorized", path, cls[j][3]);
 		wr(f, "1");
+		/* authorizing an interface does not bind a driver by itself: ask the bus to probe exactly this interface (and only now: that is the whole point) */
+		char ifn[64]; snprintf(ifn, sizeof ifn, "%s:1.%d", path, cls[j][3]);
+		wr("/sys/bus/usb/drivers_probe", ifn);
 	}
 }
 static void deauthorize(const char *path) {

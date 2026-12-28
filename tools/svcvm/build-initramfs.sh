@@ -16,8 +16,9 @@ usbvm)   gcc -O2 -static -o "$T/bin/hx-usb-agent" "$HERE/usb-agent.c"; cp "$HERE
 audiovm)
 	gcc -O2 -static -o "$T/bin/hx-audio-agent" "$HERE/audio-agent.c"
 	AP=$(command -v aplay) || { echo "aplay missing (apt install alsa-utils)" >&2; exit 2; }
-	cp "$AP" "$T/bin/aplay"
-	for l in $(ldd "$AP" | awk '/=>/{print $3} /ld-linux/{print $1}' | sort -u); do mkdir -p "$T$(dirname "$l")"; cp -L "$l" "$T$l"; done
+	AM=$(command -v amixer) || { echo "amixer missing (apt install alsa-utils)" >&2; exit 2; }
+	cp "$AP" "$T/bin/aplay"; cp "$AM" "$T/bin/amixer"   # amixer: an HDA codec starts with its output switches off; the init script switches the PLAYBACK ones on
+	for l in $(ldd "$AP" "$AM" | awk '/=>/{print $3} /ld-linux/{print $1}' | sort -u); do mkdir -p "$T$(dirname "$l")"; cp -L "$l" "$T$l"; done
 	mkdir -p "$T/usr/share"; cp -rL /usr/share/alsa "$T/usr/share/alsa"
 	cp "$HERE/init-audiovm.sh" "$T/init" ;;
 domain)  gcc -O2 -static -o "$T/bin/hx-pcm" "$HERE/pcm.c" -lm; cp "$HERE/init-domain.sh" "$T/init" ;;
