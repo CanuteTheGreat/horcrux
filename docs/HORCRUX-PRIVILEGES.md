@@ -86,6 +86,8 @@ argument (SIGTERM, then SIGKILL after the grace periods) and answers when none i
 the ACL entries. `vm_grant*` give a running VM's account one more path (hot-plug, a live-copy target, a USB node); the
 same path rules apply.
 
+**Family 1, what is not through the helper yet (API-side, counted as left):** creating a VM's disk (`qemu-img create`, storage family), swtpm and virtiofsd side processes, hook scripts, EFI variable copies, the cloud-init image, macvtap NICs and rx-filter changes, and the same-host frame ring (a root-made file the API cannot create; with `HORCRUX_HELPER=on` the VM starts without it and the viewer uses the stream). A VM that needs one of these is refused with `needs_root` in helper mode; it is never started as root behind the caller's back.
+
 ### Family 2 in detail (network)
 
 Bridges, ports, links, VLAN filtering, routes: one operation per verb, interface names validated, the bridge or link must follow
