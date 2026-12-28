@@ -127,7 +127,79 @@ pub struct Domain {
     pub cpus: u32,
     pub vsock_cid: u32,
     pub created_at: i64,
+    /// Encryption of the home volume at rest. Not part of the signature (it says nothing a viewer draws); absent in
+    /// records written before it existed = not encrypted.
+    #[serde(default, skip_serializing_if = "HomeEncryption::is_off")]
+    pub home_encryption: HomeEncryption,
     pub sig: String,
+}
+
+/// How the home volume of a domain is encrypted at rest (QEMU's LUKS layer on the volume, so it is the same on the qcow2
+/// and the ZFS backend and a copy, snapshot, replica or backup of the volume is ciphertext).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(tag = "mode", rename_all = "kebab-case")]
+pub enum HomeEncryption {
+    /// Plain volume (every domain made before this existed).
+    #[default]
+    Off,
+    /// Random key in a root-only file on the host: works with nobody present (servers, autostart at boot). Protects every
+    /// copy of the volume; the host's own disk must be encrypted to protect the key against theft of the whole machine.
+    HostKey { key_file: String },
+    /// A passphrase asked when the domain is started (desktops). Never used at boot: the domain is not autostarted and the
+    /// host never waits for it. Nothing about the passphrase is stored on the host.
+    Passphrase,
+}
+
+impl HomeEncryption {
+    pub fn is_off(&self) -> bool {
+        matches!(self, HomeEncryption::Off)
+    }
+    pub fn mode_name(&self) -> &'static str {
+        match self {
+            HomeEncryption::Off => "off",
+            HomeEncryption::HostKey { .. } => "host-key",
+            HomeEncryption::Passphrase => "passphrase",
+        }
+    }
+}
+
+/// Body of `POST /api/domains/{id}/home-encryption`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct EnableHomeEncryption {
+    /// `host-key` or `passphrase`.
+    pub mode: String,
+    /// The caller has read what losing the key means (`GET .../home-encryption` returns the text) and says so.
+    pub acknowledge_key_loss: bool,
+    /// Needed for `passphrase`: the passphrase to set (8..=256 bytes, no NUL/newline).
+    pub passphrase: Option<String>,
+}
+
+/// `GET /api/domains/{id}/home-encryption`: the state, what is allowed on this host, and the text to read first.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HomeEncryptionInfo {
+    pub domain_id: String,
+    /// `off` | `host-key` | `passphrase`
+    pub mode: String,
+    pub key_file: Option<String>,
+    pub backend: Backend,
+    /// A person can be asked for a passphrase at start (a desktop edition).
+    pub desktop: bool,
+    pub passphrase_allowed: bool,
+    pub host_key_allowed: bool,
+    /// The key directory sits on encrypted storage, so a stolen host disk does not give the key away.
+    pub key_dir_encrypted: bool,
+    /// What losing the key means; `acknowledge_key_loss` says it was read.
+    pub warning: String,
+    pub can_convert: bool,
+}
+
+/// Body of `POST /api/domains/{id}/start` (all optional; an empty body is fine).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct StartDomain {
+    /// The home passphrase of a domain in mode `passphrase`.
+    pub passphrase: Option<String>,
 }
 
 impl Domain {
@@ -386,6 +458,7 @@ mod tests {
             cpus: 1,
             vsock_cid: 1000,
             created_at: 0,
+            home_encryption: Default::default(),
             sig: String::new(),
         }
     }

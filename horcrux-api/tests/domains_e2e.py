@@ -355,8 +355,10 @@ _, ev = call("GET", "/audit/events?limit=500", ok=(200,))
 evs = json.dumps(ev)
 check(secret not in evs, "the audit events never contain the name the user chose for a disposable domain")
 check(hits == [], f"no file, log or database names the disposable domain's chosen name after it is gone: {hits}")
-mine = [e for e in (ev if isinstance(ev, list) else ev.get("events", [])) if dn["id"] in json.dumps(e)]
-check(any(e.get("user") == "admin" for e in mine) and len(mine) >= 2, f"the audit log still says who created/started it, by id ({len(mine)} events)")
+evl = ev if isinstance(ev, list) else ev.get("events", [])
+check(dn["id"] not in evs, "the audit events do not name the random id of a disposable domain either (redacted)")
+mine = [e for e in evl if "disposable-domain" in json.dumps(e)]
+check(any(e.get("user") == "admin" for e in mine) and len(mine) >= 2, f"the audit log still says who did what to *a* disposable domain ({len(mine)} events)")
 # crash: the API and QEMU die while a disposable domain runs; the next API start removes it
 _, d3 = call("POST", "/domains", {"name": "scratch2", "class": "disposable", "template": "deb", "memory_mb": 128})
 call("POST", f"/domains/{d3['id']}/start")

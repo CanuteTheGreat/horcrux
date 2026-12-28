@@ -177,6 +177,7 @@ mod tests {
             cpus: 1,
             vsock_cid: 1000,
             created_at: 0,
+            home_encryption: Default::default(),
             sig: String::new(),
         }
     }

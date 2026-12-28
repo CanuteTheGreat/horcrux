@@ -18,6 +18,7 @@ pub mod package_update;
 pub mod pci_layout;
 pub mod pentest;
 pub mod power_ops;
+pub mod redact;
 pub mod remote_play;
 pub mod sandbox;
 pub mod security;
@@ -111,6 +112,10 @@ pub struct VmDisk {
     /// Proxmox PCI bridge (`pci.N`, 0-4) of `pci_slot`; unset = 0.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pci_bus: Option<u8>,
+    /// The disk is a LUKS volume (QEMU `format=luks`) and this file holds its key (a QEMU `secret` object reads it at
+    /// start). Used for the encrypted home volume of an Occlumency domain; unset for every other disk.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub luks_key_file: Option<String>,
 }
 
 /// Per-disk I/O limits (`VmDisk::throttle`): bytes/s and operations/s,

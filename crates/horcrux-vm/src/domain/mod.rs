@@ -7,6 +7,7 @@
 pub mod backend;
 pub mod gate;
 pub mod guard;
+pub mod homecrypt;
 pub mod label;
 
 use crate::db::config_store::ConfigStore;
@@ -209,6 +210,7 @@ impl<'a> Service<'a> {
         if req.class == Some(Class::Disposable) {
             req.name = format!("disposable-{}", hex::encode(rand::random::<[u8; 3]>()));
         }
+        let register_disposable = req.class == Some(Class::Disposable);
         if !valid_name(&req.name) {
             return Err(Error::Validation(
                 "domain name: lower-case letters, digits, '-', up to 31".into(),
@@ -257,6 +259,14 @@ impl<'a> Service<'a> {
         let tpl = self.template(&req.template).await?;
         let disposable = class == Class::Disposable;
         let id = new_id();
+        if register_disposable {
+            // from now on no log line of this process carries its id or name (horcrux_common::redact)
+            horcrux_common::redact::register([
+                id.clone(),
+                req.name.clone(),
+                horcrux_common::vm_tap_name(&id, 0),
+            ]);
+        }
         let cid = all
             .iter()
             .map(|d| d.vsock_cid)
@@ -276,6 +286,7 @@ impl<'a> Service<'a> {
             cpus,
             vsock_cid: cid,
             created_at: chrono::Utc::now().timestamp(),
+            home_encryption: Default::default(),
             sig: String::new(),
         };
         self.key.seal(&mut d);
@@ -349,6 +360,293 @@ impl<'a> Service<'a> {
         Ok(d)
     }
 
+    /// The store and backend a domain's volumes live in.
+    async fn store_for(&self, d: &Domain) -> Result<(Store, Backend)> {
+        let tpl = self.template(&d.template).await?;
+        let mut s = settings(&self.store).await?;
+        s.backend = tpl.backend;
+        s.dataset = tpl.dataset.clone().or(s.dataset);
+        Ok((Store::new(self.dir.clone(), s), tpl.backend))
+    }
+
+    /// Make the VM's home disk match the domain record (format, path, key) and, for an encrypted volume, check that the
+    /// key opens it. Returns a guard that removes the one-time key file of a `passphrase` domain when dropped.
+    async fn prepare_home(
+        &self,
+        d: &Domain,
+        st: &Store,
+        backend: Backend,
+        passphrase: Option<&str>,
+    ) -> Result<Option<homecrypt::RuntimeKey>> {
+        if d.disposable {
+            return Ok(None);
+        }
+        let want = if d.home_encryption.is_off() {
+            homecrypt::Fmt::Plain
+        } else {
+            homecrypt::Fmt::Luks
+        };
+        let path = st.reconcile_home(&d.id, backend, want).await?;
+        let (key_file, guard) = match &d.home_encryption {
+            HomeEncryption::Off => (None, None),
+            HomeEncryption::HostKey { key_file } => {
+                if !Path::new(key_file).is_file() {
+                    return Err(Error::Conflict(format!(
+                        "domain {}: the key file of its encrypted home volume is missing ({key_file}); the volume cannot be opened and \
+                         nothing was started. Restore the key file from your own copy; without it the home data cannot be read",
+                        d.name
+                    )));
+                }
+                (Some(key_file.clone()), None)
+            }
+            HomeEncryption::Passphrase => {
+                let Some(pw) = passphrase.filter(|p| homecrypt::valid_passphrase(p)) else {
+                    return Err(Error::Conflict(format!(
+                        "domain {}: its home volume is encrypted with a passphrase, which is asked when the domain is started \
+                         (send it in the start request); it is never asked at boot and the host does not wait for it",
+                        d.name
+                    )));
+                };
+                let g = homecrypt::RuntimeKey::write(&d.id, pw)?;
+                (Some(g.path().to_string_lossy().into_owned()), Some(g))
+            }
+        };
+        if let Some(k) = &key_file {
+            if !Store::luks_opens(&path, Path::new(k)).await {
+                return Err(Error::Conflict(format!(
+                    "domain {}: the key does not open its encrypted home volume{}; nothing was started",
+                    d.name,
+                    if guard.is_some() { " (wrong passphrase?)" } else { "" }
+                )));
+            }
+        }
+        self.vm.domain_set_disk(&d.id, 1, &path, key_file).await?;
+        Ok(guard)
+    }
+
+    /// What the owner must read before encryption is switched on (also returned by the API).
+    pub async fn home_encryption_info(&self, id: &str) -> Result<HomeEncryptionInfo> {
+        let d = self.get(id).await?;
+        let (st, backend) = self.store_for(&d).await?;
+        let desktop = homecrypt::is_desktop();
+        Ok(HomeEncryptionInfo {
+            domain_id: d.id.clone(),
+            mode: d.home_encryption.mode_name().into(),
+            key_file: match &d.home_encryption {
+                HomeEncryption::HostKey { key_file } => Some(key_file.clone()),
+                _ => None,
+            },
+            backend,
+            desktop,
+            passphrase_allowed: desktop,
+            host_key_allowed: true,
+            key_dir_encrypted: homecrypt::on_encrypted_storage(&st.keys_dir()).await,
+            warning: homecrypt::KEY_LOSS_TEXT.to_string(),
+            can_convert: !d.disposable,
+        })
+    }
+
+    /// Convert the home volume of an existing domain to an encrypted one, without losing a byte: the data is copied into a
+    /// new LUKS volume next to the old one, the copy is compared with the original, and only then does the record change
+    /// and the old volume go. The domain must be stopped.
+    pub async fn enable_home_encryption(
+        &self,
+        id: &str,
+        req: EnableHomeEncryption,
+    ) -> Result<Domain> {
+        let _g = OPS.lock().await;
+        let mut d = self.get(id).await?;
+        if d.disposable {
+            return Err(Error::Validation(
+                "a disposable domain has no home volume to encrypt".into(),
+            ));
+        }
+        if !d.home_encryption.is_off() {
+            return Err(Error::Conflict(format!(
+                "domain {}: its home volume is already encrypted ({})",
+                d.name,
+                d.home_encryption.mode_name()
+            )));
+        }
+        if !req.acknowledge_key_loss {
+            return Err(Error::Validation(format!(
+                "acknowledge_key_loss must be true after reading this: {}",
+                homecrypt::KEY_LOSS_TEXT
+            )));
+        }
+        self.require_stopped(&d).await?;
+        let (st, backend) = self.store_for(&d).await?;
+        let cfg = self.vm.get_vm(id).await?;
+        let gb =
+            cfg.disks.get(1).map(|x| x.size_gb).ok_or_else(|| {
+                Error::Conflict(format!("domain {}: it has no home volume", d.name))
+            })?;
+        let (new_mode, key_path, secret, runtime) = match req.mode.as_str() {
+            "host-key" => {
+                let p = st.host_key_path(id);
+                (
+                    HomeEncryption::HostKey {
+                        key_file: p.to_string_lossy().into_owned(),
+                    },
+                    p,
+                    homecrypt::new_key(),
+                    false,
+                )
+            }
+            "passphrase" => {
+                if !homecrypt::is_desktop() {
+                    return Err(Error::Validation(
+                        "a passphrase asked at start needs a person at a desktop; this host has no desktop. Use mode host-key \
+                         (a key on the host that works with nobody present)"
+                            .into(),
+                    ));
+                }
+                let pw = req
+                    .passphrase
+                    .clone()
+                    .filter(|p| homecrypt::valid_passphrase(p))
+                    .ok_or_else(|| {
+                        Error::Validation("passphrase: 8 to 256 characters, no line breaks".into())
+                    })?;
+                (
+                    HomeEncryption::Passphrase,
+                    homecrypt::runtime_key_path(&format!("{id}-convert")),
+                    pw,
+                    true,
+                )
+            }
+            _ => {
+                return Err(Error::Validation(
+                    "mode must be 'host-key' or 'passphrase'".into(),
+                ))
+            }
+        };
+        // a half conversion of an earlier try, or a stray file, is settled first
+        st.reconcile_home(id, backend, homecrypt::Fmt::Plain)
+            .await?;
+        st.mark_home_plain(id, backend).await?;
+        homecrypt::write_secret_file(&key_path, &secret)?;
+        let r = async {
+            st.copy_home(id, backend, gb, homecrypt::Fmt::Plain, &key_path)
+                .await?;
+            st.commit_home(id, backend, homecrypt::Fmt::Luks).await
+        }
+        .await;
+        if let Err(e) = r {
+            let _ = st.reconcile_home(id, backend, homecrypt::Fmt::Plain).await;
+            homecrypt::remove_secret(&key_path, runtime).await;
+            return Err(e);
+        }
+        // the record is the truth: from here the converted volume is the home volume
+        d.home_encryption = new_mode;
+        if let Err(e) = self.store.put(DOMAIN_KIND, id, &d).await {
+            let _ = st.reconcile_home(id, backend, homecrypt::Fmt::Plain).await;
+            homecrypt::remove_secret(&key_path, runtime).await;
+            return Err(e);
+        }
+        if runtime {
+            homecrypt::remove_secret(&key_path, true).await;
+        }
+        let path = st.reconcile_home(id, backend, homecrypt::Fmt::Luks).await?;
+        let key = match &d.home_encryption {
+            HomeEncryption::HostKey { key_file } => Some(key_file.clone()),
+            _ => Some(
+                homecrypt::runtime_key_path(id)
+                    .to_string_lossy()
+                    .into_owned(),
+            ),
+        };
+        self.vm.domain_set_disk(id, 1, &path, key).await?;
+        Ok(d)
+    }
+
+    /// Back to a plain home volume (the same copy-compare-switch). For a `passphrase` domain the passphrase is needed.
+    pub async fn disable_home_encryption(
+        &self,
+        id: &str,
+        passphrase: Option<&str>,
+    ) -> Result<Domain> {
+        let _g = OPS.lock().await;
+        let mut d = self.get(id).await?;
+        if d.home_encryption.is_off() {
+            return Err(Error::Conflict(format!(
+                "domain {}: its home volume is not encrypted",
+                d.name
+            )));
+        }
+        self.require_stopped(&d).await?;
+        let (st, backend) = self.store_for(&d).await?;
+        let cfg = self.vm.get_vm(id).await?;
+        let gb =
+            cfg.disks.get(1).map(|x| x.size_gb).ok_or_else(|| {
+                Error::Conflict(format!("domain {}: it has no home volume", d.name))
+            })?;
+        st.reconcile_home(id, backend, homecrypt::Fmt::Luks).await?;
+        let (key_path, runtime) = match &d.home_encryption {
+            HomeEncryption::HostKey { key_file } => (PathBuf::from(key_file), false),
+            _ => {
+                let pw = passphrase
+                    .filter(|p| homecrypt::valid_passphrase(p))
+                    .ok_or_else(|| {
+                        Error::Validation("the passphrase of the home volume is needed".into())
+                    })?;
+                let p = homecrypt::runtime_key_path(&format!("{id}-convert"));
+                homecrypt::write_secret_file(&p, pw)?;
+                (p, true)
+            }
+        };
+        let old_key = d.home_encryption.clone();
+        let r = async {
+            st.copy_home(id, backend, gb, homecrypt::Fmt::Luks, &key_path)
+                .await?;
+            st.commit_home(id, backend, homecrypt::Fmt::Plain).await
+        }
+        .await;
+        if runtime {
+            homecrypt::remove_secret(&key_path, true).await;
+        }
+        if let Err(e) = r {
+            let _ = st.reconcile_home(id, backend, homecrypt::Fmt::Luks).await;
+            return Err(e);
+        }
+        d.home_encryption = HomeEncryption::Off;
+        if let Err(e) = self.store.put(DOMAIN_KIND, id, &d).await {
+            let _ = st.reconcile_home(id, backend, homecrypt::Fmt::Luks).await;
+            return Err(e);
+        }
+        let path = st
+            .reconcile_home(id, backend, homecrypt::Fmt::Plain)
+            .await?;
+        self.vm.domain_set_disk(id, 1, &path, None).await?;
+        if let HomeEncryption::HostKey { key_file } = old_key {
+            homecrypt::scrub_file(Path::new(&key_file)).await;
+        }
+        Ok(d)
+    }
+
+    /// The key of a `host-key` home volume (for the owner's own copy).
+    pub async fn home_key(&self, id: &str) -> Result<String> {
+        let d = self.get(id).await?;
+        match &d.home_encryption {
+            HomeEncryption::HostKey { key_file } => std::fs::read_to_string(key_file)
+                .map_err(|e| Error::System(format!("key file: {e}"))),
+            HomeEncryption::Passphrase => Err(Error::Conflict(
+                "this home volume is opened by a passphrase: nothing is stored on the host".into(),
+            )),
+            HomeEncryption::Off => Err(Error::Conflict("the home volume is not encrypted".into())),
+        }
+    }
+
+    async fn require_stopped(&self, d: &Domain) -> Result<()> {
+        let cfg = self.vm.get_vm(&d.id).await?;
+        if matches!(cfg.status, VmStatus::Running | VmStatus::Paused)
+            || crate::vm::QemuManager::process_running(&d.id)
+        {
+            return Err(Error::Conflict(format!("stop domain {} first", d.name)));
+        }
+        Ok(())
+    }
+
     async fn get(&self, id: &str) -> Result<Domain> {
         load(&self.store, id)
             .await?
@@ -358,6 +656,11 @@ impl<'a> Service<'a> {
     /// Start: the root is thrown away and cloned from the template's CURRENT
     /// version, then the VM starts. Only the home volume is kept.
     pub async fn start(&self, id: &str) -> Result<Domain> {
+        self.start_with(id, None).await
+    }
+
+    /// [`Service::start`] with the home passphrase of a domain whose home volume is encrypted with `passphrase`.
+    pub async fn start_with(&self, id: &str, passphrase: Option<&str>) -> Result<Domain> {
         let _g = OPS.lock().await;
         let mut d = self.get(id).await?;
         if !self.key.verify(&d) {
@@ -396,6 +699,9 @@ impl<'a> Service<'a> {
         }
         d.template_version = tpl.current;
         self.store.put(DOMAIN_KIND, id, &d).await?;
+        // the home volume: the format the record says (a conversion cut short is finished or undone first) and, when it
+        // is encrypted, a key that works. Nothing here waits for a person: no key, no start, a clear reason.
+        let _key = self.prepare_home(&d, &st, tpl.backend, passphrase).await?;
         guard::note_domains_exist(true);
         set_key(self.key.clone());
         // The rules that govern this domain's port must be in the kernel BEFORE its QEMU exists.
@@ -447,9 +753,16 @@ impl<'a> Service<'a> {
             st.settings.dataset = t.dataset.or(st.settings.dataset);
         }
         st.destroy_domain(&d.id, backend).await?;
+        if let HomeEncryption::HostKey { key_file } = &d.home_encryption {
+            homecrypt::scrub_file(Path::new(key_file)).await;
+        }
         let _ = tokio::fs::remove_file(crate::vm::qemu::qemu_log(&d.id)).await;
         crate::vm::isolation::forget(&d.id);
         self.store.delete(DOMAIN_KIND, &d.id).await?;
+        if d.disposable {
+            // nothing of it stays readable in the database file or its log
+            self.vm.scrub_db(false).await;
+        }
         emit(d, EventKind::Deleted);
         Ok(())
     }
@@ -512,9 +825,25 @@ impl<'a> Service<'a> {
         let mut gone = vec![];
         let doms = list(&self.store).await?;
         for d in doms.iter().filter(|d| d.disposable) {
+            horcrux_common::redact::register([d.id.clone(), d.name.clone()]);
             self.remove_all(d).await?;
             gone.push(d.id.clone());
         }
+        // a home volume conversion the power cut interrupted is finished or undone, as the record says
+        for d in doms.iter().filter(|d| !d.disposable) {
+            let Ok((st, backend)) = self.store_for(d).await else {
+                continue;
+            };
+            let want = if d.home_encryption.is_off() {
+                homecrypt::Fmt::Plain
+            } else {
+                homecrypt::Fmt::Luks
+            };
+            if let Err(e) = st.reconcile_home(&d.id, backend, want).await {
+                tracing::warn!("domain {}: home volume check: {e}", d.id);
+            }
+        }
+        self.vm.scrub_db(true).await;
         let keep: Vec<&str> = doms
             .iter()
             .filter(|d| !d.disposable)

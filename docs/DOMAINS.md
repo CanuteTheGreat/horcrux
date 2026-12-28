@@ -108,16 +108,46 @@ A host that has no domain records pays one atomic load and creates no key; `doma
 * The Console viewer page draws a trust bar and frame from the signed record, server-side, outside the picture the guest sends; a record whose signature fails is
   shown as a red "UNVERIFIED LABEL". The test proves the host page content and that the guest has no file access to the key; no real guest drew on that picture.
 * The `vsock_cid` of a domain is reserved and stored. On a host with the Occlumency role (or an active policy) QEMU gets a `vhost-vsock-pci` device with that CID **only** when the policy gives the domain a service to use (copy, file, link); other domains have no vsock device. See `OCCLUMENCY-POLICY.md`, "Connected to the domains".
-* **Logs and names.** A disposable domain is not named by the user: whatever name is sent is replaced by a random `disposable-xxxxxx`, so nothing the user typed is
-  stored or logged (the test greps files, logs and the database for a chosen name afterwards). The audit log records who created, started, stopped, relabelled and
-  deleted a domain, by its random id and class (`GET /api/audit/events`), because a log of who started what is wanted. What remains after a disposable domain is
-  gone, on purpose: those audit events and the access-log request lines (`/api/domains/<id>/start`), which hold the random id, the user, the time and the class,
-  never the name; and possibly free pages inside the SQLite database file (not tested: the check reads rows, not unused pages), which would hold the same random id, never the name. The "leaves nothing" check therefore excludes the access and
-  audit logs, and says so. Persistent domains keep the name the user chose, in their record and in the domain list.
+* **Logs and names.** A disposable domain is not named by the user: whatever name is sent is replaced by a random `disposable-xxxxxx`. Since the real-world lane the
+  random id, the random name and the tap name of a disposable domain are also registered with `horcrux_common::redact` at creation (and again in the sweep before
+  removal), and every place that writes text replaces them with `disposable-domain`: the tracing console output, the audit log (memory and file) and the access log.
+  The audit trail still says who created, started, stopped and deleted *a* disposable domain and when; it no longer holds which one. SQLite runs with
+  `secure_delete=ON`, so deleted rows are overwritten, and after a disposable domain is removed the database is checkpointed (`wal_checkpoint(TRUNCATE)`) and
+  vacuumed once per database file, so free pages and the write-ahead log keep no copy. The test (`domains_crypt_e2e.py`) reads the database file bytes, the WAL and
+  the journal for the id and the name. Persistent domains keep the name the user chose. Not covered: systemd scope unit names (`horcrux-vm-<id>-qemu.scope`) in the
+  journal of a systemd host; the real-host run measures this and `result.md` says what it found.
+
+## Home encryption
+
+The home volume of a domain can be encrypted at rest with QEMU's own LUKS layer (`format=luks`, key given as a `-object secret,file=` so it is never on a command
+line), on both backends: a sparse `home.luks` file (qcow2 backend) or LUKS written into the zvol `<dataset>/domains/<id>/home` (ZFS backend). The root volume is
+rebuilt from the template at every start and is not encrypted; it holds nothing of the user's.
+
+Two modes, chosen when it is switched on:
+
+* `host-key`: a random 256-bit key in a root-only file under `<domains dir>/keys/<id>.key`. It needs no person, so it is the only mode a server accepts, and the
+  domain starts after any reboot exactly as before. It protects a pulled disk or a stolen backup of the pool, not an attacker with root on the running host
+  (the key file is on the same machine). `GET /api/domains/:id/home-encryption` says whether the key directory itself sits on encrypted storage.
+* `passphrase`: asked at every start (`start --passphrase-file F` or the `passphrase` field), nothing stored on the host; the key exists as a tmpfs file only during
+  the start and is removed again. Allowed only on a desktop host (`HORCRUX_DESKTOP=1|0`, else an installed display manager). A server refuses it, because a person
+  would be needed.
+
+Boot rule: domains are only started through the domain API, never by the host at boot, so a missing or wrong key can never make a host hang or wait: the start
+returns `409` at once with the reason.
+
+**Losing the key.** Switching it on needs `acknowledge_key_loss=true` (CLI `--i-understand-losing-the-key-loses-the-data`); the refusal shows the full text first.
+There is no recovery and no back door: without the key the home data is gone. Keep your own copy of the key (`GET .../home-encryption/key`, audited, for host-key)
+or remember the passphrase. ZFS and other copy-on-write file systems keep old plaintext blocks in free space after the conversion; for that, encrypt the pool or
+destroy and re-create the pool's free space if it matters.
+
+**Converting an existing domain** (both directions, domain stopped): the data is copied into the new format, compared with `qemu-img compare`, and only then
+committed (on ZFS the user property `horcrux:home-format` switches after verification). The domain record is the single source of truth and the volume of the
+other format is removed by `reconcile_home`, which also runs at every start and in the sweep, so a power cut in the middle finishes or undoes the conversion
+without losing the data. Disabling needs the key (passphrase) and leaves a plain volume.
 
 ## Not done yet
 
-* Home volume encryption with its own key, template replication between cluster nodes, adopting existing guests as domains (M3).
+* Template replication between cluster nodes, adopting existing guests as domains (M3).
 * The ZFS backend is proven by `domains_e2e.sh` on a real pool: the host's ZFS kernel module, a pool that is a file on the host with a name unique to the run
   (bind-mounted at the same path, because the kernel opens the file in the host's namespace), real `zfs clone`, `zfs snapshot` and `zfs destroy`. It covers the same
   claims as qcow2 (root thrown away, home kept, template update at the next start, disposable leaves no dataset, snapshot, device node, sidecar directory or other
