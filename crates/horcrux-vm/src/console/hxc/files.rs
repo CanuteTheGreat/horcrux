@@ -644,7 +644,9 @@ mod tests {
     fn errs(a: &[Action]) -> Vec<String> {
         a.iter()
             .filter_map(|x| match x {
-                Action::ClientText(t) => serde_json::from_str::<Value>(t).ok().and_then(|v| v["error"].as_str().map(str::to_string)),
+                Action::ClientText(t) => serde_json::from_str::<Value>(t)
+                    .ok()
+                    .and_then(|v| v["error"].as_str().map(str::to_string)),
                 _ => None,
             })
             .collect()
@@ -658,13 +660,19 @@ mod tests {
         let put = br#"{"t":"put","id":1,"path":"","name":"x","size":3}"#;
         let a = r.from_client(put, false);
         assert!(errs(&a)[0].contains("policy"), "{a:?}");
-        assert!(r.from_client(br#"{"t":"get","id":2,"path":"a"}"#, false).iter().all(|x| !matches!(x, Action::Guest(_))));
+        assert!(r
+            .from_client(br#"{"t":"get","id":2,"path":"a"}"#, false)
+            .iter()
+            .all(|x| !matches!(x, Action::Guest(_))));
         let a = r.from_client(br#"{"t":"list","req":4,"path":""}"#, false);
         assert!(matches!(&a[0], Action::ClientText(t) if t.contains("policy")));
         // a VM that is not a domain: no gate at all
         let mut plain = Relay::new(true, 10);
         plain.gate_for("vm-7");
-        assert!(plain.from_client(put, false).iter().any(|x| matches!(x, Action::Guest(Msg::FileOpen(_)))));
+        assert!(plain
+            .from_client(put, false)
+            .iter()
+            .any(|x| matches!(x, Action::Guest(Msg::FileOpen(_)))));
         fg::set_gate(None);
     }
 
@@ -675,13 +683,27 @@ mod tests {
         g.set(Dir::In, Kind::File, Verdict::Allow);
         g.set(Dir::Out, Kind::File, Verdict::Ask);
         let mut r = gated(&g);
-        let a = r.from_client(br#"{"t":"put","id":1,"path":"","name":"x","size":3}"#, false);
-        assert!(a.iter().any(|x| matches!(x, Action::Guest(Msg::FileOpen(_)))), "allow: goes on");
+        let a = r.from_client(
+            br#"{"t":"put","id":1,"path":"","name":"x","size":3}"#,
+            false,
+        );
+        assert!(
+            a.iter()
+                .any(|x| matches!(x, Action::Guest(Msg::FileOpen(_)))),
+            "allow: goes on"
+        );
         // a download asks
         let a = r.from_client(br#"{"t":"get","id":2,"path":"Docs/r.pdf"}"#, false);
-        assert!(!a.iter().any(|x| matches!(x, Action::Guest(_))), "nothing reaches the guest while asking");
-        assert!(a.iter().any(|x| matches!(x, Action::ClientText(t) if t.contains("\"ask\""))));
-        let Some(Action::Wait(w)) = a.into_iter().find(|x| matches!(x, Action::Wait(_))) else { panic!() };
+        assert!(
+            !a.iter().any(|x| matches!(x, Action::Guest(_))),
+            "nothing reaches the guest while asking"
+        );
+        assert!(a
+            .iter()
+            .any(|x| matches!(x, Action::ClientText(t) if t.contains("\"ask\""))));
+        let Some(Action::Wait(w)) = a.into_iter().find(|x| matches!(x, Action::Wait(_))) else {
+            panic!()
+        };
         assert_eq!(w.key, (b'g', 2));
         assert!(w.preview.contains("r.pdf") && w.summary.contains("download"));
         // no: refused, nothing for the guest
@@ -693,7 +715,9 @@ mod tests {
         let a = r.from_client(br#"{"t":"get","id":3,"path":"b"}"#, false);
         assert!(a.iter().any(|x| matches!(x, Action::Wait(_))));
         let a = r.release((b'g', 3), true);
-        assert!(a.iter().any(|x| matches!(x, Action::Guest(Msg::FileGet(_)))));
+        assert!(a
+            .iter()
+            .any(|x| matches!(x, Action::Guest(Msg::FileGet(_)))));
         // the grant is single use: the same id asks again
         r.from_client(br#"{"t":"cancel","id":3}"#, false);
         let a = r.from_client(br#"{"t":"get","id":3,"path":"b"}"#, false);
@@ -707,15 +731,31 @@ mod tests {
         let g = Arc::new(FakeGate::default());
         g.set(Dir::In, Kind::File, Verdict::Ask);
         let mut r = gated(&g);
-        let a = r.from_client(br#"{"t":"put","id":1,"path":"","name":"x","size":3}"#, false);
-        assert!(a.iter().any(|x| matches!(x, Action::ClientText(t) if t.contains("\"ask\""))));
+        let a = r.from_client(
+            br#"{"t":"put","id":1,"path":"","name":"x","size":3}"#,
+            false,
+        );
+        assert!(a
+            .iter()
+            .any(|x| matches!(x, Action::ClientText(t) if t.contains("\"ask\""))));
         let a = r.release((b'p', 1), true);
-        assert!(matches!(&a[0], Action::ClientText(t) if t.contains("\"go\":true")), "the client is told to start sending");
-        assert!(a.iter().any(|x| matches!(x, Action::Guest(Msg::FileOpen(_)))));
+        assert!(
+            matches!(&a[0], Action::ClientText(t) if t.contains("\"go\":true")),
+            "the client is told to start sending"
+        );
+        assert!(a
+            .iter()
+            .any(|x| matches!(x, Action::Guest(Msg::FileOpen(_)))));
         for i in 10..14 {
-            r.from_client(format!(r#"{{"t":"put","id":{i},"path":"","name":"x","size":3}}"#).as_bytes(), false);
+            r.from_client(
+                format!(r#"{{"t":"put","id":{i},"path":"","name":"x","size":3}}"#).as_bytes(),
+                false,
+            );
         }
-        let a = r.from_client(br#"{"t":"put","id":20,"path":"","name":"x","size":3}"#, false);
+        let a = r.from_client(
+            br#"{"t":"put","id":20,"path":"","name":"x","size":3}"#,
+            false,
+        );
         assert!(errs(&a)[0].contains("too many"), "{a:?}");
         fg::set_gate(None);
     }
@@ -725,12 +765,30 @@ mod tests {
         let _l = LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let g = Arc::new(FakeGate::default());
         let mut r = gated(&g);
-        let open = || Msg::FileOpen(gproto::FileOpen { id: GUEST_ID_BASE, kind: "print".into(), path: String::new(), name: "p.pdf".into(), size: 5, mime: "application/pdf".into() });
-        assert!(matches!(r.from_guest(open())[0], Action::Guest(Msg::FileCancel(_))), "deny: cancelled");
+        let open = || {
+            Msg::FileOpen(gproto::FileOpen {
+                id: GUEST_ID_BASE,
+                kind: "print".into(),
+                path: String::new(),
+                name: "p.pdf".into(),
+                size: 5,
+                mime: "application/pdf".into(),
+            })
+        };
+        assert!(
+            matches!(r.from_guest(open())[0], Action::Guest(Msg::FileCancel(_))),
+            "deny: cancelled"
+        );
         g.set(Dir::Out, Kind::File, Verdict::Ask);
-        assert!(matches!(r.from_guest(open())[0], Action::Guest(Msg::FileCancel(_))), "ask: nobody to ask, cancelled");
+        assert!(
+            matches!(r.from_guest(open())[0], Action::Guest(Msg::FileCancel(_))),
+            "ask: nobody to ask, cancelled"
+        );
         g.set(Dir::Out, Kind::File, Verdict::Allow);
-        assert!(matches!(r.from_guest(open())[0], Action::ClientText(_)), "allow: shown");
+        assert!(
+            matches!(r.from_guest(open())[0], Action::ClientText(_)),
+            "allow: shown"
+        );
         fg::set_gate(None);
     }
 }
