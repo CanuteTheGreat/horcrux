@@ -52,7 +52,7 @@ pub async fn nas_list_shares(
     )
     .fetch_all(state.database.pool())
     .await
-    .unwrap_or_default();
+    .map_err(|e| ApiError::Internal(format!("Database error: {}", e)))?;
 
     let json_shares: Vec<serde_json::Value> = shares
         .iter()
@@ -2494,7 +2494,7 @@ pub async fn nas_list_scheduled_jobs(
     )
     .fetch_all(state.database.pool())
     .await
-    .unwrap_or_default();
+    .map_err(|e| ApiError::Internal(format!("Database error: {}", e)))?;
 
     let json_jobs: Vec<serde_json::Value> = jobs
         .iter()
@@ -2807,13 +2807,14 @@ pub async fn nas_run_scheduled_job(
                 .bind(&job_id)
                 .execute(state.database.pool())
                 .await
-                .ok();
+                .map_err(|e| ApiError::Internal(format!("Database error: {}", e)))?;
 
             // Log to job history
             let history_id = uuid::Uuid::new_v4().to_string();
             sqlx::query("INSERT INTO nas_job_history (id, job_id, started_at, status) VALUES (?, ?, ?, 'running')")
                 .bind(&history_id).bind(&job_id).bind(now)
-                .execute(state.database.pool()).await.ok();
+                .execute(state.database.pool()).await
+                    .map_err(|e| ApiError::Internal(format!("Database error: {}", e)))?;
 
             // Parse and execute job type
             // The actual execution would be done asynchronously
@@ -2878,7 +2879,7 @@ pub async fn nas_get_job_history(
     .bind(&id)
     .fetch_all(state.database.pool())
     .await
-    .unwrap_or_default();
+    .map_err(|e| ApiError::Internal(format!("Database error: {}", e)))?;
 
     let json_history: Vec<serde_json::Value> = history
         .iter()
@@ -2903,17 +2904,17 @@ pub async fn nas_get_scheduler_status(
     let total_jobs: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM nas_scheduled_jobs")
         .fetch_one(state.database.pool())
         .await
-        .unwrap_or(0);
+        .map_err(|e| ApiError::Internal(format!("Database error: {}", e)))?;
     let enabled_jobs: i64 =
         sqlx::query_scalar("SELECT COUNT(*) FROM nas_scheduled_jobs WHERE enabled = 1")
             .fetch_one(state.database.pool())
             .await
-            .unwrap_or(0);
+            .map_err(|e| ApiError::Internal(format!("Database error: {}", e)))?;
     let running_jobs: i64 =
         sqlx::query_scalar("SELECT COUNT(*) FROM nas_job_history WHERE status = 'running'")
             .fetch_one(state.database.pool())
             .await
-            .unwrap_or(0);
+            .map_err(|e| ApiError::Internal(format!("Database error: {}", e)))?;
 
     // Get recent failures
     let recent_failures: i64 = sqlx::query_scalar(
@@ -2922,15 +2923,14 @@ pub async fn nas_get_scheduler_status(
     .bind(chrono::Utc::now().timestamp() - 86400) // Last 24 hours
     .fetch_one(state.database.pool())
     .await
-    .unwrap_or(0);
+    .map_err(|e| ApiError::Internal(format!("Database error: {}", e)))?;
 
     // Get next scheduled job
     let next_job = sqlx::query_as::<_, (String, String, i64)>(
         "SELECT id, name, next_run FROM nas_scheduled_jobs WHERE enabled = 1 AND next_run IS NOT NULL ORDER BY next_run ASC LIMIT 1"
     )
     .fetch_optional(state.database.pool()).await
-    .ok()
-    .flatten();
+    .map_err(|e| ApiError::Internal(format!("Database error: {}", e)))?;
 
     Ok(Json(serde_json::json!({
         "running": true,

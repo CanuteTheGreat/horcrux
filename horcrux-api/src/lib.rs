@@ -62,6 +62,10 @@ pub(crate) mod test_env {
 }
 pub use state::AppState;
 
+/// Prepares every SQL statement of the workspace against the real schema.
+#[cfg(test)]
+mod sql_schema_check;
+
 // The API server (startup, router, HTTP handlers) and route modules
 pub mod api;
 pub mod app;
