@@ -208,3 +208,87 @@ fn every_builtin_role_console_access_is_separate_from_other_guest_rights() {
     }
     assert!(checked >= 100, "{checked}");
 }
+
+/// Who may answer the question "may this domain's clipboard/file leave (or come in)?" (`POST /api/console/:vm/hxc/asks/:id`): the owner of
+/// THAT domain (VM.Config on it), never somebody who only sees or operates its screen, and a grant on another guest says nothing.
+#[test]
+fn only_the_domains_owner_may_answer_its_questions() {
+    let granted = |role: &str, on: &str, vm: &str| -> bool {
+        let privs = builtin_roles().into_iter().find(|(n, _, _)| *n == role).unwrap().2;
+        match requirement("POST", &format!("/api/console/{vm}/hxc/asks/abc123")) {
+            Requirement::Privilege { privilege, path } => {
+                privs.contains(&privilege) && (path == on || path.starts_with(&format!("{on}/")))
+            }
+            other => panic!("the answer route must need a privilege, got {other:?}"),
+        }
+    };
+    // a console-only grant (every console sub-right at once) on this guest
+    for p in CONSOLE_RIGHTS {
+        match requirement("POST", "/api/console/a/hxc/asks/abc123") {
+            Requirement::Privilege { privilege, .. } => assert_ne!(privilege, p, "{p:?} answers a question"),
+            other => panic!("{other:?}"),
+        }
+    }
+    // an operator who may use the screen (console, input, clipboard, files, power) of this domain but does not own it
+    assert!(!granted("VMUser", "/vms/a", "a"), "a user of the screen answered");
+    // an owner of ANOTHER domain only
+    assert!(!granted("VMAdmin", "/vms/b", "a"), "the owner of another domain answered");
+    // the owner of this domain
+    assert!(granted("VMAdmin", "/vms/a", "a"));
+    // read-only roles never
+    assert!(!granted("Auditor", "/vms/a", "a"));
+}
+
+/// The same, end to end against a running server with real accounts: console-only, a user of the screen, the owner of another
+/// domain and the owner of this one each POST an answer.
+#[tokio::test]
+async fn the_ask_route_refuses_everybody_but_the_owner_of_the_domain() {
+    use crate::support::{scratch, Server};
+    use serde_json::json;
+    let dir = scratch("ask-owner");
+    let mut srv = Server::new(&dir);
+    srv.start();
+    srv.wait_healthy().await;
+    let api = srv.api().await;
+    let mut keys = vec![];
+    for (name, role, privs, path) in [
+        ("conly", "role-conly", json!(["VM.Console", "VM.Console.Input", "VM.Console.Clipboard", "VM.Console.Files"]), "/vms/doma"),
+        ("screen", "VMUser", json!(null), "/vms/doma"),
+        ("other", "VMAdmin", json!(null), "/vms/domb"),
+        ("owner", "VMAdmin", json!(null), "/vms/doma"),
+    ] {
+        if !privs.is_null() {
+            let (s, v) = api.post("/roles", json!({"name": role, "privileges": privs})).await;
+            assert_eq!(s, 201, "{v}");
+        }
+        let (s, v) = api.post("/users", json!({"username": name, "realm": "pam"})).await;
+        assert_eq!(s, 201, "{v}");
+        let (s, v) = api
+            .post("/acl", json!({"path": path, "subject_type": "user", "subject": format!("{name}@pam"), "role": role}))
+            .await;
+        assert_eq!(s, 201, "{v}");
+        let (s, v) = api.post(&format!("/users/{name}@pam/api-keys"), json!({"name": "k"})).await;
+        assert_eq!(s, 200, "{v}");
+        keys.push((name, v["key"].as_str().unwrap().to_string()));
+    }
+    let c = srv.client();
+    let mut got = vec![];
+    for (name, key) in &keys {
+        let r = c
+            .post(format!("{}/api/console/doma/hxc/asks/0123abcd", srv.base()))
+            .header("X-API-Key", key)
+            .json(&json!({"answer": "allow"}))
+            .send()
+            .await
+            .unwrap();
+        got.push((*name, r.status().as_u16()));
+    }
+    for (name, st) in &got {
+        if *name == "owner" {
+            // allowed in: the question itself does not exist (404), which is not a refusal
+            assert!(*st != 401 && *st != 403, "the owner was refused: {got:?}");
+        } else {
+            assert_eq!(*st, 403, "{name} may not answer: {got:?}");
+        }
+    }
+}
