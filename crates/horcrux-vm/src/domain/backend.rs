@@ -181,7 +181,7 @@ impl Store {
                     }
                 }
                 let r = async {
-                    wait_for(&dev).await?;
+                    wait_zvol(&dev, &ds).await?;
                     run(
                         "qemu-img",
                         &[
@@ -277,7 +277,7 @@ impl Store {
                 let snap = format!("{}@v{version}", s.tpl_dataset(&tpl.name)?);
                 run("zfs", &["clone", "-p", &snap, &root]).await?;
                 let dev = Self::zvol_path(&root);
-                wait_for(&dev).await?;
+                wait_zvol(&dev, &root).await?;
                 Ok(dev)
             }
         }
@@ -307,7 +307,7 @@ impl Store {
                 let ds = format!("{}/home", self.dom_dataset(id)?);
                 run("zfs", &["create", "-p", "-s", "-V", &format!("{gb}G"), &ds]).await?;
                 let dev = Self::zvol_path(&ds);
-                wait_for(&dev).await?;
+                wait_zvol(&dev, &ds).await?;
                 Ok(dev)
             }
         }
@@ -421,14 +421,53 @@ async fn wait_gone(dev: &str) {
     }
 }
 
-async fn wait_for(dev: &str) -> Result<()> {
-    for _ in 0..100 {
-        if Path::new(dev).exists() {
-            return Ok(());
+/// The ZFS helper that names the volume behind a zvol device node (udev's own rules use it).
+fn zvol_id_tool() -> Option<&'static str> {
+    [
+        "/lib/udev/zvol_id",
+        "/usr/lib/udev/zvol_id",
+        "/usr/libexec/zfs/zvol_id",
+        "/sbin/zvol_id",
+    ]
+    .into_iter()
+    .find(|p| Path::new(p).exists())
+}
+
+/// Wait (bounded) until `dev` is the device of volume `dataset`, and not merely a path that exists.
+///
+/// `/dev/zvol/<dataset>` is a symlink that udev rewrites a moment after the volume appears or goes away. A destroyed volume's
+/// minor number is handed to the next volume that is created, so for that moment the OLD symlink can resolve to ANOTHER volume
+/// (found by `['00','00','00','00']` in a restart test: the root read as a different, empty volume). "The path exists" says
+/// nothing about that, and a QEMU (or a `qemu-img convert` into a template) started on it would use the wrong volume. So the
+/// node behind the path has to be a block device that ZFS itself names `dataset`. Without the helper the check is the old one.
+pub(super) async fn wait_zvol(dev: &str, dataset: &str) -> Result<()> {
+    wait_zvol_n(dev, dataset, 300).await
+}
+
+async fn wait_zvol_n(dev: &str, dataset: &str, tries: u32) -> Result<()> {
+    use std::os::unix::fs::FileTypeExt;
+    let tool = zvol_id_tool();
+    let mut seen = String::from("no device node");
+    for _ in 0..tries {
+        if let Ok(real) = std::fs::canonicalize(dev) {
+            if std::fs::metadata(&real).is_ok_and(|m| m.file_type().is_block_device()) {
+                match tool {
+                    None => return Ok(()),
+                    Some(t) => match run(t, &[&real.to_string_lossy()]).await {
+                        Ok(name) if name.trim() == dataset => return Ok(()),
+                        Ok(name) => {
+                            seen = format!("{} is volume {:?}", real.display(), name.trim())
+                        }
+                        Err(e) => seen = e.to_string(),
+                    },
+                }
+            }
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    Err(Error::System(format!("{dev} did not appear")))
+    Err(Error::System(format!(
+        "{dev} is not the device of {dataset} in time ({seen}); refusing to use it"
+    )))
 }
 
 /// ZFS dataset names: path components of letters, digits, `_ - . :`, no `@` or `#`.
@@ -470,6 +509,23 @@ mod tests {
             std::fs::metadata(t.path()).unwrap().permissions().mode() & 0o777,
             0
         );
+    }
+
+    #[tokio::test]
+    async fn a_path_that_exists_is_not_yet_the_volume() {
+        let t = tempfile::tempdir().unwrap();
+        // a plain file, and a symlink to one (a stale udev link that resolves to something that is not a volume's device)
+        let f = t.path().join("zd0");
+        std::fs::write(&f, b"x").unwrap();
+        let l = t.path().join("root");
+        std::os::unix::fs::symlink(&f, &l).unwrap();
+        for p in [&f, &l, &t.path().join("missing")] {
+            let e = wait_zvol_n(&p.to_string_lossy(), "p/domains/d/root", 2)
+                .await
+                .unwrap_err()
+                .to_string();
+            assert!(e.contains("refusing to use it"), "{e}");
+        }
     }
 
     #[test]
