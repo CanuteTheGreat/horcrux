@@ -186,7 +186,7 @@ pub fn gate() -> Option<Arc<ApiGate>> {
 /// snapshot fresh. The page render and ticket path also refresh it, so a domain is known before its first viewer opens.
 pub fn spawn(state: Arc<AppState>) {
     let g = GATE.get_or_init(|| Arc::new(ApiGate::new(std::path::Path::new("/")))).clone();
-    fg::set_gate(g.clone());
+    fg::set_gate(Some(g.clone()));
     tokio::spawn(async move {
         loop {
             g.refresh(&state).await;
@@ -219,5 +219,83 @@ pub async fn answer(
     match g.answer(&vm_id, &id, allow, &format!("api:{}", user.username)) {
         Ok(r) => Ok(Json(serde_json::json!({ "result": r }))),
         Err(e) => Err(ApiError::NotFound(e.into())),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn gate_with(policy: &str) -> (tempfile::TempDir, ApiGate) {
+        let d = tempfile::tempdir().unwrap();
+        let g = ApiGate::new(d.path());
+        std::fs::create_dir_all(g.policy_file.parent().unwrap()).unwrap();
+        std::fs::write(&g.policy_file, policy).unwrap();
+        g.doms.write().unwrap().insert("vmw".into(), Dom { name: "work".into(), label: "blue".into() });
+        g.doms.write().unwrap().insert("vmv".into(), Dom { name: "vault".into(), label: "black".into() });
+        (d, g)
+    }
+    fn req(vm: &str, dir: Dir, kind: Kind) -> AskRequest {
+        AskRequest { vm_id: vm.into(), dir, kind, summary: "text, 3 characters".into(), preview: "abc".into() }
+    }
+    const P: &str = "version = 1\n[[rule]]\nfrom = \"work\"\nto = \"desktop\"\nclipboard = \"ask\"\n[[rule]]\nfrom = \"desktop\"\nto = \"work\"\nclipboard = \"allow\"\n";
+
+    #[test]
+    fn verdicts_come_from_the_active_policy_and_a_plain_vm_is_not_gated() {
+        let (_d, g) = gate_with(P);
+        assert_eq!(g.verdict("vmw", Dir::Out, Kind::Clipboard), Some(Verdict::Ask));
+        assert_eq!(g.verdict("vmw", Dir::In, Kind::Clipboard), Some(Verdict::Allow));
+        assert_eq!(g.verdict("vmw", Dir::In, Kind::File), Some(Verdict::Deny));
+        assert_eq!(g.verdict("vmv", Dir::In, Kind::Clipboard), Some(Verdict::Deny));
+        assert_eq!(g.verdict("plain", Dir::Out, Kind::Clipboard), None);
+    }
+
+    #[test]
+    fn no_policy_or_a_broken_one_denies() {
+        let (_d, g) = gate_with("this is not toml [[[");
+        assert_eq!(g.verdict("vmw", Dir::In, Kind::Clipboard), Some(Verdict::Deny));
+        std::fs::remove_file(&g.policy_file).unwrap();
+        assert_eq!(g.verdict("vmw", Dir::Out, Kind::Clipboard), Some(Verdict::Deny));
+    }
+
+    #[tokio::test]
+    async fn ask_answer_allow_deny_and_the_wrong_vm() {
+        let (_d, g) = gate_with(P);
+        let (id, rx) = g.ask(req("vmw", Dir::Out, Kind::Clipboard)).unwrap();
+        assert_eq!(g.answer("vmv", &id, true, "t"), Err("no such question"), "another VM's viewer cannot answer it");
+        assert_eq!(g.answer("vmw", "ffff", true, "t"), Err("no such question"));
+        assert_eq!(g.answer("vmw", &id, true, "u"), Ok("allowed"));
+        assert!(rx.await.unwrap());
+        assert_eq!(g.answer("vmw", &id, true, "u"), Err("no such question"), "an answer counts once");
+        let (id, rx) = g.ask(req("vmw", Dir::Out, Kind::Clipboard)).unwrap();
+        assert_eq!(g.answer("vmw", &id, false, "u"), Ok("denied"));
+        assert!(!rx.await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn a_policy_tightened_while_the_question_is_open_wins_over_the_click() {
+        let (_d, g) = gate_with(P);
+        let (id, rx) = g.ask(req("vmw", Dir::Out, Kind::Clipboard)).unwrap();
+        std::fs::write(&g.policy_file, "version = 1\n").unwrap();
+        assert_eq!(g.answer("vmw", &id, true, "u"), Ok("denied"));
+        assert!(!rx.await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn questions_are_capped_and_the_audit_chain_holds_no_content() {
+        let (_d, g) = gate_with(P);
+        let mut keep = vec![];
+        for _ in 0..MAX_PENDING_PER_VM {
+            keep.push(g.ask(req("vmw", Dir::Out, Kind::Clipboard)).unwrap());
+        }
+        assert!(g.ask(req("vmw", Dir::Out, Kind::Clipboard)).is_err(), "per VM cap");
+        assert_eq!(g.pending_for("vmw"), MAX_PENDING_PER_VM);
+        assert!(g.ask(req("plain", Dir::Out, Kind::Clipboard)).is_err(), "not a domain");
+        g.note("vmw", Dir::In, Kind::Clipboard, Verdict::Allow, 12);
+        let ev = g.audit.read(100, 0).unwrap();
+        assert!(ev.iter().any(|e| e.kind == "ask-created" && e.from == "work" && e.to == "desktop"));
+        assert!(ev.iter().any(|e| e.kind == "viewer" && e.from == "desktop" && e.to == "work" && e.detail == "12 bytes"));
+        assert!(ev.iter().all(|e| !e.detail.contains("abc")), "the text itself is never logged");
+        assert!(g.audit.verify().is_ok(), "hash chain holds");
     }
 }

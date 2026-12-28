@@ -480,6 +480,8 @@ pub async fn run() -> anyhow::Result<()> {
 
     // Occlumency policy between domains: starts nothing unless the host role is occlumency
     api::occlumency_policy::spawn(state.clone());
+    #[cfg(feature = "qemu")]
+    api::hx_console_ask::spawn(state.clone());
 
     // Gaming VMs: the managed GPU hand-off stops/starts helper services
     // through the host's init system (OpenRC or systemd), and VMs that were
