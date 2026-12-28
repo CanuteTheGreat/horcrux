@@ -277,7 +277,7 @@ async fn the_ask_route_refuses_everybody_but_the_owner_of_the_domain() {
     let mut got = vec![];
     for (name, key) in &keys {
         let r = c
-            .post(format!("{}/api/console/doma/hxc/asks/0123abcd", srv.base()))
+            .post(format!("{}/console/doma/hxc/asks/0123abcd", srv.base()))
             .header("X-API-Key", key)
             .json(&json!({"answer": "allow"}))
             .send()
