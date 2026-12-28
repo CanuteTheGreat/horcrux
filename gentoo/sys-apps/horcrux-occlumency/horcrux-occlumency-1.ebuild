@@ -54,6 +54,6 @@ pkg_postinst() {
 	elog "Occlumency role files installed; nothing is changed yet. On a FRESH install:"
 	elog "  horcrux role preflight        # read-only: IOMMU groups, TPM, ZFS BE, self-cut risk"
 	elog "  horcrux role apply --fresh-install --accept-network-loss   # snapshot, write claim list, rebuild initramfs; reboot is yours"
-	elog "Until the net service VM exists (milestone M2) a claimed NIC leaves the host with no network."
+	elog "A claimed NIC leaves the host itself with no network; the net service VM (horcrux netvm setup, docs/NETVM.md) gives the domains theirs."
 	elog "Enable the boot check:  OpenRC: rc-update add horcrux-occlumency boot   systemd: systemctl enable horcrux-occlumency"
 }

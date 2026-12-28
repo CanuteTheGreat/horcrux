@@ -116,10 +116,6 @@ pub struct UpdateProxy {
     /// verified bundles kept (oldest removed)
     #[serde(default = "d_keep")]
     pub keep: usize,
-    /// Lab only: allow an `http://` upstream. The nested test serves bundles from a plain HTTP server on its private link. The signature check
-    /// on the host is what protects an update, not TLS, but a real host keeps this off and the default config is https.
-    #[serde(default)]
-    pub lab_allow_plain_http: bool,
 }
 fn d_up() -> String {
     "https://binhost.horcrux.errant.solutions".into()
@@ -147,7 +143,6 @@ impl Default for UpdateProxy {
         UpdateProxy {
             enabled: false,
             upstream: d_up(),
-            lab_allow_plain_http: false,
             trust_key: d_key(),
             spool: d_spool(),
             channel: d_chan(),
@@ -249,9 +244,7 @@ impl Config {
             return Err("netvm.restart needs max_per_hour >= 1 and a backoff list".into());
         }
         let up = &self.update_proxy;
-        if !up.upstream.starts_with("https://")
-            && !(up.lab_allow_plain_http && up.upstream.starts_with("http://"))
-        {
+        if !up.upstream.starts_with("https://") {
             return Err("update_proxy.upstream must be https://".into());
         }
         if self.update_proxy.keep == 0 {
@@ -295,14 +288,14 @@ mod tests {
         assert!(Config::parse("[netvm]\nappend = \"init=/bin/sh\"").is_err());
         assert!(Config::parse("[netvm]\nappend = \"quiet,id=x\"").is_err());
         assert!(Config::parse("[update_proxy]\nupstream = \"http://x\"").is_err());
+        // the lab-only plain-http switch is gone: the key is an unknown key now
         assert!(Config::parse(
-            "[update_proxy]\nupstream = \"http://x\"\nlab_allow_plain_http = true"
-        )
-        .is_ok());
-        assert!(Config::parse(
-            "[update_proxy]\nupstream = \"ftp://x\"\nlab_allow_plain_http = true"
+            "[update_proxy]
+upstream = \"https://x\"
+lab_allow_plain_http = true"
         )
         .is_err());
+        assert!(Config::parse("[update_proxy]\nupstream = \"ftp://x\"").is_err());
         assert!(Config::parse("[netvm]\nnics = [\"0000:00:03.0\"]\nzones=[\"work\"]").is_ok());
     }
 

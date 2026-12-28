@@ -23,11 +23,22 @@ class H(http.server.SimpleHTTPRequestHandler):
 srv = socketserver.ThreadingTCPServer(("127.0.0.1", 0), H); srv.daemon_threads = True
 port = srv.server_address[1]
 threading.Thread(target=srv.serve_forever, daemon=True).start()
+# The update feed is HTTPS only (the host refuses an http:// upstream, there is no lab switch for it). A throw-away self-signed certificate made here;
+# the net VM's busybox ssl_client does not check certificates, which is fine for the lab: what protects an update is the signature the HOST checks.
+import ssl, tempfile
+_t = tempfile.mkdtemp(prefix="l1tls-")
+subprocess.run(["openssl", "req", "-x509", "-newkey", "ed25519", "-nodes", "-keyout", _t + "/k.pem", "-out", _t + "/c.pem", "-days", "2", "-subj", "/CN=lab-feed",
+                "-addext", "subjectAltName=IP:10.0.2.2"], check=True, capture_output=True)
+_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER); _ctx.load_cert_chain(_t + "/c.pem", _t + "/k.pem")
+tsrv = socketserver.ThreadingTCPServer(("127.0.0.1", 0), H); tsrv.daemon_threads = True
+tsrv.socket = _ctx.wrap_socket(tsrv.socket, server_side=True)
+tport = tsrv.server_address[1]
+threading.Thread(target=tsrv.serve_forever, daemon=True).start()
 
 log = os.path.join(out, "l1-serial.log")
 cmd = ["qemu-system-x86_64", "-machine", "q35,accel=kvm,kernel-irqchip=split", "-cpu", "host", "-smp", "4", "-m", "3072", "-nographic", "-no-reboot",
        "-device", "intel-iommu,intremap=on,caching-mode=on",
-       "-kernel", kernel, "-append", f"console=ttyS0 root=/dev/vda rw init=/l1-init intel_iommu=on iommu.strict=1 iommu.passthrough=0 panic=-1 hx_port={port} hx_steps={steps}",
+       "-kernel", kernel, "-append", f"console=ttyS0 root=/dev/vda rw init=/l1-init intel_iommu=on iommu.strict=1 iommu.passthrough=0 panic=-1 hx_port={port} hx_tls_port={tport} hx_steps={steps}",
        "-drive", f"file={l1img},if=none,id=d0,format=raw,snapshot=on", "-device", "virtio-blk-pci,drive=d0",
        "-netdev", "user,id=n0", "-device", "e1000e,netdev=n0,mac=52:54:00:aa:00:09"]  # an emulated Intel NIC: its DMA goes through the emulated IOMMU as a real card's does (a plain virtio-net-pci bypasses it); L1 has no e1000e driver
 idle = float(os.environ.get("L1_IDLE_SECS", "600"))

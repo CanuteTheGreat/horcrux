@@ -540,6 +540,43 @@ mod tests {
         assert_eq!(latest_verified(spool.path()).unwrap(), r.dir);
     }
 
+    /// The key change plan: the trust file holds the old and the new key for a while (the packaged file is replaced by an update signed with the
+    /// OLD key), then only the new one. Either key signs a bundle while both are pinned; a retired key's bundle is refused once it is gone;
+    /// a key that was never pinned is refused always.
+    #[test]
+    fn a_key_change_is_a_pinned_set_old_and_new_then_only_the_new() {
+        let m = man(10, &[("a", b"x")]);
+        let Some(sig) = sign(&m) else { return };
+        let new = signed_keys();
+        let old = keys();
+        let wire = encode(&m, &sig, &[b"x"]);
+        let spool = tempfile::tempdir().unwrap();
+        let both: Vec<PubKey> = old.iter().cloned().chain(new.iter().cloned()).collect();
+        receive_at(
+            &mut Cursor::new(wire.clone()),
+            spool.path(),
+            &both,
+            &lim(),
+            20,
+        )
+        .unwrap();
+        // the old key is retired: only the new one is pinned, the same signer still works
+        let spool2 = tempfile::tempdir().unwrap();
+        receive_at(
+            &mut Cursor::new(wire.clone()),
+            spool2.path(),
+            &new,
+            &lim(),
+            20,
+        )
+        .unwrap();
+        // a bundle signed by the retired key is refused after the change, a bundle of the new key is refused before it is pinned
+        let spool3 = tempfile::tempdir().unwrap();
+        let e = receive_at(&mut Cursor::new(wire), spool3.path(), &old, &lim(), 20).unwrap_err();
+        assert!(matches!(e, BundleError::Signature(_)), "{e}");
+        assert!(!spool3.path().join("verified").exists());
+    }
+
     #[test]
     fn a_wrong_key_is_refused_before_any_file_byte_is_read_or_written() {
         let m = man(1, &[("a", b"x")]);

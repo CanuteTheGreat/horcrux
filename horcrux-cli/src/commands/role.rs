@@ -115,7 +115,7 @@ pub struct RoleOpts {
     /// PCI address that stays with the host (repeatable); stated in the dry run
     #[arg(long = "host-owned")]
     host_owned: Vec<String>,
-    /// Until the net service VM exists (M2) a claimed NIC leaves the host without network: say so, or NICs are not claimed
+    /// A claimed NIC leaves the host itself without network (the net service VM serves the domains only): say so, or NICs are not claimed
     #[arg(long)]
     accept_network_loss: bool,
 }

@@ -9,7 +9,7 @@ T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 mkdir -p "$T"/{bin,sbin,proc,sys,dev,tmp,etc,lib,lib64,usr/bin}
 BB=$(command -v busybox) ; file "$BB" | grep -q 'statically linked' || { echo "$BB is not static (apt install busybox-static)" >&2; exit 2; }
 cp "$BB" "$T/bin/busybox"
-for a in timeout sh ash mount umount ip udhcpc udhcpd sleep cat echo printf head tr cut sed grep ls kill wget ps basename dirname cp mkdir rm date uname dmesg poweroff reboot sync; do ln -sf busybox "$T/bin/$a"; done
+for a in timeout sh ash mount umount ip udhcpc udhcpd ssl_client sleep cat echo printf head tr cut sed grep ls kill wget ps basename dirname cp mkdir rm date uname dmesg poweroff reboot sync; do ln -sf busybox "$T/bin/$a"; done
 gcc -O2 -static -o "$T/bin/hx-netvm-agent" "$HERE/agent.c"
 gcc -O2 -static -o "$T/bin/hx-inject" "$HERE/inject.c"
 cp "$HERE/udhcpc.script" "$T/udhcpc.script"; chmod 755 "$T/udhcpc.script"

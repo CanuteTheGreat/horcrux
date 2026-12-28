@@ -9,6 +9,7 @@ mount -t devpts devpts /dev/pts; mount -t tmpfs tmpfs /run; mount -t tmpfs tmpfs
 mount -t securityfs none /sys/kernel/security 2>/dev/null
 say() { echo "OCC1|$1|$2"; }
 PORT=$(tr ' ' '\n' < /proc/cmdline | sed -n 's/^hx_port=//p')
+TLSPORT=$(tr ' ' '\n' < /proc/cmdline | sed -n 's/^hx_tls_port=//p')
 STEP=$(tr ' ' '\n' < /proc/cmdline | sed -n 's/^hx_steps=//p'); STEP=${STEP:-all}
 want() { [ "$STEP" = all ] || case ",$STEP," in *",$1,"*) return 0;; *) return 1;; esac; }
 status_field() { python3 -c "import json,sys; d=json.load(open('/run/horcrux/occlumency/netvm-status.json')); print(d.get('$1',''))" 2>/dev/null; }
@@ -50,8 +51,7 @@ boot_secs = 90
 restart = { max_per_hour = 3, backoff_secs = [1, 2, 3] }
 [update_proxy]
 enabled = true
-upstream = "http://10.0.2.2:$PORT"
-lab_allow_plain_http = true
+upstream = "https://10.0.2.2:$TLSPORT"
 trust_key = "/usr/share/horcrux/keys/release-signing.asc"
 spool = "/var/spool/horcrux-update"
 EOT
@@ -60,8 +60,10 @@ SUP=""
 start_sup() { horcrux netvm run > /var/log/horcrux/netvmd.log 2>&1 & SUP=$!; }
 stop_all() { horcrux netvm stop >/dev/null 2>&1; sleep 2; kill -TERM $SUP 2>/dev/null; wait $SUP 2>/dev/null; rm -f /run/horcrux/occlumency/netvm*.json /run/horcrux/occlumency/netvmd.pid; pkill -x hx-netvm 2>/dev/null; pkill -f 'process=hx-netvm' 2>/dev/null; sleep 1; }
 
-# udev makes /dev/net/tun world-accessible on a real host (QEMU, running as its own uid, opens it to attach to the pre-made tap); this L1 has no udev
-chmod 0666 /dev/net/tun
+# Least privilege: /dev/net/tun is root-only (0600) here. QEMU, running as the VM's own uid, opens it to attach to the pre-made tap through the ACL
+# that horcrux_vm::isolation puts on that one node for that one account. The lab never makes it world-accessible; the result says what the mode was.
+chmod 0600 /dev/net/tun; chown root:root /dev/net/tun
+say tun-mode "$(stat -c '%a %U:%G' /dev/net/tun)"
 cfg good; horcrux netvm check-config > /tmp/cc.txt 2>&1; say config-check "$(cat /tmp/cc.txt)"
 start_sup
 sleep 40; say netvm-console-at-40s "$(tail -c 1500 /var/log/horcrux/netvm-console.log 2>&1 | tr '\n' '|')"
