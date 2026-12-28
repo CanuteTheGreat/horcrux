@@ -35,3 +35,14 @@ jobs:
           apt-get update -qq && apt-get install -y -qq --no-install-recommends qemu-system-x86 qemu-utils ovmf e2fsprogs openssh-client sshpass gnupg curl xorriso python3 >/dev/null
       - name: Fresh install of the existing image
         run: bash ci/iso-stall-guard.sh --watch "$PWD/fresh-out" -- bash build/live-iso/common/fresh-install-test.sh horcrux server-openrc-x86_64 "$PWD/fresh-out"
+      - name: Serial logs and screens of the guests (always)
+        if: always()
+        uses: actions/upload-artifact@v3
+        with:
+          name: fresh-install-evidence
+          path: |
+            fresh-out/fresh-install.log
+            fresh-out/out/*-serial.log
+            fresh-out/out/*.png
+            fresh-out/out/result.json
+          retention-days: 7

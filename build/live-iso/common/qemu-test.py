@@ -1557,7 +1557,11 @@ class Runner:
                         time.sleep(2)
                         ok, why = grub_serial_keys(vm, ["s", key], want)
                 self.step("grub-entry-chosen", ok, why)
-                self.step("kernel-boot-started", vm.expect_raw(init_cmds.BOOT_RE, T(90)))   # scaled: unscaled 90 s failed it under aarch64 TCG while the install then ran fine (nightly 16855 t1)
+                # Waits on the guest's PROGRESS, not on 90 s: GRUB loads kernel + initramfs from the CD before the first kernel line, and on a loaded runner that
+                # took longer than 90 s (fresh-install run 65285, server-openrc-x86_64, KVM: "[FAIL] kernel-boot-started" with a healthy ISO; earlier 90 s fixed
+                # waits failed under aarch64 TCG, nightly 16855 t1). A stuck GRUB (no serial byte, disk write or CPU for the window) is still red, with where it stood.
+                got, kinfo = bootwait.expect_boot(vm, init_cmds.BOOT_RE, boot_window(), label="1-install kernel start")
+                self.step("kernel-boot-started", bool(got), "" if got else bootwait.failure_text("no kernel/init output after the boot entry was chosen", kinfo))
             if a.flow == "auto":
                 ok = vm.expect_raw(r"AUTOINSTALL-START", 420)
                 self.step("live-userland-up", ok, "live system booted, answer file found")
