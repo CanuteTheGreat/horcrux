@@ -1252,6 +1252,14 @@ jobs:
           bash horcrux-api/tests/domains_init_e2e.sh target/debug/horcrux-api systemd
           bash horcrux-api/tests/domains_init_e2e.sh target/debug/horcrux-api openrc
 
+      - name: "Occlumency frames (hostile guest picture: fake frame, full screen, cursor, wrong size, flood; the host's question)"
+        if: ${{ matrix.shard == 's4' }}
+        # frames_e2e.sh: the real page the node serves for a real domain (signed label) in a real Chromium, fed a hostile picture and
+        # the messages a hostile guest could make the node pass on. Pixels of the frame and bar are read from screenshots.
+        run: |
+          bash "$GITHUB_WORKSPACE/ci/mem-probe.sh" mark "Frames"
+          bash horcrux-api/tests/frames_e2e.sh target/debug/horcrux-api
+
       - name: "Snapshot schedules (cron runs, retention, disable, delete; real qcow2)"
         if: ${{ matrix.shard == 's2' }}
         # snapshot_schedule_e2e.sh lets a custom cron schedule snapshot a VM
