@@ -2250,7 +2250,16 @@ impl QemuManager {
             // Same-host raw frames: a frame ring the guest tools write and
             // the native viewer reads. A failure only costs the local
             // raw-frame path, never the VM start.
-            if c.shm_frames {
+            // With the root helper (unprivileged API) there is no ring yet:
+            // the ring is a root-made file in a directory the API cannot
+            // write, and the helper has no operation for it. Counted as
+            // left in docs/HORCRUX-PRIVILEGES.md.
+            if c.shm_frames && horcrux_helper::client::is_remote() {
+                tracing::info!(
+                    "VM {}: no frame ring while the API runs without root (helper mode); the same-host viewer uses the stream",
+                    vm.id
+                );
+            } else if c.shm_frames {
                 let fps = c.gaming.max_fps;
                 match super::display::create_frame_ring(
                     &c.shm_frames_dir,
