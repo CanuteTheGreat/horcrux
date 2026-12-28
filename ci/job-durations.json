@@ -469,6 +469,11 @@
    "best_min": 0.8,
    "samples": 6,
    "usual_min": 1.0
+  },
+  "verify-published": {
+   "best_min": 0.5,
+   "samples": 0,
+   "usual_min": 1.0
   }
  },
  "privgate.yml": {
