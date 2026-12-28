@@ -34,6 +34,24 @@ pub fn root() -> PathBuf {
     crate::config::PathsConfig::default().effective_vm_sidecars()
 }
 
+/// Where the API's own per-VM files go while it runs without root (helper mode): the files next to the disk belong to root
+/// then, so what the API itself writes (`display.json`) lives in `<sidecar dir>/api`, a directory the helper makes for the
+/// API account at start. `None` = the files stay next to the disk, as they always did.
+pub fn api_file(disk0: &Path, ext: &str) -> Option<PathBuf> {
+    if !horcrux_helper::client::is_remote() {
+        return None;
+    }
+    let a = anchor(disk0);
+    let stem = a.file_stem()?.to_string_lossy().to_string();
+    // 64-bit FNV-1a of the full path: two disks named alike on different storages never share a file
+    let mut h: u64 = 0xcbf29ce484222325;
+    for b in a.as_os_str().as_encoded_bytes() {
+        h ^= *b as u64;
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    Some(root().join("api").join(format!("{stem}-{h:016x}.{ext}")))
+}
+
 /// Whether `disk0` is a device path (its VM's files go to the sidecar dir).
 pub fn is_device(disk0: &Path) -> bool {
     disk0.starts_with("/dev")
