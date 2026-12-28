@@ -18,6 +18,9 @@ pub const USAGE: &str = "horcrux measured: TPM-sealed unlock of an encrypted vau
   reseal [--pcrs 7,11] [--recovery-key-file FILE|-] [--force]
                                            seal again (new policy, or after Secure Boot keys changed on purpose)
   recovery-key                             print the recovery key again (needs the TPM to unseal it)
+  pcr-events [--pcr 7] [--log FILE] [--diff FILE]
+                                           the firmware's event log for one PCR in words, the value replayed from it (and the live PCR when it can be read);
+                                           with --diff the events that only one of the two logs has (names the event a boot-loader rewrite moved)
   hook post-update                         run after package updates: checks the unlock still works and says so when it will not; never fails
   attest quote [--nonce HEX] [--event-log] a signed quote of the boot PCRs as JSON (hand it to a verifier)
   attest verify FILE --nonce HEX [--pinned-ak HEX]
@@ -74,6 +77,29 @@ fn dir() -> PathBuf {
 }
 
 pub fn main_with(args: Vec<String>) -> i32 {
+    // the boot service wrapper asks for the rights to be cut (no external setpriv: old installs do not have one)
+    if std::env::var_os(crate::harden::ENV).is_some() {
+        std::env::remove_var(crate::harden::ENV);
+        if let Err(e) = crate::harden::apply() {
+            eprintln!("horcrux-measured: refused: {e}; the program is not run with full root rights (the vault stays as it is)");
+            return 2;
+        }
+        if args.first().map(|s| s.as_str()) == Some("harden-status") {
+            let c = crate::harden::read();
+            println!("confined: bounding {:x} effective {:x} permitted {:x} inheritable {:x} ambient {:x} no_new_privs {}", c.bnd, c.eff, c.prm, c.inh, c.amb, c.no_new_privs);
+            if let Some(p) = std::env::var_os("HORCRUX_MEASURED_PROBE") {
+                println!(
+                    "other user's file: {}",
+                    if std::fs::read(p).is_ok() {
+                        "READABLE"
+                    } else {
+                        "denied"
+                    }
+                );
+            }
+            return 0;
+        }
+    }
     match run(&Real, args) {
         Ok(c) => c,
         Err(e) => {
@@ -243,6 +269,55 @@ pub fn run(r: &dyn Runner, args: Vec<String>) -> Result<i32> {
         "recovery-key" => {
             a.done()?;
             println!("{}", seal::recovery_key(r, &d)?);
+            Ok(0)
+        }
+        "pcr-events" => {
+            let pcr: u32 = a
+                .opt("--pcr")?
+                .map(|v| v.parse().unwrap_or(99))
+                .unwrap_or(7);
+            let log = a
+                .opt("--log")?
+                .unwrap_or_else(|| attest::EVENT_LOG.to_string());
+            let other = a.opt("--diff")?;
+            a.done()?;
+            if pcr > 23 {
+                return err("--pcr is a number from 0 to 23");
+            }
+            let rd = |p: &str| -> Result<Vec<crate::eventlog::Event>> {
+                let b = std::fs::read(p).map_err(|e| Error::Msg(format!("{p}: {e}")))?;
+                crate::eventlog::parse(&b)
+            };
+            let ev = rd(&log)?;
+            if let Some(o) = other {
+                let ev2 = rd(&o)?;
+                let d = crate::eventlog::diff(&ev, &ev2, pcr);
+                if d.is_empty() {
+                    println!("PCR {pcr}: the two logs have the same events");
+                }
+                for l in &d {
+                    println!("{l}");
+                }
+                return Ok(if d.is_empty() { 0 } else { 2 });
+            }
+            for l in crate::eventlog::table(&ev, pcr) {
+                println!("{l}");
+            }
+            let rp = hex::encode(crate::eventlog::replay(&ev, pcr)?);
+            println!("PCR {pcr} replayed from the log: {rp}");
+            if let Ok(live) = crate::tpm::Tpm::new(r).and_then(|t| t.pcr_values(&[pcr as u8])) {
+                if let Some(v) = live.get(&(pcr as u8)) {
+                    let same = v.eq_ignore_ascii_case(&rp);
+                    println!(
+                        "PCR {pcr} in the TPM now:          {v} ({})",
+                        if same {
+                            "same: this log is the log of this boot"
+                        } else {
+                            "DIFFERENT: the log is not this boot's"
+                        }
+                    );
+                }
+            }
             Ok(0)
         }
         "hook" => {
