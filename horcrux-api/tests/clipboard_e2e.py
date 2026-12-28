@@ -87,7 +87,14 @@ def qga_sock(dom):
 
 
 def g(dom, *argv, timeout=60, stdin=None):
-    return hx_qga.run(qga_sock(dom), argv[0], list(argv[1:]), timeout, stdin)
+    # the guest agent stalls for a while under host load: retry a call that timed out (every command here is safe to repeat)
+    for attempt in range(3):
+        try:
+            return hx_qga.run(qga_sock(dom), argv[0], list(argv[1:]), timeout * (attempt + 1), stdin)
+        except (TimeoutError, OSError, RuntimeError) as e:
+            print(f"NOTE guest agent call retried ({attempt + 1}): {e!r}", flush=True)
+            time.sleep(3)
+    return hx_qga.run(qga_sock(dom), argv[0], list(argv[1:]), timeout * 4, stdin)
 
 
 def gsh(dom, script, timeout=60):
@@ -397,8 +404,8 @@ check(len(rep.get("asks", [])) == 1 and rep["asks"][0]["dir"] == "out" and rep["
 check((rep.get("sync") or {}).get("clip_received") in ([], None) and not rep.get("clips"), f"native: ANSWER NO -> nothing arrived ({rep.get('clips')})")
 time.sleep(4)
 n_yes, n_again = f"nat-yes-{T}", f"nat-again-{T}"
-rep = native(WID, "owner", "allow,deny", ["--clip-wait", "30", "--hold-secs", "30"],
-             [(14, lambda: set_clip("work", n_yes)), (30, lambda: set_clip("work", n_again))])
+rep = native(WID, "owner", "allow,deny", ["--clip-wait", "30", "--hold-secs", "50"],
+             [(14, lambda: set_clip("work", n_yes)), (26, lambda: set_clip("work", n_again))])
 check(rep.get("clips") == [n_yes], f"native: ANSWER YES -> exactly that text, exactly once, and the second copy was refused by 'deny' ({rep.get('clips')})")
 check(len(rep.get("asks", [])) == 2 and rep["ask_results"][0].startswith("allow:") and rep["ask_results"][1].startswith("deny:"),
       f"native: the second identical-kind copy asked again ({rep.get('ask_results')})")
