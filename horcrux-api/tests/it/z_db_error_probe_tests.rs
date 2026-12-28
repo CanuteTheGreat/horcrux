@@ -191,14 +191,6 @@ fn log_path() -> Option<String> {
     std::path::Path::new(&p).exists().then_some(p)
 }
 
-fn on_path(bin: &str) -> bool {
-    !bin.is_empty()
-        && std::env::var("PATH")
-            .unwrap_or_default()
-            .split(':')
-            .any(|d| std::path::Path::new(d).join(bin).exists())
-}
-
 /// Judge the findings. Pure so a test can feed it a fake 500.
 /// `seen`: (method, pattern, body) of every 500; `log_hits`: offending log lines.
 fn judge(
@@ -229,7 +221,9 @@ fn judge(
         problems.push(format!("{kind}: {m} {p} -> 500 {body}"));
     }
     for (m, p, needs, reason) in allowed {
-        if !used.contains(&(m.to_string(), p.to_string())) && !on_path(needs) {
+        // a missing-tool entry depends on the machine (the CI runner has docker or podman answering, a
+        // lab box has not): it may stay unused. Only an entry with no tool is a fact about the handler.
+        if !used.contains(&(m.to_string(), p.to_string())) && needs.is_empty() {
             problems.push(format!(
                 "stale allowlist entry {m} {p} ({reason}): no longer answers 500"
             ));
@@ -345,9 +339,10 @@ fn the_probe_fails_on_a_database_error() {
     )];
     assert!(judge(&tool, &[], &[("POST", "/api/z", "zfs", "no zfs")], &[]).is_empty());
     assert!(!judge(&fake, &[], &[("GET", "/api/x/:id", "", "x")], &[]).is_empty());
-    // a stale entry fails (tool missing, still no 500)
+    // a stale entry without a tool fails; one that names a tool may be unused (that machine has the tool)
     assert_eq!(
-        judge(&[], &[], &[("POST", "/api/z", "", "no zfs")], &[]).len(),
+        judge(&[], &[], &[("POST", "/api/z", "", "not found maps to 500")], &[]).len(),
         1
     );
+    assert!(judge(&[], &[], &[("POST", "/api/z", "podman", "no podman")], &[]).is_empty());
 }
