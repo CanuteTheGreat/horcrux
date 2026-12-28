@@ -1504,9 +1504,19 @@ impl LxcManager {
             }
             return Ok(());
         }
-        last?;
+        // The wait ran out with the container still up. That is not a server
+        // fault even when the last `lxc-stop --nokill` exited non-zero (that is
+        // how it reports "not stopped within -t"): a guest on a loaded host can
+        // take longer than the time asked for while it is already shutting
+        // down. Say so (409, as for any shutdown that does not finish), keep
+        // lxc-stop's own words, and let the caller ask again or force.
+        let detail = match last {
+            Err(e) => format!(" (last lxc-stop: {e})"),
+            Ok(_) => String::new(),
+        };
         Err(Error::Conflict(format!(
-            "container {name} did not shut down within {timeout}s (retry with force)"
+            "container {name} did not shut down within {timeout}s, it may still be stopping; \
+             ask again or retry with force{detail}"
         )))
     }
 

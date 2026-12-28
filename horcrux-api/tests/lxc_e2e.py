@@ -464,13 +464,14 @@ def main():
     # ct1 was restarted by the rollback a fraction of a second ago; busybox init only
     # honours the SIGPWR that lxc-stop sends once it has finished booting, so a
     # shutdown that lands mid-boot is ignored and lxc-stop times out (run 13316:
-    # 60 s, 500 "lxc-stop (shutdown) failed"). Re-send it (SIGPWR is idempotent)
-    # until the guest is up; only that timeout is retried, the result is still asserted.
+    # 60 s, then a 500 "lxc-stop (shutdown) failed"; now a 409 "did not shut down
+    # within"). Re-send it (SIGPWR is idempotent) until the guest is up; only that
+    # 409 is retried, the result is still asserted. A 500 is always a failure.
     for attempt in range(3):
         st, c = req("POST", "/containers/ct1/shutdown", {"timeout": 30}, expect=None)
         if st == 200:
             break
-        if "lxc-stop (shutdown) failed" not in str(c) or attempt == 2:
+        if st != 409 or "did not shut down within" not in str(c) or attempt == 2:
             fail(f"POST /containers/ct1/shutdown -> {st} (expected 200): {str(c)[:600]}")
         log(f"shutdown ignored while the guest was still booting, retry {attempt + 1}/2")
         time.sleep(5)
