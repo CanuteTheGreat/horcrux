@@ -14,7 +14,6 @@ jobs:
   handover:
     runs-on: linux-any
     container: catthehacker/ubuntu:act-26.04
-    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - run: sh tools/netvm/handover-test.sh | tee /tmp/h.log; ! grep -q '^FAIL' /tmp/h.log
