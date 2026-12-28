@@ -16,6 +16,7 @@ path = "src/main.rs"
 [dependencies]
 horcrux-common = { path = "../../horcrux-common" }
 futures = { workspace = true }
+libc = "0.2"
 nix = { workspace = true }
 tokio = { workspace = true }
 tokio-tungstenite = { workspace = true }
