@@ -129,6 +129,21 @@ RUN --mount=type=cache,id=${BINPKG_ID},target=/var/cache/binpkgs,sharing=locked 
       echo "NOTE: the graphical installer stack could not be built for ${ARCH}: this image has the text installer only"; : > /etc/live-installer/live-only-packages; \
     else exit 1; fi
 
+# The package set above was merged AFTER the base update at the top: what it pulled in (python deps, a virtual/dist-kernel of the previous kernel, zfs built
+# for it) can still differ from what the binhost and the tree offer today (run 66218: 14 merges pending on a fresh image: gettext openmp, eight dev-python
+# packages with PYTHON_TARGETS python3_13, virtual/dist-kernel 6.18.68 -> 6.18.71_p1 and the zfs module rebuilt for it). One more update of the world, same
+# plan as the installer's, so the image ends exactly where the installer would take it.
+RUN --mount=type=cache,id=${BINPKG_ID},target=/var/cache/binpkgs,sharing=locked \
+    --mount=type=cache,id=distfiles-${ARCH},target=/var/cache/distfiles,sharing=locked \
+    --mount=type=cache,id=ccache-${ARCH},target=/var/cache/ccache,sharing=locked \
+    set -e; \
+    for t in 1 2 3; do \
+      emerge --update --newuse --changed-use --deep --with-bdeps=n --rebuilt-binaries=n @world && break; rc=$?; \
+      [ "$t" = 3 ] && exit "$rc"; sleep 30; \
+    done; \
+    kv=$(ls /lib/modules | sort -V | tail -n 1); echo "kernel modules after the final update: $(ls /lib/modules | tr '\n' ' ') (newest $kv)"; \
+    [ "$(ls /lib/modules | wc -l)" = 1 ] || { echo "more than one kernel in /lib/modules after the update"; exit 1; }
+
 # Gate: the finished package set is current. The count is what the installer's update would merge right now (common/check-image-current.sh).
 COPY common/check-image-current.sh /usr/local/sbin/check-image-current
 ARG PENDING_MAX=10
