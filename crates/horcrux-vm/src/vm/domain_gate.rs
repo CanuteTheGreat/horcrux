@@ -5,6 +5,46 @@ use crate::db::config_store::ConfigStore;
 use horcrux_common::{Error, Result};
 
 impl VmManager {
+    /// Fold the database's write-ahead log into the file after a disposable domain was removed (see `Database::scrub`).
+    pub async fn scrub_db(&self, full: bool) {
+        if let Some(db) = &self.db {
+            if let Err(e) = db.scrub(full).await {
+                tracing::warn!("{e}");
+            }
+        }
+    }
+
+    /// Point disk `idx` of a domain's VM at `path` (and its LUKS key file, or none). Used by the domain module when
+    /// its home volume is converted; nothing else about the VM changes and the VM row is updated, never replaced.
+    pub async fn domain_set_disk(
+        &self,
+        id: &str,
+        idx: usize,
+        path: &str,
+        luks_key_file: Option<String>,
+    ) -> Result<()> {
+        let mut vms = self.vms.write().await;
+        self.hydrate(&mut vms, id).await?;
+        let vm = vms
+            .get_mut(id)
+            .ok_or_else(|| Error::VmNotFound(id.to_string()))?;
+        let mut cfg = vm.to_config();
+        let d = cfg
+            .disks
+            .get_mut(idx)
+            .ok_or_else(|| Error::NotFound(format!("disk {idx} of {id}")))?;
+        if d.path == path && d.luks_key_file == luks_key_file {
+            return Ok(());
+        }
+        d.path = path.to_string();
+        d.luks_key_file = luks_key_file;
+        *vm = self.qemu.vm_from_config(&cfg);
+        if let Some(db) = &self.db {
+            db.update_vm(&cfg).await?;
+        }
+        Ok(())
+    }
+
     pub(super) async fn domain_gate_before(&self, id: &str) -> Result<()> {
         if !crate::domain::guard::any() {
             return Ok(());
