@@ -1,0 +1,19 @@
+# The safety net around handing the host's network card to the network VM (migrate part 2): a machine far away gets its card back by itself.
+# Fake-root tests only (no hardware): deadline, late confirm, power cut while arming / while pending, boot menu entry, sysfs rebind semantics.
+name: Occlumency hand-over safety net
+on:
+  push:
+    paths:
+      - 'gentoo/sys-apps/horcrux-occlumency/**'
+      - 'tools/netvm/handover-test.sh'
+      - '.forgejo/workflows/occlumency-handover.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  handover:
+    runs-on: ubuntu-latest
+    container: catthehacker/ubuntu:act-26.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: sh tools/netvm/handover-test.sh | tee /tmp/h.log; ! grep -q '^FAIL' /tmp/h.log

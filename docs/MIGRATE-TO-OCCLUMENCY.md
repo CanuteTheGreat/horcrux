@@ -96,3 +96,13 @@ across a real multi-node cluster is **not tested yet**; only the single-node pat
   nested VM, guests with data are created through its own API, the normal update is run, the machine is checked, migrated and moved
   back, the QEMU process is killed (power cut) at every stage, before and after its effect, and the data of every guest is compared by
   hash before and after. See `docs/OCCLUMENCY.md` for the honest list of legs that have and have not run.
+
+## The way back for the network card (safety net)
+
+Handing the card to the network VM is the one step that can cut you off, so it is armed with a deadline (`horcrux-handover arm SECONDS`,
+at least 60). If nobody runs `horcrux-handover confirm` from the NEW path before the deadline, the card goes back to the host by itself,
+also after a power cut (the state is one file on the migration dataset, checked at every boot before the network starts). The boot menu
+entry "no network VM" adds `horcrux.handover=off`: the card is never claimed on that boot. **Tested so far** (fake-root script
+`tools/netvm/handover-test.sh`, no hardware): deadline, late confirm, power cut while arming, boot before and after the deadline, boot
+menu entry, sysfs rebind. **Not tested yet:** the same on a real VM with a real card, the pre-switch test (wrong VLAN, no DHCP, network VM
+that does not start) and the migration command that arms it. The migration still does NOT move the card.

@@ -1,0 +1,8 @@
+#!/sbin/openrc-run
+# Watches a pending network card hand-over: gives the card back when nobody confirmed before the deadline. Does nothing without a pending state.
+description="Horcrux Occlumency: take the network card back when a hand-over is not confirmed"
+command=/usr/libexec/horcrux-occlumency/horcrux-handover
+command_args=watch
+command_background=yes
+pidfile=/run/horcrux-handover.pid
+depend() { need localmount; }

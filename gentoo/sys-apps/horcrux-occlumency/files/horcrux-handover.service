@@ -1,0 +1,10 @@
+[Unit]
+Description=Horcrux Occlumency: take the network card back when a hand-over is not confirmed
+After=horcrux-occlumency.service
+
+[Service]
+ExecStart=/usr/libexec/horcrux-occlumency/horcrux-handover watch
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target

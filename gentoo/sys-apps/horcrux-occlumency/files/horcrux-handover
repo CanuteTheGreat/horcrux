@@ -1,0 +1,81 @@
+#!/bin/sh
+# horcrux-handover: the safety net around handing the host's network card to the network VM (migrate part 2, access).
+# The machine may be far away and this is its only way in, so the card goes back BY ITSELF unless somebody confirms from the NEW path.
+#   horcrux-handover arm SECONDS        write state "pending" with a deadline; `watch` (service) reverts when it passes
+#   horcrux-handover confirm            the owner reached the machine through the network VM: state "confirmed", nothing goes back
+#   horcrux-handover check              boot service + watch loop body: revert when pending and (deadline passed | boot with horcrux.handover=off)
+#   horcrux-handover revert [why]       give every claimed NIC back to its host driver, stop the network VM, restart host networking
+#   horcrux-handover watch              loop `check` every 5 s (service); exits when the state is no longer pending
+#   horcrux-handover status             one word: none | pending <secs left> | confirmed | reverted <why>
+# State is ONE file on the migration dataset (outside the boot environment). Every write is tmp + rename: a power cut leaves the old or
+# the new file, never half. Without a state file nothing here does anything. Boot menu: the entry "no network VM" adds
+# horcrux.handover=off to the kernel command line; the initramfs hook then skips the claim and `check` reverts the rest.
+# Test hooks (env): HO_ROOT (prefix for every path), HO_NOW (epoch), HO_CMDLINE (file), HO_DRY=1 (print commands instead of running).
+R=${HO_ROOT:-}
+DIR=$R/var/lib/horcrux/migrate
+ST=$DIR/handover.json
+LIST=$R/etc/horcrux/occlumency/devices.list
+SYS=$R/sys
+now() { echo "${HO_NOW:-$(date +%s)}"; }
+cmdline() { cat "${HO_CMDLINE:-/proc/cmdline}" 2>/dev/null; }
+run() { if [ -n "$HO_DRY" ]; then echo "RUN $*"; else "$@" >/dev/null 2>&1 || true; fi; }
+get() { sed -n "s/.*\"$1\": *\"\{0,1\}\([^\",}]*\)\"\{0,1\}.*/\1/p" "$ST" 2>/dev/null | head -1; }
+put() { # state deadline why
+	mkdir -p "$DIR" || return 1
+	printf '{"schema_version": 1, "state": "%s", "deadline": %s, "why": "%s", "at": %s}\n' "$1" "${2:-0}" "$3" "$(now)" > "$ST.tmp" &&
+		sync "$ST.tmp" 2>/dev/null; mv "$ST.tmp" "$ST"
+}
+st=$(get state)
+case "$1" in
+arm)
+	n=${2:-}; case "$n" in ''|*[!0-9]*) echo "arm needs a number of seconds" >&2; exit 2 ;; esac
+	[ "$n" -ge 60 ] || { echo "a deadline under 60 s leaves no time to log in: refused" >&2; exit 2; }
+	[ "$st" = pending ] && { echo "already pending" >&2; exit 1; }
+	put pending $(( $(now) + n )) "armed"
+	;;
+confirm)
+	[ "$st" = pending ] || { echo "nothing to confirm (state: ${st:-none})" >&2; exit 1; }
+	[ "$(now)" -lt "$(get deadline)" ] || { echo "too late: the deadline passed, the card goes back" >&2; "$0" check; exit 1; }
+	put confirmed 0 "confirmed from the new path"
+	;;
+status)
+	case "$st" in
+	pending) echo "pending $(( $(get deadline) - $(now) ))" ;;
+	reverted) echo "reverted $(get why)" ;;
+	'') echo none ;;
+	*) echo "$st" ;;
+	esac
+	;;
+revert)
+	why=${2:-asked}
+	if [ -r "$LIST" ]; then
+		while read -r addr _rest; do
+			case "$addr" in ''|'#'*) continue ;; esac
+			d=$SYS/bus/pci/devices/$addr
+			[ -e "$d" ] || continue
+			if [ -n "$HO_DRY" ]; then echo "RUN rebind $addr"; continue; fi
+			: > "$d/driver_override" 2>/dev/null
+			[ -e "$d/driver" ] && echo "$addr" > "$d/driver/unbind" 2>/dev/null
+			echo "$addr" > "$SYS/bus/pci/drivers_probe" 2>/dev/null
+		done < "$LIST"
+		# the claim must not come back at the next boot either
+		[ -n "$HO_DRY" ] && echo "RUN mv devices.list" || mv "$LIST" "$LIST.reverted" 2>/dev/null
+	fi
+	run horcrux netvm stop
+	if [ -x /sbin/rc-service ]; then run rc-service networking restart; run rc-service net.lo restart
+	else run systemctl restart systemd-networkd NetworkManager; fi
+	put reverted 0 "$why"
+	echo "horcrux-handover: the network card is back on the host ($why)" >&2
+	;;
+check)
+	if cmdline | grep -q 'horcrux\.handover=off'; then
+		[ "$st" = reverted ] || "$0" revert "boot menu: no network VM"
+	elif [ "$st" = pending ] && [ "$(now)" -ge "$(get deadline)" ]; then
+		"$0" revert "nobody confirmed before the deadline"
+	fi
+	;;
+watch)
+	while [ "$(get state)" = pending ]; do "$0" check; sleep 5; done
+	;;
+*) echo "usage: horcrux-handover arm SECS|confirm|check|revert [why]|watch|status" >&2; exit 2 ;;
+esac

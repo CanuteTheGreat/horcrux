@@ -4,7 +4,7 @@ description="Horcrux Occlumency: verify vfio-pci claim of NIC/USB/audio devices"
 
 depend() {
 	need localmount
-	before horcrux-api libvirtd
+	before horcrux-api libvirtd net
 }
 
 start() {

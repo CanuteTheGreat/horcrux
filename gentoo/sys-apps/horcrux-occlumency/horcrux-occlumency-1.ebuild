@@ -32,6 +32,8 @@ src_install() {
 	exeinto /usr/libexec/horcrux-occlumency
 	doexe "${FILESDIR}"/vfio-claim
 	newexe "${FILESDIR}"/horcrux-occlumency-boot boot
+	doexe "${FILESDIR}"/horcrux-handover
+	dosym ../libexec/horcrux-occlumency/horcrux-handover /usr/sbin/horcrux-handover
 
 	exeinto /usr/lib/dracut/modules.d/90horcrux-vfio
 	doexe "${FILESDIR}"/dracut/module-setup.sh
@@ -43,7 +45,9 @@ src_install() {
 	doins "${FILESDIR}"/90-horcrux-occlumency.sysctl
 
 	newinitd "${FILESDIR}"/horcrux-occlumency.initd horcrux-occlumency
+	newinitd "${FILESDIR}"/horcrux-handover.initd horcrux-handover
 	systemd_dounit "${FILESDIR}"/horcrux-occlumency.service
+	systemd_dounit "${FILESDIR}"/horcrux-handover.service
 }
 
 pkg_postinst() {
