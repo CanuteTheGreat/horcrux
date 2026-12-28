@@ -247,6 +247,8 @@ class Constructed(unittest.TestCase):
             self.assertEqual(G["zvols_of"]("rpool", str(t / "dev/zvol"), str(t / "blk")), {"230:0"})
 
 
+@unittest.skipUnless(os.environ.get("HORCRUX_IO_GUARD_REAL_PROCESS_TESTS") == "1",
+                     "real-process lane: wall-clock timing, needs a quiet host (set HORCRUX_IO_GUARD_REAL_PROCESS_TESTS=1); the shared job replays recorded/simulated pressure instead")
 class RealProcess(unittest.TestCase):
     """The installed guard as a process, on a fake cgroup tree: pauses a real child for a guest that suffers on the backup's disk."""
 
