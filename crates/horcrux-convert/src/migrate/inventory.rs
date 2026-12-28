@@ -89,7 +89,7 @@ pub struct Cluster {
     pub nodes: u32,
     #[serde(default)]
     pub node_name: String,
-    /// Votes that may still be lost with this node away; `None` = not known.
+    /// Online peer votes above half the configured total. Positive means safe to leave.
     #[serde(default)]
     pub quorum_margin: Option<i32>,
     /// Role of every other node (`server` / `occlumency`), when known.
