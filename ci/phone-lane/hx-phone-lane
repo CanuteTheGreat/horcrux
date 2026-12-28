@@ -1,18 +1,3 @@
 #!/bin/bash
-# Entry point on the lane host (installed as ~/.ctg/scripts/hx-phone-lane by install.sh): runs the lane code of
-# origin/main, so a change to the lane lands like any other change. No build happens here.
-set -euo pipefail
-STATE=${HXPL_STATE:-$HOME/.ctg/state/hx-phone-lane}
-REPO=$STATE/repo
-URL=${HXPL_REPO_URL:-https://git.canutethegreat.com/CanuteTheGreat/horcrux.git}
-mkdir -p "$STATE"
-if [ -n "${HXPL_CODE:-}" ]; then exec python3 "$HXPL_CODE/ci/phone-lane/lane.py" "$@"; fi   # development: run a worktree
-[ -d "$REPO/objects" ] || git clone -q --bare "$URL" "$REPO"
-git --git-dir "$REPO" fetch -q origin +refs/heads/main:refs/heads/main
-sha=$(git --git-dir "$REPO" rev-parse main)
-if [ "$(cat "$STATE/lane-code.sha" 2>/dev/null)" != "$sha" ]; then
-  rm -rf "$STATE/lane-code.new"; mkdir -p "$STATE/lane-code.new"
-  git --git-dir "$REPO" archive main ci/phone-lane ci/mobile-console-guest.sh | tar -x -C "$STATE/lane-code.new"
-  rm -rf "$STATE/lane-code"; mv "$STATE/lane-code.new" "$STATE/lane-code"; echo "$sha" > "$STATE/lane-code.sha"
-fi
-exec python3 "$STATE/lane-code/ci/phone-lane/lane.py" "$@"
+# Entry point of the Horcrux Console lane (kept for the existing timer): same as `phone-lane horcrux ...`.
+exec "$(dirname "$0")/phone-lane" horcrux "$@"

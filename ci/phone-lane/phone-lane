@@ -1,0 +1,22 @@
+#!/bin/bash
+# phone-lane APP COMMAND...   (installed as ~/.ctg/scripts/phone-lane by install.sh)
+# APP is horcrux | ssherpa | etphonehome | justthetip. Runs the lane code of horcrux origin/main (the lane lives in the horcrux
+# repo; a change to it lands like any other change) with the app's config and state (~/.ctg/state/phone-lane-APP, horcrux:
+# ~/.ctg/state/hx-phone-lane). No build happens here; the phone only through with-ssherpa-phone.
+set -euo pipefail
+APP=${1:?usage: phone-lane APP tick|run|status ...}; shift
+CODE_STATE=${HXPL_CODE_STATE:-$HOME/.ctg/state/hx-phone-lane}
+REPO=$CODE_STATE/repo
+URL=https://git.canutethegreat.com/CanuteTheGreat/horcrux.git
+export HXPL_APP=$APP
+if [ -n "${HXPL_CODE:-}" ]; then exec python3 "$HXPL_CODE/ci/phone-lane/lane.py" "$@"; fi   # development: run a worktree
+mkdir -p "$CODE_STATE"
+[ -d "$REPO/objects" ] || git clone -q --bare "$URL" "$REPO"
+git --git-dir "$REPO" fetch -q origin +refs/heads/main:refs/heads/main
+sha=$(git --git-dir "$REPO" rev-parse main)
+if [ "$(cat "$CODE_STATE/lane-code.sha" 2>/dev/null)" != "$sha" ]; then
+  rm -rf "$CODE_STATE/lane-code.new"; mkdir -p "$CODE_STATE/lane-code.new"
+  git --git-dir "$REPO" archive main ci/phone-lane ci/mobile-console-guest.sh | tar -x -C "$CODE_STATE/lane-code.new"
+  rm -rf "$CODE_STATE/lane-code"; mv "$CODE_STATE/lane-code.new" "$CODE_STATE/lane-code"; echo "$sha" > "$CODE_STATE/lane-code.sha"
+fi
+exec python3 "$CODE_STATE/lane-code/ci/phone-lane/lane.py" "$@"

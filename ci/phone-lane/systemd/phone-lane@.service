@@ -1,0 +1,9 @@
+[Unit]
+Description=Real-phone lane for %i (builds on rw-man, drives the test phone; waits when it is busy or missing)
+
+[Service]
+Type=oneshot
+Environment=HXPL_LOCK_WAIT=600
+ExecStart=%h/.ctg/scripts/phone-lane %i tick
+TimeoutStartSec=6h
+Nice=10

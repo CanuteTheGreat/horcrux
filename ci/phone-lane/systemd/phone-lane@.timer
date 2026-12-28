@@ -1,0 +1,10 @@
+[Unit]
+Description=Real-phone lane for %i, every 15 minutes (one run at a time; a busy phone just waits)
+
+[Timer]
+OnBootSec=7min
+OnUnitInactiveSec=15min
+RandomizedDelaySec=120
+
+[Install]
+WantedBy=timers.target
