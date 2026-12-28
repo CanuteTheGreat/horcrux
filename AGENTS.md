@@ -49,6 +49,16 @@ unprivileged, so they set `HORCRUX_PORT` explicitly): test clients use
 `https://localhost:<port>` with `danger_accept_invalid_certs(true)` (or the
 node CA from `/api/tls/ca.pem`). See docs/ACCESS_CONTROL.md.
 
+## SQL: every statement is checked against the migrations
+
+`horcrux-api/src/sql_schema_check.rs` (a unit test in the normal Test job) prepares every `sqlx::query*`
+statement of the workspace against the schema the migrations create. Write the SQL as a literal (or a `const`)
+in the call, never `format!` it. A statement that really must be built at run time goes in that file's `DYNAMIC`
+list with its reason and every variant, which are prepared too. A schema change is a NEW migration
+(`ALTER TABLE ... ADD COLUMN`, one transaction each): never edit a shipped one, existing databases have recorded it.
+Do not turn a database error into an empty list (`unwrap_or_default()`, `.ok()`): the handler must answer the error,
+and `tests/it/z_db_error_probe_tests.rs` fails when a route answers a 500 that is not on its missing-tool list.
+
 ## Code layout: a workspace of crates (keep CI build memory low)
 
 `horcrux-api` used to be one 130k-line crate whose `main.rs` re-declared
