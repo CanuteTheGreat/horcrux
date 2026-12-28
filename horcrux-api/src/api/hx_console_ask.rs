@@ -344,7 +344,7 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let g = ApiGate::new(d.path());
         std::fs::create_dir_all(active_file(&g).parent().unwrap()).unwrap();
-        std::fs::write(&active_file(&g), policy).unwrap();
+        std::fs::write(active_file(&g), policy).unwrap();
         g.doms.write().unwrap().insert(
             "vmw".into(),
             Dom {
@@ -398,7 +398,7 @@ mod tests {
             g.verdict("vmw", Dir::In, Kind::Clipboard),
             Some(Verdict::Deny)
         );
-        std::fs::remove_file(&active_file(&g)).unwrap();
+        std::fs::remove_file(active_file(&g)).unwrap();
         assert_eq!(
             g.verdict("vmw", Dir::Out, Kind::Clipboard),
             Some(Verdict::Deny)
@@ -431,7 +431,7 @@ mod tests {
     async fn a_policy_tightened_while_the_question_is_open_wins_over_the_click() {
         let (_d, g) = gate_with(P);
         let (id, rx) = g.ask(req("vmw", Dir::Out, Kind::Clipboard)).unwrap();
-        std::fs::write(&active_file(&g), "version = 1\n").unwrap();
+        std::fs::write(active_file(&g), "version = 1\n").unwrap();
         assert_eq!(g.answer("vmw", &id, true, "u"), Ok("denied"));
         assert!(!rx.await.unwrap());
     }
