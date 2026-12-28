@@ -62,6 +62,11 @@
    "samples": 6,
    "usual_min": 0.2
   },
+  "privilege-ratchet": {
+   "best_min": 0.2,
+   "samples": 6,
+   "usual_min": 0.3
+  },
   "public-leak-guard": {
    "best_min": 0.2,
    "samples": 6,
@@ -482,11 +487,6 @@
    "samples": 6,
    "usual_min": 0.1
   }
- },
- "privilege-ratchet": {
-  "best_min": 0.2,
-  "samples": 6,
-  "usual_min": 0.3
  },
  "release.yml": {
   "build-release": {
