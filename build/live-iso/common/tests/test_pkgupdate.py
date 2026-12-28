@@ -101,11 +101,23 @@ class T(unittest.TestCase):
         PU.run(j, probe=lambda: (True, "HTTP 200"))
         self.assertIn("os-release", open(f"{j.target}/var/db/pkg/sys-apps/baselayout-2.14/CONTENTS").read())
 
+    def test_tree_by_rsync_snapshot_only_as_fallback(self):
+        """the daily snapshot lags the binhost (run 66471: Portage went back to kernel 6.18.68 although 6.18.71_p1 was installed): rsync first"""
+        i = FakeInst({"emerge -p": (0, PLAN_OK), "emerge --update": (0, ">>> Installing (1 of 2) sys-apps/foo-2::ctg\n")})
+        PU.run(i, probe=lambda: (True, ""))
+        self.assertIn(["emerge", "--sync", "-q", "gentoo"], i.cmds)
+        self.assertFalse([c for c in i.cmds if c[0] == "emerge-webrsync"])
+        j = FakeInst({"emerge --sync": (1, "rsync: connection refused\n"), "emerge -p": (0, PLAN_OK), "emerge --update": (0, ">>> Installing (1 of 2) sys-apps/foo-2::ctg\n")})
+        os.makedirs(f"{j.target}/var/db/repos/gentoo/profiles")
+        open(f"{j.target}/var/db/repos/gentoo/profiles/categories", "w").write("sys-apps\n")
+        PU.run(j, probe=lambda: (True, ""))
+        self.assertTrue([c for c in j.cmds if c[0] == "emerge-webrsync"])
+
     def test_source_build_refused(self):
         i = FakeInst({"emerge -p": (0, "[ebuild  N    ] dev-lang/rust-1::gentoo\n")})
         r = PU.run(i, probe=lambda: (True, ""))
         self.assertEqual(r["status"], "failed")
-        self.assertFalse([c for c in i.cmds if c[0] == "emerge" and "-p" not in c])      # the real emerge never started
+        self.assertFalse([c for c in i.cmds if c[0] == "emerge" and "-p" not in c and "--sync" not in c])      # the real emerge never started
 
     def test_unresolvable_is_failed_not_exception(self):
         i = FakeInst({"emerge -p": (1, "!!! All binary packages for x are masked\n")})
