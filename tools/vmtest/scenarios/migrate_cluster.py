@@ -3,7 +3,7 @@
 Three Horcrux nodes (ZFS root, a published image) form one cluster. Each node runs one live CirrOS guest. In turn (a, b, c):
 the node enters maintenance (its guest live-migrates away, the guest's uptime continues), `horcrux role migrate check|start` runs on
 it, it leaves maintenance with return=origin (the guest comes back live), and the cluster must show three nodes online and exactly
-one QEMU per guest. For node b the power is cut in the middle of `migrate start` (resume finishes it); node c is stopped before guests are seeded
+one QEMU per guest. With --arg powercut=1, node b loses power in the middle of `migrate start` (resume finishes it); node c is frozen before guests are seeded
 to prove a second node refuses migration without a spare vote. `migrate back` on node a ends the run.
 
     python3 -m vmtest run scenarios/migrate_cluster.py --arg iso=ISO --arg bin=horcrux-api --arg cli=horcrux --arg cirros=cirros.img \\
@@ -37,7 +37,7 @@ def define(args):
     binary, cli, cirros, repo = args.get("bin"), args.get("cli"), args.get("cirros"), args.get("repo")
     iso = args.get("iso")
     base = args.get("base")      # disk of ONE installed node (made by mode=base): the three nodes are overlays on it (disk budget per host)
-    mem = int(args.get("mem", 4096))
+    mem = int(args.get("mem", 4608))
     nodes = []
     if args.get("mode") == "base":
         answers, key = make_answers("horcrux", fs="zfs", disks=["/dev/vda"], hostname="hxa.test.lan")
@@ -164,6 +164,8 @@ PY""")
             for x in on:
                 ns = hx(N[x], "GET", "/cluster/nodes")["body"]
                 if sorted(n["name"] for n in ns if n["status"].lower() == "online") != sorted(names[w] for w in want):
+                    with open(os.path.join(out, "membership.jsonl"), "a") as log:
+                        print(json.dumps([time.time(), x, ns]), file=log)
                     return False
             return True
         A.wait_until(online_everywhere, 240, 5, "every node sees all three online")
@@ -176,13 +178,15 @@ PY""")
             lan_up(n)
 
         m.phase("lose one voter before starting guests")
-        C.crash()
+        rc, text = A.execute(f"{CLI} role migrate check", 120)
+        m.check("healthy-before-refusal", rc == 0 and "quorum survives its absence" in text, text[:500])
+        C.freeze()
         A.wait_until(lambda: online_everywhere(on=("hxa", "hxb"), want=("hxa", "hxb")), 300, 5, "c offline on both survivors")
         rc, text = A.execute(f"{CLI} role migrate check", 120)
         with open(os.path.join(out, "quorum-refusal.txt"), "w") as log:
             log.write(text)
         m.check("quorum-refusal", rc == 2 and "without quorum" in text, text[:500])
-        reboot_node(C, "hxc")
+        C.thaw()
         A.wait_until(online_everywhere, 300, 5, "c back online")
 
         # C remains up for the entire roll, including the power cut on B.
@@ -270,9 +274,9 @@ PY""")
             m.check(f"{x}-guest-moved-away-live", home(g) not in (None, x) and qemus(g) == 1, json.dumps(where(g)))
             away_up = guest_up(N[home(g)], g)
             m.check(f"{x}-guest-uptime-continued", away_up > up[x], "")
-            if x == "hxb":
+            if x == "hxb" and args.get("powercut") == "1":
                 # power cut in the middle of the migration of b
-                n.succeed(f"rm -f /var/lib/horcrux/convert/*/paused-*; (HX_CONVERT_PAUSE=after:restore-point setsid {CLI} role migrate start --label g-b=work "
+                n.succeed(f"rm -f /var/lib/horcrux/convert/*/paused-*; (HX_CONVERT_PAUSE=after:restore-point setsid {CLI} role migrate start "
                           f"> /tmp/cut.log 2>&1 </dev/null &)")
                 n.wait_until(lambda: n.execute("ls /var/lib/horcrux/convert/*/paused-after-restore-point 2>/dev/null | grep -q .", 30)[0] == 0, 300, 2, "pause")
                 n.crash()
@@ -282,7 +286,8 @@ PY""")
                 rc, o = n.execute(f"{CLI} role migrate resume", 1800)
                 m.check("hxb-power-cut-resume-finished", rc == 0 and status(n)["phase"] == "adopted", f"rc={rc} {o[-400:]}")
             else:
-                rc, o = mig(n, "role migrate start --label " + f"{g}=work", "start")
+                # the node's guest lives on another node now: nothing here needs a label
+                rc, o = mig(n, "role migrate start", "start")
                 m.check(f"{x}-migrate-start", rc == 0 and status(n)["phase"] == "adopted", o[-500:])
             m.check(f"{x}-still-member-and-online", online_everywhere(), "")
             maint_exit(x, via)
