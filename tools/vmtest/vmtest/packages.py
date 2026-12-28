@@ -28,7 +28,7 @@ LOG = "/var/tmp/vmtest-update.log"
 def script():
     """one detached shell script: tree, config packages, three binary passes (a new slot appears only after the first)"""
     cfg = " ".join(CONFIG_FIRST)
-    return (UNCLAIM + "(emerge-webrsync -q || true); "
+    return (UNCLAIM + "(emerge --sync -q gentoo || emerge-webrsync -q || true); "
             f"for p in {cfg}; do portageq has_version / $p && {EMERGE} --oneshot $p; done; "
             f"{EMERGE} @world; {EMERGE} @world; {EMERGE} @world")
 

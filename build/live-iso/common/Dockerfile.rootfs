@@ -26,7 +26,7 @@ ARG PROJECT_TITLE=Horcrux
 ARG TREE_DATE=unset
 RUN echo "package tree of ${TREE_DATE}"
 RUN --mount=type=cache,id=distfiles-${ARCH},target=/var/cache/distfiles,sharing=locked \
-    emerge-webrsync -q && getuto >/dev/null 2>&1; true
+    (emerge --sync -q gentoo || emerge-webrsync -q) && getuto >/dev/null 2>&1; true   # rsync: the daily snapshot is behind the binhost (run 66471: kernel 6.18.71_p1 binary, 6.18.68 best in the snapshot)
 
 # Per-arch binhost + make.conf fragment. The cache mounts below are keyed by ARCH too, so a host that
 # builds several architectures never mixes their binpkgs.
