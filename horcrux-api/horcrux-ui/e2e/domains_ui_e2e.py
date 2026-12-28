@@ -138,9 +138,23 @@ def run(browser, scheme, width, state):
     expect(page.locator("#dom-zone + .form-help")).to_contain_text("1 to 8 lower-case letters and digits")
 
     # label change sends colour and text
-    work.locator("summary", has_text="Change label").click()
-    work.locator(".dom-lab-trust").select_option("yellow")
-    work.locator(".dom-lab-text").fill("WORK 2")
+    # the page shows "created" before its list reload lands, and the reload rebuilds every card
+    # (closing an opened <details>): open the form again and refill until a rebuild no longer
+    # interrupts, instead of racing it.
+    for attempt in range(6):
+        try:
+            if not work.locator("details.dom-label-edit").evaluate("d => d.open"):
+                work.locator("summary", has_text="Change label").click(timeout=5000)
+            work.locator(".dom-lab-trust").select_option("yellow", timeout=5000)
+            work.locator(".dom-lab-text").fill("WORK 2", timeout=5000)
+            page.wait_for_timeout(1500)  # let a pending reload land
+            if work.locator("details.dom-label-edit").evaluate("d => d.open") and work.locator(".dom-lab-text").input_value() == "WORK 2":
+                break
+        except Exception:
+            if attempt == 5:
+                raise
+    else:
+        raise AssertionError("label form kept closing under list reloads")
     # a refresh (also the reload that follows every action) must not close the open form, drop the typed text or the focus.
     # Click through script so the keyboard focus stays in the field; wait for the answer of the list request, not for a clock.
     work.locator(".dom-lab-text").focus()
