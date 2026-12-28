@@ -679,7 +679,19 @@ def render_grub(bes, active, pool, boot_uuid, cmdline="", timeout=5, serial_line
                 # an explicit path on the /boot file system: GRUB restores ${config_file} once the top-level config is read (empty here)
                 f"    configfile {cfg_file}",
                 "}"]
+        # the owner's way out of a network card that went to the network VM and cannot be reached any more (Occlumency): the same kernel with
+        # horcrux.handover=off, which gives the card back to the host at this boot (horcrux-handover check). Only where that tool is installed,
+        # and AFTER the retry entry so the `fallback` indices above do not move.
+        if os.path.exists(HANDOVER_TOOL):
+            b0 = order[0]
+            zf0 = " zfsforce=1" if (force.get(entry_id(b0), True) if isinstance(force, dict) else force) else ""
+            out += [f'menuentry "{title or product_title()} - {be_label(b0)} (handover off: the network card stays with the host)" --id hx-handover-off {{',
+                    f"    linux /be/{b0}/vmlinuz root=ZFS={pool}/ROOT/{b0}{zf0} ro {cmdline} horcrux.handover=off".replace("  ", " ").rstrip(),
+                    f"    initrd /be/{b0}/initramfs.img", "}"]
     return "\n".join(l for l in out if l is not None) + "\n"
+
+
+HANDOVER_TOOL = "/usr/libexec/horcrux-occlumency/horcrux-handover"
 
 
 def boot_uuid(boot=BOOT):
