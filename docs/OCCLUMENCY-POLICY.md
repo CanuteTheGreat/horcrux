@@ -118,8 +118,13 @@ bridge) is refused too. On a host with the Occlumency role (or any host with an 
 **A domain never runs on without its rules.** A watchdog (domain events plus a 5 s timer) puts the active policy on the current domain list and reads
 the kernel back. A table that was deleted or flushed is put back (nothing is stopped). When the rules cannot be loaded at API start, or twice in a row,
 every running domain is stopped and an audit line `rules-lost` is written.
-What this does **not** cover: someone with root on the host (or CAP_NET_ADMIN) who changes single rules inside the table without flushing it; the
-stamp is the name of an empty chain, not a hash of the kernel's rules.
+A single rule that is edited, deleted or added in place (CAP_NET_ADMIN, `nft delete rule ...`) is found too: after every load the engine records
+what `nft list table bridge hx_policy` shows (packet and byte counters removed) next to the stamp, and every watchdog round compares the kernel's
+table with that record. A difference loads the rules again and writes a `kernel-edited` line. This is a comparison with what **we loaded**, not a
+proof that the loaded rules are right (the hostile tests do that), and it sees only a changed table: a rule in another table of the kernel (for example one
+with a lower priority number that accepts first) is not ours to compare. The window is one watchdog round (at most 5 s); frames pass by the edited rule until then.
+A change made with `horcrux policy apply` or `undo` on the console is in the broker's decision at once: before each decision the broker reads the active
+policy's version (one small file) and compiles the new file when it differs.
 
 **A vsock device only where the policy needs it.** The start ticket carries the domain's CID only when the compiled vsock allow-list
 has an entry for it (the domain is the sender of at least one allow or ask service). Then QEMU gets
@@ -148,16 +153,27 @@ the run (`occ-connect-evidence.json`, key `compromised_qemu_can_reach`). Known, 
   domain is not running with a device; a squatted CID of a stopped domain means that domain **fails to start** until the squatter dies (denial of service, no impersonation).
 * Seccomp does not block `socket()`. A compromised QEMU can open network connections from the host's network namespace; QEMU is **not** confined to a network namespace of its own.
   This is a real gap (an attacker who owns QEMU is on the host's networks, but not root, and cannot read the label key, the database or the policy, see the evidence file).
-* The broker holds a request's bytes in memory (up to 64 MiB for a file, 16 connections per port) and the guest-tools port is held by Console sessions.
+* The broker holds a request's bytes in memory (up to 64 MiB for a file) and the guest-tools port is held by Console sessions. The connection cap is **4 per domain** (all ports together) and 16 per port; the decision on sender, target and kind is taken from the header line **before** the payload is read, so a refused request costs no buffer and no waiting. A request that is allowed or asked is still read in full (up to 64 MiB, 60 s) before it is decided again on the whole.
+* A delivery waits for the target's guest tools port (up to 30 s while a Console window holds it) **without holding a thread**; the cap on connections is what bounds how many wait at once. The delivery socket is derived from the VM's own config and a fixed name, never read from `display.json`.
 
 **Second look.** A fresh reviewer (a separate agent that got only the code and the design, not these notes) found the issues listed in `docs/OCCLUMENCY-REVIEW.md`; each is marked fixed or open there.
 
 ## The audit log
 
 `/var/log/horcrux/occlumency-policy.audit.jsonl`: one JSON object per decision (apply, undo, refusal, each service decision,
-each prompt and its answer, each refused vsock connection). Each line carries the sha256 of the previous line; `horcrux policy audit --verify`
-finds an edited or removed line. That makes tampering **detectable**, not impossible: root on the host can rewrite the whole file.
-Network drops are counters in nft, not log lines.
+each prompt and its answer, each refused vsock connection). Each line carries the sha256 of the previous line.
+* **Anchor.** The head of the log (sequence number and hash of the last line) is also kept in `<log>.anchor`, signed with HMAC-SHA256 under a random key in `<log>.key` (both mode 0600).
+  `horcrux policy audit --verify` reports an edited or removed line, **dropped last lines, a missing log file, a replaced log, a missing or edited anchor** and lines that cannot be read.
+  The next append writes an `audit-integrity` line into the log itself when it finds such a difference, so the finding is part of the record.
+* **Rate limit before writing.** Refusals (malformed requests, unknown peers, rate-limited requests, refused connections) are written once per 10 s per CID and kind, with a count;
+  a request is counted against the 30 per minute **before** its header is parsed. A guest cannot make the host write at the rate it sends.
+* **Size limit and rotation.** At 8 MiB the log moves to `.1` (older ones up, 6 rotated files kept); the next line continues the sequence and the chain, and `verify` walks all kept files as one chain.
+  The anchor remembers the oldest line that must be kept, so deleting an old file by hand is noticed while retention is not.
+* **Fail closed.** A change of the policy, a prompt and a click that cannot be written down are not made, asked or delivered. All refusal lines together are limited to 20 per 10 s (one summary line says how many were left out).
+* A torn last line (crash while writing) is kept as evidence, explained by the next append, and counted in `unreadable_lines`.
+* An old log (from before the anchor) is adopted on the first append (`anchor-start` line); its earlier lines are chained, not anchored.
+That makes tampering by anyone **without the key** detectable. Root on the host can read the key and rewrite the log, the anchor and the key together; that is accepted on purpose,
+because root also controls the rules the log is about. Network drops are counters in nft, not log lines.
 
 ## What the tests prove, and what they do not
 
