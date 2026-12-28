@@ -509,6 +509,8 @@ fn headless(
             "view": st.frame.to_json(),
         },
         "asks": c.asks,
+        // every text the guest delivered during the whole run (a text that arrived twice shows twice)
+        "clips": c.clips,
         "ask_results": c.ask_results,
     }))
 }
