@@ -9,7 +9,7 @@ T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 mkdir -p "$T"/{bin,sbin,proc,sys,dev,tmp,etc,lib,lib64,usr/bin}
 BB=$(command -v busybox) ; file "$BB" | grep -q 'statically linked' || { echo "$BB is not static (apt install busybox-static)" >&2; exit 2; }
 cp "$BB" "$T/bin/busybox"
-for a in timeout sh ash mount umount ip udhcpc udhcpd ssl_client sleep cat echo printf head tr cut sed grep ls kill wget ps basename dirname cp mkdir rm date uname dmesg poweroff reboot sync; do ln -sf busybox "$T/bin/$a"; done
+for a in timeout sh ash mount umount ip udhcpc udhcpd sleep cat echo printf head tr cut sed grep ls kill wget ps basename dirname cp mkdir rm date uname dmesg poweroff reboot sync; do ln -sf busybox "$T/bin/$a"; done
 gcc -O2 -static -o "$T/bin/hx-netvm-agent" "$HERE/agent.c"
 gcc -O2 -static -o "$T/bin/hx-inject" "$HERE/inject.c"
 cp "$HERE/udhcpc.script" "$T/udhcpc.script"; chmod 755 "$T/udhcpc.script"
@@ -17,8 +17,12 @@ case "$ROLE" in
 netvm|netvm-hostile)
 	cp "$HERE/init-netvm.sh" "$T/init"
 	[ "$ROLE" = netvm-hostile ] && cp "$HERE/hostile.sh" "$T/hostile.sh"
-	NFT=$(command -v nft); cp "$NFT" "$T/bin/nft"
-	for l in $(ldd "$NFT" | awk '/=>/{print $3} /ld-linux/{print $1}' | sort -u); do mkdir -p "$T$(dirname "$l")"; cp -L "$l" "$T$l"; done ;;
+	for tool in nft curl; do
+		P=$(command -v $tool); cp "$P" "$T/bin/$tool"
+		for l in $(ldd "$P" | awk '/=>/{print $3} /ld-linux/{print $1}' | sort -u); do mkdir -p "$T$(dirname "$l")"; cp -L "$l" "$T$l"; done
+	done
+	# the update feed's certificate (public) is the one root curl trusts in the lab; a product image carries the system CA bundle instead
+	[ -f "$(dirname "$OUT")/lab-feed-cert.pem" ] && { mkdir -p "$T/etc/ssl"; cp "$(dirname "$OUT")/lab-feed-cert.pem" "$T/etc/ssl/lab-feed.pem"; } ;;
 domain) cp "$HERE/init-domain.sh" "$T/init" ;;
 *) echo "unknown role $ROLE" >&2; exit 2 ;;
 esac

@@ -23,13 +23,10 @@ class H(http.server.SimpleHTTPRequestHandler):
 srv = socketserver.ThreadingTCPServer(("127.0.0.1", 0), H); srv.daemon_threads = True
 port = srv.server_address[1]
 threading.Thread(target=srv.serve_forever, daemon=True).start()
-# The update feed is HTTPS only (the host refuses an http:// upstream, there is no lab switch for it). A throw-away self-signed certificate made here;
-# the net VM's busybox ssl_client does not check certificates, which is fine for the lab: what protects an update is the signature the HOST checks.
-import ssl, tempfile
-_t = tempfile.mkdtemp(prefix="l1tls-")
-subprocess.run(["openssl", "req", "-x509", "-newkey", "ed25519", "-nodes", "-keyout", _t + "/k.pem", "-out", _t + "/c.pem", "-days", "2", "-subj", "/CN=lab-feed",
-                "-addext", "subjectAltName=IP:10.0.2.2"], check=True, capture_output=True)
-_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER); _ctx.load_cert_chain(_t + "/c.pem", _t + "/k.pem")
+# The update feed is HTTPS only (the host refuses an http:// upstream, there is no lab switch for it). make-bundles.py made the certificate; the net VM
+# image trusts exactly that one and curl verifies it.
+import ssl
+_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER); _ctx.load_cert_chain(os.path.join(bundles, "lab-feed-cert.pem"), os.path.join(bundles, "lab-feed-key.pem"))
 tsrv = socketserver.ThreadingTCPServer(("127.0.0.1", 0), H); tsrv.daemon_threads = True
 tsrv.socket = _ctx.wrap_socket(tsrv.socket, server_side=True)
 tport = tsrv.server_address[1]
@@ -101,13 +98,13 @@ if phase("update"):
     for b in ("wrongkey", "tampered", "replay"):
         # A refusal only counts when (1) the SAME live net VM accepted the good bundle before (no restart in between), (2) the fetch did not fail for a
         # transport reason, and (3) the host's own log names the real reason. "Connection reset by peer" / "did not answer" is a dead agent, not a refusal.
-        out, hl = g(f"update-{b}-out") or "", g(f"update-{b}-hostlog") or ""
+        fout, hl = g(f"update-{b}-out") or "", g(f"update-{b}-hostlog") or ""
         why = {"wrongkey": r"ERR signature", "tampered": r"ERR file .*sha256", "replay": r"ERR manifest: .*replay or downgrade"}[b]
         same_vm = bool(g("update-netvm-pid-before")) and g(f"update-{b}-pid") == g("update-netvm-pid-before")
-        transport = re.search(r"did not answer|Connection reset|Broken pipe|timed out|No such file", out, re.I)
+        transport = re.search(r"did not answer|Connection reset|Broken pipe|timed out|No such file", fout, re.I)
         chk(f"update_proxy_signature_checked.{b}-refused",
             g("update-good-rc") == "0" and same_vm and g(f"update-{b}-rc") not in (None, "0") and not transport and re.search(why, hl) is not None,
-            f"rc={g(f'update-{b}-rc')} samevm={same_vm} hostlog={hl} out={out}")
+            f"rc={g(f'update-{b}-rc')} samevm={same_vm} hostlog={hl} out={fout}")
     chk("update-spool-only-the-good-bundle", g("spool-verified") == "1" and g("spool-incoming") == "0", f"verified={g('spool-verified')} incoming={g('spool-incoming')}")
     chk("update-spool-content", "pkgs/a.gpkg.tar" in (g("spool-files") or "") and "Packages" in (g("spool-files") or ""), g("spool-files"))
     want = open(os.path.join(bundles, "a.sha256")).read().strip() if os.path.exists(os.path.join(bundles, "a.sha256")) else None

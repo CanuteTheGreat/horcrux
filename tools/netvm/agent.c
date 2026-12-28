@@ -19,7 +19,7 @@
 static int vsock(void) { return socket(AF_VSOCK, SOCK_STREAM, 0); }
 static int push(const char *path);
 
-/* only plain URL characters; the string is passed as ONE argv element to wget, never through a shell */
+/* only plain URL characters; the string is passed as ONE argv element to curl, never through a shell */
 static int url_ok(const char *u) {
 	if (strncmp(u, "https://", 8)) return 0;   /* the update feed is https only; the host refuses anything else too */
 	if (strlen(u) > 400) return 0;
@@ -29,7 +29,13 @@ static int url_ok(const char *u) {
 static int fetch_and_push(const char *url) {
 	if (!url_ok(url)) return 64;
 	pid_t p = fork();
-	if (p == 0) { execl("/bin/wget", "wget", "-q", "-T", "30", "-O", "/tmp/bundle", url, (char *)NULL); _exit(127); }
+	if (p == 0) { 
+		/* curl verifies the server certificate: against the lab feed's own certificate when the image carries one, else the system CA bundle */
+		if (access("/etc/ssl/lab-feed.pem", R_OK) == 0)
+			execl("/bin/curl", "curl", "-fsS", "-m", "60", "--proto", "=https", "--cacert", "/etc/ssl/lab-feed.pem", "-o", "/tmp/bundle", url, (char *)NULL);
+		else
+			execl("/bin/curl", "curl", "-fsS", "-m", "60", "--proto", "=https", "-o", "/tmp/bundle", url, (char *)NULL);
+		_exit(127);  }
 	int st = 0; waitpid(p, &st, 0);
 	if (!WIFEXITED(st) || WEXITSTATUS(st) != 0) { printf("ERR fetch failed\n"); return 3; }
 	return push("/tmp/bundle");
