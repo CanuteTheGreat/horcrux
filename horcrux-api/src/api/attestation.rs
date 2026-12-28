@@ -27,20 +27,31 @@ pub fn routes() -> Router<Arc<AppState>> {
 fn no_tpm() -> ApiError {
     ApiError::NotAvailable {
         reason: "no_tpm",
-        message: "this machine has no TPM 2.0 (no /dev/tpmrm0), so there is nothing to measure or attest".into(),
+        message:
+            "this machine has no TPM 2.0 (no /dev/tpmrm0), so there is nothing to measure or attest"
+                .into(),
         hint: "measured boot needs a TPM 2.0; see docs/OCCLUMENCY-MEASURED.md".into(),
     }
 }
 
-async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T, horcrux_measured::Error> + Send + 'static) -> Result<T, ApiError> {
-    tokio::task::spawn_blocking(f).await.map_err(|e| ApiError::Internal(e.to_string()))?.map_err(|e| ApiError::Internal(e.to_string()))
+async fn blocking<T: Send + 'static>(
+    f: impl FnOnce() -> Result<T, horcrux_measured::Error> + Send + 'static,
+) -> Result<T, ApiError> {
+    tokio::task::spawn_blocking(f)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?
+        .map_err(|e| ApiError::Internal(e.to_string()))
 }
 
 /// the state of the sealed unlock (cheap: no TPM call unless `?check=1`)
-async fn measured(Query(q): Query<std::collections::HashMap<String, String>>) -> Result<Json<Value>, ApiError> {
+async fn measured(
+    Query(q): Query<std::collections::HashMap<String, String>>,
+) -> Result<Json<Value>, ApiError> {
     let check = q.get("check").map(|v| v == "1").unwrap_or(false);
     let s = blocking(move || seal::status(&Real, &state::dir(), check)).await?;
-    Ok(Json(serde_json::to_value(s).map_err(|e| ApiError::Internal(e.to_string()))?))
+    Ok(Json(
+        serde_json::to_value(s).map_err(|e| ApiError::Internal(e.to_string()))?,
+    ))
 }
 
 /// a fresh quote verified here against the key pinned at enrolment and compared with the baseline
@@ -71,14 +82,18 @@ async fn bundle(Query(q): Query<BundleQ>) -> Result<Json<Value>, ApiError> {
     }
     let n = hex::decode(&q.nonce).map_err(|_| ApiError::BadRequest("nonce must be hex".into()))?;
     if !(16..=64).contains(&n.len()) {
-        return Err(ApiError::BadRequest("nonce must be 16 to 64 bytes (32 to 128 hex digits)".into()));
+        return Err(ApiError::BadRequest(
+            "nonce must be 16 to 64 bytes (32 to 128 hex digits)".into(),
+        ));
     }
     let b = blocking(move || {
         let t = tpm::Tpm::new(&Real)?;
         attest::collect(&t, &n, true)
     })
     .await?;
-    Ok(Json(serde_json::to_value(b).map_err(|e| ApiError::Internal(e.to_string()))?))
+    Ok(Json(
+        serde_json::to_value(b).map_err(|e| ApiError::Internal(e.to_string()))?,
+    ))
 }
 
 #[derive(Deserialize)]
@@ -96,11 +111,17 @@ fn yes() -> bool {
 
 async fn verify(Json(r): Json<VerifyReq>) -> Result<Json<Value>, ApiError> {
     let rep = blocking(move || {
-        let st = if r.use_local_baseline { state::load(&state::dir())? } else { None };
+        let st = if r.use_local_baseline {
+            state::load(&state::dir())?
+        } else {
+            None
+        };
         Ok(attest::report(&r.bundle, &r.nonce, st.as_ref()))
     })
     .await?;
-    Ok(Json(serde_json::to_value(rep).map_err(|e| ApiError::Internal(e.to_string()))?))
+    Ok(Json(
+        serde_json::to_value(rep).map_err(|e| ApiError::Internal(e.to_string()))?,
+    ))
 }
 
 #[cfg(test)]
@@ -113,7 +134,9 @@ mod tests {
 
     fn bundle(nonce: &[u8]) -> attest::Bundle {
         let ak = Ak::new();
-        let pcrs: BTreeMap<u8, String> = [(7u8, "22".repeat(32)), (9, "33".repeat(32))].into_iter().collect();
+        let pcrs: BTreeMap<u8, String> = [(7u8, "22".repeat(32)), (9, "33".repeat(32))]
+            .into_iter()
+            .collect();
         let (m, s) = ak.quote(nonce, &pcrs);
         let b64 = base64::engine::general_purpose::STANDARD;
         attest::Bundle {
@@ -122,7 +145,10 @@ mod tests {
             ak_pub: hex::encode(ak.point()),
             message: b64.encode(m),
             signature: b64.encode(s),
-            pcrs: pcrs.iter().map(|(k, v)| (k.to_string(), v.clone())).collect(),
+            pcrs: pcrs
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.clone()))
+                .collect(),
             secureboot: Secureboot::default(),
             collected_at: 1,
             kernel: "6.12".into(),
@@ -134,17 +160,41 @@ mod tests {
     #[tokio::test]
     async fn verify_accepts_a_good_bundle_and_refuses_every_tamper() {
         let n = b"0123456789abcdef";
-        let ok = verify(Json(VerifyReq { bundle: bundle(n), nonce: hex::encode(n), use_local_baseline: false })).await.unwrap().0;
+        let ok = verify(Json(VerifyReq {
+            bundle: bundle(n),
+            nonce: hex::encode(n),
+            use_local_baseline: false,
+        }))
+        .await
+        .unwrap()
+        .0;
         assert_eq!(ok["verified"], true);
         assert_eq!(ok["verdict"], "no-baseline");
-        let other_nonce = verify(Json(VerifyReq { bundle: bundle(n), nonce: hex::encode(b"fedcba9876543210"), use_local_baseline: false })).await.unwrap().0;
+        let other_nonce = verify(Json(VerifyReq {
+            bundle: bundle(n),
+            nonce: hex::encode(b"fedcba9876543210"),
+            use_local_baseline: false,
+        }))
+        .await
+        .unwrap()
+        .0;
         assert_eq!(other_nonce["verdict"], "failed");
         let mut t = bundle(n);
         t.pcrs.insert("7".into(), "00".repeat(32));
-        let tampered = verify(Json(VerifyReq { bundle: t, nonce: hex::encode(n), use_local_baseline: false })).await.unwrap().0;
+        let tampered = verify(Json(VerifyReq {
+            bundle: t,
+            nonce: hex::encode(n),
+            use_local_baseline: false,
+        }))
+        .await
+        .unwrap()
+        .0;
         assert_eq!(tampered["verified"], false);
         assert!(tampered["headline"].as_str().unwrap().contains("digest"));
-        assert!(!tampered["does_not_prove"].as_array().unwrap().is_empty(), "the limits are always stated");
+        assert!(
+            !tampered["does_not_prove"].as_array().unwrap().is_empty(),
+            "the limits are always stated"
+        );
     }
 
     #[tokio::test]
@@ -156,7 +206,10 @@ mod tests {
             Err(ApiError::NotAvailable { reason, .. }) => assert_eq!(reason, "no_tpm"),
             other => panic!("{other:?}"),
         }
-        assert!(matches!(bundle_route("00".repeat(16)).await, Err(ApiError::NotAvailable { .. })));
+        assert!(matches!(
+            bundle_route("00".repeat(16)).await,
+            Err(ApiError::NotAvailable { .. })
+        ));
     }
 
     async fn bundle_route(nonce: String) -> Result<Json<Value>, ApiError> {
@@ -168,9 +221,18 @@ mod tests {
         if !tpm::present() {
             return; // without a TPM the no_tpm answer comes first
         }
-        assert!(matches!(bundle_route("zz".into()).await, Err(ApiError::BadRequest(_))));
-        assert!(matches!(bundle_route("00".repeat(8)).await, Err(ApiError::BadRequest(_))));
-        assert!(matches!(bundle_route("00".repeat(65)).await, Err(ApiError::BadRequest(_))));
+        assert!(matches!(
+            bundle_route("zz".into()).await,
+            Err(ApiError::BadRequest(_))
+        ));
+        assert!(matches!(
+            bundle_route("00".repeat(8)).await,
+            Err(ApiError::BadRequest(_))
+        ));
+        assert!(matches!(
+            bundle_route("00".repeat(65)).await,
+            Err(ApiError::BadRequest(_))
+        ));
     }
 
     #[tokio::test]

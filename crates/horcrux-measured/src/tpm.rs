@@ -57,7 +57,9 @@ impl<'a> Tpm<'a> {
         let o = self.r.run(prog, &a, stdin, &self.env)?;
         // transient objects and sessions stay loaded after a tool exits when there is no resource manager (swtpm over a socket has 3 session slots): flush, harmless with /dev/tpmrm0
         for f in ["-t", "-l", "-s"] {
-            let _ = self.r.run("tpm2_flushcontext", &[f.to_string()], None, &self.env);
+            let _ = self
+                .r
+                .run("tpm2_flushcontext", &[f.to_string()], None, &self.env);
         }
         Ok(o)
     }
@@ -242,7 +244,11 @@ pub fn explain(stderr: &str) -> String {
     if stderr.contains("policy check failed") {
         return "the PCR values are not the ones the key was sealed to".into();
     }
-    let mut t: Vec<&str> = stderr.lines().map(str::trim).filter(|l| l.contains("ERROR") || l.contains("WARNING")).collect();
+    let mut t: Vec<&str> = stderr
+        .lines()
+        .map(str::trim)
+        .filter(|l| l.contains("ERROR") || l.contains("WARNING"))
+        .collect();
     if t.is_empty() {
         t.push(stderr.lines().last().unwrap_or("no output").trim());
     }
@@ -283,8 +289,14 @@ mod tests {
     #[test]
     fn explains_lockout_and_policy_failures_in_plain_words() {
         let da = "WARNING:esys:Esys_Load_Finish() Received TPM Error\nERROR: Esys_Load(0x921) - tpm:warn(2.0): authorizations for objects subject to DA protection are not allowed at this time because the TPM is in DA lockout mode\nERROR: Unable to run tpm2_load";
-        assert!(explain(da).contains("dictionary-attack lockout") && explain(da).contains("recovery key"));
-        assert!(explain("ERROR: Esys_Unseal(0x99D) - tpm:session(1):a policy check failed").contains("not the ones the key was sealed to"));
+        assert!(
+            explain(da).contains("dictionary-attack lockout")
+                && explain(da).contains("recovery key")
+        );
+        assert!(
+            explain("ERROR: Esys_Unseal(0x99D) - tpm:session(1):a policy check failed")
+                .contains("not the ones the key was sealed to")
+        );
         assert!(explain("ERROR: something else\nERROR: Unable to run x").contains("something else"));
         assert_eq!(explain(""), "no output");
     }
