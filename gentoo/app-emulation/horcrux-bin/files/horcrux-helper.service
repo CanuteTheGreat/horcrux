@@ -1,0 +1,42 @@
+[Unit]
+Description=Horcrux privileged helper (typed, checked operations for the unprivileged API)
+Documentation=https://github.com/CanuteTheGreat/horcrux/blob/main/docs/HORCRUX-PRIVILEGES.md
+# horcrux-api (account horcrux, when the unprivileged switch is on) asks this daemon for VM start/stop, ACLs, taps, bridges and
+# nftables. Every request is one typed operation, checked against /etc/horcrux/helper/policy.toml and the caller's socket credentials.
+Before=horcrux.service
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/horcrux-helperd --policy /etc/horcrux/helper/policy.toml
+RuntimeDirectory=horcrux-helper
+RuntimeDirectoryMode=0750
+RuntimeDirectoryPreserve=yes
+Restart=always
+RestartSec=1s
+UMask=0022
+# QEMU starts in a scope of its own (systemd-run --scope), but its launcher belongs to this unit for a moment: stopping or restarting
+# the helper never ends a guest.
+KillMode=process
+# Root, but only with what the operations need: chown/ACLs on the files of a VM (CHOWN, FOWNER, DAC_OVERRIDE), becoming the VM's
+# account (SETUID, SETGID, SETPCAP), signals and /proc of VM processes (KILL, SYS_PTRACE), taps, bridges, nftables (NET_ADMIN, NET_RAW),
+# memlock and rlimits for QEMU (SYS_RESOURCE).
+CapabilityBoundingSet=CAP_CHOWN CAP_DAC_OVERRIDE CAP_DAC_READ_SEARCH CAP_FOWNER CAP_KILL CAP_NET_ADMIN CAP_NET_RAW CAP_SETGID CAP_SETUID CAP_SETPCAP CAP_SYS_PTRACE CAP_SYS_RESOURCE
+# No MemoryDenyWriteExecute / RestrictRealtime: the filters of this unit are inherited by the scope QEMU starts in, and QEMU's TCG
+# needs writable+executable memory.
+NoNewPrivileges=yes
+ProtectSystem=full
+ProtectHome=read-only
+PrivateTmp=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictAddressFamilies=AF_UNIX AF_NETLINK AF_INET AF_INET6 AF_VSOCK
+RestrictSUIDSGID=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+LimitNOFILE=4096
+TasksMax=1024
+
+[Install]
+WantedBy=multi-user.target
