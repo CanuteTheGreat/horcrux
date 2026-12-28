@@ -89,6 +89,9 @@ def define(args):
                 if pkgdir:
                     n.succeed("mkdir -p /etc/portage/binrepos.conf; printf '[hx-ceph]\\npriority = 50\\nsync-uri = %s/pk\\n"
                               "location = /var/cache/binhost/hx-ceph\\nverify-signature = false\\n' " + f"{base}" + " > /etc/portage/binrepos.conf/hx-ceph.conf")
+                # every fresh install is called horcrux-vmt; a Horcrux/Ceph cluster needs distinct names
+                n.succeed(f"hostname {n.name}; echo {n.name} > /etc/hostname; echo 'hostname=\"{n.name}\"' > /etc/conf.d/hostname; "
+                          f"grep -q ' {n.name}$' /etc/hosts || echo '127.0.1.1 {n.name}' >> /etc/hosts")
                 n.stop_unit("horcrux-api")
                 n.succeed("install -m755 /tmp/horcrux-api.new /usr/bin/horcrux-api")
                 n.start_unit("horcrux-api")
