@@ -19,6 +19,7 @@ CMDS = {
     "portageq": 'case "$1" in get_repos) echo gentoo;; esac; exit 0',
     "emerge-webrsync": 'echo x >> "$FAKE/webrsync"; [ -e "$FAKE/block-sync" ] && { touch "$FAKE/sync-running"; sleep 60; }; exit 0',
     "emaint": 'exit 0',
+    "pgrep": 'exit 1',    # no emerge / emaint of somebody else runs (the CI host's own processes must not count)
     "eix-update": 'echo x >> "$FAKE/eix"; [ -e "$FAKE/block-eix" ] && { touch "$FAKE/eix-running"; sleep 60; }; exit 0',
 }
 
