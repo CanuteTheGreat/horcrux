@@ -12,16 +12,7 @@ A scenario script reports like the Horcrux e2e: a line "FAIL ..." and a non-zero
 "INFRA ..." / any other non-zero exit = nothing learnt (inconclusive, waiting, retried). `fail_rcs` lists exit codes a script
 uses for "the app failed".
 """
-SHARED = "/var/lib/agent-work/canutethegreat/plphone"       # on the build host: ONE sdk + gradle cache for the Android apps (<15 GB in all)
-FORGEJO = "CanuteTheGreat/"
-
-
-def app(name, **kw):
-    d = dict(state=f"~/.ctg/state/phone-lane-{name}", remote_dir=f"{SHARED}/{name}", build_lock=f"{SHARED}/build.lock",
-             shared_dir=SHARED, ship=["build.sh"], key_paths=[], release_needs_bundle=False, status_context=f"phone-lane-{name}")
-    d.update(kw)
-    d["repo_url"] = f"https://git.canutethegreat.com/{d['forgejo_repo']}.git"
-    return d
+from apps_common import SHARED, FORGEJO, app  # noqa: F401
 
 
 APPS = {
@@ -43,3 +34,10 @@ APPS = {
         scenarios_release=[{"name": "e2e-play-universal", "kind": "e2e-release", "timeout": 3600}],
     ),
 }
+
+# one module per app: apps_<app>.py defines CFG (owned by that app's lane)
+for _m in ("ssherpa", "etphonehome", "justthetip"):
+    try:
+        APPS[_m] = __import__(f"apps_{_m}").CFG
+    except ImportError:
+        pass
