@@ -481,6 +481,10 @@ pub async fn run() -> anyhow::Result<()> {
     // Occlumency policy between domains: starts nothing unless the host role is occlumency
     api::occlumency_policy::spawn(state.clone());
 
+    // NAS snapshot policies and replication tasks run on their cron schedule
+    #[cfg(feature = "nas")]
+    nas_auto::spawn(state.clone());
+
     // Gaming VMs: the managed GPU hand-off stops/starts helper services
     // through the host's init system (OpenRC or systemd), and VMs that were
     // running across an API restart get their exit watchers back.
@@ -1788,6 +1792,10 @@ fn nas_routes() -> Router<Arc<AppState>> {
             "/api/nas/snapshot-policies/:policy_id",
             delete(nas_delete_snapshot_policy),
         )
+        .route(
+            "/api/nas/snapshot-policies/:policy_id/run",
+            post(nas_run_snapshot_policy),
+        )
         // NAS Replication
         .route(
             "/api/nas/replication/tasks",
@@ -2007,8 +2015,12 @@ fn nas_routes() -> Router<Arc<AppState>> {
 // =============================================================================
 
 #[cfg(feature = "nas")]
+mod nas_auto;
+#[cfg(feature = "nas")]
 mod nas_handlers;
 
+#[cfg(feature = "nas")]
+use nas_auto::*;
 #[cfg(feature = "nas")]
 use nas_handlers::*;
 

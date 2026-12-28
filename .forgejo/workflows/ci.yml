@@ -1229,6 +1229,17 @@ jobs:
           bash "$GITHUB_WORKSPACE/ci/mem-probe.sh" mark "Domains"
           HX_REQUIRE_ZFS=1 bash horcrux-api/tests/domains_e2e.sh target/debug/horcrux-api
 
+      - name: "NAS snapshot policies and replication (real ZFS pools: schedule, prune, second pool, second node over ssh)"
+        if: ${{ matrix.shard == 's4' }}
+        # nas_zfs_auto_e2e.sh: file-backed pools of a unique name in two privileged siblings (node A runs the API, node B
+        # has sshd). A policy must make snapshots on its cron schedule and prune only its own (held, foreign-prefix and
+        # manual snapshots stay); a replication task must copy into a second pool of the node and over ssh into node B,
+        # full first and then incremental, on schedule too; a failed run shows its reason; the rows survive a restart.
+        # HX_REQUIRE_ZFS=1 makes "this runner cannot do ZFS" a FAILURE.
+        run: |
+          bash "$GITHUB_WORKSPACE/ci/mem-probe.sh" mark "NAS snapshots and replication"
+          HX_REQUIRE_ZFS=1 bash horcrux-api/tests/nas_zfs_auto_e2e.sh target/debug/horcrux-api
+
       - name: "Domains under systemd and OpenRC (service restart and crash leave no disposable domain)"
         if: ${{ matrix.shard == 's4' }}
         # domains_init_e2e.sh: a Debian container whose PID 1 is systemd (then openrc-init) runs the repo's own
