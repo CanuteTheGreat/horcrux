@@ -181,7 +181,7 @@ revert)
 		for s in $R/etc/init.d/net.*; do [ -e "$s" ] && [ "${s##*/}" != net.lo ] && { run rc-service -D "${s##*/}" zap; run rc-service -D "${s##*/}" start; }; done   # zap: the service still believes it runs on an interface that went away
 		# -D: only that service, never the ones that depend on it (a restart of dhcpcd must not restart libvirt and the API)
 		for s in networking NetworkManager dhcpcd; do [ -e "$R/etc/init.d/$s" ] && run rc-service -D $s restart; done
-	else for u in systemd-networkd NetworkManager; do systemctl --no-block try-restart "$u" >/dev/null 2>&1; done; run systemctl --no-block try-restart systemd-networkd; fi   # --no-block: at boot this runs inside the sysinit job (horcrux-occlumency.service) and a waiting restart of a unit ordered after sysinit never finishes: the machine hung there (lab)
+	else for u in systemd-networkd NetworkManager dhcpcd; do run systemctl --no-block try-restart "$u"; done; fi   # the machine's own DHCP client takes the card back (the lab image runs dhcpcd under systemd too)   # --no-block: at boot this runs inside the sysinit job (horcrux-occlumency.service) and a waiting restart of a unit ordered after sysinit never finishes: the machine hung there (lab)
 	put reverted 0 "$why"
 	echo "horcrux-handover: the network card is back on the host ($why)" >&2
 	;;
