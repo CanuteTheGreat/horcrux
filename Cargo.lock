@@ -3773,6 +3773,7 @@ dependencies = [
  "chrono",
  "horcrux-common",
  "horcrux-core",
+ "horcrux-helper",
  "serde",
  "serde_json",
  "tempfile",
