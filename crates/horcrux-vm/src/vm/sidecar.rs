@@ -19,6 +19,7 @@ static ROOT: OnceLock<PathBuf> = OnceLock::new();
 
 /// Set the node's sidecar directory (once, at startup).
 pub fn set_root(dir: PathBuf) {
+    horcrux_isolate::set_sidecar_root(dir.clone());
     let _ = ROOT.set(dir);
 }
 
