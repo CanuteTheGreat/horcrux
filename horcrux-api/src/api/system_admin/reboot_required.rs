@@ -136,7 +136,7 @@ mod tests {
 
     #[test]
     fn the_same_version_from_the_bin_package_is_not_a_newer_kernel() {
-        // HOGSMEADE 2026-12-28
+        // a real report
         let both = s(&["6.18.68-gentoo-dist", "6.18.68-gentoo-dist-bin"]);
         assert!(reasons("6.18.68-gentoo-dist", &both, &[]).is_empty());
         assert!(reasons("6.18.68-gentoo-dist-bin", &both, &[]).is_empty());

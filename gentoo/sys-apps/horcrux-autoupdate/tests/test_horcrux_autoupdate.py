@@ -170,7 +170,7 @@ class Policy(Base):
         self.assertEqual(self.m.reboot_reasons(["app-editors/vim"], self.conf(), running="6.12.1", newest="6.12.1"), [])
 
     def test_same_kernel_version_from_the_bin_package_is_not_newer(self):
-        # HOGSMEADE 2026-12-28: "kernel 6.18.68-gentoo-dist is running, 6.18.68-gentoo-dist-bin is installed"
+        # a real report: "kernel 6.18.68-gentoo-dist is running, 6.18.68-gentoo-dist-bin is installed"
         c = self.conf()
         self.assertEqual(self.m.reboot_reasons([], c, running="6.18.68-gentoo-dist", newest="6.18.68-gentoo-dist-bin"), [])
         self.assertEqual(self.m.reboot_reasons([], c, running="6.18.68-gentoo-dist-bin", newest="6.18.68-gentoo-dist"), [])
