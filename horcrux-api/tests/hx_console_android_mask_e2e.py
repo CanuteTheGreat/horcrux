@@ -35,8 +35,19 @@ def adb(*a, timeout=60):
     return subprocess.run([ADB, *a], capture_output=True, text=True, timeout=timeout).stdout
 
 
+def _screencap_bytes(*args):
+    """adb screencap on a starved emulator can take minutes (run 18789: 30 s timeout, the test died with a traceback).
+    Wait longer and ask again; a timeout is never returned as the empty picture FLAG_SECURE gives (that would pass the check by accident)."""
+    for attempt in range(3):
+        try:
+            return subprocess.run([ADB, "exec-out", "screencap", *args], capture_output=True, timeout=90).stdout
+        except subprocess.TimeoutExpired:
+            print(f"DEBUG adb screencap timed out after 90 s (attempt {attempt + 1}/3)", flush=True)
+    raise SystemExit("FAIL adb screencap never answered in 3 x 90 s: the emulator is stalled, not a result of the check")
+
+
 def screencap():
-    return subprocess.run([ADB, "exec-out", "screencap", "-p"], capture_output=True, timeout=30).stdout
+    return _screencap_bytes("-p")
 
 
 def shot(name):
@@ -45,7 +56,7 @@ def shot(name):
 
 
 def raw_crop(n):
-    raw = subprocess.run([ADB, "exec-out", "screencap"], capture_output=True, timeout=30).stdout
+    raw = _screencap_bytes()
     w, h = int.from_bytes(raw[0:4], "little"), int.from_bytes(raw[4:8], "little")
     px = raw[len(raw) - w * h * 4:]
     x0, y0, x1, y1 = max(n["b"][0], 0), max(n["b"][1], 0), min(n["b"][2], w), min(n["b"][3], h)
