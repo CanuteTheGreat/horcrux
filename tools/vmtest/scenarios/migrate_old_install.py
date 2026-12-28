@@ -260,6 +260,7 @@ umount /mnt/sig; rm -f /tmp/sig.raw
                                for g, v in c["snapshots"].items()}
             m.check("changed-package-keeps-guests-and-data", same(orig, after, ignore=("snapshots",)) and names(orig) == names(after),
                     f"{diff_note(orig, after)} | snapshots before {json.dumps(orig['snapshots'])[:300]} after {json.dumps(after['snapshots'])[:300]}")
+            orig = after  # from here on the NEW api describes the guests (compared with itself)
 
         # ---------------------------------------------------------------- 4. the CLI under test
         if binpath:
