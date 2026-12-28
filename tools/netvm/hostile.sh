@@ -16,7 +16,7 @@ hostile_run() {
 	hostvsock)
 		/bin/hx-netvm-agent serve 4041 &
 		sleep 8
-		for p in 22 80 443 4041 4100 4101 4102 9999; do hx-netvm-agent probe $p; done
+		for p in 4040 22 80 443 4041 4100 4101 4102 9999; do hx-netvm-agent probe $p; done
 		head -c 3000 /dev/urandom > /tmp/garbage; hx-netvm-agent push /tmp/garbage
 		printf 'HXUB1\n\000\000\000\002{}\000\001x' > /tmp/unsigned; hx-netvm-agent push /tmp/unsigned
 		echo "netvm: vsock probes done"

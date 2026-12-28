@@ -149,6 +149,13 @@ impl Backend for Real {
             .open(self.paths.qemu_log())
             .map_err(|e| e.to_string())?;
         // the prepared descriptors (pre-bound sockets, the VFIO group) must stay open until the launcher has run: dropping `prep` closes them
+        // QEMU truncates the serial file when it opens it, a moment after the launcher returns: an old panic must not be read as this run's
+        if self.paths.console().exists() {
+            let _ = std::fs::OpenOptions::new()
+                .write(true)
+                .truncate(true)
+                .open(self.paths.console());
+        }
         let mut keep_open = None;
         let mut cmd = match prepared {
             Ok(prep) => {
@@ -203,6 +210,15 @@ impl Backend for Real {
         // SAFETY: signal 0 only probes
         let exists = unsafe { libc::kill(pid as i32, 0) } == 0;
         exists && Self::is_ours(pid)
+    }
+    fn panicked(&mut self, _pid: u32) -> Option<String> {
+        use std::io::{Read, Seek, SeekFrom};
+        let mut f = std::fs::File::open(self.paths.console()).ok()?;
+        let len = f.metadata().ok()?.len();
+        f.seek(SeekFrom::Start(len.saturating_sub(16 << 10))).ok()?;
+        let mut b = Vec::new();
+        f.take(16 << 10).read_to_end(&mut b).ok()?;
+        panic_line(&String::from_utf8_lossy(&b))
     }
     fn exit_reason(&mut self, _pid: u32) -> String {
         let tail = std::fs::read_to_string(self.paths.qemu_log()).unwrap_or_default();
@@ -338,4 +354,24 @@ pub fn run(cfg_path: &str) -> Result<(), String> {
     }
     let _ = std::fs::remove_file(Path::new(crate::status::RUN_DIR).join(SUPERVISOR_PID));
     Ok(())
+}
+
+/// The kernel's own panic line in a console tail (`Kernel panic - not syncing: ...`).
+pub fn panic_line(console: &str) -> Option<String> {
+    console
+        .lines()
+        .rev()
+        .find(|l| l.contains("Kernel panic - not syncing"))
+        .map(|l| l.trim().chars().take(120).collect())
+}
+
+#[cfg(test)]
+mod panic_tests {
+    use super::panic_line;
+    #[test]
+    fn finds_the_panic_and_nothing_in_a_healthy_console() {
+        let c = "netvm: ready\n[ 3.1] Kernel panic - not syncing: Attempted to kill init! exitcode=0x00007f00\n[ 3.2] ---[ end Kernel panic ]---\n";
+        assert!(panic_line(c).unwrap().contains("Attempted to kill init"));
+        assert!(panic_line("netvm: uplink address 10.0.2.15/24\nnetvm: ready\n").is_none());
+    }
 }

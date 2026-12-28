@@ -105,6 +105,11 @@ pub trait Backend {
     fn start(&mut self) -> Result<u32, String>;
     fn alive(&mut self, pid: u32) -> bool;
     fn exit_reason(&mut self, pid: u32) -> String;
+    /// The guest's own console says its kernel panicked (QEMU stays alive when a hardened guest cannot reboot itself, so "alive" is not "working").
+    /// `Some(line)` = a panic of THIS run. Seen at once, no wait for the vsock hang timer.
+    fn panicked(&mut self, _pid: u32) -> Option<String> {
+        None
+    }
     /// guest answered on vsock 4041
     fn ping(&mut self) -> bool;
     fn kill(&mut self, pid: u32);
@@ -294,6 +299,11 @@ impl<B: Backend> Loop<B> {
                     let why = self.b.exit_reason(pid);
                     let ran = now.saturating_sub(started);
                     self.down(why, ran);
+                } else if let Some(p) = self.b.panicked(pid) {
+                    // reported as a crash, not as a hang: end it now, the restart policy takes over
+                    self.b.kill(pid);
+                    let ran = now.saturating_sub(started);
+                    self.down(format!("guest kernel panic ({p})"), ran);
                 } else if self.b.ping() {
                     let was_up = *up;
                     *up = true;
@@ -352,6 +362,7 @@ mod tests {
         log: Vec<String>,
         up_file: bool,
         published: Option<Status>,
+        panic_line: Option<String>,
     }
     struct Fake(Rc<RefCell<World>>);
     impl Backend for Fake {
@@ -372,6 +383,7 @@ mod tests {
                 return Err("no kernel".into());
             }
             w.pid += 1;
+            w.panic_line = None; // a fresh guest has a fresh console
             w.alive = true;
             w.answers = true;
             let pid = w.pid;
@@ -383,6 +395,9 @@ mod tests {
         }
         fn exit_reason(&mut self, _: u32) -> String {
             "qemu exited: signal 11".into()
+        }
+        fn panicked(&mut self, _: u32) -> Option<String> {
+            self.0.borrow().panic_line.clone()
         }
         fn ping(&mut self) -> bool {
             self.0.borrow().answers
@@ -474,6 +489,45 @@ mod tests {
             .unwrap()
             .reason
             .contains("signal 11"));
+    }
+
+    #[test]
+    fn a_panicked_guest_is_seen_at_once_restarted_in_seconds_and_reported_as_a_crash() {
+        let (mut l, w) = mk();
+        run_secs(&mut l, &w, 5);
+        assert_eq!(st(&w), State::Up);
+        // the guest kernel panics ("Attempted to kill init"); QEMU stays alive and the guest stops answering
+        {
+            let mut x = w.borrow_mut();
+            x.panic_line = Some("Kernel panic - not syncing: Attempted to kill init!".into());
+            x.answers = false;
+        }
+        run_secs(&mut l, &w, 1);
+        assert!(
+            w.borrow().log.contains(&"kill".to_string()),
+            "killed in the same second, far below hang_secs (10)"
+        );
+        assert!(matches!(st(&w), State::Backoff { .. }));
+        let reason = match st(&w) {
+            State::Backoff { reason, .. } => reason,
+            s => panic!("{s:?}"),
+        };
+        assert!(
+            reason.contains("panic") && !reason.contains("hung"),
+            "{reason}"
+        );
+        run_secs(&mut l, &w, 4);
+        assert_eq!(
+            st(&w),
+            State::Up,
+            "a fresh guest is up again within seconds"
+        );
+        let lc = w.borrow().published.clone().unwrap().last_crash.unwrap();
+        assert!(
+            lc.reason.contains("panic") && !lc.reason.contains("hung"),
+            "{}",
+            lc.reason
+        );
     }
 
     #[test]
