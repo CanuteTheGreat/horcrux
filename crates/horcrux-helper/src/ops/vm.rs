@@ -256,6 +256,15 @@ pub fn launch(ctx: &Ctx, vm: &VmId, binary: &AbsPath, args: &[String]) -> OpResu
             OpError::failed(e)
         }
     })?;
+    // `prepare` closes the pidfile to everyone but the VM's account (other::---). The API reads it to know whether the VM runs:
+    // one read entry for that account, nothing else (the file stays root's, so the API cannot forge it).
+    if let Some((api_uid, _)) = api_owner(ctx) {
+        let _ = std::process::Command::new("setfacl")
+            .arg("-m")
+            .arg(format!("u:{api_uid}:r"))
+            .arg(pidfile(ctx, vm))
+            .status();
+    }
     match spawn(ctx, vm, binary.as_str(), &prep) {
         Ok(()) => Ok(serde_json::json!({"uid": prep.account.uid, "gid": prep.account.gid})),
         Err(e) => {

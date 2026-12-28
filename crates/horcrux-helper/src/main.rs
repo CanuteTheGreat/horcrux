@@ -16,6 +16,8 @@ fn main() {
             }
         }
     }
+    // files the helper makes for others to read (pidfiles) must not depend on how the init system set the umask
+    nix::sys::stat::umask(nix::sys::stat::Mode::from_bits_truncate(0o022));
     if !nix::unistd::geteuid().is_root() {
         eprintln!(
             "horcrux-helperd must run as root (it exists to do what the API account may not)"
@@ -35,6 +37,11 @@ fn main() {
         let status = policy.sidecar_dir.join(".isolation/status");
         if std::fs::create_dir_all(&status).is_ok() {
             let _ = std::os::unix::fs::chown(&status, Some(uid), Some(gid));
+        }
+        // the API's own per-VM files (console state) while it has no root: `<sidecar dir>/api`
+        let api = policy.sidecar_dir.join("api");
+        if std::fs::create_dir_all(&api).is_ok() {
+            let _ = std::os::unix::fs::chown(&api, Some(uid), Some(gid));
         }
     }
     let ctx = Arc::new(Ctx::new(policy));
