@@ -100,6 +100,9 @@ RDEPEND="
 	dev-libs/openssl:0=
 	pam? ( sys-libs/pam acct-group/horcrux-admin )
 	acct-user/horcrux-relay
+	acct-user/horcrux
+	sys-apps/acl
+	sys-apps/util-linux
 	net-misc/bridge-utils
 	sys-apps/iproute2
 
@@ -253,6 +256,11 @@ src_compile() {
 	einfo "${@}"
 	cargo_env "${@}" || die "cargo build failed (horcrux-relay)"
 
+	# The privileged helper (root, typed and checked operations for the unprivileged API; docs/HORCRUX-PRIVILEGES.md)
+	set -- "${CARGO}" build $(usex debug "" --release) -p horcrux-helper --bin horcrux-helperd
+	einfo "${@}"
+	cargo_env "${@}" || die "cargo build failed (horcrux-helperd)"
+
 	# Build CLI if enabled
 	if use cli; then
 		einfo "Building CLI tool..."
@@ -357,7 +365,15 @@ src_install() {
 	# Install API binary
 	# cargo_target_dir (cargo.eclass) honours USE=debug and cross targets;
 	# a hardcoded target/release broke `USE=debug` installs.
-	dobin "$(cargo_target_dir)"/horcrux-api "$(cargo_target_dir)"/horcrux-relay
+	dobin "$(cargo_target_dir)"/horcrux-api "$(cargo_target_dir)"/horcrux-relay "$(cargo_target_dir)"/horcrux-helperd
+
+	# The helper's policy (root-owned, closed to everyone else) and the unprivileged-switch examples. Nothing changes until the owner
+	# turns the switch on (docs/HORCRUX-PRIVILEGES.md).
+	insopts -m 0644
+	insinto /etc/horcrux/helper
+	newins "${S}/deploy/helper/policy.toml" policy.toml
+	insinto /usr/share/horcrux/unprivileged
+	doins "${S}/deploy/systemd/horcrux-unprivileged.conf"
 
 	# Install CLI if built
 	if use cli; then
@@ -377,6 +393,7 @@ src_install() {
 		systemd_dounit "${S}/deploy/systemd/horcrux-guests.service"
 		systemd_dounit "${S}/deploy/systemd/horcrux-ha-fence.service"
 		systemd_dounit "${S}/deploy/systemd/horcrux-relay.service"
+		systemd_dounit "${S}/deploy/systemd/horcrux-helper.service"
 		if use monitoring; then
 			systemd_dounit "${S}/deploy/systemd/horcrux-monitoring.service"
 		fi
@@ -388,6 +405,7 @@ src_install() {
 		newinitd "${S}/deploy/openrc/horcrux-guests" horcrux-guests
 		newinitd "${S}/deploy/openrc/horcrux-ha-fence" horcrux-ha-fence
 		newinitd "${S}/deploy/openrc/horcrux-relay" horcrux-relay
+		newinitd "${S}/deploy/openrc/horcrux-helper" horcrux-helper
 		if use monitoring; then
 			newinitd "${S}/deploy/openrc/horcrux-monitoring" horcrux-monitoring
 		fi
