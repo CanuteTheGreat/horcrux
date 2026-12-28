@@ -189,7 +189,7 @@ rc=0
 if [ "${HXA_FRAMES:-0}" = 1 ]; then
   # Occlumency frames: the node, a real domain and a plain VM live in a privileged sibling (hx_console_android_frames_run.sh)
   bash "$HERE/hx_console_android_frames_run.sh" "$BIN" "$ADB" "$OUT" "$DATA/images/alpine-virt.iso" || rc=$?
-  "$ADB" logcat -d -s HorcruxConsole HorcruxVideo HorcruxAudio AndroidRuntime > "$OUT/logcat.txt" 2>/dev/null || true
+  timeout 60 "$ADB" logcat -d -s HorcruxConsole HorcruxVideo HorcruxAudio AndroidRuntime > "$OUT/logcat.txt" 2>/dev/null || true
   kill "$LOADPID" "$CGPID" 2>/dev/null || true
   [ $rc -eq 0 ] || { echo "---- logcat (tail)"; tail -60 "$OUT/logcat.txt"; }
   exit $rc
@@ -202,7 +202,7 @@ if [ -n "$REL_APK" ] && [ $rc -eq 0 ]; then
   HXA_ADB="$ADB" HXA_RELEASE=1 HXC_ALPINE_ISO="$DATA/images/alpine-virt.iso" HXA_OUT="$OUT/release" \
     python3 -u "$HERE/hx_console_android_e2e.py" || rc=$?
 fi
-"$ADB" logcat -d -s HorcruxConsole HorcruxVideo HorcruxAudio AndroidRuntime > "$OUT/logcat.txt" 2>/dev/null || true
+timeout 60 "$ADB" logcat -d -s HorcruxConsole HorcruxVideo HorcruxAudio AndroidRuntime > "$OUT/logcat.txt" 2>/dev/null || true
 kill "$LOADPID" "$CGPID" 2>/dev/null || true
 if [ $rc -ne 0 ]; then
   echo "---- logcat (tail)"; tail -60 "$OUT/logcat.txt"
