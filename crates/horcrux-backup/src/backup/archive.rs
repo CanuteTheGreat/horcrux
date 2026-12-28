@@ -720,8 +720,8 @@ mod tests {
     fn weekly_dump_pipeline_yields_job_lock_to_a_waiting_backup() {
         use horcrux_common::job_lock::{self, YieldGate};
         use std::fs::OpenOptions;
-        use std::sync::Arc;
         use std::sync::mpsc;
+        use std::sync::Arc;
         use std::time::{Duration, Instant};
         const DEADLINE: Duration = Duration::from_secs(120);
         let wait_until = |what: &str, mut cond: Box<dyn FnMut() -> bool>| {
@@ -813,7 +813,9 @@ mod tests {
                 nix::sys::signal::Signal::SIGKILL,
             );
         }
-        dump.join().unwrap().expect("pipeline ends once the helpers are gone");
+        dump.join()
+            .unwrap()
+            .expect("pipeline ends once the helpers are gone");
     }
 
     #[test]

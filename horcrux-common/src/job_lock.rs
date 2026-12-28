@@ -299,7 +299,11 @@ mod tests {
     #[test]
     fn background_takes_only_an_idle_lock() {
         let dir = tempfile::tempdir().unwrap();
-        let (a, b, c) = (lock_in(dir.path()), lock_in(dir.path()), lock_in(dir.path()));
+        let (a, b, c) = (
+            lock_in(dir.path()),
+            lock_in(dir.path()),
+            lock_in(dir.path()),
+        );
         assert!(try_take_idle(&a).unwrap(), "free lock is taken");
         assert!(!try_take_idle(&b).unwrap(), "a held lock is not");
         a.unlock().unwrap();
