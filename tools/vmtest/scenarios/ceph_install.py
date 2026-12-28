@@ -142,12 +142,12 @@ def define(args):
                     blips += 1
                     m.note(f"{n.name}-task-poll-blip-{blips}", True, str(e)[:300])
                     if blips in (1, 4):
-                        d = n.execute("rc-service horcrux-api status 2>&1; ss -ltnp 2>&1 | head -15; echo ==; tail -n 40 /var/log/horcrux/horcrux-api.log 2>&1; "
+                        d = n.execute(n.init.status_all() + " | grep -i horcrux; ss -ltnp 2>&1 | head -15; echo ==; tail -n 40 /var/log/horcrux/horcrux-api.log 2>&1; "
                                       "echo ==; tail -n 25 /var/log/emerge.log 2>&1; echo ==; ps -eo pid,etimes,args | grep -E '[e]merge|[c]c1plus|[h]orcrux' | head; "
                                       "echo ==; free -m; dmesg | tail -n 15", 60)
                         m.note(f"{n.name}-diag-{blips}", True, d[1][-3500:] if isinstance(d, tuple) else str(d)[-3500:])
                     if blips > 12:
-                        diag = n.execute("tail -n 60 /var/log/horcrux/horcrux-api.log; echo ==; dmesg | tail -n 30; echo ==; rc-status -a | head -40", 60)
+                        diag = n.execute("tail -n 60 /var/log/horcrux/horcrux-api.log; echo ==; dmesg | tail -n 30; echo ==; " + n.init.status_all() + " | head -40", 60)
                         raise AssertionError(f"{n.name}: task {upid}: node unreachable {blips} times: {e}\n{diag}")
                     try:
                         n.wait_for_ssh(300)
