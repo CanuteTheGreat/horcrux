@@ -1,0 +1,125 @@
+name: Occlumency USB VM and audio VM (nested KVM)
+
+# The USB VM and the audio VM of the Occlumency role (crates/horcrux-svcvm, tools/svcvm). The host kernel here is the hardened reference build of the Occlumency fragment
+# (no USB host stack, no sound, same build as occlumency-kernel.yml; built again here because artifacts do not cross workflows). L0 = this runner (KVM); L1 = that kernel with
+# a Debian userland under an emulated Intel IOMMU, with an emulated xHCI (hub, three keyboards, a disk), and an emulated Intel HDA codec whose output L0's QEMU records.
+# L1 claims both controllers with vfio-pci and runs the real supervisor, which starts the USB VM and the audio VM (L2, guest profile `svc`). The test plays the owner with
+# the real CLI and judges: nothing binds in the USB VM before the owner answers, a denied or unanswered keyboard stays dead, storage goes to one chosen domain,
+# a crashing / lying / flooding / hanging / boot-looping USB VM touches no domain and not the host, a domain's tone reaches the codec output and a muted domain's does not,
+# capture is closed. It does NOT prove: real hardware, real DMA isolation, real IOMMU groups, a real keyboard or sound card, or that data flows from the USB VM to a domain
+# (it does not yet: docs/OCCLUMENCY-USB-AUDIO.md "What this does not prove").
+on:
+  push:
+    branches: [main, 'occlumency-*']
+    paths:
+      - 'tools/svcvm/**'
+      - 'tools/kernel/**'
+      - 'crates/horcrux-svcvm/**'
+      - 'crates/horcrux-netvm/src/vsock.rs'
+      - 'horcrux-cli/src/commands/svcvm.rs'
+      - 'horcrux-api/src/api/svcvm.rs'
+      - 'gentoo/sys-apps/horcrux-svcvm/**'
+      - 'gentoo/sys-kernel/horcrux-occlumency-kconfig/**'
+      - 'gentoo/sys-apps/horcrux-occlumency/files/vfio-claim'
+      - 'docs/OCCLUMENCY-USB-AUDIO.md'
+      - '.forgejo/workflows/occlumency-svcvm.yml'
+  workflow_dispatch: {}
+
+concurrency:
+  group: "replace:${{ github.workflow }}@${{ github.ref }}"
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  kernel:
+    name: build the hardened host kernel (the L1 kernel)
+    runs-on: kvm-x86_64
+    container: catthehacker/ubuntu:act-26.04
+    timeout-minutes: 240  # no fixed clock short of the runner's limit; the stall guard ends a job with no progress
+    env:
+      OUT: /tmp/occ-svc-kernel
+      JOBS: "4"
+    steps:
+      - uses: actions/checkout@v4
+      - name: Job stall guard (no output, CPU or file change for 45 min ends the job, naming the last step)
+        run: bash "$GITHUB_WORKSPACE/ci/job-stall-guard.sh" start
+        env:
+          JOB_STALL_MIN: "45"
+      - name: Ubuntu mirror failover (build-cache hub)
+        run: |
+          f=$(mktemp); if [ -n '${{ vars.RW_CACHE_PIN }}' ] && [ -n '${{ vars.RW_CACHE_HUB_HTTPS }}' ] && curl -fsS -m 10 -k --pinnedpubkey '${{ vars.RW_CACHE_PIN }}' -o "$f" 'https://${{ vars.RW_CACHE_HUB_HTTPS }}/ci/apt-mirror.sh'; then sh "$f" || true; else echo "rw-apt-mirror: hub script not fetched (unverified), skipped"; fi; rm -f "$f"
+      - name: Host deps
+        run: |
+          export DEBIAN_FRONTEND=noninteractive
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends build-essential flex bison bc libssl-dev libelf-dev xz-utils curl ca-certificates python3 >/dev/null
+      - name: Build the host kernel (every fragment line must take effect)
+        run: bash tools/kernel/build-kernel.sh "$OUT"
+      - name: Hand the host kernel to the nested job
+        run: mkdir -p /tmp/hk && cp "$OUT/bzImage" /tmp/hk/bzImage
+      - uses: actions/upload-artifact@v3
+        with:
+          name: svc-host-kernel
+          retention-days: 1
+          path: /tmp/hk/bzImage
+      - name: Job stall guard report
+        if: always()
+        run: bash "$GITHUB_WORKSPACE/ci/job-stall-guard.sh" report
+
+  svcvm:
+    name: USB VM and audio VM in nested KVM (policy, hostile VMs contained, sound routed and muted)
+    needs: kernel
+    runs-on: kvm-x86_64
+    container: catthehacker/ubuntu:act-26.04
+    timeout-minutes: 240
+    env:
+      W: /tmp/occ-svcvm
+      CARGO_BUILD_JOBS: "4"
+      JOBS: "4"
+    steps:
+      - uses: actions/checkout@v4
+      - name: Job stall guard (no output, CPU or file change for 45 min ends the job, naming the last step)
+        run: bash "$GITHUB_WORKSPACE/ci/job-stall-guard.sh" start
+        env:
+          JOB_STALL_MIN: "45"
+      - name: Install Rust toolchain
+        run: bash ci/install-rust.sh
+      - name: Ubuntu mirror failover (build-cache hub)
+        run: |
+          f=$(mktemp); if [ -n '${{ vars.RW_CACHE_PIN }}' ] && [ -n '${{ vars.RW_CACHE_HUB_HTTPS }}' ] && curl -fsS -m 10 -k --pinnedpubkey '${{ vars.RW_CACHE_PIN }}' -o "$f" 'https://${{ vars.RW_CACHE_HUB_HTTPS }}/ci/apt-mirror.sh'; then sh "$f" || true; else echo "rw-apt-mirror: hub script not fetched (unverified), skipped"; fi; rm -f "$f"
+      - name: Host deps
+        run: |
+          export DEBIAN_FRONTEND=noninteractive
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends build-essential flex bison bc libssl-dev libelf-dev xz-utils curl ca-certificates python3 busybox-static file cpio gzip debootstrap e2fsprogs qemu-system-x86 qemu-utils alsa-utils clang libvirt-dev libpam0g-dev >/dev/null
+          ls -l /dev/kvm || { echo "::error::no /dev/kvm: the nested USB/audio VM test needs KVM"; exit 1; }
+      - uses: actions/download-artifact@v3
+        with:
+          name: svc-host-kernel
+          path: /tmp/hk
+      - name: Package text test (inert units, nothing enabled)
+        run: python3 -I tools/svcvm/test_package.py
+      - name: Unit tests (USB policy engine, audio policy, protocol parsers, store)
+        run: cargo test -p horcrux-svcvm --features supervisor
+      - name: Build the horcrux CLI
+        run: cargo build -p horcrux-cli
+      - name: Nested test (L0 -> L1 = the hardened host kernel -> L2 USB VM, audio VM, domains)
+        run: bash tools/svcvm/ci-run.sh "$W" /tmp/hk/bzImage "$GITHUB_WORKSPACE/target/debug/horcrux"
+      - name: Evidence (always)
+        if: always()
+        run: |
+          [ -f "$W/result/result.json" ] && python3 -c "import json;d=json.load(open('$W/result/result.json'));print('ok' if d['ok'] else 'FAILED', d['secs'],'s');[print(('PASS ' if c['ok'] else 'FAIL ')+c['name'], c['detail'] if not c['ok'] else '') for c in d['checks']]" || true
+          tail -c 24000 "$W/result/l1-serial.log" 2>/dev/null | tr -d '\r' || true
+      - uses: actions/upload-artifact@v3
+        if: always()
+        with:
+          name: svcvm-report
+          retention-days: 7
+          path: |
+            /tmp/occ-svcvm/result/result.json
+            /tmp/occ-svcvm/result/l1-serial.log
+      - name: Job stall guard report
+        if: always()
+        run: bash "$GITHUB_WORKSPACE/ci/job-stall-guard.sh" report

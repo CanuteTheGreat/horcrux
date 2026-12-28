@@ -79,6 +79,7 @@ pub mod security;
 pub mod settings;
 pub mod storage_content;
 pub mod storage_volumes;
+pub mod svcvm;
 pub mod system_admin;
 pub mod system_role;
 pub mod system_role_migrate;

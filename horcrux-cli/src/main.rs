@@ -130,6 +130,11 @@ enum Commands {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true, num_args = 0..)]
         args: Vec<String>,
     },
+    /// The Occlumency USB and audio service VMs on this host: pending prompts, allow/deny, audio rules (opt-in; docs/OCCLUMENCY-USB-AUDIO.md)
+    Svcvm {
+        #[command(subcommand)]
+        command: commands::svcvm::SvcvmCommands,
+    },
     /// Save state on host shutdown / resume on boot (Hyper-V style)
     Power {
         #[command(subcommand)]
@@ -1537,6 +1542,10 @@ async fn main() -> Result<()> {
         return commands::netvm::run(command);
     }
 
+    if let Commands::Svcvm { command } = &cli.command {
+        return commands::svcvm::run(command);
+    }
+
     // Host-local commands: root on the node, no API and no login.
     match &cli.command {
         Commands::Config {
@@ -1619,6 +1628,7 @@ async fn main() -> Result<()> {
         Commands::Policy { .. } => unreachable!("handled before the API client is built"),
         Commands::Netvm { .. } => unreachable!("handled before the API client is built"),
         Commands::Measured { .. } => unreachable!("handled before the API client is built"),
+        Commands::Svcvm { .. } => unreachable!("handled before the API client is built"),
         Commands::Power { command } => {
             commands::power::handle_power_command(command, &api_client, &cli.output).await?
         }

@@ -1,0 +1,267 @@
+#!/bin/bash
+# PID 1 of the L1 "host" in the nested USB/audio VM test. Everything it learns is printed as `OCC1|key|value` on the serial console; l1-run.py judges.
+# The host kernel is the hardened reference kernel: USB host stack modular and NOT loaded, no sound. L0's QEMU gives L1 an emulated xHCI (with a hub, three keyboards
+# and a disk behind it) and an Intel HDA codec; this script claims both with vfio-pci, runs the REAL supervisor (`horcrux svcvm run`) which starts the USB VM and the
+# audio VM (L2) through the unprivileged launcher, and plays the owner with the real CLI.
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+exec 2>&1
+mount -t proc proc /proc; mount -t sysfs sys /sys; mount -t devtmpfs dev /dev 2>/dev/null; mkdir -p /dev/pts /run /tmp /sys/fs/cgroup /var/log/horcrux /var/lib/horcrux
+mount -t devpts devpts /dev/pts; mount -t tmpfs tmpfs /run; mount -t tmpfs tmpfs /tmp; mount -t cgroup2 none /sys/fs/cgroup 2>/dev/null
+mount -t securityfs none /sys/kernel/security 2>/dev/null
+say() { echo "OCC1|$1|$2"; }
+STEP=$(tr ' ' '\n' < /proc/cmdline | sed -n 's/^hx_steps=//p'); STEP=${STEP:-all}
+want() { [ "$STEP" = all ] || case ",$STEP," in *",$1,"*) return 0;; *) return 1;; esac; }
+RUN=/run/horcrux/occlumency; LOG=/var/log/horcrux; ST=/var/lib/horcrux/migrate/m7/svcvm
+mkdir -p $RUN
+wait_for() { local n=$1; shift; while [ $n -gt 0 ]; do "$@" && return 0; sleep 1; n=$((n-1)); done; return 1; }
+jq_() { python3 -c "import json,sys; d=json.load(open('$1')); print($2)" 2>/dev/null; }
+usbup() { [ -f $RUN/usbvm.up ]; }
+audioup() { [ -f $RUN/audiovm.up ]; }
+ucon() { cat $LOG/usbvm-console.log 2>/dev/null | tr -d '\r'; }
+last_state() { ucon | grep 'OCCU|state|' | tail -1; }
+nauth() { last_state | tr ';' '\n' | grep -c 'serial=\(KBD\|DISK\|FAKE\)[A-Z0-9]* auth=1'; }
+say kernel "$(uname -r)"
+say lockdown "$(cat /sys/kernel/security/lockdown 2>/dev/null)"
+# the host has no USB and no sound: nothing is built in, nothing is loaded, no bus, no card
+say host-usb-sound-config "$(zcat /proc/config.gz | grep -c '^CONFIG_USB=y\|^CONFIG_USB_XHCI_HCD=y\|^CONFIG_SND=y\|^CONFIG_SOUND=y\|^CONFIG_SND_HDA_INTEL=y\|^CONFIG_USB_STORAGE=y\|^CONFIG_USB_HID=y')"
+say host-modules "$(cut -d' ' -f1 /proc/modules | tr '\n' ' ')"
+say host-usb-bus-devices "$(ls /sys/bus/usb/devices 2>/dev/null | wc -l)"
+say host-sound-cards "$(cat /proc/asound/cards 2>/dev/null | grep -c '^ *[0-9]')"
+say host-dev-snd "$([ -e /dev/snd ] && ls /dev/snd | wc -l || echo 0)"
+say host-input-devices "$(for i in /sys/class/input/input*; do [ -e "$i" ] && readlink -f "$i"; done | grep -c usb)"
+say host-input-names "$(cat /sys/class/input/input*/name 2>/dev/null | tr '\n' ';')"
+XHCI=""; HDA=""
+for d in /sys/bus/pci/devices/*; do c=$(cat $d/class); [ "$c" = 0x0c0330 ] && XHCI=$(basename $d); [ "${c:0:6}" = 0x0403 ] && HDA=$(basename $d); done
+say xhci "$XHCI"; say hda "$HDA"
+say xhci-driver-before "$( [ -e /sys/bus/pci/devices/$XHCI/driver ] && basename $(readlink /sys/bus/pci/devices/$XHCI/driver) || echo none)"
+say hda-driver-before "$( [ -e /sys/bus/pci/devices/$HDA/driver ] && basename $(readlink /sys/bus/pci/devices/$HDA/driver) || echo none)"
+mkdir -p /etc/horcrux/occlumency
+printf '%s\n%s\n' "$XHCI" "$HDA" > /etc/horcrux/occlumency/devices.list
+say claim "$(vfio-claim /etc/horcrux/occlumency/devices.list 2>&1 | tr '\n' ';')"
+say xhci-driver-after "$(basename $(readlink /sys/bus/pci/devices/$XHCI/driver 2>/dev/null))"
+say hda-driver-after "$(basename $(readlink /sys/bus/pci/devices/$HDA/driver 2>/dev/null))"
+say iommu-groups "$(ls /sys/kernel/iommu_groups | wc -l)"
+say xhci-group-members "$(ls /sys/bus/pci/devices/$XHCI/iommu_group/devices | wc -l)"
+chmod 0666 /dev/net/tun 2>/dev/null
+
+cfg() { # cfg USB_HOSTILE_MODE [AUDIO_HOSTILE_MODE]
+	local ua="hx_lab=1 loglevel=4"; local aa="hx_lab=1 loglevel=4"
+	[ -n "$1" ] && ua="$ua hx_hostile=$1"; [ -n "$2" ] && aa="$aa hx_hostile=$2"
+	cat > /etc/horcrux/occlumency/svcvm.toml <<EOT
+[usb]
+enabled = true
+devices = ["$XHCI"]
+mem_mb = 256
+kernel = "/opt/l2/svc.bzImage"
+initrd = "/opt/l2/initrd-usbvm.gz"
+append = "$ua"
+hang_secs = 20
+boot_secs = 90
+prompt_timeout_secs = 60
+restart = { max_per_hour = 3, backoff_secs = [1, 2, 3] }
+[audio]
+enabled = true
+devices = ["$HDA"]
+mem_mb = 256
+kernel = "/opt/l2/svc.bzImage"
+initrd = "/opt/l2/initrd-audiovm.gz"
+append = "$aa"
+hang_secs = 20
+boot_secs = 90
+restart = { max_per_hour = 3, backoff_secs = [1, 2, 3] }
+EOT
+}
+SUP=""
+start_sup() { horcrux svcvm run > $LOG/svcvmd.log 2>&1 & SUP=$!; }
+stop_all() {
+	horcrux svcvm stop >/dev/null 2>&1; sleep 2; kill -TERM $SUP 2>/dev/null; wait $SUP 2>/dev/null
+	for f in usbvm.up audiovm.up usbvm-status.json audiovm-status.json usb-devices.json svcvmd.pid usbvm.pid audiovm.pid; do rm -f "/run/horcrux/occlumency/$f"; done
+	for n in hx-usbvm hx-audiovm; do pkill -x $n 2>/dev/null; pkill -f "process=$n" 2>/dev/null; done
+	sleep 1; : > $LOG/usbvm-console.log; : > $LOG/audiovm-console.log
+}
+reset_state() { rm -f /var/lib/horcrux/migrate/m7/svcvm/state.json; }
+
+# the domains the host knows (written by the domains side on a real host: the policy lane reads the same file)
+cat > $RUN/domains.json <<'EOT'
+[{"id":"work1","label":"blue","vsock_cid":1001,"taps":[],"is_netvm":false},{"id":"bad1","label":"red","vsock_cid":1002,"taps":[],"is_netvm":false}]
+EOT
+cfg ""; horcrux svcvm check-config > /tmp/cc.txt 2>&1; say config-check "$(cat /tmp/cc.txt)"
+start_sup
+if wait_for 200 usbup; then say usbvm-up yes; else say usbvm-up no; echo '--- diag'; cat $LOG/svcvmd.log; ls -la $RUN $LOG; tail -20 $LOG/usbvm-qemu.log; tail -30 $LOG/usbvm-console.log; fi
+if wait_for 120 audioup; then say audiovm-up yes; else say audiovm-up no; echo '--- diag'; cat $LOG/svcvmd.log; tail -20 $LOG/audiovm-qemu.log; tail -30 $LOG/audiovm-console.log; fi
+UQ=$(cat $RUN/usbvm.pid 2>/dev/null); AQ=$(cat $RUN/audiovm.pid 2>/dev/null)
+say usbvm-uid "$(ps -o uid= -p $UQ | tr -d ' ')"
+say usbvm-seccomp "$(awk '/^Seccomp:/{print $2}' /proc/$UQ/status)"
+say usbvm-nonewprivs "$(awk '/^NoNewPrivs:/{print $2}' /proc/$UQ/status)"
+say usbvm-capeff "$(awk '/^CapEff:/{print $2}' /proc/$UQ/status)"
+say usbvm-vfio-fd "$(ls -l /proc/$UQ/fd 2>/dev/null | grep -c /dev/vfio/)"
+say usbvm-cmdline-has-disk-or-net "$(tr '\0' ' ' < /proc/$UQ/cmdline | grep -c -- '-drive\|-hda\|-cdrom\|-netdev')"
+say audiovm-uid "$(ps -o uid= -p $AQ | tr -d ' ')"
+say audiovm-seccomp "$(awk '/^Seccomp:/{print $2}' /proc/$AQ/status)"
+say audiovm-vfio-fd "$(ls -l /proc/$AQ/fd 2>/dev/null | grep -c /dev/vfio/)"
+say supervisor-isolated "$(jq_ $RUN/usbvm-status.json "d.get('isolated')")"
+say audiovm-console-sound "$(grep 'OCCA|snd' $LOG/audiovm-console.log | tail -1 | tr -d '\r')"
+say audiovm-mixer "$(grep 'OCCA|mixer' $LOG/audiovm-console.log | head -8 | tr -d '\r' | tr '\n' ';' | cut -c1-900)"
+
+# long-lived domains: their pid and vsock device are the "untouched" evidence for every hostile case below
+for n in w1 u1; do
+	qemu-system-x86_64 -name dom-$n -machine q35,accel=kvm -cpu host -m 128 -smp 1 -nodefaults -no-user-config -display none -no-reboot \
+		-kernel /opt/l2/svc.bzImage -initrd /opt/l2/initrd-domain.gz -append "console=ttyS0 quiet panic=-1 hx_hold=1" -serial file:$LOG/dom-$n.log \
+		-device vhost-vsock-pci,guest-cid=$([ $n = w1 ] && echo 1401 || echo 1402) -pidfile /run/dom-$n.pid -daemonize
+done
+DPID_W=$(cat /run/dom-w1.pid); DPID_U=$(cat /run/dom-u1.pid)
+domains_same() { [ "$(cat /run/dom-w1.pid)" = "$DPID_W" ] && kill -0 $DPID_W 2>/dev/null && [ "$(cat /run/dom-u1.pid)" = "$DPID_U" ] && kill -0 $DPID_U 2>/dev/null; }
+
+# ------------------------------------------------------------- USB: nothing is bound before the owner answers
+if want usb; then
+say phase usb
+wait_for 90 grep -q 'OCCU|state|.*serial=KBDA' $LOG/usbvm-console.log
+wait_for 60 test "$(jq_ $RUN/usb-devices.json "len(d.get('pending',[]))")" -ge 3
+sleep 3
+say usb-seen "$(jq_ $RUN/usb-devices.json "' '.join(x['key'].split(':')[2].split('@')[0]+':'+x['decision'] for x in d['devices'])")"
+say usb-before-answer "$(last_state)"
+say usb-pending "$(horcrux svcvm pending 2>&1 | tr '\n' '|')"
+pid_of() { python3 -c "
+import json
+d=json.load(open('$RUN/usb-devices.json'))
+for x in d['devices']:
+    if '$1' in x['key'] and x.get('pending'): print(x['pending']); break" 2>/dev/null; }
+PA=$(pid_of KBDA); PB=$(pid_of KBDB); PD=$(pid_of DISK1); PC=$(pid_of KBDC)
+say usb-prompts "kbda=$PA kbdb=$PB disk=$PD kbdc=$PC"
+# the owner: A yes, B no, the disk to work1 read-only; a keyboard may not be given to a domain, the disk may not be given to the host or to nobody
+horcrux svcvm allow $PA --domain work1 > /tmp/r1.txt 2>&1; say refuse-keyboard-to-domain "$? $(tr '\n' ' ' < /tmp/r1.txt | cut -c1-120)"
+horcrux svcvm allow $PD --domain host > /tmp/r2.txt 2>&1; say refuse-storage-to-host "$? $(tr '\n' ' ' < /tmp/r2.txt | cut -c1-120)"
+horcrux svcvm allow $PD > /tmp/r3.txt 2>&1; say refuse-storage-without-domain "$? $(tr '\n' ' ' < /tmp/r3.txt | cut -c1-120)"
+horcrux svcvm allow $PA > /dev/null 2>&1; say allow-kbda "$?"
+horcrux svcvm deny $PB > /dev/null 2>&1; say deny-kbdb "$?"
+horcrux svcvm allow $PD --domain work1 --read-only > /dev/null 2>&1; say allow-disk-to-work1 "$?"
+wait_for 40 bash -c "last=\$(grep 'OCCU|state|' $LOG/usbvm-console.log | tail -1); echo \"\$last\" | grep -q 'serial=DISK1 auth=1'"
+sleep 3
+say usb-after-answer "$(last_state)"
+say usb-devices-doc "$(jq_ $RUN/usb-devices.json "' '.join(x['key'].split(':')[2].split('@')[0]+'='+x['decision']+'/'+str(x['target']) for x in d['devices'])")"
+# timeouts: KBDC (behind the hub) was never answered
+wait_for 100 bash -c "[ \"\$(python3 -c \"import json;print(len(json.load(open('$RUN/usb-devices.json')).get('pending',[])))\")\" = 0 ]"
+sleep 3
+say usb-after-timeout "$(last_state)"
+say usb-timeout-pending "$(jq_ $RUN/usb-devices.json "len(d['pending'])")"
+say usb-timeout-audit "$(grep -c 'prompt-timeout-denied' $ST/audit.jsonl)"
+DKEY=$(python3 -c "
+import json
+d=json.load(open('$RUN/usb-devices.json'))
+print([x['key'] for x in d['devices'] if 'DISK1' in x['key']][0])")
+horcrux svcvm revoke "$DKEY" > /dev/null 2>&1; say revoke-disk "$?"
+wait_for 30 bash -c "last=\$(grep 'OCCU|state|' $LOG/usbvm-console.log | tail -1); echo \"\$last\" | grep -q 'serial=DISK1 auth=0'"
+sleep 2
+say usb-after-revoke "$(last_state)"
+fi
+
+# ------------------------------------------------------------- hostile USB VM and containment
+if want contain; then
+say phase contain
+AQ0=$(cat $RUN/audiovm.pid)
+# crash: kill the USB VM's QEMU; the supervisor restarts it; A (approved) is authorized again without asking, B stays denied, KBDC asks again; audio VM untouched
+UQ=$(cat $RUN/usbvm.pid); kill -9 $UQ
+wait_for 60 bash -c "[ -f $RUN/usbvm.pid ] && [ \"\$(cat $RUN/usbvm.pid)\" != \"$UQ\" ]"
+wait_for 120 usbup
+wait_for 90 bash -c "last=\$(grep 'OCCU|state|' $LOG/usbvm-console.log | tail -1); echo \"\$last\" | grep -q 'serial=KBDA auth=1'"
+sleep 5
+say crash-restarted "$([ "$(cat $RUN/usbvm.pid)" != "$UQ" ] && echo yes || echo no)"
+say crash-last "$(jq_ $RUN/usbvm-status.json "d.get('last_crash',{}).get('reason','')")"
+say crash-state "$(last_state)"
+say crash-kbda-remembered "$(last_state | grep -c 'serial=KBDA auth=1')"
+say crash-kbdb-still-denied "$(last_state | grep -c 'serial=KBDB auth=0')"
+say crash-kbdc-asks-again "$(jq_ $RUN/usb-devices.json "len([p for p in d['pending'] if 'KBDC' in p['key']])")"
+say crash-audiovm-untouched "$([ "$(cat $RUN/audiovm.pid)" = "$AQ0" ] && kill -0 $AQ0 && echo yes || echo no)"
+say crash-domain-untouched "$(domains_same && echo yes || echo no)"
+
+# lying USB VM
+stop_all; reset_state; cfg lie; start_sup
+wait_for 150 usbup; wait_for 90 grep -q 'OCCU|state|.*serial=KBDA' $LOG/usbvm-console.log; sleep 8
+say lie-state "$(last_state)"
+say lie-authorized "$(nauth)"
+say lie-pending "$(jq_ $RUN/usb-devices.json "' '.join(sorted(p['kind']+':'+p['key'].split(':')[2].split('@')[0] for p in d['pending']))")"
+say lie-fake-keyboards-held "$(jq_ $RUN/usb-devices.json "len([x for x in d['devices'] if 'FAKE' in x['key'] and x['decision']=='hold'])")"
+say lie-domain-untouched "$(domains_same && echo yes || echo no)"
+say lie-audiovm-untouched "$(kill -0 $(cat $RUN/audiovm.pid) 2>/dev/null && echo yes || echo no)"
+
+# flooding USB VM
+stop_all; reset_state; cfg flood; start_sup
+wait_for 150 usbup; sleep 20
+say flood-bad-reports "$(jq_ $RUN/usb-devices.json "d.get('bad_reports')")"
+say flood-last-error "$(jq_ $RUN/usb-devices.json "d.get('last_error')")"
+say flood-pending "$(python3 -c "import json;print(len(json.load(open('$ST/state.json'))['pending']))" 2>/dev/null || echo 0)"
+say flood-authorized "$(nauth)"
+t0=$(date +%s%N); horcrux svcvm status --json > /dev/null; say flood-host-cli-ms "$(( ($(date +%s%N)-t0)/1000000 ))"
+say flood-domain-untouched "$(domains_same && echo yes || echo no)"
+
+# hanging USB VM: killed and restarted
+stop_all; reset_state; cfg hang; start_sup
+wait_for 150 usbup; UQ=$(cat $RUN/usbvm.pid)
+wait_for 90 bash -c "[ \"\$(cat $RUN/usbvm.pid 2>/dev/null)\" != \"$UQ\" ]"
+say hang-restarted "$([ "$(cat $RUN/usbvm.pid 2>/dev/null)" != "$UQ" ] && echo yes || echo no)"
+say hang-last "$(jq_ $RUN/usbvm-status.json "d.get('last_crash',{}).get('reason','')")"
+say hang-domain-untouched "$(domains_same && echo yes || echo no)"
+
+# boot-looping USB VM: ends FAILED, stays down; no device for anybody; the audio VM and the domains are not touched
+stop_all; reset_state; cfg crash; start_sup
+wait_for 150 bash -c "[ \"\$(python3 -c \"import json;print(json.load(open('$RUN/usbvm-status.json')).get('state',''))\" 2>/dev/null)\" = failed ]"
+sleep 3
+say loop-state "$(jq_ $RUN/usbvm-status.json "d.get('state')")"
+say loop-up-marker "$([ -f $RUN/usbvm.up ] && echo present || echo absent)"
+say loop-devices-doc "$(jq_ $RUN/usb-devices.json "d.get('vm_up')")"
+say loop-authorized "$(nauth)"
+say loop-domain-untouched "$(domains_same && echo yes || echo no)"
+say loop-audiovm-up "$([ -f $RUN/audiovm.up ] && echo yes || echo no)"
+# the way back: a good image and a restart give the devices back (the state was reset above, so the keyboards ask again)
+stop_all; cfg ""; start_sup
+wait_for 150 usbup; wait_for 60 grep -q 'OCCU|state|.*serial=KBDA' $LOG/usbvm-console.log; sleep 5
+say recovery-usbvm-up "$([ -f $RUN/usbvm.up ] && echo yes || echo no)"
+say recovery-pending "$(jq_ $RUN/usb-devices.json "len(d['pending'])")"
+say recovery-domain-untouched "$(domains_same && echo yes || echo no)"
+fi
+
+# ------------------------------------------------------------- audio
+mkdom() { # mkdom NAME CID KERNEL_ARGS: a domain guest with a vsock device and nothing else
+	qemu-system-x86_64 -name dom-$1 -machine q35,accel=kvm -cpu host -m 128 -smp 1 -nodefaults -no-user-config -display none -no-reboot \
+		-kernel /opt/l2/svc.bzImage -initrd /opt/l2/initrd-domain.gz -append "console=ttyS0 quiet panic=-1 $3" \
+		-serial file:$LOG/dom-$1.log -device vhost-vsock-pci,guest-cid=$2 -pidfile /run/dom-$1.pid -daemonize
+}
+if want audio; then
+say phase audio
+wait_for 120 audioup
+if ! usbup; then stop_all; cfg ""; start_sup; wait_for 150 usbup; wait_for 120 audioup; fi
+play() { # play NAME CID FREQ SECS EXTRA
+	mkdom $1 $2 "hx_tone=$3 hx_secs=$4 $5"; sleep 5; wait_for $(( $4 + 90 )) bash -c "! kill -0 \$(cat /run/dom-$1.pid 2>/dev/null) 2>/dev/null"; }
+say audio-rules "$(horcrux svcvm audio list | tr '\n' '|')"
+play a1 1001 440 6 "hx_probe=4312"            # work1 (blue): may play; also probes the capture port
+play b1 1002 977 6 ""                         # bad1 (red): muted by default: read and discarded at the host
+play c1 1099 2711 6 ""                        # a CID the host does not know: refused
+sleep 2
+say dom-a1 "$(grep -a 'OCCD' $LOG/dom-a1.log | tr -d '\r' | tr '\n' '|')"
+say dom-b1 "$(grep -a 'OCCD' $LOG/dom-b1.log | tr -d '\r' | tr '\n' '|')"
+say dom-c1 "$(grep -a 'OCCD' $LOG/dom-c1.log | tr -d '\r' | tr '\n' '|')"
+say audio-audit "$(grep 'audio-stream-ended' $ST/audit.jsonl | python3 -c "
+import sys,json
+for l in sys.stdin:
+    d=json.loads(l)['detail']; print(d['domain'],'fwd=%d muted=%d played=%s'%(d['forwarded'],d['muted_discarded'],d['played']),end=';')")"
+say audio-vm-streams "$(grep 'OCCA|stream' $LOG/audiovm-console.log | tr -d '\r' | tr '\n' ';')"
+say refuse-capture-via-cli "$(horcrux svcvm audio set work1 --capture true 2>&1 | tr '\n' ' ' | cut -c1-160)"
+# the owner unmutes bad1: now its sound plays (a different tone, so the recording tells the two apart)
+horcrux svcvm audio set bad1 --play true > /dev/null 2>&1; say unmute-bad1 "$?"
+play b2 1002 1531 6 ""
+say dom-b2 "$(grep -a 'OCCD' $LOG/dom-b2.log | tr -d '\r' | tr '\n' '|')"
+say audio-vm-streams2 "$(grep 'OCCA|stream' $LOG/audiovm-console.log | tr -d '\r' | tr '\n' ';')"
+say audiovm-console-tail "$(tail -12 $LOG/audiovm-console.log | tr -d '\r' | tr '\n' '|' | cut -c1-900)"
+horcrux svcvm audio set bad1 --play false > /dev/null 2>&1
+# crash of the audio VM: restarted, the USB VM and the long-lived domains untouched
+UQ0=$(cat $RUN/usbvm.pid); AQ=$(cat $RUN/audiovm.pid); kill -9 $AQ
+wait_for 60 bash -c "[ \"\$(cat $RUN/audiovm.pid 2>/dev/null)\" != \"$AQ\" ]"; wait_for 120 audioup
+say audio-crash-restarted "$([ "$(cat $RUN/audiovm.pid)" != "$AQ" ] && echo yes || echo no)"
+say audio-crash-usbvm-untouched "$([ "$(cat $RUN/usbvm.pid)" = "$UQ0" ] && echo yes || echo no)"
+say audio-crash-domain-untouched "$(domains_same && echo yes || echo no)"
+fi
+say final-audit-lines "$(wc -l < $ST/audit.jsonl)"
+stop_all
+say done all
+sync
+poweroff -f
