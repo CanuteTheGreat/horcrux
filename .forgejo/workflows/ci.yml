@@ -17,10 +17,9 @@ on:
     tags: ['v*']
   pull_request:
     branches: [main]
-  # ONLY periodic trigger of this repo: weekly safety net. The heavy Gentoo jobs (image, USE matrix, release matrix) run on every push
-  # that touches their inputs (plan job); this run exists solely for drift of the moving Portage tree / stage3, which has no change signal.
+  # Daily x86 Rust suite on main. Monday also checks Gentoo drift.
   schedule:
-    - cron: '40 21 * * 1'
+    - cron: '40 21 * * *'
   workflow_dispatch:
     inputs:
       landing:
@@ -96,7 +95,9 @@ jobs:
           # a landing dispatch (ff-merge-when-green.sh) is planned like a branch push of the same head, tier full
           [ "$EVENT" = workflow_dispatch ] && [ "${LANDING:-}" = true ] && EVENT=push
           case "$EVENT" in
-            schedule|workflow_dispatch) ;;
+            schedule)
+              if [ "$(date -u +%u)" != 1 ]; then heavy=false; app=false; fi ;;
+            workflow_dispatch) ;;
             push|pull_request)
               case "$REF" in refs/tags/*) ;; *)
                 base="$BEFORE"; base_ok=false
@@ -427,7 +428,7 @@ jobs:
 
   build-api:
     name: Build test binaries (API + integration suite, once)
-    runs-on: linux-cross-x86_64
+    runs-on: ${{ github.event_name == 'schedule' && 'nightly-x86_64' || 'arm64' }}
     # Compiles the API and the integration-test binaries once; the Test shards run them (2026-12-22: the one Test job
     # compiled and ran everything in sequence, 77-91 min). Not behind Check (it runs beside it).
     container:
@@ -554,7 +555,7 @@ jobs:
 
   build-ws:
     name: Build test binaries (workspace, once)
-    runs-on: linux-cross-x86_64
+    runs-on: ${{ github.event_name == 'schedule' && 'nightly-x86_64' || 'arm64' }}
     # Compiles the workspace test binaries (the UI contract test, horcrux-vm, horcrux-turn, every other crate) once for the Test shards.
     container:
       image: catthehacker/ubuntu:act-26.04
@@ -677,7 +678,7 @@ jobs:
 
   unit:
     name: Unit tests (horcrux-api lib + bins, all features and no default features)
-    runs-on: linux-cross-x86_64
+    runs-on: ${{ github.event_name == 'schedule' && 'nightly-x86_64' || 'arm64' }}
     # Compiled and run natively: the lib/bins test build is the largest rustc of the old job (~4 GiB), so it runs alone here.
     container:
       image: catthehacker/ubuntu:act-26.04
@@ -822,7 +823,7 @@ jobs:
 
   test-shards:
     name: Test shard ${{ matrix.shard }}
-    runs-on: linux-cross-x86_64
+    runs-on: ${{ github.event_name == 'schedule' && 'nightly-x86_64' || 'arm64' }}
     # Test shards: `it` = the integration suites against the live server + k3s + the workspace tests; s1..s4 = the
     # sibling-container e2e steps, split by measured time (2026-12-22 means: ~640 s each). Every step of the old Test job runs in exactly one shard.
     container:
@@ -1231,14 +1232,6 @@ jobs:
           bash "$GITHUB_WORKSPACE/ci/mem-probe.sh" mark "Frames"
           bash horcrux-api/tests/frames_e2e.sh target/debug/horcrux-api
 
-      - name: "Occlumency frames with a REAL guest (Alpine in a real domain: fake banner, framebuffer write, flood, full screen)"
-        if: ${{ matrix.shard == 's4' }}
-        # frames_guest_e2e.sh: an Alpine guest in a real domain, viewed through the node's WebRTC console in Chromium; the host's
-        # signed frame and label must stay (pixels read from screenshots), with a positive control that the guest really painted.
-        run: |
-          bash "$GITHUB_WORKSPACE/ci/mem-probe.sh" mark "Frames guest"
-          bash horcrux-api/tests/frames_guest_e2e.sh target/debug/horcrux-api
-
       - name: "Snapshot schedules (cron runs, retention, disable, delete; real qcow2)"
         if: ${{ matrix.shard == 's2' }}
         # snapshot_schedule_e2e.sh lets a custom cron schedule snapshot a VM
@@ -1371,65 +1364,6 @@ jobs:
           bash "$GITHUB_WORKSPACE/ci/mem-probe.sh" mark "Remote Play ready"
           bash horcrux-api/tests/remote_play_e2e.sh target/debug/horcrux-api
 
-      - name: "Guest save state (LXC containers - CRIU, fallback without it)"
-        if: ${{ matrix.shard == 's1' }}
-        # guest_state_ct_e2e.sh: the fallback half (no CRIU: clean shutdown +
-        # restart with the reason shown) always runs; with CRIU installed
-        # and `criu check` passing, the real checkpoint/restore half runs
-        # too (same PID, counter continues); otherwise that half is skipped
-        # loudly.
-        run: |
-          bash "$GITHUB_WORKSPACE/ci/mem-probe.sh" mark "Guest save state (LXC, CRIU)"
-          bash horcrux-api/tests/guest_state_ct_e2e.sh target/debug/horcrux-api
-          CGROUP_SHAPE=openrc bash horcrux-api/tests/guest_state_ct_e2e.sh target/debug/horcrux-api
-
-      - name: LXC containers (real nested LXC, Proxmox pct parity)
-        if: ${{ matrix.shard == 's4' }}
-        # The Test container can't run LXC, so lxc_e2e.sh runs the built API
-        # in a privileged sibling container with LXC installed, a VLAN-aware
-        # bridge, a VLAN gateway and dnsmasq, and drives templates, create
-        # (unprivileged/idmap, disk size, VLAN+static and DHCP NICs, bind
-        # and volume mounts, nesting/keyctl/fuse), cgroup limits, pct set,
-        # reboot, online resize, snapshots/rollback, shutdown, clone, the PTY
-        # terminal and console-log WebSockets through the HTTP API, checking
-        # each effect inside the real container. It then runs the UI
-        # contract test's LXC part against that server.
-        run: |
-          bash "$GITHUB_WORKSPACE/ci/mem-probe.sh" mark "LXC containers (real nested LXC, Proxmox pct parity)"
-          contract=$(python3 ci/hx-bins.py path hxbins-ws ws api_contract)
-          echo "UI contract test binary: ${contract:-<none>}"
-          test -n "$contract"
-          bash horcrux-api/tests/lxc_e2e.sh test target/debug/horcrux-api "$contract"
-
-      - name: "Proxmox VE import (UEFI VM boots, unprivileged container keeps owners)"
-        if: ${{ matrix.shard == 's2' }}
-        # proxmox_import_e2e.py in the LXC sibling of lxc_e2e.sh: builds a
-        # Proxmox-format source (qemu-server/lxc configs next to the volumes:
-        # an OVMF VM with efidisk, cloud-init volume, 2 NICs, disk limits;
-        # an unprivileged container with a shifted subvolume rootfs, bind and
-        # storage mount points, /dev/net/tun and a rate-limited NIC), plans
-        # and imports both through the API, boots the VM from its copied
-        # disk and checks MACs, UUID, limits, UEFI variables and seed bytes,
-        # then starts the container and checks owners, mounts, device,
-        # address and rate limit inside it.
-        run: |
-          bash "$GITHUB_WORKSPACE/ci/mem-probe.sh" mark "Proxmox VE import"
-          LXC_E2E_PY=proxmox_import_e2e.py bash horcrux-api/tests/lxc_e2e.sh test target/debug/horcrux-api
-
-      - name: "Proxmox adopt in place (real ZFS pool: cloned zvol boots, sources never written)"
-        if: ${{ matrix.shard == 's3' }}
-        # proxmox_adopt_zfs_e2e.py in the LXC sibling: a file-backed ZFS pool
-        # in the runner's kernel with a read-only Proxmox root (configs only
-        # in config.db), zvols for a UEFI VM and subvols for an unprivileged
-        # container; snapshot, plan, adopt with start_onboot, boot the VM
-        # from its clone and run the container from its cloned subvol, check
-        # the sources' written@snap = 0 / guid / bytes, then delete the
-        # guests (= clones destroyed). Skips with a warning on a runner
-        # without the zfs kernel module.
-        run: |
-          bash "$GITHUB_WORKSPACE/ci/mem-probe.sh" mark "Proxmox adopt in place"
-          LXC_E2E_PY=proxmox_adopt_zfs_e2e.py bash horcrux-api/tests/lxc_e2e.sh test target/debug/horcrux-api
-
       - name: Incus containers (real nested Incus, in-browser consoles)
         if: ${{ matrix.shard == 's4' }}
         # incus_e2e.sh runs the built API next to a real Incus daemon in a
@@ -1486,17 +1420,158 @@ jobs:
       - name: Job stall guard report
         if: always()
         run: bash "$GITHUB_WORKSPACE/ci/job-stall-guard.sh" report
+  test-x86:
+    name: Test shard x86
+    runs-on: ${{ github.event_name == 'schedule' && 'nightly-x86_64' || 'linux-cross-x86_64' }}
+    # Native amd64 LXC root filesystems, plus x86 EFI boot media.
+    container:
+      image: catthehacker/ubuntu:act-26.04
+      # apparmor=unconfined (2026-11-12): on rw-man-03 (Docker + AppArmor on the 7.0 kernel) the
+      # step processes (docker exec) run as `docker-default//&unconfined` while processes the
+      # tests spawn can carry plain `docker-default`, and the kernel then denies signals between
+      # them (audit: operation=signal DENIED, peer=docker-default//&unconfined; `kill` printed
+      # "Permission denied"). Runs 2106/2115 (runner rw-man-03-burst) failed exactly two unit
+      # tests that signal their own children (tasks stop, HA fence); rw-man-02/06 pass. Job
+      # containers already get the host docker socket, so the profile protects nothing here.
+      options: --memory=7g --memory-swap=7g --cpus=3 --security-opt apparmor=unconfined
+    needs: [plan]
+    if: needs.plan.outputs.dup != 'true' && needs.plan.outputs.rust != 'false' && needs.plan.outputs.tier != 'light'
+    timeout-minutes: 170  # runner limit is 3 h; a stalled job is ended by ci/job-stall-guard.sh, not by a clock
+    env:
+      CARGO_BUILD_JOBS: "2"
+      HX_RUN_TAG: ${{ github.run_id }}-${{ github.job }}-${{ github.run_attempt }}   # run-scoped sibling container/network/volume names: exact cleanup, no collision with other jobs
+    steps:
+      - uses: actions/checkout@v4
+      - name: Job stall guard (no output, CPU or file change for 20 min ends the job, naming the last step)
+        run: bash "$GITHUB_WORKSPACE/ci/job-stall-guard.sh" start
+
+      - name: Memory probe start
+        run: bash "$GITHUB_WORKSPACE/ci/mem-probe.sh" start
+
+      - name: Install Rust toolchain
+        run: bash ci/install-rust.sh
+
+      - name: Install build tools
+        run: bash ci/apt-install.sh build-essential clang mold libvirt-dev libpam0g-dev zstd cmake libasound2-dev
+      - name: Cache cargo registry
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-${{ runner.arch }}-cargo-test-v2-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-${{ runner.arch }}-cargo-test-v2-
+
+      - name: Shared build cache (rw-build-cache)
+        continue-on-error: true
+        run: |
+          if [ -n '${{ vars.RW_CACHE_PIN }}' ] && [ -n '${{ vars.RW_CACHE_HUB_HTTPS }}' ] && curl -fsS -m 10 -k --pinnedpubkey '${{ vars.RW_CACHE_PIN }}' 'https://${{ vars.RW_CACHE_HUB_HTTPS }}/ci/env.sh' -o /tmp/rw-cache-env.sh; then
+            RW_CACHE_PIN='${{ vars.RW_CACHE_PIN }}' RW_CACHE_HUB_HTTPS='${{ vars.RW_CACHE_HUB_HTTPS }}' RW_CACHE_WANT=rust RW_CACHE_EXPORT=1 . /tmp/rw-cache-env.sh || true
+          else echo "rw-build-cache: env.sh not fetched (unverified), building uncached"; fi
+          # the cache step above may have put its own RUSTC_WRAPPER in front of the big-crate lock: put the lock first again
+          bash "$GITHUB_WORKSPACE/ci/rustc-big-lock.sh" --install
+      - name: Build native LXC test inputs
+        run: |
+          cargo build --all-features -p horcrux-api --bin horcrux-api
+          cargo test --all-features -p horcrux-ui --test api_contract --no-run --message-format=json > /tmp/contract.json
+          python3 ci/hx-bins.py collect hxbins-ws ws /tmp/contract.json
+      - name: Record host AppArmor sysctls
+        run: bash ci/sysctl-guard.sh snapshot
+      - name: "Occlumency frames with a REAL guest (Alpine in a real domain: fake banner, framebuffer write, flood, full screen)"
+        # The domain takes the host architecture, and this boot image is x86_64.
+        # frames_guest_e2e.sh: an Alpine guest in a real domain, viewed through the node's WebRTC console in Chromium; the host's
+        # signed frame and label must stay (pixels read from screenshots), with a positive control that the guest really painted.
+        run: |
+          bash "$GITHUB_WORKSPACE/ci/mem-probe.sh" mark "Frames guest"
+          bash horcrux-api/tests/frames_guest_e2e.sh target/debug/horcrux-api
+
+      - name: "Guest save state (LXC containers - CRIU, fallback without it)"
+        # guest_state_ct_e2e.sh: the fallback half (no CRIU: clean shutdown +
+        # restart with the reason shown) always runs; with CRIU installed
+        # and `criu check` passing, the real checkpoint/restore half runs
+        # too (same PID, counter continues); otherwise that half is skipped
+        # loudly.
+        run: |
+          bash "$GITHUB_WORKSPACE/ci/mem-probe.sh" mark "Guest save state (LXC, CRIU)"
+          bash horcrux-api/tests/guest_state_ct_e2e.sh target/debug/horcrux-api
+          CGROUP_SHAPE=openrc bash horcrux-api/tests/guest_state_ct_e2e.sh target/debug/horcrux-api
+
+      - name: LXC containers (real nested LXC, Proxmox pct parity)
+        # The Test container can't run LXC, so lxc_e2e.sh runs the built API
+        # in a privileged sibling container with LXC installed, a VLAN-aware
+        # bridge, a VLAN gateway and dnsmasq, and drives templates, create
+        # (unprivileged/idmap, disk size, VLAN+static and DHCP NICs, bind
+        # and volume mounts, nesting/keyctl/fuse), cgroup limits, pct set,
+        # reboot, online resize, snapshots/rollback, shutdown, clone, the PTY
+        # terminal and console-log WebSockets through the HTTP API, checking
+        # each effect inside the real container. It then runs the UI
+        # contract test's LXC part against that server.
+        run: |
+          bash "$GITHUB_WORKSPACE/ci/mem-probe.sh" mark "LXC containers (real nested LXC, Proxmox pct parity)"
+          contract=$(python3 ci/hx-bins.py path hxbins-ws ws api_contract)
+          echo "UI contract test binary: ${contract:-<none>}"
+          test -n "$contract"
+          bash horcrux-api/tests/lxc_e2e.sh test target/debug/horcrux-api "$contract"
+
+      - name: "Proxmox VE import (UEFI VM boots, unprivileged container keeps owners)"
+        # proxmox_import_e2e.py in the LXC sibling of lxc_e2e.sh: builds a
+        # Proxmox-format source (qemu-server/lxc configs next to the volumes:
+        # an OVMF VM with efidisk, cloud-init volume, 2 NICs, disk limits;
+        # an unprivileged container with a shifted subvolume rootfs, bind and
+        # storage mount points, /dev/net/tun and a rate-limited NIC), plans
+        # and imports both through the API, boots the VM from its copied
+        # disk and checks MACs, UUID, limits, UEFI variables and seed bytes,
+        # then starts the container and checks owners, mounts, device,
+        # address and rate limit inside it.
+        run: |
+          bash "$GITHUB_WORKSPACE/ci/mem-probe.sh" mark "Proxmox VE import"
+          LXC_E2E_PY=proxmox_import_e2e.py bash horcrux-api/tests/lxc_e2e.sh test target/debug/horcrux-api
+
+      - name: "Proxmox adopt in place (real ZFS pool: cloned zvol boots, sources never written)"
+        # proxmox_adopt_zfs_e2e.py in the LXC sibling: a file-backed ZFS pool
+        # in the runner's kernel with a read-only Proxmox root (configs only
+        # in config.db), zvols for a UEFI VM and subvols for an unprivileged
+        # container; snapshot, plan, adopt with start_onboot, boot the VM
+        # from its clone and run the container from its cloned subvol, check
+        # the sources' written@snap = 0 / guid / bytes, then delete the
+        # guests (= clones destroyed). Skips with a warning on a runner
+        # without the zfs kernel module.
+        run: |
+          bash "$GITHUB_WORKSPACE/ci/mem-probe.sh" mark "Proxmox adopt in place"
+          LXC_E2E_PY=proxmox_adopt_zfs_e2e.py bash horcrux-api/tests/lxc_e2e.sh test target/debug/horcrux-api
+
+      - name: Assert host AppArmor sysctls unchanged
+        if: ${{ !cancelled() }}
+        run: bash "$GITHUB_WORKSPACE/ci/sysctl-guard.sh" assert
+
+      - name: Memory probe report
+        if: always()
+        run: bash "$GITHUB_WORKSPACE/ci/mem-probe.sh" report
+
+  # Aggregator: keeps the job name "Test" (commit-status context "CI / Test (...)", ci-wait --job ^Test$, main-guard, the plan's dup check).
+      - name: Job stall guard report
+        if: always()
+        run: bash "$GITHUB_WORKSPACE/ci/job-stall-guard.sh" report
+
   test:
     name: Test
     runs-on: linux-any
-    needs: [plan, build-api, build-ws, unit, test-shards]
+    needs: [plan, build-api, build-ws, unit, test-shards, test-x86]
     if: ${{ always() && needs.plan.outputs.dup != 'true' && needs.plan.outputs.rust != 'false' && needs.plan.outputs.tier != 'light' }}
     timeout-minutes: 5
     steps:
       - name: Every part of Test passed
         run: |
           echo "build-api: ${{ needs.build-api.result }}  build-ws: ${{ needs.build-ws.result }}  unit: ${{ needs.unit.result }}  shards: ${{ needs.test-shards.result }}"
-          [ "${{ needs.build-api.result }}" = success ] && [ "${{ needs.build-ws.result }}" = success ] && [ "${{ needs.unit.result }}" = success ] && [ "${{ needs.test-shards.result }}" = success ]
+          [ "${{ needs.build-api.result }}" = success ] && [ "${{ needs.build-ws.result }}" = success ] && [ "${{ needs.unit.result }}" = success ] && [ "${{ needs.test-shards.result }}" = success ] && [ "${{ needs.test-x86.result }}" = success ]
+      - uses: actions/checkout@v4
+      - name: Check executed Rust tests against the x86 reference
+        env:
+          TOKEN: ${{ github.token }}
+          API: ${{ github.server_url }}/api/v1/repos/${{ github.repository }}
+        run: python3 ci/check-test-names.py
 
 
   # Last job of the run (2026-12-25, CI artifacts were kept far too long): the hx-bins-api / hx-bins-ws artifacts (~4 GB per run) are only read by

@@ -28,7 +28,7 @@ esac
 cat > "$CTX/Dockerfile" <<EOD
 FROM ${BASE}
 RUN apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
-    $PKGS qemu-system-x86 qemu-utils iproute2 curl python3 libvirt0 acl util-linux ca-certificates procps >/dev/null
+    $PKGS qemu-system-x86 qemu-system-arm qemu-utils iproute2 curl python3 libvirt0 acl util-linux ca-certificates procps >/dev/null
 EOD
 docker build -q -t "$TAG" "$CTX" >/dev/null
 RUNOPTS=(--privileged --memory 3g)

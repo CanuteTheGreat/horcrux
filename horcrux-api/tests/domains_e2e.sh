@@ -29,7 +29,7 @@ hx_sibling_apt_prep "$NAME"
 docker cp "$BIN" "$NAME":/usr/local/bin/horcrux-api
 docker cp "$(dirname "$0")/domains_e2e.py" "$NAME":/tmp/domains_e2e.py
 docker exec "$NAME" bash -c 'apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq \
-  qemu-system-x86 qemu-utils iproute2 curl python3 libvirt0 acl util-linux >/dev/null'
+  qemu-system-x86 qemu-system-arm qemu-utils iproute2 curl python3 libvirt0 acl util-linux >/dev/null'
 # ZFS userland is optional: only useful where the host kernel has the module.
 docker exec "$NAME" bash -c 'DEBIAN_FRONTEND=noninteractive apt-get install -y -qq zfsutils-linux >/dev/null 2>&1 || true'
 # test helpers for ZFS: device nodes for zvols (no udev here) and a `zfs` wrapper that can stop before/after a subcommand

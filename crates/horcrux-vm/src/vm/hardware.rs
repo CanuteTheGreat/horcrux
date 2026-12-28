@@ -937,6 +937,7 @@ mod tests {
     fn extra_cdroms_and_nested_virt_are_validated() {
         use horcrux_common::{MachineType, VmArchitecture, MAX_VM_EXTRA_CDROMS};
         let mut c = cfg(VmHypervisor::Qemu);
+        c.architecture = VmArchitecture::X86_64;
         c.hardware.machine = MachineType::Q35;
         c.hardware.extra_cdroms = vec!["/i/virtio-win.iso".into()];
         c.hardware.adv.nested_virt = true;

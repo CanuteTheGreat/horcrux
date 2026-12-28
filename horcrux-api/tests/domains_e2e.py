@@ -480,7 +480,7 @@ else:
             time.sleep(0.1)
         else:
             raise SystemExit(f"FAIL the API never reached `zfs {sub}` ({when})")
-        sh("kill -9 $(cat /tmp/iso/api.pid) $(cat /tmp/iso/hung); pkill -9 -x qemu-system-x86; true")
+        sh("kill -9 $(cat /tmp/iso/api.pid) $(cat /tmp/iso/hung); pkill -9 -x qemu-system-x86; pkill -9 -x qemu-system-aar; true")
         os.remove("/tmp/iso/hang")
         time.sleep(1)
         sh("bash /tmp/iso/start-api.sh")
