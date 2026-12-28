@@ -80,7 +80,10 @@ jobs:
           # the merged job found no shard-1 outcomes and failed on fail-on-cache-miss: 6 shards = ~39 mutants each, roughly half the time). A group with shards > 1 runs its FULL pass as `cargo mutants --shard i/N` in N parallel jobs
           # (each ~1/N of the time, same mutants, nothing skipped) and the `mutation-score` job merges the shards and applies the floor and the
           # baseline gate to the whole. Incremental runs (changed lines only) stay in shard 0.
-          - { group: vm-snapshot, lane: mutation-x86_64, full_dow: 1, shard: 0, shards: 1 }
+          # 2026-12-28 (proof run 65344): 81 mutants x ~150 s on the loaded rw-man-03 nightly slot ran past the 3 h run cap (cancelled at 3 h with 75 of 81 done and nothing
+          # scored: that runner's daemon still holds the old 3 h timeout until a host-wide idle gap lets rw-runner-drain restart it). Two shards = ~40 mutants, ~1.7 h each.
+          - { group: vm-snapshot, lane: mutation-x86_64, full_dow: 1, shard: 0, shards: 2 }
+          - { group: vm-snapshot, lane: mutation-x86_64, full_dow: 1, shard: 1, shards: 2 }
           - { group: vm-runtime, lane: mutation-x86_64, full_dow: 4, shard: 0, shards: 12 }
           - { group: vm-runtime, lane: mutation-x86_64, full_dow: 4, shard: 1, shards: 12 }
           - { group: vm-runtime, lane: mutation-x86_64, full_dow: 4, shard: 2, shards: 12 }
@@ -288,6 +291,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          - { group: vm-snapshot, full_dow: 1, shards: 2 }
           - { group: vm-runtime, full_dow: 4, shards: 12 }
           - { group: storage, full_dow: 6, shards: 6 }
     runs-on: mutation-any
@@ -321,7 +325,7 @@ jobs:
           python3 ci/mutation-incremental.py plan --id "${{ matrix.group }}" --full-dow "${{ matrix.full_dow }}" --mode full -- $files
 
       - name: Shard 1 outcomes
-        if: steps.s0.outputs.cache-hit == 'true'
+        if: steps.s0.outputs.cache-hit == 'true' && matrix.shards > 1
         uses: actions/cache/restore@v4
         with:
           path: .mutshard/1
@@ -329,7 +333,7 @@ jobs:
           fail-on-cache-miss: true
 
       - name: Shard 2 outcomes
-        if: steps.s0.outputs.cache-hit == 'true'
+        if: steps.s0.outputs.cache-hit == 'true' && matrix.shards > 2
         uses: actions/cache/restore@v4
         with:
           path: .mutshard/2
@@ -337,7 +341,7 @@ jobs:
           fail-on-cache-miss: true
 
       - name: Shard 3 outcomes
-        if: steps.s0.outputs.cache-hit == 'true'
+        if: steps.s0.outputs.cache-hit == 'true' && matrix.shards > 3
         uses: actions/cache/restore@v4
         with:
           path: .mutshard/3
@@ -345,7 +349,7 @@ jobs:
           fail-on-cache-miss: true
 
       - name: Shard 4 outcomes
-        if: steps.s0.outputs.cache-hit == 'true'
+        if: steps.s0.outputs.cache-hit == 'true' && matrix.shards > 4
         uses: actions/cache/restore@v4
         with:
           path: .mutshard/4
@@ -353,7 +357,7 @@ jobs:
           fail-on-cache-miss: true
 
       - name: Shard 5 outcomes
-        if: steps.s0.outputs.cache-hit == 'true'
+        if: steps.s0.outputs.cache-hit == 'true' && matrix.shards > 5
         uses: actions/cache/restore@v4
         with:
           path: .mutshard/5
