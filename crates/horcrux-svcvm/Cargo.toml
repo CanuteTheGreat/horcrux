@@ -1,0 +1,24 @@
+[package]
+name = "horcrux-svcvm"
+description = "Occlumency USB and audio service VMs (docs/OCCLUMENCY-USB-AUDIO.md): device policy (a new keyboard asks first, storage only to a chosen domain), per-domain audio policy, supervisors, and the host side of the vsock channels"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+toml = { workspace = true }
+thiserror = { workspace = true }
+horcrux-netvm = { path = "../horcrux-netvm" }
+libc = "0.2"
+horcrux-vm = { path = "../horcrux-vm", optional = true }
+
+[features]
+default = []
+# the supervisor daemon (starts the USB VM and the audio VM through horcrux-vm's unprivileged launcher); the CLI and the API do not need it
+supervisor = ["dep:horcrux-vm", "horcrux-netvm/supervisor"]
+
+[dev-dependencies]
+tempfile = { workspace = true }

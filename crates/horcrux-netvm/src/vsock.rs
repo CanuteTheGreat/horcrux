@@ -45,6 +45,18 @@ pub fn vsock_request(
     line: &str,
     timeout: Duration,
 ) -> std::io::Result<String> {
+    vsock_request_cap(cid, port, line, 4096, timeout)
+}
+
+/// [`vsock_request`] with the answer cap chosen by the caller (the USB VM's device list is longer than a status line). The guest is untrusted:
+/// the cap is a hard limit on what is read, never a hint.
+pub fn vsock_request_cap(
+    cid: u32,
+    port: u32,
+    line: &str,
+    cap: usize,
+    timeout: Duration,
+) -> std::io::Result<String> {
     // SAFETY: plain socket syscalls on a fd we own
     let fd = unsafe { libc::socket(libc::AF_VSOCK, libc::SOCK_STREAM | libc::SOCK_CLOEXEC, 0) };
     if fd < 0 {
@@ -67,14 +79,14 @@ pub fn vsock_request(
     f.write_all(b"\n")?;
     let mut out = Vec::new();
     let mut b = [0u8; 256];
-    while out.len() < 4096 && !out.contains(&b'\n') {
+    while out.len() < cap && !out.contains(&b'\n') {
         let n = f.read(&mut b)?;
         if n == 0 {
             break;
         }
         out.extend_from_slice(&b[..n]);
     }
-    out.truncate(4096);
+    out.truncate(cap);
     Ok(String::from_utf8_lossy(&out)
         .lines()
         .next()
