@@ -47,7 +47,13 @@ $HM attest status >/tmp/a0.txt 2>&1; chk "attestation ok right after enrolment" 
 chk "quote verified headline" grep -q "quote verified; the boot chain is the one recorded" /tmp/a0.txt
 
 # --- reboot, same measurements: unlocks by itself
-boot A 1 1; $HM unlock >/tmp/u1.txt 2>&1; chk "same boot unlocks by itself" test $? = 0; chk "vault open" vault_open
+# the boot service's own path: the wrapper, which makes the program cut its rights (no setpriv needed), then the real unlock
+SVC() { HORCRUX_MEASURED_BIN=$HM sh /t/unlock-wrapper "$@"; }
+HORCRUX_MEASURED_HARDEN=1 $HM harden-status >/tmp/hd.txt 2>&1; chk "service rights are cut to CAP_SYS_ADMIN alone (no_new_privs, nothing inheritable)" grep -q "bounding 200000 effective 200000 permitted 200000 inheritable 0 ambient 0 no_new_privs true" /tmp/hd.txt
+echo secret > /tmp/rootonly; chmod 600 /tmp/rootonly; chown 12345:12345 /tmp/rootonly
+cat /tmp/rootonly >/dev/null 2>&1; chk "  (control: before the cut, root reads another user's 0600 file)" test $? = 0
+HORCRUX_MEASURED_PROBE=/tmp/rootonly HORCRUX_MEASURED_HARDEN=1 $HM harden-status >/tmp/hd2.txt 2>&1; chk "  and after the cut it cannot (no CAP_DAC_OVERRIDE)" grep -q "other user's file: denied" /tmp/hd2.txt
+boot A 1 1; SVC unlock >/tmp/u1.txt 2>&1; chk "same boot unlocks by itself (through the wrapper, with the rights cut)" test $? = 0; chk "vault open" vault_open
 # --- a normal update: new loader, new kernel+initramfs, same Secure Boot keys
 lk before-update; boot A 2 2
 $HM hook post-update >/tmp/h1.txt 2>&1; chk "post-update hook says the unlock still works" grep -q "still unseals" /tmp/h1.txt

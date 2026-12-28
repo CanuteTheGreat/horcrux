@@ -3,19 +3,10 @@
 # update of the horcrux package). /etc/conf.d/horcrux-measured-unlock may set HORCRUX_BIN (another build of the horcrux CLI) or HORCRUX_MEASURED_BIN (the
 # standalone horcrux-measured program): used by tests and by an administrator who pins a version.
 #
-# LEAST PRIVILEGE: the program runs as root only because mount(2) of the vault dataset needs CAP_SYS_ADMIN. Everything else is cut here, for OpenRC (which cannot
-# cut the capabilities of a root service itself) and systemd alike: no_new_privs, the capability bounding set is CAP_SYS_ADMIN only (no CAP_DAC_OVERRIDE: the TPM
-# device is opened through the group `tss`, the state directory is owned by root), no inheritable capabilities. systemd's unit already starts with that bounding set
-# (CapabilityBoundingSet=CAP_SYS_ADMIN, SupplementaryGroups=tss): then there is nothing left to cut and this is skipped. Fails closed: without setpriv the program is not run.
+# LEAST PRIVILEGE: the program runs as root only because mount(2) of the vault dataset needs CAP_SYS_ADMIN. It cuts everything else ITSELF at start (src/harden.rs:
+# no_new_privs, capability bounding set CAP_SYS_ADMIN alone, no CAP_DAC_OVERRIDE because the TPM device is opened through the group tss, nothing inheritable or
+# ambient) when this variable is set. It needs no setpriv: the old installs do not have one, and a boot service that refuses to run leaves the vault locked.
+# systemd's unit already starts with that bounding set; the program then only repeats the cheap parts. If the rights cannot be cut it does not run (exit 2).
 [ -r /etc/conf.d/horcrux-measured-unlock ] && . /etc/conf.d/horcrux-measured-unlock
 if [ -n "${HORCRUX_MEASURED_BIN:-}" ]; then set -- "$HORCRUX_MEASURED_BIN" "$@"; else set -- "${HORCRUX_BIN:-/usr/bin/horcrux}" measured "$@"; fi
-bnd=$(sed -n 's/^CapBnd:[[:space:]]*//p' /proc/self/status 2>/dev/null)
-if [ "$bnd" != 0000000000200000 ]; then
-	if ! command -v setpriv >/dev/null 2>&1; then
-		echo "horcrux-measured: refused: setpriv (sys-apps/util-linux) is missing, so the capabilities cannot be cut; the program is not run with full root rights (the vault stays as it is)" >&2
-		exit 2
-	fi
-	tss=$(getent group tss 2>/dev/null | cut -d: -f3)
-	exec setpriv --no-new-privs --inh-caps=-all --bounding-set=-all,+sys_admin --groups="0${tss:+,$tss}" -- "$@"
-fi
-exec "$@"
+HORCRUX_MEASURED_HARDEN=1 exec "$@"

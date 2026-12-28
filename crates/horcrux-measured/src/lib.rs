@@ -14,6 +14,8 @@
 
 pub mod attest;
 pub mod cli;
+pub mod eventlog;
+pub mod harden;
 pub mod pcr;
 pub mod quote;
 pub mod runner;
