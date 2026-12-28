@@ -35,4 +35,9 @@
     <item type="id" name="view_only" />
     <item type="id" name="paste" />
     <item type="id" name="sessions" />
+    <item type="id" name="trust_bar" />
+    <item type="id" name="ask_box" />
+    <item type="id" name="ask_allow" />
+    <item type="id" name="ask_deny" />
+    <item type="id" name="ask_text" />
 </resources>

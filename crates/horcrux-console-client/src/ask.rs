@@ -111,6 +111,18 @@ impl AskQueue {
         self.q.first()
     }
 
+    /// The open questions, oldest first (additive, for the mobile apps' list).
+    pub fn items(&self) -> &[Ask] {
+        &self.q
+    }
+
+    /// Remove the question `id` (it was answered); false when there is none.
+    pub fn remove(&mut self, id: &str) -> bool {
+        let n = self.q.len();
+        self.q.retain(|a| a.id != id);
+        self.q.len() != n
+    }
+
     pub fn len(&self) -> usize {
         self.q.len()
     }

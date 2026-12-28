@@ -76,6 +76,17 @@ class ConsoleActivity : AppCompatActivity(), SurfaceHolder.Callback {
     private val ui = Handler(Looper.getMainLooper())
     private lateinit var prefs: Prefs
     private lateinit var root: FrameLayout
+    /** The window: label bar and question box above `root` (the guest's area), the frame as this view's colour and padding. */
+    private lateinit var outer: LinearLayout
+    private lateinit var trustBar: TextView
+    private lateinit var askBox: LinearLayout
+    private lateinit var askText: TextView
+    private lateinit var askPreview: TextView
+    private lateinit var askAllow: Button
+    private lateinit var askDeny: Button
+    private var frameInfo = FrameInfo.NONE
+    /** a notice in the question box (only the owner may answer), shown until OK */
+    private var askNotice: String? = null
     private lateinit var screenBox: FrameLayout
     private lateinit var surfaceView: SurfaceView
     private lateinit var cursorView: View
@@ -274,7 +285,93 @@ class ConsoleActivity : AppCompatActivity(), SurfaceHolder.Callback {
             toolbar.setPadding(dp(6) + bars.left, dp(6) + bars.top, dp(6) + bars.right, dp(6))
             insets
         }
-        setContentView(root)
+        // The window: [label bar][question box][guest area]. The frame is this container's own colour and padding, so the picture can
+        // only be laid out inside it; the bar and the box are siblings above the guest area, not children of it.
+        outer = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(Color.BLACK) }
+        trustBar = TextView(this).apply {
+            id = R.id.trust_bar; visibility = View.GONE; gravity = Gravity.CENTER_VERTICAL
+            textSize = 15f; setTypeface(typeface, android.graphics.Typeface.BOLD); setPadding(dp(8), 0, dp(8), 0)
+            maxLines = 1; isFocusable = false
+        }
+        outer.addView(trustBar, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(BAR_DP)))
+        askBox = LinearLayout(this).apply {
+            id = R.id.ask_box; orientation = LinearLayout.VERTICAL; visibility = View.GONE; setPadding(dp(8), dp(4), dp(8), dp(4))
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
+        }
+        askText = TextView(this).apply { id = R.id.ask_text; textSize = 15f }
+        askPreview = TextView(this).apply {
+            typeface = android.graphics.Typeface.MONOSPACE; textSize = 12f; maxLines = 3
+            setPadding(dp(4), dp(2), dp(4), dp(2)); setBackgroundColor(0xFF101010.toInt()); setTextColor(0xFFE0E0E0.toInt())
+        }
+        val askButtons = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.END }
+        askDeny = Button(this).apply { id = R.id.ask_deny; text = getString(R.string.ask_deny); isAllCaps = false; minimumHeight = dp(44) }
+        askAllow = Button(this).apply { id = R.id.ask_allow; text = getString(R.string.ask_allow); isAllCaps = false; minimumHeight = dp(44) }
+        askButtons.addView(askDeny); askButtons.addView(askAllow)
+        askBox.addView(askText); askBox.addView(askPreview); askBox.addView(askButtons)
+        outer.addView(askBox, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        outer.addView(root, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+        setContentView(outer)
+    }
+
+    // ---------------------------------------------------- frame, label, questions
+    /** Draw (or clear) the node's frame and label, and show or hide the picture. Called once the session is open. */
+    private fun applyFrame(f: FrameInfo) {
+        frameInfo = f
+        val b = if (f.draws) dp(BORDER_DP) else 0
+        outer.setPadding(b, 0, b, b)
+        outer.setBackgroundColor(if (f.draws) f.bg else Color.BLACK)
+        trustBar.visibility = if (f.draws) View.VISIBLE else View.GONE
+        trustBar.text = f.barText()
+        trustBar.setBackgroundColor(f.bg); trustBar.setTextColor(f.fg)
+        trustBar.contentDescription = if (f.draws) "Domain label ${f.text}, colour ${f.colour}, ${f.name}" else null
+        // the picture: never shown without a good record
+        surfaceView.visibility = if (f.hidePicture) View.INVISIBLE else View.VISIBLE
+        cursorView.visibility = View.GONE
+        if (f.hidePicture) { msg.visibility = View.VISIBLE; msg.text = getString(R.string.picture_hidden) }
+        Log.i(TAG, "frame: ${f.barText()} hidden=${f.hidePicture}")
+    }
+
+    private fun pictureHidden() = frameInfo.hidePicture
+
+    /** The label the question names ("WORK (work)"). */
+    private fun askWho() = if (frameInfo.draws) "${frameInfo.text} (${frameInfo.name})" else "this VM"
+
+    private fun renderAsks() {
+        val n = askNotice
+        if (n != null) {
+            askText.text = n; askPreview.visibility = View.GONE; askDeny.visibility = View.GONE
+            askAllow.text = getString(R.string.ask_ok); askAllow.setOnClickListener { askNotice = null; renderAsks() }
+            askBox.visibility = View.VISIBLE
+            return
+        }
+        val q = session?.let { AskItem.parseAll(it.asksJson(askWho())) } ?: emptyList()
+        val a = q.firstOrNull()
+        if (a == null) { askBox.visibility = View.GONE; return }
+        askText.text = a.sentence + if (q.size > 1) "  (${q.size - 1} more)" else ""
+        askPreview.visibility = if (a.preview.isEmpty()) View.GONE else View.VISIBLE
+        askPreview.text = a.preview
+        askDeny.visibility = View.VISIBLE
+        askAllow.text = getString(R.string.ask_allow)
+        askAllow.setOnClickListener { answerAsk(a, true) }
+        askDeny.setOnClickListener { answerAsk(a, false) }
+        askBox.visibility = View.VISIBLE
+        // questions run out by themselves: look again
+        ui.removeCallbacks(askTick); ui.postDelayed(askTick, 5000)
+    }
+
+    private val askTick = Runnable { if (!closed) renderAsks() }
+
+    private fun answerAsk(a: AskItem, allow: Boolean) {
+        val node = sessionNode ?: return
+        val s = session ?: return
+        s.askDone(a.id)
+        renderAsks()
+        io.execute {
+            val r = try { node.answerAsk(vm, a.id, allow) } catch (e: Exception) { "failed:${e.message}" }
+            val note = AskResult.notice(r, node.onlyOwnerText())
+            Log.i(TAG, "ask ${a.id.take(8)} ${if (allow) "allow" else "deny"} -> $r")
+            if (note != null) ui.post { askNotice = note; renderAsks() }
+        }
     }
 
     // -------------------------------------------------------------- session
@@ -327,6 +424,7 @@ class ConsoleActivity : AppCompatActivity(), SurfaceHolder.Callback {
                     } else {
                         sessionNode = node
                         session = s
+                        applyFrame(FrameInfo.parse(s.frameJson()))
                         Log.i(TAG, "session ${s.id()} path ${s.path()}")
                         if (hello != null) toolbar.findViewById<View>(R.id.sessions).visibility = View.VISIBLE
                         setupFiles()
@@ -385,13 +483,14 @@ class ConsoleActivity : AppCompatActivity(), SurfaceHolder.Callback {
     }
 
     private val listener = object : ConsoleListener {
-        override fun onConnected() { ui.post { msg.text = ""; msg.visibility = View.GONE } }
-        override fun onVideo(accessUnit: ByteArray) { decoder?.feed(accessUnit) }
+        override fun onConnected() { ui.post { if (!pictureHidden()) { msg.text = ""; msg.visibility = View.GONE } } }
+        override fun onVideo(accessUnit: ByteArray) { if (!frameInfo.hidePicture) decoder?.feed(accessUnit) }
         override fun onAudio(packet: ByteArray) { audio?.feed(packet) }
         override fun onCtl(json: String) {
             val m = try { JSONObject(json) } catch (_: Exception) { return }
             when (m.optString("t")) {
                 "hello" -> ui.post { onHello(m, json) }
+                "asks" -> ui.post { renderAsks() }
                 // the guest's node failed or the guest moved: the core
                 // re-establishes the session on its new node by itself
                 "reconnecting" -> ui.post {
@@ -406,6 +505,7 @@ class ConsoleActivity : AppCompatActivity(), SurfaceHolder.Callback {
             if (m.has("x") && m.has("y")) touch?.setGuestCursor(m.optDouble("x"), m.optDouble("y"))
         }
         override fun onClip(text: String) {
+            if (frameInfo.hidePicture) return
             ui.post {
                 (getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("guest", text))
             }
@@ -553,6 +653,7 @@ class ConsoleActivity : AppCompatActivity(), SurfaceHolder.Callback {
     }
 
     private fun onScreenTouch(e: MotionEvent): Boolean {
+        if (pictureHidden()) return true
         if (e.getToolType(0) == MotionEvent.TOOL_TYPE_MOUSE) return onMouse(e)
         val t = touch ?: return true
         val i = e.actionIndex
@@ -768,7 +869,7 @@ class ConsoleActivity : AppCompatActivity(), SurfaceHolder.Callback {
     }
 
     private fun pasteToGuest() {
-        if (hello?.optBoolean("input", true) != true || closed) return
+        if (hello?.optBoolean("input", true) != true || closed || pictureHidden()) return
         val c = (getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).primaryClip ?: return
         val t = c.getItemAt(0)?.coerceToText(this)?.toString() ?: return
         if (hello?.optBoolean("clipboard") == true) session?.clipboard(t) else typeText(t)
@@ -1074,6 +1175,8 @@ class ConsoleActivity : AppCompatActivity(), SurfaceHolder.Callback {
                         val digest = java.security.MessageDigest.getInstance("SHA-256").digest(text.toByteArray())
                         Log.i(TAG, "clipboard sha256=${digest.joinToString("") { "%02x".format(it) }}")
                     }
+                    // the app's clipboard path of a session with the guest tools (policy "ask" on the node), without a guest agent
+                    "clip-send" -> session?.clipboard(i.getStringExtra("text") ?: return)
                     "upload" -> {
                         val f = File(filesRoot(), "seed/" + (i.getStringExtra("name") ?: return))
                         if (f.isFile) { Log.i(TAG, "hook upload ${f.name} into '${files.path}'"); uploadUris(listOf(fileUri(f))) }
@@ -1094,7 +1197,7 @@ class ConsoleActivity : AppCompatActivity(), SurfaceHolder.Callback {
             Log.i(TAG, "stats frames=${d?.received?.get() ?: 0} decoded=${d?.decoded?.get() ?: 0} dropped=${d?.dropped?.get() ?: 0} restarts=${d?.restarts?.get() ?: 0} " +
                 "size=${guestW}x$guestH codec=${d?.codecName ?: ""} typed=$typed gestures=$gestures vpad=${vpad.sent} " +
                 "latency_n=${l.size} latency_median_ms=${"%.1f".format(med)} saver=$limitsSent vpadA=${vpad.centerOf(0)?.let { c -> val at = IntArray(2); vpad.getLocationOnScreen(at); "${c.first + at[0]},${c.second + at[1]}" } ?: ""} " +
-                "view=${screenBox.width}x${screenBox.height} trackpad=${touch?.trackpad()}")
+                "view=${screenBox.width}x${screenBox.height} trackpad=${touch?.trackpad()} picture=${if (frameInfo.hidePicture) "hidden" else "shown"}")
             ui.postDelayed(this, 2000)
         }
     }
@@ -1116,6 +1219,9 @@ class ConsoleActivity : AppCompatActivity(), SurfaceHolder.Callback {
         private const val PROBE_GIVE_UP_MS = 2000.0
 
         private const val TAG = "HorcruxConsole"
+        /** label bar height and frame width in dp */
+        private const val BAR_DP = 32
+        private const val BORDER_DP = 6
         private const val FILES_DIR = "hxfiles"
     }
 }

@@ -9,7 +9,7 @@
 use horcrux_console_client::files::FileCmd;
 use horcrux_console_client::session::{FromSession, ToSession};
 use horcrux_console_client::touch::{Action, Mode, TouchModel, TouchSettings};
-use horcrux_console_client::{addr, keys, link, net, pad, session, Options};
+use horcrux_console_client::{addr, ask, frame, keys, link, net, pad, session, Options};
 use serde_json::{json, Value};
 use std::sync::{Arc, Mutex};
 
@@ -345,6 +345,21 @@ impl Node {
             .map_err(failed)
     }
 
+    /// The user's click on a question of the node: `sent:<result>`, `only-owner` (403: only the owner of the domain may answer; the
+    /// request stays a no) or `failed:<why>`.
+    pub fn answer_ask(&self, vm: String, id: String, allow: bool) -> String {
+        match self.rt.block_on(ask::answer(&self.api, &vm, &id, allow)) {
+            ask::Answer::Sent(r) => format!("sent:{r}"),
+            ask::Answer::OnlyOwner => "only-owner".into(),
+            ask::Answer::Failed(e) => format!("failed:{e}"),
+        }
+    }
+
+    /// The text the app shows after `only-owner`.
+    pub fn only_owner_text(&self) -> String {
+        ask::ONLY_OWNER.into()
+    }
+
     /// Open a console session that only watches (no input, microphone or
     /// USB), even when the user may send input; otherwise like [`Node::open`].
     pub fn open_view_only(
@@ -405,6 +420,9 @@ impl Node {
             })
             .map_err(failed)?;
         let from = st.from;
+        let frame = st.frame;
+        let asks: Arc<Mutex<ask::AskQueue>> = Arc::default();
+        let asks_in = asks.clone();
         std::thread::Builder::new()
             .name("horcrux-console-events".into())
             .spawn(move || {
@@ -412,6 +430,17 @@ impl Node {
                     match m {
                         FromSession::Frame(au, _) => listener.on_video(au),
                         FromSession::Audio(p, _) => listener.on_audio(p),
+                        // The node's questions are validated and kept by the core's queue (never by the app); the app is told
+                        // `{"t":"asks"}` and reads them with `Session.asks_json()`. A malformed or surplus question is not shown.
+                        FromSession::Ctl(v) if v["t"] == "ask" => {
+                            let kept = asks_in
+                                .lock()
+                                .map(|mut q| q.push(&v, std::time::Instant::now()))
+                                .unwrap_or(false);
+                            if kept {
+                                listener.on_ctl(json!({"t": "asks"}).to_string());
+                            }
+                        }
                         FromSession::Ctl(v) => listener.on_ctl(v.to_string()),
                         FromSession::Cursor(v) => listener.on_cursor(v.to_string()),
                         FromSession::Clip(v) => {
@@ -436,6 +465,8 @@ impl Node {
             to: st.to,
             id: st.session,
             path: st.path.to_string(),
+            frame,
+            asks,
         }))
     }
 }
@@ -468,10 +499,41 @@ pub struct Session {
     to: tokio::sync::mpsc::UnboundedSender<ToSession>,
     id: String,
     path: String,
+    frame: frame::Frame,
+    asks: Arc<Mutex<ask::AskQueue>>,
+}
+
+/// The queue as the app shows it. The sentence is built by the core from the node's own fields; the preview is plain text for its own box.
+fn asks_to_json(q: &ask::AskQueue, who: &str, now: std::time::Instant) -> Value {
+    Value::Array(
+        q.items()
+            .iter()
+            .map(|a| {
+                json!({
+                    "id": a.id,
+                    "sentence": a.sentence(who),
+                    "dir": if a.dir == ask::Dir::In { "in" } else { "out" },
+                    "kind": if a.kind == ask::Kind::File { "file" } else { "clipboard" },
+                    "summary": a.summary,
+                    "preview": a.preview,
+                    "remaining_secs": ask::TTL.saturating_sub(now.saturating_duration_since(a.at)).as_secs(),
+                })
+            })
+            .collect(),
+    )
+}
+
+/// While the picture is hidden (the node's record is missing or wrong) nothing that acts on the guest is sent: the user cannot see it.
+fn allowed_when_hidden(m: &ToSession) -> bool {
+    matches!(m, ToSession::Bye | ToSession::Keyframe)
+        || matches!(m, ToSession::Ctl(v) if matches!(v["t"].as_str(), Some("display" | "quality" | "limits" | "bye")))
 }
 
 impl Session {
     fn send(&self, m: ToSession) {
+        if self.frame.hides_picture() && !allowed_when_hidden(&m) {
+            return;
+        }
         let _ = self.to.send(m);
     }
 }
@@ -514,6 +576,28 @@ impl Session {
     /// `direct`, `direct+relay` or `relay`.
     pub fn path(&self) -> String {
         self.path.clone()
+    }
+
+    /// What to draw around the picture (JSON from the core's `Frame::to_json`): `draws`, `text`, `colour` (the colour's name), `name`,
+    /// `bg`/`fg` (`#rrggbb` from the fixed palette), `hide_picture`, `line`. The app draws the bar and the border; the guest cannot.
+    pub fn frame_json(&self) -> String {
+        self.frame.to_json().to_string()
+    }
+
+    /// The node's open questions (JSON array of `{id, sentence_who_less, dir, kind, summary, preview, remaining_secs}`), oldest first;
+    /// expired ones are gone. `who` is the label the app shows ("WORK (work)"), put in the sentence by the core.
+    pub fn asks_json(&self, who: String) -> String {
+        let now = std::time::Instant::now();
+        let Ok(mut q) = self.asks.lock() else {
+            return "[]".into();
+        };
+        q.expire(now);
+        asks_to_json(&q, &who, now).to_string()
+    }
+
+    /// The user answered the first question with this id (it leaves the queue). Returns false for an unknown id.
+    pub fn ask_done(&self, id: String) -> bool {
+        self.asks.lock().map(|mut q| q.remove(&id)).unwrap_or(false)
     }
 
     /// A key by W3C code (`KeyA`, `Enter`, `ShiftLeft`, ...).
@@ -801,6 +885,53 @@ pub fn core_version() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_app_sees_only_well_formed_questions_and_nothing_acts_on_a_hidden_picture() {
+        let mut q = ask::AskQueue::default();
+        let now = std::time::Instant::now();
+        assert!(q.push(&json!({"t":"ask","id":"0123456789abcdef","dir":"in","kind":"clipboard","summary":"text, 3 characters","preview":"abc"}), now));
+        assert!(!q.push(&json!({"t":"ask","id":"../x","dir":"in"}), now));
+        let v = asks_to_json(&q, "WORK (work)", now);
+        assert_eq!(v.as_array().unwrap().len(), 1);
+        assert_eq!(
+            v[0]["sentence"],
+            "WORK (work) would like to paste text from your clipboard? text, 3 characters"
+        );
+        assert!(q.remove("0123456789abcdef") && !q.remove("0123456789abcdef"));
+        for m in [
+            ToSession::Key("KeyA".into(), true),
+            ToSession::Motion(1, 1, 1),
+            ToSession::Button(0, true),
+            ToSession::Clip("x".into()),
+            ToSession::Ctl(json!({"t":"resize"})),
+        ] {
+            assert!(!allowed_when_hidden(&m));
+        }
+        assert!(allowed_when_hidden(&ToSession::Bye));
+    }
+
+    #[test]
+    fn frame_json_has_the_text_the_colour_name_and_the_hide_rule() {
+        let f = frame::Frame::parse(
+            &json!({"mode":"domain","trust":"blue","text":"WORK","name":"work","verified":true}),
+        );
+        let j = f.to_json();
+        assert_eq!(
+            (
+                j["text"].as_str(),
+                j["colour"].as_str(),
+                j["bg"].as_str(),
+                j["hide_picture"].as_bool()
+            ),
+            (Some("WORK"), Some("blue"), Some("#1565c0"), Some(false))
+        );
+        assert_eq!(frame::Frame::NoDomain.to_json()["text"], "NO DOMAIN LABEL");
+        assert_eq!(
+            frame::Frame::Missing("x".into()).to_json()["hide_picture"],
+            true
+        );
+    }
 
     #[test]
     fn links_and_pads_cross_the_boundary() {
