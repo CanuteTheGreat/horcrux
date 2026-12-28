@@ -86,5 +86,18 @@ class PhoneUnavailable(unittest.TestCase):
         self.assertEqual(statuses[0][1], "pending")
 
 
+class Drivers(unittest.TestCase):
+    """Every `L.<name>` a driver module uses must exist in lane.py (a helper lost in a refactor ended every Horcrux run inconclusive)."""
+
+    def test_driver_references_exist(self):
+        import re
+        d = tempfile.mkdtemp()
+        lane = load(d, "/bin/true")
+        for app in lane.APPS:
+            src = open(os.path.join(HERE, lane.APPS[app]["driver"] + ".py")).read()
+            for name in set(re.findall(r"\bL\.([A-Za-z_][A-Za-z_0-9]*)", src)):
+                self.assertTrue(hasattr(lane, name), f"{app}: driver uses lane.{name}, which does not exist")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -410,6 +410,22 @@ class Phone:
         return not diffs, diffs
 
 
+def lan_ip_for(ip):
+    """The address of this host on the network that reaches the phone."""
+    if LAN_IP:
+        return LAN_IP
+    r = subprocess.run(["ip", "-4", "route", "get", ip], capture_output=True, text=True)
+    m = re.search(r"\bsrc (\d+\.\d+\.\d+\.\d+)", r.stdout)
+    if not m:
+        raise RuntimeError(f"no route from this host to the phone ({ip}): {r.stdout.strip()[:100]}")
+    return m.group(1)
+
+
+def phone_ip(phone):
+    m = re.search(r"inet (\d+\.\d+\.\d+\.\d+)/", phone.adb("shell", "ip", "-4", "addr", "show", "wlan0"))
+    return m.group(1) if m else None
+
+
 def run_scenario(name, cmd, env, outdir, timeout, fail_rcs=()):
     os.makedirs(outdir, exist_ok=True)
     logp = f"{outdir}/{name}.log"
