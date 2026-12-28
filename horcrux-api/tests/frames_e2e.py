@@ -319,9 +319,17 @@ with sync_playwright() as p:
     check(page.locator("#ask").is_hidden(), "ask: the box closes after the answer")
     page.evaluate("window.hxc.ctlMsg({t:'ask', id:'aaaaaaaaaaaaaaaa', dir:'in', kind:'file', summary:'upload a file into this domain, 10 bytes', preview:'a.txt'})")
     time.sleep(0.2)
+    # the focus is NOT on the box: the page moves it to the picture when the media connects (a late connect under load did this to
+    # run 66263), and a click on the picture does too. Escape must still be a no, and must not reach the guest.
+    page.evaluate("document.querySelector('video').focus()")
     page.keyboard.press("Escape")
     time.sleep(0.4)
     check(json.loads(asks[-1]["body"]) == {"answer": "deny"} and asks[-1]["url"].endswith("aaaaaaaaaaaaaaaa"), "ask: Escape is a no")
+    check(page.locator("#ask").is_hidden(), "ask: Escape with the focus on the picture closes the question")
+    n_ans = len(asks)
+    page.keyboard.press("Escape")
+    time.sleep(0.3)
+    check(len(asks) == n_ans, "ask: Escape with no question open answers nothing")
     # a flood of questions: at most four wait, the rest is dropped
     page.evaluate("for (let i = 0; i < 5000; i++) window.hxc.ctlMsg({t:'ask', id:(0x10000000+i).toString(16)+'0000000000000000', dir:'out', kind:'clipboard', summary:'x'.repeat(100000), preview:'y'.repeat(100000)})")
     n = page.evaluate("window.hxc.asks.length")
