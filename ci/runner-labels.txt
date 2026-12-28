@@ -1,0 +1,22 @@
+# Labels some Forgejo runner carries. GENERATED: FORGEJO_TOKEN=... ci/check-runs-on-labels.py --refresh (instance runner list)
+# ci/check-runs-on-labels.py fails a workflow whose runs-on label is not here (it would wait forever).
+arm64
+arm64-light
+binhost-x86_64
+ci-critical
+colo-light-x86_64
+colo-x86_64
+embedded-mips-arm64
+hwsim-x86_64
+kvm-x86_64
+linux-any
+linux-cross-x86_64
+mutation-any
+mutation-x86_64
+nightly-arm64
+nightly-x86_64
+perf-x86_64
+macos-aarch64  # gated: runner is often offline (owner machine / cloud lane), kept by hand
+macos-arm64  # gated: runner is often offline (owner machine / cloud lane), kept by hand
+macos-xcode-arm64  # gated: runner is often offline (owner machine / cloud lane), kept by hand
+windows-x86_64  # gated: runner is often offline (owner machine / cloud lane), kept by hand
