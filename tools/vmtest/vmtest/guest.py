@@ -11,6 +11,7 @@ from __future__ import annotations
 import base64
 import shlex
 import subprocess
+import time
 import uuid
 
 # Detection runs in the guest: /run/systemd/system exists only while systemd is PID 1.
@@ -105,15 +106,24 @@ class SshChannel:
 
     def _base(self):
         a = ["ssh", "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null", "-o", "LogLevel=ERROR",
-             "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "-o", "ServerAliveInterval=5", "-o", "ServerAliveCountMax=3",
+             "-o", "BatchMode=yes", "-o", "ConnectTimeout=30", "-o", "ServerAliveInterval=5", "-o", "ServerAliveCountMax=3",
              "-p", str(self.port)]
         if self.key:
             a += ["-i", self.key, "-o", "IdentitiesOnly=yes"]
         return a + [f"{self.user}@{self.host}"]
 
     def run(self, cmd: str, timeout: float = 60):
-        try:
-            r = subprocess.run(self._base() + ["sh", "-c", shlex.quote(cmd)], capture_output=True, text=True, timeout=timeout)
-        except subprocess.TimeoutExpired as e:
-            return 124, f"timeout after {timeout}s\n{(e.stdout or b'').decode(errors='replace') if isinstance(e.stdout, bytes) else (e.stdout or '')}"
+        # A busy nested guest sometimes drops a session without a word (rc 255, no output). Commands run through here are
+        # idempotent in every scenario, so repeat up to 3 times before reporting; the last failure gets a verbose retry.
+        for attempt in range(3):
+            try:
+                r = subprocess.run(self._base() + ["sh", "-c", shlex.quote(cmd)], capture_output=True, text=True, timeout=timeout)
+            except subprocess.TimeoutExpired as e:
+                return 124, f"timeout after {timeout}s\n{(e.stdout or b'').decode(errors='replace') if isinstance(e.stdout, bytes) else (e.stdout or '')}"
+            if r.returncode != 255 or (r.stdout + r.stderr).strip():
+                break
+            time.sleep(5)
+        if r.returncode == 255 and not (r.stdout + r.stderr).strip():
+            v = subprocess.run(self._base()[:1] + ["-vv"] + self._base()[1:] + ["true"], capture_output=True, text=True, timeout=60)
+            return 255, "ssh failed silently 3 times; verbose retry rc=%d:\n%s" % (v.returncode, (v.stdout + v.stderr)[-1200:])
         return r.returncode, r.stdout + r.stderr   # rc 255 = ssh itself failed (guest not reachable)
