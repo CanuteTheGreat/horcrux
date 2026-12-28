@@ -78,7 +78,7 @@ pub fn peer_uid(s: &UnixStream) -> Option<u32> {
 }
 
 pub fn handle(mut s: UnixStream, ctx: &Ctx) {
-    let _ = s.set_write_timeout(Some(FRAME_TIMEOUT));
+    let _ = s.set_write_timeout(Some(ctx.frame_timeout));
     if ctx.enforce {
         match peer_uid(&s) {
             Some(u) if ctx.policy.callers.contains(&u) => {}
@@ -98,7 +98,7 @@ pub fn handle(mut s: UnixStream, ctx: &Ctx) {
             Ok(true) => {}
             _ => return,
         }
-        let _ = s.set_read_timeout(Some(FRAME_TIMEOUT));
+        let _ = s.set_read_timeout(Some(ctx.frame_timeout));
         // the whole frame has FRAME_TIMEOUT per read; a trickle cannot extend it past MAX_FRAME bytes
         match proto::read_frame(&mut s) {
             Ok(Some(req)) => {
