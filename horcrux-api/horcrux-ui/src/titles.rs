@@ -149,6 +149,7 @@ fn exact(path: &str) -> Option<&'static str> {
         "/nas/groups" => "NAS Groups",
         "/nas/pools" => "NAS Pools",
         "/nas/services" => "NAS Services",
+        "/nas/protection" => "NAS Snapshots & Replication",
         "/nas/scheduler" => "NAS Scheduler",
         "/nas/directory" => "Directory Services",
         "/nas/iscsi" => "iSCSI Targets",
