@@ -88,7 +88,7 @@ jobs:
       - name: Verdict (every check, the frame ones named)
         if: always()
         run: |
-          python3 - $OUT/frames/*/result.json <<'PY'
+          python3 - $(find $OUT/frames -name result.json) <<'PY'
           import json, sys
           bad = 0
           for f in sys.argv[1:]:
