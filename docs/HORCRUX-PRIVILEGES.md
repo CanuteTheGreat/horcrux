@@ -60,7 +60,7 @@ resources, or make the helper run a program of its choosing.
 | # | family | operations (typed) | status |
 |---|---|---|---|
 | 1 | **VM start** | `vm_launch`, `vm_stop`, `vm_release`, `vm_forget`, `vm_grant`, `vm_grant_via_socket`, `vm_grant_usb`, `tap_create`, `tap_remove_all` | built |
-| 2 | **Network** | `link_*`/`bridge_*` (bridges, ports, VLAN filtering, state, VLAN links), `route_default_set`, `nft` in tables Horcrux owns | built, with the gaps listed in "Family 2 in detail" |
+| 2 | **Network** | `link_*`/`bridge_*` (bridges, ports, VLAN filtering, state, VLAN links), `route_default_set`, `nft` in tables Horcrux owns, `nft_ruleset` (a whole ruleset of a strict shape), `module_load` (a module of the policy's list) | built, with the gaps listed in "Family 2 in detail" |
 | 3 | **Storage** | image create/resize/convert/snapshot/delete below the storage roots, ZFS/LVM/Btrfs verbs on dataset names that match a pool allow list, mounts below `/mnt/horcrux`, NFS/iSCSI/Ceph client attach | not started |
 | 4 | **Services** | start/stop/restart of a fixed list of units, host time and hostname, package-update trigger, kernel module load from a list, firewall of the host itself | not started |
 | 5 | **Containers and NAS** | container runtime calls with the runtime's socket kept root-only (a docker group membership is root), Samba/NFS/targetcli exports on dataset paths | not started |
@@ -96,7 +96,7 @@ match the policy (`horcrux*`), statements are typed (`add table`, `add chain`, `
 character class that has no statement separator, `delete rule handle`, `flush table`), never a free `nft` argument list; the host's
 own tables and other products' tables (names not on the list) are refused.
 
-**Not converted yet (still counted by the ratchet as network calls):** VXLAN links, Open vSwitch, CNI, host route handling in `host.rs` other than the default route, `policy_nft` and the zone code that load whole rulesets with `nft -f -`, macvtap and the rx-filter calls of the VM start path. A whole-ruleset `-f` load is a free-form script; it needs a typed ruleset operation before it can go through the helper, so it stays root-side until then.
+**Not converted yet (still counted by the ratchet as network calls):** VXLAN links, Open vSwitch, CNI, host route handling in `host.rs` other than the default route, other callers that load whole rulesets with `nft -f -` (the inter-domain policy store and its `vhost_vsock` load are converted, see below), macvtap and the rx-filter calls of the VM start path. A whole-ruleset `-f` load is a script, so it goes through one typed operation, `nft_ruleset`, whose script must have a strict top level: only `table F T`, `delete table F T` and `table F T { ... }` blocks (the block ends with a line that is exactly `}`, so `} table x {` is refused), every table on the policy's `nft_tables` list (default `horcrux`, `horcrux_*`, `hx_policy`), no `include`, `$`, backslash, backtick or control character, at most 40 KiB (the frame limit is 64 KiB). The inter-domain policy store (`horcrux-policy`) uses it for check, apply and remove and `list table` for its generation stamp. `module_load` loads only modules of the policy's `modules` list (default `vhost_vsock`, `vhost_net`, `tun`); the API's `vhost_vsock` load uses it. Limit: a ruleset in an allowed table can still be a bad ruleset for that table; the helper bounds *which* tables, not what rules they hold.
 
 ## What stays root at the end, and why
 
