@@ -56,14 +56,14 @@ jobs:
         run: |
           export DEBIAN_FRONTEND=noninteractive
           sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends qemu-system-x86 qemu-utils ovmf python3 curl ca-certificates openssh-client e2fsprogs openssl rsync build-essential clang libvirt-dev libpam0g-dev >/dev/null
+          sudo apt-get install -y -qq --no-install-recommends qemu-system-x86 qemu-utils ovmf python3 curl ca-certificates openssh-client e2fsprogs openssl rsync build-essential clang libvirt-dev libpam0g-dev musl-tools >/dev/null
           ls -l /dev/kvm
       - name: Install Rust toolchain
         if: ${{ github.event.inputs.only == '' || github.event.inputs.only == matrix.name }}
-        run: bash ci/install-rust.sh
+        run: bash ci/install-rust.sh x86_64-unknown-linux-musl
       - name: Build the horcrux CLI of this branch (it carries `horcrux svcvm`)
         if: ${{ github.event.inputs.only == '' || github.event.inputs.only == matrix.name }}
-        run: cargo build -p horcrux-cli
+        run: cargo build --locked -p horcrux-cli --release --target x86_64-unknown-linux-musl   # static: runs on any guest, whatever its glibc
       - name: Fetch the image
         if: ${{ github.event.inputs.only == '' || github.event.inputs.only == matrix.name }}
         run: |
@@ -71,7 +71,7 @@ jobs:
           if [ -n '${{ matrix.sha }}' ]; then echo '${{ matrix.sha }}  /tmp/image.iso' | sha256sum -c - || { echo "::error::image sha256 mismatch"; exit 1; }; fi
       - name: Install, update, add the svcvm package files, prove nothing changed
         if: ${{ github.event.inputs.only == '' || github.event.inputs.only == matrix.name }}
-        run: cd tools/vmtest && python3 -u -m vmtest run scenarios/occlumency_svcvm_migrated.py --arg iso=/tmp/image.iso --arg fs=${{ matrix.fs }} --arg bin="$GITHUB_WORKSPACE/target/debug/horcrux" --arg cpus=4 --arg mem=5120 --arg disk=80G --out $OUT/${{ matrix.name }}
+        run: cd tools/vmtest && python3 -u -m vmtest run scenarios/occlumency_svcvm_migrated.py --arg iso=/tmp/image.iso --arg fs=${{ matrix.fs }} --arg bin="$GITHUB_WORKSPACE/target/x86_64-unknown-linux-musl/release/horcrux" --arg cpus=4 --arg mem=5120 --arg disk=80G --out $OUT/${{ matrix.name }}
       - name: Evidence (always)
         if: always()
         run: |
