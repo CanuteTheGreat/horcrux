@@ -3,6 +3,21 @@ use horcrux_common::Result;
 use sqlx::SqlitePool;
 
 pub async fn run_migrations(pool: &SqlitePool) -> Result<()> {
+    run_migrations_until(pool, None).await
+}
+
+/// The migration runner's state: the pool, and (tests only) the name of the
+/// first migration NOT to run, which builds the database of an older release.
+struct Runner<'a> {
+    pool: &'a SqlitePool,
+    stop_before: Option<&'a str>,
+}
+
+/// Run the migrations; with `stop_before` only those before the named one
+/// (the database as an older release left it).
+pub async fn run_migrations_until(pool: &SqlitePool, stop_before: Option<&str>) -> Result<()> {
+    let runner = Runner { pool, stop_before };
+    let pool = &runner;
     // Create migrations table
     sqlx::query(
         "CREATE TABLE IF NOT EXISTS migrations (
@@ -11,7 +26,7 @@ pub async fn run_migrations(pool: &SqlitePool) -> Result<()> {
             executed_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         )",
     )
-    .execute(pool)
+    .execute(pool.pool)
     .await
     .map_err(|e| {
         horcrux_common::Error::System(format!("Failed to create migrations table: {}", e))
@@ -228,11 +243,36 @@ pub async fn run_migrations(pool: &SqlitePool) -> Result<()> {
     )
     .await?;
 
+    // NAS snapshot policies and replication tasks: the handlers selected
+    // columns that 015/016 never created (dataset, target_host, ...), so
+    // nothing could be created or listed. These add what the finished feature
+    // needs and its last result; additive, so existing databases keep their
+    // rows and a release before this one still runs on a database after it.
+    #[cfg(feature = "nas")]
+    run_migration(
+        pool,
+        "032_nas_snapshot_policy_run_state",
+        MIGRATION_032_NAS_SNAPSHOT_POLICY_RUN_STATE,
+    )
+    .await?;
+    #[cfg(feature = "nas")]
+    run_migration(
+        pool,
+        "033_nas_replication_run_state",
+        MIGRATION_033_NAS_REPLICATION_RUN_STATE,
+    )
+    .await?;
+
     Ok(())
 }
 
-async fn run_migration(pool: &SqlitePool, name: &str, sql: &str) -> Result<()> {
+async fn run_migration(runner: &Runner<'_>, name: &str, sql: &str) -> Result<()> {
     use sqlx::Row;
+
+    if runner.stop_before == Some(name) || runner.stop_before.is_some_and(|stop| stop < name) {
+        return Ok(());
+    }
+    let pool = runner.pool;
 
     // Check if migration already ran
     let row = sqlx::query("SELECT COUNT(*) as count FROM migrations WHERE name = ?")
@@ -249,18 +289,27 @@ async fn run_migration(pool: &SqlitePool, name: &str, sql: &str) -> Result<()> {
 
     tracing::info!("Running migration: {}", name);
 
-    // Run migration
+    // One transaction: a crash between the statements of a migration (or
+    // before it is recorded) must not leave half of it behind, because the
+    // next start would run it again and fail on "duplicate column".
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|e| horcrux_common::Error::System(format!("Migration {} failed: {}", name, e)))?;
     sqlx::query(sql)
-        .execute(pool)
+        .execute(&mut *tx)
         .await
         .map_err(|e| horcrux_common::Error::System(format!("Migration {} failed: {}", name, e)))?;
 
     // Record migration
     sqlx::query("INSERT INTO migrations (name) VALUES (?)")
         .bind(name)
-        .execute(pool)
+        .execute(&mut *tx)
         .await
         .map_err(|e| horcrux_common::Error::System(format!("Failed to record migration: {}", e)))?;
+    tx.commit()
+        .await
+        .map_err(|e| horcrux_common::Error::System(format!("Migration {} failed: {}", name, e)))?;
 
     tracing::info!("Migration {} completed", name);
 
@@ -1295,3 +1344,115 @@ CREATE TABLE settings_history (
 );
 CREATE INDEX idx_settings_history_key ON settings_history(key, id);
 "#;
+
+// 015 made the table; the retention steps other than "keep_count" (an upper
+// bound, 0 = off) are keep_hourly (new), keep_days (= daily), keep_weeks and
+// keep_months. `prefix` names the snapshots the policy makes (<prefix>-<date>-<time>)
+// and is the only thing its retention touches. last_* is what the page shows.
+#[cfg(feature = "nas")]
+const MIGRATION_032_NAS_SNAPSHOT_POLICY_RUN_STATE: &str = "
+ALTER TABLE nas_snapshot_policies ADD COLUMN keep_hourly INTEGER;
+ALTER TABLE nas_snapshot_policies ADD COLUMN prefix TEXT NOT NULL DEFAULT 'hxauto';
+ALTER TABLE nas_snapshot_policies ADD COLUMN last_message TEXT;
+ALTER TABLE nas_snapshot_policies ADD COLUMN last_created INTEGER;
+ALTER TABLE nas_snapshot_policies ADD COLUMN last_pruned INTEGER;
+ALTER TABLE nas_snapshot_policies ADD COLUMN last_duration_ms INTEGER;
+";
+
+// dest_host NULL = this node (a second pool); the ssh user and the last
+// message are new. A history row now records how the run was started.
+#[cfg(feature = "nas")]
+const MIGRATION_033_NAS_REPLICATION_RUN_STATE: &str = "
+ALTER TABLE nas_replication_tasks ADD COLUMN ssh_user TEXT NOT NULL DEFAULT 'root';
+ALTER TABLE nas_replication_tasks ADD COLUMN last_message TEXT;
+ALTER TABLE nas_replication_history ADD COLUMN trigger_kind TEXT NOT NULL DEFAULT 'manual';
+";
+
+#[cfg(all(test, feature = "nas"))]
+mod tests {
+    use super::*;
+    use sqlx::sqlite::SqlitePoolOptions;
+
+    async fn mem() -> SqlitePool {
+        SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap()
+    }
+
+    const FIRST_NEW: &str = "032_nas_snapshot_policy_run_state";
+
+    /// Update path, old database -> new release: rows written by the old schema survive,
+    /// the new columns have their defaults, and the statements of the finished feature work.
+    #[tokio::test]
+    async fn old_database_is_updated_in_place() {
+        let pool = mem().await;
+        run_migrations_until(&pool, Some(FIRST_NEW)).await.unwrap();
+        sqlx::query("INSERT INTO nas_snapshot_policies (id, name, target_pattern, schedule, created_at, updated_at) VALUES ('p', 'old', 'tank/a', '0 * * * *', 1, 1)")
+            .execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO nas_replication_tasks (id, name, source_dataset, dest_dataset, created_at, updated_at) VALUES ('t', 'old', 'tank/a', 'b/a', 1, 1)")
+            .execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO nas_replication_history (task_id, started_at, status) VALUES ('t', 1, 'success')")
+            .execute(&pool).await.unwrap();
+        run_migrations(&pool).await.unwrap();
+        let (prefix, keep_count): (String, i64) =
+            sqlx::query_as("SELECT prefix, keep_count FROM nas_snapshot_policies WHERE id = 'p'")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!((prefix.as_str(), keep_count), ("hxauto", 10));
+        let (user, trig): (String, String) = sqlx::query_as(
+            "SELECT t.ssh_user, h.trigger_kind FROM nas_replication_tasks t JOIN nas_replication_history h ON h.task_id = t.id",
+        )
+        .fetch_one(&pool).await.unwrap();
+        assert_eq!((user.as_str(), trig.as_str()), ("root", "manual"));
+        // and running it again changes nothing
+        run_migrations(&pool).await.unwrap();
+    }
+
+    /// Update path, new database -> the release before (a rollback): that release runs migrations up to
+    /// 031 and ignores the names it does not know, and the rows it can write are still accepted.
+    #[tokio::test]
+    async fn new_database_still_serves_the_release_before() {
+        let pool = mem().await;
+        run_migrations(&pool).await.unwrap();
+        // the old release's runner: everything before 032 is recorded, so it applies nothing, and an
+        // unknown recorded name is simply never looked at
+        run_migrations_until(&pool, Some(FIRST_NEW)).await.unwrap();
+        // an insert with only the columns the old schema had (NOT NULL ones given, the rest defaulted)
+        sqlx::query("INSERT INTO nas_snapshot_policies (id, name, target_pattern, schedule, created_at, updated_at) VALUES ('p', 'x', 'tank/a', '0 * * * *', 1, 1)")
+            .execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO nas_replication_tasks (id, name, source_dataset, dest_dataset, created_at, updated_at) VALUES ('t', 'x', 'tank/a', 'b/a', 1, 1)")
+            .execute(&pool).await.unwrap();
+    }
+
+    /// A migration is one transaction: one that fails leaves nothing behind and is not recorded.
+    #[tokio::test]
+    async fn failed_migration_leaves_nothing_behind() {
+        let pool = mem().await;
+        run_migrations_until(&pool, Some(FIRST_NEW)).await.unwrap();
+        let runner = Runner {
+            pool: &pool,
+            stop_before: None,
+        };
+        let r = run_migration(
+            &runner,
+            "999_test_half_applied",
+            "ALTER TABLE nas_snapshot_policies ADD COLUMN half_done INTEGER; SELECT * FROM table_that_is_not_there;",
+        )
+        .await;
+        assert!(r.is_err());
+        assert!(sqlx::query("SELECT half_done FROM nas_snapshot_policies")
+            .fetch_all(&pool)
+            .await
+            .is_err());
+        let n: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM migrations WHERE name = '999_test_half_applied'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(n, 0);
+    }
+}

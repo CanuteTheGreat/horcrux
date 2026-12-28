@@ -40,6 +40,8 @@ mod mdev_tests;
 mod metric_servers_tests;
 mod metrics_history_tests;
 mod migration_tests;
+#[cfg(feature = "nas")]
+mod nas_automation_tests;
 mod nightly_stress_tests;
 #[cfg(feature = "cluster")]
 mod node_maintenance_tests;

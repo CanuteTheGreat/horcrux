@@ -25,6 +25,7 @@
 //! - `rsync-server` - Rsync daemon
 
 pub mod auth;
+pub mod auto;
 pub mod monitoring;
 pub mod scheduler;
 pub mod services;
