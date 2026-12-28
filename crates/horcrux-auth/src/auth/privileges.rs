@@ -390,6 +390,10 @@ pub fn requirement(method: &str, path: &str) -> Requirement {
             // the node's console relay (WAN access) status
             "relay" => read_write(m, P::SysAudit, P::SysModify, "/"),
             "" => need(P::SysAudit, "/"),
+            // The answer to a question the node asked the person at the screen ("may this domain's clipboard/file leave, or
+            // come in?"): what leaves is the DOMAIN's data, so only whoever may configure that domain (its owner) may let it:
+            // never somebody who merely sees or operates its screen (VM.Console and its sub-rights).
+            vm if arg(2) == "hxc" && arg(3) == "asks" => need(P::VmConfig, format!("/vms/{}", vm)),
             vm => need(P::VmConsole, format!("/vms/{}", vm)),
         },
         "migrate" => {
