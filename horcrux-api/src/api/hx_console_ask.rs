@@ -81,6 +81,7 @@ impl ApiGate {
         decide(&self.policy(), &d.name, &d.label, way, kind_of(kind))
     }
 
+    #[allow(clippy::too_many_arguments)] // one flat audit record, the call sites read as a table
     fn audit(&self, d: &Dom, dir: Dir, kind: Kind, kind_ev: &str, decision: &str, via: &str, detail: &str) {
         let (from, to) = if dir == Dir::Out { (d.name.as_str(), "desktop") } else { ("desktop", d.name.as_str()) };
         let _ = self.audit.append(kind_ev, from, to, kind.as_str(), decision, via, detail);
