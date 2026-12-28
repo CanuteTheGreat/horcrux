@@ -46,6 +46,7 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends musl-tools >/dev/null
           bash ci/install-rust.sh x86_64-unknown-linux-musl
+          export PATH="$HOME/.cargo/bin:$PATH"
           cargo build --locked -p horcrux-measured --release --target x86_64-unknown-linux-musl
           ls -l target/x86_64-unknown-linux-musl/release/horcrux-measured
       - name: Real TPM test
@@ -93,6 +94,7 @@ jobs:
           sudo apt-get install -y -qq --no-install-recommends qemu-system-x86 qemu-utils ovmf swtpm swtpm-tools python3 python3-virt-firmware curl ca-certificates openssh-client openssl rsync musl-tools >/dev/null
           ls -l /dev/kvm
           bash ci/install-rust.sh x86_64-unknown-linux-musl
+          export PATH="$HOME/.cargo/bin:$PATH"
           cargo build --locked -p horcrux-measured --release --target x86_64-unknown-linux-musl
           mkdir -p /tmp/mbin && cp target/x86_64-unknown-linux-musl/release/horcrux-measured /tmp/mbin/
       - name: Fetch the image
