@@ -39,8 +39,14 @@ pub struct PolicyFile {
     /// nftables tables the helper may change (`*` = any characters). Other products' tables are never touched.
     #[serde(default = "d_nft")]
     pub nft_tables: Vec<String>,
+    /// Kernel modules the helper may load.
+    #[serde(default = "d_modules")]
+    pub modules: Vec<String>,
 }
 
+fn d_modules() -> Vec<String> {
+    vec!["vhost_vsock".into(), "vhost_net".into(), "tun".into()]
+}
 fn d_socket() -> PathBuf {
     DEFAULT_SOCKET.into()
 }
@@ -90,7 +96,7 @@ fn d_devices() -> Vec<String> {
     .collect()
 }
 fn d_nft() -> Vec<String> {
-    vec!["horcrux".into(), "horcrux_*".into()]
+    vec!["horcrux".into(), "horcrux_*".into(), "hx_policy".into()]
 }
 fn d_qemu() -> Vec<PathBuf> {
     ["x86_64", "aarch64", "riscv64", "ppc64", "s390x", "i386"]
@@ -111,6 +117,7 @@ pub struct Policy {
     pub devices: Vec<String>,
     pub qemu_binaries: Vec<PathBuf>,
     pub nft_tables: Vec<String>,
+    pub modules: Vec<String>,
     /// uids that may connect (the API account, and root).
     pub callers: Vec<u32>,
     /// uid and gid sockets and logs handed to the API belong to.
@@ -185,6 +192,7 @@ impl Policy {
             devices: f.devices,
             qemu_binaries: f.qemu_binaries,
             nft_tables: f.nft_tables,
+            modules: f.modules,
             callers: vec![0],
             api: None,
             untrusted: vec![],

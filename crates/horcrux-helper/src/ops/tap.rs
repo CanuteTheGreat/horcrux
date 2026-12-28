@@ -15,6 +15,8 @@ pub struct TapEnv {
     pub tc: Vec<String>,
     /// argv prefix that runs `nft`
     pub nft: Vec<String>,
+    /// argv prefix that runs `modprobe`
+    pub modprobe: Vec<String>,
 }
 
 impl TapEnv {
@@ -25,6 +27,7 @@ impl TapEnv {
             bridge: vec!["bridge".into()],
             tc: vec!["tc".into()],
             nft: vec!["nft".into()],
+            modprobe: vec!["modprobe".into()],
         }
     }
 
