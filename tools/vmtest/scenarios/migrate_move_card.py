@@ -1,6 +1,6 @@
 """The network card moves to the network VM, with a way back: ONE case per run, on a REAL installed Horcrux (a disk made by migrate_cluster.py mode=base).
 
-    python3 -m vmtest run scenarios/migrate_move_card.py --arg case=good|netvm_down|wrong_vlan|no_dhcp|powercut|unconfirmed|reboot_kept
+    python3 -m vmtest run scenarios/migrate_move_card.py --arg case=good|netvm_down|wrong_vlan|no_dhcp|powercut|unconfirmed|reboot_kept|bootoff
         --arg base=BASE.qcow2 --arg key=BASE.key --arg art=DIR [--arg init=openrc|systemd] --out DIR
 
 Three machines: `hx` = the installed Horcrux (a user-mode NIC for the test's own control channel, and the CARD: an emulated e1000e on the LAN, under an
@@ -228,7 +228,7 @@ def define(args):
             return owner("horcrux-handover status")
 
         m.phase(f"case {case}")
-        if case in ("good", "reboot_kept"):
+        if case in ("good", "reboot_kept", "bootoff"):
             start_migrate()
             conf = owner_confirms()
             m.check("confirmed-through-the-network-vm", conf.endswith("confirmed"), conf)
@@ -242,6 +242,18 @@ def define(args):
                 time.sleep(5)
                 H.wait_until(lambda: owner("horcrux-handover status") == "confirmed", 900, 5, "owner back in after the reboot")
                 m.check("reboot-keeps-the-move", True, "the owner got in again through the network VM; state confirmed")
+                t0 = tr
+            if case == "bootoff":
+                # the owner, locked out of the network VM, picks the boot menu entry "handover off" (one-shot, as GRUB's next_entry does)
+                H.succeed(f"be=$(readlink -f $(command -v horcrux-be)); curl -sf {url}/be.py -o $be.new && chmod 755 $be.new && mv $be.new $be")   # this change's horcrux-be: the entry is made by it
+                H.succeed("horcrux-be grubcfg")
+                m.check("boot-menu-has-the-entry", H.execute("grep -c 'hx-handover-off' /boot/grub/grub.cfg")[1].strip() not in ("", "0"), H.execute("grep -n 'handover' /boot/grub/grub.cfg | head -3")[1])
+                H.succeed("grub-editenv $(find /boot -name grubenv | head -1) set next_entry=hx-handover-off")
+                tr = up()
+                H.execute("reboot", 10)
+                time.sleep(5)
+                H.wait_for_ssh(900)
+                m.check("booted-with-handover-off", "horcrux.handover=off" in H.succeed("cat /proc/cmdline"), H.execute("cat /proc/cmdline")[1])
                 t0 = tr
         elif case in ("netvm_down", "wrong_vlan", "unconfirmed"):
             start_migrate()
@@ -268,13 +280,29 @@ def define(args):
             H.wait_for_ssh(900)    # after a crash the harness falls back to the serial login, which an installed machine does not offer
             t0 = tcut
         # ------------------------------------------------------------------ the verdict: only the probe log counts
-        L.wait_until_succeeds("tail -4 /tmp/probe.log | grep -c ' 1$' | grep -q 4", 1500, 5)
+        if case == "wrong_vlan":
+            L.wait_until_succeeds("tail -4 /tmp/probe.log | grep -c ' 1$' | grep -q 4", 1500, 5)
+        else:
+            # the outage must have been SEEN and be over: four good rows at the end of the log are not enough (they may be the ones before it began)
+            end = time.time() + 1500
+            while True:
+                lg = L.execute("cat /tmp/probe.log", 60)[1]
+                rows = [(float(a), b == "1") for a, b in (l.split() for l in lg.splitlines() if len(l.split()) == 2)]
+                rows = [r for r in rows if r[0] >= t0]
+                if any(not r[1] for r in rows) and len(rows) >= 4 and all(r[1] for r in rows[-4:]):
+                    break
+                if time.time() > end:
+                    break
+                time.sleep(5)
         time.sleep(3)
         log = L.succeed("cat /tmp/probe.log")
         open(os.path.join(out, "probe.log"), "w").write(log)
         s = outage(log, t0)
         m.check(f"seconds-without-access-{case}", s is not None, f"{s}")
-        if case in ("good", "reboot_kept"):
+        if case == "bootoff":
+            H.wait_until(lambda: state().startswith("reverted"), 300, 3, "reverted")
+            m.check("card-back-on-the-host-driver", driver() != "vfio-pci", driver())
+        elif case in ("good", "reboot_kept"):
             m.check("the-move-stayed", state() == "confirmed", state())
         elif case != "wrong_vlan":
             H.wait_until(lambda: state().startswith("reverted"), 600, 3, "reverted")
