@@ -13,7 +13,7 @@ use reqwest::{Client, StatusCode};
 use serde_json::{json, Value};
 use std::time::Duration;
 
-fn base() -> String {
+pub(crate) fn base() -> String {
     std::env::var("HORCRUX_TEST_API").unwrap_or_else(|_| "https://localhost:8006".into())
 }
 
@@ -21,7 +21,7 @@ fn api(path: &str) -> String {
     format!("{}/api{}", base(), path)
 }
 
-fn client() -> Client {
+pub(crate) fn client() -> Client {
     Client::builder()
         .timeout(Duration::from_secs(60))
         .danger_accept_invalid_certs(true)
@@ -74,7 +74,7 @@ async fn login(c: &Client, username: &str, password: &str) -> String {
     v["ticket"].as_str().expect("ticket").to_string()
 }
 
-async fn admin(c: &Client) -> String {
+pub(crate) async fn admin(c: &Client) -> String {
     let pw = std::env::var("ADMIN_PASSWORD").unwrap_or_else(|_| "admin".into());
     login(c, "admin", &pw).await
 }
@@ -133,7 +133,7 @@ async fn make_user(
 }
 
 /// Every `.route(...)` the server registers, with its methods.
-fn registered_routes() -> Vec<(String, String)> {
+pub(crate) fn registered_routes() -> Vec<(String, String)> {
     let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     // The router and handlers: src/app/ (formerly main.rs) and src/api/.
     let mut files = vec![];

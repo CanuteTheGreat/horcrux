@@ -67,3 +67,4 @@ mod vm_pending_tests;
 mod vm_snapshot_settings_tests;
 mod vm_tasks_tests;
 mod webhook_events_tests;
+mod z_db_error_probe_tests;
