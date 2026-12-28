@@ -3228,6 +3228,7 @@ dependencies = [
  "horcrux-policy",
  "horcrux-sdn",
  "horcrux-storage",
+ "horcrux-svcvm",
  "horcrux-vm",
  "hostname",
  "http 1.5.0",
@@ -3364,6 +3365,7 @@ dependencies = [
  "horcrux-convert",
  "horcrux-netvm",
  "horcrux-policy",
+ "horcrux-svcvm",
  "indicatif",
  "libc",
  "reqwest",
@@ -3746,6 +3748,20 @@ dependencies = [
  "tracing",
  "urlencoding",
  "uuid",
+]
+
+[[package]]
+name = "horcrux-svcvm"
+version = "0.2.0-dev"
+dependencies = [
+ "horcrux-netvm",
+ "horcrux-vm",
+ "libc",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 1.0.69",
+ "toml 0.8.23",
 ]
 
 [[package]]
