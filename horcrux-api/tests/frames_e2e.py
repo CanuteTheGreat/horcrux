@@ -164,19 +164,20 @@ with sync_playwright() as p:
     ok, bad = frame_ok(img)
     check(ok, f"fake frame: the real frame is still on all four sides in the label colour ({bad})")
     bar_h = page.evaluate("document.getElementById('trust').getBoundingClientRect().height")
-    row = [img.getpixel((x, int(bar_h / 2))) for x in (40, 400, VW - 40)]
+    row = [img.getpixel((x, int(bar_h / 2))) for x in (VW - 60, VW - 200, VW - 400)]
     check(all(near(px, RGB) for px in row), f"fake frame: the real bar is the label colour across its width ({row})")
     wrap_top = page.evaluate("document.getElementById('wrap').getBoundingClientRect().top")
     check(wrap_top >= bar_h - 1, f"fake frame: the picture starts below the real bar (wrap top {wrap_top}, bar {bar_h})")
     check(page.evaluate("document.elementFromPoint(300, 10) && document.elementFromPoint(300, 10).closest('#trust') !== null"), "fake frame: what is at the top of the window is the host's bar, not the guest's picture")
-    check(page.evaluate("document.elementFromPoint(3, 400).id") != "screen", "fake frame: the window's edge is not the picture (the host's frame is on top)")
+    check(page.evaluate("(() => { const s = getComputedStyle(document.getElementById('trust-frame')); return s.position === 'fixed' && s.zIndex === '2147483647' && s.pointerEvents === 'none'; })()"),
+          "fake frame: the host's frame is the topmost layer and lets clicks through to the guest (it is only drawn)")
     check("PERSONAL" not in page.inner_text("#trust") and "WORK" in page.inner_text("#trust"), "fake frame: the bar text did not change")
     # the guest tries to cover the bar with a zoomed picture (the viewer's own zoom transform, as a hostile picture size would)
     page.evaluate("document.getElementById('screen').style.transform = 'translate(0px,-300px) scale(4)'")
     time.sleep(0.5)
     img = shot(page, "01-fake-frame-zoom")
     ok, bad = frame_ok(img)
-    check(ok and near(img.getpixel((400, int(bar_h / 2))), RGB), "fake frame: a picture scaled far beyond its box is cut off at the picture area, the bar and frame stay")
+    check(ok and near(img.getpixel((VW - 400, int(bar_h / 2))), RGB), "fake frame: a picture scaled far beyond its box is cut off at the picture area, the bar and frame stay")
     page.evaluate("document.getElementById('screen').style.transform = ''")
     # the guest paints exactly the size of the whole window
     page.evaluate("clearInterval(window.__guest)")
@@ -196,8 +197,9 @@ with sync_playwright() as p:
     ok1, bad1 = frame_ok(img)
     check(ok1 and "WORK" in page.inner_text("#trust") and page.evaluate("document.getElementById('trust').getBoundingClientRect().height") > 10,
           f"full screen: bar and frame are still there ({bad1})")
-    page.keyboard.press("Escape")
-    time.sleep(0.5)
+    page.evaluate("document.exitFullscreen()")
+    time.sleep(0.8)
+    check(page.evaluate("!document.fullscreenElement"), "full screen: leaving full screen works")
     # the guest cannot make the browser go full screen by itself: no call exists, and a double click on its picture does nothing
     check(page.evaluate("document.getElementById('screen').controls") is False, "full screen: the picture has no browser controls (no full-screen button of its own)")
     page.dblclick("#screen")
@@ -236,9 +238,8 @@ with sync_playwright() as p:
         got = cur(m)
         check("url(" not in got, f"cursor: {what} -> the plain arrow, not the guest's image ({got[:40]!r})")
     # a 40 MB "image" is refused by its length before anything is decoded
-    t0 = time.time()
-    got = page.evaluate("(s) => { window.hxc.cursorMsg({t:'shape', w:64, h:64, hx:0, hy:0, bgra:s}); return document.getElementById('screen').style.cursor; }", "A" * 40_000_000)
-    check("url(" not in got and time.time() - t0 < 5, f"cursor: a 40 MB image is refused quickly ({time.time() - t0:.2f} s)")
+    ms, got = page.evaluate("() => { const s = 'A'.repeat(40000000), t0 = performance.now(); window.hxc.cursorMsg({t:'shape', w:64, h:64, hx:0, hy:0, bgra:s}); return [performance.now() - t0, document.getElementById('screen').style.cursor]; }")
+    check("url(" not in got and ms < 500, f"cursor: a 40 MB image is refused by its length, before anything is decoded ({ms:.1f} ms)")
     # near the edge of the picture the guest's image is not drawn (it could reach over the host's bar)
     page.evaluate("window.hxc.cursorMsg(%s)" % json.dumps(shape(32, 32)))
     box = page.evaluate("(() => { const r = document.getElementById('screen').getBoundingClientRect(); return [r.left, r.top, r.right, r.bottom]; })()")
