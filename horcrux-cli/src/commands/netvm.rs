@@ -245,7 +245,9 @@ pub fn run(cmd: &NetvmCommands) -> Result<()> {
                 "stop requested; the domains now have no network until `horcrux netvm restart`"
             )
         }),
-        NetvmCommands::Image { command: ImageCommands::Verify { dir, key, newest } } => {
+        NetvmCommands::Image {
+            command: ImageCommands::Verify { dir, key, newest },
+        } => {
             let kb = std::fs::read(&key).with_context(|| format!("key {}", key.display()))?;
             let keys = horcrux_netvm::pgp::parse_keys(&kb).map_err(|e| anyhow::anyhow!("{e}"))?;
             let now = std::time::SystemTime::now()
@@ -273,29 +275,45 @@ pub fn run(cmd: &NetvmCommands) -> Result<()> {
             match command {
                 ImageCommands::Status => {
                     let st = store.state();
-                    println!("source:   {:?} (image_dir {})", c.netvm.image_source, c.netvm.image_dir.display());
-                    println!("active:   {:?}\nprevious: {:?}\nnewest accepted: {}", st.active, st.previous, st.newest);
+                    println!(
+                        "source:   {:?} (image_dir {})",
+                        c.netvm.image_source,
+                        c.netvm.image_dir.display()
+                    );
+                    println!(
+                        "active:   {:?}\nprevious: {:?}\nnewest accepted: {}",
+                        st.active, st.previous, st.newest
+                    );
                     match store.active(&keys, now) {
-                        Ok((d, v)) => println!("verified now: {} (key {}) packages: {}", d.display(), v.fingerprint, v.packages.join(" ")),
+                        Ok((d, v)) => println!(
+                            "verified now: {} (key {}) packages: {}",
+                            d.display(),
+                            v.fingerprint,
+                            v.packages.join(" ")
+                        ),
                         Err(e) => println!("active image: NOT usable: {e}"),
                     }
                     Ok(())
                 }
-                ImageCommands::Adopt => match store.adopt(&c.netvm.image_dir, &keys, now) {
-                    Ok(v) => {
-                        println!("image {} is active (signed by {}); it boots at the next net VM start", v.created, v.fingerprint);
-                        Ok(())
+                ImageCommands::Adopt => {
+                    match store.adopt(&c.netvm.image_dir, &keys, now) {
+                        Ok(v) => {
+                            println!("image {} is active (signed by {}); it boots at the next net VM start", v.created, v.fingerprint);
+                            Ok(())
+                        }
+                        Err(e) => bail!("the packaged image was refused: {e}"),
                     }
-                    Err(e) => bail!("the packaged image was refused: {e}"),
-                },
+                }
                 ImageCommands::Verify { .. } => unreachable!("handled above"),
-                ImageCommands::Rollback => match store.rollback(&keys, now) {
-                    Ok(v) => {
-                        println!("rolled back: image {} is active; it boots at the next net VM start", v.created);
-                        Ok(())
+                ImageCommands::Rollback => {
+                    match store.rollback(&keys, now) {
+                        Ok(v) => {
+                            println!("rolled back: image {} is active; it boots at the next net VM start", v.created);
+                            Ok(())
+                        }
+                        Err(e) => bail!("cannot roll back: {e}"),
                     }
-                    Err(e) => bail!("cannot roll back: {e}"),
-                },
+                }
             }
         }
         NetvmCommands::Update { command } => {
