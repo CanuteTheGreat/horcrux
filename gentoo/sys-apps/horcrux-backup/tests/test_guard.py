@@ -182,7 +182,7 @@ class Guard(unittest.TestCase):
             fake.chmod(0o700)
             env = dict(os.environ, PATH=tmp + ":" + os.environ["PATH"],
                        CTG_BACKUP_CONF=tmp, CTG_BACKUP_STATE=tmp, CTG_JOB_QUEUE=str(FILES / "horcrux-job-queue"),
-                       CTG_JOBQ_POLL="0.1", CTG_JOBQ_IDLE_POLL="0.1")
+                       CTG_JOBQ_POLL="0.1", CTG_JOBQ_IDLE_POLL="0.1", CTG_JOBQ_SETTLE="0.3")
             cmd = ["bash", FILES / "ctg-restic"]
             with subprocess.Popen(cmd + ["backup"], env=env) as first:
                 for _ in range(100):

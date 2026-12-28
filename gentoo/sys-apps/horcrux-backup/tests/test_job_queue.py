@@ -26,7 +26,7 @@ class Queue(unittest.TestCase):
         fake.chmod(0o700)
         self.env = dict(os.environ, PATH=self.tmp + ":" + os.environ["PATH"], CTG_BACKUP_CONF=self.tmp,
                         CTG_BACKUP_STATE=self.tmp, CTG_JOB_QUEUE=str(FILES / "horcrux-job-queue"),
-                        CTG_JOBQ_POLL="0.1", CTG_JOBQ_IDLE_POLL="0.1")
+                        CTG_JOBQ_POLL="0.1", CTG_JOBQ_IDLE_POLL="0.1", CTG_JOBQ_SETTLE="0.3")
         self.cmd = ["bash", str(FILES / "ctg-restic")]
         self.log = t / "log"
 
