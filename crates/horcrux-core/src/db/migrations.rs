@@ -1443,10 +1443,13 @@ mod tests {
         )
         .await;
         assert!(r.is_err());
-        assert!(sqlx::query("SELECT half_done FROM nas_snapshot_policies")
-            .fetch_all(&pool)
-            .await
-            .is_err());
+        let n: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM pragma_table_info('nas_snapshot_policies') WHERE name = 'half_done'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(n, 0, "the column of the failed migration must be gone");
         let n: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM migrations WHERE name = '999_test_half_applied'",
         )
