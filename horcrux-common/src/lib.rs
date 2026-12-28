@@ -5,6 +5,8 @@ pub mod buildinfo;
 pub mod cloudinit;
 pub mod console;
 pub mod guest_secrets;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod job_lock;
 pub mod lxc;
 pub mod memory;
 pub mod os_type;

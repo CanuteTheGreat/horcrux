@@ -1,7 +1,26 @@
 # /etc/conf.d/horcrux-io-guard: settings for /usr/sbin/horcrux-io-guard, the
-# pacing wrapper around backup jobs (SIGSTOP/SIGCONT on /proc/pressure/io).
+# pacing wrapper around backup jobs (SIGSTOP/SIGCONT).
+# It watches what the job must not hurt, not the whole host: the io.pressure of
+# the PROTECTED cgroups (only those that really do I/O on a disk the backup
+# uses) and the busy time of the disks the backup uses. Another guest that
+# waits for its own, slow pool never pauses the backup. Without protected
+# cgroups (no cgroup v2, no guests) the host-wide /proc/pressure/io is used.
 # Values are PSI avg10 percentages. Uncomment to override; the defaults suit
 # a QLC pool whose idle full pressure sits around 3-6.
+#
+# Protected cgroups (comma separated globs below /sys/fs/cgroup) and the disks
+# the backup uses (block device names; empty = found from /etc/ctg-backup/paths
+# and the ZFS pools/zvols below them):
+#IO_GUARD_PROTECT=horcrux-vms/*
+#IO_GUARD_DEVICES=
+# A disk of the backup that is busy >= DEV_BUSY % over DEV_WINDOW s soft-pauses
+# the job until it is below DEV_RELEASE %:
+#IO_GUARD_DEV_BUSY=85
+#IO_GUARD_DEV_RELEASE=60
+#IO_GUARD_DEV_WINDOW=10
+# A hard pause is no endless pause: a HARD_SLICE s run slice every HARD_PERIOD s.
+#IO_GUARD_HARD_PERIOD=60
+#IO_GUARD_HARD_SLICE=3
 #
 # Hard pause (real starvation; the job is frozen and gets NO run slices):
 #IO_GUARD_SOME_HARD=20
@@ -17,6 +36,12 @@
 #IO_GUARD_BASELINE_FULL=
 #IO_GUARD_BASELINE_WINDOW=1800
 #IO_GUARD_BASELINE_CAP_FULL=4
-# Throughput ceiling (MiB/s) and syslog rate limit (seconds per event kind).
-#IO_GUARD_RATE_MB=8
+# Throughput ceiling: follows what the disks can give: RATE_FRACTION of the best
+# throughput seen on them, times their idle share, between RATE_MIN_MB and
+# RATE_MAX_MB. RATE_MB pins a fixed ceiling (MiB/s). Syslog rate limit in seconds
+# per event kind.
+#IO_GUARD_RATE_MIN_MB=8
+#IO_GUARD_RATE_MAX_MB=64
+#IO_GUARD_RATE_FRACTION=0.15
+#IO_GUARD_RATE_MB=
 #IO_GUARD_LOG_INTERVAL=60

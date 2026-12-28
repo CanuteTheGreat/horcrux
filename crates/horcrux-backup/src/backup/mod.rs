@@ -27,6 +27,7 @@ use crate::container::ContainerManager;
 use crate::vm::VmManager;
 use archive::{ArchiveFile, Manifest, FORMAT_VERSION, MANIFEST_NAME};
 use futures::future::BoxFuture;
+use horcrux_common::job_lock::{self, YieldGate};
 use horcrux_common::{ContainerConfig, ContainerRuntime, ContainerStatus, Error, Result, VmConfig};
 use retention::{PruneDecision, PruneMark};
 use serde::{Deserialize, Serialize};
@@ -333,24 +334,30 @@ pub struct BackupRuntime {
 
 /// Serialize disk-intensive operations with scheduled restic jobs on ZFS hosts.
 /// Acquire before staging, so waiting never extends a guest suspension.
-async fn io_slot() -> Result<Option<std::fs::File>> {
+///
+/// Queue rules of `/var/lib/ctg-backup/job.lock` (see `horcrux_common::job_lock`):
+/// * `background` (a scheduled job: the weekly guest dump) takes the lock only when it is free
+///   and nobody waits for it, and the returned gate gives it back whenever somebody starts to
+///   wait (the host backup at 03:45 must not sit behind a multi-hour dump);
+/// * anything else (a manual backup or restore) blocks on the lock like `ctg-restic backup`.
+async fn io_slot(background: bool) -> Result<Option<YieldGate>> {
     if !Path::new("/dev/zvol/rpool/horcrux/guests").is_dir() {
         return Ok(None);
     }
-    std::fs::create_dir_all("/var/lib/ctg-backup")?;
-    let lock = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open("/var/lib/ctg-backup/job.lock")?;
-    loop {
-        match lock.try_lock() {
-            Ok(()) => return Ok(Some(lock)),
-            Err(std::fs::TryLockError::WouldBlock) => {
-                tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+    let lock = Arc::new(job_lock::open()?);
+    if background {
+        loop {
+            if job_lock::try_take_idle(&lock)? {
+                return Ok(Some(YieldGate::new(lock)));
             }
-            Err(std::fs::TryLockError::Error(err)) => return Err(err.into()),
+            tokio::time::sleep(std::time::Duration::from_secs(5)).await;
         }
     }
+    let l = lock.clone();
+    tokio::task::spawn_blocking(move || job_lock::take_blocking(&l))
+        .await
+        .map_err(|e| Error::System(format!("job lock task failed: {e}")))??;
+    Ok(Some(YieldGate::new(lock)))
 }
 
 /// Releases a busy-guest claim on drop.
@@ -728,7 +735,7 @@ impl BackupManager {
             None => self.detect_target(&target_id).await?,
         };
         let (storage_label, storage_dir) = self.resolve_storage(&config.storage).await?;
-        let _io_slot = io_slot().await?;
+        let io_gate = io_slot(job_id.is_some()).await?;
         let _busy = claim(&self.busy, &target_id, &target_id)?;
 
         tokio::fs::create_dir_all(&storage_dir).await.map_err(|e| {
@@ -821,15 +828,20 @@ impl BackupManager {
             let dir = staging.0.clone();
             let out = archive_path.clone();
             let comp = config.compression.clone();
+            let gate = io_gate.clone().filter(|_| job_id.is_some());
             dedup_stats = tokio::task::spawn_blocking(move || {
-                archive::write_archive(&dir, &names, &out, &comp)
+                archive::write_archive_gated(&dir, &names, &out, &comp, gate.as_ref())
             })
             .await
             .map_err(|e| Error::System(format!("archive task failed: {e}")))??;
         }
         drop(staging);
 
-        let (sha256, mut size) = archive::sha256_file_async(archive_path.clone()).await?;
+        let (sha256, mut size) = archive::sha256_file_gated_async(
+            archive_path.clone(),
+            io_gate.clone().filter(|_| job_id.is_some()),
+        )
+        .await?;
         if let Some(st) = &dedup_stats {
             // what this backup added to the storage: its index + new chunks
             size += st.new_bytes;
@@ -1319,7 +1331,7 @@ impl BackupManager {
             // '.', a leading '-' and 128 characters).
             crate::validation::validate_vm_id(&target)?;
         }
-        let _io_slot = io_slot().await?;
+        let _io_slot = io_slot(false).await?;
         let _busy = claim(&self.busy, &target, &target)?;
         tracing::info!("Restoring backup {} to {}", b.id, target);
 

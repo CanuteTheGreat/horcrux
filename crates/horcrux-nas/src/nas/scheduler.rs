@@ -880,20 +880,14 @@ impl NasScheduler {
         if pool.is_empty() || pool.starts_with('-') {
             return Err(Error::Validation("Invalid scrub pool".into()));
         }
-        tokio::fs::create_dir_all("/var/lib/ctg-backup").await?;
-        let lock = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open("/var/lib/ctg-backup/job.lock")?;
-        loop {
-            match lock.try_lock() {
-                Ok(()) => break,
-                Err(std::fs::TryLockError::WouldBlock) => {
-                    tokio::time::sleep(Duration::from_secs(30)).await
-                }
-                Err(std::fs::TryLockError::Error(e)) => return Err(e.into()),
-            }
+        // Background work on the host's backup lock: it starts only when the lock is free and
+        // nobody waits for it, and gives it back when a backup starts to wait (see
+        // horcrux_common::job_lock; the scrub is paused meanwhile and continues afterwards).
+        let lock = horcrux_common::job_lock::open()?;
+        while !horcrux_common::job_lock::try_take_idle(&lock)? {
+            tokio::time::sleep(Duration::from_secs(30)).await;
         }
+        let mut yielded = false;
         // Never adopt a scrub paused by an operator.
         let status = zpool(&["status", pool]).await?;
         if status.contains("scrub paused") || status.contains("scrub in progress") {
@@ -911,6 +905,22 @@ impl NasScheduler {
                 }
                 if paused && !status.contains("scrub paused") {
                     paused = false;
+                }
+            }
+            if started && !yielded && horcrux_common::job_lock::waiters(&lock)? > 0 {
+                if !paused {
+                    zpool(&["scrub", "-p", pool]).await?;
+                    paused = true;
+                }
+                lock.unlock()?;
+                yielded = true;
+            }
+            if yielded {
+                if horcrux_common::job_lock::try_take_idle(&lock)? {
+                    yielded = false; // the pressure branch below resumes the scrub
+                } else {
+                    tokio::time::sleep(Duration::from_secs(10)).await;
+                    continue;
                 }
             }
             let sample = tokio::fs::read_to_string("/proc/pressure/io").await?;

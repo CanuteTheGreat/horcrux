@@ -1,0 +1,274 @@
+#!/usr/bin/env python3
+"""horcrux-job-queue: who may use the backup lock /var/lib/ctg-backup/job.lock, who has to give way.
+
+Same rules as ctg-job-queue (ctg-ops, azkaban): a real backup goes first, long background work yields.  This copy lives in
+sys-apps/horcrux-backup so every host that has ctg-restic has it (prune/check there are background work); it is the same code path
+for `run`, keep both in step.  The lock serialises the work that touches the backup repositories and the guest dumps of horcrux-api.
+
+  horcrux-job-queue run [--on-yield retry|exit75] [--grace S] -- CMD...
+      Run CMD as BACKGROUND work (ctg-restic prune and check; any long job):
+        1. background jobs queue among themselves on bg.lock (never on job.lock),
+        2. CMD only starts when job.lock is free AND nobody is waiting for it,
+        3. while CMD runs it holds job.lock, and the moment anyone else starts waiting for it CMD is stopped (SIGTERM to its process
+           group; SIGKILL after --grace seconds) and job.lock is handed over.
+      --on-yield retry   (default) wait until the lock is idle again and start CMD again
+      --on-yield exit75  exit 75 (EX_TEMPFAIL): the caller resumes the work on its next run
+      There is no time limit on CMD: it runs as long as nobody else needs the lock. Progress, not a timer, decides.
+  horcrux-job-queue status   who holds job.lock, who waits, for how long
+
+Environment (tests): CTG_JOB_LOCK, CTG_BG_LOCK, CTG_PROC_LOCKS, CTG_BACKUP_STATE, CTG_JOBQ_POLL, CTG_JOBQ_IDLE_POLL.
+"""
+import argparse
+import fcntl
+import os
+import re
+import signal
+import subprocess
+import sys
+import time
+
+STATE = os.environ.get("CTG_BACKUP_STATE", "/var/lib/ctg-backup")
+JOB_LOCK = os.environ.get("CTG_JOB_LOCK", STATE + "/job.lock")
+BG_LOCK = os.environ.get("CTG_BG_LOCK", STATE + "/bg.lock")
+PROC_LOCKS = os.environ.get("CTG_PROC_LOCKS", "/proc/locks")
+POLL = float(os.environ.get("CTG_JOBQ_POLL", "2"))
+IDLE_POLL = float(os.environ.get("CTG_JOBQ_IDLE_POLL", "5"))
+
+LOCK_RE = re.compile(r"^\d+:\s+(->\s+)?(\S+)\s+(\S+)\s+(\S+)\s+(-?\d+)\s+([0-9a-fA-F]+):([0-9a-fA-F]+):(\d+)\s")
+
+
+def read_locks(path=None):
+    """[{waiter, pid, dev, ino}] from /proc/locks (a blocked flock shows as `N: -> FLOCK ...` under its holder)."""
+    out = []
+    try:
+        text = open(path or PROC_LOCKS).read()
+    except OSError:
+        return out
+    for line in text.splitlines():
+        m = LOCK_RE.match(line + " ")
+        if m:
+            out.append({"waiter": bool(m.group(1)), "type": m.group(2), "pid": int(m.group(5)),
+                        "dev": "%02x:%02x" % (int(m.group(6), 16), int(m.group(7), 16)), "ino": int(m.group(8))})
+    return out
+
+
+def lock_ident(fd, locks=None):
+    """(dev, ino) as /proc/locks prints them for this open file. st_dev normally matches; if the filesystem reports another device there
+    (overlay, containers), learn it from the holder line that carries our inode and pid."""
+    st = os.fstat(fd)
+    dev = "%02x:%02x" % (os.major(st.st_dev), os.minor(st.st_dev))
+    locks = read_locks() if locks is None else locks
+    same = [x for x in locks if x["ino"] == st.st_ino and not x["waiter"]]
+    if same and not any(x["dev"] == dev for x in same):
+        mine = [x for x in same if x["pid"] == os.getpid()] or same
+        dev = mine[0]["dev"]
+    return dev, st.st_ino
+
+
+def waiters_on(ident, ignore=(), locks=None):
+    dev, ino = ident
+    return [x for x in (read_locks() if locks is None else locks)
+            if x["waiter"] and x["dev"] == dev and x["ino"] == ino and x["pid"] not in ignore]
+
+
+def holders_on(ident, locks=None):
+    dev, ino = ident
+    return [x for x in (read_locks() if locks is None else locks) if not x["waiter"] and x["dev"] == dev and x["ino"] == ino]
+
+
+def proc_age(pid):
+    """seconds since the process started (None if gone)."""
+    try:
+        stat = open("/proc/%d/stat" % pid).read()
+        start = int(stat.rsplit(")", 1)[1].split()[19]) / os.sysconf("SC_CLK_TCK")
+        up = float(open("/proc/uptime").read().split()[0])
+        return max(0.0, up - start)
+    except (OSError, ValueError, IndexError):
+        return None
+
+
+def cmdline(pid, n=110):
+    try:
+        return open("/proc/%d/cmdline" % pid, "rb").read().replace(b"\0", b" ").decode(errors="replace").strip()[:n] or "?"
+    except OSError:
+        return "?"
+
+
+def ppid(pid):
+    try:
+        return int(open("/proc/%d/stat" % pid).read().rsplit(")", 1)[1].split()[1])
+    except (OSError, ValueError, IndexError):
+        return 0
+
+
+JOB_WORDS = ("ctg-restic-cron", "ctg-restic", "pve-config-backup", "pve-config-prune", "ctg-restic-mirror", "ctg-standby", "ctg-job-queue", "horcrux-job-queue", "horcrux-api")
+
+
+def job_name(pid):
+    """the job a waiting/holding pid belongs to: nearest ancestor (or itself) whose command line names a known job."""
+    seen = 0
+    while pid > 1 and seen < 12:
+        c = cmdline(pid, 300)
+        for w in JOB_WORDS:
+            if re.search(r"(^|[ /])" + re.escape(w) + r"( |$)", c):
+                return c[:90]
+        pid, seen = ppid(pid), seen + 1
+    return "?"
+
+
+def open_lock(path):
+    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+    return os.open(path, os.O_RDWR | os.O_CREAT, 0o644)
+
+
+# ------------------------------------------------------------------ run
+class Runner:
+    def __init__(self, cmd, on_yield, grace):
+        self.cmd, self.on_yield, self.grace = cmd, on_yield, grace
+        self.child = None
+        self.term = None   # signal number if we were told to stop
+
+    def _stop_child(self):
+        if self.child is None or self.child.poll() is not None:
+            return
+        try:
+            os.killpg(self.child.pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+        deadline = time.monotonic() + self.grace
+        while self.child.poll() is None and time.monotonic() < deadline:
+            time.sleep(0.2)
+        if self.child.poll() is None:
+            try:
+                os.killpg(self.child.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            self.child.wait()
+
+    def on_signal(self, signum, _frame):
+        self.term = signum
+        self._stop_child()
+
+    def run(self):
+        for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+            signal.signal(s, self.on_signal)
+        bg = open_lock(BG_LOCK)
+        fcntl.flock(bg, fcntl.LOCK_EX)            # background jobs queue among themselves here, never on job.lock
+        if self.term:
+            return 128 + self.term
+        yielded = False
+        while True:
+            job = open_lock(JOB_LOCK)
+            try:
+                if not self._take_idle(job):
+                    return 128 + (self.term or signal.SIGTERM)
+                ident = lock_ident(job)
+                if yielded:
+                    print("horcrux-job-queue: lock idle again, resuming: %s" % " ".join(self.cmd[:3]), file=sys.stderr, flush=True)
+                self.child = subprocess.Popen(self.cmd, start_new_session=True)
+                waiting = False
+                while self.child.poll() is None:
+                    time.sleep(POLL)
+                    if self.term:
+                        break
+                    w = waiters_on(ident, ignore=(os.getpid(),))
+                    if w:
+                        names = ", ".join(sorted({job_name(x["pid"])[:60] for x in w}))
+                        print("horcrux-job-queue: %d process(es) wait for job.lock (%s): giving way, stopping %s"
+                              % (len(w), names, " ".join(self.cmd[:3])), file=sys.stderr, flush=True)
+                        waiting = True
+                        self._stop_child()
+                        break
+                rc = self.child.wait()
+            finally:
+                os.close(job)                       # releases job.lock: the waiters wake up now
+            if self.term:
+                return 128 + self.term
+            if not waiting:
+                return rc
+            yielded = True
+            if self.on_yield == "exit75":
+                return 75
+
+    def _take_idle(self, job):
+        """Block until job.lock is free and nobody waits for it, then hold it. False if we were told to stop meanwhile."""
+        ident = None
+        while not self.term:
+            try:
+                fcntl.flock(job, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError:
+                time.sleep(IDLE_POLL)
+                continue
+            ident = lock_ident(job)
+            if not waiters_on(ident, ignore=(os.getpid(),)):
+                return True
+            fcntl.flock(job, fcntl.LOCK_UN)       # someone is queued: let them have it, we go behind them
+            time.sleep(IDLE_POLL)
+        return False
+
+
+def cmd_run(args):
+    cmd = args.cmd[1:] if args.cmd[:1] == ["--"] else args.cmd
+    if not cmd:
+        print("horcrux-job-queue run: no command", file=sys.stderr)
+        return 2
+    return Runner(cmd, args.on_yield, args.grace).run()
+
+
+# ------------------------------------------------------------------ reports
+def queue_snapshot():
+    fd = open_lock(JOB_LOCK)
+    try:
+        locks = read_locks()
+        ident = lock_ident(fd, locks)
+        hold = [(x["pid"], proc_age(x["pid"]), job_name(x["pid"])) for x in holders_on(ident, locks) if x["pid"] != os.getpid()]
+        wait = [(x["pid"], proc_age(x["pid"]), job_name(x["pid"])) for x in waiters_on(ident, (os.getpid(),), locks)]
+        return hold, wait
+    finally:
+        os.close(fd)
+
+
+def fmt_age(s):
+    if s is None:
+        return "?"
+    s = int(s)
+    return "%dh%02dm" % (s // 3600, s % 3600 // 60) if s >= 3600 else "%dm%02ds" % (s // 60, s % 60)
+
+
+def last_backup_age_h():
+    try:
+        t = int(open(STATE + "/last-backup-ok").read().split()[0])
+    except (OSError, ValueError, IndexError):
+        return None
+    return (time.time() - t) / 3600
+
+
+def cmd_status(_args):
+    hold, wait = queue_snapshot()
+    for pid, age, name in hold:
+        print("holds job.lock: pid %d for %s: %s" % (pid, fmt_age(age), name))
+    if not hold:
+        print("job.lock is free")
+    for pid, age, name in sorted(wait, key=lambda x: -(x[1] or 0)):
+        print("waits for job.lock: pid %d for %s: %s" % (pid, fmt_age(age), name))
+    a = last_backup_age_h()
+    print("last good backup: %s" % ("never recorded" if a is None else "%.1f h ago" % a))
+    return 0
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(prog="horcrux-job-queue")
+    sub = ap.add_subparsers(dest="sub", required=True)
+    r = sub.add_parser("run")
+    r.add_argument("--on-yield", choices=("retry", "exit75"), default="retry")
+    r.add_argument("--grace", type=float, default=120.0, help="seconds a stopped command may take to exit before SIGKILL")
+    r.add_argument("cmd", nargs=argparse.REMAINDER)
+    r.set_defaults(fn=cmd_run)
+    for name, fn in (("status", cmd_status),):
+        sub.add_parser(name).set_defaults(fn=fn)
+    a = ap.parse_args(argv)
+    return a.fn(a)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

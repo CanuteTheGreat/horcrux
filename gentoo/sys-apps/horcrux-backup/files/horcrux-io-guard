@@ -1,14 +1,29 @@
 #!/usr/bin/env python3
 """Pace a direct child including cached reads that bypass block I/O limits.
 
-The child is SIGSTOPped while the host is short of I/O and SIGCONTed when it
-is not.  Pressure thresholds are relative to a measured idle baseline (a low
+The child is SIGSTOPped while what it must not hurt is short of I/O and
+SIGCONTed when it is not.  What counts (2026-12-27, instead of the host-wide
+/proc/pressure/io, which one slow guest on another disk kept high all night):
+
+  * the io.pressure of the PROTECTED cgroups (default horcrux-vms/*, the
+    guests: routers, DNS), and only of those that really did I/O on a disk the
+    backup uses (io.stat): a guest that waits for itself or for another disk
+    does not pause the job;
+  * the busy time of the disks the backup uses (/sys/block/*/stat io_ticks,
+    from the same filesystems/pools as the backup paths): a job on another
+    disk never counts.
+
+Without protected cgroups (no cgroup v2, a host without guests) the host-wide
+pressure is used as before.  Pressure thresholds are relative to a measured idle baseline (a low
 percentile of recent /proc/pressure/io samples), so a host whose idle pressure
 is non-zero (QLC pools) never freezes a job for good.  Two states pause it:
 
-  hard  some >= SOME_HARD or full >= FULL_HARD: real starvation, no run slices.
-  soft  full >= max(FULL_PAUSE, baseline + FULL_MARGIN): the job gets a short
-        run slice (DUTY_SLICE s) every DUTY_PERIOD s, so it always moves.
+  hard  some >= SOME_HARD or full >= FULL_HARD: real starvation of a protected
+        guest; a short slice (HARD_SLICE s) every HARD_PERIOD s, so even then
+        a job never stands still for good.
+  soft  full >= max(FULL_PAUSE, baseline + FULL_MARGIN), or a disk the backup
+        uses is busy >= DEV_BUSY %: the job gets a run slice (DUTY_SLICE s)
+        every DUTY_PERIOD s, so it always moves; it resumes when the cause ends.
 
 Every pause/resume is logged to syslog (tag horcrux-io-guard), at most once a
 minute per event kind.  Settings: /etc/conf.d/horcrux-io-guard (KEY=value),
@@ -41,11 +56,23 @@ DEFAULTS = {
     "DUTY_PERIOD": 30.0,    # soft pause: seconds between run slices
     "DUTY_SLICE": 5.0,      # soft pause: length of a run slice
     "LOG_INTERVAL": 60.0,   # at most one syslog line per event kind per interval
-    "RATE_MB": 8.0,         # pacing ceiling, MiB/s
+    "RATE_MB": None,        # fixed pacing ceiling, MiB/s; unset = follows the disk (below)
+    "RATE_MIN_MB": 8.0,     # adaptive ceiling: at least this ...
+    "RATE_MAX_MB": 64.0,    # ... at most this ...
+    "RATE_FRACTION": 0.15,  # ... of the best throughput seen on the disks, times their idle share
+    "HARD_PERIOD": 60.0,    # hard pause: seconds between run slices
+    "HARD_SLICE": 3.0,      # hard pause: length of a run slice
+    "DEV_BUSY": 85.0,       # a disk the backup uses is busy at this % (io_ticks, DEV_WINDOW) = contention
+    "DEV_RELEASE": 60.0,    # ... and free again below this
+    "DEV_WINDOW": 10.0,
+    "ACTIVITY_WINDOW": 30.0,  # a protected cgroup counts if it did I/O on those disks within this
+    "START_WAIT": 60.0,     # most seconds to hold the start back under hard pressure
+    "PROBE": 1.0,           # seconds between pressure/disk readings
     "TICK": 0.1,
     "SAMPLE": 5.0,          # baseline sampling interval
 }
 CONF = "/etc/conf.d/horcrux-io-guard"
+TEXT_KEYS = {"PROTECT": "horcrux-vms/*", "DEVICES": ""}  # list settings (comma separated)
 PSI = "/proc/pressure/io"
 SELF_IO = "/proc/self/io"
 CHILD_IO = "/proc/{pid}/io"
@@ -63,6 +90,8 @@ def load_config(path=None, environ=None):
                 values[m.group(1)] = m.group(2)
     except OSError:
         pass
+    for key, default in TEXT_KEYS.items():
+        cfg[key] = environ.get("HORCRUX_IO_GUARD_" + key, values.get(key, default))
     for key in DEFAULTS:
         raw = environ.get("HORCRUX_IO_GUARD_" + key, values.get(key))
         if raw not in (None, ""):
@@ -76,6 +105,240 @@ def load_config(path=None, environ=None):
 def pressure():
     lines = Path(os.environ.get("HORCRUX_IO_GUARD_PSI", PSI)).read_text().splitlines()
     return tuple(float(line.split()[1].split("=")[1]) for line in lines)
+
+
+CGROOT = "/sys/fs/cgroup"
+SYSBLOCK = "/sys/block"
+SYSDEV = "/sys/dev/block"
+ZVOL = "/dev/zvol"
+CONF_DIR = "/etc/ctg-backup"
+
+
+def parse_psi(text):
+    """(some, full) avg10 from the text of an io.pressure file."""
+    rows = {l.split()[0]: float(l.split()[1].split("=")[1]) for l in text.splitlines() if l.strip()}
+    return rows.get("some", 0.0), rows.get("full", 0.0)
+
+
+def parse_io_stat(text, devices):
+    """bytes (rbytes+wbytes) the cgroup did on the given 'maj:min' devices."""
+    total = 0
+    for line in text.splitlines():
+        f = line.split()
+        if f and f[0] in devices:
+            kv = dict(x.split("=", 1) for x in f[1:] if "=" in x)
+            total += int(kv.get("rbytes", 0)) + int(kv.get("wbytes", 0))
+    return total
+
+
+def disk_of(majmin, sysdev=SYSDEV):
+    """whole disks ('maj:min' of the queue) under a block device: a partition -> its disk, a dm/md device -> its slaves."""
+    p = Path(sysdev, majmin)
+    try:
+        real = p.resolve()
+    except OSError:
+        return {majmin}
+    if not real.exists():
+        return {majmin}
+    if (real / "partition").exists():
+        real = real.parent
+    slaves = real / "slaves"
+    if slaves.is_dir() and any(slaves.iterdir()):
+        out = set()
+        for s in slaves.iterdir():
+            out |= disk_of((s / "dev").read_text().strip(), sysdev)
+        return out
+    try:
+        return {(real / "dev").read_text().strip()}
+    except OSError:
+        return {majmin}
+
+
+def zvols_of(pool, zvol=ZVOL, sysblock=SYSBLOCK):
+    """'maj:min' of every zvol of a ZFS pool (guest disks live there; their I/O is charged to the zvol queue, not the pool's disks)."""
+    out = set()
+    base = Path(zvol, pool)
+    if not base.is_dir():
+        return out
+    for link in base.rglob("*"):
+        if link.is_symlink() and "-part" not in link.name:
+            name = os.path.basename(os.path.realpath(link))
+            try:
+                out.add(Path(sysblock, name, "dev").read_text().strip())
+            except OSError:
+                pass
+    return out
+
+
+def detect_devices(paths, mountinfo="/proc/self/mountinfo", sysdev=SYSDEV, zpool=None, zvol=ZVOL, sysblock=SYSBLOCK):
+    """The disks (and zvols of the same ZFS pool) the files under `paths` live on."""
+    mounts = {}
+    try:
+        for line in Path(mountinfo).read_text().splitlines():
+            f = line.split()
+            dash = f.index("-")
+            mounts[f[2]] = (f[dash + 1], f[dash + 2])
+    except (OSError, ValueError):
+        pass
+    devs, pools = set(), set()
+    for path in paths:
+        try:
+            st = os.stat(path)
+        except OSError:
+            continue
+        majmin = "%d:%d" % (os.major(st.st_dev), os.minor(st.st_dev))
+        fstype, source = mounts.get(majmin, ("", ""))
+        if fstype == "zfs":
+            pools.add(source.split("/")[0])
+        elif os.major(st.st_dev) != 0:
+            devs |= disk_of(majmin, sysdev)
+        elif source.startswith("/dev/"):  # btrfs and friends: anonymous st_dev, real device in mountinfo
+            try:
+                s2 = os.stat(source)
+                devs |= disk_of("%d:%d" % (os.major(s2.st_rdev), os.minor(s2.st_rdev)), sysdev)
+            except OSError:
+                pass
+    for pool in sorted(pools):
+        try:
+            out = (zpool or zpool_status)(pool)
+        except Exception:
+            out = ""
+        for line in out.splitlines():
+            m = re.match(r"\s+(/dev/\S+)", line)
+            if m:
+                try:
+                    s2 = os.stat(os.path.realpath(m.group(1)))
+                    devs |= disk_of("%d:%d" % (os.major(s2.st_rdev), os.minor(s2.st_rdev)), sysdev)
+                except OSError:
+                    pass
+        devs |= zvols_of(pool, zvol, sysblock)
+    return devs
+
+
+def zpool_status(pool):
+    return subprocess.run(["zpool", "status", "-P", pool], capture_output=True, text=True, timeout=30).stdout
+
+
+def backup_paths(conf_dir=CONF_DIR, environ=None):
+    """paths the backup reads (+ a local repository): where its disk load lands."""
+    environ = os.environ if environ is None else environ
+    out = []
+    files = [Path(conf_dir, "paths")] + sorted(Path(conf_dir, "paths.d").glob("*")) if Path(conf_dir).is_dir() else []
+    for f in files:
+        try:
+            out += [l.strip() for l in f.read_text().splitlines() if l.strip().startswith("/")]
+        except OSError:
+            pass
+    repo = environ.get("RESTIC_REPOSITORY", "")
+    if repo.startswith("/"):
+        out.append(repo)
+    return out or ["/"]
+
+
+class Reading:
+    def __init__(self, some, full, dev_busy, rate, source, detail=""):
+        self.some, self.full, self.dev_busy, self.rate, self.source, self.detail = some, full, dev_busy, rate, source, detail
+
+
+class Probe:
+    """What the job must not hurt, right now: pressure of the protected cgroups (only those that use the backup's disks)
+    and the busy time of those disks.  `devices` = set of 'maj:min' (cgroup io.stat names), `names` = their /sys/block names."""
+
+    def __init__(self, cfg, devices, cgroot=None, sysblock=None, host_psi=None):
+        self.cfg = cfg
+        self.devices = set(devices)
+        self.cgroot = Path(cgroot or os.environ.get("HORCRUX_IO_GUARD_CGROOT", CGROOT))
+        self.sysblock = Path(sysblock or os.environ.get("HORCRUX_IO_GUARD_SYSBLOCK", SYSBLOCK))
+        self.host_psi = host_psi or (lambda: pressure())
+        self.io_hist = {}      # cgroup -> deque[(t, bytes on the devices)]
+        self.disk_hist = {}    # disk name -> deque[(t, io_ticks ms, sectors)]
+        self.peak = 0.0        # best bytes/s seen on the disks
+        self.busy = False
+        self.names = {}
+        if self.sysblock.is_dir():
+            for d in self.sysblock.iterdir():
+                try:
+                    mm = (d / "dev").read_text().strip()
+                except OSError:
+                    continue
+                # zvols (zd*) only identify guest I/O in io.stat; their own busy time is the guest's workload, not contention
+                if mm in self.devices and not d.name.startswith("zd"):
+                    self.names[d.name] = mm
+
+    def protected(self):
+        out = []
+        for pat in [p.strip() for p in str(self.cfg["PROTECT"]).split(",") if p.strip()]:
+            out += [p for p in sorted(self.cgroot.glob(pat)) if (p / "io.pressure").is_file()]
+        return out
+
+    def _disks(self, now):
+        util, tput = {}, 0.0
+        win = self.cfg["DEV_WINDOW"]
+        for name in self.names:
+            try:
+                f = (self.sysblock / name / "stat").read_text().split()
+                ticks, sect = int(f[9]), int(f[2]) + int(f[6])
+            except (OSError, IndexError, ValueError):
+                continue
+            h = self.disk_hist.setdefault(name, deque())
+            h.append((now, ticks, sect))
+            while len(h) > 2 and h[1][0] < now - win:
+                h.popleft()
+            t0, k0, s0 = h[0]
+            if now - t0 >= min(win, 1.0) / 2 and now > t0:
+                util[name] = max(0.0, min(100.0, (ticks - k0) / ((now - t0) * 10.0)))
+                tput += (sect - s0) * 512.0 / (now - t0)
+        return util, tput
+
+    def read(self, now):
+        c = self.cfg
+        util, tput = self._disks(now)
+        if util:
+            self.peak = max(self.peak * (1 - 1e-4), tput)  # slow decay: a disk's best is remembered for hours
+            worst = max(util.values())
+            if self.busy:
+                self.busy = worst >= c["DEV_RELEASE"]
+            else:
+                self.busy = worst >= c["DEV_BUSY"]
+        else:
+            worst = 0.0
+        some = full = 0.0
+        watching, who = self.protected(), ""
+        for cg in watching:
+            key = str(cg)
+            if self.devices:
+                try:
+                    used = parse_io_stat((cg / "io.stat").read_text(), self.devices)
+                except OSError:
+                    used = 0
+                h = self.io_hist.setdefault(key, deque())
+                h.append((now, used))
+                while len(h) > 2 and h[1][0] < now - c["ACTIVITY_WINDOW"]:
+                    h.popleft()
+                if len(h) > 1 and h[-1][1] <= h[0][1]:
+                    continue  # did no I/O on the backup's disks: its wait (if any) is for something else
+            try:
+                s, f = parse_psi((cg / "io.pressure").read_text())
+            except (OSError, ValueError):
+                continue
+            if f > full or (f == full and s > some):
+                who = cg.name
+            some, full = max(some, s), max(full, f)
+        if watching:
+            source = "cgroups"
+        else:
+            try:
+                some, full = self.host_psi()
+            except (OSError, ValueError):
+                some = full = 0.0
+            source = "host"
+        if c["RATE_MB"] is not None:
+            rate = c["RATE_MB"] * 1048576
+        else:
+            idle = max(0.0, 1.0 - worst / 100.0)
+            rate = min(c["RATE_MAX_MB"], max(c["RATE_MIN_MB"], c["RATE_FRACTION"] * self.peak * idle / 1048576)) * 1048576
+        detail = f"{source}{'/' + who if who else ''}" + (f" disks busy {worst:.0f}%" if util else "")
+        return Reading(some, full, self.busy, rate, source, detail)
 
 
 class Baseline:
@@ -121,38 +384,51 @@ class Governor:
         resume = min(max(c["FULL_RESUME"], base + c["RESUME_MARGIN"]), pause - 0.5)
         return base, pause, resume
 
-    def step(self, now, some, full):
-        c = self.cfg
-        base, pause, resume = self.limits()
-        hard = some >= c["SOME_HARD"] or full >= c["FULL_HARD"]
-        if self.state == "hard":
-            if some < c["SOME_HARD"] * c["HARD_RELEASE"] and full < c["FULL_HARD"] * c["HARD_RELEASE"]:
-                self.state = "run"
-            else:
-                return False, "hard", f"hard pause: some={some:.1f} full={full:.1f} (release below some<{c['SOME_HARD'] * c['HARD_RELEASE']:.1f} full<{c['FULL_HARD'] * c['HARD_RELEASE']:.1f})"
-        if hard:
-            self.state, self.slice_end = "hard", None
-            return False, "hard", f"hard pause, I/O starvation: some={some:.1f} full={full:.1f} (limits some>={c['SOME_HARD']:.0f} full>={c['FULL_HARD']:.0f})"
-        if self.state == "run":
-            if full >= pause:
-                self.state, self.slice_end = "soft", None
-                self.next_slice = now + c["DUTY_PERIOD"]
-                return False, "soft", f"pause: full={full:.1f} >= {pause:.1f} (baseline {base:.1f}); run slice {c['DUTY_SLICE']:.0f}s every {c['DUTY_PERIOD']:.0f}s"
-            return True, "run", f"run: some={some:.1f} full={full:.1f} (pause at full>={pause:.1f}, baseline {base:.1f})"
-        # soft
-        if full < resume:
-            self.state, self.slice_end = "run", None
-            return True, "run", f"resume: full={full:.1f} < {resume:.1f} (baseline {base:.1f})"
+    def _slice(self, now, state, period, length, paused_msg, slice_msg, over_msg):
+        """Shared duty cycle of the hard and soft pause: (run, state, reason)."""
         if self.slice_end is not None:
             if now < self.slice_end:
-                return True, "soft", "duty slice"
+                return True, state, "duty slice"
             self.slice_end = None
-            self.next_slice = now + c["DUTY_PERIOD"]
-            return False, "soft", f"pause: slice over, full={full:.1f} still >= {resume:.1f}"
+            self.next_slice = now + period
+            return False, state, over_msg
         if now >= self.next_slice:
-            self.slice_end = now + c["DUTY_SLICE"]
-            return True, "soft", f"duty slice: full={full:.1f}, forward progress after {c['DUTY_PERIOD']:.0f}s paused"
-        return False, "soft", "paused"
+            self.slice_end = now + length
+            return True, state, slice_msg
+        return False, state, paused_msg
+
+    def step(self, now, some, full, dev_busy=False):
+        c = self.cfg
+        base, pause, resume = self.limits()
+        rel = c["HARD_RELEASE"]
+        hard = some >= c["SOME_HARD"] or full >= c["FULL_HARD"]
+        if self.state == "hard" and not hard:
+            if some < c["SOME_HARD"] * rel and full < c["FULL_HARD"] * rel:
+                self.state = "run"
+        if hard and self.state != "hard":
+            # escalation from a soft pause keeps the slice already due: the wait never adds up
+            due = self.next_slice if self.state == "soft" and self.slice_end is None else now + c["HARD_PERIOD"]
+            self.state, self.slice_end = "hard", None
+            self.next_slice = min(due, now + c["HARD_PERIOD"])
+        if self.state == "hard":
+            tail = f"some={some:.1f} full={full:.1f} (limits some>={c['SOME_HARD']:.0f} full>={c['FULL_HARD']:.0f}, release below {rel:.0%})"
+            return self._slice(now, "hard", c["HARD_PERIOD"], c["HARD_SLICE"], "hard pause: " + tail,
+                               f"hard pause, forward progress: {c['HARD_SLICE']:.0f}s slice after {c['HARD_PERIOD']:.0f}s paused: " + tail,
+                               "hard pause: slice over, " + tail)
+        if self.state == "run":
+            if full >= pause or dev_busy:
+                self.state, self.slice_end = "soft", None
+                self.next_slice = now + c["DUTY_PERIOD"]
+                why = f"full={full:.1f} >= {pause:.1f} (baseline {base:.1f})" if full >= pause else "a disk of the backup is busy (other users)"
+                return False, "soft", f"pause: {why}; run slice {c['DUTY_SLICE']:.0f}s every {c['DUTY_PERIOD']:.0f}s"
+            return True, "run", f"run: some={some:.1f} full={full:.1f} (pause at full>={pause:.1f}, baseline {base:.1f})"
+        # soft
+        if full < resume and not dev_busy:
+            self.state, self.slice_end = "run", None
+            return True, "run", f"resume: full={full:.1f} < {resume:.1f} (baseline {base:.1f}), disks free"
+        return self._slice(now, "soft", c["DUTY_PERIOD"], c["DUTY_SLICE"], "paused",
+                           f"duty slice: full={full:.1f}, forward progress after {c['DUTY_PERIOD']:.0f}s paused",
+                           f"pause: slice over, full={full:.1f} still >= {resume:.1f}" if not dev_busy else "pause: slice over, a disk of the backup is still busy")
 
 
 class Logger:
@@ -181,6 +457,24 @@ def kind_of(run, state, reason):
     return "resume"
 
 
+def resolve_devices(cfg, environ=None):
+    """'maj:min' of the disks the backup uses: DEVICES (names, comma separated) or detected from the backup paths."""
+    names = [n.strip() for n in str(cfg["DEVICES"]).split(",") if n.strip()]
+    if names:
+        sysblock = Path(os.environ.get("HORCRUX_IO_GUARD_SYSBLOCK", SYSBLOCK))
+        out = set()
+        for n in names:
+            try:
+                out.add((sysblock / n / "dev").read_text().strip())
+            except OSError:
+                pass
+        return out
+    try:
+        return detect_devices(backup_paths())
+    except Exception:  # detection is an optimisation of the filter; without it every protected cgroup counts
+        return set()
+
+
 def run(argv):
     cfg = load_config()
     if not Path(os.environ.get("HORCRUX_IO_GUARD_SELF_IO", SELF_IO)).exists():
@@ -189,13 +483,14 @@ def run(argv):
     log = Logger(cfg["LOG_INTERVAL"])
     baseline = Baseline(cfg)
     gov = Governor(cfg, baseline)
-    rate = cfg["RATE_MB"] * 1024 * 1024
-    while True:  # never start the job into real starvation
-        some, full = pressure()
-        if not (some >= cfg["SOME_HARD"] or full >= cfg["FULL_HARD"]):
-            break
-        log.event("start-wait", f"not starting {argv[0]}: some={some:.1f} full={full:.1f} (hard limits)")
+    probe = Probe(cfg, resolve_devices(cfg))
+    reading = probe.read(time.monotonic())
+    waited = time.monotonic()
+    # do not start into real starvation, but never wait for good: after START_WAIT s the governor's duty slices decide
+    while (reading.some >= cfg["SOME_HARD"] or reading.full >= cfg["FULL_HARD"]) and time.monotonic() - waited < cfg["START_WAIT"]:
+        log.event("start-wait", f"not starting {argv[0]}: some={reading.some:.1f} full={reading.full:.1f} ({reading.detail}; hard limits)")
         time.sleep(5)
+        reading = probe.read(time.monotonic())
     child = subprocess.Popen(["nice", "-n", "19", "ionice", "-c", "3", *argv])
     def terminate(signum, frame):
         child.send_signal(signum)
@@ -208,8 +503,9 @@ def run(argv):
     stopped = False
     last = 0
     stamp = time.monotonic()
-    next_sample = 0.0
+    next_sample = next_probe = 0.0
     debt = 0
+    rate = reading.rate
     try:
         while child.poll() is None:
             try:
@@ -220,11 +516,16 @@ def run(argv):
             total = int(counters["rchar"]) + int(counters["wchar"])
             debt = max(0, debt + total - last - rate * (now - stamp))
             last, stamp = total, now
-            some, full = pressure()
+            if now >= next_probe:
+                reading = probe.read(now)
+                rate = reading.rate
+                next_probe = now + cfg["PROBE"]
+            some, full = reading.some, reading.full
             if now >= next_sample:
                 baseline.add(now, some, full)
                 next_sample = now + cfg["SAMPLE"]
-            want_run, state, reason = gov.step(now, some, full)
+            want_run, state, reason = gov.step(now, some, full, reading.dev_busy)
+            reason += f" [{reading.detail}]"
             pause = (not want_run) or debt > rate / 4
             if pause != stopped:
                 child.send_signal(signal.SIGSTOP if pause else signal.SIGCONT)

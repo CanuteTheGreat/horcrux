@@ -10,6 +10,7 @@
 //!   whole container directory including its `config`) and, for
 //!   Docker/Podman, `inspect.json` (image config needed to recreate it).
 use super::{Compression, TargetType};
+use horcrux_common::job_lock::YieldGate;
 use horcrux_common::{Error, Result};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -195,6 +196,19 @@ pub fn write_archive(
     out: &Path,
     c: &Compression,
 ) -> Result<Option<super::dedup::DedupStats>> {
+    write_archive_gated(dir, files, out, c, None)
+}
+
+/// [`write_archive`] for background work: while the helpers (tar, compressor) run, `gate` gives
+/// `job.lock` way to anyone who starts waiting for it: the helpers are stopped, the lock is
+/// released, and they continue when the lock is idle again (ctg-job-queue rules).
+pub fn write_archive_gated(
+    dir: &Path,
+    files: &[String],
+    out: &Path,
+    c: &Compression,
+    gate: Option<&YieldGate>,
+) -> Result<Option<super::dedup::DedupStats>> {
     if *c == Compression::Dedup {
         return super::dedup::write_dedup(dir, files, out).map(Some);
     }
@@ -242,8 +256,13 @@ pub fn write_archive(
                         return Err(spawn_err(prog, e));
                     }
                 };
-                let comp_out = comp.wait_with_output()?;
-                let tar_out = tar.wait_with_output()?;
+                let (tar_out, comp_out) = match gate {
+                    Some(g) => wait_pair_yielding(tar, comp, g)?,
+                    None => {
+                        let comp_out = comp.wait_with_output()?;
+                        (tar.wait_with_output()?, comp_out)
+                    }
+                };
                 check_status("tar", tar_out)?;
                 check_status(prog, comp_out)?;
             }
@@ -255,6 +274,46 @@ pub fn write_archive(
         let _ = std::fs::remove_file(&partial);
     }
     result.map(|()| None)
+}
+
+/// Wait for the `tar | compressor` pair; whenever somebody waits for `job.lock` meanwhile, both
+/// are stopped and the lock is handed over until it is idle again.  Their stderr is drained by
+/// the waiting threads, so a stopped pair never fills a pipe.
+fn wait_pair_yielding(
+    tar: std::process::Child,
+    comp: std::process::Child,
+    gate: &YieldGate,
+) -> Result<(std::process::Output, std::process::Output)> {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let pids = [tar.id(), comp.id()];
+    let done = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        let t = scope.spawn(|| {
+            let r = tar.wait_with_output();
+            done.store(true, Ordering::Relaxed);
+            r
+        });
+        let c = scope.spawn(|| {
+            let r = comp.wait_with_output();
+            done.store(true, Ordering::Relaxed);
+            r
+        });
+        while !(t.is_finished() && c.is_finished()) {
+            match gate.pause_pids_if_waited_on(&pids, &done) {
+                Ok(true) => tracing::info!("backup archive resumed after giving job.lock way"),
+                Ok(false) => {}
+                Err(e) => tracing::warn!("job.lock yield failed: {e}"),
+            }
+            std::thread::sleep(std::time::Duration::from_millis(500));
+        }
+        let comp_out = c
+            .join()
+            .map_err(|_| Error::System("compressor wait panicked".into()))??;
+        let tar_out = t
+            .join()
+            .map_err(|_| Error::System("tar wait panicked".into()))??;
+        Ok((tar_out, comp_out))
+    })
 }
 
 /// Extract the whole archive into `dir` (which must exist).
@@ -356,6 +415,14 @@ fn pace_delay_is_bytes_over_8mib_per_sec() {
 }
 
 pub(super) fn hash_payload(path: &Path, paced: bool) -> Result<(String, u64)> {
+    hash_payload_gated(path, paced, None)
+}
+
+pub(super) fn hash_payload_gated(
+    path: &Path,
+    paced: bool,
+    gate: Option<&YieldGate>,
+) -> Result<(String, u64)> {
     use sha2::{Digest, Sha256};
     use std::io::Read;
     let mut f = std::fs::File::open(path)
@@ -370,6 +437,11 @@ pub(super) fn hash_payload(path: &Path, paced: bool) -> Result<(String, u64)> {
         }
         total += n as u64;
         h.update(&buf[..n]);
+        if let Some(g) = gate {
+            if g.someone_waits() {
+                g.give_way(&std::sync::atomic::AtomicBool::new(false))?;
+            }
+        }
         if paced {
             while std::fs::read_to_string("/proc/pressure/io").is_ok_and(|s| pressure_high(&s)) {
                 std::thread::sleep(std::time::Duration::from_secs(5));
@@ -378,6 +450,22 @@ pub(super) fn hash_payload(path: &Path, paced: bool) -> Result<(String, u64)> {
         }
     }
     Ok((hex::encode(h.finalize()), total))
+}
+
+/// Hash a freshly written archive as background work: gives `job.lock` way while hashing.
+pub async fn sha256_file_gated_async(
+    path: PathBuf,
+    gate: Option<YieldGate>,
+) -> Result<(String, u64)> {
+    tokio::task::spawn_blocking(move || {
+        hash_payload_gated(
+            &path,
+            Path::new("/dev/zvol/rpool/horcrux/guests").is_dir(),
+            gate.as_ref(),
+        )
+    })
+    .await
+    .map_err(|e| Error::System(format!("task failed: {e}")))?
 }
 
 pub async fn sha256_file_async(path: PathBuf) -> Result<(String, u64)> {
@@ -623,6 +711,82 @@ mod tests {
     }
 
     #[cfg(target_os = "linux")]
+    /// The weekly guest dump (a background job) holds job.lock while tar | zstd run for hours.
+    /// A host backup that starts to wait must get the lock within seconds, not when the dump ends:
+    /// the pair is stopped, the lock handed over, and the pair continues afterwards.
+    #[test]
+    fn weekly_dump_pipeline_yields_job_lock_to_a_waiting_backup() {
+        use horcrux_common::job_lock::{self, YieldGate};
+        use std::fs::OpenOptions;
+        use std::sync::Arc;
+        use std::time::{Duration, Instant};
+        let dir = tempfile::tempdir().unwrap();
+        let open = || {
+            OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(dir.path().join("job.lock"))
+                .unwrap()
+        };
+        let dump_lock = Arc::new(open());
+        assert!(job_lock::try_take_idle(&dump_lock).unwrap());
+        let gate = YieldGate::new(dump_lock);
+        let spawn = || {
+            Command::new("sh")
+                .args(["-c", "sleep 8"])
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap()
+        };
+        let (tar, comp) = (spawn(), spawn());
+        let pids = [tar.id(), comp.id()];
+        let state = |pid: u32| {
+            let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();
+            stat.rsplit(')')
+                .next()
+                .unwrap_or("")
+                .trim()
+                .chars()
+                .next()
+                .unwrap_or('?')
+        };
+        let started = Instant::now();
+        let dump = std::thread::spawn(move || wait_pair_yielding(tar, comp, &gate).map(|_| gate));
+        std::thread::sleep(Duration::from_millis(300));
+        // the host backup: blocks on the lock like `ctg-restic backup`
+        let backup = open();
+        backup.lock().unwrap();
+        let waited = started.elapsed();
+        assert!(
+            waited < Duration::from_secs(6),
+            "backup got job.lock after {waited:?}: it waited for the whole dump"
+        );
+        assert_eq!(
+            state(pids[0]),
+            'T',
+            "tar must be stopped while the backup runs"
+        );
+        assert_eq!(
+            state(pids[1]),
+            'T',
+            "compressor must be stopped while the backup runs"
+        );
+        std::thread::sleep(Duration::from_millis(300));
+        backup.unlock().unwrap();
+        // idle again: the dump takes the lock back and continues
+        let gate = dump
+            .join()
+            .unwrap()
+            .expect("dump pipeline finishes after the backup");
+        assert!(
+            !job_lock::try_take_idle(&open()).unwrap(),
+            "the dump holds job.lock again after its pause"
+        );
+        drop(gate);
+    }
+
     #[test]
     fn helpers_die_with_the_thread_that_spawned_them() {
         let pid = std::thread::spawn(|| command("sleep").arg("30").spawn().unwrap().id())

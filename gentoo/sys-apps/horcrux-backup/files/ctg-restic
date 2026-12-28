@@ -1,7 +1,7 @@
 #!/bin/bash
 # ctg-restic: one restic wrapper for every Linux host (owner standard 2026-10-30: encrypted, 30 days).
 #   ctg-restic backup   daily; runs /etc/ctg-backup/pre.sh first if present, then backs up the paths file
-#   ctg-restic prune    weekly; forget --keep-within 30d --prune
+#   ctg-restic prune    weekly; forget --keep-within 30d --prune (background work: yields job.lock to a backup, see below)
 #   ctg-restic check    monthly; check --read-data-subset=5%
 #   ctg-restic content  after every backup: the newest snapshot must really hold the sign-in state (keyring, browser profiles, app configs), see /etc/ctg-backup/required
 #   ctg-restic <other>  passed through to restic (snapshots, restore, ...)
@@ -26,12 +26,21 @@ set -a; . "$CONF/env"; set +a
 export HOME=${HOME:-/root}
 mkdir -p "$STATE"
 cmd=${1:-backup}; [ $# -gt 0 ] && shift
-# Serialize the entire transaction, including guest dump hooks. The recursive
-# content check inherits the same open file description.
-if ! [[ /proc/$$/fd/9 -ef "$STATE/job.lock" ]]; then
-  exec 9>>"$STATE/job.lock" || exit 1
+# Serialize the entire transaction, including guest dump hooks, on job.lock. Queue rules (same as ctg-job-queue, ctg-ops):
+#   backup (and anything else interactive)  blocks on the lock and goes first; the recursive content check inherits the open file description.
+#   prune, check   are background work: they start only when the lock is free and nobody waits for it, and stop (SIGTERM, restarted later,
+#                  nothing is lost: restic prune/check are restartable) the moment a backup or any other job starts to wait.
+#                  horcrux-job-queue holds the lock for them (CTG_JOB_QUEUED=1 in the inner run).
+JOBQ=${CTG_JOB_QUEUE:-/usr/sbin/horcrux-job-queue}
+if [[ -z ${CTG_JOB_QUEUED:-} && ( $cmd == prune || $cmd == check ) && -x $JOBQ ]]; then
+  CTG_JOB_QUEUED=1 exec "$JOBQ" run --on-yield retry -- env CTG_JOB_QUEUED=1 "$0" "$cmd" "$@"
 fi
-flock -x 9 || exit 1
+if [[ -z ${CTG_JOB_QUEUED:-} ]]; then
+  if ! [[ /proc/$$/fd/9 -ef "$STATE/job.lock" ]]; then
+    exec 9>>"$STATE/job.lock" || exit 1
+  fi
+  flock -x 9 || exit 1
+fi
 runner=()
 if [[ -d /dev/zvol/rpool/horcrux/guests && -r /proc/pressure/io ]]; then
   runner=(/usr/sbin/horcrux-io-guard)

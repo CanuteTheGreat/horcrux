@@ -75,10 +75,18 @@ class Guard(unittest.TestCase):
         self.assertEqual(sim.hold(1, some=8, full=6)[-1][:2], (False, "soft"))
         self.assertEqual(sim.hold(1, some=8, full=11)[-1][:2], (False, "hard"))
 
-    def test_hard_pause_never_runs_slices(self):
+    def test_hard_pause_gets_rare_short_slices_never_endless(self):
         sim = Sim(3.7)
-        out = sim.hold(300, some=45, full=12)
-        self.assertFalse(any(o[0] for o in out))
+        out = sim.hold(600, some=45, full=12)  # ten minutes of real starvation
+        self.assertFalse(any(o[0] for o in out[:50]), "no slice in the first minute: protection first")
+        ran = sum(o[0] for o in out)
+        self.assertGreaterEqual(ran, 9 * 3, "but a 3 s slice every 60 s: a job never stands still for good")
+        self.assertLess(ran, 600 * 0.08)
+        gaps, gap = [], 0
+        for o in out:
+            gap = 0 if o[0] else gap + 1
+            gaps.append(gap)
+        self.assertLessEqual(max(gaps), 61)
 
     def test_soft_pause_still_gets_duty_slices(self):
         sim = Sim(0.5)
@@ -135,7 +143,8 @@ class Guard(unittest.TestCase):
         env = dict(os.environ, HORCRUX_IO_GUARD_PSI=str(psi), HORCRUX_IO_GUARD_SELF_IO=str(counters),
                    HORCRUX_IO_GUARD_CHILD_IO=str(counters), HORCRUX_IO_GUARD_CONF="/nonexistent",
                    HORCRUX_IO_GUARD_DUTY_PERIOD="1", HORCRUX_IO_GUARD_DUTY_SLICE="0.3",
-                   HORCRUX_IO_GUARD_SAMPLE="0.05")
+                   HORCRUX_IO_GUARD_SAMPLE="0.05", HORCRUX_IO_GUARD_PROBE="0.05",
+                   HORCRUX_IO_GUARD_CGROOT="/nonexistent", HORCRUX_IO_GUARD_SYSBLOCK="/nonexistent")
 
         def pressure(some, full):
             new = psi.with_suffix(".new")
@@ -172,7 +181,8 @@ class Guard(unittest.TestCase):
             fake.write_text('#!/bin/sh\necho "$1" >>"$CTG_BACKUP_STATE/log"\nsleep 0.5\n')
             fake.chmod(0o700)
             env = dict(os.environ, PATH=tmp + ":" + os.environ["PATH"],
-                       CTG_BACKUP_CONF=tmp, CTG_BACKUP_STATE=tmp)
+                       CTG_BACKUP_CONF=tmp, CTG_BACKUP_STATE=tmp, CTG_JOB_QUEUE=str(FILES / "horcrux-job-queue"),
+                       CTG_JOBQ_POLL="0.1", CTG_JOBQ_IDLE_POLL="0.1")
             cmd = ["bash", FILES / "ctg-restic"]
             with subprocess.Popen(cmd + ["backup"], env=env) as first:
                 for _ in range(100):
