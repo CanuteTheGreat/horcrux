@@ -147,8 +147,9 @@ esac
 
 # Get version from Cargo.toml if not specified
 if [[ -z "$VERSION" ]]; then
-    VERSION=$(grep '^version = "' "$PROJECT_ROOT/Cargo.toml" | head -1 | sed 's/.*"\(.*\)".*/\1/')
+    VERSION=$(python3 -I "$PROJECT_ROOT/ci/relkit.py" cargo-version)
 fi
+VOLID=$(python3 -I "$PROJECT_ROOT/ci/relkit.py" format volid "$VERSION")   # ISO 9660 volume id: A-Z 0-9 _ only
 
 # Build directories
 WORK_DIR="$BUILD_DIR/work/$ARCH"
@@ -1066,7 +1067,7 @@ build_iso() {
         if grub-mkrescue -o "$OUTPUT_DIR/$ISO_NAME" "$ISO_DIR" \
             --product-name="Horcrux" \
             --product-version="$VERSION" \
-            -- -volid "HORCRUX_${VERSION}" 2>&1 | tee /tmp/grub-mkrescue.log; then
+            -- -volid "$VOLID" 2>&1 | tee /tmp/grub-mkrescue.log; then
             iso_created=true
             log_success "ISO created with grub-mkrescue"
         else
@@ -1083,7 +1084,7 @@ build_iso() {
             xorriso -as mkisofs \
                 -iso-level 3 \
                 -full-iso9660-filenames \
-                -volid "HORCRUX_${VERSION}" \
+                -volid "$VOLID" \
                 -eltorito-boot boot/grub/i386-pc/eltorito.img \
                 -no-emul-boot \
                 -boot-load-size 4 \
@@ -1102,7 +1103,7 @@ build_iso() {
             xorriso -as mkisofs \
                 -iso-level 3 \
                 -full-iso9660-filenames \
-                -volid "HORCRUX_${VERSION}" \
+                -volid "$VOLID" \
                 -eltorito-alt-boot \
                 -e EFI/efiboot.img \
                 -no-emul-boot \
@@ -1115,7 +1116,7 @@ build_iso() {
             log_warn "Creating data-only ISO (may not boot without external bootloader)..."
             xorriso -as mkisofs \
                 -R -J \
-                -volid "HORCRUX_${VERSION}" \
+                -volid "$VOLID" \
                 -output "$OUTPUT_DIR/$ISO_NAME" \
                 "$ISO_DIR" && iso_created=true
         fi
@@ -1134,7 +1135,7 @@ build_iso() {
             log_info "Using $mkiso_cmd for ISO creation..."
             $mkiso_cmd \
                 -R -J -T \
-                -V "HORCRUX_${VERSION}" \
+                -V "$VOLID" \
                 -b boot/grub/i386-pc/eltorito.img \
                 -c boot/grub/boot.cat \
                 -no-emul-boot \
@@ -1148,7 +1149,7 @@ build_iso() {
                 log_warn "Falling back to basic $mkiso_cmd ISO creation..."
                 $mkiso_cmd \
                     -R -J \
-                    -V "HORCRUX_${VERSION}" \
+                    -V "$VOLID" \
                     -o "$OUTPUT_DIR/$ISO_NAME" \
                     "$ISO_DIR" && iso_created=true
             fi

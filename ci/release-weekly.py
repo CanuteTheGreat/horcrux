@@ -171,7 +171,7 @@ def cut(a, d):
     subprocess.run(["bash", os.path.join(HERE, "release.sh"), d["version"]], check=True, env=env)
     nxt = rk.next_dev(d["version"])
     sh("python3", os.path.join(HERE, "relkit.py"), "set-version", nxt)
-    sh("git", "add", "Cargo.toml", "Cargo.lock")
+    sh("git", "add", "Cargo.toml", "Cargo.lock", "horcrux-ios/Config/Version.xcconfig")
     sh("git", "commit", "-q", "-m", "release: main is now %s (dailies after v%s are marked daily and sort below the next release)" % (nxt, d["version"]))
     print("main moved to %s" % nxt)
     if a.push:

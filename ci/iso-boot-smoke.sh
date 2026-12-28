@@ -8,7 +8,7 @@
 # usage: ci/iso-boot-smoke.sh <iso> [expected-version]
 set -euo pipefail
 ISO=${1:?usage: iso-boot-smoke.sh <iso> [version]}
-VERSION=${2:-$(grep '^version = "' "$(dirname "$0")/../Cargo.toml" | head -1 | sed 's/.*"\(.*\)".*/\1/')}
+VERSION=${2:-$(python3 -I "$(dirname "$0")/relkit.py" cargo-version)}
 LOG=$(mktemp)
 trap 'rm -f "$LOG"' EXIT
 

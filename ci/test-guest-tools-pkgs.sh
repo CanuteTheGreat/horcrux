@@ -5,7 +5,8 @@
 set -uo pipefail
 cd "$(dirname "$0")/.."
 PKG_DIR="${PKG_DIR:-dist/linux/x86_64}"
-VERSION="$(sed -n '/^\[workspace.package\]/,/^\[/{s/^version *= *"\(.*\)"/\1/p}' Cargo.toml | head -1)"
+# each package says the version in its own format (ci/relkit.py)
+VERSION="$(python3 -I ci/relkit.py format deb)"; RPMV="$(python3 -I ci/relkit.py format rpm)"; APKV="$(python3 -I ci/relkit.py format apk)"
 FILES="/usr/bin/horcrux-guest-agent /etc/horcrux/guest-tools.conf /usr/lib/systemd/system/horcrux-guest-agent.service /etc/init.d/horcrux-guest-agent"
 fail=0
 run() { # name image ext inner-script
@@ -41,7 +42,7 @@ run rpm-fedora fedora:latest rpm "
 dnf -y -q install ./horcrux-guest-tools.rpm >/dev/null
 rpm -q --requires horcrux-guest-tools | grep -qx /usr/bin/ffmpeg
 rpm -qc horcrux-guest-tools | grep -qx /etc/horcrux/guest-tools.conf
-rpm -q --qf '%{VERSION} %{LICENSE}\n' horcrux-guest-tools | tee /dev/stderr | grep -q '^$VERSION '
+rpm -q --qf '%{VERSION} %{LICENSE}\n' horcrux-guest-tools | tee /dev/stderr | grep -q '^$RPMV '
 command -v ffmpeg
 $CHECK
 dnf -y -q remove horcrux-guest-tools >/dev/null
@@ -49,7 +50,7 @@ $GONE"
 run apk-alpine alpine:latest apk "
 apk add -q --allow-untrusted ./horcrux-guest-tools.apk
 apk info -R horcrux-guest-tools | grep -qx ffmpeg
-apk info horcrux-guest-tools | grep -q '$VERSION'
+apk info horcrux-guest-tools | grep -q '$APKV'
 apk info -L horcrux-guest-tools | grep -q etc/horcrux/guest-tools.conf
 command -v ffmpeg
 $CHECK

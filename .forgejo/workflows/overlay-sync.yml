@@ -74,3 +74,32 @@ jobs:
           done
           if [ "$pushed" != 1 ]; then rm -f ~/.ssh/overlay_key; echo "::error::overlay push failed after 3 attempts"; exit 1; fi
           rm -f ~/.ssh/overlay_key
+
+  # 2026-12-28: "Invalid ebuild name" reached every machine and nothing noticed for a day, because the only job that emerges the overlay like a
+  # user (overlay-resolves-daily.yml) queues for hours behind x86 builds (run 65210 waited 15 h) and Portage only PRINTS the line (exit 0). This
+  # one is small: it reads the overlay as it stands in the repository machines sync from, right after the publish (and on every hourly poll,
+  # also when nothing was pushed), with the same name rules as Portage, on the light runner. Fails on any invalid name.
+  verify-published:
+    name: The published overlay has no invalid ebuild names
+    needs: split-and-push
+    if: ${{ always() }}
+    runs-on: arm64-light  # git + python only; never queue it behind heavy x86 builds
+    container: catthehacker/ubuntu:act-26.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          sparse-checkout: gentoo/ci
+      - name: Clone horcrux-overlay as machines get it and check every ebuild name
+        env:
+          OVERLAY_DEPLOY_KEY: ${{ secrets.OVERLAY_DEPLOY_KEY }}
+        run: |
+          set -eu
+          mkdir -p ~/.ssh && chmod 700 ~/.ssh
+          printf '%s\n' "$OVERLAY_DEPLOY_KEY" > ~/.ssh/overlay_key && chmod 600 ~/.ssh/overlay_key
+          export GIT_SSH_COMMAND='ssh -i ~/.ssh/overlay_key -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new'
+          git clone -q --depth 1 git@git.canutethegreat.com:CanuteTheGreat/horcrux-overlay.git /tmp/published
+          rm -f ~/.ssh/overlay_key
+          echo "published overlay tip: $(git -C /tmp/published rev-parse --short HEAD)"
+          python3 -I gentoo/ci/check-ebuild-names.py /tmp/published

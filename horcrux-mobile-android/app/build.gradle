@@ -30,6 +30,15 @@ gradle.taskGraph.whenReady { graph ->
     }
 }
 
+// The app version is the Horcrux workspace version, in the rules of Android (ci/relkit.py is the one place that knows: versionName
+// 0.2.0-dev, versionCode grows with every release line and a dev build is below its release). Never typed here.
+def relkitFormat = { String fmt ->
+    providers.exec {
+        workingDir = rootProject.projectDir.parentFile
+        commandLine 'python3', '-I', 'ci/relkit.py', 'format', fmt
+    }.standardOutput.asText.get().trim()
+}
+
 android {
     namespace 'solutions.errant.horcrux'
     compileSdk 37
@@ -38,8 +47,8 @@ android {
         applicationId "solutions.errant.horcrux"
         minSdk 26
         targetSdk 36
-        versionCode 8
-        versionName "0.2.0"
+        versionCode relkitFormat('android-code').toInteger()
+        versionName relkitFormat('android-name')
         buildConfigField "boolean", "AUTOTEST_HOOKS", "${autotestHooks}"
         // the CI e2e starts the console screen with adb; normal builds keep it private
         manifestPlaceholders = [autotestHooks: autotestHooks.toString()]

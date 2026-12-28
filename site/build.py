@@ -28,8 +28,9 @@ BLOB = SRC + "/blob/main/"
 # links the product's support page on errant.solutions and GitHub Sponsors). Only link things that exist.
 SUPPORT = give.support_url(CFG["key"])
 # The version shown on the site is the workspace version in Cargo.toml, so the page can never show a stale hand-kept copy.
-VERSION = re.search(r'(?ms)^\[workspace\.package\].*?^version\s*=\s*"([^"]+)"',
-                    open(os.path.join(ROOT, "Cargo.toml"), encoding="utf-8").read()).group(1)
+sys.path.insert(0, os.path.join(ROOT, "ci"))
+import relkit  # noqa: E402  (the one reader of the workspace version)
+VERSION = relkit.cargo_version(os.path.join(ROOT, "Cargo.toml"))
 CFG["status"] = CFG["status"].replace("{version}", VERSION)
 # tagline and lead come from the one positioning source, never from a hand-kept copy in site.json
 CFG["tagline"] = positioning.P["tagline"] + " " + positioning.P["status_note"]

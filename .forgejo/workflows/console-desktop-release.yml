@@ -154,6 +154,7 @@ jobs:
           out=$(bash $d/bump-console-bin.sh --pv "$pv" --tag console-daily --dist /tmp/dl/*.tar.gz); echo "$out"
           case "$out" in unchanged*) exit 0;; esac
           python3 gentoo/ci/check-manifests.py gentoo
+          python3 -I gentoo/ci/check-ebuild-names.py gentoo
           git config user.name "Horcrux CI"; git config user.email "ci@horcrux.invalid"
           git add -A $d
           git commit -q -m "gentoo: horcrux-console-bin $pv for the published desktop client tarballs [skip ci]; no version bump"

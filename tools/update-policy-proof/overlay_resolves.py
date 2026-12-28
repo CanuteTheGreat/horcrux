@@ -8,10 +8,11 @@ Real Portage in a Gentoo container that has a tree (the Patronus CI base image h
 built or downloaded: the installed build is a stub merged from a throw-away repository that is deleted afterwards (what an image does), the
 real overlay is the one under test, the real `horcrux-update-policy apply` writes the mask, and only `emerge -p` runs.
 
-  overlay_resolves.py FILES OVERLAY [--repo GIT] [--quick]
+  overlay_resolves.py FILES OVERLAY [--repo GIT] [--quick] [--selftest] [--scan-only]
     FILES    gentoo/sys-apps/horcrux-autoupdate/files (the policy tool)
     OVERLAY  the overlay under test: gentoo/ of a checkout, or a checkout of the PUBLISHED horcrux-overlay (what machines really sync)
     --repo   a git checkout with the history of gentoo/: the versions ever published (pruned ones are installed states too)
+    --selftest  prove that an invalid ebuild name FAILS the check (adds one to the overlay copy), then exit
     --quick  fewer states and settings (the CI lint), the daily job runs the full matrix
 
 The expected result is written here from the policy in docs/UPDATE-POLICY.md, not computed by the tool: a build is a target when its kind
@@ -33,8 +34,11 @@ POLICY = os.path.join(FILES, "horcrux-update-policy")
 HX = "/var/db/repos/horcrux"
 IMG = "/var/db/repos/hx-image"
 PKGS = ["app-emulation/horcrux-bin", "sys-apps/horcrux-release"]
+# "Invalid ebuild name" is only PRINTED by Portage (exit status 0) and only for a package the command touches, so a world of two packages never
+# showed it for horcrux-guest-tools-iso-0.2.0-dev_p...ebuild (2026-12-28, "Invalid ebuild name" on every machine): any such line is a failure
+INVALID_NAME = re.compile(r"Invalid ebuild( name)?\b")
 SPEC_PROBLEM = re.compile(r"Problems have been detected|masked or don.t exist|either all|REQUIRED_USE|Problem resolving|unmet requirements|"
-                          r"Multiple package instances|manual package resolution")
+                          r"Multiple package instances|manual package resolution|Invalid ebuild( name)?\b")
 ALIASES = None
 
 
@@ -111,6 +115,42 @@ def setup():
             os.unlink("/etc/portage/package.mask/" + f)
     chmod = run(["chmod", "-R", "a+rX", HX])
     assert chmod.returncode == 0
+
+
+SCAN = r"""
+import os, sys, portage
+tree = sys.argv[1]
+db = portage.db[portage.root]["porttree"].dbapi
+n = 0
+for cat in sorted(os.listdir(tree)):
+    if not os.path.isdir(os.path.join(tree, cat)) or cat in ("profiles", "metadata", "eclass", "licenses", "scripts", ".git"):
+        continue
+    for pn in sorted(os.listdir(os.path.join(tree, cat))):
+        d = os.path.join(tree, cat, pn)
+        if not os.path.isdir(d):
+            continue
+        files = sorted(f for f in os.listdir(d) if f.endswith(".ebuild"))
+        if not files:
+            continue
+        listed = {portage.versions.cpv_getversion(c) for c in db.cp_list(cat + "/" + pn, mytree=tree)}
+        n += len(files)
+        for f in files:
+            v = f[len(pn) + 1:-len(".ebuild")]
+            if not f.startswith(pn + "-") or v not in listed:
+                print("UNLISTED " + cat + "/" + pn + "/" + f)
+print("SCANNED %d ebuilds" % n)
+"""
+
+
+def scan_overlay(tree=None):
+    """Every package of the overlay, not only the ones in the world file: Portage prints "Invalid ebuild name" for a package only when it
+    looks at it. Returns the problems (a line that says so, or an ebuild file Portage does not list)."""
+    r = run(["python3", "-c", SCAN, tree or HX])
+    out = r.stdout + r.stderr
+    bad = [ln for ln in out.splitlines() if INVALID_NAME.search(ln) or ln.startswith("UNLISTED ")]
+    if r.returncode or not re.search(r"SCANNED [1-9]\d* ebuilds", out):
+        bad.append("the overlay scan itself failed: " + out[-300:])
+    return bad
 
 
 def pkgdir(pkg):
@@ -200,7 +240,9 @@ def check(label, v, track, updates, real):
     if rc != 0:
         bad.append(f"emerge exited {rc}")
     m = SPEC_PROBLEM.search(out)
-    if m:
+    if m and m.group(0).startswith("Invalid ebuild"):
+        bad.append("Portage prints: " + next(ln for ln in out.splitlines() if INVALID_NAME.search(ln))[:140])
+    elif m:
         bad.append(f"Portage reports a problem ({m.group(0)})")
     for pkg in STATE_PKGS:
         pn = pkg.split("/")[1]
@@ -223,9 +265,42 @@ def check(label, v, track, updates, real):
         print(f"ok   {label} -> {('update to ' + want) if want else 'no change'}", flush=True)
 
 
-def main():
+def selftest():
+    """The check must fail on an invalid name: put one into the overlay and require that the scan says so (and then that it is clean again)."""
     load_aliases()
     setup()
+    clean = scan_overlay()
+    if clean:
+        print("FAIL selftest: the overlay is not clean before the test:", clean[:3])
+        return 1
+    d = os.path.join(HX, "app-emulation", "horcrux-guest-tools-iso")
+    os.makedirs(d, exist_ok=True)
+    f = os.path.join(d, "horcrux-guest-tools-iso-0.2.0-dev_p202612280159.ebuild")
+    open(f, "w").write('EAPI=8\nDESCRIPTION="x"\nSLOT="0"\nKEYWORDS="amd64"\n')
+    run(["chmod", "-R", "a+rX", HX])
+    bad = scan_overlay()
+    os.unlink(f)
+    if not any("0.2.0-dev_p202612280159" in b for b in bad):
+        print("FAIL selftest: an invalid ebuild name was NOT reported:", bad)
+        return 1
+    print("PASS selftest: an invalid ebuild name fails the check (%s)" % bad[0][:120])
+    return 0
+
+
+def main():
+    if "--selftest" in sys.argv:
+        return selftest()
+    load_aliases()
+    setup()
+    problems = scan_overlay()
+    for p in problems:
+        print("FAIL overlay scan: " + p)
+    if problems:
+        print(f"FAIL overlay-resolves: {len(problems)} ebuild(s) Portage refuses")
+        return 1
+    print("ok   every ebuild of the overlay is listed by Portage (no 'Invalid ebuild name')")
+    if "--scan-only" in sys.argv:
+        return 0
     files = overlay_files(PKGS[0])
     real = sorted((v for v, p in files.items() if not ALIASES.is_alias(open(p).read()) and not v.startswith("9999")), key=lambda x: __import__("functools").cmp_to_key(vcmp)(x))
     real_dailies = [v for v in real if kind(v) == "daily"]

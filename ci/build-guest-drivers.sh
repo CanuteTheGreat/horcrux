@@ -13,7 +13,7 @@
 # Needs: clang (clang-cl driver mode), lld (lld-link), python3, curl, unzip.
 # Env: OUT_DIR (default dist/drivers), KIT_DIR (default ~/.cache/horcrux-wdk),
 #      CLANG (default clang), LLD_LINK (default lld-link), DRIVER_VERSION
-#      (default <workspace version>.0).
+#      (default: ci/relkit.py format driver).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 ROOT="$PWD"
@@ -22,8 +22,8 @@ OUT_DIR="${OUT_DIR:-dist/drivers}"
 KIT_DIR="${KIT_DIR:-$HOME/.cache/horcrux-wdk}"
 CLANG="${CLANG:-clang}"
 LLD_LINK="${LLD_LINK:-lld-link}"
-VERSION="$(awk '/^\[workspace.package\]/{f=1;next} /^\[/{f=0} f&&/^version *=/{gsub(/[" ]/,"",$3);print $3;exit}' Cargo.toml)"
-DRIVER_VERSION="${DRIVER_VERSION:-$VERSION.0}"
+# INF DriverVer: four numeric fields, "0.2.0-dev" is refused by the INF parser; dev < release (ci/relkit.py format driver)
+DRIVER_VERSION="${DRIVER_VERSION:-$(python3 -I ci/relkit.py format driver)}"
 
 # name version sha256 (nuget.org flat container)
 KITS="

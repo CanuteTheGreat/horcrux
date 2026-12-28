@@ -12,10 +12,8 @@
 # GitHub repo is a push mirror and a tag made there would be pruned.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-cargo_ver=$(sed -n '/^\[workspace.package\]/,/^\[/{s/^version *= *"\(.*\)"/\1/p}' Cargo.toml | head -1)
-stamp=$(date -u +%Y%m%d%H%M)
-case "$cargo_ver" in *-dev) pv=${cargo_ver%-dev}_pre$stamp;; *) pv=${cargo_ver}_p$stamp;; esac
-ISO_VERSION=${ISO_VERSION:-$pv}
+cargo_ver=$(python3 -I ci/relkit.py cargo-version)
+ISO_VERSION=${ISO_VERSION:-$(python3 -I ci/relkit.py format image-pv "$cargo_ver" "$(date -u +%Y%m%d%H%M)")}   # X.Y.Z_pre<stamp> for X.Y.Z-dev, else X.Y.Z_p<stamp>
 [[ $ISO_VERSION =~ ^[0-9]+\.[0-9]+\.[0-9]+_(p|pre)[0-9]{12}$ ]] || { echo "'$ISO_VERSION' is no valid package version (workspace version '$cargo_ver'): nothing published" >&2; exit 64; }
 [ "${1:-}" != --print-version ] || { echo "$ISO_VERSION"; exit 0; }
 iso=${1:-dist/horcrux-guest-tools.iso}
