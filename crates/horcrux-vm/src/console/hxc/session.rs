@@ -3041,7 +3041,11 @@ mod tests {
     }
 
     /// Feed `msgs` as the guest tools; return what the viewer is sent (clipboard text, control messages) after `settle`.
-    async fn run_guest(ctx: Arc<Ctx>, msgs: Vec<gproto::Msg>, after: impl FnOnce()) -> (Vec<String>, Vec<String>) {
+    async fn run_guest(
+        ctx: Arc<Ctx>,
+        msgs: Vec<gproto::Msg>,
+        after: impl FnOnce(),
+    ) -> (Vec<String>, Vec<String>) {
         let (gtx, grx) = mpsc::channel(4096);
         let (to_rtc, mut from) = mpsc::channel(4096);
         let h = tokio::spawn(guest_task(ctx, grx, to_rtc));
@@ -3073,21 +3077,39 @@ mod tests {
 
         // default deny: nothing reaches the viewer, the viewer is told "policy"
         let (clips, ctl) = run_guest(test_ctx("dom1"), vec![clip("secret")], || {}).await;
-        assert!(clips.is_empty(), "denied copy reached the viewer: {clips:?}");
-        assert!(ctl.iter().any(|c| c.contains("\"why\":\"policy\"")), "{ctl:?}");
+        assert!(
+            clips.is_empty(),
+            "denied copy reached the viewer: {clips:?}"
+        );
+        assert!(
+            ctl.iter().any(|c| c.contains("\"why\":\"policy\"")),
+            "{ctl:?}"
+        );
 
         // ask: held; the viewer gets a question (with a clean preview), the text only after the owner said yes
         g.set(Dir::Out, Kind::Clipboard, Verdict::Ask);
         let gg = g.clone();
-        let (clips, ctl) = run_guest(test_ctx("dom1"), vec![clip("hello\u{202e}there")], move || gg.answer(true)).await;
-        let q = ctl.iter().find(|c| c.contains("\"t\":\"ask\"")).expect("a question was sent");
-        assert!(q.contains("\"dir\":\"out\"") && q.contains("text, 11 characters"), "{q}");
+        let (clips, ctl) = run_guest(
+            test_ctx("dom1"),
+            vec![clip("hello\u{202e}there")],
+            move || gg.answer(true),
+        )
+        .await;
+        let q = ctl
+            .iter()
+            .find(|c| c.contains("\"t\":\"ask\""))
+            .expect("a question was sent");
+        assert!(
+            q.contains("\"dir\":\"out\"") && q.contains("text, 11 characters"),
+            "{q}"
+        );
         assert!(!q.contains('\u{202e}'), "the preview has no bidi override");
         assert_eq!(clips.len(), 1, "delivered after the yes: {clips:?}");
 
         // ask, answered no: nothing
         let gg = g.clone();
-        let (clips, _) = run_guest(test_ctx("dom1"), vec![clip("x")], move || gg.answer(false)).await;
+        let (clips, _) =
+            run_guest(test_ctx("dom1"), vec![clip("x")], move || gg.answer(false)).await;
         assert!(clips.is_empty(), "{clips:?}");
 
         // ask, nobody answers before the session ends: nothing (the question's sender is dropped with the gate entry)
@@ -3107,7 +3129,12 @@ mod tests {
         assert_eq!(g3.notes.lock().unwrap().len(), 1);
 
         // a flood of copies from a hostile guest: at most the burst gets through
-        let (clips, _) = run_guest(test_ctx("dom1"), (0..2000).map(|i| clip(&format!("t{i}"))).collect(), || {}).await;
+        let (clips, _) = run_guest(
+            test_ctx("dom1"),
+            (0..2000).map(|i| clip(&format!("t{i}"))).collect(),
+            || {},
+        )
+        .await;
         assert!(clips.len() <= 12, "{} copies passed a flood", clips.len());
 
         // a VM that is not a domain is not gated at all
