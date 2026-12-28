@@ -369,7 +369,8 @@ pub(super) mod qemu {
         // A domain's VM gets the trust bar and frame the node draws from the signed record; a guest that `horcrux role migrate`
         // adopted gets the one its owner chose there (until the domain code has signed a record for it).
         let adopted = crate::api::hx_console_ask::adopted_label(&vm_id);
-        let any = crate::domain::guard::any() || !crate::api::hx_console_ask::adopted_guests().is_empty();
+        let any =
+            crate::domain::guard::any() || !crate::api::hx_console_ask::adopted_guests().is_empty();
         let label = if crate::domain::guard::any() {
             crate::domain::label_for_viewer(
                 &crate::db::config_store::ConfigStore::new(&state.database),
