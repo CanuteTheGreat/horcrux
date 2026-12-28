@@ -53,6 +53,19 @@ def call(method, path, body=None, ok=(200, 201, 202, 204)):
         return st, text
 
 
+def wait_answers(page, asks, want, secs=15):
+    """The page answers a question with a POST AFTER it has closed the box. Playwright's sync API runs the route handler that records
+    the POST only while the script is inside one of its calls, never inside time.sleep, so a fixed time.sleep read an empty list
+    (IndexError, run 66306) or the previous answer (run 66263) on a loaded host. Wait with page.wait_for_timeout, then give a little
+    more time and return how many answers there are, so a second, unwanted answer is counted too."""
+    for _ in range(secs * 10):
+        if len(asks) >= want:
+            break
+        page.wait_for_timeout(100)
+    page.wait_for_timeout(300)
+    return len(asks) - (want - 1)
+
+
 def check(cond, what):
     if not cond:
         raise SystemExit("FAIL " + what)
@@ -313,9 +326,9 @@ with sync_playwright() as p:
     page.wait_for_timeout(400)
     check(len(asks) == n0 and page.locator("#ask").is_visible(), "ask: clicking an 'Allow' the guest drew changes nothing")
     page.locator("#ask button.allow").click()
-    page.wait_for_timeout(500)
-    a = asks[-1]
-    check(a["url"].endswith("/hxc/asks/0123456789abcdef") and json.loads(a["body"]) == {"answer": "allow"} and a["csrf"], f"ask: Allow sends the answer with the session's CSRF token ({a['url'][-40:]}, {a['body']})")
+    got = wait_answers(page, asks, n0 + 1)
+    a = asks[-1] if asks else {"url": "", "body": "null", "csrf": ""}
+    check(got == 1 and a["url"].endswith("/hxc/asks/0123456789abcdef") and json.loads(a["body"]) == {"answer": "allow"} and a["csrf"], f"ask: Allow sends the answer with the session's CSRF token ({a['url'][-40:]}, {a['body']})")
     check(page.locator("#ask").is_hidden(), "ask: the box closes after the answer")
     page.evaluate("window.hxc.ctlMsg({t:'ask', id:'aaaaaaaaaaaaaaaa', dir:'in', kind:'file', summary:'upload a file into this domain, 10 bytes', preview:'a.txt'})")
     page.wait_for_timeout(200)
@@ -325,15 +338,10 @@ with sync_playwright() as p:
     n_before = len(asks)
     pre = page.evaluate("({open: window.hxc.asks.length, hidden: document.getElementById('ask').hidden, active: document.activeElement.tagName, focus: document.hasFocus(), vis: document.visibilityState})")
     page.keyboard.press("Escape")
-    # the answer is a POST the browser sends after it has already closed the box. Playwright's sync API runs the route handler only while
-    # the script is inside a Playwright call, never inside time.sleep: waiting with time.sleep made this test fail whenever the handler had not
-    # already run during the key press (a loaded host), with the page having answered correctly. Wait with page.wait_for_timeout.
-    for _ in range(100):
-        if len(asks) > n_before:
-            break
-        page.wait_for_timeout(100)
-    check(len(asks) == n_before + 1 and json.loads(asks[-1]["body"]) == {"answer": "deny"} and asks[-1]["url"].endswith("aaaaaaaaaaaaaaaa"),
-          f"ask: Escape is a no ({len(asks) - n_before} answers, last {asks[-1]['url'][-20:]} {asks[-1]['body']}, before: {pre}, after: {page.evaluate('window.hxc.asks.length')})")
+    got = wait_answers(page, asks, n_before + 1)
+    last = asks[-1] if asks else {"url": "", "body": "null"}
+    check(got == 1 and json.loads(last["body"]) == {"answer": "deny"} and last["url"].endswith("aaaaaaaaaaaaaaaa"),
+          f"ask: Escape is a no ({got} answers, last {last['url'][-20:]} {last['body']}, before: {pre}, after: {page.evaluate('window.hxc.asks.length')})")
     check(page.locator("#ask").is_hidden(), "ask: Escape with the focus on the picture closes the question")
     n_ans = len(asks)
     page.keyboard.press("Escape")
