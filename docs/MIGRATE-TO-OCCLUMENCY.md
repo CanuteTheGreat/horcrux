@@ -104,6 +104,8 @@ network VM exists, a moved network card) is undone. The pinned boot environment 
 
 ## 6. Clusters
 
+Run `horcrux role migrate check` on each node just before draining it. The local manager must see enough online peer votes for a strict majority without this node. If a peer is down in a three-node cluster with equal votes, or live membership cannot be verified, the check refuses. Restore the missing peer or manager and check again.
+
 One node after the other. Guests that need a server node move away first (the check says which). A cluster with some nodes migrated
 and some not works meanwhile; a guest with a passed-through device cannot move to or from a migrated node. The rolling procedure
 across a real multi-node cluster is **not tested yet**; only the single-node path is.

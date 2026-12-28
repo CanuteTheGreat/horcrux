@@ -321,7 +321,7 @@ pub fn run(p: &Probe, inv: &Inventory, cfg: &RoleConfig) -> MigrateReport {
                         "this node is one of {}; the quorum margin is not known",
                         c.nodes
                     ),
-                    false,
+                    true,
                 ),
             };
             items.push(Item {

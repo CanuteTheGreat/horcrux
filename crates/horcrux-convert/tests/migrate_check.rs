@@ -292,6 +292,11 @@ fn lost_quorum_or_no_zfs_is_not_possible_and_says_why_but_foreign_containers_are
     assert_eq!(r.verdict, Verdict::NoGo);
     assert!(render_text(&r).contains("without quorum"));
 
+    inv.cluster.as_mut().unwrap().quorum_margin = None;
+    let r = check::run(&Probe::new(d.path()), &inv, &cfg());
+    assert_eq!(r.verdict, Verdict::NoGo);
+    assert!(render_text(&r).contains("quorum margin is not known"));
+
     let d2 = tempfile::tempdir().unwrap();
     host_with_bridge(d2.path());
     fs::write(d2.path().join("proc/mounts"), "/dev/sda2 / ext4 rw 0 0\n").unwrap();
