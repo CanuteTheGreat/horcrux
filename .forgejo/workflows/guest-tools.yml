@@ -179,6 +179,7 @@ jobs:
           # gentoo/stage3 container and assert the file lands there, is owned, byte-identical, an HXTOOLS ISO9660, and that a
           # distfile not matching the Manifest is refused. Also run on branches (workflow_dispatch) so the ebuild is proven before main.
           python3 gentoo/ci/check-guest-tools-iso.py
+          python3 gentoo/ci/check-ebuild-names.py; bash ci/test-guest-tools-iso-version.sh
           bash ci/test-guest-tools-iso-ebuild.sh dist/horcrux-guest-tools.iso
 
       - name: Publish the guest tools image and cut the ebuild (main only, after every test above passed)

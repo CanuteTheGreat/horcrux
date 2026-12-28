@@ -53,6 +53,7 @@ jobs:
           # machine whose build was pruned plans a DOWNGRADE (stable/testing) or stops with "masked or don't exist" on its plain `emerge -uUND @world`
           # (2026-12-27). The full history is here (fetch-depth 0); a tree that lost a build is never published.
           python3 -I ci/overlay-aliases.py check gentoo --repo . || { rm -f ~/.ssh/overlay_key; exit 1; }
+          python3 -I gentoo/ci/check-ebuild-names.py gentoo || { rm -f ~/.ssh/overlay_key; exit 1; }   # 2026-12-28: "Invalid ebuild name" on every machine
           tip=$(git subtree split --prefix=gentoo)
           echo "overlay tip $tip"
           OV=git@git.canutethegreat.com:CanuteTheGreat/horcrux-overlay.git

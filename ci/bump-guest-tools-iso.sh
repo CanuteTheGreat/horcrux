@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Cut app-emulation/horcrux-guest-tools-iso-<ver>.ebuild + its thin Manifest for a PUBLISHED guest tools image.
 #   bump-guest-tools-iso.sh --version <PV> [--iso FILE] [--dir DIR] [--keep N] [--url URL] [--wire]
-# PV = <workspace version>_p<YYYYMMDDHHMM> (ci/publish-guest-tools-iso.sh prints it). Without --iso the image is DOWNLOADED from the
+# PV = <X.Y.Z>_p<YYYYMMDDHHMM>, or <X.Y.Z>_pre<YYYYMMDDHHMM> while the workspace version is X.Y.Z-dev (ci/publish-guest-tools-iso.sh prints it). Without --iso the image is DOWNLOADED from the
 # release URL the ebuild's SRC_URI points at, so the digests are those of the bytes users will fetch; they are computed here, never typed.
 # The image must be an ISO9660 volume labelled HXTOOLS. Writes the ebuild from ci/guest-tools-iso.ebuild.in, DIST line (BLAKE2B + SHA512),
 # prunes all but the newest N ebuilds (default 3). Idempotent for an existing version with the same digests; a different digest for an
@@ -19,7 +19,8 @@ while [ $# -gt 0 ]; do
     *) echo "bad argument: $1" >&2; exit 64;;
   esac
 done
-case "$ver" in [0-9]*.[0-9]*.[0-9]*_p[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]) ;; *) echo "--version must be X.Y.Z_pYYYYMMDDHHMM: '$ver'" >&2; exit 64;; esac
+[[ $ver =~ ^[0-9]+\.[0-9]+\.[0-9]+_(p|pre)[0-9]{12}$ ]] || { echo "--version must be X.Y.Z_pYYYYMMDDHHMM or X.Y.Z_preYYYYMMDDHHMM: '$ver'" >&2; exit 64; }
+vsort() { sed 's/_pre/~/' | sort -V | sed 's/~/_pre/'; }   # _pre comes before _p of the same X.Y.Z
 pn=horcrux-guest-tools-iso; p="$pn-$ver"
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 if [ -z "$iso" ]; then
@@ -52,16 +53,17 @@ if grep -q "^DIST $p.iso " "$mf"; then
   [ "$(grep "^DIST $p.iso " "$mf")" = "$line" ] || { echo "$p is already cut with different digests; never re-cut a version" >&2; exit 3; }
   wire_deps; echo "unchanged $dir/$p.ebuild"; exit 0
 fi
-newest=$(cd "$dir" && ls $pn-*.ebuild 2>/dev/null | sed -E "s/^$pn-(.*)\.ebuild/\1/" | sort -V | tail -1 || true)
-if [ -n "$newest" ] && [ "$(printf '%s\n%s\n' "$newest" "$ver" | sort -V | tail -1)" != "$ver" ]; then
+newest=$(cd "$dir" && ls $pn-*.ebuild 2>/dev/null | sed -E "s/^$pn-(.*)\.ebuild/\1/" | vsort | tail -1 || true)
+if [ -n "$newest" ] && [ "$(printf '%s\n%s\n' "$newest" "$ver" | vsort | tail -1)" != "$ver" ]; then
   echo "version $ver is not newer than $newest" >&2; exit 2
 fi
 cp "$here/guest-tools-iso.ebuild.in" "$dir/$p.ebuild"
 echo "$line" >> "$mf"
 echo "created $dir/$p.ebuild ($size bytes, sha512 ${s512:0:16}...)"
 # prune the older cuts and their DIST lines
-for old in $(cd "$dir" && ls $pn-*.ebuild | sed -E "s/^$pn-(.*)\.ebuild/\1/" | sort -V | head -n -"$keep"); do
+for old in $(cd "$dir" && ls $pn-*.ebuild | sed -E "s/^$pn-(.*)\.ebuild/\1/" | vsort | head -n -"$keep"); do
   rm -v "$dir/$pn-$old.ebuild"; sed -i "/^DIST $pn-$old\.iso /d" "$mf"
 done
 sort -o "$mf" "$mf"
 wire_deps
+python3 "$here/../gentoo/ci/check-ebuild-names.py" "$dir"   # never hand Portage a name that it refuses

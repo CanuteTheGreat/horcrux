@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Publish the guest tools CD (ci/build-guest-tools-iso.sh output) so app-emulation/horcrux-guest-tools-iso can fetch it.
-#   publish-guest-tools-iso.sh [ISO]          prints  ISO_VERSION=<workspace version>_p<UTC YYYYMMDDHHMM>  on its last line
+#   publish-guest-tools-iso.sh [ISO]          prints  ISO_VERSION=<version>_p<UTC YYYYMMDDHHMM>  on its last line
+# (a workspace version X.Y.Z-dev becomes X.Y.Z_pre<stamp>, like app-emulation/horcrux-bin: "-dev" is no valid Gentoo version)
 # The image goes onto the GitHub mirror's rolling `daily` release (the channel app-emulation/horcrux-bin already uses) under a VERSIONED,
 # never-replaced name  horcrux-guest-tools-iso-<ISO_VERSION>.iso  (+ .sha256, + OpenPGP .asc). Unsigned = not uploaded (sign-artifacts.sh,
 # same rule as every other release asset). Assets of all but the newest KEEP (default 4) versions are deleted afterwards; the overlay keeps
@@ -11,6 +12,12 @@
 # GitHub repo is a push mirror and a tag made there would be pruned.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+cargo_ver=$(sed -n '/^\[workspace.package\]/,/^\[/{s/^version *= *"\(.*\)"/\1/p}' Cargo.toml | head -1)
+stamp=$(date -u +%Y%m%d%H%M)
+case "$cargo_ver" in *-dev) pv=${cargo_ver%-dev}_pre$stamp;; *) pv=${cargo_ver}_p$stamp;; esac
+ISO_VERSION=${ISO_VERSION:-$pv}
+[[ $ISO_VERSION =~ ^[0-9]+\.[0-9]+\.[0-9]+_(p|pre)[0-9]{12}$ ]] || { echo "'$ISO_VERSION' is no valid package version (workspace version '$cargo_ver'): nothing published" >&2; exit 64; }
+[ "${1:-}" != --print-version ] || { echo "$ISO_VERSION"; exit 0; }
 iso=${1:-dist/horcrux-guest-tools.iso}
 : "${GH_RELEASE_TOKEN:?GH_RELEASE_TOKEN is empty: no guest tools image is published}"
 repo=${GH_REPO:-CanuteTheGreat/horcrux}; tag=${RELEASE_TAG:-daily}; keep=${KEEP:-4}
@@ -18,8 +25,6 @@ api=https://api.github.com/repos/$repo; upl=https://uploads.github.com/repos/$re
 H=(-H "Authorization: Bearer $GH_RELEASE_TOKEN" -H "Accept: application/vnd.github+json" -H "X-GitHub-Api-Version: 2022-11-28")
 [ -s "$iso" ] || { echo "no image at $iso" >&2; exit 66; }
 [ "$(dd if="$iso" bs=1 skip=32769 count=5 2>/dev/null)" = CD001 ] || { echo "$iso is not an ISO9660 image" >&2; exit 65; }
-cargo_ver=$(sed -n '/^\[workspace.package\]/,/^\[/{s/^version *= *"\(.*\)"/\1/p}' Cargo.toml | head -1)
-ISO_VERSION=${ISO_VERSION:-${cargo_ver}_p$(date -u +%Y%m%d%H%M)}
 name=horcrux-guest-tools-iso-$ISO_VERSION.iso
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 cp "$iso" "$tmp/$name"
@@ -47,7 +52,10 @@ PY
   [ "$(python3 -c 'import json,sys;print(len(json.load(open(sys.argv[1]))))' "$tmp/p.json")" -ge 100 ] && [ "$page" -lt 20 ] || break
   page=$((page+1))
 done
-old=$(sed -nE 's/^[0-9]+\thorcrux-guest-tools-iso-(.*)\.iso$/\1/p' "$tmp/assets.tsv" | sort -V | head -n -"$keep")
+# "_pre" sorts before "_p" of the same X.Y.Z (sort -V alone gets that wrong: compare with "~"); names that are no valid version
+# (0.2.0-dev_p..., 2026-12-28) can never be installed and always go
+all=$(sed -nE 's/^[0-9]+\thorcrux-guest-tools-iso-(.*)\.iso$/\1/p' "$tmp/assets.tsv")
+old=$(printf '%s\n' "$all" | grep -E '^[0-9.]+_(p|pre)[0-9]+$' | sed 's/_pre/~/' | sort -V | sed 's/~/_pre/' | head -n -"$keep"; printf '%s\n' "$all" | grep -vE '^[0-9.]+_(p|pre)[0-9]+$' || true)
 for v in $old; do
   for aid in $(awk -F'\t' -v p="horcrux-guest-tools-iso-$v.iso" '$2==p||$2==p".sha256"||$2==p".asc"||$2==p".sha256.asc"{print $1}' "$tmp/assets.tsv"); do
     curl -fsS -X DELETE "${H[@]}" "$api/releases/assets/$aid" && echo "pruned asset $aid (version $v)"
