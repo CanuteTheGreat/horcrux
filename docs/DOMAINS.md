@@ -145,6 +145,11 @@ committed (on ZFS the user property `horcrux:home-format` switches after verific
 other format is removed by `reconcile_home`, which also runs at every start and in the sweep, so a power cut in the middle finishes or undoes the conversion
 without losing the data. Disabling needs the key (passphrase) and leaves a plain volume.
 
+**Space.** An encrypted volume cannot be sparse: zeros encrypt to bytes that look random, are written, and do not compress. An encrypted home therefore takes
+its whole size on disk (plus 64 MiB for the LUKS header), and a conversion needs that much free space next to the old volume until the copy is verified. The
+conversion looks at the free space first and refuses with the numbers when it is not there; before this check a copy that outgrew a small ZFS pool was found
+only by the byte comparison afterwards (the comparison caught it, nothing was committed, but the message said only "differs").
+
 ## Not done yet
 
 * Template replication between cluster nodes, adopting existing guests as domains (M3).

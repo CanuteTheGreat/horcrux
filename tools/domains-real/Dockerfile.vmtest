@@ -1,0 +1,6 @@
+# Minimal runner for tools/vmtest scenarios (what the CI image isoqa-qemu has): qemu/KVM, OVMF, swtpm, ssh, python3.
+#   docker build -t occ-vmtest:1 -f Dockerfile.vmtest .
+FROM debian:trixie
+RUN apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
+      qemu-system-x86 qemu-utils ovmf swtpm swtpm-tools openssh-client python3 e2fsprogs openssl xorriso git gnupg ca-certificates curl \
+    && rm -rf /var/lib/apt/lists/*

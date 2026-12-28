@@ -309,7 +309,8 @@ impl HistoryStore {
     /// Queue one sample. Never touches the disk; samples of the same minute
     /// are averaged. Called from the request/collector paths.
     pub fn record(&self, key: &str, ts: i64, value: f64) {
-        if !value.is_finite() {
+        // a disposable domain leaves nothing behind: no history is kept under its id (docs/DOMAINS.md)
+        if !value.is_finite() || horcrux_common::redact::contains(key) {
             return;
         }
         let minute = ts - ts.rem_euclid(60);
@@ -401,7 +402,7 @@ impl HistoryStore {
     pub async fn write_points(&self, points: &[(&str, i64, f64)]) -> Result<usize, sqlx::Error> {
         let mut by_key: BTreeMap<&str, Vec<(i64, f32)>> = BTreeMap::new();
         for (k, t, v) in points {
-            if v.is_finite() {
+            if v.is_finite() && !horcrux_common::redact::contains(k) {
                 by_key.entry(k).or_default().push((*t, *v as f32));
             }
         }
