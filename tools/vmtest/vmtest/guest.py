@@ -31,6 +31,7 @@ class InitSystem:
     def restart(self, u): raise NotImplementedError
     def enable(self, u): raise NotImplementedError
     def disable(self, u): raise NotImplementedError
+    def is_enabled(self, u): raise NotImplementedError
     def reload_units(self): return "true"
     def boot_complete(self): raise NotImplementedError
     def status_all(self): raise NotImplementedError
@@ -49,6 +50,7 @@ class Systemd(InitSystem):
     def restart(self, u): return f"systemctl restart {shlex.quote(u)}"
     def enable(self, u): return f"systemctl enable {shlex.quote(u)}"
     def disable(self, u): return f"systemctl disable {shlex.quote(u)}"
+    def is_enabled(self, u): return f"systemctl is-enabled --quiet {shlex.quote(u)}"
     def reload_units(self): return "systemctl daemon-reload"
     # `is-system-running` says "running" or "degraded" once boot finished; "starting"/"initializing" while booting.
     def boot_complete(self): return "s=$(systemctl is-system-running 2>/dev/null); [ \"$s\" = running ] || [ \"$s\" = degraded ]"
@@ -69,6 +71,7 @@ class OpenRC(InitSystem):
     def restart(self, u): return f"rc-service {shlex.quote(u)} restart"
     def enable(self, u): return f"rc-update add {shlex.quote(u)} default"
     def disable(self, u): return f"rc-update del {shlex.quote(u)} default"
+    def is_enabled(self, u): return f"rc-update show default | grep -q -w {shlex.quote(u)}"
     # runlevel reached and nothing still "starting"
     def boot_complete(self): return "[ \"$(rc-status -r 2>/dev/null)\" = default ] && ! rc-status -a 2>/dev/null | grep -qi starting"
     def status_all(self): return "rc-status -a 2>&1"

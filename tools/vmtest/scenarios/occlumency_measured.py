@@ -226,14 +226,14 @@ echo "disk $(sha256sum $p | cut -d' ' -f1)"
         n.succeed(f"head -c 1048576 /dev/urandom > {MNT}/blob.bin; echo vault-marker-$(date +%s) > {MNT}/marker.txt; sync")
         sig0 = sig_vault()
         m.check("key-not-in-state-file", recovery not in n.succeed("cat /var/lib/horcrux/m7/measured/state.json"), "")
-        m.check("unit-enabled-by-enable", (n.execute("rc-update show default | grep -q horcrux-measured-unlock", 30)[0] == 0) if init == "openrc" else (n.execute("systemctl is-enabled horcrux-measured-unlock", 30)[0] == 0), init)
+        m.check("unit-enabled-by-enable", n.execute(n.init.is_enabled("horcrux-measured-unlock"), 30)[0] == 0, init)
         rc, o = n.execute(f"{cli} attest status", 120)
         m.check("attestation-ok-after-enrolment", rc == 0 and "quote verified" in o, o[-500:])
 
         # ---------------------------------------------------------------- 5. a plain reboot
         m.phase("reboot: opens by itself")
         reboot()
-        m.check("vault-opens-by-itself-after-reboot", wait_vault(), n.execute("tail -20 /var/log/messages 2>/dev/null | grep -i -E 'horcrux|vault'; journalctl -u horcrux-measured-unlock --no-pager 2>/dev/null | tail -8", 60)[1])
+        m.check("vault-opens-by-itself-after-reboot", wait_vault(), n.execute(n.init.log("horcrux-measured-unlock", 40) + " | tail -n 30", 60)[1])
         m.check("vault-data-intact-after-reboot", sig_vault() == sig0, str(sig_vault()))
         pcr_boot2 = pcrs()
         m.note("pcrs-after-plain-reboot", True, f"moved vs sealing boot: {moved(pcr_seal, pcr_boot2)}")
@@ -259,7 +259,7 @@ echo "disk $(sha256sum $p | cut -d' ' -f1)"
             bg("etc-update", "( etc-update --automode -5 || dispatch-conf || true )", 600)
             hook = n.execute("test -x /etc/kernel/postinst.d/90-horcrux-measured && echo present", 30)[1]
             reboot()
-            m.check("vault-opens-by-itself-after-the-update", wait_vault(), n.execute("journalctl -u horcrux-measured-unlock --no-pager 2>/dev/null | tail -8; tail -5 /var/log/horcrux-measured.log 2>/dev/null", 60)[1])
+            m.check("vault-opens-by-itself-after-the-update", wait_vault(), n.execute(n.init.log("horcrux-measured-unlock", 40) + " | tail -n 30; tail -5 /var/log/horcrux-measured.log 2>/dev/null", 60)[1])
             m.check("vault-data-intact-after-the-update", sig_vault() == sig0, "")
             kern_after = n.succeed("uname -r").strip()
             efi_after = n.succeed("find /boot/efi -iname '*.efi' -exec sha256sum {} + 2>/dev/null | sort; true")
