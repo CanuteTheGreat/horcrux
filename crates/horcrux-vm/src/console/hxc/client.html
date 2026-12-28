@@ -668,7 +668,6 @@
     allow.onclick = () => answerAsk(a, "allow"); deny.onclick = () => answerAsk(a, "deny");
     nodes.push(deny, allow);
     askBox.replaceChildren(...nodes); askBox.hidden = false;
-    askBox.onkeydown = (e) => { if (e.key === "Escape") { e.preventDefault(); answerAsk(a, "deny"); } };
     deny.focus();
   }
   async function answerAsk(a, answer) {
@@ -681,6 +680,14 @@
       if (r.status === 403) askNotice("Only the owner of this domain may answer this question. It stays unanswered (no).", "OK", () => {});
     } catch (_) {}
   }
+  // Escape is a NO for the first open question wherever the focus is. The handler used to sit on the box, so a focus move (the page
+  // focuses the picture when the media connects, a click on the picture, the toolbar) made Escape go to the guest and leave the question
+  // open. It is caught on the document before anything else sees it, so the key is never also typed into the guest.
+  document.addEventListener("keydown", (e) => {
+    if (e.key !== "Escape" || !asks.length) return;
+    e.preventDefault(); e.stopPropagation();
+    if (!e.repeat) answerAsk(asks[0], "deny");
+  }, true);
   function askMsg(m) {
     if (typeof m.id !== "string" || !/^[0-9a-f]{8,64}$/.test(m.id) || asks.length >= 4) return;
     asks.push({ id: m.id, dir: m.dir === "in" ? "in" : "out", kind: m.kind === "file" ? "file" : "clipboard",
