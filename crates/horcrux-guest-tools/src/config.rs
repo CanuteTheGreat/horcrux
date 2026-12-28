@@ -74,6 +74,9 @@ pub struct Config {
     /// List installed guest packages as JSON and exit (for VM vulnerability
     /// scanning of a running guest).
     pub inventory: bool,
+    /// Program that opens a link another domain was allowed to send (called with the link as its only argument, never
+    /// through a shell, as the session's user). Empty = this guest cannot open links.
+    pub url_opener: String,
     /// Name given to the virtual input devices.
     pub input_device_name: String,
     /// Offer the node keyboard, buttons and absolute pointer through the
@@ -241,6 +244,7 @@ impl Default for Config {
             once: false,
             print_caps: false,
             inventory: false,
+            url_opener: "xdg-open".into(),
             input_device_name: "Horcrux virtual input".into(),
             offer_input: true,
             service: false,
@@ -423,6 +427,7 @@ impl Config {
             "once" => self.once = b(v),
             "print_caps" => self.print_caps = b(v),
             "inventory" => self.inventory = b(v),
+            "url_opener" => self.url_opener = v.into(),
             "input_device_name" => self.input_device_name = v.into(),
             "offer_input" => self.offer_input = b(v),
             "service" => self.service = b(v),

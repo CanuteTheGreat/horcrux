@@ -161,6 +161,23 @@ impl Session {
         }
     }
 
+    /// Hand an http(s) link to `opener` (a program name or path, one argument, no shell) as the session's user, with the
+    /// session's display. Returns when the opener has been STARTED; a browser that was not running keeps running after the
+    /// opener exits, so nothing more can honestly be waited for here.
+    pub fn open_url(&self, opener: &str, url: &str) -> Result<(), String> {
+        let mut c = Command::new(opener);
+        c.arg(url)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        self.apply(&mut c);
+        let mut child = c.spawn().map_err(|e| format!("{opener}: {e}"))?;
+        std::thread::spawn(move || {
+            let _ = child.wait();
+        });
+        Ok(())
+    }
+
     pub fn layout(&self) -> Result<Layout, String> {
         Ok(parse_xrandr(&self.run("xrandr", &["--query"], None)?).0)
     }

@@ -4,8 +4,9 @@
 # its own network namespace (nothing on the runner host is touched). The product's own `horcrux policy reapply` is the
 # program the unit runs. Checks, per init system:
 #   1. on a host whose role is not occlumency the unit starts, does nothing and creates no nftables table (opt-in)
-#   2. on an occlumency host with domains the unit starts and the kernel has `table bridge hx_policy` with the
-#      default-deny forward chain
+#   2. on an occlumency host the unit starts and the kernel has `table bridge hx_policy` with the default-deny forward
+#      chain. There is no domain list file any more: the domain list belongs to the domains component (horcrux-api), which is
+#      not running in this container, so the unit loads the rules for NO domains: nothing is allowed between ports (fail closed)
 #   3. stopping the unit leaves the rules in place (stop must never open the bridges)
 #   4. (systemd) `systemd-analyze verify` accepts the unit, and the sandbox settings did not stop it writing its state.
 # This is containers on a CI host, not a booted Horcrux host.
@@ -38,11 +39,6 @@ docker cp "$BIN" "$BASE":/usr/bin/horcrux
 docker cp "$FILES/horcrux-occlumency-policy.initd" "$BASE":/etc/init.d/horcrux-occlumency-policy
 docker cp "$FILES/horcrux-occlumency-policy.service" "$BASE":/etc/systemd/system/horcrux-occlumency-policy.service
 docker exec "$BASE" sh -c 'chmod 755 /usr/bin/horcrux /etc/init.d/horcrux-occlumency-policy; mkdir -p /etc/horcrux /var/lib/horcrux/occlumency /var/log/horcrux /run/horcrux/occlumency'
-# one domain fixture, written by the test (the domains lane writes the real file)
-docker exec -i "$BASE" sh -c 'cat > /root/domains.json' <<'JSON'
-[{"id":"work","label":"blue","taps":[{"ifname":"hxt-work","mac":"52:54:00:00:00:0a","ipv4":"10.1.0.2","bridge":"hxz-w"}],"vsock_cid":10},
- {"id":"personal","label":"green","taps":[{"ifname":"hxt-pers","mac":"52:54:00:00:00:0b","ipv4":"10.1.0.3","bridge":"hxz-w"}],"vsock_cid":11}]
-JSON
 docker commit "$BASE" "$IMG" >/dev/null
 docker rm -f "$BASE" >/dev/null
 
@@ -57,7 +53,7 @@ docker exec "$OR" bash -c "$prep_net"
 # so a stand-in that does nothing is started (the only thing in this test that is not the shipped file or product)
 docker exec "$OR" bash -c 'printf "#!/sbin/openrc-run\nstart() { return 0; }\n" > /etc/init.d/localmount; chmod 755 /etc/init.d/localmount; rc-update -u; rc-service localmount start'
 # 1. not an occlumency host: starts, does nothing, no table
-docker exec "$OR" sh -c 'cp /root/domains.json /run/horcrux/occlumency/domains.json; printf "role = \"server\"\n" > /etc/horcrux/role.toml'
+docker exec "$OR" sh -c 'printf "role = \"server\"\n" > /etc/horcrux/role.toml'
 docker exec "$OR" rc-service horcrux-occlumency-policy start
 docker exec "$OR" rc-service horcrux-occlumency-policy status | grep -q started || die "openrc: service not started (role off)"
 if docker exec "$OR" nft list table bridge hx_policy >/dev/null 2>&1; then die "openrc: a host without the role got a table"; fi
@@ -69,6 +65,8 @@ docker exec "$OR" rc-service horcrux-occlumency-policy start
 docker exec "$OR" rc-service horcrux-occlumency-policy status | grep -q started || die "openrc: service not started (role on)"
 t=$(docker exec "$OR" nft list table bridge hx_policy) || die "openrc: no hx_policy table after start"
 echo "$t" | grep -q "chain forward" || die "openrc: no forward chain"
+echo "$t" | grep -q "gen_[0-9a-f]\{16\}" || die "openrc: the table has no generation stamp"
+if echo "$t" | grep -q "tcp dport"; then die "openrc: an allow rule without a domain"; fi
 echo "$t" | grep -q "policy drop" || echo "$t" | grep -q "drop" || die "openrc: no drop in the ruleset"
 ok "openrc: role on -> table bridge hx_policy is in the kernel"
 # 3. stop leaves the rules
@@ -92,7 +90,7 @@ if grep -v "horcrux-occlumency.service\|horcrux-api.service" /tmp/occ-verify.$$ 
 rm -f /tmp/occ-verify.$$
 ok "systemd: systemd-analyze verify accepts the unit"
 docker exec "$SD" bash -c "$prep_net"
-docker exec "$SD" sh -c 'mkdir -p /run/horcrux/occlumency /etc/horcrux /var/lib/horcrux/occlumency /var/log/horcrux; cp /root/domains.json /run/horcrux/occlumency/domains.json; printf "role = \"server\"\n" > /etc/horcrux/role.toml'
+docker exec "$SD" sh -c 'mkdir -p /run/horcrux/occlumency /etc/horcrux /var/lib/horcrux/occlumency /var/log/horcrux; printf "role = \"server\"\n" > /etc/horcrux/role.toml'
 docker exec "$SD" systemctl start horcrux-occlumency-policy.service || { docker exec "$SD" journalctl -u horcrux-occlumency-policy --no-pager | tail -20; die "systemd: unit failed (role off)"; }
 if docker exec "$SD" nft list table bridge hx_policy >/dev/null 2>&1; then die "systemd: a host without the role got a table"; fi
 ok "systemd: role off -> unit runs, no nftables table (opt-in)"

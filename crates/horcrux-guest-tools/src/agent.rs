@@ -31,6 +31,10 @@ pub trait Platform: Send {
     /// Next frame must be a keyframe.
     fn keyframe(&mut self);
     fn set_clipboard(&mut self, c: &Clipboard);
+    /// Open a link in the guest's browser (a link another domain was allowed to send). The caller has NOT checked it.
+    fn open_url(&mut self, _url: &str) -> Result<(), String> {
+        Err("this guest cannot open links".into())
+    }
     /// Start watching the guest clipboard; changes go to `out`.
     fn watch_clipboard(&mut self, out: Out, max_bytes: usize);
     /// Size/arrange the displays; returns the layout now in effect.
@@ -52,6 +56,7 @@ pub trait Platform: Send {
 fn hello_of(p: &dyn Platform, files: &crate::files::Files) -> Hello {
     let mut h = p.hello();
     h.caps.files = files.has_root();
+    h.caps.incoming = files.has_root();
     h.caps.print = files.has_spool();
     h
 }
@@ -171,6 +176,12 @@ pub fn run(cfg: &Config, mut p: Box<dyn Platform>) -> Result<(), String> {
                 if c.text.len() <= clip_max {
                     p.set_clipboard(&c);
                 }
+            }
+            Msg::OpenUrl(u) => {
+                let _ = tx.send(Msg::Log(match p.open_url(&u) {
+                    Ok(()) => "open-url: handed to the browser".to_string(),
+                    Err(e) => format!("open-url: refused: {e}"),
+                }));
             }
             Msg::SetLayout(l) => {
                 if let Some(now) = p.set_layout(&l) {

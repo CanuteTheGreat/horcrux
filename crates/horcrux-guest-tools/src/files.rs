@@ -72,6 +72,71 @@ fn part_name(name: &str) -> String {
     format!(".{name}.hxpart")
 }
 
+/// A name another domain can have: what the host's domain records allow (lower-case letters, digits, `-`).
+fn domain_slug(s: &str) -> bool {
+    let b = s.as_bytes();
+    !b.is_empty()
+        && b.len() <= 31
+        && b[0].is_ascii_alphanumeric()
+        && b.iter()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'-')
+}
+
+/// The fixed folder for files that another domain was allowed to send: `<file root>/Incoming/<source domain>/`. Made on first use
+/// (mode 0700, owned like the file root); an existing entry of that name must be a real directory, never a link.
+fn incoming_dir(root: &Root, source: &str) -> Result<PathBuf, String> {
+    if !domain_slug(source) {
+        return Err("the sending domain's name is not valid".into());
+    }
+    let mut p = root.dir.canonicalize().map_err(|e| e.to_string())?;
+    for part in ["Incoming", source] {
+        p.push(part);
+        match std::fs::symlink_metadata(&p) {
+            Ok(m) if m.file_type().is_dir() => {
+                // an existing folder must belong to the file root's owner and be closed to others (nobody else may have
+                // put something there to swap against)
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::MetadataExt;
+                    if let Some((u, _)) = root.owner {
+                        if m.uid() != u || m.mode() & 0o022 != 0 {
+                            return Err(format!("{part} exists but is not private to the user"));
+                        }
+                    }
+                }
+            }
+            Ok(_) => return Err(format!("{part} exists and is not a folder")),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::DirBuilderExt;
+                    std::fs::DirBuilder::new()
+                        .mode(0o700)
+                        .create(&p)
+                        .map_err(|e| e.to_string())?;
+                }
+                #[cfg(not(unix))]
+                std::fs::create_dir(&p).map_err(|e| e.to_string())?;
+                give(&p, root.owner);
+            }
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+    Ok(p)
+}
+
+/// A new file only the owner can read or write, never executable.
+fn create_private(p: &Path) -> std::io::Result<File> {
+    let mut o = std::fs::OpenOptions::new();
+    o.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        o.mode(0o600);
+    }
+    o.open(p)
+}
+
 /// `name`, else `name (1).ext`, `name (2).ext`, ... whichever does not
 /// exist in `dir`.
 pub fn free_name(dir: &Path, name: &str) -> String {
@@ -143,7 +208,8 @@ pub fn list_dir(dir: &Path) -> Result<Vec<FileEntry>, String> {
 #[cfg(unix)]
 fn give(path: &Path, owner: Option<(u32, u32)>) {
     if let Some((u, g)) = owner {
-        let _ = std::os::unix::fs::chown(path, Some(u), Some(g));
+        // never through a link: a path swapped for a symlink since it was made must not hand somebody else's file over
+        let _ = std::os::unix::fs::lchown(path, Some(u), Some(g));
     }
 }
 #[cfg(not(unix))]
@@ -352,11 +418,25 @@ impl Files {
         if self.max_bytes > 0 && o.size > self.max_bytes {
             return Self::refuse(out, o.id, "the file is larger than the node allows");
         }
-        let Some(dir) = resolve(&root.dir, &o.path).filter(|d| d.is_dir()) else {
-            return Self::refuse(out, o.id, "no such folder");
+        let incoming = o.kind == "incoming";
+        let dir = if incoming {
+            match incoming_dir(&root, &o.path) {
+                Ok(d) => d,
+                Err(e) => return Self::refuse(out, o.id, e),
+            }
+        } else {
+            match resolve(&root.dir, &o.path).filter(|d| d.is_dir()) {
+                Some(d) => d,
+                None => return Self::refuse(out, o.id, "no such folder"),
+            }
         };
         let part = dir.join(part_name(&format!("{}-{}", o.id, o.name)));
-        let file = match File::create(&part) {
+        let created = if incoming {
+            create_private(&part)
+        } else {
+            File::create(&part)
+        };
+        let file = match created {
             Ok(f) => f,
             Err(e) => return Self::refuse(out, o.id, e.to_string()),
         };
@@ -382,9 +462,35 @@ impl Files {
     fn finish_upload(&mut self, id: u32, mut u: Upload, out: &Out) {
         let r = u.file.flush().and_then(|_| u.file.sync_all());
         drop(u.file);
-        let name = free_name(&u.dir, &u.name);
-        let dst = u.dir.join(&name);
-        let r = r.and_then(|_| std::fs::rename(&u.part, &dst));
+        let mut name = free_name(&u.dir, &u.name);
+        let mut dst = u.dir.join(&name);
+        // never over a file that showed up since free_name looked: link (fails when the name exists), then drop the part
+        let mut r = r;
+        let mut placed = false;
+        if r.is_ok() {
+            for _ in 0..32 {
+                match std::fs::hard_link(&u.part, &dst) {
+                    Ok(()) => {
+                        let _ = std::fs::remove_file(&u.part);
+                        placed = true;
+                        break;
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                        name = free_name(&u.dir, &u.name);
+                        dst = u.dir.join(&name);
+                    }
+                    // a file system without hard links: the plain rename
+                    Err(_) => {
+                        r = std::fs::rename(&u.part, &dst);
+                        placed = true;
+                        break;
+                    }
+                }
+            }
+            if r.is_ok() && !placed {
+                r = Err(std::io::Error::other("no free file name"));
+            }
+        }
         if let Err(e) = r {
             let _ = std::fs::remove_file(&u.part);
             return Self::refuse(out, id, e.to_string());
@@ -963,5 +1069,50 @@ mod tests {
         );
         assert!(d.join(".x.pdf.part").exists(), "unfinished jobs stay");
         let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn incoming_folder_is_private_per_source_and_never_a_link() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let home = tmp("incoming");
+        let me = std::fs::metadata(&home).unwrap();
+        let root = Root {
+            dir: home.clone(),
+            owner: Some((me.uid(), me.gid())),
+        };
+        let d = incoming_dir(&root, "work").unwrap();
+        assert!(d.ends_with("Incoming/work"));
+        assert_eq!(
+            std::fs::metadata(&d).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+        assert_eq!(
+            incoming_dir(&root, "work").unwrap(),
+            d,
+            "second use is the same folder"
+        );
+        for bad in ["../x", "a/b", "", "Work", ".hidden", "a b", &"x".repeat(40)] {
+            assert!(incoming_dir(&root, bad).is_err(), "{bad:?}");
+        }
+        // a link in place of the folder is refused
+        std::os::unix::fs::symlink("/tmp", home.join("Incoming").join("evil")).unwrap();
+        assert!(incoming_dir(&root, "evil").is_err());
+        // a folder that other users can write to is refused
+        std::fs::create_dir(home.join("Incoming").join("open")).unwrap();
+        std::fs::set_permissions(
+            home.join("Incoming").join("open"),
+            std::fs::Permissions::from_mode(0o777),
+        )
+        .unwrap();
+        assert!(incoming_dir(&root, "open").is_err());
+        // files are created private and never over an existing one
+        let f = d.join("a.bin");
+        drop(create_private(&f).unwrap());
+        assert_eq!(
+            std::fs::metadata(&f).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        assert!(create_private(&f).is_err());
     }
 }

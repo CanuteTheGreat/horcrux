@@ -66,6 +66,7 @@ pub async fn start(state: &Arc<AppState>) -> Option<Listener> {
     let app = routes()
         .merge(crate::api::guest_state::routes())
         .merge(crate::app::admin_vm_routes())
+        .merge(crate::api::occlumency_policy::local_routes())
         .with_state(state.clone());
     Some(Listener(tokio::spawn(async move {
         let mut connections = JoinSet::new();

@@ -14,6 +14,7 @@ e2e proves that the node installs their .deb through the guest agent.
 Env: HXL_RELEASE (default trixie), HXL_DEBIAN_NUM (13), HXL_MIRROR
 (https://cloud.debian.org/images/cloud), HXL_CACHE (download cache dir,
 default next to OUT). HXL_MOBILE=1 adds a headless X11 server, xrandr and xclip.
+HXL_PACKAGES replaces the whole apt list (default: FFmpeg, QEMU guest agent, CUPS, ...).
 HXL_GNOME=1 adds a real GNOME desktop (gdm3 + gnome-shell, graphical.target,
 12 GiB disk) and leaves tty1 to GDM: the guest where the greeter, the
 Wayland/X11 session and the console capture have to coexist.
@@ -143,6 +144,9 @@ def main(out):
                       " libgl1-mesa-dri adwaita-icon-theme fonts-dejavu-core dbus-x11") if gnome else ""
     mobile_packages = " xserver-xorg-core xserver-xorg-video-dummy x11-xserver-utils xclip" if os.environ.get("HXL_MOBILE") == "1" else ""
     mobile_packages += gnome_packages
+    # HXL_PACKAGES replaces the default list (the Occlumency e2e needs a browser and Xvfb, not FFmpeg and CUPS)
+    packages = os.environ.get("HXL_PACKAGES") or (
+        "ffmpeg qemu-guest-agent cups cups-client cups-filters fdisk usbutils libusbredirhost1t64 pcscd libccid pcsc-tools" + mobile_packages)
     if gnome:
         send("export DEBIAN_FRONTEND=noninteractive; apt-get update -q >/dev/null 2>&1; apt-get install -y -q fdisk >/dev/null 2>&1; echo HXL_$((40+3))_FDISK $?\n")
         if not wait("HXL_43_FDISK 0", 300):
@@ -155,12 +159,12 @@ def main(out):
             q.kill()
             raise SystemExit("FAIL growing the root file system: " + text()[-1500:])
     send("export DEBIAN_FRONTEND=noninteractive; apt-get update -q >/dev/null 2>&1; "
-         f"apt-get install -y -q --no-install-recommends ffmpeg qemu-guest-agent cups cups-client cups-filters fdisk usbutils libusbredirhost1t64 pcscd libccid pcsc-tools{mobile_packages} >/tmp/apt.log 2>&1; "
+         f"apt-get install -y -q --no-install-recommends {packages} >/tmp/apt.log 2>&1; "
          "echo HXL_$((40+2))_APT $?\n")
     if not wait("HXL_42_APT 0", 1800 if gnome else 900):
         q.kill()
         raise SystemExit("FAIL apt-get install ffmpeg qemu-guest-agent cups: " + text()[-1500:])
-    print("ok - ffmpeg, qemu-guest-agent and CUPS installed", flush=True)
+    print("ok - guest packages installed", flush=True)
     # the image's root file system is ~3 GiB: grow it to the resized disk
     # (FFmpeg + CUPS and the e2e's files need the room)
     if not gnome:

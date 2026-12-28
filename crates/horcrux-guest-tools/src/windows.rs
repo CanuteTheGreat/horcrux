@@ -329,6 +329,8 @@ impl Platform for Windows {
                 // set by the agent loop (files.rs)
                 files: false,
                 print: false,
+                incoming: false,
+                open_url: false,
             },
         }
     }

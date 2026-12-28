@@ -433,6 +433,28 @@ fn l4(s: NetService) -> Vec<(&'static str, String)> {
 }
 
 fn render_nft(policy: &Policy, domains: &[DomainView], net: &[NetAllow]) -> String {
+    stamp(render_body(policy, domains, net))
+}
+
+/// Name of the empty chain that marks which ruleset is in the kernel. Derived from the ruleset text itself, so "the table
+/// in the kernel is the one we compiled" can be checked with one `nft list table` (see `Store::enforced`).
+pub fn stamp_name(body: &str) -> String {
+    use sha2::{Digest, Sha256};
+    format!(
+        "gen_{}",
+        &hex::encode(Sha256::digest(body.as_bytes()))[..16]
+    )
+}
+
+fn stamp(mut body: String) -> String {
+    let name = stamp_name(&body);
+    // the table's closing brace is the last `}` line
+    let end = body.rfind("}\n").expect("table end");
+    body.insert_str(end, &format!("  chain {name} {{ }}\n"));
+    body
+}
+
+fn render_body(policy: &Policy, domains: &[DomainView], net: &[NetAllow]) -> String {
     let mut o = String::new();
     let v6 = policy.ipv6 == Ipv6Mode::Eui64;
     let taps: Vec<(&DomainView, &TapView)> = domains

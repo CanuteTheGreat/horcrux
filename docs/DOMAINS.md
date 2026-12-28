@@ -107,7 +107,7 @@ A host that has no domain records pays one atomic load and creates no key; `doma
   width: contrast, no sideways scrolling, 44 px targets, request bodies.
 * The Console viewer page draws a trust bar and frame from the signed record, server-side, outside the picture the guest sends; a record whose signature fails is
   shown as a red "UNVERIFIED LABEL". The test proves the host page content and that the guest has no file access to the key; no real guest drew on that picture.
-* The `vsock_cid` of a domain is reserved and stored; no vsock device is attached to QEMU yet (that comes with the policy lane).
+* The `vsock_cid` of a domain is reserved and stored. On a host with the Occlumency role (or an active policy) QEMU gets a `vhost-vsock-pci` device with that CID **only** when the policy gives the domain a service to use (copy, file, link); other domains have no vsock device. See `OCCLUMENCY-POLICY.md`, "Connected to the domains".
 * **Logs and names.** A disposable domain is not named by the user: whatever name is sent is replaced by a random `disposable-xxxxxx`, so nothing the user typed is
   stored or logged (the test greps files, logs and the database for a chosen name afterwards). The audit log records who created, started, stopped, relabelled and
   deleted a domain, by its random id and class (`GET /api/audit/events`), because a log of who started what is wanted. What remains after a disposable domain is
@@ -128,5 +128,5 @@ A host that has no domain records pays one atomic load and creates no key; `doma
   without that variable prints `NOTICE zfs ... NOT proven` and claims nothing.
   Real ZFS found three bugs the qcow2 run could not: a start could use the old device node of a destroyed root, `zfs destroy` could fail with "dataset is busy"
   right after QEMU exited (now retried), and the VM's sidecar directory under the sidecar root was left behind.
-* Bridges per zone, rules between zones and the vsock allow-list belong to the network and policy lanes; start is refused (409) while the zone's bridge is missing.
+* Bridges per zone belong to the network lane; start is refused (409) while the zone's bridge is missing. On a host with the Occlumency role (or an active policy) start is also refused (409) while the policy's rules are not active in the kernel, and a running domain is stopped when its rules are lost. The name `net` cannot be used for a domain (it is the policy's name for the network VM).
 * Nothing here has run on real hardware or with a guest operating system.

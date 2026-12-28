@@ -5,6 +5,7 @@
 //! domain: no task, no socket, no unit. The VM start path asks
 //! [`guard::any`] (one atomic load) before it looks at domains at all.
 pub mod backend;
+pub mod gate;
 pub mod guard;
 pub mod label;
 
@@ -392,7 +393,9 @@ impl<'a> Service<'a> {
         self.store.put(DOMAIN_KIND, id, &d).await?;
         guard::note_domains_exist(true);
         set_key(self.key.clone());
-        let ticket = guard::StartTicket::grant(id);
+        // The rules that govern this domain's port must be in the kernel BEFORE its QEMU exists.
+        let plan = gate::before_start(&d).await?;
+        let ticket = guard::StartTicket::grant_with(id, plan.vsock_cid);
         let started = self.vm.start_vm(id).await;
         drop(ticket);
         started?;

@@ -92,11 +92,65 @@ the sha256 must match the bytes; 30 requests a minute per domain; at most 4 unan
   On a host that did not choose the Occlumency role every route answers **424 `role-not-occlumency`** and nothing is started. A refused file answers 422 with the diagnostics and the old policy stays active.
   Loosening a red domain answers 409: only `horcrux policy apply --confirm-loosening` on the host console confirms it.
 * **Web page** "Domain policy" (System menu): the file with preview, apply and undo, the requests waiting for the user (drawn from the host's records: both domain ids and trust colours, plus the colour **as text**), and the audit table.
+* **Web page "Domain rules"** (System menu, `/system/domain-rules`): the same policy the way an owner asks it, "what may WORK do?". Pick a domain; for the network and for every other domain it shows one plain sentence per rule ("WORK may open TCP port 8081 on PERSONAL, and only that." / "WORK may send copied text to PERSONAL only after you answer a question on this host." / "WORK may not pass a link to PERSONAL."). The sentences are built from the host's own answers (`/api/occlumency/policy/explain`), not from a copy of the policy text, and the page changes nothing (the policy is edited on "Domain policy"). The page says the rules are not loaded when they are not.
 * **Broker**: `horcrux-api` listens on vsock ports 4100, 4101, 4102 only when the role is on; the peer CID and the allow-list are checked at `accept()`. Without a vsock kernel the listener logs one line and the services stay unavailable.
-* **Delivery** reuses the console's guest tools port (`Msg::Clipboard`, `Msg::FileOpen`/`FileData`). **A link is delivered as clipboard text, it is not opened in the target**: guest-proto has no "open URL" message yet.
+* **Delivery** reuses the console's guest tools port (see "Connected to the domains" below for what it needs and what is delivered).
 * **Boot units**: `gentoo/sys-apps/horcrux-occlumency-policy` ships an OpenRC script and a systemd unit; both run `horcrux policy reapply`, which does nothing on a host without the role or without domains. Stopping them keeps the rules (stop must never open the bridges). The systemd unit has `CapabilityBoundingSet=CAP_NET_ADMIN` and a read-only system apart from its own state and log directories (`PRIVILEGES.md`).
 * **Fail closed for a new port**: a port on an `hxz-*` bridge that is not in the compiled port list is dropped on the way in and on the way out, so a domain started a moment ago has no network until the next refresh (5 s) puts it in the list.
-* **Domain list**: read from `/run/horcrux/occlumency/domains.json` (and `netvm.json`). The adapter from the domains lane's records is not on `main` yet; until it is, the file is the interface and nothing writes it by itself.
+* **Domain list**: there is exactly one, and it belongs to the domains component (see below). The former `/run/horcrux/occlumency/domains.json` is gone; a file of that name is ignored.
+
+## Connected to the domains (milestone M2, connect lane)
+
+**One domain list.** `horcrux-api` builds the list for the policy from the domains component's signed records every time it is
+needed (a policy call, a domain start, the 5 s watchdog and every create/rename/delete/relabel event). A domain's name is its
+policy id; its port is its one tap on its zone bridge; its vsock CID is the signed one. A record that does not verify is left
+out (its port stays dropped). `horcrux policy` on the console asks the running manager over its root-only admin socket for the
+same list; when the manager is not running there are no domains, so nothing is allowed between ports (fail closed). The domain
+name `net` is refused, because it is the policy's name for the network VM.
+
+**A domain never starts before its rules are active.** `Service::start` asks the rules gate first. The gate loads the active policy
+for the domains of right now (one `nft -f` transaction, serialised by a lock file shared with the CLI) and **reads the kernel back**
+(`table bridge hx_policy` carries a stamp chain `gen_<sha256 of the compiled rules>`, plus a check that the table still has drop
+rules: a flushed table is not accepted). Only then is the start ticket granted. If the rules cannot be loaded or read back the start
+answers 409 and no QEMU process exists. A domain with a network card whose VM config does not match its record (one NIC on its zone
+bridge) is refused too. On a host with the Occlumency role (or any host with an active policy) the gate is required; an unreadable role file counts as required.
+
+**A domain never runs on without its rules.** A watchdog (domain events plus a 5 s timer) puts the active policy on the current domain list and reads
+the kernel back. A table that was deleted or flushed is put back (nothing is stopped). When the rules cannot be loaded at API start, or twice in a row,
+every running domain is stopped and an audit line `rules-lost` is written.
+What this does **not** cover: someone with root on the host (or CAP_NET_ADMIN) who changes single rules inside the table without flushing it; the
+stamp is the name of an empty chain, not a hash of the kernel's rules.
+
+**A vsock device only where the policy needs it.** The start ticket carries the domain's CID only when the compiled vsock allow-list
+has an entry for it (the domain is the sender of at least one allow or ask service). Then QEMU gets
+`-device vhost-vsock-pci,guest-cid=<CID>` and the isolation layer adds `/dev/vhost-vsock` to that QEMU's access list. All other domains have no vsock device at all.
+The broker believes a peer CID only for a domain that **was started with** the device and whose QEMU is running. Needs `/dev/vhost-vsock` (kernel module `vhost_vsock`, loaded on demand); without it
+such a domain is not started (409 with the reason) rather than started without its channel.
+
+**What the guest tools receive** (the Console must be enabled for the VM, which is what creates the guest-tools port; the guest tools must run in the guest;
+the port takes one client at a time, so an open Console session of that VM holds it: the host retries for 30 s and then reports a failure, nothing is lost silently):
+
+| Service | Target receives | Notes |
+|---|---|---|
+| copy | the text arrives as the clipboard of the target's session | one clipboard message (up to 1 MiB) |
+| file | the file is stored as `<home of the session user>/Incoming/<source domain>/<name>` | the guest tools create the folder (mode 0700, never through a link, refused if it exists but is not private to the user) and the file (mode 0600, never over an existing file, a new name `name (1)` if taken). The sha256 sent by the sender is checked by the host; names go through the same safe-name rules as every upload. Needs guest tools that know the `incoming` capability. |
+| link | the guest tools hand the link to the user's browser (`xdg-open` by default, `url_opener` in the guest config) **after** the question | Linux guest tools only, `http` and `https`, no user@host, no quotes or shell characters, started without a shell as the session user. Older tools (or Windows tools) without the capability get the link **as clipboard text**; the audit line says so. |
+
+The sender is only told "accepted" or "denied"/"not delivered"; it is never told what the owner chose.
+
+`horcrux-guest-agent send copy|file|url TO ...` (in the guest, over AF_VSOCK to CID 2) is the sender side. It decides nothing.
+
+**Compromised QEMU process.** QEMU runs as an unprivileged uid (300000+), with seccomp (`-sandbox on,obsolete=deny,elevateprivileges=deny,spawn=deny,resourcecontrol=deny`),
+no capabilities, and a per-path access list derived from its command line. What the real-guest test measured it can and cannot reach is in the evidence file of
+the run (`occ-connect-evidence.json`, key `compromised_qemu_can_reach`). Known, and not fixed here:
+
+* It can open `/dev/vhost-vsock` (it needs it) and `/dev/kvm`. With the device it can claim **any free CID**. The broker therefore refuses a CID whose
+  domain is not running with a device; a squatted CID of a stopped domain means that domain **fails to start** until the squatter dies (denial of service, no impersonation).
+* Seccomp does not block `socket()`. A compromised QEMU can open network connections from the host's network namespace; QEMU is **not** confined to a network namespace of its own.
+  This is a real gap (an attacker who owns QEMU is on the host's networks, but not root, and cannot read the label key, the database or the policy, see the evidence file).
+* The broker holds a request's bytes in memory (up to 64 MiB for a file, 16 connections per port) and the guest-tools port is held by Console sessions.
+
+**Second look.** A fresh reviewer (a separate agent that got only the code and the design, not these notes) found the issues listed in `docs/OCCLUMENCY-REVIEW.md`; each is marked fixed or open there.
 
 ## The audit log
 
@@ -114,7 +168,14 @@ Network drops are counters in nft, not log lines.
 * `cargo test -p horcrux-api --lib occlumency_policy` (ask flow over the wire protocol): a header and payload through a stream pair into the broker; ask answers "pending" to the sender, the host record supplies the labels, an allow delivers once, deny/garbage/unknown CID deliver nothing, the audit chain verifies. **The stream is an in-process pair, not AF_VSOCK**, and the delivery is a recording stand-in, not a guest.
 * `crates/horcrux-policy/tests/units_e2e.sh` (CI: privileged siblings): the shipped OpenRC script run by a real OpenRC and the systemd unit run by a real systemd as PID 1 (Debian containers; the OpenRC `localmount` dependency is a no-op stand-in there): no table without the role, `table bridge hx_policy` with it, stop keeps the rules, `systemd-analyze verify` is clean. These are containers on a CI host, not a booted Horcrux host.
 * Fuzz targets `policy_parse`, `policy_vsock_request`, `policy_audit_diff` (`fuzz/`, run by the fuzz workflow).
-* **Not proven:** real QEMU/virtio guests (the host sees a guest's frames as raw frames on the tap, which is what the test sends, but a real guest, vhost-net
-  and TAP offload quirks were not in the loop); real hardware (nested KVM is not real hardware either); that the vsock transport cannot forward between two
-  guests on a given kernel (the broker only accepts connections to the host, but whether the kernel would route guest-to-guest vsock is not something this lane tests yet); the real vsock path with a real guest (the domains lane attaches no vsock device to QEMU yet: `vsock_device: no`); the guest tools actually receiving a delivery; the hardened kernel needs `CONFIG_NF_CONNTRACK_BRIDGE` for replies on bridged traffic (the test host's kernel had it);
-  the net VM itself (netvm lane); independent review (none).
+* `horcrux-api/tests/occlumency_connect_e2e.sh` (CI: `occlumency-connect.yml`, label `kvm-x86_64`, needs `/dev/kvm` and `/dev/vhost-vsock`; `HX_REQUIRE_VSOCK=1`): the policy connected to the domains with
+  **real QEMU guests** (Debian 13 with Firefox, Xvfb, xclip and the real musl guest agent) in a privileged sibling container with real bridges `hxz-work` and `hxz-untrust`, real `nft` and real AF_VSOCK:
+  * one domain list: create, relabel and delete a domain changes the rules within seconds; a hand-written `domains.json` and a rule naming a deleted domain change nothing / are refused; the CLI shows the manager's list;
+  * no start without rules: with `nft` failing the start answers 409 and no QEMU process exists; the rules are in the kernel before QEMU's pid file is written; a deleted or flushed table is put back without stopping anything; with the table gone and `nft` failing every running domain is stopped and `rules-lost` is audited;
+  * a hostile guest from the **inside** of a real guest: spoofed MAC, 802.1Q and QinQ frames, STP, ARP poisoning, rogue DHCP, IPv6 RA/NS, a 200 000-frame flood, access to the host's bridge address (with static neighbour entries so the frames really are sent to the host), ICMP to the host, the untrusted zone against the work zone (with the host as its router and `ip_forward=1`), and guest-to-guest vsock, with a positive control (the allowed `tcp:8081` flow works, `8082` and the reverse direction do not). The untrusted domain has no vsock device at all (checked in the guest's `/sys/bus/virtio` and on QEMU's command line);
+  * a compromised QEMU, acted out with the QEMU's uid, no capabilities and the same seccomp mode (not by exploiting QEMU): what it can open and what it cannot (key, database, other disks, admin socket, audit log, policy file, nft). The result is in `occ-connect-evidence.json`;
+  * the ask flow over **real AF_VSOCK**: `horcrux-guest-agent send copy|file|url` in the guest, a pending question drawn by the host, allow delivers (the text is the target's clipboard, read with `xclip -o`), deny delivers nothing; a file lands in `~/Incoming/<source>/` with the same sha256 and mode 0600; a link opens in a real Firefox in the target (the request is seen by a local web server with Firefox's User-Agent, and a Firefox window exists), a denied link is not opened;
+  * the audit chain verifies after all of it.
+* `crates/horcrux-policy/tests/units_e2e.sh`: as before, now without a domain file: on an Occlumency host without the manager the unit loads the default-deny table for no domains.
+* **Not proven:** real hardware (this is **nested KVM** in a CI container, not real hardware: no real NIC offload, no real vhost-net on a physical NIC, no IOMMU); Windows guests (the link opens only in Linux guest tools; the Windows tools do not have the `open_url` capability and get the clipboard fallback, which no test here exercises); a guest without a session user (no Incoming folder, no clipboard: the host reports a failure); the Tor/net VM path (netvm lane); that nothing can leave a compromised QEMU's network position (it is not confined, see above); independent review beyond the one in `OCCLUMENCY-REVIEW.md` (a second pair of eyes, not an audit); any claim about a kernel other than the one of the CI host (the hardened kernel needs `CONFIG_NF_CONNTRACK_BRIDGE` and `CONFIG_VHOST_VSOCK`).
+* **Known limit of the rules, seen in this test:** ARP between two domain ports is dropped like all other broadcast, so an allowed domain-to-domain network flow (`allow = ["tcp:8081"]`) needs static neighbour entries in the two guests (`ip neigh replace ... nud permanent`). The policy file has no way yet to let ARP through for exactly the allowed pair.

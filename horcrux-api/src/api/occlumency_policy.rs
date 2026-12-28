@@ -7,6 +7,7 @@
 //! The loosening of a `red` domain is NOT confirmable here: the API answers 409 and the confirmation is `horcrux policy apply
 //! --confirm-loosening` on the host console (design section 6: console or second factor).
 //! RBAC: `/api/occlumency/*` = Sys.Audit to read, Sys.Modify to change (privileges.rs).
+use super::occlumency_domains::policy_views;
 use crate::error::ApiError;
 use crate::middleware::auth::AuthUser;
 use crate::AppState;
@@ -19,8 +20,8 @@ use horcrux_convert::probe::Probe;
 use horcrux_convert::role::{self, Role};
 use horcrux_policy::audit::AuditLog;
 use horcrux_policy::broker::{self, Broker, Deliver, Outcome, Request};
-use horcrux_policy::paths::{load_domains, Paths};
-use horcrux_policy::store::{ApplyError, RealNft, Store};
+use horcrux_policy::paths::{with_netvm, Paths};
+use horcrux_policy::store::{ApplyError, Ensured, Nft, RealNft, Store};
 use horcrux_policy::*;
 use serde::Deserialize;
 use std::path::PathBuf;
@@ -40,6 +41,29 @@ pub fn routes() -> Router<Arc<AppState>> {
         .route("/api/occlumency/policy/asks/:id", post(answer))
 }
 
+#[cfg(feature = "qemu")]
+fn running_vm(vm: &str) -> bool {
+    horcrux_vm::vm::QemuManager::process_running(vm)
+}
+#[cfg(not(feature = "qemu"))]
+fn running_vm(_vm: &str) -> bool {
+    false
+}
+
+/// Root-only (the admin socket, peer uid 0, mode 0600), NOT part of the HTTP API: the domain list exactly as the engine sees
+/// it, for `horcrux policy ...` on the console.
+pub fn local_routes() -> Router<Arc<AppState>> {
+    Router::new().route("/api/occlumency/policy/domains", get(local_domains))
+}
+
+async fn local_domains(
+    State(state): State<Arc<AppState>>,
+) -> Result<Json<Vec<DomainView>>, ApiError> {
+    Ok(Json(policy_views(&state).await.map_err(|e| {
+        ApiError::ServiceUnavailable(format!("domain list: {e}"))
+    })?))
+}
+
 fn role_on() -> bool {
     matches!(role::load_config(&Probe::real()), Some(Ok(c)) if c.role == Role::Occlumency)
 }
@@ -51,17 +75,20 @@ struct Deliverer {
     handle: tokio::runtime::Handle,
     /// domain name -> backing VM id (from the domain list)
     vms: Mutex<std::collections::BTreeMap<String, String>>,
+    /// domains whose QEMU was (or is being) started WITH a vsock device. A CID is only believed for these: another domain's
+    /// QEMU could claim the CID of a running domain that has no device and speak as it.
+    with_vsock: Mutex<std::collections::BTreeSet<String>>,
 }
 
 impl Deliver for Deliverer {
     #[cfg(not(feature = "qemu"))]
-    fn deliver(&self, _to: &str, _req: &Request) -> Result<(), String> {
+    fn deliver(&self, _from: &str, _to: &str, _req: &Request) -> Result<String, String> {
         // the guest tools port belongs to the QEMU console code
         Err("this build has no QEMU support: nothing can be delivered into a domain".into())
     }
 
     #[cfg(feature = "qemu")]
-    fn deliver(&self, to: &str, req: &Request) -> Result<(), String> {
+    fn deliver(&self, from: &str, to: &str, req: &Request) -> Result<String, String> {
         let vm = self
             .vms
             .lock()
@@ -83,13 +110,19 @@ impl Deliver for Deliverer {
             let sock = rt
                 .guest_tools_socket
                 .ok_or("the domain has no guest tools port")?;
-            push(&sock, req).await
+            push(&sock, from, req).await
         })
     }
 }
 
+/// How long a delivery waits for the target's guest tools port. A console session of the owner holds that port (the QEMU
+/// chardev serves one client at a time) and lets go when the viewer closes; waiting a while covers a viewer that is
+/// about to close, the error says what to do when it does not.
 #[cfg(feature = "qemu")]
-async fn push(sock: &std::path::Path, req: &Request) -> Result<(), String> {
+const PORT_WAIT: Duration = Duration::from_secs(30);
+
+#[cfg(feature = "qemu")]
+async fn push(sock: &std::path::Path, from: &str, req: &Request) -> Result<String, String> {
     use horcrux_guest_proto::{Clipboard, FileData, FileOpen, HostHello, Msg};
     let hh = HostHello {
         clipboard_max_bytes: broker::MAX_TEXT as u32,
@@ -99,16 +132,26 @@ async fn push(sock: &std::path::Path, req: &Request) -> Result<(), String> {
         file_max_bytes: broker::MAX_FILE as u64,
         ..Default::default()
     };
-    let mut link = horcrux_vm::console::hxc::guest::connect(sock, Duration::from_secs(4), hh)
-        .await?
-        .ok_or(
-            "the guest tools did not answer (not installed, or a console session holds the port)",
-        )?;
+    let deadline = tokio::time::Instant::now() + PORT_WAIT;
+    let mut link = loop {
+        match horcrux_vm::console::hxc::guest::connect(sock, Duration::from_secs(4), hh.clone())
+            .await?
+        {
+            Some(l) => break l,
+            None if tokio::time::Instant::now() < deadline => {
+                tokio::time::sleep(Duration::from_secs(2)).await
+            }
+            None => {
+                return Err("the guest tools did not answer (not installed, not running, or a console window of this domain is open and holds the port: close it and try again)".into())
+            }
+        }
+    };
     let wait = |d| Duration::from_secs(d);
+    let mut note = String::new();
     match req {
         Request::Copy { text, .. } => {
             if !link.hello.caps.clipboard {
-                return Err("the guest tools have no clipboard".into());
+                return Err("the guest tools have no clipboard (no graphical session or no xclip/wl-clipboard)".into());
             }
             link.tx
                 .send(Msg::Clipboard(Clipboard {
@@ -118,28 +161,38 @@ async fn push(sock: &std::path::Path, req: &Request) -> Result<(), String> {
                 .await
                 .map_err(|e| e.to_string())?;
         }
-        // a link is handed over as clipboard text; opening it is up to the user in the target domain
         Request::Url { url, .. } => {
-            if !link.hello.caps.clipboard {
-                return Err("the guest tools have no clipboard".into());
+            if link.hello.caps.open_url {
+                link.tx
+                    .send(Msg::OpenUrl(url.clone()))
+                    .await
+                    .map_err(|e| e.to_string())?;
+            } else if link.hello.caps.clipboard {
+                // guest tools from before the link service: the best they can do is hold it in the clipboard
+                note = "guest tools cannot open links: delivered as clipboard text".into();
+                link.tx
+                    .send(Msg::Clipboard(Clipboard {
+                        mime: "text/plain".into(),
+                        text: url.clone(),
+                    }))
+                    .await
+                    .map_err(|e| e.to_string())?;
+            } else {
+                return Err(
+                    "the guest tools can neither open links nor hold them in a clipboard".into(),
+                );
             }
-            link.tx
-                .send(Msg::Clipboard(Clipboard {
-                    mime: "text/plain".into(),
-                    text: url.clone(),
-                }))
-                .await
-                .map_err(|e| e.to_string())?;
         }
         Request::File { name, data, .. } => {
-            if !link.hello.caps.files {
-                return Err("the guest tools have no file folder".into());
+            if !link.hello.caps.files || !link.hello.caps.incoming {
+                return Err("the guest tools in this domain are too old for the fixed Incoming folder (update them); nothing was written".into());
             }
             link.tx
                 .send(Msg::FileOpen(FileOpen {
                     id: 1,
-                    kind: "file".into(),
-                    path: String::new(),
+                    kind: "incoming".into(),
+                    // the SENDER's name, from the host's own record; the guest makes Incoming/<this>/ and nothing else
+                    path: from.to_string(),
                     name: name.clone(),
                     size: data.len() as u64,
                     mime: String::new(),
@@ -161,7 +214,7 @@ async fn push(sock: &std::path::Path, req: &Request) -> Result<(), String> {
                             acked = s.bytes;
                             first = false;
                             if s.done {
-                                break;
+                                return Ok(format!("stored as {}", s.path.unwrap_or_default()));
                             }
                         }
                         Ok(Some(_)) => continue,
@@ -172,7 +225,7 @@ async fn push(sock: &std::path::Path, req: &Request) -> Result<(), String> {
                         }
                     }
                     if data.is_empty() {
-                        break;
+                        return Ok(String::new());
                     }
                 }
                 if sent < data.len() {
@@ -188,17 +241,24 @@ async fn push(sock: &std::path::Path, req: &Request) -> Result<(), String> {
                     sent = end;
                 }
             }
-            return Ok(());
         }
     }
-    // the guest tools handle messages in order: a Pong for our Ping means the clipboard message was processed
+    // the guest tools handle messages in order: a Pong for our Ping means the message before it was processed; a guest that
+    // refused to open the link says so in a log line before the Pong
     link.tx
         .send(Msg::Ping(0x0cc))
         .await
         .map_err(|e| e.to_string())?;
+    let mut refused = None;
     loop {
         match tokio::time::timeout(wait(5), link.rx.recv()).await {
-            Ok(Some(Msg::Pong(0x0cc))) => return Ok(()),
+            Ok(Some(Msg::Pong(0x0cc))) => {
+                return match refused {
+                    Some(why) => Err(why),
+                    None => Ok(note),
+                }
+            }
+            Ok(Some(Msg::Log(l))) if l.starts_with("open-url: refused") => refused = Some(l),
             Ok(Some(_)) => continue,
             _ => return Err("the guest tools did not confirm".into()),
         }
@@ -210,7 +270,8 @@ pub struct Occ {
     store: Store<RealNft>,
     broker: Broker<DelRef>,
     deliver_vms: Arc<Deliverer>,
-    last_domains: Mutex<String>,
+    /// Serialises everything that changes the kernel rules or the broker's table.
+    apply_lock: Mutex<()>,
 }
 
 static OCC: OnceLock<Arc<Occ>> = OnceLock::new();
@@ -220,7 +281,8 @@ impl Occ {
         OCC.get_or_init(|| {
             let paths = Paths::under(&PathBuf::from("/"));
             let store = Store::new(&paths.state, RealNft, AuditLog::new(&paths.audit));
-            let doms = load_domains(&paths).unwrap_or_default();
+            // the real list arrives with the first refresh (spawn), from the domains component; until then: nobody known = every port dropped
+            let doms: Vec<DomainView> = vec![];
             let compiled = store
                 .compile_active(&doms)
                 .or_else(|_| compile(&Policy::default(), &doms))
@@ -229,6 +291,7 @@ impl Occ {
                 state: state.clone(),
                 handle: tokio::runtime::Handle::current(),
                 vms: Mutex::new(Default::default()),
+                with_vsock: Mutex::new(Default::default()),
             });
             let broker = Broker::new(
                 compiled,
@@ -241,49 +304,74 @@ impl Occ {
                 store,
                 broker,
                 deliver_vms: del,
-                last_domains: Mutex::new(String::new()),
+                apply_lock: Mutex::new(()),
             })
         })
         .clone()
     }
 
-    fn domains(&self) -> Result<Vec<DomainView>, ApiError> {
-        load_domains(&self.paths)
-            .map_err(|e| ApiError::ServiceUnavailable(format!("domain list: {e}")))
-    }
-
-    /// Re-read the domains, put the active policy on them, hand the new table to the broker. Idempotent.
-    fn refresh(&self) -> Result<(), String> {
-        let doms = load_domains(&self.paths)?;
+    /// Put the ACTIVE policy on `doms` (the domains component's list of right now) and hand the result to the broker.
+    /// Idempotent and cheap when nothing changed (one `nft list`); loads the rules again when they were flushed.
+    /// One caller at a time, so a gate, the watchdog and an apply never interleave.
+    fn refresh(&self, doms: &[DomainView]) -> Result<Ensured, String> {
+        let _one = self.apply_lock.lock().unwrap_or_else(|e| e.into_inner());
         *self.deliver_vms.vms.lock().unwrap() = doms
             .iter()
             .filter_map(|d| d.vm_id.clone().map(|v| (d.id.clone(), v)))
             .collect();
-        let key = serde_json::to_string(&doms).unwrap_or_default();
-        {
-            let mut last = self.last_domains.lock().unwrap();
-            if *last == key {
-                return Ok(());
+        // A host with no domain and no table of ours stays untouched. Once the table exists it is kept current,
+        // also for an empty list (then every port on a zone bridge is dropped).
+        let have_table = !matches!(self.store.nft.stamp(), Ok(None));
+        let out = if doms.is_empty() && !have_table {
+            Ok(Ensured::Unchanged)
+        } else {
+            self.store.ensure(doms).map_err(|e| format!("{e:?}"))
+        };
+        let compiled = match &out {
+            Ok(_) => self
+                .store
+                .compile_active(doms)
+                .or_else(|_| compile(&Policy::default(), doms))
+                .map_err(|d| format!("{d:?}")),
+            Err(e) => Err(e.clone()),
+        };
+        let compiled = match compiled {
+            Ok(c) => c,
+            Err(e) => {
+                // the kernel rules could not be put on these domains: the broker must not keep deciding with older, looser ones
+                if let Ok(c) = compile(&Policy::default(), doms) {
+                    self.broker.update(c, doms);
+                }
+                return Err(e);
             }
-            *last = key;
-        }
-        if !doms.is_empty() {
-            self.store.reapply(&doms).map_err(|e| format!("{e:?}"))?;
-        }
-        let compiled = self
-            .store
-            .compile_active(&doms)
-            .or_else(|_| compile(&Policy::default(), &doms))
-            .map_err(|d| format!("{d:?}"))?;
-        self.broker.update(compiled, &doms);
-        Ok(())
+        };
+        let out = out?;
+        self.broker.update(compiled, doms);
+        Ok(out)
     }
+}
+
+/// The domains as the policy sees them right now (domains component + the net VM when it is up).
+async fn live_raw(state: &Arc<AppState>) -> Result<Vec<DomainView>, String> {
+    let v = policy_views(state)
+        .await
+        .map_err(|e| format!("domain list: {e}"))?;
+    with_netvm(&Paths::under(&PathBuf::from("/")), v).map_err(|e| format!("domain list: {e}"))
+}
+
+async fn live(state: &Arc<AppState>) -> Result<Vec<DomainView>, ApiError> {
+    live_raw(state).await.map_err(ApiError::ServiceUnavailable)
 }
 
 struct DelRef(Arc<Deliverer>);
 impl Deliver for DelRef {
-    fn deliver(&self, to: &str, req: &Request) -> Result<(), String> {
-        self.0.deliver(to, req)
+    fn deliver(&self, from: &str, to: &str, req: &Request) -> Result<String, String> {
+        self.0.deliver(from, to, req)
+    }
+    fn running(&self, domain: &str) -> bool {
+        let vm = self.0.vms.lock().unwrap().get(domain).cloned();
+        let has_device = self.0.with_vsock.lock().unwrap().contains(domain);
+        has_device && vm.is_some_and(|v| running_vm(&v))
     }
 }
 
@@ -338,9 +426,9 @@ fn who(u: &AuthUser) -> String {
 
 async fn status(State(state): State<Arc<AppState>>) -> Result<Json<serde_json::Value>, ApiError> {
     let o = occ(&state)?;
+    let doms = live(&state).await.unwrap_or_default();
     blocking(move || {
-        let _ = o.refresh();
-        let doms = o.domains().unwrap_or_default();
+        let refreshed = o.refresh(&doms);
         let meta = o.store.meta();
         let compiled = o.store.compile_active(&doms).ok();
         let table = std::process::Command::new("nft").args(["list", "table", "bridge", "hx_policy"]).output().map(|x| x.status.success()).unwrap_or(false);
@@ -351,7 +439,9 @@ async fn status(State(state): State<Arc<AppState>>) -> Result<Json<serde_json::V
             "version": meta.as_ref().map(|m| m.version),
             "applied_at": meta.as_ref().map(|m| m.applied_at),
             "kernel_table_present": table,
-            "domains": doms.iter().map(|d| serde_json::json!({"id": d.id, "label": d.label, "has_nic": !d.taps.is_empty(), "vsock_cid": d.vsock_cid})).collect::<Vec<_>>(),
+            "rules_active": o.store.enforced(&doms).unwrap_or(false),
+            "refresh_error": refreshed.err(),
+            "domains": doms.iter().map(|d| serde_json::json!({"id": d.id, "label": d.label, "has_nic": !d.taps.is_empty(), "ports": d.taps.iter().map(|t| t.ifname.clone()).collect::<Vec<_>>(), "vsock_cid": d.vsock_cid, "running": o.deliver_vms.vms.lock().unwrap().get(&d.id).is_some_and(|v| running_vm(v))})).collect::<Vec<_>>(),
             "net_vm_up": doms.iter().any(|d| d.is_netvm),
             "compiles": compiled.is_some(),
             "warnings": compiled.map(|c| c.warnings).unwrap_or_default(),
@@ -374,11 +464,8 @@ async fn preview(
     Json(b): Json<TextBody>,
 ) -> Result<Response, ApiError> {
     let o = occ(&state)?;
+    let doms = live(&state).await?;
     blocking(move || {
-        let doms = match o.domains() {
-            Ok(d) => d,
-            Err(e) => return Err(e),
-        };
         Ok(match o.store.preview(&b.text, &doms) {
             Ok(p) => Json(p).into_response(),
             Err(d) => refused(d),
@@ -394,15 +481,17 @@ async fn apply(
 ) -> Result<Response, ApiError> {
     let o = occ(&state)?;
     let w = who(&user);
+    let doms = live(&state).await?;
     blocking(move || {
-        let doms = o.domains()?;
+        let _one = o.apply_lock.lock().unwrap_or_else(|e| e.into_inner());
         Ok(
             match o
                 .store
                 .apply(&b.text, &doms, false, b.expect_sha256.as_deref(), &w)
             {
                 Ok(p) => {
-                    let _ = o.refresh_forced();
+                    drop(_one);
+                    let _ = o.refresh(&doms);
                     Json(p).into_response()
                 }
                 Err(e) => apply_err(e),
@@ -418,32 +507,19 @@ async fn undo(
 ) -> Result<Response, ApiError> {
     let o = occ(&state)?;
     let w = who(&user);
+    let doms = live(&state).await?;
     blocking(move || {
-        let doms = o.domains()?;
+        let one = o.apply_lock.lock().unwrap_or_else(|e| e.into_inner());
         Ok(match o.store.undo(&doms, false, &w) {
             Ok(p) => {
-                let _ = o.refresh_forced();
+                drop(one);
+                let _ = o.refresh(&doms);
                 Json(p).into_response()
             }
             Err(e) => apply_err(e),
         })
     })
     .await?
-}
-
-impl Occ {
-    fn refresh_forced(&self) -> Result<(), String> {
-        self.last_domains.lock().unwrap().clear();
-        let doms = load_domains(&self.paths)?;
-        let compiled = self
-            .store
-            .compile_active(&doms)
-            .or_else(|_| compile(&Policy::default(), &doms))
-            .map_err(|d| format!("{d:?}"))?;
-        self.broker.update(compiled, &doms);
-        *self.last_domains.lock().unwrap() = serde_json::to_string(&doms).unwrap_or_default();
-        Ok(())
-    }
 }
 
 async fn history(State(state): State<Arc<AppState>>) -> Result<Json<serde_json::Value>, ApiError> {
@@ -465,8 +541,8 @@ async fn explain(
     if !valid_id(&q.from) || !valid_id(&q.to) {
         return Err(ApiError::BadRequest("from and to are domain names".into()));
     }
+    let doms = live(&state).await?;
     blocking(move || {
-        let doms = o.domains()?;
         let c = o.store.compile_active(&doms).map_err(|d| {
             ApiError::ServiceUnavailable(format!(
                 "the active policy does not compile against the current domains: {}",
@@ -561,6 +637,11 @@ async fn answer(
             Json(serde_json::json!({"result": "denied", "reason": why})).into_response()
         }
         Ok(Outcome::Pending(_)) => Json(serde_json::json!({"result": "pending"})).into_response(),
+        Ok(Outcome::Failed(why)) => (
+            StatusCode::BAD_GATEWAY,
+            Json(serde_json::json!({"result": "delivery-failed", "reason": why})),
+        )
+            .into_response(),
         Err(e) => (
             StatusCode::NOT_FOUND,
             Json(serde_json::json!({"error": "no-such-prompt", "message": e})),
@@ -571,40 +652,213 @@ async fn answer(
 }
 
 // ------------------------------------------------------------------------------------------------------------------
-// Start-up: nothing unless the role is on.
+// Start-up, the start gate and the watchdog
 // ------------------------------------------------------------------------------------------------------------------
 
-/// Called once at API start. Role off: returns at once, nothing is created.
-pub fn spawn(state: Arc<AppState>) {
-    if !role_on() {
-        return;
+/// Does this host use the rules engine? The Occlumency role, or a policy that was activated once (a host that switched
+/// back to the server role keeps its domains under the rules they had). A role file that cannot be read counts as yes:
+/// in doubt, deny.
+fn engine_required() -> bool {
+    match role::load_config(&Probe::real()) {
+        Some(Ok(c)) if c.role == Role::Occlumency => true,
+        Some(Err(_)) => true,
+        _ => Paths::under(&PathBuf::from("/"))
+            .state
+            .join("active.toml")
+            .exists(),
     }
-    tokio::spawn(async move {
-        let o = Occ::init(&state);
-        // fail closed first: put the active (or the empty, default-deny) policy on the domains that exist right now
-        let o2 = o.clone();
-        let _ = tokio::task::spawn_blocking(move || {
-            if let Err(e) = o2.refresh() {
-                tracing::warn!("occlumency policy: {e}");
+}
+
+/// What the domains component asks before it starts a domain.
+struct PolicyGate {
+    state: Arc<AppState>,
+}
+
+impl horcrux_vm::domain::gate::RulesGate for PolicyGate {
+    fn required(&self) -> bool {
+        engine_required()
+    }
+
+    fn before_start<'a>(
+        &'a self,
+        d: &'a horcrux_common::domain::Domain,
+    ) -> horcrux_vm::domain::gate::BoxFut<'a, Result<horcrux_vm::domain::gate::StartPlan, String>>
+    {
+        Box::pin(async move {
+            let o = Occ::init(&self.state);
+            let doms = live_raw(&self.state).await?;
+            let me = doms
+                .iter()
+                .find(|x| x.id == d.name)
+                .ok_or("the domain is not in the rule list (its record does not verify?)")?;
+            // a domain with a network must have the one port the rules know; otherwise it would come up unfiltered
+            if d.bridge().is_some() && me.taps.is_empty() {
+                return Err("its VM config does not match its record (one NIC on its zone bridge), so no rules can name its port".into());
             }
-        })
-        .await;
-        for port in [PORT_COPY, PORT_FILE, PORT_URL] {
-            let o = o.clone();
-            tokio::spawn(vsock::serve(o, port));
-        }
-        loop {
-            tokio::time::sleep(Duration::from_secs(5)).await;
-            let o3 = o.clone();
-            let _ = tokio::task::spawn_blocking(move || {
-                o3.broker.expire();
-                if let Err(e) = o3.refresh() {
-                    tracing::warn!("occlumency policy: {e}");
+            // the record the list was built from must be the very one that is being started
+            if me.vm_id.as_deref() != Some(d.vm_id.as_str()) || me.vsock_cid != Some(d.vsock_cid) {
+                return Err("the domain changed while it was being started".into());
+            }
+            let cid = me.vsock_cid;
+            let o2 = o.clone();
+            let doms2 = doms.clone();
+            let needs = tokio::task::spawn_blocking(move || -> Result<bool, String> {
+                o2.refresh(&doms2)?;
+                // read it back: the kernel must show exactly these rules before we say yes
+                if !o2.store.enforced(&doms2)? {
+                    return Err("the kernel does not show the rules after loading them".into());
                 }
+                let c = o2
+                    .store
+                    .compile_active(&doms2)
+                    .map_err(|e| format!("{e:?}"))?;
+                Ok(cid.is_some_and(|cid| c.vsock_for_cid(cid).is_some()))
             })
-            .await;
+            .await
+            .map_err(|e| e.to_string())??;
+            let vsock_cid = if needs { cid } else { None };
+            if vsock_cid.is_some() {
+                vsock_device_ready()?;
+                o.deliver_vms
+                    .with_vsock
+                    .lock()
+                    .unwrap()
+                    .insert(d.name.clone());
+            } else {
+                o.deliver_vms.with_vsock.lock().unwrap().remove(&d.name);
+            }
+            Ok(horcrux_vm::domain::gate::StartPlan { vsock_cid })
+        })
+    }
+}
+
+/// `/dev/vhost-vsock` must exist for a guest to get its service channel; load the module once if it is missing.
+fn vsock_device_ready() -> Result<(), String> {
+    let dev = std::path::Path::new("/dev/vhost-vsock");
+    if !dev.exists() {
+        let _ = std::process::Command::new("modprobe")
+            .arg("vhost_vsock")
+            .status();
+        for _ in 0..20 {
+            if dev.exists() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+    if dev.exists() {
+        Ok(())
+    } else {
+        Err("this kernel has no vhost-vsock (/dev/vhost-vsock), which the services between domains need".into())
+    }
+}
+
+/// Called once at API start. Installs the start gate always (it does nothing on a host without the role and without an
+/// active policy), and starts the watchdog and the vsock listeners only when the engine is in use.
+pub fn spawn(state: Arc<AppState>) {
+    horcrux_vm::domain::gate::install(Arc::new(PolicyGate {
+        state: state.clone(),
+    }));
+    tokio::spawn(async move {
+        let mut events = horcrux_vm::domain::events();
+        let mut bad = 0u32;
+        let mut started = false;
+        let mut serving = false;
+        loop {
+            // asked again every round: a policy applied later (on a host that started without one) is watched from then on
+            if engine_required() {
+                let o = Occ::init(&state);
+                // The first round fails closed before anything else: the rules for the domains that exist right now. Domains
+                // that were left running by a previous manager are covered too; when the rules cannot be loaded they are stopped.
+                watch_once(&state, &o, &mut bad, !started).await;
+                started = true;
+                if !serving && role_on() {
+                    serving = true;
+                    for port in [PORT_COPY, PORT_FILE, PORT_URL] {
+                        let o = o.clone();
+                        tokio::spawn(vsock::serve(o, port));
+                    }
+                }
+                let o3 = o.clone();
+                let _ = tokio::task::spawn_blocking(move || o3.broker.expire()).await;
+            }
+            // a change in the domains component is in the rules at once; the timer is only the safety net
+            tokio::select! {
+                _ = tokio::time::sleep(Duration::from_secs(5)) => {}
+                ev = events.recv() => {
+                    if let Err(tokio::sync::broadcast::error::RecvError::Closed) = ev {
+                        tokio::time::sleep(Duration::from_secs(1)).await;
+                    }
+                }
+            }
         }
     });
+}
+
+/// One round of the watchdog: put the rules on the domains of right now and prove it by reading the kernel back.
+/// Two failed rounds in a row (or one at start-up) = the rules cannot be loaded: every running domain is stopped,
+/// because a domain must never run on without its rules. The stop is audited.
+async fn watch_once(state: &Arc<AppState>, o: &Arc<Occ>, bad: &mut u32, startup: bool) {
+    let result: Result<usize, String> = async {
+        let doms = live_raw(state).await?;
+        let o2 = o.clone();
+        tokio::task::spawn_blocking(move || {
+            o2.refresh(&doms)?;
+            if !doms.is_empty() && !o2.store.enforced(&doms)? {
+                return Err("the kernel does not show the rules after loading them".to_string());
+            }
+            Ok(doms.len())
+        })
+        .await
+        .map_err(|e| e.to_string())?
+    }
+    .await;
+    match result {
+        Ok(_) => *bad = 0,
+        Err(e) => {
+            *bad += 1;
+            tracing::warn!("occlumency policy: the rules are not active: {e}");
+            if startup || *bad >= 2 {
+                stop_running_domains(state, o, &e).await;
+            }
+        }
+    }
+}
+
+async fn stop_running_domains(state: &Arc<AppState>, o: &Arc<Occ>, why: &str) {
+    let store = crate::db::config_store::ConfigStore::new(&state.database);
+    let Ok(all) = crate::domain::list(&store).await else {
+        return;
+    };
+    for d in all {
+        let running = state
+            .vm_manager
+            .get_vm(&d.vm_id)
+            .await
+            .map(|c| {
+                matches!(
+                    c.status,
+                    horcrux_common::VmStatus::Running | horcrux_common::VmStatus::Paused
+                )
+            })
+            .unwrap_or(false)
+            || horcrux_vm::vm::QemuManager::process_running(&d.vm_id);
+        if !running {
+            continue;
+        }
+        let r = state.vm_manager.stop_vm(&d.vm_id).await;
+        let _ = o.broker.audit_log().append(
+            "rules-lost",
+            "host",
+            &d.id,
+            "policy",
+            if r.is_ok() { "stopped" } else { "stop-failed" },
+            "watchdog",
+            &format!(
+                "the rules cannot be loaded ({why}); the domain is stopped rather than left running without them"
+            ),
+        );
+    }
 }
 
 mod vsock {
@@ -749,13 +1003,18 @@ mod vsock {
             Ok((_, n)) => n as usize,
             Err(_) => 0,
         };
-        let mut payload = vec![0u8; size];
-        if size > 0
-            && tokio::time::timeout(Duration::from_secs(60), s.read_exact(&mut payload))
-                .await
-                .is_err()
-        {
-            return Ok(());
+        // grown as the bytes arrive: a header that claims 64 MiB costs nothing until the bytes really come
+        let mut payload = Vec::new();
+        if size > 0 {
+            match tokio::time::timeout(
+                Duration::from_secs(60),
+                (&mut s).take(size as u64).read_to_end(&mut payload),
+            )
+            .await
+            {
+                Ok(Ok(n)) if n == size => {}
+                _ => return Ok(()),
+            }
         }
         let out = tokio::task::spawn_blocking(move || handle(line, payload))
             .await
@@ -765,6 +1024,8 @@ mod vsock {
             Outcome::Denied(r) => format!("{{\"denied\":\"{r}\"}}"),
             // the sender is not told what the user chose
             Outcome::Pending(_) => r#"{"pending":true}"#.to_string(),
+            // details are in the host's audit log; the sender learns only that it did not arrive
+            Outcome::Failed(_) => r#"{"failed":"not delivered"}"#.to_string(),
         };
         let _ = s.write_all(reply.as_bytes()).await;
         let _ = s.write_all(b"\n").await;
@@ -782,13 +1043,13 @@ mod tests {
     struct Sink(Mutex<Vec<(String, String)>>);
     struct SinkRef(Arc<Sink>);
     impl Deliver for SinkRef {
-        fn deliver(&self, to: &str, r: &Request) -> Result<(), String> {
+        fn deliver(&self, _from: &str, to: &str, r: &Request) -> Result<String, String> {
             self.0
                  .0
                 .lock()
                 .unwrap()
                 .push((to.into(), format!("{:?}", r.kind())));
-            Ok(())
+            Ok(String::new())
         }
     }
 

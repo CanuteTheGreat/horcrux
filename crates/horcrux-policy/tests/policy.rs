@@ -244,6 +244,8 @@ fn preview_and_confirmation_for_red() {
 // ----- store -----
 #[derive(Default)]
 struct FakeNft {
+    /// the ruleset "in the kernel" (what the last successful apply loaded)
+    kernel: Mutex<Option<String>>,
     log: Mutex<Vec<String>>,
     fail_check: Mutex<bool>,
     fail_apply: Mutex<bool>,
@@ -261,11 +263,21 @@ impl Nft for &FakeNft {
             return Err("netlink error".into());
         }
         self.log.lock().unwrap().push(format!("apply {}", r.len()));
+        *self.kernel.lock().unwrap() = Some(r.to_string());
         Ok(())
     }
     fn remove(&self) -> Result<(), String> {
         self.log.lock().unwrap().push("remove".into());
+        *self.kernel.lock().unwrap() = None;
         Ok(())
+    }
+    fn stamp(&self) -> Result<Option<String>, String> {
+        Ok(self
+            .kernel
+            .lock()
+            .unwrap()
+            .as_deref()
+            .and_then(horcrux_policy::store::stamp_in))
     }
 }
 
@@ -401,12 +413,12 @@ fn audit_chain_detects_edits() {
 #[derive(Default)]
 struct Sink(Mutex<Vec<(String, String)>>);
 impl Deliver for &Sink {
-    fn deliver(&self, to: &str, r: &Request) -> Result<(), String> {
+    fn deliver(&self, _from: &str, to: &str, r: &Request) -> Result<String, String> {
         self.0
             .lock()
             .unwrap()
             .push((to.into(), format!("{:?}", r.kind())));
-        Ok(())
+        Ok(String::new())
     }
 }
 
@@ -770,4 +782,294 @@ fn dump_rulesets_for_nft_check() {
         compile(&Policy::default(), &none).unwrap().nft,
     )
     .unwrap();
+}
+
+// ----- the rules follow the domains (ensure / enforced) -----
+#[test]
+fn ensure_loads_once_heals_a_flush_and_follows_the_domain_list() {
+    use horcrux_policy::store::Ensured;
+    let d = tempfile::tempdir().unwrap();
+    let n = FakeNft::default();
+    let s = store(&d, &n);
+    let doms = domains();
+    s.apply(SAMPLE, &doms, true, None, "t").unwrap();
+    // the apply put the rules in: nothing to do
+    assert!(s.enforced(&doms).unwrap());
+    assert_eq!(s.ensure(&doms).unwrap(), Ensured::Unchanged);
+    let loads = n
+        .log
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|l| l.starts_with("apply"))
+        .count();
+    assert_eq!(s.ensure(&doms).unwrap(), Ensured::Unchanged);
+    assert_eq!(
+        n.log
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|l| l.starts_with("apply"))
+            .count(),
+        loads,
+        "no reload when nothing changed"
+    );
+    // somebody flushed the kernel table: not enforced, ensure puts it back and says so
+    *n.kernel.lock().unwrap() = None;
+    assert!(!s.enforced(&doms).unwrap());
+    assert_eq!(s.ensure(&doms).unwrap(), Ensured::Loaded);
+    assert!(s.enforced(&doms).unwrap());
+    // a NEW domain: the old rules are no longer the right rules (its port is unknown) until ensure runs
+    let mut more = doms.clone();
+    more.push(dom(
+        "newdom",
+        "blue",
+        vec![tap("tapnew0", "52:54:00:aa:00:99", None, "hxz-work")],
+        Some(4242),
+    ));
+    assert!(
+        !s.enforced(&more).unwrap(),
+        "a domain that is not in the loaded rules must show as not enforced"
+    );
+    assert_eq!(s.ensure(&more).unwrap(), Ensured::Loaded);
+    assert!(n
+        .kernel
+        .lock()
+        .unwrap()
+        .as_deref()
+        .unwrap()
+        .contains("tapnew0"));
+    // the domain is deleted again: its port is gone from the rules in the same call
+    assert_eq!(s.ensure(&doms).unwrap(), Ensured::Loaded);
+    assert!(!n
+        .kernel
+        .lock()
+        .unwrap()
+        .as_deref()
+        .unwrap()
+        .contains("tapnew0"));
+}
+
+#[test]
+fn a_policy_that_names_a_deleted_domain_becomes_default_deny_not_old_rules_and_not_no_rules() {
+    use horcrux_policy::store::Ensured;
+    let d = tempfile::tempdir().unwrap();
+    let n = FakeNft::default();
+    let s = store(&d, &n);
+    let doms = domains();
+    s.apply(SAMPLE, &doms, true, None, "t").unwrap();
+    // `personal` is deleted (or renamed): SAMPLE names it
+    let fewer: Vec<_> = doms
+        .iter()
+        .filter(|x| x.id != "personal")
+        .cloned()
+        .collect();
+    assert!(fewer.len() < doms.len());
+    match s.ensure(&fewer).unwrap() {
+        Ensured::DefaultDeny(why) => assert!(why.contains("personal"), "{why}"),
+        other => panic!("{other:?}"),
+    }
+    let k = n.kernel.lock().unwrap().clone().unwrap();
+    // the default-deny rules still carry the anti-spoofing rules of the domains that are left and allow nothing between them
+    assert!(k.contains("spoofed MAC"));
+    assert!(
+        !k.contains("comment \"L"),
+        "no rule of the old policy survives: {k}"
+    );
+    assert!(s.enforced(&fewer).unwrap());
+    // asking again changes nothing and keeps saying why
+    assert!(matches!(s.ensure(&fewer).unwrap(), Ensured::DefaultDeny(_)));
+}
+
+#[test]
+fn ensure_refuses_to_say_yes_when_the_kernel_cannot_be_read() {
+    struct Blind;
+    impl Nft for Blind {
+        fn check(&self, _: &str) -> Result<(), String> {
+            Ok(())
+        }
+        fn apply(&self, _: &str) -> Result<(), String> {
+            Ok(())
+        }
+        fn remove(&self) -> Result<(), String> {
+            Ok(())
+        }
+        // stamp(): the trait default = cannot be read back
+    }
+    let d = tempfile::tempdir().unwrap();
+    let s = Store::new(
+        d.path().join("policy"),
+        Blind,
+        AuditLog::new(d.path().join("a.jsonl")),
+    );
+    assert!(s.ensure(&domains()).is_err());
+    assert!(s.enforced(&domains()).is_err());
+}
+
+#[test]
+fn two_stores_on_one_state_dir_take_turns() {
+    // the manager and `horcrux policy` on the console are different processes with the same state dir: the lock file exists and is
+    // released after each call (a second call right after would block forever otherwise)
+    let d = tempfile::tempdir().unwrap();
+    let n = FakeNft::default();
+    let a = store(&d, &n);
+    let b = store(&d, &n);
+    a.ensure(&domains()).unwrap();
+    b.ensure(&domains()).unwrap();
+    a.reapply(&domains()).unwrap();
+    assert!(d.path().join("policy/apply.lock").exists());
+}
+
+// ----- a borrowed CID -----
+struct Liveness {
+    inner: Sink,
+    stopped: Mutex<Vec<String>>,
+}
+impl Deliver for &Liveness {
+    fn deliver(&self, from: &str, to: &str, r: &Request) -> Result<String, String> {
+        (&self.inner).deliver(from, to, r)
+    }
+    fn running(&self, domain: &str) -> bool {
+        !self.stopped.lock().unwrap().iter().any(|d| d == domain)
+    }
+}
+
+#[test]
+fn a_cid_of_a_domain_that_is_not_running_gets_nothing() {
+    // A compromised QEMU can open /dev/vhost-vsock and claim the CID of a domain that is stopped (a free CID). The peer CID the
+    // kernel reports is then the stopped domain's. The broker asks the host's process table: no running domain, no request.
+    let d = tempfile::tempdir().unwrap();
+    let live = Liveness {
+        inner: Sink::default(),
+        stopped: Mutex::new(vec![]),
+    };
+    let b = Broker::new(
+        compiled(),
+        &domains(),
+        AuditLog::new(d.path().join("a.jsonl")),
+        &live,
+    );
+    let url = hdr("url", "personal", 0, ",\"url\":\"https://example.org/x\"");
+    assert!(b.allow_connect(10, PORT_URL));
+    assert_eq!(b.handle(10, PORT_URL, &url, b""), Outcome::Delivered);
+    live.stopped.lock().unwrap().push("work".into());
+    assert!(!b.allow_connect(10, PORT_URL), "refused at accept()");
+    assert_eq!(
+        b.handle(10, PORT_URL, &url, b""),
+        Outcome::Denied("unknown peer")
+    );
+    assert_eq!(
+        live.inner.0.lock().unwrap().len(),
+        1,
+        "nothing was delivered for the borrowed CID"
+    );
+    let ev = b.audit_log().read(50, 0).unwrap();
+    assert!(
+        ev.iter().any(|e| e.via == "not-running"),
+        "and it is in the audit log"
+    );
+    assert!(b.audit_log().verify().is_ok());
+}
+
+// ----- review findings -----
+#[test]
+fn a_question_is_dropped_when_a_domain_it_names_changes() {
+    let d = tempfile::tempdir().unwrap();
+    let sink = Sink::default();
+    let b = broker(&d, &sink);
+    let Outcome::Pending(_) = b.handle(10, PORT_COPY, &hdr("copy", "personal", 5, ""), b"hello")
+    else {
+        panic!("not pending")
+    };
+    // the same domains again: the question stays
+    b.update(compiled(), &domains());
+    assert_eq!(b.asks().len(), 1);
+    // `personal` relabelled: the owner was asked about a green domain, the click would reach something else
+    let mut doms = domains();
+    for x in doms.iter_mut() {
+        if x.id == "personal" {
+            x.label = "red".into();
+        }
+    }
+    b.update(compile(&parse(SAMPLE).unwrap(), &doms).unwrap(), &doms);
+    assert!(b.asks().is_empty(), "the old question is gone");
+    let ev = b.audit_log().read(50, 0).unwrap();
+    assert!(ev.iter().any(|e| e.kind == "ask-dropped"));
+    // and a domain that was deleted and recreated under the same name with another CID
+    let Outcome::Pending(_) = b.handle(10, PORT_COPY, &hdr("copy", "personal", 5, ""), b"hello")
+    else {
+        panic!("not pending")
+    };
+    let mut doms2 = doms.clone();
+    for x in doms2.iter_mut() {
+        if x.id == "personal" {
+            x.vsock_cid = Some(77);
+        }
+    }
+    b.update(compile(&parse(SAMPLE).unwrap(), &doms2).unwrap(), &doms2);
+    assert!(
+        b.asks().is_empty(),
+        "a new CID under the same name is another domain"
+    );
+}
+
+#[test]
+fn nothing_is_delivered_when_the_decision_cannot_be_written_down() {
+    let d = tempfile::tempdir().unwrap();
+    std::fs::write(d.path().join("not-a-dir"), b"x").unwrap();
+    let sink = Sink::default();
+    let b = Broker::new(
+        compiled(),
+        &domains(),
+        AuditLog::new(d.path().join("not-a-dir/audit.jsonl")),
+        &sink,
+    );
+    let url = hdr("url", "personal", 0, ",\"url\":\"https://example.org/x\"");
+    assert_eq!(
+        b.handle(10, PORT_URL, &url, b""),
+        Outcome::Denied("denied by policy")
+    );
+    assert!(
+        sink.0.lock().unwrap().is_empty(),
+        "an allow whose audit line cannot be written delivers nothing"
+    );
+}
+
+#[test]
+fn a_refused_connection_loop_is_one_audit_line_not_thousands() {
+    let d = tempfile::tempdir().unwrap();
+    let sink = Sink::default();
+    let b = broker(&d, &sink);
+    for _ in 0..500 {
+        assert!(!b.allow_connect(4242, PORT_COPY));
+    }
+    let n = b
+        .audit_log()
+        .read(1000, 0)
+        .unwrap()
+        .iter()
+        .filter(|e| e.kind == "vsock")
+        .count();
+    assert_eq!(n, 1, "one line per CID per 10 s");
+}
+
+#[test]
+fn the_audit_log_appends_without_rereading_it_and_the_chain_still_verifies() {
+    let d = tempfile::tempdir().unwrap();
+    let a = AuditLog::new(d.path().join("a.jsonl"));
+    for i in 0..300 {
+        a.append(
+            "service",
+            "work",
+            "personal",
+            "url",
+            "allow",
+            "policy",
+            &format!("{i} {}", "x".repeat(250)),
+        )
+        .unwrap();
+    }
+    assert_eq!(a.verify().unwrap(), 300);
+    let ev = a.read(1, 0).unwrap();
+    assert_eq!(ev.last().unwrap().seq, 300);
 }

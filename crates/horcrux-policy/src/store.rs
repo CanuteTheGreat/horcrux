@@ -18,9 +18,23 @@ pub trait Nft {
     fn apply(&self, ruleset: &str) -> Result<(), String>;
     /// `delete table ...` for both families (role off / rollback). Missing tables are fine.
     fn remove(&self) -> Result<(), String>;
+    /// The generation stamp (`gen_<16 hex>`, see `compile::stamp_name`) of the table that is in the kernel now;
+    /// `None` = there is no such table. An implementation that cannot look says so with `Err` (never `None`).
+    fn stamp(&self) -> Result<Option<String>, String> {
+        Err("this kernel interface cannot be read back".into())
+    }
 }
 
 pub struct RealNft;
+
+/// The first `gen_<16 hex>` chain name in `text`.
+pub fn stamp_in(text: &str) -> Option<String> {
+    text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+        .find(|w| {
+            w.len() == 20 && w.starts_with("gen_") && w[4..].bytes().all(|b| b.is_ascii_hexdigit())
+        })
+        .map(str::to_string)
+}
 
 fn run_nft(args: &[&str], input: &str) -> Result<(), String> {
     let mut c = Command::new("nft")
@@ -54,6 +68,30 @@ impl Nft for RealNft {
     fn apply(&self, r: &str) -> Result<(), String> {
         run_nft(&["-f", "-"], r)
     }
+    fn stamp(&self) -> Result<Option<String>, String> {
+        let t = crate::compile::TABLE;
+        let out = Command::new("nft")
+            .args(["list", "table", "bridge", t])
+            .stdin(Stdio::null())
+            .output()
+            .map_err(|e| format!("cannot run nft: {e}"))?;
+        if !out.status.success() {
+            let err = String::from_utf8_lossy(&out.stderr);
+            // "No such file or directory" = no such table
+            return if err.contains("No such file") {
+                Ok(None)
+            } else {
+                Err(err.trim().chars().take(500).collect())
+            };
+        }
+        let text = String::from_utf8_lossy(&out.stdout);
+        // `nft flush table` empties every chain but leaves the stamp chain (and the base chains' accept policy): a table
+        // without a single drop rule is not ours, whatever its stamp says
+        if !text.contains(" drop") {
+            return Ok(None);
+        }
+        Ok(stamp_in(&text))
+    }
     fn remove(&self) -> Result<(), String> {
         let t = crate::compile::TABLE;
         // "table X" first so a missing table does not fail the delete
@@ -62,6 +100,17 @@ impl Nft for RealNft {
             &format!("table bridge {t}\ndelete table bridge {t}\n"),
         )
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Ensured {
+    /// The kernel already had exactly these rules.
+    Unchanged,
+    /// The rules were (re)loaded.
+    Loaded,
+    /// The active policy names a domain that is gone or renamed, so the kernel carries default deny for the domains of
+    /// today instead (the string says what does not fit). Safe, but the owner has to fix the file.
+    DefaultDeny(String),
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -122,6 +171,20 @@ impl<N: Nft> Store<N> {
             audit,
         }
     }
+    /// One writer at a time ACROSS processes (the manager, `horcrux policy` on the console, the boot unit): an exclusive
+    /// `flock` on `<state>/apply.lock`, held until the returned file is dropped. Without it two of them could interleave
+    /// "compile for these domains" and "load" and leave rules for a domain list that is already gone.
+    fn lock(&self) -> std::io::Result<std::fs::File> {
+        std::fs::create_dir_all(&self.dir)?;
+        let f = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(self.dir.join("apply.lock"))?;
+        f.lock()?;
+        Ok(f)
+    }
+
     fn active_path(&self) -> PathBuf {
         self.dir.join("active.toml")
     }
@@ -202,6 +265,9 @@ impl<N: Nft> Store<N> {
         expect_sha: Option<&str>,
         who: &str,
     ) -> Result<Preview, ApplyError> {
+        let _lock = self
+            .lock()
+            .map_err(|e| ApplyError::Failed(format!("cannot take the policy lock: {e}")))?;
         let refuse = |why: &str, detail: String| {
             let _ = self.audit.append(
                 "refused",
@@ -307,6 +373,9 @@ impl<N: Nft> Store<N> {
     /// Re-apply the active policy to today's domains (after a domain was created, started or deleted, and at boot).
     /// Never loosens: the text is the same, only ports change.
     pub fn reapply(&self, domains: &[DomainView]) -> Result<(), ApplyError> {
+        let _lock = self
+            .lock()
+            .map_err(|e| ApplyError::Failed(format!("cannot take the policy lock: {e}")))?;
         let text = self.active_text();
         let c = parse(&text)
             .and_then(|p| compile(&p, domains))
@@ -323,6 +392,84 @@ impl<N: Nft> Store<N> {
             &format!("sha256={}", &sha(&text)[..16]),
         );
         Ok(())
+    }
+
+    /// The rules that must be in the kernel for `domains`: the active policy compiled against them, or, when the active file
+    /// does not fit the domains of today (it names one that was renamed or deleted), the DEFAULT-DENY ruleset for them
+    /// (every anti-spoofing rule, nothing allowed between domains) and the reason. Never "no rules", never the old rules.
+    pub fn effective(&self, domains: &[DomainView]) -> (Compiled, Option<String>) {
+        match parse(&self.active_text()).and_then(|p| compile(&p, domains)) {
+            Ok(c) => (c, None),
+            Err(d) => {
+                let why = d
+                    .iter()
+                    .map(|x| x.to_string())
+                    .collect::<Vec<_>>()
+                    .join("; ");
+                (
+                    compile(&Policy::default(), domains)
+                        .expect("the empty policy compiles against any valid domain list"),
+                    Some(why),
+                )
+            }
+        }
+    }
+
+    /// Make the kernel carry exactly `effective(domains)` (an empty list is fine: then every port on a zone bridge is
+    /// dropped). Does nothing when it already does (one `nft list`), so it is cheap to call often; puts the rules back when
+    /// they were flushed or are from an older domain list. All or nothing (one nft transaction); on failure the previous
+    /// rules stay and the error says why.
+    pub fn ensure(&self, domains: &[DomainView]) -> Result<Ensured, ApplyError> {
+        let _lock = self
+            .lock()
+            .map_err(|e| ApplyError::Failed(format!("cannot take the policy lock: {e}")))?;
+        let (c, stale) = self.effective(domains);
+        let want =
+            stamp_in(&c.nft).ok_or_else(|| ApplyError::Failed("no stamp in ruleset".into()))?;
+        match self.nft.stamp() {
+            Ok(Some(have)) if have == want => {
+                return Ok(match stale {
+                    Some(w) => Ensured::DefaultDeny(w),
+                    None => Ensured::Unchanged,
+                })
+            }
+            Ok(_) => {}
+            Err(e) => {
+                return Err(ApplyError::Failed(format!(
+                    "cannot read the kernel rules: {e}"
+                )))
+            }
+        }
+        self.nft.check(&c.nft).map_err(ApplyError::Failed)?;
+        self.nft.apply(&c.nft).map_err(ApplyError::Failed)?;
+        let _ = self.audit.append(
+            "reapply",
+            "host",
+            "",
+            "policy",
+            if stale.is_some() { "default-deny" } else { "applied" },
+            "policy",
+            &match &stale {
+                Some(w) => format!("the active policy does not fit today's domains ({w}); default deny is loaded instead"),
+                None => format!("sha256={}", &sha(&self.active_text())[..16]),
+            },
+        );
+        match self.nft.stamp() {
+            Ok(Some(have)) if have == want => Ok(match stale {
+                Some(w) => Ensured::DefaultDeny(w),
+                None => Ensured::Loaded,
+            }),
+            other => Err(ApplyError::Failed(format!(
+                "the rules were loaded but the kernel does not show them ({other:?})"
+            ))),
+        }
+    }
+
+    /// Is the kernel carrying `effective(domains)`? Read-only.
+    pub fn enforced(&self, domains: &[DomainView]) -> Result<bool, String> {
+        let (c, _) = self.effective(domains);
+        let want = stamp_in(&c.nft).ok_or("no stamp in ruleset")?;
+        Ok(self.nft.stamp()?.as_deref() == Some(want.as_str()))
     }
 
     /// Go back to the previous version (the one before the active). The undo itself is a new version, so it can be undone.

@@ -16,7 +16,7 @@ pub fn any() -> bool {
     ANY.load(Ordering::Relaxed)
 }
 
-static TICKETS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+static TICKETS: std::sync::Mutex<Vec<(String, Option<u32>)>> = std::sync::Mutex::new(Vec::new());
 
 /// Permission to start one domain VM, held by the domain service while it
 /// starts it. A domain's root is rebuilt from its template by that start; any
@@ -26,20 +26,34 @@ pub struct StartTicket(String);
 
 impl StartTicket {
     pub fn grant(id: &str) -> Self {
-        TICKETS.lock().unwrap().push(id.to_string());
+        Self::grant_with(id, None)
+    }
+    /// A ticket that also says which vsock CID the VM gets a `vhost-vsock-pci` device for (the CID is the one in the
+    /// host-signed domain record, never a guest's choice). `None` = no vsock device at all.
+    pub fn grant_with(id: &str, vsock_cid: Option<u32>) -> Self {
+        TICKETS.lock().unwrap().push((id.to_string(), vsock_cid));
         StartTicket(id.to_string())
     }
 }
 impl Drop for StartTicket {
     fn drop(&mut self) {
         let mut t = TICKETS.lock().unwrap();
-        if let Some(i) = t.iter().position(|x| *x == self.0) {
+        if let Some(i) = t.iter().position(|x| x.0 == self.0) {
             t.remove(i);
         }
     }
 }
 pub fn has_ticket(id: &str) -> bool {
-    TICKETS.lock().unwrap().iter().any(|x| x == id)
+    TICKETS.lock().unwrap().iter().any(|x| x.0 == id)
+}
+/// The vsock CID the QEMU command line of this start gets a device for (only while the start ticket is held).
+pub fn vsock_for(id: &str) -> Option<u32> {
+    TICKETS
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|x| x.0 == id)
+        .and_then(|x| x.1)
 }
 
 /// What the stored VM config may look like for `d`.

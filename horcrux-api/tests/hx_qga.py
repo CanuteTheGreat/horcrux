@@ -20,6 +20,15 @@ import time
 def call(sock_path, command, arguments=None, timeout=15):
     s = socket.socket(socket.AF_UNIX)
     s.settimeout(timeout)
+    try:
+        return _call(s, sock_path, command, arguments)
+    finally:
+        # a connection left open (also by a timeout that keeps this frame alive in a traceback) blocks every later client:
+        # QEMU's chardev serves one client at a time
+        s.close()
+
+
+def _call(s, sock_path, command, arguments):
     s.connect(sock_path)
     f = s.makefile("rwb", buffering=0)
     sid = random.randrange(1, 1 << 30)
@@ -48,7 +57,6 @@ def call(sock_path, command, arguments=None, timeout=15):
         if "error" in v:
             raise RuntimeError(v["error"].get("desc", "guest agent error"))
         if "return" in v:
-            s.close()
             return v["return"]
 
 

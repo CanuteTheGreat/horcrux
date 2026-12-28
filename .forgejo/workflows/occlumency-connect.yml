@@ -1,0 +1,94 @@
+name: Occlumency connect (real guests, vsock, nested KVM)
+
+# The domain rules connected to the domains (docs/OCCLUMENCY-POLICY.md): real QEMU guests on real bridges in a privileged sibling
+# container (horcrux-api/tests/occlumency_connect_e2e.sh): one domain list, no start without rules, the ask flow over a real
+# AF_VSOCK, a file into the Incoming folder, a link that opens in a real Firefox, a hostile guest, and what a compromised QEMU
+# process can reach. Nested KVM is not real hardware. HX_REQUIRE_VSOCK=1: a runner without /dev/vhost-vsock is a failure here.
+on:
+  push:
+    branches: [main, 'occlumency-*']
+    paths:
+      - 'crates/horcrux-policy/**'
+      - 'crates/horcrux-guest-proto/**'
+      - 'crates/horcrux-guest-tools/**'
+      - 'crates/horcrux-vm/src/domain/**'
+      - 'crates/horcrux-vm/src/vm/qemu.rs'
+      - 'crates/horcrux-vm/src/vm/isolation.rs'
+      - 'horcrux-api/src/api/occlumency_*.rs'
+      - 'horcrux-api/tests/occlumency_connect_e2e.*'
+      - 'horcrux-api/tests/occ_guest_hostile.py'
+      - 'ci/linux-test-image.py'
+      - '.forgejo/workflows/occlumency-connect.yml'
+  workflow_dispatch: {}
+
+concurrency:
+  group: "replace:${{ github.workflow }}@${{ github.ref }}"
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  connect:
+    name: "Real guests - ask over vsock, delivery, hostile guest (KVM)"
+    runs-on: kvm-x86_64
+    container: catthehacker/ubuntu:act-26.04
+    timeout-minutes: 170
+    env:
+      CARGO_BUILD_JOBS: "4"
+    steps:
+      - uses: actions/checkout@v4
+      - name: Job stall guard (no output, CPU or file change for 45 min ends the job, naming the last step)
+        run: bash "$GITHUB_WORKSPACE/ci/job-stall-guard.sh" start
+        env:
+          JOB_STALL_MIN: "45"
+      - name: Install Rust toolchain
+        run: bash ci/install-rust.sh x86_64-unknown-linux-musl
+      - name: Ubuntu mirror failover (build-cache hub)
+        run: |
+          f=$(mktemp); if [ -n '${{ vars.RW_CACHE_PIN }}' ] && [ -n '${{ vars.RW_CACHE_HUB_HTTPS }}' ] && curl -fsS -m 10 -k --pinnedpubkey '${{ vars.RW_CACHE_PIN }}' -o "$f" 'https://${{ vars.RW_CACHE_HUB_HTTPS }}/ci/apt-mirror.sh'; then sh "$f" || true; else echo "rw-apt-mirror: hub script not fetched (unverified), skipped"; fi; rm -f "$f"
+      - name: Install build tools
+        run: |
+          for i in 1 2 3; do
+            sudo apt-get update -qq || true
+            apt-cache policy musl-tools | grep -q 'Candidate: [0-9]' && break
+            sleep 15
+          done
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
+            build-essential clang musl-tools libvirt-dev libpam0g-dev qemu-utils python3 curl ca-certificates
+          ls -l /dev/kvm /dev/vhost-vsock || true
+      - name: Cache cargo registry
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-cargo-occ-connect-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-occ-connect-
+      - name: Build node, CLI and the Linux guest agent
+        run: |
+          cargo build -p horcrux-api --all-features
+          cargo build -p horcrux-cli
+          cargo build -p horcrux-guest-tools --release --target x86_64-unknown-linux-musl
+      - name: Real guests (ask over vsock, file, link, hostile guest, compromised QEMU)
+        run: |
+          set -o pipefail
+          HX_REQUIRE_VSOCK=1 OCC_OUT=/tmp/occ-connect-out bash horcrux-api/tests/occlumency_connect_e2e.sh \
+            target/debug/horcrux-api target/x86_64-unknown-linux-musl/release/horcrux-guest-agent target/debug/horcrux 2>&1 | tee /tmp/occ-connect.log
+          grep -c '^PROOF ' /tmp/occ-connect.log
+      - name: Evidence
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@v3
+        with:
+          name: occlumency-connect
+          retention-days: 7
+          path: |
+            /tmp/occ-connect-out/*
+            /tmp/occ-connect.log
+          if-no-files-found: warn
+      - name: Job stall guard report
+        if: always()
+        run: bash "$GITHUB_WORKSPACE/ci/job-stall-guard.sh" report

@@ -220,6 +220,10 @@ pub fn check_url(u: &str) -> Result<(), Malformed> {
     {
         return bad("whitespace, control or non-ASCII character (use the punycode/percent form)");
     }
+    // the same characters the guest tools refuse (guest-proto `safe_open_url`): a link the host passes on must be one they open
+    if u.bytes().any(|b| b"\"'`\\<>^{}|".contains(&b)) {
+        return bad("a quote, backslash, angle bracket, caret, brace or bar");
+    }
     let rest = if let Some(r) = u.strip_prefix("https://") {
         r
     } else if let Some(r) = u.strip_prefix("http://") {
@@ -261,15 +265,27 @@ pub enum Outcome {
     Denied(&'static str),
     /// Waiting for the user: the id of the prompt.
     Pending(String),
+    /// The policy said yes (and the user, if asked) but the target domain could not take it (not running, no guest tools, ...).
+    Failed(String),
 }
 
 pub trait Deliver {
-    fn deliver(&self, to: &str, req: &Request) -> Result<(), String>;
+    /// `Ok(note)`: delivered; a non-empty note says HOW when it was not the plain way (goes into the audit line).
+    /// `from` is the SENDING domain's name (the host's own record of the caller, never text from the guest).
+    fn deliver(&self, from: &str, to: &str, req: &Request) -> Result<String, String>;
+    /// Is this domain's VM running right now? The peer CID is only trustworthy while the domain that owns it holds it: a CID of a
+    /// STOPPED domain is free, and a compromised QEMU of another domain can claim a free CID on /dev/vhost-vsock. Requests that
+    /// name a CID whose domain is not running are therefore refused. Asked at every connection, from the host's own process table.
+    fn running(&self, _domain: &str) -> bool {
+        true
+    }
 }
 
 struct Pending {
     view: AskView,
     from_cid: u32,
+    /// CID of the target when the question was asked: an answer only counts for the same domain it was asked about
+    to_cid: Option<u32>,
     req: Request,
     bytes: usize,
 }
@@ -280,6 +296,8 @@ struct State {
     cids: BTreeMap<u32, String>,
     pending: Vec<Pending>,
     recent: BTreeMap<u32, VecDeque<u64>>,
+    /// last time a refused connection of this CID was written to the audit log, and how many were refused since
+    refused: BTreeMap<u32, (u64, u32)>,
 }
 
 pub struct Broker<D: Deliver> {
@@ -314,6 +332,7 @@ impl<D: Deliver> Broker<D> {
                 cids: BTreeMap::new(),
                 pending: vec![],
                 recent: BTreeMap::new(),
+                refused: BTreeMap::new(),
             }),
             audit,
             deliver,
@@ -342,27 +361,80 @@ impl<D: Deliver> Broker<D> {
             .iter()
             .filter_map(|d| d.vsock_cid.map(|c| (c, d.id.clone())))
             .collect();
+        // a question is about two particular domains (name, CID and colour as they were when it was asked): when either one
+        // was deleted, recreated under the same name, or relabelled, the question is dropped (no click can answer it)
+        let State {
+            cids,
+            domains: doms,
+            pending,
+            ..
+        } = &mut *st;
+        let before = pending.len();
+        pending.retain(|p| {
+            cids.get(&p.from_cid) == Some(&p.view.from.id)
+                && doms.get(&p.view.from.id).map(|x| &x.label) == Some(&p.view.from.label)
+                && doms.get(&p.view.to.id).map(|x| &x.label) == Some(&p.view.to.label)
+                && p.to_cid.is_none_or(|c| cids.get(&c) == Some(&p.view.to.id))
+        });
+        let dropped = before - pending.len();
+        drop(st);
+        if dropped > 0 {
+            let _ = self.audit.append(
+                "ask-dropped",
+                "",
+                "",
+                "",
+                "deny",
+                "domains",
+                &format!(
+                    "{dropped} waiting question(s) dropped: a domain they name changed or is gone"
+                ),
+            );
+        }
     }
 
     /// May this CID connect to this port at all? (checked at accept(), before reading a byte)
     pub fn allow_connect(&self, cid: u32, port: u32) -> bool {
         let st = self.st.lock().unwrap();
-        let ok = st
-            .cids
-            .get(&cid)
+        let owner = st.cids.get(&cid).cloned();
+        let ok = owner
+            .as_deref()
             .and_then(|_| st.compiled.vsock_for_cid(cid))
             .is_some_and(|v| v.ports.contains(&port));
         drop(st);
+        // the owner of the CID must be running, else somebody else borrowed a free CID
+        let ok = ok && owner.as_deref().is_some_and(|d| self.deliver.running(d));
         if !ok {
-            let _ = self.audit.append(
-                "vsock",
-                &format!("cid:{cid}"),
-                "host",
-                &format!("port:{port}"),
-                "deny",
-                "policy",
-                "connection refused by the vsock allow-list",
-            );
+            // one audit line per CID per 10 s (with the count): a guest that connects in a loop must not fill the log
+            let t = now();
+            let (write, n) = {
+                let mut st = self.st.lock().unwrap();
+                if st.refused.len() > 4096 {
+                    st.refused.clear();
+                }
+                let e = st.refused.entry(cid).or_insert((0, 0));
+                e.1 += 1;
+                if t.saturating_sub(e.0) >= 10 {
+                    let n = e.1;
+                    *e = (t, 0);
+                    (true, n)
+                } else {
+                    (false, 0)
+                }
+            };
+            if write {
+                let _ = self.audit.append(
+                    "vsock",
+                    &format!("cid:{cid}"),
+                    "host",
+                    &format!("port:{port}"),
+                    "deny",
+                    "policy",
+                    &format!(
+                        "connection refused by the vsock allow-list ({n} since the last line)"
+                    ),
+                );
+            }
         }
         ok
     }
@@ -389,6 +461,18 @@ impl<D: Deliver> Broker<D> {
             }
         };
         let party = party.expect("domain of a known CID");
+        if !self.deliver.running(&from) {
+            let _ = self.audit.append(
+                "service",
+                &from,
+                "",
+                "",
+                "deny",
+                "not-running",
+                "the domain that owns this CID is not running: the CID was borrowed",
+            );
+            return Outcome::Denied("unknown peer");
+        }
         let req = match parse_request(line, payload) {
             Ok(r) => r,
             Err(Malformed(m)) => {
@@ -443,7 +527,7 @@ impl<D: Deliver> Broker<D> {
                 "validation",
                 "target is not a domain",
             );
-            return Outcome::Denied("no such domain");
+            return Outcome::Denied("denied by policy");
         };
         if to == from {
             drop(st);
@@ -456,7 +540,7 @@ impl<D: Deliver> Broker<D> {
                 "validation",
                 "source and target are the same",
             );
-            return Outcome::Denied("no such domain");
+            return Outcome::Denied("denied by policy");
         }
         let (dec, line_no) = st.compiled.decide(&from, &to, req.kind());
         let via = if line_no.is_some() {
@@ -474,17 +558,40 @@ impl<D: Deliver> Broker<D> {
             }
             Decision::Allow => {
                 drop(st);
-                let r = self.deliver.deliver(&to, &req);
+                // the decision is written BEFORE anything is delivered: a log that cannot be written (disk full, read-only)
+                // means nothing is passed on
+                if self
+                    .audit
+                    .append(
+                        "service",
+                        &from,
+                        &to,
+                        req.kind().as_str(),
+                        "allow",
+                        via,
+                        "delivering",
+                    )
+                    .is_err()
+                {
+                    return Outcome::Denied("denied by policy");
+                }
+                let r = self.deliver.deliver(&from, &to, &req);
                 let _ = self.audit.append(
-                    "service",
+                    "delivery",
                     &from,
                     &to,
                     req.kind().as_str(),
                     if r.is_ok() { "allow" } else { "deny" },
                     via,
-                    &r.err().unwrap_or_default(),
+                    &match &r {
+                        Ok(n) => n.clone(),
+                        Err(e) => e.clone(),
+                    },
                 );
-                Outcome::Delivered
+                match r {
+                    Ok(_) => Outcome::Delivered,
+                    Err(e) => Outcome::Failed(e),
+                }
             }
             Decision::Ask => {
                 let bytes = payload.len();
@@ -503,6 +610,7 @@ impl<D: Deliver> Broker<D> {
                     );
                     return Outcome::Denied("too many pending requests");
                 }
+                let st_to_cid = st.cids.iter().find(|(_, d)| **d == to).map(|(c, _)| *c);
                 let id = uuid::Uuid::new_v4().simple().to_string();
                 let (summary, preview) = preview_of(&req);
                 let view = AskView {
@@ -518,6 +626,7 @@ impl<D: Deliver> Broker<D> {
                 st.pending.push(Pending {
                     view,
                     from_cid: peer_cid,
+                    to_cid: st_to_cid,
                     req,
                     bytes,
                 });
@@ -613,7 +722,7 @@ impl<D: Deliver> Broker<D> {
                 "denied by user"
             }));
         }
-        let r = self.deliver.deliver(&to, &p.req);
+        let r = self.deliver.deliver(&from, &to, &p.req);
         let _ = self.audit.append(
             "ask-answered",
             &from,
@@ -621,9 +730,18 @@ impl<D: Deliver> Broker<D> {
             k.as_str(),
             if r.is_ok() { "allow" } else { "deny" },
             "user",
-            &format!("{id} by {who} {}", r.clone().err().unwrap_or_default()),
+            &format!(
+                "{id} by {who} {}",
+                match &r {
+                    Ok(n) => n.clone(),
+                    Err(e) => e.clone(),
+                }
+            ),
         );
-        r.map(|_| Outcome::Delivered)
+        Ok(match r {
+            Ok(_) => Outcome::Delivered,
+            Err(e) => Outcome::Failed(e),
+        })
     }
 }
 

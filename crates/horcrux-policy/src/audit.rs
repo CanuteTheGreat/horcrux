@@ -46,22 +46,27 @@ impl AuditLog {
         &self.path
     }
 
+    /// Sequence number and chain head from the LAST line only (a line is under 1 KiB): an append must not read the whole log.
     fn last(f: &File) -> io::Result<(u64, String)> {
-        let mut seq = 0;
-        let mut last = String::new();
-        for l in BufReader::new(f.try_clone()?).lines() {
-            let l = l?;
-            if let Ok(e) = serde_json::from_str::<Event>(&l) {
-                seq = e.seq;
-            }
-            last = l;
+        use std::io::{Read, Seek, SeekFrom};
+        let mut f = f.try_clone()?;
+        let len = f.metadata()?.len();
+        let take = len.min(16 * 1024);
+        f.seek(SeekFrom::Start(len - take))?;
+        let mut buf = Vec::with_capacity(take as usize);
+        f.take(take).read_to_end(&mut buf)?;
+        let text = String::from_utf8_lossy(&buf);
+        let mut lines: Vec<&str> = text.lines().filter(|l| !l.is_empty()).collect();
+        if len > take && !lines.is_empty() {
+            lines.remove(0); // probably cut in the middle
         }
-        let h = if last.is_empty() {
-            GENESIS.to_string()
-        } else {
-            hex::encode(Sha256::digest(last.as_bytes()))
+        let Some(last) = lines.last() else {
+            return Ok((0, GENESIS.to_string()));
         };
-        Ok((seq, h))
+        let seq = serde_json::from_str::<Event>(last)
+            .map(|e| e.seq)
+            .unwrap_or(0);
+        Ok((seq, hex::encode(Sha256::digest(last.as_bytes()))))
     }
 
     /// Appends one event. Takes an exclusive file lock so the CLI and the API cannot fork the chain.

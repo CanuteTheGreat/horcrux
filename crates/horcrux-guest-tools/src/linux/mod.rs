@@ -108,6 +108,7 @@ impl Platform for Linux {
                 encoders: enc,
                 capture,
                 clipboard: clipboard.unwrap_or(false),
+                open_url: !self.cfg.url_opener.is_empty() && has(&self.cfg.url_opener),
                 resize,
                 multi_monitor: resize,
                 relative_mouse: uinput,
@@ -123,6 +124,7 @@ impl Platform for Linux {
                 // set by the agent loop (files.rs)
                 files: false,
                 print: false,
+                incoming: false,
             },
         }
     }
@@ -162,6 +164,18 @@ impl Platform for Linux {
                 eprintln!("clipboard: {e}");
             }
         }
+    }
+
+    fn open_url(&mut self, url: &str) -> Result<(), String> {
+        // The host checked the link; the guest checks it again, because this is the last place before a program runs.
+        if !proto::safe_open_url(url) {
+            return Err("not a plain http(s) link".into());
+        }
+        if self.cfg.url_opener.is_empty() {
+            return Err("no link opener is configured (url_opener)".into());
+        }
+        let s = session::find().ok_or("no graphical session to open it in")?;
+        s.open_url(&self.cfg.url_opener, url)
     }
 
     fn watch_clipboard(&mut self, out: Out, max_bytes: usize) {

@@ -39,6 +39,7 @@ pub fn max_payload(k: u8) -> usize {
         kind::FILE_DATA => 2 * 1024 * 1024,
         kind::AUDIO => 256 * 1024,
         kind::CLIPBOARD => 1024 * 1024,
+        kind::OPEN_URL => 4096,
         // a directory listing: JSON of at most MAX_LISTING_ENTRIES entries
         kind::FILE_LISTING => 4 * 1024 * 1024,
         kind::STOP_VIDEO | kind::KEYFRAME | kind::STOP_AUDIO => 16,
@@ -66,6 +67,8 @@ pub mod kind {
     pub const VIDEO: u8 = 0x13;
     pub const VIDEO_STATUS: u8 = 0x14;
     pub const CLIPBOARD: u8 = 0x20;
+    /// Open a link in the guest's browser (Occlumency: a link the policy let through from another domain).
+    pub const OPEN_URL: u8 = 0x21;
     pub const SET_LAYOUT: u8 = 0x30;
     pub const LAYOUT: u8 = 0x31;
     pub const INPUT: u8 = 0x40;
@@ -130,6 +133,11 @@ pub struct Caps {
     /// The guest has the Horcrux printer: print jobs are sent to the
     /// client as `print` transfers.
     pub print: bool,
+    /// The tools accept `FileOpen { kind: "incoming" }`: the file goes into the fixed folder `Incoming/<source domain>/` under the
+    /// file root, never anywhere else (Occlumency).
+    pub incoming: bool,
+    /// The tools accept [`Msg::OpenUrl`] and have a browser to hand it to.
+    pub open_url: bool,
 }
 
 /// Guest -> node, first message after the port opens.
@@ -212,7 +220,8 @@ pub struct FileListing {
 #[serde(default)]
 pub struct FileOpen {
     pub id: u32,
-    /// `file` or `print`.
+    /// `file`, `print`, or `incoming` (a file a policy let through from another domain: `path` is then the SOURCE domain's name,
+    /// the guest puts the file in `Incoming/<path>/` and nowhere else).
     pub kind: String,
     pub path: String,
     pub name: String,
@@ -429,6 +438,8 @@ pub enum Msg {
     Video(VideoPacket),
     VideoStatus(VideoStatus),
     Clipboard(Clipboard),
+    /// Open this http(s) link in the guest's browser, as the guest's session user.
+    OpenUrl(String),
     SetLayout(Layout),
     Layout(Layout),
     Input(Input),
@@ -476,6 +487,7 @@ impl Msg {
             }
             Msg::VideoStatus(s) => json(kind::VIDEO_STATUS, s),
             Msg::Clipboard(c) => json(kind::CLIPBOARD, c),
+            Msg::OpenUrl(u) => (kind::OPEN_URL, u.as_bytes().to_vec()),
             Msg::SetLayout(l) => json(kind::SET_LAYOUT, l),
             Msg::Layout(l) => json(kind::LAYOUT, l),
             Msg::Input(i) => (kind::INPUT, encode_input(i)),
@@ -562,6 +574,9 @@ impl Msg {
             }
             kind::VIDEO_STATUS => Msg::VideoStatus(j(p)?),
             kind::CLIPBOARD => Msg::Clipboard(j(p)?),
+            kind::OPEN_URL => Msg::OpenUrl(
+                String::from_utf8(p.to_vec()).map_err(|_| "open-url is not UTF-8".to_string())?,
+            ),
             kind::SET_LAYOUT => Msg::SetLayout(j(p)?),
             kind::LAYOUT => Msg::Layout(j(p)?),
             kind::INPUT => Msg::Input(decode_input(p).ok_or("bad input event")?),
@@ -650,6 +665,29 @@ pub fn safe_file_name(name: &str) -> bool {
 /// A `/`-separated path relative to a file root: every part a
 /// [`safe_file_name`] (so no `..`, no absolute paths, no drive letters).
 /// `""` is the root itself.
+/// A link the guest may hand to its browser: `http://` or `https://`, 8 to 2048 printable ASCII characters, no space, quote,
+/// backtick, backslash, `<`, `>` or `@` before the path (no `user@host` tricks), never starting with `-`.
+pub fn safe_open_url(u: &str) -> bool {
+    let rest = match u
+        .strip_prefix("https://")
+        .or_else(|| u.strip_prefix("http://"))
+    {
+        Some(r) => r,
+        None => return false,
+    };
+    if u.len() > 2048 || rest.is_empty() {
+        return false;
+    }
+    if !u
+        .bytes()
+        .all(|b| (0x21..0x7f).contains(&b) && !b"\"'`\\<>^{}|".contains(&b))
+    {
+        return false;
+    }
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    !authority.is_empty() && !authority.contains('@') && !authority.starts_with('-')
+}
+
 pub fn safe_rel_path(path: &str) -> bool {
     path.is_empty()
         || path
@@ -1379,5 +1417,43 @@ mod tests {
             a.push(&vec![1u8; 1024 * 1024]);
             assert!(a.buf.len() <= MAX_FRAME + 1024 * 1024);
         }
+    }
+
+    #[test]
+    fn open_url_round_trips_and_only_safe_links_are_safe() {
+        let m = Msg::OpenUrl("https://example.org/a?b=1#c".into());
+        let (k, body) = (
+            kind::OPEN_URL,
+            "https://example.org/a?b=1#c".as_bytes().to_vec(),
+        );
+        assert_eq!(m.encode().1, body);
+        assert_eq!(m.encode().0, k);
+        for ok in [
+            "http://a.example/",
+            "https://10.0.0.1:8080/x?y=1",
+            "https://example.org/%E2%9C%93",
+        ] {
+            assert!(safe_open_url(ok), "{ok}");
+        }
+        for bad in [
+            "",
+            "ftp://x.example/",
+            "file:///etc/passwd",
+            "javascript:alert(1)",
+            "https://",
+            "https://user@evil.example/",
+            "https://-oProxyCommand=x/",
+            "https://a.example/ b",
+            "https://a.example/\"x",
+            "https://a.example/`id`",
+            "https://a.example/<x>",
+            "https://a.example/\u{202e}x",
+        ] {
+            assert!(!safe_open_url(bad), "{bad}");
+        }
+        assert!(!safe_open_url(&format!(
+            "https://a.example/{}",
+            "x".repeat(2100)
+        )));
     }
 }

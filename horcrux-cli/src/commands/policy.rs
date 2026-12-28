@@ -1,10 +1,12 @@
 //! `horcrux policy`: the inter-domain policy of an Occlumency host (design section 6).
-//! Local only (root on the host, no manager, no login): it reads the policy file, the domain list the domains side writes
-//! into /run/horcrux/occlumency and drives nftables. Nothing here does anything on a host without domains: `status` says so.
+//! Local only (root on the host, no login): it reads the policy file, asks the running manager for the domain list over the
+//! root-only local admin socket (the manager reads its own signed domain records: the ONE source of the list) and drives
+//! nftables. With the manager down it cannot know the domains, so everything that needs them stops with that message, except
+//! the boot step `reapply`, which then loads the default-deny table (no domain known = every port on a zone bridge dropped).
 use anyhow::{bail, Context, Result};
 use clap::Subcommand;
 use horcrux_policy::audit::AuditLog;
-use horcrux_policy::paths::{load_domains, Paths};
+use horcrux_policy::paths::{with_netvm, Paths};
 use horcrux_policy::store::{ApplyError, Preview, RealNft, Store};
 use horcrux_policy::*;
 use std::path::{Path, PathBuf};
@@ -58,6 +60,44 @@ pub enum PolicyCommands {
 fn root() -> PathBuf {
     // hidden test hook: a synthetic root for CI evidence
     PathBuf::from(std::env::var_os("HORCRUX_OCC_ROOT").unwrap_or_else(|| "/".into()))
+}
+
+/// The domain list from the running manager: `GET /api/occlumency/policy/domains` on the root-only admin socket.
+/// Plain HTTP/1.0 over the socket, so the CLI needs no HTTP client for this.
+fn manager_domains() -> Result<Vec<DomainView>> {
+    use std::io::{Read, Write};
+    let sock = std::env::var_os("HORCRUX_OCC_SOCKET")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/run/horcrux-incus-admin.sock"));
+    let mut c = std::os::unix::net::UnixStream::connect(&sock).with_context(|| {
+        format!(
+            "the manager is not running ({}): the list of domains comes from it, so nothing was changed",
+            sock.display()
+        )
+    })?;
+    c.set_read_timeout(Some(std::time::Duration::from_secs(30)))?;
+    c.write_all(b"GET /api/occlumency/policy/domains HTTP/1.0\r\nHost: localhost\r\n\r\n")?;
+    let mut raw = Vec::new();
+    c.take(8 << 20).read_to_end(&mut raw)?;
+    let split = raw
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .context("the manager sent no answer")?;
+    let head = String::from_utf8_lossy(&raw[..split]).to_string();
+    let body = &raw[split + 4..];
+    if !head.starts_with("HTTP/1.1 200") && !head.starts_with("HTTP/1.0 200") {
+        bail!(
+            "the manager refused the domain list: {} {}",
+            head.lines().next().unwrap_or(""),
+            String::from_utf8_lossy(&body[..body.len().min(300)])
+        );
+    }
+    serde_json::from_slice(body).context("the domain list from the manager does not parse")
+}
+
+fn domains(paths: &Paths) -> Result<Vec<DomainView>> {
+    // `with_netvm` adds the network VM when its lane says it is up (the one file the net VM lane writes)
+    with_netvm(paths, manager_domains()?).map_err(anyhow::Error::msg)
 }
 
 fn store(p: &Paths) -> Store<RealNft> {
@@ -135,7 +175,7 @@ pub fn run(cmd: &PolicyCommands) -> Result<()> {
     let who = format!("cli:uid{}", unsafe { libc_getuid() });
     match cmd {
         PolicyCommands::Status { json } => {
-            let doms = load_domains(&paths).map_err(anyhow::Error::msg)?;
+            let doms = domains(&paths)?;
             let meta = s.meta();
             let v = serde_json::json!({
                 "domains": doms.iter().map(|d| &d.id).collect::<Vec<_>>(),
@@ -165,7 +205,7 @@ pub fn run(cmd: &PolicyCommands) -> Result<()> {
             }
         }
         PolicyCommands::Check { file } => {
-            let doms = load_domains(&paths).map_err(anyhow::Error::msg)?;
+            let doms = domains(&paths)?;
             match parse(&read_text(file)?).and_then(|p| compile(&p, &doms)) {
                 Ok(c) => {
                     println!(
@@ -185,7 +225,7 @@ pub fn run(cmd: &PolicyCommands) -> Result<()> {
             }
         }
         PolicyCommands::Preview { file, json } => {
-            let doms = load_domains(&paths).map_err(anyhow::Error::msg)?;
+            let doms = domains(&paths)?;
             match s.preview(&read_text(file)?, &doms) {
                 Ok(pv) if *json => println!("{}", serde_json::to_string_pretty(&pv)?),
                 Ok(pv) => print_preview(&pv),
@@ -200,7 +240,7 @@ pub fn run(cmd: &PolicyCommands) -> Result<()> {
             confirm_loosening,
             expect_sha256,
         } => {
-            let doms = load_domains(&paths).map_err(anyhow::Error::msg)?;
+            let doms = domains(&paths)?;
             let pv = s
                 .apply(
                     &read_text(file)?,
@@ -214,7 +254,7 @@ pub fn run(cmd: &PolicyCommands) -> Result<()> {
             println!("applied (sha256 {})", &pv.new_sha256[..16]);
         }
         PolicyCommands::Undo { confirm_loosening } => {
-            let doms = load_domains(&paths).map_err(anyhow::Error::msg)?;
+            let doms = domains(&paths)?;
             let pv = s.undo(&doms, *confirm_loosening, &who).map_err(fail)?;
             print_preview(&pv);
             println!("undone (now sha256 {})", &pv.new_sha256[..16]);
@@ -227,16 +267,22 @@ pub fn run(cmd: &PolicyCommands) -> Result<()> {
                 println!("role is not occlumency: nothing to do");
                 return Ok(());
             }
-            let doms = load_domains(&paths).map_err(anyhow::Error::msg)?;
-            if doms.is_empty() {
-                println!("no domains: nothing to enforce");
-                return Ok(());
+            // Manager up: its list. Manager down (boot, before it started): no domain is known, so the table that is
+            // loaded drops every port on a zone bridge. Never "no table".
+            let (doms, note) = match manager_domains()
+                .and_then(|v| with_netvm(&paths, v).map_err(anyhow::Error::msg))
+            {
+                Ok(v) => (v, String::new()),
+                Err(e) => (vec![], format!(" (no domain list: {e:#})")),
+            };
+            match s.ensure(&doms).map_err(fail)? {
+                horcrux_policy::store::Ensured::Unchanged => println!("rules already in place for {} domain(s){note}", doms.len()),
+                horcrux_policy::store::Ensured::Loaded => println!("loaded the active policy for {} domain(s){note}", doms.len()),
+                horcrux_policy::store::Ensured::DefaultDeny(w) => println!("the active policy does not fit today's domains ({w}); default deny loaded for {} domain(s){note}", doms.len()),
             }
-            s.reapply(&doms).map_err(fail)?;
-            println!("re-applied the active policy to {} domain(s)", doms.len());
         }
         PolicyCommands::Explain { from, to } => {
-            let doms = load_domains(&paths).map_err(anyhow::Error::msg)?;
+            let doms = domains(&paths)?;
             let c = s.compile_active(&doms).map_err(|d| {
                 print_diag(&d);
                 anyhow::anyhow!("the active policy does not compile against the current domains")

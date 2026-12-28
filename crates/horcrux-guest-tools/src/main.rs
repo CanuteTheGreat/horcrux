@@ -20,10 +20,18 @@ mod inventory;
 #[cfg(target_os = "linux")]
 mod linux;
 mod power;
+#[cfg(target_os = "linux")]
+mod svc;
 #[cfg(windows)]
 mod windows;
 
 fn main() {
+    // `horcrux-guest-agent send copy|file|url TO ...`: ask the host to pass something to another domain
+    #[cfg(target_os = "linux")]
+    if std::env::args().nth(1).as_deref() == Some("send") {
+        let rest: Vec<String> = std::env::args().skip(2).collect();
+        std::process::exit(svc::run(&rest));
+    }
     let cfg = match config::Config::load(std::env::args().skip(1).collect()) {
         Ok(c) => c,
         Err(e) => {

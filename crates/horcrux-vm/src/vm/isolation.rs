@@ -428,6 +428,12 @@ fn device(n: &mut Needs, v: &str) {
         }
     }
     match ty {
+        // the vhost worker for the guest's vsock device lives in the host kernel: QEMU needs this one node (and no
+        // other) to attach it
+        "vhost-vsock-pci" | "vhost-vsock-device" => {
+            n.devices
+                .push((PathBuf::from("/dev/vhost-vsock"), Access::Rw));
+        }
         "vfio-pci" | "vfio-pci-nohotplug" => {
             n.memlock = true;
             n.devices

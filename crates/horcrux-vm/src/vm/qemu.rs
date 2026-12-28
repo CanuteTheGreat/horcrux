@@ -601,6 +601,15 @@ pub fn qemu_command(
     }
 
     args.extend(device_args(&vm.hardware, &vm.disk_path, &pci));
+    // Occlumency: the guest -> host service channel (copy, file, link) rides on vsock. Only a domain whose policy needs it
+    // gets the device, and only for the start that holds its ticket; the CID is the one in the host-signed record.
+    if let Some(cid) = crate::domain::guard::vsock_for(&vm.id) {
+        args.extend([
+            "-device".into(),
+            format!("vhost-vsock-pci,id=hxvsock0,guest-cid={cid}"),
+        ]);
+    }
+
     args.extend(console_input_args(vm, x86));
     args.extend(super::advanced::device_args(vm));
 

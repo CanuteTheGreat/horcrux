@@ -260,7 +260,9 @@ pub struct Settings {
 
 pub fn valid_name(s: &str) -> bool {
     let b = s.as_bytes();
-    !b.is_empty()
+    // `net` is the policy's name for the network VM
+    s != "net"
+        && !b.is_empty()
         && b.len() <= 31
         && b[0].is_ascii_alphanumeric()
         && b.iter()
