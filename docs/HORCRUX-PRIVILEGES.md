@@ -142,3 +142,36 @@ Everything arrives with a normal package update; nothing changes until the owner
 * `crates/horcrux-helper/tests/hostile.rs` sends the helper, over the real socket, everything it must refuse: unknown operations,
   `..`, symlinks, other VMs' ids and files, oversized and cut-off frames, floods, and a path swapped while requests go in.
 * Fuzz targets `helper_request` (the parser) and `helper_command_line` (the command-line check) run in `fuzz.yml`.
+
+## Files the package ships, and how they were tried
+
+| file | what |
+|---|---|
+| `deploy/systemd/horcrux-helper.service`, `deploy/openrc/horcrux-helper` | the root helper (`horcrux-helperd --policy /etc/horcrux/helper/policy.toml`), idle until the switch is on |
+| `deploy/helper/policy.toml` | `/etc/horcrux/helper/policy.toml`, root-owned (`api_user = "horcrux"`; the other keys have documented defaults) |
+| `deploy/systemd/horcrux-unprivileged.conf` | the systemd drop-in: `User=horcrux`, `HORCRUX_HELPER=on`, only `CAP_NET_BIND_SERVICE` |
+| `deploy/openrc/horcrux` (`HORCRUX_UNPRIVILEGED=yes` in conf.d) | the OpenRC switch: `setpriv` to the account with only bind-to-low-ports and `no_new_privs` |
+| `acct-user/horcrux`, `acct-group/horcrux` | the account and its group (the helper socket belongs to the group) |
+
+Tried under the real init systems (`horcrux-api/tests/unprivileged_init_e2e.sh systemd|openrc`, a privileged container with systemd as
+PID 1, and one with OpenRC): the node starts as root with the packaged unit, a VM record is made, the switch is turned on (helper started,
+drop-in or conf.d line), the manager comes up as the account `horcrux`, the same checks as the CI lane pass (VM start/stop under its own
+account and seccomp, tap on a bridge, a firewall rule in nftables, hostile requests, no start without the helper), and the switch is turned
+back: the manager is root again. Stopping the helper does not stop the manager (`Wants`/`use`, not `Requires`/`need`). On systemd the
+helper starts QEMU in its own scope (`systemd-run --scope`), so restarting the helper never ends a guest.
+The OpenRC container is Debian (its `openrc` package carries dpkg's `start-stop-daemon`, not OpenRC's), so there the shipped script runs
+under `supervise-daemon`; every other line of the script is the shipped text.
+
+## Limits that are still open (stated, not hidden)
+
+* **What the helper cannot know:** which disk belongs to which VM. A taken-over API can start any VM id with any disk below the policy roots,
+  but only below those roots, only as that VM's own account, and never with another running VM's files.
+* **Layout:** the policy roots must be closed to the API *and so must their parent directories* for the check to be complete. The lane
+  keeps the API's own state in its own directory (`HORCRUX_DATA_DIR=/var/lib/horcrux-data`) and `/var/lib/horcrux` with `vms` below it
+  belongs to root. The packaged default keeps the database in `/var/lib/horcrux` as well: until that moves, the switch is for nodes that
+  set `HORCRUX_DATA_DIR` as the lane does, and the helper does not yet refuse a policy root whose parent the API can write.
+* **Disks and storage:** creating a VM's disk, snapshots of it, ISO/cloud-init images, swtpm, virtiofsd, hooks and EFI variable copies are
+  API-side (the storage family). In helper mode the API cannot read the VM's disk or serial log: they belong to root and the VM's account.
+* **Frame ring** for the same-host viewer is not created in helper mode (the viewer uses the stream).
+* **Console state** (`display.json`) lives in `<sidecar dir>/api/` in helper mode (the API's own directory); the cleanup lists that name
+  the file by extension next to the disk do not know it yet.
