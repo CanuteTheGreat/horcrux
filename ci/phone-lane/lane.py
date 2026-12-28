@@ -308,12 +308,22 @@ class Phone:
         return out
 
     def install(self, apks):
-        if len(apks) == 1:
-            r = self.adb("install", "-r", "-g", "-t", apks[0], timeout=300)
-        else:
-            r = self.adb("install-multiple", "-r", "-g", "-t", *apks, timeout=300)
-        if "Success" not in r:
-            raise RuntimeError(f"install failed: {r[-200:]}")
+        """adb install sometimes hangs (the streamed install never ends): cap it and try once more after an adb reconnect."""
+        last = ""
+        for attempt in (1, 2):
+            try:
+                if len(apks) == 1:
+                    r = self.adb("install", "-r", "-g", "-t", apks[0], timeout=180)
+                else:
+                    r = self.adb("install-multiple", "-r", "-g", "-t", *apks, timeout=180)
+            except subprocess.TimeoutExpired:
+                r = "timeout"
+                subprocess.run(["adb", "-s", SERIAL, "reconnect"], capture_output=True, timeout=30)
+                time.sleep(5)
+            if "Success" in r:
+                return
+            last = r
+        raise RuntimeError(f"install failed: {last[-200:]}")
 
     def restore(self, snap, store_apks):
         """store_apks: {pkg: [apk files]} (an old-style plain list means the main package)."""
@@ -461,7 +471,7 @@ def drive(jobfile):
             for apk in sc["apks"]:
                 phone.install([apk])
             phone.adb("shell", "dumpsys", "package", PKG)
-            e = dict(base_env, HXA_OUT=f"{out}/{sc['name']}", PL_OUT=f"{out}/{sc['name']}", ANDROID_SERIAL=SERIAL,
+            e = dict(os.environ, **base_env, HXA_OUT=f"{out}/{sc['name']}", PL_OUT=f"{out}/{sc['name']}", ANDROID_SERIAL=SERIAL,
                      PL_SRC=job["code_dir"], PL_LANE=HERE, PL_PKG=PKG)
             e.update(sc.get("env") or {})
             cmd, e = drv.command(ctx, sc, e)
