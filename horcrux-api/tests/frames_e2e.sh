@@ -24,7 +24,7 @@ set -euo pipefail
 mkdir -p /tmp/iso && cd /tmp/iso
 HORCRUX_HOST=127.0.0.1 HORCRUX_PORT=8006 HORCRUX_HTTP_REDIRECT_PORT=0 HORCRUX_DATA_DIR=/tmp/iso \
 HORCRUX_DATABASE_URL=sqlite:///tmp/iso/horcrux.db HORCRUX_SSL_DIR=/tmp/iso/ssl \
-HORCRUX_VM_STORAGE=/tmp/iso/vms ADMIN_PASSWORD=admin RUST_LOG=info \
+HORCRUX_VM_STORAGE=/tmp/iso/vms ADMIN_PASSWORD=admin RUST_LOG=info RATE_LIMIT_MAX_REQUESTS=100000 AUTH_RATE_LIMIT_MAX_REQUESTS=1000 \
   nohup horcrux-api >> /tmp/iso/api.log 2>&1 &
 for i in $(seq 1 60); do curl -skf https://127.0.0.1:8006/api/health >/dev/null && break; sleep 1; done
 /tmp/pw/bin/python /tmp/frames_e2e.py || { echo "---- api.log"; tail -60 /tmp/iso/api.log; exit 1; }
