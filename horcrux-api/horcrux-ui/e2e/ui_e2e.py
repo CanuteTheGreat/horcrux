@@ -1101,6 +1101,11 @@ def sec_nas_share(page, context):
     nas_share_checks(page)
 
 
+@section("nas-protection", login=True)
+def sec_nas_protection(page, context):
+    nas_protection_checks(page)
+
+
 @section("template", login=True)
 def sec_template(page, context):
     template_checks(page)
@@ -2165,6 +2170,57 @@ def nas_share_checks(page):
     expect(row).to_have_count(0, timeout=30000)
     assert not any(s["name"] == "e2e-share" for s in api_get("/api/nas/shares", tok))
     print("UI E2E: NAS shares create/edit/delete passed")
+
+
+def nas_protection_checks(page):
+    """NAS > Snapshots & Replication: a policy and a task made on the page are listed, "Run now" ends in a
+    result the page shows (this node has no such pool, so the result is a failure with its reason; the same
+    run on real pools is nas_zfs_auto_e2e.sh), the result is still there after a reload, Pause/Resume and
+    Delete work. The list used to answer 500 (columns the migrations never made)."""
+    tok = token()
+    for p in api_get("/api/nas/snapshot-policies", tok):
+        if p["name"].startswith("e2e-ui-"):
+            _req("DELETE", f"/api/nas/snapshot-policies/{p['id']}", tok)
+    for t in api_get("/api/nas/replication/tasks", tok):
+        if t["name"].startswith("e2e-ui-"):
+            _req("DELETE", f"/api/nas/replication/tasks/{t['id']}", tok)
+    page.goto(f"{BASE}/nas/protection")
+    expect(page.locator("#policy-table")).to_be_visible(timeout=30000)
+    expect(page.locator("#protection-error")).to_have_count(0)
+    page.locator("#pol-name").fill("e2e-ui-policy")
+    page.locator("#pol-dataset").fill("e2enopool/data")
+    page.locator("#pol-add").click()
+    row = page.locator("tr.policy-row[data-name='e2e-ui-policy']")
+    expect(row).to_contain_text("e2enopool/data", timeout=30000)
+    expect(row).to_contain_text("never run")
+    row.get_by_role("button", name="Run now").click()
+    expect(row.locator(".last-result")).to_contain_text("failed", timeout=60000)
+    msg = row.locator(".last-result").inner_text()
+    assert len(msg.strip()) > len("failed") + 5, msg   # the reason is on the page
+    page.reload()
+    row = page.locator("tr.policy-row[data-name='e2e-ui-policy']")
+    expect(row.locator(".last-result")).to_contain_text("failed", timeout=30000)
+    row.get_by_role("button", name="Pause").click()
+    expect(row).to_contain_text("(paused)", timeout=30000)
+    row.get_by_role("button", name="Resume").click()
+    expect(row).not_to_contain_text("(paused)", timeout=30000)
+    page.locator("#task-name").fill("e2e-ui-task")
+    page.locator("#task-source").fill("e2enopool/data")
+    page.locator("#task-target").fill("e2enopool2/copy")
+    page.locator("#task-schedule").fill("")
+    page.locator("#task-add").click()
+    trow = page.locator("tr.task-row[data-name='e2e-ui-task']")
+    expect(trow).to_contain_text("this node", timeout=30000)
+    trow.get_by_role("button", name="Run now").click()
+    expect(trow.locator(".last-result")).to_contain_text("failed", timeout=60000)
+    assert len(trow.locator(".last-result").inner_text().strip()) > len("failed") + 5
+    row.get_by_role("button", name="Delete").click()  # confirm accepted by the page's dialog handler
+    expect(row).to_have_count(0, timeout=30000)
+    trow.get_by_role("button", name="Delete").click()
+    expect(trow).to_have_count(0, timeout=30000)
+    assert not any(p["name"].startswith("e2e-ui-") for p in api_get("/api/nas/snapshot-policies", tok))
+    assert not any(t["name"].startswith("e2e-ui-") for t in api_get("/api/nas/replication/tasks", tok))
+    print("UI E2E: NAS snapshot policies and replication tasks page passed")
 
 
 def template_checks(page):
