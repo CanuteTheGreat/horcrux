@@ -46,7 +46,7 @@ def define(args):
         out = m.out
 
         def bg(name, cmd, timeout):
-            n.succeed(f"mkdir -p {LOGDIR}; rm -f {LOGDIR}/{name}.rc; (setsid sh -c '{cmd} > {LOGDIR}/{name}.log 2>&1; echo $? > {LOGDIR}/{name}.rc' </dev/null >/dev/null 2>&1 &)")
+            n.succeed(f"mkdir -p {LOGDIR}; rm -f {LOGDIR}/{name}.rc; (setsid sh -c '({cmd}) > {LOGDIR}/{name}.log 2>&1; echo $? > {LOGDIR}/{name}.rc' </dev/null >/dev/null 2>&1 &)")
             n.wait_until(lambda: n.execute(f"test -s {LOGDIR}/{name}.rc", 30)[0] == 0, timeout, 10, name)
             rc = int(n.succeed(f"cat {LOGDIR}/{name}.rc").strip())
             n.get_file(f"{LOGDIR}/{name}.log", os.path.join(out, f"{name}.log"))
