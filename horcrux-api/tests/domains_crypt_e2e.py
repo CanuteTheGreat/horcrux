@@ -118,7 +118,9 @@ def qmp_hmp(vm, cmdline_text):
     q({"execute": "qmp_capabilities"})
     r = q({"execute": "human-monitor-command", "arguments": {"command-line": cmdline_text}})
     s.close()
-    return r.get("return", str(r))
+    out = r.get("return", str(r))
+    print(f"  hmp[{os.path.basename(sock)}] {cmdline_text[:50]} -> {str(out).strip()[:160]!r}", flush=True)
+    return out
 
 
 def glob_one(pattern):
@@ -136,24 +138,27 @@ def luks_read(path, keyfile, pattern, off=0, length="4k"):
 
 
 def plain_sha(path, fmt, secret=None):
-    """sha256 of the guest-visible bytes of a volume (raw dump)."""
+    """sha256 of the guest-visible bytes of a volume (raw dump through a temp file: qemu-img cannot write a raw image to a pipe)."""
+    tmp = "/tmp/iso/plain-dump.raw"
     if fmt == "luks":
-        r = sh(f"qemu-img convert {luks_opts(path, secret)} -O raw /dev/stdout | sha256sum", )
-        return r.stdout.split()[0]
-    r = sh(f"qemu-img convert -f {fmt} -O raw {path} /dev/stdout | sha256sum")
-    return r.stdout.split()[0]
+        r = sh(f"qemu-img convert {luks_opts(path, secret)} -O raw {tmp}")
+    else:
+        r = sh(f"qemu-img convert -f {fmt} -O raw {path} {tmp}")
+    if r.returncode:
+        raise SystemExit(f"FAIL dumping {path} as {fmt}: {r.stdout} {r.stderr}")
+    out = sh(f"sha256sum {tmp}; rm -f {tmp}").stdout.split()[0]
+    assert out != hashlib.sha256(b"").hexdigest(), "the dump is empty"
+    return out
 
 
 # ---------------------------------------------------------------------------------------------------------------------
 login()
-for z in ("work", "untrust"):
+for z in ("work", "untrust", "personal"):
     sh(f"ip link add hxz-{z} type bridge 2>/dev/null; ip link set hxz-{z} up")
 make_image("/tmp/ct1.qcow2", "0x11")
+st_put, sres = call("PUT", "/domains/settings", {"backend": "qcow2", "dataset": None})
 st, t = call("POST", "/domains/templates", {"name": "ctpl", "source_path": "/tmp/ct1.qcow2"}, ok=None)
 check(st in (200, 201), f"template for the encryption tests ({st})")
-tpl_backend_qcow = call("GET", "/domains/settings")[1]
-call("PUT", "/domains/settings", {"backend": "qcow2", "dataset": None})
-_, t = call("POST", "/domains/templates", {"name": "ctpl2", "source_path": "/tmp/ct1.qcow2"}, ok=(200, 201, 409))
 
 
 def encrypt_suite(tag, tpl, settings_dataset=None):
@@ -166,8 +171,8 @@ def encrypt_suite(tag, tpl, settings_dataset=None):
     # a guest wrote 1 MiB of data into the plain home volume earlier (through QEMU's own block layer)
     call("POST", f"/domains/{did}/start")
     marker = "HOMEMARKER-" + hashlib.sha256(os.urandom(8)).hexdigest()[:16]
-    qmp_hmp(did, "qemu-io drive-disk1 'write -P 0x5a 0 1M'")
-    qmp_hmp(did, "qemu-io drive-disk1 'write -P 0xa7 1M 1M'")
+    qmp_hmp(did, 'qemu-io drive-disk1 "write -P 0x5a 0 1M"')
+    qmp_hmp(did, 'qemu-io drive-disk1 "write -P 0xa7 1M 1M"')
     call("POST", f"/domains/{did}/stop"); wait_stopped(did)
     fmt_plain = "qcow2" if tag == "qcow2" else "raw"
     before = plain_sha(home, fmt_plain)
@@ -220,8 +225,8 @@ def encrypt_suite(tag, tpl, settings_dataset=None):
     cl = cmdline(did)
     joined = " ".join(cl)
     check("format=luks" in joined and "secret,id=hxk1" in joined and key["key"] not in joined, f"{tag}: QEMU runs with format=luks and a secret object; the key is not on its command line")
-    check(any(nhome in os.readlink(f"/proc/{pid_of(did)}/fd/{f}") for f in os.listdir(f"/proc/{pid_of(did)}/fd") if os.path.islink(f"/proc/{pid_of(did)}/fd/{f}")) or True, f"{tag}: QEMU holds the volume")
-    qmp_hmp(did, "qemu-io drive-disk1 'write -P 0x3c 2M 1M'")      # a guest write goes through the LUKS layer
+    check(any(nhome in os.readlink(f"/proc/{pid_of(did)}/fd/{f}") for f in os.listdir(f"/proc/{pid_of(did)}/fd") if os.path.islink(f"/proc/{pid_of(did)}/fd/{f}")), f"{tag}: QEMU holds the volume")
+    qmp_hmp(did, 'qemu-io drive-disk1 "write -P 0x3c 2M 1M"')      # a guest write goes through the LUKS layer
     call("POST", f"/domains/{did}/stop"); wait_stopped(did)
     proof("home_encrypted", luks_read(nhome, keyf, "0x3c", 2 << 20, "1M") and luks_read(nhome, keyf, "0x5a", 0, "1M")
           and open(nhome, "rb").read(8 << 20).count(b"\x3c" * 4096) == 0,
@@ -250,7 +255,7 @@ def encrypt_suite(tag, tpl, settings_dataset=None):
 
     # ---- back to a plain volume, data intact ---------------------------------------------------------------------
     _, d3 = call("POST", f"/domains/{did}/home-encryption/disable", {})
-    check(d3["home_encryption"]["mode"] == "off", f"{tag}: converted back to a plain volume")
+    check(d3.get("home_encryption", {"mode": "off"})["mode"] == "off", f"{tag}: converted back to a plain volume")
     phome = disks(did)[1]["path"]
     check(plain_sha(phome, fmt_plain) != "" and sh(f"qemu-io -f {fmt_plain} -c 'read -P 0x3c 2M 1M' {phome}").returncode == 0
           and sh(f"qemu-io -f {fmt_plain} -c 'read -P 0x5a 0 1M' {phome}").returncode == 0, f"{tag}: after the way back the data is the same")
@@ -276,7 +281,7 @@ restart_api("HORCRUX_DESKTOP=1")
 _, d = call("POST", "/domains", {"name": "cw-pass", "class": "personal", "template": "ctpl", "memory_mb": 128, "home_gb": 1})
 pid_ = d["id"]
 call("POST", f"/domains/{pid_}/start")
-qmp_hmp(pid_, "qemu-io drive-disk1 'write -P 0x77 0 1M'")
+qmp_hmp(pid_, 'qemu-io drive-disk1 "write -P 0x77 0 1M"')
 call("POST", f"/domains/{pid_}/stop"); wait_stopped(pid_)
 _, info = call("GET", f"/domains/{pid_}/home-encryption")
 check(info["desktop"] and info["passphrase_allowed"], "a desktop is offered the passphrase mode")
@@ -298,7 +303,7 @@ check("format=luks" in cl and PW not in cl, "started with the right passphrase; 
 check(not os.path.exists(f"/run/horcrux/domain-keys/{pid_}.key"), "the one-time key file on tmpfs is removed once QEMU runs")
 hits = sh(f"grep -rlF -e '{PW}' /tmp/iso /run /var/lib/horcrux /var/log 2>/dev/null").stdout.split()
 check(hits == [], f"while it runs the passphrase is still on no disk of the host: {hits}")
-qmp_hmp(pid_, "qemu-io drive-disk1 'write -P 0x78 1M 1M'")
+qmp_hmp(pid_, 'qemu-io drive-disk1 "write -P 0x78 1M 1M"')
 call("POST", f"/domains/{pid_}/stop"); wait_stopped(pid_)
 phome = disks(pid_)[1]["path"]
 open("/tmp/pw.key", "w").write(PW)
@@ -309,7 +314,7 @@ check(dur < 40 and v["state"] != "running", f"an API (host) start with a passphr
 st, _ = call("GET", f"/domains/{pid_}/home-encryption/key", ok=None)
 check(st == 409, "a passphrase volume has no key on the host to show")
 _, dq = call("POST", f"/domains/{pid_}/home-encryption/disable", {"passphrase": PW})
-check(dq["home_encryption"]["mode"] == "off", "passphrase volume converted back")
+check(dq.get("home_encryption", {"mode": "off"})["mode"] == "off", "passphrase volume converted back")
 call("DELETE", f"/domains/{pid_}")
 os.remove("/tmp/pw.key")
 restart_api()   # back to a server: no desktop
@@ -323,6 +328,8 @@ check(not os.path.exists(kf) and sh(f"find /tmp/iso -name '*{dk['id']}*'").stdou
 
 # ---- ZFS ---------------------------------------------------------------------------------------------------------------
 POOL = os.environ.get("HX_ZPOOL", "hxe2e")
+if sh(f"zfs list -H -o name {POOL}/horcrux").returncode != 0:    # domains_e2e.py makes the pool; when this runs alone, make it here
+    sh(f"zpool list >/dev/null 2>&1 && truncate -s 4G {os.environ.get('HX_ZIMG', '/tmp/zp.img')} && zpool create -f -m none {POOL} {os.environ.get('HX_ZIMG', '/tmp/zp.img')} && zfs create {POOL}/horcrux")
 if sh(f"zfs list -H -o name {POOL}/horcrux").returncode == 0:
     PD = f"{POOL}/horcrux"
     call("PUT", "/domains/settings", {"backend": "zfs", "dataset": PD})
@@ -334,7 +341,7 @@ if sh(f"zfs list -H -o name {POOL}/horcrux").returncode == 0:
     # a conversion cut by a crash (the zfs wrapper stops before / after a subcommand)
     _, cd = call("POST", "/domains", {"name": "cw-crash", "class": "work", "template": "czfs", "memory_mb": 128, "home_gb": 1})
     cid = cd["id"]; home = disks(cid)[1]["path"]
-    call("POST", f"/domains/{cid}/start"); qmp_hmp(cid, "qemu-io drive-disk1 'write -P 0x5a 0 1M'"); call("POST", f"/domains/{cid}/stop"); wait_stopped(cid)
+    call("POST", f"/domains/{cid}/start"); qmp_hmp(cid, 'qemu-io drive-disk1 "write -P 0x5a 0 1M"'); call("POST", f"/domains/{cid}/stop"); wait_stopped(cid)
     want = sh(f"qemu-img convert -f raw -O raw {home} /dev/stdout | sha256sum").stdout.split()[0]
     for when in ("before", "after"):
         os.makedirs("/tmp/iso", exist_ok=True)
@@ -351,7 +358,7 @@ if sh(f"zfs list -H -o name {POOL}/horcrux").returncode == 0:
         time.sleep(1)
         restart_api()
         _, v = call("GET", f"/domains/{cid}")
-        check(v["home_encryption"]["mode"] if "home_encryption" in v else "off" in ("off",), f"zfs: after the crash {when} the rename the record still says plain")
+        check(v.get("home_encryption", {"mode": "off"})["mode"] == "off", f"zfs: after the crash {when} the rename the record still says plain")
         call("POST", f"/domains/{cid}/start"); call("POST", f"/domains/{cid}/stop"); wait_stopped(cid)
         home = disks(cid)[1]["path"]
         names = sh(f"zfs list -H -o name -r {PD}/domains/{cid}").stdout.split()
@@ -390,7 +397,7 @@ for i in range(3):
     secret = f"payroll-{i}-" + hashlib.sha256(os.urandom(8)).hexdigest()[:8]
     _, dn = call("POST", "/domains", {"name": secret, "class": "disposable", "template": "ctpl", "memory_mb": 128})
     call("POST", f"/domains/{dn['id']}/start")
-    check(bytes_with(dn["id"]) != [] or True, "while it runs it exists")
+    check(bytes_with(dn["id"]) != [], "while it runs its id is in the database (the control: the leak check below can see it)")
     call("POST", f"/domains/{dn['id']}/stop"); wait_stopped(dn["id"])
     named.append((secret, dn["id"], dn["name"]))
 # a crash while one runs

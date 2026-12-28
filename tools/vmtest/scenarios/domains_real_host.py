@@ -1,7 +1,7 @@
 """Occlumency domains on a REAL installed Horcrux host (Gentoo, from a published image), with real guests and encrypted homes.
 
     python3 -m vmtest run scenarios/domains_real_host.py --arg iso=/path/IMAGE.iso --arg bin=/path/horcrux-api --arg tpl=/dir/with/server-v1.qcow2,server-v2.qcow2[,desktop-v1/2]
-        [--arg fs=zfs] [--arg update=1] [--arg kinds=server,desktop,zfs] [--arg mem=10240] [--arg cpus=4] [--arg mode=uefi] --out DIR
+        [--arg fs=zfs] [--arg update=1] [--arg kinds=server,desktop,zfs] [--arg tplonly=server-v1.qcow2:server-v2.qcow2] [--arg mem=10240] [--arg cpus=4] [--arg mode=uefi] --out DIR
 
 The image is the published weekly one (server-openrc, server-systemd, or an OLD baseline for "a migrated old installation"). It is installed unattended
 with ZFS on root, booted, brought up to date with the NORMAL update (`emaint sync` + `emerge -vuUND --with-bdeps=y @world`, reboot), then:
@@ -132,7 +132,7 @@ echo "== horcrux"; qlist -Iv app-emulation/horcrux-bin sys-apps/horcrux-be 2>&1;
             for p in tpls.split(","):
                 if os.path.isdir(p):
                     for f in sorted(os.listdir(p)):
-                        if f.endswith(".qcow2"):
+                        if f.endswith(".qcow2") and (not args.get("tplonly") or f in args["tplonly"].split(":")):
                             names.append((os.path.join(p, f), f))
                 else:
                     names.append((p, os.path.basename(p)))

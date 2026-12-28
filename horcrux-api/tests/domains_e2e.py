@@ -385,7 +385,7 @@ check(sha(v1) == v1_hash, "templates untouched by all of it")
 # ZFS here" from a NOTICE into a failure.
 POOL = os.environ.get("HX_ZPOOL", "hxe2e")
 ZIMG = os.environ.get("HX_ZIMG", "/tmp/zp.img")
-zfs_ok = sh(f"zpool list >/dev/null 2>&1 && truncate -s 1G {ZIMG} && zpool create -f -m none {POOL} {ZIMG} && zfs create {POOL}/horcrux").returncode == 0
+zfs_ok = sh(f"zpool list >/dev/null 2>&1 && truncate -s 4G {ZIMG} && zpool create -f -m none {POOL} {ZIMG} && zfs create {POOL}/horcrux").returncode == 0
 if not zfs_ok:
     if os.environ.get("HX_REQUIRE_ZFS") == "1":
         raise SystemExit("FAIL zfs is required (HX_REQUIRE_ZFS=1) but this container cannot create a pool: " + sh("zpool create -f -m none x /tmp/none 2>&1; ls -l /dev/zfs 2>&1").stdout)
