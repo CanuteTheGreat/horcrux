@@ -780,6 +780,7 @@ pub fn compose(
             throttle: Default::default(),
             pci_slot: None,
             pci_bus: None,
+            luks_key_file: None,
         }],
         display: VmDisplay::default(),
         hardware: hw,

@@ -908,6 +908,7 @@ pub fn plan_vm(vmid: u32, conf: &PveConf, resolve: Resolver, host: &HostCtx) -> 
             storage: None,
             throttle: DiskThrottle::default(),
             pci_slot: None,
+            luks_key_file: None,
             pci_bus: None,
         };
         // Proxmox's PCI position of the disk's own PCI function (qemu-server

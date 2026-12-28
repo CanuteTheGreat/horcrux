@@ -23,7 +23,7 @@ pub struct Store {
     pub settings: Settings,
 }
 
-async fn run(prog: &str, args: &[&str]) -> Result<String> {
+pub(super) async fn run(prog: &str, args: &[&str]) -> Result<String> {
     let out = Command::new(prog)
         .args(args)
         .output()
@@ -39,14 +39,14 @@ async fn run(prog: &str, args: &[&str]) -> Result<String> {
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
-fn io(e: std::io::Error) -> Error {
+pub(super) fn io(e: std::io::Error) -> Error {
     Error::System(e.to_string())
 }
 
 /// Create `dir` (and the domain store's own directories above it) readable by this account only.
 /// The unprivileged QEMU accounts get exactly the `x` they need on the way to their own files from
 /// the isolation ACLs; without this, one VM's account could list another domain's directory.
-fn private_dir(root: &Path, dir: &Path) -> Result<()> {
+pub(super) fn private_dir(root: &Path, dir: &Path) -> Result<()> {
     std::fs::create_dir_all(dir).map_err(io)?;
     let mut p = dir;
     loop {
@@ -124,13 +124,13 @@ impl Store {
                 Error::Validation("the ZFS backend needs a valid `dataset` setting".into())
             })
     }
-    fn zvol_path(dataset: &str) -> String {
+    pub(super) fn zvol_path(dataset: &str) -> String {
         format!("/dev/zvol/{dataset}")
     }
     fn tpl_dataset(&self, name: &str) -> Result<String> {
         Ok(format!("{}/templates/{name}", self.zfs_parent()?))
     }
-    fn dom_dataset(&self, id: &str) -> Result<String> {
+    pub(super) fn dom_dataset(&self, id: &str) -> Result<String> {
         Ok(format!("{}/domains/{id}", self.zfs_parent()?))
     }
 
@@ -396,7 +396,7 @@ fn remove_if_exists(p: &Path) -> Result<()> {
 
 /// `zfs destroy -r`, retried while the dataset is busy: QEMU that was just killed, or udev probing the volume, may still hold it
 /// open for a moment. Any other error is returned at once.
-async fn destroy_retry(ds: &str) -> Result<()> {
+pub(super) async fn destroy_retry(ds: &str) -> Result<()> {
     let mut last = None;
     for _ in 0..50 {
         match run("zfs", &["destroy", "-r", ds]).await {
@@ -412,7 +412,7 @@ async fn destroy_retry(ds: &str) -> Result<()> {
 }
 
 /// Wait (bounded) until `dev` is gone; a host without udev never had the node, so this returns at once there.
-async fn wait_gone(dev: &str) {
+pub(super) async fn wait_gone(dev: &str) {
     for _ in 0..100 {
         if !Path::new(dev).exists() {
             return;

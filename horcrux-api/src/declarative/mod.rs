@@ -571,6 +571,7 @@ pub fn to_disk(d: &DiskSpec, pool_id: Option<String>) -> VmDisk {
         throttle: d.throttle,
         pci_slot: d.pci_slot,
         pci_bus: d.pci_bus,
+        luks_key_file: None,
     }
 }
 

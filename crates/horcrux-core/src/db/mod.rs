@@ -52,6 +52,9 @@ impl Database {
             .create_if_missing(true)
             .journal_mode(SqliteJournalMode::Wal)
             .synchronous(SqliteSynchronous::Normal)
+            // A deleted row (a disposable domain's VM record, its config, its tasks) is overwritten with zeros in its
+            // page instead of staying readable in a free page of the file.
+            .pragma("secure_delete", "ON")
             .busy_timeout(Duration::from_millis(busy_ms));
 
         let pool = SqlitePoolOptions::new()
@@ -102,6 +105,39 @@ impl Database {
 
     pub async fn delete_vm(&self, id: &str) -> Result<()> {
         vms::delete_vm(&self.pool, id).await
+    }
+
+    /// After something that must leave no trace was deleted (a disposable domain): fold the write-ahead log into the
+    /// file and truncate it, so the log no longer holds the old pages. With `secure_delete` on (every connection) the
+    /// deleted rows were zeroed in their pages. `full` also runs ONE `VACUUM` per database file (remembered in
+    /// `hx_scrub_done`) to clear the free pages of a database that was used before `secure_delete` was switched on.
+    pub async fn scrub(&self, full: bool) -> Result<()> {
+        let err = |e: sqlx::Error| horcrux_common::Error::System(format!("database scrub: {e}"));
+        if full {
+            sqlx::query("CREATE TABLE IF NOT EXISTS hx_scrub_done (at INTEGER NOT NULL)")
+                .execute(&self.pool)
+                .await
+                .map_err(err)?;
+            let done: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM hx_scrub_done")
+                .fetch_one(&self.pool)
+                .await
+                .map_err(err)?;
+            if done == 0 {
+                sqlx::query("VACUUM")
+                    .execute(&self.pool)
+                    .await
+                    .map_err(err)?;
+                sqlx::query("INSERT INTO hx_scrub_done (at) VALUES (strftime('%s','now'))")
+                    .execute(&self.pool)
+                    .await
+                    .map_err(err)?;
+            }
+        }
+        sqlx::query("PRAGMA wal_checkpoint(TRUNCATE)")
+            .execute(&self.pool)
+            .await
+            .map_err(err)?;
+        Ok(())
     }
 
     /// Close the database connection

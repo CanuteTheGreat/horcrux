@@ -247,6 +247,7 @@ pub async fn handle_vm_command(
                     throttle: Default::default(),
                     pci_slot: None,
                     pci_bus: None,
+                    luks_key_file: None,
                 }],
                 None => Vec::new(),
             };

@@ -3,8 +3,8 @@ use crate::{api::ApiClient, output};
 use anyhow::Result;
 use clap::{Subcommand, ValueEnum};
 use horcrux_common::domain::{
-    Class, CreateDomain, Domain, DomainView, Label, SetLabel, SignedLabel, Template,
-    TemplateSource, TemplateUpdate, Trust,
+    Class, CreateDomain, Domain, DomainView, EnableHomeEncryption, HomeEncryptionInfo, Label,
+    SetLabel, SignedLabel, StartDomain, Template, TemplateSource, TemplateUpdate, Trust,
 };
 
 // This area's top-level `horcrux` commands (registered by build.rs, see commands/mod.rs).
@@ -25,6 +25,12 @@ impl crate::commands::Area for Cmd {
     }
 }
 
+
+/// A passphrase from a file (one line) so that it is never on a command line.
+fn read_passphrase(path: &str) -> Result<String> {
+    let s = std::fs::read_to_string(path)?;
+    Ok(s.trim_end_matches(['\n', '\r']).to_string())
+}
 
 #[derive(Clone, ValueEnum)]
 pub enum ClassArg {
@@ -102,7 +108,32 @@ pub enum DomainCommands {
         home_gb: Option<u64>,
     },
     /// Start a domain: its root is rebuilt from the template's current version.
-    Start { id: String },
+    Start {
+        id: String,
+        /// File with the home passphrase (a domain whose home volume is encrypted with a passphrase).
+        #[arg(long)]
+        passphrase_file: Option<String>,
+    },
+    /// Show whether the home volume is encrypted, what is allowed on this host, and what losing the key means.
+    HomeEncryption { id: String },
+    /// Encrypt the home volume of a stopped domain (its data is copied, compared and only then switched).
+    EncryptHome {
+        id: String,
+        /// `host-key` (a key file on the host, works with nobody present) or `passphrase` (asked at start, desktops only).
+        #[arg(long)]
+        mode: String,
+        /// Say that you have read what losing the key means (shown by `home-encryption`).
+        #[arg(long)]
+        i_understand_losing_the_key_loses_the_data: bool,
+        #[arg(long)]
+        passphrase_file: Option<String>,
+    },
+    /// Back to a plain home volume.
+    DecryptHome {
+        id: String,
+        #[arg(long)]
+        passphrase_file: Option<String>,
+    },
     /// Stop a domain (a disposable one is deleted with everything it had).
     Stop { id: String },
     /// Delete a stopped domain and its volumes.
@@ -200,8 +231,72 @@ pub async fn run(command: DomainCommands, api: &ApiClient, format: &str) -> Resu
             let d: Domain = api.post("/api/domains", &req).await?;
             output::print_single(&d, format)?;
         }
-        DomainCommands::Start { id } => {
-            let d: Domain = api.post(&format!("/api/domains/{id}/start"), &()).await?;
+        DomainCommands::Start {
+            id,
+            passphrase_file,
+        } => {
+            let body = StartDomain {
+                passphrase: passphrase_file
+                    .as_deref()
+                    .map(read_passphrase)
+                    .transpose()?,
+            };
+            let d: Domain = api.post(&format!("/api/domains/{id}/start"), &body).await?;
+            output::print_single(&d, format)?;
+        }
+        DomainCommands::HomeEncryption { id } => {
+            let i: HomeEncryptionInfo = api
+                .get(&format!("/api/domains/{id}/home-encryption"))
+                .await?;
+            if table {
+                println!("home volume: {}", i.mode);
+                println!(
+                    "allowed here: host-key {}, passphrase {} (desktop: {})",
+                    if i.host_key_allowed { "yes" } else { "no" },
+                    if i.passphrase_allowed { "yes" } else { "no" },
+                    if i.desktop { "yes" } else { "no" }
+                );
+                println!(
+                    "key directory on encrypted storage: {}",
+                    if i.key_dir_encrypted { "yes" } else { "no" }
+                );
+                println!("\n{}", i.warning);
+            } else {
+                output::print_single(&i, format)?;
+            }
+        }
+        DomainCommands::EncryptHome {
+            id,
+            mode,
+            i_understand_losing_the_key_loses_the_data,
+            passphrase_file,
+        } => {
+            let req = EnableHomeEncryption {
+                mode,
+                acknowledge_key_loss: i_understand_losing_the_key_loses_the_data,
+                passphrase: passphrase_file
+                    .as_deref()
+                    .map(read_passphrase)
+                    .transpose()?,
+            };
+            let d: Domain = api
+                .post(&format!("/api/domains/{id}/home-encryption"), &req)
+                .await?;
+            output::print_single(&d, format)?;
+        }
+        DomainCommands::DecryptHome {
+            id,
+            passphrase_file,
+        } => {
+            let body = StartDomain {
+                passphrase: passphrase_file
+                    .as_deref()
+                    .map(read_passphrase)
+                    .transpose()?,
+            };
+            let d: Domain = api
+                .post(&format!("/api/domains/{id}/home-encryption/disable"), &body)
+                .await?;
             output::print_single(&d, format)?;
         }
         DomainCommands::Stop { id } => {
