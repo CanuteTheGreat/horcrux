@@ -3,3 +3,4 @@
 sys-apps/horcrux-occlumency
 sys-kernel/horcrux-occlumency-kconfig
 sys-apps/horcrux-be
+sys-apps/horcrux-measured

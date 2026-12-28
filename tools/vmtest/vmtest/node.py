@@ -10,13 +10,14 @@ import shlex
 import socket
 import ssl
 import subprocess
+import tempfile
 import threading
 import time
 import urllib.error
 import urllib.request
 
 from . import guest
-from .qemu import ARCHS, Qemu, find_ovmf, kvm_available
+from .qemu import ARCHS, LIVE_TPM, Qemu, find_ovmf, kvm_available
 from .spec import Disk, NodeSpec
 
 
@@ -74,6 +75,8 @@ class Node:
         self.vnc_port = free_port() if spec.vnc else None
         self.disks: list[str] = []             # paths actually attached (overlays)
         self.boots = 0
+        self.tpm_dir = os.path.join(self.out, "tpm") if spec.tpm else None
+        self.tpm_proc = None
         self._prepare_disks()
 
     # ---- convenience ---------------------------------------------------------------
@@ -110,6 +113,42 @@ class Node:
             _, vars_ = find_ovmf(s.arch)
             self.vars_path = os.path.join(self.out, "OVMF_VARS.qcow2")   # qcow2 pflash: keeps savevm/loadvm usable
             subprocess.check_call(["qemu-img", "convert", "-q", "-f", "raw", "-O", "qcow2", vars_, self.vars_path])
+
+    def _tpm_sock(self):
+        d = self.tpm_dir
+        if len(f"{d}/ctrl.sock") > 100:   # a unix socket path is limited to 108 bytes
+            d = tempfile.mkdtemp(prefix="vmtpm")
+        return f"{d}/ctrl.sock"
+
+    def _ensure_swtpm(self):
+        """The software TPM outlives every boot of the node (seeds, NV, sealed objects live in <out>/tpm); swtpm exits when QEMU disconnects, so it is started
+        before every QEMU. Same state dir = same TPM: a key sealed on one boot unseals on the next, PCRs are reset by the VM reset."""
+        if self.tpm_proc is not None and self.tpm_proc.poll() is None:
+            return self.tpm_sock
+        os.makedirs(self.tpm_dir, exist_ok=True)
+        self.tpm_sock = getattr(self, "tpm_sock", None) or self._tpm_sock()
+        why = ""
+        for attempt in range(3):
+            try:
+                os.unlink(self.tpm_sock)
+            except OSError:
+                pass
+            p = subprocess.Popen(["swtpm", "socket", "--tpm2", "--tpmstate", f"dir={self.tpm_dir}", "--ctrl", f"type=unixio,path={self.tpm_sock}"],
+                                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=open(os.path.join(self.tpm_dir, "swtpm.err"), "ab"))
+            LIVE_TPM.append(p)
+            self.tpm_proc = p
+            for _ in range(150):
+                if os.path.exists(self.tpm_sock):
+                    return self.tpm_sock
+                if p.poll() is not None:
+                    break
+                time.sleep(0.1)
+            why = f"attempt {attempt + 1}: swtpm " + (f"exited rc={p.returncode}" if p.poll() is not None else "alive but no socket after 15 s")
+            if p.poll() is None:
+                p.kill()
+                p.wait()
+            time.sleep(1)
+        raise VmtestError(f"swtpm did not create its control socket (is swtpm installed?) {why}")
 
     def argv(self):
         s, A = self.spec, ARCHS[self.spec.arch]
@@ -166,6 +205,8 @@ class Node:
         if s.firmware == "uefi":
             code, _ = find_ovmf(s.arch)
             a += ["-drive", f"if=pflash,format=raw,readonly=on,file={code}", "-drive", f"if=pflash,format=qcow2,file={self.vars_path}"]
+        if s.tpm:
+            a += ["-chardev", f"socket,id=chrtpm,path={self._ensure_swtpm()}", "-tpmdev", "emulator,id=tpm0,chardev=chrtpm", "-device", "tpm-tis,tpmdev=tpm0"]
         if self.vnc_port:
             a += ["-vnc", f"127.0.0.1:{self.vnc_port - 5900}"]     # display N = TCP 5900+N
         return a + s.extra_args
@@ -195,6 +236,11 @@ class Node:
         """Take the install ISO and the extra drives away; the next start() boots the disk (first-boot of installed system)."""
         self.spec.iso = None
         self.spec.extra_drives = []
+
+    def use_uefi_vars(self, raw_vars_path):
+        """Boot the NEXT start() with this UEFI variable store (a raw OVMF_VARS image, e.g. with an extra Secure Boot `db` key from virt-fw-vars): the firmware
+        measures those variables into PCR 7, so this is how a test changes the Secure Boot state of the machine."""
+        subprocess.check_call(["qemu-img", "convert", "-q", "-f", "raw", "-O", "qcow2", raw_vars_path, self.vars_path])
 
     def reset_nvram(self):
         """Fresh UEFI variable store, like a first power-on: firmware re-scans the disk's fallback boot path."""

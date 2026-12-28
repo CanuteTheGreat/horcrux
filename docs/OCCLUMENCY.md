@@ -62,3 +62,11 @@ says `blocked` with the reasons.
   guest's real sysfs gives the expected verdicts. Real VFIO on real hardware and TPM behaviour are **not** covered by nested CI (design 11.7).
 * Nothing has enabled the role on any existing host.
 * `tools/vmtest/scenarios/migrate_old_install.py` (workflow `migrate-old-installs.yml`): REAL old published images in a nested VM, guests with data, normal update, `role migrate check|start|back`, QEMU killed at every engine step. Which legs have run is in the run's `result.md` of the lane; the workflow matrix lists what it covers each night.
+
+## Measured boot: TPM-sealed unlock and attestation (M7)
+
+`horcrux measured ...` seals a data vault's key to the machine's Secure Boot state (TPM PCR 7), so the vault opens by itself at boot on the same machine and
+stays closed after the Secure Boot keys change. A normal update does not move PCR 7, so it keeps the unlock. The attestation page (System, "Measured boot") shows
+the TPM's signed PCR quote. Off until the owner runs `horcrux measured seal enable`; an update only installs files. Details, limits and what is **not**
+implemented (root-on-ZFS passphrase unlock, EK-certified attestation key): [OCCLUMENCY-MEASURED.md](OCCLUMENCY-MEASURED.md); first run on a real machine:
+[design/occlumency-measured-hardware-test.md](design/occlumency-measured-hardware-test.md).

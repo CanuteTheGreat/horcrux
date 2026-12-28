@@ -28,12 +28,18 @@ FIRMWARE = {
                ("/usr/share/OVMF/OVMF_CODE.fd", "/usr/share/OVMF/OVMF_VARS.fd")],
     "aarch64": [("/usr/share/AAVMF/AAVMF_CODE.fd", "/usr/share/AAVMF/AAVMF_VARS.fd")],
 }
+LIVE_TPM: list = []         # every swtpm this process started (same rule: by object, never by name)
 LIVE: list["Qemu"] = []     # every QEMU this process started (deadline/teardown kills them by pid, never by pattern)
 
 
 def kill_all():
     for q in list(LIVE):
         q.kill()
+    for p in list(LIVE_TPM):
+        if p.poll() is None:
+            p.kill()
+            p.wait()
+        LIVE_TPM.remove(p)
 
 
 def kvm_available(arch="x86_64") -> bool:

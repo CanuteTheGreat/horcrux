@@ -1,0 +1,27 @@
+[package]
+name = "horcrux-measured"
+description = "Occlumency measured boot (docs/OCCLUMENCY-MEASURED.md): TPM-sealed unlock of an encrypted vault dataset that survives a normal update, and TPM quote attestation verified on the host"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+ring = { workspace = true }
+hex = { workspace = true }
+base64 = { workspace = true }
+libc = "0.2"
+tempfile = { workspace = true }
+
+[features]
+default = []
+# a software attestation key for tests of code that serves or shows quotes
+test-util = []
+
+[[bin]]
+name = "horcrux-measured"
+path = "src/bin/horcrux-measured.rs"
+
