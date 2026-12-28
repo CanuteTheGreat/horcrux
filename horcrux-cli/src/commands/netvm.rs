@@ -24,6 +24,12 @@ pub enum NetvmCommands {
         nics: Vec<String>,
         #[arg(long = "zone")]
         zones: Vec<String>,
+        /// make the host reachable THROUGH the net VM: adds the zone "admin" (first), host address 10.99.1.2 on it, uplink ports 22 and 8006 forwarded to it
+        #[arg(long)]
+        admin: bool,
+        /// the uplink is a tagged VLAN (the net VM asks for DHCP on that VLAN, not on the bare card)
+        #[arg(long)]
+        vlan: Option<u16>,
         /// also enable the update proxy
         #[arg(long)]
         update_proxy: bool,
@@ -183,6 +189,8 @@ pub fn run(cmd: &NetvmCommands) -> Result<()> {
         NetvmCommands::Setup {
             nics,
             zones,
+            admin,
+            vlan,
             update_proxy,
             config,
             devices,
@@ -208,15 +216,21 @@ pub fn run(cmd: &NetvmCommands) -> Result<()> {
                     config.display()
                 );
             }
-            let zones = if zones.is_empty() {
+            let mut zones = if zones.is_empty() {
                 vec!["work".to_string(), "personal".into(), "untrusted".into()]
             } else {
                 zones.clone()
             };
+            if *admin {
+                zones.retain(|z| z != "admin");
+                zones.insert(0, "admin".into()); // first: the host's address on it is always 10.99.1.2
+            }
             let text = format!(
-                "# written by `horcrux netvm setup`; docs/NETVM.md\n[netvm]\nenabled = true\nnics = [{}]\nzones = [{}]\n\n[update_proxy]\nenabled = {}\n",
+                "# written by `horcrux netvm setup`; docs/NETVM.md\n[netvm]\nenabled = true\nnics = [{}]\nzones = [{}]\n{}{}\n[update_proxy]\nenabled = {}\n",
                 nics.iter().map(|n| format!("\"{n}\"")).collect::<Vec<_>>().join(", "),
                 zones.iter().map(|z| format!("\"{z}\"")).collect::<Vec<_>>().join(", "),
+                if *admin { "admin_zone = \"admin\"\n" } else { "" },
+                vlan.map(|v| format!("append = \"hx_vlan={v}\"\n")).unwrap_or_default(),
                 update_proxy
             );
             Config::parse(&text).map_err(|e| anyhow::anyhow!(e))?;

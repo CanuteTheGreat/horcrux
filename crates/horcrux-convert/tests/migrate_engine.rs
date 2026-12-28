@@ -567,3 +567,104 @@ fn foreign_containers_on_a_single_node_are_left_alone_and_do_not_stop_the_migrat
     let r = b.plan().unwrap();
     assert_eq!(b.apply(&r.id).unwrap().phase, Phase::Done);
 }
+
+// ---- the network card stage: the move itself is `horcrux-handover` (shell, tested on its own); the engine asks, waits for the verdict, writes it down ----
+#[derive(Clone)]
+struct Scripted {
+    log: Arc<Mutex<Vec<String>>>,
+    verdict: &'static str,
+}
+impl Runner for Scripted {
+    fn run(&mut self, argv: &[&str]) -> Result<String, String> {
+        let line = argv.join(" ");
+        self.log.lock().unwrap().push(line.clone());
+        if line == "horcrux-handover status" {
+            // before the mover was started there is nothing; afterwards the verdict
+            let started = self
+                .log
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|l| l.contains("setsid -f horcrux-handover move"));
+            return Ok(if started { self.verdict } else { "none" }.into());
+        }
+        Ok(String::new())
+    }
+}
+
+fn card_engine(h: &Host, s: &Scripted) -> Engine<Migrate<Scripted, D, B>> {
+    let ch = Chaos::default();
+    let sdb = db_of(h);
+    let inv = sdb.inventory().unwrap();
+    let choices = manifest::choices(&inv, &[], &[]).unwrap();
+    let a = Migrate::new(
+        &h.root,
+        s.clone(),
+        D(ch.clone(), sdb),
+        B(ch, Default::default()),
+        inv,
+        choices,
+        cfg(),
+    )
+    .with_card(Some(horcrux_convert::migrate::adapter::CardRequest {
+        nic: "0000:00:19.0".into(),
+        vlan: Some(20),
+        confirm_secs: 120,
+    }));
+    Engine::new(&h.state, a, Probe::new(&h.root))
+}
+
+#[test]
+fn a_confirmed_card_move_is_kept_in_the_record_and_the_way_back_gives_the_card_back() {
+    let h = host();
+    let s = Scripted {
+        log: Default::default(),
+        verdict: "confirmed",
+    };
+    let mut e = card_engine(&h, &s);
+    let r = e.plan().unwrap();
+    assert!(r.changes.iter().any(|c| c.kind == "card"));
+    assert_eq!(e.apply(&r.id).unwrap().phase, Phase::Done);
+    let m = m_of(&h);
+    assert_eq!(m.card.as_ref().unwrap().nic, "0000:00:19.0");
+    assert_eq!(m.card.as_ref().unwrap().vlan, Some(20));
+    let log = s.log.lock().unwrap().join("\n");
+    assert!(log.contains("setsid -f horcrux-handover move 0000:00:19.0 120 20"));
+    assert!(log.contains("horcrux-handover forget"));
+    // the way back
+    let ch = Chaos::default();
+    let be = B(ch.clone(), Default::default());
+    let back = Unmigrate::new(&h.root, s.clone(), D(ch.clone(), db_of(&h)), be);
+    let mut e = Engine::new(&h.state, back, Probe::new(&h.root));
+    let r = e.plan().unwrap();
+    assert_eq!(e.apply(&r.id).unwrap().phase, Phase::Done);
+    assert!(m_of(&h).card.is_none());
+    assert!(s
+        .log
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|l| l == "horcrux-handover revert migrate back"));
+}
+
+#[test]
+fn a_card_that_went_back_by_itself_does_not_stop_the_migration() {
+    let h = host();
+    let s = Scripted {
+        log: Default::default(),
+        verdict: "reverted nobody confirmed before the deadline",
+    };
+    let mut e = card_engine(&h, &s);
+    let r = e.plan().unwrap();
+    assert_eq!(e.apply(&r.id).unwrap().phase, Phase::Done);
+    let m = m_of(&h);
+    assert!(m.card.is_none());
+    assert!(
+        m.guests.iter().all(|g| g.adopted || g.becomes != "domain"),
+        "the guests are adopted all the same"
+    );
+    assert!(m
+        .notes
+        .iter()
+        .any(|n| n.contains("NOT moved") && n.contains("nobody confirmed")));
+}

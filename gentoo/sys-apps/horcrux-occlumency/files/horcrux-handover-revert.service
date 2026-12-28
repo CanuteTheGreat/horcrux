@@ -1,0 +1,8 @@
+[Unit]
+Description=Horcrux Occlumency: give the network card back now (started by the hand-over watcher when a hand-over is not confirmed in time)
+After=horcrux-occlumency.service
+
+[Service]
+Type=oneshot
+# plain root, no sandbox: it restarts the host network and re-probes a PCI card, which the watcher's sandbox cannot do (PRIVILEGES.md)
+ExecStart=/usr/libexec/horcrux-occlumency/horcrux-handover check

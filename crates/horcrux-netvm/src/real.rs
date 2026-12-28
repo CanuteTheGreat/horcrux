@@ -116,10 +116,44 @@ impl Backend for Real {
         std::thread::sleep(Duration::from_millis(ms));
     }
     fn prepare_network(&mut self) -> Result<(), String> {
-        for z in &self.cfg.netvm.zones {
+        for (i, z) in self.cfg.netvm.zones.iter().enumerate() {
             zones::ensure_bridge(&self.sys, z).map_err(|e| e.to_string())?;
+            if self.cfg.netvm.admin_zone.as_deref() == Some(z.as_str()) {
+                // the host's own address on the way in (the net VM is .1 and forwards the uplink's ssh and API ports to .2). Idempotent; a default
+                // route through the net VM only when the host has none (the card it used to have is the net VM's now)
+                let br = zones::zone_bridge(z).map_err(|e| e.to_string())?;
+                let n = i + 1;
+                let _ = zones::Runner::run(
+                    &self.sys,
+                    "ip",
+                    &["addr", "replace", &format!("10.99.{n}.2/24"), "dev", &br],
+                );
+                let has_default =
+                    zones::Runner::run(&self.sys, "ip", &["-4", "route", "show", "default"])
+                        .map(|o| !o.trim().is_empty())
+                        .unwrap_or(false);
+                if !has_default {
+                    let _ = zones::Runner::run(
+                        &self.sys,
+                        "ip",
+                        &[
+                            "route",
+                            "add",
+                            "default",
+                            "via",
+                            &format!("10.99.{n}.1"),
+                            "dev",
+                            &br,
+                        ],
+                    );
+                }
+            }
         }
-        let rules = crate::nft::generate(&self.cfg.netvm.zones).map_err(|e| e.to_string())?;
+        let rules = crate::nft::generate_with_admin(
+            &self.cfg.netvm.zones,
+            self.cfg.netvm.admin_zone.as_deref(),
+        )
+        .map_err(|e| e.to_string())?;
         let mut ch = std::process::Command::new("nft")
             .args(["-f", "-"])
             .stdin(std::process::Stdio::piped())

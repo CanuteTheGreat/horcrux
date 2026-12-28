@@ -59,7 +59,18 @@ fn report_checks(r: &MigrateReport) -> Vec<Check> {
     v
 }
 
+/// The owner asked for the network card to move to the network VM (`--move-card`): the whole move, its rehearsal and its way back live in
+/// `horcrux-handover` (shell, so that it also runs from the boot service); this only asks for it and waits for the verdict.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct CardRequest {
+    pub nic: String,
+    pub vlan: Option<u16>,
+    /// seconds the owner has to confirm from the new path (at least 60)
+    pub confirm_secs: u64,
+}
+
 pub struct Migrate<R: Runner, D: Db, B: DomainBackend> {
+    pub card: Option<CardRequest>,
     root: PathBuf,
     pub runner: R,
     pub db: D,
@@ -81,6 +92,7 @@ impl<R: Runner, D: Db, B: DomainBackend> Migrate<R, D, B> {
         cfg: RoleConfig,
     ) -> Self {
         Migrate {
+            card: None,
             root: root.into(),
             runner,
             db,
@@ -91,11 +103,76 @@ impl<R: Runner, D: Db, B: DomainBackend> Migrate<R, D, B> {
             snap: format!("pre-migrate-{}", crate::state::now()),
         }
     }
+    pub fn with_card(mut self, c: Option<CardRequest>) -> Self {
+        self.card = c;
+        self
+    }
     fn p(&self) -> Probe {
         Probe::new(&self.root)
     }
     fn manifest(&self) -> Result<Manifest, String> {
         manifest::load(&self.p()).ok_or("no migration manifest")?
+    }
+    fn handover(&mut self, args: &[&str]) -> Result<String, String> {
+        let mut v = vec!["horcrux-handover"];
+        v.extend_from_slice(args);
+        self.runner.run(&v)
+    }
+    /// The card stage. Never fails the migration: a card that cannot move (rehearsal says no, the net VM does not start, nobody confirms)
+    /// goes back by itself and is written down as a note; the guests stay adopted. Safe to run again after a power cut or a killed command:
+    /// the mover is a detached process with its own state file, this only watches it.
+    fn move_card(&mut self, req: &CardRequest) -> Result<(), String> {
+        let mut m = self.manifest()?;
+        if m.card.is_some() {
+            return Ok(());
+        }
+        let word = |s: &str| s.split_whitespace().next().unwrap_or("none").to_string();
+        let mut st = word(&self.handover(&["status"]).unwrap_or_default());
+        if st != "pending" && st != "moving" {
+            self.handover(&["forget"]).ok(); // an old verdict must not be taken for this one
+            let mut cmd = format!(
+                "setsid -f horcrux-handover move {} {}",
+                req.nic, req.confirm_secs
+            );
+            if let Some(v) = req.vlan {
+                cmd.push_str(&format!(" {v}"));
+            }
+            cmd.push_str(" >> /var/lib/horcrux/migrate/handover.out 2>&1 < /dev/null");
+            self.runner.run(&["sh", "-c", &cmd])?;
+        }
+        let give_up = crate::state::now() + 900 + req.confirm_secs;
+        loop {
+            let full = self.handover(&["status"]).unwrap_or_default();
+            st = word(&full);
+            match st.as_str() {
+                "confirmed" => {
+                    m.card = Some(manifest::CardMove {
+                        nic: req.nic.clone(),
+                        vlan: req.vlan,
+                        kept_at: crate::state::now(),
+                    });
+                    m.notes.push(format!(
+                        "the network card {} is now carried by the network VM; you confirmed it from the new path",
+                        req.nic
+                    ));
+                    return manifest::save(&self.p(), &m);
+                }
+                "reverted" | "refused" => {
+                    m.notes.push(format!(
+                        "the network card was NOT moved and is the host's again ({}): the guests are adopted all the same",
+                        full.trim()
+                    ));
+                    return manifest::save(&self.p(), &m);
+                }
+                _ => {}
+            }
+            if crate::state::now() > give_up {
+                return Err(format!(
+                    "the card move gave no answer (state {st}); `horcrux-handover status` says more, `horcrux-handover revert` gives the card back"
+                ));
+            }
+            std::thread::sleep(std::time::Duration::from_secs(2));
+        }
     }
     fn restore_dir(&self) -> PathBuf {
         self.p().path(manifest::RESTORE_DIR)
@@ -132,11 +209,21 @@ impl<R: Runner, D: Db, B: DomainBackend> Adapter for Migrate<R, D, B> {
                 Change::new("guest", name, format!("adopted as a domain: class {}, label {} ({}), zone {}; disks, MAC, snapshots, backups, rights untouched", c.class, c.text, c.trust, c.zone))
             });
         }
-        v.push(Change::new(
-            "host",
-            "network and services",
-            "NOT changed in this version: the host keeps its network card and sshd",
-        ));
+        match &self.card {
+            None => v.push(Change::new(
+                "host",
+                "network and services",
+                "NOT changed: the host keeps its network card and sshd (add --move-card ADDR to also hand the card to the network VM, with a rehearsal first and a way back)",
+            )),
+            Some(c) => v.push(Change::new(
+                "card",
+                &c.nic,
+                format!(
+                    "rehearsed first (VLAN, DHCP, gateway, DNS next to the live card; nothing moves if it fails), then handed to the network VM. You reach the machine through it (ssh and the web page on the same address) and must confirm with `horcrux-handover confirm` within {} s. No confirmation, a network VM that does not start, a path that does not work, a power cut or the boot menu entry \"no network VM\": the card goes back to the host by itself",
+                    c.confirm_secs
+                ),
+            )),
+        }
         v
     }
     fn downtime(&self) -> Vec<String> {
@@ -160,11 +247,15 @@ impl<R: Runner, D: Db, B: DomainBackend> Adapter for Migrate<R, D, B> {
         Ok(()) // the packages came with the normal update; nothing is installed here
     }
     fn apply_stages(&self) -> Vec<String> {
-        vec![
+        let mut v = vec![
             "shared-state".into(),
             "restore-point".into(),
             "adopt".into(),
-        ]
+        ];
+        if self.card.is_some() {
+            v.push("move-card".into());
+        }
+        v
     }
     fn apply(&mut self, stage: &str, ctx: &mut StageCtx) -> Result<(), String> {
         match stage {
@@ -252,6 +343,7 @@ impl<R: Runner, D: Db, B: DomainBackend> Adapter for Migrate<R, D, B> {
                     counts: Counts::of(&inv, digest),
                     guests,
                     notes: vec![],
+                    card: None,
                 };
                 manifest::save(&self.p(), &m)
             }
@@ -286,6 +378,10 @@ impl<R: Runner, D: Db, B: DomainBackend> Adapter for Migrate<R, D, B> {
                 m.phase = "adopted".into();
                 manifest::save(&self.p(), &m)
             }
+            "move-card" => match self.card.clone() {
+                Some(req) => self.move_card(&req),
+                None => Ok(()),
+            },
             other => Err(format!("unknown stage {other}")),
         }
     }
@@ -321,6 +417,15 @@ impl<R: Runner, D: Db, B: DomainBackend> Adapter for Migrate<R, D, B> {
                         }
                     }
                     m.phase = "prepared".into();
+                    manifest::save(&self.p(), &m)?;
+                }
+                Ok(())
+            }
+            "move-card" => {
+                // a rolled back migration gives the card back too (idempotent: nothing to give back when it never moved)
+                let _ = self.handover(&["revert", "migration rolled back"]);
+                if let Ok(mut m) = self.manifest() {
+                    m.card = None;
                     manifest::save(&self.p(), &m)?;
                 }
                 Ok(())
@@ -442,6 +547,14 @@ impl<R: Runner, D: Db, B: DomainBackend> Adapter for Unmigrate<R, D, B> {
         let mut m = self.manifest()?;
         match stage {
             "restore-nets" => {
+                // the network card goes back to the host first (idempotent): the owner is not left reaching the machine through a net VM that the way back stops
+                if m.card.is_some() {
+                    self.runner
+                        .run(&["horcrux-handover", "revert", "migrate back"])
+                        .map_err(|e| format!("giving the network card back: {e}"))?;
+                    m.card = None;
+                    manifest::save(&self.p(), &m)?;
+                }
                 // the API keeps guests in memory: it is stopped while their network cards are written back (running guests are not touched)
                 let any = m.guests.iter().any(|g| g.nics_moved);
                 if any {

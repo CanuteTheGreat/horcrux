@@ -47,7 +47,7 @@ src_install() {
 	newinitd "${FILESDIR}"/horcrux-occlumency.initd horcrux-occlumency
 	newinitd "${FILESDIR}"/horcrux-handover.initd horcrux-handover
 	systemd_dounit "${FILESDIR}"/horcrux-occlumency.service
-	systemd_dounit "${FILESDIR}"/horcrux-handover.service
+	systemd_dounit "${FILESDIR}"/horcrux-handover.service "${FILESDIR}"/horcrux-handover-revert.service
 }
 
 pkg_postinst() {

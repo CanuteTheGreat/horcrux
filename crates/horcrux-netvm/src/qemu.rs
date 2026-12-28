@@ -68,8 +68,13 @@ pub fn args(n: &Netvm, p: &Paths) -> Vec<String> {
         .map(|(i, z)| format!("{z}:{}", zones::netvm_mac(i + 1)))
         .collect();
     // no commas anywhere: QEMU option syntax (validated by Config::validate for `append`; zones and MACs have none)
+    let admin = n
+        .admin_zone
+        .as_ref()
+        .map(|a| format!("hx_admin={a} "))
+        .unwrap_or_default();
     let append = format!(
-        "console=ttyS0 quiet panic=-1 hx_zones={} hx_vsock_status={} {}",
+        "console=ttyS0 quiet panic=-1 hx_zones={} hx_vsock_status={} {admin}{}",
         zones.join(";"),
         VSOCK_PORT_STATUS,
         n.append
@@ -111,6 +116,19 @@ mod tests {
             zones: vec!["work".into(), "untrusted".into()],
             ..Netvm::default()
         }
+    }
+
+    #[test]
+    fn the_admin_zone_is_told_to_the_guest() {
+        let p = Paths {
+            run: "/run/x".into(),
+            log: "/var/log/x".into(),
+        };
+        let mut c = n();
+        assert!(!args(&c, &p).join(" ").contains("hx_admin"));
+        c.zones.insert(0, "admin".into());
+        c.admin_zone = Some("admin".into());
+        assert!(args(&c, &p).join(" ").contains(" hx_admin=admin "));
     }
 
     #[test]

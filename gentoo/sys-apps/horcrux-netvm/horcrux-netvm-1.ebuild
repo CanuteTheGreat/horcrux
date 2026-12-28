@@ -22,7 +22,7 @@ RDEPEND="
 	app-emulation/qemu
 	sys-apps/iproute2
 	net-firewall/nftables
-	sys-apps/util-linux
+	sys-apps/util-linux[caps]
 	sys-apps/acl
 "
 

@@ -15,10 +15,13 @@ pub const TABLE_HOST: &str = "hx_netvm_host";
 
 /// The complete ruleset for the given zone list (position = MAC index). Deterministic text: tests compare it, `nft -c -f` checks it in CI.
 pub fn ruleset(zones: &[String]) -> Result<String, ZoneError> {
-    build(zones)
+    build(zones, None)
 }
 
-fn build(zones: &[String]) -> Result<String, ZoneError> {
+fn build(all_zones: &[String], admin: Option<&str>) -> Result<String, ZoneError> {
+    // MAC / frame rules cover every port; the "host answers nothing" rules cover every zone except the admin zone, which has its own short list
+    let zones = all_zones;
+    let host_zones: Vec<&String> = zones.iter().filter(|z| Some(z.as_str()) != admin).collect();
     let mut s = String::new();
     s.push_str(&format!(
         "table bridge {TABLE_BRIDGE}\ndelete table bridge {TABLE_BRIDGE}\n"
@@ -51,7 +54,7 @@ fn build(zones: &[String]) -> Result<String, ZoneError> {
     }
     s.push_str("\t}\n");
     s.push_str("\tchain to_host {\n\t\ttype filter hook input priority -300; policy accept;\n");
-    for z in zones {
+    for z in &host_zones {
         let br = zone_bridge(z)?;
         s.push_str(&format!(
             "\t\tmeta ibrname \"{br}\" counter name \"drop_to_host\" drop\n"
@@ -67,7 +70,14 @@ fn build(zones: &[String]) -> Result<String, ZoneError> {
         s.push_str(&format!(
             "\tchain {name} {{\n\t\ttype filter hook {hook} priority -300; policy accept;\n"
         ));
-        for z in zones {
+        if hook == "input" {
+            if let Some(a) = admin {
+                // the way in: ping, ssh and the API from the net VM's admin address only; every other packet on this bridge is dropped
+                let br = zone_bridge(a)?;
+                s.push_str(&format!("\t\tiifname \"{br}\" ct state established,related accept\n\t\tiifname \"{br}\" icmp type echo-request accept\n\t\tiifname \"{br}\" tcp dport {{ 22, 8006 }} accept\n\t\tiifname \"{br}\" drop\n"));
+            }
+        }
+        for z in &host_zones {
             let br = zone_bridge(z)?;
             let key = if hook == "output" {
                 "oifname"
@@ -87,7 +97,12 @@ fn build(zones: &[String]) -> Result<String, ZoneError> {
 
 /// Same text, public name used by the supervisor and tests.
 pub fn generate(zones: &[String]) -> Result<String, ZoneError> {
-    build(zones)
+    build(zones, None)
+}
+
+/// Same, with `admin` (one of `zones`) as the zone the host itself is reachable on (config `admin_zone`).
+pub fn generate_with_admin(zones: &[String], admin: Option<&str>) -> Result<String, ZoneError> {
+    build(zones, admin)
 }
 
 /// Remove both tables (supervisor shutdown / role off). Nothing else is touched.
@@ -169,6 +184,22 @@ mod tests {
         // bridge: from_netvm + to_host; inet: input + forward + output
         assert_eq!(t.matches("priority -300").count(), 5);
         assert!(!t.contains("priority -2"));
+    }
+
+    #[test]
+    fn the_admin_zone_lets_in_only_ssh_api_and_ping_and_other_zones_stay_closed() {
+        let t = generate_with_admin(&z(&["admin", "work"]), Some("admin")).unwrap();
+        assert!(t.contains("iifname \"hxz-admin\" tcp dport { 22, 8006 } accept"));
+        assert!(t.contains("iifname \"hxz-admin\" drop"));
+        assert!(!t.contains("meta ibrname \"hxz-admin\""));
+        assert!(t.contains("meta ibrname \"hxz-work\""));
+        assert!(t.contains("iifname \"hxz-work\" drop"));
+        // the port of the admin zone is still frame-checked like every other net VM port
+        assert!(t.contains("iifname \"hxn-admin\" ether saddr != 52:54:00:48:58:01"));
+        assert_eq!(
+            generate(&z(&["work"])).unwrap(),
+            generate_with_admin(&z(&["work"]), None).unwrap()
+        );
     }
 
     #[test]

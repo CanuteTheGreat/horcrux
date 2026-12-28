@@ -1,32 +1,113 @@
 #!/bin/sh
 # horcrux-handover: the safety net around handing the host's network card to the network VM (migrate part 2, access).
 # The machine may be far away and this is its only way in, so the card goes back BY ITSELF unless somebody confirms from the NEW path.
+#   horcrux-handover move NIC SECONDS [VLAN]   the whole move: refuse unless a rehearsal of the new path works, arm, hand the card to the network VM,
+#                                       check the new path from the inside, and only then open the SECONDS in which the owner must `confirm`. Any failure
+#                                       or silence gives the card back by itself. NIC = PCI address (0000:00:19.0)
 #   horcrux-handover arm SECONDS        write state "pending" with a deadline; `watch` (service) reverts when it passes
 #   horcrux-handover confirm            the owner reached the machine through the network VM: state "confirmed", nothing goes back
 #   horcrux-handover check              boot service + watch loop body: revert when pending and (deadline passed | boot with horcrux.handover=off)
 #   horcrux-handover revert [why]       give every claimed NIC back to its host driver, stop the network VM, restart host networking
 #   horcrux-handover watch              loop `check` every 5 s (service); exits when the state is no longer pending
-#   horcrux-handover status             one word: none | pending <secs left> | confirmed | reverted <why>
+#   horcrux-handover status             one word: none | moving | pending <secs left> | confirmed | reverted <why> | refused <why>
 # State is ONE file on the migration dataset (outside the boot environment). Every write is tmp + rename: a power cut leaves the old or
 # the new file, never half. Without a state file nothing here does anything. Boot menu: the entry "no network VM" adds
 # horcrux.handover=off to the kernel command line; the initramfs hook then skips the claim and `check` reverts the rest.
-# Test hooks (env): HO_ROOT (prefix for every path), HO_NOW (epoch), HO_CMDLINE (file), HO_DRY=1 (print commands instead of running).
+# States: "moving" (a move is in progress; a boot of a DIFFERENT boot id finds it half done = power cut: the card goes back at once),
+# "pending" (the move works from the inside, the owner has until the deadline), "confirmed", "reverted", "refused" (the rehearsal said no: nothing was touched).
+# Test hooks (env): HO_ROOT (prefix for every path), HO_NOW (epoch), HO_CMDLINE (file), HO_BOOTID, HO_DRY=1 (print commands instead of running),
+# HO_FAIL=rehearsal|netvm|path (with HO_DRY: that step fails), HO_NETVM_WAIT / HO_PATH_WAIT (seconds).
 R=${HO_ROOT:-}
 DIR=$R/var/lib/horcrux/migrate
 ST=$DIR/handover.json
 LIST=$R/etc/horcrux/occlumency/devices.list
 SYS=$R/sys
+LIBEXEC=${HO_LIBEXEC:-/usr/libexec/horcrux-occlumency}
+NETVM_DIR=$R/var/lib/horcrux/occlumency/netvm
 now() { echo "${HO_NOW:-$(date +%s)}"; }
 cmdline() { cat "${HO_CMDLINE:-/proc/cmdline}" 2>/dev/null; }
-run() { if [ -n "$HO_DRY" ]; then echo "RUN $*"; else "$@" >/dev/null 2>&1 || true; fi; }
+run() { # what a step said is kept (handover.cmds): a failure here is the first thing anybody asks about
+	if [ -n "$HO_DRY" ]; then echo "RUN $*"; else mkdir -p "$DIR" 2>/dev/null; { echo "--- $(now) $*"; "$@"; echo "rc=$?"; } >> "$DIR/handover.cmds" 2>&1 || true; fi; }
+bootid() { echo "${HO_BOOTID:-$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)}"; }
+log() { mkdir -p "$DIR" 2>/dev/null; echo "$(now) $*" >> "$DIR/handover.log" 2>/dev/null; echo "horcrux-handover: $*" >&2; }
 get() { sed -n "s/.*\"$1\": *\"\{0,1\}\([^\",}]*\)\"\{0,1\}.*/\1/p" "$ST" 2>/dev/null | head -1; }
 put() { # state deadline why
 	mkdir -p "$DIR" || return 1
-	printf '{"schema_version": 1, "state": "%s", "deadline": %s, "why": "%s", "at": %s}\n' "$1" "${2:-0}" "$3" "$(now)" > "$ST.tmp" &&
+	printf '{"schema_version": 1, "state": "%s", "deadline": %s, "why": "%s", "at": %s, "boot": "%s"}\n' "$1" "${2:-0}" "$3" "$(now)" "$(bootid)" > "$ST.tmp" &&
 		sync "$ST.tmp" 2>/dev/null; mv "$ST.tmp" "$ST"
 }
 st=$(get state)
+due_why() {
+	if cmdline | grep -q 'horcrux\.handover=off'; then
+		[ "$st" = reverted ] || echo "boot menu: no network VM"
+	elif [ "$st" = moving ] && [ "$(get boot)" != "$(bootid)" ]; then
+		echo "the machine restarted in the middle of the move"
+	elif [ "$st" = pending -o "$st" = moving ] && [ "$(now)" -ge "$(get deadline)" ]; then
+		echo "nobody confirmed before the deadline"
+	fi
+}
 case "$1" in
+forget) # drop an old verdict (confirmed, reverted, refused) so the next one is not mistaken for it; never while a move or a window is open
+	case "$st" in pending|moving) echo "a hand-over is $st" >&2; exit 1 ;; esac
+	rm -f "$ST"
+	;;
+move)
+	mkdir -p "$DIR" 2>/dev/null
+	if command -v flock >/dev/null 2>&1; then exec 9>"$DIR/move.lock"; flock -n 9 || { echo "another move is running" >&2; exit 1; }; fi
+	nic=$2; n=$3; vlan=$4
+	case "$nic" in ????:??:??.?) ;; *) echo "move needs the card's PCI address, a number of seconds and optionally a VLAN" >&2; exit 2 ;; esac
+	case "$n" in ''|*[!0-9]*) echo "move needs a number of seconds" >&2; exit 2 ;; esac
+	[ "$n" -ge 60 ] || { echo "a deadline under 60 s leaves no time to log in: refused" >&2; exit 2; }
+	case "$st" in pending|moving) echo "a hand-over is already $st" >&2; exit 1 ;; esac
+	refuse() { put refused 0 "$1"; log "refused: $1 (nothing was changed)"; exit 3; }
+	[ -d "$SYS/bus/pci/devices/$nic" ] || refuse "no such card $nic"
+	for f in "$NETVM_DIR/vmlinuz" "$NETVM_DIR/initrd.img"; do [ -n "$HO_DRY" ] || [ -s "$f" ] || refuse "the network VM image is not installed ($f)"; done
+	if [ -z "$HO_DRY" ]; then
+		# can the network VM start on this machine at all? Ask BEFORE anything is touched
+		for t in setpriv setsid setfacl prlimit nft ip qemu-system-x86_64; do command -v $t >/dev/null 2>&1 || refuse "the network VM cannot start here: $t is not installed"; done
+		modprobe vhost_vsock >/dev/null 2>&1; modprobe vfio-pci >/dev/null 2>&1
+		for dv in /dev/kvm /dev/vhost-vsock /dev/net/tun; do [ -e "$dv" ] || refuse "the network VM cannot start here: $dv is missing"; done
+	fi
+	[ -n "$HO_DRY" ] || [ -e "$SYS/bus/pci/devices/$nic/iommu_group" ] || refuse "the card is in no IOMMU group: the IOMMU is off on this machine (it needs intel_iommu=on / amd_iommu=on on the kernel command line and a reboot first; nothing was changed)"
+	ifn=$(ls "$SYS/bus/pci/devices/$nic/net" 2>/dev/null | head -1)
+	[ -n "$HO_DRY" ] && ifn=${ifn:-eth0}
+	[ -n "$ifn" ] || refuse "card $nic has no network interface on the host (already claimed?)"
+	# 1. the rehearsal: the same VLAN, DHCP, gateway and DNS the network VM will need, next to the live card. No: nothing moves.
+	if [ -n "$HO_DRY" ]; then echo "RUN horcrux-handover-test $ifn $vlan"; [ "$HO_FAIL" = rehearsal ] && refuse "rehearsal: no-dhcp"
+	else why=$(HT_WAIT=${HT_WAIT:-20} "$LIBEXEC/horcrux-handover-test" "$ifn" $vlan 2>/dev/null) || refuse "rehearsal: ${why:-failed}"; fi
+	gw=$(sed -n 's/^gw=//p' $R/run/hxprobe.last 2>/dev/null)
+	# 2. armed BEFORE anything is touched: a power cut from here on finds the state and puts everything back
+	put moving $(( $(now) + ${HO_MOVE_MAX:-300} )) "moving $nic"   # the net VM's own boot may take minutes: that time is not the owner's window || refuse "cannot write the state file"
+	if [ -x /sbin/rc-service ]; then run rc-service horcrux-handover start; else run systemctl start horcrux-handover; fi
+	log "moving $nic to the network VM (deadline ${n}s, vlan ${vlan:-none})"
+	# 3. the claim list and the net VM's config (admin zone = the owner's way into the host), then the card leaves the host
+	mkdir -p "$(dirname "$LIST")"; echo "$nic" > "$LIST.tmp" && mv "$LIST.tmp" "$LIST"
+	mv -f "$R/etc/horcrux/occlumency/netvm.toml" "$R/etc/horcrux/occlumency/netvm.toml.before" 2>/dev/null
+	run horcrux netvm setup --admin --nic "$nic" ${vlan:+--vlan "$vlan"}
+	if [ -n "$HO_DRY" ]; then echo "RUN vfio-claim $LIST"; else "$LIBEXEC/vfio-claim" "$LIST" >/dev/null 2>&1; fi
+	if [ -z "$HO_DRY" ] && [ "$(basename "$(readlink "$SYS/bus/pci/devices/$nic/driver" 2>/dev/null)")" != vfio-pci ]; then "$0" revert "the card could not be claimed by vfio-pci"; exit 4; fi
+	if [ -x /sbin/rc-service ]; then run rc-service horcrux-netvm restart; else run systemctl restart horcrux-netvm; fi
+	# 4. the network VM must come up (it publishes netvm.json only while the guest answers), else everything goes back NOW
+	up=0; t=0
+	if [ -n "$HO_DRY" ]; then [ "$HO_FAIL" = netvm ] || up=1
+	else while [ $t -lt "${HO_NETVM_WAIT:-150}" ] && [ "$(get state)" = moving ]; do [ -e "$R/run/horcrux/occlumency/netvm.json" ] && { up=1; break; }; sleep 2; t=$((t+2)); done; fi
+	[ "$(get state)" = moving ] || { log "the state changed under the move: stopping"; exit 4; }
+	[ $up = 1 ] || { "$0" revert "the network VM did not start"; exit 4; }
+	# 5. the host's own address on the new path, then the question that matters: does the outside world answer THROUGH the network VM
+	run ip addr add 10.99.1.2/24 dev hxz-admin
+	run ip route replace default via 10.99.1.1 dev hxz-admin
+	ok=0; t=0
+	if [ -n "$HO_DRY" ]; then echo "RUN ping gateway ${gw:-?}"; [ "$HO_FAIL" = path ] || ok=1
+	else while [ $t -lt "${HO_PATH_WAIT:-90}" ] && [ "$(get state)" = moving ]; do
+		if [ -n "$gw" ] && ping -c 2 -W 2 "$gw" >/dev/null 2>&1; then ok=1; break; fi
+		[ -z "$gw" ] && ping -c 2 -W 2 10.99.1.1 >/dev/null 2>&1 && { ok=1; break; }
+		sleep 3; t=$((t+3)); done; fi
+	[ "$(get state)" = moving ] || { log "the state changed under the move: stopping"; exit 4; }
+	[ $ok = 1 ] || { "$0" revert "the new path does not work from the inside"; exit 4; }
+	# 6. it works from the inside: now the owner's window, counted from here
+	put pending $(( $(now) + n )) "moved $nic; confirm from the new path"
+	log "moved: the network VM carries $nic. Confirm from the NEW path within ${n}s: horcrux-handover confirm"
+	;;
 arm)
 	n=${2:-}; case "$n" in ''|*[!0-9]*) echo "arm needs a number of seconds" >&2; exit 2 ;; esac
 	[ "$n" -ge 60 ] || { echo "a deadline under 60 s leaves no time to log in: refused" >&2; exit 2; }
@@ -39,10 +120,14 @@ confirm)
 	[ "$st" = pending ] || { echo "nothing to confirm (state: ${st:-none})" >&2; exit 1; }
 	[ "$(now)" -lt "$(get deadline)" ] || { echo "too late: the deadline passed, the card goes back" >&2; "$0" check; exit 1; }
 	put confirmed 0 "confirmed from the new path"
+	# what the owner confirmed must survive a reboot: the claim at boot (horcrux-occlumency), the supervisor (horcrux-netvm)
+	if [ -x /sbin/rc-update ]; then run rc-update add horcrux-occlumency boot; run rc-update add horcrux-netvm default
+	else run systemctl enable horcrux-occlumency horcrux-netvm; fi
 	;;
 status)
 	case "$st" in
 	pending) echo "pending $(( $(get deadline) - $(now) ))" ;;
+	refused) echo "refused $(get why)" ;;
 	reverted) echo "reverted $(get why)" ;;
 	'') echo none ;;
 	*) echo "$st" ;;
@@ -56,28 +141,44 @@ revert)
 			d=$SYS/bus/pci/devices/$addr
 			[ -e "$d" ] || continue
 			if [ -n "$HO_DRY" ]; then echo "RUN rebind $addr"; continue; fi
-			: > "$d/driver_override" 2>/dev/null
+			# an EMPTY write does not reach the kernel's store method on sysfs (a bare `: >` only truncates): the line feed is what clears the override
+			echo > "$d/driver_override" 2>/dev/null
 			[ -e "$d/driver" ] && echo "$addr" > "$d/driver/unbind" 2>/dev/null
 			echo "$addr" > "$SYS/bus/pci/drivers_probe" 2>/dev/null
 		done < "$LIST"
 		# the claim must not come back at the next boot either
 		[ -n "$HO_DRY" ] && echo "RUN mv devices.list" || mv "$LIST" "$LIST.reverted" 2>/dev/null
 	fi
+	[ -z "$HO_DRY" ] && log "network VM at give-back: $(horcrux netvm status 2>&1 | tr '\n' ' ')"
 	run horcrux netvm stop
-	if [ -x /sbin/rc-service ]; then run rc-service networking restart; run rc-service net.lo restart
+	if [ -x /sbin/rc-update ]; then run rc-update del horcrux-netvm default; else run systemctl disable horcrux-netvm; fi
+	run ip addr flush dev hxz-admin
+	[ -e "$R/etc/horcrux/occlumency/netvm.toml.before" ] && { [ -n "$HO_DRY" ] && echo "RUN restore netvm.toml.before" || { mv -f "$R/etc/horcrux/occlumency/netvm.toml" "$R/etc/horcrux/occlumency/netvm.toml.reverted" 2>/dev/null; mv -f "$R/etc/horcrux/occlumency/netvm.toml.before" "$R/etc/horcrux/occlumency/netvm.toml"; }; }
+	[ -e "$R/etc/horcrux/occlumency/netvm.toml" ] && { [ -n "$HO_DRY" ] && echo "RUN mv netvm.toml" || mv -f "$R/etc/horcrux/occlumency/netvm.toml" "$R/etc/horcrux/occlumency/netvm.toml.reverted"; }
+	if [ -x /sbin/rc-service ]; then
+		# the host's own network services (netifrc net.<if>, NetworkManager, dhcpcd, the generic "networking"): restarted so that the card's address comes back
+		for s in $R/etc/init.d/net.*; do [ -e "$s" ] && [ "${s##*/}" != net.lo ] && { run rc-service -D "${s##*/}" zap; run rc-service -D "${s##*/}" start; }; done   # zap: the service still believes it runs on an interface that went away
+		# -D: only that service, never the ones that depend on it (a restart of dhcpcd must not restart libvirt and the API)
+		for s in networking NetworkManager dhcpcd; do [ -e "$R/etc/init.d/$s" ] && run rc-service -D $s restart; done
 	else run systemctl restart systemd-networkd NetworkManager; fi
 	put reverted 0 "$why"
 	echo "horcrux-handover: the network card is back on the host ($why)" >&2
 	;;
+due) # exit 0 and print the reason when the card has to go back now; changes nothing (the sandboxed systemd watcher only asks this)
+	why=$(due_why); [ -n "$why" ] && { echo "$why"; exit 0; }; exit 1
+	;;
 check)
-	if cmdline | grep -q 'horcrux\.handover=off'; then
-		[ "$st" = reverted ] || "$0" revert "boot menu: no network VM"
-	elif [ "$st" = pending ] && [ "$(now)" -ge "$(get deadline)" ]; then
-		"$0" revert "nobody confirmed before the deadline"
-	fi
+	why=$(due_why); [ -n "$why" ] && "$0" revert "$why"
 	;;
 watch)
-	while [ "$(get state)" = pending ]; do "$0" check; sleep 5; done
+	while case "$(get state)" in pending|moving) true ;; *) false ;; esac; do
+		if why=$("$0" due); then
+			# systemd: the watcher is sandboxed (almost no capabilities); the one that must restart the network is a short root unit of its own
+			if [ -z "$HO_DRY" ] && [ -d /run/systemd/system ]; then systemctl start --no-block horcrux-handover-revert.service; sleep 20
+			else "$0" check; fi
+		fi
+		sleep 5
+	done
 	;;
 *) echo "usage: horcrux-handover arm SECS|confirm|check|revert [why]|watch|status" >&2; exit 2 ;;
 esac
