@@ -146,6 +146,18 @@ wait_api(); login()
 check(main_pid() != before, "horcrux-api came back" + (" by systemd's Restart=on-failure" if INIT == "systemd" else " through the init script"))
 check(traces(s2["id"]) == [] and not alive(q2), f"after the crash nothing of the second disposable domain is left: {traces(s2['id'])}")
 
+# 2b. the system log of this init system names neither disposable domain (systemd: the journal, which also records the units
+# and scopes the init made for the process; OpenRC: the files under /var/log)
+def log_hits(ident):
+    if INIT == "systemd":
+        return sh(f"journalctl --no-pager -b 2>/dev/null | grep -aF -e {ident} | head -5").stdout.strip().splitlines()
+    return sh(f"grep -rlaF -e {ident} /var/log 2>/dev/null").stdout.split()
+
+
+hits = {k: log_hits(k) for k in (s1["id"], s2["id"], s1["name"], s2["name"])}
+hits = {k: v for k, v in hits.items() if v}
+check(hits == {}, f"the {INIT} system log names no disposable domain (id or random name): {hits}")
+
 # 3. the persistent domains still work after all that
 call("POST", f"/domains/{w['id']}/stop")
 time.sleep(1)
