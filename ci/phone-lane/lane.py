@@ -282,6 +282,7 @@ class Phone:
         m = re.search(r"Override density: (\d+)", out)
         d["wm_density_override"] = m.group(1) if m else None
         d["packages3"] = sorted(self.adb("shell", "pm", "list", "packages", "-3").split())
+        d["disabled"] = sorted(self.adb("shell", "pm", "list", "packages", "-d").split())
         d["apps"] = {p: self.snapshot_pkg(p) for p in PKGS}
         d["app"] = d["apps"][PKG]
         d["awake"] = "mWakefulness=Awake" in self.adb("shell", "dumpsys", "power", timeout=60)
@@ -307,15 +308,16 @@ class Phone:
             out[pkg] = sorted(f"{d}/{f}" for f in os.listdir(d) if f.endswith(".apk"))
         return out
 
-    def install(self, apks):
+    def install(self, apks, installer=None):
         """adb install sometimes hangs (the streamed install never ends): cap it and try once more after an adb reconnect."""
         last = ""
         for attempt in (1, 2):
             try:
+                inst = ["-i", installer] if installer else []     # a Play-distributed build checks that Play installed it
                 if len(apks) == 1:
-                    r = self.adb("install", "-r", "-g", "-t", apks[0], timeout=180)
+                    r = self.adb("install", "-r", "-g", "-t", *inst, apks[0], timeout=180)
                 else:
-                    r = self.adb("install-multiple", "-r", "-g", "-t", *apks, timeout=180)
+                    r = self.adb("install-multiple", "-r", "-g", "-t", *inst, *apks, timeout=180)
             except subprocess.TimeoutExpired:
                 r = "timeout"
                 subprocess.run(["adb", "-s", SERIAL, "reconnect"], capture_output=True, timeout=30)
@@ -331,6 +333,9 @@ class Phone:
         if isinstance(store_apks, list) or store_apks is None:
             store_apks = {PKG: store_apks or []}
         apps = snap.get("apps") or {PKG: snap["app"]}
+        for line in self.adb("shell", "pm", "list", "packages", "-d").split():     # a package a scenario disabled (no_play): enabled again
+            if line not in set(snap.get("disabled") or []) and line.startswith("package:"):
+                self.adb("shell", "pm", "enable", "--user", "0", line[8:])
         for pkg in PKGS:
             self.adb("shell", "am", "force-stop", pkg)
             self.adb("uninstall", pkg)
@@ -389,7 +394,7 @@ class Phone:
         """True only when everything we recorded is as found."""
         now_ = self.snapshot()
         diffs = []
-        for k in ("settings", "wm_size_override", "wm_density_override", "packages3", "night", "forward", "reverse"):
+        for k in ("settings", "wm_size_override", "wm_density_override", "packages3", "night", "forward", "reverse", "disabled"):
             if k in before and now_[k] != before[k]:
                 diffs.append(f"{k}: {before[k]} -> {now_[k]}")
         for pkg, a in (before.get("apps") or {PKG: before["app"]}).items():
@@ -469,7 +474,7 @@ def drive(jobfile):
             for p in sc.get("uninstall", [PKG]):
                 phone.adb("uninstall", p)
             for apk in sc["apks"]:
-                phone.install([apk])
+                phone.install([apk], sc.get("installer"))
             phone.adb("shell", "dumpsys", "package", PKG)
             e = dict(os.environ, **base_env, HXA_OUT=f"{out}/{sc['name']}", PL_OUT=f"{out}/{sc['name']}", ANDROID_SERIAL=SERIAL,
                      PL_SRC=job["code_dir"], PL_LANE=HERE, PL_PKG=PKG)

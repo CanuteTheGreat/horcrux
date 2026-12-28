@@ -34,10 +34,10 @@ CFG = app(
     # Play universal APK of the current production vc: same Play signing, so `install -r` over the store app works; the app is
     # uninstalled first anyway so the run starts with no data, no old known hosts and the install-time grants of the lane.
     scenarios_release=[
-        _sc("device-evidence-play", "device-evidence", dict(package=STORE, uninstall=[STORE], fail_rcs=[1])),
-        _sc("copy-paste-play", "copy-paste", dict(package=STORE, uninstall=[STORE], fail_rcs=[1])),
-        _sc("config-import-wildcard-play", "config-import", dict(package=STORE, uninstall=[STORE], fail_rcs=[1]), variant="wildcard"),
-        _sc("config-import-order-play", "config-import", dict(package=STORE, uninstall=[STORE], fail_rcs=[1]), variant="order"),
+        _sc("device-evidence-play", "device-evidence", dict(package=STORE, uninstall=[STORE], fail_rcs=[1], installer="com.android.vending")),
+        _sc("copy-paste-play", "copy-paste", dict(package=STORE, uninstall=[STORE], fail_rcs=[1], installer="com.android.vending")),
+        _sc("config-import-wildcard-play", "config-import", dict(package=STORE, uninstall=[STORE], fail_rcs=[1], installer="com.android.vending"), variant="wildcard"),
+        _sc("config-import-order-play", "config-import", dict(package=STORE, uninstall=[STORE], fail_rcs=[1], installer="com.android.vending"), variant="order"),
     ],
     release_needs_bundle=False,
 )
