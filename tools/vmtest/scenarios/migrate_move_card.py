@@ -110,7 +110,7 @@ def define(args):
             txt = ""
             for _ in range(6):     # the machine may be busy (a nested net VM boots on it): ask again, do not give up on the first banner timeout
               try:
-                txt = H.execute("uptime; ps -eo pid,pcpu,etime,args --sort=-pcpu | head -8; for f in /var/lib/horcrux/migrate/handover.json /var/lib/horcrux/migrate/handover.log /var/lib/horcrux/migrate/handover.out /var/lib/horcrux/migrate/handover.cmds /var/log/mm.log "
+                txt = H.execute("date +%s; cat /proc/uptime; rc-service horcrux-handover status 2>&1; horcrux-handover due; echo due-rc=$?; ps -eo pid,ppid,stat,wchan:20,args | grep -E '[h]orcrux-handover| D ' ; ps -eo pid,pcpu,etime,args --sort=-pcpu | head -8; for f in /var/lib/horcrux/migrate/handover.json /var/lib/horcrux/migrate/handover.log /var/lib/horcrux/migrate/handover.out /var/lib/horcrux/migrate/handover.cmds /var/log/mm.log "
                                 "/var/log/horcrux/netvm-console.log /var/log/horcrux/netvmd.log /etc/horcrux/occlumency/netvm.toml; do echo \"=== $f\"; tail -40 $f 2>&1; done; "
                                 "ls -la /var/log/horcrux /run/horcrux/occlumency; for f in /var/log/horcrux/*netvm* /var/log/horcrux/*qemu*; do echo \"=== $f\"; tail -30 $f; done; horcrux netvm status 2>&1; ip -br a; ip route; rc-status -a 2>/dev/null | head -30; dmesg | tail -30; "
                                 "readlink /sys/bus/pci/devices/" + ctx.get("card", "x") + "/driver; ls /run/horcrux/occlumency", 240)[1]
@@ -164,7 +164,7 @@ def define(args):
             H.succeed("sed -i 's|^CMDLINE=\"\\(.*\\)\"|CMDLINE=\"\\1 intel_iommu=on iommu=force iommu.strict=1\"|' /etc/horcrux/be.conf && horcrux-be grubcfg")
             H.execute("reboot", 10)
             time.sleep(20)
-            H.wait_for_ssh(900)
+            H.wait_until(lambda: "intel_iommu=on" in H.execute("cat /proc/cmdline")[1], 900, 10, "the machine is back with the IOMMU on")
         m.check("iommu-on", H.execute("ls /sys/kernel/iommu_groups | wc -l")[1].strip() != "0", H.succeed("cat /proc/cmdline"))
         init = "openrc" if H.execute("test -x /sbin/openrc-run")[0] == 0 else "systemd"
         m.check("init-system", init == args.get("init", init), init)
