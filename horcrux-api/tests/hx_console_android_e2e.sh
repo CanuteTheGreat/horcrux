@@ -182,6 +182,28 @@ done
 echo "settle: guest idle ${idle:-?}% after $i samples (quiet streak $quiet)"
 "$ADB" exec-out screencap -p > "$OUT/booted.png" 2>/dev/null || true
 echo "ok - Android $API_LEVEL emulator booted ($("$ADB" shell getprop ro.product.model | tr -d '\r'))"
+# The app reaches the node as 10.0.2.2 over the emulator's own network. Run 66045:
+# the emulator booted WITHOUT one (ConnectivityService: "NetReassign [c 1] [a 0]"
+# = no active network; the app's every login ended at once in "error sending
+# request for https://10.0.2.2:8006"), so frames, Files, gamepad, latency and the
+# rest all failed together although the node and the app were fine. Check the
+# one thing they all depend on first, give the emulator's Wi-Fi/data a nudge if
+# it is not there, and name that cause instead of seven product-looking FAILs.
+# (a TCP connect to the node itself, or, where the image has no nc, an ICMP answer)
+net_ok() { "$ADB" shell '(echo | toybox nc -w 3 10.0.2.2 8006 >/dev/null 2>&1 || ping -c 1 -W 3 10.0.2.2 >/dev/null 2>&1) && echo up' 2>/dev/null | grep -q up; }
+for round in 1 2 3 4 5 6; do
+  net_ok && break
+  echo "emulator network: no answer from 10.0.2.2 (try $round/6), toggling Wi-Fi and data"
+  "$ADB" shell 'svc wifi disable; sleep 2; svc wifi enable; svc data enable' >/dev/null 2>&1 || true
+  sleep 8
+done
+if ! net_ok; then
+  echo "FAIL the emulator has no network to the host (10.0.2.2 does not answer): not a fault of the app or the node; every check that needs the node would fail"
+  "$ADB" shell dumpsys connectivity 2>/dev/null | grep -iE "NetworkAgentInfo|Active default|validated|WIFI|state:" | head -20
+  "$ADB" shell ip addr 2>/dev/null | head -20; "$ADB" shell ip route 2>/dev/null | head
+  exit 1
+fi
+echo "ok - the emulator reaches the host (10.0.2.2)"
 "$ADB" install -r -g "$APK" >/dev/null
 echo "ok - app installed"
 
