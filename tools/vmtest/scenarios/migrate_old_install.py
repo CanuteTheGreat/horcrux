@@ -62,7 +62,12 @@ def define(args):
             n.succeed(f"mkdir -p {LOGDIR}; rm -f {LOGDIR}/{name}.rc; (setsid sh -c '{cmd} > {LOGDIR}/{name}.log 2>&1; echo $? > {LOGDIR}/{name}.rc' </dev/null >/dev/null 2>&1 &)")
             n.wait_until(lambda: n.execute(f"test -s {LOGDIR}/{name}.rc", 30)[0] == 0, timeout, 10, name)
             rc = int(n.succeed(f"cat {LOGDIR}/{name}.rc").strip())
-            n.get_file(f"{LOGDIR}/{name}.log", os.path.join(out, f"migrate-{name}.log"))
+            # the .rc is the result; the log is evidence. Something in the update (run 19118: etc-update after the world update) can remove it:
+            # a missing log must not turn a finished step into a harness error, so say so in its place.
+            if n.execute(f"test -f {LOGDIR}/{name}.log", 30)[0] == 0:
+                n.get_file(f"{LOGDIR}/{name}.log", os.path.join(out, f"migrate-{name}.log"))
+            else:
+                open(os.path.join(out, f"migrate-{name}.log"), "w").write(f"(log {LOGDIR}/{name}.log vanished; rc={rc}; dir: {n.execute(f'ls -la {LOGDIR}', 30)[1]})\n")
             return rc, open(os.path.join(out, f"migrate-{name}.log"), errors="replace").read()
 
         def hx(method, path, body=None, ok=True):
