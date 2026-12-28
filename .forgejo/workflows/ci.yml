@@ -176,6 +176,19 @@ jobs:
 
   # Owner rule 2026-10-30: mobile UI follows the device's light/dark setting (cheap static check;
   # rendered light/dark proof: horcrux-mobile/tests/render_theme.py).
+  privilege-ratchet:
+    # horcrux-api is moving off root (docs/HORCRUX-PRIVILEGES.md). Compares the tree with its merge base on origin/main per operation
+    # family: red when this change adds a command call that needs root without saying why in ci/privilege-ratchet.txt. Numbers somebody
+    # else lands first never matter. Its own job: a red here is about privileges, not about leaks.
+    runs-on: linux-any
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Count against the merge base
+        run: python3 -I ci/privilege-ratchet.py
+
   public-leak-guard:
     # Public repo: no owner-identifying hostnames/addresses/presence language in files or in the pushed commit messages.
     # Owner-specific content lives in the private overlay (ctg-private-overlay). See ci/check-public-leaks.py.
@@ -190,8 +203,6 @@ jobs:
         run: sh ci/check-web-listen-units.sh
       - name: Every binary the Test shards run travels in the hx-bins-api artifact
         run: python3 -I ci/check-shard-binaries.py
-      - name: Privilege ratchet (command call sites per privilege family can only go down; ci/privilege-ratchet.json)
-        run: python3 -I ci/privilege-ratchet.py
       - name: No fixed CI time cap that can cut a healthy job (ci/check-job-caps.py) and the job stall guard self-test
         run: |
           python3 ci/check-job-caps.py
@@ -1226,11 +1237,9 @@ jobs:
         # then hostile requests (paths outside the allow list, .., symlinks,
         # foreign VM ids, huge/cut-off/garbage frames, another account) must
         # be refused, and without the helper a start must fail, never run as
-        # root. ci/privilege-ratchet.py fails when the count of command call
-        # sites per family grows.
+        # root.
         run: |
           bash "$GITHUB_WORKSPACE/ci/mem-probe.sh" mark "Unprivileged API"
-          python3 -I ci/privilege-ratchet.py
           bash horcrux-api/tests/unprivileged_api_e2e.sh target/debug/horcrux-api
 
       - name: "Console relay (own unprivileged process, real binary, hostile input)"
