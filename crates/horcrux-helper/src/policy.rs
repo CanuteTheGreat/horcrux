@@ -1,0 +1,254 @@
+//! What the helper may touch: a root-owned allow list.
+//!
+//! `/etc/horcrux/helper/policy.toml` is read when the daemon starts. It must belong to root and be writable by nobody else
+//! (so must its directory); otherwise the daemon refuses to start. The API account cannot change it, and the API's own
+//! configuration is never consulted: a taken-over API cannot widen what it may ask for.
+use serde::Deserialize;
+use std::path::{Path, PathBuf};
+
+pub const DEFAULT_POLICY_FILE: &str = "/etc/horcrux/helper/policy.toml";
+pub const DEFAULT_SOCKET: &str = "/run/horcrux-helper/helper.sock";
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PolicyFile {
+    /// The account horcrux-api runs as. Only this account (and root) may talk to the helper; the socket belongs to its group.
+    pub api_user: String,
+    #[serde(default = "d_socket")]
+    pub socket: PathBuf,
+    /// Where pidfiles and QEMU logs of VMs live.
+    #[serde(default = "d_run_dir")]
+    pub run_dir: PathBuf,
+    /// Directories VM disks and state live in (read-write for a VM's account).
+    #[serde(default = "d_rw_roots")]
+    pub rw_roots: Vec<PathBuf>,
+    /// Directories a VM may read from (ISOs, firmware, kernels), besides `rw_roots`.
+    #[serde(default = "d_ro_roots")]
+    pub ro_roots: Vec<PathBuf>,
+    /// Directories whose Unix sockets the helper may create for QEMU (QMP, serial, guest agent, guest tools).
+    #[serde(default = "d_socket_roots")]
+    pub socket_roots: Vec<PathBuf>,
+    /// Device nodes a VM account may be given. `*` matches within one path component, `**` any number of components.
+    #[serde(default = "d_devices")]
+    pub devices: Vec<String>,
+    #[serde(default = "d_qemu")]
+    pub qemu_binaries: Vec<PathBuf>,
+}
+
+fn d_socket() -> PathBuf {
+    DEFAULT_SOCKET.into()
+}
+fn d_run_dir() -> PathBuf {
+    "/var/run".into()
+}
+fn d_rw_roots() -> Vec<PathBuf> {
+    vec![
+        "/var/lib/horcrux/vms".into(),
+        "/var/lib/horcrux/storage".into(),
+    ]
+}
+fn d_ro_roots() -> Vec<PathBuf> {
+    vec![
+        "/var/lib/horcrux/iso".into(),
+        "/var/lib/horcrux/images".into(),
+        "/usr/share/qemu".into(),
+        "/usr/share/OVMF".into(),
+        "/usr/share/edk2".into(),
+        "/usr/share/AAVMF".into(),
+        "/usr/share/seabios".into(),
+        "/usr/share/horcrux".into(),
+    ]
+}
+fn d_socket_roots() -> Vec<PathBuf> {
+    vec![
+        "/var/lib/horcrux/vms".into(),
+        "/run/horcrux".into(),
+        "/var/run/horcrux".into(),
+    ]
+}
+fn d_devices() -> Vec<String> {
+    [
+        "/dev/kvm",
+        "/dev/vfio/*",
+        "/dev/vhost-vsock",
+        "/dev/zvol/**",
+        "/dev/mapper/*",
+        "/dev/bus/usb/*/*",
+        "/dev/dri/*",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect()
+}
+fn d_qemu() -> Vec<PathBuf> {
+    ["x86_64", "aarch64", "riscv64", "ppc64", "s390x", "i386"]
+        .iter()
+        .map(|a| PathBuf::from(format!("/usr/bin/qemu-system-{a}")))
+        .collect()
+}
+
+/// The checked policy plus the facts about the accounts it names.
+#[derive(Debug, Clone)]
+pub struct Policy {
+    pub socket: PathBuf,
+    pub run_dir: PathBuf,
+    pub rw_roots: Vec<PathBuf>,
+    pub ro_roots: Vec<PathBuf>,
+    pub socket_roots: Vec<PathBuf>,
+    pub devices: Vec<String>,
+    pub qemu_binaries: Vec<PathBuf>,
+    /// uids that may connect (the API account, and root).
+    pub callers: Vec<u32>,
+    /// uid and gid sockets and logs handed to the API belong to.
+    pub api: Option<(u32, u32)>,
+    /// Accounts whose write access to a directory makes a path unsafe (a rename between check and use).
+    pub untrusted: Vec<u32>,
+}
+
+#[derive(Debug)]
+pub struct PolicyError(pub String);
+impl std::fmt::Display for PolicyError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+impl std::error::Error for PolicyError {}
+
+fn secure_file(p: &Path, trusted: u32) -> Result<(), PolicyError> {
+    use std::os::unix::fs::MetadataExt;
+    for q in [p, p.parent().unwrap_or(Path::new("/"))] {
+        let m = std::fs::symlink_metadata(q)
+            .map_err(|e| PolicyError(format!("{}: {e}", q.display())))?;
+        if m.uid() != trusted || m.mode() & 0o022 != 0 {
+            return Err(PolicyError(format!(
+                "{} must belong to uid {trusted} and not be writable by group or others",
+                q.display()
+            )));
+        }
+    }
+    Ok(())
+}
+
+impl Policy {
+    /// Load and check the file. `trusted_uid` is the uid the file must belong to: 0 in production.
+    pub fn load(path: &Path, trusted_uid: u32) -> Result<Policy, PolicyError> {
+        secure_file(path, trusted_uid)?;
+        let text = std::fs::read_to_string(path)
+            .map_err(|e| PolicyError(format!("{}: {e}", path.display())))?;
+        let f: PolicyFile =
+            toml::from_str(&text).map_err(|e| PolicyError(format!("{}: {e}", path.display())))?;
+        let user = nix::unistd::User::from_name(&f.api_user)
+            .map_err(|e| PolicyError(format!("api_user: {e}")))?
+            .ok_or_else(|| PolicyError(format!("api_user {:?} does not exist", f.api_user)))?;
+        let api = (user.uid.as_raw(), user.gid.as_raw());
+        let mut p = Policy::from_file(f);
+        p.callers = vec![api.0, 0];
+        p.untrusted = vec![api.0];
+        p.api = Some(api);
+        // a root-owned allow list that names a missing directory is a typo, not a reason to start without it
+        for r in p.rw_roots.iter().chain(&p.ro_roots).chain(&p.socket_roots) {
+            if !r.is_absolute()
+                || r.components()
+                    .any(|c| matches!(c, std::path::Component::ParentDir))
+            {
+                return Err(PolicyError(format!(
+                    "root {} is not a plain absolute path",
+                    r.display()
+                )));
+            }
+        }
+        Ok(p)
+    }
+
+    fn from_file(f: PolicyFile) -> Policy {
+        Policy {
+            socket: f.socket,
+            run_dir: f.run_dir,
+            rw_roots: f.rw_roots,
+            ro_roots: f.ro_roots,
+            socket_roots: f.socket_roots,
+            devices: f.devices,
+            qemu_binaries: f.qemu_binaries,
+            callers: vec![0],
+            api: None,
+            untrusted: vec![],
+        }
+    }
+
+    /// For the in-process (direct) mode of a root API and for tests: the node's own defaults, no caller check.
+    pub fn builtin() -> Policy {
+        let f: PolicyFile = toml::from_str("api_user = \"root\"").expect("defaults parse");
+        Policy::from_file(f)
+    }
+}
+
+/// `*` within a component, `**` for any number of components.
+pub fn glob_match(pattern: &str, path: &str) -> bool {
+    fn go(p: &[&str], s: &[&str]) -> bool {
+        match (p.first(), s.first()) {
+            (None, None) => true,
+            (Some(&"**"), _) => (1..=s.len()).any(|k| go(&p[1..], &s[k..])),
+            (Some(a), Some(b)) => comp(a, b) && go(&p[1..], &s[1..]),
+            _ => false,
+        }
+    }
+    fn comp(p: &str, s: &str) -> bool {
+        match p.split_once('*') {
+            None => p == s,
+            Some((pre, post)) => {
+                s.len() >= pre.len() + post.len() && s.starts_with(pre) && s.ends_with(post)
+            }
+        }
+    }
+    let p: Vec<&str> = pattern.split('/').collect();
+    let s: Vec<&str> = path.split('/').collect();
+    go(&p, &s)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn globs() {
+        assert!(glob_match("/dev/kvm", "/dev/kvm"));
+        assert!(!glob_match("/dev/kvm", "/dev/kvm2"));
+        assert!(glob_match("/dev/vfio/*", "/dev/vfio/12"));
+        assert!(!glob_match("/dev/vfio/*", "/dev/vfio/12/x"));
+        assert!(!glob_match("/dev/vfio/*", "/dev/vfio"));
+        assert!(glob_match("/dev/zvol/**", "/dev/zvol/tank/hx/vm-1-disk0"));
+        assert!(glob_match("/dev/zvol/**", "/dev/zvol/tank"));
+        assert!(!glob_match("/dev/zvol/**", "/dev/zvol"));
+        assert!(!glob_match("/dev/zvol/**", "/dev/sda"));
+        assert!(glob_match("/dev/bus/usb/*/*", "/dev/bus/usb/001/004"));
+        assert!(!glob_match("/dev/bus/usb/*/*", "/dev/bus/usb/001"));
+    }
+
+    #[test]
+    fn the_policy_file_must_be_root_owned_and_closed() {
+        let d = tempfile::tempdir().unwrap();
+        let me = nix::unistd::geteuid().as_raw();
+        let f = d.path().join("policy.toml");
+        std::fs::write(&f, "api_user = \"root\"\n").unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(d.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(Policy::load(&f, me).is_ok());
+        // wrong owner
+        assert!(Policy::load(&f, me + 1).is_err());
+        // group-writable file
+        std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o664)).unwrap();
+        assert!(Policy::load(&f, me).is_err());
+        std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o644)).unwrap();
+        // world-writable directory
+        std::fs::set_permissions(d.path(), std::fs::Permissions::from_mode(0o777)).unwrap();
+        assert!(Policy::load(&f, me).is_err());
+        std::fs::set_permissions(d.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
+        // unknown key
+        std::fs::write(&f, "api_user = \"root\"\nrun_everything = true\n").unwrap();
+        assert!(Policy::load(&f, me).is_err());
+        // unknown account
+        std::fs::write(&f, "api_user = \"no-such-account-hx\"\n").unwrap();
+        assert!(Policy::load(&f, me).is_err());
+    }
+}

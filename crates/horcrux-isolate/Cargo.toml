@@ -1,0 +1,16 @@
+[package]
+name = "horcrux-isolate"
+description = "Run QEMU as an account of its own: ACL grants, pre-bound sockets, seccomp command line (shared by horcrux-vm and the root helper)"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+
+[dependencies]
+nix = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
