@@ -1,0 +1,223 @@
+//! The gate between the console viewer (the owner's screen) and a domain: what may be copied or moved, decided by the policy engine
+//! (`desktop` party, `horcrux_policy::desktop`), asked of the owner in a dialog the node draws, and written to the policy audit chain.
+//! Installed once at start (`spawn`); a VM that is not a domain is not gated.
+use crate::error::ApiError;
+use crate::middleware::auth::AuthUser;
+use crate::AppState;
+use axum::{
+    extract::{Path, State},
+    Extension, Json,
+};
+use horcrux_policy::audit::AuditLog;
+use horcrux_policy::desktop::{decide, Way};
+use horcrux_policy::paths::Paths;
+use horcrux_policy::{parse, Decision, Policy, ServiceKind};
+use horcrux_vm::console::hxc::frame_guard::{self as fg, AskRequest, Dir, DesktopGate, Kind, Verdict};
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
+use std::time::{Duration, Instant};
+use tokio::sync::oneshot;
+
+/// A question waits this long for an answer, then it is a no.
+const ASK_TTL: Duration = Duration::from_secs(120);
+const MAX_PENDING: usize = 16;
+const MAX_PENDING_PER_VM: usize = 4;
+
+#[derive(Clone)]
+struct Dom {
+    name: String,
+    /// Trust colour name of the signed label (`blue`, `black`, ...). An unverified record counts as red.
+    label: String,
+}
+
+struct Pending {
+    vm_id: String,
+    dir: Dir,
+    kind: Kind,
+    tx: oneshot::Sender<bool>,
+    at: Instant,
+}
+
+pub struct ApiGate {
+    doms: RwLock<HashMap<String, Dom>>,
+    pending: Mutex<HashMap<String, Pending>>,
+    policy_file: PathBuf,
+    audit: AuditLog,
+}
+
+static GATE: OnceLock<Arc<ApiGate>> = OnceLock::new();
+
+fn kind_of(k: Kind) -> ServiceKind {
+    match k {
+        Kind::Clipboard => ServiceKind::Clipboard,
+        Kind::File => ServiceKind::File,
+    }
+}
+
+impl ApiGate {
+    fn new(root: &std::path::Path) -> Self {
+        let p = Paths::under(root);
+        ApiGate {
+            doms: RwLock::new(HashMap::new()),
+            pending: Mutex::new(HashMap::new()),
+            policy_file: p.state.join("active.toml"),
+            audit: AuditLog::new(&p.audit),
+        }
+    }
+
+    /// The active policy; a missing file is the empty policy (everything denied), a file that does not parse too (fail closed).
+    fn policy(&self) -> Policy {
+        let text = std::fs::read_to_string(&self.policy_file).unwrap_or_else(|_| "version = 1\n".into());
+        parse(&text).unwrap_or_default()
+    }
+
+    fn dom(&self, vm_id: &str) -> Option<Dom> {
+        self.doms.read().ok()?.get(vm_id).cloned()
+    }
+
+    fn decision(&self, d: &Dom, dir: Dir, kind: Kind) -> Decision {
+        let way = if dir == Dir::Out { Way::Out } else { Way::In };
+        decide(&self.policy(), &d.name, &d.label, way, kind_of(kind))
+    }
+
+    fn audit(&self, d: &Dom, dir: Dir, kind: Kind, kind_ev: &str, decision: &str, via: &str, detail: &str) {
+        let (from, to) = if dir == Dir::Out { (d.name.as_str(), "desktop") } else { ("desktop", d.name.as_str()) };
+        let _ = self.audit.append(kind_ev, from, to, kind.as_str(), decision, via, detail);
+    }
+
+    pub async fn refresh(&self, state: &AppState) {
+        let store = crate::db::config_store::ConfigStore::new(&state.database);
+        let Ok(list) = crate::domain::list(&store).await else {
+            return; // keep the last snapshot; a database that cannot be read must not turn domains into "not a domain"
+        };
+        let key = crate::domain::key();
+        let mut m = HashMap::new();
+        for d in list {
+            let verified = key.as_ref().is_some_and(|k| k.verify(&d));
+            let label = if verified { d.label.trust.as_str().to_string() } else { "red".to_string() };
+            m.insert(d.vm_id.clone(), Dom { name: d.name.clone(), label });
+        }
+        if let Ok(mut w) = self.doms.write() {
+            *w = m;
+        }
+    }
+
+    fn expire(&self) {
+        let mut p = self.pending.lock().unwrap();
+        let dead: Vec<String> = p.iter().filter(|(_, x)| x.at.elapsed() >= ASK_TTL).map(|(k, _)| k.clone()).collect();
+        for k in dead {
+            if let Some(x) = p.remove(&k) {
+                if let Some(d) = self.dom(&x.vm_id) {
+                    self.audit(&d, x.dir, x.kind, "ask-expired", "deny", "user", "nobody answered");
+                }
+            }
+        }
+    }
+
+    /// The owner's answer. The policy is checked AGAIN: a policy tightened while the question was open wins over a click.
+    pub fn answer(&self, vm_id: &str, id: &str, allow: bool, who: &str) -> Result<&'static str, &'static str> {
+        self.expire();
+        let p = {
+            let mut g = self.pending.lock().unwrap();
+            match g.get(id) {
+                Some(x) if x.vm_id == vm_id => g.remove(id),
+                _ => None,
+            }
+        };
+        let Some(p) = p else { return Err("no such question") };
+        let d = self.dom(&p.vm_id);
+        let still = d.as_ref().map(|d| self.decision(d, p.dir, p.kind));
+        let ok = allow && matches!(still, Some(Decision::Ask | Decision::Allow));
+        if let Some(d) = &d {
+            let via = if allow && !ok { "policy" } else { "user" };
+            self.audit(d, p.dir, p.kind, "ask-answered", if ok { "allow" } else { "deny" }, via, who);
+        }
+        let _ = p.tx.send(ok);
+        Ok(if ok { "allowed" } else { "denied" })
+    }
+
+    pub fn pending_for(&self, vm_id: &str) -> usize {
+        self.pending.lock().unwrap().values().filter(|x| x.vm_id == vm_id).count()
+    }
+}
+
+impl DesktopGate for ApiGate {
+    fn verdict(&self, vm_id: &str, dir: Dir, kind: Kind) -> Option<Verdict> {
+        let d = self.dom(vm_id)?;
+        Some(match self.decision(&d, dir, kind) {
+            Decision::Allow => Verdict::Allow,
+            Decision::Ask => Verdict::Ask,
+            Decision::Deny => Verdict::Deny,
+        })
+    }
+
+    fn ask(&self, a: AskRequest) -> Result<(String, oneshot::Receiver<bool>), String> {
+        self.expire();
+        let d = self.dom(&a.vm_id).ok_or("not a domain")?;
+        let mut g = self.pending.lock().unwrap();
+        if g.len() >= MAX_PENDING || g.values().filter(|x| x.vm_id == a.vm_id).count() >= MAX_PENDING_PER_VM {
+            drop(g);
+            self.audit(&d, a.dir, a.kind, "ask-created", "deny", "rate-limit", "too many open questions");
+            return Err("too many open questions".into());
+        }
+        let id = uuid::Uuid::new_v4().simple().to_string();
+        let (tx, rx) = oneshot::channel();
+        g.insert(id.clone(), Pending { vm_id: a.vm_id.clone(), dir: a.dir, kind: a.kind, tx, at: Instant::now() });
+        drop(g);
+        // the content is never written to the audit log, only its size class
+        self.audit(&d, a.dir, a.kind, "ask-created", "ask", "policy", &a.summary);
+        Ok((id, rx))
+    }
+
+    fn note(&self, vm_id: &str, dir: Dir, kind: Kind, verdict: Verdict, bytes: usize) {
+        if let Some(d) = self.dom(vm_id) {
+            let dec = if verdict == Verdict::Allow { "allow" } else { "deny" };
+            self.audit(&d, dir, kind, "viewer", dec, "policy", &format!("{bytes} bytes"));
+        }
+    }
+}
+
+pub fn gate() -> Option<Arc<ApiGate>> {
+    GATE.get().cloned()
+}
+
+/// Install the gate (always: a host without domains answers "not a domain" for every VM and gates nothing) and keep its domain
+/// snapshot fresh. The page render and ticket path also refresh it, so a domain is known before its first viewer opens.
+pub fn spawn(state: Arc<AppState>) {
+    let g = GATE.get_or_init(|| Arc::new(ApiGate::new(std::path::Path::new("/")))).clone();
+    fg::set_gate(g.clone());
+    tokio::spawn(async move {
+        loop {
+            g.refresh(&state).await;
+            tokio::time::sleep(Duration::from_secs(2)).await;
+        }
+    });
+}
+
+#[derive(serde::Deserialize)]
+pub struct AnswerBody {
+    answer: String,
+}
+
+/// `POST /api/console/:vm_id/hxc/asks/:id` `{"answer":"allow"|"deny"}`: the viewer page of that VM (VM.Console on it) answers.
+pub async fn answer(
+    State(_state): State<Arc<AppState>>,
+    Extension(user): Extension<AuthUser>,
+    Path((vm_id, id)): Path<(String, String)>,
+    Json(b): Json<AnswerBody>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let allow = match b.answer.as_str() {
+        "allow" => true,
+        "deny" => false,
+        _ => return Err(ApiError::BadRequest("answer is \"allow\" or \"deny\"".into())),
+    };
+    if id.len() > 64 || !id.bytes().all(|c| c.is_ascii_hexdigit()) {
+        return Err(ApiError::BadRequest("bad question id".into()));
+    }
+    let g = gate().ok_or_else(|| ApiError::NotFound("no such question".into()))?;
+    match g.answer(&vm_id, &id, allow, &format!("api:{}", user.username)) {
+        Ok(r) => Ok(Json(serde_json::json!({ "result": r }))),
+        Err(e) => Err(ApiError::NotFound(e.into())),
+    }
+}

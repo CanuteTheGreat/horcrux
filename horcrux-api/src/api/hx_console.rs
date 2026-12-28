@@ -372,11 +372,14 @@ pub(super) mod qemu {
         } else {
             None
         };
-        Ok(axum::response::Html(hxc::page::html_with_label(
-            &vm_id,
-            &crate::api::hx_console::session_csrf(&user),
-            label.as_ref(),
-        )))
+        let csrf = crate::api::hx_console::session_csrf(&user);
+        if let Some(g) = crate::api::hx_console_ask::gate() {
+            g.refresh(&state).await; // the gate knows this domain before the first copy
+        }
+        Ok(axum::response::Html(match (label.as_ref(), crate::domain::guard::any()) {
+            (None, true) => hxc::page::html_unlabelled(&vm_id, &csrf),
+            (l, _) => hxc::page::html_with_label(&vm_id, &csrf, l),
+        }))
     }
 
     pub async fn status(

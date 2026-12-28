@@ -289,7 +289,7 @@ check('data-verified="false"' in page and "UNVERIFIED LABEL" in page and "--trus
 call("POST", "/vms", {"id": "plain1", "name": "plain1", "hypervisor": "qemu", "architecture": "x86_64", "cpus": 1, "memory": 128,
                       "disk_size": 1, "status": "stopped", "display": {"protocol": "none", "video": "std", "sound": "none"}, "hardware": {"nets": []}})
 _, plain = call("GET", "/console/plain1/hxc")
-check('id="trust"' not in plain and "TRUST_BAR" not in plain, "a VM that is not a domain gets no trust bar")
+check('class="nodomain"' in plain and "NO DOMAIN LABEL" in plain and "TRUST_BAR" not in plain and "bank" not in plain, "a VM that is not a domain gets a grey bar that says NO DOMAIN LABEL (never a domain colour)")
 call("DELETE", "/vms/plain1")
 st, body = call("POST", f"/domains/{wid}/start", ok=None)
 check(st == 409 and "signature" in json.dumps(body), f"a tampered domain is not started ({st})")

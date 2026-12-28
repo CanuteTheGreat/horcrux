@@ -53,7 +53,28 @@ pub enum Action {
     ClientText(String),
     ClientData(Vec<u8>),
     Event(FileEvent),
+    /// The policy says "ask": the request is held until the owner answers (then `Relay::release`).
+    Wait(Box<Waiting>),
 }
+
+/// A held request and its question.
+#[derive(Debug)]
+pub struct Waiting {
+    pub key: (u8, u32),
+    pub ask: String,
+    pub summary: String,
+    pub preview: String,
+    pub out: bool,
+    pub rx: tokio::sync::oneshot::Receiver<bool>,
+}
+impl PartialEq for Waiting {
+    fn eq(&self, o: &Self) -> bool {
+        self.key == o.key && self.ask == o.ask
+    }
+}
+
+/// At most this many requests wait for an answer at once; more are refused.
+const MAX_HELD: usize = 4;
 
 pub struct Relay {
     allowed: bool,
@@ -63,6 +84,10 @@ pub struct Relay {
     asked: HashMap<u32, String>,
     pub bytes_in: u64,
     pub bytes_out: u64,
+    /// Set for a domain's viewer: every list / download / upload goes through the policy first.
+    gate_vm: Option<String>,
+    held: HashMap<(u8, u32), Value>,
+    granted: std::collections::HashSet<(u8, u32)>,
 }
 
 const DENIED: &str = "moving files needs VM.Console.Files (and files enabled on the node)";
@@ -76,7 +101,100 @@ impl Relay {
             asked: HashMap::new(),
             bytes_in: 0,
             bytes_out: 0,
+            gate_vm: None,
+            held: HashMap::new(),
+            granted: Default::default(),
         }
+    }
+
+    /// Put this relay behind the policy when the VM is a domain (the owner's screen <-> domain rules).
+    pub fn gate_for(&mut self, vm_id: &str) {
+        if super::frame_guard::is_domain(vm_id) {
+            self.gate_vm = Some(vm_id.to_string());
+        }
+    }
+
+    /// Policy check for one request. `None` = go on, `Some(actions)` = handled here (refused or held).
+    fn gate(
+        &mut self,
+        key: (u8, u32),
+        v: &Value,
+        out: bool,
+        summary: String,
+        preview: &str,
+        bytes: usize,
+    ) -> Option<Vec<Action>> {
+        use super::frame_guard::{check, Dir, Gated, Kind};
+        let vm = self.gate_vm.clone()?;
+        if self.granted.remove(&key) {
+            return None;
+        }
+        let refuse = |what: &str| -> Vec<Action> {
+            match key.0 {
+                b'l' => vec![Action::ClientText(
+                    json!({"t": "listing", "req": key.1, "path": "", "error": what}).to_string(),
+                )],
+                _ => vec![Self::status(key.1, what)],
+            }
+        };
+        if self.held.len() >= MAX_HELD {
+            return Some(refuse("too many requests are waiting for your answer"));
+        }
+        match check(
+            &vm,
+            if out { Dir::Out } else { Dir::In },
+            Kind::File,
+            summary.clone(),
+            preview,
+            bytes,
+        ) {
+            Gated::Open => None,
+            Gated::Blocked => Some(refuse("the policy of this domain does not allow this")),
+            Gated::Wait(ask, rx) => {
+                self.held.insert(key, v.clone());
+                let mut acts = vec![];
+                if key.0 != b'l' {
+                    acts.push(Action::ClientText(
+                        json!({"t": "status", "id": key.1, "ask": ask}).to_string(),
+                    ));
+                }
+                acts.push(Action::Wait(Box::new(Waiting {
+                    key,
+                    ask,
+                    summary,
+                    preview: super::frame_guard::clean_preview(preview),
+                    out,
+                    rx,
+                })));
+                Some(acts)
+            }
+        }
+    }
+
+    /// The owner answered a held request: carry it out, or refuse it. A request that is not held (session ended, cancelled) does nothing.
+    pub fn release(&mut self, key: (u8, u32), allow: bool) -> Vec<Action> {
+        let Some(v) = self.held.remove(&key) else {
+            return vec![];
+        };
+        if !allow {
+            return match key.0 {
+                b'l' => vec![Action::ClientText(
+                    json!({"t": "listing", "req": key.1, "path": "", "error": "you said no"})
+                        .to_string(),
+                )],
+                _ => vec![Self::status(key.1, "you said no")],
+            };
+        }
+        self.granted.insert(key);
+        let mut out = vec![];
+        if key.0 == b'p' {
+            out.push(Action::ClientText(
+                json!({"t": "status", "id": key.1, "go": true}).to_string(),
+            ));
+        }
+        out.extend(self.from_client(v.to_string().as_bytes(), false));
+        self.granted.remove(&key);
+        out
     }
 
     fn status(id: u32, error: &str) -> Action {
@@ -138,6 +256,18 @@ impl Relay {
         match v["t"].as_str().unwrap_or("") {
             "list" => {
                 let req = v["req"].as_u64().unwrap_or(0) as u32;
+                if self.allowed {
+                    if let Some(a) = self.gate(
+                        (b'l', req),
+                        &v,
+                        true,
+                        "list the folders of this domain".into(),
+                        &s("path"),
+                        0,
+                    ) {
+                        return a;
+                    }
+                }
                 if !self.allowed {
                     return vec![Action::ClientText(
                         json!({"t": "listing", "req": req, "path": s("path"), "error": DENIED})
@@ -160,7 +290,18 @@ impl Relay {
                 if self.transfers.contains_key(&id) || self.asked.contains_key(&id) {
                     return vec![Self::status(id, "this transfer id is in use")];
                 }
+                let held_key = (if t == "get" { b'g' } else { b'p' }, id);
                 if t == "get" {
+                    if let Some(a) = self.gate(
+                        held_key,
+                        &v,
+                        true,
+                        "download a file from this domain".into(),
+                        &s("path"),
+                        0,
+                    ) {
+                        return a;
+                    }
                     self.asked.insert(id, s("path"));
                     return vec![Action::Guest(Msg::FileGet(gproto::FileGet {
                         id,
@@ -168,6 +309,16 @@ impl Relay {
                     }))];
                 }
                 let size = v["size"].as_u64().unwrap_or(0);
+                if let Some(a) = self.gate(
+                    held_key,
+                    &v,
+                    false,
+                    format!("upload a file into this domain, {size} bytes"),
+                    &s("name"),
+                    size as usize,
+                ) {
+                    return a;
+                }
                 if self.max_bytes > 0 && size > self.max_bytes {
                     return vec![Self::status(
                         id,
@@ -241,7 +392,18 @@ impl Relay {
             Msg::FileOpen(o) => {
                 let print = o.kind == "print" && o.id >= GUEST_ID_BASE;
                 let asked = self.asked.remove(&o.id);
-                if !self.allowed || (!print && asked.is_none()) {
+                // a print job is pushed by the guest, nobody is there to be asked: only an explicit "allow" lets it through
+                let print_blocked = print
+                    && self.gate_vm.as_ref().is_some_and(|vm| {
+                        super::frame_guard::gate().and_then(|g| {
+                            g.verdict(
+                                vm,
+                                super::frame_guard::Dir::Out,
+                                super::frame_guard::Kind::File,
+                            )
+                        }) != Some(super::frame_guard::Verdict::Allow)
+                    });
+                if !self.allowed || print_blocked || (!print && asked.is_none()) {
                     return vec![Action::Guest(Msg::FileCancel(o.id))];
                 }
                 if self.max_bytes > 0 && o.size > self.max_bytes {
