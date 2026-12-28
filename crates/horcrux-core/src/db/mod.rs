@@ -133,10 +133,24 @@ impl Database {
                     .map_err(err)?;
             }
         }
-        sqlx::query("PRAGMA wal_checkpoint(TRUNCATE)")
-            .execute(&self.pool)
-            .await
-            .map_err(err)?;
+        // a reader that is open at that moment makes the checkpoint report `busy` (a row, not an error): try again a few times
+        // so that the log really is empty afterwards
+        let mut busy = 1_i64;
+        for _ in 0..20 {
+            let (b, _log, _done): (i64, i64, i64) =
+                sqlx::query_as("PRAGMA wal_checkpoint(TRUNCATE)")
+                    .fetch_one(&self.pool)
+                    .await
+                    .map_err(err)?;
+            busy = b;
+            if busy == 0 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        if busy != 0 {
+            tracing::warn!("database scrub: the write-ahead log could not be truncated (a reader kept it busy)");
+        }
         Ok(())
     }
 

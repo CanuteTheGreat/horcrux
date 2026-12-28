@@ -69,7 +69,7 @@ impl LoggingConfig {
                 .with_thread_ids(true)
                 .with_ansi(false)
                 .json()
-                .with_writer(non_blocking);
+                .with_writer(move || horcrux_common::redact::Redacting(non_blocking.clone()));
 
             // Initialize with both console and file layers
             tracing_subscriber::registry()
