@@ -42,7 +42,23 @@ impl CorosyncManager {
         cluster_name: &str,
         nodes: &[(Node, u32)],
     ) -> Result<Vec<String>> {
-        let (cfg, plan) = generate_multi_node_config(cluster_name, nodes);
+        Self::write_members_with(
+            path,
+            cluster_name,
+            nodes,
+            super::quorum::QDevice::from_env(),
+        )
+        .await
+    }
+
+    /// `write_members` with an explicit (or no) qdevice, so a test does not read the machine's.
+    async fn write_members_with(
+        path: &str,
+        cluster_name: &str,
+        nodes: &[(Node, u32)],
+        qdevice: Option<super::quorum::QDevice>,
+    ) -> Result<Vec<String>> {
+        let (cfg, plan) = generate_multi_node_config_with(cluster_name, nodes, qdevice);
         tokio::fs::write(path, cfg).await.map_err(|e| {
             horcrux_common::Error::System(format!("Failed to write Corosync config: {}", e))
         })?;
@@ -325,7 +341,7 @@ mod tests {
     #[test]
     fn ten_node_config_enables_tie_breaker_and_lists_all_nodes() {
         let nodes: Vec<(Node, u32)> = (1..=10).map(|i| (node(i), 1)).collect();
-        let (cfg, plan) = generate_multi_node_config("lab", &nodes);
+        let (cfg, plan) = generate_multi_node_config_with("lab", &nodes, None);
         assert_eq!(plan.total_votes, 10);
         assert!(plan.auto_tie_breaker);
         assert_eq!(cfg.matches("ring0_addr:").count(), 10);
@@ -349,7 +365,7 @@ mod tests {
     #[test]
     fn odd_node_config_has_no_tie_breaker() {
         let nodes: Vec<(Node, u32)> = (1..=3).map(|i| (node(i), 1)).collect();
-        let (cfg, plan) = generate_multi_node_config("lab", &nodes);
+        let (cfg, plan) = generate_multi_node_config_with("lab", &nodes, None);
         assert!(!plan.auto_tie_breaker);
         assert!(!cfg.contains("auto_tie_breaker"));
     }
@@ -359,14 +375,14 @@ mod tests {
         let path = std::env::temp_dir().join(format!("hx-corosync-{}.conf", std::process::id()));
         let path = path.to_str().unwrap().to_string();
         let mut nodes: Vec<(Node, u32)> = (1..=4).map(|i| (node(i), 1)).collect();
-        let warns = CorosyncManager::write_members(&path, "lab", &nodes)
+        let warns = CorosyncManager::write_members_with(&path, "lab", &nodes, None)
             .await
             .unwrap();
         let cfg = std::fs::read_to_string(&path).unwrap();
         assert!(cfg.contains("auto_tie_breaker: 1"), "4 voters is even");
         assert!(warns.iter().any(|w| w.contains("even")));
         nodes.pop();
-        CorosyncManager::write_members(&path, "lab", &nodes)
+        CorosyncManager::write_members_with(&path, "lab", &nodes, None)
             .await
             .unwrap();
         let cfg = std::fs::read_to_string(&path).unwrap();
