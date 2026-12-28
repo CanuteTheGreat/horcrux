@@ -440,7 +440,7 @@ jobs:
       # "Permission denied"). Runs 2106/2115 (runner rw-man-03-burst) failed exactly two unit
       # tests that signal their own children (tasks stop, HA fence); rw-man-02/06 pass. Job
       # containers already get the host docker socket, so the profile protects nothing here.
-      options: --memory=7g --memory-swap=7g --cpus=3 --security-opt apparmor=unconfined
+      options: --memory=6g --memory-swap=6g --cpus=3 --security-opt apparmor=unconfined
     needs: [plan]
     if: needs.plan.outputs.dup != 'true' && needs.plan.outputs.rust != 'false' && needs.plan.outputs.tier != 'light'
     timeout-minutes: 170  # runner limit is 3 h; a stalled job is ended by ci/job-stall-guard.sh, not by a clock
@@ -566,7 +566,7 @@ jobs:
       # "Permission denied"). Runs 2106/2115 (runner rw-man-03-burst) failed exactly two unit
       # tests that signal their own children (tasks stop, HA fence); rw-man-02/06 pass. Job
       # containers already get the host docker socket, so the profile protects nothing here.
-      options: --memory=7g --memory-swap=7g --cpus=3 --security-opt apparmor=unconfined
+      options: --memory=6g --memory-swap=6g --cpus=3 --security-opt apparmor=unconfined
     needs: [plan]
     if: needs.plan.outputs.dup != 'true' && needs.plan.outputs.rust != 'false' && needs.plan.outputs.tier != 'light'
     timeout-minutes: 170  # runner limit is 3 h; a stalled job is ended by ci/job-stall-guard.sh, not by a clock
@@ -689,7 +689,7 @@ jobs:
       # "Permission denied"). Runs 2106/2115 (runner rw-man-03-burst) failed exactly two unit
       # tests that signal their own children (tasks stop, HA fence); rw-man-02/06 pass. Job
       # containers already get the host docker socket, so the profile protects nothing here.
-      options: --memory=7g --memory-swap=7g --cpus=3 --security-opt apparmor=unconfined
+      options: --memory=6g --memory-swap=6g --cpus=3 --security-opt apparmor=unconfined
     needs: [plan]
     if: needs.plan.outputs.dup != 'true' && needs.plan.outputs.rust != 'false' && needs.plan.outputs.tier != 'light'
     timeout-minutes: 170  # runner limit is 3 h; a stalled job is ended by ci/job-stall-guard.sh, not by a clock
@@ -835,7 +835,7 @@ jobs:
       # "Permission denied"). Runs 2106/2115 (runner rw-man-03-burst) failed exactly two unit
       # tests that signal their own children (tasks stop, HA fence); rw-man-02/06 pass. Job
       # containers already get the host docker socket, so the profile protects nothing here.
-      options: --memory=7g --memory-swap=7g --cpus=3 --security-opt apparmor=unconfined
+      options: --memory=6g --memory-swap=6g --cpus=3 --security-opt apparmor=unconfined
     needs: [plan, build-api, build-ws]
     if: needs.plan.outputs.dup != 'true' && needs.plan.outputs.rust != 'false' && needs.plan.outputs.tier != 'light'
     timeout-minutes: 170  # runner limit is 3 h; a stalled job is ended by ci/job-stall-guard.sh, not by a clock
@@ -1433,7 +1433,7 @@ jobs:
       # "Permission denied"). Runs 2106/2115 (runner rw-man-03-burst) failed exactly two unit
       # tests that signal their own children (tasks stop, HA fence); rw-man-02/06 pass. Job
       # containers already get the host docker socket, so the profile protects nothing here.
-      options: --memory=7g --memory-swap=7g --cpus=3 --security-opt apparmor=unconfined
+      options: --memory=6g --memory-swap=6g --cpus=3 --security-opt apparmor=unconfined
     needs: [plan]
     if: needs.plan.outputs.dup != 'true' && needs.plan.outputs.rust != 'false' && needs.plan.outputs.tier != 'light'
     timeout-minutes: 170  # runner limit is 3 h; a stalled job is ended by ci/job-stall-guard.sh, not by a clock
