@@ -1,0 +1,118 @@
+name: Frames on a migrated old install (nested KVM)
+
+# The migrated-install scenario of the frames lane (docs/OCCLUMENCY-FRAMES.md), as a lane of its own: a REAL OLD published image is installed on ZFS in
+# a nested VM, guests with data are created through its own API, a `horcrux-api` and a `horcrux` built from THIS tree are put on it the way the
+# package update would deliver them, the guests are migrated (`role migrate start`) and taken back (`role migrate back`). Checked on that machine:
+#   * the console page of an adopted guest carries the owner's label (text and colour) and the frame, and so does the route the NATIVE viewers
+#     read (GET /api/console/<vm>/hxc/frame: trust name, text, name, verified), a guest nobody adopted says NO DOMAIN LABEL on both, and after the
+#     way back both are plain again; before the migration neither has a frame (the update alone does not turn it on);
+#   * the data of every guest is identical throughout.
+# `update=0 cuts=0`: the emerge update and the power cuts are the nightly migrate-old-installs.yml; this lane is about the frame on the migrated machine.
+# Nested KVM, not real hardware.
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'horcrux-api/src/api/hx_console*.rs'
+      - 'crates/horcrux-vm/src/console/hxc/**'
+      - 'crates/horcrux-vm/src/domain/**'
+      - 'crates/horcrux-console-client/src/frame.rs'
+      - 'crates/horcrux-convert/src/migrate/**'
+      - 'tools/vmtest/scenarios/migrate_old_install.py'
+      - '.forgejo/workflows/frames-migrated-install.yml'
+  workflow_dispatch: {}
+
+concurrency:
+  group: "replace:${{ github.workflow }}@${{ github.ref }}"
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  migrated:
+    name: Frame and label on a migrated old install (KVM)
+    runs-on: kvm-x86_64
+    container: catthehacker/ubuntu:act-26.04
+    timeout-minutes: 240
+    env:
+      CARGO_BUILD_JOBS: "4"
+      OUT: /tmp/migrate-out
+      # the oldest published image still in use (the same sha-pinned asset as migrate-old-installs.yml, baseline)
+      OLD_ISO_URL: "https://git.canutethegreat.com/CanuteTheGreat/horcrux/releases/download/upgrade-baseline-20261218/horcrux-gnome-light-openrc-20261218.iso"
+      OLD_ISO_SHA: a949111f8618407a01673f10514cb87f5241dbf7977528baa436c3c80ae162e1
+    steps:
+      - uses: actions/checkout@v4
+      - name: Job stall guard (no output, CPU or file change for 45 min ends the job, naming the last step)
+        run: bash "$GITHUB_WORKSPACE/ci/job-stall-guard.sh" start
+        env:
+          JOB_STALL_MIN: "45"
+      - name: Install Rust toolchain
+        run: bash ci/install-rust.sh
+      - name: Ubuntu mirror failover (build-cache hub)
+        run: |
+          f=$(mktemp); if [ -n '${{ vars.RW_CACHE_PIN }}' ] && [ -n '${{ vars.RW_CACHE_HUB_HTTPS }}' ] && curl -fsS -m 10 -k --pinnedpubkey '${{ vars.RW_CACHE_PIN }}' -o "$f" 'https://${{ vars.RW_CACHE_HUB_HTTPS }}/ci/apt-mirror.sh'; then sh "$f" || true; else echo "rw-apt-mirror: hub script not fetched (unverified), skipped"; fi; rm -f "$f"
+      - name: Host deps
+        run: |
+          export DEBIAN_FRONTEND=noninteractive
+          for i in 1 2 3; do
+            sudo apt-get update -qq || true
+            apt-cache policy qemu-system-x86 | grep -q 'Candidate: [0-9]' && break
+            sleep 15
+          done
+          sudo apt-get install -y -qq --no-install-recommends build-essential clang libvirt-dev libpam0g-dev qemu-system-x86 qemu-utils ovmf python3 curl ca-certificates openssh-client e2fsprogs openssl rsync >/dev/null
+          ls -l /dev/kvm || { echo "::error::no /dev/kvm"; exit 1; }
+      - name: Cache cargo registry
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-cargo-frames-migrated-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-frames-migrated-
+      - name: Build the node and the CLI of this tree
+        run: |
+          cargo build -p horcrux-api --all-features
+          cargo build -p horcrux-cli
+      - name: Fetch the old image
+        run: |
+          curl -fsSL --retry 3 -o /tmp/image.iso "$OLD_ISO_URL"; ls -l /tmp/image.iso
+          echo "$OLD_ISO_SHA  /tmp/image.iso" | sha256sum -c - || { echo "::error::image sha256 mismatch"; exit 1; }
+      - name: Install the old image, put this tree's node on it, migrate, go back
+        run: |
+          cd tools/vmtest
+          python3 -B -u -m vmtest run scenarios/migrate_old_install.py --arg iso=/tmp/image.iso --arg fs=zfs --arg cpus=4 --arg mem=5120 --arg disk=80G \
+            --arg update=0 --arg cuts=0 --arg api=$GITHUB_WORKSPACE/target/debug/horcrux-api --arg bin=$GITHUB_WORKSPACE/target/debug/horcrux --out $OUT/frames
+      - name: Verdict (every check, the frame ones named)
+        if: always()
+        run: |
+          python3 - $OUT/frames/*/result.json <<'PY'
+          import json, sys
+          bad = 0
+          for f in sys.argv[1:]:
+              r = json.load(open(f))
+              steps = r.get("steps", [])
+              for x in steps:
+                  if "frame" in str(x.get("step")) or "label" in str(x.get("step")):
+                      print(("ok   " if x.get("ok") else "FAIL ") + str(x.get("step")))
+              fatal = [x for x in steps if not x.get("ok") and not x.get("advisory")]
+              native = [x for x in steps if str(x.get("step")).startswith("native-") and x.get("ok")]
+              print(f"RESULT: {'pass' if r.get('ok') else 'FAIL'}; native frame checks passed: {len(native)}")
+              if not r.get("ok") or len(native) < 6:
+                  bad = 1
+          sys.exit(bad or (len(sys.argv) < 2))
+          PY
+      - name: Evidence
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@v3
+        with:
+          name: frames-migrated-install
+          retention-days: 7
+          path: ${{ env.OUT }}/frames
+          if-no-files-found: warn
+      - name: Job stall guard report
+        if: always()
+        run: bash "$GITHUB_WORKSPACE/ci/job-stall-guard.sh" report

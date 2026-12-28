@@ -209,6 +209,12 @@ pub struct Args {
     /// Headless: write the last decoded picture to this file (PPM).
     #[arg(long)]
     pub snapshot: Option<String>,
+    /// Headless: write the whole WINDOW as the viewer would draw it (picture inside the frame, label bar, frame strips, the
+    /// node's open question) to this file (PPM); `--window-size WxH`, default 1280x800, UI scale 1.
+    #[arg(long)]
+    pub window_snapshot: Option<String>,
+    #[arg(long, default_value = "1280x800")]
+    pub window_size: String,
     /// Headless: after the trials, stay connected this many seconds,
     /// riding out lost sessions (they are re-established on the guest's
     /// node: cluster failover or migration) and report each resume.

@@ -235,6 +235,11 @@ umount /mnt/sig; rm -f /tmp/sig.raw
             body = r["body"] if isinstance(r["body"], str) else json.dumps(r["body"])
             return r["status"], body
 
+        def frame_of(vm):
+            """what a NATIVE viewer (desktop, Android, iOS) draws for this VM: the node's answer of GET /console/<vm>/hxc/frame"""
+            r = hx("GET", f"/console/{vm}/hxc/frame", ok=False)
+            return r["status"], (r["body"] if isinstance(r["body"], dict) else {})
+
         def bar_of(html):
             """(text, colour) of the host's trust bar in a served console page, or None when the page has no bar"""
             t = re.search(r'id="trust"[^>]*>(.*?)</div>', html, re.S)
@@ -262,6 +267,8 @@ umount /mnt/sig; rm -f /tmp/sig.raw
             n.succeed(f"{stop}; install -m 755 /root/horcrux-api.new /usr/bin/horcrux-api; {start}", timeout=300)
             n.wait_until(lambda: n.http("web", "/api/health")[0] == 200, 300, 3, "api health with the changed package")
             st0, html0 = console_page("web")
+            stf, fr0 = frame_of("web")
+            m.check("native-update-alone-no-frame-on-a-host-without-domains", stf == 200 and fr0.get("mode") == "none", f"status {stf}; {fr0}")
             m.check("update-alone-no-frame-on-a-host-without-domains", st0 == 200 and 'id="trust"' not in html0 and "NO DOMAIN LABEL" not in html0, f"status {st0}; bar={bar_of(html0)}")
             after = collect()
             # the newer API may describe a snapshot with more fields than the old one: the guests, their disks' bytes and files, the rules and
@@ -327,11 +334,19 @@ umount /mnt/sig; rm -f /tmp/sig.raw
                 bar = bar_of(htmlg)
                 m.check(f"adopted-guest-console-has-owner-label-{g}", stg == 200 and bar[0] and all(t in bar[0] for t in txt) and bar[1] == col and 'id="trust-frame"' in htmlg,
                         f"status {stg}; bar={bar}")
+            # the same through the route the native viewers use: trust NAME (the client has the palette), text, name, verified
+            want_native = {"web": ("red", "UNTRUSTED"), "db": ("blue", "WORK"), "tv": ("green", "PERSONAL")}
+            for g, (trust, txt) in want_native.items():
+                stn, fr = frame_of(g)
+                m.check(f"native-adopted-guest-frame-{g}", stn == 200 and fr.get("mode") == "domain" and fr.get("trust") == trust and fr.get("text") == txt and fr.get("verified") is True,
+                        f"status {stn}; {fr}")
             # a guest nobody adopted on a migrated machine is told apart, not silently plain
             hx("POST", "/vms", {"id": "plain", "name": "plain", "hypervisor": "qemu", "architecture": "x86_64", "cpus": 1, "memory": 128, "disk_size": 1, "status": "stopped",
                                "display": {"protocol": "none"}, "hardware": {"nets": []}}, ok=False)
             stp, htmlp = console_page("plain")
             m.check("not-adopted-guest-says-no-domain-label", stp == 200 and "NO DOMAIN LABEL" in htmlp, f"status {stp}")
+            stn, frn = frame_of("plain")
+            m.check("native-not-adopted-guest-says-no-domain-label", stn == 200 and frn.get("mode") == "nodomain", f"status {stn}; {frn}")
             hx("DELETE", "/vms/plain", ok=False)
             stk, _ = (lambda r: (r["status"], r["body"]))(hx("POST", "/console/web/hxc/asks/00", {"answer": "allow"}, ok=False))
             m.check("ask-route-answers-no-to-a-question-nobody-asked", stk in (400, 404), f"status {stk}")
@@ -346,6 +361,8 @@ umount /mnt/sig; rm -f /tmp/sig.raw
         m.check("way-back-data-identical", same(orig["data"], back["data"]), diff_note(orig["data"], back["data"]))
         if apipath:
             stb, htmlb = console_page("db")
+            stn, frn = frame_of("db")
+            m.check("native-way-back-frame-is-plain-again", stn == 200 and frn.get("mode") == "none", f"status {stn}; {frn}")
             m.check("way-back-console-is-plain-again", stb == 200 and 'id="trust"' not in htmlb and "NO DOMAIN LABEL" not in htmlb, f"status {stb}; bar={bar_of(htmlb)}")
         hx("PUT", "/vms/db/config", {"memory": 256})
         base = collect()

@@ -97,6 +97,14 @@ jobs:
       - name: Linux unit tests + clippy (decoder = libavcodec)
         run: |
           HX_REQUIRE_DECODER=1 HX_UI_SHOTS=/tmp/ui-shots cargo test -p horcrux-media -p horcrux-console-client -p horcrux-desktop
+      - name: "Native frame: hostile-guest cases, headless (picture sizes, fake bars, cursors, window sizes, missing record, question box)"
+        run: |
+          # the cases of the native viewer's compositor (horcrux-desktop compose.rs): whatever the guest sends, the label bar and the frame
+          # are the node's; a missing or wrong record shows none of the guest. No window, no display. A lane that finds fewer than 8 cases is red.
+          n=$(cargo test -p horcrux-desktop -- --list 2>/dev/null | grep -c 'compose::tests::hostile_')
+          echo "hostile cases: $n"
+          [ "$n" -ge 8 ] || { echo "::error::fewer than 8 hostile-guest cases of the native viewer ($n)"; exit 1; }
+          cargo test -p horcrux-desktop -- compose::tests::hostile_ askui:: --nocapture
           cargo clippy -p horcrux-media -p horcrux-desktop --all-targets -- -D warnings
 
       - name: Connection window pictures (drawn by the app's own renderer)

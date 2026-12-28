@@ -79,6 +79,36 @@ domain record for an adopted guest (`domain::adopt` does not exist), so until it
 label from the migrate manifest (`/var/lib/horcrux/migrate/manifest.json`, root-only, read-only for the viewer) and draws that; a signed
 record, when there is one, wins. After `migrate back` the label is gone.
 
+## The native viewer (desktop on Linux, macOS and Windows; Android)
+
+The Horcrux Console apps share one client core (`crates/horcrux-console-client`), so the guarantees above exist once and the apps only draw.
+
+| Part | Drawn by | From |
+|---|---|---|
+| Label bar across the top: label **text**, the colour's **name** and the domain name | the client | the node's answer of `GET /api/console/<vm>/hxc/frame`, built from the same signed record as the web page |
+| Frame strips (5 px at scale 1) on the other three edges | the client, painted last | same |
+| The question box (policy `ask`) | the client, between the bar and the picture | the node's `ask` message on the `ctl` channel (only the node writes it) |
+
+* The colour is looked up **by name** in the client's own fixed palette (a test keeps it equal to the node's). The node sends no colour; the guest sends none.
+* The picture is converted only into its own rectangle (inside the strips, below the bar, the client's quality bar and the question box). The bar and
+  the strips are painted afterwards, over everything (Files window, toast, the guest's cursor, which is clipped to the picture). A guest's picture of
+  any size, in the label colour, with a fake bar, a 256x256 cursor at any position, a stream whose planes are shorter than its size says, a window of
+  any size: not one pixel of the bar or the frame changes (`horcrux-desktop` `compose::tests::hostile_*`, headless).
+* A VM that is not a domain, on a host that has domains: grey `NO DOMAIN LABEL`, also in the window title and for screen readers (`Frame::line`).
+* A record that is **missing** (the node did not answer, or answered 401/403/5xx or something this client does not understand) or **wrong**
+  (`verified: false`) hides the picture, says so in red, and nothing that acts on the picture (keys, pointer, wheel, pad, clipboard, files, resize) is
+  sent. A node that does not know the route (older than this feature, so it has no domains either) draws nothing, as before.
+* A window too small to leave room for the frame (a picture area under 64 px) hides the picture too.
+* Questions: the client draws them in its own box (label colour, the sentence built from the host's fields and the label, the guest's text as plain
+  text in its own marked line, control and bidi characters replaced, at most 4 open, 125 s). A click on Allow (or Ctrl+Shift+Y) sends
+  `POST /api/console/<vm>/hxc/asks/<id>`; Enter, Escape, Deny, a timeout, a closed viewer: nothing is delivered. While a question is open the
+  keyboard is the box's, so typing in the guest cannot answer it, and a click that is not on one of the two buttons is not an answer.
+  403 (not the owner of the domain): the box says so and the question stays a no.
+* Headless (CI): `horcrux-console --ask-answer allow|deny|none|deny,allow --window-snapshot FILE` answers questions and writes the window as drawn.
+
+Clipboard and files in the native viewer pass through the very same node gate as the web page's (the gate is in the node's session code, not in
+the page), so a viewer that cannot answer a question (an old client) gets a no after 120 s.
+
 ## What is proven, by which test
 
 `cargo test -p horcrux-vm --features qemu --lib console::hxc` (limits, relay gate, the guest copy path with a fake gate),
@@ -90,6 +120,6 @@ page of a real domain in Chromium with a hostile picture: fake frame, full scree
 and `tools/vmtest/scenarios/migrate_old_install.py --arg api=...` (a published OLD image installed on ZFS, a branch-built `horcrux-api` put
 on it like an update, guests migrated: the adopted guests' console pages carry the owner's label and colour, a non-adopted guest says NO
 DOMAIN LABEL, after the way back the pages are plain; the data of every guest is identical throughout).
-Limits: the migrated-install run used a binary built from the branch as a stand-in for the package (the binhost has no such package yet), without
+Limits of the earlier web run: the migrated-install run used a binary built from the branch as a stand-in for the package (the binhost has no such package yet), without
 the emerge update and without power cuts (`update=0 cuts=0`); the guest's cursor-image and clipboard paths are tested with the page and with a
 fake gate, not with a real guest agent; nothing was run on real hardware or with a native (non-browser) viewer.

@@ -162,7 +162,7 @@ fn headless(
     st: session::Started,
 ) -> Result<Value, String> {
     let mut dec = Decoder::open(&decoder_config(s))?;
-    let keep = args.snapshot.is_some();
+    let keep = args.snapshot.is_some() || args.window_snapshot.is_some();
     let t0 = Instant::now();
     let mut c = Counters::default();
     if args.play_audio {
@@ -438,6 +438,41 @@ fn headless(
         .unwrap_or(Value::Null);
     if let (Some(path), Some((y, u, v, w, h))) = (&args.snapshot, &c.last) {
         std::fs::write(path, ppm(y, u, v, *w, *h)).map_err(|e| format!("{path}: {e}"))?;
+    }
+    if let Some(path) = &args.window_snapshot {
+        let (w, h) = args
+            .window_size
+            .split_once('x')
+            .and_then(|(w, h)| Some((w.parse::<usize>().ok()?, h.parse::<usize>().ok()?)))
+            .filter(|(w, h)| (1..=8192).contains(w) && (1..=8192).contains(h))
+            .ok_or("--window-size wants WIDTHxHEIGHT")?;
+        let mut buf = vec![0u32; w * h];
+        let pic = c.last.as_ref().map(|(y, u, v, pw, ph)| compose::Pic {
+            y,
+            u,
+            v,
+            w: *pw,
+            h: *ph,
+        });
+        compose::compose(
+            &mut buf,
+            w,
+            h,
+            1,
+            &st.frame,
+            pic.as_ref(),
+            &quality::Quality::default(),
+            0,
+            None,
+            &cursor::Cursor::default(),
+            (0, 0),
+            &mut |_, _| {},
+        );
+        let mut out = format!("P6\n{w} {h}\n255\n").into_bytes();
+        for p in buf {
+            out.extend_from_slice(&[(p >> 16) as u8, (p >> 8) as u8, p as u8]);
+        }
+        std::fs::write(path, out).map_err(|e| format!("{path}: {e}"))?;
     }
     let _ = st.to.send(ToSession::Bye);
     // the session ends on its own; give the bye a moment
