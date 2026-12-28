@@ -87,7 +87,7 @@ def geometry(win):
     return sig
 
 
-def settle(win, cb):
+def settle(win, cb, frames=None):
     """call cb once the geometry has not changed for SETTLE_FRAMES frames of the window's own frame clock.
 
     The old probe measured after a fixed 350/600/900 ms. On a loaded runner GTK had not finished the CSS + size allocation by then, so
@@ -99,12 +99,36 @@ def settle(win, cb):
         sig = geometry(win)
         st["same"] = st["same"] + 1 if sig == st["sig"] else 0
         st["sig"] = sig
-        if st["same"] < SETTLE_FRAMES:
+        if st["same"] < (frames or SETTLE_FRAMES):
             return GLib.SOURCE_CONTINUE
         PROGRESS["n"] += 1
         GLib.idle_add(cb)
         return GLib.SOURCE_REMOVE
     win.add_tick_callback(tick)
+
+
+def measure(win, fn, cb, tries=0, prev=None, frames=None):
+    """settle, run fn() (inspect/scenario) and hand its report to cb.
+
+    A report with controls that are too small, outside the screen or a page that needs a scroll bar is NOT taken at face value the first time:
+    GTK can hold an identical geometry for a number of frames while the theme/CSS or an animation is still arriving on a slow host
+    (horcrux ci.yml run 65404: 'Back' measured 50x14 px on a loaded runner, 62614 the same for Shell/Reboot; nothing in the train touched the
+    installer). The page is settled again with twice as many identical frames and measured again. Only a result that is BAD AND IDENTICAL
+    (same geometry, same list of problems) in two settled measurements in a row is reported, so a button that really is too small still fails,
+    after one more look. Frames, not seconds: no time limit, a layout that never settles is stopped by the no-progress watchdog."""
+    frames = frames or SETTLE_FRAMES
+
+    def after():
+        r = fn()
+        bad = (r.get("small") or []) + (r.get("problems") or []) + ([r["wide"]] if r.get("needs_hscroll") else [])
+        sig = geometry(win)
+        if bad and tries < 5 and (prev is None or prev != (sig, bad)):
+            r.setdefault("remeasured", 0)
+            print(f"measure: {r.get('id')} looks wrong ({len(bad)} finding(s), try {tries + 1}), settling again with {frames * 2} frames: {bad[:2]}", file=sys.stderr, flush=True)
+            return measure(win, fn, cb, tries + 1, (sig, bad), frames * 2)
+        r["remeasured"] = tries
+        return cb(r)
+    settle(win, after, frames)
 
 
 def pixel(tex, x, y):
@@ -210,11 +234,16 @@ def scenario(win, name):
         bb = bounds(c, win)
         if bb and (bb[0] < -0.5 or bb[1] < -0.5 or bb[0] + bb[2] > W + 0.5 or bb[1] + bb[3] > H + 0.5):
             r["problems"].append(f"modal card lies outside the screen at {[round(v) for v in bb]}")
-    report["scenarios"].append(r)
+    return r
 
 
 def run_all(app):
     win = app.win
+    if os.environ.get("PROBE_FORCE_SMALL"):
+        # negative control (test_a_really_small_button_still_fails): every button really is tiny, the probe must still say so after its second look
+        tiny = Gtk.CssProvider()
+        tiny.load_from_string("button { min-height: 10px; min-width: 10px; padding: 0; }")
+        Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), tiny, Gtk.STYLE_PROVIDER_PRIORITY_USER)
     n = len(win.pages)
     report["scenarios"] = []
     steps = []
@@ -234,7 +263,7 @@ def run_all(app):
         try:
             if st[0] == "show":
                 win.show_page(st[1])
-                settle(win, lambda i=st[1]: (report["pages"].append(inspect(win, i)), GLib.idle_add(step), False)[2])
+                measure(win, lambda i=st[1]: inspect(win, i), lambda r: (report["pages"].append(r), GLib.idle_add(step), False)[2])
                 return False
             if st[0] == "osk":
                 win.show_page(0)
@@ -264,7 +293,7 @@ def run_all(app):
             traceback.print_exc()
             report.setdefault("errors", []).append(repr(e))
             return True
-        settle(win, lambda nm=nm: (scenario(win, nm), GLib.idle_add(step), False)[2])
+        measure(win, lambda nm=nm: scenario(win, nm), lambda r: (report["scenarios"].append(r), GLib.idle_add(step), False)[2])
         return False
 
     settle(win, lambda: (GLib.idle_add(step), False)[1])

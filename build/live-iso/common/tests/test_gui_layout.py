@@ -118,6 +118,22 @@ class GuiLayout(unittest.TestCase):
                 if not p.get("scenario"):
                     self.assertFalse(p["needs_hscroll"], f"{case} {name}: page needs {p['page_min_w']} px, the pane has {p['viewport_w']} ({p['wide']})")
 
+    def test_a_really_small_button_still_fails(self):
+        """negative control for the second-look logic in gui_probe.measure(): buttons that really are too small are still reported"""
+        saved = os.environ.get("PROBE_FORCE_SMALL")
+        os.environ["PROBE_FORCE_SMALL"] = "1"
+        try:
+            rep = run_case(("1366x768", "auto", "xfce", ""))
+        finally:
+            if saved is None:
+                os.environ.pop("PROBE_FORCE_SMALL", None)
+            else:
+                os.environ["PROBE_FORCE_SMALL"] = saved
+        self.assertNotIn("error", rep, rep.get("error"))
+        small = [p for p in rep["pages"] if p["small"]]
+        self.assertTrue(small, "tiny buttons were not reported as too small")
+        self.assertTrue(all(p.get("remeasured", 0) >= 1 for p in small), "a bad report must be measured a second time before it counts")
+
     def test_no_coming_soon_and_install_type_follows_the_iso(self):
         for case, rep in self.each():
             edition = case[2]
