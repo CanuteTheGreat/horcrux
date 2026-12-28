@@ -9,6 +9,7 @@ license.workspace = true
 horcrux-common = { path = "../../horcrux-common" }
 horcrux-core = { path = "../horcrux-core" }
 horcrux-guest-proto = { path = "../horcrux-guest-proto" }
+horcrux-isolate = { path = "../horcrux-isolate" }
 horcrux-relay = { path = "../horcrux-relay" }
 hyper = { workspace = true }
 hyper-util = { workspace = true }

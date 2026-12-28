@@ -1,0 +1,11 @@
+{
+  "counts": {
+    "containers_nas": 561,
+    "network": 52,
+    "services": 119,
+    "storage": 74,
+    "vm": 82
+  },
+  "schema_version": 1,
+  "total": 888
+}
