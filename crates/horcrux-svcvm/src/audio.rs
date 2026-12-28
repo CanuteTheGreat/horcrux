@@ -34,7 +34,9 @@ pub struct DomainRef {
 
 pub fn load_domains(path: &std::path::Path) -> Result<Vec<DomainRef>, String> {
     match std::fs::read(path) {
-        Ok(b) if b.len() <= 4 << 20 => serde_json::from_slice(&b).map_err(|e| format!("{}: {e}", path.display())),
+        Ok(b) if b.len() <= 4 << 20 => {
+            serde_json::from_slice(&b).map_err(|e| format!("{}: {e}", path.display()))
+        }
         Ok(_) => Err("domains.json too large".into()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(vec![]),
         Err(e) => Err(format!("{}: {e}", path.display())),
@@ -44,7 +46,8 @@ pub fn load_domains(path: &std::path::Path) -> Result<Vec<DomainRef>, String> {
 pub fn valid_domain_id(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= 24
-        && s.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
+        && s.bytes()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
 }
 
 /// The default for a domain the owner made no explicit choice for.
@@ -76,7 +79,13 @@ pub fn set_rule(
     if capture {
         return Err("microphone capture is not available in this version: no capture path exists, so it cannot be allowed".into());
     }
-    st.audio.insert(domain.into(), AudioRule { play, capture: false });
+    st.audio.insert(
+        domain.into(),
+        AudioRule {
+            play,
+            capture: false,
+        },
+    );
     Ok(())
 }
 
@@ -104,7 +113,8 @@ pub fn admit(cid: u32, domains: &[DomainRef], st: &State, active: &BTreeSet<Stri
 
 /// The only accepted header: `{"fmt":"s16le","rate":48000,"ch":2}` (key order and spaces free, nothing else allowed).
 pub fn parse_header(line: &str) -> Result<(), String> {
-    let v: serde_json::Value = serde_json::from_str(line).map_err(|e| format!("bad header: {e}"))?;
+    let v: serde_json::Value =
+        serde_json::from_str(line).map_err(|e| format!("bad header: {e}"))?;
     let o = v.as_object().ok_or("header is not an object")?;
     if o.len() != 3
         || o.get("fmt").and_then(|x| x.as_str()) != Some("s16le")
@@ -135,7 +145,8 @@ impl Budget {
     /// how many of `n` bytes may pass now
     pub fn take(&mut self, now_ms: u64, n: usize) -> usize {
         let cap = (BYTES_PER_SEC * 2) as f64;
-        self.tokens = (self.tokens + now_ms.saturating_sub(self.last_ms) as f64 * cap / 1000.0).min(cap);
+        self.tokens =
+            (self.tokens + now_ms.saturating_sub(self.last_ms) as f64 * cap / 1000.0).min(cap);
         self.last_ms = now_ms;
         let ok = (n as f64).min(self.tokens) as usize;
         self.tokens -= ok as f64;
@@ -195,18 +206,41 @@ mod tests {
 
     fn doms() -> Vec<DomainRef> {
         vec![
-            DomainRef { id: "work1".into(), label: "blue".into(), vsock_cid: Some(1001) },
-            DomainRef { id: "bad1".into(), label: "red".into(), vsock_cid: Some(1002) },
-            DomainRef { id: "vault1".into(), label: "black".into(), vsock_cid: Some(1003) },
-            DomainRef { id: "weird".into(), label: "".into(), vsock_cid: Some(1004) },
-            DomainRef { id: "nocid".into(), label: "green".into(), vsock_cid: None },
+            DomainRef {
+                id: "work1".into(),
+                label: "blue".into(),
+                vsock_cid: Some(1001),
+            },
+            DomainRef {
+                id: "bad1".into(),
+                label: "red".into(),
+                vsock_cid: Some(1002),
+            },
+            DomainRef {
+                id: "vault1".into(),
+                label: "black".into(),
+                vsock_cid: Some(1003),
+            },
+            DomainRef {
+                id: "weird".into(),
+                label: "".into(),
+                vsock_cid: Some(1004),
+            },
+            DomainRef {
+                id: "nocid".into(),
+                label: "green".into(),
+                vsock_cid: None,
+            },
         ]
     }
 
     #[test]
     fn untrusted_and_vault_and_unlabelled_domains_are_muted_by_default() {
         let st = State::default();
-        let p: Vec<(String, bool)> = doms().iter().map(|d| (d.id.clone(), rule_for(&st, d).play)).collect();
+        let p: Vec<(String, bool)> = doms()
+            .iter()
+            .map(|d| (d.id.clone(), rule_for(&st, d).play))
+            .collect();
         assert_eq!(
             p,
             vec![
@@ -225,23 +259,48 @@ mod tests {
         assert!(rule_for(&st, &doms()[1]).play);
         set_rule(&mut st, "work1", false, false, &doms()).unwrap();
         assert!(!rule_for(&st, &doms()[0]).play);
-        assert!(set_rule(&mut st, "work1", true, true, &doms()).unwrap_err().contains("not available"));
+        assert!(set_rule(&mut st, "work1", true, true, &doms())
+            .unwrap_err()
+            .contains("not available"));
         assert!(set_rule(&mut st, "ghost", true, false, &doms()).is_err());
         // even a hand-edited state file cannot switch capture on
-        st.audio.insert("work1".into(), AudioRule { play: true, capture: true });
+        st.audio.insert(
+            "work1".into(),
+            AudioRule {
+                play: true,
+                capture: true,
+            },
+        );
         assert!(!rule_for(&st, &doms()[0]).capture);
     }
     #[test]
     fn identity_is_the_cid_the_host_gave_and_one_stream_per_domain() {
         let st = State::default();
         let mut active = BTreeSet::new();
-        assert_eq!(admit(1001, &doms(), &st, &active), Admit::Accept { domain: "work1".into(), play: true });
-        assert_eq!(admit(1002, &doms(), &st, &active), Admit::Accept { domain: "bad1".into(), play: false });
+        assert_eq!(
+            admit(1001, &doms(), &st, &active),
+            Admit::Accept {
+                domain: "work1".into(),
+                play: true
+            }
+        );
+        assert_eq!(
+            admit(1002, &doms(), &st, &active),
+            Admit::Accept {
+                domain: "bad1".into(),
+                play: false
+            }
+        );
         for cid in [0u32, 2, 10, 11, 12, 999, 5000] {
-            assert!(matches!(admit(cid, &doms(), &st, &active), Admit::Refuse(_)), "{cid}");
+            assert!(
+                matches!(admit(cid, &doms(), &st, &active), Admit::Refuse(_)),
+                "{cid}"
+            );
         }
         active.insert("work1".to_string());
-        assert!(matches!(admit(1001, &doms(), &st, &active), Admit::Refuse(r) if r.contains("one per domain")));
+        assert!(
+            matches!(admit(1001, &doms(), &st, &active), Admit::Refuse(r) if r.contains("one per domain"))
+        );
     }
     #[test]
     fn only_one_stream_format_is_accepted() {
@@ -264,7 +323,14 @@ mod tests {
         let out: Vec<u8> = Vec::new();
         let _ = out;
         let st = relay(Cursor::new(&pcm), None::<Vec<u8>>, || false, || 0);
-        assert_eq!(st, Stats { forwarded: 0, muted_discarded: 100_000, rate_dropped: 0 });
+        assert_eq!(
+            st,
+            Stats {
+                forwarded: 0,
+                muted_discarded: 100_000,
+                rate_dropped: 0
+            }
+        );
     }
     #[test]
     fn an_allowed_domain_is_forwarded_byte_for_byte_within_the_rate_cap() {
@@ -308,6 +374,9 @@ mod tests {
         for bad in ["", "a\"b", "A", "a b", &"x".repeat(25), "a}"] {
             assert!(!valid_domain_id(bad), "{bad}");
         }
-        assert_eq!(vm_header("work1"), r#"{"stream":"work1","fmt":"s16le","rate":48000,"ch":2}"#);
+        assert_eq!(
+            vm_header("work1"),
+            r#"{"stream":"work1","fmt":"s16le","rate":48000,"ch":2}"#
+        );
     }
 }

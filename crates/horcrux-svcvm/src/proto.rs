@@ -24,7 +24,10 @@ pub fn authorize_request(path: &str, ifaces: Option<&[u8]>) -> Result<String, St
         None => format!(r#"{{"op":"authorize","path":"{path}"}}"#),
         Some(i) => format!(
             r#"{{"op":"authorize","path":"{path}","ifaces":[{}]}}"#,
-            i.iter().map(|n| n.to_string()).collect::<Vec<_>>().join(",")
+            i.iter()
+                .map(|n| n.to_string())
+                .collect::<Vec<_>>()
+                .join(",")
         ),
     })
 }
@@ -42,14 +45,17 @@ pub fn valid_path(p: &str) -> bool {
         && b.len() <= 24
         && b[0].is_ascii_digit()
         && p.contains('-')
-        && b.iter().all(|c| c.is_ascii_digit() || *c == b'-' || *c == b'.')
+        && b.iter()
+            .all(|c| c.is_ascii_digit() || *c == b'-' || *c == b'.')
         && !p.starts_with('-')
         && !p.ends_with(['-', '.'])
         && !p.contains("..")
         && p.matches('-').count() == 1
 }
 fn hex4(s: &str) -> bool {
-    s.len() == 4 && s.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
+    s.len() == 4
+        && s.bytes()
+            .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
 }
 /// Free text from the VM (serial, product): printable ASCII only, anything else becomes `_`, cut at `max`. Never contains `@` or `:` (they delimit the key).
 pub fn sanitize(s: &str, max: usize) -> String {
@@ -85,7 +91,11 @@ pub fn parse_list(line: &str, max_devices: usize) -> Result<Vec<Device>, String>
     }
     let mut out: Vec<Device> = Vec::new();
     for d in arr {
-        let s = |k: &str| d.get(k).and_then(|x| x.as_str()).ok_or(format!("missing {k}"));
+        let s = |k: &str| {
+            d.get(k)
+                .and_then(|x| x.as_str())
+                .ok_or(format!("missing {k}"))
+        };
         let path = s("path")?;
         let (vid, pid) = (s("vid")?, s("pid")?);
         if !valid_path(path) || !hex4(vid) || !hex4(pid) {
@@ -102,7 +112,10 @@ pub fn parse_list(line: &str, max_devices: usize) -> Result<Vec<Device>, String>
         }
         let mut ifaces = Vec::new();
         for i in ifs {
-            let t = i.as_array().filter(|t| t.len() == 3).ok_or("bad interface")?;
+            let t = i
+                .as_array()
+                .filter(|t| t.len() == 3)
+                .ok_or("bad interface")?;
             let n = |x: &Value| {
                 x.as_u64()
                     .filter(|n| *n <= 255)
@@ -202,7 +215,9 @@ mod tests {
             authorize_request("1-1", Some(&[0, 2])).unwrap(),
             r#"{"op":"authorize","path":"1-1","ifaces":[0,2]}"#
         );
-        for bad in ["", "1", "1-", "-1", "1-1;rm", "1-1\"", "a-b", "1--1", "1-1.", "1-1-2"] {
+        for bad in [
+            "", "1", "1-", "-1", "1-1;rm", "1-1\"", "a-b", "1--1", "1-1.", "1-1-2",
+        ] {
             assert!(authorize_request(bad, None).is_err(), "{bad}");
             assert!(deauthorize_request(bad).is_err(), "{bad}");
         }

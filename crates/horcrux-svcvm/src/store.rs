@@ -105,7 +105,10 @@ impl Default for State {
 impl State {
     pub fn parse(bytes: &[u8]) -> Result<State, String> {
         let v: serde_json::Value = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
-        let ver = v.get("schema_version").and_then(|x| x.as_u64()).unwrap_or(0);
+        let ver = v
+            .get("schema_version")
+            .and_then(|x| x.as_u64())
+            .unwrap_or(0);
         if ver > SCHEMA_VERSION as u64 {
             return Err(format!(
                 "state file has schema_version {ver}, this version knows {SCHEMA_VERSION}: not touching it (update the package)"
@@ -192,14 +195,21 @@ impl Store {
     pub fn audit(&self, who: &str, what: &str, detail: serde_json::Value) {
         let _ = std::fs::create_dir_all(&self.dir);
         let p = self.audit_path();
-        if std::fs::metadata(&p).map(|m| m.len() > 4 << 20).unwrap_or(false) {
+        if std::fs::metadata(&p)
+            .map(|m| m.len() > 4 << 20)
+            .unwrap_or(false)
+        {
             let _ = std::fs::rename(&p, self.dir.join("audit.jsonl.1"));
         }
         let at = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_secs())
             .unwrap_or(0);
-        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&p) {
+        if let Ok(mut f) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&p)
+        {
             let _ = writeln!(
                 f,
                 "{}",

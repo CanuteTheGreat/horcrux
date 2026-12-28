@@ -369,11 +369,9 @@ pub fn approve(
     domains: &[String],
     now: u64,
 ) -> Result<String, String> {
-    let p = st
-        .pending
-        .get(id)
-        .cloned()
-        .ok_or("no such prompt (it may have timed out: the device is denied until it is plugged in again)")?;
+    let p = st.pending.get(id).cloned().ok_or(
+        "no such prompt (it may have timed out: the device is denied until it is plugged in again)",
+    )?;
     let classes = p.device.classes();
     let first_seen = st.known.get(&p.key).map_or(now, |k| k.first_seen);
     let known = |verdict| Known {
@@ -387,7 +385,10 @@ pub fn approve(
     match p.kind {
         PendingKind::NewInput | PendingKind::ClassChanged if !classes.contains(&Class::Storage) => {
             if domain.is_some() {
-                return Err("a keyboard or pointer is never handed to a domain: it types into the console".into());
+                return Err(
+                    "a keyboard or pointer is never handed to a domain: it types into the console"
+                        .into(),
+                );
             }
             let k = known(Verdict::Approved);
             st.known.insert(p.key.clone(), k);
@@ -722,7 +723,13 @@ mod tests {
                 ..
             }
         ));
-        for (class, what) in [(1u8, "audio"), (0x0e, "video"), (0xe0, "wireless"), (0xff, "other"), (7, "other")] {
+        for (class, what) in [
+            (1u8, "audio"),
+            (0x0e, "video"),
+            (0xe0, "wireless"),
+            (0xff, "other"),
+            (7, "other"),
+        ] {
             let mut d = kbd("Z", "1-6");
             d.ifaces = vec![Iface {
                 class,
@@ -761,6 +768,10 @@ mod tests {
         ev(&mut st, &mut rt, &kbd("A", "1-1"));
         drop_absent(&mut st, &mut rt, &BTreeSet::new());
         assert!(st.pending.is_empty() && rt.attached.is_empty());
-        assert_eq!(st.grants.len(), 1, "the grant is the owner's decision and stays");
+        assert_eq!(
+            st.grants.len(),
+            1,
+            "the grant is the owner's decision and stays"
+        );
     }
 }

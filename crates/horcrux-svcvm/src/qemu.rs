@@ -147,11 +147,28 @@ mod tests {
     fn no_disk_no_network_no_display_no_input() {
         for k in [Kind::Usb, Kind::Audio] {
             let s = args(k, &vm("0000:00:04.0"), &p()).join(" ");
-            for bad in ["-drive", "-hda", "-cdrom", "-netdev", "virtio-net", "-vnc", "-spice", "-monitor", "-daemonize", "-audiodev"] {
+            for bad in [
+                "-drive",
+                "-hda",
+                "-cdrom",
+                "-netdev",
+                "virtio-net",
+                "-vnc",
+                "-spice",
+                "-monitor",
+                "-daemonize",
+                "-audiodev",
+            ] {
                 assert!(!s.contains(bad), "{k:?} has {bad}");
             }
-            assert!(!s.split(' ').any(|t| t == "-usb"), "no USB bus of its own either");
-            assert!(s.contains("-serial file:"), "serial is output-only to a file");
+            assert!(
+                !s.split(' ').any(|t| t == "-usb"),
+                "no USB bus of its own either"
+            );
+            assert!(
+                s.contains("-serial file:"),
+                "serial is output-only to a file"
+            );
         }
     }
     #[test]
@@ -168,7 +185,11 @@ mod tests {
         for k in [Kind::Usb, Kind::Audio] {
             let a = args(k, &vm("0000:00:04.0"), &p());
             let needs = horcrux_vm::vm::isolation::scan(&a);
-            let real: Vec<_> = needs.blockers.iter().filter(|b| !b.contains("has no IOMMU group")).collect();
+            let real: Vec<_> = needs
+                .blockers
+                .iter()
+                .filter(|b| !b.contains("has no IOMMU group"))
+                .collect();
             assert!(real.is_empty(), "{k:?}: {:?}", needs.blockers);
             assert!(needs.taps.is_empty(), "a service VM has no tap");
         }

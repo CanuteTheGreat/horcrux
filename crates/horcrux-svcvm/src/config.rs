@@ -155,9 +155,11 @@ impl Config {
                 return Err(format!("[{name}] mem_mb 64..4096 and cpus 1..4"));
             }
             if v.append.contains(',')
-                || v.append
-                    .split_whitespace()
-                    .any(|w| ["init=", "root=", "console="].iter().any(|p| w.starts_with(p)))
+                || v.append.split_whitespace().any(|w| {
+                    ["init=", "root=", "console="]
+                        .iter()
+                        .any(|p| w.starts_with(p))
+                })
             {
                 return Err(format!(
                     "[{name}] append: no commas, no init=, root= or console="
@@ -177,7 +179,9 @@ impl Config {
             .iter()
             .find(|d| self.audio.devices.contains(d))
         {
-            return Err(format!("{d} is listed for both the USB VM and the audio VM"));
+            return Err(format!(
+                "{d} is listed for both the USB VM and the audio VM"
+            ));
         }
         if !(1..=64).contains(&self.usb.max_devices)
             || !(5..=3600).contains(&self.usb.prompt_timeout_secs)

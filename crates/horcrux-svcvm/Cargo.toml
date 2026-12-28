@@ -22,3 +22,8 @@ supervisor = ["dep:horcrux-vm", "horcrux-netvm/supervisor"]
 
 [dev-dependencies]
 tempfile = { workspace = true }
+
+[[bin]]
+name = "horcrux-svcvmd"
+path = "src/bin/horcrux-svcvmd.rs"
+required-features = ["supervisor"]

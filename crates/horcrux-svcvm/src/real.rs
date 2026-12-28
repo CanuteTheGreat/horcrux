@@ -1,0 +1,663 @@
+//! The daemon (`horcrux svcvm run`): supervises the USB VM and the audio VM with the net VM crate's restart state machine, polls the USB VM's device
+//! list and applies the owner's policy, and relays the domains' sound to the audio VM. Feature `supervisor` (pulls in horcrux-vm).
+//!
+//! Fail closed: a VM that is down has no devices and no sound; nothing falls back to the host. A hostile VM can only make its own answers useless:
+//! every answer is capped and validated (`proto`), and the host never takes a name, path or decision from it.
+
+use crate::audio::{self, Admit};
+use crate::config::*;
+use crate::proto;
+use crate::qemu::{args, Kind, Paths};
+use crate::store::{PendingKind, Store};
+use crate::usb::{self, Action, Runtime};
+use horcrux_netvm::config::Netvm;
+use horcrux_netvm::status::{self, Status};
+use horcrux_netvm::supervisor::{Backend, Cmd, Loop};
+use horcrux_netvm::vsock::{
+    set_timeouts, vsock_connect, vsock_request, vsock_request_cap, VsockListener,
+};
+use std::collections::{BTreeMap, BTreeSet};
+use std::io::{Read, Write};
+use std::os::fd::AsRawFd;
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+pub const SUPERVISOR_PID: &str = "svcvmd.pid";
+static CMD: [AtomicU32; 2] = [AtomicU32::new(0), AtomicU32::new(0)];
+static EXIT: AtomicBool = AtomicBool::new(false);
+extern "C" fn on_sig(sig: libc::c_int) {
+    let v = match sig {
+        libc::SIGUSR1 => 1,
+        libc::SIGUSR2 => 2,
+        _ => 3,
+    };
+    if v == 3 {
+        EXIT.store(true, Ordering::SeqCst);
+    }
+    for c in &CMD {
+        c.store(v, Ordering::SeqCst);
+    }
+}
+pub fn install_signal_handlers() {
+    // SAFETY: the handler only stores into atomics
+    unsafe {
+        for s in [libc::SIGUSR1, libc::SIGUSR2, libc::SIGTERM, libc::SIGINT] {
+            libc::signal(
+                s,
+                on_sig as extern "C" fn(libc::c_int) as libc::sighandler_t,
+            );
+        }
+    }
+}
+
+fn now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+pub struct Real {
+    pub kind: Kind,
+    pub vm: Vm,
+    pub paths: Paths,
+    isolated: Option<bool>,
+    logged_state: String,
+}
+
+impl Real {
+    pub fn new(kind: Kind, vm: Vm, paths: Paths) -> Real {
+        Real {
+            kind,
+            vm,
+            paths,
+            isolated: None,
+            logged_state: String::new(),
+        }
+    }
+    fn idx(&self) -> usize {
+        match self.kind {
+            Kind::Usb => 0,
+            Kind::Audio => 1,
+        }
+    }
+    fn pid_from_file(&self) -> Option<u32> {
+        std::fs::read_to_string(self.paths.pidfile(self.kind))
+            .ok()?
+            .trim()
+            .parse()
+            .ok()
+    }
+    fn is_ours(&self, pid: u32) -> bool {
+        std::fs::read(format!("/proc/{pid}/cmdline"))
+            .map(|c| String::from_utf8_lossy(&c).contains(self.kind.process()))
+            .unwrap_or(false)
+    }
+    fn up_marker(&self) -> std::path::PathBuf {
+        self.paths.run.join(format!("{}.up", self.kind.name()))
+    }
+}
+
+impl Backend for Real {
+    fn now(&mut self) -> u64 {
+        now()
+    }
+    fn sleep_ms(&mut self, ms: u64) {
+        std::thread::sleep(Duration::from_millis(ms));
+    }
+    fn prepare_network(&mut self) -> Result<(), String> {
+        Ok(()) // a service VM has no network device
+    }
+    fn adopt(&mut self) -> Option<u32> {
+        let pid = self.pid_from_file()?;
+        (Path::new(&format!("/proc/{pid}")).exists() && self.is_ours(pid)).then_some(pid)
+    }
+    fn start(&mut self) -> Result<u32, String> {
+        use horcrux_vm::vm::{isolation, scope};
+        let vm = self.vm.clone();
+        for f in [&vm.kernel, &vm.initrd] {
+            if !f.is_file() {
+                return Err(format!(
+                    "{} does not exist (the {} image is not installed)",
+                    f.display(),
+                    self.kind.name()
+                ));
+            }
+        }
+        for dev in &vm.devices {
+            let drv = std::fs::read_link(format!("/sys/bus/pci/devices/{dev}/driver"))
+                .ok()
+                .and_then(|p| p.file_name().map(|s| s.to_string_lossy().into_owned()));
+            if drv.as_deref() != Some("vfio-pci") {
+                return Err(format!(
+                    "{dev} is bound to {drv:?}, not vfio-pci (the M1 claim has not run)"
+                ));
+            }
+        }
+        std::fs::create_dir_all(&self.paths.run).map_err(|e| e.to_string())?;
+        std::fs::create_dir_all(&self.paths.log).map_err(|e| e.to_string())?;
+        let _ = std::fs::remove_file(self.paths.pidfile(self.kind));
+        let argv = args(self.kind, &vm, &self.paths);
+        let vm_id = self.kind.process().to_string();
+        let prepared = isolation::prepare(&vm_id, &argv);
+        let binary =
+            std::env::var("HORCRUX_QEMU_BIN").unwrap_or_else(|_| "qemu-system-x86_64".into());
+        let log = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(self.paths.qemu_log(self.kind))
+            .map_err(|e| e.to_string())?;
+        let mut keep_open = None;
+        let mut cmd = match prepared {
+            Ok(prep) => {
+                self.isolated = Some(true);
+                let mut c =
+                    isolation::command(&binary, &prep, |p| scope::command(&vm_id, "qemu", p));
+                isolation::pass(&mut c, &prep);
+                keep_open = Some(prep);
+                c
+            }
+            Err(reason) => {
+                self.isolated = Some(false);
+                if !vm.allow_unisolated {
+                    return Err(format!("cannot start the {} unprivileged ({reason}) and allow_unisolated is off: not starting it", self.kind.name()));
+                }
+                let mut c = scope::command(&vm_id, "qemu", &binary);
+                let mut a = argv.clone();
+                a.push("-daemonize".into());
+                c.args(a);
+                c
+            }
+        };
+        cmd.stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::from(log));
+        let st = cmd
+            .as_std_mut()
+            .status()
+            .map_err(|e| format!("cannot run the launcher: {e}"))?;
+        drop(keep_open);
+        if !st.success() {
+            return Err(format!("launcher exited with {st}"));
+        }
+        for _ in 0..100 {
+            if let Some(pid) = self.pid_from_file() {
+                if Path::new(&format!("/proc/{pid}")).exists() {
+                    return Ok(pid);
+                }
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        let tail = std::fs::read_to_string(self.paths.qemu_log(self.kind)).unwrap_or_default();
+        Err(format!(
+            "QEMU did not start: {}",
+            tail.lines().last().unwrap_or("no output")
+        ))
+    }
+    fn alive(&mut self, pid: u32) -> bool {
+        // SAFETY: signal 0 only probes
+        (unsafe { libc::kill(pid as i32, 0) } == 0) && self.is_ours(pid)
+    }
+    fn exit_reason(&mut self, _pid: u32) -> String {
+        let tail = std::fs::read_to_string(self.paths.qemu_log(self.kind)).unwrap_or_default();
+        let last = tail
+            .lines()
+            .rev()
+            .find(|l| {
+                let t = l.trim();
+                !t.is_empty()
+                    && !t.contains("warning:")
+                    && !t.starts_with("Please use")
+                    && !t.contains("Cannot reset device")
+            })
+            .unwrap_or("no message: the guest crashed, rebooted or powered off");
+        format!(
+            "QEMU exited: {}",
+            last.chars().take(160).collect::<String>()
+        )
+    }
+    fn ping(&mut self) -> bool {
+        let (port, line) = match self.kind {
+            Kind::Usb => (PORT_USB_AGENT, proto::ping_request()),
+            Kind::Audio => (PORT_AUDIO_PING, proto::ping_request()),
+        };
+        vsock_request(self.kind.cid(), port, &line, Duration::from_secs(2))
+            .map(|a| a.contains("\"ok\":true") || a.contains("\"ok\": true"))
+            .unwrap_or(false)
+    }
+    fn kill(&mut self, pid: u32) {
+        if self.is_ours(pid) {
+            // SAFETY: the pid is our own QEMU (checked just above)
+            unsafe { libc::kill(pid as i32, libc::SIGKILL) };
+        }
+        let _ = std::fs::remove_file(self.paths.pidfile(self.kind));
+    }
+    fn remove_ports(&mut self) {
+        horcrux_vm::vm::isolation::release(self.kind.process());
+    }
+    fn isolate_domain_ports(&mut self) {}
+    fn publish_up(&mut self, up: bool) {
+        if up {
+            let _ = status::write_atomic(
+                &self.up_marker(),
+                format!("{}\n", self.kind.cid()).as_bytes(),
+            );
+        } else {
+            let _ = std::fs::remove_file(self.up_marker());
+        }
+    }
+    fn publish(&mut self, s: &Status) {
+        let line = serde_json::to_string(&s.state).unwrap_or_default();
+        if line != self.logged_state {
+            eprintln!("horcrux-svcvmd: {} state {line}", self.kind.name());
+            self.logged_state = line;
+        }
+        if let Ok(j) = serde_json::to_vec(s) {
+            let _ = status::write_atomic(&self.paths.status(self.kind), &j);
+        }
+    }
+    fn command(&mut self) -> Cmd {
+        match CMD[self.idx()].swap(0, Ordering::SeqCst) {
+            1 => Cmd::Restart,
+            2 => Cmd::Stop,
+            3 => Cmd::Exit,
+            _ => Cmd::None,
+        }
+    }
+    fn isolated(&mut self) -> Option<bool> {
+        self.isolated
+    }
+}
+
+/// The supervisor loop reads these four fields of the net VM's config type; the rest is the net VM's own business.
+fn loop_cfg(v: &Vm) -> Netvm {
+    Netvm {
+        restart: v.restart.clone(),
+        hang_secs: v.hang_secs,
+        boot_secs: v.boot_secs,
+        zones: vec![],
+        ..Netvm::default()
+    }
+}
+
+// ---------------------------------------------------------------- USB
+
+#[derive(Default)]
+struct UsbRun {
+    rt: Runtime,
+    /// port path -> (device key, interfaces authorized): what the USB VM has been told to bind
+    authorized: BTreeMap<String, (String, Option<Vec<u8>>)>,
+    last: BTreeMap<String, String>,
+    bad_reports: u32,
+}
+
+fn device_json(d: &usb::Device, dec: &usb::Decision) -> serde_json::Value {
+    let (action, target, pending) = match &dec.action {
+        Action::Allow { target, .. } => (
+            "allow",
+            serde_json::to_value(target).unwrap_or_default(),
+            None,
+        ),
+        Action::Hold { pending } => ("hold", serde_json::Value::Null, Some(pending.clone())),
+        Action::Deny => ("deny", serde_json::Value::Null, None),
+    };
+    serde_json::json!({
+        "path": d.path, "key": d.key(), "vid": d.vid, "pid": d.pid, "serial": d.serial, "product": d.product,
+        "classes": d.classes().iter().map(|c| c.as_str()).collect::<Vec<_>>(),
+        "decision": action, "target": target, "pending": pending, "reason": dec.reason, "flags": dec.flags,
+    })
+}
+
+/// One poll of the USB VM. Returns the number of devices seen, or the reason the report was dropped.
+fn usb_poll(
+    cfg: &Usb2,
+    store: &Store,
+    run: &mut UsbRun,
+    domains: &[String],
+) -> Result<usize, String> {
+    let line = vsock_request_cap(
+        USBVM_CID,
+        PORT_USB_AGENT,
+        &proto::list_request(),
+        proto::MAX_LINE,
+        Duration::from_secs(3),
+    )
+    .map_err(|e| format!("no answer: {e}"))?;
+    let devices = proto::parse_list(&line, cfg.max_devices)?;
+    let present: BTreeSet<String> = devices.iter().map(|d| d.key()).collect();
+    let _lock = store.lock().map_err(|e| e.to_string())?;
+    let mut st = store.load()?;
+    let before = serde_json::to_vec(&st).unwrap_or_default();
+    let t = now();
+    for p in usb::expire(&mut st, &mut run.rt, t) {
+        store.audit(
+            "svcvmd",
+            "prompt-timeout-denied",
+            serde_json::json!({"key": p.key, "kind": p.kind}),
+        );
+    }
+    usb::drop_absent(&mut st, &mut run.rt, &present);
+    let _ = domains;
+    let mut rows = vec![];
+    let mut want: BTreeMap<String, (String, Option<Vec<u8>>)> = BTreeMap::new();
+    for d in &devices {
+        let dec = usb::evaluate(&mut st, &mut run.rt, d, t, cfg.prompt_timeout_secs);
+        if let Action::Allow { ifaces, .. } = &dec.action {
+            want.insert(d.path.clone(), (d.key(), ifaces.clone()));
+        }
+        let tag = format!("{:?}", dec.action);
+        if run.last.get(&d.key()) != Some(&tag) {
+            store.audit("svcvmd", "decision", serde_json::json!({"key": d.key(), "classes": d.classes(), "decision": tag, "reason": dec.reason, "flags": dec.flags}));
+            run.last.insert(d.key(), tag);
+        }
+        rows.push(device_json(d, &dec));
+    }
+    run.last.retain(|k, _| present.contains(k));
+    // revoke what is no longer allowed or no longer there, then authorize what is newly allowed
+    let stale: Vec<String> = run
+        .authorized
+        .keys()
+        .filter(|p| want.get(*p) != run.authorized.get(*p))
+        .cloned()
+        .collect();
+    for p in stale {
+        if let Ok(req) = proto::deauthorize_request(&p) {
+            let _ = vsock_request(USBVM_CID, PORT_USB_AGENT, &req, Duration::from_secs(3));
+        }
+        let k = run.authorized.remove(&p);
+        store.audit(
+            "svcvmd",
+            "deauthorize",
+            serde_json::json!({"path": p, "key": k.map(|x| x.0)}),
+        );
+    }
+    for (p, w) in &want {
+        if run.authorized.contains_key(p) {
+            continue;
+        }
+        let req = proto::authorize_request(p, w.1.as_deref())?;
+        let ok = vsock_request(USBVM_CID, PORT_USB_AGENT, &req, Duration::from_secs(3))
+            .map(|a| proto::ack_ok(&a))
+            .unwrap_or(false);
+        if ok {
+            run.authorized.insert(p.clone(), w.clone());
+            store.audit(
+                "svcvmd",
+                "authorize",
+                serde_json::json!({"path": p, "key": w.0, "ifaces": w.1}),
+            );
+        }
+    }
+    if serde_json::to_vec(&st).unwrap_or_default() != before {
+        store.save(&st)?;
+    }
+    let pend: Vec<_> = st.pending.values().map(|p| serde_json::json!({"id": p.id, "key": p.key, "kind": p.kind, "flags": p.flags, "since": p.since, "expires": p.expires, "product": p.device.product, "classes": p.device.classes()})).collect();
+    let doc = serde_json::json!({"vm_up": true, "at": t, "devices": rows, "pending": pend, "bad_reports": run.bad_reports,
+        "delivery": "authorized inside the USB VM only: the data path from the USB VM to a domain or the console is not built in this version"});
+    let _ = status::write_atomic(
+        &Path::new(status::RUN_DIR).join("usb-devices.json"),
+        doc.to_string().as_bytes(),
+    );
+    let _ = PendingKind::Storage;
+    Ok(devices.len())
+}
+
+/// the fields of the USB config the poller needs
+pub struct Usb2 {
+    pub max_devices: usize,
+    pub prompt_timeout_secs: u64,
+}
+
+fn usb_thread(cfg: Usb2, store: Store) {
+    let mut run = UsbRun::default();
+    let marker = Path::new(status::RUN_DIR).join("usbvm.up");
+    let doms = Path::new(status::RUN_DIR).join("domains.json");
+    while !EXIT.load(Ordering::SeqCst) {
+        std::thread::sleep(Duration::from_millis(1000));
+        if !marker.exists() {
+            // fail closed: the USB VM is down, so nothing is authorized anywhere
+            if !run.authorized.is_empty() || run.rt.attached.len() + run.last.len() > 0 {
+                run = UsbRun::default();
+                let doc = serde_json::json!({"vm_up": false, "at": now(), "devices": [], "pending": [], "bad_reports": 0});
+                let _ = status::write_atomic(
+                    &Path::new(status::RUN_DIR).join("usb-devices.json"),
+                    doc.to_string().as_bytes(),
+                );
+            }
+            continue;
+        }
+        let domains: Vec<String> = audio::load_domains(&doms)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|d| d.id)
+            .collect();
+        match usb_poll(&cfg, &store, &mut run, &domains) {
+            Ok(_) => {}
+            Err(e) => {
+                run.bad_reports += 1;
+                if run.bad_reports <= 3 || run.bad_reports % 60 == 0 {
+                    eprintln!(
+                        "horcrux-svcvmd: USB report ignored ({}x): {e}",
+                        run.bad_reports
+                    );
+                }
+                // a report that does not parse changes nothing: what was authorized stays as decided, nothing new is authorized
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------- audio
+
+type Streams = Arc<Mutex<BTreeMap<String, serde_json::Value>>>;
+
+fn publish_streams(s: &Streams) {
+    if let Ok(m) = s.lock() {
+        let _ = status::write_atomic(
+            &Path::new(status::RUN_DIR).join("audio-streams.json"),
+            serde_json::json!({"at": now(), "streams": *m})
+                .to_string()
+                .as_bytes(),
+        );
+    }
+}
+
+fn read_line(f: &mut std::fs::File, max: usize) -> Option<String> {
+    let mut out = Vec::new();
+    let mut b = [0u8; 1];
+    while out.len() < max {
+        match f.read(&mut b) {
+            Ok(1) if b[0] == b'\n' => return String::from_utf8(out).ok(),
+            Ok(1) => out.push(b[0]),
+            _ => return None,
+        }
+    }
+    None
+}
+
+fn audio_conn(mut conn: std::fs::File, cid: u32, store: Store, streams: Streams) {
+    let domains =
+        audio::load_domains(&Path::new(status::RUN_DIR).join("domains.json")).unwrap_or_default();
+    let st = match store.load() {
+        Ok(s) => s,
+        Err(_) => return,
+    };
+    let active: BTreeSet<String> = streams
+        .lock()
+        .map(|m| m.keys().cloned().collect())
+        .unwrap_or_default();
+    let (domain, play) = match audio::admit(cid, &domains, &st, &active) {
+        Admit::Accept { domain, play } => (domain, play),
+        Admit::Refuse(why) => {
+            eprintln!("horcrux-svcvmd: audio stream from CID {cid} refused: {why}");
+            return;
+        }
+    };
+    let Some(hdr) = read_line(&mut conn, audio::HEADER_MAX) else {
+        return;
+    };
+    if audio::parse_header(&hdr).is_err() {
+        store.audit(
+            "svcvmd",
+            "audio-refused",
+            serde_json::json!({"domain": domain, "why": "bad header"}),
+        );
+        return;
+    }
+    // register (one per domain); a race with a second connection loses here
+    {
+        let Ok(mut m) = streams.lock() else { return };
+        if m.contains_key(&domain) {
+            return;
+        }
+        m.insert(domain.clone(), serde_json::json!({"cid": cid, "since": now(), "play": play, "forwarded": 0, "muted_discarded": 0}));
+    }
+    publish_streams(&streams);
+    set_timeouts(conn.as_raw_fd(), Duration::from_secs(30));
+    let sink = if play {
+        match vsock_connect(AUDIOVM_CID, PORT_AUDIO_AGENT, Duration::from_secs(3)) {
+            Ok(mut s) => {
+                if s.write_all(format!("{}\n", audio::vm_header(&domain)).as_bytes())
+                    .is_ok()
+                {
+                    Some(s)
+                } else {
+                    None
+                }
+            }
+            // audio VM down: the domain's stream ends, nothing else plays instead
+            Err(_) => None,
+        }
+    } else {
+        None
+    };
+    if play && sink.is_none() {
+        store.audit(
+            "svcvmd",
+            "audio-refused",
+            serde_json::json!({"domain": domain, "why": "audio VM not reachable"}),
+        );
+        if let Ok(mut m) = streams.lock() {
+            m.remove(&domain);
+        }
+        publish_streams(&streams);
+        return;
+    }
+    let (dom2, store2) = (domain.clone(), store.clone());
+    let mut checked = (std::time::Instant::now(), true);
+    let doms_path = Path::new(status::RUN_DIR).join("domains.json");
+    let play_now = move || {
+        if checked.0.elapsed() > Duration::from_millis(500) {
+            let d = audio::load_domains(&doms_path).unwrap_or_default();
+            checked = (
+                std::time::Instant::now(),
+                match (store2.load(), d.iter().find(|x| x.id == dom2)) {
+                    (Ok(s), Some(r)) => audio::rule_for(&s, r).play,
+                    _ => false,
+                },
+            );
+        }
+        checked.1
+    };
+    let t0 = std::time::Instant::now();
+    let stats = audio::relay(conn, sink, play_now, move || {
+        t0.elapsed().as_millis() as u64
+    });
+    store.audit(
+        "svcvmd",
+        "audio-stream-ended",
+        serde_json::json!({"domain": domain, "forwarded": stats.forwarded, "muted_discarded": stats.muted_discarded, "rate_dropped": stats.rate_dropped, "played": play}),
+    );
+    if let Ok(mut m) = streams.lock() {
+        m.remove(&domain);
+    }
+    publish_streams(&streams);
+}
+
+fn audio_thread(store: Store) {
+    let streams: Streams = Arc::new(Mutex::new(BTreeMap::new()));
+    let l = match VsockListener::bind(PORT_AUDIO_PLAY) {
+        Ok(l) => l,
+        Err(e) => {
+            eprintln!("horcrux-svcvmd: cannot listen on vsock {PORT_AUDIO_PLAY}: {e}");
+            return;
+        }
+    };
+    // capture: reserved and refused. The listener exists only so a domain gets an immediate close instead of a hang.
+    std::thread::spawn(|| {
+        if let Ok(c) = VsockListener::bind(PORT_AUDIO_CAPTURE) {
+            loop {
+                let _ = c.accept(Duration::from_secs(1)); // accepted and dropped: refused
+            }
+        }
+    });
+    let live = Arc::new(AtomicU32::new(0));
+    publish_streams(&streams);
+    while !EXIT.load(Ordering::SeqCst) {
+        let Ok((conn, cid)) = l.accept(Duration::from_secs(5)) else {
+            continue;
+        };
+        if live.load(Ordering::SeqCst) >= 32 {
+            continue; // too many at once: dropped
+        }
+        live.fetch_add(1, Ordering::SeqCst);
+        let (s, st, lv) = (store.clone(), streams.clone(), live.clone());
+        std::thread::spawn(move || {
+            audio_conn(conn, cid, s, st);
+            lv.fetch_sub(1, Ordering::SeqCst);
+        });
+    }
+}
+
+/// `horcrux svcvm run`. Returns when told to exit; the VMs keep running (adopted at the next start).
+pub fn run(cfg_path: &str) -> Result<(), String> {
+    let Some(cfg) = Config::load(cfg_path)? else {
+        return Err(format!("{cfg_path} does not exist: no USB or audio VM is configured on this host, nothing to do"));
+    };
+    if !cfg.any_enabled() {
+        return Err("neither usb nor audio is enabled: nothing to do".into());
+    }
+    install_signal_handlers();
+    let _ = std::fs::create_dir_all(status::RUN_DIR);
+    let _ = std::fs::write(
+        Path::new(status::RUN_DIR).join(SUPERVISOR_PID),
+        std::process::id().to_string(),
+    );
+    let store = Store::system();
+    let mut loops: Vec<Loop<Real>> = Vec::new();
+    if cfg.usb.enabled {
+        loops.push(Loop::new(
+            Real::new(Kind::Usb, cfg.usb.clone(), Paths::system()),
+            loop_cfg(&cfg.usb),
+        ));
+        let (u2, s2) = (
+            Usb2 {
+                max_devices: cfg.usb.max_devices,
+                prompt_timeout_secs: cfg.usb.prompt_timeout_secs,
+            },
+            store.clone(),
+        );
+        std::thread::spawn(move || usb_thread(u2, s2));
+    }
+    if cfg.audio.enabled {
+        loops.push(Loop::new(
+            Real::new(Kind::Audio, cfg.audio.clone(), Paths::system()),
+            loop_cfg(&cfg.audio),
+        ));
+        let s2 = store.clone();
+        std::thread::spawn(move || audio_thread(s2));
+    }
+    let mut running = true;
+    while running {
+        for l in loops.iter_mut() {
+            if !l.tick() {
+                running = false;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    let _ = std::fs::remove_file(Path::new(status::RUN_DIR).join(SUPERVISOR_PID));
+    Ok(())
+}
