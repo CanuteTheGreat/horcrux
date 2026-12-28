@@ -30,10 +30,17 @@ pub(super) async fn run(prog: &str, args: &[&str]) -> Result<String> {
         .await
         .map_err(|e| Error::System(format!("{prog}: {e}")))?;
     if !out.status.success() {
+        // qemu-img compare says what differs on stdout (and exits 1), so a failure shows both
+        let mut why = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        let so = String::from_utf8_lossy(&out.stdout);
+        if !so.trim().is_empty() {
+            why = format!("{why} {}", so.trim());
+        }
         return Err(Error::System(format!(
-            "{prog} {}: {}",
+            "{prog} {} (exit {}): {}",
             args.join(" "),
-            String::from_utf8_lossy(&out.stderr).trim()
+            out.status.code().unwrap_or(-1),
+            why.trim()
         )));
     }
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())

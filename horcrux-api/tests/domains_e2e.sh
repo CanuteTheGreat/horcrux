@@ -24,7 +24,7 @@ cleanup() {
 trap cleanup EXIT
 mkdir -p "$ZP" 2>/dev/null || docker run --rm -v /var/tmp:/vt "$IMAGE" mkdir -p "/vt/$NAME-zp"
 docker run -d --name "$NAME" --memory 3g --shm-size 256m --privileged -v "$ZP:$ZP" \
-  -e HX_ZFS_REPEAT="${HX_ZFS_REPEAT:-1}" -e HX_ZFS_LOAD="${HX_ZFS_LOAD:-0}" -e HX_ZPOOL="$POOL" -e HX_ZIMG="$ZP/pool.img" -e HX_REQUIRE_ZFS="${HX_REQUIRE_ZFS:-0}" "$IMAGE" sleep 3000 >/dev/null
+  -e HX_ZFS_REPEAT="${HX_ZFS_REPEAT:-1}" -e HX_ZFS_LOAD="${HX_ZFS_LOAD:-0}" -e HX_ZPOOL="$POOL" -e HX_ZIMG="$ZP/pool.img" -e HX_REQUIRE_ZFS="${HX_REQUIRE_ZFS:-0}" -e HX_SKIP_BASE="${HX_SKIP_BASE:-}" "$IMAGE" sleep 3000 >/dev/null
 hx_sibling_apt_prep "$NAME"
 docker cp "$BIN" "$NAME":/usr/local/bin/horcrux-api
 docker cp "$(dirname "$0")/domains_e2e.py" "$NAME":/tmp/domains_e2e.py
@@ -81,5 +81,5 @@ EOS
 bash /tmp/iso/start-api.sh
 # soak helper (HX_ZFS_REPEAT / HX_ZFS_LOAD): busy loops and disk writes beside the test, to make a slow udev / slow ZFS visible
 for i in $(seq 1 ${HX_ZFS_LOAD:-0}); do (while :; do :; done) >/dev/null 2>&1 & (while :; do dd if=/dev/zero of=/tmp/iso/load.$i bs=1M count=64 conv=fsync 2>/dev/null; done) >/dev/null 2>&1 & done
-python3 /tmp/domains_e2e.py && python3 /tmp/domains_crypt_e2e.py || { echo "---- api.log"; tail -80 /tmp/iso/api.log; for f in /var/run/horcrux-vm-*.qemu.log; do echo "---- $f"; tail -20 "$f"; done; exit 1; }
+{ [ -n "${HX_SKIP_BASE:-}" ] || python3 /tmp/domains_e2e.py; } && python3 /tmp/domains_crypt_e2e.py || { echo "---- api.log"; tail -80 /tmp/iso/api.log; for f in /var/run/horcrux-vm-*.qemu.log; do echo "---- $f"; tail -20 "$f"; done; exit 1; }
 '

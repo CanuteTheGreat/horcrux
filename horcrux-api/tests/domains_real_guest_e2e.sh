@@ -17,6 +17,12 @@ NAME="horcrux-dom-real-${HX_RUN_TAG:-$$}"
 POOL="hxe2e$(printf '%s' "$NAME" | sha256sum | cut -c1-8)"
 ZP="/var/tmp/$NAME-zp"
 cleanup() {
+  if [ -n "${HX_EVIDENCE:-}" ]; then
+    mkdir -p "$HX_EVIDENCE"
+    docker cp "$NAME":/tmp/iso/real-guest-proof.json "$HX_EVIDENCE/" >/dev/null 2>&1 || true
+    docker cp "$NAME":/tmp/iso/screens "$HX_EVIDENCE/" >/dev/null 2>&1 || true
+    docker exec "$NAME" bash -c "journalctl --no-pager 2>/dev/null | head -0; true" >/dev/null 2>&1 || true
+  fi
   docker exec "$NAME" bash -c "zpool destroy -f $POOL 2>/dev/null; rm -rf $ZP/*; true" >/dev/null 2>&1 || true
   docker rm -f "$NAME" >/dev/null 2>&1 || true
   docker run --rm -v /var/tmp:/vt "$IMAGE" rmdir "/vt/$NAME-zp" >/dev/null 2>&1 || true
@@ -80,5 +86,5 @@ for i in \$(seq 1 60); do curl -skf https://127.0.0.1:8006/api/health >/dev/null
 echo "API did not start"; tail -50 /tmp/iso/api.log; exit 1
 EOS
 bash /tmp/iso/start-api.sh
-TPL_SERVER_V1=/tpl/server-v1.qcow2 TPL_SERVER_V2=/tpl/server-v2.qcow2 TPL_DESKTOP_V1=/tpl/desktop-v1.qcow2 TPL_DESKTOP_V2=/tpl/desktop-v2.qcow2 HX_KINDS="${HX_KINDS:-server,desktop,zfs}" HX_PROOF=/tmp/iso/real-guest-proof.json python3 /opt/t/domains_real_guest_e2e.py || { echo "---- api.log"; tail -80 /tmp/iso/api.log; for f in /var/run/horcrux-vm-*.qemu.log; do echo "---- $f"; tail -20 "$f"; done; exit 1; }
+TPL_SERVER_V1=/tpl/server-v1.qcow2 TPL_SERVER_V2=/tpl/server-v2.qcow2 TPL_DESKTOP_V1=/tpl/desktop-v1.qcow2 TPL_DESKTOP_V2=/tpl/desktop-v2.qcow2 HX_KINDS="${HX_KINDS:-server,desktop,zfs}" HX_PROOF=/tmp/iso/real-guest-proof.json HX_SCREENSHOTS=/tmp/iso/screens python3 /opt/t/domains_real_guest_e2e.py || { echo "---- api.log"; tail -80 /tmp/iso/api.log; for f in /var/run/horcrux-vm-*.qemu.log; do echo "---- $f"; tail -20 "$f"; done; exit 1; }
 '
