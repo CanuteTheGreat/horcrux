@@ -5,6 +5,8 @@ members = [
     "crates/horcrux-backup",
     "crates/horcrux-container",
     "crates/horcrux-vm",
+    "crates/horcrux-isolate",
+    "crates/horcrux-helper",
     "crates/horcrux-cluster",
     "crates/horcrux-auth",
     "crates/horcrux-storage",

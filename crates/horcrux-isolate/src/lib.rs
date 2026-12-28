@@ -87,8 +87,25 @@ fn which(bin: &str) -> Option<PathBuf> {
     })
 }
 
+static SIDECAR_ROOT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+/// The node's sidecar directory (horcrux-vm's `sidecar::set_root` forwards it here once at startup).
+pub fn set_sidecar_root(dir: PathBuf) {
+    let _ = SIDECAR_ROOT.set(dir);
+}
+
+fn sidecar_root() -> PathBuf {
+    if let Some(r) = SIDECAR_ROOT.get() {
+        return r.clone();
+    }
+    if let Some(r) = std::env::var_os("HORCRUX_VM_SIDECARS").filter(|v| !v.is_empty()) {
+        return PathBuf::from(r);
+    }
+    PathBuf::from("/var/lib/horcrux/vms/sidecars")
+}
+
 fn state_dir() -> PathBuf {
-    super::sidecar::root().join(".isolation")
+    sidecar_root().join(".isolation")
 }
 
 // ---------------------------------------------------------------------
@@ -96,7 +113,15 @@ fn state_dir() -> PathBuf {
 // ---------------------------------------------------------------------
 
 fn safe_name(s: &str) -> String {
-    super::scope::safe(s)
+    s.chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect()
 }
 
 fn fnv(s: &str) -> u64 {
@@ -723,6 +748,81 @@ fn forget_in(dir: &Path, vm_id: &str) {
     let _ = std::fs::remove_file(me);
 }
 
+/// What the ledger of a VM says (written by `prepare`, read at stop).
+#[derive(Debug, Clone)]
+pub struct Ledger {
+    pub uid: u32,
+    pub grants: Vec<Grant>,
+    pub sockets: Vec<PathBuf>,
+}
+
+pub fn ledger(vm_id: &str) -> Option<Ledger> {
+    let s = std::fs::read_to_string(ledger_path(vm_id)).ok()?;
+    let v: serde_json::Value = serde_json::from_str(&s).ok()?;
+    let uid = v["uid"].as_u64()? as u32;
+    let grants = v["grants"]
+        .as_array()?
+        .iter()
+        .filter_map(|g| {
+            Some(Grant {
+                path: PathBuf::from(g["path"].as_str()?),
+                perm: g["perm"].as_str()?.to_string(),
+            })
+        })
+        .collect();
+    let sockets = v["sockets"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(|x| x.as_str().map(PathBuf::from))
+                .collect()
+        })
+        .unwrap_or_default();
+    Some(Ledger {
+        uid,
+        grants,
+        sockets,
+    })
+}
+
+/// Ids of every VM with a ledger (running isolated VMs), and what they may write: another VM's files are never handed out.
+pub fn rw_paths_of_other_vms(vm_id: &str) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let Ok(rd) = std::fs::read_dir(state_dir().join("grants")) else {
+        return out;
+    };
+    let me = format!("{}.json", safe_name(vm_id));
+    for e in rd.flatten() {
+        if e.file_name().to_string_lossy() == me {
+            continue;
+        }
+        if let Ok(s) = std::fs::read_to_string(e.path()) {
+            if let Ok(v) = serde_json::from_str::<serde_json::Value>(&s) {
+                for g in v["grants"].as_array().into_iter().flatten() {
+                    if g["perm"].as_str().is_some_and(|p| p.contains('w')) {
+                        if let Some(p) = g["path"].as_str() {
+                            out.push(PathBuf::from(p));
+                        }
+                    }
+                }
+                for p in v["sockets"].as_array().into_iter().flatten() {
+                    if let Some(p) = p.as_str() {
+                        out.push(PathBuf::from(p));
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The account reserved for `vm_id`, if one exists (never creates one).
+pub fn existing_account(vm_id: &str) -> Option<Account> {
+    let s = std::fs::read_to_string(state_dir().join("by-vm").join(safe_name(vm_id))).ok()?;
+    let uid = s.trim().parse::<u32>().ok()?;
+    Some(Account { uid, gid: uid })
+}
+
 /// Remove every ACL entry a VM's account was given. Idempotent.
 pub fn release(vm_id: &str) {
     let p = ledger_path(vm_id);
@@ -983,6 +1083,16 @@ esac; done; exit $rc"#,
 /// Grant, bind and rewrite for one start. `Err(reason)` = run as root.
 /// Anything done before the failure is undone.
 pub fn prepare(vm_id: &str, args: &[String]) -> Result<Prepared, String> {
+    prepare_as(vm_id, args, None)
+}
+
+/// [`prepare`], and the sockets it binds are handed to `socket_owner` (uid, gid): the root helper binds them for QEMU but the
+/// unprivileged API has to talk to them (QMP, serial, guest agent).
+pub fn prepare_as(
+    vm_id: &str,
+    args: &[String],
+    socket_owner: Option<(u32, u32)>,
+) -> Result<Prepared, String> {
     if !enabled() {
         return Err("isolation is switched off on this node".into());
     }
@@ -998,7 +1108,7 @@ pub fn prepare(vm_id: &str, args: &[String]) -> Result<Prepared, String> {
     let acct = account_for(vm_id).map_err(|e| format!("no account for the VM: {e}"))?;
     // A crashed earlier run may have left entries: start from nothing.
     release(vm_id);
-    let r = prepare_inner(vm_id, args, needs, acct);
+    let r = prepare_inner(vm_id, args, needs, acct, socket_owner);
     if r.is_err() {
         release(vm_id);
     }
@@ -1010,6 +1120,7 @@ fn prepare_inner(
     args: &[String],
     needs: Needs,
     acct: Account,
+    socket_owner: Option<(u32, u32)>,
 ) -> Result<Prepared, String> {
     // 1. files QEMU writes but we make: empty, then granted
     for p in &needs.precreate {
@@ -1123,6 +1234,10 @@ fn prepare_inner(
         let l = UnixListener::bind(&b.path)
             .map_err(|e| format!("cannot bind {}: {e}", b.path.display()))?;
         let _ = std::fs::set_permissions(&b.path, std::fs::Permissions::from_mode(0o600));
+        if let Some((u, g)) = socket_owner {
+            std::os::unix::fs::chown(&b.path, Some(u), Some(g))
+                .map_err(|e| format!("cannot hand {} to the API: {e}", b.path.display()))?;
+        }
         let fd = FD_BASE + k as i32;
         let raw = l.into_raw_fd();
         // SAFETY: `raw` was just taken out of the listener and is owned here.
@@ -1171,6 +1286,27 @@ pub fn rewrite_socket_arg(arg: &str, path: &Path, fd: i32) -> String {
     arg.replacen(&format!("path={escaped}"), &format!("fd={fd}"), 1)
 }
 
+/// The argv that starts QEMU for a prepared VM: new session, memory-lock limit, then the unprivileged account.
+pub fn launch_argv(binary: &str, prep: &Prepared) -> Vec<String> {
+    let mut v: Vec<String> = vec!["setsid".into(), "-f".into()];
+    if let Some(b) = prep.memlock_bytes {
+        v.extend(["prlimit".into(), format!("--memlock={b}"), "--".into()]);
+    }
+    v.extend([
+        "setpriv".into(),
+        format!("--reuid={}", prep.account.uid),
+        format!("--regid={}", prep.account.gid),
+        "--clear-groups".into(),
+        "--no-new-privs".into(),
+        "--inh-caps=-all".into(),
+        "--bounding-set=-all".into(),
+        "--".into(),
+        binary.into(),
+    ]);
+    v.extend(prep.args.iter().cloned());
+    v
+}
+
 /// The command that starts QEMU for a prepared VM: new session, memory-lock
 /// limit, then the unprivileged account.
 pub fn command(
@@ -1178,48 +1314,55 @@ pub fn command(
     prep: &Prepared,
     wrap: impl FnOnce(&str) -> tokio::process::Command,
 ) -> tokio::process::Command {
-    let mut c = wrap("setsid");
-    c.arg("-f");
-    if let Some(b) = prep.memlock_bytes {
-        c.args(["prlimit", &format!("--memlock={b}"), "--"]);
-    }
-    c.args([
-        "setpriv",
-        &format!("--reuid={}", prep.account.uid),
-        &format!("--regid={}", prep.account.gid),
-        "--clear-groups",
-        "--no-new-privs",
-        "--inh-caps=-all",
-        "--bounding-set=-all",
-        "--",
-        binary,
-    ]);
-    c.args(&prep.args);
+    let argv = launch_argv(binary, prep);
+    let mut c = wrap(&argv[0]);
+    c.args(&argv[1..]);
     c
+}
+
+/// `(source, target)` descriptor pairs of a prepared VM.
+fn fd_pairs(prep: &Prepared) -> Vec<(i32, i32)> {
+    prep.fds.iter().map(|(f, t)| (f.as_raw_fd(), *t)).collect()
+}
+
+/// Between fork and exec: make each source descriptor appear at its target number. Only async-signal-safe calls (dup2, fcntl)
+/// on integers; sources are first moved above every target.
+fn dup_into(pairs: &[(i32, i32)]) -> std::io::Result<()> {
+    let above = FD_BASE + 64;
+    let mut tmp = [0i32; 32];
+    for (k, (raw, _)) in pairs.iter().enumerate().take(tmp.len()) {
+        tmp[k] = nix::fcntl::fcntl(*raw, nix::fcntl::FcntlArg::F_DUPFD(above))
+            .map_err(std::io::Error::from)?;
+    }
+    for (k, (_, target)) in pairs.iter().enumerate().take(tmp.len()) {
+        nix::unistd::dup2(tmp[k], *target).map_err(std::io::Error::from)?;
+        let _ = nix::unistd::close(tmp[k]);
+    }
+    Ok(())
 }
 
 /// Make the prepared descriptors appear at their numbers in the child.
 pub fn pass(cmd: &mut tokio::process::Command, prep: &Prepared) {
-    let pairs: Vec<(i32, i32)> = prep.fds.iter().map(|(f, t)| (f.as_raw_fd(), *t)).collect();
+    let pairs = fd_pairs(prep);
     if pairs.is_empty() {
         return;
     }
-    // SAFETY: only async-signal-safe calls (dup2, fcntl) on integers between
-    // fork and exec; sources are first moved above every target.
+    // SAFETY: see `dup_into`.
     unsafe {
-        cmd.pre_exec(move || {
-            let above = FD_BASE + 64;
-            let mut tmp = [0i32; 32];
-            for (k, (raw, _)) in pairs.iter().enumerate().take(tmp.len()) {
-                tmp[k] = nix::fcntl::fcntl(*raw, nix::fcntl::FcntlArg::F_DUPFD(above))
-                    .map_err(std::io::Error::from)?;
-            }
-            for (k, (_, target)) in pairs.iter().enumerate().take(tmp.len()) {
-                nix::unistd::dup2(tmp[k], *target).map_err(std::io::Error::from)?;
-                let _ = nix::unistd::close(tmp[k]);
-            }
-            Ok(())
-        });
+        cmd.pre_exec(move || dup_into(&pairs));
+    }
+}
+
+/// [`pass`] for a blocking `std::process::Command` (the root helper).
+pub fn pass_std(cmd: &mut Command, prep: &Prepared) {
+    use std::os::unix::process::CommandExt;
+    let pairs = fd_pairs(prep);
+    if pairs.is_empty() {
+        return;
+    }
+    // SAFETY: see `dup_into`.
+    unsafe {
+        cmd.pre_exec(move || dup_into(&pairs));
     }
 }
 
