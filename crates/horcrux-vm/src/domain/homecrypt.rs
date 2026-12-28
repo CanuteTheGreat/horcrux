@@ -189,7 +189,16 @@ struct Spec {
     secret: Option<String>,
 }
 
-fn spec(path: &str, fmt: Fmt, qcow2: bool, key_file: Option<&Path>, tag: &str) -> Spec {
+/// `limit`: show only this many bytes of a LUKS volume. On a zvol the LUKS device is as big as the volume minus its header, which is
+/// a little more than the plain volume it replaces; the copy and the byte comparison must look at exactly the original size.
+fn spec(
+    path: &str,
+    fmt: Fmt,
+    qcow2: bool,
+    key_file: Option<&Path>,
+    tag: &str,
+    limit: Option<u64>,
+) -> Spec {
     match fmt {
         Fmt::Plain => Spec {
             opts: format!(
@@ -200,10 +209,16 @@ fn spec(path: &str, fmt: Fmt, qcow2: bool, key_file: Option<&Path>, tag: &str) -
             secret: None,
         },
         Fmt::Luks => Spec {
-            opts: format!(
-                "driver=luks,file.filename={},key-secret={tag}",
-                path.replace(',', ",,")
-            ),
+            opts: match limit {
+                None => format!(
+                    "driver=luks,file.filename={},key-secret={tag}",
+                    path.replace(',', ",,")
+                ),
+                Some(n) => format!(
+                    "driver=raw,size={n},file.driver=luks,file.file.filename={},file.key-secret={tag}",
+                    path.replace(',', ",,")
+                ),
+            },
             secret: key_file.map(|k| format!("secret,id={tag},file={}", k.display())),
         },
     }
@@ -385,9 +400,17 @@ impl Store {
                 (Self::zvol_path(&src_ds), dev, false)
             }
         };
-        let s = spec(&src, from, qcow2_src, Some(key_file), "hxs");
+        let limit = (backend == Backend::Zfs).then_some(gb << 30);
+        let s = spec(&src, from, qcow2_src, Some(key_file), "hxs", limit);
         // the destination of a qcow2 plain copy is qcow2, a zvol is raw
-        let d = spec(&dst, to, backend == Backend::Qcow2, Some(key_file), "hxd");
+        let d = spec(
+            &dst,
+            to,
+            backend == Backend::Qcow2,
+            Some(key_file),
+            "hxd",
+            limit,
+        );
         let mut args: Vec<String> = vec![
             "convert".into(),
             "-n".into(),
@@ -541,7 +564,7 @@ impl Store {
     /// True when the key in `key_file` really unlocks the LUKS volume at `path`: a read of the first sector. (`qemu-img info`
     /// opens a LUKS volume without I/O and does not need the key at all, so it cannot answer this.)
     pub async fn luks_opens(path: &str, key_file: &Path) -> bool {
-        let s = spec(path, Fmt::Luks, false, Some(key_file), "hxk");
+        let s = spec(path, Fmt::Luks, false, Some(key_file), "hxk", None);
         let mut args = vec!["-r".to_string(), "--image-opts".into()];
         if let Some(sec) = &s.secret {
             args.extend(["--object".into(), sec.clone()]);
@@ -614,8 +637,29 @@ mod tests {
 
     #[test]
     fn image_opts_escape_commas() {
-        let s = spec("/a,b/c", Fmt::Luks, false, Some(Path::new("/k")), "hxs");
+        let s = spec(
+            "/a,b/c",
+            Fmt::Luks,
+            false,
+            Some(Path::new("/k")),
+            "hxs",
+            None,
+        );
         assert!(s.opts.contains("file.filename=/a,,b/c"), "{}", s.opts);
         assert_eq!(s.secret.as_deref(), Some("secret,id=hxs,file=/k"));
+        let l = spec(
+            "/a,b/c",
+            Fmt::Luks,
+            false,
+            Some(Path::new("/k")),
+            "hxs",
+            Some(4096),
+        );
+        assert!(
+            l.opts.starts_with("driver=raw,size=4096,file.driver=luks,")
+                && l.opts.contains("file.file.filename=/a,,b/c"),
+            "{}",
+            l.opts
+        );
     }
 }

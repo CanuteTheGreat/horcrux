@@ -141,7 +141,9 @@ def plain_sha(path, fmt, secret=None):
     """sha256 of the guest-visible bytes of a volume (raw dump through a temp file: qemu-img cannot write a raw image to a pipe)."""
     tmp = "/tmp/iso/plain-dump.raw"
     if fmt == "luks":
-        r = sh(f"qemu-img convert {luks_opts(path, secret)} -O raw {tmp}")
+        # the first GiB only (home_gb is 1): a LUKS volume on a zvol may show a few KiB more than the plain volume it replaced
+        r = sh(f"qemu-img convert --object secret,id=k,file={secret} --image-opts "
+               f"driver=raw,size={1 << 30},file.driver=luks,file.file.filename={path},file.key-secret=k -O raw {tmp}")
     else:
         r = sh(f"qemu-img convert -f {fmt} -O raw {path} {tmp}")
     if r.returncode:
@@ -225,7 +227,8 @@ def encrypt_suite(tag, tpl, settings_dataset=None):
     cl = cmdline(did)
     joined = " ".join(cl)
     check("format=luks" in joined and "secret,id=hxk1" in joined and key["key"] not in joined, f"{tag}: QEMU runs with format=luks and a secret object; the key is not on its command line")
-    check(any(nhome in os.readlink(f"/proc/{pid_of(did)}/fd/{f}") for f in os.listdir(f"/proc/{pid_of(did)}/fd") if os.path.islink(f"/proc/{pid_of(did)}/fd/{f}")), f"{tag}: QEMU holds the volume")
+    held = {os.path.realpath(f"/proc/{pid_of(did)}/fd/{f}") for f in os.listdir(f"/proc/{pid_of(did)}/fd") if os.path.islink(f"/proc/{pid_of(did)}/fd/{f}")}
+    check(os.path.realpath(nhome) in held, f"{tag}: QEMU holds the volume (a zvol is a symlink to /dev/zdN)")
     qmp_hmp(did, 'qemu-io drive-disk1 "write -P 0x3c 2M 1M"')      # a guest write goes through the LUKS layer
     call("POST", f"/domains/{did}/stop"); wait_stopped(did)
     proof("home_encrypted", luks_read(nhome, keyf, "0x3c", 2 << 20, "1M") and luks_read(nhome, keyf, "0x5a", 0, "1M")
@@ -354,7 +357,7 @@ if sh(f"zfs list -H -o name {POOL}/horcrux").returncode == 0:
                 break
             time.sleep(0.5)
         check(os.path.exists("/tmp/iso/hung"), f"zfs: the conversion reached the rename ({when})")
-        sh("kill -9 $(cat /tmp/iso/api.pid); pkill -9 -f 'sleep 3600'; rm -f /tmp/iso/hang /tmp/iso/hung")
+        sh("rm -f /tmp/iso/hang; kill -9 $(cat /tmp/iso/hung) $(cat /tmp/iso/api.pid); rm -f /tmp/iso/hung")   # the wrapper wrote its own pid (it exec'd into the sleep)
         time.sleep(1)
         restart_api()
         _, v = call("GET", f"/domains/{cid}")
