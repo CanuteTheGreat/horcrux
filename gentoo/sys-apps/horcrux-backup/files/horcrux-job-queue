@@ -16,7 +16,7 @@ for `run`, keep both in step.  The lock serialises the work that touches the bac
       There is no time limit on CMD: it runs as long as nobody else needs the lock. Progress, not a timer, decides.
   horcrux-job-queue status   who holds job.lock, who waits, for how long
 
-Environment (tests): CTG_JOB_LOCK, CTG_BG_LOCK, CTG_PROC_LOCKS, CTG_BACKUP_STATE, CTG_JOBQ_POLL, CTG_JOBQ_IDLE_POLL.
+Environment (tests): CTG_JOB_LOCK, CTG_BG_LOCK, CTG_PROC_LOCKS, CTG_BACKUP_STATE, CTG_JOBQ_POLL, CTG_JOBQ_IDLE_POLL, CTG_JOBQ_SETTLE.
 """
 import argparse
 import fcntl
@@ -33,6 +33,7 @@ BG_LOCK = os.environ.get("CTG_BG_LOCK", STATE + "/bg.lock")
 PROC_LOCKS = os.environ.get("CTG_PROC_LOCKS", "/proc/locks")
 POLL = float(os.environ.get("CTG_JOBQ_POLL", "2"))
 IDLE_POLL = float(os.environ.get("CTG_JOBQ_IDLE_POLL", "5"))
+SETTLE = float(os.environ.get("CTG_JOBQ_SETTLE", "1.0"))
 
 LOCK_RE = re.compile(r"^\d+:\s+(->\s+)?(\S+)\s+(\S+)\s+(\S+)\s+(-?\d+)\s+([0-9a-fA-F]+):([0-9a-fA-F]+):(\d+)\s")
 
@@ -201,7 +202,12 @@ class Runner:
                 continue
             ident = lock_ident(job)
             if not waiters_on(ident, ignore=(os.getpid(),)):
-                return True
+                # The kernel takes the waiters of a lock off its blocked list the moment the lock is released and they only re-queue when
+                # they run again: right after a yield a woken backup is invisible for a few ms, and we would win the lock back and start the
+                # work a second time before it. Hold the lock for SETTLE seconds: a woken waiter blocks on us again and shows up.
+                time.sleep(SETTLE)
+                if not waiters_on(ident, ignore=(os.getpid(),)):
+                    return True
             fcntl.flock(job, fcntl.LOCK_UN)       # someone is queued: let them have it, we go behind them
             time.sleep(IDLE_POLL)
         return False
