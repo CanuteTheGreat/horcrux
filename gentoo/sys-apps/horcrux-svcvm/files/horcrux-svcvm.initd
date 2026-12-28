@@ -1,0 +1,17 @@
+#!/sbin/openrc-run
+# Horcrux Occlumency USB VM and audio VM supervisor (docs/OCCLUMENCY-USB-AUDIO.md). Does nothing on a host with no /etc/horcrux/occlumency/svcvm.toml.
+description="Horcrux USB and audio service VM supervisor (restarts the VMs, keeps their failure away from the host and the domains)"
+command="/usr/bin/horcrux"
+command_args="svcvm run"
+command_background=true
+pidfile="/run/horcrux-svcvm.pid"
+# a package upgrade or a restart of this service must NOT stop the VMs (domains would lose USB and sound): they run in their own cgroups (vm::scope) and are adopted
+# by the next supervisor. Stop them explicitly with `horcrux svcvm stop`.
+depend() {
+	need localmount
+	after horcrux-occlumency
+	before horcrux-api
+}
+start_pre() {
+	[ -f /etc/horcrux/occlumency/svcvm.toml ] || { einfo "no /etc/horcrux/occlumency/svcvm.toml: nothing to supervise"; return 0; }
+}

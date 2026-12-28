@@ -1,0 +1,30 @@
+[Unit]
+Description=Horcrux USB and audio service VM supervisor
+Documentation=https://github.com/CanuteTheGreat/horcrux/blob/main/docs/OCCLUMENCY-USB-AUDIO.md
+ConditionPathExists=/etc/horcrux/occlumency/svcvm.toml
+After=local-fs.target horcrux-occlumency.service
+Before=horcrux-api.service
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/horcrux svcvm run
+Restart=on-failure
+RestartSec=2
+# the VMs themselves are separate cgroup scopes (vm::scope): stopping or upgrading this unit leaves them running; they are adopted at the next start
+KillMode=process
+# Why each privilege (docs/OCCLUMENCY-USB-AUDIO.md "Privileges"): it talks to the VMs over vsock (no capability) and to the owner's CLI/API over files in /run and
+# /var/lib/horcrux, and starts QEMU through the unprivileged launcher, which needs to switch to the VM's own account (CAP_SETUID, CAP_SETGID), set ACLs on the files that
+# account may use, including the VFIO group node of the claimed controller (CAP_FOWNER, CAP_DAC_OVERRIDE), raise the memlock limit for a VFIO guest (CAP_SYS_RESOURCE) and
+# end a hung VM (CAP_KILL). No network capability: it creates no bridge, no tap, no firewall rule. It never loads modules, never mounts, never ptraces.
+CapabilityBoundingSet=CAP_SETUID CAP_SETGID CAP_SETPCAP CAP_FOWNER CAP_DAC_OVERRIDE CAP_SYS_RESOURCE CAP_KILL
+NoNewPrivileges=no
+ProtectHome=yes
+PrivateTmp=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectClock=yes
+RestrictAddressFamilies=AF_UNIX AF_VSOCK
+LockPersonality=yes
+
+[Install]
+WantedBy=multi-user.target

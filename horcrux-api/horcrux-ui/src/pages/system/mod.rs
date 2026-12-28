@@ -10,6 +10,7 @@ pub mod logs;
 pub mod occ_attestation;
 pub mod occ_policy;
 pub mod occ_rules;
+pub mod occlumency_devices;
 pub mod package_manager;
 pub mod role;
 pub mod role_migrate;
