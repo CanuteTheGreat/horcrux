@@ -7,7 +7,7 @@
 //! * nftables: only tables the policy lists, only the typed commands of `proto::NftCmd`, whose rule text has no statement separator.
 use super::{Ctx, OpError, OpResult};
 use crate::policy::glob_match;
-use crate::proto::{IfName, NftCmd};
+use crate::proto::{IfName, ModuleName, NftCmd, NftScript};
 use std::net::IpAddr;
 use std::process::{Command, Stdio};
 
@@ -303,8 +303,70 @@ pub fn nft(ctx: &Ctx, cmd: &NftCmd) -> OpResult {
         // the caller sees nft's own words, as it did when it ran nft itself ("exists" is how it tolerates a repeated add)
         return Err(OpError::failed(format!("nft {}: {stderr}", argv.join(" "))));
     }
-    if matches!(cmd, NftCmd::ListChain { .. }) {
+    if matches!(cmd, NftCmd::ListChain { .. } | NftCmd::ListTable { .. }) {
         return Ok(serde_json::json!({"text": String::from_utf8_lossy(&out.stdout)}));
+    }
+    Ok(serde_json::Value::Null)
+}
+
+/// A whole ruleset (`nft -f -`, or `-c -f -` for a dry run). Every table it names must be on the policy's list.
+pub fn nft_ruleset(ctx: &Ctx, script: &NftScript, check_only: bool) -> OpResult {
+    use std::io::Write;
+    for (_, t) in script.tables() {
+        if !table_allowed(ctx, &t) {
+            return Err(OpError::refused(format!(
+                "nftables table {t} is not one the policy lets Horcrux change"
+            )));
+        }
+    }
+    let mut c = Command::new(&ctx.net.nft[0]);
+    c.args(&ctx.net.nft[1..]);
+    if check_only {
+        c.arg("-c");
+    }
+    let mut child = c
+        .args(["-f", "-"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| OpError::failed(format!("{}: {e}", ctx.net.nft[0])))?;
+    if let Some(mut si) = child.stdin.take() {
+        si.write_all(script.as_str().as_bytes())
+            .map_err(|e| OpError::failed(e.to_string()))?;
+    }
+    let out = child
+        .wait_with_output()
+        .map_err(|e| OpError::failed(e.to_string()))?;
+    if !out.status.success() {
+        let e = String::from_utf8_lossy(&out.stderr);
+        return Err(OpError::failed(
+            e.trim().chars().take(2000).collect::<String>(),
+        ));
+    }
+    Ok(serde_json::Value::Null)
+}
+
+/// Load one kernel module of the policy's list.
+pub fn module_load(ctx: &Ctx, name: &ModuleName) -> OpResult {
+    if ctx.enforce && !ctx.policy.modules.iter().any(|m| m == name.as_str()) {
+        return Err(OpError::refused(format!(
+            "kernel module {} is not on the policy's list",
+            name.as_str()
+        )));
+    }
+    let out = Command::new(&ctx.net.modprobe[0])
+        .args(&ctx.net.modprobe[1..])
+        .args(["-q", "--", name.as_str()])
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| OpError::failed(format!("{}: {e}", ctx.net.modprobe[0])))?;
+    if !out.status.success() {
+        return Err(OpError::failed(format!(
+            "modprobe {}: {}",
+            name.as_str(),
+            String::from_utf8_lossy(&out.stderr).trim()
+        )));
     }
     Ok(serde_json::Value::Null)
 }
@@ -322,7 +384,7 @@ mod tests {
         let r = d.path();
         std::fs::create_dir(r.join("net")).unwrap();
         let script = "#!/bin/sh\necho \"$(basename \"$0\") $*\" >> \"$(dirname \"$0\")/calls\"\n";
-        for n in ["ip", "nft", "bridge", "tc"] {
+        for n in ["ip", "nft", "bridge", "tc", "modprobe"] {
             std::fs::write(r.join(n), script).unwrap();
             std::fs::set_permissions(
                 r.join(n),
@@ -339,6 +401,7 @@ mod tests {
             bridge: tool("bridge"),
             tc: tool("tc"),
             nft: tool("nft"),
+            modprobe: tool("modprobe"),
         };
         (d, ctx)
     }
@@ -360,6 +423,35 @@ mod tests {
 
     fn n(s: &str) -> IfName {
         IfName::new(s).unwrap()
+    }
+
+    #[test]
+    fn rulesets_only_for_listed_tables_and_modules_only_from_the_list() {
+        let (d, mut ctx) = lab();
+        ctx.enforce = true;
+        let ok = NftScript::new("table bridge hx_policy\ndelete table bridge hx_policy\ntable bridge hx_policy {\n chain a { type filter hook forward priority 0; policy drop; }\n}\n").unwrap();
+        assert!(nft_ruleset(&ctx, &ok, true).is_ok());
+        assert!(nft_ruleset(&ctx, &ok, false).is_ok());
+        let c = calls(&d);
+        assert!(c.contains("nft -c -f -") && c.contains("nft -f -"), "{c}");
+        let foreign = NftScript::new("table inet fw4 {\n}\n").unwrap();
+        assert_eq!(
+            nft_ruleset(&ctx, &foreign, false).err().unwrap().code,
+            crate::proto::Code::Refused
+        );
+        let mixed = NftScript::new("table bridge hx_policy\ntable inet fw4\n").unwrap();
+        assert!(nft_ruleset(&ctx, &mixed, false).is_err());
+        assert!(module_load(&ctx, &ModuleName::new("vhost_vsock").unwrap()).is_ok());
+        assert!(calls(&d).contains("modprobe -q -- vhost_vsock"));
+        let before = calls(&d);
+        assert_eq!(
+            module_load(&ctx, &ModuleName::new("nf_tables").unwrap())
+                .err()
+                .unwrap()
+                .code,
+            crate::proto::Code::Refused
+        );
+        assert_eq!(before, calls(&d), "a refused module is not loaded");
     }
 
     #[test]
@@ -436,14 +528,7 @@ mod tests {
         };
         assert!(nft(&ctx, &t("horcrux")).is_ok());
         assert!(nft(&ctx, &t("horcrux_sdn")).is_ok());
-        for other in [
-            "filter",
-            "hx_policy",
-            "hx_netvm",
-            "kube-proxy",
-            "docker",
-            "inet",
-        ] {
+        for other in ["filter", "hx_netvm", "kube-proxy", "docker", "inet"] {
             assert_eq!(
                 nft(&ctx, &t(other)).err().unwrap().code,
                 crate::proto::Code::Refused,

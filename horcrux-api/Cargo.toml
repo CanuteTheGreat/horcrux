@@ -30,6 +30,7 @@ horcrux-auth = { path = "../crates/horcrux-auth" }
 horcrux-storage = { path = "../crates/horcrux-storage" }
 horcrux-monitoring = { path = "../crates/horcrux-monitoring" }
 horcrux-sdn = { path = "../crates/horcrux-sdn" }
+horcrux-helper = { path = "../crates/horcrux-helper" }
 horcrux-k8s = { path = "../crates/horcrux-k8s", optional = true }
 horcrux-core = { path = "../crates/horcrux-core" }
 horcrux-config-merge = { path = "../crates/horcrux-config-merge" }

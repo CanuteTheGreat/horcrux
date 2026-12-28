@@ -1339,6 +1339,7 @@ impl HostNet {
             bridge: self.bridge.clone(),
             tc: self.tc.clone(),
             nft: vec!["nft".into()],
+            modprobe: vec!["modprobe".into()],
         }
     }
 

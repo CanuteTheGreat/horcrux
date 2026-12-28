@@ -324,6 +324,103 @@ pub struct BaseChain {
     pub policy: Option<Verdict>,
 }
 
+checked_string!(
+    /// A kernel module name: lower-case letters, digits, `_`; at most 32.
+    ModuleName,
+    |s| !s.is_empty()
+        && s.len() <= 32
+        && s.chars().next().is_some_and(|c| c.is_ascii_lowercase())
+        && s.chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_'),
+    "a kernel module name"
+);
+checked_string!(
+    /// A whole nftables ruleset for tables of the policy's list: only `table F T`, `delete table F T` and
+    /// `table F T { ... }` blocks at the top (see [`nft_script_tables`]). At most 40 KiB of printable ASCII.
+    NftScript,
+    |s| nft_script_tables(s).is_ok(),
+    "an nftables ruleset the helper accepts"
+);
+
+impl NftScript {
+    /// The (family, table) of every top-level statement.
+    pub fn tables(&self) -> Vec<(NftFamily, String)> {
+        nft_script_tables(&self.0).unwrap_or_default()
+    }
+}
+
+pub const NFT_SCRIPT_MAX: usize = 40 * 1024;
+
+/// The strict top level of a ruleset script. Every statement outside braces is `table F T`, `delete table F T` or
+/// `table F T {` (a block that ends with a line that is exactly `}`); no other command (`flush ruleset`, `include`, `define`,
+/// another table's rules) can be written. Inside a block only nft's table grammar exists; `include`, `$`, backslash,
+/// backtick and control characters are refused, `#` starts a comment, and a quote must close on its line.
+pub fn nft_script_tables(s: &str) -> Result<Vec<(NftFamily, String)>, String> {
+    if s.len() > NFT_SCRIPT_MAX {
+        return Err("ruleset is too large".into());
+    }
+    if !s
+        .chars()
+        .all(|c| c == '\n' || c == '\t' || (' '..='~').contains(&c))
+        || s.contains(['\\', '`', '$'])
+        || s.to_ascii_lowercase().contains("include")
+    {
+        return Err("ruleset has a character or word that is not allowed".into());
+    }
+    let mut out = Vec::new();
+    let mut depth: i32 = 0;
+    for line in s.lines() {
+        // a `#` comment runs to the end of the line; braces and quotes in it count for nothing
+        // `run` is the depth while scanning the line: it may touch 0 only on a line that is exactly `}` (never `} table x {`)
+        let (mut run, mut touched_zero, mut inq, mut end) = (depth, false, false, line.len());
+        for (i, c) in line.char_indices() {
+            match c {
+                '"' => inq = !inq,
+                '#' if !inq => {
+                    end = i;
+                    break;
+                }
+                '{' if !inq && depth > 0 => run += 1,
+                '}' if !inq && depth > 0 => {
+                    run -= 1;
+                    touched_zero |= run <= 0;
+                }
+                _ => {}
+            }
+        }
+        if inq {
+            return Err("a quote is not closed on its line".into());
+        }
+        let t = line[..end].trim();
+        if t.is_empty() {
+            continue;
+        }
+        if depth == 0 {
+            let w: Vec<&str> = t.split_whitespace().collect();
+            let (fam, tab, open) = match w.as_slice() {
+                ["table", f, t] | ["delete", "table", f, t] => (*f, *t, false),
+                ["table", f, t, "{"] => (*f, *t, true),
+                _ => return Err(format!("not a statement the helper accepts: {:?}", clip(t))),
+            };
+            let f = NftFamily::parse(fam).ok_or("unknown nft family")?;
+            NftTable::new(tab).map_err(|e| e.to_string())?;
+            out.push((f, tab.to_string()));
+            if open {
+                depth = 1;
+            }
+        } else {
+            depth = run;
+            if depth < 0 || (touched_zero && t != "}") {
+                return Err("braces do not balance".into());
+            }
+        }
+    }
+    if depth != 0 || out.is_empty() {
+        return Err("ruleset is empty or a block is not closed".into());
+    }
+    Ok(out)
+}
+
 /// One nftables change, typed. The helper only ever runs these against tables its policy lists.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "verb", rename_all = "snake_case", deny_unknown_fields)]
@@ -368,6 +465,11 @@ pub enum NftCmd {
         chain: NftChain,
         handle: u64,
     },
+    /// `nft list table`: the answer's `data.text` is the listing.
+    ListTable {
+        family: NftFamily,
+        table: NftTable,
+    },
     /// `nft [-a] list chain`: the answer's `data.text` is the listing (`handles`: with rule handles).
     ListChain {
         family: NftFamily,
@@ -388,6 +490,7 @@ impl NftCmd {
             | NftCmd::DeleteChain { table, .. }
             | NftCmd::AddRule { table, .. }
             | NftCmd::DeleteRule { table, .. }
+            | NftCmd::ListTable { table, .. }
             | NftCmd::ListChain { table, .. } => table,
         }
     }
@@ -496,6 +599,9 @@ impl NftCmd {
                 v.push(handle.to_string());
                 v
             }
+            NftCmd::ListTable { family, table } => {
+                s(&["list", "table", family.as_str(), table.as_str()])
+            }
             NftCmd::ListChain {
                 family,
                 table,
@@ -575,6 +681,10 @@ impl NftCmd {
                 table: tab(t)?,
                 chain: cha(c)?,
                 handle: h.parse().map_err(|_| bad())?,
+            },
+            ["list", "table", f, t] => NftCmd::ListTable {
+                family: fam(f)?,
+                table: tab(t)?,
             },
             ["-a", "list", "chain", f, t, c] => NftCmd::ListChain {
                 family: fam(f)?,
@@ -747,6 +857,15 @@ pub enum Op {
     Nft {
         cmd: NftCmd,
     },
+    /// A whole ruleset for tables of the policy's list, loaded in one transaction (`nft -f -`), or only checked (`nft -c -f -`).
+    NftRuleset {
+        script: NftScript,
+        check_only: bool,
+    },
+    /// Load a kernel module of the policy's list (`modprobe`).
+    ModuleLoad {
+        name: ModuleName,
+    },
 }
 
 impl Op {
@@ -771,6 +890,8 @@ impl Op {
             Op::VlanCreate { .. } => "vlan_create",
             Op::RouteDefaultSet { .. } => "route_default_set",
             Op::Nft { .. } => "nft",
+            Op::NftRuleset { .. } => "nft_ruleset",
+            Op::ModuleLoad { .. } => "module_load",
         }
     }
     /// The VM this operation is about, if any (the server serialises operations per VM).
@@ -786,7 +907,9 @@ impl Op {
             | Op::BridgeVlanFiltering { .. }
             | Op::VlanCreate { .. }
             | Op::RouteDefaultSet { .. }
-            | Op::Nft { .. } => None,
+            | Op::Nft { .. }
+            | Op::NftRuleset { .. }
+            | Op::ModuleLoad { .. } => None,
             Op::VmLaunch { vm_id, .. }
             | Op::VmStop { vm_id, .. }
             | Op::VmRelease { vm_id }
@@ -980,6 +1103,49 @@ impl Reply {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn ruleset_scripts_have_a_strict_top_level() {
+        let good = "table bridge hx_policy\ndelete table bridge hx_policy\ntable bridge hx_policy {\n  chain c { # dom 1 port tap1 {\n    type filter hook forward priority 0; policy drop;\n    iifname \"tap1\" accept comment \"a } b\"\n  }\n}\n";
+        let t = nft_script_tables(good).unwrap();
+        assert_eq!(t.len(), 3);
+        for evil in [
+            "flush ruleset\n",
+            "table bridge x\nflush ruleset\n",
+            "include \"/etc/x\"\n",
+            "table bridge t {\n include \"/etc/shadow\"\n}\n",
+            "table bridge t {\n}\nadd rule bridge t c drop\n",
+            "table bridge t {\n} table inet u {\n}\n",
+            "table bridge t {\n} {\n}\n",
+            "table bridge t {\n}}\n",
+            "table bridge t {\n chain c {\n}\n",
+            "table bridge t {\n}\n}\n",
+            "table bridge t {\n x \"unclosed\n}\n",
+            "table bridge t {\n x $y\n}\n",
+            "table bridge t {\n x \\\n}\n",
+            "table bridge t\0\n",
+            "table foo t\n",
+            "table bridge ../t\n",
+            "",
+            "\n\n",
+        ] {
+            assert!(nft_script_tables(evil).is_err(), "{evil:?}");
+        }
+        assert!(nft_script_tables(&"table bridge t\n".repeat(NFT_SCRIPT_MAX)).is_err());
+        let j = serde_json::json!({"v":1,"id":1,"call":{"op":"nft_ruleset","script":"flush ruleset","check_only":false}});
+        assert!(parse_frame_body(&serde_json::to_vec(&j).unwrap()).is_err());
+        let j = serde_json::json!({"v":1,"id":1,"call":{"op":"module_load","name":"../x"}});
+        assert!(parse_frame_body(&serde_json::to_vec(&j).unwrap()).is_err());
+        let j = serde_json::json!({"v":1,"id":1,"call":{"op":"module_load","name":"vhost_vsock"}});
+        assert!(parse_frame_body(&serde_json::to_vec(&j).unwrap()).is_ok());
+        assert_eq!(
+            NftCmd::from_args(&["list", "table", "bridge", "hx_policy"]).unwrap(),
+            NftCmd::ListTable {
+                family: NftFamily::Bridge,
+                table: NftTable::new("hx_policy").unwrap()
+            }
+        );
+    }
+
     use super::*;
 
     fn req(v: serde_json::Value) -> Result<Request, ProtoError> {
