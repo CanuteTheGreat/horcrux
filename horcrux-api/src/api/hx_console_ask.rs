@@ -12,7 +12,9 @@ use horcrux_policy::audit::AuditLog;
 use horcrux_policy::desktop::{decide, Way};
 use horcrux_policy::paths::Paths;
 use horcrux_policy::{parse, Decision, Policy, ServiceKind};
-use horcrux_vm::console::hxc::frame_guard::{self as fg, AskRequest, Dir, DesktopGate, Kind, Verdict};
+use horcrux_vm::console::hxc::frame_guard::{
+    self as fg, AskRequest, DesktopGate, Dir, Kind, Verdict,
+};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
@@ -68,7 +70,8 @@ impl ApiGate {
 
     /// The active policy; a missing file is the empty policy (everything denied), a file that does not parse too (fail closed).
     fn policy(&self) -> Policy {
-        let text = std::fs::read_to_string(&self.policy_file).unwrap_or_else(|_| "version = 1\n".into());
+        let text =
+            std::fs::read_to_string(&self.policy_file).unwrap_or_else(|_| "version = 1\n".into());
         parse(&text).unwrap_or_default()
     }
 
@@ -82,9 +85,24 @@ impl ApiGate {
     }
 
     #[allow(clippy::too_many_arguments)] // one flat audit record, the call sites read as a table
-    fn audit(&self, d: &Dom, dir: Dir, kind: Kind, kind_ev: &str, decision: &str, via: &str, detail: &str) {
-        let (from, to) = if dir == Dir::Out { (d.name.as_str(), "desktop") } else { ("desktop", d.name.as_str()) };
-        let _ = self.audit.append(kind_ev, from, to, kind.as_str(), decision, via, detail);
+    fn audit(
+        &self,
+        d: &Dom,
+        dir: Dir,
+        kind: Kind,
+        kind_ev: &str,
+        decision: &str,
+        via: &str,
+        detail: &str,
+    ) {
+        let (from, to) = if dir == Dir::Out {
+            (d.name.as_str(), "desktop")
+        } else {
+            ("desktop", d.name.as_str())
+        };
+        let _ = self
+            .audit
+            .append(kind_ev, from, to, kind.as_str(), decision, via, detail);
     }
 
     pub async fn refresh(&self, state: &AppState) {
@@ -96,8 +114,18 @@ impl ApiGate {
         let mut m = HashMap::new();
         for d in list {
             let verified = key.as_ref().is_some_and(|k| k.verify(&d));
-            let label = if verified { d.label.trust.as_str().to_string() } else { "red".to_string() };
-            m.insert(d.vm_id.clone(), Dom { name: d.name.clone(), label });
+            let label = if verified {
+                d.label.trust.as_str().to_string()
+            } else {
+                "red".to_string()
+            };
+            m.insert(
+                d.vm_id.clone(),
+                Dom {
+                    name: d.name.clone(),
+                    label,
+                },
+            );
         }
         if let Ok(mut w) = self.doms.write() {
             *w = m;
@@ -106,18 +134,36 @@ impl ApiGate {
 
     fn expire(&self) {
         let mut p = self.pending.lock().unwrap();
-        let dead: Vec<String> = p.iter().filter(|(_, x)| x.at.elapsed() >= ASK_TTL).map(|(k, _)| k.clone()).collect();
+        let dead: Vec<String> = p
+            .iter()
+            .filter(|(_, x)| x.at.elapsed() >= ASK_TTL)
+            .map(|(k, _)| k.clone())
+            .collect();
         for k in dead {
             if let Some(x) = p.remove(&k) {
                 if let Some(d) = self.dom(&x.vm_id) {
-                    self.audit(&d, x.dir, x.kind, "ask-expired", "deny", "user", "nobody answered");
+                    self.audit(
+                        &d,
+                        x.dir,
+                        x.kind,
+                        "ask-expired",
+                        "deny",
+                        "user",
+                        "nobody answered",
+                    );
                 }
             }
         }
     }
 
     /// The owner's answer. The policy is checked AGAIN: a policy tightened while the question was open wins over a click.
-    pub fn answer(&self, vm_id: &str, id: &str, allow: bool, who: &str) -> Result<&'static str, &'static str> {
+    pub fn answer(
+        &self,
+        vm_id: &str,
+        id: &str,
+        allow: bool,
+        who: &str,
+    ) -> Result<&'static str, &'static str> {
         self.expire();
         let p = {
             let mut g = self.pending.lock().unwrap();
@@ -126,20 +172,35 @@ impl ApiGate {
                 _ => None,
             }
         };
-        let Some(p) = p else { return Err("no such question") };
+        let Some(p) = p else {
+            return Err("no such question");
+        };
         let d = self.dom(&p.vm_id);
         let still = d.as_ref().map(|d| self.decision(d, p.dir, p.kind));
         let ok = allow && matches!(still, Some(Decision::Ask | Decision::Allow));
         if let Some(d) = &d {
             let via = if allow && !ok { "policy" } else { "user" };
-            self.audit(d, p.dir, p.kind, "ask-answered", if ok { "allow" } else { "deny" }, via, who);
+            self.audit(
+                d,
+                p.dir,
+                p.kind,
+                "ask-answered",
+                if ok { "allow" } else { "deny" },
+                via,
+                who,
+            );
         }
         let _ = p.tx.send(ok);
         Ok(if ok { "allowed" } else { "denied" })
     }
 
     pub fn pending_for(&self, vm_id: &str) -> usize {
-        self.pending.lock().unwrap().values().filter(|x| x.vm_id == vm_id).count()
+        self.pending
+            .lock()
+            .unwrap()
+            .values()
+            .filter(|x| x.vm_id == vm_id)
+            .count()
     }
 }
 
@@ -157,24 +218,63 @@ impl DesktopGate for ApiGate {
         self.expire();
         let d = self.dom(&a.vm_id).ok_or("not a domain")?;
         let mut g = self.pending.lock().unwrap();
-        if g.len() >= MAX_PENDING || g.values().filter(|x| x.vm_id == a.vm_id).count() >= MAX_PENDING_PER_VM {
+        if g.len() >= MAX_PENDING
+            || g.values().filter(|x| x.vm_id == a.vm_id).count() >= MAX_PENDING_PER_VM
+        {
             drop(g);
-            self.audit(&d, a.dir, a.kind, "ask-created", "deny", "rate-limit", "too many open questions");
+            self.audit(
+                &d,
+                a.dir,
+                a.kind,
+                "ask-created",
+                "deny",
+                "rate-limit",
+                "too many open questions",
+            );
             return Err("too many open questions".into());
         }
         let id = uuid::Uuid::new_v4().simple().to_string();
         let (tx, rx) = oneshot::channel();
-        g.insert(id.clone(), Pending { vm_id: a.vm_id.clone(), dir: a.dir, kind: a.kind, tx, at: Instant::now() });
+        g.insert(
+            id.clone(),
+            Pending {
+                vm_id: a.vm_id.clone(),
+                dir: a.dir,
+                kind: a.kind,
+                tx,
+                at: Instant::now(),
+            },
+        );
         drop(g);
         // the content is never written to the audit log, only its size class
-        self.audit(&d, a.dir, a.kind, "ask-created", "ask", "policy", &a.summary);
+        self.audit(
+            &d,
+            a.dir,
+            a.kind,
+            "ask-created",
+            "ask",
+            "policy",
+            &a.summary,
+        );
         Ok((id, rx))
     }
 
     fn note(&self, vm_id: &str, dir: Dir, kind: Kind, verdict: Verdict, bytes: usize) {
         if let Some(d) = self.dom(vm_id) {
-            let dec = if verdict == Verdict::Allow { "allow" } else { "deny" };
-            self.audit(&d, dir, kind, "viewer", dec, "policy", &format!("{bytes} bytes"));
+            let dec = if verdict == Verdict::Allow {
+                "allow"
+            } else {
+                "deny"
+            };
+            self.audit(
+                &d,
+                dir,
+                kind,
+                "viewer",
+                dec,
+                "policy",
+                &format!("{bytes} bytes"),
+            );
         }
     }
 }
@@ -186,7 +286,9 @@ pub fn gate() -> Option<Arc<ApiGate>> {
 /// Install the gate (always: a host without domains answers "not a domain" for every VM and gates nothing) and keep its domain
 /// snapshot fresh. The page render and ticket path also refresh it, so a domain is known before its first viewer opens.
 pub fn spawn(state: Arc<AppState>) {
-    let g = GATE.get_or_init(|| Arc::new(ApiGate::new(std::path::Path::new("/")))).clone();
+    let g = GATE
+        .get_or_init(|| Arc::new(ApiGate::new(std::path::Path::new("/"))))
+        .clone();
     fg::set_gate(Some(g.clone()));
     tokio::spawn(async move {
         loop {
@@ -211,7 +313,11 @@ pub async fn answer(
     let allow = match b.answer.as_str() {
         "allow" => true,
         "deny" => false,
-        _ => return Err(ApiError::BadRequest("answer is \"allow\" or \"deny\"".into())),
+        _ => {
+            return Err(ApiError::BadRequest(
+                "answer is \"allow\" or \"deny\"".into(),
+            ))
+        }
     };
     if id.len() > 64 || !id.bytes().all(|c| c.is_ascii_hexdigit()) {
         return Err(ApiError::BadRequest("bad question id".into()));
@@ -232,42 +338,83 @@ mod tests {
         let g = ApiGate::new(d.path());
         std::fs::create_dir_all(g.policy_file.parent().unwrap()).unwrap();
         std::fs::write(&g.policy_file, policy).unwrap();
-        g.doms.write().unwrap().insert("vmw".into(), Dom { name: "work".into(), label: "blue".into() });
-        g.doms.write().unwrap().insert("vmv".into(), Dom { name: "vault".into(), label: "black".into() });
+        g.doms.write().unwrap().insert(
+            "vmw".into(),
+            Dom {
+                name: "work".into(),
+                label: "blue".into(),
+            },
+        );
+        g.doms.write().unwrap().insert(
+            "vmv".into(),
+            Dom {
+                name: "vault".into(),
+                label: "black".into(),
+            },
+        );
         (d, g)
     }
     fn req(vm: &str, dir: Dir, kind: Kind) -> AskRequest {
-        AskRequest { vm_id: vm.into(), dir, kind, summary: "text, 3 characters".into(), preview: "abc".into() }
+        AskRequest {
+            vm_id: vm.into(),
+            dir,
+            kind,
+            summary: "text, 3 characters".into(),
+            preview: "abc".into(),
+        }
     }
     const P: &str = "version = 1\n[[rule]]\nfrom = \"work\"\nto = \"desktop\"\nclipboard = \"ask\"\n[[rule]]\nfrom = \"desktop\"\nto = \"work\"\nclipboard = \"allow\"\n";
 
     #[test]
     fn verdicts_come_from_the_active_policy_and_a_plain_vm_is_not_gated() {
         let (_d, g) = gate_with(P);
-        assert_eq!(g.verdict("vmw", Dir::Out, Kind::Clipboard), Some(Verdict::Ask));
-        assert_eq!(g.verdict("vmw", Dir::In, Kind::Clipboard), Some(Verdict::Allow));
+        assert_eq!(
+            g.verdict("vmw", Dir::Out, Kind::Clipboard),
+            Some(Verdict::Ask)
+        );
+        assert_eq!(
+            g.verdict("vmw", Dir::In, Kind::Clipboard),
+            Some(Verdict::Allow)
+        );
         assert_eq!(g.verdict("vmw", Dir::In, Kind::File), Some(Verdict::Deny));
-        assert_eq!(g.verdict("vmv", Dir::In, Kind::Clipboard), Some(Verdict::Deny));
+        assert_eq!(
+            g.verdict("vmv", Dir::In, Kind::Clipboard),
+            Some(Verdict::Deny)
+        );
         assert_eq!(g.verdict("plain", Dir::Out, Kind::Clipboard), None);
     }
 
     #[test]
     fn no_policy_or_a_broken_one_denies() {
         let (_d, g) = gate_with("this is not toml [[[");
-        assert_eq!(g.verdict("vmw", Dir::In, Kind::Clipboard), Some(Verdict::Deny));
+        assert_eq!(
+            g.verdict("vmw", Dir::In, Kind::Clipboard),
+            Some(Verdict::Deny)
+        );
         std::fs::remove_file(&g.policy_file).unwrap();
-        assert_eq!(g.verdict("vmw", Dir::Out, Kind::Clipboard), Some(Verdict::Deny));
+        assert_eq!(
+            g.verdict("vmw", Dir::Out, Kind::Clipboard),
+            Some(Verdict::Deny)
+        );
     }
 
     #[tokio::test]
     async fn ask_answer_allow_deny_and_the_wrong_vm() {
         let (_d, g) = gate_with(P);
         let (id, rx) = g.ask(req("vmw", Dir::Out, Kind::Clipboard)).unwrap();
-        assert_eq!(g.answer("vmv", &id, true, "t"), Err("no such question"), "another VM's viewer cannot answer it");
+        assert_eq!(
+            g.answer("vmv", &id, true, "t"),
+            Err("no such question"),
+            "another VM's viewer cannot answer it"
+        );
         assert_eq!(g.answer("vmw", "ffff", true, "t"), Err("no such question"));
         assert_eq!(g.answer("vmw", &id, true, "u"), Ok("allowed"));
         assert!(rx.await.unwrap());
-        assert_eq!(g.answer("vmw", &id, true, "u"), Err("no such question"), "an answer counts once");
+        assert_eq!(
+            g.answer("vmw", &id, true, "u"),
+            Err("no such question"),
+            "an answer counts once"
+        );
         let (id, rx) = g.ask(req("vmw", Dir::Out, Kind::Clipboard)).unwrap();
         assert_eq!(g.answer("vmw", &id, false, "u"), Ok("denied"));
         assert!(!rx.await.unwrap());
@@ -289,14 +436,28 @@ mod tests {
         for _ in 0..MAX_PENDING_PER_VM {
             keep.push(g.ask(req("vmw", Dir::Out, Kind::Clipboard)).unwrap());
         }
-        assert!(g.ask(req("vmw", Dir::Out, Kind::Clipboard)).is_err(), "per VM cap");
+        assert!(
+            g.ask(req("vmw", Dir::Out, Kind::Clipboard)).is_err(),
+            "per VM cap"
+        );
         assert_eq!(g.pending_for("vmw"), MAX_PENDING_PER_VM);
-        assert!(g.ask(req("plain", Dir::Out, Kind::Clipboard)).is_err(), "not a domain");
+        assert!(
+            g.ask(req("plain", Dir::Out, Kind::Clipboard)).is_err(),
+            "not a domain"
+        );
         g.note("vmw", Dir::In, Kind::Clipboard, Verdict::Allow, 12);
         let ev = g.audit.read(100, 0).unwrap();
-        assert!(ev.iter().any(|e| e.kind == "ask-created" && e.from == "work" && e.to == "desktop"));
-        assert!(ev.iter().any(|e| e.kind == "viewer" && e.from == "desktop" && e.to == "work" && e.detail == "12 bytes"));
-        assert!(ev.iter().all(|e| !e.detail.contains("abc")), "the text itself is never logged");
+        assert!(ev
+            .iter()
+            .any(|e| e.kind == "ask-created" && e.from == "work" && e.to == "desktop"));
+        assert!(ev.iter().any(|e| e.kind == "viewer"
+            && e.from == "desktop"
+            && e.to == "work"
+            && e.detail == "12 bytes"));
+        assert!(
+            ev.iter().all(|e| !e.detail.contains("abc")),
+            "the text itself is never logged"
+        );
         assert!(g.audit.verify().is_ok(), "hash chain holds");
     }
 }

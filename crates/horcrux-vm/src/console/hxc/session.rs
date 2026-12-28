@@ -2991,4 +2991,128 @@ mod tests {
         fb.update(3, 1, 10, 10, 40, &[7u8; 400]);
         fb.update(-5, -5, 2, 2, 8, &[7u8; 16]);
     }
+
+    // ---- the guest tools' clipboard through the policy gate (real guest_task, fake gate) ----
+    use super::super::frame_guard::{self as fg, fake::*, Dir, Kind, Verdict};
+
+    fn test_ctx(vm: &str) -> Arc<Ctx> {
+        Arc::new(Ctx {
+            req: SessionRequest {
+                session_id: "s".into(),
+                vm_id: vm.into(),
+                user: "u".into(),
+                profile: ConsoleProfile::default(),
+                allow_input: true,
+                allow_mic: false,
+                settings: horcrux_common::console::ConsoleSettings::default(),
+                qmp_socket: PathBuf::new(),
+                candidate_ips: vec![],
+                offer_sdp: String::new(),
+                encoder_caps: encode::EncoderCaps::default(),
+                allow_clipboard: true,
+                allow_files: false,
+                allow_usb: false,
+                on_file: None,
+                guest_tools_socket: None,
+                serial_socket: None,
+                qga_socket: None,
+                guest_tools_cd: false,
+                relay_tag: None,
+                virtual_display: false,
+                grant_renew: None,
+                record: false,
+            },
+            relay_addrs: vec![],
+            stats: Arc::new(Mutex::new(SessionStats::default())),
+            guest_tx: Mutex::new(None),
+            guest_caps: Mutex::new(None),
+            guest_reader: Mutex::new(None),
+            guest_video: AtomicBool::new(false),
+            guest_audio: AtomicBool::new(false),
+            guest_started: Mutex::new(vec![]),
+        })
+    }
+
+    fn clip(t: &str) -> gproto::Msg {
+        gproto::Msg::Clipboard(gproto::Clipboard {
+            mime: "text/plain".into(),
+            text: t.into(),
+        })
+    }
+
+    /// Feed `msgs` as the guest tools; return what the viewer is sent (clipboard text, control messages) after `settle`.
+    async fn run_guest(ctx: Arc<Ctx>, msgs: Vec<gproto::Msg>, after: impl FnOnce()) -> (Vec<String>, Vec<String>) {
+        let (gtx, grx) = mpsc::channel(4096);
+        let (to_rtc, mut from) = mpsc::channel(4096);
+        let h = tokio::spawn(guest_task(ctx, grx, to_rtc));
+        for m in msgs {
+            gtx.send(m).await.unwrap();
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        after();
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        drop(gtx);
+        let _ = h.await;
+        let (mut clips, mut ctl) = (vec![], vec![]);
+        while let Ok(m) = from.try_recv() {
+            match m {
+                ToRtc::Clip(c) => clips.push(c),
+                ToRtc::Ctl(c) => ctl.push(c),
+                _ => {}
+            }
+        }
+        (clips, ctl)
+    }
+
+    #[tokio::test]
+    async fn a_domain_guest_copy_is_denied_asked_or_allowed_by_the_policy_and_flooding_is_cut() {
+        let _l = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let g = Arc::new(FakeGate::default());
+        fg::set_gate(Some(g.clone()));
+
+        // default deny: nothing reaches the viewer, the viewer is told "policy"
+        let (clips, ctl) = run_guest(test_ctx("dom1"), vec![clip("secret")], || {}).await;
+        assert!(clips.is_empty(), "denied copy reached the viewer: {clips:?}");
+        assert!(ctl.iter().any(|c| c.contains("\"why\":\"policy\"")), "{ctl:?}");
+
+        // ask: held; the viewer gets a question (with a clean preview), the text only after the owner said yes
+        g.set(Dir::Out, Kind::Clipboard, Verdict::Ask);
+        let gg = g.clone();
+        let (clips, ctl) = run_guest(test_ctx("dom1"), vec![clip("hello\u{202e}there")], move || gg.answer(true)).await;
+        let q = ctl.iter().find(|c| c.contains("\"t\":\"ask\"")).expect("a question was sent");
+        assert!(q.contains("\"dir\":\"out\"") && q.contains("text, 11 characters"), "{q}");
+        assert!(!q.contains('\u{202e}'), "the preview has no bidi override");
+        assert_eq!(clips.len(), 1, "delivered after the yes: {clips:?}");
+
+        // ask, answered no: nothing
+        let gg = g.clone();
+        let (clips, _) = run_guest(test_ctx("dom1"), vec![clip("x")], move || gg.answer(false)).await;
+        assert!(clips.is_empty(), "{clips:?}");
+
+        // ask, nobody answers before the session ends: nothing (the question's sender is dropped with the gate entry)
+        let g2 = Arc::new(FakeGate::default());
+        g2.set(Dir::Out, Kind::Clipboard, Verdict::Ask);
+        fg::set_gate(Some(g2.clone()));
+        let (clips, _) = run_guest(test_ctx("dom1"), vec![clip("x")], || {}).await;
+        assert!(clips.is_empty());
+        g2.asks.lock().unwrap().clear();
+
+        // allow: delivered at once, and noted
+        let g3 = Arc::new(FakeGate::default());
+        g3.set(Dir::Out, Kind::Clipboard, Verdict::Allow);
+        fg::set_gate(Some(g3.clone()));
+        let (clips, _) = run_guest(test_ctx("dom1"), vec![clip("ok")], || {}).await;
+        assert_eq!(clips.len(), 1);
+        assert_eq!(g3.notes.lock().unwrap().len(), 1);
+
+        // a flood of copies from a hostile guest: at most the burst gets through
+        let (clips, _) = run_guest(test_ctx("dom1"), (0..2000).map(|i| clip(&format!("t{i}"))).collect(), || {}).await;
+        assert!(clips.len() <= 12, "{} copies passed a flood", clips.len());
+
+        // a VM that is not a domain is not gated at all
+        let (clips, ctl) = run_guest(test_ctx("plain-vm"), vec![clip("free")], || {}).await;
+        assert_eq!(clips.len(), 1);
+        assert!(!ctl.iter().any(|c| c.contains("ask")));
+        fg::set_gate(None);
+    }
 }

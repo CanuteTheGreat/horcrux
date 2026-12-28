@@ -79,7 +79,12 @@ fn render(
     csrf: &str,
     label: Option<&horcrux_common::domain::SignedLabel>,
 ) -> String {
-    render_parts(vm_id, sandbox, csrf, label.map(trust_parts).unwrap_or_default())
+    render_parts(
+        vm_id,
+        sandbox,
+        csrf,
+        label.map(trust_parts).unwrap_or_default(),
+    )
 }
 
 fn render_parts(vm_id: &str, sandbox: bool, csrf: &str, (vars, bar): (String, String)) -> String {
@@ -136,7 +141,11 @@ mod tests {
     #[test]
     fn a_vm_that_is_not_a_domain_gets_a_grey_bar_that_says_so() {
         let h = html_unlabelled("vm-1", "");
-        assert!(h.contains("class=\"nodomain\"") && h.contains("NO DOMAIN LABEL") && h.contains("--trust-bg: #5f6b7a"));
+        assert!(
+            h.contains("class=\"nodomain\"")
+                && h.contains("NO DOMAIN LABEL")
+                && h.contains("--trust-bg: #5f6b7a")
+        );
         assert!(!h.contains("TRUST_BAR") && !h.contains("TRUST_VARS"));
         assert!(h.contains("const VM = \"vm-1\";"));
     }

@@ -230,7 +230,10 @@ pub(crate) mod fake {
     }
     impl FakeGate {
         pub fn set(&self, dir: Dir, kind: Kind, v: Verdict) {
-            self.verdicts.lock().unwrap().insert((dir == Dir::Out, kind.as_str()), v);
+            self.verdicts
+                .lock()
+                .unwrap()
+                .insert((dir == Dir::Out, kind.as_str()), v);
         }
         /// Answer the oldest open question.
         pub fn answer(&self, yes: bool) {
@@ -245,9 +248,19 @@ pub(crate) mod fake {
             if vm_id != "dom1" {
                 return None;
             }
-            Some(*self.verdicts.lock().unwrap().get(&(dir == Dir::Out, kind.as_str())).unwrap_or(&Verdict::Deny))
+            Some(
+                *self
+                    .verdicts
+                    .lock()
+                    .unwrap()
+                    .get(&(dir == Dir::Out, kind.as_str()))
+                    .unwrap_or(&Verdict::Deny),
+            )
         }
-        fn ask(&self, a: AskRequest) -> Result<(String, tokio::sync::oneshot::Receiver<bool>), String> {
+        fn ask(
+            &self,
+            a: AskRequest,
+        ) -> Result<(String, tokio::sync::oneshot::Receiver<bool>), String> {
             let (tx, rx) = tokio::sync::oneshot::channel();
             let mut g = self.asks.lock().unwrap();
             let id = format!("{:08x}", g.len() + 1);
@@ -255,7 +268,10 @@ pub(crate) mod fake {
             Ok((id, rx))
         }
         fn note(&self, vm_id: &str, dir: Dir, kind: Kind, verdict: Verdict, bytes: usize) {
-            self.notes.lock().unwrap().push(format!("{vm_id} {dir:?} {} {verdict:?} {bytes}", kind.as_str()));
+            self.notes.lock().unwrap().push(format!(
+                "{vm_id} {dir:?} {} {verdict:?} {bytes}",
+                kind.as_str()
+            ));
         }
     }
 }
