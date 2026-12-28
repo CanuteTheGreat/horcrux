@@ -924,7 +924,7 @@ def size_of(path):
 
 def kernel_core(release):
     """the kernel version without the package variant: gentoo-kernel and gentoo-kernel-bin of one version install
-    6.18.68-gentoo-dist and 6.18.68-gentoo-dist-bin, which are the SAME kernel (HOGSMEADE 2026-12-28 was told 'kernel
+    6.18.68-gentoo-dist and 6.18.68-gentoo-dist-bin, which are the SAME kernel (a machine was told 'kernel
     6.18.68-gentoo-dist is running, 6.18.68-gentoo-dist-bin is installed')"""
     return release[:-4] if release.endswith("-bin") else release
 
