@@ -555,7 +555,14 @@ mod tests {
             "guests":[{guests}]}}"#
         )
     }
-    fn guest(id: &str, becomes: &str, class: &str, trust: &str, text: &str, adopted: bool) -> String {
+    fn guest(
+        id: &str,
+        becomes: &str,
+        class: &str,
+        trust: &str,
+        text: &str,
+        adopted: bool,
+    ) -> String {
         format!(
             r#"{{"id":"{id}","name":"{id}","becomes":"{becomes}","class":"{class}","trust":"{trust}","text":"{text}","zone":"untrusted",
             "adopted":{adopted},"orig_nets":[]}}"#
