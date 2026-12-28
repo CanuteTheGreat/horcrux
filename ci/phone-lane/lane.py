@@ -333,9 +333,14 @@ class Phone:
         if isinstance(store_apks, list) or store_apks is None:
             store_apks = {PKG: store_apks or []}
         apps = snap.get("apps") or {PKG: snap["app"]}
-        for line in self.adb("shell", "pm", "list", "packages", "-d").split():     # a package a scenario disabled (no_play): enabled again
-            if line not in set(snap.get("disabled") or []) and line.startswith("package:"):
-                self.adb("shell", "pm", "enable", "--user", "0", line[8:])
+        # packages the owner had disabled stay disabled: an app update can switch a disabled system app (YouTube, Maps) back on while a
+        # long run is in progress (seen after a Horcrux run); and one that is disabled now but was not before is enabled again
+        now_off = {l for l in self.adb("shell", "pm", "list", "packages", "-d").split() if l.startswith("package:")}
+        was_off = set(snap.get("disabled") or [])
+        for line in sorted(now_off - was_off):
+            self.adb("shell", "pm", "enable", "--user", "0", line[8:])
+        for line in sorted(was_off - now_off):
+            self.adb("shell", "pm", "disable-user", "--user", "0", line[8:])
         for pkg in PKGS:
             self.adb("shell", "am", "force-stop", pkg)
             self.adb("uninstall", pkg)
