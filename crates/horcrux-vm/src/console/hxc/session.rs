@@ -3064,6 +3064,7 @@ mod tests {
         (clips, ctl)
     }
 
+    #[allow(clippy::await_holding_lock)] // the lock serialises use of the process-wide gate
     #[tokio::test]
     async fn a_domain_guest_copy_is_denied_asked_or_allowed_by_the_policy_and_flooding_is_cut() {
         let _l = LOCK.lock().unwrap_or_else(|e| e.into_inner());
