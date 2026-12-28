@@ -137,15 +137,15 @@ RUN --mount=type=cache,id=${BINPKG_ID},target=/var/cache/binpkgs,sharing=locked 
     --mount=type=cache,id=distfiles-${ARCH},target=/var/cache/distfiles,sharing=locked \
     --mount=type=cache,id=ccache-${ARCH},target=/var/cache/ccache,sharing=locked \
     set -e; \
-    echo "== before the last update: kernels $(cd /var/db/pkg && ls -d sys-kernel/gentoo-kernel-bin-* virtual/dist-kernel-* sys-fs/zfs-* 2>&1 | tr '\n' ' ') | modules: $(ls /lib/modules | tr '\n' ' ') | /usr/src: $(ls /usr/src | tr '\n' ' ')"; \
-    emerge -pv --update --newuse --changed-use --deep --with-bdeps=n --rebuilt-binaries=n @world 2>&1 | grep -E '^\[(binary|ebuild)|virtual/dist-kernel|gentoo-kernel|conflict|masked' | cut -c1-200 | head -40 || true; \
+    ( echo "== before the last update: kernels $(cd /var/db/pkg && ls -d sys-kernel/gentoo-kernel-bin-* virtual/dist-kernel-* sys-fs/zfs-* 2>&1 | tr '\n' ' ') | modules: $(ls /lib/modules | tr '\n' ' ') | /usr/src: $(ls /usr/src | tr '\n' ' ')"; \
+    emerge -pv --update --newuse --changed-use --deep --with-bdeps=n --rebuilt-binaries=n @world 2>&1 | grep -E '^\[(binary|ebuild)|virtual/dist-kernel|gentoo-kernel|conflict|masked' | cut -c1-200 | head -40 ) > /tmp/diag.txt 2>&1 || true; \
     for t in 1 2 3; do \
       emerge --update --newuse --changed-use --deep --with-bdeps=n --rebuilt-binaries=n @world && break; rc=$?; \
       [ "$t" = 3 ] && exit "$rc"; sleep 30; \
     done; \
     echo "== after: kernels $(cd /var/db/pkg && ls -d sys-kernel/gentoo-kernel-bin-* virtual/dist-kernel-* sys-fs/zfs-* 2>&1 | tr '\n' ' ') | modules: $(ls /lib/modules | tr '\n' ' ')"; \
     kv=$(ls /lib/modules | sort -V | tail -n 1); echo "kernel modules after the final update: $(ls /lib/modules | tr '\n' ' ') (newest $kv)"; \
-    [ "$(ls /lib/modules | wc -l)" = 1 ] || { echo "more than one kernel in /lib/modules after the update"; exit 1; }
+    [ "$(ls /lib/modules | wc -l)" = 1 ] || { echo "more than one kernel in /lib/modules after the update"; cat /tmp/diag.txt; exit 1; }
 
 # Gate: the finished package set is current. The count is what the installer's update would merge right now (common/check-image-current.sh).
 COPY common/check-image-current.sh /usr/local/sbin/check-image-current
