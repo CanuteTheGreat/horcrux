@@ -200,25 +200,25 @@ class Constructed(unittest.TestCase):
 
     def test_ceiling_follows_the_disk(self):
         cfg = conf()
-        tree = Tree()
-        r = self.rec(0, 0.0, (0, 0))
-        tree.write(r)
-        probe = G["Probe"](cfg, {"259:0"}, cgroot=tree.cg, sysblock=tree.blk, host_psi=lambda: (0.0, 0.0))
-        probe.read(0.0)
-        fast = self.rec(10, 0.0, (0, 0))
-        fast["dev"]["nvme0n1"].update(io_ticks=1000, rd_sect=10 * 1024 * 1024 * 1024 // 512 * 1)  # ~1 GiB/s for 10 s
-        tree.write(fast)
-        self.assertEqual(probe.read(10.0).rate / 1048576, cfg["RATE_MAX_MB"], "a fast idle disk: capped at RATE_MAX")
-        tree2 = Tree()
-        a = self.rec(0, 0.0, (0, 0)); tree2.write(a)
-        slow = G["Probe"](cfg, {"8:0"}, cgroot=tree2.cg, sysblock=tree2.blk, host_psi=lambda: (0.0, 0.0))
-        slow.read(0.0)
-        b = self.rec(10, 0.0, (0, 0)); b["dev"]["sda"].update(io_ticks=9000, rd_sect=200 * 1024 * 1024 // 512)
-        tree2.write(b)
-        r2 = slow.read(10.0)
-        self.assertTrue(r2.dev_busy)
-        self.assertEqual(r2.rate / 1048576, cfg["RATE_MIN_MB"], "a slow, busy disk: the floor, never zero")
-        tree.tmp.cleanup(); tree2.tmp.cleanup()
+        ctl = G["RateControl"](cfg)
+        mib = 1048576.0
+        self.assertEqual(ctl.rate, cfg["RATE_MIN_MB"] * mib)
+        for _ in range(3):  # held at its ceiling, nobody hurt: grows
+            ctl.step(held=True, hurt=False)
+        self.assertAlmostEqual(ctl.rate / mib, 8 * 1.15 ** 3, places=3)
+        for _ in range(60):
+            ctl.step(held=True, hurt=False)
+        self.assertEqual(ctl.rate / mib, cfg["RATE_MAX_MB"], "a fast idle disk: up to RATE_MAX")
+        ctl.step(held=True, hurt=True)
+        self.assertEqual(ctl.rate / mib, cfg["RATE_MAX_MB"] / 2, "a busy disk or a pause halves it")
+        for _ in range(20):
+            ctl.step(held=False, hurt=True)
+        self.assertEqual(ctl.rate / mib, cfg["RATE_MIN_MB"], "never below the floor, never zero")
+        ctl.step(held=False, hurt=False)
+        self.assertEqual(ctl.rate / mib, cfg["RATE_MIN_MB"], "not held at the ceiling: no growth")
+        fixed = G["RateControl"](conf(RATE_MB=3.0))
+        fixed.step(held=True, hurt=False)
+        self.assertEqual(fixed.rate / mib, 3.0)
 
     def test_no_protected_cgroups_falls_back_to_host_pressure(self):
         rows = [{"t": float(t), "host": [30.0, 20.0], "cg": {}, "dev": {}} for t in range(0, 100)]
@@ -261,7 +261,11 @@ class RealProcess(unittest.TestCase):
         (t / "counters").write_text("rchar: 0\nwchar: 0\n")
         (t / "psi").write_text("some avg10=90.00 avg60=0 avg300=0 total=0\nfull avg10=90.00 avg60=0 avg300=0 total=0\n")  # HOST-wide: high
         self.bytes = 0
-        self.set_guest(0.0)
+        self.guest = (0.0, "259:0")
+        self.stop_bumper = False
+        import threading
+        self.bumper = threading.Thread(target=self._bump)
+        self.bumper.start()
         self.env = dict(os.environ, HORCRUX_IO_GUARD_PSI=str(t / "psi"), HORCRUX_IO_GUARD_SELF_IO=str(t / "counters"),
                         HORCRUX_IO_GUARD_CHILD_IO=str(t / "counters"), HORCRUX_IO_GUARD_CONF="/nonexistent",
                         HORCRUX_IO_GUARD_CGROOT=str(t / "cg"), HORCRUX_IO_GUARD_SYSBLOCK=str(t / "blk"),
@@ -269,12 +273,21 @@ class RealProcess(unittest.TestCase):
                         HORCRUX_IO_GUARD_ACTIVITY_WINDOW="30", HORCRUX_IO_GUARD_START_WAIT="0")
 
     def tearDown(self):
+        self.stop_bumper = True
+        self.bumper.join()
         self.tmp.cleanup()
 
     def set_guest(self, full, io_on="259:0"):
-        self.bytes += 1_000_000
-        (self.cg / "io.pressure").write_text(f"some avg10={full} avg60=0 avg300=0 total=0\nfull avg10={full} avg60=0 avg300=0 total=0\n")
-        (self.cg / "io.stat").write_text(f"{io_on} rbytes={self.bytes} wbytes=0 rios=0 wios=0\n")
+        self.guest = (full, io_on)
+
+    def _bump(self):
+        import time
+        while not self.stop_bumper:  # a guest that does I/O: its byte counters move between any two probes
+            full, io_on = self.guest
+            self.bytes += 1_000_000
+            (self.cg / "io.pressure").write_text(f"some avg10={full} avg60=0 avg300=0 total=0\nfull avg10={full} avg60=0 avg300=0 total=0\n")
+            (self.cg / "io.stat").write_text(f"{io_on} rbytes={self.bytes} wbytes=0 rios=0 wios=0\n")
+            time.sleep(0.01)
 
     def start(self, script):
         return subprocess.Popen(["python3", str(FILES / "horcrux-io-guard"), "sh", "-c", script], env=self.env, stdout=subprocess.PIPE)
@@ -295,11 +308,11 @@ class RealProcess(unittest.TestCase):
             end = time.time() + 2.5
             while time.time() < end:  # the guest keeps suffering and keeps doing I/O
                 self.set_guest(40.0)
-                time.sleep(0.1)
+                time.sleep(0.01)  # a suffering guest keeps doing I/O: the byte counters move between any two probes
             self.assertIsNone(proc.poll(), "paused while the guest suffers")
-            for _ in range(60):
+            for _ in range(600):
                 self.set_guest(0.0)
-                time.sleep(0.1)
+                time.sleep(0.01)
                 if proc.poll() is not None:
                     break
             self.assertEqual(proc.wait(timeout=10), 7, "resumed when the cause ended")

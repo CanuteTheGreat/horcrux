@@ -36,12 +36,11 @@
 #IO_GUARD_BASELINE_FULL=
 #IO_GUARD_BASELINE_WINDOW=1800
 #IO_GUARD_BASELINE_CAP_FULL=4
-# Throughput ceiling: follows what the disks can give: RATE_FRACTION of the best
-# throughput seen on them, times their idle share, between RATE_MIN_MB and
-# RATE_MAX_MB. RATE_MB pins a fixed ceiling (MiB/s). Syslog rate limit in seconds
-# per event kind.
+# Throughput ceiling: follows what the disks give. It starts at RATE_MIN_MB, grows 15 % per
+# second while the job is held at its ceiling and nobody is hurt, and halves when a pause or a
+# busy disk says it is too much (between RATE_MIN_MB and RATE_MAX_MB, MiB/s). RATE_MB pins a
+# fixed ceiling. Syslog rate limit in seconds per event kind.
 #IO_GUARD_RATE_MIN_MB=8
 #IO_GUARD_RATE_MAX_MB=64
-#IO_GUARD_RATE_FRACTION=0.15
 #IO_GUARD_RATE_MB=
 #IO_GUARD_LOG_INTERVAL=60

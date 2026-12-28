@@ -56,10 +56,9 @@ DEFAULTS = {
     "DUTY_PERIOD": 30.0,    # soft pause: seconds between run slices
     "DUTY_SLICE": 5.0,      # soft pause: length of a run slice
     "LOG_INTERVAL": 60.0,   # at most one syslog line per event kind per interval
-    "RATE_MB": None,        # fixed pacing ceiling, MiB/s; unset = follows the disk (below)
-    "RATE_MIN_MB": 8.0,     # adaptive ceiling: at least this ...
-    "RATE_MAX_MB": 64.0,    # ... at most this ...
-    "RATE_FRACTION": 0.15,  # ... of the best throughput seen on the disks, times their idle share
+    "RATE_MB": None,        # fixed pacing ceiling, MiB/s; unset = follows the disks (RateControl)
+    "RATE_MIN_MB": 8.0,     # adaptive ceiling: starts here, never below ...
+    "RATE_MAX_MB": 64.0,    # ... and never above this
     "HARD_PERIOD": 60.0,    # hard pause: seconds between run slices
     "HARD_SLICE": 3.0,      # hard pause: length of a run slice
     "DEV_BUSY": 85.0,       # a disk the backup uses is busy at this % (io_ticks, DEV_WINDOW) = contention
@@ -236,8 +235,30 @@ def backup_paths(conf_dir=CONF_DIR, environ=None):
 
 
 class Reading:
-    def __init__(self, some, full, dev_busy, rate, source, detail=""):
+    def __init__(self, some, full, dev_busy, rate, source, detail="", tput=0.0):
         self.some, self.full, self.dev_busy, self.rate, self.source, self.detail = some, full, dev_busy, rate, source, detail
+        self.tput = tput  # bytes/s on the backup's disks right now (all users)
+
+
+class RateControl:
+    """The byte ceiling follows what the disks give: starts at RATE_MIN_MB, grows 15 % per probe while the job is held at its ceiling
+    and nobody is hurt, halves when a pause or a busy disk says it is too much (never below RATE_MIN_MB, never above RATE_MAX_MB).
+    RATE_MB pins a fixed ceiling."""
+
+    def __init__(self, cfg):
+        self.cfg = cfg
+        self.rate = (cfg["RATE_MB"] if cfg["RATE_MB"] is not None else cfg["RATE_MIN_MB"]) * 1048576.0
+
+    def step(self, held, hurt):
+        c = self.cfg
+        if c["RATE_MB"] is not None:
+            return self.rate
+        lo, hi = c["RATE_MIN_MB"] * 1048576.0, c["RATE_MAX_MB"] * 1048576.0
+        if hurt:
+            self.rate = max(lo, self.rate * 0.5)
+        elif held:
+            self.rate = min(hi, self.rate * 1.15)
+        return self.rate
 
 
 class Probe:
@@ -252,7 +273,6 @@ class Probe:
         self.host_psi = host_psi or (lambda: pressure())
         self.io_hist = {}      # cgroup -> deque[(t, bytes on the devices)]
         self.disk_hist = {}    # disk name -> deque[(t, io_ticks ms, sectors)]
-        self.peak = 0.0        # best bytes/s seen on the disks
         self.busy = False
         self.names = {}
         if self.sysblock.is_dir():
@@ -294,7 +314,6 @@ class Probe:
         c = self.cfg
         util, tput = self._disks(now)
         if util:
-            self.peak = max(self.peak * (1 - 1e-4), tput)  # slow decay: a disk's best is remembered for hours
             worst = max(util.values())
             if self.busy:
                 self.busy = worst >= c["DEV_RELEASE"]
@@ -332,13 +351,8 @@ class Probe:
             except (OSError, ValueError):
                 some = full = 0.0
             source = "host"
-        if c["RATE_MB"] is not None:
-            rate = c["RATE_MB"] * 1048576
-        else:
-            idle = max(0.0, 1.0 - worst / 100.0)
-            rate = min(c["RATE_MAX_MB"], max(c["RATE_MIN_MB"], c["RATE_FRACTION"] * self.peak * idle / 1048576)) * 1048576
         detail = f"{source}{'/' + who if who else ''}" + (f" disks busy {worst:.0f}%" if util else "")
-        return Reading(some, full, self.busy, rate, source, detail)
+        return Reading(some, full, self.busy, 0.0, source, detail, tput)
 
 
 class Baseline:
@@ -505,7 +519,10 @@ def run(argv):
     stamp = time.monotonic()
     next_sample = next_probe = 0.0
     debt = 0
-    rate = reading.rate
+    ctl = RateControl(cfg)
+    rate = ctl.rate
+    debt_hit = False
+    probe_total, probe_stamp, others_busy = 0, time.monotonic(), False
     try:
         while child.poll() is None:
             try:
@@ -518,15 +535,21 @@ def run(argv):
             last, stamp = total, now
             if now >= next_probe:
                 reading = probe.read(now)
-                rate = reading.rate
+                self_bps = max(0.0, (total - probe_total) / max(now - probe_stamp, 1e-3))
+                probe_total, probe_stamp = total, now
+                # busy time the job causes itself is not contention: only count a busy disk if others use a real share of it
+                others_busy = reading.dev_busy and (reading.tput - self_bps) >= 0.3 * reading.tput
+                rate = ctl.step(held=debt_hit, hurt=others_busy or reading.dev_busy or gov.state != "run")
+                debt_hit = False
                 next_probe = now + cfg["PROBE"]
             some, full = reading.some, reading.full
             if now >= next_sample:
                 baseline.add(now, some, full)
                 next_sample = now + cfg["SAMPLE"]
-            want_run, state, reason = gov.step(now, some, full, reading.dev_busy)
+            want_run, state, reason = gov.step(now, some, full, others_busy)
             reason += f" [{reading.detail}]"
             pause = (not want_run) or debt > rate / 4
+            debt_hit = debt_hit or (want_run and debt > rate / 4)
             if pause != stopped:
                 child.send_signal(signal.SIGSTOP if pause else signal.SIGCONT)
                 stopped = pause
