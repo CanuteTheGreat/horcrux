@@ -19,7 +19,10 @@ trap cleanup EXIT
 docker run -d --name "$NAME" --network "$NET" --privileged --memory 3g --shm-size 512m "$IMAGE" sleep 7200 >/dev/null
 hx_sibling_apt_prep "$NAME"
 docker cp "$BIN" "$NAME":/usr/local/bin/horcrux-api
+docker exec "$NAME" mkdir -p /tmp/iso/images /etc/horcrux /var/log/horcrux
 docker cp "$ISO" "$NAME":/tmp/alpine-virt.iso
+docker cp "$ISO" "$NAME":/tmp/iso/images/alpine-virt.iso
+docker exec "$NAME" bash -c 'echo "role = \"occlumency\"" > /etc/horcrux/role.toml'
 docker exec "$NAME" bash -c 'apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
   qemu-system-x86 qemu-system-modules-opengl ffmpeg qemu-utils iproute2 curl python3 libvirt0 acl util-linux >/dev/null'
 docker exec -d "$NAME" bash -c 'mkdir -p /tmp/iso && cd /tmp/iso && exec env HORCRUX_HOST=0.0.0.0 HORCRUX_PORT=8006 HORCRUX_HTTP_REDIRECT_PORT=0 HORCRUX_DATA_DIR=/tmp/iso \

@@ -90,6 +90,8 @@ class ConsoleActivity : AppCompatActivity(), SurfaceHolder.Callback {
     private lateinit var screenBox: FrameLayout
     private lateinit var surfaceView: SurfaceView
     private lateinit var cursorView: View
+    /** opaque black over the guest's area while the picture is hidden (an invisible SurfaceView would be destroyed, ending the session) */
+    private lateinit var hiddenCover: View
     private lateinit var msg: TextView
     private var retryBtn: Button? = null
     /// "REC": the node records this session (the VM's setting); always shown then
@@ -204,6 +206,8 @@ class ConsoleActivity : AppCompatActivity(), SurfaceHolder.Callback {
             visibility = View.GONE
         }
         screenBox.addView(cursorView, FrameLayout.LayoutParams(dp(14), dp(14)))
+        hiddenCover = View(this).apply { setBackgroundColor(Color.BLACK); visibility = View.GONE; isClickable = true }
+        screenBox.addView(hiddenCover, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         root.addView(screenBox, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         screenBox.setOnTouchListener { _, e -> onScreenTouch(e) }
         screenBox.setOnGenericMotionListener { _, e -> onScreenGeneric(e) }
@@ -298,7 +302,7 @@ class ConsoleActivity : AppCompatActivity(), SurfaceHolder.Callback {
             id = R.id.ask_box; orientation = LinearLayout.VERTICAL; visibility = View.GONE; setPadding(dp(8), dp(4), dp(8), dp(4))
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
         }
-        askText = TextView(this).apply { id = R.id.ask_text; textSize = 15f }
+        askText = TextView(this).apply { id = R.id.ask_text; textSize = 15f; setTextColor(Color.WHITE) }
         askPreview = TextView(this).apply {
             typeface = android.graphics.Typeface.MONOSPACE; textSize = 12f; maxLines = 3
             setPadding(dp(4), dp(2), dp(4), dp(2)); setBackgroundColor(0xFF101010.toInt()); setTextColor(0xFFE0E0E0.toInt())
@@ -325,7 +329,7 @@ class ConsoleActivity : AppCompatActivity(), SurfaceHolder.Callback {
         trustBar.setBackgroundColor(f.bg); trustBar.setTextColor(f.fg)
         trustBar.contentDescription = if (f.draws) "Domain label ${f.text}, colour ${f.colour}, ${f.name}" else null
         // the picture: never shown without a good record
-        surfaceView.visibility = if (f.hidePicture) View.INVISIBLE else View.VISIBLE
+        hiddenCover.visibility = if (f.hidePicture) View.VISIBLE else View.GONE
         cursorView.visibility = View.GONE
         if (f.hidePicture) { msg.visibility = View.VISIBLE; msg.text = getString(R.string.picture_hidden) }
         Log.i(TAG, "frame: ${f.barText()} hidden=${f.hidePicture}")

@@ -60,6 +60,7 @@ IMG="system-images;android-$API_LEVEL;google_apis;x86_64"
   "$SM" --sdk_root="$SDK" "emulator" "platform-tools" "$IMG" >/dev/null
 export ANDROID_SDK_ROOT="$SDK" ANDROID_AVD_HOME="$DATA/avd"
 ADB="$SDK/platform-tools/adb"
+mkdir -p "$ANDROID_AVD_HOME"
 echo no | "$SDK/cmdline-tools/latest/bin/avdmanager" create avd -n hxa -k "$IMG" -d pixel_6 --force >/dev/null
 # landscape-sized screen like a phone turned sideways is not needed: portrait phone defaults
 EMU_CORES=${HXA_CORES:-$(( $(nproc) >= 6 ? 4 : 2 ))}
