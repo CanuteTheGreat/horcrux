@@ -41,6 +41,77 @@ struct Pending {
     at: Instant,
 }
 
+/// A guest the migration (`horcrux role migrate`) adopted as a domain. Until the domain code writes a signed record for an adopted
+/// guest (`domain::adopt`), the host's own migrate manifest (`/var/lib/horcrux/migrate/manifest.json`, written by root only, never
+/// reachable from a guest) is where the owner's choice of class and label is recorded; the viewer draws that. A signed
+/// record, when there is one, always wins (see `hx_console::page`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Adopted {
+    pub vm_id: String,
+    pub name: String,
+    pub class: horcrux_common::domain::Class,
+    pub trust: horcrux_common::domain::Trust,
+    pub text: String,
+}
+
+fn from_str<T: serde::de::DeserializeOwned>(s: &str) -> Option<T> {
+    serde_json::from_value(serde_json::Value::String(s.to_string())).ok()
+}
+
+/// The guests the manifest at `path` says are adopted right now (phase `adopted`; after the way back there are none).
+/// A manifest that cannot be read or does not parse gives none; so does one with a class or colour this version does not know.
+pub fn adopted_guests_at(path: &std::path::Path) -> Vec<Adopted> {
+    use horcrux_convert::migrate::manifest::Manifest;
+    let Ok(t) = std::fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    let Ok(m) = serde_json::from_str::<Manifest>(&t) else {
+        return Vec::new();
+    };
+    if m.phase != "adopted" {
+        return Vec::new();
+    }
+    m.guests
+        .into_iter()
+        .filter(|g| g.adopted && g.becomes == "domain")
+        .filter_map(|g| {
+            Some(Adopted {
+                vm_id: g.id,
+                name: g.name,
+                class: from_str(&g.class)?,
+                trust: from_str(&g.trust)?,
+                text: g.text,
+            })
+        })
+        .collect()
+}
+
+pub fn adopted_guests() -> Vec<Adopted> {
+    adopted_guests_at(std::path::Path::new(
+        horcrux_convert::migrate::manifest::MANIFEST,
+    ))
+}
+
+/// The label the viewer draws for an adopted guest (no signature: the record is the host's own root-only manifest).
+pub fn adopted_label(vm_id: &str) -> Option<horcrux_common::domain::SignedLabel> {
+    label_of(adopted_guests(), vm_id)
+}
+
+fn label_of(all: Vec<Adopted>, vm_id: &str) -> Option<horcrux_common::domain::SignedLabel> {
+    let a = all.into_iter().find(|a| a.vm_id == vm_id)?;
+    Some(horcrux_common::domain::SignedLabel {
+        domain_id: a.vm_id,
+        name: a.name,
+        class: a.class,
+        trust: a.trust,
+        colour: a.trust.colour().into(),
+        on_colour: a.trust.on_colour().into(),
+        text: a.text,
+        sig: String::new(),
+        verified: true,
+    })
+}
+
 pub struct ApiGate {
     doms: RwLock<HashMap<String, Dom>>,
     pending: Mutex<HashMap<String, Pending>>,
@@ -115,6 +186,15 @@ impl ApiGate {
         };
         let key = crate::domain::key();
         let mut m = HashMap::new();
+        for a in adopted_guests() {
+            m.insert(
+                a.vm_id,
+                Dom {
+                    name: a.name,
+                    label: a.trust.as_str().to_string(),
+                },
+            );
+        }
         for d in list {
             let verified = key.as_ref().is_some_and(|k| k.verify(&d));
             let label = if verified {
@@ -466,5 +546,50 @@ mod tests {
             "the text itself is never logged"
         );
         assert!(g.audit.verify().is_ok(), "hash chain holds");
+    }
+
+    fn manifest(phase: &str, guests: &str) -> String {
+        format!(
+            r#"{{"schema_version":1,"id":"m1","created":1,"updated":2,"host":"h","phase":"{phase}",
+            "counts":{{"guests":3,"backup_jobs":0,"snapshot_schedules":0,"firewall_rules":0,"users":1,"guest_digest":"x"}},
+            "guests":[{guests}]}}"#
+        )
+    }
+    fn guest(id: &str, becomes: &str, class: &str, trust: &str, text: &str, adopted: bool) -> String {
+        format!(
+            r#"{{"id":"{id}","name":"{id}","becomes":"{becomes}","class":"{class}","trust":"{trust}","text":"{text}","zone":"untrusted",
+            "adopted":{adopted},"orig_nets":[]}}"#
+        )
+    }
+
+    #[test]
+    fn an_adopted_guest_gets_the_label_its_owner_chose_and_nothing_else_does() {
+        let d = tempfile::tempdir().unwrap();
+        let f = d.path().join("manifest.json");
+        let gs = [
+            guest("web", "domain", "untrusted", "red", "UNTRUSTED", true),
+            guest("db", "domain", "work", "blue", "WORK", true),
+            guest("kept", "server", "work", "blue", "WORK", true), // kept as a server workload: no label
+            guest("pending", "domain", "work", "blue", "WORK", false), // chosen but not adopted yet
+            guest("odd", "domain", "nonsense", "blue", "WORK", true), // a class this version does not know
+        ]
+        .join(",");
+        std::fs::write(&f, manifest("adopted", &gs)).unwrap();
+        let a = adopted_guests_at(&f);
+        let ids: Vec<&str> = a.iter().map(|a| a.vm_id.as_str()).collect();
+        assert_eq!(ids, ["web", "db"], "{a:?}");
+        let l = label_of(a.clone(), "db").unwrap();
+        assert_eq!((l.text.as_str(), l.colour.as_str()), ("WORK", "#1565c0"));
+        assert!(l.verified && l.sig.is_empty());
+        assert_eq!(label_of(a.clone(), "web").unwrap().colour, "#c62828");
+        assert!(label_of(a, "kept").is_none());
+        // the way back, a manifest not yet adopted, a damaged or a missing one: no labels
+        std::fs::write(&f, manifest("back", &gs)).unwrap();
+        assert!(adopted_guests_at(&f).is_empty());
+        std::fs::write(&f, manifest("prepared", &gs)).unwrap();
+        assert!(adopted_guests_at(&f).is_empty());
+        std::fs::write(&f, "{not json").unwrap();
+        assert!(adopted_guests_at(&f).is_empty());
+        assert!(adopted_guests_at(&d.path().join("none.json")).is_empty());
     }
 }

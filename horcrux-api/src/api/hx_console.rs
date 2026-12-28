@@ -366,7 +366,10 @@ pub(super) mod qemu {
         if hx_cluster::locate(&state, &vm_id).await == Located::Unknown {
             state.vm_manager.get_vm(&vm_id).await?;
         }
-        // A domain's VM gets the trust bar and frame the node draws from the signed record.
+        // A domain's VM gets the trust bar and frame the node draws from the signed record; a guest that `horcrux role migrate`
+        // adopted gets the one its owner chose there (until the domain code has signed a record for it).
+        let adopted = crate::api::hx_console_ask::adopted_label(&vm_id);
+        let any = crate::domain::guard::any() || !crate::api::hx_console_ask::adopted_guests().is_empty();
         let label = if crate::domain::guard::any() {
             crate::domain::label_for_viewer(
                 &crate::db::config_store::ConfigStore::new(&state.database),
@@ -375,17 +378,16 @@ pub(super) mod qemu {
             .await?
         } else {
             None
-        };
+        }
+        .or(adopted);
         let csrf = crate::api::hx_console::session_csrf(&user);
         if let Some(g) = crate::api::hx_console_ask::gate() {
             g.refresh(&state).await; // the gate knows this domain before the first copy
         }
-        Ok(axum::response::Html(
-            match (label.as_ref(), crate::domain::guard::any()) {
-                (None, true) => hxc::page::html_unlabelled(&vm_id, &csrf),
-                (l, _) => hxc::page::html_with_label(&vm_id, &csrf, l),
-            },
-        ))
+        Ok(axum::response::Html(match (label.as_ref(), any) {
+            (None, true) => hxc::page::html_unlabelled(&vm_id, &csrf),
+            (l, _) => hxc::page::html_with_label(&vm_id, &csrf, l),
+        }))
     }
 
     pub async fn status(
