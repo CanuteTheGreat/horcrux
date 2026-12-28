@@ -83,7 +83,7 @@ def find(rid, timeout=90):
     return None
 
 
-def find_desc(desc, timeout=30):
+def find_desc(desc, timeout=90):
     """A node by its content description (the eye button has no id: it is the text field's end icon)."""
     end = time.time() + timeout
     while time.time() < end:
@@ -292,7 +292,12 @@ while True:
         print("DEBUG nothing arrived in the field (text is its hint)", flush=True)
         failure_evidence("nothing-arrived")
     else:
-        break  # partly filled without a dialog: reported below, never papered over
+        # run 18723: 1 of 15 characters after the full 30 s, focus and keyboard fine, an ANR of another process in the
+        # system log: the input dispatcher dropped the rest. The app never saw them. Same remedy: clear, type again.
+        print(f"DEBUG only {len(pw.get('text', ''))} of {len(SECRET)} characters arrived and no more in 30 s: clearing the field, typing again", flush=True)
+        failure_evidence("partial")
+        field_has_focus(60)
+        clear_field()
     if time.time() > deadline:
         break
 if len(pw.get("text", "")) < len(SECRET):
