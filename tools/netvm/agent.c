@@ -20,7 +20,7 @@ static int push(const char *path);
 
 /* only plain URL characters; the string is passed as ONE argv element to wget, never through a shell */
 static int url_ok(const char *u) {
-	if (strncmp(u, "http://", 7) && strncmp(u, "https://", 8)) return 0;
+	if (strncmp(u, "https://", 8)) return 0;   /* the update feed is https only; the host refuses anything else too */
 	if (strlen(u) > 400) return 0;
 	for (; *u; u++) if (!((*u >= 'a' && *u <= 'z') || (*u >= 'A' && *u <= 'Z') || (*u >= '0' && *u <= '9') || strchr(":/.-_~%?=&+", *u))) return 0;
 	return 1;

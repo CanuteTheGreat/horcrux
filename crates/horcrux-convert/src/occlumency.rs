@@ -171,7 +171,7 @@ impl<R: Runner> Adapter for FreshInstall<R> {
         if self.cfg.accept_network_loss
             && self.cfg.claim.contains(&crate::preflight::DeviceClass::Net)
         {
-            v.push(Change::new("network", "host", "LOSES its network: until the net service VM exists (M2) no NIC is left for the host"));
+            v.push(Change::new("network", "host", "LOSES its network: the claimed NICs go to the net service VM, which serves the domains only, so no NIC is left for the host"));
         }
         v
     }
