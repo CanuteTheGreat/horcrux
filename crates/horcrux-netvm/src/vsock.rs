@@ -14,7 +14,7 @@ fn vsock_addr(cid: u32, port: u32) -> libc::sockaddr_vm {
     a
 }
 
-fn set_timeouts(fd: RawFd, d: Duration) {
+pub fn set_timeouts(fd: RawFd, d: Duration) {
     let tv = libc::timeval {
         tv_sec: d.as_secs() as libc::time_t,
         tv_usec: 0,
@@ -38,19 +38,14 @@ fn set_timeouts(fd: RawFd, d: Duration) {
     }
 }
 
-/// One request line to the guest (`cid:port`), one answer line back, 4 KiB cap, `timeout` for connect and for each read.
-pub fn vsock_request(
-    cid: u32,
-    port: u32,
-    line: &str,
-    timeout: Duration,
-) -> std::io::Result<String> {
+/// A connected AF_VSOCK stream to `cid:port`, with `timeout` as connect and per-read/write timeout.
+pub fn vsock_connect(cid: u32, port: u32, timeout: Duration) -> std::io::Result<std::fs::File> {
     // SAFETY: plain socket syscalls on a fd we own
     let fd = unsafe { libc::socket(libc::AF_VSOCK, libc::SOCK_STREAM | libc::SOCK_CLOEXEC, 0) };
     if fd < 0 {
         return Err(std::io::Error::last_os_error());
     }
-    let mut f = std::fs::File::from(unsafe { OwnedFd::from_raw_fd(fd) });
+    let f = std::fs::File::from(unsafe { OwnedFd::from_raw_fd(fd) });
     set_timeouts(fd, timeout);
     let a = vsock_addr(cid, port);
     let rc = unsafe {
@@ -63,18 +58,49 @@ pub fn vsock_request(
     if rc != 0 {
         return Err(std::io::Error::last_os_error());
     }
+    Ok(f)
+}
+
+/// One request line to the guest (`cid:port`), one answer line back, 4 KiB cap, `timeout` for connect and for each read.
+pub fn vsock_request(
+    cid: u32,
+    port: u32,
+    line: &str,
+    timeout: Duration,
+) -> std::io::Result<String> {
+    vsock_request_cap(cid, port, line, 4096, timeout)
+}
+
+/// [`vsock_request`] with the answer cap chosen by the caller (the USB VM's device list is longer than a status line). The guest is untrusted:
+/// the cap is a hard limit on what is read, never a hint.
+pub fn vsock_request_cap(
+    cid: u32,
+    port: u32,
+    line: &str,
+    cap: usize,
+    timeout: Duration,
+) -> std::io::Result<String> {
+    let mut f = vsock_connect(cid, port, timeout)?;
     f.write_all(line.as_bytes())?;
     f.write_all(b"\n")?;
     let mut out = Vec::new();
     let mut b = [0u8; 256];
-    while out.len() < 4096 && !out.contains(&b'\n') {
+    // per-read timeouts alone let a guest dribble one byte per read for hours: the whole answer has a deadline too
+    let start = std::time::Instant::now();
+    while out.len() < cap && !out.contains(&b'\n') {
+        if start.elapsed() > timeout * 3 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                "the guest answers too slowly",
+            ));
+        }
         let n = f.read(&mut b)?;
         if n == 0 {
             break;
         }
         out.extend_from_slice(&b[..n]);
     }
-    out.truncate(4096);
+    out.truncate(cap);
     Ok(String::from_utf8_lossy(&out)
         .lines()
         .next()

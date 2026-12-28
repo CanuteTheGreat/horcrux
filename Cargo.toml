@@ -16,6 +16,7 @@ members = [
     "crates/horcrux-policy",
     "crates/horcrux-netvm",
     "crates/horcrux-measured",
+    "crates/horcrux-svcvm",
     "crates/horcrux-nas",
     "crates/horcrux-guest-proto",
     "crates/horcrux-relay",

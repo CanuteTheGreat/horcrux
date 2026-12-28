@@ -28,6 +28,7 @@ horcrux-convert = { path = "../crates/horcrux-convert", features = ["live"] }
 horcrux-policy = { path = "../crates/horcrux-policy" }
 horcrux-netvm = { path = "../crates/horcrux-netvm", features = ["supervisor"] }
 horcrux-measured = { path = "../crates/horcrux-measured" }
+horcrux-svcvm = { path = "../crates/horcrux-svcvm", features = ["supervisor"] }
 
 [[bin]]
 name = "horcrux"

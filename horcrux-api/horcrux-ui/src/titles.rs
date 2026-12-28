@@ -90,6 +90,7 @@ fn exact(path: &str) -> Option<&'static str> {
         "/system/domain-policy" => "Domain policy",
         "/system/domain-rules" => "Domain rules",
         "/system/measured-boot" => "Measured boot",
+        "/system/devices" => "USB and sound",
         "/domains" => "Domains",
         "/system/console" => "Horcrux Console",
         "/audit" => "Audit Log",
