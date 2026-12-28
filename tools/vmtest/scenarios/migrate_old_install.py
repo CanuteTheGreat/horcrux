@@ -254,7 +254,12 @@ umount /mnt/sig; rm -f /tmp/sig.raw
             st0, html0 = console_page("web")
             m.check("update-alone-no-frame-on-a-host-without-domains", st0 == 200 and 'id="trust"' not in html0 and "NO DOMAIN LABEL" not in html0, f"status {st0}; bar={bar_of(html0)}")
             after = collect()
-            m.check("changed-package-keeps-guests-and-data", same(orig, after), diff_note(orig, after))
+            # the newer API may describe a snapshot with more fields than the old one: the guests, their disks' bytes and files, the rules and
+            # the snapshot NAMES must be the same
+            names = lambda c: {g: sorted(str(x.get("name")) if isinstance(x, dict) else str(x) for x in (v if isinstance(v, list) else v.get("snapshots", []) if isinstance(v, dict) else []))  # noqa: E731
+                               for g, v in c["snapshots"].items()}
+            m.check("changed-package-keeps-guests-and-data", same(orig, after, ignore=("snapshots",)) and names(orig) == names(after),
+                    f"{diff_note(orig, after)} | snapshots before {json.dumps(orig['snapshots'])[:300]} after {json.dumps(after['snapshots'])[:300]}")
 
         # ---------------------------------------------------------------- 4. the CLI under test
         if binpath:
