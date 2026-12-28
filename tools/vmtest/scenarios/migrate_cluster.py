@@ -3,8 +3,8 @@
 Three Horcrux nodes (ZFS root, a published image) form one cluster. Each node runs one live CirrOS guest. In turn (a, b, c):
 the node enters maintenance (its guest live-migrates away, the guest's uptime continues), `horcrux role migrate check|start` runs on
 it, it leaves maintenance with return=origin (the guest comes back live), and the cluster must show three nodes online and exactly
-one QEMU per guest. For node b the power is cut in the middle of `migrate start` (resume finishes it); node c is hard-killed while
-b is still migrated and comes back (a node fails in the middle). `migrate back` on node a ends the run.
+one QEMU per guest. For node b the power is cut in the middle of `migrate start` (resume finishes it); node c is stopped before guests are seeded
+to prove a second node refuses migration without a spare vote. `migrate back` on node a ends the run.
 
     python3 -m vmtest run scenarios/migrate_cluster.py --arg iso=ISO --arg bin=horcrux-api --arg cli=horcrux --arg cirros=cirros.img \\
         --arg repo=REPO --out DIR
@@ -47,12 +47,18 @@ def define(args):
             n = m["hxa"]
             unattended_install(m, n)
             m.check("base-installed", True, "")
+            # The overlays inherit this authorized key. Keep the private half outside the logs.
+            with open(key, "rb") as src, os.fdopen(os.open(args["out_base"] + ".key", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as dst:
+                shutil.copyfileobj(src, dst)
             path = n.disks[0]
             subprocess.check_call(["qemu-img", "convert", "-O", "qcow2", path, args["out_base"]])
             m.check("base-written", os.path.getsize(args["out_base"]) > 1 << 29, args["out_base"])
         return Test("migrate-cluster-base", nodes=[node], run=run_base, timeout=7200, description="one node installed, disk kept as the base of the overlays")
     for name in NAMES:
-        answers, key = make_answers("horcrux", fs="zfs", disks=["/dev/vda"], hostname=f"{name}.test.lan")
+        if base:
+            key = base + ".key"
+        else:
+            answers, key = make_answers("horcrux", fs="zfs", disks=["/dev/vda"], hostname=f"{name}.test.lan")
         nodes.append(NodeSpec(name=name, mem=mem, cpus=3, iso=None if base else iso, iso_media="usb", firmware="uefi",
                               disks=[Disk(path=base) if base else Disk("40G")],
                               extra_drives=[] if base else [(answers, "usb")],
@@ -102,7 +108,12 @@ def define(args):
                     h = f"{n.name}.test.lan"
                     n.succeed(f"hostname {h}; echo {h} > /etc/hostname; echo 'hostname=\"{h}\"' > /etc/conf.d/hostname 2>/dev/null; true")
                     n.stop_unit("horcrux-api")
-                    n.succeed("rm -rf /var/lib/horcrux/cluster* 2>/dev/null; true")
+                    # A cloned manager must generate its own identity before its peers pin it.
+                    n.succeed("""python3 - <<'PY'
+import sqlite3
+with sqlite3.connect("file:/var/lib/horcrux/horcrux.db?mode=rw", uri=True) as db:
+    db.execute("DELETE FROM config_objects WHERE kind='node_identity'")
+PY""")
                     n.start_unit("horcrux-api")
                 base_url = f"http://10.0.2.2:{HTTP_PORT}"
                 n.succeed("mkdir -p /var/lib/horcrux/images")
@@ -157,6 +168,28 @@ def define(args):
         A.wait_until(online_everywhere, 240, 5, "every node sees all three online")
         m.check("all-three-online-everywhere", True, "")
 
+        def reboot_node(n, x):
+            n.start()
+            n.wait_for_ssh(900)
+            n.wait_for_unit("horcrux-api", 300)
+            lan_up(n)
+
+        m.phase("lose one voter before starting guests")
+        C.crash()
+        A.wait_until(lambda: online_everywhere(on=("hxa", "hxb"), want=("hxa", "hxb")), 300, 5, "c offline on both survivors")
+        rc, text = A.execute(f"{CLI} role migrate check", 120)
+        with open(os.path.join(out, "quorum-refusal.txt"), "w") as log:
+            log.write(text)
+        m.check("quorum-refusal", rc == 2 and "without quorum" in text, text[:500])
+        reboot_node(C, "hxc")
+        A.wait_until(online_everywhere, 300, 5, "c back online")
+
+        # C remains up for the entire roll, including the power cut on B.
+        C.succeed("""(setsid sh -c 'while ! test -e /tmp/end-quorum; do
+            curl -q -fsS --max-time 5 --unix-socket /run/horcrux-incus-admin.sock http://localhost/api/cluster/nodes || echo null
+            echo
+            sleep 2
+        done; touch /tmp/quorum-ended' </dev/null >/tmp/quorum.jsonl 2>/tmp/quorum.err &)""")
         m.phase("one live guest per node")
         GUEST = {"hxa": "g-a", "hxb": "g-b", "hxc": "g-c"}
         for x, g in GUEST.items():
@@ -224,23 +257,18 @@ def define(args):
             N[via].wait_until(lambda: ((hx(N[via], "GET", f"/nodes/{b}/maintenance")["body"].get("exit") or {}).get("status") == "done"), 1800, 10,
                               f"{x} return")
 
-        def reboot_node(n, x):
-            n.start()
-            n.wait_for_ssh(900)
-            n.wait_for_unit("horcrux-api", 300)
-            lan_up(n)
-
         done = []
         for x, via in (("hxa", "hxb"), ("hxb", "hxa"), ("hxc", "hxa")):
             n, g = N[x], GUEST[x]
             m.phase(f"node {x}: check, maintenance, migrate, return")
             rc, text = n.execute(f"{CLI} role migrate check", 120)
             open(os.path.join(out, f"{x}-check.txt"), "w").write(text)
-            m.check(f"{x}-check-go", rc != 2 and "NO-GO" not in text[:300], text[:500])
+            m.check(f"{x}-check-go", rc == 0 and "quorum survives its absence" in text, text[:500])
             m.note(f"{x}-check-cluster-line", True, "\n".join(l for l in text.splitlines() if "cluster" in l.lower() or "quorum" in l.lower())[:500])
             maint_enter(x, via)
             m.check(f"{x}-guest-moved-away-live", home(g) not in (None, x) and qemus(g) == 1, json.dumps(where(g)))
-            m.check(f"{x}-guest-uptime-continued", guest_up(N[home(g)], g) > up[x], "")
+            away_up = guest_up(N[home(g)], g)
+            m.check(f"{x}-guest-uptime-continued", away_up > up[x], "")
             if x == "hxb":
                 # power cut in the middle of the migration of b
                 n.succeed(f"rm -f /var/lib/horcrux/convert/*/paused-*; (HX_CONVERT_PAUSE=after:restore-point setsid {CLI} role migrate start --label g-b=work "
@@ -256,22 +284,25 @@ def define(args):
                 rc, o = mig(n, "role migrate start --label " + f"{g}=work", "start")
                 m.check(f"{x}-migrate-start", rc == 0 and status(n)["phase"] == "adopted", o[-500:])
             m.check(f"{x}-still-member-and-online", online_everywhere(), "")
-            if x == "hxb":
-                # a node fails in the middle: c is killed while b is migrated
-                C.crash()
-                A.wait_until(lambda: any(nn["name"] == names["hxc"] and nn["status"].lower() != "online" for nn in hx(A, "GET", "/cluster/nodes")["body"]),
-                             300, 5, "c seen offline")
-                m.check("hxb-migrated-node-keeps-working-while-c-down", status(n)["phase"] == "adopted" and hx(n, "GET", "/nodes/maintenance")["status"] == 200, "")
-                reboot_node(C, "hxc")
-                A.wait_until(online_everywhere, 300, 5, "c back online")
-                m.check("hxc-rejoined-after-failure", True, "")
             maint_exit(x, via)
             m.check(f"{x}-guest-back-live", home(g) == x and qemus(g) == 1, json.dumps(where(g)))
-            m.check(f"{x}-uptime-continued-after-return", guest_up(n, g) > up[x], "")
+            m.check(f"{x}-uptime-continued-after-return", guest_up(n, g) > away_up, "")
             st = status(n)
             m.note(f"{x}-adopted-state", True, json.dumps([(gg["name"], gg["adopted"]) for gg in st["guests"]]))
             done.append(x)
             m.check(f"after-{x}-three-online", online_everywhere(), "")
+
+        C.succeed("touch /tmp/end-quorum")
+        C.wait_until(lambda: C.execute("test -e /tmp/quorum-ended", 10)[0] == 0, 30, 1, "quorum monitor finished")
+        samples = os.path.join(out, "quorum.jsonl")
+        C.get_file("/tmp/quorum.jsonl", samples)
+        with open(samples) as log:
+            views = [json.loads(line) for line in log if line.strip()]
+        # All three nodes use the default one vote.
+        m.check("rolling-majority", bool(views) and all(
+            view and {node["name"] for node in view} == set(names.values())
+            and sum(node["status"].lower() == "online" for node in view) >= 2 for view in views
+        ), f"{len(views)} heartbeat samples")
 
         m.phase("the way back on one node")
         rc, o = mig(A, "role migrate back", "back")
@@ -279,4 +310,4 @@ def define(args):
         m.check("cluster-whole-at-the-end", online_everywhere() and all(qemus(g) == 1 for g in GUEST.values()), "")
 
     return Test("migrate-cluster", nodes=nodes, networks=[Network("lan")], run=run, timeout=int(args.get("test_timeout", 28800)),
-                description="three real nodes migrated one after the other, guests move away and come back, one node fails in the middle")
+                description="three real nodes migrated one after the other, guests move away and come back, refusal with one node down")
