@@ -16,6 +16,9 @@ pub struct PolicyFile {
     pub api_user: String,
     #[serde(default = "d_socket")]
     pub socket: PathBuf,
+    /// The node's sidecar directory (`paths.vm_sidecars` of the API); the helper keeps its ledgers in `<dir>/.isolation`.
+    #[serde(default = "d_sidecar")]
+    pub sidecar_dir: PathBuf,
     /// Where pidfiles and QEMU logs of VMs live.
     #[serde(default = "d_run_dir")]
     pub run_dir: PathBuf,
@@ -33,10 +36,16 @@ pub struct PolicyFile {
     pub devices: Vec<String>,
     #[serde(default = "d_qemu")]
     pub qemu_binaries: Vec<PathBuf>,
+    /// nftables tables the helper may change (`*` = any characters). Other products' tables are never touched.
+    #[serde(default = "d_nft")]
+    pub nft_tables: Vec<String>,
 }
 
 fn d_socket() -> PathBuf {
     DEFAULT_SOCKET.into()
+}
+fn d_sidecar() -> PathBuf {
+    "/var/lib/horcrux/vms/sidecars".into()
 }
 fn d_run_dir() -> PathBuf {
     "/var/run".into()
@@ -80,6 +89,9 @@ fn d_devices() -> Vec<String> {
     .map(|s| s.to_string())
     .collect()
 }
+fn d_nft() -> Vec<String> {
+    vec!["horcrux".into(), "horcrux_*".into()]
+}
 fn d_qemu() -> Vec<PathBuf> {
     ["x86_64", "aarch64", "riscv64", "ppc64", "s390x", "i386"]
         .iter()
@@ -91,12 +103,14 @@ fn d_qemu() -> Vec<PathBuf> {
 #[derive(Debug, Clone)]
 pub struct Policy {
     pub socket: PathBuf,
+    pub sidecar_dir: PathBuf,
     pub run_dir: PathBuf,
     pub rw_roots: Vec<PathBuf>,
     pub ro_roots: Vec<PathBuf>,
     pub socket_roots: Vec<PathBuf>,
     pub devices: Vec<String>,
     pub qemu_binaries: Vec<PathBuf>,
+    pub nft_tables: Vec<String>,
     /// uids that may connect (the API account, and root).
     pub callers: Vec<u32>,
     /// uid and gid sockets and logs handed to the API belong to.
@@ -163,12 +177,14 @@ impl Policy {
     fn from_file(f: PolicyFile) -> Policy {
         Policy {
             socket: f.socket,
+            sidecar_dir: f.sidecar_dir,
             run_dir: f.run_dir,
             rw_roots: f.rw_roots,
             ro_roots: f.ro_roots,
             socket_roots: f.socket_roots,
             devices: f.devices,
             qemu_binaries: f.qemu_binaries,
+            nft_tables: f.nft_tables,
             callers: vec![0],
             api: None,
             untrusted: vec![],

@@ -321,13 +321,16 @@ fn remove_sockets(vm: &VmId) {
     }
 }
 
-/// QEMU processes of this VM: its account's uid and the VM's pidfile argument. A process of any other uid is never touched.
+/// QEMU processes of this VM: a process whose executable is one of the policy's QEMU binaries and that carries exactly this VM's
+/// pidfile argument (an isolated VM's QEMU, or one an older root API started). Nothing else is ever signalled.
 fn qemu_pids(ctx: &Ctx, vm: &VmId) -> Vec<u32> {
-    let Some(acct) = iso::existing_account(vm.as_str()) else {
-        return Vec::new();
-    };
-    let want = pidfile(ctx, vm);
-    let want = want.to_string_lossy().to_string();
+    let want = pidfile(ctx, vm).to_string_lossy().to_string();
+    let bins: Vec<PathBuf> = ctx
+        .policy
+        .qemu_binaries
+        .iter()
+        .filter_map(|b| std::fs::canonicalize(b).ok())
+        .collect();
     let mut out = Vec::new();
     let Ok(rd) = std::fs::read_dir("/proc") else {
         return out;
@@ -336,10 +339,10 @@ fn qemu_pids(ctx: &Ctx, vm: &VmId) -> Vec<u32> {
         let Some(pid) = e.file_name().to_str().and_then(|s| s.parse::<u32>().ok()) else {
             continue;
         };
-        let owner = std::fs::metadata(e.path())
-            .map(|m| std::os::unix::fs::MetadataExt::uid(&m))
-            .ok();
-        if owner != Some(acct.uid) {
+        let Ok(exe) = std::fs::read_link(e.path().join("exe")) else {
+            continue;
+        };
+        if !bins.contains(&exe) {
             continue;
         }
         let Ok(cmd) = std::fs::read(e.path().join("cmdline")) else {
@@ -460,6 +463,36 @@ pub fn grant(ctx: &Ctx, vm: &VmId, path: &AbsPath, access: Access) -> OpResult {
         iso::Access::Ro
     };
     iso::grant_running(vm.as_str(), &real, a).map_err(OpError::failed)?;
+    Ok(serde_json::Value::Null)
+}
+
+pub fn grant_via_socket(ctx: &Ctx, qmp: &AbsPath, path: &AbsPath, access: Access) -> OpResult {
+    let want = if access == Access::Rw {
+        Want::Rw
+    } else {
+        Want::Ro
+    };
+    let real = if ctx.enforce {
+        paths::check(&ctx.policy, qmp.as_path(), Kind::Socket, Want::Rw)
+            .map_err(OpError::refused)?;
+        let r = paths::check(&ctx.policy, path.as_path(), Kind::File, want)
+            .map_err(OpError::refused)?;
+        if want == Want::Rw && iso::rw_paths_of_other_vms("").contains(&r) {
+            return Err(OpError::refused(format!(
+                "{} is in use by another VM",
+                path.as_str()
+            )));
+        }
+        r
+    } else {
+        path.as_path().to_path_buf()
+    };
+    let a = if access == Access::Rw {
+        iso::Access::Rw
+    } else {
+        iso::Access::Ro
+    };
+    iso::grant_for_socket(qmp.as_path(), &real, a).map_err(OpError::failed)?;
     Ok(serde_json::Value::Null)
 }
 

@@ -169,6 +169,457 @@ pub enum Access {
 }
 
 // ---------------------------------------------------------------------
+// Network types (family 2)
+// ---------------------------------------------------------------------
+
+macro_rules! checked_string {
+    ($(#[$m:meta])* $name:ident, $check:expr, $what:expr) => {
+        $(#[$m])*
+        #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+        #[serde(try_from = "String", into = "String")]
+        pub struct $name(String);
+        impl $name {
+            pub fn new(s: &str) -> Result<Self, ProtoError> {
+                let ok: fn(&str) -> bool = $check;
+                if !ok(s) {
+                    return Err(ProtoError::Refused(format!("not {}: {:?}", $what, clip(s))));
+                }
+                Ok($name(s.to_string()))
+            }
+            pub fn as_str(&self) -> &str {
+                &self.0
+            }
+        }
+        impl TryFrom<String> for $name {
+            type Error = ProtoError;
+            fn try_from(s: String) -> Result<Self, ProtoError> {
+                $name::new(&s)
+            }
+        }
+        impl From<$name> for String {
+            fn from(v: $name) -> String {
+                v.0
+            }
+        }
+    };
+}
+
+checked_string!(
+    /// An nftables table name: a letter, then letters, digits, `_`, `-`; at most 32.
+    NftTable,
+    |s| !s.is_empty()
+        && s.len() <= 32
+        && s.chars().next().is_some_and(|c| c.is_ascii_alphabetic())
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-'),
+    "an nftables table name"
+);
+checked_string!(
+    /// An nftables chain name.
+    NftChain,
+    |s| !s.is_empty()
+        && s.len() <= 64
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.')),
+    "an nftables chain name"
+);
+checked_string!(
+    /// One rule's expression, as `nft add rule` takes it after the chain name. A character class with no statement separator
+    /// (`;`, newline), no backslash, backtick, `#` or control character: it cannot turn into a second statement.
+    NftRule,
+    |s| !s.is_empty()
+        && s.len() <= 2048
+        && s.chars().all(|c| c.is_ascii_alphanumeric()
+            || matches!(
+                c,
+                ' ' | '_'
+                    | '.'
+                    | ','
+                    | ':'
+                    | '/'
+                    | '-'
+                    | '{'
+                    | '}'
+                    | '"'
+                    | '!'
+                    | '='
+                    | '<'
+                    | '>'
+                    | '@'
+                    | '*'
+                    | '+'
+                    | '('
+                    | ')'
+                    | '%'
+                    | '&'
+                    | '|'
+                    | '^'
+                    | '~'
+                    | '['
+                    | ']'
+            ))
+        && !s.contains("include")
+        && !s.contains("flush ruleset"),
+    "a rule expression"
+);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NftFamily {
+    Inet,
+    Bridge,
+    Ip,
+    Ip6,
+}
+impl NftFamily {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            NftFamily::Inet => "inet",
+            NftFamily::Bridge => "bridge",
+            NftFamily::Ip => "ip",
+            NftFamily::Ip6 => "ip6",
+        }
+    }
+    pub fn parse(s: &str) -> Option<Self> {
+        Some(match s {
+            "inet" => NftFamily::Inet,
+            "bridge" => NftFamily::Bridge,
+            "ip" => NftFamily::Ip,
+            "ip6" => NftFamily::Ip6,
+            _ => return None,
+        })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChainType {
+    Filter,
+    Nat,
+    Route,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Hook {
+    Prerouting,
+    Input,
+    Forward,
+    Output,
+    Postrouting,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Verdict {
+    Accept,
+    Drop,
+}
+
+/// A base chain: `{ type filter hook input priority 0 ; policy drop ; }`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BaseChain {
+    pub kind: ChainType,
+    pub hook: Hook,
+    pub priority: i32,
+    pub policy: Option<Verdict>,
+}
+
+/// One nftables change, typed. The helper only ever runs these against tables its policy lists.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "verb", rename_all = "snake_case", deny_unknown_fields)]
+pub enum NftCmd {
+    AddTable {
+        family: NftFamily,
+        table: NftTable,
+    },
+    FlushTable {
+        family: NftFamily,
+        table: NftTable,
+    },
+    DeleteTable {
+        family: NftFamily,
+        table: NftTable,
+    },
+    AddChain {
+        family: NftFamily,
+        table: NftTable,
+        chain: NftChain,
+        base: Option<BaseChain>,
+    },
+    FlushChain {
+        family: NftFamily,
+        table: NftTable,
+        chain: NftChain,
+    },
+    DeleteChain {
+        family: NftFamily,
+        table: NftTable,
+        chain: NftChain,
+    },
+    AddRule {
+        family: NftFamily,
+        table: NftTable,
+        chain: NftChain,
+        rule: NftRule,
+    },
+    DeleteRule {
+        family: NftFamily,
+        table: NftTable,
+        chain: NftChain,
+        handle: u64,
+    },
+    /// `nft -a list chain`: the answer's `data.text` is the listing.
+    ListChain {
+        family: NftFamily,
+        table: NftTable,
+        chain: NftChain,
+    },
+}
+
+impl NftCmd {
+    pub fn table(&self) -> &NftTable {
+        match self {
+            NftCmd::AddTable { table, .. }
+            | NftCmd::FlushTable { table, .. }
+            | NftCmd::DeleteTable { table, .. }
+            | NftCmd::AddChain { table, .. }
+            | NftCmd::FlushChain { table, .. }
+            | NftCmd::DeleteChain { table, .. }
+            | NftCmd::AddRule { table, .. }
+            | NftCmd::DeleteRule { table, .. }
+            | NftCmd::ListChain { table, .. } => table,
+        }
+    }
+
+    /// The `nft` argument list for this command (the helper's only way to build one).
+    pub fn argv(&self) -> Vec<String> {
+        let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<String>>();
+        match self {
+            NftCmd::AddTable { family, table } => {
+                s(&["add", "table", family.as_str(), table.as_str()])
+            }
+            NftCmd::FlushTable { family, table } => {
+                s(&["flush", "table", family.as_str(), table.as_str()])
+            }
+            NftCmd::DeleteTable { family, table } => {
+                s(&["delete", "table", family.as_str(), table.as_str()])
+            }
+            NftCmd::AddChain {
+                family,
+                table,
+                chain,
+                base,
+            } => {
+                let mut v = s(&[
+                    "add",
+                    "chain",
+                    family.as_str(),
+                    table.as_str(),
+                    chain.as_str(),
+                ]);
+                if let Some(b) = base {
+                    let kind = match b.kind {
+                        ChainType::Filter => "filter",
+                        ChainType::Nat => "nat",
+                        ChainType::Route => "route",
+                    };
+                    let hook = match b.hook {
+                        Hook::Prerouting => "prerouting",
+                        Hook::Input => "input",
+                        Hook::Forward => "forward",
+                        Hook::Output => "output",
+                        Hook::Postrouting => "postrouting",
+                    };
+                    let mut spec = format!("{{ type {kind} hook {hook} priority {} ;", b.priority);
+                    if let Some(p) = b.policy {
+                        spec.push_str(if p == Verdict::Accept {
+                            " policy accept ;"
+                        } else {
+                            " policy drop ;"
+                        });
+                    }
+                    spec.push_str(" }");
+                    v.push(spec);
+                }
+                v
+            }
+            NftCmd::FlushChain {
+                family,
+                table,
+                chain,
+            } => s(&[
+                "flush",
+                "chain",
+                family.as_str(),
+                table.as_str(),
+                chain.as_str(),
+            ]),
+            NftCmd::DeleteChain {
+                family,
+                table,
+                chain,
+            } => s(&[
+                "delete",
+                "chain",
+                family.as_str(),
+                table.as_str(),
+                chain.as_str(),
+            ]),
+            NftCmd::AddRule {
+                family,
+                table,
+                chain,
+                rule,
+            } => s(&[
+                "add",
+                "rule",
+                family.as_str(),
+                table.as_str(),
+                chain.as_str(),
+                rule.as_str(),
+            ]),
+            NftCmd::DeleteRule {
+                family,
+                table,
+                chain,
+                handle,
+            } => {
+                let mut v = s(&[
+                    "delete",
+                    "rule",
+                    family.as_str(),
+                    table.as_str(),
+                    chain.as_str(),
+                    "handle",
+                ]);
+                v.push(handle.to_string());
+                v
+            }
+            NftCmd::ListChain {
+                family,
+                table,
+                chain,
+            } => s(&[
+                "-a",
+                "list",
+                "chain",
+                family.as_str(),
+                table.as_str(),
+                chain.as_str(),
+            ]),
+        }
+    }
+
+    /// Typed form of an `nft` argument list as horcrux-sdn writes them (`["add", "rule", "inet", T, C, expr]`, ...).
+    pub fn from_args(a: &[&str]) -> Result<NftCmd, ProtoError> {
+        let bad = || {
+            ProtoError::Refused(format!(
+                "nft {}: not a command the helper knows",
+                clip(&a.join(" "))
+            ))
+        };
+        let fam = |s: &str| NftFamily::parse(s).ok_or_else(bad);
+        let tab = |s: &str| NftTable::new(s);
+        let cha = |s: &str| NftChain::new(s);
+        Ok(match a {
+            ["add", "table", f, t] => NftCmd::AddTable {
+                family: fam(f)?,
+                table: tab(t)?,
+            },
+            ["flush", "table", f, t] => NftCmd::FlushTable {
+                family: fam(f)?,
+                table: tab(t)?,
+            },
+            ["delete", "table", f, t] => NftCmd::DeleteTable {
+                family: fam(f)?,
+                table: tab(t)?,
+            },
+            ["add", "chain", f, t, c] => NftCmd::AddChain {
+                family: fam(f)?,
+                table: tab(t)?,
+                chain: cha(c)?,
+                base: None,
+            },
+            ["add", "chain", f, t, c, spec] => NftCmd::AddChain {
+                family: fam(f)?,
+                table: tab(t)?,
+                chain: cha(c)?,
+                base: Some(parse_base_chain(spec).ok_or_else(bad)?),
+            },
+            ["flush", "chain", f, t, c] => NftCmd::FlushChain {
+                family: fam(f)?,
+                table: tab(t)?,
+                chain: cha(c)?,
+            },
+            ["delete", "chain", f, t, c] => NftCmd::DeleteChain {
+                family: fam(f)?,
+                table: tab(t)?,
+                chain: cha(c)?,
+            },
+            ["add", "rule", f, t, c, rule] => NftCmd::AddRule {
+                family: fam(f)?,
+                table: tab(t)?,
+                chain: cha(c)?,
+                rule: NftRule::new(rule)?,
+            },
+            ["delete", "rule", f, t, c, "handle", h] => NftCmd::DeleteRule {
+                family: fam(f)?,
+                table: tab(t)?,
+                chain: cha(c)?,
+                handle: h.parse().map_err(|_| bad())?,
+            },
+            ["-a", "list", "chain", f, t, c] => NftCmd::ListChain {
+                family: fam(f)?,
+                table: tab(t)?,
+                chain: cha(c)?,
+            },
+            _ => return Err(bad()),
+        })
+    }
+}
+
+/// `{ type filter hook input priority 0 ; policy drop ; }` (spaces and the optional policy as nft takes them).
+pub fn parse_base_chain(spec: &str) -> Option<BaseChain> {
+    let inner = spec.trim().strip_prefix('{')?.strip_suffix('}')?;
+    let mut kind = None;
+    let mut hook = None;
+    let mut prio = None;
+    let mut policy = None;
+    for part in inner.split(';') {
+        let t: Vec<&str> = part.split_whitespace().collect();
+        match t.as_slice() {
+            [] => {}
+            ["type", k, "hook", h, "priority", p] => {
+                kind = Some(match *k {
+                    "filter" => ChainType::Filter,
+                    "nat" => ChainType::Nat,
+                    "route" => ChainType::Route,
+                    _ => return None,
+                });
+                hook = Some(match *h {
+                    "prerouting" => Hook::Prerouting,
+                    "input" => Hook::Input,
+                    "forward" => Hook::Forward,
+                    "output" => Hook::Output,
+                    "postrouting" => Hook::Postrouting,
+                    _ => return None,
+                });
+                prio = Some(p.parse::<i32>().ok().filter(|p| (-500..=500).contains(p))?);
+            }
+            ["policy", "accept"] => policy = Some(Verdict::Accept),
+            ["policy", "drop"] => policy = Some(Verdict::Drop),
+            _ => return None,
+        }
+    }
+    Some(BaseChain {
+        kind: kind?,
+        hook: hook?,
+        priority: prio?,
+        policy,
+    })
+}
+
+// ---------------------------------------------------------------------
 // Requests
 // ---------------------------------------------------------------------
 
@@ -215,6 +666,12 @@ pub enum Op {
         path: AbsPath,
         access: Access,
     },
+    /// Hot-plug by the VM's QMP socket path (live copy target, USB hot-plug): the helper finds the VM whose monitor that is.
+    VmGrantViaSocket {
+        qmp: AbsPath,
+        path: AbsPath,
+        access: Access,
+    },
     /// Give the running VM's account access to the USB device with these ids.
     VmGrantUsb {
         vm_id: VmId,
@@ -234,6 +691,47 @@ pub enum Op {
     TapRemoveAll {
         vm_id: VmId,
     },
+    // -- family 2: network -----------------------------------------------------------------------------------
+    /// `ip link add name N type bridge` (an existing bridge is fine), optionally VLAN-aware, then up.
+    BridgeCreate {
+        name: IfName,
+        vlan_filtering: bool,
+    },
+    /// Delete a bridge, VLAN or VXLAN link or a tap (never a physical NIC).
+    LinkDelete {
+        name: IfName,
+    },
+    /// Bring a bridge, VLAN or VXLAN link or a tap up or down.
+    LinkSetState {
+        name: IfName,
+        up: bool,
+    },
+    BridgePortAdd {
+        bridge: IfName,
+        port: IfName,
+    },
+    BridgePortRemove {
+        port: IfName,
+    },
+    BridgeVlanFiltering {
+        bridge: IfName,
+        on: bool,
+    },
+    /// `ip link add link P name N type vlan id V`, then up.
+    VlanCreate {
+        parent: IfName,
+        id: u16,
+        name: IfName,
+    },
+    /// `ip route replace default via G dev D`.
+    RouteDefaultSet {
+        via: std::net::IpAddr,
+        dev: IfName,
+    },
+    /// One nftables change in a table of the policy's list.
+    Nft {
+        cmd: NftCmd,
+    },
 }
 
 impl Op {
@@ -245,15 +743,35 @@ impl Op {
             Op::VmRelease { .. } => "vm_release",
             Op::VmForget { .. } => "vm_forget",
             Op::VmGrant { .. } => "vm_grant",
+            Op::VmGrantViaSocket { .. } => "vm_grant_via_socket",
             Op::VmGrantUsb { .. } => "vm_grant_usb",
             Op::TapCreate { .. } => "tap_create",
             Op::TapRemoveAll { .. } => "tap_remove_all",
+            Op::BridgeCreate { .. } => "bridge_create",
+            Op::LinkDelete { .. } => "link_delete",
+            Op::LinkSetState { .. } => "link_set_state",
+            Op::BridgePortAdd { .. } => "bridge_port_add",
+            Op::BridgePortRemove { .. } => "bridge_port_remove",
+            Op::BridgeVlanFiltering { .. } => "bridge_vlan_filtering",
+            Op::VlanCreate { .. } => "vlan_create",
+            Op::RouteDefaultSet { .. } => "route_default_set",
+            Op::Nft { .. } => "nft",
         }
     }
     /// The VM this operation is about, if any (the server serialises operations per VM).
     pub fn vm(&self) -> Option<&VmId> {
         match self {
-            Op::Ping {} => None,
+            Op::Ping {}
+            | Op::VmGrantViaSocket { .. }
+            | Op::BridgeCreate { .. }
+            | Op::LinkDelete { .. }
+            | Op::LinkSetState { .. }
+            | Op::BridgePortAdd { .. }
+            | Op::BridgePortRemove { .. }
+            | Op::BridgeVlanFiltering { .. }
+            | Op::VlanCreate { .. }
+            | Op::RouteDefaultSet { .. }
+            | Op::Nft { .. } => None,
             Op::VmLaunch { vm_id, .. }
             | Op::VmStop { vm_id, .. }
             | Op::VmRelease { vm_id }
@@ -316,6 +834,9 @@ fn bound(r: Request) -> Result<Request, ProtoError> {
             if rate_mbps.is_some_and(|m| m == 0 || m > 1_000_000) {
                 return Err(ProtoError::Refused("rate out of range".into()));
             }
+        }
+        Op::VlanCreate { id, .. } if !(1..=4094).contains(id) => {
+            return Err(ProtoError::Refused("VLAN id must be 1-4094".into()));
         }
         _ => {}
     }
@@ -553,6 +1074,107 @@ mod tests {
         buf.extend_from_slice(body);
         let mut s: &[u8] = &buf;
         assert_eq!(read_frame(&mut s).unwrap().unwrap().id, 3);
+    }
+
+    #[test]
+    fn nft_commands_round_trip_and_cannot_chain_statements() {
+        let cases: Vec<Vec<&str>> = vec![
+            vec!["add", "table", "inet", "horcrux"],
+            vec!["flush", "chain", "bridge", "horcrux", "vm-1-in"],
+            vec![
+                "add",
+                "chain",
+                "inet",
+                "horcrux",
+                "host-in",
+                "{ type filter hook input priority 0 ; policy drop ; }",
+            ],
+            vec![
+                "add",
+                "chain",
+                "bridge",
+                "horcrux",
+                "forward",
+                "{ type filter hook forward priority -1 ; }",
+            ],
+            vec![
+                "add",
+                "rule",
+                "bridge",
+                "horcrux",
+                "vm-1-in",
+                "oifname \"tap1*\" ct state established,related accept",
+            ],
+            vec![
+                "add",
+                "rule",
+                "inet",
+                "horcrux",
+                "c",
+                "tcp dport { 22, 8006 } accept comment \"x:1\"",
+            ],
+            vec!["delete", "rule", "inet", "horcrux", "c", "handle", "17"],
+            vec!["-a", "list", "chain", "bridge", "horcrux", "forward"],
+        ];
+        for c in cases {
+            let cmd = NftCmd::from_args(&c).unwrap_or_else(|e| panic!("{c:?}: {e}"));
+            // the argv the helper builds is the same command
+            assert_eq!(
+                cmd.argv().join(" ").replace("  ", " "),
+                c.join(" "),
+                "{c:?}"
+            );
+            let j = serde_json::to_vec(&Request {
+                v: 1,
+                id: 1,
+                call: Op::Nft { cmd: cmd.clone() },
+            })
+            .unwrap();
+            assert_eq!(parse_frame_body(&j).unwrap().call, Op::Nft { cmd });
+        }
+        for evil in [
+            vec![
+                "add",
+                "rule",
+                "inet",
+                "horcrux",
+                "c",
+                "accept ; flush ruleset",
+            ],
+            vec![
+                "add",
+                "rule",
+                "inet",
+                "horcrux",
+                "c",
+                "accept\nflush ruleset",
+            ],
+            vec!["add", "rule", "inet", "horcrux", "c", "accept # x"],
+            vec!["add", "rule", "inet", "horcrux", "c", "include \"/etc/x\""],
+            vec!["flush", "ruleset"],
+            vec!["add", "table", "inet", "a b"],
+            vec!["add", "table", "foo", "horcrux"],
+            vec![
+                "add",
+                "chain",
+                "inet",
+                "horcrux",
+                "c",
+                "{ type filter hook input priority 9999 ; }",
+            ],
+            vec![
+                "add",
+                "chain",
+                "inet",
+                "horcrux",
+                "c",
+                "{ type filter hook input priority 0 ; flush ruleset ; }",
+            ],
+            vec!["-f", "-"],
+            vec!["delete", "rule", "inet", "horcrux", "c", "handle", "x"],
+        ] {
+            assert!(NftCmd::from_args(&evil).is_err(), "{evil:?}");
+        }
     }
 
     #[test]
