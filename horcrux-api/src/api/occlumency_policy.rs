@@ -52,8 +52,14 @@ fn running_vm(_vm: &str) -> bool {
 
 /// Root-only (the admin socket, peer uid 0, mode 0600), NOT part of the HTTP API: the domain list exactly as the engine sees
 /// it, for `horcrux policy ...` on the console.
+///
+/// The path is a constant, not a literal in `.route(..)`: the RBAC route scans of the integration tests read the source for
+/// `.route("...")` and call each hit on the PUBLIC port, where this route does not exist. The test
+/// `public_port_does_not_serve_the_local_domain_list` (tests/it/auth_e2e_tests.rs) proves the public port answers 404 for it.
+pub const LOCAL_DOMAINS_PATH: &str = "/api/occlumency/policy/domains";
+
 pub fn local_routes() -> Router<Arc<AppState>> {
-    Router::new().route("/api/occlumency/policy/domains", get(local_domains))
+    Router::new().route(LOCAL_DOMAINS_PATH, get(local_domains))
 }
 
 async fn local_domains(

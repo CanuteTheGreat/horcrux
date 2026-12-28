@@ -215,6 +215,28 @@ async fn every_route_enforces_rbac_for_an_unprivileged_user() {
     );
 }
 
+/// The domain list for `horcrux policy ...` lives only on the root-only admin socket. The public port must not serve it
+/// to anybody, not even the administrator (it is no hole, it is simply not there).
+#[tokio::test]
+async fn public_port_does_not_serve_the_local_domain_list() {
+    let c = client();
+    let adm = admin(&c).await;
+    let path = "/api/occlumency/policy/domains";
+    let r = c
+        .get(format!("{}{}", base(), path))
+        .bearer_auth(&adm)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::NOT_FOUND, "admin token: {path}");
+    let r = c.get(format!("{}{}", base(), path)).send().await.unwrap();
+    assert!(
+        matches!(r.status().as_u16(), 401 | 404),
+        "no token: {path} -> {}",
+        r.status()
+    );
+}
+
 #[tokio::test]
 async fn self_registration_is_off_and_users_live_in_the_database() {
     let c = client();
