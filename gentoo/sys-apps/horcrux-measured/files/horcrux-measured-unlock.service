@@ -11,14 +11,21 @@ RemainAfterExit=yes
 ExecStart=/usr/libexec/horcrux-measured/run unlock
 # exit 2 = the TPM refused and the vault stays locked (recovery key): reported in the journal, but the boot continues; the unit is not "failed"
 SuccessExitStatus=2
-# Why each privilege: it mounts the dataset (CAP_SYS_ADMIN), reads the sealed blob and the TPM device (root-owned, CAP_DAC_OVERRIDE for /dev/tpmrm0 when the
-# group is not tss), and starts zfs and tpm2-tools. No mount namespace options on purpose (ProtectSystem/PrivateTmp would hide the mount from the rest of the system).
-CapabilityBoundingSet=CAP_SYS_ADMIN CAP_DAC_OVERRIDE CAP_FOWNER CAP_CHOWN
+# Why root and which rights: it mounts the vault dataset, and mount(2) needs CAP_SYS_ADMIN: that is the ONLY capability left (docs/OCCLUMENCY-MEASURED.md, PRIVILEGES.md).
+# The TPM device belongs to the group tss (opened as a member, not through CAP_DAC_OVERRIDE); the state directory is root's own. The wrapper skips its own capability cut here
+# because this bounding set is already the same. No ProtectSystem/PrivateTmp/mount-namespace options on purpose: they would hide the mounted vault from the rest of the system.
+SupplementaryGroups=tss
+CapabilityBoundingSet=CAP_SYS_ADMIN
 NoNewPrivileges=yes
 RestrictAddressFamilies=AF_UNIX
 ProtectKernelModules=yes
 ProtectKernelLogs=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
 ProtectClock=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+SystemCallArchitectures=native
 LockPersonality=yes
 
 [Install]
