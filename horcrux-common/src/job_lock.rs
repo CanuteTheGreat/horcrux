@@ -118,6 +118,37 @@ pub fn try_take_idle(file: &File) -> io::Result<bool> {
     Ok(false)
 }
 
+/// Seconds a background job holds a freshly taken lock before it counts as taken (`CTG_JOBQ_SETTLE`, default 1 s).
+///
+/// When a lock is released the kernel takes its waiters off the blocked list until they run again, so for a few
+/// milliseconds a woken backup is invisible in /proc/locks: a yielding job would win the lock back, see nobody
+/// waiting and start its work a second time before the backup.  Holding the lock for a moment makes the woken
+/// waiter block on us again, and it shows up.
+pub fn settle_time() -> Duration {
+    std::env::var("CTG_JOBQ_SETTLE")
+        .ok()
+        .and_then(|v| v.parse::<f64>().ok())
+        .map_or(Duration::from_secs(1), Duration::from_secs_f64)
+}
+
+/// [`try_take_idle`] plus the settle period (blocking sleep: use [`still_idle_after`] in async code).
+pub fn try_take_idle_settled(file: &File, settle: Duration) -> io::Result<bool> {
+    if !try_take_idle(file)? {
+        return Ok(false);
+    }
+    std::thread::sleep(settle);
+    still_idle(file)
+}
+
+/// After the settle period: nobody queued behind us?  If somebody did, the lock is handed back.
+pub fn still_idle(file: &File) -> io::Result<bool> {
+    if waiters(file)? == 0 {
+        return Ok(true);
+    }
+    file.unlock()?;
+    Ok(false)
+}
+
 /// Block (polling) until [`try_take_idle`] succeeds.  `stop` is checked between polls.
 pub fn take_idle(file: &File, poll: Duration, stop: &dyn Fn() -> bool) -> io::Result<bool> {
     loop {
@@ -142,6 +173,7 @@ pub struct YieldGate {
     file: Arc<File>,
     last_check: Arc<std::sync::Mutex<Instant>>,
     poll: Duration,
+    settle: Duration,
 }
 
 impl YieldGate {
@@ -151,12 +183,18 @@ impl YieldGate {
             .ok()
             .and_then(|v| v.parse::<f64>().ok())
             .map_or(Duration::from_secs(2), Duration::from_secs_f64);
+        Self::with_timing(file, poll, settle_time())
+    }
+
+    /// Explicit poll interval and settle period (tests: no environment, no wall-clock waits that matter).
+    pub fn with_timing(file: Arc<File>, poll: Duration, settle: Duration) -> Self {
         Self {
             file,
             last_check: Arc::new(std::sync::Mutex::new(
                 Instant::now() - Duration::from_secs(3600),
             )),
             poll,
+            settle,
         }
     }
 
@@ -184,7 +222,7 @@ impl YieldGate {
                 return Ok(false);
             }
             std::thread::sleep(self.poll);
-            if try_take_idle(&self.file)? {
+            if try_take_idle_settled(&self.file, self.settle)? {
                 return Ok(true);
             }
         }
@@ -214,6 +252,7 @@ impl YieldGate {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::mpsc;
 
     const LOCKS: &str = "\
 1: FLOCK  ADVISORY  WRITE 4001 fd:01:777 0 EOF
@@ -224,6 +263,17 @@ mod tests {
 3: POSIX  ADVISORY  WRITE 4011 fd:01:777 0 EOF
 4: -> FLOCK  ADVISORY  WRITE 4012 00:2b:777 0 EOF
 ";
+
+    /// Events are waited for with a deadline that only a deadlock reaches (no test asserts how long anything took).
+    const DEADLINE: Duration = Duration::from_secs(120);
+
+    fn wait_until(what: &str, mut cond: impl FnMut() -> bool) {
+        let end = Instant::now() + DEADLINE;
+        while !cond() {
+            assert!(Instant::now() < end, "never happened: {what}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
 
     #[test]
     fn counts_only_blocked_flocks_of_that_inode_and_device() {
@@ -249,30 +299,30 @@ mod tests {
     #[test]
     fn background_takes_only_an_idle_lock() {
         let dir = tempfile::tempdir().unwrap();
-        let (a, b, c) = (
-            lock_in(dir.path()),
-            lock_in(dir.path()),
-            lock_in(dir.path()),
-        );
+        let (a, b, c) = (lock_in(dir.path()), lock_in(dir.path()), lock_in(dir.path()));
         assert!(try_take_idle(&a).unwrap(), "free lock is taken");
         assert!(!try_take_idle(&b).unwrap(), "a held lock is not");
         a.unlock().unwrap();
         // a foreground job blocks on it: a waiter exists while a holder holds
         assert!(try_take_idle(&a).unwrap());
-        let waiter = std::thread::spawn(move || c.lock().map(|_| c));
-        let mut seen = false;
-        for _ in 0..200 {
-            if waiters(&a).unwrap() == 1 {
-                seen = true;
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        assert!(seen, "blocked flock is visible in /proc/locks");
-        a.unlock().unwrap();
-        let c = waiter.join().unwrap().unwrap(); // the waiter got it
+        let (got, got_rx) = mpsc::channel();
+        let (release, release_rx) = mpsc::channel::<()>();
+        let waiter = std::thread::spawn(move || {
+            c.lock().unwrap();
+            got.send(()).unwrap();
+            release_rx.recv().unwrap();
+        });
+        wait_until("the blocked flock shows in /proc/locks", || {
+            waiters(&a).unwrap() == 1
+        });
+        assert!(
+            !still_idle(&a).unwrap(),
+            "somebody waits: the lock is handed back, not kept"
+        );
+        got_rx.recv_timeout(DEADLINE).unwrap(); // the waiter got it
         assert!(!try_take_idle(&b).unwrap(), "foreground job holds it");
-        drop(c);
+        release.send(()).unwrap();
+        waiter.join().unwrap();
         assert!(try_take_idle(&b).unwrap());
     }
 
@@ -280,40 +330,48 @@ mod tests {
     fn yield_gate_hands_the_lock_to_a_waiter_and_takes_it_back() {
         let dir = tempfile::tempdir().unwrap();
         let (holder, other) = (lock_in(dir.path()), lock_in(dir.path()));
-        let gate = YieldGate {
-            file: Arc::new(holder),
-            last_check: Arc::new(std::sync::Mutex::new(
-                Instant::now() - Duration::from_secs(60),
-            )),
-            poll: Duration::from_millis(20),
-        };
+        let gate = YieldGate::with_timing(
+            Arc::new(holder),
+            Duration::ZERO, // checked on every call: no rate limit to wait out
+            Duration::from_millis(50),
+        );
         assert!(try_take_idle(gate.file()).unwrap());
         assert!(!gate.someone_waits());
-        let waiter = std::thread::spawn(move || {
+        let (got, got_rx) = mpsc::channel();
+        let (release, release_rx) = mpsc::channel::<()>();
+        let backup = std::thread::spawn(move || {
             other.lock().unwrap();
-            std::thread::sleep(Duration::from_millis(300));
-            drop(other); // the "backup" is done
+            got.send(()).unwrap();
+            release_rx.recv().unwrap(); // the "backup" runs until told it is done
+            drop(other);
         });
-        let mut waits = false;
-        for _ in 0..200 {
-            std::thread::sleep(Duration::from_millis(20));
-            *gate.last_check.lock().unwrap() = Instant::now() - Duration::from_secs(60);
-            if gate.someone_waits() {
-                waits = true;
-                break;
-            }
-        }
-        assert!(waits);
-        let done = AtomicBool::new(false);
-        let t0 = Instant::now();
+        wait_until("the backup waits for the lock", || gate.someone_waits());
+        let done = Arc::new(AtomicBool::new(false));
+        let g2 = gate.clone();
+        let d2 = done.clone();
+        let dump = std::thread::spawn(move || g2.give_way(&d2).unwrap());
+        got_rx.recv_timeout(DEADLINE).unwrap(); // the backup got the lock first
+        std::thread::sleep(Duration::from_millis(50));
         assert!(
-            gate.give_way(&done).unwrap(),
-            "lock taken back after the backup"
+            !dump.is_finished(),
+            "the dump must not take the lock back while the backup holds it"
         );
-        assert!(
-            t0.elapsed() >= Duration::from_millis(250),
-            "it waited for the backup"
-        );
-        waiter.join().unwrap();
+        release.send(()).unwrap();
+        backup.join().unwrap();
+        assert!(dump.join().unwrap(), "lock taken back after the backup");
+    }
+
+    #[test]
+    fn a_woken_backup_that_is_not_yet_visible_is_still_waited_for() {
+        // the settle rule: holding the lock for a moment lets a waiter that blocks right now show up
+        let dir = tempfile::tempdir().unwrap();
+        let (a, b) = (lock_in(dir.path()), lock_in(dir.path()));
+        assert!(try_take_idle(&a).unwrap());
+        let backup = std::thread::spawn(move || {
+            b.lock().unwrap();
+        });
+        wait_until("waiter visible", || waiters(&a).unwrap() == 1);
+        assert!(!still_idle(&a).unwrap());
+        backup.join().unwrap();
     }
 }

@@ -884,7 +884,13 @@ impl NasScheduler {
         // nobody waits for it, and gives it back when a backup starts to wait (see
         // horcrux_common::job_lock; the scrub is paused meanwhile and continues afterwards).
         let lock = horcrux_common::job_lock::open()?;
-        while !horcrux_common::job_lock::try_take_idle(&lock)? {
+        loop {
+            if horcrux_common::job_lock::try_take_idle(&lock)? {
+                tokio::time::sleep(horcrux_common::job_lock::settle_time()).await;
+                if horcrux_common::job_lock::still_idle(&lock)? {
+                    break;
+                }
+            }
             tokio::time::sleep(Duration::from_secs(30)).await;
         }
         let mut yielded = false;
@@ -917,6 +923,11 @@ impl NasScheduler {
             }
             if yielded {
                 if horcrux_common::job_lock::try_take_idle(&lock)? {
+                    tokio::time::sleep(horcrux_common::job_lock::settle_time()).await;
+                    if !horcrux_common::job_lock::still_idle(&lock)? {
+                        tokio::time::sleep(Duration::from_secs(10)).await;
+                        continue;
+                    }
                     yielded = false; // the pressure branch below resumes the scrub
                 } else {
                     tokio::time::sleep(Duration::from_secs(10)).await;

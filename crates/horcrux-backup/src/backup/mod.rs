@@ -348,7 +348,11 @@ async fn io_slot(background: bool) -> Result<Option<YieldGate>> {
     if background {
         loop {
             if job_lock::try_take_idle(&lock)? {
-                return Ok(Some(YieldGate::new(lock)));
+                // hold it for a moment: a woken backup is invisible to /proc/locks for a few ms (see job_lock::settle_time)
+                tokio::time::sleep(job_lock::settle_time()).await;
+                if job_lock::still_idle(&lock)? {
+                    return Ok(Some(YieldGate::new(lock)));
+                }
             }
             tokio::time::sleep(std::time::Duration::from_secs(5)).await;
         }

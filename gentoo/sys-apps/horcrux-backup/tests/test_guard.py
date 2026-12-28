@@ -6,6 +6,8 @@ import tempfile
 import time
 import unittest
 
+import evt
+
 FILES = Path(__file__).resolve().parents[1] / "files"
 
 
@@ -154,22 +156,28 @@ class Guard(unittest.TestCase):
         return pressure, subprocess.Popen(["python3", FILES / "horcrux-io-guard", *child],
                                           stdout=subprocess.PIPE, env=env)
 
+    def waiting_child(self, tmp):
+        return ["sh", "-c", f"echo ready; while [ ! -e {tmp}/go ]; do sleep 0.05; done; exit 7"]
+
     def test_process_idle_baseline_job_finishes(self):
         with tempfile.TemporaryDirectory() as tmp:
-            pressure, proc = self.run_guard(tmp, ["sh", "-c", "sleep 1; exit 7"], [(5, 3.7)])
+            pressure, proc = self.run_guard(tmp, self.waiting_child(tmp), [(5, 3.7)])
             with proc:
-                self.assertEqual(proc.wait(timeout=6), 7)
+                self.assertEqual(proc.stdout.readline(), b"ready\n")
+                (Path(tmp) / "go").touch()
+                self.assertEqual(proc.wait(timeout=evt.DEADLINE), 7)
 
     def test_process_pause_and_recover(self):
         with tempfile.TemporaryDirectory() as tmp:
-            pressure, proc = self.run_guard(tmp, ["sh", "-c", "echo ready; sleep 1; exit 7"], [(0, 0)])
+            pressure, proc = self.run_guard(tmp, self.waiting_child(tmp), [(0, 0)])
             with proc:
                 self.assertEqual(proc.stdout.readline(), b"ready\n")
                 pressure(50, 12)
-                time.sleep(1.5)
+                evt.wait_until(lambda: evt.child_state(proc.pid) == "T", "the guard stops the job under pressure")
                 self.assertIsNone(proc.poll())
                 pressure(5, 3.7)
-                self.assertEqual(proc.wait(timeout=6), 7)
+                (Path(tmp) / "go").touch()  # can only finish once the guard let it run again
+                self.assertEqual(proc.wait(timeout=evt.DEADLINE), 7)
 
     def test_prune_waits_for_backup(self):
         import os
@@ -178,20 +186,21 @@ class Guard(unittest.TestCase):
             (root / "env").touch()
             (root / "paths").write_text("/tmp\n")
             fake = root / "restic"
-            fake.write_text('#!/bin/sh\necho "$1" >>"$CTG_BACKUP_STATE/log"\nsleep 0.5\n')
+            # every call logs start, the backup then holds until released
+            fake.write_text('#!/bin/sh\necho "$1 start" >>"$CTG_BACKUP_STATE/log"\n'
+                            'if [ "$1" = backup ]; then while [ ! -e "$CTG_BACKUP_STATE/release" ]; do sleep 0.05; done; fi\n'
+                            'echo "$1 end" >>"$CTG_BACKUP_STATE/log"\n')
             fake.chmod(0o700)
             env = dict(os.environ, PATH=tmp + ":" + os.environ["PATH"],
                        CTG_BACKUP_CONF=tmp, CTG_BACKUP_STATE=tmp, CTG_JOB_QUEUE=str(FILES / "horcrux-job-queue"),
                        CTG_JOBQ_POLL="0.1", CTG_JOBQ_IDLE_POLL="0.1", CTG_JOBQ_SETTLE="0.3")
             cmd = ["bash", FILES / "ctg-restic"]
             with subprocess.Popen(cmd + ["backup"], env=env) as first:
-                for _ in range(100):
-                    if (root / "log").exists():
-                        break
-                    time.sleep(.01)
+                evt.wait_until(lambda: (root / "log").exists(), "the backup runs")
                 with subprocess.Popen(cmd + ["prune"], env=env) as second:
-                    time.sleep(.15)
-                    self.assertEqual((root / "log").read_text(), "backup\n")
-                    self.assertEqual(first.wait(timeout=3), 0)
-                    self.assertEqual(second.wait(timeout=3), 0)
-                    self.assertEqual((root / "log").read_text(), "backup\nforget\n")
+                    evt.wait_until(lambda: evt.has_descendant(second.pid, "horcrux-job-queue"), "the prune is queued")
+                    self.assertEqual((root / "log").read_text(), "backup start\n")
+                    (root / "release").touch()
+                    self.assertEqual(first.wait(timeout=evt.DEADLINE), 0)
+                    self.assertEqual(second.wait(timeout=evt.DEADLINE), 0)
+                    self.assertEqual((root / "log").read_text(), "backup start\nbackup end\nforget start\nforget end\n")

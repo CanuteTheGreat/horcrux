@@ -14,8 +14,11 @@ import os
 import subprocess
 import runpy
 import tempfile
+import time
 import unittest
 from pathlib import Path
+
+import evt
 
 HERE = Path(__file__).resolve().parent
 FILES = HERE.parent / "files"
@@ -291,41 +294,46 @@ class RealProcess(unittest.TestCase):
             (self.cg / "io.stat").write_text(f"{io_on} rbytes={self.bytes} wbytes=0 rios=0 wios=0\n")
             time.sleep(0.01)
 
-    def start(self, script):
+    def start(self):
+        """The job waits for a `go` file (nothing in the test depends on how long anything takes)."""
+        self.go = Path(self.tmp.name) / "go"
+        script = f"echo ready; while [ ! -e {self.go} ]; do sleep 0.05; done; exit 7"
         return subprocess.Popen(["python3", str(FILES / "horcrux-io-guard"), "sh", "-c", script], env=self.env, stdout=subprocess.PIPE)
 
+    def never_stopped_in(self, proc, rounds, **guest):
+        # rounds of fresh guest data (counted, not timed): the guard must never stop the job
+        for _ in range(rounds):
+            self.set_guest(**guest)
+            self.assertNotEqual(evt.child_state(proc.pid), "T")
+            time.sleep(0.02)
+
     def test_busy_host_but_idle_guests_does_not_pause(self):
-        import time
-        with self.start("sleep 1; exit 7") as proc:
-            for _ in range(20):
-                self.set_guest(0.0)
-                time.sleep(0.1)
-            self.assertEqual(proc.wait(timeout=10), 7, "host-wide 90 % pressure, guests idle: the job just runs")
+        with self.start() as proc:
+            self.assertEqual(proc.stdout.readline(), b"ready\n")
+            self.never_stopped_in(proc, 30, full=0.0)  # host-wide 90 % pressure, guests idle: the job just runs
+            self.go.touch()
+            self.assertEqual(proc.wait(timeout=evt.DEADLINE), 7)
 
     def test_guest_starving_on_the_backups_disk_pauses_then_resumes(self):
-        import time
         self.set_guest(40.0)
-        with self.start("echo ready; sleep 1; exit 7") as proc:
+        with self.start() as proc:
             self.assertEqual(proc.stdout.readline(), b"ready\n")
-            end = time.time() + 2.5
-            while time.time() < end:  # the guest keeps suffering and keeps doing I/O
-                self.set_guest(40.0)
-                time.sleep(0.01)  # a suffering guest keeps doing I/O: the byte counters move between any two probes
-            self.assertIsNone(proc.poll(), "paused while the guest suffers")
-            for _ in range(600):
-                self.set_guest(0.0)
-                time.sleep(0.01)
-                if proc.poll() is not None:
-                    break
-            self.assertEqual(proc.wait(timeout=10), 7, "resumed when the cause ended")
+            # the guest keeps suffering and keeps doing I/O: the guard stops the job
+            evt.wait_until(lambda: evt.child_state(proc.pid) == "T", "paused while the guest suffers",
+                           each=lambda: self.set_guest(40.0))
+            self.assertIsNone(proc.poll())
+            # the cause ends: the job runs again (it can only finish once it does)
+            self.go.touch()
+            evt.wait_until(lambda: proc.poll() is not None, "resumed when the cause ended",
+                           each=lambda: self.set_guest(0.0))
+            self.assertEqual(proc.wait(timeout=evt.DEADLINE), 7)
 
     def test_guest_starving_on_another_disk_does_not_pause(self):
-        import time
-        with self.start("sleep 1; exit 7") as proc:
-            for _ in range(20):
-                self.set_guest(60.0, io_on="8:0")
-                time.sleep(0.1)
-            self.assertEqual(proc.wait(timeout=10), 7)
+        with self.start() as proc:
+            self.assertEqual(proc.stdout.readline(), b"ready\n")
+            self.never_stopped_in(proc, 30, full=60.0, io_on="8:0")
+            self.go.touch()
+            self.assertEqual(proc.wait(timeout=evt.DEADLINE), 7)
 
 
 if __name__ == "__main__":

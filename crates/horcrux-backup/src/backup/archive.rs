@@ -712,28 +712,40 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     /// The weekly guest dump (a background job) holds job.lock while tar | zstd run for hours.
-    /// A host backup that starts to wait must get the lock within seconds, not when the dump ends:
-    /// the pair is stopped, the lock handed over, and the pair continues afterwards.
+    /// A host backup that starts to wait must get the lock while the pair is still running, not when the dump
+    /// ends: the pair is stopped, the lock handed over, and the pair continues afterwards.
+    /// Event driven: nothing here asserts how long anything took; every wait ends on an event, with a deadline only a
+    /// deadlock reaches.
     #[test]
     fn weekly_dump_pipeline_yields_job_lock_to_a_waiting_backup() {
         use horcrux_common::job_lock::{self, YieldGate};
         use std::fs::OpenOptions;
         use std::sync::Arc;
+        use std::sync::mpsc;
         use std::time::{Duration, Instant};
+        const DEADLINE: Duration = Duration::from_secs(120);
+        let wait_until = |what: &str, mut cond: Box<dyn FnMut() -> bool>| {
+            let end = Instant::now() + DEADLINE;
+            while !cond() {
+                assert!(Instant::now() < end, "never happened: {what}");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
         let dir = tempfile::tempdir().unwrap();
-        let open = || {
+        let path = dir.path().join("job.lock");
+        let open = move || {
             OpenOptions::new()
                 .create(true)
                 .append(true)
-                .open(dir.path().join("job.lock"))
+                .open(&path)
                 .unwrap()
         };
         let dump_lock = Arc::new(open());
         assert!(job_lock::try_take_idle(&dump_lock).unwrap());
-        let gate = YieldGate::new(dump_lock);
+        let gate = YieldGate::with_timing(dump_lock, Duration::ZERO, Duration::from_millis(50));
         let spawn = || {
             Command::new("sh")
-                .args(["-c", "sleep 8"])
+                .args(["-c", "exec sleep 600"]) // killed below: the test never waits for it
                 .stdin(Stdio::null())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped())
@@ -752,39 +764,56 @@ mod tests {
                 .next()
                 .unwrap_or('?')
         };
-        let started = Instant::now();
-        let dump = std::thread::spawn(move || wait_pair_yielding(tar, comp, &gate).map(|_| gate));
-        std::thread::sleep(Duration::from_millis(300));
+        let g2 = gate.clone();
+        let dump = std::thread::spawn(move || wait_pair_yielding(tar, comp, &g2));
         // the host backup: blocks on the lock like `ctg-restic backup`
-        let backup = open();
-        backup.lock().unwrap();
-        let waited = started.elapsed();
-        assert!(
-            waited < Duration::from_secs(6),
-            "backup got job.lock after {waited:?}: it waited for the whole dump"
+        let (got, got_rx) = mpsc::channel();
+        let (release, release_rx) = mpsc::channel::<()>();
+        let open_b = open.clone();
+        let backup = std::thread::spawn(move || {
+            let backup = open_b();
+            backup.lock().unwrap();
+            got.send(()).unwrap();
+            release_rx.recv().unwrap();
+            drop(backup);
+        });
+        got_rx
+            .recv_timeout(DEADLINE)
+            .expect("the backup never got job.lock while the dump pipeline ran");
+        // SIGSTOP was sent before the unlock; the helpers take it up asynchronously, and stay stopped
+        // for as long as the backup holds the lock
+        wait_until(
+            "both helpers are stopped while the backup holds the lock",
+            Box::new(move || state(pids[0]) == 'T' && state(pids[1]) == 'T'),
         );
-        assert_eq!(
-            state(pids[0]),
-            'T',
-            "tar must be stopped while the backup runs"
+        assert!(!dump.is_finished());
+        release.send(()).unwrap();
+        backup.join().unwrap();
+        // idle again: the dump takes the lock back and continues the pair
+        let (g3, open2) = (gate.clone(), open.clone());
+        wait_until(
+            "the dump holds job.lock again",
+            Box::new(move || {
+                let probe = open2();
+                let held = probe.try_lock().is_err();
+                if !held {
+                    probe.unlock().unwrap();
+                }
+                let _ = &g3;
+                held
+            }),
         );
-        assert_eq!(
-            state(pids[1]),
-            'T',
-            "compressor must be stopped while the backup runs"
+        wait_until(
+            "the pair continues",
+            Box::new(move || state(pids[0]) != 'T' && state(pids[1]) != 'T'),
         );
-        std::thread::sleep(Duration::from_millis(300));
-        backup.unlock().unwrap();
-        // idle again: the dump takes the lock back and continues
-        let gate = dump
-            .join()
-            .unwrap()
-            .expect("dump pipeline finishes after the backup");
-        assert!(
-            !job_lock::try_take_idle(&open()).unwrap(),
-            "the dump holds job.lock again after its pause"
-        );
-        drop(gate);
+        for pid in pids {
+            let _ = nix::sys::signal::kill(
+                nix::unistd::Pid::from_raw(pid as i32),
+                nix::sys::signal::Signal::SIGKILL,
+            );
+        }
+        dump.join().unwrap().expect("pipeline ends once the helpers are gone");
     }
 
     #[test]
