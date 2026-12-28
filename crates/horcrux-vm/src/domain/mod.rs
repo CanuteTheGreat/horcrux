@@ -389,15 +389,18 @@ impl<'a> Service<'a> {
         let path = st.reconcile_home(&d.id, backend, want).await?;
         let (key_file, guard) = match &d.home_encryption {
             HomeEncryption::Off => (None, None),
-            HomeEncryption::HostKey { key_file } => {
-                if !Path::new(key_file).is_file() {
+            HomeEncryption::HostKey { .. } => {
+                // the path is ALWAYS derived from the id: the stored record names a path too, but nothing reads or shreds a path
+                // that a database row says
+                let key_file = st.host_key_path(&d.id).to_string_lossy().into_owned();
+                if !Path::new(&key_file).is_file() {
                     return Err(Error::Conflict(format!(
                         "domain {}: the key file of its encrypted home volume is missing ({key_file}); the volume cannot be opened and \
                          nothing was started. Restore the key file from your own copy; without it the home data cannot be read",
                         d.name
                     )));
                 }
-                (Some(key_file.clone()), None)
+                (Some(key_file), None)
             }
             HomeEncryption::Passphrase => {
                 let Some(pw) = passphrase.filter(|p| homecrypt::valid_passphrase(p)) else {
@@ -433,7 +436,9 @@ impl<'a> Service<'a> {
             domain_id: d.id.clone(),
             mode: d.home_encryption.mode_name().into(),
             key_file: match &d.home_encryption {
-                HomeEncryption::HostKey { key_file } => Some(key_file.clone()),
+                HomeEncryption::HostKey { .. } => {
+                    Some(st.host_key_path(&d.id).to_string_lossy().into_owned())
+                }
                 _ => None,
             },
             backend,
@@ -549,7 +554,9 @@ impl<'a> Service<'a> {
         }
         let path = st.reconcile_home(id, backend, homecrypt::Fmt::Luks).await?;
         let key = match &d.home_encryption {
-            HomeEncryption::HostKey { key_file } => Some(key_file.clone()),
+            HomeEncryption::HostKey { .. } => {
+                Some(st.host_key_path(id).to_string_lossy().into_owned())
+            }
             _ => Some(
                 homecrypt::runtime_key_path(id)
                     .to_string_lossy()
@@ -583,7 +590,7 @@ impl<'a> Service<'a> {
             })?;
         st.reconcile_home(id, backend, homecrypt::Fmt::Luks).await?;
         let (key_path, runtime) = match &d.home_encryption {
-            HomeEncryption::HostKey { key_file } => (PathBuf::from(key_file), false),
+            HomeEncryption::HostKey { .. } => (st.host_key_path(id), false),
             _ => {
                 let pw = passphrase
                     .filter(|p| homecrypt::valid_passphrase(p))
@@ -618,8 +625,8 @@ impl<'a> Service<'a> {
             .reconcile_home(id, backend, homecrypt::Fmt::Plain)
             .await?;
         self.vm.domain_set_disk(id, 1, &path, None).await?;
-        if let HomeEncryption::HostKey { key_file } = old_key {
-            homecrypt::scrub_file(Path::new(&key_file)).await;
+        if let HomeEncryption::HostKey { .. } = old_key {
+            homecrypt::scrub_file(&st.host_key_path(id)).await;
         }
         Ok(d)
     }
@@ -628,8 +635,10 @@ impl<'a> Service<'a> {
     pub async fn home_key(&self, id: &str) -> Result<String> {
         let d = self.get(id).await?;
         match &d.home_encryption {
-            HomeEncryption::HostKey { key_file } => std::fs::read_to_string(key_file)
-                .map_err(|e| Error::System(format!("key file: {e}"))),
+            HomeEncryption::HostKey { .. } => {
+                std::fs::read_to_string(self.backend().await?.host_key_path(id))
+                    .map_err(|e| Error::System(format!("key file: {e}")))
+            }
             HomeEncryption::Passphrase => Err(Error::Conflict(
                 "this home volume is opened by a passphrase: nothing is stored on the host".into(),
             )),
@@ -690,6 +699,10 @@ impl<'a> Service<'a> {
             s.dataset = tpl.dataset.clone().or(s.dataset);
             s
         });
+        // the home volume first: the format the record says (a conversion cut short is finished or undone first) and, when it
+        // is encrypted, a key that works. Nothing here waits for a person: no key, no start, a clear reason, and nothing else
+        // (no new root, no template version) was touched yet.
+        let _key = self.prepare_home(&d, &st, tpl.backend, passphrase).await?;
         let root = st.fresh_root(id, &tpl, tpl.current).await?;
         if cfg.disks.first().map(|x| x.path.as_str()) != Some(root.as_str()) {
             return Err(Error::Conflict(format!(
@@ -699,9 +712,6 @@ impl<'a> Service<'a> {
         }
         d.template_version = tpl.current;
         self.store.put(DOMAIN_KIND, id, &d).await?;
-        // the home volume: the format the record says (a conversion cut short is finished or undone first) and, when it
-        // is encrypted, a key that works. Nothing here waits for a person: no key, no start, a clear reason.
-        let _key = self.prepare_home(&d, &st, tpl.backend, passphrase).await?;
         guard::note_domains_exist(true);
         set_key(self.key.clone());
         // The rules that govern this domain's port must be in the kernel BEFORE its QEMU exists.
@@ -753,8 +763,8 @@ impl<'a> Service<'a> {
             st.settings.dataset = t.dataset.or(st.settings.dataset);
         }
         st.destroy_domain(&d.id, backend).await?;
-        if let HomeEncryption::HostKey { key_file } = &d.home_encryption {
-            homecrypt::scrub_file(Path::new(key_file)).await;
+        if let HomeEncryption::HostKey { .. } = &d.home_encryption {
+            homecrypt::scrub_file(&st.host_key_path(&d.id)).await;
         }
         let _ = tokio::fs::remove_file(crate::vm::qemu::qemu_log(&d.id)).await;
         crate::vm::isolation::forget(&d.id);

@@ -16,6 +16,17 @@ use horcrux_common::domain::*;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+/// The optional body of start and disable-encryption: empty is fine, a malformed one is refused (it used to be dropped silently,
+/// which would then ask for a passphrase the caller had in fact sent).
+fn start_body(body: &[u8]) -> Result<Option<String>, ApiError> {
+    if body.iter().all(u8::is_ascii_whitespace) {
+        return Ok(None);
+    }
+    serde_json::from_slice::<StartDomain>(body)
+        .map(|b| b.passphrase)
+        .map_err(|e| ApiError::ValidationError(format!("body: {e}")))
+}
+
 fn dir(state: &AppState) -> PathBuf {
     state.config.paths.vm_storage.join("domains")
 }
@@ -171,9 +182,9 @@ async fn start(
     State(state): State<Arc<AppState>>,
     who: Who,
     Path(id): Path<String>,
-    body: Option<Json<StartDomain>>,
+    body: axum::body::Bytes,
 ) -> Result<Json<Domain>, ApiError> {
-    let passphrase = body.and_then(|Json(b)| b.passphrase);
+    let passphrase = start_body(&body)?;
     // Finish even when the browser gives up while QEMU starts.
     tokio::spawn(async move {
         let r = writer(&state)?
@@ -394,9 +405,9 @@ async fn home_disable(
     State(state): State<Arc<AppState>>,
     who: Who,
     Path(id): Path<String>,
-    body: Option<Json<StartDomain>>,
+    body: axum::body::Bytes,
 ) -> Result<Json<Domain>, ApiError> {
-    let passphrase = body.and_then(|Json(b)| b.passphrase);
+    let passphrase = start_body(&body)?;
     tokio::spawn(async move {
         let r = writer(&state)?
             .disable_home_encryption(&id, passphrase.as_deref())

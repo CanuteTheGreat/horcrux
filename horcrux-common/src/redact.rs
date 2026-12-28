@@ -7,14 +7,15 @@
 //! after it was deleted is redacted as well); a restart empties the set, but by then every earlier line was written
 //! redacted.
 use std::borrow::Cow;
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::sync::RwLock;
 
 pub const REPLACEMENT: &str = "disposable-domain";
-/// Bound of the set: a host that creates more disposable domains than this between two restarts forgets the oldest.
-const MAX_WORDS: usize = 20_000;
+/// Bound of the set (every log write scans for each word, so the set stays small): a host that creates more disposable domains
+/// than this between two restarts forgets the oldest, which by then no log line is being written about.
+const MAX_WORDS: usize = 2_000;
 
-static WORDS: RwLock<Option<(HashSet<String>, Vec<String>)>> = RwLock::new(None);
+static WORDS: RwLock<Option<(HashSet<String>, VecDeque<String>)>> = RwLock::new(None);
 
 /// Register words (an id, a name, a tap device name) of a disposable domain. Words shorter than 6 bytes are ignored.
 pub fn register<I, S>(words: I)
@@ -27,12 +28,13 @@ where
     for w in words {
         let w = w.as_ref();
         if w.len() >= 6 && set.insert(w.to_string()) {
-            order.push(w.to_string());
+            order.push_back(w.to_string());
         }
     }
     while order.len() > MAX_WORDS {
-        let old = order.remove(0);
-        set.remove(&old);
+        if let Some(old) = order.pop_front() {
+            set.remove(&old);
+        }
     }
 }
 
