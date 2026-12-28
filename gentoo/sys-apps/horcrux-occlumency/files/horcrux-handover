@@ -28,12 +28,13 @@ now() { echo "${HO_NOW:-$(date +%s)}"; }
 cmdline() { cat "${HO_CMDLINE:-/proc/cmdline}" 2>/dev/null; }
 run() { # what a step said is kept (handover.cmds): a failure here is the first thing anybody asks about
 	if [ -n "$HO_DRY" ]; then echo "RUN $*"; else mkdir -p "$DIR" 2>/dev/null; { echo "--- $(now) $*"; "$@"; echo "rc=$?"; } >> "$DIR/handover.cmds" 2>&1 || true; fi; }
+mono() { echo "${HO_MONO:-$(cut -d. -f1 /proc/uptime 2>/dev/null)}"; }   # seconds since boot: not moved by a clock that is stepped (chrony, RTC) while the owner's window runs
 bootid() { echo "${HO_BOOTID:-$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)}"; }
 log() { mkdir -p "$DIR" 2>/dev/null; echo "$(now) $*" >> "$DIR/handover.log" 2>/dev/null; echo "horcrux-handover: $*" >&2; }
 get() { sed -n "s/.*\"$1\": *\"\{0,1\}\([^\",}]*\)\"\{0,1\}.*/\1/p" "$ST" 2>/dev/null | head -1; }
 put() { # state deadline why
 	mkdir -p "$DIR" || return 1
-	printf '{"schema_version": 1, "state": "%s", "deadline": %s, "why": "%s", "at": %s, "boot": "%s"}\n' "$1" "${2:-0}" "$3" "$(now)" "$(bootid)" > "$ST.tmp" &&
+	printf '{"schema_version": 1, "state": "%s", "deadline": %s, "why": "%s", "at": %s, "boot": "%s", "mono_deadline": %s}\n' "$1" "${2:-0}" "$3" "$(now)" "$(bootid)" "${4:-0}" > "$ST.tmp" &&
 		sync "$ST.tmp" 2>/dev/null; mv "$ST.tmp" "$ST"
 }
 st=$(get state)
@@ -42,8 +43,14 @@ due_why() {
 		[ "$st" = reverted ] || echo "boot menu: no network VM"
 	elif [ "$st" = moving ] && [ "$(get boot)" != "$(bootid)" ]; then
 		echo "the machine restarted in the middle of the move"
-	elif [ "$st" = pending -o "$st" = moving ] && [ "$(now)" -ge "$(get deadline)" ]; then
-		echo "nobody confirmed before the deadline"
+	elif [ "$st" = pending -o "$st" = moving ]; then
+		# same boot: the monotonic clock decides (a clock that is stepped meanwhile, chrony or the RTC, must neither shorten nor stretch the owner's window);
+		# another boot: the wall clock is all there is
+		if [ -z "$HO_NOW" ] && [ "$(get boot)" = "$(bootid)" ] && [ "$(get mono_deadline)" -gt 0 ] 2>/dev/null; then
+			[ "$(mono)" -ge "$(get mono_deadline)" ] && echo "nobody confirmed before the deadline"
+		elif [ "$(now)" -ge "$(get deadline)" ]; then
+			echo "nobody confirmed before the deadline"
+		fi
 	fi
 }
 case "$1" in
@@ -77,7 +84,8 @@ move)
 	else why=$(HT_WAIT=${HT_WAIT:-20} "$LIBEXEC/horcrux-handover-test" "$ifn" $vlan 2>/dev/null) || refuse "rehearsal: ${why:-failed}"; fi
 	gw=$(sed -n 's/^gw=//p' $R/run/hxprobe.last 2>/dev/null)
 	# 2. armed BEFORE anything is touched: a power cut from here on finds the state and puts everything back
-	put moving $(( $(now) + ${HO_MOVE_MAX:-300} )) "moving $nic"   # the net VM's own boot may take minutes: that time is not the owner's window || refuse "cannot write the state file"
+	# the net VM's own boot may take minutes: that time is not the owner's window
+	put moving $(( $(now) + ${HO_MOVE_MAX:-300} )) "moving $nic" $(( $(mono) + ${HO_MOVE_MAX:-300} )) || refuse "cannot write the state file"
 	if [ -x /sbin/rc-service ]; then run rc-service horcrux-handover start; else run systemctl start horcrux-handover; fi
 	log "moving $nic to the network VM (deadline ${n}s, vlan ${vlan:-none})"
 	# 3. the claim list and the net VM's config (admin zone = the owner's way into the host), then the card leaves the host
@@ -90,7 +98,12 @@ move)
 	# 4. the network VM must come up (it publishes netvm.json only while the guest answers), else everything goes back NOW
 	up=0; t=0
 	if [ -n "$HO_DRY" ]; then [ "$HO_FAIL" = netvm ] || up=1
-	else while [ $t -lt "${HO_NETVM_WAIT:-150}" ] && [ "$(get state)" = moving ]; do [ -e "$R/run/horcrux/occlumency/netvm.json" ] && { up=1; break; }; sleep 2; t=$((t+2)); done; fi
+	else while [ $t -lt "${HO_NETVM_WAIT:-150}" ] && [ "$(get state)" = moving ]; do
+		[ -e "$R/run/horcrux/occlumency/netvm.json" ] && { up=1; break; }
+		# a network VM that crashes again and again will not come up by waiting
+		crashes=$(sed -n 's/.*"total_restarts": *\([0-9]*\).*/\1/p' "$R/run/horcrux/occlumency/netvm-status.json" 2>/dev/null)
+		[ "${crashes:-0}" -ge 3 ] && break
+		sleep 2; t=$((t+2)); done; fi
 	[ "$(get state)" = moving ] || { log "the state changed under the move: stopping"; exit 4; }
 	[ $up = 1 ] || { "$0" revert "the network VM did not start"; exit 4; }
 	# 5. the host's own address on the new path, then the question that matters: does the outside world answer THROUGH the network VM
@@ -105,20 +118,20 @@ move)
 	[ "$(get state)" = moving ] || { log "the state changed under the move: stopping"; exit 4; }
 	[ $ok = 1 ] || { "$0" revert "the new path does not work from the inside"; exit 4; }
 	# 6. it works from the inside: now the owner's window, counted from here
-	put pending $(( $(now) + n )) "moved $nic; confirm from the new path"
+	put pending $(( $(now) + n )) "moved $nic; confirm from the new path" $(( $(mono) + n ))
 	log "moved: the network VM carries $nic. Confirm from the NEW path within ${n}s: horcrux-handover confirm"
 	;;
 arm)
 	n=${2:-}; case "$n" in ''|*[!0-9]*) echo "arm needs a number of seconds" >&2; exit 2 ;; esac
 	[ "$n" -ge 60 ] || { echo "a deadline under 60 s leaves no time to log in: refused" >&2; exit 2; }
 	[ "$st" = pending ] && { echo "already pending" >&2; exit 1; }
-	put pending $(( $(now) + n )) "armed" || exit 1
+	put pending $(( $(now) + n )) "armed" $(( $(mono) + n )) || exit 1
 	# the watcher only runs while something is pending (its unit has a condition on the state file)
 	if [ -x /sbin/rc-service ]; then run rc-service horcrux-handover start; else run systemctl start horcrux-handover; fi
 	;;
 confirm)
 	[ "$st" = pending ] || { echo "nothing to confirm (state: ${st:-none})" >&2; exit 1; }
-	[ "$(now)" -lt "$(get deadline)" ] || { echo "too late: the deadline passed, the card goes back" >&2; "$0" check; exit 1; }
+	[ -z "$(due_why)" ] || { echo "too late: the deadline passed, the card goes back" >&2; "$0" check; exit 1; }
 	put confirmed 0 "confirmed from the new path"
 	# what the owner confirmed must survive a reboot: the claim at boot (horcrux-occlumency), the supervisor (horcrux-netvm)
 	if [ -x /sbin/rc-update ]; then run rc-update add horcrux-occlumency boot; run rc-update add horcrux-netvm default
@@ -126,7 +139,7 @@ confirm)
 	;;
 status)
 	case "$st" in
-	pending) echo "pending $(( $(get deadline) - $(now) ))" ;;
+	pending) if [ -z "$HO_NOW" ] && [ "$(get boot)" = "$(bootid)" ] && [ "$(get mono_deadline)" -gt 0 ] 2>/dev/null; then echo "pending $(( $(get mono_deadline) - $(mono) ))"; else echo "pending $(( $(get deadline) - $(now) ))"; fi ;;
 	refused) echo "refused $(get why)" ;;
 	reverted) echo "reverted $(get why)" ;;
 	'') echo none ;;
@@ -135,6 +148,10 @@ status)
 	;;
 revert)
 	why=${2:-asked}
+	[ -z "$HO_DRY" ] && log "network VM at give-back: $(horcrux netvm status 2>&1 | tr '\n' ' ')"
+	run horcrux netvm stop
+	if [ -x /sbin/rc-update ]; then run rc-update del horcrux-netvm default; else run systemctl disable horcrux-netvm; fi
+	# the network VM goes FIRST: unbinding vfio-pci from a card that a running qemu still holds blocks until qemu lets go of it (seen in the lab: the give-back hung there)
 	if [ -r "$LIST" ]; then
 		while read -r addr _rest; do
 			case "$addr" in ''|'#'*) continue ;; esac
@@ -149,9 +166,6 @@ revert)
 		# the claim must not come back at the next boot either
 		[ -n "$HO_DRY" ] && echo "RUN mv devices.list" || mv "$LIST" "$LIST.reverted" 2>/dev/null
 	fi
-	[ -z "$HO_DRY" ] && log "network VM at give-back: $(horcrux netvm status 2>&1 | tr '\n' ' ')"
-	run horcrux netvm stop
-	if [ -x /sbin/rc-update ]; then run rc-update del horcrux-netvm default; else run systemctl disable horcrux-netvm; fi
 	run ip addr flush dev hxz-admin
 	[ -e "$R/etc/horcrux/occlumency/netvm.toml.before" ] && { [ -n "$HO_DRY" ] && echo "RUN restore netvm.toml.before" || { mv -f "$R/etc/horcrux/occlumency/netvm.toml" "$R/etc/horcrux/occlumency/netvm.toml.reverted" 2>/dev/null; mv -f "$R/etc/horcrux/occlumency/netvm.toml.before" "$R/etc/horcrux/occlumency/netvm.toml"; }; }
 	[ -e "$R/etc/horcrux/occlumency/netvm.toml" ] && { [ -n "$HO_DRY" ] && echo "RUN mv netvm.toml" || mv -f "$R/etc/horcrux/occlumency/netvm.toml" "$R/etc/horcrux/occlumency/netvm.toml.reverted"; }
