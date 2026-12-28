@@ -73,6 +73,9 @@ pub struct DisplayRuntime {
 
 impl DisplayRuntime {
     pub fn state_path(disk: &Path) -> PathBuf {
+        if let Some(p) = super::sidecar::api_file(disk, "display.json") {
+            return p;
+        }
         super::sidecar::anchor(disk).with_extension("display.json")
     }
 
