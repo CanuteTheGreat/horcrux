@@ -12,6 +12,12 @@ What it proves (each is a `check` in result.json, and nothing else is claimed):
   5. `migrate back` returns every guest to an ordinary guest; a change made to a guest in between (memory) is kept
   6. POWER CUT (QEMU SIGKILL) at every engine step, before and after the step's effect, for the migration AND for the way back:
      after the reboot `resume` finishes and the data is still identical
+  7. (arg `api`) THE CONSOLE FRAME on that same machine: a `horcrux-api` built from the branch is put on the updated system the way the package would
+     be (the binary the init script runs is replaced, the service restarted); before the migration a guest's console page is unchanged (no
+     trust bar, no frame: the update alone does not turn the frame on), after `migrate start` the console page of every adopted guest carries the
+     label its owner chose (text and colour) and the frame, a guest the owner kept as a server workload says NO DOMAIN LABEL, after `migrate back` the
+     pages are plain again. The hostile-guest tests of the picture itself are frames_e2e / frames_guest_e2e (Chromium); here only what depends on
+     the migrated installation is checked, from the page the migrated node really serves.
 `bin` = a `horcrux` CLI built from the branch (stands in for the package until the package is published); without it the packaged one is used.
 Not covered: host hardening and the network card hand-over (they wait for the network VM), real hardware, clusters (see cluster_rolling in docs).
 """
@@ -211,6 +217,45 @@ umount /mnt/sig; rm -f /tmp/sig.raw
         else:
             m.note("update-skipped", True, "update=0: no normal update was run in this leg")
 
+        # ---------------------------------------------------------------- 3b. the changed package arrives (console frame)
+        apipath = args.get("api")
+
+        def console_page(vm):
+            r = hx("GET", f"/console/{vm}/hxc", ok=False)
+            body = r["body"] if isinstance(r["body"], str) else json.dumps(r["body"])
+            return r["status"], body
+
+        def bar_of(html):
+            """(text, colour) of the host's trust bar in a served console page, or None when the page has no bar"""
+            t = re.search(r'id="trust"[^>]*>(.*?)</div>', html, re.S)
+            c = re.search(r"--trust-bg:\s*(#[0-9a-fA-F]{6})", html)
+            return (re.sub(r"<[^>]+>", " ", t.group(1)).split() if t else None, c.group(1).lower() if c else None)
+
+        if apipath:
+            m.phase("the changed package (console frame) arrives, like an update")
+            d2 = tempfile.mkdtemp(prefix="hxapi-")
+            try:
+                os.link(apipath, os.path.join(d2, "horcrux-api")) if os.stat(apipath).st_dev == os.stat(d2).st_dev else shutil.copy(apipath, os.path.join(d2, "horcrux-api"))
+                srv = subprocess.Popen([sys.executable, "-m", "http.server", str(HTTP_PORT), "--directory", d2, "--bind", "0.0.0.0"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                try:
+                    time.sleep(1)
+                    n.succeed(f"curl -sf --retry 3 http://10.0.2.2:{HTTP_PORT}/horcrux-api -o /root/horcrux-api.new && chmod 755 /root/horcrux-api.new", timeout=1800)
+                finally:
+                    srv.terminate()
+            finally:
+                shutil.rmtree(d2, ignore_errors=True)
+            rc, o = n.execute("ldd /root/horcrux-api.new | grep 'not found'", 60)
+            m.check("changed-api-links-on-the-old-install", rc != 0, o[:300])
+            n.succeed("cp -p /usr/bin/horcrux-api /root/horcrux-api.packaged")
+            svc = P["svc"]
+            stop, start = (f"rc-service {svc} stop", f"rc-service {svc} start") if init == "openrc" else (f"systemctl stop {svc}", f"systemctl start {svc}")
+            n.succeed(f"{stop}; install -m 755 /root/horcrux-api.new /usr/bin/horcrux-api; {start}", timeout=300)
+            n.wait_until(lambda: n.http("web", "/api/health")[0] == 200, 300, 3, "api health with the changed package")
+            st0, html0 = console_page("web")
+            m.check("update-alone-no-frame-on-a-host-without-domains", st0 == 200 and 'id="trust"' not in html0 and "NO DOMAIN LABEL" not in html0, f"status {st0}; bar={bar_of(html0)}")
+            after = collect()
+            m.check("changed-package-keeps-guests-and-data", same(orig, after), diff_note(orig, after))
+
         # ---------------------------------------------------------------- 4. the CLI under test
         if binpath:
             srv = subprocess.Popen([sys.executable, "-m", "http.server", str(HTTP_PORT), "--directory", d, "--bind", "0.0.0.0"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -259,6 +304,21 @@ umount /mnt/sig; rm -f /tmp/sig.raw
         m.check("labels-chosen-never-silent", {g["name"]: g["text"] for g in st["guests"]} == {"web": "UNTRUSTED", "db": "WORK", "tv": "PERSONAL"}, json.dumps(st["guests"])[:400])
         m.check("restore-point-written", n.execute("test -s /var/lib/horcrux/migrate/restore/COMPLETE && test -s /var/lib/horcrux/migrate/restore/horcrux.db", 30)[0] == 0, "")
         m.check("record-on-own-dataset", n.execute("findmnt -no SOURCE /var/lib/horcrux/migrate | grep -q horcrux-migrate", 30)[0] == 0, n.execute("findmnt /var/lib/horcrux/migrate", 30)[1])
+        if apipath:
+            want = {"web": (["UNTRUSTED"], "#c62828"), "db": (["WORK"], "#1565c0"), "tv": (["PERSONAL"], "#2e7d32")}
+            for g, (txt, col) in want.items():
+                stg, htmlg = console_page(g)
+                bar = bar_of(htmlg)
+                m.check(f"adopted-guest-console-has-owner-label-{g}", stg == 200 and bar[0] and all(t in bar[0] for t in txt) and bar[1] == col and 'id="trust-frame"' in htmlg,
+                        f"status {stg}; bar={bar}")
+            # a guest nobody adopted on a migrated machine is told apart, not silently plain
+            hx("POST", "/vms", {"id": "plain", "name": "plain", "hypervisor": "qemu", "architecture": "x86_64", "cpus": 1, "memory": 128, "disk_size": 1, "status": "stopped",
+                               "display": {"protocol": "none"}, "hardware": {"nets": []}}, ok=False)
+            stp, htmlp = console_page("plain")
+            m.check("not-adopted-guest-says-no-domain-label", stp == 200 and "NO DOMAIN LABEL" in htmlp, f"status {stp}")
+            hx("DELETE", "/vms/plain", ok=False)
+            stk, _ = (lambda r: (r["status"], r["body"]))(hx("POST", "/console/web/hxc/asks/00", {"answer": "allow"}, ok=False))
+            m.check("ask-route-answers-no-to-a-question-nobody-asked", stk in (400, 404), f"status {stk}")
         hx("PUT", "/vms/db/config", {"memory": 384})
         changed = collect()
         m.check("change-made-while-migrated", [v["memory"] for v in changed["vms"] if v["id"] == "db"] == [384], "")
@@ -268,6 +328,9 @@ umount /mnt/sig; rm -f /tmp/sig.raw
         m.check("way-back-done", rc == 0 and status()["phase"] == "back" and not any(g["adopted"] for g in status()["guests"]), o[-500:])
         m.check("way-back-keeps-change-since", same(changed, back), diff_note(changed, back))
         m.check("way-back-data-identical", same(orig["data"], back["data"]), diff_note(orig["data"], back["data"]))
+        if apipath:
+            stb, htmlb = console_page("db")
+            m.check("way-back-console-is-plain-again", stb == 200 and 'id="trust"' not in htmlb and "NO DOMAIN LABEL" not in htmlb, f"status {stb}; bar={bar_of(htmlb)}")
         hx("PUT", "/vms/db/config", {"memory": 256})
         base = collect()
 
