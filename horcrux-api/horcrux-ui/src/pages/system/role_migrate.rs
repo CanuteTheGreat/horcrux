@@ -103,6 +103,8 @@ pub fn RoleMigratePage() -> impl IntoView {
     let (err, set_err) = create_signal(None::<String>);
     let (msg, set_msg) = create_signal(None::<String>);
     // guest id -> choice: "untrusted" (default) | work | personal | vault | server
+    // the poll redraws the report: what the user opened or picked is kept here, not in the redrawn elements
+    let (later_open, set_later_open) = create_signal(false);
     let (choice, set_choice) = create_signal(std::collections::BTreeMap::<String, String>::new());
     let load = move || {
         spawn_local(async move {
@@ -216,7 +218,7 @@ pub fn RoleMigratePage() -> impl IntoView {
                             }).collect_view()}</ul> }.into_view()
                         }}
                         {(!later_items.is_empty()).then(|| view! {
-                            <details>
+                            <details prop:open=move || later_open.get() on:toggle=move |ev| set_later_open.set(event_target::<web_sys::Element>(&ev).has_attribute("open"))>
                                 <summary>"What will not work once the host hardening step arrives (nothing of this happens now)"</summary>
                                 <ul>{later_items.into_iter().map(|i| view! {
                                     <li><strong>{i.what.clone()}</strong><div>"Because: "{i.why.clone()}</div><div>"What to do: "{i.fix.clone()}</div></li>
@@ -233,6 +235,7 @@ pub fn RoleMigratePage() -> impl IntoView {
                             {guests.into_iter().map(|g| {
                                 let id = g.id.clone();
                                 let id2 = g.id.clone();
+                                let id3 = g.id.clone();
                                 let domain = g.becomes == "domain";
                                 let state = x.guests.iter().find(|m| m.id == g.id).cloned();
                                 view! {
@@ -244,8 +247,9 @@ pub fn RoleMigratePage() -> impl IntoView {
                                             Some(s) if s.adopted => view! { <strong>{s.text}</strong>" (adopted)" }.into_view(),
                                             _ => if domain { view! {
                                                 <select id=format!("label-{id}") disabled=busy || adopted
+                                                    prop:value=move || choice.get().get(&id3).cloned().unwrap_or_else(|| "untrusted".to_string())
                                                     on:change=move |ev| { let val = event_target_value(&ev); set_choice.update(|m| { m.insert(id2.clone(), val); }); }>
-                                                    <option value="untrusted" selected=true>"UNTRUSTED (default)"</option>
+                                                    <option value="untrusted">"UNTRUSTED (default)"</option>
                                                     <option value="work">"WORK"</option>
                                                     <option value="personal">"PERSONAL"</option>
                                                     <option value="vault">"VAULT (no network)"</option>

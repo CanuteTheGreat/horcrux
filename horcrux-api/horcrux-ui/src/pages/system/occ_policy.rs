@@ -250,24 +250,18 @@ pub fn DomainPolicyPage() -> impl IntoView {
             {move || unavail.get().map(|u| view! { <crate::components::UnavailableState info=u on_retry=Callback::new(move |_| load())/> })}
             <section class="card" id="policy-asks">
                 <h2>"Requests waiting for you"</h2>
-                {move || {
-                    let a = asks.get();
-                    if a.is_empty() {
-                        view! { <p class="empty">"None."</p> }.into_view()
-                    } else {
-                        a.into_iter().map(|k| {
-                            let (i1, i2) = (k.id.clone(), k.id.clone());
-                            view! {
-                                <div class="notice policy-ask" style="margin:.5rem 0;padding:.5rem;border:1px solid #888">
-                                    <p><strong>{k.kind.clone()}</strong>" from "{chip(k.from.clone())}" to "{chip(k.to.clone())}": "{k.summary.clone()}</p>
-                                    <p class="help">"What the sending domain says it is (not verified): "<code>{k.preview.clone()}</code></p>
-                                    <button class="btn btn-primary" on:click=move |_| answer(i1.clone(), "allow")>"Allow once"</button>" "
-                                    <button class="btn" on:click=move |_| answer(i2.clone(), "deny")>"Deny"</button>
-                                </div>
-                            }
-                        }).collect_view()
+                {move || asks.get().is_empty().then(|| view! { <p class="empty">"None."</p> })}
+                <For each=move || asks.get() key=|k| k.id.clone() children=move |k| {
+                    let (i1, i2) = (k.id.clone(), k.id.clone());
+                    view! {
+                        <div class="notice policy-ask" style="margin:.5rem 0;padding:.5rem;border:1px solid #888">
+                            <p><strong>{k.kind.clone()}</strong>" from "{chip(k.from.clone())}" to "{chip(k.to.clone())}": "{k.summary.clone()}</p>
+                            <p class="help">"What the sending domain says it is (not verified): "<code>{k.preview.clone()}</code></p>
+                            <button class="btn btn-primary" on:click=move |_| answer(i1.clone(), "allow")>"Allow once"</button>" "
+                            <button class="btn" on:click=move |_| answer(i2.clone(), "deny")>"Deny"</button>
+                        </div>
                     }
-                }}
+                }/>
             </section>
             {move || st.get().map(|s| {
                 let doms = s.domains.clone();

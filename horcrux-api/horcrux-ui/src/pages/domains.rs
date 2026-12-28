@@ -179,6 +179,19 @@ pub fn DomainsPage() -> impl IntoView {
         );
     };
 
+    let dom_ids = create_memo(move |_| {
+        doms.get()
+            .into_iter()
+            .map(|v| v.domain.id)
+            .collect::<Vec<String>>()
+    });
+    let tpl_names = create_memo(move |_| {
+        tpls.get()
+            .into_iter()
+            .map(|t| t.name)
+            .collect::<Vec<String>>()
+    });
+
     view! {
         <div class="page domains">
             <div class="page-header"><h1>"Domains"</h1></div>
@@ -197,42 +210,50 @@ pub fn DomainsPage() -> impl IntoView {
                     <p class="empty" id="dom-empty">"No domain yet. Add a template below, then create a domain from it."</p>
                 })}
                 <ul class="dom-cards">
-                {move || doms.get().into_iter().map(|v| {
-                    let d = v.domain.clone();
-                    let id = d.id.clone();
-                    let running = v.state == "running" || v.state == "paused";
-                    let trust_name = d.label.trust.as_str();
+                <For each=move || dom_ids.get() key=|id| id.clone() children=move |id: String| {
+                    // The card (and the open "Change label" form inside it) lives as long as the domain exists; a refresh only
+                    // updates the parts that read `view`, so an open form, typed text and focus survive it.
+                    let lookup = id.clone();
+                    let view_of = Signal::derive(move || doms.get().into_iter().find(|v| v.domain.id == lookup));
+                    let first = view_of.get_untracked().expect("domain card built from the list");
                     let (id_start, id_stop, id_del, id_lab) = (id.clone(), id.clone(), id.clone(), id.clone());
-                    let (lab_trust, set_lab_trust) = create_signal(trust_name.to_string());
-                    let (lab_text, set_lab_text) = create_signal(d.label.text.clone());
-                    let net = match &v.bridge {
-                        Some(b) => format!("network zone {} (bridge {b})", d.zone),
-                        None => "no network device".to_string(),
-                    };
+                    let (lab_trust, set_lab_trust) = create_signal(first.domain.label.trust.as_str().to_string());
+                    let (lab_text, set_lab_text) = create_signal(first.domain.label.text.clone());
+                    let running = move || view_of.get().is_some_and(|v| v.state == "running" || v.state == "paused");
                     view! {
-                        <li class="dom-card" data-domain=d.name.clone() data-state=v.state.clone()>
-                            <div class="dom-head">
-                                <Chip colour=v.colour.clone() on_colour=v.on_colour.clone() text=d.label.text.clone() trust=trust_name verified=v.verified/>
-                                <strong class="dom-name">{d.name.clone()}</strong>
-                                <span class="hx-badge">{d.class.as_str()}</span>
-                                <span class="hx-badge" data-role="state">{v.state.clone()}</span>
-                                {(!v.verified).then(|| view! { <span class="hx-badge hx-badge-error">"UNVERIFIED: not started"</span> })}
-                                {v.update_pending.then(|| view! { <span class="hx-badge hx-badge-warn">"template update applies at next start"</span> })}
-                            </div>
-                            <p class="dom-meta">
-                                {net}" · template "{d.template.clone()}" v"{d.template_version.to_string()}
-                                " · "{d.memory_mb.to_string()}" MB, "{d.cpus.to_string()}" CPU"
-                            </p>
+                        <li class="dom-card" data-domain=first.domain.name.clone() data-state=move || view_of.get().map(|v| v.state).unwrap_or_default()>
+                            {move || view_of.get().map(|v| {
+                                let d = v.domain.clone();
+                                let trust_name = d.label.trust.as_str();
+                                let net = match &v.bridge {
+                                    Some(b) => format!("network zone {} (bridge {b})", d.zone),
+                                    None => "no network device".to_string(),
+                                };
+                                view! {
+                                    <div class="dom-head">
+                                        <Chip colour=v.colour.clone() on_colour=v.on_colour.clone() text=d.label.text.clone() trust=trust_name verified=v.verified/>
+                                        <strong class="dom-name">{d.name.clone()}</strong>
+                                        <span class="hx-badge">{d.class.as_str()}</span>
+                                        <span class="hx-badge" data-role="state">{v.state.clone()}</span>
+                                        {(!v.verified).then(|| view! { <span class="hx-badge hx-badge-error">"UNVERIFIED: not started"</span> })}
+                                        {v.update_pending.then(|| view! { <span class="hx-badge hx-badge-warn">"template update applies at next start"</span> })}
+                                    </div>
+                                    <p class="dom-meta">
+                                        {net}" · template "{d.template.clone()}" v"{d.template_version.to_string()}
+                                        " · "{d.memory_mb.to_string()}" MB, "{d.cpus.to_string()}" CPU"
+                                    </p>
+                                }
+                            })}
                             <div class="dom-actions">
-                                <button type="button" class="dom-start" disabled=move || busy.get() || running
+                                <button type="button" class="dom-start" disabled=move || busy.get() || running()
                                     on:click=move |_| { let i = id_start.clone(); let n = i.clone();
                                         act(format!("Domain {n} started"), Box::pin(async move { api::post_json::<Domain, _>(&format!("/domains/{i}/start"), &()).await.map(|_| ()) })) }>"Start"</button>
-                                <button type="button" class="dom-stop" disabled=move || busy.get() || !running
+                                <button type="button" class="dom-stop" disabled=move || busy.get() || !running()
                                     on:click=move |_| { let i = id_stop.clone(); let n = i.clone();
                                         act(format!("Domain {n} stopped"), Box::pin(async move { api::post_json::<serde_json::Value, _>(&format!("/domains/{i}/stop"), &()).await.map(|_| ()) })) }>"Stop"</button>
                                 <a class="button dom-open" href=format!("/api/console/{id}/hxc") target="_blank" rel="noopener"
-                                   aria-disabled=(!running).to_string()>"Open console"</a>
-                                <button type="button" class="dom-delete danger" disabled=move || busy.get() || running
+                                   aria-disabled=move || (!running()).to_string()>"Open console"</a>
+                                <button type="button" class="dom-delete danger" disabled=move || busy.get() || running()
                                     on:click=move |_| {
                                         if !web_sys::window().and_then(|w| w.confirm_with_message("Delete this domain and its home volume?").ok()).unwrap_or(false) { return; }
                                         let i = id_del.clone(); let n = i.clone();
@@ -258,7 +279,7 @@ pub fn DomainsPage() -> impl IntoView {
                             </details>
                         </li>
                     }
-                }).collect_view()}
+                }/>
                 </ul>
             </section>
 
@@ -275,7 +296,7 @@ pub fn DomainsPage() -> impl IntoView {
                     <div class="form-group"><label for="dom-template">"Template"</label>
                         <select id="dom-template" required on:change=move |ev| set_template.set(event_target_value(&ev)) prop:value=template>
                             <option value="">"choose..."</option>
-                            {move || tpls.get().into_iter().map(|t| view! { <option value=t.name.clone()>{format!("{} (v{})", t.name, t.current)}</option> }).collect_view()}
+                            <For each=move || tpls.get() key=|t| format!("{}:{}", t.name, t.current) children=|t| view! { <option value=t.name.clone()>{format!("{} (v{})", t.name, t.current)}</option> }/>
                         </select></div>
                     <div class="form-group"><label for="dom-trust">"Label colour"</label>
                         <select id="dom-trust" on:change=move |ev| set_trust.set(event_target_value(&ev)) prop:value=trust>
@@ -302,15 +323,16 @@ pub fn DomainsPage() -> impl IntoView {
                 <h2>"Templates"</h2>
                 <p class="help">"A template version is read-only once added. Updating adds a version; every domain uses it from its next start. Needs Sys.Modify."</p>
                 <ul class="dom-cards">
-                {move || tpls.get().into_iter().map(|t| {
-                    let n = t.name.clone();
+                <For each=move || tpl_names.get() key=|n| n.clone() children=move |n: String| {
                     let n2 = n.clone();
+                    let nn = n.clone();
+                    let t = Signal::derive(move || tpls.get().into_iter().find(|t| t.name == nn));
                     let (src, set_src) = create_signal(String::new());
                     view! {
                         <li class="dom-card" data-template=n.clone()>
                             <div class="dom-head"><strong>{n.clone()}</strong>
-                                <span class="hx-badge">{format!("{:?}", t.backend).to_lowercase()}</span>
-                                <span class="hx-badge">{format!("current v{} of {}", t.current, t.versions.len())}</span></div>
+                                <span class="hx-badge">{move || t.get().map(|t| format!("{:?}", t.backend).to_lowercase())}</span>
+                                <span class="hx-badge">{move || t.get().map(|t| format!("current v{} of {}", t.current, t.versions.len()))}</span></div>
                             <form class="form-row fields" on:submit=move |ev: ev::SubmitEvent| {
                                 ev.prevent_default();
                                 let req = TemplateUpdate { source_path: src.get().trim().to_string() };
@@ -323,7 +345,7 @@ pub fn DomainsPage() -> impl IntoView {
                             </form>
                         </li>
                     }
-                }).collect_view()}
+                }/>
                 </ul>
                 <form class="form-row fields" id="dom-template-add" on:submit=add_template>
                     <div class="form-group"><label for="tpl-name">"Name"</label>
