@@ -11,12 +11,12 @@ use axum::{
 use horcrux_policy::audit::AuditLog;
 use horcrux_policy::desktop::{decide, Way};
 use horcrux_policy::paths::Paths;
+use horcrux_policy::store::{RealNft, Store};
 use horcrux_policy::{parse, Decision, Policy, ServiceKind};
 use horcrux_vm::console::hxc::frame_guard::{
     self as fg, AskRequest, DesktopGate, Dir, Kind, Verdict,
 };
 use std::collections::HashMap;
-use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::{Duration, Instant};
 use tokio::sync::oneshot;
@@ -44,7 +44,10 @@ struct Pending {
 pub struct ApiGate {
     doms: RwLock<HashMap<String, Dom>>,
     pending: Mutex<HashMap<String, Pending>>,
-    policy_file: PathBuf,
+    /// Only `active_text()` is used (read-only): the policy that `horcrux policy apply` made active.
+    store: Store<RealNft>,
+    #[cfg(test)]
+    state: std::path::PathBuf,
     audit: AuditLog,
 }
 
@@ -63,16 +66,16 @@ impl ApiGate {
         ApiGate {
             doms: RwLock::new(HashMap::new()),
             pending: Mutex::new(HashMap::new()),
-            policy_file: p.state.join("active.toml"),
+            #[cfg(test)]
+            state: p.state.clone(),
+            store: Store::new(&p.state, RealNft, AuditLog::new(&p.audit)),
             audit: AuditLog::new(&p.audit),
         }
     }
 
     /// The active policy; a missing file is the empty policy (everything denied), a file that does not parse too (fail closed).
     fn policy(&self) -> Policy {
-        let text =
-            std::fs::read_to_string(&self.policy_file).unwrap_or_else(|_| "version = 1\n".into());
-        parse(&text).unwrap_or_default()
+        parse(&self.store.active_text()).unwrap_or_default()
     }
 
     fn dom(&self, vm_id: &str) -> Option<Dom> {
@@ -333,11 +336,15 @@ pub async fn answer(
 mod tests {
     use super::*;
 
+    fn active_file(g: &ApiGate) -> std::path::PathBuf {
+        g.state.join("active.toml")
+    }
+
     fn gate_with(policy: &str) -> (tempfile::TempDir, ApiGate) {
         let d = tempfile::tempdir().unwrap();
         let g = ApiGate::new(d.path());
-        std::fs::create_dir_all(g.policy_file.parent().unwrap()).unwrap();
-        std::fs::write(&g.policy_file, policy).unwrap();
+        std::fs::create_dir_all(active_file(&g).parent().unwrap()).unwrap();
+        std::fs::write(&active_file(&g), policy).unwrap();
         g.doms.write().unwrap().insert(
             "vmw".into(),
             Dom {
@@ -391,7 +398,7 @@ mod tests {
             g.verdict("vmw", Dir::In, Kind::Clipboard),
             Some(Verdict::Deny)
         );
-        std::fs::remove_file(&g.policy_file).unwrap();
+        std::fs::remove_file(&active_file(&g)).unwrap();
         assert_eq!(
             g.verdict("vmw", Dir::Out, Kind::Clipboard),
             Some(Verdict::Deny)
@@ -424,7 +431,7 @@ mod tests {
     async fn a_policy_tightened_while_the_question_is_open_wins_over_the_click() {
         let (_d, g) = gate_with(P);
         let (id, rx) = g.ask(req("vmw", Dir::Out, Kind::Clipboard)).unwrap();
-        std::fs::write(&g.policy_file, "version = 1\n").unwrap();
+        std::fs::write(&active_file(&g), "version = 1\n").unwrap();
         assert_eq!(g.answer("vmw", &id, true, "u"), Ok("denied"));
         assert!(!rx.await.unwrap());
     }
