@@ -204,8 +204,9 @@ pub fn pins(rel: &CephRelease, arch: &str) -> (Option<String>, String) {
 }
 
 /// The USE file Ceph needs on a Horcrux image: QEMU with RBD, so a VM disk can sit on a Ceph pool (stock images build QEMU
-/// without it), and Boost with its Python bindings (the Ceph binary links them; no binhost carries that Boost, so it is the one
-/// small compile of the install). Nothing else is pinned on purpose: the packages the CTG binhost publishes (`sys-cluster/ceph` and
+/// without it), Boost with its Python bindings (the Ceph binary links them) and OpenBLAS with `cpudetection` (Ceph's manager modules pull
+/// numpy -> flexiblas -> openblas; without the flag OpenBLAS is built for the machine it is compiled on, is RESTRICT=bindist, and every node
+/// compiled it; with it the official and the CTG binary fit, and it picks the CPU kernel at run time). Nothing else is pinned on purpose: the packages the CTG binhost publishes (`sys-cluster/ceph` and
 /// `app-emulation/qemu[rbd]`, Python 3.14 like the image's profile) must fit the node as they are, because any other USE or
 /// Python target turns the install into a Ceph compile of several hours. `ci/check-ceph-binhost.py` fails when this file and
 /// the published packages disagree, and the install script refuses to start a source build unless asked (`allow_source`).
@@ -213,6 +214,7 @@ pub fn use_pin() -> String {
     format!(
         "# Written by Horcrux: what {CEPH_ATOM} needs on this image (Storage > Ceph). Edit the choice there, not this file.\n\
          dev-libs/boost python\n\
+         sci-libs/openblas cpudetection\n\
          {QEMU_ATOM} rbd\n"
     )
 }
@@ -1393,6 +1395,7 @@ mod tests {
         assert!(!u.contains("PYTHON_TARGETS"), "{u}");
         assert!(u.contains("\napp-emulation/qemu rbd\n"), "{u}");
         assert!(u.contains("\ndev-libs/boost python\n"), "{u}");
+        assert!(u.contains("\nsci-libs/openblas cpudetection\n"), "{u}");
         let stable = CephRelease {
             keyword: Keyword::Stable,
             ..c.releases[1].clone()

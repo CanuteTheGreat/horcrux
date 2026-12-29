@@ -4,7 +4,9 @@
 Reads what the Ceph install writes (horcrux-api/src/api/ceph_install.rs: the QEMU USE and keyword pin) and the package index of
 every CTG binhost lane, and fails when a lane lacks
   * sys-cluster/ceph (newest version) built for the image's Python target and the install's default USE, or
-  * the pinned QEMU version built with USE=rbd.
+  * the pinned QEMU version built with USE=rbd, or
+  * Boost with the Python bindings for the image's Python target, or OpenBLAS with `cpudetection` (the install pins that flag): without
+    them in the lane every node compiled both during the install, about an hour on a small VM (2026-12-28).
 A binhost that cannot be reached is reported and skipped (exit 0): this checks consistency, not availability.
 Usage: check-ceph-binhost.py [--index LANE=FILE ...]   (files replace the download, for tests)
 """
@@ -69,6 +71,16 @@ def main(argv):
         print(f"{lane}: qemu-{qver}* with rbd: {'present' if q else 'MISSING'}")
         if not q:
             bad.append(f"{lane}: app-emulation/qemu-{qver}* is not published with USE=rbd and {PYTHON}")
+        # the other two packages of the install the official store does not carry reliably (gentoo-binhost: sets/08-ceph-install-deps.txt)
+        if lane.startswith("amd64/"):
+            bo = [d for d in es if d["CPV"].startswith("dev-libs/boost-") and "python" in d["USE"].split() and PYTHON in d["USE"].split()]
+            print(f"{lane}: boost with python: {'present' if bo else 'MISSING'}")
+            if not bo:
+                bad.append(f"{lane}: dev-libs/boost is not published with USE=python and {PYTHON}")
+            ob = [d for d in es if d["CPV"].startswith("sci-libs/openblas-") and "cpudetection" in d["USE"].split()]
+            print(f"{lane}: openblas with cpudetection: {'present' if ob else 'MISSING'}")
+            if not ob:
+                bad.append(f"{lane}: sci-libs/openblas is not published with USE=cpudetection")
     if bad:
         print("\n".join("FAIL " + b for b in bad))
         return 1

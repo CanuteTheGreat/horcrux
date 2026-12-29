@@ -8,6 +8,13 @@ package repositories through `POST /api/ceph/install` (a task), exactly as an ad
     python3 -m vmtest run scenarios/ceph_install.py --arg iso=/iso/horcrux-server-openrc-daily-x86_64.iso \\
         --arg bin=/w/horcrux-api --arg cirros=/w/cirros.img --arg repo=/repo [--arg release=21] --out DIR
 
+Init systems: `--arg inits=openrc,systemd,systemd` picks the init system of hx1,hx2,hx3 (default all openrc); `--arg iso_openrc=...
+--arg iso_systemd=...` name the two ISOs (`iso` is the default of both). A mixed cluster is one Horcrux/Ceph cluster over both. Every
+Ceph install/join task is checked for source builds (`>>> Emerging (` without `binary` in its log): there must be none.
+`--arg update_to=21` (with `--arg release=20`): at the end, with the VM still running from the pool, Ceph is updated to that release one
+node at a time through `POST /api/ceph/upgrade` (packages + mon + mgr on each node in turn, then every OSD node in turn, then finish),
+health and the VM's disk are checked after every node.
+
 Then, on the same cluster: the three nodes form a Horcrux cluster, the VM (booting cirros from its RBD disk) live-migrates
 hx1 -> hx2 and stays up, hx3 loses power and comes back (cluster keeps serving I/O with two monitors/OSDs, HEALTH_OK again
 afterwards), and the OSD on hx2 is removed through `DELETE /api/ceph/osds/:id`, its disk wiped and re-added (disk replacement).
@@ -38,7 +45,12 @@ HTTP_PORT = 18098
 
 
 def define(args):
-    iso, binary, cirros, repo = args["iso"], args["bin"], args["cirros"], args["repo"]
+    binary, cirros, repo = args["bin"], args["cirros"], args["repo"]
+    inits = (args.get("inits") or "openrc,openrc,openrc").split(",")
+    isos = {"openrc": args.get("iso_openrc") or args.get("iso"), "systemd": args.get("iso_systemd") or args.get("iso")}
+    update_to = int(args["update_to"]) if args.get("update_to") else 0
+    hx1_cache = args.get("hx1_cache", "") == "1"   # old lab shortcut: nodes 2 and 3 take the packages hx1 built (hides missing binaries; off)
+    assert len(inits) == 3 and all(isos.get(i) for i in inits), f"inits={inits} isos={isos}"
     pkgdir = args.get("pkgdir", "")
     want = args.get("release", "")
     loop = args.get("loop", "")   # DIR: after the cluster join snapshot all nodes and retry only the OSD step for every horcrux-api.N dropped in DIR
@@ -47,7 +59,7 @@ def define(args):
     for i, name in enumerate(NAMES, 1):
         answers, key = make_answers("horcrux")
         keys[name] = key
-        nodes.append(NodeSpec(name=name, mem=mem + (1024 if i == 1 else 0), cpus=2, iso=iso, iso_media="usb", firmware="uefi",
+        nodes.append(NodeSpec(name=name, mem=mem + (1024 if i == 1 else 0), cpus=2, iso=isos[inits[i - 1]], iso_media="usb", firmware="uefi",
                               disks=[Disk("24G"), Disk("12G")], extra_drives=[(answers, "usb")],
                               nics=[Nic("user", forwards={"ssh": 22, "web": 8006, "web443": 443}), Nic("ceph", mac=f"52:54:00:0c:00:0{i}", speed=10000, duplex="full")],
                               ssh_key=key, console="none", boot_timeout=600, cpu="host"))
@@ -169,6 +181,14 @@ def define(args):
                 raise AssertionError(f"{n.name} {method} {path}: {r}")
             return r
 
+        def ceph_units(n, kinds):
+            """Service names of the Ceph daemons on a node (ids from /var/lib/ceph/<kind>/ceph-<id>): ceph-mon.hx1 on OpenRC, ceph-mon@hx1 on systemd."""
+            out = []
+            for kind in kinds:
+                for i in n.succeed(f"ls /var/lib/ceph/{kind} 2>/dev/null | sed -n 's/^ceph-//p'").split():
+                    out.append(f"ceph-{kind}@{i}" if n.init.name == "systemd" else f"ceph-{kind}.{i}")
+            return out
+
         def wait_health(secs, what):
             try:
                 ns[0].wait_until(lambda: hx(ns[0], "GET", "/ceph/status")["body"].get("health") == "HEALTH_OK", secs, 10, what)
@@ -204,6 +224,19 @@ def define(args):
                 "qlist -Iv libfmt ceph boost openblas; ls -la /usr/lib64/libfmt* /usr/lib/libfmt* 2>&1; "
                 "grep -E 'libfmt' /var/log/emerge.log | tail -30; tail -n 60 /var/log/emerge.log; ldd /usr/lib64/librados.so.2 2>&1 | grep -i 'not found'",
                 120)[1])
+
+        sources = {}
+
+        def no_source(n, t, log):
+            """The install must compile nothing: a `>>> Emerging (n of m) cat/pkg` line (no `binary`) in the task log is a source build."""
+            lines = (log or {}).get("lines") or [] if isinstance(log, dict) else []
+            src = [l.strip()[:120] for l in lines if re.search(r">>> Emerging \(\d+ of \d+\)", l)]
+            binary = sum(1 for l in lines if re.search(r">>> Emerging binary \(\d+ of \d+\)", l))
+            sources[n.name] = src
+            d = os.path.join(m.out, n.name)
+            os.makedirs(d, exist_ok=True)
+            open(os.path.join(d, "install-merges.txt"), "w").write("\n".join(l for l in lines if ">>> Emerging" in l) + "\n")
+            m.check(f"{n.name}-install-source-builds-0", not src, f"{binary} binary merges, {len(src)} source builds: {src[:8]}")
 
         def task(n, upid, secs):
             """Wait for a task. The node's ssh and API may blink while packages are replaced: retry, and keep what the node says."""
@@ -263,11 +296,13 @@ def define(args):
             m.check("unavailable-release-is-424", unknown["status"] == 424, str(unknown)[:300])
             m.phase(f"install Ceph {major}: new cluster on hx1")
             # hx1 keeps the binary packages it has to build (openblas, Boost with Python): hx2 and hx3 take them from it
-            ns[0].succeed("printf 'FEATURES=\"${FEATURES} buildpkg\"\n' >> /etc/portage/make.conf; mkdir -p /var/cache/binpkgs")
+            if hx1_cache:
+                ns[0].succeed("printf 'FEATURES=\"${FEATURES} buildpkg\"\n' >> /etc/portage/make.conf; mkdir -p /var/cache/binpkgs")
             t, log = run_task(ns[0], {"release": str(major), "bootstrap": {
                 "mode": "new", "public_network": f"{NET}.0/{PREFIX}", "mon_ip": ip["hx1"]}}, 5400)
             why(ns[0], t, log)
             m.check("hx1-install-task-ok", (t.get("status") == "ok" and t.get("exit_code") == 0), str(t) + "\n" + json.dumps(log)[-1500:])
+            no_source(ns[0], t, log)
             st = hx(ns[0], "GET", "/ceph/releases")["body"]
             m.check("hx1-installed-release", st.get("installed_major") == major and st.get("pinned") == major, json.dumps(st)[:300])
 
@@ -275,15 +310,18 @@ def define(args):
             ns[0].succeed("ceph config set osd osd_memory_target 1073741824", timeout=60)
             ns[0].succeed("ceph config set mon mon_data_avail_warn 5", timeout=60)   # 24 GB lab disks: do not let a space warning hide the real health
             m.phase("hx2 and hx3 join")
-            ns[0].succeed("emaint binhost --fix >/dev/null 2>&1; ls /var/cache/binpkgs | head -3; "
-                          "nohup python3 -m http.server 8099 --directory /var/cache/binpkgs --bind " + ip["hx1"] + " >/dev/null 2>&1 &")
+            if hx1_cache:
+                ns[0].succeed("emaint binhost --fix >/dev/null 2>&1; ls /var/cache/binpkgs | head -3; "
+                              "nohup python3 -m http.server 8099 --directory /var/cache/binpkgs --bind " + ip["hx1"] + " >/dev/null 2>&1 &")
             for n in ns[1:]:
-                n.succeed("mkdir -p /etc/portage/binrepos.conf; printf '[hx1-built]\\npriority = 60\\nsync-uri = http://" + ip["hx1"] +
-                          ":8099\\nlocation = /var/cache/binhost/hx1-built\\nverify-signature = false\\n' > /etc/portage/binrepos.conf/hx1-built.conf")
+                if hx1_cache:
+                    n.succeed("mkdir -p /etc/portage/binrepos.conf; printf '[hx1-built]\\npriority = 60\\nsync-uri = http://" + ip["hx1"] +
+                              ":8099\\nlocation = /var/cache/binhost/hx1-built\\nverify-signature = false\\n' > /etc/portage/binrepos.conf/hx1-built.conf")
                 t, log = run_task(n, {"release": str(major), "bootstrap": {
                     "mode": "join", "peer": f"{ip['hx1']}:{port['hx1']}", "username": "hxadmin", "password": PW, "mon_ip": ip[n.name]}}, 5400)
                 why(n, t, log)
                 m.check(f"{n.name}-join-task-ok", (t.get("status") == "ok" and t.get("exit_code") == 0), str(t) + "\n" + json.dumps(log)[-1500:])
+                no_source(n, t, log)
 
             m.phase("one Horcrux cluster over the Ceph network")
             names = {n.name: hx(n, "GET", "/nodes/maintenance")["body"]["node"] for n in ns}
@@ -343,7 +381,7 @@ def define(args):
 
         m.phase("one OSD per node, HEALTH_OK")
         for n in ns[:1]:
-            print("[diag] " + n.execute("ls /etc/init.d | grep -i ceph; ldd /usr/lib64/ceph/compressor/libceph_zlib.so | grep -i -E 'isal|not found'; "
+            print("[diag] " + n.execute("ls /etc/init.d /etc/systemd/system/multi-user.target.wants 2>/dev/null | grep -i ceph; ldd /usr/lib64/ceph/compressor/libceph_zlib.so | grep -i -E 'isal|not found'; "
                                        "qlist -Iv isa-l; echo done", timeout=60)[1], flush=True)
         for n in ns:
             dev = n.succeed("lsblk -dnpo NAME,SIZE | awk '$2==\"12G\"{print $1}' | head -1").strip()
@@ -410,12 +448,15 @@ def define(args):
                       f"ip addr add {ip['hx3']}/{PREFIX} dev $dev")
         # the Ceph network address of this lab is added by hand after every boot, so the Ceph daemons that started before it did not
         # bind to it: start them again now that the address is there (an installed node has it from its network configuration)
-        units = ns[2].succeed("ls /etc/init.d | grep -E '^ceph-(mon|mgr)\\.'").split()
-        for u in units:
+        for u in ceph_units(ns[2], ("mon", "mgr")):
             ns[2].succeed(ns[2].init.restart(u), timeout=180)
-        # the OSD comes back through the boot script Horcrux wrote when it made the OSD (OpenRC `local` runs it at boot; here the
-        # address was missing at that moment, so run it again now)
-        ns[2].succeed("test -x /etc/local.d/50-horcrux-ceph-osd.start && /etc/local.d/50-horcrux-ceph-osd.start", timeout=300)
+        # the OSD comes back on its own at boot: with OpenRC through the boot script Horcrux wrote when it made the OSD (`local` runs it at boot;
+        # here the address was missing at that moment, so run it again now), with systemd through the ceph-osd@ unit (restart it for the same reason)
+        if ns[2].init.name == "openrc":
+            ns[2].succeed("test -x /etc/local.d/50-horcrux-ceph-osd.start && /etc/local.d/50-horcrux-ceph-osd.start", timeout=300)
+        else:
+            for u in ceph_units(ns[2], ("osd",)):
+                ns[2].succeed(ns[2].init.restart(u), timeout=300)
         try:
             ns[0].wait_until(lambda: len([o for o in hx(ns[0], "GET", "/ceph/osds")["body"] if o.get("status") == "up"]) == 3, 600, 10, "3 OSDs up again")
         except Exception:
@@ -441,6 +482,59 @@ def define(args):
         wait_health(1200, "HEALTH_OK after the disk replacement")
         m.check("disk-replaced-health-ok", True, "new OSD on the wiped disk, data rebalanced")
         m.check("vm-still-runs", "running" in qmp(ns[1], "query-status"), "")
+
+        if update_to:
+            m.phase(f"update Ceph {major} -> {update_to} one node at a time, the VM keeps running from the pool")
+            # a client that keeps writing through the whole update: every object put is logged with its result
+            ns[0].succeed("cat > /root/ioloop.sh <<'EOF'\n#!/bin/sh\ni=0\nwhile [ ! -e /root/ioloop.stop ]; do\n  i=$((i+1)); s=$(date +%s)\n"
+                          "  if timeout 120 rados -p hxrbd put upd-$i /etc/hostname >/dev/null 2>&1; then r=ok; else r=FAIL; fi\n"
+                          "  echo \"$i $r $(( $(date +%s) - s ))\" >> /root/ioloop.log; sleep 1\ndone\nEOF\n"
+                          "rm -f /root/ioloop.stop /root/ioloop.log; chmod 755 /root/ioloop.sh; (setsid nohup /root/ioloop.sh >/dev/null 2>&1 &)")
+            vmnode = ns[1]   # the VM was live-migrated to hx2
+
+            def vm_fine(what):
+                st = qmp(vmnode, "query-status")
+                blk = qmp(vmnode, "query-block")
+                stats = qmp(vmnode, "query-blockstats")
+                failed = sum(int(x) for x in re.findall(r'"failed_(?:rd|wr|flush)_operations":\s*(\d+)', stats))
+                m.check(f"vm-fine-{what}", "running" in st and "rbd" in blk and '"io-status": "failed"' not in blk and failed == 0,
+                        f"status {st.strip()[-60:]}, failed block operations {failed}")
+
+            def upgrade(n, steps, secs=5400):
+                r = hx(n, "POST", "/ceph/upgrade", {"release": str(update_to), "steps": steps, "wait_secs": 600}, ok=False)
+                m.check(f"{n.name}-upgrade-{'+'.join(steps)}-accepted", r["status"] < 300, json.dumps(r)[:300])
+                t, log = task(n, r["body"]["upid"], secs)
+                why(n, t, log)
+                m.check(f"{n.name}-upgrade-{'+'.join(steps)}-ok", t.get("status") == "ok" and t.get("exit_code") == 0, str(t) + "\n" + json.dumps(log)[-1500:])
+                no_source(n, t, log)
+
+            before = hx(ns[0], "GET", "/ceph/upgrade")["body"]
+            m.check("upgrade-status-says-packages-first", before.get("next_step") == "packages" and before.get("installed_major") == major, json.dumps(before)[:300])
+            vm_fine("before-update")
+            for n in ns:       # one node at a time: its packages, then its monitor and manager, before the next node is touched
+                upgrade(n, ["packages", "restart-mon", "restart-mgr"])
+                ns[0].wait_until(lambda: len(json.loads(ns[0].succeed("ceph quorum_status -f json --connect-timeout 5"))["quorum"]) == 3, 300, 5, "three monitors in quorum")
+                vm_fine(f"after-{n.name}-mon-mgr")
+            mid = hx(ns[0], "GET", "/ceph/upgrade")["body"]
+            m.check("upgrade-status-says-osds-next", mid.get("next_step") == "restart-osd", json.dumps(mid)[:300])
+            for n in ns:       # then every OSD node in turn
+                upgrade(n, ["restart-osd"])
+                ns[0].wait_until(lambda: len([o for o in hx(ns[0], "GET", "/ceph/osds")["body"] if o.get("status") == "up"]) == 3, 600, 10, "3 OSDs up")
+                vm_fine(f"after-{n.name}-osd")
+            fin = hx(ns[0], "GET", "/ceph/upgrade")["body"]
+            m.check("upgrade-status-says-finish", fin.get("next_step") == "finish", json.dumps(fin)[:300])
+            upgrade(ns[0], ["finish"])
+            wait_health(1200, f"HEALTH_OK on Ceph {update_to}")
+            vers = json.loads(ns[0].succeed("ceph versions -f json --connect-timeout 8"))
+            m.check("every-daemon-on-new-release", len(vers.get("overall", {})) == 1 and all(f"ceph version {update_to}." in k for k in vers["overall"]), json.dumps(vers.get("overall"))[:300])
+            ns[0].succeed("touch /root/ioloop.stop; sleep 3")
+            lines = [l.split() for l in ns[0].succeed("cat /root/ioloop.log").splitlines() if l.strip()]
+            worst = max((int(l[2]) for l in lines), default=0)
+            bad = [l for l in lines if l[1] != "ok"]
+            m.check("client-io-through-the-update", len(lines) > 30 and not bad and worst < 90, f"{len(lines)} writes, {len(bad)} failed, slowest {worst}s")
+            vm_fine("after-update")
+            inst = hx(ns[0], "GET", "/ceph/releases")["body"]
+            m.check("installed-and-pinned-new-release", inst.get("installed_major") == update_to and inst.get("pinned") == update_to, json.dumps(inst)[:300])
         hx(ns[1], "POST", f"/vms/{vm}/stop", ok=False)
         for n in ns:
             n.power_off()

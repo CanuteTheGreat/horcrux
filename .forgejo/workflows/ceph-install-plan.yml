@@ -1,0 +1,60 @@
+name: Ceph install plan (daily, the install compiles nothing)
+
+# `POST /api/ceph/install` on a node of a PUBLISHED server image must plan 0 source builds: Ceph, QEMU with RBD and everything they pull come as binary
+# packages. Before 2026-12-29 OpenBLAS and Boost with Python were compiled on every node (about an hour on a small VM) because the binhost did not carry
+# them. This job needs no VM: it unpacks the image's root file system, writes the same Portage files the install writes (ci/ceph-pins.py reads them from
+# horcrux-api/src/api/ceph_install.rs) and plans the install (ci/ceph-plan-only.sh). The same check on a changed pin runs in the Check job as
+# gentoo/ci/check-ceph-binhost.py (against the published index). Schedule + manual only; runs after the 09:00 UTC ISO nightly and the binhost publication.
+on:
+  schedule:
+    - cron: '40 18 * * *'
+  workflow_dispatch:
+    inputs:
+      only:
+        description: 'one init system, openrc or systemd (empty = both)'
+        required: false
+        default: ''
+
+concurrency:
+  group: ceph-install-plan
+  cancel-in-progress: false
+
+# read-only token: these jobs only read the repository and write nothing
+permissions:
+  contents: read
+
+jobs:
+  plan:
+    name: Ceph install plans 0 source builds (${{ matrix.init }})
+    runs-on: linux-cross-x86_64
+    timeout-minutes: 170
+    strategy:
+      fail-fast: false
+      matrix:
+        init: [openrc, systemd]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - name: Job stall guard (no progress for 20 min ends the job, never a clock)
+        run: bash "$GITHUB_WORKSPACE/ci/job-stall-guard.sh" start
+      - name: Fetch the published image
+        if: ${{ github.event.inputs.only == '' || github.event.inputs.only == matrix.init }}
+        run: |
+          set -eu
+          curl -fsSL --retry 3 -o /tmp/image.iso "https://github.com/CanuteTheGreat/horcrux/releases/download/daily/horcrux-server-${{ matrix.init }}-daily-x86_64.iso"
+          ls -l /tmp/image.iso
+      - name: Plan the Ceph install (nothing is built)
+        if: ${{ github.event.inputs.only == '' || github.event.inputs.only == matrix.init }}
+        run: |
+          set -eu
+          OUT=/tmp/ceph-plan-out bash ci/ceph-plan-only.sh /tmp/image.iso '${{ matrix.init }}' 21
+      - uses: actions/upload-artifact@v3
+        if: always()
+        with:
+          name: ceph-plan-${{ matrix.init }}
+          retention-days: 7
+          path: /tmp/ceph-plan-out/*
+      - name: Job stall guard report
+        if: always()
+        run: bash "$GITHUB_WORKSPACE/ci/job-stall-guard.sh" report
