@@ -570,42 +570,13 @@ pub async fn run() -> anyhow::Result<()> {
     state
         .cluster_manager
         .start_usage_monitor(horcrux_config.server.port);
-    // HA failure detection, fencing and recovery.
-    #[cfg(feature = "cluster")]
-    api::ha_loop::spawn(state.clone());
-    // Rebalance when a node joins or returns from maintenance (leader only).
-    #[cfg(feature = "cluster")]
-    api::drain::spawn(state.clone());
-    // Opt-in automatic idle power-down of `power-managed` lab nodes (leader only).
-    #[cfg(feature = "cluster")]
-    api::idle_power::spawn(state.clone());
-    // Memory headroom guard: bounded ZFS ARC, zram swap, OOM protection of critical guests.
-    api::node_memory::spawn(state.clone());
-    api::node_memory::spawn_oom_guard(state.clone());
-    api::node_memory::spawn_history(state.clone());
-    // Scheduled vulnerability scans and hardening baseline checks.
-    api::security::spawn_scheduler(state.clone());
-    api::security::activity::spawn_detector(state.clone());
-    api::security::pentest::spawn_background(state.clone());
-    // Upgrade: drop old seed copies, watch seeds of running guests.
-    {
-        let st = state.clone();
-        tokio::spawn(async move { api::security::guest_secrets::migrate_existing(&st).await });
-    }
-
-    // Save/resume of guests across host shutdown: token, boot pass, running snapshot.
-    api::guest_state::engine::spawn(state.clone());
+    // Background tasks of the areas under routes/ (HA loop, drain, idle power,
+    // memory guard, security scans, guest save/resume, migration reaper, kernel
+    // line, update-policy poll): each area's `start` in routes/<area>.rs.
+    routes::start_background(&state);
 
     // OpenTelemetry export (saved settings + periodic export).
     start_otel_exporter(state.clone());
-
-    // VMs half-received from a migration whose source went quiet.
-    api::migration_peer::spawn_reaper(state.clone());
-
-    // The kernel line's Portage pins follow the setting and the ZFS module's cap.
-    api::system_admin::kernel_line::spawn_reconcile();
-    #[cfg(feature = "cluster")]
-    api::system_admin::update_policy::spawn_peer_poll(state.clone());
 
     // Running Docker/Podman containers with firewall rules: give their
     // host-side veths the stable names the rules match (the runtime gave
