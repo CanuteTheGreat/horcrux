@@ -9,6 +9,9 @@ Before=horcrux-api.service
 Type=oneshot
 RemainAfterExit=yes
 ExecStart=/usr/libexec/horcrux-measured/run unlock
+# before shutdown or reboot: prepare the vault key for what the next boot will measure when the boot files changed (never fails the shutdown)
+ExecStop=-/usr/libexec/horcrux-measured/run prepare-reboot
+TimeoutStopSec=120
 # exit 2 = the TPM refused and the vault stays locked (recovery key): reported in the journal, but the boot continues; the unit is not "failed"
 SuccessExitStatus=2
 # Why root and which rights: it mounts the vault dataset, and mount(2) needs CAP_SYS_ADMIN: that is the ONLY capability left (docs/OCCLUMENCY-MEASURED.md, PRIVILEGES.md).
