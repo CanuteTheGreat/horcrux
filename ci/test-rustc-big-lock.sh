@@ -40,16 +40,29 @@ awk -v a="$two" -v b="$other" 'BEGIN{exit !(a >= 1.9 && b < 1.9)}' || { echo "FA
 # peak check (ci/rustc-peak.py): a "rustc" that holds 300 MB; limit 700 MB -> within 0.5 GiB -> warning; limit 4 GiB -> a line, no warning
 cat > "$t/fat" <<'FAT'
 #!/usr/bin/env python3
-import sys; b = bytearray(300 * 2**20); b[::4096] = b"x" * len(b[::4096]); sys.exit(int(sys.argv[-1]))
+# holds 300 MB and stays until the sampler of ci/rustc-peak.py has reported seeing it (no fixed sleep: a slow host just waits longer)
+import os, sys, time
+b = bytearray(300 * 2**20); b[::4096] = b"x" * len(b[::4096])
+seen = os.environ.get("RW_PEAK_SEEN_FILE")
+deadline = time.time() + 120
+while seen and time.time() < deadline:
+    try:
+        if int(open(seen).read() or 0) >= 250 * 2**20:
+            break
+    except (OSError, ValueError):
+        pass
+    time.sleep(0.02)
+sys.exit(int(sys.argv[-1]))
 FAT
 chmod +x "$t/fat"; unset RW_INNER_WRAPPER; export RW_PEAK_LOG="$t/peak.log"
-out="$(RW_PEAK_LIMIT_BYTES=734003200 bash "$here/rustc-big-lock.sh" "$t/fat" --crate-name horcrux_api --crate-type lib 0 2>&1)"
+export RW_PEAK_SEEN_FILE="$t/seen"
+rm -f "$t/seen"; out="$(RW_PEAK_LIMIT_BYTES=734003200 bash "$here/rustc-big-lock.sh" "$t/fat" --crate-name horcrux_api --crate-type lib 0 2>&1)"
 echo "$out" | grep -q '^RUSTC-PEAK horcrux_api (lib): .* job limit 0.68 GiB' || { echo "FAIL: no RUSTC-PEAK line: $out"; exit 1; }
 echo "$out" | grep -q '^::warning title=rustc memory::' || { echo "FAIL: no warning at 0.4 GiB free: $out"; exit 1; }
-out="$(RW_PEAK_LIMIT_BYTES=4294967296 bash "$here/rustc-big-lock.sh" "$t/fat" --crate-name horcrux_api --crate-type lib 0 2>&1)"
+rm -f "$t/seen"; out="$(RW_PEAK_LIMIT_BYTES=4294967296 bash "$here/rustc-big-lock.sh" "$t/fat" --crate-name horcrux_api --crate-type lib 0 2>&1)"
 echo "$out" | grep -q '^RUSTC-PEAK' || { echo "FAIL: no line with 3.7 GiB free"; exit 1; }
 echo "$out" | grep -q '::warning' && { echo "FAIL: warning with 3.7 GiB free: $out"; exit 1; }
-rc=0; RW_PEAK_LIMIT_BYTES=4294967296 bash "$here/rustc-big-lock.sh" "$t/fat" --crate-name horcrux_api 3 >/dev/null 2>&1 || rc=$?
+rm -f "$t/seen"; rc=0; RW_PEAK_LIMIT_BYTES=4294967296 bash "$here/rustc-big-lock.sh" "$t/fat" --crate-name horcrux_api 3 >/dev/null 2>&1 || rc=$?
 [ "$rc" = 3 ] || { echo "FAIL: exit status $rc changed (want 3)"; exit 1; }
 [ "$(wc -l < "$t/peak.log")" = 3 ] || { echo "FAIL: peak log"; exit 1; }
 echo "rustc-big-lock self-test ok"

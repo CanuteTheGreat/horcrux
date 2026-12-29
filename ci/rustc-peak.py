@@ -82,9 +82,19 @@ def main(argv):
     peaks = {"tree": 0, "job": 0}
     stop = threading.Event()
 
+    seen = os.environ.get("RW_PEAK_SEEN_FILE")  # self-test hook: the sampler writes the largest tree figure it has seen here
+
     def sample(pid):
         while not stop.is_set():
-            peaks["tree"] = max(peaks["tree"], tree_anon(pid))
+            t = tree_anon(pid)
+            if t > peaks["tree"] and seen:
+                try:
+                    with open(seen + ".tmp", "w") as f:
+                        f.write(str(t))
+                    os.replace(seen + ".tmp", seen)
+                except OSError:
+                    pass
+            peaks["tree"] = max(peaks["tree"], t)
             if use_cgroup:
                 peaks["job"] = max(peaks["job"], cgroup_anon())
             stop.wait(0.05)
