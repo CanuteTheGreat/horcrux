@@ -1275,8 +1275,15 @@ mod tests {
         let c = osd_stop_command(7);
         assert!(c.contains("systemctl stop ceph-osd@7.service"), "{c}");
         let k = osd_systemd_cleanup_command(7);
-        assert!(k.contains("umount /var/lib/ceph/osd/ceph-7") && k.contains("rm -rf /var/lib/ceph/osd/ceph-7"), "{k}");
-        assert!(k.contains("systemctl disable ceph-osd@7.service") && k.contains("ceph-volume@lvm-7-*"), "{k}");
+        assert!(
+            k.contains("umount /var/lib/ceph/osd/ceph-7")
+                && k.contains("rm -rf /var/lib/ceph/osd/ceph-7"),
+            "{k}"
+        );
+        assert!(
+            k.contains("systemctl disable ceph-osd@7.service") && k.contains("ceph-volume@lvm-7-*"),
+            "{k}"
+        );
         assert!(c.contains("rc-service ceph-osd.7 stop"), "{c}");
     }
 
