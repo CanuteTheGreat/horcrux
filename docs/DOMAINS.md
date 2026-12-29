@@ -164,4 +164,13 @@ only by the byte comparison afterwards (the comparison caught it, nothing was co
   Real ZFS found three bugs the qcow2 run could not: a start could use the old device node of a destroyed root, `zfs destroy` could fail with "dataset is busy"
   right after QEMU exited (now retried), and the VM's sidecar directory under the sidecar root was left behind.
 * Bridges per zone belong to the network lane; start is refused (409) while the zone's bridge is missing. On a host with the Occlumency role (or an active policy) start is also refused (409) while the policy's rules are not active in the kernel, and a running domain is stopped when its rules are lost. The name `net` cannot be used for a domain (it is the policy's name for the network VM).
-* Nothing here has run on real hardware or with a guest operating system.
+* Real guest operating systems and real Horcrux hosts (`tools/domains-real/run-host.sh`, scenario `tools/vmtest/scenarios/domains_real_host.py`; run by hand on a KVM
+  host, not in CI): the published weekly ISO is installed unattended with ZFS on root in KVM, booted, brought up to date with the normal update, the branch's
+  `horcrux-api` is swapped in, and `horcrux-api/tests/domains_real_guest_e2e.py` runs on that host with nested-KVM Debian guests made from a template (start, work,
+  template update at the next start, home kept, disposable leaves nothing, vault has no network seen from inside, encrypted home, conversion). The host is then
+  rebooted to show it does not hang and its logs are searched for the names of disposable domains. Result (2026-12-29, rw-man-00b): OpenRC host and systemd host both
+  pass with ZFS 2.4.4 (userland and module), kernel 6.18.71, QEMU 10.2.3. These hosts found two leaks the container run could not (libvirt printed
+  "Domain not found ... domNNN" on stderr into the API log past the redaction; the scheduled vulnerability scanner wrote a record naming a disposable domain): both fixed
+  (a domain's VM is never a scan target). Limits: an old image (2026-12-18) cannot be updated with a plain `emerge @world` (sqlite needs ICU headers the slimmed image lacks;
+  a later plan has a slot conflict); on it only the product updater (`horcrux-autoupdate run`) is a supported path, see the result of the migrated-install run in the run notes.
+  Desktop guests (XFCE) are not covered by this run unless stated otherwise in the run notes. ZFS versions other than 2.4.x are not tried.
