@@ -40,7 +40,7 @@ awk -v a="$two" -v b="$other" 'BEGIN{exit !(a >= 1.9 && b < 1.9)}' || { echo "FA
 # peak check (ci/rustc-peak.py): a "rustc" that holds 300 MB; limit 700 MB -> within 0.5 GiB -> warning; limit 4 GiB -> a line, no warning
 cat > "$t/fat" <<'FAT'
 #!/usr/bin/env python3
-import sys; b = bytearray(300 * 2**20); b[::4096] = b"x" * len(b[::4096]); sys.exit(int(sys.argv[-1]))
+import sys, time; b = bytearray(300 * 2**20); b[::4096] = b"x" * len(b[::4096]); time.sleep(0.4); sys.exit(int(sys.argv[-1]))
 FAT
 chmod +x "$t/fat"; unset RW_INNER_WRAPPER; export RW_PEAK_LOG="$t/peak.log"
 out="$(RW_PEAK_LIMIT_BYTES=734003200 bash "$here/rustc-big-lock.sh" "$t/fat" --crate-name horcrux_api --crate-type lib 0 2>&1)"
