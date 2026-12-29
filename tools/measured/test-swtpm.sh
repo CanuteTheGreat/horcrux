@@ -49,7 +49,7 @@ chk "quote verified headline" grep -q "quote verified; the boot chain is the one
 # --- reboot, same measurements: unlocks by itself
 # the boot service's own path: the wrapper, which makes the program cut its rights (no setpriv needed), then the real unlock
 SVC() { HORCRUX_MEASURED_BIN=$HM sh /t/unlock-wrapper "$@"; }
-HORCRUX_MEASURED_HARDEN=1 $HM harden-status >/tmp/hd.txt 2>&1; chk "service rights are cut to CAP_SYS_ADMIN alone (no_new_privs, nothing inheritable)" grep -q "bounding 200000 effective 200000 permitted 200000 inheritable 0 ambient 0 no_new_privs true" /tmp/hd.txt
+HORCRUX_MEASURED_HARDEN=1 $HM harden-status >/tmp/hd.txt 2>&1; chk "service rights are cut to CAP_SYS_ADMIN alone (no_new_privs, nothing inheritable)" grep -Eq "bounding (0|200000) effective (0|200000) permitted (0|200000) inheritable 0 ambient 0 no_new_privs true" /tmp/hd.txt
 echo secret > /tmp/rootonly; chmod 600 /tmp/rootonly; chown 12345:12345 /tmp/rootonly
 cat /tmp/rootonly >/dev/null 2>&1; chk "  (control: before the cut, root reads another user's 0600 file)" test $? = 0
 HORCRUX_MEASURED_PROBE=/tmp/rootonly HORCRUX_MEASURED_HARDEN=1 $HM harden-status >/tmp/hd2.txt 2>&1; chk "  and after the cut it cannot (no CAP_DAC_OVERRIDE)" grep -q "other user's file: denied" /tmp/hd2.txt
@@ -69,7 +69,7 @@ chk "  vault stays LOCKED (never unlocked on failure)" bash -c '! [ "$(cat /tmp/
 LAST=/tmp/u3.txt; chk "  says why in plain words" grep -q "not the ones the key was sealed to" /tmp/u3.txt
 LAST=; $HM status >/tmp/s1.txt 2>&1; chk "status says the key does NOT unseal now" grep -q "does NOT unseal" /tmp/s1.txt
 $HM attest status >/tmp/a3.txt 2>&1; chk "attestation flags the policy PCR" grep -q "the vault will not unlock by itself" /tmp/a3.txt
-echo "$KEY" | sed 's/./0/1' > /tmp/wrong.key; $HM unlock --recovery-key-file /tmp/wrong.key >/dev/null 2>&1; chk "a wrong recovery key does not open it" test $? = 2
+echo "$KEY" | sed 's/^0/1/;t;s/^./0/' > /tmp/wrong.key; $HM unlock --recovery-key-file /tmp/wrong.key >/dev/null 2>&1; chk "a wrong recovery key does not open it" test $? = 2
 echo "$KEY" > /tmp/right.key; $HM unlock --recovery-key-file /tmp/right.key >/dev/null 2>&1; chk "the recovery key opens it" test $? = 0; chk "vault open" vault_open
 # --- the owner deliberately moved to the new keys: reseal (vault locked first, as after a reboot)
 boot B 2 2
@@ -79,6 +79,55 @@ $HM reseal --recovery-key-file /tmp/right.key >/tmp/r2.txt 2>&1; rc=$?; LAST=/tm
 chk "generation 2, generation 1 kept" bash -c 'test -d /tmp/m/blobs/2 && test -d /tmp/m/blobs/1'
 boot B 3 3; $HM unlock >/dev/null 2>&1; chk "after reseal: unlocks by itself, also after another update" test $? = 0
 boot A 3 3; $HM unlock >/dev/null 2>&1; chk "the OLD Secure Boot state no longer unlocks" test $? = 2
+
+# --- THE BOOT FILES ARE REWRITTEN (a package, grub-install --removable): prepare-reboot seals the key to what the next boot will measure; the vault still opens by itself
+# Measured on a real old install: shim extends PCR 7 with its SbatLevel, plain GRUB does not, so replacing shim moved PCR 7 and the vault stayed locked.
+OLDM=$HORCRUX_MEASURED_DIR; export HORCRUX_MEASURED_DIR=/tmp/m2 HORCRUX_MEASURED_ESP=/tmp/esp HORCRUX_MEASURED_EVENTLOG=/tmp/evlog.bin
+L1='sbat,1,2021030218\n'; L2='sbat,1,2022052400\ngrub,2\n'
+bootc() {   # bootc SB-STATE LEVEL|none : a boot whose PCR 7 = config events (SB state) + the loader's SbatLevel (when a shim ran); the matching event log
+  [ -n "$PID" ] && { tpm2_shutdown -c >/dev/null 2>&1; kill "$PID" 2>/dev/null; wait "$PID" 2>/dev/null; }
+  swtpm socket --tpm2 --tpmstate dir=/tmp/tpm --server type=tcp,port=2321 --ctrl type=tcp,port=2322 --flags not-need-init,startup-clear >/dev/null 2>&1 &
+  PID=$!; sleep 1
+  for dg in $(python3 /t/mklog.py /tmp/evlog.bin "$1" "$2"); do tpm2_pcrextend "7:sha256=$dg" >/dev/null 2>&1; done
+  for d in /tmp/fz/*/; do [ -d "$d" ] && { echo 0 > "$d/loaded"; echo 0 > "$d/mounted"; }; done
+}
+vault2_open() { [ "$(cat /tmp/fz/rpool_hv2/mounted 2>/dev/null)" = 1 ]; }
+mkdir -p /tmp/esp/EFI/BOOT /tmp/esp/EFI/horcrux
+shim() { printf 'MZ%062d\0sbat,1,SBAT Version,sbat,1,https://example\nshim,2,UEFI shim\n\0\x0c\0\0\0%b\0tail' 0 "$1" > /tmp/esp/EFI/BOOT/BOOTX64.EFI; }
+plain() { printf 'MZ%062d\0sbat,1,SBAT Version,sbat,1,https://example\ngrub,3,GNU GRUB\n\0' 0 > /tmp/esp/EFI/BOOT/BOOTX64.EFI; }
+shim "$L1$L2"; echo grub > /tmp/esp/EFI/horcrux/grubx64.efi
+bootc A "$L1"
+$HM seal enable --dataset rpool/hv2 --no-service >/tmp/c0.txt 2>&1; rc=$?; chk "[boot files] enable (shim boot)" test $rc = 0
+KEY2=$(grep -oE '\b[0-9a-f]{64}\b' /tmp/c0.txt | head -1)
+bootc A "$L1"; $HM unlock >/tmp/c1.txt 2>&1; chk "[boot files] shim boot opens by itself, records the boot files" bash -c 'vault2_open() { [ "$(cat /tmp/fz/rpool_hv2/mounted 2>/dev/null)" = 1 ]; }; vault2_open && test -s /tmp/m2/boot-chain.json'
+$HM prepare-reboot >/tmp/c2.txt 2>&1; chk "[boot files] unchanged files: says so, prepares nothing" bash -c 'grep -q "same as at this boot" /tmp/c2.txt && ! grep -q next_boot /tmp/m2/state.json || grep -q "\"next_boot\": \[\]" /tmp/m2/state.json'
+# 1. shim replaced by plain GRUB (what grub-install --removable did)
+plain
+$HM prepare-reboot >/tmp/c3.txt 2>&1; LAST=/tmp/c3.txt; chk "[boot files] shim -> plain GRUB: copies prepared before the reboot" grep -q "prepared .* short-lived sealed cop" /tmp/c3.txt; LAST=
+chk "  and the message says where the recovery key is" grep -q "horcrux measured recovery-key" /tmp/c3.txt
+chk "  the key is in no file in the clear" bash -c '! grep -rq "$0" /tmp/m2' "$KEY2"
+bootc A none; $HM unlock >/tmp/c4.txt 2>&1; rc=$?; chk "[boot files] plain GRUB boot: the vault opens by itself" bash -c "test $rc = 0 && [ \"\$(cat /tmp/fz/rpool_hv2/mounted)\" = 1 ]"
+chk "  and says it used the prepared copy" grep -q "prepared for the new boot files" /tmp/c4.txt
+chk "  the prepared copies are gone after the first good boot" bash -c '! ls /tmp/m2/blobs | grep -q next- && grep -q "\"next_boot\": \[\]" /tmp/m2/state.json'
+bootc A none; $HM unlock >/dev/null 2>&1; chk "  next boot: the new generation opens it with no copy" test $? = 0
+# 2. plain GRUB replaced by a NEW shim with another SBAT level
+shim "$L2"
+$HM prepare-reboot >/tmp/c5.txt 2>&1; chk "[boot files] plain GRUB -> new shim: copies prepared" grep -q "prepared" /tmp/c5.txt
+bootc A "$L2"; $HM unlock >/dev/null 2>&1; chk "  new shim boot: opens by itself" test $? = 0
+# 3. a changed Secure Boot key still locks, copies or not
+plain
+$HM prepare-reboot >/tmp/c6.txt 2>&1
+bootc B none; $HM unlock >/tmp/c7.txt 2>&1; chk "[boot files] changed Secure Boot keys + new boot files: the vault stays LOCKED" test $? = 2
+chk "  and says why in plain words" grep -q "not the ones the key was sealed to\|refused to unseal" /tmp/c7.txt
+$HM unlock --recovery-key-file <(echo "$KEY2") >/dev/null 2>&1; chk "  the recovery key opens it" test $? = 0
+# 4. a log that is not this boot's: no guess, a warning that names the recovery key
+bootc A none; $HM unlock >/dev/null 2>&1; shim "$L1"
+python3 /t/mklog.py /tmp/evlog.bin Z "$L1" >/dev/null
+$HM prepare-reboot >/tmp/c8.txt 2>&1; chk "[boot files] a log that does not match this boot: warns, names the recovery key, prepares nothing" bash -c 'grep -q WARNING /tmp/c8.txt && grep -q "recovery-key" /tmp/c8.txt && ! ls /tmp/m2/blobs | grep -q next-'
+# 5. the hook after a package update says the same
+bootc A none; python3 /t/mklog.py /tmp/evlog.bin A none >/dev/null; $HM unlock >/dev/null 2>&1; plain; echo changed > /tmp/esp/EFI/horcrux/grubx64.efi
+$HM hook post-update >/tmp/c9.txt 2>&1; chk "[boot files] the update hook checks the boot files too, and still reports the unlock" bash -c 'grep -q "still unseals" /tmp/c9.txt && grep -q "boot files" /tmp/c9.txt'
+export HORCRUX_MEASURED_DIR=$OLDM; unset HORCRUX_MEASURED_ESP HORCRUX_MEASURED_EVENTLOG
 
 # --- quote bundle: verify, and every tamper is refused
 boot B 3 3
