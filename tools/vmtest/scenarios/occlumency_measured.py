@@ -393,6 +393,30 @@ done; sync""")
                 m.check("prepared-copies-removed-after-the-first-good-boot", '"next_boot": []' in st.replace("\n", "").replace("  ", "") or '"next_boot": []' in st, st[-300:])
                 reboot()
                 m.check("vault-opens-again-on-the-boot-after", wait_vault(240) and sig_vault() == sig0, "")
+            # ---- a kernel RE-MERGE (what a person does after a failed boot): kernel + initramfs files are rewritten, grub.cfg regenerated, the next boot starts them
+            if args.get("kernelmerge", "1") not in ("", "0"):
+                m.phase("kernel re-merge + grub-mkconfig: kernel and initramfs files are rewritten")
+                kh = "cd /boot && sha256sum vmlinuz* initramfs* kernel-* 2>/dev/null | sort -k2 | sha256sum | cut -c1-16; ls /boot | tr '\\n' ' '"
+                k0 = n.succeed(kh).strip()
+                pk0 = pcrs()
+                # what a person does: re-merge the kernel package. Its dependency chain rebuilds sys-fs/zfs (kernel modules); on the old images no binary exists for the image's USE
+                # and the build can fail: that is REPORTED (m7-kernel-remerge-with-deps.log), then the kernel package alone (--nodeps) rewrites the kernel files.
+                rc0, klog0 = bg("kernel-remerge-with-deps", "emerge -1 --usepkg --ask=n sys-kernel/gentoo-kernel-bin", int(args.get("update_timeout", 3600)))
+                m.note("kernel-remerge-with-dependencies", rc0 == 0, ("ok" if rc0 == 0 else "FAILED: ") + re.sub(r"\x1b\[[0-9;]*m", "", klog0)[-700:])
+                proof["kernel_remerge_with_deps_ok"] = rc0 == 0
+                rc, klog = bg("kernel-remerge", "{ emerge -1 --nodeps --usepkg --ask=n sys-kernel/gentoo-kernel-bin && kv=$(uname -r) && dracut --force --install /etc/hostname /boot/initramfs-$kv.img $kv && grub-mkconfig -o /boot/grub/grub.cfg; }", int(args.get("update_timeout", 3600)))
+                k1 = n.succeed(kh).strip()
+                m.check("kernel-remerge-ran", rc == 0, klog[-400:])
+                m.check("kernel-files-were-rewritten", k0.split("\n")[0] != k1.split("\n")[0], f"{k0} -> {k1}")
+                n.execute("/usr/libexec/horcrux-measured/run prepare-reboot", 120)
+                reboot()
+                kok = wait_vault(240) and sig_vault() == sig0
+                pk = pcrs()
+                mvk = moved(pk0, pk)
+                m.check("kernel-move-moved-pcrs-but-not-7", 7 not in mvk and (9 in mvk or 8 in mvk or 4 in mvk), f"moved {mvk}")
+                m.check("vault-opens-after-the-kernel-remerge", kok, "")
+                proof["kernel_remerge"] = {"files_rewritten": k0.split("\n")[0] != k1.split("\n")[0], "vault_opened_by_itself": kok}
+                proof["unlock_survives_kernel_move"] = kok and k0.split("\n")[0] != k1.split("\n")[0]
             save_proof()
 
         # ---------------------------------------------------------------- 9. a different Secure Boot variable store: must refuse
