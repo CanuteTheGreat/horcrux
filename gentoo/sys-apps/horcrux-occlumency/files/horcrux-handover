@@ -90,8 +90,10 @@ move)
 	gw=$(sed -n 's/^gw=//p' $R/run/hxprobe.last 2>/dev/null)
 	# 2. armed BEFORE anything is touched: a power cut from here on finds the state and puts everything back
 	# the net VM's own boot may take minutes: that time is not the owner's window
+	# the boot hooks go first and are flushed to disk: a power cut right after "moving" is written must find the check that acts on it
+	# (on ZFS the symlinks made after the state file were lost, the next boot saw a stale "moving" and nobody put it right)
+	boot_hooks; sync >/dev/null 2>&1
 	put moving $(( $(now) + ${HO_MOVE_MAX:-300} )) "moving $nic" $(( $(mono) + ${HO_MOVE_MAX:-300} )) || refuse "cannot write the state file"
-	boot_hooks
 	if [ -x /sbin/rc-service ]; then run rc-service horcrux-handover start; else run systemctl start horcrux-handover; fi
 	log "moving $nic to the network VM (deadline ${n}s, vlan ${vlan:-none})"
 	# 3. the claim list and the net VM's config (admin zone = the owner's way into the host), then the card leaves the host
@@ -131,9 +133,9 @@ arm)
 	n=${2:-}; case "$n" in ''|*[!0-9]*) echo "arm needs a number of seconds" >&2; exit 2 ;; esac
 	[ "$n" -ge 60 ] || { echo "a deadline under 60 s leaves no time to log in: refused" >&2; exit 2; }
 	[ "$st" = pending ] && { echo "already pending" >&2; exit 1; }
+	boot_hooks; sync >/dev/null 2>&1     # first, and on disk: see move
 	put pending $(( $(now) + n )) "armed" $(( $(mono) + n )) || exit 1
 	# the watcher only runs while something is pending (its unit has a condition on the state file)
-	boot_hooks
 	if [ -x /sbin/rc-service ]; then run rc-service horcrux-handover start; else run systemctl start horcrux-handover; fi
 	;;
 confirm)

@@ -283,6 +283,7 @@ def define(args):
                 H.execute("reboot", 10)
                 time.sleep(5)
                 time.sleep(20)
+                H.wait_for_ssh(900)    # as after the power cut: the harness must open a new ssh channel (it would stay on the dead one / fall back to the serial login)
                 H.wait_until(lambda: "horcrux.handover=off" in H.execute("cat /proc/cmdline")[1], 900, 10, "the machine is back on the menu entry handover off")
                 m.check("booted-with-handover-off", "horcrux.handover=off" in H.succeed("cat /proc/cmdline"), H.execute("cat /proc/cmdline")[1])
                 t0 = tr
