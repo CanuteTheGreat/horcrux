@@ -18,6 +18,7 @@
 //! implemented yet.
 pub mod archive;
 pub mod dedup;
+pub(crate) mod helper;
 pub mod providers;
 pub mod retention;
 pub mod scheduler;
@@ -396,7 +397,7 @@ fn claim<'a>(set: &'a Mutex<HashSet<String>>, key: &str, what: &str) -> Result<B
 struct TempDir(PathBuf);
 impl Drop for TempDir {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
+        helper::scratch_remove_blocking(&self.0);
     }
 }
 
@@ -618,10 +619,19 @@ impl BackupManager {
                 let name = e.file_name().to_string_lossy().to_string();
                 let p = e.path();
                 let is_dir = e.file_type().await.map(|t| t.is_dir()).unwrap_or(false);
-                let gone = if is_dir && name.starts_with(".tmp-") {
-                    tokio::fs::remove_dir_all(&p).await.is_ok()
+                let gone = if is_dir && (name.starts_with(".stage-") || name.starts_with(".tmp-")) {
+                    match helper::abs(&p) {
+                        Ok(path) => {
+                            helper::call_async(horcrux_helper::proto::Op::BackupScratchRemove {
+                                path,
+                            })
+                            .await
+                            .is_ok()
+                        }
+                        Err(_) => false,
+                    }
                 } else if !is_dir && name.ends_with(".partial") {
-                    tokio::fs::remove_file(&p).await.is_ok()
+                    helper::delete(&p).await.is_ok()
                 } else {
                     false
                 };
@@ -673,9 +683,10 @@ impl BackupManager {
     }
 
     async fn remove_backup(&self, b: &Backup) -> Result<()> {
-        match tokio::fs::remove_file(&b.path).await {
+        match helper::delete(&b.path).await {
             Ok(()) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            // already gone
+            Err(_) if !b.path.exists() => {}
             Err(e) => {
                 return Err(Error::System(format!(
                     "cannot delete archive {}: {e}",
@@ -773,8 +784,8 @@ impl BackupManager {
                 archive::file_extension(&config.compression)
             ));
         }
-        let staging = TempDir(storage_dir.join(format!(".tmp-{backup_id}")));
-        tokio::fs::create_dir_all(&staging.0).await?;
+        let staging = TempDir(storage_dir.join(format!(".stage-{backup_id}")));
+        helper::scratch(&staging.0).await?;
 
         tracing::info!(
             "Backing up {} {} to {} ({:?}, {:?})",
@@ -875,7 +886,7 @@ impl BackupManager {
             verify_error: None,
         };
         if let Err(e) = self.store.put_backup(&backup).await {
-            let _ = tokio::fs::remove_file(&backup.path).await;
+            let _ = helper::delete(&backup.path).await;
             return Err(e);
         }
         tracing::info!(
@@ -1292,7 +1303,7 @@ impl BackupManager {
                 .unwrap_or_else(|| self.work_dir.clone()),
         };
         let dir = TempDir(parent.join(format!(".unpack-{}", uuid::Uuid::new_v4())));
-        tokio::fs::create_dir_all(&dir.0).await?;
+        helper::scratch(&dir.0).await?;
         let (archive_path, d, comp) = (b.path.clone(), dir.0.clone(), b.compression.clone());
         tokio::task::spawn_blocking(move || -> Result<()> {
             archive::extract_archive(&archive_path, &d, &comp)?;

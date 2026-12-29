@@ -11,6 +11,7 @@ horcrux-core = { path = "../horcrux-core" }
 horcrux-vm = { path = "../horcrux-vm" }
 horcrux-container = { path = "../horcrux-container" }
 horcrux-storage = { path = "../horcrux-storage" }
+horcrux-helper = { path = "../horcrux-helper" }
 horcrux-cluster = { path = "../horcrux-cluster" }
 async-trait = { workspace = true }
 chrono = { workspace = true }

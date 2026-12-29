@@ -43,7 +43,7 @@ fn roots_for(p: &Policy, kind: Kind, want: Want) -> Vec<&PathBuf> {
 
 impl Policy {
     /// A directory the API account could rename things in.
-    fn open_to_api(&self, m: &std::fs::Metadata) -> bool {
+    pub(crate) fn open_to_api(&self, m: &std::fs::Metadata) -> bool {
         self.untrusted.contains(&m.uid()) || m.mode() & 0o022 != 0
     }
 }

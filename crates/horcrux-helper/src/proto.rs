@@ -719,6 +719,42 @@ pub enum CephQuery {
     ImageInfo { pool: RbdPoolPath, image: RbdName },
 }
 
+checked_string!(
+    /// A file name inside a backup archive: no `/`, not starting with `-` or `.`, letters, digits, `.`, `_`, `-`; at most 128.
+    ArcName,
+    |s| !s.is_empty()
+        && s.len() <= 128
+        && !s.starts_with(['-', '.'])
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-')),
+    "an archive member name"
+);
+checked_string!(
+    /// A scratch directory name below a backup root: `.unpack-...` or `.stage-...`, at most 80.
+    ScratchName,
+    |s| s.len() <= 80
+        && (s.starts_with(".unpack-") || s.starts_with(".stage-"))
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-')),
+    "a backup scratch directory name"
+);
+checked_string!(
+    /// Names a running archive job, so that it can be stopped and continued: letters, digits, `-`; at most 64.
+    JobToken,
+    |s| !s.is_empty() && s.len() <= 64 && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'),
+    "a job token"
+);
+
+/// How a backup archive is compressed (the program is the helper's choice).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ArchiveCompression {
+    None,
+    Gzip,
+    Lzo,
+    Zstd,
+}
+
 /// Disk image formats the helper creates and resizes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -1626,6 +1662,55 @@ pub enum Op {
     BtrfsDefrag {
         path: AbsPath,
     },
+    /// A scratch directory (`.stage-*`, `.unpack-*`) made directly below a backup root, owned by the API account.
+    BackupScratch {
+        path: AbsPath,
+    },
+    BackupScratchRemove {
+        path: AbsPath,
+    },
+    /// `tar | compressor` of plain files of a scratch directory into a new archive below a backup root.
+    BackupPack {
+        staging: AbsPath,
+        names: Vec<ArcName>,
+        out: AbsPath,
+        compression: ArchiveCompression,
+        token: Option<JobToken>,
+    },
+    /// `decompressor | tar -x` of an archive below a backup root into an empty scratch directory. Only plain top-level files are
+    /// extracted; anything else in the archive is refused and removed.
+    BackupUnpack {
+        archive: AbsPath,
+        target: AbsPath,
+        compression: ArchiveCompression,
+        token: Option<JobToken>,
+    },
+    /// A volume's file tree from an archive into an existing directory of the write roots.
+    BackupRestoreTree {
+        archive: AbsPath,
+        target: AbsPath,
+        compression: ArchiveCompression,
+        token: Option<JobToken>,
+    },
+    /// Stop or continue the processes of a running archive job.
+    BackupSignal {
+        token: JobToken,
+        stop: bool,
+    },
+    /// Remove an archive (or its `.partial`) below a backup root.
+    BackupDelete {
+        path: AbsPath,
+    },
+    /// A standalone qcow2 copy of a VM disk into a new file of a scratch directory.
+    DiskExport {
+        src: AbsPath,
+        dst: AbsPath,
+        force_share: bool,
+    },
+    /// `qemu-img check -f qcow2`; leaked clusters are fine.
+    DiskCheck {
+        path: AbsPath,
+    },
     /// A qcow2 internal snapshot of an image: take it, or go back to it.
     ImageSnapshot {
         path: AbsPath,
@@ -1820,6 +1905,15 @@ impl Op {
             Op::VxlanDelete { .. } => "vxlan_delete",
             Op::VxlanRemote { .. } => "vxlan_remote",
             Op::VxlanQuery { .. } => "vxlan_query",
+            Op::BackupScratch { .. } => "backup_scratch",
+            Op::BackupScratchRemove { .. } => "backup_scratch_remove",
+            Op::BackupPack { .. } => "backup_pack",
+            Op::BackupUnpack { .. } => "backup_unpack",
+            Op::BackupSignal { .. } => "backup_signal",
+            Op::BackupRestoreTree { .. } => "backup_restore_tree",
+            Op::BackupDelete { .. } => "backup_delete",
+            Op::DiskExport { .. } => "disk_export",
+            Op::DiskCheck { .. } => "disk_check",
             Op::LvCreate { .. } => "lv_create",
             Op::LvRemove { .. } => "lv_remove",
             Op::LvRename { .. } => "lv_rename",
@@ -1946,6 +2040,10 @@ impl Op {
             Op::VxlanCreate { vni, .. } | Op::VxlanDelete { vni } | Op::VxlanRemote { vni, .. } => {
                 Some(format!("vxlan:{vni}"))
             }
+            Op::BackupPack { out, .. } => Some(format!("backup:{}", out.as_str())),
+            Op::BackupRestoreTree { target, .. } => Some(format!("backup:{}", target.as_str())),
+            Op::BackupUnpack { target, .. } => Some(format!("backup:{}", target.as_str())),
+            Op::BackupDelete { path } => Some(format!("backup:{}", path.as_str())),
             Op::Mount { target, .. } | Op::Umount { target } => {
                 Some(format!("mount:{}", target.as_str()))
             }
@@ -2003,6 +2101,15 @@ impl Op {
             | Op::VxlanDelete { .. }
             | Op::VxlanRemote { .. }
             | Op::VxlanQuery { .. }
+            | Op::BackupScratch { .. }
+            | Op::BackupScratchRemove { .. }
+            | Op::BackupPack { .. }
+            | Op::BackupUnpack { .. }
+            | Op::BackupSignal { .. }
+            | Op::BackupRestoreTree { .. }
+            | Op::BackupDelete { .. }
+            | Op::DiskExport { .. }
+            | Op::DiskCheck { .. }
             | Op::LvRemove { .. }
             | Op::LvRename { .. }
             | Op::LvSnapshot { .. }
@@ -2185,6 +2292,9 @@ fn bound(r: Request) -> Result<Request, ProtoError> {
             return Err(ProtoError::Refused(
                 "image size must be a multiple of 512 bytes, at most 1 EiB".into(),
             ));
+        }
+        Op::BackupPack { names, .. } if names.is_empty() || names.len() > 64 => {
+            return Err(ProtoError::Refused("1 to 64 archive members".into()));
         }
         Op::CloudInitIso {
             user_data,

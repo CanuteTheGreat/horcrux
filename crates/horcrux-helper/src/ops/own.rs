@@ -89,7 +89,7 @@ pub fn inherit_path() {
     INHERIT_PATH.store(true, std::sync::atomic::Ordering::Relaxed);
 }
 
-fn tool_path() -> String {
+pub fn tool_path() -> String {
     if INHERIT_PATH.load(std::sync::atomic::Ordering::Relaxed) {
         if let Ok(p) = std::env::var("PATH") {
             if !p.is_empty() {

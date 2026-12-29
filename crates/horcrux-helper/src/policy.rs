@@ -73,6 +73,10 @@ pub struct PolicyFile {
     /// Physical devices a VXLAN link may be bound to (`*` matches within a name).
     #[serde(default = "d_vxlan_devices")]
     pub vxlan_devices: Vec<String>,
+    /// Directories backup archives live in (closed to the API: root-owned, not writable by others). The helper writes new archives
+    /// and removes old ones only there, and makes its scratch directories (`.stage-*`, `.unpack-*`) directly below them.
+    #[serde(default = "d_backup_roots")]
+    pub backup_roots: Vec<PathBuf>,
     /// LVM volume groups Horcrux may create logical volumes in (names). Empty by default: every LVM change is refused. The helper
     /// only changes, snapshots, merges or removes a logical volume that carries its own tag `horcrux` (set at creation, or by
     /// `horcrux-helperd adopt --lvm-vg VG` for volumes older versions made) in one of these groups.
@@ -134,6 +138,9 @@ fn d_mount_roots() -> Vec<PathBuf> {
 }
 fn d_target_roots() -> Vec<PathBuf> {
     vec!["/var/lib/iscsi".into()]
+}
+fn d_backup_roots() -> Vec<PathBuf> {
+    vec!["/var/lib/horcrux/backups".into()]
 }
 fn d_rw_roots() -> Vec<PathBuf> {
     vec![
@@ -223,6 +230,7 @@ pub struct Policy {
     pub san_devices: Vec<String>,
     pub ovs_bridges: Vec<String>,
     pub vxlan_devices: Vec<String>,
+    pub backup_roots: Vec<PathBuf>,
     /// uids that may connect (the API account, and root).
     pub callers: Vec<u32>,
     /// uid and gid sockets and logs handed to the API belong to.
@@ -314,6 +322,7 @@ impl Policy {
             .chain(&p.socket_roots)
             .chain(&p.mount_roots)
             .chain(&p.iscsi_target_roots)
+            .chain(&p.backup_roots)
         {
             if !r.is_absolute()
                 || r.components()
@@ -360,6 +369,7 @@ impl Policy {
             san_devices: f.san_devices,
             ovs_bridges: f.ovs_bridges,
             vxlan_devices: f.vxlan_devices,
+            backup_roots: f.backup_roots,
             callers: vec![0],
             api: None,
             untrusted: vec![],

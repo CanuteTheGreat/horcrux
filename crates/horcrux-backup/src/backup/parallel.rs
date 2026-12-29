@@ -183,43 +183,30 @@ impl ParallelRestoreManager {
 
         // Pick the decompressor the same way `backup::mod` picks the
         // compressor: by archive file extension.
-        let decompress_cmd = match source
+        let compression = match source
             .extension()
             .and_then(|e| e.to_str())
             .map(|e| e.to_ascii_lowercase())
         {
-            Some(ext) if ext == "gz" || ext == "tgz" => "gunzip",
-            Some(ext) if ext == "lzo" => "lzop -d",
-            Some(ext) if ext == "zst" => "unzstd",
-            _ => "cat",
+            Some(ext) if ext == "gz" || ext == "tgz" => horcrux_helper::proto::ArchiveCompression::Gzip,
+            Some(ext) if ext == "lzo" => horcrux_helper::proto::ArchiveCompression::Lzo,
+            Some(ext) if ext == "zst" => horcrux_helper::proto::ArchiveCompression::Zstd,
+            _ => horcrux_helper::proto::ArchiveCompression::None,
         };
 
-        let extract_cmd = format!(
-            "{} < {} | tar -xf - -C {}",
-            decompress_cmd,
-            shell_escape(&volume.source_path),
-            shell_escape(&volume.target_path)
-        );
-
-        let output = tokio::process::Command::new("sh")
-            .arg("-c")
-            .arg(&extract_cmd)
-            .output()
-            .await
-            .map_err(|e| {
-                Error::System(format!(
-                    "Volume '{}': failed to spawn restore extraction: {}",
-                    volume.name, e
-                ))
-            })?;
-
-        if !output.status.success() {
-            return Err(Error::System(format!(
+        // the helper reads the archive and extracts it (decompressor | tar, no shell)
+        let op = horcrux_helper::proto::Op::BackupRestoreTree {
+            archive: super::helper::abs(source)?,
+            target: super::helper::abs(Path::new(&volume.target_path))?,
+            compression,
+            token: None,
+        };
+        super::helper::call_async(op).await.map_err(|e| {
+            Error::System(format!(
                 "Volume '{}': restore extraction failed: {}",
-                volume.name,
-                String::from_utf8_lossy(&output.stderr)
-            )));
-        }
+                volume.name, e
+            ))
+        })?;
 
         info!(
             "Volume '{}' restored from '{}' to '{}'",

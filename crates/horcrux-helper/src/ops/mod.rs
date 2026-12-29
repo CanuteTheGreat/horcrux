@@ -1,6 +1,7 @@
 //! The operations. `execute` is the only entry point: it takes a parsed [`Request`] and answers with a [`Reply`]; every refusal is a
 //! reply, never a panic. The same code runs in the daemon (checks on, caller by socket credentials) and in-process in a root API
 //! (`Ctx::direct`, checks off: today's behaviour, same code path).
+pub mod backup;
 pub mod btrfs;
 pub mod ceph;
 pub mod image;
@@ -347,6 +348,35 @@ pub fn execute(ctx: &Ctx, req: Request) -> Reply {
         Op::VxlanDelete { vni } => vxlan::delete(ctx, *vni),
         Op::VxlanRemote { vni, remote, add } => vxlan::remote(ctx, *vni, remote, *add),
         Op::VxlanQuery { query } => vxlan::query(ctx, query),
+        Op::BackupScratch { path } => backup::scratch(ctx, path),
+        Op::BackupScratchRemove { path } => backup::scratch_remove(ctx, path),
+        Op::BackupPack {
+            staging,
+            names,
+            out,
+            compression,
+            token,
+        } => backup::pack(ctx, staging, names, out, *compression, token.as_ref()),
+        Op::BackupUnpack {
+            archive,
+            target,
+            compression,
+            token,
+        } => backup::unpack(ctx, archive, target, *compression, token.as_ref()),
+        Op::BackupRestoreTree {
+            archive,
+            target,
+            compression,
+            token,
+        } => backup::restore_tree(ctx, archive, target, *compression, token.as_ref()),
+        Op::BackupSignal { token, stop } => backup::signal(token, *stop),
+        Op::BackupDelete { path } => backup::delete(ctx, path),
+        Op::DiskExport {
+            src,
+            dst,
+            force_share,
+        } => backup::disk_export(ctx, src, dst, *force_share),
+        Op::DiskCheck { path } => backup::disk_check(ctx, path),
         Op::ImageSnapshot { path, snap, apply } => image::snapshot(ctx, path, snap, *apply),
         Op::IscsiDiscover {
             portal,

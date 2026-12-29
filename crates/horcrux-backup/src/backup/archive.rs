@@ -213,76 +213,75 @@ pub fn write_archive_gated(
     c: &Compression,
     gate: Option<&YieldGate>,
 ) -> Result<Option<super::dedup::DedupStats>> {
+    use super::helper;
+    use horcrux_helper::proto::{ArcName, JobToken, Op};
+    use std::sync::atomic::{AtomicBool, Ordering};
     if *c == Compression::Dedup {
         return super::dedup::write_dedup(dir, files, out).map(Some);
     }
-    let partial = PathBuf::from(format!("{}.partial", out.display()));
-    let result = (|| -> Result<()> {
-        match compressor(c) {
-            None => {
-                let mut args: Vec<String> = vec![
-                    "-cf".into(),
-                    partial.to_string_lossy().into(),
-                    "-C".into(),
-                    dir.to_string_lossy().into(),
-                    "--".into(),
-                ];
-                args.extend(files.iter().cloned());
-                let refs: Vec<&str> = args.iter().map(String::as_str).collect();
-                run("tar", &refs)?;
-            }
-            Some((prog, cargs, _)) => {
-                let mut tar = command("tar")
-                    .arg("-cf")
-                    .arg("-")
-                    .arg("-C")
-                    .arg(dir)
-                    .arg("--")
-                    .args(files)
-                    .stdin(Stdio::null())
-                    .stdout(Stdio::piped())
-                    .stderr(Stdio::piped())
-                    .spawn()
-                    .map_err(|e| spawn_err("tar", e))?;
-                let tar_out = tar.stdout.take().expect("piped stdout");
-                let file = std::fs::File::create(&partial)?;
-                let comp = command(prog)
-                    .args(cargs)
-                    .stdin(Stdio::from(tar_out))
-                    .stdout(Stdio::from(file))
-                    .stderr(Stdio::piped())
-                    .spawn();
-                let comp = match comp {
-                    Ok(c) => c,
-                    Err(e) => {
-                        let _ = tar.kill();
-                        let _ = tar.wait();
-                        return Err(spawn_err(prog, e));
-                    }
+    let names = files
+        .iter()
+        .map(|f| ArcName::new(f).map_err(helper::bad))
+        .collect::<Result<Vec<_>>>()?;
+    // a job the helper can stop and continue, so that job.lock can be handed over while the archive is written
+    let token = gate
+        .map(|_| JobToken::new(&uuid::Uuid::new_v4().to_string()).expect("a uuid is a job token"));
+    let op = Op::BackupPack {
+        staging: helper::abs(dir)?,
+        names,
+        out: helper::abs(out)?,
+        compression: helper::compression(c),
+        token: token.clone(),
+    };
+    match (gate, token) {
+        (Some(g), Some(t)) => {
+            let done = AtomicBool::new(false);
+            std::thread::scope(|scope| {
+                let h = scope.spawn(|| {
+                    let r = helper::call(op);
+                    done.store(true, Ordering::Relaxed);
+                    r
+                });
+                let signal = |stop: bool| {
+                    let _ = helper::call(Op::BackupSignal {
+                        token: t.clone(),
+                        stop,
+                    });
                 };
-                let (tar_out, comp_out) = match gate {
-                    Some(g) => wait_pair_yielding(tar, comp, g)?,
-                    None => {
-                        let comp_out = comp.wait_with_output()?;
-                        (tar.wait_with_output()?, comp_out)
-                    }
-                };
-                check_status("tar", tar_out)?;
-                check_status(prog, comp_out)?;
+                yield_while(g, &done, &signal);
+                h.join()
+                    .map_err(|_| Error::System("archive task panicked".into()))?
+            })?;
+        }
+        _ => {
+            helper::call(op)?;
+        }
+    }
+    Ok(None)
+}
+
+/// While the archive job runs (`done` unset): whenever somebody waits for `job.lock`, stop the job, hand the lock over, and
+/// continue the job when the lock is idle again (ctg-job-queue rules).
+fn yield_while(gate: &YieldGate, done: &std::sync::atomic::AtomicBool, signal: &dyn Fn(bool)) {
+    use std::sync::atomic::Ordering;
+    while !done.load(Ordering::Relaxed) {
+        if gate.someone_waits() {
+            signal(true);
+            let r = gate.give_way(done);
+            signal(false);
+            match r {
+                Ok(_) => tracing::info!("backup archive resumed after giving job.lock way"),
+                Err(e) => tracing::warn!("job.lock yield failed: {e}"),
             }
         }
-        std::fs::rename(&partial, out)?;
-        Ok(())
-    })();
-    if result.is_err() {
-        let _ = std::fs::remove_file(&partial);
+        std::thread::sleep(std::time::Duration::from_millis(500));
     }
-    result.map(|()| None)
 }
 
 /// Wait for the `tar | compressor` pair; whenever somebody waits for `job.lock` meanwhile, both
 /// are stopped and the lock is handed over until it is idle again.  Their stderr is drained by
 /// the waiting threads, so a stopped pair never fills a pipe.
+#[cfg(test)]
 fn wait_pair_yielding(
     tar: std::process::Child,
     comp: std::process::Child,
@@ -325,51 +324,13 @@ pub fn extract_archive(archive: &Path, dir: &Path, c: &Compression) -> Result<()
     if *c == Compression::Dedup {
         return super::dedup::extract_dedup(archive, dir);
     }
-    match compressor(c) {
-        None => {
-            run(
-                "tar",
-                &[
-                    "-xf",
-                    &archive.to_string_lossy(),
-                    "-C",
-                    &dir.to_string_lossy(),
-                ],
-            )?;
-        }
-        Some((prog, _, dargs)) => {
-            let input = std::fs::File::open(archive)?;
-            let mut dec = command(prog)
-                .args(dargs)
-                .stdin(Stdio::from(input))
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .spawn()
-                .map_err(|e| spawn_err(prog, e))?;
-            let dec_out = dec.stdout.take().expect("piped stdout");
-            let tar = command("tar")
-                .arg("-xf")
-                .arg("-")
-                .arg("-C")
-                .arg(dir)
-                .stdin(Stdio::from(dec_out))
-                .stdout(Stdio::null())
-                .stderr(Stdio::piped())
-                .spawn();
-            let tar = match tar {
-                Ok(t) => t,
-                Err(e) => {
-                    let _ = dec.kill();
-                    let _ = dec.wait();
-                    return Err(spawn_err("tar", e));
-                }
-            };
-            let tar_out = tar.wait_with_output()?;
-            let dec_out = dec.wait_with_output()?;
-            check_status(prog, dec_out)?;
-            check_status("tar", tar_out)?;
-        }
-    }
+    use super::helper;
+    helper::call(horcrux_helper::proto::Op::BackupUnpack {
+        archive: helper::abs(archive)?,
+        target: helper::abs(dir)?,
+        compression: helper::compression(c),
+        token: None,
+    })?;
     Ok(())
 }
 
@@ -480,16 +441,16 @@ pub async fn sha256_file_async(path: PathBuf) -> Result<(String, u64)> {
 
 /// Image format of a disk file per `qemu-img info`.
 pub fn disk_format(path: &Path, force_share: bool) -> Result<String> {
-    let p = path.to_string_lossy();
-    let mut args = vec!["info", "--output=json"];
-    if force_share {
-        args.push("-U");
-    }
-    args.push(&p);
-    let out = run("qemu-img", &args)?;
-    let v: serde_json::Value = serde_json::from_slice(&out.stdout)
-        .map_err(|e| Error::System(format!("qemu-img info output: {e}")))?;
-    Ok(v["format"].as_str().unwrap_or("raw").to_string())
+    // `qemu-img info` through the helper (the same answer `export_disk` takes its format from)
+    let _ = force_share;
+    let v = super::helper::call(horcrux_helper::proto::Op::ImageInfo {
+        path: super::helper::abs(path)?,
+    })?;
+    let info: serde_json::Value = v["text"]
+        .as_str()
+        .and_then(|t| serde_json::from_str(t).ok())
+        .ok_or_else(|| Error::System("qemu-img info gave no JSON".into()))?;
+    Ok(info["format"].as_str().unwrap_or("raw").to_string())
 }
 
 /// Standalone qcow2 copy of a VM disk. The VM must be stopped, or paused
@@ -501,40 +462,21 @@ pub fn export_disk(src: &Path, dst: &Path, force_share: bool) -> Result<()> {
             src.display()
         )));
     }
-    let fmt = disk_format(src, force_share)?;
-    let (src_s, dst_s) = (src.to_string_lossy(), dst.to_string_lossy());
-    let mut args = vec!["convert"];
-    if force_share {
-        args.push("-U");
-    }
-    args.extend(["-f", &fmt, "-O", "qcow2", &src_s, &dst_s]);
-    run("qemu-img", &args)?;
+    super::helper::call(horcrux_helper::proto::Op::DiskExport {
+        src: super::helper::abs(src)?,
+        dst: super::helper::abs(dst)?,
+        force_share,
+    })?;
     Ok(())
 }
 
 /// `qemu-img check` a qcow2 image. Leaked clusters (exit 3) are harmless
 /// and accepted; corruption (exit 2) or an unreadable image is an error.
 pub fn check_disk(path: &Path) -> Result<()> {
-    let out = horcrux_common::package_update::retry_on_loader_gap("qemu-img", || {
-        command("qemu-img")
-            .args(["check", "-f", "qcow2"])
-            .arg(path)
-            .stdin(Stdio::null())
-            .output()
-    })
-    .map_err(|e| spawn_err("qemu-img", e))?;
-    if let Some(e) = loader_gap_error("qemu-img", &out) {
-        return Err(e);
-    }
-    match out.status.code() {
-        Some(0) | Some(3) => Ok(()),
-        _ => Err(Error::System(format!(
-            "qemu-img check {}: {}{}",
-            path.display(),
-            String::from_utf8_lossy(&out.stdout).trim(),
-            String::from_utf8_lossy(&out.stderr).trim()
-        ))),
-    }
+    super::helper::call(horcrux_helper::proto::Op::DiskCheck {
+        path: super::helper::abs(path)?,
+    })?;
+    Ok(())
 }
 
 /// Read and validate the manifest in an extracted archive directory.
