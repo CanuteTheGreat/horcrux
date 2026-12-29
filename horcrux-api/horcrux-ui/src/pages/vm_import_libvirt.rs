@@ -3,6 +3,7 @@
 //! libvirt domain, previews what it becomes and imports it (disks stay in
 //! place by default; the domain is undefined in libvirt afterwards).
 use crate::api::{self, libvirt};
+use horcrux_common::import_schema as schema;
 use leptos::*;
 use leptos_router::A;
 
@@ -150,7 +151,7 @@ pub fn VmImportLibvirtPage() -> impl IntoView {
     let id = create_rw_signal(String::new());
     let name = create_rw_signal(String::new());
     let bridge = create_rw_signal(String::new());
-    let accept_new_tpm = create_rw_signal(false);
+    let accept_new_tpm = create_rw_signal(schema::ACCEPT_NEW_TPM_DEFAULT);
     let storage = create_rw_signal(String::new());
     let (progress, set_progress) = create_signal(None::<(f32, String)>);
     let (options, set_options) = create_signal(None::<api::VmHostOptions>);
@@ -338,7 +339,7 @@ pub fn VmImportLibvirtPage() -> impl IntoView {
                                 <strong>"The TPM cannot be carried over. "</strong>{why}
                                 <label><input id="lv-accept-new-tpm" type="checkbox" prop:checked=accept_new_tpm
                                     on:change=move |ev| accept_new_tpm.set(event_target_checked(&ev))/>
-                                    " Import anyway with a NEW, empty TPM (BitLocker keys, Windows Hello and Entra/Intune identity are lost)"</label>
+                                    {schema::ACCEPT_NEW_TPM_DESCRIPTION}</label>
                             </div>
                         })}
                         {(!pl.warnings.is_empty()).then(|| view! {
@@ -347,18 +348,18 @@ pub fn VmImportLibvirtPage() -> impl IntoView {
                             </div>
                         })}
                         <div class="form-row">
-                            <label for="lv-id">"VM id"</label>
+                            <label for="lv-id">{schema::ID_DESCRIPTION}</label>
                             <input id="lv-id" type="text" prop:value=id on:input=move |ev| id.set(event_target_value(&ev))/>
-                            <label for="lv-name">"Name"</label>
+                            <label for="lv-name">{schema::NAME_DESCRIPTION}</label>
                             <input id="lv-name" type="text" prop:value=name on:input=move |ev| name.set(event_target_value(&ev))/>
-                            <label for="lv-bridge">"Bridge"</label>
+                            <label for="lv-bridge">{schema::BRIDGE_DESCRIPTION}</label>
                             <select id="lv-bridge" prop:value=bridge on:change=move |ev| bridge.set(event_target_value(&ev))>
                                 <option value="">"as in libvirt"</option>
                                 {move || options.get().map(|o| o.bridges.into_iter().map(|b| view! { <option value=b.name.clone()>{b.name.clone()}</option> }).collect_view())}
                             </select>
                         </div>
                         <div class="form-row">
-                            <label for="lv-storage">"Storage"</label>
+                            <label for="lv-storage">{schema::STORAGE_DESCRIPTION}</label>
                             <select id="lv-storage" prop:value=storage on:change=move |ev| storage.set(event_target_value(&ev))>
                                 <option value="">"VM storage directory"</option>
                                 {move || options.get().map(|o| o.storage_pools.into_iter().map(|p| view! { <option value=p.id.clone()>{format!("{} ({})", p.name, p.storage_type)}</option> }).collect_view())}

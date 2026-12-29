@@ -116,7 +116,7 @@ pub fn VmImportEsxiPage() -> impl IntoView {
                 <button class="btn btn-primary" id="esxi-list" disabled=busy on:click=do_list>"List VMs"</button>
             </div>
             <table class="data-table" id="esxi-vms">
-                <thead><tr><th>"Datastore"</th><th>"VM folder"</th><th>"Descriptor"</th><th></th></tr></thead>
+                <thead><tr><th>{schema::DATASTORE_DESCRIPTION}</th><th>{schema::FOLDER_DESCRIPTION}</th><th>"Descriptor"</th><th></th></tr></thead>
                 <tbody>
                     {move || stores.get().into_iter().flat_map(|d| {
                         let ds = d.name.clone();
@@ -149,16 +149,16 @@ pub fn VmImportEsxiPage() -> impl IntoView {
                                 <ul>{pl.warnings.iter().map(|w| view! { <li>{w.clone()}</li> }).collect_view()}</ul></div>
                         })}
                         <div class="form-row">
-                            <label for="esxi-id">"VM id"</label>
+                            <label for="esxi-id">{schema::ID_DESCRIPTION}</label>
                             <input id="esxi-id" type="text" placeholder=p.id.clone() prop:value=id on:input=move |ev| id.set(event_target_value(&ev))/>
-                            <label for="esxi-name">"Name"</label>
+                            <label for="esxi-name">{schema::NAME_DESCRIPTION}</label>
                             <input id="esxi-name" type="text" prop:value=name on:input=move |ev| name.set(event_target_value(&ev))/>
-                            <label for="esxi-bridge">"Bridge"</label>
+                            <label for="esxi-bridge">{schema::BRIDGE_DESCRIPTION}</label>
                             <select id="esxi-bridge" prop:value=bridge on:change=move |ev| bridge.set(event_target_value(&ev))>
                                 <option value="">"first bridge"</option>
                                 {move || options.get().map(|o| o.bridges.into_iter().map(|b| view! { <option value=b.name.clone()>{b.name.clone()}</option> }).collect_view())}
                             </select>
-                            <label for="esxi-storage">"Storage"</label>
+                            <label for="esxi-storage">{schema::STORAGE_DESCRIPTION}</label>
                             <select id="esxi-storage" prop:value=storage on:change=move |ev| storage.set(event_target_value(&ev))>
                                 <option value="">"VM storage directory"</option>
                                 {move || options.get().map(|o| o.storage_pools.into_iter().map(|p| view! { <option value=p.id.clone()>{format!("{} ({})", p.name, p.storage_type)}</option> }).collect_view())}

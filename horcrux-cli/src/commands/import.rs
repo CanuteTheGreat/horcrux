@@ -77,7 +77,7 @@ pub struct SourceArgs {
     pub target: Option<String>,
     /// Adopt without a snapshot: rename the Proxmox datasets into place
     /// (the guests then write Proxmox's data; booting Proxmox again is no rollback)
-    #[arg(long, requires = "adopt")]
+    #[arg(long, requires = "adopt", help=schema::ALLOW_NO_SNAPSHOT_DESCRIPTION, default_value_t=schema::ALLOW_NO_SNAPSHOT_DEFAULT)]
     pub allow_no_snapshot: bool,
     /// Adopt: the Proxmox node (default: the root's hostname or the only node)
     #[arg(long, requires = "adopt")]
@@ -124,10 +124,10 @@ pub enum ProxmoxCommands {
         #[arg(long = "id", value_name = "VMID=ID")]
         id: Vec<String>,
         /// Storage pool for VM disks (default: the VM storage directory)
-        #[arg(long)]
+        #[arg(long, help=schema::STORAGE_DESCRIPTION)]
         storage: Option<String>,
         /// Start the guests the source started at boot, in its start order
-        #[arg(long)]
+        #[arg(long, help=schema::START_ONBOOT_DESCRIPTION, default_value_t=schema::START_ONBOOT_DEFAULT)]
         start_onboot: bool,
         /// Return after starting the job
         #[arg(long)]
@@ -314,7 +314,7 @@ pub struct FileSource {
 pub struct Connection {
     #[arg(long,help=schema::HOST_DESCRIPTION)]
     host: String,
-    #[arg(long)]
+    #[arg(long, help=schema::PORT_DESCRIPTION, value_parser=clap::value_parser!(u16).range(1..))]
     port: Option<u16>,
     #[arg(long,default_value=schema::USERNAME_DEFAULT,help=schema::USERNAME_DESCRIPTION)]
     username: String,
@@ -347,9 +347,9 @@ impl Connection {
 pub struct EsxiTarget {
     #[command(flatten)]
     conn: Connection,
-    #[arg(long)]
+    #[arg(long, help=schema::DATASTORE_DESCRIPTION)]
     datastore: String,
-    #[arg(long)]
+    #[arg(long, help=schema::FOLDER_DESCRIPTION)]
     folder: String,
 }
 impl EsxiTarget {
@@ -362,13 +362,13 @@ impl EsxiTarget {
 }
 #[derive(Args, serde::Serialize)]
 pub struct Target {
-    #[arg(long)]
+    #[arg(long, help=schema::ID_DESCRIPTION)]
     id: Option<String>,
-    #[arg(long)]
+    #[arg(long, help=schema::NAME_DESCRIPTION)]
     name: Option<String>,
-    #[arg(long)]
+    #[arg(long, help=schema::STORAGE_DESCRIPTION)]
     storage: Option<String>,
-    #[arg(long)]
+    #[arg(long, help=schema::BRIDGE_DESCRIPTION)]
     bridge: Option<String>,
 }
 impl Target {
@@ -437,17 +437,17 @@ pub enum LibvirtCommands {
     },
     /// Preview hardware and warnings without importing
     Plan {
-        #[arg(long)]
+        #[arg(long, help=schema::DOMAIN_DESCRIPTION)]
         domain: String,
     },
     /// Copy a stopped domain
     Run {
-        #[arg(long)]
+        #[arg(long, help=schema::DOMAIN_DESCRIPTION)]
         domain: String,
         #[command(flatten)]
         target: Target,
         /// Accept losing keys in the original TPM
-        #[arg(long)]
+        #[arg(long, help=schema::ACCEPT_NEW_TPM_DESCRIPTION, default_value_t=schema::ACCEPT_NEW_TPM_DEFAULT)]
         accept_new_tpm: bool,
         #[arg(long)]
         no_wait: bool,
@@ -467,7 +467,7 @@ pub enum DiskCommands {
     Run {
         #[command(flatten)]
         file: FileSource,
-        #[arg(long)]
+        #[arg(long, help=schema::ID_DESCRIPTION)]
         id: String,
         /// Required acknowledgement that disk zero will be overwritten
         #[arg(long, required = true)]
