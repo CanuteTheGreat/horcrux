@@ -176,20 +176,20 @@ mkdir -p /var/lib/horcrux/images; mv /root/g1.img /var/lib/horcrux/images/g1.img
         else:
             m.check("svcvm-cli-present", rc == 0 and "pending" in o, o[:300])
         if init == "systemd":
-            n.succeed("systemctl daemon-reload")
+            n.reload_units()
 
         # 2. not enabled, not running; starting it on a host with no svcvm.toml does nothing
         if init == "openrc":
-            rc1, st = n.execute("rc-service horcrux-svcvm status; true", 30)
-            rc2, lv = n.execute("rc-update show -v | grep horcrux-svcvm | sed 's/^[^|]*|//' | tr -d ' [:space:]' | wc -c; true", 30)  # `show -v` lists EVERY script; the part after the bar names its runlevels: empty = in none
+            rc1, st = n.execute("rc-service horcrux-svcvm status; true", 30)  # vmtest:init-ok (the two init systems are asked in their own words on purpose: runlevels vs ConditionResult)
+            rc2, lv = n.execute("rc-update show -v | grep horcrux-svcvm | sed 's/^[^|]*|//' | tr -d ' [:space:]' | wc -c; true", 30)  # `show -v` lists EVERY script; the part after the bar names its runlevels: empty = in none vmtest:init-ok
             m.check("service-not-running-not-in-any-runlevel", "stopped" in st and lv.strip().splitlines()[-1] == "0", f"{st.strip()} | runlevels={lv.strip()}")
         else:
-            rc1, en = n.execute("systemctl is-enabled horcrux-svcvm; true", 30)
-            rc2, ac = n.execute("systemctl is-active horcrux-svcvm; true", 30)
+            rc1, en = n.execute("systemctl is-enabled horcrux-svcvm; true", 30)  # vmtest:init-ok (the two init systems are asked in their own words on purpose: runlevels vs ConditionResult)
+            rc2, ac = n.execute("systemctl is-active horcrux-svcvm; true", 30)  # vmtest:init-ok (the two init systems are asked in their own words on purpose: runlevels vs ConditionResult)
             m.check("service-not-enabled-not-active", "enabled" not in en.split() and ac.strip() in ("inactive", "unknown"), f"enabled={en.strip()} active={ac.strip()}")
-            n.execute("systemctl start horcrux-svcvm; true", 60)
-            rc3, ac2 = n.execute("systemctl is-active horcrux-svcvm; true", 30)
-            rc4, res = n.execute("systemctl show horcrux-svcvm -p ConditionResult -p ActiveState -p Result; true", 30)
+            n.execute("systemctl start horcrux-svcvm; true", 60)  # vmtest:init-ok (the two init systems are asked in their own words on purpose: runlevels vs ConditionResult)
+            rc3, ac2 = n.execute("systemctl is-active horcrux-svcvm; true", 30)  # vmtest:init-ok (the two init systems are asked in their own words on purpose: runlevels vs ConditionResult)
+            rc4, res = n.execute("systemctl show horcrux-svcvm -p ConditionResult -p ActiveState -p Result; true", 30)  # vmtest:init-ok (the two init systems are asked in their own words on purpose: runlevels vs ConditionResult)
             m.check("start-without-svcvm-toml-is-skipped-by-the-condition", "ConditionResult=no" in res and ac2.strip() == "inactive", res.strip())
 
         # 3. the CLI says "not configured" and writes nothing

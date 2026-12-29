@@ -132,9 +132,9 @@ def define(args):
             txt = ""
             for _ in range(6):     # the machine may be busy (a nested net VM boots on it): ask again, do not give up on the first banner timeout
               try:
-                txt = H.execute("date +%s; cat /proc/uptime; rc-service horcrux-handover status 2>&1; horcrux-handover due; echo due-rc=$?; ps -eo pid,ppid,stat,wchan:20,args | grep -E '[h]orcrux-handover| D ' ; ps -eo pid,pcpu,etime,args --sort=-pcpu | head -8; for f in /var/lib/horcrux/migrate/handover.json /var/lib/horcrux/migrate/handover.log /var/lib/horcrux/migrate/handover.out /var/lib/horcrux/migrate/handover.cmds /var/log/mm.log "
+                txt = H.execute(H.init.is_active(H._unit("horcrux-handover")) + "; echo handover-active-rc=$?; date +%s; cat /proc/uptime; horcrux-handover due; echo due-rc=$?; ps -eo pid,ppid,stat,wchan:20,args | grep -E '[h]orcrux-handover| D ' ; ps -eo pid,pcpu,etime,args --sort=-pcpu | head -8; for f in /var/lib/horcrux/migrate/handover.json /var/lib/horcrux/migrate/handover.log /var/lib/horcrux/migrate/handover.out /var/lib/horcrux/migrate/handover.cmds /var/log/mm.log "
                                 "/var/log/horcrux/netvm-console.log /var/log/horcrux/netvmd.log /etc/horcrux/occlumency/netvm.toml; do echo \"=== $f\"; tail -40 $f 2>&1; done; "
-                                "ls -la /var/log/horcrux /run/horcrux/occlumency; for f in /var/log/horcrux/*netvm* /var/log/horcrux/*qemu*; do echo \"=== $f\"; tail -30 $f; done; horcrux netvm status 2>&1; ip -br a; ip route; rc-status -a 2>/dev/null | head -30; dmesg | tail -30; "
+                                "ls -la /var/log/horcrux /run/horcrux/occlumency; for f in /var/log/horcrux/*netvm* /var/log/horcrux/*qemu*; do echo \"=== $f\"; tail -30 $f; done; horcrux netvm status 2>&1; ip -br a; ip route; " + H.init.status_all() + " | head -30; dmesg | tail -30; "
                                 "readlink /sys/bus/pci/devices/" + ctx.get("card", "x") + "/driver; ls /run/horcrux/occlumency", 240)[1]
                 break
               except Exception as e:
@@ -205,7 +205,7 @@ def define(args):
         else:
             for f in ("horcrux-handover.service", "horcrux-handover-revert.service", "horcrux-netvm.service", "horcrux-occlumency.service"):
                 H.succeed(f"curl -sf {url}/{f} -o /etc/systemd/system/{f}")
-            H.succeed("systemctl daemon-reload")
+            H.reload_units()
         card = H.succeed(f"for d in /sys/bus/pci/devices/*; do for n in $d/net/*; do [ \"$(cat $n/address 2>/dev/null)\" = {CARD_MAC} ] && basename $d; done; done; true").strip()
         ctx["card"] = card
         m.check("card-found", re.match(r"^[0-9a-f:.]{12}$", card), card)
@@ -250,6 +250,8 @@ def define(args):
             return owner("horcrux-handover status")
 
         m.phase(f"case {case}")
+        if case == "diagcheck":      # only the failure diagnostics are wanted (hx-diag.txt): proves them on this init system
+            raise RuntimeError("diagcheck: collected the diagnostics on purpose")
         if case in ("good", "reboot_kept", "bootoff"):
             start_migrate()
             conf = owner_confirms()
@@ -341,5 +343,5 @@ def define(args):
 
 def card_net(H, init, iface):
     """The card needs no configuration of its own: the installed machine's DHCP client takes every interface that appears (dhcpcd on OpenRC; systemd-networkd gets a rule)."""
-    if init == "systemd" and H.execute("systemctl is-active systemd-networkd")[0] == 0:
+    if init == "systemd" and H.unit_active("systemd-networkd"):
         H.succeed(f"printf '[Match]\\nName={iface}\\n[Network]\\nDHCP=ipv4\\n' > /etc/systemd/network/50-card.network; networkctl reload")
