@@ -1,6 +1,6 @@
 # Horcrux: taking root away from the manager service
 
-Status: family 1 (VM start) is built; family 2 (network) is built for Linux bridges, VLAN links, taps, default route and the Horcrux nftables tables, and not yet for VXLAN, Open vSwitch, CNI, host routes and nft scripts fed through `-f -` (see below); the service switch is **off by default** until every
+Status: family 1 (VM start) is built; family 3 (storage) is built for ZFS (more below as it lands); family 2 (network) is built for Linux bridges, VLAN links, taps, default route and the Horcrux nftables tables, and not yet for VXLAN, Open vSwitch, CNI, host routes and nft scripts fed through `-f -` (see below); the service switch is **off by default** until every
 family is done. Families 3 to 5 are not started. The live count of what is left is `ci/privilege-ratchet.json`.
 
 ## The target
@@ -50,8 +50,7 @@ checks; adding one means adding a variant, its checks, a hostile test and a line
 5. **No root fallback**: what cannot run unprivileged (a Ceph keyring, a 9p share of a host directory, a bridge helper, vhost-net)
    is answered `needs_root` with the reason. The unprivileged API shows the reason; it never retries as root.
 
-Honest limits. The helper does not know which disk belongs to which VM (the database does): a taken-over API can start any VM, with
-any disk below the policy roots, and can create taps on existing bridges. What it cannot do: read or write a host file outside the
+Honest limits. The helper does not read the VM database; it keeps its own owner record per disk (family 3) and a taken-over API can create taps on existing bridges. What it cannot do: read or write a host file outside the
 roots, get a root process, start anything but a policy-listed QEMU, change a running VM's files, touch another running VM's
 resources, or make the helper run a program of its choosing.
 
@@ -61,7 +60,7 @@ resources, or make the helper run a program of its choosing.
 |---|---|---|---|
 | 1 | **VM start** | `vm_launch`, `vm_stop`, `vm_release`, `vm_forget`, `vm_grant`, `vm_grant_via_socket`, `vm_grant_usb`, `tap_create`, `tap_remove_all` | built |
 | 2 | **Network** | `link_*`/`bridge_*` (bridges, ports, VLAN filtering, state, VLAN links), `route_default_set`, `nft` in tables Horcrux owns, `nft_ruleset` (a whole ruleset of a strict shape), `module_load` (a module of the policy's list) | built, with the gaps listed in "Family 2 in detail" |
-| 3 | **Storage** | image create/resize/convert/snapshot/delete below the storage roots, ZFS/LVM/Btrfs verbs on dataset names that match a pool allow list, mounts below `/mnt/horcrux`, NFS/iSCSI/Ceph client attach | not started |
+| 3 | **Storage** | `zfs_volume_create`, `zfs_destroy`, `zfs_snapshot`, `zfs_snapshot_destroy`, `zfs_rollback`, `zfs_clone`, `zfs_volume_resize`, `zfs_set_compression`, `zfs_send_to_file`, `zfs_receive_from_file`, `zpool_scrub`, `zfs_query`, `disk_owner_release`; image, LVM, Btrfs, mount, Ceph and iSCSI verbs follow (see "Family 3 in detail") | ZFS built, rest in progress |
 | 4 | **Services** | start/stop/restart of a fixed list of units, host time and hostname, package-update trigger, kernel module load from a list, firewall of the host itself | not started |
 | 5 | **Containers and NAS** | container runtime calls with the runtime's socket kept root-only (a docker group membership is root), Samba/NFS/targetcli exports on dataset paths | not started |
 
@@ -97,6 +96,40 @@ character class that has no statement separator, `delete rule handle`, `flush ta
 own tables and other products' tables (names not on the list) are refused.
 
 **Not converted yet (still counted by the ratchet as network calls):** VXLAN links, Open vSwitch, CNI, host route handling in `host.rs` other than the default route, other callers that load whole rulesets with `nft -f -` (the inter-domain policy store and its `vhost_vsock` load are converted, see below), macvtap and the rx-filter calls of the VM start path. A whole-ruleset `-f` load is a script, so it goes through one typed operation, `nft_ruleset`, whose script must have a strict top level: only `table F T`, `delete table F T` and `table F T { ... }` blocks (the block ends with a line that is exactly `}`, so `} table x {` is refused), every table on the policy's `nft_tables` list (default `horcrux`, `horcrux_*`, `hx_policy`), no `include`, `$`, backslash, backtick or control character, at most 40 KiB (the frame limit is 64 KiB). The inter-domain policy store (`horcrux-policy`) uses it for check, apply and remove and `list table` for its generation stamp. `module_load` loads only modules of the policy's `modules` list (default `vhost_vsock`, `vhost_net`, `tun`); the API's `vhost_vsock` load uses it. Limit: a ruleset in an allowed table can still be a bad ruleset for that table; the helper bounds *which* tables, not what rules they hold.
+
+### Family 3 in detail (storage)
+
+The rule for everything that destroys or overwrites data: **the helper decides from facts only root can create, never from what the
+API says.** Three checks, in this order, before `zfs destroy`, rollback, resize, overwrite by receive or removal of a snapshot:
+
+1. **Root.** The dataset must lie strictly below an entry of `zfs_roots` in the root-owned policy (`tank/horcrux`, or a pool name for
+   its direct children). The list is empty by default: until the owner writes an entry every ZFS change is refused. A pool itself, the
+   system datasets, another product's datasets and the root entry are never below a root. There is no pool-destroy operation.
+2. **Mark.** The dataset (with `recursive`, everything below it) must carry the helper's own mark, the ZFS user property
+   `horcrux:managed=1` **set locally** (an inherited value does not count: a dataset another tool created below a marked one is not
+   Horcrux's). Only root can set a user property. The helper sets it when it creates a volume, a clone or a receive target;
+   `horcrux-helperd adopt` (run once by the administrator after an upgrade, never reachable by a request) sets it on what older versions
+   created below the roots. A volume the old version made and nobody adopted is refused with the reason, never destroyed.
+3. **In use.** A volume that a running VM holds (the helper's own VM ledger, resolved to the real device), that is mounted or swapped on,
+   or has another block device stacked on it (`/sys/class/block/*/holders`: device-mapper, md, a LUKS mapping) is not destroyed, rolled
+   back or resized; a mounted filesystem dataset is not destroyed.
+
+More: sizes are bytes in a typed range, a volume is only **grown** (shrinking cuts off data), `zfs destroy` never gets `-f`, `-R` or `-p`
+(a dataset with clones outside the request is refused by ZFS), every name argument goes after `--` and names are validating types
+(`ZfsName`, `SnapLabel`, `PoolName`, `ZfsCompression`: no `-` first, no `@`, no `..`, no whitespace). `zfs send` writes into a **new** file
+in a closed directory below the policy's write roots (never an existing file, never a link) and `zfs receive` reads a file below the
+roots; no stream ever crosses the socket. Reads (`zfs_query`) are typed questions about pools and datasets the policy knows.
+
+**Which disk belongs to which VM.** The helper records the owner of a disk in a root-owned file (`<sidecar dir>/.isolation/disk-owners/`,
+keyed by the name the disk has on a QEMU command line): at creation when the creator names the VM (`zfs_volume_create { vm_id }`; the
+volume route takes an optional `vm_id`), otherwise by the first VM that starts on it (policy `disk_owner = "claim"`, the default so
+that an upgraded node keeps working) or never (`disk_owner = "require"`: every read-write disk must have been made for its VM through the
+helper). `vm_launch` refuses a read-write disk recorded for another VM ("made for VM X, not for Y"). `vm_forget` frees the disks of a
+VM that is gone; `disk_owner_release` frees one disk (a detach) and is refused while its owner runs. Honest limit: the API decides which
+VMs exist, and it can delete a VM and then claim its disk. That is the API's job and the helper cannot tell it from an attack without
+taking the VM database into root. What the record closes: a VM starting on another VM's disk by mistake or by a request that is not part
+of a delete, and an unrecorded cross-attach of a running or recorded VM's disk; what it leaves: a taken-over API that first forgets the
+owner. The audit log shows every `vm_forget` and `disk_owner_release`.
 
 ## What stays root at the end, and why
 
@@ -166,8 +199,9 @@ under `supervise-daemon`; every other line of the script is the shipped text.
 
 ## Limits that are still open (stated, not hidden)
 
-* **What the helper cannot know:** which disk belongs to which VM. A taken-over API can start any VM id with any disk below the policy roots,
-  but only below those roots, only as that VM's own account, and never with another running VM's files.
+* **Which disk belongs to which VM:** recorded by the helper at creation or first start (see "Family 3 in detail"). A taken-over API can still
+  start a VM on a disk nobody has claimed yet (`claim` mode), or free a stopped VM's disk by forgetting that VM; it cannot attach a recorded
+  disk of an existing VM to another VM, and never a running VM's files.
 * **Layout:** the policy roots must be closed to the API *and so must their parent directories* for the check to be complete. The lane
   keeps the API's own state in its own directory (`HORCRUX_DATA_DIR=/var/lib/horcrux-data`) and `/var/lib/horcrux` with `vms` below it
   belongs to root. The packaged default keeps the database in `/var/lib/horcrux` as well: until that moves, the switch is for nodes that
