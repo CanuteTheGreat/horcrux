@@ -10,7 +10,7 @@ use crate::paths::{self, Kind, Want};
 use crate::proto::{AbsPath, CloudText, ImageFormat, SnapLabel, VmId};
 use std::path::{Path, PathBuf};
 
-fn qemu_img(ctx: &Ctx) -> Vec<String> {
+pub(crate) fn qemu_img(ctx: &Ctx) -> Vec<String> {
     if !ctx.store.qemu_img.is_empty() {
         return ctx.store.qemu_img.clone();
     }

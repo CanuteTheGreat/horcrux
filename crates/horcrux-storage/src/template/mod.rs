@@ -571,25 +571,14 @@ impl TemplateManager {
         lvm.create_volume("vg0", &request.new_vm_id, template.memory / 1024)
             .await?;
 
-        // Copy data using dd
+        // Copy the data (the helper streams one volume onto the other; no shell, no dd)
         let snapshot_name = format!("template-{}", template.id);
-        let copy_cmd = format!(
-            "dd if=/dev/vg0/{} of=/dev/vg0/{} bs=4M",
-            snapshot_name, request.new_vm_id
-        );
-
-        let output = tokio::process::Command::new("sh")
-            .arg("-c")
-            .arg(&copy_cmd)
-            .output()
-            .await?;
-
-        if !output.status.success() {
-            return Err(horcrux_common::Error::System(format!(
-                "Failed to clone LVM volume: {}",
-                String::from_utf8_lossy(&output.stderr)
-            )));
-        }
+        crate::storage::helper::call(horcrux_helper::proto::Op::LvCopy {
+            vg: crate::storage::helper::vg("vg0")?,
+            src: crate::storage::helper::lv(&snapshot_name)?,
+            dst: crate::storage::helper::lv(&request.new_vm_id)?,
+        })
+        .await?;
 
         Ok(())
     }

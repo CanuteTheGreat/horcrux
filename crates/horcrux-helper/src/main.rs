@@ -1,5 +1,5 @@
 //! horcrux-helperd: the root helper daemon. `horcrux-helperd [--policy FILE]`.
-//! `horcrux-helperd adopt [--policy FILE]` (run by an administrator, never by a request) puts the helper's own mark on every ZFS
+//! `horcrux-helperd adopt [--policy FILE] [--lvm-vg VG]...` (run by an administrator, never by a request) puts the helper's own mark on every ZFS
 //! dataset and volume below the policy's `zfs_roots` that older Horcrux versions created, so the helper may manage them.
 use horcrux_helper::ops::Ctx;
 use horcrux_helper::policy::{Policy, DEFAULT_POLICY_FILE};
@@ -13,9 +13,11 @@ fn main() {
     if adopt {
         args.next();
     }
+    let mut lvm_vgs: Vec<String> = vec![];
     while let Some(a) = args.next() {
         match a.as_str() {
             "--policy" => file = args.next().unwrap_or_default().into(),
+            "--lvm-vg" if adopt => lvm_vgs.push(args.next().unwrap_or_default()),
             other => {
                 eprintln!("horcrux-helperd: unknown argument {other:?}; usage: horcrux-helperd [--policy FILE]");
                 std::process::exit(2);
@@ -40,6 +42,26 @@ fn main() {
     horcrux_isolate::set_sidecar_root(policy.sidecar_dir.clone());
     if adopt {
         let ctx = Ctx::new(policy);
+        for vg in &lvm_vgs {
+            let r = horcrux_helper::proto::VgName::new(vg)
+                .map_err(|e| e.to_string())
+                .and_then(|v| horcrux_helper::ops::lvm::adopt(&ctx, &v).map_err(|e| e.msg));
+            match r {
+                Ok(done) => {
+                    for d in &done {
+                        println!("tagged {vg}/{d}");
+                    }
+                    println!("{} volume(s) of {vg} tagged", done.len());
+                }
+                Err(e) => {
+                    eprintln!("horcrux-helperd adopt: {e}");
+                    std::process::exit(1);
+                }
+            }
+        }
+        if !lvm_vgs.is_empty() && ctx.policy.zfs_roots.is_empty() {
+            return;
+        }
         match horcrux_helper::ops::zfs::adopt(&ctx) {
             Ok(done) => {
                 for d in &done {

@@ -6,8 +6,7 @@
 use super::StoragePool;
 use horcrux_common::Result;
 use serde::{Deserialize, Serialize};
-use tokio::process::Command;
-use tracing::{error, info};
+use tracing::info;
 
 /// LVM storage manager
 pub struct LvmManager {}
@@ -26,25 +25,18 @@ impl LvmManager {
     /// Validate an LVM volume group
     pub async fn validate_pool(&self, pool: &StoragePool) -> Result<()> {
         // Check if LVM volume group exists
-        let output = Command::new("vgs")
-            .arg("--noheadings")
-            .arg("-o")
-            .arg("vg_name")
-            .arg(&pool.path)
-            .output()
-            .await
-            .map_err(|e| {
-                horcrux_common::Error::System(format!("Failed to check LVM volume group: {}", e))
-            })?;
-
-        if !output.status.success() {
-            return Err(horcrux_common::Error::InvalidConfig(format!(
+        match super::helper::lvm_query(horcrux_helper::proto::LvmWhat::VgCapacity {
+            vg: super::helper::vg(&pool.path)?,
+        })
+        .await
+        {
+            Ok(_) => Ok(()),
+            Err(e @ horcrux_common::Error::NodeLacks { .. }) => Err(e),
+            Err(_) => Err(horcrux_common::Error::InvalidConfig(format!(
                 "LVM volume group {} does not exist",
                 pool.path
-            )));
+            ))),
         }
-
-        Ok(())
     }
 
     /// Create an LVM logical volume
@@ -59,28 +51,13 @@ impl LvmManager {
             "Creating LVM volume: {}/{} ({}GB)",
             vg_name, volume_name, size_gb
         );
-
-        let output = Command::new("lvcreate")
-            .arg("-L")
-            .arg(format!("{}G", size_gb))
-            .arg("-n")
-            .arg(volume_name)
-            .arg(vg_name)
-            .output()
-            .await
-            .map_err(|e| {
-                horcrux_common::Error::System(format!("Failed to create LVM volume: {}", e))
-            })?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            error!("Failed to create LVM volume: {}", stderr);
-            return Err(horcrux_common::Error::System(format!(
-                "Failed to create LVM volume: {}",
-                stderr
-            )));
-        }
-
+        super::helper::call(horcrux_helper::proto::Op::LvCreate {
+            vg: super::helper::vg(vg_name)?,
+            lv: super::helper::lv(volume_name)?,
+            size_bytes: size_gb.saturating_mul(1 << 30),
+            vm_id: None,
+        })
+        .await?;
         Ok(format!("/dev/{}/{}", vg_name, volume_name))
     }
 
@@ -131,26 +108,12 @@ impl LvmManager {
     pub async fn delete_volume(&self, vg_name: &str, volume_name: &str) -> Result<()> {
         super::check_names(&[volume_name])?;
         info!("Deleting LVM volume: {}/{}", vg_name, volume_name);
-
-        let output = Command::new("lvremove")
-            .arg("-f")
-            .arg(format!("{}/{}", vg_name, volume_name))
-            .output()
-            .await
-            .map_err(|e| {
-                horcrux_common::Error::System(format!("Failed to delete LVM volume: {}", e))
-            })?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            error!("Failed to delete LVM volume: {}", stderr);
-            return Err(horcrux_common::Error::System(format!(
-                "Failed to delete LVM volume: {}",
-                stderr
-            )));
-        }
-
-        Ok(())
+        super::helper::call(horcrux_helper::proto::Op::LvRemove {
+            vg: super::helper::vg(vg_name)?,
+            lv: super::helper::lv(volume_name)?,
+        })
+        .await
+        .map(|_| ())
     }
 
     /// Create an LVM snapshot (supports thick-provisioned)
@@ -168,32 +131,15 @@ impl LvmManager {
             "Creating LVM snapshot: {}/{} -> {}",
             vg_name, volume_name, snapshot_name
         );
-
-        // Create snapshot with same size as origin for thick-provisioned
-        // This allows snapshots on FC/iSCSI SAN environments
-        let output = Command::new("lvcreate")
-            .arg("-s")
-            .arg("-n")
-            .arg(snapshot_name)
-            .arg(format!("{}/{}", vg_name, volume_name))
-            .arg("-L") // Thick provision snapshot
-            .arg("10G") // Default snapshot size, can be customized
-            .output()
-            .await
-            .map_err(|e| {
-                horcrux_common::Error::System(format!("Failed to create LVM snapshot: {}", e))
-            })?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            error!("Failed to create LVM snapshot: {}", stderr);
-            return Err(horcrux_common::Error::System(format!(
-                "Failed to create LVM snapshot: {}",
-                stderr
-            )));
-        }
-
-        Ok(())
+        // thick-provisioned snapshot of a default 10 GiB (works on FC/iSCSI SAN volume groups)
+        super::helper::call(horcrux_helper::proto::Op::LvSnapshot {
+            vg: super::helper::vg(vg_name)?,
+            origin: super::helper::lv(volume_name)?,
+            name: super::helper::lv(snapshot_name)?,
+            size_bytes: 10 << 30,
+        })
+        .await
+        .map(|_| ())
     }
 
     /// Create snapshot with custom size (thick-provisioned)
@@ -209,65 +155,35 @@ impl LvmManager {
             "Creating LVM snapshot: {}/{} -> {} ({}GB)",
             vg_name, volume_name, snapshot_name, size_gb
         );
-
-        let output = Command::new("lvcreate")
-            .arg("-s")
-            .arg("-n")
-            .arg(snapshot_name)
-            .arg(format!("{}/{}", vg_name, volume_name))
-            .arg("-L")
-            .arg(format!("{}G", size_gb))
-            .output()
-            .await
-            .map_err(|e| {
-                horcrux_common::Error::System(format!("Failed to create LVM snapshot: {}", e))
-            })?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            error!("Failed to create LVM snapshot: {}", stderr);
-            return Err(horcrux_common::Error::System(format!(
-                "Failed to create LVM snapshot: {}",
-                stderr
-            )));
-        }
-
-        Ok(())
+        super::helper::call(horcrux_helper::proto::Op::LvSnapshot {
+            vg: super::helper::vg(vg_name)?,
+            origin: super::helper::lv(volume_name)?,
+            name: super::helper::lv(snapshot_name)?,
+            size_bytes: size_gb.saturating_mul(1 << 30),
+        })
+        .await
+        .map(|_| ())
     }
 
     /// List snapshots for a volume (volume chains)
     pub async fn list_snapshots(&self, vg_name: &str, volume_name: &str) -> Result<Vec<String>> {
         super::check_names(&[volume_name])?;
-        let output = Command::new("lvs")
-            .arg("--noheadings")
-            .arg("-o")
-            .arg("lv_name,origin")
-            .arg(vg_name)
-            .output()
-            .await
-            .map_err(|e| {
-                horcrux_common::Error::System(format!("Failed to list LVM snapshots: {}", e))
-            })?;
-
-        if !output.status.success() {
-            return Err(horcrux_common::Error::System(
-                "Failed to list LVM snapshots".to_string(),
-            ));
-        }
-
-        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stdout = super::helper::lvm_query(horcrux_helper::proto::LvmWhat::Lvs {
+            vg: super::helper::vg(vg_name)?,
+        })
+        .await?;
+        // `name|size|origin`
         let snapshots: Vec<String> = stdout
             .lines()
             .filter_map(|line| {
-                let parts: Vec<&str> = line.split_whitespace().collect();
-                if parts.len() == 2 && parts[1] == volume_name {
-                    Some(parts[0].to_string())
+                let f: Vec<&str> = line.trim().split('|').collect();
+                if f.len() == 3 && f[2] == volume_name {
+                    Some(f[0].to_string())
                 } else {
                     None
                 }
             })
             .collect();
-
         Ok(snapshots)
     }
 
@@ -295,26 +211,12 @@ impl LvmManager {
     ) -> Result<()> {
         super::check_names(&[_volume_name, snapshot_name])?;
         info!("Restoring LVM snapshot: {}/{}", vg_name, snapshot_name);
-
-        let output = Command::new("lvconvert")
-            .arg("--merge")
-            .arg(format!("{}/{}", vg_name, snapshot_name))
-            .output()
-            .await
-            .map_err(|e| {
-                horcrux_common::Error::System(format!("Failed to restore LVM snapshot: {}", e))
-            })?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            error!("Failed to restore LVM snapshot: {}", stderr);
-            return Err(horcrux_common::Error::System(format!(
-                "Failed to restore LVM snapshot: {}",
-                stderr
-            )));
-        }
-
-        Ok(())
+        super::helper::call(horcrux_helper::proto::Op::LvMerge {
+            vg: super::helper::vg(vg_name)?,
+            snap: super::helper::lv(snapshot_name)?,
+        })
+        .await
+        .map(|_| ())
     }
 
     // ------------------------------------------------ snapshots as volume chain
@@ -334,18 +236,14 @@ impl LvmManager {
         volume: &str,
         t: std::time::Duration,
     ) -> Result<Vec<String>> {
-        let r = crate::san::iscsi::run("lvs", &["--noheadings", "-o", "lv_name", vg], t)
-            .await
-            .map_err(horcrux_common::Error::System)?;
-        if !r.ok {
-            return Err(horcrux_common::Error::System(format!(
-                "lvs {vg}: {}",
-                r.stderr.trim()
-            )));
-        }
-        Ok(r.stdout
+        let text = super::helper::lvm_query(horcrux_helper::proto::LvmWhat::Lvs {
+            vg: super::helper::vg(vg)?,
+        })
+        .await?;
+        let _ = t;
+        Ok(text
             .lines()
-            .map(str::trim)
+            .filter_map(|l| l.trim().split('|').next())
             .filter(|l| {
                 *l == volume
                     || *l == super::lvm_chain::tmp_lv(volume)
@@ -421,22 +319,12 @@ impl LvmManager {
     /// of `need` bytes: a thick volume chain needs a full-size LV per
     /// snapshot.
     async fn chain_need_space(&self, vg: &str, need: u64, t: std::time::Duration) -> Result<()> {
-        let r = crate::san::iscsi::run(
-            "vgs",
-            &[
-                "--noheadings",
-                "--units",
-                "b",
-                "--nosuffix",
-                "-o",
-                "vg_free",
-                vg,
-            ],
-            t,
-        )
-        .await
-        .map_err(horcrux_common::Error::System)?;
-        match super::lvm_chain::parse_vg_free(&r.stdout) {
+        let text = super::helper::lvm_query(horcrux_helper::proto::LvmWhat::VgCapacity {
+            vg: super::helper::vg(vg)?,
+        })
+        .await?;
+        let _ = t;
+        match super::lvm_chain::parse_vg_capacity_free(&text) {
             Some(free) if free < need => Err(horcrux_common::Error::InvalidConfig(format!(
                 "volume group {vg} has {} MiB free; this volume chain needs {} MiB for the new \
                  overlay (a snapshot on thick LVM takes the volume's full size): free space or \

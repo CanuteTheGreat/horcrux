@@ -490,6 +490,48 @@ pub enum GlusterWhat {
     Info { volume: MountShare },
 }
 
+checked_string!(
+    /// An LVM volume group name: letters, digits, `_`, `+`, `.`, `-`, not starting with `-` or `.`; at most 128.
+    VgName,
+    |s| lvm_name_ok(s),
+    "an LVM volume group name"
+);
+checked_string!(
+    /// An LVM logical volume name (same rules; a hidden `[...]` LV never matches).
+    LvName,
+    |s| lvm_name_ok(s),
+    "an LVM logical volume name"
+);
+
+fn lvm_name_ok(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 128
+        && !s.starts_with(['-', '.'])
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '+' | '.' | '-'))
+}
+
+/// How a logical volume is made available on this node.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LvmActivation {
+    Off,
+    Plain,
+    Exclusive,
+}
+
+/// A read-only LVM question; the answer is the tool's text, bounded.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", tag = "what", deny_unknown_fields)]
+pub enum LvmWhat {
+    /// `vg_size,vg_free` in bytes
+    VgCapacity { vg: VgName },
+    /// `lv_name,lv_size,origin` of every LV of the group
+    Lvs { vg: VgName },
+    /// `qemu-img info --backing-chain` of one LV
+    Chain { vg: VgName, lv: LvName },
+}
+
 /// Disk image formats the helper creates and resizes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -1186,6 +1228,71 @@ pub enum Op {
         server: MountHost,
         what: GlusterWhat,
     },
+    /// A new logical volume, tagged as Horcrux's. The helper only changes volumes that carry its tag, in groups the policy lists.
+    LvCreate {
+        vg: VgName,
+        lv: LvName,
+        size_bytes: u64,
+        vm_id: Option<VmId>,
+    },
+    LvRemove {
+        vg: VgName,
+        lv: LvName,
+    },
+    LvRename {
+        vg: VgName,
+        from: LvName,
+        to: LvName,
+    },
+    /// A copy-on-write snapshot LV of `origin`.
+    LvSnapshot {
+        vg: VgName,
+        origin: LvName,
+        name: LvName,
+        size_bytes: u64,
+    },
+    /// Merge a snapshot LV back into its origin.
+    LvMerge {
+        vg: VgName,
+        snap: LvName,
+    },
+    /// Grow only.
+    LvExtend {
+        vg: VgName,
+        lv: LvName,
+        size_bytes: u64,
+    },
+    LvActivate {
+        vg: VgName,
+        lv: LvName,
+        mode: LvmActivation,
+    },
+    /// A qcow2 image written onto an LV, optionally on top of another LV of the group.
+    LvImage {
+        vg: VgName,
+        lv: LvName,
+        virtual_bytes: u64,
+        backing: Option<LvName>,
+    },
+    /// Rebase an LV's qcow2 onto `parent` (none = flatten).
+    LvRebase {
+        vg: VgName,
+        lv: LvName,
+        parent: Option<LvName>,
+    },
+    /// Copy the content of one LV onto another (the destination is the helper's).
+    LvCopy {
+        vg: VgName,
+        src: LvName,
+        dst: LvName,
+    },
+    LvmQuery {
+        query: LvmWhat,
+    },
+    /// `qemu-img measure`: the size a fully allocated qcow2 of this virtual size takes.
+    ImageMeasure {
+        size_bytes: u64,
+    },
     /// A qcow2 internal snapshot of an image: take it, or go back to it.
     ImageSnapshot {
         path: AbsPath,
@@ -1244,6 +1351,18 @@ impl Op {
             Op::ShowMount { .. } => "show_mount",
             Op::GlusterQuery { .. } => "gluster_query",
             Op::ImageSnapshot { .. } => "image_snapshot",
+            Op::LvCreate { .. } => "lv_create",
+            Op::LvRemove { .. } => "lv_remove",
+            Op::LvRename { .. } => "lv_rename",
+            Op::LvSnapshot { .. } => "lv_snapshot",
+            Op::LvMerge { .. } => "lv_merge",
+            Op::LvExtend { .. } => "lv_extend",
+            Op::LvActivate { .. } => "lv_activate",
+            Op::LvImage { .. } => "lv_image",
+            Op::LvRebase { .. } => "lv_rebase",
+            Op::LvCopy { .. } => "lv_copy",
+            Op::LvmQuery { .. } => "lvm_query",
+            Op::ImageMeasure { .. } => "image_measure",
         }
     }
     /// The thing this operation changes, for serialising operations on one object (a VM, or a ZFS dataset).
@@ -1268,6 +1387,18 @@ impl Op {
             Op::ZfsClone { target, .. }
             | Op::ZfsCopy { target, .. }
             | Op::ZfsReceiveFromFile { target, .. } => Some(format!("zfs:{}", target.as_str())),
+            Op::LvCreate { vg, lv, .. }
+            | Op::LvRemove { vg, lv }
+            | Op::LvExtend { vg, lv, .. }
+            | Op::LvActivate { vg, lv, .. }
+            | Op::LvImage { vg, lv, .. }
+            | Op::LvRebase { vg, lv, .. } => Some(format!("lv:{}/{}", vg.as_str(), lv.as_str())),
+            Op::LvRename { vg, from, .. } => Some(format!("lv:{}/{}", vg.as_str(), from.as_str())),
+            Op::LvSnapshot { vg, origin, .. } => {
+                Some(format!("lv:{}/{}", vg.as_str(), origin.as_str()))
+            }
+            Op::LvMerge { vg, snap } => Some(format!("lv:{}/{}", vg.as_str(), snap.as_str())),
+            Op::LvCopy { vg, dst, .. } => Some(format!("lv:{}/{}", vg.as_str(), dst.as_str())),
             Op::Mount { target, .. } | Op::Umount { target } => {
                 Some(format!("mount:{}", target.as_str()))
             }
@@ -1312,6 +1443,18 @@ impl Op {
             | Op::ZpoolScrub { .. }
             | Op::ZfsQuery { .. }
             | Op::ShowMount { .. }
+            | Op::LvRemove { .. }
+            | Op::LvRename { .. }
+            | Op::LvSnapshot { .. }
+            | Op::LvMerge { .. }
+            | Op::LvExtend { .. }
+            | Op::LvActivate { .. }
+            | Op::LvImage { .. }
+            | Op::LvRebase { .. }
+            | Op::LvCopy { .. }
+            | Op::LvmQuery { .. }
+            | Op::ImageMeasure { .. }
+            | Op::LvCreate { .. }
             | Op::GlusterQuery { .. }
             | Op::ImageSnapshot { .. }
             | Op::Mount { .. }
@@ -1382,6 +1525,23 @@ fn bound(r: Request) -> Result<Request, ProtoError> {
         Op::ImageCreate { size_bytes, .. } | Op::ImageResize { size_bytes, .. }
             if *size_bytes < 512 || *size_bytes > 1 << 60 || size_bytes % 512 != 0 =>
         {
+            return Err(ProtoError::Refused(
+                "image size must be a multiple of 512 bytes, at most 1 EiB".into(),
+            ));
+        }
+        Op::LvCreate { size_bytes, .. }
+        | Op::LvSnapshot { size_bytes, .. }
+        | Op::LvExtend { size_bytes, .. }
+            if *size_bytes < 1 << 20 || *size_bytes > 1 << 60 || size_bytes % 512 != 0 =>
+        {
+            return Err(ProtoError::Refused(
+                "volume size must be a multiple of 512 bytes, between 1 MiB and 1 EiB".into(),
+            ));
+        }
+        Op::LvImage { virtual_bytes, .. }
+        | Op::ImageMeasure {
+            size_bytes: virtual_bytes,
+        } if *virtual_bytes < 512 || *virtual_bytes > 1 << 60 || virtual_bytes % 512 != 0 => {
             return Err(ProtoError::Refused(
                 "image size must be a multiple of 512 bytes, at most 1 EiB".into(),
             ));

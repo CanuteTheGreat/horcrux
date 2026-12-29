@@ -2,6 +2,7 @@
 //! reply, never a panic. The same code runs in the daemon (checks on, caller by socket credentials) and in-process in a root API
 //! (`Ctx::direct`, checks off: today's behaviour, same code path).
 pub mod image;
+pub mod lvm;
 pub mod mounts;
 pub mod net;
 pub mod own;
@@ -219,6 +220,33 @@ pub fn execute(ctx: &Ctx, req: Request) -> Reply {
         Op::Umount { target } => mounts::umount(ctx, target),
         Op::ShowMount { server } => mounts::show_mount(ctx, server),
         Op::GlusterQuery { server, what } => mounts::gluster_query(ctx, server, what),
+        Op::LvCreate {
+            vg,
+            lv,
+            size_bytes,
+            vm_id,
+        } => lvm::create(ctx, vg, lv, *size_bytes, vm_id.as_ref()),
+        Op::LvRemove { vg, lv } => lvm::remove(ctx, vg, lv),
+        Op::LvRename { vg, from, to } => lvm::rename(ctx, vg, from, to),
+        Op::LvSnapshot {
+            vg,
+            origin,
+            name,
+            size_bytes,
+        } => lvm::snapshot(ctx, vg, origin, name, *size_bytes),
+        Op::LvMerge { vg, snap } => lvm::merge(ctx, vg, snap),
+        Op::LvExtend { vg, lv, size_bytes } => lvm::extend(ctx, vg, lv, *size_bytes),
+        Op::LvActivate { vg, lv, mode } => lvm::activate(ctx, vg, lv, *mode),
+        Op::LvImage {
+            vg,
+            lv,
+            virtual_bytes,
+            backing,
+        } => lvm::image(ctx, vg, lv, *virtual_bytes, backing.as_ref()),
+        Op::LvRebase { vg, lv, parent } => lvm::rebase(ctx, vg, lv, parent.as_ref()),
+        Op::LvCopy { vg, src, dst } => lvm::copy(ctx, vg, src, dst),
+        Op::LvmQuery { query } => lvm::query(ctx, query),
+        Op::ImageMeasure { size_bytes } => lvm::measure(ctx, *size_bytes),
         Op::ImageSnapshot { path, snap, apply } => image::snapshot(ctx, path, snap, *apply),
     };
     match r {

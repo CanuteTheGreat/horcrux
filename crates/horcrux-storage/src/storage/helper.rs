@@ -3,8 +3,8 @@
 use horcrux_common::{Error, Result};
 use horcrux_helper::client::{backend, HelperError};
 use horcrux_helper::proto::{
-    AbsPath, Code, GlusterWhat, ImageFormat, MountHost, MountShare, MountSpec, Op, ProtoError,
-    SnapLabel, ZfsName, ZfsQuery,
+    AbsPath, Code, GlusterWhat, ImageFormat, LvName, LvmActivation, LvmWhat, MountHost, MountShare,
+    MountSpec, Op, ProtoError, SnapLabel, VgName, ZfsName, ZfsQuery,
 };
 
 pub(crate) fn map_err(e: HelperError) -> Error {
@@ -170,4 +170,32 @@ pub(crate) fn test_mount_dir(kind: &str) -> String {
         kind,
         uuid::Uuid::new_v4()
     )
+}
+
+pub(crate) fn vg(s: &str) -> Result<VgName> {
+    VgName::new(s).map_err(bad)
+}
+
+pub(crate) fn lv(s: &str) -> Result<LvName> {
+    LvName::new(s).map_err(bad)
+}
+
+pub(crate) async fn lvm_query(q: LvmWhat) -> Result<String> {
+    let v = call(Op::LvmQuery { query: q }).await?;
+    Ok(v["text"].as_str().unwrap_or_default().to_string())
+}
+
+pub(crate) fn lvm_query_blocking(q: LvmWhat) -> Result<String> {
+    let v = blocking(Op::LvmQuery { query: q })?;
+    Ok(v["text"].as_str().unwrap_or_default().to_string())
+}
+
+pub(crate) async fn lv_activate(vgn: &str, lvn: &str, mode: LvmActivation) -> Result<()> {
+    call(Op::LvActivate {
+        vg: vg(vgn)?,
+        lv: lv(lvn)?,
+        mode,
+    })
+    .await
+    .map(|_| ())
 }

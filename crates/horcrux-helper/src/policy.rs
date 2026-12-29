@@ -55,6 +55,11 @@ pub struct PolicyFile {
     /// Directories network file systems may be mounted below (one new directory per mount, made by the helper).
     #[serde(default = "d_mount_roots")]
     pub mount_roots: Vec<PathBuf>,
+    /// LVM volume groups Horcrux may create logical volumes in (names). Empty by default: every LVM change is refused. The helper
+    /// only changes, snapshots, merges or removes a logical volume that carries its own tag `horcrux` (set at creation, or by
+    /// `horcrux-helperd adopt --lvm-vg VG` for volumes older versions made) in one of these groups.
+    #[serde(default)]
+    pub lvm_vgs: Vec<String>,
     /// Servers (host names or addresses, exact) NFS, CIFS and GlusterFS may be mounted from; `*` = any. Empty by default: no mount.
     #[serde(default)]
     pub mount_servers: Vec<String>,
@@ -152,6 +157,7 @@ pub struct Policy {
     pub disk_owner: DiskOwnerMode,
     pub mount_roots: Vec<PathBuf>,
     pub mount_servers: Vec<String>,
+    pub lvm_vgs: Vec<String>,
     /// uids that may connect (the API account, and root).
     pub callers: Vec<u32>,
     /// uid and gid sockets and logs handed to the API belong to.
@@ -207,6 +213,13 @@ impl Policy {
                 )));
             }
         }
+        for v in &p.lvm_vgs {
+            if crate::proto::VgName::new(v).is_err() {
+                return Err(PolicyError(format!(
+                    "lvm_vgs: {v:?} is not a volume group name"
+                )));
+            }
+        }
         // a root-owned allow list that names a missing directory is a typo, not a reason to start without it
         for r in p
             .rw_roots
@@ -244,6 +257,7 @@ impl Policy {
             disk_owner: f.disk_owner,
             mount_roots: f.mount_roots,
             mount_servers: f.mount_servers,
+            lvm_vgs: f.lvm_vgs,
             callers: vec![0],
             api: None,
             untrusted: vec![],

@@ -214,6 +214,12 @@ pub fn parse_vg_free(text: &str) -> Option<u64> {
     text.lines().find_map(|l| l.trim().parse::<u64>().ok())
 }
 
+/// `vgs -o vg_size,vg_free --units b --nosuffix` output -> the free bytes (second number).
+pub fn parse_vg_capacity_free(text: &str) -> Option<u64> {
+    text.lines()
+        .find_map(|l| l.split_whitespace().nth(1)?.parse::<u64>().ok())
+}
+
 /// Delete snapshot `chain[idx]` (chain oldest first, without the current
 /// LV): rebase its child onto its parent. Returns the rebase command; the
 /// caller removes the snapshot LV after it succeeded.
@@ -281,18 +287,124 @@ pub struct ChainView {
 
 // ---------------------------------------------------------------- executor
 
-async fn run(cmd: &Cmd, t: Duration) -> Result<String, String> {
-    let r = crate::san::iscsi::run(
-        &cmd[0],
-        &cmd[1..].iter().map(String::as_str).collect::<Vec<_>>(),
-        t,
-    )
-    .await?;
-    if r.ok {
-        Ok(r.stdout)
-    } else {
-        Err(format!("{}: {}", cmd.join(" "), r.stderr.trim()))
+/// The typed helper operation a planned command stands for. Only the shapes the planners above produce are accepted: anything
+/// else is an error here, never a command line.
+fn to_op(cmd: &Cmd) -> Result<horcrux_helper::proto::Op, String> {
+    use horcrux_helper::proto::{LvName, LvmActivation, LvmWhat, Op, VgName};
+    let bad = |e: horcrux_helper::proto::ProtoError| e.to_string();
+    let vg = |s: &str| VgName::new(s).map_err(bad);
+    let lv = |s: &str| LvName::new(s).map_err(bad);
+    // `/dev/<vg>/<lv>` -> (vg, lv)
+    let devsplit = |p: &str| -> Result<(String, String), String> {
+        let rest = p
+            .strip_prefix("/dev/")
+            .ok_or_else(|| format!("not a volume path: {p}"))?;
+        let (v, l) = rest
+            .split_once('/')
+            .ok_or_else(|| format!("not a volume path: {p}"))?;
+        Ok((v.to_string(), l.to_string()))
+    };
+    let a: Vec<&str> = cmd.iter().map(String::as_str).collect();
+    match a.as_slice() {
+        ["lvcreate", "-y", "-W", "y", "-L", size, "-n", name, v] => Ok(Op::LvCreate {
+            vg: vg(v)?,
+            lv: lv(name)?,
+            size_bytes: size
+                .strip_suffix('b')
+                .and_then(|n| n.parse().ok())
+                .ok_or_else(|| format!("bad size {size}"))?,
+            vm_id: None,
+        }),
+        ["lvremove", "-y", target] => {
+            let (v, l) = target.split_once('/').ok_or("bad volume")?;
+            Ok(Op::LvRemove {
+                vg: vg(v)?,
+                lv: lv(l)?,
+            })
+        }
+        ["lvrename", v, from, to] => Ok(Op::LvRename {
+            vg: vg(v)?,
+            from: lv(from)?,
+            to: lv(to)?,
+        }),
+        ["lvchange", "-ay", target] => {
+            let (v, l) = target.split_once('/').ok_or("bad volume")?;
+            Ok(Op::LvActivate {
+                vg: vg(v)?,
+                lv: lv(l)?,
+                mode: LvmActivation::Plain,
+            })
+        }
+        ["qemu-img", "create", "-q", "-f", "qcow2", path, size] => {
+            let (v, l) = devsplit(path)?;
+            Ok(Op::LvImage {
+                vg: vg(&v)?,
+                lv: lv(&l)?,
+                virtual_bytes: size.parse().map_err(|_| format!("bad size {size}"))?,
+                backing: None,
+            })
+        }
+        ["qemu-img", "create", "-q", "-f", "qcow2", "-b", back, "-F", "qcow2", path, size] => {
+            let (v, l) = devsplit(path)?;
+            let (bv, bl) = devsplit(back)?;
+            if bv != v {
+                return Err("backing volume is in another group".into());
+            }
+            Ok(Op::LvImage {
+                vg: vg(&v)?,
+                lv: lv(&l)?,
+                virtual_bytes: size.parse().map_err(|_| format!("bad size {size}"))?,
+                backing: Some(lv(&bl)?),
+            })
+        }
+        ["qemu-img", "rebase", "-f", "qcow2", "-b", parent, rest @ ..] => {
+            let (path, with_parent) = match rest {
+                ["-F", "qcow2", p] => (*p, true),
+                [p] => (*p, false),
+                _ => return Err("unexpected rebase shape".into()),
+            };
+            let (v, l) = devsplit(path)?;
+            let parent = if with_parent {
+                let (pv, pl) = devsplit(parent)?;
+                if pv != v {
+                    return Err("parent volume is in another group".into());
+                }
+                Some(lv(&pl)?)
+            } else if parent.is_empty() {
+                None
+            } else {
+                return Err("unexpected rebase shape".into());
+            };
+            Ok(Op::LvRebase {
+                vg: vg(&v)?,
+                lv: lv(&l)?,
+                parent,
+            })
+        }
+        ["qemu-img", "measure", "--output=json", "-O", "qcow2", "--size", size] => {
+            Ok(Op::ImageMeasure {
+                size_bytes: size.parse().map_err(|_| format!("bad size {size}"))?,
+            })
+        }
+        ["qemu-img", "info", "-U", "--backing-chain", "--output=json", path] => {
+            let (v, l) = devsplit(path)?;
+            Ok(Op::LvmQuery {
+                query: LvmWhat::Chain {
+                    vg: vg(&v)?,
+                    lv: lv(&l)?,
+                },
+            })
+        }
+        _ => Err(format!("not a volume-chain step: {}", cmd.join(" "))),
     }
+}
+
+async fn run(cmd: &Cmd, _t: Duration) -> Result<String, String> {
+    let op = to_op(cmd)?;
+    let v = crate::storage::helper::call(op)
+        .await
+        .map_err(|e| format!("{}: {e}", cmd.join(" ")))?;
+    Ok(v["text"].as_str().unwrap_or_default().to_string())
 }
 
 pub async fn run_all(cmds: &[Cmd], t: Duration) -> Result<(), String> {

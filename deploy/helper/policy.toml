@@ -27,3 +27,8 @@ api_user = "horcrux"
 # and closed to the API account (an export with no_root_squash), like every other write root.
 # mount_servers = ["nas.example.org"]
 # mount_roots   = ["/var/lib/horcrux/mnt"]
+
+# LVM: volume groups Horcrux may create, snapshot, merge and remove logical volumes in. Empty = every LVM change is refused. Only
+# volumes with the helper's tag `horcrux` are ever changed; tag volumes older versions made with
+# `horcrux-helperd adopt --lvm-vg VG`.
+# lvm_vgs = ["vg0"]

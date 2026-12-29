@@ -21,6 +21,10 @@ pub struct StorageEnv {
     pub umount_tool: Vec<String>,
     pub showmount_tool: Vec<String>,
     pub gluster_tool: Vec<String>,
+    /// empty = `lvs`, `lvcreate`, ... from `$PATH`; tests give a stand-in script that takes the verb as its first argument
+    pub lvm_prefix: Vec<String>,
+    /// `/dev`
+    pub dev_root: PathBuf,
     pub proc_mounts: PathBuf,
     pub proc_swaps: PathBuf,
     /// `/sys/class/block`
@@ -40,6 +44,8 @@ impl StorageEnv {
             umount_tool: vec![],
             showmount_tool: vec![],
             gluster_tool: vec![],
+            lvm_prefix: vec![],
+            dev_root: "/dev".into(),
             proc_mounts: "/proc/mounts".into(),
             proc_swaps: "/proc/swaps".into(),
             sys_block: "/sys/class/block".into(),

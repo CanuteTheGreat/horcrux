@@ -211,25 +211,11 @@ pub fn parse_ceph_df(json: &str, pool: &str) -> Option<(u64, u64)> {
 /// fails and the pool reported 0 GB (every `lvcreate` was then refused by the
 /// space check, shared VGs on a SAN LUN included).
 pub fn lvm_capacity_gb(vg: &str) -> Option<(u64, u64)> {
-    // HORCRUX_VGS_BIN lets tests (and unusual installs) point at another vgs binary.
-    let bin = std::env::var_os("HORCRUX_VGS_BIN").unwrap_or_else(|| "vgs".into());
-    let out = std::process::Command::new(bin)
-        .args([
-            "--noheadings",
-            "--units",
-            "b",
-            "--nosuffix",
-            "-o",
-            "vg_size,vg_free",
-            "--",
-        ])
-        .arg(vg)
-        .output()
-        .ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    parse_vgs_capacity(&String::from_utf8_lossy(&out.stdout))
+    let text = helper::lvm_query_blocking(horcrux_helper::proto::LvmWhat::VgCapacity {
+        vg: helper::vg(vg).ok()?,
+    })
+    .ok()?;
+    parse_vgs_capacity(&text)
 }
 
 /// Parse one `vgs --units b --nosuffix -o vg_size,vg_free` line into (total, available) GB.
@@ -1108,20 +1094,9 @@ impl StorageManager {
                 out.extend(parse_zfs_volumes(&text));
             }
             StorageType::Lvm => {
-                let text = run_tool(
-                    "lvs",
-                    &[
-                        "--noheadings",
-                        "--units",
-                        "b",
-                        "--nosuffix",
-                        "--separator",
-                        "|",
-                        "-o",
-                        "lv_name,lv_size",
-                        &pool.path,
-                    ],
-                )
+                let text = helper::lvm_query(horcrux_helper::proto::LvmWhat::Lvs {
+                    vg: helper::vg(&pool.path)?,
+                })
                 .await?;
                 out.extend(lvm_pool_volumes(
                     &text,
@@ -1279,9 +1254,13 @@ impl StorageManager {
                     .resize_volume(&pool.path, volume_name, new_size_gb)
                     .await
             }
-            StorageType::Lvm => run_tool("lvextend", &["-L", &size_arg, &target])
-                .await
-                .map(|_| ()),
+            StorageType::Lvm => helper::call(horcrux_helper::proto::Op::LvExtend {
+                vg: helper::vg(&pool.path)?,
+                lv: helper::lv(volume_name)?,
+                size_bytes: new_size_gb.saturating_mul(gb),
+            })
+            .await
+            .map(|_| ()),
             StorageType::Ceph => {
                 // rbd refuses a shrink without --allow-shrink, but with a 500:
                 // say so up front as a bad request.
