@@ -1,6 +1,3 @@
 # Packages a plain update of a published image may still compile. Format: <cat/pkg> | <reason> | <date added YYYY-MM-DD>
 # An entry older than 90 days fails scripts/plain-update-check.py until someone renews or removes it.
-sys-fs/zfs | image make.conf --usepkg-exclude=sys-fs/zfs: zfs always built on the machine against its own kernel (policy after the 2026-12-18 kernel-bin/source-kernel mismatch). A lane binary with matching USE exists for the dist-kernel versions; dropping the exclude is the owner's decision | 2026-12-27
-sys-fs/zfs-kmod | same policy as sys-fs/zfs | 2026-12-27
-x11-wm/mutter | image make.conf --usepkg-exclude (built against the machine's gnome) | 2026-12-27
 x11-drivers/nvidia-drivers | image make.conf --usepkg-exclude (kernel module) | 2026-12-27

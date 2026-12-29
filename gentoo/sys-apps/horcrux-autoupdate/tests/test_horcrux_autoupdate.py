@@ -1309,6 +1309,17 @@ class ConfigFirstTests(unittest.TestCase):
             self.assertIn(p, argv)
         self.assertNotIn("@world", argv)
 
+    def test_runs_the_kernel_binpkg_policy_after_the_config_packages(self):
+        calls = []
+        old = self.m.KERNEL_POLICY
+        self.m.KERNEL_POLICY = "/bin/true"
+        try:
+            r = self.m.config_first(dict(self.m.DEFAULTS), None, lambda argv, log, **k: (calls.append(argv) or (0, [])))
+        finally:
+            self.m.KERNEL_POLICY = old
+        self.assertEqual(calls[-1], ["/bin/true"])
+        self.assertIn("kernel-binpkg-policy ok", r)
+
     def test_failure_is_reported_not_raised(self):
         r = self.m.config_first(dict(self.m.DEFAULTS), None, lambda argv, log, **k: (1, ["boom"]))
         self.assertTrue(r.startswith("rc=1"))
