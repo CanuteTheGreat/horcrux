@@ -59,7 +59,7 @@ resources, or make the helper run a program of its choosing.
 | # | family | operations (typed) | status |
 |---|---|---|---|
 | 1 | **VM start** | `vm_launch`, `vm_stop`, `vm_release`, `vm_forget`, `vm_grant`, `vm_grant_via_socket`, `vm_grant_usb`, `tap_create`, `tap_remove_all` | built |
-| 2 | **Network** | `link_*`/`bridge_*` (bridges, ports, VLAN filtering, state, VLAN links), `route_default_set`, `nft` in tables Horcrux owns, `nft_ruleset` (a whole ruleset of a strict shape), `module_load` (a module of the policy's list) | built, with the gaps listed in "Family 2 in detail" |
+| 2 | **Network** | `link_*`/`bridge_*` (bridges, ports, VLAN filtering, state, VLAN links), `route_default_set`, `nft` in tables Horcrux owns, `nft_ruleset` (a whole ruleset of a strict shape), `module_load` (a module of the policy's list) | built (links, bridges, routes, nft, `nft_ruleset`, Open vSwitch, VXLAN); 2 calls left, see "every call that is left" |
 | 3 | **Storage** | `zfs_volume_create`, `zfs_destroy`, `zfs_snapshot`, `zfs_snapshot_destroy`, `zfs_rollback`, `zfs_clone`, `zfs_volume_resize`, `zfs_set_compression`, `zfs_send_to_file`, `zfs_receive_from_file`, `zpool_scrub`, `zfs_query`, `disk_owner_release`; `image_*`, `cloud_init_iso`, `mount`/`umount`/`show_mount`/`gluster_query`, `lv_*`/`lvm_query`, `btrfs_*`, `rbd_*`/`ceph_query` (see "Family 3 in detail") | built |
 | 4 | **Services** | start/stop/restart of a fixed list of units, host time and hostname, package-update trigger, kernel module load from a list, firewall of the host itself | not started |
 | 5 | **Containers and NAS** | container runtime calls with the runtime's socket kept root-only (a docker group membership is root), Samba/NFS/targetcli exports on dataset paths | not started |
@@ -95,7 +95,7 @@ match the policy (`horcrux*`), statements are typed (`add table`, `add chain`, `
 character class that has no statement separator, `delete rule handle`, `flush table`), never a free `nft` argument list; the host's
 own tables and other products' tables (names not on the list) are refused.
 
-**Not converted yet (still counted by the ratchet as network calls):** VXLAN links, Open vSwitch, CNI, host route handling in `host.rs` other than the default route, other callers that load whole rulesets with `nft -f -` (the inter-domain policy store and its `vhost_vsock` load are converted, see below), macvtap and the rx-filter calls of the VM start path. A whole-ruleset `-f` load is a script, so it goes through one typed operation, `nft_ruleset`, whose script must have a strict top level: only `table F T`, `delete table F T` and `table F T { ... }` blocks (the block ends with a line that is exactly `}`, so `} table x {` is refused), every table on the policy's `nft_tables` list (default `horcrux`, `horcrux_*`, `hx_policy`), no `include`, `$`, backslash, backtick or control character, at most 40 KiB (the frame limit is 64 KiB). The inter-domain policy store (`horcrux-policy`) uses it for check, apply and remove and `list table` for its generation stamp. `module_load` loads only modules of the policy's `modules` list (default `vhost_vsock`, `vhost_net`, `tun`); the API's `vhost_vsock` load uses it. Limit: a ruleset in an allowed table can still be a bad ruleset for that table; the helper bounds *which* tables, not what rules they hold.
+**Not converted yet (still counted by the ratchet as network calls):** CNI (containers plan), the zone bridge runner in `netvm/zones.rs`, host route handling in `host.rs` other than the default route, (Open vSwitch, VXLAN and the other `nft -f -` callers are converted, see family 3 notes below), macvtap and the rx-filter calls of the VM start path. A whole-ruleset `-f` load is a script, so it goes through one typed operation, `nft_ruleset`, whose script must have a strict top level: only `table F T`, `delete table F T` and `table F T { ... }` blocks (the block ends with a line that is exactly `}`, so `} table x {` is refused), every table on the policy's `nft_tables` list (default `horcrux`, `horcrux_*`, `hx_policy`), no `include`, `$`, backslash, backtick or control character, at most 40 KiB (the frame limit is 64 KiB). The inter-domain policy store (`horcrux-policy`) uses it for check, apply and remove and `list table` for its generation stamp. `module_load` loads only modules of the policy's `modules` list (default `vhost_vsock`, `vhost_net`, `tun`); the API's `vhost_vsock` load uses it. Limit: a ruleset in an allowed table can still be a bad ruleset for that table; the helper bounds *which* tables, not what rules they hold.
 
 ### Family 3 in detail (storage)
 
@@ -174,6 +174,129 @@ does: a taken-over API cannot ask for one. `zpool create` on whole disks and the
 disk guard (listed devices only, not the system or boot disk, nothing mounted, no holders, not a member of an active pool, LVM or md,
 not swap, not in the VM ledger, no existing signature unless the helper recorded the disk itself) is part of the containers/NAS task
 (`docs/tasks/horcrux-helper-containers-nas.md`) and must exist before that op does.
+
+
+**SAN (iSCSI, NVMe-oF, multipath, shared LVM).**
+Every call that used `san::iscsi::run`, `san::nvme::run`, `lvm_shared::run` or `storage/iscsi.rs`'s own
+`Command` is now a typed op. The generic runner `san::iscsi::run` is gone from SAN code; one `pub(crate)` copy stays for
+`storage/lvm_chain.rs` and `storage/lvm.rs` (read-only `lvs`/`dmsetup` plans) until the LVM landing removes it.
+
+Ops (all in `crates/horcrux-helper/src/ops/{iscsi,san}.rs`, types in `proto/san_types.rs`):
+| Op | Tool, fixed layout | Gate |
+|---|---|---|
+| `iscsi_discover/login/logout/remove_path/sessions/ensure_path/set_chap` | `iscsiadm -m ...` | portal in `iscsi_portals`, IQN in `iscsi_iqns` (empty = none); logout/remove refused while a running VM holds a disk of the target (`/dev/disk/by-path`) |
+| CHAP secret | written into the root-owned node record (`/var/lib/iscsi/nodes/<iqn>/<portal>,<tpgt>/default`, 0600) | never in argv or the log; no NUL/CR/LF |
+| `target_lun_create/delete` | `targetcli /backstores/fileio ...`, `/iscsi/<iqn>/tpg1/luns ...` | IQN in `iscsi_targets`; image `diskN.img` is a NEW file in `iscsi_target_roots` (root-owned, closed to the API); mark file `.horcrux-lun-<iqn>-<n>`; only marked LUNs are deleted. File backstores only: the helper never exports a block device |
+| `nvme_load_transport/ensure_hostnqn/discover/connect/disconnect` | `modprobe nvme_tcp|nvme_rdma`, `nvme ...` | host in `nvme_hosts`, subsystem in `nvme_subsystems`; disconnect reads the controller's own `subsysnqn` |
+| `multipath_tool` (`wwid_of`, `add_wwid`, `add_path`, `settle`, `reconfigure`, `show_maps`) | `udevadm`, `multipath -a`, `multipathd ...` | writes need `san_multipath = true`; devices must exist in sysfs |
+| `lvm_vg_lock_type`, `lvm_lock`, `lvm_activate`, `lvm_scrub` (// san-lvm) | `vgs`, `vgchange --lockstart/--lockstop`, `lvchange -aey/-an`, `blkdiscard` | VG in `san_vgs`; scrub refused while the LV is open (`lv_attr`) or a running VM holds it; deactivate refused for a running VM's LV |
+| `lvm_vg_create_shared` | `vgcreate --shared --locktype sanlock` | **disk guard**: path and its resolved path listed in `san_devices`, block device, known to sysfs, no holders on disk or partitions, no mounted partition (this covers the boot/root disk), not swap, not held by a running VM, not a ZFS pool member (`zpool list -v -P`), and `blkid -p` finds no signature (no `blkid` = refusal) |
+| `san_conf_write/remove` | none (file write) | the helper renders `/etc/lvm/lvmlocal.conf` and `/etc/sanlock/sanlock.conf`; a file with settings that are not Horcrux's is never replaced |
+
+Hostile tests: `crates/horcrux-helper/tests/storage_san.rs` (9 tests, fake tools that log every call; each refusal asserts the log is empty).
+
+Honest limits:
+- Allow-lists are policy-wide and exact/prefix: a taken-over API can still act on any listed portal/IQN/VG, e.g. log out of a listed session no running VM uses.
+- `lvm_activate`/`lvm_scrub` do not know which VM an LV belongs to (same weak point as disks): they use the running-VM ledger and `lv_attr`.
+- `lvs` for the "open" test runs as the helper; a race between the check and `blkdiscard` is closed only by the LV being exclusively active on this node.
+- Still outside the typed ops (file writes, not spawns, so the ratchet does not count them): multipath.conf drop-in write (`san/multipath.rs`), FC rescan/LIP via sysfs (`san/fc.rs`), NVMe `iopolicy` sysfs write (`san/nvme.rs`). They need the helper before the API can drop root.
+- The CHAP password reaches the helper over the socket (root-only, peer-checked) and sits in the node record as iscsiadm itself stores it.
+
+**Backup archives.**
+
+Ops: `backup_scratch` / `backup_scratch_remove` (a `.stage-*` or `.unpack-*` directory the helper makes below a backup or write root, owned by the API account), `backup_pack` (tar | compressor into a new archive, written as `.partial`, created exclusively, renamed), `backup_unpack` (decompressor | tar into an empty scratch directory; only plain top-level files are extracted, the result is checked and anything else removed and refused), `backup_restore_tree` (a volume tree into an existing directory below `rw_roots`; the listing is read first and `..`, absolute names and outward links refuse the whole restore; refused while a running VM holds a disk below the target), `backup_signal` (stop/continue the processes of a running job by token, so job.lock can be handed over), `backup_delete`, `disk_export` (qemu-img convert of a VM disk into a scratch directory), `disk_check`.
+Policy: `backup_roots` (default `/var/lib/horcrux/backups`, directories closed to the API). Archives live only there; the API cannot write or delete in them any more, so deletion goes through `backup_delete`.
+Limits: the scratch directory belongs to the API, so a taken-over API can swap a staged file for a link between the check and tar's read (tar then stores the link, it does not follow it) and can race `disk_export`'s destination name; dedup archives (chunk store written by the API itself) are not converted; `archive::run`/`run_async` stay as the single spawn site for container-engine commands (docker/podman/lxc), which belong to the containers_nas plan; loader-gap retry of the old wrapper is not repeated in the helper.
+
+**Policy a node needs once the switch is on** (all in `/etc/horcrux/helper/policy.toml`, commented in `deploy/helper/policy.toml`; an empty list means every change in that area is refused): `zfs_roots`, `lvm_vgs`, `ceph_pools`, `mount_servers`, `mount_roots`, `backup_roots`, `ovs_bridges`, `nft_tables` (add `hx_netvm`, `hx_netvm_host` for the net VM supervisor), the SAN lists (`iscsi_portals`, `iscsi_iqns`, `iscsi_targets`, `iscsi_target_roots`, `nvme_hosts`, `nvme_subsystems`, `san_multipath`, `san_vgs`, `san_devices`) and `disk_owner = "claim"|"require"`. `horcrux-helperd adopt` marks what older versions made (ZFS datasets, LVM volumes via `--lvm-vg`, Ceph images of the listed pools); BtrFS and OVS have no adopt yet.
+
+**Where helper mode differs from the switch-off path** (the switch-off path keeps its old behaviour; these are only in helper mode): BtrFS compression gets the real value `zstd` (the old `compress=zstd` is rejected by btrfs); `clone_ceph_full` only copies (`rbd import` creates the image; the old create-then-import failed); ZFS rollback passes `-r` only when the caller asks (`destroy_newer`, VM snapshots do); mounts, empty-directory and fstype checks are skipped in direct mode.
+
+### Family 3: every call that is left, and why (item 3 of the task)
+
+Network family (2 of 30 left):
+
+- crates/horcrux-netvm/src/zones.rs:52 `System::run`: ip, bridge — convert later. It is a generic runner behind a test trait (`Runner`). Its call sites (zone bridge: `ip link add type bridge`, address flush, `sysctl`-style IPv6 off, STP off, up, default route via `ip route add`) map onto the existing `BridgeCreate`/`LinkSetState`/`RouteDefaultSet` ops plus two missing verbs (`addr flush`, per-link IPv6 disable). Left for the next landing: needs those two ops and a `ZoneBridge` op that derives the name `hxn-<zone>`, so the supervisor no longer has a runner that takes a program name.
+- crates/horcrux-sdn/src/sdn/cni.rs:495 `run_plugin`: CNI plugin binary — stays for the containers family. A CNI plugin is arbitrary code run as root with the container's netns; it can only be a typed helper op if the plugin path must lie below a root-owned CNI bin directory the API cannot write (policy `cni_bin_dirs`), the netns path below `/var/run/netns` or `/proc/<pid>/ns/net` of a container the helper knows, and the environment (CNI_COMMAND, CNI_CONTAINERID, CNI_NETNS, CNI_IFNAME, CNI_PATH) is built by the helper from typed fields. That is part of the containers/NAS plan (563 calls), not this one.
+
+Converted: sdn/ovs.rs (18) -> ovs_* ops, sdn/vxlan.rs (8) -> vxlan_* ops, sdn/policy_nft.rs:349 and netvm/real.rs:157 -> the existing `nft_ruleset` op.
+Policy additions: `ovs_bridges` (empty = refused), `vxlan_devices` (default any name). The net VM supervisor needs `hx_netvm` and `hx_netvm_host` added to `nft_tables` (not on the default list: an existing helper test pins that they are refused by default).
+Limits: a VXLAN link is recognised as the helper's by its derived name `vxlan<vni>` and sysfs type, not by a stored mark; OVS bridges/ports/flow-sets carry `external_ids:horcrux-managed=1`, so an OVS bridge made by an older version has no mark and is refused until it is re-created (there is no `adopt` for OVS yet). Flow words allow `( ) > : / . _ -`; actions needing `,` inside parentheses (e.g. `resubmit(,1)`) are not expressible yet. Nothing was run against a real Open vSwitch: fake tools only.
+
+VM family (53 of 82 left; 29 converted: clone, resize, firmware vars, sidecar zvol destroy, snapshots, save-state, rbd, hot-plug NIC removal):
+
+## Unprivileged by nature (stay)
+- console/hxc/audio.rs:112 ~: ffmpeg — stays, decodes/encodes a user's own recording, no privilege needed, runs as the API user on files it owns.
+- console/hxc/record.rs:111 ~meta_path: ffmpeg — stays, same: recording of the user's own console session.
+- console/hxc/encode.rs:733 ~end: encoder (ffmpeg/gst) — stays, finishing the user's own stream, no privilege.
+- console/hxc/encode.rs:902 try_encode: encoder probe — stays, capability probe (`-encoders`), reads nothing privileged.
+- console/hxc/encode.rs:917 try_encode: encoder probe — stays, same.
+- console/hxc/qemu_dbus.rs:819 connect_inner: qemu binary `-display help` — stays, a read-only capability probe of the installed binary.
+- gpu.rs:59 scan_devices: lspci — stays, reads PCI ids (world-readable sysfs/lspci), no privilege.
+- gpu.rs:142 get_device_name: lspci — stays, same.
+- vm/advanced.rs:211 rust_virtiofsd: virtiofsd `--help` probe — stays, unprivileged probe of a binary.
+- vm/vhost_guard.rs:149 check_and_note: vhost binary `--version` probe — stays, unprivileged probe.
+- domain/backend.rs:27 run: virsh-style CLI — stays for now: the libvirt client talks to the libvirt socket as the API user (socket permission, not root). Revisit if the libvirt backend is ever used with `qemu:///system` needing root.
+- vm/replication.rs:757 zfs_dataset_of_path: findmnt — stays, read-only mount table lookup, world-readable.
+
+#### Admin hook script (stays)
+- vm/advanced.rs:336 rust_virtiofsd: the admin-configured script — stays. The administrator's own program; running it as root would hand root to whatever the admin (or a config edit) names. It must keep running as the API user.
+
+#### Needs the API user's ssh keys (stay; propose typed ops)
+Cross-node ssh/rsync use the API user's keys and known_hosts; the helper holds no peer keys and should not (a root helper that ssh's to arbitrary hosts is the opposite of least rights).
+- vm/cross_node_clone.rs:122 verify_ssh_connectivity: ssh — stays, key.
+- vm/cross_node_clone.rs:143 verify_ssh_connectivity: ssh — stays, key.
+- vm/cross_node_clone.rs:174 create_target_directories: ssh — stays, key (remote side runs as the remote user).
+- vm/cross_node_clone.rs:286 transfer_file_disk: rsync over ssh — stays, key. Reading the source image works while the API owns it; a helper-made image needs a typed `ImageRead`/export op that streams to a pipe the API owns.
+- vm/cross_node_clone.rs:346 transfer_zfs_disk: ssh — stays, key.
+- vm/cross_node_clone.rs:381 transfer_zfs_disk: `sh -c 'zfs send | ssh zfs recv'` — stays now; propose `ZfsSend{dataset,snap,from}` that streams to an fd the API passes, with the API running `ssh … zfs recv` itself, so root only does the local read half.
+- vm/cross_node_clone.rs:396 transfer_zfs_disk: ssh — stays, key.
+- vm/cross_node_clone.rs:429 transfer_lvm_disk: `sh -c 'dd | ssh dd'` — stays now; propose `LvRead{vg,lv}` (stream out, managed LV only), the ssh half stays with the API.
+- vm/cross_node_clone.rs:457 transfer_lvm_disk: sh — same.
+- vm/cross_node_clone.rs:473 transfer_lvm_disk: sh — same.
+- vm/cross_node_clone.rs:526 transfer_ceph_disk: `sh -c 'rbd export | ssh rbd import'` — stays now; propose `RbdExport` stream op (managed image only), ssh half with the API.
+- vm/cross_node_clone.rs:620 get_disk_size: ssh — stays, key (asks the remote node).
+- vm/replication.rs:407 check_previous_snapshot: ssh zfs list — stays, key (remote).
+- vm/replication.rs:449 ensure_source_snapshot: `zfs list` (local) — convert later: `ZfsQuery::Exists/SnapList`; left because replication's source datasets are not yet under `zfs_roots` for every setup and the function mixes in the ssh path.
+- vm/replication.rs:459 ensure_source_snapshot: `zfs snapshot` (local) — convert later: `ZfsSnapshot` already exists; left with 449 so the replication state machine is changed once.
+- vm/replication.rs:488 send_receive: local `zfs send` piped to ssh — stays now; propose `ZfsSend` as above.
+- vm/replication.rs:500 send_receive: ssh `zfs receive` — stays, key.
+- vm/replication.rs:593 get_last_replicated_snapshot: ssh — stays, key.
+- vm/replication.rs:639 apply_retention_policy: ssh — stays, key (remote destroy).
+- vm/replication.rs:679 apply_retention_policy: ssh — stays, key.
+
+#### LXD / Incus CLI (stay)
+The `lxc` / `incus` CLI talk to the daemon's unix socket; access is by group membership of the API user (`lxd`/`incus-admin`), not by root. Root would only make it work on a different (root's) client config. Better route to cut these: the daemon's REST API over its socket, not a helper op.
+- vm/incus.rs:67 init_args: incus — stays.
+- vm/incus.rs:117 start_vm: incus — stays.
+- vm/incus.rs:150 stop_vm: incus — stays.
+- vm/incus.rs:184 delete_vm: incus — stays.
+- vm/incus.rs:208 delete_vm: incus — stays.
+- vm/incus.rs:216 delete_vm: incus — stays.
+- vm/lxd.rs:80 init_args: lxc — stays.
+- vm/lxd.rs:128 start_vm: lxc — stays.
+- vm/lxd.rs:161 stop_vm: lxc — stays.
+- vm/lxd.rs:193 delete_vm: lxc — stays.
+- vm/lxd.rs:217 delete_vm: lxc — stays.
+- vm/lxd.rs:225 delete_vm: lxc — stays.
+
+#### Network-family work (convert later, with the network family)
+- vm/sandbox.rs:57 ip: `ip` (netns/veth) — convert, to the network family's link/netns ops; not storage.
+- vm/sandbox.rs:63 nft: `nft -f -` — convert, to the network family's typed nft op (rule set built by the helper, not passed through).
+- vm/sandbox.rs:100 nft: `nft list` — convert, to a typed nft query.
+- vm/sandbox.rs:218 nft: `nft list` — convert, same.
+
+#### VM-scope / cgroup (belongs to the launch op)
+- vm/scope.rs:91 detect: `systemd-run --scope` capability probe — stays with the launch op; the probe decides how the launch op wraps the VM.
+- vm/scope.rs:105 detect: scope probe — same.
+- vm/scope.rs:129 detect: scope probe — same.
+
+#### Other
+- vm/gaming.rs:1055 ~: xorriso/genisoimage unattend ISO — convert later: extend `CloudInitIso` (or a sibling `IsoCreate{label,files}`) with a typed file list; the cloud-init op was already built the same way. Left because the ISO layout (Windows `autounattend`) is not a seed layout and the op needs its own file allow-list.
+
+#### Converted in this change (29 sites, all gone from the ratchet list)
+clone.rs (19: qemu-img convert/create/info, zfs snapshot/clone/destroy, lvs/lvcreate/dd/lvremove, btrfs snapshot/delete, genisoimage), hardware.rs resize_image, firmware.rs ensure_efivars, sidecar.rs destroy_owned_zvol (2), snapshot.rs (3 sites covering zfs/lvm/btrfs/ceph/qemu-img snapshot), savestate.rs zfs_out, rbd.rs (all rbd calls), pending.rs hotplug_nic `ip link del`.
+
 
 ## What stays root at the end, and why
 
