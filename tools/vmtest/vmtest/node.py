@@ -92,6 +92,15 @@ class Node:
 
     def _prepare_disks(self):
         s = self.spec
+        base = os.environ.get("VMTEST_REUSE_DIR")
+        if base:
+            # <base>/<node>/ is the kept disks of an earlier run (--keep-disks): boot them in place and load the VM state saved in
+            # them (VMTEST_LOADVM, default "joined"). In-place is safe: loadvm puts the disks back to the state of that snapshot.
+            src = os.path.join(base, self.name)
+            self.disks = [os.path.join(src, f) for f in sorted(os.listdir(src)) if re.fullmatch(r"disk\d+\.qcow2", f)]
+            self.vars_path = os.path.join(src, "OVMF_VARS.qcow2") if s.firmware == "uefi" else None
+            self.loadvm = os.environ.get("VMTEST_LOADVM", "joined")
+            return
         n = 0
         if s.image:
             dst = os.path.join(self.out, "boot.qcow2")
@@ -217,6 +226,8 @@ class Node:
         if self.q and self.q.alive():
             raise VmtestError(f"{self.name} already running")
         a = self.argv() + (["-S"] if paused else [])
+        if getattr(self, "loadvm", None) and self.boots == 0:
+            a += ["-loadvm", self.loadvm]
         self.q = Qemu(f"{self.name}-boot{self.boots}", a, self.out)
         self.boots += 1
         self.q.start()

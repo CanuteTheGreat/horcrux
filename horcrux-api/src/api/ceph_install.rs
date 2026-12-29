@@ -178,6 +178,12 @@ pub fn catalog(root: &Path, arch: &str) -> CephReleases {
     }
 }
 
+/// Ceph (20 and 21) is built against libfmt 11 and its package requires `<dev-libs/libfmt-11.1.5`; another emerge on the node (an
+/// update, a dependency of something else) otherwise swaps libfmt for version 12 afterwards and `ceph` stops with
+/// "libfmt.so.11: cannot open shared object file" (seen on a fresh node: the install ended with a broken Ceph). Masked, such an
+/// emerge fails with a visible conflict and leaves Ceph working.
+pub const FMT_MASK: &str = ">=dev-libs/libfmt-11.1.5";
+
 /// The pin files for a release: (accept_keywords, mask).
 pub fn pins(rel: &CephRelease, arch: &str) -> (Option<String>, String) {
     let head = format!(
@@ -185,7 +191,7 @@ pub fn pins(rel: &CephRelease, arch: &str) -> (Option<String>, String) {
         release_label(rel.major)
     );
     let mask = format!(
-        "{head}# release: {}\n<{CEPH_ATOM}-{}\n>={CEPH_ATOM}-{}\n",
+        "{head}# release: {}\n<{CEPH_ATOM}-{}\n>={CEPH_ATOM}-{}\n{FMT_MASK}\n",
         rel.major,
         rel.major,
         rel.major + 1
@@ -1371,6 +1377,7 @@ mod tests {
             "{mask}"
         );
         assert!(mask.contains("# release: 21\n"));
+        assert!(mask.contains("\n>=dev-libs/libfmt-11.1.5\n"), "{mask}");
         assert_eq!(
             kw.unwrap().lines().last(),
             Some("=sys-cluster/ceph-21* ~amd64")

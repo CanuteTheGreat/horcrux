@@ -220,10 +220,10 @@ class Qemu:
         return re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", self.serial_text()[-n:]).replace("\r", "")
 
     # ---- QMP ------------------------------------------------------------------------
-    def qmp(self, cmd, **args):
+    def qmp(self, cmd, _timeout=30, **args):
         with self.qlock:
             s = socket.socket(socket.AF_UNIX)
-            s.settimeout(30)
+            s.settimeout(_timeout)
             s.connect(self.qmp_path)
             f = s.makefile("rw")
             f.readline()
@@ -238,8 +238,8 @@ class Qemu:
             raise RuntimeError(f"qmp {cmd}: {r['error'].get('desc')}")
         return r["return"]
 
-    def hmp(self, line):
-        return self.qmp("human-monitor-command", **{"command-line": line})
+    def hmp(self, line, timeout=30):
+        return self.qmp("human-monitor-command", _timeout=timeout, **{"command-line": line})
 
     def screendump(self, png_path):
         ppm = os.path.abspath(png_path[:-4] + ".ppm")
@@ -263,12 +263,12 @@ class Qemu:
 
     # ---- snapshots (qcow2 disks only; see docs: UEFI vars must be a qcow2 pflash too) ----
     def savevm(self, tag):
-        r = self.hmp(f"savevm {tag}")
+        r = self.hmp(f"savevm {tag}", timeout=1800)  # writes all guest RAM: minutes on a loaded host
         if r.strip():
             raise RuntimeError(f"savevm {tag}: {r.strip()}")
 
     def loadvm(self, tag):
-        r = self.hmp(f"loadvm {tag}")
+        r = self.hmp(f"loadvm {tag}", timeout=1800)
         if r.strip():
             raise RuntimeError(f"loadvm {tag}: {r.strip()}")
         with self.lock:
