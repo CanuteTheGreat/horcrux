@@ -66,9 +66,18 @@ jobs:
       - name: Job stall guard (no output, CPU or file change for 20 min ends the job, naming the last step)
         run: bash "$GITHUB_WORKSPACE/ci/job-stall-guard.sh" start
       - name: Tools
-        run: python3 -c 'import yaml' 2>/dev/null || { apt-get update -qq && apt-get install -y -qq --no-install-recommends python3-yaml; }
+        # rsync + e2fsprogs: test_boot_sync_space.test_full_copy_repair runs wherever loop devices work (a privileged job container,
+        # the borrowed Mac's Linux VM) and the act image ships no rsync (patronus iso-guard 67366)
+        run: |
+          python3 -c 'import yaml' 2>/dev/null && command -v rsync >/dev/null && command -v mkfs.ext4 >/dev/null || {
+            apt-get update -qq && apt-get install -y -qq --no-install-recommends python3-yaml rsync e2fsprogs
+          }
       - name: Guard
         run: bash ci/iso-guard.sh
+      - name: "Boot-sync full-copy repair (loop devices, privileged sibling, a skip fails)"
+        # test_boot_sync_space.test_full_copy_repair is skipped in this unprivileged container but runs on a borrowed machine's
+        # privileged job container; here a privileged sibling really runs it (HX_REQUIRE_FULL_COPY=1)
+        run: bash ci/boot-sync-loop.sh
       - name: Job stall guard report
         if: always()
         run: bash "$GITHUB_WORKSPACE/ci/job-stall-guard.sh" report
