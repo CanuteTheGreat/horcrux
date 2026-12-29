@@ -131,20 +131,34 @@ fn block_device_size(path: &Path) -> Option<u64> {
     std::fs::File::open(path).ok()?.seek(SeekFrom::End(0)).ok()
 }
 
-fn zfs_bin() -> String {
-    std::env::var("HORCRUX_ZFS_BIN").unwrap_or_else(|_| "zfs".into())
+/// A ZFS question or change through the helper; the error is the helper's text.
+async fn zfs_q(q: horcrux_helper::proto::ZfsQuery) -> std::result::Result<String, String> {
+    let v = super::hx::call(horcrux_helper::proto::Op::ZfsQuery { query: q })
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(v["text"].as_str().unwrap_or_default().trim().to_string())
 }
 
-async fn zfs_out(args: &[&str]) -> std::result::Result<String, String> {
-    let o = tokio::process::Command::new(zfs_bin())
-        .args(args)
-        .output()
+async fn zfs_snapshot(dataset: &str, snap: &str) -> std::result::Result<(), String> {
+    let op = horcrux_helper::proto::Op::ZfsSnapshot {
+        dataset: super::hx::zfs(dataset).map_err(|e| e.to_string())?,
+        snap: super::hx::snap(snap).map_err(|e| e.to_string())?,
+    };
+    super::hx::call(op)
         .await
-        .map_err(|e| format!("zfs: {e}"))?;
-    if !o.status.success() {
-        return Err(String::from_utf8_lossy(&o.stderr).trim().to_string());
-    }
-    Ok(String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
+
+async fn zfs_snapshot_destroy(dataset: &str, snap: &str) -> std::result::Result<(), String> {
+    let op = horcrux_helper::proto::Op::ZfsSnapshotDestroy {
+        dataset: super::hx::zfs(dataset).map_err(|e| e.to_string())?,
+        snap: super::hx::snap(snap).map_err(|e| e.to_string())?,
+    };
+    super::hx::call(op)
+        .await
+        .map(|_| ())
+        .map_err(|e| e.to_string())
 }
 
 /// Snapshot the zvol behind `disk` for a saved state (QEMU has exited, so
@@ -152,35 +166,37 @@ async fn zfs_out(args: &[&str]) -> std::result::Result<String, String> {
 /// do it: the state is then not provable and will not be resumed.
 async fn snapshot_zvol(disk: &Path) -> Option<ZfsStamp> {
     let dataset = super::sidecar::zvol_dataset(disk)?;
-    let snap = format!("{dataset}@{ZFS_STATE_SNAPSHOT}");
-    let _ = zfs_out(&["destroy", &snap]).await; // a leftover of an older save
-    if let Err(e) = zfs_out(&["snapshot", &snap]).await {
+    let _ = zfs_snapshot_destroy(&dataset, ZFS_STATE_SNAPSHOT).await; // a leftover of an older save
+    if let Err(e) = zfs_snapshot(&dataset, ZFS_STATE_SNAPSHOT).await {
         tracing::warn!("saved state: cannot snapshot {dataset}: {e}");
         return None;
     }
-    let guid = zfs_out(&["get", "-Hp", "-o", "value", "guid", &snap])
-        .await
-        .ok()?;
+    let guid = zfs_q(horcrux_helper::proto::ZfsQuery::SnapGuid {
+        dataset: super::hx::zfs(&dataset).ok()?,
+        snap: super::hx::snap(ZFS_STATE_SNAPSHOT).ok()?,
+    })
+    .await
+    .ok()?;
     Some(ZfsStamp { dataset, guid })
 }
 
 /// Has the zvol been written since its state snapshot was taken?
 pub async fn zfs_unchanged(z: &ZfsStamp) -> std::result::Result<(), String> {
-    let snap = format!("{}@{ZFS_STATE_SNAPSHOT}", z.dataset);
-    let guid = zfs_out(&["get", "-Hp", "-o", "value", "guid", &snap])
-        .await
-        .map_err(|_| "the ZFS snapshot taken when the state was saved is gone".to_string())?;
+    let ds = super::hx::zfs(&z.dataset).map_err(|e| e.to_string())?;
+    let sn = super::hx::snap(ZFS_STATE_SNAPSHOT).map_err(|e| e.to_string())?;
+    let guid = zfs_q(horcrux_helper::proto::ZfsQuery::SnapGuid {
+        dataset: ds.clone(),
+        snap: sn.clone(),
+    })
+    .await
+    .map_err(|_| "the ZFS snapshot taken when the state was saved is gone".to_string())?;
     if guid != z.guid {
         return Err("the ZFS snapshot taken when the state was saved was replaced".into());
     }
-    let written = zfs_out(&[
-        "get",
-        "-Hp",
-        "-o",
-        "value",
-        &format!("written@{ZFS_STATE_SNAPSHOT}"),
-        &z.dataset,
-    ])
+    let written = zfs_q(horcrux_helper::proto::ZfsQuery::SnapWritten {
+        dataset: ds,
+        snap: sn,
+    })
     .await
     .map_err(|e| format!("cannot read the zvol's change counter: {e}"))?;
     if written != "0" {
@@ -193,9 +209,14 @@ pub async fn zfs_unchanged(z: &ZfsStamp) -> std::result::Result<(), String> {
 /// discarded or set aside). Never fails.
 pub async fn drop_zfs_snapshots(stamps: &[FileStamp]) {
     for z in stamps.iter().filter_map(|s| s.zfs.as_ref()) {
-        let snap = format!("{}@{ZFS_STATE_SNAPSHOT}", z.dataset);
-        if zfs_out(&["destroy", &snap]).await.is_err() {
-            tracing::debug!("saved state: snapshot {snap} already gone");
+        if zfs_snapshot_destroy(&z.dataset, ZFS_STATE_SNAPSHOT)
+            .await
+            .is_err()
+        {
+            tracing::debug!(
+                "saved state: snapshot {}@{ZFS_STATE_SNAPSHOT} already gone",
+                z.dataset
+            );
         }
     }
 }
@@ -790,7 +811,7 @@ impl VmManager {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -978,7 +999,7 @@ esac
         std::env::remove_var("HORCRUX_ZFS_BIN");
     }
 
-    static ZFS_ENV_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    pub(crate) static ZFS_ENV_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
     #[test]
     fn fingerprint_ignores_status_and_name_only() {

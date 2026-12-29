@@ -746,18 +746,24 @@ fn require_stopped_qemu(vm: &qemu::QemuVm, what: &str) -> Result<()> {
 }
 
 pub(super) async fn resize_image(path: &str, size_gb: u64) -> Result<()> {
-    let out = tokio::process::Command::new("qemu-img")
-        .args(["resize", path, &format!("{size_gb}G")])
-        .output()
-        .await
-        .map_err(|e| Error::System(format!("qemu-img: {e}")))?;
-    if !out.status.success() {
-        return Err(Error::System(format!(
-            "qemu-img resize {path}: {}",
-            String::from_utf8_lossy(&out.stderr).trim()
-        )));
-    }
-    Ok(())
+    use horcrux_helper::proto::{ImageFormat, Op};
+    let p = std::path::Path::new(path);
+    let fmt = match super::hx::image_info(p).await?["format"].as_str() {
+        Some("qcow2") => ImageFormat::Qcow2,
+        Some("raw") => ImageFormat::Raw,
+        other => {
+            return Err(Error::Validation(format!(
+                "qemu-img resize {path}: unsupported image format {other:?}"
+            )))
+        }
+    };
+    super::hx::call(Op::ImageResize {
+        path: super::hx::abs(p)?,
+        format: fmt,
+        size_bytes: size_gb.saturating_mul(1 << 30),
+    })
+    .await
+    .map(|_| ())
 }
 
 /// `POST /api/vms/:id/disks`: a new disk.

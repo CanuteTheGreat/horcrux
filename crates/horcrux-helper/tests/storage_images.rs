@@ -251,3 +251,27 @@ fn the_cloud_init_seed_is_built_from_files_the_helper_stages_and_removes() {
     let big = "y".repeat(24 * 1024);
     l.refused(json!({"op":"cloud_init_iso","path":l.p("vms/big2.iso"),"user_data":big,"meta_data":big,"network_config":big,"vm_id":null}));
 }
+
+#[test]
+fn a_snapshot_is_made_converted_out_deleted_and_never_applied_and_deleted_at_once() {
+    let l = lab();
+    let a = l.p("vms/s.qcow2");
+    let r = l.ask(json!({"op":"image_create","path":a,"format":"qcow2","size_bytes":4194304,"backing":null,"backing_format":null,"vm_id":null}));
+    assert_eq!(r.code, Code::Ok, "{r:?}");
+    let r = l.ask(json!({"op":"image_snapshot","path":a,"snap":"s1","apply":false}));
+    assert_eq!(r.code, Code::Ok, "{r:?}");
+    // a flat copy of the snapshot, not of the live image
+    let c = l.p("vms/s-copy.qcow2");
+    let r = l.ask(json!({"op":"image_convert","src":a,"dst":c,"format":"qcow2","vm_id":"vm-9","src_format":"qcow2","from_snapshot":"s1"}));
+    assert_eq!(r.code, Code::Ok, "{r:?}");
+    assert!(Path::new(&c).is_file());
+    // apply and delete in one call is meaningless: refused
+    let r =
+        l.refused(json!({"op":"image_snapshot","path":a,"snap":"s1","apply":true,"delete":true}));
+    assert!(!r.message.is_empty());
+    let r = l.ask(json!({"op":"image_snapshot","path":a,"snap":"s1","apply":false,"delete":true}));
+    assert_eq!(r.code, Code::Ok, "{r:?}");
+    // gone now
+    let r = l.ask(json!({"op":"image_snapshot","path":a,"snap":"s1","apply":false,"delete":true}));
+    assert_ne!(r.code, Code::Ok, "{r:?}");
+}

@@ -11,7 +11,6 @@
 //!   socket, `<disk0>.tpm.log` its log.
 use horcrux_common::{Error, Result};
 use std::path::{Path, PathBuf};
-use tokio::process::Command;
 
 /// QMP/QEMU drive id of a VM's EFI variable store (mirrored by live migration).
 pub const EFIVARS_DRIVE_ID: &str = "drive-efivars";
@@ -370,19 +369,26 @@ pub async fn ensure_efivars(disk0: &Path, ovmf: &Ovmf) -> Result<PathBuf> {
     if vars.is_file() {
         return Ok(vars);
     }
-    let out = Command::new("qemu-img")
-        .args(["convert", "-f", ovmf.vars_format(), "-O", "qcow2"])
-        .arg(&ovmf.vars_template)
-        .arg(&vars)
-        .output()
-        .await
-        .map_err(|e| Error::System(format!("qemu-img: {e}")))?;
-    if !out.status.success() {
+    use horcrux_helper::proto::ImageFormat;
+    let src_fmt = if ovmf.vars_format() == "qcow2" {
+        ImageFormat::Qcow2
+    } else {
+        ImageFormat::Raw
+    };
+    if let Err(e) = super::hx::convert(
+        &ovmf.vars_template,
+        &vars,
+        ImageFormat::Qcow2,
+        None,
+        Some(src_fmt),
+        None,
+    )
+    .await
+    {
         let _ = tokio::fs::remove_file(&vars).await;
         return Err(Error::System(format!(
-            "could not create the EFI variable store {}: {}",
-            vars.display(),
-            String::from_utf8_lossy(&out.stderr).trim()
+            "could not create the EFI variable store {}: {e}",
+            vars.display()
         )));
     }
     Ok(vars)

@@ -100,14 +100,19 @@ pub async fn destroy_owned_zvol(disk: &Path, id: &str) -> horcrux_common::Result
     let Some(ds) = zvol_dataset(disk) else {
         return Ok(());
     };
-    let Ok(o) = tokio::process::Command::new("zfs")
-        .args(["get", "-H", "-o", "value", OWNER_PROP, &ds])
-        .output()
-        .await
-    else {
+    let Ok(ds_name) = super::hx::zfs(&ds) else {
         return Ok(());
     };
-    if !o.status.success() || String::from_utf8_lossy(&o.stdout).trim() != id {
+    let owner = super::hx::call(horcrux_helper::proto::Op::ZfsQuery {
+        query: horcrux_helper::proto::ZfsQuery::GuestOwner {
+            dataset: ds_name.clone(),
+        },
+    })
+    .await;
+    let Ok(o) = owner else {
+        return Ok(());
+    };
+    if o["text"].as_str().unwrap_or_default().trim() != id {
         tracing::info!(
             "VM {id}: disk {} is not a Horcrux-made zvol of this VM: left as it is",
             disk.display()
@@ -120,15 +125,15 @@ pub async fn destroy_owned_zvol(disk: &Path, id: &str) -> horcrux_common::Result
     let mut tries = 0;
     loop {
         tries += 1;
-        let d = tokio::process::Command::new("zfs")
-            .args(["destroy", &ds])
-            .output()
-            .await
-            .map_err(|e| horcrux_common::Error::System(format!("zfs destroy {ds}: {e}")))?;
-        if d.status.success() {
-            break;
-        }
-        let err = String::from_utf8_lossy(&d.stderr).trim().to_string();
+        let d = super::hx::call(horcrux_helper::proto::Op::ZfsDestroy {
+            dataset: ds_name.clone(),
+            recursive: false,
+        })
+        .await;
+        let err = match d {
+            Ok(_) => break,
+            Err(e) => e.to_string(),
+        };
         if tries < 15 && err.contains("busy") {
             tokio::time::sleep(std::time::Duration::from_secs(1)).await;
             continue;

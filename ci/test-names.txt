@@ -1971,7 +1971,6 @@ it vm::advanced::tests::hotplug_limits_and_numa_nodes
 it vm::advanced::tests::lock_refuses
 it vm::advanced::tests::virtiofs_needs_shared_memory
 it vm::clone::tests::snapshot_clone_copies_the_snapshot_state_with_qemu_img
-it vm::clone::tests::snapshot_clone_reads_the_named_internal_snapshot
 it vm::clone::tests::snapshot_clone_refuses_linked_missing_and_non_qcow2_disks
 it vm::clone::tests::test_apply_mac_addresses_auto_generate
 it vm::clone::tests::test_apply_mac_addresses_count_mismatch
@@ -2275,10 +2274,8 @@ it vm::snapshot::tests::live_ram_snapshot_rolls_back_and_deletes_through_qmp
 it vm::snapshot::tests::only_running_qemu_vms_are_snapshotted_live
 it vm::snapshot::tests::qcow2_snapshot_rollback_delete_and_reload_for_real
 it vm::snapshot::tests::qcow2_snapshot_state_size_reads_the_image_for_real
-it vm::snapshot::tests::qemu_img_info_output_counts_only_when_qemu_img_succeeded
 it vm::snapshot::tests::qmp_errors_and_a_missing_socket_are_errors
 it vm::snapshot::tests::qmp_exec_returns_the_commands_own_reply
-it vm::snapshot::tests::run_tool_reports_what_failed_and_why
 it vm::snapshot::tests::snapshot_names_are_validated
 it vm::snapshot::tests::status_running_without_a_qemu_process_is_snapshotted_offline
 it vm::snapshot::tests::test_create_snapshot_stopped_vm

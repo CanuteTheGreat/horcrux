@@ -122,14 +122,31 @@ pub fn resize(ctx: &Ctx, path: &AbsPath, format: ImageFormat, size_bytes: u64) -
 }
 
 /// A qcow2 internal snapshot: `-c` takes it, `-a` goes back to it.
-pub fn snapshot(ctx: &Ctx, path: &AbsPath, snap: &SnapLabel, apply: bool) -> OpResult {
+pub fn snapshot(
+    ctx: &Ctx,
+    path: &AbsPath,
+    snap: &SnapLabel,
+    apply: bool,
+    delete: bool,
+) -> OpResult {
+    if apply && delete {
+        return Err(OpError::refused(
+            "a snapshot is applied or deleted, not both",
+        ));
+    }
     let real = existing(ctx, path, Want::Rw)?;
     not_held(ctx, &real)?;
     run(
         &qemu_img(ctx),
         &[
             "snapshot",
-            if apply { "-a" } else { "-c" },
+            if apply {
+                "-a"
+            } else if delete {
+                "-d"
+            } else {
+                "-c"
+            },
             snap.as_str(),
             &real.to_string_lossy(),
         ],
@@ -154,19 +171,24 @@ pub fn convert(
     dst: &AbsPath,
     format: ImageFormat,
     vm: Option<&VmId>,
+    src_format: Option<ImageFormat>,
+    from_snapshot: Option<&SnapLabel>,
 ) -> OpResult {
     let from = existing(ctx, src, Want::Ro)?;
     let to = new_path(ctx, dst)?;
-    run(
-        &qemu_img(ctx),
-        &[
-            "convert",
-            "-O",
-            format.as_str(),
-            &from.to_string_lossy(),
-            &to.to_string_lossy(),
-        ],
-    )?;
+    let from_s = from.to_string_lossy().to_string();
+    let to_s = to.to_string_lossy().to_string();
+    let snap_opt;
+    let mut args: Vec<&str> = vec!["convert"];
+    if let Some(snap) = from_snapshot {
+        // a snapshot lives in a qcow2; the file may be open in a running VM, so it is read with -U
+        snap_opt = format!("snapshot.name={}", snap.as_str());
+        args.extend(["-U", "-f", "qcow2", "-l", &snap_opt]);
+    } else if let Some(f) = src_format {
+        args.extend(["-f", f.as_str()]);
+    }
+    args.extend(["-O", format.as_str(), &from_s, &to_s]);
+    run(&qemu_img(ctx), &args)?;
     if let Err(e) = record(ctx, &to, vm) {
         let _ = std::fs::remove_file(&to);
         return Err(e);

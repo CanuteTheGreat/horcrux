@@ -563,6 +563,34 @@ pub fn query(ctx: &Ctx, q: &ZfsQuery) -> OpResult {
                 ],
             )?
         }
+        ZfsQuery::GuestOwner { dataset } => {
+            readable(ctx, dataset.as_str())?;
+            zfs(
+                ctx,
+                &[
+                    "get",
+                    "-H",
+                    "-o",
+                    "value",
+                    "horcrux:guest",
+                    "--",
+                    dataset.as_str(),
+                ],
+            )?
+        }
+        ZfsQuery::SnapGuid { dataset, snap } => {
+            readable(ctx, dataset.as_str())?;
+            let full = format!("{}@{}", dataset.as_str(), snap.as_str());
+            zfs(ctx, &["get", "-Hp", "-o", "value", "guid", "--", &full])?
+        }
+        ZfsQuery::SnapWritten { dataset, snap } => {
+            readable(ctx, dataset.as_str())?;
+            let prop = format!("written@{}", snap.as_str());
+            zfs(
+                ctx,
+                &["get", "-Hp", "-o", "value", &prop, "--", dataset.as_str()],
+            )?
+        }
         ZfsQuery::Exists { dataset } => {
             readable(ctx, dataset.as_str())?;
             zfs(ctx, &["list", "-H", "--", dataset.as_str()])?

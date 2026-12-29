@@ -44,6 +44,22 @@ fn root_file(p: &Path) -> Result<String, OpError> {
 fn ident(ctx: &Ctx) -> Result<Vec<String>, OpError> {
     let mut a = vec![];
     if !ctx.enforce {
+        // the switch is off: the cluster and client id the node's environment names (as the VM code always passed them)
+        if let Some(c) = std::env::var("HORCRUX_CEPH_CONF")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+        {
+            a.push("--conf".into());
+            a.push(c);
+        }
+        if let Some(i) = std::env::var("HORCRUX_CEPH_ID")
+            .ok()
+            .map(|s| s.trim().trim_start_matches("client.").to_string())
+            .filter(|s| !s.is_empty())
+        {
+            a.push("--id".into());
+            a.push(i);
+        }
         return Ok(a);
     }
     if let Some(c) = &ctx.policy.ceph_conf {
@@ -198,6 +214,37 @@ pub fn snap_create(ctx: &Ctx, pool: &RbdPoolPath, image: &RbdName, snap: &SnapLa
         true,
         &["snap", "create", &snap_spec(pool, image, snap)],
     )?;
+    Ok(serde_json::Value::Null)
+}
+
+pub fn snap_remove(ctx: &Ctx, pool: &RbdPoolPath, image: &RbdName, snap: &SnapLabel) -> OpResult {
+    pool_allowed(ctx, pool)?;
+    require_managed(ctx, &spec(pool, image))?;
+    let s = snap_spec(pool, image, snap);
+    // a protected snapshot cannot be removed; unprotecting one that is not protected is harmless
+    let _ = call(ctx, true, &["snap", "unprotect", &s]);
+    call(ctx, true, &["snap", "rm", &s])?;
+    Ok(serde_json::Value::Null)
+}
+
+pub fn flatten(ctx: &Ctx, pool: &RbdPoolPath, image: &RbdName) -> OpResult {
+    pool_allowed(ctx, pool)?;
+    let s = spec(pool, image);
+    require_managed(ctx, &s)?;
+    call(ctx, true, &["flatten", &s])?;
+    Ok(serde_json::Value::Null)
+}
+
+pub fn rename(ctx: &Ctx, pool: &RbdPoolPath, from: &RbdName, to: &RbdName) -> OpResult {
+    pool_allowed(ctx, pool)?;
+    let f = spec(pool, from);
+    require_managed(ctx, &f)?;
+    require_idle(ctx, pool, from)?;
+    let t = spec(pool, to);
+    if ctx.enforce {
+        require_new(ctx, &t)?;
+    }
+    call(ctx, true, &["rename", &f, &t])?;
     Ok(serde_json::Value::Null)
 }
 
@@ -389,6 +436,22 @@ pub fn query(ctx: &Ctx, q: &CephQuery) -> OpResult {
         CephQuery::Images { pool } => {
             pool_allowed(ctx, pool)?;
             call(ctx, true, &["ls", "-l", "--format", "json", pool.as_str()])?
+        }
+        CephQuery::SnapList { pool, image } => {
+            pool_allowed(ctx, pool)?;
+            call(
+                ctx,
+                true,
+                &["snap", "ls", "--format", "json", &spec(pool, image)],
+            )?
+        }
+        CephQuery::Children { pool, image } => {
+            pool_allowed(ctx, pool)?;
+            call(
+                ctx,
+                true,
+                &["children", "--all", "--format", "json", &spec(pool, image)],
+            )?
         }
         CephQuery::ImageInfo { pool, image } => {
             pool_allowed(ctx, pool)?;

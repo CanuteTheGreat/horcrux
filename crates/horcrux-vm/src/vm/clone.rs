@@ -6,7 +6,6 @@ use horcrux_common::{Result, VmConfig, VmDisk, VmStatus};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use tokio::fs;
-use tokio::process::Command;
 use tracing::{debug, error, info};
 use uuid::Uuid;
 
@@ -189,14 +188,18 @@ impl VmCloneManager {
         let mut written: Vec<PathBuf> = Vec::new();
         let mut cloned_disks = Vec::new();
         for (disk, snap, dest) in plan {
-            let args = snapshot_convert_args(&disk.path, &snap, &dest);
-            let out = Command::new("qemu-img").args(&args).output().await;
-            let ok = matches!(&out, Ok(o) if o.status.success());
-            if !ok {
-                let why = match out {
-                    Ok(o) => String::from_utf8_lossy(&o.stderr).trim().to_string(),
-                    Err(e) => format!("Failed to run qemu-img: {e}"),
-                };
+            // the helper reads the named internal snapshot (`-l snapshot.name=`, source open in a running VM is fine: `-U`)
+            let res = super::hx::convert(
+                Path::new(&disk.path),
+                &dest,
+                horcrux_helper::proto::ImageFormat::Qcow2,
+                Some(&new_vm_id),
+                Some(horcrux_helper::proto::ImageFormat::Qcow2),
+                Some(&snap),
+            )
+            .await;
+            if let Err(e) = res {
+                let why = e.to_string();
                 let _ = fs::remove_file(&dest).await;
                 for w in &written {
                     let _ = fs::remove_file(w).await;
@@ -326,21 +329,16 @@ impl VmCloneManager {
     }
 
     async fn convert_to_raw(&self, src: &Path, dest: &Path) -> Result<()> {
-        let output = Command::new("qemu-img")
-            .args(["convert", "-f", "qcow2", "-O", "raw"])
-            .arg(src)
-            .arg(dest)
-            .output()
-            .await
-            .map_err(|e| horcrux_common::Error::System(format!("Failed to run qemu-img: {e}")))?;
-        if output.status.success() {
-            Ok(())
-        } else {
-            Err(horcrux_common::Error::System(format!(
-                "qemu-img convert to raw failed: {}",
-                String::from_utf8_lossy(&output.stderr).trim()
-            )))
-        }
+        use horcrux_helper::proto::ImageFormat;
+        super::hx::convert(
+            src,
+            dest,
+            ImageFormat::Raw,
+            None,
+            Some(ImageFormat::Qcow2),
+            None,
+        )
+        .await
     }
 
     /// Clone a single disk (`precopied`: a live copy already wrote it).
@@ -380,7 +378,7 @@ impl VmCloneManager {
         match storage_type {
             StorageType::Qcow2 | StorageType::Raw if precopied => {}
             StorageType::Qcow2 => {
-                self.clone_qcow2_disk(source_path, &new_disk_path, mode)
+                self.clone_qcow2_disk(source_path, &new_disk_path, mode, new_vm_id)
                     .await?
             }
             StorageType::Raw if matches!(mode, CloneMode::Linked) => {
@@ -389,7 +387,10 @@ impl VmCloneManager {
                     source_disk.path
                 )))
             }
-            StorageType::Raw => self.clone_raw_disk(source_path, &new_disk_path).await?,
+            StorageType::Raw => {
+                self.clone_raw_disk(source_path, &new_disk_path, new_vm_id)
+                    .await?
+            }
             StorageType::Zfs => {
                 self.clone_zfs_disk(&source_disk.path, new_vm_id, disk_index)
                     .await?
@@ -456,58 +457,42 @@ impl VmCloneManager {
         source_path: &Path,
         dest_path: &Path,
         mode: CloneMode,
+        new_vm_id: &str,
     ) -> Result<()> {
+        use horcrux_helper::proto::{ImageFormat, Op};
         match mode {
             CloneMode::Full => {
-                // Full copy using qemu-img convert
+                // Full copy (qemu-img convert, by the helper)
                 info!("Creating full QCOW2 clone");
-                let output = Command::new("qemu-img")
-                    .arg("convert")
-                    .arg("-O")
-                    .arg("qcow2")
-                    .arg(source_path)
-                    .arg(dest_path)
-                    .output()
-                    .await
-                    .map_err(|e| {
-                        horcrux_common::Error::System(format!("Failed to run qemu-img: {}", e))
-                    })?;
-
-                if !output.status.success() {
-                    let stderr = String::from_utf8_lossy(&output.stderr);
-                    error!("qemu-img convert failed: {}", stderr);
-                    return Err(horcrux_common::Error::System(format!(
-                        "Failed to clone disk: {}",
-                        stderr
-                    )));
-                }
+                super::hx::convert(
+                    source_path,
+                    dest_path,
+                    ImageFormat::Qcow2,
+                    Some(new_vm_id),
+                    None,
+                    None,
+                )
+                .await
+                .map_err(|e| {
+                    error!("qcow2 clone failed: {}", e);
+                    e
+                })?;
             }
             CloneMode::Linked => {
-                // Linked clone using backing file
+                // Linked clone using backing file; the size is the source's virtual size
                 info!("Creating linked QCOW2 clone");
-                let output = Command::new("qemu-img")
-                    .arg("create")
-                    .arg("-f")
-                    .arg("qcow2")
-                    .arg("-b")
-                    .arg(source_path)
-                    .arg("-F")
-                    .arg("qcow2")
-                    .arg(dest_path)
-                    .output()
-                    .await
-                    .map_err(|e| {
-                        horcrux_common::Error::System(format!("Failed to run qemu-img: {}", e))
-                    })?;
-
-                if !output.status.success() {
-                    let stderr = String::from_utf8_lossy(&output.stderr);
-                    error!("qemu-img create with backing failed: {}", stderr);
-                    return Err(horcrux_common::Error::System(format!(
-                        "Failed to create linked clone: {}",
-                        stderr
-                    )));
-                }
+                let size = super::hx::image_info(source_path).await?["virtual-size"]
+                    .as_u64()
+                    .ok_or_else(|| horcrux_common::Error::System("no virtual size".into()))?;
+                super::hx::call(Op::ImageCreate {
+                    path: super::hx::abs(dest_path)?,
+                    format: ImageFormat::Qcow2,
+                    size_bytes: size,
+                    backing: Some(super::hx::abs(source_path)?),
+                    backing_format: Some(ImageFormat::Qcow2),
+                    vm_id: Some(super::hx::vm_id(new_vm_id)?),
+                })
+                .await?;
             }
         }
 
@@ -515,30 +500,22 @@ impl VmCloneManager {
     }
 
     /// Clone raw disk image
-    async fn clone_raw_disk(&self, source_path: &Path, dest_path: &Path) -> Result<()> {
+    async fn clone_raw_disk(
+        &self,
+        source_path: &Path,
+        dest_path: &Path,
+        new_vm_id: &str,
+    ) -> Result<()> {
         info!("Cloning raw disk image");
-
-        // Use qemu-img for efficient copying
-        let output = Command::new("qemu-img")
-            .arg("convert")
-            .arg("-O")
-            .arg("raw")
-            .arg(source_path)
-            .arg(dest_path)
-            .output()
-            .await
-            .map_err(|e| horcrux_common::Error::System(format!("Failed to run qemu-img: {}", e)))?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            error!("qemu-img convert failed: {}", stderr);
-            return Err(horcrux_common::Error::System(format!(
-                "Failed to clone raw disk: {}",
-                stderr
-            )));
-        }
-
-        Ok(())
+        super::hx::convert(
+            source_path,
+            dest_path,
+            horcrux_helper::proto::ImageFormat::Raw,
+            Some(new_vm_id),
+            None,
+            None,
+        )
+        .await
     }
 
     /// Clone ZFS volume
@@ -548,6 +525,8 @@ impl VmCloneManager {
         new_vm_id: &str,
         disk_index: usize,
     ) -> Result<()> {
+        use super::hx::{call, snap, zfs};
+        use horcrux_helper::proto::Op;
         info!("Cloning ZFS volume: {}", source_zvol);
 
         // Extract pool and dataset from path like /dev/zvol/pool/dataset
@@ -556,23 +535,12 @@ impl VmCloneManager {
             .ok_or_else(|| horcrux_common::Error::InvalidConfig("Invalid ZFS path".to_string()))?;
 
         // Create snapshot first
-        let snapshot_name = format!("{}@clone-{}", zvol_name, Uuid::new_v4());
-        let output = Command::new("zfs")
-            .arg("snapshot")
-            .arg(&snapshot_name)
-            .output()
-            .await
-            .map_err(|e| {
-                horcrux_common::Error::System(format!("Failed to run zfs snapshot: {}", e))
-            })?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(horcrux_common::Error::System(format!(
-                "Failed to create ZFS snapshot: {}",
-                stderr
-            )));
-        }
+        let label = format!("clone-{}", Uuid::new_v4());
+        call(Op::ZfsSnapshot {
+            dataset: zfs(zvol_name)?,
+            snap: snap(&label)?,
+        })
+        .await?;
 
         // Clone from snapshot
         let pool = zvol_name.split('/').next().unwrap_or("pool");
@@ -581,34 +549,21 @@ impl VmCloneManager {
         } else {
             format!("{}/vm-{}-disk{}", pool, new_vm_id, disk_index)
         };
+        let cloned = call(Op::ZfsClone {
+            dataset: zfs(zvol_name)?,
+            snap: snap(&label)?,
+            target: zfs(&clone_name)?,
+        })
+        .await;
 
-        let output = Command::new("zfs")
-            .arg("clone")
-            .arg(&snapshot_name)
-            .arg(&clone_name)
-            .output()
-            .await
-            .map_err(|e| {
-                horcrux_common::Error::System(format!("Failed to run zfs clone: {}", e))
-            })?;
+        // Delete temporary snapshot (the clone depends on it: the helper never forces, so this only succeeds when no clone holds it)
+        let _ = call(Op::ZfsSnapshotDestroy {
+            dataset: zfs(zvol_name)?,
+            snap: snap(&label)?,
+        })
+        .await;
 
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(horcrux_common::Error::System(format!(
-                "Failed to clone ZFS volume: {}",
-                stderr
-            )));
-        }
-
-        // Delete temporary snapshot
-        Command::new("zfs")
-            .arg("destroy")
-            .arg(&snapshot_name)
-            .output()
-            .await
-            .ok();
-
-        Ok(())
+        cloned.map(|_| ())
     }
 
     /// Clone LVM volume
@@ -618,6 +573,8 @@ impl VmCloneManager {
         new_vm_id: &str,
         disk_index: usize,
     ) -> Result<()> {
+        use super::hx::{call, lv, vg, vm_id};
+        use horcrux_helper::proto::{LvmWhat, Op};
         info!("Cloning LVM volume: {}", source_lv);
 
         // Extract VG and LV from path like /dev/vg0/lv-vm-100
@@ -629,69 +586,49 @@ impl VmCloneManager {
         }
 
         let vg_name = parts[2];
+        let src_name = parts[3];
         let new_lv_name = if disk_index == 0 {
             format!("lv-vm-{}", new_vm_id)
         } else {
             format!("lv-vm-{}-disk{}", new_vm_id, disk_index)
         };
 
-        // Get source LV size
-        let output = Command::new("lvs")
-            .arg("--noheadings")
-            .arg("-o")
-            .arg("lv_size")
-            .arg("--units")
-            .arg("g")
-            .arg(source_lv)
-            .output()
-            .await
-            .map_err(|e| horcrux_common::Error::System(format!("Failed to run lvs: {}", e)))?;
+        // Get source LV size (bytes)
+        let v = call(Op::LvmQuery {
+            query: LvmWhat::Lvs { vg: vg(vg_name)? },
+        })
+        .await?;
+        let size: u64 = v["text"]
+            .as_str()
+            .unwrap_or_default()
+            .lines()
+            .find_map(|l| {
+                let f: Vec<&str> = l.trim().split('|').collect();
+                (f.len() >= 2 && f[0] == src_name).then(|| f[1].trim().parse().ok())?
+            })
+            .ok_or_else(|| horcrux_common::Error::System("Failed to get LV size".to_string()))?;
 
-        if !output.status.success() {
-            return Err(horcrux_common::Error::System(
-                "Failed to get LV size".to_string(),
-            ));
-        }
-
-        let size_str = String::from_utf8_lossy(&output.stdout);
-        let size = size_str.trim().trim_end_matches('G');
-
-        // Create new LV
-        let output = Command::new("lvcreate")
-            .arg("-L")
-            .arg(format!("{}G", size))
-            .arg("-n")
-            .arg(&new_lv_name)
-            .arg(vg_name)
-            .output()
-            .await
-            .map_err(|e| horcrux_common::Error::System(format!("Failed to run lvcreate: {}", e)))?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(horcrux_common::Error::System(format!(
-                "Failed to create LV: {}",
-                stderr
-            )));
-        }
-
-        // Copy data using dd
-        let new_lv_path = format!("/dev/{}/{}", vg_name, new_lv_name);
-        let output = Command::new("dd")
-            .arg(format!("if={}", source_lv))
-            .arg(format!("of={}", new_lv_path))
-            .arg("bs=4M")
-            .arg("status=progress")
-            .output()
-            .await
-            .map_err(|e| horcrux_common::Error::System(format!("Failed to run dd: {}", e)))?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(horcrux_common::Error::System(format!(
-                "Failed to copy LV data: {}",
-                stderr
-            )));
+        // Create new LV (recorded for the new VM), then copy the data
+        call(Op::LvCreate {
+            vg: vg(vg_name)?,
+            lv: lv(&new_lv_name)?,
+            size_bytes: size,
+            vm_id: Some(vm_id(new_vm_id)?),
+        })
+        .await?;
+        if let Err(e) = call(Op::LvCopy {
+            vg: vg(vg_name)?,
+            src: lv(src_name)?,
+            dst: lv(&new_lv_name)?,
+        })
+        .await
+        {
+            let _ = call(Op::LvRemove {
+                vg: vg(vg_name)?,
+                lv: lv(&new_lv_name)?,
+            })
+            .await;
+            return Err(e);
         }
 
         Ok(())
@@ -704,29 +641,18 @@ impl VmCloneManager {
         new_vm_id: &str,
         disk_index: usize,
     ) -> Result<()> {
+        use super::hx::{abs, call};
+        use horcrux_helper::proto::Op;
         info!("Cloning Btrfs subvolume: {}", source_subvol);
 
-        // Create snapshot first
+        // Create snapshot first (read-only)
         let snapshot_path = format!("{}-snap-{}", source_subvol, Uuid::new_v4());
-        let output = Command::new("btrfs")
-            .arg("subvolume")
-            .arg("snapshot")
-            .arg("-r") // Read-only snapshot
-            .arg(source_subvol)
-            .arg(&snapshot_path)
-            .output()
-            .await
-            .map_err(|e| {
-                horcrux_common::Error::System(format!("Failed to run btrfs snapshot: {}", e))
-            })?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(horcrux_common::Error::System(format!(
-                "Failed to create Btrfs snapshot: {}",
-                stderr
-            )));
-        }
+        call(Op::BtrfsSnapshot {
+            source: abs(source_subvol)?,
+            dest: abs(&snapshot_path)?,
+            readonly: true,
+        })
+        .await?;
 
         // Clone from snapshot (create writable snapshot)
         let parent_dir = Path::new(source_subvol)
@@ -741,35 +667,20 @@ impl VmCloneManager {
 
         let clone_path = parent_dir.join(clone_name);
 
-        let output = Command::new("btrfs")
-            .arg("subvolume")
-            .arg("snapshot")
-            .arg(&snapshot_path)
-            .arg(&clone_path)
-            .output()
-            .await
-            .map_err(|e| {
-                horcrux_common::Error::System(format!("Failed to run btrfs snapshot: {}", e))
-            })?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(horcrux_common::Error::System(format!(
-                "Failed to clone Btrfs subvolume: {}",
-                stderr
-            )));
-        }
+        let cloned = call(Op::BtrfsSnapshot {
+            source: abs(&snapshot_path)?,
+            dest: abs(&clone_path)?,
+            readonly: false,
+        })
+        .await;
 
         // Delete temporary snapshot
-        Command::new("btrfs")
-            .arg("subvolume")
-            .arg("delete")
-            .arg(&snapshot_path)
-            .output()
-            .await
-            .ok();
+        let _ = call(Op::BtrfsSubvolDelete {
+            path: abs(&snapshot_path)?,
+        })
+        .await;
 
-        Ok(())
+        cloned.map(|_| ())
     }
 
     /// Detect storage type from disk path
@@ -816,30 +727,28 @@ impl VmCloneManager {
                     let zvol_name = disk.path.strip_prefix("/dev/zvol/").ok_or_else(|| {
                         horcrux_common::Error::InvalidConfig("Invalid ZFS path".to_string())
                     })?;
-
-                    Command::new("zfs")
-                        .arg("destroy")
-                        .arg(zvol_name)
-                        .output()
-                        .await
-                        .ok();
+                    let _ = super::hx::call(horcrux_helper::proto::Op::ZfsDestroy {
+                        dataset: super::hx::zfs(zvol_name)?,
+                        recursive: false,
+                    })
+                    .await;
                 }
                 StorageType::Lvm => {
-                    Command::new("lvremove")
-                        .arg("-f")
-                        .arg(&disk.path)
-                        .output()
-                        .await
-                        .ok();
+                    // /dev/<vg>/<lv>
+                    let p: Vec<&str> = disk.path.split('/').collect();
+                    if p.len() >= 4 {
+                        let _ = super::hx::call(horcrux_helper::proto::Op::LvRemove {
+                            vg: super::hx::vg(p[2])?,
+                            lv: super::hx::lv(p[3])?,
+                        })
+                        .await;
+                    }
                 }
                 StorageType::Btrfs => {
-                    Command::new("btrfs")
-                        .arg("subvolume")
-                        .arg("delete")
-                        .arg(&disk.path)
-                        .output()
-                        .await
-                        .ok();
+                    let _ = super::hx::call(horcrux_helper::proto::Op::BtrfsSubvolDelete {
+                        path: super::hx::abs(&disk.path)?,
+                    })
+                    .await;
                 }
                 StorageType::Ceph => {
                     super::rbd::remove(&disk.path).await?;
@@ -1165,19 +1074,12 @@ impl VmCloneManager {
         network_config: &NetworkConfig,
         mac_addresses: &[String],
     ) -> Result<PathBuf> {
-        let cloud_init_dir = self.storage_path.join(format!("{}-cloud-init", vm_id));
-        fs::create_dir_all(&cloud_init_dir).await?;
-
         // Generate user-data
         let user_data = self.generate_cloud_init_user_data(network_config, mac_addresses);
-        let user_data_path = cloud_init_dir.join("user-data");
-        fs::write(&user_data_path, user_data).await?;
 
         // Generate network-config
         let network_config_yaml =
             self.generate_cloud_init_network_config(network_config, mac_addresses);
-        let network_config_path = cloud_init_dir.join("network-config");
-        fs::write(&network_config_path, network_config_yaml).await?;
 
         // Generate meta-data
         let mut meta_data = String::from("instance-id: ");
@@ -1190,47 +1092,19 @@ impl VmCloneManager {
             meta_data.push('\n');
         }
 
-        let meta_data_path = cloud_init_dir.join("meta-data");
-        fs::write(&meta_data_path, meta_data).await?;
-
-        // Create ISO image using genisoimage or mkisofs
+        // Create the NoCloud ISO (the helper stages the three files itself and removes its staging directory)
         let iso_path = self.storage_path.join(format!("{}-cloud-init.iso", vm_id));
-
-        let iso_result = Command::new("genisoimage")
-            .arg("-output")
-            .arg(&iso_path)
-            .arg("-volid")
-            .arg("cidata")
-            .arg("-joliet")
-            .arg("-rock")
-            .arg(&cloud_init_dir)
-            .output()
-            .await;
-
-        if iso_result.is_err() {
-            // Try mkisofs as fallback
-            Command::new("mkisofs")
-                .arg("-output")
-                .arg(&iso_path)
-                .arg("-volid")
-                .arg("cidata")
-                .arg("-joliet")
-                .arg("-rock")
-                .arg(&cloud_init_dir)
-                .output()
-                .await
-                .map_err(|e| {
-                    horcrux_common::Error::System(format!(
-                        "Failed to create cloud-init ISO (tried genisoimage and mkisofs): {}",
-                        e
-                    ))
-                })?;
-        }
+        let text = |s: String| horcrux_helper::proto::CloudText::new(&s).map_err(super::hx::bad);
+        super::hx::call(horcrux_helper::proto::Op::CloudInitIso {
+            path: super::hx::abs(&iso_path)?,
+            user_data: text(user_data)?,
+            meta_data: text(meta_data)?,
+            network_config: Some(text(network_config_yaml)?),
+            vm_id: Some(super::hx::vm_id(vm_id)?),
+        })
+        .await?;
 
         info!("Created cloud-init ISO at {:?}", iso_path);
-
-        // Clean up temporary directory
-        let _ = fs::remove_dir_all(&cloud_init_dir).await;
 
         Ok(iso_path)
     }
@@ -1245,23 +1119,6 @@ enum StorageType {
     Lvm,
     Btrfs,
     Ceph,
-}
-
-/// `qemu-img convert` arguments that copy the state of qcow2 internal
-/// snapshot `snap` of `src` into a new qcow2 image `dest`.
-fn snapshot_convert_args(src: &str, snap: &str, dest: &Path) -> Vec<String> {
-    vec![
-        "convert".into(),
-        "-U".into(),
-        "-f".into(),
-        "qcow2".into(),
-        "-l".into(),
-        format!("snapshot.name={snap}"),
-        "-O".into(),
-        "qcow2".into(),
-        src.into(),
-        dest.to_string_lossy().into_owned(),
-    ]
 }
 
 #[cfg(test)]
@@ -1294,15 +1151,6 @@ mod tests {
             cache: "none".to_string(),
             ..Default::default()
         }
-    }
-
-    #[test]
-    fn snapshot_clone_reads_the_named_internal_snapshot() {
-        let a = snapshot_convert_args("/v/a.qcow2", "snap-1", Path::new("/v/b.qcow2"));
-        assert_eq!(
-            a.join(" "),
-            "convert -U -f qcow2 -l snapshot.name=snap-1 -O qcow2 /v/a.qcow2 /v/b.qcow2"
-        );
     }
 
     #[tokio::test]

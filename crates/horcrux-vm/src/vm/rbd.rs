@@ -11,7 +11,6 @@
 
 use horcrux_common::{Error, Result};
 use std::path::{Path, PathBuf};
-use tokio::process::Command;
 
 /// Prefix of a VM disk path that lives on RBD.
 pub const PREFIX: &str = "rbd:";
@@ -214,29 +213,52 @@ pub fn base_args() -> Vec<String> {
     a
 }
 
-async fn rbd(args: &[&str]) -> Result<std::process::Output> {
-    check_client()?;
-    Command::new("rbd")
-        .args(base_args())
-        .args(args)
-        .output()
-        .await
-        .map_err(|e| Error::System(format!("Failed to run rbd: {e}")))
-}
-
-fn fail(what: &str, out: &std::process::Output) -> Error {
-    Error::System(format!(
-        "{what}: {}",
-        String::from_utf8_lossy(&out.stderr).trim()
+/// `(pool, image)` typed for the helper.
+fn typed(
+    path: &str,
+) -> Result<(
+    horcrux_helper::proto::RbdPoolPath,
+    horcrux_helper::proto::RbdName,
+)> {
+    let (p, i) =
+        parse(path).ok_or_else(|| Error::Validation(format!("{path} is not an RBD path")))?;
+    Ok((
+        horcrux_helper::proto::RbdPoolPath::new(&p).map_err(super::hx::bad)?,
+        horcrux_helper::proto::RbdName::new(&i).map_err(super::hx::bad)?,
     ))
 }
 
-/// Whether the image exists.
+fn snap_label(snap: &str) -> Result<horcrux_helper::proto::SnapLabel> {
+    if snap.is_empty()
+        || !snap
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+    {
+        return Err(Error::Validation(format!("bad snapshot name {snap:?}")));
+    }
+    super::hx::snap(snap)
+}
+
+/// A read-only Ceph question; the tool's text.
+async fn ceph_text(q: horcrux_helper::proto::CephQuery) -> Result<String> {
+    check_client()?;
+    let v = super::hx::call(horcrux_helper::proto::Op::CephQuery { query: q }).await?;
+    Ok(v["text"].as_str().unwrap_or_default().to_string())
+}
+
+async fn op(o: horcrux_helper::proto::Op) -> Result<()> {
+    check_client()?;
+    super::hx::call(o).await.map(|_| ())
+}
+
+/// Whether the image exists. A refusal by the helper's policy is an error, not "no".
 pub async fn exists(path: &str) -> Result<bool> {
-    let spec =
-        cli_spec(path).ok_or_else(|| Error::Validation(format!("{path} is not an RBD path")))?;
-    let out = rbd(&["info", &spec]).await?;
-    Ok(out.status.success())
+    let (pool, image) = typed(path)?;
+    match ceph_text(horcrux_helper::proto::CephQuery::ImageInfo { pool, image }).await {
+        Ok(_) => Ok(true),
+        Err(e @ Error::NodeLacks { .. }) => Err(e),
+        Err(_) => Ok(false),
+    }
 }
 
 /// Create an image of `size_gb` GB (409 when it already exists).
@@ -244,7 +266,7 @@ pub async fn create(path: &str, size_gb: u64) -> Result<()> {
     create_bytes(path, size_gb.saturating_mul(1 << 30)).await
 }
 
-/// Create an image of exactly `bytes` bytes.
+/// Create an image of exactly `bytes` bytes (rounded up to whole MiB).
 pub async fn create_bytes(path: &str, bytes: u64) -> Result<()> {
     let spec =
         cli_spec(path).ok_or_else(|| Error::Validation(format!("{path} is not an RBD path")))?;
@@ -253,12 +275,14 @@ pub async fn create_bytes(path: &str, bytes: u64) -> Result<()> {
             "{spec} already exists in the Ceph pool"
         )));
     }
+    let (pool, image) = typed(path)?;
     let mib = bytes.div_ceil(1 << 20).max(1);
-    let out = rbd(&["create", "--size", &format!("{mib}M"), &spec]).await?;
-    if !out.status.success() {
-        return Err(fail("Failed to create the RBD image", &out));
-    }
-    Ok(())
+    op(horcrux_helper::proto::Op::RbdCreate {
+        pool,
+        image,
+        size_bytes: mib << 20,
+    })
+    .await
 }
 
 /// Remove an image together with its snapshots. A snapshot that still has
@@ -269,11 +293,18 @@ pub async fn remove(path: &str) -> Result<()> {
     if !exists(path).await? {
         return Ok(());
     }
+    let (pool, image) = typed(path)?;
     for snap in snapshots(path).await? {
-        let s = format!("{spec}@{snap}");
-        let _ = rbd(&["snap", "unprotect", &s]).await?;
-        let out = rbd(&["snap", "rm", &s]).await?;
-        if !out.status.success() {
+        let r = op(horcrux_helper::proto::Op::RbdSnapRemove {
+            pool: pool.clone(),
+            image: image.clone(),
+            snap: snap_label(&snap)?,
+        })
+        .await;
+        if let Err(e) = r {
+            if matches!(e, Error::NodeLacks { .. }) {
+                return Err(e);
+            }
             let kids = children(path).await.unwrap_or_default();
             return Err(Error::Conflict(format!(
                 "{spec} is the base of linked clone(s) {}: delete those VMs or flatten them first",
@@ -285,22 +316,14 @@ pub async fn remove(path: &str) -> Result<()> {
             )));
         }
     }
-    let out = rbd(&["rm", &spec]).await?;
-    if !out.status.success() {
-        return Err(fail("Failed to remove the RBD image", &out));
-    }
-    Ok(())
+    op(horcrux_helper::proto::Op::RbdRemove { pool, image }).await
 }
 
 /// Names of the image's snapshots.
 pub async fn snapshots(path: &str) -> Result<Vec<String>> {
-    let spec =
-        cli_spec(path).ok_or_else(|| Error::Validation(format!("{path} is not an RBD path")))?;
-    let out = rbd(&["snap", "ls", "--format", "json", &spec]).await?;
-    if !out.status.success() {
-        return Err(fail("Failed to list RBD snapshots", &out));
-    }
-    let v: serde_json::Value = serde_json::from_slice(&out.stdout)
+    let (pool, image) = typed(path)?;
+    let text = ceph_text(horcrux_helper::proto::CephQuery::SnapList { pool, image }).await?;
+    let v: serde_json::Value = serde_json::from_str(&text)
         .map_err(|e| Error::System(format!("rbd snap ls answered no JSON: {e}")))?;
     Ok(v.as_array()
         .map(|a| {
@@ -313,13 +336,12 @@ pub async fn snapshots(path: &str) -> Result<Vec<String>> {
 
 /// `pool/image` specs of the clones that depend on any snapshot of `path`.
 pub async fn children(path: &str) -> Result<Vec<String>> {
-    let spec =
-        cli_spec(path).ok_or_else(|| Error::Validation(format!("{path} is not an RBD path")))?;
-    let out = rbd(&["children", "--all", "--format", "json", &spec]).await?;
-    if !out.status.success() {
+    let (pool, image) = typed(path)?;
+    let Ok(text) = ceph_text(horcrux_helper::proto::CephQuery::Children { pool, image }).await
+    else {
         return Ok(Vec::new());
-    }
-    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap_or_default();
+    };
+    let v: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
     Ok(v.as_array()
         .map(|a| {
             a.iter()
@@ -336,77 +358,81 @@ pub async fn children(path: &str) -> Result<Vec<String>> {
 /// Create a snapshot `snap` of the image (atomic: a crash-consistent
 /// point in time even while a guest runs on it).
 pub async fn snap_create(path: &str, snap: &str) -> Result<()> {
-    let spec = snap_spec(path, snap)?;
-    let out = rbd(&["snap", "create", &spec]).await?;
-    if !out.status.success() {
-        return Err(fail("Failed to create the RBD snapshot", &out));
-    }
-    Ok(())
+    let (pool, image) = typed(path)?;
+    op(horcrux_helper::proto::Op::RbdSnapCreate {
+        pool,
+        image,
+        snap: snap_label(snap)?,
+    })
+    .await
 }
 
 /// Remove a snapshot (unprotecting it first).
 pub async fn snap_remove(path: &str, snap: &str) -> Result<()> {
-    let spec = snap_spec(path, snap)?;
-    let _ = rbd(&["snap", "unprotect", &spec]).await?;
-    let out = rbd(&["snap", "rm", &spec]).await?;
-    if !out.status.success() {
-        return Err(fail("Failed to remove the RBD snapshot", &out));
-    }
-    Ok(())
+    let (pool, image) = typed(path)?;
+    op(horcrux_helper::proto::Op::RbdSnapRemove {
+        pool,
+        image,
+        snap: snap_label(snap)?,
+    })
+    .await
 }
 
 /// Roll the image back to a snapshot (the VM must be stopped).
 pub async fn snap_rollback(path: &str, snap: &str) -> Result<()> {
-    let spec = snap_spec(path, snap)?;
-    let out = rbd(&["snap", "rollback", &spec]).await?;
-    if !out.status.success() {
-        return Err(fail("Failed to roll back the RBD image", &out));
-    }
-    Ok(())
+    let (pool, image) = typed(path)?;
+    op(horcrux_helper::proto::Op::RbdSnapRollback {
+        pool,
+        image,
+        snap: snap_label(snap)?,
+    })
+    .await
 }
 
 fn snap_spec(path: &str, snap: &str) -> Result<String> {
     let spec =
         cli_spec(path).ok_or_else(|| Error::Validation(format!("{path} is not an RBD path")))?;
-    if snap.is_empty()
-        || !snap
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
-    {
-        return Err(Error::Validation(format!("bad snapshot name {snap:?}")));
-    }
+    snap_label(snap)?;
     Ok(format!("{spec}@{snap}"))
 }
 
 /// Copy-on-write clone `dst` of snapshot `snap` of `src` (the snapshot is
 /// protected and stays until the clone is flattened or deleted).
 pub async fn clone_snapshot(src: &str, snap: &str, dst: &str) -> Result<()> {
-    let s = snap_spec(src, snap)?;
+    let _ = snap_spec(src, snap)?;
     let d = cli_spec(dst).ok_or_else(|| Error::Validation(format!("{dst} is not an RBD path")))?;
     if exists(dst).await? {
         return Err(Error::AlreadyExists(format!("{d} already exists")));
     }
-    let out = rbd(&["snap", "protect", &s]).await?;
-    if !out.status.success() && !String::from_utf8_lossy(&out.stderr).contains("already protected")
-    {
-        return Err(fail("Failed to protect the RBD snapshot", &out));
-    }
-    let out = rbd(&["clone", &s, &d]).await?;
-    if !out.status.success() {
-        return Err(fail("Failed to clone the RBD snapshot", &out));
-    }
-    Ok(())
+    let (pool, image) = typed(src)?;
+    let (_, clone) = typed(dst)?;
+    let label = snap_label(snap)?;
+    op(horcrux_helper::proto::Op::RbdSnapProtect {
+        pool: pool.clone(),
+        image: image.clone(),
+        snap: label.clone(),
+    })
+    .await
+    .or_else(|e| {
+        if e.to_string().contains("already protected") {
+            Ok(())
+        } else {
+            Err(e)
+        }
+    })?;
+    op(horcrux_helper::proto::Op::RbdClone {
+        pool,
+        image,
+        snap: label,
+        clone,
+    })
+    .await
 }
 
 /// Make a clone independent of its parent snapshot.
 pub async fn flatten(path: &str) -> Result<()> {
-    let spec =
-        cli_spec(path).ok_or_else(|| Error::Validation(format!("{path} is not an RBD path")))?;
-    let out = rbd(&["flatten", &spec]).await?;
-    if !out.status.success() {
-        return Err(fail("Failed to flatten the RBD image", &out));
-    }
-    Ok(())
+    let (pool, image) = typed(path)?;
+    op(horcrux_helper::proto::Op::RbdFlatten { pool, image }).await
 }
 
 /// Full, independent copy of the image as it is right now (a temporary
@@ -420,75 +446,71 @@ pub async fn copy_consistent(src: &str, dst: &str) -> Result<()> {
     res
 }
 
-/// `rbd cp <src>@<snap> <dst>`.
+/// `rbd cp <src>@<snap> <dst>`: the helper exports the snapshot into a new image (flattened).
 pub async fn copy_snapshot(src: &str, snap: &str, dst: &str) -> Result<()> {
-    let s = snap_spec(src, snap)?;
+    let _ = snap_spec(src, snap)?;
     let d = cli_spec(dst).ok_or_else(|| Error::Validation(format!("{dst} is not an RBD path")))?;
     if exists(dst).await? {
         return Err(Error::AlreadyExists(format!("{d} already exists")));
     }
-    let out = rbd(&["cp", &s, &d]).await?;
-    if !out.status.success() {
-        return Err(fail("Failed to copy the RBD image", &out));
+    let (pool, image) = typed(src)?;
+    let (dpool, target) = typed(dst)?;
+    if dpool != pool {
+        return Err(Error::Validation(
+            "a copy stays within one Ceph pool".to_string(),
+        ));
     }
-    Ok(())
+    op(horcrux_helper::proto::Op::RbdCopy {
+        pool,
+        image,
+        snap: snap_label(snap)?,
+        target,
+    })
+    .await
 }
 
-/// Grow (or, with `allow_shrink`, resize) an image to `size_gb` GB.
+/// Grow an image to `size_gb` GB (the helper only grows images: `allow_shrink` is refused).
 pub async fn resize(path: &str, size_gb: u64, allow_shrink: bool) -> Result<()> {
-    let spec =
-        cli_spec(path).ok_or_else(|| Error::Validation(format!("{path} is not an RBD path")))?;
-    let size = format!("{size_gb}G");
-    let mut args = vec!["resize", "--size", size.as_str()];
     if allow_shrink {
-        args.push("--allow-shrink");
+        return Err(Error::Validation(
+            "shrinking an RBD image is not supported".to_string(),
+        ));
     }
-    args.push(&spec);
-    let out = rbd(&args).await?;
-    if !out.status.success() {
-        return Err(fail("Failed to resize the RBD image", &out));
-    }
-    Ok(())
+    let (pool, image) = typed(path)?;
+    op(horcrux_helper::proto::Op::RbdResize {
+        pool,
+        image,
+        size_bytes: size_gb.saturating_mul(1 << 30),
+    })
+    .await
 }
 
 /// Virtual size in bytes of an image.
 pub async fn size_bytes(path: &str) -> Result<u64> {
-    let spec =
-        cli_spec(path).ok_or_else(|| Error::Validation(format!("{path} is not an RBD path")))?;
-    let out = rbd(&["info", "--format", "json", &spec]).await?;
-    if !out.status.success() {
-        return Err(fail("Failed to read the RBD image", &out));
-    }
-    let v: serde_json::Value = serde_json::from_slice(&out.stdout)
+    let (pool, image) = typed(path)?;
+    let text = ceph_text(horcrux_helper::proto::CephQuery::ImageInfo { pool, image }).await?;
+    let v: serde_json::Value = serde_json::from_str(&text)
         .map_err(|e| Error::System(format!("rbd info answered no JSON: {e}")))?;
     v.get("size")
         .and_then(|s| s.as_u64())
         .ok_or_else(|| Error::System("rbd info has no size".into()))
 }
 
-/// Full copy of `src` into the new image `dst` (`rbd cp`, flattened).
+/// Full copy of `src` into the new image `dst` (as it is now, flattened).
 pub async fn copy(src: &str, dst: &str) -> Result<()> {
-    let s = cli_spec(src).ok_or_else(|| Error::Validation(format!("{src} is not an RBD path")))?;
-    let d = cli_spec(dst).ok_or_else(|| Error::Validation(format!("{dst} is not an RBD path")))?;
-    if exists(dst).await? {
-        return Err(Error::AlreadyExists(format!("{d} already exists")));
-    }
-    let out = rbd(&["cp", &s, &d]).await?;
-    if !out.status.success() {
-        return Err(fail("Failed to copy the RBD image", &out));
-    }
-    Ok(())
+    copy_consistent(src, dst).await
 }
 
 /// Rename an image within its pool.
 pub async fn rename(src: &str, dst: &str) -> Result<()> {
-    let s = cli_spec(src).ok_or_else(|| Error::Validation(format!("{src} is not an RBD path")))?;
-    let d = cli_spec(dst).ok_or_else(|| Error::Validation(format!("{dst} is not an RBD path")))?;
-    let out = rbd(&["rename", &s, &d]).await?;
-    if !out.status.success() {
-        return Err(fail("Failed to rename the RBD image", &out));
+    let (pool, from) = typed(src)?;
+    let (dpool, to) = typed(dst)?;
+    if dpool != pool {
+        return Err(Error::Validation(
+            "a rename stays within one Ceph pool".to_string(),
+        ));
     }
-    Ok(())
+    op(horcrux_helper::proto::Op::RbdRename { pool, from, to }).await
 }
 
 #[cfg(test)]

@@ -168,7 +168,17 @@ pub fn execute(ctx: &Ctx, req: Request) -> Reply {
             dst,
             format,
             vm_id,
-        } => image::convert(ctx, src, dst, *format, vm_id.as_ref()),
+            src_format,
+            from_snapshot,
+        } => image::convert(
+            ctx,
+            src,
+            dst,
+            *format,
+            vm_id.as_ref(),
+            *src_format,
+            from_snapshot.as_ref(),
+        ),
         Op::ImageCopy { src, dst, vm_id } => image::copy(ctx, src, dst, vm_id.as_ref()),
         Op::ImageInfo { path } => image::info(ctx, path),
         Op::ImageDelete { path } => image::delete(ctx, path),
@@ -232,6 +242,9 @@ pub fn execute(ctx: &Ctx, req: Request) -> Reply {
         } => ceph::create(ctx, pool, image, *size_bytes),
         Op::RbdRemove { pool, image } => ceph::remove(ctx, pool, image),
         Op::RbdSnapCreate { pool, image, snap } => ceph::snap_create(ctx, pool, image, snap),
+        Op::RbdSnapRemove { pool, image, snap } => ceph::snap_remove(ctx, pool, image, snap),
+        Op::RbdFlatten { pool, image } => ceph::flatten(ctx, pool, image),
+        Op::RbdRename { pool, from, to } => ceph::rename(ctx, pool, from, to),
         Op::RbdSnapProtect { pool, image, snap } => ceph::snap_protect(ctx, pool, image, snap),
         Op::RbdSnapRollback { pool, image, snap } => ceph::snap_rollback(ctx, pool, image, snap),
         Op::RbdClone {
@@ -377,7 +390,6 @@ pub fn execute(ctx: &Ctx, req: Request) -> Reply {
             force_share,
         } => backup::disk_export(ctx, src, dst, *force_share),
         Op::DiskCheck { path } => backup::disk_check(ctx, path),
-        Op::ImageSnapshot { path, snap, apply } => image::snapshot(ctx, path, snap, *apply),
         Op::IscsiDiscover {
             portal,
             timeout_secs,
@@ -481,6 +493,12 @@ pub fn execute(ctx: &Ctx, req: Request) -> Reply {
             discard,
             timeout_secs,
         } => san::lvm_scrub(ctx, vg, lv, *wipe, *discard, *timeout_secs),
+        Op::ImageSnapshot {
+            path,
+            snap,
+            apply,
+            delete,
+        } => image::snapshot(ctx, path, snap, *apply, *delete),
     };
     match r {
         Ok(data) => {

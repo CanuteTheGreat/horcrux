@@ -599,6 +599,8 @@ impl TemplateManager {
                 dst: abs(&dest_path)?,
                 format: horcrux_helper::proto::ImageFormat::Qcow2,
                 vm_id,
+                src_format: None,
+                from_snapshot: None,
             },
         };
         crate::storage::helper::call(op).await?;

@@ -717,6 +717,10 @@ pub enum CephQuery {
     Images { pool: RbdPoolPath },
     /// `rbd info --format json POOL/IMAGE`
     ImageInfo { pool: RbdPoolPath, image: RbdName },
+    /// `rbd snap ls --format json POOL/IMAGE`
+    SnapList { pool: RbdPoolPath, image: RbdName },
+    /// `rbd children --all --format json POOL/IMAGE`
+    Children { pool: RbdPoolPath, image: RbdName },
 }
 
 checked_string!(
@@ -805,6 +809,12 @@ pub enum ZfsQuery {
     Exists { dataset: ZfsName },
     /// `zfs list -H -p -t volume -d 1 -o name,volsize,used DATASET`
     Volumes { dataset: ZfsName },
+    /// `zfs get -H -o value horcrux:guest DATASET` (the guest id the API recorded on a clone)
+    GuestOwner { dataset: ZfsName },
+    /// `zfs get -Hp -o value guid DATASET@SNAP`
+    SnapGuid { dataset: ZfsName, snap: SnapLabel },
+    /// `zfs get -Hp -o value written@SNAP DATASET`
+    SnapWritten { dataset: ZfsName, snap: SnapLabel },
 }
 
 /// The strict top level of a ruleset script. Every statement outside braces is `table F T`, `delete table F T` or
@@ -1348,6 +1358,12 @@ pub enum Op {
         dst: AbsPath,
         format: ImageFormat,
         vm_id: Option<VmId>,
+        /// The source's own format (`-f`); none = let qemu-img probe it.
+        #[serde(default)]
+        src_format: Option<ImageFormat>,
+        /// Read this internal qcow2 snapshot of the source (`-l snapshot.name=`); the source may be open in a running VM.
+        #[serde(default)]
+        from_snapshot: Option<SnapLabel>,
     },
     /// A plain sparse copy of an image into a new file.
     ImageCopy {
@@ -1461,6 +1477,23 @@ pub enum Op {
         pool: RbdPoolPath,
         image: RbdName,
         snap: SnapLabel,
+    },
+    /// Remove a snapshot of an image the helper made (unprotecting it first; refused while clones depend on it).
+    RbdSnapRemove {
+        pool: RbdPoolPath,
+        image: RbdName,
+        snap: SnapLabel,
+    },
+    /// Make a clone independent of its parent snapshot.
+    RbdFlatten {
+        pool: RbdPoolPath,
+        image: RbdName,
+    },
+    /// Rename an image within its pool (to a name that does not exist).
+    RbdRename {
+        pool: RbdPoolPath,
+        from: RbdName,
+        to: RbdName,
     },
     RbdSnapProtect {
         pool: RbdPoolPath,
@@ -1716,6 +1749,9 @@ pub enum Op {
         path: AbsPath,
         snap: SnapLabel,
         apply: bool,
+        /// `qemu-img snapshot -d` (exclusive with `apply`)
+        #[serde(default)]
+        delete: bool,
     },
     // ---- SAN: iSCSI initiator and target, NVMe-oF, multipath (answers: ok, stdout, stderr of the one fixed command) ----
     IscsiDiscover {
@@ -1882,6 +1918,9 @@ impl Op {
             Op::RbdCreate { .. } => "rbd_create",
             Op::RbdRemove { .. } => "rbd_remove",
             Op::RbdSnapCreate { .. } => "rbd_snap_create",
+            Op::RbdSnapRemove { .. } => "rbd_snap_remove",
+            Op::RbdFlatten { .. } => "rbd_flatten",
+            Op::RbdRename { .. } => "rbd_rename",
             Op::RbdSnapProtect { .. } => "rbd_snap_protect",
             Op::RbdSnapRollback { .. } => "rbd_snap_rollback",
             Op::RbdClone { .. } => "rbd_clone",
@@ -2110,6 +2149,9 @@ impl Op {
             | Op::BackupDelete { .. }
             | Op::DiskExport { .. }
             | Op::DiskCheck { .. }
+            | Op::RbdSnapRemove { .. }
+            | Op::RbdFlatten { .. }
+            | Op::RbdRename { .. }
             | Op::LvRemove { .. }
             | Op::LvRename { .. }
             | Op::LvSnapshot { .. }

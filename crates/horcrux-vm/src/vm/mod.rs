@@ -12,6 +12,7 @@ pub mod gpucap;
 pub mod handoff;
 pub mod hardware;
 pub mod hold;
+pub(crate) mod hx;
 #[cfg(feature = "incus")]
 pub mod incus;
 #[cfg(any(feature = "lxd", feature = "incus"))]

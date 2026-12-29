@@ -111,6 +111,7 @@ pub(crate) async fn image_snapshot(path: &str, snap: &str, apply: bool) -> Resul
         path: abs(path)?,
         snap: SnapLabel::new(snap).map_err(bad)?,
         apply,
+        delete: false,
     })
     .await
     .map(|_| ())

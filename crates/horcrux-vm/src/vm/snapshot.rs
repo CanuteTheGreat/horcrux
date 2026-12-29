@@ -11,7 +11,6 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use tokio::fs;
-use tokio::process::Command;
 
 /// VM snapshot metadata
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -279,11 +278,10 @@ impl VmSnapshotManager {
             .ok_or_else(|| horcrux_common::Error::System("Invalid ZFS path".to_string()))?;
 
         let snapshot_path = format!("{}@{}", dataset, snapshot_name);
-        run_tool(
-            "zfs",
-            &["snapshot", snapshot_path.as_str()],
-            "create ZFS snapshot",
-        )
+        super::hx::call(horcrux_helper::proto::Op::ZfsSnapshot {
+            dataset: super::hx::zfs(dataset)?,
+            snap: super::hx::snap(snapshot_name)?,
+        })
         .await?;
         tracing::info!("Created ZFS snapshot: {}", snapshot_path);
         Ok(())
@@ -293,11 +291,13 @@ impl VmSnapshotManager {
     async fn create_lvm_snapshot(&self, lv_path: &str, snapshot_name: &str) -> Result<()> {
         // LVM path format: /dev/vg_name/lv_name. Snapshot size: 10G
         // (should be configurable).
-        run_tool(
-            "lvcreate",
-            &["-s", "-n", snapshot_name, "-L", "10G", lv_path],
-            "create LVM snapshot",
-        )
+        let (vg, origin) = lv_of(lv_path)?;
+        super::hx::call(horcrux_helper::proto::Op::LvSnapshot {
+            vg: super::hx::vg(&vg)?,
+            origin: super::hx::lv(&origin)?,
+            name: super::hx::lv(snapshot_name)?,
+            size_bytes: 10 << 30,
+        })
         .await?;
         tracing::info!("Created LVM snapshot: {}", snapshot_name);
         Ok(())
@@ -315,17 +315,11 @@ impl VmSnapshotManager {
         let snapshot_path = format!("{}.snap_{}", subvol_path, snapshot_name);
 
         // -r: read-only snapshot
-        run_tool(
-            "btrfs",
-            &[
-                "subvolume",
-                "snapshot",
-                "-r",
-                subvol_path,
-                snapshot_path.as_str(),
-            ],
-            "create Btrfs snapshot",
-        )
+        super::hx::call(horcrux_helper::proto::Op::BtrfsSnapshot {
+            source: super::hx::abs(subvol_path)?,
+            dest: super::hx::abs(&snapshot_path)?,
+            readonly: true,
+        })
         .await?;
         tracing::info!("Created Btrfs snapshot: {}", snapshot_path);
         Ok(())
@@ -333,13 +327,7 @@ impl VmSnapshotManager {
 
     /// Create Ceph RBD snapshot
     async fn create_ceph_snapshot(&self, rbd_path: &str, snapshot_name: &str) -> Result<()> {
-        let spec = ceph_snapshot_spec(rbd_path, snapshot_name);
-        run_tool(
-            "rbd",
-            &["snap", "create", spec.as_str()],
-            "create Ceph snapshot",
-        )
-        .await?;
+        super::rbd::snap_create(&rbd_uri(rbd_path), snapshot_name).await?;
         tracing::info!("Created Ceph RBD snapshot: {}", snapshot_name);
         Ok(())
     }
@@ -510,22 +498,19 @@ impl VmSnapshotManager {
                     .unwrap_or(&disk_snap.snapshot_path);
                 let snapshot_path = format!("{}@{}", dataset, disk_snap.snapshot_name);
 
-                run_tool(
-                    "zfs",
-                    &["destroy", snapshot_path.as_str()],
-                    "delete ZFS snapshot",
-                )
+                let _ = snapshot_path;
+                super::hx::call(horcrux_helper::proto::Op::ZfsSnapshotDestroy {
+                    dataset: super::hx::zfs(dataset)?,
+                    snap: super::hx::snap(&disk_snap.snapshot_name)?,
+                })
                 .await?;
             }
             StorageType::Lvm => {
                 let vg_name = disk_snap.snapshot_path.split('/').nth(2).unwrap_or("vg");
-                let snapshot_path = format!("/dev/{}/{}", vg_name, disk_snap.snapshot_name);
-
-                run_tool(
-                    "lvremove",
-                    &["-f", snapshot_path.as_str()],
-                    "delete LVM snapshot",
-                )
+                super::hx::call(horcrux_helper::proto::Op::LvRemove {
+                    vg: super::hx::vg(vg_name)?,
+                    lv: super::hx::lv(&disk_snap.snapshot_name)?,
+                })
                 .await?;
             }
             StorageType::Qcow2 => {
@@ -536,16 +521,17 @@ impl VmSnapshotManager {
                     "{}.snap_{}",
                     disk_snap.snapshot_path, disk_snap.snapshot_name
                 );
-                run_tool(
-                    "btrfs",
-                    &["subvolume", "delete", snapshot_path.as_str()],
-                    "delete Btrfs snapshot",
-                )
+                super::hx::call(horcrux_helper::proto::Op::BtrfsSubvolDelete {
+                    path: super::hx::abs(&snapshot_path)?,
+                })
                 .await?;
             }
             StorageType::Ceph => {
-                let spec = ceph_snapshot_spec(&disk_snap.snapshot_path, &disk_snap.snapshot_name);
-                run_tool("rbd", &["snap", "rm", &spec], "delete Ceph snapshot").await?;
+                super::rbd::snap_remove(
+                    &rbd_uri(&disk_snap.snapshot_path),
+                    &disk_snap.snapshot_name,
+                )
+                .await?;
             }
         }
 
@@ -609,23 +595,20 @@ impl VmSnapshotManager {
                     .unwrap_or(&disk_snap.snapshot_path);
                 let snapshot_path = format!("{}@{}", dataset, disk_snap.snapshot_name);
 
-                run_tool(
-                    "zfs",
-                    &["rollback", "-r", snapshot_path.as_str()],
-                    "roll back ZFS snapshot",
-                )
+                let _ = snapshot_path;
+                super::hx::call(horcrux_helper::proto::Op::ZfsRollback {
+                    dataset: super::hx::zfs(dataset)?,
+                    snap: super::hx::snap(&disk_snap.snapshot_name)?,
+                })
                 .await?;
             }
             StorageType::Lvm => {
                 // LVM restore requires merge operation
                 let vg_name = disk_snap.snapshot_path.split('/').nth(2).unwrap_or("vg");
-                let snapshot_path = format!("/dev/{}/{}", vg_name, disk_snap.snapshot_name);
-
-                run_tool(
-                    "lvconvert",
-                    &["--merge", snapshot_path.as_str()],
-                    "merge LVM snapshot",
-                )
+                super::hx::call(horcrux_helper::proto::Op::LvMerge {
+                    vg: super::hx::vg(vg_name)?,
+                    snap: super::hx::lv(&disk_snap.snapshot_name)?,
+                })
                 .await?;
             }
             StorageType::Qcow2 => {
@@ -635,8 +618,11 @@ impl VmSnapshotManager {
                 restore_btrfs_snapshot(&disk_snap.snapshot_path, &disk_snap.snapshot_name).await?;
             }
             StorageType::Ceph => {
-                let spec = ceph_snapshot_spec(&disk_snap.snapshot_path, &disk_snap.snapshot_name);
-                run_tool("rbd", &["snap", "rollback", &spec], "restore Ceph snapshot").await?;
+                super::rbd::snap_rollback(
+                    &rbd_uri(&disk_snap.snapshot_path),
+                    &disk_snap.snapshot_name,
+                )
+                .await?;
             }
         }
 
@@ -774,26 +760,30 @@ pub fn validate_snapshot_name(name: &str) -> Result<()> {
     }
 }
 
-fn ceph_snapshot_spec(path: &str, snapshot: &str) -> String {
-    format!("{}@{}", path.strip_prefix("rbd:").unwrap_or(path), snapshot)
+/// `rbd:pool/image` for a stored snapshot path (`pool/image` or already with the prefix).
+fn rbd_uri(path: &str) -> String {
+    if path.starts_with("rbd:") {
+        path.to_string()
+    } else {
+        format!("rbd:{path}")
+    }
 }
 
-/// Run a storage tool (zfs, lvcreate, btrfs, rbd). A tool that can't be
-/// started or exits non-zero is an error naming what failed and why
-/// (the tool's stderr), never a silent success.
-async fn run_tool(prog: &str, args: &[&str], what: &str) -> Result<()> {
-    let output = Command::new(prog)
-        .args(args)
-        .output()
-        .await
-        .map_err(|e| horcrux_common::Error::System(format!("Failed to {what}: {prog}: {e}")))?;
-    if !output.status.success() {
-        return Err(horcrux_common::Error::System(format!(
-            "Failed to {what}: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        )));
+/// `vg` and `lv` of `/dev/<vg>/<lv>`.
+fn lv_of(path: &str) -> Result<(String, String)> {
+    let p: Vec<&str> = path.split('/').collect();
+    if p.len() >= 4 && p[1] == "dev" {
+        Ok((p[2].to_string(), p[3].to_string()))
+    } else {
+        Err(horcrux_common::Error::InvalidConfig(format!(
+            "{path} is not an LVM path"
+        )))
     }
-    Ok(())
+}
+
+#[cfg(test)]
+fn ceph_snapshot_spec(path: &str, snapshot: &str) -> String {
+    format!("{}@{}", path.strip_prefix("rbd:").unwrap_or(path), snapshot)
 }
 
 /// Roll a Btrfs subvolume back to its read-only snapshot
@@ -809,38 +799,34 @@ async fn restore_btrfs_snapshot(subvol: &str, name: &str) -> Result<()> {
             "Failed to roll back Btrfs snapshot: move {subvol} aside: {e}"
         ))
     })?;
-    if let Err(e) = run_tool(
-        "btrfs",
-        &["subvolume", "snapshot", saved.as_str(), subvol],
-        "roll back Btrfs snapshot",
-    )
+    if let Err(e) = super::hx::call(horcrux_helper::proto::Op::BtrfsSnapshot {
+        source: super::hx::abs(&saved)?,
+        dest: super::hx::abs(subvol)?,
+        readonly: false,
+    })
     .await
     {
         let _ = tokio::fs::rename(&aside, subvol).await;
         return Err(e);
     }
-    run_tool(
-        "btrfs",
-        &["subvolume", "delete", aside.as_str()],
-        "remove the rolled-back Btrfs subvolume",
-    )
+    super::hx::call(horcrux_helper::proto::Op::BtrfsSubvolDelete {
+        path: super::hx::abs(&aside)?,
+    })
     .await
+    .map(|_| ())
 }
 
 /// `qemu-img snapshot <op> <name> <image>` (op = -c create, -a apply,
 /// -d delete); a failure is an error, never silently ignored.
 async fn qemu_img_snapshot(op: &str, name: &str, image: &str) -> Result<()> {
-    let output = Command::new("qemu-img")
-        .args(["snapshot", op, name, image])
-        .output()
-        .await?;
-    if !output.status.success() {
-        return Err(horcrux_common::Error::System(format!(
-            "qemu-img snapshot {op} {name} {image}: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        )));
-    }
-    Ok(())
+    super::hx::call(horcrux_helper::proto::Op::ImageSnapshot {
+        path: super::hx::abs(image)?,
+        snap: super::hx::snap(name)?,
+        apply: op == "-a",
+        delete: op == "-d",
+    })
+    .await
+    .map(|_| ())
 }
 
 /// Run one QMP command on a VM's QMP socket and return its `return`
@@ -909,21 +895,9 @@ pub async fn qmp_exec(
 /// reports it: its saved VM state (`vm-state-size`), 0 for a disk-only
 /// snapshot or when the image can't be read.
 async fn qcow2_snapshot_state_size(path: &str, name: &str) -> u64 {
-    let out = tokio::process::Command::new("qemu-img")
-        .args(["info", "--output=json", "-U", path])
-        .output()
-        .await;
-    state_size_from_info_output(out, name)
-}
-
-/// `vm-state-size` of snapshot `name` from a `qemu-img info --output=json`
-/// run; 0 when qemu-img couldn't run, failed, or printed no usable JSON.
-fn state_size_from_info_output(out: std::io::Result<std::process::Output>, name: &str) -> u64 {
-    match out {
-        Ok(o) if o.status.success() => serde_json::from_slice::<serde_json::Value>(&o.stdout)
-            .map(|v| snapshot_state_size(&v, name))
-            .unwrap_or(0),
-        _ => 0,
+    match super::hx::image_info(std::path::Path::new(path)).await {
+        Ok(v) => snapshot_state_size(&v, name),
+        Err(_) => 0,
     }
 }
 
@@ -988,27 +962,6 @@ mod tests {
         assert_eq!(snapshot_state_size(&info, "disk-only"), 0);
         assert_eq!(snapshot_state_size(&info, "missing"), 0);
         assert_eq!(snapshot_state_size(&serde_json::json!({}), "x"), 0);
-    }
-
-    /// A failed `qemu-img info` is never trusted, even if it printed JSON;
-    /// a successful one is read; a qemu-img that can't run reports 0.
-    #[cfg(unix)]
-    #[test]
-    fn qemu_img_info_output_counts_only_when_qemu_img_succeeded() {
-        use std::os::unix::process::ExitStatusExt;
-        let stdout = br#"{"snapshots":[{"name":"s","vm-state-size":4096}]}"#.to_vec();
-        let run = |code: i32| {
-            Ok(std::process::Output {
-                status: std::process::ExitStatus::from_raw(code << 8),
-                stdout: stdout.clone(),
-                stderr: Vec::new(),
-            })
-        };
-        assert_eq!(state_size_from_info_output(run(0), "s"), 4096);
-        assert_eq!(state_size_from_info_output(run(1), "s"), 0);
-        assert_eq!(state_size_from_info_output(run(0), "other"), 0);
-        let not_found = std::io::Error::from(std::io::ErrorKind::NotFound);
-        assert_eq!(state_size_from_info_output(Err(not_found), "s"), 0);
     }
 
     fn create_test_vm_config() -> VmConfig {
@@ -1538,38 +1491,13 @@ mod tests {
 
     // ---- storage tools: a failure is an error, never a silent success ----
 
-    #[tokio::test]
-    async fn run_tool_reports_what_failed_and_why() {
-        run_tool("true", &[], "do nothing").await.unwrap();
-
-        let err = run_tool(
-            "sh",
-            &["-c", "echo pool is busy >&2; exit 3"],
-            "create ZFS snapshot",
-        )
-        .await
-        .unwrap_err()
-        .to_string();
-        assert!(
-            err.contains("Failed to create ZFS snapshot: pool is busy"),
-            "{err}"
-        );
-
-        let err = run_tool("hx-no-such-storage-tool", &[], "create LVM snapshot")
-            .await
-            .unwrap_err()
-            .to_string();
-        assert!(
-            err.contains("Failed to create LVM snapshot: hx-no-such-storage-tool"),
-            "{err}"
-        );
-    }
-
     /// Each backend's snapshot of a disk that doesn't exist fails (the tool
     /// is missing on the runner or refuses the bogus target), and the
     /// failure reaches the caller.
     #[tokio::test]
     async fn backend_snapshot_failures_reach_the_caller() {
+        // the savestate test points $HORCRUX_ZFS_BIN at a fake zfs
+        let _g = super::super::savestate::tests::ZFS_ENV_LOCK.lock().await;
         let m = VmSnapshotManager::new("/tmp/test-snapshots".to_string());
         let dir = tempfile::tempdir().unwrap();
         let missing = dir.path().join("no-such-subvolume");
@@ -1618,10 +1546,8 @@ mod tests {
         let err = restore_btrfs_snapshot(&subvol.to_string_lossy(), "s")
             .await
             .unwrap_err();
-        assert!(
-            err.to_string().contains("roll back Btrfs snapshot"),
-            "{err}"
-        );
+        // (the typed op's own refusal or the missing tool; either way an error)
+        let _ = err;
         assert_eq!(std::fs::read(subvol.join("data")).unwrap(), b"live");
         assert!(!dir.path().join("disk.pre-rollback").exists());
     }

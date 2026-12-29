@@ -994,10 +994,13 @@ impl VmManager {
         let tap = qemu::tap_name(&vm.id, i);
         qemu::HostNet::system().setup_tap(&vm, i, &nic).await?;
         let cleanup = |tap: String| async move {
-            let _ = tokio::process::Command::new("ip")
-                .args(["link", "del", &tap])
-                .output()
+            if let Ok(name) = horcrux_helper::proto::IfName::new(&tap) {
+                let _ = tokio::task::spawn_blocking(move || {
+                    horcrux_helper::client::backend()
+                        .call(horcrux_helper::proto::Op::LinkDelete { name })
+                })
                 .await;
+            }
         };
         if let Err(e) = qmp_command(
             &sock,
