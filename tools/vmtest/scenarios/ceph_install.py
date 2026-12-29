@@ -21,7 +21,7 @@ afterwards), and the OSD on hx2 is removed through `DELETE /api/ceph/osds/:id`, 
 `--arg pkgdir=DIR` serves a local binary package directory (PKGDIR of a build of sys-cluster/ceph + app-emulation/qemu[rbd] on the
 ISO's own rootfs) to the nodes as an extra binhost, so the install takes minutes instead of hours.
 
-The install itself refuses to compile Ceph unasked (exit 3 before anything starts); this scenario never passes allow_source.
+The install itself refuses to compile Ceph unasked (exit 3 before anything starts); the run passes allow_source only with `--arg allow_source=1` (a functional run while the binhost lacks a package: the source builds are listed, not failed).
 Needs a binary package of sys-cluster/ceph (and app-emulation/qemu[rbd]) on the configured binhost: a source build of Ceph
 inside three 2-vCPU guests takes many hours, so the install itself refuses to compile unasked.
 Memory: 3 x `mem` (default 4096) + the runner; run it on a host with a 16 GiB+ slice.
@@ -50,6 +50,7 @@ def define(args):
     inits = (args.get("inits") or "openrc,openrc,openrc").split(",")
     isos = {"openrc": args.get("iso_openrc") or args.get("iso"), "systemd": args.get("iso_systemd") or args.get("iso")}
     update_to = int(args["update_to"]) if args.get("update_to") else 0
+    allow_source = args.get("allow_source", "") == "1"   # functional runs while the binhost still lacks a package: sources are recorded, not failed
     hx1_cache = args.get("hx1_cache", "") == "1"   # old lab shortcut: nodes 2 and 3 take the packages hx1 built (hides missing binaries; off)
     assert len(inits) == 3 and all(isos.get(i) for i in inits), f"inits={inits} isos={isos}"
     pkgdir = args.get("pkgdir", "")
@@ -209,7 +210,7 @@ def define(args):
                     n.start()
                     n.wait_for_ssh(900)
                     n.wait_until(lambda: n.http("web443" if port[n.name] == 443 else "web", "/api/health")[0] == 200, 900, 5, "api health")
-                r = hx(n, "POST", "/ceph/install", body)
+                r = hx(n, "POST", "/ceph/install", dict(body, **({"allow_source": True} if allow_source else {})))
                 try:
                     return task(n, r["body"]["upid"], 5400)
                 except AssertionError as e:
@@ -240,7 +241,7 @@ def define(args):
             d = os.path.join(m.out, n.name)
             os.makedirs(d, exist_ok=True)
             open(os.path.join(d, "install-merges.txt"), "w").write("\n".join(l for l in lines if ">>> Emerging" in l) + "\n")
-            m.check(f"{n.name}-install-source-builds-0", not src, f"{binary} binary merges, {len(src)} source builds: {src[:8]}")
+            (m.note if allow_source else m.check)(f"{n.name}-install-source-builds-0", not src or allow_source, f"{binary} binary merges, {len(src)} source builds: {src[:8]}")
 
         def task(n, upid, secs):
             """Wait for a task. The node's ssh and API may blink while packages are replaced: retry, and keep what the node says."""
@@ -505,7 +506,7 @@ def define(args):
                         f"status {st.strip()[-60:]}, failed block operations {failed}")
 
             def upgrade(n, steps, secs=5400):
-                r = hx(n, "POST", "/ceph/upgrade", {"release": str(update_to), "steps": steps, "wait_secs": 600}, ok=False)
+                r = hx(n, "POST", "/ceph/upgrade", dict({"release": str(update_to), "steps": steps, "wait_secs": 600}, **({"allow_source": True} if allow_source else {})), ok=False)
                 m.check(f"{n.name}-upgrade-{'+'.join(steps)}-accepted", r["status"] < 300, json.dumps(r)[:300])
                 t, log = task(n, r["body"]["upid"], secs)
                 why(n, t, log)

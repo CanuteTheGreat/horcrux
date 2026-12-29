@@ -520,11 +520,27 @@ need_binary() {
         say 'Repeat the request with allow_source=true to compile anyway.'
         exit 3
     fi
-    # 2. what they need and the binhost lacks (a Boost with Python bindings, say) is small: say what it is before it starts
+    # 2. so must everything they pull in (the binhosts carry Boost with Python and OpenBLAS since 2026-12-29: no node compiles them any more)
     if ! emerge --pretend --usepkgonly "$@" >"$TMP/binary-deps.log" 2>&1; then
-        say 'these dependencies have no binary package for this node and are compiled here (minutes, not hours):'
+        say 'these dependencies have no binary package for this node:'
         emerge --pretend --quiet "$@" 2>&1 | grep -E '^\[ebuild' | sed 's/ USE=.*//' || true
+        if [ "$ALLOW_SOURCE" = 1 ]; then say 'building them from source (allow_source)'; return 0; fi
+        say 'Installing would compile them on this node. Nothing was started. Repeat the request with allow_source=true to compile anyway, or try again once the binary packages are published.'
+        sed -n '1,40p' "$TMP/binary-deps.log"
+        exit 3
     fi
+}
+# The merge itself: binary packages only. A binary that cannot be fetched (a mirror that lags its index) must stop the install and be tried again,
+# never fall back to a compile that takes an hour (seen 2026-12-29: google-perftools was compiled on a node whose plan said binary).
+run_emerge() {
+    if [ "$ALLOW_SOURCE" = 1 ]; then emerge "$@"; return; fi
+    tries=0
+    until emerge --usepkgonly "$@"; do
+        tries=$((tries + 1))
+        if [ "$tries" -ge 4 ]; then say 'a binary package could not be installed, even after retries: nothing was compiled'; return 1; fi
+        say "binary packages only: trying again in 30 s ($tries of 3)"
+        sleep 30
+    done
 }
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
@@ -569,7 +585,7 @@ pub fn install_script(p: &InstallPlan) -> String {
     let mut s = String::from(SCRIPT_HEAD);
     s.push_str(&format!("HOST={}\n", sq(&p.host)));
     s.push_str(&format!(
-        "need_binary {}\nsay {}\nemerge {}\nceph --version\n",
+        "need_binary {}\nsay {}\nrun_emerge {}\nceph --version\n",
         p.emerge.iter().map(|a| sq(a)).collect::<Vec<_>>().join(" "),
         sq(&format!(
             "installing {CEPH_ATOM} (release {})",
@@ -1233,7 +1249,7 @@ pub fn upgrade_script(
             "packages" => s.push_str(&format!(
                 "need_binary {1}\nsay {0}\n\
                  if [ -f /etc/ceph/ceph.conf ]; then ceph --connect-timeout 8 osd set noout || true; fi\n\
-                 emerge {1}\nceph --version\n",
+                 run_emerge {1}\nceph --version\n",
                 sq(&format!("updating {CEPH_ATOM} to release {}", release_label(major))),
                 emerge.iter().map(|a| sq(a)).collect::<Vec<_>>().join(" ")
             )),
@@ -1418,6 +1434,9 @@ mod tests {
         };
         let s = install_script(&plan);
         assert!(s.contains("ALLOW_SOURCE=0\n"));
+        // the merge is binary-only unless allowed: a failed download is retried, never turned into a compile
+        assert!(s.contains("until emerge --usepkgonly \"$@\"; do"), "{s}");
+        assert!(s.contains("\nrun_emerge '--ask=n' 'sys-cluster/ceph'\n"));
         assert!(
             s.find("need_binary '--ask=n' 'sys-cluster/ceph'").unwrap()
                 < s.find("emerge '--ask=n'").unwrap()

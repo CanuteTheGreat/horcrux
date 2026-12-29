@@ -39,6 +39,8 @@ set -u
 for d in /etc/portage/postsync.d /etc/portage/repo.postsync.d; do [ -d "$d" ] && mv "$d" "$d.off"; done
 echo "== newest binary packages (what a node does at its first start)"; sh /update.sh > /tmp/update.log 2>&1; echo "update rc=$?"; tail -3 /tmp/update.log
 mkdir -p /etc/portage/package.use /etc/portage/package.mask /etc/portage/package.accept_keywords
+# the installer's "Recommended" preset (liveinst/useflags.py package_use_text): a node is not the bare image, it has these three lines
+printf '%s\n' '*/* -X' '*/* -debug' '*/* -static-libs' > /etc/portage/package.use/00-live-installer
 cp /pins/use /etc/portage/package.use/horcrux-ceph-release
 cp /pins/mask /etc/portage/package.mask/horcrux-ceph-release
 cp /pins/kw /etc/portage/package.accept_keywords/horcrux-ceph-release
