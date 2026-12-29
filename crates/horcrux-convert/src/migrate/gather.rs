@@ -241,24 +241,24 @@ fn live_nodes(p: &Probe) -> Option<Vec<Value>> {
     if p.root() != Path::new("/") {
         return None;
     }
-    let output = std::process::Command::new("curl")
-        .args([
-            "-q",
-            "-fsS",
-            "--max-time",
-            "5",
-            "--noproxy",
-            "*",
-            "--unix-socket",
-            "/run/horcrux-incus-admin.sock",
-            "http://localhost/api/cluster/nodes",
-        ])
-        .output()
-        .ok()?;
-    if !output.status.success() {
+    // Plain HTTP/1.0 over the root-only admin socket: no login there, and no program to start.
+    use std::io::{Read, Write};
+    let mut sock = std::os::unix::net::UnixStream::connect("/run/horcrux-incus-admin.sock").ok()?;
+    let limit = Some(std::time::Duration::from_secs(5));
+    sock.set_read_timeout(limit).ok()?;
+    sock.set_write_timeout(limit).ok()?;
+    sock.write_all(
+        b"GET /api/cluster/nodes HTTP/1.0\r\nHost: localhost\r\nAccept: application/json\r\n\r\n",
+    )
+    .ok()?;
+    let mut raw = Vec::new();
+    sock.take(4 << 20).read_to_end(&mut raw).ok()?;
+    let split = raw.windows(4).position(|w| w == b"\r\n\r\n")?;
+    let head = std::str::from_utf8(&raw[..split]).ok()?;
+    if !head.starts_with("HTTP/1.0 200") && !head.starts_with("HTTP/1.1 200") {
         return None;
     }
-    serde_json::from_slice(&output.stdout).ok()
+    serde_json::from_slice(&raw[split + 4..]).ok()
 }
 
 fn quorum_margin(members: &[String], nodes: &[Value]) -> Option<(u32, i32)> {
