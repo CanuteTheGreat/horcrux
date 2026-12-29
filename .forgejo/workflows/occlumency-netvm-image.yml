@@ -25,7 +25,7 @@ permissions:
 jobs:
   image:
     name: Build, sign, check, refuse (and publish on main)
-    runs-on: linux-cross-x86_64
+    runs-on: [linux-cross-x86_64, image-build-x86_64]   # a 4 h image build: only the cross runners that offer image-build-x86_64 (not the home guests, not the small-job pool)
     container: catthehacker/ubuntu:act-26.04
     timeout-minutes: 240
     steps:
