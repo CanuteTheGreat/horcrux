@@ -99,7 +99,7 @@ A refusal says why: `missing signature`, `signature: ...`, `older: ... replay or
 **Key change.** The trust file holds the old and the new public key for a while (the package that carries it is replaced by an update signed with
 the old key), images are signed with the new key, then the old key is removed. Tested in `image.rs` (`a_key_change_is_a_pinned_set`).
 
-**Not done / needs someone with access:** the repo variable `NETVM_IMAGE_CUT` is not set, because the main-guard of the git server only lets the
+**Not done / needs someone with access:** `NETVM_IMAGE_CUT=publish` makes main publish the signed archive; the ebuild is then cut and landed through a normal branch (the bot push, `NETVM_IMAGE_CUT=true`, is not enabled), because the main-guard of the git server only lets the
 release bot push paths it lists (`BOT_PATHS_RE` in ctg-infrastructure `ollivanders/forgejo/main-guard`): `gentoo/sys-apps/horcrux-netvm-image/` has to be
 added there first. Until then a main run builds, signs with the real key and checks, but publishes nothing. The binhost needs
 `sys-apps/horcrux-netvm-image` in its `config/horcrux-overlay-packages.txt` after the first cut. The nested lab still boots the test initramfs;
