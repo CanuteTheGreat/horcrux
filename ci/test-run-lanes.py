@@ -60,6 +60,13 @@ class T(unittest.TestCase):
         open(self.d + "/.forgejo/workflows/ci.yml", "w").write(CI.replace("run check", "run chek"))
         self.assertTrue(any("run check" in b for b in rl.verify(self.d)))
 
+    def test_overlay_and_unit_groups_need_their_step(self):
+        for g in ("overlay", "unit"):
+            self.put(g, "a.sh", lane("a"))
+            self.assertTrue(any("run-lanes.py run %s" % g in b for b in rl.verify(self.d)), g)
+        open(self.d + "/.forgejo/workflows/ci.yml", "w").write(CI + "  o:\n    steps:\n      - run: python3 -I ci/run-lanes.py run overlay\n      - run: python3 -I ci/run-lanes.py run unit\n")
+        self.assertEqual(rl.verify(self.d), [])
+
     def test_failing_lane_runs_all_and_fails(self):
         self.put("shard-s1", "a.sh", lane("a", body="touch %s/ran-a; exit 3" % self.d))
         self.put("shard-s1", "b.sh", lane("b", body="touch %s/ran-b" % self.d))

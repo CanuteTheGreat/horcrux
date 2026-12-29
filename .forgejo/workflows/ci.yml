@@ -272,6 +272,9 @@ jobs:
       # An ebuild that ships Python outside site-packages must clear the unowned bytecode an installed system already has there (nightly 60222: collision on horcrux-be's be.cpython-314.pyc).
       - run: python3 gentoo/ci/check-python-pycache.py gentoo
       - run: python3 gentoo/ci/test_check_python_pycache.py
+      # one file per check in ci/lanes/overlay (see ci/lanes/README.md): a new gentoo/ check is a new file, not an edit here
+      - name: "CI lanes: overlay (ci/lanes/overlay/*.sh)"
+        run: python3 -I ci/run-lanes.py run overlay
 
   installer-ui:
     name: Installer UI (headless GTK screenshots + edition/time zone logic)
@@ -829,6 +832,9 @@ jobs:
         run: |
           bash "$GITHUB_WORKSPACE/ci/mem-probe.sh" mark "Doc tests (other crates)"
           cargo test --all-features --workspace --exclude horcrux-api --doc
+      # one file per check in ci/lanes/unit (see ci/lanes/README.md): a new cargo check that belongs here is a new file, not an edit here
+      - name: "CI lanes: unit (ci/lanes/unit/*.sh)"
+        run: python3 -I ci/run-lanes.py run unit
       - name: Memory probe report
         if: always()
         run: bash "$GITHUB_WORKSPACE/ci/mem-probe.sh" report
