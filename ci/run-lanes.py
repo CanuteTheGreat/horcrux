@@ -7,6 +7,8 @@ ci.yml already reads; adding one touches no shared file.
 
 Groups (directory name = where the lane runs):
   check       the Check job (linux-any, runs on the light tier too)
+  overlay     the Overlay Manifests job (gentoo/ checks that need only python/bash)
+  unit        the Unit tests job (after the cargo unit tests; cargo and the built tree are there)
   shard-<s>   Test shard <s> (it, s1..s4: the matrix of test-shards), full tier only, with the built binaries unpacked
 A lane file is bash, run from the repo root with the job's environment; it starts with
   # lane: <name>          (must equal the file name without .sh)
@@ -29,6 +31,9 @@ import time
 ROOT = os.environ.get("LANES_ROOT") or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 LANES = "ci/lanes"
 WF = ".forgejo/workflows/ci.yml"
+# groups that run as one step of an existing job (2026-12-29: overlay and unit added, so a gentoo check or a cargo check is one new file too)
+JOB_GROUPS = {"check": "the Check job (linux-any)", "overlay": "the Overlay Manifests job (python/bash only, no Portage)",
+              "unit": "the Unit tests job (cargo available, after the unit tests)"}
 
 
 def groups(root=ROOT):
@@ -63,14 +68,14 @@ def verify(root=ROOT):
                 continue
             bad.append("%s/%s: a file outside a group directory is never run" % (LANES, g))
             continue
-        if g == "check":
-            if "run-lanes.py run check" not in ci:
-                bad.append("%s has no step `run-lanes.py run check`: the lanes of %s/check would not run" % (WF, LANES))
+        if g in JOB_GROUPS:
+            if "run-lanes.py run %s\n" % g not in ci + "\n":
+                bad.append("%s has no step `run-lanes.py run %s`: the lanes of %s/%s would not run" % (WF, g, LANES, g))
         elif g.startswith("shard-"):
             if g[6:] not in shards:
                 bad.append("%s/%s: shard %r is not in the test-shards matrix %s: its lanes would never run" % (LANES, g, g[6:], shards))
         else:
-            bad.append("%s/%s: unknown group (use check or shard-<s>): its lanes would never run" % (LANES, g))
+            bad.append("%s/%s: unknown group (use %s or shard-<s>): its lanes would never run" % (LANES, g, ", ".join(sorted(JOB_GROUPS))))
     if shards and "run-lanes.py run shard-${{ matrix.shard }}" not in ci:
         bad.append("%s has no step `run-lanes.py run shard-${{ matrix.shard }}` in test-shards: shard lanes would not run" % WF)
     for g in groups(root):
