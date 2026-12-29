@@ -106,5 +106,56 @@ class Explain(unittest.TestCase):
         self.assertIsNone(packages.explain("Calculating dependencies... done!\nsome other failure\n"))
 
 
+class FakeClock:
+    def __init__(self): self.t = 1000.0
+    def time(self): return self.t
+    def sleep(self, d): self.t += d
+
+
+class UpdNode:
+    """a guest whose update log grows (or not) and finishes at `done_at` (None = never)"""
+    name = "n"
+    def __init__(self, clock, done_at, grow_until):
+        self.c, self.done_at, self.grow_until, self.t0 = clock, done_at, grow_until, clock.t
+    def T(self, x): return x
+    def unit_active(self, u): return False
+    def get_file(self, src, dst): open(dst, "w").write(">>> Emerging binary (1 of 2) a/b-1::gentoo\n>>> Emerging (1 of 1) sys-fs/zfs-2.4.4::gentoo\n")
+    def execute(self, cmd, timeout=60):
+        el = self.c.t - self.t0
+        if "vmtest-update.done" in cmd and "cat" in cmd:
+            return (0, "0\ntail") if self.done_at is not None and el >= self.done_at else (1, "")
+        if "stat -c %s" in cmd:
+            return 0, str(int(min(el, self.grow_until)))
+        return 0, ""
+
+
+class Steps:
+    out = "/tmp"
+    def __init__(self): self.s = []
+    def check(self, name, ok, detail=""): self.s.append((name, ok, detail))
+
+
+class ProgressWait(unittest.TestCase):
+    def run_it(self, done_at, grow_until, **kw):
+        import unittest.mock as mock, tempfile
+        c = FakeClock(); m = Steps(); m.out = tempfile.mkdtemp()
+        n = UpdNode(c, done_at, grow_until)
+        with mock.patch.object(packages.time, "time", c.time), mock.patch.object(packages.time, "sleep", c.sleep):
+            packages.bring_up_to_date(m, n, timeout=600, stall=300, **kw)
+        return m.s[0]
+
+    def test_slow_but_growing_update_finishes_after_the_normal_time(self):
+        name, ok, detail = self.run_it(done_at=1500, grow_until=10**9)
+        self.assertTrue(ok, detail)
+
+    def test_hang_is_red_with_its_reason(self):
+        name, ok, detail = self.run_it(done_at=None, grow_until=500)
+        self.assertFalse(ok); self.assertIn("HANG", detail); self.assertIn("sys-fs/zfs", detail)
+
+    def test_cap(self):
+        name, ok, detail = self.run_it(done_at=None, grow_until=10**9, cap_factor=2)
+        self.assertFalse(ok); self.assertIn("cap of 1200", detail)
+
+
 if __name__ == "__main__":
     unittest.main()
