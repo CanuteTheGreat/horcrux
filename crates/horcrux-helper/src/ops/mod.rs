@@ -2,13 +2,16 @@
 //! reply, never a panic. The same code runs in the daemon (checks on, caller by socket credentials) and in-process in a root API
 //! (`Ctx::direct`, checks off: today's behaviour, same code path).
 pub mod net;
+pub mod own;
 pub mod tap;
 pub mod vm;
+pub mod zfs;
 
 use crate::policy::Policy;
 use crate::proto::{Code, Op, Reply, Request};
 use std::sync::Mutex;
 
+#[derive(Debug)]
 pub struct OpError {
     pub code: Code,
     pub msg: String,
@@ -42,6 +45,7 @@ pub struct Ctx {
     /// Check requests against the policy (daemon). Off in the in-process mode of a root API.
     pub enforce: bool,
     pub net: tap::TapEnv,
+    pub store: own::StorageEnv,
     /// A frame must arrive in full within this time (tests shorten it).
     pub frame_timeout: std::time::Duration,
     /// Operations on one VM never run at the same time (a launch racing a stop or a release).
@@ -54,6 +58,7 @@ impl Ctx {
             policy,
             enforce: true,
             net: tap::TapEnv::system(),
+            store: own::StorageEnv::system(),
             frame_timeout: crate::server::FRAME_TIMEOUT,
             locks: Mutex::new(Default::default()),
         }
@@ -74,7 +79,7 @@ impl Ctx {
 pub fn execute(ctx: &Ctx, req: Request) -> Reply {
     let id = req.id;
     let name = req.call.name();
-    let lock = req.call.vm().map(|v| ctx.vm_lock(v.as_str()));
+    let lock = req.call.lock_key().map(|k| ctx.vm_lock(&k));
     let _guard = lock
         .as_ref()
         .map(|l| l.lock().unwrap_or_else(|e| e.into_inner()));
@@ -125,6 +130,39 @@ pub fn execute(ctx: &Ctx, req: Request) -> Reply {
         Op::Nft { cmd } => net::nft(ctx, cmd),
         Op::NftRuleset { script, check_only } => net::nft_ruleset(ctx, script, *check_only),
         Op::ModuleLoad { name } => net::module_load(ctx, name),
+        Op::DiskOwnerRelease { path } => vm::disk_owner_release(ctx, path),
+        Op::ZfsVolumeCreate {
+            dataset,
+            size_bytes,
+            sparse,
+            vm_id,
+        } => zfs::volume_create(ctx, dataset, *size_bytes, *sparse, vm_id.as_ref()),
+        Op::ZfsDestroy { dataset, recursive } => zfs::destroy(ctx, dataset, *recursive),
+        Op::ZfsSnapshot { dataset, snap } => zfs::snapshot(ctx, dataset, snap),
+        Op::ZfsSnapshotDestroy { dataset, snap } => zfs::snapshot_destroy(ctx, dataset, snap),
+        Op::ZfsRollback { dataset, snap } => zfs::rollback(ctx, dataset, snap),
+        Op::ZfsClone {
+            dataset,
+            snap,
+            target,
+        } => zfs::clone(ctx, dataset, snap, target),
+        Op::ZfsVolumeResize {
+            dataset,
+            size_bytes,
+        } => zfs::resize(ctx, dataset, *size_bytes),
+        Op::ZfsSetCompression {
+            dataset,
+            compression,
+        } => zfs::set_compression(ctx, dataset, compression),
+        Op::ZfsSendToFile {
+            dataset,
+            snap,
+            from_snap,
+            path,
+        } => zfs::send_to_file(ctx, dataset, snap, from_snap.as_ref(), path),
+        Op::ZfsReceiveFromFile { path, target } => zfs::receive_from_file(ctx, path, target),
+        Op::ZpoolScrub { pool, stop } => zfs::scrub(ctx, pool, *stop),
+        Op::ZfsQuery { query } => zfs::query(ctx, query),
     };
     match r {
         Ok(data) => {

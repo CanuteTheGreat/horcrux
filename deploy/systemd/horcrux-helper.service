@@ -19,8 +19,8 @@ UMask=0022
 KillMode=process
 # Root, but only with what the operations need: chown/ACLs on the files of a VM (CHOWN, FOWNER, DAC_OVERRIDE), becoming the VM's
 # account (SETUID, SETGID, SETPCAP), signals and /proc of VM processes (KILL, SYS_PTRACE), taps, bridges, nftables (NET_ADMIN, NET_RAW),
-# memlock and rlimits for QEMU (SYS_RESOURCE).
-CapabilityBoundingSet=CAP_CHOWN CAP_DAC_OVERRIDE CAP_DAC_READ_SEARCH CAP_FOWNER CAP_KILL CAP_NET_ADMIN CAP_NET_RAW CAP_SETGID CAP_SETUID CAP_SETPCAP CAP_SYS_PTRACE CAP_SYS_RESOURCE
+# memlock and rlimits for QEMU (SYS_RESOURCE), the ZFS ioctls on /dev/zfs and mounts (SYS_ADMIN: the kernel asks for it for every `zfs` verb).
+CapabilityBoundingSet=CAP_SYS_ADMIN CAP_CHOWN CAP_DAC_OVERRIDE CAP_DAC_READ_SEARCH CAP_FOWNER CAP_KILL CAP_NET_ADMIN CAP_NET_RAW CAP_SETGID CAP_SETUID CAP_SETPCAP CAP_SYS_PTRACE CAP_SYS_RESOURCE
 # No MemoryDenyWriteExecute / RestrictRealtime: the filters of this unit are inherited by the scope QEMU starts in, and QEMU's TCG
 # needs writable+executable memory.
 NoNewPrivileges=yes
