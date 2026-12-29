@@ -14,6 +14,10 @@ full of guests and whose zram swap was full. The kernel had to do a *global* OOM
   limited but never refused.
 * **Backstop**: the manager's own cgroup gets `memory.max` = a quarter of RAM (2 to 16 GiB) every 30 s, so a helper nobody wrapped
   is stopped by the cgroup OOM killer, never the global one. Guests live in their own cgroups (`horcrux-vms/<id>`, `horcrux.lxc`).
+* **Tests**: a debug build (never a release build) reads the host's memory numbers from the directory named by `HORCRUX_HELPER_TEST_MEMDIR`
+  (files `meminfo`, `pressure_memory`) instead of /proc, so a test does not depend on the load of the build host; a release build
+  ignores the variable. `security_tests` uses healthy numbers and, in the opposite test, azkaban's numbers of 1:24 AM (scan is
+  `skipped`: "not scanned: too little memory").
 * **Inventory**: `horcrux-common/tests/helper_inventory.rs` lists every program the product starts with its memory rule; a new
   helper without a rule fails the build.
 * Scanner fails: "memory limit reached" (stopped at its limit) or "not scanned: too little memory" (not started). Setting:

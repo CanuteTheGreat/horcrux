@@ -182,7 +182,39 @@ pub fn parse_psi_some_avg10(text: &str) -> Option<f64> {
         .ok()
 }
 
+/// Test hook: a directory with `meminfo` and `pressure_memory` (same format as /proc/meminfo and
+/// /proc/pressure/memory) that replaces the host's own numbers, so a test does not depend on the load of the machine
+/// that runs it. Only a debug build (cargo test, CI) looks at it: a release build ignores the variable, so nobody can
+/// switch the protection off in production by setting it. A debug build that uses it says so in the log.
+pub const TEST_MEMDIR_ENV: &str = "HORCRUX_HELPER_TEST_MEMDIR";
+
+/// The directory to read the numbers from instead of /proc, if the hook applies. Pure for tests.
+pub fn test_memdir(value: Option<&std::ffi::OsStr>, debug_build: bool) -> Option<PathBuf> {
+    let dir = PathBuf::from(value?);
+    (debug_build && dir.is_absolute() && dir.join("meminfo").is_file()).then_some(dir)
+}
+
+/// `read_host_mem` from a directory holding `meminfo` and (optional) `pressure_memory`.
+pub fn read_host_mem_from(dir: &Path) -> HostMem {
+    let mut h = parse_meminfo(&std::fs::read_to_string(dir.join("meminfo")).unwrap_or_default());
+    h.psi_some_avg10 = std::fs::read_to_string(dir.join("pressure_memory"))
+        .ok()
+        .and_then(|t| parse_psi_some_avg10(&t));
+    h
+}
+
 pub fn read_host_mem() -> HostMem {
+    let var = std::env::var_os(TEST_MEMDIR_ENV);
+    if let Some(dir) = test_memdir(var.as_deref(), cfg!(debug_assertions)) {
+        static SAID: std::sync::Once = std::sync::Once::new();
+        SAID.call_once(|| {
+            eprintln!(
+                "helper_guard: memory numbers come from {} ({TEST_MEMDIR_ENV}, debug build only)",
+                dir.display()
+            )
+        });
+        return read_host_mem_from(&dir);
+    }
     let mut h = parse_meminfo(&std::fs::read_to_string("/proc/meminfo").unwrap_or_default());
     h.psi_some_avg10 = std::fs::read_to_string("/proc/pressure/memory")
         .ok()
@@ -412,6 +444,38 @@ mod tests {
             swap_free_mb: 0,
             psi_some_avg10: None,
         }
+    }
+
+    #[test]
+    fn the_test_memdir_is_read_in_a_debug_build_only() {
+        let d = std::env::temp_dir().join(format!("hx-memdir-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(
+            d.join("meminfo"),
+            "MemTotal: 31510000 kB\nMemAvailable: 1893000 kB\nSwapTotal: 7877000 kB\nSwapFree: 0 kB\n",
+        )
+        .unwrap();
+        std::fs::write(d.join("pressure_memory"), "some avg10=38.50 avg60=20.00 avg300=9.00 total=1\nfull avg10=1.00 avg60=0.00 avg300=0.00 total=0\n").unwrap();
+        let v = d.clone().into_os_string();
+        assert_eq!(test_memdir(Some(&v), true), Some(d.clone()));
+        assert_eq!(
+            test_memdir(Some(&v), false),
+            None,
+            "a release build never looks"
+        );
+        assert_eq!(test_memdir(None, true), None);
+        assert_eq!(
+            test_memdir(Some(std::ffi::OsStr::new("relative")), true),
+            None
+        );
+        let h = read_host_mem_from(&d);
+        assert_eq!(
+            (h.total_mb, h.available_mb, h.swap_free_mb),
+            (31510000 / 1024, 1893000 / 1024, 0)
+        );
+        assert_eq!(h.psi_some_avg10, Some(38.5));
+        assert!(plan(Class::Scanner, &h, 0).is_err());
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
