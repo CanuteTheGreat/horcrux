@@ -16,8 +16,10 @@ PROJECTS = {
 }
 
 
-def answer_toml(project, pubkey, pwhash, lan_ip="10.77.0.1", fs="ext4", luks=None, disks=("/dev/vda",), zfs_raid=None, zfs_pool=None, hostname=None, mgmt=(), preset="minimal"):
-    """mgmt: extra TOML lines for [network.management] (Horcrux), e.g. interfaces / vlan / an inline bond table"""
+def answer_toml(project, pubkey, pwhash, lan_ip="10.77.0.1", fs="ext4", luks=None, disks=("/dev/vda",), zfs_raid=None, zfs_pool=None, hostname=None, mgmt=(), preset="minimal", update_packages=None):
+    """mgmt: extra TOML lines for [network.management] (Horcrux), e.g. interfaces / vlan / an inline bond table.
+    update_packages=False: [update] packages = false, the installer does not fetch the newest packages from the binhost during the install
+    (an image built after 2026-12-26 does, and a lab with a NATing router then installs for 30+ min instead of 3)"""
     p, P = project, PROJECTS[project]
     hostname = hostname or f"{p}-vmt.test.lan"          # several nodes of one test need their own names
     L = ["[global]", 'keyboard = "us"', 'timezone = "Europe/Berlin"', f'hostname = "{hostname}"', 'email = "ops@example.test"',
@@ -25,7 +27,8 @@ def answer_toml(project, pubkey, pwhash, lan_ip="10.77.0.1", fs="ext4", luks=Non
          "", "[disk]", f'filesystem = "{fs}"', *([f'luks_passphrase = "{luks}"'] if luks else []),
          *([f'zfs_raid = "{zfs_raid}"'] if zfs_raid else []), *([f'zfs_pool = "{zfs_pool}"'] if zfs_pool else []),
          "disks = [" + ", ".join(f'"{d}"' for d in disks) + "]", "", "[user]", f'name = "{P["web_user"]}"', f'password_hash = "{pwhash}"', "",
-         "[hardening]", "ssh = true", "sysctl = true", "", "[use_flags]", f'preset = "{preset}"', ""]
+         "[hardening]", "ssh = true", "sysctl = true", "", "[use_flags]", f'preset = "{preset}"', "",
+         *(["[update]", "packages = false", ""] if update_packages is False else [])]
     L += ["[network.management]", 'mode = "dhcp"', *mgmt] if p == "horcrux" else ["[network.wan]", 'mode = "dhcp"', "", "[network.lan]", f'address = "{lan_ip}/24"']
     return "\n".join(L) + "\n"
 

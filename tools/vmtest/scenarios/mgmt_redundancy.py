@@ -34,7 +34,9 @@ NOTICE = "/etc/issue.d/50-horcrux-netguard.issue"
 
 
 def define(args):
-    answers, key = make_answers("horcrux")
+    # this scenario tests the management network, not package updates: no binhost update inside the install (an image since 2026-12-26 runs it
+    # for real through the lab router's NAT: the install took more than 28 min, run 67992, instead of 3). The first-boot update of vmtest/packages.py stays.
+    answers, key = make_answers("horcrux", update_packages=False)
     hx = NodeSpec(name="hx", mem=int(args.get("mem", 4096)), cpus=2, iso=args["iso"], iso_media=args.get("media", "cdrom"),
                   firmware=args.get("mode", "bios"), disks=[Disk("24G")], extra_drives=[(answers, "usb")],
                   nics=[Nic("lan"), Nic("spare")], console="serial-root", login_password=PW, console_menu_key="8",
