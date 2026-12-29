@@ -15,3 +15,9 @@ api_user = "horcrux"
 # devices      = ["/dev/kvm", "/dev/net/tun", "/dev/vhost-net", "/dev/vhost-vsock", "/dev/vfio/*", "/dev/zvol/**", "/dev/mapper/*", "/dev/bus/usb/*/*", "/dev/dri/*"]
 # nft_tables   = ["horcrux", "horcrux_*", "hx_policy"]
 # modules      = ["vhost_vsock", "vhost_net", "tun"]
+#
+# Storage (family 3). ZFS: datasets Horcrux may create below and destroy. Empty = every ZFS change is refused. An entry is a dataset
+# (`tank/horcrux`) or a pool (`tank`: its direct children). The helper only destroys, rolls back, resizes or overwrites what carries its
+# own mark (`horcrux:managed`, set by the helper when it creates a volume); after an upgrade run `horcrux-helperd adopt` once as root
+# to mark what the older version created below these entries. Never list a pool that holds the system (`rpool`) without a sub-dataset.
+# zfs_roots    = ["tank/horcrux"]

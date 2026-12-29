@@ -1,4 +1,6 @@
 //! horcrux-helperd: the root helper daemon. `horcrux-helperd [--policy FILE]`.
+//! `horcrux-helperd adopt [--policy FILE]` (run by an administrator, never by a request) puts the helper's own mark on every ZFS
+//! dataset and volume below the policy's `zfs_roots` that older Horcrux versions created, so the helper may manage them.
 use horcrux_helper::ops::Ctx;
 use horcrux_helper::policy::{Policy, DEFAULT_POLICY_FILE};
 use std::sync::Arc;
@@ -6,7 +8,11 @@ use std::sync::Arc;
 fn main() {
     tracing_subscriber::fmt().with_target(false).init();
     let mut file = std::path::PathBuf::from(DEFAULT_POLICY_FILE);
-    let mut args = std::env::args().skip(1);
+    let mut args = std::env::args().skip(1).peekable();
+    let adopt = args.peek().map(String::as_str) == Some("adopt");
+    if adopt {
+        args.next();
+    }
     while let Some(a) = args.next() {
         match a.as_str() {
             "--policy" => file = args.next().unwrap_or_default().into(),
@@ -32,6 +38,22 @@ fn main() {
         }
     };
     horcrux_isolate::set_sidecar_root(policy.sidecar_dir.clone());
+    if adopt {
+        let ctx = Ctx::new(policy);
+        match horcrux_helper::ops::zfs::adopt(&ctx) {
+            Ok(done) => {
+                for d in &done {
+                    println!("marked {d}");
+                }
+                println!("{} dataset(s) marked", done.len());
+                return;
+            }
+            Err(e) => {
+                eprintln!("horcrux-helperd adopt: {}", e.msg);
+                std::process::exit(1);
+            }
+        }
+    }
     // the API records how each start went (`isolation::note`): that one directory belongs to it, the ledgers beside it stay root's
     if let Some((uid, gid)) = policy.api {
         let status = policy.sidecar_dir.join(".isolation/status");

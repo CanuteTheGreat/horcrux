@@ -351,6 +351,97 @@ impl NftScript {
 
 pub const NFT_SCRIPT_MAX: usize = 40 * 1024;
 
+// ---------------------------------------------------------------------
+// Storage types (family 3)
+// ---------------------------------------------------------------------
+
+/// A ZFS dataset name (`pool/a/b`): components of letters, digits and `_ . : -`, no empty or `.`/`..` component, at most 200 bytes.
+pub fn zfs_name_ok(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 200
+        && s.split('/').all(|c| {
+            !c.is_empty()
+                && c != "."
+                && c != ".."
+                && !c.starts_with('-')
+                && c.len() <= 120
+                && c.chars()
+                    .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '.' | ':' | '-'))
+        })
+        && s.chars().next().is_some_and(|c| c.is_ascii_alphabetic())
+}
+
+checked_string!(
+    /// A ZFS dataset or volume name, without a snapshot part (`tank/horcrux/vm-100-disk0`).
+    ZfsName,
+    zfs_name_ok,
+    "a ZFS dataset name"
+);
+checked_string!(
+    /// The label of a snapshot (the part after `@`).
+    SnapLabel,
+    |s| !s.is_empty()
+        && s.len() <= 64
+        && !s.starts_with('-')
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | ':' | '-')),
+    "a snapshot label"
+);
+checked_string!(
+    /// A ZFS pool name (one component, not `mirror`, `raidz*`, `spare`, `log`, `cache`).
+    PoolName,
+    |s| zfs_name_ok(s)
+        && !s.contains('/')
+        && !matches!(
+            s,
+            "mirror" | "spare" | "log" | "cache" | "special" | "dedup" | "draid"
+        )
+        && !s.starts_with("raidz")
+        && !(s.starts_with('c') && s.chars().nth(1).is_some_and(|c| c.is_ascii_digit())),
+    "a pool name"
+);
+checked_string!(
+    /// A ZFS `compression` value.
+    ZfsCompression,
+    |s| matches!(
+        s,
+        "off" | "on" | "lz4" | "zle" | "lzjb" | "gzip" | "zstd" | "zstd-fast"
+    ) || s
+        .strip_prefix("gzip-")
+        .is_some_and(|n| n.len() == 1 && matches!(n.as_bytes()[0], b'1'..=b'9'))
+        || s.strip_prefix("zstd-")
+            .is_some_and(|n| n.parse::<u8>().is_ok_and(|v| (1..=19).contains(&v))),
+    "a ZFS compression setting"
+);
+
+impl ZfsName {
+    pub fn pool(&self) -> &str {
+        self.0.split('/').next().unwrap_or("")
+    }
+}
+
+/// What a read-only ZFS question asks. The answer is the text of the tool, bounded; the API parses it as it always did.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", tag = "what", deny_unknown_fields)]
+pub enum ZfsQuery {
+    /// `zfs version`
+    Version {},
+    /// `zpool list -H -o name,size,alloc,free,health,cap`
+    Pools {},
+    /// `zpool status POOL`
+    PoolStatus { pool: PoolName },
+    /// `zfs list -Hp -o used,avail -- DATASET`
+    Capacity { dataset: ZfsName },
+    /// `zfs list -t snapshot -H -r -o name,used,refer,creation DATASET`
+    Snapshots { dataset: ZfsName },
+    /// `zfs get -H -p volsize,used,available,compression,compressratio,referenced DATASET`
+    VolumeProps { dataset: ZfsName },
+    /// `zfs list -H DATASET` (does it exist)
+    Exists { dataset: ZfsName },
+    /// `zfs list -H -p -t volume -d 1 -o name,volsize,used DATASET`
+    Volumes { dataset: ZfsName },
+}
+
 /// The strict top level of a ruleset script. Every statement outside braces is `table F T`, `delete table F T` or
 /// `table F T {` (a block that ends with a line that is exactly `}`); no other command (`flush ruleset`, `include`, `define`,
 /// another table's rules) can be written. Inside a block only nft's table grammar exists; `include`, `$`, backslash,
@@ -866,6 +957,67 @@ pub enum Op {
     ModuleLoad {
         name: ModuleName,
     },
+    // -- family 3: storage ---------------------------------------------------------------------------------
+    /// Drop the owner record of a disk (it was detached from its VM). Refused while the VM it was made for runs.
+    DiskOwnerRelease {
+        path: AbsPath,
+    },
+    /// Create a volume below a root of the policy's `zfs_roots`; the helper marks it as managed. `vm_id` records which VM owns it.
+    ZfsVolumeCreate {
+        dataset: ZfsName,
+        size_bytes: u64,
+        sparse: bool,
+        vm_id: Option<VmId>,
+    },
+    /// Destroy a managed dataset or volume (never a pool, never one without the helper's mark, never one a running VM holds).
+    ZfsDestroy {
+        dataset: ZfsName,
+        recursive: bool,
+    },
+    ZfsSnapshot {
+        dataset: ZfsName,
+        snap: SnapLabel,
+    },
+    ZfsSnapshotDestroy {
+        dataset: ZfsName,
+        snap: SnapLabel,
+    },
+    ZfsRollback {
+        dataset: ZfsName,
+        snap: SnapLabel,
+    },
+    ZfsClone {
+        dataset: ZfsName,
+        snap: SnapLabel,
+        target: ZfsName,
+    },
+    ZfsVolumeResize {
+        dataset: ZfsName,
+        size_bytes: u64,
+    },
+    ZfsSetCompression {
+        dataset: ZfsName,
+        compression: ZfsCompression,
+    },
+    /// `zfs send [-i FROM] DATASET@SNAP > PATH` (PATH is a new file below the policy's write roots).
+    ZfsSendToFile {
+        dataset: ZfsName,
+        snap: SnapLabel,
+        from_snap: Option<SnapLabel>,
+        path: AbsPath,
+    },
+    /// `zfs receive TARGET < PATH` (PATH is a file below the policy's roots; TARGET below a ZFS root).
+    ZfsReceiveFromFile {
+        path: AbsPath,
+        target: ZfsName,
+    },
+    ZpoolScrub {
+        pool: PoolName,
+        stop: bool,
+    },
+    ZfsQuery {
+        query: ZfsQuery,
+    },
 }
 
 impl Op {
@@ -892,6 +1044,36 @@ impl Op {
             Op::Nft { .. } => "nft",
             Op::NftRuleset { .. } => "nft_ruleset",
             Op::ModuleLoad { .. } => "module_load",
+            Op::DiskOwnerRelease { .. } => "disk_owner_release",
+            Op::ZfsVolumeCreate { .. } => "zfs_volume_create",
+            Op::ZfsDestroy { .. } => "zfs_destroy",
+            Op::ZfsSnapshot { .. } => "zfs_snapshot",
+            Op::ZfsSnapshotDestroy { .. } => "zfs_snapshot_destroy",
+            Op::ZfsRollback { .. } => "zfs_rollback",
+            Op::ZfsClone { .. } => "zfs_clone",
+            Op::ZfsVolumeResize { .. } => "zfs_volume_resize",
+            Op::ZfsSetCompression { .. } => "zfs_set_compression",
+            Op::ZfsSendToFile { .. } => "zfs_send_to_file",
+            Op::ZfsReceiveFromFile { .. } => "zfs_receive_from_file",
+            Op::ZpoolScrub { .. } => "zpool_scrub",
+            Op::ZfsQuery { .. } => "zfs_query",
+        }
+    }
+    /// The thing this operation changes, for serialising operations on one object (a VM, or a ZFS dataset).
+    pub fn lock_key(&self) -> Option<String> {
+        match self {
+            Op::ZfsVolumeCreate { dataset, .. }
+            | Op::ZfsDestroy { dataset, .. }
+            | Op::ZfsSnapshot { dataset, .. }
+            | Op::ZfsSnapshotDestroy { dataset, .. }
+            | Op::ZfsRollback { dataset, .. }
+            | Op::ZfsVolumeResize { dataset, .. }
+            | Op::ZfsSetCompression { dataset, .. }
+            | Op::ZfsSendToFile { dataset, .. } => Some(format!("zfs:{}", dataset.as_str())),
+            Op::ZfsClone { target, .. } | Op::ZfsReceiveFromFile { target, .. } => {
+                Some(format!("zfs:{}", target.as_str()))
+            }
+            other => other.vm().map(|v| v.as_str().to_string()),
         }
     }
     /// The VM this operation is about, if any (the server serialises operations per VM).
@@ -909,7 +1091,20 @@ impl Op {
             | Op::RouteDefaultSet { .. }
             | Op::Nft { .. }
             | Op::NftRuleset { .. }
-            | Op::ModuleLoad { .. } => None,
+            | Op::ModuleLoad { .. }
+            | Op::DiskOwnerRelease { .. }
+            | Op::ZfsVolumeCreate { .. }
+            | Op::ZfsDestroy { .. }
+            | Op::ZfsSnapshot { .. }
+            | Op::ZfsSnapshotDestroy { .. }
+            | Op::ZfsRollback { .. }
+            | Op::ZfsClone { .. }
+            | Op::ZfsVolumeResize { .. }
+            | Op::ZfsSetCompression { .. }
+            | Op::ZfsSendToFile { .. }
+            | Op::ZfsReceiveFromFile { .. }
+            | Op::ZpoolScrub { .. }
+            | Op::ZfsQuery { .. } => None,
             Op::VmLaunch { vm_id, .. }
             | Op::VmStop { vm_id, .. }
             | Op::VmRelease { vm_id }
@@ -972,6 +1167,13 @@ fn bound(r: Request) -> Result<Request, ProtoError> {
             if rate_mbps.is_some_and(|m| m == 0 || m > 1_000_000) {
                 return Err(ProtoError::Refused("rate out of range".into()));
             }
+        }
+        Op::ZfsVolumeCreate { size_bytes, .. } | Op::ZfsVolumeResize { size_bytes, .. }
+            if *size_bytes < 1 << 20 || *size_bytes > 1 << 60 || size_bytes % 512 != 0 =>
+        {
+            return Err(ProtoError::Refused(
+                "volume size must be a multiple of 512 bytes, between 1 MiB and 1 EiB".into(),
+            ));
         }
         Op::VlanCreate { id, .. } if !(1..=4094).contains(id) => {
             return Err(ProtoError::Refused("VLAN id must be 1-4094".into()));

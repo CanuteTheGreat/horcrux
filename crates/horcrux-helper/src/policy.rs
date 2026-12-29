@@ -42,6 +42,24 @@ pub struct PolicyFile {
     /// Kernel modules the helper may load.
     #[serde(default = "d_modules")]
     pub modules: Vec<String>,
+    /// ZFS datasets Horcrux may create below and destroy (`tank/horcrux`, or a pool name `tank`: its children). Empty by default:
+    /// without an entry every ZFS change is refused. The helper only destroys, rolls back or overwrites what carries its own mark
+    /// (`horcrux:managed`, set locally by the helper at creation or by `horcrux-helperd adopt`) below one of these.
+    #[serde(default)]
+    pub zfs_roots: Vec<String>,
+    /// What the helper does with a read-write disk that has no owner record when a VM starts on it: `claim` (the first VM that starts
+    /// on it becomes its owner; the default, for nodes upgraded from a version that kept no record) or `require` (refuse it: every
+    /// disk must have been created for its VM through the helper).
+    #[serde(default)]
+    pub disk_owner: DiskOwnerMode,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DiskOwnerMode {
+    #[default]
+    Claim,
+    Require,
 }
 
 fn d_modules() -> Vec<String> {
@@ -120,6 +138,8 @@ pub struct Policy {
     pub qemu_binaries: Vec<PathBuf>,
     pub nft_tables: Vec<String>,
     pub modules: Vec<String>,
+    pub zfs_roots: Vec<String>,
+    pub disk_owner: DiskOwnerMode,
     /// uids that may connect (the API account, and root).
     pub callers: Vec<u32>,
     /// uid and gid sockets and logs handed to the API belong to.
@@ -168,6 +188,13 @@ impl Policy {
         p.callers = vec![api.0, 0];
         p.untrusted = vec![api.0];
         p.api = Some(api);
+        for r in &p.zfs_roots {
+            if !crate::proto::zfs_name_ok(r) {
+                return Err(PolicyError(format!(
+                    "zfs_roots: {r:?} is not a dataset name"
+                )));
+            }
+        }
         // a root-owned allow list that names a missing directory is a typo, not a reason to start without it
         for r in p.rw_roots.iter().chain(&p.ro_roots).chain(&p.socket_roots) {
             if !r.is_absolute()
@@ -195,6 +222,8 @@ impl Policy {
             qemu_binaries: f.qemu_binaries,
             nft_tables: f.nft_tables,
             modules: f.modules,
+            zfs_roots: f.zfs_roots,
+            disk_owner: f.disk_owner,
             callers: vec![0],
             api: None,
             untrusted: vec![],

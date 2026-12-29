@@ -1,0 +1,183 @@
+//! What the storage operations know about *whose* a thing is, and whether it is in use. Everything here is read from facts only
+//! root can create: the helper's own mark on a dataset (`horcrux:managed`, a ZFS user property set locally), the VM ledger the
+//! helper writes at VM start, and the disk-owner records the helper writes when it creates a VM's volume. The API's own database
+//! is never consulted: a taken-over API cannot make something "managed" or "free" by writing to it.
+use super::{Ctx, OpError};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+/// Where the storage tools are looked for (production: `$PATH` of the helper, completed with the sbin directories).
+#[derive(Debug, Clone)]
+pub struct StorageEnv {
+    /// empty = `$HORCRUX_ZFS_BIN` or `zfs`
+    pub zfs: Vec<String>,
+    pub zpool: Vec<String>,
+    pub proc_mounts: PathBuf,
+    pub proc_swaps: PathBuf,
+    /// `/sys/class/block`
+    pub sys_block: PathBuf,
+    /// `/dev/zvol`
+    pub dev_zvol: PathBuf,
+}
+
+impl StorageEnv {
+    pub fn system() -> StorageEnv {
+        StorageEnv {
+            zfs: vec![],
+            zpool: vec![],
+            proc_mounts: "/proc/mounts".into(),
+            proc_swaps: "/proc/swaps".into(),
+            sys_block: "/sys/class/block".into(),
+            dev_zvol: "/dev/zvol".into(),
+        }
+    }
+}
+
+const PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
+/// An answer is cut here: it has to fit in one reply frame.
+pub const MAX_OUT: usize = 48 * 1024;
+
+/// Run one program with a fixed environment and no input; stdout on success, the tool's stderr as the error.
+pub fn run(tool: &[String], args: &[&str]) -> Result<String, OpError> {
+    let out = Command::new(&tool[0])
+        .args(&tool[1..])
+        .args(args)
+        .env_clear()
+        .env("PATH", PATH)
+        .env("LC_ALL", "C")
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| OpError::failed(format!("{}: {e}", tool[0])))?;
+    if out.status.success() {
+        let mut s = String::from_utf8_lossy(&out.stdout).to_string();
+        if s.len() > MAX_OUT {
+            let mut cut = MAX_OUT;
+            while !s.is_char_boundary(cut) {
+                cut -= 1;
+            }
+            s.truncate(cut);
+        }
+        Ok(s)
+    } else {
+        let mut argv: Vec<&str> = tool[1..].iter().map(String::as_str).collect();
+        argv.extend_from_slice(args);
+        let err: String = String::from_utf8_lossy(&out.stderr)
+            .trim()
+            .chars()
+            .take(600)
+            .collect();
+        Err(OpError::failed(format!(
+            "{} {}: {err}",
+            tool[0],
+            argv.join(" ")
+        )))
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Disk-owner records: which VM a volume was created for (written by the helper, root-owned).
+// ---------------------------------------------------------------------------------------------
+
+fn owner_dir(ctx: &Ctx) -> PathBuf {
+    ctx.policy
+        .sidecar_dir
+        .join(".isolation")
+        .join("disk-owners")
+}
+
+fn owner_file(ctx: &Ctx, device: &Path) -> Option<PathBuf> {
+    let name = device.to_str()?.replace('%', "%25").replace('/', "%2F");
+    (name.len() <= 200).then(|| owner_dir(ctx).join(name))
+}
+
+/// The real path of a disk or volume (a zvol link resolves to `/dev/zdN`), or the path itself when it does not exist (yet).
+pub fn canon(p: &Path) -> PathBuf {
+    std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf())
+}
+
+/// Record that `device` was made for `vm`. The record is keyed by the name the volume is known by (`/dev/zvol/tank/x`): that is what
+/// a QEMU command line carries, and what stays stable when the node appears and disappears.
+pub fn record_owner(ctx: &Ctx, device: &Path, vm: &str) -> Result<(), OpError> {
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    let d = owner_dir(ctx);
+    std::fs::create_dir_all(&d).map_err(|e| OpError::failed(format!("{}: {e}", d.display())))?;
+    let _ = std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o700));
+    let f = owner_file(ctx, device).ok_or_else(|| OpError::refused("device name too long"))?;
+    let tmp = f.with_extension("new");
+    let _ = std::fs::remove_file(&tmp);
+    let mut o = std::fs::OpenOptions::new();
+    o.write(true).create_new(true).mode(0o600);
+    use std::io::Write;
+    o.open(&tmp)
+        .and_then(|mut h| h.write_all(vm.as_bytes()))
+        .and_then(|_| std::fs::rename(&tmp, &f))
+        .map_err(|e| OpError::failed(format!("owner record {}: {e}", f.display())))
+}
+
+pub fn owner_of(ctx: &Ctx, device: &Path) -> Option<String> {
+    let f = owner_file(ctx, device)?;
+    std::fs::read_to_string(f)
+        .ok()
+        .map(|s| s.trim().to_string())
+}
+
+pub fn forget_owner(ctx: &Ctx, device: &Path) {
+    if let Some(f) = owner_file(ctx, device) {
+        let _ = std::fs::remove_file(f);
+    }
+}
+
+/// `Some(reason)` when something holds the block device: a running VM (its ledger), a mount, swap, or another block device stacked
+/// on it (device-mapper, md, a partition table entry holding it).
+pub fn device_in_use(ctx: &Ctx, dev: &Path) -> Option<String> {
+    let real = canon(dev);
+    for p in horcrux_isolate::rw_paths_of_other_vms("") {
+        if canon(&p) == real {
+            return Some(format!("{} is open in a running VM", dev.display()));
+        }
+    }
+    for table in [&ctx.store.proc_mounts, &ctx.store.proc_swaps] {
+        if let Ok(t) = std::fs::read_to_string(table) {
+            for l in t.lines() {
+                let first = l.split_whitespace().next().unwrap_or("");
+                if first.starts_with('/') && canon(Path::new(first)) == real {
+                    return Some(format!("{} is mounted or used as swap", dev.display()));
+                }
+            }
+        }
+    }
+    if let Some(n) = real.file_name() {
+        let h = ctx.store.sys_block.join(n).join("holders");
+        if std::fs::read_dir(&h).is_ok_and(|mut d| d.next().is_some()) {
+            return Some(format!(
+                "{} is used by another block device (device-mapper, md, ...)",
+                dev.display()
+            ));
+        }
+    }
+    None
+}
+
+/// Every device name that has a record for `vm` (for `vm_forget`).
+pub fn owned_by(ctx: &Ctx, vm: &str) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    if let Ok(rd) = std::fs::read_dir(owner_dir(ctx)) {
+        for e in rd.flatten() {
+            if std::fs::read_to_string(e.path()).is_ok_and(|s| s.trim() == vm) {
+                out.push(e.path());
+            }
+        }
+    }
+    out
+}
+
+pub fn forget_all_of(ctx: &Ctx, vm: &str) {
+    for f in owned_by(ctx, vm) {
+        let _ = std::fs::remove_file(f);
+    }
+}
+
+/// Is a VM with this id running through the helper (it has a ledger)?
+pub fn vm_is_running(vm: &str) -> bool {
+    horcrux_isolate::ledger(vm).is_some()
+}
