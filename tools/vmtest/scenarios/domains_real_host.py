@@ -202,7 +202,7 @@ echo "== horcrux"; qlist -Iv app-emulation/horcrux-bin sys-apps/horcrux-be 2>&1;
 
         # ------------------------------------------------------------ the suite, on the host
         m.phase("domains with real guests on the host")
-        restart = {"openrc": f"rc-service {svc} restart", "systemd": f"systemctl restart {svc}"}.get(init, n.init.restart(svc))
+        restart = n.init.restart(svc)
         tp = "/var/lib/domains-real"
         env = (f"HX_API=https://127.0.0.1:{P['port']} HX_USER={P['web_user']} HX_PASS='{PW}' HX_DATA=/var/lib/horcrux HX_DB=/var/lib/horcrux/horcrux.db "
                f"HX_RESTART='{restart}' HX_PROOF=/root/drh/proof.json HX_ZPOOL={pool} HX_KINDS={args.get('kinds', 'server,desktop,zfs' if kvm else 'server,zfs')} "
@@ -217,7 +217,7 @@ echo "== horcrux"; qlist -Iv app-emulation/horcrux-bin sys-apps/horcrux-be 2>&1;
         except Exception as e:
             m.note("proof-json-missing", False, str(e))
         # what the host's own system log says about disposable domains
-        logs = n.execute("(journalctl --no-pager 2>/dev/null; cat /var/log/messages /var/log/syslog /var/log/horcrux/*.log 2>/dev/null) | grep -aoE 'disposable-[0-9a-f]{6}|horcrux-vm-[0-9a-f-]{8,}[-a-z.]*' | sort | uniq -c | head -20", 120)[1]
+        logs = n.execute("(journalctl --no-pager 2>/dev/null; cat /var/log/messages /var/log/syslog /var/log/horcrux/*.log 2>/dev/null) | grep -aoE 'disposable-[0-9a-f]{6}|horcrux-vm-[0-9a-f-]{8,}[-a-z.]*' | sort | uniq -c | head -20", 120)[1]  # vmtest:init-ok (reads every log source of the host on purpose)
         open(os.path.join(out, "host-log-names.txt"), "w").write(logs)
         m.note("host-log-names", True, logs.strip()[:600] or "none")
         # the host stays healthy and still boots after the suite (no hang)
