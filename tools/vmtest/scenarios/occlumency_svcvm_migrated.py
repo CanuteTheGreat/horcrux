@@ -213,7 +213,19 @@ mkdir -p /var/lib/horcrux/images; mv /root/g1.img /var/lib/horcrux/images/g1.img
         time.sleep(20)
         n.q.expect(r"login:", n.T(900))
         boot_again()
-        m.check("still-inactive-after-a-reboot", n.succeed(FINGERPRINT).strip() == fp0 and guest_sig() == sig1, "")
+        # what to look at when this fails: the service unit's own state (enabled? active?) and WHICH fingerprint line or guest value moved
+        if init == "systemd":
+            unit_state = n.execute("systemctl is-enabled horcrux-svcvm; systemctl is-active horcrux-svcvm; systemctl list-units --all --no-legend 'horcrux-svcvm*' 2>&1; ls /etc/systemd/system/*.wants/ 2>/dev/null | grep -i svcvm", 60)[1]
+        else:
+            unit_state = n.execute("rc-service horcrux-svcvm status 2>&1; rc-update show -v 2>&1 | grep svcvm", 60)[1]
+        fp2 = n.succeed(FINGERPRINT).strip()
+        sig2 = guest_sig()
+        moved = [f"{a!r} -> {b!r}" for a, b in zip(fp0.splitlines(), fp2.splitlines()) if a != b]
+        if len(fp0.splitlines()) != len(fp2.splitlines()):
+            moved.append("the fingerprint has another number of lines")
+        if sig2 != sig1:
+            moved.append(f"guest {sig1} -> {sig2}")
+        m.check("still-inactive-after-a-reboot", not moved, "service units: " + unit_state.strip() + "\nmoved: " + ("; ".join(moved) or "nothing"))
 
     return Test(f"occlumency-svcvm-migrated-{fs}-{mode}", nodes=[node], run=run, timeout=int(args.get("test_timeout", 28800)),
                 description="old image -> normal update -> svcvm package files + CLI -> inactive, host USB/sound/guests unchanged, also after a reboot")
