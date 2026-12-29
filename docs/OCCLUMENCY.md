@@ -9,7 +9,7 @@ loads, a role option in the installer, `horcrux role`, a read-only card in the w
 CI gate. The role itself starts **no service VMs** (the domains and the policy engine are other M2 lanes). So a claimed NIC
 leaves the host with no network at all unless the owner also sets up the net VM (below); that is why NICs are claimed only when the owner says so
 (`accept_network_loss`). The net service VM is a separate opt-in, written in M2 and tested only in nested KVM: [NETVM.md](NETVM.md). The USB and audio
-service VMs do not exist yet. The statement
+service VMs (M7, an opt-in, nested-KVM-tested, no data path from the USB VM to a domain yet): [OCCLUMENCY-USB-AUDIO.md](OCCLUMENCY-USB-AUDIO.md). The statement
 the UI shows next to the role is the honest one: **isolation: KVM, host kernel in TCB**. No independent review has happened.
 
 ## Packages (Portage, from the overlay; nothing is hand-copied)
@@ -66,7 +66,7 @@ says `blocked` with the reasons.
 ## Measured boot: TPM-sealed unlock and attestation (M7)
 
 `horcrux measured ...` seals a data vault's key to the machine's Secure Boot state (TPM PCR 7), so the vault opens by itself at boot on the same machine and
-stays closed after the Secure Boot keys change. A normal update does not move PCR 7, so it keeps the unlock. The attestation page (System, "Measured boot") shows
+stays closed after the Secure Boot keys change. A kernel or initramfs update does not move PCR 7. A boot loader or shim that is rewritten on the EFI partition can (measured: shim's `SbatLevel` event); the product prepares for that before the reboot (see the measured-boot page), and a changed Secure Boot key still locks the vault. The attestation page (System, "Measured boot") shows
 the TPM's signed PCR quote. Off until the owner runs `horcrux measured seal enable`; an update only installs files. Details, limits and what is **not**
 implemented (root-on-ZFS passphrase unlock, EK-certified attestation key): [OCCLUMENCY-MEASURED.md](OCCLUMENCY-MEASURED.md); first run on a real machine:
 [design/occlumency-measured-hardware-test.md](design/occlumency-measured-hardware-test.md).

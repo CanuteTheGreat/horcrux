@@ -1,6 +1,6 @@
 #!/bin/sh
 # installkernel hook (/etc/kernel/postinst.d): after a kernel is installed, check that the TPM-sealed vault still unlocks at the next boot and SAY so when it
-# will not. A kernel update does not move the PCR the key is sealed to (Secure Boot state), so this normally prints "still unseals". Never fails the install.
+# will not. A kernel update does not move the PCR the key is sealed to (Secure Boot state), so this normally prints "still unseals". It also checks the boot files and, when they changed, prepares the next boot. Never fails the install.
 [ -x /usr/libexec/horcrux-measured/run ] || exit 0
 [ -s /var/lib/horcrux/m7/measured/state.json ] || exit 0
 /usr/libexec/horcrux-measured/run hook post-update || true

@@ -230,7 +230,7 @@ pub fn parse(b: &[u8]) -> Result<Vec<Event>> {
         let es = r.u32()? as usize;
         let data = r.take(es)?.to_vec();
         out.push(Event {
-            index: out.len(),
+            index: out.len() + 1, // the header event is number 0, as in tpm2_eventlog
             pcr,
             etype,
             digests,
@@ -315,6 +315,79 @@ pub fn diff(before: &[Event], after: &[Event], pcr: u32) -> Vec<String> {
         }
     }
     out
+}
+
+/// shim's vendor GUID (605dab50-e046-4300-abb6-3dd810dd8b23), under which it keeps SbatLevel and the MOK variables
+pub const SHIM_GUID: [u8; 16] = [
+    0x50, 0xab, 0x5d, 0x60, 0x46, 0xe0, 0x00, 0x43, 0xab, 0xb6, 0x3d, 0xd8, 0x10, 0xdd, 0x8b, 0x23,
+];
+
+/// the event data of a UEFI variable (what the firmware or shim hashes): guid, name length (chars), data length, UTF-16LE name, data
+pub fn variable_event_data(guid: [u8; 16], name: &str, data: &[u8]) -> Vec<u8> {
+    let u: Vec<u16> = name.encode_utf16().collect();
+    let mut d = guid.to_vec();
+    d.extend((u.len() as u64).to_le_bytes());
+    d.extend((data.len() as u64).to_le_bytes());
+    for c in u {
+        d.extend(c.to_le_bytes());
+    }
+    d.extend(data);
+    d
+}
+
+/// The SHA-256 digest of the event shim logs into PCR 7 for its SBAT revocation level (found on a real old install: `SbatLevel`, EV_EFI_VARIABLE_AUTHORITY).
+pub fn sbat_level_digest(level: &[u8]) -> [u8; 32] {
+    let mut o = [0u8; 32];
+    o.copy_from_slice(
+        digest::digest(
+            &digest::SHA256,
+            &variable_event_data(SHIM_GUID, "SbatLevel", level),
+        )
+        .as_ref(),
+    );
+    o
+}
+
+impl Event {
+    /// is this shim's SbatLevel event?
+    pub fn is_sbat_level(&self) -> bool {
+        self.etype == EV_EFI_VARIABLE_AUTHORITY
+            && parse_variable(&self.data)
+                .is_some_and(|v| v.name == "SbatLevel" && v.guid == guid_str(&SHIM_GUID))
+    }
+}
+
+/// The SHA-256 events of one PCR in log order, as digests only.
+pub fn pcr_digests(events: &[Event], pcr: u32) -> Vec<(usize, [u8; 32], bool)> {
+    events
+        .iter()
+        .filter(|e| e.pcr == pcr && e.etype != EV_NO_ACTION)
+        .filter_map(|e| {
+            let d: [u8; 32] = e.sha256()?.try_into().ok()?;
+            Some((e.index, d, e.is_sbat_level()))
+        })
+        .collect()
+}
+
+/// Extend a zero PCR with these digests in order.
+pub fn fold(digests: &[[u8; 32]]) -> [u8; 32] {
+    let mut v = [0u8; 32];
+    for d in digests {
+        let mut c = digest::Context::new(&digest::SHA256);
+        c.update(&v);
+        c.update(d);
+        v.copy_from_slice(c.finish().as_ref());
+    }
+    v
+}
+
+/// Where the part of a PCR that depends on the loader starts: the index just after the first EV_SEPARATOR of that PCR (everything before it is firmware
+/// configuration: SecureBoot, PK, KEK, db, dbx). None when there is no separator.
+pub fn loader_part_start(events: &[Event], pcr: u32) -> Option<usize> {
+    events
+        .iter()
+        .position(|e| e.pcr == pcr && e.etype == EV_SEPARATOR)
+        .map(|i| i + 1)
 }
 
 #[cfg(test)]
@@ -428,6 +501,36 @@ pub mod tests {
         let at = l.len() - 76; // the last record: 12 bytes of header, 22 + 34 bytes of digests, 4 + 4 of data
         l[at + 12] = 0x0d; // sha512 id in the first digest slot
         assert!(parse(&l).is_err());
+    }
+
+    #[test]
+    fn sbat_level_digest_is_the_one_a_real_shim_logged() {
+        // taken from the event log of a real old install (published image, OVMF + swtpm): EventNum 37, PCR 7, SbatLevel = "sbat,1,2021030218\n"
+        assert_eq!(
+            hex::encode(sbat_level_digest(b"sbat,1,2021030218\n")),
+            "922e939a5565798a5ef12fe09d8b49bf951a8e7f89a0cca7a51636693d41a34d"
+        );
+    }
+
+    #[test]
+    fn config_and_loader_parts_of_pcr_7() {
+        let sb = var_event("SecureBoot", [1; 16], &[1]);
+        let sbat = variable_event_data(SHIM_GUID, "SbatLevel", b"sbat,1,1\n");
+        let ev = parse(&build(&[
+            (7, EV_EFI_VARIABLE_DRIVER_CONFIG, sb),
+            (7, EV_SEPARATOR, vec![0; 4]),
+            (7, EV_EFI_VARIABLE_AUTHORITY, sbat),
+        ]))
+        .unwrap();
+        assert_eq!(loader_part_start(&ev, 7), Some(2));
+        assert!(!ev[0].is_sbat_level() && !ev[1].is_sbat_level() && ev[2].is_sbat_level());
+        let dg = pcr_digests(&ev, 7);
+        assert_eq!(dg.len(), 3);
+        assert!(dg[2].2, "the third is the SbatLevel event");
+        assert_eq!(
+            fold(&dg.iter().map(|d| d.1).collect::<Vec<_>>()),
+            replay(&ev, 7).unwrap()
+        );
     }
 
     #[test]

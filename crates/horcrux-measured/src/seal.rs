@@ -4,7 +4,10 @@
 //! recovery key and is never written to disk in the clear; a failed unseal leaves the vault locked (never an unlocked boot); a re-seal is a new
 //! generation that is proven before the state flips to it, so a power cut keeps the old, working one.
 use crate::attest;
+use crate::chain;
+use crate::eventlog;
 use crate::pcr;
+use crate::predict;
 use crate::runner::{Out, Runner};
 use crate::state::{self, State};
 use crate::tpm::{self, Tpm};
@@ -383,10 +386,14 @@ fn load_and_mount(r: &dyn Runner, ds: &str, key: &[u8]) -> Result<()> {
 
 /// What the boot service runs. Never prompts, never blocks the boot: a refusal returns `Locked`.
 pub fn unlock(r: &dyn Runner, dir: &Path) -> Result<Unlock> {
-    let st = match state::load(dir)? {
+    let mut st = match state::load(dir)? {
         Some(s) if s.enabled => s,
         _ => return Ok(Unlock::NotEnabled),
     };
+    // what is on the EFI partition at THIS boot: `prepare-reboot` compares against it before the next one
+    if let Some(esp) = chain::esp() {
+        let _ = chain::record(dir, &chain::fingerprint(&esp));
+    }
     let ks = match keystatus(r, &st.dataset) {
         Ok(k) => k,
         Err(e) => {
@@ -405,17 +412,180 @@ pub fn unlock(r: &dyn Runner, dir: &Path) -> Result<Unlock> {
         return Ok(Unlock::AlreadyUnlocked);
     }
     let tpm = Tpm::new(r)?;
+    let mut via_next = None;
     let key = match tpm.unseal(&st.pcr, &st.blob_dir(dir)) {
         Ok(k) => k,
-        Err(e) => return Ok(Unlock::Locked(format!("{e}. The vault stays locked; unlock it with the recovery key: `horcrux measured unlock --recovery-key-file FILE`"))),
+        Err(e) => match unseal_next_boot(&tpm, dir, &st) {
+            Some((k, label)) => {
+                via_next = Some(label);
+                k
+            }
+            None => return Ok(Unlock::Locked(format!("{e}. The vault stays locked; unlock it with the recovery key: `horcrux measured unlock --recovery-key-file FILE`"))),
+        },
     };
     match load_and_mount(r, &st.dataset, &key) {
-        Ok(()) => Ok(Unlock::Unlocked),
+        Ok(()) => {
+            if let Some(label) = via_next {
+                // the first good boot of the new boot files: seal to what the TPM holds now, drop the prepared copies
+                let spec = st.pcr.clone();
+                match commit_generation(&tpm, dir, &mut st, &spec, &key) {
+                    Ok(()) => eprintln!("horcrux-measured: opened with the copy prepared for the new boot files ({label}); sealed again to this boot, the prepared copies are removed"),
+                    Err(e) => eprintln!("horcrux-measured: opened with the prepared copy ({label}) but could not seal again: {e}; run `horcrux measured reseal`"),
+                }
+            } else if !st.next_boot.is_empty() {
+                drop_next_boot(dir, &mut st);
+            }
+            Ok(Unlock::Unlocked)
+        }
         Err(e) => Ok(Unlock::Locked(format!(
             "the unsealed key did not unlock {}: {e}",
             st.dataset
         ))),
     }
+}
+
+/// the first prepared copy (src/predict.rs) that unseals under the PCRs of this boot
+fn unseal_next_boot(tpm: &Tpm, dir: &Path, st: &state::State) -> Option<(Vec<u8>, String)> {
+    st.next_boot.iter().find_map(|nb| {
+        tpm.unseal(&st.pcr, &dir.join("blobs").join(&nb.dir))
+            .ok()
+            .map(|k| (k, nb.label.clone()))
+    })
+}
+
+fn drop_next_boot(dir: &Path, st: &mut state::State) {
+    for nb in &st.next_boot {
+        let _ = std::fs::remove_dir_all(dir.join("blobs").join(&nb.dir));
+    }
+    st.next_boot.clear();
+    st.next_boot_for.clear();
+    let _ = state::save(dir, st);
+}
+
+/// Where the recovery key is, in words: shown once at enrolment, printable again from the TPM while the system runs.
+pub const RECOVERY_WHERE: &str = "The recovery key was shown ONCE when the vault was created (you were asked to keep it OFF this machine). While this system is running, `horcrux measured recovery-key` prints it again; do that before the reboot and keep it somewhere safe. After a reboot that leaves the vault locked, `horcrux measured unlock --recovery-key-file FILE` opens it.";
+
+/// Runs before a reboot (at shutdown, after a kernel or boot-loader package, by hand): when the files on the EFI partition are not the ones that were measured at this boot, the
+/// next boot will measure something else into PCR 7. Work out the value(s) it can have (src/predict.rs) and seal the vault key to them as short-lived second copies, so the
+/// vault still opens by itself; say so, or say plainly that it may not. Never changes the sealed policy, never fails an update.
+pub fn prepare_reboot(r: &dyn Runner, dir: &Path) -> Result<Vec<String>> {
+    let mut st = match state::load(dir)? {
+        Some(s) if s.enabled => s,
+        _ => {
+            return Ok(vec![
+                "measured unlock is not enabled: nothing to prepare".into()
+            ])
+        }
+    };
+    let Some(esp) = chain::esp() else {
+        return Ok(vec![
+            "no EFI system partition found: the boot files cannot be checked".into(),
+        ]);
+    };
+    let now = chain::fingerprint(&esp);
+    let Some(was) = chain::recorded(dir) else {
+        chain::record(dir, &now)?;
+        return Ok(vec![
+            "recorded the boot files of this boot (first check): nothing to compare yet".into(),
+        ]);
+    };
+    let changed = chain::changed(&was, &now);
+    if changed.is_empty() {
+        return Ok(vec!["the boot files are the same as at this boot: the vault opens by itself at the next boot".into()]);
+    }
+    let tag = hex::encode(
+        ring::digest::digest(
+            &ring::digest::SHA256,
+            serde_json::to_string(&now)?.as_bytes(),
+        )
+        .as_ref(),
+    );
+    if st.next_boot_for == tag && !st.next_boot.is_empty() {
+        return Ok(vec![format!("the boot files changed ({}), and the vault key is already prepared for them: the vault opens by itself at the next boot", changed.join(", "))]);
+    }
+    let mut out = vec![format!(
+        "the boot files on the EFI partition changed since this system started ({}). The TPM measures them at the next boot; the sealed vault key was sealed to the measurements of the old ones.",
+        changed.join(", ")
+    )];
+    let cannot = |out: &mut Vec<String>, why: String| {
+        out.push(format!(
+            "WARNING: {why}. The vault may stay LOCKED after the next boot. {RECOVERY_WHERE}"
+        ));
+    };
+    let tpm = Tpm::new(r)?;
+    let key = match tpm.unseal(&st.pcr, &st.blob_dir(dir)) {
+        Ok(k) => k,
+        Err(e) => {
+            cannot(
+                &mut out,
+                format!("the key does not unseal even now ({e}), so no copy can be prepared"),
+            );
+            return Ok(out);
+        }
+    };
+    let log = std::env::var("HORCRUX_MEASURED_EVENTLOG")
+        .unwrap_or_else(|_| attest::EVENT_LOG.to_string());
+    let events = match std::fs::read(&log)
+        .map_err(|e| e.to_string())
+        .and_then(|b| eventlog::parse(&b).map_err(|e| e.to_string()))
+    {
+        Ok(e) => e,
+        Err(e) => {
+            cannot(&mut out, format!("the firmware event log cannot be read ({e}), so the next boot's measurements cannot be predicted"));
+            return Ok(out);
+        }
+    };
+    let live = match tpm.pcr_values(&[7]).ok().and_then(|m| m.get(&7).cloned()) {
+        Some(v) => v,
+        None => {
+            cannot(&mut out, "PCR 7 cannot be read".into());
+            return Ok(out);
+        }
+    };
+    let levels = chain::loader_levels(&esp, &now);
+    let cands = match predict::candidates(&events, &live, &levels) {
+        Ok(c) => c,
+        Err(e) => {
+            cannot(&mut out, e.to_string());
+            return Ok(out);
+        }
+    };
+    drop_next_boot(dir, &mut st);
+    let mut made = vec![];
+    for (i, c) in cands.iter().enumerate() {
+        let name = format!("next-{}-{}", st.generation, i);
+        let nd = dir.join("blobs").join(&name);
+        let _ = std::fs::remove_dir_all(&nd);
+        std::fs::create_dir_all(&nd)?;
+        match tpm.seal_with(&key, &st.pcr, Some(&c.pcr7), &nd) {
+            Ok(()) => made.push(state::NextBoot {
+                label: c.label.clone(),
+                pcr7: c.pcr7.clone(),
+                dir: name,
+            }),
+            Err(e) => {
+                let _ = std::fs::remove_dir_all(&nd);
+                out.push(format!("could not prepare one copy ({}): {e}", c.label));
+            }
+        }
+    }
+    if made.is_empty() {
+        out.push(if cands.is_empty() {
+            "PCR 7 is expected to stay the same, so the vault opens by itself at the next boot.".to_string()
+        } else {
+            format!("WARNING: no copy could be prepared. The vault may stay LOCKED after the next boot. {RECOVERY_WHERE}")
+        });
+        return Ok(out);
+    }
+    st.next_boot = made;
+    st.next_boot_for = tag;
+    state::save(dir, &st)?;
+    out.push(format!(
+        "prepared {} short-lived sealed cop{} of the vault key for the new boot files (Secure Boot keys unchanged): the vault opens by itself at the next boot, and the copies are removed after it. If the Secure Boot keys change, the vault stays locked as always. {RECOVERY_WHERE}",
+        st.next_boot.len(),
+        if st.next_boot.len() == 1 { "y" } else { "ies" }
+    ));
+    Ok(out)
 }
 
 pub fn unlock_with_recovery(r: &dyn Runner, dir: &Path, recovery: &str) -> Result<Unlock> {
@@ -437,6 +607,43 @@ pub fn unlock_with_recovery(r: &dyn Runner, dir: &Path, recovery: &str) -> Resul
             st.dataset
         ))),
     }
+}
+
+/// Seal `key` as the next generation under `spec`, prove it unseals to the same key, flip the state to it (one atomic rename), keep the previous generation.
+fn commit_generation(
+    tpm: &Tpm,
+    dir: &Path,
+    st: &mut state::State,
+    spec: &str,
+    key: &[u8],
+) -> Result<()> {
+    let ng = st.generation + 1;
+    let nd = dir.join("blobs").join(ng.to_string());
+    let _ = std::fs::remove_dir_all(&nd);
+    std::fs::create_dir_all(&nd)?;
+    tpm.seal(key, spec, &nd)?;
+    let back = tpm.unseal(spec, &nd)?;
+    if back != key {
+        let _ = std::fs::remove_dir_all(&nd);
+        return err("the new sealed copy did not unseal to the same key: the old one is kept");
+    }
+    st.generation = ng;
+    st.pcr = spec.to_string();
+    st.resealed_at = state::unix_now();
+    st.reseals += 1;
+    st.next_boot.clear();
+    st.next_boot_for.clear();
+    state::save(dir, st)?;
+    if let Ok(rd) = std::fs::read_dir(dir.join("blobs")) {
+        for e in rd.flatten() {
+            let n = e.file_name().to_string_lossy().into_owned();
+            let stale = n.starts_with("next-") || n.parse::<u32>().is_ok_and(|n| n + 1 < ng);
+            if stale {
+                let _ = std::fs::remove_dir_all(e.path());
+            }
+        }
+    }
+    Ok(())
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -499,31 +706,8 @@ pub fn reseal(
             ))
         }
     };
-    let ng = st.generation + 1;
-    let nd = dir.join("blobs").join(ng.to_string());
-    let _ = std::fs::remove_dir_all(&nd);
-    std::fs::create_dir_all(&nd)?;
-    tpm.seal(&key, &spec, &nd)?;
-    let back = tpm.unseal(&spec, &nd)?;
-    if back != key {
-        let _ = std::fs::remove_dir_all(&nd);
-        return err("the new sealed copy did not unseal to the same key: the old one is kept");
-    }
-    st.generation = ng;
-    st.pcr = spec.clone();
-    st.resealed_at = state::unix_now();
-    st.reseals += 1;
-    state::save(dir, &st)?; // the flip: one atomic rename
-                            // keep the previous generation for a rollback of the state, drop older ones
-    if let Ok(rd) = std::fs::read_dir(dir.join("blobs")) {
-        for e in rd.flatten() {
-            if let Ok(n) = e.file_name().to_string_lossy().parse::<u32>() {
-                if n + 1 < ng {
-                    let _ = std::fs::remove_dir_all(e.path());
-                }
-            }
-        }
-    }
+    commit_generation(&tpm, dir, &mut st, &spec, &key)?;
+    let ng = st.generation;
     Ok(Reseal::Resealed {
         generation: ng,
         pcr: spec,
