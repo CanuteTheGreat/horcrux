@@ -118,7 +118,7 @@ jobs:
       - name: Evidence (always)
         if: always()
         run: |
-          for d in $W/out-*/; do echo "== $d"; cat $d/case.json 2>/dev/null; echo; head -c 1500 $d/hx-diag.txt 2>/dev/null; done | head -300
+          for d in $W/out-*/; do echo "== $d"; cat $d/case.json 2>/dev/null || true; echo; head -c 6000 $d/hx-diag.txt 2>/dev/null || true; done | head -600
       - name: Job stall guard report
         if: always()
         run: bash "$GITHUB_WORKSPACE/ci/job-stall-guard.sh" report
