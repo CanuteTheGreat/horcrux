@@ -13,6 +13,7 @@ with ZFS on root, booted, brought up to date with the NORMAL update (`emaint syn
   * the system log of the host (journal or syslog) is searched for the names of disposable domains
 Nested KVM: the run says whether /dev/kvm exists inside; without it the guests run under TCG (slow, `kinds=server` is then the sensible choice).
 Evidence: result.json checks + host-info.txt + real-guest-proof.json + e2e.log in the out dir. Not covered: real hardware, clusters."""
+import base64
 import json
 import os
 import shutil
@@ -23,7 +24,7 @@ import time
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 from vmtest import Disk, Nic, NodeSpec, Test  # noqa: E402
-from vmtest.node import Timeout  # noqa: E402
+from vmtest.node import CommandFailed, Timeout, VmtestError  # noqa: E402
 from vmtest.recipes import PROJECTS, PW, make_answers, unattended_install  # noqa: E402
 
 LOGDIR = "/var/log/domains-real"
@@ -45,11 +46,28 @@ def define(args):
         n = m[project]
         out = m.out
 
+        def again(fn, what, tries=20):
+            """The guest can be starved for minutes (a loaded KVM host, sshd misses its banner deadline): a transient transport error is retried."""
+            for i in range(tries):
+                try:
+                    return fn()
+                except (CommandFailed, VmtestError) as e:
+                    if i == tries - 1 or "exited 255" not in str(e) and "timed out" not in str(e):
+                        raise
+                    m.note(f"retry-{what}", True, f"{i + 1}: {str(e).splitlines()[-1][:80]}")
+                    time.sleep(30)
+
         def bg(name, cmd, timeout):
-            n.succeed(f"mkdir -p {LOGDIR}; rm -f {LOGDIR}/{name}.rc; (setsid sh -c '({cmd}) > {LOGDIR}/{name}.log 2>&1; echo $? > {LOGDIR}/{name}.rc' </dev/null >/dev/null 2>&1 &)")
+            # The command goes into a script file (base64, so no quoting of ours can break it: the suite's env has single quotes);
+            # the launch is idempotent, so a lost ssh reply does not start it twice, and the log must appear or the step fails at once.
+            script = f"( {cmd} ) > {LOGDIR}/{name}.log 2>&1\necho $? > {LOGDIR}/{name}.rc\n"
+            b64 = base64.b64encode(script.encode()).decode()
+            again(lambda: n.succeed(f"mkdir -p {LOGDIR}; if [ ! -e {LOGDIR}/{name}.started ]; then rm -f {LOGDIR}/{name}.rc; touch {LOGDIR}/{name}.started; "
+                                    f"echo {b64} | base64 -d > {LOGDIR}/{name}.sh; (setsid sh {LOGDIR}/{name}.sh </dev/null >/dev/null 2>&1 &); fi"), name)
+            n.wait_until(lambda: n.execute(f"test -e {LOGDIR}/{name}.log", 30)[0] == 0, 180, 5, f"{name} to start")
             n.wait_until(lambda: n.execute(f"test -s {LOGDIR}/{name}.rc", 30)[0] == 0, timeout, 10, name)
-            rc = int(n.succeed(f"cat {LOGDIR}/{name}.rc").strip())
-            n.get_file(f"{LOGDIR}/{name}.log", os.path.join(out, f"{name}.log"))
+            rc = int(again(lambda: n.succeed(f"cat {LOGDIR}/{name}.rc"), name).strip())
+            again(lambda: n.get_file(f"{LOGDIR}/{name}.log", os.path.join(out, f"{name}.log")), name)
             return rc, open(os.path.join(out, f"{name}.log"), errors="replace").read()
 
         def serve(d):
@@ -155,7 +173,9 @@ echo "== horcrux"; qlist -Iv app-emulation/horcrux-bin sys-apps/horcrux-be 2>&1;
         svc = P["svc"]
         api_path = n.succeed("command -v horcrux-api || ls /usr/bin/horcrux-api /usr/sbin/horcrux-api 2>/dev/null | head -1", timeout=30).strip().splitlines()[0]
         n.stop_unit(svc)
-        n.succeed(f"cp -a {api_path} {api_path}.packaged && cp /root/drh/horcrux-api.new {api_path}", timeout=60)
+        # a rename, not an overwrite: some process may still run the packaged binary ("Text file busy"); it keeps its inode, the next start gets ours
+        n.succeed(f"cp -a {api_path} {api_path}.packaged && cp /root/drh/horcrux-api.new {api_path}.branch && mv -f {api_path}.branch {api_path}", timeout=60)
+        n.execute("pkill -x horcrux-api; sleep 2; pkill -9 -x horcrux-api; true", 30)       # leftovers of the packaged binary must not hold port 443
         n.start_unit(svc)
         n.wait_until(lambda: n.http("web", "/api/health")[0] == 200, 240, 3, "api health with the branch binary")
         m.note("branch-binary-running", True, n.succeed(f"sha256sum {api_path}", timeout=30).strip())
