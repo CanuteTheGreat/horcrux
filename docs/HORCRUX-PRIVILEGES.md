@@ -177,3 +177,18 @@ under `supervise-daemon`; every other line of the script is the shipped text.
 * **Frame ring** for the same-host viewer is not created in helper mode (the viewer uses the stream).
 * **Console state** (`display.json`) lives in `<sidecar dir>/api/` in helper mode (the API's own directory); the cleanup lists that name
   the file by extension next to the disk do not know it yet.
+
+### Devices a guest may need (default policy `devices` list)
+
+| Guest feature | Node | Who asks for it |
+|---|---|---|
+| hardware acceleration | `/dev/kvm` | granted by the helper's `prepare` |
+| a NIC on a tap | `/dev/net/tun` | QEMU opens it itself (TUNSETIFF) |
+| vhost networking | `/dev/vhost-net` | `vhost=on` on the tap |
+| vsock (net VM, services between domains) | `/dev/vhost-vsock` | `vhost-vsock-pci` |
+| PCI passthrough | `/dev/vfio/vfio`, `/dev/vfio/<group>` | `vfio-pci` |
+| USB passthrough | `/dev/bus/usb/<bus>/<dev>` | `usb-host` |
+| GPU render node | `/dev/dri/*` | `-display ...,rendernode=` |
+| block-device disks | `/dev/zvol/**`, `/dev/mapper/*` | `-drive file=/dev/...` |
+
+Not device nodes, so not on this list: the vTPM (swtpm socket in a socket root), macvtap (the API opens the node and passes the file descriptor), hugepage and ivshmem memory files (regular files; a VM that uses them is refused with the reason while the API runs without root). The test `every_device_a_guest_needs_is_on_the_default_policy_list` takes a command line per feature, lets `isolation::scan` say what it needs and fails when a node is not on the list. A policy refusal at VM start answers 424 `helper-policy` with the reason and the way out, not 500.

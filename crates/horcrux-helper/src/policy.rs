@@ -84,6 +84,8 @@ fn d_socket_roots() -> Vec<PathBuf> {
 fn d_devices() -> Vec<String> {
     [
         "/dev/kvm",
+        "/dev/net/tun",
+        "/dev/vhost-net",
         "/dev/vfio/*",
         "/dev/vhost-vsock",
         "/dev/zvol/**",

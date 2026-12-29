@@ -1273,6 +1273,29 @@ async fn helper_call(op: horcrux_helper::proto::Op) -> Result<serde_json::Value>
     helper_call_within(op, std::time::Duration::from_secs(900)).await
 }
 
+/// Why the helper did not start a VM: `refusal` = its policy (or "needs root") said no.
+struct HelperStartError {
+    refusal: bool,
+    message: String,
+}
+
+/// A refusal by the helper's policy is a fact about this node's setup with a way out (424, with the reason and a hint), not an
+/// internal error (500).
+fn helper_start_error(vm_id: &str, e: HelperStartError) -> horcrux_common::Error {
+    if e.refusal {
+        horcrux_common::Error::NodeLacks {
+            reason: "helper-policy",
+            message: format!(
+                "VM {vm_id} cannot start without root: the privileged helper refuses it: {}.",
+                e.message
+            ),
+            hint: "Add what the VM needs to /etc/horcrux/helper/policy.toml, or turn the unprivileged switch off (HORCRUX_UNPRIVILEGED / the systemd drop-in) so the API starts it as before.".into(),
+        }
+    } else {
+        horcrux_common::Error::System(format!("VM {vm_id} cannot start: {}", e.message))
+    }
+}
+
 async fn helper_call_within(
     op: horcrux_helper::proto::Op,
     limit: std::time::Duration,
@@ -2353,16 +2376,13 @@ impl QemuManager {
                     );
                     started = true;
                 }
-                Err(reason) => {
+                Err(e) => {
                     Self::undo_via_helper(vm).await;
                     super::firmware::stop_swtpm(&vm.disk_path).await;
                     super::advanced::stop_virtiofsd(vm).await;
                     HostNet::system().remove_taps(&vm.id).await;
-                    super::isolation::note(&vm.id, false, &reason);
-                    return Err(horcrux_common::Error::System(format!(
-                        "VM {} cannot start: {reason}",
-                        vm.id
-                    )));
+                    super::isolation::note(&vm.id, false, &e.message);
+                    return Err(helper_start_error(&vm.id, e));
                 }
             }
         } else {
@@ -2532,17 +2552,35 @@ impl QemuManager {
         binary: &str,
         args: &[String],
         runtime: &super::display::DisplayRuntime,
-    ) -> std::result::Result<(), String> {
-        let bin = absolute_program(binary).ok_or_else(|| format!("{binary} is not installed"))?;
+    ) -> std::result::Result<(), HelperStartError> {
+        let plain = |m: String| HelperStartError {
+            refusal: false,
+            message: m,
+        };
+        let bin =
+            absolute_program(binary).ok_or_else(|| plain(format!("{binary} is not installed")))?;
         let op = horcrux_helper::proto::Op::VmLaunch {
-            vm_id: horcrux_helper::proto::VmId::new(&vm.id).map_err(|e| e.to_string())?,
-            binary: horcrux_helper::proto::AbsPath::new(&bin).map_err(|e| e.to_string())?,
+            vm_id: horcrux_helper::proto::VmId::new(&vm.id).map_err(|e| plain(e.to_string()))?,
+            binary: horcrux_helper::proto::AbsPath::new(&bin).map_err(|e| plain(e.to_string()))?,
             args: args.to_vec(),
         };
-        helper_call_within(op, std::time::Duration::from_secs(300))
+        tokio::task::spawn_blocking(move || {
+            horcrux_helper::client::backend().call_within(op, std::time::Duration::from_secs(300))
+        })
+        .await
+        .map_err(|e| plain(e.to_string()))?
+        .map_err(|e| HelperStartError {
+            // the policy said no (or this VM needs root): a fact about this node's setup, not a fault of the API
+            refusal: !e.unreachable
+                && matches!(
+                    e.code,
+                    horcrux_helper::proto::Code::Refused | horcrux_helper::proto::Code::NeedsRoot
+                ),
+            message: e.message,
+        })?;
+        Self::wait_monitor(&vm.id, &runtime.qmp_socket)
             .await
-            .map_err(|e| e.to_string())?;
-        Self::wait_monitor(&vm.id, &runtime.qmp_socket).await
+            .map_err(plain)
     }
 
     /// A start through the helper failed half way: stop whatever it left (its processes, grants, sockets).
@@ -2863,6 +2901,40 @@ impl QemuManager {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_helper_refusal_is_not_an_internal_error() {
+        let refused = super::helper_start_error(
+            "v1",
+            super::HelperStartError {
+                refusal: true,
+                message: "device /dev/net/tun is not on the policy's list".into(),
+            },
+        );
+        match refused {
+            horcrux_common::Error::NodeLacks {
+                reason,
+                message,
+                hint,
+            } => {
+                assert_eq!(reason, "helper-policy");
+                assert!(
+                    message.contains("/dev/net/tun") && message.contains("v1"),
+                    "{message}"
+                );
+                assert!(hint.contains("policy.toml"), "{hint}");
+            }
+            other => panic!("a policy refusal must not be {other}"),
+        }
+        let failed = super::helper_start_error(
+            "v1",
+            super::HelperStartError {
+                refusal: false,
+                message: "qemu exited".into(),
+            },
+        );
+        assert!(matches!(failed, horcrux_common::Error::System(_)));
+    }
+
     /// QMP `block_set_io_throttle` addresses a disk by these two ids; pin both
     /// spellings (a mutant returning a constant would throttle the wrong disk).
     #[test]

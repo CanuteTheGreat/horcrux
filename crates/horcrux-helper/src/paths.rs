@@ -194,9 +194,15 @@ pub fn check_new(p: &Policy, path: &Path, kind: Kind) -> Result<PathBuf, String>
     Ok(cur.join(name))
 }
 
+/// Is this device node on the policy's list (the name only: nothing is looked at on disk)?
+pub fn device_listed(p: &Policy, path: &Path) -> bool {
+    let s = path.to_string_lossy();
+    p.devices.iter().any(|g| glob_match(g, &s))
+}
+
 fn check_device(p: &Policy, path: &Path, want: Want) -> Result<PathBuf, String> {
     let s = path.to_string_lossy();
-    if !p.devices.iter().any(|g| glob_match(g, &s)) {
+    if !device_listed(p, path) {
         return Err(format!("device {s} is not on the policy's list"));
     }
     let real = std::fs::canonicalize(path).map_err(|e| format!("{s}: {e}"))?;

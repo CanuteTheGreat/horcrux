@@ -402,3 +402,127 @@ fn many_requests_in_parallel_are_all_answered() {
         h.join().unwrap();
     }
 }
+
+/// Every host device a guest can need must be on the default policy list: a missing one only shows when a real VM of that kind
+/// starts through the helper (the `/dev/net/tun` of every VM with a NIC once did). Each case is a command line as `qemu_command`
+/// writes it; what `isolation::scan` asks the helper to grant must be listed, and the case must really ask for the device.
+#[test]
+fn every_device_a_guest_needs_is_on_the_default_policy_list() {
+    use horcrux_helper::policy::Policy;
+    use std::path::PathBuf;
+    let a = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    let cases: Vec<(&str, Vec<String>, Vec<&str>)> = vec![
+        ("kvm", a(&["-enable-kvm"]), vec![]), // /dev/kvm is granted by `prepare` itself, checked below
+        (
+            "tun (a NIC on a pre-made tap)",
+            a(&[
+                "-netdev",
+                "tap,id=n0,ifname=tap1,script=no,downscript=no",
+                "-device",
+                "virtio-net-pci,netdev=n0",
+            ]),
+            vec!["/dev/net/tun"],
+        ),
+        (
+            "vhost-net",
+            a(&[
+                "-netdev",
+                "tap,id=n0,ifname=tap1,script=no,downscript=no,vhost=on",
+            ]),
+            vec!["/dev/net/tun", "/dev/vhost-net"],
+        ),
+        (
+            "macvtap (the API opens it and passes the fd)",
+            a(&[
+                "-netdev",
+                "tap,id=n0,fd=30",
+                "-device",
+                "virtio-net-pci,netdev=n0",
+            ]),
+            vec![],
+        ),
+        (
+            "vhost-vsock",
+            a(&["-device", "vhost-vsock-pci,guest-cid=1010"]),
+            vec!["/dev/vhost-vsock"],
+        ),
+        (
+            "vfio",
+            a(&["-device", "vfio-pci,host=0000:01:00.0"]),
+            vec!["/dev/vfio/vfio"],
+        ),
+        (
+            "usb",
+            a(&["-device", "usb-host,hostbus=1,hostaddr=7"]),
+            vec!["/dev/bus/usb/001/007"],
+        ),
+        (
+            "dri",
+            a(&["-display", "egl-headless,rendernode=/dev/dri/renderD128"]),
+            vec!["/dev/dri/renderD128"],
+        ),
+        (
+            "zvol disk",
+            a(&[
+                "-drive",
+                "file=/dev/zvol/tank/vm-1-disk0,if=none,format=raw",
+            ]),
+            vec!["/dev/zvol/tank/vm-1-disk0"],
+        ),
+        (
+            "LVM mapper disk",
+            a(&["-drive", "file=/dev/mapper/vg-vm1,if=none,format=raw"]),
+            vec!["/dev/mapper/vg-vm1"],
+        ),
+        // swtpm is a socket in a policy socket root, not a device node; hugepages and ivshmem are files, not nodes
+        (
+            "tpm",
+            a(&[
+                "-chardev",
+                "socket,id=c,path=/var/lib/horcrux/vms/x.tpm.sock",
+                "-tpmdev",
+                "emulator,id=t,chardev=c",
+            ]),
+            vec![],
+        ),
+    ];
+    let p = Policy::builtin();
+    let mut seen = Vec::new();
+    for (what, args, want) in &cases {
+        let n = horcrux_isolate::scan(args);
+        let got: Vec<PathBuf> = n.devices.iter().map(|(d, _)| d.clone()).collect();
+        for w in want {
+            assert!(
+                got.contains(&PathBuf::from(w)),
+                "{what}: the scan no longer asks for {w}: {got:?}"
+            );
+        }
+        for d in &got {
+            assert!(
+                horcrux_helper::paths::device_listed(&p, d),
+                "{what}: {} is not on the default device list; a VM of this kind would be refused",
+                d.display()
+            );
+            seen.push(d.clone());
+        }
+    }
+    // what the helper grants without a scan result
+    assert!(horcrux_helper::paths::device_listed(
+        &p,
+        std::path::Path::new("/dev/kvm")
+    ));
+    // and a node nobody needs stays refused
+    for no in [
+        "/dev/mem",
+        "/dev/sda",
+        "/dev/net/tap0",
+        "/dev/tpm0",
+        "/dev/ttyS0",
+    ] {
+        assert!(
+            !horcrux_helper::paths::device_listed(&p, std::path::Path::new(no)),
+            "{no}"
+        );
+    }
+    assert!(seen.len() >= 8, "{seen:?}");
+}

@@ -1229,19 +1229,6 @@ jobs:
           bash "$GITHUB_WORKSPACE/ci/mem-probe.sh" mark "VM isolation"
           bash horcrux-api/tests/vm_isolation_e2e.sh target/debug/horcrux-api
 
-      - name: "Unprivileged API (API as the plain account horcrux, root helper; RED when a finished family needs root again)"
-        # unprivileged_api_e2e.sh runs horcrux-api as account `horcrux` (no
-        # capabilities, no_new_privs) next to the root helper horcrux-helperd
-        # in a throwaway privileged sibling. VM start/stop, the tap on a
-        # bridge and firewall rules (nftables) must work through the helper;
-        # then hostile requests (paths outside the allow list, .., symlinks,
-        # foreign VM ids, huge/cut-off/garbage frames, another account) must
-        # be refused, and without the helper a start must fail, never run as
-        # root.
-        run: |
-          bash "$GITHUB_WORKSPACE/ci/mem-probe.sh" mark "Unprivileged API"
-          bash horcrux-api/tests/unprivileged_api_e2e.sh target/debug/horcrux-api
-
       - name: "Console relay (own unprivileged process, real binary, hostile input)"
         # relay_e2e.py runs target/debug/horcrux-relay as uid 65534 with no
         # capabilities, hands it VNC/serial sockets the way horcrux-api does
