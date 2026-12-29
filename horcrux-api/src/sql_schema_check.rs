@@ -260,6 +260,15 @@ fn resolve(e: &syn::Expr, consts: &Consts, depth: usize) -> Result<String, Strin
             }
         }
         syn::Expr::MethodCall(_) => Err("method call result".into()),
+        // sqlx 0.9 takes `AssertSqlSafe(text)` for a text that is not a `&'static str`: the
+        // statement is the text inside.
+        syn::Expr::Call(c)
+            if c.args.len() == 1
+                && matches!(&*c.func, syn::Expr::Path(p)
+                    if p.path.segments.last().is_some_and(|s| s.ident == "AssertSqlSafe")) =>
+        {
+            resolve(&c.args[0], consts, depth + 1)
+        }
         syn::Expr::Call(_) => Err("function call result".into()),
         _ => Err("expression".into()),
     }
@@ -782,7 +791,10 @@ pub(crate) async fn prepare_all(
 ) -> Vec<Failure> {
     let mut fails = vec![];
     for one in split_statements(sql) {
-        if let Err(e) = (&mut *conn).prepare(one).await {
+        if let Err(e) = (&mut *conn)
+            .prepare(sqlx::SqlSafeStr::into_sql_str(sqlx::AssertSqlSafe(one)))
+            .await
+        {
             fails.push(Failure {
                 what: what.to_string(),
                 sql: one.to_string(),
@@ -923,7 +935,9 @@ pub(crate) async fn check_statements(
                     if let Kind::Static(q) = &t.kind {
                         if is_ddl_create(q) {
                             for one in split_statements(q) {
-                                if let Err(e) = sqlx::query(one).execute(&mut c).await {
+                                if let Err(e) =
+                                    sqlx::query(sqlx::AssertSqlSafe(one)).execute(&mut c).await
+                                {
                                     fails.push(Failure {
                                         what: format!("{}:{} (fixture DDL)", t.file, t.line),
                                         sql: one.to_string(),
@@ -937,7 +951,10 @@ pub(crate) async fn check_statements(
             }
             for a in allow.iter().filter(|a| a.file == s.file) {
                 for v in a.variants.iter().filter(|v| is_ddl_create(v)) {
-                    if let Err(e) = sqlx::query(v).execute(&mut c).await {
+                    if let Err(e) = sqlx::query(sqlx::AssertSqlSafe(v.to_string()))
+                        .execute(&mut c)
+                        .await
+                    {
                         fails.push(Failure {
                             what: format!("{} :: {} (fixture DDL)", a.file, a.func),
                             sql: v.to_string(),
@@ -1233,7 +1250,7 @@ mod tests {
             if stmt.trim().is_empty() {
                 continue;
             }
-            sqlx::query(&stmt)
+            sqlx::query(sqlx::AssertSqlSafe(stmt.to_string()))
                 .execute(&pool)
                 .await
                 .unwrap_or_else(|e| panic!("{e}: {stmt}"));

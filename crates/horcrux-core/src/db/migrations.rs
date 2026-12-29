@@ -266,7 +266,7 @@ pub async fn run_migrations_until(pool: &SqlitePool, stop_before: Option<&str>) 
     Ok(())
 }
 
-async fn run_migration(runner: &Runner<'_>, name: &str, sql: &str) -> Result<()> {
+async fn run_migration(runner: &Runner<'_>, name: &str, sql: &'static str) -> Result<()> {
     use sqlx::Row;
 
     if runner.stop_before == Some(name) || runner.stop_before.is_some_and(|stop| stop < name) {

@@ -56,7 +56,7 @@ pub async fn query_events(
 
     query.push_str(" ORDER BY timestamp DESC LIMIT ?");
 
-    let mut sql_query = sqlx::query(&query);
+    let mut sql_query = sqlx::query(sqlx::AssertSqlSafe(query.to_string()));
 
     if let Some(et) = event_type {
         sql_query = sql_query.bind(et);
