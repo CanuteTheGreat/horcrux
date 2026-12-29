@@ -10,7 +10,7 @@ NAME="occ-rw-host-${HX_RUN_TAG:-$$}"
 docker image inspect occ-vmtest:1 >/dev/null 2>&1 || docker build -q -t occ-vmtest:1 -f "$HERE/Dockerfile.vmtest" "$HERE" >/dev/null
 args=()
 for a in "$@"; do args+=(--arg "$a"); done
-exec docker run --rm --name "$NAME" --device /dev/kvm --memory "${HX_MEM:-9g}" \
+exec docker run --rm ${HX_DOCKER_EXTRA:-} --name "$NAME" -e VMTEST_SLOW="${HX_SLOW:-}" --device /dev/kvm --memory "${HX_MEM:-9g}" \
   -v "$REPO/tools/vmtest:/repo/tools/vmtest:ro" -v "$REPO/horcrux-api/tests:/repo/horcrux-api/tests:ro" \
   -v "$ISO:/iso/image.iso:ro" -v "$BIN:/in/horcrux-api:ro" -v "$TPL:/tpl:ro" -v "$OUT:/out" -w /repo/tools/vmtest \
   occ-vmtest:1 python3 -B -u -m vmtest run scenarios/domains_real_host.py --arg iso=/iso/image.iso --arg bin=/in/horcrux-api --arg tpl=/tpl \
