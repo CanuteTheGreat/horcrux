@@ -20,6 +20,9 @@ SuccessExitStatus=2
 SupplementaryGroups=tss
 CapabilityBoundingSet=CAP_SYS_ADMIN
 NoNewPrivileges=yes
+# The Protect* options below put the service in its own mount namespace; by default a mount made in it (the vault!) stays invisible to the rest of the system
+# (found on a real systemd install in the nested lab: the unit exited 0, keystatus available, nothing mounted for the host). shared: mounts propagate to the host.
+MountFlags=shared
 RestrictAddressFamilies=AF_UNIX
 ProtectKernelModules=yes
 ProtectKernelLogs=yes
