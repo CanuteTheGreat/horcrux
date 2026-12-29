@@ -1,7 +1,7 @@
 #!/bin/bash
 # Runs build/live-iso/common/tests test_boot_sync_space.test_full_copy_repair for REAL in a privileged sibling container.
 # Why: in the unprivileged job container of the rw-man hosts it is silently skipped ("needs root + usable loop devices"), while on a
-# borrowed machine with a privileged job container (the Mac's Linux VM, HOGSMEADE) it runs; so one normal runner must run it too
+# borrowed machine with a privileged job container it runs; so one normal runner must run it too
 # (2026-12-29, patronus iso-guard 67366: it ran on the Mac and failed on a missing rsync). HX_REQUIRE_FULL_COPY=1 makes a skip a failure.
 set -euo pipefail
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd); ROOT=$(cd "$HERE/.." && pwd)
