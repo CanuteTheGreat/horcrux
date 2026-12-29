@@ -2,6 +2,9 @@
 """Per-crate rustc memory budget: yellow (a ::warning:: annotation, job stays green), never red.
 
   ci/mem-budget.py <crates-file>       called by `ci/mem-probe.sh report`; lines "<epoch> <crate>:<kind> <rss kB>"
+                                       MEM_LIMIT_BYTES (the job container's memory.max, set by mem-probe.sh) turns on the headroom check:
+                                       any rustc within 0.5 GiB of the limit warns, whatever its budget says (2026-12-28: horcrux-api
+                                       crept up to the 6 GiB cap of the kvm runner and main went red at random; no budget had been hit)
   ci/mem-budget.py --update <file>...  print a fresh ci/mem-budget.json "budgets" block from measured crates files
 
 A crate whose largest rustc grew more than 15 % over its budget in ci/mem-budget.json prints a warning that names the crate,
@@ -15,6 +18,7 @@ import json, os, sys
 
 GROWTH = 1.15
 UNBUDGETED_GIB = 3.0
+HEADROOM_GIB = 0.5
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 
@@ -41,9 +45,15 @@ def main(argv):
         budgets = {}
     got = peaks(argv)
     yellow = []
+    try:
+        limit = int(os.environ.get("MEM_LIMIT_BYTES", "")) / 1073741824
+    except ValueError:
+        limit = 0  # "max" (no limit) or unset: no headroom check
     for k, v in sorted(got.items()):
         b = budgets.get(k)
-        if b is not None and v > b * GROWTH:
+        if limit > 0 and v > limit - HEADROOM_GIB:
+            yellow.append("%s peaked at %.2f GiB, %.2f GiB under the job limit of %.2f GiB (warning from %.1f GiB headroom)" % (k, v, limit - v, limit, HEADROOM_GIB))
+        elif b is not None and v > b * GROWTH:
             yellow.append("%s peaked at %.2f GiB, budget %.2f GiB (+%d %%, limit +15 %%)" % (k, v, b, round((v / b - 1) * 100)))
         elif b is None and v > UNBUDGETED_GIB:
             yellow.append("%s peaked at %.2f GiB and has no budget in ci/mem-budget.json" % (k, v))

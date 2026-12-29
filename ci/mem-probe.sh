@@ -128,7 +128,7 @@ EOF
     # Per-crate peak RSS of every rustc over 1 GiB, then the budget check (a warning, never a red job)
     if [ -s "$dir/crates" ]; then
         sort -k2,2 -k3,3nr "$dir/crates" | awk '!seen[$2]++ && $3 >= 1048576 {printf "MEM-PROBE crate %-34s peak %.2f GiB\n", $2, $3/1048576}'
-        python3 "$(dirname "$0")/mem-budget.py" "$dir/crates" || true
+        MEM_LIMIT_BYTES="$limit" python3 "$(dirname "$0")/mem-budget.py" "$dir/crates" || true
     fi
     # Did the kernel ever have to kill anything in this cgroup? memory.peak at the limit is
     # normal (page cache fills the cap and is reclaimed); only oom_kill > 0 means the cap hurt.

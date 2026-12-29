@@ -195,6 +195,8 @@ jobs:
           python3 ci/check-job-caps.py
           bash ci/test-job-stall-guard.sh
           python3 ci/test-mutants-infra-kills.py
+          bash ci/test-rustc-big-lock.sh   # the big-crate lock and the rustc peak-memory warning (ci/rustc-peak.py)
+          bash ci/test-mem-probe.sh        # the per-crate memory probe, its budget and the 0.5 GiB headroom warning
       - name: Every upload-artifact step sets retention-days (ci/check-artifact-retention.py; Ron 2026-12-23)
         run: |
           python3 ci/check-artifact-retention.py --selftest

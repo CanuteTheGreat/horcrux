@@ -10,6 +10,7 @@
 # cargo runs `$RUSTC_WRAPPER [$RUSTC_WORKSPACE_WRAPPER] rustc <args>`; this script takes the lock when <args> compile one of
 # RW_BIG_CRATES (default: horcrux_api horcrux_ui; lib, bin and test targets all carry --crate-name) and then just execs.
 # Installed for every job by ci/install-rust.sh (GITHUB_ENV). Set RW_BIG_LOCK=0 to turn it off.
+# The compile runs through ci/rustc-peak.py, which prints the peak memory of the big crate and warns within 0.5 GiB of the job's memory limit (RW_PEAK=0 = off).
 #
 # The shared build cache step (rw-build-cache) exports its own RUSTC_WRAPPER (sccache) through GITHUB_ENV AFTER install-rust.sh
 # set this one, so on a job with a working cache the lock was never in the chain (Check: two clippy-drivers at once, "signal: 9",
@@ -37,6 +38,11 @@ if [ "${RW_BIG_LOCK:-1}" != 0 ] && command -v flock >/dev/null 2>&1; then
         if [ "$prev" = "--crate-name" ]; then
             for c in $big; do
                 if [ "$a" = "$c" ]; then
+                    # rustc-peak.py runs the compile inside the lock and prints its peak memory against the job limit (warns within 0.5 GiB)
+                    peak="$(dirname "$0")/rustc-peak.py"
+                    if [ "${RW_PEAK:-1}" != 0 ] && [ -f "$peak" ] && command -v python3 >/dev/null 2>&1; then
+                        exec flock -x "${TMPDIR:-/tmp}/rw-big-crates.lock" python3 "$peak" ${RW_INNER_WRAPPER:+"$RW_INNER_WRAPPER"} "$@"
+                    fi
                     exec flock -x "${TMPDIR:-/tmp}/rw-big-crates.lock" ${RW_INNER_WRAPPER:+"$RW_INNER_WRAPPER"} "$@"
                 fi
             done
