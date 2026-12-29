@@ -1,6 +1,6 @@
 # Horcrux: taking root away from the manager service
 
-Status: family 1 (VM start) is built; family 3 (storage) is built for ZFS (more below as it lands); family 2 (network) is built for Linux bridges, VLAN links, taps, default route and the Horcrux nftables tables, and not yet for VXLAN, Open vSwitch, CNI, host routes and nft scripts fed through `-f -` (see below); the service switch is **off by default** until every
+Status: family 1 (VM start) is built; family 3 (storage) is built for ZFS, images and the cloud-init seed, network mounts, LVM, BtrFS and Ceph RBD (iSCSI/SAN and backup below); family 2 (network) is built for Linux bridges, VLAN links, taps, default route and the Horcrux nftables tables, and not yet for VXLAN, Open vSwitch, CNI, host routes and nft scripts fed through `-f -` (see below); the service switch is **off by default** until every
 family is done. Families 3 to 5 are not started. The live count of what is left is `ci/privilege-ratchet.json`.
 
 ## The target
@@ -60,7 +60,7 @@ resources, or make the helper run a program of its choosing.
 |---|---|---|---|
 | 1 | **VM start** | `vm_launch`, `vm_stop`, `vm_release`, `vm_forget`, `vm_grant`, `vm_grant_via_socket`, `vm_grant_usb`, `tap_create`, `tap_remove_all` | built |
 | 2 | **Network** | `link_*`/`bridge_*` (bridges, ports, VLAN filtering, state, VLAN links), `route_default_set`, `nft` in tables Horcrux owns, `nft_ruleset` (a whole ruleset of a strict shape), `module_load` (a module of the policy's list) | built, with the gaps listed in "Family 2 in detail" |
-| 3 | **Storage** | `zfs_volume_create`, `zfs_destroy`, `zfs_snapshot`, `zfs_snapshot_destroy`, `zfs_rollback`, `zfs_clone`, `zfs_volume_resize`, `zfs_set_compression`, `zfs_send_to_file`, `zfs_receive_from_file`, `zpool_scrub`, `zfs_query`, `disk_owner_release`; image, LVM, Btrfs, mount, Ceph and iSCSI verbs follow (see "Family 3 in detail") | ZFS built, rest in progress |
+| 3 | **Storage** | `zfs_volume_create`, `zfs_destroy`, `zfs_snapshot`, `zfs_snapshot_destroy`, `zfs_rollback`, `zfs_clone`, `zfs_volume_resize`, `zfs_set_compression`, `zfs_send_to_file`, `zfs_receive_from_file`, `zpool_scrub`, `zfs_query`, `disk_owner_release`; `image_*`, `cloud_init_iso`, `mount`/`umount`/`show_mount`/`gluster_query`, `lv_*`/`lvm_query`, `btrfs_*`, `rbd_*`/`ceph_query` (see "Family 3 in detail") | built |
 | 4 | **Services** | start/stop/restart of a fixed list of units, host time and hostname, package-update trigger, kernel module load from a list, firewall of the host itself | not started |
 | 5 | **Containers and NAS** | container runtime calls with the runtime's socket kept root-only (a docker group membership is root), Samba/NFS/targetcli exports on dataset paths | not started |
 
@@ -130,6 +130,50 @@ VMs exist, and it can delete a VM and then claim its disk. That is the API's job
 taking the VM database into root. What the record closes: a VM starting on another VM's disk by mistake or by a request that is not part
 of a delete, and an unrecorded cross-attach of a running or recorded VM's disk; what it leaves: a taken-over API that first forgets the
 owner. The audit log shows every `vm_forget` and `disk_owner_release`.
+
+**Images and the cloud-init seed.** `image_create/resize/convert/copy/info/delete`, `image_snapshot` and `cloud_init_iso` run
+`qemu-img` and the ISO writer for the API. Every path is below a write root (`rw_roots`) with each directory closed to the API; a
+backing file or a source is below a read or write root; sizes are bytes in a typed range; an image is only grown; an image a running VM
+holds (the ledger) is never resized, deleted or snapshotted; a new image is recorded for its VM when the creator names one. The seed
+files are staged by the helper in a directory beside the output and removed again, the API sends text (at most 56 KiB), not paths.
+Password hashing (`sha512-crypt`) happens in the API's own process. Direct-pool volume files (`.qcow2` on a directory, NFS, CIFS,
+GlusterFS, CephFS pool) use the same ops, which is why the pool directories must be in `rw_roots` and root-owned.
+
+**Network file systems.** `mount` takes a typed spec (`nfs`, `cifs`, `glusterfs`: server, export or share, version, account names; no
+free-form option). The server must be in policy `mount_servers` (empty = no mount), the target a **new or empty** directory the helper
+makes below `mount_roots` (default `/var/lib/horcrux/mnt`) with every directory above it closed to the API and not a link. The layout is
+fixed (`mount -t TYPE -o nosuid,nodev,... -- SOURCE TARGET`); a CIFS password travels in the environment of the one `mount` process,
+never in an argument list. `umount` accepts only a network mount of the helper's roots (not the system's mounts, not an ext4 mount below
+the root), never with `-f` or `-l`, and is refused while a running VM has a disk below the mount. `show_mount` and `gluster_query` are
+read-only and also need a listed server. Limit: with root squash the helper cannot write to an export; a pool on NFS needs an export
+whose directory is root-owned and writable by root (`no_root_squash`), the same as the root API needed before.
+
+**LVM.** `lv_create/remove/rename/snapshot/merge/extend/activate/image/rebase/copy`, `lvm_query`, `image_measure`. The volume group must
+be in policy `lvm_vgs` (empty = every change refused), and a volume is only changed when it carries the helper's own LVM tag `horcrux`
+(put on at creation; `horcrux-helperd adopt --lvm-vg VG` tags what older versions made). A volume of another product in the same group,
+an open volume (`lvs` attr), one a running VM holds, one that is mounted, swap or stacked on by another device, and an origin that still
+has snapshots are not removed, renamed, merged or deactivated; a snapshot is only merged when its origin is idle. `lvremove` runs with
+`-y` (never `-f`), extend only grows. The volume-chain planners keep their argument lists; the executor maps each step to one typed op
+and rejects every other shape (`lvm_chain::to_op`). `dd` between two volumes is `lv_copy`, done by the helper without a shell.
+
+**BtrFS.** `btrfs_subvol_create/delete`, `btrfs_snapshot`, `btrfs_query`, `btrfs_set_compression`, `btrfs_defrag`: paths below the write
+roots, the helper's own root-owned record for every subvolume or snapshot it makes (delete, snapshot source, defrag and compression
+refuse anything without it), never a path a running VM holds a disk below. Subvolumes older versions made have no record and are
+refused until recreated (no `adopt` for BtrFS yet). The compression property now gets the real value (`zstd`); the old code passed
+`compress=zstd`, which BtrFS rejects.
+
+**Ceph RBD.** `rbd_create/remove/snap_create/snap_protect/snap_rollback/clone/copy/resize/map/unmap`, `ceph_query`. Pool in policy
+`ceph_pools` (empty = refused); the helper marks each image it creates with image metadata `horcrux.managed=1` and changes only marked
+images (adopt marks a listed pool's images); remove, rollback and unmap are refused while a kernel mapping of the image is held by a
+running VM, a mount, swap or a stacked device; resize only grows; clone and copy targets must not exist; the cephx conf, id and keyring
+come from root-owned policy files, never from a request; `rbd export | rbd import` is piped by the helper, no shell. Limit: qemu opens
+`rbd:` images through librbd, so an image a VM uses without a kernel mapping is not seen as held, and there is no owner record for RBD.
+
+**What no op exists for, on purpose.** No storage-family code partitions or wipes a disk today, and the helper has no operation that
+does: a taken-over API cannot ask for one. `zpool create` on whole disks and the SAN `vgcreate` are the first callers that will; the
+disk guard (listed devices only, not the system or boot disk, nothing mounted, no holders, not a member of an active pool, LVM or md,
+not swap, not in the VM ledger, no existing signature unless the helper recorded the disk itself) is part of the containers/NAS task
+(`docs/tasks/horcrux-helper-containers-nas.md`) and must exist before that op does.
 
 ## What stays root at the end, and why
 
