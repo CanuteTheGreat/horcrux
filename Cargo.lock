@@ -3696,6 +3696,7 @@ dependencies = [
  "chrono",
  "horcrux-common",
  "horcrux-core",
+ "horcrux-helper",
  "nix 0.29.0",
  "reqwest",
  "serde",

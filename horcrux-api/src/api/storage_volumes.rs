@@ -89,6 +89,9 @@ pub struct CreateVolumeRequest {
     pub name: String,
     /// Size in GB.
     pub size: u64,
+    /// The VM the volume is made for, when known: the privileged helper records it as the disk's owner.
+    #[serde(default)]
+    pub vm_id: Option<String>,
 }
 
 async fn create_volume(
@@ -99,7 +102,7 @@ async fn create_volume(
     check_name(&req.name)?;
     let path = state
         .storage_manager
-        .create_volume(&pool_id, &req.name, req.size)
+        .create_volume_for(&pool_id, &req.name, req.size, req.vm_id.as_deref())
         .await
         .map_err(err)?;
     let listed = state
