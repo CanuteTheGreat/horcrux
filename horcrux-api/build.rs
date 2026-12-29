@@ -41,14 +41,14 @@ fn main() {
         )
         .unwrap();
         if text.contains("pub async fn routes(") {
-            write!(
+            writeln!(
                 routes,
-                "    {cfg}    let router = router.merge({name}::routes(state).await?);\n"
+                "    {cfg}    let router = router.merge({name}::routes(state).await?);"
             )
             .unwrap();
         }
         if text.contains("pub fn start(") {
-            write!(starts, "    {cfg}    {name}::start(state);\n").unwrap();
+            writeln!(starts, "    {cfg}    {name}::start(state);").unwrap();
         }
         writeln!(areas, "    {name:?},").unwrap();
     }
