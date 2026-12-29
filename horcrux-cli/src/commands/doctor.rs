@@ -21,8 +21,13 @@ pub fn tool_path() -> OsString {
 
 /// Runs the check and returns the exit status for `horcrux doctor` (0 healthy, 1 a check failed, 2 not available).
 pub fn run(args: &[String]) -> i32 {
-    let tool = tool_path();
-    if !std::path::Path::new(&tool).exists() {
+    run_tool(&tool_path(), args)
+}
+
+/// `run` with the tool named by the caller: the tests use this one, because the environment is shared by all test
+/// threads (two tests that set HORCRUX_NETGUARD_TOOL at the same time read each other's value).
+fn run_tool(tool: &std::ffi::OsStr, args: &[String]) -> i32 {
+    if !std::path::Path::new(tool).exists() {
         eprintln!(
             "horcrux doctor needs the horcrux-netguard package. Install it with: emerge --ask sys-apps/horcrux-netguard"
         );
@@ -59,17 +64,12 @@ mod tests {
 
     #[test]
     fn missing_tool_says_how_to_install_it_and_exits_2() {
-        std::env::set_var("HORCRUX_NETGUARD_TOOL", "/nonexistent/horcrux-netguard");
-        assert_eq!(run(&[]), 2);
-        std::env::remove_var("HORCRUX_NETGUARD_TOOL");
+        assert_eq!(run_tool("/nonexistent/horcrux-netguard".as_ref(), &[]), 2);
     }
 
     #[test]
     fn exit_status_of_the_tool_is_the_exit_status_of_doctor() {
-        std::env::set_var("HORCRUX_NETGUARD_TOOL", "/bin/false");
-        assert_eq!(run(&[]), 1);
-        std::env::set_var("HORCRUX_NETGUARD_TOOL", "/bin/true");
-        assert_eq!(run(&[]), 0);
-        std::env::remove_var("HORCRUX_NETGUARD_TOOL");
+        assert_eq!(run_tool("/bin/false".as_ref(), &[]), 1);
+        assert_eq!(run_tool("/bin/true".as_ref(), &[]), 0);
     }
 }
