@@ -113,8 +113,28 @@ def define(args):
                 n.execute("rm -rf /var/db/repos/gentoo/.tmp-unverified-download-quarantine", 30)
                 time.sleep(120)
             m.check("emaint-sync-ok", rc == 0, log[-500:])
-            rc, log = bg("emerge-world", "emerge -vuUND --with-bdeps=y @world", int(args.get("update_timeout", 14400)))
-            m.check("normal-update-applied", rc == 0, log[-600:])
+            # A big jump on an old installation can leave a package built against a library that was being replaced in the same run
+            # (an older image: sqlite compiled while icu's headers were gone). What an administrator does is run the update again;
+            # every pass is recorded, and the step only passes when a pass ends clean.
+            passes = int(args.get("update_passes", 3))
+            if args.get("update_cmd") == "autoupdate":
+                # the supported way on an install: the product's own updater (restore-dev, --keep-going, preserved-rebuild, config merge)
+                passes = 1
+                rc, log = bg("emerge-world", "horcrux-autoupdate run", int(args.get("update_timeout", 14400)))
+                st = n.execute("horcrux-autoupdate status 2>&1 | head -20", 60)[1]
+                m.note("autoupdate-status", rc == 0, st[-400:])
+                m.check("normal-update-applied", rc == 0, log[-600:])
+                i = 0
+                passes = 0
+            for i in range(passes):
+                rc, log = bg("emerge-world" if i == 0 else f"emerge-world-{i + 1}", "emerge -vuUND --with-bdeps=y @world", int(args.get("update_timeout", 14400)))
+                m.note(f"update-pass-{i + 1}", rc == 0, "clean" if rc == 0 else log[-300:])
+                if rc == 0:
+                    break
+                bg(f"preserved-rebuild-{i + 1}", "emerge -v @preserved-rebuild || true", int(args.get("update_timeout", 14400)))
+            if args.get("update_cmd") != "autoupdate":
+                m.check("normal-update-applied", rc == 0, log[-600:])
+                m.note("update-needed-passes", True, str(i + 1))
             bg("etc-update", "etc-update --automode -5 || dispatch-conf || true", 600)
             n.execute("reboot", 10)
             time.sleep(20)
