@@ -570,7 +570,12 @@ async fn remove_osd(
                 300,
             )
             .await
-            .map_err(ApiError::Conflict)
+            .map_err(ApiError::Conflict)?;
+            // zap wipes the disk but leaves the OSD's tmpfs directory mounted and its units enabled: the node would still list the OSD
+            // (and activate a volume that no longer exists at the next boot)
+            run_secs("sh", &["-c", &osd_systemd_cleanup_command(osd)], 120)
+                .await
+                .map_err(ApiError::Conflict)
         } else {
             // `ceph-volume lvm zap` crashes on OpenRC nodes (NameError: systemctl): take the LVM volume apart and wipe the disk here
             let lv = lv.ok_or_else(|| {
@@ -619,6 +624,17 @@ done\n\
 exit 0\n";
 
 const OPENRC_OSD_BOOT_PATH: &str = "/etc/local.d/50-horcrux-ceph-osd.start";
+
+/// Shell that finishes the removal of an OSD on a systemd node after `ceph-volume lvm zap`: unmount and remove its data directory (a tmpfs that
+/// `ceph-volume lvm activate` filled) and disable the units that would bring it back (`ceph-osd@N`, `ceph-volume@lvm-N-<fsid>`).
+pub fn osd_systemd_cleanup_command(osd: u64) -> String {
+    format!(
+        "umount /var/lib/ceph/osd/ceph-{osd} 2>/dev/null || true; rm -rf /var/lib/ceph/osd/ceph-{osd}; \
+         systemctl disable ceph-osd@{osd}.service >/dev/null 2>&1 || true; \
+         for u in $(systemctl list-unit-files 'ceph-volume@lvm-{osd}-*' --no-legend 2>/dev/null | awk '{{print $1}}'); do systemctl disable \"$u\" >/dev/null 2>&1 || true; done; \
+         systemctl reset-failed 'ceph-osd@{osd}.service' >/dev/null 2>&1 || true; test ! -e /var/lib/ceph/osd/ceph-{osd}"
+    )
+}
 
 /// Shell that takes the LVM volume of a removed OSD apart (logical volume, volume group, physical volume) and wipes the disk.
 pub fn osd_wipe_command(osd: u64, lv: &str) -> String {
@@ -1258,6 +1274,9 @@ mod tests {
     fn osd_stop_covers_both_inits() {
         let c = osd_stop_command(7);
         assert!(c.contains("systemctl stop ceph-osd@7.service"), "{c}");
+        let k = osd_systemd_cleanup_command(7);
+        assert!(k.contains("umount /var/lib/ceph/osd/ceph-7") && k.contains("rm -rf /var/lib/ceph/osd/ceph-7"), "{k}");
+        assert!(k.contains("systemctl disable ceph-osd@7.service") && k.contains("ceph-volume@lvm-7-*"), "{k}");
         assert!(c.contains("rc-service ceph-osd.7 stop"), "{c}");
     }
 
