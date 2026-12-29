@@ -32,7 +32,9 @@ use std::time::{Duration, Instant};
 pub fn vm_targets(vms: &[VmConfig]) -> Vec<ScanTarget> {
     let mut out: Vec<ScanTarget> = vms
         .iter()
-        .filter(|v| v.hypervisor == VmHypervisor::Qemu && !v.disks.is_empty())
+        .filter(|v| {
+            v.hypervisor == VmHypervisor::Qemu && !v.disks.is_empty() && !is_domain_vm(&v.id)
+        })
         .map(|v| ScanTarget {
             kind: ScanTargetKind::Vm,
             name: v.id.clone(),
@@ -44,8 +46,19 @@ pub fn vm_targets(vms: &[VmConfig]) -> Vec<ScanTarget> {
     out
 }
 
-/// The VM a scan names (by id).
+/// The VM of an Occlumency domain (`dom` + 10 hex digits). A domain is not scanned: reading its guest or its disk from the
+/// host is what the domain's isolation is there to prevent, and a scan record (and the scheduler's list) would keep the id of a
+/// disposable domain after it is gone (found by the real-guest suite on an installed host: security/scans/<id>.json).
+pub fn is_domain_vm(id: &str) -> bool {
+    id.strip_prefix("dom")
+        .is_some_and(|h| h.len() == 10 && h.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+/// The VM a scan names (by id). Never a domain's.
 pub fn find_vm<'a>(vms: &'a [VmConfig], id: &str) -> Option<&'a VmConfig> {
+    if is_domain_vm(id) {
+        return None;
+    }
     vms.iter().find(|v| v.id == id)
 }
 
@@ -507,6 +520,23 @@ mod tests {
     use super::*;
     use horcrux_common::security::disk_encryption;
     use horcrux_common::VmDisk;
+
+    #[test]
+    fn a_domains_vm_is_never_a_scan_target() {
+        let d = vm("dom0123456789", VmHypervisor::Qemu, VmStatus::Stopped, true);
+        let n = vm("100", VmHypervisor::Qemu, VmStatus::Stopped, true);
+        let odd = vm(
+            "domain-controller",
+            VmHypervisor::Qemu,
+            VmStatus::Stopped,
+            true,
+        );
+        let all = [d, n, odd];
+        let names: Vec<_> = vm_targets(&all).into_iter().map(|t| t.name).collect();
+        assert_eq!(names, ["100", "domain-controller"]);
+        assert!(find_vm(&all, "dom0123456789").is_none());
+        assert!(find_vm(&all, "100").is_some());
+    }
 
     fn vm(id: &str, hyp: VmHypervisor, status: VmStatus, disk: bool) -> VmConfig {
         VmConfig {
