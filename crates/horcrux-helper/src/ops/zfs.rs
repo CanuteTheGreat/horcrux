@@ -230,11 +230,18 @@ pub fn snapshot_destroy(ctx: &Ctx, dataset: &ZfsName, snap: &SnapLabel) -> OpRes
     Ok(serde_json::Value::Null)
 }
 
-pub fn rollback(ctx: &Ctx, dataset: &ZfsName, snap: &SnapLabel) -> OpResult {
+pub fn rollback(ctx: &Ctx, dataset: &ZfsName, snap: &SnapLabel, destroy_newer: bool) -> OpResult {
     under_root(ctx, dataset)?;
     require_managed(ctx, dataset.as_str(), false)?;
     require_idle(ctx, dataset.as_str(), false)?;
-    zfs(ctx, &["rollback", "--", &snap_name(dataset, snap)])?;
+    let name = snap_name(dataset, snap);
+    // `-r` destroys the newer snapshots of this dataset (never `-R`: no clones)
+    let mut a = vec!["rollback"];
+    if destroy_newer {
+        a.push("-r");
+    }
+    a.extend(["--", &name]);
+    zfs(ctx, &a)?;
     Ok(serde_json::Value::Null)
 }
 

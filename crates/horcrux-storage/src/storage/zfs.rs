@@ -130,6 +130,7 @@ impl ZfsManager {
         call(Op::ZfsRollback {
             dataset: zfs_name(&format!("{}/{}", pool_path, volume_name))?,
             snap: label(snapshot_name)?,
+            destroy_newer: false,
         })
         .await?;
         Ok(())

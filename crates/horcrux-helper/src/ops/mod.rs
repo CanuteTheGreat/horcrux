@@ -205,7 +205,11 @@ pub fn execute(ctx: &Ctx, req: Request) -> Reply {
         Op::ZfsDestroy { dataset, recursive } => zfs::destroy(ctx, dataset, *recursive),
         Op::ZfsSnapshot { dataset, snap } => zfs::snapshot(ctx, dataset, snap),
         Op::ZfsSnapshotDestroy { dataset, snap } => zfs::snapshot_destroy(ctx, dataset, snap),
-        Op::ZfsRollback { dataset, snap } => zfs::rollback(ctx, dataset, snap),
+        Op::ZfsRollback {
+            dataset,
+            snap,
+            destroy_newer,
+        } => zfs::rollback(ctx, dataset, snap, *destroy_newer),
         Op::ZfsClone {
             dataset,
             snap,

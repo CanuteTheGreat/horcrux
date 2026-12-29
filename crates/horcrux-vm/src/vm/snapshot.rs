@@ -599,6 +599,7 @@ impl VmSnapshotManager {
                 super::hx::call(horcrux_helper::proto::Op::ZfsRollback {
                     dataset: super::hx::zfs(dataset)?,
                     snap: super::hx::snap(&disk_snap.snapshot_name)?,
+                    destroy_newer: true,
                 })
                 .await?;
             }

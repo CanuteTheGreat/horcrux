@@ -1410,6 +1410,9 @@ pub enum Op {
     ZfsRollback {
         dataset: ZfsName,
         snap: SnapLabel,
+        /// `zfs rollback -r`: also destroy the snapshots newer than `snap` (of this dataset only, never clones)
+        #[serde(default)]
+        destroy_newer: bool,
     },
     ZfsClone {
         dataset: ZfsName,
