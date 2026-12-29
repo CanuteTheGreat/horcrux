@@ -7,7 +7,7 @@ name: Occlumency kernel (build and boot)
 # It does NOT prove: real hardware, real VFIO DMA, the Gentoo dist-kernel config (this is a reference build of the fragment on a minimal base), or the TPM.
 on:
   push:
-    branches: [main, 'occlumency-*']
+    branches: ['**']
     paths:
       - 'tools/netvm/**'
       - 'crates/horcrux-netvm/**'
@@ -21,7 +21,7 @@ on:
   workflow_dispatch: {}
 
 concurrency:
-  group: "replace:${{ github.workflow }}@${{ github.ref }}"
+  group: "${{ github.event_name == 'push' && 'replace' || 'manual' }}:${{ github.workflow }}@${{ github.ref }}"
   cancel-in-progress: false
 
 permissions:
@@ -29,6 +29,10 @@ permissions:
 
 jobs:
   kernel:
+    # Main follows the path list. Branch pushes exercise edits to this workflow only.
+    if: >-
+      github.event_name != 'push' || github.ref == 'refs/heads/main' ||
+      contains(toJSON(github.event.commits), '".forgejo/workflows/occlumency-kernel.yml"')
     name: build the hardened kernel, boot it with OpenRC and with systemd (KVM)
     runs-on: kvm-x86_64
     container: catthehacker/ubuntu:act-26.04
@@ -99,6 +103,10 @@ jobs:
         run: bash "$GITHUB_WORKSPACE/ci/job-stall-guard.sh" report
 
   netvm:
+    # Main follows the path list. Branch pushes exercise edits to this workflow only.
+    if: >-
+      github.event_name != 'push' || github.ref == 'refs/heads/main' ||
+      contains(toJSON(github.event.commits), '".forgejo/workflows/occlumency-kernel.yml"')
     name: net VM in nested KVM (domains online through it, hostile net VM contained, signed updates only)
     needs: kernel
     runs-on: kvm-x86_64

@@ -10,7 +10,7 @@ name: Occlumency USB VM and audio VM (nested KVM)
 # (it does not yet: docs/OCCLUMENCY-USB-AUDIO.md "What this does not prove").
 on:
   push:
-    branches: [main, 'occlumency-*']
+    branches: ['**']
     paths:
       - 'tools/svcvm/**'
       - 'tools/kernel/**'
@@ -26,7 +26,7 @@ on:
   workflow_dispatch: {}
 
 concurrency:
-  group: "replace:${{ github.workflow }}@${{ github.ref }}"
+  group: "${{ github.event_name == 'push' && 'replace' || 'manual' }}:${{ github.workflow }}@${{ github.ref }}"
   cancel-in-progress: false
 
 permissions:
@@ -34,6 +34,10 @@ permissions:
 
 jobs:
   kernel:
+    # Main follows the path list. Branch pushes exercise edits to this workflow only.
+    if: >-
+      github.event_name != 'push' || github.ref == 'refs/heads/main' ||
+      contains(toJSON(github.event.commits), '".forgejo/workflows/occlumency-svcvm.yml"')
     name: build the hardened host kernel (the L1 kernel)
     runs-on: kvm-x86_64
     container: catthehacker/ubuntu:act-26.04
@@ -69,6 +73,10 @@ jobs:
         run: bash "$GITHUB_WORKSPACE/ci/job-stall-guard.sh" report
 
   svcvm:
+    # Main follows the path list. Branch pushes exercise edits to this workflow only.
+    if: >-
+      github.event_name != 'push' || github.ref == 'refs/heads/main' ||
+      contains(toJSON(github.event.commits), '".forgejo/workflows/occlumency-svcvm.yml"')
     name: USB VM and audio VM in nested KVM (policy, hostile VMs contained, sound routed and muted)
     needs: kernel
     runs-on: kvm-x86_64

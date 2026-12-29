@@ -6,7 +6,7 @@ name: Occlumency role (nested KVM)
 # Does NOT prove real VFIO DMA, board IOMMU-group quirks or TPM behaviour: those need the lab-hardware lane (never nested).
 on:
   push:
-    branches: [main, 'occlumency-*']
+    branches: ['**']
     paths:
       - 'crates/horcrux-convert/**'
       - 'horcrux-cli/src/commands/role.rs'
@@ -18,7 +18,7 @@ on:
   workflow_dispatch: {}
 
 concurrency:
-  group: "replace:${{ github.workflow }}@${{ github.ref }}"
+  group: "${{ github.event_name == 'push' && 'replace' || 'manual' }}:${{ github.workflow }}@${{ github.ref }}"
   cancel-in-progress: false
 
 # read-only checkout token: this workflow pushes and publishes nothing with it
@@ -27,6 +27,10 @@ permissions:
 
 jobs:
   occlumency-nested:
+    # Main follows the path list. Branch pushes exercise edits to this workflow only.
+    if: >-
+      github.event_name != 'push' || github.ref == 'refs/heads/main' ||
+      contains(toJSON(github.event.commits), '".forgejo/workflows/occlumency-nested.yml"')
     name: vfio claim under a vIOMMU + role preflight on real sysfs (KVM)
     runs-on: kvm-x86_64
     container: catthehacker/ubuntu:act-26.04

@@ -8,7 +8,7 @@ name: Occlumency USB/audio VM package on an updated old install (inactive, host 
 # Runs on a push that changes the package or this test (not on every push: an install + update takes hours), nightly is NOT scheduled (the migrate-old-installs nightly owns the old images), and on demand.
 on:
   push:
-    branches: [main, 'occlumency-*']
+    branches: ['**']
     paths:
       - 'gentoo/sys-apps/horcrux-svcvm/**'
       - 'tools/vmtest/scenarios/occlumency_svcvm_migrated.py'
@@ -21,7 +21,7 @@ on:
         default: ''
 
 concurrency:
-  group: "replace:${{ github.workflow }}@${{ github.ref }}"
+  group: "${{ github.event_name == 'push' && 'replace' || 'manual' }}:${{ github.workflow }}@${{ github.ref }}"
   cancel-in-progress: false
 
 permissions:
@@ -29,6 +29,10 @@ permissions:
 
 jobs:
   migrated:
+    # Main follows the path list. Branch pushes exercise edits to this workflow only.
+    if: >-
+      github.event_name != 'push' || github.ref == 'refs/heads/main' ||
+      contains(toJSON(github.event.commits), '".forgejo/workflows/occlumency-svcvm-migrated.yml"')
     name: Old install + update + svcvm package (${{ matrix.name }})
     runs-on: kvm-x86_64
     container: catthehacker/ubuntu:act-26.04

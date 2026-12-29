@@ -6,7 +6,7 @@ name: Occlumency connect (real guests, vsock, nested KVM)
 # process can reach. Nested KVM is not real hardware. HX_REQUIRE_VSOCK=1: a runner without /dev/vhost-vsock is a failure here.
 on:
   push:
-    branches: [main, 'occlumency-*']
+    branches: ['**']
     paths:
       - 'crates/horcrux-policy/**'
       - 'crates/horcrux-guest-proto/**'
@@ -22,7 +22,7 @@ on:
   workflow_dispatch: {}
 
 concurrency:
-  group: "replace:${{ github.workflow }}@${{ github.ref }}"
+  group: "${{ github.event_name == 'push' && 'replace' || 'manual' }}:${{ github.workflow }}@${{ github.ref }}"
   cancel-in-progress: false
 
 permissions:
@@ -30,6 +30,10 @@ permissions:
 
 jobs:
   connect:
+    # Main follows the path list. Branch pushes exercise edits to this workflow only.
+    if: >-
+      github.event_name != 'push' || github.ref == 'refs/heads/main' ||
+      contains(toJSON(github.event.commits), '".forgejo/workflows/occlumency-connect.yml"')
     name: "Real guests - ask over vsock, delivery, hostile guest (KVM)"
     runs-on: kvm-x86_64
     container: catthehacker/ubuntu:act-26.04
