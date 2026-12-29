@@ -1,0 +1,1 @@
+tools/lending-bench/Dockerfile | open | container image runs as root (no USER in final stage) (existing, not yet narrowed) | lane: least-privilege-20261222

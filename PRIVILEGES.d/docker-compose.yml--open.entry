@@ -1,0 +1,1 @@
+docker-compose.yml | open | compose service is privileged (existing, not yet narrowed) | lane: least-privilege-20261222
