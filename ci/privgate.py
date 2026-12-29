@@ -290,7 +290,7 @@ def scan(root, files=None):
         parts = rel.split("/")
         if SKIP_DIRS & set(parts[:-1]):
             continue
-        if rel == "PRIVILEGES.md":
+        if rel == "PRIVILEGES.md" or rel.startswith("PRIVILEGES.d/"):
             continue
         p = os.path.join(root, rel)
         if not os.path.isfile(p) or os.path.islink(p):
@@ -337,14 +337,11 @@ def glob_match(pat, rel):
     return re.fullmatch(rx, rel) is not None
 
 
-def parse_privileges(root):
-    path = os.path.join(root, "PRIVILEGES.md")
-    entries, problems = [], []
-    text = read(path)
-    if text is None:
-        return entries, problems
+def _parse_lines(text, label, entries, bare=False):
     for n, raw in enumerate(text.splitlines(), 1):
         line = raw.strip()
+        if bare and line and not line.startswith("#"):
+            line = "- " + line
         if "|" not in line or not re.match(r"^([-*]\s|\|)", line):
             continue
         line = re.sub(r"^[-*]\s+", "", line).strip().strip("|")
@@ -355,15 +352,46 @@ def parse_privileges(root):
         if not m:
             continue  # header row or prose
         kinds = set(x.strip() for x in m.group(2).split(",")) if m.group(2) else None
-        entries.append({"line": n, "glob": f[0].strip("` "), "status": m.group(1), "kinds": kinds,
+        entries.append({"line": n, "label": label, "glob": f[0].strip("` "), "status": m.group(1), "kinds": kinds,
                         "reason": f[2] if len(f) > 2 else "", "limit": f[3] if len(f) > 3 else ""})
+
+
+def parse_privileges(root):
+    """Entries come from PRIVILEGES.d/*.entry (one entry per file: adding one touches no shared file, 2026-12-29) and from the
+    bullet lines of PRIVILEGES.md (older branches). A file in PRIVILEGES.d that is not *.entry, or holds no valid entry, is a
+    problem (red), never ignored."""
+    entries, problems = [], []
+    text = read(os.path.join(root, "PRIVILEGES.md"))
+    if text is not None:
+        _parse_lines(text, "PRIVILEGES.md", entries)
+    d = os.path.join(root, "PRIVILEGES.d")
+    if os.path.isdir(d):
+        for fn in sorted(os.listdir(d)):
+            t = read(os.path.join(d, fn))
+            if not fn.endswith(".entry"):
+                problems.append("PRIVILEGES.d/%s: not a *.entry file, so it is not read" % fn)
+                continue
+            before = len(entries)
+            _parse_lines(t or "", "PRIVILEGES.d/" + fn, entries, bare=True)
+            if len(entries) - before != 1:
+                problems.append("PRIVILEGES.d/%s: want exactly one entry line 'path | justified|open[kinds] | reason | limit'" % fn)
     for e in entries:
         weak = lambda s: len(s.strip()) < 8 or PLACEHOLDER.match(s.strip())
         if e["status"] == "justified" and (weak(e["reason"]) or weak(e["limit"])):
-            problems.append("PRIVILEGES.md:%d: 'justified' needs a real reason and a real limit (%s)" % (e["line"], e["glob"]))
+            problems.append("%s:%d: 'justified' needs a real reason and a real limit (%s)" % (e["label"], e["line"], e["glob"]))
         if e["status"] == "open" and weak(e["reason"]):
-            problems.append("PRIVILEGES.md:%d: 'open' needs a reason (%s)" % (e["line"], e["glob"]))
+            problems.append("%s:%d: 'open' needs a reason (%s)" % (e["label"], e["line"], e["glob"]))
     return entries, problems
+
+
+def render(root):
+    """The whole list as one document (generated, never committed: `ci/privgate.py --render`)."""
+    entries, _ = parse_privileges(root)
+    out = ["# PRIVILEGES (generated from PRIVILEGES.d/*.entry and PRIVILEGES.md by ci/privgate.py --render)", ""]
+    for e in sorted(entries, key=lambda e: (e["glob"], e["status"])):
+        k = "[%s]" % ",".join(sorted(e["kinds"])) if e["kinds"] else ""
+        out.append("- %s | %s%s | %s | %s" % (e["glob"], e["status"], k, e["reason"], e["limit"]))
+    return "\n".join(out) + "\n"
 
 
 def evaluate(root, base=None, quiet=False):
@@ -394,7 +422,7 @@ def evaluate(root, base=None, quiet=False):
             status = cover["status"] if cover else "UNCOVERED"
             report.append((rel, kind, why, status))
             if not cover:
-                violations.append("%s: %s [%s] -- add a line to PRIVILEGES.md naming it with the reason and what limits it" % (rel, why, kind))
+                violations.append("%s: %s [%s] -- add a file PRIVILEGES.d/<name>.entry (one line) naming it with the reason and what limits it" % (rel, why, kind))
     violations += problems
     return violations, report
 
@@ -404,12 +432,16 @@ def main(argv=None):
     ap.add_argument("--root", default=".")
     ap.add_argument("--base", default=None, help="base ref for new-vs-existing (default: merge-base with origin/main|master, else HEAD^)")
     ap.add_argument("--list", action="store_true", help="print every finding and its coverage")
+    ap.add_argument("--render", action="store_true", help="print the whole privilege list as one generated document")
     ap.add_argument("--skeleton", action="store_true", help="print 'open' PRIVILEGES.md lines for uncovered findings")
     a = ap.parse_args(argv)
     root = os.path.abspath(a.root)
     if not os.path.isdir(root):
         print("no such dir", root, file=sys.stderr)
         return 2
+    if a.render:
+        sys.stdout.write(render(root))
+        return 0
     violations, report = evaluate(root, a.base)
     if a.skeleton:
         done = set()
@@ -427,7 +459,7 @@ def main(argv=None):
         for v in violations:
             print("  - " + v, file=sys.stderr)
         return 1
-    print("privgate: ok (%d finding(s), all named in PRIVILEGES.md)" % len(report))
+    print("privgate: ok (%d finding(s), all named in PRIVILEGES.d / PRIVILEGES.md)" % len(report))
     return 0
 
 
