@@ -208,17 +208,17 @@ umount /mnt/sig; rm -f /tmp/sig.raw
                 n.execute("rm -rf /var/db/repos/gentoo/.tmp-unverified-download-quarantine", 30)
                 time.sleep(120)
             m.check("emaint-sync-ok", rc == 0, log[-600:])
-            # An image installed before horcrux-restore-dev (baseline 20261218, horcrux-core-1-r14) has no post-sync hook, so the slimmed image still lacks
-            # /usr/include: the world update source-builds zfs for the new kernel and stops at "header libudev.h for library udev is not usable" (run 19473,
-            # baseline ext4 + zfs legs). That is the documented bridge for a system installed before the fixes (upgrade_path.py does the same): the
-            # configuration/update packages first, then the development files; the plain world update follows. Recorded as a note, never hidden.
-            if n.execute("test -x /usr/sbin/horcrux-restore-dev", 30)[0] != 0:
-                brc, blog = bg("bridge", "emerge -1uv --color=n sys-apps/horcrux-repo-config sys-apps/horcrux-autoupdate sys-apps/horcrux-core", 1800)
-                m.check("bridge-installs", brc == 0, blog[-800:])
-                if n.execute("test -x /usr/sbin/horcrux-restore-dev", 30)[0] == 0:
-                    rrc, rlog = bg("restore-dev", "/usr/sbin/horcrux-restore-dev", 3600)
-                    m.check("restore-dev-after-bridge", rrc == 0, rlog[-1200:])
-                m.note("old-image-needed-the-bridge", True, "image predates horcrux-restore-dev: bridge + restore-dev ran before the world update")
+            # An image installed before the update fixes (baseline 20261218, horcrux-core-1-r14) still has /usr/include stripped and its own old
+            # horcrux-restore-dev (run 19949: this tool existed, so the first version of this bridge was skipped) does not give back every header: the
+            # world update source-builds zfs / mutter and stops at "libudev.h / pixman.h: No such file" (runs 19473, 19949 and 20141, baseline legs).
+            # That is the documented bridge for a system installed before the fixes (upgrade_path.py does the same): the configuration/update packages
+            # first (they carry the newest restore-dev), then the development files; the plain world update follows. Recorded as a note, never hidden.
+            brc, blog = bg("bridge", "emerge -1uv --color=n sys-apps/horcrux-repo-config sys-apps/horcrux-autoupdate sys-apps/horcrux-core", 1800)
+            m.check("bridge-installs", brc == 0, blog[-800:])
+            m.note("bridge-changed-packages", True, "packages merged by the bridge: " + str(len(re.findall(r">>> Installing", blog))))
+            if n.execute("test -x /usr/sbin/horcrux-restore-dev", 30)[0] == 0:
+                rrc, rlog = bg("restore-dev", "/usr/sbin/horcrux-restore-dev", 3600)
+                m.check("restore-dev-after-bridge", rrc == 0, rlog[-1200:])
             rc, log = bg("emerge-world", "emerge -vuUND --with-bdeps=y @world", int(args.get("update_timeout", 14400)))
             if rc == 0:
                 m.check("normal-update-applied", True, log[-300:])
