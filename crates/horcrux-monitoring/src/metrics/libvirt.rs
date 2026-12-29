@@ -61,6 +61,11 @@ impl LibvirtManager {
     pub async fn connect(&self, uri: Option<&str>) -> io::Result<()> {
         let uri = uri.unwrap_or("qemu:///system");
 
+        // libvirt's default error handler prints every failed call ("Domain not found: no domain with matching name 'dom...'")
+        // straight to stderr, i.e. into the service's log file, past tracing and past the redaction of disposable domains' names.
+        // Every call here returns its error as a Result anyway.
+        virt::error::clear_error_callback();
+
         match Connect::open(Some(uri)) {
             Ok(conn) => {
                 let mut connection = self.connection.write().await;

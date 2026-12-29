@@ -273,6 +273,11 @@ def run_kind(kind, tpl1, tpl2, backend_tag, mem):
     time.sleep(1)
     left = {i: leftovers(i) for i in (did, rname, chosen)}
     left = {k: v for k, v in left.items() if v}
+    for k, v in left.items():
+        for x in v:
+            if x.startswith("content:"):       # say WHICH lines: this is what a fix starts from
+                print(f"LEFTOVER {x}:", flush=True)
+                print(sh(f"grep -aF -e {k} {x[8:]} | head -n 8 | cut -c1-400").stdout, flush=True)
     check(left == {}, f"{kind}/{backend_tag}: a disposable domain with a real guest leaves nothing: no file, row, tap, process, log line or database page names its id, its random name or the name asked for ({left})")
     PROOF["disposable_real_guest"] = True
     call("DELETE", f"/domains/{wid}"); call("DELETE", f"/domains/{vid}")
